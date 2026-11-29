@@ -4469,7 +4469,8 @@ int main(int argc, char** argv) {
                 settings["models"][id] = saved;
                 settings["last_model"] = id;
                 write_settings(a.settings, settings);
-                send({{"type", "done"}, {"tps", std::round(shown * 10) / 10}, {"settings", saved}, {"results", results},
+                send({{"type", "done"}, {"tps", std::round(shown * 10) / 10}, {"quick_tps", std::round(best * 10) / 10},
+                      {"real_use", real > 0}, {"settings", saved}, {"results", results},
                       {"all_on_gpu", eng.model && eng.model->placement().all_on_gpu()}});
             } catch (const std::exception& e) {
                 // Failed part-way: whatever split is loaded stays loaded (it works), with the threads asked for rather

@@ -1389,6 +1389,15 @@ $("kvhintbtn").onclick = async () => {
   } catch (e) { $("kvhintnote").textContent = "Couldn't: " + await whyFailed(e); }
   b.disabled = false;
 };
+// What Find the fastest settings' numbers mean (0.9.7): settings are compared on short questions (the highlighted
+// line is the winner among them); the winner is then measured in real use (a long prompt, then a full reply), and
+// that's the number saved and shown. Results saved by earlier versions have only the short questions'.
+function tuneSummary(tps, quick, real, what) {
+  const how = what ? ` with ${esc(what)}` : "";
+  if (!real) return `<span>Fastest: <b>${(+tps).toFixed(1)} tok/s</b>${how}.</span><div class="help" style="margin-top:4px">Measured on three short test questions: replies after a long prompt can be slower (run it again with this tierlm to measure real use too).</div>`;
+  return `<span>Fastest settings${how}: <b>${(+tps).toFixed(1)} tok/s in real use</b>, a 2,000-token prompt and a full reply. That's what chats with a long prompt run at.</span>` +
+    `<div class="help" style="margin-top:4px">The settings were compared on three short test questions (${(+quick).toFixed(1)} tok/s for these, highlighted); a short chat runs nearer that. Code and repeated text are easier to guess ahead.</div>`;
+}
 function renderMove() {
   const sec = $("mvsec"), m = info && info.movement;
   if (!info || !info.loaded || !info.on_gpu || info.device_type === "igpu" || !m) { sec.hidden = true; return; }
@@ -2507,7 +2516,7 @@ function showSavedTune() {
   // in from it), so there's no need to measure again.
   const day = t.when ? new Date(t.when.replace(" ", "T")).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "";
   tin.hidden = false;
-  tin.innerHTML = `✓ <b>Load and start chatting</b> uses the fastest settings found for this model${day ? " on " + esc(day) : ""} (${(+t.tps).toFixed(1)} tok/s on its test questions): they're the settings above. Changing a setting above uses yours instead.`;
+  tin.innerHTML = `✓ <b>Load and start chatting</b> uses the fastest settings found for this model${day ? " on " + esc(day) : ""} (${(+t.tps).toFixed(1)} tok/s ${t.real_use ? "in real use" : "on its test questions"}): they're the settings above. Changing a setting above uses yours instead.`;
   // Measured on other hardware, or with another tierlm: still used, but they may no longer be the fastest
   const otherPc = t.pc && md.pc && t.pc !== md.pc, otherVer = t.version && md.version && t.version !== md.version;
   if (otherPc || otherVer) {
@@ -2524,11 +2533,13 @@ function showSavedTune() {
   for (const r of t.results) {
     const li = document.createElement("li");
     li.innerHTML = `${esc(r.label || "")}: <b>${(+r.tps || 0).toFixed(1)}</b> tok/s`;
-    if (!marked && Math.abs((+r.tps || 0) - t.tps) < 0.05) { li.classList.add("best"); marked = true; }
+    const win = t.real_use ? (+t.quick_tps || 0) : t.tps;               // (the winner among the compared settings)
+    if (!marked && !/^In real use/.test(r.label || "") && Math.abs((+r.tps || 0) - win) < 0.05) { li.classList.add("best"); marked = true; }
     list.appendChild(li);
   }
   done.hidden = false;
-  done.innerHTML = `<span>Fastest: <b>${(+t.tps).toFixed(1)} tok/s</b>, in use for this model every time it loads, so there's no need to run it again. Run it again after a tierlm update, a change to the PC (graphics card, RAM) or a much different context length.</span><div class="help" style="margin-top:4px">Measured on three short test questions: chats run faster or slower than this depending on what's written (code and repeated text are easier to guess ahead).</div>`;
+  done.innerHTML = tuneSummary(t.tps, t.quick_tps, t.real_use, "") +
+    `<div class="help" style="margin-top:4px">In use for this model every time it loads, so there's no need to run it again. Run it again after a tierlm update, a change to the PC (graphics card, RAM) or a much different context length.</div>`;
 }
 // The sampling a model's file recommends (its makers' values), filled out with tierlm's for the rest: no repetition
 // or presence penalty, as the makers' values are meant to be used alone. null: the file recommends nothing.
@@ -3056,10 +3067,11 @@ $("tunebtn").onclick = async () => {
     else if (st.split_mode === "experts") parts.push(st.live_experts ? "GPU + RAM, experts in RAM, VRAM experts following the conversation" : st.hot_experts ? "GPU + RAM, experts in RAM, busiest experts in VRAM" : "GPU + RAM, experts in RAM"); else if (st.split_mode === "layers") parts.push("GPU + RAM, split by whole layers");
     if (!fin.all_on_gpu) parts.push(st.threads + " CPU threads");
     parts.push(st.speculative ? "speculative decoding, " + st.draft_max + (st.draft_max === 1 ? " guess" : " guesses") + " per check" : "no speculative decoding");
-    for (const li of rows) if (Math.abs(+li.dataset.tps - fin.tps) < 0.05) { li.classList.add("best"); break; }
+    const win = fin.real_use ? fin.quick_tps : fin.tps;              // (the winner among the compared settings)
+    for (const li of rows) if (!/^In real use/.test(li.textContent) && Math.abs(+li.dataset.tps - win) < 0.05) { li.classList.add("best"); break; }
     $("tunestat").textContent = ""; $("tunetitle").textContent = "Fastest settings for this PC"; watchProgress(false);
     done.hidden = false;
-    done.innerHTML = `<span>Fastest: <b>${fin.tps.toFixed(1)} tok/s</b> with ${esc(parts.join(", "))}. Saved for this model.</span><div class="help" style="margin-top:4px">Measured on three short test questions: chats run faster or slower than this depending on what's written (code and repeated text are easier to guess ahead).</div>`;
+    done.innerHTML = tuneSummary(fin.tps, fin.quick_tps, fin.real_use, parts.join(", ")) + `<div class="help" style="margin-top:4px">Saved for this model.</div>`;
     const go = document.createElement("button"); go.className = "primary"; go.textContent = "Start chatting";
     go.onclick = async () => { resetConversation(); await loadInfo(); updateHits(); noteRamShort(); };
     done.appendChild(go);
