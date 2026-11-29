@@ -4424,9 +4424,14 @@ int main(int argc, char** argv) {
                 // What's saved and shown: the searches above compare settings with short questions, which some
                 // models answer much faster than they write after a real prompt.
                 double real = 0;
-                if (!status("Measuring the fastest settings in real use (a 2,000-token prompt, then a full reply)")) throw std::runtime_error("cancelled");
-                real = measure_real(512, draft);
-                if (real > 0 && !record("In real use: a 2,000-token code review, 512-token reply", json::object(), real))
+                // The reply as long as real ones (about 20 s of writing, 512 to 2,048 tokens): a 512-token reply
+                // measured Inkling 2 Mini at 58.8 tok/s, and the same review's full answer (1,876 tokens) ran 50.5.
+                const int n_real = std::clamp((int)std::lround(best * 20), 512, 2048);
+                if (!status("Measuring the fastest settings in real use (a 2,000-token prompt, then a reply of up to " +
+                            std::to_string(n_real) + " tokens)")) throw std::runtime_error("cancelled");
+                real = measure_real(n_real, draft);
+                if (real > 0 && !record("In real use: a 2,000-token code review, then the reply (up to " + std::to_string(n_real) + " tokens)",
+                                        json::object(), real))
                     throw std::runtime_error("cancelled");
 
                 // ---- the winner: keep it loaded and remember it ----
