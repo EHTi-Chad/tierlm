@@ -68,7 +68,9 @@ inputs, wants = [], []
 for c in CASES:
     for think in (0, 1):
         kw = {} if think else {"reasoning_effort": 0}
-        wants.append(render_jinja_template(conversations=[c["messages"]], tools=c.get("tools"), chat_template=tmpl, **kw)[0][0])
+        w = render_jinja_template(conversations=[c["messages"]], tools=c.get("tools"), chat_template=tmpl, **kw)[0][0]
+        # Thinking off, tierlm starts the model's turn with an empty thinking block (0.9.7: see inkling.h)
+        wants.append(w + ("" if think else "<|message_model|><|content_thinking|><|end_message|>"))
         inputs.append({"messages": c.get("tierlm", c["messages"]), "tools": c.get("tools", []), "think": think})
 r = subprocess.run([exe, "inkling-prompt"], input=json.dumps(inputs), capture_output=True, text=True, encoding="utf-8")
 if r.returncode: sys.exit(r.stderr)

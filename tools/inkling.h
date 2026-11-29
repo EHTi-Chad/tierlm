@@ -11,6 +11,8 @@
 // As Thinking Machines' chat template (llama.cpp keeps a copy: models/templates/thinkingmachines-Inkling-2-Small.jinja)
 // and llama.cpp's parser of the reply (common/parsers/inkling.cpp). Shown as <think>thinking</think>answer.
 #pragma once
+#include <cstdlib>
+#include <cstring>
 
 #include "agent.h"
 
@@ -113,6 +115,12 @@ inline std::string prompt(const json& messages, const ojson& tools, int think) {
         }
     }
     if (!effort) s += effort_block(think);
+    // Thinking off (0.9.7): the model's turn starts with an empty thinking block, so it answers straight away. With
+    // "Thinking effort level: 0" alone Mini still opens a thinking block, and with that block's token never picked
+    // (see the server) it sometimes wrote its reasoning into the answer instead ("The user asks to ..."), at about
+    // the rate measured in ARCHITECTURE.md. TIERLM_INK_EMPTY_THINK=0: as before.
+    static const bool empty_think = [] { const char* e = std::getenv("TIERLM_INK_EMPTY_THINK"); return !(e && !std::strcmp(e, "0")); }();
+    if (think == 0 && empty_think) s += kModel + kThink + kEnd;
     return s;
 }
 
