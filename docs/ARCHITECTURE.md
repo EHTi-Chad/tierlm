@@ -959,6 +959,17 @@ and after the block the copies are mixed by a 2 x 2 matrix made doubly stochasti
 2 sigmoid(post) times the block's output. ggml's DeepSeek V4 hyper-connection ops do exactly this (its stream mixer
 taking 2 streams since tierlm's change 6 to ggml), so the whole step stays on the GPU: 96 mixing matrices a token.
 
+### Thinking off (0.9.7)
+
+Inkling 2's template turns thinking off with "Thinking effort level: 0"; Mini opens a thinking block all the same, so
+tierlm never picks that block's token with thinking off. Mini then sometimes wrote its reasoning into the answer
+("The user is asking me to review code, but then says ..."). Its first word is a near-tie between answering and
+reasoning, so small differences in the numbers decide it: with Mini UD-Q8_K_XL held to 16 GB of an RTX 5090, the first
+request after each of 2 loads did it (its first word comes from the prompt step), the same request again didn't (from
+a single-token step). Since 0.9.7 the model's turn starts with an empty thinking block, as Qwen's templates switch
+thinking off: 3 loads, 2 requests each, all 6 answered straight away, and 0 of 12 other replies reasoned in the answer.
+Thinking on is unchanged. `TIERLM_INK_EMPTY_THINK=0`: as before.
+
 ## Several conversations at once
 
 With `LoadOptions::parallel` > 1 the model holds several conversations and `eval_seqs` advances any of them in one

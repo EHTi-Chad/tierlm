@@ -274,6 +274,7 @@ See [BUILD.md](BUILD.md#running-the-tests).
 | `TIERLM_COLD_OFFLOAD_MIN=n` | Experts split between VRAM and RAM: the prompt batch size from which the GPU does the RAM experts' work too, copying them over for the batch (default 512 on a 24 GB card or more, 128 otherwise; 256 for layers whose RAM experts are streamed, since 0.9.4; ggml's rule, and tierlm's before 0.8.7, is 32) |
 | `TIERLM_LIVE_MARGIN=1.3` | Live hot experts: how much more an expert in RAM must be wanted than one in VRAM to replace it (times its score, + 0.5) |
 | `TIERLM_LIVE_SYNC=1` | Live hot experts: wait for each copy instead of queuing them all on the GPU (for comparison) |
+| `TIERLM_INK_EMPTY_THINK=0` | Inkling 2 with thinking off: no empty thinking block at the start of the model's turn, as before 0.9.7 (it sometimes reasoned in the answer) |
 | `TIERLM_LEND=0` | Models split by whole layers: a RAM layer's prompt work stays on the CPU, as before 0.9.7, instead of going to the GPU for prompt batches of 128 tokens or more (512 on a 24 GB card) when the RAM layers are pinned (Qwen3.8-27B Q6_K with 34 of 64 layers in RAM: 75 tok/s that way, 1,421 lent) |
 | `TIERLM_LIVE_PIN=0` | Live hot experts: stage the incoming experts in ordinary memory, one at a time, as before 0.9.7, instead of in pinned memory in batches copied by several threads (RTX 5090, Flash-Next: about 15 GB/s both ways before, 18 now) |
 | `TIERLM_NO_TIMES=1` | `tierlm-server`: no time (HH:MM:SS) in front of each line in its window (the page's console still shows it) |
