@@ -4929,6 +4929,24 @@ ggml_tensor* Model::ink_layers(ggml_context* c, Graph& g, ggml_tensor* x, int n_
         const int n_at = (int)idx->ne[0];
         ggml_tensor* kall = ggml_view_3d(c, S.k_cache, hd, kvh, n_at, S.k_cache->nb[1], S.k_cache->nb[2], 0);
         ggml_tensor* vall = ggml_view_3d(c, S.v_cache, hd, kvh, n_at, S.v_cache->nb[1], S.v_cache->nb[2], 0);
+        ggml_tensor* o = nullptr;
+        // Writing (a token or two, 0.9.7): flash attention, the bias by distance and the mask as one mask per head
+        // (ggml's vector kernel reads one since tierlm's change 7, docs/GGML_CHANGES.md), the cache read as it is.
+        // Worked out in the open, the scores, their softmax and the values turned back into numbers and transposed
+        // were all as long as the conversation, 48 times a word: Inkling 2 Mini, all in VRAM on an RTX 5090, wrote
+        // at 84 tok/s after a short question and 49 after a 2,800-token prompt.
+        // (CUDA's and the CPU's kernels read a mask per head; others may not, and would hand it to the CPU)
+        static const bool fa_off = std::getenv("TIERLM_INK_FA") && !std::strcmp(std::getenv("TIERLM_INK_FA"), "0");
+        const bool ink_fa = !fa_off && (gpus_.empty() || std::strncmp(ggml_backend_name(gpus_[0]), "CUDA", 4) == 0);
+        if (ink_fa && n_tok <= 2 && hd % 64 == 0 && hd <= 256 && n_at % 256 == 0) {
+            ggml_tensor* m = ggml_add(c, bias, ggml_cast(c, swa ? g.mask_swa : g.mask, GGML_TYPE_F32));   // [n_at, n_tok, nh]
+            m = ggml_cast(c, m, GGML_TYPE_F16);
+            ggml_tensor* fo = ggml_flash_attn_ext(c, ggml_permute(c, q, 0, 2, 1, 3), ggml_permute(c, kall, 0, 2, 1, 3),
+                                                  ggml_permute(c, vall, 0, 2, 1, 3), m, q_fold / std::sqrt((float)hd), 0.0f, 0.0f);
+            ggml_flash_attn_ext_add_sinks(fo, sinks0(nh));
+            ggml_flash_attn_ext_set_prec(fo, GGML_PREC_F32);
+            o = ggml_reshape_2d(c, fo, (int64_t)hd * nh, n_tok);                                     // [hd nh, n_tok]
+        } else {
         ggml_tensor* kq = ggml_mul_mat(c, ggml_permute(c, kall, 0, 2, 1, 3), ggml_permute(c, q, 0, 2, 1, 3));   // [n_at, n_tok, nh]
         ggml_mul_mat_set_prec(kq, GGML_PREC_F32);
         kq = ggml_add(c, ggml_scale(c, kq, q_fold / std::sqrt((float)hd)), bias);
@@ -4939,8 +4957,9 @@ ggml_tensor* Model::ink_layers(ggml_context* c, Graph& g, ggml_tensor* x, int n_
         // Inkling 2 took a 16-bit cache whatever was asked: 1.1 GB at 32K, which on an 8 GB card was four layers'
         // attention left in RAM.
         if (ggml_is_quantized(vall->type)) vall = ggml_cast(c, vall, GGML_TYPE_F32);
-        ggml_tensor* o = ggml_mul_mat(c, ggml_cont(c, ggml_permute(c, vall, 1, 2, 0, 3)), kq);      // [hd, n_tok, nh]
+        o = ggml_mul_mat(c, ggml_cont(c, ggml_permute(c, vall, 1, 2, 0, 3)), kq);                    // [hd, n_tok, nh]
         o = ggml_reshape_2d(c, ggml_cont(c, ggml_permute(c, o, 0, 2, 1, 3)), (int64_t)hd * nh, n_tok);
+        }
         o = ggml_mul(c, o, ggml_sigmoid(c, gp ? gp : ggml_mul_mat(c, L.ink_gate, in[0])));
         o = conv(ggml_mul_mat(c, L.wo, o), L.ink_aconv, nullptr, 2 * kvd);
         // ---- the residual: a block's first layer starts a new one (its input joins the blocks) ----
