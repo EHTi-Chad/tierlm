@@ -447,6 +447,9 @@ public:
     // keeps this many MB free (noted); 0: not seen. The server loads the model again when it is idle.
     int vram_short_mb() const { return vram_short_mb_; }
     bool flash_attn() const { return flash_attn_ && !hp_.ink; }   // (Inkling 2's attention has a bias per head and pair: worked out in the open)
+    // Inkling 2 writing a reply (0.9.7): flash attention with its bias by distance as a mask per head, on CUDA and the
+    // CPU (prompts still work it out in the open). What Model info and Copy specs say, from the same test ink_layers uses.
+    bool ink_fa() const;
     const char* kv_type() const;      // "f16", "f32", "q8_0", "q5_0" or "q4_0"
     int batch() const { return batch_; }
     // The most tokens a check of guesses can have (the token before them and the guesses) without taking more

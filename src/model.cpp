@@ -33,6 +33,12 @@ std::vector<std::string> supported_archs() { return std::vector<std::string>(std
 
 static constexpr int kGraphSize = 16384;
 
+bool Model::ink_fa() const {
+    // (CUDA's and the CPU's kernels read a mask per head; others may not, and would hand it to the CPU)
+    static const bool off = std::getenv("TIERLM_INK_FA") && !std::strcmp(std::getenv("TIERLM_INK_FA"), "0");
+    return hp_.ink && !off && (gpus_.empty() || std::strncmp(ggml_backend_name(gpus_[0]), "CUDA", 4) == 0);
+}
+
 uint64_t Model::ram_table_bytes() const {
     return tok_embd_ && tok_embd_->buffer && ggml_backend_buffer_is_host(tok_embd_->buffer) ? ggml_nbytes(tok_embd_) : 0;
 }
@@ -4935,10 +4941,7 @@ ggml_tensor* Model::ink_layers(ggml_context* c, Graph& g, ggml_tensor* x, int n_
         // Worked out in the open, the scores, their softmax and the values turned back into numbers and transposed
         // were all as long as the conversation, 48 times a word: Inkling 2 Mini, all in VRAM on an RTX 5090, wrote
         // at 84 tok/s after a short question and 49 after a 2,800-token prompt.
-        // (CUDA's and the CPU's kernels read a mask per head; others may not, and would hand it to the CPU)
-        static const bool fa_off = std::getenv("TIERLM_INK_FA") && !std::strcmp(std::getenv("TIERLM_INK_FA"), "0");
-        const bool ink_fa = !fa_off && (gpus_.empty() || std::strncmp(ggml_backend_name(gpus_[0]), "CUDA", 4) == 0);
-        if (ink_fa && n_tok <= 2 && hd % 64 == 0 && hd <= 256 && n_at % 256 == 0) {
+        if (ink_fa() && n_tok <= 2 && hd % 64 == 0 && hd <= 256 && n_at % 256 == 0) {
             ggml_tensor* m = ggml_add(c, bias, ggml_cast(c, swa ? g.mask_swa : g.mask, GGML_TYPE_F32));   // [n_at, n_tok, nh]
             m = ggml_cast(c, m, GGML_TYPE_F16);
             ggml_tensor* fo = ggml_flash_attn_ext(c, ggml_permute(c, q, 0, 2, 1, 3), ggml_permute(c, kall, 0, 2, 1, 3),

@@ -1398,6 +1398,10 @@ function tuneSummary(tps, quick, real, what) {
   return `<span>Fastest settings${how}: <b>${(+tps).toFixed(1)} tok/s in real use</b>, a 2,000-token prompt and a full reply. That's what chats with a long prompt run at.</span>` +
     `<div class="help" style="margin-top:4px">The settings were compared on three short test questions (${(+quick).toFixed(1)} tok/s for these, highlighted); a short chat runs nearer that. Code and repeated text are easier to guess ahead.</div>`;
 }
+// Flash attention as it runs (0.9.7): Inkling 2 uses it while writing, not while reading a prompt
+function faLabel(inf) {
+  return inf.flash_attn ? "on" : inf.flash_attn_writing ? "on while writing (prompts: off)" : "off";
+}
 function renderMove() {
   const sec = $("mvsec"), m = info && info.movement;
   if (!info || !info.loaded || !info.on_gpu || info.device_type === "igpu" || !m) { sec.hidden = true; return; }
@@ -1548,7 +1552,7 @@ async function loadInfo() {
   $("devmem").textContent = info.device + ": " + fmtGB(used) + " used of " + fmtGB(info.device_total) +
     " · weights " + fmtGB(w) + ", KV cache " + fmtGB(kv) +
     (info.device_type === "igpu" ? " · an integrated GPU shares system RAM, so its 'VRAM' is borrowed memory" : "") +
-    " · KV cache " + info.kv_type + ", flash attention " + (info.flash_attn ? "on" : "off") +
+    " · KV cache " + info.kv_type + ", flash attention " + faLabel(info) +
     (info.experts_used !== info.experts_default ? " · " + info.experts_used + " active experts (model default " + info.experts_default + ")" : "") +
     (rw > 0 && !info.all_on_gpu ? " · split between VRAM and RAM" : "") + (info.ssd_weights > 0 ? " and SSD" : "");
   const sw = info.ssd_weights || 0;
@@ -4238,7 +4242,7 @@ function specsData({ pc, inf }) {
     placement: placementOf(inf),
     expert_hits: inf.live && inf.live.picks > 0 ? Math.round(100 * inf.live.hits / inf.live.picks) + "% of expert picks from VRAM" : inf.hot_share > 0 ? Math.round(inf.hot_share * 100) + "% of expert work by the VRAM experts" : "",
     context: `${inf.ctx.toLocaleString()} tokens, KV cache ${inf.kv_type}`,
-    flash_attn: inf.flash_attn ? "on" : "off",
+    flash_attn: faLabel(inf),
     batch: inf.batch,
     threads: inf.on_gpu && inf.all_on_gpu ? "" : String(inf.threads),
     connections: inf.connections || 1,
