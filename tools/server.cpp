@@ -49,6 +49,7 @@
 #include "agent.h"
 #include "harmony.h"
 #include "inkling.h"
+#include "measure_text.h"
 #include "glm.h"
 #include "qwen.h"
 #include "messages.h"
@@ -2336,7 +2337,9 @@ int main(int argc, char** argv) {
             {"movement", [&] { const auto& m = eng.model->movement(); const auto& pl = eng.model->placement();
                                return json{{"moves", m.moves}, {"move_bytes", m.move_bytes}, {"move_ms", std::round(m.move_ms)},
                                            {"stream_steps", m.stream_steps}, {"stream_bytes", m.stream_bytes}, {"stream_ms", std::round(m.stream_ms)},
-                                           {"ram_weights", pl.cpu_weights}, {"ram_pinned", pl.pinned_weights},
+                                           // (the word table left out: it's always in RAM, and a word reads one row)
+                                           {"ram_weights", pl.cpu_weights - std::min<uint64_t>(pl.cpu_weights, eng.model->ram_table_bytes())},
+                                           {"ram_pinned", pl.pinned_weights - std::min<uint64_t>(pl.pinned_weights, eng.model->ram_table_bytes())},
                                            {"last", {{"moves", eng.last_moves}, {"bytes", eng.last_move_bytes}, {"ms", std::round(eng.last_move_ms)},
                                                      {"vram_pct", eng.last_vram_pct}}}}; }()},
             {"learned_tokens", [&] { double t = 0; for (float v : eng.usage) t += v; return hp.n_layer * hp.n_expert_used > 0 ? (long long)(t / (hp.n_layer * hp.n_expert_used)) : 0LL; }()},
@@ -2353,6 +2356,11 @@ int main(int argc, char** argv) {
                 const json ms = smodels();
                 if (!ms.contains(id) || !ms[id].contains("tuned")) return 0.0;
                 return ms[id]["tuned"].value("tps", 0.0);
+            }()},
+            {"tuned_real", [&] {                                     // (0.9.7: measured after a long prompt, see measure_real)
+                const json ms = smodels();
+                const std::string id = model_key(eng.path);
+                return ms.contains(id) && ms[id].contains("tuned") && ms[id]["tuned"].value("real_use", false);
             }()},
         };
         j["idle_eject_min"] = idle_minutes(); j["idle_fixed"] = a.idle_given;
@@ -3950,6 +3958,58 @@ int main(int argc, char** argv) {
         eng.cached.clear();
         return toks / std::max(secs, 1e-9);
     };
+    // Speed in real use (0.9.7), what Find the fastest settings reports: a code review of about 2,000 tokens of C++
+    // (measure_text.h), then a reply of n tokens timed, with `draft` guesses as measure() does. The short questions
+    // above compare settings fairly, but read at their best: some models write slower the longer the conversation is
+    // (Inkling 2 Mini, RTX 5090: Find the fastest settings said 84 tok/s, replies after a 2,800-token prompt ran 49).
+    // The prompt is cut to fit a small context. Answered once untimed first where the VRAM experts follow the
+    // conversation (as measure: they move in during the first reply). Returns 0 when it can't run.
+    auto measure_real = [&](int n, int draft) -> double {
+        std::string doc = tierlm_measure::review_code;
+        const int room = eng.model->max_ctx() - n - 256;
+        if (room < 512) return 0;
+        {   std::vector<int32_t> t = eng.tok.encode(doc);
+            if ((int)t.size() > room) { t.resize(room); doc = eng.tok.decode(t); } }
+        const json msgs = json::array({json{{"role", "user"}, {"content",
+            "Review this C++ code. List any bugs you find, then suggest three improvements:\n\n" + doc}}});
+        std::unique_ptr<Speculator> saved = std::move(eng.spec);
+        const int saved_seed = eng.seed;
+        if (draft > 0) eng.spec = eng.make_spec(draft);
+        eng.spec_changed();
+        eng.seed = 4242;
+        eng.learn = false;
+        double tps = 0;
+        try {
+            if (eng.model->live_hot() && !eng.model->live_frozen()) {
+                eng.model->reset(); eng.cached.clear();
+                generate(msgs, meas_sp, std::max(32, n / 2), {}, nullptr, nullptr);
+            }
+            eng.model->reset(); eng.cached.clear();
+            // Each word packed as the page's chat sends it (its text, speed and the experts each layer picked, as
+            // JSON), so that work is in the time as it is in a chat. (Drawing it is the browser's, on its own; a
+            // reply's speed is timed here, without it.)
+            const int L = eng.model->hparams().n_layer, K = eng.model->hparams().n_expert_used;
+            size_t packed = 0;
+            const Gen g = generate(msgs, meas_sp, n, {}, nullptr,
+                [&](const std::string& delta, double t, const std::vector<int32_t>& routing) {
+                    json picks = json::array();
+                    if (K > 0 && routing.size() >= (size_t)L * K)
+                        for (int l = 0; l < L; ++l)
+                            picks.push_back(std::vector<int32_t>(routing.begin() + (size_t)l * K, routing.begin() + (size_t)(l + 1) * K));
+                    packed += json({{"type", "token"}, {"text", delta}, {"tps", t}, {"n_past", tl_past}, {"routing", picks}}).dump().size();
+                    return true;
+                });
+            (void)packed;
+            if (g.n_gen >= 32) tps = (double)g.n_gen / std::max(g.gen_s, 1e-9);
+        } catch (...) { eng.spec = std::move(saved); eng.spec_changed(); eng.seed = saved_seed; eng.learn = true; throw; }
+        eng.learn = true;
+        eng.spec = std::move(saved);
+        eng.spec_changed();
+        eng.seed = saved_seed;
+        eng.model->reset();
+        eng.cached.clear();
+        return tps;
+    };
     // The API's starting values for a reply: tierlm's, without the repetition penalty (it harms code), then the
     // loaded model's recommended ones from its file.
     auto model_sampling = [&]() {
@@ -4360,6 +4420,15 @@ int main(int argc, char** argv) {
                     }
                 }
 
+                // ---- the winner in real use: a long prompt, then a full reply (see measure_real) ----
+                // What's saved and shown: the searches above compare settings with short questions, which some
+                // models answer much faster than they write after a real prompt.
+                double real = 0;
+                if (!status("Measuring the fastest settings in real use (a 2,000-token prompt, then a full reply)")) throw std::runtime_error("cancelled");
+                real = measure_real(512, draft);
+                if (real > 0 && !record("In real use: a 2,000-token code review, 512-token reply", json::object(), real))
+                    throw std::runtime_error("cancelled");
+
                 // ---- the winner: keep it loaded and remember it ----
                 eng.draft_max = draft > 0 ? draft : 0;
                 eng.spec.reset();
@@ -4387,13 +4456,15 @@ int main(int argc, char** argv) {
                 const std::time_t now = std::time(nullptr);
                 char when[32] = {0};
                 std::strftime(when, sizeof(when), "%Y-%m-%d %H:%M", std::localtime(&now));
-                saved["tuned"] = {{"tps", std::round(best * 10) / 10}, {"results", results}, {"when", when},
+                const double shown = real > 0 ? real : best;                   // (real use, else the short questions')
+                saved["tuned"] = {{"tps", std::round(shown * 10) / 10}, {"quick_tps", std::round(best * 10) / 10},
+                                  {"real_use", real > 0}, {"results", results}, {"when", when},
                                   {"version", TIERLM_VERSION}, {"pc", pc}};
                 std::lock_guard<std::recursive_mutex> sl(settings_mu);
                 settings["models"][id] = saved;
                 settings["last_model"] = id;
                 write_settings(a.settings, settings);
-                send({{"type", "done"}, {"tps", std::round(best * 10) / 10}, {"settings", saved}, {"results", results},
+                send({{"type", "done"}, {"tps", std::round(shown * 10) / 10}, {"settings", saved}, {"results", results},
                       {"all_on_gpu", eng.model && eng.model->placement().all_on_gpu()}});
             } catch (const std::exception& e) {
                 // Failed part-way: whatever split is loaded stays loaded (it works), with the threads asked for rather

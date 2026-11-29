@@ -393,6 +393,9 @@ public:
     // in: the copies run beside the GPU's work, so bytes over that time is what the step got, not the link's speed).
     struct Movement { long long moves = 0, stream_steps = 0; double move_bytes = 0, move_ms = 0, stream_bytes = 0, stream_ms = 0; };
     const Movement& movement() const { return movement_; }
+    // The word table's bytes when it's in RAM (it always is, by choice: a word reads one row), for Data movement:
+    // weights in RAM beyond it are the model's (0.9.7)
+    uint64_t ram_table_bytes() const;
     void reset_live_stats() { live_stats_ = LiveStats(); }
     bool live_hot() const { return !live_.empty(); }
     // Find the fastest settings: the VRAM experts held where they are (frozen, a live load serves as the fixed set the

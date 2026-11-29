@@ -2161,6 +2161,9 @@ let slowNoted = "";
 async function checkSpeed(ev) {
   const tuned = info?.tuned_tps || 0;
   if (!tuned || ev.n_gen < 64 || ev.gen_tps >= 0.6 * tuned || slowNoted === info.path) return;
+  // Measured before 0.9.7, with short questions only: replies after a long prompt are slower than that for some
+  // models (Inkling 2: by almost half), so no note for those. Run Find the fastest settings again to compare.
+  if (!info.tuned_real && (ev.n_prompt || 0) + (ev.reused || 0) > 1000) return;
   slowNoted = info.path;
   let free = 0;
   try { free = (await (await api("/api/info")).json()).ram_free || 0; } catch (e) {}

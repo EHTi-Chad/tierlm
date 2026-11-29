@@ -33,6 +33,10 @@ std::vector<std::string> supported_archs() { return std::vector<std::string>(std
 
 static constexpr int kGraphSize = 16384;
 
+uint64_t Model::ram_table_bytes() const {
+    return tok_embd_ && tok_embd_->buffer && ggml_backend_buffer_is_host(tok_embd_->buffer) ? ggml_nbytes(tok_embd_) : 0;
+}
+
 Model::~Model() {
     release_pending();
     if (stream_.copy) ggml_backend_synchronize(stream_.copy);
