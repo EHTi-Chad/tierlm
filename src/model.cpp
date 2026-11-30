@@ -2714,6 +2714,7 @@ void Model::pin_cpu_layers(const Graph& g, ggml_backend_sched* sc) {
     static const bool lend_off = std::getenv("TIERLM_LEND") && !std::strcmp(std::getenv("TIERLM_LEND"), "0");
     const bool lend = !lend_off && gpus_.size() == 1 && place_.pinned_weights > 0 &&
                       g.n_tok >= std::max(offload_batch, cold_offload_min_);
+    if (lend) g.lent_bytes = (double)(place_.cpu_weights - std::min<uint64_t>(place_.cpu_weights, ram_table_bytes()));   // (Data movement)
     // A view computes nothing: it is its source's memory, so it can only be where its source is. A layer that takes a
     // view of what another device holds or made must not pin it (Inkling 2's depth mixers reshape every earlier
     // block's output and the embedding's, and take columns of query tables that are weights of the whole model):
@@ -3950,6 +3951,8 @@ ggml_tensor* Model::ffn_block(ggml_context* c, Graph& g, const Layer& L, ggml_te
             ggml_tensor* g_c  = streamed ? (*sl)[1] : L.gate_xc;
             ggml_tensor* u_c  = streamed ? (*sl)[2] : L.up_xc;
             ggml_tensor* d_c  = streamed ? (*sl)[3] : L.down_xc;
+            if (cold_gpu && !streamed)                                   // (handed over by the scheduler: counted for Data movement)
+                for (ggml_tensor* t : {gu_c, g_c, u_c, d_c}) if (t) g.lent_bytes += (double)ggml_nbytes(t);
             ggml_tensor* ids_c  = remap(L.map_cold, L.down_xc, cold_gpu);
             ggml_tensor* ids_h  = remap(L.map_hot, L.down_xh, true);
             if (cold_skip_ > 0.0f && !cold_gpu) {
@@ -6598,6 +6601,12 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
         ggml_backend_synchronize(stream_.copy);
         movement_.stream_steps++;
         movement_.stream_bytes += stream_sent_;
+        movement_.stream_ms += std::chrono::duration<double, std::milli>(clk::now() - t_stream).count();
+    } else if (computed && g.lent_bytes > 0) {
+        // Handed to the GPU by the scheduler (a RAM layer's work, or RAM experts outside the stream): counted as a
+        // long prompt's data too, over the step's time (the copies run alongside the GPU's work)
+        movement_.stream_steps++;
+        movement_.stream_bytes += g.lent_bytes;
         movement_.stream_ms += std::chrono::duration<double, std::milli>(clk::now() - t_stream).count();
     }
     stream_on_ = false;

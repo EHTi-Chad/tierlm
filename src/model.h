@@ -536,6 +536,7 @@ private:
         std::vector<std::pair<ggml_tensor*, int>> owner;   // every op tensor of each layer, with its layer
         std::vector<ggml_tensor*> cpu_ops;       // small ops that must run on the CPU (hot-expert bookkeeping)
         std::vector<std::pair<ggml_tensor*, int>> stream_marks;   // streamed prompt batch: each split layer's RAM experts' result, its turn
+        mutable double lent_bytes = 0;           // (0.9.7) RAM weights the scheduler copies to the GPU this step, for Data movement
         // inputs made with the graph (DeepSeek V4: which ring rows and entries each step reads and writes, masks)
         std::vector<std::pair<ggml_tensor*, std::vector<int32_t>>> in_i32;
         std::vector<std::pair<ggml_tensor*, std::vector<float>>> in_f32;

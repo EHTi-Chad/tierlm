@@ -2296,7 +2296,7 @@ int main(int argc, char** argv) {
             {"device_free", free}, {"device_total", total},
             {"kv_type", eng.model->kv_type()}, {"flash_attn", eng.model->flash_attn()}, {"flash_attn_writing", eng.model->ink_fa()}, {"load_s", eng.load_s},
             {"batch", eng.model->batch()}, {"experts_default", eng.model->experts_default()}, {"seed", eng.seed},
-            {"vram_weights", eng.model->placement().gpu_weights}, {"ram_weights", eng.model->placement().cpu_weights},
+            {"vram_weights", eng.model->placement().gpu_weights}, {"ram_weights", eng.model->placement().cpu_weights}, {"ram_table", eng.model->ram_table_bytes()},
             {"kv_on_gpu", eng.model->placement().kv_on_gpu}, {"all_on_gpu", eng.model->placement().all_on_gpu()}, {"attn_gpu", eng.model->placement().attn_gpu},
             {"ffn_gpu", eng.model->placement().ffn_gpu}, {"kv_gpu_layers", eng.model->placement().kv_gpu_layers},
             {"split_mode", eng.model->placement().mode},

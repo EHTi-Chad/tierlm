@@ -1529,7 +1529,9 @@ async function loadInfo() {
   $("ctxbig").title = info.ctx.toLocaleString() + " tokens of context";
   setContext(info.n_past);
   const w = info.weights_bytes, kv = info.kv_bytes;
-  const vw = info.vram_weights || 0, rw = info.ram_weights || 0;
+  // RAM's weights beyond the word table (0.9.7): the table is always in RAM by choice, a word reads one row of it,
+  // and it isn't computed with; counted as the model's, the tiles said "0 of 24 expert layers, computed by the CPU".
+  const table = info.ram_table || 0, vw = info.vram_weights || 0, rw = Math.max(0, (info.ram_weights || 0) - table);
   const what = n => E ? n + " of " + L + " expert layers" : n + " of " + L + " feed-forward layers";
   if (info.on_gpu) {
     const kvv = kv * (info.kv_gpu_layers || 0) / L, kvr = kv - kvv;
@@ -1540,8 +1542,8 @@ async function loadInfo() {
       : hotN > 0 && !layersMode ? "attention " + info.attn_gpu + "/" + L + ", the " + hotN.toLocaleString() + " busiest experts" + (info.kv_on_gpu ? " + KV cache" : "")
       : layersMode ? info.ffn_gpu + " of " + L + " layers + their KV cache"
       : "attention " + info.attn_gpu + "/" + L + ", " + what(info.ffn_gpu) + (info.kv_on_gpu ? " + KV cache" : "");
-    $("t-ram").textContent = fmtGB(rw + kvr);
-    $("t-ram-sub").textContent = rw <= 0 ? "spill-over tier (not needed)"
+    $("t-ram").textContent = fmtGB(rw + table + kvr);
+    $("t-ram-sub").textContent = rw <= 0 ? (table > 0 ? "the word table: a word reads one row of it" : "spill-over tier (not needed)")
       : hotN > 0 && !layersMode ? "the other " + (L * E - hotN).toLocaleString() + " experts" + (kvr > 0 ? " + KV cache" : "") + ", computed by the CPU"
       : (layersMode ? (L - info.ffn_gpu) + " of " + L + " layers" + (kvr > 0 ? " + their KV cache" : "") : what(L - info.ffn_gpu) + (kvr > 0 ? " + KV cache" : "")) + ", computed by the CPU";
   } else {
@@ -4216,7 +4218,7 @@ function placementOf(inf) {
   } else {
     vin = `${inf.ffn_gpu}/${inf.layers} layers` + (kv ? " + " + kv : "");
     rin = `${inf.layers - inf.ffn_gpu}/${inf.layers} layers`;
-    short = "whole layers in RAM";
+    short = `${inf.layers - inf.ffn_gpu} of ${inf.layers} layers in RAM`;
   }
   const ssd = inf.ssd_weights > 0 ? `${gbs(inf.ssd_weights)} (${inf.ssd_layers} ${moe ? "expert " : ""}layers${inf.ssd_file ? ", " + inf.ssd_file : ""})` : "";
   return { short: short + (inf.ssd_weights > 0 ? " + SSD" : ""), vram: `${gbs(inf.vram_weights || 0)} (${vin})`, ram: inf.ram_weights > 0 ? `${gbs(inf.ram_weights)} (${rin})` : "", ssd };
@@ -4312,7 +4314,7 @@ function specsMarkdown(sp) {
 function moveRows(inf) {
   const m = inf && inf.movement, r = [], rate = (b, ms) => (b / 1e9 / (ms / 1000)).toFixed(1) + " GB/s";
   if (m && m.moves > 0 && m.move_ms > 0) r.push(["Experts moved into VRAM", `${m.moves.toLocaleString()} since loading, ${(m.move_bytes / 1e9).toFixed(1)} GB both ways, ${rate(m.move_bytes, m.move_ms)}`]);
-  if (m && m.stream_steps > 0 && m.stream_ms > 0) r.push(["Long prompts' RAM experts", `${(m.stream_bytes / 1e9).toFixed(1)} GB sent in ${m.stream_steps} steps, ${rate(m.stream_bytes, m.stream_ms)} with the GPU working alongside`]);
+  if (m && m.stream_steps > 0 && m.stream_ms > 0) r.push([`Long prompts' RAM ${inf.experts > 0 ? "experts" : "weights"}`, `${(m.stream_bytes / 1e9).toFixed(1)} GB sent in ${m.stream_steps} steps, ${rate(m.stream_bytes, m.stream_ms)} with the GPU working alongside`]);
   if (linkLast && linkLast.ok) r.push(["Link test (RAM to card)", `${linkLast.to_card.toFixed(1)} GB/s pinned, ${linkLast.to_card_plain.toFixed(1)} GB/s ordinary memory, ${linkLast.pieces_queued.toFixed(1)} GB/s in 2 MB pieces`]);
   return r;
 }
