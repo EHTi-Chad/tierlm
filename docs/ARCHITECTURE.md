@@ -648,6 +648,10 @@ for the reply. Qwen3.8-27B Q6_K on an RTX 5090 held to 12 GB (34 of 64 layers in
 | only their products with weights handed to the GPU | 229 tok/s |
 | all their work handed to the GPU | 1,421 tok/s |
 
+With too little RAM to pin the RAM layers (pinning wants 8 GB to spare), they are lent from ordinary memory, copied at
+the driver's staging speed, and kept in the file's layout rather than repacked for the CPU, since the GPU can't read a
+repacked tensor. Before that change, Qwen3.8-27B Q8_0 on a 16 GB RTX 5080 with 31 GB of RAM read prompts at 20 tok/s.
+
 All three answered the same question about the prompt with the same facts. On a 16 GB RTX 5080 (Qwen3.8-27B Q8_0, 35
 layers in RAM) 0.9.6 read a 2,212-token prompt at 19 tok/s.
 

@@ -1627,13 +1627,20 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         const bool room = m->place_.ram_free >= m->place_.ram_need + ((uint64_t)8 << 30);
         const bool want = e ? std::strcmp(e, "0") != 0 && cuda : cuda && room && !on_cpu.empty() && !m->integrated_gpu();
         if (want) pin_buft = ggml_backend_dev_host_buffer_type(gd);
+        // Too little RAM to pin them (the RTX 5080 PC with 31 GB, Qwen3.8-27B Q8_0: 15.9 GB of layers in RAM), a layer
+        // split still lends its RAM layers' prompt work to the card (pin_cpu_layers): the copies come from ordinary
+        // memory, at the driver's staging speed instead of PCIe's, but a prompt read on the CPU was 20 tok/s. So the
+        // weights stay in the file's layout here too (the card can't read a repacked tensor). TIERLM_LEND=0: as before.
+        const char* le = std::getenv("TIERLM_LEND");
+        m->lend_plain_ = !want && cuda && G == 1 && !m->integrated_gpu() && !on_cpu.empty() &&
+                         m->place_.mode == "layers" && !(le && !std::strcmp(le, "0"));
     }
     // ... and then not repacked for the CPU (below): the GPU can't read a repacked tensor, so it can't take over the
     // RAM weights' work for a prompt. gpt-oss-120b on the RTX 5090 (38 GB of experts in RAM), a 32K prompt: 240 tok/s
     // repacked (all of it on the CPU), 2,149 pinned in the file's layout; replies 41 tok/s against 39-40.
     std::vector<ggml_tensor*> on_repack;
     ggml_backend_buffer_type_t repack_buft = nullptr;
-    if (opt.repack && !std::getenv("TIERLM_NO_REPACK") && !pin_buft) {
+    if (opt.repack && !std::getenv("TIERLM_NO_REPACK") && !pin_buft && !m->lend_plain_) {
         ggml_backend_dev_t cdev = ggml_backend_get_device(m->cpu_);
         auto get_extra = (ggml_backend_dev_get_extra_bufts_t)ggml_backend_reg_get_proc_address(
             ggml_backend_dev_backend_reg(cdev), "ggml_backend_dev_get_extra_bufts");
@@ -1688,12 +1695,15 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
                 std::strcmp(ggml_backend_buffer_name(m->wbufs_.back()), ggml_backend_buft_name(pin_buft)) != 0 ? 0 : m->place_.cpu_weights - before;
             std::fprintf(stderr, "RAM: %.1f GB of weights %s\n", (m->place_.cpu_weights - before) / 1e9,
                          m->place_.pinned_weights ? "pinned" : "in ordinary memory (pinning failed)");
+            if (!m->place_.pinned_weights && m->place_.mode == "layers" && G == 1) m->lend_plain_ = !std::getenv("TIERLM_LEND") || std::strcmp(std::getenv("TIERLM_LEND"), "0") != 0;
             on_cpu.clear();
             // Prompt batch size "auto" (0): 2,048 when the RAM weights are pinned, so a long prompt goes in batches big
             // enough for the GPU to take over their work (from cold_offload_min_ tokens); 256 otherwise.
             if (opt.batch <= 0 && m->place_.pinned_weights > 0 && !hp.ink) m->batch_ = std::min(2048, std::max(256, max_ctx));   // (Inkling 2: see batch_span_)
         }
         alloc(cpu_buft, on_cpu, m->place_.cpu_weights);
+        // (lend_plain_, above: the same prompt batches as pinned weights, so the RAM layers are copied over fewer times)
+        if (m->lend_plain_ && opt.batch <= 0 && !hp.ink) m->batch_ = std::min(2048, std::max(256, max_ctx));
         if (!on_repack.empty()) alloc(repack_buft, on_repack, m->place_.cpu_weights);
     }
     m->place_.repacked = (int)on_repack.size();
@@ -2712,7 +2722,7 @@ void Model::pin_cpu_layers(const Graph& g, ggml_backend_sched* sc) {
     // weights handed over (the rest of the layer stayed on the CPU); 1,421 all of it. TIERLM_LEND=0: as before.
     static const int offload_batch = [] { const char* e = getenv("GGML_OP_OFFLOAD_MIN_BATCH"); return e ? atoi(e) : 32; }();
     static const bool lend_off = std::getenv("TIERLM_LEND") && !std::strcmp(std::getenv("TIERLM_LEND"), "0");
-    const bool lend = !lend_off && gpus_.size() == 1 && place_.pinned_weights > 0 &&
+    const bool lend = !lend_off && gpus_.size() == 1 && (place_.pinned_weights > 0 || lend_plain_) &&
                       g.n_tok >= std::max(offload_batch, cold_offload_min_);
     if (lend) g.lent_bytes = (double)(place_.cpu_weights - std::min<uint64_t>(place_.cpu_weights, ram_table_bytes()));   // (Data movement)
     // A view computes nothing: it is its source's memory, so it can only be where its source is. A layer that takes a
