@@ -40,6 +40,48 @@ experts. tierlm runs Unsloth's files and llama.cpp's layout (`inkling2_loop`), w
 
 Thinking off, measured on finished replies of up to 500 tokens of C++. Next for both: reading images.
 
+### New in 0.9.7: dense models half in RAM read prompts up to 33× faster, Inkling 2 writes faster at long context, see what moves between RAM and the card
+
+- **Dense models that don't fit in VRAM read long prompts on the card.** Split by whole layers, the layers in RAM used
+  to read a prompt on the CPU. For big prompt batches their work now goes to the GPU, which copies their weights over
+  (from pinned memory where there's RAM to spare, from ordinary memory otherwise). Qwen3.8-27B Q8_0 on a 16 GB RTX
+  5080 (37 of 64 layers in RAM), a 2,212-token prompt: **19 to 663 tok/s**, the first word after 3.8 s instead of
+  about 2 minutes; replies unchanged (8.0 to 9.1 tok/s, every word reads 16 GB from RAM). Qwen3.8-27B Q6_K on an RTX
+  5090 held to 12 GB (34 of 64 layers in RAM), 1,739 tokens: **75 to 1,421 tok/s**.
+- **Inkling 2 writes with flash attention**, its bias by distance given to it as a mask per head (a small change to
+  ggml's CUDA kernel, [docs/GGML_CHANGES.md](docs/GGML_CHANGES.md) change 7). Inkling 2 Mini UD-Q8_K_XL all in VRAM
+  on an RTX 5090, after a 2,800-token prompt: **48.7-50.5 to 76.2-77.2 tok/s**. After a 108,613-token prompt
+  (128K context) it writes at 51.0 tok/s and still answers questions about the start, middle and end of it
+  correctly. Reading a prompt that long takes 5.6 minutes (321 tok/s): flash attention for Inkling's prompts is next.
+- **Inkling 2 on 16 GB cards**: a long prompt streams its RAM experts to the card a pass of the loop at a time.
+  Inkling 2 Mini Q4_K_M on an RTX 5080 (experts in RAM, VRAM experts following the conversation), a 2,799-token
+  prompt: reading **351 to 588 tok/s**, writing **35.6 to 46.7 tok/s**.
+- **Inkling 2, thinking off, stays off**: the model's turn starts with an empty thinking block, as its makers' format
+  does. Before, it sometimes reasoned inside its answer.
+- **A tip when the context memory is costing you layers.** With a 16-bit context memory and layers left in RAM,
+  Model info says how many layers an 8-bit one would bring back to VRAM, with a button that loads it that way.
+  Qwen3.8-27B Q3_K_S on the RTX 5080 at 64K context: 12 of 64 layers in RAM and **26.3 tok/s**; after the switch, 3
+  feed-forward layers in RAM and **50.6 tok/s**.
+- **Data movement**: Model info shows what crosses between RAM and the graphics card and how fast (weights left in
+  RAM, long prompts' copies, experts moved into VRAM as you chat), and **Test the link** measures what this PC's
+  connection can do, to set beside it. Experts moved into VRAM now go in batches through pinned memory, copied by
+  several threads.
+- **Find the fastest settings reports real use**: after comparing settings on short questions, it measures the winner
+  after a 2,000-token prompt with a long reply, and saves that. The results say which number is which. In our tests
+  it landed within 1 to 18% of real chats, because how well guesses land changes over a reply; a new way to measure,
+  from the cost of a step and how often guesses land over a whole reply, is next.
+- **Copy one line** sits beside the newest reply's speeds, so it can be copied from other devices too. It names prompt
+  lookup when that's the only guessing on ("prompt lookup 6", not "no speculation").
+- **Labels fixed**: the word table (looked up one row per word) no longer counts as the model's weights in RAM; "N of
+  M layers in RAM"; a dense model's attention-in-VRAM split says feed-forward layers, not experts; a first message
+  too long for the context says by how much.
+- **tierlm never runs a model's chat template code.** It reads a template only to tell which chat format the model
+  uses, then builds the prompt itself, so a malicious or overgrown template can't run code or add hidden
+  instructions.
+
+Measured on an RTX 5090 32 GB, Ryzen 9 9950X3D, 64 GB DDR5-6000, Windows 11, and an RTX 5080 16 GB, Ryzen 7 9800X3D,
+32 GB, Windows 11; 64K context unless said, finished replies to a code review prompt, thinking off.
+
 ### New in 0.9.6: long prompts stay on the card, long conversations cost less, see what other apps are getting
 
 - **Fixed: long prompts could run the card out of memory, and everything after them crawled.** tierlm keeps VRAM
@@ -943,6 +985,9 @@ Details and options: [docs/TOOLS.md](docs/TOOLS.md).
 - [x] DeepSeek V4 Flash, early (0.9.0)
 - [x] DeepSeek V4: its stream mixing on the GPU (ggml's fused hyper-connection ops)
 - [ ] DeepSeek V4: tool calls in its own format
+- [ ] Find the fastest settings from a step's measured cost and how often guesses land over a whole reply (0.9.8)
+- [ ] Block drafters (DFlash, DSpark and the like) found and fetched with their model and used only where they're faster (0.9.8)
+- [ ] Inkling 2: flash attention for prompts (0.9.8)
 
 ## Credits and licence
 
