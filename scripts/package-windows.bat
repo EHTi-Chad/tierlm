@@ -32,6 +32,8 @@ rem CUDA architectures for the full build. Volta (the V100) needs CUDA 12.8 or 1
 rem release stops here rather than ship without it. A developer build (version "dev") on CUDA 13 leaves the V100 out.
 rem (Worked out here, outside the bracketed block below: batch reads a whole block before running any of it.)
 set "ARCHS=70;75;86;89;120"
+rem A test build may name fewer (TIERLM_CUDA_ARCHS, e.g. "86;89;120"): quicker to build, for the cards it's tried on
+if defined TIERLM_CUDA_ARCHS if /i "%VER:~-3%"=="dev" set "ARCHS=%TIERLM_CUDA_ARCHS%"
 if /i not "%FLAVOR%"=="full" goto archs_done
 nvcc --version | findstr /c:"release 12.8" /c:"release 12.9" >nul
 if errorlevel 1 goto archs_cuda13
