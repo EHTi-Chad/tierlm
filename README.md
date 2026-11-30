@@ -80,7 +80,7 @@ Thinking off, measured on finished replies of up to 500 tokens of C++. Next for 
   instructions.
 
 Measured on an RTX 5090 32 GB, Ryzen 9 9950X3D, 64 GB DDR5-6000, Windows 11, and an RTX 5080 16 GB, Ryzen 7 9800X3D,
-32 GB, Windows 11; 64K context unless said, finished replies to a code review prompt, thinking off.
+32 GB DDR5-6000, Windows 11; 64K context unless said, finished replies to a code review prompt, thinking off.
 
 ### New in 0.9.6: long prompts stay on the card, long conversations cost less, see what other apps are getting
 
