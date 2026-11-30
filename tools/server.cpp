@@ -3966,11 +3966,10 @@ int main(int argc, char** argv) {
     // conversation (as measure: they move in during the first reply). Returns 0 when it can't run.
     auto measure_real = [&](int n, int draft) -> double {
         std::string doc = tierlm_measure::review_code;
-        const int room = eng.model->max_ctx() - std::min(n, 2048) - 256;   // (a short context: less of the code)
+        const int room = eng.model->max_ctx() - n - 256;
         if (room < 512) return 0;
         {   std::vector<int32_t> t = eng.tok.encode(doc);
-            if ((int)t.size() > room) { t.resize(room); doc = eng.tok.decode(t); }
-            n = std::min(n, eng.model->max_ctx() - (int)t.size() - 256); }   // (the reply: what's left of the context)
+            if ((int)t.size() > room) { t.resize(room); doc = eng.tok.decode(t); } }
         const json msgs = json::array({json{{"role", "user"}, {"content",
             "Review this C++ code. List any bugs you find, then suggest three improvements:\n\n" + doc}}});
         std::unique_ptr<Speculator> saved = std::move(eng.spec);
@@ -3983,7 +3982,7 @@ int main(int argc, char** argv) {
         try {
             if (eng.model->live_hot() && !eng.model->live_frozen()) {
                 eng.model->reset(); eng.cached.clear();
-                generate(msgs, meas_sp, std::clamp(n / 2, 32, 512), {}, nullptr, nullptr);   // (the live experts settle in)
+                generate(msgs, meas_sp, std::max(32, n / 2), {}, nullptr, nullptr);
             }
             eng.model->reset(); eng.cached.clear();
             // Each word packed as the page's chat sends it (its text, speed and the experts each layer picked, as
@@ -4425,15 +4424,14 @@ int main(int argc, char** argv) {
                 // What's saved and shown: the searches above compare settings with short questions, which some
                 // models answer much faster than they write after a real prompt.
                 double real = 0;
-                // The whole reply, to its end, as in a chat: a reply cut short measured the wrong part of it. Inkling 2
-                // Mini, 512 tokens: 58.8 tok/s, the same review's full answer (1,876 tokens) 50.5; Qwen3.8-27B Q8_0 on an
-                // RTX 5080 with speculative decoding, 512 tokens: 7.5, a full answer 9.1 (its list of bugs is hard to guess
-                // ahead, the code it rewrites after that easy). 8,192 tokens at most, only for a reply that never ends.
-                const int n_real = 8192;
-                if (!status("Measuring the fastest settings in real use (a 2,000-token code review, then the whole reply)"))
-                    throw std::runtime_error("cancelled");
+                // The reply as long as real ones (about 20 s of writing, 512 to 2,048 tokens): a 512-token reply
+                // measured Inkling 2 Mini at 58.8 tok/s, and the same review's full answer (1,876 tokens) ran 50.5.
+                const int n_real = std::clamp((int)std::lround(best * 20), 512, 2048);
+                if (!status("Measuring the fastest settings in real use (a 2,000-token prompt, then a reply of up to " +
+                            std::to_string(n_real) + " tokens)")) throw std::runtime_error("cancelled");
                 real = measure_real(n_real, draft);
-                if (real > 0 && !record("In real use: a 2,000-token code review, then the whole reply", json::object(), real))
+                if (real > 0 && !record("In real use: a 2,000-token code review, then the reply (up to " + std::to_string(n_real) + " tokens)",
+                                        json::object(), real))
                     throw std::runtime_error("cancelled");
 
                 // ---- the winner: keep it loaded and remember it ----
