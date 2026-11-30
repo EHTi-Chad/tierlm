@@ -3070,6 +3070,7 @@ $("tunebtn").onclick = async () => {
     if (st.multi_gpu === false) parts.push("only the first graphics card");
     if ((st.connections || 1) > 1) parts.push(st.connections + " connections");
     if (fin.all_on_gpu) parts.push("all on the GPU");
+    else if (st.split_mode === "experts" && !(selModel && selModel.experts > 0)) parts.push("GPU + RAM, attention in VRAM, feed-forward layers split");
     else if (st.split_mode === "experts") parts.push(st.live_experts ? "GPU + RAM, experts in RAM, VRAM experts following the conversation" : st.hot_experts ? "GPU + RAM, experts in RAM, busiest experts in VRAM" : "GPU + RAM, experts in RAM"); else if (st.split_mode === "layers") parts.push("GPU + RAM, split by whole layers");
     if (!fin.all_on_gpu) parts.push(st.threads + " CPU threads");
     parts.push(st.speculative ? "speculative decoding, " + st.draft_max + (st.draft_max === 1 ? " guess" : " guesses") + " per check" : "no speculative decoding");
@@ -4214,7 +4215,12 @@ function placementOf(inf) {
       : fullLayers > 0 ? `experts of ${fullLayers}/${inf.layers} layers` : "";
     vin = ["attention", kv, ex].filter(Boolean).join(" + ");
     rin = inf.hot_experts > 0 || fullLayers > 0 ? "the rest of the experts" : "experts";
-    short = inf.live_experts ? "experts in RAM, VRAM experts following the conversation" : inf.hot_experts > 0 ? "experts in RAM, busiest in VRAM" : "experts in RAM";
+    // (a dense model has no experts: the same split keeps attention in VRAM and some feed-forward layers in RAM)
+    if (!moe) {
+      vin = ["attention", kv, `feed-forward of ${fullLayers}/${inf.layers} layers`].filter(Boolean).join(" + ");
+      rin = `feed-forward of ${inf.layers - fullLayers}/${inf.layers} layers`;
+      short = `${inf.layers - fullLayers} of ${inf.layers} feed-forward layers in RAM`;
+    } else short = inf.live_experts ? "experts in RAM, VRAM experts following the conversation" : inf.hot_experts > 0 ? "experts in RAM, busiest in VRAM" : "experts in RAM";
   } else {
     vin = `${inf.ffn_gpu}/${inf.layers} layers` + (kv ? " + " + kv : "");
     rin = `${inf.layers - inf.ffn_gpu}/${inf.layers} layers`;

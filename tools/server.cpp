@@ -4171,6 +4171,9 @@ int main(int argc, char** argv) {
                 const char* mode_label[] = {"GPU + RAM, split by whole layers", "GPU + RAM, experts in RAM",
                                             "GPU + RAM, experts in RAM, busiest experts in VRAM",
                                             "GPU + RAM, experts in RAM, VRAM experts following the conversation"};
+                // (a dense model has no experts: its "experts" split keeps attention in VRAM and part of the
+                // feed-forward layers in RAM, and says so)
+                if (info.value("experts", 0) <= 0) mode_label[1] = "GPU + RAM, attention in VRAM, feed-forward layers split";
                 std::string mode_text;                        // the split chosen so far, for the later rows
                 if (!status("Loading the model")) throw std::runtime_error("cancelled");
                 // (the first load is the first split measured: experts in RAM for a mixture-of-experts model, whole
