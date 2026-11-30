@@ -1392,11 +1392,31 @@ $("kvhintbtn").onclick = async () => {
 // What Find the fastest settings' numbers mean (0.9.7): settings are compared on short questions (the highlighted
 // line is the winner among them); the winner is then measured in real use (a long prompt, then a full reply), and
 // that's the number saved and shown. Results saved by earlier versions have only the short questions'.
-function tuneSummary(tps, quick, real, what) {
+// n: how many settings were compared (the numbered list; the real-use measurement isn't one of them); spec: the
+// winner guesses ahead (speculative decoding); one: the words for the only way to run it, when n is 1.
+function tuneSummary(tps, quick, real, what, n, spec, one) {
   const how = what ? ` with ${esc(what)}` : "";
-  if (!real) return `<span>Fastest: <b>${(+tps).toFixed(1)} tok/s</b>${how}.</span><div class="help" style="margin-top:4px">Measured on three short test questions: replies after a long prompt can be slower (run it again with this tierlm to measure real use too).</div>`;
-  return `<span>Fastest settings${how}: <b>${(+tps).toFixed(1)} tok/s in real use</b>, a 2,000-token prompt and a full reply. That's what chats with a long prompt run at.</span>` +
-    `<div class="help" style="margin-top:4px">The settings were compared on three short test questions (${(+quick).toFixed(1)} tok/s for these, highlighted); a short chat runs nearer that. Code and repeated text are easier to guess ahead.</div>`;
+  const f = v => (+v).toFixed(1);
+  if (!real) return `<span>Fastest: <b>${f(tps)} tok/s</b>${how}.</span><div class="help" style="margin-top:4px">Measured on three short test questions: replies after a long prompt can be slower (run it again with this tierlm to measure real use too).</div>`;
+  const both = `<b>${f(tps)} tok/s</b> after a 2,000-token prompt (a code review, then a long reply); ${f(quick)} on three short test questions`;
+  if (n <= 1) return `<span>${esc(one || "There was only one way to run this model here")}. ${both}.</span>`;
+  let notes = [`The settings in the list were compared on the short test questions; the highlighted one was fastest, then measured after a long prompt.`];
+  if (+quick > +tps * 1.05) notes.push("A short chat runs nearer the short questions' speed.");
+  if (spec) notes.push("Speculative decoding guesses words ahead, so replies with code or text from the prompt run faster than others.");
+  return `<span>Fastest settings${how}: ${both}.</span><div class="help" style="margin-top:4px">${notes.join(" ")}</div>`;
+}
+// The list of compared settings (numbered; the real-use measurement goes in the summary instead) and, when only one
+// setting could be tried, why: the summary says it and the list is left out.
+function tuneRows(list, results) {
+  const rows = (results || []).filter(r => !/^In real use/.test(r.label || ""));
+  list.innerHTML = "";
+  list.hidden = rows.length <= 1;
+  const lis = rows.map(r => { const li = document.createElement("li"); li.innerHTML = `${esc(r.label || "")}: <b>${(+r.tps || 0).toFixed(1)}</b> tok/s`; li.dataset.tps = r.tps; list.appendChild(li); return li; });
+  return { lis, n: rows.length, one: rows.length === 1 ? oneWay(rows[0].label || "") : "" };
+}
+function oneWay(label) {
+  if (/^All on the GPU, no speculative decoding/i.test(label)) return "Runs all on the GPU, the only way here: it fits on the card, and this model has no draft layer to guess ahead with";
+  return "Only one setting could be tried here: " + label;
 }
 // Flash attention as it runs (0.9.7): Inkling 2 uses it while writing, not while reading a prompt
 function faLabel(inf) {
@@ -1913,7 +1933,7 @@ async function streamReply(useWs) {
           }
           onDone(ev);
         }
-        else if (ev.type === "error" && ev.code === "context_full") { lastFull = "full"; }
+        else if (ev.type === "error" && ev.code === "context_full") { lastFull = "full"; fullNeed = ev.tokens || 0; }
         else if (ev.type === "error") throw new Error(ev.message);
       }
     }
@@ -2045,7 +2065,7 @@ function showNoTools() {
 // ---------- long conversations: the archive ----------
 // When a conversation no longer fits the context, its oldest messages can be archived: they stay in the chat (and
 // its file) but aren't sent to the model any more; tierlm looks back at them when a new message relates to them.
-let lastFull = null, rerender = false;           // "full": didn't fit at all; "cut": the reply was cut off
+let lastFull = null, fullNeed = 0, rerender = false;           // "full": didn't fit at all; "cut": the reply was cut off
 function archiveOldest(count) {
   for (const m of history) { if (count <= 0) break; if (!m.archived) { m.archived = true; --count; } }
   if (curChat) curChat.autoArchive = true;
@@ -2070,6 +2090,16 @@ function showContextFull(why) {
   const d = addMsg("note", "");
   d.classList.add("fullcard");
   d.style.whiteSpace = "normal";
+  // Only one message, and it doesn't fit by itself: there's nothing older to archive, so say how much too long it is.
+  const sent = history.filter(m => !m.archived && (m.role === "user" || m.role === "assistant"));
+  if (why === "full" && sent.length === 1 && sent[0].role === "user") {
+    const over = fullNeed && info ? fullNeed - info.ctx : 0;
+    d.innerHTML = `<b>This message is too long for the model's memory${fullNeed ? `: about ${fullNeed.toLocaleString()} tokens, and it holds ${ctx}` : ` (${ctx} tokens)`}.</b>
+<div class="help">${over > 0 ? `Make it more than ${over.toLocaleString()} tokens shorter (a few thousand more leaves room for the reply), or ` : "Shorten it, or "}load the model with a longer context (Change length… on the left), then send it again.</div><div class="row"><button class="tiny ghost" data-a="new">New chat</button></div>`;
+    d.querySelector('[data-a="new"]').onclick = () => { d.remove(); newChat(); };
+    $("messages").scrollTop = $("messages").scrollHeight;
+    return;
+  }
   d.innerHTML = `<b>${why === "cut" ? "The reply stopped: the conversation filled the model's memory" : "This conversation no longer fits in the model's memory"} (${ctx} tokens).</b>
 <div class="help">Keep going archives the oldest messages: they stay in this chat${chatFiles ? " and its file" : ""}, and tierlm looks back at them when a new message relates to them. You can also add a short summary of them for the model. Or start a new chat.</div><div class="row"><button class="tiny primary" data-a="go">Keep going</button><button class="tiny ghost" data-a="new">New chat</button></div>`;
   d.querySelector('[data-a="new"]').onclick = () => { d.remove(); newChat(); };
@@ -2534,17 +2564,12 @@ function showSavedTune() {
   const bits = [t.when ? new Date(t.when.replace(" ", "T")).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "earlier",
                 t.version ? "tierlm " + t.version : "", t.pc || ""].filter(Boolean);
   $("tunestat").textContent = bits.join(" · ");
-  list.innerHTML = "";
-  let marked = false;
-  for (const r of t.results) {
-    const li = document.createElement("li");
-    li.innerHTML = `${esc(r.label || "")}: <b>${(+r.tps || 0).toFixed(1)}</b> tok/s`;
-    const win = t.real_use ? (+t.quick_tps || 0) : t.tps;               // (the winner among the compared settings)
-    if (!marked && !/^In real use/.test(r.label || "") && Math.abs((+r.tps || 0) - win) < 0.05) { li.classList.add("best"); marked = true; }
-    list.appendChild(li);
-  }
+  const tr = tuneRows(list, t.results);
+  const win = t.real_use ? (+t.quick_tps || 0) : t.tps;               // (the winner among the compared settings)
+  for (const li of tr.lis) if (Math.abs(+li.dataset.tps - win) < 0.05) { li.classList.add("best"); break; }
   done.hidden = false;
-  done.innerHTML = tuneSummary(t.tps, t.quick_tps, t.real_use, "") +
+  const ss = md.saved[selModel.id];
+  done.innerHTML = tuneSummary(t.tps, t.quick_tps, t.real_use, "", tr.n, !!(ss && ss.speculative), tr.one) +
     `<div class="help" style="margin-top:4px">In use for this model every time it loads, so there's no need to run it again. Run it again after a tierlm update, a change to the PC (graphics card, RAM) or a much different context length.</div>`;
 }
 // The sampling a model's file recommends (its makers' values), filled out with tierlm's for the rest: no repetition
@@ -3032,7 +3057,7 @@ $("tunebtn").onclick = async () => {
   tuning = true;
   $("tunedin").hidden = true;
   msg.className = ""; msg.textContent = "";
-  $("tunebox").hidden = false; $("tunetitle").textContent = "Finding the fastest settings"; list.innerHTML = ""; done.hidden = true; done.innerHTML = "";
+  $("tunebox").hidden = false; $("tunetitle").textContent = "Finding the fastest settings"; list.innerHTML = ""; list.hidden = false; done.hidden = true; done.innerHTML = "";
   $("tunestat").textContent = "Loading " + selModel.file + "… about a minute, longer for big models.";
   const rows = [];
   watchProgress(true);
@@ -3059,7 +3084,7 @@ $("tunebtn").onclick = async () => {
         else if (ev.type === "result") {
           const li = document.createElement("li");
           li.innerHTML = `${esc(ev.label)}: <b>${ev.tps.toFixed(1)}</b> tok/s`;
-          li.dataset.tps = ev.tps; list.appendChild(li); rows.push(li);
+          li.dataset.tps = ev.tps; list.appendChild(li); rows.push({ label: ev.label, tps: ev.tps });
         } else if (ev.type === "error") throw new Error(ev.message);
         else if (ev.type === "done") fin = ev;
       }
@@ -3075,10 +3100,11 @@ $("tunebtn").onclick = async () => {
     if (!fin.all_on_gpu) parts.push(st.threads + " CPU threads");
     parts.push(st.speculative ? "speculative decoding, " + st.draft_max + (st.draft_max === 1 ? " guess" : " guesses") + " per check" : "no speculative decoding");
     const win = fin.real_use ? fin.quick_tps : fin.tps;              // (the winner among the compared settings)
-    for (const li of rows) if (!/^In real use/.test(li.textContent) && Math.abs(+li.dataset.tps - win) < 0.05) { li.classList.add("best"); break; }
+    const tr = tuneRows(list, rows);                                  // (laid out again: the real-use line goes below)
+    for (const li of tr.lis) if (Math.abs(+li.dataset.tps - win) < 0.05) { li.classList.add("best"); break; }
     $("tunestat").textContent = ""; $("tunetitle").textContent = "Fastest settings for this PC"; watchProgress(false);
     done.hidden = false;
-    done.innerHTML = tuneSummary(fin.tps, fin.quick_tps, fin.real_use, parts.join(", ")) + `<div class="help" style="margin-top:4px">Saved for this model.</div>`;
+    done.innerHTML = tuneSummary(fin.tps, fin.quick_tps, fin.real_use, parts.join(", "), tr.n, !!st.speculative, tr.one) + `<div class="help" style="margin-top:4px">Saved for this model.</div>`;
     const go = document.createElement("button"); go.className = "primary"; go.textContent = "Start chatting";
     go.onclick = async () => { resetConversation(); await loadInfo(); updateHits(); noteRamShort(); };
     done.appendChild(go);
