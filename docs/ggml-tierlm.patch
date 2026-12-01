@@ -707,3 +707,154 @@ index 2728b08..d1db9ef 100644
  void ggml_compute_forward_dup(const struct ggml_compute_params * params, struct ggml_tensor * dst);
  void ggml_compute_forward_add(const struct ggml_compute_params * params, struct ggml_tensor * dst);
  void ggml_compute_forward_add_id(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+diff --git a/src/ggml-cpu/ops.cpp b/src/ggml-cpu/ops.cpp
+index eff0c11..1d7e7a0 100644
+--- a/src/ggml-cpu/ops.cpp
++++ b/src/ggml-cpu/ops.cpp
+@@ -9523,6 +9523,57 @@ static void ggml_flash_attn_ext_reduce_partials(
+ // out all of that head's rows from the block (online softmax per row); the slices' partial results are then joined
+ // exactly as flash attention joins blocks (max, rescaled sums).
+ #define TIERLM_FA_B 32
++// 4 rows at a time: each key (or value) row is loaded once and used for up to 4 rows held in registers
++#if defined(GGML_SIMD) && !defined(__ARM_FEATURE_SVE) && !defined(__riscv_v_intrinsic)
++#define TIERLM_FA_SIMD 1
++#endif
++template <int NR>
++static inline void tierlm_dot_rows(int64_t n, const float * GGML_RESTRICT k, const float * GGML_RESTRICT q, float * out) {
++    int64_t i = 0;
++#ifdef TIERLM_FA_SIMD
++    GGML_F32_VEC s[NR];
++    for (int r = 0; r < NR; ++r) s[r] = GGML_F32_VEC_ZERO;
++    for (; i + GGML_F32_EPR <= n; i += GGML_F32_EPR) {
++        const GGML_F32_VEC kv = GGML_F32_VEC_LOAD(k + i);
++        for (int r = 0; r < NR; ++r) s[r] = GGML_F32_VEC_FMA(s[r], kv, GGML_F32_VEC_LOAD(q + r*n + i));
++    }
++    float tmp[GGML_F32_EPR];
++    for (int r = 0; r < NR; ++r) {
++        GGML_F32_VEC_STORE(tmp, s[r]);
++        float a = 0.0f;
++        for (int e = 0; e < GGML_F32_EPR; ++e) a += tmp[e];
++        out[r] = a;
++    }
++#else
++    for (int r = 0; r < NR; ++r) out[r] = 0.0f;
++#endif
++    for (; i < n; ++i) for (int r = 0; r < NR; ++r) out[r] += k[i]*q[r*n + i];
++}
++template <int NR>
++static inline void tierlm_mad_rows(int64_t n, const float * GGML_RESTRICT v, float * GGML_RESTRICT acc, const float * p) {
++    int64_t i = 0;
++#ifdef TIERLM_FA_SIMD
++    GGML_F32_VEC pv[NR];
++    for (int r = 0; r < NR; ++r) pv[r] = GGML_F32_VEC_SET1(p[r]);
++    for (; i + GGML_F32_EPR <= n; i += GGML_F32_EPR) {
++        const GGML_F32_VEC vv = GGML_F32_VEC_LOAD(v + i);
++        for (int r = 0; r < NR; ++r) {
++            GGML_F32_VEC a = GGML_F32_VEC_LOAD(acc + r*n + i);
++            a = GGML_F32_VEC_FMA(a, vv, pv[r]);
++            GGML_F32_VEC_STORE(acc + r*n + i, a);
++        }
++    }
++#endif
++    for (; i < n; ++i) for (int r = 0; r < NR; ++r) acc[r*n + i] += p[r]*v[i];
++}
++static inline void tierlm_dot_n(int nr, int64_t n, const float * k, const float * q, float * out) {
++    switch (nr) { case 4: tierlm_dot_rows<4>(n, k, q, out); break; case 3: tierlm_dot_rows<3>(n, k, q, out); break;
++                  case 2: tierlm_dot_rows<2>(n, k, q, out); break; default: tierlm_dot_rows<1>(n, k, q, out); }
++}
++static inline void tierlm_mad_n(int nr, int64_t n, const float * v, float * acc, const float * p) {
++    switch (nr) { case 4: tierlm_mad_rows<4>(n, v, acc, p); break; case 3: tierlm_mad_rows<3>(n, v, acc, p); break;
++                  case 2: tierlm_mad_rows<2>(n, v, acc, p); break; default: tierlm_mad_rows<1>(n, v, acc, p); }
++}
+ static bool tierlm_fa_grouped_ok(const ggml_tensor * dst) {
+     const ggml_tensor * q = dst->src[0], * k = dst->src[1], * v = dst->src[2];
+     if (q->type != GGML_TYPE_F32 || k->type != v->type || q->ne[3] != 1 || k->ne[3] != 1) return false;
+@@ -9589,39 +9640,56 @@ static void tierlm_fa_grouped(const ggml_compute_params * params, ggml_tensor *
+                 if (k_to_float) k_to_float(kr, Kb + b*DK, DK); else memcpy(Kb + b*DK, kr, DK*sizeof(float));
+                 if (v_to_float) v_to_float(vr, Vb + b*DV, DV); else memcpy(Vb + b*DV, vr, DV*sizeof(float));
+             }
+-            for (int64_t g = 0; g < G; ++g) {
+-                const int64_t h = hk*G + g;
++            // scores: rows 4 at a time against each key of the block (rows r = g*NQ + t are contiguous in Qf)
++            for (int64_t r0 = 0; r0 < R; r0 += 4) {
++                const int nr = (int) std::min<int64_t>(4, R - r0);
++                float d4[4];
++                for (int64_t b = 0; b < nb_; ++b) {
++                    tierlm_dot_n(nr, DK, Kb + b*DK, Qf + r0*DK, d4);
++                    for (int i = 0; i < nr; ++i) Sc[(r0 + i)*TIERLM_FA_B + b] = d4[i];
++                }
++            }
++            // per row: scale, cap, mask, the block's max; the running max and sum; scores become weights
++            for (int64_t r = 0; r < R; ++r) {
++                const int64_t g = r / NQ, t = r % NQ, h = hk*G + g;
+                 const float slope = slope_of(h);
+-                for (int64_t t = 0; t < NQ; ++t) {
+-                    const int64_t r = g*NQ + t;
+-                    const ggml_fp16_t * mp = mask ? (const ggml_fp16_t *)((const char *) mask->data + t*mask->nb[1] + (h % mask->ne[2])*mask->nb[2]) : nullptr;
+-                    float * sc = Sc + r*TIERLM_FA_B;
+-                    float mx = -INFINITY;
+-                    for (int64_t b = 0; b < nb_; ++b) {
+-                        const float mv = mp ? slope*GGML_CPU_FP16_TO_FP32(mp[jb + b]) : 0.0f;
+-                        if (mv == -INFINITY) { sc[b] = -INFINITY; continue; }
+-                        float s;
+-                        ggml_vec_dot_f32((int) DK, &s, 0, Qf + r*DK, 0, Kb + b*DK, 0, 1);
+-                        s *= scale;
+-                        if (softcap != 0.0f) s = softcap*tanhf(s);
+-                        s += mv;
+-                        sc[b] = s;
+-                        mx = std::max(mx, s);
+-                    }
+-                    if (mx == -INFINITY) continue;                  // nothing visible in this block
+-                    const float Mnew = std::max(Mr[r], mx);
+-                    if (Mr[r] != -INFINITY && Mnew > Mr[r]) {
+-                        const float ms = expf(Mr[r] - Mnew);
+-                        ggml_vec_scale_f32((int) DV, acc + r*DV, ms);
+-                        Sr[r] *= ms;
+-                    }
+-                    Mr[r] = Mnew;
+-                    for (int64_t b = 0; b < nb_; ++b) {
+-                        if (sc[b] == -INFINITY) continue;
+-                        const float p = expf(sc[b] - Mnew);
+-                        Sr[r] += p;
+-                        ggml_vec_mad_f32((int) DV, acc + r*DV, Vb + b*DV, p);
+-                    }
++                const ggml_fp16_t * mp = mask ? (const ggml_fp16_t *)((const char *) mask->data + t*mask->nb[1] + (h % mask->ne[2])*mask->nb[2]) : nullptr;
++                float * sc = Sc + r*TIERLM_FA_B;
++                float mx = -INFINITY;
++                for (int64_t b = 0; b < nb_; ++b) {
++                    const float mv = mp ? slope*GGML_CPU_FP16_TO_FP32(mp[jb + b]) : 0.0f;
++                    if (mv == -INFINITY) { sc[b] = -INFINITY; continue; }
++                    float s = sc[b]*scale;
++                    if (softcap != 0.0f) s = softcap*tanhf(s);
++                    s += mv;
++                    sc[b] = s;
++                    mx = std::max(mx, s);
++                }
++                if (mx == -INFINITY) {                          // nothing visible in this block: weights 0
++                    for (int64_t b = 0; b < nb_; ++b) sc[b] = 0.0f;
++                    continue;
++                }
++                const float Mnew = std::max(Mr[r], mx);
++                if (Mr[r] != -INFINITY && Mnew > Mr[r]) {
++                    const float ms = expf(Mr[r] - Mnew);
++                    ggml_vec_scale_f32((int) DV, acc + r*DV, ms);
++                    Sr[r] *= ms;
++                }
++                Mr[r] = Mnew;
++                for (int64_t b = 0; b < nb_; ++b) {
++                    const float pw = sc[b] == -INFINITY ? 0.0f : expf(sc[b] - Mnew);
++                    sc[b] = pw;
++                    Sr[r] += pw;
++                }
++            }
++            // values: each value row loaded once for 4 rows' sums
++            for (int64_t r0 = 0; r0 < R; r0 += 4) {
++                const int nr = (int) std::min<int64_t>(4, R - r0);
++                float p4[4];
++                for (int64_t b = 0; b < nb_; ++b) {
++                    bool any = false;
++                    for (int i = 0; i < nr; ++i) { p4[i] = Sc[(r0 + i)*TIERLM_FA_B + b]; any |= p4[i] != 0.0f; }
++                    if (any) tierlm_mad_n(nr, DV, Vb + b*DV, acc + r0*DV, p4);
+                 }
+             }
+         }
