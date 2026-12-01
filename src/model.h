@@ -385,8 +385,17 @@ public:
                       std::vector<std::vector<float>> qsa; };   // (Flash-Next) each indexed layer's indexer keys
     Snapshot save() const;
     // Live hot experts (LoadOptions::live_hot): how well VRAM is serving the router's picks.
-    struct LiveStats { long long picks = 0, hits = 0, swaps = 0; double swap_ms = 0; };
+    struct LiveStats { long long picks = 0, hits = 0, swaps = 0; double swap_ms = 0, swap_bytes = 0; };
     const LiveStats& live_stats() const { return live_stats_; }
+    // Data moved between RAM and the GPU since the load (0.9.7, Model info's "Data movement"): experts traded into
+    // VRAM as the conversation goes (bytes both ways, and the time from the first copy to the last one done, choosing
+    // included), and the RAM experts sent to the card for long prompts (bytes, and the time of the steps they were sent
+    // in: the copies run beside the GPU's work, so bytes over that time is what the step got, not the link's speed).
+    struct Movement { long long moves = 0, stream_steps = 0; double move_bytes = 0, move_ms = 0, stream_bytes = 0, stream_ms = 0; };
+    const Movement& movement() const { return movement_; }
+    // The word table's bytes when it's in RAM (it always is, by choice: a word reads one row), for Data movement:
+    // weights in RAM beyond it are the model's (0.9.7)
+    uint64_t ram_table_bytes() const;
     void reset_live_stats() { live_stats_ = LiveStats(); }
     bool live_hot() const { return !live_.empty(); }
     // Find the fastest settings: the VRAM experts held where they are (frozen, a live load serves as the fixed set the
@@ -438,6 +447,9 @@ public:
     // keeps this many MB free (noted); 0: not seen. The server loads the model again when it is idle.
     int vram_short_mb() const { return vram_short_mb_; }
     bool flash_attn() const { return flash_attn_ && !hp_.ink; }   // (Inkling 2's attention has a bias per head and pair: worked out in the open)
+    // Inkling 2 writing a reply (0.9.7): flash attention with its bias by distance as a mask per head, on CUDA and the
+    // CPU (prompts still work it out in the open). What Model info and Copy specs say, from the same test ink_layers uses.
+    bool ink_fa() const;
     const char* kv_type() const;      // "f16", "f32", "q8_0", "q5_0" or "q4_0"
     int batch() const { return batch_; }
     // The most tokens a check of guesses can have (the token before them and the guesses) without taking more
@@ -524,6 +536,7 @@ private:
         std::vector<std::pair<ggml_tensor*, int>> owner;   // every op tensor of each layer, with its layer
         std::vector<ggml_tensor*> cpu_ops;       // small ops that must run on the CPU (hot-expert bookkeeping)
         std::vector<std::pair<ggml_tensor*, int>> stream_marks;   // streamed prompt batch: each split layer's RAM experts' result, its turn
+        mutable double lent_bytes = 0;           // (0.9.7) RAM weights the scheduler copies to the GPU this step, for Data movement
         // inputs made with the graph (DeepSeek V4: which ring rows and entries each step reads and writes, masks)
         std::vector<std::pair<ggml_tensor*, std::vector<int32_t>>> in_i32;
         std::vector<std::pair<ggml_tensor*, std::vector<float>>> in_f32;
@@ -565,6 +578,8 @@ private:
     };
     std::vector<LiveLayer> live_;
     mutable LiveStats live_stats_;
+    Movement movement_;
+    double stream_sent_ = 0;                     // (stream_send: this step's bytes)
     bool live_frozen_ = false;
     void adapt_hot(const std::vector<int32_t>& routing, int n_tok);
     // A layer visited more than once a token (Inkling 2's loop layers: three passes): the routing handed back has one
@@ -583,7 +598,9 @@ private:
     int vram_short_mb_ = 0;
     bool room_done_ = false, room_told_ = false; // (check_room: acted on, and said, once a load)
     bool room_warm_ = false;                     // (check_room: this is load's made-up step)
-    std::vector<char> swap_buf_;                 // (adapt_hot: the incoming experts on their way)
+    std::vector<char> swap_buf_;                 // (adapt_hot: the incoming experts on their way, without a pinned one)
+    ggml_backend_buffer* swap_pin_ = nullptr;    // (adapt_hot: the same in pinned memory, see there)
+    size_t swap_pin_cap_ = 0;
     std::vector<uint32_t> map_stage_;            // (adapt_hot: the VRAM maps' new entries on their way)
     double live_step_ms_ = 0, live_ms_per_mb_ = 0;   // (adapt_hot: a step's time, and moving's cost per MB, both averaged)
     std::chrono::steady_clock::time_point live_last_{};
@@ -640,8 +657,7 @@ private:
         // a bias on the router's choice (0 in VRAM, -1e9 not), so the picks are the best of those in VRAM.
         ggml_tensor *map_hot_g = nullptr, *hot_bias_g = nullptr;
         bool cold_mapped = false;                // the RAM part is the file's whole expert tensor (see load: RAM short)
-        int stream_turn = -1;                    // streamed prompt batches: this layer's turn among those streamed (see Stream)
-        ggml_tensor *gate_xs = nullptr, *up_xs = nullptr, *down_xs = nullptr, *gate_up_xs = nullptr;   // its RAM part's VRAM slot
+        int stream_turn = -1;                    // streamed prompt batches: 0 when this layer is streamed (see Stream::visits)
         ggml_tensor *up_s = nullptr, *gate_s = nullptr, *down_s = nullptr, *gate_inp_s = nullptr;   // shared expert
         ggml_tensor *k_cache = nullptr, *v_cache = nullptr;   // [head_dim, n_head_kv, max_ctx]
         // Hybrid models: Gated DeltaNet layer
@@ -843,6 +859,7 @@ private:
     std::vector<Snapshot> ckpts_;                                  // (see checkpoint) in order of position
     int n_threads_last_ = 0;                                       // (for the profile)
     void profile_step(int n_tok, double prep_ms, double compute_ms, double out_ms, double build_ms = 0, double alloc_ms = 0);
+    bool lend_plain_ = false;                    // layer split, RAM layers not pinned: prompts still lent to the GPU (see load)
     bool pin_layers_ = false;                    // layer split: RAM layers must run entirely on the CPU
     std::string device_name_;
     int max_ctx_ = 0, n_past_ = 0;               // n_past_: conversation 0's tokens (seq_cells_[0].size())
@@ -885,7 +902,9 @@ private:
         ggml_backend_buffer* buf = nullptr;      // the two slots
         ggml_context* ctx = nullptr;             // the slot tensors, one set per streamed layer (two layers share a slot)
         ggml_backend_event* ev[2] = {nullptr, nullptr};
-        std::vector<int> layers;                 // the streamed layers, in order (their turns)
+        std::vector<int> layers;                 // the streamed layers, in order
+        std::vector<int> visits;                 // the turns: the streamed layers' visits as they run (a loop's: once a pass)
+        std::vector<std::array<ggml_tensor*, 4>> slots;   // per turn: its slot tensors (gate_up, gate, up, down)
         size_t bytes = 0;                        // both slots
         std::vector<std::vector<ggml_tensor*>> pads;   // per turn: the CUDA row padding after each slot tensor (zeroed after each copy)
         ggml_backend_buffer* zeros = nullptr;    // as many zeros as the biggest padding, pinned (a copy from ordinary memory

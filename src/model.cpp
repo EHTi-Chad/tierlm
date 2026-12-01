@@ -33,12 +33,23 @@ std::vector<std::string> supported_archs() { return std::vector<std::string>(std
 
 static constexpr int kGraphSize = 16384;
 
+bool Model::ink_fa() const {
+    // (CUDA's and the CPU's kernels read a mask per head; others may not, and would hand it to the CPU)
+    static const bool off = std::getenv("TIERLM_INK_FA") && !std::strcmp(std::getenv("TIERLM_INK_FA"), "0");
+    return hp_.ink && !off && (gpus_.empty() || std::strncmp(ggml_backend_name(gpus_[0]), "CUDA", 4) == 0);
+}
+
+uint64_t Model::ram_table_bytes() const {
+    return tok_embd_ && tok_embd_->buffer && ggml_backend_buffer_is_host(tok_embd_->buffer) ? ggml_nbytes(tok_embd_) : 0;
+}
+
 Model::~Model() {
     release_pending();
     if (stream_.copy) ggml_backend_synchronize(stream_.copy);
     for (auto* e : stream_.ev) if (e) ggml_backend_event_free(e);
     if (stream_.buf) ggml_backend_buffer_free(stream_.buf);
     if (stream_.zeros) ggml_backend_buffer_free(stream_.zeros);
+    if (swap_pin_) ggml_backend_buffer_free(swap_pin_);
     if (stream_.ctx) ggml_free(stream_.ctx);
     if (stream_.copy) ggml_backend_free(stream_.copy);
     for (auto* b : draft_buf_) ggml_backend_buffer_free(b);
@@ -1616,13 +1627,20 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         const bool room = m->place_.ram_free >= m->place_.ram_need + ((uint64_t)8 << 30);
         const bool want = e ? std::strcmp(e, "0") != 0 && cuda : cuda && room && !on_cpu.empty() && !m->integrated_gpu();
         if (want) pin_buft = ggml_backend_dev_host_buffer_type(gd);
+        // Too little RAM to pin them (the RTX 5080 PC with 31 GB, Qwen3.8-27B Q8_0: 15.9 GB of layers in RAM), a layer
+        // split still lends its RAM layers' prompt work to the card (pin_cpu_layers): the copies come from ordinary
+        // memory, at the driver's staging speed instead of PCIe's, but a prompt read on the CPU was 20 tok/s. So the
+        // weights stay in the file's layout here too (the card can't read a repacked tensor). TIERLM_LEND=0: as before.
+        const char* le = std::getenv("TIERLM_LEND");
+        m->lend_plain_ = !want && cuda && G == 1 && !m->integrated_gpu() && !on_cpu.empty() &&
+                         m->place_.mode == "layers" && !(le && !std::strcmp(le, "0"));
     }
     // ... and then not repacked for the CPU (below): the GPU can't read a repacked tensor, so it can't take over the
     // RAM weights' work for a prompt. gpt-oss-120b on the RTX 5090 (38 GB of experts in RAM), a 32K prompt: 240 tok/s
     // repacked (all of it on the CPU), 2,149 pinned in the file's layout; replies 41 tok/s against 39-40.
     std::vector<ggml_tensor*> on_repack;
     ggml_backend_buffer_type_t repack_buft = nullptr;
-    if (opt.repack && !std::getenv("TIERLM_NO_REPACK") && !pin_buft) {
+    if (opt.repack && !std::getenv("TIERLM_NO_REPACK") && !pin_buft && !m->lend_plain_) {
         ggml_backend_dev_t cdev = ggml_backend_get_device(m->cpu_);
         auto get_extra = (ggml_backend_dev_get_extra_bufts_t)ggml_backend_reg_get_proc_address(
             ggml_backend_dev_backend_reg(cdev), "ggml_backend_dev_get_extra_bufts");
@@ -1677,12 +1695,15 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
                 std::strcmp(ggml_backend_buffer_name(m->wbufs_.back()), ggml_backend_buft_name(pin_buft)) != 0 ? 0 : m->place_.cpu_weights - before;
             std::fprintf(stderr, "RAM: %.1f GB of weights %s\n", (m->place_.cpu_weights - before) / 1e9,
                          m->place_.pinned_weights ? "pinned" : "in ordinary memory (pinning failed)");
+            if (!m->place_.pinned_weights && m->place_.mode == "layers" && G == 1) m->lend_plain_ = !std::getenv("TIERLM_LEND") || std::strcmp(std::getenv("TIERLM_LEND"), "0") != 0;
             on_cpu.clear();
             // Prompt batch size "auto" (0): 2,048 when the RAM weights are pinned, so a long prompt goes in batches big
             // enough for the GPU to take over their work (from cold_offload_min_ tokens); 256 otherwise.
             if (opt.batch <= 0 && m->place_.pinned_weights > 0 && !hp.ink) m->batch_ = std::min(2048, std::max(256, max_ctx));   // (Inkling 2: see batch_span_)
         }
         alloc(cpu_buft, on_cpu, m->place_.cpu_weights);
+        // (lend_plain_, above: the same prompt batches as pinned weights, so the RAM layers are copied over fewer times)
+        if (m->lend_plain_ && opt.batch <= 0 && !hp.ink) m->batch_ = std::min(2048, std::max(256, max_ctx));
         if (!on_repack.empty()) alloc(repack_buft, on_repack, m->place_.cpu_weights);
     }
     m->place_.repacked = (int)on_repack.size();
@@ -2599,6 +2620,10 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     // 1.69 s). So streamed batches start at 256 tokens instead of 512 (TIERLM_COLD_OFFLOAD_MIN: at that size).
     // (only the layers that are streamed: a layer whose RAM experts are copied the old way keeps its own size)
     m->stream_min_ = std::getenv("TIERLM_COLD_OFFLOAD_MIN") ? m->cold_offload_min_ : std::min(m->cold_offload_min_, 256);
+    // A looped model's prompt steps are small (Inkling 2: 128 tokens at 32K, see batch_span_ below), and without the
+    // stream its loop's RAM experts are the CPU's on every pass: about 11 ms a token with 8 GB of them in RAM (RTX
+    // 5090, 4 threads), against about 0.3 s a step to stream them. So it streams from 64 tokens.
+    if (hp.looped() && !std::getenv("TIERLM_COLD_OFFLOAD_MIN")) m->stream_min_ = std::min(m->stream_min_, 64);
     // Auto prompt batch size: 4,096 when streamed (see setup_stream: the copies then hide behind the work; 2,048
     // was copy-bound, 8,192's working memory pushed experts out of VRAM)
     if (opt.batch <= 0 && !m->stream_.layers.empty()) m->batch_ = std::min(4096, std::max(256, m->max_ctx_));
@@ -2688,6 +2713,18 @@ void Model::pin_cpu_layers(const Graph& g, ggml_backend_sched* sc) {
     }
     for (ggml_tensor* t : g.cpu_ops) ggml_backend_sched_set_tensor_backend(sc, t, cpu_);
     if (!pin_layers_) return;
+    // A big prompt batch with the RAM layers' weights pinned (0.9.7): a RAM layer's work is left to the scheduler
+    // instead of pinned to the CPU, so the GPU does it, copying the weights over (from cold_offload_min_ tokens, as for
+    // RAM experts) and the layer's memory (cache, running memories) in and its updates back: what writes into a RAM
+    // tensor stays with it. Until 0.9.7 a RAM layer ran wholly on the CPU, prompts too: Qwen3.8-27B Q8_0 on a 16 GB
+    // RTX 5080 (35 of 64 layers in RAM) read a 2,212-token prompt at 19 tok/s. Qwen3.8-27B Q6_K, an RTX 5090 held
+    // to 12 GB (34 layers in RAM, 8 threads), 1,739 tokens: 75 tok/s on the CPU; 229 with only the products with
+    // weights handed over (the rest of the layer stayed on the CPU); 1,421 all of it. TIERLM_LEND=0: as before.
+    static const int offload_batch = [] { const char* e = getenv("GGML_OP_OFFLOAD_MIN_BATCH"); return e ? atoi(e) : 32; }();
+    static const bool lend_off = std::getenv("TIERLM_LEND") && !std::strcmp(std::getenv("TIERLM_LEND"), "0");
+    const bool lend = !lend_off && gpus_.size() == 1 && (place_.pinned_weights > 0 || lend_plain_) &&
+                      g.n_tok >= std::max(offload_batch, cold_offload_min_);
+    if (lend) g.lent_bytes = (double)(place_.cpu_weights - std::min<uint64_t>(place_.cpu_weights, ram_table_bytes()));   // (Data movement)
     // A view computes nothing: it is its source's memory, so it can only be where its source is. A layer that takes a
     // view of what another device holds or made must not pin it (Inkling 2's depth mixers reshape every earlier
     // block's output and the embedding's, and take columns of query tables that are weights of the whole model):
@@ -2705,7 +2742,7 @@ void Model::pin_cpu_layers(const Graph& g, ggml_backend_sched* sc) {
                                                  : src->op == GGML_OP_NONE && !src->buffer;   // or an input of the graph
             if (!here) continue;
         }
-        if (d < 0) ggml_backend_sched_set_tensor_backend(sc, t, cpu_);
+        if (d < 0) { if (!lend) ggml_backend_sched_set_tensor_backend(sc, t, cpu_); }
         else if (gpus_.size() > 1) ggml_backend_sched_set_tensor_backend(sc, t, gpus_[d]);
     }
 }
@@ -3859,7 +3896,8 @@ ggml_tensor* Model::ffn_block(ggml_context* c, Graph& g, const Layer& L, ggml_te
             if (L.gate_inp_s) sh = ggml_mul(c, sh, ggml_sigmoid(c, ggml_mul_mat(c, L.gate_inp_s, h)));   // gate: [1, n_tok]
             return sh;
         };
-        // A loop's layers (Inkling 2's): their RAM experts are never handed to the GPU. ggml keeps one GPU copy of a weight for
+        // A loop's layers (Inkling 2's): their RAM experts are never copied over by the scheduler (they are streamed, a
+        // pass at a time, where the card has a stream: see setup_stream). ggml keeps one GPU copy of a weight for
         // the whole step, and the loop reads a layer's experts again two and three passes later, so every loop layer's
         // RAM experts would be in VRAM at once: 7.9 GB of working memory on an 8 GB RTX 3070 Laptop with the busiest
         // experts in VRAM, 6.1 GB with all experts in RAM. Layers outside the loop are read once and handed over as usual.
@@ -3913,12 +3951,18 @@ ggml_tensor* Model::ffn_block(ggml_context* c, Graph& g, const Layer& L, ggml_te
             static const int offload_batch = [] { const char* e = getenv("GGML_OP_OFFLOAD_MIN_BATCH"); return e ? atoi(e) : 32; }();
             // Streamed (see setup_stream): the RAM experts are read from their VRAM slot, filled ahead on another queue
             // (stream_on_: this step is big enough for it, see stream_ready; that is a smaller size than the copy's)
-            const bool streamed = stream_on_ && L.stream_turn >= 0;
+            // (a turn is a visit of a streamed layer, in the order they run: a loop's layers have one a pass, 0.9.7)
+            const int turn = (int)g.stream_marks.size();
+            const bool streamed = stream_on_ && L.stream_turn >= 0 && turn < (int)stream_.visits.size() &&
+                                  stream_.visits[turn] == L.index;
             const bool cold_gpu = streamed || (!in_loop && n_tok >= std::max(offload_batch, cold_offload_min_));
-            ggml_tensor* gu_c = streamed ? L.gate_up_xs : L.gate_up_xc;
-            ggml_tensor* g_c  = streamed ? L.gate_xs : L.gate_xc;
-            ggml_tensor* u_c  = streamed ? L.up_xs : L.up_xc;
-            ggml_tensor* d_c  = streamed ? L.down_xs : L.down_xc;
+            const auto* sl = streamed ? &stream_.slots[turn] : nullptr;
+            ggml_tensor* gu_c = streamed ? (*sl)[0] : L.gate_up_xc;
+            ggml_tensor* g_c  = streamed ? (*sl)[1] : L.gate_xc;
+            ggml_tensor* u_c  = streamed ? (*sl)[2] : L.up_xc;
+            ggml_tensor* d_c  = streamed ? (*sl)[3] : L.down_xc;
+            if (cold_gpu && !streamed)                                   // (handed over by the scheduler: counted for Data movement)
+                for (ggml_tensor* t : {gu_c, g_c, u_c, d_c}) if (t) g.lent_bytes += (double)ggml_nbytes(t);
             ggml_tensor* ids_c  = remap(L.map_cold, L.down_xc, cold_gpu);
             ggml_tensor* ids_h  = remap(L.map_hot, L.down_xh, true);
             if (cold_skip_ > 0.0f && !cold_gpu) {
@@ -3996,7 +4040,7 @@ ggml_tensor* Model::ffn_block(ggml_context* c, Graph& g, const Layer& L, ggml_te
             if (streamed) {                                                 // the slot is free once this is done
                 ggml_tensor* mk = cold;
                 while (mk->op == GGML_OP_VIEW || mk->op == GGML_OP_RESHAPE) mk = mk->src[0];
-                g.stream_marks.push_back({mk, L.stream_turn});
+                g.stream_marks.push_back({mk, turn});
             }
             moe = ggml_add(c, cold, hot);                                   // cold first: the graph runs the RAM part, then the VRAM part
             }
@@ -4122,6 +4166,7 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
     std::vector<uint8_t>& gm = mem ? *mem : graph_mem(n_tok == 1 ? 0 : 1, n_tok);
     ggml_init_params ip{ gm.size(), gm.data(), /*no_alloc=*/true };
     ggml_context* c = g.ctx = ggml_init(ip);
+    g.n_tok = n_tok;
     g.gf = ggml_new_graph_custom(c, graph_size_, false);
 
     g.inp = ggml_new_tensor_1d(c, GGML_TYPE_I32, n_tok);
@@ -4903,6 +4948,21 @@ ggml_tensor* Model::ink_layers(ggml_context* c, Graph& g, ggml_tensor* x, int n_
         const int n_at = (int)idx->ne[0];
         ggml_tensor* kall = ggml_view_3d(c, S.k_cache, hd, kvh, n_at, S.k_cache->nb[1], S.k_cache->nb[2], 0);
         ggml_tensor* vall = ggml_view_3d(c, S.v_cache, hd, kvh, n_at, S.v_cache->nb[1], S.v_cache->nb[2], 0);
+        ggml_tensor* o = nullptr;
+        // Writing (a token or two, 0.9.7): flash attention, the bias by distance and the mask as one mask per head
+        // (ggml's vector kernel reads one since tierlm's change 7, docs/GGML_CHANGES.md), the cache read as it is.
+        // Worked out in the open, the scores, their softmax and the values turned back into numbers and transposed
+        // were all as long as the conversation, 48 times a word: Inkling 2 Mini, all in VRAM on an RTX 5090, wrote
+        // at 84 tok/s after a short question and 49 after a 2,800-token prompt.
+        if (ink_fa() && n_tok <= 2 && hd % 64 == 0 && hd <= 256 && n_at % 256 == 0) {
+            ggml_tensor* m = ggml_add(c, bias, ggml_cast(c, swa ? g.mask_swa : g.mask, GGML_TYPE_F32));   // [n_at, n_tok, nh]
+            m = ggml_cast(c, m, GGML_TYPE_F16);
+            ggml_tensor* fo = ggml_flash_attn_ext(c, ggml_permute(c, q, 0, 2, 1, 3), ggml_permute(c, kall, 0, 2, 1, 3),
+                                                  ggml_permute(c, vall, 0, 2, 1, 3), m, q_fold / std::sqrt((float)hd), 0.0f, 0.0f);
+            ggml_flash_attn_ext_add_sinks(fo, sinks0(nh));
+            ggml_flash_attn_ext_set_prec(fo, GGML_PREC_F32);
+            o = ggml_reshape_2d(c, fo, (int64_t)hd * nh, n_tok);                                     // [hd nh, n_tok]
+        } else {
         ggml_tensor* kq = ggml_mul_mat(c, ggml_permute(c, kall, 0, 2, 1, 3), ggml_permute(c, q, 0, 2, 1, 3));   // [n_at, n_tok, nh]
         ggml_mul_mat_set_prec(kq, GGML_PREC_F32);
         kq = ggml_add(c, ggml_scale(c, kq, q_fold / std::sqrt((float)hd)), bias);
@@ -4913,8 +4973,9 @@ ggml_tensor* Model::ink_layers(ggml_context* c, Graph& g, ggml_tensor* x, int n_
         // Inkling 2 took a 16-bit cache whatever was asked: 1.1 GB at 32K, which on an 8 GB card was four layers'
         // attention left in RAM.
         if (ggml_is_quantized(vall->type)) vall = ggml_cast(c, vall, GGML_TYPE_F32);
-        ggml_tensor* o = ggml_mul_mat(c, ggml_cont(c, ggml_permute(c, vall, 1, 2, 0, 3)), kq);      // [hd, n_tok, nh]
+        o = ggml_mul_mat(c, ggml_cont(c, ggml_permute(c, vall, 1, 2, 0, 3)), kq);                    // [hd, n_tok, nh]
         o = ggml_reshape_2d(c, ggml_cont(c, ggml_permute(c, o, 0, 2, 1, 3)), (int64_t)hd * nh, n_tok);
+        }
         o = ggml_mul(c, o, ggml_sigmoid(c, gp ? gp : ggml_mul_mat(c, L.ink_gate, in[0])));
         o = conv(ggml_mul_mat(c, L.wo, o), L.ink_aconv, nullptr, 2 * kvd);
         // ---- the residual: a block's first layer starts a new one (its input joins the blocks) ----
@@ -5485,15 +5546,12 @@ std::vector<float> Model::mtp_eval(const int32_t* ids, const float* h, int n_tok
 // TIERLM_STREAM=0: as before.
 void Model::setup_stream() {
     if (const char* e = std::getenv("TIERLM_STREAM"); e && !std::strcmp(e, "0")) return;
-    if (hp_.ink) return;                                            // (Inkling 2: its loop reads layers out of order; see ffn_block)
     if (gpus_.size() != 1 || main_ == cpu_) return;
     ggml_backend_dev_t dev = ggml_backend_get_device(gpus_[0]);
     if (std::strncmp(ggml_backend_dev_name(dev), "CUDA", 4) != 0) return;
-    {   // (24 GB cards and up for now: the two slots hold the biggest layer's RAM experts, about 1 GB each for Flash-Next)
-        size_t fr = 0, tot = 0;
-        ggml_backend_dev_memory(dev, &fr, &tot);
-        const char* e = std::getenv("TIERLM_STREAM");
-        if (tot < ((size_t)23 << 30) && !(e && !std::strcmp(e, "1"))) return;
+    size_t dev_total = 0;
+    {   size_t fr = 0;
+        ggml_backend_dev_memory(dev, &fr, &dev_total);
     }
     ggml_backend_buffer_type_t host = ggml_backend_dev_host_buffer_type(dev);
     if (!host) return;
@@ -5509,6 +5567,27 @@ void Model::setup_stream() {
         per = std::max(per, bytes_of(L.gate_up_xc) + bytes_of(L.gate_xc) + bytes_of(L.up_xc) + bytes_of(L.down_xc));
     }
     if (ls.size() < 2) return;
+    {   // 24 GB cards and up: the two slots hold the biggest layer's RAM experts, about 1 GB each for Flash-Next. A
+        // looped model (Inkling 2) on smaller cards too, when the slots are small (an eighth of the card at most):
+        // without them its loop's RAM experts are worked out by the CPU on every pass of a prompt. Inkling 2 Mini
+        // UD-Q8_K_XL held to 16 GB of an RTX 5090 (8 to 12 GB of experts in RAM, 4 threads): 3.1 s a 256-token step
+        // that way, 0.39 s streamed (0.19 s all in VRAM), the same answers; replies 38-40 tok/s either way.
+        const char* e = std::getenv("TIERLM_STREAM");
+        const bool ok = dev_total >= ((size_t)23 << 30) || (hp_.looped() && 2 * per <= dev_total / 8);
+        if (!ok && !(e && !std::strcmp(e, "1"))) return;
+    }
+    // The turns: the streamed layers' visits in the order they run (a loop's layers once a pass)
+    std::vector<int> visits;
+    {
+        const std::set<int> in(ls.begin(), ls.end());
+        auto add = [&](int i) { if (in.count(i)) visits.push_back(i); };
+        const Hparams& hp = hp_;
+        if (hp.looped()) {
+            for (int i = 0; i < hp.loop_lo; ++i) add(i);
+            for (int p = 0; p < hp.loop_passes; ++p) for (int i = hp.loop_lo; i < hp.loop_hi; ++i) add(i);
+            for (int i = hp.loop_hi; i < hp.n_layer; ++i) add(i);
+        } else visits = ls;
+    }
     static const bool dbg = std::getenv("TIERLM_STREAM_DEBUG") != nullptr;
     if (dbg) std::fprintf(stderr, "stream: %zu layers, %zu bytes a slot\n", ls.size(), per);
     Stream& S = stream_;
@@ -5524,13 +5603,13 @@ void Model::setup_stream() {
         return;
     }
     if (dbg) std::fprintf(stderr, "stream: queue, events and slots made\n");
-    ggml_init_params ip{ 8 * ls.size() * ggml_tensor_overhead() + 1024, nullptr, /*no_alloc=*/true };
+    ggml_init_params ip{ 8 * visits.size() * ggml_tensor_overhead() + 1024, nullptr, /*no_alloc=*/true };
     S.ctx = ggml_init(ip);
     char* base = (char*)ggml_backend_buffer_get_base(S.buf);
     size_t zero_need = 0;
-    for (size_t k = 0; k < ls.size(); ++k) {
-        Layer& L = layers_[ls[k]];
-        L.stream_turn = (int)k;
+    for (int i : ls) layers_[i].stream_turn = 0;                     // (streamed: see visits for when)
+    for (size_t k = 0; k < visits.size(); ++k) {
+        Layer& L = layers_[visits[k]];
         size_t off = (k % 2) * per;
         S.pads.emplace_back();
         auto slot = [&](const ggml_tensor* src) -> ggml_tensor* {
@@ -5550,8 +5629,8 @@ void Model::setup_stream() {
             off += bytes_of(src);
             return t;
         };
-        L.gate_up_xs = slot(L.gate_up_xc); L.gate_xs = slot(L.gate_xc); L.up_xs = slot(L.up_xc); L.down_xs = slot(L.down_xc);
-        if (dbg && (k == 0 || k + 1 == ls.size())) std::fprintf(stderr, "stream: layer %d's slot tensors made\n", ls[k]);
+        S.slots.push_back({slot(L.gate_up_xc), slot(L.gate_xc), slot(L.up_xc), slot(L.down_xc)});
+        if (dbg && (k == 0 || k + 1 == visits.size())) std::fprintf(stderr, "stream: turn %zu (layer %d)'s slot tensors made\n", k, visits[k]);
     }
     if (zero_need) {
         S.zeros = ggml_backend_buft_alloc_buffer(host, zero_need);
@@ -5559,8 +5638,13 @@ void Model::setup_stream() {
         ggml_backend_buffer_clear(S.zeros, 0);
     }
     S.layers = ls;
+    S.visits = visits;
     S.bytes = 2 * per;
-    std::fprintf(stderr, "long prompts: %zu split layers' RAM experts streamed through two %.0f MB VRAM slots\n", ls.size(), per / 1048576.0);
+    if (visits.size() > ls.size())
+        std::fprintf(stderr, "long prompts: %zu split layers' RAM experts streamed through two %.0f MB VRAM slots, %zu times a step (the loop's passes)\n",
+                     ls.size(), per / 1048576.0, visits.size());
+    else
+        std::fprintf(stderr, "long prompts: %zu split layers' RAM experts streamed through two %.0f MB VRAM slots\n", ls.size(), per / 1048576.0);
 }
 
 bool Model::stream_ready(int n_tok) const {
@@ -5570,12 +5654,13 @@ bool Model::stream_ready(int n_tok) const {
 }
 
 void Model::stream_send(int turn) {
-    if (turn < 0 || turn >= (int)stream_.layers.size()) return;
-    const Layer& L = layers_[stream_.layers[turn]];
-    const std::pair<ggml_tensor*, ggml_tensor*> parts[4] = { {L.gate_up_xs, L.gate_up_xc}, {L.gate_xs, L.gate_xc},
-                                                             {L.up_xs, L.up_xc}, {L.down_xs, L.down_xc} };
+    if (turn < 0 || turn >= (int)stream_.visits.size()) return;
+    const Layer& L = layers_[stream_.visits[turn]];
+    const auto& sl = stream_.slots[turn];
+    const std::pair<ggml_tensor*, ggml_tensor*> parts[4] = { {sl[0], L.gate_up_xc}, {sl[1], L.gate_xc},
+                                                             {sl[2], L.up_xc}, {sl[3], L.down_xc} };
     for (auto [dst, src] : parts)
-        if (dst && src) ggml_backend_tensor_set_async(stream_.copy, dst, src->data, 0, ggml_nbytes(src));
+        if (dst && src) { ggml_backend_tensor_set_async(stream_.copy, dst, src->data, 0, ggml_nbytes(src)); stream_sent_ += (double)ggml_nbytes(src); }
     const void* z = stream_.zeros ? ggml_backend_buffer_get_base(stream_.zeros) : nullptr;
     for (ggml_tensor* p : stream_.pads[turn]) if (z) ggml_backend_tensor_set_async(stream_.copy, p, z, 0, ggml_nbytes(p));
     ggml_backend_event_record(stream_.ev[turn % 2], stream_.copy);
@@ -6501,7 +6586,9 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
     struct StreamCb { Model* m; std::unordered_map<const ggml_tensor*, int> at; };
     StreamCb scb{this, {}};
     const bool streaming = stream_on_ && !g.stream_marks.empty() && !opprof && !trace;
+    const auto t_stream = clk::now();
     if (streaming) {
+        stream_sent_ = 0;
         for (auto [t, k] : g.stream_marks) scb.at[t] = k;
         stream_send(0);
         stream_send(1);
@@ -6514,7 +6601,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
             const int k = it->second;
             Model* m = sb->m;
             m->stream_send(k + 2);
-            if (k + 1 < (int)m->stream_.layers.size()) ggml_backend_event_wait(m->gpus_[0], m->stream_.ev[(k + 1) % 2]);
+            if (k + 1 < (int)m->stream_.visits.size()) ggml_backend_event_wait(m->gpus_[0], m->stream_.ev[(k + 1) % 2]);
             return true;
         }, &scb);
     }
@@ -6522,6 +6609,15 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
     if (streaming) {
         ggml_backend_sched_set_eval_callback(sc, nullptr, nullptr);
         ggml_backend_synchronize(stream_.copy);
+        movement_.stream_steps++;
+        movement_.stream_bytes += stream_sent_;
+        movement_.stream_ms += std::chrono::duration<double, std::milli>(clk::now() - t_stream).count();
+    } else if (computed && g.lent_bytes > 0) {
+        // Handed to the GPU by the scheduler (a RAM layer's work, or RAM experts outside the stream): counted as a
+        // long prompt's data too, over the step's time (the copies run alongside the GPU's work)
+        movement_.stream_steps++;
+        movement_.stream_bytes += g.lent_bytes;
+        movement_.stream_ms += std::chrono::duration<double, std::milli>(clk::now() - t_stream).count();
     }
     stream_on_ = false;
     if (!computed) {
@@ -6751,10 +6847,54 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
     if (gpu && map_stage_.capacity() < 4096) map_stage_.reserve(4096);
     // (a burst is staged 64 MB at a time: the copies queued so far are waited for when the staging memory is full)
     const size_t stage = std::min(budget_bytes, (size_t)64 << 20) + ((size_t)64 << 20);
-    if (gpu && swap_buf_.capacity() < stage) swap_buf_.reserve(stage);
+    // The staging memory is pinned (0.9.7): copied to the card from ordinary memory, the incoming experts went at the
+    // speed of ordinary memory, 15.8 to 22.3 GB/s on PCIe 5.0 x16 cards that take 57.9 from pinned memory (RTX 5080 and
+    // 5090, tierlm-linktest). Held at its largest from then on: 128 MB at most. TIERLM_LIVE_PIN=0: ordinary memory.
+    static const bool pin_off = std::getenv("TIERLM_LIVE_PIN") && !std::strcmp(std::getenv("TIERLM_LIVE_PIN"), "0");
+    if (gpu && !pin_off && swap_pin_cap_ < stage) {
+        if (swap_pin_) { ggml_backend_synchronize(gpu); ggml_backend_buffer_free(swap_pin_); swap_pin_ = nullptr; swap_pin_cap_ = 0; }
+        ggml_backend_buffer_type_t host = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(gpu));
+        if (host) swap_pin_ = ggml_backend_buft_alloc_buffer(host, stage);
+        if (swap_pin_) swap_pin_cap_ = stage;
+    }
+    char* const pin = gpu && swap_pin_ ? (char*)ggml_backend_buffer_get_base(swap_pin_) : nullptr;
+    size_t pin_used = 0;
+    // With pinned staging the copies go in batches (0.9.7): the moves are decided first, then the incoming experts'
+    // bytes are copied into the staging memory by several threads at once, then all the transfers are queued. One
+    // thread copying each piece as it was decided was most of a move's time: about 0.25 ms an expert on an RTX 5090
+    // (16-17 GB/s both ways, on a link that takes 57.9 one way). A batch goes out when the staging memory is full, or
+    // when a move would read a RAM slot an earlier move of the batch writes (its expert isn't there yet).
+    struct Job { const ggml_tensor* hot; char* ram; size_t at, per, off; };
+    std::vector<Job> jobs;
+    std::set<const char*> pending;                       // RAM slots the queued batch writes
+    bool queued = false;                                 // a batch is on the card's queue, reading the staging memory
+    auto flush = [&]() {
+        if (jobs.empty()) return;
+        if (queued) ggml_backend_synchronize(gpu);       // (the staging memory is read by the batch before)
+        size_t total = 0;
+        for (const Job& j : jobs) total += j.per;
+        const int nt = (int)std::clamp<size_t>(total >> 22, 1, (size_t)std::clamp((int)std::thread::hardware_concurrency() / 2, 1, 8));
+        auto copy = [&](int t) {                         // (thread t: every nt-th job)
+            for (size_t i = (size_t)t; i < jobs.size(); i += (size_t)nt) std::memcpy(pin + jobs[i].off, jobs[i].ram, jobs[i].per);
+        };
+        if (nt == 1) copy(0);
+        else {
+            std::vector<std::thread> th;
+            for (int t = 1; t < nt; ++t) th.emplace_back(copy, t);
+            copy(0);
+            for (auto& x : th) x.join();
+        }
+        for (const Job& j : jobs) {
+            ggml_backend_tensor_get_async(gpu, (ggml_tensor*)j.hot, j.ram, j.at, j.per);   // out: VRAM slot -> its RAM slot
+            ggml_backend_tensor_set_async(gpu, (ggml_tensor*)j.hot, pin + j.off, j.at, j.per);   // in: staged -> VRAM slot
+        }
+        jobs.clear(); pending.clear(); pin_used = 0; queued = true;
+    };
+    if (gpu && !pin && swap_buf_.capacity() < stage) swap_buf_.reserve(stage);
     static int start = 0;
     start = n ? (start + 1) % n : 0;
     bool any = false;
+    long long moved_total = 0;
     for (int pass = 0, moved = 1; moved && pass < (burst ? 64 : 1); ++pass) {     // (a burst: round after round while any layer moves one)
     moved = 0;
     for (int j = 0; j < n && spent < budget_bytes; ++j) {
@@ -6773,7 +6913,15 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
             for (const LivePart& p : ll.parts) {
                 const size_t per = p.hot->nb[2];
                 char* ram = (char*)p.cold->data + (size_t)cs * per;
-                if (gpu && p.hot->buffer && ggml_backend_buffer_get_type(p.hot->buffer) == ggml_backend_get_default_buffer_type(gpu)) {
+                const bool on_card = gpu && p.hot->buffer && ggml_backend_buffer_get_type(p.hot->buffer) == ggml_backend_get_default_buffer_type(gpu);
+                if (on_card && pin && per <= swap_pin_cap_) {
+                    if (pin_used + per > swap_pin_cap_ || pending.count(ram)) flush();
+                    jobs.push_back({p.hot, ram, (size_t)slot * per, per, pin_used});
+                    pending.insert(ram);
+                    pin_used += per;
+                } else if (on_card) {
+                    flush();
+                    if (queued) { ggml_backend_synchronize(gpu); queued = false; }   // (it may write this RAM slot)
                     if (swap_buf_.size() + per > swap_buf_.capacity()) { ggml_backend_synchronize(gpu); swap_buf_.clear(); }
                     const size_t off = swap_buf_.size();
                     swap_buf_.insert(swap_buf_.end(), ram, ram + per);          // (capacity reserved: never moves)
@@ -6822,6 +6970,7 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
             ll.cold_of[out] = cs; ll.cold_of[in] = -1;
             spent += per_expert;
             live_stats_.swaps++;
+            ++moved_total;
             any = true; ++moved;
             if (ll.layer < (int)place_.hot.size()) {             // the dashboard's map of VRAM experts
                 auto& v = place_.hot[ll.layer];
@@ -6831,11 +6980,16 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
         }
     }
     }
+    if (gpu) flush();
     if (any && gpu) ggml_backend_synchronize(gpu);                // the outgoing experts are in RAM before the CPU's next step
     const auto t1 = std::chrono::steady_clock::now();
     if (any) {
         const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
         live_stats_.swap_ms += ms;
+        live_stats_.swap_bytes += (double)spent;
+        movement_.moves += moved_total;
+        movement_.move_bytes += (double)spent;
+        movement_.move_ms += ms;
         const double mb = spent / (1024.0 * 1024.0);
         if (mb > 0) live_ms_per_mb_ = live_ms_per_mb_ > 0 ? 0.8 * live_ms_per_mb_ + 0.2 * (ms / mb) : ms / mb;
     }

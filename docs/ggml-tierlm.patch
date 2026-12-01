@@ -462,3 +462,41 @@ index 75ceade7..ff22569c 100644
          return true;
      }
  
+diff --git a/src/ggml-cuda/fattn-vec.cuh b/src/ggml-cuda/fattn-vec.cuh
+index 57a2855..bb9549c 100644
+--- a/src/ggml-cuda/fattn-vec.cuh
++++ b/src/ggml-cuda/fattn-vec.cuh
+@@ -110,7 +110,8 @@ static __global__ void flash_attn_ext_vec(
+     K += nb13*sequence + nb12*(head / gqa_ratio);
+     V += nb23*sequence + nb22*(head / gqa_ratio);
+ 
+-    const half * maskh  = (const half  *) (mask + nb33*(sequence % ne33) + nb31*ic0);
++    // (tierlm: a mask per head, ne32 == the heads, as the CPU's: Inkling 2's bias by distance, see docs/GGML_CHANGES.md)
++    const half * maskh  = (const half  *) (mask + nb33*(sequence % ne33) + nb32*(head % ne32) + nb31*ic0);
+ 
+     const float slope = get_alibi_slope(max_bias, head, n_head_log2, m0, m1);
+ 
+diff --git a/src/ggml-cuda/fattn.cu b/src/ggml-cuda/fattn.cu
+index 5fa3e53..cfe4770 100644
+--- a/src/ggml-cuda/fattn.cu
++++ b/src/ggml-cuda/fattn.cu
+@@ -625,14 +625,15 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+         return BEST_FATTN_KERNEL_NONE;
+     }
+ 
+-    if (mask && mask->ne[2] != 1) {
+-        return BEST_FATTN_KERNEL_NONE;
+-    }
+-
+     // For small batch sizes the vector kernel may be preferable over the kernels optimized for large batch sizes:
+     // 192 satisfies % 64 == 0 but has no vec instance (DKQ != DV); force it onto the MMA path.
+     const bool can_use_vector_kernel = Q->ne[0] <= 256 && Q->ne[0] % 64 == 0 && Q->ne[0] != 192 && K->ne[1] % FATTN_KQ_STRIDE == 0;
+ 
++    // A mask per head (tierlm): only the vector kernel reads one, for one or two tokens
++    if (mask && mask->ne[2] != 1) {
++        return can_use_vector_kernel && Q->ne[1] <= 2 && mask->ne[2] == Q->ne[2] ? BEST_FATTN_KERNEL_VEC : BEST_FATTN_KERNEL_NONE;
++    }
++
+     // If Turing tensor cores are available, use them:
+     if (turing_mma_available(cc) && Q->ne[0] != 40 && Q->ne[0] != 72) {
+         if (can_use_vector_kernel) {

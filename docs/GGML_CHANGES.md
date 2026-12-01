@@ -1,7 +1,7 @@
 # tierlm's changes to ggml, and what we learned about it
 
 tierlm runs on [ggml](https://github.com/ggml-org/ggml) (MIT license), the tensor library behind llama.cpp. We change
-very little of it: **about 180 lines in 10 files**, listed here in full so anyone can review them, reuse them, or offer them
+very little of it: **about 190 lines in 12 files**, listed here in full so anyone can review them, reuse them, or offer them
 upstream. This page also records three things about ggml that took us a while to find and that matter to anyone
 building on ggml directly rather than through llama.cpp.
 
@@ -18,6 +18,7 @@ building on ggml directly rather than through llama.cpp.
 | 4 | Optional time per op kind on the CPU | `src/ggml-cpu/ggml-cpu.c` | +27 | Shows which CPU ops a token's time goes to (`TIERLM_CPU_OP_TIMES=1`) |
 | 5 | The GGUF reader checks type numbers before treating them as types | `src/gguf.cpp` | +2 −2 | A damaged or hostile GGUF file no longer causes undefined behaviour while it is being refused |
 | 6 | The hyper-connection stream mixer takes 2 streams too | `src/ggml.c`, `src/ggml-cpu/ops.cpp`, `src/ggml-cuda/dsv4-hc.cu`, `src/ggml-vulkan/ggml-vulkan.cpp`, `src/ggml-sycl/ggml-sycl.cpp` | +34 −16 | SenseNova-Loop mixes 2 residual streams with the same Sinkhorn normalisation as DeepSeek V4's 4 |
+| 7 | CUDA flash attention's vector kernel reads a mask per head | `src/ggml-cuda/fattn-vec.cuh`, `src/ggml-cuda/fattn.cu` | +7 −5 | Inkling 2's attention bias by distance, per head, as the mask: its replies take the fast attention kernel like other models' |
 
 Nothing else in ggml is changed. tierlm also turns on one existing ggml build option (CUDA graphs, see Finding 1).
 
@@ -301,6 +302,29 @@ and back for each of the 96 per token. The existing op does exactly SenseNova's 
 scales at 1 and SenseNova's bias as its base: its "destination" axis is the column SenseNova normalises first), so it
 only needed to take 2 streams. `ggml_dsv4_hc_pre` and `ggml_dsv4_hc_post`, which read and write the streams, already
 took any count on the CPU and CUDA.
+
+## Change 7: CUDA flash attention's vector kernel reads a mask per head (0.9.7)
+
+**What.** `ggml_flash_attn_ext` takes a mask of `[n_kv, n_batch, ne32, ne33]`, with `ne32` dividing the head count,
+and the CPU kernel reads head h's mask from slice `h % ne32`. CUDA's kernels took only `ne32 == 1` and said they
+didn't support the op otherwise. Now the vector kernel (one or two queries, as when writing a reply) reads the head's
+own slice the CPU's way; the other kernels still decline, so a prompt batch with such a mask isn't sent there.
+
+```cpp
+// src/ggml-cuda/fattn-vec.cuh
+const half * maskh = (const half *) (mask + nb33*(sequence % ne33) + nb32*(head % ne32) + nb31*ic0);
+
+// src/ggml-cuda/fattn.cu, ggml_cuda_get_best_fattn_kernel
+if (mask && mask->ne[2] != 1) {
+    return can_use_vector_kernel && Q->ne[1] <= 2 && mask->ne[2] == Q->ne[2] ? BEST_FATTN_KERNEL_VEC : BEST_FATTN_KERNEL_NONE;
+}
+```
+
+**Why.** Inkling 2's attention adds a learned bias by distance, per head and per query, so it can't be one mask for
+all heads, and until now tierlm worked its attention out in the open: the scores, their softmax and the values (turned
+back into numbers from an 8-bit cache and transposed) were each as long as the conversation, 48 times a word. Inkling 2
+Mini, all in VRAM on an RTX 5090, wrote at 84 tok/s after a short question and 49 after a 2,800-token prompt. With the
+bias and the mask as one mask per head, writing takes the vector kernel like any other model's attention.
 
 ---
 

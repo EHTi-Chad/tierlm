@@ -49,6 +49,7 @@
 #include "agent.h"
 #include "harmony.h"
 #include "inkling.h"
+#include "measure_text.h"
 #include "glm.h"
 #include "qwen.h"
 #include "messages.h"
@@ -58,6 +59,7 @@
 #include "prompt_cache.h"
 #include "api_compat.h"
 #include "download.h"
+#include "linktest.h"
 
 #include <climits>
 #include <algorithm>
@@ -996,6 +998,9 @@ struct Engine {
     int hot_E = 0, hot_L = 0;
     std::vector<uint8_t> in_vram;        // [layer * E + expert]: in VRAM (hot experts or a whole layer), for the share below
     long long picks = 0, picks_vram = 0; // the router's picks since the last reply line, and how many VRAM served
+    // The last reply's data movement, for Model info (0.9.7): experts moved into VRAM, bytes both ways, time, and the
+    // share of the expert work VRAM did (-1: not known)
+    long long last_moves = 0; double last_move_bytes = 0, last_move_ms = 0; int last_vram_pct = -1;
     // Off while Find the fastest settings measures: its test questions must not teach the busiest-experts set, or
     // that set fits the test unusually well and wins against settings that serve real chats better.
     bool learn = true;
@@ -2289,12 +2294,28 @@ int main(int argc, char** argv) {
             {"device_type", eng.model->integrated_gpu() ? "igpu" : eng.model->on_gpu() ? "gpu" : "cpu"},
             {"weights_bytes", eng.model->weights_bytes()}, {"kv_bytes", eng.model->kv_bytes()},
             {"device_free", free}, {"device_total", total},
-            {"kv_type", eng.model->kv_type()}, {"flash_attn", eng.model->flash_attn()}, {"load_s", eng.load_s},
+            {"kv_type", eng.model->kv_type()}, {"flash_attn", eng.model->flash_attn()}, {"flash_attn_writing", eng.model->ink_fa()}, {"load_s", eng.load_s},
             {"batch", eng.model->batch()}, {"experts_default", eng.model->experts_default()}, {"seed", eng.seed},
-            {"vram_weights", eng.model->placement().gpu_weights}, {"ram_weights", eng.model->placement().cpu_weights},
+            {"vram_weights", eng.model->placement().gpu_weights}, {"ram_weights", eng.model->placement().cpu_weights}, {"ram_table", eng.model->ram_table_bytes()},
             {"kv_on_gpu", eng.model->placement().kv_on_gpu}, {"all_on_gpu", eng.model->placement().all_on_gpu()}, {"attn_gpu", eng.model->placement().attn_gpu},
             {"ffn_gpu", eng.model->placement().ffn_gpu}, {"kv_gpu_layers", eng.model->placement().kv_gpu_layers},
             {"split_mode", eng.model->placement().mode},
+            // A model split by whole layers with a 16- or 32-bit cache: would an 8-bit one make room for the layers
+            // in RAM? (0.9.7; an 8-bit cache is 8.5 bits a number, practically the same quality.) Estimated: a layer
+            // as the weights over the layers (the word table and head counted in: on the safe side), the cache freed
+            // on the GPU's layers against the RAM layers' weights and 8-bit caches, with a tenth to spare.
+            {"kv_hint", [&]() -> json {
+                 const auto& pl = eng.model->placement();
+                 const std::string kt = eng.model->kv_type();
+                 const int L = hp.n_layer, in_ram = L - pl.ffn_gpu;
+                 if (pl.mode != "layers" || (kt != "f16" && kt != "f32") || in_ram <= 0 || L <= 0 || pl.gpu_weights == 0) return nullptr;
+                 const double bits = kt == "f32" ? 32.0 : 16.0, keep = 8.5 / bits;
+                 const double kv_l = (double)eng.model->kv_bytes() / L, w_l = (double)eng.model->weights_bytes() / L;
+                 const double freed = pl.kv_gpu_layers * kv_l * (1.0 - keep), per = (w_l + kv_l * keep) * 1.1;
+                 const int fits = std::min(in_ram, (int)(freed / per));
+                 if (fits <= 0) return nullptr;
+                 return json{{"to", "q8_0"}, {"layers_in_ram", in_ram}, {"would_fit", fits}, {"freed_bytes", (uint64_t)freed}};
+             }()},
             {"gpus", [&] {
                  json g = json::array();
                  for (const auto& x : eng.model->placement().gpus) g.push_back({{"name", x.name}, {"weights", x.weights}, {"kv", x.kv}, {"layers", x.layers}});
@@ -2312,6 +2333,15 @@ int main(int argc, char** argv) {
             {"ssd_file", eng.model->placement().ssd_file},
             {"live", [&] { const auto& s = eng.model->live_stats();
                            return json{{"picks", s.picks}, {"hits", s.hits}, {"swaps", s.swaps}, {"swap_ms", std::round(s.swap_ms)}}; }()},
+            // Data movement between RAM and the GPU (0.9.7): see Model::Movement
+            {"movement", [&] { const auto& m = eng.model->movement(); const auto& pl = eng.model->placement();
+                               return json{{"moves", m.moves}, {"move_bytes", m.move_bytes}, {"move_ms", std::round(m.move_ms)},
+                                           {"stream_steps", m.stream_steps}, {"stream_bytes", m.stream_bytes}, {"stream_ms", std::round(m.stream_ms)},
+                                           // (the word table left out: it's always in RAM, and a word reads one row)
+                                           {"ram_weights", pl.cpu_weights - std::min<uint64_t>(pl.cpu_weights, eng.model->ram_table_bytes())},
+                                           {"ram_pinned", pl.pinned_weights - std::min<uint64_t>(pl.pinned_weights, eng.model->ram_table_bytes())},
+                                           {"last", {{"moves", eng.last_moves}, {"bytes", eng.last_move_bytes}, {"ms", std::round(eng.last_move_ms)},
+                                                     {"vram_pct", eng.last_vram_pct}}}}; }()},
             {"learned_tokens", [&] { double t = 0; for (float v : eng.usage) t += v; return hp.n_layer * hp.n_expert_used > 0 ? (long long)(t / (hp.n_layer * hp.n_expert_used)) : 0LL; }()},
             {"version", TIERLM_VERSION},
             // For "slower than expected" hints: system RAM now, and what Find the fastest settings measured here.
@@ -2326,6 +2356,11 @@ int main(int argc, char** argv) {
                 const json ms = smodels();
                 if (!ms.contains(id) || !ms[id].contains("tuned")) return 0.0;
                 return ms[id]["tuned"].value("tps", 0.0);
+            }()},
+            {"tuned_real", [&] {                                     // (0.9.7: measured after a long prompt, see measure_real)
+                const json ms = smodels();
+                const std::string id = model_key(eng.path);
+                return ms.contains(id) && ms[id].contains("tuned") && ms[id]["tuned"].value("real_use", false);
             }()},
         };
         j["idle_eject_min"] = idle_minutes(); j["idle_fixed"] = a.idle_given;
@@ -2625,6 +2660,41 @@ int main(int argc, char** argv) {
         }
     });
 
+    // The loaded model again with another cache type, its other settings as saved (0.9.7: Model info offers an 8-bit
+    // cache when that would make room for layers left in RAM, see kv_hint). {"kv_type": "q8_0"}. From this computer.
+    svr.Post("/api/kvtype", [&](const httplib::Request& req, httplib::Response& res) {
+        const json body = json::parse(req.body, nullptr, false);
+        const std::string t = body.is_object() ? body.value("kv_type", std::string()) : std::string();
+        if (t != "f16" && t != "q8_0" && t != "q5_0" && t != "q4_0" && t != "f32") return oai_error(res, 400, "expected {\"kv_type\": \"q8_0\"} (f16, q8_0, q5_0, q4_0 or f32)");
+        if (!line.enter(mu, req.is_connection_closed)) return oai_error(res, 503, "busy: waited too long for earlier replies to finish");
+        std::lock_guard<std::shared_timed_mutex> lk(mu, std::adopt_lock);
+        if (!eng.model) return oai_error(res, 400, "no model is loaded");
+        const std::string id = model_key(eng.path), path = eng.path;
+        json saved;
+        { std::lock_guard<std::recursive_mutex> sl(settings_mu);
+          if (settings.contains("models") && settings["models"].contains(id)) saved = settings["models"][id]; }
+        if (!saved.is_object()) return oai_error(res, 400, "this model's settings weren't saved: load it from the setup screen");
+        saved["kv_type"] = t;
+        const LastLoad before = last_load;
+        try {
+            std::fprintf(stderr, "loading %s again with a %s cache\n", fs::u8path(path).filename().u8string().c_str(), t.c_str());
+            const LoadOptions o = load_options(saved);
+            eng.draft_max = std::min(8, std::max(0, saved.value("draft_max", 0)));
+            eng.lookup = std::max(-1, std::min(16, saved.value("lookup", -1)));
+            load(path, o, saved.value("threads", a.threads), saved.value("seed", -1), saved.value("hot_experts", false));
+            if (saved.contains("thinking") && saved["thinking"].is_boolean()) eng.thinking = saved["thinking"].get<bool>();
+            if (saved.contains("effort") && saved["effort"].is_string()) eng.effort = saved["effort"].get<std::string>();
+            std::lock_guard<std::recursive_mutex> sl(settings_mu);
+            settings["models"][id] = saved;
+            write_settings(a.settings, settings);
+            res.set_content(dump({{"ok", true}, {"kv_type", t}, {"load_s", eng.load_s}}), "application/json; charset=utf-8");
+        } catch (const std::exception& e) {
+            eng.spec.reset(); eng.look.reset(); eng.vision.reset(); eng.model.reset(); eng.path.clear();
+            res.status = 500;
+            res.set_content(dump({{"error", e.what()}}), "application/json; charset=utf-8");
+        }
+    });
+
     // Thinking for the loaded model, as the page's Settings set it: {"thinking": false} (models that can switch it
     // off), {"effort": "low"} (gpt-oss). Applies to the page and to apps (unless a request says otherwise), and is
     // saved with the model's settings.
@@ -2778,6 +2848,32 @@ int main(int argc, char** argv) {
         if (with_embed) { std::lock_guard<std::mutex> le(emb.mu); emb_freed = emb.enc != nullptr; emb.enc.reset(); emb.id.clear(); emb.path.clear(); emb.name.clear(); }
         return had;
     };
+    // Test the link (0.9.7): how fast data goes between RAM and the model's GPU, measured the way tierlm moves it, to
+    // set beside the speeds in Data movement. Waits for replies in progress; nothing runs on the card meanwhile.
+    json link_last = nullptr;
+    std::mutex link_mu;
+    svr.Get("/api/linktest", [&](const httplib::Request&, httplib::Response& res) {
+        std::lock_guard<std::mutex> lk(link_mu);
+        res.set_content(json{{"last", link_last}}.dump(), "application/json; charset=utf-8");
+    });
+    svr.Post("/api/linktest", [&](const httplib::Request&, httplib::Response& res) {
+        std::lock_guard<std::shared_timed_mutex> lk(mu);
+        const std::string dev = eng.model ? eng.model->device_name() : std::string();
+        const LinkTest r = link_test(dev);
+        json j = r.ok ? json{{"ok", true}, {"device", r.device}, {"bytes", r.big}, {"pinned", r.pinned},
+                              {"to_card", r.to_card}, {"to_ram", r.to_ram}, {"to_card_plain", r.to_card_plain},
+                              {"pieces_each", r.pieces_each}, {"pieces_queued", r.pieces_queued}, {"seconds", r.seconds},
+                              {"when", (long long)std::time(nullptr)}}
+                      : json{{"ok", false}, {"error", r.error}};
+        if (r.ok)
+            std::fprintf(stderr, "link test, %s: RAM to card %.1f GB/s (pinned), %.1f GB/s (ordinary memory); card to RAM %.1f GB/s; "
+                                 "2 MB pieces %.1f GB/s queued, %.1f each waited for\n", r.device.c_str(), r.to_card, r.to_card_plain,
+                         r.to_ram, r.pieces_queued, r.pieces_each);
+        else
+            std::fprintf(stderr, "link test: %s\n", r.error.c_str());
+        { std::lock_guard<std::mutex> l2(link_mu); if (r.ok) link_last = j; }
+        res.set_content(j.dump(), "application/json; charset=utf-8");
+    });
     svr.Post("/api/unload", [&](const httplib::Request& req, httplib::Response& res) {
         const json body = json::parse(req.body.empty() ? "{}" : req.body, nullptr, false);
         const bool with_embed = body.is_object() && body.value("embedding", false);
@@ -3470,16 +3566,25 @@ int main(int argc, char** argv) {
                 r.vram_pct = (int)std::lround(100.0 * eng.picks_vram / eng.picks);
                 vram_note = "; VRAM experts did " + std::to_string(r.vram_pct) + "% of this reply's expert work";
             }
+            eng.last_vram_pct = r.vram_pct;
+            eng.last_moves = 0; eng.last_move_bytes = eng.last_move_ms = 0;
             eng.picks = eng.picks_vram = 0;
         }
         if (model->live_hot()) {                                 // the VRAM set moves: count where each pick really was
             const Model::LiveStats ls = model->live_stats();
             if (ls.picks > 0) {
-                char b[160];
-                std::snprintf(b, sizeof b, "; VRAM experts did %d%% of this reply's expert work (%lld moved into VRAM, %.0f ms)",
-                              (int)std::lround(100.0 * ls.hits / ls.picks), ls.swaps, ls.swap_ms);
+                char b[240];
+                if (ls.swaps > 0 && ls.swap_ms > 0)
+                    std::snprintf(b, sizeof b, "; VRAM experts did %d%% of this reply's expert work (%lld moved into VRAM, %.0f ms: %.0f MB both ways, %.1f GB/s)",
+                                  (int)std::lround(100.0 * ls.hits / ls.picks), ls.swaps, ls.swap_ms, ls.swap_bytes / 1048576.0,
+                                  ls.swap_bytes / 1e9 / (ls.swap_ms / 1000.0));
+                else
+                    std::snprintf(b, sizeof b, "; VRAM experts did %d%% of this reply's expert work (none moved into VRAM)",
+                                  (int)std::lround(100.0 * ls.hits / ls.picks));
                 vram_note = b;
                 r.vram_pct = (int)std::lround(100.0 * ls.hits / ls.picks); r.moved = ls.swaps;
+                eng.last_vram_pct = r.vram_pct;
+                eng.last_moves = ls.swaps; eng.last_move_bytes = ls.swap_bytes; eng.last_move_ms = ls.swap_ms;
             }
             model->reset_live_stats();
         }
@@ -3853,6 +3958,58 @@ int main(int argc, char** argv) {
         eng.cached.clear();
         return toks / std::max(secs, 1e-9);
     };
+    // Speed in real use (0.9.7), what Find the fastest settings reports: a code review of about 2,000 tokens of C++
+    // (measure_text.h), then a reply of n tokens timed, with `draft` guesses as measure() does. The short questions
+    // above compare settings fairly, but read at their best: some models write slower the longer the conversation is
+    // (Inkling 2 Mini, RTX 5090: Find the fastest settings said 84 tok/s, replies after a 2,800-token prompt ran 49).
+    // The prompt is cut to fit a small context. Answered once untimed first where the VRAM experts follow the
+    // conversation (as measure: they move in during the first reply). Returns 0 when it can't run.
+    auto measure_real = [&](int n, int draft) -> double {
+        std::string doc = tierlm_measure::review_code;
+        const int room = eng.model->max_ctx() - n - 256;
+        if (room < 512) return 0;
+        {   std::vector<int32_t> t = eng.tok.encode(doc);
+            if ((int)t.size() > room) { t.resize(room); doc = eng.tok.decode(t); } }
+        const json msgs = json::array({json{{"role", "user"}, {"content",
+            "Review this C++ code. List any bugs you find, then suggest three improvements:\n\n" + doc}}});
+        std::unique_ptr<Speculator> saved = std::move(eng.spec);
+        const int saved_seed = eng.seed;
+        if (draft > 0) eng.spec = eng.make_spec(draft);
+        eng.spec_changed();
+        eng.seed = 4242;
+        eng.learn = false;
+        double tps = 0;
+        try {
+            if (eng.model->live_hot() && !eng.model->live_frozen()) {
+                eng.model->reset(); eng.cached.clear();
+                generate(msgs, meas_sp, std::max(32, n / 2), {}, nullptr, nullptr);
+            }
+            eng.model->reset(); eng.cached.clear();
+            // Each word packed as the page's chat sends it (its text, speed and the experts each layer picked, as
+            // JSON), so that work is in the time as it is in a chat. (Drawing it is the browser's, on its own; a
+            // reply's speed is timed here, without it.)
+            const int L = eng.model->hparams().n_layer, K = eng.model->hparams().n_expert_used;
+            size_t packed = 0;
+            const Gen g = generate(msgs, meas_sp, n, {}, nullptr,
+                [&](const std::string& delta, double t, const std::vector<int32_t>& routing) {
+                    json picks = json::array();
+                    if (K > 0 && routing.size() >= (size_t)L * K)
+                        for (int l = 0; l < L; ++l)
+                            picks.push_back(std::vector<int32_t>(routing.begin() + (size_t)l * K, routing.begin() + (size_t)(l + 1) * K));
+                    packed += json({{"type", "token"}, {"text", delta}, {"tps", t}, {"n_past", tl_past}, {"routing", picks}}).dump().size();
+                    return true;
+                });
+            (void)packed;
+            if (g.n_gen >= 32) tps = (double)g.n_gen / std::max(g.gen_s, 1e-9);
+        } catch (...) { eng.spec = std::move(saved); eng.spec_changed(); eng.seed = saved_seed; eng.learn = true; throw; }
+        eng.learn = true;
+        eng.spec = std::move(saved);
+        eng.spec_changed();
+        eng.seed = saved_seed;
+        eng.model->reset();
+        eng.cached.clear();
+        return tps;
+    };
     // The API's starting values for a reply: tierlm's, without the repetition penalty (it harms code), then the
     // loaded model's recommended ones from its file.
     auto model_sampling = [&]() {
@@ -4014,6 +4171,9 @@ int main(int argc, char** argv) {
                 const char* mode_label[] = {"GPU + RAM, split by whole layers", "GPU + RAM, experts in RAM",
                                             "GPU + RAM, experts in RAM, busiest experts in VRAM",
                                             "GPU + RAM, experts in RAM, VRAM experts following the conversation"};
+                // (a dense model has no experts: its "experts" split keeps attention in VRAM and part of the
+                // feed-forward layers in RAM, and says so)
+                if (info.value("experts", 0) <= 0) mode_label[1] = "GPU + RAM, attention in VRAM, feed-forward layers split";
                 std::string mode_text;                        // the split chosen so far, for the later rows
                 if (!status("Loading the model")) throw std::runtime_error("cancelled");
                 // (the first load is the first split measured: experts in RAM for a mixture-of-experts model, whole
@@ -4263,6 +4423,20 @@ int main(int argc, char** argv) {
                     }
                 }
 
+                // ---- the winner in real use: a long prompt, then a full reply (see measure_real) ----
+                // What's saved and shown: the searches above compare settings with short questions, which some
+                // models answer much faster than they write after a real prompt.
+                double real = 0;
+                // The reply as long as real ones (about 20 s of writing, 512 to 2,048 tokens): a 512-token reply
+                // measured Inkling 2 Mini at 58.8 tok/s, and the same review's full answer (1,876 tokens) ran 50.5.
+                const int n_real = std::clamp((int)std::lround(best * 20), 512, 2048);
+                if (!status("Measuring the fastest settings in real use (a 2,000-token prompt, then a reply of up to " +
+                            std::to_string(n_real) + " tokens)")) throw std::runtime_error("cancelled");
+                real = measure_real(n_real, draft);
+                if (real > 0 && !record("In real use: a 2,000-token code review, then the reply (up to " + std::to_string(n_real) + " tokens)",
+                                        json::object(), real))
+                    throw std::runtime_error("cancelled");
+
                 // ---- the winner: keep it loaded and remember it ----
                 eng.draft_max = draft > 0 ? draft : 0;
                 eng.spec.reset();
@@ -4290,13 +4464,16 @@ int main(int argc, char** argv) {
                 const std::time_t now = std::time(nullptr);
                 char when[32] = {0};
                 std::strftime(when, sizeof(when), "%Y-%m-%d %H:%M", std::localtime(&now));
-                saved["tuned"] = {{"tps", std::round(best * 10) / 10}, {"results", results}, {"when", when},
+                const double shown = real > 0 ? real : best;                   // (real use, else the short questions')
+                saved["tuned"] = {{"tps", std::round(shown * 10) / 10}, {"quick_tps", std::round(best * 10) / 10},
+                                  {"real_use", real > 0}, {"results", results}, {"when", when},
                                   {"version", TIERLM_VERSION}, {"pc", pc}};
                 std::lock_guard<std::recursive_mutex> sl(settings_mu);
                 settings["models"][id] = saved;
                 settings["last_model"] = id;
                 write_settings(a.settings, settings);
-                send({{"type", "done"}, {"tps", std::round(best * 10) / 10}, {"settings", saved}, {"results", results},
+                send({{"type", "done"}, {"tps", std::round(shown * 10) / 10}, {"quick_tps", std::round(best * 10) / 10},
+                      {"real_use", real > 0}, {"settings", saved}, {"results", results},
                       {"all_on_gpu", eng.model && eng.model->placement().all_on_gpu()}});
             } catch (const std::exception& e) {
                 // Failed part-way: whatever split is loaded stays loaded (it works), with the threads asked for rather

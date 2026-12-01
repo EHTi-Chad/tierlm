@@ -1,0 +1,71 @@
+# Test builds for Windows (0.9.7): every push to a test branch (one ending in -dev) builds the full package (CUDA +
+# Vulkan + a CPU engine for every x86 generation) with scripts\package-windows.bat, as on a developer's PC, and keeps
+# the zip as the run's artifact for 14 days: Actions, the run, "Artifacts" at the bottom. Releases are still built and
+# published by hand. Run it for any branch with "Run workflow" on the Actions page.
+name: Windows test build
+
+on:
+  push:
+    branches: ['*-dev']
+  workflow_dispatch:
+    inputs:
+      archs:
+        description: 'CUDA architectures (86 = RTX 30, 89 = RTX 40, 120 = RTX 50; 70 = V100, 75 = RTX 20)'
+        default: '86;89;120'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-test-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 240
+    env:
+      TIERLM_CUDA_ARCHS: ${{ github.event.inputs.archs || '86;89;120' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: CUDA 12.9
+        uses: Jimver/cuda-toolkit@v0.2.24
+        with:
+          cuda: '12.9.0'
+          method: network
+          sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "thrust", "visual_studio_integration"]'
+
+      - name: Vulkan SDK
+        shell: pwsh
+        run: |
+          $v = "1.4.313.0"
+          curl.exe -sSL -o vulkansdk.exe "https://sdk.lunarg.com/sdk/download/$v/windows/vulkansdk-windows-X64-$v.exe"
+          Start-Process -Wait -FilePath .\vulkansdk.exe -ArgumentList "--accept-licenses","--default-answer","--confirm-command","install"
+          "VULKAN_SDK=C:\VulkanSDK\$v" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "C:\VulkanSDK\$v\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - uses: seanmiddleditch/gha-setup-ninja@v5
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build and package
+        shell: cmd
+        run: |
+          set "VER=%GITHUB_REF_NAME:.=%"
+          set "VER=%VER:-dev=dev%"
+          echo Version: %VER%, CUDA architectures: %TIERLM_CUDA_ARCHS%
+          call scripts\package-windows.bat %VER% full
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tierlm-${{ github.ref_name }}-windows-${{ github.sha }}
+          path: |
+            dist/tierlm-*-windows.zip
+            dist/tierlm-*-windows.zip.sha256
+          retention-days: 14
+          compression-level: 0

@@ -633,6 +633,28 @@ limited by RAM speed either way. The embedding table, looked up by row rather th
   of the kept room still shows as free, and an image reader put there left a long prompt short of it (or a kernel
   couldn't load at all: "shared object initialization failed").
 
+### Prompts with whole layers in RAM (0.9.7)
+
+A dense model that doesn't fit is split by whole layers, and until 0.9.7 each RAM layer was pinned to the CPU, prompts
+too. Now a prompt batch of `cold_offload_min_` tokens or more (128, or 512 on a 24 GB card), with the RAM layers'
+weights pinned and one GPU, leaves a RAM layer's work to ggml's scheduler: the GPU does it, copying the weights over
+and the layer's own memory (its cache, DeltaNet's running memory) in; whatever writes into a RAM tensor (the cache's
+new rows, the updated memories) is placed with that tensor, so the updates land back in RAM, where the CPU reads them
+for the reply. Qwen3.8-27B Q6_K on an RTX 5090 held to 12 GB (34 of 64 layers in RAM, 8 threads), a 1,739-token prompt:
+
+| | prompt |
+|---|---|
+| RAM layers on the CPU (before 0.9.7, `TIERLM_LEND=0`) | 75 tok/s |
+| only their products with weights handed to the GPU | 229 tok/s |
+| all their work handed to the GPU | 1,421 tok/s |
+
+With too little RAM to pin the RAM layers (pinning wants 8 GB to spare), they are lent from ordinary memory, copied at
+the driver's staging speed, and kept in the file's layout rather than repacked for the CPU, since the GPU can't read a
+repacked tensor. Before that change, Qwen3.8-27B Q8_0 on a 16 GB RTX 5080 with 31 GB of RAM read prompts at 20 tok/s.
+
+All three answered the same question about the prompt with the same facts. On a 16 GB RTX 5080 (Qwen3.8-27B Q8_0, 35
+layers in RAM) 0.9.6 read a 2,212-token prompt at 19 tok/s.
+
 ## Hot experts (adaptive tiering)
 
 A mixture-of-experts model picks a few experts per token, and some are picked far more than others: on real models a
@@ -838,6 +860,23 @@ size's auto setting is 4,096 when streaming.
 (Replies vary by about ±15% from run to run with the live VRAM experts; the streamed setup keeps 8,478 experts in VRAM
 against 9,529.) Batches of 8,192 were slower (5.5-8 s each): their working memory (6.4 GB) pushed 2,600 experts out of VRAM.
 
+**Looped models (0.9.7).** The stream's turns are the visits of the streamed layers in the order they run, so a loop's
+layers have one a pass (Inkling 2: 48 turns for 24 layers), each with its own slot tensors and padding. Before, a loop's
+RAM experts were never handed to the GPU for a prompt (ggml keeps one GPU copy of a weight for the whole step, so all
+the loop's would be in VRAM at once) and the CPU worked them out on every pass. Inkling 2's prompt steps are small (its
+attention is worked out in the open: 256 tokens, 128 at 32K), so a looped model streams from 64 tokens, and on cards
+under 24 GB too when the two slots are at most an eighth of the card. Inkling 2 Mini UD-Q8_K_XL held to 16 GB of an
+RTX 5090 (8-12 GB of experts in RAM, 4 threads), a 2,082-token prompt:
+
+| | a 256-token step | the request (prompt and a 60-token answer) |
+|---|---|---|
+| the CPU on every pass (0.9.6) | 3.1 s | 28.6 s |
+| streamed, a pass at a time | 0.39 s | 4.7 s |
+| all in VRAM, for comparison | 0.19 s | |
+
+The same question about the prompt got the same facts back from all of them; replies ran 38-40 tok/s with the slots and
+without.
+
 **MXFP4 on Blackwell.** ggml's CUDA engine already multiplies MXFP4 weights by 4-bit activations with the RTX 50-series'
 FP4 tensor cores (built for `120a`, which ggml's build picks for `120`). It is worth little here: the same gpt-oss-120b
 32K prompt with 8-bit activations instead (`GGML_CUDA_MMQ_PREC=q8`) read at 2,057 tok/s against 2,125, because copying
@@ -923,6 +962,17 @@ router reads both copies (normed together, f32 weights): the block's input is th
 and after the block the copies are mixed by a 2 x 2 matrix made doubly stochastic by 20 Sinkhorn steps and each gets
 2 sigmoid(post) times the block's output. ggml's DeepSeek V4 hyper-connection ops do exactly this (its stream mixer
 taking 2 streams since tierlm's change 6 to ggml), so the whole step stays on the GPU: 96 mixing matrices a token.
+
+### Thinking off (0.9.7)
+
+Inkling 2's template turns thinking off with "Thinking effort level: 0"; Mini opens a thinking block all the same, so
+tierlm never picks that block's token with thinking off. Mini then sometimes wrote its reasoning into the answer
+("The user is asking me to review code, but then says ..."). Its first word is a near-tie between answering and
+reasoning, so small differences in the numbers decide it: with Mini UD-Q8_K_XL held to 16 GB of an RTX 5090, the first
+request after each of 2 loads did it (its first word comes from the prompt step), the same request again didn't (from
+a single-token step). Since 0.9.7 the model's turn starts with an empty thinking block, as Qwen's templates switch
+thinking off: 3 loads, 2 requests each, all 6 answered straight away, and 0 of 12 other replies reasoned in the answer.
+Thinking on is unchanged. `TIERLM_INK_EMPTY_THINK=0`: as before.
 
 ## Several conversations at once
 
