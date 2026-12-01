@@ -3617,7 +3617,7 @@ function hfWatch() {
     let j;
     try { j = await (await api("/api/hf/download")).json(); } catch (e) { return; }
     if (j.state === "downloading") hfSeen = true;
-    if (j.state === "downloading" || hfSeen) hfBar(j); else $("hfdl").hidden = true;   // (not an old result)
+    if (j.state === "downloading" || j.state === "paused" || hfSeen) hfBar(j); else $("hfdl").hidden = true;   // (not an old result)
     if (j.state !== "downloading") {
       clearInterval(hfPoll);
       if (j.state === "done") {                                       // the new files show up in the model list
@@ -3645,11 +3645,22 @@ function hfBar(j) {
       ` · ${fmtGB(j.done)} of ${fmtGB(j.total)}` + (hfRate > 1 ? ` · ${(hfRate / 1048576).toFixed(1)} MB/s` : "") +
       (left > 0 ? ` · about ${left >= 3600 ? Math.floor(left / 3600) + " h " + Math.round(left % 3600 / 60) + " min" : left >= 60 ? Math.round(left / 60) + " min" : left + " s"} left` : "");
   } else if (j.state === "done") txt = `Done: ${esc2(j.id)} is in tierlm's models folder, checked. Pick it in <b>GGUF models</b> to load it.`;
-  else if (j.state === "cancelled") txt = `Stopped. What was downloaded is kept; download it again to continue where it left off.`;
+  else if (j.state === "paused") txt = `Paused: ${esc2(j.id)}, ${fmtGB(j.done)} of ${fmtGB(j.total)}. Resume continues where it left off (after tierlm restarts, downloading the same files again does too).`;
+  else if (j.state === "cancelled") txt = `Cancelled. The unfinished files were deleted.`;
   else txt = `<span style="color:var(--danger)">${esc2(j.error || "The download failed.")}</span>`;
-  bar.innerHTML = `<div class="txt" style="flex:1 1 100%">${txt}</div>` + (j.state === "downloading" ? `<div class="bar"><i style="width:${pct.toFixed(1)}%"></i></div><button class="tiny" id="hfcancel">Cancel</button>` : "") +
-    (j.state !== "downloading" ? `<button class="tiny ghost" id="hfhide">OK</button>` : "");
-  const c = $("hfcancel"); if (c) c.onclick = () => api("/api/hf/cancel", { method: "POST" });
+  const live = j.state === "downloading" || j.state === "paused";
+  bar.innerHTML = `<div class="txt" style="flex:1 1 100%">${txt}</div>` +
+    (live ? `<div class="bar"><i style="width:${pct.toFixed(1)}%"></i></div>` : "") +
+    (j.state === "downloading" ? `<button class="tiny" id="hfpause">Pause</button>` : "") +
+    (j.state === "paused" ? `<button class="tiny" id="hfresume">Resume</button>` : "") +
+    (live ? `<button class="tiny ghost" id="hfcancel">Cancel</button>` : `<button class="tiny ghost" id="hfhide">OK</button>`);
+  const p = $("hfpause"); if (p) p.onclick = () => { p.disabled = true; api("/api/hf/pause", { method: "POST" }); };
+  const rs = $("hfresume"); if (rs) rs.onclick = () => { rs.disabled = true; hfRate = 0; hfLastT = 0; hfDownload(j.id, (j.files || []).map(f => f.path)); };
+  const c = $("hfcancel"); if (c) c.onclick = async () => {
+    if (!confirm("Cancel the download and delete what it has downloaded so far?")) return;
+    await api("/api/hf/cancel", { method: "POST" });
+    if (j.state === "paused") hfWatch();
+  };
   const o = $("hfhide"); if (o) o.onclick = () => { bar.hidden = true; };
 }
 if (new URLSearchParams(location.search).has("models")) {            // Get models in a window of its own

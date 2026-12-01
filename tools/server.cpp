@@ -5876,7 +5876,7 @@ int main(int argc, char** argv) {
     });
     struct HfFile { std::string path, sha; long long size = 0; std::string state = "waiting"; };
     struct HfJob {
-        std::atomic<bool> running{false}, cancel{false};
+        std::atomic<bool> running{false}, cancel{false}, pause{false};   // (pause: stop, keeping the .part files to resume)
         std::string state = "idle", error, id, folder;              // (under hf_mu)
         std::vector<HfFile> files;
         int cur = -1;
@@ -5903,8 +5903,28 @@ int main(int argc, char** argv) {
         res.set_content(dump(json{{"state", hf.state}, {"id", hf.id}, {"error", hf.error}, {"files", files}, {"done", done}, {"total", total},
                                   {"folder", hf.folder}}), "application/json; charset=utf-8");
     });
-    svr.Post("/api/hf/cancel", [&](const httplib::Request&, httplib::Response& res) {
-        hf.cancel = true;
+    // Pause: the download stops and keeps what it has; downloading the same files again (Resume) continues from there.
+    // Cancel: it stops and its unfinished .part files are deleted (and a paused download's too).
+    svr.Post("/api/hf/pause", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!is_local(req)) return oai_error(res, 403, "only on the computer running tierlm");
+        hf.pause = true; hf.cancel = true;
+        res.set_content(dump(json{{"ok", true}}), "application/json; charset=utf-8");
+    });
+    svr.Post("/api/hf/cancel", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!is_local(req)) return oai_error(res, 403, "only on the computer running tierlm");
+        hf.pause = false; hf.cancel = true;
+        if (!hf.running) {                                           // a paused download: its .part files go
+            std::lock_guard<std::mutex> lk(hf_mu);
+            if (hf.state == "paused") {
+                std::error_code ec;
+                for (HfFile& f : hf.files) {
+                    if (f.state != "done") fs::remove(fs::u8path(hf.folder) / fs::u8path(f.path + ".part"), ec);
+                    if (f.state != "done") f.state = "cancelled";
+                }
+                hf.state = "cancelled"; hf.error = "cancelled; the unfinished files were deleted";
+                std::fprintf(stderr, "get models: cancelled a paused download of %s; its unfinished files were deleted\n", hf.id.c_str());
+            }
+        }
         res.set_content(dump(json{{"ok", true}}), "application/json; charset=utf-8");
     });
     svr.Post("/api/hf/download", [&](const httplib::Request& req, httplib::Response& res) {
@@ -5948,7 +5968,7 @@ int main(int argc, char** argv) {
         {
             std::lock_guard<std::mutex> lk(hf_mu);
             claim.keep = true;                                         // (the download's thread gives it back)
-            hf.running = true; hf.cancel = false; hf.state = "downloading"; hf.error.clear(); hf.id = id; hf.folder = folder.u8string(); hf.files = want; hf.cur = 0;
+            hf.running = true; hf.cancel = false; hf.pause = false; hf.state = "downloading"; hf.error.clear(); hf.id = id; hf.folder = folder.u8string(); hf.files = want; hf.cur = 0;
         }
         std::fprintf(stderr, "get models: %s, %zu files, %.1f GB, into %s\n", id.c_str(), want.size(), need / 1e9, folder.u8string().c_str());
         std::thread([id, folder, path_enc] {
@@ -5977,7 +5997,12 @@ int main(int argc, char** argv) {
                 set(i, "downloading");
                 const std::string url = hf_base + "/" + id + "/resolve/main/" + path_enc(f.path);
                 const int rc = download::run({curl, "-sS", "-f", "-L", "--retry", "5", "--retry-delay", "3", "-C", "-", "-o", part.u8string(), url}, &hf.cancel);
-                if (rc == -2) { set(i, "cancelled"); return finish("cancelled", "stopped; what was downloaded is kept and continues next time"); }
+                if (rc == -2) {
+                    if (hf.pause) { set(i, "paused"); return finish("paused", "paused; Resume continues where it left off"); }
+                    set(i, "cancelled");
+                    fs::remove(part, ec);
+                    return finish("cancelled", "cancelled; the unfinished file was deleted");
+                }
                 if (rc != 0) {
                     set(i, "error");
                     if ((long long)fs::file_size(part, ec) > f.size) fs::remove(part, ec);

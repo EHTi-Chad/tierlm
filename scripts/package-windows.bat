@@ -72,6 +72,15 @@ cmake --build %BDIR% || exit /b 1
 
 echo == Collecting files ==
 set "OUT=dist\%NAME%"
+rem What a person added to an earlier build of this folder (models from Get models, settings, chats, logs) is kept:
+rem moved aside while the folder is rebuilt and zipped (none of it goes in the zip), then put back.
+set "KEEP=dist\%NAME%-kept"
+if exist "%KEEP%" ( echo An earlier build left %KEEP% ^(models, settings or chats moved aside^): move what you need back, delete it, then build again. & exit /b 1 )
+if exist "%OUT%" (
+  mkdir "%KEEP%"
+  for %%k in (models tierlm-usage chats logs) do if exist "%OUT%\%%k" move "%OUT%\%%k" "%KEEP%\%%k" >nul
+  for %%k in (tierlm-settings.json) do if exist "%OUT%\%%k" move "%OUT%\%%k" "%KEEP%\%%k" >nul
+)
 if exist "%OUT%" rmdir /s /q "%OUT%"
 mkdir "%OUT%\web" "%OUT%\web\vendor" "%OUT%\web\fonts" "%OUT%\models" "%OUT%\licenses" || exit /b 1
 for %%t in (server run bench devices inspect plan kv embed) do copy /y "%BDIR%\tierlm-%%t.exe" "%OUT%\" >nul || exit /b 1
@@ -111,5 +120,10 @@ if exist "dist\%NAME%.zip" del "dist\%NAME%.zip"
 powershell -NoProfile -Command "Compress-Archive -Path 'dist\%NAME%\*' -DestinationPath 'dist\%NAME%.zip'" || exit /b 1
 powershell -NoProfile -Command "(Get-FileHash 'dist\%NAME%.zip' -Algorithm SHA256).Hash.ToLower() + '  %NAME%.zip' | Out-File -Encoding ascii 'dist\%NAME%.zip.sha256'"
 echo.
+if exist "%KEEP%" (
+  if exist "%KEEP%\models" robocopy "%KEEP%\models" "%OUT%\models" /e /move /njh /njs /nfl /ndl >nul
+  for %%k in (tierlm-usage chats logs tierlm-settings.json) do if exist "%KEEP%\%%k" move "%KEEP%\%%k" "%OUT%\%%k" >nul
+  rmdir /s /q "%KEEP%" 2>nul
+)
 echo Done: dist\%NAME%.zip
 type "dist\%NAME%.zip.sha256"
