@@ -1188,8 +1188,24 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         if (hp.looped() && il >= hp.loop_lo && il < hp.loop_hi) b *= (size_t)hp.loop_passes;   // loop layers: once a pass
         return b;
     };
-    size_t kv_need = 0;
-    for (int il = 0; il < nl_all; ++il) kv_need += layer_mem(il);
+    // TIERLM_KV_RAM=1 (0.9.8 test): every attention layer's keys and values in RAM, the weights on the card. Each word's
+    // attention over the cache then runs on the CPU (the rest of the layer on the card), so the VRAM the cache took
+    // holds weights instead: a model that only just misses the card (Qwen3.8-27B Q8_0, 29 GB, an RTX 5090) fits whole.
+    // One GPU, plain attention layers (not MLA, DeepSeek V4, QSA or Inkling 2); running memories stay with their layer.
+    const bool kv_ram_all = [&] { const char* e = std::getenv("TIERLM_KV_RAM"); return e && !std::strcmp(e, "1"); }() &&
+                            (int)m->gpus_.size() == 1 && !hp.mla && !hp.dsv4 && !hp.ink && hp.qsa_budget <= 0;
+    auto kv_part = [&](int il) -> size_t {                          // the keys and values in layer_mem(il)
+        if (!kv_ram_all || hp.is_recurrent(il) || hp.block_kind(il) == Hparams::kFfn) return 0;
+        if (il < hp.n_layer && hp.kv_src(il) >= 0) return 0;
+        const int64_t width = il < hp.n_layer ? (int64_t)hp.hd_at(il) * hp.kvh_at(il) : (int64_t)hp.head_dim * hp.n_head_kv;
+        const size_t rows = ring_il(il) ? (size_t)m->swa_R_ * std::max(1, opt.parallel) : (size_t)m->max_ctx_;
+        size_t b = 2 * ggml_row_size((ggml_type)m->kv_t_, width) * rows;
+        if (hp.looped() && il >= hp.loop_lo && il < hp.loop_hi) b *= (size_t)hp.loop_passes;
+        return b;
+    };
+    auto card_mem = [&](int il) -> size_t { return layer_mem(il) - kv_part(il); };   // what a layer's memory asks of VRAM
+    size_t kv_need = 0, kv_ram_bytes = 0;
+    for (int il = 0; il < nl_all; ++il) { kv_need += card_mem(il); kv_ram_bytes += kv_part(il); }
     const bool tied = ggml_get_tensor(m->wctx_, "output.weight") == nullptr;
     const int G = (int)m->gpus_.size();                  // GPUs in use (0: CPU only)
     ggml_backend_buffer_type_t gpu_buft = G ? ggml_backend_get_default_buffer_type(m->main_) : nullptr;
@@ -1404,7 +1420,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
                 on_gpu.push_back(hl.map_hot_g); on_gpu.push_back(hl.hot_bias_g);
                 continue;
             }
-            size_t need = gr.bytes + (by_layer && gr.prio == 2 && gr.layer >= 0 && gr.layer < nl_all ? layer_mem(gr.layer) : 0);
+            size_t need = gr.bytes + (by_layer && gr.prio == 2 && gr.layer >= 0 && gr.layer < nl_all ? card_mem(gr.layer) : 0);
             bool gpu = gpu_buft && gr.prio < 9 && need <= budget && !(gr.prio == 2 && layers_full);
             if (gr.prio == 2 && !gpu) layers_full = true;                    // keep the VRAM layers contiguous
             if (gpu) budget -= need;
@@ -1461,6 +1477,13 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     m->place_.kv_on_gpu = gpu_buft && m->place_.kv_gpu_layers == nl_all;
     m->layer_kv_gpu_ = kv_gpu;
     m->layer_dev_ = ldev;
+    m->kv_ram_.assign(nl_all, false);
+    if (kv_ram_all) {
+        for (int il = 0; il < nl_all; ++il) m->kv_ram_[il] = kv_part(il) > 0;
+        m->place_.kv_on_gpu = false;
+        std::fprintf(stderr, "context memory: %.2f GB of keys and values in RAM, attention over them on the CPU (TIERLM_KV_RAM=1)\n",
+                     kv_ram_bytes / 1e9);
+    }
     // ---- the SSD tier: what doesn't fit in RAM is read from a drive as it's used ----
     // The weights left for RAM are checked against the RAM there is (less a margin for Windows and the other
     // programs). If they don't fit, whole groups of them are memory-mapped from a file instead of loaded: the
@@ -1484,7 +1507,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
             const size_t margin = std::max((size_t)3 << 29, (size_t)(total_ram * 0.12));   // 1.5 GB, or 12% of RAM
             // the KV cache and compute memory of the layers on the CPU come out of RAM too
             size_t kv_ram = 0;
-            for (int il = 0; il < nl_all; ++il) if (!kv_gpu[il]) kv_ram += layer_mem(il);
+            for (int il = 0; il < nl_all; ++il) kv_ram += kv_gpu[il] ? kv_part(il) : layer_mem(il);
             const size_t other = margin + kv_ram + ((size_t)1 << 30);
             ram_budget = free_ram > other ? free_ram - other : 0;
         }
@@ -3562,8 +3585,19 @@ ggml_tensor* Model::attn_block(ggml_context* c, Graph& g, const Layer& L, ggml_t
         ggml_tensor* vrows = ggml_reshape_2d(c, L.v_cache, hd * hp.n_head_kv, L.v_cache->ne[2]);
         ggml_tensor* where = ringed(L) ? g.cells_swa                        // (sliding-window layers with rings: their slots)
                            : g.cells ? g.cells : g.pos;                      // (the MTP block's cache: by position)
-        ggml_build_forward_expand(g.gf, ggml_set_rows(c, krows, ggml_reshape_2d(c, k, hd * hp.n_head_kv, n_tok), where));
-        ggml_build_forward_expand(g.gf, ggml_set_rows(c, vrows, ggml_reshape_2d(c, v, hd * hp.n_head_kv, n_tok), where));
+        // (TIERLM_KV_RAM: the cache is in RAM, so the writes into it and the attention over it run on the CPU; the
+        // scheduler copies this batch's keys, values and queries over and the attention's result back)
+        // A big prompt batch instead leaves them to the scheduler, which runs the attention on the card and copies the
+        // cache over and the new rows back, as for a RAM layer's lent work: attention over a long prompt is the CPU's
+        // slowest step.
+        static const int kv_lend_min = [] { const char* e = getenv("GGML_OP_OFFLOAD_MIN_BATCH"); return std::max(32, e ? atoi(e) : 32); }();
+        const bool kv_cpu = L.index < (int)kv_ram_.size() && kv_ram_[L.index] && main_ != cpu_ &&
+                            n_tok < std::max(kv_lend_min, cold_offload_min_);
+        ggml_tensor* kset = ggml_set_rows(c, krows, ggml_reshape_2d(c, k, hd * hp.n_head_kv, n_tok), where);
+        ggml_tensor* vset = ggml_set_rows(c, vrows, ggml_reshape_2d(c, v, hd * hp.n_head_kv, n_tok), where);
+        if (kv_cpu) { g.cpu_ops.push_back(kset); g.cpu_ops.push_back(vset); }
+        ggml_build_forward_expand(g.gf, kset);
+        ggml_build_forward_expand(g.gf, vset);
         const int n_at = ringed(L) ? (int)g.mask_swa->ne[0] : n_kv;
         ggml_tensor* kall = ggml_view_3d(c, L.k_cache, hd, hp.n_head_kv, n_at, knb1, knb2, 0);   // all tokens so far, padded
         ggml_tensor* vall = ggml_view_3d(c, L.v_cache, hd, hp.n_head_kv, n_at, vnb1, vnb2, 0);
@@ -3596,6 +3630,7 @@ ggml_tensor* Model::attn_block(ggml_context* c, Graph& g, const Layer& L, ggml_t
             ggml_tensor* V = ggml_permute(c, vall, 0, 2, 1, 3);              // [hd, n_kv, n_head_kv], no copy
             o = ggml_flash_attn_ext(c, Q, K, V, mask, scale, 0.0f, hp.attn_softcap);   // [hd, n_head, n_tok]
             if (L.sinks) ggml_flash_attn_ext_add_sinks(o, L.sinks);          // gpt-oss: one more score per head, never attended to
+            if (kv_cpu) g.cpu_ops.push_back(o);
             // QSA: past the budget a query sees the budget's worth of whole blocks and its own unfinished block, nothing
             // else. Told so, the GPU's attention gathers just those keys and values instead of going through the whole
             // cache behind the mask (ggml's sparse attention; it decides by sizes whether that pays: from about 16K
@@ -3626,6 +3661,7 @@ ggml_tensor* Model::attn_block(ggml_context* c, Graph& g, const Layer& L, ggml_t
             }
             ggml_tensor* V = ggml_cont(c, ggml_permute(c, vall, 1, 2, 0, 3));   // [n_kv, hd, n_head_kv]
             o = ggml_mul_mat(c, V, kq);                                      // [hd, n_tok, n_head]
+            if (kv_cpu) for (ggml_tensor* t : {kq, V, o}) g.cpu_ops.push_back(t);   // (the scores' steps follow kq)
             o = ggml_cont(c, ggml_permute(c, o, 0, 2, 1, 3));                // [hd, n_head, n_tok]
         }
         o = ggml_reshape_2d(c, o, hd * hp.n_head, n_tok);
@@ -5856,11 +5892,12 @@ void Model::make_kv(int ctx, int n_seq) {
         if (i < hp.n_layer && hp.kv_src(i) >= 0) continue;           // Gemma 4: reads an earlier layer's cache (set below)
         const int lhd = i < hp.n_layer ? hp.hd_at(i) : hd, lkv = i < hp.n_layer ? hp.kvh_at(i) : hp.n_head_kv;
         const int64_t rows = ringed(L) ? (int64_t)swa_R_ * n_seq : ctx;   // (sliding-window layers: their rings)
+        auto& kvd = i < (int)kv_ram_.size() && kv_ram_[i] ? kv_t[G] : dst;   // (TIERLM_KV_RAM: keys and values in RAM)
         L.k_cache = ggml_new_tensor_3d(kvctx_, kv_type, lhd, lkv, rows);
-        dst.push_back(L.k_cache);
+        kvd.push_back(L.k_cache);
         if (hp.mla) { L.v_cache = nullptr; continue; }               // MLA: the values are part of the one cache
         L.v_cache = ggml_new_tensor_3d(kvctx_, kv_type, lhd, lkv, rows);
-        dst.push_back(L.v_cache);
+        kvd.push_back(L.v_cache);
         if (L.idx_k) {                                               // QSA: the indexer's raw keys, for the GPU's masks
             L.qsa_kc = ggml_new_tensor_2d(kvctx_, GGML_TYPE_F16, hp.qsa_dim, ctx);
             dst.push_back(L.qsa_kc);
@@ -5889,8 +5926,9 @@ void Model::make_kv(int ctx, int n_seq) {
         const int64_t rows = ringed(S) ? (int64_t)swa_R_ * n_seq : ctx;
         S.k_cache = ggml_new_tensor_3d(kvctx_, kv_type, hp.hd_at(i), hp.kvh_at(i), rows);
         S.v_cache = ggml_new_tensor_3d(kvctx_, kv_type, hp.hd_at(i), hp.kvh_at(i), rows);
-        dst.push_back(S.k_cache);
-        dst.push_back(S.v_cache);
+        auto& kvd = i < (int)kv_ram_.size() && kv_ram_[i] ? kv_t[G] : dst;
+        kvd.push_back(S.k_cache);
+        kvd.push_back(S.v_cache);
     }
     kv_bytes_ = 0;
     for (auto& g : place_.gpus) g.kv = 0;
@@ -5924,13 +5962,13 @@ size_t Model::kv_bytes_per_token(size_t* in_vram) const {
         } else if (L.recurrent || !L.k_cache || (i < hp_.n_layer && hp_.kv_src(i) >= 0) || ringed(L)) continue;   // (rings: a fixed size)
         else b = L.k_cache->nb[2] + (L.v_cache ? L.v_cache->nb[2] : 0) + (L.qsa_kc ? L.qsa_kc->nb[1] : 0);
         all += b;
-        if (layer_dev_[i] >= 0) vram += b;
+        if (layer_dev_[i] >= 0 && !(i < (int)kv_ram_.size() && kv_ram_[i])) vram += b;
     }
     for (const Layer& S : loop_slots_) {                            // Inkling 2: the loop's later passes
         if (!S.k_cache || ringed(S)) continue;
         const size_t b = S.k_cache->nb[2] + S.v_cache->nb[2];
         all += b;
-        if (layer_dev_[S.index] >= 0) vram += b;
+        if (layer_dev_[S.index] >= 0 && !(S.index < (int)kv_ram_.size() && kv_ram_[S.index])) vram += b;
     }
     if (in_vram) *in_vram = vram;
     return all;
