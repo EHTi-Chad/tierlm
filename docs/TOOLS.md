@@ -276,6 +276,8 @@ See [BUILD.md](BUILD.md#running-the-tests).
 | `TIERLM_LIVE_SYNC=1` | Live hot experts: wait for each copy instead of queuing them all on the GPU (for comparison) |
 | `TIERLM_INK_FA=0` | Inkling 2 writing: attention worked out in the open, as before 0.9.7, instead of flash attention with its bias by distance as a mask per head (CUDA and the CPU) |
 | `TIERLM_CPU_FA_GROUPED=0` | CPU attention while writing over a quantized cache (q8_0 and below): ggml's own paths instead of tierlm's, which turns each block of the cache into numbers once for all the heads that share it (0.9.8; ggml change 8) |
+| `TIERLM_KV_SPLIT=0` / `=1` | Split context memory (0.9.8). When a model's layers all fit on the card but not with their keys and values, every layer stays on the card and only the keys and values that don't fit wait in pinned RAM, copied to the card each step. On by default for NVIDIA cards when what spills is small (at most 1.5 GB and 30% of the keys and values); `0` turns it off, `1` uses it whenever it applies, on any card |
+| `TIERLM_KV_STREAM=1` | Test (0.9.8): keys and values kept in RAM are copied to the card each step and attended to there, instead of on the CPU |
 | `TIERLM_KV_RAM=1` | Test (0.9.8): every attention layer's keys and values in RAM, the weights on the card; each word's attention over them runs on the CPU. One GPU, plain attention layers |
 | `TIERLM_INTEL_KV_QUANT=1` | Intel graphics through Vulkan: allow an 8-bit (or smaller) context memory. Without it those cards keep 16-bit, since 8-bit gave garbage replies on an Arc 140V (0.9.8) |
 | `TIERLM_INK_EMPTY_THINK=0` | Inkling 2 with thinking off: no empty thinking block at the start of the model's turn, as before 0.9.7 (it sometimes reasoned in the answer) |

@@ -1208,11 +1208,16 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     // One GPU, plain attention layers (not MLA, DeepSeek V4, QSA or Inkling 2); running memories stay with their layer.
     const bool kv_plain = (int)m->gpus_.size() == 1 && !hp.mla && !hp.dsv4 && !hp.ink && hp.qsa_budget <= 0;
     bool kv_ram_all = [&] { const char* e = std::getenv("TIERLM_KV_RAM"); return e && !std::strcmp(e, "1"); }() && kv_plain;
-    // TIERLM_KV_SPLIT=1 (0.9.8 test): a dense model whose layers all fit on the card without their keys and values, but
+    // Split context memory (0.9.8): a dense model whose layers all fit on the card without their keys and values, but
     // not with them: every layer on the card, as many layers' keys and values beside them as still fit, the rest in
     // pinned RAM, copied to the card for each step (see kv_stream_). Short chats then run with every layer on the card,
     // and a long one copies only what didn't fit. Decided below, once the weights' sizes are known.
-    const bool kv_split_want = [&] { const char* e = std::getenv("TIERLM_KV_SPLIT"); return e && !std::strcmp(e, "1"); }() && kv_plain;
+    // By default only on NVIDIA (CUDA) and only when what spills is small (measured faster on an RTX 5090 at up to
+    // 1.14 GB streamed; streaming all of it was slower than today's layout in long chats). TIERLM_KV_SPLIT=1 uses it
+    // whenever it applies (any card, any amount), TIERLM_KV_SPLIT=0 never.
+    const int kv_split_env = [] { const char* e = std::getenv("TIERLM_KV_SPLIT"); return !e ? -1 : !std::strcmp(e, "1") ? 1 : 0; }();
+    const bool kv_split_cuda = !m->gpus_.empty() && std::strncmp(ggml_backend_name(m->gpus_[0]), "CUDA", 4) == 0;
+    const bool kv_split_want = kv_plain && (kv_split_env == 1 || (kv_split_env == -1 && kv_split_cuda));
     auto kv_part = [&](int il) -> size_t {                          // the keys and values in layer_mem(il)
         if (!kv_ram_all || hp.is_recurrent(il) || hp.block_kind(il) == Hparams::kFfn) return 0;
         if (il < hp.n_layer && hp.kv_src(il) >= 0) return 0;
@@ -1394,9 +1399,13 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         kv_ram_all = true;                                       // (card_mem: a layer's memory without its keys and values)
         for (int il = 0; il < nl_all; ++il) { mem += card_mem(il); kvb += kv_part(il); }
         kv_split = w + mem <= budget && w + mem + kvb > budget;
+        if (kv_split && kv_split_env != 1) {                     // automatic: only a small spill (at most 1.5 GB and 30%)
+            const size_t spill = w + mem + kvb - budget;
+            kv_split = spill <= (size_t)1536 << 20 && spill * 10 <= kvb * 3;
+        }
         if (!kv_split) kv_ram_all = false;
         else std::fprintf(stderr, "context memory: every layer fits on the card without its keys and values (%.2f of %.2f GB); "
-                                  "splitting them (TIERLM_KV_SPLIT=1)\n", (w + mem) / 1e9, budget / 1e9);
+                                  "splitting them%s\n", (w + mem) / 1e9, budget / 1e9, kv_split_env == 1 ? " (TIERLM_KV_SPLIT=1)" : "");
     }
     if (G <= 1) {
         bool kv_decided = false, layers_full = false;
