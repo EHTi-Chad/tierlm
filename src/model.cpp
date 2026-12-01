@@ -2584,6 +2584,19 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     const int n_seq = std::max(1, opt.parallel);
     m->kv_bufts_.assign(bufts.begin(), bufts.end());
     m->kv_bufts_.push_back(cpu_buft);
+    // TIERLM_KV_STREAM=1 (0.9.8 test, with TIERLM_KV_RAM=1): the keys and values in RAM are copied to the card for each
+    // step and attended to there, instead of on the CPU; in pinned memory, so the copies run at the link's speed.
+    {
+        const char* e = std::getenv("TIERLM_KV_STREAM");
+        bool any = false;
+        for (bool b : m->kv_ram_) any |= b;
+        if (e && !std::strcmp(e, "1") && any && G == 1)
+            if (ggml_backend_buffer_type_t hb = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(m->gpus_[0]))) {
+                m->kv_bufts_.back() = hb;
+                m->kv_stream_ = true;
+                std::fprintf(stderr, "context memory: streamed to the card for each step (TIERLM_KV_STREAM=1)\n");
+            }
+    }
     m->make_kv(m->max_ctx_, n_seq);
     for (int i = 0; i < hp.n_layer; ++i) if (m->layer_dev_[i] >= 0) m->place_.gpus[m->layer_dev_[i]].layers++;
     m->cell_seq_.assign(m->max_ctx_, -1);
@@ -3605,7 +3618,7 @@ ggml_tensor* Model::attn_block(ggml_context* c, Graph& g, const Layer& L, ggml_t
         // cache over and the new rows back, as for a RAM layer's lent work: attention over a long prompt is the CPU's
         // slowest step.
         static const int kv_lend_min = [] { const char* e = getenv("GGML_OP_OFFLOAD_MIN_BATCH"); return std::max(32, e ? atoi(e) : 32); }();
-        const bool kv_cpu = L.index < (int)kv_ram_.size() && kv_ram_[L.index] && main_ != cpu_ &&
+        const bool kv_cpu = !kv_stream_ && L.index < (int)kv_ram_.size() && kv_ram_[L.index] && main_ != cpu_ &&
                             n_tok < std::max(kv_lend_min, cold_offload_min_);
         ggml_tensor* kset = ggml_set_rows(c, krows, ggml_reshape_2d(c, k, hd * hp.n_head_kv, n_tok), where);
         ggml_tensor* vset = ggml_set_rows(c, vrows, ggml_reshape_2d(c, v, hd * hp.n_head_kv, n_tok), where);
