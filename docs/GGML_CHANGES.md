@@ -19,6 +19,7 @@ building on ggml directly rather than through llama.cpp.
 | 5 | The GGUF reader checks type numbers before treating them as types | `src/gguf.cpp` | +2 −2 | A damaged or hostile GGUF file no longer causes undefined behaviour while it is being refused |
 | 6 | The hyper-connection stream mixer takes 2 streams too | `src/ggml.c`, `src/ggml-cpu/ops.cpp`, `src/ggml-cuda/dsv4-hc.cu`, `src/ggml-vulkan/ggml-vulkan.cpp`, `src/ggml-sycl/ggml-sycl.cpp` | +34 −16 | SenseNova-Loop mixes 2 residual streams with the same Sinkhorn normalisation as DeepSeek V4's 4 |
 | 7 | CUDA flash attention's vector kernel reads a mask per head | `src/ggml-cuda/fattn-vec.cuh`, `src/ggml-cuda/fattn.cu` | +7 −5 | Inkling 2's attention bias by distance, per head, as the mask: its replies take the fast attention kernel like other models' |
+| 8 | CPU flash attention for a few queries over a long quantized cache | `src/ggml-cpu/ops.cpp`, `src/ggml-cpu/ops.h`, `src/ggml-cpu/ggml-cpu.c`, `src/ggml-cpu/common.h` | +155 −1 | Attention over an 8-bit cache in RAM while writing (1 token, or a speculative check of up to 16): each block of the cache is turned back into numbers once for all the heads that share it, not once per head and query |
 
 Nothing else in ggml is changed. tierlm also turns on one existing ggml build option (CUDA graphs, see Finding 1).
 
@@ -325,6 +326,21 @@ all heads, and until now tierlm worked its attention out in the open: the scores
 back into numbers from an 8-bit cache and transposed) were each as long as the conversation, 48 times a word. Inkling 2
 Mini, all in VRAM on an RTX 5090, wrote at 84 tok/s after a short question and 49 after a 2,800-token prompt. With the
 bias and the mask as one mask per head, writing takes the vector kernel like any other model's attention.
+
+## Change 8: CPU flash attention for a few queries over a long quantized cache (0.9.8)
+
+**What.** A new CPU path for `ggml_flash_attn_ext` when there are 1 to 16 queries (writing a reply, or a speculative
+check), at least 512 cached positions and a quantized cache (q8_0, q5_0, q4_0). Each thread takes a slice of one
+key/value head's cache. It turns a block of 32 keys and values into f32 once, then works out every (query, head) row
+that reads that key/value head from the block, keeping a running maximum and sum per row. The slices' partial results
+are joined the way flash attention joins its blocks. `TIERLM_CPU_FA_GROUPED=0` turns it off.
+
+**Why.** ggml's paths give each (query, head) row its own pass over the cache and turn every key and value back into
+numbers again on each pass. With 4 queries and 6 query heads per key/value head that is 24 conversions of the same
+cache. tierlm's test of keeping the whole context memory in RAM (Qwen3.8-27B Q6_K on an RTX 5090, a q8_0 cache of
+44K tokens) took 843 ms a check in attention. On a 2-thread test machine, a q8_0 cache of 4,096 positions and 4
+queries: 7.1 ms against 22.3 before, 35 against 72 at 16,384, and closer to an f32 reference (largest difference
+3.7e-7 against 6.5e-4). For f16 and f32 caches ggml's own paths measured faster, so they keep them.
 
 ---
 
