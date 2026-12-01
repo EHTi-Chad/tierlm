@@ -1206,8 +1206,13 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     // attention over the cache then runs on the CPU (the rest of the layer on the card), so the VRAM the cache took
     // holds weights instead: a model that only just misses the card (Qwen3.8-27B Q8_0, 29 GB, an RTX 5090) fits whole.
     // One GPU, plain attention layers (not MLA, DeepSeek V4, QSA or Inkling 2); running memories stay with their layer.
-    const bool kv_ram_all = [&] { const char* e = std::getenv("TIERLM_KV_RAM"); return e && !std::strcmp(e, "1"); }() &&
-                            (int)m->gpus_.size() == 1 && !hp.mla && !hp.dsv4 && !hp.ink && hp.qsa_budget <= 0;
+    const bool kv_plain = (int)m->gpus_.size() == 1 && !hp.mla && !hp.dsv4 && !hp.ink && hp.qsa_budget <= 0;
+    bool kv_ram_all = [&] { const char* e = std::getenv("TIERLM_KV_RAM"); return e && !std::strcmp(e, "1"); }() && kv_plain;
+    // TIERLM_KV_SPLIT=1 (0.9.8 test): a dense model whose layers all fit on the card without their keys and values, but
+    // not with them: every layer on the card, as many layers' keys and values beside them as still fit, the rest in
+    // pinned RAM, copied to the card for each step (see kv_stream_). Short chats then run with every layer on the card,
+    // and a long one copies only what didn't fit. Decided below, once the weights' sizes are known.
+    const bool kv_split_want = [&] { const char* e = std::getenv("TIERLM_KV_SPLIT"); return e && !std::strcmp(e, "1"); }() && kv_plain;
     auto kv_part = [&](int il) -> size_t {                          // the keys and values in layer_mem(il)
         if (!kv_ram_all || hp.is_recurrent(il) || hp.block_kind(il) == Hparams::kFfn) return 0;
         if (il < hp.n_layer && hp.kv_src(il) >= 0) return 0;
@@ -1382,6 +1387,17 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
             std::sort(hot_ids[l].begin(), hot_ids[l].end());
         }
     };
+    bool kv_split = false;
+    if (kv_split_want && !kv_ram_all && by_layer && G == 1 && gpu_buft) {
+        size_t w = 0, mem = 0, kvb = 0;
+        for (const Group& gr : groups) if (gr.prio < 9) w += gr.bytes;
+        kv_ram_all = true;                                       // (card_mem: a layer's memory without its keys and values)
+        for (int il = 0; il < nl_all; ++il) { mem += card_mem(il); kvb += kv_part(il); }
+        kv_split = w + mem <= budget && w + mem + kvb > budget;
+        if (!kv_split) kv_ram_all = false;
+        else std::fprintf(stderr, "context memory: every layer fits on the card without its keys and values (%.2f of %.2f GB); "
+                                  "splitting them (TIERLM_KV_SPLIT=1)\n", (w + mem) / 1e9, budget / 1e9);
+    }
     if (G <= 1) {
         bool kv_decided = false, layers_full = false;
         for (const Group& gr : groups) {
@@ -1495,8 +1511,22 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     if (kv_ram_all) {
         for (int il = 0; il < nl_all; ++il) m->kv_ram_[il] = kv_part(il) > 0;
         m->place_.kv_on_gpu = false;
-        std::fprintf(stderr, "context memory: %.2f GB of keys and values in RAM, attention over them on the CPU (TIERLM_KV_RAM=1)\n",
-                     kv_ram_bytes / 1e9);
+        if (kv_split) {
+            // the VRAM left after every layer: keys and values back on the card, from the last layer down, while they fit
+            size_t on = 0, off = 0;
+            int n_on = 0, n_off = 0;
+            for (int il = nl_all - 1; il >= 0; --il) {
+                const size_t b = kv_part(il);
+                if (!b) continue;
+                if (b <= budget) { budget -= b; m->kv_ram_[il] = false; on += b; ++n_on; }
+                else { off += b; ++n_off; }
+            }
+            m->kv_stream_ = true;
+            std::fprintf(stderr, "context memory: %d layers' keys and values on the card (%.2f GB), %d in pinned RAM streamed to the card "
+                                 "each step (%.2f GB)\n", n_on, on / 1e9, n_off, off / 1e9);
+        } else
+            std::fprintf(stderr, "context memory: %.2f GB of keys and values in RAM, attention over them on the CPU (TIERLM_KV_RAM=1)\n",
+                         kv_ram_bytes / 1e9);
     }
     // ---- the SSD tier: what doesn't fit in RAM is read from a drive as it's used ----
     // The weights left for RAM are checked against the RAM there is (less a margin for Windows and the other
@@ -2590,7 +2620,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         const char* e = std::getenv("TIERLM_KV_STREAM");
         bool any = false;
         for (bool b : m->kv_ram_) any |= b;
-        if (e && !std::strcmp(e, "1") && any && G == 1)
+        if ((m->kv_stream_ || (e && !std::strcmp(e, "1"))) && any && G == 1)
             if (ggml_backend_buffer_type_t hb = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(m->gpus_[0]))) {
                 m->kv_bufts_.back() = hb;
                 m->kv_stream_ = true;
