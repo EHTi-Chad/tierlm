@@ -1138,6 +1138,20 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         }
         m->kv_t_ = want == "f32" ? GGML_TYPE_F32 : want == "q8_0" ? GGML_TYPE_Q8_0 : want == "q5_0" ? GGML_TYPE_Q5_0 :
                    want == "q4_0" ? GGML_TYPE_Q4_0 : GGML_TYPE_F16;
+        // Intel graphics through Vulkan: an 8-bit (or smaller) cache gave garbage (OLMoE 1B-7B on an Arc 140V, 0.9.7:
+        // "IP_ADDRESS" over and over; 16-bit was right), so those cards keep a 16-bit cache. TIERLM_INTEL_KV_QUANT=1:
+        // allowed anyway (to check a newer driver).
+        if (ggml_is_quantized((ggml_type)m->kv_t_) && !std::getenv("TIERLM_INTEL_KV_QUANT"))
+            for (ggml_backend_t gb : m->gpus_) {
+                ggml_backend_dev_t gd = ggml_backend_get_device(gb);
+                const std::string dn = ggml_backend_dev_name(gd), ds = ggml_backend_dev_description(gd);
+                if (dn.compare(0, 6, "Vulkan") == 0 && ds.find("Intel") != std::string::npos) {
+                    std::fprintf(stderr, "note: Intel graphics (%s): a 16-bit context memory instead of %s, which gives wrong "
+                                         "words with this driver\n", ds.c_str(), want.c_str());
+                    m->kv_t_ = GGML_TYPE_F16;
+                    break;
+                }
+            }
         if (ggml_is_quantized((ggml_type)m->kv_t_) && hp.head_dim % 32 != 0) {
             std::fprintf(stderr, "note: this model's head size (%d) can't use a %s cache; using f16\n", hp.head_dim, want.c_str());
             m->kv_t_ = GGML_TYPE_F16;
