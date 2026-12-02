@@ -1085,6 +1085,14 @@ window.FIT = (() => {
         </div>
         <div class="help hostonly" id="idlehelp">With nothing to do for that long (no reply, from here or an app), tierlm ejects the model so its VRAM
           and RAM are free for other programs. The next message, from here or an app, loads it again with the same settings first.</div>
+        <div class="lrow2 hostonly">
+          <label for="kvsplitsel">Split context memory</label>
+          <select id="kvsplitsel"><option value="auto">Automatic</option><option value="off">Off (as in 0.9.7)</option></select>
+        </div>
+        <div class="help hostonly" id="kvsplithelp">When a model only just misses your card, tierlm can keep every layer on the card and hold
+          part of the context memory in RAM, copied to the card as it's needed. Automatic uses this only where it's faster on this PC.
+          Off always moves whole layers to the CPU instead, as 0.9.7 did. Applies to every model, from its next load.</div>
+        <div class="help hostonly" id="kvsplitnow" hidden></div>
         <label class="lrow" for="sysprompt">System prompt</label>
         <textarea id="sysprompt" rows="3" placeholder="Optional: instructions the model follows in every reply"></textarea>
         <div class="reloadnote">Split mode, context memory and the model itself need a reload; the context length changes right away with <b>Change length…</b> under Context.
@@ -1482,6 +1490,7 @@ async function loadInfo() {
     try { await api("/api/reload", { method: "POST" }); info = await (await api("/api/info")).json(); } catch (e) {}
   }
   showIdle();
+  showKvSplit();
   if (!info.loaded && info.remote) {                       // another device: nothing it can set up from here
     info = null; $("devname").textContent = "no model loaded"; $("modelname").textContent = "";
     showApp();
@@ -4453,6 +4462,17 @@ function showIdle() {
   $("idlehelp").dataset.base ??= $("idlehelp").textContent;
   $("idlehelp").textContent = $("idlehelp").dataset.base + (info.idle_fixed ? " Set by --idle-eject on the command line." : "");
 }
+function showKvSplit() {
+  if (!info) return;
+  if (info.kv_split) $("kvsplitsel").value = info.kv_split;
+  const n = $("kvsplitnow");                             // what it chose for the model loaded now, and why
+  n.hidden = !info.kv_split_why;
+  n.textContent = info.kv_split_why ? "This model now: " + info.kv_split_why : "";
+}
+$("kvsplitsel").onchange = () => api("/api/kv-split", { method: "POST", headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ kv_split: $("kvsplitsel").value }) }).then(r => r.json()).then(j => {
+    if (info && j.kv_split) info.kv_split = j.kv_split;
+  }).catch(() => {});
 $("idlesel").onchange = () => api("/api/idle", { method: "POST", headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ minutes: +$("idlesel").value }) }).then(r => r.json()).then(j => { if (info) info.idle_eject_min = j.minutes; }).catch(() => {});
 $("apinotice").onchange = () => api("/api/network", { method: "POST", headers: { "Content-Type": "application/json" },

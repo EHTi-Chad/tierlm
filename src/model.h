@@ -261,6 +261,9 @@ struct LoadOptions {
     // RAM between steps, a few per step). Needs expert_usage. The RAM part keeps a copy of every expert (more RAM:
     // the VRAM experts are in both), so any expert can come or go without reading the file again.
     bool live_hot = false;
+    // Split context memory (0.9.8): -1 automatic (tierlm decides, see kv_split in model.cpp), 0 off (the layout of 0.9.7:
+    // whole layers, keys and values with them, move to the CPU). TIERLM_KV_SPLIT=0/1 wins over it.
+    int kv_split = -1;
     // The SSD tier: when the weights left for RAM don't fit in it, the least-used expert layers (then, for models
     // without experts, the first layers) are read from a drive as the model needs them instead of loaded (a memory
     // map, see MappedFile). ssd_dir: the folder on the drive to use; tierlm keeps a copy of those weights there
@@ -436,6 +439,7 @@ public:
     const std::string& arch() const { return hp_.arch; }
     uint64_t weights_bytes() const { return weights_bytes_; }
     const Placement& placement() const { return place_; }
+    const std::string& kv_split_why() const { return kv_split_why_; }   // the split context memory's choice, in plain words
     const EvalStats& stats() const { return stats_; }
     void reset_stats() { stats_ = EvalStats(); }
     uint64_t kv_bytes() const { return kv_bytes_; }
@@ -802,6 +806,7 @@ private:
     std::vector<Layer> layers_;
     std::unique_ptr<Layer> mtp_;                 // the MTP draft block, when loaded
     std::vector<bool> layer_kv_gpu_;             // per layer: KV cache in VRAM
+    std::string kv_split_why_;                    // the split context memory's choice for this load, in plain words (the page)
     bool kv_stream_ = false;                     // TIERLM_KV_STREAM: those keys and values copied to the card each step
     std::vector<bool> kv_ram_;                   // per layer: keys and values in RAM, the layer on the card (TIERLM_KV_RAM)
     std::vector<int> layer_dev_;                 // per layer: the GPU (index into gpus_) holding its KV cache, or -1 for RAM

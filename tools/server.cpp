@@ -2163,6 +2163,7 @@ int main(int argc, char** argv) {
         o.mtp = body.value("speculative", false);      // load the MTP draft block for speculative decoding
         o.multi_gpu = body.value("multi_gpu", true);
         o.live_hot = body.value("live_experts", false);  // VRAM experts follow the conversation (see LoadOptions::live_hot)
+        o.kv_split = sget("kv_split") == "off" ? 0 : -1;  // the page's "Split context memory" setting (every model)
         // The SSD tier: the folder chosen in the setup screen (for every model), and whether to use it ("ssd": false
         // keeps everything in RAM, as before 0.8.2).
         o.ssd_dir = sget("ssd_dir");
@@ -2277,6 +2278,7 @@ int main(int argc, char** argv) {
         }
         if (!eng.model) {
             json none = {{"loaded", false}, {"version", TIERLM_VERSION}, {"idle_eject_min", idle_minutes()}, {"idle_fixed", a.idle_given}};
+            none["kv_split"] = sget("kv_split") == "off" ? "off" : "auto";
             if (idle_out) none["idle_out"] = idle_name();                // put away for being idle: the next request loads it again
             info_set(none); res.set_content(dump(none), "application/json; charset=utf-8"); return;
         }
@@ -2363,7 +2365,8 @@ int main(int argc, char** argv) {
                 return ms.contains(id) && ms[id].contains("tuned") && ms[id]["tuned"].value("real_use", false);
             }()},
         };
-        j["idle_eject_min"] = idle_minutes(); j["idle_fixed"] = a.idle_given;
+        j["idle_eject_min"] = idle_minutes(); j["idle_fixed"] = a.idle_given; j["kv_split"] = sget("kv_split") == "off" ? "off" : "auto";
+        if (!eng.model->kv_split_why().empty()) j["kv_split_why"] = eng.model->kv_split_why();
         // The sampling saved for this model (the page's sliders when it was loaded), for a page opened while it's loaded
         {
             const json ms = smodels(), m = ms.value(model_key(eng.path), json::object());
@@ -2917,6 +2920,16 @@ int main(int argc, char** argv) {
         res.set_content(dump({{"ok", true}, {"loaded", eng.model != nullptr}}), "application/json; charset=utf-8");
     });
 
+    // Split context memory, for every model: {"kv_split": "auto"|"off"}. Takes effect at the next load. From this computer.
+    svr.Post("/api/kv-split", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!is_local(req)) return oai_error(res, 403, "this can only be changed on the computer running tierlm", "permission_error");
+        const json body = json::parse(req.body, nullptr, false);
+        const std::string v = body.is_object() ? body.value("kv_split", std::string()) : std::string();
+        if (v != "auto" && v != "off") return oai_error(res, 400, "expected {\"kv_split\": \"auto\" or \"off\"}");
+        { std::lock_guard<std::recursive_mutex> sl(settings_mu); settings["kv_split"] = v; write_settings(a.settings, settings); }
+        std::fprintf(stderr, "split context memory: %s (from the next load)\n", v == "off" ? "off" : "automatic");
+        res.set_content(dump({{"ok", true}, {"kv_split", v}}), "application/json; charset=utf-8");
+    });
     // How long the model may have nothing to do before it is put away: {"minutes": N} (0: never). From this computer.
     svr.Post("/api/idle", [&](const httplib::Request& req, httplib::Response& res) {
         if (!is_local(req)) return oai_error(res, 403, "this can only be changed on the computer running tierlm", "permission_error");

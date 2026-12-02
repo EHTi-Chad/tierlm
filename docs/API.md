@@ -575,6 +575,14 @@ sends `{"type": "reloading", "name", "minutes"}`. While it's put away, `/api/inf
   only. `/api/info` gives it as `idle_eject_min`, and `idle_fixed: true` when `--idle-eject` set it.
 - `POST /api/reload`: load the put-away model now (the page sends it when it's opened). `{"ok": true, "loaded"}`.
 
+### Split context memory
+
+`POST /api/kv-split` `{"kv_split": "auto" | "off"}`: the page's **Split context memory** setting, for every model, from its next
+load. This computer only. `auto` (the default) keeps every layer on the card and streams the context memory that doesn't fit
+from RAM where tierlm judges it faster on this PC; `off` keeps the layout of 0.9.7. `/api/info` gives the setting as
+`kv_split`, and with a model loaded, `kv_split_why`: what was chosen for that model and why, in plain words.
+`TIERLM_KV_SPLIT=0` or `=1` wins over the setting (see TOOLS.md).
+
 ### POST /api/chat
 
 Request:

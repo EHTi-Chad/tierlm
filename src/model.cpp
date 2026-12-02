@@ -1249,7 +1249,8 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     // whenever it applies (any card, any amount), TIERLM_KV_SPLIT=0 never.
     const int kv_split_env = [] { const char* e = std::getenv("TIERLM_KV_SPLIT"); return !e ? -1 : !std::strcmp(e, "1") ? 1 : 0; }();
     const bool kv_split_cuda = !m->gpus_.empty() && std::strncmp(ggml_backend_name(m->gpus_[0]), "CUDA", 4) == 0;
-    const bool kv_split_want = kv_plain && (kv_split_env == 1 || (kv_split_env == -1 && kv_split_cuda));
+    // The page's setting "Split context memory" (opt.kv_split): Off keeps the layout of 0.9.7 whatever is measured.
+    const bool kv_split_want = kv_plain && (kv_split_env == 1 || (kv_split_env == -1 && opt.kv_split != 0 && kv_split_cuda));
     auto kv_part = [&](int il) -> size_t {                          // the keys and values in layer_mem(il)
         if (!kv_ram_all || hp.is_recurrent(il) || hp.block_kind(il) == Hparams::kFfn) return 0;
         if (il < hp.n_layer && hp.kv_src(il) >= 0) return 0;
@@ -1425,31 +1426,55 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         }
     };
     bool kv_split = false;
-    if (kv_split_want && !kv_ram_all && by_layer && G == 1 && gpu_buft) {
+    double kv_link = 0;                                          // the link's speed, when it was measured (GB/s)
+    // m->kv_split_why_: what was decided and why, for this model on this PC, in plain words (shown on the page)
+    const bool kv_split_able = kv_plain && (kv_split_cuda || kv_split_env == 1) && !kv_ram_all && by_layer && G == 1 && gpu_buft;
+    if (kv_split_able) {
         size_t w = 0, mem = 0, kvb = 0;
         for (const Group& gr : groups) if (gr.prio < 9) w += gr.bytes;
         kv_ram_all = true;                                       // (card_mem: a layer's memory without its keys and values)
         for (int il = 0; il < nl_all; ++il) { mem += card_mem(il); kvb += kv_part(il); }
-        kv_split = w + mem <= budget && w + mem + kvb > budget;
-        if (kv_split && kv_split_env != 1) {
-            // Automatic. A small spill (at most 1.5 GB and 30% of the keys and values) is streamed on any link. A bigger
-            // one only over a fast link: the copy each step grows with the chat, and over a laptop's link (an RTX 3070
-            // laptop, 1.7 GB of 2.3 streamed) it was slower than moving layers to the CPU past ~30K tokens, while over an
-            // RTX 5080's PCIe 5 link (3.4 GB of 4.9) it was 2.7x faster even at 87K. TIERLM_LINK_GBS=x sets the speed (tests).
-            const size_t spill = w + mem + kvb - budget;
-            const bool small = spill <= (size_t)1536 << 20 && spill * 10 <= kvb * 3;
-            if (!small) {
-                const char* le = std::getenv("TIERLM_LINK_GBS");
-                const double gbs = le ? std::atof(le) : link_gbs(m->gpus_[0]);
-                kv_split = gbs >= kFastLinkGBs;
-                std::fprintf(stderr, "context memory: %.2f GB would be streamed; the link to the card runs at %.1f GB/s (%s %.0f): %s\n",
-                             spill / 1e9, gbs, gbs >= kFastLinkGBs ? "at least" : "under", kFastLinkGBs,
-                             kv_split ? "splitting" : "moving layers instead");
+        kv_ram_all = false;
+        char why[512];
+        if (w + mem + kvb <= budget)
+            m->kv_split_why_ = "Not needed: the whole model and its context memory fit on the card.";
+        else if (w + mem > budget) {
+            std::snprintf(why, sizeof why, "Not used: even without its context memory the model needs %.1f GB, more than the %.1f GB "
+                          "tierlm can use on the card, so some layers run on the CPU.", (w + mem) / 1e9, budget / 1e9);
+            m->kv_split_why_ = why;
+        } else if (!kv_split_want)
+            m->kv_split_why_ = "Off (your setting): the model doesn't quite fit on the card with its context memory, so some whole "
+                               "layers run on the CPU, as in 0.9.7.";
+        else {
+            kv_split = true;
+            if (kv_split_env != 1) {
+                // Automatic. A small spill (at most 1.5 GB and 30% of the keys and values) is streamed on any link. A bigger
+                // one only over a fast link: the copy each step grows with the chat, and over a laptop's link (an RTX 3070
+                // laptop, 1.7 GB of 2.3 streamed) it was slower than moving layers to the CPU past ~30K tokens, while over an
+                // RTX 5080's PCIe 5 link (3.4 GB of 4.9) it was 2.7x faster even at 87K. TIERLM_LINK_GBS=x sets the speed (tests).
+                const size_t spill = w + mem + kvb - budget;
+                const bool small = spill <= (size_t)1536 << 20 && spill * 10 <= kvb * 3;
+                if (!small) {
+                    const char* le = std::getenv("TIERLM_LINK_GBS");
+                    kv_link = le ? std::atof(le) : link_gbs(m->gpus_[0]);
+                    kv_split = kv_link >= kFastLinkGBs;
+                    std::fprintf(stderr, "context memory: %.2f GB would be streamed; the link to the card runs at %.1f GB/s (%s %.0f): %s\n",
+                                 spill / 1e9, kv_link, kv_split ? "at least" : "under", kFastLinkGBs,
+                                 kv_split ? "splitting" : "moving layers instead");
+                    if (!kv_split) {
+                        std::snprintf(why, sizeof why, "Off for this model and context length: about %.1f GB of context memory would have "
+                                      "to be copied to the card for each word, and the link to your card measured %.0f GB/s, too slow for "
+                                      "that to win in long chats. Some whole layers run on the CPU instead, as in 0.9.7.", spill / 1e9, kv_link);
+                        m->kv_split_why_ = why;
+                    }
+                }
             }
         }
-        if (!kv_split) kv_ram_all = false;
-        else std::fprintf(stderr, "context memory: every layer fits on the card without its keys and values (%.2f of %.2f GB); "
-                                  "splitting them%s\n", (w + mem) / 1e9, budget / 1e9, kv_split_env == 1 ? " (TIERLM_KV_SPLIT=1)" : "");
+        if (kv_split) {
+            kv_ram_all = true;
+            std::fprintf(stderr, "context memory: every layer fits on the card without its keys and values (%.2f of %.2f GB); "
+                                 "splitting them%s\n", (w + mem) / 1e9, budget / 1e9, kv_split_env == 1 ? " (TIERLM_KV_SPLIT=1)" : "");
+        }
     }
     if (G <= 1) {
         bool kv_decided = false, layers_full = false;
@@ -1577,6 +1602,13 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
             m->kv_stream_ = true;
             std::fprintf(stderr, "context memory: %d layers' keys and values on the card (%.2f GB), %d in pinned RAM streamed to the card "
                                  "each step (%.2f GB)\n", n_on, on / 1e9, n_off, off / 1e9);
+            char why[512];
+            const std::string over = kv_link > 0 ? ", over a link that measured " + std::to_string((int)std::lround(kv_link)) + " GB/s" : "";
+            std::snprintf(why, sizeof why, "On: every layer of the model is on the card. Its context memory doesn't all fit beside "
+                          "them, so %.1f GB of it waits in RAM and is copied to the card as each word is written%s. Short chats run "
+                          "at full speed; long ones slow a little as the copy grows. Without this, whole layers would run on the CPU.",
+                          off / 1e9, over.c_str());
+            m->kv_split_why_ = why;
         } else
             std::fprintf(stderr, "context memory: %.2f GB of keys and values in RAM, attention over them on the CPU (TIERLM_KV_RAM=1)\n",
                          kv_ram_bytes / 1e9);
