@@ -449,7 +449,7 @@ function pcLine() {
   return [g || "no GPU", `${(specs.cpu || "").split(",")[0]}, ${Math.round((specs.ram_total || 0) / 2 ** 30)} GB RAM`, specs.os].filter(Boolean).join(" | ");
 }
 function settingsLine() {
-  const where = info.all_on_gpu ? "all on the GPU" : info.live_experts ? "VRAM experts following the conversation" : info.hot_experts ? "busiest experts in VRAM" : info.on_gpu ? "split between GPU and RAM" : "CPU";
+  const where = info.kv_stream ? "all layers on the GPU, " + ((info.kv_streamed_bytes || 0) / 1e9).toFixed(1) + " GB of context memory streamed from RAM" : info.all_on_gpu ? "all on the GPU" : info.live_experts ? "VRAM experts following the conversation" : info.hot_experts ? "busiest experts in VRAM" : info.on_gpu ? "split between GPU and RAM" : "CPU";
   return [`${(info.ctx || 0).toLocaleString()} tokens of context`, `KV ${info.kv_type}`, `${info.threads} thread${info.threads === 1 ? "" : "s"}`, where,
           info.speculative ? `speculative ${info.draft_max}` : "no speculative decoding",
           ...(info.connections > 1 ? [`${info.connections} connections`] : [])].join(", ");
