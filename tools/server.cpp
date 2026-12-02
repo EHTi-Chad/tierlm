@@ -3879,9 +3879,11 @@ int main(int argc, char** argv) {
                     }
                 }
                 tl_ignore_eos = body.value("ignore_eos", false);
+                int together = 1;                           // the most replies written at once while this one was (connections)
                 Gen g = generate(messages, sp, max_tokens, {},
                     [&](const json& p) { json j = p; j["type"] = "prompt"; send(j); },
                     [&](const std::string& delta, double tps, const std::vector<int32_t>& routing) {
+                        if (!eng.slots.empty()) together = std::max(together, (int)eng.slots.size() - eng.free_slots.load());
                         json picks = json::array();
                         if (K > 0 && routing.size() >= (size_t)L * K)
                             for (int l = 0; l < L; ++l)
@@ -3893,6 +3895,7 @@ int main(int argc, char** argv) {
                              // (for the details under the reply)
                              {"n_prompt", g.n_prompt}, {"reused", g.reused}, {"prompt_s", g.prompt_s}, {"from_drive", g.from_drive}};
                 if (g.vram_pct >= 0) { done["vram_pct"] = g.vram_pct; done["moved"] = g.moved; }
+                if (together > 1) done["together"] = together;
                 if (!tools.empty()) {                          // the reply as written (the next request sends it back) and its calls
                     const agent::Parsed pc = parse_calls(g.full, tools);
                     done["raw"] = g.full;
