@@ -4467,7 +4467,7 @@ function showKvSplit() {
   if (info.kv_split) $("kvsplitsel").value = info.kv_split;
   const n = $("kvsplitnow");                             // what it chose for the model loaded now, and why
   n.hidden = !info.kv_split_why;
-  n.textContent = info.kv_split_why ? "This model now: " + info.kv_split_why : "";
+  n.textContent = info.kv_split_why ? "For the model loaded now. " + info.kv_split_why : "";
 }
 $("kvsplitsel").onchange = () => api("/api/kv-split", { method: "POST", headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ kv_split: $("kvsplitsel").value }) }).then(r => r.json()).then(j => {

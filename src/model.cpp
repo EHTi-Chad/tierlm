@@ -1443,7 +1443,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
                           "tierlm can use on the card, so some layers run on the CPU.", (w + mem) / 1e9, budget / 1e9);
             m->kv_split_why_ = why;
         } else if (!kv_split_want)
-            m->kv_split_why_ = "Off (your setting): the model doesn't quite fit on the card with its context memory, so some whole "
+            m->kv_split_why_ = "Off (your setting): the model and its context memory don't all fit on the card, so some whole "
                                "layers run on the CPU, as in 0.9.7.";
         else {
             kv_split = true;
