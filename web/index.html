@@ -2198,7 +2198,7 @@ function onToken(ev) {
   if (tokCount % 4 === 0) updateHits();
 }
 function onDone(ev) {
-  if (lastReply) Object.assign(lastReply, { n_gen: ev.n_gen, gen_s: ev.gen_s, gen_tps: ev.gen_tps, spec: ev.spec || null });
+  if (lastReply) Object.assign(lastReply, { n_gen: ev.n_gen, gen_s: ev.gen_s, gen_tps: ev.gen_tps, spec: ev.spec || null, together: ev.together || 1 });
   $("tps").firstChild.nodeValue = ev.gen_tps.toFixed(1); $("rtps").textContent = ev.gen_tps.toFixed(1);
   $("lastreply").textContent = ev.n_gen + " tokens in " + ev.gen_s.toFixed(1) + " s";
   setContext(ev.n_past);
@@ -4326,7 +4326,7 @@ function specsData({ pc, inf }) {
     moe: inf.experts > 0 ? `${inf.layers} layers x ${inf.experts} experts, ${inf.experts_used} active per token` : `${inf.layers} layers, dense`,
     placement: placementOf(inf),
     expert_hits: inf.live && inf.live.picks > 0 ? Math.round(100 * inf.live.hits / inf.live.picks) + "% of expert picks from VRAM" : inf.hot_share > 0 ? Math.round(inf.hot_share * 100) + "% of expert work by the VRAM experts" : "",
-    context: `${inf.ctx.toLocaleString()} tokens, KV cache ${inf.kv_type}`,
+    context: `${inf.ctx.toLocaleString()} tokens` + ((inf.connections || 1) > 1 ? ` for each of ${inf.connections} connections` : "") + `, KV cache ${inf.kv_type}`,
     flash_attn: faLabel(inf),
     batch: inf.batch,
     threads: inf.on_gpu && inf.all_on_gpu ? "" : String(inf.threads),
@@ -4371,7 +4371,8 @@ function specsLine(sp) {
     const pre = lastPrefill ? `prefill ${num(lastPrefill.tps)} tok/s (${lastPrefill.n_new.toLocaleString()} new tokens)`
                             : `prefill not timed (${lastReply.n_new.toLocaleString()} new prompt tokens)`;
     out += ` -> ${pre}, decode ${lastReply.gen_tps.toFixed(1)} tok/s (${lastReply.n_gen.toLocaleString()}-token reply` +
-           (perCheck() ? `, ${perCheck()} tokens a check` : "") + `, after a ${lastReply.n_prompt.toLocaleString()}-token prompt)`;
+           (perCheck() ? `, ${perCheck()} tokens a check` : "") + `, after a ${lastReply.n_prompt.toLocaleString()}-token prompt` +
+           ((lastReply.together || 1) > 1 ? `; ${lastReply.together} replies written at once` : "") + ")";
   }
   return out;
 }
