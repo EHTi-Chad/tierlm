@@ -2305,6 +2305,7 @@ int main(int argc, char** argv) {
             {"vram_weights", eng.model->placement().gpu_weights}, {"ram_weights", eng.model->placement().cpu_weights}, {"ram_table", eng.model->ram_table_bytes()},
             {"kv_on_gpu", eng.model->placement().kv_on_gpu}, {"all_on_gpu", eng.model->placement().all_on_gpu()}, {"attn_gpu", eng.model->placement().attn_gpu},
             {"ffn_gpu", eng.model->placement().ffn_gpu}, {"kv_gpu_layers", eng.model->placement().kv_gpu_layers},
+            {"kv_stream", eng.model->kv_stream()}, {"kv_streamed_bytes", eng.model->kv_streamed_bytes()},
             {"split_mode", eng.model->placement().mode},
             // A model split by whole layers with a 16- or 32-bit cache: would an 8-bit one make room for the layers
             // in RAM? (0.9.7; an 8-bit cache is 8.5 bits a number, practically the same quality.) Estimated: a layer

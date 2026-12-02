@@ -441,7 +441,8 @@ public:
     uint64_t weights_bytes() const { return weights_bytes_; }
     const Placement& placement() const { return place_; }
     const std::string& kv_split_why() const { return kv_split_why_; }
-    bool kv_stream() const { return kv_stream_; }   // context memory in RAM streamed to the card (split context memory)   // the split context memory's choice, in plain words
+    bool kv_stream() const { return kv_stream_; }
+    uint64_t kv_streamed_bytes() const { return kv_streamed_bytes_; }   // (those keys and values, in bytes)   // context memory in RAM streamed to the card (split context memory)   // the split context memory's choice, in plain words
     const EvalStats& stats() const { return stats_; }
     void reset_stats() { stats_ = EvalStats(); }
     uint64_t kv_bytes() const { return kv_bytes_; }
@@ -808,6 +809,7 @@ private:
     std::vector<Layer> layers_;
     std::unique_ptr<Layer> mtp_;                 // the MTP draft block, when loaded
     std::vector<bool> layer_kv_gpu_;             // per layer: KV cache in VRAM
+    uint64_t kv_streamed_bytes_ = 0;              // split context memory: the keys and values streamed from RAM
     std::string kv_split_why_;                    // the split context memory's choice for this load, in plain words (the page)
     bool kv_stream_ = false;                     // TIERLM_KV_STREAM: those keys and values copied to the card each step
     std::vector<bool> kv_ram_;                   // per layer: keys and values in RAM, the layer on the card (TIERLM_KV_RAM)

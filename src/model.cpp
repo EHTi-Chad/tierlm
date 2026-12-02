@@ -1630,6 +1630,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
                 else { off += b; ++n_off; }
             }
             m->kv_stream_ = true;
+            m->kv_streamed_bytes_ = off;
             std::fprintf(stderr, "context memory: %d layers' keys and values on the card (%.2f GB), %d in pinned RAM streamed to the card "
                                  "each step (%.2f GB)\n", n_on, on / 1e9, n_off, off / 1e9);
             char why[512];
