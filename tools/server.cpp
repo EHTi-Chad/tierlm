@@ -4406,6 +4406,7 @@ int main(int argc, char** argv) {
                 // and saved; the setup screen shows the numbers and the person can choose otherwise.
                 int conns = 1;
                 if (want_conn > 1) {
+                    const bool streamed_one = eng.model && eng.model->kv_stream();   // (the layout that won, one connection)
                     if (!status("Loading for " + std::to_string(want_conn) + " connections")) throw std::runtime_error("cancelled");
                     base.parallel = want_conn;
                     if (base.max_ctx > 0) base.max_ctx *= want_conn;
@@ -4417,6 +4418,11 @@ int main(int argc, char** argv) {
                         load_mode(mode);
                         loaded_par = false;
                     }
+                    // With every connection's context, the split context memory may no longer fit beside the model (its
+                    // copy space on the card grows with context x connections): then this load is a different layout,
+                    // much slower, and the result has to say so (an RTX 5090, Qwen3.8-27B Q8, 4 x 256K: 9.4 tok/s alone
+                    // against 105 with one connection, and the person saw only "1 connection" chosen).
+                    const bool lost_split = loaded_par && streamed_one && eng.model && !eng.model->kv_stream();
                     if (loaded_par) {
                         static const char* qs[] = {
                             "Explain step by step how a refrigerator keeps food cold, for someone with no science background.",
@@ -4460,6 +4466,14 @@ int main(int argc, char** argv) {
                             else if (each >= floor_tps) floor_ok_more = true;
                             if (k == 1) best_total = total;
                         }
+                        if (conns < want_conn && !floor_ok_more)
+                            record("Using " + std::to_string(conns) + (conns == 1 ? " connection" : " connections") + ", not the " +
+                                   std::to_string(want_conn) + " asked for: with more at once, replies ran under the slowest speed set (" +
+                                   std::to_string((int)std::lround(floor_tps)) + " tok/s)" +
+                                   (lost_split ? std::string(". With ") + std::to_string(want_conn) + " connections' context the model no longer fits on the "
+                                                 "card with every layer, so whole layers ran on the CPU: a shorter context for each connection keeps them on "
+                                                 "the card" : std::string()) + "; with " + std::to_string(conns) + (conns == 1 ? " connection" : " connections"),
+                                   json::object(), conns == 1 ? best : best_total);
                         if (floor_ok_more && conns < want_conn)
                             record("Recommended: " + std::to_string(conns) + (conns == 1 ? " connection" : " connections") +
                                    " (more at once didn't add speed on this PC), in all", json::object(), best_total);
