@@ -2163,7 +2163,11 @@ int main(int argc, char** argv) {
         o.mtp = body.value("speculative", false);      // load the MTP draft block for speculative decoding
         o.multi_gpu = body.value("multi_gpu", true);
         o.live_hot = body.value("live_experts", false);  // VRAM experts follow the conversation (see LoadOptions::live_hot)
-        o.kv_split = sget("kv_split") == "off" ? 0 : -1;  // the page's "Split context memory" setting (every model)
+        // the page's "Split context memory" setting (every model), then what Find the fastest settings measured for this one
+        {
+            const std::string cs = body.value("context_split", std::string());
+            o.kv_split = sget("kv_split") == "off" ? 0 : cs == "on" ? 1 : cs == "off" ? 2 : -1;
+        }
         // The SSD tier: the folder chosen in the setup screen (for every model), and whether to use it ("ssd": false
         // keeps everything in RAM, as before 0.8.2).
         o.ssd_dir = sget("ssd_dir");
@@ -4144,13 +4148,16 @@ int main(int argc, char** argv) {
                 // VRAM experts follow the conversation).
                 // A mode ending in "@1" uses only the first GPU (several GPUs: hot experts work with one GPU, and
                 // a much slower second card can cost more than its VRAM brings, so both are measured).
+                bool stream_tried = false;                    // split context memory measured against whole layers
                 auto load_mode = [&](const std::string& mm) {
                     LoadOptions o = base;
                     const bool one = mm.size() > 2 && mm.compare(mm.size() - 2, 2, "@1") == 0;
                     const std::string m = one ? mm.substr(0, mm.size() - 2) : mm;
                     const bool hot = m == "hot" || m == "live";
-                    o.split_mode = hot ? "experts" : m;
+                    o.split_mode = hot ? "experts" : m == "stream" ? "layers" : m;
                     o.live_hot = m == "live";
+                    // split context memory: "stream" loads with it, and "layers" without it once both are measured
+                    if (o.kv_split != 0) o.kv_split = m == "stream" ? 1 : m == "layers" && stream_tried ? 2 : -1;
                     if (one) o.multi_gpu = false;
                     eng.draft_max = 0;
                     load(file.u8string(), o, t0, seed, hot);
@@ -4195,13 +4202,17 @@ int main(int argc, char** argv) {
                 if (!status("Loading the model")) throw std::runtime_error("cancelled");
                 // (the first load is the first split measured: experts in RAM for a mixture-of-experts model, whole
                 // layers otherwise)
-                load_mode(info.value("experts", 0) > 0 ? "experts" : "layers");
+                // (a dense model loads with the split context memory first, where it may apply: it's the likelier winner,
+                // and the load shows whether it applies at all)
+                const bool try_stream = info.value("experts", 0) <= 0 && base.kv_split != 0;
+                load_mode(info.value("experts", 0) > 0 ? "experts" : try_stream ? "stream" : "layers");
+                if (loaded_mode == "stream" && !eng.model->kv_stream()) loaded_mode = "layers";   // doesn't apply: the same as whole layers
+                stream_tried = loaded_mode == "stream";
                 // (split context memory: every layer is on the card and only context memory waits in RAM; the CPU has
                 // no layers' work, so CPU threads aren't measured)
                 const std::string streamed_label = "GPU + RAM, every layer in VRAM, part of the context memory streamed from RAM";
-                if (eng.model->kv_stream()) mode_label[0] = streamed_label.c_str();
                 const Placement& pl = eng.model->placement();
-                const bool split = eng.model->on_gpu() && pl.split();
+                const bool split = eng.model->on_gpu() && (pl.split() || eng.model->kv_stream());   // (the streamed layout is a split too)
                 const bool cpu_work = (split && !eng.model->kv_stream()) || !eng.model->on_gpu();
                 const bool try_guess = has_mtp && eng.model->has_mtp();
                 double best = 0;
@@ -4224,6 +4235,7 @@ int main(int argc, char** argv) {
                     // conversation go last, so the likeliest winner is the one left loaded.
                     struct M { std::string mode; int label; };
                     std::vector<M> modes;
+                    if (stream_tried) modes.push_back({"stream", 4});
                     if (!moe) modes.push_back({"layers", 0});
                     modes.push_back({"experts", 1});
                     if (can_hot && n_gpus <= 1) { modes.push_back({"hot", 2}); modes.push_back({"live", 3}); }   // (hot experts: one GPU)
@@ -4245,7 +4257,7 @@ int main(int argc, char** argv) {
                         const std::string& m = md.mode;
                         const bool one = m.size() > 2 && m.compare(m.size() - 2, 2, "@1") == 0;
                         const std::string base_m = one ? m.substr(0, m.size() - 2) : m;
-                        const std::string label = std::string(mode_label[md.label]) + (one ? ", only the " + gpu0 : "");
+                        const std::string label = (md.label == 4 ? streamed_label : std::string(mode_label[md.label])) + (one ? ", only the " + gpu0 : "");
                         if (base_m == "experts" && one) no_hot = false;
                         if ((base_m == "hot" || base_m == "live") && no_hot) continue;
                         if (base_m == "hot" && learned() <= 0) {
@@ -4345,7 +4357,9 @@ int main(int argc, char** argv) {
 
                 // ---- 2. CPU threads (when the CPU does part of the work) ----
                 int threads = t0;
-                if (cpu_work && !eng.model->kv_stream()) {
+                // (CPU work in the layout that won: none when every layer is on the card)
+                const bool cpu_now = !eng.model->on_gpu() || (eng.model->placement().split() && !eng.model->kv_stream());
+                if (cpu_now) {
                     // (half too: with most of a big model's experts in RAM, fewer threads can be faster, they fight less over RAM:
                     // Flash-Next on a 9950X3D ran best at 8-18 of its 32)
                     std::vector<int> cands = {std::max(1, t0 / 2), t0, std::max(1, t0 * 3 / 4), std::min(hw, (t0 * 3 + 1) / 2)};
@@ -4483,7 +4497,10 @@ int main(int argc, char** argv) {
                 saved.erase("model");
                 const bool one_gpu = mode.size() > 2 && mode.compare(mode.size() - 2, 2, "@1") == 0;
                 const std::string mode0 = one_gpu ? mode.substr(0, mode.size() - 2) : mode;
-                saved["split_mode"] = split ? (mode0 == "hot" || mode0 == "live" ? "experts" : mode0) : body.value("split_mode", std::string("auto"));
+                saved["split_mode"] = split ? (mode0 == "hot" || mode0 == "live" ? "experts" : mode0 == "stream" ? "layers" : mode0)
+                                            : body.value("split_mode", std::string("auto"));
+                if (stream_tried) saved["context_split"] = mode0 == "stream" ? "on" : "off";   // what won, measured both ways
+                else saved.erase("context_split");
                 saved["hot_experts"] = mode0 == "hot" || mode0 == "live";      // on only where it measured fastest
                 saved["live_experts"] = mode0 == "live";
                 saved["multi_gpu"] = !one_gpu;                                 // several GPUs: whether using them all won

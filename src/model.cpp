@@ -67,14 +67,19 @@ static double link_gbs_measure(ggml_backend_t gpu) {
             std::memset(src, 1, n);
             // An idle card runs its link slower to save power and speeds it up under load, which takes a moment: copies
             // for at least 0.2 s, the best kept (an RTX 5080 measured 3.7 and 7 GB/s from cold with four copies, 57 warm).
+            // (0.2 s wasn't always enough: a fresh start read 3.7 GB/s after it, 57.6 a minute later. So it copies until
+            // the speed has stopped rising for 0.3 s, up to 2 s.)
             const auto start = std::chrono::steady_clock::now();
-            for (int i = 0; i < 400; ++i) {
+            auto last_up = start;
+            for (int i = 0; i < 4000; ++i) {
                 const auto t0 = std::chrono::steady_clock::now();
                 ggml_backend_tensor_set(t, src, 0, n);
                 const auto t1 = std::chrono::steady_clock::now();
                 const double s = std::chrono::duration<double>(t1 - t0).count();
-                if (i > 0 && s > 0) best = std::max(best, n / s / 1e9);
-                if (i >= 8 && std::chrono::duration<double>(t1 - start).count() > 0.2) break;
+                if (i > 0 && s > 0 && n / s / 1e9 > best * 1.03) { best = n / s / 1e9; last_up = t1; }
+                const double since_up = std::chrono::duration<double>(t1 - last_up).count();
+                const double total = std::chrono::duration<double>(t1 - start).count();
+                if ((total > 0.4 && since_up > 0.3) || total > 2.0) break;
             }
         }
         ggml_free(c);
@@ -1269,7 +1274,10 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     const int kv_split_env = [] { const char* e = std::getenv("TIERLM_KV_SPLIT"); return !e ? -1 : !std::strcmp(e, "1") ? 1 : 0; }();
     const bool kv_split_cuda = !m->gpus_.empty() && std::strncmp(ggml_backend_name(m->gpus_[0]), "CUDA", 4) == 0;
     // The page's setting "Split context memory" (opt.kv_split): Off keeps the layout of 0.9.7 whatever is measured.
-    const bool kv_split_want = kv_plain && (kv_split_env == 1 || (kv_split_env == -1 && opt.kv_split != 0 && kv_split_cuda));
+    // Find the fastest settings measures both layouts and loads the winner with opt.kv_split 1 (on, whatever the link
+    // measures now) or 2 (off: whole layers measured faster on this PC).
+    const bool kv_split_on = kv_split_env == 1 || (kv_split_env == -1 && opt.kv_split == 1);
+    const bool kv_split_want = kv_plain && (kv_split_env == 1 || (kv_split_env == -1 && (opt.kv_split == -1 || opt.kv_split == 1) && kv_split_cuda));
     auto kv_part = [&](int il) -> size_t {                          // the keys and values in layer_mem(il)
         if (!kv_ram_all || hp.is_recurrent(il) || hp.block_kind(il) == Hparams::kFfn) return 0;
         if (il < hp.n_layer && hp.kv_src(il) >= 0) return 0;
@@ -1461,12 +1469,15 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
             std::snprintf(why, sizeof why, "Not used: even without its context memory the model needs %.1f GB, more than the %.1f GB "
                           "tierlm can use on the card, so some layers run on the CPU.", (w + mem) / 1e9, budget / 1e9);
             m->kv_split_why_ = why;
-        } else if (!kv_split_want)
+        } else if (!kv_split_want && kv_split_env == -1 && opt.kv_split == 2)
+            m->kv_split_why_ = "Off for this model: Find the fastest settings measured both ways on this PC, and moving some whole "
+                               "layers to the CPU was faster.";
+        else if (!kv_split_want)
             m->kv_split_why_ = "Off (your setting): the model and its context memory don't all fit on the card, so some whole "
                                "layers run on the CPU, as in 0.9.7.";
         else {
             kv_split = true;
-            if (kv_split_env != 1) {
+            if (!kv_split_on) {
                 // Automatic. A small spill (at most 1.5 GB and 30% of the keys and values) is streamed on any link. A bigger
                 // one only over a fast link: the copy each step grows with the chat, and over a laptop's link (an RTX 3070
                 // laptop, 1.7 GB of 2.3 streamed) it was slower than moving layers to the CPU past ~30K tokens, while over an

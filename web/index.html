@@ -2646,6 +2646,9 @@ function applySaved() {
   // Settings saved before "Automatic" existed (no settings_v) had whole layers as the default: treat as Automatic.
   $("splitsel").value = (s.settings_v >= 2 || s.split_mode === "experts") && s.split_mode ? s.split_mode : "auto";
   $("hotexp").checked = s.hot_experts === true;   // opt-in: Find the fastest settings turns it on where it wins
+  // which layout Find the fastest settings measured faster (split context memory or whole layers), for the same
+  // context length and precision only
+  ctxSplitSaved = s.context_split ? { v: s.context_split, ctx: s.ctx, kv: s.kv_type } : null;
   $("allgpus").checked = s.multi_gpu !== false;
   $("connsel").value = String(s.connections || 1);
   if (!$("connsel").value) $("connsel").value = "1";
@@ -3052,6 +3055,8 @@ function loadBody(p) {
                  experts_used: selModel.experts && exp !== selModel.experts_used ? exp : 0, seed: +$("seed").value,
                  force_cpu: $("forcecpu").checked, vram_limit_mb: Math.round(+$("vramlim").value * 1e9 / 1048576), split_mode: $("splitsel").value, settings_v: 2, multi_gpu: $("allgpus").checked, connections: +$("connsel").value || 1, min_tps: +$("mintps").value || 5, hot_experts: $("hotexp").checked || $("liveexp").checked, live_experts: $("liveexp").checked, top_k: +$("topk").value, top_p: +$("topp").value, min_p: +$("minp").value, repeat_penalty: +$("rpen").value, presence_penalty: +$("ppen").value, temperature: +$("temp").value };
   if ($("forcecpu").checked) body.device = "cpu";
+  if (ctxSplitSaved && ctxSplitSaved.ctx === body.ctx && ctxSplitSaved.kv === body.kv_type && body.split_mode !== "experts")
+    body.context_split = ctxSplitSaved.v;
   const rec = recSampling(selModel);
   if (rec) body.sampling_from = samplingDiffers(rec) ? "own" : "model";
   return body;
@@ -4462,6 +4467,7 @@ function showIdle() {
   $("idlehelp").dataset.base ??= $("idlehelp").textContent;
   $("idlehelp").textContent = $("idlehelp").dataset.base + (info.idle_fixed ? " Set by --idle-eject on the command line." : "");
 }
+let ctxSplitSaved = null;                    // (see where saved settings are applied)
 function showKvSplit() {
   if (!info) return;
   if (info.kv_split) $("kvsplitsel").value = info.kv_split;

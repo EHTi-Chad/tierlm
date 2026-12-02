@@ -261,8 +261,9 @@ struct LoadOptions {
     // RAM between steps, a few per step). Needs expert_usage. The RAM part keeps a copy of every expert (more RAM:
     // the VRAM experts are in both), so any expert can come or go without reading the file again.
     bool live_hot = false;
-    // Split context memory (0.9.8): -1 automatic (tierlm decides, see kv_split in model.cpp), 0 off (the layout of 0.9.7:
-    // whole layers, keys and values with them, move to the CPU). TIERLM_KV_SPLIT=0/1 wins over it.
+    // Split context memory (0.9.8): -1 automatic (tierlm decides, see kv_split in model.cpp), 0 off (the page's setting:
+    // the layout of 0.9.7, whole layers with their keys and values move to the CPU), 1 on wherever it applies and 2 off
+    // (what Find the fastest settings measured faster for this model). TIERLM_KV_SPLIT=0/1 wins over it.
     int kv_split = -1;
     // The SSD tier: when the weights left for RAM don't fit in it, the least-used expert layers (then, for models
     // without experts, the first layers) are read from a drive as the model needs them instead of loaded (a memory
