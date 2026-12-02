@@ -439,7 +439,8 @@ public:
     const std::string& arch() const { return hp_.arch; }
     uint64_t weights_bytes() const { return weights_bytes_; }
     const Placement& placement() const { return place_; }
-    const std::string& kv_split_why() const { return kv_split_why_; }   // the split context memory's choice, in plain words
+    const std::string& kv_split_why() const { return kv_split_why_; }
+    bool kv_stream() const { return kv_stream_; }   // context memory in RAM streamed to the card (split context memory)   // the split context memory's choice, in plain words
     const EvalStats& stats() const { return stats_; }
     void reset_stats() { stats_ = EvalStats(); }
     uint64_t kv_bytes() const { return kv_bytes_; }

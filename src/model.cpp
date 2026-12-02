@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
+#include <mutex>
 #include <thread>
 
 namespace tierlm {
@@ -36,7 +37,20 @@ static constexpr int kGraphSize = 16384;
 // The speed of the link from pinned RAM to the card, in GB/s (0 if it can't be measured): 64 MB copied a few times,
 // the best kept. About 30 ms. Decides how much context memory the split layout may stream (see kv_split below).
 static constexpr double kFastLinkGBs = 20;   // (provisional: set from the laptop's and the desktops' measured speeds)
+static double link_gbs_measure(ggml_backend_t gpu);
+// (the fastest seen for each card while tierlm runs: a load after another must choose the same, and a busy moment
+// can only read low)
 static double link_gbs(ggml_backend_t gpu) {
+    static std::mutex mu;
+    static std::vector<std::pair<ggml_backend_dev_t, double>> seen;
+    ggml_backend_dev_t dev = ggml_backend_get_device(gpu);
+    const double now = link_gbs_measure(gpu);
+    std::lock_guard<std::mutex> lk(mu);
+    for (auto& p : seen) if (p.first == dev) { p.second = std::max(p.second, now); return p.second; }
+    seen.push_back({dev, now});
+    return now;
+}
+static double link_gbs_measure(ggml_backend_t gpu) {
     ggml_backend_dev_t dev = ggml_backend_get_device(gpu);
     ggml_backend_buffer_type_t hb = dev ? ggml_backend_dev_host_buffer_type(dev) : nullptr;
     if (!hb) return 0;
@@ -51,11 +65,16 @@ static double link_gbs(ggml_backend_t gpu) {
         if (ggml_backend_tensor_alloc(g, t, ggml_backend_buffer_get_base(g)) == GGML_STATUS_SUCCESS) {
             void* src = ggml_backend_buffer_get_base(h);
             std::memset(src, 1, n);
-            for (int i = 0; i < 4; ++i) {                      // (the first warms the path up)
+            // An idle card runs its link slower to save power and speeds it up under load, which takes a moment: copies
+            // for at least 0.2 s, the best kept (an RTX 5080 measured 3.7 and 7 GB/s from cold with four copies, 57 warm).
+            const auto start = std::chrono::steady_clock::now();
+            for (int i = 0; i < 400; ++i) {
                 const auto t0 = std::chrono::steady_clock::now();
                 ggml_backend_tensor_set(t, src, 0, n);
-                const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                const auto t1 = std::chrono::steady_clock::now();
+                const double s = std::chrono::duration<double>(t1 - t0).count();
                 if (i > 0 && s > 0) best = std::max(best, n / s / 1e9);
+                if (i >= 8 && std::chrono::duration<double>(t1 - start).count() > 0.2) break;
             }
         }
         ggml_free(c);

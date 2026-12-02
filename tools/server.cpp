@@ -3924,7 +3924,10 @@ int main(int argc, char** argv) {
     // setting answer the same way, so the settings are compared fairly. Only the reply is timed, not reading the
     // question. This is what the chat shows, minus the browser drawing it.
     Sampling meas_sp;                                                   // set by /api/autotune and /api/bench
-    auto measure = [&](int n, int draft) -> double {
+    // floor > 0: stop after the first timed question if it ran below that (tok/s), and return what it did; a setting that
+    // slow can't win, and the rest of its questions took minutes (Qwen3.8-27B on an RTX 5080, feed-forward layers split:
+    // 5 tok/s against 98, three settings x four questions = 20 minutes).
+    auto measure = [&](int n, int draft, double floor = 0) -> double {
         static const char* questions[] = {
             "Explain step by step how a refrigerator keeps food cold, for someone with no science background.",
             "Write a Python function that finds the longest palindrome in a string, with comments, then explain how it works.",
@@ -3961,6 +3964,7 @@ int main(int argc, char** argv) {
                 const Gen g = generate(msgs, meas_sp, std::max(4, n), {}, nullptr, nullptr);
                 toks += (double)g.n_gen;
                 secs += g.gen_s;
+                if (floor > 0 && toks / std::max(secs, 1e-9) < floor) break;
             }
         } catch (...) { eng.spec = std::move(saved); eng.spec_changed(); eng.seed = saved_seed; eng.learn = true; throw; }
         eng.learn = true;
@@ -4192,9 +4196,13 @@ int main(int argc, char** argv) {
                 // (the first load is the first split measured: experts in RAM for a mixture-of-experts model, whole
                 // layers otherwise)
                 load_mode(info.value("experts", 0) > 0 ? "experts" : "layers");
+                // (split context memory: every layer is on the card and only context memory waits in RAM; the CPU has
+                // no layers' work, so CPU threads aren't measured)
+                const std::string streamed_label = "GPU + RAM, every layer in VRAM, part of the context memory streamed from RAM";
+                if (eng.model->kv_stream()) mode_label[0] = streamed_label.c_str();
                 const Placement& pl = eng.model->placement();
                 const bool split = eng.model->on_gpu() && pl.split();
-                const bool cpu_work = split || !eng.model->on_gpu();
+                const bool cpu_work = (split && !eng.model->kv_stream()) || !eng.model->on_gpu();
                 const bool try_guess = has_mtp && eng.model->has_mtp();
                 double best = 0;
                 int draft = 0;
@@ -4261,10 +4269,16 @@ int main(int argc, char** argv) {
                             continue;
                         }
                         if (!status("Measuring " + label)) throw std::runtime_error("cancelled");
-                        const double t = measure(n_gen, 0);
+                        double top = 0;                          // the best so far: a split under half of it is dropped
+                        for (const Cand& c : cands) top = std::max(top, c.tps);
+                        const double t = measure(n_gen, 0, top * 0.5);
                         if (!record(label + ", " + threads_text(eng.threads) + ", no speculative decoding", {{"split_mode", m}}, t))
                             throw std::runtime_error("cancelled");
                         cands.push_back({m, label, 0, t});
+                        if (top > 0 && t < top * 0.5) {
+                            std::fprintf(stderr, "autotune: %s is under half the best so far: its other settings are skipped\n", label.c_str());
+                            continue;
+                        }
                         if (eng.can_guess()) {
                             // With the draft layer: 2 and 3 guesses, and 4 when 3 beat 2. Without one (guesses from the
                             // VRAM experts, which are right more often but cost a step on the GPU each): 3 and 4, and 6
@@ -4278,7 +4292,9 @@ int main(int argc, char** argv) {
                                 if (k == 2 && t3 <= t2) break;
                                 if (!status("Measuring " + label + ", speculative decoding " + std::to_string(d) + " guesses"))
                                     throw std::runtime_error("cancelled");
-                                const double tg = measure(n_gen, d);
+                                double top_g = 0;
+                                for (const Cand& c : cands) top_g = std::max(top_g, c.tps);
+                                const double tg = measure(n_gen, d, top_g * 0.5);
                                 if (!record(label + ", " + threads_text(eng.threads) + ", speculative decoding " + std::to_string(d) + " guesses",
                                             {{"split_mode", m}, {"draft_max", d}}, tg))
                                     throw std::runtime_error("cancelled");
@@ -4329,7 +4345,7 @@ int main(int argc, char** argv) {
 
                 // ---- 2. CPU threads (when the CPU does part of the work) ----
                 int threads = t0;
-                if (cpu_work) {
+                if (cpu_work && !eng.model->kv_stream()) {
                     // (half too: with most of a big model's experts in RAM, fewer threads can be faster, they fight less over RAM:
                     // Flash-Next on a 9950X3D ran best at 8-18 of its 32)
                     std::vector<int> cands = {std::max(1, t0 / 2), t0, std::max(1, t0 * 3 / 4), std::min(hw, (t0 * 3 + 1) / 2)};
@@ -4339,10 +4355,14 @@ int main(int argc, char** argv) {
                         if (c == t0) continue;               // measured above
                         eng.threads = c;
                         if (!status("Measuring " + threads_text(c))) throw std::runtime_error("cancelled");
-                        const double t = measure(n_gen, draft);
+                        const double t = measure(n_gen, draft, best * 0.5);
                         if (!record(mode_text + ", " + threads_text(c) + (draft > 0 ? ", speculative decoding " + std::to_string(draft) + " guesses" : ", no speculative decoding"),
                                     {{"threads", c}}, t)) throw std::runtime_error("cancelled");
                         if (t > best * 1.02) { best = t; threads = c; }   // a clear win only: the default is a safe choice
+                        if (t < best * 0.5) {                     // far off: something else is wrong, and the rest won't win
+                            std::fprintf(stderr, "autotune: %s is under half the best: the other thread counts are skipped\n", threads_text(c).c_str());
+                            break;
+                        }
                     }
                     eng.threads = threads;
                 }
