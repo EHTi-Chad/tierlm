@@ -33,6 +33,38 @@ std::vector<std::string> supported_archs() { return std::vector<std::string>(std
 
 static constexpr int kGraphSize = 16384;
 
+// The speed of the link from pinned RAM to the card, in GB/s (0 if it can't be measured): 64 MB copied a few times,
+// the best kept. About 30 ms. Decides how much context memory the split layout may stream (see kv_split below).
+static constexpr double kFastLinkGBs = 20;   // (provisional: set from the laptop's and the desktops' measured speeds)
+static double link_gbs(ggml_backend_t gpu) {
+    ggml_backend_dev_t dev = ggml_backend_get_device(gpu);
+    ggml_backend_buffer_type_t hb = dev ? ggml_backend_dev_host_buffer_type(dev) : nullptr;
+    if (!hb) return 0;
+    const size_t n = (size_t)64 << 20;
+    ggml_backend_buffer_t h = ggml_backend_buft_alloc_buffer(hb, n);
+    ggml_backend_buffer_t g = h ? ggml_backend_buft_alloc_buffer(ggml_backend_get_default_buffer_type(gpu), n + 4096) : nullptr;
+    double best = 0;
+    if (h && g) {
+        ggml_init_params ip = { ggml_tensor_overhead() + 64, nullptr, true };
+        ggml_context* c = ggml_init(ip);
+        ggml_tensor* t = ggml_new_tensor_1d(c, GGML_TYPE_I8, (int64_t)n);
+        if (ggml_backend_tensor_alloc(g, t, ggml_backend_buffer_get_base(g)) == GGML_STATUS_SUCCESS) {
+            void* src = ggml_backend_buffer_get_base(h);
+            std::memset(src, 1, n);
+            for (int i = 0; i < 4; ++i) {                      // (the first warms the path up)
+                const auto t0 = std::chrono::steady_clock::now();
+                ggml_backend_tensor_set(t, src, 0, n);
+                const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                if (i > 0 && s > 0) best = std::max(best, n / s / 1e9);
+            }
+        }
+        ggml_free(c);
+    }
+    if (g) ggml_backend_buffer_free(g);
+    if (h) ggml_backend_buffer_free(h);
+    return best;
+}
+
 bool Model::ink_fa() const {
     // (CUDA's and the CPU's kernels read a mask per head; others may not, and would hand it to the CPU)
     static const bool off = std::getenv("TIERLM_INK_FA") && !std::strcmp(std::getenv("TIERLM_INK_FA"), "0");
@@ -1399,9 +1431,21 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         kv_ram_all = true;                                       // (card_mem: a layer's memory without its keys and values)
         for (int il = 0; il < nl_all; ++il) { mem += card_mem(il); kvb += kv_part(il); }
         kv_split = w + mem <= budget && w + mem + kvb > budget;
-        if (kv_split && kv_split_env != 1) {                     // automatic: only a small spill (at most 1.5 GB and 30%)
+        if (kv_split && kv_split_env != 1) {
+            // Automatic. A small spill (at most 1.5 GB and 30% of the keys and values) is streamed on any link. A bigger
+            // one only over a fast link: the copy each step grows with the chat, and over a laptop's link (an RTX 3070
+            // laptop, 1.7 GB of 2.3 streamed) it was slower than moving layers to the CPU past ~30K tokens, while over an
+            // RTX 5080's PCIe 5 link (3.4 GB of 4.9) it was 2.7x faster even at 87K. TIERLM_LINK_GBS=x sets the speed (tests).
             const size_t spill = w + mem + kvb - budget;
-            kv_split = spill <= (size_t)1536 << 20 && spill * 10 <= kvb * 3;
+            const bool small = spill <= (size_t)1536 << 20 && spill * 10 <= kvb * 3;
+            if (!small) {
+                const char* le = std::getenv("TIERLM_LINK_GBS");
+                const double gbs = le ? std::atof(le) : link_gbs(m->gpus_[0]);
+                kv_split = gbs >= kFastLinkGBs;
+                std::fprintf(stderr, "context memory: %.2f GB would be streamed; the link to the card runs at %.1f GB/s (%s %.0f): %s\n",
+                             spill / 1e9, gbs, gbs >= kFastLinkGBs ? "at least" : "under", kFastLinkGBs,
+                             kv_split ? "splitting" : "moving layers instead");
+            }
         }
         if (!kv_split) kv_ram_all = false;
         else std::fprintf(stderr, "context memory: every layer fits on the card without its keys and values (%.2f of %.2f GB); "
@@ -2632,8 +2676,8 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         if ((m->kv_stream_ || (e && !std::strcmp(e, "1"))) && any && G == 1)
             if (ggml_backend_buffer_type_t hb = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(m->gpus_[0]))) {
                 m->kv_bufts_.back() = hb;
+                if (!m->kv_stream_) std::fprintf(stderr, "context memory: streamed to the card for each step (TIERLM_KV_STREAM=1)\n");
                 m->kv_stream_ = true;
-                std::fprintf(stderr, "context memory: streamed to the card for each step (TIERLM_KV_STREAM=1)\n");
             }
     }
     m->make_kv(m->max_ctx_, n_seq);
