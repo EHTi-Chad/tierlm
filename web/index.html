@@ -2789,7 +2789,7 @@ function renderSetup() {
     }
     if (p.wr + p.kvr > 0 && p.cpu) {
       html += memBar("System RAM", fmtGB(p.cpu.total), p.cpu.total, [
-        { v: p.wr, c: "var(--ram)", l: "Model", always: true },
+        { v: p.wr, c: "var(--ram)", l: "Model", always: p.wr > 0 },   // (none with split context memory: only context waits in RAM)
         { v: p.kvr, c: "var(--kv)", l: "Context (KV cache)" },
         { v: other(p.cpu), c: "var(--other)", h: true, l: "Windows and other programs" }]);
     }
