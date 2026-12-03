@@ -1178,6 +1178,7 @@ json describe_model(const std::string& path, bool header_only = false) {
         j["hybrid"] = true;
     }
     if (layers && embd && heads) j["kv_bytes_per_token"] = 2 * kv_layers * (kv_heads ? kv_heads : heads) * head_dim * 2;
+    if (kv_layers > 0) j["kv_layers"] = kv_layers;           // (the page: one layer's share, for the split's staging area)
     // Sliding-window models (gpt-oss, Gemma 3 and 4, Flint): layer by layer, as the model reads them. Their sliding
     // layers keep a ring of the window plus 5,120 tokens per connection (see Model::swa_R_), not the whole context:
     // kv_swa_bytes_per_token for those, kv_bytes_per_token for the rest.
@@ -2306,6 +2307,7 @@ int main(int argc, char** argv) {
             {"kv_on_gpu", eng.model->placement().kv_on_gpu}, {"all_on_gpu", eng.model->placement().all_on_gpu()}, {"attn_gpu", eng.model->placement().attn_gpu},
             {"ffn_gpu", eng.model->placement().ffn_gpu}, {"kv_gpu_layers", eng.model->placement().kv_gpu_layers},
             {"kv_stream", eng.model->kv_stream()}, {"kv_streamed_bytes", eng.model->kv_streamed_bytes()},
+            {"kv_staging_bytes", eng.model->kv_staging_bytes()},
             {"split_mode", eng.model->placement().mode},
             // A model split by whole layers with a 16- or 32-bit cache: would an 8-bit one make room for the layers
             // in RAM? (0.9.7; an 8-bit cache is 8.5 bits a number, practically the same quality.) Estimated: a layer

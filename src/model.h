@@ -442,7 +442,8 @@ public:
     const Placement& placement() const { return place_; }
     const std::string& kv_split_why() const { return kv_split_why_; }
     bool kv_stream() const { return kv_stream_; }
-    uint64_t kv_streamed_bytes() const { return kv_streamed_bytes_; }   // (those keys and values, in bytes)   // context memory in RAM streamed to the card (split context memory)   // the split context memory's choice, in plain words
+    uint64_t kv_streamed_bytes() const { return kv_streamed_bytes_; }   // (those keys and values, in bytes)
+    uint64_t kv_staging_bytes() const;            // the card's space a step copies them into: two pieces of the largest layer   // context memory in RAM streamed to the card (split context memory)   // the split context memory's choice, in plain words
     const EvalStats& stats() const { return stats_; }
     void reset_stats() { stats_ = EvalStats(); }
     uint64_t kv_bytes() const { return kv_bytes_; }
@@ -514,6 +515,7 @@ private:
         bool mrope = false;                      // pos holds 4 x n_tok 3-part positions
         ggml_tensor *hidden = nullptr;           // final-norm hidden states of every position (for the MTP head)
         ggml_tensor *mask_swa = nullptr;         // causal mask limited to the sliding window (models that use one)
+        ggml_tensor *mask_fin = nullptr;         // the causal mask with -30000 for "not visible" (attention in pieces, see kv_chunk_rows)
         ggml_tensor *cells_swa = nullptr;        // with rings (swa_R_): where each token's key and value go in them
         ggml_tensor *rope_ff = nullptr;          // YaRN frequency factors (Hparams::rope_ff), as input
         ggml_tensor *h_in = nullptr;             // MTP head: the target model's hidden states, as input
@@ -811,6 +813,11 @@ private:
     std::vector<bool> layer_kv_gpu_;             // per layer: KV cache in VRAM
     uint64_t kv_streamed_bytes_ = 0;              // split context memory: the keys and values streamed from RAM
     std::string kv_split_why_;                    // the split context memory's choice for this load, in plain words (the page)
+    // Attention over context memory streamed from RAM works through it in pieces of this many cache rows (TIERLM_KV_CHUNK;
+    // 0: one piece), so the card copies a piece at a time into the same small space (see attn_block). Also used on every
+    // layer when TIERLM_KV_CHUNK is set, to test the pieces' sums against whole attention.
+    int kv_chunk_rows(int n_tok) const;
+    bool kv_chunk_any() const;                    // (may a graph use pieces at all: then it gets a mask_fin)
     bool kv_stream_ = false;                     // TIERLM_KV_STREAM: those keys and values copied to the card each step
     std::vector<bool> kv_ram_;                   // per layer: keys and values in RAM, the layer on the card (TIERLM_KV_RAM)
     std::vector<int> layer_dev_;                 // per layer: the GPU (index into gpus_) holding its KV cache, or -1 for RAM

@@ -89,7 +89,7 @@ window.FIT = (() => {
   :root {
     --bg: #f3f5f8; --panel: #ffffff; --panel-2: #edf0f4; --ink: #121821; --muted: #4f5b69; --faint: #8b96a5;
     --line: #dce1e8; --accent: #0a6e99; --accent-ink: #ffffff; --accent-soft: #dcf0f8;
-    --vram: #0a6e99; --ram: #7fb0cc; --ssd: #6b7686; --kv: #6a55c8; --work: #9aa3b0; --other: #c9d0d9; --heat-lo: #edf0f4; --flash: #2bb2e8;
+    --vram: #0a6e99; --ram: #7fb0cc; --ssd: #6b7686; --kv: #6a55c8; --stage: #c47f1c; --work: #9aa3b0; --other: #c9d0d9; --heat-lo: #edf0f4; --flash: #2bb2e8;
     --user: #0f3d57; --user-ink: #ffffff; --danger: #b4472b;
     --radius: 4px; --mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
     --sans: "Inter Tight", "Segoe UI", system-ui, -apple-system, sans-serif;
@@ -100,7 +100,7 @@ window.FIT = (() => {
     :root:not([data-theme="light"]) {
       --bg: #0b0d10; --panel: #10141a; --panel-2: #161c24; --ink: #e6eaf0; --muted: #aeb8c6; --faint: #6f7a89;
       --line: #222a34; --accent: #7fd4ff; --accent-ink: #0b0d10; --accent-soft: #11303f;
-      --vram: #7fd4ff; --ram: #3b82a8; --ssd: #6b7686; --kv: #a08cf5; --work: #56606e; --other: #2a323d; --heat-lo: #161c24; --flash: #b8e6ff;
+      --vram: #7fd4ff; --ram: #3b82a8; --ssd: #6b7686; --kv: #a08cf5; --stage: #f0b35a; --work: #56606e; --other: #2a323d; --heat-lo: #161c24; --flash: #b8e6ff;
       --user: #164a66; --user-ink: #ffffff; --danger: #e07a5f;
       color-scheme: dark;
     }
@@ -108,7 +108,7 @@ window.FIT = (() => {
   :root[data-theme="dark"] {
       --bg: #0b0d10; --panel: #10141a; --panel-2: #161c24; --ink: #e6eaf0; --muted: #aeb8c6; --faint: #6f7a89;
       --line: #222a34; --accent: #7fd4ff; --accent-ink: #0b0d10; --accent-soft: #11303f;
-      --vram: #7fd4ff; --ram: #3b82a8; --ssd: #6b7686; --kv: #a08cf5; --work: #56606e; --other: #2a323d; --heat-lo: #161c24; --flash: #b8e6ff;
+      --vram: #7fd4ff; --ram: #3b82a8; --ssd: #6b7686; --kv: #a08cf5; --stage: #f0b35a; --work: #56606e; --other: #2a323d; --heat-lo: #161c24; --flash: #b8e6ff;
       --user: #164a66; --user-ink: #ffffff; --danger: #e07a5f;
       color-scheme: dark;
   }
@@ -1568,7 +1568,8 @@ async function loadInfo() {
     const layersMode = info.split_mode !== "experts";
     $("t-vram").textContent = fmtGB(vw + kvv);
     const hotN = info.hot_experts || 0;
-    $("t-vram-sub").textContent = info.kv_stream ? "all " + L + " layers + part of the context memory"
+    $("t-vram-sub").textContent = info.kv_stream ? "all " + L + " layers + part of the context memory" +
+        (info.kv_staging_bytes > 0 ? " + " + fmtGB(info.kv_staging_bytes) + " staging" : "")
       : rw <= 0 ? "the whole model + KV cache"
       : hotN > 0 && !layersMode ? "attention " + info.attn_gpu + "/" + L + ", the " + hotN.toLocaleString() + " busiest experts" + (info.kv_on_gpu ? " + KV cache" : "")
       : layersMode ? info.ffn_gpu + " of " + L + " layers + their KV cache"
@@ -2480,6 +2481,14 @@ $("ssdsel").onchange = async () => {
   await loadDrives();
   renderSetup();
 };
+// The split context memory's staging area on the card: two pieces of 32K tokens of one layer's context memory (one in
+// use, the next being copied), as the engine sizes it (Model::kv_staging_bytes); none when the context is shorter.
+function stagingBytes(KV, ctx) {
+  const L = selModel && selModel.kv_layers > 0 ? selModel.kv_layers : 0;
+  const tokens = ctx * Math.max(1, +$("connsel").value || 1);
+  if (!L || !tokens) return 0;
+  return 2 * Math.min(32768, tokens) * KV / tokens / L;
+}
 function plan() {
   const ctx = ctxValue() || defCtx;
   const W = selModel ? selModel.bytes || 0 : 0;
@@ -2501,9 +2510,11 @@ function plan() {
   const streamOk = selModel && !(selModel.experts > 0) && String(gpu.backend || "").startsWith("CUDA") && group.length === 1 && splitMode() !== "experts" &&
                    (!info || info.kv_split !== "off");
   if (W + KV <= room) { wv = W; kvv = KV; }
-  else if (streamOk && W <= room) {
-    wv = W; kvv = room - W;
-    return withSsd({ ...base, dev: gpu, gpus: [{ dev: gpu, wv, kvv }], wv, kvv, wr: 0, kvr: KV - kvv, room, why: "stream" });
+  else if (streamOk && W + stagingBytes(KV, ctx) <= room) {
+    // the context memory in RAM goes through a small staging area on the card, a piece (32K tokens) at a time
+    const stg = stagingBytes(KV, ctx);
+    wv = W; kvv = room - W - stg;
+    return withSsd({ ...base, dev: gpu, gpus: [{ dev: gpu, wv, kvv, stg }], wv, kvv, stg, wr: 0, kvr: KV - kvv, room, why: "stream" });
   }
   else if (splitMode() === "experts") { kvv = Math.min(KV, room); wv = Math.min(W, room - kvv); }
   else { const f = (W + KV) ? room / (W + KV) : 0; wv = W * f; kvv = KV * f; }
@@ -2783,6 +2794,7 @@ function renderSetup() {
         html += memBar(ig ? "GPU memory (shared)" : many ? "VRAM, GPU " + (i + 1) : "VRAM", x.dev.description + " · " + fmtGB(x.dev.total), x.dev.total, [
           { v: x.wv, c: "var(--vram)", l: "Model", always: true },
           { v: x.kvv, c: "var(--kv)", l: "Context (KV cache)", always: true },
+          { v: x.stg || 0, c: "var(--stage)", l: "Context staging" },
           { v: x.wv + x.kvv > 0 ? WORK : 0, c: "var(--work)", l: "Working memory" },
           { v: i === 0 ? other(x.dev) : Math.max(0, x.dev.total - x.dev.free), c: "var(--other)", h: true, l: "Other programs" }]);
       });

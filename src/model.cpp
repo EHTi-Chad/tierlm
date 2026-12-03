@@ -3087,6 +3087,14 @@ void Model::fill_masks(Graph& g, int n_kv, const std::vector<int>& tok_seq, cons
     }
     // (a mask no layer uses, as with a model whose layers are all sliding-window or none are, gets no memory: skipped)
     if (g.mask && g.mask->buffer) ggml_backend_tensor_set(g.mask, mask.data(), 0, sizeof(ggml_fp16_t) * mask.size());
+    if (g.mask_fin && g.mask_fin->buffer) {
+        // (finite, so a piece of the cache where a token sees nothing still has a sum: about e^-30000 of the others,
+        // which is 0 in every float; with -inf its softmax would be 0/0)
+        const ggml_fp16_t fin = ggml_fp32_to_fp16(-30000.0f);
+        std::vector<ggml_fp16_t> mf(mask);
+        for (ggml_fp16_t& v : mf) if (v == ninf) v = fin;
+        ggml_backend_tensor_set(g.mask_fin, mf.data(), 0, sizeof(ggml_fp16_t) * mf.size());
+    }
     if (g.mask_swa && g.mask_swa->buffer && swa_R_) {            // rings: each token's window, by slot
         const int W = (int)g.mask_swa->ne[0];
         std::vector<ggml_fp16_t> m((size_t)W * n_tok, ninf);
@@ -3799,7 +3807,45 @@ ggml_tensor* Model::attn_block(ggml_context* c, Graph& g, const Layer& L, ggml_t
                 }
             }
         }
-        if (flash_attn_) {
+        const bool streamed = kv_stream_ && L.index < (int)kv_ram_.size() && kv_ram_[L.index];
+        const int piece = kv_chunk_rows(n_tok);
+        if (flash_attn_ && g.mask_fin && mask == g.mask && piece > 0 && n_at > piece && !L.idx_k && !L.sinks &&
+            hp.attn_softcap == 0 && !ringed(L) && (streamed || std::getenv("TIERLM_KV_CHUNK"))) {
+            // Attention in pieces of the cache. Each piece: flash attention over its rows, and the log of its scores'
+            // softmax sum (log-sum-exp), from the scores and their softmax p as sum(p * s) - sum(p * log p). Two
+            // results combine exactly: o = w o1 + (1 - w) o2 with w = sigmoid(l1 - l2), l = max + log(1 + e^-|l1 - l2|).
+            // For a layer streamed from RAM the combining runs on the CPU (a few KB): that splits the graph between
+            // pieces, so the card copies one piece at a time into the same space instead of the whole context at once
+            // (4 connections x 256K: 2.28 GB a layer, times about 3 with the 16-bit copies of a prompt step).
+            ggml_tensor *acc = nullptr, *lse = nullptr;
+            for (int r0 = 0; r0 < n_at; r0 += piece) {
+                const int rows = std::min(piece, n_at - r0);
+                ggml_tensor* Kc = ggml_permute(c, ggml_view_3d(c, L.k_cache, hd, hp.n_head_kv, rows, knb1, knb2, (size_t)r0 * knb2), 0, 2, 1, 3);
+                ggml_tensor* Vc = ggml_permute(c, ggml_view_3d(c, L.v_cache, hd, hp.n_head_kv, rows, vnb1, vnb2, (size_t)r0 * vnb2), 0, 2, 1, 3);
+                ggml_tensor* mc = ggml_cont(c, ggml_view_2d(c, g.mask_fin, rows, g.mask_fin->ne[1], g.mask_fin->nb[1],   // (flash attention:
+                                                            (size_t)r0 * ggml_element_size(g.mask_fin)));                 // a whole mask)
+                ggml_tensor* oc = ggml_flash_attn_ext(c, Q, Kc, Vc, mc, scale, 0.0f, 0.0f);          // [hd, n_head, n_tok]
+                // the piece's log-sum-exp, [1, n_head, n_tok]
+                ggml_tensor* s = ggml_add(c, ggml_scale(c, ggml_mul_mat(c, Kc, Q), scale),         // [rows, n_tok, n_head]
+                                          ggml_cast(c, ggml_view_2d(c, g.mask_fin, rows, n_tok, g.mask_fin->nb[1],
+                                                                    (size_t)r0 * ggml_element_size(g.mask_fin)), GGML_TYPE_F32));
+                ggml_tensor* p = ggml_soft_max(c, s);
+                ggml_tensor* lc = ggml_sub(c, ggml_sum_rows(c, ggml_mul(c, p, s)),
+                                           ggml_sum_rows(c, ggml_mul(c, p, ggml_log(c, ggml_scale_bias(c, p, 1.0f, 1e-30f)))));
+                lc = ggml_cont(c, ggml_permute(c, lc, 0, 2, 1, 3));                                   // [1, n_head, n_tok]
+                if (!acc) { acc = oc; lse = lc; continue; }
+                ggml_tensor* d = ggml_sub(c, lc, lse);
+                ggml_tensor* w = ggml_sigmoid(c, d);
+                ggml_tensor* ad = ggml_abs(c, d);
+                ggml_tensor* o2 = ggml_add(c, acc, ggml_mul(c, ggml_sub(c, oc, acc), w));
+                ggml_tensor* l2 = ggml_add(c, ggml_scale(c, ggml_add(c, ggml_add(c, lse, lc), ad), 0.5f),
+                                           ggml_log(c, ggml_scale_bias(c, ggml_exp(c, ggml_scale(c, ad, -1.0f)), 1.0f, 1.0f)));
+                if (streamed)
+                    for (ggml_tensor* t : {d, w, ad, o2, l2}) g.cpu_ops.push_back(t);
+                acc = o2; lse = l2;
+            }
+            o = acc;
+        } else if (flash_attn_) {
             ggml_tensor* V = ggml_permute(c, vall, 0, 2, 1, 3);              // [hd, n_kv, n_head_kv], no copy
             o = ggml_flash_attn_ext(c, Q, K, V, mask, scale, 0.0f, hp.attn_softcap);   // [hd, n_head, n_tok]
             if (L.sinks) ggml_flash_attn_ext_add_sinks(o, L.sinks);          // gpt-oss: one more score per head, never attended to
@@ -4393,6 +4439,10 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
     // Mask (0 = visible, -inf = not): each token sees its own conversation's earlier positions (and itself).
     g.mask = ggml_new_tensor_2d(c, GGML_TYPE_F16, n_kv, n_tok);
     ggml_set_input(g.mask);
+    if (kv_chunk_any() && kv_chunk_rows(n_tok) > 0 && n_kv > kv_chunk_rows(n_tok)) {
+        g.mask_fin = ggml_new_tensor_2d(c, GGML_TYPE_F16, n_kv, n_tok);
+        ggml_set_input(g.mask_fin);
+    }
     if (hp.n_swa > 0) {                                                    // the same, limited to the last n_swa tokens
         // (rings: over the rings' slots in use, see swa_R_, with each token's slot as an input)
         const int n_kv_swa = swa_R_ ? (swa_kv_build_ > 0 ? swa_kv_build_ : swa_R_ * n_seq_max()) : n_kv;
@@ -5965,6 +6015,26 @@ bool Model::reserve_worst(bool probe) {
         ggml_free(g.ctx);
     }
     return ok;
+}
+
+uint64_t Model::kv_staging_bytes() const {
+    if (!kv_stream_) return 0;
+    uint64_t row = 0;                                              // one cache row of the largest streamed layer, K + V
+    for (const Layer& L : layers_)
+        if (L.index < (int)kv_ram_.size() && kv_ram_[L.index] && L.k_cache && L.v_cache)
+            row = std::max<uint64_t>(row, L.k_cache->nb[2] + L.v_cache->nb[2]);
+    const int64_t rows = std::min<int64_t>(kv_chunk_rows(1) > 0 ? kv_chunk_rows(1) : max_ctx_, max_ctx_);
+    return 2 * (uint64_t)rows * row;                               // (two pieces: one in use, the next being copied)
+}
+bool Model::kv_chunk_any() const { return kv_stream_ || std::getenv("TIERLM_KV_CHUNK") != nullptr; }
+int Model::kv_chunk_rows(int n_tok) const {
+    static const int env = [] { const char* e = std::getenv("TIERLM_KV_CHUNK"); return e ? std::max(0, std::atoi(e)) : -1; }();
+    if (env >= 0) return env == 0 ? 0 : std::max(256, env / 256 * 256);
+    // Up to 32K rows; fewer when a step has many tokens, so a piece's scores (rows x tokens x heads, 4 bytes, a few
+    // copies) stay under about 64 MB each: 32K rows up to 12 tokens with 40 heads, 3K rows for a prompt step of 128.
+    const int64_t per_row = (int64_t)std::max(1, n_tok) * std::max(1, hp_.n_head) * 4;
+    const int64_t rows = ((int64_t)64 << 20) / per_row;
+    return (int)std::clamp<int64_t>(rows / 256 * 256, 1024, 32768);
 }
 
 int Model::batch_at(int n_past) const {
