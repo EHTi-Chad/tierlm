@@ -2757,9 +2757,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     if (hp.ink) m->graph_size_ = 32768 + (hp.n_layer + (int)m->loop_slots_.size()) * (256 + n_seq * 64);   // (Inkling 2: many small ops a layer)
     // Split context memory: a streamed layer's attention in up to kKvPiecesMax pieces, about 32 nodes each
     if (m->kv_chunk_any()) {
-        int streamed = 0;
-        for (bool r : m->kv_ram_) streamed += r;
-        if (std::getenv("TIERLM_KV_CHUNK")) streamed = hp.n_layer;
+        const int streamed = hp.n_layer;                           // (every attention layer may go in pieces)
         m->graph_size_ += streamed * kKvPiecesMax * 40;
     }
 
@@ -3817,7 +3815,11 @@ ggml_tensor* Model::attn_block(ggml_context* c, Graph& g, const Layer& L, ggml_t
         const bool streamed = kv_stream_ && L.index < (int)kv_ram_.size() && kv_ram_[L.index];
         const int piece = kv_chunk_rows(n_tok, n_at);
         if (flash_attn_ && g.mask_fin && mask == g.mask && piece > 0 && n_at > piece && !L.idx_k && !L.sinks &&
-            hp.attn_softcap == 0 && !ringed(L) && (streamed || std::getenv("TIERLM_KV_CHUNK"))) {
+            hp.attn_softcap == 0 && !ringed(L) && (kv_stream_ || std::getenv("TIERLM_KV_CHUNK"))) {
+            // (with split context memory, the layers whose keys and values stay on the card go in pieces too from 128K
+            // rows: ggml's attention turns an 8-bit cache into 16-bit copies of all of it for a check of 3 or more
+            // tokens, 2.1 GB a layer at 4 x 128K, which kept 4 x 256K off the card on an RTX 5090. Their pieces combine
+            // on the card: nothing to copy, so no reason to split the graph.)
             // Attention in pieces of the cache. Each piece: flash attention over its rows, and the log of its scores'
             // softmax sum (log-sum-exp), from the scores and their softmax p as sum(p * s) - sum(p * log p). Two
             // results combine exactly: o = w o1 + (1 - w) o2 with w = sigmoid(l1 - l2), l = max + log(1 + e^-|l1 - l2|).
