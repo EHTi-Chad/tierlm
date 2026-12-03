@@ -2755,6 +2755,13 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     // Several conversations in one step: a DeltaNet layer runs once per conversation, so the graph has more nodes.
     if (hp.hybrid && n_seq > 1) m->graph_size_ = 16384 + n_seq * hp.n_layer * 48;
     if (hp.ink) m->graph_size_ = 32768 + (hp.n_layer + (int)m->loop_slots_.size()) * (256 + n_seq * 64);   // (Inkling 2: many small ops a layer)
+    // Split context memory: a streamed layer's attention in up to kKvPiecesMax pieces, about 32 nodes each
+    if (m->kv_chunk_any()) {
+        int streamed = 0;
+        for (bool r : m->kv_ram_) streamed += r;
+        if (std::getenv("TIERLM_KV_CHUNK")) streamed = hp.n_layer;
+        m->graph_size_ += streamed * kKvPiecesMax * 40;
+    }
 
     // Fused flash attention reads the cache once, with no copies. TIERLM_NO_FA=1 uses the plain version.
     m->flash_attn_ = opt.flash_attn >= 0 ? opt.flash_attn == 1 : std::getenv("TIERLM_NO_FA") == nullptr;
@@ -3808,7 +3815,7 @@ ggml_tensor* Model::attn_block(ggml_context* c, Graph& g, const Layer& L, ggml_t
             }
         }
         const bool streamed = kv_stream_ && L.index < (int)kv_ram_.size() && kv_ram_[L.index];
-        const int piece = kv_chunk_rows(n_tok);
+        const int piece = kv_chunk_rows(n_tok, n_at);
         if (flash_attn_ && g.mask_fin && mask == g.mask && piece > 0 && n_at > piece && !L.idx_k && !L.sinks &&
             hp.attn_softcap == 0 && !ringed(L) && (streamed || std::getenv("TIERLM_KV_CHUNK"))) {
             // Attention in pieces of the cache. Each piece: flash attention over its rows, and the log of its scores'
@@ -4439,7 +4446,7 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
     // Mask (0 = visible, -inf = not): each token sees its own conversation's earlier positions (and itself).
     g.mask = ggml_new_tensor_2d(c, GGML_TYPE_F16, n_kv, n_tok);
     ggml_set_input(g.mask);
-    if (kv_chunk_any() && kv_chunk_rows(n_tok) > 0 && n_kv > kv_chunk_rows(n_tok)) {
+    if (kv_chunk_any() && kv_chunk_rows(n_tok, n_kv) > 0 && n_kv > kv_chunk_rows(n_tok, n_kv)) {
         g.mask_fin = ggml_new_tensor_2d(c, GGML_TYPE_F16, n_kv, n_tok);
         ggml_set_input(g.mask_fin);
     }
@@ -5949,6 +5956,8 @@ bool Model::reserve_worst(bool probe) {
         while (b + G <= batch_ && (int64_t)(b + G) * max_ctx_ <= (int64_t)batch_ * batch_span_) b += G;
         steps.push_back({std::min(b, max_ctx_), max_ctx_});
     }
+    // (split context memory in pieces: long contexts' prompt steps are smaller, see kv_stream_batch_cap)
+    if (!probe) for (auto& st : steps) st.first = std::max(1, std::min(st.first, kv_stream_batch_cap(kv_span(st.second))));
     static const bool dbg = std::getenv("TIERLM_STREAM_DEBUG") != nullptr;
     const int nb = ggml_backend_sched_get_n_backends(sched_);
     // What a graph would need on the first GPU. Measuring lets go of the scheduler's own memory when the graph is
@@ -6023,28 +6032,43 @@ uint64_t Model::kv_staging_bytes() const {
     for (const Layer& L : layers_)
         if (L.index < (int)kv_ram_.size() && kv_ram_[L.index] && L.k_cache && L.v_cache)
             row = std::max<uint64_t>(row, L.k_cache->nb[2] + L.v_cache->nb[2]);
-    const int64_t rows = std::min<int64_t>(kv_chunk_rows(1) > 0 ? kv_chunk_rows(1) : max_ctx_, max_ctx_);
+    const int64_t rows = std::min<int64_t>(kv_chunk_rows(1, max_ctx_) > 0 ? kv_chunk_rows(1, max_ctx_) : max_ctx_, max_ctx_);
     return 2 * (uint64_t)rows * row;                               // (two pieces: one in use, the next being copied)
 }
 bool Model::kv_chunk_any() const { return kv_stream_ || std::getenv("TIERLM_KV_CHUNK") != nullptr; }
-int Model::kv_chunk_rows(int n_tok) const {
+int Model::kv_chunk_rows(int n_tok, int n_kv) const {
     static const int env = [] { const char* e = std::getenv("TIERLM_KV_CHUNK"); return e ? std::max(0, std::atoi(e)) : -1; }();
-    if (env >= 0) return env == 0 ? 0 : std::max(256, env / 256 * 256);
+    // (never more than kKvPiecesMax pieces: each is about 30 graph nodes a layer, and 4 connections x 256K in pieces
+    // of 1,024 rows overflowed the graph's memory on an RTX 5090)
+    const int least = (int)(((int64_t)n_kv + kKvPiecesMax - 1) / kKvPiecesMax + 255) / 256 * 256;
+    if (env >= 0) return env == 0 ? 0 : std::max({256, env / 256 * 256, least});
+    // Below 128K rows the whole context is copied at once, as before (q8_0, Qwen3.8-27B: about 0.6 GB with the
+    // 16-bit copies of a prompt step), and a prompt step keeps its full size.
+    if (n_kv < 131072) return 0;
     // Up to 32K rows; fewer when a step has many tokens, so a piece's scores (rows x tokens x heads, 4 bytes, a few
     // copies) stay under about 64 MB each: 32K rows up to 12 tokens with 40 heads, 3K rows for a prompt step of 128.
     const int64_t per_row = (int64_t)std::max(1, n_tok) * std::max(1, hp_.n_head) * 4;
     const int64_t rows = ((int64_t)64 << 20) / per_row;
-    return (int)std::clamp<int64_t>(rows / 256 * 256, 1024, 32768);
+    return std::max(least, (int)std::clamp<int64_t>(rows / 256 * 256, 1024, 32768));
+}
+// A prompt step over streamed context in pieces: tokens x the context's rows x heads x 4 bytes over kKvPiecesMax pieces
+// stays under about 128 MB a piece (its scores; a few copies), so long contexts take fewer tokens a step (Qwen3.8-27B,
+// 24 heads: about 650 tokens at 128K rows, 80 at 1M). INT_MAX when there are no pieces.
+int Model::kv_stream_batch_cap(int n_kv) const {
+    if (!kv_stream_ || std::getenv("TIERLM_KV_CHUNK") || kv_chunk_rows(1, n_kv) <= 0) return INT_MAX;
+    const int64_t limit = ((int64_t)128 << 20) * kKvPiecesMax / ((int64_t)std::max(1, hp_.n_head) * 4);
+    return (int)std::max<int64_t>(16, limit / std::max(1, n_kv) / 16 * 16);
 }
 
 int Model::batch_at(int n_past) const {
     const int G = batch_gran_;                                     // (256; Inkling 2: 16)
-    if (batch_span_ <= 0 || batch_ <= G) return batch_;
+    if (batch_span_ <= 0 || batch_ <= G) return std::min(batch_, kv_stream_batch_cap(kv_span(std::min(max_ctx_, n_past + batch_))));
     const int64_t most = (int64_t)batch_ * batch_span_;            // tokens x span of the largest step
     int b = batch_;
     // (the span a step of b tokens ends at: found from the top, in whole granules)
     while (b > G && (int64_t)b * kv_span(std::min(max_ctx_, n_past + b)) > most) b -= G;
-    return std::max(G, b);
+    b = std::max(G, b);
+    return std::min(b, kv_stream_batch_cap(kv_span(std::min(max_ctx_, n_past + b))));
 }
 
 // Long prompts are processed in batches of up to batch_ tokens (batch_at), which bounds the memory a single graph needs.

@@ -816,7 +816,9 @@ private:
     // Attention over context memory streamed from RAM works through it in pieces of this many cache rows (TIERLM_KV_CHUNK;
     // 0: one piece), so the card copies a piece at a time into the same small space (see attn_block). Also used on every
     // layer when TIERLM_KV_CHUNK is set, to test the pieces' sums against whole attention.
-    int kv_chunk_rows(int n_tok) const;
+    int kv_chunk_rows(int n_tok, int n_kv) const;
+    int kv_stream_batch_cap(int n_kv) const;      // (a prompt step's most tokens when its streamed attention is in pieces)
+    static constexpr int kKvPiecesMax = 64;       // (at most this many pieces a layer: the graph grows with them)
     bool kv_chunk_any() const;                    // (may a graph use pieces at all: then it gets a mask_fin)
     bool kv_stream_ = false;                     // TIERLM_KV_STREAM: those keys and values copied to the card each step
     std::vector<bool> kv_ram_;                   // per layer: keys and values in RAM, the layer on the card (TIERLM_KV_RAM)
