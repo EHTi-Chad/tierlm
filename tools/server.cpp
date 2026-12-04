@@ -53,6 +53,7 @@
 #include "glm.h"
 #include "qwen.h"
 #include "messages.h"
+#include "think_memo.h"
 #include "gemma4.h"
 #include "workspace.h"
 #include "chats.h"
@@ -1917,6 +1918,11 @@ int main(int argc, char** argv) {
     auto sflag = [&](const char* k) { std::lock_guard<std::recursive_mutex> sl(settings_mu); return settings.value(k, false); };
     // Apps' conversations longer than the context are made to fit unless switched off (on by default since 0.8.8)
     auto api_fit = [&] { std::lock_guard<std::recursive_mutex> sl(settings_mu); return settings.value("api_trim_oldest", true); };
+    // The model's thinking, kept for apps that send its replies back without it (think_memo.h). "api_keep_thinking":
+    // false (the API panel) turns it off.
+    think_memo::Memo think_kept;
+    std::atomic<bool> think_kept_told{false};
+    auto api_keep = [&] { std::lock_guard<std::recursive_mutex> sl(settings_mu); return settings.value("api_keep_thinking", true); };
     // Openings saved on the drive (prompt_cache.h): tierlm-cache next to the settings file, up to prompt_cache_gb
     // (settings; default 8, 0 turns it off). TIERLM_PROMPT_CACHE_GB / TIERLM_PROMPT_CACHE_MIN (tokens) override.
     {
@@ -2063,6 +2069,7 @@ int main(int argc, char** argv) {
             }
         }
         eng.chat = detect_chat(eng.tok);
+        think_kept.clear(); think_kept_told = false;             // (another model: its replies' thinking is its own)
         eng.tool_fmt = agent::detect_tool_fmt(eng.tok.chat_template());
         eng.identity = harmony::identity_of(eng.tok.chat_template());
         {
@@ -3070,6 +3077,12 @@ int main(int argc, char** argv) {
         json msgs = messages;
         const std::vector<std::string> pics = take_pictures(msgs);
         if (!pics.empty() && harm) throw std::runtime_error("this model can't read images");
+        // (the message a reply to this request will follow: what it is recognised by when it comes back)
+        const json last_msg = msgs.is_array() && !msgs.empty() ? msgs.back() : json();
+        const bool keep_thinking = api_keep();
+        if (keep_thinking && think_memo::recall(msgs, think_kept) > 0 && !think_kept_told.exchange(true))
+            std::fprintf(stderr, "thinking: an app sent the model's earlier replies back without their thinking; tierlm put back what "
+                                 "the model wrote, so it reads its own words and the cache carries on (the API panel can turn this off)\n");
         const int think = think_mode();
         // (the template opened the <think> block: the reply is shown, split and saved with it, as the model wrote it)
         std::string pre = think == 1 ? "<think>\n" : "";
@@ -3642,6 +3655,16 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "reply: %zu tokens at %.1f tok/s (%s)\n", r.n_gen, r.n_gen / std::max(r.gen_s, 1e-9), r.stop.c_str());
         if (!vram_note.empty()) std::fprintf(stderr, "reply: %s\n", vram_note.c_str() + 2);
         activity.finish(act, true, r.stop, r.n_gen, r.gen_s, r.checks, r.accepted, npast());
+        // This reply's thinking, for when an app sends the reply back without it (split as the API routes send it).
+        if (keep_thinking && last_msg.is_object()) {
+            try {
+                agent::Parsed pc;
+                if (use_tools) pc = parse_calls(r.full, tools);
+                const auto [reasoning, answer] = agent::split_thinking(pc.calls.empty() ? r.text : pc.content);
+                if (!reasoning.empty() && (!think_memo::strip(answer).empty() || !pc.calls.empty()))
+                    think_kept.put(think_memo::key(&last_msg, answer, pc.calls), think_memo::strip(reasoning));
+            } catch (...) {}
+        }
         return r;
     };
 
@@ -3656,6 +3679,7 @@ int main(int argc, char** argv) {
         json msgs = messages;
         std::vector<std::string> pics;
         try { pics = take_pictures(msgs); } catch (...) {}
+        if (api_keep()) think_memo::recall(msgs, think_kept);        // (as generate() will)
         int n = (int)eng.tok.encode(harm ? harmony::prompt(msgs, tools, eng.identity, effort_now())
                                     : eng.chat == ChatFmt::Inkling ? inkling::prompt(msgs, tools, think_mode())
                                     : eng.chat == ChatFmt::Glm ? glm::prompt(msgs, tools, think_mode(), eng.glm_layout)
@@ -5650,7 +5674,7 @@ int main(int argc, char** argv) {
         if (!lan.empty()) urls.push_back({{"label", "Other devices on your network"}, {"url", "http://" + lan + ":" + std::to_string(a.port) + "/v1"}});
         json j = {{"allow_network", (bool)allow_network}, {"listening_on", bind_host()}, {"port", a.port}, {"lan_address", lan},
                   {"api_key_set", !key.empty()}, {"urls", urls}, {"fixed_by_command_line", a.host_given || a.api_key_given},
-                  {"api_trim_oldest", api_fit()},
+                  {"api_trim_oldest", api_fit()}, {"api_keep_thinking", api_keep()},
                   {"api_tools_notice", [&] { std::lock_guard<std::recursive_mutex> sl(settings_mu); return settings.value("api_tools_notice", true); }()}};
         if (show_key) j["api_key"] = key;
         return j;
@@ -5668,6 +5692,7 @@ int main(int argc, char** argv) {
         std::lock_guard<std::recursive_mutex> sl(settings_mu);
         if (body.contains("allow_network")) { allow_network = body.value("allow_network", false); settings["allow_network"] = (bool)allow_network; }
         if (body.contains("api_trim_oldest")) settings["api_trim_oldest"] = body.value("api_trim_oldest", true);
+        if (body.contains("api_keep_thinking")) settings["api_keep_thinking"] = body.value("api_keep_thinking", true);
             if (body.contains("api_tools_notice")) settings["api_tools_notice"] = body.value("api_tools_notice", true);
         if (body.contains("api_key") && !a.api_key_given) {
             std::string k = body["api_key"].is_string() ? body["api_key"].get<std::string>() : std::string();

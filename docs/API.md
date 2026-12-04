@@ -115,16 +115,30 @@ in one reply are returned together. tierlm never runs a tool itself: the app doe
 
 A thinking model's reasoning is sent apart from the answer, as `reasoning_content` (in the message, or in the
 stream's deltas), the way LM Studio, llama.cpp and DeepSeek do, so an app that shows `content` shows just the answer;
-a reply cut off by `max_tokens` while still thinking has an empty `content`. An app that sends the reasoning back keeps
-the model's memory of the conversation exact. Streamed, the answer text arrives as it is written and tool calls
-arrive whole in one chunk at the end.
+a reply cut off by `max_tokens` while still thinking has an empty `content`. Streamed, the answer text arrives as it
+is written and tool calls arrive whole in one chunk at the end.
+
+**Thinking an app leaves out is put back (since 0.9.8).** Most apps send earlier replies back with only their
+`content`. The model would then read its own replies with the reasoning gone: not what it wrote (Qwen3.8 and Qwen4
+were trained with it there; their templates write every earlier reply's reasoning), and no longer what the cache
+holds, so everything after the first reply would be read again with every request. tierlm remembers the reasoning
+of the replies it wrote (in memory only, the latest 2,048 replies, 16 MB at most, forgotten when another model is
+loaded) and puts it back into an `assistant` message that comes without any. A reply is recognised by the message
+before it, its text and its tool calls (text without the whitespace at its ends, arguments as JSON values); one the
+app changed is used as the app sent it, and so is one that comes with `reasoning_content` or a `<think>` block of its
+own. Measured on Qwen4-35B-A3B (RTX 5090): the second request of a chat read 323 of its 375 prompt tokens again
+without this, 19 with it. `POST /api/network {"api_keep_thinking": false}` (the API panel) turns it off.
 
 **Thinking on or off.** For models whose chat template can switch it (Qwen3 and later), the page's Settings set it for
 the model (saved with its settings), and that applies to apps too. A request can choose for itself with
 `"chat_template_kwargs": {"enable_thinking": false}` (as for vLLM and llama.cpp), `"enable_thinking": false`, or
 `"think": false` (as for Ollama). gpt-oss always reasons; `"reasoning_effort": "low" | "medium" | "high"` sets how
-much (`"none"` turns thinking off for the other models). `GET /api/info` says `think_switch`, `thinking` and
-`reasoning_effort`; `POST /api/thinking {"thinking": false}` or `{"effort": "low"}` sets the model's default (on this
+much (`"none"` turns thinking off for the other models). Qwen4 (since 0.9.8) has four levels, which its chat format
+names in the system turn: `"reasoning_effort": "off" | "low" | "high" | "xhigh"` (`"none"` counts as off, `"medium"`
+as high, `"max"` as xhigh; a request that only turns thinking on gets the level saved for the model, high unless
+changed). `GET /api/info` says `think_switch`, `thinking`, `reasoning_effort` (gpt-oss) and `think_level` (Qwen4:
+`off`, `low`, `high` or `xhigh`; empty for other models); `POST /api/thinking {"thinking": false}` or
+`{"effort": "low"}` (Qwen4: `{"thinking": true, "effort": "xhigh"}`) sets the model's default (on this
 computer only).
 
 Coding agents send long prompts (opencode's instructions and tool list are about 11,000 tokens): load the model
@@ -769,6 +783,8 @@ context, return an error instead of making it fit. On by default since 0.8.8: ti
 earlier messages (a file written into a tool call, a long tool result, an earlier reply), keeping their start and end
 with a note of how much was left out, and only then leaves out the oldest messages; the system message and the last
 message stay whole. Off: the app gets an error, for coding agents that compact their conversations themselves. And/or
+`{"api_keep_thinking": false}` (0.9.8): don't put the model's thinking back into earlier replies an app sends without
+it (see Tool calling above; on by default). And/or
 `{"api_tools_notice": false}`: don't add a note to replies when an app's instructions and tool descriptions take more
 than a quarter of the context (on by default since 0.8.8; once an hour per device, only on replies without tool
 calls, /v1/chat/completions only; the window says it either way). Only accepted from this computer. Returns the same as `GET /api/network`.
