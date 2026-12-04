@@ -515,7 +515,12 @@ private:
         bool mrope = false;                      // pos holds 4 x n_tok 3-part positions
         ggml_tensor *hidden = nullptr;           // final-norm hidden states of every position (for the MTP head)
         ggml_tensor *mask_swa = nullptr;         // causal mask limited to the sliding window (models that use one)
-        ggml_tensor *mask_fin = nullptr;         // the causal mask with -30000 for "not visible" (attention in pieces, see kv_chunk_rows)
+        // Attention in pieces (see kv_chunk_rows): the causal mask with -30000 for "not visible", one tensor a piece
+        // of mask_piece_rows cache rows (the last one shorter), [rows, n_tok]. Separate inputs, not views of one
+        // mask: the scheduler copies a view to the card at its source's stride, a whole mask a piece (64 pieces a
+        // layer: 86 GB of working memory asked for at 128K, and the split context memory gave way to whole layers).
+        std::vector<ggml_tensor*> mask_pieces;
+        int mask_piece_rows = 0;
         ggml_tensor *cells_swa = nullptr;        // with rings (swa_R_): where each token's key and value go in them
         ggml_tensor *rope_ff = nullptr;          // YaRN frequency factors (Hparams::rope_ff), as input
         ggml_tensor *h_in = nullptr;             // MTP head: the target model's hidden states, as input
@@ -828,7 +833,7 @@ private:
     int kv_chunk_rows(int n_tok, int n_kv) const;
     int kv_stream_batch_cap(int n_kv) const;      // (a prompt step's most tokens when its streamed attention is in pieces)
     static constexpr int kKvPiecesMax = 64;       // (at most this many pieces a layer: the graph grows with them)
-    bool kv_chunk_any() const;                    // (may a graph use pieces at all: then it gets a mask_fin)
+    bool kv_chunk_any() const;                    // (may a graph use pieces at all: then it gets mask_pieces)
     bool kv_stream_ = false;                     // TIERLM_KV_STREAM: those keys and values copied to the card each step
     std::vector<bool> kv_ram_;                   // per layer: keys and values in RAM, the layer on the card (TIERLM_KV_RAM)
     std::vector<int> layer_dev_;                 // per layer: the GPU (index into gpus_) holding its KV cache, or -1 for RAM

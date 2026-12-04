@@ -3181,13 +3181,23 @@ void Model::fill_masks(Graph& g, int n_kv, const std::vector<int>& tok_seq, cons
     }
     // (a mask no layer uses, as with a model whose layers are all sliding-window or none are, gets no memory: skipped)
     if (g.mask && g.mask->buffer) ggml_backend_tensor_set(g.mask, mask.data(), 0, sizeof(ggml_fp16_t) * mask.size());
-    if (g.mask_fin && g.mask_fin->buffer) {
+    if (!g.mask_pieces.empty() && g.mask_piece_rows > 0) {
         // (finite, so a piece of the cache where a token sees nothing still has a sum: about e^-30000 of the others,
         // which is 0 in every float; with -inf its softmax would be 0/0)
         const ggml_fp16_t fin = ggml_fp32_to_fp16(-30000.0f);
-        std::vector<ggml_fp16_t> mf(mask);
-        for (ggml_fp16_t& v : mf) if (v == ninf) v = fin;
-        ggml_backend_tensor_set(g.mask_fin, mf.data(), 0, sizeof(ggml_fp16_t) * mf.size());
+        std::vector<ggml_fp16_t> mf;
+        for (size_t k = 0; k < g.mask_pieces.size(); ++k) {
+            ggml_tensor* mp = g.mask_pieces[k];
+            if (!mp || !mp->buffer) continue;
+            const int r0 = (int)k * g.mask_piece_rows, rows = (int)mp->ne[0];
+            mf.resize((size_t)rows * n_tok);
+            for (int t = 0; t < n_tok; ++t) {
+                const ggml_fp16_t* src = mask.data() + (size_t)t * n_kv + r0;
+                ggml_fp16_t* dst = mf.data() + (size_t)t * rows;
+                for (int r = 0; r < rows; ++r) dst[r] = src[r] == ninf ? fin : src[r];
+            }
+            ggml_backend_tensor_set(mp, mf.data(), 0, sizeof(ggml_fp16_t) * mf.size());
+        }
     }
     if (g.mask_swa && g.mask_swa->buffer && swa_R_) {            // rings: each token's window, by slot
         const int W = (int)g.mask_swa->ne[0];
@@ -3903,7 +3913,7 @@ ggml_tensor* Model::attn_block(ggml_context* c, Graph& g, const Layer& L, ggml_t
         }
         const bool streamed = kv_stream_ && L.index < (int)kv_ram_.size() && kv_ram_[L.index];
         const int piece = kv_chunk_rows(n_tok, n_at);
-        if (flash_attn_ && g.mask_fin && mask == g.mask && piece > 0 && n_at > piece && !L.idx_k && !L.sinks &&
+        if (flash_attn_ && !g.mask_pieces.empty() && piece == g.mask_piece_rows && mask == g.mask && piece > 0 && n_at > piece && !L.idx_k && !L.sinks &&
             hp.attn_softcap == 0 && !ringed(L) && (kv_stream_ || std::getenv("TIERLM_KV_CHUNK"))) {
             // (with split context memory, the layers whose keys and values stay on the card go in pieces too from 128K
             // rows: ggml's attention turns an 8-bit cache into 16-bit copies of all of it for a check of 3 or more
@@ -3916,17 +3926,15 @@ ggml_tensor* Model::attn_block(ggml_context* c, Graph& g, const Layer& L, ggml_t
             // pieces, so the card copies one piece at a time into the same space instead of the whole context at once
             // (4 connections x 256K: 2.28 GB a layer, times about 3 with the 16-bit copies of a prompt step).
             ggml_tensor *acc = nullptr, *lse = nullptr;
-            for (int r0 = 0; r0 < n_at; r0 += piece) {
+            for (int r0 = 0, pk = 0; r0 < n_at; r0 += piece, ++pk) {
                 const int rows = std::min(piece, n_at - r0);
+                ggml_tensor* mc = g.mask_pieces[(size_t)pk];                                          // [rows, n_tok]
                 ggml_tensor* Kc = ggml_permute(c, ggml_view_3d(c, L.k_cache, hd, hp.n_head_kv, rows, knb1, knb2, (size_t)r0 * knb2), 0, 2, 1, 3);
                 ggml_tensor* Vc = ggml_permute(c, ggml_view_3d(c, L.v_cache, hd, hp.n_head_kv, rows, vnb1, vnb2, (size_t)r0 * vnb2), 0, 2, 1, 3);
-                ggml_tensor* mc = ggml_cont(c, ggml_view_2d(c, g.mask_fin, rows, g.mask_fin->ne[1], g.mask_fin->nb[1],   // (flash attention:
-                                                            (size_t)r0 * ggml_element_size(g.mask_fin)));                 // a whole mask)
                 ggml_tensor* oc = ggml_flash_attn_ext(c, Q, Kc, Vc, mc, scale, 0.0f, 0.0f);          // [hd, n_head, n_tok]
                 // the piece's log-sum-exp, [1, n_head, n_tok]
                 ggml_tensor* s = ggml_add(c, ggml_scale(c, ggml_mul_mat(c, Kc, Q), scale),         // [rows, n_tok, n_head]
-                                          ggml_cast(c, ggml_view_2d(c, g.mask_fin, rows, n_tok, g.mask_fin->nb[1],
-                                                                    (size_t)r0 * ggml_element_size(g.mask_fin)), GGML_TYPE_F32));
+                                          ggml_cast(c, mc, GGML_TYPE_F32));
                 ggml_tensor* p = ggml_soft_max(c, s);
                 ggml_tensor* lc = ggml_sub(c, ggml_sum_rows(c, ggml_mul(c, p, s)),
                                            ggml_sum_rows(c, ggml_mul(c, p, ggml_log(c, ggml_scale_bias(c, p, 1.0f, 1e-30f)))));
@@ -4538,8 +4546,12 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
     g.mask = ggml_new_tensor_2d(c, GGML_TYPE_F16, n_kv, n_tok);
     ggml_set_input(g.mask);
     if (kv_chunk_any() && kv_chunk_rows(n_tok, n_kv) > 0 && n_kv > kv_chunk_rows(n_tok, n_kv)) {
-        g.mask_fin = ggml_new_tensor_2d(c, GGML_TYPE_F16, n_kv, n_tok);
-        ggml_set_input(g.mask_fin);
+        g.mask_piece_rows = kv_chunk_rows(n_tok, n_kv);
+        for (int r0 = 0; r0 < n_kv; r0 += g.mask_piece_rows) {
+            ggml_tensor* mp = ggml_new_tensor_2d(c, GGML_TYPE_F16, std::min(g.mask_piece_rows, n_kv - r0), n_tok);
+            ggml_set_input(mp);
+            g.mask_pieces.push_back(mp);
+        }
     }
     if (hp.n_swa > 0) {                                                    // the same, limited to the last n_swa tokens
         // (rings: over the rings' slots in use, see swa_R_, with each token's slot as an input)
@@ -6103,10 +6115,9 @@ bool Model::reserve_worst(bool probe) {
         check_width_ = w0;
         for (int w = 9; w > w0; --w) if (w <= max_ctx_ && check_size(w) <= have) { check_width_ = w; break; }
     }
-    bool ok = true;
-    for (auto [n, end] : steps) {
-        Graph g = step_graph(n, end);
-        if (std::getenv("TIERLM_RESERVE_LOG")) {                   // (what each engine's working memory must hold for this step)
+    if (std::getenv("TIERLM_RESERVE_LOG"))                            // (what each engine's working memory must hold for each step)
+        for (auto [n, end] : steps) {
+            Graph g = step_graph(n, end);
             std::vector<size_t> sizes((size_t)nb, 0);
             ggml_backend_sched_reserve_size(sched_, g.gf, sizes.data());
             const int n_splits = ggml_backend_sched_get_n_splits(sched_);
@@ -6114,7 +6125,11 @@ bool Model::reserve_worst(bool probe) {
             for (int i = 0; i < nb; ++i)
                 std::fprintf(stderr, "reserve: %d tokens ending at %d: %s wants %.0f MB (%d graph nodes, %d parts)\n", n, end,
                              ggml_backend_name(ggml_backend_sched_get_backend(sched_, i)), sizes[i] / 1048576.0, ggml_graph_n_nodes(g.gf), n_splits);
+            ggml_free(g.ctx);
         }
+    bool ok = true;
+    for (auto [n, end] : steps) {
+        Graph g = step_graph(n, end);
         ok = ggml_backend_sched_reserve(sched_, g.gf) && ok;
         ggml_free(g.ctx);
     }
