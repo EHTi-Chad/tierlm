@@ -6181,6 +6181,16 @@ int Model::kv_chunk_rows(int n_tok, int n_kv) const {
     // Below 128K rows the whole context is copied at once, as before (q8_0, Qwen3.8-27B: about 0.6 GB with the
     // 16-bit copies of a prompt step), and a prompt step keeps its full size.
     if (n_kv < 131072) return 0;
+    {   // (and whole above that while a layer's context is little enough to have on the card at once: kKvWholeMax)
+        uint64_t row = 0;
+        bool quant = false;
+        for (const Layer& L : layers_)
+            if (L.k_cache && L.v_cache) {
+                row = std::max<uint64_t>(row, L.k_cache->nb[2] + L.v_cache->nb[2]);
+                quant = quant || ggml_is_quantized(L.k_cache->type);
+            }
+        if ((uint64_t)n_kv * row * (quant ? 3 : 1) <= kKvWholeMax) return 0;
+    }
     // Up to 32K rows; fewer when a step has many tokens, so a piece's scores (rows x tokens x heads, 4 bytes, a few
     // copies) stay under about 64 MB each: 32K rows up to 12 tokens with 40 heads, 3K rows for a prompt step of 128.
     const int64_t per_row = (int64_t)std::max(1, n_tok) * std::max(1, hp_.n_head) * 4;

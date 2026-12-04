@@ -841,6 +841,13 @@ private:
     // for 1,024 tokens whole. 1.25 GB: every single conversation up to 256K at 16 bits (1.07 GB a layer) stays
     // whole; 4 x 256K at 8 bits (2.28 GB) is cut.
     static constexpr uint64_t kKvStageWhole = (uint64_t)1280 << 20;
+    // Pieces at all: only when a layer's context for the step, as the card's attention takes it whole (an 8-bit
+    // cache with 16-bit copies of itself beside it for a step of 3 or more tokens: about 3 times its size; a 16-bit
+    // one as it is), is more than this. Whole is much the faster for a prompt: each piece's softmax total costs the
+    // scores worked out a second time and several passes over them (Qwen3.8-27B Q8_K_L at 256K on an RTX 5090,
+    // past 131K rows: 656 tokens in 2.6 s in pieces, 1,024 in 0.7 s whole). 1.75 GB: one conversation up to 256K
+    // stays whole at 8 or 16 bits; 512K, or 4 x 128K, goes in pieces.
+    static constexpr uint64_t kKvWholeMax = (uint64_t)1792 << 20;
     bool kv_chunk_any() const;                    // (may a graph use pieces at all: then it gets mask_pieces)
     bool kv_stream_ = false;                     // TIERLM_KV_STREAM: those keys and values copied to the card each step
     std::vector<bool> kv_ram_;                   // per layer: keys and values in RAM, the layer on the card (TIERLM_KV_RAM)

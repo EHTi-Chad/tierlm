@@ -2525,14 +2525,16 @@ $("ssdsel").onchange = async () => {
   renderSetup();
 };
 // The split context memory's staging area on the card, as the engine sizes it (Model::kv_staging_bytes): one layer's
-// whole context memory when that is 1.25 GB or less; above it (from 128K tokens), two pieces of 32K tokens of it (one in
-// use, the next being copied).
+// whole context memory, or, when that is cut into pieces (from 128K tokens, a layer over 1.25 GB that is also too much
+// for the card's attention to take whole: 1.75 GB, an 8-bit or smaller one counted 3 times), two pieces of 32K tokens
+// of it (one in use, the next being copied).
 function stagingBytes(KV, ctx) {
   const L = selModel && selModel.kv_layers > 0 ? selModel.kv_layers : 0;
   const tokens = ctx * Math.max(1, +$("connsel").value || 1);
   if (!L || !tokens) return 0;
-  const layer = KV / L;
-  return tokens >= 131072 && layer > 1280 * 1048576 ? 2 * 32768 * layer / tokens : layer;
+  const layer = KV / L, MB = 1048576, quant = /^q/.test($("kvsel").value || "");
+  const pieces = tokens >= 131072 && layer * (quant ? 3 : 1) > 1792 * MB;
+  return pieces && layer > 1280 * MB ? 2 * 32768 * layer / tokens : layer;
 }
 function plan() {
   const ctx = ctxValue() || defCtx;
