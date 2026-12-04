@@ -1402,9 +1402,28 @@ $("kvhintbtn").onclick = async () => {
 // that's the number saved and shown. Results saved by earlier versions have only the short questions'.
 // n: how many settings were compared (the numbered list; the real-use measurement isn't one of them); spec: the
 // winner guesses ahead (speculative decoding); one: the words for the only way to run it, when n is 1.
-function tuneSummary(tps, quick, real, what, n, spec, one) {
+function tuneSummary(tps, quick, real, what, n, spec, one, prof) {
   const how = what ? ` with ${esc(what)}` : "";
   const f = v => (+v).toFixed(1);
+  // 0.9.8: speeds by kind of reply and by how long the chat is (code and text at the start of a chat, code again after
+  // a long conversation), so a reply in the chat has a number of its own kind to be held against.
+  if (prof && prof.code_tps) {
+    const k = v => (+v).toLocaleString();
+    const same = Math.abs(prof.code_tps - prof.text_tps) <= 0.05 * Math.max(prof.code_tps, prof.text_tps);
+    const main = (same ? `<b>${f(tps)} tok/s</b>` : `<b>${f(prof.code_tps)} tok/s</b> writing code and <b>${f(prof.text_tps)}</b> writing text`) +
+                 `, ${k(prof.at)} tokens into a chat`;
+    const more = [];
+    if (prof.start_tps) more.push(`writing code at the start of a chat: ${f(prof.start_tps)} tok/s`);
+    if (prof.far_tps) more.push(`${k(prof.far_at)} tokens in: ${f(prof.far_tps)}`);
+    if (prof.prompt_tps) more.push(`prompts are read at about ${k(prof.prompt_tps)} tok/s`);
+    const notes = [];
+    if (more.length) notes.push(more.join("; ").replace(/^./, c => c.toUpperCase()) + ".");
+    if (n > 1) notes.push(`Every setting in the list was measured the same way, ${k(prof.at)} tokens into a chat (a reply of code and one of text, their time shared); the highlighted one was fastest.`);
+    if (!same && spec) notes.push("Code is faster than text because speculative decoding guesses more of it right.");
+    const lead = n <= 1 ? `${esc(one || "There was only one way to run this model here")}. ${main.replace(/^./, c => c.toUpperCase())}.`
+                        : `Fastest settings${how}: ${main}.`;
+    return `<span>${lead}</span><div class="help" style="margin-top:4px">${notes.join(" ")}</div>`;
+  }
   if (!real) return `<span>Fastest: <b>${f(tps)} tok/s</b>${how}.</span><div class="help" style="margin-top:4px">Measured on three short test questions: replies after a long prompt can be slower (run it again with this tierlm to measure real use too).</div>`;
   const both = `<b>${f(tps)} tok/s</b> after a 2,000-token prompt (a code review, then a long reply); ${f(quick)} on three short test questions`;
   if (n <= 1) return `<span>${esc(one || "There was only one way to run this model here")}. ${both}.</span>`;
@@ -2217,7 +2236,27 @@ function noteRamShort() {
 // cause (usually Windows running out of memory, or another program using the GPU).
 let slowNoted = "";
 async function checkSpeed(ev) {
-  const tuned = info?.tuned_tps || 0;
+  let tuned = info?.tuned_tps || 0;
+  // 0.9.8: what was measured for a reply this far into a chat (the slower kind of reply, text), not one number
+  const pf = info?.tuned_profile;
+  if (pf && pf.code_ms > 0) {
+    // (straight lines through what was measured: the start of a chat, about 2,000 tokens in, and far in; the last
+    // line carried on past it)
+    const mid = Math.max(0, (ev.n_past || 0) - ev.n_gen / 2);
+    const pts = [];
+    if (pf.start_ms > 0) pts.push([pf.start_at, pf.start_ms]);
+    pts.push([pf.code_at, pf.code_ms]);
+    if (pf.far_ms > 0) pts.push([pf.far_at_exact, pf.far_ms]);
+    for (let i = 1; i < pts.length; i++) pts[i][1] = Math.max(pts[i][1], pts[i - 1][1]);
+    let ms = pts[0][1];
+    if (pts.length > 1 && mid > pts[0][0]) {
+      let i = 1;
+      while (i + 1 < pts.length && mid > pts[i][0]) i++;
+      ms = pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) / Math.max(1, pts[i][0] - pts[i - 1][0]) * (mid - pts[i - 1][0]);
+    }
+    ms *= Math.max(1, (pf.text_ms || 0) / pf.code_ms);                // (the slower kind of reply)
+    if (ms > 0) tuned = 1000 / ms;
+  }
   if (!tuned || ev.n_gen < 64 || ev.gen_tps >= 0.6 * tuned || slowNoted === info.path) return;
   // Several replies written at once (connections): each is slower by design, the total faster; no note (two PCs at
   // once, Qwen3.6-35B-A3B on an RTX 5080: 37.7 and 39.8 tok/s together, 96.5 alone, and the note blamed memory).
@@ -2229,7 +2268,7 @@ async function checkSpeed(ev) {
   let free = 0;
   try { free = (await (await api("/api/info")).json()).ram_free || 0; } catch (e) {}
   const gb = free / 1073741824;
-  addMsg("note", `This reply ran at ${ev.gen_tps.toFixed(1)} tok/s, but Find the fastest settings measured ${tuned.toFixed(1)} tok/s on this PC. ` +
+  addMsg("note", `This reply ran at ${ev.gen_tps.toFixed(1)} tok/s, but Find the fastest settings measured ${tuned.toFixed(1)} tok/s on this PC${pf && pf.code_ms > 0 ? " for a reply this far into a chat" : ""}. ` +
     (free && gb < 4 ? `Windows is nearly out of memory (${gb.toFixed(1)} GB free), so it's moving things to disk: close other programs, or restart tierlm.`
                     : "Something may be slowing it down: another program using the graphics card, or memory still taken by an earlier load. Restarting tierlm usually brings the speed back."));
 }
@@ -2605,7 +2644,7 @@ function showSavedTune() {
   for (const li of tr.lis) if (Math.abs(+li.dataset.tps - win) < 0.05) { li.classList.add("best"); break; }
   done.hidden = false;
   const ss = md.saved[selModel.id];
-  done.innerHTML = tuneSummary(t.tps, t.quick_tps, t.real_use, "", tr.n, !!(ss && ss.speculative), tr.one) +
+  done.innerHTML = tuneSummary(t.tps, t.quick_tps, t.real_use, "", tr.n, !!(ss && ss.speculative), tr.one, t.profile) +
     `<div class="help" style="margin-top:4px">In use for this model every time it loads, so there's no need to run it again. Run it again after a tierlm update, a change to the PC (graphics card, RAM) or a much different context length.</div>`;
 }
 // The sampling a model's file recommends (its makers' values), filled out with tierlm's for the rest: no repetition
@@ -3150,7 +3189,7 @@ $("tunebtn").onclick = async () => {
     for (const li of tr.lis) if (Math.abs(+li.dataset.tps - win) < 0.05) { li.classList.add("best"); break; }
     $("tunestat").textContent = ""; $("tunetitle").textContent = "Fastest settings for this PC"; watchProgress(false);
     done.hidden = false;
-    done.innerHTML = tuneSummary(fin.tps, fin.quick_tps, fin.real_use, parts.join(", "), tr.n, !!st.speculative, tr.one) + `<div class="help" style="margin-top:4px">Saved for this model.</div>`;
+    done.innerHTML = tuneSummary(fin.tps, fin.quick_tps, fin.real_use, parts.join(", "), tr.n, !!st.speculative, tr.one, fin.profile) + `<div class="help" style="margin-top:4px">Saved for this model.</div>`;
     const go = document.createElement("button"); go.className = "primary"; go.textContent = "Start chatting";
     go.onclick = async () => { resetConversation(); await loadInfo(); updateHits(); noteRamShort(); };
     done.appendChild(go);

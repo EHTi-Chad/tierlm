@@ -2371,6 +2371,11 @@ int main(int argc, char** argv) {
                 const std::string id = model_key(eng.path);
                 return ms.contains(id) && ms[id].contains("tuned") && ms[id]["tuned"].value("real_use", false);
             }()},
+            {"tuned_profile", [&] {                                  // (0.9.8: by kind of reply and length of chat, see measure_profile)
+                const json ms = smodels();
+                const std::string id = model_key(eng.path);
+                return ms.contains(id) && ms[id].contains("tuned") && ms[id]["tuned"].contains("profile") ? ms[id]["tuned"]["profile"] : json();
+            }()},
         };
         j["idle_eject_min"] = idle_minutes(); j["idle_fixed"] = a.idle_given; j["kv_split"] = sget("kv_split") == "off" ? "off" : "auto";
         if (!eng.model->kv_split_why().empty()) j["kv_split_why"] = eng.model->kv_split_why();
@@ -2975,6 +2980,7 @@ int main(int argc, char** argv) {
     // in `full`, the whole reply as the model wrote it, for agent::parse_tool_calls).
     // The cache length of the reply being written on this thread (several connections: each has its own).
     static thread_local int tl_past = 0;
+    static thread_local int tl_gen = 0;               // tokens of that reply written so far (Find the fastest settings times spans of it)
     static thread_local int tl_image_tokens = 0;      // this request's image detail (0: automatic)
     static thread_local int tl_think = -1;            // this request's thinking: 1 on, 0 off, -1 the model's setting
     static thread_local bool tl_ignore_eos = false;   // this request writes max_tokens whatever (the benchmark page)
@@ -3386,6 +3392,7 @@ int main(int argc, char** argv) {
         auto g0 = Clock::now();
         int quiet = 0;                                            // tokens in a row that showed nothing
         auto emit = [&](const std::string& visible, size_t upto) {
+            tl_gen = (int)out.size();
             // Nothing new to show: every 8th such token the listener is still asked (with no text), so Stop and a
             // closed connection end a reply that writes only what isn't shown (it went on for minutes otherwise)
             if (upto <= shown) return !on_token || ++quiet % 8 != 0 || on_token(std::string(), out.size() / std::max(since(g0), 1e-9), routing);
@@ -3985,57 +3992,136 @@ int main(int argc, char** argv) {
         eng.cached.clear();
         return toks / std::max(secs, 1e-9);
     };
-    // Speed in real use (0.9.7), what Find the fastest settings reports: a code review of about 2,000 tokens of C++
-    // (measure_text.h), then a reply of n tokens timed, with `draft` guesses as measure() does. The short questions
-    // above compare settings fairly, but read at their best: some models write slower the longer the conversation is
-    // (Inkling 2 Mini, RTX 5090: Find the fastest settings said 84 tok/s, replies after a 2,800-token prompt ran 49).
-    // The prompt is cut to fit a small context. Answered once untimed first where the VRAM experts follow the
-    // conversation (as measure: they move in during the first reply). Returns 0 when it can't run.
-    auto measure_real = [&](int n, int draft) -> double {
-        std::string doc = tierlm_measure::review_code;
-        const int room = eng.model->max_ctx() - n - 256;
-        if (room < 512) return 0;
-        {   std::vector<int32_t> t = eng.tok.encode(doc);
-            if ((int)t.size() > room) { t.resize(room); doc = eng.tok.decode(t); } }
-        const json msgs = json::array({json{{"role", "user"}, {"content",
-            "Review this C++ code. List any bugs you find, then suggest three improvements:\n\n" + doc}}});
+    // Speed by kind of reply and by how long the conversation is (0.9.8): what Find the fastest settings measures
+    // and reports. One number can't be right for every reply: with speculative decoding code is written faster than
+    // plain text (more guesses are right), and every model writes slower the more conversation its attention reads
+    // (a model whose context memory is partly in RAM most of all: Qwen3.8-27B on an RTX 5080 at 256K, 93 tok/s for a
+    // short reply and 64 for an 8,000-token one, where one test said 72.6). So settings are measured where replies
+    // are really written, about 2,000 tokens into a chat: a conversation of `deep_tokens` tokens (code to keep in
+    // mind, an answer), then a request for code, and the same again with a request for plain text, each timed for
+    // about 4 s. The winner (`full`) is also timed at the start of a chat and, where prompts are read fast enough,
+    // four times as far in, so the result says how the speed changes over a chat from what was measured, not from a
+    // guess. A reply in the chat then has a speed of its own kind and place to be held against. Timed as the chat
+    // times a reply (generate, the chat's sampling, each word packed as the page gets it), without each span's first
+    // 8 tokens, which a real reply's hundreds outweigh.
+    struct Prof {
+        double code_ms = 0, text_ms = 0, start_ms = 0, far_ms = 0;   // ms per token: code and text (2,000 tokens in), code at the start, code far in
+        double code_at = 0, text_at = 0, start_at = 0, far_at = 0;   // the conversation's length where each was timed, tokens
+        bool cut = false;                                            // under the floor after the first span: the rest not run
+        // both kinds, their time shared (what settings are compared by, and the one number shown)
+        double tps() const { return code_ms > 0 ? 1000.0 / (text_ms > 0 ? (code_ms + text_ms) / 2 : code_ms) : 0; }
+    };
+    auto measure_profile = [&](int n, int draft, double floor, int deep_tokens, bool full, bool far = false, const Prof* have = nullptr) -> Prof {
+        static const char* code_q = "Write a complete C++ program for a small library system: classes for books, members and loans, "
+                                    "functions to add, search, lend and return books, and a text menu in main. Comment the code.";
+        static const char* text_q = "Explain in detail how a web page gets to your screen after you type its address: finding the server, "
+                                    "making the connection, routing, encryption, and how the browser draws the page. Write it as a long, "
+                                    "clear article for a general reader.";
         std::unique_ptr<Speculator> saved = std::move(eng.spec);
         const int saved_seed = eng.seed;
         if (draft > 0) eng.spec = eng.make_spec(draft);
         eng.spec_changed();
         eng.seed = 4242;
         eng.learn = false;
-        double tps = 0;
-        try {
-            if (eng.model->live_hot() && !eng.model->live_frozen()) {
-                eng.model->reset(); eng.cached.clear();
-                generate(msgs, meas_sp, std::max(32, n / 2), {}, nullptr, nullptr);
-            }
+        Prof p;
+        if (have) p = *have;                                          // (already measured on this load: only what's missing is)
+        n = std::max(32, n);
+        auto fresh = [&] {                                            // a new chat (on every connection, with several)
             eng.model->reset(); eng.cached.clear();
-            // Each word packed as the page's chat sends it (its text, speed and the experts each layer picked, as
-            // JSON), so that work is in the time as it is in a chat. (Drawing it is the browser's, on its own; a
-            // reply's speed is timed here, without it.)
+            for (int sq = 0; sq < (int)eng.slots.size(); ++sq) { eng.model->seq_reset(sq); eng.slots[sq].cached.clear(); }
+        };
+        // A request after a conversation of about `before` tokens (0: a new chat): code to keep in mind
+        // (measure_text.h, repeated to length), an answer, then the request. Cut to what the context has room for.
+        auto chat_of = [&](int before, const char* q) {
+            const int room = (eng.slots.empty() ? eng.model->max_ctx() : eng.ctx_per) - n - 768;
+            before = std::min(before, room);
+            if (before < 600) return json::array({json{{"role", "user"}, {"content", q}}});
+            std::string doc;
+            std::vector<int32_t> t;
+            for (int part = 1; (int)t.size() < before && part < 256; ++part) {
+                doc += "// ---- part " + std::to_string(part) + " ----\n" + tierlm_measure::review_code + "\n";
+                t = eng.tok.encode(doc);
+            }
+            if ((int)t.size() > before) { t.resize((size_t)before); doc = eng.tok.decode(t); }
+            return json::array({
+                json{{"role", "user"}, {"content", "Here is code from a project I'm working on. Read it; I'll ask for something next.\n\n" + doc}},
+                json{{"role", "assistant"}, {"content", "I've read it. What would you like me to do?"}},
+                json{{"role", "user"}, {"content", q}}});
+        };
+        auto plain = [&](const json& msgs, int n_tok) {                // untimed
+            fresh();
+            tl_ignore_eos = true;
+            generate(msgs, meas_sp, n_tok, {}, nullptr, nullptr);
+        };
+        auto span = [&](const json& msgs, double& ms, double& at) {
+            fresh();
+            tl_past = 0;
             const int L = eng.model->hparams().n_layer, K = eng.model->hparams().n_expert_used;
+            std::vector<std::pair<int, double>> pts;                  // (tokens written, seconds)
+            pts.reserve((size_t)n + 8);
             size_t packed = 0;
+            const auto t0 = Clock::now();
+            tl_ignore_eos = true;                                     // (every setting writes the same n tokens)
             const Gen g = generate(msgs, meas_sp, n, {}, nullptr,
                 [&](const std::string& delta, double t, const std::vector<int32_t>& routing) {
                     json picks = json::array();
                     if (K > 0 && routing.size() >= (size_t)L * K)
                         for (int l = 0; l < L; ++l)
                             picks.push_back(std::vector<int32_t>(routing.begin() + (size_t)l * K, routing.begin() + (size_t)(l + 1) * K));
-                    packed += json({{"type", "token"}, {"text", delta}, {"tps", t}, {"n_past", tl_past}, {"routing", picks}}).dump().size();
+                    packed += dump(json({{"type", "token"}, {"text", delta}, {"tps", t}, {"n_past", tl_past}, {"routing", picks}})).size();
+                    pts.push_back({tl_gen, since(t0)});
                     return true;
                 });
             (void)packed;
-            if (g.n_gen >= 32) tps = (double)g.n_gen / std::max(g.gen_s, 1e-9);
-        } catch (...) { eng.spec = std::move(saved); eng.spec_changed(); eng.seed = saved_seed; eng.learn = true; throw; }
+            const double end_past = tl_past > 0 ? (double)tl_past : (double)eng.model->n_past();
+            ms = 0; at = end_past;
+            if (g.n_gen < 8) return;
+            size_t i0 = 0;
+            while (i0 < pts.size() && pts[i0].first < 8) ++i0;
+            if (i0 < pts.size() && pts.back().first - pts[i0].first >= std::max(16, (int)g.n_gen / 2)) {
+                ms = 1000.0 * (pts.back().second - pts[i0].second) / (pts.back().first - pts[i0].first);
+                at = end_past - (double)g.n_gen + (pts[i0].first + pts.back().first) / 2.0;
+            } else {                                                  // (hardly anything shown: the whole reply's time)
+                ms = 1000.0 * g.gen_s / (double)g.n_gen;
+                at = end_past - (double)g.n_gen / 2;
+            }
+        };
+        try {
+            // The conversation before the request is 300 tokens short of the length asked for, so the timed span's
+            // middle is about there. VRAM experts that follow the conversation move in during a topic's first
+            // reply, so a chat's later replies run faster than its first: each kind is answered once untimed first
+            // (as measure does). Else a short untimed answer: right after a load the experts are still coming off
+            // the drive into RAM.
+            const bool live = eng.model->live_hot() && !eng.model->live_frozen();
+            const int before = std::max(0, deep_tokens - 300);
+            const json code_msgs = chat_of(before, code_q), text_msgs = chat_of(before, text_q);
+            plain(code_msgs, live ? n : std::max(8, n / 4));
+            if (!have) span(code_msgs, p.code_ms, p.code_at);
+            if (floor > 0 && p.code_ms > 0 && 1000.0 / p.code_ms < floor) p.cut = true;
+            if (!p.cut) {
+                if (!have) {
+                    if (live) plain(text_msgs, n);
+                    span(text_msgs, p.text_ms, p.text_at);
+                }
+                if (full && p.code_at > 900) {
+                    span(chat_of(0, code_q), p.start_ms, p.start_at);
+                    // far in: four times the length, where reading it takes a few seconds and the context has room
+                    const json far_msgs = chat_of(deep_tokens * 4 - 300, code_q);
+                    if (far && far_msgs.size() == 3) {
+                        double ms = 0, at = 0;
+                        span(far_msgs, ms, at);
+                        if (at > p.code_at * 2) { p.far_ms = ms; p.far_at = at; }
+                    }
+                }
+            }
+        } catch (...) { tl_ignore_eos = false; eng.spec = std::move(saved); eng.spec_changed(); eng.seed = saved_seed; eng.learn = true; throw; }
+        tl_ignore_eos = false;
         eng.learn = true;
         eng.spec = std::move(saved);
         eng.spec_changed();
         eng.seed = saved_seed;
-        eng.model->reset();
-        eng.cached.clear();
-        return tps;
+        fresh();
+        return p;
     };
     // The API's starting values for a reply: tierlm's, without the repetition penalty (it harms code), then the
     // loaded model's recommended ones from its file.
@@ -4141,10 +4227,33 @@ int main(int argc, char** argv) {
                     std::fprintf(stderr, "autotune: %s: %.1f tok/s\n", label.c_str(), tps);
                     return send({{"type", "result"}, {"label", label}, {"tps", setting["tps"]}});
                 };
-                int n_gen = 48;                               // tokens per question, set from the first measurement
-                // per question: about 5 s each, so a setting that pays a cost early (VRAM experts that follow the
+                int n_gen = 48;                               // tokens per timed span, set from the first measurement
+                // per span: about 4 s each, so a setting that pays a cost early (VRAM experts that follow the
                 // conversation move in during the first words) is measured over a reply long enough to show what it earns
-                auto size_runs = [&](double tps) { n_gen = std::max(64, std::min(480, (int)std::lround(tps * 5))); };
+                auto size_runs = [&](double tps) { n_gen = std::max(48, std::min(384, (int)std::lround(tps * 4))); };
+                // A first, short reply to size the others by (after a few words to settle on).
+                auto quick_tps = [&]() -> double {
+                    const json q = json::array({json{{"role", "user"}, {"content", "Write a short C++ function that reverses a string, with comments."}}});
+                    eng.model->reset(); eng.cached.clear();
+                    generate(q, meas_sp, 8, {}, nullptr, nullptr);
+                    eng.model->reset(); eng.cached.clear();
+                    const Gen g = generate(q, meas_sp, 24, {}, nullptr, nullptr);
+                    eng.model->reset(); eng.cached.clear();
+                    return g.n_gen / std::max(g.gen_s, 1e-9);
+                };
+                // Every setting's speed (see measure_profile): measured, shown and compared about 2,000 tokens into a
+                // chat, code and text sharing the time. `deep`: that length, 1,000 where prompts are read so slowly
+                // that reading 2,000 twice a setting would take longer than the measuring (set once the first load is
+                // measured). The winner's far point (four times as far in) only where prompts are read fast.
+                int deep = 0;
+                double prompt_tps = 0;
+                int load_no = 0;                              // loads so far: a speed measured on an earlier load is measured again at the end
+                auto std_tps = [&](const Prof& pf) { return pf.tps(); };
+                auto size_deep = [&] {
+                    prompt_tps = measure_prompt(512);
+                    deep = prompt_tps >= 300 ? 2000 : 1000;
+                    std::fprintf(stderr, "autotune: prompts read at %.0f tok/s: settings are measured %d tokens into a chat\n", prompt_tps, deep);
+                };
 
                 // ---- 1. split mode (when the model doesn't fit in VRAM) ----
                 std::string mode = "auto";
@@ -4168,6 +4277,7 @@ int main(int argc, char** argv) {
                     eng.draft_max = 0;
                     load(file.u8string(), o, t0, seed, hot);
                     loaded_mode = mm;
+                    ++load_no;
                 };
                 auto learned = [&] { double t = 0; for (float v : eng.usage) t += v; return t; };
                 // Learns which experts this model uses from a mix of everyday text, code and maths, when nothing has
@@ -4223,6 +4333,8 @@ int main(int argc, char** argv) {
                 const bool try_guess = has_mtp && eng.model->has_mtp();
                 double best = 0;
                 int draft = 0;
+                Prof win_prof;                                // the winner's speeds, and the load they were measured on
+                int win_load = -1;
                 if (split) {
                     // (hot experts: MoE models)
                     const auto& hp_ = eng.model->hparams();
@@ -4250,13 +4362,13 @@ int main(int argc, char** argv) {
                         if (can_hot) { modes.push_back({"hot@1", 2}); modes.push_back({"live@1", 3}); }
                     }
                     {
-                        const double t = measure(24, 0);     // a first, short run to size the others
-                        size_runs(t);
-                        // (the VRAM experts move in during a reply's first words: at least 160 tokens a question, and
+                        size_deep();
+                        size_runs(quick_tps());              // a first, short run to size the others
+                        // (the VRAM experts move in during a reply's first words: at least 160 tokens a span, and
                         // every split measured at the same length so they compare like for like)
                         if (can_hot) n_gen = std::max(n_gen, 160);
                     }
-                    struct Cand { std::string mode, label; int draft; double tps; };
+                    struct Cand { std::string mode, label; int draft; double tps; Prof prof; int load_no; };
                     std::vector<Cand> cands;
                     bool no_hot = false;                             // hot experts had no VRAM left: skip live
                     for (const M& md : modes) {
@@ -4289,10 +4401,11 @@ int main(int argc, char** argv) {
                         if (!status("Measuring " + label)) throw std::runtime_error("cancelled");
                         double top = 0;                          // the best so far: a split under half of it is dropped
                         for (const Cand& c : cands) top = std::max(top, c.tps);
-                        const double t = measure(n_gen, 0, top * 0.5);
+                        const Prof pf = measure_profile(n_gen, 0, top * 0.5, deep, false);
+                        const double t = std_tps(pf);
                         if (!record(label + ", " + threads_text(eng.threads) + ", no speculative decoding", {{"split_mode", m}}, t))
                             throw std::runtime_error("cancelled");
-                        cands.push_back({m, label, 0, t});
+                        cands.push_back({m, label, 0, t, pf, load_no});
                         if (top > 0 && t < top * 0.5) {
                             std::fprintf(stderr, "autotune: %s is under half the best so far: its other settings are skipped\n", label.c_str());
                             continue;
@@ -4312,11 +4425,12 @@ int main(int argc, char** argv) {
                                     throw std::runtime_error("cancelled");
                                 double top_g = 0;
                                 for (const Cand& c : cands) top_g = std::max(top_g, c.tps);
-                                const double tg = measure(n_gen, d, top_g * 0.5);
+                                const Prof pg = measure_profile(n_gen, d, top_g * 0.5, deep, false);
+                                const double tg = std_tps(pg);
                                 if (!record(label + ", " + threads_text(eng.threads) + ", speculative decoding " + std::to_string(d) + " guesses",
                                             {{"split_mode", m}, {"draft_max", d}}, tg))
                                     throw std::runtime_error("cancelled");
-                                cands.push_back({m, label, d, tg});
+                                cands.push_back({m, label, d, tg, pg, load_no});
                                 if (k == 0) t2 = tg; else if (k == 1) t3 = tg;
                             }
                         }
@@ -4347,6 +4461,10 @@ int main(int argc, char** argv) {
                         }
                     }
                     mode = win->mode; mode_text = win->label; draft = win->draft; best = win->tps;
+                    win_prof = win->prof; win_load = win->load_no;
+                    // (the fixed VRAM experts were measured on a load that can follow the conversation, held still:
+                    // loaded as they'll run, they're measured again at the end)
+                    if (eng.model->live_frozen()) win_load = -1;
                     eng.model->set_live_frozen(false);
                     if (loaded_mode != mode) {
                         if (!status("Loading the faster split again")) throw std::runtime_error("cancelled");
@@ -4354,8 +4472,11 @@ int main(int argc, char** argv) {
                     }
                 } else {
                     if (!status("Measuring")) throw std::runtime_error("cancelled");
-                    size_runs(measure(24, 0));               // a first, short run to size the others
-                    best = measure(n_gen, 0);
+                    size_deep();
+                    size_runs(quick_tps());                  // a first, short run to size the others
+                    win_prof = measure_profile(n_gen, 0, 0, deep, false);
+                    win_load = load_no;
+                    best = std_tps(win_prof);
                     mode_text = eng.model->on_gpu() ? "All on the GPU" : "CPU only";
                     record(mode_text + (cpu_work ? ", " + threads_text(t0) : "") + ", no speculative decoding", json::object(), best);
                     mode = "auto";
@@ -4375,10 +4496,11 @@ int main(int argc, char** argv) {
                         if (c == t0) continue;               // measured above
                         eng.threads = c;
                         if (!status("Measuring " + threads_text(c))) throw std::runtime_error("cancelled");
-                        const double t = measure(n_gen, draft, best * 0.5);
+                        const Prof pt = measure_profile(n_gen, draft, best * 0.5, deep, false);
+                        const double t = std_tps(pt);
                         if (!record(mode_text + ", " + threads_text(c) + (draft > 0 ? ", speculative decoding " + std::to_string(draft) + " guesses" : ", no speculative decoding"),
                                     {{"threads", c}}, t)) throw std::runtime_error("cancelled");
-                        if (t > best * 1.02) { best = t; threads = c; }   // a clear win only: the default is a safe choice
+                        if (t > best * 1.02) { best = t; threads = c; win_prof = pt; win_load = load_no; }   // a clear win only: the default is a safe choice
                         if (t < best * 0.5) {                     // far off: something else is wrong, and the rest won't win
                             std::fprintf(stderr, "autotune: %s is under half the best: the other thread counts are skipped\n", threads_text(c).c_str());
                             break;
@@ -4390,17 +4512,19 @@ int main(int argc, char** argv) {
                 // ---- 3. speculative decoding (a model that isn't split; a split one was measured per split above) ----
                 if (!split && try_guess) {
                     const double plain = best;
+                    const Prof plain_prof = win_prof;
                     for (int d = 1; d <= 4; ++d) {
                         if (!status("Measuring speculative decoding, " + std::to_string(d) + (d == 1 ? " guess" : " guesses") + " per check"))
                             throw std::runtime_error("cancelled");
-                        const double t = measure(n_gen, d);
+                        const Prof pd = measure_profile(n_gen, d, 0, deep, false);
+                        const double t = std_tps(pd);
                         if (!record(mode_text + (cpu_work ? ", " + threads_text(eng.threads) : "") + ", speculative decoding " +
                                     std::to_string(d) + (d == 1 ? " guess" : " guesses"), {{"draft_max", d}}, t))
                             throw std::runtime_error("cancelled");
-                        if (t > best) { best = t; draft = d; }
+                        if (t > best) { best = t; draft = d; win_prof = pd; }
                     }
                     if (draft > 0 && best < plain * 1.03) draft = 0;    // not worth it for a sliver
-                    if (draft == 0) best = plain;
+                    if (draft == 0) { best = plain; win_prof = plain_prof; }
                 }
 
                 // ---- 4. connections (asked for more than one): how fast each reply is with 1, 2, 4... at once ----
@@ -4490,19 +4614,31 @@ int main(int argc, char** argv) {
                     }
                 }
 
-                // ---- the winner in real use: a long prompt, then a full reply (see measure_real) ----
-                // What's saved and shown: the searches above compare settings with short questions, which some
-                // models answer much faster than they write after a real prompt.
-                double real = 0;
-                // The reply as long as real ones (about 20 s of writing, 512 to 2,048 tokens): a 512-token reply
-                // measured Inkling 2 Mini at 58.8 tok/s, and the same review's full answer (1,876 tokens) ran 50.5.
-                const int n_real = std::clamp((int)std::lround(best * 20), 512, 2048);
-                if (!status("Measuring the fastest settings in real use (a 2,000-token prompt, then a reply of up to " +
-                            std::to_string(n_real) + " tokens)")) throw std::runtime_error("cancelled");
-                real = measure_real(n_real, draft);
-                if (real > 0 && !record("In real use: a 2,000-token code review, then the reply (up to " + std::to_string(n_real) + " tokens)",
-                                        json::object(), real))
+                // ---- the winner's speeds, as it is loaded now (see measure_profile) ----
+                // What's saved and shown: measured once more, in full (the start of a chat and far into one as well),
+                // on the load a chat will use (the faster split brought back, the connections chosen).
+                if (!status("Measuring the fastest settings across a chat: at its start, " + std::to_string(deep) + " tokens in" +
+                            (deep >= 2000 && prompt_tps >= 1300 ? " and " + std::to_string(deep * 4) + " tokens in" : "")))
                     throw std::runtime_error("cancelled");
+                const bool far = deep >= 2000 && prompt_tps >= 1300;
+                const bool same_load = win_load == load_no && !win_prof.cut && win_prof.code_ms > 0 && win_prof.text_ms > 0;
+                const Prof fin = measure_profile(n_gen, draft, 0, deep, true, far, same_load ? &win_prof : nullptr);
+                const double real = fin.tps();
+                auto r1 = [](double v) { return std::round(v * 10) / 10; };
+                json profile = json::object();
+                if (real > 0) {
+                    const int at = std::max(100, (int)std::lround(fin.code_at / 500.0) * 500);
+                    profile = {{"at", at}, {"code_tps", r1(1000.0 / fin.code_ms)}, {"text_tps", r1(1000.0 / (fin.text_ms > 0 ? fin.text_ms : fin.code_ms))},
+                               {"code_ms", fin.code_ms}, {"text_ms", fin.text_ms > 0 ? fin.text_ms : fin.code_ms}, {"code_at", fin.code_at},
+                               {"prompt_tps", std::round(prompt_tps)}};
+                    if (fin.start_ms > 0) { profile["start_tps"] = r1(1000.0 / fin.start_ms); profile["start_ms"] = fin.start_ms; profile["start_at"] = fin.start_at; }
+                    if (fin.far_ms > 0) { profile["far_at"] = (int)std::lround(fin.far_at / 1000.0) * 1000; profile["far_tps"] = r1(1000.0 / fin.far_ms);
+                                          profile["far_ms"] = fin.far_ms; profile["far_at_exact"] = fin.far_at; }
+                    char line[256];
+                    std::snprintf(line, sizeof line, "In real use, %d tokens into a chat: code %.1f tok/s, text %.1f tok/s; both",
+                                  at, 1000.0 / fin.code_ms, 1000.0 / (fin.text_ms > 0 ? fin.text_ms : fin.code_ms));
+                    if (!record(line, json::object(), real)) throw std::runtime_error("cancelled");
+                }
 
                 // ---- the winner: keep it loaded and remember it ----
                 eng.draft_max = draft > 0 ? draft : 0;
@@ -4538,12 +4674,13 @@ int main(int argc, char** argv) {
                 saved["tuned"] = {{"tps", std::round(shown * 10) / 10}, {"quick_tps", std::round(best * 10) / 10},
                                   {"real_use", real > 0}, {"results", results}, {"when", when},
                                   {"version", TIERLM_VERSION}, {"pc", pc}};
+                if (!profile.empty()) saved["tuned"]["profile"] = profile;
                 std::lock_guard<std::recursive_mutex> sl(settings_mu);
                 settings["models"][id] = saved;
                 settings["last_model"] = id;
                 write_settings(a.settings, settings);
                 send({{"type", "done"}, {"tps", std::round(shown * 10) / 10}, {"quick_tps", std::round(best * 10) / 10},
-                      {"real_use", real > 0}, {"settings", saved}, {"results", results},
+                      {"real_use", real > 0}, {"settings", saved}, {"results", results}, {"profile", profile},
                       {"all_on_gpu", eng.model && eng.model->placement().all_on_gpu()}});
             } catch (const std::exception& e) {
                 // Failed part-way: whatever split is loaded stays loaded (it works), with the threads asked for rather
