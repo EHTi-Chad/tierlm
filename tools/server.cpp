@@ -3999,9 +3999,11 @@ int main(int argc, char** argv) {
     // short reply and 64 for an 8,000-token one, where one test said 72.6). So settings are measured where replies
     // are really written, about 2,000 tokens into a chat: a conversation of `deep_tokens` tokens (code to keep in
     // mind, an answer), then a request for code, and the same again with a request for plain text, each timed for
-    // about 4 s. The winner (`full`) is also timed at the start of a chat and, where prompts are read fast enough,
-    // four times as far in, so the result says how the speed changes over a chat from what was measured, not from a
-    // guess. A reply in the chat then has a speed of its own kind and place to be held against. Timed as the chat
+    // about 4 s. The winner is measured once more for what's shown (`full`), over spans twice as long: guesses land
+    // more often the further a reply gets (a 27B model on an RTX 5090: 125 tok/s over a reply's first 384 tokens,
+    // 131 over 600, 137 over 2,500), so short spans rank settings fairly but read low. It is also timed at the
+    // start of a chat and, where prompts are read fast enough, four times as far in, so the result says how the
+    // speed changes over a chat from what was measured, not from a guess. A reply in the chat then has a speed of its own kind and place to be held against. Timed as the chat
     // times a reply (generate, the chat's sampling, each word packed as the page gets it), without each span's first
     // 8 tokens, which a real reply's hundreds outweigh.
     struct Prof {
@@ -4011,7 +4013,7 @@ int main(int argc, char** argv) {
         // both kinds, their time shared (what settings are compared by, and the one number shown)
         double tps() const { return code_ms > 0 ? 1000.0 / (text_ms > 0 ? (code_ms + text_ms) / 2 : code_ms) : 0; }
     };
-    auto measure_profile = [&](int n, int draft, double floor, int deep_tokens, bool full, bool far_too = false, const Prof* have = nullptr) -> Prof {
+    auto measure_profile = [&](int n, int draft, double floor, int deep_tokens, bool full, bool far_too = false) -> Prof {
         static const char* code_q = "Write a complete C++ program for a small library system: classes for books, members and loans, "
                                     "functions to add, search, lend and return books, and a text menu in main. Comment the code.";
         static const char* text_q = "Explain in detail how a web page gets to your screen after you type its address: finding the server, "
@@ -4024,7 +4026,6 @@ int main(int argc, char** argv) {
         eng.seed = 4242;
         eng.learn = false;
         Prof p;
-        if (have) p = *have;                                          // (already measured on this load: only what's missing is)
         n = std::max(32, n);
         auto fresh = [&] {                                            // a new chat (on every connection, with several)
             eng.model->reset(); eng.cached.clear();
@@ -4036,10 +4037,27 @@ int main(int argc, char** argv) {
             const int room = (eng.slots.empty() ? eng.model->max_ctx() : eng.ctx_per) - n - 768;
             before = std::min(before, room);
             if (before < 600) return json::array({json{{"role", "user"}, {"content", q}}});
-            std::string doc;
-            std::vector<int32_t> t;
-            for (int part = 1; (int)t.size() < before && part < 256; ++part) {
-                doc += "// ---- part " + std::to_string(part) + " ----\n" + tierlm_measure::review_code + "\n";
+            // (real code first, then made-up lines, never the same text twice: a repeated file sends prompt lookup's
+            // guesses to the wrong copy, and the far span read 9% slow)
+            std::string doc = tierlm_measure::review_code;
+            std::vector<int32_t> t = eng.tok.encode(doc);
+            if ((int)t.size() < before) {
+                static const char* names[] = {"count", "total", "index", "buffer", "result", "offset", "limit", "value", "node", "queue", "cache", "frame"};
+                uint32_t rs = 7;
+                auto rnd = [&](uint32_t m) { rs = rs * 1103515245u + 12345u; return (rs >> 8) % m; };
+                doc += "\n// ---- another file ----\n";
+                const size_t per_tok = std::max<size_t>(2, doc.size() / std::max<size_t>(1, t.size()));   // (characters a token, about)
+                const size_t want = (size_t)before * per_tok * 11 / 10;
+                while (doc.size() < want) {
+                    const std::string a = names[rnd(12)], b = names[rnd(12)], k = std::to_string(2 + rnd(90));
+                    switch (rnd(5)) {
+                        case 0: doc += "int " + a + "_" + k + " = " + b + " * " + k + " + " + std::to_string(rnd(500)) + ";\n"; break;
+                        case 1: doc += "if (" + a + " > " + k + ") { " + b + " -= " + a + " / " + k + "; }\n"; break;
+                        case 2: doc += "for (int i = 0; i < " + k + "; ++i) " + a + " += " + b + "[i] % " + k + ";\n"; break;
+                        case 3: doc += "// update " + a + " from " + b + " when the " + names[rnd(12)] + " changes\n"; break;
+                        default: doc += "void set_" + a + "_" + k + "(int " + b + ") { this->" + a + " = " + b + " + " + k + "; }\n"; break;
+                    }
+                }
                 t = eng.tok.encode(doc);
             }
             if ((int)t.size() > before) { t.resize((size_t)before); doc = eng.tok.decode(t); }
@@ -4096,14 +4114,13 @@ int main(int argc, char** argv) {
             const int before = std::max(0, deep_tokens - 300);
             const json code_msgs = chat_of(before, code_q), text_msgs = chat_of(before, text_q);
             plain(code_msgs, live ? n : std::max(8, n / 4));
-            if (!have) span(code_msgs, p.code_ms, p.code_at);
+            span(code_msgs, p.code_ms, p.code_at);
             if (floor > 0 && p.code_ms > 0 && 1000.0 / p.code_ms < floor) p.cut = true;
             if (!p.cut) {
-                if (!have) {
-                    if (live) plain(text_msgs, n);
-                    span(text_msgs, p.text_ms, p.text_at);
-                }
+                if (live) plain(text_msgs, n);
+                span(text_msgs, p.text_ms, p.text_at);
                 if (full && p.code_at > 900) {
+                    n = std::max(48, n / 2);                         // (the two ends of a chat: half as long each)
                     span(chat_of(0, code_q), p.start_ms, p.start_at);
                     // far in: four times the length, where reading it takes a few seconds and the context has room
                     const json far_msgs = chat_of(deep_tokens * 4 - 300, code_q);
@@ -4247,7 +4264,6 @@ int main(int argc, char** argv) {
                 // measured). The winner's far point (four times as far in) only where prompts are read fast.
                 int deep = 0;
                 double prompt_tps = 0;
-                int load_no = 0;                              // loads so far: a speed measured on an earlier load is measured again at the end
                 auto std_tps = [&](const Prof& pf) { return pf.tps(); };
                 auto size_deep = [&] {
                     prompt_tps = measure_prompt(512);
@@ -4277,7 +4293,6 @@ int main(int argc, char** argv) {
                     eng.draft_max = 0;
                     load(file.u8string(), o, t0, seed, hot);
                     loaded_mode = mm;
-                    ++load_no;
                 };
                 auto learned = [&] { double t = 0; for (float v : eng.usage) t += v; return t; };
                 // Learns which experts this model uses from a mix of everyday text, code and maths, when nothing has
@@ -4333,8 +4348,6 @@ int main(int argc, char** argv) {
                 const bool try_guess = has_mtp && eng.model->has_mtp();
                 double best = 0;
                 int draft = 0;
-                Prof win_prof;                                // the winner's speeds, and the load they were measured on
-                int win_load = -1;
                 if (split) {
                     // (hot experts: MoE models)
                     const auto& hp_ = eng.model->hparams();
@@ -4368,7 +4381,7 @@ int main(int argc, char** argv) {
                         // every split measured at the same length so they compare like for like)
                         if (can_hot) n_gen = std::max(n_gen, 160);
                     }
-                    struct Cand { std::string mode, label; int draft; double tps; Prof prof; int load_no; };
+                    struct Cand { std::string mode, label; int draft; double tps; };
                     std::vector<Cand> cands;
                     bool no_hot = false;                             // hot experts had no VRAM left: skip live
                     for (const M& md : modes) {
@@ -4405,7 +4418,7 @@ int main(int argc, char** argv) {
                         const double t = std_tps(pf);
                         if (!record(label + ", " + threads_text(eng.threads) + ", no speculative decoding", {{"split_mode", m}}, t))
                             throw std::runtime_error("cancelled");
-                        cands.push_back({m, label, 0, t, pf, load_no});
+                        cands.push_back({m, label, 0, t});
                         if (top > 0 && t < top * 0.5) {
                             std::fprintf(stderr, "autotune: %s is under half the best so far: its other settings are skipped\n", label.c_str());
                             continue;
@@ -4430,7 +4443,7 @@ int main(int argc, char** argv) {
                                 if (!record(label + ", " + threads_text(eng.threads) + ", speculative decoding " + std::to_string(d) + " guesses",
                                             {{"split_mode", m}, {"draft_max", d}}, tg))
                                     throw std::runtime_error("cancelled");
-                                cands.push_back({m, label, d, tg, pg, load_no});
+                                cands.push_back({m, label, d, tg});
                                 if (k == 0) t2 = tg; else if (k == 1) t3 = tg;
                             }
                         }
@@ -4461,10 +4474,6 @@ int main(int argc, char** argv) {
                         }
                     }
                     mode = win->mode; mode_text = win->label; draft = win->draft; best = win->tps;
-                    win_prof = win->prof; win_load = win->load_no;
-                    // (the fixed VRAM experts were measured on a load that can follow the conversation, held still:
-                    // loaded as they'll run, they're measured again at the end)
-                    if (eng.model->live_frozen()) win_load = -1;
                     eng.model->set_live_frozen(false);
                     if (loaded_mode != mode) {
                         if (!status("Loading the faster split again")) throw std::runtime_error("cancelled");
@@ -4474,9 +4483,7 @@ int main(int argc, char** argv) {
                     if (!status("Measuring")) throw std::runtime_error("cancelled");
                     size_deep();
                     size_runs(quick_tps());                  // a first, short run to size the others
-                    win_prof = measure_profile(n_gen, 0, 0, deep, false);
-                    win_load = load_no;
-                    best = std_tps(win_prof);
+                    best = std_tps(measure_profile(n_gen, 0, 0, deep, false));
                     mode_text = eng.model->on_gpu() ? "All on the GPU" : "CPU only";
                     record(mode_text + (cpu_work ? ", " + threads_text(t0) : "") + ", no speculative decoding", json::object(), best);
                     mode = "auto";
@@ -4500,7 +4507,7 @@ int main(int argc, char** argv) {
                         const double t = std_tps(pt);
                         if (!record(mode_text + ", " + threads_text(c) + (draft > 0 ? ", speculative decoding " + std::to_string(draft) + " guesses" : ", no speculative decoding"),
                                     {{"threads", c}}, t)) throw std::runtime_error("cancelled");
-                        if (t > best * 1.02) { best = t; threads = c; win_prof = pt; win_load = load_no; }   // a clear win only: the default is a safe choice
+                        if (t > best * 1.02) { best = t; threads = c; }   // a clear win only: the default is a safe choice
                         if (t < best * 0.5) {                     // far off: something else is wrong, and the rest won't win
                             std::fprintf(stderr, "autotune: %s is under half the best: the other thread counts are skipped\n", threads_text(c).c_str());
                             break;
@@ -4512,7 +4519,6 @@ int main(int argc, char** argv) {
                 // ---- 3. speculative decoding (a model that isn't split; a split one was measured per split above) ----
                 if (!split && try_guess) {
                     const double plain = best;
-                    const Prof plain_prof = win_prof;
                     for (int d = 1; d <= 4; ++d) {
                         if (!status("Measuring speculative decoding, " + std::to_string(d) + (d == 1 ? " guess" : " guesses") + " per check"))
                             throw std::runtime_error("cancelled");
@@ -4521,10 +4527,10 @@ int main(int argc, char** argv) {
                         if (!record(mode_text + (cpu_work ? ", " + threads_text(eng.threads) : "") + ", speculative decoding " +
                                     std::to_string(d) + (d == 1 ? " guess" : " guesses"), {{"draft_max", d}}, t))
                             throw std::runtime_error("cancelled");
-                        if (t > best) { best = t; draft = d; win_prof = pd; }
+                        if (t > best) { best = t; draft = d; }
                     }
                     if (draft > 0 && best < plain * 1.03) draft = 0;    // not worth it for a sliver
-                    if (draft == 0) { best = plain; win_prof = plain_prof; }
+                    if (draft == 0) best = plain;
                 }
 
                 // ---- 4. connections (asked for more than one): how fast each reply is with 1, 2, 4... at once ----
@@ -4615,14 +4621,15 @@ int main(int argc, char** argv) {
                 }
 
                 // ---- the winner's speeds, as it is loaded now (see measure_profile) ----
-                // What's saved and shown: measured once more, in full (the start of a chat and far into one as well),
-                // on the load a chat will use (the faster split brought back, the connections chosen).
+                // What's saved and shown: measured once more, in full (the start of a chat and far into one as well) and
+                // over longer replies (about 8 s each, up to 1,024 tokens), on the load a chat will use (the faster
+                // split brought back, the connections chosen).
                 if (!status("Measuring the fastest settings across a chat: at its start, " + std::to_string(deep) + " tokens in" +
                             (deep >= 2000 && prompt_tps >= 1300 ? " and " + std::to_string(deep * 4) + " tokens in" : "")))
                     throw std::runtime_error("cancelled");
                 const bool far_too = deep >= 2000 && prompt_tps >= 1300;   // (not `far`: a macro in windows.h)
-                const bool same_load = win_load == load_no && !win_prof.cut && win_prof.code_ms > 0 && win_prof.text_ms > 0;
-                const Prof fin = measure_profile(n_gen, draft, 0, deep, true, far_too, same_load ? &win_prof : nullptr);
+                const int n_fin = std::max(96, std::min(1024, (int)std::lround(best * 8)));
+                const Prof fin = measure_profile(n_fin, draft, 0, deep, true, far_too);
                 const double real = fin.tps();
                 auto r1 = [](double v) { return std::round(v * 10) / 10; };
                 json profile = json::object();

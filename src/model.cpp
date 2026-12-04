@@ -304,33 +304,32 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
 // system's memory: nothing to run out of), and never more than 2 GB above what load measured: beyond that it is
 // other programs filling the card, and giving them the model's VRAM for good would cost more than it saves.
 // TIERLM_ROOM_CHECK=0: off. TIERLM_ROOM_LOG=1: a line after every long step.
+bool Model::room_others(int& others_mb) const {
+    others_mb = 0;
+    if (gpus_.empty()) return false;
+    ggml_backend_dev_t dev = ggml_backend_get_device(gpus_[0]);
+    const long long own = process_vram_bytes(ggml_backend_dev_description(dev));
+    size_t fr = 0, tot = 0;
+    ggml_backend_dev_memory(dev, &fr, &tot);
+    if (own < 0 || tot == 0) return false;
+    others_mb = (int)(((long long)tot - (long long)fr - own) / (1 << 20));
+    return true;
+}
+
 void Model::room_start(int need_mb, bool lower_ok) {
     note_need_mb_ = need_mb;
     room_lower_ok_ = lower_ok;
-    room_expect_mb_ = -1; room_others_mb_ = 0; room_unfilled_mb_ = 0; room_short_left_ = 8;
+    room_own_ok_ = false; room_others0_mb_ = 0; room_unfilled_mb_ = 0;
     static const bool off = std::getenv("TIERLM_ROOM_CHECK") && !std::strcmp(std::getenv("TIERLM_ROOM_CHECK"), "0");
     if (off || gpus_.empty() || integrated_gpu()) return;
     size_t fr = 0, tot = 0;
     ggml_backend_dev_memory(ggml_backend_get_device(gpus_[0]), &fr, &tot);
     if (tot == 0) return;
-    room_expect_mb_ = (int)(fr >> 20);
     // free now = what the placement couldn't fill + what's kept free - the compute buffers already taken from it
-    room_unfilled_mb_ = std::max(0, room_expect_mb_ - (place_.vram_reserve_mb - (int)(place_.compute_gpu >> 20)));
-}
-
-void Model::room_before(int n_tok) {
-    if (room_expect_mb_ < 0 || gpus_.empty()) return;
-    if (n_tok < 256 && room_short_left_ <= 0) return;
-    size_t fr = 0, tot = 0;
-    ggml_backend_dev_memory(ggml_backend_get_device(gpus_[0]), &fr, &tot);
-    if (tot == 0) return;
-    const int now = (int)(fr >> 20);
-    // Before a long step: what the card lost since our last reading wasn't a step of ours. Short steps (the first few
-    // after the load and after each long step, where the GPU engine still takes working memory of its own) only move
-    // the reading along.
-    if (n_tok >= 256) room_others_mb_ += room_expect_mb_ - now;
-    else --room_short_left_;
-    room_expect_mb_ = now;
+    room_unfilled_mb_ = std::max(0, (int)(fr >> 20) - (place_.vram_reserve_mb - (int)(place_.compute_gpu >> 20)));
+    room_own_ok_ = room_others(room_others0_mb_);
+    if (room_own_ok_ && std::getenv("TIERLM_ROOM_LOG"))
+        std::fprintf(stderr, "VRAM: %d MB of the card free after the load; other programs hold %d MB of it\n", (int)(fr >> 20), room_others0_mb_);
 }
 
 void Model::check_room(int n_tok) {
@@ -341,19 +340,22 @@ void Model::check_room(int n_tok) {
     ggml_backend_dev_memory(ggml_backend_get_device(gpus_[0]), &fr, &tot);
     if (tot == 0) { room_done_ = true; return; }
     const int real_free_mb = (int)(fr >> 20);
-    if (room_expect_mb_ >= 0) { room_expect_mb_ = real_free_mb; room_short_left_ = 4; }
     // Other programs' VRAM isn't this model's working memory. What they took since the load (a browser's video, a game
-    // started later) is counted back in, so a card they filled is never noted as this model needing more kept free:
-    // noted, it stayed for every later load, with them long closed (0.9.7: 3 of a 27B model's layers left in RAM and
-    // replies about 30% slower from then on). What they gave back since the load is left out the same way below.
-    const int others_mb = std::max(0, room_others_mb_);
+    // started later, a second tierlm) is counted back in, so a card they filled is never noted as this model needing
+    // more kept free: noted, it stayed for every later load, with them long closed (0.9.7: 3 of a 27B model's layers
+    // left in RAM and replies about 30% slower from then on). Known where the system tells this program's own share
+    // of the card from theirs (Windows); elsewhere nothing is counted back, as before. What they gave back since the
+    // load is left out the same way below.
+    int others_now = 0, others_since = 0;
+    if (room_own_ok_ && room_others(others_now)) others_since = others_now - room_others0_mb_;
+    const int others_mb = std::max(0, others_since);
     const int free_mb = real_free_mb + others_mb;
     static const bool log_all = std::getenv("TIERLM_ROOM_LOG") != nullptr;
     if (!room_told_ || log_all) {
         room_told_ = true;
         std::fprintf(stderr, "VRAM: %d MB of the card free after a %d-token prompt step (%d MB kept free at load", real_free_mb,
                      n_tok, place_.vram_reserve_mb);
-        if (others_mb >= 64) std::fprintf(stderr, "; other programs took %d MB since", others_mb);
+        if (room_own_ok_ && (others_mb >= 64 || log_all)) std::fprintf(stderr, "; other programs hold %d MB, %d more than at the load", others_now, others_since);
         std::fprintf(stderr, ")\n");
     }
     // A "min" note that asks for more than this model uses: after a full-size prompt step, what's still free beyond
@@ -362,9 +364,9 @@ void Model::check_room(int n_tok) {
     // the next load (never under what load itself measured), so a note other programs once inflated, or an older
     // tierlm that needed more, corrects itself. Once a load; the least it leaves is far above "short" (16 MB), so the
     // two never chase each other.
-    if (room_lower_ok_ && !room_lowered_ && !note_path_.empty() && room_expect_mb_ >= 0 &&
+    if (room_lower_ok_ && !room_lowered_ && !note_path_.empty() &&
         place_.vram_reserve_mb > note_need_mb_ + 32 && n_tok >= std::min(batch_at(0), std::min(batch_, max_ctx_ / 2))) {
-        const int spare = real_free_mb + room_others_mb_ - room_unfilled_mb_ - 656;
+        const int spare = real_free_mb + others_since - room_unfilled_mb_ - 656;
         if (spare >= 256) {
             room_lowered_ = true;
             const int now = std::max(note_need_mb_, place_.vram_reserve_mb - spare);
@@ -6602,7 +6604,6 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
     using clk = std::chrono::steady_clock;
     auto ms = [](clk::time_point a, clk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
     auto t0 = clk::now();
-    room_before(n_tok);
     // Each token's conversation and position, and a cache cell for it.
     std::vector<int> tok_seq, tok_pos, cells;
     tok_seq.reserve(n_tok); tok_pos.reserve(n_tok); cells.reserve(n_tok);

@@ -27,6 +27,10 @@ struct SkippedGpu { std::string name; int major = 0, minor = 0; };
 const std::vector<SkippedGpu>& skipped_cuda_gpus();
 std::string cuda_built_for();   // e.g. "7.0, 7.5, 8.6, 8.9, 12.0"; empty when not known
 
+// The bytes of the named graphics card's own memory that this program holds, or -1 where the system doesn't say
+// (gpumem.cpp: known on Windows). `gpu_description` as ggml describes the device ("NVIDIA GeForce RTX 5090").
+long long process_vram_bytes(const std::string& gpu_description);
+
 ggml_backend* cpu_backend_init();
 ggml_backend_buffer_type* cpu_buffer_type();
 void set_n_threads(ggml_backend* backend, int n_threads);   // for engines that use CPU threads

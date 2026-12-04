@@ -1413,8 +1413,12 @@ function tuneSummary(tps, quick, real, what, n, spec, one, prof) {
     const main = (same ? `<b>${f(tps)} tok/s</b>` : `<b>${f(prof.code_tps)} tok/s</b> writing code and <b>${f(prof.text_tps)}</b> writing text`) +
                  `, ${k(prof.at)} tokens into a chat`;
     const more = [];
-    if (prof.start_tps) more.push(`writing code at the start of a chat: ${f(prof.start_tps)} tok/s`);
-    if (prof.far_tps) more.push(`${k(prof.far_at)} tokens in: ${f(prof.far_tps)}`);
+    // (the two ends of a chat, said only when they differ from the main number by more than measuring does)
+    const off = v => v && Math.abs(v - prof.code_tps) > 0.07 * prof.code_tps;
+    if (off(prof.start_tps) || off(prof.far_tps)) {
+      if (prof.start_tps) more.push(`writing code at the start of a chat: ${f(prof.start_tps)} tok/s`);
+      if (prof.far_tps) more.push(`${k(prof.far_at)} tokens in: ${f(prof.far_tps)}`);
+    } else if (prof.start_tps) more.push(`about the same from the start of a chat to ${k(prof.far_tps ? prof.far_at : prof.at)} tokens in`);
     if (prof.prompt_tps) more.push(`prompts are read at about ${k(prof.prompt_tps)} tok/s`);
     const notes = [];
     if (more.length) notes.push(more.join("; ").replace(/^./, c => c.toUpperCase()) + ".");
