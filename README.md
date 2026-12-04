@@ -1074,9 +1074,11 @@ Details and options: [docs/TOOLS.md](docs/TOOLS.md).
 - [x] DeepSeek V4 Flash, early (0.9.0)
 - [x] DeepSeek V4: its stream mixing on the GPU (ggml's fused hyper-connection ops)
 - [ ] DeepSeek V4: tool calls in its own format
-- [ ] Find the fastest settings from a step's measured cost and how often guesses land over a whole reply (0.9.8)
-- [ ] Block drafters (DFlash, DSpark and the like) found and fetched with their model and used only where they're faster (0.9.8)
-- [ ] Inkling 2: flash attention for prompts (0.9.8)
+- [x] Find the fastest settings measured where replies are written: code and plain text, 2,000 tokens into a chat (0.9.8)
+- [x] Qwen4-35B-A3B, with its draft file, its vision file and its four reasoning efforts (0.9.8)
+- [x] Split context memory: every layer on the card when only the context memory doesn't fit (0.9.8)
+- [ ] Block drafters (DFlash, DSpark and the like) found and fetched with their model and used only where they're faster
+- [ ] Inkling 2: flash attention for prompts
 
 ## Credits and licence
 
