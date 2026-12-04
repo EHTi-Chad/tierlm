@@ -53,6 +53,7 @@
 #include "glm.h"
 #include "qwen.h"
 #include "messages.h"
+#include "think_memo.h"
 #include "gemma4.h"
 #include "workspace.h"
 #include "chats.h"
@@ -878,6 +879,8 @@ struct Engine {
     bool think_switch = false, think_starts = false, thinking = true;
     // Qwen3.5 / 3.6 / 3.8: the conversation as their templates write it (qwen.h); qwen_effort: with Qwen3.8's effort lines
     bool qwen_family = false, qwen_effort = false;
+    // Qwen4 (Qwen4-35B-A3B): its own layout (qwen.h, prompt4), with a reasoning effort of off, low, high or xhigh
+    bool qwen4 = false;
     glm::Layout glm_layout = glm::Layout::v47;         // (GLM: which of its two layouts the template writes)
     std::string effort = "medium";
     std::string identity;                                // harmony models: the model identity line of their template
@@ -1178,6 +1181,7 @@ json describe_model(const std::string& path, bool header_only = false) {
         j["hybrid"] = true;
     }
     if (layers && embd && heads) j["kv_bytes_per_token"] = 2 * kv_layers * (kv_heads ? kv_heads : heads) * head_dim * 2;
+    if (kv_layers > 0) j["kv_layers"] = kv_layers;           // (the page: one layer's share, for the split's staging area)
     // Sliding-window models (gpt-oss, Gemma 3 and 4, Flint): layer by layer, as the model reads them. Their sliding
     // layers keep a ring of the window plus 5,120 tokens per connection (see Model::swa_R_), not the whole context:
     // kv_swa_bytes_per_token for those, kv_bytes_per_token for the rest.
@@ -1914,6 +1918,13 @@ int main(int argc, char** argv) {
     auto sflag = [&](const char* k) { std::lock_guard<std::recursive_mutex> sl(settings_mu); return settings.value(k, false); };
     // Apps' conversations longer than the context are made to fit unless switched off (on by default since 0.8.8)
     auto api_fit = [&] { std::lock_guard<std::recursive_mutex> sl(settings_mu); return settings.value("api_trim_oldest", true); };
+    // The model's thinking, kept for apps that send its replies back without it (think_memo.h). Off unless
+    // "api_keep_thinking" is true (the API panel): the reasoning then stays in the conversation, which is what Qwen's
+    // templates do by default, and takes its room in the context (five puzzle questions to Qwen4-35B-A3B with thinking
+    // on: 3,548 tokens in the fifth prompt against 1,280), where 0.9.7 and most apps leave it out.
+    think_memo::Memo think_kept;
+    std::atomic<bool> think_kept_told{false};
+    auto api_keep = [&] { std::lock_guard<std::recursive_mutex> sl(settings_mu); return settings.value("api_keep_thinking", false); };
     // Openings saved on the drive (prompt_cache.h): tierlm-cache next to the settings file, up to prompt_cache_gb
     // (settings; default 8, 0 turns it off). TIERLM_PROMPT_CACHE_GB / TIERLM_PROMPT_CACHE_MIN (tokens) override.
     {
@@ -2060,6 +2071,7 @@ int main(int argc, char** argv) {
             }
         }
         eng.chat = detect_chat(eng.tok);
+        think_kept.clear(); think_kept_told = false;             // (another model: its replies' thinking is its own)
         eng.tool_fmt = agent::detect_tool_fmt(eng.tok.chat_template());
         eng.identity = harmony::identity_of(eng.tok.chat_template());
         {
@@ -2067,11 +2079,13 @@ int main(int argc, char** argv) {
             eng.think_switch = eng.chat == ChatFmt::ChatML && ct.find("enable_thinking") != std::string::npos;
             eng.qwen_family = eng.chat == ChatFmt::ChatML && qwen::is_family(ct);
             eng.qwen_effort = eng.qwen_family && qwen::has_effort(ct);
+            eng.qwen4 = eng.chat == ChatFmt::ChatML && qwen::is_qwen4(ct);
             // (its generation prompt ends with '<think>\\n' }}, as Qwen3.5 and later do, and Nemotron 3.5's
             // '<|im_start|>assistant\\n<think>\\n' }})
             eng.think_starts = eng.think_switch &&
                 std::regex_search(ct, std::regex(R"(<think>(\\n|\n)'\s*\}\})"));
             if (eng.chat == ChatFmt::Gemma4 || eng.chat == ChatFmt::Inkling) eng.think_switch = true;   // (<|think|> in the system turn; Inkling: its effort)
+            if (eng.qwen4) eng.think_switch = eng.think_starts = true;   // (its reply turn opens "<think>", and closes it when off)
             if (eng.chat == ChatFmt::Glm) {               // GLM: enable_thinking; GLM-4.7's reply turn opens the thinking itself
                 eng.glm_layout = glm::layout_of(ct);
                 eng.think_switch = true;
@@ -2163,6 +2177,11 @@ int main(int argc, char** argv) {
         o.mtp = body.value("speculative", false);      // load the MTP draft block for speculative decoding
         o.multi_gpu = body.value("multi_gpu", true);
         o.live_hot = body.value("live_experts", false);  // VRAM experts follow the conversation (see LoadOptions::live_hot)
+        // the page's "Split context memory" setting (every model), then what Find the fastest settings measured for this one
+        {
+            const std::string cs = body.value("context_split", std::string());
+            o.kv_split = sget("kv_split") == "off" ? 0 : cs == "on" ? 1 : cs == "off" ? 2 : -1;
+        }
         // The SSD tier: the folder chosen in the setup screen (for every model), and whether to use it ("ssd": false
         // keeps everything in RAM, as before 0.8.2).
         o.ssd_dir = sget("ssd_dir");
@@ -2277,6 +2296,7 @@ int main(int argc, char** argv) {
         }
         if (!eng.model) {
             json none = {{"loaded", false}, {"version", TIERLM_VERSION}, {"idle_eject_min", idle_minutes()}, {"idle_fixed", a.idle_given}};
+            none["kv_split"] = sget("kv_split") == "off" ? "off" : "auto";
             if (idle_out) none["idle_out"] = idle_name();                // put away for being idle: the next request loads it again
             info_set(none); res.set_content(dump(none), "application/json; charset=utf-8"); return;
         }
@@ -2299,6 +2319,8 @@ int main(int argc, char** argv) {
             {"vram_weights", eng.model->placement().gpu_weights}, {"ram_weights", eng.model->placement().cpu_weights}, {"ram_table", eng.model->ram_table_bytes()},
             {"kv_on_gpu", eng.model->placement().kv_on_gpu}, {"all_on_gpu", eng.model->placement().all_on_gpu()}, {"attn_gpu", eng.model->placement().attn_gpu},
             {"ffn_gpu", eng.model->placement().ffn_gpu}, {"kv_gpu_layers", eng.model->placement().kv_gpu_layers},
+            {"kv_stream", eng.model->kv_stream()}, {"kv_streamed_bytes", eng.model->kv_streamed_bytes()},
+            {"kv_staging_bytes", eng.model->kv_staging_bytes()},
             {"split_mode", eng.model->placement().mode},
             // A model split by whole layers with a 16- or 32-bit cache: would an 8-bit one make room for the layers
             // in RAM? (0.9.7; an 8-bit cache is 8.5 bits a number, practically the same quality.) Estimated: a layer
@@ -2323,6 +2345,8 @@ int main(int argc, char** argv) {
              }()},
             {"vision", eng.vision != nullptr}, {"vision_file", eng.vision_file},
             {"think_switch", eng.think_switch}, {"thinking", eng.thinking}, {"reasoning_effort", eng.chat == ChatFmt::Harmony ? eng.effort : std::string()},
+            // (Qwen4: thinking off, or on at one of its efforts)
+            {"think_level", !eng.qwen4 ? std::string() : !eng.thinking ? std::string("off") : eng.effort == "low" ? std::string("low") : eng.effort == "xhigh" ? std::string("xhigh") : std::string("high")},
             {"vision_device", eng.vision ? eng.vision->device_name() : std::string()}, {"image_tokens", eng.image_tokens_for(0)},
             {"speculative", eng.spec != nullptr}, {"draft_max", eng.draft_max}, {"lookup", eng.lookup_len()}, {"lookup_setting", eng.lookup}, {"has_draft_block", hp.n_nextn > 0},
             {"draft_adapt", eng.spec && eng.spec->adaptive() ? eng.spec->adaptive_most() : 0},   // (guesses a check go up to this when they pay)
@@ -2362,8 +2386,14 @@ int main(int argc, char** argv) {
                 const std::string id = model_key(eng.path);
                 return ms.contains(id) && ms[id].contains("tuned") && ms[id]["tuned"].value("real_use", false);
             }()},
+            {"tuned_profile", [&] {                                  // (0.9.8: by kind of reply and length of chat, see measure_profile)
+                const json ms = smodels();
+                const std::string id = model_key(eng.path);
+                return ms.contains(id) && ms[id].contains("tuned") && ms[id]["tuned"].contains("profile") ? ms[id]["tuned"]["profile"] : json();
+            }()},
         };
-        j["idle_eject_min"] = idle_minutes(); j["idle_fixed"] = a.idle_given;
+        j["idle_eject_min"] = idle_minutes(); j["idle_fixed"] = a.idle_given; j["kv_split"] = sget("kv_split") == "off" ? "off" : "auto";
+        if (!eng.model->kv_split_why().empty()) j["kv_split_why"] = eng.model->kv_split_why();
         // The sampling saved for this model (the page's sliders when it was loaded), for a page opened while it's loaded
         {
             const json ms = smodels(), m = ms.value(model_key(eng.path), json::object());
@@ -2698,6 +2728,7 @@ int main(int argc, char** argv) {
     // Thinking for the loaded model, as the page's Settings set it: {"thinking": false} (models that can switch it
     // off), {"effort": "low"} (gpt-oss). Applies to the page and to apps (unless a request says otherwise), and is
     // saved with the model's settings.
+    auto qwen4_effort_saved = [&]() { return std::string(eng.effort == "low" ? "low" : eng.effort == "xhigh" ? "xhigh" : "high"); };
     svr.Post("/api/thinking", [&](const httplib::Request& req, httplib::Response& res) {
         const json body = json::parse(req.body, nullptr, false);
         if (!body.is_object()) return oai_error(res, 400, "expected {\"thinking\": true|false} or {\"effort\": \"low\"|\"medium\"|\"high\"}");
@@ -2712,12 +2743,13 @@ int main(int argc, char** argv) {
         }
         if (body.contains("effort") && body["effort"].is_string()) {
             const std::string e = body["effort"].get<std::string>();
-            if (e != "low" && e != "medium" && e != "high") return oai_error(res, 400, "effort is low, medium or high");
+            if (e != "low" && e != "medium" && e != "high" && !(eng.qwen4 && e == "xhigh")) return oai_error(res, 400, "effort is low, medium or high");
             eng.effort = e;
             if (settings.contains("models") && settings["models"].contains(id)) settings["models"][id]["effort"] = e;
         }
         write_settings(a.settings, settings);
-        std::fprintf(stderr, "thinking: %s\n", eng.chat == ChatFmt::Harmony ? ("reasoning effort " + eng.effort).c_str() : eng.thinking ? "on" : "off");
+        std::fprintf(stderr, "thinking: %s\n", eng.chat == ChatFmt::Harmony ? ("reasoning effort " + eng.effort).c_str()
+                                               : eng.qwen4 && eng.thinking ? ("on, reasoning effort " + qwen4_effort_saved()).c_str() : eng.thinking ? "on" : "off");
         res.set_content(dump({{"ok", true}, {"thinking", eng.thinking}, {"effort", eng.effort}}), "application/json; charset=utf-8");
     });
 
@@ -2917,6 +2949,16 @@ int main(int argc, char** argv) {
         res.set_content(dump({{"ok", true}, {"loaded", eng.model != nullptr}}), "application/json; charset=utf-8");
     });
 
+    // Split context memory, for every model: {"kv_split": "auto"|"off"}. Takes effect at the next load. From this computer.
+    svr.Post("/api/kv-split", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!is_local(req)) return oai_error(res, 403, "this can only be changed on the computer running tierlm", "permission_error");
+        const json body = json::parse(req.body, nullptr, false);
+        const std::string v = body.is_object() ? body.value("kv_split", std::string()) : std::string();
+        if (v != "auto" && v != "off") return oai_error(res, 400, "expected {\"kv_split\": \"auto\" or \"off\"}");
+        { std::lock_guard<std::recursive_mutex> sl(settings_mu); settings["kv_split"] = v; write_settings(a.settings, settings); }
+        std::fprintf(stderr, "split context memory: %s (from the next load)\n", v == "off" ? "off" : "automatic");
+        res.set_content(dump({{"ok", true}, {"kv_split", v}}), "application/json; charset=utf-8");
+    });
     // How long the model may have nothing to do before it is put away: {"minutes": N} (0: never). From this computer.
     svr.Post("/api/idle", [&](const httplib::Request& req, httplib::Response& res) {
         if (!is_local(req)) return oai_error(res, 403, "this can only be changed on the computer running tierlm", "permission_error");
@@ -2955,6 +2997,7 @@ int main(int argc, char** argv) {
     // in `full`, the whole reply as the model wrote it, for agent::parse_tool_calls).
     // The cache length of the reply being written on this thread (several connections: each has its own).
     static thread_local int tl_past = 0;
+    static thread_local int tl_gen = 0;               // tokens of that reply written so far (Find the fastest settings times spans of it)
     static thread_local int tl_image_tokens = 0;      // this request's image detail (0: automatic)
     static thread_local int tl_think = -1;            // this request's thinking: 1 on, 0 off, -1 the model's setting
     static thread_local bool tl_ignore_eos = false;   // this request writes max_tokens whatever (the benchmark page)
@@ -2975,7 +3018,14 @@ int main(int argc, char** argv) {
         const bool on = tl_think >= 0 ? tl_think == 1 : eng.thinking;
         return on ? (eng.think_starts ? 1 : -1) : 0;
     };
-    auto effort_now = [&]() { return tl_effort == 1 ? std::string("low") : tl_effort == 2 ? std::string("medium") : tl_effort == 3 ? std::string("high") : eng.effort; };
+    auto effort_now = [&]() { return tl_effort == 1 ? std::string("low") : tl_effort == 2 ? std::string("medium") : tl_effort >= 3 ? std::string("high") : eng.effort; };
+    // Qwen4's reasoning effort for this request (think: think_mode's): off, low, high (its default; "medium" counts
+    // as it) or xhigh
+    auto qwen4_effort_now = [&](int think) {
+        if (think == 0) return std::string("off");
+        if (tl_effort) return std::string(tl_effort == 1 ? "low" : tl_effort == 4 ? "xhigh" : "high");
+        return std::string(eng.effort == "low" ? "low" : eng.effort == "xhigh" ? "xhigh" : "high");
+    };
     // Qwen3.8's reasoning effort for this request: low, medium, or its template's default (xhigh; "high" counts as it)
     auto qwen_effort_now = [&]() { return tl_effort == 1 ? std::string("low") : tl_effort == 2 ? std::string("medium") : std::string("xhigh"); };
     // A request's own choice, in the forms apps send it: {"chat_template_kwargs": {"enable_thinking": false}} (vLLM,
@@ -2989,8 +3039,8 @@ int main(int argc, char** argv) {
         if (body.contains("chat_template_kwargs")) flag(body["chat_template_kwargs"], "enable_thinking");
         if (body.contains("reasoning_effort") && body["reasoning_effort"].is_string()) {
             const std::string e = body["reasoning_effort"].get<std::string>();
-            tl_effort = e == "low" ? 1 : e == "medium" ? 2 : e == "high" || e == "xhigh" || e == "max" ? 3 : 0;
-            if (e == "none" || e == "minimal") tl_think = 0; else if (tl_think < 0 && !e.empty()) tl_think = 1;
+            tl_effort = e == "low" ? 1 : e == "medium" ? 2 : e == "high" ? 3 : e == "xhigh" || e == "max" ? 4 : 0;
+            if (e == "none" || e == "minimal" || e == "off") tl_think = 0; else if (tl_think < 0 && !e.empty()) tl_think = 1;
         }
     };
     auto generate = [&](const json& messages, const Sampling& sp_in, int max_tokens, const std::vector<std::string>& stops_in,
@@ -3029,15 +3079,23 @@ int main(int argc, char** argv) {
         json msgs = messages;
         const std::vector<std::string> pics = take_pictures(msgs);
         if (!pics.empty() && harm) throw std::runtime_error("this model can't read images");
+        // (the message a reply to this request will follow: what it is recognised by when it comes back)
+        const json last_msg = msgs.is_array() && !msgs.empty() ? msgs.back() : json();
+        const bool keep_thinking = api_keep();
+        if (keep_thinking && think_memo::recall(msgs, think_kept) > 0 && !think_kept_told.exchange(true))
+            std::fprintf(stderr, "thinking: an app sent the model's earlier replies back without their thinking; tierlm put back what "
+                                 "the model wrote, so it reads its own words and the cache carries on (the API panel's setting)\n");
         const int think = think_mode();
         // (the template opened the <think> block: the reply is shown, split and saved with it, as the model wrote it)
         std::string pre = think == 1 ? "<think>\n" : "";
         if (ink) pre.clear();                                        // (Inkling: the model opens its own blocks)
         const bool glmf = eng.chat == ChatFmt::Glm;
         if (glmf) pre = glm::reply_prefix(think, eng.glm_layout);   // (GLM-4.7: "<think>" with no newline)
+        if (eng.qwen4) pre = think == 0 ? "" : "<think>";            // (Qwen4: the same)
         const std::string prompt_text = harm ? harmony::prompt(msgs, tools, eng.identity, effort_now())
                                       : ink ? inkling::prompt(msgs, tools, think)
                                       : glmf ? glm::prompt(msgs, tools, think, eng.glm_layout)
+                                      : eng.qwen4 ? qwen::prompt4(msgs, tools, qwen4_effort_now(think))
                                       : eng.qwen_family ? qwen::prompt(msgs, tools, think, qwen_effort_now(), eng.qwen_effort)
                                              : format_chat(agent::with_tools(msgs, tools, eng.tool_fmt), eng.chat, tok, think);
         // (Gemma 4 thinking after its tools' results: its template opened the thought channel, as for <think> above)
@@ -3366,6 +3424,7 @@ int main(int argc, char** argv) {
         auto g0 = Clock::now();
         int quiet = 0;                                            // tokens in a row that showed nothing
         auto emit = [&](const std::string& visible, size_t upto) {
+            tl_gen = (int)out.size();
             // Nothing new to show: every 8th such token the listener is still asked (with no text), so Stop and a
             // closed connection end a reply that writes only what isn't shown (it went on for minutes otherwise)
             if (upto <= shown) return !on_token || ++quiet % 8 != 0 || on_token(std::string(), out.size() / std::max(since(g0), 1e-9), routing);
@@ -3598,6 +3657,16 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "reply: %zu tokens at %.1f tok/s (%s)\n", r.n_gen, r.n_gen / std::max(r.gen_s, 1e-9), r.stop.c_str());
         if (!vram_note.empty()) std::fprintf(stderr, "reply: %s\n", vram_note.c_str() + 2);
         activity.finish(act, true, r.stop, r.n_gen, r.gen_s, r.checks, r.accepted, npast());
+        // This reply's thinking, for when an app sends the reply back without it (split as the API routes send it).
+        if (keep_thinking && last_msg.is_object()) {
+            try {
+                agent::Parsed pc;
+                if (use_tools) pc = parse_calls(r.full, tools);
+                const auto [reasoning, answer] = agent::split_thinking(pc.calls.empty() ? r.text : pc.content);
+                if (!reasoning.empty() && (!think_memo::strip(answer).empty() || !pc.calls.empty()))
+                    think_kept.put(think_memo::key(&last_msg, answer, pc.calls), think_memo::strip(reasoning));
+            } catch (...) {}
+        }
         return r;
     };
 
@@ -3612,9 +3681,11 @@ int main(int argc, char** argv) {
         json msgs = messages;
         std::vector<std::string> pics;
         try { pics = take_pictures(msgs); } catch (...) {}
+        if (api_keep()) think_memo::recall(msgs, think_kept);        // (as generate() will)
         int n = (int)eng.tok.encode(harm ? harmony::prompt(msgs, tools, eng.identity, effort_now())
                                     : eng.chat == ChatFmt::Inkling ? inkling::prompt(msgs, tools, think_mode())
                                     : eng.chat == ChatFmt::Glm ? glm::prompt(msgs, tools, think_mode(), eng.glm_layout)
+                                    : eng.qwen4 ? qwen::prompt4(msgs, tools, qwen4_effort_now(think_mode()))
                                     : eng.qwen_family ? qwen::prompt(msgs, tools, think_mode(), qwen_effort_now(), eng.qwen_effort)
                                          : format_chat(agent::with_tools(msgs, tools, eng.tool_fmt), eng.chat, eng.tok, think_mode()), true).size();
         for (const std::string& b : pics) {                        // each image: its words instead of one pad token
@@ -3861,9 +3932,11 @@ int main(int argc, char** argv) {
                     }
                 }
                 tl_ignore_eos = body.value("ignore_eos", false);
+                int together = 1;                           // the most replies written at once while this one was (connections)
                 Gen g = generate(messages, sp, max_tokens, {},
                     [&](const json& p) { json j = p; j["type"] = "prompt"; send(j); },
                     [&](const std::string& delta, double tps, const std::vector<int32_t>& routing) {
+                        if (!eng.slots.empty()) together = std::max(together, (int)eng.slots.size() - eng.free_slots.load());
                         json picks = json::array();
                         if (K > 0 && routing.size() >= (size_t)L * K)
                             for (int l = 0; l < L; ++l)
@@ -3875,6 +3948,7 @@ int main(int argc, char** argv) {
                              // (for the details under the reply)
                              {"n_prompt", g.n_prompt}, {"reused", g.reused}, {"prompt_s", g.prompt_s}, {"from_drive", g.from_drive}};
                 if (g.vram_pct >= 0) { done["vram_pct"] = g.vram_pct; done["moved"] = g.moved; }
+                if (together > 1) done["together"] = together;
                 if (!tools.empty()) {                          // the reply as written (the next request sends it back) and its calls
                     const agent::Parsed pc = parse_calls(g.full, tools);
                     done["raw"] = g.full;
@@ -3911,7 +3985,10 @@ int main(int argc, char** argv) {
     // setting answer the same way, so the settings are compared fairly. Only the reply is timed, not reading the
     // question. This is what the chat shows, minus the browser drawing it.
     Sampling meas_sp;                                                   // set by /api/autotune and /api/bench
-    auto measure = [&](int n, int draft) -> double {
+    // floor > 0: stop after the first timed question if it ran below that (tok/s), and return what it did; a setting that
+    // slow can't win, and the rest of its questions took minutes (Qwen3.8-27B on an RTX 5080, feed-forward layers split:
+    // 5 tok/s against 98, three settings x four questions = 20 minutes).
+    auto measure = [&](int n, int draft, double floor = 0) -> double {
         static const char* questions[] = {
             "Explain step by step how a refrigerator keeps food cold, for someone with no science background.",
             "Write a Python function that finds the longest palindrome in a string, with comments, then explain how it works.",
@@ -3948,6 +4025,7 @@ int main(int argc, char** argv) {
                 const Gen g = generate(msgs, meas_sp, std::max(4, n), {}, nullptr, nullptr);
                 toks += (double)g.n_gen;
                 secs += g.gen_s;
+                if (floor > 0 && toks / std::max(secs, 1e-9) < floor) break;
             }
         } catch (...) { eng.spec = std::move(saved); eng.spec_changed(); eng.seed = saved_seed; eng.learn = true; throw; }
         eng.learn = true;
@@ -3958,57 +4036,172 @@ int main(int argc, char** argv) {
         eng.cached.clear();
         return toks / std::max(secs, 1e-9);
     };
-    // Speed in real use (0.9.7), what Find the fastest settings reports: a code review of about 2,000 tokens of C++
-    // (measure_text.h), then a reply of n tokens timed, with `draft` guesses as measure() does. The short questions
-    // above compare settings fairly, but read at their best: some models write slower the longer the conversation is
-    // (Inkling 2 Mini, RTX 5090: Find the fastest settings said 84 tok/s, replies after a 2,800-token prompt ran 49).
-    // The prompt is cut to fit a small context. Answered once untimed first where the VRAM experts follow the
-    // conversation (as measure: they move in during the first reply). Returns 0 when it can't run.
-    auto measure_real = [&](int n, int draft) -> double {
-        std::string doc = tierlm_measure::review_code;
-        const int room = eng.model->max_ctx() - n - 256;
-        if (room < 512) return 0;
-        {   std::vector<int32_t> t = eng.tok.encode(doc);
-            if ((int)t.size() > room) { t.resize(room); doc = eng.tok.decode(t); } }
-        const json msgs = json::array({json{{"role", "user"}, {"content",
-            "Review this C++ code. List any bugs you find, then suggest three improvements:\n\n" + doc}}});
+    // Speed by kind of reply and by how long the conversation is (0.9.8): what Find the fastest settings measures
+    // and reports. One number can't be right for every reply: with speculative decoding code is written faster than
+    // plain text (more guesses are right), and every model writes slower the more conversation its attention reads
+    // (a model whose context memory is partly in RAM most of all: Qwen3.8-27B on an RTX 5080 at 256K, 93 tok/s for a
+    // short reply and 64 for an 8,000-token one, where one test said 72.6). So settings are measured where replies
+    // are really written, about 2,000 tokens into a chat: a conversation of `deep_tokens` tokens (code to keep in
+    // mind, an answer), then a request for code, and the same again with a request for plain text, each timed for
+    // about 4 s. The winner is measured once more for what's shown (`full`), over longer spans and two requests of
+    // each kind: guesses land more often the further a reply gets (a 27B model on an RTX 5090: 125 tok/s over a
+    // reply's first 384 tokens, 131 over 600, 137 over 2,500), and differently for every reply (text replies with
+    // the same settings: 77 to 88 tok/s), so short single spans rank settings fairly but read low or off. It is also timed at the
+    // start of a chat and, where prompts are read fast enough, four times as far in, so the result says how the
+    // speed changes over a chat from what was measured, not from a guess. A reply in the chat then has a speed of its own kind and place to be held against. Timed as the chat
+    // times a reply (generate, the chat's sampling, each word packed as the page gets it), without each span's first
+    // 8 tokens, which a real reply's hundreds outweigh.
+    struct Prof {
+        double code_ms = 0, text_ms = 0, start_ms = 0, far_ms = 0;   // ms per token: code and text (2,000 tokens in), code at the start, code far in
+        double code_at = 0, text_at = 0, start_at = 0, far_at = 0;   // the conversation's length where each was timed, tokens
+        bool cut = false;                                            // under the floor after the first span: the rest not run
+        // both kinds, their time shared (what settings are compared by, and the one number shown)
+        double tps() const { return code_ms > 0 ? 1000.0 / (text_ms > 0 ? (code_ms + text_ms) / 2 : code_ms) : 0; }
+    };
+    auto measure_profile = [&](int n, int draft, double floor, int deep_tokens, bool full, bool far_too = false) -> Prof {
+        static const char* code_q = "Write a complete C++ program for a small library system: classes for books, members and loans, "
+                                    "functions to add, search, lend and return books, and a text menu in main. Comment the code.";
+        static const char* text_q = "Explain in detail how a web page gets to your screen after you type its address: finding the server, "
+                                    "making the connection, routing, encryption, and how the browser draws the page. Write it as a long, "
+                                    "clear article for a general reader.";
+        // (a second request of each kind, for the winner: how often guesses land depends on the words, and one reply
+        // alone read up to 13% off the next one of its kind)
+        static const char* code_q2 = "Write a Python program that reads a CSV file of sales, totals them by month and by region, and prints "
+                                     "a formatted report. Use functions, handle a missing or malformed file, and comment the code.";
+        static const char* text_q2 = "Explain in detail how vaccines teach the immune system to fight a disease, from the injection to "
+                                     "lasting protection. Write it as a long, clear article for a general reader.";
         std::unique_ptr<Speculator> saved = std::move(eng.spec);
         const int saved_seed = eng.seed;
         if (draft > 0) eng.spec = eng.make_spec(draft);
         eng.spec_changed();
         eng.seed = 4242;
         eng.learn = false;
-        double tps = 0;
-        try {
-            if (eng.model->live_hot() && !eng.model->live_frozen()) {
-                eng.model->reset(); eng.cached.clear();
-                generate(msgs, meas_sp, std::max(32, n / 2), {}, nullptr, nullptr);
-            }
+        Prof p;
+        n = std::max(32, n);
+        auto fresh = [&] {                                            // a new chat (on every connection, with several)
             eng.model->reset(); eng.cached.clear();
-            // Each word packed as the page's chat sends it (its text, speed and the experts each layer picked, as
-            // JSON), so that work is in the time as it is in a chat. (Drawing it is the browser's, on its own; a
-            // reply's speed is timed here, without it.)
+            for (int sq = 0; sq < (int)eng.slots.size(); ++sq) { eng.model->seq_reset(sq); eng.slots[sq].cached.clear(); }
+        };
+        // A request after a conversation of about `before` tokens (0: a new chat): code to keep in mind
+        // (measure_text.h, repeated to length), an answer, then the request. Cut to what the context has room for.
+        auto chat_of = [&](int before, const char* q) {
+            const int room = (eng.slots.empty() ? eng.model->max_ctx() : eng.ctx_per) - n - 768;
+            before = std::min(before, room);
+            if (before < 600) return json::array({json{{"role", "user"}, {"content", q}}});
+            // (real code throughout, never the same text twice: first the code to review, then the chat page's own
+            // script. A repeated file, or made-up lines of a few words, send prompt lookup's guesses wrong, and the
+            // far span read 9 to 12% slow on an RTX 5090. Without the page (--no-web): made-up lines.)
+            std::string doc = tierlm_measure::review_code;
+            std::vector<int32_t> t = eng.tok.encode(doc);
+            if ((int)t.size() < before) {
+                const size_t per_tok = std::max<size_t>(2, doc.size() / std::max<size_t>(1, t.size()));   // (characters a token, about)
+                const size_t want = (size_t)before * per_tok * 12 / 10;
+                const std::string page = read_file(a.web + "/index.html");
+                const size_t js = page.rfind("<script>");
+                doc += "\n// ---- another file ----\n";
+                if (js != std::string::npos && page.size() - js > 20000) doc += page.substr(js + 8, want - std::min(want, doc.size()));
+                static const char* names[] = {"count", "total", "index", "buffer", "result", "offset", "limit", "value", "node", "queue", "cache", "frame"};
+                uint32_t rs = 7;
+                auto rnd = [&](uint32_t m) { rs = rs * 1103515245u + 12345u; return (rs >> 8) % m; };
+                while (doc.size() < want) {
+                    const std::string x = names[rnd(12)], y = names[rnd(12)], k = std::to_string(2 + rnd(90));
+                    switch (rnd(5)) {
+                        case 0: doc += "int " + x + "_" + k + " = " + y + " * " + k + " + " + std::to_string(rnd(500)) + ";\n"; break;
+                        case 1: doc += "if (" + x + " > " + k + ") { " + y + " -= " + x + " / " + k + "; }\n"; break;
+                        case 2: doc += "for (int i = 0; i < " + k + "; ++i) " + x + " += " + y + "[i] % " + k + ";\n"; break;
+                        case 3: doc += "// update " + x + " from " + y + " when the " + names[rnd(12)] + " changes\n"; break;
+                        default: doc += "void set_" + x + "_" + k + "(int " + y + ") { this->" + x + " = " + y + " + " + k + "; }\n"; break;
+                    }
+                }
+                t = eng.tok.encode(doc);
+            }
+            if ((int)t.size() > before) { t.resize((size_t)before); doc = eng.tok.decode(t); }
+            return json::array({
+                json{{"role", "user"}, {"content", "Here is code from a project I'm working on. Read it; I'll ask for something next.\n\n" + doc}},
+                json{{"role", "assistant"}, {"content", "I've read it. What would you like me to do?"}},
+                json{{"role", "user"}, {"content", q}}});
+        };
+        auto plain = [&](const json& msgs, int n_tok) {                // untimed
+            fresh();
+            tl_ignore_eos = true;
+            generate(msgs, meas_sp, n_tok, {}, nullptr, nullptr);
+        };
+        auto span = [&](const json& msgs, double& ms, double& at) {
+            fresh();
+            tl_past = 0;
             const int L = eng.model->hparams().n_layer, K = eng.model->hparams().n_expert_used;
+            std::vector<std::pair<int, double>> pts;                  // (tokens written, seconds)
+            pts.reserve((size_t)n + 8);
             size_t packed = 0;
+            const auto t0 = Clock::now();
+            tl_ignore_eos = true;                                     // (every setting writes the same n tokens)
             const Gen g = generate(msgs, meas_sp, n, {}, nullptr,
                 [&](const std::string& delta, double t, const std::vector<int32_t>& routing) {
                     json picks = json::array();
                     if (K > 0 && routing.size() >= (size_t)L * K)
                         for (int l = 0; l < L; ++l)
                             picks.push_back(std::vector<int32_t>(routing.begin() + (size_t)l * K, routing.begin() + (size_t)(l + 1) * K));
-                    packed += json({{"type", "token"}, {"text", delta}, {"tps", t}, {"n_past", tl_past}, {"routing", picks}}).dump().size();
+                    packed += dump(json({{"type", "token"}, {"text", delta}, {"tps", t}, {"n_past", tl_past}, {"routing", picks}})).size();
+                    pts.push_back({tl_gen, since(t0)});
                     return true;
                 });
             (void)packed;
-            if (g.n_gen >= 32) tps = (double)g.n_gen / std::max(g.gen_s, 1e-9);
-        } catch (...) { eng.spec = std::move(saved); eng.spec_changed(); eng.seed = saved_seed; eng.learn = true; throw; }
+            const double end_past = tl_past > 0 ? (double)tl_past : (double)eng.model->n_past();
+            ms = 0; at = end_past;
+            if (g.n_gen < 8) return;
+            size_t i0 = 0;
+            while (i0 < pts.size() && pts[i0].first < 8) ++i0;
+            if (i0 < pts.size() && pts.back().first - pts[i0].first >= std::max(16, (int)g.n_gen / 2)) {
+                ms = 1000.0 * (pts.back().second - pts[i0].second) / (pts.back().first - pts[i0].first);
+                at = end_past - (double)g.n_gen + (pts[i0].first + pts.back().first) / 2.0;
+            } else {                                                  // (hardly anything shown: the whole reply's time)
+                ms = 1000.0 * g.gen_s / (double)g.n_gen;
+                at = end_past - (double)g.n_gen / 2;
+            }
+        };
+        try {
+            // The conversation before the request is 300 tokens short of the length asked for, so the timed span's
+            // middle is about there. VRAM experts that follow the conversation move in during a topic's first
+            // reply, so a chat's later replies run faster than its first: each kind is answered once untimed first
+            // (as measure does). Else a short untimed answer: right after a load the experts are still coming off
+            // the drive into RAM.
+            const bool live = eng.model->live_hot() && !eng.model->live_frozen();
+            const int before = std::max(0, deep_tokens - 300);
+            const json code_msgs = chat_of(before, code_q), text_msgs = chat_of(before, text_q);
+            plain(code_msgs, live ? n : std::max(8, n / 4));
+            span(code_msgs, p.code_ms, p.code_at);
+            if (floor > 0 && p.code_ms > 0 && 1000.0 / p.code_ms < floor) p.cut = true;
+            if (!p.cut) {
+                if (live) plain(text_msgs, n);
+                span(text_msgs, p.text_ms, p.text_at);
+                if (full) {                                          // (the second request of each kind, shared with the first)
+                    double ms = 0, at = 0;
+                    span(chat_of(before, code_q2), ms, at);
+                    if (ms > 0) { p.code_ms = (p.code_ms + ms) / 2; p.code_at = (p.code_at + at) / 2; }
+                    if (live) plain(chat_of(before, text_q2), n);
+                    span(chat_of(before, text_q2), ms, at);
+                    if (ms > 0 && p.text_ms > 0) { p.text_ms = (p.text_ms + ms) / 2; p.text_at = (p.text_at + at) / 2; }
+                }
+                if (full && p.code_at > 900) {
+                    n = std::max(48, n * 2 / 3);                     // (the two ends of a chat: shorter)
+                    span(chat_of(0, code_q), p.start_ms, p.start_at);
+                    // far in: four times the length, where reading it takes a few seconds and the context has room
+                    const json far_msgs = chat_of(deep_tokens * 4 - 300, code_q);
+                    if (far_too && far_msgs.size() == 3) {
+                        double ms = 0, at = 0;
+                        span(far_msgs, ms, at);
+                        if (at > p.code_at * 2) { p.far_ms = ms; p.far_at = at; }
+                    }
+                }
+            }
+        } catch (...) { tl_ignore_eos = false; eng.spec = std::move(saved); eng.spec_changed(); eng.seed = saved_seed; eng.learn = true; throw; }
+        tl_ignore_eos = false;
         eng.learn = true;
         eng.spec = std::move(saved);
         eng.spec_changed();
         eng.seed = saved_seed;
-        eng.model->reset();
-        eng.cached.clear();
-        return tps;
+        fresh();
+        return p;
     };
     // The API's starting values for a reply: tierlm's, without the repetition penalty (it harms code), then the
     // loaded model's recommended ones from its file.
@@ -4114,10 +4307,32 @@ int main(int argc, char** argv) {
                     std::fprintf(stderr, "autotune: %s: %.1f tok/s\n", label.c_str(), tps);
                     return send({{"type", "result"}, {"label", label}, {"tps", setting["tps"]}});
                 };
-                int n_gen = 48;                               // tokens per question, set from the first measurement
-                // per question: about 5 s each, so a setting that pays a cost early (VRAM experts that follow the
+                int n_gen = 48;                               // tokens per timed span, set from the first measurement
+                // per span: about 4 s each, so a setting that pays a cost early (VRAM experts that follow the
                 // conversation move in during the first words) is measured over a reply long enough to show what it earns
-                auto size_runs = [&](double tps) { n_gen = std::max(64, std::min(480, (int)std::lround(tps * 5))); };
+                auto size_runs = [&](double tps) { n_gen = std::max(48, std::min(384, (int)std::lround(tps * 4))); };
+                // A first, short reply to size the others by (after a few words to settle on).
+                auto quick_tps = [&]() -> double {
+                    const json q = json::array({json{{"role", "user"}, {"content", "Write a short C++ function that reverses a string, with comments."}}});
+                    eng.model->reset(); eng.cached.clear();
+                    generate(q, meas_sp, 8, {}, nullptr, nullptr);
+                    eng.model->reset(); eng.cached.clear();
+                    const Gen g = generate(q, meas_sp, 24, {}, nullptr, nullptr);
+                    eng.model->reset(); eng.cached.clear();
+                    return g.n_gen / std::max(g.gen_s, 1e-9);
+                };
+                // Every setting's speed (see measure_profile): measured, shown and compared about 2,000 tokens into a
+                // chat, code and text sharing the time. `deep`: that length, 1,000 where prompts are read so slowly
+                // that reading 2,000 twice a setting would take longer than the measuring (set once the first load is
+                // measured). The winner's far point (four times as far in) only where prompts are read fast.
+                int deep = 0;
+                double prompt_tps = 0;
+                auto std_tps = [&](const Prof& pf) { return pf.tps(); };
+                auto size_deep = [&] {
+                    prompt_tps = measure_prompt(512);
+                    deep = prompt_tps >= 300 ? 2000 : 1000;
+                    std::fprintf(stderr, "autotune: prompts read at %.0f tok/s: settings are measured %d tokens into a chat\n", prompt_tps, deep);
+                };
 
                 // ---- 1. split mode (when the model doesn't fit in VRAM) ----
                 std::string mode = "auto";
@@ -4127,13 +4342,16 @@ int main(int argc, char** argv) {
                 // VRAM experts follow the conversation).
                 // A mode ending in "@1" uses only the first GPU (several GPUs: hot experts work with one GPU, and
                 // a much slower second card can cost more than its VRAM brings, so both are measured).
+                bool stream_tried = false;                    // split context memory measured against whole layers
                 auto load_mode = [&](const std::string& mm) {
                     LoadOptions o = base;
                     const bool one = mm.size() > 2 && mm.compare(mm.size() - 2, 2, "@1") == 0;
                     const std::string m = one ? mm.substr(0, mm.size() - 2) : mm;
                     const bool hot = m == "hot" || m == "live";
-                    o.split_mode = hot ? "experts" : m;
+                    o.split_mode = hot ? "experts" : m == "stream" ? "layers" : m;
                     o.live_hot = m == "live";
+                    // split context memory: "stream" loads with it, and "layers" without it once both are measured
+                    if (o.kv_split != 0) o.kv_split = m == "stream" ? 1 : m == "layers" && stream_tried ? 2 : -1;
                     if (one) o.multi_gpu = false;
                     eng.draft_max = 0;
                     load(file.u8string(), o, t0, seed, hot);
@@ -4178,10 +4396,18 @@ int main(int argc, char** argv) {
                 if (!status("Loading the model")) throw std::runtime_error("cancelled");
                 // (the first load is the first split measured: experts in RAM for a mixture-of-experts model, whole
                 // layers otherwise)
-                load_mode(info.value("experts", 0) > 0 ? "experts" : "layers");
+                // (a dense model loads with the split context memory first, where it may apply: it's the likelier winner,
+                // and the load shows whether it applies at all)
+                const bool try_stream = info.value("experts", 0) <= 0 && base.kv_split != 0;
+                load_mode(info.value("experts", 0) > 0 ? "experts" : try_stream ? "stream" : "layers");
+                if (loaded_mode == "stream" && !eng.model->kv_stream()) loaded_mode = "layers";   // doesn't apply: the same as whole layers
+                stream_tried = loaded_mode == "stream";
+                // (split context memory: every layer is on the card and only context memory waits in RAM; the CPU has
+                // no layers' work, so CPU threads aren't measured)
+                const std::string streamed_label = "GPU + RAM, every layer in VRAM, part of the context memory streamed from RAM";
                 const Placement& pl = eng.model->placement();
-                const bool split = eng.model->on_gpu() && pl.split();
-                const bool cpu_work = split || !eng.model->on_gpu();
+                const bool split = eng.model->on_gpu() && (pl.split() || eng.model->kv_stream());   // (the streamed layout is a split too)
+                const bool cpu_work = (split && !eng.model->kv_stream()) || !eng.model->on_gpu();
                 const bool try_guess = has_mtp && eng.model->has_mtp();
                 double best = 0;
                 int draft = 0;
@@ -4203,6 +4429,7 @@ int main(int argc, char** argv) {
                     // conversation go last, so the likeliest winner is the one left loaded.
                     struct M { std::string mode; int label; };
                     std::vector<M> modes;
+                    if (stream_tried) modes.push_back({"stream", 4});
                     if (!moe) modes.push_back({"layers", 0});
                     modes.push_back({"experts", 1});
                     if (can_hot && n_gpus <= 1) { modes.push_back({"hot", 2}); modes.push_back({"live", 3}); }   // (hot experts: one GPU)
@@ -4211,9 +4438,9 @@ int main(int argc, char** argv) {
                         if (can_hot) { modes.push_back({"hot@1", 2}); modes.push_back({"live@1", 3}); }
                     }
                     {
-                        const double t = measure(24, 0);     // a first, short run to size the others
-                        size_runs(t);
-                        // (the VRAM experts move in during a reply's first words: at least 160 tokens a question, and
+                        size_deep();
+                        size_runs(quick_tps());              // a first, short run to size the others
+                        // (the VRAM experts move in during a reply's first words: at least 160 tokens a span, and
                         // every split measured at the same length so they compare like for like)
                         if (can_hot) n_gen = std::max(n_gen, 160);
                     }
@@ -4224,7 +4451,7 @@ int main(int argc, char** argv) {
                         const std::string& m = md.mode;
                         const bool one = m.size() > 2 && m.compare(m.size() - 2, 2, "@1") == 0;
                         const std::string base_m = one ? m.substr(0, m.size() - 2) : m;
-                        const std::string label = std::string(mode_label[md.label]) + (one ? ", only the " + gpu0 : "");
+                        const std::string label = (md.label == 4 ? streamed_label : std::string(mode_label[md.label])) + (one ? ", only the " + gpu0 : "");
                         if (base_m == "experts" && one) no_hot = false;
                         if ((base_m == "hot" || base_m == "live") && no_hot) continue;
                         if (base_m == "hot" && learned() <= 0) {
@@ -4248,10 +4475,17 @@ int main(int argc, char** argv) {
                             continue;
                         }
                         if (!status("Measuring " + label)) throw std::runtime_error("cancelled");
-                        const double t = measure(n_gen, 0);
+                        double top = 0;                          // the best so far: a split under half of it is dropped
+                        for (const Cand& c : cands) top = std::max(top, c.tps);
+                        const Prof pf = measure_profile(n_gen, 0, top * 0.5, deep, false);
+                        const double t = std_tps(pf);
                         if (!record(label + ", " + threads_text(eng.threads) + ", no speculative decoding", {{"split_mode", m}}, t))
                             throw std::runtime_error("cancelled");
                         cands.push_back({m, label, 0, t});
+                        if (top > 0 && t < top * 0.5) {
+                            std::fprintf(stderr, "autotune: %s is under half the best so far: its other settings are skipped\n", label.c_str());
+                            continue;
+                        }
                         if (eng.can_guess()) {
                             // With the draft layer: 2 and 3 guesses, and 4 when 3 beat 2. Without one (guesses from the
                             // VRAM experts, which are right more often but cost a step on the GPU each): 3 and 4, and 6
@@ -4265,7 +4499,10 @@ int main(int argc, char** argv) {
                                 if (k == 2 && t3 <= t2) break;
                                 if (!status("Measuring " + label + ", speculative decoding " + std::to_string(d) + " guesses"))
                                     throw std::runtime_error("cancelled");
-                                const double tg = measure(n_gen, d);
+                                double top_g = 0;
+                                for (const Cand& c : cands) top_g = std::max(top_g, c.tps);
+                                const Prof pg = measure_profile(n_gen, d, top_g * 0.5, deep, false);
+                                const double tg = std_tps(pg);
                                 if (!record(label + ", " + threads_text(eng.threads) + ", speculative decoding " + std::to_string(d) + " guesses",
                                             {{"split_mode", m}, {"draft_max", d}}, tg))
                                     throw std::runtime_error("cancelled");
@@ -4307,8 +4544,9 @@ int main(int argc, char** argv) {
                     }
                 } else {
                     if (!status("Measuring")) throw std::runtime_error("cancelled");
-                    size_runs(measure(24, 0));               // a first, short run to size the others
-                    best = measure(n_gen, 0);
+                    size_deep();
+                    size_runs(quick_tps());                  // a first, short run to size the others
+                    best = std_tps(measure_profile(n_gen, 0, 0, deep, false));
                     mode_text = eng.model->on_gpu() ? "All on the GPU" : "CPU only";
                     record(mode_text + (cpu_work ? ", " + threads_text(t0) : "") + ", no speculative decoding", json::object(), best);
                     mode = "auto";
@@ -4316,7 +4554,9 @@ int main(int argc, char** argv) {
 
                 // ---- 2. CPU threads (when the CPU does part of the work) ----
                 int threads = t0;
-                if (cpu_work) {
+                // (CPU work in the layout that won: none when every layer is on the card)
+                const bool cpu_now = !eng.model->on_gpu() || (eng.model->placement().split() && !eng.model->kv_stream());
+                if (cpu_now) {
                     // (half too: with most of a big model's experts in RAM, fewer threads can be faster, they fight less over RAM:
                     // Flash-Next on a 9950X3D ran best at 8-18 of its 32)
                     std::vector<int> cands = {std::max(1, t0 / 2), t0, std::max(1, t0 * 3 / 4), std::min(hw, (t0 * 3 + 1) / 2)};
@@ -4326,10 +4566,15 @@ int main(int argc, char** argv) {
                         if (c == t0) continue;               // measured above
                         eng.threads = c;
                         if (!status("Measuring " + threads_text(c))) throw std::runtime_error("cancelled");
-                        const double t = measure(n_gen, draft);
+                        const Prof pt = measure_profile(n_gen, draft, best * 0.5, deep, false);
+                        const double t = std_tps(pt);
                         if (!record(mode_text + ", " + threads_text(c) + (draft > 0 ? ", speculative decoding " + std::to_string(draft) + " guesses" : ", no speculative decoding"),
                                     {{"threads", c}}, t)) throw std::runtime_error("cancelled");
                         if (t > best * 1.02) { best = t; threads = c; }   // a clear win only: the default is a safe choice
+                        if (t < best * 0.5) {                     // far off: something else is wrong, and the rest won't win
+                            std::fprintf(stderr, "autotune: %s is under half the best: the other thread counts are skipped\n", threads_text(c).c_str());
+                            break;
+                        }
                     }
                     eng.threads = threads;
                 }
@@ -4340,7 +4585,8 @@ int main(int argc, char** argv) {
                     for (int d = 1; d <= 4; ++d) {
                         if (!status("Measuring speculative decoding, " + std::to_string(d) + (d == 1 ? " guess" : " guesses") + " per check"))
                             throw std::runtime_error("cancelled");
-                        const double t = measure(n_gen, d);
+                        const Prof pd = measure_profile(n_gen, d, 0, deep, false);
+                        const double t = std_tps(pd);
                         if (!record(mode_text + (cpu_work ? ", " + threads_text(eng.threads) : "") + ", speculative decoding " +
                                     std::to_string(d) + (d == 1 ? " guess" : " guesses"), {{"draft_max", d}}, t))
                             throw std::runtime_error("cancelled");
@@ -4355,6 +4601,7 @@ int main(int argc, char** argv) {
                 // and saved; the setup screen shows the numbers and the person can choose otherwise.
                 int conns = 1;
                 if (want_conn > 1) {
+                    const bool streamed_one = eng.model && eng.model->kv_stream();   // (the layout that won, one connection)
                     if (!status("Loading for " + std::to_string(want_conn) + " connections")) throw std::runtime_error("cancelled");
                     base.parallel = want_conn;
                     if (base.max_ctx > 0) base.max_ctx *= want_conn;
@@ -4366,6 +4613,11 @@ int main(int argc, char** argv) {
                         load_mode(mode);
                         loaded_par = false;
                     }
+                    // With every connection's context, the split context memory may no longer fit beside the model (its
+                    // copy space on the card grows with context x connections): then this load is a different layout,
+                    // much slower, and the result has to say so (an RTX 5090, Qwen3.8-27B Q8, 4 x 256K: 9.4 tok/s alone
+                    // against 105 with one connection, and the person saw only "1 connection" chosen).
+                    const bool lost_split = loaded_par && streamed_one && eng.model && !eng.model->kv_stream();
                     if (loaded_par) {
                         static const char* qs[] = {
                             "Explain step by step how a refrigerator keeps food cold, for someone with no science background.",
@@ -4409,6 +4661,14 @@ int main(int argc, char** argv) {
                             else if (each >= floor_tps) floor_ok_more = true;
                             if (k == 1) best_total = total;
                         }
+                        if (conns < want_conn && !floor_ok_more)
+                            record("Using " + std::to_string(conns) + (conns == 1 ? " connection" : " connections") + ", not the " +
+                                   std::to_string(want_conn) + " asked for: with more at once, replies ran under the slowest speed set (" +
+                                   std::to_string((int)std::lround(floor_tps)) + " tok/s)" +
+                                   (lost_split ? std::string(". With ") + std::to_string(want_conn) + " connections' context the model no longer fits on the "
+                                                 "card with every layer, so whole layers ran on the CPU: a shorter context for each connection keeps them on "
+                                                 "the card" : std::string()) + "; with " + std::to_string(conns) + (conns == 1 ? " connection" : " connections"),
+                                   json::object(), conns == 1 ? best : best_total);
                         if (floor_ok_more && conns < want_conn)
                             record("Recommended: " + std::to_string(conns) + (conns == 1 ? " connection" : " connections") +
                                    " (more at once didn't add speed on this PC), in all", json::object(), best_total);
@@ -4423,19 +4683,32 @@ int main(int argc, char** argv) {
                     }
                 }
 
-                // ---- the winner in real use: a long prompt, then a full reply (see measure_real) ----
-                // What's saved and shown: the searches above compare settings with short questions, which some
-                // models answer much faster than they write after a real prompt.
-                double real = 0;
-                // The reply as long as real ones (about 20 s of writing, 512 to 2,048 tokens): a 512-token reply
-                // measured Inkling 2 Mini at 58.8 tok/s, and the same review's full answer (1,876 tokens) ran 50.5.
-                const int n_real = std::clamp((int)std::lround(best * 20), 512, 2048);
-                if (!status("Measuring the fastest settings in real use (a 2,000-token prompt, then a reply of up to " +
-                            std::to_string(n_real) + " tokens)")) throw std::runtime_error("cancelled");
-                real = measure_real(n_real, draft);
-                if (real > 0 && !record("In real use: a 2,000-token code review, then the reply (up to " + std::to_string(n_real) + " tokens)",
-                                        json::object(), real))
+                // ---- the winner's speeds, as it is loaded now (see measure_profile) ----
+                // What's saved and shown: measured once more, in full (two requests of each kind, the start of a chat and
+                // far into one as well) and over longer replies (about 6 s each, up to 768 tokens), on the load a chat
+                // will use (the faster split brought back, the connections chosen).
+                if (!status("Measuring the fastest settings across a chat: at its start, " + std::to_string(deep) + " tokens in" +
+                            (deep >= 2000 && prompt_tps >= 1300 ? " and " + std::to_string(deep * 4) + " tokens in" : "")))
                     throw std::runtime_error("cancelled");
+                const bool far_too = deep >= 2000 && prompt_tps >= 1300;   // (not `far`: a macro in windows.h)
+                const int n_fin = std::max(96, std::min(768, (int)std::lround(best * 6)));
+                const Prof fin = measure_profile(n_fin, draft, 0, deep, true, far_too);
+                const double real = fin.tps();
+                auto r1 = [](double v) { return std::round(v * 10) / 10; };
+                json profile = json::object();
+                if (real > 0) {
+                    const int at = std::max(100, (int)std::lround(fin.code_at / 500.0) * 500);
+                    profile = {{"at", at}, {"code_tps", r1(1000.0 / fin.code_ms)}, {"text_tps", r1(1000.0 / (fin.text_ms > 0 ? fin.text_ms : fin.code_ms))},
+                               {"code_ms", fin.code_ms}, {"text_ms", fin.text_ms > 0 ? fin.text_ms : fin.code_ms}, {"code_at", fin.code_at},
+                               {"prompt_tps", std::round(prompt_tps)}};
+                    if (fin.start_ms > 0) { profile["start_tps"] = r1(1000.0 / fin.start_ms); profile["start_ms"] = fin.start_ms; profile["start_at"] = fin.start_at; }
+                    if (fin.far_ms > 0) { profile["far_at"] = (int)std::lround(fin.far_at / 1000.0) * 1000; profile["far_tps"] = r1(1000.0 / fin.far_ms);
+                                          profile["far_ms"] = fin.far_ms; profile["far_at_exact"] = fin.far_at; }
+                    char line[256];
+                    std::snprintf(line, sizeof line, "In real use, %d tokens into a chat: code %.1f tok/s, text %.1f tok/s; both",
+                                  at, 1000.0 / fin.code_ms, 1000.0 / (fin.text_ms > 0 ? fin.text_ms : fin.code_ms));
+                    if (!record(line, json::object(), real)) throw std::runtime_error("cancelled");
+                }
 
                 // ---- the winner: keep it loaded and remember it ----
                 eng.draft_max = draft > 0 ? draft : 0;
@@ -4450,7 +4723,10 @@ int main(int argc, char** argv) {
                 saved.erase("model");
                 const bool one_gpu = mode.size() > 2 && mode.compare(mode.size() - 2, 2, "@1") == 0;
                 const std::string mode0 = one_gpu ? mode.substr(0, mode.size() - 2) : mode;
-                saved["split_mode"] = split ? (mode0 == "hot" || mode0 == "live" ? "experts" : mode0) : body.value("split_mode", std::string("auto"));
+                saved["split_mode"] = split ? (mode0 == "hot" || mode0 == "live" ? "experts" : mode0 == "stream" ? "layers" : mode0)
+                                            : body.value("split_mode", std::string("auto"));
+                if (stream_tried) saved["context_split"] = mode0 == "stream" ? "on" : "off";   // what won, measured both ways
+                else saved.erase("context_split");
                 saved["hot_experts"] = mode0 == "hot" || mode0 == "live";      // on only where it measured fastest
                 saved["live_experts"] = mode0 == "live";
                 saved["multi_gpu"] = !one_gpu;                                 // several GPUs: whether using them all won
@@ -4468,12 +4744,13 @@ int main(int argc, char** argv) {
                 saved["tuned"] = {{"tps", std::round(shown * 10) / 10}, {"quick_tps", std::round(best * 10) / 10},
                                   {"real_use", real > 0}, {"results", results}, {"when", when},
                                   {"version", TIERLM_VERSION}, {"pc", pc}};
+                if (!profile.empty()) saved["tuned"]["profile"] = profile;
                 std::lock_guard<std::recursive_mutex> sl(settings_mu);
                 settings["models"][id] = saved;
                 settings["last_model"] = id;
                 write_settings(a.settings, settings);
                 send({{"type", "done"}, {"tps", std::round(shown * 10) / 10}, {"quick_tps", std::round(best * 10) / 10},
-                      {"real_use", real > 0}, {"settings", saved}, {"results", results},
+                      {"real_use", real > 0}, {"settings", saved}, {"results", results}, {"profile", profile},
                       {"all_on_gpu", eng.model && eng.model->placement().all_on_gpu()}});
             } catch (const std::exception& e) {
                 // Failed part-way: whatever split is loaded stays loaded (it works), with the threads asked for rather
@@ -5399,7 +5676,7 @@ int main(int argc, char** argv) {
         if (!lan.empty()) urls.push_back({{"label", "Other devices on your network"}, {"url", "http://" + lan + ":" + std::to_string(a.port) + "/v1"}});
         json j = {{"allow_network", (bool)allow_network}, {"listening_on", bind_host()}, {"port", a.port}, {"lan_address", lan},
                   {"api_key_set", !key.empty()}, {"urls", urls}, {"fixed_by_command_line", a.host_given || a.api_key_given},
-                  {"api_trim_oldest", api_fit()},
+                  {"api_trim_oldest", api_fit()}, {"api_keep_thinking", api_keep()},
                   {"api_tools_notice", [&] { std::lock_guard<std::recursive_mutex> sl(settings_mu); return settings.value("api_tools_notice", true); }()}};
         if (show_key) j["api_key"] = key;
         return j;
@@ -5417,6 +5694,7 @@ int main(int argc, char** argv) {
         std::lock_guard<std::recursive_mutex> sl(settings_mu);
         if (body.contains("allow_network")) { allow_network = body.value("allow_network", false); settings["allow_network"] = (bool)allow_network; }
         if (body.contains("api_trim_oldest")) settings["api_trim_oldest"] = body.value("api_trim_oldest", true);
+        if (body.contains("api_keep_thinking")) settings["api_keep_thinking"] = body.value("api_keep_thinking", false);
             if (body.contains("api_tools_notice")) settings["api_tools_notice"] = body.value("api_tools_notice", true);
         if (body.contains("api_key") && !a.api_key_given) {
             std::string k = body["api_key"].is_string() ? body["api_key"].get<std::string>() : std::string();
@@ -5876,7 +6154,7 @@ int main(int argc, char** argv) {
     });
     struct HfFile { std::string path, sha; long long size = 0; std::string state = "waiting"; };
     struct HfJob {
-        std::atomic<bool> running{false}, cancel{false};
+        std::atomic<bool> running{false}, cancel{false}, pause{false};   // (pause: stop, keeping the .part files to resume)
         std::string state = "idle", error, id, folder;              // (under hf_mu)
         std::vector<HfFile> files;
         int cur = -1;
@@ -5903,8 +6181,28 @@ int main(int argc, char** argv) {
         res.set_content(dump(json{{"state", hf.state}, {"id", hf.id}, {"error", hf.error}, {"files", files}, {"done", done}, {"total", total},
                                   {"folder", hf.folder}}), "application/json; charset=utf-8");
     });
-    svr.Post("/api/hf/cancel", [&](const httplib::Request&, httplib::Response& res) {
-        hf.cancel = true;
+    // Pause: the download stops and keeps what it has; downloading the same files again (Resume) continues from there.
+    // Cancel: it stops and its unfinished .part files are deleted (and a paused download's too).
+    svr.Post("/api/hf/pause", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!is_local(req)) return oai_error(res, 403, "only on the computer running tierlm");
+        hf.pause = true; hf.cancel = true;
+        res.set_content(dump(json{{"ok", true}}), "application/json; charset=utf-8");
+    });
+    svr.Post("/api/hf/cancel", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!is_local(req)) return oai_error(res, 403, "only on the computer running tierlm");
+        hf.pause = false; hf.cancel = true;
+        if (!hf.running) {                                           // a paused download: its .part files go
+            std::lock_guard<std::mutex> lk(hf_mu);
+            if (hf.state == "paused") {
+                std::error_code ec;
+                for (HfFile& f : hf.files) {
+                    if (f.state != "done") fs::remove(fs::u8path(hf.folder) / fs::u8path(f.path + ".part"), ec);
+                    if (f.state != "done") f.state = "cancelled";
+                }
+                hf.state = "cancelled"; hf.error = "cancelled; the unfinished files were deleted";
+                std::fprintf(stderr, "get models: cancelled a paused download of %s; its unfinished files were deleted\n", hf.id.c_str());
+            }
+        }
         res.set_content(dump(json{{"ok", true}}), "application/json; charset=utf-8");
     });
     svr.Post("/api/hf/download", [&](const httplib::Request& req, httplib::Response& res) {
@@ -5948,7 +6246,7 @@ int main(int argc, char** argv) {
         {
             std::lock_guard<std::mutex> lk(hf_mu);
             claim.keep = true;                                         // (the download's thread gives it back)
-            hf.running = true; hf.cancel = false; hf.state = "downloading"; hf.error.clear(); hf.id = id; hf.folder = folder.u8string(); hf.files = want; hf.cur = 0;
+            hf.running = true; hf.cancel = false; hf.pause = false; hf.state = "downloading"; hf.error.clear(); hf.id = id; hf.folder = folder.u8string(); hf.files = want; hf.cur = 0;
         }
         std::fprintf(stderr, "get models: %s, %zu files, %.1f GB, into %s\n", id.c_str(), want.size(), need / 1e9, folder.u8string().c_str());
         std::thread([id, folder, path_enc] {
@@ -5977,7 +6275,12 @@ int main(int argc, char** argv) {
                 set(i, "downloading");
                 const std::string url = hf_base + "/" + id + "/resolve/main/" + path_enc(f.path);
                 const int rc = download::run({curl, "-sS", "-f", "-L", "--retry", "5", "--retry-delay", "3", "-C", "-", "-o", part.u8string(), url}, &hf.cancel);
-                if (rc == -2) { set(i, "cancelled"); return finish("cancelled", "stopped; what was downloaded is kept and continues next time"); }
+                if (rc == -2) {
+                    if (hf.pause) { set(i, "paused"); return finish("paused", "paused; Resume continues where it left off"); }
+                    set(i, "cancelled");
+                    fs::remove(part, ec);
+                    return finish("cancelled", "cancelled; the unfinished file was deleted");
+                }
                 if (rc != 0) {
                     set(i, "error");
                     if ((long long)fs::file_size(part, ec) > f.size) fs::remove(part, ec);

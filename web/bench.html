@@ -202,7 +202,7 @@ function filler(tokens, seed) {
 // ---------- the tests ----------
 const log = (msg, cls = "run") => { const d = document.createElement("div"); d.className = cls; d.textContent = msg; $("log").appendChild(d); $("log").scrollTop = 1e9; return d; };
 const settle = (d, msg, ok) => { d.className = ok ? "ok" : "no"; d.textContent = msg; };
-let stepsDone = 0, stepsAll = 1;
+let stepsDone = 0, stepsAll = 1, slowSetup = 0;   // (slowSetup: tok/s of a setup too slow for the long parts, 0 when not)
 const tick = () => { stepsDone++; $("prog").style.width = Math.min(100, 100 * stepsDone / stepsAll) + "%"; };
 
 async function speedTests(R, which) {
@@ -237,10 +237,19 @@ async function speedTests(R, which) {
   const story = "Write a long, detailed story about a lighthouse keeper who finds a message in a bottle, with many chapters.";
   const lens = [256, 2048].concat(which.includes("long") ? [8192, 16384] : []).filter(n => n <= ctx - 300);
   for (const n of lens) {
+    // A setup that writes very slowly (under 10 tok/s: whole layers on the CPU, the drive, a context too big for the
+    // card) would spend most of an hour on the long replies and say little more: they're skipped, and so are the long
+    // parts of the tests after (an RTX 5090 with 4 x 256K of 16-bit context: 6 tok/s, 40 minutes).
+    if (slowSetup && n > 256) { log(`Writing a ${n.toLocaleString()}-token reply: skipped (this setup writes at ${slowSetup.toFixed(1)} tok/s)`, "no"); tick(); continue; }
     const d = log(`Writing a ${n.toLocaleString()}-token reply`);
     const r = await chat(story, { max_tokens: n, prefix: nonce(), ignore_eos: true });
     S.decode.push({ len: n, tokens: r.n_gen, tps: r.gen_tps });
     settle(d, `Writing a ${r.n_gen.toLocaleString()}-token reply: ${r.gen_tps.toFixed(1)} tok/s`, true); tick();
+    if (n === lens[0] && r.gen_tps > 0 && r.gen_tps < 10) {
+      slowSetup = r.gen_tps;
+      log(`This setup writes at ${r.gen_tps.toFixed(1)} tok/s, so the long parts are skipped. Usually that means part of the model runs on the CPU or ` +
+          "the drive: a shorter context, 8-bit context memory or fewer connections may keep it on the card (see Where this model will go in Change setup).", "no");
+    }
   }
   // Writing after a long context: the longest prompt above, still cached, then a reply after it
   if (deepest) {
@@ -287,7 +296,8 @@ const concLevels = () => { const c = Math.max(1, (info && info.connections) || 1
 const CONC_LEN = 512;
 async function concurrencyTests(R) {
   const levels = concLevels();
-  R.conc = { len: CONC_LEN, levels: [] };
+  const len = slowSetup ? 128 : CONC_LEN;                       // (a very slow setup: shorter replies, see speedTests)
+  R.conc = { len, levels: [] };
   if (levels.length < 2) {
     log("Several at once: skipped (Connections is 1: set it to 4 or more in Change setup, then run again)", "no");
     tick(); return;
@@ -306,7 +316,7 @@ async function concurrencyTests(R) {
       try {
         if (stopping) throw new Error("stopped");
         const r = await api("/api/bench/conc", { method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
-          body: JSON.stringify({ prompts: Array.from({ length: n }, (_, i) => nonce() + CONC_PROMPTS[i % CONC_PROMPTS.length]), max_tokens: CONC_LEN }) });
+          body: JSON.stringify({ prompts: Array.from({ length: n }, (_, i) => nonce() + CONC_PROMPTS[i % CONC_PROMPTS.length]), max_tokens: len }) });
         const j = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(j.error || ("the test failed (" + r.status + ")"));
         rs = j.replies;
@@ -416,7 +426,7 @@ async function run() {
   const which = [...document.querySelectorAll("#picks input:checked")].map(x => x.value);
   if (!which.length) return;
   stopping = false; $("run").disabled = true; $("stop").disabled = false; $("log").textContent = ""; $("result").hidden = true;
-  stepsDone = 0;
+  stepsDone = 0; slowSetup = 0;
   info = await getJSON("/api/info").catch(() => info);
   stepsAll = (which.includes("speed") ? speedSteps(which) : 0) + (which.includes("conc") ? Math.max(1, concLevels().length) : 0) + (which.includes("gsm8k") ? 10 : 0) + (which.includes("mc") ? 10 : 0) +
              (which.includes("code") ? 5 : 0) + (which.includes("ifeval") ? 5 : 0);
@@ -449,7 +459,7 @@ function pcLine() {
   return [g || "no GPU", `${(specs.cpu || "").split(",")[0]}, ${Math.round((specs.ram_total || 0) / 2 ** 30)} GB RAM`, specs.os].filter(Boolean).join(" | ");
 }
 function settingsLine() {
-  const where = info.all_on_gpu ? "all on the GPU" : info.live_experts ? "VRAM experts following the conversation" : info.hot_experts ? "busiest experts in VRAM" : info.on_gpu ? "split between GPU and RAM" : "CPU";
+  const where = info.kv_stream ? "all layers on the GPU, " + ((info.kv_streamed_bytes || 0) / 1e9).toFixed(1) + " GB of context memory streamed from RAM" : info.all_on_gpu ? "all on the GPU" : info.live_experts ? "VRAM experts following the conversation" : info.hot_experts ? "busiest experts in VRAM" : info.on_gpu ? "split between GPU and RAM" : "CPU";
   return [`${(info.ctx || 0).toLocaleString()} tokens of context`, `KV ${info.kv_type}`, `${info.threads} thread${info.threads === 1 ? "" : "s"}`, where,
           info.speculative ? `speculative ${info.draft_max}` : "no speculative decoding",
           ...(info.connections > 1 ? [`${info.connections} connections`] : [])].join(", ");

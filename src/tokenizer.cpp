@@ -367,6 +367,9 @@ Tokenizer Tokenizer::from_gguf(const std::string& path) {
         if (pre == "llama-bpe" || pre == "llama3" || pre == "smaug-bpe" || pre == "dbrx" || pre == "glm4") t.pre_ = Pre::Llama3;   // (GLM-4: the same pattern)
         else if (pre == "qwen2" || pre == "deepseek-r1-qwen" || pre == "megrez") t.pre_ = Pre::Qwen2;
         else if (pre == "qwen35") t.pre_ = Pre::Qwen35;
+        // Qwen4 (Qwen4-35B-A3B): Qwen3.5's vocabulary and split, read the way tiktoken does (its reference tokenizer):
+        // a piece that is a token is that token, whatever the merges would make of it
+        else if (pre == "qwen4") { t.pre_ = Pre::Qwen35; t.whole_first_ = true; }
         else if (pre == "gpt-4o" || pre == "o200k" || pre == "inkling2") t.pre_ = Pre::O200k;   // (Inkling 2: the same split)
         else if (pre == "kimi-k2") t.pre_ = Pre::Kimi;
         else if (pre == "tekken" || pre == "pixtral") t.pre_ = Pre::Tekken;
@@ -408,6 +411,13 @@ Tokenizer Tokenizer::from_gguf(const std::string& path) {
     if (yk >= 0 && gg::is_array(g, yk) && gguf_get_arr_type(g, yk) == GGUF_TYPE_INT32 && gguf_get_arr_n(g, yk) == nt) {
         const int32_t* ty = (const int32_t*)gguf_get_arr_data(g, yk);
         t.token_type_.assign(ty, ty + nt);
+        // Qwen4-35B-A3B's files mark the thinking and tool-call marks as control tokens. They are text the model writes
+        // in a reply (its reasoning ends with </think>, a tool call is inside <tool_call>): as control tokens, the
+        // first one ended the reply, so the answer after the thinking was never written.
+        for (const char* w : {"<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>"}) {
+            const auto it = t.token_to_id_.find(w);
+            if (it != t.token_to_id_.end() && t.token_type_[it->second] == 3) t.token_type_[it->second] = 4;
+        }
     }
     for (size_t i = 0; i < nt; ++i)
         if ((t.token_type_[i] == 3 || t.token_type_[i] == 4) && !t.id_to_token_[i].empty())
@@ -468,7 +478,7 @@ Tokenizer Tokenizer::from_gguf(const std::string& path) {
 void Tokenizer::bpe(const std::string& chunk, std::vector<int32_t>& out) const {
     std::vector<std::string> sym;
     for (unsigned char c : chunk) sym.push_back(byte_to_uni_[c]);
-    if (pre_ == Pre::Tekken && sym.size() > 1) {         // Tekken: a piece that is a token is that token, merges or not
+    if ((pre_ == Pre::Tekken || whole_first_) && sym.size() > 1) {   // Tekken, Qwen4: a piece that is a token is that token, merges or not
         std::string whole;
         for (const auto& x : sym) whole += x;
         auto it = token_to_id_.find(whole);

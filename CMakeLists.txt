@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.24)
 if(NOT DEFINED CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type")
 endif()
-project(tierlm VERSION 0.9.7 LANGUAGES C CXX)
+project(tierlm VERSION 0.9.8 LANGUAGES C CXX)
 set(TIERLM_VERSION "${PROJECT_VERSION}" CACHE STRING "Version shown in the app")
 # A developer build (scripts\dev-update.bat passes "dev") shows which version it is a development copy of.
 if(TIERLM_VERSION STREQUAL "dev")
@@ -61,9 +61,19 @@ if(MSVC AND TIERLM_CUDA AND NOT GGML_BACKEND_DL)
   link_libraries(delayimp)
 endif()
 
-add_library(tierlm_core STATIC src/model_map.cpp src/planner.cpp src/tokenizer.cpp src/model.cpp src/mapped_file.cpp src/gguf_split.cpp src/speculate.cpp src/backends.cpp src/encoder.cpp src/vision.cpp src/image.cpp src/linktest.cpp)
+# Windows' DXGI (src/gpumem.cpp asks it how much of a card's memory is this program's own) is loaded when first asked,
+# not at start: the tools that never ask, and a run with TIERLM_ROOM_CHECK=0, stay without it.
+if(MSVC)
+  add_link_options(/DELAYLOAD:dxgi.dll)
+  link_libraries(delayimp)
+endif()
+
+add_library(tierlm_core STATIC src/model_map.cpp src/planner.cpp src/tokenizer.cpp src/model.cpp src/mapped_file.cpp src/gguf_split.cpp src/speculate.cpp src/backends.cpp src/encoder.cpp src/vision.cpp src/image.cpp src/linktest.cpp src/gpumem.cpp)
 target_include_directories(tierlm_core PUBLIC src)
 target_link_libraries(tierlm_core PUBLIC ggml)
+if(WIN32)
+  target_link_libraries(tierlm_core PUBLIC dxgi)   # (gpumem.cpp: this program's own share of a card's memory)
+endif()
 # Which NVIDIA generations this build's CUDA engine has code for, so tierlm can send a card it can't run to Vulkan
 # instead of failing (see hide_unsupported_cuda in src/backends.cpp). Unset (ggml's own default list): no check.
 if(TIERLM_CUDA AND CMAKE_CUDA_ARCHITECTURES AND NOT CMAKE_CUDA_ARCHITECTURES MATCHES "native|all")

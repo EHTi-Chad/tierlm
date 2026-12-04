@@ -261,6 +261,10 @@ struct LoadOptions {
     // RAM between steps, a few per step). Needs expert_usage. The RAM part keeps a copy of every expert (more RAM:
     // the VRAM experts are in both), so any expert can come or go without reading the file again.
     bool live_hot = false;
+    // Split context memory (0.9.8): -1 automatic (tierlm decides, see kv_split in model.cpp), 0 off (the page's setting:
+    // the layout of 0.9.7, whole layers with their keys and values move to the CPU), 1 on wherever it applies and 2 off
+    // (what Find the fastest settings measured faster for this model). TIERLM_KV_SPLIT=0/1 wins over it.
+    int kv_split = -1;
     // The SSD tier: when the weights left for RAM don't fit in it, the least-used expert layers (then, for models
     // without experts, the first layers) are read from a drive as the model needs them instead of loaded (a memory
     // map, see MappedFile). ssd_dir: the folder on the drive to use; tierlm keeps a copy of those weights there
@@ -436,6 +440,10 @@ public:
     const std::string& arch() const { return hp_.arch; }
     uint64_t weights_bytes() const { return weights_bytes_; }
     const Placement& placement() const { return place_; }
+    const std::string& kv_split_why() const { return kv_split_why_; }
+    bool kv_stream() const { return kv_stream_; }
+    uint64_t kv_streamed_bytes() const { return kv_streamed_bytes_; }   // (those keys and values, in bytes)
+    uint64_t kv_staging_bytes() const;            // the card's space a step copies them into: two pieces of the largest layer   // context memory in RAM streamed to the card (split context memory)   // the split context memory's choice, in plain words
     const EvalStats& stats() const { return stats_; }
     void reset_stats() { stats_ = EvalStats(); }
     uint64_t kv_bytes() const { return kv_bytes_; }
@@ -507,6 +515,12 @@ private:
         bool mrope = false;                      // pos holds 4 x n_tok 3-part positions
         ggml_tensor *hidden = nullptr;           // final-norm hidden states of every position (for the MTP head)
         ggml_tensor *mask_swa = nullptr;         // causal mask limited to the sliding window (models that use one)
+        // Attention in pieces (see kv_chunk_rows): the causal mask with -30000 for "not visible", one tensor a piece
+        // of mask_piece_rows cache rows (the last one shorter), [rows, n_tok]. Separate inputs, not views of one
+        // mask: the scheduler copies a view to the card at its source's stride, a whole mask a piece (64 pieces a
+        // layer: 86 GB of working memory asked for at 128K, and the split context memory gave way to whole layers).
+        std::vector<ggml_tensor*> mask_pieces;
+        int mask_piece_rows = 0;
         ggml_tensor *cells_swa = nullptr;        // with rings (swa_R_): where each token's key and value go in them
         ggml_tensor *rope_ff = nullptr;          // YaRN frequency factors (Hparams::rope_ff), as input
         ggml_tensor *h_in = nullptr;             // MTP head: the target model's hidden states, as input
@@ -535,6 +549,7 @@ private:
         ggml_tensor* routing = nullptr;          // all of them joined: [n_used, n_tok * n_layer], one read
         std::vector<std::pair<ggml_tensor*, int>> owner;   // every op tensor of each layer, with its layer
         std::vector<ggml_tensor*> cpu_ops;       // small ops that must run on the CPU (hot-expert bookkeeping)
+        std::vector<ggml_tensor*> gpu_ops;       // ops that must run on the card (attention in pieces over context memory in RAM)
         std::vector<std::pair<ggml_tensor*, int>> stream_marks;   // streamed prompt batch: each split layer's RAM experts' result, its turn
         mutable double lent_bytes = 0;           // (0.9.7) RAM weights the scheduler copies to the GPU this step, for Data movement
         // inputs made with the graph (DeepSeek V4: which ring rows and entries each step reads and writes, masks)
@@ -597,7 +612,17 @@ private:
     std::string note_path_, note_key_;           // where load noted the VRAM kept free, and this kind's line
     int vram_short_mb_ = 0;
     bool room_done_ = false, room_told_ = false; // (check_room: acted on, and said, once a load)
+    bool room_others_told_ = false;              // (check_room: other programs filling the card, said once a load)
     bool room_warm_ = false;                     // (check_room: this is load's made-up step)
+    // What other programs hold of the card, so their VRAM isn't taken for this model's working memory (see
+    // check_room): the card's used memory less this program's own (process_vram_bytes), where the system says.
+    void room_start(int need_mb, bool lower_ok); // (load: once everything is on the card)
+    bool room_others(int& others_mb) const;      // (what other programs hold now; false: not known here)
+    bool room_own_ok_ = false;                   // this program's own share of the card is known
+    int room_others0_mb_ = 0;                    // what other programs held when the load finished
+    int room_unfilled_mb_ = 0;                   // VRAM the placement left unused (a whole layer didn't fit in it)
+    int note_need_mb_ = 0;                       // what load measured this model to need free, before any "min" note
+    bool room_lower_ok_ = false, room_lowered_ = false;   // (a "min" note may be lowered; was, this load)
     std::vector<char> swap_buf_;                 // (adapt_hot: the incoming experts on their way, without a pinned one)
     ggml_backend_buffer* swap_pin_ = nullptr;    // (adapt_hot: the same in pinned memory, see there)
     size_t swap_pin_cap_ = 0;
@@ -622,6 +647,7 @@ private:
         // the width, low-rank mixing weights, and how much of the block's output each copy gets)...
         ggml_tensor *hc_a_norm = nullptr, *hc_a_down = nullptr, *hc_a_up = nullptr, *hc_a_inj = nullptr;
         ggml_tensor *hc_f_norm = nullptr, *hc_f_down = nullptr, *hc_f_up = nullptr, *hc_f_inj = nullptr;
+        ggml_tensor *hc_a_di = nullptr, *hc_f_di = nullptr;   // (newer files: down and inject in one tensor, see hc_parts)
         // SenseNova-Loop: the mHC routers before attention and before the MLP (weight [mhc n_embd, 2 mhc + mhc^2], bias)
         ggml_tensor *mhc_a_w = nullptr, *mhc_a_b = nullptr, *mhc_f_w = nullptr, *mhc_f_b = nullptr;
         // DeltaNet's projections stored as one (newer conversions): [qkv rows | gate rows], [beta rows | alpha rows]
@@ -802,6 +828,31 @@ private:
     std::vector<Layer> layers_;
     std::unique_ptr<Layer> mtp_;                 // the MTP draft block, when loaded
     std::vector<bool> layer_kv_gpu_;             // per layer: KV cache in VRAM
+    uint64_t kv_streamed_bytes_ = 0;              // split context memory: the keys and values streamed from RAM
+    std::string kv_split_why_;                    // the split context memory's choice for this load, in plain words (the page)
+    // Attention over context memory streamed from RAM works through it in pieces of this many cache rows (TIERLM_KV_CHUNK;
+    // 0: one piece), so the card copies a piece at a time into the same small space (see attn_block). Also used on every
+    // layer when TIERLM_KV_CHUNK is set, to test the pieces' sums against whole attention.
+    int kv_chunk_rows(int n_tok, int n_kv) const;
+    int kv_stream_batch_cap(int n_kv) const;      // (a prompt step's most tokens when its streamed attention is in pieces)
+    static constexpr int kKvPiecesMax = 64;       // (at most this many pieces a layer: the graph grows with them)
+    // A streamed layer's keys and values for one step, when they are this much or less, are copied to the card
+    // whole (its pieces then combine on the card, like a layer whose context memory is there); only above it is
+    // the graph cut between pieces, on the CPU, so one piece is on the card at a time. Cutting costs a round trip
+    // to the CPU a piece: a 624-token prompt step at 131,072 rows on an RTX 5090 took 4 s cut, against about 1 s
+    // for 1,024 tokens whole. 1.25 GB: every single conversation up to 256K at 16 bits (1.07 GB a layer) stays
+    // whole; 4 x 256K at 8 bits (2.28 GB) is cut.
+    static constexpr uint64_t kKvStageWhole = (uint64_t)1280 << 20;
+    // Pieces at all: only when a layer's context for the step, as the card's attention takes it whole (an 8-bit
+    // cache with 16-bit copies of itself beside it for a step of 3 or more tokens: about 3 times its size; a 16-bit
+    // one as it is), is more than this. Whole is much the faster for a prompt: each piece's softmax total costs the
+    // scores worked out a second time and several passes over them (Qwen3.8-27B Q8_K_L at 256K on an RTX 5090,
+    // past 131K rows: 656 tokens in 2.6 s in pieces, 1,024 in 0.7 s whole). 1.75 GB: one conversation up to 256K
+    // stays whole at 8 or 16 bits; 512K, or 4 x 128K, goes in pieces.
+    static constexpr uint64_t kKvWholeMax = (uint64_t)1792 << 20;
+    bool kv_chunk_any() const;                    // (may a graph use pieces at all: then it gets mask_pieces)
+    bool kv_stream_ = false;                     // TIERLM_KV_STREAM: those keys and values copied to the card each step
+    std::vector<bool> kv_ram_;                   // per layer: keys and values in RAM, the layer on the card (TIERLM_KV_RAM)
     std::vector<int> layer_dev_;                 // per layer: the GPU (index into gpus_) holding its KV cache, or -1 for RAM
     struct { int graphs = 0; double tokens = 0, prep = 0, build = 0, alloc = 0, compute = 0, out = 0; } prof_;   // TIERLM_PROFILE
     // Attention covers the cache in steps of 256 positions (the extra ones are masked out), so the graph keeps the

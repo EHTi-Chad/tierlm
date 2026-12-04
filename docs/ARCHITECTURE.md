@@ -628,6 +628,26 @@ limited by RAM speed either way. The embedding table, looked up by row rather th
   never asks for more than 2 GB above what load measured: past that it is other programs filling the card, and it
   says so instead. Not on built-in graphics (they share the system's memory). `TIERLM_WARM=0`,
   `TIERLM_ROOM_CHECK=0`, `TIERLM_ROOM_LOG=1`.
+  Other programs' VRAM is told apart from the model's own (0.9.8). Up to 0.9.7 a card that other programs filled
+  after the load (a browser's video, a game, a second tierlm) read as this model needing more kept free, and the
+  `min` note stayed for every later load with those programs long closed: on a 27B model that left 3 layers in RAM
+  and replies about 30% slower from then on. ggml only reports a card's free memory, which every program moves; on
+  Windows the system counts each program's share of each card (what Task Manager shows), and tierlm reads its own
+  through DXGI (`process_vram_bytes`, gpumem.cpp). The card's used memory less tierlm's own is what other programs
+  hold; what they took since the load is counted back in before anything is noted, from 512 MB up (a desktop's
+  windows and a browser move their share by a few hundred MB on their own: an RTX 5090 with two monitors read 2.1
+  to 2.5 GB). Programs that were already at work on the card as the model loaded don't show as a change; they show
+  in Windows' budget for tierlm, which is the card less what the others hold: with a second tierlm's 12 GB model
+  writing, a 27B model holding 24.6 GB saw its budget go from 30.0 to 17.5 GB. Holding 1 GB or more over the
+  budget counts as theirs too (alone, a program never holds more than its budget). When they fill the card,
+  tierlm says so once and nothing is noted or loaded again: Windows moves the idle program's memory off the card
+  for the one at work, so replies and long prompts are slow only until the model's memory is back, and a load
+  reads the card as free whatever the other program holds (loaded again, the model came back in the same layout
+  15 s later). Where the system doesn't say (Linux), nothing is counted back, as in 0.9.7. Everywhere, a `min` note that asks for more than the model uses comes back down by itself:
+  after a full-size prompt step, whatever is still free beyond the VRAM the placement couldn't fill and 656 MB of
+  margin (the 256 MB the made-up step wants, plus the 400 MB a real session took over it) is taken off the note
+  for the next load, never under what load itself measured. A load that finds a `min` note and no `ok` runs the
+  made-up step once to check the note that way. Notes written by 0.9.7 and before correct themselves the same way.
   The image reader counts all of that kept room as taken (0.9.6): it goes on the card only when there is room for
   it beyond the room the chat model keeps, else its weights stay in RAM with the GPU helping. Right after a load most
   of the kept room still shows as free, and an image reader put there left a long prompt short of it (or a kernel
@@ -654,6 +674,49 @@ repacked tensor. Before that change, Qwen3.8-27B Q8_0 on a 16 GB RTX 5080 with 3
 
 All three answered the same question about the prompt with the same facts. On a 16 GB RTX 5080 (Qwen3.8-27B Q8_0, 35
 layers in RAM) 0.9.6 read a 2,212-token prompt at 19 tok/s.
+
+### Split context memory (0.9.8)
+
+A dense model whose weights fit on the card but not together with its context memory (the attention layers' keys
+and values) used to lose whole layers to the CPU, and every token then waited for the CPU's layers. Now the
+placement first asks whether every layer fits without all of its context memory. If so, all weights go on the card,
+the attention layers' keys and values go on it from the last layer down while they fit, and the rest are allocated
+in pinned RAM (`Model::kv_stream_`, `kv_ram_`). Those layers still run on the card: ggml's scheduler copies their
+keys and values over for each step, and the new rows written by the step land back in RAM with the tensor they
+belong to. A short chat reads little of a long context's memory, so little is copied.
+
+Chosen automatically (`model.cpp`, before placement), on CUDA only: always when little spills (at most 1.5 GB and
+30% of the context memory); for more than that, only when the link from pinned RAM to the card measures 20 GB/s or
+more (`link_gbs`: 64 MB copies until the speed stops rising, 0.4 to 2 s, the best kept for the run). A desktop's
+PCIe 5 link measured 57 GB/s and the split won at every chat length with 70% streamed; an RTX 3070 laptop with 75%
+streamed was 2.3× faster in short chats and 17 to 26% slower past 30,000 tokens, which is why a slow link keeps
+the 0.9.7 layout. `LoadOptions::kv_split`: -1 automatic, 0 off (the Settings switch), 1 on and 2 off as **Find the
+fastest settings** measured them (it loads both layouts and saves the winner as `context_split`). `/api/info` says
+what was chosen and why (`kv_split_why`), how much is streamed and the staging area's size.
+
+**The staging area.** Copied whole, a streamed layer's keys and values need room on the card for the whole context
+of every connection (about 3× one layer's context memory with ggml's 16-bit copies for prompt steps: 7.5 GB of
+working memory at 4 × 256K on a 27B model), which pushed layers back off the card. So when a layer's context for a
+step is too much for whole attention (`kKvWholeMax`, 1.75 GB, an 8-bit or smaller cache counted 3 times; and never
+under 131,072 cache rows), attention over the cache works through it in pieces (`kv_chunk_rows`: up to 32K rows, at
+most 64 pieces): each piece is a flash attention over its rows, with its log-sum-exp taken from ggml's own operations
+(the piece's scores s and softmax p: Σp·s − Σp·log p), and two pieces combine exactly: with d the difference of
+their log-sum-exps, the result is o₂ + sigmoid(d)·(o₁ − o₂) and the new total max + log(1 + e^−|d|). A finite mask
+(−30000 for −inf) keeps a piece that a token sees nothing of from 0/0; each piece has its own small mask input (a
+view of one big mask is copied to the card at the big mask's stride, a whole mask a piece). Layers whose context
+memory is on the card go in pieces under the same rule (ggml's GPU attention otherwise turns a whole 8-bit cache
+into 16-bit copies for checks of 3 or more tokens: 2.1 GB a layer at 4 × 128K), combined on the card. A streamed
+layer's pieces combine on the card too while its context for the step is 1.25 GB or less (`kKvStageWhole`: copied
+whole, then worked through in pieces); above that (4 × 256K) the combining is pinned to the CPU, which cuts the
+graph so ggml copies one piece at a time into the same small area, and the piece's own work is pinned to the card
+(left to the scheduler it ran on the CPU, since its keys and values are views of RAM). Prompt steps are capped so a
+piece's scores stay near 128 MB. Pieces cost a prompt several times whole attention's time (each piece's scores are
+worked out a second time for its total), which is why one conversation up to 256K stays whole: Qwen3.8-27B Q8_K_L
+at 256K on an RTX 5090 read a 136,567-token prompt at 1,742 tok/s whole, and answered three facts from its start,
+middle and end; in pieces its steps past 131K rows ran at about 250 tok/s (cut on the CPU: 150), with the same
+answers. Checked on the CPU with 256-row pieces against whole attention (llama, qwen2, qwen3, mixtral, gpt-oss,
+Qwen3.5/3.8 with 8-bit and 5-bit caches, three conversations at once): within 4×10⁻⁶.
+`TIERLM_KV_SPLIT`, `TIERLM_KV_CHUNK`, `TIERLM_LINK_GBS` in TOOLS.md.
 
 ## Hot experts (adaptive tiering)
 
@@ -1046,10 +1109,20 @@ guessing makes checks cheap only when most experts are in VRAM, so a split that 
 it (0.8.5). Without a draft block, an MoE model whose experts are split tries guessing from its VRAM experts (3,
 4 and 6 guesses; 0.9.0). The busiest-experts split is measured on a load that can follow the conversation, with
 following held off (`Model::set_live_frozen`), and the following split right after, without loading again (0.9.0; a
-big model takes minutes to load; `TIERLM_TUNE_SEPARATE=1` loads them separately to compare). Its tok/s comes from
-three short test questions, so chats run faster or slower than it depending on the text; what it is for is ranking
-the settings. The **Benchmark** in the side menu measures
-the same way. (Before 0.5.1 it generated a fixed text greedily, which overstated chat speed by a quarter to a third;
+big model takes minutes to load; `TIERLM_TUNE_SEPARATE=1` loads them separately to compare).
+
+Since 0.9.8 a setting is measured where replies are really written (`measure_profile` in server.cpp), not on short
+questions in an empty chat: a conversation of about 2,000 tokens (code to keep in mind, an answer), then a request
+for code, timed for about 4 s, and the same with a request for plain text. Both matter: with speculative decoding
+code is written faster than text, and a model writes slower the more conversation its attention reads (a model
+whose context memory is partly in RAM most of all). A setting's number is the two together; one that runs under
+half the best so far after its first span is dropped there. The winner is timed twice more, at the start of a chat
+and (where prompts are read at 1,300 tok/s or more) 8,000 tokens in, so the result tells how the speed changes over
+a chat from measurements only. Each span is timed as the chat times a reply (the same generate, sampling and
+packing of each word), from its 9th token on, since a real reply's hundreds of tokens outweigh its first few.
+Where prompts are read under 300 tok/s the conversation is 1,000 tokens, so reading it doesn't take longer than
+the measuring. The page's note about a slow reply compares it with a line through the measured points at the
+reply's own place in the chat. The **Benchmark** in the side menu still answers three short questions. (Before 0.5.1 it generated a fixed text greedily, which overstated chat speed by a quarter to a third;
 part of that gap was the chat reading each layer's experts back from the GPU separately, now one read per token.)
 
 ## CPU and GPU at the same time

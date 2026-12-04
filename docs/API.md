@@ -115,16 +115,32 @@ in one reply are returned together. tierlm never runs a tool itself: the app doe
 
 A thinking model's reasoning is sent apart from the answer, as `reasoning_content` (in the message, or in the
 stream's deltas), the way LM Studio, llama.cpp and DeepSeek do, so an app that shows `content` shows just the answer;
-a reply cut off by `max_tokens` while still thinking has an empty `content`. An app that sends the reasoning back keeps
-the model's memory of the conversation exact. Streamed, the answer text arrives as it is written and tool calls
-arrive whole in one chunk at the end.
+a reply cut off by `max_tokens` while still thinking has an empty `content`. Streamed, the answer text arrives as it
+is written and tool calls arrive whole in one chunk at the end.
+
+**Thinking an app leaves out can be put back (since 0.9.8, off by default).** Most apps send earlier replies back
+with only their `content`. The model then reads its own replies with the reasoning gone: not what it wrote (Qwen3.8
+and Qwen4 were trained with it there; their templates write every earlier reply's reasoning), and not what the cache
+holds for the last reply, which is read again with every request. With `POST /api/network {"api_keep_thinking": true}`
+(the API panel's checkbox) tierlm remembers the reasoning of the replies it wrote (in memory only, the latest 2,048
+replies, 16 MB at most, forgotten when another model is loaded) and puts it back into an `assistant` message that
+comes without any. A reply is recognised by the message before it, its text and its tool calls (text without the
+whitespace at its ends, arguments as JSON values); one the app changed is used as the app sent it, and so is one that
+comes with `reasoning_content` or a `<think>` block of its own. Measured on Qwen4-35B-A3B (RTX 5090, thinking on,
+five puzzle questions in one chat, three chats each way): on, a request read 49 to 80 new prompt tokens, its
+question; off, 190 to 469, the last answer again and the question. The cost is context: the reasoning stays in the
+conversation (3,548 tokens in the fifth prompt against 1,280), which is why it is a choice.
 
 **Thinking on or off.** For models whose chat template can switch it (Qwen3 and later), the page's Settings set it for
 the model (saved with its settings), and that applies to apps too. A request can choose for itself with
 `"chat_template_kwargs": {"enable_thinking": false}` (as for vLLM and llama.cpp), `"enable_thinking": false`, or
 `"think": false` (as for Ollama). gpt-oss always reasons; `"reasoning_effort": "low" | "medium" | "high"` sets how
-much (`"none"` turns thinking off for the other models). `GET /api/info` says `think_switch`, `thinking` and
-`reasoning_effort`; `POST /api/thinking {"thinking": false}` or `{"effort": "low"}` sets the model's default (on this
+much (`"none"` turns thinking off for the other models). Qwen4 (since 0.9.8) has four levels, which its chat format
+names in the system turn: `"reasoning_effort": "off" | "low" | "high" | "xhigh"` (`"none"` counts as off, `"medium"`
+as high, `"max"` as xhigh; a request that only turns thinking on gets the level saved for the model, high unless
+changed). `GET /api/info` says `think_switch`, `thinking`, `reasoning_effort` (gpt-oss) and `think_level` (Qwen4:
+`off`, `low`, `high` or `xhigh`; empty for other models); `POST /api/thinking {"thinking": false}` or
+`{"effort": "low"}` (Qwen4: `{"thinking": true, "effort": "xhigh"}`) sets the model's default (on this
 computer only).
 
 Coding agents send long prompts (opencode's instructions and tool list are about 11,000 tokens): load the model
@@ -283,7 +299,8 @@ loaded), `vision_file`, `vision_device` and `image_tokens` (most image words per
 While a reply is streaming or a model is loading, `/api/info` returns the last known details with
 `"busy": true` and `waiting` (requests in line) instead of waiting. It also gives `ram_free` (system RAM free, bytes) and `tuned_tps`
 (what **Find the fastest settings** measured for this model on this PC, 0 if never run): the page uses them to say
-when a reply was much slower than that, and why it probably was.
+when a reply was much slower than that, and why it probably was. Since 0.9.8 also `tuned_profile` (see
+`/api/autotune`): the page compares a reply with what was measured for its place in the chat.
 Since 0.8.7 also `prompt_cache` (`files`, `bytes`, `limit_bytes`, `min_tokens`: the openings saved on the drive, see
 ARCHITECTURE.md) and `ram_short` (true when the model was loaded with less RAM free than it keeps there, so the system
 will page and replies will be slow), with `ram_need_at_load` and `ram_free_at_load` in bytes.
@@ -432,12 +449,19 @@ Any loaded model is freed first. The settings are saved for this model. Returns
 ### POST /api/autotune
 
 Finds the fastest settings for a model on this PC. The body is the same as `/api/load`, plus the chat's sampling
-(`temperature`, `top_k`, `top_p`, `min_p`, `repeat_penalty`), which every measurement uses: each one answers two
-questions exactly as `/api/chat` would. The reply is a stream of
+(`temperature`, `top_k`, `top_p`, `min_p`, `repeat_penalty`), which every measurement uses. Since 0.9.8 each setting
+is measured about 2,000 tokens into a chat (a conversation that long, then a request for code, and again with a
+request for plain text; about 4 s of writing each, timed as `/api/chat` times a reply), and its `tps` is the two
+together. The reply is a stream of
 server-sent events: `{"type":"status","text":"Measuring experts in RAM"}` while it works,
 `{"type":"result","label":"GPU + RAM, experts in RAM, 6 CPU threads, no speculative decoding","tps":17.0}` for each measurement (the label lists every setting it was measured with), then
 `{"type":"done","tps":22.3,"settings":{...},"results":[...]}` with the settings it saved for the model (`split_mode`,
-`threads`, `speculative`, `draft_max`, `hot_experts`, `live_experts`), or `{"type":"error","message":"..."}`. The model stays loaded with the winner.
+`threads`, `speculative`, `draft_max`, `hot_experts`, `live_experts`, and `context_split` `"on"` or `"off"` where the
+split context memory was measured against whole layers), or `{"type":"error","message":"..."}`. The model stays loaded with the winner.
+`done` also has `profile` (0.9.8, saved in the model's `tuned` too): the winner's speeds across a chat, all measured:
+`code_tps` and `text_tps` at `at` tokens into a chat, `start_tps` (code at the start of a chat), `far_tps` at `far_at`
+tokens (only where prompts are read at 1,300 tok/s or more), `prompt_tps`, and the ms per token and chat lengths
+behind them (`code_ms`, `text_ms`, `code_at`, `start_ms`, `start_at`, `far_ms`, `far_at_exact`).
 
 ### POST /api/bench
 
@@ -538,8 +562,11 @@ asks Hugging Face's public API through curl (Windows 10 and 11 include it). On t
   folder (next to it, whichever folder is chosen for browsing), in `owner\name\`. Sizes and checksums come from Hugging Face, not the request. Each file goes to a `.part` name that
   continues where it left off after an interruption, is checked against Hugging Face's SHA-256, then gets its name.
   One download at a time (409 while one runs); 507 when the drive hasn't room.
-- `GET /api/hf/download`: `{"state": "idle|downloading|done|cancelled|error", "id", "error", "files": [{"path", "size", "done", "state"}], "done", "total", "folder"}`.
-- `POST /api/hf/cancel`: stops it; what was downloaded is kept.
+- `GET /api/hf/download`: `{"state": "idle|downloading|paused|done|cancelled|error", "id", "error", "files": [{"path", "size", "done", "state"}], "done", "total", "folder"}`.
+- `POST /api/hf/pause` (0.9.8): stops it and keeps what it has, the unfinished files as `<name>.part`. Posting the
+  same `/api/hf/download` again resumes from there.
+- `POST /api/hf/cancel`: stops it and deletes its unfinished `.part` files (a paused download's too); files that
+  finished are kept.
 
 `TIERLM_HF_BASE` (tests) points all of this at another address in place of `https://huggingface.co`.
 
@@ -574,6 +601,14 @@ sends `{"type": "reloading", "name", "minutes"}`. While it's put away, `/api/inf
 - `POST /api/idle` `{"minutes": N}`: the time (0: never, the default; the page's **Put the model away** setting). This computer
   only. `/api/info` gives it as `idle_eject_min`, and `idle_fixed: true` when `--idle-eject` set it.
 - `POST /api/reload`: load the put-away model now (the page sends it when it's opened). `{"ok": true, "loaded"}`.
+
+### Split context memory
+
+`POST /api/kv-split` `{"kv_split": "auto" | "off"}`: the page's **Split context memory** setting, for every model, from its next
+load. This computer only. `auto` (the default) keeps every layer on the card and streams the context memory that doesn't fit
+from RAM where tierlm judges it faster on this PC; `off` keeps the layout of 0.9.7. `/api/info` gives the setting as
+`kv_split`, and with a model loaded, `kv_split_why`: what was chosen for that model and why, in plain words.
+`TIERLM_KV_SPLIT=0` or `=1` wins over the setting (see TOOLS.md).
 
 ### POST /api/chat
 
@@ -750,6 +785,8 @@ context, return an error instead of making it fit. On by default since 0.8.8: ti
 earlier messages (a file written into a tool call, a long tool result, an earlier reply), keeping their start and end
 with a note of how much was left out, and only then leaves out the oldest messages; the system message and the last
 message stay whole. Off: the app gets an error, for coding agents that compact their conversations themselves. And/or
+`{"api_keep_thinking": true}` (0.9.8): put the model's thinking back into earlier replies an app sends without it
+(see Tool calling above; off by default). And/or
 `{"api_tools_notice": false}`: don't add a note to replies when an app's instructions and tool descriptions take more
 than a quarter of the context (on by default since 0.8.8; once an hour per device, only on replies without tool
 calls, /v1/chat/completions only; the window says it either way). Only accepted from this computer. Returns the same as `GET /api/network`.

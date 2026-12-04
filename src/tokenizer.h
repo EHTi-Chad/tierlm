@@ -64,6 +64,7 @@ private:
     enum class Kind { Bpe, Spm, Wpm } kind_ = Kind::Bpe;
     bool lowercase_ = true;                                     // WordPiece: uncased vocabulary (lower case, no accents)
     enum class Pre { Gpt2, Llama3, Qwen2, Qwen35, O200k, Kimi, DeepseekV3, Tekken } pre_ = Pre::Gpt2;   // how BPE text is split before merging
+    bool whole_first_ = false;                       // (BPE: a piece that is a token is that token, as tiktoken reads it)
     bool add_space_prefix_ = true, add_bos_ = false;                              // SentencePiece: " " before the text
     std::vector<float> score_;                                  // SentencePiece merge scores
     std::string chat_template_;

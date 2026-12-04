@@ -57,6 +57,7 @@ inline json normalize_messages(const json& in) {
             text = "<think>\n" + m["reasoning_content"].get<std::string>() + "\n</think>\n\n" + text;
         json o = {{"role", role}, {"content", text}};
         if (!images.empty()) o["images"] = images;
+        if (role == "tool" && m.contains("tool_call_id") && m["tool_call_id"].is_string()) o["tool_call_id"] = m["tool_call_id"];
         if (role == "assistant" && m.contains("tool_calls") && m["tool_calls"].is_array()) {
             json calls = json::array();
             for (const auto& tc : m["tool_calls"]) {
@@ -64,6 +65,7 @@ inline json normalize_messages(const json& in) {
                 if (!f.is_object()) continue;
                 json args = f.contains("arguments") ? f["arguments"] : json::object();
                 json call = {{"name", f.value("name", std::string())}};
+                if (tc.is_object() && tc.contains("id") && tc["id"].is_string()) call["id"] = tc["id"];   // (Qwen4 orders results by it)
                 if (args.is_string()) {                            // as sent: keeps the order the model wrote them in
                     call["arguments_json"] = args;
                     json p = json::parse(args.get<std::string>(), nullptr, false);

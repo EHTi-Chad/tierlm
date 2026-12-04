@@ -16,6 +16,7 @@
 
 #include "agent.h"
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -132,6 +133,86 @@ inline std::string prompt(const json& messages, const ojson& tools, int think, c
         }
     }
     return s + "<|im_start|>assistant\n" + (think == 0 ? "<think>\n\n</think>\n\n" : "<think>\n");
+}
+
+// ---- Qwen4 (Qwen4-35B-A3B) ----
+// Its template (tests/qwen4.jinja, the one in the GGUF files; checked by tests/qwen_chat_test.py) writes:
+//   - always a first system turn, "Reasoning effort is set to <xhigh|high|low|off>." and, with tools, their
+//     descriptions after a blank line;
+//   - system and user messages as they come (not trimmed), each its own turn, a "developer" message as system;
+//   - an assistant turn as "<think>" + its reasoning + "</think>" + its text + its tool calls, reasoning and text
+//     trimmed, nothing between the parts;
+//   - a tool result as its own "tool" turn, a newline after its text. Results that follow one reply are put in the
+//     order of that reply's calls when every one names a call of it (tool_call_id); else left as they came;
+//   - the reply starts "<think>", closed at once ("<think></think>") when the effort is off.
+inline bool is_qwen4(const std::string& ct) {
+    return ct.find("<|im_start|>") != std::string::npos && ct.find("'Reasoning effort is set to ' + effort") != std::string::npos &&
+           ct.find("'<think>' + reasoning + '</think>' + content") != std::string::npos;
+}
+
+// effort: "xhigh", "high", "low" or "off" (anything else: high, the model's default)
+inline std::string prompt4(const json& messages, const ojson& tools, const std::string& effort_in) {
+    const std::string effort = effort_in == "xhigh" || effort_in == "low" || effort_in == "off" ? effort_in : "high";
+    std::string s = "<|im_start|>system\nReasoning effort is set to " + effort + ".";
+    if (tools.is_array() && !tools.empty()) {
+        s += "\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function "
+             "signatures within <tools></tools> XML tags:\n<tools>\n";
+        for (const auto& t : tools) {                              // (each as {"type": "function", "function": {...}})
+            if (t.is_object() && t.value("type", std::string()) == "function" && t.contains("function")) s += agent::pyjson(t);
+            else {
+                ojson w = ojson::object();
+                w["type"] = "function";
+                w["function"] = agent::tool_function(t);
+                s += agent::pyjson(w);
+            }
+            s += "\n";
+        }
+        s += "</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n"
+             "<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>";
+    }
+    s += "<|im_end|>\n";
+    std::vector<std::string> call_ids;                             // the last assistant turn's calls, in order
+    for (size_t i = 0; i < messages.size(); ++i) {
+        const json& m = messages[i];
+        const std::string role = m.value("role", std::string("user"));
+        if (role == "assistant") {
+            std::string reasoning, text;
+            split_reply(m, reasoning, text);
+            s += "<|im_start|>assistant\n<think>" + reasoning + "</think>" + text;
+            call_ids.clear();
+            if (m.contains("tool_calls") && m["tool_calls"].is_array()) {
+                for (const auto& c : m["tool_calls"])
+                    if (c.is_object() && c.contains("id") && c["id"].is_string()) call_ids.push_back(c["id"].get<std::string>());
+                if (!m["tool_calls"].empty() && !agent::has_tool_call(text)) {
+                    for (const auto& c0 : m["tool_calls"]) {      // (one after the other, nothing between them)
+                        const std::string one = agent::render_tool_calls(agent::ToolFmt::QwenXML, json::array({c0}), false);
+                        s += one;
+                    }
+                }
+            }
+            s += "<|im_end|>\n";
+        } else if (role == "tool") {
+            size_t e = i;
+            while (e < messages.size() && messages[e].value("role", std::string()) == "tool") ++e;
+            std::vector<std::pair<int, size_t>> run;              // (place among the calls, index)
+            bool resolved = true;
+            for (size_t k = i; k < e; ++k) {
+                int at = -1;
+                const std::string id = messages[k].value("tool_call_id", std::string());
+                if (messages[k].contains("tool_call_id") && messages[k]["tool_call_id"].is_string())
+                    for (size_t q = 0; q < call_ids.size() && at < 0; ++q) if (call_ids[q] == id) at = (int)q;
+                if (at < 0) resolved = false;
+                run.push_back({at, k});
+            }
+            if (resolved) std::stable_sort(run.begin(), run.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            for (const auto& [at, k] : run) s += "<|im_start|>tool\n" + messages[k].value("content", std::string()) + "\n<|im_end|>\n";
+            i = e - 1;
+        } else {
+            s += "<|im_start|>" + (role == "system" || role == "developer" ? std::string("system") : std::string("user")) + "\n" +
+                 m.value("content", std::string()) + "<|im_end|>\n";
+        }
+    }
+    return s + "<|im_start|>assistant\n<think>" + (effort == "off" ? "</think>" : "");
 }
 
 }  // namespace qwen

@@ -40,6 +40,93 @@ experts. tierlm runs Unsloth's files and llama.cpp's layout (`inkling2_loop`), w
 
 Thinking off, measured on finished replies of up to 500 tokens of C++. Next for both: reading images.
 
+### New in 0.9.8: Qwen4-35B-A3B, every layer stays on the card when the context memory doesn't fit, a new way to find the fastest settings, pause and resume downloads
+
+- **Qwen4-35B-A3B.** Unsloth's GGUF files load as they are, with the model's MTP draft file (speculative decoding)
+  and its vision file. The files keep each stream mixer's two weight tables in one tensor, which 0.9.7 didn't read
+  ("missing tensor blk.0.hc_attn_down.weight"). Its chat format is its own and is written as the template in the
+  files writes it (checked character for character, `tests/qwen_chat_test.py`): a reasoning effort named at the top
+  of every conversation, **off, low, high or extra high** (the Thinking setting; `reasoning_effort` for apps), its
+  tool calls, and tool results matched to their calls. On an RTX 5090 32 GB (Ryzen 9 9950X3D, 64 GB DDR5-6000,
+  Windows 11) with UD-Q8_K_XL (62.3 GB), a 131,072-token context with 16-bit context memory, experts in RAM with the
+  VRAM experts following the conversation, 4 CPU threads, 2 guesses ahead and prompt lookup (what Find the fastest
+  settings chose): a C++ program with thinking on High, 7,456 tokens to its end, at **114.6 tok/s**; Find the fastest
+  settings measured 96.2 tok/s for code and 94.1 for plain text 2,000 tokens into a chat; a 9,157-token prompt was
+  read at 4,432 tok/s; a 1920 x 1440 image (2,028 image words) in 0.66 s.
+- **An app can leave the model's thinking out and the model still gets it (a choice, off by default).** Most apps
+  send a thinking model's earlier replies back without their reasoning, where Qwen3.8 and Qwen4 were trained with it
+  in place. With the API panel's new setting tierlm remembers what the model wrote and puts it back; the cost is the
+  room that reasoning takes in the context. Details in [docs/API.md](docs/API.md).
+- **Split context memory: a dense model that only just misses the card keeps every layer on it.** Up to 0.9.7, when
+  a model and its context memory didn't both fit in VRAM, whole layers moved to the CPU, and a dense model then ran
+  at the CPU's pace. Now every layer stays on the card with as much context memory beside it as fits; only the rest
+  waits in pinned RAM and is copied to the card for each step. Measured against the 0.9.7 layout on the same model,
+  settings and replies (512-token replies to a code review, speculative decoding, 8-bit context memory):
+
+  | PC and model | Chat length | 0.9.7 layout | Split |
+  |---|---|---|---|
+  | RTX 5080 16 GB, Ryzen 7 9800X3D, 32 GB. Qwen3.8-27B Q3_K_S (12.6 GB), 64K context, 0.29 GB streamed | 2,600 tokens | 36.6 to 39.3 tok/s | **74.1 to 76.0** |
+  | | 17,600 | 29.8 | **58.2** |
+  | | 44,400 | 27.8 | **55.5** |
+  | The same, 128K context, 3.4 GB streamed | 2,600 | 23.6 to 25.0 | **76.5 to 78.0** |
+  | | 17,600 | 18.7 | **55.7** |
+  | | 44,400 | 15.8 | **41.7** |
+  | | 86,800 | 10.6 | **28.5** |
+  | RTX 5090 32 GB, Ryzen 9 9950X3D, 64 GB DDR5-6000. Qwen3.8-27B UD-Q8_K_L (29 GB), 128K context, 1.1 GB streamed | 2,600 | 51.4 to 56.2 | **86.4 to 102.1** |
+  | | 17,600 | 45.4 | **80.5** |
+  | | 44,400 | 44.0 | **66.5** |
+  | | 86,800 | 24.5 | **43.4** |
+
+  In a chat on the RTX 5080: Qwen3.8-27B UD-Q3_K_XL at 128K with a 16-bit context memory wrote an 8,346-token reply
+  at **106.8 tok/s**, against 9.5 with the 0.9.7 layout. On the RTX 5090: Qwen3.8-27B UD-Q8_K_L at 256K (6.9 GB of
+  context memory streamed) wrote a 6,923-token reply at **102.6 tok/s**; whole layers measured 10.0.
+  tierlm uses the split on its own only where it wins: on NVIDIA cards (CUDA), always when little spills (at most
+  1.5 GB and 30% of the context memory), and for more than that only when the link from RAM to the card measures 20
+  GB/s or more at load. Elsewhere the 0.9.7 layout stays: on an RTX 3070 laptop with 75% of the context memory
+  streamed, the split was 2.3× faster in short chats and 17 to 26% slower past 30,000 tokens, so it isn't chosen
+  there. **Settings → Split context memory** turns it off for every model (Off: as in 0.9.7), and Model info says
+  what was chosen for the loaded model and why, with the amounts and the link's speed.
+- **A fixed staging area for the context memory in RAM.** The copy space on the card used to grow with context ×
+  connections (7.5 GB at 4 × 256K), so many connections fell back to whole layers. Attention now works through the
+  context in RAM in pieces that pass through one small area, and the pieces combine exactly, so answers don't
+  change. Qwen3.8-27B UD-Q8_K_L on the RTX 5090 with 4 connections × 256K: every layer on the card, 36.5 GB of
+  context memory in RAM streamed through a 143 MB staging area. One reply **75.0 tok/s**; four at once 23.4 to 26.0
+  each (about 101 in all); an 87,000-token prompt read at 2,239 tok/s. Before: 9.4 tok/s alone, 3.0 to 3.5 each at
+  once. The staging area is its own part of the VRAM bar.
+- **Find the fastest settings measures a new way.** One number was never right for every reply: with speculative
+  decoding code is written faster than plain text, and every model writes slower the longer the chat is. Settings
+  are now measured where replies are really written, about 2,000 tokens into a chat: a reply of code and one of
+  plain text, about 4 seconds each, timed the way the chat times a reply. The winner is measured once more over
+  longer replies, two of each kind, and is also timed at the start of a chat and, where prompts are read fast
+  enough, 8,000 tokens in. The result gives the speed for code and for
+  text, and how it changes over a chat, all measured; the note about a slow reply compares it with what was measured
+  for its place in the chat. It also stops measuring a setting that runs under half the best so far (a run on an
+  RTX 5080 had spent 20 minutes on 5 tok/s settings), measures the split context memory and whole layers as two
+  choices and saves the winner, skips CPU-thread tests when the CPU has no layers, and says why when it recommends
+  fewer connections than asked for.
+- **VRAM kept free no longer grows because of other programs.** tierlm remembers how much VRAM each model needs
+  free for the GPU's working memory. A card that other programs filled after the load (a browser's video, a second
+  tierlm) read as the model needing more, and the higher value stayed for every later load: on a 27B model that
+  left 3 layers in RAM and replies about 30% slower from then on. On Windows tierlm now reads its own share of the
+  card from the system, and what Windows leaves for it, so other programs' VRAM is told apart from the model's
+  own: when they fill the card, tierlm says so and nothing is remembered. A remembered value that keeps more
+  free than a full prompt step uses comes back down by itself, including values 0.9.7 saved.
+- **Faster attention on the CPU** for layers whose context memory is in RAM (ggml change 8, in
+  [docs/GGML_CHANGES.md](docs/GGML_CHANGES.md)): a check over a 44,000-token chat went from 104 to 65 ms.
+- **Intel graphics through Vulkan keep a 16-bit context memory.** An 8-bit one gave garbage replies on an Intel Arc
+  140V.
+- **Several people at once on a 16 GB card.** RTX 5080 (Ryzen 7 9800X3D, 32 GB RAM), Qwen3.6-35B-A3B Q6_K (28.5
+  GB), 4 connections × 128K, 8-bit context memory, experts in RAM with the VRAM experts following the conversation.
+  Two PCs asking at the same moment got **37.7 and 39.8 tok/s** (replies of 3,210 and 3,906 tokens), about 77.5
+  together; one alone 68.2.
+- **A 122 GB model on one card.** RTX 5090 (Ryzen 9 9950X3D, 64 GB RAM), Qwen3.8 Flash-Next Q4_K_M (122.2 GB),
+  128K context, 8-bit context memory, 12 threads, experts in RAM with the VRAM experts following the conversation,
+  35.2 GB read from the SSD: a 5,020-token reply at **51.2 tok/s**.
+- **Downloads pause and resume.** A paused download keeps its partial files; Cancel deletes them.
+- **The benchmark page** skips its long tests on a setup that writes under 10 tok/s (they took 40 minutes), and
+  names the split context memory in its results. **Copy one line** shows the context for each connection and how
+  many replies were being written at once.
+
 ### New in 0.9.7: dense models half in RAM read prompts up to 33× faster, Inkling 2 writes faster at long context, see what moves between RAM and the card
 
 - **Dense models that don't fit in VRAM read long prompts on the card.** Split by whole layers, the layers in RAM used
@@ -860,13 +947,15 @@ to send one in, start tierlm with `start-tierlm-with-log.bat` and attach the new
 | Gemma 4 (`gemma4`: E2B, E4B, 26B-A4B, 31B), text | **new in 0.9.1**: model math checked against Hugging Face's own code (all four layouts: shared caches, per-layer inputs, the 26B's experts), chat format with thinking on or off and its own tool calls; E4B Q4_K_M (210-250 tok/s) and 26B-A4B UD-Q4_K_M (180-190 tok/s) on an RTX 5090 (Ryzen 9 9950X3D, 64 GB DDR5), all in VRAM; the 31B not yet |
 | Inkling 2 (`inkling2_loop`, and Unsloth's `inkling2` files), text | **early, since 0.9.4**: model math checked against Hugging Face's own code (the loop, attention over the depth, relative-position attention, both GGUF layouts, BF16 and NVFP4 experts with their scales); Unsloth's Inkling-2-Mini-UD-Q8_K_XL all in VRAM on an RTX 5090 (80.4 tok/s at 64K context, 0.9.5); its chat format with thinking on and off and its own tool calls; images not yet |
 | SenseNova-Loop (`sensenova_loop`), text | **new in 0.9.5**: model math checked against SenseNova's own Hugging Face code (the loop, mHC's two streams, the MTP block); the official SenseNova-Loop-9B GGUF files: Q8_0 and BF16 on an RTX 5090, Q4_K_M on an RTX 3070 laptop, all in VRAM; images not yet |
+| Qwen4-35B-A3B (`qwen4exp`) | **new in 0.9.8**: Unsloth's files (the stream mixers' joined weights, checked on a tiny test model against Hugging Face's code), its chat format with four reasoning efforts and tool calls checked against the template in the files, its MTP draft file and its vision file; UD-Q8_K_XL (62.3 GB) on an RTX 5090 with 64 GB RAM at 114.6 tok/s over a 7,456-token reply |
 | Qwen3.8 Flash-Next (`qwen4exp`) | model math checked against Hugging Face's own code (hyper-connections, the n-gram embedding, sparse attention past 2,048 tokens, the MTP draft block), text only for now; the real 120 GB Q4_K_M with Unsloth's MTP file at 80.3 tok/s in a chat (88.8 in Find the fastest settings) on an RTX 5090 with 64 GB RAM, with its n-gram table on the SSD tier; UD-IQ3_XXS (77.9 GiB) at 94.8 tok/s on the same PC (Ryzen 9 9950X3D, 64 GB DDR5-6000, VRAM experts following the conversation, 4 guesses, temperature 0.7; 0.8.7) |
 
 Embedding models (loaded next to a chat model): BERT-style (`bert`: bge, all-MiniLM, e5) and Nomic
 (`nomic-bert`: nomic-embed-text v1, v1.5), model math and tokenizer verified; nomic-embed-text v1.5 runs on real weights.
 
 Images: Qwen3.5 / 3.6 with their `mmproj` vision file (`qwen3vl_merger`), checked against Hugging Face's code and
-tested with Qwen3.5-9B (RTX 3070 laptop) and Qwen3.6-35B-A3B (RTX 5090).
+tested with Qwen3.5-9B (RTX 3070 laptop) and Qwen3.6-35B-A3B (RTX 5090); Qwen3.8 Flash-Next and Qwen4-35B-A3B with
+theirs (RTX 5090).
 
 GLM-4.7-Flash files are DeepSeek V2's layout (`deepseek2`, above), with GLM's own chat format and tool calls (0.9.4).
 Not yet: Phi, GLM-4.5 / 4.6 (`glm4moe`), MiniMax and others; Gemma's images and audio. Nemotron 3.5 (Mamba-2 and LatentMoE) is in since 0.8.8, checked on a tiny test model and on the real Bolt 74B-A9B file (RTX 5090, 137-147 tok/s). The setup screen says which
@@ -985,9 +1074,11 @@ Details and options: [docs/TOOLS.md](docs/TOOLS.md).
 - [x] DeepSeek V4 Flash, early (0.9.0)
 - [x] DeepSeek V4: its stream mixing on the GPU (ggml's fused hyper-connection ops)
 - [ ] DeepSeek V4: tool calls in its own format
-- [ ] Find the fastest settings from a step's measured cost and how often guesses land over a whole reply (0.9.8)
-- [ ] Block drafters (DFlash, DSpark and the like) found and fetched with their model and used only where they're faster (0.9.8)
-- [ ] Inkling 2: flash attention for prompts (0.9.8)
+- [x] Find the fastest settings measured where replies are written: code and plain text, 2,000 tokens into a chat (0.9.8)
+- [x] Qwen4-35B-A3B, with its draft file, its vision file and its four reasoning efforts (0.9.8)
+- [x] Split context memory: every layer on the card when only the context memory doesn't fit (0.9.8)
+- [ ] Block drafters (DFlash, DSpark and the like) found and fetched with their model and used only where they're faster
+- [ ] Inkling 2: flash attention for prompts
 
 ## Credits and licence
 
