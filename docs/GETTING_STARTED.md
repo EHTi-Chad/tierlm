@@ -10,9 +10,11 @@ OLMoE) but not yet everything on Hugging Face. See [Supported models](#supported
 - **Windows 10 or 11, 64-bit**, on any 64-bit Intel or AMD processor. tierlm uses the fastest instructions your
   CPU has (the hardware card says which: AVX-512 on a Ryzen 7000/9000, AVX2 on most PCs from 2015 on).
 - **System RAM: at least 32 GB** to run models bigger than your GPU, which is what tierlm is for; **64 GB or
-  more is recommended**. The model must fit in GPU memory and RAM together, with about 8 GB to spare for Windows
-  and your other apps (8 GB GPU + 32 GB RAM: models up to about 30 GB; 8 GB + 64 GB: about 60 GB; 32 GB + 64 GB:
-  about 85 GB). Small models that fit in the GPU run with less.
+  more is recommended**. Models up to the size of GPU memory and RAM together, less about 8 GB for Windows and your
+  other apps, run entirely from memory, which is fastest (8 GB GPU + 32 GB RAM: models up to about 30 GB; 8 GB +
+  64 GB: about 60 GB; 32 GB + 64 GB: about 85 GB). Bigger models run too: tierlm keeps the parts they use least on
+  an SSD and reads them as needed, more slowly ([the SSD tier](#models-bigger-than-your-ram-the-ssd-tier)). Small
+  models that fit in the GPU run with less RAM.
 - **Disk space** for the models you download (1 to 60 GB each) plus about 1 GB for tierlm.
 - **Optional: a GPU** for much faster replies: NVIDIA GeForce, Intel Arc (including the built-in Arc graphics in
   Core Ultra laptops) or AMD Radeon. tierlm picks the fastest engine it has by itself: CUDA on NVIDIA RTX cards

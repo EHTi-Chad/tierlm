@@ -897,12 +897,14 @@ model in system RAM, automatically. On a laptop RTX 3070 with 8 GB, the 14.7 GB 
 
 - **Windows 10 or 11, 64-bit**, on any 64-bit Intel or AMD processor. tierlm picks the fastest code your CPU
   supports when it starts, from plain x86-64 up to AVX2, AVX-512 (Ryzen 7000/9000, Intel workstation chips) and AMX.
-- **System RAM: at least 32 GB** to run models bigger than your GPU; **64 GB or more is recommended**. The
-  model has to fit in GPU memory and RAM together, with about 8 GB left over for Windows and your other apps.
+- **System RAM: at least 32 GB** to run models bigger than your GPU; **64 GB or more is recommended**. Models up
+  to the size of GPU memory and RAM together, less about 8 GB for Windows and your other apps, run entirely from
+  memory, which is fastest (the table below). Bigger ones run too, with the parts used least read from an SSD as
+  needed, more slowly (the SSD tier: a 120 GB model on 32 GB of VRAM and 64 GB of RAM).
 - **A GPU** (optional, but much faster): an NVIDIA GeForce RTX card, Intel Arc or AMD Radeon. Without one,
   tierlm runs on the CPU.
 
-| GPU memory | RAM | Biggest model, roughly |
+| GPU memory | RAM | Biggest model all in memory, roughly |
 |---|---|---|
 | 8 GB | 32 GB | about 30 GB |
 | 8 GB | 64 GB | about 60 GB |
