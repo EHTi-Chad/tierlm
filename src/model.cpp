@@ -348,14 +348,16 @@ void Model::check_room(int n_tok) {
     // load is left out the same way below.
     int others_now = 0, others_since = 0;
     if (room_own_ok_ && room_others(others_now)) others_since = others_now - room_others0_mb_;
-    const int others_mb = std::max(0, others_since);
+    // (their share moves by a few hundred MB on its own, a desktop's windows and a browser: under 512 MB it isn't
+    // counted back, so a model that really outgrew its room is never excused by it)
+    const int others_mb = others_since >= 512 ? others_since : 0;
     const int free_mb = real_free_mb + others_mb;
     static const bool log_all = std::getenv("TIERLM_ROOM_LOG") != nullptr;
     if (!room_told_ || log_all) {
         room_told_ = true;
         std::fprintf(stderr, "VRAM: %d MB of the card free after a %d-token prompt step (%d MB kept free at load", real_free_mb,
                      n_tok, place_.vram_reserve_mb);
-        if (room_own_ok_ && (others_mb >= 64 || log_all)) std::fprintf(stderr, "; other programs hold %d MB, %d more than at the load", others_now, others_since);
+        if (room_own_ok_ && (others_mb > 0 || log_all)) std::fprintf(stderr, "; other programs hold %d MB, %d more than at the load", others_now, others_since);
         std::fprintf(stderr, ")\n");
     }
     // A "min" note that asks for more than this model uses: after a full-size prompt step, what's still free beyond

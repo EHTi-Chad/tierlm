@@ -4037,25 +4037,29 @@ int main(int argc, char** argv) {
             const int room = (eng.slots.empty() ? eng.model->max_ctx() : eng.ctx_per) - n - 768;
             before = std::min(before, room);
             if (before < 600) return json::array({json{{"role", "user"}, {"content", q}}});
-            // (real code first, then made-up lines, never the same text twice: a repeated file sends prompt lookup's
-            // guesses to the wrong copy, and the far span read 9% slow)
+            // (real code throughout, never the same text twice: first the code to review, then the chat page's own
+            // script. A repeated file, or made-up lines of a few words, send prompt lookup's guesses wrong, and the
+            // far span read 9 to 12% slow on an RTX 5090. Without the page (--no-web): made-up lines.)
             std::string doc = tierlm_measure::review_code;
             std::vector<int32_t> t = eng.tok.encode(doc);
             if ((int)t.size() < before) {
+                const size_t per_tok = std::max<size_t>(2, doc.size() / std::max<size_t>(1, t.size()));   // (characters a token, about)
+                const size_t want = (size_t)before * per_tok * 12 / 10;
+                const std::string page = read_file(a.web + "/index.html");
+                const size_t js = page.rfind("<script>");
+                doc += "\n// ---- another file ----\n";
+                if (js != std::string::npos && page.size() - js > 20000) doc += page.substr(js + 8, want - std::min(want, doc.size()));
                 static const char* names[] = {"count", "total", "index", "buffer", "result", "offset", "limit", "value", "node", "queue", "cache", "frame"};
                 uint32_t rs = 7;
                 auto rnd = [&](uint32_t m) { rs = rs * 1103515245u + 12345u; return (rs >> 8) % m; };
-                doc += "\n// ---- another file ----\n";
-                const size_t per_tok = std::max<size_t>(2, doc.size() / std::max<size_t>(1, t.size()));   // (characters a token, about)
-                const size_t want = (size_t)before * per_tok * 11 / 10;
                 while (doc.size() < want) {
-                    const std::string a = names[rnd(12)], b = names[rnd(12)], k = std::to_string(2 + rnd(90));
+                    const std::string x = names[rnd(12)], y = names[rnd(12)], k = std::to_string(2 + rnd(90));
                     switch (rnd(5)) {
-                        case 0: doc += "int " + a + "_" + k + " = " + b + " * " + k + " + " + std::to_string(rnd(500)) + ";\n"; break;
-                        case 1: doc += "if (" + a + " > " + k + ") { " + b + " -= " + a + " / " + k + "; }\n"; break;
-                        case 2: doc += "for (int i = 0; i < " + k + "; ++i) " + a + " += " + b + "[i] % " + k + ";\n"; break;
-                        case 3: doc += "// update " + a + " from " + b + " when the " + names[rnd(12)] + " changes\n"; break;
-                        default: doc += "void set_" + a + "_" + k + "(int " + b + ") { this->" + a + " = " + b + " + " + k + "; }\n"; break;
+                        case 0: doc += "int " + x + "_" + k + " = " + y + " * " + k + " + " + std::to_string(rnd(500)) + ";\n"; break;
+                        case 1: doc += "if (" + x + " > " + k + ") { " + y + " -= " + x + " / " + k + "; }\n"; break;
+                        case 2: doc += "for (int i = 0; i < " + k + "; ++i) " + x + " += " + y + "[i] % " + k + ";\n"; break;
+                        case 3: doc += "// update " + x + " from " + y + " when the " + names[rnd(12)] + " changes\n"; break;
+                        default: doc += "void set_" + x + "_" + k + "(int " + y + ") { this->" + x + " = " + y + " + " + k + "; }\n"; break;
                     }
                 }
                 t = eng.tok.encode(doc);
