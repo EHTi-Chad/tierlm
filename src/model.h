@@ -607,6 +607,17 @@ private:
     int vram_short_mb_ = 0;
     bool room_done_ = false, room_told_ = false; // (check_room: acted on, and said, once a load)
     bool room_warm_ = false;                     // (check_room: this is load's made-up step)
+    // What other programs did to the card since the load, so their VRAM isn't taken for this model's working memory
+    // (see check_room): the card's free memory is read before and after each long step, and whatever it lost between
+    // two steps of ours is theirs.
+    void room_start(int need_mb, bool lower_ok); // (load: the card's free memory once everything is on it)
+    void room_before(int n_tok);                 // (before a step)
+    int room_expect_mb_ = -1;                    // the card's free memory at the last reading (-1: not followed)
+    int room_others_mb_ = 0;                     // what other programs took (+) or gave back (-) since the load
+    int room_unfilled_mb_ = 0;                   // VRAM the placement left unused (a whole layer didn't fit in it)
+    int note_need_mb_ = 0;                       // what load measured this model to need free, before any "min" note
+    bool room_lower_ok_ = false, room_lowered_ = false;   // (a "min" note may be lowered; was, this load)
+    int room_short_left_ = 8;                    // (short steps still read: the first after the load and after long steps)
     std::vector<char> swap_buf_;                 // (adapt_hot: the incoming experts on their way, without a pinned one)
     ggml_backend_buffer* swap_pin_ = nullptr;    // (adapt_hot: the same in pinned memory, see there)
     size_t swap_pin_cap_ = 0;

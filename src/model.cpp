@@ -168,13 +168,13 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     const std::string key = "v4 " + std::to_string(opt.max_ctx) + " " + std::to_string(opt.batch) + " " + std::to_string(opt.parallel) + " " +
                             opt.split_mode + (opt.expert_usage.empty() ? "" : "+hot") + (opt.live_hot ? "+live" : "") + " ";
     // "min <key>": the least a long prompt was seen to need on this card (see check_room): never kept below
-    int floor_mb = 0;
+    int floor_mb = 0, key_mb = 0;                                  // (key_mb: what a load before this one measured)
     bool warmed = false;                                           // "ok <key>": a full prompt step fitted (see warm, below)
     if (!o.vram_note.empty()) {
         std::ifstream f(std::filesystem::u8path(o.vram_note));
         for (std::string line; std::getline(f, line); ) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
-            if (opt.vram_reserve_mb <= 0 && line.compare(0, key.size(), key) == 0) o.vram_reserve_mb = std::atoi(line.c_str() + key.size());
+            if (opt.vram_reserve_mb <= 0 && line.compare(0, key.size(), key) == 0) key_mb = o.vram_reserve_mb = std::atoi(line.c_str() + key.size());
             if (line.compare(0, 4, "min ") == 0 && line.compare(4, key.size(), key) == 0) floor_mb = std::atoi(line.c_str() + 4 + key.size());
             if (line.compare(0, 3, "ok ") == 0 && line.compare(3, key.size(), key) == 0) warmed = true;
         }
@@ -195,16 +195,33 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
                          was, o.vram_reserve_mb);
         }
     }
+    // Scratch beyond the measured compute buffers (the GPU engine's own scratch memory, the driver): a share of the
+    // card, 192 to 640 MB. Measured on an RTX 3070 Laptop (8 GB) with Qwen3.6-35B-A3B: 400 MB kept free in all (100
+    // of it scratch) never touched shared memory over a 1,500-token reply, with 1 GB of the card still free, and fit
+    // 2,865 VRAM experts instead of 2,459 with 936 MB kept (40.0 against 38.7 tok/s). 640 on a 20 GB+ card, as before.
+    size_t vram_total = 0;
+    if (!m->gpus_.empty()) { size_t fr = 0; ggml_backend_dev_memory(ggml_backend_get_device(m->gpus_[0]), &fr, &vram_total); }
+    const int runtime = [&]{ const char* e = std::getenv("TIERLM_VRAM_SCRATCH_MB");
+                             return e ? std::atoi(e) : std::clamp((int)(vram_total >> 20) / 32, 192, 640); }();
+    auto need_of = [&](const Model& mm) { return (int)(mm.place_.compute_gpu >> 20) + runtime; };
+    // From here on the card's free memory is followed (room_start), so check_room can tell this model's working memory
+    // from other programs' VRAM, and bring a "min" note that asks for too much back down.
+    auto follow = [&](Model& mm) {
+        mm.room_start(std::max(need_of(mm), key_mb), opt.vram_reserve_mb <= 0 && opt.vram_budget_mb <= 0 && floor_mb > 0 &&
+                                                     !std::getenv("TIERLM_VRAM_BYTES"));
+    };
     // The first load of a kind on a CUDA card, once the measured room is kept: one full prompt step of made-up tokens,
     // then the card's free memory is read (check_room), so room that turns out short is found now, while the user
     // waits for the load anyway, not at the first long prompt (which read at a tenth of the speed, with a load after
     // it). Short: loaded again with what check_room asks for, and tried once more. Noted either way ("ok <key>" or
     // check_room's "min <key>"), so later loads skip it. The conversation is forgotten again; the VRAM experts
     // don't follow it. TIERLM_WARM=0: not done.
-    auto warm = [&, warmed, floor_mb](std::unique_ptr<Model> mm) -> std::unique_ptr<Model> {
+    auto warm = [&, warmed](std::unique_ptr<Model> mm) -> std::unique_ptr<Model> {
         static const bool off = (std::getenv("TIERLM_WARM") && !std::strcmp(std::getenv("TIERLM_WARM"), "0")) ||
                                 (std::getenv("TIERLM_ROOM_CHECK") && !std::strcmp(std::getenv("TIERLM_ROOM_CHECK"), "0"));
-        if (off || warmed || floor_mb > 0 || o.vram_note.empty() || opt.vram_reserve_mb > 0 || opt.vram_budget_mb > 0 ||
+        follow(*mm);
+        // (with a "min" note and no "ok" yet, the step also checks the note: see check_room)
+        if (off || warmed || o.vram_note.empty() || opt.vram_reserve_mb > 0 || opt.vram_budget_mb > 0 ||
             std::getenv("TIERLM_VRAM_BYTES")) return mm;
         for (int round = 0; round < 2; ++round) {
             Model& M = *mm;
@@ -240,19 +257,11 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
             o.vram_reserve_mb = want;
             mm = load_once(path, o);
             mm->note_path_ = o.vram_note; mm->note_key_ = key;
+            follow(*mm);
         }
         return mm;
     };
     const int used = m->place_.vram_reserve_mb;
-    // Scratch beyond the measured compute buffers (the GPU engine's own scratch memory, the driver): a share of the
-    // card, 192 to 640 MB. Measured on an RTX 3070 Laptop (8 GB) with Qwen3.6-35B-A3B: 400 MB kept free in all (100
-    // of it scratch) never touched shared memory over a 1,500-token reply, with 1 GB of the card still free, and fit
-    // 2,865 VRAM experts instead of 2,459 with 936 MB kept (40.0 against 38.7 tok/s). 640 on a 20 GB+ card, as before.
-    size_t vram_total = 0;
-    if (!m->gpus_.empty()) { size_t fr = 0; ggml_backend_dev_memory(ggml_backend_get_device(m->gpus_[0]), &fr, &vram_total); }
-    const int runtime = [&]{ const char* e = std::getenv("TIERLM_VRAM_SCRATCH_MB");
-                             return e ? std::atoi(e) : std::clamp((int)(vram_total >> 20) / 32, 192, 640); }();
-    auto need_of = [&](const Model& mm) { return (int)(mm.place_.compute_gpu >> 20) + runtime; };
     int need = std::max(need_of(*m), opt.vram_reserve_mb <= 0 ? floor_mb : 0);
     const bool tight = m->place_.compute_gpu > 0 && need > used + 64 && opt.vram_budget_mb <= 0 && !std::getenv("TIERLM_VRAM_BYTES");
     // Keeping more free leaves fewer experts in VRAM, so each layer has more in RAM, and the two slots long prompts
@@ -295,6 +304,35 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
 // system's memory: nothing to run out of), and never more than 2 GB above what load measured: beyond that it is
 // other programs filling the card, and giving them the model's VRAM for good would cost more than it saves.
 // TIERLM_ROOM_CHECK=0: off. TIERLM_ROOM_LOG=1: a line after every long step.
+void Model::room_start(int need_mb, bool lower_ok) {
+    note_need_mb_ = need_mb;
+    room_lower_ok_ = lower_ok;
+    room_expect_mb_ = -1; room_others_mb_ = 0; room_unfilled_mb_ = 0; room_short_left_ = 8;
+    static const bool off = std::getenv("TIERLM_ROOM_CHECK") && !std::strcmp(std::getenv("TIERLM_ROOM_CHECK"), "0");
+    if (off || gpus_.empty() || integrated_gpu()) return;
+    size_t fr = 0, tot = 0;
+    ggml_backend_dev_memory(ggml_backend_get_device(gpus_[0]), &fr, &tot);
+    if (tot == 0) return;
+    room_expect_mb_ = (int)(fr >> 20);
+    // free now = what the placement couldn't fill + what's kept free - the compute buffers already taken from it
+    room_unfilled_mb_ = std::max(0, room_expect_mb_ - (place_.vram_reserve_mb - (int)(place_.compute_gpu >> 20)));
+}
+
+void Model::room_before(int n_tok) {
+    if (room_expect_mb_ < 0 || gpus_.empty()) return;
+    if (n_tok < 256 && room_short_left_ <= 0) return;
+    size_t fr = 0, tot = 0;
+    ggml_backend_dev_memory(ggml_backend_get_device(gpus_[0]), &fr, &tot);
+    if (tot == 0) return;
+    const int now = (int)(fr >> 20);
+    // Before a long step: what the card lost since our last reading wasn't a step of ours. Short steps (the first few
+    // after the load and after each long step, where the GPU engine still takes working memory of its own) only move
+    // the reading along.
+    if (n_tok >= 256) room_others_mb_ += room_expect_mb_ - now;
+    else --room_short_left_;
+    room_expect_mb_ = now;
+}
+
 void Model::check_room(int n_tok) {
     if (gpus_.empty() || vram_short_mb_ > 0 || room_done_) return;
     static const bool off = std::getenv("TIERLM_ROOM_CHECK") && !std::strcmp(std::getenv("TIERLM_ROOM_CHECK"), "0");
@@ -302,18 +340,65 @@ void Model::check_room(int n_tok) {
     size_t fr = 0, tot = 0;
     ggml_backend_dev_memory(ggml_backend_get_device(gpus_[0]), &fr, &tot);
     if (tot == 0) { room_done_ = true; return; }
-    const int free_mb = (int)(fr >> 20);
+    const int real_free_mb = (int)(fr >> 20);
+    if (room_expect_mb_ >= 0) { room_expect_mb_ = real_free_mb; room_short_left_ = 4; }
+    // Other programs' VRAM isn't this model's working memory. What they took since the load (a browser's video, a game
+    // started later) is counted back in, so a card they filled is never noted as this model needing more kept free:
+    // noted, it stayed for every later load, with them long closed (0.9.7: 3 of a 27B model's layers left in RAM and
+    // replies about 30% slower from then on). What they gave back since the load is left out the same way below.
+    const int others_mb = std::max(0, room_others_mb_);
+    const int free_mb = real_free_mb + others_mb;
     static const bool log_all = std::getenv("TIERLM_ROOM_LOG") != nullptr;
     if (!room_told_ || log_all) {
         room_told_ = true;
-        std::fprintf(stderr, "VRAM: %d MB of the card free after a %d-token prompt step (%d MB kept free at load)\n",
-                     free_mb, n_tok, place_.vram_reserve_mb);
+        std::fprintf(stderr, "VRAM: %d MB of the card free after a %d-token prompt step (%d MB kept free at load", real_free_mb,
+                     n_tok, place_.vram_reserve_mb);
+        if (others_mb >= 64) std::fprintf(stderr, "; other programs took %d MB since", others_mb);
+        std::fprintf(stderr, ")\n");
+    }
+    // A "min" note that asks for more than this model uses: after a full-size prompt step, what's still free beyond
+    // the VRAM the placement couldn't fill and 656 MB of margin (the 256 the step at load asks for, and the 400 more
+    // a real session's image turns and wider checks took) was kept for nothing. The note comes down by that much for
+    // the next load (never under what load itself measured), so a note other programs once inflated, or an older
+    // tierlm that needed more, corrects itself. Once a load; the least it leaves is far above "short" (16 MB), so the
+    // two never chase each other.
+    if (room_lower_ok_ && !room_lowered_ && !note_path_.empty() && room_expect_mb_ >= 0 &&
+        place_.vram_reserve_mb > note_need_mb_ + 32 && n_tok >= std::min(batch_at(0), std::min(batch_, max_ctx_ / 2))) {
+        const int spare = real_free_mb + room_others_mb_ - room_unfilled_mb_ - 656;
+        if (spare >= 256) {
+            room_lowered_ = true;
+            const int now = std::max(note_need_mb_, place_.vram_reserve_mb - spare);
+            std::vector<std::string> keep;
+            const std::string mk = "min " + note_key_;
+            { std::ifstream f(std::filesystem::u8path(note_path_));
+              for (std::string line; std::getline(f, line); ) { if (!line.empty() && line.back() == '\r') line.pop_back();
+                                                                if (!line.empty() && line.compare(0, mk.size(), mk) != 0) keep.push_back(line); } }
+            std::ofstream f(std::filesystem::u8path(note_path_), std::ios::trunc);
+            for (const auto& l : keep) f << l << "\n";
+            if (now > note_need_mb_ + 32) f << mk << now << "\n";
+            std::fprintf(stderr, "VRAM: %d MB of the %d MB kept free went unused over a full %d-token prompt step; the next "
+                                 "load of this model keeps %d MB free and puts more of it on the card\n",
+                         spare + 656, place_.vram_reserve_mb, n_tok, now);
+        }
     }
     // Out of room reads 0 (seen three times); a card that is merely full read 41 to 500 MB and ran at full speed. So
     // under 16 MB is short. The made-up step at load asks for more, 256 MB: a real session's image turns and wider
     // checks took up to 400 MB more than it. Between the two it only notes a little more for the next fresh load.
     const int spill = 16, tight = 256;
-    if (free_mb >= (room_warm_ ? tight : spill)) return;
+    if (free_mb >= (room_warm_ ? tight : spill)) {
+        // The card is out of room all the same, through them: loaded again as it is (the server does, when idle), the
+        // model takes what the card has free now and fits beside them. Nothing is noted: the next load, with them
+        // closed, has the whole card again.
+        if (real_free_mb < spill) {
+            room_done_ = true;
+            vram_short_mb_ = std::max(1, place_.vram_reserve_mb);
+            std::fprintf(stderr, "VRAM: a %d-token prompt step left %d MB of the card free: other programs took %d MB of its "
+                                 "memory since this model loaded, and long prompts slow down several times while Windows "
+                                 "lends the card RAM. The model is loaded again to fit beside them; nothing changes for "
+                                 "later loads\n", n_tok, real_free_mb, others_mb);
+        }
+        return;
+    }
     const int scratch = std::clamp((int)(tot >> 20) / 32, 192, 640);
     const int most = (int)(place_.compute_gpu >> 20) + scratch + 2048;
     auto note_min = [&](int mb) {
@@ -6517,6 +6602,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
     using clk = std::chrono::steady_clock;
     auto ms = [](clk::time_point a, clk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
     auto t0 = clk::now();
+    room_before(n_tok);
     // Each token's conversation and position, and a cache cell for it.
     std::vector<int> tok_seq, tok_pos, cells;
     tok_seq.reserve(n_tok); tok_pos.reserve(n_tok); cells.reserve(n_tok);

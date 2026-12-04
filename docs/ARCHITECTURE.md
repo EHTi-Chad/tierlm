@@ -628,6 +628,18 @@ limited by RAM speed either way. The embedding table, looked up by row rather th
   never asks for more than 2 GB above what load measured: past that it is other programs filling the card, and it
   says so instead. Not on built-in graphics (they share the system's memory). `TIERLM_WARM=0`,
   `TIERLM_ROOM_CHECK=0`, `TIERLM_ROOM_LOG=1`.
+  Other programs' VRAM is told apart from the model's own (0.9.8). Up to 0.9.7 a card that other programs filled
+  after the load (a browser's video, a game) read as this model needing more kept free, and the `min` note stayed
+  for every later load with those programs long closed: on a 27B model that left 3 layers in RAM and replies about
+  30% slower from then on. Now the card's free memory is read before each long step as well as after it
+  (`Model::room_before`): what it lost between two of the model's own steps is other programs', and is counted
+  back in before anything is noted. When they do fill the card, the model is loaded again as before (it then takes
+  what the card has free and fits beside them), and nothing is remembered. And a `min` note that asks for more
+  than the model uses comes back down by itself: after a full-size prompt step, whatever is still free beyond the
+  VRAM the placement couldn't fill and 656 MB of margin (the 256 MB the made-up step wants, plus the 400 MB a real
+  session took over it) is taken off the note for the next load, never under what load itself measured. A load
+  that finds a `min` note and no `ok` runs the made-up step once to check the note that way. Notes written by
+  0.9.7 and before correct themselves the same way.
   The image reader counts all of that kept room as taken (0.9.6): it goes on the card only when there is room for
   it beyond the room the chat model keeps, else its weights stay in RAM with the GPU helping. Right after a load most
   of the kept room still shows as free, and an image reader put there left a long prompt short of it (or a kernel
