@@ -61,6 +61,13 @@ if(MSVC AND TIERLM_CUDA AND NOT GGML_BACKEND_DL)
   link_libraries(delayimp)
 endif()
 
+# Windows' DXGI (src/gpumem.cpp asks it how much of a card's memory is this program's own) is loaded when first asked,
+# not at start: the tools that never ask, and a run with TIERLM_ROOM_CHECK=0, stay without it.
+if(MSVC)
+  add_link_options(/DELAYLOAD:dxgi.dll)
+  link_libraries(delayimp)
+endif()
+
 add_library(tierlm_core STATIC src/model_map.cpp src/planner.cpp src/tokenizer.cpp src/model.cpp src/mapped_file.cpp src/gguf_split.cpp src/speculate.cpp src/backends.cpp src/encoder.cpp src/vision.cpp src/image.cpp src/linktest.cpp src/gpumem.cpp)
 target_include_directories(tierlm_core PUBLIC src)
 target_link_libraries(tierlm_core PUBLIC ggml)
