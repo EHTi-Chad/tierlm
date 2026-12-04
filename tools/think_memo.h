@@ -3,15 +3,18 @@
 // A thinking model's reply is its reasoning, then the answer. tierlm sends the two apart ("reasoning_content" and
 // "content"), and most apps send only the answer back with the next request. The model then reads its own earlier
 // replies with the reasoning gone, which is not what it wrote: Qwen3.8 and Qwen4 were trained with it there
-// (their templates write every earlier reply's reasoning by default), and the conversation no longer matches the
-// cache from the first reply on, so every request reads everything after it again (a coding agent 30,000 tokens
-// into its work: all of it, each step).
+// (their templates write every earlier reply's reasoning by default). And the last reply no longer matches the
+// cache, which holds it as the model wrote it, so each request reads that reply again before the new message.
 //
 // So tierlm remembers the reasoning of the replies it wrote, and puts it back into a reply that comes back without
 // any: the model reads exactly what it wrote, and the cache carries on from the end of the last reply. A reply is
 // recognised by the message before it, its text and its tool calls, all of which must match; one that the app
 // changed is left as the app sent it. In memory only (nothing is written to the drive), the latest replies, a
-// few MB at most. "api_keep_thinking": false (the API panel) turns it off.
+// few MB at most.
+//
+// What it costs: the reasoning stays in the conversation and takes its room in the context, so a long session
+// fills it sooner and writes a little slower for it. That is why it is a choice ("api_keep_thinking" in the
+// settings, the API panel's checkbox), off unless turned on: without it tierlm does what 0.9.7 did.
 #pragma once
 
 #include "json.hpp"

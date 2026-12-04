@@ -1918,11 +1918,13 @@ int main(int argc, char** argv) {
     auto sflag = [&](const char* k) { std::lock_guard<std::recursive_mutex> sl(settings_mu); return settings.value(k, false); };
     // Apps' conversations longer than the context are made to fit unless switched off (on by default since 0.8.8)
     auto api_fit = [&] { std::lock_guard<std::recursive_mutex> sl(settings_mu); return settings.value("api_trim_oldest", true); };
-    // The model's thinking, kept for apps that send its replies back without it (think_memo.h). "api_keep_thinking":
-    // false (the API panel) turns it off.
+    // The model's thinking, kept for apps that send its replies back without it (think_memo.h). Off unless
+    // "api_keep_thinking" is true (the API panel): the reasoning then stays in the conversation, which is what Qwen's
+    // templates do by default, and takes its room in the context (five puzzle questions to Qwen4-35B-A3B with thinking
+    // on: 3,548 tokens in the fifth prompt against 1,280), where 0.9.7 and most apps leave it out.
     think_memo::Memo think_kept;
     std::atomic<bool> think_kept_told{false};
-    auto api_keep = [&] { std::lock_guard<std::recursive_mutex> sl(settings_mu); return settings.value("api_keep_thinking", true); };
+    auto api_keep = [&] { std::lock_guard<std::recursive_mutex> sl(settings_mu); return settings.value("api_keep_thinking", false); };
     // Openings saved on the drive (prompt_cache.h): tierlm-cache next to the settings file, up to prompt_cache_gb
     // (settings; default 8, 0 turns it off). TIERLM_PROMPT_CACHE_GB / TIERLM_PROMPT_CACHE_MIN (tokens) override.
     {
@@ -3082,7 +3084,7 @@ int main(int argc, char** argv) {
         const bool keep_thinking = api_keep();
         if (keep_thinking && think_memo::recall(msgs, think_kept) > 0 && !think_kept_told.exchange(true))
             std::fprintf(stderr, "thinking: an app sent the model's earlier replies back without their thinking; tierlm put back what "
-                                 "the model wrote, so it reads its own words and the cache carries on (the API panel can turn this off)\n");
+                                 "the model wrote, so it reads its own words and the cache carries on (the API panel's setting)\n");
         const int think = think_mode();
         // (the template opened the <think> block: the reply is shown, split and saved with it, as the model wrote it)
         std::string pre = think == 1 ? "<think>\n" : "";
@@ -5692,7 +5694,7 @@ int main(int argc, char** argv) {
         std::lock_guard<std::recursive_mutex> sl(settings_mu);
         if (body.contains("allow_network")) { allow_network = body.value("allow_network", false); settings["allow_network"] = (bool)allow_network; }
         if (body.contains("api_trim_oldest")) settings["api_trim_oldest"] = body.value("api_trim_oldest", true);
-        if (body.contains("api_keep_thinking")) settings["api_keep_thinking"] = body.value("api_keep_thinking", true);
+        if (body.contains("api_keep_thinking")) settings["api_keep_thinking"] = body.value("api_keep_thinking", false);
             if (body.contains("api_tools_notice")) settings["api_tools_notice"] = body.value("api_tools_notice", true);
         if (body.contains("api_key") && !a.api_key_given) {
             std::string k = body["api_key"].is_string() ? body["api_key"].get<std::string>() : std::string();

@@ -40,8 +40,23 @@ experts. tierlm runs Unsloth's files and llama.cpp's layout (`inkling2_loop`), w
 
 Thinking off, measured on finished replies of up to 500 tokens of C++. Next for both: reading images.
 
-### New in 0.9.8: every layer stays on the card when the context memory doesn't fit, a new way to find the fastest settings, pause and resume downloads
+### New in 0.9.8: Qwen4-35B-A3B, every layer stays on the card when the context memory doesn't fit, a new way to find the fastest settings, pause and resume downloads
 
+- **Qwen4-35B-A3B.** Unsloth's GGUF files load as they are, with the model's MTP draft file (speculative decoding)
+  and its vision file. The files keep each stream mixer's two weight tables in one tensor, which 0.9.7 didn't read
+  ("missing tensor blk.0.hc_attn_down.weight"). Its chat format is its own and is written as the template in the
+  files writes it (checked character for character, `tests/qwen_chat_test.py`): a reasoning effort named at the top
+  of every conversation, **off, low, high or extra high** (the Thinking setting; `reasoning_effort` for apps), its
+  tool calls, and tool results matched to their calls. On an RTX 5090 32 GB (Ryzen 9 9950X3D, 64 GB DDR5-6000,
+  Windows 11) with UD-Q8_K_XL (62.3 GB), a 131,072-token context with 16-bit context memory, experts in RAM with the
+  VRAM experts following the conversation, 4 CPU threads, 2 guesses ahead and prompt lookup (what Find the fastest
+  settings chose): a C++ program with thinking on High, 7,456 tokens to its end, at **114.6 tok/s**; Find the fastest
+  settings measured 96.2 tok/s for code and 94.1 for plain text 2,000 tokens into a chat; a 9,157-token prompt was
+  read at 4,432 tok/s; a 1920 x 1440 image (2,028 image words) in 0.66 s.
+- **An app can leave the model's thinking out and the model still gets it (a choice, off by default).** Most apps
+  send a thinking model's earlier replies back without their reasoning, where Qwen3.8 and Qwen4 were trained with it
+  in place. With the API panel's new setting tierlm remembers what the model wrote and puts it back; the cost is the
+  room that reasoning takes in the context. Details in [docs/API.md](docs/API.md).
 - **Split context memory: a dense model that only just misses the card keeps every layer on it.** Up to 0.9.7, when
   a model and its context memory didn't both fit in VRAM, whole layers moved to the CPU, and a dense model then ran
   at the CPU's pace. Now every layer stays on the card with as much context memory beside it as fits; only the rest
@@ -932,13 +947,15 @@ to send one in, start tierlm with `start-tierlm-with-log.bat` and attach the new
 | Gemma 4 (`gemma4`: E2B, E4B, 26B-A4B, 31B), text | **new in 0.9.1**: model math checked against Hugging Face's own code (all four layouts: shared caches, per-layer inputs, the 26B's experts), chat format with thinking on or off and its own tool calls; E4B Q4_K_M (210-250 tok/s) and 26B-A4B UD-Q4_K_M (180-190 tok/s) on an RTX 5090 (Ryzen 9 9950X3D, 64 GB DDR5), all in VRAM; the 31B not yet |
 | Inkling 2 (`inkling2_loop`, and Unsloth's `inkling2` files), text | **early, since 0.9.4**: model math checked against Hugging Face's own code (the loop, attention over the depth, relative-position attention, both GGUF layouts, BF16 and NVFP4 experts with their scales); Unsloth's Inkling-2-Mini-UD-Q8_K_XL all in VRAM on an RTX 5090 (80.4 tok/s at 64K context, 0.9.5); its chat format with thinking on and off and its own tool calls; images not yet |
 | SenseNova-Loop (`sensenova_loop`), text | **new in 0.9.5**: model math checked against SenseNova's own Hugging Face code (the loop, mHC's two streams, the MTP block); the official SenseNova-Loop-9B GGUF files: Q8_0 and BF16 on an RTX 5090, Q4_K_M on an RTX 3070 laptop, all in VRAM; images not yet |
+| Qwen4-35B-A3B (`qwen4exp`) | **new in 0.9.8**: Unsloth's files (the stream mixers' joined weights, checked on a tiny test model against Hugging Face's code), its chat format with four reasoning efforts and tool calls checked against the template in the files, its MTP draft file and its vision file; UD-Q8_K_XL (62.3 GB) on an RTX 5090 with 64 GB RAM at 114.6 tok/s over a 7,456-token reply |
 | Qwen3.8 Flash-Next (`qwen4exp`) | model math checked against Hugging Face's own code (hyper-connections, the n-gram embedding, sparse attention past 2,048 tokens, the MTP draft block), text only for now; the real 120 GB Q4_K_M with Unsloth's MTP file at 80.3 tok/s in a chat (88.8 in Find the fastest settings) on an RTX 5090 with 64 GB RAM, with its n-gram table on the SSD tier; UD-IQ3_XXS (77.9 GiB) at 94.8 tok/s on the same PC (Ryzen 9 9950X3D, 64 GB DDR5-6000, VRAM experts following the conversation, 4 guesses, temperature 0.7; 0.8.7) |
 
 Embedding models (loaded next to a chat model): BERT-style (`bert`: bge, all-MiniLM, e5) and Nomic
 (`nomic-bert`: nomic-embed-text v1, v1.5), model math and tokenizer verified; nomic-embed-text v1.5 runs on real weights.
 
 Images: Qwen3.5 / 3.6 with their `mmproj` vision file (`qwen3vl_merger`), checked against Hugging Face's code and
-tested with Qwen3.5-9B (RTX 3070 laptop) and Qwen3.6-35B-A3B (RTX 5090).
+tested with Qwen3.5-9B (RTX 3070 laptop) and Qwen3.6-35B-A3B (RTX 5090); Qwen3.8 Flash-Next and Qwen4-35B-A3B with
+theirs (RTX 5090).
 
 GLM-4.7-Flash files are DeepSeek V2's layout (`deepseek2`, above), with GLM's own chat format and tool calls (0.9.4).
 Not yet: Phi, GLM-4.5 / 4.6 (`glm4moe`), MiniMax and others; Gemma's images and audio. Nemotron 3.5 (Mamba-2 and LatentMoE) is in since 0.8.8, checked on a tiny test model and on the real Bolt 74B-A9B file (RTX 5090, 137-147 tok/s). The setup screen says which

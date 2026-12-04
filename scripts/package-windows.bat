@@ -80,6 +80,8 @@ if exist "%OUT%" (
   mkdir "%KEEP%"
   for %%k in (models tierlm-usage chats logs) do if exist "%OUT%\%%k" move "%OUT%\%%k" "%KEEP%\%%k" >nul
   for %%k in (tierlm-settings.json) do if exist "%OUT%\%%k" move "%OUT%\%%k" "%KEEP%\%%k" >nul
+  rem One that could not be moved, a file in it open in another program, must not be deleted with the old build below.
+  for %%k in (models tierlm-usage chats logs tierlm-settings.json) do if exist "%OUT%\%%k" ( echo Stopped: %OUT%\%%k could not be moved aside, a program has it open. Nothing was deleted. Close that program, move what is in %KEEP% back into %OUT%, delete %KEEP% and build again. & exit /b 1 )
 )
 if exist "%OUT%" rmdir /s /q "%OUT%"
 mkdir "%OUT%\web" "%OUT%\web\vendor" "%OUT%\web\fonts" "%OUT%\models" "%OUT%\licenses" || exit /b 1

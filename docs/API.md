@@ -118,16 +118,18 @@ stream's deltas), the way LM Studio, llama.cpp and DeepSeek do, so an app that s
 a reply cut off by `max_tokens` while still thinking has an empty `content`. Streamed, the answer text arrives as it
 is written and tool calls arrive whole in one chunk at the end.
 
-**Thinking an app leaves out is put back (since 0.9.8).** Most apps send earlier replies back with only their
-`content`. The model would then read its own replies with the reasoning gone: not what it wrote (Qwen3.8 and Qwen4
-were trained with it there; their templates write every earlier reply's reasoning), and no longer what the cache
-holds, so everything after the first reply would be read again with every request. tierlm remembers the reasoning
-of the replies it wrote (in memory only, the latest 2,048 replies, 16 MB at most, forgotten when another model is
-loaded) and puts it back into an `assistant` message that comes without any. A reply is recognised by the message
-before it, its text and its tool calls (text without the whitespace at its ends, arguments as JSON values); one the
-app changed is used as the app sent it, and so is one that comes with `reasoning_content` or a `<think>` block of its
-own. Measured on Qwen4-35B-A3B (RTX 5090): the second request of a chat read 323 of its 375 prompt tokens again
-without this, 19 with it. `POST /api/network {"api_keep_thinking": false}` (the API panel) turns it off.
+**Thinking an app leaves out can be put back (since 0.9.8, off by default).** Most apps send earlier replies back
+with only their `content`. The model then reads its own replies with the reasoning gone: not what it wrote (Qwen3.8
+and Qwen4 were trained with it there; their templates write every earlier reply's reasoning), and not what the cache
+holds for the last reply, which is read again with every request. With `POST /api/network {"api_keep_thinking": true}`
+(the API panel's checkbox) tierlm remembers the reasoning of the replies it wrote (in memory only, the latest 2,048
+replies, 16 MB at most, forgotten when another model is loaded) and puts it back into an `assistant` message that
+comes without any. A reply is recognised by the message before it, its text and its tool calls (text without the
+whitespace at its ends, arguments as JSON values); one the app changed is used as the app sent it, and so is one that
+comes with `reasoning_content` or a `<think>` block of its own. Measured on Qwen4-35B-A3B (RTX 5090, thinking on,
+five puzzle questions in one chat, three chats each way): on, a request read 49 to 80 new prompt tokens, its
+question; off, 190 to 469, the last answer again and the question. The cost is context: the reasoning stays in the
+conversation (3,548 tokens in the fifth prompt against 1,280), which is why it is a choice.
 
 **Thinking on or off.** For models whose chat template can switch it (Qwen3 and later), the page's Settings set it for
 the model (saved with its settings), and that applies to apps too. A request can choose for itself with
@@ -783,8 +785,8 @@ context, return an error instead of making it fit. On by default since 0.8.8: ti
 earlier messages (a file written into a tool call, a long tool result, an earlier reply), keeping their start and end
 with a note of how much was left out, and only then leaves out the oldest messages; the system message and the last
 message stay whole. Off: the app gets an error, for coding agents that compact their conversations themselves. And/or
-`{"api_keep_thinking": false}` (0.9.8): don't put the model's thinking back into earlier replies an app sends without
-it (see Tool calling above; on by default). And/or
+`{"api_keep_thinking": true}` (0.9.8): put the model's thinking back into earlier replies an app sends without it
+(see Tool calling above; off by default). And/or
 `{"api_tools_notice": false}`: don't add a note to replies when an app's instructions and tool descriptions take more
 than a quarter of the context (on by default since 0.8.8; once an hour per device, only on replies without tool
 calls, /v1/chat/completions only; the window says it either way). Only accepted from this computer. Returns the same as `GET /api/network`.
