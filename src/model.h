@@ -549,6 +549,7 @@ private:
         ggml_tensor* routing = nullptr;          // all of them joined: [n_used, n_tok * n_layer], one read
         std::vector<std::pair<ggml_tensor*, int>> owner;   // every op tensor of each layer, with its layer
         std::vector<ggml_tensor*> cpu_ops;       // small ops that must run on the CPU (hot-expert bookkeeping)
+        std::vector<ggml_tensor*> gpu_ops;       // ops that must run on the card (attention in pieces over context memory in RAM)
         std::vector<std::pair<ggml_tensor*, int>> stream_marks;   // streamed prompt batch: each split layer's RAM experts' result, its turn
         mutable double lent_bytes = 0;           // (0.9.7) RAM weights the scheduler copies to the GPU this step, for Data movement
         // inputs made with the graph (DeepSeek V4: which ring rows and entries each step reads and writes, masks)

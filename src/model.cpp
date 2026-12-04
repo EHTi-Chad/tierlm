@@ -3002,6 +3002,10 @@ void Model::pin_cpu_layers(const Graph& g, ggml_backend_sched* sc) {
         }
     }
     for (ggml_tensor* t : g.cpu_ops) ggml_backend_sched_set_tensor_backend(sc, t, cpu_);
+    // (said for every return below, and last: nothing after it may send these to the CPU)
+    struct GpuOps { const Graph& g; ggml_backend_sched* sc; ggml_backend_t gpu;
+                    ~GpuOps() { if (gpu) for (ggml_tensor* t : g.gpu_ops) ggml_backend_sched_set_tensor_backend(sc, t, gpu); } }
+        gpu_ops_last{g, sc, gpus_.empty() || main_ == cpu_ ? nullptr : gpus_[0]};
     if (!pin_layers_) return;
     // A big prompt batch with the RAM layers' weights pinned (0.9.7): a RAM layer's work is left to the scheduler
     // instead of pinned to the CPU, so the GPU does it, copying the weights over (from cold_offload_min_ tokens, as for
@@ -3933,12 +3937,25 @@ ggml_tensor* Model::attn_block(ggml_context* c, Graph& g, const Layer& L, ggml_t
                 ggml_tensor* Vc = ggml_permute(c, ggml_view_3d(c, L.v_cache, hd, hp.n_head_kv, rows, vnb1, vnb2, (size_t)r0 * vnb2), 0, 2, 1, 3);
                 ggml_tensor* oc = ggml_flash_attn_ext(c, Q, Kc, Vc, mc, scale, 0.0f, 0.0f);          // [hd, n_head, n_tok]
                 // the piece's log-sum-exp, [1, n_head, n_tok]
-                ggml_tensor* s = ggml_add(c, ggml_scale(c, ggml_mul_mat(c, Kc, Q), scale),         // [rows, n_tok, n_head]
-                                          ggml_cast(c, mc, GGML_TYPE_F32));
+                ggml_tensor* kq = ggml_mul_mat(c, Kc, Q);                                            // [rows, n_tok, n_head]
+                ggml_tensor* kqs = ggml_scale(c, kq, scale);
+                ggml_tensor* mf = ggml_cast(c, mc, GGML_TYPE_F32);
+                ggml_tensor* s = ggml_add(c, kqs, mf);
                 ggml_tensor* p = ggml_soft_max(c, s);
-                ggml_tensor* lc = ggml_sub(c, ggml_sum_rows(c, ggml_mul(c, p, s)),
-                                           ggml_sum_rows(c, ggml_mul(c, p, ggml_log(c, ggml_scale_bias(c, p, 1.0f, 1e-30f)))));
-                lc = ggml_cont(c, ggml_permute(c, lc, 0, 2, 1, 3));                                   // [1, n_head, n_tok]
+                ggml_tensor* ps = ggml_mul(c, p, s);
+                ggml_tensor* pe = ggml_scale_bias(c, p, 1.0f, 1e-30f);
+                ggml_tensor* lp = ggml_log(c, pe);
+                ggml_tensor* plp = ggml_mul(c, p, lp);
+                ggml_tensor* s1 = ggml_sum_rows(c, ps);
+                ggml_tensor* s2 = ggml_sum_rows(c, plp);
+                ggml_tensor* ld = ggml_sub(c, s1, s2);
+                ggml_tensor* lc = ggml_cont(c, ggml_permute(c, ld, 0, 2, 1, 3));                      // [1, n_head, n_tok]
+                // A streamed layer's pieces are worked out on the card, said outright: their keys and values are
+                // views of RAM, and between two combining steps pinned to the CPU nothing else tells the scheduler
+                // so. Left to it, the scores of every piece went to the CPU (a 672-token step at 131,072 rows on an
+                // RTX 5090: minutes, where the card takes a moment).
+                if (streamed)
+                    for (ggml_tensor* t : {oc, kq, kqs, mf, s, p, ps, pe, lp, plp, s1, s2, ld, lc}) g.gpu_ops.push_back(t);
                 if (!acc) { acc = oc; lse = lc; continue; }
                 ggml_tensor* d = ggml_sub(c, lc, lse);
                 ggml_tensor* w = ggml_sigmoid(c, d);
