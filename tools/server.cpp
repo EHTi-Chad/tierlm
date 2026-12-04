@@ -881,6 +881,7 @@ struct Engine {
     bool qwen_family = false, qwen_effort = false;
     // Qwen4 (Qwen4-35B-A3B): its own layout (qwen.h, prompt4), with a reasoning effort of off, low, high or xhigh
     bool qwen4 = false;
+    std::vector<std::string> specials;   // special tokens read as plain text in a message (literal_specials)
     glm::Layout glm_layout = glm::Layout::v47;         // (GLM: which of its two layouts the template writes)
     std::string effort = "medium";
     std::string identity;                                // harmony models: the model identity line of their template
@@ -2080,6 +2081,13 @@ int main(int argc, char** argv) {
             eng.qwen_family = eng.chat == ChatFmt::ChatML && qwen::is_family(ct);
             eng.qwen_effort = eng.qwen_family && qwen::has_effort(ct);
             eng.qwen4 = eng.chat == ChatFmt::ChatML && qwen::is_qwen4(ct);
+            // (special tokens a message's text may spell out, read there as plain text: messages.h, literal_specials)
+            eng.specials.clear();
+            for (const auto& [sp, id] : eng.tok.added_tokens()) {
+                const int ty = eng.tok.token_type(id);
+                const bool markup = sp.size() >= 3 && ((sp.front() == '<' && sp.back() == '>') || (sp.front() == '[' && sp.back() == ']'));
+                if (ty == 3 || (ty == 4 && markup)) eng.specials.push_back(sp);
+            }
             // (its generation prompt ends with '<think>\\n' }}, as Qwen3.5 and later do, and Nemotron 3.5's
             // '<|im_start|>assistant\\n<think>\\n' }})
             eng.think_starts = eng.think_switch &&
@@ -3079,6 +3087,7 @@ int main(int argc, char** argv) {
         json msgs = messages;
         const std::vector<std::string> pics = take_pictures(msgs);
         if (!pics.empty() && harm) throw std::runtime_error("this model can't read images");
+        tierlm_msgs::literal_specials(msgs, eng.specials, Tokenizer::kLiteral);   // (a message's text is text)
         // (the message a reply to this request will follow: what it is recognised by when it comes back)
         const json last_msg = msgs.is_array() && !msgs.empty() ? msgs.back() : json();
         const bool keep_thinking = api_keep();
@@ -3681,6 +3690,7 @@ int main(int argc, char** argv) {
         json msgs = messages;
         std::vector<std::string> pics;
         try { pics = take_pictures(msgs); } catch (...) {}
+        tierlm_msgs::literal_specials(msgs, eng.specials, Tokenizer::kLiteral);   // (as generate() does)
         if (api_keep()) think_memo::recall(msgs, think_kept);        // (as generate() will)
         int n = (int)eng.tok.encode(harm ? harmony::prompt(msgs, tools, eng.identity, effort_now())
                                     : eng.chat == ChatFmt::Inkling ? inkling::prompt(msgs, tools, think_mode())

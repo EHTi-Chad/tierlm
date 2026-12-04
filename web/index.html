@@ -2043,7 +2043,7 @@ async function runTurn() {
   for (let round = 0; ; ++round) {
     const r = await streamReply(useWs);
     const calls = r.done?.tool_calls || [];
-    if (!useWs && r.reply && /<tool_call>|<function=[\w-]+>/.test(r.reply)) toolless = true;
+    if (!useWs && r.reply && triedTool(r.reply)) toolless = true;
     if (r.reply || calls.length) {
       // Sent back as the model wrote it (call included), so tierlm reuses its cache; harmony models get the calls
       // separately and their template writes them.
@@ -2081,6 +2081,15 @@ async function runTurn() {
   autoPreview();
   if (lastFull) { const why = lastFull; lastFull = null; showContextFull(why); }
   if (toolless && ws.available) showNoTools();
+}
+// Whether a reply ends in a tool call (in a chat that gives the model none): a call on a line of its own, outside code
+// blocks and `code`, after which the reply ends. A reply that only talks about tool calls (explaining a chat format,
+// quoting <tool_call> or <function=...>) isn't one; it showed the note before (0.9.8).
+function triedTool(reply) {
+  const t = reply.replace(/```[\s\S]*?(```|$)/g, "").replace(/`[^`\n]*`/g, "");
+  const m = /(^|\n)[ \t]*(<tool_call>\s*(<function=[\w.-]+>|\{)|<function=[\w.-]+>\s*<parameter=)/.exec(t);
+  if (!m) return false;
+  return !/[^\s]/.test(t.slice(m.index).replace(/<tool_call>[\s\S]*?(<\/tool_call>|$)/g, "").replace(/<function=[\s\S]*?(<\/function>|$)/g, ""));
 }
 // The model tried to use a tool in a chat that isn't working in a folder: it had none, so the call went nowhere and
 // the reply stopped there (a chat told "I have given you a workspace" before its folder was switched on, 0.8.8).

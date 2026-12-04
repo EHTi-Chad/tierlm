@@ -4,7 +4,11 @@
 
 #include "agent.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace tierlm_msgs {
 
@@ -15,6 +19,47 @@ using json = nlohmann::json;
 // For Qwen3.5 / 3.6 the mark is what their chat template writes for an image; its <|image_pad|> token is replaced by
 // the image's words just before the model reads the prompt.
 inline const char* const kPictureMark = "<|vision_start|><|image_pad|><|vision_end|>";
+
+// A message's text is text. A special token's spelling in it (source code that writes "<|im_start|>", a document
+// about chat formats) was read as the token itself: the model saw a turn end in the middle of a message, and, quoting
+// it back, wrote the token, which ended its reply (Qwen4-35B-A3B on a 142,000-token paste of tierlm's own source,
+// 0.9.8). Qwen's own tokenizer never reads a message's text as special tokens, nor do safe templating rules in general.
+// So in the text of user, system and tool messages, each special token's spelling gets Tokenizer::kLiteral after its
+// first byte: the tokenizer then reads it as plain text and drops the mark. Assistant messages are left as they are
+// (their <think> and tool-call tags are read back by the chat formats). An image's place (kPictureMark) is tierlm's own
+// and stays. `specials`: the tokenizer's control tokens, and its user-defined ones that look like markup (<...> or
+// [...]); a user-defined token that is plain text (a run of spaces, a word) is read the same either way.
+inline void literal_specials(json& messages, const std::vector<std::string>& specials, char mark) {
+    if (specials.empty() || !messages.is_array()) return;
+    // (by their first two bytes: a model may have thousands of added tokens, a message hundreds of thousands of bytes)
+    std::unordered_map<uint16_t, std::vector<const std::string*>> by2;
+    for (const auto& sp : specials)
+        if (sp.size() > 1) by2[(uint16_t)((unsigned char)sp[0] << 8 | (unsigned char)sp[1])].push_back(&sp);
+    for (auto& [k, v] : by2)                                      // longest first, as the tokenizer matches
+        std::stable_sort(v.begin(), v.end(), [](const std::string* x, const std::string* y) { return x->size() > y->size(); });
+    const std::string pic = kPictureMark;
+    for (auto& m : messages) {
+        if (!m.is_object() || !m.contains("content") || !m["content"].is_string()) continue;
+        const std::string role = m.value("role", std::string());
+        if (role != "user" && role != "system" && role != "developer" && role != "tool") continue;
+        const std::string& t = m["content"].get_ref<const std::string&>();
+        std::string out;
+        bool changed = false;
+        for (size_t i = 0; i < t.size();) {
+            if (t.compare(i, pic.size(), pic) == 0) { out += pic; i += pic.size(); continue; }
+            size_t hit = 0;
+            if (i + 1 < t.size()) {
+                const auto it = by2.find((uint16_t)((unsigned char)t[i] << 8 | (unsigned char)t[i + 1]));
+                if (it != by2.end())
+                    for (const std::string* sp : it->second)
+                        if (t.compare(i, sp->size(), *sp) == 0) { hit = sp->size(); break; }
+            }
+            if (hit) { out += t[i]; out += mark; out.append(t, i + 1, hit - 1); i += hit; changed = true; }
+            else out += t[i++];
+        }
+        if (changed) m["content"] = out;
+    }
+}
 
 // OpenAI messages to plain {role, content} ones. Content may be a string, a list of parts
 // ([{"type": "text", "text": ...}], images are skipped: no vision yet) or null. "developer" is OpenAI's newer

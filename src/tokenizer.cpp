@@ -509,6 +509,15 @@ void Tokenizer::bpe(const std::string& chunk, std::vector<int32_t>& out) const {
 }
 
 void Tokenizer::encode_plain(const std::string& text, std::vector<int32_t>& out, bool first) const {
+    // kLiteral (\x1f) is the mark tierlm puts inside a special token's text where a message only quotes it
+    // (literal_specials, tools/messages.h): it kept the token from being matched, and isn't part of the text.
+    if (text.find(kLiteral) != std::string::npos) {
+        std::string t;
+        t.reserve(text.size());
+        for (char ch : text) if (ch != kLiteral) t += ch;
+        if (!t.empty()) encode_plain(t, out, first);
+        return;
+    }
     if (kind_ == Kind::Spm) { spm(text, out, first); return; }
     if (kind_ == Kind::Wpm) { wpm(text, out); return; }
     const auto parts = pre_ == Pre::Gpt2 ? pretokenize_gpt2(text)
