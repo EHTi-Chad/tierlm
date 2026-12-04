@@ -6106,6 +6106,15 @@ bool Model::reserve_worst(bool probe) {
     bool ok = true;
     for (auto [n, end] : steps) {
         Graph g = step_graph(n, end);
+        if (std::getenv("TIERLM_RESERVE_LOG")) {                   // (what each engine's working memory must hold for this step)
+            std::vector<size_t> sizes((size_t)nb, 0);
+            ggml_backend_sched_reserve_size(sched_, g.gf, sizes.data());
+            const int n_splits = ggml_backend_sched_get_n_splits(sched_);
+            ggml_backend_sched_reset(sched_);
+            for (int i = 0; i < nb; ++i)
+                std::fprintf(stderr, "reserve: %d tokens ending at %d: %s wants %.0f MB (%d graph nodes, %d parts)\n", n, end,
+                             ggml_backend_name(ggml_backend_sched_get_backend(sched_, i)), sizes[i] / 1048576.0, ggml_graph_n_nodes(g.gf), n_splits);
+        }
         ok = ggml_backend_sched_reserve(sched_, g.gf) && ok;
         ggml_free(g.ctx);
     }
