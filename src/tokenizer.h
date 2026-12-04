@@ -36,6 +36,14 @@ public:
     }
     bool add_bos() const { return add_bos_; }                // whether raw prompts should start with bos()
 
+    // The added tokens (control and user-defined), longest first, and a token's GGUF type (1 normal, 3 control,
+    // 4 user-defined, ...).
+    const std::vector<std::pair<std::string, int32_t>>& added_tokens() const { return added_; }
+    int token_type(int32_t id) const { return id >= 0 && (size_t)id < token_type_.size() ? token_type_[id] : 0; }
+    // Put inside a special token's text, this byte keeps it from being read as the token: it is plain text there, and
+    // the byte itself is dropped (never part of the tokens). See tierlm_msgs::literal_specials.
+    static constexpr char kLiteral = '\x1f';
+
     // Control tokens (like <|endoftext|> or <|user|>) mark structure, not text.
     bool is_control(int32_t id) const { return id >= 0 && (size_t)id < token_type_.size() && token_type_[id] == 3; }
     int32_t find(const std::string& token) const { auto it = token_to_id_.find(token); return it == token_to_id_.end() ? -1 : it->second; }
