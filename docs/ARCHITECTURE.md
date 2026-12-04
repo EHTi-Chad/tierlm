@@ -636,9 +636,14 @@ limited by RAM speed either way. The embedding table, looked up by row rather th
   through DXGI (`process_vram_bytes`, gpumem.cpp). The card's used memory less tierlm's own is what other programs
   hold; what they took since the load is counted back in before anything is noted, from 512 MB up (a desktop's
   windows and a browser move their share by a few hundred MB on their own: an RTX 5090 with two monitors read 2.1
-  to 2.5 GB). When they do fill the card, the model is loaded again as before (it then takes what the card has
-  free and fits beside them), and nothing is remembered. Where the system doesn't say (Linux), nothing is counted
-  back, as in 0.9.7. Everywhere, a `min` note that asks for more than the model uses comes back down by itself:
+  to 2.5 GB). Programs that were already at work on the card as the model loaded don't show as a change; they show
+  in Windows' budget for tierlm, which is the card less what the others hold: with a second tierlm's 12 GB model
+  writing, a 27B model holding 24.6 GB saw its budget go from 30.0 to 17.5 GB. Holding 1 GB or more over the
+  budget counts as theirs too (alone, a program never holds more than its budget). When they fill the card,
+  tierlm says so once and nothing is noted or loaded again: Windows moves the idle program's memory off the card
+  for the one at work, so replies and long prompts are slow only until the model's memory is back, and a load
+  reads the card as free whatever the other program holds (loaded again, the model came back in the same layout
+  15 s later). Where the system doesn't say (Linux), nothing is counted back, as in 0.9.7. Everywhere, a `min` note that asks for more than the model uses comes back down by itself:
   after a full-size prompt step, whatever is still free beyond the VRAM the placement couldn't fill and 656 MB of
   margin (the 256 MB the made-up step wants, plus the 400 MB a real session took over it) is taken off the note
   for the next load, never under what load itself measured. A load that finds a `min` note and no `ok` runs the

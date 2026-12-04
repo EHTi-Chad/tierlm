@@ -612,6 +612,7 @@ private:
     std::string note_path_, note_key_;           // where load noted the VRAM kept free, and this kind's line
     int vram_short_mb_ = 0;
     bool room_done_ = false, room_told_ = false; // (check_room: acted on, and said, once a load)
+    bool room_others_told_ = false;              // (check_room: other programs filling the card, said once a load)
     bool room_warm_ = false;                     // (check_room: this is load's made-up step)
     // What other programs hold of the card, so their VRAM isn't taken for this model's working memory (see
     // check_room): the card's used memory less this program's own (process_vram_bytes), where the system says.

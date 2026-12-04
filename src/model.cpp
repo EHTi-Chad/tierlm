@@ -354,23 +354,30 @@ void Model::check_room(int n_tok) {
     // load is left out the same way below.
     // (asked only when it can matter: the card nearly full, a note that may come down, or every step logged)
     static const bool log_all = std::getenv("TIERLM_ROOM_LOG") != nullptr;
-    int others_now = 0, others_since = 0;
+    int others_now = 0, others_since = 0, over_mb = 0;
+    long long own_b = -1, budget_b = -1;
     const bool may_lower = room_lower_ok_ && !room_lowered_ && place_.vram_reserve_mb > note_need_mb_ + 32;
-    if (room_own_ok_ && (log_all || may_lower || real_free_mb < 256) && room_others(others_now)) others_since = others_now - room_others0_mb_;
+    if (room_own_ok_ && (log_all || may_lower || real_free_mb < 256) && room_others(others_now)) {
+        others_since = others_now - room_others0_mb_;
+        // Windows' budget for this program: the card less what the other programs hold, as Windows counts it. With
+        // another program at work on the card it falls below what this one holds (an RTX 5090, a 27B model holding
+        // 24.6 GB, a second tierlm's 12 GB model writing: 30.0 GB down to 17.5), and Windows moves this one's memory
+        // off the card and back. That shows them too when they were already there as this model loaded, which the
+        // change since the load can't. Alone, a program never holds more than its budget: the card has no more.
+        own_b = process_vram_bytes(ggml_backend_dev_description(ggml_backend_get_device(gpus_[0])), &budget_b);
+        if (own_b >= 0 && budget_b > 0) over_mb = (int)((own_b - budget_b) / (1 << 20));
+    }
     // (their share moves by a few hundred MB on its own, a desktop's windows and a browser: under 512 MB it isn't
-    // counted back, so a model that really outgrew its room is never excused by it)
-    const int others_mb = others_since >= 512 ? others_since : 0;
+    // counted back, so a model that really outgrew its room is never excused by it; over the budget: from 1 GB)
+    const int others_mb = others_since >= 512 ? others_since : over_mb >= 1024 ? over_mb : 0;
     const int free_mb = real_free_mb + others_mb;
     if (!room_told_ || log_all) {
         room_told_ = true;
         std::fprintf(stderr, "VRAM: %d MB of the card free after a %d-token prompt step (%d MB kept free at load", real_free_mb,
                      n_tok, place_.vram_reserve_mb);
         if (room_own_ok_ && (others_mb > 0 || log_all)) std::fprintf(stderr, "; other programs hold %d MB, %d more than at the load", others_now, others_since);
-        if (room_own_ok_ && log_all) {
-            long long bud = -1;
-            const long long own = process_vram_bytes(ggml_backend_dev_description(ggml_backend_get_device(gpus_[0])), &bud);
-            std::fprintf(stderr, "; this program %lld MB, Windows' budget for it %lld MB", own >> 20, bud >> 20);
-        }
+        if (room_own_ok_ && log_all && own_b >= 0)
+            std::fprintf(stderr, "; this program %lld MB, Windows' budget for it %lld MB", own_b >> 20, budget_b >> 20);
         std::fprintf(stderr, ")\n");
     }
     // A "min" note that asks for more than this model uses: after a full-size prompt step, what's still free beyond
@@ -403,16 +410,22 @@ void Model::check_room(int n_tok) {
     // checks took up to 400 MB more than it. Between the two it only notes a little more for the next fresh load.
     const int spill = 16, tight = 256;
     if (free_mb >= (room_warm_ ? tight : spill)) {
-        // The card is out of room all the same, through them: loaded again as it is (the server does, when idle), the
-        // model takes what the card has free now and fits beside them. Nothing is noted: the next load, with them
-        // closed, has the whole card again.
-        if (real_free_mb < spill) {
-            room_done_ = true;
-            vram_short_mb_ = std::max(1, place_.vram_reserve_mb);
-            std::fprintf(stderr, "VRAM: a %d-token prompt step left %d MB of the card free: other programs took %d MB of its "
-                                 "memory since this model loaded, and long prompts slow down several times while Windows "
-                                 "lends the card RAM. The model is loaded again to fit beside them; nothing changes for "
-                                 "later loads\n", n_tok, real_free_mb, others_mb);
+        // The card is out of room all the same, through them. Nothing is noted, and the model isn't loaded again:
+        // a load reads the card as free whatever another program holds (Windows moves the idle program's memory off
+        // the card for the one at work), so it came back in the same layout 15 s later (measured, an RTX 5090: a 27B
+        // model beside a second tierlm's 12 GB one). Said once a load.
+        if (real_free_mb < spill && !room_others_told_) {
+            room_others_told_ = true;
+            if (others_since >= 512)
+                std::fprintf(stderr, "VRAM: a %d-token prompt step left %d MB of the card free: other programs took %d MB of its "
+                                     "memory since this model loaded. ", n_tok, real_free_mb, others_since);
+            else
+                std::fprintf(stderr, "VRAM: a %d-token prompt step left %d MB of the card free: other programs are using its "
+                                     "memory (this model holds %lld MB, and Windows now gives this program %lld MB). ",
+                             n_tok, real_free_mb, own_b >> 20, budget_b >> 20);
+            std::fprintf(stderr, "While they work, Windows moves this model's memory off the card and back, and its replies "
+                                 "and long prompts are slow until it is back. Nothing is changed or remembered: with them "
+                                 "closed or idle the model has the card again\n");
         }
         return;
     }
