@@ -571,6 +571,7 @@ private:
     ggml_tensor* ink_layers(ggml_context* c, Graph& g, ggml_tensor* x, int n_tok, int n_kv, const std::vector<SeqGroup>& grp,
                             int snapshots, bool want_routing, const std::function<void(int)>& tag);
     void pin_cpu_layers(const Graph& g, ggml_backend_sched* sc = nullptr);        // keep every op of a RAM layer on the CPU
+    void pin_gpu_ops(const Graph& g, ggml_backend_sched* sc);
     std::vector<float> eval_batch(const int32_t* ids, int n_tok, int n_threads, std::vector<int32_t>* routing);
     void release_pending();
     // Copies between tensors (src, dst), all done when it returns; on a CUDA card waited for together (see model.cpp)

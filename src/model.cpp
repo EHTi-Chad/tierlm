@@ -3006,11 +3006,8 @@ void Model::pin_cpu_layers(const Graph& g, ggml_backend_sched* sc) {
         }
     }
     for (ggml_tensor* t : g.cpu_ops) ggml_backend_sched_set_tensor_backend(sc, t, cpu_);
-    // (said for every return below, and last: nothing after it may send these to the CPU)
-    struct GpuOps { const Graph& g; ggml_backend_sched* sc; ggml_backend_t gpu;
-                    ~GpuOps() { if (gpu) for (ggml_tensor* t : g.gpu_ops) ggml_backend_sched_set_tensor_backend(sc, t, gpu); } }
-        gpu_ops_last{g, sc, gpus_.empty() || main_ == cpu_ ? nullptr : gpus_[0]};
-    if (!pin_layers_) return;
+    // (said last, before every return below: nothing after it may send these to the CPU)
+    if (!pin_layers_) { pin_gpu_ops(g, sc); return; }
     // A big prompt batch with the RAM layers' weights pinned (0.9.7): a RAM layer's work is left to the scheduler
     // instead of pinned to the CPU, so the GPU does it, copying the weights over (from cold_offload_min_ tokens, as for
     // RAM experts) and the layer's memory (cache, running memories) in and its updates back: what writes into a RAM
@@ -3043,6 +3040,12 @@ void Model::pin_cpu_layers(const Graph& g, ggml_backend_sched* sc) {
         if (d < 0) { if (!lend) ggml_backend_sched_set_tensor_backend(sc, t, cpu_); }
         else if (gpus_.size() > 1) ggml_backend_sched_set_tensor_backend(sc, t, gpus_[d]);
     }
+    pin_gpu_ops(g, sc);
+}
+// The ops that must run on the card (a streamed layer's attention in pieces: see Graph::gpu_ops)
+void Model::pin_gpu_ops(const Graph& g, ggml_backend_sched* sc) {
+    if (g.gpu_ops.empty() || gpus_.empty() || main_ == cpu_) return;
+    for (ggml_tensor* t : g.gpu_ops) ggml_backend_sched_set_tensor_backend(sc, t, gpus_[0]);
 }
 
 // ---- the cache's cells, shared by the conversations ----
