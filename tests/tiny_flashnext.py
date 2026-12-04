@@ -51,7 +51,7 @@ def build(over, seed):
             else: p.copy_(0.2 * torch.randn_like(p))
     return cfg, m
 
-def write(cfg, m, image_tok=None):
+def write(cfg, m, image_tok=None, joined=False):
     sd = {k: v.detach().float().numpy() for k, v in m.state_dict().items()}
     E, HC, HK, HV, S = cfg.hidden_size, cfg.hc_count, cfg.linear_num_key_heads, cfg.linear_num_value_heads, cfg.linear_key_head_dim
     R = HV // HK
@@ -101,6 +101,16 @@ def write(cfg, m, image_tok=None):
             T.update({b + "ple_key.weight": sd[q + "key_proj.weight"], b + "ple_value.weight": sd[q + "value_proj.weight"],
                       b + "ple_norm_key.weight": 1 + sd[q + "norm_key.weight"], b + "ple_norm_query.weight": 1 + sd[q + "norm_query.weight"],
                       b + "ple_norm_conv.weight": 1 + sd[q + "norm_conv.weight"], b + "ple_conv1d.weight": sd[q + "conv1d.weight"][:, 0, :]})
+    if joined:
+        # As Qwen4-35B-A3B's files: a mixer's down and inject weights in one tensor (down's rows first), the DeltaNet
+        # layers' q, k, v with the gate, and beta with alpha
+        for i in range(cfg.num_hidden_layers):
+            b = f"blk.{i}."
+            for blk in ("attn", "ffn"):
+                T[b + f"hc_{blk}_down_inject.weight"] = np.concatenate([T.pop(b + f"hc_{blk}_down.weight"), T.pop(b + f"hc_{blk}_inject.weight")])
+            if b + "attn_qkv.weight" in T:
+                T[b + "attn_qkv_gate.weight"] = np.concatenate([T.pop(b + "attn_qkv.weight"), T.pop(b + "attn_gate.weight")])
+                T[b + "ssm_beta_alpha.weight"] = np.concatenate([T.pop(b + "ssm_beta.weight"), T.pop(b + "ssm_alpha.weight")])
     # one table holding every PLE layer's rows (the real file has one PLE layer; with more, they follow each other)
     emb = [m.model.layers[i].ple.ple_embedding for i in ple_layers]
     T["per_layer_token_embd.weight"] = np.concatenate([e.ngram_embedding.weight.detach().float().numpy() for e in emb])
@@ -209,5 +219,21 @@ if __name__ == "__main__":
     passed = worst < 1e-4
     ok &= passed
     print(f"a 1,500-token prompt in steps of different sizes: worst relative diff {worst:.1e} (limit 1e-04)  ->  {'ok' if passed else 'FAIL'}")
+    os.remove(path)
+    # Qwen4-35B-A3B's files join some tensors (see write): the same model written that way gives the same results
+    cfg, m = build(next(iter(CASES.values())), 91)
+    path, _ = write(cfg, m, joined=True)
+    worst = 0.0
+    for mode in ([], ["--step"]):
+        for ids in tests:
+            want = ref_logits(m, ids)
+            r = subprocess.run([exe, path, *mode, *map(str, ids)], capture_output=True, text=True,
+                               env={**os.environ, "TIERLM_KV_F32": "1", "TIERLM_DEVICE": "cpu"})
+            if r.returncode != 0: sys.exit(f"joined tensors: tierlm-logits failed: {r.stderr.strip()[-800:]}")
+            got = np.array([float(v) for v in r.stdout.split()])
+            worst = max(worst, float(np.abs(got - want).max() / np.abs(want).max()))
+    passed = worst < 1e-4
+    ok &= passed
+    print(f"joined tensors (as Qwen4-35B-A3B's files): worst relative diff {worst:.1e} (limit 1e-04)  ->  {'ok' if passed else 'FAIL'}")
     os.remove(path)
     sys.exit(0 if ok else 1)

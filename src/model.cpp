@@ -2464,10 +2464,23 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         L.index = i;
         L.attn_norm = T(b + "attn_norm.weight", hp.hc == 0 && !hp.ink);   // (Flash-Next: its stream mixers' norms; Inkling 2: below)
         if (hp.hc) {
-            L.hc_a_norm = T(b + "hc_attn_norm.weight"); L.hc_a_down = T(b + "hc_attn_down.weight");
-            L.hc_a_up   = T(b + "hc_attn_up.weight");   L.hc_a_inj  = T(b + "hc_attn_inject.weight");
-            L.hc_f_norm = T(b + "hc_ffn_norm.weight");  L.hc_f_down = T(b + "hc_ffn_down.weight");
-            L.hc_f_up   = T(b + "hc_ffn_up.weight");    L.hc_f_inj  = T(b + "hc_ffn_inject.weight");
+            L.hc_a_norm = T(b + "hc_attn_norm.weight"); L.hc_a_up = T(b + "hc_attn_up.weight");
+            L.hc_f_norm = T(b + "hc_ffn_norm.weight");  L.hc_f_up = T(b + "hc_ffn_up.weight");
+            // (Qwen4-35B-A3B's files keep a mixer's down and inject weights in one tensor, down's rows first and
+            // the hc inject rows after them; the graph multiplies by each part, row ranges of the one tensor)
+            for (const char* site : {"attn", "ffn"}) {
+                const bool at = site[0] == 'a';
+                ggml_tensor*& di = at ? L.hc_a_di : L.hc_f_di;
+                di = T(b + "hc_" + site + "_down_inject.weight", false);
+                if (di) {
+                    ggml_tensor* up = at ? L.hc_a_up : L.hc_f_up;
+                    if (di->ne[0] != (int64_t)hp.hc * hp.n_embd || di->ne[1] != up->ne[0] + hp.hc)
+                        throw std::runtime_error("layer " + std::to_string(i) + "'s hc_" + site + "_down_inject isn't as expected");
+                } else {
+                    (at ? L.hc_a_down : L.hc_f_down) = T(b + "hc_" + site + "_down.weight");
+                    (at ? L.hc_a_inj : L.hc_f_inj)   = T(b + "hc_" + site + "_inject.weight");
+                }
+            }
             if (i < (int)hp.ple_layer.size() && hp.ple_layer[i]) {
                 L.ple_key = T(b + "ple_key.weight");             L.ple_value = T(b + "ple_value.weight");
                 L.ple_norm_key = T(b + "ple_norm_key.weight");   L.ple_norm_query = T(b + "ple_norm_query.weight");
@@ -4514,6 +4527,12 @@ static ggml_tensor* hc_mean(ggml_context* c, ggml_tensor* xn, ggml_tensor* gate,
     return ggml_scale(c, s, 1.0f / HC);
 }
 // X [HC * E, n_tok] + y [E, n_tok] into every copy, times that copy's weight inj [HC, n_tok]
+// A stream mixer's down and inject weights kept in one tensor [HC * E, rank + HC] (Qwen4-35B-A3B): its two row ranges
+static void hc_parts(ggml_context* c, ggml_tensor* di, int HC, ggml_tensor*& down, ggml_tensor*& inj) {
+    const int64_t rank = di->ne[1] - HC;
+    down = ggml_view_2d(c, di, di->ne[0], rank, di->nb[1], 0);
+    inj  = ggml_view_2d(c, di, di->ne[0], HC, di->nb[1], (size_t)rank * di->nb[1]);
+}
 static ggml_tensor* hc_inject(ggml_context* c, ggml_tensor* X, ggml_tensor* y, ggml_tensor* inj, int HC, int E, int64_t n_tok) {
     if (hc_fused())
         return ggml_reshape_2d(c, ggml_dsv4_hc_post(c, ggml_reshape_2d(c, ggml_is_contiguous(y) ? y : ggml_cont(c, y), E, n_tok),
@@ -4665,7 +4684,9 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
         ggml_tensor* r = ggml_rms_norm(c, ggml_reshape_3d(c, t, E, HC, T), hp.rms_eps);
         return ggml_mul(c, ggml_reshape_2d(c, r, (int64_t)E * HC, T), w);
     };
-    auto hc_mix = [&](ggml_tensor* X, ggml_tensor* nw, ggml_tensor* down, ggml_tensor* up, ggml_tensor* injw, ggml_tensor** inj) {
+    auto hc_mix = [&](ggml_tensor* X, ggml_tensor* nw, ggml_tensor* down, ggml_tensor* up, ggml_tensor* injw, ggml_tensor** inj,
+                      ggml_tensor* di = nullptr) {
+        if (di) hc_parts(c, di, HC, down, injw);                            // (down and inject in one tensor)
         ggml_tensor* xn = gnorm(X, nw, n_tok);
         ggml_tensor* s = hc_mean(c, xn, ggml_mul_mat(c, up, ggml_silu(c, ggml_scale(c, ggml_mul_mat(c, down, xn), 1.0f / HC))), HC, E, n_tok);
         if (inj) *inj = ggml_scale(c, ggml_sigmoid(c, ggml_scale(c, ggml_mul_mat(c, injw, xn), 1.0f / HC)), 2.0f);   // [HC, n_tok]
@@ -4792,7 +4813,7 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
         ggml_tensor* inj = nullptr;                                          // (Flash-Next: each copy's share)
         if (li == 0) tr(x, "in", -1);
         if (HC && L.ple_key) x = ggml_add(c, x, tr(ple(L, x), "ple", li));
-        ggml_tensor* h = HC ? hc_mix(x, L.hc_a_norm, L.hc_a_down, L.hc_a_up, L.hc_a_inj, &inj)
+        ggml_tensor* h = HC ? hc_mix(x, L.hc_a_norm, L.hc_a_down, L.hc_a_up, L.hc_a_inj, &inj, L.hc_a_di)
                        : mhc ? ggml_mul(c, ggml_rms_norm(c, mhc_in(x, L.mhc_a_w, L.mhc_a_b, &m_post, &m_comb), hp.rms_eps), L.attn_norm)
                             : ggml_mul(c, ggml_rms_norm(c, x, hp.rms_eps), L.attn_norm);
         tr(h, "mix_attn", li); tr(inj, "inj_attn", li);
@@ -5036,7 +5057,7 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
         }
         tr(x, "res_attn", li);
 
-        h = HC ? hc_mix(x, L.hc_f_norm, L.hc_f_down, L.hc_f_up, L.hc_f_inj, &inj)
+        h = HC ? hc_mix(x, L.hc_f_norm, L.hc_f_down, L.hc_f_up, L.hc_f_inj, &inj, L.hc_f_di)
                : mhc ? ggml_mul(c, ggml_rms_norm(c, mhc_in(x, L.mhc_f_w, L.mhc_f_b, &m_post, &m_comb), hp.rms_eps), L.ffn_norm)
                : ggml_mul(c, ggml_rms_norm(c, x, hp.rms_eps), L.ffn_norm);
         tr(h, "mix_ffn", li); tr(inj, "inj_ffn", li);
@@ -5815,7 +5836,9 @@ Model::Graph Model::build_mtp(int n_tok, int n_past, std::vector<uint8_t>* mem, 
             ggml_tensor* r = ggml_rms_norm(c, ggml_reshape_3d(c, t, E, HC, n_tok), hp.rms_eps);
             return ggml_mul(c, ggml_reshape_2d(c, r, (int64_t)E * HC, n_tok), w);
         };
-        auto mix = [&](ggml_tensor* X, ggml_tensor* nw, ggml_tensor* down, ggml_tensor* up, ggml_tensor* injw, ggml_tensor** inj) {
+        auto mix = [&](ggml_tensor* X, ggml_tensor* nw, ggml_tensor* down, ggml_tensor* up, ggml_tensor* injw, ggml_tensor** inj,
+                       ggml_tensor* di = nullptr) {
+            if (di) hc_parts(c, di, HC, down, injw);
             ggml_tensor* xn = gnorm(X, nw);
             ggml_tensor* s = hc_mean(c, xn, ggml_mul_mat(c, up, ggml_silu(c, ggml_scale(c, ggml_mul_mat(c, down, xn), 1.0f / HC))), HC, E, n_tok);
             if (inj) *inj = ggml_scale(c, ggml_sigmoid(c, ggml_scale(c, ggml_mul_mat(c, injw, xn), 1.0f / HC)), 2.0f);
@@ -5828,9 +5851,9 @@ Model::Graph Model::build_mtp(int n_tok, int n_past, std::vector<uint8_t>* mem, 
         ggml_tensor* x = ggml_mul_mat(c, L.eh_proj, ggml_concat(c, e3, hn, 0));                      // [E, HC, n_tok]
         x = ggml_reshape_2d(c, x, (int64_t)E * HC, n_tok);
         ggml_tensor* inj = nullptr;
-        ggml_tensor* h = mix(x, L.hc_a_norm, L.hc_a_down, L.hc_a_up, L.hc_a_inj, &inj);
+        ggml_tensor* h = mix(x, L.hc_a_norm, L.hc_a_down, L.hc_a_up, L.hc_a_inj, &inj, L.hc_a_di);
         x = add(x, attn_block(c, g, L, h, n_tok, n_past), inj);
-        h = mix(x, L.hc_f_norm, L.hc_f_down, L.hc_f_up, L.hc_f_inj, &inj);
+        h = mix(x, L.hc_f_norm, L.hc_f_down, L.hc_f_up, L.hc_f_inj, &inj, L.hc_f_di);
         x = add(x, ffn_block(c, g, L, h, n_tok, false), inj);
         g.hidden = ggml_cont(c, x); ggml_set_output(g.hidden); ggml_build_forward_expand(g.gf, g.hidden);   // [HC * E, n_tok]
         ggml_tensor* o = whole(c, mix(x, L.hc_head_norm, L.hc_head_down, L.hc_head_up, nullptr, nullptr));   // [E, n_tok]
