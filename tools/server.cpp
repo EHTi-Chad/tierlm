@@ -878,6 +878,8 @@ struct Engine {
     bool think_switch = false, think_starts = false, thinking = true;
     // Qwen3.5 / 3.6 / 3.8: the conversation as their templates write it (qwen.h); qwen_effort: with Qwen3.8's effort lines
     bool qwen_family = false, qwen_effort = false;
+    // Qwen4 (Qwen4-35B-A3B): its own layout (qwen.h, prompt4), with a reasoning effort of off, low, high or xhigh
+    bool qwen4 = false;
     glm::Layout glm_layout = glm::Layout::v47;         // (GLM: which of its two layouts the template writes)
     std::string effort = "medium";
     std::string identity;                                // harmony models: the model identity line of their template
@@ -2068,11 +2070,13 @@ int main(int argc, char** argv) {
             eng.think_switch = eng.chat == ChatFmt::ChatML && ct.find("enable_thinking") != std::string::npos;
             eng.qwen_family = eng.chat == ChatFmt::ChatML && qwen::is_family(ct);
             eng.qwen_effort = eng.qwen_family && qwen::has_effort(ct);
+            eng.qwen4 = eng.chat == ChatFmt::ChatML && qwen::is_qwen4(ct);
             // (its generation prompt ends with '<think>\\n' }}, as Qwen3.5 and later do, and Nemotron 3.5's
             // '<|im_start|>assistant\\n<think>\\n' }})
             eng.think_starts = eng.think_switch &&
                 std::regex_search(ct, std::regex(R"(<think>(\\n|\n)'\s*\}\})"));
             if (eng.chat == ChatFmt::Gemma4 || eng.chat == ChatFmt::Inkling) eng.think_switch = true;   // (<|think|> in the system turn; Inkling: its effort)
+            if (eng.qwen4) eng.think_switch = eng.think_starts = true;   // (its reply turn opens "<think>", and closes it when off)
             if (eng.chat == ChatFmt::Glm) {               // GLM: enable_thinking; GLM-4.7's reply turn opens the thinking itself
                 eng.glm_layout = glm::layout_of(ct);
                 eng.think_switch = true;
@@ -2332,6 +2336,8 @@ int main(int argc, char** argv) {
              }()},
             {"vision", eng.vision != nullptr}, {"vision_file", eng.vision_file},
             {"think_switch", eng.think_switch}, {"thinking", eng.thinking}, {"reasoning_effort", eng.chat == ChatFmt::Harmony ? eng.effort : std::string()},
+            // (Qwen4: thinking off, or on at one of its efforts)
+            {"think_level", !eng.qwen4 ? std::string() : !eng.thinking ? std::string("off") : eng.effort == "low" ? std::string("low") : eng.effort == "xhigh" ? std::string("xhigh") : std::string("high")},
             {"vision_device", eng.vision ? eng.vision->device_name() : std::string()}, {"image_tokens", eng.image_tokens_for(0)},
             {"speculative", eng.spec != nullptr}, {"draft_max", eng.draft_max}, {"lookup", eng.lookup_len()}, {"lookup_setting", eng.lookup}, {"has_draft_block", hp.n_nextn > 0},
             {"draft_adapt", eng.spec && eng.spec->adaptive() ? eng.spec->adaptive_most() : 0},   // (guesses a check go up to this when they pay)
@@ -2713,6 +2719,7 @@ int main(int argc, char** argv) {
     // Thinking for the loaded model, as the page's Settings set it: {"thinking": false} (models that can switch it
     // off), {"effort": "low"} (gpt-oss). Applies to the page and to apps (unless a request says otherwise), and is
     // saved with the model's settings.
+    auto qwen4_effort_saved = [&]() { return std::string(eng.effort == "low" ? "low" : eng.effort == "xhigh" ? "xhigh" : "high"); };
     svr.Post("/api/thinking", [&](const httplib::Request& req, httplib::Response& res) {
         const json body = json::parse(req.body, nullptr, false);
         if (!body.is_object()) return oai_error(res, 400, "expected {\"thinking\": true|false} or {\"effort\": \"low\"|\"medium\"|\"high\"}");
@@ -2727,12 +2734,13 @@ int main(int argc, char** argv) {
         }
         if (body.contains("effort") && body["effort"].is_string()) {
             const std::string e = body["effort"].get<std::string>();
-            if (e != "low" && e != "medium" && e != "high") return oai_error(res, 400, "effort is low, medium or high");
+            if (e != "low" && e != "medium" && e != "high" && !(eng.qwen4 && e == "xhigh")) return oai_error(res, 400, "effort is low, medium or high");
             eng.effort = e;
             if (settings.contains("models") && settings["models"].contains(id)) settings["models"][id]["effort"] = e;
         }
         write_settings(a.settings, settings);
-        std::fprintf(stderr, "thinking: %s\n", eng.chat == ChatFmt::Harmony ? ("reasoning effort " + eng.effort).c_str() : eng.thinking ? "on" : "off");
+        std::fprintf(stderr, "thinking: %s\n", eng.chat == ChatFmt::Harmony ? ("reasoning effort " + eng.effort).c_str()
+                                               : eng.qwen4 && eng.thinking ? ("on, reasoning effort " + qwen4_effort_saved()).c_str() : eng.thinking ? "on" : "off");
         res.set_content(dump({{"ok", true}, {"thinking", eng.thinking}, {"effort", eng.effort}}), "application/json; charset=utf-8");
     });
 
@@ -3001,7 +3009,14 @@ int main(int argc, char** argv) {
         const bool on = tl_think >= 0 ? tl_think == 1 : eng.thinking;
         return on ? (eng.think_starts ? 1 : -1) : 0;
     };
-    auto effort_now = [&]() { return tl_effort == 1 ? std::string("low") : tl_effort == 2 ? std::string("medium") : tl_effort == 3 ? std::string("high") : eng.effort; };
+    auto effort_now = [&]() { return tl_effort == 1 ? std::string("low") : tl_effort == 2 ? std::string("medium") : tl_effort >= 3 ? std::string("high") : eng.effort; };
+    // Qwen4's reasoning effort for this request (think: think_mode's): off, low, high (its default; "medium" counts
+    // as it) or xhigh
+    auto qwen4_effort_now = [&](int think) {
+        if (think == 0) return std::string("off");
+        if (tl_effort) return std::string(tl_effort == 1 ? "low" : tl_effort == 4 ? "xhigh" : "high");
+        return std::string(eng.effort == "low" ? "low" : eng.effort == "xhigh" ? "xhigh" : "high");
+    };
     // Qwen3.8's reasoning effort for this request: low, medium, or its template's default (xhigh; "high" counts as it)
     auto qwen_effort_now = [&]() { return tl_effort == 1 ? std::string("low") : tl_effort == 2 ? std::string("medium") : std::string("xhigh"); };
     // A request's own choice, in the forms apps send it: {"chat_template_kwargs": {"enable_thinking": false}} (vLLM,
@@ -3015,8 +3030,8 @@ int main(int argc, char** argv) {
         if (body.contains("chat_template_kwargs")) flag(body["chat_template_kwargs"], "enable_thinking");
         if (body.contains("reasoning_effort") && body["reasoning_effort"].is_string()) {
             const std::string e = body["reasoning_effort"].get<std::string>();
-            tl_effort = e == "low" ? 1 : e == "medium" ? 2 : e == "high" || e == "xhigh" || e == "max" ? 3 : 0;
-            if (e == "none" || e == "minimal") tl_think = 0; else if (tl_think < 0 && !e.empty()) tl_think = 1;
+            tl_effort = e == "low" ? 1 : e == "medium" ? 2 : e == "high" ? 3 : e == "xhigh" || e == "max" ? 4 : 0;
+            if (e == "none" || e == "minimal" || e == "off") tl_think = 0; else if (tl_think < 0 && !e.empty()) tl_think = 1;
         }
     };
     auto generate = [&](const json& messages, const Sampling& sp_in, int max_tokens, const std::vector<std::string>& stops_in,
@@ -3061,9 +3076,11 @@ int main(int argc, char** argv) {
         if (ink) pre.clear();                                        // (Inkling: the model opens its own blocks)
         const bool glmf = eng.chat == ChatFmt::Glm;
         if (glmf) pre = glm::reply_prefix(think, eng.glm_layout);   // (GLM-4.7: "<think>" with no newline)
+        if (eng.qwen4) pre = think == 0 ? "" : "<think>";            // (Qwen4: the same)
         const std::string prompt_text = harm ? harmony::prompt(msgs, tools, eng.identity, effort_now())
                                       : ink ? inkling::prompt(msgs, tools, think)
                                       : glmf ? glm::prompt(msgs, tools, think, eng.glm_layout)
+                                      : eng.qwen4 ? qwen::prompt4(msgs, tools, qwen4_effort_now(think))
                                       : eng.qwen_family ? qwen::prompt(msgs, tools, think, qwen_effort_now(), eng.qwen_effort)
                                              : format_chat(agent::with_tools(msgs, tools, eng.tool_fmt), eng.chat, tok, think);
         // (Gemma 4 thinking after its tools' results: its template opened the thought channel, as for <think> above)
@@ -3642,6 +3659,7 @@ int main(int argc, char** argv) {
         int n = (int)eng.tok.encode(harm ? harmony::prompt(msgs, tools, eng.identity, effort_now())
                                     : eng.chat == ChatFmt::Inkling ? inkling::prompt(msgs, tools, think_mode())
                                     : eng.chat == ChatFmt::Glm ? glm::prompt(msgs, tools, think_mode(), eng.glm_layout)
+                                    : eng.qwen4 ? qwen::prompt4(msgs, tools, qwen4_effort_now(think_mode()))
                                     : eng.qwen_family ? qwen::prompt(msgs, tools, think_mode(), qwen_effort_now(), eng.qwen_effort)
                                          : format_chat(agent::with_tools(msgs, tools, eng.tool_fmt), eng.chat, eng.tok, think_mode()), true).size();
         for (const std::string& b : pics) {                        // each image: its words instead of one pad token

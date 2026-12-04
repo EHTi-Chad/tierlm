@@ -66,6 +66,10 @@ int main(int argc, char** argv) {
         for (const auto& c : in)
             std::cout << qwen::prompt(tierlm_msgs::normalize_messages(nlohmann::json(c["messages"])), c.value("tools", nlohmann::ordered_json::array()),
                                       c.value("think", 0), c.value("effort", std::string()), c.value("effort_lines", false)) << '\x01';
-    } else { std::fprintf(stderr, "usage: tierlm-chat-check prompt|reply|gemma4-prompt|gemma4-reply|inkling-prompt|inkling-reply|glm-prompt|glm-reply|qwen-prompt < input.json\n"); return 1; }
+    } else if (mode == "qwen4-prompt") {
+        for (const auto& c : in)
+            std::cout << qwen::prompt4(tierlm_msgs::normalize_messages(nlohmann::json(c["messages"])), c.value("tools", nlohmann::ordered_json::array()),
+                                       c.value("effort", std::string())) << '\x01';
+    } else { std::fprintf(stderr, "usage: tierlm-chat-check prompt|reply|gemma4-prompt|gemma4-reply|inkling-prompt|inkling-reply|glm-prompt|glm-reply|qwen-prompt|qwen4-prompt < input.json\n"); return 1; }
     return 0;
 }

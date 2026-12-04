@@ -113,6 +113,37 @@ for name, t in TEMPLATES.items():
             if len(fails) <= 3:
                 i = next((k for k in range(min(len(g), len(want))) if g[k] != want[k]), min(len(g), len(want)))
                 print(f"DIFFERENT: {label}\n  template: ...{want[max(0, i - 60):i + 60]!r}\n  tierlm:   ...{g[max(0, i - 60):i + 60]!r}")
-print(f"{total} prompts checked against {len(TEMPLATES)} templates ({refused} conversations a template refuses), {len(fails)} different")
+# Qwen4 (Qwen4-35B-A3B): its own layout (see tools/qwen.h, prompt4), at each reasoning effort. Two more conversations:
+# tool results sent back in another order than the calls (put in the calls' order), and one without a call's id
+# (left as they came).
+CASES4 = dict(CASES)
+CASES4["results out of order"] = dict(messages=[{"role": "user", "content": "both"},
+    {"role": "assistant", "content": "Both:", "tool_calls": [call("bash", {"command": "ls"}), call("read", {"path": "x"}, "c2")]},
+    {"role": "tool", "tool_call_id": "c2", "content": "two"}, {"role": "tool", "tool_call_id": "c1", "content": "one"}], tools=TOOLS)
+CASES4["a result without its call's id"] = dict(messages=[{"role": "user", "content": "both"},
+    {"role": "assistant", "content": "Both:", "tool_calls": [call("bash", {"command": "ls"}), call("read", {"path": "x"}, "c2")]},
+    {"role": "tool", "tool_call_id": "c2", "content": "two"}, {"role": "tool", "content": "one"}], tools=TOOLS)
+MODES4 = {"default": ("high", {}), "off": ("off", dict(enable_thinking=False)), "off by effort": ("off", dict(reasoning_effort="off")),
+          "low": ("low", dict(reasoning_effort="low")), "high": ("high", dict(enable_thinking=True, reasoning_effort="high")),
+          "xhigh": ("xhigh", dict(reasoning_effort="xhigh"))}
+jobs, wants = [], []
+for cname, c in CASES4.items():
+    for mname, (effort, kw) in MODES4.items():
+        want = render_jinja_template(conversations=[for_template(c["messages"])], tools=c.get("tools"), chat_template=tpl("qwen4.jinja"),
+                                     add_generation_prompt=True, **kw)[0][0]
+        jobs.append({"messages": c["messages"], "tools": c.get("tools", []), "effort": effort})
+        wants.append((f"qwen4.jinja: {cname} / {mname}", want))
+r = subprocess.run([exe, "qwen4-prompt"], input=json.dumps(jobs).encode(), capture_output=True)
+if r.returncode: sys.exit(f"tierlm-chat-check failed: {r.stderr.decode()[-500:]}")
+got = r.stdout.decode("utf-8").split("\x01")[:-1]
+assert len(got) == len(wants)
+for (label, want), g in zip(wants, got):
+    total += 1
+    if g != want:
+        fails.append(label)
+        if len(fails) <= 3:
+            i = next((k for k in range(min(len(g), len(want))) if g[k] != want[k]), min(len(g), len(want)))
+            print(f"DIFFERENT: {label}\n  template: ...{want[max(0, i - 60):i + 60]!r}\n  tierlm:   ...{g[max(0, i - 60):i + 60]!r}")
+print(f"{total} prompts checked against {len(TEMPLATES) + 1} templates ({refused} conversations a template refuses), {len(fails)} different")
 print("PASS" if not fails else "FAIL: " + "; ".join(fails[:10]))
 sys.exit(1 if fails else 0)

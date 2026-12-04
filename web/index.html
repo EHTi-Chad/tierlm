@@ -1422,7 +1422,7 @@ function tuneSummary(tps, quick, real, what, n, spec, one, prof) {
     if (prof.prompt_tps) more.push(`prompts are read at about ${k(prof.prompt_tps)} tok/s`);
     const notes = [];
     if (more.length) notes.push(more.join("; ").replace(/^./, c => c.toUpperCase()) + ".");
-    if (n > 1) notes.push(`Every setting in the list was measured the same way, ${k(prof.at)} tokens into a chat (a reply of code and one of text, their time shared); the highlighted one was fastest.`);
+    if (n > 1) notes.push(`Every setting in the list was measured the same way, ${k(prof.at)} tokens into a chat (a reply of code and one of text, their time shared). The highlighted one was chosen: the fastest, except that another number of CPU threads has to be over 2% faster to count (closer than that, two measurements can't be told apart).`);
     if (!same && spec) notes.push("Code is faster than text because speculative decoding guesses more of it right.");
     const lead = n <= 1 ? `${esc(one || "There was only one way to run this model here")}. ${main.replace(/^./, c => c.toUpperCase())}.`
                         : `Fastest settings${how}: ${main}.`;

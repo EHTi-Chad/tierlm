@@ -367,6 +367,9 @@ Tokenizer Tokenizer::from_gguf(const std::string& path) {
         if (pre == "llama-bpe" || pre == "llama3" || pre == "smaug-bpe" || pre == "dbrx" || pre == "glm4") t.pre_ = Pre::Llama3;   // (GLM-4: the same pattern)
         else if (pre == "qwen2" || pre == "deepseek-r1-qwen" || pre == "megrez") t.pre_ = Pre::Qwen2;
         else if (pre == "qwen35") t.pre_ = Pre::Qwen35;
+        // Qwen4 (Qwen4-35B-A3B): Qwen3.5's vocabulary and split, read the way tiktoken does (its reference tokenizer):
+        // a piece that is a token is that token, whatever the merges would make of it
+        else if (pre == "qwen4") { t.pre_ = Pre::Qwen35; t.whole_first_ = true; }
         else if (pre == "gpt-4o" || pre == "o200k" || pre == "inkling2") t.pre_ = Pre::O200k;   // (Inkling 2: the same split)
         else if (pre == "kimi-k2") t.pre_ = Pre::Kimi;
         else if (pre == "tekken" || pre == "pixtral") t.pre_ = Pre::Tekken;
@@ -468,7 +471,7 @@ Tokenizer Tokenizer::from_gguf(const std::string& path) {
 void Tokenizer::bpe(const std::string& chunk, std::vector<int32_t>& out) const {
     std::vector<std::string> sym;
     for (unsigned char c : chunk) sym.push_back(byte_to_uni_[c]);
-    if (pre_ == Pre::Tekken && sym.size() > 1) {         // Tekken: a piece that is a token is that token, merges or not
+    if ((pre_ == Pre::Tekken || whole_first_) && sym.size() > 1) {   // Tekken, Qwen4: a piece that is a token is that token, merges or not
         std::string whole;
         for (const auto& x : sym) whole += x;
         auto it = token_to_id_.find(whole);
