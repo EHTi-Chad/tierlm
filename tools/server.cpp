@@ -3999,9 +3999,10 @@ int main(int argc, char** argv) {
     // short reply and 64 for an 8,000-token one, where one test said 72.6). So settings are measured where replies
     // are really written, about 2,000 tokens into a chat: a conversation of `deep_tokens` tokens (code to keep in
     // mind, an answer), then a request for code, and the same again with a request for plain text, each timed for
-    // about 4 s. The winner is measured once more for what's shown (`full`), over spans twice as long: guesses land
-    // more often the further a reply gets (a 27B model on an RTX 5090: 125 tok/s over a reply's first 384 tokens,
-    // 131 over 600, 137 over 2,500), so short spans rank settings fairly but read low. It is also timed at the
+    // about 4 s. The winner is measured once more for what's shown (`full`), over longer spans and two requests of
+    // each kind: guesses land more often the further a reply gets (a 27B model on an RTX 5090: 125 tok/s over a
+    // reply's first 384 tokens, 131 over 600, 137 over 2,500), and differently for every reply (text replies with
+    // the same settings: 77 to 88 tok/s), so short single spans rank settings fairly but read low or off. It is also timed at the
     // start of a chat and, where prompts are read fast enough, four times as far in, so the result says how the
     // speed changes over a chat from what was measured, not from a guess. A reply in the chat then has a speed of its own kind and place to be held against. Timed as the chat
     // times a reply (generate, the chat's sampling, each word packed as the page gets it), without each span's first
@@ -4019,6 +4020,12 @@ int main(int argc, char** argv) {
         static const char* text_q = "Explain in detail how a web page gets to your screen after you type its address: finding the server, "
                                     "making the connection, routing, encryption, and how the browser draws the page. Write it as a long, "
                                     "clear article for a general reader.";
+        // (a second request of each kind, for the winner: how often guesses land depends on the words, and one reply
+        // alone read up to 13% off the next one of its kind)
+        static const char* code_q2 = "Write a Python program that reads a CSV file of sales, totals them by month and by region, and prints "
+                                     "a formatted report. Use functions, handle a missing or malformed file, and comment the code.";
+        static const char* text_q2 = "Explain in detail how vaccines teach the immune system to fight a disease, from the injection to "
+                                     "lasting protection. Write it as a long, clear article for a general reader.";
         std::unique_ptr<Speculator> saved = std::move(eng.spec);
         const int saved_seed = eng.seed;
         if (draft > 0) eng.spec = eng.make_spec(draft);
@@ -4123,8 +4130,16 @@ int main(int argc, char** argv) {
             if (!p.cut) {
                 if (live) plain(text_msgs, n);
                 span(text_msgs, p.text_ms, p.text_at);
+                if (full) {                                          // (the second request of each kind, shared with the first)
+                    double ms = 0, at = 0;
+                    span(chat_of(before, code_q2), ms, at);
+                    if (ms > 0) { p.code_ms = (p.code_ms + ms) / 2; p.code_at = (p.code_at + at) / 2; }
+                    if (live) plain(chat_of(before, text_q2), n);
+                    span(chat_of(before, text_q2), ms, at);
+                    if (ms > 0 && p.text_ms > 0) { p.text_ms = (p.text_ms + ms) / 2; p.text_at = (p.text_at + at) / 2; }
+                }
                 if (full && p.code_at > 900) {
-                    n = std::max(48, n / 2);                         // (the two ends of a chat: half as long each)
+                    n = std::max(48, n * 2 / 3);                     // (the two ends of a chat: shorter)
                     span(chat_of(0, code_q), p.start_ms, p.start_at);
                     // far in: four times the length, where reading it takes a few seconds and the context has room
                     const json far_msgs = chat_of(deep_tokens * 4 - 300, code_q);
@@ -4625,14 +4640,14 @@ int main(int argc, char** argv) {
                 }
 
                 // ---- the winner's speeds, as it is loaded now (see measure_profile) ----
-                // What's saved and shown: measured once more, in full (the start of a chat and far into one as well) and
-                // over longer replies (about 8 s each, up to 1,024 tokens), on the load a chat will use (the faster
-                // split brought back, the connections chosen).
+                // What's saved and shown: measured once more, in full (two requests of each kind, the start of a chat and
+                // far into one as well) and over longer replies (about 6 s each, up to 768 tokens), on the load a chat
+                // will use (the faster split brought back, the connections chosen).
                 if (!status("Measuring the fastest settings across a chat: at its start, " + std::to_string(deep) + " tokens in" +
                             (deep >= 2000 && prompt_tps >= 1300 ? " and " + std::to_string(deep * 4) + " tokens in" : "")))
                     throw std::runtime_error("cancelled");
                 const bool far_too = deep >= 2000 && prompt_tps >= 1300;   // (not `far`: a macro in windows.h)
-                const int n_fin = std::max(96, std::min(1024, (int)std::lround(best * 8)));
+                const int n_fin = std::max(96, std::min(768, (int)std::lround(best * 6)));
                 const Prof fin = measure_profile(n_fin, draft, 0, deep, true, far_too);
                 const double real = fin.tps();
                 auto r1 = [](double v) { return std::round(v * 10) / 10; };
