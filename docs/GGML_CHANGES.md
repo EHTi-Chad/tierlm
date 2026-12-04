@@ -1,7 +1,7 @@
 # tierlm's changes to ggml, and what we learned about it
 
 tierlm runs on [ggml](https://github.com/ggml-org/ggml) (MIT license), the tensor library behind llama.cpp. We change
-very little of it: **about 190 lines in 12 files**, listed here in full so anyone can review them, reuse them, or offer them
+very little of it: **about 420 lines in 14 files**, listed here in full so anyone can review them, reuse them, or offer them
 upstream. This page also records three things about ggml that took us a while to find and that matter to anyone
 building on ggml directly rather than through llama.cpp.
 
@@ -20,14 +20,15 @@ building on ggml directly rather than through llama.cpp.
 | 6 | The hyper-connection stream mixer takes 2 streams too | `src/ggml.c`, `src/ggml-cpu/ops.cpp`, `src/ggml-cuda/dsv4-hc.cu`, `src/ggml-vulkan/ggml-vulkan.cpp`, `src/ggml-sycl/ggml-sycl.cpp` | +34 −16 | SenseNova-Loop mixes 2 residual streams with the same Sinkhorn normalisation as DeepSeek V4's 4 |
 | 7 | CUDA flash attention's vector kernel reads a mask per head | `src/ggml-cuda/fattn-vec.cuh`, `src/ggml-cuda/fattn.cu` | +7 −5 | Inkling 2's attention bias by distance, per head, as the mask: its replies take the fast attention kernel like other models' |
 | 8 | CPU flash attention for a few queries over a long quantized cache | `src/ggml-cpu/ops.cpp`, `src/ggml-cpu/ops.h`, `src/ggml-cpu/ggml-cpu.c`, `src/ggml-cpu/common.h` | +155 −1 | Attention over an 8-bit cache in RAM while writing (1 token, or a speculative check of up to 16): each block of the cache is turned back into numbers once for all the heads that share it, not once per head and query |
+| 9 | A new tensor's bytes are all set, the gap in it too | `src/ggml.c` | +13 −16 | A graph built again is, byte for byte, the graph the CUDA engine recorded, so the recording is used again instead of made anew |
 
 Nothing else in ggml is changed. tierlm also turns on one existing ggml build option (CUDA graphs, see Finding 1).
 
 **Status.** These changes are made for tierlm and are not offered to ggml as they stand. Change 1 is small and
 self-contained, but gives negative ids a meaning only on the CPU; a change for ggml itself would likely need every
 backend to agree. Change 2 keeps one set of totals for the whole program (fine for tierlm, which runs one scheduler)
-and is switched on by a tierlm-named variable; for ggml it would need per-scheduler counters and a neutral name. Change 5
-is a plain fix that could go to ggml as it is. The findings below need no changes to ggml at all.
+and is switched on by a tierlm-named variable; for ggml it would need per-scheduler counters and a neutral name. Changes 5
+and 9 are plain fixes that could go to ggml as they are. The findings below need no changes to ggml at all.
 
 ---
 
@@ -341,6 +342,35 @@ cache. tierlm's test of keeping the whole context memory in RAM (Qwen3.8-27B Q6_
 44K tokens) took 843 ms a check in attention. On a 2-thread test machine, a q8_0 cache of 4,096 positions and 4
 queries: 7.1 ms against 22.3 before, 35 against 72 at 16,384, and closer to an f32 reference (largest difference
 3.7e-7 against 6.5e-4). For f16 and f32 caches ggml's own paths measured faster, so they keep them.
+
+## Change 9: a new tensor's bytes are all set, the gap in it too (0.9.8)
+
+**What.** `ggml_new_tensor_impl` filled a new tensor from a struct literal. `struct ggml_tensor` has a 4-byte gap
+after `type` (the next field is a pointer), and a struct literal leaves a gap as whatever was on the stack. Now the
+tensor is cleared and its fields set one by one, so every byte is the same each time the same tensor is made.
+
+```c
+// src/ggml.c, ggml_new_tensor_impl
+memset(result, 0, sizeof(*result));
+result->type      = type;
+result->ne[0]     = 1;  /* ... ne[1..3] */
+result->op        = GGML_OP_NONE;
+result->view_src  = view_src;
+result->view_offs = view_offs;
+result->data      = obj_alloc_size > 0 ? (void *)(result + 1) : data;
+```
+
+**Why.** ggml-cuda decides whether a graph is the one it recorded by comparing each node's whole `ggml_tensor`,
+gap included (`ggml_cuda_graph_update_required`). tierlm builds each kind of graph again in the same memory (Finding
+1), so a graph built again should compare equal and its recording be replayed. With stray bytes in the gap it
+sometimes didn't, and the engine went back to warming up and recording anew, a few milliseconds each time. How often
+depended on what the stack happened to hold, which changed with the layout of tierlm's own code: a change to a part
+of `src/model.cpp` that gpt-oss never runs made gpt-oss-20b 2% slower on an RTX 5090 (4% after a 2,500-token
+prompt), with the same graphs, the same engine files and the same words written. `GGML_CUDA_GRAPH_DEBUG=1` with
+`--detailed-log` showed it: 153 recordings thrown away over ten replies against 84 with the build before. With this
+change: 84 again, and the speed of 0.9.7 (gpt-oss-20b MXFP4, 500-token replies, both programs loaded and taking
+turns: a new chat's text reply at 328 tok/s on 0.9.7, 324 with the slow build, 330 with this change; the reply after
+a 2,500-token prompt at 305, 294 and 306).
 
 ---
 

@@ -168,8 +168,20 @@ index ffbcba36..b8ef83b6 100644
          } else {
              // similar to ggml_backend_compare_graph_backend
              for (int j0 = 0; j0 < split->graph.n_nodes; j0++) {
+diff --git a/src/ggml-cpu/common.h b/src/ggml-cpu/common.h
+index abbadc35..c3b190a9 100644
+--- a/src/ggml-cpu/common.h
++++ b/src/ggml-cpu/common.h
+@@ -7,6 +7,7 @@
+ #include "simd-mappings.h"
+ 
+ #define GGML_FA_TILE_Q  64
++#define GGML_FA_SPLIT_MAX_Q 16   // tierlm: queries at most for the split-KV path (a speculative check)
+ #define GGML_FA_TILE_KV 64
+ 
+ #ifdef __cplusplus
 diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
-index ab82e3d6..a804be3f 100644
+index ab82e3d6..9f0b257f 100644
 --- a/src/ggml-cpu/ggml-cpu.c
 +++ b/src/ggml-cpu/ggml-cpu.c
 @@ -1652,7 +1652,12 @@ static void ggml_compute_forward_mul_mat_id(
@@ -186,6 +198,15 @@ index ab82e3d6..a804be3f 100644
  
                  MMID_MATRIX_ROW(i02, matrix_row_counts[i02]) = (struct mmid_row_mapping) {id, iid1};
                  matrix_row_counts[i02] += 1;
+@@ -2999,7 +3004,7 @@ struct ggml_cplan ggml_graph_plan(
+                         size_t n_chunks = n_tasks;
+                         size_t decode   = sizeof(float)*(neq2*n_chunks*(2+DV) + n_tasks*(DK + 2*DV));
+ 
+-                        cur += MAX(prefill, decode);
++                        cur += MAX(MAX(prefill, decode), tierlm_fa_grouped_wsize(node, n_tasks));   // (tierlm)
+                     } break;
+                 case GGML_OP_FLASH_ATTN_BACK:
+                     {
 @@ -3098,6 +3103,17 @@ static int ggml_cpu_try_fuse_ops(
      return 0;
  }
@@ -235,10 +256,243 @@ index ab82e3d6..a804be3f 100644
  
  #ifdef GGML_USE_OPENMP
 diff --git a/src/ggml-cpu/ops.cpp b/src/ggml-cpu/ops.cpp
-index 7a73e138..f29bd9bd 100644
+index 7a73e138..1d7e7a0c 100644
 --- a/src/ggml-cpu/ops.cpp
 +++ b/src/ggml-cpu/ops.cpp
-@@ -11413,8 +11413,8 @@ void ggml_compute_forward_gated_delta_net(
+@@ -9515,6 +9515,221 @@ static void ggml_flash_attn_ext_reduce_partials(
+     }
+ }
+ 
++// tierlm: attention for a few queries over a long cache on the CPU (writing a reply: 1 token, or a speculative check of
++// 2 to 16), any cache type with a to_float. ggml's paths above give each (query, head) row its own pass over its head's
++// cache, converting every key and value again for each row: with 4 queries and 6 query heads per KV head that is 24
++// conversions of each, key by key (Qwen3.8-27B, a q8_0 cache of 44K tokens in RAM: 843 ms a check over 16 layers).
++// Here each thread takes a slice of one KV head's cache, converts it to f32 a block of keys at a time, once, and works
++// out all of that head's rows from the block (online softmax per row); the slices' partial results are then joined
++// exactly as flash attention joins blocks (max, rescaled sums).
++#define TIERLM_FA_B 32
++// 4 rows at a time: each key (or value) row is loaded once and used for up to 4 rows held in registers
++#if defined(GGML_SIMD) && !defined(__ARM_FEATURE_SVE) && !defined(__riscv_v_intrinsic)
++#define TIERLM_FA_SIMD 1
++#endif
++template <int NR>
++static inline void tierlm_dot_rows(int64_t n, const float * GGML_RESTRICT k, const float * GGML_RESTRICT q, float * out) {
++    int64_t i = 0;
++#ifdef TIERLM_FA_SIMD
++    GGML_F32_VEC s[NR];
++    for (int r = 0; r < NR; ++r) s[r] = GGML_F32_VEC_ZERO;
++    for (; i + GGML_F32_EPR <= n; i += GGML_F32_EPR) {
++        const GGML_F32_VEC kv = GGML_F32_VEC_LOAD(k + i);
++        for (int r = 0; r < NR; ++r) s[r] = GGML_F32_VEC_FMA(s[r], kv, GGML_F32_VEC_LOAD(q + r*n + i));
++    }
++    float tmp[GGML_F32_EPR];
++    for (int r = 0; r < NR; ++r) {
++        GGML_F32_VEC_STORE(tmp, s[r]);
++        float a = 0.0f;
++        for (int e = 0; e < GGML_F32_EPR; ++e) a += tmp[e];
++        out[r] = a;
++    }
++#else
++    for (int r = 0; r < NR; ++r) out[r] = 0.0f;
++#endif
++    for (; i < n; ++i) for (int r = 0; r < NR; ++r) out[r] += k[i]*q[r*n + i];
++}
++template <int NR>
++static inline void tierlm_mad_rows(int64_t n, const float * GGML_RESTRICT v, float * GGML_RESTRICT acc, const float * p) {
++    int64_t i = 0;
++#ifdef TIERLM_FA_SIMD
++    GGML_F32_VEC pv[NR];
++    for (int r = 0; r < NR; ++r) pv[r] = GGML_F32_VEC_SET1(p[r]);
++    for (; i + GGML_F32_EPR <= n; i += GGML_F32_EPR) {
++        const GGML_F32_VEC vv = GGML_F32_VEC_LOAD(v + i);
++        for (int r = 0; r < NR; ++r) {
++            GGML_F32_VEC a = GGML_F32_VEC_LOAD(acc + r*n + i);
++            a = GGML_F32_VEC_FMA(a, vv, pv[r]);
++            GGML_F32_VEC_STORE(acc + r*n + i, a);
++        }
++    }
++#endif
++    for (; i < n; ++i) for (int r = 0; r < NR; ++r) acc[r*n + i] += p[r]*v[i];
++}
++static inline void tierlm_dot_n(int nr, int64_t n, const float * k, const float * q, float * out) {
++    switch (nr) { case 4: tierlm_dot_rows<4>(n, k, q, out); break; case 3: tierlm_dot_rows<3>(n, k, q, out); break;
++                  case 2: tierlm_dot_rows<2>(n, k, q, out); break; default: tierlm_dot_rows<1>(n, k, q, out); }
++}
++static inline void tierlm_mad_n(int nr, int64_t n, const float * v, float * acc, const float * p) {
++    switch (nr) { case 4: tierlm_mad_rows<4>(n, v, acc, p); break; case 3: tierlm_mad_rows<3>(n, v, acc, p); break;
++                  case 2: tierlm_mad_rows<2>(n, v, acc, p); break; default: tierlm_mad_rows<1>(n, v, acc, p); }
++}
++static bool tierlm_fa_grouped_ok(const ggml_tensor * dst) {
++    const ggml_tensor * q = dst->src[0], * k = dst->src[1], * v = dst->src[2];
++    if (q->type != GGML_TYPE_F32 || k->type != v->type || q->ne[3] != 1 || k->ne[3] != 1) return false;
++    if (q->ne[1] < 1 || q->ne[1] > GGML_FA_SPLIT_MAX_Q || k->ne[1] < 512) return false;
++    if (k->ne[2] < 1 || q->ne[2] % k->ne[2] != 0 || v->ne[2] != k->ne[2]) return false;
++    // (quantized caches only: for f16 and f32 ggml's own paths are faster, measured; f16 keys are dotted as f16 there)
++    if (!ggml_is_quantized(k->type) || !ggml_get_type_traits(k->type)->to_float) return false;
++    if (const char * e = getenv("TIERLM_CPU_FA_GROUPED")) if (e[0] == '0') return false;
++    return true;
++}
++size_t tierlm_fa_grouped_wsize(const ggml_tensor * dst, int nth) {
++    const ggml_tensor * q = dst->src[0], * k = dst->src[1], * v = dst->src[2];
++    const int64_t DK = k->ne[0], DV = v->ne[0], NQ = q->ne[1], H = q->ne[2], HKV = k->ne[2], R = (H / HKV) * NQ;
++    const int64_t C = std::max<int64_t>(1, std::min<int64_t>((2*nth + HKV - 1) / HKV, (k->ne[1] + 255) / 256));
++    const size_t per_thread = (size_t)(TIERLM_FA_B*DK + TIERLM_FA_B*DV + R*TIERLM_FA_B + R*DV + 2*R + R*DK) + CACHE_LINE_SIZE_F32;
++    return sizeof(float) * (per_thread * nth + (size_t)H * NQ * C * (2 + DV));
++}
++static void tierlm_fa_grouped(const ggml_compute_params * params, ggml_tensor * dst) {
++    const ggml_tensor * q = dst->src[0], * k = dst->src[1], * v = dst->src[2], * mask = dst->src[3], * sinks = dst->src[4];
++    const int64_t DK = k->ne[0], DV = v->ne[0], NQ = q->ne[1], H = q->ne[2], NKV = k->ne[1], HKV = k->ne[2];
++    const int64_t G = H / HKV, R = G * NQ;
++    const int ith = params->ith, nth = params->nth;
++    float scale = 1.0f, max_bias = 0.0f, softcap = 0.0f;
++    memcpy(&scale,    (float *) dst->op_params + 0, sizeof(float));
++    memcpy(&max_bias, (float *) dst->op_params + 1, sizeof(float));
++    memcpy(&softcap,  (float *) dst->op_params + 2, sizeof(float));
++    if (softcap != 0) scale /= softcap;
++    const uint32_t n_head_log2 = 1u << (uint32_t) floor(log2((double) H));
++    const float m0 = powf(2.0f, -(max_bias) / n_head_log2), m1 = powf(2.0f, -(max_bias / 2.0f) / n_head_log2);
++    auto slope_of = [&](int64_t h) { return max_bias > 0.0f ? (h < n_head_log2 ? powf(m0, h + 1) : powf(m1, 2*(h - n_head_log2) + 1)) : 1.0f; };
++    ggml_to_float_t const k_to_float = k->type == GGML_TYPE_F32 ? nullptr : ggml_get_type_traits(k->type)->to_float;
++    ggml_to_float_t const v_to_float = v->type == GGML_TYPE_F32 ? nullptr : ggml_get_type_traits(v->type)->to_float;
++
++    const int64_t C  = std::max<int64_t>(1, std::min<int64_t>((2*nth + HKV - 1) / HKV, (NKV + 255) / 256));
++    const int64_t cs = (NKV + C - 1) / C;
++    const size_t per_thread = (size_t)(TIERLM_FA_B*DK + TIERLM_FA_B*DV + R*TIERLM_FA_B + R*DV + 2*R + R*DK) + CACHE_LINE_SIZE_F32;
++    float * w   = (float *) params->wdata + per_thread * ith;
++    float * Kb  = w;                               // [B][DK]
++    float * Vb  = Kb + TIERLM_FA_B*DK;             // [B][DV]
++    float * Sc  = Vb + TIERLM_FA_B*DV;             // [R][B]
++    float * acc = Sc + R*TIERLM_FA_B;              // [R][DV]
++    float * Mr  = acc + R*DV;                      // [R]
++    float * Sr  = Mr + R;                          // [R]
++    float * Qf  = Sr + R;                          // [R][DK]
++    float * partials = (float *) params->wdata + per_thread * nth;   // [h*NQ + t][c][2 + DV]
++    const int64_t psz = 2 + DV;
++
++    for (int64_t item = ith; item < HKV * C; item += nth) {
++        const int64_t hk = item / C, c = item % C;
++        const int64_t j0 = c * cs, j1 = std::min(NKV, j0 + cs);
++        // the group's rows: r = g*NQ + t, query head h = hk*G + g
++        for (int64_t g = 0; g < G; ++g)
++            for (int64_t t = 0; t < NQ; ++t) {
++                const int64_t r = g*NQ + t, h = hk*G + g;
++                memcpy(Qf + r*DK, (const char *) q->data + t*q->nb[1] + h*q->nb[2], DK*sizeof(float));
++                Mr[r] = -INFINITY; Sr[r] = 0.0f;
++                memset(acc + r*DV, 0, DV*sizeof(float));
++            }
++        for (int64_t jb = j0; jb < j1; jb += TIERLM_FA_B) {
++            const int64_t nb_ = std::min<int64_t>(TIERLM_FA_B, j1 - jb);
++            for (int64_t b = 0; b < nb_; ++b) {
++                const char * kr = (const char *) k->data + (jb + b)*k->nb[1] + hk*k->nb[2];
++                const char * vr = (const char *) v->data + (jb + b)*v->nb[1] + hk*v->nb[2];
++                if (k_to_float) k_to_float(kr, Kb + b*DK, DK); else memcpy(Kb + b*DK, kr, DK*sizeof(float));
++                if (v_to_float) v_to_float(vr, Vb + b*DV, DV); else memcpy(Vb + b*DV, vr, DV*sizeof(float));
++            }
++            // scores: rows 4 at a time against each key of the block (rows r = g*NQ + t are contiguous in Qf)
++            for (int64_t r0 = 0; r0 < R; r0 += 4) {
++                const int nr = (int) std::min<int64_t>(4, R - r0);
++                float d4[4];
++                for (int64_t b = 0; b < nb_; ++b) {
++                    tierlm_dot_n(nr, DK, Kb + b*DK, Qf + r0*DK, d4);
++                    for (int i = 0; i < nr; ++i) Sc[(r0 + i)*TIERLM_FA_B + b] = d4[i];
++                }
++            }
++            // per row: scale, cap, mask, the block's max; the running max and sum; scores become weights
++            for (int64_t r = 0; r < R; ++r) {
++                const int64_t g = r / NQ, t = r % NQ, h = hk*G + g;
++                const float slope = slope_of(h);
++                const ggml_fp16_t * mp = mask ? (const ggml_fp16_t *)((const char *) mask->data + t*mask->nb[1] + (h % mask->ne[2])*mask->nb[2]) : nullptr;
++                float * sc = Sc + r*TIERLM_FA_B;
++                float mx = -INFINITY;
++                for (int64_t b = 0; b < nb_; ++b) {
++                    const float mv = mp ? slope*GGML_CPU_FP16_TO_FP32(mp[jb + b]) : 0.0f;
++                    if (mv == -INFINITY) { sc[b] = -INFINITY; continue; }
++                    float s = sc[b]*scale;
++                    if (softcap != 0.0f) s = softcap*tanhf(s);
++                    s += mv;
++                    sc[b] = s;
++                    mx = std::max(mx, s);
++                }
++                if (mx == -INFINITY) {                          // nothing visible in this block: weights 0
++                    for (int64_t b = 0; b < nb_; ++b) sc[b] = 0.0f;
++                    continue;
++                }
++                const float Mnew = std::max(Mr[r], mx);
++                if (Mr[r] != -INFINITY && Mnew > Mr[r]) {
++                    const float ms = expf(Mr[r] - Mnew);
++                    ggml_vec_scale_f32((int) DV, acc + r*DV, ms);
++                    Sr[r] *= ms;
++                }
++                Mr[r] = Mnew;
++                for (int64_t b = 0; b < nb_; ++b) {
++                    const float pw = sc[b] == -INFINITY ? 0.0f : expf(sc[b] - Mnew);
++                    sc[b] = pw;
++                    Sr[r] += pw;
++                }
++            }
++            // values: each value row loaded once for 4 rows' sums
++            for (int64_t r0 = 0; r0 < R; r0 += 4) {
++                const int nr = (int) std::min<int64_t>(4, R - r0);
++                float p4[4];
++                for (int64_t b = 0; b < nb_; ++b) {
++                    bool any = false;
++                    for (int i = 0; i < nr; ++i) { p4[i] = Sc[(r0 + i)*TIERLM_FA_B + b]; any |= p4[i] != 0.0f; }
++                    if (any) tierlm_mad_n(nr, DV, Vb + b*DV, acc + r0*DV, p4);
++                }
++            }
++        }
++        for (int64_t g = 0; g < G; ++g)
++            for (int64_t t = 0; t < NQ; ++t) {
++                const int64_t r = g*NQ + t, h = hk*G + g;
++                float * pp = partials + ((h*NQ + t)*C + c)*psz;
++                pp[0] = Mr[r]; pp[1] = Sr[r];
++                memcpy(pp + 2, acc + r*DV, DV*sizeof(float));
++            }
++    }
++    ggml_barrier(params->threadpool);
++    // join the slices, per (head, query) row
++    float * out = w;                               // (this thread's scratch again: DV floats)
++    for (int64_t row = ith; row < H*NQ; row += nth) {
++        const int64_t h = row / NQ, t = row % NQ;
++        float M = -INFINITY, S = 0.0f;
++        memset(out, 0, DV*sizeof(float));
++        for (int64_t c = 0; c < C; ++c) {
++            const float * pp = partials + (row*C + c)*psz;
++            if (pp[1] == 0.0f) continue;
++            const float Mn = std::max(M, pp[0]);
++            const float so = M == -INFINITY ? 0.0f : expf(M - Mn), sn = expf(pp[0] - Mn);
++            for (int64_t d = 0; d < DV; ++d) out[d] = out[d]*so + pp[2 + d]*sn;
++            S = S*so + pp[1]*sn;
++            M = Mn;
++        }
++        if (sinks) {                               // one more score per head, never attended to
++            const float sk = ((const float *) sinks->data)[h];
++            const float Mn = std::max(M, sk);
++            const float so = M == -INFINITY ? 0.0f : expf(M - Mn);
++            for (int64_t d = 0; d < DV; ++d) out[d] *= so;
++            S = S*so + expf(sk - Mn);
++        }
++        const float inv = S == 0.0f ? 0.0f : 1.0f / S;
++        float * o = (float *)((char *) dst->data + t*dst->nb[2] + h*dst->nb[1]);
++        for (int64_t d = 0; d < DV; ++d) o[d] = out[d]*inv;
++    }
++}
++
+ static void ggml_compute_forward_flash_attn_ext_f16(
+         const ggml_compute_params * params,
+         ggml_tensor * dst) {
+@@ -9536,6 +9751,10 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+     const int64_t DV = nev0;
+     const int64_t N  = neq1;
+ 
++    if (!params->use_ref && tierlm_fa_grouped_ok(dst)) {           // (tierlm: a few queries over a long cache)
++        tierlm_fa_grouped(params, dst);
++        return;
++    }
+ 
+     GGML_ASSERT(ne0 == DV);
+     GGML_ASSERT(ne2 == N);
+@@ -11413,8 +11632,8 @@ void ggml_compute_forward_gated_delta_net(
  
  // ggml_compute_forward_dsv4_hc_comb
  
@@ -248,7 +502,7 @@ index 7a73e138..f29bd9bd 100644
  
      for (int64_t idst = 0; idst < hc; ++idst) {
          float sum = eps;
-@@ -11429,8 +11429,8 @@ static void ggml_dsv4_hc_comb_norm_cols(float * comb, float eps) {
+@@ -11429,8 +11648,8 @@ static void ggml_dsv4_hc_comb_norm_cols(float * comb, float eps) {
      }
  }
  
@@ -258,7 +512,7 @@ index 7a73e138..f29bd9bd 100644
  
      for (int64_t isrc = 0; isrc < hc; ++isrc) {
          float sum = eps;
-@@ -11445,6 +11445,7 @@ static void ggml_dsv4_hc_comb_norm_rows(float * comb, float eps) {
+@@ -11445,6 +11664,7 @@ static void ggml_dsv4_hc_comb_norm_rows(float * comb, float eps) {
      }
  }
  
@@ -266,7 +520,7 @@ index 7a73e138..f29bd9bd 100644
  static void ggml_compute_forward_dsv4_hc_comb_f32(
          const ggml_compute_params * params,
          ggml_tensor * dst) {
-@@ -11457,7 +11458,6 @@ static void ggml_compute_forward_dsv4_hc_comb_f32(
+@@ -11457,7 +11677,6 @@ static void ggml_compute_forward_dsv4_hc_comb_f32(
      GGML_ASSERT(base->type == GGML_TYPE_F32);
      GGML_ASSERT(dst->type == GGML_TYPE_F32);
  
@@ -274,7 +528,7 @@ index 7a73e138..f29bd9bd 100644
      constexpr int64_t comb_offset = 2*hc;
      constexpr int64_t hc_mix_dim = (2 + hc)*hc;
  
-@@ -11517,10 +11517,10 @@ static void ggml_compute_forward_dsv4_hc_comb_f32(
+@@ -11517,10 +11736,10 @@ static void ggml_compute_forward_dsv4_hc_comb_f32(
              }
          }
  
@@ -288,7 +542,7 @@ index 7a73e138..f29bd9bd 100644
          }
  
          for (int64_t isrc = 0; isrc < hc; ++isrc) {
-@@ -11540,7 +11540,11 @@ void ggml_compute_forward_dsv4_hc_comb(
+@@ -11540,7 +11759,11 @@ void ggml_compute_forward_dsv4_hc_comb(
      switch (src0->type) {
          case GGML_TYPE_F32:
              {
@@ -301,6 +555,19 @@ index 7a73e138..f29bd9bd 100644
              } break;
          default:
              {
+diff --git a/src/ggml-cpu/ops.h b/src/ggml-cpu/ops.h
+index 2728b08b..d1db9ef1 100644
+--- a/src/ggml-cpu/ops.h
++++ b/src/ggml-cpu/ops.h
+@@ -26,6 +26,8 @@ static const size_t CACHE_LINE_SIZE_F32 = CACHE_LINE_SIZE/sizeof(float);
+ extern "C" {
+ #endif
+ 
++size_t tierlm_fa_grouped_wsize(const struct ggml_tensor * dst, int nth);   // (tierlm: CPU attention for a few queries)
++
+ void ggml_compute_forward_dup(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+ void ggml_compute_forward_add(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+ void ggml_compute_forward_add_id(const struct ggml_compute_params * params, struct ggml_tensor * dst);
 diff --git a/src/ggml-cpu/repack.cpp b/src/ggml-cpu/repack.cpp
 index 2632ae3a..3f5f71a7 100644
 --- a/src/ggml-cpu/repack.cpp
@@ -399,6 +666,44 @@ index ca1d2dc8..45927d41 100644
  void ggml_cuda_op_dsv4_hc_pre(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
      const ggml_tensor * x       = dst->src[0];
      const ggml_tensor * weights = dst->src[1];
+diff --git a/src/ggml-cuda/fattn-vec.cuh b/src/ggml-cuda/fattn-vec.cuh
+index 57a28556..bb9549c8 100644
+--- a/src/ggml-cuda/fattn-vec.cuh
++++ b/src/ggml-cuda/fattn-vec.cuh
+@@ -110,7 +110,8 @@ static __global__ void flash_attn_ext_vec(
+     K += nb13*sequence + nb12*(head / gqa_ratio);
+     V += nb23*sequence + nb22*(head / gqa_ratio);
+ 
+-    const half * maskh  = (const half  *) (mask + nb33*(sequence % ne33) + nb31*ic0);
++    // (tierlm: a mask per head, ne32 == the heads, as the CPU's: Inkling 2's bias by distance, see docs/GGML_CHANGES.md)
++    const half * maskh  = (const half  *) (mask + nb33*(sequence % ne33) + nb32*(head % ne32) + nb31*ic0);
+ 
+     const float slope = get_alibi_slope(max_bias, head, n_head_log2, m0, m1);
+ 
+diff --git a/src/ggml-cuda/fattn.cu b/src/ggml-cuda/fattn.cu
+index 5fa3e530..cfe4770e 100644
+--- a/src/ggml-cuda/fattn.cu
++++ b/src/ggml-cuda/fattn.cu
+@@ -625,14 +625,15 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+         return BEST_FATTN_KERNEL_NONE;
+     }
+ 
+-    if (mask && mask->ne[2] != 1) {
+-        return BEST_FATTN_KERNEL_NONE;
+-    }
+-
+     // For small batch sizes the vector kernel may be preferable over the kernels optimized for large batch sizes:
+     // 192 satisfies % 64 == 0 but has no vec instance (DKQ != DV); force it onto the MMA path.
+     const bool can_use_vector_kernel = Q->ne[0] <= 256 && Q->ne[0] % 64 == 0 && Q->ne[0] != 192 && K->ne[1] % FATTN_KQ_STRIDE == 0;
+ 
++    // A mask per head (tierlm): only the vector kernel reads one, for one or two tokens
++    if (mask && mask->ne[2] != 1) {
++        return can_use_vector_kernel && Q->ne[1] <= 2 && mask->ne[2] == Q->ne[2] ? BEST_FATTN_KERNEL_VEC : BEST_FATTN_KERNEL_NONE;
++    }
++
+     // If Turing tensor cores are available, use them:
+     if (turing_mma_available(cc) && Q->ne[0] != 40 && Q->ne[0] != 72) {
+         if (can_use_vector_kernel) {
 diff --git a/src/ggml-sycl/ggml-sycl.cpp b/src/ggml-sycl/ggml-sycl.cpp
 index 6759af0e..d3a46562 100644
 --- a/src/ggml-sycl/ggml-sycl.cpp
@@ -428,10 +733,46 @@ index 436bfe3b..37b21256 100644
                  return true;
              }
 diff --git a/src/ggml.c b/src/ggml.c
-index 01dc8d05..74d3a3bd 100644
+index 01dc8d05..c704720f 100644
 --- a/src/ggml.c
 +++ b/src/ggml.c
-@@ -6502,7 +6502,7 @@ struct ggml_tensor * ggml_dsv4_hc_comb(
+@@ -1826,22 +1826,19 @@ static struct ggml_tensor * ggml_new_tensor_impl(
+ 
+     struct ggml_tensor * const result = (struct ggml_tensor *)((char *)ctx->mem_buffer + obj_new->offs);
+ 
+-    *result = (struct ggml_tensor) {
+-        /*.type         =*/ type,
+-        /*.buffer       =*/ NULL,
+-        /*.ne           =*/ { 1, 1, 1, 1 },
+-        /*.nb           =*/ { 0, 0, 0, 0 },
+-        /*.op           =*/ GGML_OP_NONE,
+-        /*.op_params    =*/ { 0 },
+-        /*.flags        =*/ 0,
+-        /*.src          =*/ { NULL },
+-        /*.view_src     =*/ view_src,
+-        /*.view_offs    =*/ view_offs,
+-        /*.data         =*/ obj_alloc_size > 0 ? (void *)(result + 1) : data,
+-        /*.name         =*/ { 0 },
+-        /*.extra        =*/ NULL,
+-        /*.padding      =*/ { 0 },
+-    };
++    // tierlm: every byte of the tensor is set, the gap after `type` too. A struct literal leaves that gap as
++    // whatever was on the stack, and the CUDA engine compares whole tensors to tell whether a graph built again
++    // is the one it recorded: with stray bytes in them it warmed up and recorded anew, a few milliseconds each time.
++    memset(result, 0, sizeof(*result));
++    result->type      = type;
++    result->ne[0]     = 1;
++    result->ne[1]     = 1;
++    result->ne[2]     = 1;
++    result->ne[3]     = 1;
++    result->op        = GGML_OP_NONE;
++    result->view_src  = view_src;
++    result->view_offs = view_offs;
++    result->data      = obj_alloc_size > 0 ? (void *)(result + 1) : data;
+ 
+     // TODO: this should not be needed as long as we don't rely on aligned SIMD loads
+     //GGML_ASSERT_ALIGNED(result->data);
+@@ -6502,7 +6499,7 @@ struct ggml_tensor * ggml_dsv4_hc_comb(
      }
  
      GGML_ASSERT(hc > 0);
@@ -462,399 +803,3 @@ index 75ceade7..ff22569c 100644
          return true;
      }
  
-diff --git a/src/ggml-cuda/fattn-vec.cuh b/src/ggml-cuda/fattn-vec.cuh
-index 57a2855..bb9549c 100644
---- a/src/ggml-cuda/fattn-vec.cuh
-+++ b/src/ggml-cuda/fattn-vec.cuh
-@@ -110,7 +110,8 @@ static __global__ void flash_attn_ext_vec(
-     K += nb13*sequence + nb12*(head / gqa_ratio);
-     V += nb23*sequence + nb22*(head / gqa_ratio);
- 
--    const half * maskh  = (const half  *) (mask + nb33*(sequence % ne33) + nb31*ic0);
-+    // (tierlm: a mask per head, ne32 == the heads, as the CPU's: Inkling 2's bias by distance, see docs/GGML_CHANGES.md)
-+    const half * maskh  = (const half  *) (mask + nb33*(sequence % ne33) + nb32*(head % ne32) + nb31*ic0);
- 
-     const float slope = get_alibi_slope(max_bias, head, n_head_log2, m0, m1);
- 
-diff --git a/src/ggml-cuda/fattn.cu b/src/ggml-cuda/fattn.cu
-index 5fa3e53..cfe4770 100644
---- a/src/ggml-cuda/fattn.cu
-+++ b/src/ggml-cuda/fattn.cu
-@@ -625,14 +625,15 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
-         return BEST_FATTN_KERNEL_NONE;
-     }
- 
--    if (mask && mask->ne[2] != 1) {
--        return BEST_FATTN_KERNEL_NONE;
--    }
--
-     // For small batch sizes the vector kernel may be preferable over the kernels optimized for large batch sizes:
-     // 192 satisfies % 64 == 0 but has no vec instance (DKQ != DV); force it onto the MMA path.
-     const bool can_use_vector_kernel = Q->ne[0] <= 256 && Q->ne[0] % 64 == 0 && Q->ne[0] != 192 && K->ne[1] % FATTN_KQ_STRIDE == 0;
- 
-+    // A mask per head (tierlm): only the vector kernel reads one, for one or two tokens
-+    if (mask && mask->ne[2] != 1) {
-+        return can_use_vector_kernel && Q->ne[1] <= 2 && mask->ne[2] == Q->ne[2] ? BEST_FATTN_KERNEL_VEC : BEST_FATTN_KERNEL_NONE;
-+    }
-+
-     // If Turing tensor cores are available, use them:
-     if (turing_mma_available(cc) && Q->ne[0] != 40 && Q->ne[0] != 72) {
-         if (can_use_vector_kernel) {
-diff --git a/src/ggml-cpu/common.h b/src/ggml-cpu/common.h
-index abbadc3..c3b190a 100644
---- a/src/ggml-cpu/common.h
-+++ b/src/ggml-cpu/common.h
-@@ -7,6 +7,7 @@
- #include "simd-mappings.h"
- 
- #define GGML_FA_TILE_Q  64
-+#define GGML_FA_SPLIT_MAX_Q 16   // tierlm: queries at most for the split-KV path (a speculative check)
- #define GGML_FA_TILE_KV 64
- 
- #ifdef __cplusplus
-diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
-index a804be3..9f0b257 100644
---- a/src/ggml-cpu/ggml-cpu.c
-+++ b/src/ggml-cpu/ggml-cpu.c
-@@ -3004,7 +3004,7 @@ struct ggml_cplan ggml_graph_plan(
-                         size_t n_chunks = n_tasks;
-                         size_t decode   = sizeof(float)*(neq2*n_chunks*(2+DV) + n_tasks*(DK + 2*DV));
- 
--                        cur += MAX(prefill, decode);
-+                        cur += MAX(MAX(prefill, decode), tierlm_fa_grouped_wsize(node, n_tasks));   // (tierlm)
-                     } break;
-                 case GGML_OP_FLASH_ATTN_BACK:
-                     {
-diff --git a/src/ggml-cpu/ops.cpp b/src/ggml-cpu/ops.cpp
-index f29bd9b..eff0c11 100644
---- a/src/ggml-cpu/ops.cpp
-+++ b/src/ggml-cpu/ops.cpp
-@@ -9515,6 +9515,153 @@ static void ggml_flash_attn_ext_reduce_partials(
-     }
- }
- 
-+// tierlm: attention for a few queries over a long cache on the CPU (writing a reply: 1 token, or a speculative check of
-+// 2 to 16), any cache type with a to_float. ggml's paths above give each (query, head) row its own pass over its head's
-+// cache, converting every key and value again for each row: with 4 queries and 6 query heads per KV head that is 24
-+// conversions of each, key by key (Qwen3.8-27B, a q8_0 cache of 44K tokens in RAM: 843 ms a check over 16 layers).
-+// Here each thread takes a slice of one KV head's cache, converts it to f32 a block of keys at a time, once, and works
-+// out all of that head's rows from the block (online softmax per row); the slices' partial results are then joined
-+// exactly as flash attention joins blocks (max, rescaled sums).
-+#define TIERLM_FA_B 32
-+static bool tierlm_fa_grouped_ok(const ggml_tensor * dst) {
-+    const ggml_tensor * q = dst->src[0], * k = dst->src[1], * v = dst->src[2];
-+    if (q->type != GGML_TYPE_F32 || k->type != v->type || q->ne[3] != 1 || k->ne[3] != 1) return false;
-+    if (q->ne[1] < 1 || q->ne[1] > GGML_FA_SPLIT_MAX_Q || k->ne[1] < 512) return false;
-+    if (k->ne[2] < 1 || q->ne[2] % k->ne[2] != 0 || v->ne[2] != k->ne[2]) return false;
-+    // (quantized caches only: for f16 and f32 ggml's own paths are faster, measured; f16 keys are dotted as f16 there)
-+    if (!ggml_is_quantized(k->type) || !ggml_get_type_traits(k->type)->to_float) return false;
-+    if (const char * e = getenv("TIERLM_CPU_FA_GROUPED")) if (e[0] == '0') return false;
-+    return true;
-+}
-+size_t tierlm_fa_grouped_wsize(const ggml_tensor * dst, int nth) {
-+    const ggml_tensor * q = dst->src[0], * k = dst->src[1], * v = dst->src[2];
-+    const int64_t DK = k->ne[0], DV = v->ne[0], NQ = q->ne[1], H = q->ne[2], HKV = k->ne[2], R = (H / HKV) * NQ;
-+    const int64_t C = std::max<int64_t>(1, std::min<int64_t>((2*nth + HKV - 1) / HKV, (k->ne[1] + 255) / 256));
-+    const size_t per_thread = (size_t)(TIERLM_FA_B*DK + TIERLM_FA_B*DV + R*TIERLM_FA_B + R*DV + 2*R + R*DK) + CACHE_LINE_SIZE_F32;
-+    return sizeof(float) * (per_thread * nth + (size_t)H * NQ * C * (2 + DV));
-+}
-+static void tierlm_fa_grouped(const ggml_compute_params * params, ggml_tensor * dst) {
-+    const ggml_tensor * q = dst->src[0], * k = dst->src[1], * v = dst->src[2], * mask = dst->src[3], * sinks = dst->src[4];
-+    const int64_t DK = k->ne[0], DV = v->ne[0], NQ = q->ne[1], H = q->ne[2], NKV = k->ne[1], HKV = k->ne[2];
-+    const int64_t G = H / HKV, R = G * NQ;
-+    const int ith = params->ith, nth = params->nth;
-+    float scale = 1.0f, max_bias = 0.0f, softcap = 0.0f;
-+    memcpy(&scale,    (float *) dst->op_params + 0, sizeof(float));
-+    memcpy(&max_bias, (float *) dst->op_params + 1, sizeof(float));
-+    memcpy(&softcap,  (float *) dst->op_params + 2, sizeof(float));
-+    if (softcap != 0) scale /= softcap;
-+    const uint32_t n_head_log2 = 1u << (uint32_t) floor(log2((double) H));
-+    const float m0 = powf(2.0f, -(max_bias) / n_head_log2), m1 = powf(2.0f, -(max_bias / 2.0f) / n_head_log2);
-+    auto slope_of = [&](int64_t h) { return max_bias > 0.0f ? (h < n_head_log2 ? powf(m0, h + 1) : powf(m1, 2*(h - n_head_log2) + 1)) : 1.0f; };
-+    ggml_to_float_t const k_to_float = k->type == GGML_TYPE_F32 ? nullptr : ggml_get_type_traits(k->type)->to_float;
-+    ggml_to_float_t const v_to_float = v->type == GGML_TYPE_F32 ? nullptr : ggml_get_type_traits(v->type)->to_float;
-+
-+    const int64_t C  = std::max<int64_t>(1, std::min<int64_t>((2*nth + HKV - 1) / HKV, (NKV + 255) / 256));
-+    const int64_t cs = (NKV + C - 1) / C;
-+    const size_t per_thread = (size_t)(TIERLM_FA_B*DK + TIERLM_FA_B*DV + R*TIERLM_FA_B + R*DV + 2*R + R*DK) + CACHE_LINE_SIZE_F32;
-+    float * w   = (float *) params->wdata + per_thread * ith;
-+    float * Kb  = w;                               // [B][DK]
-+    float * Vb  = Kb + TIERLM_FA_B*DK;             // [B][DV]
-+    float * Sc  = Vb + TIERLM_FA_B*DV;             // [R][B]
-+    float * acc = Sc + R*TIERLM_FA_B;              // [R][DV]
-+    float * Mr  = acc + R*DV;                      // [R]
-+    float * Sr  = Mr + R;                          // [R]
-+    float * Qf  = Sr + R;                          // [R][DK]
-+    float * partials = (float *) params->wdata + per_thread * nth;   // [h*NQ + t][c][2 + DV]
-+    const int64_t psz = 2 + DV;
-+
-+    for (int64_t item = ith; item < HKV * C; item += nth) {
-+        const int64_t hk = item / C, c = item % C;
-+        const int64_t j0 = c * cs, j1 = std::min(NKV, j0 + cs);
-+        // the group's rows: r = g*NQ + t, query head h = hk*G + g
-+        for (int64_t g = 0; g < G; ++g)
-+            for (int64_t t = 0; t < NQ; ++t) {
-+                const int64_t r = g*NQ + t, h = hk*G + g;
-+                memcpy(Qf + r*DK, (const char *) q->data + t*q->nb[1] + h*q->nb[2], DK*sizeof(float));
-+                Mr[r] = -INFINITY; Sr[r] = 0.0f;
-+                memset(acc + r*DV, 0, DV*sizeof(float));
-+            }
-+        for (int64_t jb = j0; jb < j1; jb += TIERLM_FA_B) {
-+            const int64_t nb_ = std::min<int64_t>(TIERLM_FA_B, j1 - jb);
-+            for (int64_t b = 0; b < nb_; ++b) {
-+                const char * kr = (const char *) k->data + (jb + b)*k->nb[1] + hk*k->nb[2];
-+                const char * vr = (const char *) v->data + (jb + b)*v->nb[1] + hk*v->nb[2];
-+                if (k_to_float) k_to_float(kr, Kb + b*DK, DK); else memcpy(Kb + b*DK, kr, DK*sizeof(float));
-+                if (v_to_float) v_to_float(vr, Vb + b*DV, DV); else memcpy(Vb + b*DV, vr, DV*sizeof(float));
-+            }
-+            for (int64_t g = 0; g < G; ++g) {
-+                const int64_t h = hk*G + g;
-+                const float slope = slope_of(h);
-+                for (int64_t t = 0; t < NQ; ++t) {
-+                    const int64_t r = g*NQ + t;
-+                    const ggml_fp16_t * mp = mask ? (const ggml_fp16_t *)((const char *) mask->data + t*mask->nb[1] + (h % mask->ne[2])*mask->nb[2]) : nullptr;
-+                    float * sc = Sc + r*TIERLM_FA_B;
-+                    float mx = -INFINITY;
-+                    for (int64_t b = 0; b < nb_; ++b) {
-+                        const float mv = mp ? slope*GGML_CPU_FP16_TO_FP32(mp[jb + b]) : 0.0f;
-+                        if (mv == -INFINITY) { sc[b] = -INFINITY; continue; }
-+                        float s;
-+                        ggml_vec_dot_f32((int) DK, &s, 0, Qf + r*DK, 0, Kb + b*DK, 0, 1);
-+                        s *= scale;
-+                        if (softcap != 0.0f) s = softcap*tanhf(s);
-+                        s += mv;
-+                        sc[b] = s;
-+                        mx = std::max(mx, s);
-+                    }
-+                    if (mx == -INFINITY) continue;                  // nothing visible in this block
-+                    const float Mnew = std::max(Mr[r], mx);
-+                    if (Mr[r] != -INFINITY && Mnew > Mr[r]) {
-+                        const float ms = expf(Mr[r] - Mnew);
-+                        ggml_vec_scale_f32((int) DV, acc + r*DV, ms);
-+                        Sr[r] *= ms;
-+                    }
-+                    Mr[r] = Mnew;
-+                    for (int64_t b = 0; b < nb_; ++b) {
-+                        if (sc[b] == -INFINITY) continue;
-+                        const float p = expf(sc[b] - Mnew);
-+                        Sr[r] += p;
-+                        ggml_vec_mad_f32((int) DV, acc + r*DV, Vb + b*DV, p);
-+                    }
-+                }
-+            }
-+        }
-+        for (int64_t g = 0; g < G; ++g)
-+            for (int64_t t = 0; t < NQ; ++t) {
-+                const int64_t r = g*NQ + t, h = hk*G + g;
-+                float * pp = partials + ((h*NQ + t)*C + c)*psz;
-+                pp[0] = Mr[r]; pp[1] = Sr[r];
-+                memcpy(pp + 2, acc + r*DV, DV*sizeof(float));
-+            }
-+    }
-+    ggml_barrier(params->threadpool);
-+    // join the slices, per (head, query) row
-+    float * out = w;                               // (this thread's scratch again: DV floats)
-+    for (int64_t row = ith; row < H*NQ; row += nth) {
-+        const int64_t h = row / NQ, t = row % NQ;
-+        float M = -INFINITY, S = 0.0f;
-+        memset(out, 0, DV*sizeof(float));
-+        for (int64_t c = 0; c < C; ++c) {
-+            const float * pp = partials + (row*C + c)*psz;
-+            if (pp[1] == 0.0f) continue;
-+            const float Mn = std::max(M, pp[0]);
-+            const float so = M == -INFINITY ? 0.0f : expf(M - Mn), sn = expf(pp[0] - Mn);
-+            for (int64_t d = 0; d < DV; ++d) out[d] = out[d]*so + pp[2 + d]*sn;
-+            S = S*so + pp[1]*sn;
-+            M = Mn;
-+        }
-+        if (sinks) {                               // one more score per head, never attended to
-+            const float sk = ((const float *) sinks->data)[h];
-+            const float Mn = std::max(M, sk);
-+            const float so = M == -INFINITY ? 0.0f : expf(M - Mn);
-+            for (int64_t d = 0; d < DV; ++d) out[d] *= so;
-+            S = S*so + expf(sk - Mn);
-+        }
-+        const float inv = S == 0.0f ? 0.0f : 1.0f / S;
-+        float * o = (float *)((char *) dst->data + t*dst->nb[2] + h*dst->nb[1]);
-+        for (int64_t d = 0; d < DV; ++d) o[d] = out[d]*inv;
-+    }
-+}
-+
- static void ggml_compute_forward_flash_attn_ext_f16(
-         const ggml_compute_params * params,
-         ggml_tensor * dst) {
-@@ -9536,6 +9683,10 @@ static void ggml_compute_forward_flash_attn_ext_f16(
-     const int64_t DV = nev0;
-     const int64_t N  = neq1;
- 
-+    if (!params->use_ref && tierlm_fa_grouped_ok(dst)) {           // (tierlm: a few queries over a long cache)
-+        tierlm_fa_grouped(params, dst);
-+        return;
-+    }
- 
-     GGML_ASSERT(ne0 == DV);
-     GGML_ASSERT(ne2 == N);
-diff --git a/src/ggml-cpu/ops.h b/src/ggml-cpu/ops.h
-index 2728b08..d1db9ef 100644
---- a/src/ggml-cpu/ops.h
-+++ b/src/ggml-cpu/ops.h
-@@ -26,6 +26,8 @@ static const size_t CACHE_LINE_SIZE_F32 = CACHE_LINE_SIZE/sizeof(float);
- extern "C" {
- #endif
- 
-+size_t tierlm_fa_grouped_wsize(const struct ggml_tensor * dst, int nth);   // (tierlm: CPU attention for a few queries)
-+
- void ggml_compute_forward_dup(const struct ggml_compute_params * params, struct ggml_tensor * dst);
- void ggml_compute_forward_add(const struct ggml_compute_params * params, struct ggml_tensor * dst);
- void ggml_compute_forward_add_id(const struct ggml_compute_params * params, struct ggml_tensor * dst);
-diff --git a/src/ggml-cpu/ops.cpp b/src/ggml-cpu/ops.cpp
-index eff0c11..1d7e7a0 100644
---- a/src/ggml-cpu/ops.cpp
-+++ b/src/ggml-cpu/ops.cpp
-@@ -9523,6 +9523,57 @@ static void ggml_flash_attn_ext_reduce_partials(
- // out all of that head's rows from the block (online softmax per row); the slices' partial results are then joined
- // exactly as flash attention joins blocks (max, rescaled sums).
- #define TIERLM_FA_B 32
-+// 4 rows at a time: each key (or value) row is loaded once and used for up to 4 rows held in registers
-+#if defined(GGML_SIMD) && !defined(__ARM_FEATURE_SVE) && !defined(__riscv_v_intrinsic)
-+#define TIERLM_FA_SIMD 1
-+#endif
-+template <int NR>
-+static inline void tierlm_dot_rows(int64_t n, const float * GGML_RESTRICT k, const float * GGML_RESTRICT q, float * out) {
-+    int64_t i = 0;
-+#ifdef TIERLM_FA_SIMD
-+    GGML_F32_VEC s[NR];
-+    for (int r = 0; r < NR; ++r) s[r] = GGML_F32_VEC_ZERO;
-+    for (; i + GGML_F32_EPR <= n; i += GGML_F32_EPR) {
-+        const GGML_F32_VEC kv = GGML_F32_VEC_LOAD(k + i);
-+        for (int r = 0; r < NR; ++r) s[r] = GGML_F32_VEC_FMA(s[r], kv, GGML_F32_VEC_LOAD(q + r*n + i));
-+    }
-+    float tmp[GGML_F32_EPR];
-+    for (int r = 0; r < NR; ++r) {
-+        GGML_F32_VEC_STORE(tmp, s[r]);
-+        float a = 0.0f;
-+        for (int e = 0; e < GGML_F32_EPR; ++e) a += tmp[e];
-+        out[r] = a;
-+    }
-+#else
-+    for (int r = 0; r < NR; ++r) out[r] = 0.0f;
-+#endif
-+    for (; i < n; ++i) for (int r = 0; r < NR; ++r) out[r] += k[i]*q[r*n + i];
-+}
-+template <int NR>
-+static inline void tierlm_mad_rows(int64_t n, const float * GGML_RESTRICT v, float * GGML_RESTRICT acc, const float * p) {
-+    int64_t i = 0;
-+#ifdef TIERLM_FA_SIMD
-+    GGML_F32_VEC pv[NR];
-+    for (int r = 0; r < NR; ++r) pv[r] = GGML_F32_VEC_SET1(p[r]);
-+    for (; i + GGML_F32_EPR <= n; i += GGML_F32_EPR) {
-+        const GGML_F32_VEC vv = GGML_F32_VEC_LOAD(v + i);
-+        for (int r = 0; r < NR; ++r) {
-+            GGML_F32_VEC a = GGML_F32_VEC_LOAD(acc + r*n + i);
-+            a = GGML_F32_VEC_FMA(a, vv, pv[r]);
-+            GGML_F32_VEC_STORE(acc + r*n + i, a);
-+        }
-+    }
-+#endif
-+    for (; i < n; ++i) for (int r = 0; r < NR; ++r) acc[r*n + i] += p[r]*v[i];
-+}
-+static inline void tierlm_dot_n(int nr, int64_t n, const float * k, const float * q, float * out) {
-+    switch (nr) { case 4: tierlm_dot_rows<4>(n, k, q, out); break; case 3: tierlm_dot_rows<3>(n, k, q, out); break;
-+                  case 2: tierlm_dot_rows<2>(n, k, q, out); break; default: tierlm_dot_rows<1>(n, k, q, out); }
-+}
-+static inline void tierlm_mad_n(int nr, int64_t n, const float * v, float * acc, const float * p) {
-+    switch (nr) { case 4: tierlm_mad_rows<4>(n, v, acc, p); break; case 3: tierlm_mad_rows<3>(n, v, acc, p); break;
-+                  case 2: tierlm_mad_rows<2>(n, v, acc, p); break; default: tierlm_mad_rows<1>(n, v, acc, p); }
-+}
- static bool tierlm_fa_grouped_ok(const ggml_tensor * dst) {
-     const ggml_tensor * q = dst->src[0], * k = dst->src[1], * v = dst->src[2];
-     if (q->type != GGML_TYPE_F32 || k->type != v->type || q->ne[3] != 1 || k->ne[3] != 1) return false;
-@@ -9589,39 +9640,56 @@ static void tierlm_fa_grouped(const ggml_compute_params * params, ggml_tensor *
-                 if (k_to_float) k_to_float(kr, Kb + b*DK, DK); else memcpy(Kb + b*DK, kr, DK*sizeof(float));
-                 if (v_to_float) v_to_float(vr, Vb + b*DV, DV); else memcpy(Vb + b*DV, vr, DV*sizeof(float));
-             }
--            for (int64_t g = 0; g < G; ++g) {
--                const int64_t h = hk*G + g;
-+            // scores: rows 4 at a time against each key of the block (rows r = g*NQ + t are contiguous in Qf)
-+            for (int64_t r0 = 0; r0 < R; r0 += 4) {
-+                const int nr = (int) std::min<int64_t>(4, R - r0);
-+                float d4[4];
-+                for (int64_t b = 0; b < nb_; ++b) {
-+                    tierlm_dot_n(nr, DK, Kb + b*DK, Qf + r0*DK, d4);
-+                    for (int i = 0; i < nr; ++i) Sc[(r0 + i)*TIERLM_FA_B + b] = d4[i];
-+                }
-+            }
-+            // per row: scale, cap, mask, the block's max; the running max and sum; scores become weights
-+            for (int64_t r = 0; r < R; ++r) {
-+                const int64_t g = r / NQ, t = r % NQ, h = hk*G + g;
-                 const float slope = slope_of(h);
--                for (int64_t t = 0; t < NQ; ++t) {
--                    const int64_t r = g*NQ + t;
--                    const ggml_fp16_t * mp = mask ? (const ggml_fp16_t *)((const char *) mask->data + t*mask->nb[1] + (h % mask->ne[2])*mask->nb[2]) : nullptr;
--                    float * sc = Sc + r*TIERLM_FA_B;
--                    float mx = -INFINITY;
--                    for (int64_t b = 0; b < nb_; ++b) {
--                        const float mv = mp ? slope*GGML_CPU_FP16_TO_FP32(mp[jb + b]) : 0.0f;
--                        if (mv == -INFINITY) { sc[b] = -INFINITY; continue; }
--                        float s;
--                        ggml_vec_dot_f32((int) DK, &s, 0, Qf + r*DK, 0, Kb + b*DK, 0, 1);
--                        s *= scale;
--                        if (softcap != 0.0f) s = softcap*tanhf(s);
--                        s += mv;
--                        sc[b] = s;
--                        mx = std::max(mx, s);
--                    }
--                    if (mx == -INFINITY) continue;                  // nothing visible in this block
--                    const float Mnew = std::max(Mr[r], mx);
--                    if (Mr[r] != -INFINITY && Mnew > Mr[r]) {
--                        const float ms = expf(Mr[r] - Mnew);
--                        ggml_vec_scale_f32((int) DV, acc + r*DV, ms);
--                        Sr[r] *= ms;
--                    }
--                    Mr[r] = Mnew;
--                    for (int64_t b = 0; b < nb_; ++b) {
--                        if (sc[b] == -INFINITY) continue;
--                        const float p = expf(sc[b] - Mnew);
--                        Sr[r] += p;
--                        ggml_vec_mad_f32((int) DV, acc + r*DV, Vb + b*DV, p);
--                    }
-+                const ggml_fp16_t * mp = mask ? (const ggml_fp16_t *)((const char *) mask->data + t*mask->nb[1] + (h % mask->ne[2])*mask->nb[2]) : nullptr;
-+                float * sc = Sc + r*TIERLM_FA_B;
-+                float mx = -INFINITY;
-+                for (int64_t b = 0; b < nb_; ++b) {
-+                    const float mv = mp ? slope*GGML_CPU_FP16_TO_FP32(mp[jb + b]) : 0.0f;
-+                    if (mv == -INFINITY) { sc[b] = -INFINITY; continue; }
-+                    float s = sc[b]*scale;
-+                    if (softcap != 0.0f) s = softcap*tanhf(s);
-+                    s += mv;
-+                    sc[b] = s;
-+                    mx = std::max(mx, s);
-+                }
-+                if (mx == -INFINITY) {                          // nothing visible in this block: weights 0
-+                    for (int64_t b = 0; b < nb_; ++b) sc[b] = 0.0f;
-+                    continue;
-+                }
-+                const float Mnew = std::max(Mr[r], mx);
-+                if (Mr[r] != -INFINITY && Mnew > Mr[r]) {
-+                    const float ms = expf(Mr[r] - Mnew);
-+                    ggml_vec_scale_f32((int) DV, acc + r*DV, ms);
-+                    Sr[r] *= ms;
-+                }
-+                Mr[r] = Mnew;
-+                for (int64_t b = 0; b < nb_; ++b) {
-+                    const float pw = sc[b] == -INFINITY ? 0.0f : expf(sc[b] - Mnew);
-+                    sc[b] = pw;
-+                    Sr[r] += pw;
-+                }
-+            }
-+            // values: each value row loaded once for 4 rows' sums
-+            for (int64_t r0 = 0; r0 < R; r0 += 4) {
-+                const int nr = (int) std::min<int64_t>(4, R - r0);
-+                float p4[4];
-+                for (int64_t b = 0; b < nb_; ++b) {
-+                    bool any = false;
-+                    for (int i = 0; i < nr; ++i) { p4[i] = Sc[(r0 + i)*TIERLM_FA_B + b]; any |= p4[i] != 0.0f; }
-+                    if (any) tierlm_mad_n(nr, DV, Vb + b*DV, acc + r0*DV, p4);
-                 }
-             }
-         }
