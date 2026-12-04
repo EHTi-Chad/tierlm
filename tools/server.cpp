@@ -4011,7 +4011,7 @@ int main(int argc, char** argv) {
         // both kinds, their time shared (what settings are compared by, and the one number shown)
         double tps() const { return code_ms > 0 ? 1000.0 / (text_ms > 0 ? (code_ms + text_ms) / 2 : code_ms) : 0; }
     };
-    auto measure_profile = [&](int n, int draft, double floor, int deep_tokens, bool full, bool far = false, const Prof* have = nullptr) -> Prof {
+    auto measure_profile = [&](int n, int draft, double floor, int deep_tokens, bool full, bool far_too = false, const Prof* have = nullptr) -> Prof {
         static const char* code_q = "Write a complete C++ program for a small library system: classes for books, members and loans, "
                                     "functions to add, search, lend and return books, and a text menu in main. Comment the code.";
         static const char* text_q = "Explain in detail how a web page gets to your screen after you type its address: finding the server, "
@@ -4107,7 +4107,7 @@ int main(int argc, char** argv) {
                     span(chat_of(0, code_q), p.start_ms, p.start_at);
                     // far in: four times the length, where reading it takes a few seconds and the context has room
                     const json far_msgs = chat_of(deep_tokens * 4 - 300, code_q);
-                    if (far && far_msgs.size() == 3) {
+                    if (far_too && far_msgs.size() == 3) {
                         double ms = 0, at = 0;
                         span(far_msgs, ms, at);
                         if (at > p.code_at * 2) { p.far_ms = ms; p.far_at = at; }
@@ -4620,9 +4620,9 @@ int main(int argc, char** argv) {
                 if (!status("Measuring the fastest settings across a chat: at its start, " + std::to_string(deep) + " tokens in" +
                             (deep >= 2000 && prompt_tps >= 1300 ? " and " + std::to_string(deep * 4) + " tokens in" : "")))
                     throw std::runtime_error("cancelled");
-                const bool far = deep >= 2000 && prompt_tps >= 1300;
+                const bool far_too = deep >= 2000 && prompt_tps >= 1300;   // (not `far`: a macro in windows.h)
                 const bool same_load = win_load == load_no && !win_prof.cut && win_prof.code_ms > 0 && win_prof.text_ms > 0;
-                const Prof fin = measure_profile(n_gen, draft, 0, deep, true, far, same_load ? &win_prof : nullptr);
+                const Prof fin = measure_profile(n_gen, draft, 0, deep, true, far_too, same_load ? &win_prof : nullptr);
                 const double real = fin.tps();
                 auto r1 = [](double v) { return std::round(v * 10) / 10; };
                 json profile = json::object();
