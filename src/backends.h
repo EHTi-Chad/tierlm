@@ -29,7 +29,7 @@ std::string cuda_built_for();   // e.g. "7.0, 7.5, 8.6, 8.9, 12.0"; empty when n
 
 // The bytes of the named graphics card's own memory that this program holds, or -1 where the system doesn't say
 // (gpumem.cpp: known on Windows). `gpu_description` as ggml describes the device ("NVIDIA GeForce RTX 5090").
-long long process_vram_bytes(const std::string& gpu_description);
+long long process_vram_bytes(const std::string& gpu_description, long long* budget = nullptr);
 
 ggml_backend* cpu_backend_init();
 ggml_backend_buffer_type* cpu_buffer_type();

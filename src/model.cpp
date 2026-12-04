@@ -330,8 +330,12 @@ void Model::room_start(int need_mb, bool lower_ok) {
     // free now = what the placement couldn't fill + what's kept free - the compute buffers already taken from it
     room_unfilled_mb_ = std::max(0, (int)(fr >> 20) - (place_.vram_reserve_mb - (int)(place_.compute_gpu >> 20)));
     room_own_ok_ = room_others(room_others0_mb_);
-    if (room_own_ok_ && std::getenv("TIERLM_ROOM_LOG"))
-        std::fprintf(stderr, "VRAM: %d MB of the card free after the load; other programs hold %d MB of it\n", (int)(fr >> 20), room_others0_mb_);
+    if (room_own_ok_ && std::getenv("TIERLM_ROOM_LOG")) {
+        long long bud = -1;
+        const long long own = process_vram_bytes(ggml_backend_dev_description(ggml_backend_get_device(gpus_[0])), &bud);
+        std::fprintf(stderr, "VRAM: %d MB of the card free after the load; other programs hold %d MB of it (this program %lld MB; "
+                             "Windows' budget for it %lld MB)\n", (int)(fr >> 20), room_others0_mb_, own >> 20, bud >> 20);
+    }
 }
 
 void Model::check_room(int n_tok) {
@@ -362,6 +366,11 @@ void Model::check_room(int n_tok) {
         std::fprintf(stderr, "VRAM: %d MB of the card free after a %d-token prompt step (%d MB kept free at load", real_free_mb,
                      n_tok, place_.vram_reserve_mb);
         if (room_own_ok_ && (others_mb > 0 || log_all)) std::fprintf(stderr, "; other programs hold %d MB, %d more than at the load", others_now, others_since);
+        if (room_own_ok_ && log_all) {
+            long long bud = -1;
+            const long long own = process_vram_bytes(ggml_backend_dev_description(ggml_backend_get_device(gpus_[0])), &bud);
+            std::fprintf(stderr, "; this program %lld MB, Windows' budget for it %lld MB", own >> 20, bud >> 20);
+        }
         std::fprintf(stderr, ")\n");
     }
     // A "min" note that asks for more than this model uses: after a full-size prompt step, what's still free beyond
@@ -1411,6 +1420,13 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
             size_t free = 0, total = 0;
             ggml_backend_dev_memory(ggml_backend_get_device(m->gpus_[d]), &free, &total);
             size_t avail = free;
+            if (d == 0 && std::getenv("TIERLM_ROOM_LOG")) {           // (what the placement goes by, beside what Windows says)
+                long long bud = -1;
+                const long long own = process_vram_bytes(ggml_backend_dev_description(ggml_backend_get_device(m->gpus_[0])), &bud);
+                if (own >= 0)
+                    std::fprintf(stderr, "VRAM: before the load %zu MB of the card's %zu MB read free (this program holds %lld MB; "
+                                         "Windows' budget for it %lld MB)\n", free >> 20, total >> 20, own >> 20, bud >> 20);
+            }
             const bool igpu = ggml_backend_dev_type(ggml_backend_get_device(m->gpus_[d])) == GGML_BACKEND_DEVICE_TYPE_IGPU;
             if (igpu) {
                 size_t fr = 0, tr = 0;

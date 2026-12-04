@@ -18,7 +18,8 @@
 
 namespace tierlm {
 
-long long process_vram_bytes(const std::string& gpu_description) {
+long long process_vram_bytes(const std::string& gpu_description, long long* budget) {
+    if (budget) *budget = -1;
 #ifdef _WIN32
     if (gpu_description.empty()) return -1;
     // The card's adapter is looked up once a name and kept (finding it takes tens of milliseconds, asking it none).
@@ -58,6 +59,7 @@ long long process_vram_bytes(const std::string& gpu_description) {
     if (!it->second) return -1;
     DXGI_QUERY_VIDEO_MEMORY_INFO vi{};
     if (FAILED(it->second->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &vi))) return -1;
+    if (budget) *budget = (long long)vi.Budget;                     // (what Windows would have this program stay under)
     return (long long)vi.CurrentUsage;
 #else
     (void)gpu_description;
