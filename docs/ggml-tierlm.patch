@@ -586,6 +586,100 @@ index 2632ae3a..3f5f71a7 100644
  
                      MMID_MATRIX_ROW(i02, matrix_row_counts[i02]) = { id, iid1 };
                      matrix_row_counts[i02] += 1;
+diff --git a/src/ggml-cuda/convert.cu b/src/ggml-cuda/convert.cu
+index 77fd2889..5f85fc9c 100644
+--- a/src/ggml-cuda/convert.cu
++++ b/src/ggml-cuda/convert.cu
+@@ -667,6 +667,71 @@ to_fp32_cuda_t ggml_get_to_fp32_cuda(ggml_type type) {
+     }
+ }
+ 
++// tierlm: the listed rows only (see ggml_get_to_fp16_rows_cuda)
++template <int qk, int qr, dequantize_kernel_t dequantize_kernel>
++static __global__ void dequantize_rows(const void * __restrict__ vx, half * __restrict__ y,
++        const int64_t ne00, const int64_t ne01, const int64_t ne0203, const uint3 ne02,
++        const int64_t s01, const int64_t s02, const int64_t s03, const int32_t * __restrict__ rows, const int64_t n_rows) {
++    const int64_t i00 = 2 * (int64_t(blockDim.x)*blockIdx.x + threadIdx.x);
++    if (i00 >= ne00) {
++        return;
++    }
++    // row 0 first, always: flash attention's sparse gather reads it for its padded slots (masked to -inf, but a
++    // row left unconverted can hold NaNs, and 0 * NaN is NaN)
++    for (int64_t ir = blockIdx.y; ir <= n_rows; ir += gridDim.y) {
++        const int64_t i01 = ir == 0 ? 0 : rows[ir - 1];
++        if (i01 < 0 || i01 >= ne01 || (ir > 0 && i01 == 0)) {
++            continue;
++        }
++        for (int64_t i0203 = blockIdx.z; i0203 < ne0203; i0203 += gridDim.z) {
++            const uint2 dm = fast_div_modulo((uint32_t)i0203, ne02);
++            const int64_t i02 = dm.y;
++            const int64_t i03 = dm.x;
++
++            const int64_t ibx0 = i03*s03 + i02*s02 + i01*s01;
++            const int64_t ib = ibx0 + i00/qk;
++            const int64_t iqs = (i00%qk)/qr;
++            const int64_t iybs = i00 - i00%qk;
++            const int64_t y_offset = qr == 1 ? 1 : qk/2;
++
++            float2 v;
++            dequantize_kernel(vx, ib, iqs, v);
++
++            const int64_t iy0 = (i0203*ne01 + i01)*ne00 + iybs + iqs;
++            y[iy0 + 0]        = __float2half(v.x);
++            y[iy0 + y_offset] = __float2half(v.y);
++        }
++    }
++}
++
++template <int qk, int qr, dequantize_kernel_t dequantize_kernel>
++static void dequantize_rows_cuda(const void * vx, half * y,
++        const int64_t ne00, const int64_t ne01, const int64_t ne02, const int64_t ne03,
++        const int64_t s01, const int64_t s02, const int64_t s03, const int32_t * rows, const int64_t n_rows, cudaStream_t stream) {
++    const int64_t ne0203 = ne02*ne03;
++    const uint3 ne02_fdv = init_fastdiv_values(ne02);
++    const dim3 num_blocks((ne00 + 2*CUDA_DEQUANTIZE_BLOCK_SIZE - 1) / (2*CUDA_DEQUANTIZE_BLOCK_SIZE), (int)std::min(n_rows + 1, (int64_t)65535), (int)std::min(ne0203, (int64_t)65535));
++    dequantize_rows<qk, qr, dequantize_kernel><<<num_blocks, CUDA_DEQUANTIZE_BLOCK_SIZE, 0, stream>>>
++        (vx, y, ne00, ne01, ne0203, ne02_fdv, s01, s02, s03, rows, n_rows);
++}
++
++to_fp16_rows_cuda_t ggml_get_to_fp16_rows_cuda(ggml_type type) {
++    switch (type) {
++        case GGML_TYPE_Q4_0:
++            return dequantize_rows_cuda<QK4_0, QR4_0, dequantize_q4_0>;
++        case GGML_TYPE_Q4_1:
++            return dequantize_rows_cuda<QK4_1, QR4_1, dequantize_q4_1>;
++        case GGML_TYPE_Q5_0:
++            return dequantize_rows_cuda<QK5_0, QR5_0, dequantize_q5_0>;
++        case GGML_TYPE_Q5_1:
++            return dequantize_rows_cuda<QK5_1, QR5_1, dequantize_q5_1>;
++        case GGML_TYPE_Q8_0:
++            return dequantize_rows_cuda<QK8_0, QR8_0, dequantize_q8_0>;
++        default:
++            return nullptr;
++    }
++}
++
+ to_fp16_nc_cuda_t ggml_get_to_fp16_nc_cuda(ggml_type type) {
+     switch (type) {
+         case GGML_TYPE_F32:
+diff --git a/src/ggml-cuda/convert.cuh b/src/ggml-cuda/convert.cuh
+index 91255ccf..4cbc34ec 100644
+--- a/src/ggml-cuda/convert.cuh
++++ b/src/ggml-cuda/convert.cuh
+@@ -29,6 +29,13 @@ typedef to_t_nc_cuda_t<nv_bfloat16> to_bf16_nc_cuda_t;
+ 
+ to_fp32_nc_cuda_t ggml_get_to_fp32_nc_cuda(ggml_type type);
+ to_fp16_nc_cuda_t ggml_get_to_fp16_nc_cuda(ggml_type type);
++
++// tierlm: only the listed rows (dim 1) of a quantized tensor, for every dim 2 and 3, into a contiguous half tensor of
++// the same shape, and row 0 always; rows < 0 are skipped and the other rows of y are left as they were. For sparse flash attention: the
++// rows a step gathers are converted, not the whole cache.
++typedef void (*to_fp16_rows_cuda_t)(const void * x, half * y, int64_t ne00, int64_t ne01, int64_t ne02, int64_t ne03,
++                                    int64_t s01, int64_t s02, int64_t s03, const int32_t * rows, int64_t n_rows, cudaStream_t stream);
++to_fp16_rows_cuda_t ggml_get_to_fp16_rows_cuda(ggml_type type);
+ to_bf16_nc_cuda_t ggml_get_to_bf16_nc_cuda(ggml_type type);
+ 
+ template<typename dst_t, typename src_t>
 diff --git a/src/ggml-cuda/dsv4-hc.cu b/src/ggml-cuda/dsv4-hc.cu
 index ca1d2dc8..45927d41 100644
 --- a/src/ggml-cuda/dsv4-hc.cu
@@ -666,6 +760,90 @@ index ca1d2dc8..45927d41 100644
  void ggml_cuda_op_dsv4_hc_pre(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
      const ggml_tensor * x       = dst->src[0];
      const ggml_tensor * weights = dst->src[1];
+diff --git a/src/ggml-cuda/fattn-common.cuh b/src/ggml-cuda/fattn-common.cuh
+index 41d94833..f7d6716e 100644
+--- a/src/ggml-cuda/fattn-common.cuh
++++ b/src/ggml-cuda/fattn-common.cuh
+@@ -1028,13 +1028,40 @@ void launch_fattn(
+     size_t nb22 = V->nb[2];
+     size_t nb23 = V->nb[3];
+ 
++    // sparse: a query tile of ncols1 queries shares one index list, the union of the queries' visible columns.
++    // (tierlm: made before a quantized K/V is converted to half, so that only the gathered rows are converted: the
++    // whole cache was, each step, which grew with the context while the attention itself didn't.)
++    int32_t n_kv_max = 0;
++    size_t  n_sparse_lists = 0;
++    if (use_sparse) {
++        GGML_ASSERT(mask != nullptr);
++        const int32_t n_kv_max_query = ggml_get_op_params_i32(KQV, 4);
++        GGML_ASSERT(n_kv_max_query > 0);
++        n_kv_max = std::min<int64_t>(K->ne[1], int64_t(ncols1)*n_kv_max_query);
++
++        n_sparse_lists = size_t((Q->ne[1] + ncols1 - 1) / ncols1) * mask->ne[3];
++
++        KV_max.alloc(size_t(n_kv_max)*n_sparse_lists + n_sparse_lists);
++        ggml_cuda_flash_attn_ext_compact_mask(mask, KV_max.ptr, KV_max.ptr + size_t(n_kv_max)*n_sparse_lists, Q->ne[1], ncols1, n_kv_max, main_stream);
++    }
++    // the listed rows (every list, for every head and sequence: extra rows only cost their conversion)
++    const int64_t n_sparse_rows = int64_t(n_kv_max)*int64_t(n_sparse_lists);
++
+     if (need_f16_K && K->type != GGML_TYPE_F16) {
+         const size_t bs = ggml_blck_size(K->type);
+         const size_t ts = ggml_type_size(K->type);
+ 
+         GGML_ASSERT(f16_extra.K != 0);
+         half * K_f16 = (half *) f16_extra.K;
+-        if (ggml_is_contiguously_allocated(K)) {
++        const to_fp16_rows_cuda_t to_fp16_rows = use_sparse && K->nb[0] == ts ? ggml_get_to_fp16_rows_cuda(K->type) : nullptr;
++        if (to_fp16_rows) {
++            to_fp16_rows(K_data, K_f16, K->ne[0], K->ne[1], K->ne[2], K->ne[3], nb11 / ts, nb12 / ts, nb13 / ts,
++                         KV_max.ptr, n_sparse_rows, main_stream);
++
++            nb11 = K->ne[0] * sizeof(half);
++            nb12 = K->ne[1] * nb11;
++            nb13 = K->ne[2] * nb12;
++        } else if (ggml_is_contiguously_allocated(K)) {
+             to_fp16_cuda_t to_fp16 = ggml_get_to_fp16_cuda(K->type);
+             to_fp16(K_data, K_f16, ggml_nelements(K), main_stream);
+ 
+@@ -1068,7 +1095,16 @@ void launch_fattn(
+ 
+             GGML_ASSERT(f16_extra.V != 0);
+             half * V_f16 = (half *) f16_extra.V;
+-            if (ggml_is_contiguously_allocated(V)) {
++            const to_fp16_rows_cuda_t to_fp16_rows = use_sparse && V->nb[0] == ts ? ggml_get_to_fp16_rows_cuda(V->type) : nullptr;
++            if (to_fp16_rows) {
++                to_fp16_rows(V_data, V_f16, V->ne[0], V->ne[1], V->ne[2], V->ne[3], nb21 / ts, nb22 / ts, nb23 / ts,
++                             KV_max.ptr, n_sparse_rows, main_stream);
++                V_data = (char *) V_f16;
++
++                nb21 = V->ne[0] * sizeof(half);
++                nb22 = V->ne[1] * nb21;
++                nb23 = V->ne[2] * nb22;
++            } else if (ggml_is_contiguously_allocated(V)) {
+                 to_fp16_cuda_t to_fp16 = ggml_get_to_fp16_cuda(V->type);
+                 to_fp16(V_data, V_f16, ggml_nelements(V), main_stream);
+                 V_data = (char *) V_f16;
+@@ -1097,19 +1133,6 @@ void launch_fattn(
+     const int ntiles_z_gqa = ((gqa_ratio + ncols2 - 1) / ncols2);
+     const int ntiles_dst   = ntiles_x * ntiles_z_gqa * K->ne[2] * Q->ne[3];
+ 
+-    // sparse: a query tile of ncols1 queries shares one index list, the union of the queries' visible columns
+-    int32_t n_kv_max = 0;
+-    if (use_sparse) {
+-        GGML_ASSERT(mask != nullptr);
+-        const int32_t n_kv_max_query = ggml_get_op_params_i32(KQV, 4);
+-        GGML_ASSERT(n_kv_max_query > 0);
+-        n_kv_max = std::min<int64_t>(K->ne[1], int64_t(ncols1)*n_kv_max_query);
+-
+-        const size_t n_lists = size_t(ntiles_x) * mask->ne[3];
+-
+-        KV_max.alloc(size_t(n_kv_max)*n_lists + n_lists);
+-        ggml_cuda_flash_attn_ext_compact_mask(mask, KV_max.ptr, KV_max.ptr + size_t(n_kv_max)*n_lists, Q->ne[1], ncols1, n_kv_max, main_stream);
+-    }
+ 
+     // Optional optimization where the mask is scanned to determine whether part of the calculation can be skipped.
+     // Only worth the overhead if there is at lease one FATTN_KQ_STRIDE x FATTN_KQ_STRIDE square to be skipped or
 diff --git a/src/ggml-cuda/fattn-vec.cuh b/src/ggml-cuda/fattn-vec.cuh
 index 57a28556..bb9549c8 100644
 --- a/src/ggml-cuda/fattn-vec.cuh

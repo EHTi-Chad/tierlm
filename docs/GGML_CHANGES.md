@@ -1,7 +1,7 @@
 # tierlm's changes to ggml, and what we learned about it
 
 tierlm runs on [ggml](https://github.com/ggml-org/ggml) (MIT license), the tensor library behind llama.cpp. We change
-very little of it: **about 420 lines in 14 files**, listed here in full so anyone can review them, reuse them, or offer them
+very little of it: **about 530 lines in 17 files**, listed here in full so anyone can review them, reuse them, or offer them
 upstream. This page also records three things about ggml that took us a while to find and that matter to anyone
 building on ggml directly rather than through llama.cpp.
 
@@ -21,14 +21,15 @@ building on ggml directly rather than through llama.cpp.
 | 7 | CUDA flash attention's vector kernel reads a mask per head | `src/ggml-cuda/fattn-vec.cuh`, `src/ggml-cuda/fattn.cu` | +7 −5 | Inkling 2's attention bias by distance, per head, as the mask: its replies take the fast attention kernel like other models' |
 | 8 | CPU flash attention for a few queries over a long quantized cache | `src/ggml-cpu/ops.cpp`, `src/ggml-cpu/ops.h`, `src/ggml-cpu/ggml-cpu.c`, `src/ggml-cpu/common.h` | +155 −1 | Attention over an 8-bit cache in RAM while writing (1 token, or a speculative check of up to 16): each block of the cache is turned back into numbers once for all the heads that share it, not once per head and query |
 | 9 | A new tensor's bytes are all set, the gap in it too | `src/ggml.c` | +13 −16 | A graph built again is, byte for byte, the graph the CUDA engine recorded, so the recording is used again instead of made anew |
+| 10 | Sparse CUDA attention converts only the rows it gathers from a quantized cache | `src/ggml-cuda/fattn-common.cuh`, `src/ggml-cuda/convert.cu`, `src/ggml-cuda/convert.cuh` | +110 −15 | Qwen4 and Qwen3.8 Flash-Next deep in a long conversation with an 8-bit context memory: the whole cache was turned into 16-bit numbers for every step and attention layer, though the attention reads only about 2,000 positions of it |
 
 Nothing else in ggml is changed. tierlm also turns on one existing ggml build option (CUDA graphs, see Finding 1).
 
 **Status.** These changes are made for tierlm and are not offered to ggml as they stand. Change 1 is small and
 self-contained, but gives negative ids a meaning only on the CPU; a change for ggml itself would likely need every
 backend to agree. Change 2 keeps one set of totals for the whole program (fine for tierlm, which runs one scheduler)
-and is switched on by a tierlm-named variable; for ggml it would need per-scheduler counters and a neutral name. Changes 5
-and 9 are plain fixes that could go to ggml as they are. The findings below need no changes to ggml at all.
+and is switched on by a tierlm-named variable; for ggml it would need per-scheduler counters and a neutral name. Changes 5,
+9 and 10 are plain fixes that could go to ggml as they are. The findings below need no changes to ggml at all.
 
 ---
 
@@ -371,6 +372,40 @@ prompt), with the same graphs, the same engine files and the same words written.
 change: 84 again, and the speed of 0.9.7 (gpt-oss-20b MXFP4, 500-token replies, both programs loaded and taking
 turns: a new chat's text reply at 328 tok/s on 0.9.7, 324 with the slow build, 330 with this change; the reply after
 a 2,500-token prompt at 305, 294 and 306).
+
+## Change 10: sparse CUDA attention converts only the rows it gathers from a quantized cache (0.9.8.2)
+
+**What.** When the CUDA tensor-core attention kernel is told a query sees at most n positions
+(`ggml_flash_attn_ext_set_n_kv_max`, Finding 4) and the cache is quantized (q8_0, q5_0, q4_0, q5_1, q4_1), it now
+makes its lists of the positions to gather first, then turns only those rows of K and V into f16, into the same
+place in its working memory they had before. Row 0 is always converted too: the gather reads it for its padded
+slots and masks it out, and a row never written could hold NaNs, which the mask doesn't remove (`0 × NaN`). Without
+a gather, or with an f16 cache, nothing changes.
+
+```c
+// src/ggml-cuda/fattn-common.cuh, launch_fattn: the index lists first ...
+if (use_sparse) { /* ... */ ggml_cuda_flash_attn_ext_compact_mask(mask, KV_max.ptr, /* counts */, ...); }
+// ... then only the listed rows (and row 0) of a quantized K and V, for every head
+to_fp16_rows(K_data, K_f16, K->ne[0], K->ne[1], K->ne[2], K->ne[3], nb11/ts, nb12/ts, nb13/ts, KV_max.ptr, n_rows, stream);
+```
+
+`ggml_get_to_fp16_rows_cuda(type)` (`src/ggml-cuda/convert.cu`) is the new conversion: ggml's own block
+dequantizers, called for the listed rows only.
+
+**Why.** Finding 4 found the whole-cache conversion; it costs more the longer the conversation, while the gathered
+attention itself doesn't. Qwen4-35B-A3B UD-Q4_K_M on an RTX 5080 16 GB (Ryzen 7 9800X3D, 32 GB DDR5-6000), 256K
+context, q8_0 cache, experts in RAM with the VRAM experts following the conversation, a 512-token essay after a
+prompt of each length:
+
+| Prompt | Before | With this change | f16 cache (nothing to convert) |
+|---|---|---|---|
+| 2,115 tokens | 57.2 tok/s | 57.4 | 54.1 |
+| 35,386 | 56.8 | 59.2 | |
+| 71,822 | 50.5 | 54.3 | |
+| 144,751 | 43.6 | **48.7** | 49.7 |
+
+Asked to quote four lines from across the 144,751-token prompt, word for word, the model quotes all four. The first
+build of this change, without row 0, wrote "!!!!" after the first.
 
 ---
 
