@@ -40,6 +40,77 @@ experts. tierlm runs Unsloth's files and llama.cpp's layout (`inkling2_loop`), w
 
 Thinking off, measured on finished replies of up to 500 tokens of C++. Next for both: reading images.
 
+### New in 0.9.8: every layer stays on the card when the context memory doesn't fit, a new way to find the fastest settings, pause and resume downloads
+
+- **Split context memory: a dense model that only just misses the card keeps every layer on it.** Up to 0.9.7, when
+  a model and its context memory didn't both fit in VRAM, whole layers moved to the CPU, and a dense model then ran
+  at the CPU's pace. Now every layer stays on the card with as much context memory beside it as fits; only the rest
+  waits in pinned RAM and is copied to the card for each step. Measured against the 0.9.7 layout on the same model,
+  settings and replies (512-token replies to a code review, speculative decoding, 8-bit context memory):
+
+  | PC and model | Chat length | 0.9.7 layout | Split |
+  |---|---|---|---|
+  | RTX 5080 16 GB, Ryzen 7 9800X3D, 32 GB. Qwen3.8-27B Q3_K_S (12.6 GB), 64K context, 0.29 GB streamed | 2,600 tokens | 36.6 to 39.3 tok/s | **74.1 to 76.0** |
+  | | 17,600 | 29.8 | **58.2** |
+  | | 44,400 | 27.8 | **55.5** |
+  | The same, 128K context, 3.4 GB streamed | 2,600 | 23.6 to 25.0 | **76.5 to 78.0** |
+  | | 17,600 | 18.7 | **55.7** |
+  | | 44,400 | 15.8 | **41.7** |
+  | | 86,800 | 10.6 | **28.5** |
+  | RTX 5090 32 GB, Ryzen 9 9950X3D, 64 GB DDR5-6000. Qwen3.8-27B UD-Q8_K_L (29 GB), 128K context, 1.1 GB streamed | 2,600 | 51.4 to 56.2 | **86.4 to 102.1** |
+  | | 17,600 | 45.4 | **80.5** |
+  | | 44,400 | 44.0 | **66.5** |
+  | | 86,800 | 24.5 | **43.4** |
+
+  In a chat on the RTX 5080: Qwen3.8-27B UD-Q3_K_XL at 128K with a 16-bit context memory wrote an 8,346-token reply
+  at **106.8 tok/s**, against 9.5 with the 0.9.7 layout. On the RTX 5090: Qwen3.8-27B UD-Q8_K_L at 256K (6.9 GB of
+  context memory streamed) wrote a 6,923-token reply at **102.6 tok/s**; whole layers measured 10.0.
+  tierlm uses the split on its own only where it wins: on NVIDIA cards (CUDA), always when little spills (at most
+  1.5 GB and 30% of the context memory), and for more than that only when the link from RAM to the card measures 20
+  GB/s or more at load. Elsewhere the 0.9.7 layout stays: on an RTX 3070 laptop with 75% of the context memory
+  streamed, the split was 2.3× faster in short chats and 17 to 26% slower past 30,000 tokens, so it isn't chosen
+  there. **Settings → Split context memory** turns it off for every model (Off: as in 0.9.7), and Model info says
+  what was chosen for the loaded model and why, with the amounts and the link's speed.
+- **A fixed staging area for the context memory in RAM.** The copy space on the card used to grow with context ×
+  connections (7.5 GB at 4 × 256K), so many connections fell back to whole layers. Attention now works through the
+  context in RAM in pieces that pass through one small area, and the pieces combine exactly, so answers don't
+  change. Qwen3.8-27B UD-Q8_K_L on the RTX 5090 with 4 connections × 256K: every layer on the card, 36.5 GB of
+  context memory in RAM streamed through a 143 MB staging area. One reply **75.0 tok/s**; four at once 23.4 to 26.0
+  each (about 101 in all); an 87,000-token prompt read at 2,239 tok/s. Before: 9.4 tok/s alone, 3.0 to 3.5 each at
+  once. The staging area is its own part of the VRAM bar.
+- **Find the fastest settings measures a new way.** One number was never right for every reply: with speculative
+  decoding code is written faster than plain text, and every model writes slower the longer the chat is. Settings
+  are now measured where replies are really written, about 2,000 tokens into a chat: a reply of code and one of
+  plain text, about 4 seconds each, timed the way the chat times a reply. The winner is also timed at the start of
+  a chat and, where prompts are read fast enough, 8,000 tokens in. The result gives the speed for code and for
+  text, and how it changes over a chat, all measured; the note about a slow reply compares it with what was measured
+  for its place in the chat. It also stops measuring a setting that runs under half the best so far (a run on an
+  RTX 5080 had spent 20 minutes on 5 tok/s settings), measures the split context memory and whole layers as two
+  choices and saves the winner, skips CPU-thread tests when the CPU has no layers, and says why when it recommends
+  fewer connections than asked for.
+- **VRAM kept free no longer grows because of other programs.** tierlm remembers how much VRAM each model needs
+  free for the GPU's working memory. A card that other programs filled after the load (a browser's video, a second
+  tierlm) read as the model needing more, and the higher value stayed for every later load: on a 27B model that
+  left 3 layers in RAM and replies about 30% slower from then on. The card's free memory is now read before each
+  long prompt step as well as after, so other programs' VRAM is told apart from the model's own; when they fill the
+  card the model is loaded again to fit beside them and nothing is remembered. A remembered value that keeps more
+  free than a full prompt step uses comes back down by itself, including values 0.9.7 saved.
+- **Faster attention on the CPU** for layers whose context memory is in RAM (ggml change 8, in
+  [docs/GGML_CHANGES.md](docs/GGML_CHANGES.md)): a check over a 44,000-token chat went from 104 to 65 ms.
+- **Intel graphics through Vulkan keep a 16-bit context memory.** An 8-bit one gave garbage replies on an Intel Arc
+  140V.
+- **Several people at once on a 16 GB card.** RTX 5080 (Ryzen 7 9800X3D, 32 GB RAM), Qwen3.6-35B-A3B Q6_K (28.5
+  GB), 4 connections × 128K, 8-bit context memory, experts in RAM with the VRAM experts following the conversation.
+  Two PCs asking at the same moment got **37.7 and 39.8 tok/s** (replies of 3,210 and 3,906 tokens), about 77.5
+  together; one alone 68.2.
+- **A 122 GB model on one card.** RTX 5090 (Ryzen 9 9950X3D, 64 GB RAM), Qwen3.8 Flash-Next Q4_K_M (122.2 GB),
+  128K context, 8-bit context memory, 12 threads, experts in RAM with the VRAM experts following the conversation,
+  35.2 GB read from the SSD: a 5,020-token reply at **51.2 tok/s**.
+- **Downloads pause and resume.** A paused download keeps its partial files; Cancel deletes them.
+- **The benchmark page** skips its long tests on a setup that writes under 10 tok/s (they took 40 minutes), and
+  names the split context memory in its results. **Copy one line** shows the context for each connection and how
+  many replies were being written at once.
+
 ### New in 0.9.7: dense models half in RAM read prompts up to 33× faster, Inkling 2 writes faster at long context, see what moves between RAM and the card
 
 - **Dense models that don't fit in VRAM read long prompts on the card.** Split by whole layers, the layers in RAM used

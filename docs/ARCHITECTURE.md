@@ -667,6 +667,40 @@ repacked tensor. Before that change, Qwen3.8-27B Q8_0 on a 16 GB RTX 5080 with 3
 All three answered the same question about the prompt with the same facts. On a 16 GB RTX 5080 (Qwen3.8-27B Q8_0, 35
 layers in RAM) 0.9.6 read a 2,212-token prompt at 19 tok/s.
 
+### Split context memory (0.9.8)
+
+A dense model whose weights fit on the card but not together with its context memory (the attention layers' keys
+and values) used to lose whole layers to the CPU, and every token then waited for the CPU's layers. Now the
+placement first asks whether every layer fits without all of its context memory. If so, all weights go on the card,
+the attention layers' keys and values go on it from the last layer down while they fit, and the rest are allocated
+in pinned RAM (`Model::kv_stream_`, `kv_ram_`). Those layers still run on the card: ggml's scheduler copies their
+keys and values over for each step, and the new rows written by the step land back in RAM with the tensor they
+belong to. A short chat reads little of a long context's memory, so little is copied.
+
+Chosen automatically (`model.cpp`, before placement), on CUDA only: always when little spills (at most 1.5 GB and
+30% of the context memory); for more than that, only when the link from pinned RAM to the card measures 20 GB/s or
+more (`link_gbs`: 64 MB copies until the speed stops rising, 0.4 to 2 s, the best kept for the run). A desktop's
+PCIe 5 link measured 57 GB/s and the split won at every chat length with 70% streamed; an RTX 3070 laptop with 75%
+streamed was 2.3× faster in short chats and 17 to 26% slower past 30,000 tokens, which is why a slow link keeps
+the 0.9.7 layout. `LoadOptions::kv_split`: -1 automatic, 0 off (the Settings switch), 1 on and 2 off as **Find the
+fastest settings** measured them (it loads both layouts and saves the winner as `context_split`). `/api/info` says
+what was chosen and why (`kv_split_why`), how much is streamed and the staging area's size.
+
+**The staging area.** Copied whole, a streamed layer's keys and values need room on the card for the whole context
+of every connection (about 3× one layer's context memory with ggml's 16-bit copies for prompt steps: 7.5 GB of
+working memory at 4 × 256K on a 27B model), which pushed layers back off the card. So from 131,072 cache rows up,
+attention over the cache works through it in pieces (`kv_chunk_rows`: up to 32K rows, at most 64 pieces): each
+piece is a flash attention over its rows, with its log-sum-exp taken from ggml's own operations (the piece's scores
+s and softmax p: Σp·s − Σp·log p), and two pieces combine exactly: with d the difference of their log-sum-exps, the
+result is o₂ + sigmoid(d)·(o₁ − o₂) and the new total max + log(1 + e^−|d|). For streamed layers the combining is
+pinned to the CPU, which splits the graph so ggml copies one piece at a time into the same small area. A finite copy
+of the mask (−30000 for −inf) keeps a piece that a token sees nothing of from 0/0. Layers whose context memory is on
+the card use pieces at those lengths too (combined on the GPU): ggml's GPU attention otherwise turns a whole 8-bit
+cache into 16-bit copies for checks of 3 or more tokens (2.1 GB a layer at 4 × 128K). Prompt steps are capped so a
+piece's scores stay near 128 MB. Checked on the CPU with 256-row pieces against whole attention (llama, qwen2,
+qwen3, mixtral, gpt-oss, Qwen3.5/3.8 with 8-bit and 5-bit caches, three conversations at once): within 4×10⁻⁶.
+`TIERLM_KV_SPLIT`, `TIERLM_KV_CHUNK`, `TIERLM_LINK_GBS` in TOOLS.md.
+
 ## Hot experts (adaptive tiering)
 
 A mixture-of-experts model picks a few experts per token, and some are picked far more than others: on real models a
@@ -1058,10 +1092,20 @@ guessing makes checks cheap only when most experts are in VRAM, so a split that 
 it (0.8.5). Without a draft block, an MoE model whose experts are split tries guessing from its VRAM experts (3,
 4 and 6 guesses; 0.9.0). The busiest-experts split is measured on a load that can follow the conversation, with
 following held off (`Model::set_live_frozen`), and the following split right after, without loading again (0.9.0; a
-big model takes minutes to load; `TIERLM_TUNE_SEPARATE=1` loads them separately to compare). Its tok/s comes from
-three short test questions, so chats run faster or slower than it depending on the text; what it is for is ranking
-the settings. The **Benchmark** in the side menu measures
-the same way. (Before 0.5.1 it generated a fixed text greedily, which overstated chat speed by a quarter to a third;
+big model takes minutes to load; `TIERLM_TUNE_SEPARATE=1` loads them separately to compare).
+
+Since 0.9.8 a setting is measured where replies are really written (`measure_profile` in server.cpp), not on short
+questions in an empty chat: a conversation of about 2,000 tokens (code to keep in mind, an answer), then a request
+for code, timed for about 4 s, and the same with a request for plain text. Both matter: with speculative decoding
+code is written faster than text, and a model writes slower the more conversation its attention reads (a model
+whose context memory is partly in RAM most of all). A setting's number is the two together; one that runs under
+half the best so far after its first span is dropped there. The winner is timed twice more, at the start of a chat
+and (where prompts are read at 1,300 tok/s or more) 8,000 tokens in, so the result tells how the speed changes over
+a chat from measurements only. Each span is timed as the chat times a reply (the same generate, sampling and
+packing of each word), from its 9th token on, since a real reply's hundreds of tokens outweigh its first few.
+Where prompts are read under 300 tok/s the conversation is 1,000 tokens, so reading it doesn't take longer than
+the measuring. The page's note about a slow reply compares it with a line through the measured points at the
+reply's own place in the chat. The **Benchmark** in the side menu still answers three short questions. (Before 0.5.1 it generated a fixed text greedily, which overstated chat speed by a quarter to a third;
 part of that gap was the chat reading each layer's experts back from the GPU separately, now one read per token.)
 
 ## CPU and GPU at the same time
