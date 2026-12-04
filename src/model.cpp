@@ -3926,10 +3926,12 @@ ggml_tensor* Model::attn_block(ggml_context* c, Graph& g, const Layer& L, ggml_t
             // Attention in pieces of the cache. Each piece: flash attention over its rows, and the log of its scores'
             // softmax sum (log-sum-exp), from the scores and their softmax p as sum(p * s) - sum(p * log p). Two
             // results combine exactly: o = w o1 + (1 - w) o2 with w = sigmoid(l1 - l2), l = max + log(1 + e^-|l1 - l2|).
-            // For a layer streamed from RAM the combining runs on the CPU (a few KB): that splits the graph between
-            // pieces, so the card copies one piece at a time into the same space instead of the whole context at once
-            // (4 connections x 256K: 2.28 GB a layer, times about 3 with the 16-bit copies of a prompt step).
+            // For a layer streamed from RAM whose context is too much to have on the card at once (kKvStageWhole: 4
+            // connections x 256K, 2.28 GB a layer, times about 3 with the 16-bit copies of a prompt step) the combining
+            // runs on the CPU: that splits the graph between pieces, so the card copies one piece at a time into the
+            // same space.
             ggml_tensor *acc = nullptr, *lse = nullptr;
+            const bool cut = streamed && (uint64_t)n_at * (knb2 + vnb2) > kKvStageWhole;   // (see kKvStageWhole)
             for (int r0 = 0, pk = 0; r0 < n_at; r0 += piece, ++pk) {
                 const int rows = std::min(piece, n_at - r0);
                 ggml_tensor* mc = g.mask_pieces[(size_t)pk];                                          // [rows, n_tok]
@@ -3963,7 +3965,7 @@ ggml_tensor* Model::attn_block(ggml_context* c, Graph& g, const Layer& L, ggml_t
                 ggml_tensor* o2 = ggml_add(c, acc, ggml_mul(c, ggml_sub(c, oc, acc), w));
                 ggml_tensor* l2 = ggml_add(c, ggml_scale(c, ggml_add(c, ggml_add(c, lse, lc), ad), 0.5f),
                                            ggml_log(c, ggml_scale_bias(c, ggml_exp(c, ggml_scale(c, ad, -1.0f)), 1.0f, 1.0f)));
-                if (streamed)
+                if (cut)
                     for (ggml_tensor* t : {d, w, ad, o2, l2}) g.cpu_ops.push_back(t);
                 acc = o2; lse = l2;
             }
@@ -6164,8 +6166,10 @@ uint64_t Model::kv_staging_bytes() const {
     for (const Layer& L : layers_)
         if (L.index < (int)kv_ram_.size() && kv_ram_[L.index] && L.k_cache && L.v_cache)
             row = std::max<uint64_t>(row, L.k_cache->nb[2] + L.v_cache->nb[2]);
-    const int64_t rows = std::min<int64_t>(kv_chunk_rows(1, max_ctx_) > 0 ? kv_chunk_rows(1, max_ctx_) : max_ctx_, max_ctx_);
-    return 2 * (uint64_t)rows * row;                               // (two pieces: one in use, the next being copied)
+    // (cut into pieces: two of them, one in use and the next being copied; else the layer's whole context)
+    if (kv_chunk_rows(1, max_ctx_) > 0 && (uint64_t)max_ctx_ * row > kKvStageWhole)
+        return 2 * (uint64_t)std::min(kv_chunk_rows(1, max_ctx_), max_ctx_) * row;
+    return (uint64_t)max_ctx_ * row;
 }
 bool Model::kv_chunk_any() const { return kv_stream_ || std::getenv("TIERLM_KV_CHUNK") != nullptr; }
 int Model::kv_chunk_rows(int n_tok, int n_kv) const {

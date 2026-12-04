@@ -834,6 +834,13 @@ private:
     int kv_chunk_rows(int n_tok, int n_kv) const;
     int kv_stream_batch_cap(int n_kv) const;      // (a prompt step's most tokens when its streamed attention is in pieces)
     static constexpr int kKvPiecesMax = 64;       // (at most this many pieces a layer: the graph grows with them)
+    // A streamed layer's keys and values for one step, when they are this much or less, are copied to the card
+    // whole (its pieces then combine on the card, like a layer whose context memory is there); only above it is
+    // the graph cut between pieces, on the CPU, so one piece is on the card at a time. Cutting costs a round trip
+    // to the CPU a piece: a 624-token prompt step at 131,072 rows on an RTX 5090 took 4 s cut, against about 1 s
+    // for 1,024 tokens whole. 1.25 GB: every single conversation up to 256K at 16 bits (1.07 GB a layer) stays
+    // whole; 4 x 256K at 8 bits (2.28 GB) is cut.
+    static constexpr uint64_t kKvStageWhole = (uint64_t)1280 << 20;
     bool kv_chunk_any() const;                    // (may a graph use pieces at all: then it gets mask_pieces)
     bool kv_stream_ = false;                     // TIERLM_KV_STREAM: those keys and values copied to the card each step
     std::vector<bool> kv_ram_;                   // per layer: keys and values in RAM, the layer on the card (TIERLM_KV_RAM)
