@@ -348,13 +348,15 @@ void Model::check_room(int n_tok) {
     // left in RAM and replies about 30% slower from then on). Known where the system tells this program's own share
     // of the card from theirs (Windows); elsewhere nothing is counted back, as before. What they gave back since the
     // load is left out the same way below.
+    // (asked only when it can matter: the card nearly full, a note that may come down, or every step logged)
+    static const bool log_all = std::getenv("TIERLM_ROOM_LOG") != nullptr;
     int others_now = 0, others_since = 0;
-    if (room_own_ok_ && room_others(others_now)) others_since = others_now - room_others0_mb_;
+    const bool may_lower = room_lower_ok_ && !room_lowered_ && place_.vram_reserve_mb > note_need_mb_ + 32;
+    if (room_own_ok_ && (log_all || may_lower || real_free_mb < 256) && room_others(others_now)) others_since = others_now - room_others0_mb_;
     // (their share moves by a few hundred MB on its own, a desktop's windows and a browser: under 512 MB it isn't
     // counted back, so a model that really outgrew its room is never excused by it)
     const int others_mb = others_since >= 512 ? others_since : 0;
     const int free_mb = real_free_mb + others_mb;
-    static const bool log_all = std::getenv("TIERLM_ROOM_LOG") != nullptr;
     if (!room_told_ || log_all) {
         room_told_ = true;
         std::fprintf(stderr, "VRAM: %d MB of the card free after a %d-token prompt step (%d MB kept free at load", real_free_mb,
