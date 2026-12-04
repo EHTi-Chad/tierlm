@@ -40,6 +40,18 @@ experts. tierlm runs Unsloth's files and llama.cpp's layout (`inkling2_loop`), w
 
 Thinking off, measured on finished replies of up to 500 tokens of C++. Next for both: reading images.
 
+### New in 0.9.8.1: chat-format markers in a message are read as text
+
+- **Pasting code or documents that spell out a chat format's markers no longer breaks the conversation.** Text such as
+  `<|im_start|>` or `<|im_end|>` inside a message (in source code that builds prompts, or a document about chat
+  formats) was read as the marker itself: the model saw a turn end in the middle of the message, and when it quoted
+  the text back it wrote the real marker, which ended its reply. Qwen4-35B-A3B on an RTX 5080, given 142,000 tokens of
+  tierlm's own source and asked to explain it: the reply stopped after 582 tokens; now it runs to its end (4,241
+  tokens at 57.6 tok/s at 147K context). In user, system and tool messages every special token's spelling is now
+  plain text, as Qwen's own tokenizer reads it; for every model, not only Qwen4.
+- **The page's note "the model tried to use a tool, but this chat has none"** no longer shows when a reply only talks
+  about tool calls; it needs an actual call on its own line that ends the reply.
+
 ### New in 0.9.8: Qwen4-35B-A3B, every layer stays on the card when the context memory doesn't fit, a new way to find the fastest settings, pause and resume downloads
 
 - **Qwen4-35B-A3B.** Unsloth's GGUF files load as they are, with the model's MTP draft file (speculative decoding)
