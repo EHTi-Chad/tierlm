@@ -91,9 +91,9 @@ Thinking off, measured on finished replies of up to 500 tokens of C++. Next for 
 - **VRAM kept free no longer grows because of other programs.** tierlm remembers how much VRAM each model needs
   free for the GPU's working memory. A card that other programs filled after the load (a browser's video, a second
   tierlm) read as the model needing more, and the higher value stayed for every later load: on a 27B model that
-  left 3 layers in RAM and replies about 30% slower from then on. The card's free memory is now read before each
-  long prompt step as well as after, so other programs' VRAM is told apart from the model's own; when they fill the
-  card the model is loaded again to fit beside them and nothing is remembered. A remembered value that keeps more
+  left 3 layers in RAM and replies about 30% slower from then on. On Windows tierlm now reads its own share of the
+  card from the system, so other programs' VRAM is told apart from the model's own; when they fill the card the
+  model is loaded again to fit beside them and nothing is remembered. A remembered value that keeps more
   free than a full prompt step uses comes back down by itself, including values 0.9.7 saved.
 - **Faster attention on the CPU** for layers whose context memory is in RAM (ggml change 8, in
   [docs/GGML_CHANGES.md](docs/GGML_CHANGES.md)): a check over a 44,000-token chat went from 104 to 65 ms.
