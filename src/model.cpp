@@ -164,8 +164,10 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     LoadOptions o = opt;
     // (per context, batch, connections and placement kind: the hot-expert split needs more than whole layers)
     // ("v2": 0.8.4 sizes the scratch to the card; a note from 0.8.3 held 640 MB of scratch on every card, so isn't read;
-    // "v3": 0.9.4 needs less at long contexts (batch_at); "v4": and nothing beside it for checking guesses)
-    const std::string key = "v4 " + std::to_string(opt.max_ctx) + " " + std::to_string(opt.batch) + " " + std::to_string(opt.parallel) + " " +
+    // "v3": 0.9.4 needs less at long contexts (batch_at); "v4": and nothing beside it for checking guesses; "v5":
+    // 0.9.8's split context memory needs a different amount than whole layers did under the same settings, and
+    // notes from before it could be raised for good by other programs' VRAM)
+    const std::string key = "v5 " + std::to_string(opt.max_ctx) + " " + std::to_string(opt.batch) + " " + std::to_string(opt.parallel) + " " +
                             opt.split_mode + (opt.expert_usage.empty() ? "" : "+hot") + (opt.live_hot ? "+live" : "") + " ";
     // "min <key>": the least a long prompt was seen to need on this card (see check_room): never kept below
     int floor_mb = 0, key_mb = 0;                                  // (key_mb: what a load before this one measured)
