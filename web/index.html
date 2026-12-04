@@ -1568,10 +1568,13 @@ async function loadInfo() {
     const harm = !!info.reasoning_effort, sw = !!info.think_switch, sel = $("thinksel");
     $("thinkrow").hidden = $("thinkhelp").hidden = !(sw || harm);
     $("thinklbl").textContent = harm ? "Reasoning" : "Thinking";
+    const lvl = info.think_level;                       // Qwen4: off, or on at one of its reasoning efforts
     sel.innerHTML = harm
       ? '<option value="low">Low: quick replies</option><option value="medium">Medium</option><option value="high">High: for hard questions</option>'
+      : lvl ? '<option value="off">Off: answers straight away</option><option value="low">Low: brief reasoning</option>' +
+              '<option value="high">High: the model\'s usual reasoning</option><option value="xhigh">Extra high: for the hardest questions</option>'
       : '<option value="1">On: reasons before answering</option><option value="0">Off: answers straight away</option>';
-    sel.value = harm ? info.reasoning_effort : (info.thinking ? "1" : "0");
+    sel.value = harm ? info.reasoning_effort : lvl ? lvl : (info.thinking ? "1" : "0");
   }
   if (info.vision) $("pichelp").textContent = "Images are scaled to at most this many image words. Automatic: " +
     (info.image_tokens || 2048).toLocaleString() + (/^CPU$/.test(info.vision_device || "") ? " (the CPU reads images here: lower is much faster)" : "") +
@@ -3321,9 +3324,10 @@ $("llook").onchange = async () => {
 $("lspecn").onchange = () => { if ($("lspec").checked) setLiveSpec(); };
 try { $("picdetail").value = localStorage.getItem("tierlm.picdetail") || "0"; } catch (e) {}
 $("thinksel").onchange = async () => {
-  const v = $("thinksel").value, harm = !!info?.reasoning_effort;
-  try { await api("/api/thinking", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(harm ? { effort: v } : { thinking: v === "1" }) }); } catch (e) {}
-  if (info) { if (harm) info.reasoning_effort = v; else info.thinking = v === "1"; }
+  const v = $("thinksel").value, harm = !!info?.reasoning_effort, lvl = !!info?.think_level;
+  const body = harm ? { effort: v } : lvl ? (v === "off" ? { thinking: false } : { thinking: true, effort: v }) : { thinking: v === "1" };
+  try { await api("/api/thinking", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); } catch (e) {}
+  if (info) { if (harm) info.reasoning_effort = v; else if (lvl) { info.think_level = v; info.thinking = v !== "off"; } else info.thinking = v === "1"; }
 };
 $("picdetail").onchange = () => { try { localStorage.setItem("tierlm.picdetail", $("picdetail").value); } catch (e) {} };
 
@@ -4393,7 +4397,8 @@ function specsData({ pc, inf }) {
     speculative: inf.speculative ? `on, ${inf.draft_max} ${inf.draft_max === 1 ? "guess" : "guesses"} per check` +
       (inf.draft_adapt > inf.draft_max ? `, up to ${inf.draft_adapt} when they pay (adaptive)` : "") + ` (${inf.mtp_loaded ? "MTP draft layer" : "self-draft"})` : "off",
     lookup: inf.lookup > 0 ? `up to ${inf.lookup} tokens` : "off",
-    thinking: inf.reasoning_effort ? "reasoning " + inf.reasoning_effort : inf.think_switch ? (inf.thinking ? "on" : "off") : "",
+    thinking: inf.reasoning_effort ? "reasoning " + inf.reasoning_effort : inf.think_level ? (inf.think_level === "off" ? "off" : "on, reasoning " + inf.think_level)
+              : inf.think_switch ? (inf.thinking ? "on" : "off") : "",
     sampling: `temp ${s.temperature}, top_k ${s.top_k}, top_p ${s.top_p}, min_p ${s.min_p}`,
     load_time: inf.load_s ? inf.load_s.toFixed(1) + " s" : "",
   };
