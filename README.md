@@ -81,8 +81,9 @@ Thinking off, measured on finished replies of up to 500 tokens of C++. Next for 
 - **Find the fastest settings measures a new way.** One number was never right for every reply: with speculative
   decoding code is written faster than plain text, and every model writes slower the longer the chat is. Settings
   are now measured where replies are really written, about 2,000 tokens into a chat: a reply of code and one of
-  plain text, about 4 seconds each, timed the way the chat times a reply. The winner is also timed at the start of
-  a chat and, where prompts are read fast enough, 8,000 tokens in. The result gives the speed for code and for
+  plain text, about 4 seconds each, timed the way the chat times a reply. The winner is measured once more over
+  longer replies, two of each kind, and is also timed at the start of a chat and, where prompts are read fast
+  enough, 8,000 tokens in. The result gives the speed for code and for
   text, and how it changes over a chat, all measured; the note about a slow reply compares it with what was measured
   for its place in the chat. It also stops measuring a setting that runs under half the best so far (a run on an
   RTX 5080 had spent 20 minutes on 5 tok/s settings), measures the split context memory and whole layers as two

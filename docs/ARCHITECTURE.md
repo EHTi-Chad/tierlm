@@ -691,17 +691,26 @@ what was chosen and why (`kv_split_why`), how much is streamed and the staging a
 
 **The staging area.** Copied whole, a streamed layer's keys and values need room on the card for the whole context
 of every connection (about 3× one layer's context memory with ggml's 16-bit copies for prompt steps: 7.5 GB of
-working memory at 4 × 256K on a 27B model), which pushed layers back off the card. So from 131,072 cache rows up,
-attention over the cache works through it in pieces (`kv_chunk_rows`: up to 32K rows, at most 64 pieces): each
-piece is a flash attention over its rows, with its log-sum-exp taken from ggml's own operations (the piece's scores
-s and softmax p: Σp·s − Σp·log p), and two pieces combine exactly: with d the difference of their log-sum-exps, the
-result is o₂ + sigmoid(d)·(o₁ − o₂) and the new total max + log(1 + e^−|d|). For streamed layers the combining is
-pinned to the CPU, which splits the graph so ggml copies one piece at a time into the same small area. A finite copy
-of the mask (−30000 for −inf) keeps a piece that a token sees nothing of from 0/0. Layers whose context memory is on
-the card use pieces at those lengths too (combined on the GPU): ggml's GPU attention otherwise turns a whole 8-bit
-cache into 16-bit copies for checks of 3 or more tokens (2.1 GB a layer at 4 × 128K). Prompt steps are capped so a
-piece's scores stay near 128 MB. Checked on the CPU with 256-row pieces against whole attention (llama, qwen2,
-qwen3, mixtral, gpt-oss, Qwen3.5/3.8 with 8-bit and 5-bit caches, three conversations at once): within 4×10⁻⁶.
+working memory at 4 × 256K on a 27B model), which pushed layers back off the card. So when a layer's context for a
+step is too much for whole attention (`kKvWholeMax`, 1.75 GB, an 8-bit or smaller cache counted 3 times; and never
+under 131,072 cache rows), attention over the cache works through it in pieces (`kv_chunk_rows`: up to 32K rows, at
+most 64 pieces): each piece is a flash attention over its rows, with its log-sum-exp taken from ggml's own operations
+(the piece's scores s and softmax p: Σp·s − Σp·log p), and two pieces combine exactly: with d the difference of
+their log-sum-exps, the result is o₂ + sigmoid(d)·(o₁ − o₂) and the new total max + log(1 + e^−|d|). A finite mask
+(−30000 for −inf) keeps a piece that a token sees nothing of from 0/0; each piece has its own small mask input (a
+view of one big mask is copied to the card at the big mask's stride, a whole mask a piece). Layers whose context
+memory is on the card go in pieces under the same rule (ggml's GPU attention otherwise turns a whole 8-bit cache
+into 16-bit copies for checks of 3 or more tokens: 2.1 GB a layer at 4 × 128K), combined on the card. A streamed
+layer's pieces combine on the card too while its context for the step is 1.25 GB or less (`kKvStageWhole`: copied
+whole, then worked through in pieces); above that (4 × 256K) the combining is pinned to the CPU, which cuts the
+graph so ggml copies one piece at a time into the same small area, and the piece's own work is pinned to the card
+(left to the scheduler it ran on the CPU, since its keys and values are views of RAM). Prompt steps are capped so a
+piece's scores stay near 128 MB. Pieces cost a prompt several times whole attention's time (each piece's scores are
+worked out a second time for its total), which is why one conversation up to 256K stays whole: Qwen3.8-27B Q8_K_L
+at 256K on an RTX 5090 read a 136,567-token prompt at 1,742 tok/s whole, and answered three facts from its start,
+middle and end; in pieces its steps past 131K rows ran at about 250 tok/s (cut on the CPU: 150), with the same
+answers. Checked on the CPU with 256-row pieces against whole attention (llama, qwen2, qwen3, mixtral, gpt-oss,
+Qwen3.5/3.8 with 8-bit and 5-bit caches, three conversations at once): within 4×10⁻⁶.
 `TIERLM_KV_SPLIT`, `TIERLM_KV_CHUNK`, `TIERLM_LINK_GBS` in TOOLS.md.
 
 ## Hot experts (adaptive tiering)
