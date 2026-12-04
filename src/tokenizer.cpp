@@ -411,6 +411,13 @@ Tokenizer Tokenizer::from_gguf(const std::string& path) {
     if (yk >= 0 && gg::is_array(g, yk) && gguf_get_arr_type(g, yk) == GGUF_TYPE_INT32 && gguf_get_arr_n(g, yk) == nt) {
         const int32_t* ty = (const int32_t*)gguf_get_arr_data(g, yk);
         t.token_type_.assign(ty, ty + nt);
+        // Qwen4-35B-A3B's files mark the thinking and tool-call marks as control tokens. They are text the model writes
+        // in a reply (its reasoning ends with </think>, a tool call is inside <tool_call>): as control tokens, the
+        // first one ended the reply, so the answer after the thinking was never written.
+        for (const char* w : {"<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>"}) {
+            const auto it = t.token_to_id_.find(w);
+            if (it != t.token_to_id_.end() && t.token_type_[it->second] == 3) t.token_type_[it->second] = 4;
+        }
     }
     for (size_t i = 0; i < nt; ++i)
         if ((t.token_type_[i] == 3 || t.token_type_[i] == 4) && !t.id_to_token_[i].empty())
