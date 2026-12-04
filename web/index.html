@@ -322,6 +322,7 @@ window.FIT = (() => {
   .md .open.page { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
   .md .open.page:hover { filter: brightness(1.1); }
   .pvauto { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted); margin-left: auto; margin-right: 8px; white-space: nowrap; cursor: pointer; }
+  .pvauto.pvjs { margin-left: 0; }
   @media (max-width: 980px) {
     #preview { position: fixed; inset: 0; z-index: 50; border-radius: 0; }
     #pvsplit { display: none; }
@@ -1207,7 +1208,7 @@ window.FIT = (() => {
 
   <div id="pvsplit" hidden role="separator" aria-orientation="vertical" aria-label="Resize the preview" tabindex="0"></div>
   <section class="card" id="preview" hidden aria-label="Preview">
-    <div class="pvhead"><div id="pvtabs" role="tablist"></div><label class="pvauto" title="When a reply ends with a whole web page in it, show the page here"><input type="checkbox" id="pvauto" checked> Show pages by themselves</label><button class="tiny ghost" id="pvclose" aria-label="Close the preview" title="Close the preview">✕</button></div>
+    <div class="pvhead"><div id="pvtabs" role="tablist"></div><label class="pvauto" title="When a reply ends with a whole web page in it, show the page here"><input type="checkbox" id="pvauto" checked> Show pages by themselves</label><label class="pvauto pvjs" title="Let previewed pages run their scripts (animations, Three.js, games). They stay walled off from tierlm and may load only public code libraries. Off: pages are only drawn"><input type="checkbox" id="pvjs" checked> Run page scripts</label><button class="tiny ghost" id="pvclose" aria-label="Close the preview" title="Close the preview">✕</button></div>
     <div id="pvbody"></div>
   </section>
 
@@ -3102,6 +3103,26 @@ $("ctxapply").onclick = async () => {
 // In front of every previewed page: scripts are already off (sandbox), and this keeps the page from loading
 // anything from the network, so a page the model wrote can't send data out through an image or stylesheet address.
 const PV_CSP = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:; media-src data: blob:">`;
+// With "Run page scripts" on (the preview header; on unless turned off, kept per browser): the page's scripts run, so
+// a Three.js scene, a game or an animated site works as it would on its own. Still kept apart from tierlm: the frame
+// is sandboxed without allow-same-origin (it can't reach the tierlm page, its storage or its sign-in), and it may
+// load only from the public code libraries pages use (Three.js, GSAP, fonts...), never from this PC or tierlm's API.
+const PV_LIBS = "https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://esm.sh https://ga.jspm.io https://cdn.skypack.dev https://code.jquery.com https://cdn.tailwindcss.com";
+const PV_CSP_RUN = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data: ${PV_LIBS}; style-src 'unsafe-inline' https://fonts.googleapis.com ${PV_LIBS}; font-src data: https://fonts.gstatic.com ${PV_LIBS}; img-src data: blob: ${PV_LIBS}; media-src data: blob:; connect-src ${PV_LIBS}; worker-src blob:">`;
+// (a walled-off page has no storage of its own, and a game saving its high score would stop there: it gets one in
+// memory, for as long as the preview shows it)
+const PV_STORE = `<script>(function(){function S(){var d={};return{getItem:function(k){return k in d?d[k]:null},setItem:function(k,v){d[k]=String(v)},removeItem:function(k){delete d[k]},clear:function(){d={}},key:function(i){return Object.keys(d)[i]||null},get length(){return Object.keys(d).length}}}` +
+  `["localStorage","sessionStorage"].forEach(function(n){try{window[n].length}catch(e){try{Object.defineProperty(window,n,{value:S(),configurable:true})}catch(e2){}}})})()<\/script>`;
+function pvRuns() { return $("pvjs").checked; }
+// A previewed page in its frame: drawn only, or with its scripts running (see PV_CSP_RUN).
+function pvFrame(html) {
+  const f = document.createElement("iframe"); f.className = "pvframe";
+  const run = pvRuns();
+  f.setAttribute("sandbox", run ? "allow-scripts allow-pointer-lock" : "");
+  if (run) f.setAttribute("allow", "fullscreen");
+  f.srcdoc = (run ? PV_CSP_RUN + PV_STORE : PV_CSP) + html;
+  return f;
+}
 function resetConversation() {
   history = []; curChat = null; renderChats(); $("messages").innerHTML = ""; speedPts = []; totalPicks = 0; tokCount = 0;
 }
@@ -3811,6 +3832,8 @@ if (new URLSearchParams(location.search).has("models")) {            // Get mode
 // cover the chat there).
 try { if (localStorage.getItem("tierlm.pvauto") === "0") $("pvauto").checked = false; } catch (e) {}
 $("pvauto").onchange = () => { try { localStorage.setItem("tierlm.pvauto", $("pvauto").checked ? "1" : "0"); } catch (e) {} };
+try { if (localStorage.getItem("tierlm.pvjs") === "0") $("pvjs").checked = false; } catch (e) {}
+$("pvjs").onchange = () => { try { localStorage.setItem("tierlm.pvjs", $("pvjs").checked ? "1" : "0"); } catch (e) {} if (pvCur) pvRender(); };
 let pagePath = null;                            // a web page the model saved in the workspace during this turn
 function autoPreview() {
   const saved = pagePath; pagePath = null;
@@ -3899,7 +3922,7 @@ function codeView(text, name) {
   return `<table class="code">${rows.join("")}</table>` + (big ? `<div class="pvbar">Showing the first 20,000 of ${lines.length.toLocaleString()} lines.</div>` : "");
 }
 function pvBar(el, html) { const b = document.createElement("div"); b.className = "pvbar"; b.innerHTML = html; el.appendChild(b); return b; }
-// A text file or a piece of code: Markdown is shown rendered and HTML as a page (scripts off), each with its source a click away.
+// A text file or a piece of code: Markdown is shown rendered and HTML as a page (pvFrame), each with its source a click away.
 function previewText(key, name, text, kind) {
   const ext = kind || extOf(name);
   const md = ext === "md" || ext === "markdown", html = ext === "html" || ext === "htm" || ext === "svg";
@@ -3912,9 +3935,7 @@ function previewText(key, name, text, kind) {
     const box = document.createElement("div"); el.appendChild(box);
     if (md && !src) { box.className = "pvmd md"; box.innerHTML = renderMd(text); }
     else if (html && !src) {
-      const f = document.createElement("iframe"); f.className = "pvframe";
-      f.setAttribute("sandbox", "");               // no scripts, no access to tierlm: the page is only drawn
-      f.srcdoc = PV_CSP + text; box.replaceWith(f);
+      box.replaceWith(pvFrame(text));
     } else box.innerHTML = codeView(text, name);
   } });
 }
@@ -4002,11 +4023,11 @@ function previewChange(key, path, before, after, created, decide) {
     bar.querySelector("b").textContent = (created ? "New file " : "Proposed change to ") + path + (created ? "" : " · before ▸ after");
     if (state) bar.lastChild.textContent = state;
     else { bar.querySelector('[data-a="apply"]').onclick = () => decide("apply"); bar.querySelector('[data-a="skip"]').onclick = () => decide("skip"); }
-    if (web) {                                   // a web page: see it drawn (scripts off) before deciding
+    if (web) {                                   // a web page: see it drawn (pvFrame) before deciding
       const t = document.createElement("button"); t.className = "tiny ghost"; t.textContent = page ? "Code" : "Page";
       t.onclick = () => { page = !page; pvRender(); }; bar.querySelector(".grow").after(t);
     }
-    if (web && page) { const f = document.createElement("iframe"); f.className = "pvframe"; f.setAttribute("sandbox", ""); f.srcdoc = PV_CSP + after; el.appendChild(f); }
+    if (web && page) el.appendChild(pvFrame(after));
     else el.appendChild(created ? Object.assign(document.createElement("div"), { innerHTML: codeView(after, path) }) : sbsView(before, after, path));
   } };
   previewOpen(tab);
