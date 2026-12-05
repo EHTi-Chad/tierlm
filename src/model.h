@@ -357,9 +357,15 @@ public:
     // The MTP draft block (when loaded with LoadOptions::mtp): ids[i] at position pos0 + i, paired with the
     // final hidden state h[i] of the position before it. Writes the block's KV cache at those positions.
     // Returns its prediction for the position after the last one; h_out gets its hidden states (n_tok x n_embd).
+    // `out`: what of the prediction comes back from the GPU. Logits: all of them (n_vocab floats). Pick: only the
+    // best token and its probability, worked out on the GPU (into *pick), and an empty vector: a guess needs no more,
+    // and the whole row was 1 MB to copy and scan for a 248K-word vocabulary. Nothing: an empty vector (catching up).
+    // TIERLM_MTP_GPU_PICK=0: Pick reads the whole row and works it out here, as before 0.9.8.2.
+    enum class MtpOut { Logits, Pick, Nothing };
+    struct MtpPick { int32_t tok = -1; float p = 0.0f; };
     bool has_mtp() const { return mtp_ != nullptr; }
     std::vector<float> mtp_eval(const int32_t* ids, const float* h, int n_tok, int pos0, int n_threads,
-                                std::vector<float>* h_out = nullptr);
+                                std::vector<float>* h_out = nullptr, MtpOut out = MtpOut::Logits, MtpPick* pick = nullptr);
     // Keep only the first n tokens. Hybrid models can't rewind their running memory, so for them anything
     // short of the whole conversation means starting over (n_past() tells the caller where it stands).
     void truncate(int n);
@@ -514,6 +520,7 @@ private:
         ggml_tensor *img = nullptr, *keep = nullptr;   // images: image words [n_embd, n_tok], 1 for text tokens [1, n_tok]
         bool mrope = false;                      // pos holds 4 x n_tok 3-part positions
         ggml_tensor *hidden = nullptr;           // final-norm hidden states of every position (for the MTP head)
+        ggml_tensor *top = nullptr, *top_p = nullptr;   // MTP head: its best token (I32) and that token's probability
         ggml_tensor *mask_swa = nullptr;         // causal mask limited to the sliding window (models that use one)
         // Attention in pieces (see kv_chunk_rows): the causal mask with -30000 for "not visible", one tensor a piece
         // of mask_piece_rows cache rows (the last one shorter), [rows, n_tok]. Separate inputs, not views of one
@@ -579,6 +586,7 @@ private:
     EvalOut step(const int32_t* ids, int n_tok, int n_threads, int n_logits, bool want_hidden, int snapshots,
                  std::vector<int32_t>* routing, const std::vector<SeqGroup>* groups);
     Graph build_mtp(int n_tok, int n_past, std::vector<uint8_t>* mem = nullptr, bool images = false);
+    void mtp_pick_nodes(ggml_context* c, Graph& g);              // (the draft block's best token, on the GPU)
     void* pending_ = nullptr;                    // Graph of the last undoable batch, until accept()
     // Live hot experts: per split layer, which expert each VRAM slot holds and how much each is wanted.
     struct LivePart { ggml_tensor *hot, *cold; };   // an expert tensor's VRAM part and its RAM part (the rest)
@@ -855,6 +863,7 @@ private:
     std::vector<bool> kv_ram_;                   // per layer: keys and values in RAM, the layer on the card (TIERLM_KV_RAM)
     std::vector<int> layer_dev_;                 // per layer: the GPU (index into gpus_) holding its KV cache, or -1 for RAM
     struct { int graphs = 0; double tokens = 0, prep = 0, build = 0, alloc = 0, compute = 0, out = 0; } prof_;   // TIERLM_PROFILE
+    struct { int calls = 0, rebuilt = 0; double inputs = 0, compute = 0, out = 0, splits = 0; } prof_mtp_;   // TIERLM_PROFILE: the draft block's one-token steps
     // Attention covers the cache in steps of 256 positions (the extra ones are masked out), so the graph keeps the
     // same shapes from one token to the next and the GPU can replay it (CUDA graphs) instead of launching each op.
     int kv_span(int n) const { const int s = (n + 255) / 256 * 256; return s < max_ctx_ ? s : (n > max_ctx_ ? n : max_ctx_); }
