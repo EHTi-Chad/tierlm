@@ -57,7 +57,7 @@ std::vector<float> Speculator::prompt(const std::vector<int32_t>& toks, int n_th
                     if (q >= 0 && !src) throw std::runtime_error("speculative decoding: missing hidden state");
                     if (src) std::copy(src, src + E, hrows.begin() + (size_t)i * E);
                 }
-                m_.mtp_eval(toks.data() + p0, hrows.data(), kk, p0, n_threads);
+                m_.mtp_eval(toks.data() + p0, hrows.data(), kk, p0, n_threads, nullptr, Model::MtpOut::Nothing);
             }
             pm = std::max(pm, upto);
         }
@@ -182,11 +182,20 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
         if (self_used && !marked) self_cut(m_, false);
         const int lim = self_used && !marked ? 0 : n_max;
         for (int i = 0; i < lim; ++i) {
+            // (greedy guesses from the draft block: only its best token and how sure it is come back, see MtpOut)
+            const bool pick_only = !self_used && !dist_;
+            Model::MtpPick pk;
             std::vector<float> lg = self_used ? m_.eval_ex(&tok, 1, n_threads, 1, false, 1).logits
-                                              : m_.mtp_eval(&tok, h.data(), 1, P + i, n_threads, &hn);
+                                              : m_.mtp_eval(&tok, h.data(), 1, P + i, n_threads, &hn,
+                                                            pick_only ? Model::MtpOut::Pick : Model::MtpOut::Logits, &pk);
             int32_t d;
             float sure = 1.0f;                        // the draft block's probability for its best token
-            if (dist_) {                              // sampling: draw the guess from the draft block's probabilities
+            if (pick_only) {
+                d = pk.tok;
+                sure = pk.p;
+                if (p_min_ > 0.0f && sure < p_min_) break;
+                if (adapt && i >= n_few && chance * trust * sure < bar * 0.5) break;   // (hopeless: see below)
+            } else if (dist_) {                              // sampling: draw the guess from the draft block's probabilities
                 std::vector<int32_t> ctx(1, x);
                 ctx.insert(ctx.end(), drafts.begin(), drafts.end());
                 std::vector<std::pair<int32_t, float>> q = dist_(lg.data(), ctx);
@@ -297,7 +306,7 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
         std::vector<float> hrows((size_t)(m + 1) * E);
         if (h_pos_ == P - 1) std::copy(h_last_.begin(), h_last_.end(), hrows.begin());
         std::copy(out.hidden.begin(), out.hidden.begin() + (size_t)m * E, hrows.begin() + E);
-        m_.mtp_eval(batch.data(), hrows.data(), m + 1, P, n_threads);
+        m_.mtp_eval(batch.data(), hrows.data(), m + 1, P, n_threads, nullptr, Model::MtpOut::Nothing);
     }
     h_last_.assign(out.hidden.begin() + (size_t)m * E, out.hidden.begin() + (size_t)(m + 1) * E);
     h_pos_ = P + m;

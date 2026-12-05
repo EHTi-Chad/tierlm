@@ -5799,6 +5799,20 @@ Model::Graph Model::build_dsv4(int n_tok, int n_past, bool want_routing, int n_l
     return g;
 }
 
+// The draft block's best token and its probability, worked out where the logits are (the GPU): a guess then copies
+// 8 bytes back instead of the whole row (1 MB for a 248K-word vocabulary), and the CPU doesn't scan it. The
+// probability is the softmax's at the best token, as Speculator::step worked it out from the row.
+static bool mtp_gpu_pick() { static const bool on = !(std::getenv("TIERLM_MTP_GPU_PICK") && !std::strcmp(std::getenv("TIERLM_MTP_GPU_PICK"), "0")); return on; }
+void Model::mtp_pick_nodes(ggml_context* c, Graph& g) {
+    if (!mtp_gpu_pick()) return;
+    const int64_t V = g.logits->ne[0];
+    g.top = ggml_argmax(c, g.logits);                                                // [1] I32
+    ggml_tensor* sm = ggml_soft_max(c, g.logits);                                     // [V, 1]
+    g.top_p = ggml_get_rows(c, ggml_reshape_2d(c, sm, 1, V), g.top);                  // [1, 1]
+    ggml_set_output(g.top); ggml_set_output(g.top_p);
+    ggml_build_forward_expand(g.gf, g.top); ggml_build_forward_expand(g.gf, g.top_p);
+}
+
 Model::Graph Model::build_mtp(int n_tok, int n_past, std::vector<uint8_t>* mem, bool images) {
     const Hparams& hp = hp_;
     const Layer& L = *mtp_;
@@ -5861,6 +5875,7 @@ Model::Graph Model::build_mtp(int n_tok, int n_past, std::vector<uint8_t>* mem, 
         g.logits = ggml_mul_mat(c, L.head ? L.head : output_, last);
         ggml_set_output(g.logits);
         ggml_build_forward_expand(g.gf, g.logits);
+        mtp_pick_nodes(c, g);
         return g;
     }
 
@@ -5877,10 +5892,14 @@ Model::Graph Model::build_mtp(int n_tok, int n_past, std::vector<uint8_t>* mem, 
     g.logits = ggml_mul_mat(c, L.head ? L.head : output_, last);
     ggml_set_output(g.logits);
     ggml_build_forward_expand(g.gf, g.logits);
+    mtp_pick_nodes(c, g);
     return g;
 }
 
-std::vector<float> Model::mtp_eval(const int32_t* ids, const float* h, int n_tok, int pos0, int n_threads, std::vector<float>* h_out) {
+std::vector<float> Model::mtp_eval(const int32_t* ids, const float* h, int n_tok, int pos0, int n_threads, std::vector<float>* h_out,
+                                   MtpOut want, MtpPick* pick) {
+    using pclk = std::chrono::steady_clock;
+    const auto p0 = pclk::now();
     if (!mtp_) throw std::runtime_error("this model has no MTP draft block loaded");
     std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());   // another loaded model waits for this step
     if (pos0 + n_tok > max_ctx_) throw std::runtime_error("MTP: past the end of the context");
@@ -5895,7 +5914,8 @@ std::vector<float> Model::mtp_eval(const int32_t* ids, const float* h, int n_tok
         if (h_out) h_out->clear();
         for (int off = 0; off < n_tok; off += mtpk_w_) {
             const int k = std::min(mtpk_w_, n_tok - off);
-            lg = mtp_eval(ids + off, h + (size_t)off * hp.hidden_width(), k, pos0 + off, n_threads, h_out ? &part : nullptr);
+            lg = mtp_eval(ids + off, h + (size_t)off * hp.hidden_width(), k, pos0 + off, n_threads, h_out ? &part : nullptr,
+                          off + k >= n_tok ? want : MtpOut::Nothing, pick);
             if (h_out) h_out->insert(h_out->end(), part.begin(), part.end());
         }
         return lg;
@@ -5905,6 +5925,7 @@ std::vector<float> Model::mtp_eval(const int32_t* ids, const float* h, int n_tok
     ReuseKey key{kv_span(pos0 + n_tok)};
     key.n_tok = n_tok;
     ggml_backend_sched* sc = plan ? P->sched : sched_;
+    const bool rebuilt = plan && !(P->g.ctx && P->key == key);
     if (plan && !(P->g.ctx && P->key == key)) {
         drop_plan(*P);
         P->g = build_mtp(n_tok, pos0, &P->mem);
@@ -5967,15 +5988,47 @@ std::vector<float> Model::mtp_eval(const int32_t* ids, const float* h, int n_tok
         ggml_backend_tensor_set(g.mask, mask.data(), 0, sizeof(ggml_fp16_t) * mask.size());
     }
     set_n_threads(cpu_, n_threads);
+    const auto p1 = pclk::now();
     if (ggml_backend_sched_graph_compute(sc, g.gf) != GGML_STATUS_SUCCESS) {
         if (plan) drop_plan(*P); else ggml_free(g.ctx);
         throw std::runtime_error("graph compute failed");
     }
-    std::vector<float> out(hp.n_vocab);
-    ggml_backend_tensor_get(g.logits, out.data(), 0, sizeof(float) * hp.n_vocab);
+    if (std::getenv("TIERLM_PROFILE")) ggml_backend_sched_synchronize(sc);   // (so compute and read-out are timed apart)
+    const auto p2 = pclk::now();
+    std::vector<float> out;
+    if (want == MtpOut::Pick && pick && g.top && g.top_p) {       // the best token and its probability: 8 bytes
+        ggml_backend_tensor_get(g.top, &pick->tok, 0, sizeof(int32_t));
+        ggml_backend_tensor_get(g.top_p, &pick->p, 0, sizeof(float));
+    } else if (want != MtpOut::Nothing) {
+        out.resize(hp.n_vocab);
+        ggml_backend_tensor_get(g.logits, out.data(), 0, sizeof(float) * hp.n_vocab);
+        if (want == MtpOut::Pick && pick) {                       // (TIERLM_MTP_GPU_PICK=0: worked out here)
+            const float* lg = out.data();
+            int32_t d = 0;
+            for (int i = 1; i < hp.n_vocab; ++i) if (lg[i] > lg[d]) d = i;
+            double sum = 0.0;                                     // (tokens e^-20 below the best add nothing that matters)
+            for (int i = 0; i < hp.n_vocab; ++i) if (lg[i] > lg[d] - 20.0f) sum += std::exp((double)(lg[i] - lg[d]));
+            pick->tok = d; pick->p = (float)(1.0 / sum);
+            out.clear();
+        }
+    }
     if (h_out) {
         h_out->resize((size_t)hp.hidden_width() * n_tok);
         ggml_backend_tensor_get(g.hidden, h_out->data(), 0, sizeof(float) * h_out->size());
+    }
+    if (std::getenv("TIERLM_PROFILE") && n_tok == 1) {           // every 64 one-token steps: where their time went
+        auto& q = prof_mtp_;
+        const auto p3 = pclk::now();
+        auto msd = [](pclk::time_point a, pclk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+        q.calls++; q.rebuilt += rebuilt; q.inputs += msd(p0, p1); q.compute += msd(p1, p2); q.out += msd(p2, p3);
+        q.splits += ggml_backend_sched_get_n_splits(sc);
+        if (q.calls >= 64) {
+            const double n = q.calls;
+            std::fprintf(stderr, "profile: draft block, %d one-token steps (%s): %.2f ms each = inputs %.2f + compute %.2f + read out %.2f; "
+                         "%.1f splits; graph laid out again %d times\n", q.calls, want == MtpOut::Logits ? "whole row" : want == MtpOut::Pick ? (g.top ? "best token from the GPU" : "best token here") : "nothing back",
+                         (q.inputs + q.compute + q.out) / n, q.inputs / n, q.compute / n, q.out / n, q.splits / n, q.rebuilt);
+            q = {};
+        }
     }
     if (!plan) ggml_free(g.ctx);
     return out;
