@@ -40,6 +40,24 @@ experts. tierlm runs Unsloth's files and llama.cpp's layout (`inkling2_loop`), w
 
 Thinking off, measured on finished replies of up to 500 tokens of C++. Next for both: reading images.
 
+### New in 0.9.8.2: faster guessing ahead, faster long contexts on small cards, previews that run
+
+- **Speculative decoding (MTP) costs a third of what it did.** Each guess the draft block makes now has its best word
+  picked on the GPU, and 8 bytes come back instead of the scores for every word (1 MB for Qwen4's 248K-word
+  vocabulary), which the CPU then scanned. A guess took 1.8 ms; now 0.58 ms. Qwen4-35B-A3B UD-Q4_K_XL on an RTX 5090
+  32 GB (Ryzen 9 9950X3D, 64 GB DDR5-6000), all on the card, 32K context, 16-bit context memory, 2 guesses, thinking off:
+  a 10,706-token Three.js scene written at **193.9 tok/s**, run to its end. With experts in RAM it gains less, as the
+  guesses are a smaller part of each step there. `TIERLM_MTP_GPU_PICK=0` turns it off.
+- **Long conversations with an 8-bit context memory are faster** (the default on small cards). Qwen4's sparse
+  attention reads about 2,000 positions a step, but the GPU first converted the whole cache to 16-bit; now only the
+  rows it reads. RTX 5080 16 GB, experts in RAM, 256K context: 43.6 → 48.7 tok/s after a 144,751-token prompt; the
+  longer the conversation, the more it saves. Details: [docs/GGML_CHANGES.md](docs/GGML_CHANGES.md), change 10.
+- **The preview runs pages' scripts.** A Three.js scene, a game or an animated site showed black or still: pages were
+  only drawn. Now their scripts run, walled off from tierlm (no access to the page, its storage or its API) and able to
+  load only public code libraries (jsDelivr, unpkg, cdnjs and the like). **Run page scripts** in the preview's header
+  turns it off.
+- **The docs no longer say a model must fit in GPU memory and RAM**: the SSD counts too.
+
 ### New in 0.9.8.1: chat-format markers in a message are read as text
 
 - **Pasting code or documents that spell out a chat format's markers no longer breaks the conversation.** Text such as
