@@ -5130,6 +5130,11 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
             // normed their own way (the router reads it normed without weight, scaled by its own weights and by
             // 1/sqrt(width)); each path normed, then added
             ggml_tensor* xn = ggml_rms_norm(c, x, hp.rms_eps);
+            // One token: h kept to the end of the step. The MLP is narrower than the model here, so otherwise its
+            // GeGLU's output can take h's memory, and the GPU then won't run gate, up and GeGLU as one kernel (it
+            // would write what it still reads). TIERLM_G4_KEEP_H=0: as before.
+            static const bool keep_h = !(std::getenv("TIERLM_G4_KEEP_H") && !std::strcmp(std::getenv("TIERLM_G4_KEEP_H"), "0"));
+            if (keep_h && n_tok == 1) ggml_set_output(h);
             ggml_tensor* mlp = ggml_mul_mat(c, L.down, ggml_geglu_split(c, ggml_mul_mat(c, L.gate, h), ggml_mul_mat(c, L.up, h)));
             mlp = ggml_mul(c, ggml_rms_norm(c, mlp, hp.rms_eps), L.ffn_post_norm1);
             ggml_tensor* rin = ggml_scale(c, ggml_mul(c, xn, L.router_scale), 1.0f / std::sqrt((float)hp.n_embd));
