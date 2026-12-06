@@ -854,7 +854,7 @@ struct Engine {
     struct Pic { int32_t first = 0; int n = 0; };
     Pic image(const std::string& bytes, int n_threads, int asked_tokens) {
         const int image_tokens = image_tokens_for(asked_tokens);
-        if (!vision) throw std::runtime_error("this model can't read images: load Qwen3.5 / 3.6 with its mmproj (vision) file in the same folder");
+        if (!vision) throw std::runtime_error("this model can't read images: load Qwen3.5 / 3.6 with its mmproj (vision) file in the same folder (or a shared one: see the FAQ)");
         const uint64_t key = fnv1a(bytes, (uint64_t)image_tokens * 1000003ULL);
         int w = 0, h = 0;
         if (!image_size((const uint8_t*)bytes.data(), bytes.size(), &w, &h)) throw std::runtime_error("an image isn't in a format tierlm reads (PNG, JPEG, BMP, GIF)");
@@ -1117,6 +1117,7 @@ json describe_model(const std::string& path, bool header_only = false) {
     const int64_t layers = u32(arch + ".block_count") - u32(arch + ".nextn_predict_layers"), embd = u32(arch + ".embedding_length");
     const int64_t heads = u32(arch + ".attention.head_count"), kv_heads = u32(arch + ".attention.head_count_kv");
     j["layers"] = layers;
+    j["embd"] = embd;                                    // (the width: which vision file fits it, vision_file_for)
     // (Inkling 2's earlier layout counts a loop layer once for every pass over it; the model has fewer, and the learned
     // expert usage is kept per real layer: with the visits' count it never matched, so the busiest experts were never
     // put in VRAM. The context estimates below go by visits, as each pass keeps its own cache.)
@@ -1270,39 +1271,84 @@ json describe_model(const std::string& path, bool header_only = false) {
     return j;
 }
 
-// The vision (mmproj) file for a model: a GGUF in the same folder with "mmproj" in its name that this engine reads
-// and whose output width matches the model's (LM Studio and Hugging Face downloads keep them side by side, e.g.
-// Qwen3.5-9B-Q4_K_M.gguf and mmproj-Qwen3.5-9B-F16.gguf). With several, the name closest to the model's wins, then
-// F16 / BF16 over smaller ones (the vision part is small, and suffers most from rounding).
-fs::path vision_file_for(const std::string& model_path, int n_embd) {
+// The vision (mmproj) file for a model: a GGUF with "mmproj" in its name that this engine reads and whose output width
+// matches the model's (LM Studio and Hugging Face downloads keep them side by side, e.g. Qwen3.5-9B-Q4_K_M.gguf and
+// mmproj-Qwen3.5-9B-F16.gguf). With several, the name closest to the model's wins, then F16 / BF16 over smaller ones
+// (the vision part is small, and suffers most from rounding).
+// Where it is looked for (0.9.9), nearest first, so one copy can serve several models when space is short:
+//   1. the model's own folder (as before)
+//   2. a subfolder of it, or of any folder above it up to the models folder, with "vision" or "mmproj" in its name
+//      (e.g. Models\vision\ holding the eyes of every model), and those folders above it themselves (e.g.
+//      Qwen3.6-35B-A3B\mmproj-F16.gguf beside Qwen3.6-35B-A3B\Q4_K_M\ and Qwen3.6-35B-A3B\Q8_0\)
+// Away from the model's own folder, a file whose name says which model it is for (mmproj-Qwen3.6-35B-A3B-F16) must
+// share its start with the model's name; a file named only for its precision (mmproj-F16, unsloth's names) is taken
+// only from the folder just above the model's, where it can only be that model's.
+fs::path vision_file_for(const std::string& model_path, int n_embd, const std::string& models_root) {
     std::error_code ec;
     const fs::path mp = fs::u8path(model_path), dir = mp.parent_path();
     auto lower = [](std::string x) { for (char& ch : x) ch = (char)std::tolower((unsigned char)ch); return x; };
     const std::string stem = lower(mp.stem().u8string());
-    fs::path best;
-    int best_score = -1;
-    for (const auto& f : fs::directory_iterator(dir, ec)) {
-        if (!f.is_regular_file(ec) || f.path().extension() != ".gguf") continue;
-        const std::string name = lower(f.path().stem().u8string());
-        if (name.find("mmproj") == std::string::npos) continue;
-        if (!is_vision_file(f.path().u8string())) continue;
-        gguf_init_params gp{ true, nullptr };
-        if (gguf_context* g = gguf_init_from_file(f.path().u8string().c_str(), gp)) {
-            const int64_t id = gguf_find_key(g, "clip.vision.projection_dim");
-            const int64_t dim = id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_UINT32 ? (int64_t)gguf_get_val_u32(g, id) : 0;
-            gguf_free(g);
-            if (n_embd > 0 && dim > 0 && dim != n_embd) continue;          // another model's eyes
+    // the best in one folder; near: the model's own folder or the one above it (names that say nothing are fine there)
+    auto best_in = [&](const fs::path& d, bool own, bool near) -> fs::path {
+        fs::path best;
+        int best_score = -1;
+        for (const auto& f : fs::directory_iterator(d, ec)) {
+            if (!f.is_regular_file(ec) || f.path().extension() != ".gguf") continue;
+            const std::string name = lower(f.path().stem().u8string());
+            if (name.find("mmproj") == std::string::npos) continue;
+            std::string bare = name;
+            for (const char* cut : { "mmproj-", "mmproj_", "-mmproj", "_mmproj", "mmproj" })
+                if (const size_t at = bare.find(cut); at != std::string::npos) { bare.erase(at, std::strlen(cut)); break; }
+            size_t common = 0;
+            while (common < bare.size() && common < stem.size() && bare[common] == stem[common]) ++common;
+            if (!own) {
+                std::string what = bare;                                  // the name without its precision
+                for (const char* p : { "bf16", "f16", "f32", "q8_0", "q8", "q6_k", "q4_k_m", "q4_0" })
+                    if (const size_t at = what.find(p); at != std::string::npos) what.erase(at, std::strlen(p));
+                what.erase(std::remove_if(what.begin(), what.end(), [](char ch) { return ch == '-' || ch == '_' || ch == '.'; }), what.end());
+                if (what.empty() ? !near : common < 6) continue;         // another model's, or can't tell
+            }
+            if (!is_vision_file(f.path().u8string())) continue;
+            gguf_init_params gp{ true, nullptr };
+            if (gguf_context* g = gguf_init_from_file(f.path().u8string().c_str(), gp)) {
+                const int64_t id = gguf_find_key(g, "clip.vision.projection_dim");
+                const int64_t dim = id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_UINT32 ? (int64_t)gguf_get_val_u32(g, id) : 0;
+                gguf_free(g);
+                if (n_embd > 0 && dim > 0 && dim != n_embd) continue;      // another model's eyes
+            }
+            const int prec = name.find("f16") != std::string::npos ? 3 : name.find("f32") != std::string::npos ? 2 : name.find("q8") != std::string::npos ? 1 : 0;
+            const int score = (int)common * 4 + prec;
+            if (score > best_score) { best_score = score; best = f.path(); }
         }
-        std::string bare = name;
-        for (const char* cut : { "mmproj-", "mmproj_", "-mmproj", "_mmproj", "mmproj" })
-            if (const size_t at = bare.find(cut); at != std::string::npos) { bare.erase(at, std::strlen(cut)); break; }
-        size_t common = 0;
-        while (common < bare.size() && common < stem.size() && bare[common] == stem[common]) ++common;
-        const int prec = name.find("f16") != std::string::npos ? 3 : name.find("f32") != std::string::npos ? 2 : name.find("q8") != std::string::npos ? 1 : 0;
-        const int score = (int)common * 4 + prec;
-        if (score > best_score) { best_score = score; best = f.path(); }
+        return best;
+    };
+    if (fs::path b = best_in(dir, true, true); !b.empty()) return b;
+    static const bool shared = !(std::getenv("TIERLM_VISION_SHARED") && std::string(std::getenv("TIERLM_VISION_SHARED")) == "0");
+    if (!shared) return {};
+    // the folders from the model's up to the models folder (at most 4 up when the model is outside it)
+    std::vector<fs::path> chain;
+    const fs::path root = models_root.empty() ? fs::path() : fs::weakly_canonical(fs::u8path(models_root), ec);
+    fs::path d = fs::weakly_canonical(dir, ec);
+    bool inside = false;
+    for (fs::path x = d; !x.empty(); x = x.parent_path()) {
+        if (!root.empty() && x == root) { inside = true; break; }
+        if (x == x.parent_path()) break;
     }
-    return best;
+    for (int up = 0; up <= (inside ? 64 : 4) && !d.empty(); ++up) {
+        chain.push_back(d);
+        if ((inside && d == root) || d == d.parent_path()) break;
+        d = d.parent_path();
+    }
+    for (size_t i = 0; i < chain.size(); ++i) {
+        if (i > 0) if (fs::path b = best_in(chain[i], false, i == 1); !b.empty()) return b;
+        for (const auto& sub : fs::directory_iterator(chain[i], ec)) {
+            if (!sub.is_directory(ec)) continue;
+            const std::string n = lower(sub.path().filename().u8string());
+            if (n.find("vision") == std::string::npos && n.find("mmproj") == std::string::npos) continue;
+            if (fs::path b = best_in(sub.path(), false, false); !b.empty()) return b;
+        }
+    }
+    return {};
 }
 
 // ---- OpenAI-compatible API helpers ----
@@ -2049,7 +2095,7 @@ int main(int argc, char** argv) {
         // Its eyes: an mmproj (vision) file in the same folder, for models that read images (Qwen3.5 / 3.6 and
         // Flash-Next, whose n-grams read an image's places as its image token; tests/tiny_flashnext_vision.py).
         if (eng.model->has_positions3()) {
-            const fs::path vf = vision_file_for(path, eng.model->hparams().n_embd);
+            const fs::path vf = vision_file_for(path, eng.model->hparams().n_embd, a.models);
             if (!vf.empty()) {
                 try {
                     // with the chat model's own GPU (on it, or helping), never another chip
@@ -5111,15 +5157,8 @@ int main(int argc, char** argv) {
             const bool embedding = m.value("kind", std::string()) == "embedding" && m.value("embedding", false);
             if (!embedding && !m.value("supported", false)) continue;
             std::string type = embedding ? "embeddings" : "llm";
-            if (!embedding && m.value("arch", std::string()) != "qwen4exp") {   // a vision file next to it: it reads images once loaded
-                std::error_code ec;
-                const fs::path dir = model_file(id).parent_path();
-                for (const auto& f : fs::directory_iterator(dir, ec)) {
-                    const std::string n = f.path().filename().u8string();
-                    std::string low = n; std::transform(low.begin(), low.end(), low.begin(), ::tolower);
-                    if (low.find("mmproj") != std::string::npos && f.path().extension() == ".gguf") { type = "vlm"; break; }
-                }
-            }
+            if (!embedding && m.value("arch", std::string()) != "qwen4exp")      // a vision file for it: it reads images once loaded
+                if (!vision_file_for(model_file(id).u8string(), (int)m.value("embd", 0), a.models).empty()) type = "vlm";
             data.push_back(v0_model(id, type, false, m.value("arch", std::string()), m.value("ctx_train", 0), 0));
         }
         return data;
