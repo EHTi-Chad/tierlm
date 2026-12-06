@@ -4557,8 +4557,9 @@ static ggml_tensor* whole(ggml_context* c, ggml_tensor* t) { return ggml_is_cont
 // A stream mixer's read: s = the gated mean of the normed copies xn, gated by up x silu(down x xn / HC), and each
 // copy's share of the block's output inj = 2 sigmoid(inject x xn / HC). When down and inject are one tensor
 // (Qwen4-35B-A3B's di), one product and one scale make both (its row ranges are the two), where they were two of
-// each: 160 fewer GPU kernels a token for Qwen4's 40 layers. For one token only, where the two parts of the result
-// are each in one piece (with more, they would be strided views, which not every engine's ops take).
+// each: 160 fewer GPU kernels a token for Qwen4's 40 layers. With more than one token (a check of guesses, a prompt)
+// the two parts are strided views of the result: on CUDA and the CPU, whose silu and sigmoid take those, as one token
+// does everywhere; other engines (Vulkan) get the two products for more than one, until checked there.
 // TIERLM_HC_ONE_MM=0: two products, as before 0.9.8.3.
 // RMS norm over each of the HC copies in t [HC * E, T], times w [HC * E]. The norm and the product are made one
 // after the other in the graph (the weight's reshape put in before them), which is the pattern the CUDA engine runs as
@@ -4582,10 +4583,14 @@ static bool joined_one_mm() {
     static const bool one = !(std::getenv("TIERLM_HC_ONE_MM") && !std::strcmp(std::getenv("TIERLM_HC_ONE_MM"), "0"));
     return one;
 }
+bool Model::strided_views_ok() const {
+    for (ggml_backend* b : gpus_) if (std::strncmp(ggml_backend_name(b), "CUDA", 4) != 0) return false;
+    return true;
+}
 static ggml_tensor* hc_read(ggml_context* c, ggml_tensor* xn, ggml_tensor* down, ggml_tensor* up, ggml_tensor* injw,
-                            ggml_tensor** inj, ggml_tensor* di, int HC, int E, int64_t n_tok) {
+                            ggml_tensor** inj, ggml_tensor* di, int HC, int E, int64_t n_tok, bool strided_ok) {
     static const bool one = !(std::getenv("TIERLM_HC_ONE_MM") && !std::strcmp(std::getenv("TIERLM_HC_ONE_MM"), "0"));
-    if (di && inj && one && n_tok == 1) {
+    if (di && inj && one && (n_tok == 1 || strided_ok)) {
         const int64_t rank = di->ne[1] - HC;
         ggml_tensor* z = ggml_scale(c, ggml_mul_mat(c, di, xn), 1.0f / HC);                        // [rank + HC, n_tok]
         ggml_tensor* d = ggml_view_2d(c, z, rank, n_tok, z->nb[1], 0);
@@ -4740,7 +4745,7 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
     };
     auto hc_mix = [&](ggml_tensor* X, ggml_tensor* nw, ggml_tensor* down, ggml_tensor* up, ggml_tensor* injw, ggml_tensor** inj,
                       ggml_tensor* di = nullptr) {
-        return hc_read(c, gnorm(X, nw, n_tok), down, up, injw, inj, di, HC, E, n_tok);   // [E, n_tok]
+        return hc_read(c, gnorm(X, nw, n_tok), down, up, injw, inj, di, HC, E, n_tok, strided_views_ok());   // [E, n_tok]
     };
     auto hc_add = [&](ggml_tensor* X, ggml_tensor* y, ggml_tensor* inj) { return hc_inject(c, X, y, inj, HC, E, n_tok); };
     // ---- Flash-Next's per-layer embedding (Hugging Face's Qwen4ExpTextPLELayer) ----
@@ -5909,7 +5914,7 @@ Model::Graph Model::build_mtp(int n_tok, int n_past, std::vector<uint8_t>* mem, 
         };
         auto mix = [&](ggml_tensor* X, ggml_tensor* nw, ggml_tensor* down, ggml_tensor* up, ggml_tensor* injw, ggml_tensor** inj,
                        ggml_tensor* di = nullptr) {
-            return hc_read(c, gnorm(X, nw), down, up, injw, inj, di, HC, E, n_tok);
+            return hc_read(c, gnorm(X, nw), down, up, injw, inj, di, HC, E, n_tok, strided_views_ok());
         };
         auto add = [&](ggml_tensor* X, ggml_tensor* y, ggml_tensor* inj) { return hc_inject(c, X, y, inj, HC, E, n_tok); };
         ggml_tensor* e = ggml_mul(c, ggml_rms_norm(c, embed(), hp.rms_eps), L.enorm);              // [E, n_tok]
