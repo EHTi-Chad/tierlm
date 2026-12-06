@@ -3542,14 +3542,23 @@ int main(int argc, char** argv) {
             }
             return true;
         };
+        // Which experts each written word used: recorded while writing when some experts are in RAM (the VRAM experts
+        // follow them, and the reply's share of expert work done in VRAM is counted). With every expert on the card,
+        // only the prompt's picks are recorded (still learned, for a later load that won't fit): the record costs a
+        // copy per layer and their joining, about 80 GPU kernels a word for Qwen4-35B-A3B, about 4% of its writing
+        // time on an RTX 5090. TIERLM_ROUTING_ALWAYS=1: recorded for every word, as before 0.9.8.3.
+        static const bool rt_always = [] { const char* e = std::getenv("TIERLM_ROUTING_ALWAYS"); return e && std::strcmp(e, "0"); }();
+        const bool rt_write = rt_always || !model->placement().all_on_gpu();
+        std::vector<int32_t>* const rtw = rt_write ? &routing : nullptr;
+        if (!rt_write) routing.clear();
         auto plain = [&] {                                                // one word per step
             for (;;) {
                 if ((int)out.size() >= max_tokens) { r.stop = "length"; break; }
                 const int32_t id = sample(unend(lg.data(), lg.size()), lg.size(), sp, recent_with({}), rng);
                 if (is_end(id)) { r.stop = "end"; break; }
                 if (npast() + 1 >= ctx_lim) { r.stop = "context"; break; }
-                lg = evalm({id}, &routing);                               // also tells us which experts it used
-                eng.add_usage(routing, K);
+                lg = evalm({id}, rtw);                                    // also tells us which experts it used
+                if (rtw) eng.add_usage(routing, K);
                 cached.push_back(id);
                 if (!add(id)) break;
             }
@@ -3591,9 +3600,9 @@ int main(int argc, char** argv) {
                 if (par && others()) { handed = x; break; }               // share the steps from here on
                 cur = x;
                 run_lock();
-                const std::vector<int32_t> prod = spx->step(x, eng.threads, pick, is_end, K > 0 ? &kept : nullptr);
+                const std::vector<int32_t> prod = spx->step(x, eng.threads, pick, is_end, K > 0 && rt_write ? &kept : nullptr);
                 run_unlock();
-                eng.add_usage(kept, K);
+                if (rt_write) eng.add_usage(kept, K);
                 cur = -1;
                 cached.push_back(x);                                      // x and the accepted guesses are now cached
                 cached.insert(cached.end(), prod.begin(), prod.end() - 1);
@@ -3610,8 +3619,8 @@ int main(int argc, char** argv) {
             if (handed >= 0) {                                            // x is chosen, not yet in the cache
                 std::fprintf(stderr, "chat: another reply started: this one goes on in shared steps, without guessing ahead\n");
                 spx->forget_after(npast());
-                lg = evalm({handed}, &routing);
-                eng.add_usage(routing, K);
+                lg = evalm({handed}, rtw);
+                if (rtw) eng.add_usage(routing, K);
                 cached.push_back(handed);
                 if (add(handed)) plain();
             }
