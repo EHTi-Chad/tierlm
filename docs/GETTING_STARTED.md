@@ -176,7 +176,9 @@ the chat you're in. Each chat keeps its own folder: switching chats switches to 
 the **+** menu lists your recent folders for one click. The folder is saved with the chat (and named in its `chat.md`). The model can then **list, read and search** the files in that folder, and **suggest changes**: each one
 shows in the chat as a diff (red lines removed, green lines added) with **Apply change** and **Skip**, and nothing is
 written until you click Apply. If the file changed in the meantime, the change isn't made. Each step the model takes
-shows as a small card in the chat; the model keeps going after each one until it has answered.
+shows as a small card in the chat; the model keeps going after each one until it has answered. A model that reads
+images (Qwen3.5 / 3.6 / Qwen4 with their vision file) can also **look at the pictures** in the folder, a reference
+image or a screenshot, without you attaching them (0.9.9).
 
 When the model proposes a change, the **preview** opens beside the chat: the whole file before and after, side by
 side, with **Apply change** and **Skip** at the top (long unchanged parts fold away; click them to show them). The
@@ -185,8 +187,9 @@ opens for: a file name in a step card (click it), an attached file's chip, and *
 Code is shown with line numbers and colour, Markdown rendered, images as images, and HTML as a working page
 (**Source** shows the code). A page's scripts run, so animations, Three.js scenes and games work, but the page is walled
 off from tierlm and can load only public code libraries (Three.js, GSAP, web fonts and the like), nothing from your
-PC. **Run page scripts** in the preview's header turns that off: pages are then only drawn. Drag the bar between chat
-and preview to resize them.
+PC. **Run page scripts** in the preview's header turns that off: pages are then only drawn. When a running page has
+errors (a crash, a script that wouldn't load), the preview's header says how many; click it to see them, or **Ask the
+model to fix** to send them to the model (0.9.9). Drag the bar between chat and preview to resize them.
 
 The model can't run anything, and can't read or write outside the folder. The workspace only works from the tierlm
 page on the computer running tierlm, not from other devices, so nobody on your network can reach your files through

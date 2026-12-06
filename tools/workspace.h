@@ -28,8 +28,9 @@ namespace fs = std::filesystem;
 
 struct Error : std::runtime_error { using std::runtime_error::runtime_error; };
 
-// The tools the model is given (OpenAI format).
-inline agent::ojson tools() {
+// The tools the model is given (OpenAI format). vision: the loaded model reads images, so it may look at the
+// workspace's pictures too (view_image, 0.9.9).
+inline agent::ojson tools(bool vision = false) {
     using oj = agent::ojson;
     auto fn = [](const char* name, const char* desc, oj props, oj required) {
         oj params = oj::object();
@@ -63,15 +64,20 @@ inline agent::ojson tools() {
                    props({{"path", prop("string", "File path, relative to the workspace")},
                           {"old_text", prop("string", "The exact text to replace")},
                           {"new_text", prop("string", "The text to put in its place")}}), oj::array({"path", "old_text", "new_text"})));
+    if (vision)
+        t.push_back(fn("view_image", "Look at an image file in the workspace (PNG, JPEG, GIF, WebP or BMP): the picture itself is "
+                                     "shown to you, as if the user had attached it.",
+                       props({{"path", prop("string", "Image file path, relative to the workspace")}}), oj::array({"path"})));
     return t;
 }
 
 // What the model is told about the workspace (added to the system prompt).
-inline std::string instructions(const std::string& folder) {
+inline std::string instructions(const std::string& folder, bool vision = false) {
     return "You are working with the files in the workspace folder " + folder + " on the user's computer. Use the tools to look "
            "at files before you answer questions about them or change them; paths are relative to the workspace. write_file and "
            "edit_file only propose a change: the user sees it and decides whether to make it. Prefer edit_file for small changes "
-           "to existing files. You can't run commands.";
+           "to existing files. " + std::string(vision ? "To see a picture in the workspace (a reference image, a screenshot, a mock-up), "
+           "use view_image. " : "") + "You can't run commands.";
 }
 
 inline bool changes_files(const std::string& tool) { return tool == "write_file" || tool == "edit_file"; }
@@ -213,13 +219,49 @@ inline std::string list_files(const fs::path& root, const json& a) {
     return out;
 }
 
+// An image's type from its first bytes ("" if it isn't one view_image shows).
+inline std::string image_type(const std::string& b) {
+    auto at = [&](size_t i, const char* sig) { return b.compare(i, std::strlen(sig), sig) == 0; };
+    if (at(0, "\x89PNG\r\n\x1a\n")) return "png";
+    if (b.size() > 3 && (unsigned char)b[0] == 0xFF && (unsigned char)b[1] == 0xD8 && (unsigned char)b[2] == 0xFF) return "jpeg";
+    if (at(0, "GIF87a") || at(0, "GIF89a")) return "gif";
+    if (at(0, "RIFF") && at(8, "WEBP")) return "webp";
+    if (at(0, "BM")) return "bmp";
+    return "";
+}
+
 inline std::string read_text(const fs::path& f, const std::string& name) {
     std::error_code ec;
     if (!fs::is_regular_file(f, ec)) throw Error(name + " doesn't exist or is not a file");
     if (fs::file_size(f, ec) > 8u * 1048576) throw Error(name + " is larger than 8 MB; only smaller text files can be read");
     std::string s = slurp(f, 8u * 1048576);
+    if (!image_type(s).empty()) throw Error(name + " is an image, not a text file: use view_image to look at it (if you don't have that tool, "
+                                            "the model loaded can't read images)");
     if (binary(s)) throw Error(name + " is not a text file");
     return s;
+}
+
+// view_image: the picture as a data: URL, for the page to send back with the tool's result (as an attached image is).
+inline json view_image(const fs::path& root, const json& a) {
+    const std::string name = arg_str(a, "path");
+    const fs::path f = inside(root, name);
+    std::error_code ec;
+    if (!fs::is_regular_file(f, ec)) throw Error(name + " doesn't exist or is not a file");
+    if (fs::file_size(f, ec) > 20u * 1048576) throw Error(name + " is larger than 20 MB");
+    const std::string b = slurp(f, 20u * 1048576);
+    const std::string type = image_type(b);
+    if (type.empty()) throw Error(name + " is not a PNG, JPEG, GIF, WebP or BMP image");
+    static const char* k = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out = "data:image/" + type + ";base64,";
+    out.reserve(out.size() + (b.size() + 2) / 3 * 4);
+    for (size_t i = 0; i < b.size(); i += 3) {
+        const uint32_t v = (uint32_t)(unsigned char)b[i] << 16 | (i + 1 < b.size() ? (uint32_t)(unsigned char)b[i + 1] << 8 : 0) |
+                           (i + 2 < b.size() ? (uint32_t)(unsigned char)b[i + 2] : 0);
+        out += k[v >> 18 & 63]; out += k[v >> 12 & 63];
+        out += i + 1 < b.size() ? k[v >> 6 & 63] : '=';
+        out += i + 2 < b.size() ? k[v & 63] : '=';
+    }
+    return {{"result", "The image " + name + " (" + size_text(b.size()) + ") is attached to this result."}, {"image", out}};
 }
 
 inline std::string read_file(const fs::path& root, const json& a) {
@@ -408,6 +450,7 @@ inline json run(const fs::path& root, const std::string& tool, const json& args,
     if (tool == "list_files") return {{"result", list_files(root, args)}};
     if (tool == "read_file") return {{"result", read_file(root, args)}};
     if (tool == "search_files") return {{"result", search_files(root, args)}};
+    if (tool == "view_image") return view_image(root, args);
     if (!changes_files(tool)) throw Error("there is no tool called " + tool);
     const Change c = plan(root, tool, args);
     const std::string fp = fingerprint(c.exists, c.before);

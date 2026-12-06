@@ -277,6 +277,7 @@ window.FIT = (() => {
   .msg.tool.applied { border-color: var(--accent); }
   .msg.tool.err { border-color: var(--danger); }
   .msg.tool .terr { color: var(--danger); margin-top: 4px; }
+  .msg.tool .timg { display: block; max-width: min(320px, 100%); max-height: 240px; margin-top: 6px; border-radius: 6px; border: 1px solid var(--line); }
   .msg.tool .tnote { color: var(--muted); margin-top: 4px; font-size: 12.5px; }
   .msg.tool details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 3px; }
   .msg.tool pre { margin: 6px 0 2px; max-height: 320px; overflow: auto; background: var(--panel-2); border-radius: 6px; padding: 8px;
@@ -2088,7 +2089,9 @@ async function runTurn() {
     for (const c of calls) {
       const result = stopped ? "Not run: the user stopped." : await runTool(c);
       if (result === null) stopped = true;
-      history.push({ role: "tool", name: c.name, content: result ?? "Not run: the user stopped.", time: Date.now() });
+      if (result && typeof result === "object")    // (an image the model asked to see)
+        history.push({ role: "tool", name: c.name, content: result.text, images: [result.image], time: Date.now() });
+      else history.push({ role: "tool", name: c.name, content: result ?? "Not run: the user stopped.", time: Date.now() });
     }
     saveChat();
     if (stopped) break;
@@ -3643,6 +3646,7 @@ const toolLabel = (name, a) => ({
   search_files: "Searched for “" + (a.query || "") + "”" + (a.path ? " in " + a.path : ""),
   write_file: "Write " + (a.path || "?"),
   edit_file: "Edit " + (a.path || "?"),
+  view_image: "Looked at " + (a.path || "?"),
 })[name] || name;
 // A tool card in the chat: what the model asked for, and what came back.
 function toolCard(name, args) {
@@ -4130,6 +4134,11 @@ async function runTool(call) {
     const e = document.createElement("div"); e.className = "terr"; e.textContent = r.error; card.append(e);
     return "Error: " + r.error;
   }
+  if (r.image) {                                 // view_image: the picture goes back with the result, as an attached one does
+    cardOutput(card, r.result || "");
+    const im = document.createElement("img"); im.className = "timg"; im.alt = args.path || ""; im.src = r.image; card.append(im);
+    return { text: r.result || "", image: r.image };
+  }
   if (!changes) { cardOutput(card, r.result || ""); return r.result || ""; }
   // A change: show the diff, wait for Apply or Skip (or Stop)
   cardDiff(card, r.diff || "");
@@ -4168,6 +4177,7 @@ function renderToolMsg(m, prevCall) {
   if (t.startsWith("Error:")) { card.classList.add("err"); const e = document.createElement("div"); e.className = "terr"; e.textContent = t.slice(7); card.append(e); }
   else if (/^(Changed|Created) /.test(t) || t.startsWith("The user chose") || t.startsWith("Not run")) { const n = document.createElement("div"); n.className = "tnote"; n.textContent = t; card.append(n); }
   else cardOutput(card, t);
+  if (m.images?.[0]) { const im = document.createElement("img"); im.className = "timg"; im.alt = ""; im.src = m.images[0]; card.append(im); }
 }
 
 // ---------- console ----------

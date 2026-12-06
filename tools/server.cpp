@@ -3937,8 +3937,9 @@ int main(int argc, char** argv) {
                 agent::ojson tools = agent::ojson::array();
                 const std::string ws = sget("workspace_folder");
                 if (local && body.value("workspace", false) && !ws.empty()) {      // (another device isn't told the folder)
-                    tools = workspace::tools();
-                    const std::string note = workspace::instructions(ws);
+                    const bool sees = eng.vision != nullptr;             // (a model with its vision file: view_image too)
+                    tools = workspace::tools(sees);
+                    const std::string note = workspace::instructions(ws, sees);
                     if (!messages.empty() && messages[0].value("role", std::string()) == "system")
                         messages[0]["content"] = messages[0].value("content", std::string()) + "\n\n" + note;
                     else messages.insert(messages.begin(), json{{"role", "system"}, {"content", note}});
