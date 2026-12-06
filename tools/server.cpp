@@ -1288,8 +1288,9 @@ fs::path vision_file_for(const std::string& model_path, int n_embd, const std::s
     const fs::path mp = fs::u8path(model_path), dir = mp.parent_path();
     auto lower = [](std::string x) { for (char& ch : x) ch = (char)std::tolower((unsigned char)ch); return x; };
     const std::string stem = lower(mp.stem().u8string());
-    // the best in one folder; near: the model's own folder or the one above it (names that say nothing are fine there)
-    auto best_in = [&](const fs::path& d, bool own, bool near) -> fs::path {
+    // the best in one folder; close_by: the model's own folder or the one above it (names that say nothing are fine
+    // there). (Not "near": Windows' headers define near and far as nothing.)
+    auto best_in = [&](const fs::path& d, bool own, bool close_by) -> fs::path {
         fs::path best;
         int best_score = -1;
         for (const auto& f : fs::directory_iterator(d, ec)) {
@@ -1306,7 +1307,7 @@ fs::path vision_file_for(const std::string& model_path, int n_embd, const std::s
                 for (const char* p : { "bf16", "f16", "f32", "q8_0", "q8", "q6_k", "q4_k_m", "q4_0" })
                     if (const size_t at = what.find(p); at != std::string::npos) what.erase(at, std::strlen(p));
                 what.erase(std::remove_if(what.begin(), what.end(), [](char ch) { return ch == '-' || ch == '_' || ch == '.'; }), what.end());
-                if (what.empty() ? !near : common < 6) continue;         // another model's, or can't tell
+                if (what.empty() ? !close_by : common < 6) continue;         // another model's, or can't tell
             }
             if (!is_vision_file(f.path().u8string())) continue;
             gguf_init_params gp{ true, nullptr };
