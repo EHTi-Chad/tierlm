@@ -267,6 +267,7 @@ See [BUILD.md](BUILD.md#running-the-tests).
 | `TIERLM_CUDA_ROUTER_VIEWS=0` | CUDA: gpt-oss's router as separate kernels again (0.9.9 lets it run as one when its scores are read through a reshape) |
 | `TIERLM_CUDA_SIGMOID_SCALE=0` | CUDA: a sigmoid and the scale after it as two kernels (0.9.9 runs them as one) |
 | `TIERLM_CUDA_FUSE_STATS=1` | Developers: the first time a graph of a size and batch runs on CUDA, how many kernels it launched, which steps ran together and which alone; every 1,000 graphs, how many ran as a recorded CUDA graph |
+| `TIERLM_TOOL_REPAIR=0` | Tool calls exactly as before 0.9.9: one with a JSON slip (a comma too many, a closing brace left off, a line break inside a string, a code fence around it, Python's True/None) or a tool name in another case or with `functions.` in front isn't read, and the page doesn't ask the model to write an unreadable call again |
 | `TIERLM_OPPROF=1` | Developers: time per kind of step (op and device), each one waited for (`TIERLM_OPPROF_ALL`: every kind, `_NAMES`: by tensor name, `_SEQ=N`: the first N steps in order) |
 | `TIERLM_SHOW_PLACEMENT=1` | `tierlm-logits`: print where the model was placed (per GPU, and the hot-expert count), and with live hot experts the picks served from VRAM and the swaps |
 | `TIERLM_LIVE_EXPERTS=1` | Load with live hot experts (as `live_experts` in `/api/load`); needs hot experts (usage counts) |

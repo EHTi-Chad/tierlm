@@ -17,6 +17,7 @@
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -383,7 +384,85 @@ inline std::string param_type(const ojson& tools, const std::string& tool, const
 struct Parsed {
     std::string content;          // the reply without its tool calls
     json calls = json::array();   // [{"name": ..., "arguments": {...}}]
+    std::string bad;              // a tool call that couldn't be read: what was wrong with it (0.9.9; the page asks once more)
 };
+
+// Repairs for tool calls small models write almost right (0.9.9; TIERLM_TOOL_REPAIR=0: as before, such a call is lost).
+inline bool tool_repair_on() {
+    static const bool on = !(std::getenv("TIERLM_TOOL_REPAIR") && std::string(std::getenv("TIERLM_TOOL_REPAIR")) == "0");
+    return on;
+}
+
+// JSON as models write it when they slip: in a ```json fence, with a comma before a closing bracket, Python's
+// True/False/None, a raw line break or tab inside a string, or the last closing brackets left off. The text made
+// valid where that is all that's wrong; else unchanged.
+inline std::string repair_json(const std::string& in) {
+    std::string t = trim(in);
+    if (t.compare(0, 3, "```") == 0) {                                  // a code fence around it
+        const size_t nl = t.find('\n');
+        t = nl == std::string::npos ? std::string() : t.substr(nl + 1);
+        const size_t f = t.rfind("```");
+        if (f != std::string::npos) t = t.substr(0, f);
+        t = trim(t);
+    }
+    std::string o;
+    std::vector<char> open;                                             // brackets still open, outside strings
+    bool str = false, escp = false;
+    for (size_t i = 0; i < t.size(); ++i) {
+        const char ch = t[i];
+        if (str) {
+            if (escp) { escp = false; o += ch; continue; }
+            if (ch == '\\') { escp = true; o += ch; continue; }
+            if (ch == '"') { str = false; o += ch; continue; }
+            if (ch == '\n') { o += "\\n"; continue; }
+            if (ch == '\r') { o += "\\r"; continue; }
+            if (ch == '\t') { o += "\\t"; continue; }
+            o += ch;
+            continue;
+        }
+        if (ch == '"') { str = true; o += ch; continue; }
+        if (ch == '{' || ch == '[') { open.push_back(ch == '{' ? '}' : ']'); o += ch; continue; }
+        if (ch == '}' || ch == ']') {
+            size_t k = o.size();                                        // a comma before it goes
+            while (k > 0 && std::isspace((unsigned char)o[k - 1])) --k;
+            if (k > 0 && o[k - 1] == ',') o.erase(k - 1, 1);
+            if (!open.empty()) open.pop_back();
+            o += ch;
+            continue;
+        }
+        auto word = [&](const char* w, const char* to) {
+            const size_t n = std::strlen(w);
+            if (t.compare(i, n, w) != 0) return false;
+            if (i + n < t.size() && (std::isalnum((unsigned char)t[i + n]) || t[i + n] == '_')) return false;
+            if (i > 0 && (std::isalnum((unsigned char)t[i - 1]) || t[i - 1] == '_')) return false;
+            o += to; i += n - 1;
+            return true;
+        };
+        if (word("True", "true") || word("False", "false") || word("None", "null")) continue;
+        o += ch;
+    }
+    if (str) o += '"';
+    size_t k = o.size();
+    while (k > 0 && std::isspace((unsigned char)o[k - 1])) --k;
+    if (k > 0 && o[k - 1] == ',') o.erase(k - 1);
+    while (!open.empty()) { o += open.back(); open.pop_back(); }
+    return o;
+}
+
+// A tool name as the model wrote it, made one of the tools' when it's that tool in other dress: another case, or a
+// "functions." / "tools." in front (the OpenAI and some fine-tunes' habit). Unchanged otherwise.
+inline std::string known_tool_name(const std::string& name, const ojson& tools) {
+    std::vector<std::string> names;
+    for (const auto& t : tools) names.push_back(tool_function(t).value("name", std::string()));
+    for (const auto& n : names) if (n == name) return name;
+    if (!tool_repair_on()) return name;
+    std::string bare = name;
+    for (const char* pre : {"functions.", "function.", "tools.", "tool."})
+        if (bare.compare(0, std::strlen(pre), pre) == 0) { bare = bare.substr(std::strlen(pre)); break; }
+    auto lower = [](std::string x) { for (auto& c : x) c = (char)std::tolower((unsigned char)c); return x; };
+    for (const auto& n : names) if (lower(n) == lower(bare)) return n;
+    return name;
+}
 
 // Reads the tool calls out of a finished reply.
 inline Parsed parse_tool_calls(const std::string& text, const ojson& tools) {
@@ -399,6 +478,9 @@ inline Parsed parse_tool_calls(const std::string& text, const ojson& tools) {
             const std::string t = trim(text.substr(from));
             if (t.size() > 2 && t.front() == '{' && t.back() == '}') {
                 json j = json::parse(t, nullptr, false);
+                if (j.is_discarded() && tool_repair_on()) j = json::parse(repair_json(t), nullptr, false);
+                if (j.is_object() && j.contains("name") && j["name"].is_string() && !tools.empty())
+                    j["name"] = known_tool_name(j["name"].get<std::string>(), tools);
                 if (j.is_object() && j.contains("name") && j["name"].is_string()) {
                     bool known = false;
                     for (const auto& tl : tools) known |= tool_function(tl).value("name", std::string()) == j["name"].get<std::string>();
@@ -465,12 +547,14 @@ inline Parsed parse_tool_calls(const std::string& text, const ojson& tools) {
         }
         const size_t body = p + std::strlen(kToolOpen);
         size_t end = text.find("</tool_call>", body);
-        const std::string inner = text.substr(body, end == std::string::npos ? std::string::npos : end - body);
+        std::string inner = text.substr(body, end == std::string::npos ? std::string::npos : end - body);
+        if (tool_repair_on() && trim(inner).compare(0, 3, "```") == 0) inner = repair_json(inner);   // (JSON in a code fence)
         const size_t fn = inner.find("<function=");
         if (fn != std::string::npos) {
             const size_t gt = inner.find('>', fn);
             if (gt != std::string::npos) {
-                json call = {{"name", trim(inner.substr(fn + 10, gt - fn - 10))}, {"arguments", json::object()}};
+                json call = {{"name", tools.empty() ? trim(inner.substr(fn + 10, gt - fn - 10))
+                                                    : known_tool_name(trim(inner.substr(fn + 10, gt - fn - 10)), tools)}, {"arguments", json::object()}};
                 nlohmann::ordered_json ordered = nlohmann::ordered_json::object();
                 const std::string name = call["name"];
                 size_t q = gt;
@@ -535,12 +619,22 @@ inline Parsed parse_tool_calls(const std::string& text, const ojson& tools) {
             if (word && known) {
                 call["arguments_json"] = ordered.dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
                 r.calls.push_back(call);
-            }
+            } else if (r.bad.empty()) r.bad = "the tool call doesn't start with the name of one of the tools";
         } else {
             nlohmann::ordered_json j = nlohmann::ordered_json::parse(trim(inner), nullptr, false);
+            if (j.is_discarded() && tool_repair_on()) j = nlohmann::ordered_json::parse(repair_json(inner), nullptr, false);
+            if (j.is_object() && j.contains("name") && j["name"].is_string() && !tools.empty())
+                j["name"] = known_tool_name(j["name"].get<std::string>(), tools);
+            if (!(j.is_object() && j.contains("name") && j["name"].is_string()) && r.bad.empty())
+                r.bad = trim(inner).empty() ? "the tool call was empty"
+                      : j.is_discarded() ? "the JSON in the tool call couldn't be read" : "the tool call has no \"name\"";
             if (j.is_object() && j.contains("name") && j["name"].is_string()) {
                 nlohmann::ordered_json args = j.contains("arguments") ? j["arguments"] : j.contains("parameters") ? j["parameters"] : nlohmann::ordered_json::object();
-                if (args.is_string()) { auto a2 = nlohmann::ordered_json::parse(args.get<std::string>(), nullptr, false); args = a2.is_discarded() ? nlohmann::ordered_json::object() : a2; }
+                if (args.is_string()) {
+                    auto a2 = nlohmann::ordered_json::parse(args.get<std::string>(), nullptr, false);
+                    if (a2.is_discarded() && tool_repair_on()) a2 = nlohmann::ordered_json::parse(repair_json(args.get<std::string>()), nullptr, false);
+                    args = a2.is_discarded() ? nlohmann::ordered_json::object() : a2;
+                }
                 if (!args.is_object()) args = nlohmann::ordered_json::object();
                 r.calls.push_back({{"name", j["name"].get<std::string>()}, {"arguments", json::parse(args.dump())},
                                    {"arguments_json", args.dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace)}});

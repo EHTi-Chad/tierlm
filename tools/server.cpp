@@ -3973,6 +3973,7 @@ int main(int argc, char** argv) {
                     done["raw"] = g.full;
                     done["text"] = pc.content;
                     if (!pc.calls.empty()) done["tool_calls"] = pc.calls;
+                    else if (!pc.bad.empty() && agent::tool_repair_on()) done["tool_error"] = pc.bad;   // (0.9.9: the page asks the model once to write it again)
                 }
                 if (g.checks > 0) done["spec"] = {{"checks", g.checks}, {"drafted", g.drafted}, {"accepted", g.accepted},
                                                   {"looked", g.looked}, {"look_ok", g.look_ok}};

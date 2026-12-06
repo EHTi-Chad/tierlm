@@ -300,6 +300,10 @@ window.FIT = (() => {
   #pvbody { flex: 1; min-height: 0; overflow: auto; }
   .pvbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--muted); position: sticky; top: 0; background: var(--panel); z-index: 1; flex-wrap: wrap; }
   .pvbar .grow { flex: 1; }
+  .pverr { display: inline-flex; gap: 6px; align-items: center; }
+  .pverr [data-a="show"] { color: #c2410c; }
+  .pverrlist { margin: 0; padding: 8px 12px; max-height: 30vh; overflow: auto; font: 11.5px/1.45 var(--mono); white-space: pre-wrap;
+               word-break: break-word; background: var(--panel); border-bottom: 1px solid var(--line); color: var(--ink); }
   .pvbar b { color: var(--ink); }
   .code { font-family: var(--mono); font-size: 12.5px; line-height: 1.5; border-collapse: collapse; width: 100%; }
   .code td { padding: 0 10px; white-space: pre; vertical-align: top; }
@@ -2041,6 +2045,7 @@ async function runTurn() {
   // results go back, and the model carries on, until it answers without a tool call.
   const useWs = wsOn();
   let toolless = false;                           // the model wrote a tool call though this chat gives it no tools
+  let nudged = false;                             // asked once this turn to write an unreadable tool call again
   for (let round = 0; ; ++round) {
     const r = await streamReply(useWs);
     const calls = r.done?.tool_calls || [];
@@ -2048,7 +2053,8 @@ async function runTurn() {
     if (r.reply || calls.length) {
       // Sent back as the model wrote it (call included), so tierlm reuses its cache; harmony models get the calls
       // separately and their template writes them.
-      const raw = calls.length && info.chat_format !== "harmony" && r.done.raw !== undefined ? r.done.raw : r.reply;
+      // (an unreadable call too, so the model sees what it wrote when asked to write it again)
+      const raw = (calls.length || r.done?.tool_error) && info.chat_format !== "harmony" && r.done.raw !== undefined ? r.done.raw : r.reply;
       const m = { role: "assistant", content: raw, meta: r.meta, time: Date.now() };
       if (calls.length) m.tool_calls = calls;
       if (r.recall?.length) m.recall = r.recall;
@@ -2062,6 +2068,19 @@ async function runTurn() {
         const t = m.shown ?? (typeof m.content === "string" ? m.content : "");
         if (t && !$("input").value) $("input").value = t;
       }
+    }
+    // A tool call the model wrote but tierlm couldn't read (0.9.9): small models slip on the format now and then, and
+    // the reply just stopped there. It is asked once to write the call again; the chat shows a note, not a message.
+    if (useWs && !calls.length && r.done?.tool_error && !nudged && r.meta !== "stopped" && controller && round < 24) {
+      nudged = true;
+      const why = r.done.tool_error;
+      const note = "The model's tool call couldn't be read (" + why + "). Asked it to write the call again.";
+      addMsg("note", note);
+      history.push({ role: "user", auto: true, shown: note, time: Date.now(),
+                     content: "Your tool call couldn't be read: " + why + ". Write the tool call again, exactly in the format " +
+                              "the instructions give, with valid JSON where they use JSON." });
+      saveChat();
+      continue;
     }
     saveChat();
     if (!calls.length || r.meta === "stopped" || !controller) break;
@@ -3113,14 +3132,67 @@ const PV_CSP_RUN = `<meta http-equiv="Content-Security-Policy" content="default-
 // memory, for as long as the preview shows it)
 const PV_STORE = `<script>(function(){function S(){var d={};return{getItem:function(k){return k in d?d[k]:null},setItem:function(k,v){d[k]=String(v)},removeItem:function(k){delete d[k]},clear:function(){d={}},key:function(i){return Object.keys(d)[i]||null},get length(){return Object.keys(d).length}}}` +
   `["localStorage","sessionStorage"].forEach(function(n){try{window[n].length}catch(e){try{Object.defineProperty(window,n,{value:S(),configurable:true})}catch(e2){}}})})()<\/script>`;
+// (0.9.9) With scripts running, the page's errors come back here: uncaught errors, failed promises, console.error,
+// files that wouldn't load and addresses the preview blocked. They show in the preview's header with a button that
+// asks the model to fix them. All on one line, so the page's line numbers stay its own.
+const PV_ERR = `<script>(function(){var n=0;function p(k,m,l){if(n++>=40)return;try{parent.postMessage({tierlmPv:1,k:k,m:String(m).slice(0,600),l:l||0},"*")}catch(e){}}` +
+  `addEventListener("error",function(e){var t=e.target;if(t&&t!==window&&(t.src||t.href)){p("load","Couldn't load "+(t.src||t.href));return}` +
+  `p("error",(e.message&&e.message!=="Script error."?e.message:"An error in a script from another site (the browser gives no details)")+(e.error&&e.error.stack?"\\n"+String(e.error.stack).split("\\n").slice(1,4).join("\\n"):""),e.lineno)},true);` +
+  `addEventListener("unhandledrejection",function(e){var r=e.reason;p("promise","Unhandled promise rejection: "+(r&&r.message?r.message:String(r)))});` +
+  `addEventListener("securitypolicyviolation",function(e){p("blocked","The preview blocked "+(e.blockedURI||"something")+" ("+e.effectiveDirective+")",e.lineNumber)});` +
+  `var ce=console.error;console.error=function(){try{p("console","console.error: "+Array.prototype.map.call(arguments,function(a){try{return a&&a.message?a.message:typeof a==="object"?JSON.stringify(a):String(a)}catch(x){return String(a)}}).join(" "))}catch(x){}return ce.apply(console,arguments)}})()<\/script>`;
 function pvRuns() { return $("pvjs").checked; }
+// A page's errors (PV_ERR), kept on its frame and shown in the bar above it.
+window.addEventListener("message", e => {
+  const d = e.data;
+  if (!d || d.tierlmPv !== 1 || typeof d.m !== "string") return;
+  const f = [...document.querySelectorAll("iframe.pvframe")].find(x => x.contentWindow === e.source);
+  if (!f) return;
+  const line = (d.l > 1 ? "line " + d.l + ": " : "") + d.m;
+  f._errs = f._errs || [];
+  if (f._errs.includes(line) || f._errs.length >= 20) return;
+  const url = d.k === "blocked" || d.k === "load" ? (d.m.match(/https?:\/\/\S+|data:\S{0,40}|blob:\S+/) || [])[0] : null;
+  const same = url ? f._errs.findIndex(x => x.includes(url)) : -1;    // (a file blocked: one line, saying the preview blocked it)
+  if (same >= 0) { if (d.k === "blocked") f._errs[same] = line; }
+  else f._errs.push(line);
+  pvErrBar(f);
+});
+function pvErrBar(f) {
+  const bar = f.parentElement?.querySelector(".pvbar");
+  if (!bar) return;
+  let box = bar.querySelector(".pverr");
+  if (!box) {
+    box = document.createElement("span"); box.className = "pverr";
+    box.innerHTML = `<button class="tiny ghost" data-a="show"></button><button class="tiny primary" data-a="fix">Ask the model to fix</button>`;
+    const g = bar.querySelector(".grow"); if (g) g.after(box); else bar.appendChild(box);
+    box.querySelector('[data-a="show"]').onclick = () => {
+      let l = bar.nextElementSibling?.classList.contains("pverrlist") ? bar.nextElementSibling : null;
+      if (l) { l.remove(); return; }
+      l = document.createElement("pre"); l.className = "pverrlist"; l.textContent = f._errs.join("\n\n"); bar.after(l);
+    };
+    box.querySelector('[data-a="fix"]').onclick = () => pvAskFix(f);
+  }
+  const n = f._errs.length;
+  box.querySelector('[data-a="show"]').textContent = "⚠ " + n + (n === 1 ? " error" : " errors");
+  const l = bar.nextElementSibling; if (l?.classList.contains("pverrlist")) l.textContent = f._errs.join("\n\n");
+}
+function pvAskFix(f) {
+  const title = pvTabs.find(t => t.key === pvCur)?.title || "the page";
+  const blocked = f._errs.some(x => /The preview blocked|Couldn't load/.test(x));
+  const text = "When I open " + title + " in the preview, it shows these errors:\n\n```\n" + f._errs.join("\n\n") + "\n```\n\n" +
+    (blocked ? "(The preview only loads scripts, styles and fonts from these sites: " + PV_LIBS.replace(/https:\/\//g, "").split(" ").join(", ") +
+               ". It can't load other addresses or files from this computer.)\n\n" : "") +
+    "Please fix them.";
+  if (busy) { $("input").value = text; $("input").focus(); return; }
+  send(text);
+}
 // A previewed page in its frame: drawn only, or with its scripts running (see PV_CSP_RUN).
 function pvFrame(html) {
   const f = document.createElement("iframe"); f.className = "pvframe";
   const run = pvRuns();
   f.setAttribute("sandbox", run ? "allow-scripts allow-pointer-lock" : "");
   if (run) f.setAttribute("allow", "fullscreen");
-  f.srcdoc = (run ? PV_CSP_RUN + PV_STORE : PV_CSP) + html;
+  f.srcdoc = (run ? PV_CSP_RUN + PV_STORE + PV_ERR : PV_CSP) + html;
   return f;
 }
 function resetConversation() {
@@ -4284,7 +4356,8 @@ function renderHistory() {
     else {
       calls = (m.tool_calls || []).slice();
       if (!(m.role === "assistant" && m.tool_calls && !stripCalls(m.content).trim())) {
-        const d = addMsg(m.role, m.role === "user" && m.shown !== undefined ? m.shown : m.content, m.files, m.images);
+        const d = m.auto ? addMsg("note", m.shown) :    // (a message tierlm sent for you, e.g. asking for a tool call again)
+                  addMsg(m.role, m.role === "user" && m.shown !== undefined ? m.shown : m.content, m.files, m.images);
         if (m.meta) { const s = document.createElement("span"); s.className = "meta"; s.textContent = m.meta; d.appendChild(s); }
         if (m.recall?.length) d.appendChild(recallLine(m.recall));
       }
