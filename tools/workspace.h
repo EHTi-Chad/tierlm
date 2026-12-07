@@ -384,8 +384,9 @@ inline std::vector<std::pair<std::string, std::string>> contained_env(const fs::
 #ifdef _WIN32
         ';';
     extra += (t / "npm-global").u8string() + sep;
-    for (const auto& e : fs::directory_iterator(t / "python", ec))                // python\Python313\Scripts
-        if (e.is_directory(ec)) extra += (e.path() / "Scripts").u8string() + sep;
+    // (python\Python312\Scripts: named after the Python version, so the likely ones are there before the first install)
+    for (const char* v : { "Python310", "Python311", "Python312", "Python313", "Python314", "Python315" })
+        extra += (t / "python" / v / "Scripts").u8string() + sep;
 #else
         ':';
     extra += (t / "npm-global" / "bin").u8string() + sep + (t / "python" / "bin").u8string() + sep;
