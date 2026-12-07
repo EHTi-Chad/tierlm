@@ -906,7 +906,7 @@ private:
     }
     // Reading a step's results back from the GPU through pinned memory: a straight copy, where an ordinary vector made
     // the driver go through its own buffer first (and zeroed the vector first). TIERLM_PINNED_OUT=0: as before 0.9.10.
-    ggml_backend_buffer_t out_pin_ = nullptr;
+    ggml_backend_buffer* out_pin_ = nullptr;
     void read_out(const ggml_tensor* t, std::vector<float>& v, size_t n);
     int mtpk_w_ = 9; bool check_main_ = false;                                      // the check's graph stays placed on sched_
     int check_width_ = 5;                                          // tokens in a check that sched_'s memory holds (see check_width)
