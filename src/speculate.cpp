@@ -163,10 +163,15 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
     const int n_look = std::max(0, std::min(std::min(look_len_, lookup_max_), room));
     const bool paused = pause_ > 0;
     if (paused) --pause_;
+    // TIERLM_SPEC_PARTS=1 (developers): every 64 checks, what the guessing part of a check is spent on
+    static const bool parts = std::getenv("TIERLM_SPEC_PARTS") != nullptr;
+    double part_look = 0, part_draft = 0;
     if (!draft_src_ && n_look > 0 && !hist_.empty() && !paused) {
+        const auto lt = std::chrono::steady_clock::now();
         hist_.push_back(x);
         look = lookup_guesses(hist_, n_look);
         hist_.pop_back();
+        if (parts) part_look = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - lt).count();
         for (size_t i = 0; i < look.size(); ++i)
             if (stop(look[i])) { look.resize(i + 1); break; }
     }
@@ -185,9 +190,11 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
             // (greedy guesses from the draft block: only its best token and how sure it is come back, see MtpOut)
             const bool pick_only = !self_used && !dist_;
             Model::MtpPick pk;
+            const auto dt0 = std::chrono::steady_clock::now();
             std::vector<float> lg = self_used ? m_.eval_ex(&tok, 1, n_threads, 1, false, 1).logits
                                               : m_.mtp_eval(&tok, h.data(), 1, P + i, n_threads, &hn,
                                                             pick_only ? Model::MtpOut::Pick : Model::MtpOut::Logits, &pk);
+            if (parts) part_draft += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - dt0).count();
             int32_t d;
             float sure = 1.0f;                        // the draft block's probability for its best token
             if (pick_only) {
@@ -301,6 +308,18 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
 
     const auto t2 = sclk::now();
     const EvalStats st1 = m_.stats();
+    if (parts) {
+        static double a_look = 0, a_draft = 0, a_guess = 0, a_check = 0, a_sample = 0, a_hist = 0; static int a_n = 0;
+        static size_t a_ctx = 0;
+        a_look += part_look; a_draft += part_draft; a_guess += std::chrono::duration<double, std::milli>(t1 - t0).count();
+        a_check += std::chrono::duration<double, std::milli>(t2 - t1).count(); a_ctx += hist_.size(); a_n++;
+        (void)a_sample; (void)a_hist;
+        if (a_n == 64) {
+            std::fprintf(stderr, "spec parts, 64 checks: guessing %.2f ms = draft block %.2f + prompt lookup %.3f (over %zu tokens) + the rest %.2f; checking %.2f\n",
+                         a_guess / 64, a_draft / 64, a_look / 64, a_ctx / 64, (a_guess - a_draft - a_look) / 64, a_check / 64);
+            a_look = a_draft = a_guess = a_check = 0; a_n = 0; a_ctx = 0;
+        }
+    }
     // ---- 4. bring the draft block up to date with what was kept ----
     if (m_.has_mtp()) {
         std::vector<float> hrows((size_t)(m + 1) * E);

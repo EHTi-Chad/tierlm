@@ -106,6 +106,7 @@ Model::~Model() {
     if (stream_.buf) ggml_backend_buffer_free(stream_.buf);
     if (stream_.zeros) ggml_backend_buffer_free(stream_.zeros);
     if (swap_pin_) ggml_backend_buffer_free(swap_pin_);
+    if (out_pin_) ggml_backend_buffer_free(out_pin_);
     if (stream_.ctx) ggml_free(stream_.ctx);
     if (stream_.copy) ggml_backend_free(stream_.copy);
     for (auto* b : draft_buf_) ggml_backend_buffer_free(b);
@@ -4612,6 +4613,28 @@ static ggml_tensor* hc_read(ggml_context* c, ggml_tensor* xn, ggml_tensor* down,
 
 // TIERLM_PROFILE=1: every 64 graphs of up to 8 tokens (replies, not prompts), prints where the time per graph
 // went: preparing it, and per device the input copies and the work. Each split is waited for while this is on.
+void Model::read_out(const ggml_tensor* t, std::vector<float>& v, size_t n) {
+    static const bool pinned = !(std::getenv("TIERLM_PINNED_OUT") && !std::strcmp(std::getenv("TIERLM_PINNED_OUT"), "0"));
+    const size_t bytes = n * sizeof(float);
+    ggml_backend_buffer_t b = t->buffer ? t->buffer : t->view_src ? t->view_src->buffer : nullptr;
+    if (pinned && b && !ggml_backend_buffer_is_host(b) && bytes <= ((size_t)16 << 20)) {   // (replies' steps; not prompt batches)
+        ggml_backend_buffer_type_t hb = nullptr;
+        if (ggml_backend_dev_t dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(b))) hb = ggml_backend_dev_host_buffer_type(dev);
+        if (hb && (!out_pin_ || ggml_backend_buffer_get_size(out_pin_) < bytes || ggml_backend_buffer_get_type(out_pin_) != hb)) {
+            if (out_pin_) ggml_backend_buffer_free(out_pin_);
+            out_pin_ = ggml_backend_buft_alloc_buffer(hb, std::max(bytes, (size_t)hp_.n_vocab * sizeof(float)));
+        }
+        if (hb && out_pin_) {
+            const float* p = (const float*)ggml_backend_buffer_get_base(out_pin_);
+            ggml_backend_tensor_get(t, (void*)p, 0, bytes);
+            v.assign(p, p + n);
+            return;
+        }
+    }
+    v.resize(n);
+    ggml_backend_tensor_get(t, v.data(), 0, bytes);
+}
+
 void Model::profile_step(int n_tok, double prep_ms, double compute_ms, double out_ms, double build_ms, double alloc_ms) {
     if (n_tok > 8) {                                              // a prompt batch: its split times, one line
         double copy[16] = {}, work[16] = {}; int64_t splits[16] = {}, inputs[16] = {}, graphs = 0;
@@ -6069,8 +6092,7 @@ std::vector<float> Model::mtp_eval(const int32_t* ids, const float* h, int n_tok
         ggml_backend_tensor_get(g.top, &pick->tok, 0, sizeof(int32_t));
         ggml_backend_tensor_get(g.top_p, &pick->p, 0, sizeof(float));
     } else if (want != MtpOut::Nothing) {
-        out.resize(hp.n_vocab);
-        ggml_backend_tensor_get(g.logits, out.data(), 0, sizeof(float) * hp.n_vocab);
+        read_out(g.logits, out, hp.n_vocab);
         if (want == MtpOut::Pick && pick) {                       // (TIERLM_MTP_GPU_PICK=0: worked out here)
             const float* lg = out.data();
             int32_t d = 0;
@@ -7294,12 +7316,10 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
     }
     auto t4 = clk::now();
     EvalOut res;
-    res.logits.resize((size_t)hp.n_vocab * g.logits->ne[1]);
-    ggml_backend_tensor_get(g.logits, res.logits.data(), 0, sizeof(float) * res.logits.size());
+    read_out(g.logits, res.logits, (size_t)hp.n_vocab * g.logits->ne[1]);
     if (n_tok >= 256) check_room(n_tok);
     if (g.hidden) {
-        res.hidden.resize((size_t)hp.hidden_width() * n_tok);
-        ggml_backend_tensor_get(g.hidden, res.hidden.data(), 0, sizeof(float) * res.hidden.size());
+        read_out(g.hidden, res.hidden, (size_t)hp.hidden_width() * n_tok);
     }
     if (routing) {
         // [token][layer][pick] for every layer; layers without experts (Flint's dense first layers) get -1
