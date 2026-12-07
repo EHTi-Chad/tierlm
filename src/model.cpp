@@ -4587,16 +4587,22 @@ bool Model::strided_views_ok() const {
     for (ggml_backend* b : gpus_) if (std::strncmp(ggml_backend_name(b), "CUDA", 4) != 0) return false;
     return true;
 }
+// The gates' nodes are put in the graph in one run, product, scale, the sigmoid and its scale, then the silu, which
+// the CUDA engine runs as one kernel for one token (ggml-cuda.cu, TIERLM_CUDA_MIX_GATES): 3 fewer GPU kernels a
+// stream mixer, 243 a token for Qwen4-35B-A3B. TIERLM_HC_MIX_ORDER=0: the order the graph found by itself.
 static ggml_tensor* hc_read(ggml_context* c, ggml_tensor* xn, ggml_tensor* down, ggml_tensor* up, ggml_tensor* injw,
-                            ggml_tensor** inj, ggml_tensor* di, int HC, int E, int64_t n_tok, bool strided_ok) {
+                            ggml_tensor** inj, ggml_tensor* di, int HC, int E, int64_t n_tok, bool strided_ok, ggml_cgraph* gf = nullptr) {
     static const bool one = !(std::getenv("TIERLM_HC_ONE_MM") && !std::strcmp(std::getenv("TIERLM_HC_ONE_MM"), "0"));
+    static const bool order = !(std::getenv("TIERLM_HC_MIX_ORDER") && !std::strcmp(std::getenv("TIERLM_HC_MIX_ORDER"), "0"));
     if (di && inj && one && (n_tok == 1 || strided_ok)) {
         const int64_t rank = di->ne[1] - HC;
         ggml_tensor* z = ggml_scale(c, ggml_mul_mat(c, di, xn), 1.0f / HC);                        // [rank + HC, n_tok]
         ggml_tensor* d = ggml_view_2d(c, z, rank, n_tok, z->nb[1], 0);
         ggml_tensor* i = ggml_view_2d(c, z, HC, n_tok, z->nb[1], (size_t)rank * ggml_element_size(z));
         *inj = ggml_scale(c, ggml_sigmoid(c, i), 2.0f);                                            // [HC, n_tok]
-        return hc_mean(c, xn, ggml_mul_mat(c, up, ggml_silu(c, d)), HC, E, n_tok);                 // [E, n_tok]
+        ggml_tensor* sd = ggml_silu(c, d);
+        if (gf && order && n_tok == 1) { ggml_build_forward_expand(gf, *inj); ggml_build_forward_expand(gf, sd); }
+        return hc_mean(c, xn, ggml_mul_mat(c, up, sd), HC, E, n_tok);                              // [E, n_tok]
     }
     if (di) hc_parts(c, di, HC, down, injw);                                // (down and inject in one tensor)
     ggml_tensor* s = hc_mean(c, xn, ggml_mul_mat(c, up, ggml_silu(c, ggml_scale(c, ggml_mul_mat(c, down, xn), 1.0f / HC))), HC, E, n_tok);
@@ -4745,7 +4751,7 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
     };
     auto hc_mix = [&](ggml_tensor* X, ggml_tensor* nw, ggml_tensor* down, ggml_tensor* up, ggml_tensor* injw, ggml_tensor** inj,
                       ggml_tensor* di = nullptr) {
-        return hc_read(c, gnorm(X, nw, n_tok), down, up, injw, inj, di, HC, E, n_tok, strided_views_ok());   // [E, n_tok]
+        return hc_read(c, gnorm(X, nw, n_tok), down, up, injw, inj, di, HC, E, n_tok, strided_views_ok(), g.gf);   // [E, n_tok]
     };
     auto hc_add = [&](ggml_tensor* X, ggml_tensor* y, ggml_tensor* inj) { return hc_inject(c, X, y, inj, HC, E, n_tok); };
     // ---- Flash-Next's per-layer embedding (Hugging Face's Qwen4ExpTextPLELayer) ----
@@ -5919,7 +5925,7 @@ Model::Graph Model::build_mtp(int n_tok, int n_past, std::vector<uint8_t>* mem, 
         };
         auto mix = [&](ggml_tensor* X, ggml_tensor* nw, ggml_tensor* down, ggml_tensor* up, ggml_tensor* injw, ggml_tensor** inj,
                        ggml_tensor* di = nullptr) {
-            return hc_read(c, gnorm(X, nw), down, up, injw, inj, di, HC, E, n_tok, strided_views_ok());
+            return hc_read(c, gnorm(X, nw), down, up, injw, inj, di, HC, E, n_tok, strided_views_ok(), g.gf);
         };
         auto add = [&](ggml_tensor* X, ggml_tensor* y, ggml_tensor* inj) { return hc_inject(c, X, y, inj, HC, E, n_tok); };
         ggml_tensor* e = ggml_mul(c, ggml_rms_norm(c, embed(), hp.rms_eps), L.enorm);              // [E, n_tok]
