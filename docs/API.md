@@ -739,7 +739,10 @@ browser sends an `Origin`, and carry the header `X-Tierlm-Workspace: 1`. Anythin
   `"images": [...]`. `run_command` (offered when the chat request has `"commands": true`, 0.9.9) returns
   `{"confirm": true, "command"}` and runs nothing; sent again with `"apply": true` it runs the command in the folder
   (`cmd.exe /c` on Windows, `sh -c` elsewhere; no input; stopped after `timeout_seconds`, default 300, at most 1800)
-  and returns `{"result": "Exit code N (s)\n<output>", "exit_code"}` (`null` when stopped at the time limit). `write_file` and `edit_file` return
+  and returns `{"result": "Exit code N (s)\n<output>", "exit_code"}` (`null` when stopped at the time limit).
+  `screenshot_page` (offered when the model reads images, the request has `"screenshots": true` and Edge or Chrome is
+  found; `TIERLM_BROWSER` names another) opens `{"path"}` (an .html file in the folder; `width`, `height`, `wait_ms`)
+  headless with a throwaway profile and returns `{"result": what the page wrote to the console, "image"}`. `write_file` and `edit_file` return
   `{"diff", "hash", "path", "created"}` and change nothing; sent again with `"apply": true, "hash": "<hash>"` they make
   the change (if the file still matches the hash) and add `"result"`. Problems come back as `{"error"}`.
 

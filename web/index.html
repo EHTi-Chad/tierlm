@@ -1092,6 +1092,9 @@ window.FIT = (() => {
         <div class="lrow2" id="wscmdrow" hidden>
           <label class="chk" title="The model may ask to run a command in the workspace folder (tests, a build, a script). You see each command and choose Run, Always allow or Skip; it is stopped after 5 minutes unless the model asks for longer (at most 30)."><input type="checkbox" id="wscmd" checked> Let the model ask to run commands</label>
         </div>
+        <div class="lrow2" id="wsshotrow" hidden>
+          <label class="chk" title="A model that reads images may open a web page it made in a hidden Edge (or Chrome), take a screenshot and look at it, with the page's console errors, to fix what's wrong. Only pages in the workspace folder."><input type="checkbox" id="wsshot" checked> Let the model screenshot its pages</label>
+        </div>
         <div class="help" id="llookhelp">Same answers, faster when the reply repeats text from the conversation (editing a file, quoting
           code): tierlm guesses the repeat and the model checks it in one pass. Works with every model.</div>
         <div class="lrow2 hostonly">
@@ -1939,7 +1942,7 @@ async function streamReply(useWs) {
     const res = await api("/api/chat", {
       method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
       body: JSON.stringify({ messages: withSystem(history), temperature: +$("temp").value, max_tokens: maxTokens(), workspace: useWs,
-                             commands: useWs && $("wscmd").checked,
+                             commands: useWs && $("wscmd").checked, screenshots: useWs && $("wsshot").checked,
         chat_id: chatFiles && curChat ? curChat.id : undefined, overflow: curChat?.autoArchive ? "archive" : undefined,
         image_tokens: +$("picdetail").value || undefined,
         top_p: +$("topp").value, top_k: +$("topk").value, min_p: +$("minp").value, repeat_penalty: +$("rpen").value, presence_penalty: +$("ppen").value }),
@@ -3479,7 +3482,7 @@ const wsHeaders = { "Content-Type": "application/json", "X-Tierlm-Workspace": "1
 const wsOn = () => ws.available && ws.exists && $("wson").checked;
 async function loadWorkspace() {
   try { ws = await (await api("/api/workspace")).json(); } catch (e) { ws = { available: false }; }
-  $("wsrow").hidden = $("wshelp").hidden = $("wscmdrow").hidden = !ws.available;
+  $("wsrow").hidden = $("wshelp").hidden = $("wscmdrow").hidden = $("wsshotrow").hidden = !ws.available;
   $("wsfolder").textContent = ws.folder || "No folder chosen";
   $("wsfolder").title = ws.folder || "";
   $("wson").disabled = !ws.folder || !ws.exists;
@@ -3654,6 +3657,7 @@ const toolLabel = (name, a) => ({
   edit_file: "Edit " + (a.path || "?"),
   view_image: "Looked at " + (a.path || "?"),
   run_command: "Run a command",
+  screenshot_page: "Screenshot of " + (a.path || "?"),
 })[name] || name;
 // A tool card in the chat: what the model asked for, and what came back.
 function toolCard(name, args) {
@@ -3918,6 +3922,8 @@ $("pvauto").onchange = () => { try { localStorage.setItem("tierlm.pvauto", $("pv
 try { if (localStorage.getItem("tierlm.pvjs") === "0") $("pvjs").checked = false; } catch (e) {}
 try { if (localStorage.getItem("tierlm.wscmd") === "0") $("wscmd").checked = false; } catch (e) {}
 $("wscmd").onchange = () => { try { localStorage.setItem("tierlm.wscmd", $("wscmd").checked ? "1" : "0"); } catch (e) {} };
+try { if (localStorage.getItem("tierlm.wsshot") === "0") $("wsshot").checked = false; } catch (e) {}
+$("wsshot").onchange = () => { try { localStorage.setItem("tierlm.wsshot", $("wsshot").checked ? "1" : "0"); } catch (e) {} };
 $("pvjs").onchange = () => { try { localStorage.setItem("tierlm.pvjs", $("pvjs").checked ? "1" : "0"); } catch (e) {} if (pvCur) pvRender(); };
 let pagePath = null;                            // a web page the model saved in the workspace during this turn
 function autoPreview() {
@@ -4144,7 +4150,7 @@ async function runTool(call) {
     return "Error: " + r.error;
   }
   if (r.confirm && name === "run_command") return runCommand(card, args, r.command);
-  if (r.image) {                                 // view_image: the picture goes back with the result, as an attached one does
+  if (r.image) {                                 // view_image, screenshot_page: the picture goes back with the result, as an attached one does
     cardOutput(card, r.result || "");
     const im = document.createElement("img"); im.className = "timg"; im.alt = args.path || ""; im.src = r.image; card.append(im);
     return { text: r.result || "", image: r.image };

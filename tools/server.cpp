@@ -3942,8 +3942,9 @@ int main(int argc, char** argv) {
                     // run_command when the page's "Let the model run commands" is on (the person approves each one)
                     static const bool cmds_ok = !(std::getenv("TIERLM_RUN_COMMANDS") && std::string(std::getenv("TIERLM_RUN_COMMANDS")) == "0");
                     const bool cmds = cmds_ok && body.value("commands", false);
-                    tools = workspace::tools(sees, cmds);
-                    const std::string note = workspace::instructions(ws, sees, cmds);
+                    const bool shots = body.value("screenshots", false);   // (the page's "Let the model screenshot its pages")
+                    tools = workspace::tools(sees, cmds, shots);
+                    const std::string note = workspace::instructions(ws, sees, cmds, shots);
                     if (!messages.empty() && messages[0].value("role", std::string()) == "system")
                         messages[0]["content"] = messages[0].value("content", std::string()) + "\n\n" + note;
                     else messages.insert(messages.begin(), json{{"role", "system"}, {"content", note}});

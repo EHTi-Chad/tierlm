@@ -198,6 +198,12 @@ nothing runs until you choose. The command runs in the folder (cmd.exe on Window
 to the model, and it is stopped after 5 minutes unless the model asks for longer (at most 30). It can't be typed into,
 so a command that waits for input gets none. `TIERLM_RUN_COMMANDS=0` turns this off on the computer.
 
+**Screenshots of its pages (0.9.9).** A model that reads images can open a web page it made in the folder in a
+hidden Microsoft Edge (or Chrome), let it run for a couple of seconds, look at a screenshot of it, with anything the page
+wrote to the console, and fix what's wrong, on its own. Each one shows as a card with the picture. Edge comes with
+Windows; it runs with a throwaway profile of its own, so it never touches your browser's. **Let the model screenshot
+its pages** (under Workspace in Settings; on by default) turns it off, and `TIERLM_SCREENSHOTS=0` on the computer.
+
 Without commands, the model can't run anything, and it can't read or write outside the folder. The workspace only works from the tierlm
 page on the computer running tierlm, not from other devices, so nobody on your network can reach your files through
 it. It works best with models that are good at tools: Qwen3.5 / 3.6, Qwen3-Coder, gpt-oss.

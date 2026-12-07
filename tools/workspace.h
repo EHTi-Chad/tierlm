@@ -44,7 +44,9 @@ struct Error : std::runtime_error { using std::runtime_error::runtime_error; };
 
 // The tools the model is given (OpenAI format). vision: the loaded model reads images, so it may look at the
 // workspace's pictures too (view_image, 0.9.9).
-inline agent::ojson tools(bool vision = false, bool commands = false) {
+inline std::string find_browser();
+inline bool screenshots_on();
+inline agent::ojson tools(bool vision = false, bool commands = false, bool shots = false) {
     using oj = agent::ojson;
     auto fn = [](const char* name, const char* desc, oj props, oj required) {
         oj params = oj::object();
@@ -86,6 +88,15 @@ inline agent::ojson tools(bool vision = false, bool commands = false) {
                        props({{"command", prop("string", "The command line")},
                               {"timeout_seconds", prop("integer", "Stop it after this many seconds (default 300, at most 1800)")}}),
                        oj::array({"command"})));
+    if (vision && shots && screenshots_on() && !find_browser().empty())
+        t.push_back(fn("screenshot_page", "Open a web page (an .html file in the workspace) in a hidden browser, let it run for a moment, "
+                                          "and look at a screenshot of it, with anything it wrote to the console (errors included). "
+                                          "Use it to check how a page you made looks, and fix what's wrong.",
+                       props({{"path", prop("string", "The .html file, relative to the workspace")},
+                              {"width", prop("integer", "Window width in pixels (default 1280)")},
+                              {"height", prop("integer", "Window height in pixels (default 800)")},
+                              {"wait_ms", prop("integer", "How long the page runs before the picture, in ms (default 2000, at most 15000)")}}),
+                       oj::array({"path"})));
     if (vision)
         t.push_back(fn("view_image", "Look at an image file in the workspace (PNG, JPEG, GIF, WebP or BMP): the picture itself is "
                                      "shown to you, as if the user had attached it.",
@@ -94,12 +105,13 @@ inline agent::ojson tools(bool vision = false, bool commands = false) {
 }
 
 // What the model is told about the workspace (added to the system prompt).
-inline std::string instructions(const std::string& folder, bool vision = false, bool commands = false) {
+inline std::string instructions(const std::string& folder, bool vision = false, bool commands = false, bool shots = false) {
     return "You are working with the files in the workspace folder " + folder + " on the user's computer. Use the tools to look "
            "at files before you answer questions about them or change them; paths are relative to the workspace. write_file and "
            "edit_file only propose a change: the user sees it and decides whether to make it. Prefer edit_file for small changes "
            "to existing files. " + std::string(vision ? "To see a picture in the workspace (a reference image, a screenshot, a mock-up), "
-           "use view_image. " : "") + (commands ? "You can run commands in the folder with run_command (the user approves "
+           "use view_image. " : "") + (vision && shots && screenshots_on() && !find_browser().empty() ?
+           "After making or changing a web page, use screenshot_page to see how it looks and fix what's wrong. " : "") + (commands ? "You can run commands in the folder with run_command (the user approves "
            "each one): use it to run tests, builds or scripts and check your work." : "You can't run commands.");
 }
 
@@ -264,6 +276,7 @@ inline std::string read_text(const fs::path& f, const std::string& name) {
     return s;
 }
 
+inline std::string data_url(const std::string& b, const std::string& type);
 // view_image: the picture as a data: URL, for the page to send back with the tool's result (as an attached image is).
 inline json view_image(const fs::path& root, const json& a) {
     const std::string name = arg_str(a, "path");
@@ -274,6 +287,9 @@ inline json view_image(const fs::path& root, const json& a) {
     const std::string b = slurp(f, 20u * 1048576);
     const std::string type = image_type(b);
     if (type.empty()) throw Error(name + " is not a PNG, JPEG, GIF, WebP or BMP image");
+    return {{"result", "The image " + name + " (" + size_text(b.size()) + ") is attached to this result."}, {"image", data_url(b, type)}};
+}
+inline std::string data_url(const std::string& b, const std::string& type) {
     static const char* k = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string out = "data:image/" + type + ";base64,";
     out.reserve(out.size() + (b.size() + 2) / 3 * 4);
@@ -284,7 +300,7 @@ inline json view_image(const fs::path& root, const json& a) {
         out += i + 1 < b.size() ? k[v >> 6 & 63] : '=';
         out += i + 2 < b.size() ? k[v & 63] : '=';
     }
-    return {{"result", "The image " + name + " (" + size_text(b.size()) + ") is attached to this result."}, {"image", out}};
+    return out;
 }
 
 inline std::string read_file(const fs::path& root, const json& a) {
@@ -330,13 +346,10 @@ inline std::string valid_utf8(const std::string& s) {
     }
     return o;
 }
-inline json run_command(const fs::path& root, const json& a) {
-    const std::string cmd = arg_str(a, "command");
-    if (agent::trim(cmd).empty()) throw Error("run_command needs a command");
-    // (5 minutes unless the model asks otherwise: a build or a test run can take a while, and the person may have
-    // stepped away; at most 30)
-    int limit = 300; if (a.contains("timeout_seconds") && a["timeout_seconds"].is_number()) limit = a["timeout_seconds"].get<int>();
-    limit = std::max(1, std::min(1800, limit));
+// A command line run in `cwd` through the shell (cmd.exe /c on Windows, sh -c elsewhere), no input, output (stdout and
+// stderr together) collected, stopped with everything it started after `limit` seconds.
+struct ProcResult { std::string out; int code = -1; bool timed_out = false; double secs = 0; };
+inline ProcResult run_process(const fs::path& root, const std::string& cmd, int limit) {
     std::string out;
     int code = -1;
     bool timed_out = false;
@@ -429,7 +442,21 @@ inline json run_command(const fs::path& root, const json& a) {
     }
     close(fd[0]);
 #endif
-    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    ProcResult pr; pr.out = std::move(out); pr.code = code; pr.timed_out = timed_out;
+    pr.secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    return pr;
+}
+
+inline json run_command(const fs::path& root, const json& a) {
+    const std::string cmd = arg_str(a, "command");
+    if (agent::trim(cmd).empty()) throw Error("run_command needs a command");
+    // (5 minutes unless the model asks otherwise: a build or a test run can take a while, and the person may have
+    // stepped away; at most 30)
+    int limit = 300; if (a.contains("timeout_seconds") && a["timeout_seconds"].is_number()) limit = a["timeout_seconds"].get<int>();
+    limit = std::max(1, std::min(1800, limit));
+    const ProcResult pr = run_process(root, cmd, limit);
+    const std::string& out = pr.out;
+    const int code = pr.code; const bool timed_out = pr.timed_out; const double secs = pr.secs;
     char head[160];
     if (timed_out) std::snprintf(head, sizeof(head), "Stopped after %d seconds (the time limit); it hadn't finished.\n", limit);
     else std::snprintf(head, sizeof(head), "Exit code %d (%.1f s)\n", code, secs);
@@ -438,6 +465,107 @@ inline json run_command(const fs::path& root, const json& a) {
     for (size_t i = 0; i < out.size(); ++i) if (!(out[i] == '\r' && i + 1 < out.size() && out[i + 1] == '\n')) text += out[i];
     const std::string body = valid_utf8(clip_output(text));
     return {{"result", std::string(head) + (body.empty() ? "(no output)\n" : body)}, {"exit_code", timed_out ? json() : json(code)}};
+}
+
+// screenshot_page (0.9.9): a page in the workspace opened in a hidden Edge or Chrome (Edge comes with Windows), a
+// picture of it after it has run for a moment, and what it wrote to the console, so a model that reads images can see
+// what it built and fix it. TIERLM_BROWSER: the browser to use. "" when none is found.
+inline std::string find_browser() {
+    if (const char* e = std::getenv("TIERLM_BROWSER")) return e;
+    std::error_code ec;
+#ifdef _WIN32
+    std::vector<std::string> c;
+    for (const char* v : { "ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA" })
+        if (const char* b = std::getenv(v)) {
+            c.push_back(std::string(b) + "\\Microsoft\\Edge\\Application\\msedge.exe");
+            c.push_back(std::string(b) + "\\Google\\Chrome\\Application\\chrome.exe");
+        }
+    for (const auto& x : c) if (fs::is_regular_file(fs::u8path(x), ec)) return x;
+#else
+    const char* path = std::getenv("PATH");
+    std::string ps = path ? path : "/usr/bin:/usr/local/bin";
+    for (const char* name : { "microsoft-edge", "google-chrome", "chromium", "chromium-browser", "google-chrome-stable" }) {
+        size_t a = 0;
+        while (a <= ps.size()) {
+            const size_t b = ps.find(':', a);
+            const std::string d = ps.substr(a, b == std::string::npos ? std::string::npos : b - a);
+            if (!d.empty() && fs::is_regular_file(fs::path(d) / name, ec)) return (fs::path(d) / name).string();
+            if (b == std::string::npos) break;
+            a = b + 1;
+        }
+    }
+#endif
+    return "";
+}
+inline bool screenshots_on() {
+    static const bool on = !(std::getenv("TIERLM_SCREENSHOTS") && std::string(std::getenv("TIERLM_SCREENSHOTS")) == "0");
+    return on;
+}
+inline std::string shell_quote(const std::string& x) {
+#ifdef _WIN32
+    return "\"" + x + "\"";
+#else
+    std::string o = "'";
+    for (char ch : x) { if (ch == '\'') o += "'\\''"; else o += ch; }
+    return o + "'";
+#endif
+}
+inline json screenshot_page(const fs::path& root, const json& a) {
+    const std::string name = arg_str(a, "path");
+    const fs::path f = inside(root, name);
+    std::error_code ec;
+    if (!fs::is_regular_file(f, ec)) throw Error(name + " doesn't exist (a page you wrote is only there once the user has applied it)");
+    const std::string browser = find_browser();
+    if (browser.empty()) throw Error("no Edge or Chrome was found on this computer to take the screenshot");
+    int w = 1280, h = 800, wait = 2000;
+    arg_int(a, "width", w); arg_int(a, "height", h); arg_int(a, "wait_ms", wait);
+    w = std::max(200, std::min(3840, w)); h = std::max(200, std::min(2160, h)); wait = std::max(0, std::min(15000, wait));
+    // its own throwaway profile, so it shares nothing with the person's browser
+    const fs::path tmp = fs::temp_directory_path(ec) / ("tierlm-shot-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(tmp, ec);
+    const fs::path png = tmp / "shot.png";
+    std::string url = "file:///" + fs::absolute(f, ec).generic_u8string();
+    if (url.compare(0, 9, "file:////") == 0) url.erase(7, 1);                 // (a Linux path starts with / already)
+    std::string cmd = shell_quote(browser) + " --headless=new --hide-scrollbars --no-first-run --no-default-browser-check "
+                      "--disable-extensions --mute-audio --enable-logging=stderr --v=0"
+                      " --window-size=" + std::to_string(w) + "," + std::to_string(h) +
+                      " --virtual-time-budget=" + std::to_string(wait) +
+                      " --user-data-dir=" + shell_quote(tmp.u8string() + "/profile") +
+                      " --screenshot=" + shell_quote(png.u8string()) + " " + shell_quote(url);
+#ifndef _WIN32
+    if (geteuid() == 0) cmd += " --no-sandbox";                               // (Chrome won't start as root otherwise)
+#endif
+    ProcResult pr = run_process(root, cmd, 60);
+    std::string bytes;
+    if (fs::is_regular_file(png, ec)) bytes = slurp(png, 30u * 1048576);
+    // (where a browser can't write its log to a pipe, Windows' Edge among them, it goes in the profile's file)
+    if (pr.out.find(":CONSOLE") == std::string::npos && fs::is_regular_file(tmp / "profile" / "chrome_debug.log", ec))
+        pr.out += slurp(tmp / "profile" / "chrome_debug.log", 4u * 1048576);
+    fs::remove_all(tmp, ec);
+    if (bytes.empty()) throw Error(pr.timed_out ? "the browser didn't finish within a minute" : "the browser made no screenshot");
+    // what the page wrote to the console: Chrome's log lines  ...:CONSOLE:<n>] "<message>", source: <url> (<line>)
+    std::string console;
+    int kept = 0;
+    size_t at = 0;
+    while ((at = pr.out.find(":CONSOLE", at)) != std::string::npos && kept < 30) {
+        const size_t q = pr.out.find("] \"", at), e = pr.out.find('\n', at);
+        at = e == std::string::npos ? pr.out.size() : e;
+        if (q == std::string::npos || q > at) continue;
+        std::string line = pr.out.substr(q + 3, at - q - 3);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.find("GL Driver Message") != std::string::npos) continue;
+        const size_t src = line.rfind("\", source: ");
+        std::string msg = src == std::string::npos ? line : line.substr(0, src);
+        if (src != std::string::npos) {                                       // " (12)": the line
+            const size_t lp = line.rfind(" (");
+            if (lp != std::string::npos && lp > src) msg = "line " + line.substr(lp + 2, line.size() - lp - 3) + ": " + msg;
+        }
+        console += msg + "\n"; ++kept;
+    }
+    std::string res = "Screenshot of " + name + " (" + std::to_string(w) + "x" + std::to_string(h) + " window, after " +
+                      std::to_string(wait) + " ms) attached to this result.";
+    res += console.empty() ? " Nothing was written to the console.\n" : " The console:\n" + valid_utf8(console);
+    return {{"result", res}, {"image", data_url(bytes, "png")}};
 }
 
 inline std::string lower(std::string s) { for (auto& c : s) c = (char)std::tolower((unsigned char)c); return s; }
@@ -602,6 +730,10 @@ inline json run(const fs::path& root, const std::string& tool, const json& args,
     if (tool == "read_file") return {{"result", read_file(root, args)}};
     if (tool == "search_files") return {{"result", search_files(root, args)}};
     if (tool == "view_image") return view_image(root, args);
+    if (tool == "screenshot_page") {
+        if (!screenshots_on()) throw Error("screenshots are turned off on this computer (TIERLM_SCREENSHOTS=0)");
+        return screenshot_page(root, args);
+    }
     if (tool == "run_command") {                                  // (the page asks first: it is only run when told to)
         if (std::getenv("TIERLM_RUN_COMMANDS") && std::string(std::getenv("TIERLM_RUN_COMMANDS")) == "0")
             throw Error("running commands is turned off on this computer (TIERLM_RUN_COMMANDS=0)");
