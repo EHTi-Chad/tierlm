@@ -48,7 +48,11 @@ std::vector<float> Speculator::prompt(const std::vector<int32_t>& toks, int n_th
         if (routing) routing->insert(routing->end(), part.begin(), part.end());
         lg = std::move(r.logits);
         if (m_.has_mtp()) {
-            const int upto = std::min(end, off + k + 1);
+            // (the position after the batch only when its token isn't an image's word: the draft block places an
+            // image's words where the model put them, which it hasn't yet. Until 0.9.10 a batch ending just before
+            // an image stopped the reply: "MTP: an image's words the model hasn't read". It's done after the next batch.)
+            int upto = std::min(end, off + k + 1);
+            if (upto == off + k + 1 && Model::is_image_id(toks[off + k])) upto = off + k;
             for (int p0 = std::max(pm, c), kk = 0; p0 < upto; p0 += kk) {
                 kk = std::min(m_.batch_at(p0), upto - p0);
                 hrows.assign((size_t)kk * E, 0.0f);
