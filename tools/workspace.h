@@ -749,8 +749,12 @@ inline json screenshot_page(const fs::path& root, const json& a) {
         }
         console += msg + "\n"; ++kept;
     }
+    // (The browser draws with the graphics card, but in this mode only a few frames for each second of the page's
+    // time: an FPS counter in the picture reads near 0, and that's this browser, not the page. Qwen4 spent a turn on it.)
     std::string res = "Screenshot of " + name + " (" + std::to_string(w) + "x" + std::to_string(h) + " window, after " +
-                      std::to_string(wait) + " ms) attached to this result.";
+                      std::to_string(wait) + " ms) attached to this result. (The screenshot browser draws with the graphics card "
+                      "but only a few frames per second of page time, so an FPS counter reads near 0 there: that's normal "
+                      "and not a bug in the page.)";
     res += console.empty() ? " Nothing was written to the console.\n" : " The console:\n" + valid_utf8(console);
     return {{"result", res}, {"image", data_url(bytes, "png")}};
 }
