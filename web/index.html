@@ -1999,11 +1999,13 @@ async function streamReply(useWs) {
   const live = () => {
     if (!bubble.classList.contains("streaming")) return;
     const lt = liveLine(bubble), secs = Math.round((performance.now() - (firstAt || sentAt)) / 1000);
-    if (!firstAt) { lt.innerHTML = nPrompt ? "<b>Starting the reply…</b> · read " + nPrompt.toLocaleString() + " tokens" : "<b>Reading your message…</b> · " + secs + " s"; return; }
+    const all = Math.floor((performance.now() - sentAt) / 1000);                    // (the timer: since you sent it)
+    const clock = all < 60 ? all + "s" : Math.floor(all / 60) + "m " + String(all % 60).padStart(2, "0") + "s";
+    if (!firstAt) { lt.innerHTML = (nPrompt ? "<b>Starting the reply…</b> · read " + nPrompt.toLocaleString() + " tokens" : "<b>Reading your message…</b>") + " · " + clock; return; }
     let doing = liveDoing(reply);
     // (while it thinks, the word changes every few seconds, so a long think still looks alive)
     if (doing === "Thinking") doing = THINK_WORDS[Math.floor(secs / 4) % THINK_WORDS.length];
-    lt.innerHTML = "<b>" + esc(doing) + "…</b> · " + nTok.toLocaleString() + " tokens · " + secs + " s" + (liveTps ? " · " + liveTps.toFixed(1) + " tok/s" : "");
+    lt.innerHTML = "<b>" + esc(doing) + "…</b> · " + clock + " · " + nTok.toLocaleString() + " tokens" + (liveTps ? " · " + liveTps.toFixed(1) + " tok/s" : "");
   };
   const liveTimer = setInterval(live, 1000);
   try {
