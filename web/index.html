@@ -4275,7 +4275,11 @@ async function runCommand(card, args, command) {
   if (choice === "stop") { note.textContent = "Not run (stopped)"; return null; }
   if (choice === "skip") { note.textContent = "Skipped"; return "The user chose not to run this command."; }
   note.textContent = "Running…";
+  // (Stop stops the command too)
+  const onStop = () => api("/api/workspace/cancel", { method: "POST", headers: wsHeaders, body: "{}" }).catch(() => {});
+  controller?.signal.addEventListener("abort", onStop, { once: true });
   const done = await wsTool("run_command", args, true, "", { sandbox: $("wssand").checked });
+  controller?.signal.removeEventListener("abort", onStop);
   if (done.error) { card.classList.add("err"); note.textContent = done.error; return "Error: " + done.error; }
   note.remove();
   cardOutput(card, done.result || "");

@@ -5842,6 +5842,12 @@ int main(int argc, char** argv) {
     // Runs a tool the model asked for: {"name", "arguments": {...}, "apply": false, "hash": ""}. A change (write_file,
     // edit_file) comes back as a diff unless apply is true. Failures come back as {"error"}: the page passes them to
     // the model, which can try again.
+    // The page's Stop while a command runs: it is stopped (with everything it started), as at its time limit.
+    svr.Post("/api/workspace/cancel", [&](const httplib::Request& req, httplib::Response& res) {
+        if (const std::string why = ws_check(req, true); !why.empty()) return oai_error(res, 403, why, "permission_error");
+        ++workspace::cancel_epoch();
+        res.set_content("{\"ok\":true}", "application/json; charset=utf-8");
+    });
     svr.Post("/api/workspace/tool", [&](const httplib::Request& req, httplib::Response& res) {
         if (const std::string why = ws_check(req, true); !why.empty()) return oai_error(res, 403, why, "permission_error");
         json body = json::parse(req.body, nullptr, false);

@@ -23,6 +23,7 @@
 #include <chrono>
 #include <thread>
 #include <cwctype>
+#include <atomic>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -437,14 +438,23 @@ inline HANDLE low_token() {
 }
 #endif
 
+// Set by the page's Stop (POST /api/workspace/cancel): the commands running now are stopped, as at the time limit.
+inline std::atomic<long long>& cancel_epoch() { static std::atomic<long long> e{0}; return e; }
+
 // A command line run in `cwd` through the shell (cmd.exe /c on Windows, sh -c elsewhere), no input, output (stdout and
 // stderr together) collected, stopped with everything it started after `limit` seconds.
-struct ProcResult { std::string out; int code = -1; bool timed_out = false; double secs = 0; };
+struct ProcResult { std::string out; int code = -1; bool timed_out = false, cancelled = false; double secs = 0; };
 inline ProcResult run_process(const fs::path& root, const std::string& cmd, int limit, bool contain = false) {
     std::string out;
     int code = -1;
     bool timed_out = false;
     const auto t0 = std::chrono::steady_clock::now();
+    const long long epoch = cancel_epoch().load();
+    bool cancelled = false;
+    auto over = [&] {
+        if (cancel_epoch().load() != epoch) { cancelled = true; return true; }
+        return std::chrono::steady_clock::now() - t0 > std::chrono::seconds(limit);
+    };
 #ifdef _WIN32
     SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
     HANDLE rd = nullptr, wr = nullptr;
@@ -514,8 +524,8 @@ inline ProcResult run_process(const fs::path& root, const std::string& cmd, int 
             DWORD ec = 0; GetExitCodeProcess(pi.hProcess, &ec); code = (int)ec;
             break;
         }
-        if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(limit)) {
-            timed_out = true;
+        if (over()) {
+            timed_out = !cancelled;
             if (job) TerminateJobObject(job, 1); else TerminateProcess(pi.hProcess, 1);
             WaitForSingleObject(pi.hProcess, 5000);
             break;
@@ -573,8 +583,8 @@ inline ProcResult run_process(const fs::path& root, const std::string& cmd, int 
             code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
             break;
         }
-        if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(limit)) {
-            timed_out = true;
+        if (over()) {
+            timed_out = !cancelled;
             kill(-pid, SIGKILL);
             waitpid(pid, &status, 0);
             break;
@@ -582,7 +592,7 @@ inline ProcResult run_process(const fs::path& root, const std::string& cmd, int 
     }
     close(fd[0]);
 #endif
-    ProcResult pr; pr.out = std::move(out); pr.code = code; pr.timed_out = timed_out;
+    ProcResult pr; pr.out = std::move(out); pr.code = code; pr.timed_out = timed_out; pr.cancelled = cancelled;
     pr.secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     return pr;
 }
@@ -598,7 +608,8 @@ inline json run_command(const fs::path& root, const json& a, bool contain) {
     const std::string& out = pr.out;
     const int code = pr.code; const bool timed_out = pr.timed_out; const double secs = pr.secs;
     char head[160];
-    if (timed_out) std::snprintf(head, sizeof(head), "Stopped after %d seconds (the time limit); it hadn't finished.\n", limit);
+    if (pr.cancelled) std::snprintf(head, sizeof(head), "Stopped by the user after %.1f s; it hadn't finished.\n", secs);
+    else if (timed_out) std::snprintf(head, sizeof(head), "Stopped after %d seconds (the time limit); it hadn't finished.\n", limit);
     else std::snprintf(head, sizeof(head), "Exit code %d (%.1f s)%s\n", code, secs,
 #ifdef _WIN32
                        contain ? ", sandboxed: it can write only inside the workspace" : "");
@@ -609,7 +620,7 @@ inline json run_command(const fs::path& root, const json& a, bool contain) {
     text.reserve(out.size());
     for (size_t i = 0; i < out.size(); ++i) if (!(out[i] == '\r' && i + 1 < out.size() && out[i + 1] == '\n')) text += out[i];
     const std::string body = valid_utf8(clip_output(text));
-    return {{"result", std::string(head) + (body.empty() ? "(no output)\n" : body)}, {"exit_code", timed_out ? json() : json(code)}};
+    return {{"result", std::string(head) + (body.empty() ? "(no output)\n" : body)}, {"exit_code", timed_out || pr.cancelled ? json() : json(code)}};
 }
 
 // screenshot_page (0.9.9): a page in the workspace opened in a hidden Edge or Chrome (Edge comes with Windows), a
