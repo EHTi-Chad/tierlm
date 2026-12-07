@@ -279,6 +279,7 @@ window.FIT = (() => {
   .msg.tool .terr { color: var(--danger); margin-top: 4px; }
   .msg.tool .tcmd { margin: 6px 0 0; padding: 6px 8px; border-radius: 6px; background: #0e1116; color: #d5d9e2; font: 12px/1.45 var(--mono);
                     white-space: pre-wrap; word-break: break-word; }
+  .msg.user.queued { opacity: .65; border-style: dashed; }
   .msg.tool .timg { display: block; max-width: min(320px, 100%); max-height: 240px; margin-top: 6px; border-radius: 6px; border: 1px solid var(--line); }
   .msg.tool .tnote { color: var(--muted); margin-top: 4px; font-size: 12.5px; }
   .msg.tool details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 3px; }
@@ -1836,7 +1837,9 @@ function addMsg(role, text, files, images) {
 }
 function setBusy(b) {
   busy = b;
-  $("send").disabled = b; $("stop").style.display = b ? "" : "none";
+  $("stop").style.display = b ? "" : "none";
+  $("send").textContent = b ? "Add" : "Send";                     // (while it works, a message waits for its next step)
+  $("send").title = b ? "Give the model this message at its next step, without stopping it" : "";
   for (const id of ["benchbtn", "newchat", "newchat2"]) $(id).disabled = b;
   showStatus();
 }
@@ -2032,8 +2035,31 @@ async function streamReply(useWs) {
   }
   return { reply, meta, done: doneEv, recall, failed };
 }
+// Messages sent while the model is working (0.9.9): shown at once, marked as waiting, and given to the model at its
+// next step (after the tools it asked for have run), or as the next message when its reply ends, without stopping it.
+let pending = [];
+function queueMessage(text) {
+  const d = addMsg("user", text);
+  d.classList.add("queued");
+  const n = document.createElement("span"); n.className = "meta"; n.textContent = "Waiting for the model's next step…"; d.appendChild(n);
+  pending.push({ text, el: d, note: n });
+  $("input").value = ""; sizeInput();
+  $("messages").scrollTop = $("messages").scrollHeight;
+}
+// The waiting messages into the conversation (true if there were any)
+function deliverPending() {
+  if (!pending.length) return false;
+  for (const p of pending) {
+    history.push({ role: "user", content: p.text, time: Date.now() });
+    p.el.classList.remove("queued"); p.note.remove();
+    $("messages").appendChild(p.el);             // (after the steps it now follows, where the model reads it)
+  }
+  pending = [];
+  return true;
+}
 async function send(text) {
   text = (text ?? $("input").value).trim();
+  if (busy && text && !attached.length && controller) { queueMessage(text); return; }
   if ((!text && !attached.length) || busy) return;
   if (consoleWide) setConsoleWide(false);
   $("input").value = ""; sizeInput();
@@ -2109,6 +2135,7 @@ async function runTurn() {
         history.push({ role: "tool", name: c.name, content: result.text, images: [result.image], time: Date.now() });
       else history.push({ role: "tool", name: c.name, content: result ?? "Not run: the user stopped.", time: Date.now() });
     }
+    if (!stopped) deliverPending();              // (what you added while it worked: read with the tools' results)
     saveChat();
     if (stopped) break;
     if (round >= 24) { addMsg("error", "⚠ Stopped after 25 rounds of tool use. Send a message to let the model continue."); break; }
@@ -2120,6 +2147,11 @@ async function runTurn() {
   autoPreview();
   if (lastFull) { const why = lastFull; lastFull = null; showContextFull(why); }
   if (toolless && ws.available) showNoTools();
+  if (pending.length) {                          // added after its last step: the next message, sent now
+    const ps = pending; pending = [];
+    for (const p of ps) p.el.remove();
+    send(ps.map(p => p.text).join("\n\n"));
+  }
 }
 // Whether a reply ends in a tool call (in a chat that gives the model none): a call on a line of its own, outside code
 // blocks and `code`, after which the reply ends. A reply that only talks about tool calls (explaining a chat format,

@@ -180,6 +180,12 @@ shows as a small card in the chat; the model keeps going after each one until it
 images (Qwen3.5 / 3.6 / Qwen4 with their vision file) can also **look at the pictures** in the folder, a reference
 image or a screenshot, without you attaching them (0.9.9).
 
+**Adding to what it's doing (0.9.9).** While the model works, the **Send** button reads **Add**: a message sent then
+shows at once, marked as waiting, and the model gets it at its next step (with the results of the tools it asked
+for), or as your next message when its reply ends, without stopping it. "Use the other library", "the file is in
+src/", "stop and explain first": it changes course from there. **Stop** still stops it at once; a waiting message
+is then sent as the next one.
+
 When the model proposes a change, the **preview** opens beside the chat: the whole file before and after, side by
 side, with **Apply change** and **Skip** at the top (long unchanged parts fold away; click them to show them). The
 chat moves to the left while the preview is open, and back to the middle when you close its last tab. The preview also
