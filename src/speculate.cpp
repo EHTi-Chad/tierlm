@@ -40,6 +40,8 @@ std::vector<float> Speculator::prompt(const std::vector<int32_t>& toks, int n_th
     // read (as before 0.9.6) was the model's hidden width a token (Flash-Next's: all its streams), gigabytes for a
     // long prompt, copied again each time the vector grew.
     std::vector<float> lg, hrows;
+    std::vector<float> h_prev;                        // the last batch's last hidden state (for a position held back, see below)
+    int h_prev_pos = -1;
     int pm = c;                                       // the draft block's next position
     for (int off = s; off < end; ) {
         const int k = std::min(m_.batch_at(off), end - off);       // (fewer at a time far into a long context)
@@ -59,6 +61,7 @@ std::vector<float> Speculator::prompt(const std::vector<int32_t>& toks, int n_th
                 for (int i = 0; i < kk; ++i) {
                     const int q = p0 + i - 1;         // the hidden state paired with token p0 + i
                     const float* src = q < 0 ? nullptr : q >= off ? r.hidden.data() + (size_t)(q - off) * E
+                                                         : q == h_prev_pos ? h_prev.data()
                                                          : q < s && q == h_pos_ ? h_last_.data() : nullptr;
                     if (q >= 0 && !src) throw std::runtime_error("speculative decoding: missing hidden state");
                     if (src) std::copy(src, src + E, hrows.begin() + (size_t)i * E);
@@ -67,6 +70,7 @@ std::vector<float> Speculator::prompt(const std::vector<int32_t>& toks, int n_th
             }
             pm = std::max(pm, upto);
         }
+        if (m_.has_mtp()) { h_prev.assign(r.hidden.end() - E, r.hidden.end()); h_prev_pos = off + k - 1; }
         off += k;
         if (off >= end) h_last_.assign(r.hidden.end() - E, r.hidden.end());
     }
