@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <chrono>
 #include <stdexcept>
 
 namespace tierlm {
@@ -186,7 +188,14 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
         const bool marked = self_used && m_.draft_mark();
         if (self_used && !marked) self_cut(m_, false);
         const int lim = self_used && !marked ? 0 : n_max;
+        // (adaptive: the first guess past the few is worth making only if the many could still pay. Each guess past the few
+        // can bring in at most chance x trust, so with that below the bar the many can't, and the guesses would be cut
+        // back to the few below anyway: stop before making them. Until 0.9.10 the next guess was made and then found
+        // hopeless, one draft-block step a check for nothing (Qwen4 on an RTX 5090: 0.55 ms of a 10 ms check).
+        // TIERLM_DRAFT_EARLY_STOP=0: as before.)
+        static const bool early_stop = !(std::getenv("TIERLM_DRAFT_EARLY_STOP") && !std::strcmp(std::getenv("TIERLM_DRAFT_EARLY_STOP"), "0"));
         for (int i = 0; i < lim; ++i) {
+            if (early_stop && adapt && ad_n_ >= 8 && n_max == n_many && n_many > n_few && i == n_few && chance * trust < bar) break;
             // (greedy guesses from the draft block: only its best token and how sure it is come back, see MtpOut)
             const bool pick_only = !self_used && !dist_;
             Model::MtpPick pk;
