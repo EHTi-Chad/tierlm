@@ -464,6 +464,21 @@ gpt-oss writes the same reply either way. Nemotron's diverges after about 200 wo
 
 ---
 
+## Change 14: Qwen4's stream-mixer gates as one CUDA kernel (0.9.10)
+
+**What.** In `src/ggml-cuda/ggml-cuda.cu` (`ggml_cuda_try_fuse`) and `src/ggml-cuda/mmvq.cu`: for one token, the run
+MUL_MAT, SCALE, VIEW, SIGMOID, SCALE, VIEW, SILU (z = (W x) s; silu of z's first rows; m sigmoid of the rest) is one
+`mul_mat_vec_q` launch. Its last step writes each row through the silu or the scaled sigmoid into the two results
+(new `gate_lo`, `gate_hi`, `gate_split`, `out_scale`, `hi_mul` in the fusion arguments); the product itself isn't
+written. tierlm lays the nodes out in that order (`hc_read` in `src/model.cpp`). `TIERLM_CUDA_MIX_GATES=0` runs them
+as separate kernels.
+
+**Why.** Qwen4-35B-A3B UD-Q4_K_XL on an RTX 5090, all on the card: 1,637 → 1,402 kernels a token; 800-token code
+replies, two runs each, off → on: 201 and 207 → 214 tok/s, and with 2 guesses a check 219 and 224 → 233 and 237 (with
+the change in `TIERLM_DRAFT_EARLY_STOP`). The replies are the same, word for word, either way.
+
+---
+
 ## Using these changes in your own project
 
 ```
