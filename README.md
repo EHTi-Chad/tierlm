@@ -40,38 +40,47 @@ experts. tierlm runs Unsloth's files and llama.cpp's layout (`inkling2_loop`), w
 
 Thinking off, measured on finished replies of up to 500 tokens of C++. Next for both: reading images.
 
-### New in 0.9.9: a workspace where the model checks its own work, and faster mixture-of-experts models
+### New in 0.9.9: agentic coding, local and sandboxed, and faster mixture-of-experts models
 
-- **The model can run commands, with your OK.** In a workspace chat it can ask to run tests, a build or a script. You
-  see the exact command and choose **Run**, **Always allow** (that command, in that chat) or **Skip**, and the output
-  goes back to it. **A sandbox keeps commands in the folder** (on by default): on Windows they run at low integrity,
-  as browser tabs do, so Windows itself stops them writing anywhere else, and `pip install`, `npm install -g`, caches
-  and temp files land in the workspace. Commands that install or download say so on their card. Stopped after 5
-  minutes unless the model asks for longer; **Stop** stops them too.
-- **It looks at what it built.** A model that reads images (Qwen3.5 / 3.6, Qwen4) can open a web page it made in a
-  hidden Edge, look at a screenshot with the page's console errors, and fix it, on its own. It can also look at any
-  picture in the folder, a reference image or a screenshot, without you attaching it. With **Apply all in this chat**
-  it carries on without stopping for each change: Qwen4-35B-A3B UD-Q8_K_XL on the RTX 5090 below, experts in RAM,
-  131K context, thinking on, wrote a WebGL black hole simulation, then took 6 screenshots and made 13 fixes,
-  including a shader bug and an integration error it found in the pictures, in 11 minutes, with no clicks.
-- **Page errors go back to the model in one click.** When a previewed page has errors (a crash, a script that
-  wouldn't load), the preview's header says how many, and **Ask the model to fix** sends them.
-- **Tell it things while it works.** While the model is busy, **Send** becomes **Add**: your message waits for its
-  next step and goes in with it, without stopping it.
-- **Tool calls with small slips are read anyway** (a comma too many, a missing brace, JSON in a code fence, the
-  tool's name in another case), and an unreadable one is asked for once more instead of the reply just stopping.
-- **One vision file for several models.** A model's `mmproj` file can sit in the folder above it or in a shared
-  `vision` folder, so the quants of one model share one copy (FAQ: "Can several models share one vision file?").
-- **Mixture-of-experts models are faster**: more of each step runs as single GPU kernels (the router that picks the
-  experts, Qwen4's stream mixers, Gemma 4's MLP), and the server no longer records each word's experts when they're
-  all on the card. RTX 5090 32 GB, Ryzen 9 9950X3D, 64 GB DDR5-6000, Windows 11; Qwen4-35B-A3B UD-Q4_K_XL all on
-  the card, 32K context, 16-bit context memory, thinking off, 800 tokens of code: **200 to 209 tok/s** (0.9.8.2:
-  172 to 179), with its MTP guesser **230 to 236 tok/s** (214 to 221). The same session, every family, the same
-  reply in each version: Qwen3.6-35B-A3B +15%, Gemma 4 26B-A4B +10%, Nemotron 3.5 Bolt 74B +10%, Moonlight 16B
-  +10%, gpt-oss-20b +7%, Inkling 2 Mini +6%, SenseNova-Loop 9B +2%; dense models the same as before. Every change
-  has its own off switch ([docs/TOOLS.md](docs/TOOLS.md)); the ggml ones are changes 11 to 13 in
-  [docs/GGML_CHANGES.md](docs/GGML_CHANGES.md).
-- **The message box grows** with what you type and has a grip to make it taller.
+The workspace is now a full agent loop, the kind cloud coding agents run, on your own PC with your own models.
+
+- **Agent mode.** In a workspace chat the model works in a loop: it plans, edits files, runs commands, checks the
+  result and goes again until the task is done.
+- **Command execution.** The model can run commands in the project folder (tests, builds, scripts); the output and
+  exit code go back to it. Time limit 5 minutes unless it asks for longer (at most 30); **Stop** ends them.
+- **Sandboxed execution** (on by default). On Windows, commands run at low integrity, as browser tabs do, so Windows
+  itself blocks writes outside the project folder; package installs (`pip install`, `npm install -g`), caches and
+  temp files stay inside it. **Keep commands in the workspace** turns it off.
+- **Human-in-the-loop approval.** Each command shows its exact text with **Run**, **Always allow** (that command, in
+  that chat) or **Skip**; each file change shows as a diff with **Apply** or **Skip**. Commands that download or
+  install software carry a warning, since antivirus may scan or block them.
+- **Auto-approve.** **Apply all in this chat**: file changes apply as the model makes them, still shown as diffs,
+  until you turn it off with the chip above the message box.
+- **Visual self-verification.** A model that reads images (Qwen3.5 / 3.6, Qwen4) renders the page it built in a
+  headless browser (Edge, which comes with Windows, or Chrome), reads the screenshot and the console log, and fixes
+  what it finds. Qwen4-35B-A3B UD-Q8_K_XL on the RTX 5090 below, experts in RAM, 131K context, thinking on, wrote a
+  WebGL black hole simulation, then took 6 screenshots and made 13 fixes, including a shader bug and an integration
+  error it found in the pictures, in 11 minutes, with no clicks.
+- **Multimodal file access.** Images in the project folder (references, mock-ups, screenshots) are read as images by
+  vision models, with no attaching.
+- **Live preview with error feedback.** The preview catches a running page's errors (a crash, a script that wouldn't
+  load), and **Ask the model to fix** sends them to the model.
+- **Mid-task steering.** While the model works, **Send** becomes **Add**: messages are queued and read at its next
+  step, without stopping the run.
+- **Tool-call repair.** Malformed tool calls (a comma too many, a missing brace, JSON in a code fence, a misnamed
+  tool) are repaired; one that can't be is sent back to the model to retry.
+- **Shared vision projector.** One `mmproj` file serves several models: keep it in the folder above the quants, or
+  in a shared `vision` folder (FAQ: "Can several models share one vision file?").
+- **Fused MoE kernels.** The expert router, Qwen4's stream mixers and Gemma 4's MLP run as single GPU kernels, and the
+  server no longer records each word's experts when they're all on the card. RTX 5090 32 GB, Ryzen 9 9950X3D, 64 GB
+  DDR5-6000, Windows 11; Qwen4-35B-A3B UD-Q4_K_XL all on the card, 32K context, 16-bit context memory, thinking off,
+  800 tokens of code: **200 to 209 tok/s** (0.9.8.2: 172 to 179), with its MTP guesser **230 to 236 tok/s** (214 to
+  221). Other mixture-of-experts families gained 2 to 15% in the same side-by-side test at 8K context (Qwen3.6-35B-A3B,
+  Gemma 4 26B-A4B, Nemotron 3.5 Bolt, Moonlight, gpt-oss-20b, Inkling 2, SenseNova-Loop); dense models are unchanged.
+  The ggml changes are 11 to 13 in [docs/GGML_CHANGES.md](docs/GGML_CHANGES.md).
+- **A resizable message box.** It grows with what you type, and its grip makes it taller.
+
+Every new feature has its own switch to turn it off ([docs/TOOLS.md](docs/TOOLS.md)).
 
 ### New in 0.9.8.2: faster guessing ahead, faster long contexts on small cards, previews that run
 
