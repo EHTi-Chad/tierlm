@@ -748,6 +748,8 @@ browser sends an `Origin`, and carry the header `X-Tierlm-Workspace: 1`. Anythin
   `{"diff", "hash", "path", "created"}` and change nothing; sent again with `"apply": true, "hash": "<hash>"` they make
   the change (if the file still matches the hash) and add `"result"`. Problems come back as `{"error"}`.
 
+- `POST /api/workspace/cancel` stops the commands running now (the page's Stop), as their time limit would (0.9.9).
+
 `POST /api/chat` with `"workspace": true` gives the model these tools and tells it about the folder; its `done`
 event then also has `raw` (the reply as the model wrote it, to send back as the assistant message), `text` (as
 shown) and `tool_calls` (`[{"name", "arguments", "arguments_json"}]`). The page runs the calls through
