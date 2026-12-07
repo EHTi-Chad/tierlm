@@ -412,7 +412,35 @@ inline void label_low(const fs::path& root) {
     PACL sacl = nullptr; BOOL present = FALSE, defaulted = FALSE;
     GetSecurityDescriptorSacl(sd, &present, &sacl, &defaulted);
     std::wstring w = root.wstring();
-    const DWORD r = SetNamedSecurityInfoW(w.data(), SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION, nullptr, nullptr, nullptr, sacl);
+    DWORD r = SetNamedSecurityInfoW(w.data(), SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION, nullptr, nullptr, nullptr, sacl);
+    if (r == ERROR_ACCESS_DENIED) {
+        // Marking a folder needs "take ownership" on it, which a folder you own doesn't always give you (a second
+        // drive's folders often grant only Modify). As its owner you may change its permissions: you get full
+        // control of it (and what's in it) explicitly, then it is marked.
+        HANDLE tok = nullptr;
+        if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
+            DWORD n = 0; GetTokenInformation(tok, TokenUser, nullptr, 0, &n);
+            std::vector<unsigned char> buf(n);
+            if (n && GetTokenInformation(tok, TokenUser, buf.data(), n, &n)) {
+                PSID me = reinterpret_cast<TOKEN_USER*>(buf.data())->User.Sid;
+                PACL old = nullptr; PSECURITY_DESCRIPTOR osd = nullptr;
+                if (GetNamedSecurityInfoW(w.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &old, nullptr, &osd) == ERROR_SUCCESS) {
+                    EXPLICIT_ACCESSW ea{};
+                    ea.grfAccessPermissions = GENERIC_ALL; ea.grfAccessMode = GRANT_ACCESS;
+                    ea.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+                    ea.Trustee.TrusteeForm = TRUSTEE_IS_SID; ea.Trustee.TrusteeType = TRUSTEE_IS_USER; ea.Trustee.ptstrName = (LPWSTR)me;
+                    PACL nacl = nullptr;
+                    if (SetEntriesInAclW(1, &ea, old, &nacl) == ERROR_SUCCESS) {
+                        SetNamedSecurityInfoW(w.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, nacl, nullptr);
+                        LocalFree(nacl);
+                    }
+                    LocalFree(osd);
+                }
+            }
+            CloseHandle(tok);
+        }
+        r = SetNamedSecurityInfoW(w.data(), SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION, nullptr, nullptr, nullptr, sacl);
+    }
     LocalFree(sd);
     if (r != ERROR_SUCCESS)
         throw Error("couldn't let sandboxed commands write in the workspace (Windows error " + std::to_string(r) +
