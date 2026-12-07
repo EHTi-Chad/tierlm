@@ -1972,6 +1972,7 @@ function liveLine(bubble) {
   if (!el) { el = document.createElement("div"); el.className = "live"; el.innerHTML = '<span class="dots"><i></i><i></i><i></i></span><span class="lt"></span>'; bubble.appendChild(el); }
   return el.querySelector(".lt");
 }
+const THINK_WORDS = ["Thinking", "Working it out", "Mulling it over", "Untangling it", "Weighing it up", "Puzzling it through", "Piecing it together", "Cogitating"];
 function liveDoing(text) {
   const close = text.indexOf("</think>");
   if (text.indexOf("<think>") >= 0 && close < 0) return "Thinking";
@@ -1998,8 +1999,11 @@ async function streamReply(useWs) {
   const live = () => {
     if (!bubble.classList.contains("streaming")) return;
     const lt = liveLine(bubble), secs = Math.round((performance.now() - (firstAt || sentAt)) / 1000);
-    if (!firstAt) { lt.innerHTML = nPrompt ? "<b>Starting the reply</b> · read " + nPrompt.toLocaleString() + " tokens" : "<b>Reading your message</b> · " + secs + " s"; return; }
-    lt.innerHTML = "<b>" + esc(liveDoing(reply)) + "</b> · " + nTok.toLocaleString() + " tokens · " + secs + " s" + (liveTps ? " · " + liveTps.toFixed(1) + " tok/s" : "");
+    if (!firstAt) { lt.innerHTML = nPrompt ? "<b>Starting the reply…</b> · read " + nPrompt.toLocaleString() + " tokens" : "<b>Reading your message…</b> · " + secs + " s"; return; }
+    let doing = liveDoing(reply);
+    // (while it thinks, the word changes every few seconds, so a long think still looks alive)
+    if (doing === "Thinking") doing = THINK_WORDS[Math.floor(secs / 4) % THINK_WORDS.length];
+    lt.innerHTML = "<b>" + esc(doing) + "…</b> · " + nTok.toLocaleString() + " tokens · " + secs + " s" + (liveTps ? " · " + liveTps.toFixed(1) + " tok/s" : "");
   };
   const liveTimer = setInterval(live, 1000);
   try {
