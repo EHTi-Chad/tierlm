@@ -409,6 +409,61 @@ build of this change, without row 0, wrote "!!!!" after the first.
 
 ---
 
+## Change 11: a sigmoid and the scale after it run as one CUDA kernel (0.9.9)
+
+**What.** `UNARY(SIGMOID)` followed by a `SCALE` of its result (same shape, f32, contiguous) runs as one kernel,
+`sigmoid_scale_f32` in `src/ggml-cuda/unary.cu`, with the same arithmetic. `TIERLM_CUDA_SIGMOID_SCALE=0` runs them
+as two.
+
+**Why.** Qwen4's stream mixers end in exactly this pair, 80 times a token on Qwen4-35B-A3B; SenseNova Loop's 96.
+
+---
+
+## Change 12: `TIERLM_CUDA_FUSE_STATS`, what a CUDA graph launched (0.9.9)
+
+**What.** With `TIERLM_CUDA_FUSE_STATS=1`, the first time a graph of a given node count and batch runs, ggml prints
+how many kernels it launched, which runs of steps were fused (and how often), which steps ran alone, and whether
+it ran as a recorded CUDA graph; every 1,000 graphs it prints how many were replayed. Off, it costs nothing.
+
+**Why.** It is the quickest way to see what a model's step still pays for. One lesson from it: a prompt graph and
+a one-token graph often have the same node count, and the fusions that matter for writing a reply (a matrix
+product with its bias, gate and up with their GLU) only happen at one token. The first version keyed on node count
+alone, so it printed the prompt's graph and hid them; it now keys on the batch as well.
+
+---
+
+## Change 13: the router as one CUDA kernel for more models (0.9.9)
+
+**What.** Two things kept ggml's fused router kernel (`topk-moe`: softmax or sigmoid, bias, top-k, the picks'
+weights, their normalization and scale) from running:
+
+- **Expert counts.** The kernel was built for powers of 2 up to 512, 288 and 576. It now takes the row's count at
+  run time and runs in the smallest built size that holds it (320, 384 and 448 added), the unused slots left
+  empty. Nemotron 3.5 Bolt's layers have 240, 304, 368, 432 and 496 experts. `TIERLM_CUDA_ROUTER_WIDE=0`: the
+  old counts only.
+- **gpt-oss.** Its router ranks the raw scores and takes the softmax of the picks only. The graph reads the scores
+  for the picks through a reshape made before the ranking, and the fusion's memory check, which lets the kernel's
+  outputs share memory with the scores (it reads all of a row before it writes), didn't let them share it with a
+  view of the scores. Now it does. `TIERLM_CUDA_ROUTER_VIEWS=0`: as before.
+
+```c
+// src/ggml-cuda/topk-moe.cu
+template <int n_experts_max, bool has_bias>
+__global__ void topk_moe_cuda(const int n_experts, const float * logits, ...)   // rows of n_experts, n_experts <= n_experts_max
+```
+
+**Why.** One token on an RTX 5090, all on the card:
+
+| Model | Kernels a token, before → after | tok/s, off → on |
+|---|---|---|
+| gpt-oss-20b MXFP4 | 482 → 434 | 325 → 338 |
+| Nemotron 3.5 Bolt 74B-A9B (24 GB) | 1,546 → 1,266 | 138.7 → 148.8 |
+
+gpt-oss writes the same reply either way. Nemotron's diverges after about 200 words, at a near tie (a
+2-bit model; the order of float sums differs), and both replies are sound.
+
+---
+
 ## Using these changes in your own project
 
 ```

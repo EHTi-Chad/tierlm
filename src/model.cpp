@@ -4151,6 +4151,11 @@ static void prefetch_experts(ggml_tensor* dst, const ggml_tensor* a, int ith, in
     }
 }
 
+// TIERLM_ROUTING_FUSED=0: the router's steps where they fall and its weights' sum unclamped, as before 0.9.8.3.
+static bool routing_fused() {
+    static const bool on = !(std::getenv("TIERLM_ROUTING_FUSED") && !std::strcmp(std::getenv("TIERLM_ROUTING_FUSED"), "0"));
+    return on;
+}
 ggml_tensor* Model::ffn_block(ggml_context* c, Graph& g, const Layer& L, ggml_tensor* h, int n_tok, bool want_routing,
                               ggml_tensor* router_in) {
     const Hparams& hp = hp_;
@@ -4207,7 +4212,9 @@ ggml_tensor* Model::ffn_block(ggml_context* c, Graph& g, const Layer& L, ggml_te
             w = ggml_reshape_3d(c, ggml_soft_max(c, ggml_reshape_2d(c, w, NU, n_tok)), 1, NU, n_tok);
         if (hp.expert_renorm) {                                             // chosen weights sum to 1
             ggml_tensor* w2 = ggml_reshape_2d(c, w, NU, n_tok);
-            w2 = ggml_div(c, w2, ggml_sum_rows(c, w2));
+            // (the sum held above a floor that a softmax's top picks never reach below, as llama.cpp does: with it, the
+            // steps are the pattern the CUDA engine runs as one kernel, see routing_fused below)
+            w2 = ggml_div(c, w2, routing_fused() ? ggml_clamp(c, ggml_sum_rows(c, w2), 6.103515625e-5f, INFINITY) : ggml_sum_rows(c, w2));
             w = ggml_reshape_3d(c, w2, 1, NU, n_tok);
         }
         // Inkling 2 (see ink_layers' lean): its softcaps' two factors go with the weights here, and the picks'
@@ -4216,6 +4223,10 @@ ggml_tensor* Model::ffn_block(ggml_context* c, Graph& g, const Layer& L, ggml_te
         const bool cap_lean = ink_lean && hp.situ_beta > 0 && L.gate_up_x;
         const float w_scale = (hp.expert_scale != 0.0f ? hp.expert_scale : 1.0f) * (cap_lean ? hp.situ_beta * hp.situ_lbeta : 1.0f);
         if (w_scale != 1.0f) w = ggml_scale(c, w, w_scale);
+        // The router's steps (softmax, ranking, the picks' weights, their sum) put in the graph now, one after another:
+        // the CUDA engine then runs them as one kernel (topk-moe) instead of about eight, as it would if the experts'
+        // products came in between, which is where they'd land otherwise (the weights are used only after them).
+        if (routing_fused() && g.gf) ggml_build_forward_expand(g.gf, w);
         ggml_tensor* sel_flat = nullptr;                                     // the picks in a row, made once for all the lookups by pick
         auto sel1d = [&] { return sel_flat ? sel_flat : (sel_flat = ggml_reshape_1d(c, ggml_cont(c, sel), (int64_t)NU * n_tok)); };
         if (L.exp_scale)                                                     // Gemma 4: each expert's own scale
@@ -4543,6 +4554,55 @@ static ggml_tensor* hc_inject(ggml_context* c, ggml_tensor* X, ggml_tensor* y, g
 }
 // (a copy only of what isn't in one piece)
 static ggml_tensor* whole(ggml_context* c, ggml_tensor* t) { return ggml_is_contiguous(t) ? t : ggml_cont(c, t); }
+// A stream mixer's read: s = the gated mean of the normed copies xn, gated by up x silu(down x xn / HC), and each
+// copy's share of the block's output inj = 2 sigmoid(inject x xn / HC). When down and inject are one tensor
+// (Qwen4-35B-A3B's di), one product and one scale make both (its row ranges are the two), where they were two of
+// each: 160 fewer GPU kernels a token for Qwen4's 40 layers. With more than one token (a check of guesses, a prompt)
+// the two parts are strided views of the result: on CUDA and the CPU, whose silu and sigmoid take those, as one token
+// does everywhere; other engines (Vulkan) get the two products for more than one, until checked there.
+// TIERLM_HC_ONE_MM=0: two products, as before 0.9.8.3.
+// RMS norm over each of the HC copies in t [HC * E, T], times w [HC * E]. The norm and the product are made one
+// after the other in the graph (the weight's reshape put in before them), which is the pattern the CUDA engine runs as
+// one kernel: with a reshape between them, as before 0.9.8.3, they were two. TIERLM_NORM_FUSED=0: as before.
+static ggml_tensor* hc_norm(ggml_context* c, ggml_cgraph* gf, ggml_tensor* t, ggml_tensor* w, int E, int HC, int64_t T, float eps) {
+    static const bool fused = !(std::getenv("TIERLM_NORM_FUSED") && !std::strcmp(std::getenv("TIERLM_NORM_FUSED"), "0"));
+    if (fused && gf && w->ne[0] == (int64_t)E * HC && ggml_is_contiguous(w)) {
+        ggml_tensor* w2 = ggml_reshape_2d(c, w, E, HC);
+        ggml_build_forward_expand(gf, w2);
+        ggml_tensor* t3 = ggml_reshape_3d(c, t, E, HC, T);
+        ggml_build_forward_expand(gf, t3);
+        return ggml_reshape_2d(c, ggml_mul(c, ggml_rms_norm(c, t3, eps), w2), (int64_t)E * HC, T);
+    }
+    ggml_tensor* r = ggml_rms_norm(c, ggml_reshape_3d(c, t, E, HC, T), eps);
+    return ggml_mul(c, ggml_reshape_2d(c, r, (int64_t)E * HC, T), w);
+}
+// Qwen4-35B-A3B's DeltaNet layers keep q, k, v with the gate, and beta with alpha, in one tensor each: for one
+// token, one product per tensor and its row ranges, instead of a product per range (60 fewer GPU kernels a token).
+// TIERLM_HC_ONE_MM=0 turns this off too.
+static bool joined_one_mm() {
+    static const bool one = !(std::getenv("TIERLM_HC_ONE_MM") && !std::strcmp(std::getenv("TIERLM_HC_ONE_MM"), "0"));
+    return one;
+}
+bool Model::strided_views_ok() const {
+    for (ggml_backend* b : gpus_) if (std::strncmp(ggml_backend_name(b), "CUDA", 4) != 0) return false;
+    return true;
+}
+static ggml_tensor* hc_read(ggml_context* c, ggml_tensor* xn, ggml_tensor* down, ggml_tensor* up, ggml_tensor* injw,
+                            ggml_tensor** inj, ggml_tensor* di, int HC, int E, int64_t n_tok, bool strided_ok) {
+    static const bool one = !(std::getenv("TIERLM_HC_ONE_MM") && !std::strcmp(std::getenv("TIERLM_HC_ONE_MM"), "0"));
+    if (di && inj && one && (n_tok == 1 || strided_ok)) {
+        const int64_t rank = di->ne[1] - HC;
+        ggml_tensor* z = ggml_scale(c, ggml_mul_mat(c, di, xn), 1.0f / HC);                        // [rank + HC, n_tok]
+        ggml_tensor* d = ggml_view_2d(c, z, rank, n_tok, z->nb[1], 0);
+        ggml_tensor* i = ggml_view_2d(c, z, HC, n_tok, z->nb[1], (size_t)rank * ggml_element_size(z));
+        *inj = ggml_scale(c, ggml_sigmoid(c, i), 2.0f);                                            // [HC, n_tok]
+        return hc_mean(c, xn, ggml_mul_mat(c, up, ggml_silu(c, d)), HC, E, n_tok);                 // [E, n_tok]
+    }
+    if (di) hc_parts(c, di, HC, down, injw);                                // (down and inject in one tensor)
+    ggml_tensor* s = hc_mean(c, xn, ggml_mul_mat(c, up, ggml_silu(c, ggml_scale(c, ggml_mul_mat(c, down, xn), 1.0f / HC))), HC, E, n_tok);
+    if (inj) *inj = ggml_scale(c, ggml_sigmoid(c, ggml_scale(c, ggml_mul_mat(c, injw, xn), 1.0f / HC)), 2.0f);
+    return s;
+}
 
 // TIERLM_PROFILE=1: every 64 graphs of up to 8 tokens (replies, not prompts), prints where the time per graph
 // went: preparing it, and per device the input copies and the work. Each split is waited for while this is on.
@@ -4681,16 +4741,11 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
         return t;
     };
     auto gnorm = [&](ggml_tensor* t, ggml_tensor* w, int64_t T) {          // RMS norm over each copy, times w
-        ggml_tensor* r = ggml_rms_norm(c, ggml_reshape_3d(c, t, E, HC, T), hp.rms_eps);
-        return ggml_mul(c, ggml_reshape_2d(c, r, (int64_t)E * HC, T), w);
+        return hc_norm(c, g.gf, t, w, E, HC, T, hp.rms_eps);
     };
     auto hc_mix = [&](ggml_tensor* X, ggml_tensor* nw, ggml_tensor* down, ggml_tensor* up, ggml_tensor* injw, ggml_tensor** inj,
                       ggml_tensor* di = nullptr) {
-        if (di) hc_parts(c, di, HC, down, injw);                            // (down and inject in one tensor)
-        ggml_tensor* xn = gnorm(X, nw, n_tok);
-        ggml_tensor* s = hc_mean(c, xn, ggml_mul_mat(c, up, ggml_silu(c, ggml_scale(c, ggml_mul_mat(c, down, xn), 1.0f / HC))), HC, E, n_tok);
-        if (inj) *inj = ggml_scale(c, ggml_sigmoid(c, ggml_scale(c, ggml_mul_mat(c, injw, xn), 1.0f / HC)), 2.0f);   // [HC, n_tok]
-        return s;                                                           // [E, n_tok]
+        return hc_read(c, gnorm(X, nw, n_tok), down, up, injw, inj, di, HC, E, n_tok, strided_views_ok());   // [E, n_tok]
     };
     auto hc_add = [&](ggml_tensor* X, ggml_tensor* y, ggml_tensor* inj) { return hc_inject(c, X, y, inj, HC, E, n_tok); };
     // ---- Flash-Next's per-layer embedding (Hugging Face's Qwen4ExpTextPLELayer) ----
@@ -4951,6 +5006,10 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
                 };
                 qkv = ggml_concat(c, ggml_concat(c, part(S, 0), part(S, S), 0), part((int64_t)R * S, 2 * S), 0);   // [CD, n_tok]
                 z   = part((int64_t)R * S, 2 * S + (int64_t)R * S);                                                 // [S*Hv, n_tok]
+            } else if (L.wqkv_z && n_tok == 1 && joined_one_mm()) {           // one token: one product, its two parts
+                ggml_tensor* m = ggml_mul_mat(c, L.wqkv_z, h);
+                qkv = ggml_view_2d(c, m, CD, 1, m->nb[1], 0);
+                z   = ggml_view_2d(c, m, (int64_t)S * Hv, 1, m->nb[1], (size_t)CD * ggml_element_size(m));
             } else if (L.wqkv_z) {                                               // (one tensor: its two row ranges)
                 ggml_tensor* w = L.wqkv_z;
                 qkv = ggml_mul_mat(c, ggml_view_2d(c, w, w->ne[0], CD, w->nb[1], 0), h);
@@ -4965,6 +5024,10 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
                 const size_t e = ggml_element_size(ba);
                 b_in = ggml_cont_2d(c, ggml_view_3d(c, ba, R, Hk, n_tok, ba->nb[1], ba->nb[2], 0), Hv, n_tok);
                 a_in = ggml_cont_2d(c, ggml_view_3d(c, ba, R, Hk, n_tok, ba->nb[1], ba->nb[2], (size_t)R * e), Hv, n_tok);
+            } else if (L.ssm_beta_alpha && n_tok == 1 && joined_one_mm()) {
+                ggml_tensor* m = ggml_mul_mat(c, L.ssm_beta_alpha, h);
+                b_in = ggml_view_2d(c, m, Hv, 1, m->nb[1], 0);
+                a_in = ggml_view_2d(c, m, Hv, 1, m->nb[1], (size_t)Hv * ggml_element_size(m));
             } else if (L.ssm_beta_alpha) {
                 ggml_tensor* w = L.ssm_beta_alpha;
                 b_in = ggml_mul_mat(c, ggml_view_2d(c, w, w->ne[0], Hv, w->nb[1], 0), h);
@@ -5067,6 +5130,11 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
             // normed their own way (the router reads it normed without weight, scaled by its own weights and by
             // 1/sqrt(width)); each path normed, then added
             ggml_tensor* xn = ggml_rms_norm(c, x, hp.rms_eps);
+            // One token: h kept to the end of the step. The MLP is narrower than the model here, so otherwise its
+            // GeGLU's output can take h's memory, and the GPU then won't run gate, up and GeGLU as one kernel (it
+            // would write what it still reads). TIERLM_G4_KEEP_H=0: as before.
+            static const bool keep_h = !(std::getenv("TIERLM_G4_KEEP_H") && !std::strcmp(std::getenv("TIERLM_G4_KEEP_H"), "0"));
+            if (keep_h && n_tok == 1) ggml_set_output(h);
             ggml_tensor* mlp = ggml_mul_mat(c, L.down, ggml_geglu_split(c, ggml_mul_mat(c, L.gate, h), ggml_mul_mat(c, L.up, h)));
             mlp = ggml_mul(c, ggml_rms_norm(c, mlp, hp.rms_eps), L.ffn_post_norm1);
             ggml_tensor* rin = ggml_scale(c, ggml_mul(c, xn, L.router_scale), 1.0f / std::sqrt((float)hp.n_embd));
@@ -5847,16 +5915,11 @@ Model::Graph Model::build_mtp(int n_tok, int n_past, std::vector<uint8_t>* mem, 
         // Its copies stand in for the model's, to draft further ahead.
         const int HC = hp.hc, E = hp.n_embd;
         auto gnorm = [&](ggml_tensor* t, ggml_tensor* w) {                  // RMS norm over each copy, times w
-            ggml_tensor* r = ggml_rms_norm(c, ggml_reshape_3d(c, t, E, HC, n_tok), hp.rms_eps);
-            return ggml_mul(c, ggml_reshape_2d(c, r, (int64_t)E * HC, n_tok), w);
+            return hc_norm(c, g.gf, t, w, E, HC, n_tok, hp.rms_eps);
         };
         auto mix = [&](ggml_tensor* X, ggml_tensor* nw, ggml_tensor* down, ggml_tensor* up, ggml_tensor* injw, ggml_tensor** inj,
                        ggml_tensor* di = nullptr) {
-            if (di) hc_parts(c, di, HC, down, injw);
-            ggml_tensor* xn = gnorm(X, nw);
-            ggml_tensor* s = hc_mean(c, xn, ggml_mul_mat(c, up, ggml_silu(c, ggml_scale(c, ggml_mul_mat(c, down, xn), 1.0f / HC))), HC, E, n_tok);
-            if (inj) *inj = ggml_scale(c, ggml_sigmoid(c, ggml_scale(c, ggml_mul_mat(c, injw, xn), 1.0f / HC)), 2.0f);
-            return s;
+            return hc_read(c, gnorm(X, nw), down, up, injw, inj, di, HC, E, n_tok, strided_views_ok());
         };
         auto add = [&](ggml_tensor* X, ggml_tensor* y, ggml_tensor* inj) { return hc_inject(c, X, y, inj, HC, E, n_tok); };
         ggml_tensor* e = ggml_mul(c, ggml_rms_norm(c, embed(), hp.rms_eps), L.enorm);              // [E, n_tok]
@@ -7123,9 +7186,24 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
     // TIERLM_OPPROF=1 (developers): time per kind of step (op and device), each one waited for, so the totals are
     // slower than a real run but show what grows with the number of tokens in a step. Printed every 32 steps of a size.
     static const bool opprof = std::getenv("TIERLM_OPPROF") != nullptr;
-    struct OpProf { Model* m; ggml_backend_sched* sc; clk::time_point last; std::map<std::string, double>* acc; };
+    if (std::getenv("TIERLM_SHOW_ROUTER") && n_tok == 1) {              // (developers: the raw nodes from the first softmax on)
+        static bool shown = false;
+        for (int i = 0; i < ggml_graph_n_nodes(g.gf) && !shown; ++i)
+            if (std::strcmp(ggml_op_desc(ggml_graph_node(g.gf, i)), std::getenv("TIERLM_SHOW_ROUTER")) == 0 ||
+                (!std::strcmp(std::getenv("TIERLM_SHOW_ROUTER"), "1") && ggml_graph_node(g.gf, i)->op == GGML_OP_SOFT_MAX)) {
+                shown = true;
+                for (int j = i; j < i + 14 && j < ggml_graph_n_nodes(g.gf); ++j) {
+                    ggml_tensor* t = ggml_graph_node(g.gf, j);
+                    int s0 = -1, s1 = -1;
+                    for (int k = i; k < j; ++k) { if (t->src[0] == ggml_graph_node(g.gf, k)) s0 = k - i; if (t->src[1] == ggml_graph_node(g.gf, k)) s1 = k - i; }
+                    std::fprintf(stderr, "router node %d: %s (src0 = node %d, src1 = node %d)\n", j - i, ggml_op_desc(t), s0, s1);
+                }
+            }
+    }
+    struct OpProf { Model* m; ggml_backend_sched* sc; clk::time_point last; std::map<std::string, double>* acc; std::map<std::string, int>* n; };
     static std::map<int, std::pair<int, std::map<std::string, double>>> opstats;
-    OpProf op_state{this, sc, clk::now(), &opstats[n_tok].second};
+    static std::map<int, std::map<std::string, int>> opcounts;   // (how many of each, per step)
+    OpProf op_state{this, sc, clk::now(), &opstats[n_tok].second, &opcounts[n_tok]};
     if (opprof && !trace) {
         ggml_backend_sched_set_eval_callback(sc, [](ggml_tensor* t, bool ask, void* ud) -> bool {
             const bool view = t->op == GGML_OP_VIEW || t->op == GGML_OP_RESHAPE || t->op == GGML_OP_PERMUTE ||
@@ -7135,8 +7213,15 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
             const auto now = clk::now();
             ggml_backend_t b = ggml_backend_sched_get_tensor_backend(st->sc, t);
             std::string key = std::string(b ? ggml_backend_name(b) : "?") + " " + ggml_op_desc(t);
+            static const bool names = std::getenv("TIERLM_OPPROF_NAMES") != nullptr;   // (by tensor name, layer numbers taken out)
+            if (names) { std::string nm; for (const char* c = t->name; *c; ++c) if (!(*c >= '0' && *c <= '9')) nm += *c; key += " [" + nm + "]"; }
             if (t->op == GGML_OP_MUL_MAT_ID || t->op == GGML_OP_MUL_MAT) key += std::string(" ") + ggml_type_name(t->src[0]->type);
             (*st->acc)[key] += std::chrono::duration<double, std::milli>(now - st->last).count();
+            (*st->n)[key]++;
+            static int seq = std::getenv("TIERLM_OPPROF_SEQ") ? std::atoi(std::getenv("TIERLM_OPPROF_SEQ")) : 0;   // (the first N ops, in order)
+            if (seq > 0 && t->ne[1] == 1 + 0 * seq) {}
+            if (seq > 0) { --seq; std::fprintf(stderr, "opseq %s %s [%lld,%lld,%lld] <- %s%s%s\n", ggml_op_desc(t), t->name, (long long)t->ne[0], (long long)t->ne[1], (long long)t->ne[2],
+                                                t->src[0] ? ggml_op_desc(t->src[0]) : "", t->src[1] ? ", " : "", t->src[1] ? (t->src[1]->name[0] ? t->src[1]->name : ggml_op_desc(t->src[1])) : ""); }
             st->last = now;
             return true;
         }, &op_state);
@@ -7190,12 +7275,15 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
         if (++cnt == (n_tok > 16 ? 3 : 32)) {                      // (prompt batches are few: every 3)
             std::vector<std::pair<double, std::string>> v;
             double tot = 0;
-            for (auto& [k, ms] : acc) { v.push_back({ms / cnt, k}); tot += ms / cnt; }
+            auto& nc = opcounts[n_tok];
+            int ops = 0;
+            for (auto& [k, ms] : acc) { v.push_back({ms / cnt, k}); tot += ms / cnt; ops += nc[k]; }
             std::sort(v.rbegin(), v.rend());
-            std::fprintf(stderr, "opprof: %d-token steps, %.2f ms each (each step waited for):", n_tok, tot);
-            for (size_t i = 0; i < v.size() && i < 14; ++i) std::fprintf(stderr, "%s %s %.2f", i ? "," : "", v[i].second.c_str(), v[i].first);
+            std::fprintf(stderr, "opprof: %d-token steps, %.2f ms each, %d ops each (each step waited for):", n_tok, tot, ops / cnt);
+            const size_t shown = std::getenv("TIERLM_OPPROF_ALL") ? v.size() : 14;
+            for (size_t i = 0; i < v.size() && i < shown; ++i) std::fprintf(stderr, "%s %s %.2f (%d)", i ? "," : "", v[i].second.c_str(), v[i].first, nc[v[i].second] / cnt);
             std::fprintf(stderr, "\n");
-            cnt = 0; acc.clear();
+            cnt = 0; acc.clear(); nc.clear();
         }
     }
     auto t4 = clk::now();

@@ -734,14 +734,28 @@ browser sends an `Origin`, and carry the header `X-Tierlm-Workspace: 1`. Anythin
 - `POST /api/workspace` `{"folder": "C:\\code\\app"}` chooses the folder (saved); `""` clears it.
 - `POST /api/workspace/pick` opens a folder picker on this computer (Windows) and returns `{"cancelled", "folder"}`.
 - `POST /api/workspace/tool` `{"name": "read_file", "arguments": {"path": "src/app.py"}}` runs one of the model's
-  tools: `list_files`, `read_file`, `search_files` return `{"result"}`. `write_file` and `edit_file` return
+  tools: `list_files`, `read_file`, `search_files` return `{"result"}`; `view_image` (offered when the loaded model
+  reads images, 0.9.9) returns `{"result", "image": "data:image/...;base64,..."}`, sent back as the tool message's
+  `"images": [...]`. `run_command` (offered when the chat request has `"commands": true`, 0.9.9) returns
+  `{"confirm": true, "command"}` and runs nothing; sent again with `"apply": true` it runs the command in the folder
+  (`cmd.exe /c` on Windows, `sh -c` elsewhere; no input; stopped after `timeout_seconds`, default 300, at most 1800)
+  and returns `{"result": "Exit code N (s)\n<output>", "exit_code"}` (`null` when stopped at the time limit);
+  `"sandbox": false` runs it without the sandbox (default true: on Windows at low integrity with the folder writable
+  at that level; installs, caches and temp files pointed into the folder's `.tierlm`).
+  `screenshot_page` (offered when the model reads images, the request has `"screenshots": true` and Edge or Chrome is
+  found; `TIERLM_BROWSER` names another) opens `{"path"}` (an .html file in the folder; `width`, `height`, `wait_ms`)
+  headless with a throwaway profile and returns `{"result": what the page wrote to the console, "image"}`. `write_file` and `edit_file` return
   `{"diff", "hash", "path", "created"}` and change nothing; sent again with `"apply": true, "hash": "<hash>"` they make
   the change (if the file still matches the hash) and add `"result"`. Problems come back as `{"error"}`.
+
+- `POST /api/workspace/cancel` stops the commands running now (the page's Stop), as their time limit would (0.9.9).
 
 `POST /api/chat` with `"workspace": true` gives the model these tools and tells it about the folder; its `done`
 event then also has `raw` (the reply as the model wrote it, to send back as the assistant message), `text` (as
 shown) and `tool_calls` (`[{"name", "arguments", "arguments_json"}]`). The page runs the calls through
-`/api/workspace/tool`, adds `{"role": "tool", "name", "content"}` messages and asks again.
+`/api/workspace/tool`, adds `{"role": "tool", "name", "content"}` messages and asks again. A tool call tierlm couldn't
+read comes back as `tool_error` (what was wrong) instead of `tool_calls`; the page then asks the model once to write it
+again (0.9.9).
 
 ### The embedding model (`/api/embed`)
 

@@ -258,6 +258,21 @@ See [BUILD.md](BUILD.md#running-the-tests).
 | `TIERLM_SHOW_PROMPT=1` | tierlm-server: write each prompt to the window as the model reads it (chat format, tools, thinking), to compare with a model's own template |
 | `TIERLM_MAMBA_UNROLL=N` | Nemotron: write the Mamba recurrence out as ordinary operations for batches of up to N tokens, in place of ggml's scan (default: only for checks of guesses on GPUs other than CUDA, whose scan keeps no undo points; 0: never) |
 | `TIERLM_EXPERT_USAGE=seed` | Tests: made-up expert usage counts, so models load with hot experts (some layers whole, some split) |
+| `TIERLM_HC_ONE_MM=0` | Qwen4: each stream mixer's two products as two, not one (0.9.9 joined them) |
+| `TIERLM_NORM_FUSED=0` | Qwen4: the stream mixers' norm with a reshape between its steps, as before 0.9.9 (without one, the GPU runs them as one kernel) |
+| `TIERLM_ROUTING_FUSED=0` | Mixture-of-experts models: the router's steps where they fall and its weights' sum unclamped, as before 0.9.9 (0.9.9 puts them one after another, so the GPU runs them as one kernel) |
+| `TIERLM_ROUTING_ALWAYS=1` | `tierlm-server`: record which experts each word used even when every expert is on the card (0.9.9 records them only when they're needed, for experts split between VRAM and RAM) |
+| `TIERLM_G4_KEEP_H=0` | Gemma 4 26B: don't keep the MLP's input for the whole step at one token (0.9.9 keeps it, so the GPU runs gate, up and GeGLU as one kernel) |
+| `TIERLM_CUDA_ROUTER_WIDE=0` | CUDA: the router as one kernel only for the expert counts ggml has it for (powers of 2, 288, 576); 0.9.9 takes any count up to 576 (Nemotron's 240 to 496) |
+| `TIERLM_CUDA_ROUTER_VIEWS=0` | CUDA: gpt-oss's router as separate kernels again (0.9.9 lets it run as one when its scores are read through a reshape) |
+| `TIERLM_CUDA_SIGMOID_SCALE=0` | CUDA: a sigmoid and the scale after it as two kernels (0.9.9 runs them as one) |
+| `TIERLM_CUDA_FUSE_STATS=1` | Developers: the first time a graph of a size and batch runs on CUDA, how many kernels it launched, which steps ran together and which alone; every 1,000 graphs, how many ran as a recorded CUDA graph |
+| `TIERLM_VISION_SHARED=0` | Look for a model's vision (mmproj) file in its own folder only, as before 0.9.9 (see "Can several models share one vision file?" in FAQ.md) |
+| `TIERLM_COMMAND_SANDBOX=0` | Workspace commands run with all your permissions, whatever the page's "Keep commands in the workspace" (0.9.9) |
+| `TIERLM_RUN_COMMANDS=0` | The workspace's model never runs commands, whatever the page's setting (0.9.9) |
+| `TIERLM_SCREENSHOTS=0` / `TIERLM_BROWSER=path` | The workspace's model never takes screenshots of its pages / the browser it uses for them (default: Edge, then Chrome) (0.9.9) |
+| `TIERLM_TOOL_REPAIR=0` | Tool calls exactly as before 0.9.9: one with a JSON slip (a comma too many, a closing brace left off, a line break inside a string, a code fence around it, Python's True/None) or a tool name in another case or with `functions.` in front isn't read, and the page doesn't ask the model to write an unreadable call again |
+| `TIERLM_OPPROF=1` | Developers: time per kind of step (op and device), each one waited for (`TIERLM_OPPROF_ALL`: every kind, `_NAMES`: by tensor name, `_SEQ=N`: the first N steps in order) |
 | `TIERLM_SHOW_PLACEMENT=1` | `tierlm-logits`: print where the model was placed (per GPU, and the hot-expert count), and with live hot experts the picks served from VRAM and the swaps |
 | `TIERLM_LIVE_EXPERTS=1` | Load with live hot experts (as `live_experts` in `/api/load`); needs hot experts (usage counts) |
 | `TIERLM_TRACE_CACHE=1` | `tierlm-server`: for each request, how much of the prompt cache it reuses and where it stops matching |

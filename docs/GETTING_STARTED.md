@@ -176,7 +176,15 @@ the chat you're in. Each chat keeps its own folder: switching chats switches to 
 the **+** menu lists your recent folders for one click. The folder is saved with the chat (and named in its `chat.md`). The model can then **list, read and search** the files in that folder, and **suggest changes**: each one
 shows in the chat as a diff (red lines removed, green lines added) with **Apply change** and **Skip**, and nothing is
 written until you click Apply. If the file changed in the meantime, the change isn't made. Each step the model takes
-shows as a small card in the chat; the model keeps going after each one until it has answered.
+shows as a small card in the chat; the model keeps going after each one until it has answered. A model that reads
+images (Qwen3.5 / 3.6 / Qwen4 with their vision file) can also **look at the pictures** in the folder, a reference
+image or a screenshot, without you attaching them (0.9.9).
+
+**Adding to what it's doing (0.9.9).** While the model works, the **Send** button reads **Add**: a message sent then
+shows at once, marked as waiting, and the model gets it at its next step (with the results of the tools it asked
+for), or as your next message when its reply ends, without stopping it. "Use the other library", "the file is in
+src/", "stop and explain first": it changes course from there. **Stop** still stops it at once; a waiting message
+is then sent as the next one.
 
 When the model proposes a change, the **preview** opens beside the chat: the whole file before and after, side by
 side, with **Apply change** and **Skip** at the top (long unchanged parts fold away; click them to show them). The
@@ -185,10 +193,38 @@ opens for: a file name in a step card (click it), an attached file's chip, and *
 Code is shown with line numbers and colour, Markdown rendered, images as images, and HTML as a working page
 (**Source** shows the code). A page's scripts run, so animations, Three.js scenes and games work, but the page is walled
 off from tierlm and can load only public code libraries (Three.js, GSAP, web fonts and the like), nothing from your
-PC. **Run page scripts** in the preview's header turns that off: pages are then only drawn. Drag the bar between chat
-and preview to resize them.
+PC. **Run page scripts** in the preview's header turns that off: pages are then only drawn. When a running page has
+errors (a crash, a script that wouldn't load), the preview's header says how many; click it to see them, or **Ask the
+model to fix** to send them to the model (0.9.9). Drag the bar between chat and preview to resize them.
 
-The model can't run anything, and can't read or write outside the folder. The workspace only works from the tierlm
+**Running commands (0.9.9).** With **Let the model ask to run commands** on (under Workspace in Settings; on by
+default), the model can ask to run a command in the folder: tests, a build, a script. The card shows the exact command
+with **Run**, **Always allow** (run it, and run that exact command again in this chat without asking) and **Skip**;
+nothing runs until you choose. The command runs in the folder (cmd.exe on Windows), its output and exit code go back
+to the model, and it is stopped after 5 minutes unless the model asks for longer (at most 30). It can't be typed into,
+so a command that waits for input gets none. `TIERLM_RUN_COMMANDS=0` turns this off on the computer.
+
+**The sandbox** (**Keep commands in the workspace**, on by default): on Windows a command runs at low integrity, the
+level Edge and Chrome give their tabs, and the workspace folder is marked writable at that level, so Windows itself
+stops it writing anywhere else: your profile, Program Files, other folders, most of the registry. Everywhere, the
+places programs install into and keep caches in point into a `.tierlm` folder in the workspace, so `pip install`
+(as a user package there), `npm install -g`, caches and temp files land in the workspace and nowhere else, and what's
+installed there runs by name. A command can still read files elsewhere and use the network (installs need it). On
+Linux and macOS only the second part applies. Turn it off for a command that has to change your system, or with
+`TIERLM_COMMAND_SANDBOX=0`. Files moved into the workspace from elsewhere may keep their old permissions and give
+"Access is denied" to a sandboxed command: copy them in instead.
+
+A command that installs or downloads software (`pip install`, `npm install`, `npx`, `winget`, `curl` and the like)
+says so on its card: antivirus may scan it, slow it down or block it, and company security tools may flag a program
+that starts installs (tierlm isn't code-signed yet). Run those only when you trust where they come from.
+
+**Screenshots of its pages (0.9.9).** A model that reads images can open a web page it made in the folder in a
+hidden Microsoft Edge (or Chrome), let it run for a couple of seconds, look at a screenshot of it, with anything the page
+wrote to the console, and fix what's wrong, on its own. Each one shows as a card with the picture. Edge comes with
+Windows; it runs with a throwaway profile of its own, so it never touches your browser's. **Let the model screenshot
+its pages** (under Workspace in Settings; on by default) turns it off, and `TIERLM_SCREENSHOTS=0` on the computer.
+
+Without commands, the model can't run anything, and it can't read or write outside the folder. The workspace only works from the tierlm
 page on the computer running tierlm, not from other devices, so nobody on your network can reach your files through
 it. It works best with models that are good at tools: Qwen3.5 / 3.6, Qwen3-Coder, gpt-oss.
 

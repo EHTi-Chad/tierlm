@@ -40,6 +40,39 @@ experts. tierlm runs Unsloth's files and llama.cpp's layout (`inkling2_loop`), w
 
 Thinking off, measured on finished replies of up to 500 tokens of C++. Next for both: reading images.
 
+### New in 0.9.9: a workspace where the model checks its own work, and faster mixture-of-experts models
+
+- **The model can run commands, with your OK.** In a workspace chat it can ask to run tests, a build or a script. You
+  see the exact command and choose **Run**, **Always allow** (that command, in that chat) or **Skip**, and the output
+  goes back to it. **A sandbox keeps commands in the folder** (on by default): on Windows they run at low integrity,
+  as browser tabs do, so Windows itself stops them writing anywhere else, and `pip install`, `npm install -g`, caches
+  and temp files land in the workspace. Commands that install or download say so on their card. Stopped after 5
+  minutes unless the model asks for longer; **Stop** stops them too.
+- **It looks at what it built.** A model that reads images (Qwen3.5 / 3.6, Qwen4) can open a web page it made in a
+  hidden Edge, look at a screenshot with the page's console errors, and fix it, on its own. It can also look at any
+  picture in the folder, a reference image or a screenshot, without you attaching it. With **Apply all in this chat**
+  it carries on without stopping for each change: Qwen4-35B-A3B UD-Q8_K_XL on the RTX 5090 below, experts in RAM,
+  131K context, thinking on, wrote a WebGL black hole simulation, then took 6 screenshots and made 13 fixes,
+  including a shader bug and an integration error it found in the pictures, in 11 minutes, with no clicks.
+- **Page errors go back to the model in one click.** When a previewed page has errors (a crash, a script that
+  wouldn't load), the preview's header says how many, and **Ask the model to fix** sends them.
+- **Tell it things while it works.** While the model is busy, **Send** becomes **Add**: your message waits for its
+  next step and goes in with it, without stopping it.
+- **Tool calls with small slips are read anyway** (a comma too many, a missing brace, JSON in a code fence, the
+  tool's name in another case), and an unreadable one is asked for once more instead of the reply just stopping.
+- **One vision file for several models.** A model's `mmproj` file can sit in the folder above it or in a shared
+  `vision` folder, so the quants of one model share one copy (FAQ: "Can several models share one vision file?").
+- **Mixture-of-experts models are faster**: more of each step runs as single GPU kernels (the router that picks the
+  experts, Qwen4's stream mixers, Gemma 4's MLP), and the server no longer records each word's experts when they're
+  all on the card. RTX 5090 32 GB, Ryzen 9 9950X3D, 64 GB DDR5-6000, Windows 11; Qwen4-35B-A3B UD-Q4_K_XL all on
+  the card, 32K context, 16-bit context memory, thinking off, 800 tokens of code: **200 to 209 tok/s** (0.9.8.2:
+  172 to 179), with its MTP guesser **230 to 236 tok/s** (214 to 221). The same session, every family, the same
+  reply in each version: Qwen3.6-35B-A3B +15%, Gemma 4 26B-A4B +10%, Nemotron 3.5 Bolt 74B +10%, Moonlight 16B
+  +10%, gpt-oss-20b +7%, Inkling 2 Mini +6%, SenseNova-Loop 9B +2%; dense models the same as before. Every change
+  has its own off switch ([docs/TOOLS.md](docs/TOOLS.md)); the ggml ones are changes 11 to 13 in
+  [docs/GGML_CHANGES.md](docs/GGML_CHANGES.md).
+- **The message box grows** with what you type and has a grip to make it taller.
+
 ### New in 0.9.8.2: faster guessing ahead, faster long contexts on small cards, previews that run
 
 - **Speculative decoding (MTP) costs a third of what it did.** Each guess the draft block makes now has its best word

@@ -8,6 +8,7 @@
 //   tierlm-chat-check inkling-reply  ["<raw reply>", ...]
 //   tierlm-chat-check glm-prompt     [{"messages", "tools", "think": 0|1, "layout": "46"|"47"}, ...]  (tests/glm_chat_test.py)
 //   tierlm-chat-check glm-reply      [{"raw": "...", "tools": [...]}, ...]
+//   tierlm-chat-check tool-reply     [{"raw": "...", "tools": [...]}, ...]  -> also "bad": why a call couldn't be read (tests/tool_repair_test.py)
 //   tierlm-chat-check qwen-prompt    [{"messages" (as an app sends them), "tools", "think": 0|1, "effort", "effort_lines": bool}, ...]  (tests/qwen_chat_test.py)
 //   tierlm-chat-check kept-thinking  [{"turns": [{"messages", "raw": "<the reply as the model wrote it>"}, ...], "tools",
 //                                      "messages": the next request}, ...]  -> each {"put_back": n, "prompt": Qwen4's}, one per
@@ -65,6 +66,11 @@ int main(int argc, char** argv) {
         for (const auto& r : in) {
             const auto p = agent::parse_tool_calls(r.value("raw", std::string()), r.value("tools", nlohmann::ordered_json::array()));
             std::cout << nlohmann::json({{"display", p.content}, {"calls", p.calls}}).dump() << "\n";
+        }
+    } else if (mode == "tool-reply") {                // [{"raw", "tools"}, ...] -> {"display", "calls", "bad"} (tests/tool_repair_test.py)
+        for (const auto& r : in) {
+            const auto p = agent::parse_tool_calls(r.value("raw", std::string()), r.value("tools", nlohmann::ordered_json::array()));
+            std::cout << nlohmann::json({{"display", p.content}, {"calls", p.calls}, {"bad", p.bad}}).dump() << "\n";
         }
     } else if (mode == "qwen-prompt") {
         for (const auto& c : in)

@@ -277,6 +277,12 @@ window.FIT = (() => {
   .msg.tool.applied { border-color: var(--accent); }
   .msg.tool.err { border-color: var(--danger); }
   .msg.tool .terr { color: var(--danger); margin-top: 4px; }
+  .msg.tool .tcmd { margin: 6px 0 0; padding: 6px 8px; border-radius: 6px; background: #0e1116; color: #d5d9e2; font: 12px/1.45 var(--mono);
+                    white-space: pre-wrap; word-break: break-word; }
+  .msg.tool .twarn { margin-top: 6px; padding: 6px 8px; border-radius: 6px; font-size: 12.5px; background: rgba(234, 88, 12, .12);
+                     color: var(--ink); border-left: 3px solid #ea580c; }
+  .msg.user.queued { opacity: .65; border-style: dashed; }
+  .msg.tool .timg { display: block; max-width: min(320px, 100%); max-height: 240px; margin-top: 6px; border-radius: 6px; border: 1px solid var(--line); }
   .msg.tool .tnote { color: var(--muted); margin-top: 4px; font-size: 12.5px; }
   .msg.tool details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 3px; }
   .msg.tool pre { margin: 6px 0 2px; max-height: 320px; overflow: auto; background: var(--panel-2); border-radius: 6px; padding: 8px;
@@ -300,6 +306,10 @@ window.FIT = (() => {
   #pvbody { flex: 1; min-height: 0; overflow: auto; }
   .pvbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--muted); position: sticky; top: 0; background: var(--panel); z-index: 1; flex-wrap: wrap; }
   .pvbar .grow { flex: 1; }
+  .pverr { display: inline-flex; gap: 6px; align-items: center; }
+  .pverr [data-a="show"] { color: #c2410c; }
+  .pverrlist { margin: 0; padding: 8px 12px; max-height: 30vh; overflow: auto; font: 11.5px/1.45 var(--mono); white-space: pre-wrap;
+               word-break: break-word; background: var(--panel); border-bottom: 1px solid var(--line); color: var(--ink); }
   .pvbar b { color: var(--ink); }
   .code { font-family: var(--mono); font-size: 12.5px; line-height: 1.5; border-collapse: collapse; width: 100%; }
   .code td { padding: 0 10px; white-space: pre; vertical-align: top; }
@@ -374,7 +384,10 @@ window.FIT = (() => {
   .suggest { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 12px; }
   .suggest button { font-size: 12.5px; }
   #composer { border-top: 1px solid var(--line); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
-  #input { width: 100%; resize: none; min-height: 44px; max-height: 160px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: inherit; }
+  #ingrip { height: 10px; margin: -4px 0 2px; cursor: ns-resize; touch-action: none; display: flex; align-items: center; justify-content: center; }
+  #ingrip::before { content: ""; width: 44px; height: 4px; border-radius: 2px; background: var(--line); }
+  #ingrip:hover::before, #ingrip.drag::before { background: var(--accent); }
+  #input { width: 100%; resize: none; min-height: 44px; max-height: 70vh; overflow-y: auto; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: inherit; }
   #input:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
   .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .row .grow { flex: 1; }
@@ -1082,6 +1095,15 @@ window.FIT = (() => {
           <button class="tiny" id="wspick">Choose…</button>
         </div>
         <div class="help" id="wshelp" hidden></div>
+        <div class="lrow2" id="wscmdrow" hidden>
+          <label class="chk" title="The model may ask to run a command in the workspace folder (tests, a build, a script). You see each command and choose Run, Always allow or Skip; it is stopped after 5 minutes unless the model asks for longer (at most 30)."><input type="checkbox" id="wscmd" checked> Let the model ask to run commands</label>
+        </div>
+        <div class="lrow2" id="wssandrow" hidden>
+          <label class="chk" title="On: commands can write only inside the workspace folder (on Windows they run at low integrity, as browser tabs do), and pip, npm, caches and temp files are pointed into the workspace's .tierlm folder, so installs land there. They can still read other files and use the network. Off: commands run with all your permissions."><input type="checkbox" id="wssand" checked> Keep commands in the workspace (sandbox)</label>
+        </div>
+        <div class="lrow2" id="wsshotrow" hidden>
+          <label class="chk" title="A model that reads images may open a web page it made in a hidden Edge (or Chrome), take a screenshot and look at it, with the page's console errors, to fix what's wrong. Only pages in the workspace folder."><input type="checkbox" id="wsshot" checked> Let the model screenshot its pages</label>
+        </div>
         <div class="help" id="llookhelp">Same answers, faster when the reply repeats text from the conversation (editing a file, quoting
           code): tierlm guesses the repeat and the model checks it in one pass. Works with every model.</div>
         <div class="lrow2 hostonly">
@@ -1186,6 +1208,7 @@ window.FIT = (() => {
     <div id="composer">
       <div class="chips" id="chips" hidden></div>
       <label for="input" class="sr">Message</label>
+      <div id="ingrip" title="Drag to make the message box taller or shorter (double-click: back to normal)"></div>
       <textarea id="input" rows="2" placeholder="Message the model… (Enter to send, Shift+Enter for a new line)"></textarea>
       <div class="row">
         <div class="menuwrap">
@@ -1816,7 +1839,9 @@ function addMsg(role, text, files, images) {
 }
 function setBusy(b) {
   busy = b;
-  $("send").disabled = b; $("stop").style.display = b ? "" : "none";
+  $("stop").style.display = b ? "" : "none";
+  $("send").textContent = b ? "Add" : "Send";                     // (while it works, a message waits for its next step)
+  $("send").title = b ? "Give the model this message at its next step, without stopping it" : "";
   for (const id of ["benchbtn", "newchat", "newchat2"]) $(id).disabled = b;
   showStatus();
 }
@@ -1929,6 +1954,7 @@ async function streamReply(useWs) {
     const res = await api("/api/chat", {
       method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
       body: JSON.stringify({ messages: withSystem(history), temperature: +$("temp").value, max_tokens: maxTokens(), workspace: useWs,
+                             commands: useWs && $("wscmd").checked, screenshots: useWs && $("wsshot").checked,
         chat_id: chatFiles && curChat ? curChat.id : undefined, overflow: curChat?.autoArchive ? "archive" : undefined,
         image_tokens: +$("picdetail").value || undefined,
         top_p: +$("topp").value, top_k: +$("topk").value, min_p: +$("minp").value, repeat_penalty: +$("rpen").value, presence_penalty: +$("ppen").value }),
@@ -2011,11 +2037,34 @@ async function streamReply(useWs) {
   }
   return { reply, meta, done: doneEv, recall, failed };
 }
+// Messages sent while the model is working (0.9.9): shown at once, marked as waiting, and given to the model at its
+// next step (after the tools it asked for have run), or as the next message when its reply ends, without stopping it.
+let pending = [];
+function queueMessage(text) {
+  const d = addMsg("user", text);
+  d.classList.add("queued");
+  const n = document.createElement("span"); n.className = "meta"; n.textContent = "Waiting for the model's next step…"; d.appendChild(n);
+  pending.push({ text, el: d, note: n });
+  $("input").value = ""; sizeInput();
+  $("messages").scrollTop = $("messages").scrollHeight;
+}
+// The waiting messages into the conversation (true if there were any)
+function deliverPending() {
+  if (!pending.length) return false;
+  for (const p of pending) {
+    history.push({ role: "user", content: p.text, time: Date.now() });
+    p.el.classList.remove("queued"); p.note.remove();
+    $("messages").appendChild(p.el);             // (after the steps it now follows, where the model reads it)
+  }
+  pending = [];
+  return true;
+}
 async function send(text) {
   text = (text ?? $("input").value).trim();
+  if (busy && text && !attached.length && controller) { queueMessage(text); return; }
   if ((!text && !attached.length) || busy) return;
   if (consoleWide) setConsoleWide(false);
-  $("input").value = "";
+  $("input").value = ""; sizeInput();
   const files = attached.filter(f => !f.image).map(f => ({ name: f.name, size: f.size }));
   const images = attached.filter(f => f.image).map(f => f.image);    // images: sent as images, every turn
   const content = withFiles(text, attached);                          // the model gets the files' text with the message
@@ -2041,6 +2090,7 @@ async function runTurn() {
   // results go back, and the model carries on, until it answers without a tool call.
   const useWs = wsOn();
   let toolless = false;                           // the model wrote a tool call though this chat gives it no tools
+  let nudged = false;                             // asked once this turn to write an unreadable tool call again
   for (let round = 0; ; ++round) {
     const r = await streamReply(useWs);
     const calls = r.done?.tool_calls || [];
@@ -2048,7 +2098,8 @@ async function runTurn() {
     if (r.reply || calls.length) {
       // Sent back as the model wrote it (call included), so tierlm reuses its cache; harmony models get the calls
       // separately and their template writes them.
-      const raw = calls.length && info.chat_format !== "harmony" && r.done.raw !== undefined ? r.done.raw : r.reply;
+      // (an unreadable call too, so the model sees what it wrote when asked to write it again)
+      const raw = (calls.length || r.done?.tool_error) && info.chat_format !== "harmony" && r.done.raw !== undefined ? r.done.raw : r.reply;
       const m = { role: "assistant", content: raw, meta: r.meta, time: Date.now() };
       if (calls.length) m.tool_calls = calls;
       if (r.recall?.length) m.recall = r.recall;
@@ -2060,8 +2111,21 @@ async function runTurn() {
       if (r.failed) {
         [...$("messages").querySelectorAll(".msg.user")].pop()?.remove();
         const t = m.shown ?? (typeof m.content === "string" ? m.content : "");
-        if (t && !$("input").value) $("input").value = t;
+        if (t && !$("input").value) { $("input").value = t; sizeInput(); }
       }
+    }
+    // A tool call the model wrote but tierlm couldn't read (0.9.9): small models slip on the format now and then, and
+    // the reply just stopped there. It is asked once to write the call again; the chat shows a note, not a message.
+    if (useWs && !calls.length && r.done?.tool_error && !nudged && r.meta !== "stopped" && controller && round < 24) {
+      nudged = true;
+      const why = r.done.tool_error;
+      const note = "The model's tool call couldn't be read (" + why + "). Asked it to write the call again.";
+      addMsg("note", note);
+      history.push({ role: "user", auto: true, shown: note, time: Date.now(),
+                     content: "Your tool call couldn't be read: " + why + ". Write the tool call again, exactly in the format " +
+                              "the instructions give, with valid JSON where they use JSON." });
+      saveChat();
+      continue;
     }
     saveChat();
     if (!calls.length || r.meta === "stopped" || !controller) break;
@@ -2069,8 +2133,11 @@ async function runTurn() {
     for (const c of calls) {
       const result = stopped ? "Not run: the user stopped." : await runTool(c);
       if (result === null) stopped = true;
-      history.push({ role: "tool", name: c.name, content: result ?? "Not run: the user stopped.", time: Date.now() });
+      if (result && typeof result === "object")    // (an image the model asked to see)
+        history.push({ role: "tool", name: c.name, content: result.text, images: [result.image], time: Date.now() });
+      else history.push({ role: "tool", name: c.name, content: result ?? "Not run: the user stopped.", time: Date.now() });
     }
+    if (!stopped) deliverPending();              // (what you added while it worked: read with the tools' results)
     saveChat();
     if (stopped) break;
     if (round >= 24) { addMsg("error", "⚠ Stopped after 25 rounds of tool use. Send a message to let the model continue."); break; }
@@ -2082,6 +2149,11 @@ async function runTurn() {
   autoPreview();
   if (lastFull) { const why = lastFull; lastFull = null; showContextFull(why); }
   if (toolless && ws.available) showNoTools();
+  if (pending.length) {                          // added after its last step: the next message, sent now
+    const ps = pending; pending = [];
+    for (const p of ps) p.el.remove();
+    send(ps.map(p => p.text).join("\n\n"));
+  }
 }
 // Whether a reply ends in a tool call (in a chat that gives the model none): a call on a line of its own, outside code
 // blocks and `code`, after which the reply ends. A reply that only talks about tool calls (explaining a chat format,
@@ -2415,6 +2487,29 @@ function updateHits() {
 $("send").onclick = () => send();
 $("stop").onclick = () => controller?.abort();
 $("input").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
+// The message box (0.9.9): grows with what's typed, up to half the window, and its grip (above it) sets the height it
+// never goes below, kept per browser; double-click the grip to go back to normal.
+let inputFloor = 0;
+try { inputFloor = +localStorage.getItem("tierlm.inputh") || 0; } catch (e) {}
+function sizeInput() {
+  const el = $("input");
+  el.style.height = "auto";
+  const want = Math.min(el.scrollHeight + 2, Math.round(innerHeight * 0.5));
+  el.style.height = Math.max(inputFloor, want, 44) + "px";
+}
+$("input").addEventListener("input", sizeInput);
+$("input").addEventListener("focus", sizeInput);
+addEventListener("resize", sizeInput);
+$("ingrip").addEventListener("pointerdown", e => {
+  const g = $("ingrip"), y0 = e.clientY, h0 = $("input").getBoundingClientRect().height;
+  g.classList.add("drag"); g.setPointerCapture(e.pointerId);
+  const move = ev => { inputFloor = Math.max(44, Math.min(Math.round(innerHeight * 0.7), h0 + (y0 - ev.clientY))); $("input").style.height = inputFloor + "px"; };
+  const up = () => { g.classList.remove("drag"); g.removeEventListener("pointermove", move); g.removeEventListener("pointerup", up);
+    try { localStorage.setItem("tierlm.inputh", String(inputFloor)); } catch (e) {} };
+  g.addEventListener("pointermove", move); g.addEventListener("pointerup", up);
+});
+$("ingrip").addEventListener("dblclick", () => { inputFloor = 0; try { localStorage.removeItem("tierlm.inputh"); } catch (e) {} sizeInput(); });
+sizeInput();
 document.querySelectorAll(".suggest button").forEach(b => b.onclick = () => send(b.dataset.q));
 $("temp").oninput = () => $("tempv").textContent = (+$("temp").value).toFixed(2);
 // Reply length steps; the last one means no limit (the reply ends when the model is done or the context is full).
@@ -3113,14 +3208,67 @@ const PV_CSP_RUN = `<meta http-equiv="Content-Security-Policy" content="default-
 // memory, for as long as the preview shows it)
 const PV_STORE = `<script>(function(){function S(){var d={};return{getItem:function(k){return k in d?d[k]:null},setItem:function(k,v){d[k]=String(v)},removeItem:function(k){delete d[k]},clear:function(){d={}},key:function(i){return Object.keys(d)[i]||null},get length(){return Object.keys(d).length}}}` +
   `["localStorage","sessionStorage"].forEach(function(n){try{window[n].length}catch(e){try{Object.defineProperty(window,n,{value:S(),configurable:true})}catch(e2){}}})})()<\/script>`;
+// (0.9.9) With scripts running, the page's errors come back here: uncaught errors, failed promises, console.error,
+// files that wouldn't load and addresses the preview blocked. They show in the preview's header with a button that
+// asks the model to fix them. All on one line, so the page's line numbers stay its own.
+const PV_ERR = `<script>(function(){var n=0;function p(k,m,l){if(n++>=40)return;try{parent.postMessage({tierlmPv:1,k:k,m:String(m).slice(0,600),l:l||0},"*")}catch(e){}}` +
+  `addEventListener("error",function(e){var t=e.target;if(t&&t!==window&&(t.src||t.href)){p("load","Couldn't load "+(t.src||t.href));return}` +
+  `p("error",(e.message&&e.message!=="Script error."?e.message:"An error in a script from another site (the browser gives no details)")+(e.error&&e.error.stack?"\\n"+String(e.error.stack).split("\\n").slice(1,4).join("\\n"):""),e.lineno)},true);` +
+  `addEventListener("unhandledrejection",function(e){var r=e.reason;p("promise","Unhandled promise rejection: "+(r&&r.message?r.message:String(r)))});` +
+  `addEventListener("securitypolicyviolation",function(e){p("blocked","The preview blocked "+(e.blockedURI||"something")+" ("+e.effectiveDirective+")",e.lineNumber)});` +
+  `var ce=console.error;console.error=function(){try{p("console","console.error: "+Array.prototype.map.call(arguments,function(a){try{return a&&a.message?a.message:typeof a==="object"?JSON.stringify(a):String(a)}catch(x){return String(a)}}).join(" "))}catch(x){}return ce.apply(console,arguments)}})()<\/script>`;
 function pvRuns() { return $("pvjs").checked; }
+// A page's errors (PV_ERR), kept on its frame and shown in the bar above it.
+window.addEventListener("message", e => {
+  const d = e.data;
+  if (!d || d.tierlmPv !== 1 || typeof d.m !== "string") return;
+  const f = [...document.querySelectorAll("iframe.pvframe")].find(x => x.contentWindow === e.source);
+  if (!f) return;
+  const line = (d.l > 1 ? "line " + d.l + ": " : "") + d.m;
+  f._errs = f._errs || [];
+  if (f._errs.includes(line) || f._errs.length >= 20) return;
+  const url = d.k === "blocked" || d.k === "load" ? (d.m.match(/https?:\/\/\S+|data:\S{0,40}|blob:\S+/) || [])[0] : null;
+  const same = url ? f._errs.findIndex(x => x.includes(url)) : -1;    // (a file blocked: one line, saying the preview blocked it)
+  if (same >= 0) { if (d.k === "blocked") f._errs[same] = line; }
+  else f._errs.push(line);
+  pvErrBar(f);
+});
+function pvErrBar(f) {
+  const bar = f.parentElement?.querySelector(".pvbar");
+  if (!bar) return;
+  let box = bar.querySelector(".pverr");
+  if (!box) {
+    box = document.createElement("span"); box.className = "pverr";
+    box.innerHTML = `<button class="tiny ghost" data-a="show"></button><button class="tiny primary" data-a="fix">Ask the model to fix</button>`;
+    const g = bar.querySelector(".grow"); if (g) g.after(box); else bar.appendChild(box);
+    box.querySelector('[data-a="show"]').onclick = () => {
+      let l = bar.nextElementSibling?.classList.contains("pverrlist") ? bar.nextElementSibling : null;
+      if (l) { l.remove(); return; }
+      l = document.createElement("pre"); l.className = "pverrlist"; l.textContent = f._errs.join("\n\n"); bar.after(l);
+    };
+    box.querySelector('[data-a="fix"]').onclick = () => pvAskFix(f);
+  }
+  const n = f._errs.length;
+  box.querySelector('[data-a="show"]').textContent = "⚠ " + n + (n === 1 ? " error" : " errors");
+  const l = bar.nextElementSibling; if (l?.classList.contains("pverrlist")) l.textContent = f._errs.join("\n\n");
+}
+function pvAskFix(f) {
+  const title = pvTabs.find(t => t.key === pvCur)?.title || "the page";
+  const blocked = f._errs.some(x => /The preview blocked|Couldn't load/.test(x));
+  const text = "When I open " + title + " in the preview, it shows these errors:\n\n```\n" + f._errs.join("\n\n") + "\n```\n\n" +
+    (blocked ? "(The preview only loads scripts, styles and fonts from these sites: " + PV_LIBS.replace(/https:\/\//g, "").split(" ").join(", ") +
+               ". It can't load other addresses or files from this computer.)\n\n" : "") +
+    "Please fix them.";
+  if (busy) { $("input").value = text; $("input").focus(); return; }
+  send(text);
+}
 // A previewed page in its frame: drawn only, or with its scripts running (see PV_CSP_RUN).
 function pvFrame(html) {
   const f = document.createElement("iframe"); f.className = "pvframe";
   const run = pvRuns();
   f.setAttribute("sandbox", run ? "allow-scripts allow-pointer-lock" : "");
   if (run) f.setAttribute("allow", "fullscreen");
-  f.srcdoc = (run ? PV_CSP_RUN + PV_STORE : PV_CSP) + html;
+  f.srcdoc = (run ? PV_CSP_RUN + PV_STORE + PV_ERR : PV_CSP) + html;
   return f;
 }
 function resetConversation() {
@@ -3398,14 +3546,14 @@ const wsHeaders = { "Content-Type": "application/json", "X-Tierlm-Workspace": "1
 const wsOn = () => ws.available && ws.exists && $("wson").checked;
 async function loadWorkspace() {
   try { ws = await (await api("/api/workspace")).json(); } catch (e) { ws = { available: false }; }
-  $("wsrow").hidden = $("wshelp").hidden = !ws.available;
+  $("wsrow").hidden = $("wshelp").hidden = $("wscmdrow").hidden = $("wssandrow").hidden = $("wsshotrow").hidden = !ws.available;
   $("wsfolder").textContent = ws.folder || "No folder chosen";
   $("wsfolder").title = ws.folder || "";
   $("wson").disabled = !ws.folder || !ws.exists;
   $("wson").checked = !$("wson").disabled && !!curChat?.workspace && curChat.workspace === ws.folder;
   $("wshelp").textContent = !ws.folder ? "Choose a project folder to let the model read its files and suggest changes. You approve every change."
     : !ws.exists ? "That folder doesn't exist any more: choose it again."
-    : "The model can list, read and search the files in this folder, and suggest changes that you see as a diff and approve. Nothing runs, nothing outside the folder.";
+    : "The model can list, read and search the files in this folder, and suggest changes that you see as a diff and approve. The model's own tools can't read or write outside the folder; commands (below) run only when you click Run, and with the sandbox on they can write only inside it.";
   renderChips();
 }
 async function setWorkspace(folder) {
@@ -3501,6 +3649,8 @@ function renderChips() {
   };
   if (wsOn()) chip("folder", "Folder: " + ws.folder.split(/[\\/]/).filter(Boolean).pop(), "", "Stop working in this folder",
                    () => { $("wson").checked = false; $("wson").onchange(); });
+  if (wsOn() && curChat?.autoApply) chip("folder", "Applying changes automatically", "", "Ask before each change again",
+                   () => { delete curChat.autoApply; saveChat(); renderChips(); });
   attached.forEach((a, i) => chip(a.image ? "pic" : "", a.name, a.image ? a.w + "×" + a.h : fmtSize(a.size), "Remove " + a.name, () => { attached.splice(i, 1); renderChips(); }, a.image));
   box.hidden = !box.children.length;
 }
@@ -3557,9 +3707,9 @@ $("chat").addEventListener("dragover", e => { if ([...e.dataTransfer.types].incl
 $("chat").addEventListener("dragleave", e => { if (!e.relatedTarget || !$("chat").contains(e.relatedTarget)) $("chat").classList.remove("dropping"); });
 $("chat").addEventListener("drop", e => { if (!e.dataTransfer.files.length) return; e.preventDefault(); $("chat").classList.remove("dropping"); addFiles([...e.dataTransfer.files]); });
 $("input").addEventListener("paste", e => { const fs = [...(e.clipboardData?.files || [])]; if (fs.length) { e.preventDefault(); addFiles(fs); } });   // (screenshots too)
-async function wsTool(name, args, apply = false, hash = "") {
+async function wsTool(name, args, apply = false, hash = "", extra = {}) {
   try {
-    const r = await api("/api/workspace/tool", { method: "POST", headers: wsHeaders, body: JSON.stringify({ name, arguments: args, apply, hash }) });
+    const r = await api("/api/workspace/tool", { method: "POST", headers: wsHeaders, body: JSON.stringify({ name, arguments: args, apply, hash, ...extra }) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) return { error: j.error?.message || r.statusText };
     return j;
@@ -3571,6 +3721,9 @@ const toolLabel = (name, a) => ({
   search_files: "Searched for “" + (a.query || "") + "”" + (a.path ? " in " + a.path : ""),
   write_file: "Write " + (a.path || "?"),
   edit_file: "Edit " + (a.path || "?"),
+  view_image: "Looked at " + (a.path || "?"),
+  run_command: "Run a command",
+  screenshot_page: "Screenshot of " + (a.path || "?"),
 })[name] || name;
 // A tool card in the chat: what the model asked for, and what came back.
 function toolCard(name, args) {
@@ -3833,6 +3986,12 @@ if (new URLSearchParams(location.search).has("models")) {            // Get mode
 try { if (localStorage.getItem("tierlm.pvauto") === "0") $("pvauto").checked = false; } catch (e) {}
 $("pvauto").onchange = () => { try { localStorage.setItem("tierlm.pvauto", $("pvauto").checked ? "1" : "0"); } catch (e) {} };
 try { if (localStorage.getItem("tierlm.pvjs") === "0") $("pvjs").checked = false; } catch (e) {}
+try { if (localStorage.getItem("tierlm.wscmd") === "0") $("wscmd").checked = false; } catch (e) {}
+$("wscmd").onchange = () => { try { localStorage.setItem("tierlm.wscmd", $("wscmd").checked ? "1" : "0"); } catch (e) {} };
+try { if (localStorage.getItem("tierlm.wsshot") === "0") $("wsshot").checked = false; } catch (e) {}
+try { if (localStorage.getItem("tierlm.wssand") === "0") $("wssand").checked = false; } catch (e) {}
+$("wssand").onchange = () => { try { localStorage.setItem("tierlm.wssand", $("wssand").checked ? "1" : "0"); } catch (e) {} };
+$("wsshot").onchange = () => { try { localStorage.setItem("tierlm.wsshot", $("wsshot").checked ? "1" : "0"); } catch (e) {} };
 $("pvjs").onchange = () => { try { localStorage.setItem("tierlm.pvjs", $("pvjs").checked ? "1" : "0"); } catch (e) {} if (pvCur) pvRender(); };
 let pagePath = null;                            // a web page the model saved in the workspace during this turn
 function autoPreview() {
@@ -4058,22 +4217,42 @@ async function runTool(call) {
     const e = document.createElement("div"); e.className = "terr"; e.textContent = r.error; card.append(e);
     return "Error: " + r.error;
   }
+  if (r.confirm && name === "run_command") return runCommand(card, args, r.command);
+  if (r.image) {                                 // view_image, screenshot_page: the picture goes back with the result, as an attached one does
+    cardOutput(card, r.result || "");
+    const im = document.createElement("img"); im.className = "timg"; im.alt = args.path || ""; im.src = r.image; card.append(im);
+    return { text: r.result || "", image: r.image };
+  }
   if (!changes) { cardOutput(card, r.result || ""); return r.result || ""; }
-  // A change: show the diff, wait for Apply or Skip (or Stop)
+  // A change: show the diff, wait for Apply or Skip (or Stop). With "Apply all in this chat" chosen (0.9.9), it is
+  // made at once: the diff still shows in the chat, and the chip above the box turns it off.
   cardDiff(card, r.diff || "");
+  if (curChat?.autoApply) {
+    const note = document.createElement("div"); note.className = "tnote"; card.append(note);
+    const done = await wsTool(name, args, true, r.hash);
+    if (done.error) { card.classList.add("err"); note.textContent = done.error; return "Error: " + done.error; }
+    note.textContent = done.result + " (applied automatically)"; card.classList.add("applied");
+    if (/\.(html?|svg)$/i.test(r.path || "")) pagePath = r.path;
+    $("messages").scrollTop = $("messages").scrollHeight;
+    return done.result + " The user approved it.";
+  }
   const row = document.createElement("div"); row.className = "row";
   const apply = document.createElement("button"); apply.className = "tiny primary"; apply.textContent = r.created ? "Create file" : "Apply change";
+  const all = document.createElement("button"); all.className = "tiny"; all.textContent = "Apply all in this chat";
+  all.title = "Make this change, and the model's next changes in this chat without asking (the chip above the message box turns it off)";
   const skip = document.createElement("button"); skip.className = "tiny"; skip.textContent = "Skip";
-  row.append(apply, skip); card.append(row);
+  row.append(apply, all, skip); card.append(row);
   $("messages").scrollTop = $("messages").scrollHeight;
   let setState = null;
   const choice = await new Promise(res => {
     apply.onclick = () => res("apply"); skip.onclick = () => res("skip");
+    all.onclick = () => { if (curChat) { curChat.autoApply = true; saveChat(); renderChips(); } res("apply"); };
     controller?.signal.addEventListener("abort", () => res("stop"), { once: true });
     // The whole file, before and after, beside the chat (when the server sent them: not for very big files).
     if (r.after !== undefined) {
       const sbs = document.createElement("button"); sbs.className = "tiny ghost"; sbs.textContent = "Side by side";
-      const open = () => { setState = previewChange("chg:" + r.path + ":" + r.hash, r.path, r.before || "", r.after, r.created, res); };
+      // (one tab per file: each new change to it takes the place of the last)
+      const open = () => { setState = previewChange("chg:" + r.path, r.path, r.before || "", r.after, r.created, res); };
       sbs.onclick = open; row.append(sbs); open();
     }
   });
@@ -4089,13 +4268,63 @@ async function runTool(call) {
   if (/\.(html?|svg)$/i.test(r.path || "")) pagePath = r.path;     // a web page saved: shown as the page after the reply
   return done.result + " The user approved it.";
 }
+// run_command (0.9.9): the command, and Run / Always allow / Skip. "Always allow" is for that exact command in this
+// chat (kept with it); nothing runs without one of the two. The output shows in the card and goes to the model.
+// A command that installs or downloads software (pip, npm, winget, curl...): said plainly on its card, since
+// antivirus may scan, slow or block it, and company security tools may flag a program starting installs.
+const INSTALLS = /\b(pip3?|uv|poetry|conda|mamba)\s+(install|add)\b|\bpython3?\s+-m\s+pip\s+install\b|\b(npm|pnpm|yarn|bun)\s+(i|install|add)\b|\bnpx\b|\b(winget|choco|scoop)\s+install\b|\bapt(-get)?\s+install\b|\bbrew\s+install\b|\bcargo\s+install\b|\bgo\s+install\b|\bgem\s+install\b|\b(curl|wget|Invoke-WebRequest|iwr|irm|Invoke-RestMethod|bitsadmin|certutil)\b/i;
+async function runCommand(card, args, command) {
+  const box = document.createElement("pre"); box.className = "tcmd"; box.textContent = command; card.append(box);
+  if (INSTALLS.test(command)) {
+    const w = document.createElement("div"); w.className = "twarn";
+    w.textContent = "This installs or downloads software from the internet. Your antivirus may scan it, slow it down or block it, " +
+      "and company security tools may flag it. Run it only if you trust where it comes from." +
+      ($("wssand").checked ? " (Sandbox on: it lands in this folder's .tierlm.)" : " (Sandbox off: it can install anywhere you can.)");
+    card.append(w);
+  }
+  const allowed = curChat?.allowCmds || [];
+  let choice = allowed.includes(command) ? "run" : null;
+  if (!choice) {
+    const row = document.createElement("div"); row.className = "row";
+    const run = document.createElement("button"); run.className = "tiny primary"; run.textContent = "Run";
+    const always = document.createElement("button"); always.className = "tiny"; always.textContent = "Always allow";
+    always.title = "Run it, and run this exact command again without asking, in this chat";
+    const skip = document.createElement("button"); skip.className = "tiny"; skip.textContent = "Skip";
+    row.append(run, always, skip); card.append(row);
+    $("messages").scrollTop = $("messages").scrollHeight;
+    choice = await new Promise(res => {
+      run.onclick = () => res("run"); always.onclick = () => res("always"); skip.onclick = () => res("skip");
+      controller?.signal.addEventListener("abort", () => res("stop"), { once: true });
+    });
+    row.remove();
+    if (choice === "always" && curChat) { curChat.allowCmds = [...allowed, command]; choice = "run"; }
+  }
+  const note = document.createElement("div"); note.className = "tnote"; card.append(note);
+  if (choice === "stop") { note.textContent = "Not run (stopped)"; return null; }
+  if (choice === "skip") { note.textContent = "Skipped"; return "The user chose not to run this command."; }
+  note.textContent = "Running…";
+  // (Stop stops the command too)
+  const onStop = () => api("/api/workspace/cancel", { method: "POST", headers: wsHeaders, body: "{}" }).catch(() => {});
+  controller?.signal.addEventListener("abort", onStop, { once: true });
+  const done = await wsTool("run_command", args, true, "", { sandbox: $("wssand").checked });
+  controller?.signal.removeEventListener("abort", onStop);
+  if (done.error) { card.classList.add("err"); note.textContent = done.error; return "Error: " + done.error; }
+  note.remove();
+  cardOutput(card, done.result || "");
+  if (done.exit_code !== 0) card.classList.add("err");
+  return done.result || "";
+}
 // A tool result in a saved chat
 function renderToolMsg(m, prevCall) {
   const card = toolCard(m.name || prevCall?.name || "tool", prevCall?.arguments || {});
   const t = m.content || "";
+  if ((m.name || prevCall?.name) === "run_command" && prevCall?.arguments?.command) {
+    const box = document.createElement("pre"); box.className = "tcmd"; box.textContent = prevCall.arguments.command; card.append(box);
+  }
   if (t.startsWith("Error:")) { card.classList.add("err"); const e = document.createElement("div"); e.className = "terr"; e.textContent = t.slice(7); card.append(e); }
   else if (/^(Changed|Created) /.test(t) || t.startsWith("The user chose") || t.startsWith("Not run")) { const n = document.createElement("div"); n.className = "tnote"; n.textContent = t; card.append(n); }
   else cardOutput(card, t);
+  if (m.images?.[0]) { const im = document.createElement("img"); im.className = "timg"; im.alt = ""; im.src = m.images[0]; card.append(im); }
 }
 
 // ---------- console ----------
@@ -4284,7 +4513,8 @@ function renderHistory() {
     else {
       calls = (m.tool_calls || []).slice();
       if (!(m.role === "assistant" && m.tool_calls && !stripCalls(m.content).trim())) {
-        const d = addMsg(m.role, m.role === "user" && m.shown !== undefined ? m.shown : m.content, m.files, m.images);
+        const d = m.auto ? addMsg("note", m.shown) :    // (a message tierlm sent for you, e.g. asking for a tool call again)
+                  addMsg(m.role, m.role === "user" && m.shown !== undefined ? m.shown : m.content, m.files, m.images);
         if (m.meta) { const s = document.createElement("span"); s.className = "meta"; s.textContent = m.meta; d.appendChild(s); }
         if (m.recall?.length) d.appendChild(recallLine(m.recall));
       }
@@ -4308,7 +4538,9 @@ async function openChat(c) {
   let msgs = c.messages;
   if (chatFiles) {
     try { const full = await (await chatApi("/api/chats/" + c.id)).json(); msgs = full.messages; c.summary = full.summary; c.autoArchive = full.autoArchive;
-          if (full.workspace) c.workspace = full.workspace; else delete c.workspace; }
+          if (full.workspace) c.workspace = full.workspace; else delete c.workspace;
+          if (full.autoApply) c.autoApply = true; else delete c.autoApply;            // (0.9.9: "Apply all in this chat")
+          if (Array.isArray(full.allowCmds)) c.allowCmds = full.allowCmds; else delete c.allowCmds; }
     catch (e) { addMsg("error", "⚠ Couldn't open that chat: " + e.message); return; }
   }
   curChat = c; history = (Array.isArray(msgs) ? msgs : []).map(m => ({ ...m }));

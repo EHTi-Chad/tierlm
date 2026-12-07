@@ -247,6 +247,24 @@ with the model). **Model info** shows **Reads images: yes** when it's loaded. At
 into the chat; apps send them through the API as with OpenAI. Other models read text only, and say so when given a
 image. PDFs aren't read yet: turn their pages into images first (your document tools may already do that).
 
+**Can several models share one vision file?**
+Yes (0.9.9). tierlm looks for a model's `mmproj` file in its own folder first, then in the folders above it (up to
+your models folder), then in any folder named with "vision" or "mmproj" beside those. Two ways to keep one copy:
+
+```
+Models\Qwen3.6-35B-A3B\mmproj-F16.gguf          one copy for the quants below it
+Models\Qwen3.6-35B-A3B\Q4_K_M\Qwen3.6-35B-A3B-Q4_K_M.gguf
+Models\Qwen3.6-35B-A3B\Q8_0\Qwen3.6-35B-A3B-Q8_0.gguf
+
+Models\vision\mmproj-Qwen3.6-35B-A3B-F16.gguf    one folder for every model's eyes
+Models\vision\mmproj-Qwen3.5-9B-F16.gguf
+```
+
+In a shared folder like `Models\vision`, the file's name has to start with the model's (`mmproj-Qwen3.6-35B-A3B-...`
+for `Qwen3.6-35B-A3B-...`), so tierlm can tell which model it belongs to; a name like `mmproj-F16.gguf` is only
+used from the folder just above the model's. A file also has to match the model's width, so another model's eyes
+are never used by mistake. `TIERLM_VISION_SHARED=0` looks in the model's own folder only.
+
 **How does tierlm choose between my GPU and CPU?**
 Automatically. It uses a dedicated GPU if the model fits in its memory, then integrated graphics, then the CPU
 (the one marked **Will be used**). If a laptop has both Intel and NVIDIA graphics, the NVIDIA one is used. To

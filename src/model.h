@@ -587,6 +587,8 @@ private:
                  std::vector<int32_t>* routing, const std::vector<SeqGroup>* groups);
     Graph build_mtp(int n_tok, int n_past, std::vector<uint8_t>* mem = nullptr, bool images = false);
     void mtp_pick_nodes(ggml_context* c, Graph& g);              // (the draft block's best token, on the GPU)
+    // Every GPU in use is CUDA (or there is none: the CPU): their unary ops take strided views (see hc_read)
+    bool strided_views_ok() const;
     void* pending_ = nullptr;                    // Graph of the last undoable batch, until accept()
     // Live hot experts: per split layer, which expert each VRAM slot holds and how much each is wanted.
     struct LivePart { ggml_tensor *hot, *cold; };   // an expert tensor's VRAM part and its RAM part (the rest)
