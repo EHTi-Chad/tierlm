@@ -279,6 +279,8 @@ window.FIT = (() => {
   .msg.tool .terr { color: var(--danger); margin-top: 4px; }
   .msg.tool .tcmd { margin: 6px 0 0; padding: 6px 8px; border-radius: 6px; background: #0e1116; color: #d5d9e2; font: 12px/1.45 var(--mono);
                     white-space: pre-wrap; word-break: break-word; }
+  .msg.tool .twarn { margin-top: 6px; padding: 6px 8px; border-radius: 6px; font-size: 12.5px; background: rgba(234, 88, 12, .12);
+                     color: var(--ink); border-left: 3px solid #ea580c; }
   .msg.user.queued { opacity: .65; border-style: dashed; }
   .msg.tool .timg { display: block; max-width: min(320px, 100%); max-height: 240px; margin-top: 6px; border-radius: 6px; border: 1px solid var(--line); }
   .msg.tool .tnote { color: var(--muted); margin-top: 4px; font-size: 12.5px; }
@@ -4252,8 +4254,18 @@ async function runTool(call) {
 }
 // run_command (0.9.9): the command, and Run / Always allow / Skip. "Always allow" is for that exact command in this
 // chat (kept with it); nothing runs without one of the two. The output shows in the card and goes to the model.
+// A command that installs or downloads software (pip, npm, winget, curl...): said plainly on its card, since
+// antivirus may scan, slow or block it, and company security tools may flag a program starting installs.
+const INSTALLS = /\b(pip3?|uv|poetry|conda|mamba)\s+(install|add)\b|\bpython3?\s+-m\s+pip\s+install\b|\b(npm|pnpm|yarn|bun)\s+(i|install|add)\b|\bnpx\b|\b(winget|choco|scoop)\s+install\b|\bapt(-get)?\s+install\b|\bbrew\s+install\b|\bcargo\s+install\b|\bgo\s+install\b|\bgem\s+install\b|\b(curl|wget|Invoke-WebRequest|iwr|irm|Invoke-RestMethod|bitsadmin|certutil)\b/i;
 async function runCommand(card, args, command) {
   const box = document.createElement("pre"); box.className = "tcmd"; box.textContent = command; card.append(box);
+  if (INSTALLS.test(command)) {
+    const w = document.createElement("div"); w.className = "twarn";
+    w.textContent = "This installs or downloads software from the internet. Your antivirus may scan it, slow it down or block it, " +
+      "and company security tools may flag it. Run it only if you trust where it comes from." +
+      ($("wssand").checked ? " (Sandbox on: it lands in this folder's .tierlm.)" : " (Sandbox off: it can install anywhere you can.)");
+    card.append(w);
+  }
   const allowed = curChat?.allowCmds || [];
   let choice = allowed.includes(command) ? "run" : null;
   if (!choice) {

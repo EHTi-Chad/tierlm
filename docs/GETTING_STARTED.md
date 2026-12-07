@@ -214,6 +214,10 @@ Linux and macOS only the second part applies. Turn it off for a command that has
 `TIERLM_COMMAND_SANDBOX=0`. Files moved into the workspace from elsewhere may keep their old permissions and give
 "Access is denied" to a sandboxed command: copy them in instead.
 
+A command that installs or downloads software (`pip install`, `npm install`, `npx`, `winget`, `curl` and the like)
+says so on its card: antivirus may scan it, slow it down or block it, and company security tools may flag a program
+that starts installs (tierlm isn't code-signed yet). Run those only when you trust where they come from.
+
 **Screenshots of its pages (0.9.9).** A model that reads images can open a web page it made in the folder in a
 hidden Microsoft Edge (or Chrome), let it run for a couple of seconds, look at a screenshot of it, with anything the page
 wrote to the console, and fix what's wrong, on its own. Each one shows as a card with the picture. Edge comes with
