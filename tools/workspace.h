@@ -354,6 +354,8 @@ inline json run_command(const fs::path& root, const json& a) {
     auto wide = [](const std::string& u) { int n = MultiByteToWideChar(CP_UTF8, 0, u.c_str(), -1, nullptr, 0);
                                            std::wstring w(n, L'\0'); MultiByteToWideChar(CP_UTF8, 0, u.c_str(), -1, w.data(), n); w.resize(n ? n - 1 : 0); return w; };
     std::wstring wl = wide(line), wd = root.wstring();
+    // (Python writes UTF-8 into a pipe too, not the old code page, which turns most non-English text into '?')
+    SetEnvironmentVariableW(L"PYTHONUTF8", L"1"); SetEnvironmentVariableW(L"PYTHONIOENCODING", L"utf-8");
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{}; li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if (job) SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof(li));
@@ -431,7 +433,10 @@ inline json run_command(const fs::path& root, const json& a) {
     char head[160];
     if (timed_out) std::snprintf(head, sizeof(head), "Stopped after %d seconds (the time limit); it hadn't finished.\n", limit);
     else std::snprintf(head, sizeof(head), "Exit code %d (%.1f s)\n", code, secs);
-    const std::string body = valid_utf8(clip_output(out));
+    std::string text;                                             // (Windows' line ends as plain ones)
+    text.reserve(out.size());
+    for (size_t i = 0; i < out.size(); ++i) if (!(out[i] == '\r' && i + 1 < out.size() && out[i + 1] == '\n')) text += out[i];
+    const std::string body = valid_utf8(clip_output(text));
     return {{"result", std::string(head) + (body.empty() ? "(no output)\n" : body)}, {"exit_code", timed_out ? json() : json(code)}};
 }
 
