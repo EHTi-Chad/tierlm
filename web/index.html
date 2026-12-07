@@ -3649,6 +3649,8 @@ function renderChips() {
   };
   if (wsOn()) chip("folder", "Folder: " + ws.folder.split(/[\\/]/).filter(Boolean).pop(), "", "Stop working in this folder",
                    () => { $("wson").checked = false; $("wson").onchange(); });
+  if (wsOn() && curChat?.autoApply) chip("folder", "Applying changes automatically", "", "Ask before each change again",
+                   () => { delete curChat.autoApply; saveChat(); renderChips(); });
   attached.forEach((a, i) => chip(a.image ? "pic" : "", a.name, a.image ? a.w + "×" + a.h : fmtSize(a.size), "Remove " + a.name, () => { attached.splice(i, 1); renderChips(); }, a.image));
   box.hidden = !box.children.length;
 }
@@ -4222,21 +4224,35 @@ async function runTool(call) {
     return { text: r.result || "", image: r.image };
   }
   if (!changes) { cardOutput(card, r.result || ""); return r.result || ""; }
-  // A change: show the diff, wait for Apply or Skip (or Stop)
+  // A change: show the diff, wait for Apply or Skip (or Stop). With "Apply all in this chat" chosen (0.9.9), it is
+  // made at once: the diff still shows in the chat, and the chip above the box turns it off.
   cardDiff(card, r.diff || "");
+  if (curChat?.autoApply) {
+    const note = document.createElement("div"); note.className = "tnote"; card.append(note);
+    const done = await wsTool(name, args, true, r.hash);
+    if (done.error) { card.classList.add("err"); note.textContent = done.error; return "Error: " + done.error; }
+    note.textContent = done.result + " (applied automatically)"; card.classList.add("applied");
+    if (/\.(html?|svg)$/i.test(r.path || "")) pagePath = r.path;
+    $("messages").scrollTop = $("messages").scrollHeight;
+    return done.result + " The user approved it.";
+  }
   const row = document.createElement("div"); row.className = "row";
   const apply = document.createElement("button"); apply.className = "tiny primary"; apply.textContent = r.created ? "Create file" : "Apply change";
+  const all = document.createElement("button"); all.className = "tiny"; all.textContent = "Apply all in this chat";
+  all.title = "Make this change, and the model's next changes in this chat without asking (the chip above the message box turns it off)";
   const skip = document.createElement("button"); skip.className = "tiny"; skip.textContent = "Skip";
-  row.append(apply, skip); card.append(row);
+  row.append(apply, all, skip); card.append(row);
   $("messages").scrollTop = $("messages").scrollHeight;
   let setState = null;
   const choice = await new Promise(res => {
     apply.onclick = () => res("apply"); skip.onclick = () => res("skip");
+    all.onclick = () => { if (curChat) { curChat.autoApply = true; saveChat(); renderChips(); } res("apply"); };
     controller?.signal.addEventListener("abort", () => res("stop"), { once: true });
     // The whole file, before and after, beside the chat (when the server sent them: not for very big files).
     if (r.after !== undefined) {
       const sbs = document.createElement("button"); sbs.className = "tiny ghost"; sbs.textContent = "Side by side";
-      const open = () => { setState = previewChange("chg:" + r.path + ":" + r.hash, r.path, r.before || "", r.after, r.created, res); };
+      // (one tab per file: each new change to it takes the place of the last)
+      const open = () => { setState = previewChange("chg:" + r.path, r.path, r.before || "", r.after, r.created, res); };
       sbs.onclick = open; row.append(sbs); open();
     }
   });
@@ -4522,7 +4538,9 @@ async function openChat(c) {
   let msgs = c.messages;
   if (chatFiles) {
     try { const full = await (await chatApi("/api/chats/" + c.id)).json(); msgs = full.messages; c.summary = full.summary; c.autoArchive = full.autoArchive;
-          if (full.workspace) c.workspace = full.workspace; else delete c.workspace; }
+          if (full.workspace) c.workspace = full.workspace; else delete c.workspace;
+          if (full.autoApply) c.autoApply = true; else delete c.autoApply;            // (0.9.9: "Apply all in this chat")
+          if (Array.isArray(full.allowCmds)) c.allowCmds = full.allowCmds; else delete c.allowCmds; }
     catch (e) { addMsg("error", "⚠ Couldn't open that chat: " + e.message); return; }
   }
   curChat = c; history = (Array.isArray(msgs) ? msgs : []).map(m => ({ ...m }));
