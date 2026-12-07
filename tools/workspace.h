@@ -739,6 +739,8 @@ inline json screenshot_page(const fs::path& root, const json& a) {
         std::string line = pr.out.substr(q + 3, at - q - 3);
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.find("GL Driver Message") != std::string::npos) continue;
+        // (Edge's own notes about its tracking prevention, for every library a page loads: noise, not the page's)
+        if (line.find("Tracking Prevention blocked") != std::string::npos) continue;
         const size_t src = line.rfind("\", source: ");
         std::string msg = src == std::string::npos ? line : line.substr(0, src);
         if (src != std::string::npos) {                                       // " (12)": the line
