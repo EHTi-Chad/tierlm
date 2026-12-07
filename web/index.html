@@ -269,6 +269,14 @@ window.FIT = (() => {
   .msg.user { align-self: flex-end; background: var(--user); color: var(--user-ink); border-bottom-right-radius: 4px; }
   .msg.assistant { align-self: flex-start; background: var(--panel-2); border-bottom-left-radius: 4px; }
   .msg.assistant.streaming::after { content: "▍"; color: var(--accent); animation: blink 1s steps(2) infinite; }
+  /* what the model is doing while a reply is written (0.9.10): reading, thinking, writing a file, answering */
+  .msg .live { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--muted); }
+  .msg .live b { color: var(--ink); font-weight: 600; }
+  .msg .live .dots { display: inline-flex; gap: 3px; }
+  .msg .live .dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); animation: livedot 1.2s ease-in-out infinite; }
+  .msg .live .dots i:nth-child(2) { animation-delay: .2s; } .msg .live .dots i:nth-child(3) { animation-delay: .4s; }
+  @keyframes livedot { 0%, 80%, 100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1); } }
+  @media (prefers-reduced-motion: reduce) { .msg .live .dots i { animation: none; opacity: .8; } }
   .msg .meta { display: block; margin-top: 6px; font-size: 11.5px; color: var(--faint); white-space: pre-line; }
   .msg.tool { align-self: flex-start; max-width: 92%; background: transparent; border: 1px solid var(--line); border-radius: 10px;
               padding: 7px 10px; font-size: 13px; white-space: normal; }
@@ -1956,12 +1964,44 @@ $("actclose").onclick = () => { $("actwin").hidden = true; };
 $("actwin").addEventListener("click", e => { if (e.target === $("actwin")) $("actwin").hidden = true; });
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("actwin").hidden) $("actwin").hidden = true; });
 // One reply from the model, streamed into a new bubble. Returns { reply, meta, done } (done: the "done" event).
+// What the model is doing, under the reply while it's written (0.9.10): its thinking, a file it's writing through a
+// tool call (which the chat doesn't show until it's done: a whole page can take a minute or more), a command, or the
+// answer, with how many tokens and how long. Before the first token: reading the prompt.
+function liveLine(bubble) {
+  let el = bubble.querySelector(".live");
+  if (!el) { el = document.createElement("div"); el.className = "live"; el.innerHTML = '<span class="dots"><i></i><i></i><i></i></span><span class="lt"></span>'; bubble.appendChild(el); }
+  return el.querySelector(".lt");
+}
+function liveDoing(text) {
+  const close = text.indexOf("</think>");
+  if (text.indexOf("<think>") >= 0 && close < 0) return "Thinking";
+  const after = close >= 0 ? text.slice(close + 8) : text;
+  const at = after.search(/<tool_call>|<function=/);
+  if (at < 0) return after.trim() ? "Writing the answer" : "Thinking";
+  const call = after.slice(at);
+  const name = (call.match(/<function=([\w.-]+)/) || call.match(/"name"\s*:\s*"([\w.-]+)"/) || [])[1] || "";
+  const path = ((call.match(/<parameter=path>\s*([^\n<]+)/) || call.match(/"path"\s*:\s*"([^"]+)"/) || [])[1] || "").trim();
+  const file = path ? path.split(/[\\/]/).pop() : "";
+  if (name === "write_file") return file ? "Writing " + file : "Writing a file";
+  if (name === "edit_file") return file ? "Writing a change to " + file : "Writing a change";
+  if (name === "run_command") return "Writing a command";
+  if (name === "screenshot_page") return "Asking for a screenshot";
+  return name ? "Preparing a tool call (" + name + ")" : "Preparing a tool call";
+}
 async function streamReply(useWs) {
   const bubble = addMsg("assistant", "");
   bubble.classList.add("streaming");
   let reply = "", meta = "", drawPending = false, doneEv = null, recall = null, failed = false;
   const sentAt = performance.now();
   let firstAt = 0;                                // when the first word arrived
+  let nTok = 0, liveTps = 0, nPrompt = 0;
+  const live = () => {
+    if (!bubble.classList.contains("streaming")) return;
+    const lt = liveLine(bubble), secs = Math.round((performance.now() - (firstAt || sentAt)) / 1000);
+    if (!firstAt) { lt.innerHTML = nPrompt ? "<b>Starting the reply</b> · read " + nPrompt.toLocaleString() + " tokens" : "<b>Reading your message</b> · " + secs + " s"; return; }
+    lt.innerHTML = "<b>" + esc(liveDoing(reply)) + "</b> · " + nTok.toLocaleString() + " tokens · " + secs + " s" + (liveTps ? " · " + liveTps.toFixed(1) + " tok/s" : "");
+  };
+  const liveTimer = setInterval(live, 1000);
   try {
     const res = await api("/api/chat", {
       method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
@@ -1991,11 +2031,13 @@ async function streamReply(useWs) {
           bubble.textContent = ev.ahead > 0 ? `Waiting in line: ${ev.ahead} ${ev.ahead === 1 ? "request" : "requests"} ahead of this one…`
                                             : "Waiting for another reply to finish…";
         }
-        else if (ev.type === "prompt") { if (!reply) bubble.textContent = ""; onPrompt(ev); }
+        else if (ev.type === "prompt") { if (!reply) bubble.textContent = ""; nPrompt = ev.n_prompt || ev.tokens || 0; onPrompt(ev); live(); }
         else if (ev.type === "token") {
           if (!firstAt && ev.text) firstAt = performance.now();   // (a token event with no text: the reply is still going)
           reply += ev.text; onToken(ev);
-          if (!drawPending) { drawPending = true; requestAnimationFrame(() => { drawPending = false; setReply(bubble, reply); $("messages").scrollTop = $("messages").scrollHeight; }); }
+          if (ev.text) nTok++;
+          if (ev.tps) liveTps = ev.tps;
+          if (!drawPending) { drawPending = true; requestAnimationFrame(() => { drawPending = false; setReply(bubble, reply); live(); $("messages").scrollTop = $("messages").scrollHeight; }); }
         }
         else if (ev.type === "done") {
           doneEv = ev;
@@ -2026,6 +2068,8 @@ async function streamReply(useWs) {
   }
   // The stream ended without tierlm saying the reply was done (the server stopped, or the connection dropped).
   if (!doneEv && !failed && meta !== "stopped" && lastFull !== "full" && reply.trim()) meta = "cut off: the connection to tierlm ended";
+  clearInterval(liveTimer);
+  bubble.querySelector(".live")?.remove();
   bubble.classList.remove("streaming");
   setReply(bubble, reply);
   const calls = doneEv?.tool_calls || [];
