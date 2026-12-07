@@ -3516,7 +3516,7 @@ async function loadWorkspace() {
   $("wson").checked = !$("wson").disabled && !!curChat?.workspace && curChat.workspace === ws.folder;
   $("wshelp").textContent = !ws.folder ? "Choose a project folder to let the model read its files and suggest changes. You approve every change."
     : !ws.exists ? "That folder doesn't exist any more: choose it again."
-    : "The model can list, read and search the files in this folder, and suggest changes that you see as a diff and approve. Commands run only when you click Run (below), and nothing outside the folder is touched.";
+    : "The model can list, read and search the files in this folder, and suggest changes that you see as a diff and approve. The model can't read or write outside the folder; commands (below) run only when you click Run.";
   renderChips();
 }
 async function setWorkspace(folder) {
