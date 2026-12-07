@@ -286,7 +286,13 @@ window.FIT = (() => {
   .waiting-you { outline: 2px solid var(--accent); outline-offset: 2px; }
   .waiting-you.flash { animation: wyflash .9s ease-in-out 2; }
   @keyframes wyflash { 50% { outline-color: transparent; } }
-  @media (prefers-reduced-motion: reduce) { .waiting-you.flash { animation: none; } }
+  /* once you've added a message while it waits: its buttons flash on and off until you choose one */
+  .waiting-you.alerting .row button { animation: wyblink 1s steps(1, end) infinite; }
+  @keyframes wyblink { 50% { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); } }
+  @media (prefers-reduced-motion: reduce) {
+    .waiting-you.flash { animation: none; }
+    .waiting-you.alerting .row button { animation: none; background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  }
   .msg.tool .timg { display: block; max-width: min(320px, 100%); max-height: 240px; margin-top: 6px; border-radius: 6px; border: 1px solid var(--line); }
   .msg.tool .tnote { color: var(--muted); margin-top: 4px; font-size: 12.5px; }
   .msg.tool details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 3px; }
@@ -2056,7 +2062,7 @@ function waitFor(card) {
   for (const p of pending) p.note.textContent = waitNote();
 }
 function doneWaiting(card) {
-  card.classList.remove("waiting-you", "flash");
+  card.classList.remove("waiting-you", "flash", "alerting");
   if (waitingCard === card) waitingCard = null;
   showStatus();
   for (const p of pending) p.note.textContent = waitNote();
@@ -2073,7 +2079,7 @@ function queueMessage(text) {
   pending.push({ text, el: d, note: n });
   $("input").value = ""; sizeInput();
   if (waitingCard) {
-    waitingCard.classList.remove("flash"); void waitingCard.offsetWidth; waitingCard.classList.add("flash");
+    waitingCard.classList.remove("flash"); void waitingCard.offsetWidth; waitingCard.classList.add("flash", "alerting");
     waitingCard.scrollIntoView({ block: "center", behavior: "smooth" });
   } else $("messages").scrollTop = $("messages").scrollHeight;
 }
