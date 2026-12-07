@@ -1095,6 +1095,9 @@ window.FIT = (() => {
         <div class="lrow2" id="wscmdrow" hidden>
           <label class="chk" title="The model may ask to run a command in the workspace folder (tests, a build, a script). You see each command and choose Run, Always allow or Skip; it is stopped after 5 minutes unless the model asks for longer (at most 30)."><input type="checkbox" id="wscmd" checked> Let the model ask to run commands</label>
         </div>
+        <div class="lrow2" id="wssandrow" hidden>
+          <label class="chk" title="On: commands can write only inside the workspace folder (on Windows they run at low integrity, as browser tabs do), and pip, npm, caches and temp files are pointed into the workspace's .tierlm folder, so installs land there. They can still read other files and use the network. Off: commands run with all your permissions."><input type="checkbox" id="wssand" checked> Keep commands in the workspace (sandbox)</label>
+        </div>
         <div class="lrow2" id="wsshotrow" hidden>
           <label class="chk" title="A model that reads images may open a web page it made in a hidden Edge (or Chrome), take a screenshot and look at it, with the page's console errors, to fix what's wrong. Only pages in the workspace folder."><input type="checkbox" id="wsshot" checked> Let the model screenshot its pages</label>
         </div>
@@ -3509,14 +3512,14 @@ const wsHeaders = { "Content-Type": "application/json", "X-Tierlm-Workspace": "1
 const wsOn = () => ws.available && ws.exists && $("wson").checked;
 async function loadWorkspace() {
   try { ws = await (await api("/api/workspace")).json(); } catch (e) { ws = { available: false }; }
-  $("wsrow").hidden = $("wshelp").hidden = $("wscmdrow").hidden = $("wsshotrow").hidden = !ws.available;
+  $("wsrow").hidden = $("wshelp").hidden = $("wscmdrow").hidden = $("wssandrow").hidden = $("wsshotrow").hidden = !ws.available;
   $("wsfolder").textContent = ws.folder || "No folder chosen";
   $("wsfolder").title = ws.folder || "";
   $("wson").disabled = !ws.folder || !ws.exists;
   $("wson").checked = !$("wson").disabled && !!curChat?.workspace && curChat.workspace === ws.folder;
   $("wshelp").textContent = !ws.folder ? "Choose a project folder to let the model read its files and suggest changes. You approve every change."
     : !ws.exists ? "That folder doesn't exist any more: choose it again."
-    : "The model can list, read and search the files in this folder, and suggest changes that you see as a diff and approve. The model can't read or write outside the folder; commands (below) run only when you click Run.";
+    : "The model can list, read and search the files in this folder, and suggest changes that you see as a diff and approve. The model's own tools can't read or write outside the folder; commands (below) run only when you click Run, and with the sandbox on they can write only inside it.";
   renderChips();
 }
 async function setWorkspace(folder) {
@@ -3668,9 +3671,9 @@ $("chat").addEventListener("dragover", e => { if ([...e.dataTransfer.types].incl
 $("chat").addEventListener("dragleave", e => { if (!e.relatedTarget || !$("chat").contains(e.relatedTarget)) $("chat").classList.remove("dropping"); });
 $("chat").addEventListener("drop", e => { if (!e.dataTransfer.files.length) return; e.preventDefault(); $("chat").classList.remove("dropping"); addFiles([...e.dataTransfer.files]); });
 $("input").addEventListener("paste", e => { const fs = [...(e.clipboardData?.files || [])]; if (fs.length) { e.preventDefault(); addFiles(fs); } });   // (screenshots too)
-async function wsTool(name, args, apply = false, hash = "") {
+async function wsTool(name, args, apply = false, hash = "", extra = {}) {
   try {
-    const r = await api("/api/workspace/tool", { method: "POST", headers: wsHeaders, body: JSON.stringify({ name, arguments: args, apply, hash }) });
+    const r = await api("/api/workspace/tool", { method: "POST", headers: wsHeaders, body: JSON.stringify({ name, arguments: args, apply, hash, ...extra }) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) return { error: j.error?.message || r.statusText };
     return j;
@@ -3950,6 +3953,8 @@ try { if (localStorage.getItem("tierlm.pvjs") === "0") $("pvjs").checked = false
 try { if (localStorage.getItem("tierlm.wscmd") === "0") $("wscmd").checked = false; } catch (e) {}
 $("wscmd").onchange = () => { try { localStorage.setItem("tierlm.wscmd", $("wscmd").checked ? "1" : "0"); } catch (e) {} };
 try { if (localStorage.getItem("tierlm.wsshot") === "0") $("wsshot").checked = false; } catch (e) {}
+try { if (localStorage.getItem("tierlm.wssand") === "0") $("wssand").checked = false; } catch (e) {}
+$("wssand").onchange = () => { try { localStorage.setItem("tierlm.wssand", $("wssand").checked ? "1" : "0"); } catch (e) {} };
 $("wsshot").onchange = () => { try { localStorage.setItem("tierlm.wsshot", $("wsshot").checked ? "1" : "0"); } catch (e) {} };
 $("pvjs").onchange = () => { try { localStorage.setItem("tierlm.pvjs", $("pvjs").checked ? "1" : "0"); } catch (e) {} if (pvCur) pvRender(); };
 let pagePath = null;                            // a web page the model saved in the workspace during this turn
@@ -4238,7 +4243,7 @@ async function runCommand(card, args, command) {
   if (choice === "stop") { note.textContent = "Not run (stopped)"; return null; }
   if (choice === "skip") { note.textContent = "Skipped"; return "The user chose not to run this command."; }
   note.textContent = "Running…";
-  const done = await wsTool("run_command", args, true);
+  const done = await wsTool("run_command", args, true, "", { sandbox: $("wssand").checked });
   if (done.error) { card.classList.add("err"); note.textContent = done.error; return "Error: " + done.error; }
   note.remove();
   cardOutput(card, done.result || "");

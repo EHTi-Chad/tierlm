@@ -5853,7 +5853,8 @@ int main(int argc, char** argv) {
             if (args.is_string()) args = json::parse(args.get<std::string>(), nullptr, false);
             if (!args.is_object()) throw workspace::Error("the tool's arguments are not a JSON object");
             const std::string name = body.value("name", std::string());
-            json r = workspace::run(fs::u8path(folder), name, args, body.value("apply", false), body.value("hash", std::string()));
+            json r = workspace::run(fs::u8path(folder), name, args, body.value("apply", false), body.value("hash", std::string()),
+                                    body.value("sandbox", true));                // (the page's "Keep commands in the workspace")
             if (r.contains("result") && (body.value("apply", false) || !workspace::changes_files(name)))
                 std::fprintf(stderr, "workspace: %s %s\n", name.c_str(), workspace::arg_str(args, "path").c_str());
             res.set_content(dump(r), "application/json; charset=utf-8");

@@ -22,17 +22,21 @@
 #include <vector>
 #include <chrono>
 #include <thread>
+#include <cwctype>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <sddl.h>
+#include <aclapi.h>
 #else
 #include <csignal>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/wait.h>
 #include <unistd.h>
+extern char** environ;
 #endif
 
 namespace workspace {
@@ -84,7 +88,9 @@ inline agent::ojson tools(bool vision = false, bool commands = false, bool shots
         t.push_back(fn("run_command", "Run a command in the workspace folder (cmd.exe on Windows, sh elsewhere): tests, a build, a script. "
                                       "The user sees the command and decides whether it runs. You get its exit code and output (stdout "
                                       "and stderr together). It is stopped after timeout_seconds (default 300, at most 1800). It can't "
-                                      "be typed into: use commands that don't wait for input.",
+                                      "be typed into: use commands that don't wait for input. Normally it is sandboxed: it can write only inside the "
+                                      "workspace, and installs land there (pip installs as a user package, npm -g, caches and temp files "
+                                      "go in the workspace's .tierlm folder), so install what you need without --global system changes.",
                        props({{"command", prop("string", "The command line")},
                               {"timeout_seconds", prop("integer", "Stop it after this many seconds (default 300, at most 1800)")}}),
                        oj::array({"command"})));
@@ -161,7 +167,7 @@ inline std::string slurp(const fs::path& p, size_t cap) {
 inline bool binary(const std::string& s) { const size_t z = s.find('\0'); return z != std::string::npos && z < 8192; }
 
 inline bool skip_dir(const std::string& name) {
-    static const char* skip[] = {".git", "node_modules", "__pycache__", ".venv", "venv", ".vs", ".idea", ".svn", ".hg"};
+    static const char* skip[] = {".git", "node_modules", "__pycache__", ".venv", "venv", ".vs", ".idea", ".svn", ".hg", ".tierlm"};
     for (const char* s : skip) if (name == s) return true;
     return false;
 }
@@ -346,10 +352,95 @@ inline std::string valid_utf8(const std::string& s) {
     }
     return o;
 }
+// The command sandbox (0.9.9, on unless turned off): what a command writes stays in the workspace.
+//   - Windows: the command runs at low integrity, the level Edge and Chrome give their tabs, and the workspace folder
+//     is marked writable at that level; Windows itself then refuses its writes anywhere else (your profile, Program
+//     Files, other folders, most of the registry). It can still read other files, and use the network.
+//   - everywhere: the places programs install into and keep caches in point into the workspace's .tierlm folder, so
+//     "pip install x" (as a user package there), "npm install -g x", temp files and caches land in the workspace.
+// Elsewhere than Windows only the second part applies (not enforced).
+inline std::vector<std::pair<std::string, std::string>> contained_env(const fs::path& root) {
+    std::error_code ec;
+    const fs::path t = root / ".tierlm";
+    auto dir = [&](const fs::path& d) { fs::create_directories(d, ec); return d.u8string(); };
+    std::vector<std::pair<std::string, std::string>> v = {
+        {"TEMP", dir(t / "tmp")}, {"TMP", dir(t / "tmp")}, {"TMPDIR", dir(t / "tmp")},
+        {"HOME", dir(t / "home")},
+        {"XDG_CACHE_HOME", dir(t / "home" / ".cache")}, {"XDG_CONFIG_HOME", dir(t / "home" / ".config")},
+        {"XDG_DATA_HOME", dir(t / "home" / ".local" / "share")},
+        {"PIP_CACHE_DIR", dir(t / "pip-cache")}, {"PYTHONUSERBASE", dir(t / "python")},
+        {"npm_config_cache", dir(t / "npm-cache")}, {"npm_config_prefix", dir(t / "npm-global")},
+        {"YARN_CACHE_FOLDER", dir(t / "yarn-cache")}, {"CARGO_HOME", dir(t / "cargo")}, {"GOPATH", dir(t / "go")},
+        {"PYTHONDONTWRITEBYTECODE", "1"},
+    };
+#ifdef _WIN32
+    v.push_back({"APPDATA", dir(t / "appdata" / "Roaming")});
+    v.push_back({"LOCALAPPDATA", dir(t / "appdata" / "Local")});
+#endif
+    // what's installed there can be run by name: npm's global commands, pip's user scripts, cargo's
+    std::string extra;
+    const char sep =
+#ifdef _WIN32
+        ';';
+    extra += (t / "npm-global").u8string() + sep;
+    for (const auto& e : fs::directory_iterator(t / "python", ec))                // python\Python313\Scripts
+        if (e.is_directory(ec)) extra += (e.path() / "Scripts").u8string() + sep;
+#else
+        ':';
+    extra += (t / "npm-global" / "bin").u8string() + sep + (t / "python" / "bin").u8string() + sep;
+#endif
+    extra += (t / "cargo" / "bin").u8string() + sep;
+    const char* path = std::getenv("PATH");
+    v.push_back({"PATH", extra + (path ? path : "")});
+    return v;
+}
+inline bool sandbox_on() {
+    static const bool on = !(std::getenv("TIERLM_COMMAND_SANDBOX") && std::string(std::getenv("TIERLM_COMMAND_SANDBOX")) == "0");
+    return on;
+}
+#ifdef _WIN32
+// The workspace marked writable at low integrity (its files and folders too, now and later). Done once a folder:
+// .tierlm\low-integrity marks it (moving files in from elsewhere can bring ones without it: "Access is denied").
+inline void label_low(const fs::path& root) {
+    std::error_code ec;
+    const fs::path mark = root / ".tierlm" / "low-integrity";
+    if (fs::exists(mark, ec)) return;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"S:(ML;OICI;NW;;;LW)", SDDL_REVISION_1, &sd, nullptr))
+        throw Error("couldn't prepare the workspace for sandboxed commands");
+    PACL sacl = nullptr; BOOL present = FALSE, defaulted = FALSE;
+    GetSecurityDescriptorSacl(sd, &present, &sacl, &defaulted);
+    std::wstring w = root.wstring();
+    const DWORD r = SetNamedSecurityInfoW(w.data(), SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION, nullptr, nullptr, nullptr, sacl);
+    LocalFree(sd);
+    if (r != ERROR_SUCCESS)
+        throw Error("couldn't let sandboxed commands write in the workspace (Windows error " + std::to_string(r) +
+                    "); turn off 'Keep commands in the workspace' to run it unsandboxed");
+    fs::create_directories(mark.parent_path(), ec);
+    std::ofstream(mark) << "The workspace was marked writable for tierlm's sandboxed commands (low integrity).\n";
+}
+// This process's own token, at low integrity, for the command.
+inline HANDLE low_token() {
+    HANDLE tok = nullptr, low = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_ADJUST_DEFAULT | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY, &tok)) return nullptr;
+    const BOOL dup = DuplicateTokenEx(tok, 0, nullptr, SecurityImpersonation, TokenPrimary, &low);
+    CloseHandle(tok);
+    if (!dup) return nullptr;
+    PSID sid = nullptr;
+    if (!ConvertStringSidToSidW(L"S-1-16-4096", &sid)) { CloseHandle(low); return nullptr; }   // (Low Mandatory Level)
+    TOKEN_MANDATORY_LABEL tml{};
+    tml.Label.Attributes = SE_GROUP_INTEGRITY; tml.Label.Sid = sid;
+    const BOOL ok = SetTokenInformation(low, TokenIntegrityLevel, &tml, sizeof(tml) + GetLengthSid(sid));
+    LocalFree(sid);
+    if (!ok) { CloseHandle(low); return nullptr; }
+    return low;
+}
+#endif
+
 // A command line run in `cwd` through the shell (cmd.exe /c on Windows, sh -c elsewhere), no input, output (stdout and
 // stderr together) collected, stopped with everything it started after `limit` seconds.
 struct ProcResult { std::string out; int code = -1; bool timed_out = false; double secs = 0; };
-inline ProcResult run_process(const fs::path& root, const std::string& cmd, int limit) {
+inline ProcResult run_process(const fs::path& root, const std::string& cmd, int limit, bool contain = false) {
     std::string out;
     int code = -1;
     bool timed_out = false;
@@ -369,10 +460,41 @@ inline ProcResult run_process(const fs::path& root, const std::string& cmd, int 
     std::wstring wl = wide(line), wd = root.wstring();
     // (Python writes UTF-8 into a pipe too, not the old code page, which turns most non-English text into '?')
     SetEnvironmentVariableW(L"PYTHONUTF8", L"1"); SetEnvironmentVariableW(L"PYTHONIOENCODING", L"utf-8");
+    // The sandbox: its own environment (contained_env over this one's) and a low-integrity token
+    std::wstring envblock;
+    HANDLE low = nullptr;
+    if (contain) {
+        label_low(root);
+        low = low_token();
+        if (!low) throw Error("couldn't make the sandbox for the command; turn off 'Keep commands in the workspace' to run it unsandboxed");
+        std::vector<std::pair<std::wstring, std::wstring>> env;
+        auto upper = [](std::wstring x) { for (auto& c : x) c = (wchar_t)towupper(c); return x; };
+        if (wchar_t* e = GetEnvironmentStringsW()) {
+            for (const wchar_t* q = e; *q; q += wcslen(q) + 1) {
+                const std::wstring kv = q;
+                const size_t eq = kv.find(L'=', 1);                         // (entries like "=C:=C:\" start with '=')
+                if (eq == std::wstring::npos) continue;
+                env.push_back({kv.substr(0, eq), kv.substr(eq + 1)});
+            }
+            FreeEnvironmentStringsW(e);
+        }
+        for (const auto& [k, v] : contained_env(root)) {
+            const std::wstring wk = wide(k), wv = wide(v);
+            bool found = false;
+            for (auto& [ek, ev] : env) if (upper(ek) == upper(wk)) { ev = wv; found = true; }
+            if (!found) env.push_back({wk, wv});
+        }
+        std::sort(env.begin(), env.end(), [&](const auto& x, const auto& y) { return upper(x.first) < upper(y.first); });
+        for (const auto& [k, v] : env) { envblock += k; envblock += L'='; envblock += v; envblock += L'\0'; }
+        envblock += L'\0';
+    }
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{}; li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if (job) SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof(li));
-    const BOOL ok = CreateProcessW(nullptr, wl.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, wd.c_str(), &si, &pi);
+    const BOOL ok = low ? CreateProcessAsUserW(low, nullptr, wl.data(), nullptr, nullptr, TRUE,
+                                               CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, envblock.data(), wd.c_str(), &si, &pi)
+                        : CreateProcessW(nullptr, wl.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, wd.c_str(), &si, &pi);
+    if (low) CloseHandle(low);
     CloseHandle(wr);
     if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
     if (!ok) { CloseHandle(rd); if (job) CloseHandle(job); throw Error("couldn't start the command"); }
@@ -401,6 +523,22 @@ inline ProcResult run_process(const fs::path& root, const std::string& cmd, int 
     }
     CloseHandle(rd); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); if (job) CloseHandle(job);
 #else
+    // (the environment made before the fork: nothing in the child but system calls)
+    std::vector<std::string> envs;
+    std::vector<char*> envp;
+    if (contain) {
+        const auto over = contained_env(root);
+        for (char** e = environ; e && *e; ++e) {
+            const std::string kv = *e;
+            const std::string k = kv.substr(0, kv.find('='));
+            bool replaced = false;
+            for (const auto& o : over) replaced |= o.first == k;
+            if (!replaced) envs.push_back(kv);
+        }
+        for (const auto& [k, v] : over) envs.push_back(k + "=" + v);
+        for (auto& e : envs) envp.push_back(e.data());
+        envp.push_back(nullptr);
+    }
     int fd[2];
     if (pipe(fd) != 0) throw Error("couldn't start the command (no pipe)");
     const pid_t pid = fork();
@@ -410,7 +548,9 @@ inline ProcResult run_process(const fs::path& root, const std::string& cmd, int 
         const int nul = open("/dev/null", O_RDONLY);
         dup2(nul, 0); dup2(fd[1], 1); dup2(fd[1], 2); close(fd[0]); close(fd[1]);
         if (chdir(root.c_str()) != 0) _exit(127);
-        execl("/bin/sh", "sh", "-c", cmd.c_str(), (char*)nullptr);
+
+        if (contain) execle("/bin/sh", "sh", "-c", cmd.c_str(), (char*)nullptr, envp.data());
+        else execl("/bin/sh", "sh", "-c", cmd.c_str(), (char*)nullptr);
         _exit(127);
     }
     setpgid(pid, pid);
@@ -447,19 +587,24 @@ inline ProcResult run_process(const fs::path& root, const std::string& cmd, int 
     return pr;
 }
 
-inline json run_command(const fs::path& root, const json& a) {
+inline json run_command(const fs::path& root, const json& a, bool contain) {
     const std::string cmd = arg_str(a, "command");
     if (agent::trim(cmd).empty()) throw Error("run_command needs a command");
     // (5 minutes unless the model asks otherwise: a build or a test run can take a while, and the person may have
     // stepped away; at most 30)
     int limit = 300; if (a.contains("timeout_seconds") && a["timeout_seconds"].is_number()) limit = a["timeout_seconds"].get<int>();
     limit = std::max(1, std::min(1800, limit));
-    const ProcResult pr = run_process(root, cmd, limit);
+    const ProcResult pr = run_process(root, cmd, limit, contain);
     const std::string& out = pr.out;
     const int code = pr.code; const bool timed_out = pr.timed_out; const double secs = pr.secs;
     char head[160];
     if (timed_out) std::snprintf(head, sizeof(head), "Stopped after %d seconds (the time limit); it hadn't finished.\n", limit);
-    else std::snprintf(head, sizeof(head), "Exit code %d (%.1f s)\n", code, secs);
+    else std::snprintf(head, sizeof(head), "Exit code %d (%.1f s)%s\n", code, secs,
+#ifdef _WIN32
+                       contain ? ", sandboxed: it can write only inside the workspace" : "");
+#else
+                       contain ? ", installs and caches kept in the workspace" : "");
+#endif
     std::string text;                                             // (Windows' line ends as plain ones)
     text.reserve(out.size());
     for (size_t i = 0; i < out.size(); ++i) if (!(out[i] == '\r' && i + 1 < out.size() && out[i + 1] == '\n')) text += out[i];
@@ -725,7 +870,7 @@ inline void apply(const Change& c) {
 
 // Runs one tool call. apply = false for a change: returns its diff and fingerprint (nothing is written); apply = true:
 // makes it, if the file still has that fingerprint. Returns {"result"} for the model, plus {"diff", "hash"} for changes.
-inline json run(const fs::path& root, const std::string& tool, const json& args, bool do_apply, const std::string& hash) {
+inline json run(const fs::path& root, const std::string& tool, const json& args, bool do_apply, const std::string& hash, bool sandbox = true) {
     if (tool == "list_files") return {{"result", list_files(root, args)}};
     if (tool == "read_file") return {{"result", read_file(root, args)}};
     if (tool == "search_files") return {{"result", search_files(root, args)}};
@@ -738,7 +883,7 @@ inline json run(const fs::path& root, const std::string& tool, const json& args,
         if (std::getenv("TIERLM_RUN_COMMANDS") && std::string(std::getenv("TIERLM_RUN_COMMANDS")) == "0")
             throw Error("running commands is turned off on this computer (TIERLM_RUN_COMMANDS=0)");
         if (!do_apply) return {{"confirm", true}, {"command", arg_str(args, "command")}};
-        return run_command(root, args);
+        return run_command(root, args, sandbox && sandbox_on());
     }
     if (!changes_files(tool)) throw Error("there is no tool called " + tool);
     const Change c = plan(root, tool, args);

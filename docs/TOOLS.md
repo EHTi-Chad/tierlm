@@ -268,6 +268,7 @@ See [BUILD.md](BUILD.md#running-the-tests).
 | `TIERLM_CUDA_SIGMOID_SCALE=0` | CUDA: a sigmoid and the scale after it as two kernels (0.9.9 runs them as one) |
 | `TIERLM_CUDA_FUSE_STATS=1` | Developers: the first time a graph of a size and batch runs on CUDA, how many kernels it launched, which steps ran together and which alone; every 1,000 graphs, how many ran as a recorded CUDA graph |
 | `TIERLM_VISION_SHARED=0` | Look for a model's vision (mmproj) file in its own folder only, as before 0.9.9 (see "Can several models share one vision file?" in FAQ.md) |
+| `TIERLM_COMMAND_SANDBOX=0` | Workspace commands run with all your permissions, whatever the page's "Keep commands in the workspace" (0.9.9) |
 | `TIERLM_RUN_COMMANDS=0` | The workspace's model never runs commands, whatever the page's setting (0.9.9) |
 | `TIERLM_SCREENSHOTS=0` / `TIERLM_BROWSER=path` | The workspace's model never takes screenshots of its pages / the browser it uses for them (default: Edge, then Chrome) (0.9.9) |
 | `TIERLM_TOOL_REPAIR=0` | Tool calls exactly as before 0.9.9: one with a JSON slip (a comma too many, a closing brace left off, a line break inside a string, a code fence around it, Python's True/None) or a tool name in another case or with `functions.` in front isn't read, and the page doesn't ask the model to write an unreadable call again |

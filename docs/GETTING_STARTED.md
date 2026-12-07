@@ -198,6 +198,16 @@ nothing runs until you choose. The command runs in the folder (cmd.exe on Window
 to the model, and it is stopped after 5 minutes unless the model asks for longer (at most 30). It can't be typed into,
 so a command that waits for input gets none. `TIERLM_RUN_COMMANDS=0` turns this off on the computer.
 
+**The sandbox** (**Keep commands in the workspace**, on by default): on Windows a command runs at low integrity, the
+level Edge and Chrome give their tabs, and the workspace folder is marked writable at that level, so Windows itself
+stops it writing anywhere else: your profile, Program Files, other folders, most of the registry. Everywhere, the
+places programs install into and keep caches in point into a `.tierlm` folder in the workspace, so `pip install`
+(as a user package there), `npm install -g`, caches and temp files land in the workspace and nowhere else, and what's
+installed there runs by name. A command can still read files elsewhere and use the network (installs need it). On
+Linux and macOS only the second part applies. Turn it off for a command that has to change your system, or with
+`TIERLM_COMMAND_SANDBOX=0`. Files moved into the workspace from elsewhere may keep their old permissions and give
+"Access is denied" to a sandboxed command: copy them in instead.
+
 **Screenshots of its pages (0.9.9).** A model that reads images can open a web page it made in the folder in a
 hidden Microsoft Edge (or Chrome), let it run for a couple of seconds, look at a screenshot of it, with anything the page
 wrote to the console, and fix what's wrong, on its own. Each one shows as a card with the picture. Edge comes with
