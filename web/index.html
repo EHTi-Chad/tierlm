@@ -277,6 +277,8 @@ window.FIT = (() => {
   .msg.tool.applied { border-color: var(--accent); }
   .msg.tool.err { border-color: var(--danger); }
   .msg.tool .terr { color: var(--danger); margin-top: 4px; }
+  .msg.tool .tcmd { margin: 6px 0 0; padding: 6px 8px; border-radius: 6px; background: #0e1116; color: #d5d9e2; font: 12px/1.45 var(--mono);
+                    white-space: pre-wrap; word-break: break-word; }
   .msg.tool .timg { display: block; max-width: min(320px, 100%); max-height: 240px; margin-top: 6px; border-radius: 6px; border: 1px solid var(--line); }
   .msg.tool .tnote { color: var(--muted); margin-top: 4px; font-size: 12.5px; }
   .msg.tool details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 3px; }
@@ -1087,6 +1089,9 @@ window.FIT = (() => {
           <button class="tiny" id="wspick">Choose…</button>
         </div>
         <div class="help" id="wshelp" hidden></div>
+        <div class="lrow2" id="wscmdrow" hidden>
+          <label class="chk" title="The model may ask to run a command in the workspace folder (tests, a build, a script). You see each command and choose Run, Always allow or Skip; it is stopped after 5 minutes unless the model asks for longer (at most 30)."><input type="checkbox" id="wscmd" checked> Let the model ask to run commands</label>
+        </div>
         <div class="help" id="llookhelp">Same answers, faster when the reply repeats text from the conversation (editing a file, quoting
           code): tierlm guesses the repeat and the model checks it in one pass. Works with every model.</div>
         <div class="lrow2 hostonly">
@@ -1934,6 +1939,7 @@ async function streamReply(useWs) {
     const res = await api("/api/chat", {
       method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
       body: JSON.stringify({ messages: withSystem(history), temperature: +$("temp").value, max_tokens: maxTokens(), workspace: useWs,
+                             commands: useWs && $("wscmd").checked,
         chat_id: chatFiles && curChat ? curChat.id : undefined, overflow: curChat?.autoArchive ? "archive" : undefined,
         image_tokens: +$("picdetail").value || undefined,
         top_p: +$("topp").value, top_k: +$("topk").value, min_p: +$("minp").value, repeat_penalty: +$("rpen").value, presence_penalty: +$("ppen").value }),
@@ -3473,7 +3479,7 @@ const wsHeaders = { "Content-Type": "application/json", "X-Tierlm-Workspace": "1
 const wsOn = () => ws.available && ws.exists && $("wson").checked;
 async function loadWorkspace() {
   try { ws = await (await api("/api/workspace")).json(); } catch (e) { ws = { available: false }; }
-  $("wsrow").hidden = $("wshelp").hidden = !ws.available;
+  $("wsrow").hidden = $("wshelp").hidden = $("wscmdrow").hidden = !ws.available;
   $("wsfolder").textContent = ws.folder || "No folder chosen";
   $("wsfolder").title = ws.folder || "";
   $("wson").disabled = !ws.folder || !ws.exists;
@@ -3647,6 +3653,7 @@ const toolLabel = (name, a) => ({
   write_file: "Write " + (a.path || "?"),
   edit_file: "Edit " + (a.path || "?"),
   view_image: "Looked at " + (a.path || "?"),
+  run_command: "Run a command",
 })[name] || name;
 // A tool card in the chat: what the model asked for, and what came back.
 function toolCard(name, args) {
@@ -3909,6 +3916,8 @@ if (new URLSearchParams(location.search).has("models")) {            // Get mode
 try { if (localStorage.getItem("tierlm.pvauto") === "0") $("pvauto").checked = false; } catch (e) {}
 $("pvauto").onchange = () => { try { localStorage.setItem("tierlm.pvauto", $("pvauto").checked ? "1" : "0"); } catch (e) {} };
 try { if (localStorage.getItem("tierlm.pvjs") === "0") $("pvjs").checked = false; } catch (e) {}
+try { if (localStorage.getItem("tierlm.wscmd") === "0") $("wscmd").checked = false; } catch (e) {}
+$("wscmd").onchange = () => { try { localStorage.setItem("tierlm.wscmd", $("wscmd").checked ? "1" : "0"); } catch (e) {} };
 $("pvjs").onchange = () => { try { localStorage.setItem("tierlm.pvjs", $("pvjs").checked ? "1" : "0"); } catch (e) {} if (pvCur) pvRender(); };
 let pagePath = null;                            // a web page the model saved in the workspace during this turn
 function autoPreview() {
@@ -4134,6 +4143,7 @@ async function runTool(call) {
     const e = document.createElement("div"); e.className = "terr"; e.textContent = r.error; card.append(e);
     return "Error: " + r.error;
   }
+  if (r.confirm && name === "run_command") return runCommand(card, args, r.command);
   if (r.image) {                                 // view_image: the picture goes back with the result, as an attached one does
     cardOutput(card, r.result || "");
     const im = document.createElement("img"); im.className = "timg"; im.alt = args.path || ""; im.src = r.image; card.append(im);
@@ -4170,10 +4180,45 @@ async function runTool(call) {
   if (/\.(html?|svg)$/i.test(r.path || "")) pagePath = r.path;     // a web page saved: shown as the page after the reply
   return done.result + " The user approved it.";
 }
+// run_command (0.9.9): the command, and Run / Always allow / Skip. "Always allow" is for that exact command in this
+// chat (kept with it); nothing runs without one of the two. The output shows in the card and goes to the model.
+async function runCommand(card, args, command) {
+  const box = document.createElement("pre"); box.className = "tcmd"; box.textContent = command; card.append(box);
+  const allowed = curChat?.allowCmds || [];
+  let choice = allowed.includes(command) ? "run" : null;
+  if (!choice) {
+    const row = document.createElement("div"); row.className = "row";
+    const run = document.createElement("button"); run.className = "tiny primary"; run.textContent = "Run";
+    const always = document.createElement("button"); always.className = "tiny"; always.textContent = "Always allow";
+    always.title = "Run it, and run this exact command again without asking, in this chat";
+    const skip = document.createElement("button"); skip.className = "tiny"; skip.textContent = "Skip";
+    row.append(run, always, skip); card.append(row);
+    $("messages").scrollTop = $("messages").scrollHeight;
+    choice = await new Promise(res => {
+      run.onclick = () => res("run"); always.onclick = () => res("always"); skip.onclick = () => res("skip");
+      controller?.signal.addEventListener("abort", () => res("stop"), { once: true });
+    });
+    row.remove();
+    if (choice === "always" && curChat) { curChat.allowCmds = [...allowed, command]; choice = "run"; }
+  }
+  const note = document.createElement("div"); note.className = "tnote"; card.append(note);
+  if (choice === "stop") { note.textContent = "Not run (stopped)"; return null; }
+  if (choice === "skip") { note.textContent = "Skipped"; return "The user chose not to run this command."; }
+  note.textContent = "Running…";
+  const done = await wsTool("run_command", args, true);
+  if (done.error) { card.classList.add("err"); note.textContent = done.error; return "Error: " + done.error; }
+  note.remove();
+  cardOutput(card, done.result || "");
+  if (done.exit_code !== 0) card.classList.add("err");
+  return done.result || "";
+}
 // A tool result in a saved chat
 function renderToolMsg(m, prevCall) {
   const card = toolCard(m.name || prevCall?.name || "tool", prevCall?.arguments || {});
   const t = m.content || "";
+  if ((m.name || prevCall?.name) === "run_command" && prevCall?.arguments?.command) {
+    const box = document.createElement("pre"); box.className = "tcmd"; box.textContent = prevCall.arguments.command; card.append(box);
+  }
   if (t.startsWith("Error:")) { card.classList.add("err"); const e = document.createElement("div"); e.className = "terr"; e.textContent = t.slice(7); card.append(e); }
   else if (/^(Changed|Created) /.test(t) || t.startsWith("The user chose") || t.startsWith("Not run")) { const n = document.createElement("div"); n.className = "tnote"; n.textContent = t; card.append(n); }
   else cardOutput(card, t);

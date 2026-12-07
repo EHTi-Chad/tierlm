@@ -20,6 +20,20 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <chrono>
+#include <thread>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <csignal>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 namespace workspace {
 
@@ -30,7 +44,7 @@ struct Error : std::runtime_error { using std::runtime_error::runtime_error; };
 
 // The tools the model is given (OpenAI format). vision: the loaded model reads images, so it may look at the
 // workspace's pictures too (view_image, 0.9.9).
-inline agent::ojson tools(bool vision = false) {
+inline agent::ojson tools(bool vision = false, bool commands = false) {
     using oj = agent::ojson;
     auto fn = [](const char* name, const char* desc, oj props, oj required) {
         oj params = oj::object();
@@ -64,6 +78,14 @@ inline agent::ojson tools(bool vision = false) {
                    props({{"path", prop("string", "File path, relative to the workspace")},
                           {"old_text", prop("string", "The exact text to replace")},
                           {"new_text", prop("string", "The text to put in its place")}}), oj::array({"path", "old_text", "new_text"})));
+    if (commands)
+        t.push_back(fn("run_command", "Run a command in the workspace folder (cmd.exe on Windows, sh elsewhere): tests, a build, a script. "
+                                      "The user sees the command and decides whether it runs. You get its exit code and output (stdout "
+                                      "and stderr together). It is stopped after timeout_seconds (default 300, at most 1800). It can't "
+                                      "be typed into: use commands that don't wait for input.",
+                       props({{"command", prop("string", "The command line")},
+                              {"timeout_seconds", prop("integer", "Stop it after this many seconds (default 300, at most 1800)")}}),
+                       oj::array({"command"})));
     if (vision)
         t.push_back(fn("view_image", "Look at an image file in the workspace (PNG, JPEG, GIF, WebP or BMP): the picture itself is "
                                      "shown to you, as if the user had attached it.",
@@ -72,12 +94,13 @@ inline agent::ojson tools(bool vision = false) {
 }
 
 // What the model is told about the workspace (added to the system prompt).
-inline std::string instructions(const std::string& folder, bool vision = false) {
+inline std::string instructions(const std::string& folder, bool vision = false, bool commands = false) {
     return "You are working with the files in the workspace folder " + folder + " on the user's computer. Use the tools to look "
            "at files before you answer questions about them or change them; paths are relative to the workspace. write_file and "
            "edit_file only propose a change: the user sees it and decides whether to make it. Prefer edit_file for small changes "
            "to existing files. " + std::string(vision ? "To see a picture in the workspace (a reference image, a screenshot, a mock-up), "
-           "use view_image. " : "") + "You can't run commands.";
+           "use view_image. " : "") + (commands ? "You can run commands in the folder with run_command (the user approves "
+           "each one): use it to run tests, builds or scripts and check your work." : "You can't run commands.");
 }
 
 inline bool changes_files(const std::string& tool) { return tool == "write_file" || tool == "edit_file"; }
@@ -289,6 +312,129 @@ inline std::string read_file(const fs::path& root, const json& a) {
     return out;
 }
 
+// run_command: the command in the workspace folder, its output (stdout and stderr together) and exit code, stopped
+// (with everything it started) after the time limit. The output kept is the first 8 KB and the last 24 KB.
+inline std::string clip_output(const std::string& o) {
+    if (o.size() <= 32768) return o;
+    return o.substr(0, 8192) + "\n[... " + std::to_string(o.size() - 32768) + " bytes left out ...]\n" + o.substr(o.size() - 24576);
+}
+// Bytes that aren't UTF-8 (a program writing in the console's old code page) become '?', so the result is valid JSON.
+inline std::string valid_utf8(const std::string& s) {
+    std::string o; o.reserve(s.size());
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = (unsigned char)s[i];
+        const int n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
+        bool ok = n > 0 && i + n <= s.size();
+        for (int k = 1; ok && k < n; ++k) ok = ((unsigned char)s[i + k] >> 6) == 2;
+        if (ok) { o.append(s, i, n); i += n; } else { o += '?'; ++i; }
+    }
+    return o;
+}
+inline json run_command(const fs::path& root, const json& a) {
+    const std::string cmd = arg_str(a, "command");
+    if (agent::trim(cmd).empty()) throw Error("run_command needs a command");
+    // (5 minutes unless the model asks otherwise: a build or a test run can take a while, and the person may have
+    // stepped away; at most 30)
+    int limit = 300; if (a.contains("timeout_seconds") && a["timeout_seconds"].is_number()) limit = a["timeout_seconds"].get<int>();
+    limit = std::max(1, std::min(1800, limit));
+    std::string out;
+    int code = -1;
+    bool timed_out = false;
+    const auto t0 = std::chrono::steady_clock::now();
+#ifdef _WIN32
+    SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
+    HANDLE rd = nullptr, wr = nullptr;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) throw Error("couldn't start the command (no pipe)");
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    HANDLE nul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
+    STARTUPINFOW si{}; si.cb = sizeof(si); si.dwFlags = STARTF_USESTDHANDLES; si.hStdInput = nul; si.hStdOutput = wr; si.hStdError = wr;
+    PROCESS_INFORMATION pi{};
+    // (UTF-8 output: the console's code page set for this command only)
+    const std::string line = "cmd.exe /d /s /c \"chcp 65001 >nul & " + cmd + "\"";
+    auto wide = [](const std::string& u) { int n = MultiByteToWideChar(CP_UTF8, 0, u.c_str(), -1, nullptr, 0);
+                                           std::wstring w(n, L'\0'); MultiByteToWideChar(CP_UTF8, 0, u.c_str(), -1, w.data(), n); w.resize(n ? n - 1 : 0); return w; };
+    std::wstring wl = wide(line), wd = root.wstring();
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{}; li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (job) SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof(li));
+    const BOOL ok = CreateProcessW(nullptr, wl.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, wd.c_str(), &si, &pi);
+    CloseHandle(wr);
+    if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+    if (!ok) { CloseHandle(rd); if (job) CloseHandle(job); throw Error("couldn't start the command"); }
+    if (job) AssignProcessToJobObject(job, pi.hProcess);
+    ResumeThread(pi.hThread);
+    char buf[4096];
+    for (;;) {
+        DWORD avail = 0;
+        while (PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+            DWORD got = 0;
+            if (!ReadFile(rd, buf, std::min<DWORD>(avail, sizeof(buf)), &got, nullptr) || got == 0) break;
+            if (out.size() < 64u * 1048576) out.append(buf, got);
+        }
+        if (WaitForSingleObject(pi.hProcess, 50) == WAIT_OBJECT_0) {
+            DWORD got = 0;                                            // what's left in the pipe
+            while (PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr) && avail > 0 && ReadFile(rd, buf, sizeof(buf), &got, nullptr) && got) out.append(buf, got);
+            DWORD ec = 0; GetExitCodeProcess(pi.hProcess, &ec); code = (int)ec;
+            break;
+        }
+        if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(limit)) {
+            timed_out = true;
+            if (job) TerminateJobObject(job, 1); else TerminateProcess(pi.hProcess, 1);
+            WaitForSingleObject(pi.hProcess, 5000);
+            break;
+        }
+    }
+    CloseHandle(rd); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); if (job) CloseHandle(job);
+#else
+    int fd[2];
+    if (pipe(fd) != 0) throw Error("couldn't start the command (no pipe)");
+    const pid_t pid = fork();
+    if (pid < 0) { close(fd[0]); close(fd[1]); throw Error("couldn't start the command"); }
+    if (pid == 0) {
+        setpgid(0, 0);
+        const int nul = open("/dev/null", O_RDONLY);
+        dup2(nul, 0); dup2(fd[1], 1); dup2(fd[1], 2); close(fd[0]); close(fd[1]);
+        if (chdir(root.c_str()) != 0) _exit(127);
+        execl("/bin/sh", "sh", "-c", cmd.c_str(), (char*)nullptr);
+        _exit(127);
+    }
+    setpgid(pid, pid);
+    close(fd[1]);
+    fcntl(fd[0], F_SETFL, fcntl(fd[0], F_GETFL) | O_NONBLOCK);
+    char buf[4096];
+    bool eof = false;
+    int status = 0;
+    for (;;) {
+        pollfd p{ fd[0], POLLIN, 0 };
+        if (!eof && poll(&p, 1, 50) > 0) {
+            const ssize_t n = read(fd[0], buf, sizeof(buf));
+            if (n > 0) { if (out.size() < 64u * 1048576) out.append(buf, (size_t)n); }
+            else if (n == 0) eof = true;
+        } else if (eof) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        const pid_t w = waitpid(pid, &status, WNOHANG);
+        if (w == pid) {
+            ssize_t n;
+            while ((n = read(fd[0], buf, sizeof(buf))) > 0) out.append(buf, (size_t)n);
+            code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+            break;
+        }
+        if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(limit)) {
+            timed_out = true;
+            kill(-pid, SIGKILL);
+            waitpid(pid, &status, 0);
+            break;
+        }
+    }
+    close(fd[0]);
+#endif
+    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    char head[160];
+    if (timed_out) std::snprintf(head, sizeof(head), "Stopped after %d seconds (the time limit); it hadn't finished.\n", limit);
+    else std::snprintf(head, sizeof(head), "Exit code %d (%.1f s)\n", code, secs);
+    const std::string body = valid_utf8(clip_output(out));
+    return {{"result", std::string(head) + (body.empty() ? "(no output)\n" : body)}, {"exit_code", timed_out ? json() : json(code)}};
+}
+
 inline std::string lower(std::string s) { for (auto& c : s) c = (char)std::tolower((unsigned char)c); return s; }
 
 inline std::string search_files(const fs::path& root, const json& a) {
@@ -451,6 +597,12 @@ inline json run(const fs::path& root, const std::string& tool, const json& args,
     if (tool == "read_file") return {{"result", read_file(root, args)}};
     if (tool == "search_files") return {{"result", search_files(root, args)}};
     if (tool == "view_image") return view_image(root, args);
+    if (tool == "run_command") {                                  // (the page asks first: it is only run when told to)
+        if (std::getenv("TIERLM_RUN_COMMANDS") && std::string(std::getenv("TIERLM_RUN_COMMANDS")) == "0")
+            throw Error("running commands is turned off on this computer (TIERLM_RUN_COMMANDS=0)");
+        if (!do_apply) return {{"confirm", true}, {"command", arg_str(args, "command")}};
+        return run_command(root, args);
+    }
     if (!changes_files(tool)) throw Error("there is no tool called " + tool);
     const Change c = plan(root, tool, args);
     const std::string fp = fingerprint(c.exists, c.before);

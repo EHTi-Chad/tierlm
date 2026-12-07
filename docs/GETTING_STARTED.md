@@ -191,7 +191,14 @@ PC. **Run page scripts** in the preview's header turns that off: pages are then 
 errors (a crash, a script that wouldn't load), the preview's header says how many; click it to see them, or **Ask the
 model to fix** to send them to the model (0.9.9). Drag the bar between chat and preview to resize them.
 
-The model can't run anything, and can't read or write outside the folder. The workspace only works from the tierlm
+**Running commands (0.9.9).** With **Let the model ask to run commands** on (under Workspace in Settings; on by
+default), the model can ask to run a command in the folder: tests, a build, a script. The card shows the exact command
+with **Run**, **Always allow** (run it, and run that exact command again in this chat without asking) and **Skip**;
+nothing runs until you choose. The command runs in the folder (cmd.exe on Windows), its output and exit code go back
+to the model, and it is stopped after 5 minutes unless the model asks for longer (at most 30). It can't be typed into,
+so a command that waits for input gets none. `TIERLM_RUN_COMMANDS=0` turns this off on the computer.
+
+Without commands, the model can't run anything, and it can't read or write outside the folder. The workspace only works from the tierlm
 page on the computer running tierlm, not from other devices, so nobody on your network can reach your files through
 it. It works best with models that are good at tools: Qwen3.5 / 3.6, Qwen3-Coder, gpt-oss.
 

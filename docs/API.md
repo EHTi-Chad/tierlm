@@ -736,7 +736,10 @@ browser sends an `Origin`, and carry the header `X-Tierlm-Workspace: 1`. Anythin
 - `POST /api/workspace/tool` `{"name": "read_file", "arguments": {"path": "src/app.py"}}` runs one of the model's
   tools: `list_files`, `read_file`, `search_files` return `{"result"}`; `view_image` (offered when the loaded model
   reads images, 0.9.9) returns `{"result", "image": "data:image/...;base64,..."}`, sent back as the tool message's
-  `"images": [...]`. `write_file` and `edit_file` return
+  `"images": [...]`. `run_command` (offered when the chat request has `"commands": true`, 0.9.9) returns
+  `{"confirm": true, "command"}` and runs nothing; sent again with `"apply": true` it runs the command in the folder
+  (`cmd.exe /c` on Windows, `sh -c` elsewhere; no input; stopped after `timeout_seconds`, default 300, at most 1800)
+  and returns `{"result": "Exit code N (s)\n<output>", "exit_code"}` (`null` when stopped at the time limit). `write_file` and `edit_file` return
   `{"diff", "hash", "path", "created"}` and change nothing; sent again with `"apply": true, "hash": "<hash>"` they make
   the change (if the file still matches the hash) and add `"result"`. Problems come back as `{"error"}`.
 

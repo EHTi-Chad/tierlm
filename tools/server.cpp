@@ -3939,8 +3939,11 @@ int main(int argc, char** argv) {
                 const std::string ws = sget("workspace_folder");
                 if (local && body.value("workspace", false) && !ws.empty()) {      // (another device isn't told the folder)
                     const bool sees = eng.vision != nullptr;             // (a model with its vision file: view_image too)
-                    tools = workspace::tools(sees);
-                    const std::string note = workspace::instructions(ws, sees);
+                    // run_command when the page's "Let the model run commands" is on (the person approves each one)
+                    static const bool cmds_ok = !(std::getenv("TIERLM_RUN_COMMANDS") && std::string(std::getenv("TIERLM_RUN_COMMANDS")) == "0");
+                    const bool cmds = cmds_ok && body.value("commands", false);
+                    tools = workspace::tools(sees, cmds);
+                    const std::string note = workspace::instructions(ws, sees, cmds);
                     if (!messages.empty() && messages[0].value("role", std::string()) == "system")
                         messages[0]["content"] = messages[0].value("content", std::string()) + "\n\n" + note;
                     else messages.insert(messages.begin(), json{{"role", "system"}, {"content", note}});
