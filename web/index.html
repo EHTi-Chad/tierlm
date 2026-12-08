@@ -1108,6 +1108,11 @@ window.FIT = (() => {
           <select id="thinksel"><option value="1">On: reasons before answering</option><option value="0">Off: answers straight away</option></select>
         </div>
         <div class="help" id="thinkhelp" hidden>For this model, here and for apps using the API (an app can still ask for either). Off gives quicker, shorter replies; on is better for hard questions.</div>
+        <div class="lrow2" id="thinkmaxrow" hidden>
+          <label for="thinkmax">Max thinking</label>
+          <select id="thinkmax"><option value="0">No limit</option><option value="4096">4K tokens</option><option value="8192">8K tokens</option><option value="16384">16K tokens</option><option value="32768">32K tokens</option></select>
+        </div>
+        <div class="help" id="thinkmaxhelp" hidden>The longest the model may think before it answers. At the limit it finishes the line it's on and writes its answer from what it has thought so far. A limit keeps big tasks from turning into very long plans; hard maths and puzzles can need more.</div>
         <div class="lrow2" id="wsrow" hidden>
           <label class="chk"><input type="checkbox" id="wson"> Workspace</label>
           <span class="wsfolder" id="wsfolder"></span>
@@ -1615,6 +1620,7 @@ async function loadInfo() {
   {
     const harm = !!info.reasoning_effort, sw = !!info.think_switch, sel = $("thinksel");
     $("thinkrow").hidden = $("thinkhelp").hidden = !(sw || harm);
+    $("thinkmaxrow").hidden = $("thinkmaxhelp").hidden = !sw || harm;     // (models that think in <think> blocks)
     $("thinklbl").textContent = harm ? "Reasoning" : "Thinking";
     const lvl = info.think_level;                       // Qwen4: off, or on at one of its reasoning efforts
     sel.innerHTML = harm
@@ -2014,7 +2020,7 @@ async function streamReply(useWs) {
       body: JSON.stringify({ messages: withSystem(history), temperature: +$("temp").value, max_tokens: maxTokens(), workspace: useWs,
                              commands: useWs && $("wscmd").checked, screenshots: useWs && $("wsshot").checked,
         chat_id: chatFiles && curChat ? curChat.id : undefined, overflow: curChat?.autoArchive ? "archive" : undefined,
-        image_tokens: +$("picdetail").value || undefined,
+        image_tokens: +$("picdetail").value || undefined, thinking_budget: +$("thinkmax").value || undefined,
         top_p: +$("topp").value, top_k: +$("topk").value, min_p: +$("minp").value, repeat_penalty: +$("rpen").value, presence_penalty: +$("ppen").value }),
     });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
@@ -3591,6 +3597,7 @@ $("llook").onchange = async () => {
 };
 $("lspecn").onchange = () => { if ($("lspec").checked) setLiveSpec(); };
 try { $("picdetail").value = localStorage.getItem("tierlm.picdetail") || "0"; } catch (e) {}
+try { $("thinkmax").value = localStorage.getItem("tierlm.thinkmax") || "0"; } catch (e) {}
 $("thinksel").onchange = async () => {
   const v = $("thinksel").value, harm = !!info?.reasoning_effort, lvl = !!info?.think_level;
   const body = harm ? { effort: v } : lvl ? (v === "off" ? { thinking: false } : { thinking: true, effort: v }) : { thinking: v === "1" };
@@ -3598,6 +3605,7 @@ $("thinksel").onchange = async () => {
   if (info) { if (harm) info.reasoning_effort = v; else if (lvl) { info.think_level = v; info.thinking = v !== "off"; } else info.thinking = v === "1"; }
 };
 $("picdetail").onchange = () => { try { localStorage.setItem("tierlm.picdetail", $("picdetail").value); } catch (e) {} };
+$("thinkmax").onchange = () => { try { localStorage.setItem("tierlm.thinkmax", $("thinkmax").value); } catch (e) {} };
 
 // ---------- workspace: a folder the model can read, and change with your approval ----------
 // Each chat has its own folder (or none): it's saved with the chat, switching chats switches to it, and a new chat

@@ -3056,6 +3056,10 @@ int main(int argc, char** argv) {
     static thread_local int tl_image_tokens = 0;      // this request's image detail (0: automatic)
     static thread_local int tl_think = -1;            // this request's thinking: 1 on, 0 off, -1 the model's setting
     static thread_local bool tl_ignore_eos = false;   // this request writes max_tokens whatever (the benchmark page)
+    // The longest a reply may think, in tokens (0: no limit; the page's "Max thinking", a request's "thinking_budget").
+    // At the limit, the thinking is closed at the end of the line it's on (or 512 tokens later): "</think>" is the
+    // only token that can be picked, and the model writes its answer from what it has thought so far (0.9.10).
+    static thread_local int tl_think_budget = 0;
     // The request's source for the Activity view (activity.source): set by the routes that answer apps and the page,
     // taken by generate(). Every request starts with none (the pre-routing handler), so a benchmark isn't listed.
     static thread_local long long tl_src = 0;
@@ -3521,6 +3525,13 @@ int main(int argc, char** argv) {
         std::vector<float> unended;
         const bool ignore_eos = tl_ignore_eos;
         tl_ignore_eos = false;                                    // (one request's: the thread serves others later)
+        const int think_budget = tl_think_budget;
+        tl_think_budget = 0;
+        const int32_t think_open_id = tok.find("<think>"), think_close_id = tok.find("</think>");
+        const bool budgeted = think_budget > 0 && think_close_id >= 0 && !harm && !ink && !g4;
+        bool in_think = budgeted && pre.find("<think>") != std::string::npos;
+        int think_n = 0;
+        bool force_close = false, budget_told = false;
         if (ignore_eos && max_tokens > 0)
             for (int32_t t = 0; t < (int32_t)tok.vocab_size(); ++t) if (is_end(t)) no_end.push_back(t);
         // Inkling 2 with thinking off: the prompt says "Thinking effort level: 0", as its template does, and the model
@@ -3530,6 +3541,11 @@ int main(int argc, char** argv) {
         if (ink && think == 0)
             if (const int32_t t = tok.find(inkling::kThink); t >= 0) no_end.push_back(t);
         auto unend = [&](const float* row, size_t n) -> const float* {
+            if (force_close && (size_t)think_close_id < n) {               // (the thinking budget is spent)
+                unended.assign(n, -INFINITY);
+                unended[think_close_id] = 0.0f;
+                return unended.data();
+            }
             if (no_end.empty()) return row;
             unended.assign(row, row + n);
             for (int32_t t : no_end) if ((size_t)t < n) unended[t] = -INFINITY;
@@ -3551,6 +3567,19 @@ int main(int argc, char** argv) {
         auto add = [&](int32_t id) {
             out.push_back(id);
             tok.decode_append(decoded, id);
+            if (budgeted) {
+                if (id == think_open_id) in_think = true;
+                else if (id == think_close_id) { in_think = false; force_close = false; }
+                else if (in_think && ++think_n >= think_budget) {
+                    // (at the end of a line, so it stops between thoughts, or 512 tokens past the limit)
+                    if (!decoded.empty() && decoded.back() == '\n') force_close = true;
+                    if (think_n >= think_budget + 512) force_close = true;
+                    if (force_close && !budget_told) {
+                        budget_told = true;
+                        std::fprintf(stderr, "chat: the thinking reached its limit (%d tokens), so it was closed and the answer begins\n", think_budget);
+                    }
+                }
+            }
             const size_t from = tok.strip_len(decoded), upto = utf8_complete(decoded);   // (as tok.decode(out), then whole characters)
             raw = pre;
             if (upto > from) raw.append(decoded, from, upto - from);
@@ -3636,7 +3665,7 @@ int main(int argc, char** argv) {
             struct ClearSampling { Speculator* s; ~ClearSampling() { s->clear_sampling(); } } clear_sampling{spx};
             if (sp.temperature > 0.0f && spec_sampling && no_end.empty())
                 spx->set_sampling([&](const float* row, const std::vector<int32_t>& ctx) {
-                    return distribution(row, (size_t)hp.n_vocab, sp, recent_with(ctx));
+                    return distribution(unend(row, (size_t)hp.n_vocab), (size_t)hp.n_vocab, sp, recent_with(ctx));
                 }, &rng);
             int32_t x = pick(lg.data(), {});
             int32_t handed = -1;                                          // x, when the reply goes on in shared steps
@@ -4003,6 +4032,7 @@ int main(int argc, char** argv) {
                     }
                 }
                 tl_ignore_eos = body.value("ignore_eos", false);
+                tl_think_budget = std::max(0, body.value("thinking_budget", 0));
                 int together = 1;                           // the most replies written at once while this one was (connections)
                 Gen g = generate(messages, sp, max_tokens, {},
                     [&](const json& p) { json j = p; j["type"] = "prompt"; send(j); },
