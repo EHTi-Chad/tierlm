@@ -3744,6 +3744,8 @@ function renderChips() {
                    () => { $("wson").checked = false; $("wson").onchange(); });
   if (wsOn() && curChat?.autoApply) chip("folder", "Applying changes automatically", "", "Ask before each change again",
                    () => { delete curChat.autoApply; saveChat(); renderChips(); });
+  if (wsOn() && curChat?.autoRun) chip("folder", "Running commands automatically", "", "Ask before each command again",
+                   () => { delete curChat.autoRun; saveChat(); renderChips(); });
   attached.forEach((a, i) => chip(a.image ? "pic" : "", a.name, a.image ? a.w + "×" + a.h : fmtSize(a.size), "Remove " + a.name, () => { attached.splice(i, 1); renderChips(); }, a.image));
   box.hidden = !box.children.length;
 }
@@ -4378,23 +4380,32 @@ async function runCommand(card, args, command) {
     card.append(w);
   }
   const allowed = curChat?.allowCmds || [];
-  let choice = allowed.includes(command) ? "run" : null;
+  // "Run all in this chat" (0.9.10): every command runs without asking, except ones that install or download
+  // software, which still ask (antivirus, see INSTALLS). Kept with the chat; its chip above the box turns it off.
+  const installs = INSTALLS.test(command);
+  let choice = allowed.includes(command) || (curChat?.autoRun && !installs) ? "run" : null;
+  if (choice && curChat?.autoRun && !allowed.includes(command)) card.classList.add("applied");
   if (!choice) {
     const row = document.createElement("div"); row.className = "row";
     const run = document.createElement("button"); run.className = "tiny primary"; run.textContent = "Run";
     const always = document.createElement("button"); always.className = "tiny"; always.textContent = "Always allow";
     always.title = "Run it, and run this exact command again without asking, in this chat";
+    const all = document.createElement("button"); all.className = "tiny"; all.textContent = "Run all in this chat";
+    all.title = "Run it, and every command after it in this chat without asking (ones that install or download software still ask)" +
+                ($("wssand").checked ? "" : ". The sandbox is off: commands can change files outside the folder");
     const skip = document.createElement("button"); skip.className = "tiny"; skip.textContent = "Skip";
-    row.append(run, always, skip); card.append(row);
+    row.append(run, always, all, skip); card.append(row);
     $("messages").scrollTop = $("messages").scrollHeight;
     waitFor(card);
     choice = await new Promise(res => {
       run.onclick = () => res("run"); always.onclick = () => res("always"); skip.onclick = () => res("skip");
+      all.onclick = () => res("all");
       controller?.signal.addEventListener("abort", () => res("stop"), { once: true });
     });
     doneWaiting(card);
     row.remove();
     if (choice === "always" && curChat) { curChat.allowCmds = [...allowed, command]; choice = "run"; }
+    if (choice === "all") { if (curChat) { curChat.autoRun = true; saveChat(); renderChips(); } choice = "run"; }
   }
   const note = document.createElement("div"); note.className = "tnote"; card.append(note);
   if (choice === "stop") { note.textContent = "Not run (stopped)"; return null; }
@@ -4637,7 +4648,8 @@ async function openChat(c) {
     try { const full = await (await chatApi("/api/chats/" + c.id)).json(); msgs = full.messages; c.summary = full.summary; c.autoArchive = full.autoArchive;
           if (full.workspace) c.workspace = full.workspace; else delete c.workspace;
           if (full.autoApply) c.autoApply = true; else delete c.autoApply;            // (0.9.9: "Apply all in this chat")
-          if (Array.isArray(full.allowCmds)) c.allowCmds = full.allowCmds; else delete c.allowCmds; }
+          if (Array.isArray(full.allowCmds)) c.allowCmds = full.allowCmds; else delete c.allowCmds;
+          if (full.autoRun) c.autoRun = true; else delete c.autoRun; }
     catch (e) { addMsg("error", "⚠ Couldn't open that chat: " + e.message); return; }
   }
   curChat = c; history = (Array.isArray(msgs) ? msgs : []).map(m => ({ ...m }));
