@@ -1916,7 +1916,7 @@ async function pollActivity() {
         }
         actPrev = r;
       }
-      setContext(r.n_past);
+      if (r.n_past > 0) setContext(r.n_past);
     }
   } else if (actFollow) {
     const r = others.find(x => x.id === actFollow);
@@ -1924,7 +1924,7 @@ async function pollActivity() {
       const t = (r.n_gen / Math.max(r.gen_s, 1e-6)).toFixed(1);
       $("tps").firstChild.nodeValue = t; $("rtps").textContent = t;
       $("lastreply").textContent = r.n_gen + " tokens in " + r.gen_s.toFixed(1) + " s";
-      setContext(r.n_past);
+      if (r.n_past > 0) setContext(r.n_past);       // (a request that kept nothing, such as a title, said 0: the meter showed an empty context)
     }
     note.textContent = "⇄ " + (r ? actWho(r) : "another app") + " · finished";
     note.classList.add("done");
