@@ -125,8 +125,10 @@ Model::~Model() {
     if (cpu_) { forget_cpu_backend(cpu_); ggml_backend_free(cpu_); }
 }
 
-// A separate MTP draft file for this model (Unsloth publishes the draft block as "mtp-<model>.gguf"): a GGUF in the
-// same folder whose name starts with "mtp-", for the same architecture and width, holding only the draft block.
+// A separate MTP draft file for this model (Unsloth publishes the draft block as "mtp-<model>.gguf"): a GGUF whose
+// name starts with "mtp-", for the same architecture, width and layer count, holding only the draft block. Looked for
+// (0.9.10) in the model's folder, the two folders above it, and an "MTP" folder in any of those, as Unsloth's repos
+// lay them out (UD-Q4_K_XL/ beside MTP/); until 0.9.10 only beside the model file. Several: the newest.
 std::string mtp_companion(const std::string& model_path) {
     namespace fs = std::filesystem;
     auto header = [](const std::string& p, std::string& arch, uint32_t& embd, uint32_t& nextn, uint32_t& blocks, bool& has_layer0) {
@@ -146,15 +148,30 @@ std::string mtp_companion(const std::string& model_path) {
     if (!header(model_path, arch, embd, nextn, blocks, l0)) return {};
     const uint32_t n_layer = blocks - nextn;
     std::error_code ec;
-    const fs::path dir = fs::u8path(model_path).parent_path();
-    for (const auto& e : fs::directory_iterator(dir.empty() ? fs::path(".") : dir, ec)) {
-        const std::string name = e.path().filename().u8string();
-        if (name.rfind("mtp-", 0) != 0 || e.path().extension() != ".gguf" || fs::equivalent(e.path(), fs::u8path(model_path), ec)) continue;
-        std::string a2; uint32_t e2 = 0, n2 = 0, b2 = 0; bool l02 = true;
-        if (!header(e.path().u8string(), a2, e2, n2, b2, l02)) continue;
-        if (a2 == arch && e2 == embd && n2 > 0 && b2 - n2 == n_layer && !l02) return e.path().u8string();
+    fs::path dir = fs::u8path(model_path).parent_path();
+    if (dir.empty()) dir = fs::path(".");
+    std::vector<fs::path> dirs;
+    for (int up = 0; up < 3 && !dir.empty(); ++up) {
+        dirs.push_back(dir);
+        for (const char* sub : { "MTP", "mtp" }) if (fs::is_directory(dir / sub, ec)) dirs.push_back(dir / sub);
+        if (dir.parent_path() == dir || dir == dir.root_path()) break;
+        dir = dir.parent_path();
     }
-    return {};
+    std::string best;
+    fs::file_time_type best_t{};
+    for (const fs::path& d : dirs) {
+        for (const auto& e : fs::directory_iterator(d, ec)) {
+            const std::string name = e.path().filename().u8string();
+            if (name.size() < 4 || (name.rfind("mtp-", 0) != 0 && name.rfind("MTP-", 0) != 0) || e.path().extension() != ".gguf" ||
+                fs::equivalent(e.path(), fs::u8path(model_path), ec)) continue;
+            std::string a2; uint32_t e2 = 0, n2 = 0, b2 = 0; bool l02 = true;
+            if (!header(e.path().u8string(), a2, e2, n2, b2, l02)) continue;
+            if (!(a2 == arch && e2 == embd && n2 > 0 && b2 - n2 == n_layer && !l02)) continue;
+            const fs::file_time_type t = fs::last_write_time(e.path(), ec);
+            if (best.empty() || t > best_t) { best = e.path().u8string(); best_t = t; }
+        }
+    }
+    return best;
 }
 
 // Loads, then checks the VRAM left for the GPU's working memory against what this model, context and batch really
@@ -1231,20 +1248,44 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         }
     }
     m->n_expert_used_file_ = hp.n_expert_used;
-    // Speculation with a separate MTP draft file: add its draft-block tensors as one more part.
+    // Speculation with a separate MTP draft file: add its draft-block tensors as one more part. A model with its own
+    // draft block takes the separate file's instead when there is one (0.9.10): an "mtp-" file is put there on
+    // purpose, and is how a newer draft block comes (Qwen4-35B-A3B's of Dec 7, its built-in one being the old one).
+    // Only when every tensor has the same type and shape as the built-in one; otherwise the built-in one stays.
+    // TIERLM_MTP_FILE=0: the built-in one always, and a separate file only beside the model, as before.
     std::vector<std::string> paths = split.paths;
-    if (opt.mtp && !ggml_get_tensor(m->wctx_, ("blk." + std::to_string(hp.n_layer) + ".nextn.eh_proj.weight").c_str())) {
-        const std::string comp = mtp_companion(path);
+    static const bool mtp_file_on = !(std::getenv("TIERLM_MTP_FILE") && !std::strcmp(std::getenv("TIERLM_MTP_FILE"), "0"));
+    const bool built_in = ggml_get_tensor(m->wctx_, ("blk." + std::to_string(hp.n_layer) + ".nextn.eh_proj.weight").c_str()) != nullptr;
+    if (opt.mtp && (!built_in || mtp_file_on)) {
+        std::string comp = mtp_companion(path);
+        if (!mtp_file_on && !comp.empty() && std::filesystem::u8path(comp).parent_path() != std::filesystem::u8path(path).parent_path()) comp.clear();
         if (!comp.empty()) {
             ggml_context* c = nullptr;
             gguf_init_params ip{ true, &c };
             gguf_context* gc = gguf_init_from_file(comp.c_str(), ip);
-            if (gc) {
+            bool replace_ok = true;                       // (a built-in block: the file's tensors must fit its places)
+            if (gc && built_in) {
+                const std::string prefix = "blk." + std::to_string(hp.n_layer) + ".";
+                for (int64_t k = 0; k < gguf_get_n_tensors(gc) && replace_ok; ++k) {
+                    const char* name = gguf_get_tensor_name(gc, k);
+                    if (std::string(name).rfind(prefix, 0) != 0) continue;
+                    const ggml_tensor* have = ggml_get_tensor(m->wctx_, name);
+                    const ggml_tensor* got = ggml_get_tensor(c, name);
+                    replace_ok = have && got && have->type == got->type && ggml_are_same_shape(have, got);
+                }
+                if (!replace_ok)
+                    std::fprintf(stderr, "speculative decoding: %s doesn't match this model's own draft block (type or shape), so the built-in one is used\n", comp.c_str());
+            }
+            if (gc && replace_ok) {
                 const std::string prefix = "blk." + std::to_string(hp.n_layer) + ".";
                 const size_t data_off = gguf_get_data_offset(gc);
                 for (int64_t k = 0; k < gguf_get_n_tensors(gc); ++k) {
                     const char* name = gguf_get_tensor_name(gc, k);
-                    if (std::string(name).rfind(prefix, 0) != 0 || ggml_get_tensor(m->wctx_, name)) continue;
+                    if (std::string(name).rfind(prefix, 0) != 0) continue;
+                    if (ggml_tensor* have = ggml_get_tensor(m->wctx_, name)) {     // (the built-in one: read from the file instead)
+                        for (Source& src : sources) if (src.t == have) { src.part = (int)paths.size(); src.offset = data_off + gguf_get_tensor_offset(gc, k); }
+                        continue;
+                    }
                     ggml_tensor* t = ggml_dup_tensor(m->wctx_, ggml_get_tensor(c, name));
                     ggml_set_name(t, name);
                     sources.push_back({(int)paths.size(), data_off + gguf_get_tensor_offset(gc, k), t});
@@ -1254,7 +1295,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
                 paths.push_back(comp);
                 gguf_free(gc);
                 if (c) ggml_free(c);
-                std::fprintf(stderr, "speculative decoding: draft block from %s\n", comp.c_str());
+                std::fprintf(stderr, "speculative decoding: draft block from %s%s\n", comp.c_str(), built_in ? " (instead of the model's own)" : "");
             }
         }
     }

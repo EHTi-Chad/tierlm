@@ -1166,10 +1166,14 @@ json describe_model(const std::string& path, bool header_only = false) {
         gguf_free(g);
         return j;
     }
-    if (mtp_arch && u32(arch + ".nextn_predict_layers") > 0) j["mtp"] = true;
-    else if (mtp_arch) {
-        const std::string comp = mtp_companion(path);
-        if (!comp.empty()) { j["mtp"] = true; j["mtp_file"] = fs::u8path(comp).filename().u8string(); }
+    if (mtp_arch) {                                       // (a separate file is used over a built-in block: Model::load)
+        static const bool mtp_file_on = !(std::getenv("TIERLM_MTP_FILE") && !std::strcmp(std::getenv("TIERLM_MTP_FILE"), "0"));
+        const bool built_in = u32(arch + ".nextn_predict_layers") > 0;
+        if (built_in) j["mtp"] = true;
+        if (!built_in || mtp_file_on) {
+            const std::string comp = mtp_companion(path);
+            if (!comp.empty()) { j["mtp"] = true; j["mtp_file"] = fs::u8path(comp).filename().u8string(); }
+        }
     }
     if (arch == "qwen35" || arch == "qwen35moe" || arch == "qwen3next" || arch == "qwen4exp" || arch == "sensenova_loop") {
         const int64_t interval = u32(arch + ".full_attention_interval") ? u32(arch + ".full_attention_interval") : 4;
