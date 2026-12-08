@@ -1277,7 +1277,9 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     // Speculation with a separate MTP draft file: add its draft-block tensors as one more part. A model with its own
     // draft block takes the separate file's instead when there is one (0.9.10): an "mtp-" file is put there on
     // purpose, and is how a newer draft block comes (Qwen4-35B-A3B's of Dec 7, its built-in one being the old one).
-    // Only when every tensor has the same type and shape as the built-in one; otherwise the built-in one stays.
+    // Only when every tensor has the same shape as the built-in one (its type may differ: Unsloth's quants hold the
+    // block in their own types, the file is Q8_0); otherwise the built-in one stays. A built-in tensor of another type
+    // is renamed and not loaded, and the file's takes its name.
     // TIERLM_MTP_FILE=0: the built-in one always, and a separate file only beside the model, as before.
     std::vector<std::string> paths = split.paths;
     static const bool mtp_file_on = !(std::getenv("TIERLM_MTP_FILE") && !std::strcmp(std::getenv("TIERLM_MTP_FILE"), "0"));
@@ -1297,10 +1299,10 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
                     if (std::string(name).rfind(prefix, 0) != 0) continue;
                     const ggml_tensor* have = ggml_get_tensor(m->wctx_, name);
                     const ggml_tensor* got = ggml_get_tensor(c, name);
-                    replace_ok = have && got && have->type == got->type && ggml_are_same_shape(have, got);
+                    replace_ok = have && got && ggml_are_same_shape(have, got);
                 }
                 if (!replace_ok)
-                    std::fprintf(stderr, "speculative decoding: %s doesn't match this model's own draft block (type or shape), so the built-in one is used\n", comp.c_str());
+                    std::fprintf(stderr, "speculative decoding: %s doesn't match this model's own draft block (its shapes), so the built-in one is used\n", comp.c_str());
             }
             if (gc && replace_ok) {
                 const std::string prefix = "blk." + std::to_string(hp.n_layer) + ".";
@@ -1309,8 +1311,12 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
                     const char* name = gguf_get_tensor_name(gc, k);
                     if (std::string(name).rfind(prefix, 0) != 0) continue;
                     if (ggml_tensor* have = ggml_get_tensor(m->wctx_, name)) {     // (the built-in one: read from the file instead)
-                        for (Source& src : sources) if (src.t == have) { src.part = (int)paths.size(); src.offset = data_off + gguf_get_tensor_offset(gc, k); }
-                        continue;
+                        if (have->type == ggml_get_tensor(c, name)->type) {
+                            for (Source& src : sources) if (src.t == have) { src.part = (int)paths.size(); src.offset = data_off + gguf_get_tensor_offset(gc, k); }
+                            continue;
+                        }
+                        ggml_format_name(have, "%s.builtin", name);             // (another type: set aside, not loaded)
+                        skip_load.insert(have);
                     }
                     ggml_tensor* t = ggml_dup_tensor(m->wctx_, ggml_get_tensor(c, name));
                     ggml_set_name(t, name);
