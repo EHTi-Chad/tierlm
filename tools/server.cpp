@@ -3529,9 +3529,28 @@ int main(int argc, char** argv) {
         tl_think_budget = 0;
         const int32_t think_open_id = tok.find("<think>"), think_close_id = tok.find("</think>");
         const bool budgeted = think_budget > 0 && think_close_id >= 0 && !harm && !ink && !g4;
+        // (the state of the written reply: add() keeps it; a step's picks look past it through the tokens not yet
+        // added, as speculative decoding picks a whole check's tokens before they're added)
         bool in_think = budgeted && pre.find("<think>") != std::string::npos;
         int think_n = 0;
+        bool think_nl = false;
         bool force_close = false, budget_told = false;
+        auto budget_force = [&](const std::vector<int32_t>& ahead) {
+            if (!budgeted) return false;
+            bool inth = in_think, nl = think_nl;
+            int n = think_n;
+            for (int32_t t : ahead) {
+                if (t == think_open_id) inth = true;
+                else if (t == think_close_id) inth = false;
+                else if (inth) { ++n; const std::string piece = tok.decode({t}); if (!piece.empty()) nl = piece.back() == '\n'; }
+            }
+            const bool f = inth && n >= think_budget && (nl || n >= think_budget + 512);
+            if (f && !budget_told) {
+                budget_told = true;
+                std::fprintf(stderr, "chat: the thinking reached its limit (%d tokens), so it was closed and the answer begins\n", think_budget);
+            }
+            return f;
+        };
         if (ignore_eos && max_tokens > 0)
             for (int32_t t = 0; t < (int32_t)tok.vocab_size(); ++t) if (is_end(t)) no_end.push_back(t);
         // Inkling 2 with thinking off: the prompt says "Thinking effort level: 0", as its template does, and the model
@@ -3567,18 +3586,10 @@ int main(int argc, char** argv) {
         auto add = [&](int32_t id) {
             out.push_back(id);
             tok.decode_append(decoded, id);
-            if (budgeted) {
+            if (budgeted) {                                       // (closed at the end of a line, or 512 tokens past the limit)
                 if (id == think_open_id) in_think = true;
-                else if (id == think_close_id) { in_think = false; force_close = false; }
-                else if (in_think && ++think_n >= think_budget) {
-                    // (at the end of a line, so it stops between thoughts, or 512 tokens past the limit)
-                    if (!decoded.empty() && decoded.back() == '\n') force_close = true;
-                    if (think_n >= think_budget + 512) force_close = true;
-                    if (force_close && !budget_told) {
-                        budget_told = true;
-                        std::fprintf(stderr, "chat: the thinking reached its limit (%d tokens), so it was closed and the answer begins\n", think_budget);
-                    }
-                }
+                else if (id == think_close_id) in_think = false;
+                else if (in_think) { ++think_n; if (!decoded.empty()) think_nl = decoded.back() == '\n'; }
             }
             const size_t from = tok.strip_len(decoded), upto = utf8_complete(decoded);   // (as tok.decode(out), then whole characters)
             raw = pre;
@@ -3630,6 +3641,7 @@ int main(int argc, char** argv) {
         auto plain = [&] {                                                // one word per step
             for (;;) {
                 if ((int)out.size() >= max_tokens) { r.stop = "length"; break; }
+                force_close = budget_force({});
                 const int32_t id = sample(unend(lg.data(), lg.size()), lg.size(), sp, recent_with({}), rng);
                 if (is_end(id)) { r.stop = "end"; break; }
                 if (npast() + 1 >= ctx_lim) { r.stop = "context"; break; }
@@ -3655,6 +3667,7 @@ int main(int argc, char** argv) {
                 std::vector<int32_t> extra;
                 if (cur >= 0) extra.push_back(cur);
                 extra.insert(extra.end(), acc.begin(), acc.end());
+                force_close = budget_force(extra);
                 return sample(unend(row, (size_t)hp.n_vocab), (size_t)hp.n_vocab, sp, recent_with(extra), rng);
             };
             // Sampling: speculative sampling (guesses drawn from the draft block's own probabilities, kept by the
@@ -3665,6 +3678,7 @@ int main(int argc, char** argv) {
             struct ClearSampling { Speculator* s; ~ClearSampling() { s->clear_sampling(); } } clear_sampling{spx};
             if (sp.temperature > 0.0f && spec_sampling && no_end.empty())
                 spx->set_sampling([&](const float* row, const std::vector<int32_t>& ctx) {
+                    force_close = budget_force(ctx);                // (ctx: the tokens before this row not yet added)
                     return distribution(unend(row, (size_t)hp.n_vocab), (size_t)hp.n_vocab, sp, recent_with(ctx));
                 }, &rng);
             int32_t x = pick(lg.data(), {});
