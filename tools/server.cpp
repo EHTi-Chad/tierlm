@@ -1350,7 +1350,9 @@ fs::path vision_file_for(const std::string& model_path, int n_embd, const std::s
             if (!sub.is_directory(ec)) continue;
             const std::string n = lower(sub.path().filename().u8string());
             if (n.find("vision") == std::string::npos && n.find("mmproj") == std::string::npos) continue;
-            if (fs::path b = best_in(sub.path(), false, false); !b.empty()) return b;
+            // (a vision/mmproj folder in the model's own folder or the one above it is that model's: a file named
+            // only for its precision, unsloth's mmproj-F16.gguf, is fine there, as in models\unsloth\Qwen4\mmproj\)
+            if (fs::path b = best_in(sub.path(), false, i <= 1); !b.empty()) return b;
         }
     }
     return {};
@@ -6353,7 +6355,17 @@ int main(int argc, char** argv) {
                 }
         }
         if (want.empty()) return oai_error(res, 400, "none of those files are in " + id);
-        const fs::path folder = own_models / fs::u8path(id);             // always tierlm's own folder
+        // Laid out as models\<publisher>\<model>\ (0.9.10): the repo's name without "-GGUF", its quants as the repo
+        // has them, its vision files in mmproj\ and its draft files in MTP\ (where tierlm looks for them). A folder
+        // an earlier version made (with -GGUF) is kept using, so a paused download continues.
+        fs::path folder = own_models / fs::u8path(id);                   // always tierlm's own folder
+        {
+            std::string nm = id.substr(id.find('/') + 1);
+            for (const char* suf : { "-GGUF", "_GGUF", "-gguf", "_gguf", ".GGUF", ".gguf" })
+                if (nm.size() > std::strlen(suf) + 1 && nm.compare(nm.size() - std::strlen(suf), std::string::npos, suf) == 0) { nm.resize(nm.size() - std::strlen(suf)); break; }
+            std::error_code ec0;
+            if (!fs::exists(folder, ec0)) folder = own_models / fs::u8path(id.substr(0, id.find('/'))) / fs::u8path(nm);
+        }
         long long need = 0;
         for (const auto& f : want) need += f.size;
         {
@@ -6382,7 +6394,15 @@ int main(int argc, char** argv) {
             for (size_t i = 0; i < files.size(); ++i) {
                 const HfFile& f = files[i];
                 std::error_code ec;
-                const fs::path dest = folder / fs::u8path(f.path), part = folder / fs::u8path(f.path + ".part");
+                // (a vision or draft file at the repo's top: into mmproj\ or MTP\; anything in a folder stays as the repo has it)
+                std::string rel = f.path;
+                if (rel.find('/') == std::string::npos) {
+                    std::string low = rel;
+                    for (char& ch : low) ch = (char)std::tolower((unsigned char)ch);
+                    if (low.rfind("mmproj", 0) == 0) rel = "mmproj/" + rel;
+                    else if (low.rfind("mtp-", 0) == 0) rel = "MTP/" + rel;
+                }
+                const fs::path dest = folder / fs::u8path(rel), part = folder / fs::u8path(rel + ".part");
                 fs::create_directories(dest.parent_path(), ec);
                 { std::lock_guard<std::mutex> lk(hf_mu); hf.cur = (int)i; }
                 auto good = [&](const fs::path& p) {

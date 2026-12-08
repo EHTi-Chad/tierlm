@@ -128,7 +128,8 @@ Model::~Model() {
 // A separate MTP draft file for this model (Unsloth publishes the draft block as "mtp-<model>.gguf"): a GGUF whose
 // name starts with "mtp-", for the same architecture, width and layer count, holding only the draft block. Looked for
 // (0.9.10) in the model's folder, the two folders above it, and an "MTP" folder in any of those, as Unsloth's repos
-// lay them out (UD-Q4_K_XL/ beside MTP/); until 0.9.10 only beside the model file. Several: the newest.
+// lay them out (UD-Q4_K_XL/ beside MTP/) and tierlm's downloads do; until 0.9.10 only beside the model file. Away
+// from the model's own folder, only a file named for this model (see named_for). Several: the newest.
 std::string mtp_companion(const std::string& model_path) {
     namespace fs = std::filesystem;
     auto header = [](const std::string& p, std::string& arch, uint32_t& embd, uint32_t& nextn, uint32_t& blocks, bool& has_layer0) {
@@ -150,20 +151,45 @@ std::string mtp_companion(const std::string& model_path) {
     std::error_code ec;
     fs::path dir = fs::u8path(model_path).parent_path();
     if (dir.empty()) dir = fs::path(".");
-    std::vector<fs::path> dirs;
+    // (with how far up each is: away from the model's own folder a file must be named for this model, its name
+    // after "mtp-" sharing the model's first 6 letters or more; one folder up, a name that is only a precision,
+    // mtp-Q8_0, is fine too: that folder can only be this model's)
+    std::vector<std::pair<fs::path, int>> dirs;
     for (int up = 0; up < 3 && !dir.empty(); ++up) {
-        dirs.push_back(dir);
-        for (const char* sub : { "MTP", "mtp" }) if (fs::is_directory(dir / sub, ec)) dirs.push_back(dir / sub);
+        dirs.push_back({dir, up});
+        std::set<std::string> seen;                      // (Windows: MTP and mtp are the same folder)
+        for (const auto& sub : fs::directory_iterator(dir, ec)) {
+            if (!sub.is_directory(ec)) continue;
+            std::string n = sub.path().filename().u8string();
+            for (char& ch : n) ch = (char)std::tolower((unsigned char)ch);
+            if (n == "mtp" && seen.insert(n).second) dirs.push_back({sub.path(), up});
+        }
         if (dir.parent_path() == dir || dir == dir.root_path()) break;
         dir = dir.parent_path();
     }
+    auto lower = [](std::string x) { for (char& ch : x) ch = (char)std::tolower((unsigned char)ch); return x; };
+    const std::string stem = lower(fs::u8path(model_path).stem().u8string());
+    auto named_for = [&](const std::string& file, int up) {
+        if (up == 0) return true;
+        std::string bare = lower(fs::u8path(file).stem().u8string());
+        if (bare.rfind("mtp-", 0) == 0) bare.erase(0, 4);
+        size_t common = 0;
+        while (common < bare.size() && common < stem.size() && bare[common] == stem[common]) ++common;
+        if (common >= 6) return true;
+        std::string what = bare;                          // (the name without its precision)
+        for (const char* p : { "bf16", "f16", "f32", "q8_0", "q8", "q6_k", "q5_k", "q4_k", "q4_0" })
+            if (const size_t at = what.find(p); at != std::string::npos) what.erase(at, std::strlen(p));
+        what.erase(std::remove_if(what.begin(), what.end(), [](char ch) { return ch == '-' || ch == '_' || ch == '.'; }), what.end());
+        return what.empty() && up == 1;
+    };
     std::string best;
     fs::file_time_type best_t{};
-    for (const fs::path& d : dirs) {
+    for (const auto& [d, up] : dirs) {
         for (const auto& e : fs::directory_iterator(d, ec)) {
             const std::string name = e.path().filename().u8string();
             if (name.size() < 4 || (name.rfind("mtp-", 0) != 0 && name.rfind("MTP-", 0) != 0) || e.path().extension() != ".gguf" ||
                 fs::equivalent(e.path(), fs::u8path(model_path), ec)) continue;
+            if (!named_for(name, up)) continue;
             std::string a2; uint32_t e2 = 0, n2 = 0, b2 = 0; bool l02 = true;
             if (!header(e.path().u8string(), a2, e2, n2, b2, l02)) continue;
             if (!(a2 == arch && e2 == embd && n2 > 0 && b2 - n2 == n_layer && !l02)) continue;

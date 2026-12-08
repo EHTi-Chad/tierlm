@@ -52,6 +52,26 @@ tierlm's own `models` folder. That folder is always listed, even when you browse
 downloads never end up scattered. Downloads continue where they left off if stopped, and are checked against Hugging Face's checksums.
 **Open in its own window** gives it a browser window of its own.
 
+Since 0.9.10 downloads are laid out by publisher and model, with each model's extra files in folders of their own:
+
+```
+models
+└── unsloth                          the publisher
+    └── Qwen4-35B-A3B                the model (the repo's name without "-GGUF")
+        ├── UD-Q4_K_XL\              a quant split into parts, in its own folder as the repo has it
+        ├── Qwen4-35B-A3B-Q8_0.gguf  a quant in one file
+        ├── MTP\                     draft files (mtp-...gguf), for speculative decoding
+        └── mmproj\                  vision files (mmproj-...gguf)
+```
+
+It's a good layout for files you add yourself too. tierlm finds a model's vision file and draft file in its own
+folder, the folders above it, and their `mmproj` and `MTP` folders, so one copy serves every quant of that model.
+Away from the model's own folder, the file's name must be for that model (sharing its first letters, as
+`mtp-Qwen4-35B-A3B-Q8_0.gguf` does `Qwen4-35B-A3B-UD-Q4_K_XL`), or say only its precision (`mmproj-F16.gguf`) and
+sit in the folder just above the quant's. Keep a fine-tune in a model folder of its own, so it doesn't share the
+base model's draft file. A separate draft file is used over a model's built-in one (a newer one comes that way:
+Qwen4-35B-A3B's of Dec 7); `TIERLM_MTP_FILE=0` keeps the built-in one.
+
 ## Step 3: Start it
 
 1. Double-click **`start-tierlm.bat`**.
