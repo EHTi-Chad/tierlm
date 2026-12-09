@@ -1128,6 +1128,10 @@ window.FIT = (() => {
         <div class="lrow2" id="wsshotrow" hidden>
           <label class="chk" title="A model that reads images may open a web page it made in a hidden Edge (or Chrome), take a screenshot and look at it, with the page's console errors, to fix what's wrong. Only pages in the workspace folder."><input type="checkbox" id="wsshot" checked> Let the model screenshot its pages</label>
         </div>
+        <div class="lrow2" id="wsroundsrow" hidden title="How many rounds of tool use (reading, searching, changes, commands, screenshots) one reply may take before the model stops and waits for you. Stop always stops it at once.">
+          <label for="wsrounds">Tool rounds per reply</label>
+          <select id="wsrounds"><option value="25">25</option><option value="50">50</option><option value="100">100</option><option value="0">No limit</option></select>
+        </div>
         <div class="help" id="llookhelp">Same answers, faster when the reply repeats text from the conversation (editing a file, quoting
           code): tierlm guesses the repeat and the model checks it in one pass. Works with every model.</div>
         <div class="lrow2 hostonly">
@@ -2231,7 +2235,9 @@ async function runTurn() {
     if (!stopped) deliverPending();              // (what you added while it worked: read with the tools' results)
     saveChat();
     if (stopped) break;
-    if (round >= 24) { addMsg("error", "⚠ Stopped after 25 rounds of tool use. Send a message to let the model continue."); break; }
+    // Tool rounds per reply (0.9.10.1; Settings): 25 as before, 50, 100 or no limit
+    const maxRounds = +$("wsrounds").value;
+    if (maxRounds > 0 && round >= maxRounds - 1) { addMsg("error", `⚠ Stopped after ${maxRounds} rounds of tool use (Settings: Tool rounds per reply). Send a message to let the model continue.`); break; }
   }
   setBusy(false);
   controller = null;
@@ -3598,6 +3604,8 @@ $("llook").onchange = async () => {
 $("lspecn").onchange = () => { if ($("lspec").checked) setLiveSpec(); };
 try { $("picdetail").value = localStorage.getItem("tierlm.picdetail") || "0"; } catch (e) {}
 try { $("thinkmax").value = localStorage.getItem("tierlm.thinkmax") || "0"; } catch (e) {}
+try { $("wsrounds").value = localStorage.getItem("tierlm.wsrounds") || "25"; } catch (e) {}
+if (!$("wsrounds").value) $("wsrounds").value = "25";
 $("thinksel").onchange = async () => {
   const v = $("thinksel").value, harm = !!info?.reasoning_effort, lvl = !!info?.think_level;
   const body = harm ? { effort: v } : lvl ? (v === "off" ? { thinking: false } : { thinking: true, effort: v }) : { thinking: v === "1" };
@@ -3606,6 +3614,7 @@ $("thinksel").onchange = async () => {
 };
 $("picdetail").onchange = () => { try { localStorage.setItem("tierlm.picdetail", $("picdetail").value); } catch (e) {} };
 $("thinkmax").onchange = () => { try { localStorage.setItem("tierlm.thinkmax", $("thinkmax").value); } catch (e) {} };
+$("wsrounds").onchange = () => { try { localStorage.setItem("tierlm.wsrounds", $("wsrounds").value); } catch (e) {} };
 
 // ---------- workspace: a folder the model can read, and change with your approval ----------
 // Each chat has its own folder (or none): it's saved with the chat, switching chats switches to it, and a new chat
@@ -3639,7 +3648,7 @@ const wsHeaders = { "Content-Type": "application/json", "X-Tierlm-Workspace": "1
 const wsOn = () => ws.available && ws.exists && $("wson").checked;
 async function loadWorkspace() {
   try { ws = await (await api("/api/workspace")).json(); } catch (e) { ws = { available: false }; }
-  $("wsrow").hidden = $("wshelp").hidden = $("wscmdrow").hidden = $("wssandrow").hidden = $("wsshotrow").hidden = !ws.available;
+  $("wsrow").hidden = $("wshelp").hidden = $("wscmdrow").hidden = $("wssandrow").hidden = $("wsshotrow").hidden = $("wsroundsrow").hidden = !ws.available;
   $("wsfolder").textContent = ws.folder || "No folder chosen";
   $("wsfolder").title = ws.folder || "";
   $("wson").disabled = !ws.folder || !ws.exists;
