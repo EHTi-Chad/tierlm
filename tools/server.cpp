@@ -956,8 +956,8 @@ struct Engine {
         // guesses 105.6 tok/s, up to 8 116.2 (three loads: 120.6, 107.9 as it took a few replies to go to 8, 120.2);
         // Qwen3.8-27B Q6_K 78.6 and 79.6. (Before 0.9.4 it gained nothing: a check of a few more tokens cost about
         // what those tokens cost anyway.)
-        if (model->has_dflash()) return sp;                     // (a DFlash drafter guesses a whole block each time: see Speculator)
-        if (model->has_mtp()) {
+        // A DFlash drafter (0.9.11): the same, up to its block's guesses (7 for Qwen4's).
+        if (model->has_mtp() || model->has_dflash()) {
             const char* e = std::getenv("TIERLM_DRAFT_ADAPT");
             const int most = e ? std::atoi(e) : 8;
             sp->set_adaptive(most >= 1, most >= 2 ? most : 8);

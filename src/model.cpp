@@ -6481,7 +6481,7 @@ void Model::stream_send(int turn) {
 // Reserves compute memory once, for the largest steps there will ever be, so it is not planned again on every token:
 // a full batch at the end of the longest span it is read over and, in a longer context, the last (smaller) batch at
 // the context's end. The memory goes with tokens + tokens x span + span, so between those two it is never more.
-// Then the check of guesses, whose graph is kept on this scheduler (check_main_): 5 tokens wide, when that is a small
+// Then the check of guesses, whose graph is kept on this scheduler (check_main_): 5 tokens wide (a DFlash drafter: its block), when that is a small
 // part of the card (1/32: on a small card the memory holds weights that matter more, and a check that needs more
 // makes the scheduler grow when it comes, as before); check_width_ becomes the widest check that fits in what is
 // reserved by then, so a wider one is only made where it costs nothing.
@@ -6543,14 +6543,15 @@ bool Model::reserve_worst(bool probe) {
         return true;                                                   // (the caller reserves again)
     }
     // The check of the draft block's guesses stays placed on this scheduler: room for one of w0 tokens (TIERLM_PLAN_WIDTH,
-    // default 5: 4 guesses) if the prompt steps don't already give it and it's a small share of the card; and the widest
+    // default 5: 4 guesses; with a DFlash drafter its block) if the prompt steps don't already give it and it's a small share of the card; and the widest
     // check that fits in what is reserved is noted (check_width).
     int w_res = 0;
     if (checks) {
         size_t have = 0;
         for (auto [n, end] : steps) { Graph g = step_graph(n, end); have = std::max(have, gpu_size(g.gf)); ggml_free(g.ctx); }
         const char* we = std::getenv("TIERLM_PLAN_WIDTH");
-        const int w0 = std::min(we ? std::max(2, std::atoi(we)) : 5, max_ctx_);
+        // (with a DFlash drafter: a whole block, 8 for Qwen4's: its guesses come all at once)
+        const int w0 = std::min(we ? std::max(2, std::atoi(we)) : dfl_ ? std::min(9, std::max(5, dfl_->cf.block)) : 5, max_ctx_);
         size_t vfree = 0, vtotal = 0;
         device_memory(vfree, vtotal);
         const size_t c0 = check_size(w0);
