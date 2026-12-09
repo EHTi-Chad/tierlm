@@ -956,6 +956,7 @@ struct Engine {
         // guesses 105.6 tok/s, up to 8 116.2 (three loads: 120.6, 107.9 as it took a few replies to go to 8, 120.2);
         // Qwen3.8-27B Q6_K 78.6 and 79.6. (Before 0.9.4 it gained nothing: a check of a few more tokens cost about
         // what those tokens cost anyway.)
+        if (model->has_dflash()) return sp;                     // (a DFlash drafter guesses a whole block each time: see Speculator)
         if (model->has_mtp()) {
             const char* e = std::getenv("TIERLM_DRAFT_ADAPT");
             const int most = e ? std::atoi(e) : 8;
@@ -967,7 +968,7 @@ struct Engine {
     }
     bool can_guess() const {
         if (!model) return false;
-        if (model->has_mtp()) return true;
+        if (model->has_mtp() || model->has_dflash()) return true;
         Speculator sp(*model, 1);
         return sp.self_draft_ok();
     }
@@ -2096,7 +2097,7 @@ int main(int argc, char** argv) {
         // (Qwen3.6-35B-A3B, RTX 3070 laptop: 35 tok/s with 1 or 2, 28 with 3); dense models do best with 3.
         if (eng.draft_max <= 0) eng.draft_max = eng.model->hparams().is_moe() ? 2 : 3;
         if (opt.mtp) eng.spec = eng.make_spec(eng.draft_max);      // (no draft layer: guesses from the VRAM experts, if split)
-        if (eng.spec && !eng.model->has_mtp())
+        if (eng.spec && !eng.model->has_mtp() && !eng.model->has_dflash())
             std::fprintf(stderr, "speculative decoding: guesses from the experts in VRAM, %d per check\n", eng.draft_max);
         eng.spec_changed();
         // Its eyes: an mmproj (vision) file in the same folder, for models that read images (Qwen3.5 / 3.6 and
@@ -2172,7 +2173,7 @@ int main(int argc, char** argv) {
             const auto mt = fs::last_write_time(mp, ec).time_since_epoch().count();
             eng.pc_identity = "1|" + mp.filename().u8string() + "|" + std::to_string((unsigned long long)sz) + "|" + std::to_string((long long)mt) +
                               "|" + eng.model->arch() + "|kv " + eng.model->kv_type() + "|used " + std::to_string(eng.model->hparams().n_expert_used) +
-                              "|mtp " + (eng.model->has_mtp() ? "1" : "0");
+                              "|mtp " + (eng.model->has_mtp() ? "1" : "0") + (eng.model->has_dflash() ? "|dflash 1" : "");
         }
         eng.threads = threads > 0 ? threads : a.threads;
         eng.seed = seed;
@@ -2236,6 +2237,7 @@ int main(int argc, char** argv) {
         o.vram_budget_mb = body.value("vram_limit_mb", 0);
         o.split_mode = body.value("split_mode", std::string("auto"));
         o.mtp = body.value("speculative", false);      // load the MTP draft block for speculative decoding
+        o.dflash = body.value("dflash", true);         // ...or a DFlash 2 drafter beside the model, when there is one (0.9.11)
         o.multi_gpu = body.value("multi_gpu", true);
         o.live_hot = body.value("live_experts", false);  // VRAM experts follow the conversation (see LoadOptions::live_hot)
         // the page's "Split context memory" setting (every model), then what Find the fastest settings measured for this one
@@ -2411,7 +2413,7 @@ int main(int argc, char** argv) {
             {"vision_device", eng.vision ? eng.vision->device_name() : std::string()}, {"image_tokens", eng.image_tokens_for(0)},
             {"speculative", eng.spec != nullptr}, {"draft_max", eng.draft_max}, {"lookup", eng.lookup_len()}, {"lookup_setting", eng.lookup}, {"has_draft_block", hp.n_nextn > 0},
             {"draft_adapt", eng.spec && eng.spec->adaptive() ? eng.spec->adaptive_most() : 0},   // (guesses a check go up to this when they pay)
-            {"mtp_loaded", eng.model->has_mtp()}, {"self_draft", !eng.model->has_mtp() && eng.can_guess()}, {"looped", eng.model->hparams().looped()}, {"ffn_vram", eng.model->placement().ffn_vram},
+            {"mtp_loaded", eng.model->has_mtp()}, {"dflash", eng.model->dflash_path()}, {"self_draft", !eng.model->has_mtp() && !eng.model->has_dflash() && eng.can_guess()}, {"looped", eng.model->hparams().looped()}, {"ffn_vram", eng.model->placement().ffn_vram},
             {"hot_experts", eng.model->placement().hot_experts}, {"hot_share", eng.hot_share}, {"hot", eng.model->placement().hot},
             {"live_experts", eng.model->live_hot()},
             {"ssd_weights", eng.model->placement().ssd_weights}, {"ssd_layers", eng.model->placement().ssd_layers}, {"ssd_ngram", eng.model->placement().ssd_ngram},
@@ -4530,7 +4532,7 @@ int main(int argc, char** argv) {
                 const Placement& pl = eng.model->placement();
                 const bool split = eng.model->on_gpu() && (pl.split() || eng.model->kv_stream());   // (the streamed layout is a split too)
                 const bool cpu_work = (split && !eng.model->kv_stream()) || !eng.model->on_gpu();
-                const bool try_guess = has_mtp && eng.model->has_mtp();
+                const bool try_guess = has_mtp && (eng.model->has_mtp() || eng.model->has_dflash());
                 double best = 0;
                 int draft = 0;
                 if (split) {

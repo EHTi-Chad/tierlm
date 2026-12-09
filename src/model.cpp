@@ -109,6 +109,14 @@ Model::~Model() {
     if (out_pin_) ggml_backend_buffer_free(out_pin_);
     if (stream_.ctx) ggml_free(stream_.ctx);
     if (stream_.copy) ggml_backend_free(stream_.copy);
+    if (dfl_) {
+        if (dfl_->sched) ggml_backend_sched_free(dfl_->sched);
+        if (dfl_->sched_ctx) ggml_backend_sched_free(dfl_->sched_ctx);
+        if (dfl_->ctx_blk) ggml_free(dfl_->ctx_blk);
+        if (dfl_->ctx_ctx) ggml_free(dfl_->ctx_ctx);
+        if (dfl_->ring_buf) ggml_backend_buffer_free(dfl_->ring_buf);
+        if (dfl_->ring_ctx) ggml_free(dfl_->ring_ctx);
+    }
     for (auto* b : draft_buf_) ggml_backend_buffer_free(b);
     for (ggml_context* c : draft_ctx_) ggml_free(c);
     drop_plans();
@@ -123,6 +131,33 @@ Model::~Model() {
     if (wctx_) ggml_free(wctx_);
     for (auto* b : gpus_) if (b && b != cpu_) ggml_backend_free(b);
     if (cpu_) { forget_cpu_backend(cpu_); ggml_backend_free(cpu_); }
+}
+
+// A DFlash drafter for this model (0.9.11): a folder holding config.json (with a "dflash_config") and
+// model.safetensors, as Hugging Face repos like RadixArk/Qwen4-35B-A3B-Dflash2 are laid out. Looked for beside the
+// model file and in the two folders above it, in a folder whose name has "dflash" in it (any case), the newest if
+// several. TIERLM_DFLASH=folder: that one; TIERLM_DFLASH=0: none. Whether it suits the model is checked at load.
+std::string dflash_companion(const std::string& model_path) {
+    namespace fs = std::filesystem;
+    if (const char* e = std::getenv("TIERLM_DFLASH"); e && *e) return std::strcmp(e, "0") ? std::string(e) : std::string();
+    std::error_code ec;
+    fs::path dir = fs::u8path(model_path).parent_path();
+    std::string best;
+    fs::file_time_type best_t{};
+    for (int up = 0; up < 3 && !dir.empty(); ++up, dir = dir.parent_path()) {
+        for (const auto& de : fs::directory_iterator(dir, ec)) {
+            if (!de.is_directory(ec)) continue;
+            std::string n = de.path().filename().u8string();
+            std::transform(n.begin(), n.end(), n.begin(), [](unsigned char ch) { return (char)std::tolower(ch); });
+            if (n.find("dflash") == std::string::npos) continue;
+            const fs::path cfg = de.path() / "config.json", st = de.path() / "model.safetensors";
+            if (!fs::is_regular_file(cfg, ec) || !fs::is_regular_file(st, ec)) continue;
+            const auto t = fs::last_write_time(st, ec);
+            if (best.empty() || t > best_t) { best = de.path().u8string(); best_t = t; }
+        }
+        if (dir == dir.parent_path()) break;
+    }
+    return best;
 }
 
 // A separate MTP draft file for this model (Unsloth publishes the draft block as "mtp-<model>.gguf"): a GGUF whose
@@ -613,7 +648,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
             gs.push_back(gi); cs.push_back(c);
             n_total += (size_t)gguf_get_n_tensors(gi);
         }
-        ggml_init_params wp{ (2 * n_total + 256) * ggml_tensor_overhead(), nullptr, /*no_alloc=*/true };   // + an MTP file, hot-expert parts
+        ggml_init_params wp{ (2 * n_total + 512) * ggml_tensor_overhead(), nullptr, /*no_alloc=*/true };   // + an MTP file or DFlash drafter, hot-expert parts
         m->wctx_ = ggml_init(wp);
         for (size_t pi = 0; pi < gs.size(); ++pi) {
             const size_t data_off = gguf_get_data_offset(gs[pi]);
@@ -1282,9 +1317,67 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     // is renamed and not loaded, and the file's takes its name.
     // TIERLM_MTP_FILE=0: the built-in one always, and a separate file only beside the model, as before.
     std::vector<std::string> paths = split.paths;
+    // A DFlash drafter (0.9.11): when one suits this model, it's used instead of the MTP draft block (which then
+    // isn't loaded: Qwen4's is 2 GB). Its tensors join the model's as "dflash." + their names, read from the
+    // safetensors file as they are (BF16), and placed like the model's own small tensors (VRAM first); the selector's
+    // two tables stay in the file, read where they lie (only the rows of each guess's candidates are touched).
+    bool use_dflash = false;
+    if (opt.mtp && opt.dflash && !hp.dsv4) {
+        const std::string dir = dflash_companion(path);
+        if (!dir.empty()) {
+            try {
+                namespace fs = std::filesystem;
+                const fs::path d = fs::u8path(dir);
+                const std::string cfg_path = (fs::is_directory(d) ? d / "config.json" : d.parent_path() / "config.json").u8string();
+                const std::string st_path = (fs::is_directory(d) ? d / "model.safetensors" : d).u8string();
+                auto dfl = std::make_unique<Dflash>();
+                dfl->cf = DflashConfig::from_json_file(cfg_path);
+                dfl->dir = dir; dfl->file = st_path;
+                const DflashConfig& cf = dfl->cf;
+                auto refuse = [&](bool bad, const std::string& what) { if (bad) throw std::runtime_error(what); };
+                refuse(cf.hidden != hp.n_embd, "its width (" + std::to_string(cf.hidden) + ") isn't this model's (" + std::to_string(hp.n_embd) + ")");
+                const ggml_tensor* te = ggml_get_tensor(m->wctx_, "token_embd.weight");
+                const int64_t n_vocab = te ? te->ne[1] : 0;
+                refuse(n_vocab == 0, "this model has no token table");
+                refuse(cf.vocab != 0 && cf.vocab != n_vocab, "its vocabulary (" + std::to_string(cf.vocab) + " words) isn't this model's (" + std::to_string(n_vocab) + ")");
+                for (int t : cf.taps) refuse(t < 0 || t + 1 >= hp.n_layer, "it reads layer " + std::to_string(t + 1) + ", past this model's " + std::to_string(hp.n_layer));
+                refuse(cf.mask_id >= n_vocab, "its mask token isn't in this model's vocabulary");
+                refuse(hp.looped() || hp.mhc_hi > hp.mhc_lo, "this model's layers repeat or mix streams in a way the drafter wasn't made for");
+                const std::vector<SafeTensor> ts = read_safetensors_header(st_path);
+                size_t n_found = 0;
+                for (const SafeTensor& t : ts) {
+                    if (t.name == "candidate_selector.predecessor_codebook" || t.name == "candidate_selector.successor_codebook") {
+                        refuse(t.dtype != "BF16" || t.shape.size() != 2 || t.shape[0] != n_vocab || t.shape[1] != cf.sel_rank,
+                               "its selector table " + t.name + " has another shape or type");
+                        continue;
+                    }
+                    const ggml_type ty = t.dtype == "BF16" ? GGML_TYPE_BF16 : t.dtype == "F16" ? GGML_TYPE_F16 : GGML_TYPE_F32;
+                    int64_t ne[4] = {1, 1, 1, 1};
+                    refuse(t.shape.empty() || t.shape.size() > 4, "tensor " + t.name + " has " + std::to_string(t.shape.size()) + " dimensions");
+                    for (size_t k = 0; k < t.shape.size(); ++k) ne[k] = t.shape[t.shape.size() - 1 - k];
+                    ggml_tensor* x = ggml_new_tensor(m->wctx_, ty, (int)t.shape.size(), ne);
+                    ggml_set_name(x, ("dflash." + t.name).c_str());
+                    sources.push_back({(int)paths.size(), (size_t)t.offset, x});
+                    ++n_found;
+                }
+                refuse(n_found == 0, "it has no tensors");
+                paths.push_back(st_path);
+                m->dfl_ = std::move(dfl);
+                use_dflash = true;
+                std::fprintf(stderr, "speculative decoding: DFlash 2 drafter from %s (instead of the MTP draft block)\n", dir.c_str());
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "speculative decoding: the DFlash drafter in %s isn't used: %s\n", dir.c_str(), e.what());
+                for (ggml_tensor* t = ggml_get_first_tensor(m->wctx_); t; t = ggml_get_next_tensor(m->wctx_, t))
+                    if (std::strncmp(ggml_get_name(t), "dflash.", 7) == 0) skip_load.insert(t);
+                sources.erase(std::remove_if(sources.begin(), sources.end(), [&](const Source& src) { return skip_load.count(src.t) && std::strncmp(ggml_get_name(src.t), "dflash.", 7) == 0; }), sources.end());
+                m->dfl_.reset();
+            }
+        }
+    }
+    const bool opt_mtp = opt.mtp && !use_dflash;
     static const bool mtp_file_on = !(std::getenv("TIERLM_MTP_FILE") && !std::strcmp(std::getenv("TIERLM_MTP_FILE"), "0"));
     const bool built_in = ggml_get_tensor(m->wctx_, ("blk." + std::to_string(hp.n_layer) + ".nextn.eh_proj.weight").c_str()) != nullptr;
-    if (opt.mtp && (!built_in || mtp_file_on)) {
+    if (opt_mtp && (!built_in || mtp_file_on)) {
         std::string comp = mtp_companion(path);
         if (!mtp_file_on && !comp.empty() && std::filesystem::u8path(comp).parent_path() != std::filesystem::u8path(path).parent_path()) comp.clear();
         if (!comp.empty()) {
@@ -1360,7 +1453,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         }
     }
     // Layers to load: the model's, plus the MTP draft block (stored as layer n_layer) when speculating.
-    const bool want_mtp = opt.mtp && hp.n_nextn > 0 &&
+    const bool want_mtp = opt_mtp && hp.n_nextn > 0 &&
                           ggml_get_tensor(m->wctx_, ("blk." + std::to_string(hp.n_layer) + ".nextn.eh_proj.weight").c_str());
     const int nl_all = hp.n_layer + (want_mtp ? 1 : 0);
     if (opt.experts_used > 0 && hp.n_expert > 0) hp.n_expert_used = std::min(opt.experts_used, hp.n_expert);
@@ -3052,7 +3145,57 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     }
     if (const char* e = std::getenv("TIERLM_BATCH_SPAN")) m->batch_span_ = std::max(0, std::atoi(e));
     if (m->hp_.dsv4) m->batch_span_ = 0;                             // (DeepSeek V4's attention has its own memory pattern)
-    const bool plans_on = m->mtp_ && m->flash_attn_ && !(std::getenv("TIERLM_PLANS") && !std::strcmp(std::getenv("TIERLM_PLANS"), "0")) &&
+    if (m->dfl_) {                                                   // the DFlash drafter's weights, by name
+        Dflash& D = *m->dfl_;
+        const DflashConfig& cf = D.cf;
+        auto T = [&](const std::string& n) {
+            ggml_tensor* t = ggml_get_tensor(m->wctx_, ("dflash." + n).c_str());
+            if (!t) throw std::runtime_error("the DFlash drafter in " + D.dir + " has no tensor " + n);
+            return t;
+        };
+        auto want = [&](ggml_tensor* t, int64_t a0, int64_t a1, int64_t a2 = 1) {
+            if (t->ne[0] != a0 || t->ne[1] != a1 || t->ne[2] != a2)
+                throw std::runtime_error(std::string("the DFlash drafter's ") + ggml_get_name(t) + " has another shape than its config.json says");
+            return t;
+        };
+        const int64_t H = cf.hidden, G = H / cf.conv_group;
+        D.w.fc = want(T("fc.weight"), (int64_t)cf.taps.size() * H, H);
+        D.w.hidden_norm = want(T("hidden_norm.weight"), H, 1);
+        D.w.norm = want(T("norm.weight"), H, 1);
+        D.w.sel_proj = want(T("candidate_selector.hidden_projection.weight"), H, cf.sel_rank);
+        for (int l = 0; l < cf.n_layer; ++l) {
+            const std::string b = "layers." + std::to_string(l) + ".";
+            DflashLayer L;
+            L.in_norm = want(T(b + "input_layernorm.weight"), H, 1);
+            L.post_norm = want(T(b + "post_attention_layernorm.weight"), H, 1);
+            L.wq = want(T(b + "self_attn.q_proj.weight"), H, (int64_t)cf.n_head * cf.head_dim);
+            L.wk = want(T(b + "self_attn.k_proj.weight"), H, (int64_t)cf.n_kv * cf.head_dim);
+            L.wv = want(T(b + "self_attn.v_proj.weight"), H, (int64_t)cf.n_kv * cf.head_dim);
+            L.wo = want(T(b + "self_attn.o_proj.weight"), (int64_t)cf.n_head * cf.head_dim, H);
+            L.q_norm = want(T(b + "self_attn.q_norm.weight"), cf.head_dim, 1);
+            L.k_norm = want(T(b + "self_attn.k_norm.weight"), cf.head_dim, 1);
+            L.gate = want(T(b + "mlp.gate_proj.weight"), H, cf.ffn);
+            L.up = want(T(b + "mlp.up_proj.weight"), H, cf.ffn);
+            L.down = want(T(b + "mlp.down_proj.weight"), cf.ffn, H);
+            L.aconv_base = want(T(b + "attention_conv.base_kernel"), H, cf.conv_taps, 2);
+            L.aconv_proj = want(T(b + "attention_conv.kernel_projection.weight"), H, 2 * cf.conv_taps * G);
+            L.mconv_base = want(T(b + "mlp_conv.base_kernel"), H, cf.conv_taps, 2);
+            L.mconv_proj = want(T(b + "mlp_conv.kernel_projection.weight"), H, 2 * cf.conv_taps * G);
+            D.w.layers.push_back(L);
+        }
+        D.map = std::make_unique<MappedFile>();
+        D.map->open(D.file);
+        for (const SafeTensor& t : read_safetensors_header(D.file)) {
+            if (t.name == "candidate_selector.predecessor_codebook") D.sel.pred = (const uint16_t*)(D.map->data() + t.offset);
+            if (t.name == "candidate_selector.successor_codebook") D.sel.succ = (const uint16_t*)(D.map->data() + t.offset);
+        }
+        if (!D.sel.pred || !D.sel.succ) throw std::runtime_error("the DFlash drafter in " + D.dir + " has no candidate selector tables");
+        D.sel.rank = cf.sel_rank; D.sel.k = cf.sel_k;
+        D.tap_slot.assign(hp.n_layer, -1);
+        for (size_t j = 0; j < cf.taps.size(); ++j) D.tap_slot[cf.taps[j] + 1] = (int)j;
+        D.ring_pos.assign(cf.window, -1);
+    }
+    const bool plans_on = (m->mtp_ || m->dfl_) && m->flash_attn_ && !(std::getenv("TIERLM_PLANS") && !std::strcmp(std::getenv("TIERLM_PLANS"), "0")) &&
                           !std::getenv("TIERLM_DUMP_SCHED");
     if (plans_on) m->check_main_ = true;
     if (!m->reserve_worst()) throw std::runtime_error("failed to reserve compute memory");
@@ -3064,7 +3207,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     // A draft block: the check's graph stays placed on the main scheduler (reserve_worst above made room for it), and
     // the block's own steps (one token for each guess; a few when it catches up) get small schedulers of their own
     // (see Plan). Counted with the compute memory, so the VRAM kept free covers them.
-    if (plans_on) {
+    if (plans_on && m->mtp_) {
         auto make = [&](Plan& p, int w) {
             p.sched = ggml_backend_sched_new(backends.data(), sched_bufts.data(), n_backends, m->graph_size_, false, offload);
             if (!p.sched) return;
@@ -4955,6 +5098,8 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
                                (int64_t)E * MS, n_tok);
     };
     int prev_li = -1;
+    // A DFlash drafter's taps: the attention input of the layers it reads (after the hyper-connection read)
+    std::vector<ggml_tensor*> dtaps(want_hidden && dfl_ ? dfl_->cf.taps.size() : 0, nullptr);
     for (size_t vi = 0; vi < visits.size(); ++vi) {
         const int li = visits[vi].first, pass = visits[vi].second;
         tag(prev_li);
@@ -4974,6 +5119,7 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
                        : mhc ? ggml_mul(c, ggml_rms_norm(c, mhc_in(x, L.mhc_a_w, L.mhc_a_b, &m_post, &m_comb), hp.rms_eps), L.attn_norm)
                             : ggml_mul(c, ggml_rms_norm(c, x, hp.rms_eps), L.attn_norm);
         tr(h, "mix_attn", li); tr(inj, "inj_attn", li);
+        if (!dtaps.empty() && pass == 0 && li < (int)dfl_->tap_slot.size() && dfl_->tap_slot[li] >= 0) dtaps[dfl_->tap_slot[li]] = h;
         auto add_back = [&](ggml_tensor* d) { x = HC ? hc_add(x, d, inj) : mhc ? mhc_out(x, d, m_post, m_comb) : ggml_add(c, x, d); };
         if (hp.mamba && L.kind == Hparams::kMamba) {
             // ---- Mamba-2 (Nemotron's running memory) ----
@@ -5278,6 +5424,11 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
         g.routing = r;
     }
 
+    if (!dtaps.empty() && std::all_of(dtaps.begin(), dtaps.end(), [](ggml_tensor* t) { return t != nullptr; })) {
+        ggml_tensor* t = ggml_cont(c, dtaps[0]);                            // [n_taps * n_embd, n_tok]
+        for (size_t j = 1; j < dtaps.size(); ++j) t = ggml_concat(c, t, ggml_cont(c, dtaps[j]), 0);
+        g.taps = t; ggml_set_output(t); ggml_build_forward_expand(g.gf, t);
+    }
     if (want_hidden && HC) {                                                // [HC * E, n_tok]: the copies, for the MTP block
         g.hidden = ggml_cont(c, x); ggml_set_output(g.hidden); ggml_build_forward_expand(g.gf, g.hidden);
     }
@@ -7394,6 +7545,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
     if (g.hidden) {
         read_out(g.hidden, res.hidden, (size_t)hp.hidden_width() * n_tok);
     }
+    if (g.taps) read_out(g.taps, res.taps, (size_t)g.taps->ne[0] * n_tok);
     if (routing) {
         // [token][layer][pick] for every layer; layers without experts (Flint's dense first layers) get -1
         const int L = hp.is_moe() ? hp.n_layer : 0, K = hp.n_expert_used, R = (int)g.orders.size();

@@ -1,0 +1,169 @@
+// The DFlash 2 drafter's runtime (see dflash.h): its context ring, its two graphs, and its guesses.
+#include "model.h"
+#include "backends.h"
+#include "ggml-backend.h"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <stdexcept>
+
+namespace tierlm {
+
+// Rows of the context graph: the context grows by the tokens a check keeps (1 to block), and by a prompt's last
+// `window` tokens; one graph of this many rows (padded) serves both, so it's laid out once.
+static constexpr int kCtxRows = 64;
+
+const DflashConfig* Model::dflash_config() const { return dfl_ ? &dfl_->cf : nullptr; }
+const std::string& Model::dflash_path() const { static const std::string none; return dfl_ ? dfl_->dir : none; }
+int Model::dflash_tap_width() const { return dfl_ ? (int)dfl_->cf.taps.size() * hp_.n_embd : 0; }
+
+void Model::dflash_forget(int from) {
+    if (!dfl_) return;
+    for (int& p : dfl_->ring_pos) if (p >= from) p = -1;
+}
+
+void Model::dflash_runtime() {
+    Dflash& D = *dfl_;
+    if (D.sched) return;
+    const DflashConfig& cf = D.cf;
+    const int64_t KD = (int64_t)cf.n_kv * cf.head_dim, B = cf.block, H = cf.hidden;
+    // the ring: per layer, keys and values of the last `window` positions (F16), on the card with the weights
+    ggml_init_params rp{ ggml_tensor_overhead() * (2 * cf.n_layer + 4), nullptr, true };
+    D.ring_ctx = ggml_init(rp);
+    for (DflashLayer& L : D.w.layers) {
+        L.k_ring = ggml_new_tensor_2d(D.ring_ctx, GGML_TYPE_F16, KD, cf.window);
+        L.v_ring = ggml_new_tensor_2d(D.ring_ctx, GGML_TYPE_F16, KD, cf.window);
+    }
+    D.ring_buf = ggml_backend_alloc_ctx_tensors(D.ring_ctx, main_);
+    if (!D.ring_buf) throw std::runtime_error("DFlash: no memory for the drafter's context");
+    ggml_backend_buffer_clear(D.ring_buf, 0);
+    std::fill(D.ring_pos.begin(), D.ring_pos.end(), -1);
+    std::vector<ggml_backend*> backends(gpus_.begin(), gpus_.end());
+    if (std::find(backends.begin(), backends.end(), cpu_) == backends.end()) backends.push_back(cpu_);
+    D.sched = ggml_backend_sched_new(backends.data(), nullptr, (int)backends.size(), 8192, false, true);
+    D.sched_ctx = ggml_backend_sched_new(backends.data(), nullptr, (int)backends.size(), 4096, false, true);
+    if (!D.sched || !D.sched_ctx) throw std::runtime_error("DFlash: couldn't set up the drafter's scheduler");
+    // the block: the token chosen and block - 1 mask tokens -> each mask place's top candidates and selector input
+    {
+        ggml_init_params ip{ ggml_tensor_overhead() * 8192 + ggml_graph_overhead_custom(8192, false), nullptr, true };
+        ggml_context* c = D.ctx_blk = ggml_init(ip);
+        D.b_ids = ggml_new_tensor_1d(c, GGML_TYPE_I32, B); ggml_set_input(D.b_ids);
+        D.b_pos = ggml_new_tensor_1d(c, GGML_TYPE_I32, B); ggml_set_input(D.b_pos);
+        D.b_mask = ggml_new_tensor_2d(c, GGML_TYPE_F16, cf.window + B, B); ggml_set_input(D.b_mask);
+        ggml_tensor* emb = ggml_get_rows(c, tok_embd_, D.b_ids);                        // [H, B] (the model's own table)
+        ggml_tensor* h = dflash_block_nodes(c, D.w, cf, emb, D.b_pos, D.b_mask);
+        ggml_tensor* hm = ggml_view_2d(c, h, H, B - 1, h->nb[1], h->nb[1]);              // the mask places
+        ggml_tensor* logits = ggml_mul_mat(c, output_, hm);                              // [V(+pad), B - 1]
+        if (logits->ne[0] > hp_.n_vocab) logits = ggml_cont(c, ggml_view_2d(c, logits, hp_.n_vocab, B - 1, logits->nb[1], 0));
+        D.b_top = ggml_top_k(c, logits, cf.sel_k);                                       // [k, B - 1] I32
+        D.b_val = ggml_get_rows(c, ggml_reshape_3d(c, logits, 1, logits->ne[0], B - 1), D.b_top);   // [1, k, B - 1]
+        D.b_proj = ggml_mul_mat(c, D.w.sel_proj, hm);                                    // [rank, B - 1]
+        for (ggml_tensor* t : {D.b_top, D.b_val, D.b_proj}) ggml_set_output(t);
+        D.gf_blk = ggml_new_graph_custom(c, 8192, false);
+        for (ggml_tensor* t : {D.b_top, D.b_val, D.b_proj}) ggml_build_forward_expand(D.gf_blk, t);
+    }
+    // the context's update: kCtxRows tokens' taps -> keys and values in the ring
+    {
+        ggml_init_params ip{ ggml_tensor_overhead() * 4096 + ggml_graph_overhead_custom(4096, false), nullptr, true };
+        ggml_context* c = D.ctx_ctx = ggml_init(ip);
+        D.c_taps = ggml_new_tensor_2d(c, GGML_TYPE_F32, (int64_t)cf.taps.size() * H, kCtxRows); ggml_set_input(D.c_taps);
+        D.c_pos = ggml_new_tensor_1d(c, GGML_TYPE_I32, kCtxRows); ggml_set_input(D.c_pos);
+        D.c_cells = ggml_new_tensor_1d(c, GGML_TYPE_I64, kCtxRows); ggml_set_input(D.c_cells);
+        D.gf_ctx = ggml_new_graph_custom(c, 4096, false);
+        dflash_ctx_nodes(c, D.gf_ctx, D.w, cf, D.c_taps, D.c_pos, D.c_cells);
+    }
+    if (!ggml_backend_sched_alloc_graph(D.sched, D.gf_blk) || !ggml_backend_sched_alloc_graph(D.sched_ctx, D.gf_ctx))
+        throw std::runtime_error("DFlash: no memory for the drafter's working memory");
+}
+
+void Model::dflash_context(const float* taps, int n_tok, int pos0, int n_threads) {
+    if (!dfl_ || n_tok <= 0) return;
+    std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());
+    dflash_runtime();
+    Dflash& D = *dfl_;
+    const DflashConfig& cf = D.cf;
+    const auto t0 = std::chrono::steady_clock::now();
+    // only the last `window` tokens can still be seen
+    const int skip = std::max(0, n_tok - cf.window);
+    taps += (size_t)skip * dflash_tap_width(); pos0 += skip; n_tok -= skip;
+    const size_t W = (size_t)dflash_tap_width();
+    std::vector<float> rows((size_t)kCtxRows * W);
+    std::vector<int32_t> pos(kCtxRows);
+    std::vector<int64_t> cells(kCtxRows);
+    set_n_threads(cpu_, n_threads);
+    for (int off = 0; off < n_tok; off += kCtxRows) {
+        const int k = std::min(kCtxRows, n_tok - off);
+        for (int i = 0; i < kCtxRows; ++i) {                     // (padded with the last row again: the same write twice)
+            const int src = std::min(i, k - 1), p = pos0 + off + src;
+            std::copy_n(taps + (size_t)(off + src) * W, W, rows.begin() + (size_t)i * W);
+            pos[i] = p;
+            cells[i] = p % cf.window;
+        }
+        ggml_backend_tensor_set(D.c_taps, rows.data(), 0, rows.size() * sizeof(float));
+        ggml_backend_tensor_set(D.c_pos, pos.data(), 0, pos.size() * sizeof(int32_t));
+        ggml_backend_tensor_set(D.c_cells, cells.data(), 0, cells.size() * sizeof(int64_t));
+        if (ggml_backend_sched_graph_compute(D.sched_ctx, D.gf_ctx) != GGML_STATUS_SUCCESS) throw std::runtime_error("DFlash: the context update failed");
+        for (int i = 0; i < k; ++i) D.ring_pos[(pos0 + off + i) % cf.window] = pos0 + off + i;
+    }
+    ggml_backend_sched_synchronize(D.sched_ctx);
+    D.ctx_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+Model::DflashGuess Model::dflash_guess(int32_t anchor, int pos, int n_threads, bool sample, std::mt19937* rng) {
+    DflashGuess out;
+    if (!dfl_) return out;
+    std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());
+    dflash_runtime();
+    Dflash& D = *dfl_;
+    const DflashConfig& cf = D.cf;
+    const int B = cf.block, R = cf.window, K = cf.sel_k, S = B - 1;
+    const auto t0 = std::chrono::steady_clock::now();
+    std::vector<int32_t> ids(B, cf.mask_id), ps(B);
+    ids[0] = anchor;
+    for (int i = 0; i < B; ++i) ps[i] = pos + i;
+    // what each place sees: the context before the block, within the window, and the block up to itself
+    const ggml_fp16_t zero = ggml_fp32_to_fp16(0.0f), ninf = ggml_fp32_to_fp16(-INFINITY);
+    std::vector<ggml_fp16_t> mask((size_t)(R + B) * B, ninf);
+    for (int t = 0; t < B; ++t) {
+        ggml_fp16_t* row = mask.data() + (size_t)t * (R + B);
+        const int q = pos + t;
+        for (int s = 0; s < R; ++s) {
+            const int rp = D.ring_pos[s];
+            if (rp >= 0 && rp < pos && q - rp < cf.window) row[s] = zero;
+        }
+        for (int j = 0; j <= t; ++j) row[R + j] = zero;
+    }
+    ggml_backend_tensor_set(D.b_ids, ids.data(), 0, ids.size() * sizeof(int32_t));
+    ggml_backend_tensor_set(D.b_pos, ps.data(), 0, ps.size() * sizeof(int32_t));
+    ggml_backend_tensor_set(D.b_mask, mask.data(), 0, mask.size() * sizeof(ggml_fp16_t));
+    set_n_threads(cpu_, n_threads);
+    if (ggml_backend_sched_graph_compute(D.sched, D.gf_blk) != GGML_STATUS_SUCCESS) throw std::runtime_error("DFlash: the drafter's step failed");
+    std::vector<int32_t> top((size_t)K * S);
+    std::vector<float> val((size_t)K * S), proj((size_t)cf.sel_rank * S);
+    ggml_backend_tensor_get(D.b_top, top.data(), 0, top.size() * sizeof(int32_t));
+    ggml_backend_tensor_get(D.b_val, val.data(), 0, val.size() * sizeof(float));
+    ggml_backend_tensor_get(D.b_proj, proj.data(), 0, proj.size() * sizeof(float));
+    std::vector<float> u(S, 0.0f), q;
+    std::vector<int> chosen;
+    if (sample && rng) { std::uniform_real_distribution<float> ud(0.0f, 1.0f); for (float& x : u) x = ud(*rng); }
+    out.toks = D.sel.walk(top.data(), val.data(), proj.data(), S, anchor, sample ? 1.0f : 0.0f, sample ? u.data() : nullptr, &q, &chosen);
+    for (int e = 0; e < S; ++e) {
+        out.sure.push_back(q[(size_t)e * K + chosen[e]]);
+        if (sample) {
+            std::vector<std::pair<int32_t, float>> w;
+            for (int c = 0; c < K; ++c) w.push_back({top[(size_t)e * K + c], q[(size_t)e * K + c]});
+            out.q.push_back(std::move(w));
+        }
+    }
+    D.guess_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (++D.guesses == 256 && std::getenv("TIERLM_PROFILE")) {
+        std::fprintf(stderr, "profile: DFlash drafter, 256 guesses: %.2f ms each, context updates %.2f ms each\n", D.guess_ms / 256, D.ctx_ms / 256);
+        D.guesses = 0; D.guess_ms = D.ctx_ms = 0;
+    }
+    return out;
+}
+
+}

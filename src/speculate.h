@@ -101,7 +101,7 @@ public:
     // The draft block's view of the conversation, saved and restored with the model's (Model::Snapshot).
     struct State { std::vector<float> h_last; int h_pos = -1, mtp_valid = 0; };
     State state() const { return {h_last_, h_pos_, mtp_valid_}; }
-    void set_state(const State& s) { h_last_ = s.h_last; h_pos_ = s.h_pos; mtp_valid_ = s.mtp_valid; }
+    void set_state(const State& s) { h_last_ = s.h_last; h_pos_ = s.h_pos; mtp_valid_ = s.mtp_valid; dfl_next_ = -1; }
     // Remember the hidden state at the model's checkpoint (Model::checkpoint), so a prompt that goes back there
     // can carry on the draft block without recomputing from the start.
     void mark() {
@@ -115,6 +115,7 @@ public:
     // connections: conversation 0 written in shared steps): what the draft block holds from n on is someone else's.
     void forget_after(int n) {
         mtp_valid_ = std::min(mtp_valid_, std::max(0, n));
+        if (m_.has_dflash()) { m_.dflash_forget(n); if (dfl_next_ > n) dfl_next_ = -1; }
         if (h_pos_ >= n) { h_pos_ = -1; h_last_.clear(); }
     }
     void reset_stats() { st_ = SpecStats(); }
@@ -130,6 +131,7 @@ private:
     std::vector<float> h_last_;   // the model's final hidden state at position h_pos_
     int h_pos_ = -1;
     int mtp_valid_ = 0;           // the draft block's cache is right for positions [0, mtp_valid_)
+    int dfl_next_ = -1;           // a DFlash drafter: its context holds the conversation up to here (-1: out of step)
     std::vector<State> marks_;    // the states at the model's checkpoints (mark), in order of position
     SpecStats st_;
     DraftSource draft_src_;
