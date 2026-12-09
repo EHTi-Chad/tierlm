@@ -3,7 +3,8 @@
 // Usage: tierlm-dflash-check out.bin
 #include "dflash.h"
 #include "ggml.h"
-#include "ggml-cpu.h"
+#include "ggml-backend.h"
+#include "backends.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -37,6 +38,7 @@ int main(int argc, char** argv) {
     cf.block = 8; cf.window = 32; cf.conv_taps = 2; cf.conv_group = 16; cf.taps = {3, 5, 7};
     cf.rope_theta = 10000.0f;
     const int H = cf.hidden, NT = (int)cf.taps.size(), N = 20, T = cf.block, R = cf.window, D = cf.head_dim, KV = cf.n_kv;
+    ggml_backend_t cpu = cpu_backend_init();             // the CPU engine is a loadable part on Windows: compute through it
     ggml_init_params ip{ (size_t)512 << 20, nullptr, false };
     ggml_context* c = ggml_init(ip);
     DflashWeights w;
@@ -78,7 +80,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < N; ++i) { ((int32_t*)pos->data)[i] = i; ((int64_t*)cells->data)[i] = i % R; }
     ggml_cgraph* gf = ggml_new_graph_custom(c, 8192, false);
     dflash_ctx_nodes(c, gf, w, cf, taps, pos, cells);
-    ggml_graph_compute_with_ctx(c, gf, 2);
+    ggml_backend_graph_compute(cpu, gf);
     // the block at positions N..N+T-1
     ggml_tensor* emb = mk("emb", H, T); fill(emb, 1.0f);
     ggml_tensor* bpos = mk("block_pos", T, 1, 1, GGML_TYPE_I32);
@@ -92,7 +94,7 @@ int main(int argc, char** argv) {
     ggml_tensor* h = dflash_block_nodes(c, w, cf, emb, bpos, mask);
     ggml_cgraph* gb = ggml_new_graph_custom(c, 8192, false);
     ggml_build_forward_expand(gb, h);
-    ggml_graph_compute_with_ctx(c, gb, 2);
+    ggml_backend_graph_compute(cpu, gb);
     out = std::fopen(argv[1], "wb");
     for (ggml_tensor* t = ggml_get_first_tensor(c); t; t = ggml_get_next_tensor(c, t))
         if (t->name[0] && std::strncmp(t->name, "node", 4) && std::strncmp(t->name, "leaf", 4)) dump(t->name, t);
