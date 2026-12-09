@@ -1166,10 +1166,14 @@ json describe_model(const std::string& path, bool header_only = false) {
         gguf_free(g);
         return j;
     }
-    if (mtp_arch && u32(arch + ".nextn_predict_layers") > 0) j["mtp"] = true;
-    else if (mtp_arch) {
-        const std::string comp = mtp_companion(path);
-        if (!comp.empty()) { j["mtp"] = true; j["mtp_file"] = fs::u8path(comp).filename().u8string(); }
+    if (mtp_arch) {                                       // (a separate file is used over a built-in block: Model::load)
+        static const bool mtp_file_on = !(std::getenv("TIERLM_MTP_FILE") && !std::strcmp(std::getenv("TIERLM_MTP_FILE"), "0"));
+        const bool built_in = u32(arch + ".nextn_predict_layers") > 0;
+        if (built_in) j["mtp"] = true;
+        if (!built_in || mtp_file_on) {
+            const std::string comp = mtp_companion(path);
+            if (!comp.empty()) { j["mtp"] = true; j["mtp_file"] = fs::u8path(comp).filename().u8string(); }
+        }
     }
     if (arch == "qwen35" || arch == "qwen35moe" || arch == "qwen3next" || arch == "qwen4exp" || arch == "sensenova_loop") {
         const int64_t interval = u32(arch + ".full_attention_interval") ? u32(arch + ".full_attention_interval") : 4;
@@ -1346,7 +1350,9 @@ fs::path vision_file_for(const std::string& model_path, int n_embd, const std::s
             if (!sub.is_directory(ec)) continue;
             const std::string n = lower(sub.path().filename().u8string());
             if (n.find("vision") == std::string::npos && n.find("mmproj") == std::string::npos) continue;
-            if (fs::path b = best_in(sub.path(), false, false); !b.empty()) return b;
+            // (a vision/mmproj folder in the model's own folder or the one above it is that model's: a file named
+            // only for its precision, unsloth's mmproj-F16.gguf, is fine there, as in models\unsloth\Qwen4\mmproj\)
+            if (fs::path b = best_in(sub.path(), false, i <= 1); !b.empty()) return b;
         }
     }
     return {};
@@ -3056,6 +3062,10 @@ int main(int argc, char** argv) {
     static thread_local int tl_image_tokens = 0;      // this request's image detail (0: automatic)
     static thread_local int tl_think = -1;            // this request's thinking: 1 on, 0 off, -1 the model's setting
     static thread_local bool tl_ignore_eos = false;   // this request writes max_tokens whatever (the benchmark page)
+    // The longest a reply may think, in tokens (0: no limit; the page's "Max thinking", a request's "thinking_budget").
+    // At the limit, the thinking is closed at the end of the line it's on (or 512 tokens later): "</think>" is the
+    // only token that can be picked, and the model writes its answer from what it has thought so far (0.9.10).
+    static thread_local int tl_think_budget = 0;
     // The request's source for the Activity view (activity.source): set by the routes that answer apps and the page,
     // taken by generate(). Every request starts with none (the pre-routing handler), so a benchmark isn't listed.
     static thread_local long long tl_src = 0;
@@ -3521,6 +3531,32 @@ int main(int argc, char** argv) {
         std::vector<float> unended;
         const bool ignore_eos = tl_ignore_eos;
         tl_ignore_eos = false;                                    // (one request's: the thread serves others later)
+        const int think_budget = tl_think_budget;
+        tl_think_budget = 0;
+        const int32_t think_open_id = tok.find("<think>"), think_close_id = tok.find("</think>");
+        const bool budgeted = think_budget > 0 && think_close_id >= 0 && !harm && !ink && !g4;
+        // (the state of the written reply: add() keeps it; a step's picks look past it through the tokens not yet
+        // added, as speculative decoding picks a whole check's tokens before they're added)
+        bool in_think = budgeted && pre.find("<think>") != std::string::npos;
+        int think_n = 0;
+        bool think_nl = false;
+        bool force_close = false, budget_told = false;
+        auto budget_force = [&](const std::vector<int32_t>& ahead) {
+            if (!budgeted) return false;
+            bool inth = in_think, nl = think_nl;
+            int n = think_n;
+            for (int32_t t : ahead) {
+                if (t == think_open_id) inth = true;
+                else if (t == think_close_id) inth = false;
+                else if (inth) { ++n; const std::string piece = tok.decode({t}); if (!piece.empty()) nl = piece.back() == '\n'; }
+            }
+            const bool f = inth && n >= think_budget && (nl || n >= think_budget + 512);
+            if (f && !budget_told) {
+                budget_told = true;
+                std::fprintf(stderr, "chat: the thinking reached its limit (%d tokens), so it was closed and the answer begins\n", think_budget);
+            }
+            return f;
+        };
         if (ignore_eos && max_tokens > 0)
             for (int32_t t = 0; t < (int32_t)tok.vocab_size(); ++t) if (is_end(t)) no_end.push_back(t);
         // Inkling 2 with thinking off: the prompt says "Thinking effort level: 0", as its template does, and the model
@@ -3530,6 +3566,11 @@ int main(int argc, char** argv) {
         if (ink && think == 0)
             if (const int32_t t = tok.find(inkling::kThink); t >= 0) no_end.push_back(t);
         auto unend = [&](const float* row, size_t n) -> const float* {
+            if (force_close && (size_t)think_close_id < n) {               // (the thinking budget is spent)
+                unended.assign(n, -INFINITY);
+                unended[think_close_id] = 0.0f;
+                return unended.data();
+            }
             if (no_end.empty()) return row;
             unended.assign(row, row + n);
             for (int32_t t : no_end) if ((size_t)t < n) unended[t] = -INFINITY;
@@ -3551,6 +3592,11 @@ int main(int argc, char** argv) {
         auto add = [&](int32_t id) {
             out.push_back(id);
             tok.decode_append(decoded, id);
+            if (budgeted) {                                       // (closed at the end of a line, or 512 tokens past the limit)
+                if (id == think_open_id) in_think = true;
+                else if (id == think_close_id) in_think = false;
+                else if (in_think) { ++think_n; if (!decoded.empty()) think_nl = decoded.back() == '\n'; }
+            }
             const size_t from = tok.strip_len(decoded), upto = utf8_complete(decoded);   // (as tok.decode(out), then whole characters)
             raw = pre;
             if (upto > from) raw.append(decoded, from, upto - from);
@@ -3601,6 +3647,7 @@ int main(int argc, char** argv) {
         auto plain = [&] {                                                // one word per step
             for (;;) {
                 if ((int)out.size() >= max_tokens) { r.stop = "length"; break; }
+                force_close = budget_force({});
                 const int32_t id = sample(unend(lg.data(), lg.size()), lg.size(), sp, recent_with({}), rng);
                 if (is_end(id)) { r.stop = "end"; break; }
                 if (npast() + 1 >= ctx_lim) { r.stop = "context"; break; }
@@ -3626,6 +3673,7 @@ int main(int argc, char** argv) {
                 std::vector<int32_t> extra;
                 if (cur >= 0) extra.push_back(cur);
                 extra.insert(extra.end(), acc.begin(), acc.end());
+                force_close = budget_force(extra);
                 return sample(unend(row, (size_t)hp.n_vocab), (size_t)hp.n_vocab, sp, recent_with(extra), rng);
             };
             // Sampling: speculative sampling (guesses drawn from the draft block's own probabilities, kept by the
@@ -3636,7 +3684,8 @@ int main(int argc, char** argv) {
             struct ClearSampling { Speculator* s; ~ClearSampling() { s->clear_sampling(); } } clear_sampling{spx};
             if (sp.temperature > 0.0f && spec_sampling && no_end.empty())
                 spx->set_sampling([&](const float* row, const std::vector<int32_t>& ctx) {
-                    return distribution(row, (size_t)hp.n_vocab, sp, recent_with(ctx));
+                    force_close = budget_force(ctx);                // (ctx: the tokens before this row not yet added)
+                    return distribution(unend(row, (size_t)hp.n_vocab), (size_t)hp.n_vocab, sp, recent_with(ctx));
                 }, &rng);
             int32_t x = pick(lg.data(), {});
             int32_t handed = -1;                                          // x, when the reply goes on in shared steps
@@ -4003,6 +4052,7 @@ int main(int argc, char** argv) {
                     }
                 }
                 tl_ignore_eos = body.value("ignore_eos", false);
+                tl_think_budget = std::max(0, body.value("thinking_budget", 0));
                 int together = 1;                           // the most replies written at once while this one was (connections)
                 Gen g = generate(messages, sp, max_tokens, {},
                     [&](const json& p) { json j = p; j["type"] = "prompt"; send(j); },
@@ -6305,7 +6355,17 @@ int main(int argc, char** argv) {
                 }
         }
         if (want.empty()) return oai_error(res, 400, "none of those files are in " + id);
-        const fs::path folder = own_models / fs::u8path(id);             // always tierlm's own folder
+        // Laid out as models\<publisher>\<model>\ (0.9.10): the repo's name without "-GGUF", its quants as the repo
+        // has them, its vision files in mmproj\ and its draft files in MTP\ (where tierlm looks for them). A folder
+        // an earlier version made (with -GGUF) is kept using, so a paused download continues.
+        fs::path folder = own_models / fs::u8path(id);                   // always tierlm's own folder
+        {
+            std::string nm = id.substr(id.find('/') + 1);
+            for (const char* suf : { "-GGUF", "_GGUF", "-gguf", "_gguf", ".GGUF", ".gguf" })
+                if (nm.size() > std::strlen(suf) + 1 && nm.compare(nm.size() - std::strlen(suf), std::string::npos, suf) == 0) { nm.resize(nm.size() - std::strlen(suf)); break; }
+            std::error_code ec0;
+            if (!fs::exists(folder, ec0)) folder = own_models / fs::u8path(id.substr(0, id.find('/'))) / fs::u8path(nm);
+        }
         long long need = 0;
         for (const auto& f : want) need += f.size;
         {
@@ -6334,7 +6394,15 @@ int main(int argc, char** argv) {
             for (size_t i = 0; i < files.size(); ++i) {
                 const HfFile& f = files[i];
                 std::error_code ec;
-                const fs::path dest = folder / fs::u8path(f.path), part = folder / fs::u8path(f.path + ".part");
+                // (a vision or draft file at the repo's top: into mmproj\ or MTP\; anything in a folder stays as the repo has it)
+                std::string rel = f.path;
+                if (rel.find('/') == std::string::npos) {
+                    std::string low = rel;
+                    for (char& ch : low) ch = (char)std::tolower((unsigned char)ch);
+                    if (low.rfind("mmproj", 0) == 0) rel = "mmproj/" + rel;
+                    else if (low.rfind("mtp-", 0) == 0) rel = "MTP/" + rel;
+                }
+                const fs::path dest = folder / fs::u8path(rel), part = folder / fs::u8path(rel + ".part");
                 fs::create_directories(dest.parent_path(), ec);
                 { std::lock_guard<std::mutex> lk(hf_mu); hf.cur = (int)i; }
                 auto good = [&](const fs::path& p) {

@@ -106,6 +106,7 @@ Model::~Model() {
     if (stream_.buf) ggml_backend_buffer_free(stream_.buf);
     if (stream_.zeros) ggml_backend_buffer_free(stream_.zeros);
     if (swap_pin_) ggml_backend_buffer_free(swap_pin_);
+    if (out_pin_) ggml_backend_buffer_free(out_pin_);
     if (stream_.ctx) ggml_free(stream_.ctx);
     if (stream_.copy) ggml_backend_free(stream_.copy);
     for (auto* b : draft_buf_) ggml_backend_buffer_free(b);
@@ -124,8 +125,11 @@ Model::~Model() {
     if (cpu_) { forget_cpu_backend(cpu_); ggml_backend_free(cpu_); }
 }
 
-// A separate MTP draft file for this model (Unsloth publishes the draft block as "mtp-<model>.gguf"): a GGUF in the
-// same folder whose name starts with "mtp-", for the same architecture and width, holding only the draft block.
+// A separate MTP draft file for this model (Unsloth publishes the draft block as "mtp-<model>.gguf"): a GGUF whose
+// name starts with "mtp-", for the same architecture, width and layer count, holding only the draft block. Looked for
+// (0.9.10) in the model's folder, the two folders above it, and an "MTP" folder in any of those, as Unsloth's repos
+// lay them out (UD-Q4_K_XL/ beside MTP/) and tierlm's downloads do; until 0.9.10 only beside the model file. Away
+// from the model's own folder, only a file named for this model (see named_for). Several: the newest.
 std::string mtp_companion(const std::string& model_path) {
     namespace fs = std::filesystem;
     auto header = [](const std::string& p, std::string& arch, uint32_t& embd, uint32_t& nextn, uint32_t& blocks, bool& has_layer0) {
@@ -145,15 +149,55 @@ std::string mtp_companion(const std::string& model_path) {
     if (!header(model_path, arch, embd, nextn, blocks, l0)) return {};
     const uint32_t n_layer = blocks - nextn;
     std::error_code ec;
-    const fs::path dir = fs::u8path(model_path).parent_path();
-    for (const auto& e : fs::directory_iterator(dir.empty() ? fs::path(".") : dir, ec)) {
-        const std::string name = e.path().filename().u8string();
-        if (name.rfind("mtp-", 0) != 0 || e.path().extension() != ".gguf" || fs::equivalent(e.path(), fs::u8path(model_path), ec)) continue;
-        std::string a2; uint32_t e2 = 0, n2 = 0, b2 = 0; bool l02 = true;
-        if (!header(e.path().u8string(), a2, e2, n2, b2, l02)) continue;
-        if (a2 == arch && e2 == embd && n2 > 0 && b2 - n2 == n_layer && !l02) return e.path().u8string();
+    fs::path dir = fs::u8path(model_path).parent_path();
+    if (dir.empty()) dir = fs::path(".");
+    // (with how far up each is: away from the model's own folder a file must be named for this model, its name
+    // after "mtp-" sharing the model's first 6 letters or more; one folder up, a name that is only a precision,
+    // mtp-Q8_0, is fine too: that folder can only be this model's)
+    std::vector<std::pair<fs::path, int>> dirs;
+    for (int up = 0; up < 3 && !dir.empty(); ++up) {
+        dirs.push_back({dir, up});
+        std::set<std::string> seen;                      // (Windows: MTP and mtp are the same folder)
+        for (const auto& sub : fs::directory_iterator(dir, ec)) {
+            if (!sub.is_directory(ec)) continue;
+            std::string n = sub.path().filename().u8string();
+            for (char& ch : n) ch = (char)std::tolower((unsigned char)ch);
+            if (n == "mtp" && seen.insert(n).second) dirs.push_back({sub.path(), up});
+        }
+        if (dir.parent_path() == dir || dir == dir.root_path()) break;
+        dir = dir.parent_path();
     }
-    return {};
+    auto lower = [](std::string x) { for (char& ch : x) ch = (char)std::tolower((unsigned char)ch); return x; };
+    const std::string stem = lower(fs::u8path(model_path).stem().u8string());
+    auto named_for = [&](const std::string& file, int up) {
+        if (up == 0) return true;
+        std::string bare = lower(fs::u8path(file).stem().u8string());
+        if (bare.rfind("mtp-", 0) == 0) bare.erase(0, 4);
+        size_t common = 0;
+        while (common < bare.size() && common < stem.size() && bare[common] == stem[common]) ++common;
+        if (common >= 6) return true;
+        std::string what = bare;                          // (the name without its precision)
+        for (const char* p : { "bf16", "f16", "f32", "q8_0", "q8", "q6_k", "q5_k", "q4_k", "q4_0" })
+            if (const size_t at = what.find(p); at != std::string::npos) what.erase(at, std::strlen(p));
+        what.erase(std::remove_if(what.begin(), what.end(), [](char ch) { return ch == '-' || ch == '_' || ch == '.'; }), what.end());
+        return what.empty() && up == 1;
+    };
+    std::string best;
+    fs::file_time_type best_t{};
+    for (const auto& [d, up] : dirs) {
+        for (const auto& e : fs::directory_iterator(d, ec)) {
+            const std::string name = e.path().filename().u8string();
+            if (name.size() < 4 || (name.rfind("mtp-", 0) != 0 && name.rfind("MTP-", 0) != 0) || e.path().extension() != ".gguf" ||
+                fs::equivalent(e.path(), fs::u8path(model_path), ec)) continue;
+            if (!named_for(name, up)) continue;
+            std::string a2; uint32_t e2 = 0, n2 = 0, b2 = 0; bool l02 = true;
+            if (!header(e.path().u8string(), a2, e2, n2, b2, l02)) continue;
+            if (!(a2 == arch && e2 == embd && n2 > 0 && b2 - n2 == n_layer && !l02)) continue;
+            const fs::file_time_type t = fs::last_write_time(e.path(), ec);
+            if (best.empty() || t > best_t) { best = e.path().u8string(); best_t = t; }
+        }
+    }
+    return best;
 }
 
 // Loads, then checks the VRAM left for the GPU's working memory against what this model, context and batch really
@@ -1230,20 +1274,50 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         }
     }
     m->n_expert_used_file_ = hp.n_expert_used;
-    // Speculation with a separate MTP draft file: add its draft-block tensors as one more part.
+    // Speculation with a separate MTP draft file: add its draft-block tensors as one more part. A model with its own
+    // draft block takes the separate file's instead when there is one (0.9.10): an "mtp-" file is put there on
+    // purpose, and is how a newer draft block comes (Qwen4-35B-A3B's of Dec 7, its built-in one being the old one).
+    // Only when every tensor has the same shape as the built-in one (its type may differ: Unsloth's quants hold the
+    // block in their own types, the file is Q8_0); otherwise the built-in one stays. A built-in tensor of another type
+    // is renamed and not loaded, and the file's takes its name.
+    // TIERLM_MTP_FILE=0: the built-in one always, and a separate file only beside the model, as before.
     std::vector<std::string> paths = split.paths;
-    if (opt.mtp && !ggml_get_tensor(m->wctx_, ("blk." + std::to_string(hp.n_layer) + ".nextn.eh_proj.weight").c_str())) {
-        const std::string comp = mtp_companion(path);
+    static const bool mtp_file_on = !(std::getenv("TIERLM_MTP_FILE") && !std::strcmp(std::getenv("TIERLM_MTP_FILE"), "0"));
+    const bool built_in = ggml_get_tensor(m->wctx_, ("blk." + std::to_string(hp.n_layer) + ".nextn.eh_proj.weight").c_str()) != nullptr;
+    if (opt.mtp && (!built_in || mtp_file_on)) {
+        std::string comp = mtp_companion(path);
+        if (!mtp_file_on && !comp.empty() && std::filesystem::u8path(comp).parent_path() != std::filesystem::u8path(path).parent_path()) comp.clear();
         if (!comp.empty()) {
             ggml_context* c = nullptr;
             gguf_init_params ip{ true, &c };
             gguf_context* gc = gguf_init_from_file(comp.c_str(), ip);
-            if (gc) {
+            bool replace_ok = true;                       // (a built-in block: the file's tensors must fit its places)
+            if (gc && built_in) {
+                const std::string prefix = "blk." + std::to_string(hp.n_layer) + ".";
+                for (int64_t k = 0; k < gguf_get_n_tensors(gc) && replace_ok; ++k) {
+                    const char* name = gguf_get_tensor_name(gc, k);
+                    if (std::string(name).rfind(prefix, 0) != 0) continue;
+                    const ggml_tensor* have = ggml_get_tensor(m->wctx_, name);
+                    const ggml_tensor* got = ggml_get_tensor(c, name);
+                    replace_ok = have && got && ggml_are_same_shape(have, got);
+                }
+                if (!replace_ok)
+                    std::fprintf(stderr, "speculative decoding: %s doesn't match this model's own draft block (its shapes), so the built-in one is used\n", comp.c_str());
+            }
+            if (gc && replace_ok) {
                 const std::string prefix = "blk." + std::to_string(hp.n_layer) + ".";
                 const size_t data_off = gguf_get_data_offset(gc);
                 for (int64_t k = 0; k < gguf_get_n_tensors(gc); ++k) {
                     const char* name = gguf_get_tensor_name(gc, k);
-                    if (std::string(name).rfind(prefix, 0) != 0 || ggml_get_tensor(m->wctx_, name)) continue;
+                    if (std::string(name).rfind(prefix, 0) != 0) continue;
+                    if (ggml_tensor* have = ggml_get_tensor(m->wctx_, name)) {     // (the built-in one: read from the file instead)
+                        if (have->type == ggml_get_tensor(c, name)->type) {
+                            for (Source& src : sources) if (src.t == have) { src.part = (int)paths.size(); src.offset = data_off + gguf_get_tensor_offset(gc, k); }
+                            continue;
+                        }
+                        ggml_format_name(have, "%s.builtin", name);             // (another type: set aside, not loaded)
+                        skip_load.insert(have);
+                    }
                     ggml_tensor* t = ggml_dup_tensor(m->wctx_, ggml_get_tensor(c, name));
                     ggml_set_name(t, name);
                     sources.push_back({(int)paths.size(), data_off + gguf_get_tensor_offset(gc, k), t});
@@ -1253,7 +1327,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
                 paths.push_back(comp);
                 gguf_free(gc);
                 if (c) ggml_free(c);
-                std::fprintf(stderr, "speculative decoding: draft block from %s\n", comp.c_str());
+                std::fprintf(stderr, "speculative decoding: draft block from %s%s\n", comp.c_str(), built_in ? " (instead of the model's own)" : "");
             }
         }
     }
@@ -4587,16 +4661,22 @@ bool Model::strided_views_ok() const {
     for (ggml_backend* b : gpus_) if (std::strncmp(ggml_backend_name(b), "CUDA", 4) != 0) return false;
     return true;
 }
+// The gates' nodes are put in the graph in one run, product, scale, the sigmoid and its scale, then the silu, which
+// the CUDA engine runs as one kernel for one token (ggml-cuda.cu, TIERLM_CUDA_MIX_GATES): 3 fewer GPU kernels a
+// stream mixer, 243 a token for Qwen4-35B-A3B. TIERLM_HC_MIX_ORDER=0: the order the graph found by itself.
 static ggml_tensor* hc_read(ggml_context* c, ggml_tensor* xn, ggml_tensor* down, ggml_tensor* up, ggml_tensor* injw,
-                            ggml_tensor** inj, ggml_tensor* di, int HC, int E, int64_t n_tok, bool strided_ok) {
+                            ggml_tensor** inj, ggml_tensor* di, int HC, int E, int64_t n_tok, bool strided_ok, ggml_cgraph* gf = nullptr) {
     static const bool one = !(std::getenv("TIERLM_HC_ONE_MM") && !std::strcmp(std::getenv("TIERLM_HC_ONE_MM"), "0"));
+    static const bool order = !(std::getenv("TIERLM_HC_MIX_ORDER") && !std::strcmp(std::getenv("TIERLM_HC_MIX_ORDER"), "0"));
     if (di && inj && one && (n_tok == 1 || strided_ok)) {
         const int64_t rank = di->ne[1] - HC;
         ggml_tensor* z = ggml_scale(c, ggml_mul_mat(c, di, xn), 1.0f / HC);                        // [rank + HC, n_tok]
         ggml_tensor* d = ggml_view_2d(c, z, rank, n_tok, z->nb[1], 0);
         ggml_tensor* i = ggml_view_2d(c, z, HC, n_tok, z->nb[1], (size_t)rank * ggml_element_size(z));
         *inj = ggml_scale(c, ggml_sigmoid(c, i), 2.0f);                                            // [HC, n_tok]
-        return hc_mean(c, xn, ggml_mul_mat(c, up, ggml_silu(c, d)), HC, E, n_tok);                 // [E, n_tok]
+        ggml_tensor* sd = ggml_silu(c, d);
+        if (gf && order && n_tok == 1) { ggml_build_forward_expand(gf, *inj); ggml_build_forward_expand(gf, sd); }
+        return hc_mean(c, xn, ggml_mul_mat(c, up, sd), HC, E, n_tok);                              // [E, n_tok]
     }
     if (di) hc_parts(c, di, HC, down, injw);                                // (down and inject in one tensor)
     ggml_tensor* s = hc_mean(c, xn, ggml_mul_mat(c, up, ggml_silu(c, ggml_scale(c, ggml_mul_mat(c, down, xn), 1.0f / HC))), HC, E, n_tok);
@@ -4606,6 +4686,28 @@ static ggml_tensor* hc_read(ggml_context* c, ggml_tensor* xn, ggml_tensor* down,
 
 // TIERLM_PROFILE=1: every 64 graphs of up to 8 tokens (replies, not prompts), prints where the time per graph
 // went: preparing it, and per device the input copies and the work. Each split is waited for while this is on.
+void Model::read_out(const ggml_tensor* t, std::vector<float>& v, size_t n) {
+    static const bool pinned = !(std::getenv("TIERLM_PINNED_OUT") && !std::strcmp(std::getenv("TIERLM_PINNED_OUT"), "0"));
+    const size_t bytes = n * sizeof(float);
+    ggml_backend_buffer_t b = t->buffer ? t->buffer : t->view_src ? t->view_src->buffer : nullptr;
+    if (pinned && b && !ggml_backend_buffer_is_host(b) && bytes <= ((size_t)16 << 20)) {   // (replies' steps; not prompt batches)
+        ggml_backend_buffer_type_t hb = nullptr;
+        if (ggml_backend_dev_t dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(b))) hb = ggml_backend_dev_host_buffer_type(dev);
+        if (hb && (!out_pin_ || ggml_backend_buffer_get_size(out_pin_) < bytes || ggml_backend_buffer_get_type(out_pin_) != hb)) {
+            if (out_pin_) ggml_backend_buffer_free(out_pin_);
+            out_pin_ = ggml_backend_buft_alloc_buffer(hb, std::max(bytes, (size_t)hp_.n_vocab * sizeof(float)));
+        }
+        if (hb && out_pin_) {
+            const float* p = (const float*)ggml_backend_buffer_get_base(out_pin_);
+            ggml_backend_tensor_get(t, (void*)p, 0, bytes);
+            v.assign(p, p + n);
+            return;
+        }
+    }
+    v.resize(n);
+    ggml_backend_tensor_get(t, v.data(), 0, bytes);
+}
+
 void Model::profile_step(int n_tok, double prep_ms, double compute_ms, double out_ms, double build_ms, double alloc_ms) {
     if (n_tok > 8) {                                              // a prompt batch: its split times, one line
         double copy[16] = {}, work[16] = {}; int64_t splits[16] = {}, inputs[16] = {}, graphs = 0;
@@ -4745,7 +4847,7 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
     };
     auto hc_mix = [&](ggml_tensor* X, ggml_tensor* nw, ggml_tensor* down, ggml_tensor* up, ggml_tensor* injw, ggml_tensor** inj,
                       ggml_tensor* di = nullptr) {
-        return hc_read(c, gnorm(X, nw, n_tok), down, up, injw, inj, di, HC, E, n_tok, strided_views_ok());   // [E, n_tok]
+        return hc_read(c, gnorm(X, nw, n_tok), down, up, injw, inj, di, HC, E, n_tok, strided_views_ok(), g.gf);   // [E, n_tok]
     };
     auto hc_add = [&](ggml_tensor* X, ggml_tensor* y, ggml_tensor* inj) { return hc_inject(c, X, y, inj, HC, E, n_tok); };
     // ---- Flash-Next's per-layer embedding (Hugging Face's Qwen4ExpTextPLELayer) ----
@@ -5919,7 +6021,7 @@ Model::Graph Model::build_mtp(int n_tok, int n_past, std::vector<uint8_t>* mem, 
         };
         auto mix = [&](ggml_tensor* X, ggml_tensor* nw, ggml_tensor* down, ggml_tensor* up, ggml_tensor* injw, ggml_tensor** inj,
                        ggml_tensor* di = nullptr) {
-            return hc_read(c, gnorm(X, nw), down, up, injw, inj, di, HC, E, n_tok, strided_views_ok());
+            return hc_read(c, gnorm(X, nw), down, up, injw, inj, di, HC, E, n_tok, strided_views_ok(), g.gf);
         };
         auto add = [&](ggml_tensor* X, ggml_tensor* y, ggml_tensor* inj) { return hc_inject(c, X, y, inj, HC, E, n_tok); };
         ggml_tensor* e = ggml_mul(c, ggml_rms_norm(c, embed(), hp.rms_eps), L.enorm);              // [E, n_tok]
@@ -6063,8 +6165,7 @@ std::vector<float> Model::mtp_eval(const int32_t* ids, const float* h, int n_tok
         ggml_backend_tensor_get(g.top, &pick->tok, 0, sizeof(int32_t));
         ggml_backend_tensor_get(g.top_p, &pick->p, 0, sizeof(float));
     } else if (want != MtpOut::Nothing) {
-        out.resize(hp.n_vocab);
-        ggml_backend_tensor_get(g.logits, out.data(), 0, sizeof(float) * hp.n_vocab);
+        read_out(g.logits, out, hp.n_vocab);
         if (want == MtpOut::Pick && pick) {                       // (TIERLM_MTP_GPU_PICK=0: worked out here)
             const float* lg = out.data();
             int32_t d = 0;
@@ -7288,12 +7389,10 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
     }
     auto t4 = clk::now();
     EvalOut res;
-    res.logits.resize((size_t)hp.n_vocab * g.logits->ne[1]);
-    ggml_backend_tensor_get(g.logits, res.logits.data(), 0, sizeof(float) * res.logits.size());
+    read_out(g.logits, res.logits, (size_t)hp.n_vocab * g.logits->ne[1]);
     if (n_tok >= 256) check_room(n_tok);
     if (g.hidden) {
-        res.hidden.resize((size_t)hp.hidden_width() * n_tok);
-        ggml_backend_tensor_get(g.hidden, res.hidden.data(), 0, sizeof(float) * res.hidden.size());
+        read_out(g.hidden, res.hidden, (size_t)hp.hidden_width() * n_tok);
     }
     if (routing) {
         // [token][layer][pick] for every layer; layers without experts (Flint's dense first layers) get -1

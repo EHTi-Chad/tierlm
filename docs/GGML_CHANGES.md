@@ -464,6 +464,39 @@ gpt-oss writes the same reply either way. Nemotron's diverges after about 200 wo
 
 ---
 
+## Change 14: Qwen4's stream-mixer gates as one CUDA kernel (0.9.10)
+
+**What.** In `src/ggml-cuda/ggml-cuda.cu` (`ggml_cuda_try_fuse`) and `src/ggml-cuda/mmvq.cu`: for one token, the run
+MUL_MAT, SCALE, VIEW, SIGMOID, SCALE, VIEW, SILU (z = (W x) s; silu of z's first rows; m sigmoid of the rest) is one
+`mul_mat_vec_q` launch. Its last step writes each row through the silu or the scaled sigmoid into the two results
+(new `gate_lo`, `gate_hi`, `gate_split`, `out_scale`, `hi_mul` in the fusion arguments); the product itself isn't
+written. tierlm lays the nodes out in that order (`hc_read` in `src/model.cpp`). `TIERLM_CUDA_MIX_GATES=0` runs them
+as separate kernels.
+
+**Why.** Qwen4-35B-A3B UD-Q4_K_XL on an RTX 5090, all on the card: 1,637 → 1,402 kernels a token; 800-token code
+replies, two runs each, off → on: 201 and 207 → 214 tok/s, and with 2 guesses a check 219 and 224 → 233 and 237 (with
+the change in `TIERLM_DRAFT_EARLY_STOP`). The replies are the same, word for word, either way.
+
+---
+
+## Change 15: `TIERLM_CUDA_OP_TIMES` and `TIERLM_CUDA_SKIP_OPS`, for finding where a token's time goes (0.9.10)
+
+**What.** Two developer switches in `src/ggml-cuda/ggml-cuda.cu`, both off by default and costing nothing then:
+
+- `TIERLM_CUDA_OP_TIMES=1` runs graphs without CUDA graphs, puts a pair of CUDA events around each launched step,
+  and every 128 graphs of a batch size prints the total time per kind of step. For steps of up to 4 tokens a small
+  kernel (`tierlm_hold_until`) holds the card while each run of 64 steps is queued, so the events time the kernels
+  and not the CPU queuing them; it lets go after 5 ms at most, so a step that waits on the CPU can't hang the card.
+  `TIERLM_CUDA_OP_HOLD=0`: no hold.
+- `TIERLM_CUDA_SKIP_OPS=a,b` leaves out every step whose name starts with one of these (`!mm`: all but the matrix
+  products, attention and the router; `mm`: the products). For timing only: the replies are wrong and it may crash.
+
+**Why.** To see what a token pays for, step by step. One lesson: on Windows (WDDM) the event times still run high,
+and Nsight Systems' kernel summary gave the real split (for Qwen4-35B-A3B on an RTX 5090: `mul_mat_vec_q` 54% of
+the card's busy time, `quantize_q8_1` about 18%), which is what the next changes work from.
+
+---
+
 ## Using these changes in your own project
 
 ```

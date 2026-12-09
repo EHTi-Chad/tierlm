@@ -269,6 +269,14 @@ window.FIT = (() => {
   .msg.user { align-self: flex-end; background: var(--user); color: var(--user-ink); border-bottom-right-radius: 4px; }
   .msg.assistant { align-self: flex-start; background: var(--panel-2); border-bottom-left-radius: 4px; }
   .msg.assistant.streaming::after { content: "▍"; color: var(--accent); animation: blink 1s steps(2) infinite; }
+  /* what the model is doing while a reply is written (0.9.10): reading, thinking, writing a file, answering */
+  .msg .live { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--muted); }
+  .msg .live b { color: var(--ink); font-weight: 600; }
+  .msg .live .dots { display: inline-flex; gap: 3px; }
+  .msg .live .dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); animation: livedot 1.2s ease-in-out infinite; }
+  .msg .live .dots i:nth-child(2) { animation-delay: .2s; } .msg .live .dots i:nth-child(3) { animation-delay: .4s; }
+  @keyframes livedot { 0%, 80%, 100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1); } }
+  @media (prefers-reduced-motion: reduce) { .msg .live .dots i { animation: none; opacity: .8; } }
   .msg .meta { display: block; margin-top: 6px; font-size: 11.5px; color: var(--faint); white-space: pre-line; }
   .msg.tool { align-self: flex-start; max-width: 92%; background: transparent; border: 1px solid var(--line); border-radius: 10px;
               padding: 7px 10px; font-size: 13px; white-space: normal; }
@@ -282,6 +290,17 @@ window.FIT = (() => {
   .msg.tool .twarn { margin-top: 6px; padding: 6px 8px; border-radius: 6px; font-size: 12.5px; background: rgba(234, 88, 12, .12);
                      color: var(--ink); border-left: 3px solid #ea580c; }
   .msg.user.queued { opacity: .65; border-style: dashed; }
+  /* a change or command waiting for your answer (0.9.10): outlined, and it pulses when you add a message meanwhile */
+  .waiting-you { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .waiting-you.flash { animation: wyflash .9s ease-in-out 2; }
+  @keyframes wyflash { 50% { outline-color: transparent; } }
+  /* once you've added a message while it waits: its buttons flash on and off until you choose one */
+  .waiting-you.alerting .row button { animation: wyblink 1s steps(1, end) infinite; }
+  @keyframes wyblink { 50% { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); } }
+  @media (prefers-reduced-motion: reduce) {
+    .waiting-you.flash { animation: none; }
+    .waiting-you.alerting .row button { animation: none; background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  }
   .msg.tool .timg { display: block; max-width: min(320px, 100%); max-height: 240px; margin-top: 6px; border-radius: 6px; border: 1px solid var(--line); }
   .msg.tool .tnote { color: var(--muted); margin-top: 4px; font-size: 12.5px; }
   .msg.tool details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 3px; }
@@ -1089,6 +1108,11 @@ window.FIT = (() => {
           <select id="thinksel"><option value="1">On: reasons before answering</option><option value="0">Off: answers straight away</option></select>
         </div>
         <div class="help" id="thinkhelp" hidden>For this model, here and for apps using the API (an app can still ask for either). Off gives quicker, shorter replies; on is better for hard questions.</div>
+        <div class="lrow2" id="thinkmaxrow" hidden>
+          <label for="thinkmax">Max thinking</label>
+          <select id="thinkmax"><option value="0">No limit</option><option value="4096">4K tokens</option><option value="8192">8K tokens</option><option value="16384">16K tokens</option><option value="32768">32K tokens</option></select>
+        </div>
+        <div class="help" id="thinkmaxhelp" hidden>The longest the model may think before it answers. At the limit it finishes the line it's on and writes its answer from what it has thought so far. A limit keeps big tasks from turning into very long plans; hard maths and puzzles can need more.</div>
         <div class="lrow2" id="wsrow" hidden>
           <label class="chk"><input type="checkbox" id="wson"> Workspace</label>
           <span class="wsfolder" id="wsfolder"></span>
@@ -1596,6 +1620,7 @@ async function loadInfo() {
   {
     const harm = !!info.reasoning_effort, sw = !!info.think_switch, sel = $("thinksel");
     $("thinkrow").hidden = $("thinkhelp").hidden = !(sw || harm);
+    $("thinkmaxrow").hidden = $("thinkmaxhelp").hidden = !sw || harm;     // (models that think in <think> blocks)
     $("thinklbl").textContent = harm ? "Reasoning" : "Thinking";
     const lvl = info.think_level;                       // Qwen4: off, or on at one of its reasoning efforts
     sel.innerHTML = harm
@@ -1847,9 +1872,10 @@ function setBusy(b) {
 }
 // With several connections: how many are writing replies now (from any app), next to this page's own state.
 let connActive = 0;
+let waitingCard = null;                           // (a card waiting for your answer: see waitFor)
 function showStatus() {
   const n = info?.connections || 1;
-  $("status").textContent = (busy ? "generating…" : "idle") + (n > 1 ? ` · ${connActive} of ${n} connections busy` : "");
+  $("status").textContent = (busy ? (waitingCard ? "waiting for you" : "generating…") : "idle") + (n > 1 ? ` · ${connActive} of ${n} connections busy` : "");
 }
 setInterval(async () => {
   if (!info || (info.connections || 1) < 2 || document.hidden) return;
@@ -1890,7 +1916,7 @@ async function pollActivity() {
         }
         actPrev = r;
       }
-      setContext(r.n_past);
+      if (r.n_past > 0) setContext(r.n_past);
     }
   } else if (actFollow) {
     const r = others.find(x => x.id === actFollow);
@@ -1898,7 +1924,7 @@ async function pollActivity() {
       const t = (r.n_gen / Math.max(r.gen_s, 1e-6)).toFixed(1);
       $("tps").firstChild.nodeValue = t; $("rtps").textContent = t;
       $("lastreply").textContent = r.n_gen + " tokens in " + r.gen_s.toFixed(1) + " s";
-      setContext(r.n_past);
+      if (r.n_past > 0) setContext(r.n_past);       // (a request that kept nothing, such as a title, said 0: the meter showed an empty context)
     }
     note.textContent = "⇄ " + (r ? actWho(r) : "another app") + " · finished";
     note.classList.add("done");
@@ -1944,19 +1970,57 @@ $("actclose").onclick = () => { $("actwin").hidden = true; };
 $("actwin").addEventListener("click", e => { if (e.target === $("actwin")) $("actwin").hidden = true; });
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("actwin").hidden) $("actwin").hidden = true; });
 // One reply from the model, streamed into a new bubble. Returns { reply, meta, done } (done: the "done" event).
+// What the model is doing, under the reply while it's written (0.9.10): its thinking, a file it's writing through a
+// tool call (which the chat doesn't show until it's done: a whole page can take a minute or more), a command, or the
+// answer, with how many tokens and how long. Before the first token: reading the prompt.
+function liveLine(bubble) {
+  let el = bubble.querySelector(".live");
+  if (!el) { el = document.createElement("div"); el.className = "live"; el.innerHTML = '<span class="dots"><i></i><i></i><i></i></span><span class="lt"></span>'; bubble.appendChild(el); }
+  return el.querySelector(".lt");
+}
+const THINK_WORDS = ["Thinking", "Working it out", "Mulling it over", "Untangling it", "Weighing it up", "Puzzling it through", "Piecing it together", "Cogitating"];
+function liveDoing(text) {
+  const close = text.indexOf("</think>");
+  if (text.indexOf("<think>") >= 0 && close < 0) return "Thinking";
+  const after = close >= 0 ? text.slice(close + 8) : text;
+  const at = after.search(/<tool_call>|<function=/);
+  if (at < 0) return after.trim() ? "Writing the answer" : "Thinking";
+  const call = after.slice(at);
+  const name = (call.match(/<function=([\w.-]+)/) || call.match(/"name"\s*:\s*"([\w.-]+)"/) || [])[1] || "";
+  const path = ((call.match(/<parameter=path>\s*([^\n<]+)/) || call.match(/"path"\s*:\s*"([^"]+)"/) || [])[1] || "").trim();
+  const file = path ? path.split(/[\\/]/).pop() : "";
+  if (name === "write_file") return file ? "Writing " + file : "Writing a file";
+  if (name === "edit_file") return file ? "Writing a change to " + file : "Writing a change";
+  if (name === "run_command") return "Writing a command";
+  if (name === "screenshot_page") return "Asking for a screenshot";
+  return name ? "Preparing a tool call (" + name + ")" : "Preparing a tool call";
+}
 async function streamReply(useWs) {
   const bubble = addMsg("assistant", "");
   bubble.classList.add("streaming");
   let reply = "", meta = "", drawPending = false, doneEv = null, recall = null, failed = false;
   const sentAt = performance.now();
   let firstAt = 0;                                // when the first word arrived
+  let nTok = 0, liveTps = 0, nPrompt = 0;
+  const live = () => {
+    if (!bubble.classList.contains("streaming")) return;
+    const lt = liveLine(bubble), secs = Math.round((performance.now() - (firstAt || sentAt)) / 1000);
+    const all = Math.floor((performance.now() - sentAt) / 1000);                    // (the timer: since you sent it)
+    const clock = all < 60 ? all + "s" : Math.floor(all / 60) + "m " + String(all % 60).padStart(2, "0") + "s";
+    if (!firstAt) { lt.innerHTML = (nPrompt ? "<b>Starting the reply…</b> · read " + nPrompt.toLocaleString() + " tokens" : "<b>Reading your message…</b>") + " · " + clock; return; }
+    let doing = liveDoing(reply);
+    // (while it thinks, the word changes every few seconds, so a long think still looks alive)
+    if (doing === "Thinking") doing = THINK_WORDS[Math.floor(secs / 4) % THINK_WORDS.length];
+    lt.innerHTML = "<b>" + esc(doing) + "…</b> · " + clock + " · " + nTok.toLocaleString() + " tokens" + (liveTps ? " · " + liveTps.toFixed(1) + " tok/s" : "");
+  };
+  const liveTimer = setInterval(live, 1000);
   try {
     const res = await api("/api/chat", {
       method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
       body: JSON.stringify({ messages: withSystem(history), temperature: +$("temp").value, max_tokens: maxTokens(), workspace: useWs,
                              commands: useWs && $("wscmd").checked, screenshots: useWs && $("wsshot").checked,
         chat_id: chatFiles && curChat ? curChat.id : undefined, overflow: curChat?.autoArchive ? "archive" : undefined,
-        image_tokens: +$("picdetail").value || undefined,
+        image_tokens: +$("picdetail").value || undefined, thinking_budget: +$("thinkmax").value || undefined,
         top_p: +$("topp").value, top_k: +$("topk").value, min_p: +$("minp").value, repeat_penalty: +$("rpen").value, presence_penalty: +$("ppen").value }),
     });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
@@ -1979,11 +2043,13 @@ async function streamReply(useWs) {
           bubble.textContent = ev.ahead > 0 ? `Waiting in line: ${ev.ahead} ${ev.ahead === 1 ? "request" : "requests"} ahead of this one…`
                                             : "Waiting for another reply to finish…";
         }
-        else if (ev.type === "prompt") { if (!reply) bubble.textContent = ""; onPrompt(ev); }
+        else if (ev.type === "prompt") { if (!reply) bubble.textContent = ""; nPrompt = ev.n_prompt || ev.tokens || 0; onPrompt(ev); live(); }
         else if (ev.type === "token") {
           if (!firstAt && ev.text) firstAt = performance.now();   // (a token event with no text: the reply is still going)
           reply += ev.text; onToken(ev);
-          if (!drawPending) { drawPending = true; requestAnimationFrame(() => { drawPending = false; setReply(bubble, reply); $("messages").scrollTop = $("messages").scrollHeight; }); }
+          if (ev.text) nTok++;
+          if (ev.tps) liveTps = ev.tps;
+          if (!drawPending) { drawPending = true; requestAnimationFrame(() => { drawPending = false; setReply(bubble, reply); live(); $("messages").scrollTop = $("messages").scrollHeight; }); }
         }
         else if (ev.type === "done") {
           doneEv = ev;
@@ -2014,6 +2080,8 @@ async function streamReply(useWs) {
   }
   // The stream ended without tierlm saying the reply was done (the server stopped, or the connection dropped).
   if (!doneEv && !failed && meta !== "stopped" && lastFull !== "full" && reply.trim()) meta = "cut off: the connection to tierlm ended";
+  clearInterval(liveTimer);
+  bubble.querySelector(".live")?.remove();
   bubble.classList.remove("streaming");
   setReply(bubble, reply);
   const calls = doneEv?.tool_calls || [];
@@ -2040,13 +2108,36 @@ async function streamReply(useWs) {
 // Messages sent while the model is working (0.9.9): shown at once, marked as waiting, and given to the model at its
 // next step (after the tools it asked for have run), or as the next message when its reply ends, without stopping it.
 let pending = [];
+// A change or command card waiting for Apply / Run / Skip (0.9.10): the model's next step waits for it, so a message
+// added meanwhile says so and the card is brought into view (in 0.9.9 the message just said "Waiting for the model's
+// next step" and the page "generating", and it looked stuck).
+function waitFor(card) {
+  waitingCard = card;
+  if (card) card.classList.add("waiting-you");
+  showStatus();
+  for (const p of pending) p.note.textContent = waitNote();
+}
+function doneWaiting(card) {
+  card.classList.remove("waiting-you", "flash", "alerting");
+  if (waitingCard === card) waitingCard = null;
+  showStatus();
+  for (const p of pending) p.note.textContent = waitNote();
+}
+function waitNote() {
+  return waitingCard ? "Waiting for you: the model's next step comes after you answer the card above (" +
+                       ([...waitingCard.querySelectorAll(".row button")].map(b => b.textContent).filter(t => t !== "Side by side").join(", ") || "its buttons") + ")"
+                     : "Waiting for the model's next step…";
+}
 function queueMessage(text) {
   const d = addMsg("user", text);
   d.classList.add("queued");
-  const n = document.createElement("span"); n.className = "meta"; n.textContent = "Waiting for the model's next step…"; d.appendChild(n);
+  const n = document.createElement("span"); n.className = "meta"; n.textContent = waitNote(); d.appendChild(n);
   pending.push({ text, el: d, note: n });
   $("input").value = ""; sizeInput();
-  $("messages").scrollTop = $("messages").scrollHeight;
+  if (waitingCard) {
+    waitingCard.classList.remove("flash"); void waitingCard.offsetWidth; waitingCard.classList.add("flash", "alerting");
+    waitingCard.scrollIntoView({ block: "center", behavior: "smooth" });
+  } else $("messages").scrollTop = $("messages").scrollHeight;
 }
 // The waiting messages into the conversation (true if there were any)
 function deliverPending() {
@@ -3506,6 +3597,7 @@ $("llook").onchange = async () => {
 };
 $("lspecn").onchange = () => { if ($("lspec").checked) setLiveSpec(); };
 try { $("picdetail").value = localStorage.getItem("tierlm.picdetail") || "0"; } catch (e) {}
+try { $("thinkmax").value = localStorage.getItem("tierlm.thinkmax") || "0"; } catch (e) {}
 $("thinksel").onchange = async () => {
   const v = $("thinksel").value, harm = !!info?.reasoning_effort, lvl = !!info?.think_level;
   const body = harm ? { effort: v } : lvl ? (v === "off" ? { thinking: false } : { thinking: true, effort: v }) : { thinking: v === "1" };
@@ -3513,6 +3605,7 @@ $("thinksel").onchange = async () => {
   if (info) { if (harm) info.reasoning_effort = v; else if (lvl) { info.think_level = v; info.thinking = v !== "off"; } else info.thinking = v === "1"; }
 };
 $("picdetail").onchange = () => { try { localStorage.setItem("tierlm.picdetail", $("picdetail").value); } catch (e) {} };
+$("thinkmax").onchange = () => { try { localStorage.setItem("tierlm.thinkmax", $("thinkmax").value); } catch (e) {} };
 
 // ---------- workspace: a folder the model can read, and change with your approval ----------
 // Each chat has its own folder (or none): it's saved with the chat, switching chats switches to it, and a new chat
@@ -3651,6 +3744,8 @@ function renderChips() {
                    () => { $("wson").checked = false; $("wson").onchange(); });
   if (wsOn() && curChat?.autoApply) chip("folder", "Applying changes automatically", "", "Ask before each change again",
                    () => { delete curChat.autoApply; saveChat(); renderChips(); });
+  if (wsOn() && curChat?.autoRun) chip("folder", "Running commands automatically", "", "Ask before each command again",
+                   () => { delete curChat.autoRun; saveChat(); renderChips(); });
   attached.forEach((a, i) => chip(a.image ? "pic" : "", a.name, a.image ? a.w + "×" + a.h : fmtSize(a.size), "Remove " + a.name, () => { attached.splice(i, 1); renderChips(); }, a.image));
   box.hidden = !box.children.length;
 }
@@ -4244,6 +4339,7 @@ async function runTool(call) {
   row.append(apply, all, skip); card.append(row);
   $("messages").scrollTop = $("messages").scrollHeight;
   let setState = null;
+  waitFor(card);
   const choice = await new Promise(res => {
     apply.onclick = () => res("apply"); skip.onclick = () => res("skip");
     all.onclick = () => { if (curChat) { curChat.autoApply = true; saveChat(); renderChips(); } res("apply"); };
@@ -4256,6 +4352,7 @@ async function runTool(call) {
       sbs.onclick = open; row.append(sbs); open();
     }
   });
+  doneWaiting(card);
   if (setState) setState(choice === "apply" ? "Applying…" : choice === "skip" ? "Skipped" : "Not applied (stopped)");
   row.remove();
   const note = document.createElement("div"); note.className = "tnote"; card.append(note);
@@ -4283,21 +4380,32 @@ async function runCommand(card, args, command) {
     card.append(w);
   }
   const allowed = curChat?.allowCmds || [];
-  let choice = allowed.includes(command) ? "run" : null;
+  // "Run all in this chat" (0.9.10): every command runs without asking, except ones that install or download
+  // software, which still ask (antivirus, see INSTALLS). Kept with the chat; its chip above the box turns it off.
+  const installs = INSTALLS.test(command);
+  let choice = allowed.includes(command) || (curChat?.autoRun && !installs) ? "run" : null;
+  if (choice && curChat?.autoRun && !allowed.includes(command)) card.classList.add("applied");
   if (!choice) {
     const row = document.createElement("div"); row.className = "row";
     const run = document.createElement("button"); run.className = "tiny primary"; run.textContent = "Run";
     const always = document.createElement("button"); always.className = "tiny"; always.textContent = "Always allow";
     always.title = "Run it, and run this exact command again without asking, in this chat";
+    const all = document.createElement("button"); all.className = "tiny"; all.textContent = "Run all in this chat";
+    all.title = "Run it, and every command after it in this chat without asking (ones that install or download software still ask)" +
+                ($("wssand").checked ? "" : ". The sandbox is off: commands can change files outside the folder");
     const skip = document.createElement("button"); skip.className = "tiny"; skip.textContent = "Skip";
-    row.append(run, always, skip); card.append(row);
+    row.append(run, always, all, skip); card.append(row);
     $("messages").scrollTop = $("messages").scrollHeight;
+    waitFor(card);
     choice = await new Promise(res => {
       run.onclick = () => res("run"); always.onclick = () => res("always"); skip.onclick = () => res("skip");
+      all.onclick = () => res("all");
       controller?.signal.addEventListener("abort", () => res("stop"), { once: true });
     });
+    doneWaiting(card);
     row.remove();
     if (choice === "always" && curChat) { curChat.allowCmds = [...allowed, command]; choice = "run"; }
+    if (choice === "all") { if (curChat) { curChat.autoRun = true; saveChat(); renderChips(); } choice = "run"; }
   }
   const note = document.createElement("div"); note.className = "tnote"; card.append(note);
   if (choice === "stop") { note.textContent = "Not run (stopped)"; return null; }
@@ -4540,7 +4648,8 @@ async function openChat(c) {
     try { const full = await (await chatApi("/api/chats/" + c.id)).json(); msgs = full.messages; c.summary = full.summary; c.autoArchive = full.autoArchive;
           if (full.workspace) c.workspace = full.workspace; else delete c.workspace;
           if (full.autoApply) c.autoApply = true; else delete c.autoApply;            // (0.9.9: "Apply all in this chat")
-          if (Array.isArray(full.allowCmds)) c.allowCmds = full.allowCmds; else delete c.allowCmds; }
+          if (Array.isArray(full.allowCmds)) c.allowCmds = full.allowCmds; else delete c.allowCmds;
+          if (full.autoRun) c.autoRun = true; else delete c.autoRun; }
     catch (e) { addMsg("error", "⚠ Couldn't open that chat: " + e.message); return; }
   }
   curChat = c; history = (Array.isArray(msgs) ? msgs : []).map(m => ({ ...m }));
