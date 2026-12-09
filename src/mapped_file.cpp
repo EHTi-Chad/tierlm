@@ -23,6 +23,9 @@
 #  include <sys/mman.h>
 #  include <sys/stat.h>
 #  include <unistd.h>
+#  ifdef __APPLE__
+#    include <sys/mount.h>
+#  endif
 #endif
 
 #ifdef _WIN32
@@ -135,6 +138,20 @@ std::vector<DriveInfo> list_drives() {
             return s;
         };
         out.push_back({narrow(p), narrow(name), fr.QuadPart, tot.QuadPart});
+    }
+#elif defined(__APPLE__)
+    // macOS: the mounted local volumes (the system's own snapshot and read-only system volumes left out)
+    struct statfs* mnt = nullptr;
+    const int n = getmntinfo(&mnt, MNT_NOWAIT);
+    for (int i = 0; i < n; i++) {
+        const std::string d = mnt[i].f_mntfromname, m = mnt[i].f_mntonname;
+        if (!(mnt[i].f_flags & MNT_LOCAL) || (mnt[i].f_flags & MNT_RDONLY) || d.compare(0, 5, "/dev/") != 0) continue;
+        if (m != "/" && m.compare(0, 9, "/Volumes/") != 0 && m != "/System/Volumes/Data") continue;
+        unsigned long long fr = 0, tot = 0;
+        if (!drive_space(m, fr, tot)) continue;
+        bool dup = false;
+        for (const auto& x : out) if (x.label == d) dup = true;
+        if (!dup) out.push_back({m, d, fr, tot});
     }
 #else
     FILE* f = std::fopen("/proc/mounts", "r");

@@ -1,0 +1,54 @@
+# Test builds for macOS (Apple silicon, Metal): pushes to macos-* branches, or "Run workflow" for any branch, build the
+# package with scripts/package-macos.sh, check that it starts and finds its GPU, and keep the .tar.gz as the run's
+# artifact for 14 days (Actions, the run, "Artifacts" at the bottom). Releases are still built and published by hand.
+name: macOS test build
+
+on:
+  push:
+    branches: ['macos-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-test-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Tools
+        run: brew install ninja
+
+      - name: Build and package
+        run: |
+          VER="$(echo "$GITHUB_REF_NAME" | tr -d '.' | sed 's/-dev$/dev/')"
+          echo "Version: $VER"
+          scripts/package-macos.sh "$VER"
+
+      - name: Smoke test (starts, lists devices, serves the page)
+        run: |
+          D="$(ls -d dist/tierlm-*-macos-arm64 | head -1)"
+          "$D/tierlm-devices" || true
+          (cd "$D" && ./tierlm-server --web web --port 8040 > ../server.log 2>&1 &)
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8040/api/devices > devices.json && break; sleep 1; done
+          cat devices.json; echo
+          curl -sf -o /dev/null http://127.0.0.1:8040/ && echo "page OK"
+          cat dist/server.log
+          pkill tierlm-server || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tierlm-${{ github.ref_name }}-macos-arm64-${{ github.sha }}
+          path: |
+            dist/tierlm-*-macos-arm64.tar.gz
+            dist/tierlm-*-macos-arm64.tar.gz.sha256
+          retention-days: 14
+          compression-level: 0

@@ -667,6 +667,15 @@ inline std::string find_browser() {
         }
     for (const auto& x : c) if (fs::is_regular_file(fs::u8path(x), ec)) return x;
 #else
+#  ifdef __APPLE__
+    // macOS: the browsers' app bundles, in /Applications or the user's own Applications folder
+    for (std::string base : { std::string("/Applications"), std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/Applications" })
+        for (const char* app : { "Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "Google Chrome.app/Contents/MacOS/Google Chrome",
+                                 "Chromium.app/Contents/MacOS/Chromium" }) {
+            const std::string x = base + "/" + app;
+            if (fs::is_regular_file(fs::u8path(x), ec)) return x;
+        }
+#  endif
     const char* path = std::getenv("PATH");
     std::string ps = path ? path : "/usr/bin:/usr/local/bin";
     for (const char* name : { "microsoft-edge", "google-chrome", "chromium", "chromium-browser", "google-chrome-stable" }) {
