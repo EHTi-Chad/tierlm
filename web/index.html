@@ -2235,7 +2235,7 @@ async function runTurn() {
     if (!stopped) deliverPending();              // (what you added while it worked: read with the tools' results)
     saveChat();
     if (stopped) break;
-    // Tool rounds per reply (0.9.11; Settings): 25 as before, 50, 100 or no limit
+    // Tool rounds per reply (0.9.10.1; Settings): 25 as before, 50, 100 or no limit
     const maxRounds = +$("wsrounds").value;
     if (maxRounds > 0 && round >= maxRounds - 1) { addMsg("error", `⚠ Stopped after ${maxRounds} rounds of tool use (Settings: Tool rounds per reply). Send a message to let the model continue.`); break; }
   }

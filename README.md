@@ -40,6 +40,13 @@ experts. tierlm runs Unsloth's files and llama.cpp's layout (`inkling2_loop`), w
 
 Thinking off, measured on finished replies of up to 500 tokens of C++. Next for both: reading images.
 
+### New in 0.9.10.1: no more stopping after 25 tool rounds
+
+- **Tool rounds per reply** (Settings, under Workspace): 25 as before, 50, 100 or **No limit**. With Apply all and
+  Run all, long agent jobs (fix a list of issues, build and test a project) used to stop after 25 rounds of tool use
+  and wait for "continue"; now they run to the end. **Stop** still stops them at once. Only the page changed: the
+  engine's code is 0.9.10's, so its speeds are too.
+
 ### New in 0.9.10: see what the agent is doing, a thinking budget, one MTP file for every Qwen4 quant, faster Qwen4
 
 - **A live status line while the model works**: what it's doing (reading your message, thinking, writing), a timer

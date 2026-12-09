@@ -250,7 +250,7 @@ its pages** (under Workspace in Settings; on by default) turns it off, and `TIER
 chat**: from then on that chat's changes are written, or its commands run, without stopping for each one (commands
 that install or download still ask). The chips above the message box say so; click a chip's **×** to go back to
 asking. One reply may take 25 rounds of tool use before the model stops and waits for you; **Tool rounds per
-reply** (under Workspace in Settings, 0.9.11) sets 50, 100 or no limit.
+reply** (under Workspace in Settings, 0.9.10.1) sets 50, 100 or no limit.
 
 **When it's waiting for you (0.9.10).** A card that needs your click glows and its buttons flash, the status at the
 top reads **waiting for you**, and a message you send meanwhile says what it's waiting on, so a stopped model doesn't
