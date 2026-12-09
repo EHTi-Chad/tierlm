@@ -766,6 +766,7 @@ window.FIT = (() => {
         <div>
           <label class="chk"><input type="checkbox" id="specon"> Speculative decoding</label>
           <select id="specn" title="Guesses per check"><option value="1">1 guess per check</option><option value="2">2 guesses per check</option><option value="3" selected>3 guesses per check</option><option value="4">4 guesses per check</option><option value="6">6 guesses per check</option></select>
+          <select id="specsrc" title="Where the guesses come from" hidden><option value="dflash">Guesses from the DFlash 2 drafter</option><option value="mtp">Guesses from the MTP draft layer</option></select>
           <div class="help" id="spechelp">Faster replies with the same answers: the model's small built-in draft layer guesses the next few words, and
             the model checks them all in one pass. Helps most when the model doesn't fit in VRAM.</div>
         </div>
@@ -2943,7 +2944,12 @@ function applySaved() {
   if (cr.length) $("connrec").textContent = "Measured: " + cr.map(r => `${r.connections} at once: ${r.tps} tok/s each`).join(" · ") +
     `. Recommended: ${s.connections || 1} (every reply at least ${s.min_tps || 5} tok/s).`;
   $("liveexp").checked = s.live_experts === true;
-  const canSpec = !!(selModel && (selModel.mtp || selModel.self_draft));
+  const canSpec = !!(selModel && (selModel.mtp || selModel.self_draft || selModel.dflash));
+  // A DFlash 2 drafter beside the model: used unless the draft layer (MTP) is chosen here (0.9.11).
+  const hasDfl = !!(selModel && selModel.dflash);
+  $("specsrc").hidden = !hasDfl;
+  $("specsrc").value = hasDfl && s.dflash !== false ? "dflash" : "mtp";
+  if (hasDfl && !selModel.mtp) $("specsrc").hidden = true;
   const selfSpec = !!(selModel && !selModel.mtp && selModel.self_draft);
   $("specon").disabled = !canSpec; $("specn").disabled = !canSpec;
   // On by default when the model has a draft layer; without one (guesses from the experts in VRAM) only once chosen
@@ -2952,7 +2958,17 @@ function applySaved() {
   // Each guess an MoE model checks pulls in its own experts from RAM, so 2 does best there; 3 for dense models.
   $("specn").value = String(s.draft_max || (selfSpec ? 4 : E ? 2 : 3));
   $("llook").value = String(s.lookup ?? -1);
-  $("spechelp").textContent = selfSpec && selModel.looped
+  setSpecHelp(s);
+  setNoteLine();
+}
+$("specsrc").onchange = () => setSpecHelp();
+function setSpecHelp() {
+  const canSpec = !!(selModel && (selModel.mtp || selModel.self_draft || selModel.dflash));
+  const selfSpec = !!(selModel && !selModel.mtp && !selModel.dflash && selModel.self_draft);
+  $("spechelp").textContent = selModel && selModel.dflash && $("specsrc").value === "dflash"
+    ? "Faster replies with the same answers: a small separate drafter (" + selModel.dflash + ") guesses up to 7 words in one go, and the model checks them in one pass. " +
+      "With adaptive guessing it uses more of them when it's sure. Choose the MTP draft layer instead if DFlash is slower on your PC."
+    : selfSpec && selModel.looped
     ? "Faster replies with the same answers: the model guesses the next few words running its loop once instead of " +
       "every time (and only its experts in VRAM, when some are in RAM), then checks them all in one pass of the whole model."
     : selfSpec
@@ -2960,6 +2976,8 @@ function applySaved() {
     : canSpec
     ? "Faster replies with the same answers: the model's small built-in draft layer guesses the next few words, and the model checks them all in one pass. Helps most when the model doesn't fit in VRAM."
     : "Not available for this model: its file has no built-in draft layer (Qwen3.5, 3.6 and 3.8 files usually include one).";
+}
+function setNoteLine() {
   $("setnote").textContent = selModel ? (md.saved && md.saved[selModel.id] ? "Using your saved settings for this model" : "Settings are remembered per model") : "";
 }
 // Context choices go up to the model's own limit (read from the file), with the memory each one needs.
@@ -3413,7 +3431,7 @@ function loadBody(p) {
   const exp = +$("experts").value;
   const body = { model: selModel.id, device: p.dev.type === "cpu" ? "cpu" : (p.gpus || []).length > 1 ? "gpu" : p.dev.id, ctx: ctxValue(), threads: +$("thr").value,
                  flash_attn: $("fa").checked, kv_type: $("kvsel").value, batch: +$("batchsel").value,
-                 speculative: $("specon").checked && !$("specon").disabled, draft_max: +$("specn").value, lookup: +$("llook").value,
+                 speculative: $("specon").checked && !$("specon").disabled, draft_max: +$("specn").value, dflash: !!(selModel.dflash && $("specsrc").value === "dflash"), lookup: +$("llook").value,
                  experts_used: selModel.experts && exp !== selModel.experts_used ? exp : 0, seed: +$("seed").value,
                  force_cpu: $("forcecpu").checked, vram_limit_mb: Math.round(+$("vramlim").value * 1e9 / 1048576), split_mode: $("splitsel").value, settings_v: 2, multi_gpu: $("allgpus").checked, connections: +$("connsel").value || 1, min_tps: +$("mintps").value || 5, hot_experts: $("hotexp").checked || $("liveexp").checked, live_experts: $("liveexp").checked, top_k: +$("topk").value, top_p: +$("topp").value, min_p: +$("minp").value, repeat_penalty: +$("rpen").value, presence_penalty: +$("ppen").value, temperature: +$("temp").value };
   if ($("forcecpu").checked) body.device = "cpu";
@@ -4780,7 +4798,7 @@ function specsData({ pc, inf }) {
     threads: inf.on_gpu && inf.all_on_gpu ? "" : String(inf.threads),
     connections: inf.connections || 1,
     speculative: inf.speculative ? `on, ${inf.draft_max} ${inf.draft_max === 1 ? "guess" : "guesses"} per check` +
-      (inf.draft_adapt > inf.draft_max ? `, up to ${inf.draft_adapt} when they pay (adaptive)` : "") + ` (${inf.mtp_loaded ? "MTP draft layer" : "self-draft"})` : "off",
+      (inf.draft_adapt > inf.draft_max ? `, up to ${inf.draft_adapt} when they pay (adaptive)` : "") + ` (${inf.dflash ? "DFlash 2 drafter" : inf.mtp_loaded ? "MTP draft layer" : "self-draft"})` : "off",
     lookup: inf.lookup > 0 ? `up to ${inf.lookup} tokens` : "off",
     thinking: inf.reasoning_effort ? "reasoning " + inf.reasoning_effort : inf.think_level ? (inf.think_level === "off" ? "off" : "on, reasoning " + inf.think_level)
               : inf.think_switch ? (inf.thinking ? "on" : "off") : "",

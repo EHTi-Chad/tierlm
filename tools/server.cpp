@@ -1176,6 +1176,10 @@ json describe_model(const std::string& path, bool header_only = false) {
             if (!comp.empty()) { j["mtp"] = true; j["mtp_file"] = fs::u8path(comp).filename().u8string(); }
         }
     }
+    {   // A DFlash 2 drafter beside the model (0.9.11): the setup screen offers it in place of the draft layer.
+        const std::string d = dflash_companion(path);
+        if (!d.empty()) j["dflash"] = fs::u8path(d).filename().u8string();
+    }
     if (arch == "qwen35" || arch == "qwen35moe" || arch == "qwen3next" || arch == "qwen4exp" || arch == "sensenova_loop") {
         const int64_t interval = u32(arch + ".full_attention_interval") ? u32(arch + ".full_attention_interval") : 4;
         kv_layers = layers / interval;
