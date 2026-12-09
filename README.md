@@ -40,6 +40,42 @@ experts. tierlm runs Unsloth's files and llama.cpp's layout (`inkling2_loop`), w
 
 Thinking off, measured on finished replies of up to 500 tokens of C++. Next for both: reading images.
 
+### New in 0.9.10: see what the agent is doing, a thinking budget, one MTP file for every Qwen4 quant, faster Qwen4
+
+- **A live status line while the model works**: what it's doing (reading your message, thinking, writing), a timer
+  from when you sent it, and the tokens so far with their speed, so a long think never looks like a hang.
+- **An alert when it's waiting for you.** A change or command card that needs your click glows and flashes its
+  buttons, and the status reads **waiting for you**, so a model stopped at an approval doesn't look busy.
+- **Auto-approve for commands: Run all in this chat**, next to 0.9.9's Apply all for changes. Commands run without
+  stopping for each one; ones that install or download still ask.
+- **A thinking budget (Max thinking, in Settings)**: 4K to 32K tokens, or no limit (the default). At the limit the
+  model ends its thought at the end of the line and answers, so a simple task can't spend 60K tokens planning.
+  Apps set it with `"thinking_budget"` in `/api/chat`.
+- **One MTP draft file for all of a model's quants.** tierlm now finds an `mtp-` file in an `MTP` folder beside the
+  model or in the two folders above it, and uses it over the model's built-in draft block, even when the two are
+  stored at different precisions. Unsloth's updated Qwen4 draft file (Dec 7) serves every Qwen4-35B-A3B quant:
+  on 800 tokens of code it keeps 2.5 words a check against the built-in block's 2.3, and 2.9 with 3 guesses.
+- **Models laid out by publisher**: downloads go to `models\<publisher>\<model>\`, with vision files in `mmproj\`
+  and draft files in `MTP\` ([docs/GETTING_STARTED.md](docs/GETTING_STARTED.md), Step 2).
+- **Qwen4 is faster**: its stream-mixer gates run as one CUDA kernel for each token (1,637 → 1,402 kernels a token),
+  results come back from the card through pinned memory, and a guess that can't pay for its check isn't made. RTX
+  5090 32 GB, Ryzen 9 9950X3D, 64 GB DDR5-6000, Windows 11; Qwen4-35B-A3B UD-Q4_K_XL all on the card, 32K context,
+  16-bit context memory, thinking off, 800-token replies, the same session, two runs each:
+
+  | | 0.9.9 | 0.9.10 |
+  |---|---|---|
+  | No guessing, code | 208 to 209 tok/s | **218 to 219** |
+  | No guessing, prose | 212 | **219** |
+  | MTP, 2 guesses, code (the model's own draft block) | 231 to 233 | **242 to 243** |
+  | MTP, 2 guesses, prose (the model's own draft block) | 196 to 197 | **207 to 208** |
+  | MTP, 2 guesses, code, Unsloth's Dec 7 draft file | | **243 to 249** |
+
+  With the same draft block, both versions write the same replies and keep the same guesses. Every change has its
+  own off switch ([docs/TOOLS.md](docs/TOOLS.md)); the ggml one is change 14 in
+  [docs/GGML_CHANGES.md](docs/GGML_CHANGES.md).
+- **Fixes**: speculative decoding with an image in the chat no longer stops with an error, and a reply from another
+  app finishing no longer sets the page's context meter to 0.
+
 ### New in 0.9.9: agentic coding, local and sandboxed, and faster mixture-of-experts models
 
 The workspace is now a full agent loop, the kind cloud coding agents run, on your own PC with your own models.
