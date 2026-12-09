@@ -145,7 +145,9 @@ fold the menu away and give the chat more room.
 
 - **Settings**: **Temperature** (how adventurous replies are: 0 always picks the most likely word), **Repeat
   penalty**, **Max reply** (the default, **No limit**, lets the model finish; thinking models such as Qwen3.x often
-  use thousands of tokens before they answer), **Speculative decoding** on or off and guesses per check (when the
+  use thousands of tokens before they answer), **Max thinking** (0.9.10; for models that think: the most tokens a
+  reply may think before it answers, from 4K to 32K, so a simple task can't take 60K tokens of thinking; at the limit
+  the thinking ends at the end of its line and the model answers; **No limit** is the default), **Speculative decoding** on or off and guesses per check (when the
   draft layer is loaded), **Prompt lookup** (faster replies when the model repeats text from the conversation, such
   as a file it's rewriting; Automatic suits most PCs), the **Workspace** (below), and a **System prompt**:
   instructions the model follows in every reply.
@@ -243,6 +245,16 @@ hidden Microsoft Edge (or Chrome), let it run for a couple of seconds, look at a
 wrote to the console, and fix what's wrong, on its own. Each one shows as a card with the picture. Edge comes with
 Windows; it runs with a throwaway profile of its own, so it never touches your browser's. **Let the model screenshot
 its pages** (under Workspace in Settings; on by default) turns it off, and `TIERLM_SCREENSHOTS=0` on the computer.
+
+**Letting it carry on (0.9.10).** A change card has **Apply all in this chat** and a command card **Run all in this
+chat**: from then on that chat's changes are written, or its commands run, without stopping for each one (commands
+that install or download still ask). The chips above the message box say so; click a chip's **×** to go back to
+asking.
+
+**When it's waiting for you (0.9.10).** A card that needs your click glows and its buttons flash, the status at the
+top reads **waiting for you**, and a message you send meanwhile says what it's waiting on, so a stopped model doesn't
+look like a busy one. While it works, a line under the reply says what it's doing (reading your message, thinking,
+writing) with a timer from when you sent the message, the tokens so far and their speed.
 
 Without commands, the model can't run anything, and it can't read or write outside the folder. The workspace only works from the tierlm
 page on the computer running tierlm, not from other devices, so nobody on your network can reach your files through

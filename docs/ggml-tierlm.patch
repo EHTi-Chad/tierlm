@@ -586,6 +586,36 @@ index 2632ae3..3f5f71a 100644
  
                      MMID_MATRIX_ROW(i02, matrix_row_counts[i02]) = { id, iid1 };
                      matrix_row_counts[i02] += 1;
+diff --git a/src/ggml-cuda/common.cuh b/src/ggml-cuda/common.cuh
+index fea1cf9..58d0dd7 100644
+--- a/src/ggml-cuda/common.cuh
++++ b/src/ggml-cuda/common.cuh
+@@ -1576,6 +1576,13 @@ struct ggml_cuda_mm_fusion_args_host {
+     const ggml_tensor * shared_up = nullptr;
+     const ggml_tensor * shared_gate = nullptr;
+     ggml_tensor * shared_dst = nullptr;
++    // (tierlm) split gates: the product times out_scale; rows below gate_split go through silu into gate_lo, the rest
++    // through hi_mul x sigmoid into gate_hi (dst itself isn't written). Qwen4's stream mixers: one kernel for four.
++    ggml_tensor * gate_lo = nullptr;
++    ggml_tensor * gate_hi = nullptr;
++    int gate_split = 0;
++    float out_scale = 1.0f;
++    float hi_mul = 1.0f;
+ };
+ struct ggml_cuda_mm_fusion_args_device {
+     const void * x_bias = nullptr;
+@@ -1589,6 +1596,11 @@ struct ggml_cuda_mm_fusion_args_device {
+     const void * shared_gate = nullptr;
+     float * shared_dst = nullptr;
+     uint32_t shared_stride_col_dst = 0;
++    float * gate_lo = nullptr;
++    float * gate_hi = nullptr;
++    int gate_split = 0;
++    float out_scale = 1.0f;
++    float hi_mul = 1.0f;
+ };
+ 
+ struct ggml_cuda_kernel_launch_params {
 diff --git a/src/ggml-cuda/convert.cu b/src/ggml-cuda/convert.cu
 index 77fd288..5f85fc9 100644
 --- a/src/ggml-cuda/convert.cu
@@ -883,7 +913,7 @@ index 5fa3e53..cfe4770 100644
      if (turing_mma_available(cc) && Q->ne[0] != 40 && Q->ne[0] != 72) {
          if (can_use_vector_kernel) {
 diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
-index 7c45d0d..f6118cc 100644
+index 7c45d0d..65f19a2 100644
 --- a/src/ggml-cuda/ggml-cuda.cu
 +++ b/src/ggml-cuda/ggml-cuda.cu
 @@ -84,6 +84,7 @@
@@ -940,7 +970,51 @@ index 7c45d0d..f6118cc 100644
      if (ops.size() == 2 && ops.begin()[0] == GGML_OP_UNARY && ops.begin()[1] == GGML_OP_SQR
       && unary_ops.size() == 1 && unary_ops.begin()[0] == GGML_UNARY_OP_RELU) {
          const ggml_tensor * unary = cgraph->nodes[node_idx];
-@@ -4433,6 +4450,13 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph
+@@ -3662,6 +3679,43 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph
+ 
+     ggml_tensor * node = cgraph->nodes[i];
+ 
++    // (tierlm) Qwen4's stream-mixer gates for one token: z = (W x) * s, silu of z's first rows and m * sigmoid of the
++    // rest, as one mul_mat_vec_q kernel instead of a product, a scale, a silu and a sigmoid with its scale (tierlm
++    // lays the nodes out in this order: model.cpp, hc_read). TIERLM_CUDA_MIX_GATES=0: as separate kernels.
++    static const bool mix_gates = !(getenv("TIERLM_CUDA_MIX_GATES") && getenv("TIERLM_CUDA_MIX_GATES")[0] == '0');
++    if (mix_gates && node->op == GGML_OP_MUL_MAT && i + 6 < cgraph->n_nodes &&
++            cuda_ctx->stream_context().concurrent_events.empty()) {
++        ggml_tensor * sc  = cgraph->nodes[i + 1];
++        ggml_tensor * vhi = cgraph->nodes[i + 2];
++        ggml_tensor * sg  = cgraph->nodes[i + 3];
++        ggml_tensor * sc2 = cgraph->nodes[i + 4];
++        ggml_tensor * vlo = cgraph->nodes[i + 5];
++        ggml_tensor * sl  = cgraph->nodes[i + 6];
++        const bool shape_ok =
++            sc->op == GGML_OP_SCALE && sc->src[0] == node && ggml_get_op_params_f32(sc, 1) == 0.0f &&
++            vhi->op == GGML_OP_VIEW && vhi->view_src == sc && sg->op == GGML_OP_UNARY && ggml_get_unary_op(sg) == GGML_UNARY_OP_SIGMOID && sg->src[0] == vhi &&
++            sc2->op == GGML_OP_SCALE && sc2->src[0] == sg && ggml_get_op_params_f32(sc2, 1) == 0.0f &&
++            vlo->op == GGML_OP_VIEW && vlo->view_src == sc && sl->op == GGML_OP_UNARY && ggml_get_unary_op(sl) == GGML_UNARY_OP_SILU && sl->src[0] == vlo &&
++            node->ne[1] == 1 && ggml_nrows(node) == 1 && node->type == GGML_TYPE_F32 && ggml_is_contiguous(node) &&
++            ggml_nrows(vlo) == 1 && ggml_nrows(vhi) == 1 && ggml_is_contiguous(vlo) && ggml_is_contiguous(vhi) &&
++            vlo->view_offs == 0 && vhi->view_offs == (size_t) vlo->ne[0] * sizeof(float) && vlo->ne[0] + vhi->ne[0] == node->ne[0] &&
++            sl->type == GGML_TYPE_F32 && sc2->type == GGML_TYPE_F32 && ggml_is_contiguous(sl) && ggml_is_contiguous(sc2) &&
++            ggml_cuda_should_fuse_mul_mat_vec_q(node);
++        const ggml_op ops[] = { GGML_OP_MUL_MAT, GGML_OP_SCALE, GGML_OP_VIEW, GGML_OP_UNARY, GGML_OP_SCALE, GGML_OP_VIEW, GGML_OP_UNARY };
++        const int outputs[] = { i + 4, i + 6 };
++        if (shape_ok && ggml_can_fuse_subgraph(cgraph, i, 7, ops, outputs, 2) &&
++                ggml_cuda_check_fusion_memory_ranges(cgraph, i, 7, outputs, 2)) {
++            ggml_cuda_mm_fusion_args_host fusion{};
++            fusion.gate_lo    = sl;
++            fusion.gate_hi    = sc2;
++            fusion.gate_split = (int) vlo->ne[0];
++            fusion.out_scale  = ggml_get_op_params_f32(sc, 0);
++            fusion.hi_mul     = ggml_get_op_params_f32(sc2, 0);
++            ggml_cuda_mul_mat_vec_q(*cuda_ctx, node->src[0], node->src[1], nullptr, node, &fusion);
++            return 6;
++        }
++    }
++
+     if (node->op == GGML_OP_MUL_MAT_ID && cuda_ctx->stream_context().concurrent_events.empty() &&
+             ggml_cuda_match_shared_expert(cgraph, i, i + 3) &&
+             ggml_cuda_should_fuse_mul_mat_vec_q(cgraph->nodes[i + 2]->src[1])) {
+@@ -4433,6 +4487,13 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph
          return 1;
      }
  
@@ -954,10 +1028,133 @@ index 7c45d0d..f6118cc 100644
      if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_UNARY, GGML_OP_SQR }, { GGML_UNARY_OP_RELU })) {
          ggml_cuda_op_relu_sqr(*cuda_ctx, node, cgraph->nodes[i + 1]);
          return 1;
-@@ -4544,6 +4568,11 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -4446,6 +4507,111 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph
+     return 0;
+ }
+ 
++// TIERLM_CUDA_OP_TIMES=1 (tierlm developers): GPU time of every launched op (fused groups counted as one),
++// summed by op and printed per batch size every 128 graphs. CUDA graphs are off while it is on, and each op is
++// timed with its own pair of events, so the sum is kernel time only: compare it with the profile's "work" time
++// (taken with graphs on) to see how much of a step is launch gaps rather than kernels.
++// (op times) The GPU is held at the start of each run of 64 ops until they are all queued, so it runs them back to
++// back as it would a CUDA graph and each op's events time the kernel, not the CPU queueing it.
++// (at most 5 ms: an op that waits on the CPU while the GPU is held would otherwise wait for good)
++static __global__ void tierlm_hold_until(const volatile int * flag, int value) {
++    unsigned long long t0, t;
++    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t0));
++    while (*flag < value) {
++        __nanosleep(200);
++        asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
++        if (t - t0 > 5000000ull) break;
++    }
++}
++struct tierlm_op_times {
++    struct acc { double us = 0; long n = 0; };
++    int * hold_host = nullptr; int * hold_dev = nullptr; int hold_next = 0; int in_chunk = 0; bool holding = false; bool hold_ok = false;
++    void hold_start(cudaStream_t stream) {     // before an op is queued
++        if (!hold_ok) return;
++        if (!hold_host) {
++            if (cudaHostAlloc((void **) &hold_host, sizeof(int), cudaHostAllocMapped) != cudaSuccess) { hold_host = nullptr; (void) cudaGetLastError(); return; }
++            *(volatile int *) hold_host = 0;
++            CUDA_CHECK(cudaHostGetDevicePointer((void **) &hold_dev, hold_host, 0));
++        }
++        if (holding && in_chunk < 64) { in_chunk++; return; }
++        const int v = ++hold_next;
++        tierlm_hold_until<<<1, 1, 0, stream>>>(hold_dev, v);
++        if (holding) *(volatile int *) hold_host = v - 1;   // the run before this one is all queued: let it go
++        holding = true; in_chunk = 1;
++    }
++    void hold_release() { if (holding && hold_host) *(volatile int *) hold_host = hold_next; holding = false; in_chunk = 0; }
++    struct per_batch { std::map<std::string, acc> ops; long graphs = 0; double total_us = 0; double wall_us = 0; };
++    std::map<int64_t, per_batch> batches;
++    std::vector<cudaEvent_t> ev;
++    std::vector<std::string> keys;
++    int used = 0;
++    cudaEvent_t get() {
++        if (used == (int) ev.size()) { cudaEvent_t e; CUDA_CHECK(cudaEventCreate(&e)); ev.push_back(e); }
++        return ev[used++];
++    }
++    static bool on() { static const bool v = getenv("TIERLM_CUDA_OP_TIMES") != nullptr; return v; }
++    static std::string key(const ggml_tensor * node, int n_fused, const ggml_tensor * last) {
++        std::string k = ggml_op_desc(node);
++        if (n_fused > 1) k += std::string("..") + ggml_op_desc(last) + " x" + std::to_string(n_fused);
++        if ((node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_MUL_MAT_ID) && node->src[0]) {
++            k += std::string(" ") + ggml_type_name(node->src[0]->type) + " " + std::to_string(node->src[0]->ne[0]) + "x" + std::to_string(node->src[0]->ne[1]);
++        }
++        return k;
++    }
++    void finish(cudaStream_t stream, int64_t batch) {
++        hold_release();
++        if (used < 2) { used = 0; keys.clear(); return; }
++        CUDA_CHECK(cudaStreamSynchronize(stream));
++        per_batch & b = batches[batch];
++        for (size_t i = 0; i < keys.size(); i++) {
++            float ms = 0; CUDA_CHECK(cudaEventElapsedTime(&ms, ev[2*i], ev[2*i + 1]));
++            acc & a = b.ops[keys[i]]; a.us += ms * 1000.0; a.n++; b.total_us += ms * 1000.0;
++        }
++        float wall = 0; CUDA_CHECK(cudaEventElapsedTime(&wall, ev[0], ev[2*keys.size() - 1])); b.wall_us += wall * 1000.0;
++        used = 0; keys.clear();
++        if (++b.graphs < 128) return;
++        std::vector<std::pair<std::string, acc>> v(b.ops.begin(), b.ops.end());
++        std::sort(v.begin(), v.end(), [](auto & x, auto & y) { return x.second.us > y.second.us; });
++        long launches = 0; for (auto & [k, a] : v) launches += a.n;
++        GGML_LOG_INFO("op times, batch %lld, %ld graphs: %.0f launches and %.1f us of kernels per graph (first to last op %.1f us, queued in runs of 64)\n",
++                      (long long) batch, b.graphs, (double) launches / b.graphs, b.total_us / b.graphs, b.wall_us / b.graphs);
++        double shown = 0;
++        for (size_t i = 0; i < v.size() && i < 40; i++) {
++            const acc & a = v[i].second; shown += a.us;
++            GGML_LOG_INFO("op times:   %7.1f us %5.1f%%  %5.1f x %6.2f us  %s\n", a.us / b.graphs, 100.0 * a.us / b.total_us,
++                          (double) a.n / b.graphs, a.us / a.n, v[i].first.c_str());
++        }
++        if (v.size() > 40) GGML_LOG_INFO("op times:   %7.1f us  the other %zu kinds\n", (b.total_us - shown) / b.graphs, v.size() - 40);
++        batches.erase(batch);
++    }
++};
++static tierlm_op_times & tierlm_op_times_get() { static tierlm_op_times t; return t; }
++// TIERLM_CUDA_SKIP_OPS=a,b,... (tierlm developers, timing only: the results are wrong): ops whose name (as op times
++// prints it) starts with one of these aren't run; "!mm" means every op but the products and attention. With CUDA
++// graphs on, how much faster a step gets is what those ops cost it.
++static bool tierlm_skip_op(const std::string & k) {
++    static const std::vector<std::string> list = [] {
++        std::vector<std::string> v; const char * e = getenv("TIERLM_CUDA_SKIP_OPS");
++        if (!e) return v;
++        std::string s(e); size_t a = 0;
++        while (a <= s.size()) { size_t b = s.find(',', a); if (b == std::string::npos) b = s.size(); if (b > a) v.push_back(s.substr(a, b - a)); a = b + 1; }
++        return v;
++    }();
++    for (const std::string & p : list) {
++        if (p == "!mm") {
++            // (the expert router stays: the expert products would read ids it never wrote)
++            static const char * keep[] = { "MUL_MAT", "FLASH_ATTN", "GATED_DELTA", "SOFT_MAX", "ARGSORT", "TOP_K", "GET_ROWS", "ARGMAX", "SIGMOID..ADD", "DIV", "SUM_ROWS", "CLAMP", "SCALE" };
++            bool kept = false;
++            for (const char * kk : keep) kept = kept || k.rfind(kk, 0) == 0;
++            if (!kept) return true;
++        } else if (p == "mm") {
++            if (k.rfind("MUL_MAT", 0) == 0) return true;
++        } else if (k.rfind(p, 0) == 0) return true;
++    }
++    return false;
++}
++static bool tierlm_skip_on() { static const bool v = getenv("TIERLM_CUDA_SKIP_OPS") != nullptr; return v; }
++
+ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, const bool use_cuda_graph, const bool cuda_graph_update_required, const void * graph_key) {
+     bool graph_evaluated_or_captured = false;
+ 
+@@ -4544,6 +4710,22 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                  stream_ctx.concurrent_events.clear();
              }
  
++            if (tierlm_op_times::on()) {
++                // (holding the GPU only for a reply's steps: a prompt batch's expert products wait for the GPU, which
++                // would wait for them. TIERLM_CUDA_OP_HOLD=0: never, each op then timed as the CPU queues it)
++                static const bool hold = !(getenv("TIERLM_CUDA_OP_HOLD") && getenv("TIERLM_CUDA_OP_HOLD")[0] == '0');
++                int64_t b = 0;
++                for (int j = 0; j < cgraph->n_nodes; j++) {
++                    if (cgraph->nodes[j]->op == GGML_OP_MUL_MAT) b = std::max(b, cgraph->nodes[j]->src[1]->ne[1]);
++                    if (cgraph->nodes[j]->op == GGML_OP_MUL_MAT_ID) b = std::max(b, cgraph->nodes[j]->src[1]->ne[2]);   // (tokens)
++                }
++                tierlm_op_times_get().hold_ok = hold && b <= 4 && !is_concurrent_event_active;   // (a reply's step or a check: no op waits on the CPU)
++            }
 +            // TIERLM_CUDA_FUSE_STATS=1 (tierlm developers): what each graph launched and what was fused into what,
 +            // printed the first time a graph of a size is evaluated (or captured)
 +            static const bool fuse_stats = getenv("TIERLM_CUDA_FUSE_STATS") != nullptr;
@@ -966,10 +1163,27 @@ index 7c45d0d..f6118cc 100644
              for (int i = 0; i < cgraph->n_nodes; i++) {
                  ggml_tensor * node = cgraph->nodes[i];
                  if (is_concurrent_event_active) {
-@@ -4589,6 +4618,10 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -4586,9 +4768,27 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+                     continue;
+                 }
+ 
++                if (tierlm_skip_on()) {
++                    // (a node is judged by its own name: a fused group stays whole when its first op is kept)
++                    if (tierlm_skip_op(tierlm_op_times::key(node, 1, node))) continue;
++                }
++                const bool ot = tierlm_op_times::on();
++                cudaEvent_t ot_end = nullptr;
++                if (ot) {
++                    tierlm_op_times_get().hold_start(cuda_ctx->stream());
++                    CUDA_CHECK(cudaEventRecord(tierlm_op_times_get().get(), cuda_ctx->stream())); ot_end = tierlm_op_times_get().get();
++                }
                  int nodes_to_skip = ggml_cuda_try_fuse(cuda_ctx, cgraph, i);
  
                  if (nodes_to_skip != 0) {
++                    if (ot) {
++                        CUDA_CHECK(cudaEventRecord(ot_end, cuda_ctx->stream()));
++                        tierlm_op_times_get().keys.push_back(tierlm_op_times::key(node, nodes_to_skip + 1, cgraph->nodes[i + nodes_to_skip]));
++                    }
 +                    if (fuse_stats) {
 +                        std::string k = std::string(ggml_op_desc(node)) + ".." + ggml_op_desc(cgraph->nodes[i + nodes_to_skip]) + " x" + std::to_string(nodes_to_skip + 1);
 +                        fs_fused[k]++; fs_launch++;
@@ -977,7 +1191,7 @@ index 7c45d0d..f6118cc 100644
  #ifdef GGML_CUDA_DEBUG
                      const int last_fused = i + nodes_to_skip;
                      GGML_LOG_INFO("nodes_fused: %d, first: %s (%s), last: %s (%s)\n",
-@@ -4615,6 +4648,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -4615,16 +4815,44 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                  GGML_UNUSED(integrated);
  #endif  // NDEBUG
  
@@ -985,10 +1199,24 @@ index 7c45d0d..f6118cc 100644
                  bool ok = ggml_cuda_compute_forward(*cuda_ctx, node);
                  if (!ok) {
                      GGML_LOG_ERROR("%s: op not supported %s (%s)\n", __func__, node->name, ggml_op_name(node->op));
-@@ -4625,6 +4659,22 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+                 }
+                 GGML_ASSERT(ok);
++                if (ot) {
++                    CUDA_CHECK(cudaEventRecord(ot_end, cuda_ctx->stream()));
++                    tierlm_op_times_get().keys.push_back(tierlm_op_times::key(node, 1, node));
++                }
+ 
+                 if (!is_concurrent_event_active) {
                      try_launch_concurrent_event(node);
                 }
              }
++            if (tierlm_op_times::on()) {
++                int64_t ot_tok = 0;
++                for (int j = 0; j < cgraph->n_nodes; j++) {
++                    if (cgraph->nodes[j]->op == GGML_OP_MUL_MAT) ot_tok = std::max(ot_tok, cgraph->nodes[j]->src[1]->ne[1]);
++                }
++                tierlm_op_times_get().finish(cuda_ctx->stream(), ot_tok);
++            }
 +            if (fuse_stats) {
 +                // a prompt graph and a one-token graph can have the same node count: tell them apart by the batch
 +                int64_t fs_tok = 0;
@@ -1008,10 +1236,11 @@ index 7c45d0d..f6118cc 100644
          }
  
  #ifdef USE_CUDA_GRAPH
-@@ -4727,6 +4777,20 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+@@ -4727,6 +4955,21 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
              }
          }
      }
++    if (tierlm_op_times::on()) { use_cuda_graph = false; cuda_graph_update_required = false; }
 +    // TIERLM_CUDA_FUSE_STATS: every 1,000 graphs, how many ran as a CUDA graph and why the others didn't
 +    if (getenv("TIERLM_CUDA_FUSE_STATS")) {
 +        static int n_all = 0, n_replay = 0, n_capture = 0, n_disabled = 0, n_incompat = 0, n_warm = 0;
@@ -1029,6 +1258,56 @@ index 7c45d0d..f6118cc 100644
  #endif // USE_CUDA_GRAPH
  
      if (use_cuda_graph && cuda_graph_update_required) {
+diff --git a/src/ggml-cuda/mmvq.cu b/src/ggml-cuda/mmvq.cu
+index 8068ba3..d955e48 100644
+--- a/src/ggml-cuda/mmvq.cu
++++ b/src/ggml-cuda/mmvq.cu
+@@ -837,6 +837,18 @@ static __global__ void mul_mat_vec_q(
+                         }
+                     }
+                 }
++                if constexpr (has_fusion && ncols_dst == 1) {
++                    if (fusion.gate_lo) {                     // (tierlm) split gates, see ggml_cuda_mm_fusion_args_host
++                        const int row = row0 + i;
++                        const float v = result * fusion.out_scale;
++                        if (row < fusion.gate_split) {
++                            fusion.gate_lo[row] = ggml_cuda_op_silu_single(v);
++                        } else {
++                            fusion.gate_hi[row - fusion.gate_split] = fusion.hi_mul / (1.0f + expf(-v));
++                        }
++                        continue;
++                    }
++                }
+                 dst[j*stride_col_dst + i] = result;
+             }
+         }
+@@ -1031,7 +1043,7 @@ static void mul_mat_vec_q_switch_fusion(
+         const uint32_t ids_stride, cudaStream_t stream) {
+ 
+     const bool has_fusion = fusion.gate != nullptr || fusion.x_bias != nullptr || fusion.gate_bias != nullptr ||
+-                            fusion.x_scale != nullptr || fusion.gate_scale != nullptr;
++                            fusion.x_scale != nullptr || fusion.gate_scale != nullptr || fusion.gate_lo != nullptr;
+     if constexpr (c_ncols_dst == 1) {
+         if (has_fusion) {
+             const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(block_nums, block_dims, nbytes_shared, stream);
+@@ -1512,6 +1524,17 @@ void ggml_cuda_mul_mat_vec_q(
+         }
+         fusion_local.glu_op = fusion->glu_op;
+         fusion_local.glu_limit = fusion->glu_limit;
++        if (fusion->gate_lo) {
++            GGML_ASSERT(!ids && !fusion->gate && !fusion->x_bias && fusion->gate_hi && dst->ne[1] == 1 && ggml_nrows(dst) == 1);
++            GGML_ASSERT(fusion->gate_lo->type == GGML_TYPE_F32 && fusion->gate_hi->type == GGML_TYPE_F32);
++            GGML_ASSERT(ggml_is_contiguous(fusion->gate_lo) && ggml_is_contiguous(fusion->gate_hi));
++            GGML_ASSERT(ggml_nelements(fusion->gate_lo) == fusion->gate_split && ggml_nelements(fusion->gate_hi) == dst->ne[0] - fusion->gate_split);
++            fusion_local.gate_lo    = (float *) fusion->gate_lo->data;
++            fusion_local.gate_hi    = (float *) fusion->gate_hi->data;
++            fusion_local.gate_split = fusion->gate_split;
++            fusion_local.out_scale  = fusion->out_scale;
++            fusion_local.hi_mul     = fusion->hi_mul;
++        }
+     }
+ 
+     // If src0 is a temporary compute buffer, clear any potential padding.
 diff --git a/src/ggml-cuda/topk-moe.cu b/src/ggml-cuda/topk-moe.cu
 index d015e7d..eee2d26 100644
 --- a/src/ggml-cuda/topk-moe.cu

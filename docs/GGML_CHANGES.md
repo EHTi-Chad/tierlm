@@ -479,6 +479,24 @@ the change in `TIERLM_DRAFT_EARLY_STOP`). The replies are the same, word for wor
 
 ---
 
+## Change 15: `TIERLM_CUDA_OP_TIMES` and `TIERLM_CUDA_SKIP_OPS`, for finding where a token's time goes (0.9.10)
+
+**What.** Two developer switches in `src/ggml-cuda/ggml-cuda.cu`, both off by default and costing nothing then:
+
+- `TIERLM_CUDA_OP_TIMES=1` runs graphs without CUDA graphs, puts a pair of CUDA events around each launched step,
+  and every 128 graphs of a batch size prints the total time per kind of step. For steps of up to 4 tokens a small
+  kernel (`tierlm_hold_until`) holds the card while each run of 64 steps is queued, so the events time the kernels
+  and not the CPU queuing them; it lets go after 5 ms at most, so a step that waits on the CPU can't hang the card.
+  `TIERLM_CUDA_OP_HOLD=0`: no hold.
+- `TIERLM_CUDA_SKIP_OPS=a,b` leaves out every step whose name starts with one of these (`!mm`: all but the matrix
+  products, attention and the router; `mm`: the products). For timing only: the replies are wrong and it may crash.
+
+**Why.** To see what a token pays for, step by step. One lesson: on Windows (WDDM) the event times still run high,
+and Nsight Systems' kernel summary gave the real split (for Qwen4-35B-A3B on an RTX 5090: `mul_mat_vec_q` 54% of
+the card's busy time, `quantize_q8_1` about 18%), which is what the next changes work from.
+
+---
+
 ## Using these changes in your own project
 
 ```
