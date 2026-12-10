@@ -5428,7 +5428,8 @@ int main(int argc, char** argv) {
         res.set_header("Cache-Control", "no-cache");
         res.set_chunked_content_provider("text/event-stream", [&, body, messages, tools, openai_calls, sp, max_tokens, stops, usage_in_stream, model_id, created, id, lock, note, note_key]
                                                               (size_t, httplib::DataSink& sink) {
-            auto send = [&](const json& j) { std::string s = "data: " + dump(j) + "\n\n"; return sink.write(s.data(), s.size()); };
+            AsyncSink out(sink);                                         // (written from a thread of its own: see AsyncSink)
+            auto send = [&](const json& j) { return out.push("data: " + dump(j) + "\n\n"); };
             auto chunk = [&](const json& delta, const json& fin) {
                 return send({{"id", id}, {"object", "chat.completion.chunk"}, {"created", created}, {"model", model_id},
                              {"choices", json::array({{{"index", 0}, {"delta", delta}, {"logprobs", nullptr}, {"finish_reason", fin}}})}});
@@ -5471,8 +5472,8 @@ int main(int argc, char** argv) {
             } catch (const std::exception& e) {
                 send({{"error", {{"message", e.what()}, {"type", "server_error"}}}});
             }
-            const std::string done = "data: [DONE]\n\n";
-            sink.write(done.data(), done.size());
+            out.push("data: [DONE]\n\n");
+            out.finish();
             sink.done();
             return true;
         });
@@ -5585,10 +5586,10 @@ int main(int argc, char** argv) {
         res.set_chunked_content_provider("text/event-stream", [&, anthropic, rq, messages, tools, sp, uid, model_id, parts_of, call_args, a_message, r_items, r_response, lock]
                                                               (size_t, httplib::DataSink& sink) {
             int seq = 0;
+            AsyncSink out(sink);                                         // (written from a thread of its own: see AsyncSink)
             auto send = [&](const char* event, json j) {                 // "event: name" then the data, as both APIs stream
                 if (anthropic) j["type"] = event; else { j["type"] = event; j["sequence_number"] = seq++; }
-                const std::string s = std::string("event: ") + event + "\ndata: " + dump(j) + "\n\n";
-                return sink.write(s.data(), s.size());
+                return out.push(std::string("event: ") + event + "\ndata: " + dump(j) + "\n\n");
             };
             // The block (Anthropic) or item (Responses) being streamed: "" none, "thinking" or "text".
             std::string open, open_text;
@@ -5689,6 +5690,7 @@ int main(int argc, char** argv) {
                 if (anthropic) send("error", {{"error", {{"type", "api_error"}, {"message", e.what()}}}});
                 else send("error", {{"code", nullptr}, {"message", e.what()}, {"param", nullptr}});
             }
+            out.finish();
             sink.done();
             return true;
         });
