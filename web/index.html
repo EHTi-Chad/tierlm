@@ -3655,14 +3655,15 @@ function renderMiniMem() {
 // ---------- speculative decoding while chatting (when the draft layer is loaded) ----------
 function syncLiveSpec() {
   if (!info) return;
-  const can = !!info.mtp_loaded || !!info.self_draft;
+  const can = !!info.mtp_loaded || !!info.self_draft || !!info.dflash;
   $("lspecrow").hidden = !info.has_draft_block && !can;
   $("lspec").disabled = $("lspecn").disabled = !can;
   $("lspec").checked = !!info.speculative;
   $("lspecn").value = String(info.draft_max || (info.experts ? 2 : 3));
   $("llook").value = String(info.lookup_setting ?? -1);
   $("llook").title = info.lookup ? "Now guessing up to " + info.lookup + " tokens per check" : "Off";
-  $("lspechelp").textContent = info.self_draft && info.looped ? "Faster replies with the same answers: guesses made running the model's loop once (and with the experts in VRAM, when some are in RAM), checked by the whole model; the benchmark below shows which is faster here."
+  $("lspechelp").textContent = info.dflash ? "Faster replies with the same answers: guesses from the DFlash 2 drafter, up to 7 at a time when it's sure (4 a check usually does best); when its guesses lose to plain writing, as on some prose, it rests and tries again later."
+    : info.self_draft && info.looped ? "Faster replies with the same answers: guesses made running the model's loop once (and with the experts in VRAM, when some are in RAM), checked by the whole model; the benchmark below shows which is faster here."
     : info.self_draft ? "Faster replies with the same answers: guesses made with the experts in VRAM, checked with all of them. 4 to 6 guesses usually do best; the benchmark below shows which is faster here."
     : can ? "Faster replies with the same answers. 2 guesses usually suit MoE models, 3 dense ones; the benchmark below shows which is faster here."
     : info.has_draft_block ? "This model has a draft layer, but it was loaded without it: turn on Speculative decoding on the setup screen and load it again." : "";
