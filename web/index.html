@@ -971,7 +971,8 @@ window.FIT = (() => {
           <dt>Prompt reading</dt><dd id="ptps">–</dd>
           <dt>Last reply</dt><dd id="lastreply">–</dd>
           <dt>Reused from cache</dt><dd id="reused">–</dd>
-          <dt>Peak in this chat</dt><dd id="peaktps" title="The fastest writing (over 32 tokens) and the fastest prompt reading (of 256 new tokens or more) in this chat">–</dd>
+          <dt>Max prefill</dt><dd id="maxprefill" title="The fastest prompt reading in this chat (prompts of 256 new tokens or more)">–</dd>
+          <dt>Max decode</dt><dd id="maxdecode" title="The fastest writing in this chat, over 32 tokens in a row">–</dd>
         </dl>
       </div>
     </div>
@@ -1344,8 +1345,8 @@ let speedPts = [], tokTimes = [], tokCount = 0;   // speed vs. context
 // pulls down: Qwen4 with DFlash 2 averaged 127 tok/s on a reply that ran at 260 for stretches.
 let peak = { gen: 0, prefill: 0 }, peakTimes = [];
 function showPeak() {
-  const t = [peak.gen > 0 && peak.gen.toFixed(1) + " tok/s writing", peak.prefill > 0 && Math.round(peak.prefill).toLocaleString() + " reading"].filter(Boolean);
-  $("peaktps").textContent = t.length ? t.join(" · ") : "–";
+  $("maxprefill").textContent = peak.prefill > 0 ? Math.round(peak.prefill).toLocaleString() + " tok/s" : "–";
+  $("maxdecode").textContent = peak.gen > 0 ? peak.gen.toFixed(1) + " tok/s" : "–";
 }
 function setPeak(p) { peak = { gen: +(p && p.gen) || 0, prefill: +(p && p.prefill) || 0 }; peakTimes = []; showPeak(); }
 
@@ -4864,7 +4865,8 @@ function specsLine(sp) {
     out += ` -> ${pre}, decode ${lastReply.gen_tps.toFixed(1)} tok/s (${lastReply.n_gen.toLocaleString()}-token reply` +
            (perCheck() ? `, ${perCheck()} tokens a check` : "") + `, after a ${lastReply.n_prompt.toLocaleString()}-token prompt` +
            ((lastReply.together || 1) > 1 ? `; ${lastReply.together} replies written at once` : "") + ")";
-    if (peak.gen > 0) out += ` | peak in this chat: decode ${peak.gen.toFixed(1)} tok/s (32 tokens)` + (peak.prefill > 0 ? `, prefill ${num(peak.prefill)} tok/s` : "");
+    if (peak.gen > 0 || peak.prefill > 0)
+      out += " | this chat: " + [peak.prefill > 0 && `max prefill ${num(peak.prefill)} tok/s`, peak.gen > 0 && `max decode ${peak.gen.toFixed(1)} tok/s`].filter(Boolean).join(", ");
   }
   return out;
 }
