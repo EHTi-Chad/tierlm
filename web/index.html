@@ -4838,7 +4838,7 @@ function placementOf(inf) {
   return { short: short + (inf.ssd_weights > 0 ? " + SSD" : ""), vram: `${gbs(inf.vram_weights || 0)} (${vin})`, ram: inf.ram_weights > 0 ? `${gbs(inf.ram_weights)} (${rin})` : "", ssd };
 }
 function gpusOf(pc, inf) {
-  if (pc.gpus && pc.gpus.length) return pc.gpus.map(g => `${g.name} ${Math.round(g.vram / 1073741824)} GB` + (g.backend ? ` (${g.backend})` : ""));
+  if (pc.gpus && pc.gpus.length) return pc.gpus.map(g => `${g.name} ${Math.round(g.vram / 1073741824)} GB` + (g.api || g.backend ? ` (${g.api || g.backend})` : ""));
   return inf.on_gpu ? [inf.device] : [];
 }
 function specsData({ pc, inf }) {

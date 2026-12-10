@@ -97,6 +97,7 @@
 #include <fcntl.h>
 #else
 #include <unistd.h>
+#include <dlfcn.h>
 #endif
 
 #ifndef TIERLM_VERSION
@@ -1788,6 +1789,53 @@ static std::string this_pc() {
 
 // Events to a streaming page, written by a thread of their own (0.9.11): push() never waits for the page, and what
 // piled up goes out in one write. A failed write ends it: push() then says false, as sink.write did.
+// The graphics stack, for the summary line (0.9.11): "CUDA 12.9, driver 591.44" (the toolkit tierlm's CUDA engine
+// was built with, and NVIDIA's driver, read through NVML, which comes with it) and "Vulkan 1.4.321" (the Vulkan loader's
+// version). Empty parts are left out; nothing is loaded that isn't there already.
+static std::string load_sym_lib_version(bool cuda) {
+#ifdef _WIN32
+    HMODULE h = LoadLibraryA(cuda ? "nvml.dll" : "vulkan-1.dll");
+    auto sym = [&](const char* n) { return h ? (void*)GetProcAddress(h, n) : nullptr; };
+#else
+    void* h = dlopen(cuda ? "libnvidia-ml.so.1" : "libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+    auto sym = [&](const char* n) { return h ? dlsym(h, n) : nullptr; };
+#endif
+    std::string out;
+    if (!h) return out;
+    if (cuda) {
+        auto init = (int (*)())sym("nvmlInit_v2");
+        auto ver = (int (*)(char*, unsigned))sym("nvmlSystemGetDriverVersion");
+        auto shut = (int (*)())sym("nvmlShutdown");
+        char b[96] = {};
+        if (init && ver && init() == 0) { if (ver(b, sizeof(b)) == 0) out = b; if (shut) shut(); }
+    } else {
+        auto ver = (int (*)(uint32_t*))sym("vkEnumerateInstanceVersion");
+        uint32_t v = 0;
+        if (ver && ver(&v) == 0 && v)
+            out = std::to_string(v >> 22 & 0x7f) + "." + std::to_string(v >> 12 & 0x3ff) + "." + std::to_string(v & 0xfff);
+    }
+    return out;
+}
+static std::string gpu_api_text(const std::string& backend) {
+    if (backend == "CUDA") {
+        static const std::string t = [] {
+            std::string s = "CUDA";
+#ifdef TIERLM_CUDA_TOOLKIT
+            s += std::string(" ") + TIERLM_CUDA_TOOLKIT;
+#endif
+            const std::string d = load_sym_lib_version(true);
+            if (!d.empty()) s += ", driver " + d;
+            return s;
+        }();
+        return t;
+    }
+    if (backend == "Vulkan") {
+        static const std::string t = [] { const std::string v = load_sym_lib_version(false); return v.empty() ? std::string("Vulkan") : "Vulkan " + v; }();
+        return t;
+    }
+    return backend;
+}
+
 struct AsyncSink {
     httplib::DataSink& sink;
     std::mutex m;
@@ -2572,8 +2620,8 @@ int main(int argc, char** argv) {
             const std::string backend = reg ? ggml_backend_reg_name(reg) : "", desc = ggml_backend_dev_description(d);
             bool dup = false;                                   // one NVIDIA card is both CUDA0 and Vulkan0: list it once
             for (auto& g : gpus)
-                if (g["name"] == desc) { dup = true; if (backend == "CUDA") { g["id"] = ggml_backend_dev_name(d); g["backend"] = backend; } }
-            if (!dup) gpus.push_back({{"id", ggml_backend_dev_name(d)}, {"name", desc}, {"backend", backend},
+                if (g["name"] == desc) { dup = true; if (backend == "CUDA") { g["id"] = ggml_backend_dev_name(d); g["backend"] = backend; g["api"] = gpu_api_text(backend); } }
+            if (!dup) gpus.push_back({{"id", ggml_backend_dev_name(d)}, {"name", desc}, {"backend", backend}, {"api", gpu_api_text(backend)},
                                       {"vram", total}, {"integrated", t == GGML_BACKEND_DEVICE_TYPE_IGPU}});
         }
         json j = {{"version", TIERLM_VERSION}, {"os", s.os}, {"cpu", s.cpu}, {"hw_threads", (int)std::thread::hardware_concurrency()},
