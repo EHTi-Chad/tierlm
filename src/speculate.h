@@ -133,7 +133,7 @@ private:
     int mtp_valid_ = 0;           // the draft block's cache is right for positions [0, mtp_valid_)
     int dfl_next_ = -1;           // a DFlash drafter: its context holds the conversation up to here (-1: out of step)
     // (0.9.11) Its context updates not made yet: the layers' rows from dfl_pend_pos_ on, made in one go before its next
-    // guesses. While it rests (dfl_rest_ steps without guesses, after a round of 16 checks with them that was slower
+    // guesses. While it rests (dfl_rest_ steps without guesses, after a round of 8 checks with them that was slower
     // than plain steps), they gather here, so it guesses again knowing everything since.
     std::vector<float> dfl_pend_;
     int dfl_pend_pos_ = 0, dfl_rest_ = 0, dfl_rest_len_ = 32, dfl_round_n_ = 0;

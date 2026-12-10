@@ -86,7 +86,7 @@ std::vector<float> Speculator::prompt(const std::vector<int32_t>& toks, int n_th
     h_pos_ = end - 1;
     mtp_valid_ = end;
     dfl_next_ = dfl ? end : -1;
-    dfl_pend_.clear(); dfl_rest_ = 0; dfl_round_n_ = 0; dfl_round_s_ = dfl_round_tok_ = 0; dfl_resting_ = false;
+    dfl_pend_.clear(); dfl_rest_ = 0; dfl_rest_len_ = 32; dfl_round_n_ = 0; dfl_round_s_ = dfl_round_tok_ = 0; dfl_resting_ = false;   // (each reply starts guessing)
     hist_ = toks;
     look_len_ = lookup_max_;                          // each reply starts with full-length guesses
     look_s_ = 0; look_tok_ = look_n_ = pause_ = 0; pause_len_ = 16;   // and lookup on (t_plain_ stays: same model)
@@ -464,17 +464,18 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
             look_s_ = 0; look_tok_ = look_n_ = 0;
         }
     }
-    // A DFlash drafter, adaptive: a round of 16 checks with its guesses, against plain steps. Slower: it rests (plain
+    // A DFlash drafter, adaptive: a round of 8 checks with its guesses, against plain steps. Slower: it rests (plain
     // steps, its context still kept up to date) for 32 steps, twice as long after each further lost round (up to 512);
     // the first round, plain steps not yet timed, it rests 8 steps to time them. On an RTX 5090 with Qwen4 it lost
-    // to plain steps on an essay (186.5 to 190.7 tok/s against 216), and won on code (282 to 352).
+    // to plain steps on an essay (186.5 to 190.7 tok/s against 216), and won on code (282 to 352). (Rounds of 16, and
+    // rests that stayed long into the next reply: 188.4 and 199.4 on the essay, code after it down to 244.5.)
     if (adapt && m_.has_dflash()) {
         if (k == 0 && dfl_resting_) dfl_plain_s_ = dfl_plain_s_ > 0 ? 0.8 * dfl_plain_s_ + 0.2 * dt : dt;
         if (k == 0) dfl_resting_ = true;              // (from the second plain step on)
         if (k > 0 && from_lookup == 0) {
             dfl_resting_ = false;
             dfl_round_s_ += dt; dfl_round_tok_ += m + 1;
-            if (++dfl_round_n_ >= 16) {
+            if (++dfl_round_n_ >= 8) {
                 const double per = dfl_round_s_ / dfl_round_tok_;
                 if (dfl_plain_s_ <= 0) dfl_rest_ = 8;
                 else if (per > dfl_plain_s_) {
