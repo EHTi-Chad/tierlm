@@ -313,6 +313,12 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     auto warm = [&, warmed](std::unique_ptr<Model> mm) -> std::unique_ptr<Model> {
         static const bool off = (std::getenv("TIERLM_WARM") && !std::strcmp(std::getenv("TIERLM_WARM"), "0")) ||
                                 (std::getenv("TIERLM_ROOM_CHECK") && !std::strcmp(std::getenv("TIERLM_ROOM_CHECK"), "0"));
+        // (0.9.11) a DFlash 2 drafter's GPU parts (its Q8_0 weights, its context and working memory) now, at load,
+        // not at its first guess: the free memory measured from here on then includes them
+        if (mm->dfl_) {
+            try { mm->dflash_runtime(); }
+            catch (const std::exception& e) { std::fprintf(stderr, "speculative decoding: the DFlash 2 drafter couldn't be set up (%s)\n", e.what()); }
+        }
         follow(*mm);
         // (with a "min" note and no "ok" yet, the step also checks the note: see check_room)
         if (off || warmed || o.vram_note.empty() || opt.vram_reserve_mb > 0 || opt.vram_budget_mb > 0 ||
