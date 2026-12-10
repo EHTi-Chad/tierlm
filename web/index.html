@@ -428,7 +428,6 @@ window.FIT = (() => {
   .big small { font-size: 12.5px; font-weight: 500; color: var(--muted); letter-spacing: 0; margin-left: 4px; }
   .kv { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; font-size: 12.5px; margin-top: 8px; }
   .kv dt { color: var(--muted); } .kv dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
-  .kv dd.maxline { grid-column: 1 / -1; text-align: left; } .kv dd.maxline .k { color: var(--muted); }
   .bar { height: 8px; border-radius: 4px; background: var(--panel-2); overflow: hidden; margin-top: 6px; }
   .bar > div { height: 100%; background: var(--accent); width: 0; transition: width .25s; }
   .bar.stack { display: flex; }
@@ -972,7 +971,8 @@ window.FIT = (() => {
           <dt>Prompt reading</dt><dd id="ptps">–</dd>
           <dt>Last reply</dt><dd id="lastreply">–</dd>
           <dt>Reused from cache</dt><dd id="reused">–</dd>
-          <dd class="maxline" title="This chat's fastest prompt reading (prompts of 256 new tokens or more) and fastest writing (over 32 tokens in a row)"><span class="k">Max Prefill:</span> <span id="maxprefill">–</span>&nbsp;&nbsp; <span class="k">Max Decode:</span> <span id="maxdecode">–</span></dd>
+          <dt>Max Prefill</dt><dd id="maxprefill" title="The fastest prompt reading in this chat (prompts of 256 new tokens or more)">–</dd>
+          <dt>Max Decode</dt><dd id="maxdecode" title="The fastest writing in this chat, over 32 tokens in a row">–</dd>
         </dl>
       </div>
     </div>
@@ -1345,8 +1345,8 @@ let speedPts = [], tokTimes = [], tokCount = 0;   // speed vs. context
 // pulls down: Qwen4 with DFlash 2 averaged 127 tok/s on a reply that ran at 260 for stretches.
 let peak = { gen: 0, prefill: 0 }, peakTimes = [];
 function showPeak() {
-  $("maxprefill").textContent = peak.prefill > 0 ? Math.round(peak.prefill).toLocaleString() + " tok/sec" : "–";
-  $("maxdecode").textContent = peak.gen > 0 ? peak.gen.toFixed(1) + " tok/sec" : "–";
+  $("maxprefill").textContent = peak.prefill > 0 ? Math.round(peak.prefill).toLocaleString() + " tok/s" : "–";
+  $("maxdecode").textContent = peak.gen > 0 ? peak.gen.toFixed(1) + " tok/s" : "–";
 }
 function setPeak(p) { peak = { gen: +(p && p.gen) || 0, prefill: +(p && p.prefill) || 0 }; peakTimes = []; showPeak(); }
 
@@ -4866,7 +4866,7 @@ function specsLine(sp) {
            (perCheck() ? `, ${perCheck()} tokens a check` : "") + `, after a ${lastReply.n_prompt.toLocaleString()}-token prompt` +
            ((lastReply.together || 1) > 1 ? `; ${lastReply.together} replies written at once` : "") + ")";
     if (peak.gen > 0 || peak.prefill > 0)
-      out += " | " + [peak.prefill > 0 && `Max Prefill: ${num(peak.prefill)} tok/sec`, peak.gen > 0 && `Max Decode: ${peak.gen.toFixed(1)} tok/sec`].filter(Boolean).join(" ");
+      out += " | " + [peak.prefill > 0 && `Max Prefill: ${num(peak.prefill)} tok/s`, peak.gen > 0 && `Max Decode: ${peak.gen.toFixed(1)} tok/s`].filter(Boolean).join(" ");
   }
   return out;
 }
