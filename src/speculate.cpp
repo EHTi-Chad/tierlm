@@ -86,6 +86,7 @@ std::vector<float> Speculator::prompt(const std::vector<int32_t>& toks, int n_th
     h_pos_ = end - 1;
     mtp_valid_ = end;
     dfl_next_ = dfl ? end : -1;
+    dfl_pend_.clear(); dfl_rest_ = 0; dfl_round_n_ = 0; dfl_round_s_ = dfl_round_tok_ = 0;
     hist_ = toks;
     look_len_ = lookup_max_;                          // each reply starts with full-length guesses
     look_s_ = 0; look_tok_ = look_n_ = pause_ = 0; pause_len_ = 16;   // and lookup on (t_plain_ stays: same model)
@@ -139,6 +140,13 @@ static void self_cut(Model& m, bool on) {
     const bool looped = m.hparams().looped();
     m.set_hot_only(on && m.has_split_experts() && (!looped || loop_hot));
     m.set_loop_draft(on && looped ? passes : 0);
+}
+
+void Speculator::dfl_flush(int n_threads) {
+    const int TW = m_.dflash_tap_width();
+    if (dfl_pend_.empty() || TW <= 0) return;
+    m_.dflash_context(dfl_pend_.data(), (int)(dfl_pend_.size() / TW), dfl_pend_pos_, n_threads);
+    dfl_pend_.clear();
 }
 
 std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& sample, const std::function<bool(int32_t)>& stop,
@@ -222,8 +230,10 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
         drafts = draft_src_(P, x, n_max);
         if ((int)drafts.size() > n_max) drafts.resize(n_max);
     } else if (m_.has_dflash()) {
-        if (n_dfl > 0 && dfl_next_ == P) {
+        if (dfl_rest_ > 0) --dfl_rest_;                // (resting: a plain step)
+        else if (n_dfl > 0 && dfl_next_ == P) {
             const auto dt0 = std::chrono::steady_clock::now();
+            dfl_flush(n_threads);
             Model::DflashGuess gs = m_.dflash_guess(x, P, n_threads, dist_ != nullptr, rng_);
             if (parts) part_draft += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - dt0).count();
             for (int i = 0; i < (int)gs.toks.size() && i < n_dfl; ++i) {
@@ -379,9 +389,17 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
     if (m_.has_dflash()) {
         const int TW = m_.dflash_tap_width();
         if (dfl_next_ == P && out.taps.size() >= (size_t)(m + 1) * TW) {
-            m_.dflash_context(out.taps.data(), m + 1, P, n_threads);
+            if (dfl_pend_.empty()) dfl_pend_pos_ = P;
+            dfl_pend_.insert(dfl_pend_.end(), out.taps.begin(), out.taps.begin() + (size_t)(m + 1) * TW);
+            const size_t cap = (size_t)m_.dflash_config()->window * TW;      // (only the last window can be seen)
+            if (dfl_pend_.size() > cap) {
+                const size_t drop = dfl_pend_.size() - cap;
+                dfl_pend_.erase(dfl_pend_.begin(), dfl_pend_.begin() + drop);
+                dfl_pend_pos_ += (int)(drop / TW);
+            }
+            if (dfl_rest_ == 0) dfl_flush(n_threads);   // (guessing next: as before, the update now)
             dfl_next_ = P + m + 1;
-        } else dfl_next_ = -1;                    // (out of step: no guesses until the next prompt)
+        } else { dfl_next_ = -1; dfl_pend_.clear(); }   // (out of step: no guesses until the next prompt)
     }
     if (m_.has_mtp()) {
         std::vector<float> hrows((size_t)(m + 1) * E);
@@ -430,6 +448,21 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
     // ---- 5. is lookup paying for itself? ----
     const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     if (k == 0) t_plain_ = t_plain_ > 0 ? 0.9 * t_plain_ + 0.1 * dt : dt;
+    // A DFlash drafter, adaptive: a round of 16 checks with its guesses, against plain steps. Slower: it rests (plain
+    // steps, its context still kept up to date) for 32 steps, twice as long after each further lost round (up to 512);
+    // the first round, plain steps not yet timed, it rests 8 steps to time them. On an RTX 5090 with Qwen4 it lost
+    // to plain steps on an essay (186.5 to 190.7 tok/s against 216), and won on code (282 to 352).
+    if (adapt && m_.has_dflash() && k > 0 && from_lookup == 0) {
+        dfl_round_s_ += dt; dfl_round_tok_ += m + 1;
+        if (++dfl_round_n_ >= 16) {
+            if (t_plain_ <= 0) dfl_rest_ = 8;
+            else if (dfl_round_s_ / dfl_round_tok_ > t_plain_) {
+                dfl_rest_ = dfl_rest_len_;
+                dfl_rest_len_ = std::min(dfl_rest_len_ * 2, 512);
+            } else dfl_rest_len_ = 32;
+            dfl_round_n_ = 0; dfl_round_s_ = dfl_round_tok_ = 0;
+        }
+    }
     else if (from_lookup > 0) {
         look_s_ += dt; look_tok_ += m + 1; look_n_++;
         // A round of 4 checks: their tokens/s against plain steps'. Where a check with guesses costs several plain

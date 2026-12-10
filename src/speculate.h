@@ -101,7 +101,7 @@ public:
     // The draft block's view of the conversation, saved and restored with the model's (Model::Snapshot).
     struct State { std::vector<float> h_last; int h_pos = -1, mtp_valid = 0; };
     State state() const { return {h_last_, h_pos_, mtp_valid_}; }
-    void set_state(const State& s) { h_last_ = s.h_last; h_pos_ = s.h_pos; mtp_valid_ = s.mtp_valid; dfl_next_ = -1; }
+    void set_state(const State& s) { h_last_ = s.h_last; h_pos_ = s.h_pos; mtp_valid_ = s.mtp_valid; dfl_next_ = -1; dfl_pend_.clear(); }
     // Remember the hidden state at the model's checkpoint (Model::checkpoint), so a prompt that goes back there
     // can carry on the draft block without recomputing from the start.
     void mark() {
@@ -115,7 +115,7 @@ public:
     // connections: conversation 0 written in shared steps): what the draft block holds from n on is someone else's.
     void forget_after(int n) {
         mtp_valid_ = std::min(mtp_valid_, std::max(0, n));
-        if (m_.has_dflash()) { m_.dflash_forget(n); if (dfl_next_ > n) dfl_next_ = -1; }
+        if (m_.has_dflash()) { m_.dflash_forget(n); if (dfl_next_ > n) { dfl_next_ = -1; dfl_pend_.clear(); } }
         if (h_pos_ >= n) { h_pos_ = -1; h_last_.clear(); }
     }
     void reset_stats() { st_ = SpecStats(); }
@@ -132,6 +132,13 @@ private:
     int h_pos_ = -1;
     int mtp_valid_ = 0;           // the draft block's cache is right for positions [0, mtp_valid_)
     int dfl_next_ = -1;           // a DFlash drafter: its context holds the conversation up to here (-1: out of step)
+    // (0.9.11) Its context updates not made yet: the layers' rows from dfl_pend_pos_ on, made in one go before its next
+    // guesses. While it rests (dfl_rest_ steps without guesses, after a round of 16 checks with them that was slower
+    // than plain steps), they gather here, so it guesses again knowing everything since.
+    std::vector<float> dfl_pend_;
+    int dfl_pend_pos_ = 0, dfl_rest_ = 0, dfl_rest_len_ = 32, dfl_round_n_ = 0;
+    double dfl_round_s_ = 0, dfl_round_tok_ = 0;
+    void dfl_flush(int n_threads);
     std::vector<State> marks_;    // the states at the model's checkpoints (mark), in order of position
     SpecStats st_;
     DraftSource draft_src_;
