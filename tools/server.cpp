@@ -5879,7 +5879,14 @@ int main(int argc, char** argv) {
         // Listen on the new address: stop the listener a moment after this reply is sent; main() starts it again.
         if (bind_host() != before) {
             relisten = true;
-            std::thread([&] { std::this_thread::sleep_for(std::chrono::milliseconds(300)); svr.stop(); }).detach();
+            // (0.9.11: not while a model loads or a reply is written: the restart closed their connections, and a
+            // load that finished as the switch changed left the page on the setup screen. It waits for them.)
+            std::thread([&] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                std::unique_lock<std::shared_timed_mutex> lk(mu, std::defer_lock);
+                for (int i = 0; i < 3600 * 5 && !lk.try_lock_for(std::chrono::milliseconds(200)); ++i) {}
+                svr.stop();
+            }).detach();
         }
         res.set_content(dump(network_info(true)), "application/json; charset=utf-8");
     });
