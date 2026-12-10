@@ -231,7 +231,6 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
         if ((int)drafts.size() > n_max) drafts.resize(n_max);
     } else if (m_.has_dflash()) {
         if (dfl_rest_ > 0) --dfl_rest_;                // (resting: a plain step)
-        else dfl_resting_ = false;
         else if (n_dfl > 0 && dfl_next_ == P) {
             const auto dt0 = std::chrono::steady_clock::now();
             dfl_flush(n_threads);
