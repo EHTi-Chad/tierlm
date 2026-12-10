@@ -2271,6 +2271,14 @@ int main(int argc, char** argv) {
     // Load settings from a /api/load body (or the settings saved for a model).
     auto load_options = [&](const json& body) {
         LoadOptions o;
+        // (0.9.11) fast cores first, for the CPU engine's threads: "fast" or "all" (the default); see fast_cpus()
+        {
+            static const bool env_fast = std::getenv("TIERLM_CPU_CORES") && !std::strcmp(std::getenv("TIERLM_CPU_CORES"), "fast");
+            const std::string cc = body.value("cpu_cores", std::string());
+            set_fast_cores(cc == "fast" || (cc.empty() && env_fast));
+            std::string what;
+            if (fast_cores_on() && !fast_cpus(&what).empty()) std::fprintf(stderr, "CPU threads: on the fast cores first (%s)\n", what.c_str());
+        }
         o.device = body.value("device", std::string("auto"));
         o.max_ctx = body.value("ctx", a.ctx);
         if (body.contains("flash_attn")) o.flash_attn = body.value("flash_attn", true) ? 1 : 0;
@@ -2456,7 +2464,7 @@ int main(int argc, char** argv) {
             {"vision_device", eng.vision ? eng.vision->device_name() : std::string()}, {"image_tokens", eng.image_tokens_for(0)},
             {"speculative", eng.spec != nullptr}, {"draft_max", eng.draft_max}, {"lookup", eng.lookup_len()}, {"lookup_setting", eng.lookup}, {"has_draft_block", hp.n_nextn > 0},
             {"draft_adapt", eng.spec && eng.spec->adaptive() ? (eng.model->has_dflash() ? std::min(eng.spec->adaptive_most(), eng.model->dflash_config()->block - 1) : eng.spec->adaptive_most()) : 0},   // (guesses a check go up to this when they pay)
-            {"mtp_loaded", eng.model->has_mtp()}, {"dflash", eng.model->dflash_path()}, {"self_draft", !eng.model->has_mtp() && !eng.model->has_dflash() && eng.can_guess()}, {"looped", eng.model->hparams().looped()}, {"ffn_vram", eng.model->placement().ffn_vram},
+            {"fast_cores", [&] { std::string w; return fast_cores_on() && !fast_cpus(&w).empty() && eng.threads <= (int)fast_cpus().size() ? w : std::string(); }()}, {"mtp_loaded", eng.model->has_mtp()}, {"dflash", eng.model->dflash_path()}, {"self_draft", !eng.model->has_mtp() && !eng.model->has_dflash() && eng.can_guess()}, {"looped", eng.model->hparams().looped()}, {"ffn_vram", eng.model->placement().ffn_vram},
             {"hot_experts", eng.model->placement().hot_experts}, {"hot_share", eng.hot_share}, {"hot", eng.model->placement().hot},
             {"live_experts", eng.model->live_hot()},
             {"ssd_weights", eng.model->placement().ssd_weights}, {"ssd_layers", eng.model->placement().ssd_layers}, {"ssd_ngram", eng.model->placement().ssd_ngram},
@@ -2542,7 +2550,7 @@ int main(int argc, char** argv) {
                 if (c["backend"] == "CUDA" && c["description"] == d["description"]) d["same_gpu_as"] = c["id"];
         }
         json j = {{"devices", list}, {"threads", a.threads}, {"hw_threads", (int)std::thread::hardware_concurrency()},
-                  {"cpu_features", cpu_features()},
+                  {"cpu_features", cpu_features()}, {"fast_cores", [] { std::string w; fast_cpus(&w); return w; }()},
                   {"warnings", hardware_warnings(have_gpu)}, {"version", TIERLM_VERSION}};
         res.set_content(dump(j), "application/json; charset=utf-8");
     });

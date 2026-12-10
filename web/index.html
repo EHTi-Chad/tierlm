@@ -776,6 +776,8 @@ window.FIT = (() => {
           <label for="thr">CPU threads: <span id="thrv"></span></label>
           <input id="thr" type="range" min="1" max="8" step="1">
           <div class="help">Used for any work that runs on the CPU. On laptops, fewer threads is often faster.</div>
+          <div id="fastrow" hidden style="margin-top:6px"><select id="fastsel" title="Which cores the CPU threads use"><option value="all">Any cores (Windows decides)</option><option value="fast">Fast cores first</option></select>
+            <div class="help" id="fasthelp"></div></div>
         </div>
       </div>
       <details id="adv">
@@ -2653,6 +2655,7 @@ document.addEventListener("keydown", e => { if (e.key === "Escape" && $("mapcard
 $("m-reset").onclick = () => { counts.fill(0); totalPicks = 0; updateHits(); };
 // ---------- setup screen ----------
 let showOthers = false;                                  // setup: list the files that can't be the chat model too
+let fastCores = "";
 let devices = [], models = [], warnings = [], hwThreads = 8, defThreads = 4, defCtx = 4096, selModel = null, md = {};
 const typeLabel = { gpu: "Dedicated GPU", igpu: "Integrated GPU", cpu: "CPU" };
 function showSetup() {
@@ -2836,6 +2839,7 @@ async function loadSetup() {
     for (const d of devices) d.alsoVulkan = dv.devices.some(x => x.same_gpu_as === d.id);
     warnings = dv.warnings || []; hwThreads = dv.hw_threads || 8; defThreads = dv.threads || 4;
     cpuFeatures = dv.cpu_features || "";
+    fastCores = dv.fast_cores || "";
     md = m; models = m.models; defCtx = m.default_ctx || 4096;
     if (dv.version) $("ver").textContent = "v" + dv.version;
   } catch (e) { $("loadmsg").textContent = "Could not reach the tierlm server."; $("loadmsg").className = "err"; return; }
@@ -2927,6 +2931,10 @@ function applySaved() {
   showSavedTune();
   const s = (selModel && md.saved && md.saved[selModel.id]) || {};
   $("thr").value = s.threads || defThreads; $("thrv").textContent = $("thr").value;
+  // (0.9.11) fast cores first: offered where this processor has some (P-cores, V-Cache cores), off unless chosen
+  $("fastrow").hidden = !fastCores;
+  $("fastsel").value = s.cpu_cores === "fast" ? "fast" : "all";
+  $("fasthelp").textContent = fastCores ? `This processor has ${fastCores}. Fast cores first keeps the CPU threads on them, one each, when there are as many of them as threads or more. Try both and keep the faster one.` : "";
   $("kvsel").value = s.kv_type || "f16";
   if (![...$("kvsel").options].some(o => o.value === $("kvsel").value)) $("kvsel").value = "f16";
   buildCtx(s.ctx || defCtx);
@@ -3484,7 +3492,7 @@ function loadBody(p) {
   const exp = +$("experts").value;
   const body = { model: selModel.id, device: p.dev.type === "cpu" ? "cpu" : (p.gpus || []).length > 1 ? "gpu" : p.dev.id, ctx: ctxValue(), threads: +$("thr").value,
                  flash_attn: $("fa").checked, kv_type: $("kvsel").value, batch: +$("batchsel").value,
-                 speculative: $("specon").checked && !$("specon").disabled, draft_max: +$("specn").value, dflash: !!(selModel.dflash && $("specsrc").value === "dflash"), lookup: +$("llook").value,
+                 cpu_cores: fastCores ? $("fastsel").value : "all", speculative: $("specon").checked && !$("specon").disabled, draft_max: +$("specn").value, dflash: !!(selModel.dflash && $("specsrc").value === "dflash"), lookup: +$("llook").value,
                  experts_used: selModel.experts && exp !== selModel.experts_used ? exp : 0, seed: +$("seed").value,
                  force_cpu: $("forcecpu").checked, vram_limit_mb: Math.round(+$("vramlim").value * 1e9 / 1048576), split_mode: $("splitsel").value, settings_v: 2, multi_gpu: $("allgpus").checked, connections: +$("connsel").value || 1, min_tps: +$("mintps").value || 5, hot_experts: $("hotexp").checked || $("liveexp").checked, live_experts: $("liveexp").checked, top_k: +$("topk").value, top_p: +$("topp").value, min_p: +$("minp").value, repeat_penalty: +$("rpen").value, presence_penalty: +$("ppen").value, temperature: +$("temp").value };
   if ($("forcecpu").checked) body.device = "cpu";
@@ -4880,7 +4888,7 @@ function specsLine(sp) {
   const parts = [`tierlm ${d.tierlm}`, `${d.model}${d.quant ? " " + d.quant : ""}`, d.gpus.join(" + "),
     [d.cpu.split(",")[0], d.ram && d.ram + " RAM"].filter(Boolean).join(", "),
     p.short + (tiers.length > 1 ? " (" + tiers.join(" / ") + ")" : ""),
-    `${d.context}`, d.threads && d.threads + (d.threads === "1" ? " thread" : " threads"),
+    `${d.context}`, d.threads && d.threads + (d.threads === "1" ? " thread" : " threads") + (sp.inf.fast_cores ? " on " + sp.inf.fast_cores : ""),
     // The two ways of guessing ahead (0.9.7): speculative decoding (a draft layer, or the model's own first loop pass)
     // and prompt lookup (copying from the prompt). Either can be on alone; "no speculation" only when both are off.
     [d.speculative !== "off" && "speculative " + (sp.inf.draft_max || "") + (sp.inf.draft_adapt > sp.inf.draft_max ? ` (adaptive up to ${sp.inf.draft_adapt})` : ""),

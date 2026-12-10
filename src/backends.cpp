@@ -318,7 +318,7 @@ ggml_backend_buffer_type* cpu_buffer_type() { return ggml_backend_dev_buffer_typ
 // for a while after each step (TIERLM_CPU_POLL, 0-100, default 50: how long they spin before sleeping), so the next
 // step starts without waking them. Without a pool ggml would start new threads for every step.
 namespace {
-struct CpuPool { ggml_threadpool* tp = nullptr; int n = 0; };
+struct CpuPool { ggml_threadpool* tp = nullptr; int n = 0; bool pinned = false; };
 std::map<ggml_backend*, CpuPool>& cpu_pools() { static std::map<ggml_backend*, CpuPool> m; return m; }
 std::mutex& cpu_pools_mu() { static std::mutex m; return m; }
 bool cpu_has_openmp(ggml_backend_reg_t reg) {
@@ -330,6 +330,69 @@ bool cpu_has_openmp(ggml_backend_reg_t reg) {
 }
 } // namespace
 
+std::vector<int> fast_cpus(std::string* what) {
+    static std::once_flag once;
+    static std::vector<int> fast;
+    static std::string desc;
+    std::call_once(once, [] {
+#ifdef _WIN32
+        DWORD len = 0;
+        GetLogicalProcessorInformationEx(RelationAll, nullptr, &len);
+        if (!len) return;
+        std::vector<uint8_t> buf(len);
+        auto* base = (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)buf.data();
+        if (!GetLogicalProcessorInformationEx(RelationAll, base, &len)) return;
+        struct Core { KAFFINITY mask; int eff; };
+        struct L3 { KAFFINITY mask; DWORD size; };
+        std::vector<Core> cores;
+        std::vector<L3> l3s;
+        bool other_group = false;
+        for (DWORD off = 0; off < len;) {
+            auto* e = (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)(buf.data() + off);
+            if (e->Relationship == RelationProcessorCore) {
+                if (e->Processor.GroupCount != 1 || e->Processor.GroupMask[0].Group != 0) other_group = true;
+                else cores.push_back({e->Processor.GroupMask[0].Mask, (int)e->Processor.EfficiencyClass});
+            } else if (e->Relationship == RelationCache && e->Cache.Level == 3) {
+                if (e->Cache.GroupMask.Group == 0) l3s.push_back({e->Cache.GroupMask.Mask, e->Cache.CacheSize});
+            }
+            off += e->Size;
+        }
+        if (other_group || cores.empty()) return;                     // (more than 64 logical processors: left alone)
+        int emax = 0, emin = 1 << 30;
+        for (const Core& c : cores) { emax = std::max(emax, c.eff); emin = std::min(emin, c.eff); }
+        std::vector<KAFFINITY> pick;
+        if (emin < emax) {                                            // Intel hybrid: the P-cores
+            for (const Core& c : cores) if (c.eff == emax) pick.push_back(c.mask);
+            desc = std::to_string(pick.size()) + " P-cores";
+        } else if (l3s.size() >= 2) {                                 // AMD with V-Cache on some CCDs: those
+            DWORD smax = 0, smin = ~0u;
+            for (const L3& l : l3s) { smax = std::max(smax, l.size); smin = std::min(smin, l.size); }
+            if (smax >= smin + smin / 2) {
+                KAFFINITY big = 0;
+                for (const L3& l : l3s) if (l.size == smax) big |= l.mask;
+                for (const Core& c : cores) if ((c.mask & big) == c.mask) pick.push_back(c.mask);
+                desc = std::to_string(pick.size()) + " V-Cache cores";
+            }
+        }
+        for (KAFFINITY m : pick) {                                    // one logical processor per core: its first
+            for (int b = 0; b < 64; ++b) if (m & ((KAFFINITY)1 << b)) { fast.push_back(b); break; }
+        }
+        if (fast.size() >= cores.size()) { fast.clear(); desc.clear(); }   // (all of them: nothing to choose)
+#endif
+    });
+    if (what) *what = desc;
+    return fast;
+}
+
+namespace {
+std::atomic<bool>& fast_flag() {
+    static std::atomic<bool> f{ [] { const char* e = std::getenv("TIERLM_CPU_CORES"); return e && std::strcmp(e, "fast") == 0; }() };
+    return f;
+}
+}
+void set_fast_cores(bool on) { fast_flag() = on; }
+bool fast_cores_on() { return fast_flag(); }
+
 void set_n_threads(ggml_backend* backend, int n_threads) {
     ggml_backend_dev_t dev = ggml_backend_get_device(backend);
     ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
@@ -338,7 +401,23 @@ void set_n_threads(ggml_backend* backend, int n_threads) {
     if (fn) fn(backend, n_threads);
     if (ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) return;
     static const bool openmp = cpu_has_openmp(reg);
-    if (openmp || n_threads < 1) return;
+    // (fast cores first: a pool whose threads each keep to one fast core; with OpenMP too, which uses the pool's
+    // placement for its own threads)
+    const std::vector<int> fc = fast_cores_on() ? fast_cpus() : std::vector<int>();
+    const bool pin = !fc.empty() && n_threads >= 1 && n_threads <= (int)fc.size();
+    if ((openmp && !pin) || n_threads < 1) {
+        if (openmp) {                                                 // (no longer pinned: ggml's own threads again)
+            std::lock_guard<std::mutex> lk(cpu_pools_mu());
+            auto it = cpu_pools().find(backend);
+            if (it != cpu_pools().end() && it->second.tp) {
+                auto tp_set0 = (void (*)(ggml_backend_t, ggml_threadpool*))ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_set_threadpool");
+                auto tp_free0 = (void (*)(ggml_threadpool*))ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_free");
+                if (tp_set0 && tp_free0) { tp_set0(backend, nullptr); tp_free0(it->second.tp); }
+                cpu_pools().erase(it);
+            }
+        }
+        return;
+    }
     using tp_new_t = ggml_threadpool* (*)(ggml_threadpool_params*);
     using tp_free_t = void (*)(ggml_threadpool*);
     using tp_set_t = void (*)(ggml_backend_t, ggml_threadpool*);
@@ -348,15 +427,19 @@ void set_n_threads(ggml_backend* backend, int n_threads) {
     if (!tp_new || !tp_free || !tp_set) return;
     std::lock_guard<std::mutex> lk(cpu_pools_mu());
     CpuPool& p = cpu_pools()[backend];
-    if (p.tp && p.n == n_threads) return;
+    if (p.tp && p.n == n_threads && p.pinned == pin) return;
     static const int poll = [] { const char* e = std::getenv("TIERLM_CPU_POLL"); return e ? std::clamp(std::atoi(e), 0, 100) : 50; }();
     ggml_threadpool_params tpp = ggml_threadpool_params_default(n_threads);
     tpp.poll = (uint32_t)poll;
+    if (pin) {
+        for (int c : fc) if (c >= 0 && c < GGML_MAX_N_THREADS) tpp.cpumask[c] = true;
+        tpp.strict_cpu = true;
+    }
     ggml_threadpool* tp = tp_new(&tpp);
     if (!tp) return;
     tp_set(backend, tp);
     if (p.tp) tp_free(p.tp);
-    p.tp = tp; p.n = n_threads;
+    p.tp = tp; p.n = n_threads; p.pinned = pin;
 }
 
 void forget_cpu_backend(ggml_backend* backend) {              // before the backend is freed: its pool goes too

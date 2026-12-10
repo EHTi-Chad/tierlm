@@ -36,6 +36,17 @@ ggml_backend_buffer_type* cpu_buffer_type();
 void set_n_threads(ggml_backend* backend, int n_threads);   // for engines that use CPU threads
 void forget_cpu_backend(ggml_backend* backend);             // before freeing a CPU backend that set_n_threads saw
 
+// Fast cores first (0.9.11, off unless chosen): the CPU engine's threads, one per core, on this processor's fastest
+// cores: Intel's P-cores where it has E-cores too, AMD's cores with 3D V-Cache where only some have it (the
+// 7950X3D's and 9950X3D's first CCD). Found from what Windows says about each core (its efficiency class) and its
+// caches (an L3 cache larger than the others). Empty where all cores are alike (or not on Windows); `what`, if
+// given, says in words what was found ("8 V-Cache cores", "6 P-cores").
+std::vector<int> fast_cpus(std::string* what = nullptr);
+// On: set_n_threads keeps a CPU engine's threads on fast_cpus(), one each, when there are as many fast cores as
+// threads or more (more threads than fast cores: not kept). TIERLM_CPU_CORES=fast: on from the start.
+void set_fast_cores(bool on);
+bool fast_cores_on();
+
 // The CPU engine in use and the instruction sets it uses, e.g. "AVX2 FMA F16C" or "AVX512 AVX512_VNNI ...".
 std::string cpu_features();
 
