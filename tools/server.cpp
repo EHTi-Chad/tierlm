@@ -1786,6 +1786,45 @@ static std::string this_pc() {
     return pc;
 }
 
+// Events to a streaming page, written by a thread of their own (0.9.11): push() never waits for the page, and what
+// piled up goes out in one write. A failed write ends it: push() then says false, as sink.write did.
+struct AsyncSink {
+    httplib::DataSink& sink;
+    std::mutex m;
+    std::condition_variable cv;
+    std::string q;
+    bool closing = false, finished = false;
+    std::atomic<bool> alive{true};
+    std::thread th;
+    explicit AsyncSink(httplib::DataSink& s) : sink(s), th([this] { run(); }) {}
+    void run() {
+        for (;;) {
+            std::string batch;
+            {
+                std::unique_lock<std::mutex> l(m);
+                cv.wait(l, [&] { return closing || !q.empty(); });
+                if (q.empty() && closing) return;
+                batch.swap(q);
+            }
+            if (alive && !sink.write(batch.data(), batch.size())) alive = false;
+        }
+    }
+    bool push(const std::string& s) {
+        if (!alive) return false;
+        { std::lock_guard<std::mutex> l(m); q += s; }
+        cv.notify_one();
+        return true;
+    }
+    void finish() {                                   // everything pushed is written (or the page is gone)
+        if (finished) return;
+        finished = true;
+        { std::lock_guard<std::mutex> l(m); closing = true; }
+        cv.notify_one();
+        if (th.joinable()) th.join();
+    }
+    ~AsyncSink() { finish(); }
+};
+
 int main(int argc, char** argv) {
     Args a;                              // (read before the window's lines are captured, so --help and mistakes show)
     for (int i = 1; i < argc; ++i) {
@@ -3952,23 +3991,26 @@ int main(int argc, char** argv) {
         const bool local = is_local(req);                                   // saved chats are read only for this computer
 
         res.set_chunked_content_provider("text/event-stream", [&, body, lock, local](size_t, httplib::DataSink& sink) {
-            auto send = [&](const json& j) { std::string s = "data: " + dump(j) + "\n\n"; return sink.write(s.data(), s.size()); };
+            // (0.9.11) The page's events go out from a thread of their own, so writing never waits for the page to
+            // take them: a page busy drawing a long reply (or a 3D preview) read them late, and every token waited.
+            AsyncSink out(sink);
+            auto send = [&](const json& j) { return out.push("data: " + dump(j) + "\n\n"); };
             // Wait in line, telling the page how many requests are ahead ("queue" events), so it can say so.
             bool gone = false;
             if (!line.enter_reply(mu, *lock, reply_slots, [&] { return gone || !sink.is_writable(); },
                                   [&](int ahead) { if (!send({{"type", "queue"}, {"ahead", ahead}})) gone = true; })) {
                 if (!gone) send({{"type", "error"}, {"message", "waited too long for earlier replies to finish"}});
-                sink.done();
+                out.finish(); sink.done();
                 return true;
             }
             if (!eng.model && idle_out) {                                  // put away for being idle: back first
                 send({{"type", "reloading"}, {"name", idle_name()}, {"minutes", idle_minutes()}});
                 std::string err;
-                if (!bring_back(err)) { send({{"type", "error"}, {"message", err}}); sink.done(); return true; }
+                if (!bring_back(err)) { send({{"type", "error"}, {"message", err}}); out.finish(); sink.done(); return true; }
             }
             if (!eng.model) {
                 send({{"type", "error"}, {"message", "no model loaded: choose one on the setup screen"}});
-                sink.done();
+                out.finish(); sink.done();
                 return true;
             }
             try {
@@ -4053,7 +4095,7 @@ int main(int argc, char** argv) {
                     } else if (need + 1 >= ctx) {
                         send({{"type", "error"}, {"code", "context_full"}, {"tokens", need}, {"ctx", ctx},
                               {"message", "the conversation is longer than the context window"}});
-                        sink.done();
+                        out.finish(); sink.done();
                         return true;
                     }
                 }
@@ -4089,7 +4131,7 @@ int main(int argc, char** argv) {
             } catch (const std::exception& e) {
                 send({{"type", "error"}, {"message", e.what()}});
             }
-            sink.done();
+            out.finish(); sink.done();
             return true;
         });
     });

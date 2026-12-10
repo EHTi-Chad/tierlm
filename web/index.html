@@ -1339,7 +1339,7 @@ const fmtGB = b => !b ? "0 GB" : b < 1e9 ? Math.max(0.1, b / 1e6).toFixed(b < 1e
 let info = null, L = 16, E = 64, K = 8;
 let counts = new Float64Array(L * E), flash = new Float64Array(L * E), totalPicks = 0;
 let mapMode = "heat", mapSorted = true, ffnVram = [], hotSets = [], history = [], busy = false, controller = null;
-let speedPts = [], tokTimes = [], tokCount = 0;   // speed vs. context
+let speedPts = [], tokTimes = [], tokCount = 0, hitsAt = 0;   // speed vs. context
 // The chat's peaks (0.9.11): its fastest writing over 32 tokens in a row, and its fastest prompt reading (256 new
 // tokens or more), kept with the chat. The reply's own speed is its average, which a slow start or a hard stretch
 // pulls down: Qwen4 with DFlash 2 averaged 127 tok/s on a reply that ran at 260 for stretches.
@@ -2065,7 +2065,9 @@ async function streamReply(useWs) {
           reply += ev.text; onToken(ev);
           if (ev.text) nTok++;
           if (ev.tps) liveTps = ev.tps;
-          if (!drawPending) { drawPending = true; requestAnimationFrame(() => { drawPending = false; setReply(bubble, reply); live(); $("messages").scrollTop = $("messages").scrollHeight; }); }
+          // (0.9.11: a long reply is drawn again at most every 120 ms, not every frame: each drawing lays out the whole
+          // reply, and a page busy drawing took the model's words late)
+          if (!drawPending) { drawPending = true; setTimeout(() => requestAnimationFrame(() => { drawPending = false; setReply(bubble, reply); live(); $("messages").scrollTop = $("messages").scrollHeight; }), reply.length > 2000 ? 120 : 0); }
         }
         else if (ev.type === "done") {
           doneEv = ev;
@@ -2427,7 +2429,7 @@ function onToken(ev) {
     }
   }
   setContext(ev.n_past);
-  if (tokCount % 4 === 0) updateHits();
+  if (now - hitsAt > 100) { hitsAt = now; updateHits(); }   // (at most 10 times a second: at 400 tok/s every 4 tokens was 100)
 }
 function onDone(ev) {
   if (lastReply) Object.assign(lastReply, { n_gen: ev.n_gen, gen_s: ev.gen_s, gen_tps: ev.gen_tps, spec: ev.spec || null, together: ev.together || 1 });
