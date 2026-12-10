@@ -27,7 +27,7 @@ jobs:
     env:
       TIERLM_CUDA_ARCHS: ${{ github.event.inputs.archs || '86;89;120' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           submodules: recursive
 
@@ -61,7 +61,7 @@ jobs:
           echo Version: %VER%, CUDA architectures: %TIERLM_CUDA_ARCHS%
           call scripts\package-windows.bat %VER% full
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: tierlm-${{ github.ref_name }}-windows-${{ github.sha }}
           path: |
