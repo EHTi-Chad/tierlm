@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -155,14 +156,27 @@ ggml_tensor* dflash_block_nodes(ggml_context* c, const DflashWeights& w, const D
         ggml_tensor* v = ggml_reshape_3d(c, ggml_mul_mat(c, L.wv, x), D, KV, T);
         q = ggml_rope_ext(c, rnorm(c, q, L.q_norm, cf.eps), pos, nullptr, (int)D, GGML_ROPE_TYPE_NEOX, 0, cf.rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
         k = ggml_rope_ext(c, rnorm(c, k, L.k_norm, cf.eps), pos, nullptr, (int)D, GGML_ROPE_TYPE_NEOX, 0, cf.rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
-        // (the ring in F32 for the join: concat takes F32 on every engine, and the ring is window x 256 numbers)
-        ggml_tensor* K = ggml_concat(c, ggml_cast(c, ggml_reshape_3d(c, L.k_ring, D, KV, R), GGML_TYPE_F32), k, 2);   // [D, KV, R + T]
-        ggml_tensor* V = ggml_concat(c, ggml_cast(c, ggml_reshape_3d(c, L.v_ring, D, KV, R), GGML_TYPE_F32), v, 2);
-        ggml_tensor* kq = ggml_mul_mat(c, ggml_permute(c, K, 0, 2, 1, 3), ggml_permute(c, q, 0, 2, 1, 3));   // [R + T, T, NH]
-        kq = ggml_soft_max_ext(c, kq, mask, scale, 0.0f);
-        ggml_tensor* vt = ggml_cont(c, ggml_permute(c, V, 1, 2, 0, 3));                       // [R + T, D, KV]
-        ggml_tensor* o = ggml_mul_mat(c, vt, kq);                                              // [D, T, NH]
-        o = ggml_reshape_2d(c, ggml_cont(c, ggml_permute(c, o, 0, 2, 1, 3)), D * NH, T);
+        // The ring (F16) joined with the block's keys and values, through flash attention: the ring in F32 for an
+        // ordinary product cost 0.2 ms a guess on an RTX 5090 in casts and joins. TIERLM_DFLASH_FA=0: as before.
+        static const bool fa = !(std::getenv("TIERLM_DFLASH_FA") && !std::strcmp(std::getenv("TIERLM_DFLASH_FA"), "0"));
+        ggml_tensor* o;
+        if (fa) {
+            ggml_tensor* K = ggml_concat(c, ggml_reshape_3d(c, L.k_ring, D, KV, R), ggml_cast(c, k, GGML_TYPE_F16), 2);   // [D, KV, R + T]
+            ggml_tensor* V = ggml_concat(c, ggml_reshape_3d(c, L.v_ring, D, KV, R), ggml_cast(c, v, GGML_TYPE_F16), 2);
+            o = ggml_flash_attn_ext(c, ggml_permute(c, q, 0, 2, 1, 3), ggml_permute(c, K, 0, 2, 1, 3), ggml_permute(c, V, 0, 2, 1, 3),
+                                    mask, scale, 0.0f, 0.0f);                                  // [D, NH, T]
+            ggml_flash_attn_ext_set_prec(o, GGML_PREC_F32);
+            o = ggml_reshape_2d(c, o, D * NH, T);
+        } else {
+            // (the ring in F32 for the join: concat takes F32 on every engine, and the ring is window x 256 numbers)
+            ggml_tensor* K = ggml_concat(c, ggml_cast(c, ggml_reshape_3d(c, L.k_ring, D, KV, R), GGML_TYPE_F32), k, 2);   // [D, KV, R + T]
+            ggml_tensor* V = ggml_concat(c, ggml_cast(c, ggml_reshape_3d(c, L.v_ring, D, KV, R), GGML_TYPE_F32), v, 2);
+            ggml_tensor* kq = ggml_mul_mat(c, ggml_permute(c, K, 0, 2, 1, 3), ggml_permute(c, q, 0, 2, 1, 3));   // [R + T, T, NH]
+            kq = ggml_soft_max_ext(c, kq, mask, scale, 0.0f);
+            ggml_tensor* vt = ggml_cont(c, ggml_permute(c, V, 1, 2, 0, 3));                       // [R + T, D, KV]
+            o = ggml_mul_mat(c, vt, kq);                                                           // [D, T, NH]
+            o = ggml_reshape_2d(c, ggml_cont(c, ggml_permute(c, o, 0, 2, 1, 3)), D * NH, T);
+        }
         o = block_conv(c, ggml_mul_mat(c, L.wo, o), ca, L.aconv_base, 1, cf);
         residual = ggml_add(c, o, residual);
         x = rnorm(c, residual, L.post_norm, cf.eps);

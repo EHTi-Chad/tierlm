@@ -113,6 +113,8 @@ Model::~Model() {
         if (dfl_->sched) ggml_backend_sched_free(dfl_->sched);
         if (dfl_->sched_ctx) ggml_backend_sched_free(dfl_->sched_ctx);
         if (dfl_->sched_ctx8) ggml_backend_sched_free(dfl_->sched_ctx8);
+        if (dfl_->q8_buf) ggml_backend_buffer_free(dfl_->q8_buf);
+        if (dfl_->q8_ctx) ggml_free(dfl_->q8_ctx);
         if (dfl_->ctx_ctx8) ggml_free(dfl_->ctx_ctx8);
         if (dfl_->ctx_blk) ggml_free(dfl_->ctx_blk);
         if (dfl_->ctx_ctx) ggml_free(dfl_->ctx_ctx);

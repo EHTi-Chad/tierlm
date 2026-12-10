@@ -30,6 +30,37 @@ void Model::dflash_runtime() {
     if (D.sched) return;
     const DflashConfig& cf = D.cf;
     const int64_t KD = (int64_t)cf.n_kv * cf.head_dim, B = cf.block, H = cf.hidden;
+    // the large matrices in Q8_0 (see Dflash::q8_ctx)
+    static const bool q8 = !(std::getenv("TIERLM_DFLASH_Q8") && !std::strcmp(std::getenv("TIERLM_DFLASH_Q8"), "0"));
+    if (q8 && D.w.fc && D.w.fc->type == GGML_TYPE_BF16 && D.w.fc->buffer) {
+        std::vector<ggml_tensor**> mats = {&D.w.fc, &D.w.sel_proj};
+        for (DflashLayer& L : D.w.layers)
+            for (ggml_tensor** t : {&L.wq, &L.wk, &L.wv, &L.wo, &L.gate, &L.up, &L.down, &L.aconv_proj, &L.mconv_proj}) mats.push_back(t);
+        mats.erase(std::remove_if(mats.begin(), mats.end(), [](ggml_tensor** t) { return (*t)->type != GGML_TYPE_BF16 || (*t)->ne[0] % 32 != 0; }), mats.end());
+        ggml_init_params qp{ ggml_tensor_overhead() * (mats.size() + 1), nullptr, true };
+        D.q8_ctx = ggml_init(qp);
+        std::vector<ggml_tensor*> qs;
+        for (ggml_tensor** t : mats) {
+            ggml_tensor* q = ggml_new_tensor_2d(D.q8_ctx, GGML_TYPE_Q8_0, (*t)->ne[0], (*t)->ne[1]);
+            ggml_set_name(q, ggml_get_name(*t));
+            qs.push_back(q);
+        }
+        D.q8_buf = ggml_backend_alloc_ctx_tensors_from_buft(D.q8_ctx, ggml_backend_buffer_get_type(D.w.fc->buffer));
+        if (!D.q8_buf) throw std::runtime_error("DFlash: no memory for the drafter's Q8_0 weights");
+        std::vector<ggml_bf16_t> raw;
+        std::vector<float> f;
+        std::vector<uint8_t> qd;
+        for (size_t i = 0; i < mats.size(); ++i) {
+            ggml_tensor* t = *mats[i];
+            const int64_t n0 = t->ne[0], n1 = t->ne[1];
+            raw.resize((size_t)n0 * n1); f.resize((size_t)n0 * n1); qd.resize(ggml_nbytes(qs[i]));
+            ggml_backend_tensor_get(t, raw.data(), 0, ggml_nbytes(t));
+            ggml_bf16_to_fp32_row(raw.data(), f.data(), n0 * n1);
+            ggml_quantize_chunk(GGML_TYPE_Q8_0, f.data(), qd.data(), 0, n1, n0, nullptr);
+            ggml_backend_tensor_set(qs[i], qd.data(), 0, qd.size());
+            *mats[i] = qs[i];
+        }
+    }
     // the ring: per layer, keys and values of the last `window` positions (F16), on the card with the weights
     ggml_init_params rp{ ggml_tensor_overhead() * (2 * cf.n_layer + 4), nullptr, true };
     D.ring_ctx = ggml_init(rp);
@@ -60,7 +91,15 @@ void Model::dflash_runtime() {
         ggml_tensor* logits = ggml_mul_mat(c, output_, hm);                              // [V(+pad), B - 1]
         if (logits->ne[0] > hp_.n_vocab) logits = ggml_cont(c, ggml_view_2d(c, logits, hp_.n_vocab, B - 1, logits->nb[1], 0));
         D.b_top = ggml_top_k(c, logits, cf.sel_k);                                       // [k, B - 1] I32
-        D.b_val = ggml_get_rows(c, ggml_reshape_3d(c, logits, 1, logits->ne[0], B - 1), D.b_top);   // [1, k, B - 1]
+        // the candidates' logits: their output rows against the mask places (a gather of single numbers from the
+        // logits cost 0.18 ms on an RTX 5090; these are k x (B - 1) dot products)
+        {
+            const int64_t K = cf.sel_k;
+            ggml_tensor* rows = ggml_get_rows(c, output_, ggml_reshape_1d(c, D.b_top, K * (B - 1)));   // [H, k (B - 1)]
+            rows = ggml_reshape_3d(c, rows, H, K, B - 1);
+            ggml_tensor* prod = ggml_mul(c, rows, ggml_reshape_3d(c, hm, H, 1, B - 1));          // [H, k, B - 1]
+            D.b_val = ggml_sum_rows(c, prod);                                                   // [1, k, B - 1]
+        }
         D.b_proj = ggml_mul_mat(c, D.w.sel_proj, hm);                                    // [rank, B - 1]
         for (ggml_tensor* t : {D.b_top, D.b_val, D.b_proj}) ggml_set_output(t);
         D.gf_blk = ggml_new_graph_custom(c, 8192, false);

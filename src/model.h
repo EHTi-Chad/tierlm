@@ -936,6 +936,10 @@ private:
         ggml_tensor *b_ids = nullptr, *b_pos = nullptr, *b_mask = nullptr, *b_top = nullptr, *b_val = nullptr, *b_proj = nullptr;
         ggml_tensor *c_taps = nullptr, *c_pos = nullptr, *c_cells = nullptr;
         // (0.9.11) a smaller update for a check's few kept tokens: 64 rows for 3 cost 0.65 ms on an RTX 5090
+        // (0.9.11) the drafter's large matrices in Q8_0, made from its BF16 ones on first use: BF16 products of a few
+        // rows were slow on CUDA (its 10240 x 2048 projection: 0.25 ms for 8 rows). TIERLM_DFLASH_Q8=0: BF16 as read.
+        ggml_context* q8_ctx = nullptr;
+        ggml_backend_buffer* q8_buf = nullptr;
         ggml_backend_sched* sched_ctx8 = nullptr;
         ggml_context* ctx_ctx8 = nullptr;
         ggml_cgraph* gf_ctx8 = nullptr;
