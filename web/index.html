@@ -769,6 +769,8 @@ window.FIT = (() => {
           <select id="specsrc" title="Where the guesses come from" hidden><option value="dflash">Guesses from the DFlash 2 drafter</option><option value="mtp">Guesses from the MTP draft layer</option></select>
           <div class="help" id="spechelp">Faster replies with the same answers: the model's small built-in draft layer guesses the next few words, and
             the model checks them all in one pass. Helps most when the model doesn't fit in VRAM.</div>
+          <div id="dflget" hidden style="margin-top:6px"><button type="button" id="dflgetb">Download the DFlash 2 drafter (790 MB)</button>
+            <div class="help" id="dflgeth">Faster replies with this model when it fits on the graphics card: a drafter that guesses up to 7 words at a time (RadixArk's, Apache 2.0, from Hugging Face), saved next to the model.</div></div>
         </div>
         <div>
           <label for="thr">CPU threads: <span id="thrv"></span></label>
@@ -2986,7 +2988,34 @@ function applySaved() {
   setNoteLine();
 }
 $("specsrc").onchange = () => { $("specn").value = $("specsrc").value === "dflash" ? "4" : "2"; setSpecHelp(); };
+// (0.9.11) Qwen4-35B-A3B without a DFlash 2 drafter next to it: one click gets RadixArk's (config.json and
+// model.safetensors, from Hugging Face, checked), into a DFlash2 folder beside the model, then the list is read again.
+const DFL_REPO = "RadixArk/Qwen4-35B-A3B-Dflash2";
+function showDflGet() {
+  const m = selModel;
+  $("dflget").hidden = !(m && m.arch === "qwen4exp" && /35B-A3B/i.test(m.id) && !m.dflash);
+}
+$("dflgetb").onclick = async () => {
+  const b = $("dflgetb"), h = $("dflgeth"), forId = selModel && selModel.id;
+  if (!forId) return;
+  b.disabled = true; h.textContent = "Starting the download…";
+  try {
+    const r = await api("/api/hf/download", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: DFL_REPO, files: ["config.json", "model.safetensors"], beside: forId }) });
+    if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error?.message || e.error || "the download didn't start"); }
+    for (;;) {
+      await new Promise(res => setTimeout(res, 1000));
+      const st = await (await api("/api/hf/download")).json();
+      if (st.state === "downloading") { h.textContent = `Downloading: ${Math.round(st.done / 1e6)} of ${Math.round(st.total / 1e6)} MB`; continue; }
+      if (st.state === "done") { h.textContent = "Downloaded and checked. Speculative decoding can now use it."; break; }
+      throw new Error(st.error || st.state);
+    }
+    await loadSetup();
+  } catch (e) { h.textContent = "⚠ " + e.message; }
+  b.disabled = false;
+};
 function setSpecHelp() {
+  showDflGet();
   const canSpec = !!(selModel && (selModel.mtp || selModel.self_draft || selModel.dflash));
   const selfSpec = !!(selModel && !selModel.mtp && !selModel.dflash && selModel.self_draft);
   $("spechelp").textContent = selModel && selModel.dflash && $("specsrc").value === "dflash"

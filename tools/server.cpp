@@ -6416,6 +6416,17 @@ int main(int argc, char** argv) {
             std::error_code ec0;
             if (!fs::exists(folder, ec0)) folder = own_models / fs::u8path(id.substr(0, id.find('/'))) / fs::u8path(nm);
         }
+        // (0.9.11) "beside": a model this download is for, such as a DFlash 2 drafter (config.json and
+        // model.safetensors) for Qwen4: into a DFlash2 folder next to the model's own folder (next to its quant's
+        // folder, when the model is in one), where tierlm looks for it.
+        if (body.contains("beside") && body["beside"].is_string()) {
+            const fs::path mf = model_file(body["beside"].get<std::string>());
+            if (mf.empty()) return oai_error(res, 400, "that model isn't in the models folder");
+            fs::path d = mf.parent_path();
+            static const std::regex quant_dir(R"(^(UD-)?(I?Q[0-9]|BF16|F16|F32|MXFP4))", std::regex::icase);
+            if (std::regex_search(d.filename().u8string(), quant_dir)) d = d.parent_path();
+            folder = d / "DFlash2";
+        }
         long long need = 0;
         for (const auto& f : want) need += f.size;
         {
