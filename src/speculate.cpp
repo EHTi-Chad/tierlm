@@ -86,7 +86,7 @@ std::vector<float> Speculator::prompt(const std::vector<int32_t>& toks, int n_th
     h_pos_ = end - 1;
     mtp_valid_ = end;
     dfl_next_ = dfl ? end : -1;
-    dfl_pend_.clear(); dfl_rest_ = 0; dfl_round_n_ = 0; dfl_round_s_ = dfl_round_tok_ = 0;
+    dfl_pend_.clear(); dfl_rest_ = 0; dfl_round_n_ = 0; dfl_round_s_ = dfl_round_tok_ = 0; dfl_resting_ = false;
     hist_ = toks;
     look_len_ = lookup_max_;                          // each reply starts with full-length guesses
     look_s_ = 0; look_tok_ = look_n_ = pause_ = 0; pause_len_ = 16;   // and lookup on (t_plain_ stays: same model)
@@ -231,6 +231,7 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
         if ((int)drafts.size() > n_max) drafts.resize(n_max);
     } else if (m_.has_dflash()) {
         if (dfl_rest_ > 0) --dfl_rest_;                // (resting: a plain step)
+        else dfl_resting_ = false;
         else if (n_dfl > 0 && dfl_next_ == P) {
             const auto dt0 = std::chrono::steady_clock::now();
             dfl_flush(n_threads);
@@ -448,21 +449,6 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
     // ---- 5. is lookup paying for itself? ----
     const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     if (k == 0) t_plain_ = t_plain_ > 0 ? 0.9 * t_plain_ + 0.1 * dt : dt;
-    // A DFlash drafter, adaptive: a round of 16 checks with its guesses, against plain steps. Slower: it rests (plain
-    // steps, its context still kept up to date) for 32 steps, twice as long after each further lost round (up to 512);
-    // the first round, plain steps not yet timed, it rests 8 steps to time them. On an RTX 5090 with Qwen4 it lost
-    // to plain steps on an essay (186.5 to 190.7 tok/s against 216), and won on code (282 to 352).
-    if (adapt && m_.has_dflash() && k > 0 && from_lookup == 0) {
-        dfl_round_s_ += dt; dfl_round_tok_ += m + 1;
-        if (++dfl_round_n_ >= 16) {
-            if (t_plain_ <= 0) dfl_rest_ = 8;
-            else if (dfl_round_s_ / dfl_round_tok_ > t_plain_) {
-                dfl_rest_ = dfl_rest_len_;
-                dfl_rest_len_ = std::min(dfl_rest_len_ * 2, 512);
-            } else dfl_rest_len_ = 32;
-            dfl_round_n_ = 0; dfl_round_s_ = dfl_round_tok_ = 0;
-        }
-    }
     else if (from_lookup > 0) {
         look_s_ += dt; look_tok_ += m + 1; look_n_++;
         // A round of 4 checks: their tokens/s against plain steps'. Where a check with guesses costs several plain
@@ -477,6 +463,29 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
                 pause_len_ = std::min(pause_len_ * 2, 1024);
             } else pause_len_ = 16;
             look_s_ = 0; look_tok_ = look_n_ = 0;
+        }
+    }
+    // A DFlash drafter, adaptive: a round of 16 checks with its guesses, against plain steps. Slower: it rests (plain
+    // steps, its context still kept up to date) for 32 steps, twice as long after each further lost round (up to 512);
+    // the first round, plain steps not yet timed, it rests 8 steps to time them. On an RTX 5090 with Qwen4 it lost
+    // to plain steps on an essay (186.5 to 190.7 tok/s against 216), and won on code (282 to 352).
+    if (adapt && m_.has_dflash()) {
+        if (k == 0 && dfl_resting_) dfl_plain_s_ = dfl_plain_s_ > 0 ? 0.8 * dfl_plain_s_ + 0.2 * dt : dt;
+        if (k == 0) dfl_resting_ = true;              // (from the second plain step on)
+        if (k > 0 && from_lookup == 0) {
+            dfl_resting_ = false;
+            dfl_round_s_ += dt; dfl_round_tok_ += m + 1;
+            if (++dfl_round_n_ >= 16) {
+                const double per = dfl_round_s_ / dfl_round_tok_;
+                if (dfl_plain_s_ <= 0) dfl_rest_ = 8;
+                else if (per > dfl_plain_s_) {
+                    dfl_rest_ = dfl_rest_len_;
+                    dfl_rest_len_ = std::min(dfl_rest_len_ * 2, 512);
+                } else dfl_rest_len_ = 32;
+                if (std::getenv("TIERLM_PROFILE")) std::fprintf(stderr, "profile: DFlash round: %.2f ms a token with its guesses, %.2f plain: %s\n", per * 1e3, dfl_plain_s_ * 1e3,
+                                            dfl_rest_ > 0 ? (dfl_plain_s_ > 0 ? "rests" : "rests to time plain steps") : "keeps guessing");
+                dfl_round_n_ = 0; dfl_round_s_ = dfl_round_tok_ = 0;
+            }
         }
     }
     if (!hist_.empty() || P == 0) { hist_.push_back(x); hist_.insert(hist_.end(), accepted.begin(), accepted.end()); }

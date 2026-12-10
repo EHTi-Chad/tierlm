@@ -138,6 +138,8 @@ private:
     std::vector<float> dfl_pend_;
     int dfl_pend_pos_ = 0, dfl_rest_ = 0, dfl_rest_len_ = 32, dfl_round_n_ = 0;
     double dfl_round_s_ = 0, dfl_round_tok_ = 0;
+    double dfl_plain_s_ = 0;      // a plain step, timed while it rests (not the first step of a rest: a check of another size is laid out again then)
+    bool dfl_resting_ = false;
     void dfl_flush(int n_threads);
     std::vector<State> marks_;    // the states at the model's checkpoints (mark), in order of position
     SpecStats st_;
