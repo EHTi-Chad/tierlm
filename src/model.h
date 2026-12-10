@@ -935,6 +935,11 @@ private:
         ggml_cgraph *gf_blk = nullptr, *gf_ctx = nullptr;
         ggml_tensor *b_ids = nullptr, *b_pos = nullptr, *b_mask = nullptr, *b_top = nullptr, *b_val = nullptr, *b_proj = nullptr;
         ggml_tensor *c_taps = nullptr, *c_pos = nullptr, *c_cells = nullptr;
+        // (0.9.11) a smaller update for a check's few kept tokens: 64 rows for 3 cost 0.65 ms on an RTX 5090
+        ggml_backend_sched* sched_ctx8 = nullptr;
+        ggml_context* ctx_ctx8 = nullptr;
+        ggml_cgraph* gf_ctx8 = nullptr;
+        ggml_tensor *c8_taps = nullptr, *c8_pos = nullptr, *c8_cells = nullptr;
         bool blk_placed = false;                  // gf_blk is the graph the scheduler holds
         double guess_ms = 0, ctx_ms = 0; int guesses = 0;   // (TIERLM_PROFILE)
     };

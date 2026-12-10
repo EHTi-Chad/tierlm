@@ -14,7 +14,7 @@ namespace tierlm {
 
 // Rows of the context graph: the context grows by the tokens a check keeps (1 to block), and by a prompt's last
 // `window` tokens; one graph of this many rows (padded) serves both, so it's laid out once.
-static constexpr int kCtxRows = 64;
+static constexpr int kCtxRows = 64, kCtxRowsSmall = 8;
 
 const DflashConfig* Model::dflash_config() const { return dfl_ ? &dfl_->cf : nullptr; }
 const std::string& Model::dflash_path() const { static const std::string none; return dfl_ ? dfl_->dir : none; }
@@ -45,7 +45,8 @@ void Model::dflash_runtime() {
     if (std::find(backends.begin(), backends.end(), cpu_) == backends.end()) backends.push_back(cpu_);
     D.sched = ggml_backend_sched_new(backends.data(), nullptr, (int)backends.size(), 8192, false, true);
     D.sched_ctx = ggml_backend_sched_new(backends.data(), nullptr, (int)backends.size(), 4096, false, true);
-    if (!D.sched || !D.sched_ctx) throw std::runtime_error("DFlash: couldn't set up the drafter's scheduler");
+    D.sched_ctx8 = ggml_backend_sched_new(backends.data(), nullptr, (int)backends.size(), 4096, false, true);
+    if (!D.sched || !D.sched_ctx || !D.sched_ctx8) throw std::runtime_error("DFlash: couldn't set up the drafter's scheduler");
     // the block: the token chosen and block - 1 mask tokens -> each mask place's top candidates and selector input
     {
         ggml_init_params ip{ ggml_tensor_overhead() * 8192 + ggml_graph_overhead_custom(8192, false), nullptr, true };
@@ -75,7 +76,17 @@ void Model::dflash_runtime() {
         D.gf_ctx = ggml_new_graph_custom(c, 4096, false);
         dflash_ctx_nodes(c, D.gf_ctx, D.w, cf, D.c_taps, D.c_pos, D.c_cells);
     }
-    if (!ggml_backend_sched_alloc_graph(D.sched, D.gf_blk) || !ggml_backend_sched_alloc_graph(D.sched_ctx, D.gf_ctx))
+    {   // the same for up to kCtxRowsSmall tokens (a check's kept ones)
+        ggml_init_params ip{ ggml_tensor_overhead() * 4096 + ggml_graph_overhead_custom(4096, false), nullptr, true };
+        ggml_context* c = D.ctx_ctx8 = ggml_init(ip);
+        D.c8_taps = ggml_new_tensor_2d(c, GGML_TYPE_F32, (int64_t)cf.taps.size() * H, kCtxRowsSmall); ggml_set_input(D.c8_taps);
+        D.c8_pos = ggml_new_tensor_1d(c, GGML_TYPE_I32, kCtxRowsSmall); ggml_set_input(D.c8_pos);
+        D.c8_cells = ggml_new_tensor_1d(c, GGML_TYPE_I64, kCtxRowsSmall); ggml_set_input(D.c8_cells);
+        D.gf_ctx8 = ggml_new_graph_custom(c, 4096, false);
+        dflash_ctx_nodes(c, D.gf_ctx8, D.w, cf, D.c8_taps, D.c8_pos, D.c8_cells);
+    }
+    if (!ggml_backend_sched_alloc_graph(D.sched, D.gf_blk) || !ggml_backend_sched_alloc_graph(D.sched_ctx, D.gf_ctx) ||
+        !ggml_backend_sched_alloc_graph(D.sched_ctx8, D.gf_ctx8))
         throw std::runtime_error("DFlash: no memory for the drafter's working memory");
 }
 
@@ -90,25 +101,30 @@ void Model::dflash_context(const float* taps, int n_tok, int pos0, int n_threads
     const int skip = std::max(0, n_tok - cf.window);
     taps += (size_t)skip * dflash_tap_width(); pos0 += skip; n_tok -= skip;
     const size_t W = (size_t)dflash_tap_width();
-    std::vector<float> rows((size_t)kCtxRows * W);
-    std::vector<int32_t> pos(kCtxRows);
-    std::vector<int64_t> cells(kCtxRows);
+    const bool small = n_tok <= kCtxRowsSmall;            // (one small update: a check's kept tokens)
+    const int R = small ? kCtxRowsSmall : kCtxRows;
+    ggml_backend_sched* sc = small ? D.sched_ctx8 : D.sched_ctx;
+    ggml_cgraph* gf = small ? D.gf_ctx8 : D.gf_ctx;
+    ggml_tensor *ct = small ? D.c8_taps : D.c_taps, *cp = small ? D.c8_pos : D.c_pos, *cc = small ? D.c8_cells : D.c_cells;
+    std::vector<float> rows((size_t)R * W);
+    std::vector<int32_t> pos(R);
+    std::vector<int64_t> cells(R);
     set_n_threads(cpu_, n_threads);
-    for (int off = 0; off < n_tok; off += kCtxRows) {
-        const int k = std::min(kCtxRows, n_tok - off);
-        for (int i = 0; i < kCtxRows; ++i) {                     // (padded with the last row again: the same write twice)
+    for (int off = 0; off < n_tok; off += R) {
+        const int k = std::min(R, n_tok - off);
+        for (int i = 0; i < R; ++i) {                            // (padded with the last row again: the same write twice)
             const int src = std::min(i, k - 1), p = pos0 + off + src;
             std::copy_n(taps + (size_t)(off + src) * W, W, rows.begin() + (size_t)i * W);
             pos[i] = p;
             cells[i] = p % cf.window;
         }
-        ggml_backend_tensor_set(D.c_taps, rows.data(), 0, rows.size() * sizeof(float));
-        ggml_backend_tensor_set(D.c_pos, pos.data(), 0, pos.size() * sizeof(int32_t));
-        ggml_backend_tensor_set(D.c_cells, cells.data(), 0, cells.size() * sizeof(int64_t));
-        if (ggml_backend_sched_graph_compute(D.sched_ctx, D.gf_ctx) != GGML_STATUS_SUCCESS) throw std::runtime_error("DFlash: the context update failed");
+        ggml_backend_tensor_set(ct, rows.data(), 0, rows.size() * sizeof(float));
+        ggml_backend_tensor_set(cp, pos.data(), 0, pos.size() * sizeof(int32_t));
+        ggml_backend_tensor_set(cc, cells.data(), 0, cells.size() * sizeof(int64_t));
+        if (ggml_backend_sched_graph_compute(sc, gf) != GGML_STATUS_SUCCESS) throw std::runtime_error("DFlash: the context update failed");
         for (int i = 0; i < k; ++i) D.ring_pos[(pos0 + off + i) % cf.window] = pos0 + off + i;
     }
-    ggml_backend_sched_synchronize(D.sched_ctx);
+    ggml_backend_sched_synchronize(sc);
     D.ctx_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 

@@ -2956,12 +2956,14 @@ function applySaved() {
   // or measured faster by Find the fastest settings.
   $("specon").checked = canSpec && (selfSpec ? s.speculative === true : s.speculative !== false);
   // Each guess an MoE model checks pulls in its own experts from RAM, so 2 does best there; 3 for dense models.
-  $("specn").value = String(s.draft_max || (selfSpec ? 4 : E ? 2 : 3));
+  // (a DFlash 2 drafter: 4, its guesses coming all at once; Qwen4 on an RTX 5090, 800-token replies: 312 to 342 tok/s on
+  // code with 4, 278 with 2, 305 to 337 with 7, and an essay at 200 to 207 with any, the drafter resting)
+  $("specn").value = String(s.draft_max || (hasDfl && s.dflash !== false ? 4 : selfSpec ? 4 : E ? 2 : 3));
   $("llook").value = String(s.lookup ?? -1);
   setSpecHelp(s);
   setNoteLine();
 }
-$("specsrc").onchange = () => setSpecHelp();
+$("specsrc").onchange = () => { $("specn").value = $("specsrc").value === "dflash" ? "4" : "2"; setSpecHelp(); };
 function setSpecHelp() {
   const canSpec = !!(selModel && (selModel.mtp || selModel.self_draft || selModel.dflash));
   const selfSpec = !!(selModel && !selModel.mtp && !selModel.dflash && selModel.self_draft);
