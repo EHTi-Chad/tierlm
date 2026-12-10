@@ -4866,7 +4866,7 @@ function specsLine(sp) {
            (perCheck() ? `, ${perCheck()} tokens a check` : "") + `, after a ${lastReply.n_prompt.toLocaleString()}-token prompt` +
            ((lastReply.together || 1) > 1 ? `; ${lastReply.together} replies written at once` : "") + ")";
     if (peak.gen > 0 || peak.prefill > 0)
-      out += " | this chat: " + [peak.prefill > 0 && `max prefill ${num(peak.prefill)} tok/s`, peak.gen > 0 && `max decode ${peak.gen.toFixed(1)} tok/s`].filter(Boolean).join(", ");
+      out += " | " + [peak.prefill > 0 && `Max Prefill: ${num(peak.prefill)} tok/sec`, peak.gen > 0 && `Max Decode: ${peak.gen.toFixed(1)} tok/sec`].filter(Boolean).join(" ");
   }
   return out;
 }
