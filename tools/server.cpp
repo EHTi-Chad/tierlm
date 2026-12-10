@@ -6011,6 +6011,24 @@ int main(int argc, char** argv) {
         ++workspace::cancel_epoch();
         res.set_content("{\"ok\":true}", "application/json; charset=utf-8");
     });
+    // The command running now, for the page while it waits: what it is, its time so far against its limit, and the
+    // end of its output so far.
+    svr.Get("/api/workspace/running", [&](const httplib::Request& req, httplib::Response& res) {
+        if (const std::string why = ws_check(req, false); !why.empty()) return oai_error(res, 403, why, "permission_error");
+        auto& l = workspace::live_command();
+        json j;
+        {
+            std::lock_guard<std::mutex> lk(l.m);
+            j = {{"running", l.on}};
+            if (l.on) {
+                std::string t;                                    // (Windows' line ends as plain ones)
+                for (size_t i = 0; i < l.tail.size(); ++i) if (!(l.tail[i] == '\r' && i + 1 < l.tail.size() && l.tail[i + 1] == '\n')) t += l.tail[i];
+                j["command"] = l.cmd; j["limit"] = l.limit; j["tail"] = t;
+                j["secs"] = std::chrono::duration<double>(std::chrono::steady_clock::now() - l.t0).count();
+            }
+        }
+        res.set_content(dump(j), "application/json; charset=utf-8");
+    });
     svr.Post("/api/workspace/tool", [&](const httplib::Request& req, httplib::Response& res) {
         if (const std::string why = ws_check(req, true); !why.empty()) return oai_error(res, 403, why, "permission_error");
         json body = json::parse(req.body, nullptr, false);

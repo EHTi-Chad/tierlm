@@ -303,6 +303,7 @@ window.FIT = (() => {
   }
   .msg.tool .timg { display: block; max-width: min(320px, 100%); max-height: 240px; margin-top: 6px; border-radius: 6px; border: 1px solid var(--line); }
   .msg.tool .tnote { color: var(--muted); margin-top: 4px; font-size: 12.5px; }
+  .msg.tool pre.tlive { max-height: 200px; font-size: 12px; opacity: .85; }
   .msg.tool details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 3px; }
   .msg.tool pre { margin: 6px 0 2px; max-height: 320px; overflow: auto; background: var(--panel-2); border-radius: 6px; padding: 8px;
                   font: 12px/1.45 var(--mono); white-space: pre-wrap; word-break: break-word; }
@@ -4503,7 +4504,25 @@ async function runCommand(card, args, command) {
   // (Stop stops the command too)
   const onStop = () => api("/api/workspace/cancel", { method: "POST", headers: wsHeaders, body: "{}" }).catch(() => {});
   controller?.signal.addEventListener("abort", onStop, { once: true });
+  // While it runs: how long it has run against its time limit, and the end of its output so far
+  const liveOut = document.createElement("pre"); liveOut.className = "tlive"; liveOut.hidden = true; card.append(liveOut);
+  const mmss = s => { s = Math.floor(s); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+  let liveOn = true;
+  const livePoll = async () => {
+    try {
+      const j = await (await api("/api/workspace/running", { headers: wsHeaders })).json();
+      if (!liveOn || !j.running) return;
+      note.textContent = `Running… ${mmss(j.secs)} so far (it's stopped at ${mmss(j.limit)} if it hasn't finished)`;
+      const lines = (j.tail || "").split("\n"); if (lines.length && !lines[lines.length - 1]) lines.pop();
+      const show = lines.slice(-12).join("\n");
+      if (show) { const atEnd = liveOut.scrollTop + liveOut.clientHeight >= liveOut.scrollHeight - 8;
+                  liveOut.textContent = show; liveOut.hidden = false; if (atEnd) liveOut.scrollTop = liveOut.scrollHeight; }
+      else if (j.secs >= 10) { liveOut.textContent = "(no output yet)"; liveOut.hidden = false; }
+    } catch (e) {}
+  };
+  const liveTimer = setInterval(livePoll, 1000);
   const done = await wsTool("run_command", args, true, "", { sandbox: $("wssand").checked });
+  liveOn = false; clearInterval(liveTimer); liveOut.remove();
   controller?.signal.removeEventListener("abort", onStop);
   if (done.error) { card.classList.add("err"); note.textContent = done.error; return "Error: " + done.error; }
   note.remove();
