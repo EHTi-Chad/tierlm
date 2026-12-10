@@ -971,6 +971,7 @@ window.FIT = (() => {
           <dt>Prompt reading</dt><dd id="ptps">–</dd>
           <dt>Last reply</dt><dd id="lastreply">–</dd>
           <dt>Reused from cache</dt><dd id="reused">–</dd>
+          <dt>Peak in this chat</dt><dd id="peaktps" title="The fastest writing (over 32 tokens) and the fastest prompt reading (of 256 new tokens or more) in this chat">–</dd>
         </dl>
       </div>
     </div>
@@ -1338,6 +1339,15 @@ let info = null, L = 16, E = 64, K = 8;
 let counts = new Float64Array(L * E), flash = new Float64Array(L * E), totalPicks = 0;
 let mapMode = "heat", mapSorted = true, ffnVram = [], hotSets = [], history = [], busy = false, controller = null;
 let speedPts = [], tokTimes = [], tokCount = 0;   // speed vs. context
+// The chat's peaks (0.9.11): its fastest writing over 32 tokens in a row, and its fastest prompt reading (256 new
+// tokens or more), kept with the chat. The reply's own speed is its average, which a slow start or a hard stretch
+// pulls down: Qwen4 with DFlash 2 averaged 127 tok/s on a reply that ran at 260 for stretches.
+let peak = { gen: 0, prefill: 0 }, peakTimes = [];
+function showPeak() {
+  const t = [peak.gen > 0 && peak.gen.toFixed(1) + " tok/s writing", peak.prefill > 0 && Math.round(peak.prefill).toLocaleString() + " reading"].filter(Boolean);
+  $("peaktps").textContent = t.length ? t.join(" · ") : "–";
+}
+function setPeak(p) { peak = { gen: +(p && p.gen) || 0, prefill: +(p && p.prefill) || 0 }; peakTimes = []; showPeak(); }
 
 // ---------- info ----------
 // The embedding model: a second model loaded next to the chat one, for /v1/embeddings.
@@ -2386,6 +2396,8 @@ async function summariseArchive(btn) {
 function onPrompt(ev) {
   lastReply = { n_prompt: ev.n_prompt, n_new: ev.n_new, prompt_tps: ev.prompt_tps, prompt_s: ev.prompt_s };
   if (ev.n_new >= 1024) lastPrefill = { tps: ev.prompt_tps, n_new: ev.n_new, n_prompt: ev.n_prompt };
+  if (ev.n_new >= 256 && ev.prompt_tps > peak.prefill) { peak.prefill = ev.prompt_tps; showPeak(); if (curChat) curChat.peak = { ...peak }; }
+  peakTimes = [];                                 // (writing's peak: within one reply)
   for (let i = 0; i < ev.counts.length; i++) counts[i] += ev.counts[i];
   totalPicks += ev.n_new * L * K;
   $("ptps").textContent = Math.round(ev.prompt_tps).toLocaleString() + " tok/s (" + ev.n_new.toLocaleString() + " new)";
@@ -2406,6 +2418,13 @@ function onToken(ev) {
   tokTimes.push(now); if (tokTimes.length > 17) tokTimes.shift();
   const rate = tokTimes.length > 1 ? 1000 * (tokTimes.length - 1) / Math.max(1, now - tokTimes[0]) : 0;
   if (++tokCount > 1) { speedPts.push([ev.n_past, rate]); if (speedPts.length > 6000) speedPts.shift(); }
+  if (ev.text) {
+    peakTimes.push(now); if (peakTimes.length > 33) peakTimes.shift();
+    if (peakTimes.length === 33) {
+      const r = 32000 / Math.max(1, now - peakTimes[0]);
+      if (r > peak.gen) { peak.gen = r; showPeak(); if (curChat) curChat.peak = { ...peak }; }
+    }
+  }
   setContext(ev.n_past);
   if (tokCount % 4 === 0) updateHits();
 }
@@ -3389,7 +3408,7 @@ function pvFrame(html) {
   return f;
 }
 function resetConversation() {
-  history = []; curChat = null; renderChats(); $("messages").innerHTML = ""; speedPts = []; totalPicks = 0; tokCount = 0;
+  history = []; curChat = null; renderChats(); $("messages").innerHTML = ""; speedPts = []; totalPicks = 0; tokCount = 0; setPeak(null);
 }
 async function ejectModel(b) {
   if (busy || !info) return;
@@ -4570,6 +4589,7 @@ function saveChat() {
   curChat.title = curChat.title || (() => { const u = history.find(m => m.role === "user"); return (u?.shown || u?.files?.[0]?.name || u?.content || "Chat"); })().slice(0, 60);
   curChat.updated = Date.now();
   curChat.model = info ? info.name : "";
+  if (peak.gen > 0 || peak.prefill > 0) curChat.peak = { ...peak };
   curChat.messages = history.length;           // (the list shows a count; the messages themselves are in the file)
   if (chatFiles) { renderChats(); return persistChat(); }
   curChat.messages = history;
@@ -4678,17 +4698,19 @@ async function openChat(c) {
           if (full.workspace) c.workspace = full.workspace; else delete c.workspace;
           if (full.autoApply) c.autoApply = true; else delete c.autoApply;            // (0.9.9: "Apply all in this chat")
           if (Array.isArray(full.allowCmds)) c.allowCmds = full.allowCmds; else delete c.allowCmds;
-          if (full.autoRun) c.autoRun = true; else delete c.autoRun; }
+          if (full.autoRun) c.autoRun = true; else delete c.autoRun;
+          if (full.peak) c.peak = full.peak; else delete c.peak; }
     catch (e) { addMsg("error", "⚠ Couldn't open that chat: " + e.message); return; }
   }
   curChat = c; history = (Array.isArray(msgs) ? msgs : []).map(m => ({ ...m }));
+  setPeak(c.peak);
   renderHistory(); renderChats();
   await applyChatWorkspace();
   // The engine reuses whatever start of the conversation is still in its cache, so switching back is quick.
 }
 async function newChat() {
   if (busy) return;
-  history = []; curChat = null;
+  history = []; curChat = null; setPeak(null);
   $("messages").innerHTML = "";
   $("wson").checked = false; renderChips();                             // a new chat starts without a folder
   await api("/api/reset", { method: "POST" });
@@ -4842,6 +4864,7 @@ function specsLine(sp) {
     out += ` -> ${pre}, decode ${lastReply.gen_tps.toFixed(1)} tok/s (${lastReply.n_gen.toLocaleString()}-token reply` +
            (perCheck() ? `, ${perCheck()} tokens a check` : "") + `, after a ${lastReply.n_prompt.toLocaleString()}-token prompt` +
            ((lastReply.together || 1) > 1 ? `; ${lastReply.together} replies written at once` : "") + ")";
+    if (peak.gen > 0) out += ` | peak in this chat: decode ${peak.gen.toFixed(1)} tok/s (32 tokens)` + (peak.prefill > 0 ? `, prefill ${num(peak.prefill)} tok/s` : "");
   }
   return out;
 }
