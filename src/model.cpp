@@ -1,3 +1,12 @@
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 #include "model.h"
 #include "gguf_split.h"
 #include "ggml.h"
@@ -1957,12 +1966,29 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         size_t ram_budget = 0;
         if (opt.ram_budget_mb > 0) ram_budget = (size_t)opt.ram_budget_mb << 20;
         else if (free_ram) {
-            const size_t margin = std::max((size_t)3 << 29, (size_t)(total_ram * 0.12));   // 1.5 GB, or 12% of RAM
+            // (0.9.11: 3 GB or 25% of RAM, 12% from 40 GB up; 1.5 GB or 12% before, which on a 32 GB work PC with a browser, mail and
+            // the rest open left too little: Windows paged the model's RAM out and the PC stopped responding)
+            const double share = total_ram <= ((size_t)40 << 30) ? 0.25 : 0.12;   // (more RAM: 12% is already a lot)
+            const size_t margin = std::max((size_t)3 << 30, (size_t)(total_ram * share));
             // the KV cache and compute memory of the layers on the CPU come out of RAM too
             size_t kv_ram = 0;
             for (int il = 0; il < nl_all; ++il) kv_ram += kv_gpu[il] ? kv_part(il) : layer_mem(il);
             const size_t other = margin + kv_ram + ((size_t)1 << 30);
             ram_budget = free_ram > other ? free_ram - other : 0;
+#ifdef _WIN32
+            // and what Windows can still promise (RAM and page file together, less what programs have asked for
+            // already), less 4 GB: near that limit Windows grows the page file and pages programs out
+            MEMORYSTATUSEX ms{}; ms.dwLength = sizeof(ms);
+            if (GlobalMemoryStatusEx(&ms) && ms.ullAvailPageFile > 0) {
+                const size_t commit_left = ms.ullAvailPageFile > ((uint64_t)4 << 30) ? (size_t)(ms.ullAvailPageFile - ((uint64_t)4 << 30)) : 0;
+                if (commit_left < ram_budget) {
+                    std::fprintf(stderr, "RAM: Windows can promise %.1f GB more (programs have asked for %.1f of %.1f GB, page file included): "
+                                 "keeping the model's RAM part under %.1f GB\n", ms.ullAvailPageFile / 1e9,
+                                 (ms.ullTotalPageFile - ms.ullAvailPageFile) / 1e9, ms.ullTotalPageFile / 1e9, commit_left / 1e9);
+                    ram_budget = commit_left;
+                }
+            }
+#endif
         }
         int forced = -1;
         if (const char* e = std::getenv("TIERLM_SSD_LAYERS")) forced = std::atoi(e);
@@ -2011,7 +2037,16 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
                 // Tables looked up by row (the n-gram table) go to the drive once RAM is short; expert layers only when
                 // they can't fit at all (more than the PC's RAM less 3 GB): Windows makes room for weights a little over
                 // the budget above, and running them from RAM is much faster (see the RAM parts of split layers below).
-                const size_t relaxed = total_ram > ((size_t)3 << 30) ? total_ram - ((size_t)3 << 30) : 0;
+                // (0.9.11: less 6 GB or 20% of RAM, not 3 GB: see the margin above; and never past the budget's own
+                // limit when Windows can't promise more)
+                // Below 48 GB of RAM not at all: there the model's RAM part keeps to the budget, and expert layers go to
+                // the drive like the rest (a 32 GB PC with an RTX 5080 held 23.1 GB of Qwen4 in RAM and stopped responding).
+                const size_t keep = std::max((size_t)6 << 30, (size_t)(total_ram * 0.12));
+                size_t relaxed = total_ram >= ((size_t)48 << 30) && total_ram > keep ? total_ram - keep : 0;
+#ifdef _WIN32
+                { MEMORYSTATUSEX ms{}; ms.dwLength = sizeof(ms);
+                  if (GlobalMemoryStatusEx(&ms) && ms.ullAvailPageFile > ((uint64_t)4 << 30)) relaxed = std::min(relaxed, (size_t)(ms.ullAvailPageFile - ((uint64_t)4 << 30))); }
+#endif
                 if (forced >= 0 ? taken >= forced : ram_need <= (c.layer < 0 ? ram_budget : std::max(ram_budget, relaxed))) break;
                 for (ggml_tensor* t : c.t) { moved.insert(t); on_ssd.push_back(t); ram_need -= std::min(ram_need, ggml_backend_buft_get_alloc_size(cpu_buft, t)); }
                 if (c.layer >= 0) ssd_layer_set.insert(c.layer); else m->place_.ssd_ngram = true;
