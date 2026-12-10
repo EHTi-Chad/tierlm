@@ -1844,7 +1844,8 @@ struct AsyncSink {
     bool closing = false, finished = false;
     std::atomic<bool> alive{true};
     std::thread th;
-    explicit AsyncSink(httplib::DataSink& s) : sink(s), th([this] { run(); }) {}
+    bool direct = false;                              // (written right here instead, as before 0.9.11: for A/B checks)
+    explicit AsyncSink(httplib::DataSink& s, bool direct_ = false) : sink(s), direct(direct_) { if (!direct) th = std::thread([this] { run(); }); }
     void run() {
         for (;;) {
             std::string batch;
@@ -1859,6 +1860,7 @@ struct AsyncSink {
     }
     bool push(const std::string& s) {
         if (!alive) return false;
+        if (direct) { if (!sink.write(s.data(), s.size())) alive = false; return alive.load(); }
         { std::lock_guard<std::mutex> l(m); q += s; }
         cv.notify_one();
         return true;
@@ -4049,7 +4051,7 @@ int main(int argc, char** argv) {
         res.set_chunked_content_provider("text/event-stream", [&, body, lock, local](size_t, httplib::DataSink& sink) {
             // (0.9.11) The page's events go out from a thread of their own, so writing never waits for the page to
             // take them: a page busy drawing a long reply (or a 3D preview) read them late, and every token waited.
-            AsyncSink out(sink);
+            AsyncSink out(sink, body.value("direct_write", false));
             auto send = [&](const json& j) { return out.push("data: " + dump(j) + "\n\n"); };
             // Wait in line, telling the page how many requests are ahead ("queue" events), so it can say so.
             bool gone = false;
