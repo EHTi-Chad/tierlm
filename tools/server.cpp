@@ -3596,6 +3596,8 @@ int main(int argc, char** argv) {
             tl_gen = (int)out.size();
             // Nothing new to show: every 8th such token the listener is still asked (with no text), so Stop and a
             // closed connection end a reply that writes only what isn't shown (it went on for minutes otherwise)
+            tl_past = npast();                                    // (also while nothing shows: thinking, a tool call. The
+                                                                  // page's context meter reads it, and an old value said 0)
             if (upto <= shown) return !on_token || ++quiet % 8 != 0 || on_token(std::string(), out.size() / std::max(since(g0), 1e-9), routing);
             quiet = 0;
             const std::string delta = visible.substr(shown, upto - shown);
