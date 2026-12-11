@@ -3916,22 +3916,29 @@ int main(int argc, char** argv) {
     };
     // Drops the oldest messages (never the system message or the last one) until the prompt is at most `budget`
     // tokens, and so that what's left starts with a message from the user. Returns how many were dropped.
-    auto drop_oldest = [&](json& messages, const agent::ojson& tools, int budget) {
+    // keep_from (0.9.12): a message that stays, with all after it, even when the first one left isn't the user's
+    // (the reply Keep going continues): a short note from the user goes before it then, as chat formats expect.
+    auto drop_oldest = [&](json& messages, const agent::ojson& tools, int budget, size_t keep_from = SIZE_MAX) {
         const size_t first = !messages.empty() && messages[0].value("role", std::string()) == "system" ? 1 : 0;
         if (messages.size() <= first + 1 || prompt_tokens(messages, tools) <= budget) return 0;
+        keep_from = std::min(keep_from, messages.size() - 1);
         auto without = [&](size_t k) {                          // the first k messages after the system one left out
             json m = json::array();
             for (size_t i = 0; i < messages.size(); ++i) if (i < first || i >= first + k) m.push_back(messages[i]);
             return m;
         };
-        size_t lo = 1, hi = messages.size() - first - 1;        // binary search for the fewest that's enough
+        if (keep_from <= first) return 0;
+        size_t lo = 1, hi = keep_from - first;                  // binary search for the fewest that's enough
         while (lo < hi) {
             const size_t mid = (lo + hi) / 2;
             if (prompt_tokens(without(mid), tools) <= budget) hi = mid; else lo = mid + 1;
         }
         size_t k = lo;
-        while (first + k < messages.size() - 1 && messages[first + k].value("role", std::string()) != "user") ++k;
+        while (first + k < keep_from && messages[first + k].value("role", std::string()) != "user") ++k;
         messages = without(k);
+        if (messages.size() > first && messages[first].value("role", std::string()) != "user")
+            messages.insert(messages.begin() + (std::ptrdiff_t)first,
+                            json{{"role", "user"}, {"content", "(Earlier messages of this conversation were archived.)"}});
         return (int)k;
     };
 
@@ -3940,17 +3947,18 @@ int main(int argc, char** argv) {
     // earlier messages are shortened, keeping their start and end: tool results, the text in the model's tool calls,
     // earlier replies; the system message and the last message stay whole. Then, if still needed, the oldest
     // messages are dropped. Returns what was done, for the log ("" when it already fit or nothing helped).
-    auto fit_messages = [&](json& messages, const agent::ojson& tools, int budget) -> std::string {
-        if (prompt_tokens(messages, tools) <= budget) return "";
-        auto cut = [](std::string& t, size_t keep) {                     // keep the start and the end, mark the middle
+    // shorten_long: the first half of that, on its own: true once it fits. end_heavy (0.9.12): a message that keeps
+    // mostly its end (the reply Keep going continues: the model needs to see where it stopped).
+    auto shorten_long = [&](json& messages, const agent::ojson& tools, int budget, int& shortened, size_t end_heavy = SIZE_MAX) -> bool {
+        if (prompt_tokens(messages, tools) <= budget) return true;
+        auto cut = [](std::string& t, size_t keep, bool end) {           // keep the start and the end, mark the middle
             if (t.size() <= keep + 64) return false;
-            size_t a = keep * 2 / 3, b = t.size() - (keep - a);
+            size_t a = end ? keep / 6 : keep * 2 / 3, b = t.size() - (keep - a);
             while (a > 0 && (t[a] & 0xC0) == 0x80) --a;                   // (not inside a UTF-8 character)
             while (b < t.size() && (t[b] & 0xC0) == 0x80) ++b;
             t = t.substr(0, a) + "\n[... " + std::to_string(b - a) + " characters left out to fit the context ...]\n" + t.substr(b);
             return true;
         };
-        int shortened = 0;
         for (size_t keep : {6000u, 2000u, 600u}) {
             bool any = false;
             for (size_t i = 0; i + 1 < messages.size(); ++i) {
@@ -3959,7 +3967,10 @@ int main(int argc, char** argv) {
                 if (role == "system") continue;
                 if (m.contains("content") && m["content"].is_string()) {
                     std::string t = m["content"].get<std::string>();
-                    if (cut(t, keep)) { m["content"] = t; any = true; ++shortened; }
+                    // (the reply being continued keeps more, most of it its end: up to 12,000 characters, about a
+                    // quarter of what fits)
+                    const size_t more = std::min<size_t>(12000, (size_t)std::max(budget, 0));
+                    if (cut(t, i == end_heavy ? std::max(keep, more) : keep, i == end_heavy)) { m["content"] = t; any = true; ++shortened; }
                 }
                 if (role == "assistant" && m.contains("tool_calls") && m["tool_calls"].is_array())
                     for (auto& c : m["tool_calls"]) {
@@ -3970,14 +3981,20 @@ int main(int argc, char** argv) {
                         for (auto it = args.begin(); it != args.end(); ++it)   // (the arguments stay valid JSON)
                             if (it.value().is_string()) {
                                 std::string t = it.value().get<std::string>();
-                                if (cut(t, keep)) { it.value() = t; changed = true; }
+                                if (cut(t, keep, false)) { it.value() = t; changed = true; }
                             }
                         if (changed) { c["function"]["arguments"] = args.dump(); any = true; ++shortened; }
                     }
             }
-            if (any && prompt_tokens(messages, tools) <= budget)
-                return "shortened " + std::to_string(shortened) + " long parts of earlier messages";
+            if (any && prompt_tokens(messages, tools) <= budget) return true;
         }
+        return false;
+    };
+    auto fit_messages = [&](json& messages, const agent::ojson& tools, int budget) -> std::string {
+        if (prompt_tokens(messages, tools) <= budget) return "";
+        int shortened = 0;
+        if (shorten_long(messages, tools, budget, shortened))
+            return "shortened " + std::to_string(shortened) + " long parts of earlier messages";
         const int n = drop_oldest(messages, tools, budget);
         std::string what = shortened ? "shortened " + std::to_string(shortened) + " long parts of earlier messages" : "";
         if (n > 0) what += (what.empty() ? "" : " and ") + std::string("left out the ") + std::to_string(n) + " oldest messages";
@@ -4146,11 +4163,29 @@ int main(int argc, char** argv) {
                 // about 60% of the context, so it isn't needed again at once, which would re-read the prompt every
                 // time) and the page is told how many, to archive them; otherwise the page offers what to do.
                 {
+                    // (a conversation the page sends after archiving up to a reply it kept starts with that reply:
+                    // chat formats expect the user first)
+                    const size_t f0 = !messages.empty() && messages[0].value("role", std::string()) == "system" ? 1 : 0;
+                    if (messages.size() > f0 + 1 && messages[f0].value("role", std::string()) == "assistant")
+                        messages.insert(messages.begin() + (std::ptrdiff_t)f0,
+                                        json{{"role", "user"}, {"content", "(Earlier messages of this conversation were archived.)"}});
                     const int ctx = eng.slots.empty() ? eng.model->max_ctx() : eng.ctx_per;
                     const int reserve = max_tokens > 0 ? std::min(max_tokens, ctx / 2) : std::max(256, ctx / 8);
                     const int need = prompt_tokens(messages, tools);
                     if (body.value("overflow", std::string()) == "archive" && need > ctx - reserve) {
-                        const int n = drop_oldest(messages, tools, std::min(ctx * 6 / 10, ctx - reserve));
+                        // (0.9.12) Long earlier messages are shortened first, keeping their start and end, and only
+                        // then are the oldest left out. Keep going (a reply, then the user's "continue") keeps the
+                        // reply, mostly its end: it used to be left out with everything before it, so the model was
+                        // asked to continue a reply it couldn't see, and the context meter fell to almost nothing.
+                        const int budget = std::min(ctx * 6 / 10, ctx - reserve);
+                        const size_t last = messages.empty() ? 0 : messages.size() - 1;
+                        const bool cont = messages.size() >= 2 && messages[last].value("role", std::string()) == "user" &&
+                                          messages[last - 1].value("role", std::string()) == "assistant";
+                        int shortened = 0;
+                        int n = 0;
+                        if (!shorten_long(messages, tools, budget, shortened, cont ? last - 1 : SIZE_MAX))
+                            n = drop_oldest(messages, tools, budget, cont ? last - 1 : SIZE_MAX);
+                        if (shortened) std::fprintf(stderr, "context: shortened %d long parts of earlier messages to fit\n", shortened);
                         if (n > 0) send({{"type", "archived"}, {"count", n}});
                     } else if (need + 1 >= ctx) {
                         send({{"type", "error"}, {"code", "context_full"}, {"tokens", need}, {"ctx", ctx},
