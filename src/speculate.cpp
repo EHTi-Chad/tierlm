@@ -39,6 +39,10 @@ std::vector<float> Speculator::prompt(const std::vector<int32_t>& toks, int n_th
     // (s <= c - 1) or kept (h_pos_). One batch's hidden states at a time: holding the whole prompt's until it was
     // read (as before 0.9.6) was the model's hidden width a token (Flash-Next's: all its streams), gigabytes for a
     // long prompt, copied again each time the vector grew.
+    // A DFlash drafter: what it holds from s on is being redone; its context gets the last `window` tokens' taps.
+    const bool dfl = m_.has_dflash();
+    const int dwin = dfl ? m_.dflash_config()->window : 0, TW = dfl ? m_.dflash_tap_width() : 0;
+    if (dfl) m_.dflash_forget(s);
     std::vector<float> lg, hrows;
     std::vector<float> h_prev;                        // the last batch's last hidden state (for a position held back, see below)
     int h_prev_pos = -1;
@@ -46,7 +50,12 @@ std::vector<float> Speculator::prompt(const std::vector<int32_t>& toks, int n_th
     for (int off = s; off < end; ) {
         const int k = std::min(m_.batch_at(off), end - off);       // (fewer at a time far into a long context)
         std::vector<int32_t> part;
-        Model::EvalOut r = m_.eval_ex(toks.data() + off, k, n_threads, 1, true, 1, routing ? &part : nullptr);
+        const bool need_taps = dfl && off + k > end - dwin;
+        Model::EvalOut r = m_.eval_ex(toks.data() + off, k, n_threads, 1, !dfl || need_taps, 1, routing ? &part : nullptr);
+        if (need_taps && r.taps.size() == (size_t)k * TW) {
+            const int from = std::max(off, end - dwin);
+            m_.dflash_context(r.taps.data() + (size_t)(from - off) * TW, off + k - from, from, n_threads);
+        }
         if (routing) routing->insert(routing->end(), part.begin(), part.end());
         lg = std::move(r.logits);
         if (m_.has_mtp()) {
@@ -72,10 +81,12 @@ std::vector<float> Speculator::prompt(const std::vector<int32_t>& toks, int n_th
         }
         if (m_.has_mtp()) { h_prev.assign(r.hidden.end() - E, r.hidden.end()); h_prev_pos = off + k - 1; }
         off += k;
-        if (off >= end) h_last_.assign(r.hidden.end() - E, r.hidden.end());
+        if (off >= end && r.hidden.size() >= (size_t)E) h_last_.assign(r.hidden.end() - E, r.hidden.end());
     }
     h_pos_ = end - 1;
     mtp_valid_ = end;
+    dfl_next_ = dfl ? end : -1;
+    dfl_pend_.clear(); dfl_rest_ = 0; dfl_rest_len_ = 32; dfl_round_n_ = 0; dfl_round_s_ = dfl_round_tok_ = 0; dfl_resting_ = false;   // (each reply starts guessing)
     hist_ = toks;
     look_len_ = lookup_max_;                          // each reply starts with full-length guesses
     look_s_ = 0; look_tok_ = look_n_ = pause_ = 0; pause_len_ = 16;   // and lookup on (t_plain_ stays: same model)
@@ -131,17 +142,26 @@ static void self_cut(Model& m, bool on) {
     m.set_loop_draft(on && looped ? passes : 0);
 }
 
+void Speculator::dfl_flush(int n_threads) {
+    const int TW = m_.dflash_tap_width();
+    if (dfl_pend_.empty() || TW <= 0) return;
+    m_.dflash_context(dfl_pend_.data(), (int)(dfl_pend_.size() / TW), dfl_pend_pos_, n_threads);
+    dfl_pend_.clear();
+}
+
 std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& sample, const std::function<bool(int32_t)>& stop,
                                       std::vector<int32_t>* routing) {
     const int P = m_.n_past(), E = m_.hparams().hidden_width(), V = m_.hparams().n_vocab;
     const int room = m_.max_ctx() - P - 1;            // positions left after x
     // (adaptive: see set_adaptive; a guess needs room in the check the model's working memory holds)
-    const bool adapt = adapt_ && m_.has_mtp() && !draft_src_ && n_draft_ > 0;
+    const bool adapt = adapt_ && (m_.has_mtp() || m_.has_dflash()) && !draft_src_ && n_draft_ > 0;
     // Two sizes of check, the set number of guesses or many: a check of another size than the last has to be laid
     // out again, which costs as much as one or two tokens (measured: 3 to 13 ms), so the size changes only when it
     // clearly pays. (Deciding every count freely was measured too: the size changed at more than half the checks, and
     // that took back what the longer guesses gained.) Until a few checks have been timed: the set number.
-    const int n_many = std::max(n_draft_, std::min(adapt_most_, m_.check_width() - 1));   // (never fewer than were set)
+    // (a DFlash drafter: no more than its block guesses)
+    const int most = m_.has_dflash() ? std::min(adapt_most_, m_.dflash_config()->block - 1) : adapt_most_;
+    const int n_many = std::max(n_draft_, std::min(most, m_.check_width() - 1));   // (never fewer than were set)
     const int n_few = n_draft_;
     const int n_max = std::max(0, std::min(adapt && ad_n_ >= 8 ? n_many : n_draft_, room));
     // What one more token must bring in to be worth its place in the check: the reply's speed times the token's cost.
@@ -163,6 +183,22 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
     double chance = 1.0;                              // that every guess so far is kept
     const auto t0 = std::chrono::steady_clock::now();
 
+    // (adaptive, timed: the many when, together, the guesses past the few are expected to bring in more than
+    // their place in the check costs, else the few. Each one on its own having to pay was too strict: a stretch
+    // of sure guesses ending in a less sure one was cut to the few, and on Qwen3.8 Flash-Next a load could stay
+    // with the few all along, 99.5 tok/s where the many made 126.)
+    auto cut_to_few = [&](std::vector<int32_t>& drafts, std::vector<float>& conf, std::vector<std::vector<std::pair<int32_t, float>>>& qs,
+                          int n_many, int n_few, int n_max, bool adapt, double trust, double bar, const std::function<bool(int32_t)>& stop) {
+        if (adapt && ad_n_ >= 8 && n_max == n_many && (int)drafts.size() > n_few &&
+            !(std::find_if(drafts.begin(), drafts.end(), stop) != drafts.end())) {
+            double c = 1.0, extra = 0.0;
+            for (size_t i = 0; i < conf.size(); ++i) { c *= trust * conf[i]; if ((int)i >= n_few) extra += std::min(1.0, c); }
+            if ((int)drafts.size() < n_many || extra < bar * (n_many - n_few)) {
+                drafts.resize(n_few); conf.resize(n_few);
+                if (dist_) qs.resize(n_few);
+            }
+        }
+    };
     // ---- 1. guess ----
     trace_q_.clear();
     std::vector<int32_t> drafts;
@@ -185,10 +221,34 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
         for (size_t i = 0; i < look.size(); ++i)
             if (stop(look[i])) { look.resize(i + 1); break; }
     }
-    const bool self_used = self_ && !draft_src_ && !m_.has_mtp() && self_draft_ok();
+    const bool self_used = self_ && !draft_src_ && !m_.has_mtp() && !m_.has_dflash() && self_draft_ok();
+    // A DFlash drafter: a whole block of guesses from one step of its own, of which the set number are checked, or
+    // (adaptive, as with a draft block) the many when they pay: see below. Not adaptive: as many as fit in the check.
+    const int n_dfl = !m_.has_dflash() ? 0 : adapt ? n_max
+                    : std::max(0, std::min(m_.dflash_config()->block - 1, std::min(room, m_.check_width() - 1)));
     if (draft_src_) {
         drafts = draft_src_(P, x, n_max);
         if ((int)drafts.size() > n_max) drafts.resize(n_max);
+    } else if (m_.has_dflash()) {
+        if (dfl_rest_ > 0) --dfl_rest_;                // (resting: a plain step)
+        else if (n_dfl > 0 && dfl_next_ == P) {
+            const auto dt0 = std::chrono::steady_clock::now();
+            dfl_flush(n_threads);
+            Model::DflashGuess gs = m_.dflash_guess(x, P, n_threads, dist_ != nullptr, rng_);
+            if (parts) part_draft += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - dt0).count();
+            for (int i = 0; i < (int)gs.toks.size() && i < n_dfl; ++i) {
+                const float sure = gs.sure[i];
+                if (p_min_ > 0.0f && sure < p_min_) break;
+                if (adapt && i >= n_few && chance * trust * sure < bar * 0.5) break;   // (hopeless, as with a draft block)
+                drafts.push_back(gs.toks[i]);
+                conf.push_back(sure);
+                chance *= trust * sure;
+                if (trace_) trace_q_.push_back(sure);
+                if (dist_) qs.push_back(gs.q[i]);
+                if (stop(gs.toks[i])) break;
+            }
+            cut_to_few(drafts, conf, qs, n_many, n_few, n_max, adapt, trust, bar, stop);
+        }
     } else if (((m_.has_mtp() && h_pos_ == P - 1) || self_used) && n_max > 0) {
         int32_t tok = x;
         std::vector<float> h = h_last_, hn;
@@ -251,19 +311,7 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
             h.swap(hn);
         }
         if (marked) { m_.draft_rewind(); self_cut(m_, false); }      // back to x's place (the check writes it all again)
-        // (adaptive, timed: the many when, together, the guesses past the few are expected to bring in more than
-        // their place in the check costs, else the few. Each one on its own having to pay was too strict: a stretch
-        // of sure guesses ending in a less sure one was cut to the few, and on Qwen3.8 Flash-Next a load could stay
-        // with the few all along, 99.5 tok/s where the many made 126.)
-        if (adapt && ad_n_ >= 8 && n_max == n_many && (int)drafts.size() > n_few &&
-            !(std::find_if(drafts.begin(), drafts.end(), stop) != drafts.end())) {
-            double c = 1.0, extra = 0.0;
-            for (size_t i = 0; i < conf.size(); ++i) { c *= trust * conf[i]; if ((int)i >= n_few) extra += std::min(1.0, c); }
-            if ((int)drafts.size() < n_many || extra < bar * (n_many - n_few)) {
-                drafts.resize(n_few); conf.resize(n_few);
-                if (dist_) qs.resize(n_few);
-            }
-        }
+        cut_to_few(drafts, conf, qs, n_many, n_few, n_max, adapt, trust, bar, stop);
     }
     // With the draft block's guesses, lookup only extends them: when lookup's guess starts with all of the draft
     // block's, two independent guessers agree and the longer guess is worth checking; when they differ, the draft block (usually the better
@@ -338,6 +386,21 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
         }
     }
     // ---- 4. bring the draft block up to date with what was kept ----
+    if (m_.has_dflash()) {
+        const int TW = m_.dflash_tap_width();
+        if (dfl_next_ == P && out.taps.size() >= (size_t)(m + 1) * TW) {
+            if (dfl_pend_.empty()) dfl_pend_pos_ = P;
+            dfl_pend_.insert(dfl_pend_.end(), out.taps.begin(), out.taps.begin() + (size_t)(m + 1) * TW);
+            const size_t cap = (size_t)m_.dflash_config()->window * TW;      // (only the last window can be seen)
+            if (dfl_pend_.size() > cap) {
+                const size_t drop = dfl_pend_.size() - cap;
+                dfl_pend_.erase(dfl_pend_.begin(), dfl_pend_.begin() + drop);
+                dfl_pend_pos_ += (int)(drop / TW);
+            }
+            if (dfl_rest_ == 0) dfl_flush(n_threads);   // (guessing next: as before, the update now)
+            dfl_next_ = P + m + 1;
+        } else { dfl_next_ = -1; dfl_pend_.clear(); }   // (out of step: no guesses until the next prompt)
+    }
     if (m_.has_mtp()) {
         std::vector<float> hrows((size_t)(m + 1) * E);
         if (h_pos_ == P - 1) std::copy(h_last_.begin(), h_last_.end(), hrows.begin());
@@ -358,7 +421,7 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
         ad_tok_ = ad_tok_ * keep + (m + 1); ad_ms_ = ad_ms_ * keep + ms;
         const double w = k + 1;
         ad_n_ = ad_n_ * keepw + 1; ad_w_ = ad_w_ * keepw + w; ad_t_ = ad_t_ * keepw + check_ms; ad_ww_ = ad_ww_ * keepw + w * w; ad_wt_ = ad_wt_ * keepw + w * check_ms;
-        if (k > 0) {
+        if (k > 0 && !m_.has_dflash()) {             // (a DFlash step makes them all at once: a guess more costs only its place in the check)
             const double each = (std::chrono::duration<double, std::milli>(t1 - t0).count() + std::chrono::duration<double, std::milli>(t3 - t2).count()) / k;
             ad_guess_ms_ = 0.9 * ad_guess_ms_ + 0.1 * each;
         }
@@ -399,6 +462,30 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
                 pause_len_ = std::min(pause_len_ * 2, 1024);
             } else pause_len_ = 16;
             look_s_ = 0; look_tok_ = look_n_ = 0;
+        }
+    }
+    // A DFlash drafter, adaptive: a round of 8 checks with its guesses, against plain steps. Slower: it rests (plain
+    // steps, its context still kept up to date) for 32 steps, twice as long after each further lost round (up to 512);
+    // the first round, plain steps not yet timed, it rests 8 steps to time them. On an RTX 5090 with Qwen4 it lost
+    // to plain steps on an essay (186.5 to 190.7 tok/s against 216), and won on code (282 to 352). (Rounds of 16, and
+    // rests that stayed long into the next reply: 188.4 and 199.4 on the essay, code after it down to 244.5.)
+    if (adapt && m_.has_dflash()) {
+        if (k == 0 && dfl_resting_) dfl_plain_s_ = dfl_plain_s_ > 0 ? 0.8 * dfl_plain_s_ + 0.2 * dt : dt;
+        if (k == 0) dfl_resting_ = true;              // (from the second plain step on)
+        if (k > 0 && from_lookup == 0) {
+            dfl_resting_ = false;
+            dfl_round_s_ += dt; dfl_round_tok_ += m + 1;
+            if (++dfl_round_n_ >= 8) {
+                const double per = dfl_round_s_ / dfl_round_tok_;
+                if (dfl_plain_s_ <= 0) dfl_rest_ = 8;
+                else if (per > dfl_plain_s_) {
+                    dfl_rest_ = dfl_rest_len_;
+                    dfl_rest_len_ = std::min(dfl_rest_len_ * 2, 512);
+                } else dfl_rest_len_ = 32;
+                if (std::getenv("TIERLM_PROFILE")) std::fprintf(stderr, "profile: DFlash round: %.2f ms a token with its guesses, %.2f plain: %s\n", per * 1e3, dfl_plain_s_ * 1e3,
+                                            dfl_rest_ > 0 ? (dfl_plain_s_ > 0 ? "rests" : "rests to time plain steps") : "keeps guessing");
+                dfl_round_n_ = 0; dfl_round_s_ = dfl_round_tok_ = 0;
+            }
         }
     }
     if (!hist_.empty() || P == 0) { hist_.push_back(x); hist_.insert(hist_.end(), accepted.begin(), accepted.end()); }

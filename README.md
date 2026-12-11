@@ -40,6 +40,45 @@ experts. tierlm runs Unsloth's files and llama.cpp's layout (`inkling2_loop`), w
 
 Thinking off, measured on finished replies of up to 500 tokens of C++. Next for both: reading images.
 
+### New in 0.9.11: DFlash 2 drafters, a page that can't slow the model, safer memory on 32 GB PCs
+
+- **DFlash 2 speculative decoding** for Qwen4-35B-A3B: a small separate drafter (RadixArk's, 790 MB, Apache 2.0)
+  that guesses up to 7 words in one go, which the model checks in one pass. It keeps more guesses than the MTP draft
+  block, so code writes much faster; on prose, where guesses miss more often, it rests (writes plainly) whenever its
+  guesses lose. RTX 5090 32 GB, Ryzen 9 9950X3D, 64 GB DDR5-6000, Windows 11; Qwen4-35B-A3B UD-Q4_K_XL all on the
+  card, 32K context, 16-bit context memory, thinking off, 800-token replies at temperature 0, two runs each:
+
+  | | 0.9.10.1 | 0.9.11 |
+  |---|---|---|
+  | No guessing, code and prose (four sessions, alternating versions) | 214 to 216 tok/s | 215 to 217 |
+  | MTP, 2 guesses, code | 244 to 249 | 249 to 263 |
+  | MTP, 2 guesses, prose | 197 to 203 | 195 to 201 |
+  | **DFlash 2, 4 guesses, code** | | **345 to 355** |
+  | **DFlash 2, 4 guesses, prose** | | **202 to 204** |
+
+  - **One click to get it:** for a Qwen4-35B-A3B without a drafter, the setup screen offers **Download the DFlash 2
+    drafter**: it comes from Hugging Face, is checked, and goes in a `DFlash2` folder beside the model.
+  - **Guesses from**, on the setup screen: the DFlash 2 drafter or the MTP draft block, for each model.
+    `TIERLM_DFLASH=0` turns drafters off everywhere ([docs/TOOLS.md](docs/TOOLS.md)).
+- **The page can't slow the model down.** Replies go to the page, and to apps through the OpenAI- and
+  Anthropic-compatible APIs, from a thread of their own, and the page draws long replies and the expert map less
+  often. A page busy drawing (a long reply, a 3D preview) used to hold every word up.
+- **Safer memory on PCs with 40 GB of RAM or less.** tierlm keeps a quarter of RAM free and stays inside what Windows
+  can still promise, so a model that only just fits no longer freezes the PC when a prompt starts; the n-gram table
+  moves to the drive first. A DFlash drafter is set up while the model loads, not at the first prompt.
+- **Max Prefill and Max Decode** in the Speed panel and the summary line: the chat's fastest prompt reading and
+  fastest writing (over 32 tokens), next to each reply's averages. The summary line also names the GPU's CUDA or
+  Vulkan version and driver.
+- **Commands show their progress**: a running command's card shows its time against its limit and the last lines of
+  its output, and Python prints as it goes.
+- **Fast cores first** (Settings, under CPU threads; off unless chosen): on Intel processors with P- and E-cores, and
+  AMD X3D chips with V-Cache on one CCD, the CPU threads stay on the fast cores. It changed little in our tests
+  (Qwen4 UD-Q8_K_XL with experts in RAM on the 9950X3D: 90.0 against 89.1 tok/s; Core Ultra 7 258V: Windows already
+  put the work on the P-cores), so it stays a choice.
+- **Fixes**: turning on **Allow other devices** no longer interrupts a model loading or a reply.
+
+Engine (ggml) changes: none.
+
 ### New in 0.9.10.1: no more stopping after 25 tool rounds
 
 - **Tool rounds per reply** (Settings, under Workspace): 25 as before, 50, 100 or **No limit**. With Apply all and

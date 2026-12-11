@@ -61,6 +61,7 @@ models
         ├── UD-Q4_K_XL\              a quant split into parts, in its own folder as the repo has it
         ├── Qwen4-35B-A3B-Q8_0.gguf  a quant in one file
         ├── MTP\                     draft files (mtp-...gguf), for speculative decoding
+        ├── DFlash2\                 a DFlash 2 drafter (config.json and model.safetensors), 0.9.11
         └── mmproj\                  vision files (mmproj-...gguf)
 ```
 
@@ -71,6 +72,13 @@ Away from the model's own folder, the file's name must be for that model (sharin
 sit in the folder just above the quant's. Keep a fine-tune in a model folder of its own, so it doesn't share the
 base model's draft file. A separate draft file is used over a model's built-in one (a newer one comes that way:
 Qwen4-35B-A3B's of Dec 7); `TIERLM_MTP_FILE=0` keeps the built-in one.
+
+**DFlash 2 drafters (0.9.11).** A drafter is a small separate model that guesses up to 7 words in one go, for
+speculative decoding (Qwen4-35B-A3B's: RadixArk's, 790 MB, Apache 2.0). tierlm uses one in a folder with "dflash" in
+its name (`DFlash2`) next to the model's folder, or next to its quant's folder, holding the drafter's `config.json`
+and `model.safetensors` as Hugging Face has them. For a Qwen4-35B-A3B without one, the setup screen has a button,
+**Download the DFlash 2 drafter**, that puts it there. `TIERLM_DFLASH=0`: never use one; `TIERLM_DFLASH=<folder>`:
+that one.
 
 ## Step 3: Start it
 
@@ -105,12 +113,17 @@ The setup screen shows:
 3. **Settings**: **context length** (how much of the conversation the model remembers; longer uses more
    memory), **context memory precision** (16-bit normally; **8-bit** halves the context's memory with practically
    the same quality, which can let more of the model fit in VRAM; 5-bit takes a third and 4-bit a quarter, at some cost in quality) and
-   **CPU threads**, and **Speculative decoding** for models that include a draft layer (most Qwen3.5 / 3.6 / 3.8
+   **CPU threads** (on a processor with faster and slower cores, Intel's P-cores and E-cores or AMD's X3D chips
+   with V-Cache on one CCD, **Fast cores first** keeps the threads on the fast ones, one each: off unless chosen;
+   try it both ways), and **Speculative decoding** for models that include a draft layer (most Qwen3.5 / 3.6 / 3.8
    files, or with a matching `mtp-*.gguf` file in the same folder; the model card says "Speculative decoding"): the
    draft layer guesses a few words ahead and the model checks them all at once, for faster replies with the same
    answers. It's on by default when available; the chat shows how many tokens each check produced. Since 0.9.0 it
    also works for mixture-of-experts models with no draft layer when part of their experts are in RAM: the guesses
-   come from the experts in VRAM (see the [FAQ](FAQ.md)). **Advanced** has more: flash attention, prompt batch size,
+   come from the experts in VRAM (see the [FAQ](FAQ.md)). With a DFlash 2 drafter next to the model (0.9.11),
+   **Guesses from** chooses the drafter or the MTP draft layer: the drafter, at 4 guesses a check, is fastest when
+   the model fits in VRAM (Qwen4-35B-A3B on an RTX 5090: about 350 tok/s on code, against about 280 with the draft
+   layer); with experts in RAM each extra guess costs more, so try both. **Advanced** has more: flash attention, prompt batch size,
    active experts per token, a seed for repeatable replies, how to split a model that doesn't fit in VRAM,
    **Keep the busiest experts in VRAM** (off by default; see the [FAQ](FAQ.md)), a **VRAM limit**, and **Force CPU**.
    Or click **Find the fastest settings** and let tierlm measure what's fastest on your PC.
@@ -182,7 +195,10 @@ fold the menu away and give the chat more room.
   **Copy JSON** for bug reports.
 
 **Speed and Context** sit at the top of the menu: **Speed** (tokens per second; a token is roughly ¾ of a word) with
-a chart of speed as the conversation grows, and **Context** (how much of the model's memory of this conversation is
+a chart of speed as the conversation grows and, since 0.9.11, the chat's **Max Prefill** (its fastest prompt reading,
+from prompts of 256 new tokens or more) and **Max Decode** (its fastest writing over 32 tokens in a row; a reply's own
+speed is its average, which a slow start or a hard stretch pulls down), kept with the chat and added to the summary
+line, and **Context** (how much of the model's memory of this conversation is
 used; **New chat** clears it). With the menu collapsed, the icon strip still shows the speed and a small context bar
 (click it to open the menu). **Model info** has **Memory right now** (what's in VRAM and RAM) and, for
 mixture-of-experts models, **Which experts are working**. That map has a **?** that explains it: each row is a layer, each square one of its experts, brighter means picked

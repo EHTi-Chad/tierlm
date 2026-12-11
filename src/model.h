@@ -1,9 +1,11 @@
 #pragma once
 #include <chrono>
 #include "mapped_file.h"
+#include "dflash.h"
 #include "ngram.h"
 #include <cstdint>
 #include <functional>
+#include <random>
 #include <map>
 #include <set>
 #include <array>
@@ -40,6 +42,8 @@ namespace tierlm {
 bool arch_supported(const std::string& arch);
 // A separate MTP draft file ("mtp-*.gguf") in the same folder that matches this model, or "".
 std::string mtp_companion(const std::string& model_path);
+// A DFlash drafter folder for this model (see model.cpp), or "".
+std::string dflash_companion(const std::string& model_path);
 std::vector<std::string> supported_archs();
 
 struct Hparams {
@@ -248,6 +252,9 @@ struct LoadOptions {
     std::string split_mode = "auto";
     bool repack = true;              // store CPU-side weights in ggml's faster repacked layout where it has one
     bool mtp = false;                // also load the MTP draft block, for speculative decoding (if the file has one)
+    // With mtp: a DFlash 2 drafter beside the model (dflash_companion) is used instead of the MTP block (0.9.11).
+    // TIERLM_DFLASH=folder: that one; TIERLM_DFLASH=0: never.
+    bool dflash = false;
     // With device "auto" or "gpu": also use the other GPUs of the same kind (several NVIDIA cards with CUDA, say)
     // as further VRAM tiers, filled after the first one and before system RAM.
     bool multi_gpu = true;
@@ -348,6 +355,7 @@ public:
     struct EvalOut {
         std::vector<float> logits;                // n_logits x n_vocab: predictions for the last n_logits positions
         std::vector<float> hidden;                // n_tok x hidden_width() hidden states (if asked for), for the MTP block
+        std::vector<float> taps;                  // with a DFlash drafter (and want_hidden): n_tok x dflash_tap_width()
     };
     // Like eval, for one batch of up to batch() tokens, with more outputs. snapshots > 1 makes the batch undoable:
     // accept(n_keep) then keeps only its first n_keep tokens (snapshots must be at least the batch size).
@@ -364,6 +372,19 @@ public:
     enum class MtpOut { Logits, Pick, Nothing };
     struct MtpPick { int32_t tok = -1; float p = 0.0f; };
     bool has_mtp() const { return mtp_ != nullptr; }
+    // ---- a DFlash 2 drafter (see dflash.h), loaded with LoadOptions::dflash ----
+    bool has_dflash() const { return dfl_ != nullptr; }
+    const DflashConfig* dflash_config() const;
+    const std::string& dflash_path() const;
+    int dflash_tap_width() const;                 // the numbers per token in EvalOut::taps
+    // Its guesses for after `anchor` (the token chosen at position pos, not yet in the cache): block - 1 tokens, how
+    // sure the selector was of each, and (sample) the probabilities each was drawn from, over its candidates.
+    struct DflashGuess { std::vector<int32_t> toks; std::vector<float> sure; std::vector<std::vector<std::pair<int32_t, float>>> q; };
+    DflashGuess dflash_guess(int32_t anchor, int pos, int n_threads, bool sample, std::mt19937* rng);
+    // The model's taps (EvalOut::taps) for n_tok tokens at positions pos0.. into the drafter's context.
+    void dflash_context(const float* taps, int n_tok, int pos0, int n_threads);
+    // Positions from `from` on are no longer the conversation's: the drafter's context forgets them.
+    void dflash_forget(int from);
     std::vector<float> mtp_eval(const int32_t* ids, const float* h, int n_tok, int pos0, int n_threads,
                                 std::vector<float>* h_out = nullptr, MtpOut out = MtpOut::Logits, MtpPick* pick = nullptr);
     // Keep only the first n tokens. Hybrid models can't rewind their running memory, so for them anything
@@ -521,6 +542,7 @@ private:
         bool mrope = false;                      // pos holds 4 x n_tok 3-part positions
         ggml_tensor *hidden = nullptr;           // final-norm hidden states of every position (for the MTP head)
         ggml_tensor *top = nullptr, *top_p = nullptr;   // MTP head: its best token (I32) and that token's probability
+        ggml_tensor *taps = nullptr;             // a DFlash drafter's taps: [n_taps * n_embd, n_tok]
         ggml_tensor *mask_swa = nullptr;         // causal mask limited to the sliding window (models that use one)
         // Attention in pieces (see kv_chunk_rows): the causal mask with -30000 for "not visible", one tensor a piece
         // of mask_piece_rows cache rows (the last one shorter), [rows, n_tok]. Separate inputs, not views of one
@@ -894,6 +916,39 @@ private:
     // block's catching-up step (2 to 9 tokens), which used the main scheduler between checks, has its own small one.
     struct Plan { Graph g; ReuseKey key; ggml_backend_sched* sched = nullptr; std::vector<uint8_t> mem; };
     Plan check_, mtp1_, mtpk_;
+    // A DFlash drafter: its weights (in wctx_, "dflash." + the file's names), the selector's tables (read from the
+    // file where it lies), the context ring, and two graphs of its own: the block (always block tokens) and the
+    // context's update (up to block tokens at a time, padded), each on a scheduler of its own.
+    struct Dflash {
+        std::string dir, file;
+        DflashConfig cf;
+        DflashWeights w;
+        DflashSelector sel;
+        std::unique_ptr<MappedFile> map;          // the file, for the selector's tables
+        std::vector<int> ring_pos;                // per ring row: its position, or -1
+        std::vector<int> tap_slot;                // per model layer: which tap its attention input is (-1: none)
+        ggml_context* ring_ctx = nullptr;
+        ggml_backend_buffer* ring_buf = nullptr;
+        ggml_backend_sched *sched = nullptr, *sched_ctx = nullptr;
+        std::vector<uint8_t> mem_blk, mem_ctx;
+        ggml_context *ctx_blk = nullptr, *ctx_ctx = nullptr;
+        ggml_cgraph *gf_blk = nullptr, *gf_ctx = nullptr;
+        ggml_tensor *b_ids = nullptr, *b_pos = nullptr, *b_mask = nullptr, *b_top = nullptr, *b_val = nullptr, *b_proj = nullptr;
+        ggml_tensor *c_taps = nullptr, *c_pos = nullptr, *c_cells = nullptr;
+        // (0.9.11) a smaller update for a check's few kept tokens: 64 rows for 3 cost 0.65 ms on an RTX 5090
+        // (0.9.11) the drafter's large matrices in Q8_0, made from its BF16 ones on first use: BF16 products of a few
+        // rows were slow on CUDA (its 10240 x 2048 projection: 0.25 ms for 8 rows). TIERLM_DFLASH_Q8=0: BF16 as read.
+        ggml_context* q8_ctx = nullptr;
+        ggml_backend_buffer* q8_buf = nullptr;
+        ggml_backend_sched* sched_ctx8 = nullptr;
+        ggml_context* ctx_ctx8 = nullptr;
+        ggml_cgraph* gf_ctx8 = nullptr;
+        ggml_tensor *c8_taps = nullptr, *c8_pos = nullptr, *c8_cells = nullptr;
+        bool blk_placed = false;                  // gf_blk is the graph the scheduler holds
+        double guess_ms = 0, ctx_ms = 0; int guesses = 0;   // (TIERLM_PROFILE)
+    };
+    std::unique_ptr<Dflash> dfl_;
+    void dflash_runtime();                        // the ring and the graphs, on first use
     // A check's graph is built in memory of its own size's: built again (after a prompt step, or a check of another
     // size, took the scheduler) its tensors are where they were, and the GPU engine, which keeps a recorded run of each
     // graph it has seen twice (by its first tensor and what it holds), runs the recording again instead of warming up

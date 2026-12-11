@@ -303,6 +303,7 @@ window.FIT = (() => {
   }
   .msg.tool .timg { display: block; max-width: min(320px, 100%); max-height: 240px; margin-top: 6px; border-radius: 6px; border: 1px solid var(--line); }
   .msg.tool .tnote { color: var(--muted); margin-top: 4px; font-size: 12.5px; }
+  .msg.tool pre.tlive { max-height: 200px; font-size: 12px; opacity: .85; }
   .msg.tool details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 3px; }
   .msg.tool pre { margin: 6px 0 2px; max-height: 320px; overflow: auto; background: var(--panel-2); border-radius: 6px; padding: 8px;
                   font: 12px/1.45 var(--mono); white-space: pre-wrap; word-break: break-word; }
@@ -766,13 +767,18 @@ window.FIT = (() => {
         <div>
           <label class="chk"><input type="checkbox" id="specon"> Speculative decoding</label>
           <select id="specn" title="Guesses per check"><option value="1">1 guess per check</option><option value="2">2 guesses per check</option><option value="3" selected>3 guesses per check</option><option value="4">4 guesses per check</option><option value="6">6 guesses per check</option></select>
+          <select id="specsrc" title="Where the guesses come from" hidden><option value="dflash">Guesses from the DFlash 2 drafter</option><option value="mtp">Guesses from the MTP draft layer</option></select>
           <div class="help" id="spechelp">Faster replies with the same answers: the model's small built-in draft layer guesses the next few words, and
             the model checks them all in one pass. Helps most when the model doesn't fit in VRAM.</div>
+          <div id="dflget" hidden style="margin-top:6px"><button type="button" id="dflgetb">Download the DFlash 2 drafter (790 MB)</button>
+            <div class="help" id="dflgeth">Faster replies with this model when it fits on the graphics card: a drafter that guesses up to 7 words at a time (RadixArk's, Apache 2.0, from Hugging Face), saved next to the model.</div></div>
         </div>
         <div>
           <label for="thr">CPU threads: <span id="thrv"></span></label>
           <input id="thr" type="range" min="1" max="8" step="1">
           <div class="help">Used for any work that runs on the CPU. On laptops, fewer threads is often faster.</div>
+          <div id="fastrow" hidden style="margin-top:6px"><select id="fastsel" title="Which cores the CPU threads use"><option value="all">Any cores (Windows decides)</option><option value="fast">Fast cores first</option></select>
+            <div class="help" id="fasthelp"></div></div>
         </div>
       </div>
       <details id="adv">
@@ -970,6 +976,8 @@ window.FIT = (() => {
           <dt>Prompt reading</dt><dd id="ptps">–</dd>
           <dt>Last reply</dt><dd id="lastreply">–</dd>
           <dt>Reused from cache</dt><dd id="reused">–</dd>
+          <dt>Max Prefill</dt><dd id="maxprefill" title="The fastest prompt reading in this chat (prompts of 256 new tokens or more)">–</dd>
+          <dt>Max Decode</dt><dd id="maxdecode" title="The fastest writing in this chat, over 32 tokens in a row">–</dd>
         </dl>
       </div>
     </div>
@@ -1336,7 +1344,16 @@ const fmtGB = b => !b ? "0 GB" : b < 1e9 ? Math.max(0.1, b / 1e6).toFixed(b < 1e
 let info = null, L = 16, E = 64, K = 8;
 let counts = new Float64Array(L * E), flash = new Float64Array(L * E), totalPicks = 0;
 let mapMode = "heat", mapSorted = true, ffnVram = [], hotSets = [], history = [], busy = false, controller = null;
-let speedPts = [], tokTimes = [], tokCount = 0;   // speed vs. context
+let speedPts = [], tokTimes = [], tokCount = 0, hitsAt = 0;   // speed vs. context
+// The chat's peaks (0.9.11): its fastest writing over 32 tokens in a row, and its fastest prompt reading (256 new
+// tokens or more), kept with the chat. The reply's own speed is its average, which a slow start or a hard stretch
+// pulls down: Qwen4 with DFlash 2 averaged 127 tok/s on a reply that ran at 260 for stretches.
+let peak = { gen: 0, prefill: 0 }, peakTimes = [];
+function showPeak() {
+  $("maxprefill").textContent = peak.prefill > 0 ? Math.round(peak.prefill).toLocaleString() + " tok/s" : "–";
+  $("maxdecode").textContent = peak.gen > 0 ? peak.gen.toFixed(1) + " tok/s" : "–";
+}
+function setPeak(p) { peak = { gen: +(p && p.gen) || 0, prefill: +(p && p.prefill) || 0 }; peakTimes = []; showPeak(); }
 
 // ---------- info ----------
 // The embedding model: a second model loaded next to the chat one, for /v1/embeddings.
@@ -2053,7 +2070,9 @@ async function streamReply(useWs) {
           reply += ev.text; onToken(ev);
           if (ev.text) nTok++;
           if (ev.tps) liveTps = ev.tps;
-          if (!drawPending) { drawPending = true; requestAnimationFrame(() => { drawPending = false; setReply(bubble, reply); live(); $("messages").scrollTop = $("messages").scrollHeight; }); }
+          // (0.9.11: a long reply is drawn again at most every 120 ms, not every frame: each drawing lays out the whole
+          // reply, and a page busy drawing took the model's words late)
+          if (!drawPending) { drawPending = true; setTimeout(() => requestAnimationFrame(() => { drawPending = false; setReply(bubble, reply); live(); $("messages").scrollTop = $("messages").scrollHeight; }), reply.length > 2000 ? 120 : 0); }
         }
         else if (ev.type === "done") {
           doneEv = ev;
@@ -2385,6 +2404,8 @@ async function summariseArchive(btn) {
 function onPrompt(ev) {
   lastReply = { n_prompt: ev.n_prompt, n_new: ev.n_new, prompt_tps: ev.prompt_tps, prompt_s: ev.prompt_s };
   if (ev.n_new >= 1024) lastPrefill = { tps: ev.prompt_tps, n_new: ev.n_new, n_prompt: ev.n_prompt };
+  if (ev.n_new >= 256 && ev.prompt_tps > peak.prefill) { peak.prefill = ev.prompt_tps; showPeak(); if (curChat) curChat.peak = { ...peak }; }
+  peakTimes = [];                                 // (writing's peak: within one reply)
   for (let i = 0; i < ev.counts.length; i++) counts[i] += ev.counts[i];
   totalPicks += ev.n_new * L * K;
   $("ptps").textContent = Math.round(ev.prompt_tps).toLocaleString() + " tok/s (" + ev.n_new.toLocaleString() + " new)";
@@ -2405,8 +2426,15 @@ function onToken(ev) {
   tokTimes.push(now); if (tokTimes.length > 17) tokTimes.shift();
   const rate = tokTimes.length > 1 ? 1000 * (tokTimes.length - 1) / Math.max(1, now - tokTimes[0]) : 0;
   if (++tokCount > 1) { speedPts.push([ev.n_past, rate]); if (speedPts.length > 6000) speedPts.shift(); }
+  if (ev.text) {
+    peakTimes.push(now); if (peakTimes.length > 33) peakTimes.shift();
+    if (peakTimes.length === 33) {
+      const r = 32000 / Math.max(1, now - peakTimes[0]);
+      if (r > peak.gen) { peak.gen = r; showPeak(); if (curChat) curChat.peak = { ...peak }; }
+    }
+  }
   setContext(ev.n_past);
-  if (tokCount % 4 === 0) updateHits();
+  if (now - hitsAt > 100) { hitsAt = now; updateHits(); }   // (at most 10 times a second: at 400 tok/s every 4 tokens was 100)
 }
 function onDone(ev) {
   if (lastReply) Object.assign(lastReply, { n_gen: ev.n_gen, gen_s: ev.gen_s, gen_tps: ev.gen_tps, spec: ev.spec || null, together: ev.together || 1 });
@@ -2628,6 +2656,7 @@ document.addEventListener("keydown", e => { if (e.key === "Escape" && $("mapcard
 $("m-reset").onclick = () => { counts.fill(0); totalPicks = 0; updateHits(); };
 // ---------- setup screen ----------
 let showOthers = false;                                  // setup: list the files that can't be the chat model too
+let fastCores = "";
 let devices = [], models = [], warnings = [], hwThreads = 8, defThreads = 4, defCtx = 4096, selModel = null, md = {};
 const typeLabel = { gpu: "Dedicated GPU", igpu: "Integrated GPU", cpu: "CPU" };
 function showSetup() {
@@ -2811,6 +2840,7 @@ async function loadSetup() {
     for (const d of devices) d.alsoVulkan = dv.devices.some(x => x.same_gpu_as === d.id);
     warnings = dv.warnings || []; hwThreads = dv.hw_threads || 8; defThreads = dv.threads || 4;
     cpuFeatures = dv.cpu_features || "";
+    fastCores = dv.fast_cores || "";
     md = m; models = m.models; defCtx = m.default_ctx || 4096;
     if (dv.version) $("ver").textContent = "v" + dv.version;
   } catch (e) { $("loadmsg").textContent = "Could not reach the tierlm server."; $("loadmsg").className = "err"; return; }
@@ -2902,6 +2932,10 @@ function applySaved() {
   showSavedTune();
   const s = (selModel && md.saved && md.saved[selModel.id]) || {};
   $("thr").value = s.threads || defThreads; $("thrv").textContent = $("thr").value;
+  // (0.9.11) fast cores first: offered where this processor has some (P-cores, V-Cache cores), off unless chosen
+  $("fastrow").hidden = !fastCores;
+  $("fastsel").value = s.cpu_cores === "fast" ? "fast" : "all";
+  $("fasthelp").textContent = fastCores ? `This processor has ${fastCores}. Fast cores first keeps the CPU threads on them, one each, when there are as many of them as threads or more. Try both and keep the faster one.` : "";
   $("kvsel").value = s.kv_type || "f16";
   if (![...$("kvsel").options].some(o => o.value === $("kvsel").value)) $("kvsel").value = "f16";
   buildCtx(s.ctx || defCtx);
@@ -2943,16 +2977,60 @@ function applySaved() {
   if (cr.length) $("connrec").textContent = "Measured: " + cr.map(r => `${r.connections} at once: ${r.tps} tok/s each`).join(" · ") +
     `. Recommended: ${s.connections || 1} (every reply at least ${s.min_tps || 5} tok/s).`;
   $("liveexp").checked = s.live_experts === true;
-  const canSpec = !!(selModel && (selModel.mtp || selModel.self_draft));
+  const canSpec = !!(selModel && (selModel.mtp || selModel.self_draft || selModel.dflash));
+  // A DFlash 2 drafter beside the model: used unless the draft layer (MTP) is chosen here (0.9.11).
+  const hasDfl = !!(selModel && selModel.dflash);
+  $("specsrc").hidden = !hasDfl;
+  $("specsrc").value = hasDfl && s.dflash !== false ? "dflash" : "mtp";
+  if (hasDfl && !selModel.mtp) $("specsrc").hidden = true;
   const selfSpec = !!(selModel && !selModel.mtp && selModel.self_draft);
   $("specon").disabled = !canSpec; $("specn").disabled = !canSpec;
   // On by default when the model has a draft layer; without one (guesses from the experts in VRAM) only once chosen
   // or measured faster by Find the fastest settings.
   $("specon").checked = canSpec && (selfSpec ? s.speculative === true : s.speculative !== false);
   // Each guess an MoE model checks pulls in its own experts from RAM, so 2 does best there; 3 for dense models.
-  $("specn").value = String(s.draft_max || (selfSpec ? 4 : E ? 2 : 3));
+  // (a DFlash 2 drafter: 4, its guesses coming all at once; Qwen4 on an RTX 5090, 800-token replies: 312 to 342 tok/s on
+  // code with 4, 278 with 2, 305 to 337 with 7, and an essay at 200 to 207 with any, the drafter resting)
+  $("specn").value = String(s.draft_max || (hasDfl && s.dflash !== false ? 4 : selfSpec ? 4 : E ? 2 : 3));
   $("llook").value = String(s.lookup ?? -1);
-  $("spechelp").textContent = selfSpec && selModel.looped
+  setSpecHelp(s);
+  setNoteLine();
+}
+$("specsrc").onchange = () => { $("specn").value = $("specsrc").value === "dflash" ? "4" : "2"; setSpecHelp(); };
+// (0.9.11) Qwen4-35B-A3B without a DFlash 2 drafter next to it: one click gets RadixArk's (config.json and
+// model.safetensors, from Hugging Face, checked), into a DFlash2 folder beside the model, then the list is read again.
+const DFL_REPO = "RadixArk/Qwen4-35B-A3B-Dflash2";
+function showDflGet() {
+  const m = selModel;
+  $("dflget").hidden = !(m && m.arch === "qwen4exp" && /35B-A3B/i.test(m.id) && !m.dflash);
+}
+$("dflgetb").onclick = async () => {
+  const b = $("dflgetb"), h = $("dflgeth"), forId = selModel && selModel.id;
+  if (!forId) return;
+  b.disabled = true; h.textContent = "Starting the download…";
+  try {
+    const r = await api("/api/hf/download", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: DFL_REPO, files: ["config.json", "model.safetensors"], beside: forId }) });
+    if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error?.message || e.error || "the download didn't start"); }
+    for (;;) {
+      await new Promise(res => setTimeout(res, 1000));
+      const st = await (await api("/api/hf/download")).json();
+      if (st.state === "downloading") { h.textContent = `Downloading: ${Math.round(st.done / 1e6)} of ${Math.round(st.total / 1e6)} MB`; continue; }
+      if (st.state === "done") { h.textContent = "Downloaded and checked. Speculative decoding can now use it."; break; }
+      throw new Error(st.error || st.state);
+    }
+    await loadSetup();
+  } catch (e) { h.textContent = "⚠ " + e.message; }
+  b.disabled = false;
+};
+function setSpecHelp() {
+  showDflGet();
+  const canSpec = !!(selModel && (selModel.mtp || selModel.self_draft || selModel.dflash));
+  const selfSpec = !!(selModel && !selModel.mtp && !selModel.dflash && selModel.self_draft);
+  $("spechelp").textContent = selModel && selModel.dflash && $("specsrc").value === "dflash"
+    ? "Faster replies with the same answers: a small separate drafter (" + selModel.dflash + ") guesses up to 7 words in one go, and the model checks them in one pass. " +
+      "With adaptive guessing it uses more of them when it's sure. Choose the MTP draft layer instead if DFlash is slower on your PC."
+    : selfSpec && selModel.looped
     ? "Faster replies with the same answers: the model guesses the next few words running its loop once instead of " +
       "every time (and only its experts in VRAM, when some are in RAM), then checks them all in one pass of the whole model."
     : selfSpec
@@ -2960,6 +3038,8 @@ function applySaved() {
     : canSpec
     ? "Faster replies with the same answers: the model's small built-in draft layer guesses the next few words, and the model checks them all in one pass. Helps most when the model doesn't fit in VRAM."
     : "Not available for this model: its file has no built-in draft layer (Qwen3.5, 3.6 and 3.8 files usually include one).";
+}
+function setNoteLine() {
   $("setnote").textContent = selModel ? (md.saved && md.saved[selModel.id] ? "Using your saved settings for this model" : "Settings are remembered per model") : "";
 }
 // Context choices go up to the model's own limit (read from the file), with the memory each one needs.
@@ -3369,7 +3449,7 @@ function pvFrame(html) {
   return f;
 }
 function resetConversation() {
-  history = []; curChat = null; renderChats(); $("messages").innerHTML = ""; speedPts = []; totalPicks = 0; tokCount = 0;
+  history = []; curChat = null; renderChats(); $("messages").innerHTML = ""; speedPts = []; totalPicks = 0; tokCount = 0; setPeak(null);
 }
 async function ejectModel(b) {
   if (busy || !info) return;
@@ -3413,7 +3493,7 @@ function loadBody(p) {
   const exp = +$("experts").value;
   const body = { model: selModel.id, device: p.dev.type === "cpu" ? "cpu" : (p.gpus || []).length > 1 ? "gpu" : p.dev.id, ctx: ctxValue(), threads: +$("thr").value,
                  flash_attn: $("fa").checked, kv_type: $("kvsel").value, batch: +$("batchsel").value,
-                 speculative: $("specon").checked && !$("specon").disabled, draft_max: +$("specn").value, lookup: +$("llook").value,
+                 cpu_cores: fastCores ? $("fastsel").value : "all", speculative: $("specon").checked && !$("specon").disabled, draft_max: +$("specn").value, dflash: !!(selModel.dflash && $("specsrc").value === "dflash"), lookup: +$("llook").value,
                  experts_used: selModel.experts && exp !== selModel.experts_used ? exp : 0, seed: +$("seed").value,
                  force_cpu: $("forcecpu").checked, vram_limit_mb: Math.round(+$("vramlim").value * 1e9 / 1048576), split_mode: $("splitsel").value, settings_v: 2, multi_gpu: $("allgpus").checked, connections: +$("connsel").value || 1, min_tps: +$("mintps").value || 5, hot_experts: $("hotexp").checked || $("liveexp").checked, live_experts: $("liveexp").checked, top_k: +$("topk").value, top_p: +$("topp").value, min_p: +$("minp").value, repeat_penalty: +$("rpen").value, presence_penalty: +$("ppen").value, temperature: +$("temp").value };
   if ($("forcecpu").checked) body.device = "cpu";
@@ -3576,14 +3656,15 @@ function renderMiniMem() {
 // ---------- speculative decoding while chatting (when the draft layer is loaded) ----------
 function syncLiveSpec() {
   if (!info) return;
-  const can = !!info.mtp_loaded || !!info.self_draft;
+  const can = !!info.mtp_loaded || !!info.self_draft || !!info.dflash;
   $("lspecrow").hidden = !info.has_draft_block && !can;
   $("lspec").disabled = $("lspecn").disabled = !can;
   $("lspec").checked = !!info.speculative;
   $("lspecn").value = String(info.draft_max || (info.experts ? 2 : 3));
   $("llook").value = String(info.lookup_setting ?? -1);
   $("llook").title = info.lookup ? "Now guessing up to " + info.lookup + " tokens per check" : "Off";
-  $("lspechelp").textContent = info.self_draft && info.looped ? "Faster replies with the same answers: guesses made running the model's loop once (and with the experts in VRAM, when some are in RAM), checked by the whole model; the benchmark below shows which is faster here."
+  $("lspechelp").textContent = info.dflash ? "Faster replies with the same answers: guesses from the DFlash 2 drafter, up to 7 at a time when it's sure (4 a check usually does best); when its guesses lose to plain writing, as on some prose, it rests and tries again later."
+    : info.self_draft && info.looped ? "Faster replies with the same answers: guesses made running the model's loop once (and with the experts in VRAM, when some are in RAM), checked by the whole model; the benchmark below shows which is faster here."
     : info.self_draft ? "Faster replies with the same answers: guesses made with the experts in VRAM, checked with all of them. 4 to 6 guesses usually do best; the benchmark below shows which is faster here."
     : can ? "Faster replies with the same answers. 2 guesses usually suit MoE models, 3 dense ones; the benchmark below shows which is faster here."
     : info.has_draft_block ? "This model has a draft layer, but it was loaded without it: turn on Speculative decoding on the setup screen and load it again." : "";
@@ -4423,7 +4504,25 @@ async function runCommand(card, args, command) {
   // (Stop stops the command too)
   const onStop = () => api("/api/workspace/cancel", { method: "POST", headers: wsHeaders, body: "{}" }).catch(() => {});
   controller?.signal.addEventListener("abort", onStop, { once: true });
+  // While it runs: how long it has run against its time limit, and the end of its output so far
+  const liveOut = document.createElement("pre"); liveOut.className = "tlive"; liveOut.hidden = true; card.append(liveOut);
+  const mmss = s => { s = Math.floor(s); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+  let liveOn = true;
+  const livePoll = async () => {
+    try {
+      const j = await (await api("/api/workspace/running", { headers: wsHeaders })).json();
+      if (!liveOn || !j.running) return;
+      note.textContent = `Running… ${mmss(j.secs)} so far (it's stopped at ${mmss(j.limit)} if it hasn't finished)`;
+      const lines = (j.tail || "").split("\n"); if (lines.length && !lines[lines.length - 1]) lines.pop();
+      const show = lines.slice(-12).join("\n");
+      if (show) { const atEnd = liveOut.scrollTop + liveOut.clientHeight >= liveOut.scrollHeight - 8;
+                  liveOut.textContent = show; liveOut.hidden = false; if (atEnd) liveOut.scrollTop = liveOut.scrollHeight; }
+      else if (j.secs >= 10) { liveOut.textContent = "(no output yet)"; liveOut.hidden = false; }
+    } catch (e) {}
+  };
+  const liveTimer = setInterval(livePoll, 1000);
   const done = await wsTool("run_command", args, true, "", { sandbox: $("wssand").checked });
+  liveOn = false; clearInterval(liveTimer); liveOut.remove();
   controller?.signal.removeEventListener("abort", onStop);
   if (done.error) { card.classList.add("err"); note.textContent = done.error; return "Error: " + done.error; }
   note.remove();
@@ -4550,6 +4649,7 @@ function saveChat() {
   curChat.title = curChat.title || (() => { const u = history.find(m => m.role === "user"); return (u?.shown || u?.files?.[0]?.name || u?.content || "Chat"); })().slice(0, 60);
   curChat.updated = Date.now();
   curChat.model = info ? info.name : "";
+  if (peak.gen > 0 || peak.prefill > 0) curChat.peak = { ...peak };
   curChat.messages = history.length;           // (the list shows a count; the messages themselves are in the file)
   if (chatFiles) { renderChats(); return persistChat(); }
   curChat.messages = history;
@@ -4658,17 +4758,19 @@ async function openChat(c) {
           if (full.workspace) c.workspace = full.workspace; else delete c.workspace;
           if (full.autoApply) c.autoApply = true; else delete c.autoApply;            // (0.9.9: "Apply all in this chat")
           if (Array.isArray(full.allowCmds)) c.allowCmds = full.allowCmds; else delete c.allowCmds;
-          if (full.autoRun) c.autoRun = true; else delete c.autoRun; }
+          if (full.autoRun) c.autoRun = true; else delete c.autoRun;
+          if (full.peak) c.peak = full.peak; else delete c.peak; }
     catch (e) { addMsg("error", "⚠ Couldn't open that chat: " + e.message); return; }
   }
   curChat = c; history = (Array.isArray(msgs) ? msgs : []).map(m => ({ ...m }));
+  setPeak(c.peak);
   renderHistory(); renderChats();
   await applyChatWorkspace();
   // The engine reuses whatever start of the conversation is still in its cache, so switching back is quick.
 }
 async function newChat() {
   if (busy) return;
-  history = []; curChat = null;
+  history = []; curChat = null; setPeak(null);
   $("messages").innerHTML = "";
   $("wson").checked = false; renderChips();                             // a new chat starts without a folder
   await api("/api/reset", { method: "POST" });
@@ -4755,7 +4857,7 @@ function placementOf(inf) {
   return { short: short + (inf.ssd_weights > 0 ? " + SSD" : ""), vram: `${gbs(inf.vram_weights || 0)} (${vin})`, ram: inf.ram_weights > 0 ? `${gbs(inf.ram_weights)} (${rin})` : "", ssd };
 }
 function gpusOf(pc, inf) {
-  if (pc.gpus && pc.gpus.length) return pc.gpus.map(g => `${g.name} ${Math.round(g.vram / 1073741824)} GB` + (g.backend ? ` (${g.backend})` : ""));
+  if (pc.gpus && pc.gpus.length) return pc.gpus.map(g => `${g.name} ${Math.round(g.vram / 1073741824)} GB` + (g.api || g.backend ? ` (${g.api || g.backend})` : ""));
   return inf.on_gpu ? [inf.device] : [];
 }
 function specsData({ pc, inf }) {
@@ -4780,7 +4882,7 @@ function specsData({ pc, inf }) {
     threads: inf.on_gpu && inf.all_on_gpu ? "" : String(inf.threads),
     connections: inf.connections || 1,
     speculative: inf.speculative ? `on, ${inf.draft_max} ${inf.draft_max === 1 ? "guess" : "guesses"} per check` +
-      (inf.draft_adapt > inf.draft_max ? `, up to ${inf.draft_adapt} when they pay (adaptive)` : "") + ` (${inf.mtp_loaded ? "MTP draft layer" : "self-draft"})` : "off",
+      (inf.draft_adapt > inf.draft_max ? `, up to ${inf.draft_adapt} when they pay (adaptive)` : "") + ` (${inf.dflash ? "DFlash 2 drafter" : inf.mtp_loaded ? "MTP draft layer" : "self-draft"})` : "off",
     lookup: inf.lookup > 0 ? `up to ${inf.lookup} tokens` : "off",
     thinking: inf.reasoning_effort ? "reasoning " + inf.reasoning_effort : inf.think_level ? (inf.think_level === "off" ? "off" : "on, reasoning " + inf.think_level)
               : inf.think_switch ? (inf.thinking ? "on" : "off") : "",
@@ -4806,7 +4908,7 @@ function specsLine(sp) {
   const parts = [`tierlm ${d.tierlm}`, `${d.model}${d.quant ? " " + d.quant : ""}`, d.gpus.join(" + "),
     [d.cpu.split(",")[0], d.ram && d.ram + " RAM"].filter(Boolean).join(", "),
     p.short + (tiers.length > 1 ? " (" + tiers.join(" / ") + ")" : ""),
-    `${d.context}`, d.threads && d.threads + (d.threads === "1" ? " thread" : " threads"),
+    `${d.context}`, d.threads && d.threads + (d.threads === "1" ? " thread" : " threads") + (sp.inf.fast_cores ? " on " + sp.inf.fast_cores : ""),
     // The two ways of guessing ahead (0.9.7): speculative decoding (a draft layer, or the model's own first loop pass)
     // and prompt lookup (copying from the prompt). Either can be on alone; "no speculation" only when both are off.
     [d.speculative !== "off" && "speculative " + (sp.inf.draft_max || "") + (sp.inf.draft_adapt > sp.inf.draft_max ? ` (adaptive up to ${sp.inf.draft_adapt})` : ""),
@@ -4822,6 +4924,8 @@ function specsLine(sp) {
     out += ` -> ${pre}, decode ${lastReply.gen_tps.toFixed(1)} tok/s (${lastReply.n_gen.toLocaleString()}-token reply` +
            (perCheck() ? `, ${perCheck()} tokens a check` : "") + `, after a ${lastReply.n_prompt.toLocaleString()}-token prompt` +
            ((lastReply.together || 1) > 1 ? `; ${lastReply.together} replies written at once` : "") + ")";
+    if (peak.gen > 0 || peak.prefill > 0)
+      out += " | " + [peak.prefill > 0 && `Max Prefill: ${num(peak.prefill)} tok/s`, peak.gen > 0 && `Max Decode: ${peak.gen.toFixed(1)} tok/s`].filter(Boolean).join(" ");
   }
   return out;
 }

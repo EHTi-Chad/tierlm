@@ -97,6 +97,7 @@
 #include <fcntl.h>
 #else
 #include <unistd.h>
+#include <dlfcn.h>
 #endif
 
 #ifndef TIERLM_VERSION
@@ -956,7 +957,8 @@ struct Engine {
         // guesses 105.6 tok/s, up to 8 116.2 (three loads: 120.6, 107.9 as it took a few replies to go to 8, 120.2);
         // Qwen3.8-27B Q6_K 78.6 and 79.6. (Before 0.9.4 it gained nothing: a check of a few more tokens cost about
         // what those tokens cost anyway.)
-        if (model->has_mtp()) {
+        // A DFlash drafter (0.9.11): the same, up to its block's guesses (7 for Qwen4's).
+        if (model->has_mtp() || model->has_dflash()) {
             const char* e = std::getenv("TIERLM_DRAFT_ADAPT");
             const int most = e ? std::atoi(e) : 8;
             sp->set_adaptive(most >= 1, most >= 2 ? most : 8);
@@ -967,7 +969,7 @@ struct Engine {
     }
     bool can_guess() const {
         if (!model) return false;
-        if (model->has_mtp()) return true;
+        if (model->has_mtp() || model->has_dflash()) return true;
         Speculator sp(*model, 1);
         return sp.self_draft_ok();
     }
@@ -1174,6 +1176,10 @@ json describe_model(const std::string& path, bool header_only = false) {
             const std::string comp = mtp_companion(path);
             if (!comp.empty()) { j["mtp"] = true; j["mtp_file"] = fs::u8path(comp).filename().u8string(); }
         }
+    }
+    {   // A DFlash 2 drafter beside the model (0.9.11): the setup screen offers it in place of the draft layer.
+        const std::string d = dflash_companion(path);
+        if (!d.empty()) j["dflash"] = fs::u8path(d).filename().u8string();
     }
     if (arch == "qwen35" || arch == "qwen35moe" || arch == "qwen3next" || arch == "qwen4exp" || arch == "sensenova_loop") {
         const int64_t interval = u32(arch + ".full_attention_interval") ? u32(arch + ".full_attention_interval") : 4;
@@ -1781,6 +1787,94 @@ static std::string this_pc() {
     return pc;
 }
 
+// Events to a streaming page, written by a thread of their own (0.9.11): push() never waits for the page, and what
+// piled up goes out in one write. A failed write ends it: push() then says false, as sink.write did.
+// The graphics stack, for the summary line (0.9.11): "CUDA 12.9, driver 591.44" (the toolkit tierlm's CUDA engine
+// was built with, and NVIDIA's driver, read through NVML, which comes with it) and "Vulkan 1.4.321" (the Vulkan loader's
+// version). Empty parts are left out; nothing is loaded that isn't there already.
+static std::string load_sym_lib_version(bool cuda) {
+#ifdef _WIN32
+    HMODULE h = LoadLibraryA(cuda ? "nvml.dll" : "vulkan-1.dll");
+    auto sym = [&](const char* n) { return h ? (void*)GetProcAddress(h, n) : nullptr; };
+#else
+    void* h = dlopen(cuda ? "libnvidia-ml.so.1" : "libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+    auto sym = [&](const char* n) { return h ? dlsym(h, n) : nullptr; };
+#endif
+    std::string out;
+    if (!h) return out;
+    if (cuda) {
+        auto init = (int (*)())sym("nvmlInit_v2");
+        auto ver = (int (*)(char*, unsigned))sym("nvmlSystemGetDriverVersion");
+        auto shut = (int (*)())sym("nvmlShutdown");
+        char b[96] = {};
+        if (init && ver && init() == 0) { if (ver(b, sizeof(b)) == 0) out = b; if (shut) shut(); }
+    } else {
+        auto ver = (int (*)(uint32_t*))sym("vkEnumerateInstanceVersion");
+        uint32_t v = 0;
+        if (ver && ver(&v) == 0 && v)
+            out = std::to_string(v >> 22 & 0x7f) + "." + std::to_string(v >> 12 & 0x3ff) + "." + std::to_string(v & 0xfff);
+    }
+    return out;
+}
+static std::string gpu_api_text(const std::string& backend) {
+    if (backend == "CUDA") {
+        static const std::string t = [] {
+            std::string s = "CUDA";
+#ifdef TIERLM_CUDA_TOOLKIT
+            s += std::string(" ") + TIERLM_CUDA_TOOLKIT;
+#endif
+            const std::string d = load_sym_lib_version(true);
+            if (!d.empty()) s += ", driver " + d;
+            return s;
+        }();
+        return t;
+    }
+    if (backend == "Vulkan") {
+        static const std::string t = [] { const std::string v = load_sym_lib_version(false); return v.empty() ? std::string("Vulkan") : "Vulkan " + v; }();
+        return t;
+    }
+    return backend;
+}
+
+struct AsyncSink {
+    httplib::DataSink& sink;
+    std::mutex m;
+    std::condition_variable cv;
+    std::string q;
+    bool closing = false, finished = false;
+    std::atomic<bool> alive{true};
+    std::thread th;
+    bool direct = false;                              // (written right here instead, as before 0.9.11: for A/B checks)
+    explicit AsyncSink(httplib::DataSink& s, bool direct_ = false) : sink(s), direct(direct_) { if (!direct) th = std::thread([this] { run(); }); }
+    void run() {
+        for (;;) {
+            std::string batch;
+            {
+                std::unique_lock<std::mutex> l(m);
+                cv.wait(l, [&] { return closing || !q.empty(); });
+                if (q.empty() && closing) return;
+                batch.swap(q);
+            }
+            if (alive && !sink.write(batch.data(), batch.size())) alive = false;
+        }
+    }
+    bool push(const std::string& s) {
+        if (!alive) return false;
+        if (direct) { if (!sink.write(s.data(), s.size())) alive = false; return alive.load(); }
+        { std::lock_guard<std::mutex> l(m); q += s; }
+        cv.notify_one();
+        return true;
+    }
+    void finish() {                                   // everything pushed is written (or the page is gone)
+        if (finished) return;
+        finished = true;
+        { std::lock_guard<std::mutex> l(m); closing = true; }
+        cv.notify_one();
+        if (th.joinable()) th.join();
+    }
+    ~AsyncSink() { finish(); }
+};
+
 int main(int argc, char** argv) {
     Args a;                              // (read before the window's lines are captured, so --help and mistakes show)
     for (int i = 1; i < argc; ++i) {
@@ -2096,7 +2190,7 @@ int main(int argc, char** argv) {
         // (Qwen3.6-35B-A3B, RTX 3070 laptop: 35 tok/s with 1 or 2, 28 with 3); dense models do best with 3.
         if (eng.draft_max <= 0) eng.draft_max = eng.model->hparams().is_moe() ? 2 : 3;
         if (opt.mtp) eng.spec = eng.make_spec(eng.draft_max);      // (no draft layer: guesses from the VRAM experts, if split)
-        if (eng.spec && !eng.model->has_mtp())
+        if (eng.spec && !eng.model->has_mtp() && !eng.model->has_dflash())
             std::fprintf(stderr, "speculative decoding: guesses from the experts in VRAM, %d per check\n", eng.draft_max);
         eng.spec_changed();
         // Its eyes: an mmproj (vision) file in the same folder, for models that read images (Qwen3.5 / 3.6 and
@@ -2172,7 +2266,7 @@ int main(int argc, char** argv) {
             const auto mt = fs::last_write_time(mp, ec).time_since_epoch().count();
             eng.pc_identity = "1|" + mp.filename().u8string() + "|" + std::to_string((unsigned long long)sz) + "|" + std::to_string((long long)mt) +
                               "|" + eng.model->arch() + "|kv " + eng.model->kv_type() + "|used " + std::to_string(eng.model->hparams().n_expert_used) +
-                              "|mtp " + (eng.model->has_mtp() ? "1" : "0");
+                              "|mtp " + (eng.model->has_mtp() ? "1" : "0") + (eng.model->has_dflash() ? "|dflash 1" : "");
         }
         eng.threads = threads > 0 ? threads : a.threads;
         eng.seed = seed;
@@ -2227,6 +2321,14 @@ int main(int argc, char** argv) {
     // Load settings from a /api/load body (or the settings saved for a model).
     auto load_options = [&](const json& body) {
         LoadOptions o;
+        // (0.9.11) fast cores first, for the CPU engine's threads: "fast" or "all" (the default); see fast_cpus()
+        {
+            static const bool env_fast = std::getenv("TIERLM_CPU_CORES") && !std::strcmp(std::getenv("TIERLM_CPU_CORES"), "fast");
+            const std::string cc = body.value("cpu_cores", std::string());
+            set_fast_cores(cc == "fast" || (cc.empty() && env_fast));
+            std::string what;
+            if (fast_cores_on() && !fast_cpus(&what).empty()) std::fprintf(stderr, "CPU threads: on the fast cores first (%s)\n", what.c_str());
+        }
         o.device = body.value("device", std::string("auto"));
         o.max_ctx = body.value("ctx", a.ctx);
         if (body.contains("flash_attn")) o.flash_attn = body.value("flash_attn", true) ? 1 : 0;
@@ -2236,6 +2338,7 @@ int main(int argc, char** argv) {
         o.vram_budget_mb = body.value("vram_limit_mb", 0);
         o.split_mode = body.value("split_mode", std::string("auto"));
         o.mtp = body.value("speculative", false);      // load the MTP draft block for speculative decoding
+        o.dflash = body.value("dflash", true);         // ...or a DFlash 2 drafter beside the model, when there is one (0.9.11)
         o.multi_gpu = body.value("multi_gpu", true);
         o.live_hot = body.value("live_experts", false);  // VRAM experts follow the conversation (see LoadOptions::live_hot)
         // the page's "Split context memory" setting (every model), then what Find the fastest settings measured for this one
@@ -2410,8 +2513,8 @@ int main(int argc, char** argv) {
             {"think_level", !eng.qwen4 ? std::string() : !eng.thinking ? std::string("off") : eng.effort == "low" ? std::string("low") : eng.effort == "xhigh" ? std::string("xhigh") : std::string("high")},
             {"vision_device", eng.vision ? eng.vision->device_name() : std::string()}, {"image_tokens", eng.image_tokens_for(0)},
             {"speculative", eng.spec != nullptr}, {"draft_max", eng.draft_max}, {"lookup", eng.lookup_len()}, {"lookup_setting", eng.lookup}, {"has_draft_block", hp.n_nextn > 0},
-            {"draft_adapt", eng.spec && eng.spec->adaptive() ? eng.spec->adaptive_most() : 0},   // (guesses a check go up to this when they pay)
-            {"mtp_loaded", eng.model->has_mtp()}, {"self_draft", !eng.model->has_mtp() && eng.can_guess()}, {"looped", eng.model->hparams().looped()}, {"ffn_vram", eng.model->placement().ffn_vram},
+            {"draft_adapt", eng.spec && eng.spec->adaptive() ? (eng.model->has_dflash() ? std::min(eng.spec->adaptive_most(), eng.model->dflash_config()->block - 1) : eng.spec->adaptive_most()) : 0},   // (guesses a check go up to this when they pay)
+            {"fast_cores", [&] { std::string w; return fast_cores_on() && !fast_cpus(&w).empty() && eng.threads <= (int)fast_cpus().size() ? w : std::string(); }()}, {"mtp_loaded", eng.model->has_mtp()}, {"dflash", eng.model->dflash_path()}, {"self_draft", !eng.model->has_mtp() && !eng.model->has_dflash() && eng.can_guess()}, {"looped", eng.model->hparams().looped()}, {"ffn_vram", eng.model->placement().ffn_vram},
             {"hot_experts", eng.model->placement().hot_experts}, {"hot_share", eng.hot_share}, {"hot", eng.model->placement().hot},
             {"live_experts", eng.model->live_hot()},
             {"ssd_weights", eng.model->placement().ssd_weights}, {"ssd_layers", eng.model->placement().ssd_layers}, {"ssd_ngram", eng.model->placement().ssd_ngram},
@@ -2497,7 +2600,7 @@ int main(int argc, char** argv) {
                 if (c["backend"] == "CUDA" && c["description"] == d["description"]) d["same_gpu_as"] = c["id"];
         }
         json j = {{"devices", list}, {"threads", a.threads}, {"hw_threads", (int)std::thread::hardware_concurrency()},
-                  {"cpu_features", cpu_features()},
+                  {"cpu_features", cpu_features()}, {"fast_cores", [] { std::string w; fast_cpus(&w); return w; }()},
                   {"warnings", hardware_warnings(have_gpu)}, {"version", TIERLM_VERSION}};
         res.set_content(dump(j), "application/json; charset=utf-8");
     });
@@ -2519,8 +2622,8 @@ int main(int argc, char** argv) {
             const std::string backend = reg ? ggml_backend_reg_name(reg) : "", desc = ggml_backend_dev_description(d);
             bool dup = false;                                   // one NVIDIA card is both CUDA0 and Vulkan0: list it once
             for (auto& g : gpus)
-                if (g["name"] == desc) { dup = true; if (backend == "CUDA") { g["id"] = ggml_backend_dev_name(d); g["backend"] = backend; } }
-            if (!dup) gpus.push_back({{"id", ggml_backend_dev_name(d)}, {"name", desc}, {"backend", backend},
+                if (g["name"] == desc) { dup = true; if (backend == "CUDA") { g["id"] = ggml_backend_dev_name(d); g["backend"] = backend; g["api"] = gpu_api_text(backend); } }
+            if (!dup) gpus.push_back({{"id", ggml_backend_dev_name(d)}, {"name", desc}, {"backend", backend}, {"api", gpu_api_text(backend)},
                                       {"vram", total}, {"integrated", t == GGML_BACKEND_DEVICE_TYPE_IGPU}});
         }
         json j = {{"version", TIERLM_VERSION}, {"os", s.os}, {"cpu", s.cpu}, {"hw_threads", (int)std::thread::hardware_concurrency()},
@@ -3946,23 +4049,26 @@ int main(int argc, char** argv) {
         const bool local = is_local(req);                                   // saved chats are read only for this computer
 
         res.set_chunked_content_provider("text/event-stream", [&, body, lock, local](size_t, httplib::DataSink& sink) {
-            auto send = [&](const json& j) { std::string s = "data: " + dump(j) + "\n\n"; return sink.write(s.data(), s.size()); };
+            // (0.9.11) The page's events go out from a thread of their own, so writing never waits for the page to
+            // take them: a page busy drawing a long reply (or a 3D preview) read them late, and every token waited.
+            AsyncSink out(sink, body.value("direct_write", false));
+            auto send = [&](const json& j) { return out.push("data: " + dump(j) + "\n\n"); };
             // Wait in line, telling the page how many requests are ahead ("queue" events), so it can say so.
             bool gone = false;
             if (!line.enter_reply(mu, *lock, reply_slots, [&] { return gone || !sink.is_writable(); },
                                   [&](int ahead) { if (!send({{"type", "queue"}, {"ahead", ahead}})) gone = true; })) {
                 if (!gone) send({{"type", "error"}, {"message", "waited too long for earlier replies to finish"}});
-                sink.done();
+                out.finish(); sink.done();
                 return true;
             }
             if (!eng.model && idle_out) {                                  // put away for being idle: back first
                 send({{"type", "reloading"}, {"name", idle_name()}, {"minutes", idle_minutes()}});
                 std::string err;
-                if (!bring_back(err)) { send({{"type", "error"}, {"message", err}}); sink.done(); return true; }
+                if (!bring_back(err)) { send({{"type", "error"}, {"message", err}}); out.finish(); sink.done(); return true; }
             }
             if (!eng.model) {
                 send({{"type", "error"}, {"message", "no model loaded: choose one on the setup screen"}});
-                sink.done();
+                out.finish(); sink.done();
                 return true;
             }
             try {
@@ -4047,7 +4153,7 @@ int main(int argc, char** argv) {
                     } else if (need + 1 >= ctx) {
                         send({{"type", "error"}, {"code", "context_full"}, {"tokens", need}, {"ctx", ctx},
                               {"message", "the conversation is longer than the context window"}});
-                        sink.done();
+                        out.finish(); sink.done();
                         return true;
                     }
                 }
@@ -4083,7 +4189,7 @@ int main(int argc, char** argv) {
             } catch (const std::exception& e) {
                 send({{"type", "error"}, {"message", e.what()}});
             }
-            sink.done();
+            out.finish(); sink.done();
             return true;
         });
     });
@@ -4530,7 +4636,7 @@ int main(int argc, char** argv) {
                 const Placement& pl = eng.model->placement();
                 const bool split = eng.model->on_gpu() && (pl.split() || eng.model->kv_stream());   // (the streamed layout is a split too)
                 const bool cpu_work = (split && !eng.model->kv_stream()) || !eng.model->on_gpu();
-                const bool try_guess = has_mtp && eng.model->has_mtp();
+                const bool try_guess = has_mtp && (eng.model->has_mtp() || eng.model->has_dflash());
                 double best = 0;
                 int draft = 0;
                 if (split) {
@@ -5380,7 +5486,8 @@ int main(int argc, char** argv) {
         res.set_header("Cache-Control", "no-cache");
         res.set_chunked_content_provider("text/event-stream", [&, body, messages, tools, openai_calls, sp, max_tokens, stops, usage_in_stream, model_id, created, id, lock, note, note_key]
                                                               (size_t, httplib::DataSink& sink) {
-            auto send = [&](const json& j) { std::string s = "data: " + dump(j) + "\n\n"; return sink.write(s.data(), s.size()); };
+            AsyncSink out(sink);                                         // (written from a thread of its own: see AsyncSink)
+            auto send = [&](const json& j) { return out.push("data: " + dump(j) + "\n\n"); };
             auto chunk = [&](const json& delta, const json& fin) {
                 return send({{"id", id}, {"object", "chat.completion.chunk"}, {"created", created}, {"model", model_id},
                              {"choices", json::array({{{"index", 0}, {"delta", delta}, {"logprobs", nullptr}, {"finish_reason", fin}}})}});
@@ -5423,8 +5530,8 @@ int main(int argc, char** argv) {
             } catch (const std::exception& e) {
                 send({{"error", {{"message", e.what()}, {"type", "server_error"}}}});
             }
-            const std::string done = "data: [DONE]\n\n";
-            sink.write(done.data(), done.size());
+            out.push("data: [DONE]\n\n");
+            out.finish();
             sink.done();
             return true;
         });
@@ -5537,10 +5644,10 @@ int main(int argc, char** argv) {
         res.set_chunked_content_provider("text/event-stream", [&, anthropic, rq, messages, tools, sp, uid, model_id, parts_of, call_args, a_message, r_items, r_response, lock]
                                                               (size_t, httplib::DataSink& sink) {
             int seq = 0;
+            AsyncSink out(sink);                                         // (written from a thread of its own: see AsyncSink)
             auto send = [&](const char* event, json j) {                 // "event: name" then the data, as both APIs stream
                 if (anthropic) j["type"] = event; else { j["type"] = event; j["sequence_number"] = seq++; }
-                const std::string s = std::string("event: ") + event + "\ndata: " + dump(j) + "\n\n";
-                return sink.write(s.data(), s.size());
+                return out.push(std::string("event: ") + event + "\ndata: " + dump(j) + "\n\n");
             };
             // The block (Anthropic) or item (Responses) being streamed: "" none, "thinking" or "text".
             std::string open, open_text;
@@ -5641,6 +5748,7 @@ int main(int argc, char** argv) {
                 if (anthropic) send("error", {{"error", {{"type", "api_error"}, {"message", e.what()}}}});
                 else send("error", {{"code", nullptr}, {"message", e.what()}, {"param", nullptr}});
             }
+            out.finish();
             sink.done();
             return true;
         });
@@ -5821,7 +5929,14 @@ int main(int argc, char** argv) {
         // Listen on the new address: stop the listener a moment after this reply is sent; main() starts it again.
         if (bind_host() != before) {
             relisten = true;
-            std::thread([&] { std::this_thread::sleep_for(std::chrono::milliseconds(300)); svr.stop(); }).detach();
+            // (0.9.11: not while a model loads or a reply is written: the restart closed their connections, and a
+            // load that finished as the switch changed left the page on the setup screen. It waits for them.)
+            std::thread([&] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                std::unique_lock<std::shared_timed_mutex> lk(mu, std::defer_lock);
+                for (int i = 0; i < 3600 * 5 && !lk.try_lock_for(std::chrono::milliseconds(200)); ++i) {}
+                svr.stop();
+            }).detach();
         }
         res.set_content(dump(network_info(true)), "application/json; charset=utf-8");
     });
@@ -5897,6 +6012,24 @@ int main(int argc, char** argv) {
         if (const std::string why = ws_check(req, true); !why.empty()) return oai_error(res, 403, why, "permission_error");
         ++workspace::cancel_epoch();
         res.set_content("{\"ok\":true}", "application/json; charset=utf-8");
+    });
+    // The command running now, for the page while it waits: what it is, its time so far against its limit, and the
+    // end of its output so far.
+    svr.Get("/api/workspace/running", [&](const httplib::Request& req, httplib::Response& res) {
+        if (const std::string why = ws_check(req, false); !why.empty()) return oai_error(res, 403, why, "permission_error");
+        auto& l = workspace::live_command();
+        json j;
+        {
+            std::lock_guard<std::mutex> lk(l.m);
+            j = {{"running", l.on}};
+            if (l.on) {
+                std::string t;                                    // (Windows' line ends as plain ones)
+                for (size_t i = 0; i < l.tail.size(); ++i) if (!(l.tail[i] == '\r' && i + 1 < l.tail.size() && l.tail[i + 1] == '\n')) t += l.tail[i];
+                j["command"] = l.cmd; j["limit"] = l.limit; j["tail"] = t;
+                j["secs"] = std::chrono::duration<double>(std::chrono::steady_clock::now() - l.t0).count();
+            }
+        }
+        res.set_content(dump(j), "application/json; charset=utf-8");
     });
     svr.Post("/api/workspace/tool", [&](const httplib::Request& req, httplib::Response& res) {
         if (const std::string why = ws_check(req, true); !why.empty()) return oai_error(res, 403, why, "permission_error");
@@ -6365,6 +6498,17 @@ int main(int argc, char** argv) {
                 if (nm.size() > std::strlen(suf) + 1 && nm.compare(nm.size() - std::strlen(suf), std::string::npos, suf) == 0) { nm.resize(nm.size() - std::strlen(suf)); break; }
             std::error_code ec0;
             if (!fs::exists(folder, ec0)) folder = own_models / fs::u8path(id.substr(0, id.find('/'))) / fs::u8path(nm);
+        }
+        // (0.9.11) "beside": a model this download is for, such as a DFlash 2 drafter (config.json and
+        // model.safetensors) for Qwen4: into a DFlash2 folder next to the model's own folder (next to its quant's
+        // folder, when the model is in one), where tierlm looks for it.
+        if (body.contains("beside") && body["beside"].is_string()) {
+            const fs::path mf = model_file(body["beside"].get<std::string>());
+            if (mf.empty()) return oai_error(res, 400, "that model isn't in the models folder");
+            fs::path d = mf.parent_path();
+            static const std::regex quant_dir(R"(^(UD-)?(I?Q[0-9]|BF16|F16|F32|MXFP4))", std::regex::icase);
+            if (std::regex_search(d.filename().u8string(), quant_dir)) d = d.parent_path();
+            folder = d / "DFlash2";
         }
         long long need = 0;
         for (const auto& f : want) need += f.size;

@@ -24,6 +24,7 @@
 #include <thread>
 #include <cwctype>
 #include <atomic>
+#include <mutex>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -470,6 +471,24 @@ inline HANDLE low_token() {
 // Set by the page's Stop (POST /api/workspace/cancel): the commands running now are stopped, as at the time limit.
 inline std::atomic<long long>& cancel_epoch() { static std::atomic<long long> e{0}; return e; }
 
+// The command running now, for the page to show while it waits (GET /api/workspace/running): what it is, how long it
+// has run against its time limit, and the last few KB of its output so far.
+struct LiveCommand {
+    std::mutex m;
+    bool on = false;
+    std::string cmd, tail;
+    int limit = 0;
+    std::chrono::steady_clock::time_point t0;
+    void start(const std::string& c, int lim) { std::lock_guard<std::mutex> lk(m); on = true; cmd = c; tail.clear(); limit = lim; t0 = std::chrono::steady_clock::now(); }
+    void add(const char* p, size_t n) {
+        std::lock_guard<std::mutex> lk(m);
+        tail.append(p, n);
+        if (tail.size() > 6144) tail.erase(0, tail.size() - 4096);
+    }
+    void stop() { std::lock_guard<std::mutex> lk(m); on = false; }
+};
+inline LiveCommand& live_command() { static LiveCommand l; return l; }
+
 // A command line run in `cwd` through the shell (cmd.exe /c on Windows, sh -c elsewhere), no input, output (stdout and
 // stderr together) collected, stopped with everything it started after `limit` seconds.
 struct ProcResult { std::string out; int code = -1; bool timed_out = false, cancelled = false; double secs = 0; };
@@ -480,6 +499,8 @@ inline ProcResult run_process(const fs::path& root, const std::string& cmd, int 
     const auto t0 = std::chrono::steady_clock::now();
     const long long epoch = cancel_epoch().load();
     bool cancelled = false;
+    live_command().start(cmd, limit);
+    struct LiveEnd { ~LiveEnd() { live_command().stop(); } } live_end;
     auto over = [&] {
         if (cancel_epoch().load() != epoch) { cancelled = true; return true; }
         return std::chrono::steady_clock::now() - t0 > std::chrono::seconds(limit);
@@ -499,6 +520,8 @@ inline ProcResult run_process(const fs::path& root, const std::string& cmd, int 
     std::wstring wl = wide(line), wd = root.wstring();
     // (Python writes UTF-8 into a pipe too, not the old code page, which turns most non-English text into '?')
     SetEnvironmentVariableW(L"PYTHONUTF8", L"1"); SetEnvironmentVariableW(L"PYTHONIOENCODING", L"utf-8");
+    // (and prints as it goes, not in 8 KB lumps at the end, so the page can show a long run's progress)
+    SetEnvironmentVariableW(L"PYTHONUNBUFFERED", L"1");
     // The sandbox: its own environment (contained_env over this one's) and a low-integrity token
     std::wstring envblock;
     HANDLE low = nullptr;
@@ -546,6 +569,7 @@ inline ProcResult run_process(const fs::path& root, const std::string& cmd, int 
             DWORD got = 0;
             if (!ReadFile(rd, buf, std::min<DWORD>(avail, sizeof(buf)), &got, nullptr) || got == 0) break;
             if (out.size() < 64u * 1048576) out.append(buf, got);
+            live_command().add(buf, got);
         }
         if (WaitForSingleObject(pi.hProcess, 50) == WAIT_OBJECT_0) {
             DWORD got = 0;                                            // what's left in the pipe
@@ -562,6 +586,7 @@ inline ProcResult run_process(const fs::path& root, const std::string& cmd, int 
     }
     CloseHandle(rd); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); if (job) CloseHandle(job);
 #else
+    setenv("PYTHONUNBUFFERED", "1", 1);                           // (prints as it goes: see the Windows side)
     // (the environment made before the fork: nothing in the child but system calls)
     std::vector<std::string> envs;
     std::vector<char*> envp;
@@ -602,7 +627,7 @@ inline ProcResult run_process(const fs::path& root, const std::string& cmd, int 
         pollfd p{ fd[0], POLLIN, 0 };
         if (!eof && poll(&p, 1, 50) > 0) {
             const ssize_t n = read(fd[0], buf, sizeof(buf));
-            if (n > 0) { if (out.size() < 64u * 1048576) out.append(buf, (size_t)n); }
+            if (n > 0) { if (out.size() < 64u * 1048576) out.append(buf, (size_t)n); live_command().add(buf, (size_t)n); }
             else if (n == 0) eof = true;
         } else if (eof) std::this_thread::sleep_for(std::chrono::milliseconds(20));
         const pid_t w = waitpid(pid, &status, WNOHANG);
