@@ -1140,6 +1140,9 @@ window.FIT = (() => {
           <label for="wsrounds">Tool rounds per reply</label>
           <select id="wsrounds"><option value="25">25</option><option value="50">50</option><option value="100">100</option><option value="0">No limit</option></select>
         </div>
+        <div class="lrow2" id="wslooprow" hidden>
+          <label class="chk" title="When the model runs nearly the same tool call six times in a row and gets nearly the same result back, tierlm stops the run and asks you what to do, so a stuck model doesn't spend rounds on it."><input type="checkbox" id="wsloop" checked> Pause when the model repeats itself</label>
+        </div>
         <div class="help" id="llookhelp">Same answers, faster when the reply repeats text from the conversation (editing a file, quoting
           code): tierlm guesses the repeat and the model checks it in one pass. Works with every model.</div>
         <div class="lrow2 hostonly">
@@ -2205,6 +2208,8 @@ async function runTurn() {
   const useWs = wsOn();
   let toolless = false;                           // the model wrote a tool call though this chat gives it no tools
   let nudged = false;                             // asked once this turn to write an unreadable tool call again
+  const loop = [];                                // this turn's tool calls lately, to notice a model going round in circles
+  let looping = false;
   for (let round = 0; ; ++round) {
     const r = await streamReply(useWs);
     const calls = r.done?.tool_calls || [];
@@ -2250,10 +2255,12 @@ async function runTurn() {
       if (result && typeof result === "object")    // (an image the model asked to see)
         history.push({ role: "tool", name: c.name, content: result.text, images: [result.image], time: Date.now() });
       else history.push({ role: "tool", name: c.name, content: result ?? "Not run: the user stopped.", time: Date.now() });
+      if (!stopped && repeating(loop, c, typeof result === "object" && result ? result.text : result)) looping = true;
     }
     if (!stopped) deliverPending();              // (what you added while it worked: read with the tools' results)
     saveChat();
     if (stopped) break;
+    if (looping && $("wsloop").checked) { showLooping(loop.at(-1)); break; }
     // Tool rounds per reply (0.9.10.1; Settings): 25 as before, 50, 100 or no limit
     const maxRounds = +$("wsrounds").value;
     if (maxRounds > 0 && round >= maxRounds - 1) { addMsg("error", `⚠ Stopped after ${maxRounds} rounds of tool use (Settings: Tool rounds per reply). Send a message to let the model continue.`); break; }
@@ -2326,6 +2333,42 @@ function recallLine(items) {
     d.appendChild(p);
   }
   return d;
+}
+// A model going round in circles (0.9.12): the same tool call, nearly word for word, with nearly the same result,
+// six times in a row. (A run of 40 commands that all printed a tool's help text, each with a longer filter on it.)
+// Changes count only when they fail: changing the same file again and again is usually progress.
+const loopWords = t => new Set(String(t || "").toLowerCase().slice(0, 4000).replace(/[0-9]+/g, " ").split(/[^a-z_]+/).filter(w => w.length > 1));
+const loopLike = (a, b) => { let n = 0; for (const w of a) if (b.has(w)) ++n; const u = a.size + b.size - n; return u ? n / u : 1; };
+function repeating(loop, call, result) {
+  const res = String(result ?? "");
+  if ((call.name === "write_file" || call.name === "edit_file") && !res.startsWith("Error")) { loop.length = 0; return false; }
+  const cur = { name: call.name, args: loopWords(JSON.stringify(call.arguments || {})), res: loopWords(res), shown: call };
+  const prev = loop.at(-1);
+  if (prev && (prev.name !== cur.name || loopLike(prev.args, cur.args) < 0.5 || loopLike(prev.res, cur.res) < 0.5)) loop.length = 0;
+  loop.push(cur);
+  return loop.length >= 6;
+}
+function showLooping(last) {
+  const d = addMsg("note", "");
+  d.classList.add("fullcard");
+  d.style.whiteSpace = "normal";
+  const what = last?.name === "run_command" ? "command" : "tool call";
+  d.innerHTML = `<b>Paused: the model ran nearly the same ${what} six times in a row and got nearly the same result each time.</b>
+<div class="help">It may be stuck. Tell it so and it usually tries another way, or let it carry on if it's making progress. You can also write it a hint below. (Settings: Pause when the model repeats itself.)</div>
+<div class="row"><button class="tiny" data-a="tell">Tell it it's repeating</button> <button class="tiny ghost" data-a="go">Let it carry on</button></div>`;
+  d.querySelector('[data-a="tell"]').onclick = () => {
+    if (busy) return;
+    d.remove();
+    const note = "Told the model it was repeating itself.";
+    addMsg("note", note);
+    history.push({ role: "user", auto: true, shown: note, time: Date.now(),
+                   content: "You have run nearly the same " + what + " six times in a row and got nearly the same result each time, so " +
+                            "it isn't getting you closer. Stop and think: say what you are trying to find out, whether this tool can " +
+                            "tell you that at all, and then try a different approach." });
+    saveChat(); runTurn();
+  };
+  d.querySelector('[data-a="go"]').onclick = () => { if (busy) return; d.remove(); runTurn(); };
+  $("messages").scrollTop = $("messages").scrollHeight;
 }
 function showContextFull(why) {
   const ctx = info ? info.ctx.toLocaleString() : "";
@@ -3696,6 +3739,8 @@ $("thinksel").onchange = async () => {
 $("picdetail").onchange = () => { try { localStorage.setItem("tierlm.picdetail", $("picdetail").value); } catch (e) {} };
 $("thinkmax").onchange = () => { try { localStorage.setItem("tierlm.thinkmax", $("thinkmax").value); } catch (e) {} };
 $("wsrounds").onchange = () => { try { localStorage.setItem("tierlm.wsrounds", $("wsrounds").value); } catch (e) {} };
+try { $("wsloop").checked = localStorage.getItem("tierlm.wsloop") !== "0"; } catch (e) {}
+$("wsloop").onchange = () => { try { localStorage.setItem("tierlm.wsloop", $("wsloop").checked ? "1" : "0"); } catch (e) {} };
 
 // ---------- workspace: a folder the model can read, and change with your approval ----------
 // Each chat has its own folder (or none): it's saved with the chat, switching chats switches to it, and a new chat
@@ -3729,7 +3774,7 @@ const wsHeaders = { "Content-Type": "application/json", "X-Tierlm-Workspace": "1
 const wsOn = () => ws.available && ws.exists && $("wson").checked;
 async function loadWorkspace() {
   try { ws = await (await api("/api/workspace")).json(); } catch (e) { ws = { available: false }; }
-  $("wsrow").hidden = $("wshelp").hidden = $("wscmdrow").hidden = $("wssandrow").hidden = $("wsshotrow").hidden = $("wsroundsrow").hidden = !ws.available;
+  $("wsrow").hidden = $("wshelp").hidden = $("wscmdrow").hidden = $("wssandrow").hidden = $("wsshotrow").hidden = $("wsroundsrow").hidden = $("wslooprow").hidden = !ws.available;
   $("wsfolder").textContent = ws.folder || "No folder chosen";
   $("wsfolder").title = ws.folder || "";
   $("wson").disabled = !ws.folder || !ws.exists;
