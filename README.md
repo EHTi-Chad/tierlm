@@ -42,8 +42,13 @@ Thinking off, measured on finished replies of up to 500 tokens of C++. Next for 
 
 ### New in 0.9.11.1: the context meter stays put
 
-- The Context meter no longer drops to 0 while the model thinks or writes a tool call. Only the meter was wrong: the
-  model's context was never affected. The engine is 0.9.11's, so its speeds are 0.9.11's.
+- The Context meter no longer drops to 0 while the model thinks or writes a tool call. Only the meter was wrong there.
+- **Keep going** keeps the reply it continues. With the context full, a long prompt and a long reply cut off at the
+  limit used to be archived together, so the model was asked to continue a reply it couldn't see (and the meter fell
+  to almost nothing). Long earlier messages are now shortened first, keeping their start and end; the reply keeps
+  mostly its end; and the oldest messages are archived only if it still doesn't fit.
+
+The engine is 0.9.11's, so its speeds are 0.9.11's.
 
 ### New in 0.9.11: DFlash 2 drafters, a page that can't slow the model, safer memory on 32 GB PCs
 
