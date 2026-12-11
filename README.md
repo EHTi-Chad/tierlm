@@ -40,6 +40,11 @@ experts. tierlm runs Unsloth's files and llama.cpp's layout (`inkling2_loop`), w
 
 Thinking off, measured on finished replies of up to 500 tokens of C++. Next for both: reading images.
 
+### New in 0.9.11.1: the context meter stays put
+
+- The Context meter no longer drops to 0 while the model thinks or writes a tool call. Only the meter was wrong: the
+  model's context was never affected. The engine is 0.9.11's, so its speeds are 0.9.11's.
+
 ### New in 0.9.11: DFlash 2 drafters, a page that can't slow the model, safer memory on 32 GB PCs
 
 - **DFlash 2 speculative decoding** for Qwen4-35B-A3B: a small separate drafter (RadixArk's, 790 MB, Apache 2.0)
