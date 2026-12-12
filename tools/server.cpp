@@ -2721,6 +2721,16 @@ int main(int argc, char** argv) {
     });
 
     // Change the models folder. Saved for next time.
+    // Where downloads go (0.9.12): the models folder chosen on the setup screen, or tierlm's own when there's none.
+    auto dl_root = [&]() -> fs::path {
+        std::string m;
+        { std::lock_guard<std::recursive_mutex> sl(settings_mu); m = a.models; }
+        std::error_code ec;
+        const fs::path p = fs::u8path(m);
+        if (!m.empty() && fs::is_directory(p, ec)) return fs::absolute(p, ec).lexically_normal();
+        return own_models;
+    };
+
     svr.Post("/api/folder", [&](const httplib::Request& req, httplib::Response& res) {
         json body = json::parse(req.body, nullptr, false);
         if (body.is_discarded()) { res.status = 400; res.set_content(dump({{"error", "bad request"}}), "application/json; charset=utf-8"); return; }
@@ -2736,8 +2746,8 @@ int main(int argc, char** argv) {
                 res.set_content(dump({{"error", "folder not found: " + f}}), "application/json; charset=utf-8");
                 return;
             }
+            std::lock_guard<std::recursive_mutex> sl(settings_mu);  // (downloads read it under this lock: dl_root)
             a.models = fs::absolute(fs::u8path(f), ec).make_preferred().u8string();
-            std::lock_guard<std::recursive_mutex> sl(settings_mu);
             settings["models_folder"] = a.models;
         }
         std::lock_guard<std::recursive_mutex> sl(settings_mu);
@@ -6211,6 +6221,7 @@ int main(int argc, char** argv) {
     // the page loads it. POST starts it (this computer only); GET says how it's going.
     static download::Status dl;
     static std::mutex dl_mu;
+    static fs::path dl_dir;                                              // (under dl_mu) where it's going
     static const char* kNomicUrl = "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q8_0.gguf";
     static const char* kNomicFile = "nomic-embed-text-v1.5.Q8_0.gguf";
     svr.Get("/api/embed/download", [&](const httplib::Request&, httplib::Response& res) {
@@ -6218,7 +6229,7 @@ int main(int argc, char** argv) {
         long long bytes = dl.bytes;
         if (dl.state == "downloading") {
             std::error_code ec;
-            const auto n = fs::file_size(own_models / (std::string(kNomicFile) + ".part"), ec);
+            const auto n = fs::file_size(dl_dir / (std::string(kNomicFile) + ".part"), ec);
             if (!ec) bytes = (long long)n;
         }
         res.set_content(dump({{"state", dl.state}, {"bytes", bytes}, {"total", (long long)dl.total}, {"error", dl.error},
@@ -6231,16 +6242,16 @@ int main(int argc, char** argv) {
             if (dl.running) { res.set_content(dump({{"state", dl.state}}), "application/json; charset=utf-8"); return; }
             dl.running = true; dl.state = "downloading"; dl.error.clear(); dl.file.clear(); dl.bytes = 0; dl.total = 0;
         }
-        const fs::path dir = own_models;                                 // downloads: always tierlm's own folder
-        // Already in tierlm's own models folder: use that one. (A copy elsewhere, such as LM Studio's, isn't used:
-        // tierlm keeps its own, so it doesn't depend on another app's files.)
+        const fs::path dir = dl_root();                                  // downloads: the models folder chosen (0.9.12)
+        { std::lock_guard<std::mutex> lk(dl_mu); dl_dir = dir; }
+        // Already in tierlm's own models folder or the one chosen: use that one.
         {
             bool exists = false;
             std::string found;
             for (const auto& m : scan_models(exists)) {
                 std::string f = m.value("file", std::string()), low = f;
                 for (char& ch : low) ch = (char)std::tolower((unsigned char)ch);
-                if (low.rfind("nomic-embed-text-v1.5", 0) == 0 && m.value("embedding", false) && m.value("own", false)) { found = m.value("id", std::string()); break; }
+                if (low.rfind("nomic-embed-text-v1.5", 0) == 0 && m.value("embedding", false)) { found = m.value("id", std::string()); break; }
             }
             if (!found.empty()) {
                 std::lock_guard<std::mutex> lk(dl_mu);
@@ -6528,13 +6539,29 @@ int main(int argc, char** argv) {
         // Laid out as models\<publisher>\<model>\ (0.9.10): the repo's name without "-GGUF", its quants as the repo
         // has them, its vision files in mmproj\ and its draft files in MTP\ (where tierlm looks for them). A folder
         // an earlier version made (with -GGUF) is kept using, so a paused download continues.
-        fs::path folder = own_models / fs::u8path(id);                   // always tierlm's own folder
+        // (0.9.12) Into the models folder chosen on the setup screen (G:\Models, say), so everything is in one place;
+        // tierlm's own folder only when none is chosen or it's gone. A download paused in tierlm's own folder by an
+        // earlier version continues there.
+        fs::path folder;
         {
             std::string nm = id.substr(id.find('/') + 1);
             for (const char* suf : { "-GGUF", "_GGUF", "-gguf", "_gguf", ".GGUF", ".gguf" })
                 if (nm.size() > std::strlen(suf) + 1 && nm.compare(nm.size() - std::strlen(suf), std::string::npos, suf) == 0) { nm.resize(nm.size() - std::strlen(suf)); break; }
+            auto place = [&](const fs::path& root) {
+                std::error_code ec0;
+                const fs::path old_style = root / fs::u8path(id);
+                return fs::exists(old_style, ec0) ? old_style : root / fs::u8path(id.substr(0, id.find('/'))) / fs::u8path(nm);
+            };
+            const fs::path root = dl_root();
+            folder = place(root);
             std::error_code ec0;
-            if (!fs::exists(folder, ec0)) folder = own_models / fs::u8path(id.substr(0, id.find('/'))) / fs::u8path(nm);
+            if (!fs::equivalent(root, own_models, ec0) && !fs::exists(folder, ec0)) {
+                const fs::path own = place(own_models);
+                bool paused = false;
+                for (const auto& de : fs::recursive_directory_iterator(own, fs::directory_options::skip_permission_denied, ec0))
+                    if (de.path().extension() == ".part") { paused = true; break; }
+                if (paused) folder = own;
+            }
         }
         // (0.9.11) "beside": a model this download is for, such as a DFlash 2 drafter (config.json and
         // model.safetensors) for Qwen4: into a DFlash2 folder next to the model's own folder (next to its quant's

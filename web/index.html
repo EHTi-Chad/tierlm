@@ -4095,7 +4095,7 @@ async function hfShowRepo(id) {
       });
       h += `</div>`;
     }
-    h += `<div class="caption">Sizes are the weights; the context (set when you load) takes some VRAM or RAM on top. Files go into tierlm's own models folder, in models\\${esc2(id.replace("/", "\\"))}, and are listed whichever folder you browse.</div>`;
+    h += `<div class="caption">Sizes are the weights; the context (set when you load) takes some VRAM or RAM on top. Files go into your models folder${md && md.folder ? " (" + esc2(md.folder) + ")" : ""}, in ${esc2(id.split("/")[0] + "\\" + id.split("/").slice(1).join("/").replace(/[-_.]gguf$/i, ""))}.</div>`;
     pane.innerHTML = h + `</div>`;
     pane.querySelectorAll("button[data-q]").forEach(b => b.onclick = () => {
       const q = quants[+b.dataset.q];
