@@ -495,6 +495,21 @@ window.FIT = (() => {
   #setup h1 { font-size: 24px; margin: 4px 0 2px; letter-spacing: -.3px; }
   #setup .lead { color: var(--muted); margin: 0 0 18px; }
   #setup .card { margin-bottom: 14px; }
+  /* Get started (0.9.12): a short walkthrough for first-time users, beside the setup screen's sections */
+  #setup .titlerow { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  #setup .titlerow h1 { margin-right: auto; }
+  #guide { position: fixed; right: 16px; bottom: 16px; width: min(380px, calc(100vw - 32px)); z-index: 60; background: var(--panel);
+           border: 1px solid var(--accent); border-radius: var(--radius); box-shadow: 0 8px 28px rgba(0,0,0,.25); padding: 14px 16px 12px; }
+  #guide h3 { margin: 0 0 6px; font-size: 15px; }
+  #guide .gstep { color: var(--faint); font-size: 12px; margin-bottom: 2px; }
+  #guide .gbody { font-size: 13.5px; line-height: 1.5; }
+  #guide .gbody p { margin: 0 0 8px; }
+  #guide .gbody ul { margin: 0 0 8px; padding-left: 18px; }
+  #guide .gnav { display: flex; gap: 8px; align-items: center; margin-top: 6px; flex-wrap: wrap; }
+  #guide .gnav .grow { margin-left: auto; }
+  #guide .gx { position: absolute; top: 6px; right: 8px; background: none; border: 0; color: var(--muted); font-size: 18px; cursor: pointer; padding: 2px 6px; }
+  .guidehi { outline: 2px solid var(--accent); outline-offset: 3px; }
+  @media (max-width: 640px) { #guide { left: 16px; right: 16px; width: auto; } }
   #setup .card h2 { font-size: 12.5px; }
   .choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
   .choice { position: relative; display: block; border: 1.5px solid var(--line); border-radius: 10px; padding: 11px 12px 11px 38px; cursor: pointer; background: var(--panel); }
@@ -706,8 +721,17 @@ window.FIT = (() => {
   <button class="tiny" id="setupbtn" hidden>Change setup</button>
 </header>
 
+<div id="guide" hidden role="dialog" aria-labelledby="gtitle">
+  <button class="gx" id="gclose" title="Close the walkthrough" aria-label="Close">×</button>
+  <div class="gstep" id="gstep"></div>
+  <h3 id="gtitle"></h3>
+  <div class="gbody" id="gbody"></div>
+  <div class="gnav"><button class="tiny" id="gback">Back</button><span class="grow"></span><button class="tiny primary" id="gnext">Next</button></div>
+</div>
+
 <main id="setup" hidden>
-  <h1>Set up tierlm</h1>
+  <div class="titlerow"><h1>Set up tierlm</h1>
+    <button class="tiny" id="gsbtn" title="A short walkthrough: your hardware, a model, settings, and your first message">New here? Get started</button></div>
   <p class="lead">tierlm finds your hardware and places the model for you: GPU first, then CPU; VRAM first, then RAM, then SSD.</p>
   <div id="warnings"></div>
 
@@ -2903,6 +2927,7 @@ async function loadSetup() {
   applySaved();
   renderWarnings();
   renderSetup();
+  if (!gSeen() && !info && !md.last_model && $("guide").hidden) { gStep = 0; gShow(); }   // (Get started: once, on a first setup)
 }
 // Settings are remembered per model (by the server, in tierlm-settings.json).
 // The last Find the fastest settings for the picked model: its results, when, with which tierlm and on what PC.
@@ -3289,6 +3314,90 @@ function renderSetup() {
   $("loadbtn").disabled = $("tunebtn").disabled = !selModel || !p.dev;
 }
 // ⋯ menu
+// ---- Get started (0.9.12): a walkthrough for first-time users, step by step beside the setup screen's sections ----
+// It only points at the controls and fills in a starting point; the user clicks Get models, picks the model and
+// loads. Opens by itself once, the first time tierlm is set up (no model loaded before); "New here? Get started" anytime.
+let gStep = 0;
+const gSeen = () => { try { return localStorage.getItem("tierlm.guideSeen") === "1"; } catch (e) { return false; } };
+const gMark = () => { try { localStorage.setItem("tierlm.guideSeen", "1"); } catch (e) {} };
+const gSec = id => { const el = $(id); return el ? el.closest("section") : null; };
+function gHardware() {
+  const gpu = bestGpu(), cpu = cpuDev();
+  return { gpu, vram: gpu ? gpu.total : 0, ram: cpu ? cpu.total : 0, igpu: gpu && gpu.type === "igpu" };
+}
+// A first model to download, by what the PC has (the card's VRAM, and VRAM and RAM together for a model that runs
+// partly in RAM). Names as Get models finds them on Hugging Face.
+function gSuggest() {
+  const h = gHardware(), vramGB = h.igpu ? 0 : h.vram / 1e9, allGB = (h.igpu ? 0 : h.vram) / 1e9 + h.ram / 1e9;
+  if (vramGB >= 12 && allGB >= 40) return { q: "Qwen4-35B-A3B", file: "UD-Q4_K_M (about 33 GB, a third of it a word table read from the drive as needed)", why: "a strong all-round model; what doesn't fit on your card runs from RAM, and it stays fast" };
+  if (allGB >= 36) return { q: "Qwen3.6-35B-A3B", file: "UD-Q4_K_XL (about 22 GB)", why: "a strong all-round model that runs well with part of it in RAM" };
+  return { q: "Gemma-4-E4B", file: "Q4_K_M (about 5 GB)", why: "small and quick, a good first model for this PC" };
+}
+function gSteps() {
+  const h = gHardware(), sup = models.filter(m => m.supported), sg = gSuggest();
+  const card = h.gpu ? `<b>${esc(h.gpu.description || h.gpu.name || "your graphics card")}</b>` : "";
+  const steps = [];
+  steps.push({ t: "Welcome to tierlm", el: null, h:
+    `<p>tierlm runs AI models on this PC: nothing is sent anywhere. Getting your first chat going takes four steps:</p>
+     <ul><li>check your hardware</li><li>get or pick a model</li><li>choose starting settings</li><li>load it and say hello</li></ul>
+     <p>You can close this at any time and open it again with <b>New here? Get started</b>.</p>` });
+  steps.push({ t: "Your hardware", el: gSec("devlist"), h: h.gpu && !h.igpu
+    ? `<p>tierlm found ${card} with ${fmtGB(h.vram)} of its own memory (VRAM), and ${fmtGB(h.ram)} of system RAM.</p>
+       <p>The model goes on the graphics card first. A model bigger than the card still runs: the rest goes in RAM, and tierlm keeps the parts the conversation uses most on the card.</p>`
+    : h.gpu
+    ? `<p>tierlm found ${card}, graphics built into the processor, and ${fmtGB(h.ram)} of RAM. It shares the PC's memory, so smaller models are the comfortable choice here.</p>`
+    : `<p>No graphics card was found, so the processor runs the model, with ${fmtGB(h.ram)} of RAM. That works, more slowly: small models are the best fit.</p>` });
+  steps.push({ t: sup.length ? "Pick a model" : "Get a model", el: gSec("modellist"), h: sup.length
+    ? `<p>You have ${sup.length === 1 ? "a model" : sup.length + " models"} tierlm can run. Click one to pick it${selModel ? `: <b>${esc(selModel.name || selModel.file)}</b> is picked now` : ""}.</p>
+       <p>Have models somewhere else, LM Studio's folder for example? Use <b>Change folder…</b>; tierlm reads the same <b>.gguf</b> files.</p>
+       <p>Want another? <b>Get models…</b> searches Hugging Face. For this PC: <b>${sg.q}</b>, ${sg.file}: ${sg.why}.</p>`
+    : `<p>tierlm reads models in the <b>.gguf</b> format. Click <b>Get models…</b> and search for <b>${sg.q}</b>; the file to pick is ${sg.file}. It's ${sg.why}.</p>
+       <p>Already have models, in LM Studio's folder for example? Use <b>Change folder…</b> to point tierlm at them instead.</p>
+       <p>When the download finishes, it shows up in this list.</p>`,
+    act: sup.length ? null : { label: "Open Get models", fn: () => $("getmodels").click() } });
+  steps.push({ t: "Starting settings", el: gSec("ctxsel"), h:
+    `<p>The defaults are fine. Two worth knowing:</p>
+     <ul><li><b>Context length</b>: how much of the conversation the model remembers. 32K is a good start; longer uses more memory and leaves less of the model on the card.</li>
+     <li><b>Context memory precision</b>: 8-bit halves that memory at practically the same quality.</li></ul>
+     <p>The bars under your hardware show where everything will go as you change them.</p>`,
+    act: selModel ? { label: "Use 32K and 8-bit", fn: () => {
+      const want = Math.min(32768, ctxCustomMax || 32768);
+      if ([...$("ctxsel").options].some(o => +o.value === want)) $("ctxsel").value = String(want);
+      $("kvsel").value = "q8_0"; $("kvsel").onchange(); $("ctxsel").value = String(want); syncCtxCustom(); renderSetup();
+    } } : null });
+  steps.push({ t: "Load it", el: gSec("loadbtn"), h:
+    `<p>Click <b>Load and start chatting</b>. The first load reads the whole model from the drive, so it can take a minute or two; later loads are quicker.</p>
+     <p>Optional: <b>Find the fastest settings</b> tries a few settings on this PC and keeps the fastest. It takes a few minutes, once per model.</p>`,
+    act: selModel ? { label: "Load and start chatting", fn: () => $("loadbtn").click() } : null });
+  steps.push({ t: "Say hello", el: null, h:
+    `<p>Once it's loaded, type a message at the bottom of the chat and press Enter.</p>
+     <p>Under each reply you'll see how fast it went. <b>⋯ → Copy specs</b> copies a one-line summary of your PC, the model and its speed, handy when asking for help or comparing.</p>
+     <p>To change model or settings later, use <b>Change setup</b> at the top.</p>` });
+  return steps;
+}
+function gShow() {
+  const steps = gSteps();
+  gStep = Math.max(0, Math.min(gStep, steps.length - 1));
+  const s = steps[gStep];
+  document.querySelectorAll(".guidehi").forEach(e => e.classList.remove("guidehi"));
+  if (s.el && !$("setup").hidden) { s.el.classList.add("guidehi"); s.el.scrollIntoView({ behavior: "smooth", block: "center" }); }
+  $("gstep").textContent = `Step ${gStep + 1} of ${steps.length}`;
+  $("gtitle").textContent = s.t;
+  $("gbody").innerHTML = s.h;
+  if (s.act) {
+    const b = document.createElement("button"); b.className = "tiny"; b.textContent = s.act.label;
+    b.onclick = () => { s.act.fn(); if (s.act.label !== "Open Get models") { gStep++; gShow(); } };
+    $("gbody").appendChild(b);
+  }
+  $("gback").disabled = gStep === 0;
+  $("gnext").textContent = gStep === steps.length - 1 ? "Done" : "Next";
+  $("guide").hidden = false;
+}
+function gClose() { $("guide").hidden = true; document.querySelectorAll(".guidehi").forEach(e => e.classList.remove("guidehi")); gMark(); }
+$("gsbtn").onclick = () => { gStep = 0; gShow(); };
+$("gclose").onclick = gClose;
+$("gback").onclick = () => { gStep--; gShow(); };
+$("gnext").onclick = () => { if ($("gnext").textContent === "Done") gClose(); else { gStep++; gShow(); } };
 function closeMenu() { $("mmenu").hidden = true; }
 $("mbtn").onclick = e => { e.stopPropagation(); $("mmenu").hidden = !$("mmenu").hidden; };
 document.addEventListener("click", e => { if (!$("mmenu").hidden && !$("mmenu").contains(e.target)) closeMenu(); });
