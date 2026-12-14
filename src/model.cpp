@@ -2164,17 +2164,22 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     // batch of Flash-Next spent 3 s copying its 28 GB of RAM experts). Only with room to spare (pinned memory can't
     // be paged out: Windows needs what's left), and ggml falls back to ordinary memory if pinning fails.
     // TIERLM_PIN_WEIGHTS=0: never, =1: whenever there's a CUDA GPU.
+    // a dedicated (not integrated) GPU on Vulkan: AMD's and Intel's cards, NVIDIA's when chosen as Vulkan
+    const bool vk_gpu = G > 0 && std::strncmp(ggml_backend_dev_name(ggml_backend_get_device(m->gpus_[0])), "Vulkan", 6) == 0 &&
+                        !m->integrated_gpu();
     ggml_backend_buffer_type_t pin_buft = nullptr;
     {
         const char* e = std::getenv("TIERLM_PIN_WEIGHTS");
         ggml_backend_dev_t gd = G > 0 ? ggml_backend_get_device(m->gpus_[0]) : nullptr;
         const bool cuda = gd && std::strncmp(ggml_backend_dev_name(gd), "CUDA", 4) == 0;
-        // (0.9.12, testing: Vulkan's pinned host memory with TIERLM_PIN_WEIGHTS=1, so the card can take the RAM
-        // experts' prompt work there too; not by default until measured)
+        // (0.9.12) Vulkan's pinned host memory too, on a dedicated card, so the card takes the RAM experts' prompt
+        // work there as well: an RTX 5090 on Vulkan, capped like a 16 GB card, Qwen4 IQ3_XXS at 256K, 512-token
+        // batches: 2,900 tok/s against 1,786 unpinned, replies the same (68). Not with 2,048-token batches there:
+        // their working memory took 4 expert layers off the card and replies fell to 60 (see the batch, below).
         const bool vk = gd && std::strncmp(ggml_backend_dev_name(gd), "Vulkan", 6) == 0;
         const bool room = m->place_.ram_free >= m->place_.ram_need + ((uint64_t)8 << 30);
         const bool want = e ? std::strcmp(e, "0") != 0 && (cuda || (vk && !m->integrated_gpu() && !on_cpu.empty()))
-                            : cuda && room && !on_cpu.empty() && !m->integrated_gpu();
+                            : (cuda || vk) && room && !on_cpu.empty() && !m->integrated_gpu();
         if (want) pin_buft = ggml_backend_dev_host_buffer_type(gd);
         // Too little RAM to pin them (the RTX 5080 PC with 31 GB, Qwen3.8-27B Q8_0: 15.9 GB of layers in RAM), a layer
         // split still lends its RAM layers' prompt work to the card (pin_cpu_layers): the copies come from ordinary
@@ -2244,12 +2249,15 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
                 std::strcmp(ggml_backend_buffer_name(m->wbufs_.back()), ggml_backend_buft_name(pin_buft)) != 0 ? 0 : m->place_.cpu_weights - before;
             std::fprintf(stderr, "RAM: %.1f GB of weights %s\n", (m->place_.cpu_weights - before) / 1e9,
                          m->place_.pinned_weights ? "pinned" : "in ordinary memory (pinning failed)");
-            if (!m->place_.pinned_weights && m->place_.mode == "layers" && G == 1) m->lend_plain_ = !std::getenv("TIERLM_LEND") || std::strcmp(std::getenv("TIERLM_LEND"), "0") != 0;
+            if (!m->place_.pinned_weights && m->place_.mode == "layers" && G == 1 && !vk_gpu) m->lend_plain_ = !std::getenv("TIERLM_LEND") || std::strcmp(std::getenv("TIERLM_LEND"), "0") != 0;
             on_cpu.clear();
             // Prompt batch size "auto" (0): 2,048 when the RAM weights are pinned, so a long prompt goes in batches big
             // enough for the GPU to take over their work (from cold_offload_min_ tokens); 256 otherwise.
-            if (opt.batch <= 0 && m->place_.pinned_weights > 0 && !hp.ink) m->batch_ = std::min(2048, std::max(256, max_ctx));   // (Inkling 2: see batch_span_)
+            if (opt.batch <= 0 && m->place_.pinned_weights > 0 && !hp.ink) m->batch_ = std::min(vk_gpu ? 512 : 2048, std::max(256, max_ctx));   // (Inkling 2: see batch_span_)
         }
+        // (0.9.12) On a dedicated Vulkan card, prompts go in batches of 512 rather than 256 either way: the same
+        // working memory there and the same replies, prompts read 80% faster (1,786 tok/s against 980, as above)
+        if (opt.batch <= 0 && vk_gpu && !hp.ink) m->batch_ = std::max(m->batch_, std::min(512, std::max(256, max_ctx)));
         alloc(cpu_buft, on_cpu, m->place_.cpu_weights);
         // (lend_plain_, above: the same prompt batches as pinned weights, so the RAM layers are copied over fewer times)
         if (m->lend_plain_ && opt.batch <= 0 && !hp.ink) m->batch_ = std::min(2048, std::max(256, max_ctx));
