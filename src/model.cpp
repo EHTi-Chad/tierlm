@@ -141,6 +141,7 @@ Model::~Model() {
     for (auto* b : wbufs_) if (b) ggml_backend_buffer_free(b);
     release_kept_ram(kept_ram_);
     if (pack_views_) ggml_free(pack_views_);
+    if (join_ctx_) ggml_free(join_ctx_);
     if (wctx_) ggml_free(wctx_);
     for (auto* b : gpus_) if (b && b != cpu_) ggml_backend_free(b);
     if (cpu_) { forget_cpu_backend(cpu_); ggml_backend_free(cpu_); }
@@ -3123,6 +3124,32 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
             m->hc_pre_ = true;
         }
     }
+    // (0.9.12) The shared expert's gate and up weights, on a GPU engine other than CUDA: when the file puts them one
+    // after the other and they landed so in the same buffer (Qwen3.5 to Qwen4's do), a header over both, so one
+    // product makes both (40 fewer GPU steps a token for Qwen4-35B-A3B on Vulkan). Nothing is copied: no more memory.
+    // TIERLM_JOIN_SHEXP=0: never. CUDA has its own gate/up fusion.
+    if (!m->gpus_.empty() && !m->strided_views_ok() &&
+        !(std::getenv("TIERLM_JOIN_SHEXP") && !std::strcmp(std::getenv("TIERLM_JOIN_SHEXP"), "0"))) {
+        int joined = 0;
+        for (Layer& L : m->layers_) {
+            ggml_tensor *g = L.gate_s, *u = L.up_s;
+            if (!g || !u || !g->buffer || g->buffer != u->buffer || ggml_backend_buffer_is_host(g->buffer) || g->type != u->type ||
+                g->ne[0] != u->ne[0] || g->ne[1] != u->ne[1] || g->ne[2] != 1 || u->ne[2] != 1 ||
+                !ggml_is_contiguous(g) || !ggml_is_contiguous(u) || (char*)u->data != (char*)g->data + ggml_nbytes(g)) continue;
+            if (!m->join_ctx_) {
+                ggml_init_params ip{ ggml_tensor_overhead() * (size_t)(m->layers_.size() + 4), nullptr, true };
+                m->join_ctx_ = ggml_init(ip);
+                if (!m->join_ctx_) break;
+            }
+            ggml_tensor* j = ggml_new_tensor_2d(m->join_ctx_, g->type, g->ne[0], 2 * g->ne[1]);
+            j->buffer = g->buffer;
+            j->data = g->data;
+            ggml_format_name(j, "%s+up", ggml_get_name(g));
+            L.gate_up_sj = j;
+            ++joined;
+        }
+        if (joined && std::getenv("TIERLM_PROFILE")) std::fprintf(stderr, "shared experts: gate and up as one tensor in %d layers\n", joined);
+    }
     if (hp.looped()) {
         // A looped model: the later passes' caches (see Model::loop_slots_). Each slot repeats a loop layer: the same
         // kind (sliding or full, attention or DeltaNet) and device; only its cache and running memories are its own.
@@ -4651,6 +4678,11 @@ ggml_tensor* Model::ffn_block(ggml_context* c, Graph& g, const Layer& L, ggml_te
         ggml_tensor* sh_early = nullptr;                                     // the shared expert, if made before the RAM experts
         auto shared_expert = [&]() {
             if (!L.gate_s) return ggml_mul_mat(c, L.down_s, ggml_sqr(c, ggml_relu(c, ggml_mul_mat(c, L.up_s, h))));   // Nemotron
+            if (L.gate_up_sj && !(hp.dsv4 && hp.d4_clamp_s[L.index] > 0)) {      // (see Layer::gate_up_sj)
+                ggml_tensor* sh = ggml_mul_mat(c, L.down_s, ggml_swiglu(c, ggml_mul_mat(c, L.gate_up_sj, h)));
+                if (L.gate_inp_s) sh = ggml_mul(c, sh, ggml_sigmoid(c, ggml_mul_mat(c, L.gate_inp_s, h)));
+                return sh;
+            }
             ggml_tensor *sg = ggml_mul_mat(c, L.gate_s, h), *su = ggml_mul_mat(c, L.up_s, h);
             if (hp.dsv4 && hp.d4_clamp_s[L.index] > 0) {
                 const float lim = hp.d4_clamp_s[L.index];

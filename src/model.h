@@ -719,6 +719,9 @@ private:
         bool cold_mapped = false;                // the RAM part is the file's whole expert tensor (see load: RAM short)
         int stream_turn = -1;                    // streamed prompt batches: 0 when this layer is streamed (see Stream::visits)
         ggml_tensor *up_s = nullptr, *gate_s = nullptr, *down_s = nullptr, *gate_inp_s = nullptr;   // shared expert
+        // (0.9.12, not CUDA) gate_s and up_s as one tensor, when they lie one after the other in the same buffer
+        // (a header over their memory, no copy): one product for both, then the GLU on its halves
+        ggml_tensor *gate_up_sj = nullptr;
         ggml_tensor *k_cache = nullptr, *v_cache = nullptr;   // [head_dim, n_head_kv, max_ctx]
         // Hybrid models: Gated DeltaNet layer
         bool recurrent = false;
@@ -777,7 +780,8 @@ private:
     ggml_backend* cpu_ = nullptr;                // fallback for ops the device can't run
     ggml_backend_sched* sched_ = nullptr;
     ggml_context* wctx_ = nullptr;               // weight tensor descriptors
-    ggml_context* pack_views_ = nullptr;         // views of tensors packed at load (Inkling 2), as the file's tensors
+    ggml_context* pack_views_ = nullptr;
+    ggml_context* join_ctx_ = nullptr;           // headers over neighbouring tensors joined at load (Layer::gate_up_sj)         // views of tensors packed at load (Inkling 2), as the file's tensors
     ggml_context* kvctx_ = nullptr;              // KV cache tensor descriptors
     std::vector<ggml_backend_buffer*> wbufs_;    // weight memory: one buffer in VRAM, one in system RAM
     std::vector<SsdPrefetch> ssd_pf_;            // per layer (sized at load, so Layer::ssd pointers stay valid)
