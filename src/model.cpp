@@ -264,7 +264,10 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     const std::string engine = engine_for(opt.device);
     const std::string key = "v5 " + std::to_string(opt.max_ctx) + " " + std::to_string(opt.batch) + " " + std::to_string(opt.parallel) + " " +
                             opt.split_mode + (opt.expert_usage.empty() ? "" : "+hot") + (opt.live_hot ? "+live" : "") +
-                            (engine.empty() || engine == "CUDA" ? "" : " " + engine) + " ";
+                            (engine.empty() || engine == "CUDA" ? "" : " " + engine) +
+                            // (0.9.12: with a DFlash drafter, its working memory: its own note, so turning it off
+                            // gives its VRAM back to experts at once; CUDA notes with no drafter keep their key)
+                            (opt.mtp && opt.dflash ? " +dflash" : "") + " ";
     // "min <key>": the least a long prompt was seen to need on this card (see check_room): never kept below
     int floor_mb = 0, key_mb = 0;                                  // (key_mb: what a load before this one measured)
     bool warmed = false;                                           // "ok <key>": a full prompt step fitted (see warm, below)
@@ -367,7 +370,11 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     };
     const int used = m->place_.vram_reserve_mb;
     int need = std::max(need_of(*m), opt.vram_reserve_mb <= 0 ? floor_mb : 0);
-    const bool tight = m->place_.compute_gpu > 0 && need > used + 64 && opt.vram_budget_mb <= 0 && !std::getenv("TIERLM_VRAM_BYTES");
+    // (TIERLM_LIKE_CARD=1, for tests: a VRAM limit set for the load behaves like a card of that size here, so loads
+    // that need different working memory (DFlash's drafter, a 2,048-token batch) are compared as a user's card would
+    // place them; otherwise a limit keeps 512 MB free whatever is needed)
+    static const bool like_card = std::getenv("TIERLM_LIKE_CARD") && std::strcmp(std::getenv("TIERLM_LIKE_CARD"), "0") != 0;
+    const bool tight = m->place_.compute_gpu > 0 && need > used + 64 && (opt.vram_budget_mb <= 0 || like_card) && !std::getenv("TIERLM_VRAM_BYTES");
     // Keeping more free leaves fewer experts in VRAM, so each layer has more in RAM, and the two slots long prompts
     // stream them through (setup_stream) grow with the biggest layer's: about a 24th of what's given up (48 layers).
     if (tight && m->stream_.buf) need += (need - used) / 20;
