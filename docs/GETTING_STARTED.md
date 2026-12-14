@@ -47,9 +47,9 @@ On Linux, or to build it yourself, see [BUILD.md](BUILD.md).
 
 Already running tierlm? **Get models…** (setup screen, GGUF models) searches Hugging Face for you: it shows each
 model's files with how they'd fit this PC (all in VRAM, part in RAM, or with the SSD tier), greys out the kinds of
-model this version doesn't run yet, and downloads the one you pick, with its vision file if it has one, into
-tierlm's own `models` folder. That folder is always listed, even when you browse another one (LM Studio's, say), so
-downloads never end up scattered. Downloads continue where they left off if stopped, and are checked against Hugging Face's checksums.
+model this version doesn't run yet, and downloads the one you pick, with its vision file if it has one, into the
+models folder shown on the setup screen (since 0.9.12; tierlm's own `models` folder if none is chosen). tierlm's own
+folder is always listed too, even when you browse another one (LM Studio's, say). Downloads continue where they left off if stopped, and are checked against Hugging Face's checksums.
 **Open in its own window** gives it a browser window of its own.
 
 Since 0.9.10 downloads are laid out by publisher and model, with each model's extra files in folders of their own:
@@ -92,6 +92,12 @@ that one.
    computer.
 
 ## Step 4: Choose your model
+
+New to it? **New here? Get started** (top right of the setup screen, since 0.9.12) walks you through this step and
+the next in six short steps, and suggests a first model for your PC. It opens by itself the first time.
+
+Using an AI assistant (Claude, Codex, Copilot...)? The [tierlm-setup skill](../skills/tierlm-setup/SKILL.md) teaches it
+to walk you through installing and setting up tierlm, and to help with common problems.
 
 The setup screen shows:
 

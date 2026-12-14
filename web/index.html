@@ -3371,7 +3371,7 @@ function gSteps() {
     act: selModel ? { label: "Load and start chatting", fn: () => $("loadbtn").click() } : null });
   steps.push({ t: "Say hello", el: null, h:
     `<p>Once it's loaded, type a message at the bottom of the chat and press Enter.</p>
-     <p>Under each reply you'll see how fast it went. <b>⋯ → Copy specs</b> copies a one-line summary of your PC, the model and its speed, handy when asking for help or comparing.</p>
+     <p>Under each reply you'll see how fast it went. <b>Copy specs</b> (in <b>Model info</b>) copies a one-line summary of your PC, the model and its speed, handy when asking for help or comparing.</p>
      <p>To change model or settings later, use <b>Change setup</b> at the top.</p>` });
   return steps;
 }
