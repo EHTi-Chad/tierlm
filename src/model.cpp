@@ -2162,8 +2162,12 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         const char* e = std::getenv("TIERLM_PIN_WEIGHTS");
         ggml_backend_dev_t gd = G > 0 ? ggml_backend_get_device(m->gpus_[0]) : nullptr;
         const bool cuda = gd && std::strncmp(ggml_backend_dev_name(gd), "CUDA", 4) == 0;
+        // (0.9.12, testing: Vulkan's pinned host memory with TIERLM_PIN_WEIGHTS=1, so the card can take the RAM
+        // experts' prompt work there too; not by default until measured)
+        const bool vk = gd && std::strncmp(ggml_backend_dev_name(gd), "Vulkan", 6) == 0;
         const bool room = m->place_.ram_free >= m->place_.ram_need + ((uint64_t)8 << 30);
-        const bool want = e ? std::strcmp(e, "0") != 0 && cuda : cuda && room && !on_cpu.empty() && !m->integrated_gpu();
+        const bool want = e ? std::strcmp(e, "0") != 0 && (cuda || (vk && !m->integrated_gpu() && !on_cpu.empty()))
+                            : cuda && room && !on_cpu.empty() && !m->integrated_gpu();
         if (want) pin_buft = ggml_backend_dev_host_buffer_type(gd);
         // Too little RAM to pin them (the RTX 5080 PC with 31 GB, Qwen3.8-27B Q8_0: 15.9 GB of layers in RAM), a layer
         // split still lends its RAM layers' prompt work to the card (pin_cpu_layers): the copies come from ordinary
