@@ -3097,6 +3097,32 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         }
         m->mtp_ = std::make_unique<Layer>(L);
     }
+    // (0.9.12) Stream mixers on Vulkan (and any GPU engine but CUDA): each mixer's norm weights are divided by HC
+    // once here, so the products after the norm come out already divided and their scales by 1/HC are left out
+    // (hc_read, pre). HC is 4 (Qwen4-35B-A3B), so the results are the same bit for bit. CUDA keeps the layout its
+    // fused kernel reads. All or none: only weights in GPU memory, stored as F32; TIERLM_HC_PRESCALE=0: never.
+    if (hp.hc > 0 && !m->gpus_.empty() && !m->strided_views_ok() &&
+        !(std::getenv("TIERLM_HC_PRESCALE") && !std::strcmp(std::getenv("TIERLM_HC_PRESCALE"), "0"))) {
+        std::vector<ggml_tensor*> ws;
+        auto add = [&](ggml_tensor* t) { if (t) ws.push_back(t); };
+        for (Layer& L : m->layers_) { add(L.hc_a_norm); add(L.hc_f_norm); }
+        if (m->mtp_) { add(m->mtp_->hc_a_norm); add(m->mtp_->hc_f_norm); add(m->mtp_->hc_head_norm); }
+        add(m->out_hc_norm_);
+        bool ok = !ws.empty();
+        for (ggml_tensor* t : ws)
+            ok = ok && t->type == GGML_TYPE_F32 && t->buffer && !ggml_backend_buffer_is_host(t->buffer) && !ssd_set.count(t);
+        if (ok) {
+            std::set<ggml_tensor*> done;
+            for (ggml_tensor* t : ws) {
+                if (!done.insert(t).second) continue;
+                std::vector<float> w((size_t)ggml_nelements(t));
+                ggml_backend_tensor_get(t, w.data(), 0, w.size() * 4);
+                for (float& v : w) v /= (float)hp.hc;
+                ggml_backend_tensor_set(t, w.data(), 0, w.size() * 4);
+            }
+            m->hc_pre_ = true;
+        }
+    }
     if (hp.looped()) {
         // A looped model: the later passes' caches (see Model::loop_slots_). Each slot repeats a loop layer: the same
         // kind (sliding or full, attention or DeltaNet) and device; only its cache and running memories are its own.
@@ -4828,16 +4854,17 @@ static bool hc_fused() {
     return on;
 }
 // xn [HC * E, n_tok] (the normed copies), gate the same shape (before its sigmoid) -> [E, n_tok]
-static ggml_tensor* hc_mean(ggml_context* c, ggml_tensor* xn, ggml_tensor* gate, int HC, int E, int64_t n_tok) {
+// (pre: xn is already divided by HC, see Model::hc_pre_)
+static ggml_tensor* hc_mean(ggml_context* c, ggml_tensor* xn, ggml_tensor* gate, int HC, int E, int64_t n_tok, bool pre = false) {
     if (hc_fused())
-        return ggml_dsv4_hc_pre_gated(c, ggml_reshape_3d(c, xn, E, HC, n_tok), ggml_reshape_3d(c, gate, E, HC, n_tok), 1.0f / HC);
+        return ggml_dsv4_hc_pre_gated(c, ggml_reshape_3d(c, xn, E, HC, n_tok), ggml_reshape_3d(c, gate, E, HC, n_tok), pre ? 1.0f : 1.0f / HC);
     ggml_tensor* p = ggml_mul(c, ggml_sigmoid(c, gate), xn);              // [HC * E, n_tok]
     ggml_tensor* s = nullptr;
     for (int k = 0; k < HC; ++k) {
         ggml_tensor* v = ggml_view_2d(c, p, E, n_tok, p->nb[1], (size_t)k * E * ggml_element_size(p));
         s = s ? ggml_add(c, s, v) : v;
     }
-    return ggml_scale(c, s, 1.0f / HC);
+    return pre ? s : ggml_scale(c, s, 1.0f / HC);
 }
 // X [HC * E, n_tok] + y [E, n_tok] into every copy, times that copy's weight inj [HC, n_tok]
 // A stream mixer's down and inject weights kept in one tensor [HC * E, rank + HC] (Qwen4-35B-A3B): its two row ranges
@@ -4892,23 +4919,32 @@ bool Model::strided_views_ok() const {
 // The gates' nodes are put in the graph in one run, product, scale, the sigmoid and its scale, then the silu, which
 // the CUDA engine runs as one kernel for one token (ggml-cuda.cu, TIERLM_CUDA_MIX_GATES): 3 fewer GPU kernels a
 // stream mixer, 243 a token for Qwen4-35B-A3B. TIERLM_HC_MIX_ORDER=0: the order the graph found by itself.
+// (pre, 0.9.12: the mixer's norm weights hold the 1/HC already, so xn comes divided by HC and the scales by 1/HC
+// after its products are left out: 2 fewer GPU steps a mixer on Vulkan, 162 a token for Qwen4-35B-A3B; see
+// Model::hc_pre_. Without the early ordering CUDA's fused kernel wants, the gates' sigmoid and scale sit beside the
+// inject that uses them, where Vulkan runs all three as one.)
 static ggml_tensor* hc_read(ggml_context* c, ggml_tensor* xn, ggml_tensor* down, ggml_tensor* up, ggml_tensor* injw,
-                            ggml_tensor** inj, ggml_tensor* di, int HC, int E, int64_t n_tok, bool strided_ok, ggml_cgraph* gf = nullptr) {
+                            ggml_tensor** inj, ggml_tensor* di, int HC, int E, int64_t n_tok, bool strided_ok, ggml_cgraph* gf = nullptr,
+                            bool pre = false) {
     static const bool one = !(std::getenv("TIERLM_HC_ONE_MM") && !std::strcmp(std::getenv("TIERLM_HC_ONE_MM"), "0"));
     static const bool order = !(std::getenv("TIERLM_HC_MIX_ORDER") && !std::strcmp(std::getenv("TIERLM_HC_MIX_ORDER"), "0"));
     if (di && inj && one && (n_tok == 1 || strided_ok)) {
         const int64_t rank = di->ne[1] - HC;
-        ggml_tensor* z = ggml_scale(c, ggml_mul_mat(c, di, xn), 1.0f / HC);                        // [rank + HC, n_tok]
+        ggml_tensor* z = pre ? ggml_mul_mat(c, di, xn) : ggml_scale(c, ggml_mul_mat(c, di, xn), 1.0f / HC);   // [rank + HC, n_tok]
         ggml_tensor* d = ggml_view_2d(c, z, rank, n_tok, z->nb[1], 0);
         ggml_tensor* i = ggml_view_2d(c, z, HC, n_tok, z->nb[1], (size_t)rank * ggml_element_size(z));
         *inj = ggml_scale(c, ggml_sigmoid(c, i), 2.0f);                                            // [HC, n_tok]
         ggml_tensor* sd = ggml_silu(c, d);
-        if (gf && order && n_tok == 1) { ggml_build_forward_expand(gf, *inj); ggml_build_forward_expand(gf, sd); }
-        return hc_mean(c, xn, ggml_mul_mat(c, up, sd), HC, E, n_tok);                              // [E, n_tok]
+        if (gf && order && n_tok == 1 && !pre) { ggml_build_forward_expand(gf, *inj); ggml_build_forward_expand(gf, sd); }
+        return hc_mean(c, xn, ggml_mul_mat(c, up, sd), HC, E, n_tok, pre);                         // [E, n_tok]
     }
     if (di) hc_parts(c, di, HC, down, injw);                                // (down and inject in one tensor)
-    ggml_tensor* s = hc_mean(c, xn, ggml_mul_mat(c, up, ggml_silu(c, ggml_scale(c, ggml_mul_mat(c, down, xn), 1.0f / HC))), HC, E, n_tok);
-    if (inj) *inj = ggml_scale(c, ggml_sigmoid(c, ggml_scale(c, ggml_mul_mat(c, injw, xn), 1.0f / HC)), 2.0f);
+    ggml_tensor* dx = ggml_mul_mat(c, down, xn);
+    ggml_tensor* s = hc_mean(c, xn, ggml_mul_mat(c, up, ggml_silu(c, pre ? dx : ggml_scale(c, dx, 1.0f / HC))), HC, E, n_tok, pre);
+    if (inj) {
+        ggml_tensor* ix = ggml_mul_mat(c, injw, xn);
+        *inj = ggml_scale(c, ggml_sigmoid(c, pre ? ix : ggml_scale(c, ix, 1.0f / HC)), 2.0f);
+    }
     return s;
 }
 
@@ -5075,7 +5111,7 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
     };
     auto hc_mix = [&](ggml_tensor* X, ggml_tensor* nw, ggml_tensor* down, ggml_tensor* up, ggml_tensor* injw, ggml_tensor** inj,
                       ggml_tensor* di = nullptr) {
-        return hc_read(c, gnorm(X, nw, n_tok), down, up, injw, inj, di, HC, E, n_tok, strided_views_ok(), g.gf);   // [E, n_tok]
+        return hc_read(c, gnorm(X, nw, n_tok), down, up, injw, inj, di, HC, E, n_tok, strided_views_ok(), g.gf, hc_pre_);   // [E, n_tok]
     };
     auto hc_add = [&](ggml_tensor* X, ggml_tensor* y, ggml_tensor* inj) { return hc_inject(c, X, y, inj, HC, E, n_tok); };
     // ---- Flash-Next's per-layer embedding (Hugging Face's Qwen4ExpTextPLELayer) ----
@@ -6257,7 +6293,7 @@ Model::Graph Model::build_mtp(int n_tok, int n_past, std::vector<uint8_t>* mem, 
         };
         auto mix = [&](ggml_tensor* X, ggml_tensor* nw, ggml_tensor* down, ggml_tensor* up, ggml_tensor* injw, ggml_tensor** inj,
                        ggml_tensor* di = nullptr) {
-            return hc_read(c, gnorm(X, nw), down, up, injw, inj, di, HC, E, n_tok, strided_views_ok(), g.gf);
+            return hc_read(c, gnorm(X, nw), down, up, injw, inj, di, HC, E, n_tok, strided_views_ok(), g.gf, hc_pre_);
         };
         auto add = [&](ggml_tensor* X, ggml_tensor* y, ggml_tensor* inj) { return hc_inject(c, X, y, inj, HC, E, n_tok); };
         ggml_tensor* e = ggml_mul(c, ggml_rms_norm(c, embed(), hp.rms_eps), L.enorm);              // [E, n_tok]
