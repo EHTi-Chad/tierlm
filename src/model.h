@@ -373,6 +373,8 @@ public:
     struct MtpPick { int32_t tok = -1; float p = 0.0f; };
     bool has_mtp() const { return mtp_ != nullptr; }
     // ---- a DFlash 2 drafter (see dflash.h), loaded with LoadOptions::dflash ----
+    // Every GPU in use runs CUDA, or there is none (speculate.cpp: guessing that loses is remembered longer elsewhere)
+    bool cuda_or_cpu() const { return strided_views_ok(); }
     bool has_dflash() const { return dfl_ != nullptr; }
     const DflashConfig* dflash_config() const;
     const std::string& dflash_path() const;

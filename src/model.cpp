@@ -252,6 +252,7 @@ std::string mtp_companion(const std::string& model_path) {
 // need (measured: the compute buffers the scheduler reserved, plus room for the GPU engine's scratch memory and the
 // driver). Too little: loads again with that much kept free, and notes it in opt.vram_note for next time, so it
 // happens once per model and context size.
+static std::string engine_for(const std::string& device);
 std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& opt) {
     LoadOptions o = opt;
     // (per context, batch, connections and placement kind: the hot-expert split needs more than whole layers)
@@ -259,8 +260,11 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     // "v3": 0.9.4 needs less at long contexts (batch_at); "v4": and nothing beside it for checking guesses; "v5":
     // 0.9.8's split context memory needs a different amount than whole layers did under the same settings, and
     // notes from before it could be raised for good by other programs' VRAM)
+    // (0.9.12: other engines than CUDA name themselves in it; CUDA's notes keep the key they had)
+    const std::string engine = engine_for(opt.device);
     const std::string key = "v5 " + std::to_string(opt.max_ctx) + " " + std::to_string(opt.batch) + " " + std::to_string(opt.parallel) + " " +
-                            opt.split_mode + (opt.expert_usage.empty() ? "" : "+hot") + (opt.live_hot ? "+live" : "") + " ";
+                            opt.split_mode + (opt.expert_usage.empty() ? "" : "+hot") + (opt.live_hot ? "+live" : "") +
+                            (engine.empty() || engine == "CUDA" ? "" : " " + engine) + " ";
     // "min <key>": the least a long prompt was seen to need on this card (see check_room): never kept below
     int floor_mb = 0, key_mb = 0;                                  // (key_mb: what a load before this one measured)
     bool warmed = false;                                           // "ok <key>": a full prompt step fitted (see warm, below)
@@ -560,6 +564,42 @@ void Model::check_room(int n_tok) {
     note_min(want);
 }
 
+// The GPU "auto" loads on: a dedicated GPU (the one with the most memory), then an integrated one. The same NVIDIA
+// card can appear twice (CUDA and Vulkan); CUDA wins when the memory is about equal. (Backends loaded first.)
+static ggml_backend_dev_t auto_gpu() {
+    ggml_backend_dev_t dev = nullptr;
+    size_t best = 0;
+    auto is_cuda = [](ggml_backend_dev_t d) {
+        ggml_backend_reg_t r = ggml_backend_dev_backend_reg(d);
+        return r && std::string(ggml_backend_reg_name(r)) == "CUDA";
+    };
+    const size_t slack = (size_t)512 << 20;
+    for (enum ggml_backend_dev_type want : { GGML_BACKEND_DEVICE_TYPE_GPU, GGML_BACKEND_DEVICE_TYPE_IGPU }) {
+        for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+            ggml_backend_dev_t d = ggml_backend_dev_get(i);
+            if (ggml_backend_dev_type(d) != want) continue;
+            size_t free = 0, total = 0;
+            ggml_backend_dev_memory(d, &free, &total);
+            const bool better = !dev || total > best + slack ||
+                                (total + slack >= best && is_cuda(d) && !is_cuda(dev));
+            if (better) { dev = d; best = total; }
+        }
+        if (dev) break;
+    }
+    return dev;
+}
+// The GPU engine a load will use ("CUDA", "Vulkan", ... or "" for the CPU), for the VRAM note's key: what one engine
+// needs beyond the weights isn't what another does (on an RTX 5090, Qwen4 at 256K: CUDA 3,016 MB, Vulkan 1,602), and a
+// note from one was read by the other.
+static std::string engine_for(const std::string& device) {
+    load_backends();
+    ggml_backend_dev_t d = device == "cpu" ? nullptr : (device == "auto" || device == "gpu") ? auto_gpu() : ggml_backend_dev_by_name(device.c_str());
+    if (!d || ggml_backend_dev_type(d) == GGML_BACKEND_DEVICE_TYPE_CPU) return "";
+    ggml_backend_reg_t r = ggml_backend_dev_backend_reg(d);
+    std::string n = r ? ggml_backend_reg_name(r) : "";
+    return n.substr(0, n.find('['));
+}
+
 std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptions& opt) {
     std::unique_ptr<Model> m(new Model());
     const std::string& device = opt.device;
@@ -574,26 +614,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     if (device != "cpu") {
         ggml_backend_dev_t dev = nullptr;
         if (device == "auto" || device == "gpu") {
-            // Prefer a dedicated GPU (the one with the most memory), then an integrated one.
-            // The same NVIDIA card can appear twice (CUDA and Vulkan); CUDA wins when the memory is about equal.
-            size_t best = 0;
-            auto is_cuda = [](ggml_backend_dev_t d) {
-                ggml_backend_reg_t r = ggml_backend_dev_backend_reg(d);
-                return r && std::string(ggml_backend_reg_name(r)) == "CUDA";
-            };
-            const size_t slack = (size_t)512 << 20;
-            for (enum ggml_backend_dev_type want : { GGML_BACKEND_DEVICE_TYPE_GPU, GGML_BACKEND_DEVICE_TYPE_IGPU }) {
-                for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
-                    ggml_backend_dev_t d = ggml_backend_dev_get(i);
-                    if (ggml_backend_dev_type(d) != want) continue;
-                    size_t free = 0, total = 0;
-                    ggml_backend_dev_memory(d, &free, &total);
-                    const bool better = !dev || total > best + slack ||
-                                        (total + slack >= best && is_cuda(d) && !is_cuda(dev));
-                    if (better) { dev = d; best = total; }
-                }
-                if (dev) break;
-            }
+            dev = auto_gpu();
         } else {
             dev = ggml_backend_dev_by_name(device.c_str());   // a specific device, e.g. "Vulkan0" or "CUDA0"
             if (!dev) throw std::runtime_error("unknown device '" + device + "' (tierlm-devices lists them)");
