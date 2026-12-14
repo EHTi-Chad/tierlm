@@ -4901,9 +4901,15 @@ function placementOf(inf) {
   const ssd = inf.ssd_weights > 0 ? `${gbs(inf.ssd_weights)} (${inf.ssd_layers} ${moe ? "expert " : ""}layers${inf.ssd_file ? ", " + inf.ssd_file : ""})` : "";
   return { short: short + (inf.ssd_weights > 0 ? " + SSD" : ""), vram: `${gbs(inf.vram_weights || 0)} (${vin})`, ram: inf.ram_weights > 0 ? `${gbs(inf.ram_weights)} (${rin})` : "", ssd };
 }
+// The GPUs the model is loaded on: not every GPU the PC has (an RX 9070 XT user's line listed the processor's own
+// Radeon graphics too, which tierlm doesn't use beside a dedicated card, and it read as if it were slowing things down).
 function gpusOf(pc, inf) {
-  if (pc.gpus && pc.gpus.length) return pc.gpus.map(g => `${g.name} ${Math.round(g.vram / 1073741824)} GB` + (g.api || g.backend ? ` (${g.api || g.backend})` : ""));
-  return inf.on_gpu ? [inf.device] : [];
+  if (!inf.on_gpu) return [];
+  const used = new Set((inf.gpus || []).map(g => g.name));
+  const label = g => `${g.name} ${Math.round(g.vram / 1073741824)} GB` + (g.api || g.backend ? ` (${g.api || g.backend})` : "");
+  const list = (pc.gpus || []).filter(g => used.has(g.id));
+  if (list.length) return list.map(label);
+  return used.size <= 1 && (pc.gpus || []).length === 1 ? pc.gpus.map(label) : [inf.device];
 }
 function specsData({ pc, inf }) {
   const s = samplingBody();
@@ -4962,7 +4968,7 @@ function specsLine(sp) {
   // Prefill (reading the prompt) and decode (writing the reply), the two speeds people compare. A chat's prefill is
   // timed only from a prompt of 1,024 new tokens or more (a short one is mostly overhead); else the line says so.
   const num = n => Math.round(n).toLocaleString();
-  if (lastBench) out += ` -> prefill ${num(lastBench.prompt_tps)} tok/s (${lastBench.prompt_tokens || 512}-token prompt), decode ${lastBench.gen_tps.toFixed(1)} tok/s (benchmark)`;
+  if (lastBench) out += ` -> prefill ${num(lastBench.prompt_tps)} tok/s (${lastBench.prompt_tokens || 512}-token prompt), decode ${lastBench.gen_tps.toFixed(1)} tok/s (benchmark` + (lastBench.per_check > 1 ? `, ${lastBench.per_check.toFixed(1)} tokens a check` : "") + ")";
   else if (lastReply && lastReply.gen_tps) {
     const pre = lastPrefill ? `prefill ${num(lastPrefill.tps)} tok/s (${lastPrefill.n_new.toLocaleString()} new tokens)`
                             : `prefill not timed (${lastReply.n_new.toLocaleString()} new prompt tokens)`;

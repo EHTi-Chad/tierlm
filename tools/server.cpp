@@ -191,9 +191,10 @@ std::string gguf_string(const std::string& path, const char* key) {
 }
 
 // The name to show for a model: the file's own name for it, unless that's empty or a packing tool's stand-in
-// (NVIDIA's Nemotron 3.5 Bolt GGUF says "Hf Packed 6226"), then the file name without .gguf or the split part.
+// (NVIDIA's Nemotron 3.5 Bolt GGUF says "Hf Packed 6226"; ukisai's Swift-Qwen4-35B-A3B says "Src", the name of the
+// folder it was converted from), then the file name without .gguf or the split part.
 std::string model_display_name(const std::string& name, const std::string& path) {
-    static const std::regex stand_in(R"(^\s*(hf[ _-]*packed\b.*|model|unnamed|untitled)\s*$)", std::regex::icase);
+    static const std::regex stand_in(R"(^\s*(hf[ _-]*packed\b.*|hf|model|models|unnamed|untitled|src|source|out|output|merged|tmp|temp|checkpoint|final|export)\s*$)", std::regex::icase);
     if (!name.empty() && !std::regex_match(name, stand_in)) return name;
     std::string f = std::filesystem::u8path(path).filename().u8string();
     static const std::regex tail(R"((-\d{5}-of-\d{5})?\.gguf$)", std::regex::icase);
@@ -4263,6 +4264,7 @@ int main(int argc, char** argv) {
     // floor > 0: stop after the first timed question if it ran below that (tok/s), and return what it did; a setting that
     // slow can't win, and the rest of its questions took minutes (Qwen3.8-27B on an RTX 5080, feed-forward layers split:
     // 5 tok/s against 98, three settings x four questions = 20 minutes).
+    size_t meas_gen = 0, meas_checks = 0;               // the timed answers' tokens and checks (the benchmark's tokens a check)
     auto measure = [&](int n, int draft, double floor = 0) -> double {
         static const char* questions[] = {
             "Explain step by step how a refrigerator keeps food cold, for someone with no science background.",
@@ -4300,6 +4302,7 @@ int main(int argc, char** argv) {
                 const Gen g = generate(msgs, meas_sp, std::max(4, n), {}, nullptr, nullptr);
                 toks += (double)g.n_gen;
                 secs += g.gen_s;
+                meas_gen += g.n_gen; meas_checks += g.checks > 0 ? g.checks : g.n_gen;
                 if (floor > 0 && toks / std::max(secs, 1e-9) < floor) break;
             }
         } catch (...) { eng.spec = std::move(saved); eng.spec_changed(); eng.seed = saved_seed; eng.learn = true; throw; }
@@ -5066,12 +5069,15 @@ int main(int argc, char** argv) {
             const double p = measure_prompt(512);
             const int draft = eng.spec ? eng.draft_max : 0;
             measure(4, draft);                                  // warm-up
+            meas_gen = meas_checks = 0;
             const double g = measure(160, draft);
+            const double per_check = meas_checks > 0 ? (double)meas_gen / (double)meas_checks : 0;
             eng.model->reset();
             eng.cached.clear();
             std::fprintf(stderr, "benchmark: prompt %.1f tok/s, generation %.1f tok/s\n", p, g);
             res.set_content(dump({{"prompt_tps", std::round(p * 10) / 10}, {"gen_tps", std::round(g * 10) / 10},
                                   {"speculative", draft > 0}, {"draft_max", draft}, {"threads", eng.threads},
+                                  {"per_check", std::round(per_check * 10) / 10},
                                   // (what the numbers come from, for Copy specs)
                                   {"prompt_tokens", 512}, {"gen_tokens", 160}, {"questions", 3}}), "application/json; charset=utf-8");
         } catch (const std::exception& e) {
