@@ -116,6 +116,7 @@ uint64_t Model::ram_table_bytes() const {
 
 Model::~Model() {
     release_pending();
+    ssd_keep_.reset();                                          // (its locked pages are in maps_)
     if (stream_.copy) ggml_backend_synchronize(stream_.copy);
     for (auto* e : stream_.ev) if (e) ggml_backend_event_free(e);
     if (stream_.buf) ggml_backend_buffer_free(stream_.buf);
@@ -3068,6 +3069,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
             SsdPrefetch& pf = m->ssd_pf_[i];
             pf.parts[0] = L.gate_up_x; pf.parts[1] = L.gate_x; pf.parts[2] = L.up_x; pf.parts[3] = L.down_x;
             pf.n_expert = L.down_x->ne[2];
+            pf.layer = i;
             L.ssd = &pf;
         }
         if (L.idx_q) {                                              // QSA: its indexer's norms, for the mask-making op
@@ -3081,6 +3083,35 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         }
         m->layers_.push_back(L);
         if (L.qsa >= 0) m->qsa_calls_.push_back({m.get(), L.qsa});
+    }
+    // The SSD tier's keep set (ssd_keep.h): the busiest of the experts on the drive locked in RAM, up to what's free
+    // beyond a margin (a quarter of RAM, at most 4 GB) and at most what's on the drive.
+    if (m->place_.ssd_weights > 0 && SsdKeep::enabled()) {
+        auto keep = std::make_unique<SsdKeep>();
+        size_t on_drive = 0;
+        for (SsdPrefetch& pf : m->ssd_pf_) {
+            if (pf.layer < 0) continue;
+            std::vector<SsdKeep::Part> parts;
+            for (const ggml_tensor* x : pf.parts) if (x) parts.push_back({(const char*)x->data, x->nb[2]});
+            keep->add_layer(pf.layer, (int)pf.n_expert, parts);
+            for (const auto& p : parts) on_drive += p.stride * (size_t)pf.n_expert;
+        }
+        size_t budget = 0;
+        if (const char* e = std::getenv("TIERLM_SSD_KEEP_MB"); e && *e) budget = (size_t)(std::atof(e) * 1048576.0);   // (fractions: the tests)
+        else {
+            unsigned long long total = 0, avail = 0;
+            if (ram_now(total, avail)) {
+                const unsigned long long margin = std::min<unsigned long long>(total / 4, 4ull << 30);
+                budget = avail > margin ? (size_t)(avail - margin) : 0;
+            }
+        }
+        budget = std::min(budget, on_drive);
+        if (budget > 0) {
+            keep->start(budget, opt.expert_usage, hp.n_layer);
+            for (SsdPrefetch& pf : m->ssd_pf_) if (pf.layer >= 0) pf.keep = keep.get();
+            m->ssd_keep_ = std::move(keep);
+            std::fprintf(stderr, "SSD tier: up to %.1f GB of the busiest experts on the drive kept in RAM\n", budget / 1e9);
+        }
     }
     if (want_mtp) {
         // The MTP block: a full-attention layer like the model's own, plus its input projection: it combines the
@@ -4494,6 +4525,15 @@ static void prefetch_experts(ggml_tensor* dst, const ggml_tensor* a, int ith, in
     const auto* pf = (const SsdPrefetch*)userdata;
     const int64_t n_expert = pf->n_expert;
     std::vector<char> seen((size_t)n_expert, 0);
+    if (pf->keep) {                                              // the keep set counts the picks; the ones it holds need no reading
+        std::vector<int32_t> ids;
+        ids.reserve((size_t)(a->ne[0] * a->ne[1]));
+        for (int64_t t = 0; t < a->ne[1]; ++t) {
+            const int32_t* in = (const int32_t*)((const char*)a->data + t * a->nb[1]);
+            for (int64_t k = 0; k < a->ne[0]; ++k) ids.push_back(in[k]);
+        }
+        pf->keep->picked(pf->layer, ids.data(), (int)ids.size(), &seen);   // (kept: marked seen)
+    }
     for (int64_t t = 0; t < a->ne[1]; ++t) {
         const int32_t* in = (const int32_t*)((const char*)a->data + t * a->nb[1]);
         for (int64_t k = 0; k < a->ne[0]; ++k) {

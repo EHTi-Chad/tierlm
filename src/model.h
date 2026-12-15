@@ -1,6 +1,7 @@
 #pragma once
 #include <chrono>
 #include "mapped_file.h"
+#include "ssd_keep.h"
 #include "dflash.h"
 #include "ngram.h"
 #include <cstdint>
@@ -285,7 +286,7 @@ struct LoadOptions {
 };
 
 // The SSD tier's read-ahead for one layer: its expert tensors on the drive (see prefetch_experts in model.cpp).
-struct SsdPrefetch { const ggml_tensor* parts[4] = {}; long long n_expert = 0; };
+struct SsdPrefetch { const ggml_tensor* parts[4] = {}; long long n_expert = 0; int layer = -1; SsdKeep* keep = nullptr; };
 
 // Where the time goes, accumulated over every eval_batch call (for profiling).
 struct EvalStats {
@@ -466,7 +467,9 @@ public:
     // reference type, then with the loaded one, then puts the loaded size and type back. Throws if it doesn't fit
     // (the old size and type are then made again). Not while a step runs (the caller holds the engine's lock).
     void remake_kv(int new_ctx, const std::string& type);
-    int ctx_in_use() const { return hi_; }        // one past the highest cache position any conversation uses
+    int ctx_in_use() const { return hi_; }
+    // The SSD tier's keep set (ssd_keep.h): picks, how many found their expert kept in RAM, bytes kept and the budget
+    SsdKeep::Stats ssd_keep_stats() const { return ssd_keep_ ? ssd_keep_->stats() : SsdKeep::Stats{}; }        // one past the highest cache position any conversation uses
     // Bytes the KV cache takes per position, all layers (the hybrid models' fixed running memories aside), and how
     // much of that is in VRAM (the rest is in RAM).
     size_t kv_bytes_per_token(size_t* in_vram = nullptr) const;
@@ -791,6 +794,7 @@ private:
     std::vector<ggml_backend_buffer*> wbufs_;    // weight memory: one buffer in VRAM, one in system RAM
     std::vector<SsdPrefetch> ssd_pf_;            // per layer (sized at load, so Layer::ssd pointers stay valid)
     std::vector<std::unique_ptr<MappedFile>> maps_;   // the SSD tier's files (outlive wbufs_, freed in ~Model)
+    std::unique_ptr<SsdKeep> ssd_keep_;              // the SSD tier's keep set (ssd_keep.h; freed before maps_)
     size_t kept_ram_ = 0;                         // RAM weights held in RAM for this model (keep_in_ram)
     Placement place_;
     EvalStats stats_;

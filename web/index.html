@@ -1761,7 +1761,10 @@ async function loadInfo() {
   $("t-ssd").textContent = fmtGB(sw);
   $("t-ssd-sub").textContent = sw <= 0 ? "not needed" : (info.ssd_ngram ? "the n-gram table" + (info.ssd_layers ? " + " : "") : "") +
     (info.ssd_layers ? info.ssd_layers + " of " + L + (E ? " expert layers" : " layers") : "") +
-    ", read from the drive as they're used" + (info.ssd_file ? " (" + info.ssd_file + ")" : "");
+    ", read from the drive as they're used" + (info.ssd_file ? " (" + info.ssd_file + ")" : "") +
+    // (0.9.12) the busiest of them locked in RAM by tierlm (ssd_keep.h)
+    (info.ssd_keep && info.ssd_keep.kept_bytes > 0 ? `; the busiest ${fmtGB(info.ssd_keep.kept_bytes)} kept in RAM` +
+      (info.ssd_keep.picks > 0 ? `, ${Math.round(100 * info.ssd_keep.hits / info.ssd_keep.picks)}% of picks found there` : "") : "");
   resizeCanvases();
 }
 function setContext(n) {

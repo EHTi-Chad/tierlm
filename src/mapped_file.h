@@ -54,3 +54,9 @@ bool drive_space(const std::string& path, unsigned long long& free_bytes, unsign
 size_t keep_in_ram(const std::vector<std::pair<const void*, size_t>>& ranges);
 // Gives back what keep_in_ram kept (a model being freed).
 void release_kept_ram(size_t bytes);
+// Raises the guaranteed minimum of RAM by `bytes` without reading anything (Windows: locked pages count against it;
+// the SSD tier's keep set, see ssd_keep.h). Returns the bytes reserved (0: not now, or not needed on this system);
+// give them back with release_kept_ram.
+size_t reserve_ram(size_t bytes);
+// Physical RAM: total and available now, in bytes (false if unknown).
+bool ram_now(unsigned long long& total, unsigned long long& avail);

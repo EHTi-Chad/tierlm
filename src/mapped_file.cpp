@@ -240,3 +240,42 @@ void release_kept_ram(size_t bytes) {
     (void)bytes;
 #endif
 }
+
+size_t reserve_ram(size_t bytes) {
+    if (!bytes) return 0;
+#ifdef _WIN32
+    HANDLE proc = GetCurrentProcess();
+    if (!g_have_base) {
+        DWORD flags = 0;
+        if (!GetProcessWorkingSetSizeEx(proc, &g_base_min, &g_base_max, &flags)) return 0;
+        g_have_base = true;
+    }
+    const SIZE_T mn = g_base_min + g_kept + bytes + ((SIZE_T)256 << 20);
+    const SIZE_T mx = (std::max)(g_base_max, mn + ((SIZE_T)1 << 30));
+    if (!SetProcessWorkingSetSizeEx(proc, mn, mx, QUOTA_LIMITS_HARDWS_MIN_ENABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE)) return 0;
+    g_kept += bytes;
+    return bytes;
+#else
+    return 0;                                                   // (Linux: mlock is limited by RLIMIT_MEMLOCK instead)
+#endif
+}
+
+bool ram_now(unsigned long long& total, unsigned long long& avail) {
+#ifdef _WIN32
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof ms;
+    if (!GlobalMemoryStatusEx(&ms)) return false;
+    total = ms.ullTotalPhys; avail = ms.ullAvailPhys;
+    return true;
+#else
+    FILE* f = std::fopen("/proc/meminfo", "r");
+    if (!f) return false;
+    char key[64]; unsigned long long v = 0; total = avail = 0;
+    while (std::fscanf(f, "%63s %llu %*s", key, &v) == 2) {
+        if (!std::strcmp(key, "MemTotal:")) total = v << 10;
+        else if (!std::strcmp(key, "MemAvailable:")) avail = v << 10;
+    }
+    std::fclose(f);
+    return total > 0;
+#endif
+}

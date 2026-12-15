@@ -2565,6 +2565,12 @@ int main(int argc, char** argv) {
                 return f.value("kv_type", std::string()) == eng.model->kv_type() ? f : json();
             }()},
             {"fidelity_on", !(std::getenv("TIERLM_FIDELITY") && std::getenv("TIERLM_FIDELITY")[0] == '0')},
+            {"ssd_keep", [&] {                                       // (0.9.12: the SSD tier's keep set, ssd_keep.h)
+                const SsdKeep::Stats k = eng.model->ssd_keep_stats();
+                if (!k.budget) return json();
+                return json{{"kept_bytes", k.kept_bytes}, {"budget", k.budget}, {"kept", k.kept}, {"experts", k.experts},
+                            {"picks", k.picks}, {"hits", k.hits}};
+            }()},
         };
         j["idle_eject_min"] = idle_minutes(); j["idle_fixed"] = a.idle_given; j["kv_split"] = sget("kv_split") == "off" ? "off" : "auto";
         if (!eng.model->kv_split_why().empty()) j["kv_split_why"] = eng.model->kv_split_why();
