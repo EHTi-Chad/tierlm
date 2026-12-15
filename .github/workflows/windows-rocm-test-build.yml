@@ -1,0 +1,100 @@
+# AMD ROCm (HIP) test build for Windows (0.9.12, experimental): builds ggml's HIP engine (ggml-hip.dll, ggml's CUDA
+# code compiled for AMD cards) from tierlm's ggml, with AMD's ROCm from its Python wheels as llama.cpp's releases do,
+# and keeps it with the HIP runtime DLLs as the run's artifact. Dropped into a tierlm folder built from the same
+# commit, tierlm can load AMD cards through ROCm instead of Vulkan. Runs on pushes to rocm-* branches.
+name: Windows ROCm test build
+
+on:
+  push:
+    branches: ['rocm-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-rocm-test-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 240
+    env:
+      ROCM_VERSION: "10.0.0"
+      # RDNA2 (RX 6000), RDNA3 (RX 7000), RDNA3.5 (Ryzen AI), RDNA4 (RX 9000)
+      GPU_TARGETS: "gfx1030;gfx1100;gfx1101;gfx1102;gfx1150;gfx1151;gfx1200;gfx1201"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - uses: seanmiddleditch/gha-setup-ninja@v5
+
+      - name: ROCm from AMD's wheels
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -Path "C:\TheRock\build" -ItemType Directory -Force | Out-Null
+          python -m venv C:\TheRock\build\.venv
+          & C:\TheRock\build\.venv\Scripts\Activate.ps1
+          python -m pip install --upgrade pip
+          python -m pip install --index-url https://stable.repo.amd.com/rocm/whl-next/ "rocm[libraries,devel]==$env:ROCM_VERSION"
+          rocm-sdk init
+          if ($LASTEXITCODE -ne 0) { throw "rocm-sdk init failed" }
+          $rocmPath = (rocm-sdk path --root).Trim()
+          $binPath = (rocm-sdk path --bin).Trim()
+          "HIP_PATH=$rocmPath" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "HIP_DEVICE_LIB_PATH=$rocmPath\lib\llvm\amdgcn\bitcode" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "HIP_PLATFORM=amd" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "LLVM_PATH=$rocmPath\lib\llvm" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "ROCM_BIN=$binPath" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $binPath | Out-File -FilePath $env:GITHUB_PATH -Append
+          "C:\TheRock\build\.venv\Scripts" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Build ggml-hip from tierlm's ggml
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cmake -S third_party/ggml -B build-hip -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_PREFIX_PATH="$env:HIP_PATH" `
+            -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_CPU=OFF -DGGML_HIP=ON `
+            -DGGML_CUDA_GRAPHS=ON `
+            -DGGML_CUDA_FA_QUANTS="q4_0-q4_0;q5_0-q5_0;q8_0-q8_0;f16-f16;bf16-bf16" `
+            -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF `
+            -DCMAKE_C_COMPILER="$env:HIP_PATH\lib\llvm\bin\clang.exe" `
+            -DCMAKE_CXX_COMPILER="$env:HIP_PATH\lib\llvm\bin\clang++.exe" `
+            -DCMAKE_C_FLAGS="-Wno-error=incompatible-pointer-types" `
+            -DCMAKE_HIP_COMPILER="$env:HIP_PATH\lib\llvm\bin\clang.exe" `
+            -DHIP_PATH="$env:HIP_PATH" `
+            -DAMDGPU_TARGETS="$env:GPU_TARGETS"
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
+          cmake --build build-hip --parallel $env:NUMBER_OF_PROCESSORS --target ggml-hip
+          if ($LASTEXITCODE -ne 0) { throw "ggml-hip build failed" }
+
+      - name: Package ggml-hip and the HIP runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          $dll = Get-ChildItem -Path build-hip -Recurse -Filter "ggml-hip*.dll" | Select-Object -First 1
+          if (-not $dll) { throw "ggml-hip.dll was not produced" }
+          Copy-Item $dll.FullName out\
+          # amdhip64_7 next to tierlm wins over the driver's copy in System32; its own dependencies with it.
+          # hipBLAS/rocBLAS (and hipBLASLt) for the big products of prompts, with rocBLAS's kernel library.
+          foreach ($p in @("amdhip64_7.dll", "rocm_kpack.dll", "amd_comgr*.dll", "hipblas*.dll", "rocblas*.dll", "hipblaslt*.dll", "libhipblaslt*.dll")) {
+            Get-ChildItem -Path $env:ROCM_BIN -Filter $p -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_.FullName out\; Write-Host "  $($_.Name)" }
+          }
+          foreach ($d in @("rocblas", "hipblaslt")) {
+            $lib = Join-Path $env:ROCM_BIN "$d\library"
+            if (Test-Path $lib) { New-Item -ItemType Directory -Force -Path "out\$d" | Out-Null; Copy-Item -Recurse $lib "out\$d\"; Write-Host "  $d\library" }
+          }
+          Get-ChildItem out -Recurse | Measure-Object -Property Length -Sum | ForEach-Object { Write-Host ("total: {0:N0} MB" -f ($_.Sum / 1MB)) }
+          Get-ChildItem out | Format-Table Name, Length -AutoSize
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: tierlm-rocm-ggml-hip-${{ github.sha }}
+          path: out/
+          retention-days: 14
