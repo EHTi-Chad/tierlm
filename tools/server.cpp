@@ -53,6 +53,7 @@
 #include "glm.h"
 #include "qwen.h"
 #include "messages.h"
+#include "fidelity.h"
 #include "think_memo.h"
 #include "gemma4.h"
 #include "workspace.h"
@@ -2556,6 +2557,14 @@ int main(int argc, char** argv) {
                 const std::string id = model_key(eng.path);
                 return ms.contains(id) && ms[id].contains("tuned") && ms[id]["tuned"].contains("profile") ? ms[id]["tuned"]["profile"] : json();
             }()},
+            {"fidelity", [&] {                                       // (0.9.12: the last fidelity check of this context memory type)
+                const json ms = smodels();
+                const std::string id = model_key(eng.path);
+                if (!ms.contains(id) || !ms[id].contains("fidelity") || !ms[id]["fidelity"].is_object()) return json();
+                const json f = ms[id]["fidelity"];
+                return f.value("kv_type", std::string()) == eng.model->kv_type() ? f : json();
+            }()},
+            {"fidelity_on", !(std::getenv("TIERLM_FIDELITY") && std::getenv("TIERLM_FIDELITY")[0] == '0')},
         };
         j["idle_eject_min"] = idle_minutes(); j["idle_fixed"] = a.idle_given; j["kv_split"] = sget("kv_split") == "off" ? "off" : "auto";
         if (!eng.model->kv_split_why().empty()) j["kv_split_why"] = eng.model->kv_split_why();
@@ -2867,6 +2876,54 @@ int main(int argc, char** argv) {
 
     // The loaded model again with another cache type, its other settings as saved (0.9.7: Model info offers an 8-bit
     // cache when that would make room for layers left in RAM, see kv_hint). {"kv_type": "q8_0"}. From this computer.
+    // The fidelity check (fidelity.h): does the loaded context memory type (8, 5 or 4 bits) still give the model's own
+    // answers? tierlm's fixed text is read with a 16-bit context memory and with the loaded one, and the predictions are
+    // compared word by word. The current chat is saved first (eng.save_current), then the cache is emptied: the next
+    // reply reads its conversation again. The result is kept with the model's settings ("fidelity") for the page.
+    // A 16- or 32-bit context memory is the reference itself: {"exact": true}. TIERLM_FIDELITY=0: turned off.
+    svr.Post("/api/fidelity", [&](const httplib::Request& req, httplib::Response& res) {
+        if (const char* e = std::getenv("TIERLM_FIDELITY"); e && e[0] == '0') return oai_error(res, 403, "the fidelity check is turned off (TIERLM_FIDELITY=0)");
+        if (!is_local(req)) return oai_error(res, 403, "only on the computer running tierlm", "permission_error");
+        if (!line.enter(mu, req.is_connection_closed)) return oai_error(res, 503, "busy: waited too long for earlier replies to finish");
+        std::lock_guard<std::shared_timed_mutex> lk(mu, std::adopt_lock);
+        if (!eng.model) return oai_error(res, 400, "no model is loaded");
+        const std::string kt = eng.model->kv_type();
+        if (kt == "f16" || kt == "f32") {
+            res.set_content(dump({{"exact", true}, {"kv_type", kt}}), "application/json; charset=utf-8");
+            return;
+        }
+        const std::vector<int32_t> ids = eng.tok.encode(fidelity_text());
+        eng.save_current();
+        FidelityResult f;
+        try {
+            std::fprintf(stderr, "fidelity check: %d tokens with a 16-bit context memory, then %s\n", (int)ids.size(), kt.c_str());
+            f = fidelity_check(*eng.model, ids, eng.threads, "f16", kt, kt, eng.model->max_ctx());
+        } catch (const std::exception& e) {
+            eng.cached.clear();
+            for (auto& sl : eng.slots) sl.cached.clear();
+            res.status = 500;
+            res.set_content(dump({{"error", std::string("the fidelity check stopped: ") + e.what()}}), "application/json; charset=utf-8");
+            return;
+        }
+        eng.model->reset();
+        eng.cached.clear();
+        for (int sq = 0; sq < (int)eng.slots.size(); ++sq) { eng.model->seq_reset(sq); eng.slots[sq].cached.clear(); }
+        std::fprintf(stderr, "fidelity check: %s matches 16-bit on %.1f%% of words, KL %.4f (worst 1%%: %.3f), %.1f s\n",
+                     kt.c_str(), 100.0 * f.top_match, f.kl_mean, f.kl_p99, f.seconds);
+        const json r = {{"kv_type", kt}, {"reference", f.reference}, {"tokens", f.tokens}, {"top_match", f.top_match},
+                        {"kl_mean", f.kl_mean}, {"kl_p99", f.kl_p99}, {"kl_max", f.kl_max}, {"seconds", f.seconds},
+                        {"version", TIERLM_VERSION}};
+        {
+            std::lock_guard<std::recursive_mutex> sl(settings_mu);
+            const std::string id = model_key(eng.path);
+            if (settings.contains("models") && settings["models"].contains(id) && settings["models"][id].is_object()) {
+                settings["models"][id]["fidelity"] = r;
+                write_settings(a.settings, settings);
+            }
+        }
+        res.set_content(dump(r), "application/json; charset=utf-8");
+    });
+
     svr.Post("/api/kvtype", [&](const httplib::Request& req, httplib::Response& res) {
         const json body = json::parse(req.body, nullptr, false);
         const std::string t = body.is_object() ? body.value("kv_type", std::string()) : std::string();

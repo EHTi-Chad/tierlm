@@ -1052,6 +1052,8 @@ window.FIT = (() => {
         <div class="note" id="densenote" hidden></div>
         <div class="note" id="kvhint" hidden><span id="kvhinttext"></span>
           <div class="apirow"><button class="tiny" id="kvhintbtn">Switch to 8-bit and load again</button><span class="caption" id="kvhintnote"></span></div></div>
+        <div class="note" id="fidbox" hidden><span id="fidtext"></span>
+          <div class="apirow"><button class="tiny" id="fidbtn">Check accuracy</button><span class="caption" id="fidnote"></span></div></div>
         <div id="mvsec" hidden>
           <div class="subhead">Data movement</div>
           <div class="help">What this model sends between RAM and the graphics card, and how fast. Weights left in RAM are worked on
@@ -1498,6 +1500,42 @@ $("kvhintbtn").onclick = async () => {
   } catch (e) { $("kvhintnote").textContent = "Couldn't: " + await whyFailed(e); }
   b.disabled = false;
 };
+// Fidelity check (0.9.12): an 8-, 5- or 4-bit context memory changes the math a little. The check reads tierlm's fixed
+// text with 16 bits and with the loaded type and says how often the most likely next word is the same, and how far
+// the probabilities moved (KL, see tools/fidelity.h). Only on this computer, as it empties the cache.
+function fidWords(f) {
+  const pct = (100 * f.top_match).toFixed(1), kl = f.kl_mean;
+  const verdict = kl < 0.01 && f.top_match >= 0.98 ? "practically the same answers" :
+                  kl < 0.05 && f.top_match >= 0.95 ? "small differences: the odd word changes" :
+                  "noticeable differences: some answers change";
+  return `matches 16-bit on ${pct}% of words, average difference ${kl < 0.001 ? kl.toExponential(1) : kl.toFixed(3)}: ${verdict}`;
+}
+function renderFid() {
+  const box = $("fidbox");
+  const q = info && /^q[0-9]/.test(info.kv_type || "");
+  if (!q || info.remote || info.fidelity_on === false) { box.hidden = true; return; }
+  const bits = (info.kv_type || "").slice(1, 2);
+  const f = info.fidelity;
+  $("fidtext").textContent = f
+    ? `Accuracy of the ${bits}-bit context memory: ${fidWords(f)} (${f.tokens} words checked with tierlm ${f.version}).`
+    : `${bits === "8" ? "An" : "A"} ${bits}-bit context memory changes the math a little. Check how closely this model's answers match a 16-bit one ` +
+      `(about a minute; the next reply reads the chat again).`;
+  $("fidbtn").textContent = f ? "Check again" : "Check accuracy";
+  $("fidnote").textContent = "";
+  box.hidden = false;
+}
+$("fidbtn").onclick = async () => {
+  const b = $("fidbtn");
+  b.disabled = true; $("fidnote").textContent = "Checking…";
+  try {
+    const r = await api("/api/fidelity", { method: "POST" });
+    const j = await r.json();
+    if (!r.ok) throw new Error((j.error && j.error.message) || j.error || r.statusText);
+    if (info) info.fidelity = j.exact ? null : j;
+    renderFid();
+  } catch (e) { $("fidnote").textContent = "Couldn't: " + await whyFailed(e); }
+  b.disabled = false;
+};
 // What Find the fastest settings' numbers mean (0.9.7): settings are compared on short questions (the highlighted
 // line is the winner among them); the winner is then measured in real use (a long prompt, then a full reply), and
 // that's the number saved and shown. Results saved by earlier versions have only the short questions'.
@@ -1643,6 +1681,7 @@ async function loadInfo() {
                     : "When it doesn't fit in VRAM, tierlm splits it by whole layers between VRAM and RAM.");
   $("densenote").textContent = dn;
   renderKvHint();
+  renderFid();
   document.querySelectorAll(".hL").forEach(x => x.textContent = L);
   document.querySelectorAll(".hE").forEach(x => x.textContent = E);
   document.querySelectorAll(".hK").forEach(x => x.textContent = K);

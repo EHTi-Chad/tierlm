@@ -461,6 +461,11 @@ public:
     // in the cache are longer than the new size, or if it doesn't fit (the old size is then kept, unchanged).
     // Not while a step runs (the caller holds the engine's lock).
     void resize_ctx(int new_ctx);
+    // The fidelity check: the context memory made again EMPTY (every conversation forgotten) at new_ctx tokens and
+    // of another type ("f16", "q8_0", ...), the rest of the model as loaded. The check reads its text with the
+    // reference type, then with the loaded one, then puts the loaded size and type back. Throws if it doesn't fit
+    // (the old size and type are then made again). Not while a step runs (the caller holds the engine's lock).
+    void remake_kv(int new_ctx, const std::string& type);
     int ctx_in_use() const { return hi_; }        // one past the highest cache position any conversation uses
     // Bytes the KV cache takes per position, all layers (the hybrid models' fixed running memories aside), and how
     // much of that is in VRAM (the rest is in RAM).

@@ -321,6 +321,26 @@ room for layers left in RAM, gets `{"to": "q8_0", "layers_in_ram": 1, "would_fit
 `{"kv_type": "q8_0"}` (or `f16`, `q5_0`, `q4_0`, `f32`): loads the loaded model again with that cache type and its
 other settings as saved, and saves the new type with them. From the computer running tierlm only.
 
+### POST /api/fidelity
+
+The fidelity check (0.9.12): does the loaded 8-, 5- or 4-bit context memory still give the model's own answers?
+tierlm's fixed text (prose, code, data, numbers, French and Spanish, a contract clause; about 1,300 tokens with the
+Qwen tokenizers) is read once with a 16-bit context memory and once with the loaded type, the rest of the model as
+loaded, and every position's prediction is compared. The current chat is saved first, and the cache is emptied: the
+next reply reads its conversation again. Replies wait while it runs (seconds on a GPU).
+
+```json
+{"kv_type": "q8_0", "reference": "f16", "tokens": 1282, "top_match": 0.996, "kl_mean": 0.0021, "kl_p99": 0.031,
+ "kl_max": 0.21, "seconds": 9.0, "version": "0.9.12"}
+```
+
+`top_match`: the share of positions whose most likely next word is the same. `kl_mean`, `kl_p99`, `kl_max`: how far
+the probabilities moved (KL divergence in nats, a close lower bound: the reference's 64 likeliest words per position
+and the rest as one lump), on average, at the worst 1% of positions and at the worst one. The result is saved with
+the model's settings and comes back in `/api/info` as `fidelity` while the same type is loaded. A 16- or 32-bit
+context memory is the reference itself: `{"exact": true, "kv_type": "f16"}`. From the computer running tierlm only.
+`TIERLM_FIDELITY=0` turns it off (403).
+
 ### GET /api/linktest, POST /api/linktest
 
 `POST` measures the link between RAM and the GPU in use (or the first GPU when no model is loaded), through ggml, in a

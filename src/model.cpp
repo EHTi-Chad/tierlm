@@ -7067,6 +7067,46 @@ void Model::resize_ctx(int new_ctx) {
     qsa_upload();                                                 // (the new cache starts empty)
 }
 
+void Model::remake_kv(int new_ctx, const std::string& type) {
+    std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());
+    if (new_ctx < 256) throw std::runtime_error("the context must be at least 256 tokens");
+    const int want = type == "f32" ? GGML_TYPE_F32 : type == "q8_0" ? GGML_TYPE_Q8_0 : type == "q5_0" ? GGML_TYPE_Q5_0 :
+                     type == "q4_0" ? GGML_TYPE_Q4_0 : type == "f16" ? GGML_TYPE_F16 : -1;
+    if (want < 0) throw std::runtime_error("unknown context memory type: " + type);
+    if (ggml_is_quantized((ggml_type)want) && (!flash_attn_ || hp_.head_dim % 32 != 0))
+        throw std::runtime_error("a " + type + " context memory needs flash attention and whole 32-value heads");
+    release_pending();
+    drop_plans();                                               // (the kept graphs point at the cache that is about to be freed)
+    for (int s = 0; s < (int)seq_cells_.size(); ++s) free_cells_from(s, 0);
+    n_past_ = 0;
+    ckpts_.clear();
+    if (dfl_) dflash_forget(0);
+    const int n_seq = n_seq_max(), old_ctx = max_ctx_, old_t = kv_t_;
+    free_kv();
+    kv_t_ = want;
+    std::string err;
+    try { make_kv(new_ctx, n_seq); }
+    catch (const std::exception& e) {
+        err = e.what();
+        free_kv();
+        kv_t_ = old_t;
+        make_kv(old_ctx, n_seq);                                      // (it fitted a moment ago)
+        new_ctx = old_ctx;
+    }
+    kv_f32_ = kv_t_ == GGML_TYPE_F32;
+    cell_seq_.assign(new_ctx, -1);                                    // (all free: make_kv cleared the cache)
+    cell_pos_.assign(new_ctx, -1);
+    n_free_ = new_ctx;
+    max_ctx_ = new_ctx;
+    free_lo_ = 0;
+    hi_ = 0;
+    drop_reuse();
+    ggml_backend_sched_reset(sched_);
+    if (!reserve_worst()) throw std::runtime_error("failed to reserve compute memory for the context memory");
+    qsa_upload();
+    if (!err.empty()) throw std::runtime_error("the context memory stays as it was: " + err);
+}
+
 // QSA: the keys of the blocks finished so far that aren't made yet (each is made once; after a restore, all again).
 void Model::qsa_make_blocks() {
     const int D = hp_.qsa_dim;

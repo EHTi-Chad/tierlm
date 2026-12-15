@@ -248,6 +248,7 @@ See [BUILD.md](BUILD.md#running-the-tests).
 | `TIERLM_CPU_OPS=MUL_MAT,...` | Debugging: runs the listed ggml operation types on the CPU, to find which GPU kernel differs |
 | `TIERLM_DEVICE=cpu` | `tierlm-logits` (tests): device to load the model on |
 | `TIERLM_KV_TYPE=q8_0` | KV cache precision for the tools and tests: `f16`, `q8_0`, `q5_0`, `q4_0` or `f32` |
+| `TIERLM_FIDELITY=0` | turns off the fidelity check (Model info's **Check accuracy**, `/api/fidelity`) |
 | `TIERLM_NO_REPACK=1` | Keep RAM weights in the file's layout instead of rearranging them for the CPU (since 0.9.1 they always are when they're pinned, so the GPU can take over their work for long prompts) |
 | `TIERLM_INK_PLAIN=1` | Developers: Inkling 2's graph as first written (more, smaller GPU steps for the same values), to compare with the lean one |
 | `TIERLM_EMBD_VRAM=1` | Developers: the token table in VRAM when it fits (it is looked up by row, so it stays in RAM otherwise), to measure what its place costs |
