@@ -70,7 +70,7 @@ jobs:
             -DHIP_PATH="$env:HIP_PATH" `
             -DAMDGPU_TARGETS="$env:GPU_TARGETS"
           if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
-          cmake --build build-hip --parallel $env:NUMBER_OF_PROCESSORS --target ggml-hip
+          cmake --build build-hip --parallel $env:NUMBER_OF_PROCESSORS --target ggml-hip -- -k 0
           if ($LASTEXITCODE -ne 0) { throw "ggml-hip build failed" }
 
       - name: Package ggml-hip and the HIP runtime
