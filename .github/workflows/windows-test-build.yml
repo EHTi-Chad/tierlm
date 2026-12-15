@@ -69,3 +69,49 @@ jobs:
             dist/tierlm-*-windows.zip.sha256
           retention-days: 14
           compression-level: 0
+
+  # (0.9.12) The ROCm build: Vulkan + a CPU engine for every x86 generation, plus AMD's ROCm engine (ggml-hip.dll for
+  # RDNA2, RDNA3, RDNA3.5 and RDNA4) and AMD's runtime, from ROCm 10's Python packages (scripts\install-rocm.bat).
+  rocm:
+    runs-on: windows-2022
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Vulkan SDK
+        shell: pwsh
+        run: |
+          $v = "1.4.313.0"
+          curl.exe -sSL -o vulkansdk.exe "https://sdk.lunarg.com/sdk/download/$v/windows/vulkansdk-windows-X64-$v.exe"
+          Start-Process -Wait -FilePath .\vulkansdk.exe -ArgumentList "--accept-licenses","--default-answer","--confirm-command","install"
+          "VULKAN_SDK=C:\VulkanSDK\$v" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "C:\VulkanSDK\$v\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - uses: seanmiddleditch/gha-setup-ninja@v5
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: ROCm 10 with every card family's kernels
+        shell: cmd
+        run: call scripts\install-rocm.bat C:\rocm-sdk
+
+      - name: Build and package
+        shell: cmd
+        run: |
+          set "VER=%GITHUB_REF_NAME:.=%"
+          set "VER=%VER:-dev=dev%"
+          set "TIERLM_ROCM=C:\rocm-sdk"
+          call scripts\package-windows.bat %VER% rocm
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: tierlm-${{ github.ref_name }}-windows-rocm-${{ github.sha }}
+          path: |
+            dist/tierlm-*-windows-rocm.zip
+            dist/tierlm-*-windows-rocm.zip.sha256
+          retention-days: 14
+          compression-level: 0
