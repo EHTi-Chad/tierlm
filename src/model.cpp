@@ -32,6 +32,12 @@
 #include <mutex>
 #include <thread>
 
+// (0.9.12) ggml's CUDA engine, built for NVIDIA ("CUDA0") or for AMD with ROCm/HIP ("ROCm0"): the same code, so the
+// same paths in tierlm (pinned weights, streaming, the fused kernels, graphs)
+static inline bool cuda_like(const char* name) {
+    return name && (std::strncmp(name, "CUDA", 4) == 0 || std::strncmp(name, "ROCm", 4) == 0);
+}
+
 namespace tierlm {
 
 static const char* kArchs[] = { "llama", "qwen2", "qwen3", "qwen3moe", "olmoe", "qwen35", "qwen35moe", "qwen3next", "gpt-oss", "flint", "deepseek2", "qwen4exp", "nemotron_h_moe", "deepseek4", "gemma3", "gemma4", "inkling2", "inkling2_loop", "sensenova_loop" };
@@ -101,7 +107,7 @@ static double link_gbs_measure(ggml_backend_t gpu) {
 bool Model::ink_fa() const {
     // (CUDA's and the CPU's kernels read a mask per head; others may not, and would hand it to the CPU)
     static const bool off = std::getenv("TIERLM_INK_FA") && !std::strcmp(std::getenv("TIERLM_INK_FA"), "0");
-    return hp_.ink && !off && (gpus_.empty() || std::strncmp(ggml_backend_name(gpus_[0]), "CUDA", 4) == 0);
+    return hp_.ink && !off && (gpus_.empty() || cuda_like(ggml_backend_name(gpus_[0])));
 }
 
 uint64_t Model::ram_table_bytes() const {
@@ -334,7 +340,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
         for (int round = 0; round < 2; ++round) {
             Model& M = *mm;
             if (M.gpus_.empty() || M.integrated_gpu() || M.place_.compute_gpu == 0 || M.hp_.dsv4 ||
-                std::strncmp(ggml_backend_name(M.gpus_[0]), "CUDA", 4) != 0) return mm;
+                !cuda_like(ggml_backend_name(M.gpus_[0]))) return mm;
             const int n = std::min(M.batch_, M.max_ctx_ / 2);
             if (n < 256) return mm;
             std::vector<int32_t> ids((size_t)n);
@@ -579,7 +585,7 @@ static ggml_backend_dev_t auto_gpu() {
     size_t best = 0;
     auto is_cuda = [](ggml_backend_dev_t d) {
         ggml_backend_reg_t r = ggml_backend_dev_backend_reg(d);
-        return r && std::string(ggml_backend_reg_name(r)) == "CUDA";
+        return r && cuda_like(ggml_backend_reg_name(r));
     };
     const size_t slack = (size_t)512 << 20;
     for (enum ggml_backend_dev_type want : { GGML_BACKEND_DEVICE_TYPE_GPU, GGML_BACKEND_DEVICE_TYPE_IGPU }) {
@@ -1602,7 +1608,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     // 1.14 GB streamed; streaming all of it was slower than today's layout in long chats). TIERLM_KV_SPLIT=1 uses it
     // whenever it applies (any card, any amount), TIERLM_KV_SPLIT=0 never.
     const int kv_split_env = [] { const char* e = std::getenv("TIERLM_KV_SPLIT"); return !e ? -1 : !std::strcmp(e, "1") ? 1 : 0; }();
-    const bool kv_split_cuda = !m->gpus_.empty() && std::strncmp(ggml_backend_name(m->gpus_[0]), "CUDA", 4) == 0;
+    const bool kv_split_cuda = !m->gpus_.empty() && cuda_like(ggml_backend_name(m->gpus_[0]));
     // The page's setting "Split context memory" (opt.kv_split): Off keeps the layout of 0.9.7 whatever is measured.
     // Find the fastest settings measures both layouts and loads the winner with opt.kv_split 1 (on, whatever the link
     // measures now) or 2 (off: whole layers measured faster on this PC).
@@ -2172,7 +2178,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     {
         const char* e = std::getenv("TIERLM_PIN_WEIGHTS");
         ggml_backend_dev_t gd = G > 0 ? ggml_backend_get_device(m->gpus_[0]) : nullptr;
-        const bool cuda = gd && std::strncmp(ggml_backend_dev_name(gd), "CUDA", 4) == 0;
+        const bool cuda = gd && cuda_like(ggml_backend_dev_name(gd));
         // (0.9.12) Vulkan's pinned host memory too, on a dedicated card, so the card takes the RAM experts' prompt
         // work there as well: an RTX 5090 on Vulkan, capped like a 16 GB card, Qwen4 IQ3_XXS at 256K, 512-token
         // batches: 2,900 tok/s against 1,786 unpinned, replies the same (68). Not with 2,048-token batches there:
@@ -3238,7 +3244,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     {
         const char* e = std::getenv("TIERLM_PINNED");
         ggml_backend_dev_t gd = G > 0 ? ggml_backend_get_device(m->gpus_[0]) : nullptr;
-        const bool cuda = gd && std::strncmp(ggml_backend_dev_name(gd), "CUDA", 4) == 0;
+        const bool cuda = gd && cuda_like(ggml_backend_dev_name(gd));
         const bool want = e ? std::strcmp(e, "0") != 0 : cuda;
         ggml_backend_buffer_type_t host = gd && want ? ggml_backend_dev_host_buffer_type(gd) : nullptr;
         if (host && ggml_backend_supports_buft(m->cpu_, host)) sched_bufts.back() = host;
@@ -4945,7 +4951,7 @@ static bool joined_one_mm() {
     return one;
 }
 bool Model::strided_views_ok() const {
-    for (ggml_backend* b : gpus_) if (std::strncmp(ggml_backend_name(b), "CUDA", 4) != 0) return false;
+    for (ggml_backend* b : gpus_) if (!cuda_like(ggml_backend_name(b))) return false;
     return true;
 }
 // The gates' nodes are put in the graph in one run, product, scale, the sigmoid and its scale, then the silu, which
@@ -5315,7 +5321,7 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
                 static const int unroll_env = [] { const char* e = std::getenv("TIERLM_MAMBA_UNROLL"); return e ? std::atoi(e) : -1; }();
                 const int dev = li < (int)layer_dev_.size() ? layer_dev_[li] : -1;
                 const bool cuda_dev = dev >= 0 && dev < (int)gpus_.size() &&
-                                      std::strncmp(ggml_backend_dev_name(ggml_backend_get_device(gpus_[dev])), "CUDA", 4) == 0;
+                                      cuda_like(ggml_backend_dev_name(ggml_backend_get_device(gpus_[dev])));
                 const bool unroll = unroll_env >= 0 ? n <= unroll_env : snapshots > 1 && dev >= 0 && !cuda_dev;
                 if (unroll) {
                     const int R = MH / MG;
@@ -6513,7 +6519,7 @@ void Model::setup_stream() {
     if (const char* e = std::getenv("TIERLM_STREAM"); e && !std::strcmp(e, "0")) return;
     if (gpus_.size() != 1 || main_ == cpu_) return;
     ggml_backend_dev_t dev = ggml_backend_get_device(gpus_[0]);
-    if (std::strncmp(ggml_backend_dev_name(dev), "CUDA", 4) != 0) return;
+    if (!cuda_like(ggml_backend_dev_name(dev))) return;
     size_t dev_total = 0;
     {   size_t fr = 0;
         ggml_backend_dev_memory(dev, &fr, &dev_total);
@@ -7130,7 +7136,7 @@ void Model::copy_many(const std::vector<std::pair<const ggml_tensor*, ggml_tenso
         if (!b || ggml_backend_buffer_is_host(b)) return nullptr;
         ggml_backend_dev_t d = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(b));
         for (ggml_backend_t g : gpus_)
-            if (ggml_backend_get_device(g) == d) return std::strncmp(ggml_backend_name(g), "CUDA", 4) == 0 ? g : nullptr;
+            if (ggml_backend_get_device(g) == d) return cuda_like(ggml_backend_name(g)) ? g : nullptr;
         return nullptr;
     };
     std::vector<ggml_backend_t> used;

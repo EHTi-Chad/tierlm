@@ -2598,7 +2598,7 @@ int main(int argc, char** argv) {
         for (auto& d : list) {
             if (d["backend"] != "Vulkan") continue;
             for (const auto& c : list)
-                if (c["backend"] == "CUDA" && c["description"] == d["description"]) d["same_gpu_as"] = c["id"];
+                if ((c["backend"] == "CUDA" || c["backend"] == "ROCm") && c["description"] == d["description"]) d["same_gpu_as"] = c["id"];
         }
         json j = {{"devices", list}, {"threads", a.threads}, {"hw_threads", (int)std::thread::hardware_concurrency()},
                   {"cpu_features", cpu_features()}, {"fast_cores", [] { std::string w; fast_cpus(&w); return w; }()},
@@ -2623,7 +2623,7 @@ int main(int argc, char** argv) {
             const std::string backend = reg ? ggml_backend_reg_name(reg) : "", desc = ggml_backend_dev_description(d);
             bool dup = false;                                   // one NVIDIA card is both CUDA0 and Vulkan0: list it once
             for (auto& g : gpus)
-                if (g["name"] == desc) { dup = true; if (backend == "CUDA") { g["id"] = ggml_backend_dev_name(d); g["backend"] = backend; g["api"] = gpu_api_text(backend); } }
+                if (g["name"] == desc) { dup = true; if (backend == "CUDA" || backend == "ROCm") { g["id"] = ggml_backend_dev_name(d); g["backend"] = backend; g["api"] = gpu_api_text(backend); } }
             if (!dup) gpus.push_back({{"id", ggml_backend_dev_name(d)}, {"name", desc}, {"backend", backend}, {"api", gpu_api_text(backend)},
                                       {"vram", total}, {"integrated", t == GGML_BACKEND_DEVICE_TYPE_IGPU}});
         }
