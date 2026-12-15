@@ -14,7 +14,7 @@ New-Item -ItemType Directory -Force -Path $bin | Out-Null
 foreach ($f in @("hipblas.dll", "rocblas.dll", "rocsolver.dll", "libhipblaslt.dll", "origami.dll")) { Copy-Item (Join-Path $lib "bin\$f") $bin }
 foreach ($d in @("rocblas", "hipblaslt")) {
   $src = Join-Path $lib "bin\$d\library"
-  if (-not (Test-Path $src)) { throw "no $d kernels in $src: install the GPU kernel packages (scripts\install-rocm.bat)" }
+  if (-not (Test-Path $src)) { throw "no $d kernels in ${src}: install the GPU kernel packages (scripts\install-rocm.bat)" }
   New-Item -ItemType Directory -Force -Path (Join-Path $bin $d) | Out-Null
   Copy-Item -Recurse $src (Join-Path $bin "$d\")
 }
