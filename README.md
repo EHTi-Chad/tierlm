@@ -47,16 +47,19 @@ Thinking off, measured on finished replies of up to 500 tokens of C++. Next for 
   and RX 9000 (RDNA4) cards, and picks the right one for the card it finds; nothing else to install but the normal
   AMD driver. On ROCm an AMD card takes the same paths as an NVIDIA one on CUDA (pinned weights, streaming RAM
   experts for long prompts, the fused kernels, CUDA graphs as HIP graphs). AMD Radeon RX 9070 XT 16 GB, Ryzen 7
-  7800X3D, 31 GB RAM, Windows (sent in by a user), Qwen4-35B-A3B, the benchmark with MTP guessing:
+  7800X3D, 31 GB RAM, Windows (sent in by a user), Qwen4-35B-A3B, the benchmark with MTP guessing, experts split
+  between the card, RAM and SSD:
 
-  | | Vulkan (0.9.11.1) | **ROCm (0.9.12)** |
+  | | Writing | Reading a prompt |
   |---|---|---|
-  | Swift-Qwen4-35B-A3B IQ3_XXS, 8-bit context memory | 32.0 tok/s, prompts 295 tok/s (256K) | **49.8 tok/s, prompts 596 tok/s** (128K) |
-  | Unsloth UD-IQ4_XS, 16-bit context memory, 128K, VRAM experts following the conversation | | **54.9 tok/s, prompts 1,075 tok/s** |
+  | Vulkan, 0.9.11.1: Swift IQ3_XXS, 16-bit context memory, 256K | 32.9 tok/s | 255 tok/s |
+  | **ROCm, 0.9.12: Swift IQ3_XXS, 16-bit context memory, 128K, VRAM experts following the conversation** | **55.9 tok/s** | **1,347 tok/s** |
+  | ROCm, 0.9.12: Unsloth UD-IQ4_XS, the same settings | 54.9 tok/s | 1,075 tok/s |
+  | ROCm, 0.9.12: Swift IQ3_XXS, 8-bit context memory, 128K | 49.8 tok/s | 596 tok/s |
 
-  The Unsloth file guesses better (3.0 words a check against 2.2 for Swift's fine-tune) and IQ4_XS reads faster
-  than IQ3_XXS on AMD: on a 16 GB AMD card, UD-IQ4_XS is the file to get. The ROCm download has the Vulkan engine
-  too, and the Vulkan-only download still runs AMD cards (and Intel Arc).
+  On ROCm, keep the context memory at 16 bits for now: an 8-bit one is slower there (AMD's flash attention on a
+  compressed context memory; on NVIDIA it costs nothing), which 0.9.13 looks into. The ROCm download has the Vulkan
+  engine too, and the Vulkan-only download still runs AMD cards (and Intel Arc).
 - **GGUF models as a tree**: a List / Tree switch on the setup screen. Tree groups the models by who made them,
   then the model, then its quants (largest first), each level folding open; picking a quant shows its size, kind,
   layers, context and whether it has vision, an MTP draft layer or a DFlash 2 drafter beside it. Which view, and
