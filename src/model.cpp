@@ -3099,10 +3099,10 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         size_t budget = 0;
         if (const char* e = std::getenv("TIERLM_SSD_KEEP_MB"); e && *e) budget = (size_t)(std::atof(e) * 1048576.0);   // (fractions: the tests)
         else {
-            unsigned long long total = 0, avail = 0;
-            if (ram_now(total, avail)) {
+            unsigned long long total = 0, room = 0;
+            if (ram_room(total, room, 0)) {
                 const unsigned long long margin = std::min<unsigned long long>(total / 4, 4ull << 30);
-                budget = avail > margin ? (size_t)(avail - margin) : 0;
+                budget = room > margin ? (size_t)(room - margin) : 0;
             }
         }
         budget = std::min(budget, on_drive);

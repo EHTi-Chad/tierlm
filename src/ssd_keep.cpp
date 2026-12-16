@@ -156,8 +156,8 @@ void SsdKeep::run() {
             if (stop_) return;
             if (since_ == 0) {
                 // idle: let go of some if other programs now need the RAM (checked every 5 s)
-                unsigned long long total = 0, avail = 0;
-                if (!kept_bytes_ || !ram_now(total, avail) || avail >= std::min<unsigned long long>(total / 4, 4ull << 30)) continue;
+                unsigned long long total = 0, room = 0;
+                if (!kept_bytes_ || !ram_room(total, room, kept_bytes_) || room >= kept_bytes_ + std::min<unsigned long long>(total / 4, 4ull << 30)) continue;
             }
             since_ = 0;
         }
@@ -169,11 +169,10 @@ void SsdKeep::rebalance() {
     // The budget for now: less if RAM got short (a quarter of RAM, or 4 GB on bigger PCs, stays free for everything else)
     size_t budget = budget_;
     if (const char* e = std::getenv("TIERLM_SSD_KEEP_MB"); !(e && *e)) {
-        unsigned long long total = 0, avail = 0;
-        if (ram_now(total, avail)) {
+        unsigned long long total = 0, room = 0;
+        if (ram_room(total, room, kept_bytes_)) {
             const unsigned long long margin = std::min<unsigned long long>(total / 4, 4ull << 30);
-            const unsigned long long room = avail + kept_bytes_ > margin ? avail + kept_bytes_ - margin : 0;
-            budget = (size_t)std::min<unsigned long long>(budget, room);
+            budget = (size_t)std::min<unsigned long long>(budget, room > margin ? room - margin : 0);
         }
     }
     // The new set: the highest scores that fit, all layers together (older picks fade)

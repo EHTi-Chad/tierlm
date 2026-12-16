@@ -60,3 +60,8 @@ void release_kept_ram(size_t bytes);
 size_t reserve_ram(size_t bytes);
 // Physical RAM: total and available now, in bytes (false if unknown).
 bool ram_now(unsigned long long& total, unsigned long long& avail);
+// RAM that other programs aren't using, counting what's held only as cached file pages (they can be dropped) and the
+// `locked` bytes this process has locked itself (the SSD tier's keep set) as room. Windows' "available" leaves out
+// file pages still in a working set: the SSD tier's own reads would look like other programs filling RAM, so there
+// the room is also measured as total minus the commit charge (what programs have asked for), the larger kept.
+bool ram_room(unsigned long long& total, unsigned long long& room, size_t locked);

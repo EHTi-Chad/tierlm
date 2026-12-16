@@ -260,6 +260,24 @@ size_t reserve_ram(size_t bytes) {
 #endif
 }
 
+bool ram_room(unsigned long long& total, unsigned long long& room, size_t locked) {
+#ifdef _WIN32
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof ms;
+    if (!GlobalMemoryStatusEx(&ms)) return false;
+    total = ms.ullTotalPhys;
+    const unsigned long long commit = ms.ullTotalPageFile > ms.ullAvailPageFile ? ms.ullTotalPageFile - ms.ullAvailPageFile : 0;
+    const unsigned long long by_commit = total > commit ? total - commit : 0;   // (locked file pages aren't committed)
+    room = (std::max)(ms.ullAvailPhys + locked, by_commit);
+    return true;
+#else
+    unsigned long long avail = 0;
+    if (!ram_now(total, avail)) return false;
+    room = avail + locked;                                      // (MemAvailable counts the page cache, not locked pages)
+    return true;
+#endif
+}
+
 bool ram_now(unsigned long long& total, unsigned long long& avail) {
 #ifdef _WIN32
     MEMORYSTATUSEX ms{};
