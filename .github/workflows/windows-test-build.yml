@@ -1,7 +1,8 @@
 # Test builds for Windows (0.9.7): every push to a test branch (one ending in -dev) builds the full package (CUDA +
 # Vulkan + a CPU engine for every x86 generation) with scripts\package-windows.bat, as on a developer's PC, and keeps
-# the zip as the run's artifact for 14 days: Actions, the run, "Artifacts" at the bottom. Releases are still built and
-# published by hand. Run it for any branch with "Run workflow" on the Actions page.
+# the zip as the run's artifact for 14 days: Actions, the run, "Artifacts" at the bottom. Run it for any branch with
+# "Run workflow" on the Actions page. (0.9.12) With a version (e.g. 0.9.12) it builds that release's three zips:
+# full (every CUDA architecture a release has), lite and ROCm. Releases are still published by hand.
 name: Windows test build
 
 on:
@@ -12,6 +13,9 @@ on:
       archs:
         description: 'CUDA architectures (86 = RTX 30, 89 = RTX 40, 120 = RTX 50; 70 = V100, 75 = RTX 20)'
         default: '86;89;120'
+      version:
+        description: 'A release version (e.g. 0.9.12): builds its full, lite and ROCm zips. Empty: a test build.'
+        default: ''
 
 permissions:
   contents: read
@@ -26,6 +30,7 @@ jobs:
     timeout-minutes: 240
     env:
       TIERLM_CUDA_ARCHS: ${{ github.event.inputs.archs || '86;89;120' }}
+      RELEASE_VER: ${{ github.event.inputs.version }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -58,15 +63,19 @@ jobs:
         run: |
           set "VER=%GITHUB_REF_NAME:.=%"
           set "VER=%VER:-dev=dev%"
-          echo Version: %VER%, CUDA architectures: %TIERLM_CUDA_ARCHS%
-          call scripts\package-windows.bat %VER% full
+          set "FLAVOR=full"
+          if not "%RELEASE_VER%"=="" ( set "VER=%RELEASE_VER%" & set "FLAVOR=both" )
+          echo Version: %VER% (%FLAVOR%), CUDA architectures: %TIERLM_CUDA_ARCHS% (a release uses its own list)
+          call scripts\package-windows.bat %VER% %FLAVOR%
 
       - uses: actions/upload-artifact@v5
         with:
-          name: tierlm-${{ github.ref_name }}-windows-${{ github.sha }}
+          name: tierlm-${{ github.event.inputs.version || github.ref_name }}-windows-${{ github.sha }}
           path: |
             dist/tierlm-*-windows.zip
             dist/tierlm-*-windows.zip.sha256
+            dist/tierlm-*-windows-lite.zip
+            dist/tierlm-*-windows-lite.zip.sha256
           retention-days: 14
           compression-level: 0
 
@@ -75,6 +84,8 @@ jobs:
   rocm:
     runs-on: windows-2022
     timeout-minutes: 300
+    env:
+      RELEASE_VER: ${{ github.event.inputs.version }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -104,12 +115,13 @@ jobs:
         run: |
           set "VER=%GITHUB_REF_NAME:.=%"
           set "VER=%VER:-dev=dev%"
+          if not "%RELEASE_VER%"=="" set "VER=%RELEASE_VER%"
           set "TIERLM_ROCM=C:\rocm-sdk"
           call scripts\package-windows.bat %VER% rocm
 
       - uses: actions/upload-artifact@v5
         with:
-          name: tierlm-${{ github.ref_name }}-windows-rocm-${{ github.sha }}
+          name: tierlm-${{ github.event.inputs.version || github.ref_name }}-windows-rocm-${{ github.sha }}
           path: |
             dist/tierlm-*-windows-rocm.zip
             dist/tierlm-*-windows-rocm.zip.sha256
