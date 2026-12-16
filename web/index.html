@@ -358,6 +358,32 @@ window.FIT = (() => {
     #pvsplit { display: none; }
     #app.previewing #chat { flex: 1 1 100%; }
   }
+  /* Phones (0.9.12): the chat is the page. One slim row on top (logo, model, and with the menu closed the icon strip
+     with the live speed and context); the GPU, theme and the menu's cards open from the strip, and only then. */
+  @media (max-width: 760px) {
+    body:has(#app:not([hidden])) { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
+    header { flex: none; flex-wrap: nowrap; padding: 6px 12px; gap: 8px; }
+    header .logo { font-size: 15px; }
+    header .logo .ver { display: none; }
+    header .pill:not(#modelname), header .themesw, #status { display: none; }
+    header #ejectbtn, header #setupbtn { display: none; }
+    body.phonemenu header { flex-wrap: wrap; }
+    body.phonemenu header .themesw { display: inline-flex; }
+    body.phonemenu header #ejectbtn:not([hidden]), body.phonemenu header #setupbtn:not([hidden]) { display: inline-block; }
+    #modelname { min-width: 0; flex: 0 1 auto; }
+    main#app:not([hidden]) { flex: 1 1 auto; min-height: 0; height: auto; display: flex; flex-direction: column; flex-wrap: nowrap; }
+    #rail { flex: none; gap: 2px; padding: 4px 8px; }
+    #rail .ricon { width: 34px; height: 34px; flex: none; }
+    #rail .ricon svg { width: 19px; height: 19px; }
+    #railstat, #app.collapsed #railstat { display: flex; align-items: center; gap: 6px; width: auto; margin-left: auto; padding: 0 4px; white-space: nowrap; }
+    #railstat b { display: inline; font-size: 14px; }
+    #railstat small { display: inline; }
+    #railstat { font-size: 10px; gap: 4px; }
+    #railstat .rbar { width: 30px; margin: 0; flex: none; }
+    #fitbtn { display: none; }
+    #panel { flex: 0 1 auto; max-height: 55dvh; overflow-y: auto; border-bottom: 1px solid var(--line); }
+    #chat { flex: 1 1 auto; min-height: 0; height: auto; }
+  }
   .msg.archived { opacity: .5; }
   .archdiv { align-self: stretch; border-top: 1px dashed var(--line); border-bottom: 1px dashed var(--line); padding: 8px 4px; font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
   .archdiv .sum { color: var(--ink); }
@@ -3967,9 +3993,18 @@ $("tunebtn").onclick = async () => {
 
 // ---------- side menu: icon rail and accordion panel ----------
 let openSec = "settings", railOpen = true;
-try { openSec = localStorage.getItem("tierlm.sec") ?? "settings"; railOpen = localStorage.getItem("tierlm.rail") !== "0"; } catch (e) {}
+// On a phone the menu has its own setting, closed unless it was left open there (the chat is what fits the screen)
+const phoneMq = window.matchMedia("(max-width: 760px)");
+const railKey = () => phoneMq.matches ? "tierlm.railPhone" : "tierlm.rail";
+const railRead = () => { try { const v = localStorage.getItem(railKey()); return phoneMq.matches ? v === "1" : v !== "0"; } catch (e) { return !phoneMq.matches; } };
+try { openSec = localStorage.getItem("tierlm.sec") ?? "settings"; } catch (e) {}
+railOpen = railRead();
+const inputHint = () => { $("input").placeholder = phoneMq.matches ? "Message the model…" : "Message the model… (Enter to send, Shift+Enter for a new line)"; };
+phoneMq.addEventListener("change", () => { railOpen = railRead(); renderRail(); inputHint(); });
+inputHint();
 function renderRail() {
   $("app").classList.toggle("collapsed", !railOpen);
+  document.body.classList.toggle("phonemenu", phoneMq.matches && railOpen);
   document.querySelectorAll(".sec").forEach(x => {
     const on = x.dataset.sec === openSec;
     x.classList.toggle("open", on);
@@ -3979,7 +4014,7 @@ function renderRail() {
   $("railarrow").setAttribute("d", railOpen ? "M15 6l-6 6 6 6" : "M9 6l6 6-6 6");
   $("railtoggle").setAttribute("aria-label", railOpen ? "Collapse menu" : "Expand menu");
   $("railtoggle").title = railOpen ? "Collapse menu" : "Expand menu";
-  try { localStorage.setItem("tierlm.sec", openSec); localStorage.setItem("tierlm.rail", railOpen ? "1" : "0"); } catch (e) {}
+  try { localStorage.setItem("tierlm.sec", openSec); localStorage.setItem(railKey(), railOpen ? "1" : "0"); } catch (e) {}
   if (openSec === "console" && railOpen) pollLog();
   setTimeout(resizeCanvases, 0);
 }
