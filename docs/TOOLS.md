@@ -227,7 +227,7 @@ See [BUILD.md](BUILD.md#running-the-tests).
 | `TIERLM_SSD_LAYERS=N` | Tests: put exactly N groups of weights on the SSD tier (the least-used expert layers first), whatever fits |
 | `TIERLM_SSD_DIR=folder` | Where the SSD tier's copy goes when none is chosen in the setup screen (tests) |
 | `TIERLM_SSD_PREFETCH=0` | SSD tier: don't ask the drive for the chosen experts ahead of time (to measure what read-ahead gains) |
-| `TIERLM_SSD_KEEP=0` | SSD tier: no keep set; the operating system alone decides which experts read from the drive stay in RAM (as before 0.9.12) |
+| `TIERLM_SSD_KEEP=1` | SSD tier, testing: a keep set that locks the busiest experts on the drive in RAM (off by default in 0.9.12; without it the operating system alone decides which experts read from the drive stay in RAM) |
 | `TIERLM_SSD_KEEP_MB=N` | SSD tier: keep at most N MB of the busiest experts on the drive locked in RAM (default: RAM free beyond a quarter of RAM, at most 4 GB, kept free) |
 | `TIERLM_SSD_LOG=1` | SSD tier: every 2 seconds, how much has been asked for ahead from the drive so far |
 | `TIERLM_CUDA_CHECK=0` | Don't check which NVIDIA cards the CUDA engine covers (normally a card it has no code for is hidden from CUDA and used through Vulkan instead; not done either when `CUDA_VISIBLE_DEVICES` is set) |

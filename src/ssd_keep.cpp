@@ -28,9 +28,9 @@ static size_t page_size() {
     return p;
 }
 
-bool SsdKeep::enabled() {
+bool SsdKeep::enabled() {                                           // (0.9.12: off unless asked for, still being tested)
     const char* e = std::getenv("TIERLM_SSD_KEEP");
-    return !(e && e[0] == '0');
+    return e && e[0] == '1';
 }
 
 SsdKeep::~SsdKeep() {

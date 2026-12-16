@@ -261,26 +261,35 @@ size_t reserve_ram(size_t bytes) {
 #endif
 }
 
-bool ram_room(unsigned long long& total, unsigned long long& room, size_t locked) {
+bool ram_room(unsigned long long& total, unsigned long long& room, size_t locked, bool rebase) {
 #ifdef _WIN32
+    (void)locked;                                               // (locked pages are in the working set's growth)
     MEMORYSTATUSEX ms{};
     ms.dwLength = sizeof ms;
     if (!GlobalMemoryStatusEx(&ms)) return false;
     total = ms.ullTotalPhys;
+    PROCESS_MEMORY_COUNTERS_EX pm{};
+    pm.cb = sizeof pm;
+    const bool have_pm = K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pm, sizeof pm) != 0;
+    static unsigned long long ws0 = 0, priv0 = 0;
+    static bool based = false;
+    if (have_pm && (rebase || !based)) { ws0 = pm.WorkingSetSize; priv0 = pm.PrivateUsage; based = true; }
+    unsigned long long cache = 0;
+    if (have_pm && based) {
+        const unsigned long long ws_up = pm.WorkingSetSize > ws0 ? pm.WorkingSetSize - ws0 : 0;
+        const unsigned long long priv_up = pm.PrivateUsage > priv0 ? pm.PrivateUsage - priv0 : 0;
+        cache = ws_up > priv_up ? ws_up - priv_up : 0;
+    }
+    room = ms.ullAvailPhys + cache;
     const unsigned long long commit = ms.ullTotalPageFile > ms.ullAvailPageFile ? ms.ullTotalPageFile - ms.ullAvailPageFile : 0;
-    const unsigned long long by_commit = total > commit ? total - commit : 0;   // (locked file pages aren't committed)
-    room = (std::max)(ms.ullAvailPhys + locked, by_commit);
     static const bool log = std::getenv("TIERLM_SSD_LOG") != nullptr;
     static ULONGLONG last = 0;
     if (log && GetTickCount64() - last > 20000) {
         last = GetTickCount64();
-        PROCESS_MEMORY_COUNTERS_EX pm{};
-        pm.cb = sizeof pm;
-        K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pm, sizeof pm);
-        std::fprintf(stderr, "RAM now: %.1f GB in all, %.1f GB available, %.1f GB committed (limit %.1f GB), %.1f GB locked by the keep set: room %.1f GB; "
-                     "tierlm's working set %.1f GB, its private memory %.1f GB\n",
-                     total / 1e9, ms.ullAvailPhys / 1e9, commit / 1e9, ms.ullTotalPageFile / 1e9, locked / 1e9, room / 1e9,
-                     pm.WorkingSetSize / 1e9, pm.PrivateUsage / 1e9);
+        std::fprintf(stderr, "RAM now: %.1f GB in all, %.1f GB available, %.1f GB of the drive's pages in tierlm's working set "
+                     "(%.1f GB locked by the keep set): room %.1f GB; working set %.1f GB (%.1f at load), private %.1f GB (%.1f at load), committed %.1f GB\n",
+                     total / 1e9, ms.ullAvailPhys / 1e9, cache / 1e9, locked / 1e9, room / 1e9,
+                     pm.WorkingSetSize / 1e9, ws0 / 1e9, pm.PrivateUsage / 1e9, priv0 / 1e9, commit / 1e9);
     }
     return true;
 #else

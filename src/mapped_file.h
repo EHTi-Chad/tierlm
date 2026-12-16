@@ -62,6 +62,9 @@ size_t reserve_ram(size_t bytes);
 bool ram_now(unsigned long long& total, unsigned long long& avail);
 // RAM that other programs aren't using, counting what's held only as cached file pages (they can be dropped) and the
 // `locked` bytes this process has locked itself (the SSD tier's keep set) as room. Windows' "available" leaves out
-// file pages still in a working set: the SSD tier's own reads would look like other programs filling RAM, so there
-// the room is also measured as total minus the commit charge (what programs have asked for), the larger kept.
-bool ram_room(unsigned long long& total, unsigned long long& room, size_t locked);
+// file pages still in a working set: the SSD tier's own reads would look like other programs filling RAM. There the
+// room is available memory plus what tierlm's working set has grown by since `rebase` (the model loaded: its RAM
+// weights in), less what its private memory grew by: that growth is the drive's pages it read (the keep set's locked
+// ones among them), which Windows drops when anything needs the room. (The commit charge is no use: Windows charges
+// a graphics card's memory to it, so with a big card it's near the total.)
+bool ram_room(unsigned long long& total, unsigned long long& room, size_t locked, bool rebase = false);
