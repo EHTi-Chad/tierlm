@@ -3,13 +3,15 @@
 // memory, the rest as loaded) and once with the setting in use, and every position's prediction is compared:
 //   top word   how often both pick the same most likely next word
 //   KL         how far the whole probability spread moved (Kullback-Leibler divergence, in nats: 0 is identical;
-//              about 0.01 is the noise of a 16-bit GPU run, 0.1 starts to change answers)
+//              under 0.01 is practically the same, 0.1 starts to change answers)
 // The reference's 64 likeliest words per position are kept, and the rest is counted as one lump, so the KL is a
 // close lower bound of the true one without keeping a whole vocabulary per position.
-// The noise floor (0.9.12): the reference is read a second time and compared with the first. A GPU's sums don't
-// always come out the same to the last bit (the order work is split in differs), and in a mixture-of-experts model a
-// near-tie can then pick another expert: on the 5090 two 16-bit reads of Qwen4 disagree on a few percent of words.
-// That part of a difference isn't the setting's, so it's reported beside it.
+// The noise floor (0.9.12): the reference is read a second time and compared with the first. A GPU's sums needn't
+// come out the same to the last bit (the order work is split in can differ), and in a mixture-of-experts model a
+// near-tie could then pick another expert; that part of a difference wouldn't be the setting's, so it's reported
+// beside it. (On the 5090 with Qwen4 the two reads match exactly, and a 16-bit context memory matches a 32-bit one
+// exactly: the difference of an 8-bit one is its own, part of it from CUDA's attention rounding the queries to 8
+// bits for a quantized cache, which is why 8, 5 and 4 bits are closer together there than on the CPU.)
 // Used by the server (/api/fidelity) and by tierlm-logits --fidelity (the tests).
 #pragma once
 #include "model.h"
