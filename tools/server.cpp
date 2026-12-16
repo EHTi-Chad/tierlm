@@ -2903,7 +2903,11 @@ int main(int argc, char** argv) {
         std::lock_guard<std::shared_timed_mutex> lk(mu, std::adopt_lock);
         if (!eng.model) return oai_error(res, 400, "no model is loaded");
         const std::string kt = eng.model->kv_type();
-        if (kt == "f16" || kt == "f32") {
+        // {"reference": "f32"} (tests): compare with a 32-bit context memory instead of the usual 16-bit one
+        std::string refk = "f16";
+        if (!req.body.empty()) { try { const json b = json::parse(req.body); refk = b.value("reference", refk); } catch (...) {} }
+        if (refk != "f16" && refk != "f32") return oai_error(res, 400, "reference must be f16 or f32");
+        if (kt == refk || (refk == "f16" && kt == "f32")) {
             res.set_content(dump({{"exact", true}, {"kv_type", kt}}), "application/json; charset=utf-8");
             return;
         }
@@ -2911,8 +2915,8 @@ int main(int argc, char** argv) {
         eng.save_current();
         FidelityResult f;
         try {
-            std::fprintf(stderr, "fidelity check: %d tokens with a 16-bit context memory, then %s\n", (int)ids.size(), kt.c_str());
-            f = fidelity_check(*eng.model, ids, eng.threads, "f16", kt, kt, eng.model->max_ctx());
+            std::fprintf(stderr, "fidelity check: %d tokens with a %s context memory, then %s\n", (int)ids.size(), refk.c_str(), kt.c_str());
+            f = fidelity_check(*eng.model, ids, eng.threads, refk, kt, kt, eng.model->max_ctx());
         } catch (const std::exception& e) {
             eng.cached.clear();
             for (auto& sl : eng.slots) sl.cached.clear();
@@ -2930,7 +2934,7 @@ int main(int argc, char** argv) {
                         {"kl_mean", f.kl_mean}, {"kl_p99", f.kl_p99}, {"kl_max", f.kl_max}, {"seconds", f.seconds},
                         {"floor_top_match", f.floor_top_match}, {"floor_kl_mean", f.floor_kl_mean}, {"floor_kl_p99", f.floor_kl_p99},
                         {"version", TIERLM_VERSION}};
-        {
+        if (refk == "f16") {                                   // (a test against 32 bits isn't kept for the page)
             std::lock_guard<std::recursive_mutex> sl(settings_mu);
             const std::string id = model_key(eng.path);
             if (settings.contains("models") && settings["models"].contains(id) && settings["models"][id].is_object()) {
