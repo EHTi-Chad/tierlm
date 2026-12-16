@@ -89,7 +89,7 @@ Thinking off, measured on finished replies of up to 500 tokens of C++. Next for 
 
 Release check, RTX 5090 32 GB, Ryzen 9 9950X3D, 64 GB DDR5-6000, Windows 11, CUDA; Qwen4-35B-A3B UD-Q4_K_XL all on
 the card, 32K context, 16-bit context memory, no guessing, the benchmark (512-token prompt, 160-token answers), three
-runs in each of two sessions, alternating versions:
+runs in each of two sessions per version:
 
 | | 0.9.11.1 | 0.9.12 |
 |---|---|---|
