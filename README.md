@@ -3,7 +3,7 @@
 **A performance-first local LLM engine: it puts every part of a model in the preferred memory location. Big
 models run as fast as your PC allows, and your RAM, not your GPU, sets how big you can go.**
 
-tierlm is written from scratch in C++ by **Claude** (Anthropic's AI), with **Chad Jameson (EHTi)** directing
+**Not a fork of llama.cpp or Strata.** tierlm is written from scratch in C++ by **Claude** (Anthropic's AI), with **Chad Jameson (EHTi)** directing
 the project, making the design calls, and testing and debugging it on real hardware. It uses
 [ggml](https://github.com/ggml-org/ggml)'s math kernels, with a few small changes that are all listed and explained
 in [docs/GGML_CHANGES.md](docs/GGML_CHANGES.md); the tokenizers, model graphs, KV cache, memory planner, vision
@@ -752,7 +752,7 @@ is cut wherever VRAM runs out. But not every part of a model is equal. Attention
 used for every word; in a mixture-of-experts model, most experts sit idle most of the time. VRAM is fast but small,
 RAM is big but several times slower, and an SSD is bigger again. **Speed comes from putting the busiest parts in the
 fastest memory**, and that is what tierlm is built around (the tiering idea was inspired by
-[Strata](https://github.com/Niko1221/Strata)):
+[Strata](https://github.com/Niko1221/Strata); tierlm shares no code with it):
 
 | Memory | What tierlm puts there | Why |
 |---|---|---|
