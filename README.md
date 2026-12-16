@@ -40,6 +40,69 @@ experts. tierlm runs Unsloth's files and llama.cpp's layout (`inkling2_loop`), w
 
 Thinking off, measured on finished replies of up to 500 tokens of C++. Next for both: reading images.
 
+### New in 0.9.12: the first ROCm build for AMD cards, a model tree, a phone layout, an accuracy check
+
+- **tierlm's first ROCm build** (beta): a third download, `tierlm-0.9.12-windows-rocm.zip`, with AMD's ROCm engine
+  beside Vulkan. It has AMD's code for the RX 6000 (RDNA2), RX 7000 (RDNA3), Ryzen AI Max "Strix Halo" (RDNA3.5)
+  and RX 9000 (RDNA4) cards, and picks the right one for the card it finds; nothing else to install but the normal
+  AMD driver. On ROCm an AMD card takes the same paths as an NVIDIA one on CUDA (pinned weights, streaming RAM
+  experts for long prompts, the fused kernels, CUDA graphs as HIP graphs). AMD Radeon RX 9070 XT 16 GB, Ryzen 7
+  7800X3D, 31 GB RAM, Windows (sent in by a user), Qwen4-35B-A3B, the benchmark with MTP guessing:
+
+  | | Vulkan (0.9.11.1) | **ROCm (0.9.12)** |
+  |---|---|---|
+  | Swift-Qwen4-35B-A3B IQ3_XXS, 8-bit context memory | 32.0 tok/s, prompts 295 tok/s (256K) | **49.8 tok/s, prompts 596 tok/s** (128K) |
+  | Unsloth UD-IQ4_XS, 16-bit context memory, 128K, VRAM experts following the conversation | | **54.9 tok/s, prompts 1,075 tok/s** |
+
+  The Unsloth file guesses better (3.0 words a check against 2.2 for Swift's fine-tune) and IQ4_XS reads faster
+  than IQ3_XXS on AMD: on a 16 GB AMD card, UD-IQ4_XS is the file to get. The ROCm download has the Vulkan engine
+  too, and the Vulkan-only download still runs AMD cards (and Intel Arc).
+- **GGUF models as a tree**: a List / Tree switch on the setup screen. Tree groups the models by who made them,
+  then the model, then its quants (largest first), each level folding open; picking a quant shows its size, kind,
+  layers, context and whether it has vision, an MTP draft layer or a DFlash 2 drafter beside it. Which view, and
+  which branches are open, are remembered.
+- **A phone layout**: on a phone, the chat is the page. One slim row on top (the model, the live speed and context);
+  the menu (Speed, Context, Model info, Settings, API, Chats) folds away and opens above the chat from its strip.
+  For tierlm on a server or PC reached from a phone with **Allow other devices**. Desktop is unchanged.
+- **Get started**: a walkthrough for first-time users on the setup screen (and by itself on a first setup): what
+  tierlm does, the hardware it found, a first model for this PC's VRAM and RAM, starting settings, loading, the
+  first message. Nothing is downloaded or loaded without your click. A **tierlm-setup skill** in
+  [skills/](skills/) lets an AI assistant (Claude, Codex, Copilot) walk someone through installing and tuning it.
+- **Check accuracy** (Model info): with an 8-, 5- or 4-bit context memory, tierlm reads a fixed text of about
+  1,300 tokens with a 16-bit one and with yours, and says how often the next word is the same and how far the
+  probabilities moved. It reads the 16-bit text twice to measure how much varies from one read to the next on
+  your setup, and judges the setting by what it adds beyond that. RTX 5090, Qwen4-35B-A3B UD-Q4_K_XL all on the
+  card: 8-bit matches on 94.3% of words, 5-bit 94.2%, 4-bit 93.2% (two 16-bit reads match exactly): small
+  differences. RTX 5080 with experts split between the card and RAM: two 16-bit reads match on 95.0%, 8-bit on
+  95.4%: the 8-bit context memory adds nothing measurable there.
+- **Faster on Vulkan**: prompts in 512-token batches (RTX 5090 on Vulkan capped like a 16 GB card, Qwen4 IQ3_XXS at
+  256K: prompts 980 -> 1,786 tok/s), pinned RAM weights on a dedicated card (up to 2,980 tok/s), fewer GPU steps a
+  token for Qwen4 (1,922 -> 1,581 on a Qwen4-shaped test model, the same results), a VRAM note of its own (a load on
+  Vulkan used CUDA's and left 7 expert layers in RAM), and DFlash 2's rests carried across replies.
+- **Pause when the model repeats itself** (Settings, on): six nearly identical tool calls in a row, with nearly
+  identical results, stop an agent run with a card: tell the model it's repeating, or let it carry on.
+- **Downloads go into the models folder you chose** on the setup screen, not tierlm's own.
+- **The summary line** (Copy specs) names only the GPUs the model is on, shows the words a check in a benchmark, and
+  names a model by its file when its own name is a stand-in.
+- **Testing, off by default**: an SSD keep set that locks the busiest experts read from the drive in RAM
+  (`TIERLM_SSD_KEEP=1`, [docs/TOOLS.md](docs/TOOLS.md)).
+
+Release check, RTX 5090 32 GB, Ryzen 9 9950X3D, 64 GB DDR5-6000, Windows 11, CUDA; Qwen4-35B-A3B UD-Q4_K_XL all on
+the card, 32K context, 16-bit context memory, no guessing, the benchmark (512-token prompt, 160-token answers), three
+runs in each of two sessions, alternating versions:
+
+| | 0.9.11.1 | 0.9.12 |
+|---|---|---|
+| Writing | 213.2 to 218.6 tok/s (mean 216.1) | 212.8 to 217.6 tok/s (mean 215.6) |
+| Prompts | 5,929 to 8,595 tok/s | 6,345 to 8,637 tok/s |
+
+RTX 5080 16 GB, Ryzen 7 9800X3D, 31 GB RAM: Qwen4-35B-A3B UD-Q4_K_M, settings from Find the fastest settings (12.1 GB
+in VRAM, experts in RAM following the conversation, 128K, 8-bit context memory), MTP guessing: **123.7 tok/s** over a
+15,720-token reply (0.9.11 on the same PC: 111.1 tok/s over a 21,013-token reply at 256K).
+
+Engine (ggml) changes: a HIP fix so the AMD engine builds with ROCm, and fewer Vulkan dispatches
+([docs/GGML_CHANGES.md](docs/GGML_CHANGES.md)).
+
 ### New in 0.9.11.1: the context meter stays put
 
 - The Context meter no longer drops to 0 while the model thinks or writes a tool call. Only the meter was wrong there.
@@ -1070,11 +1133,13 @@ model is in RAM.
 
 **Steps**
 
-1. From [Releases](https://github.com/EHTi-Chad/tierlm/releases), download one of the two zips and extract it:
-   - **`tierlm-<version>-windows.zip`** (about 760 MB): everything, including NVIDIA's CUDA engine, the fastest
-     option on NVIDIA GeForce RTX cards. Works on every PC. Get this one if you have an NVIDIA RTX card.
-   - **`tierlm-<version>-windows-lite.zip`** (about 20 MB): the same app without CUDA. Runs on Intel Arc, AMD
-     Radeon and NVIDIA cards through Vulkan (slower than CUDA on NVIDIA), or on the CPU.
+1. From [Releases](https://github.com/EHTi-Chad/tierlm/releases), download one of the three zips and extract it:
+   - **`tierlm-<version>-windows.zip`** (about 700 MB): everything for NVIDIA, including NVIDIA's CUDA engine, the
+     fastest option on NVIDIA GeForce RTX cards. Works on every PC. Get this one if you have an NVIDIA RTX card.
+   - **`tierlm-<version>-windows-rocm.zip`** (about 1 GB, beta): with AMD's ROCm engine, the fastest option on AMD
+     Radeon RX 6000, 7000 and 9000 cards and Ryzen AI Max. Get this one if you have one of those.
+   - **`tierlm-<version>-windows-lite.zip`** (about 20 MB): the same app with only the Vulkan engine. Runs on Intel
+     Arc, AMD Radeon and NVIDIA cards (slower than CUDA or ROCm), or on the CPU.
 
    tierlm finds your graphics card and picks the fastest engine it has by itself. Nothing else to install: your
    normal graphics driver is enough.
@@ -1218,7 +1283,7 @@ Details and options: [docs/TOOLS.md](docs/TOOLS.md).
 - [x] Tool (function) calling in the API, for coding agents (opencode, Cline, Continue agent, Cursor agent mode)
 - [x] Anthropic's Messages API and OpenAI's Responses API, for Claude Code and Codex-style agents (0.8.7; checked with both SDKs, not yet with the agents)
 - [x] NVIDIA (CUDA) testing on an RTX 5090
-- [ ] AMD GPU testing via Vulkan/ROCm
+- [x] AMD GPU testing via Vulkan/ROCm (0.9.12: the ROCm build, tested on an RX 9070 XT)
 - [x] Several GPUs as VRAM tiers; auto-tuning of the speed settings; new chat layout with console, chats and benchmark
 - [x] Hot experts: per-model expert usage learned from use, the busiest experts kept in VRAM
 - [x] CUDA graphs: each token's GPU work replayed with one launch (about 50% faster generation than 0.4.0 on a laptop RTX 3070)

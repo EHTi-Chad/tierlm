@@ -497,6 +497,30 @@ the card's busy time, `quantize_q8_1` about 18%), which is what the next changes
 
 ---
 
+## Change 16: fewer Vulkan dispatches a token for hyper-connection models (0.9.12)
+
+**What.** In `src/ggml-vulkan/ggml-vulkan.cpp`, more pairs of steps run as one dispatch: two scales in a row, a
+hyper-connection gate whose sigmoid comes first, an RMS norm followed by a scale, and chains of adds kept together.
+`graph_optimize` also pulls a fusable pair's one-input consumer in right after it, so the pair stays fusable.
+
+**Why.** Qwen4-35B-A3B's stream mixers are many small steps, and on Vulkan each dispatch costs time of its own. With
+tierlm's matching changes (the mixers' 1/HC folded into their norm weights at load, the shared expert's gate and up
+as one product), a Qwen4-shaped test model went from 1,922 to 1,581 GPU dispatches a token, with identical logits.
+Other models and CUDA are unchanged.
+
+---
+
+## Change 17: the CUDA op-times hold kernel builds with HIP (0.9.12)
+
+**What.** `TIERLM_CUDA_OP_TIMES`'s hold kernel (Change 15) uses NVIDIA's timer and `__nanosleep`, which HIP and MUSA
+don't have, so there the hold stays off and the kernel compiles to nothing; `vendors/hip.h` maps `cudaEventCreate`
+and `cudaEventElapsedTime` to HIP's.
+
+**Why.** tierlm's ROCm build compiles ggml's CUDA engine with HIP for AMD cards, and without this it didn't build.
+NVIDIA is unchanged.
+
+---
+
 ## Using these changes in your own project
 
 ```

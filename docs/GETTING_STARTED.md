@@ -26,11 +26,13 @@ On Linux, or to build it yourself, see [BUILD.md](BUILD.md).
 ## Step 1: Download tierlm
 
 1. Go to the [Releases page](https://github.com/EHTi-Chad/tierlm/releases).
-2. Download one of the two zips:
-   - **`tierlm-<version>-windows.zip`** (about 760 MB): everything, including NVIDIA's CUDA engine, the fastest
-     option on NVIDIA GeForce RTX cards. Get this one if you have an NVIDIA RTX card.
-   - **`tierlm-<version>-windows-lite.zip`** (about 20 MB): the same app without CUDA, for Intel Arc, AMD Radeon,
-     or no graphics card. It also runs on NVIDIA cards, through Vulkan, just slower.
+2. Download one of the three zips:
+   - **`tierlm-<version>-windows.zip`** (about 700 MB): everything for NVIDIA, including NVIDIA's CUDA engine, the
+     fastest option on NVIDIA GeForce RTX cards. Get this one if you have an NVIDIA RTX card.
+   - **`tierlm-<version>-windows-rocm.zip`** (about 1 GB, beta): with AMD's ROCm engine, the fastest option on AMD
+     Radeon RX 6000, 7000 and 9000 cards and Ryzen AI Max. Get this one if you have one of those.
+   - **`tierlm-<version>-windows-lite.zip`** (about 20 MB): the same app with only the Vulkan engine, for Intel Arc,
+     older AMD cards, or no graphics card. It also runs on NVIDIA and AMD cards, just slower.
 3. Right-click the zip, choose **Extract All...**, and extract it somewhere simple, such as `C:\tierlm`.
 
 ## Step 2: Download the model
