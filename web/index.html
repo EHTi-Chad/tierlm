@@ -890,7 +890,7 @@ window.FIT = (() => {
         <div class="settings">
           <div>
             <label class="chk"><input type="checkbox" id="fa" checked> Flash attention</label>
-            <div class="help">Faster attention that reads the context once. Turn off only to compare or troubleshoot.</div>
+            <div class="help" id="fahelp">Faster attention that reads the context once. Turn off only to compare or troubleshoot.</div>
           </div>
           <div>
             <label for="batchsel">Prompt batch size</label>
@@ -3701,6 +3701,9 @@ function syncFa() {                       // a quantized cache needs flash atten
   const q = $("kvsel").value.startsWith("q");
   if (q) $("fa").checked = true;
   $("fa").disabled = q;
+  // (locked on, not off: a greyed box read as "not allowed" to a tester)
+  $("fahelp").textContent = q ? "On, and locked on: only flash attention can read an 8-bit or smaller context memory. Pick 16-bit to turn it off."
+                              : "Faster attention that reads the context once. Turn off only to compare or troubleshoot.";
 }
 $("kvsel").onchange = () => { syncFa(); buildCtx(ctxValue()); renderSetup(); };
 $("thr").oninput = () => $("thrv").textContent = $("thr").value;
