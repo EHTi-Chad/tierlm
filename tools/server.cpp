@@ -2661,6 +2661,13 @@ int main(int argc, char** argv) {
     // Models in the models folder (and, if enabled, its subfolders, as LM Studio stores them), read from
     // their headers only (fast: no weights are loaded). "id" is the path relative to the folder.
     // Every .gguf in the models folder (subfolders too if enabled), described from its header.
+    // For the setup screen's tree view (0.9.12): the quant as people name it, and whether a vision file goes with it
+    auto tree_facts = [](json& m, const fs::path& p, const std::string& root) {
+        if (!m.value("supported", false)) return;
+        const std::string q = model_quant(p.u8string());
+        if (!q.empty()) m["quant"] = q;
+        if (m.value("embd", 0) > 0 && !vision_file_for(p.u8string(), m.value("embd", 0), root).empty()) m["vision"] = true;
+    };
     auto scan_models = [&](bool& exists) {
         json list = json::array();
         std::error_code ec;
@@ -2673,6 +2680,7 @@ int main(int argc, char** argv) {
             if (base_is_own) m["own"] = true;
             std::string sub = p.parent_path().lexically_relative(base).generic_u8string();
             m["folder"] = sub == "." ? "" : sub;
+            tree_facts(m, p, a.models);
             list.push_back(m);
         };
         exists = fs::is_directory(base, ec);
@@ -2703,6 +2711,7 @@ int main(int argc, char** argv) {
                 const std::string sub = it->path().parent_path().lexically_relative(own_models).generic_u8string();
                 m["folder"] = "tierlm models" + (sub == "." ? std::string() : "/" + sub);
                 m["own"] = true;
+                tree_facts(m, it->path(), own_models.u8string());
                 list.push_back(m);
             }
         }

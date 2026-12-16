@@ -520,6 +520,56 @@ window.FIT = (() => {
   .choice .t { font-weight: 600; line-height: 1.35; }
   .choice .d { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
   .tags { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 7px; }
+  /* GGUF models as a tree (0.9.12): who made it > model > quant, each level folding open */
+  .mview { margin-left: auto; display: inline-flex; padding: 2px; gap: 2px; border: 1px solid var(--line); border-radius: calc(var(--radius) + 3px); background: var(--panel-2); }
+  .mview button { border: 0; background: none; color: var(--muted); padding: 2px 10px; font-size: 12px; border-radius: var(--radius); cursor: pointer; transition: background .15s, color .15s; }
+  .mview button:hover { color: var(--ink); }
+  .mview button.on { background: var(--panel); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
+  .choices.treemode { display: block; }
+  .mtree { display: flex; flex-direction: column; gap: 6px; }
+  .tq .tqname, .tq .tsize, .trow .tcount { white-space: nowrap; }
+  .tq .tdet { max-width: 640px; }
+  .tnode > .trow { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; font: inherit; color: var(--ink); background: none; border: 1px solid transparent; border-radius: calc(var(--radius) + 4px); padding: 7px 10px; cursor: pointer; transition: background .15s, border-color .15s; }
+  .tnode > .trow:hover { background: var(--panel-2); }
+  .tnode > .trow:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .trow .chev { flex: none; width: 14px; height: 14px; color: var(--faint); transition: transform .22s cubic-bezier(.3,.7,.4,1), color .15s; }
+  .tnode.open > .trow .chev { transform: rotate(90deg); color: var(--accent); }
+  .trow .tname { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .trow .tcount { font: 11px var(--mono); color: var(--faint); }
+  .trow .tbadges { display: flex; gap: 4px; margin-left: auto; flex: none; }
+  .tbadge { font: 500 10.5px/1 var(--mono); padding: 3px 6px; border-radius: 3px; color: var(--muted); background: var(--panel-2); border: 1px solid var(--line); }
+  .tbadge.live { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+  .tnode.pub { border: 1px solid var(--line); border-radius: calc(var(--radius) + 6px); background: var(--panel); }
+  .tnode.pub.open { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
+  .tnode.pub > .trow .tname { font-size: 14.5px; letter-spacing: -.1px; }
+  .tkids { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .26s cubic-bezier(.3,.7,.4,1); }
+  .tnode.open > .tkids { grid-template-rows: 1fr; }
+  .tkids > .tin { overflow: hidden; min-height: 0; }
+  .tnode.pub > .tkids > .tin { padding: 0 8px; }
+  .tnode.pub.open > .tkids > .tin { padding-bottom: 8px; }
+  .tnode.mod { margin-left: 12px; border-left: 1px solid var(--line); padding-left: 6px; }
+  .tnode.mod.open { border-left-color: var(--accent); }
+  .tnode.mod > .tkids > .tin { display: flex; flex-direction: column; gap: 4px; padding: 2px 0 2px 22px; }
+  .tq { border: 1px solid var(--line); border-radius: calc(var(--radius) + 4px); background: var(--panel); transition: border-color .15s, background .15s, box-shadow .2s; }
+  .tq:hover { border-color: var(--faint); }
+  .tq.sel { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+  .tq.off { opacity: .55; }
+  .tq > .trow { padding: 6px 10px; border: 0; }
+  .tq > .trow:hover { background: none; }
+  .tq.off > .trow { cursor: not-allowed; }
+  .tq .tqname { font: 500 13px var(--mono); }
+  .tq .tsize { font: 12px var(--mono); color: var(--muted); }
+  .tq .radio { flex: none; width: 13px; height: 13px; border-radius: 50%; border: 1.5px solid var(--faint); transition: border-color .15s, box-shadow .15s; }
+  .tq.sel .radio { border-color: var(--accent); box-shadow: inset 0 0 0 2.5px var(--panel), inset 0 0 0 7px var(--accent); }
+  .tq .tdet { display: grid; grid-template-columns: auto 1fr; gap: 3px 14px; padding: 2px 12px 10px 33px; font-size: 12.5px; }
+  .tq .tdet dt { color: var(--muted); }
+  .tq .tdet dd { margin: 0; }
+  .tq .tdet .yes { color: var(--accent); }
+  .tq .tdet .no { color: var(--faint); }
+  .tq .tdet .path { grid-column: 1 / -1; font: 11.5px var(--mono); color: var(--faint); word-break: break-all; margin-top: 3px; }
+  .tq .tdet .act { grid-column: 1 / -1; margin-top: 4px; }
+  .tq.off .tdet { grid-template-columns: 1fr; }
+  @media (prefers-reduced-motion: reduce) { .tkids, .trow .chev, .tq, .mview button { transition: none; } }
   .tag { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--panel-2); color: var(--muted); }
   .tag.good { background: var(--accent-soft); color: var(--accent); }
   /* ---- Get models: a big window over the page (or a browser window of its own: ?models) ---- */
@@ -746,7 +796,11 @@ window.FIT = (() => {
   <section class="card">
     <div class="head">
       <h2>2 · GGUF models</h2>
-      <button class="tiny primary hostonly" id="getmodels" style="margin-left:auto">Get models…</button>
+      <div class="mview" id="mview" role="group" aria-label="How the models are shown">
+        <button type="button" data-v="list" title="Every model file as a card">List</button>
+        <button type="button" data-v="tree" title="Grouped by who made it, then model, then quant">Tree</button>
+      </div>
+      <button class="tiny primary hostonly" id="getmodels">Get models…</button>
       <div class="menuwrap">
         <button class="tiny ghost dots" id="mbtn" title="Models folder and downloads" aria-haspopup="true">⋯</button>
         <div class="menu" id="mmenu" hidden>
@@ -3296,7 +3350,12 @@ function renderSetup() {
   const others = models.filter(m => !m.supported && !addOn(m));
   const nEmbed = others.filter(m => m.kind === "embedding").length;
   const nUnread = others.filter(m => /^failed to read/i.test(m.reason || "")).length, nUnsup = others.length - nEmbed - nUnread;
-  for (const m of [...models].filter(m => m.supported || (showOthers && !addOn(m))).sort((a, b) => (b.supported - a.supported) || a.id.localeCompare(b.id))) {
+  const shown = [...models].filter(m => m.supported || (showOthers && !addOn(m)));
+  document.querySelectorAll("#mview button").forEach(b => b.classList.toggle("on", b.dataset.v === modelView));
+  $("mview").hidden = !shown.length;
+  ml.classList.toggle("treemode", modelView === "tree" && shown.length > 0);
+  if (modelView === "tree" && shown.length) renderTree(ml, shown);
+  else for (const m of shown.sort((a, b) => (b.supported - a.supported) || a.id.localeCompare(b.id))) {
     const lab = document.createElement("label");
     lab.className = "choice" + (selModel && m.id === selModel.id ? " sel" : "") + (m.supported ? "" : " off");
     lab.innerHTML = `<input type="radio" name="model"><div class="t"></div><div class="d"></div><div class="tags"></div>`;
@@ -3354,6 +3413,129 @@ function renderSetup() {
   $("ctxhelp").textContent = "How much conversation the model can remember, up to what this model was trained for (" +
     (selModel && selModel.ctx_train ? selModel.ctx_train.toLocaleString() + " tokens" : "unknown") + "). Longer uses more memory, shown next to each size.";
   $("loadbtn").disabled = $("tunebtn").disabled = !selModel || !p.dev;
+}
+// ---- GGUF models as a tree (0.9.12): who made it > model > quant. The List / Tree switch is remembered in this
+// browser, and so is which branches are open. Picking a quant is the same as clicking its card in the list.
+let modelView = (() => { try { return localStorage.getItem("tierlm.modelView") === "tree" ? "tree" : "list"; } catch (e) { return "list"; } })();
+const treeOpen = new Set((() => { try { return JSON.parse(localStorage.getItem("tierlm.treeOpen") || "[]"); } catch (e) { return []; } })());
+let treeAuto = false, treeSelShown = null;
+const saveTree = () => { try { localStorage.setItem("tierlm.treeOpen", JSON.stringify([...treeOpen])); } catch (e) {} };
+document.querySelectorAll("#mview button").forEach(b => b.onclick = () => {
+  modelView = b.dataset.v; try { localStorage.setItem("tierlm.modelView", modelView); } catch (e) {}
+  renderSetup();
+});
+const QUANT_RE = /(?:^|[-_.])((?:UD-)?(?:I?Q[1-8](?:_[0-9A-Z]+)*|MXFP4(?:_MOE)?|NVFP4|BF16|F16|F32))(?=$|[-_.])/ig;
+function quantOf(m) {
+  if (m.quant) return m.quant;
+  const stem = m.file.replace(/-\d{5}-of-\d{5}\.gguf$/i, "").replace(/\.gguf$/i, "");
+  const all = [...stem.matchAll(QUANT_RE)];
+  return all.length ? all[all.length - 1][1].toUpperCase() : stem;
+}
+function treePlace(m) {
+  const segs = (m.folder || "").split("/").filter(Boolean);
+  if (segs[0] === "tierlm models") segs.shift();
+  const stem = m.file.replace(/-\d{5}-of-\d{5}\.gguf$/i, "").replace(/\.gguf$/i, "");
+  const q = quantOf(m);
+  let fromFile = stem;
+  const at = q && q !== stem ? stem.toUpperCase().lastIndexOf(q) : -1;
+  if (at > 0) fromFile = stem.slice(0, at).replace(/[-_.]+$/, "");
+  const clean = x => x.replace(/[-_.]gguf$/i, "");
+  if (segs.length >= 2) return { pub: segs[0], model: clean(segs[1]) };
+  if (segs.length === 1) {
+    const one = clean(segs[0]);
+    return one.toLowerCase() === fromFile.toLowerCase() || /[-_.]gguf$/i.test(segs[0]) ? { pub: "Other folders", model: one } : { pub: segs[0], model: fromFile || one };
+  }
+  return { pub: "Not in a folder", model: fromFile || stem };
+}
+const CHEV = `<svg class="chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>`;
+function renderTree(ml, list) {
+  const tree = new Map();
+  for (const m of list) {
+    const { pub, model } = treePlace(m);
+    if (!tree.has(pub)) tree.set(pub, new Map());
+    const g = tree.get(pub);
+    if (!g.has(model)) g.set(model, []);
+    g.get(model).push(m);
+  }
+  const loadedPath = info && info.path ? info.path.replace(/\\/g, "/") : "";
+  const isLoaded = m => { const f = (m.folder || "").replace(/^tierlm models\/?/, ""); return !!loadedPath && loadedPath.endsWith((f ? f + "/" : "") + m.file); };
+  const selId = selModel ? selModel.id : null;
+  if (!treeAuto && selModel) {   // (once per visit: open the way to the chosen model)
+    const pl = treePlace(selModel); treeOpen.add("p:" + pl.pub); treeOpen.add("m:" + pl.pub + "/" + pl.model); treeAuto = true;
+  }
+  const LAST = ["Other folders", "Not in a folder"];
+  const byName = (a, b) => (LAST.indexOf(a[0]) - LAST.indexOf(b[0])) || a[0].localeCompare(b[0], undefined, { sensitivity: "base", numeric: true });
+  const wrap = document.createElement("div"); wrap.className = "mtree";
+  const node = (cls, key, head) => {
+    const n = document.createElement("div"); n.className = "tnode " + cls + (treeOpen.has(key) ? " open" : "");
+    const b = document.createElement("button"); b.type = "button"; b.className = "trow"; b.innerHTML = CHEV + head;
+    b.setAttribute("aria-expanded", treeOpen.has(key));
+    const kids = document.createElement("div"); kids.className = "tkids";
+    const tin = document.createElement("div"); tin.className = "tin"; kids.appendChild(tin);
+    b.onclick = () => { const o = n.classList.toggle("open"); b.setAttribute("aria-expanded", o); if (o) treeOpen.add(key); else treeOpen.delete(key); saveTree(); };
+    n.append(b, kids); return { n, tin };
+  };
+  const badge = (t, live) => `<span class="tbadge${live ? " live" : ""}">${t}</span>`;
+  const plural = (n, one, many) => n + " " + (n === 1 ? one : many);
+  for (const [pub, mods] of [...tree.entries()].sort(byName)) {
+    const all = [...mods.values()].flat();
+    const has = f => all.some(f);
+    const P = node("pub", "p:" + pub, `<span class="tname">${esc(pub)}</span><span class="tcount">${plural(mods.size, "model", "models")}</span>` +
+      `<span class="tbadges">${has(isLoaded) ? badge("loaded", true) : ""}</span>`);
+    for (const [model, files] of [...mods.entries()].sort(byName)) {
+      files.sort((a, b) => (b.supported - a.supported) || (b.bytes || 0) - (a.bytes || 0));
+      const hasF = f => files.some(f);
+      const M = node("mod", "m:" + pub + "/" + model, `<span class="tname">${esc(model)}</span><span class="tcount">${plural(files.length, "quant", "quants")}</span>` +
+        `<span class="tbadges">${hasF(m => m.vision) ? badge("vision") : ""}${hasF(m => m.mtp) ? badge("MTP") : ""}${hasF(m => m.dflash) ? badge("DFlash 2") : ""}${hasF(isLoaded) ? badge("loaded", true) : ""}</span>`);
+      for (const m of files) M.tin.appendChild(quantRow(m, m.id === selId, isLoaded(m), badge));
+      P.tin.appendChild(M.n);
+    }
+    wrap.appendChild(P.n);
+  }
+  ml.appendChild(wrap);
+  // The details of a just-picked quant fold open (not on every redraw)
+  const sel = wrap.querySelector(".tq.sel");
+  if (sel && treeSelShown !== selId) { sel.classList.remove("open"); requestAnimationFrame(() => requestAnimationFrame(() => sel.classList.add("open"))); }
+  treeSelShown = selId;
+}
+function quantRow(m, isSel, loaded, badge) {
+  const q = document.createElement("div");
+  q.className = "tnode tq" + (isSel ? " sel open" : "") + (m.supported ? "" : " off");
+  const b = document.createElement("button"); b.type = "button"; b.className = "trow";
+  b.setAttribute("aria-pressed", isSel);
+  b.innerHTML = `<span class="radio" aria-hidden="true"></span><span class="tqname">${esc(quantOf(m))}</span>` +
+    `<span class="tsize">${fmtGB(m.bytes || 0)}${m.parts > 1 ? " · " + m.parts + " files" : ""}</span>` +
+    `<span class="tbadges">${m.vision ? badge("vision") : ""}${m.mtp ? badge("MTP") : ""}${m.dflash ? badge("DFlash 2") : ""}${loaded ? badge("loaded", true) : ""}</span>`;
+  const kids = document.createElement("div"); kids.className = "tkids";
+  const tin = document.createElement("div"); tin.className = "tin"; kids.appendChild(tin);
+  const det = document.createElement("dl"); det.className = "tdet"; tin.appendChild(det);
+  const row = (k, v, cls) => { const dt = document.createElement("dt"); dt.textContent = k; const dd = document.createElement("dd"); dd.textContent = v; if (cls) dd.className = cls; det.append(dt, dd); };
+  if (m.supported) {
+    row("Size", fmtGB(m.bytes || 0) + (m.parts > 1 ? " in " + m.parts + " files" : ""));
+    row("Kind", m.experts ? `Mixture of experts, ${m.experts_used} of ${m.experts} per token` : m.hybrid ? "Hybrid (linear attention)" : "Dense");
+    if (m.arch || m.layers) row("Layers", [m.layers ? m.layers + " layers" : "", m.arch || ""].filter(Boolean).join(" · "));
+    if (m.ctx_train) row("Context", "up to " + m.ctx_train.toLocaleString() + " tokens");
+    row("Vision", m.vision ? "Yes, its vision file is beside it" : "No", m.vision ? "yes" : "no");
+    row("MTP", m.mtp ? "Yes" + (m.mtp_file ? ", " + m.mtp_file : ", built in") : "No", m.mtp ? "yes" : "no");
+    row("Draft", m.dflash ? "DFlash 2 drafter, " + m.dflash : m.self_draft ? "Can draft for itself" : "No", m.dflash || m.self_draft ? "yes" : "no");
+  } else {
+    const dd = document.createElement("dd"); dd.textContent = m.reason || "Not supported"; det.appendChild(dd);
+  }
+  const path = document.createElement("dd"); path.className = "path"; path.textContent = (m.folder ? m.folder + "/" : "") + m.file; det.appendChild(path);
+  if (loaded) {
+    const act = document.createElement("dd"); act.className = "act";
+    const ej = document.createElement("button"); ej.type = "button"; ej.className = "tiny"; ej.textContent = "Eject";
+    ej.title = "Unload this model and free its VRAM and RAM";
+    ej.onclick = e => { e.stopPropagation(); ejectModel(ej); };
+    act.appendChild(ej); det.appendChild(act);
+  }
+  b.onclick = () => {
+    if (!m.supported) { q.classList.toggle("open"); return; }   // (shows why it can't be picked)
+    if (selModel && selModel.id === m.id) { q.classList.toggle("open"); return; }
+    selModel = m; applySaved(); renderSetup();
+  };
+  q.append(b, kids);
+  return q;
 }
 // ⋯ menu
 // ---- Get started (0.9.12): a walkthrough for first-time users, step by step beside the setup screen's sections ----
