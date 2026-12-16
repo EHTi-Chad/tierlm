@@ -269,6 +269,13 @@ bool ram_room(unsigned long long& total, unsigned long long& room, size_t locked
     const unsigned long long commit = ms.ullTotalPageFile > ms.ullAvailPageFile ? ms.ullTotalPageFile - ms.ullAvailPageFile : 0;
     const unsigned long long by_commit = total > commit ? total - commit : 0;   // (locked file pages aren't committed)
     room = (std::max)(ms.ullAvailPhys + locked, by_commit);
+    static const bool log = std::getenv("TIERLM_SSD_LOG") != nullptr;
+    static ULONGLONG last = 0;
+    if (log && GetTickCount64() - last > 20000) {
+        last = GetTickCount64();
+        std::fprintf(stderr, "RAM now: %.1f GB in all, %.1f GB available, %.1f GB committed (limit %.1f GB), %.1f GB locked by the keep set: room %.1f GB\n",
+                     total / 1e9, ms.ullAvailPhys / 1e9, commit / 1e9, ms.ullTotalPageFile / 1e9, locked / 1e9, room / 1e9);
+    }
     return true;
 #else
     unsigned long long avail = 0;
