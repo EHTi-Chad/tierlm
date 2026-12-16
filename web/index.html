@@ -1597,8 +1597,10 @@ function fidWords(f) {
                   "noticeable differences: some answers change";
   const base = `matches 16-bit on ${pct(f.top_match)}% of words, average difference ${num(f.kl_mean)}`;
   if (!noisy) return `${base}: ${verdict}`;
+  // (the reads vary when work is split between the GPU and the CPU, or experts move between VRAM and RAM as it reads)
+  const share = kl < 0.0005 ? "the context memory adds no difference beyond that" : `the context memory's own share is ${num(kl)}`;
   return `${base}. Two 16-bit reads of the same text match on ${pct(f.floor_top_match)}% (difference ${num(f.floor_kl_mean)}): ` +
-         `that much is this GPU's own rounding, so the context memory's own share is ${num(kl)}: ${verdict}`;
+         `that much varies from one read to the next on this setup, so ${share}: ${verdict}`;
 }
 function renderFid() {
   const box = $("fidbox");

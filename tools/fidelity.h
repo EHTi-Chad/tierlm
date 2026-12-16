@@ -11,7 +11,9 @@
 // near-tie could then pick another expert; that part of a difference wouldn't be the setting's, so it's reported
 // beside it. (On the 5090 with Qwen4 the two reads match exactly, and a 16-bit context memory matches a 32-bit one
 // exactly: the difference of an 8-bit one is its own, part of it from CUDA's attention rounding the queries to 8
-// bits for a quantized cache, which is why 8, 5 and 4 bits are closer together there than on the CPU.)
+// bits for a quantized cache, which is why 8, 5 and 4 bits are closer together there than on the CPU. On the 5080,
+// with experts split between the GPU and the CPU and VRAM experts following the conversation, two 16-bit reads
+// differed on 5% of words: the same expert worked out on the GPU one time and the CPU the next.)
 // Used by the server (/api/fidelity) and by tierlm-logits --fidelity (the tests).
 #pragma once
 #include "model.h"
