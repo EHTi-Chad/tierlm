@@ -99,7 +99,7 @@ runs in each of two sessions per version:
 | Writing | 213.2 to 218.6 tok/s (mean 216.1) | 212.8 to 217.6 tok/s (mean 215.6) |
 | Prompts | 5,929 to 8,595 tok/s | 6,345 to 8,637 tok/s |
 
-RTX 3070 Laptop 8 GB, Ryzen 9 5900HX, 32 GB RAM, Windows 11, CUDA; Qwen4-35B-A3B UD-IQ3_XXS with experts in RAM, 32K
+RTX 3070 Laptop 8 GB, Ryzen 9 5900HX, 32 GB RAM, Windows, CUDA; Qwen4-35B-A3B UD-IQ3_XXS with experts in RAM, 32K
 context, 8-bit context memory, no guessing, the same benchmark: 0.9.11.1 30.9 to 32.2 tok/s (mean 31.6), 0.9.12 31.6
 to 32.5 tok/s (mean 31.9); prompts 262 to 264 tok/s for both.
 
