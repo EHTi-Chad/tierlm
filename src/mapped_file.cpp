@@ -18,6 +18,7 @@
 #    define NOMINMAX
 #  endif
 #  include <windows.h>
+#  include <psapi.h>
 #else
 #  include <fcntl.h>
 #  include <sys/mman.h>
@@ -273,8 +274,13 @@ bool ram_room(unsigned long long& total, unsigned long long& room, size_t locked
     static ULONGLONG last = 0;
     if (log && GetTickCount64() - last > 20000) {
         last = GetTickCount64();
-        std::fprintf(stderr, "RAM now: %.1f GB in all, %.1f GB available, %.1f GB committed (limit %.1f GB), %.1f GB locked by the keep set: room %.1f GB\n",
-                     total / 1e9, ms.ullAvailPhys / 1e9, commit / 1e9, ms.ullTotalPageFile / 1e9, locked / 1e9, room / 1e9);
+        PROCESS_MEMORY_COUNTERS_EX pm{};
+        pm.cb = sizeof pm;
+        K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pm, sizeof pm);
+        std::fprintf(stderr, "RAM now: %.1f GB in all, %.1f GB available, %.1f GB committed (limit %.1f GB), %.1f GB locked by the keep set: room %.1f GB; "
+                     "tierlm's working set %.1f GB, its private memory %.1f GB\n",
+                     total / 1e9, ms.ullAvailPhys / 1e9, commit / 1e9, ms.ullTotalPageFile / 1e9, locked / 1e9, room / 1e9,
+                     pm.WorkingSetSize / 1e9, pm.PrivateUsage / 1e9);
     }
     return true;
 #else
