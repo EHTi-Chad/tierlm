@@ -288,6 +288,30 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
             if (line.compare(0, 3, "ok ") == 0 && line.compare(3, key.size(), key) == 0) warmed = true;
         }
         if (opt.vram_reserve_mb <= 0 && floor_mb > o.vram_reserve_mb) o.vram_reserve_mb = floor_mb;
+        // (0.9.12) A first load of the busiest experts in VRAM (or of them following the conversation) has no note of
+        // its own yet, but the same model and settings with whole layers may: start from that, a quarter more (the
+        // split needs more than whole layers did), not from 512 MB. On NVIDIA under Windows a card that runs out
+        // borrows system memory and the next load is corrected; AMD's ROCm driver doesn't, and the first prompt
+        // stopped the engine with "out of memory" (an RX 9070 XT with Qwen4-35B-A3B: 2,885 MB measured with whole
+        // layers, 512 kept for the busiest experts, in Find the fastest settings).
+        const std::string tail = (engine.empty() || engine == "CUDA" ? "" : " " + engine) + (opt.mtp && opt.dflash ? " +dflash" : "") + " ";
+        const std::string plain = "v5 " + std::to_string(opt.max_ctx) + " " + std::to_string(opt.batch) + " " + std::to_string(opt.parallel) + " " +
+                                  opt.split_mode + tail;
+        if (opt.vram_reserve_mb <= 0 && key_mb == 0 && floor_mb == 0 && plain != key) {
+            std::ifstream g(std::filesystem::u8path(o.vram_note));
+            int plain_mb = 0;
+            for (std::string line; std::getline(g, line); ) {
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                if (line.compare(0, plain.size(), plain) == 0) plain_mb = std::max(plain_mb, std::atoi(line.c_str() + plain.size()));
+                if (line.compare(0, 4, "min ") == 0 && line.compare(4, plain.size(), plain) == 0)
+                    plain_mb = std::max(plain_mb, std::atoi(line.c_str() + 4 + plain.size()));
+            }
+            if (plain_mb > 0) {
+                o.vram_reserve_mb = plain_mb + plain_mb / 4;
+                std::fprintf(stderr, "VRAM: first load of this kind: keeping %d MB free, from the %d MB this model needed with whole layers\n",
+                             o.vram_reserve_mb, plain_mb);
+            }
+        }
     }
     // A first load of a kind (the busiest experts in VRAM, say) has nothing noted yet and keeps 512 MB free; on a small
     // card the GPU's working memory may not fit in that, and the load stopped with "failed to reserve compute memory"
