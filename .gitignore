@@ -20,3 +20,6 @@ __pycache__/
 *.pem
 *.key
 logs/
+
+# Chats tierlm saves when run from the repo folder (tests)
+chats/
