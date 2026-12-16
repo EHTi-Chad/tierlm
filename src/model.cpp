@@ -4174,6 +4174,9 @@ ggml_tensor* Model::qsa_mask_gpu(ggml_context* c, Graph& g, const Layer& L, ggml
     const Hparams& hp = hp_;
     const int D = hp.qsa_dim, NH = hp.qsa_heads, R = qsa_[L.qsa].ratio, top = hp.qsa_budget / R;
     const int64_t nbt = g.qsa_nbt;                                        // blocks the mask covers: n_kv / R
+    // No more blocks than the budget keeps: every one is kept, so the causal mask is the answer (a graph measured
+    // for a short span, as after remake_kv, would otherwise ask top_k for more blocks than there are)
+    if (nbt <= top) return mask;
     // The blocks' keys [D, nbt]. A block's key is final once its last token is in, so a step makes only the keys of
     // the few blocks it touches (g.qsa_crow: their tokens' raw keys in kc, this step's included); making every
     // block's key at each step was most of what a check far into a long context cost over a short one (72K tokens:
