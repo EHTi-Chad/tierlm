@@ -106,6 +106,9 @@ in VRAM, experts in RAM following the conversation, 128K, 8-bit context memory),
 Engine (ggml) changes: a HIP fix so the AMD engine builds with ROCm, and fewer Vulkan dispatches
 ([docs/GGML_CHANGES.md](docs/GGML_CHANGES.md)).
 
+Thank you to **D0gzp4w** and **eck0** for their tireless testing on their own hardware: this release, and its
+ROCm build above all, was checked on their PCs.
+
 ### New in 0.9.11.1: the context meter stays put
 
 - The Context meter no longer drops to 0 while the model thinks or writes a tool call. Only the meter was wrong there.
@@ -1319,6 +1322,8 @@ Details and options: [docs/TOOLS.md](docs/TOOLS.md).
 ## Credits and licence
 
 - Code: written by Claude (Anthropic), directed and tested by Chad Jameson (EHTi).
+- Testing: a big thank-you to **D0gzp4w** and **eck0** for their tireless testing on their own hardware. Their runs,
+  reports and patience shaped tierlm, and made its first ROCm build for AMD cards possible.
 - tierlm is released under the [MIT License](LICENSE). Copyright (c) 2026 Chad Jameson (EHTi).
 - Third-party components (ggml, cpp-httplib, nlohmann/json, KaTeX, stb_image) keep their own licences; see
   [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
