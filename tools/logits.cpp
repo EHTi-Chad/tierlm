@@ -96,7 +96,8 @@ int main(int argc, char** argv) {
         if (!fid.empty()) {
             const int nt = (int)std::max(1u, std::thread::hardware_concurrency());
             const FidelityResult f = fidelity_check(*m, ids, nt, "f16", fid, fid, m->max_ctx());
-            std::printf("%.6f %.6e %.6e %.6e %d\n", f.top_match, f.kl_mean, f.kl_p99, f.kl_max, f.tokens);
+            std::printf("%.6f %.6e %.6e %.6e %d floor %.6f %.6e\n", f.top_match, f.kl_mean, f.kl_p99, f.kl_max, f.tokens,
+                        f.floor_top_match, f.floor_kl_mean);
             // the model works afterwards: the ids' last logits, read again
             const std::vector<float> l = m->eval(ids, nt);
             int best = 0;

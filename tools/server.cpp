@@ -2923,10 +2923,12 @@ int main(int argc, char** argv) {
         eng.model->reset();
         eng.cached.clear();
         for (int sq = 0; sq < (int)eng.slots.size(); ++sq) { eng.model->seq_reset(sq); eng.slots[sq].cached.clear(); }
-        std::fprintf(stderr, "fidelity check: %s matches 16-bit on %.1f%% of words, KL %.4f (worst 1%%: %.3f), %.1f s\n",
-                     kt.c_str(), 100.0 * f.top_match, f.kl_mean, f.kl_p99, f.seconds);
+        std::fprintf(stderr, "fidelity check: %s matches 16-bit on %.1f%% of words, KL %.4f (worst 1%%: %.3f); two 16-bit reads match on %.1f%%, "
+                     "KL %.4f (the noise floor); %.1f s\n", kt.c_str(), 100.0 * f.top_match, f.kl_mean, f.kl_p99,
+                     100.0 * f.floor_top_match, f.floor_kl_mean, f.seconds);
         const json r = {{"kv_type", kt}, {"reference", f.reference}, {"tokens", f.tokens}, {"top_match", f.top_match},
                         {"kl_mean", f.kl_mean}, {"kl_p99", f.kl_p99}, {"kl_max", f.kl_max}, {"seconds", f.seconds},
+                        {"floor_top_match", f.floor_top_match}, {"floor_kl_mean", f.floor_kl_mean}, {"floor_kl_p99", f.floor_kl_p99},
                         {"version", TIERLM_VERSION}};
         {
             std::lock_guard<std::recursive_mutex> sl(settings_mu);

@@ -1583,12 +1583,20 @@ $("kvhintbtn").onclick = async () => {
 // Fidelity check (0.9.12): an 8-, 5- or 4-bit context memory changes the math a little. The check reads tierlm's fixed
 // text with 16 bits and with the loaded type and says how often the most likely next word is the same, and how far
 // the probabilities moved (KL, see tools/fidelity.h). Only on this computer, as it empties the cache.
+// The verdict is on what the setting adds beyond the noise floor (two 16-bit reads, which a GPU doesn't always make
+// exactly alike), when the check measured it (0.9.12; earlier results have none).
 function fidWords(f) {
-  const pct = (100 * f.top_match).toFixed(1), kl = f.kl_mean;
-  const verdict = kl < 0.01 && f.top_match >= 0.98 ? "practically the same answers" :
-                  kl < 0.05 && f.top_match >= 0.95 ? "small differences: the odd word changes" :
+  const pct = v => (100 * v).toFixed(1), num = v => v < 0.001 ? v.toExponential(1) : v.toFixed(3);
+  const floor = f.floor_kl_mean >= 0 && f.floor_top_match >= 0;
+  const kl = floor ? Math.max(0, f.kl_mean - f.floor_kl_mean) : f.kl_mean;
+  const top = floor ? Math.min(1, f.top_match + (1 - f.floor_top_match)) : f.top_match;
+  const verdict = kl < 0.01 && top >= 0.98 ? "practically the same answers" :
+                  kl < 0.05 && top >= 0.95 ? "small differences: the odd word changes" :
                   "noticeable differences: some answers change";
-  return `matches 16-bit on ${pct}% of words, average difference ${kl < 0.001 ? kl.toExponential(1) : kl.toFixed(3)}: ${verdict}`;
+  if (!floor) return `matches 16-bit on ${pct(f.top_match)}% of words, average difference ${num(f.kl_mean)}: ${verdict}`;
+  return `matches 16-bit on ${pct(f.top_match)}% of words, average difference ${num(f.kl_mean)}. Two 16-bit reads of the same text ` +
+         `match on ${pct(f.floor_top_match)}% (difference ${num(f.floor_kl_mean)}): that much is this GPU's own rounding, so ` +
+         `the context memory's own share is ${num(kl)}: ${verdict}`;
 }
 function renderFid() {
   const box = $("fidbox");

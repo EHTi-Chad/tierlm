@@ -6,6 +6,10 @@
 //              about 0.01 is the noise of a 16-bit GPU run, 0.1 starts to change answers)
 // The reference's 64 likeliest words per position are kept, and the rest is counted as one lump, so the KL is a
 // close lower bound of the true one without keeping a whole vocabulary per position.
+// The noise floor (0.9.12): the reference is read a second time and compared with the first. A GPU's sums don't
+// always come out the same to the last bit (the order work is split in differs), and in a mixture-of-experts model a
+// near-tie can then pick another expert: on the 5090 two 16-bit reads of Qwen4 disagree on a few percent of words.
+// That part of a difference isn't the setting's, so it's reported beside it.
 // Used by the server (/api/fidelity) and by tierlm-logits --fidelity (the tests).
 #pragma once
 #include "model.h"
@@ -26,6 +30,8 @@ struct FidelityResult {
     double kl_max = 0.0;
     double seconds = 0.0;
     std::string reference, tested;   // the two context memory types
+    // the reference against itself (two reads): the noise floor; -1 if not measured
+    double floor_top_match = -1.0, floor_kl_mean = -1.0, floor_kl_p99 = -1.0;
 };
 
 namespace fidelity_detail {
@@ -85,36 +91,44 @@ inline FidelityResult fidelity_check(Model& m, const std::vector<int32_t>& ids, 
             ref[i].lp.resize(k);
             for (int t = 0; t < k; ++t) ref[i].lp[t] = (float)(x[idx[t]] - z);
         }, tick);
-        std::vector<double> kl(n, 0.0);
-        int same = 0;
-        m.remake_kv(ctx, tested);
-        read_text(m, ids, threads, [&](int i, const float* x, int w) {
-            const int v = vreal > 0 ? std::min(vreal, w) : w;
-            const double z = lse(x, v);
-            int best = 0;
-            for (int t = 1; t < v; ++t) if (x[t] > x[best]) best = t;
-            if (best == ref[i].id[0]) ++same;
-            double d = 0.0, P = 0.0, Q = 0.0;
-            for (size_t t = 0; t < ref[i].id.size(); ++t) {
-                const double lp = ref[i].lp[t], lq = x[ref[i].id[t]] - z, p = std::exp(lp);
-                d += p * (lp - lq);
-                P += p;
-                Q += std::exp(lq);
-            }
-            const double rp = 1.0 - P, rq = 1.0 - Q;               // the rest of the vocabulary, as one lump
-            if (rp > 1e-9 && rq > 1e-9) d += rp * std::log(rp / rq);
-            kl[i] = std::max(0.0, d);
-        }, tick);
+        // One read compared with the reference: top-word share, mean, 99th percentile and largest KL
+        struct Cmp { double top, mean, p99, max; };
+        auto compare = [&](const std::string& type) {
+            std::vector<double> kl(n, 0.0);
+            int same = 0;
+            m.remake_kv(ctx, type);
+            read_text(m, ids, threads, [&](int i, const float* x, int w) {
+                const int v = vreal > 0 ? std::min(vreal, w) : w;
+                const double z = lse(x, v);
+                int best = 0;
+                for (int t = 1; t < v; ++t) if (x[t] > x[best]) best = t;
+                if (best == ref[i].id[0]) ++same;
+                double d = 0.0, P = 0.0, Q = 0.0;
+                for (size_t t = 0; t < ref[i].id.size(); ++t) {
+                    const double lp = ref[i].lp[t], lq = x[ref[i].id[t]] - z, p = std::exp(lp);
+                    d += p * (lp - lq);
+                    P += p;
+                    Q += std::exp(lq);
+                }
+                const double rp = 1.0 - P, rq = 1.0 - Q;               // the rest of the vocabulary, as one lump
+                if (rp > 1e-9 && rq > 1e-9) d += rp * std::log(rp / rq);
+                kl[i] = std::max(0.0, d);
+            }, tick);
+            Cmp c{ n ? (double)same / n : 1.0, 0.0, 0.0, 0.0 };
+            double sum = 0.0;
+            for (double x : kl) sum += x;
+            c.mean = n ? sum / n : 0.0;
+            std::sort(kl.begin(), kl.end());
+            c.max = kl.empty() ? 0.0 : kl.back();
+            c.p99 = kl.empty() ? 0.0 : kl[std::min(kl.size() - 1, (size_t)std::floor(0.99 * (kl.size() - 1) + 0.5))];
+            return c;
+        };
+        const Cmp fl = compare(reference);                          // the noise floor
+        out.floor_top_match = fl.top; out.floor_kl_mean = fl.mean; out.floor_kl_p99 = fl.p99;
+        const Cmp c = compare(tested);
         restore();
         out.tokens = n;
-        out.top_match = n ? (double)same / n : 1.0;
-        double sum = 0.0;
-        for (double x : kl) sum += x;
-        out.kl_mean = n ? sum / n : 0.0;
-        std::vector<double> s = kl;
-        std::sort(s.begin(), s.end());
-        out.kl_max = s.empty() ? 0.0 : s.back();
-        out.kl_p99 = s.empty() ? 0.0 : s[std::min(s.size() - 1, (size_t)std::floor(0.99 * (s.size() - 1) + 0.5))];
+        out.top_match = c.top; out.kl_mean = c.mean; out.kl_p99 = c.p99; out.kl_max = c.max;
     } catch (...) {
         try { restore(); } catch (...) {}
         throw;
