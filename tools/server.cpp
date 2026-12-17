@@ -5433,7 +5433,7 @@ int main(int argc, char** argv) {
     auto v0_model = [&](const std::string& id, const std::string& type, bool loaded, const std::string& arch, int64_t ctx_max, int64_t ctx_loaded) {
         const auto slash = id.find('/');
         std::string quant;                                    // from the file name, as LM Studio shows it: Q4_K_M, Q8_0, MXFP4...
-        static const std::regex qre(R"((?:^|[-_.])((?:UD-)?(?:I?Q\d(?:_[A-Z0-9]+)*|MXFP4|BF16|F16|F32|\d(?:\.\d)?bpw))(?:[-_.]|$))", std::regex::icase);
+        static const std::regex qre(R"((?:^|[-_.])((?:UD-)?(?:I?Q\d(?:_[A-Z0-9]+)*|MXFP4|NVFP4|BF16|F16|F32|\d(?:\.\d)?bpw))(?:[-_.]|$))", std::regex::icase);
         std::smatch mq;
         const std::string stem = fs::u8path(id).stem().u8string();
         if (std::regex_search(stem, mq, qre)) quant = mq[1].str();
@@ -6487,7 +6487,7 @@ int main(int argc, char** argv) {
     });
     // The quant's name in a file name: UD-Q4_K_XL, Q4_K_M, IQ4_XS, Q8_0, BF16, MXFP4...
     auto quant_of = [](const std::string& name) {
-        static const std::regex re(R"(((?:UD-)?(?:I?Q\d_[A-Z0-9_]+|Q\d_\d|BF16|F16|F32|MXFP4[A-Z0-9_]*|TQ\d_\d)))", std::regex::icase);
+        static const std::regex re(R"(((?:UD-)?(?:I?Q\d_[A-Z0-9_]+|Q\d_\d|BF16|F16|F32|MXFP4[A-Z0-9_]*|NVFP4|TQ\d_\d)))", std::regex::icase);
         std::smatch m;
         return std::regex_search(name, m, re) ? m.str(1) : fs::u8path(name).stem().u8string();
     };
@@ -6683,7 +6683,7 @@ int main(int argc, char** argv) {
             const fs::path mf = model_file(body["beside"].get<std::string>());
             if (mf.empty()) return oai_error(res, 400, "that model isn't in the models folder");
             fs::path d = mf.parent_path();
-            static const std::regex quant_dir(R"(^(UD-)?(I?Q[0-9]|BF16|F16|F32|MXFP4))", std::regex::icase);
+            static const std::regex quant_dir(R"(^(UD-)?(I?Q[0-9]|BF16|F16|F32|MXFP4|NVFP4))", std::regex::icase);
             if (std::regex_search(d.filename().u8string(), quant_dir)) d = d.parent_path();
             folder = d / "DFlash2";
         }

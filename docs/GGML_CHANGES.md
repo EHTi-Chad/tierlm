@@ -1,12 +1,16 @@
 # tierlm's changes to ggml, and what we learned about it
 
 tierlm runs on [ggml](https://github.com/ggml-org/ggml) (MIT license), the tensor library behind llama.cpp. We change
-very little of it: **about 530 lines in 17 files**, listed here in full so anyone can review them, reuse them, or offer them
+very little of it: **about 1,100 lines in 28 files**, listed here in full so anyone can review them, reuse them, or offer them
 upstream. This page also records three things about ggml that took us a while to find and that matter to anyone
 building on ggml directly rather than through llama.cpp.
 
 - Base: ggml-org/ggml commit `da8e2a54` ("ci : upload API/ABI reports as artifacts (#1666)")
-- The changes: [`ggml-tierlm.patch`](ggml-tierlm.patch) in this folder (apply with `git apply` in a ggml checkout of that commit),
+- Plus one newer ggml commit, taken as it is: `cd93ab15` ("Quant: OCP FP8 E4M3 support", by Oliver Simons of NVIDIA),
+  which adds the 8-bit float type `GGML_TYPE_F8_E4M3`. NVIDIA's own NVFP4 files of Qwen4-35B-A3B store their n-gram
+  table in it, and a GGUF reader without the type refuses the whole file (0.9.12). It is not counted in the lines above.
+- The changes: [`ggml-tierlm.patch`](ggml-tierlm.patch) in this folder (apply with `git apply` in a ggml checkout of that commit
+  with `cd93ab15` picked onto it),
   also on the `tierlm` branch of [EHTi-Chad/ggml](https://github.com/EHTi-Chad/ggml), which tierlm uses as its submodule
 - License: the changes are MIT, like ggml itself
 
@@ -526,6 +530,7 @@ NVIDIA is unchanged.
 ```
 git clone https://github.com/ggml-org/ggml && cd ggml
 git checkout da8e2a54
+git cherry-pick cd93ab15          # ggml's own FP8 E4M3 type (newer than the base)
 git apply path/to/tierlm/docs/ggml-tierlm.patch
 ```
 

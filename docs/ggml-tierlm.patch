@@ -1,5 +1,5 @@
 diff --git a/include/ggml-backend.h b/include/ggml-backend.h
-index 7a65d81..86d91d2 100644
+index 7a65d812..86d91d2c 100644
 --- a/include/ggml-backend.h
 +++ b/include/ggml-backend.h
 @@ -369,6 +369,12 @@ extern "C" {
@@ -16,7 +16,7 @@ index 7a65d81..86d91d2 100644
      GGML_API void                 ggml_backend_sched_set_eval_callback(ggml_backend_sched_t sched, ggml_backend_sched_eval_callback callback, void * user_data);
  
 diff --git a/src/ggml-backend.cpp b/src/ggml-backend.cpp
-index ffbcba3..b8ef83b 100644
+index ffbcba36..b8ef83b6 100644
 --- a/src/ggml-backend.cpp
 +++ b/src/ggml-backend.cpp
 @@ -977,6 +977,9 @@ struct ggml_backend_sched {
@@ -169,7 +169,7 @@ index ffbcba3..b8ef83b 100644
              // similar to ggml_backend_compare_graph_backend
              for (int j0 = 0; j0 < split->graph.n_nodes; j0++) {
 diff --git a/src/ggml-cpu/common.h b/src/ggml-cpu/common.h
-index abbadc3..c3b190a 100644
+index 2c62e697..f93cfe30 100644
 --- a/src/ggml-cpu/common.h
 +++ b/src/ggml-cpu/common.h
 @@ -7,6 +7,7 @@
@@ -181,10 +181,10 @@ index abbadc3..c3b190a 100644
  
  #ifdef __cplusplus
 diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
-index ab82e3d..9f0b257 100644
+index 6d439c66..f6860c49 100644
 --- a/src/ggml-cpu/ggml-cpu.c
 +++ b/src/ggml-cpu/ggml-cpu.c
-@@ -1652,7 +1652,12 @@ static void ggml_compute_forward_mul_mat_id(
+@@ -1661,7 +1661,12 @@ static void ggml_compute_forward_mul_mat_id(
              for (int id = 0; id < n_ids; ++id) {
                  const int32_t i02 = *(const int32_t *) ((const char *) ids->data + iid1*ids->nb[1] + id*ids->nb[0]);
  
@@ -198,7 +198,7 @@ index ab82e3d..9f0b257 100644
  
                  MMID_MATRIX_ROW(i02, matrix_row_counts[i02]) = (struct mmid_row_mapping) {id, iid1};
                  matrix_row_counts[i02] += 1;
-@@ -2999,7 +3004,7 @@ struct ggml_cplan ggml_graph_plan(
+@@ -3008,7 +3013,7 @@ struct ggml_cplan ggml_graph_plan(
                          size_t n_chunks = n_tasks;
                          size_t decode   = sizeof(float)*(neq2*n_chunks*(2+DV) + n_tasks*(DK + 2*DV));
  
@@ -207,7 +207,7 @@ index ab82e3d..9f0b257 100644
                      } break;
                  case GGML_OP_FLASH_ATTN_BACK:
                      {
-@@ -3098,6 +3103,17 @@ static int ggml_cpu_try_fuse_ops(
+@@ -3107,6 +3112,17 @@ static int ggml_cpu_try_fuse_ops(
      return 0;
  }
  
@@ -225,7 +225,7 @@ index ab82e3d..9f0b257 100644
  static thread_ret_t ggml_graph_compute_thread(void * data) {
      struct ggml_compute_state * state = (struct ggml_compute_state *) data;
      struct ggml_threadpool    * tp    = state->threadpool;
-@@ -3140,6 +3156,8 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+@@ -3149,6 +3165,8 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
  
          // TODO: move fused-op detection into ggml_graph_plan so fusion decisions are made once at planning time
          // Try fused ops, fall back to normal compute
@@ -234,7 +234,7 @@ index ab82e3d..9f0b257 100644
          const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);
          if (n_fused > 0) {
              node_n += n_fused;
-@@ -3156,6 +3174,20 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+@@ -3165,6 +3183,20 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
          if (node_n + 1 < cgraph->n_nodes) {
              ggml_barrier(state->threadpool);
          }
@@ -256,10 +256,10 @@ index ab82e3d..9f0b257 100644
  
  #ifdef GGML_USE_OPENMP
 diff --git a/src/ggml-cpu/ops.cpp b/src/ggml-cpu/ops.cpp
-index 7a73e13..1d7e7a0 100644
+index 88eed6e3..7c193ef3 100644
 --- a/src/ggml-cpu/ops.cpp
 +++ b/src/ggml-cpu/ops.cpp
-@@ -9515,6 +9515,221 @@ static void ggml_flash_attn_ext_reduce_partials(
+@@ -9531,6 +9531,221 @@ static void ggml_flash_attn_ext_reduce_partials(
      }
  }
  
@@ -481,7 +481,7 @@ index 7a73e13..1d7e7a0 100644
  static void ggml_compute_forward_flash_attn_ext_f16(
          const ggml_compute_params * params,
          ggml_tensor * dst) {
-@@ -9536,6 +9751,10 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+@@ -9552,6 +9767,10 @@ static void ggml_compute_forward_flash_attn_ext_f16(
      const int64_t DV = nev0;
      const int64_t N  = neq1;
  
@@ -492,7 +492,7 @@ index 7a73e13..1d7e7a0 100644
  
      GGML_ASSERT(ne0 == DV);
      GGML_ASSERT(ne2 == N);
-@@ -11413,8 +11632,8 @@ void ggml_compute_forward_gated_delta_net(
+@@ -11429,8 +11648,8 @@ void ggml_compute_forward_gated_delta_net(
  
  // ggml_compute_forward_dsv4_hc_comb
  
@@ -502,7 +502,7 @@ index 7a73e13..1d7e7a0 100644
  
      for (int64_t idst = 0; idst < hc; ++idst) {
          float sum = eps;
-@@ -11429,8 +11648,8 @@ static void ggml_dsv4_hc_comb_norm_cols(float * comb, float eps) {
+@@ -11445,8 +11664,8 @@ static void ggml_dsv4_hc_comb_norm_cols(float * comb, float eps) {
      }
  }
  
@@ -512,7 +512,7 @@ index 7a73e13..1d7e7a0 100644
  
      for (int64_t isrc = 0; isrc < hc; ++isrc) {
          float sum = eps;
-@@ -11445,6 +11664,7 @@ static void ggml_dsv4_hc_comb_norm_rows(float * comb, float eps) {
+@@ -11461,6 +11680,7 @@ static void ggml_dsv4_hc_comb_norm_rows(float * comb, float eps) {
      }
  }
  
@@ -520,7 +520,7 @@ index 7a73e13..1d7e7a0 100644
  static void ggml_compute_forward_dsv4_hc_comb_f32(
          const ggml_compute_params * params,
          ggml_tensor * dst) {
-@@ -11457,7 +11677,6 @@ static void ggml_compute_forward_dsv4_hc_comb_f32(
+@@ -11473,7 +11693,6 @@ static void ggml_compute_forward_dsv4_hc_comb_f32(
      GGML_ASSERT(base->type == GGML_TYPE_F32);
      GGML_ASSERT(dst->type == GGML_TYPE_F32);
  
@@ -528,7 +528,7 @@ index 7a73e13..1d7e7a0 100644
      constexpr int64_t comb_offset = 2*hc;
      constexpr int64_t hc_mix_dim = (2 + hc)*hc;
  
-@@ -11517,10 +11736,10 @@ static void ggml_compute_forward_dsv4_hc_comb_f32(
+@@ -11533,10 +11752,10 @@ static void ggml_compute_forward_dsv4_hc_comb_f32(
              }
          }
  
@@ -542,7 +542,7 @@ index 7a73e13..1d7e7a0 100644
          }
  
          for (int64_t isrc = 0; isrc < hc; ++isrc) {
-@@ -11540,7 +11759,11 @@ void ggml_compute_forward_dsv4_hc_comb(
+@@ -11556,7 +11775,11 @@ void ggml_compute_forward_dsv4_hc_comb(
      switch (src0->type) {
          case GGML_TYPE_F32:
              {
@@ -556,7 +556,7 @@ index 7a73e13..1d7e7a0 100644
          default:
              {
 diff --git a/src/ggml-cpu/ops.h b/src/ggml-cpu/ops.h
-index 2728b08..d1db9ef 100644
+index 2728b08b..d1db9ef1 100644
 --- a/src/ggml-cpu/ops.h
 +++ b/src/ggml-cpu/ops.h
 @@ -26,6 +26,8 @@ static const size_t CACHE_LINE_SIZE_F32 = CACHE_LINE_SIZE/sizeof(float);
@@ -569,7 +569,7 @@ index 2728b08..d1db9ef 100644
  void ggml_compute_forward_add(const struct ggml_compute_params * params, struct ggml_tensor * dst);
  void ggml_compute_forward_add_id(const struct ggml_compute_params * params, struct ggml_tensor * dst);
 diff --git a/src/ggml-cpu/repack.cpp b/src/ggml-cpu/repack.cpp
-index 2632ae3..3f5f71a 100644
+index 2632ae3a..3f5f71a7 100644
 --- a/src/ggml-cpu/repack.cpp
 +++ b/src/ggml-cpu/repack.cpp
 @@ -4855,7 +4855,12 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
@@ -587,7 +587,7 @@ index 2632ae3..3f5f71a 100644
                      MMID_MATRIX_ROW(i02, matrix_row_counts[i02]) = { id, iid1 };
                      matrix_row_counts[i02] += 1;
 diff --git a/src/ggml-cuda/common.cuh b/src/ggml-cuda/common.cuh
-index fea1cf9..58d0dd7 100644
+index fea1cf9c..58d0dd75 100644
 --- a/src/ggml-cuda/common.cuh
 +++ b/src/ggml-cuda/common.cuh
 @@ -1576,6 +1576,13 @@ struct ggml_cuda_mm_fusion_args_host {
@@ -617,7 +617,7 @@ index fea1cf9..58d0dd7 100644
  
  struct ggml_cuda_kernel_launch_params {
 diff --git a/src/ggml-cuda/convert.cu b/src/ggml-cuda/convert.cu
-index 77fd288..5f85fc9 100644
+index 77fd2889..5f85fc9c 100644
 --- a/src/ggml-cuda/convert.cu
 +++ b/src/ggml-cuda/convert.cu
 @@ -667,6 +667,71 @@ to_fp32_cuda_t ggml_get_to_fp32_cuda(ggml_type type) {
@@ -693,7 +693,7 @@ index 77fd288..5f85fc9 100644
      switch (type) {
          case GGML_TYPE_F32:
 diff --git a/src/ggml-cuda/convert.cuh b/src/ggml-cuda/convert.cuh
-index 91255cc..4cbc34e 100644
+index 91255ccf..4cbc34ec 100644
 --- a/src/ggml-cuda/convert.cuh
 +++ b/src/ggml-cuda/convert.cuh
 @@ -29,6 +29,13 @@ typedef to_t_nc_cuda_t<nv_bfloat16> to_bf16_nc_cuda_t;
@@ -711,7 +711,7 @@ index 91255cc..4cbc34e 100644
  
  template<typename dst_t, typename src_t>
 diff --git a/src/ggml-cuda/dsv4-hc.cu b/src/ggml-cuda/dsv4-hc.cu
-index ca1d2dc..45927d4 100644
+index ca1d2dc8..45927d41 100644
 --- a/src/ggml-cuda/dsv4-hc.cu
 +++ b/src/ggml-cuda/dsv4-hc.cu
 @@ -2,9 +2,10 @@
@@ -791,7 +791,7 @@ index ca1d2dc..45927d4 100644
      const ggml_tensor * x       = dst->src[0];
      const ggml_tensor * weights = dst->src[1];
 diff --git a/src/ggml-cuda/fattn-common.cuh b/src/ggml-cuda/fattn-common.cuh
-index 41d9483..f7d6716 100644
+index 41d94833..f7d6716e 100644
 --- a/src/ggml-cuda/fattn-common.cuh
 +++ b/src/ggml-cuda/fattn-common.cuh
 @@ -1028,13 +1028,40 @@ void launch_fattn(
@@ -875,7 +875,7 @@ index 41d9483..f7d6716 100644
      // Optional optimization where the mask is scanned to determine whether part of the calculation can be skipped.
      // Only worth the overhead if there is at lease one FATTN_KQ_STRIDE x FATTN_KQ_STRIDE square to be skipped or
 diff --git a/src/ggml-cuda/fattn-vec.cuh b/src/ggml-cuda/fattn-vec.cuh
-index 57a2855..bb9549c 100644
+index 57a28556..bb9549c8 100644
 --- a/src/ggml-cuda/fattn-vec.cuh
 +++ b/src/ggml-cuda/fattn-vec.cuh
 @@ -110,7 +110,8 @@ static __global__ void flash_attn_ext_vec(
@@ -889,7 +889,7 @@ index 57a2855..bb9549c 100644
      const float slope = get_alibi_slope(max_bias, head, n_head_log2, m0, m1);
  
 diff --git a/src/ggml-cuda/fattn.cu b/src/ggml-cuda/fattn.cu
-index 5fa3e53..cfe4770 100644
+index 5fa3e530..cfe4770e 100644
 --- a/src/ggml-cuda/fattn.cu
 +++ b/src/ggml-cuda/fattn.cu
 @@ -625,14 +625,15 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
@@ -913,7 +913,7 @@ index 5fa3e53..cfe4770 100644
      if (turing_mma_available(cc) && Q->ne[0] != 40 && Q->ne[0] != 72) {
          if (can_use_vector_kernel) {
 diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
-index 7c45d0d..65f19a2 100644
+index 7c45d0d1..57bfafce 100644
 --- a/src/ggml-cuda/ggml-cuda.cu
 +++ b/src/ggml-cuda/ggml-cuda.cu
 @@ -84,6 +84,7 @@
@@ -1028,7 +1028,7 @@ index 7c45d0d..65f19a2 100644
      if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_UNARY, GGML_OP_SQR }, { GGML_UNARY_OP_RELU })) {
          ggml_cuda_op_relu_sqr(*cuda_ctx, node, cgraph->nodes[i + 1]);
          return 1;
-@@ -4446,6 +4507,111 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph
+@@ -4446,6 +4507,115 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph
      return 0;
  }
  
@@ -1040,6 +1040,9 @@ index 7c45d0d..65f19a2 100644
 +// back as it would a CUDA graph and each op's events time the kernel, not the CPU queueing it.
 +// (at most 5 ms: an op that waits on the CPU while the GPU is held would otherwise wait for good)
 +static __global__ void tierlm_hold_until(const volatile int * flag, int value) {
++#if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
++    GGML_UNUSED(flag); GGML_UNUSED(value);   // NVIDIA-only timer: the hold is never switched on there (hold_ok)
++#else
 +    unsigned long long t0, t;
 +    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t0));
 +    while (*flag < value) {
@@ -1047,6 +1050,7 @@ index 7c45d0d..65f19a2 100644
 +        asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
 +        if (t - t0 > 5000000ull) break;
 +    }
++#endif
 +}
 +struct tierlm_op_times {
 +    struct acc { double us = 0; long n = 0; };
@@ -1140,7 +1144,7 @@ index 7c45d0d..65f19a2 100644
  static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, const bool use_cuda_graph, const bool cuda_graph_update_required, const void * graph_key) {
      bool graph_evaluated_or_captured = false;
  
-@@ -4544,6 +4710,22 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -4544,6 +4714,28 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                  stream_ctx.concurrent_events.clear();
              }
  
@@ -1153,7 +1157,13 @@ index 7c45d0d..65f19a2 100644
 +                    if (cgraph->nodes[j]->op == GGML_OP_MUL_MAT) b = std::max(b, cgraph->nodes[j]->src[1]->ne[1]);
 +                    if (cgraph->nodes[j]->op == GGML_OP_MUL_MAT_ID) b = std::max(b, cgraph->nodes[j]->src[1]->ne[2]);   // (tokens)
 +                }
-+                tierlm_op_times_get().hold_ok = hold && b <= 4 && !is_concurrent_event_active;   // (a reply's step or a check: no op waits on the CPU)
++#if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
++                tierlm_op_times_get().hold_ok = false;   // the hold kernel needs NVIDIA's timer
++                GGML_UNUSED(hold); GGML_UNUSED(b);
++#else
++                // (a reply's step or a check: no op waits on the CPU)
++                tierlm_op_times_get().hold_ok = hold && b <= 4 && !is_concurrent_event_active;
++#endif
 +            }
 +            // TIERLM_CUDA_FUSE_STATS=1 (tierlm developers): what each graph launched and what was fused into what,
 +            // printed the first time a graph of a size is evaluated (or captured)
@@ -1163,7 +1173,7 @@ index 7c45d0d..65f19a2 100644
              for (int i = 0; i < cgraph->n_nodes; i++) {
                  ggml_tensor * node = cgraph->nodes[i];
                  if (is_concurrent_event_active) {
-@@ -4586,9 +4768,27 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -4586,9 +4778,27 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                      continue;
                  }
  
@@ -1191,7 +1201,7 @@ index 7c45d0d..65f19a2 100644
  #ifdef GGML_CUDA_DEBUG
                      const int last_fused = i + nodes_to_skip;
                      GGML_LOG_INFO("nodes_fused: %d, first: %s (%s), last: %s (%s)\n",
-@@ -4615,16 +4815,44 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -4615,16 +4825,44 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                  GGML_UNUSED(integrated);
  #endif  // NDEBUG
  
@@ -1236,7 +1246,7 @@ index 7c45d0d..65f19a2 100644
          }
  
  #ifdef USE_CUDA_GRAPH
-@@ -4727,6 +4955,21 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+@@ -4727,6 +4965,21 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
              }
          }
      }
@@ -1259,7 +1269,7 @@ index 7c45d0d..65f19a2 100644
  
      if (use_cuda_graph && cuda_graph_update_required) {
 diff --git a/src/ggml-cuda/mmvq.cu b/src/ggml-cuda/mmvq.cu
-index 8068ba3..d955e48 100644
+index 8068ba36..d955e484 100644
 --- a/src/ggml-cuda/mmvq.cu
 +++ b/src/ggml-cuda/mmvq.cu
 @@ -837,6 +837,18 @@ static __global__ void mul_mat_vec_q(
@@ -1309,7 +1319,7 @@ index 8068ba3..d955e48 100644
  
      // If src0 is a temporary compute buffer, clear any potential padding.
 diff --git a/src/ggml-cuda/topk-moe.cu b/src/ggml-cuda/topk-moe.cu
-index d015e7d..eee2d26 100644
+index d015e7dd..eee2d26c 100644
 --- a/src/ggml-cuda/topk-moe.cu
 +++ b/src/ggml-cuda/topk-moe.cu
 @@ -3,6 +3,7 @@
@@ -1516,7 +1526,7 @@ index d015e7d..eee2d26 100644
      }
  
 diff --git a/src/ggml-cuda/unary.cu b/src/ggml-cuda/unary.cu
-index af839ac..0b00392 100644
+index af839acd..0b00392c 100644
 --- a/src/ggml-cuda/unary.cu
 +++ b/src/ggml-cuda/unary.cu
 @@ -761,6 +761,38 @@ void ggml_cuda_op_unary_mul(ggml_backend_cuda_context & ctx, ggml_tensor * unary
@@ -1559,7 +1569,7 @@ index af839ac..0b00392 100644
  
  void ggml_cuda_op_relu_sqr(ggml_backend_cuda_context & ctx, ggml_tensor * relu_node, ggml_tensor * sqr_node) {
 diff --git a/src/ggml-cuda/unary.cuh b/src/ggml-cuda/unary.cuh
-index 04f3af6..9456d9e 100644
+index 04f3af64..9456d9ec 100644
 --- a/src/ggml-cuda/unary.cuh
 +++ b/src/ggml-cuda/unary.cuh
 @@ -95,6 +95,8 @@ void ggml_cuda_op_unary_mul(ggml_backend_cuda_context & ctx, ggml_tensor * unary
@@ -1571,8 +1581,22 @@ index 04f3af6..9456d9e 100644
  __device__ __forceinline__ float ggml_cuda_op_silu_single(float x) {
      return x / (1.0f + expf(-x));
  }
+diff --git a/src/ggml-cuda/vendors/hip.h b/src/ggml-cuda/vendors/hip.h
+index da7e3da0..630511ee 100644
+--- a/src/ggml-cuda/vendors/hip.h
++++ b/src/ggml-cuda/vendors/hip.h
+@@ -60,7 +60,9 @@
+ #define cudaErrorMemoryAllocation hipErrorOutOfMemory
+ #define cudaErrorPeerAccessAlreadyEnabled hipErrorPeerAccessAlreadyEnabled
+ #define cudaErrorPeerAccessNotEnabled hipErrorPeerAccessNotEnabled
++#define cudaEventCreate hipEventCreate
+ #define cudaEventCreateWithFlags hipEventCreateWithFlags
++#define cudaEventElapsedTime hipEventElapsedTime
+ #define cudaEventDisableTiming hipEventDisableTiming
+ #define cudaEventRecord hipEventRecord
+ #define cudaEventSynchronize hipEventSynchronize
 diff --git a/src/ggml-sycl/ggml-sycl.cpp b/src/ggml-sycl/ggml-sycl.cpp
-index 6759af0..d3a4656 100644
+index 6759af0e..d3a46562 100644
 --- a/src/ggml-sycl/ggml-sycl.cpp
 +++ b/src/ggml-sycl/ggml-sycl.cpp
 @@ -6920,7 +6920,8 @@ static bool do_ggml_backend_sycl_device_supports_op(ggml_backend_dev_t dev, cons
@@ -1585,11 +1609,351 @@ index 6759af0..d3a4656 100644
          case GGML_OP_DSV4_HC_POST:
              return op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 &&
                  op->src[2]->type == GGML_TYPE_F32 &&
+diff --git a/src/ggml-vulkan/ggml-vulkan-common.h b/src/ggml-vulkan/ggml-vulkan-common.h
+index 66b7557b..26cb1b75 100644
+--- a/src/ggml-vulkan/ggml-vulkan-common.h
++++ b/src/ggml-vulkan/ggml-vulkan-common.h
+@@ -101,7 +101,7 @@ vk_pipeline ggml_vk_get_quantize_pipeline(ggml_backend_vk_context * ctx, ggml_ty
+ void ggml_vk_quantize_q8_1(ggml_backend_vk_context * ctx, vk_context& subctx, const vk_subbuffer & in, const vk_subbuffer & out, uint32_t ne);
+ void ggml_vk_dsv4_hc_comb(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * mixes, const ggml_tensor * scale, const ggml_tensor * base, ggml_tensor * dst);
+ void ggml_vk_dsv4_hc_pre(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * x, const ggml_tensor * weights, ggml_tensor * dst);
+-void ggml_vk_dsv4_hc_post(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * x, const ggml_tensor * residual, const ggml_tensor * post, const ggml_tensor * comb, ggml_tensor * dst, const ggml_tensor * gate_scale_in = nullptr);
++void ggml_vk_dsv4_hc_post(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * x, const ggml_tensor * residual, const ggml_tensor * post, const ggml_tensor * comb, ggml_tensor * dst, const ggml_tensor * gate_scale_in = nullptr, const ggml_tensor * gate_sigmoid = nullptr);
+ void ggml_vk_mul_mat(ggml_backend_vk_context * ctx, vk_context& subctx, const struct ggml_cgraph * cgraph, int node_idx);
+ bool ggml_vk_use_mul_mat_vec_id(const struct ggml_cgraph * cgraph, int node_idx);
+ void ggml_vk_mul_mat_id(ggml_backend_vk_context * ctx, vk_context& subctx, const struct ggml_cgraph * cgraph, int node_idx);
+diff --git a/src/ggml-vulkan/ggml-vulkan-types.h b/src/ggml-vulkan/ggml-vulkan-types.h
+index a41ce596..40b81798 100644
+--- a/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -545,6 +545,14 @@ static constexpr std::initializer_list<std::array<int, 3>> hc_post_gate_edges {
+     { 3, 2, 2 }, // hc_post->src[2] == scale (post)
+ };
+ 
++// (tierlm) the same gate with no scale before the sigmoid
++static constexpr std::initializer_list<ggml_op> hc_post_gate_sig_pattern { GGML_OP_UNARY, GGML_OP_SCALE, GGML_OP_DSV4_HC_POST };
++
++static constexpr std::initializer_list<std::array<int, 3>> hc_post_gate_sig_edges {
++    { 1, 0, 0 }, // scale->src[0]   == sigmoid
++    { 2, 2, 1 }, // hc_post->src[2] == scale (post)
++};
++
+ static constexpr std::initializer_list<std::array<int, 3>> topk_moe_early_softmax_norm_edges {
+     { 1, 0, 0 }, // reshape->src[0]  == softmax
+     { 2, 0, 0 }, // argsort->src[0]  == softmax
+@@ -1282,6 +1290,11 @@ struct ggml_backend_vk_context {
+     // QSA indexer gather+add+top_k fused into one radix-select
+     bool fused_topk_qsa {};
+     bool fused_hc_post_gate {};
++    // (tierlm) 1: SCALE then SILU as one dispatch; 2: SIGMOID then SCALE (scale.comp's param3)
++    int fused_scale_mode {};
++    bool fused_rms_scale {};                     // (tierlm) RMS_NORM then SCALE, one dispatch
++    // (tierlm) HC_POST_GATE starting at the sigmoid: SIGMOID, SCALE, DSV4_HC_POST (no scale before the sigmoid)
++    bool fused_hc_post_gate_sig {};
+     rms_norm_mode fused_rms_norm_mode {RMS_NORM_COUNT};
+ 
+     // for GGML_VK_PERF_LOGGER
 diff --git a/src/ggml-vulkan/ggml-vulkan.cpp b/src/ggml-vulkan/ggml-vulkan.cpp
-index 436bfe3..37b2125 100644
+index 436bfe3b..f83f5ad1 100644
 --- a/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/src/ggml-vulkan/ggml-vulkan.cpp
-@@ -15889,7 +15889,8 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
+@@ -1,3 +1,4 @@
++#include <set>
+ #include "ggml-vulkan-common.h"
+ 
+ static vk_device_architecture get_device_architecture(const vk::PhysicalDevice& device) {
+@@ -7239,7 +7240,7 @@ void ggml_vk_dsv4_hc_pre(ggml_backend_vk_context * ctx, vk_context& subctx, cons
+     ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { x_buf, w_buf, d_buf }, pc, { n_embd, n_tokens, 1 });
+ }
+ 
+-void ggml_vk_dsv4_hc_post(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * x, const ggml_tensor * residual, const ggml_tensor * post, const ggml_tensor * comb, ggml_tensor * dst, const ggml_tensor * gate_scale_in) {
++void ggml_vk_dsv4_hc_post(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * x, const ggml_tensor * residual, const ggml_tensor * post, const ggml_tensor * comb, ggml_tensor * dst, const ggml_tensor * gate_scale_in, const ggml_tensor * gate_sigmoid) {
+     VK_LOG_DEBUG("ggml_vk_dsv4_hc_post(" << x << ", " << residual << ", " << post << ", " << comb << ", " << dst << ")");
+ 
+     vk_pipeline pipeline = comb ? ctx->device->pipeline_dsv4_hc_post_f32 : ctx->device->pipeline_dsv4_hc_post_nocomb_f32;
+@@ -7253,7 +7254,9 @@ void ggml_vk_dsv4_hc_post(ggml_backend_vk_context * ctx, vk_context& subctx, con
+     const vk_subbuffer x_buf = ggml_vk_tensor_subbuffer(ctx, x,        true);
+     const vk_subbuffer r_buf = ggml_vk_tensor_subbuffer(ctx, residual, true);
+     // with a fused gate, post is scale(sigmoid(scale(p_src))) and the shader applies it to p_src
+-    const ggml_tensor * p_src = gate_scale_in ? gate_scale_in->src[0] : post;
++    // (tierlm) or with gate_sigmoid, sigmoid(p_src) scaled, with no scale before it
++    const ggml_tensor * p_src = gate_scale_in ? gate_scale_in->src[0] : gate_sigmoid ? gate_sigmoid->src[0] : post;
++    const bool gated = gate_scale_in || gate_sigmoid;
+     const vk_subbuffer p_buf = ggml_vk_tensor_subbuffer(ctx, p_src,    true);
+     const vk_subbuffer c_buf = comb ? ggml_vk_tensor_subbuffer(ctx, comb, true) : x_buf;
+     const vk_subbuffer d_buf = ggml_vk_tensor_subbuffer(ctx, dst,      true);
+@@ -7266,9 +7269,9 @@ void ggml_vk_dsv4_hc_post(ggml_backend_vk_context * ctx, vk_context& subctx, con
+         comb ? ggml_vk_nb_elem(comb, 0) : 0, comb ? ggml_vk_nb_elem(comb, 1) : 0, comb ? ggml_vk_nb_elem(comb, 2) : 0,
+         ggml_vk_nb_elem(dst,  0), ggml_vk_nb_elem(dst,  1), ggml_vk_nb_elem(dst,  2),
+         0, 0, 0, 0, 0,
+-        gate_scale_in ? 1u : 0u,
++        gated ? 1u : 0u,
+         gate_scale_in ? ggml_get_op_params_f32(gate_scale_in, 0) : 1.0f,
+-        gate_scale_in ? ggml_get_op_params_f32(post, 0) : 1.0f,
++        gated ? ggml_get_op_params_f32(post, 0) : 1.0f,
+     };
+     init_pushconst_tensor_offsets(ctx, pc, x, residual, p_src, comb, dst);
+ 
+@@ -10546,6 +10549,16 @@ void ggml_vk_scale(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml
+     ggml_vk_op_f32(ctx, subctx, src0, nullptr, nullptr, nullptr, dst, GGML_OP_SCALE, std::move(p));
+ }
+ 
++// (tierlm) a scale fused with its neighbour (scale.comp's param3): mode 1, silu(src0 * s + b) into dst (the SILU's);
++// mode 2, sigmoid(src0) * s + b, src0 the SIGMOID's input. `scale` holds s and b.
++void ggml_vk_scale_fused(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * scale, ggml_tensor * dst, int mode) {
++    vk_op_unary_push_constants p = vk_op_unary_push_constants_init(src0, dst);
++    p.param1 = ggml_get_op_params_f32(scale, 0);
++    p.param2 = ggml_get_op_params_f32(scale, 1);
++    p.param3 = (float)mode;
++    ggml_vk_op_f32(ctx, subctx, src0, nullptr, nullptr, nullptr, dst, GGML_OP_SCALE, std::move(p));
++}
++
+ void ggml_vk_sqr(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, ggml_tensor * dst) {
+     ggml_vk_op_f32(ctx, subctx, src0, nullptr, nullptr, nullptr, dst, GGML_OP_SQR, vk_op_unary_push_constants_init(src0, dst));
+ }
+@@ -10908,7 +10921,10 @@ void ggml_vk_rms_norm(ggml_backend_vk_context * ctx, vk_context& subctx, const s
+     ggml_tensor * dst;
+     const ggml_tensor * src1;
+ 
+-    if (ctx->fused_rms_norm_mode != RMS_NORM_COUNT) {
++    if (ctx->fused_rms_scale) {
++        dst = cgraph->nodes[node_idx + 1];
++        src1 = src0;
++    } else if (ctx->fused_rms_norm_mode != RMS_NORM_COUNT) {
+         ggml_tensor * mul = cgraph->nodes[node_idx + 1];
+         dst = mul;
+         src1 = mul->src[0] == rms ? mul->src[1] : mul->src[0];
+@@ -10919,6 +10935,7 @@ void ggml_vk_rms_norm(ggml_backend_vk_context * ctx, vk_context& subctx, const s
+ 
+     const uint32_t num_partials = ctx->do_add_rms_partials ? ggml_vk_rms_num_partials(ctx, dst) : 0;
+     vk_op_binary_push_constants bin = ggml_vk_rms_norm_push_constants(src0, src1, dst, op_params[0], num_partials);
++    if (ctx->fused_rms_scale) bin.param2 = ggml_get_op_params_f32(dst, 0);
+ 
+     if (ctx->fused_rms_norm_mode == RMS_NORM_MUL_ROPE ||
+         ctx->fused_rms_norm_mode == RMS_NORM_MUL_ROPE_VIEW_SET_ROWS) {
+@@ -12487,6 +12504,8 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
+         if (ctx->fused_hc_post_gate) {
+             ggml_tensor * hc_post = cgraph->nodes[node_idx + ctx->num_additional_fused_ops];
+             ggml_vk_dsv4_hc_post(ctx, compute_ctx, hc_post->src[0], hc_post->src[1], hc_post->src[2], hc_post->src[3], hc_post, node);
++        } else if (ctx->fused_scale_mode == 1) {
++            ggml_vk_scale_fused(ctx, compute_ctx, src0, node, cgraph->nodes[node_idx + 1], 1);
+         } else {
+             ggml_vk_scale(ctx, compute_ctx, src0, node);
+         }
+@@ -12574,6 +12593,16 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
+             ggml_vk_topk_moe(ctx, compute_ctx, cgraph, node_idx);
+             break;
+         }
++        if (ctx->fused_hc_post_gate_sig) {
++            ggml_tensor * hc_post = cgraph->nodes[node_idx + ctx->num_additional_fused_ops];
++            ggml_vk_dsv4_hc_post(ctx, compute_ctx, hc_post->src[0], hc_post->src[1], hc_post->src[2], hc_post->src[3], hc_post, nullptr, node);
++            break;
++        }
++        if (ctx->fused_scale_mode == 2) {
++            ggml_tensor * scale = cgraph->nodes[node_idx + 1];
++            ggml_vk_scale_fused(ctx, compute_ctx, src0, scale, scale, 2);
++            break;
++        }
+         if (ctx->num_additional_fused_ops) {
+             ggml_vk_unary_mul(ctx, compute_ctx, cgraph, node_idx);
+             break;
+@@ -13565,6 +13594,49 @@ static bool ggml_vk_can_fuse_unary_mul_pair(const struct ggml_cgraph * cgraph, i
+            ggml_vk_can_fuse_unary_mul(cgraph, node_idx, node_idx + 1);
+ }
+ 
++// (tierlm) SIGMOID, SCALE, DSV4_HC_POST: the gate with no scale before the sigmoid (a model whose 1/HC is in its
++// norm weights). The shader's gate applies scale_in = 1.
++static bool ggml_vk_can_fuse_hc_post_gate_sig(const struct ggml_cgraph * cgraph, int node_idx) {
++    const ggml_tensor * sigmoid   = cgraph->nodes[node_idx];
++    const ggml_tensor * scale_out = cgraph->nodes[node_idx + 1];
++    return ggml_get_unary_op(sigmoid) == GGML_UNARY_OP_SIGMOID &&
++           ggml_get_op_params_f32(scale_out, 1) == 0.0f &&
++           sigmoid->src[0]->type == GGML_TYPE_F32 &&
++           ggml_are_same_shape(sigmoid->src[0], scale_out);
++}
++// (tierlm) SCALE then SILU, or SIGMOID then SCALE, each one dispatch of scale.comp: f32, the same shape, the second
++// op reading only the first's result. TIERLM_VK_SCALE_PAIRS=0: not fused.
++static bool ggml_vk_can_fuse_scale_pair(const ggml_backend_vk_context * ctx, const struct ggml_cgraph * cgraph, int node_idx) {
++    static const bool off = getenv("TIERLM_VK_SCALE_PAIRS") && !strcmp(getenv("TIERLM_VK_SCALE_PAIRS"), "0");
++    if (off || node_idx + 1 >= cgraph->n_nodes) return false;
++    const ggml_tensor * a = cgraph->nodes[node_idx];
++    const ggml_tensor * b = cgraph->nodes[node_idx + 1];
++    const bool scale_silu = a->op == GGML_OP_SCALE && b->op == GGML_OP_UNARY && ggml_get_unary_op(b) == GGML_UNARY_OP_SILU;
++    const bool sigmoid_scale = a->op == GGML_OP_UNARY && ggml_get_unary_op(a) == GGML_UNARY_OP_SIGMOID && b->op == GGML_OP_SCALE;
++    if (!scale_silu && !sigmoid_scale) return false;
++    if (b->src[0] != a) return false;
++    if (!ggml_can_fuse(cgraph, node_idx, { a->op, b->op })) return false;
++    const ggml_tensor * in = a->src[0];
++    return in->type == GGML_TYPE_F32 && a->type == GGML_TYPE_F32 && b->type == GGML_TYPE_F32 &&
++           ggml_are_same_shape(in, b) && ggml_is_contiguous(in) && ggml_is_contiguous(b) &&
++           get_misalign_bytes(ctx, in) == 0 && get_misalign_bytes(ctx, b) == 0;
++}
++
++// (tierlm) RMS_NORM then a SCALE of it (no bias): the norm's shader multiplies by the scale too. DeltaNet's
++// l2-normalised q and k (Qwen3.5 to Qwen4): 60 fewer dispatches a token for Qwen4-35B-A3B.
++static bool ggml_vk_can_fuse_rms_scale(const ggml_backend_vk_context * ctx, const struct ggml_cgraph * cgraph, int node_idx) {
++    static const bool off = getenv("TIERLM_VK_RMS_SCALE") && !strcmp(getenv("TIERLM_VK_RMS_SCALE"), "0");
++    if (off || node_idx + 1 >= cgraph->n_nodes) return false;
++    const ggml_tensor * rms = cgraph->nodes[node_idx];
++    const ggml_tensor * sc  = cgraph->nodes[node_idx + 1];
++    if (rms->op != GGML_OP_RMS_NORM || sc->op != GGML_OP_SCALE || sc->src[0] != rms) return false;
++    if (rms->src[0]->op == GGML_OP_ADD) return false;     // (an add before it may run the norm as partials: not here)
++    if (ggml_get_op_params_f32(sc, 1) != 0.0f || ggml_get_op_params_f32(sc, 0) == 0.0f) return false;
++    if (!ggml_can_fuse(cgraph, node_idx, { GGML_OP_RMS_NORM, GGML_OP_SCALE })) return false;
++    return rms->src[0]->type == GGML_TYPE_F32 && sc->type == GGML_TYPE_F32 && ggml_is_contiguous(sc) &&
++           ggml_are_same_shape(rms, sc) && get_misalign_bytes(ctx, sc) == 0;
++}
++
+ static bool ggml_vk_can_fuse_hc_post_gate(const struct ggml_cgraph * cgraph, int node_idx) {
+     const ggml_tensor * scale_in  = cgraph->nodes[node_idx];
+     const ggml_tensor * sigmoid   = cgraph->nodes[node_idx + 1];
+@@ -14426,6 +14498,9 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+         ctx->fused_topk_moe_scale = false;
+         ctx->fused_topk_qsa = false;
+         ctx->fused_hc_post_gate = false;
++        ctx->fused_hc_post_gate_sig = false;
++        ctx->fused_scale_mode = 0;
++        ctx->fused_rms_scale = false;
+         ctx->fused_rms_norm_mode = RMS_NORM_COUNT;
+         const char *fusion_string {};
+         if (!ctx->device->disable_fusion) {
+@@ -14489,6 +14564,19 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+                 ctx->fused_hc_post_gate = true;
+                 fusion_string = "HC_POST_GATE";
+                 std::fill_n(op_srcs_fused_elementwise, ctx->num_additional_fused_ops + 1, false);
++            } else if (ggml_can_fuse_subgraph(cgraph, i, hc_post_gate_sig_pattern, { i + 2 }) &&
++                       ggml_check_edges(cgraph, i, hc_post_gate_sig_edges) &&
++                       ggml_vk_can_fuse_hc_post_gate_sig(cgraph, i)) {
++                ctx->num_additional_fused_ops = 2;
++                ctx->fused_hc_post_gate_sig = true;
++                fusion_string = "HC_POST_GATE";
++                std::fill_n(op_srcs_fused_elementwise, 3, false);
++            } else if (ggml_vk_can_fuse_scale_pair(ctx, cgraph, i)) {
++                ctx->num_additional_fused_ops = 1;
++                ctx->fused_scale_mode = cgraph->nodes[i]->op == GGML_OP_SCALE ? 1 : 2;
++                fusion_string = ctx->fused_scale_mode == 1 ? "SCALE_SILU" : "SIGMOID_SCALE";
++                op_srcs_fused_elementwise[0] = true;
++                op_srcs_fused_elementwise[1] = true;
+             } else if (ggml_vk_can_fuse(ctx, cgraph, i, rms_norm_mul_add_mul_pattern)) {
+                 ctx->num_additional_fused_ops = 3;
+                 ctx->fused_rms_norm_mode = RMS_NORM_MUL_ADD_MUL;
+@@ -14506,6 +14594,12 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+                 ctx->fused_rms_norm_mode = RMS_NORM_VIEW_SET_ROWS;
+                 fusion_string = "RMS_NORM_VIEW_SET_ROWS";
+                 std::fill_n(op_srcs_fused_elementwise, 3, false);
++            } else if (ggml_vk_can_fuse_rms_scale(ctx, cgraph, i)) {
++                ctx->num_additional_fused_ops = 1;
++                ctx->fused_rms_scale = true;
++                fusion_string = "RMS_NORM_SCALE";
++                op_srcs_fused_elementwise[0] = true;
++                op_srcs_fused_elementwise[1] = true;
+             } else if (ggml_vk_can_fuse(ctx, cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_MUL })) {
+                 ctx->num_additional_fused_ops = 1;
+                 ctx->fused_rms_norm_mode = RMS_NORM_MUL;
+@@ -14668,6 +14762,9 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+                 ctx->fused_topk_moe_scale = false;
+                 ctx->fused_topk_qsa = false;
+                 ctx->fused_hc_post_gate = false;
++                ctx->fused_hc_post_gate_sig = false;
++                ctx->fused_scale_mode = 0;
++                ctx->fused_rms_scale = false;
+                 ctx->fused_rms_norm_mode = RMS_NORM_COUNT;
+                 fusion_string = nullptr;
+             }
+@@ -14682,6 +14779,24 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+ 
+         bool enqueued = ggml_vk_build_graph(ctx, cgraph, i, cgraph->nodes[submit_node_idx], submit_node_idx, i + ctx->num_additional_fused_ops >= last_node, almost_ready, submit);
+ 
++        // (tierlm, for finding what a step still launches) TIERLM_VK_DUMP=1: each new graph size's nodes, once
++        // (index, op, name, shape, the fusion it starts and how many nodes it takes), up to 8 graphs
++        {
++            // (TIERLM_VK_DUMP=N: every graph from the N-th one computed, for 200 graphs)
++            static const int dump_from = getenv("TIERLM_VK_DUMP") ? atoi(getenv("TIERLM_VK_DUMP")) : -1;
++            static int calls = 0;
++            static thread_local int dumping = -1;
++            if (dump_from >= 0) {
++                if (i == 0) { ++calls; if (calls >= dump_from && calls < dump_from + 200) { dumping = cgraph->n_nodes; fprintf(stderr, "VKDUMP graph %d: %d nodes\n", calls, cgraph->n_nodes); } }
++                if (dumping == cgraph->n_nodes) {
++                    const ggml_tensor * t = cgraph->nodes[i];
++                    fprintf(stderr, "VKDUMP %5d %-14s %-34s [%lld,%lld,%lld] %s%s +%d\n", i, ggml_op_desc(t), t->name, (long long)t->ne[0], (long long)t->ne[1], (long long)t->ne[2],
++                            enqueued ? "" : "(no dispatch) ", fusion_string ? fusion_string : "", ctx->num_additional_fused_ops);
++                    if (i + ctx->num_additional_fused_ops >= last_node) dumping = -1;
++                }
++            }
++        }
++
+         if (vk_perf_logger_enabled && enqueued) {
+             compute_ctx = ggml_vk_get_compute_ctx(ctx);
+             if (!vk_perf_logger_concurrent) {
+@@ -14929,9 +15044,36 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+             keep_pattern(hc_post_gate_pattern);
+             continue;
+         }
++        if (match_pattern(hc_post_gate_sig_pattern, first_unused) &&
++            ggml_get_unary_op(graph->nodes[first_unused]) == GGML_UNARY_OP_SIGMOID) {
++            add_pattern_alloc_deps(hc_post_gate_sig_pattern, first_unused + (int) hc_post_gate_sig_pattern.size() - 1);
++            keep_pattern(hc_post_gate_sig_pattern);
++            continue;
++        }
++
++        // (tierlm) a node's one-input consumer that tierlm's fusions run with it (SCALE then SILU, SIGMOID then
++        // SCALE, RMS_NORM then SCALE): pulled in right after it, so nothing independent lands between them
++        auto const &pull_pair = [&](int idx) {
++            const ggml_tensor * a = graph->nodes[idx];
++            for (int k = idx + 1; k < std::min(idx + 15, graph->n_nodes); ++k) {
++                if (used[k] || is_empty(graph->nodes[k])) continue;
++                const ggml_tensor * b = graph->nodes[k];
++                if (b->src[0] != a || b->src[1] != nullptr) continue;
++                const bool pair =
++                    (a->op == GGML_OP_SCALE && b->op == GGML_OP_UNARY && ggml_get_unary_op(b) == GGML_UNARY_OP_SILU) ||
++                    (a->op == GGML_OP_UNARY && ggml_get_unary_op(a) == GGML_UNARY_OP_SIGMOID && b->op == GGML_OP_SCALE) ||
++                    (a->op == GGML_OP_RMS_NORM && b->op == GGML_OP_SCALE);
++                if (!pair) continue;
++                if (std::find(current_set.begin(), current_set.end(), k) != current_set.end()) return;
++                current_set.push_back(k);
++                used[k] = true;
++                return;
++            }
++        };
+ 
+         // First, grab the next unused node.
+         current_set.push_back(first_unused);
++        pull_pair(first_unused);
+ 
+         // Loop through the next N nodes. Grab any that don't depend on other nodes that
+         // haven't already been run. Nodes that have already been run have used[i] set
+@@ -14969,7 +15111,8 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+                 match_pattern(rms_norm_mul_rope_view_set_rows_pattern, j) ||
+                 match_pattern(rms_norm_view_set_rows_pattern, j) ||
+                 match_pattern(rope_view_set_rows_pattern, j) ||
+-                match_pattern(hc_post_gate_pattern, j)) {
++                match_pattern(hc_post_gate_pattern, j) ||
++                (match_pattern(hc_post_gate_sig_pattern, j) && ggml_get_unary_op(graph->nodes[j]) == GGML_UNARY_OP_SIGMOID)) {
+                 continue;
+             }
+             bool ok = true;
+@@ -14982,6 +15125,12 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+                     !(j == c+1 && c == current_set.back() && graph->nodes[c]->op == GGML_OP_MUL_MAT_ID && graph->nodes[j]->op == GGML_OP_ADD_ID) &&
+                     !(j == c+1 && c == current_set.back() && graph->nodes[c]->op == GGML_OP_MUL_MAT_ID && graph->nodes[j]->op == GGML_OP_MUL) &&
+                     !(j == c+1 && c == current_set.back() && graph->nodes[c]->op == GGML_OP_ADD && graph->nodes[j]->op == GGML_OP_ADD) &&
++                    // (tierlm) a chain of adds with only views between (a sum of expert outputs), and the scale
++                    // pairs scale.comp runs as one, kept together so they fuse
++                    !(c == current_set.back() && graph->nodes[c]->op == GGML_OP_ADD && graph->nodes[j]->op == GGML_OP_ADD && graph->nodes[j]->src[0] == graph->nodes[c] && empty_or_scheduled_between(c+1, j)) &&
++                    !(c == current_set.back() && graph->nodes[c]->op == GGML_OP_SCALE && graph->nodes[j]->op == GGML_OP_UNARY && empty_or_scheduled_between(c+1, j)) &&
++                    !(c == current_set.back() && graph->nodes[c]->op == GGML_OP_UNARY && graph->nodes[j]->op == GGML_OP_SCALE && empty_or_scheduled_between(c+1, j)) &&
++                    !(c == current_set.back() && graph->nodes[c]->op == GGML_OP_RMS_NORM && graph->nodes[j]->op == GGML_OP_SCALE && empty_or_scheduled_between(c+1, j)) &&
+                     !(j == c+1 && c == current_set.back() && graph->nodes[c]->op == GGML_OP_SSM_CONV && graph->nodes[j]->op == GGML_OP_ADD) &&
+                     !(j == c+1 && c == current_set.back() && graph->nodes[c]->op == GGML_OP_SSM_CONV && graph->nodes[j]->op == GGML_OP_UNARY)) {
+                     ok = false;
+@@ -14990,6 +15139,7 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+             }
+             if (ok) {
+                 current_set.push_back(j);
++                pull_pair(j);
+ 
+                 int rope_idx = j;
+ 
+@@ -15889,7 +16039,8 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
                      return false;
                  }
                  if (op->op == GGML_OP_DSV4_HC_COMB) {
@@ -1599,11 +1963,47 @@ index 436bfe3..37b2125 100644
                  }
                  return true;
              }
+diff --git a/src/ggml-vulkan/vulkan-shaders/rms_norm.comp b/src/ggml-vulkan/vulkan-shaders/rms_norm.comp
+index 314c8e56..221deeeb 100644
+--- a/src/ggml-vulkan/vulkan-shaders/rms_norm.comp
++++ b/src/ggml-vulkan/vulkan-shaders/rms_norm.comp
+@@ -138,7 +138,11 @@ void rms_norm(uint num_iters) {
+                     if (col >= ncols) {
+                         continue;
+                     }
+-                    data_d[d_offset + col] = D_TYPE(scale * FLOAT_TYPE(data_a[a_offset + col]));
++                    // (tierlm) param2: a SCALE after the norm, fused (0: none)
++                    // (the same order of products as the two ops: (scale x) s)
++                    FLOAT_TYPE value = scale * FLOAT_TYPE(data_a[a_offset + col]);
++                    if (p.param2 != 0.0f) value = value * FLOAT_TYPE(p.param2);
++                    data_d[d_offset + col] = D_TYPE(value);
+                 }
+             }
+ #if RMS_NORM_ROPE_FUSION
+diff --git a/src/ggml-vulkan/vulkan-shaders/scale.comp b/src/ggml-vulkan/vulkan-shaders/scale.comp
+index 35ec726a..705b3643 100644
+--- a/src/ggml-vulkan/vulkan-shaders/scale.comp
++++ b/src/ggml-vulkan/vulkan-shaders/scale.comp
+@@ -18,7 +18,13 @@ void main() {
+             continue;
+         }
+ 
+-        data_d[get_doffset() + idx] = D_TYPE(FLOAT_TYPE(data_a[get_aoffset() + idx]) * FLOAT_TYPE(p.param1) + FLOAT_TYPE(p.param2));
++        // (tierlm) param3, a fused neighbour: 1 = a silu of the result (SCALE, SILU), 2 = a sigmoid of the input
++        // first (SIGMOID, SCALE); 0 = the scale alone. The same arithmetic as the two ops, one pass.
++        FLOAT_TYPE v = FLOAT_TYPE(data_a[get_aoffset() + idx]);
++        if (p.param3 == 2.0f) v = FLOAT_TYPE(1.0f / (1.0f + exp(-float(v))));
++        v = v * FLOAT_TYPE(p.param1) + FLOAT_TYPE(p.param2);
++        if (p.param3 == 1.0f) v = FLOAT_TYPE(float(v) / (1.0f + exp(-float(v))));
++        data_d[get_doffset() + idx] = D_TYPE(v);
+         idx += num_threads;
+     }
+ }
 diff --git a/src/ggml.c b/src/ggml.c
-index 01dc8d0..c704720 100644
+index 1be68ff4..cc8fbbd9 100644
 --- a/src/ggml.c
 +++ b/src/ggml.c
-@@ -1826,22 +1826,19 @@ static struct ggml_tensor * ggml_new_tensor_impl(
+@@ -1835,22 +1835,19 @@ static struct ggml_tensor * ggml_new_tensor_impl(
  
      struct ggml_tensor * const result = (struct ggml_tensor *)((char *)ctx->mem_buffer + obj_new->offs);
  
@@ -1639,7 +2039,7 @@ index 01dc8d0..c704720 100644
  
      // TODO: this should not be needed as long as we don't rely on aligned SIMD loads
      //GGML_ASSERT_ALIGNED(result->data);
-@@ -6502,7 +6499,7 @@ struct ggml_tensor * ggml_dsv4_hc_comb(
+@@ -6511,7 +6508,7 @@ struct ggml_tensor * ggml_dsv4_hc_comb(
      }
  
      GGML_ASSERT(hc > 0);
@@ -1649,7 +2049,7 @@ index 01dc8d0..c704720 100644
      GGML_ASSERT(mixes->ne[3] == 1);
      GGML_ASSERT(scale->ne[0] >= 3);
 diff --git a/src/gguf.cpp b/src/gguf.cpp
-index 75ceade..ff22569 100644
+index 75ceade7..ff22569c 100644
 --- a/src/gguf.cpp
 +++ b/src/gguf.cpp
 @@ -327,7 +327,7 @@ struct gguf_reader {

@@ -2671,7 +2671,16 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         m->out_hc_norm_ = T("output_hc_norm.weight");
         m->out_hc_down_ = T("output_hc_down.weight");
         m->out_hc_up_   = T("output_hc_up.weight");
-        if (hp.any_ple()) m->ple_embd_ = T("per_layer_token_embd.weight");
+        if (hp.any_ple()) {
+            m->ple_embd_ = T("per_layer_token_embd.weight");
+            // Files as their makers quantized them (NVIDIA's NVFP4 ones) hold the table in 8-bit floats (FP8 E4M3) with
+            // one scale for the whole table beside it: a row's numbers are times that scale.
+            if (ggml_tensor* sc = T("per_layer_token_embd.scale", false)) {
+                if (sc->type != GGML_TYPE_F32 || ggml_nelements(sc) != 1 || !sc->buffer)
+                    throw std::runtime_error("unexpected shape of per_layer_token_embd.scale");
+                ggml_backend_tensor_get(sc, &m->ple_embd_scale_, 0, sizeof(float));
+            }
+        }
     }
     if (hp.dsv4) {
         m->d4_out_fn_ = T("output_hc_fn.weight"); m->d4_out_base_ = T("output_hc_base.weight"); m->d4_out_scale_ = T("output_hc_scale.weight");
@@ -5227,7 +5236,9 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
     auto ple = [&](const Layer& L, ggml_tensor* X) -> ggml_tensor* {
         const int NH = hp.ngram.heads(), D = hp.ple_dim, K = hp.ple_kernel, DIL = hp.ngram.ngram, SL = hp.ple_state_len();
         const int64_t C = (int64_t)HC * E;
-        ggml_tensor* emb = ggml_reshape_2d(c, ggml_get_rows(c, ple_embd_, g.ngram), (int64_t)D * NH, n_tok);
+        ggml_tensor* emb = ggml_get_rows(c, ple_embd_, g.ngram);
+        if (ple_embd_scale_ != 1.0f) emb = ggml_scale(c, emb, ple_embd_scale_);          // (FP8 tables: see ple_embd_scale_)
+        emb = ggml_reshape_2d(c, emb, (int64_t)D * NH, n_tok);
         ggml_tensor* key = gnorm(ggml_mul_mat(c, L.ple_key, emb), L.ple_norm_key, n_tok);   // [C, n_tok]
         ggml_tensor* val = ggml_mul_mat(c, L.ple_value, emb);                               // [E, n_tok]
         ggml_tensor* qry = gnorm(X, L.ple_norm_query, n_tok);

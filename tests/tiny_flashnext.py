@@ -7,6 +7,8 @@ Qwen3.8-Flash-Next-Q4_K_M: norm weights stored as 1 + w, ssm_a as -exp(A_log), l
 tiled order), runs tierlm-logits on it and compares the logits with transformers' for the same tokens.
 
 The first cases stay within the sparse attention's token budget (plain attention); the qsa ones go far past it.
+"nvidia": stored as NVIDIA's own 4-bit files are (nvidia-Qwen4-35B.NVFP4): the experts in NVFP4 with a scale for each
+expert beside them, the n-gram table in 8-bit floats (FP8 E4M3) with one scale for the whole table.
 
 usage: python tests/tiny_flashnext.py build/tierlm-logits
 """
@@ -14,6 +16,7 @@ import os, subprocess, sys, tempfile
 import numpy as np
 import torch
 import gguf
+from gguf import quants
 from transformers.models.qwen4_exp.configuration_qwen4_exp import Qwen4ExpTextConfig
 from transformers.models.qwen4_exp.modeling_qwen4_exp import Qwen4ExpForCausalLM
 
@@ -36,7 +39,34 @@ CASES = {
     # test contexts are far past them)
     "qsa-8":       dict(indexer_budget=8),
     "qsa-16":      dict(indexer_budget=16, num_hidden_layers=8),
+    "fp8-table":   dict(),
+    "nvidia":      dict(moe_intermediate_size=64),                         # (NVFP4 rows: 64 values to a block)
 }
+Q = gguf.GGMLQuantizationType
+F8_E4M3 = 43                                                              # (ggml's number for the type; gguf-py 0.19 has no name for it)
+gguf.constants.GGML_QUANT_SIZES.setdefault(F8_E4M3, (1, 1))               # a value to a byte
+
+def nvfp4(x):
+    """[..., n] (n a multiple of 64) as NVFP4: the type's bytes, and the values they hold (as tests/tiny_inkling2.py)."""
+    N = quants.NVFP4
+    s = np.ascontiguousarray(x, dtype=np.float32).reshape(-1, 4, 16)
+    code = N.fp32_to_ue4m3(np.abs(s).max(-1) / 6)
+    kv = np.array(N.kvalues, np.float32)
+    q = np.abs(s[..., None] - N.ue4m3_to_fp32(code)[..., None, None] * kv).argmin(-1).astype(np.uint8)
+    qs = (q[..., :8] | (q[..., 8:] << 4)).reshape(-1, 32)
+    raw = np.concatenate([code.reshape(-1, 4).astype(np.uint8), qs], 1).reshape(*x.shape[:-1], -1)
+    return raw, quants.dequantize(raw, Q.NVFP4)
+
+def fp8(x):
+    """x as FP8 E4M3 (a sign bit, 4 bits of exponent, 3 of mantissa; up to 448, no infinity): the bytes, and the
+    values they hold. Each value goes to the nearest one the type has."""
+    b = np.arange(127)                                                    # (0x7F is not a number)
+    e, m = b >> 3, b & 7
+    held = np.where(e == 0, m / 512.0, (1 + m / 8.0) * 2.0 ** (e - 7)).astype(np.float32)   # rising with the byte
+    a = np.abs(np.ascontiguousarray(x, dtype=np.float32))
+    i = np.clip(np.searchsorted(held, a), 1, 126)
+    i = np.where(a - held[i - 1] <= held[i] - a, i - 1, i).astype(np.uint8)
+    return i | (np.signbit(x).astype(np.uint8) << 7), np.where(np.signbit(x), -held[i], held[i])
 
 def build(over, seed):
     torch.manual_seed(seed)
@@ -51,7 +81,7 @@ def build(over, seed):
             else: p.copy_(0.2 * torch.randn_like(p))
     return cfg, m
 
-def write(cfg, m, image_tok=None, joined=False):
+def write(cfg, m, image_tok=None, joined=False, nvidia=False):
     sd = {k: v.detach().float().numpy() for k, v in m.state_dict().items()}
     E, HC, HK, HV, S = cfg.hidden_size, cfg.hc_count, cfg.linear_num_key_heads, cfg.linear_num_value_heads, cfg.linear_key_head_dim
     R = HV // HK
@@ -114,6 +144,31 @@ def write(cfg, m, image_tok=None, joined=False):
     # one table holding every PLE layer's rows (the real file has one PLE layer; with more, they follow each other)
     emb = [m.model.layers[i].ple.ple_embedding for i in ple_layers]
     T["per_layer_token_embd.weight"] = np.concatenate([e.ngram_embedding.weight.detach().float().numpy() for e in emb])
+    RAW = {}
+    if nvidia:
+        # The model is given the numbers the file holds, so the comparison is of the arithmetic alone.
+        rng = np.random.default_rng(11)
+        with torch.no_grad():
+            for i in range(cfg.num_hidden_layers if nvidia == "all" else 0):
+                b, mp = f"blk.{i}.", f"model.layers.{i}.mlp.experts."
+                held = {}
+                for nm in ("ffn_gate_exps", "ffn_up_exps", "ffn_down_exps"):
+                    sc = rng.uniform(0.3, 3.0, size=cfg.num_experts).astype(np.float32)
+                    raw, h = nvfp4(T[b + nm + ".weight"] / sc[:, None, None])
+                    RAW[b + nm + ".weight"] = (raw, Q.NVFP4)
+                    T[b + nm + ".scale"] = sc
+                    held[nm] = h * sc[:, None, None]
+                m.state_dict()[mp + "gate_up_proj"].copy_(torch.from_numpy(np.concatenate([held["ffn_gate_exps"], held["ffn_up_exps"]], 1)))
+                m.state_dict()[mp + "down_proj"].copy_(torch.from_numpy(held["ffn_down_exps"]))
+            table = T["per_layer_token_embd.weight"]
+            sc = np.float32(np.abs(table).max() / 448)                    # (the table's largest number on the type's largest)
+            raw, h = fp8(table / sc)
+            RAW["per_layer_token_embd.weight"] = (raw, F8_E4M3)
+            T["per_layer_token_embd.scale"] = np.array([sc], np.float32)
+            at = 0
+            for e in emb:
+                n = e.ngram_embedding.weight.shape[0]
+                e.ngram_embedding.weight.copy_(torch.from_numpy((h[at:at + n] * sc).astype(np.float32))); at += n
     path = os.path.join(tempfile.mkdtemp(), "tiny-flashnext.gguf")
     w = gguf.GGUFWriter(path, "qwen4exp"); A = "qwen4exp"
     w.add_block_count(cfg.num_hidden_layers); w.add_context_length(cfg.max_position_embeddings); w.add_embedding_length(E)
@@ -143,7 +198,9 @@ def write(cfg, m, image_tok=None, joined=False):
     u64(f"{A}.ple.head_offsets", e0.ngram_heads_offsets)
     u64(f"{A}.ple.head_vocab_sizes", e0.ngram_heads_vocab_sizes)
     if image_tok is not None: w.add_uint32(f"{A}.ple.image_token_id", image_tok)   # (as the real file)
-    for name, t in T.items(): w.add_tensor(name, np.ascontiguousarray(t).astype(np.float32))
+    for name, t in T.items():
+        if name in RAW: w.add_tensor(name, RAW[name][0], raw_dtype=RAW[name][1])
+        else: w.add_tensor(name, np.ascontiguousarray(t).astype(np.float32))
     w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
     return path, len(ple_layers)
 
@@ -159,12 +216,12 @@ if __name__ == "__main__":
     ok = True
     for ci, (name, over) in enumerate(CASES.items()):
         cfg, m = build(over, 30 + ci)
-        path, n_ple = write(cfg, m)
+        path, n_ple = write(cfg, m, nvidia={"nvidia": "all", "fp8-table": "table"}.get(name, False))
         if n_ple != 1:
             print(f"{name:12s}: skipped (tierlm reads one PLE layer's hash settings, as the real file has)"); os.remove(path); continue
         for label, env, tol in (("exact", {"TIERLM_KV_F32": "1", "TIERLM_DEVICE": "cpu"}, 1e-4),
                                 ("normal", {}, 6e-2)):
-            worst, top = 0.0, True
+            worst, top, diffs = 0.0, True, []
             for mode in ([], ["--step"], ["snapshot"]):
                 for ids in tests:
                     want = ref_logits(m, ids)
@@ -172,7 +229,8 @@ if __name__ == "__main__":
                                        env={**os.environ, **env, **({"TIERLM_SNAPSHOT": "1"} if mode == ["snapshot"] else {})})
                     if r.returncode != 0: sys.exit(f"{name}: tierlm-logits failed: {r.stderr.strip()[-800:]}")
                     got = np.array([float(v) for v in r.stdout.split()])
-                    worst = max(worst, float(np.abs(got - want).max() / np.abs(want).max()))
+                    diffs.append(float(np.abs(got - want).max() / np.abs(want).max()))
+                    worst = max(worst, diffs[-1])
                     top &= bool(got.argmax() == want.argmax())
             for ids in (tests[2], long_ids):                    # three conversations at once
                 r = subprocess.run([exe, path, "--parallel", "3", *map(str, ids)], capture_output=True, text=True, env={**os.environ, **env})
@@ -183,9 +241,19 @@ if __name__ == "__main__":
                     want = ref_logits(m, [ids[(i + 3 * sq) % n] for i in range(max(1, n - sq))])
                     worst = max(worst, float(np.abs(got[sq] - want).max() / np.abs(want).max()))
                     top &= bool(got[sq].argmax() == want.argmax())
-            passed = worst < tol and top
-            ok &= passed
-            print(f"{name:12s} {label:7s}: worst relative diff {worst:.1e} (limit {tol:.0e}), top token matches: {top}  ->  {'ok' if passed else 'FAIL'}")
+            if name == "nvidia":
+                # NVFP4 weights are multiplied with what they read rounded as well (to 8 bits), which the reference does
+                # not do: a few thousandths a matrix, and in a model this small now and then an expert picked
+                # differently. So this case goes by the typical difference over the prompts, with a loose cap on the
+                # worst (as tests/tiny_inkling2.py): a type or a scale read wrongly gives differences near 1 everywhere.
+                mid = float(np.median(diffs))
+                passed = mid < 6e-2 and worst < 0.6
+                ok &= passed
+                print(f"{name:12s} {label:7s}: typical relative diff {mid:.1e} (limit 6e-02), worst {worst:.1e} (limit 6e-01)  ->  {'ok' if passed else 'FAIL'}")
+            else:
+                passed = worst < tol and top
+                ok &= passed
+                print(f"{name:12s} {label:7s}: worst relative diff {worst:.1e} (limit {tol:.0e}), top token matches: {top}  ->  {'ok' if passed else 'FAIL'}")
             # Speculative decoding (scripted guesses wrong at different depths, and prompt lookup): greedy output must not
             # change, so undoing the guesses that weren't kept restores every running state (DeltaNet's, the PLE
             # convolution's, the n-gram history, QSA's keys). The prompt is past the QSA budget in the qsa cases.

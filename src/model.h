@@ -825,6 +825,7 @@ private:
     std::vector<Layer> loop_slots_;
     Layer& loop_slot(int li, int pass) { return pass == 0 ? layers_[li] : loop_slots_[(size_t)(pass - 1) * hp_.loop_n() + li - hp_.loop_lo]; }
     ggml_tensor *ple_embd_ = nullptr;            // Flash-Next: the PLE n-gram table [ple_dim, rows]
+    float ple_embd_scale_ = 1.0f;                // files with the table in 8-bit floats (FP8) keep one scale for all of it beside the table
     ggml_tensor *out_hc_norm_ = nullptr, *out_hc_down_ = nullptr, *out_hc_up_ = nullptr;   // the last stream mixer
     ggml_tensor *d4_out_fn_ = nullptr, *d4_out_base_ = nullptr, *d4_out_scale_ = nullptr;  // DeepSeek V4: the last stream mixer
     // DeepSeek V4's rings: positions are kept in slot pos % size, with room for d4_slack positions more than the
