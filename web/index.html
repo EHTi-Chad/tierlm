@@ -3183,7 +3183,10 @@ function applySaved() {
   // A DFlash 2 drafter beside the model: used unless the draft layer (MTP) is chosen here (0.9.11).
   const hasDfl = !!(selModel && selModel.dflash);
   $("specsrc").hidden = !hasDfl;
-  $("specsrc").value = hasDfl && s.dflash !== false ? "dflash" : "mtp";
+  // (0.9.12) Unless chosen, on a card under 12 GB the draft layer: the drafter's weights, context and working memory
+  // took the room of 10 expert layers on an 8 GB RTX 3070 Laptop, and every expert not on the card the CPU works out.
+  const roomy = (() => { try { return gHardware().vram >= 12e9; } catch (e) { return true; } })();
+  $("specsrc").value = hasDfl && (s.dflash === true || (s.dflash !== false && roomy) || !selModel.mtp) ? "dflash" : "mtp";
   if (hasDfl && !selModel.mtp) $("specsrc").hidden = true;
   const selfSpec = !!(selModel && !selModel.mtp && selModel.self_draft);
   $("specon").disabled = !canSpec; $("specn").disabled = !canSpec;
@@ -3195,9 +3198,14 @@ function applySaved() {
   // code with 4, 278 with 2, 305 to 337 with 7, and an essay at 200 to 207 with any, the drafter resting)
   $("specn").value = String(s.draft_max || (hasDfl && s.dflash !== false ? 4 : selfSpec ? 4 : E ? 2 : 3));
   $("llook").value = String(s.lookup ?? -1);
+  syncSpecN();
   setSpecHelp(s);
   setNoteLine();
 }
+// (0.9.12) The guess count greys out while guessing is off: a tester set 4 and saw no guesses, guessing having been
+// switched off by Find the fastest settings
+function syncSpecN() { $("specn").disabled = $("specon").disabled || !$("specon").checked; $("specsrc").disabled = $("specn").disabled; }
+$("specon").addEventListener("change", syncSpecN);
 $("specsrc").onchange = () => { $("specn").value = $("specsrc").value === "dflash" ? "4" : "2"; setSpecHelp(); };
 // (0.9.11) Qwen4-35B-A3B without a DFlash 2 drafter next to it: one click gets RadixArk's (config.json and
 // model.safetensors, from Hugging Face, checked), into a DFlash2 folder beside the model, then the list is read again.

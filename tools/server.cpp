@@ -4766,6 +4766,7 @@ int main(int argc, char** argv) {
                 const bool cpu_work = (split && !eng.model->kv_stream()) || !eng.model->on_gpu();
                 const bool try_guess = has_mtp && (eng.model->has_mtp() || eng.model->has_dflash());
                 double best = 0;
+                double plain_code = 0;                        // (no split: the code half's speed without guessing)
                 int draft = 0;
                 if (split) {
                     // (hot experts: MoE models)
@@ -4800,7 +4801,7 @@ int main(int argc, char** argv) {
                         // every split measured at the same length so they compare like for like)
                         if (can_hot) n_gen = std::max(n_gen, 160);
                     }
-                    struct Cand { std::string mode, label; int draft; double tps; };
+                    struct Cand { std::string mode, label; int draft; double tps, code_tps; };   // (code_tps: the code half alone)
                     std::vector<Cand> cands;
                     bool no_hot = false;                             // hot experts had no VRAM left: skip live
                     for (const M& md : modes) {
@@ -4837,7 +4838,7 @@ int main(int argc, char** argv) {
                         const double t = std_tps(pf);
                         if (!record(label + ", " + threads_text(eng.threads) + ", no speculative decoding", {{"split_mode", m}}, t))
                             throw std::runtime_error("cancelled");
-                        cands.push_back({m, label, 0, t});
+                        cands.push_back({m, label, 0, t, pf.code_ms > 0 ? 1000.0 / pf.code_ms : 0});
                         if (top > 0 && t < top * 0.5) {
                             std::fprintf(stderr, "autotune: %s is under half the best so far: its other settings are skipped\n", label.c_str());
                             continue;
@@ -4862,7 +4863,7 @@ int main(int argc, char** argv) {
                                 if (!record(label + ", " + threads_text(eng.threads) + ", speculative decoding " + std::to_string(d) + " guesses",
                                             {{"split_mode", m}, {"draft_max", d}}, tg))
                                     throw std::runtime_error("cancelled");
-                                cands.push_back({m, label, d, tg});
+                                cands.push_back({m, label, d, tg, pg.code_ms > 0 ? 1000.0 / pg.code_ms : 0});
                                 if (k == 0) t2 = tg; else if (k == 1) t3 = tg;
                             }
                         }
@@ -4879,7 +4880,17 @@ int main(int argc, char** argv) {
                         if (c.tps > win->tps) win = &c;
                         if (c.draft == 0 && (!plain_win || c.tps > plain_win->tps)) plain_win = &c;
                     }
-                    if (win->draft > 0 && plain_win && win->tps < plain_win->tps * 1.03) win = plain_win;
+                    // (0.9.12) Guessing is adaptive: on prose, where few guesses land, it backs off by itself, so
+                    // the code half of the measurement decides it. Judged on the mix, a laptop whose speed moves a few
+                    // percent from minute to minute dropped guessing on noise (an RTX 3070 Laptop, Qwen4: then 1 word a
+                    // check on code instead of 3, 23 tok/s instead of 30). It's only dropped when it's slower on code.
+                    if (win->draft > 0 && plain_win && win->tps < plain_win->tps * 1.03 && win->code_tps < plain_win->code_tps * 1.03) win = plain_win;
+                    if (win->draft == 0) {                         // a guessing candidate that's clearly faster on code wins
+                        const Cand* g = nullptr;
+                        for (const Cand& c : cands)
+                            if (c.draft > 0 && c.mode == win->mode && c.code_tps > win->code_tps * 1.05 && c.tps > win->tps * 0.93 && (!g || c.tps > g->tps)) g = &c;
+                        if (g) win = g;
+                    }
                     {
                         const auto base_of = [](const std::string& m) {
                             return m.size() > 2 && m.compare(m.size() - 2, 2, "@1") == 0 ? m.substr(0, m.size() - 2) : m;
@@ -4902,7 +4913,9 @@ int main(int argc, char** argv) {
                     if (!status("Measuring")) throw std::runtime_error("cancelled");
                     size_deep();
                     size_runs(quick_tps());                  // a first, short run to size the others
-                    best = std_tps(measure_profile(n_gen, 0, 0, deep, false));
+                    const Prof p0 = measure_profile(n_gen, 0, 0, deep, false);
+                    best = std_tps(p0);
+                    plain_code = p0.code_ms > 0 ? 1000.0 / p0.code_ms : 0;
                     mode_text = eng.model->on_gpu() ? "All on the GPU" : "CPU only";
                     record(mode_text + (cpu_work ? ", " + threads_text(t0) : "") + ", no speculative decoding", json::object(), best);
                     mode = "auto";
@@ -4926,7 +4939,19 @@ int main(int argc, char** argv) {
                         const double t = std_tps(pt);
                         if (!record(mode_text + ", " + threads_text(c) + (draft > 0 ? ", speculative decoding " + std::to_string(draft) + " guesses" : ", no speculative decoding"),
                                     {{"threads", c}}, t)) throw std::runtime_error("cancelled");
-                        if (t > best * 1.02) { best = t; threads = c; }   // a clear win only: the default is a safe choice
+                        // A clear win only, measured twice (0.9.12): the default is a safe choice, and on a laptop one
+                        // short measurement 2% ahead was noise (4 threads chosen over 8 on an RTX 3070 Laptop: each check
+                        // then took 162 ms instead of about 95 in a real reply).
+                        if (t > best * 1.05) {
+                            if (!status("Checking " + threads_text(c) + " again")) throw std::runtime_error("cancelled");
+                            const double t_again = std_tps(measure_profile(n_gen, draft, 0, deep, false));
+                            eng.threads = threads;
+                            const double base_again = std_tps(measure_profile(n_gen, draft, 0, deep, false));
+                            eng.threads = c;
+                            if (t_again > base_again * 1.05) { best = std::max(t, t_again); threads = c; }
+                            else std::fprintf(stderr, "autotune: %s again: %.1f against %.1f with %s: not a clear win, kept\n",
+                                              threads_text(c).c_str(), t_again, base_again, threads_text(threads).c_str());
+                        }
                         if (t < best * 0.5) {                     // far off: something else is wrong, and the rest won't win
                             std::fprintf(stderr, "autotune: %s is under half the best: the other thread counts are skipped\n", threads_text(c).c_str());
                             break;
@@ -4938,6 +4963,7 @@ int main(int argc, char** argv) {
                 // ---- 3. speculative decoding (a model that isn't split; a split one was measured per split above) ----
                 if (!split && try_guess) {
                     const double plain = best;
+                    double best_code = plain_code;
                     for (int d = 1; d <= 4; ++d) {
                         if (!status("Measuring speculative decoding, " + std::to_string(d) + (d == 1 ? " guess" : " guesses") + " per check"))
                             throw std::runtime_error("cancelled");
@@ -4946,9 +4972,12 @@ int main(int argc, char** argv) {
                         if (!record(mode_text + (cpu_work ? ", " + threads_text(eng.threads) : "") + ", speculative decoding " +
                                     std::to_string(d) + (d == 1 ? " guess" : " guesses"), {{"draft_max", d}}, t))
                             throw std::runtime_error("cancelled");
-                        if (t > best) { best = t; draft = d; }
+                        if (t > best) { best = t; draft = d; best_code = pd.code_ms > 0 ? 1000.0 / pd.code_ms : 0; }
+                        else if (draft == 0 && pd.code_ms > 0 && 1000.0 / pd.code_ms > plain_code * 1.05 && t > plain * 0.93) {
+                            draft = d; best = t; best_code = 1000.0 / pd.code_ms;   // clearly faster on code: guessing earns it there
+                        }
                     }
-                    if (draft > 0 && best < plain * 1.03) draft = 0;    // not worth it for a sliver
+                    if (draft > 0 && best < plain * 1.03 && best_code < plain_code * 1.03) draft = 0;    // not worth it for a sliver (code decides, as above)
                     if (draft == 0) best = plain;
                 }
 
