@@ -69,6 +69,12 @@ Thinking off, measured on finished replies of up to 500 tokens of C++. Next for 
   the conversation (VRAM 10.9 GB, RAM 13.6 GB, the 20.5 GB n-gram table read from the SSD), MTP guessing 3
   (adaptive up to 7) and prompt lookup 4: **71.4 tok/s** over a 19,249-token reply. The same PC writes 123.7 tok/s
   with Unsloth's UD-Q4_K_M.
+- **The page takes far less of the CPU**: the expert map and speed graph were drawn again on every frame of the
+  screen, model writing or not, with a colour looked up for each of a model's experts (10,240 for Qwen4). Measured in
+  headless Chrome with a Qwen4-sized map: 40 to 52 drawings a second at about 19 ms each, the page's thread busy 80
+  to 100% of the time. Now they're drawn when there is something new: once a second idle, about 19 times a second
+  while the model writes (14% of the thread), and not at all off screen. It matters on a PC whose cores all compute
+  the model's experts.
 - **GGUF models as a tree**: a List / Tree switch on the setup screen. Tree groups the models by who made them,
   then the model, then its quants (largest first), each level folding open; picking a quant shows its size, kind,
   layers, context and whether it has vision, an MTP draft layer or a DFlash 2 drafter beside it. Which view, and
