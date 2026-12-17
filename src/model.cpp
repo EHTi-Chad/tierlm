@@ -279,6 +279,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     // "min <key>": the least a long prompt was seen to need on this card (see check_room): never kept below
     int floor_mb = 0, key_mb = 0;                                  // (key_mb: what a load before this one measured)
     bool warmed = false;                                           // "ok <key>": a full prompt step fitted (see warm, below)
+    bool first_guess = false;                                      // kept free by the first-load rule below, not by a measurement
     if (!o.vram_note.empty()) {
         std::ifstream f(std::filesystem::u8path(o.vram_note));
         for (std::string line; std::getline(f, line); ) {
@@ -307,6 +308,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
                     plain_mb = std::max(plain_mb, std::atoi(line.c_str() + 4 + plain.size()));
             }
             if (plain_mb > 0) {
+                first_guess = true;
                 o.vram_reserve_mb = plain_mb + plain_mb / 4;
                 std::fprintf(stderr, "VRAM: first load of this kind: keeping %d MB free, from the %d MB this model needed with whole layers\n",
                              o.vram_reserve_mb, plain_mb);
@@ -424,6 +426,23 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     if (!o.vram_note.empty() && m->place_.compute_gpu > 0 && (need > o.vram_reserve_mb || (opt.vram_reserve_mb <= 0 && need + 256 < o.vram_reserve_mb)))
         note(need);
     m->note_path_ = o.vram_note; m->note_key_ = key;
+    // (0.9.12) The first-load rule above kept more free than this kind turned out to need: loaded again now with what
+    // it needs, as the next load would be, so the first session and Find the fastest settings (which measures on a
+    // first load) get the experts that room holds. An RTX 5080 with Qwen4-35B-A3B NVFP4 and a DFlash 2 drafter: 2,722
+    // MB kept from the 2,178 whole layers needed, 1,557 needed, 1,301 MB of the card still free after a full prompt
+    // step. Before the rule, a first load kept 512 MB and was loaded again the same way when that was too little.
+    if (!tight && first_guess && m->place_.compute_gpu > 0 && used > need + 256 && opt.vram_budget_mb <= 0 &&
+        !std::getenv("TIERLM_VRAM_BYTES")) {
+        std::fprintf(stderr, "VRAM: this model needs %d MB free for the GPU's working memory and %d MB was kept on its first load of "
+                             "this kind; loading again with %d MB kept, so more of it goes on the card (once: it's remembered)\n",
+                     need, used, need);
+        m.reset();
+        o.vram_reserve_mb = need;
+        m = load_once(path, o);
+        if (!o.vram_note.empty() && m->place_.compute_gpu > 0 && need_of(*m) > need + 64) note(need_of(*m));
+        m->note_path_ = o.vram_note; m->note_key_ = key;
+        return warm(std::move(m));
+    }
     if (!tight) return warm(std::move(m));
     std::fprintf(stderr, "VRAM: this model needs %d MB free for the GPU's working memory and %d MB was kept; loading again "
                          "with %d MB kept, so replies don't slow down when VRAM runs out (once: it's remembered)\n", need, used, need);
