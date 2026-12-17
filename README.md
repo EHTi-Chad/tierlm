@@ -1144,7 +1144,7 @@ model is in RAM.
 **Steps**
 
 1. From [Releases](https://github.com/EHTi-Chad/tierlm/releases), download one of the three zips and extract it:
-   - **`tierlm-<version>-windows.zip`** (about 700 MB): everything for NVIDIA, including NVIDIA's CUDA engine, the
+   - **`tierlm-<version>-windows.zip`** (about 765 MB): everything for NVIDIA, including NVIDIA's CUDA engine, the
      fastest option on NVIDIA GeForce RTX cards. Works on every PC. Get this one if you have an NVIDIA RTX card.
    - **`tierlm-<version>-windows-rocm.zip`** (about 1 GB, beta): with AMD's ROCm engine, the fastest option on AMD
      Radeon RX 6000, 7000 and 9000 cards and Ryzen AI Max. Get this one if you have one of those.
