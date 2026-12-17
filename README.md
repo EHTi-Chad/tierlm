@@ -60,6 +60,15 @@ Thinking off, measured on finished replies of up to 500 tokens of C++. Next for 
   On ROCm, keep the context memory at 16 bits for now: an 8-bit one is slower there (AMD's flash attention on a
   compressed context memory; on NVIDIA it costs nothing), which 0.9.13 looks into. The ROCm download has the Vulkan
   engine too, and the Vulkan-only download still runs AMD cards (and Intel Arc).
+- **NVIDIA's own 4-bit files of Qwen4 load**: `nvidia-Qwen4-35B.NVFP4.gguf` (46.0 GB), the GGUF of NVIDIA's
+  Qwen4-35B-A3B-NVFP4. Its experts are in NVFP4 with a scale for each expert, and its n-gram table is in 8-bit
+  floats (FP8 E4M3) with one scale for the whole table, a type tierlm's ggml didn't read before (ggml's own commit
+  for it, [docs/GGML_CHANGES.md](docs/GGML_CHANGES.md)). Everything else in the file is 16-bit, so less of it fits
+  on a card than of a Q4 file: it is the file for staying closest to the original model. RTX 5080 16 GB (CUDA 12.9),
+  Ryzen 7 9800X3D, 31 GB RAM, Windows; 128K, 8-bit context memory, experts in RAM with the VRAM experts following
+  the conversation (VRAM 10.9 GB, RAM 13.6 GB, the 20.5 GB n-gram table read from the SSD), MTP guessing 3
+  (adaptive up to 7) and prompt lookup 4: **71.4 tok/s** over a 19,249-token reply. The same PC writes 123.7 tok/s
+  with Unsloth's UD-Q4_K_M.
 - **GGUF models as a tree**: a List / Tree switch on the setup screen. Tree groups the models by who made them,
   then the model, then its quants (largest first), each level folding open; picking a quant shows its size, kind,
   layers, context and whether it has vision, an MTP draft layer or a DFlash 2 drafter beside it. Which view, and

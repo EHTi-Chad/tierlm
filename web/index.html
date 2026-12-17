@@ -5255,7 +5255,7 @@ async function getSpecs() {
 }
 function quantOf(pc, inf) {
   if (pc.quant) return pc.quant;
-  const m = /(?:^|[-_.])((?:UD-)?(?:I?Q[1-8](?:_[0-9A-Z]+)*|MXFP4|BF16|F16))/i.exec((inf.path || "").split(/[\\/]/).pop() || "");
+  const m = /(?:^|[-_.])((?:UD-)?(?:I?Q[1-8](?:_[0-9A-Z]+)*|MXFP4|NVFP4|BF16|F16))/i.exec((inf.path || "").split(/[\\/]/).pop() || "");
   return m ? m[1].toUpperCase() : "";
 }
 // What went where, in words: "VRAM 14.2 GB (attention + KV cache, 31% of experts) | RAM 9.8 GB (experts) | SSD 0 GB"
@@ -5347,7 +5347,7 @@ function specsData({ pc, inf }) {
 function specsLine(sp) {
   const d = specsData(sp), p = d.placement, speed = lastBench || lastReply;
   const tiers = [p.vram && "VRAM " + p.vram.split(" (")[0], p.ram && "RAM " + p.ram.split(" (")[0], p.ssd && "SSD " + p.ssd.split(" (")[0]].filter(Boolean);
-  const parts = [`tierlm ${d.tierlm}`, `${d.model}${d.quant ? " " + d.quant : ""}`, d.gpus.join(" + "),
+  const parts = [`tierlm ${d.tierlm}`, `${d.model}${d.quant && !String(d.model).toUpperCase().includes(d.quant.toUpperCase()) ? " " + d.quant : ""}`, d.gpus.join(" + "),
     [d.cpu.split(",")[0], d.ram && d.ram + " RAM"].filter(Boolean).join(", "),
     p.short + (tiers.length > 1 ? " (" + tiers.join(" / ") + ")" : ""),
     `${d.context}`, d.threads && d.threads + (d.threads === "1" ? " thread" : " threads") + (sp.inf.fast_cores ? " on " + sp.inf.fast_cores : ""),
