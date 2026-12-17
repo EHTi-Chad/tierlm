@@ -1452,6 +1452,7 @@ const fmtTok = n => {
 const fmtGB = b => !b ? "0 GB" : b < 1e9 ? Math.max(0.1, b / 1e6).toFixed(b < 1e7 ? 1 : 0) + " MB" : (b / 1e9).toFixed(b >= 1e10 ? 1 : 2) + " GB";
 let info = null, L = 16, E = 64, K = 8;
 let counts = new Float64Array(L * E), flash = new Float64Array(L * E), totalPicks = 0;
+let mapDirty = true, mapFading = false, mapCost = 0;   // (the expert map: something new to draw; a flash still fading; ms its last drawing took)
 let mapMode = "heat", mapSorted = true, ffnVram = [], hotSets = [], history = [], busy = false, controller = null;
 let speedPts = [], tokTimes = [], tokCount = 0, hitsAt = 0;   // speed vs. context
 // The chat's peaks (0.9.11): its fastest writing over 32 tokens in a row, and its fastest prompt reading (256 new
@@ -2094,6 +2095,7 @@ async function pollActivity() {
         if (r.gen_s > 0.25) { const t = (r.n_gen / r.gen_s).toFixed(1); $("tps").firstChild.nodeValue = t; $("rtps").textContent = t; }
         if (actPrev && r.n_gen > actPrev.n_gen && r.gen_s > actPrev.gen_s) {
           speedPts.push([r.n_past, (r.n_gen - actPrev.n_gen) / (r.gen_s - actPrev.gen_s)]);
+          mapDirty = true;
           if (speedPts.length > 6000) speedPts.shift();
         }
         actPrev = r;
@@ -2603,6 +2605,7 @@ async function summariseArchive(btn) {
   renderHistory();
 }
 function onPrompt(ev) {
+  mapDirty = true;
   lastReply = { n_prompt: ev.n_prompt, n_new: ev.n_new, prompt_tps: ev.prompt_tps, prompt_s: ev.prompt_s };
   if (ev.n_new >= 1024) lastPrefill = { tps: ev.prompt_tps, n_new: ev.n_new, n_prompt: ev.n_prompt };
   if (ev.n_new >= 256 && ev.prompt_tps > peak.prefill) { peak.prefill = ev.prompt_tps; showPeak(); if (curChat) curChat.peak = { ...peak }; }
@@ -2617,6 +2620,7 @@ function onPrompt(ev) {
   updateHits();
 }
 function onToken(ev) {
+  mapDirty = true;
   for (let l = 0; l < ev.routing.length; l++)
     for (const e of ev.routing[l]) if (e >= 0) { counts[l * E + e] += 1; flash[l * E + e] = 1; }   // (-1: a layer without experts)
   totalPicks += L * K;
@@ -2696,26 +2700,55 @@ async function checkSpeed(ev) {
 // ---------- expert map ----------
 const map = $("map"), mctx = map.getContext("2d"), spark = $("spark"), sctx = spark.getContext("2d");
 function resizeCanvases() {
+  mapDirty = true;
   const dpr = window.devicePixelRatio || 1;
   for (const c of [map, spark]) { const r = c.getBoundingClientRect(); c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr); }
 }
 window.addEventListener("resize", resizeCanvases);
-const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-function heatColor(t) {   // 0..1 -> background to amber to deep orange
-  const lo = hexToRgb(css("--heat-lo")), mid = [224, 160, 67], hi = [194, 65, 12];
+// The page's colours, asked of the browser at most twice a second (0.9.12: the map asked for one per expert per frame,
+// over 10,000 lookups a frame for Qwen4, and the page's thread was busy with that the whole time the model wrote).
+let cssMemo = {}, cssAt = 0;
+const css = n => {
+  const now = performance.now();
+  if (now - cssAt > 500) { cssMemo = {}; cssAt = now; }
+  return cssMemo[n] ??= getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+};
+let heatMemo = [], heatLo = "";
+function heatColor(t) {   // 0..1 -> background to amber to deep orange (64 steps, made once per colour scheme)
+  const lc = css("--heat-lo");
+  if (lc !== heatLo) { heatLo = lc; heatMemo = []; }
+  const q = Math.round(Math.max(0, Math.min(1, t)) * 63);
+  if (heatMemo[q]) return heatMemo[q];
+  t = q / 63;
+  const lo = hexToRgb(lc), mid = [224, 160, 67], hi = [194, 65, 12];
   const [a, b, u] = t < 0.5 ? [lo, mid, t * 2] : [mid, hi, (t - 0.5) * 2];
-  return `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * u)).join(",")})`;
+  return heatMemo[q] = `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * u)).join(",")})`;
 }
 function hexToRgb(h) { h = h.replace("#", ""); return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)); }
 let last = performance.now();
+// The map and the speed graph are drawn when there is something new to show (0.9.12), not on every frame of the
+// screen: 30 times a second while words arrive or an expert's flash fades, once a second otherwise (which experts are
+// in VRAM, the colours), and not at all while they're off the screen. Drawn every frame, the map kept one CPU core
+// busy the whole time the page was open, more the more experts a model had used, and on a PC whose cores are all
+// computing the model's experts that core was taken from the model.
+document.addEventListener("click", () => { mapDirty = true; }, true);          // (Heat / Sorted, the theme, a panel opened)
 function draw(now) {
-  const dt = (now - last) / 1000; last = now;
-  if (!E || !L) { if (L) drawSpeed(); requestAnimationFrame(draw); return; }   // dense models: no expert map, but the speed graph
+  requestAnimationFrame(draw);
+  const since = now - last;
+  // (and never more than a fifth of the page's time: a drawing that took 12 ms on this PC waits 60 ms for the next)
+  if (since < (mapDirty || mapFading ? Math.max(33, 5 * mapCost) : 1000)) return;
+  if (!map.getClientRects().length && !spark.getClientRects().length) return;
+  const dt = Math.min(since, 100) / 1000; last = now;                          // (after a quiet second, a new flash starts whole)
+  const now0 = performance.now();
+  mapDirty = false;
+  if (!E || !L) { if (L) drawSpeed(); return; }   // dense models: no expert map, but the speed graph
   const dpr = window.devicePixelRatio || 1, strip = 7 * dpr;     // left strip: where each layer's experts live
   const W = map.width - strip, H = map.height, cw = W / E, ch = H / L, gap = Math.max(cw > 3 ? 1 : 0, Math.round(Math.min(cw, ch) * 0.12));
   mctx.clearRect(0, 0, map.width, H);
   let mx = 0; for (let i = 0; i < counts.length; i++) mx = Math.max(mx, counts[i]);
-  const lo = css("--heat-lo"), fl = css("--flash"), cv = css("--vram"), cr = css("--ram");
+  const lo = css("--heat-lo"), fl = css("--flash"), cv = css("--vram"), cr = css("--ram"), ink = css("--ink");
+  const fade = Math.exp(-dt * 5);
+  let fading = false;
   rowOrder = mapSorted ? sortedRows() : null;
   for (let l = 0; l < L; l++) {
     const hotRow = hotSets[l] && hotSets[l].size && hotSets[l].size < E ? hotSets[l] : null;
@@ -2733,17 +2766,18 @@ function draw(now) {
         mctx.fillStyle = fl;
         mctx.fillRect(x + gap / 2, y + gap / 2, Math.max(1, cw - gap), Math.max(1, ch - gap));
         mctx.globalAlpha = 1;
-        flash[i] *= Math.exp(-dt * 5);
+        flash[i] *= fade; fading = true;
       } else flash[i] = 0;
       if (hotRow && hotRow.has(e) && cw >= 3 * dpr) {                // ringed: kept in VRAM
-        mctx.strokeStyle = css("--ink"); mctx.lineWidth = Math.max(1, 1.5 * dpr);
+        mctx.strokeStyle = ink; mctx.lineWidth = Math.max(1, 1.5 * dpr);
         mctx.strokeRect(x + gap / 2 + 0.5, y + gap / 2 + 0.5, Math.max(1, cw - gap) - 1, Math.max(1, ch - gap) - 1);
       }
     }
   }
+  mapFading = fading;
   drawSpeed();
   $("picks").textContent = totalPicks.toLocaleString() + " picks";
-  requestAnimationFrame(draw);
+  mapCost = performance.now() - now0;
 
 // speed vs. context scatter
 function drawSpeed() {
