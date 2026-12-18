@@ -19,6 +19,7 @@
 #include "glm.h"
 #include "messages.h"
 #include "qwen.h"
+#include "mistral5.h"
 #include "think_memo.h"
 #include <cstdio>
 #include <iostream>
@@ -76,6 +77,12 @@ int main(int argc, char** argv) {
         for (const auto& c : in)
             std::cout << qwen::prompt(tierlm_msgs::normalize_messages(nlohmann::json(c["messages"])), c.value("tools", nlohmann::ordered_json::array()),
                                       c.value("think", 0), c.value("effort", std::string()), c.value("effort_lines", false)) << '\x01';
+    } else if (mode == "mistral5-prompt") {          // [{"messages", "tools", "effort"}] -> prompts, each ended by \x01
+        for (const auto& c : in)
+            std::cout << mistral5::prompt(tierlm_msgs::normalize_messages(nlohmann::json(c["messages"])), c.value("tools", nlohmann::ordered_json::array()),
+                                          c.value("effort", std::string("high")), "<s>", "</s>") << '\x01';
+    } else if (mode == "mistral5-display") {         // ["raw reply", ...] -> what tierlm shows, each ended by \x01
+        for (const auto& t : in) std::cout << mistral5::display(t.get<std::string>()) << '\x01';
     } else if (mode == "qwen4-detect") {             // ["template", ...] -> "1" or "0" each: taken for Qwen4's template
         for (const auto& t : in) std::cout << (qwen::is_qwen4(t.get<std::string>()) ? "1" : "0");
     } else if (mode == "qwen4-prompt") {

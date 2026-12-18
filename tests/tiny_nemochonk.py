@@ -74,7 +74,7 @@ sigmoid = lambda x: 1 / (1 + np.exp(-x))
 def by_update(w, heads, dim):            # [heads, updates, dim] rows -> [updates, heads, dim] (conversion/nemochonk.py)
     return w.reshape(heads, NH, dim, -1).transpose(1, 0, 2, 3).reshape(w.shape)
 
-def write_gguf(path=None):
+def write_gguf(path=None, tok=None):        # tok: a real file's tokenizer.* settings (the vocabulary's size then V)
     T = {"token_embd.weight": P["embed"], "hc_head_read.weight": sigmoid(P["head_read"]),
          "output_norm.weight": P["norm"], "output.weight": P["head"]}
     for i, b in enumerate(BLOCKS):
@@ -124,9 +124,21 @@ def write_gguf(path=None):
     w.add_ssm_conv_kernel(KC); w.add_ssm_group_count(GH); w.add_ssm_state_size(GK); w.add_ssm_time_step_rank(GH)
     w.add_ssm_inner_size(GH * GV); w.add_string(f"{arch}.router_bias_space", "score")
     w.add_uint32(f"{arch}.hyper_connection.count", NS)
-    w.add_tokenizer_model("gpt2"); w.add_tokenizer_pre("default")
-    w.add_token_list([f"t{i}" for i in range(V)]); w.add_token_types([1] * V); w.add_token_merges(["t 0", "t 1"])
-    w.add_bos_token_id(1); w.add_eos_token_id(2)
+    if tok is None:
+        w.add_tokenizer_model("gpt2"); w.add_tokenizer_pre("default")
+        w.add_token_list([f"t{i}" for i in range(V)]); w.add_token_types([1] * V); w.add_token_merges(["t 0", "t 1"])
+        w.add_bos_token_id(1); w.add_eos_token_id(2)
+    else:
+        w.add_tokenizer_model(tok["tokenizer.ggml.model"]); w.add_tokenizer_pre(tok["tokenizer.ggml.pre"])
+        w.add_token_list(tok["tokenizer.ggml.tokens"]); w.add_token_types(tok["tokenizer.ggml.token_type"])
+        w.add_token_merges(tok["tokenizer.ggml.merges"])
+        for k, f in (("bos", w.add_bos_token_id), ("eos", w.add_eos_token_id), ("unknown", w.add_unk_token_id), ("padding", w.add_pad_token_id)):
+            if f"tokenizer.ggml.{k}_token_id" in tok: f(tok[f"tokenizer.ggml.{k}_token_id"])
+        w.add_add_bos_token(bool(tok.get("tokenizer.ggml.add_bos_token", False)))
+        w.add_chat_template(tok["tokenizer.chat_template"])
+        n = len(tok["tokenizer.ggml.tokens"])
+        T["token_embd.weight"] = np.random.default_rng(3).standard_normal((n, E)).astype(np.float32) * 0.2
+        T["output.weight"] = np.random.default_rng(4).standard_normal((n, E)).astype(np.float32) * 0.2
     for name, t in T.items(): w.add_tensor(name, np.ascontiguousarray(t, dtype=np.float32))
     w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
     return path

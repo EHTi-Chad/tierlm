@@ -52,6 +52,7 @@
 #include "measure_text.h"
 #include "glm.h"
 #include "qwen.h"
+#include "mistral5.h"
 #include "messages.h"
 #include "fidelity.h"
 #include "think_memo.h"
@@ -205,12 +206,12 @@ std::string model_display_name(const std::string& name, const std::string& path)
 
 // Chat formats. Each model family wraps a conversation in its own markers; the GGUF's chat template (and
 // failing that, its vocabulary) says which one. Control tokens are matched when encoding with parse_special.
-enum class ChatFmt { Tulu, ChatML, Llama3, Mistral, Harmony, DeepSeek, Kimi, Gemma, Gemma4, Inkling, Glm, Plain };
+enum class ChatFmt { Tulu, ChatML, Llama3, Mistral, Mistral5, Harmony, DeepSeek, Kimi, Gemma, Gemma4, Inkling, Glm, Plain };
 
 const char* chat_fmt_name(ChatFmt f) {
     switch (f) {
         case ChatFmt::Tulu: return "tulu"; case ChatFmt::ChatML: return "chatml";
-        case ChatFmt::Llama3: return "llama3"; case ChatFmt::Mistral: return "mistral"; case ChatFmt::Harmony: return "harmony";
+        case ChatFmt::Llama3: return "llama3"; case ChatFmt::Mistral: return "mistral"; case ChatFmt::Mistral5: return "mistral5"; case ChatFmt::Harmony: return "harmony";
         case ChatFmt::DeepSeek: return "deepseek"; case ChatFmt::Kimi: return "kimi"; case ChatFmt::Gemma: return "gemma"; case ChatFmt::Gemma4: return "gemma4"; case ChatFmt::Inkling: return "inkling"; case ChatFmt::Glm: return "glm";
         default: return "plain";
     }
@@ -229,6 +230,7 @@ ChatFmt detect_chat(const Tokenizer& tok) {
     if (has("<|im_start|>")) return ChatFmt::ChatML;
     if (has("<|start_header_id|>")) return ChatFmt::Llama3;
     if (has("<|user|>")) return ChatFmt::Tulu;
+    if (mistral5::is_v15(t)) return ChatFmt::Mistral5;              // Mistral 5 (NemoChonk; mistral5.h)
     if (has("[INST]")) return ChatFmt::Mistral;
     if (tok.find("<|channel|>") >= 0 && tok.find("<|return|>") >= 0) return ChatFmt::Harmony;
     if (tok.find("<|message_user|>") >= 0 && tok.find("<|message_model|>") >= 0) return ChatFmt::Inkling;
@@ -2996,7 +2998,8 @@ int main(int argc, char** argv) {
         }
         if (body.contains("effort") && body["effort"].is_string()) {
             const std::string e = body["effort"].get<std::string>();
-            if (e != "low" && e != "medium" && e != "high" && !(eng.qwen4 && e == "xhigh")) return oai_error(res, 400, "effort is low, medium or high");
+            if (e != "low" && e != "medium" && e != "high" && !(eng.qwen4 && e == "xhigh") &&
+                !(eng.chat == ChatFmt::Mistral5 && e == "max")) return oai_error(res, 400, "effort is low, medium or high");
             eng.effort = e;
             if (settings.contains("models") && settings["models"].contains(id)) settings["models"][id]["effort"] = e;
         }
@@ -3286,6 +3289,15 @@ int main(int argc, char** argv) {
         if (tl_effort) return std::string(tl_effort == 1 ? "low" : tl_effort == 4 ? "xhigh" : "high");
         return std::string(eng.effort == "low" ? "low" : eng.effort == "xhigh" ? "xhigh" : "high");
     };
+    // Mistral 5's reasoning effort for this request: low, high (its template's default) or max
+    auto m5_effort_now = [&]() {
+        if (tl_effort) return std::string(tl_effort == 1 ? "low" : tl_effort == 4 ? "max" : "high");
+        return std::string(eng.effort == "low" ? "low" : eng.effort == "max" || eng.effort == "xhigh" ? "max" : "high");
+    };
+    auto m5_marks = [&](std::string& bos, std::string& eos) {
+        bos = eng.tok.bos() >= 0 ? eng.tok.decode({eng.tok.bos()}, false) : "";
+        eos = eng.tok.eos() >= 0 ? eng.tok.decode({eng.tok.eos()}, false) : "</s>";
+    };
     // Qwen3.8's reasoning effort for this request: low, medium, or its template's default (xhigh; "high" counts as it)
     auto qwen_effort_now = [&]() { return tl_effort == 1 ? std::string("low") : tl_effort == 2 ? std::string("medium") : std::string("xhigh"); };
     // A request's own choice, in the forms apps send it: {"chat_template_kwargs": {"enable_thinking": false}} (vLLM,
@@ -3353,7 +3365,12 @@ int main(int argc, char** argv) {
         const bool glmf = eng.chat == ChatFmt::Glm;
         if (glmf) pre = glm::reply_prefix(think, eng.glm_layout);   // (GLM-4.7: "<think>" with no newline)
         if (eng.qwen4) pre = think == 0 ? "" : "<think>";            // (Qwen4: the same)
+        const bool m5 = eng.chat == ChatFmt::Mistral5;
+        if (m5) pre.clear();                                         // (Mistral 5: the model opens its own [THINK])
+        std::string m5_bos, m5_eos;
+        if (m5) m5_marks(m5_bos, m5_eos);
         const std::string prompt_text = harm ? harmony::prompt(msgs, tools, eng.identity, effort_now())
+                                      : m5 ? mistral5::prompt(msgs, tools, m5_effort_now(), m5_bos, m5_eos)
                                       : ink ? inkling::prompt(msgs, tools, think)
                                       : glmf ? glm::prompt(msgs, tools, think, eng.glm_layout)
                                       : eng.qwen4 ? qwen::prompt4(msgs, tools, qwen4_effort_now(think))
@@ -3705,6 +3722,9 @@ int main(int argc, char** argv) {
         const int32_t g4_open = tok.find("<|channel>"), g4_close = tok.find("<channel|>"), g4_think = tok.find("<|think|>");
         const int32_t g4_tool_resp = g4 ? tok.find("<|tool_response>") : -1;   // (after its tool calls: their results are the app's)
         const int32_t ink_stop = ink ? tok.find(inkling::kStop) : -1;
+        const bool m5r = eng.chat == ChatFmt::Mistral5;              // (Mistral 5: its thinking and tool-call marks go on)
+        const int32_t m5_marks_ids[4] = {m5r ? tok.find(mistral5::kThink) : -1, m5r ? tok.find(mistral5::kThinkEnd) : -1,
+                                         m5r ? tok.find(mistral5::kCalls) : -1, m5r ? tok.find(mistral5::kArgs) : -1};
         auto ink_block_tok = [&](int32_t t) {
             for (const std::string* k : {&inkling::kModel, &inkling::kEnd, &inkling::kText, &inkling::kThink, &inkling::kTool})
                 if (t == tok.find(*k)) return true;
@@ -3720,6 +3740,7 @@ int main(int argc, char** argv) {
             if (ink) return t == ink_stop || ((t == tok.eos() || t == tok.eot()) && !ink_block_tok(t));   // (its blocks' tokens go on)
             if (g4 && t == g4_tool_resp) return true;
             if (g4 && (t == g4_open || t == g4_close || t == g4_think)) return false;   // (Gemma 4's thinking goes on)
+            if (m5r) for (int32_t k : m5_marks_ids) if (k >= 0 && t == k) return false;
             return t == tok.eos() || t == tok.eot() || tok.is_control(t);
         };
         // Tokens that are never picked (their scores set to -inf in a copy of each row). "ignore_eos": the reply goes
@@ -3797,7 +3818,7 @@ int main(int argc, char** argv) {
             const size_t from = tok.strip_len(decoded), upto = utf8_complete(decoded);   // (as tok.decode(out), then whole characters)
             raw = pre;
             if (upto > from) raw.append(decoded, from, upto - from);
-            visible = harm ? harmony::display(raw) : ink ? inkling::display(raw) : g4 ? gemma4::display(raw) : raw;
+            visible = harm ? harmony::display(raw) : ink ? inkling::display(raw) : g4 ? gemma4::display(raw) : m5r ? mistral5::display(raw) : raw;
             // A stop string: end the reply just before it.
             size_t cut = std::string::npos;
             for (const auto& st : stops)
@@ -3994,7 +4015,10 @@ int main(int argc, char** argv) {
         try { pics = take_pictures(msgs); } catch (...) {}
         tierlm_msgs::literal_specials(msgs, eng.specials, Tokenizer::kLiteral);   // (as generate() does)
         if (api_keep()) think_memo::recall(msgs, think_kept);        // (as generate() will)
+        std::string m5_bos, m5_eos;
+        if (eng.chat == ChatFmt::Mistral5) m5_marks(m5_bos, m5_eos);
         int n = (int)eng.tok.encode(harm ? harmony::prompt(msgs, tools, eng.identity, effort_now())
+                                    : eng.chat == ChatFmt::Mistral5 ? mistral5::prompt(msgs, tools, m5_effort_now(), m5_bos, m5_eos)
                                     : eng.chat == ChatFmt::Inkling ? inkling::prompt(msgs, tools, think_mode())
                                     : eng.chat == ChatFmt::Glm ? glm::prompt(msgs, tools, think_mode(), eng.glm_layout)
                                     : eng.qwen4 ? qwen::prompt4(msgs, tools, qwen4_effort_now(think_mode()))
