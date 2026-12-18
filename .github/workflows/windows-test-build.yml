@@ -2,7 +2,9 @@
 # Vulkan + a CPU engine for every x86 generation) with scripts\package-windows.bat, as on a developer's PC, and keeps
 # the zip as the run's artifact for 14 days: Actions, the run, "Artifacts" at the bottom. Run it for any branch with
 # "Run workflow" on the Actions page. (0.9.12) With a version (e.g. 0.9.12) it builds that release's three zips:
-# full (every CUDA architecture a release has), lite and ROCm. Releases are still published by hand.
+# full (every CUDA architecture a release has), lite and ROCm. Releases are still published by hand: with a
+# version and a finished release run's number (draft_release_from) nothing is built, and that run's zips are put into
+# a draft release, which shows to nobody until it's published on the Releases page.
 name: Windows test build
 
 on:
@@ -16,6 +18,9 @@ on:
       version:
         description: 'A release version (e.g. 0.9.12): builds its full, lite and ROCm zips. Empty: a test build.'
         default: ''
+      draft_release_from:
+        description: "A finished release run's number: no build; that run's zips go into a draft release for the version, to check and publish by hand."
+        default: ''
 
 permissions:
   contents: read
@@ -26,6 +31,7 @@ concurrency:
 
 jobs:
   build:
+    if: ${{ github.event.inputs.draft_release_from == '' }}
     runs-on: windows-2022
     timeout-minutes: 240
     env:
@@ -82,6 +88,7 @@ jobs:
   # (0.9.12) The ROCm build: Vulkan + a CPU engine for every x86 generation, plus AMD's ROCm engine (ggml-hip.dll for
   # RDNA2, RDNA3, RDNA3.5 and RDNA4) and AMD's runtime, from ROCm 10's Python packages (scripts\install-rocm.bat).
   rocm:
+    if: ${{ github.event.inputs.draft_release_from == '' }}
     runs-on: windows-2022
     timeout-minutes: 300
     env:
@@ -127,3 +134,31 @@ jobs:
             dist/tierlm-*-windows-rocm.zip.sha256
           retention-days: 14
           compression-level: 0
+
+  # (0.9.12) A draft release from a finished release run: its zips and their checksum files, as they were built.
+  draft-release:
+    if: ${{ github.event.inputs.draft_release_from != '' && github.event.inputs.version != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VER: ${{ github.event.inputs.version }}
+      RUN: ${{ github.event.inputs.draft_release_from }}
+    steps:
+      - name: The run's zips
+        run: |
+          gh run download "$RUN" -R "$GITHUB_REPOSITORY" -D art
+          mkdir out
+          find art -type f \( -name "tierlm-$VER-windows*.zip" -o -name "tierlm-$VER-windows*.zip.sha256" \) -exec mv {} out/ \;
+          for f in "tierlm-$VER-windows.zip" "tierlm-$VER-windows-lite.zip" "tierlm-$VER-windows-rocm.zip"; do
+            test -f "out/$f" || { echo "missing: $f"; exit 1; }
+          done
+          ls -l out
+          cd out && sha256sum *.zip
+
+      - name: Draft release
+        run: |
+          gh release create "v$VER" -R "$GITHUB_REPOSITORY" --draft --target main --title "tierlm $VER" \
+            --notes "Draft: the release text goes here before this is published." out/*
