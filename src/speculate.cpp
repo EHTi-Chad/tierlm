@@ -95,6 +95,7 @@ std::vector<float> Speculator::prompt(const std::vector<int32_t>& toks, int n_th
     if (m_.cuda_or_cpu()) dfl_rest_len_ = 32;
     else dfl_rest_len_ = std::min(dfl_rest_len_, 128);
     dfl_pend_.clear(); dfl_rest_ = 0; dfl_round_n_ = 0; dfl_round_s_ = dfl_round_tok_ = 0; dfl_resting_ = false;
+    mtp_pend_drop(); mtp_rest_ = 0; mtp_round_n_ = 0; mtp_round_s_ = mtp_round_tok_ = 0; mtp_resting_ = false; mtp_rest_len_ = 32;
     hist_ = toks;
     look_len_ = lookup_max_;                          // each reply starts with full-length guesses
     look_s_ = 0; look_tok_ = look_n_ = pause_ = 0; pause_len_ = 16;   // and lookup on (t_plain_ stays: same model)
@@ -257,7 +258,10 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
             }
             cut_to_few(drafts, conf, qs, n_many, n_few, n_max, adapt, trust, bar, stop);
         }
+    } else if (m_.has_mtp() && !self_used && mtp_rest_ > 0) {
+        --mtp_rest_;                                  // (resting: a plain step)
     } else if (((m_.has_mtp() && h_pos_ == P - 1) || self_used) && n_max > 0) {
+        if (m_.has_mtp() && !self_used && !mtp_pend_tok_.empty()) mtp_flush(n_threads);   // (its entries from the rest first)
         int32_t tok = x;
         std::vector<float> h = h_last_, hn;
         if (self_used) self_cut(m_, true);                // (first: the mark copies only what the cut model writes)
@@ -409,15 +413,25 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
             dfl_next_ = P + m + 1;
         } else { dfl_next_ = -1; dfl_pend_.clear(); }   // (out of step: no guesses until the next prompt)
     }
+    bool mtp_now = true;
     if (m_.has_mtp()) {
         std::vector<float> hrows((size_t)(m + 1) * E);
         if (h_pos_ == P - 1) std::copy(h_last_.begin(), h_last_.end(), hrows.begin());
         std::copy(out.hidden.begin(), out.hidden.begin() + (size_t)m * E, hrows.begin() + E);
-        m_.mtp_eval(batch.data(), hrows.data(), m + 1, P, n_threads, nullptr, Model::MtpOut::Nothing);
+        if (mtp_rest_ > 0 && (mtp_pend_tok_.empty() ? mtp_valid_ == P : mtp_pend_pos_ + (int)mtp_pend_tok_.size() == P)) {
+            // resting: the entries wait (see mtp_rest_)
+            if (mtp_pend_tok_.empty()) mtp_pend_pos_ = P;
+            mtp_pend_tok_.insert(mtp_pend_tok_.end(), batch.begin(), batch.begin() + (m + 1));
+            mtp_pend_h_.insert(mtp_pend_h_.end(), hrows.begin(), hrows.end());
+            mtp_now = false;
+        } else {
+            if (!mtp_pend_tok_.empty()) mtp_flush(n_threads);
+            m_.mtp_eval(batch.data(), hrows.data(), m + 1, P, n_threads, nullptr, Model::MtpOut::Nothing);
+        }
     }
     h_last_.assign(out.hidden.begin() + (size_t)m * E, out.hidden.begin() + (size_t)(m + 1) * E);
     h_pos_ = P + m;
-    mtp_valid_ = P + m + 1;
+    if (mtp_now) mtp_valid_ = P + m + 1;
     const auto t3 = sclk::now();
     st_.guess_s += std::chrono::duration<double>(t1 - t0).count();
     st_.check_s += std::chrono::duration<double>(t2 - t1).count();
@@ -496,8 +510,42 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
             }
         }
     }
+    // (0.9.13) The MTP draft block, adaptive: the same rounds and rests (see mtp_rest_). NemoChonk on an RTX 5090, half
+    // its experts' work on the CPU: guessing gained nothing (48.3 tok/s with 2 guesses, 48.7 without), and lost with 3
+    // (41.6), since each guessed token is that much more work for the CPU's experts. Idea from a tierlm user with an
+    // RTX 4060. TIERLM_MTP_REST=0: never rests (as before).
+    static const bool mtp_rest_on = !(std::getenv("TIERLM_MTP_REST") && !std::strcmp(std::getenv("TIERLM_MTP_REST"), "0"));
+    if (adapt && mtp_rest_on && m_.has_mtp() && !m_.has_dflash() && !draft_src_) {
+        if (k == 0 && mtp_resting_) mtp_plain_s_ = mtp_plain_s_ > 0 ? 0.8 * mtp_plain_s_ + 0.2 * dt : dt;
+        if (k == 0) mtp_resting_ = true;
+        if (k > 0 && from_lookup == 0) {
+            mtp_resting_ = false;
+            mtp_round_s_ += dt; mtp_round_tok_ += m + 1;
+            if (++mtp_round_n_ >= 8) {
+                const double per = mtp_round_s_ / mtp_round_tok_;
+                if (mtp_plain_s_ <= 0) mtp_rest_ = 8;
+                else if (per > mtp_plain_s_) {
+                    mtp_rest_ = mtp_rest_len_;
+                    mtp_rest_len_ = std::min(mtp_rest_len_ * 2, 512);
+                } else mtp_rest_len_ = 32;
+                if (std::getenv("TIERLM_PROFILE")) std::fprintf(stderr, "profile: MTP round: %.2f ms a token with its guesses, %.2f plain: %s\n", per * 1e3, mtp_plain_s_ * 1e3,
+                                            mtp_rest_ > 0 ? (mtp_plain_s_ > 0 ? "rests" : "rests to time plain steps") : "keeps guessing");
+                mtp_round_n_ = 0; mtp_round_s_ = mtp_round_tok_ = 0;
+            }
+        }
+    }
     if (!hist_.empty() || P == 0) { hist_.push_back(x); hist_.insert(hist_.end(), accepted.begin(), accepted.end()); }
     return produced;
+}
+
+// The draft block's entries for the positions written while it rested, in one go
+void Speculator::mtp_flush(int n_threads) {
+    if (mtp_pend_tok_.empty()) return;
+    const int n = (int)mtp_pend_tok_.size();
+    if (mtp_valid_ == mtp_pend_pos_)
+        m_.mtp_eval(mtp_pend_tok_.data(), mtp_pend_h_.data(), n, mtp_pend_pos_, n_threads, nullptr, Model::MtpOut::Nothing);
+    if (mtp_valid_ == mtp_pend_pos_) mtp_valid_ = mtp_pend_pos_ + n;
+    mtp_pend_drop();
 }
 
 }
