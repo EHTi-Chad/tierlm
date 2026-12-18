@@ -40,7 +40,7 @@ static inline bool cuda_like(const char* name) {
 
 namespace tierlm {
 
-static const char* kArchs[] = { "llama", "qwen2", "qwen3", "qwen3moe", "olmoe", "qwen35", "qwen35moe", "qwen3next", "gpt-oss", "flint", "deepseek2", "qwen4exp", "nemotron_h_moe", "deepseek4", "gemma3", "gemma4", "inkling2", "inkling2_loop", "sensenova_loop" };
+static const char* kArchs[] = { "llama", "qwen2", "qwen3", "qwen3moe", "olmoe", "qwen35", "qwen35moe", "qwen3next", "gpt-oss", "flint", "deepseek2", "qwen4exp", "nemotron_h_moe", "deepseek4", "gemma3", "gemma4", "inkling2", "inkling2_loop", "sensenova_loop", "nemochonk" };
 bool arch_supported(const std::string& arch) {
     for (const char* a : kArchs) if (arch == a) return true;
     return false;
@@ -1309,6 +1309,58 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         const int64_t id = gguf_find_key(g, (arch + ".expert_weights_norm").c_str());
         hp.expert_renorm = id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_BOOL && gguf_get_val_bool(g, id);
     }
+    if (arch == "nemochonk") {
+        // Which block is which isn't written down either: a block with a key/value head is sparse MQA, the rest GDP; a
+        // feed-forward width makes a dense part, an expert width experts, neither none (see Hparams::nemochonk). As
+        // llama.cpp's converter writes the file: the streams' read and write weights already through their sigmoids
+        // (and the write's 2x), each retention as a diagonal matrix, ssm_a = -exp(A_log), and each GDP key, value
+        // and strength laid out update by update (all heads of the first, then the second...).
+        hp.nemochonk = hp.hybrid = true;
+        const std::vector<int> kvh = per_layer(arch + ".attention.head_count_kv", hp.n_layer);
+        const std::vector<int> ff = per_layer(arch + ".feed_forward_length", hp.n_layer);
+        const std::vector<int> fe = per_layer(arch + ".expert_feed_forward_length", hp.n_layer);
+        hp.nc_streams = u32(arch + ".hyper_connection.count", true);
+        hp.nc_ih   = u32(arch + ".attention.indexer.head_count", true);
+        hp.nc_id   = u32(arch + ".attention.indexer.key_length", true);
+        hp.nc_topk = u32(arch + ".attention.indexer.top_k", true);
+        hp.ln_eps  = f32(arch + ".attention.layer_norm_epsilon", 1e-6f);
+        hp.relu2_clamp = 16.0f;                                   // (the converter takes no other)
+        hp.ssm_conv    = u32(arch + ".ssm.conv_kernel", true);
+        hp.ssm_state   = u32(arch + ".ssm.state_size", true);
+        hp.ssm_k_heads = u32(arch + ".ssm.group_count", true);
+        hp.ssm_v_heads = u32(arch + ".ssm.time_step_rank", true);
+        const int inner = u32(arch + ".ssm.inner_size", true);
+        if (hp.nc_streams < 1 || hp.nc_streams > 8 || hp.ssm_k_heads <= 0 || hp.ssm_v_heads != hp.ssm_k_heads ||
+            inner % hp.ssm_v_heads || hp.nc_ih <= 0 || hp.nc_id <= 0 || hp.nc_topk <= 0)
+            throw std::runtime_error("unexpected NemoChonk sizes");
+        hp.gdp_vdim = inner / hp.ssm_v_heads;
+        if (hp.gdp_vdim > hp.ssm_state) throw std::runtime_error("NemoChonk values wider than its keys are not supported yet");
+        hp.recurrent.assign(hp.n_layer, false);
+        hp.nc_ffn.assign(hp.n_layer, 0);
+        hp.hd_l.assign(hp.n_layer, 0);
+        hp.rope_layer.assign(hp.n_layer, false);                  // no positions (the GDP blocks carry the order)
+        for (int i = 0; i < hp.n_layer; ++i) {
+            if (kvh[i] > 1) throw std::runtime_error("NemoChonk attention with more than one key/value head is not supported yet");
+            hp.recurrent[i] = kvh[i] == 0;
+            if (kvh[i]) hp.hd_l[i] = hp.head_dim + hp.nc_id;     // (a cache row: the key, then the indexer's key)
+            hp.nc_ffn[i] = ff[i] > 0 ? '-' : fe[i] > 0 ? 'E' : 0;
+            if (hp.recurrent[i] && hp.gdp_updates == 1) {         // updates a token: from the first GDP block's keys
+                const ggml_tensor* k = ggml_get_tensor(m->wctx_, ("blk." + std::to_string(i) + ".attn_k.weight").c_str());
+                const int64_t per = (int64_t)hp.ssm_k_heads * hp.ssm_state;
+                if (!k || k->ne[1] % per) throw std::runtime_error("NemoChonk: unexpected GDP key projection");
+                hp.gdp_updates = (int)(k->ne[1] / per);
+            }
+        }
+        hp.latent = u32(arch + ".moe_latent_size", false);
+        hp.expert_sigmoid = true;                                 // each expert scored on its own, chosen with a bias,
+        hp.expert_softmax_first = true;                           // (no softmax over the chosen ones)
+        hp.expert_relu2 = true;
+        const int64_t id = gguf_find_key(g, (arch + ".expert_weights_norm").c_str());
+        hp.expert_renorm = id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_BOOL && gguf_get_val_bool(g, id);
+        if (const int64_t bs = gguf_find_key(g, (arch + ".router_bias_space").c_str());
+            bs >= 0 && gguf_get_kv_type(g, bs) == GGUF_TYPE_STRING && std::string(gguf_get_val_str(g, bs)) != "score")
+            throw std::runtime_error("NemoChonk routers with their bias on the logits are not supported yet");
+    }
     if (arch == "qwen35" || arch == "qwen35moe" || arch == "qwen3next" || arch == "qwen4exp" || arch == "sensenova_loop") {
         hp.hybrid = true;
         hp.gated_attn = true;
@@ -1521,8 +1573,9 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         if (const ggml_tensor* te = tensor("token_embd.weight"); te && te->ne[0] != hp.n_embd) bad("width (against token_embd)");
         for (int i = 0; i < hp.n_layer; ++i) {
             const std::string b = "blk." + std::to_string(i) + ".";
-            const int hd = hp.hd_at(i), rot = hp.rot_at(i);
-            if (rot > hd && !hp.mla) bad("rotated size larger than the head");
+            const int hd = hp.nemochonk ? hp.head_dim : hp.hd_at(i), rot = hp.rot_at(i);   // (NemoChonk: hd_at is a cache row)
+            if (hp.nemochonk && hp.is_recurrent(i)) continue;         // (its GDP blocks: checked as they load)
+            if (rot > hd && !hp.mla && !hp.nemochonk) bad("rotated size larger than the head");
             if (rot % 2) bad("rotated size must be even");
             if (hp.gemma4 && hp.kv_from > 0 && i >= hp.kv_from && hp.kv_src(i) < 0) bad("layers sharing a cache with no earlier layer of their kind");
             if (const ggml_tensor* q = tensor(b + "attn_q.weight")) {
@@ -2671,6 +2724,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     };
     m->tok_embd_   = T("token_embd.weight");
     m->out_norm_   = T("output_norm.weight", hp.hc == 0);             // (Flash-Next: its last stream mixer instead)
+    if (hp.nemochonk) m->nc_head_read_ = T("hc_head_read.weight");
     if (hp.hc) {
         m->out_hc_norm_ = T("output_hc_norm.weight");
         m->out_hc_down_ = T("output_hc_down.weight");
@@ -2883,6 +2937,55 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
                     L.ink_gain[k] = shaped(p + "gain.weight", {hp.ink_loop_rank, H});
                     L.ink_forget[k] = shaped(p + "forget.weight", {hp.ink_loop_rank, H});
                 }
+            }
+            return L;
+        }
+        if (hp.nemochonk) {                                           // NemoChonk (see Hparams::nemochonk)
+            L.rope = false;
+            auto read3 = [&](const std::string& n) {                    // a stream weight: f32, one per stream
+                ggml_tensor* t = T(b + n);
+                if (t->type != GGML_TYPE_F32 || ggml_nelements(t) != hp.nc_streams) throw std::runtime_error(b + n + " isn't as expected");
+                return t;
+            };
+            auto mix = [&](const std::string& n) {                      // a retention: diagonal (the graph uses the diagonal)
+                ggml_tensor* t = T(b + n);
+                if (t->type != GGML_TYPE_F32 || t->ne[0] != hp.nc_streams || t->ne[1] != hp.nc_streams) throw std::runtime_error(b + n + " isn't as expected");
+                return t;
+            };
+            L.nc_ra = read3("hc_attn_read.weight"); L.nc_wa = read3("hc_attn_write.weight"); L.nc_ma = mix("hc_attn_mix.weight");
+            L.attn_norm = T(b + "attn_norm.weight");
+            if (L.recurrent) {
+                L.wq = T(b + "attn_q.weight"); L.wk = T(b + "attn_k.weight"); L.wv = T(b + "attn_v.weight");
+                L.wgate = T(b + "attn_gate.weight");
+                L.ssm_beta = T(b + "ssm_beta.weight"); L.ssm_alpha = T(b + "ssm_alpha.weight");
+                L.ssm_conv1d = T(b + "ssm_conv1d.weight"); L.ssm_dt = T(b + "ssm_dt.bias");
+                L.ssm_a = T(b + "ssm_a.weight", false); if (!L.ssm_a) L.ssm_a = T(b + "ssm_a");
+                L.ssm_norm = T(b + "ssm_norm.weight"); L.ssm_out = T(b + "attn_output.weight");
+                if (L.ssm_conv1d->ne[1] != hp.ssm_conv_dim() || L.ssm_beta->ne[1] != (int64_t)hp.ssm_v_heads * hp.gdp_updates ||
+                    ggml_nelements(L.ssm_norm) != (int64_t)hp.ssm_v_heads * hp.gdp_vdim)
+                    throw std::runtime_error("layer " + std::to_string(i) + "'s GDP tensors aren't as expected");
+            } else {
+                L.wq = T(b + "attn_q.weight"); L.wk = T(b + "attn_k.weight"); L.wv = T(b + "attn_v.weight");
+                L.wo = T(b + "attn_output.weight");
+                L.nc_iqn = T(b + "indexer.q_norm.weight"); L.nc_iqn_b = T(b + "indexer.q_norm.bias");
+                L.nc_iq = T(b + "indexer.attn_q_b.weight"); L.nc_ik = T(b + "indexer.attn_k.weight");
+                L.nc_ikn = T(b + "indexer.k_norm.weight"); L.nc_ikn_b = T(b + "indexer.k_norm.bias");
+                L.nc_iw = T(b + "indexer.proj.weight");
+            }
+            const char f = hp.nc_ffn[i];
+            if (f) {
+                L.nc_rf = read3("hc_ffn_read.weight"); L.nc_wf = read3("hc_ffn_write.weight"); L.nc_mf = mix("hc_ffn_mix.weight");
+                L.ffn_norm = T(b + "ffn_norm.weight");
+            }
+            if (f == '-') { L.up = T(b + "ffn_up.weight"); L.down = T(b + "ffn_down.weight"); }
+            if (f == 'E') {
+                L.nc_rm = read3("hc_moe_read.weight"); L.nc_short_norm = T(b + "ffn_pre_exp_norm.weight");
+                L.router = T(b + "ffn_gate_inp.weight"); L.exp_probs_b = T(b + "exp_probs_b.bias", false);
+                L.lat_down = T(b + "ffn_latent_down.weight"); L.lat_up = T(b + "ffn_latent_up.weight");
+                L.routed_norm = T(b + "ffn_routed_norm.weight");
+                L.up_x = T(b + "ffn_up_exps.weight"); L.down_x = T(b + "ffn_down_exps.weight");
+                expert_scales(L, b);
+                L.up_s = T(b + "ffn_up_shexp.weight"); L.down_s = T(b + "ffn_down_shexp.weight");
             }
             return L;
         }
@@ -4301,6 +4404,61 @@ ggml_tensor* Model::attn_gemma4(ggml_context* c, Graph& g, const Layer& L, ggml_
     return ggml_mul_mat(c, L.wo, ggml_reshape_2d(c, o, (int64_t)hd * hp.n_head, n_tok));
 }
 
+// NemoChonk's sparse MQA (see Hparams::nemochonk): one key/value head of head_dim, no positions; a token attends to
+// at most nc_topk earlier ones (itself included), the ones its indexer scores highest: per indexer head a query (from
+// the input LayerNormed), one key per position (LayerNormed), score = sum over heads of w[h] relu(q[h] . key) with
+// w the head weights x 1 / sqrt(nc_id nc_ih). A cache row is the key then the indexer's key (head_dim + nc_id), so
+// the indexer's keys go wherever the cache does; the value rows are as wide, the rest unused.
+ggml_tensor* Model::attn_nc(ggml_context* c, Graph& g, const Layer& L, ggml_tensor* h, int n_tok, int n_past) {
+    const Hparams& hp = hp_;
+    const int hd = hp.head_dim, ID = hp.nc_id, IH = hp.nc_ih, H = hp.n_head, row = hd + ID, n_kv = kv_span(n_past + n_tok);
+    auto layer_norm = [&](ggml_tensor* t, ggml_tensor* w, ggml_tensor* b) { return ggml_add(c, ggml_mul(c, ggml_norm(c, t, hp.ln_eps), w), b); };
+    ggml_tensor* q = ggml_reshape_3d(c, ggml_mul_mat(c, L.wq, h), hd, H, n_tok);
+    ggml_tensor* k = ggml_mul_mat(c, L.wk, h);                                   // [hd, n]
+    ggml_tensor* v = ggml_mul_mat(c, L.wv, h);
+    ggml_tensor* ik = layer_norm(ggml_mul_mat(c, L.nc_ik, h), L.nc_ikn, L.nc_ikn_b);   // [ID, n]
+    ggml_tensor* where = g.cells ? g.cells : g.pos;
+    ggml_tensor* kset = ggml_set_rows(c, ggml_reshape_2d(c, L.k_cache, row, L.k_cache->ne[2]), ggml_concat(c, k, ik, 0), where);
+    ggml_tensor* vset = ggml_set_rows(c, ggml_reshape_2d(c, L.v_cache, row, L.v_cache->ne[2]), ggml_pad(c, v, ID, 0, 0, 0), where);
+    ggml_build_forward_expand(g.gf, kset);
+    ggml_build_forward_expand(g.gf, vset);
+    const size_t knb = L.k_cache->nb[2], vnb = L.v_cache->nb[2];
+    ggml_tensor* kall = ggml_view_3d(c, L.k_cache, hd, 1, n_kv, knb, knb, 0);
+    ggml_tensor* vall = ggml_view_3d(c, L.v_cache, hd, 1, n_kv, vnb, vnb, 0);
+    ggml_tensor* mask = g.mask;                                                  // [n_kv, n_tok]
+    static const bool trace = std::getenv("TIERLM_TRACE") != nullptr;
+    auto tr = [&](ggml_tensor* t, const char* what) { if (trace && t) ggml_format_name(t, "tr:%s-%d", what, L.index); return t; };
+    tr(q, "nc_q"); tr(k, "nc_k"); tr(v, "nc_v"); tr(ik, "nc_ik");
+    if (n_kv > hp.nc_topk) {
+        // the scores [n_kv, n_tok], the causal mask added (a position it can't see is never picked while one it can
+        // see is left), the best nc_topk kept: 0 in the mask, the rest of what it could see -inf
+        ggml_tensor* ikall = ggml_view_2d(c, L.k_cache, ID, n_kv, knb, ggml_row_size(L.k_cache->type, hd));
+        ggml_tensor* iq = ggml_mul_mat(c, L.nc_iq, layer_norm(h, L.nc_iqn, L.nc_iqn_b));              // [ID IH, n]
+        ggml_tensor* sc = ggml_relu(c, ggml_mul_mat(c, ikall, ggml_reshape_2d(c, iq, ID, (int64_t)IH * n_tok)));   // [n_kv, IH n]
+        ggml_tensor* sp = ggml_cont(c, ggml_permute(c, ggml_reshape_3d(c, sc, n_kv, IH, n_tok), 1, 0, 2, 3)); // [IH, n_kv, n]
+        ggml_tensor* w  = ggml_scale(c, ggml_mul_mat(c, L.nc_iw, h), 1.0f / std::sqrt((float)ID * IH));     // [IH, n]
+        ggml_tensor* score = ggml_reshape_2d(c, ggml_mul_mat(c, sp, ggml_reshape_3d(c, w, IH, 1, n_tok)), n_kv, n_tok);
+        ggml_tensor* idx = ggml_top_k(c, ggml_add(c, score, ggml_cast(c, mask, GGML_TYPE_F32)), hp.nc_topk);   // [topk, n]
+        // (made from the scores before the mask: 0 x -inf would be NaN)
+        ggml_tensor* zero = ggml_reshape_3d(c, ggml_scale(c, ggml_cont(c, ggml_view_2d(c, score, hp.nc_topk, n_tok, score->nb[1], 0)), 0.0f), 1, hp.nc_topk, n_tok);
+        ggml_tensor* sel = ggml_reshape_3d(c, ggml_scale_bias(c, score, 0.0f, -1e30f), 1, n_kv, n_tok);
+        sel = ggml_reshape_2d(c, ggml_set_rows(c, sel, zero, idx), n_kv, n_tok);                       // 0: picked
+        mask = ggml_cast(c, ggml_add(c, sel, ggml_cast(c, mask, GGML_TYPE_F32)), GGML_TYPE_F16);
+    }
+    const float scale = 1.0f / std::sqrt((float)hd);
+    ggml_tensor* Q = ggml_permute(c, q, 0, 2, 1, 3);                             // [hd, n, H]
+    ggml_tensor* K = ggml_permute(c, kall, 0, 2, 1, 3);                          // [hd, n_kv, 1]
+    ggml_tensor* o;
+    if (flash_attn_) {
+        o = ggml_flash_attn_ext(c, Q, K, ggml_permute(c, vall, 0, 2, 1, 3), mask, scale, 0.0f, 0.0f);   // [hd, H, n]
+    } else {
+        ggml_tensor* kq = ggml_soft_max_ext(c, ggml_mul_mat(c, K, Q), mask, scale, 0.0f);         // [n_kv, n, H]
+        o = ggml_mul_mat(c, ggml_cont(c, ggml_permute(c, vall, 1, 2, 0, 3)), kq);                // [hd, n, H]
+        o = ggml_cont(c, ggml_permute(c, o, 0, 2, 1, 3));
+    }
+    return ggml_mul_mat(c, L.wo, ggml_reshape_2d(c, o, (int64_t)hd * H, n_tok));
+}
+
 ggml_tensor* Model::attn_block(ggml_context* c, Graph& g, const Layer& L, ggml_tensor* h, int n_tok, int n_past) {
     if (hp_.mla) return attn_mla(c, g, L, h, n_tok, n_past);
     if (hp_.gemma4) return attn_gemma4(c, g, L, h, n_tok, n_past);
@@ -4598,8 +4756,15 @@ static bool routing_fused() {
     return on;
 }
 ggml_tensor* Model::ffn_block(ggml_context* c, Graph& g, const Layer& L, ggml_tensor* h, int n_tok, bool want_routing,
-                              ggml_tensor* router_in) {
+                              ggml_tensor* router_in, ggml_tensor* shared_in) {
     const Hparams& hp = hp_;
+    // relu squared (Nemotron); NemoChonk clamps first: relu(c tanh(x / c))^2
+    auto relu2 = [&](ggml_tensor* t) {
+        if (hp.relu2_clamp > 0) t = ggml_scale(c, ggml_tanh(c, ggml_scale(c, t, 1.0f / hp.relu2_clamp)), hp.relu2_clamp);
+        return ggml_sqr(c, ggml_relu(c, t));
+    };
+    ggml_tensor* const sh_in = shared_in ? shared_in : h;
+        if (!L.router && !L.gate && L.up) return ggml_mul_mat(c, L.down, relu2(ggml_mul_mat(c, L.up, h)));   // (NemoChonk: no gate)
         if (!L.router) {
             // ---- dense SwiGLU feed-forward (dense models, and Flint's first layers) ----
             // one SwiGLU step (not silu, then multiply): the GPU then does both multiplies and it in one kernel
@@ -4739,7 +4904,7 @@ ggml_tensor* Model::ffn_block(ggml_context* c, Graph& g, const Layer& L, ggml_te
             }
             ggml_tensor* act  = lean_act ? lean_act
                               : hp.situ_beta > 0 ? ggml_mul(c, gate, up)
-                              : hp.expert_relu2 ? ggml_sqr(c, ggml_relu(c, up))
+                              : hp.expert_relu2 ? relu2(up)
                               : hp.swiglu_oai ? ggml_swiglu_oai(c, gate_up_x ? ggml_cont(c, gate) : gate,
                                                                 gate_up_x ? ggml_cont(c, up) : up, 1.702f, 7.0f)
                               : hp.gelu_ffn ? ggml_geglu_split(c, gate, up)                          // (Gemma 4)
@@ -4763,7 +4928,7 @@ ggml_tensor* Model::ffn_block(ggml_context* c, Graph& g, const Layer& L, ggml_te
         ggml_tensor* moe;
         ggml_tensor* sh_early = nullptr;                                     // the shared expert, if made before the RAM experts
         auto shared_expert = [&]() {
-            if (!L.gate_s) return ggml_mul_mat(c, L.down_s, ggml_sqr(c, ggml_relu(c, ggml_mul_mat(c, L.up_s, h))));   // Nemotron
+            if (!L.gate_s) return ggml_mul_mat(c, L.down_s, relu2(ggml_mul_mat(c, L.up_s, sh_in)));   // Nemotron, NemoChonk
             if (L.gate_up_sj && !(hp.dsv4 && hp.d4_clamp_s[L.index] > 0)) {      // (see Layer::gate_up_sj)
                 ggml_tensor* sh = ggml_mul_mat(c, L.down_s, ggml_swiglu(c, ggml_mul_mat(c, L.gate_up_sj, h)));
                 if (L.gate_inp_s) sh = ggml_mul(c, sh, ggml_sigmoid(c, ggml_mul_mat(c, L.gate_inp_s, h)));
@@ -4953,6 +5118,7 @@ ggml_tensor* Model::ffn_block(ggml_context* c, Graph& g, const Layer& L, ggml_te
                 pin(moe);
             }
         }
+        if (L.routed_norm) moe = ggml_mul(c, ggml_rms_norm(c, moe, hp.rms_eps), L.routed_norm);   // (NemoChonk: normed first)
         if (L.lat_up) moe = ggml_mul_mat(c, L.lat_up, moe);                  // back to the model's width
         if (L.up_s) moe = ggml_add(c, moe, sh_early ? sh_early : shared_expert());   // shared expert
         return moe;
@@ -5338,6 +5504,107 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
         return ggml_reshape_2d(c, ggml_dsv4_hc_post(c, whole(c, y), ggml_reshape_3d(c, X, E, MS, n_tok), post, comb),
                                (int64_t)E * MS, n_tok);
     };
+    // ---- NemoChonk (see Hparams::nemochonk) ----
+    // The streams are [E, NS, n] (stream s's numbers at s E). A read: sum over s of read[s] x_s (then the part's RMS
+    // norm); a write: x_s = x_s keep[s] + y write[s], keep being the retention matrix's diagonal.
+    const int NS = hp.nc_streams;
+    auto nc_read = [&](ggml_tensor* X, ggml_tensor* r) {
+        ggml_tensor* m = ggml_mul(c, ggml_reshape_3d(c, X, E, NS, n_tok), ggml_reshape_3d(c, r, 1, NS, 1));
+        ggml_tensor* sum = nullptr;
+        for (int k = 0; k < NS; ++k) {
+            ggml_tensor* v = ggml_view_2d(c, m, E, n_tok, m->nb[2], (size_t)k * m->nb[1]);
+            sum = sum ? ggml_add(c, sum, v) : v;
+        }
+        return sum;                                                          // [E, n]
+    };
+    auto nc_write = [&](ggml_tensor* X, ggml_tensor* y, ggml_tensor* w, ggml_tensor* mix) {
+        ggml_tensor* keep = ggml_reshape_3d(c, ggml_cont(c, ggml_view_2d(c, mix, 1, NS, (size_t)(NS + 1) * mix->nb[0], 0)), 1, NS, 1);
+        ggml_tensor* yw = ggml_mul(c, ggml_repeat_4d(c, ggml_reshape_3d(c, whole(c, y), E, 1, n_tok), E, NS, n_tok, 1),
+                                   ggml_reshape_3d(c, w, 1, NS, 1));
+        return ggml_reshape_2d(c, ggml_add(c, ggml_mul(c, ggml_reshape_3d(c, X, E, NS, n_tok), keep), yw), (int64_t)E * NS, n_tok);
+    };
+    // GDP: Gated DeltaNet whose token is gdp_updates steps of the delta rule, each with its own key, value and strength,
+    // the decay on the first only and the query read after the last; run as ggml's delta net over U steps a token (the
+    // query zero but on the last, the decay zero but on the first). The values are padded to the keys' width (the
+    // padded part of the memory stays zero); the output is the real part.
+    auto nc_gdp = [&](const Layer& L, ggml_tensor* h, int li, int rk) -> ggml_tensor* {
+        const int S = hp.ssm_state, Hh = hp.ssm_v_heads, U = hp.gdp_updates, Dv = hp.gdp_vdim, CD = hp.ssm_conv_dim(), KC = hp.ssm_conv;
+        ggml_tensor* qkv = ggml_concat(c, ggml_concat(c, ggml_mul_mat(c, L.wq, h), ggml_mul_mat(c, L.wk, h), 0), ggml_mul_mat(c, L.wv, h), 0);
+        ggml_tensor* z    = ggml_mul_mat(c, L.wgate, h);                     // [Dv Hh, n]
+        ggml_tensor* b_in = ggml_mul_mat(c, L.ssm_beta, h);                  // [Hh U, n]: update by update
+        ggml_tensor* a_in = ggml_mul_mat(c, L.ssm_alpha, h);                 // [Hh, n]
+        const int K_op = snapshots > 1 ? U * (snapshots - 1) + 1 : 1;       // (memory kept per step: U a token)
+        auto l2 = [&](ggml_tensor* t) { return ggml_scale(c, ggml_rms_norm(c, t, 1e-6f / S), 1.0f / std::sqrt((float)S)); };
+        auto run = [&](int sq, int t0, int n) -> ggml_tensor* {
+            const bool all = n == n_tok;
+            auto cols = [&](ggml_tensor* t) { return all ? t : ggml_view_2d(c, t, t->ne[0], n, t->nb[1], (size_t)t0 * t->nb[1]); };
+            ggml_tensor* conv_state = L.conv_states[sq];
+            ggml_tensor* ssm_state  = L.ssm_states[sq];
+            ggml_tensor* cs  = ggml_reshape_3d(c, conv_state, KC - 1, CD, 1);
+            ggml_tensor* q_in = all ? qkv : ggml_cont(c, cols(qkv));
+            ggml_tensor* cin = ggml_concat(c, cs, ggml_transpose(c, ggml_reshape_3d(c, q_in, CD, n, 1)), 0);
+            ggml_build_forward_expand(g.gf, ggml_cpy(c, ggml_view_3d(c, cin, KC - 1, CD, 1, cin->nb[1], cin->nb[2],
+                                                                     (size_t)n * ggml_element_size(cin)), cs));
+            ggml_tensor* co = ggml_silu(c, ggml_ssm_conv(c, cin, L.ssm_conv1d));   // [CD, n, 1]
+            const size_t es = ggml_element_size(co), rs = co->nb[1];
+            ggml_tensor* qh = l2(ggml_view_3d(c, co, S, Hh, n, S * es, rs, 0));                         // [S, Hh, n]
+            ggml_tensor* kh = ggml_cont(c, ggml_view_4d(c, co, S, Hh, U, n, S * es, (size_t)S * Hh * es, rs, (size_t)S * Hh * es));
+            kh = l2(ggml_reshape_3d(c, kh, S, Hh, (int64_t)U * n));                                     // step u + U t
+            ggml_tensor* vh = ggml_cont(c, ggml_view_4d(c, co, Dv, Hh, U, n, Dv * es, (size_t)Dv * Hh * es, rs,
+                                                        (size_t)S * Hh * (1 + U) * es));
+            if (Dv < S) vh = ggml_pad(c, vh, S - Dv, 0, 0, 0);
+            vh = ggml_reshape_3d(c, vh, S, Hh, (int64_t)U * n);
+            ggml_tensor* qx = ggml_reshape_3d(c, ggml_pad_ext(c, ggml_reshape_4d(c, qh, S, Hh, 1, n), 0, 0, 0, 0, U - 1, 0, 0, 0), S, Hh, (int64_t)U * n);
+            ggml_tensor* dec = ggml_mul(c, ggml_softplus(c, ggml_add(c, cols(a_in), L.ssm_dt)), L.ssm_a);  // [Hh, n] log decays
+            dec = ggml_reshape_4d(c, ggml_pad_ext(c, ggml_reshape_4d(c, dec, 1, Hh, 1, n), 0, 0, 0, 0, 0, U - 1, 0, 0), 1, Hh, (int64_t)U * n, 1);
+            ggml_tensor* beta = ggml_reshape_4d(c, ggml_sigmoid(c, ggml_cont(c, cols(b_in))), 1, Hh, (int64_t)U * n, 1);
+            tr(co, "gdp_conv", li); tr(dec, "gdp_decay", li);
+            ggml_tensor* st  = ggml_reshape_4d(c, ssm_state, S, S, Hh, 1);
+            ggml_tensor* res = ggml_gated_delta_net(c, qx, kh, vh, dec, beta, st, K_op);
+            const int64_t steps = (int64_t)U * n;
+            ggml_tensor* out = ggml_view_3d(c, res, Dv, Hh, n, (size_t)S * 4, (size_t)S * Hh * U * 4, (size_t)(U - 1) * S * Hh * 4);
+            ggml_tensor* ns  = ggml_view_1d(c, res, (int64_t)S * S * Hh, (size_t)S * Hh * steps * 4);
+            ggml_build_forward_expand(g.gf, ggml_cpy(c, ns, ggml_view_1d(c, ssm_state, (int64_t)S * S * Hh, 0)));
+            if (snapshots > 1) {                                             // (see the DeltaNet layers: a token back is U steps)
+                ggml_set_output(res);
+                auto& rb = g.rollback[rk];
+                rb.resize(std::min(snapshots, n));
+                for (int d = 1; d < (int)rb.size(); ++d) {
+                    rb[d].first = ggml_view_3d(c, res, S, S, Hh, (size_t)S * 4, (size_t)S * S * 4,
+                                               ((size_t)S * Hh * steps + (size_t)U * d * S * S * Hh) * 4);
+                    rb[d].second = ggml_cont(c, ggml_view_3d(c, cin, KC - 1, CD, 1, cin->nb[1], cin->nb[2], (size_t)(n - d) * ggml_element_size(cin)));
+                    ggml_set_output(rb[d].second);
+                    ggml_build_forward_expand(g.gf, rb[d].first);
+                    ggml_build_forward_expand(g.gf, rb[d].second);
+                }
+            }
+            // the gated norm, gate first: rms_norm(out silu(z)) w, per head
+            ggml_tensor* z_in = ggml_reshape_3d(c, all ? z : ggml_cont(c, cols(z)), Dv, Hh, n);
+            ggml_tensor* on = ggml_mul(c, ggml_rms_norm(c, ggml_mul(c, ggml_cont(c, out), ggml_silu(c, z_in)), hp.rms_eps),
+                                       ggml_reshape_2d(c, L.ssm_norm, Dv, Hh));
+            return ggml_reshape_2d(c, on, (int64_t)Dv * Hh, n);
+        };
+        ggml_tensor* on = nullptr;
+        for (int gi = 0, t0 = 0; gi < (int)grp.size(); t0 += grp[gi].n, ++gi) {
+            ggml_tensor* part = run(grp[gi].seq, t0, grp[gi].n);
+            on = on ? ggml_concat(c, on, part, 1) : part;
+        }
+        return ggml_mul_mat(c, L.ssm_out, on);
+    };
+    auto nc_block = [&](const Layer& L, int li, int rk) {
+        if (li == 0) x = ggml_reshape_2d(c, ggml_repeat_4d(c, ggml_reshape_3d(c, x, E, 1, n_tok), E, NS, n_tok, 1), (int64_t)E * NS, n_tok);
+        auto normed = [&](ggml_tensor* t, ggml_tensor* w) { return ggml_mul(c, ggml_rms_norm(c, t, hp.rms_eps), w); };
+        ggml_tensor* h = normed(nc_read(x, L.nc_ra), L.attn_norm);
+        ggml_tensor* sh = L.nc_rm ? normed(nc_read(x, L.nc_rm), L.nc_short_norm) : nullptr;   // the experts' read: before the mixer
+        ggml_tensor* mo = L.recurrent ? nc_gdp(L, h, li, rk) : attn_nc(c, g, L, h, n_tok, n_past);
+        x = nc_write(x, tr(mo, "attn_out", li), L.nc_wa, L.nc_ma);
+        if (L.nc_rf) {
+            ggml_tensor* fh = normed(nc_read(x, L.nc_rf), L.ffn_norm);
+            ggml_tensor* fo = sh ? ffn_block(c, g, L, sh, n_tok, want_routing, nullptr, fh) : ffn_block(c, g, L, fh, n_tok, want_routing);
+            x = nc_write(x, tr(fo, "ffn_out", li), L.nc_wf, L.nc_mf);
+        }
+        if (li == hp.n_layer - 1) x = nc_read(x, nc_head_read_);           // out of the streams (output_norm follows)
+    };
     int prev_li = -1;
     // A DFlash drafter's taps: the attention input of the layers it reads (after the hyper-connection read)
     std::vector<ggml_tensor*> dtaps(want_hidden && dfl_ ? dfl_->cf.taps.size() : 0, nullptr);
@@ -5348,6 +5615,7 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
         const Layer& L = pass ? loop_slot(li, pass) : layers_[li];
         // (a later pass's DeltaNet undo points: after the layers', see accept)
         const int rk = pass ? hp.n_layer + (pass - 1) * hp.loop_n() + li - hp.loop_lo : li;
+        if (hp.nemochonk) { nc_block(L, li, rk); continue; }
         const bool mhc = MS && li >= hp.mhc_lo && li < hp.mhc_hi;
         ggml_tensor *m_post = nullptr, *m_comb = nullptr;
         if (mhc && li == hp.mhc_lo)                                          // into the streams: MS copies

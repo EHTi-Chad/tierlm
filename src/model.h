@@ -203,7 +203,10 @@ struct Hparams {
     int n_expert_at(int il) const { return il >= 0 && il < (int)n_expert_l.size() && n_expert_l[il] ? n_expert_l[il] : n_expert; }
     int n_used_at(int il) const { return il >= 0 && il < (int)n_expert_used_l.size() && n_expert_used_l[il] ? n_expert_used_l[il] : n_expert_used; }
     // The running memory of a recurrent layer, per conversation: the convolution's last inputs and the state
-    int ssm_conv_dim() const { return mamba ? m_inner + 2 * m_groups * m_state : 2 * ssm_k_heads * ssm_state + ssm_v_heads * ssm_state; }
+    int ssm_conv_dim() const {
+        return mamba ? m_inner + 2 * m_groups * m_state
+                     : ssm_k_heads * ssm_state * (1 + gdp_updates) + ssm_v_heads * gdp_updates * (gdp_vdim ? gdp_vdim : ssm_state);
+    }
     int64_t ssm_mem_elems() const { return mamba ? (int64_t)m_state * m_inner : (int64_t)ssm_state * ssm_state * ssm_v_heads; }
     // DeepSeek V4 (deepseek4): hyper-connections (d4_hc streams, mixed by weights made from the streams, the mixing
     // matrix made doubly stochastic by d4_hc_iters Sinkhorn steps); attention with one key/value head that is both
@@ -214,6 +217,17 @@ struct Hparams {
     // YaRN (rope_scale, d4_yarn_*); the others plain with rope_base. Experts: sqrt(softplus) scores, the first
     // d4_hash layers routed by a token -> experts table, SwiGLU with clamped inputs (per layer).
     bool dsv4 = false;
+    // Mistral's NemoChonk (nemochonk): the residual kept as nc_streams copies with fixed weights (each part reads a
+    // weighted sum of them, normed, and writes its output to each with its own weight, each keeping a share of what it
+    // had); GDP blocks (Gated DeltaNet with gdp_updates delta-rule steps a token, each its own key, value and strength;
+    // values gdp_vdim wide, keys ssm_state) or sparse MQA blocks (one key/value head, no positions, at most nc_topk
+    // earlier tokens, picked by an indexer of nc_ih heads nc_id wide); after them, per layer nc_ffn: '-' a dense
+    // feed-forward part, 'E' latent experts (on a read of the streams taken at the block's start) with a shared expert,
+    // 0 none. Every feed-forward part: relu(c tanh(x / c))^2, c = relu2_clamp.
+    bool nemochonk = false;
+    int nc_streams = 0, gdp_updates = 1, gdp_vdim = 0, nc_ih = 0, nc_id = 0, nc_topk = 0;
+    std::vector<char> nc_ffn;
+    float ln_eps = 1e-6f, relu2_clamp = 0.0f;
     std::vector<int> d4_ratio;
     int d4_hc = 0, d4_hc_iters = 20, d4_og = 0, d4_ol = 0, d4_win = 0, d4_ih = 0, d4_id = 0, d4_itopk = 0, d4_hash = 0;
     float d4_hc_eps = 1e-6f, d4_cbase = 160000.0f, d4_yarn_fast = 32.0f, d4_yarn_slow = 1.0f;
@@ -604,7 +618,9 @@ private:
     ggml_tensor* attn_block(ggml_context* c, Graph& g, const Layer& L, ggml_tensor* h, int n_tok, int n_past);
     ggml_tensor* attn_mla(ggml_context* c, Graph& g, const Layer& L, ggml_tensor* h, int n_tok, int n_past);
     ggml_tensor* ffn_block(ggml_context* c, Graph& g, const Layer& L, ggml_tensor* h, int n_tok, bool want_routing,
-                           ggml_tensor* router_in = nullptr);   // (Gemma 4: the router reads its own input)
+                           ggml_tensor* router_in = nullptr,    // (Gemma 4: the router reads its own input)
+                           ggml_tensor* shared_in = nullptr);   // (NemoChonk: the shared expert reads its own)
+    ggml_tensor* attn_nc(ggml_context* c, Graph& g, const Layer& L, ggml_tensor* h, int n_tok, int n_past);
     ggml_tensor* attn_gemma4(ggml_context* c, Graph& g, const Layer& L, ggml_tensor* h, int n_tok, int n_past);
     // Inkling 2: every layer (and loop pass) from the normed embedding to the last depth mixer's output
     ggml_tensor* ink_layers(ggml_context* c, Graph& g, ggml_tensor* x, int n_tok, int n_kv, const std::vector<SeqGroup>& grp,
@@ -742,6 +758,14 @@ private:
         int kind = 0;
         ggml_tensor *ssm_conv_b = nullptr, *ssm_d = nullptr, *ssm_in_s = nullptr, *ssm_out_s = nullptr;
         ggml_tensor *lat_down = nullptr, *lat_up = nullptr;
+        // NemoChonk: the wide residual's read [streams], write [streams] and retention [streams x streams, diagonal]
+        // around the mixer (a) and the feed-forward part (f); the experts' own read (at the block's start) and its
+        // norm; the routed experts' norm (latent width); the indexer's query norm (LayerNorm with bias), query, key,
+        // key norm (LayerNorm with bias) and head weights
+        ggml_tensor *nc_ra = nullptr, *nc_wa = nullptr, *nc_ma = nullptr, *nc_rf = nullptr, *nc_wf = nullptr, *nc_mf = nullptr;
+        ggml_tensor *nc_rm = nullptr, *nc_short_norm = nullptr, *routed_norm = nullptr;
+        ggml_tensor *nc_iqn = nullptr, *nc_iqn_b = nullptr, *nc_iq = nullptr, *nc_ik = nullptr, *nc_ikn = nullptr, *nc_ikn_b = nullptr;
+        ggml_tensor *nc_iw = nullptr;
         // MTP draft block only
         ggml_tensor *eh_proj = nullptr, *enorm = nullptr, *hnorm = nullptr, *mtp_embd = nullptr, *head_norm = nullptr, *head = nullptr;
         ggml_tensor *hc_head_norm = nullptr, *hc_head_down = nullptr, *hc_head_up = nullptr;   // (Flash-Next's draft block: its own last mixer)
@@ -814,6 +838,7 @@ private:
         return v;
     }
     ggml_tensor *tok_embd_ = nullptr, *out_norm_ = nullptr, *output_ = nullptr, *rope_freqs_ = nullptr;
+    ggml_tensor *nc_head_read_ = nullptr;      // NemoChonk: the streams' last read, before output_norm
     ggml_tensor *g4_ple_tok_ = nullptr, *g4_ple_proj_ = nullptr, *g4_ple_norm_ = nullptr;   // Gemma 4 E2B/E4B: per-layer inputs
     ggml_tensor *tok_norm_ = nullptr, *ink_out_res_ = nullptr;   // Inkling 2: the embedding's norm, the last depth mixer's query
     ggml_tensor *ink_res_q_ = nullptr, *ink_kv_q_ = nullptr;     // (the earlier layout: all loop layers' message queries, see ink_layers)
