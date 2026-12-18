@@ -3040,7 +3040,10 @@ int main(int argc, char** argv) {
         return j;
     };
     svr.Get("/api/context", [&](const httplib::Request& req, httplib::Response& res) {
-        std::shared_lock<std::shared_timed_mutex> lk(mu);
+        // (0.9.12) While a reply is being written (or a model loaded) this answers at once that it's busy: it waited
+        // for the reply to end, and the page's "Change length..." button did nothing at all until then.
+        std::shared_lock<std::shared_timed_mutex> lk(mu, std::try_to_lock);
+        if (!lk.owns_lock()) return oai_error(res, 503, "The model is busy (writing a reply, or loading). Change the length when it's done.");
         if (!eng.model) return oai_error(res, 400, "no model is loaded");
         const int want = req.has_param("ctx") ? std::atoi(req.get_param_value("ctx").c_str()) : 0;
         res.set_content(dump(context_plan(want > 0 ? want : (eng.slots.empty() ? eng.model->max_ctx() : eng.ctx_per))), "application/json; charset=utf-8");

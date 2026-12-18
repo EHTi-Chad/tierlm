@@ -1091,6 +1091,7 @@ window.FIT = (() => {
         <div class="bar"><div id="ctxbar"></div></div>
         <div class="help" id="ctxwarn" hidden></div>
         <button class="tiny ghost hostonly" id="ctxchg" style="margin-top:8px">Change length…</button>
+        <div class="help hostonly" id="ctxerr" hidden></div>
         <div id="ctxpanel" class="hostonly" hidden>
           <input type="range" id="ctxrange" min="0" max="1" step="1" aria-label="Context length" style="width:100%;margin-top:10px">
           <div class="apirow"><input type="number" id="ctxnum" min="256" step="1024" style="width:110px" aria-label="Context length in tokens"><span class="caption">tokens<span id="ctxper"></span></span></div>
@@ -3797,8 +3798,14 @@ function ctxPick(v, fromRange) {
   clearTimeout(ctxTimer);
   ctxTimer = setTimeout(() => ctxPlan(v).then(ctxShow).catch(e => { $("ctxplan").textContent = e.message; $("ctxapply").disabled = true; }), 120);
 }
+// (0.9.12) The button always answers: "Checking..." while the server is asked, and what's in the way in a line of its
+// own under it. Before, a click while the model was writing waited without a sign for the reply to end, and an error
+// was written into the context meter's warning line, which the meter hides again at once.
 $("ctxchg").onclick = async () => {
-  if (!info) return;
+  const say = t => { $("ctxerr").hidden = !t; $("ctxerr").textContent = t || ""; };
+  say("");
+  if (!info) return say("No model is loaded.");
+  const b = $("ctxchg"); b.disabled = true; b.textContent = "Checking…";
   try {
     const p = await ctxPlan(info.ctx);
     const max = p.trained || info.ctx;
@@ -3808,7 +3815,8 @@ $("ctxchg").onclick = async () => {
     $("ctxpanel").hidden = false; $("ctxchg").hidden = true;
     $("ctxrange").value = ctxSteps.indexOf(info.ctx); $("ctxnum").value = info.ctx;
     ctxShow(p);
-  } catch (e) { $("ctxwarn").hidden = false; $("ctxwarn").textContent = e.message; }
+  } catch (e) { say(e.message || "The server didn't answer."); }
+  b.disabled = false; b.textContent = "Change length…";
 };
 $("ctxrange").oninput = () => ctxPick(ctxSteps[+$("ctxrange").value], true);
 $("ctxnum").onchange = () => ctxPick(+$("ctxnum").value, false);
