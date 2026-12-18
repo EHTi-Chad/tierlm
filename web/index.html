@@ -962,6 +962,11 @@ window.FIT = (() => {
             <div class="help">0 uses all free VRAM. A lower number keeps VRAM free for other apps, or lets you see how the model would run on a smaller GPU.</div>
           </div>
           <div>
+            <label for="ramkeep">RAM to keep free (GB)</label>
+            <input id="ramkeep" type="number" value="0" min="0" step="0.5">
+            <div class="help">0 keeps 3 GB or 12% of RAM free, whichever is more, for programs you open after loading. Raise it if you open big programs while a model runs; what's open when it loads is already left alone.</div>
+          </div>
+          <div>
             <label class="chk"><input type="checkbox" id="forcecpu"> Force CPU</label>
             <div class="help">Ignore the GPU and run everything on the CPU. Useful for troubleshooting.</div>
           </div>
@@ -2962,9 +2967,14 @@ function gpuGroup(first) {
 // all of the context (and attention) in VRAM first, then as many experts as fit.
 // What doesn't fit in RAM either (less the margin the tier loader keeps for Windows and other programs) is read
 // from the SSD tier's drive as it's needed.
+// RAM tierlm leaves for programs opened after a load (as Model::load): the setup's "RAM to keep free", else 3 GB or 12%
+function ramKeep(total) {
+  const set = +($("ramkeep") ? $("ramkeep").value : 0) || 0;
+  return set > 0 ? set * 1e9 : Math.max(3 * 1073741824, 0.12 * (total || 0));
+}
 function withSsd(p) {
   if (!p.cpu) return { ...p, ssd: 0 };
-  const margin = Math.max(1.5 * 1073741824, 0.12 * (p.cpu.total || 0)) + 1073741824;
+  const margin = ramKeep(p.cpu.total) + 1073741824;
   const ramRoom = Math.max(0, p.ramFree - margin);
   const ssd = Math.max(0, Math.min(p.wr, p.wr + p.kvr - ramRoom));
   return { ...p, wr: p.wr - ssd, ssd };
@@ -3199,6 +3209,7 @@ function applySaved() {
   }
   $("forcecpu").checked = !!s.force_cpu;
   $("vramlim").value = s.vram_limit_mb ? +(s.vram_limit_mb * 1048576 / 1e9).toFixed(1) : 0;   // (kept in MiB, shown in GB)
+  $("ramkeep").value = s.ram_keep_mb ? +(s.ram_keep_mb * 1048576 / 1e9).toFixed(1) : 0;
   // Settings saved before "Automatic" existed (no settings_v) had whole layers as the default: treat as Automatic.
   $("splitsel").value = (s.settings_v >= 2 || s.split_mode === "experts") && s.split_mode ? s.split_mode : "auto";
   $("hotexp").checked = s.hot_experts === true;   // opt-in: Find the fastest settings turns it on where it wins
@@ -3963,7 +3974,7 @@ function loadBody(p) {
                  flash_attn: $("fa").checked, kv_type: $("kvsel").value, batch: +$("batchsel").value,
                  cpu_cores: fastCores ? $("fastsel").value : "all", speculative: $("specon").checked && !$("specon").disabled, draft_max: +$("specn").value, dflash: !!(selModel.dflash && $("specsrc").value === "dflash"), lookup: +$("llook").value,
                  experts_used: selModel.experts && exp !== selModel.experts_used ? exp : 0, seed: +$("seed").value,
-                 force_cpu: $("forcecpu").checked, vram_limit_mb: Math.round(+$("vramlim").value * 1e9 / 1048576), split_mode: $("splitsel").value, settings_v: 2, multi_gpu: $("allgpus").checked, connections: +$("connsel").value || 1, min_tps: +$("mintps").value || 5, hot_experts: $("hotexp").checked || $("liveexp").checked, live_experts: $("liveexp").checked, top_k: +$("topk").value, top_p: +$("topp").value, min_p: +$("minp").value, repeat_penalty: +$("rpen").value, presence_penalty: +$("ppen").value, temperature: +$("temp").value };
+                 force_cpu: $("forcecpu").checked, vram_limit_mb: Math.round(+$("vramlim").value * 1e9 / 1048576), ram_keep_mb: Math.round(+$("ramkeep").value * 1e9 / 1048576), split_mode: $("splitsel").value, settings_v: 2, multi_gpu: $("allgpus").checked, connections: +$("connsel").value || 1, min_tps: +$("mintps").value || 5, hot_experts: $("hotexp").checked || $("liveexp").checked, live_experts: $("liveexp").checked, top_k: +$("topk").value, top_p: +$("topp").value, min_p: +$("minp").value, repeat_penalty: +$("rpen").value, presence_penalty: +$("ppen").value, temperature: +$("temp").value };
   if ($("forcecpu").checked) body.device = "cpu";
   if (ctxSplitSaved && ctxSplitSaved.ctx === body.ctx && ctxSplitSaved.kv === body.kv_type && body.split_mode !== "experts")
     body.context_split = ctxSplitSaved.v;
@@ -4482,7 +4493,7 @@ async function hfSearch() {
 function hfFit(size) {
   const g = bestGpu(), c = cpuDev(), held = heldNow(g, hfInfo || info);
   const vram = g ? Math.max(0, g.free + held.vram - 1.5 * 1073741824) : 0;
-  const ram = c ? Math.max(0, c.free + held.ram - Math.max(1.5 * 1073741824, 0.12 * (c.total || 0)) - 1073741824) : 0;
+  const ram = c ? Math.max(0, c.free + held.ram - ramKeep(c.total) - 1073741824) : 0;
   if (g && size <= vram) return { cls: "good", t: "Fits in VRAM" };
   if (size <= vram + ram) return { cls: "warn", t: g ? fmtGB(size - vram) + " in RAM" : "In RAM (no GPU)" };
   return { cls: "bad", t: "SSD tier: " + fmtGB(size - vram - ram) + " on the drive" };

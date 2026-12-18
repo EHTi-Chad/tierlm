@@ -295,8 +295,9 @@ struct LoadOptions {
     // 1 always (as much as ram_budget_mb allows: the tests), 0 never (everything left goes in RAM, as before), -1 when
     // RAM is too small (the default).
     int ssd = -1;
-    // Most RAM for weights; 0 = what's free less a margin for Windows and other programs (1.5 GB, or 12% of RAM if more).
+    // Most RAM for weights; 0 = what's free less a margin for programs opened later (ram_keep_mb, or 3 GB or 12% of RAM if more).
     long long ram_budget_mb = 0;
+    long long ram_keep_mb = 0;       // that margin, set by hand (0: the default)
 };
 
 // The SSD tier's read-ahead for one layer: its expert tensors on the drive (see prefetch_experts in model.cpp).

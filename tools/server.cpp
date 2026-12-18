@@ -2340,6 +2340,7 @@ int main(int argc, char** argv) {
         o.batch = body.value("batch", 0);
         o.experts_used = body.value("experts_used", 0);
         o.vram_budget_mb = body.value("vram_limit_mb", 0);
+        o.ram_keep_mb = body.value("ram_keep_mb", 0);
         o.split_mode = body.value("split_mode", std::string("auto"));
         o.mtp = body.value("speculative", false);      // load the MTP draft block for speculative decoding
         o.dflash = body.value("dflash", true);         // ...or a DFlash 2 drafter beside the model, when there is one (0.9.11)

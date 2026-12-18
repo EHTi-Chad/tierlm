@@ -2089,10 +2089,11 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         size_t ram_budget = 0;
         if (opt.ram_budget_mb > 0) ram_budget = (size_t)opt.ram_budget_mb << 20;
         else if (free_ram) {
-            // (0.9.11: 3 GB or 25% of RAM, 12% from 40 GB up; 1.5 GB or 12% before, which on a 32 GB work PC with a browser, mail and
-            // the rest open left too little: Windows paged the model's RAM out and the PC stopped responding)
-            const double share = total_ram <= ((size_t)40 << 30) ? 0.25 : 0.12;   // (more RAM: 12% is already a lot)
-            const size_t margin = std::max((size_t)3 << 30, (size_t)(total_ram * share));
+            // The margin is for programs opened after the load: what's open now is already out of free_ram. 0.9.13: 3 GB or
+            // 12% of RAM (0.9.11 kept 25% up to 40 GB, after a 32 GB work PC with a browser and mail open was paged out with
+            // 1.5 GB kept; on a PC that runs models that left 7.8 GB of 31 unused and read 27 GB from a SATA drive instead).
+            // ram_keep_mb (the setup screen's "RAM to keep free") sets it by hand.
+            const size_t margin = opt.ram_keep_mb > 0 ? (size_t)opt.ram_keep_mb << 20 : std::max((size_t)3 << 30, (size_t)(total_ram * 0.12));
             // the KV cache and compute memory of the layers on the CPU come out of RAM too
             size_t kv_ram = 0;
             for (int il = 0; il < nl_all; ++il) kv_ram += kv_gpu[il] ? kv_part(il) : layer_mem(il);
