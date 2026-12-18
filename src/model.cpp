@@ -2953,7 +2953,8 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
                 if (t->type != GGML_TYPE_F32 || t->ne[0] != hp.nc_streams || t->ne[1] != hp.nc_streams) throw std::runtime_error(b + n + " isn't as expected");
                 return t;
             };
-            L.nc_ra = read3("hc_attn_read.weight"); L.nc_wa = read3("hc_attn_write.weight"); L.nc_ma = mix("hc_attn_mix.weight");
+            const bool draft = i >= hp.n_layer;                         // the MTP block: one stream, so no stream weights
+            if (!draft) { L.nc_ra = read3("hc_attn_read.weight"); L.nc_wa = read3("hc_attn_write.weight"); L.nc_ma = mix("hc_attn_mix.weight"); }
             L.attn_norm = T(b + "attn_norm.weight");
             if (L.recurrent) {
                 L.wq = T(b + "attn_q.weight"); L.wk = T(b + "attn_k.weight"); L.wv = T(b + "attn_v.weight");
@@ -2973,14 +2974,15 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
                 L.nc_ikn = T(b + "indexer.k_norm.weight"); L.nc_ikn_b = T(b + "indexer.k_norm.bias");
                 L.nc_iw = T(b + "indexer.proj.weight");
             }
-            const char f = hp.nc_ffn[i];
+            const char f = draft ? (T(b + "ffn_gate_inp.weight", false) ? 'E' : '-') : hp.nc_ffn[i];
             if (f) {
-                L.nc_rf = read3("hc_ffn_read.weight"); L.nc_wf = read3("hc_ffn_write.weight"); L.nc_mf = mix("hc_ffn_mix.weight");
+                if (!draft) { L.nc_rf = read3("hc_ffn_read.weight"); L.nc_wf = read3("hc_ffn_write.weight"); L.nc_mf = mix("hc_ffn_mix.weight"); }
                 L.ffn_norm = T(b + "ffn_norm.weight");
             }
             if (f == '-') { L.up = T(b + "ffn_up.weight"); L.down = T(b + "ffn_down.weight"); }
             if (f == 'E') {
-                L.nc_rm = read3("hc_moe_read.weight"); L.nc_short_norm = T(b + "ffn_pre_exp_norm.weight");
+                if (!draft) L.nc_rm = read3("hc_moe_read.weight");
+                L.nc_short_norm = T(b + "ffn_pre_exp_norm.weight", !draft);   // (the MTP block: its shortcut is its input)
                 L.router = T(b + "ffn_gate_inp.weight"); L.exp_probs_b = T(b + "exp_probs_b.bias", false);
                 L.lat_down = T(b + "ffn_latent_down.weight"); L.lat_up = T(b + "ffn_latent_up.weight");
                 L.routed_norm = T(b + "ffn_routed_norm.weight");
@@ -6666,7 +6668,7 @@ Model::Graph Model::build_mtp(int n_tok, int n_past, std::vector<uint8_t>* mem, 
         g.keep = ggml_new_tensor_2d(c, GGML_TYPE_F32, 1, n_tok);         ggml_set_input(g.keep);
     }
     g.h_in = ggml_new_tensor_2d(c, GGML_TYPE_F32, hp.hidden_width(), n_tok);  ggml_set_input(g.h_in);
-    if (flash_attn_) { g.mask = ggml_new_tensor_2d(c, GGML_TYPE_F16, n_kv, n_tok); ggml_set_input(g.mask); }
+    if (flash_attn_ || hp.nemochonk) { g.mask = ggml_new_tensor_2d(c, GGML_TYPE_F16, n_kv, n_tok); ggml_set_input(g.mask); }
     auto embed = [&] {                                            // the tokens' embeddings, images' words in their places
         ggml_tensor* e = ggml_get_rows(c, L.mtp_embd ? L.mtp_embd : tok_embd_, g.inp);
         return g.img ? ggml_add(c, ggml_mul(c, e, g.keep), g.img) : e;
@@ -6709,9 +6711,18 @@ Model::Graph Model::build_mtp(int n_tok, int n_past, std::vector<uint8_t>* mem, 
     ggml_tensor* hn = ggml_mul(c, ggml_rms_norm(c, g.h_in, hp.rms_eps), L.hnorm);
     ggml_tensor* x = ggml_mul_mat(c, L.eh_proj, ggml_concat(c, e, hn, 0));  // [n_embd, n_tok]
     ggml_tensor* h = ggml_mul(c, ggml_rms_norm(c, x, hp.rms_eps), L.attn_norm);
+    if (hp.nemochonk) {
+        // NemoChonk's MTP block: one stream; its sparse MQA, then its experts on the block's input (the shortcut,
+        // normed its own way) with the shared expert on the stream after the attention
+        ggml_tensor* sh = L.nc_short_norm ? ggml_mul(c, ggml_rms_norm(c, x, hp.rms_eps), L.nc_short_norm) : nullptr;
+        x = ggml_add(c, x, attn_nc(c, g, L, h, n_tok, n_past));
+        h = ggml_mul(c, ggml_rms_norm(c, x, hp.rms_eps), L.ffn_norm);
+        x = ggml_add(c, x, sh ? ffn_block(c, g, L, sh, n_tok, false, nullptr, h) : ffn_block(c, g, L, h, n_tok, false));
+    } else {
     x = ggml_add(c, x, attn_block(c, g, L, h, n_tok, n_past));
     h = ggml_mul(c, ggml_rms_norm(c, x, hp.rms_eps), L.ffn_norm);
     x = ggml_add(c, x, ffn_block(c, g, L, h, n_tok, false));
+    }
     x = ggml_mul(c, ggml_rms_norm(c, x, hp.rms_eps), L.head_norm ? L.head_norm : out_norm_);
     g.hidden = x; ggml_set_output(x);
     ggml_tensor* last = ggml_view_2d(c, x, hp.n_embd, 1, x->nb[1], (size_t)(n_tok - 1) * x->nb[1]);
@@ -6783,8 +6794,9 @@ std::vector<float> Model::mtp_eval(const int32_t* ids, const float* h, int n_tok
             pos[i] = r[0];
             if (g.mrope) { pos[n_tok + i] = r[1]; pos[2 * n_tok + i] = r[2]; }
         }
-        ggml_backend_tensor_set(g.cells, cells.data(), 0, sizeof(int32_t) * n_tok);
-        ggml_backend_tensor_set(g.pos, pos.data(), 0, sizeof(int32_t) * pos.size());
+        // (an input no step reads has no memory: NemoChonk's draft block uses no positions)
+        if (g.cells->buffer) ggml_backend_tensor_set(g.cells, cells.data(), 0, sizeof(int32_t) * n_tok);
+        if (g.pos->buffer) ggml_backend_tensor_set(g.pos, pos.data(), 0, sizeof(int32_t) * pos.size());
     }
     if (g.img) {                                                  // images: their words replace the embeddings
         std::vector<int32_t> tid(ids, ids + n_tok);
@@ -7238,7 +7250,7 @@ void Model::make_kv(int ctx, int n_seq) {
             continue;
         }
         if (i < hp.n_layer && hp.kv_src(i) >= 0) continue;           // Gemma 4: reads an earlier layer's cache (set below)
-        const int lhd = i < hp.n_layer ? hp.hd_at(i) : hd, lkv = i < hp.n_layer ? hp.kvh_at(i) : hp.n_head_kv;
+        const int lhd = i < hp.n_layer ? hp.hd_at(i) : hp.nemochonk ? hd + hp.nc_id : hd, lkv = i < hp.n_layer ? hp.kvh_at(i) : hp.n_head_kv;
         const int64_t rows = ringed(L) ? (int64_t)swa_R_ * n_seq : ctx;   // (sliding-window layers: their rings)
         auto& kvd = i < (int)kv_ram_.size() && kv_ram_[i] ? kv_t[G] : dst;   // (TIERLM_KV_RAM: keys and values in RAM)
         L.k_cache = ggml_new_tensor_3d(kvctx_, kv_type, lhd, lkv, rows);

@@ -68,6 +68,15 @@ for i, b in enumerate(BLOCKS):
                   "lat_up": r(E, LAT), "su": r(FS, E), "sd": r(E, FS)})
     P[i] = p
 
+# The MTP draft block (mtp.py): one stream; the embedding and the model's last normed hidden state, each normed, joined
+# and projected (eagle_linear); sparse MQA with its indexer; latent experts on the block's input (shortcut) and a shared
+# expert after the attention; a final norm; the model's output head.
+P["mtp"] = {"enorm": nw(E), "hnorm": nw(E), "eh": r(E, 2 * E), "attn_norm": nw(E), "ffn_norm": nw(E), "head_norm": nw(E),
+            "q": r(H * HD, E), "k": r(HD, E), "v": r(HD, E), "out": r(E, H * HD),
+            "iq_norm_w": nw(E), "iq_norm_b": r(E), "iq": r(IH * ID, E), "ik": r(ID, E), "ik_norm_w": nw(ID), "ik_norm_b": r(ID), "iw": r(IH, E),
+            "short_norm": nw(E), "router": r(NE, E), "rbias": r(NE) * 0.5, "lat_down": r(LAT, E), "eu": r(NE, FE, LAT),
+            "ed": r(NE, LAT, FE), "routed_norm": nw(LAT), "lat_up": r(E, LAT), "su": r(FS, E), "sd": r(E, FS)}
+
 sigmoid = lambda x: 1 / (1 + np.exp(-x))
 
 # ---- writing the file as the converter does ----
@@ -139,6 +148,33 @@ def write_gguf(path=None, tok=None):        # tok: a real file's tokenizer.* set
         n = len(tok["tokenizer.ggml.tokens"])
         T["token_embd.weight"] = np.random.default_rng(3).standard_normal((n, E)).astype(np.float32) * 0.2
         T["output.weight"] = np.random.default_rng(4).standard_normal((n, E)).astype(np.float32) * 0.2
+    for name, t in T.items(): w.add_tensor(name, np.ascontiguousarray(t, dtype=np.float32))
+    w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
+    return path
+
+def write_mtp(main_path):              # "mtp-<model>.gguf" beside the model, as Unsloth's: block L only, nextn_predict_layers 1
+    p, n = P["mtp"], f"blk.{L}."
+    T = {"token_embd.weight": P["embed"], "output.weight": P["head"],
+         n + "nextn.eh_proj.weight": p["eh"], n + "nextn.enorm.weight": p["enorm"], n + "nextn.hnorm.weight": p["hnorm"],
+         n + "nextn.shared_head_norm.weight": p["head_norm"], n + "attn_norm.weight": p["attn_norm"], n + "ffn_norm.weight": p["ffn_norm"],
+         n + "attn_q.weight": p["q"], n + "attn_k.weight": p["k"], n + "attn_v.weight": p["v"], n + "attn_output.weight": p["out"],
+         n + "indexer.q_norm.weight": p["iq_norm_w"], n + "indexer.q_norm.bias": p["iq_norm_b"], n + "indexer.attn_q_b.weight": p["iq"],
+         n + "indexer.attn_k.weight": p["ik"], n + "indexer.k_norm.weight": p["ik_norm_w"], n + "indexer.k_norm.bias": p["ik_norm_b"],
+         n + "indexer.proj.weight": p["iw"], n + "ffn_pre_exp_norm.weight": p["short_norm"], n + "ffn_gate_inp.weight": p["router"],
+         n + "exp_probs_b.bias": p["rbias"], n + "ffn_latent_down.weight": p["lat_down"], n + "ffn_up_exps.weight": p["eu"],
+         n + "ffn_down_exps.weight": p["ed"], n + "ffn_routed_norm.weight": p["routed_norm"], n + "ffn_latent_up.weight": p["lat_up"],
+         n + "ffn_up_shexp.weight": p["su"], n + "ffn_down_shexp.weight": p["sd"]}
+    path = os.path.join(os.path.dirname(main_path), "mtp-" + os.path.basename(main_path))
+    arch = "nemochonk"
+    w = gguf.GGUFWriter(path, arch)
+    w.add_block_count(L + 1); w.add_context_length(CTX); w.add_embedding_length(E); w.add_vocab_size(V)
+    w.add_uint32(f"{arch}.nextn_predict_layers", 1)
+    w.add_head_count(H); w.add_array(f"{arch}.attention.head_count_kv", [0] * L + [1])
+    w.add_key_length(HD); w.add_value_length(HD); w.add_layer_norm_rms_eps(EPS); w.add_layer_norm_eps(LN_EPS)
+    w.add_expert_count(NE); w.add_expert_used_count(NU); w.add_expert_shared_count(1)
+    w.add_array(f"{arch}.expert_feed_forward_length", [0] * L + [FE])
+    w.add_uint32(f"{arch}.attention.indexer.head_count", IH); w.add_uint32(f"{arch}.attention.indexer.key_length", ID)
+    w.add_uint32(f"{arch}.attention.indexer.top_k", TOPK)
     for name, t in T.items(): w.add_tensor(name, np.ascontiguousarray(t, dtype=np.float32))
     w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
     return path
@@ -217,7 +253,7 @@ def latent_moe(p, short_normed, i=-1):             # moe.py: router and down pro
             routed[t] += we * (relu2c(lat[t] @ p["eu"][e].T) @ p["ed"][e].T)
     return rms(routed, p["routed_norm"]) @ p["lat_up"].T
 
-def reference(ids):
+def reference(ids, hidden=False):
     PICKS.clear(); PICKED.clear(); GAPS.clear()
     x = P["embed"][ids].astype(np.float64)
     streams = np.stack([x] * NS)                   # model.py: the embedding repeated into each stream
@@ -235,7 +271,18 @@ def reference(ids):
                 upd = latent_moe(p, short, i) + relu2c(ffn_in @ p["su"].T) @ p["sd"].T
             streams = wide_write(streams, upd, p["ffn_write"], p["ffn_ret"])
     h = wide_read(streams, P["head_read"], P["norm"])
-    return h[-1] @ P["head"].T
+    return (h[-1] @ P["head"].T, h) if hidden else h[-1] @ P["head"].T
+
+def mtp_reference(ids):              # the draft block at every position t: the token at t, the model's state at t - 1 (0 at t = 0)
+    _, Hs = reference(ids, hidden=True)
+    p = P["mtp"]
+    hin = np.concatenate([np.zeros((1, E)), Hs[:-1]])
+    x = np.concatenate([rms(P["embed"][ids].astype(np.float64), p["enorm"]), rms(hin, p["hnorm"])], axis=1) @ p["eh"].T
+    sh = rms(x, p["short_norm"])
+    x = x + sparse_mqa(p, rms(x, p["attn_norm"]))
+    fh = rms(x, p["ffn_norm"])
+    x = x + latent_moe(p, sh) + relu2c(fh @ p["su"].T) @ p["sd"].T
+    return rms(x, p["head_norm"])[-1] @ P["head"].T
 
 def selftest():
     # the converted file reproduces the reference's own weights where it changed their layout
@@ -304,5 +351,31 @@ if __name__ == "__main__":
         m = max(worst.values()); passed = m < tol and all_top; ok &= passed
         print(f"nemochonk {label:7s}: worst relative diff {m:.1e} (limit {tol:.0e}; " +
               ", ".join(f"{k} {v:.1e}" for k, v in worst.items()) + f"), top token matches: {all_top}  ->  {'ok' if passed else 'FAIL'}")
+    # The MTP draft block from its separate file: its predictions at every position (whole, and one at a time), and greedy
+    # output with speculation the same as without
+    write_mtp(path)
+    for label, env, tol in (("exact", exact, 1e-4), ("normal", {}, 6e-2)):
+        w_, top = 0.0, True
+        for mode in (["--mtp"], ["--mtp-step"]):
+            for ids in ([5], [1, 2, 3], [7, 42, 91, 0, 13, 13, 64, 8, 21, 55], long_ids):
+                want = mtp_reference(np.array(ids))
+                run = subprocess.run([exe, path, *mode, *map(str, ids)], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                     env={**os.environ, **env})
+                if run.returncode != 0: sys.exit(f"tierlm-logits {mode[0]} failed: {run.stderr.strip()[-800:]}")
+                got = np.array([float(v) for v in run.stdout.split()])
+                w_ = max(w_, float(np.abs(got - want).max() / np.abs(want).max()))
+                top &= bool(got.argmax() == want.argmax())
+        passed = w_ < tol and top; ok &= passed
+        print(f"nemochonk mtp {label:7s}: worst relative diff {w_:.1e} (limit {tol:.0e}), top token matches: {top}  ->  {'ok' if passed else 'FAIL'}")
+        def gen(mode, extra=None):
+            run = subprocess.run([exe, path, mode, "40", "5", "9", "13"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                 env={**os.environ, **env, **(extra or {})})
+            if run.returncode != 0: sys.exit(f"tierlm-logits {mode} failed: {run.stderr.strip()[-800:]}")
+            return run.stdout.split()
+        plain = gen("--gen")
+        same = all(gen("--gen-spec", x) == plain for x in ({}, {"TIERLM_DRAFT_SCRIPT": ",".join(plain), "TIERLM_DRAFT_CORRUPT": "3"},
+                                                           {"TIERLM_DRAFT_N": "6", "TIERLM_DRAFT_SCRIPT": ",".join(plain), "TIERLM_DRAFT_CORRUPT": "5"}))
+        ok &= same
+        print(f"nemochonk mtp {label:7s}: greedy output with speculation {'identical' if same else 'DIFFERENT'}  ->  {'ok' if same else 'FAIL'}")
     print("PASS" if ok else "FAIL")
     sys.exit(0 if ok else 1)

@@ -1162,7 +1162,8 @@ json describe_model(const std::string& path, bool header_only = false) {
     int64_t kv_layers = layers;
     // A multi-token-prediction (MTP) draft block, in the file or in a separate "mtp-" file next to it, makes
     // speculative decoding possible. A file that holds only a draft block is an add-on, not a model.
-    const bool mtp_arch = arch == "qwen35" || arch == "qwen35moe" || arch == "qwen3next" || arch == "qwen4exp" || arch == "sensenova_loop";
+    const bool mtp_arch = arch == "qwen35" || arch == "qwen35moe" || arch == "qwen3next" || arch == "qwen4exp" || arch == "sensenova_loop" ||
+                          arch == "nemochonk";
     bool has_layer0 = false;                             // any layer-0 tensor (Flash-Next's layers have no attn_norm)
     for (int64_t k = 0; k < gguf_get_n_tensors(g) && !has_layer0; ++k) has_layer0 = std::strncmp(gguf_get_tensor_name(g, k), "blk.0.", 6) == 0;
     const bool draft_only = u32(arch + ".nextn_predict_layers") > 0 && !has_layer0;
@@ -1190,7 +1191,7 @@ json describe_model(const std::string& path, bool header_only = false) {
         kv_layers = layers / interval;
         j["hybrid"] = true;
     }
-    if (arch == "nemotron_h_moe") {                       // only its few attention blocks keep keys and values
+    if (arch == "nemotron_h_moe" || arch == "nemochonk") {   // only its few attention blocks keep keys and values
         int64_t nz = 0;
         u32(arch + ".attention.head_count_kv", &nz);
         kv_layers = nz;
