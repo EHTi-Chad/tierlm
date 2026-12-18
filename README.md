@@ -79,6 +79,8 @@ Thinking off, measured on finished replies of up to 500 tokens of C++. Next for 
   to 100% of the time. Now they're drawn when there is something new: once a second idle, about 19 times a second
   while the model writes (14% of the thread), and not at all off screen. It matters on a PC whose cores all compute
   the model's experts.
+- **"Change length…" always answers**: clicked while the model was writing, the button under Context did nothing
+  until the reply ended, and any problem was shown where the page hid it again. It now says what's in the way.
 - **GGUF models as a tree**: a List / Tree switch on the setup screen. Tree groups the models by who made them,
   then the model, then its quants (largest first), each level folding open; picking a quant shows its size, kind,
   layers, context and whether it has vision, an MTP draft layer or a DFlash 2 drafter beside it. Which view, and
