@@ -145,9 +145,13 @@ inline std::string prompt(const json& messages, const ojson& tools, int think, c
 //   - a tool result as its own "tool" turn, a newline after its text. Results that follow one reply are put in the
 //     order of that reply's calls when every one names a call of it (tool_call_id); else left as they came;
 //   - the reply starts "<think>", closed at once ("<think></think>") when the effort is off.
+// Two revisions of its template write this same layout: the first ("'<think>' + reasoning + '</think>' + content")
+// and a later one with an enable_thinking switch beside the effort, its assistant turn written in two parts
+// ("'<|im_start|>assistant\n<think>'", then "reasoning + '</think>'"); NVIDIA's NVFP4 file carries the later one.
 inline bool is_qwen4(const std::string& ct) {
-    return ct.find("<|im_start|>") != std::string::npos && ct.find("'Reasoning effort is set to ' + effort") != std::string::npos &&
-           ct.find("'<think>' + reasoning + '</think>' + content") != std::string::npos;
+    if (ct.find("<|im_start|>") == std::string::npos || ct.find("'Reasoning effort is set to ' + effort") == std::string::npos) return false;
+    return ct.find("'<think>' + reasoning + '</think>' + content") != std::string::npos ||
+           (ct.find("'<|im_start|>assistant\\n<think>'") != std::string::npos && ct.find("reasoning + '</think>'") != std::string::npos);
 }
 
 // effort: "xhigh", "high", "low" or "off" (anything else: high, the model's default)
