@@ -1,5 +1,6 @@
 #pragma once
 #include <chrono>
+#include "moe_worker.h"
 #include "mapped_file.h"
 #include "ssd_keep.h"
 #include "dflash.h"
@@ -563,6 +564,8 @@ private:
         struct ggml_cgraph* gf = nullptr;
         ggml_tensor *inp = nullptr, *pos = nullptr, *mask = nullptr, *logits = nullptr;
         bool kept = false;                       // belongs to a kept plan (see Plan): not freed after its step
+        std::shared_ptr<MoeJobs> moe_jobs;       // (0.9.13) the mailbox jobs of its split layers (see moe_worker.h)
+        bool mb_ok = false;                      // (0.9.13) its expert layers may go through their mailboxes
         ggml_tensor *img = nullptr, *keep = nullptr;   // images: image words [n_embd, n_tok], 1 for text tokens [1, n_tok]
         bool mrope = false;                      // pos holds 4 x n_tok 3-part positions
         ggml_tensor *hidden = nullptr;           // final-norm hidden states of every position (for the MTP head)
@@ -649,6 +652,7 @@ private:
         std::vector<LivePart> parts;
         ggml_tensor *map_hot = nullptr, *map_cold = nullptr, *mask = nullptr;
         ggml_tensor *map_hot_g = nullptr, *hot_bias_g = nullptr;   // (their VRAM copies, see Layer)
+        ggml_tensor *hot_mask_g = nullptr;
     };
     std::vector<LiveLayer> live_;
     mutable LiveStats live_stats_;
@@ -741,6 +745,8 @@ private:
         // set_hot_only: the same in VRAM, so a step with only the VRAM experts doesn't visit the CPU: map_hot, and
         // a bias on the router's choice (0 in VRAM, -1e9 not), so the picks are the best of those in VRAM.
         ggml_tensor *map_hot_g = nullptr, *hot_bias_g = nullptr;
+        ggml_tensor *hot_mask_g = nullptr;       // (0.9.13) hot_mask's VRAM copy, for the mailbox path (see moe_worker.h)
+        ggml_moe_mailbox* mb = nullptr;          // (0.9.13) its mailbox: the RAM experts on the CPU worker, the graph unsplit
         bool cold_mapped = false;                // the RAM part is the file's whole expert tensor (see load: RAM short)
         int stream_turn = -1;                    // streamed prompt batches: 0 when this layer is streamed (see Stream::visits)
         ggml_tensor *up_s = nullptr, *gate_s = nullptr, *down_s = nullptr, *gate_inp_s = nullptr;   // shared expert
@@ -1012,6 +1018,17 @@ private:
     bool overlap_ = true;                                          // CPU and GPU at once on split expert layers
     int loop_draft_ = 0;                                           // set_loop_draft: passes a guess runs (0: all)
     bool hot_only_ = false;                                        // set_hot_only: only the experts in VRAM
+    // (0.9.13) The MoE mailbox (moe_worker.h): split layers' RAM experts on a worker thread, posted to and awaited from
+    // within one GPU graph. mb_on_: on for steps of up to mb_max_tok_ tokens (TIERLM_MAILBOX=0: off); mb_test_: tests,
+    // every MoE layer's experts through the worker on the CPU alone (TIERLM_MAILBOX_TEST=1).
+    bool mb_on_ = false, mb_test_ = false;
+    int mb_max_tok_ = 8;
+    std::unique_ptr<MoeWorker> mb_worker_;
+    ggml_backend_t mb_cpu_ = nullptr;            // (the worker's own CPU engine)
+    void* (*mb_alloc_)(size_t) = nullptr;
+    void (*mb_free_)(void*) = nullptr;
+    std::vector<void*> mb_mem_;
+    void mb_setup();
     int draft_pos_ = -1;                                           // draft_mark: where the conversation was
     std::vector<std::pair<ggml_tensor*, ggml_tensor*>> draft_keep_; // (a running memory, its copy)
     std::vector<int> draft_pass_;                                  // (the loop pass each belongs to: 0 outside a loop)

@@ -30,6 +30,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <mutex>
+#include <new>
 #include <thread>
 
 // (0.9.12) ggml's CUDA engine, built for NVIDIA ("CUDA0") or for AMD with ROCm/HIP ("ROCm0"): the same code, so the
@@ -116,6 +117,7 @@ uint64_t Model::ram_table_bytes() const {
 
 Model::~Model() {
     release_pending();
+    mb_worker_.reset();                                         // (before the mailboxes it reads)
     ssd_keep_.reset();                                          // (its locked pages are in maps_)
     if (stream_.copy) ggml_backend_synchronize(stream_.copy);
     for (auto* e : stream_.ev) if (e) ggml_backend_event_free(e);
@@ -150,8 +152,65 @@ Model::~Model() {
     if (pack_views_) ggml_free(pack_views_);
     if (join_ctx_) ggml_free(join_ctx_);
     if (wctx_) ggml_free(wctx_);
+    reuse_.moe_jobs.reset(); check_.g.moe_jobs.reset();
+    for (void* p : mb_mem_) { if (mb_free_) mb_free_(p); else ::operator delete(p, std::align_val_t(256)); }
+    if (mb_cpu_) { forget_cpu_backend(mb_cpu_); ggml_backend_free(mb_cpu_); }
     for (auto* b : gpus_) if (b && b != cpu_) ggml_backend_free(b);
     if (cpu_) { forget_cpu_backend(cpu_); ggml_backend_free(cpu_); }
+}
+
+// (0.9.13) The MoE mailbox (see moe_worker.h and Model::mb_on_): a mailbox for each layer whose experts it can take.
+// For now on with TIERLM_MAILBOX=1 (one CUDA or ROCm GPU); TIERLM_MAILBOX_TEST=1 (CPU only, tests): every MoE layer's
+// experts go through the worker.
+void Model::mb_setup() {
+    const char* on = std::getenv("TIERLM_MAILBOX");
+    const char* te = std::getenv("TIERLM_MAILBOX_TEST");
+    mb_test_ = te && std::atoi(te) > 0 && main_ == cpu_;
+    mb_on_ = mb_test_ || (on && std::atoi(on) > 0);
+    if (!mb_on_) return;
+    if (const char* e = std::getenv("TIERLM_MAILBOX_MAX_TOK")) mb_max_tok_ = std::clamp(std::atoi(e), 1, 64);
+    const Hparams& hp = hp_;
+    if (!mb_test_) {
+        ggml_backend_dev_t dev = gpus_.size() == 1 ? ggml_backend_get_device(gpus_[0]) : nullptr;
+        ggml_backend_reg_t reg = dev && cuda_like(ggml_backend_name(gpus_[0])) ? ggml_backend_dev_backend_reg(dev) : nullptr;
+        if (reg) {
+            mb_alloc_ = (void* (*)(size_t))ggml_backend_reg_get_proc_address(reg, "ggml_backend_moe_mailbox_alloc");
+            mb_free_ = (void (*)(void*))ggml_backend_reg_get_proc_address(reg, "ggml_backend_moe_mailbox_free");
+        }
+        if (!mb_alloc_ || !mb_free_) {
+            std::fprintf(stderr, "mailbox: not available here (one CUDA or ROCm GPU only)\n");
+            mb_on_ = false; mb_alloc_ = nullptr; mb_free_ = nullptr;
+            return;
+        }
+    }
+    // Not (yet) for: the experts' biases (gpt-oss), their scales (NVFP4 files), Inkling 2's capped experts and loop
+    int n = 0;
+    for (Layer& L : layers_) {
+        const bool split = L.map_hot_g && L.hot_mask_g && L.down_xc && L.down_xh;
+        const bool whole = mb_test_ && L.down_x && !L.map_hot;
+        if (!split && !whole) continue;
+        if (L.gate_xb || L.up_xb || L.down_xb || L.x_scale_gu || L.x_scale_gate || L.x_scale_up || hp.situ_beta > 0 || hp.ink ||
+            hp.looped() || (hp.dsv4 && hp.d4_clamp[L.index] > 0))
+            continue;
+        const ggml_tensor* in_t = split ? (L.gate_up_xc ? L.gate_up_xc : L.up_xc) : (L.gate_up_x ? L.gate_up_x : L.up_x);
+        const ggml_tensor* dn_t = split ? L.down_xc : L.down_x;
+        if (!in_t || !dn_t) continue;
+        const int nu = hp.n_used_at(L.index), xd = (int)in_t->ne[0], od = (int)dn_t->ne[1];
+        const size_t sz = ggml_moe_mailbox_size(nu, mb_max_tok_, xd, od);
+        void* p = mb_alloc_ ? mb_alloc_(sz) : ::operator new(sz, std::align_val_t(256));
+        if (!p) continue;
+        if (!mb_alloc_) std::memset(p, 0, sz);
+        auto* mb = (ggml_moe_mailbox*)p;
+        mb->n_used = nu; mb->x_dim = xd; mb->out_dim = od; mb->max_tok = mb_max_tok_;
+        mb_mem_.push_back(p);
+        L.mb = mb;
+        ++n;
+    }
+    if (!n) { mb_on_ = false; return; }
+    mb_cpu_ = cpu_backend_init();
+    mb_worker_ = std::make_unique<MoeWorker>(mb_cpu_);
+    std::fprintf(stderr, "mailbox: %d expert layers through the CPU worker (steps of up to %d tokens)%s\n", n, mb_max_tok_,
+                 mb_test_ ? " (test: all experts)" : "");
 }
 
 // A DFlash drafter for this model (0.9.11): a folder holding config.json (with a "dflash_config") and
@@ -1813,7 +1872,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     // the RAM part and a whole copy goes into VRAM for the VRAM part, both looked up with the router's own ids.)
     struct HotLayer { std::vector<int> ids; std::vector<HotSplit> parts; std::vector<std::pair<ggml_tensor*, ggml_tensor*>> bias;
                       ggml_tensor *map_hot = nullptr, *map_cold = nullptr, *mask = nullptr;
-                      ggml_tensor *map_hot_g = nullptr, *hot_bias_g = nullptr;
+                      ggml_tensor *map_hot_g = nullptr, *hot_bias_g = nullptr, *hot_mask_g = nullptr;
                       bool cold_mapped = false; };
     std::map<int, HotLayer> hot_layers;
     const int E = hp.n_expert;
@@ -1980,7 +2039,8 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
                 on_cpu.push_back(hl.map_hot); on_cpu.push_back(hl.map_cold); on_cpu.push_back(hl.mask);
                 hl.map_hot_g = ggml_new_tensor_2d(m->wctx_, GGML_TYPE_I32, 1, E);   ggml_set_name(hl.map_hot_g, (b + "map_hot_g").c_str());
                 hl.hot_bias_g = ggml_new_tensor_2d(m->wctx_, GGML_TYPE_F32, E, 1);  ggml_set_name(hl.hot_bias_g, (b + "hot_bias_g").c_str());
-                on_gpu.push_back(hl.map_hot_g); on_gpu.push_back(hl.hot_bias_g);
+                hl.hot_mask_g = ggml_new_tensor_2d(m->wctx_, GGML_TYPE_F32, 1, E);  ggml_set_name(hl.hot_mask_g, (b + "hot_mask_g").c_str());
+                on_gpu.push_back(hl.map_hot_g); on_gpu.push_back(hl.hot_bias_g); on_gpu.push_back(hl.hot_mask_g);
                 continue;
             }
             size_t need = gr.bytes + (by_layer && gr.prio == 2 && gr.layer >= 0 && gr.layer < nl_all ? card_mem(gr.layer) : 0);
@@ -2576,6 +2636,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         for (int e = 0; e < E; ++e) hb[e] = is_hot[e] ? 0.0f : -1e9f;
         ggml_backend_tensor_set(hl.map_hot_g, mh.data(), 0, ggml_nbytes(hl.map_hot_g));
         ggml_backend_tensor_set(hl.hot_bias_g, hb.data(), 0, ggml_nbytes(hl.hot_bias_g));
+        if (hl.hot_mask_g) ggml_backend_tensor_set(hl.hot_mask_g, mk.data(), 0, ggml_nbytes(hl.hot_mask_g));
     }
     size_t total_bytes = 0, done_bytes = 0, next_report = 0;
     for (const Source& s : sources) if ((s.t->buffer && !ssd_set.count(s.t)) || split_of.count(s.t)) total_bytes += ggml_nbytes(s.t);
@@ -2787,7 +2848,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
             else if (nm.find("ffn_down_exps") != std::string::npos) L.down_xbh = vram;
         }
         L.map_hot = it->second.map_hot; L.map_cold = it->second.map_cold; L.hot_mask = it->second.mask;
-        L.map_hot_g = it->second.map_hot_g; L.hot_bias_g = it->second.hot_bias_g;
+        L.map_hot_g = it->second.map_hot_g; L.hot_bias_g = it->second.hot_bias_g; L.hot_mask_g = it->second.hot_mask_g;
         L.cold_mapped = it->second.cold_mapped;
         if (live && !it->second.cold_mapped) {                        // the starting set; adapt_hot moves experts from here
             LiveLayer ll;
@@ -2806,7 +2867,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
             for (int e = 0; e < E; ++e) ll.score[e] = mx > 0 ? 3.0f * usage[(size_t)i * E + e] / mx : 0.0f;
             for (const HotSplit& sp : it->second.parts) ll.parts.push_back({sp.hot, sp.cold});
             ll.map_hot = it->second.map_hot; ll.map_cold = it->second.map_cold; ll.mask = it->second.mask;
-            ll.map_hot_g = it->second.map_hot_g; ll.hot_bias_g = it->second.hot_bias_g;
+            ll.map_hot_g = it->second.map_hot_g; ll.hot_bias_g = it->second.hot_bias_g; ll.hot_mask_g = it->second.hot_mask_g;
             m->live_.push_back(std::move(ll));
         }
     };
@@ -3429,6 +3490,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     // (TIERLM_OVERLAP=2, for tests: the same graph, but each step still waits for the one before)
     { const char* e = std::getenv("TIERLM_OVERLAP"); m->overlap_ = !(e && !std::strcmp(e, "0")); }
     if (const char* e = std::getenv("TIERLM_COLD_SKIP")) m->cold_skip_ = std::max(0.0f, (float)std::atof(e));
+    m->mb_setup();
     ggml_backend_sched_set_overlap(m->sched_, m->overlap_ && !(std::getenv("TIERLM_OVERLAP") && !std::strcmp(std::getenv("TIERLM_OVERLAP"), "2")));
     m->graph_mem_size_ = ggml_tensor_overhead() * m->graph_size_ + ggml_graph_overhead_custom(m->graph_size_, false);
 
@@ -4953,7 +5015,72 @@ ggml_tensor* Model::ffn_block(ggml_context* c, Graph& g, const Layer& L, ggml_te
         // RAM experts would be in VRAM at once: 7.9 GB of working memory on an 8 GB RTX 3070 Laptop with the busiest
         // experts in VRAM, 6.1 GB with all experts in RAM. Layers outside the loop are read once and handed over as usual.
         const bool in_loop = hp.looped() && L.index >= hp.loop_lo && L.index < hp.loop_hi;
-        if (L.map_hot) {
+        // (0.9.13) The mailbox (see moe_worker.h): the GPU posts the layer's input, picks and weights to pinned host
+        // memory and goes on with the VRAM experts and the shared expert; the CPU worker computes the RAM picks with its
+        // own small graph (the same experts() as here, so the same sums) and the GPU picks up their sum when it needs it.
+        // No split of the graph, no copies through the scheduler. The worker's graph is made first: if it can't be,
+        // the layer goes the usual way.
+        auto mailbox = [&](bool split) -> ggml_tensor* {
+            ggml_moe_mailbox* mb = L.mb;
+            const int od = (int)(split ? L.down_xc : L.down_x)->ne[1];
+            if (XW != mb->x_dim || NU != mb->n_used || od != mb->out_dim || n_tok > mb->max_tok) return nullptr;
+            if (!g.moe_jobs) g.moe_jobs = std::make_shared<MoeJobs>();
+            MoeJob j;
+            j.mb = mb; j.n_tok = n_tok; j.n_used = NU; j.out_dim = od;
+            j.ids.assign((size_t)NU * n_tok, -1);
+            if (split) {
+                const int32_t u = L.cold_mapped ? -(int32_t)L.down_xc->ne[2] : (int32_t)L.down_xc->ne[2];
+                j.map_cold = (const int32_t*)L.map_cold->data;
+                j.none = u > 0 ? u - 1 : -u;
+            }
+            ggml_init_params ip{ ggml_tensor_overhead() * 256 + ggml_graph_overhead_custom(512, false), nullptr, true };
+            j.ctx = ggml_init(ip);
+            if (!j.ctx) return nullptr;
+            char* base = (char*)mb;
+            ggml_tensor* xt = ggml_new_tensor_3d(j.ctx, GGML_TYPE_F32, XW, 1, n_tok);
+            xt->data = base + ggml_moe_mailbox_x_off(NU, mb->max_tok);
+            ggml_tensor* wt = ggml_new_tensor_3d(j.ctx, GGML_TYPE_F32, 1, NU, n_tok);
+            wt->data = base + ggml_moe_mailbox_w_off(NU, mb->max_tok);
+            ggml_tensor* it = ggml_new_tensor_2d(j.ctx, GGML_TYPE_I32, NU, n_tok);
+            it->data = j.ids.data();
+            ggml_context* const c0 = c;
+            ggml_tensor* const x0 = xin;
+            c = j.ctx; xin = xt;
+            ggml_tensor* out = split ? experts(L.gate_up_xc, L.gate_xc, L.up_xc, L.down_xc, it, wt)
+                                     : experts(L.gate_up_x, L.gate_x, L.up_x, L.down_x, it, wt);
+            if (out->view_src || !ggml_is_contiguous(out)) out = ggml_cont(c, out);
+            c = c0; xin = x0;
+            ggml_set_output(out);
+            j.gf = ggml_new_graph_custom(j.ctx, 512, false);
+            ggml_build_forward_expand(j.gf, out);
+            j.galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(mb_cpu_));
+            if (!j.galloc || !ggml_gallocr_alloc_graph(j.galloc, j.gf)) {
+                if (j.galloc) ggml_gallocr_free(j.galloc);
+                ggml_free(j.ctx);
+                return nullptr;
+            }
+            j.ids_t = it; j.out_t = out;
+            g.moe_jobs->jobs.push_back(std::move(j));
+            // the GPU's side
+            ggml_tensor* x2  = ggml_is_contiguous(hx) ? ggml_reshape_2d(c, hx, XW, n_tok) : ggml_cont_2d(c, hx, XW, n_tok);
+            ggml_tensor* ids = ggml_is_contiguous(sel) ? sel : ggml_cont(c, sel);
+            ggml_tensor* wc  = ggml_is_contiguous(w) ? w : ggml_cont(c, w);
+            ggml_tensor* post = ggml_moe_post(c, x2, ids, wc, split ? L.map_hot_g : nullptr, split ? (int)L.down_xh->ne[2] : 1, mb);
+            ggml_build_forward_expand(g.gf, post);
+            ggml_tensor* hot = nullptr;
+            if (split) {
+                ggml_tensor* msk = ggml_reshape_3d(c, ggml_get_rows(c, L.hot_mask_g, sel1d()), 1, NU, n_tok);
+                hot = experts(L.gate_up_xh, L.gate_xh, L.up_xh, L.down_xh, post, ggml_mul(c, w, msk));
+                ggml_build_forward_expand(g.gf, hot);
+            }
+            if (L.up_s) { sh_early = shared_expert(); ggml_build_forward_expand(g.gf, sh_early); }
+            ggml_tensor* cold = ggml_moe_wait(c, post, od, mb);
+            return hot ? ggml_add(c, cold, hot) : cold;                  // (cold first, as below)
+        };
+        ggml_tensor* via_mb = L.mb && g.mb_ok ? mailbox(L.map_hot != nullptr) : nullptr;
+        if (via_mb) {
+            moe = via_mb;
+        } else if (L.map_hot) {
             // Hot-expert split: each pick is computed by the part that holds it (VRAM or RAM); in the other part it
             // goes to the all-zero expert with weight 0, so it adds nothing. The sum is the same as unsplit.
             // Looked up for the whole ranking (contiguous), then the top n_used rows are used, like sel.
@@ -5312,6 +5439,7 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
     ggml_init_params ip{ gm.size(), gm.data(), /*no_alloc=*/true };
     ggml_context* c = g.ctx = ggml_init(ip);
     g.n_tok = n_tok;
+    g.mb_ok = mb_on_ && mb_worker_ && n_tok <= mb_max_tok_ && !hot_only_;   // (see ffn_block: the mailbox)
     g.gf = ggml_new_graph_custom(c, graph_size_, false);
 
     g.inp = ggml_new_tensor_1d(c, GGML_TYPE_I32, n_tok);
@@ -8065,7 +8193,24 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
             return true;
         }, &scb);
     }
+    // (0.9.13) the mailbox: the worker answers this graph's posts, in order (see moe_worker.h)
+    const bool mb_run = mb_worker_ && g.moe_jobs && !g.moe_jobs->jobs.empty();
+    if (mb_run) {
+        set_n_threads(mb_cpu_, n_threads);
+        mb_worker_->begin(g.moe_jobs.get());
+    }
     const bool computed = ggml_backend_sched_graph_compute(sc, g.gf) == GGML_STATUS_SUCCESS;
+    if (mb_run) {
+        if (computed) ggml_backend_sched_synchronize(sc);
+        if (!mb_worker_->end(!computed) && computed) {
+            std::fprintf(stderr, "mailbox: the CPU worker didn't answer in time: off from now on\n");
+            mb_on_ = false;
+            stream_on_ = false;
+            if (!plan && !reuse) ggml_free(g.ctx);
+            drop_plans();
+            throw std::runtime_error("the experts' CPU worker didn't answer (the mailbox is now off: try again)");
+        }
+    }
     if (streaming) {
         ggml_backend_sched_set_eval_callback(sc, nullptr, nullptr);
         ggml_backend_synchronize(stream_.copy);
@@ -8410,22 +8555,33 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
                 // entries are staged where they stay put until the wait at the end.
                 const bool queue = gpu && ll.map_hot_g->buffer && ll.hot_bias_g->buffer &&
                                    ggml_backend_buffer_get_type(ll.map_hot_g->buffer) == ggml_backend_get_default_buffer_type(gpu) &&
-                                   ggml_backend_buffer_get_type(ll.hot_bias_g->buffer) == ggml_backend_get_default_buffer_type(gpu);
+                                   ggml_backend_buffer_get_type(ll.hot_bias_g->buffer) == ggml_backend_get_default_buffer_type(gpu) &&
+                                   (!ll.hot_mask_g || (ll.hot_mask_g->buffer &&
+                                    ggml_backend_buffer_get_type(ll.hot_mask_g->buffer) == ggml_backend_get_default_buffer_type(gpu)));
                 if (queue) {
-                    if (map_stage_.size() + 4 > map_stage_.capacity()) { ggml_backend_synchronize(gpu); map_stage_.clear(); }
-                    uint32_t v[4];
+                    if (map_stage_.size() + 6 > map_stage_.capacity()) { ggml_backend_synchronize(gpu); map_stage_.clear(); }
+                    uint32_t v[6];
                     std::memcpy(&v[0], &h_in, 4); std::memcpy(&v[1], &h_out, 4); std::memcpy(&v[2], &b_in, 4); std::memcpy(&v[3], &b_out, 4);
+                    std::memcpy(&v[4], &m_in, 4); std::memcpy(&v[5], &m_out, 4);
                     const size_t at = map_stage_.size();
-                    map_stage_.insert(map_stage_.end(), v, v + 4);                // (capacity reserved: never moves)
+                    map_stage_.insert(map_stage_.end(), v, v + 6);                // (capacity reserved: never moves)
                     ggml_backend_tensor_set_async(gpu, ll.map_hot_g, &map_stage_[at], sizeof(int32_t) * in, sizeof(int32_t));
                     ggml_backend_tensor_set_async(gpu, ll.map_hot_g, &map_stage_[at + 1], sizeof(int32_t) * out, sizeof(int32_t));
                     ggml_backend_tensor_set_async(gpu, ll.hot_bias_g, &map_stage_[at + 2], sizeof(float) * in, sizeof(float));
                     ggml_backend_tensor_set_async(gpu, ll.hot_bias_g, &map_stage_[at + 3], sizeof(float) * out, sizeof(float));
+                    if (ll.hot_mask_g) {
+                        ggml_backend_tensor_set_async(gpu, ll.hot_mask_g, &map_stage_[at + 4], sizeof(float) * in, sizeof(float));
+                        ggml_backend_tensor_set_async(gpu, ll.hot_mask_g, &map_stage_[at + 5], sizeof(float) * out, sizeof(float));
+                    }
                 } else {
                     ggml_backend_tensor_set(ll.map_hot_g, &h_in, sizeof(int32_t) * in, sizeof(int32_t));
                     ggml_backend_tensor_set(ll.map_hot_g, &h_out, sizeof(int32_t) * out, sizeof(int32_t));
                     ggml_backend_tensor_set(ll.hot_bias_g, &b_in, sizeof(float) * in, sizeof(float));
                     ggml_backend_tensor_set(ll.hot_bias_g, &b_out, sizeof(float) * out, sizeof(float));
+                    if (ll.hot_mask_g) {
+                        ggml_backend_tensor_set(ll.hot_mask_g, &m_in, sizeof(float) * in, sizeof(float));
+                        ggml_backend_tensor_set(ll.hot_mask_g, &m_out, sizeof(float) * out, sizeof(float));
+                    }
                 }
             }
             ll.slot_of[in] = slot; ll.slot_of[out] = -1; ll.in_slot[slot] = in;
