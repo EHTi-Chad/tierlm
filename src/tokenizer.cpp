@@ -176,11 +176,12 @@ std::vector<std::pair<size_t, size_t>> pretokenize_llama3(const std::string& s, 
 // kimi: Kimi K2's variant (tiktoken): runs of Chinese characters (the Han script) are pieces of their own and are
 // not letters for the word rules, and a punctuation run takes newlines after it but not slashes.
 // tekken: Mistral's Tekken (also NVIDIA's Nemotron 3.5; "tekken" or "pixtral" in GGUF files): the same words
-// without the contractions, and every digit on its own:
+// without the contractions, and every digit on its own (newer tekken.json, "tekken-num3": a number in right-aligned
+// groups of 3, \p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N})), so 12345 is 12 345):
 //   [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+
 //  |[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*
 //  |\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+
-std::vector<std::pair<size_t, size_t>> pretokenize_o200k(const std::string& s, bool kimi = false, bool tekken = false) {
+std::vector<std::pair<size_t, size_t>> pretokenize_o200k(const std::string& s, bool kimi = false, bool tekken = false, bool num3 = false) {
     const auto cps = utf8_decode(s);
     const size_t n = cps.size();
     std::vector<std::pair<size_t, size_t>> out;
@@ -238,10 +239,15 @@ std::vector<std::pair<size_t, size_t>> pretokenize_o200k(const std::string& s, b
                 e = br == 0 ? first_branch(i + pre) : second_branch(i + pre);
             }
         if (e) { if (!tekken) e += contraction(e); emit(i, e); i = e; continue; }
-        // 3. digits, up to three (Tekken: one)
+        // 3. digits, up to three (Tekken: one; Tekken num3: what leaves a multiple of 3 in the run)
         if (is_number(C(i))) {
             size_t k = i + 1;
-            while (!tekken && k < n && k - i < 3 && is_number(C(k))) ++k;
+            if (tekken && num3) {
+                size_t e = i;
+                while (e < n && is_number(C(e))) ++e;
+                const size_t len = e - i, first = len % 3 ? len % 3 : 3;
+                k = i + first;
+            } else while (!tekken && k < n && k - i < 3 && is_number(C(k))) ++k;
             emit(i, k); i = k; continue;
         }
         // 4. optional space, a run of punctuation/symbols, then any newlines or slashes
@@ -373,6 +379,7 @@ Tokenizer Tokenizer::from_gguf(const std::string& path) {
         else if (pre == "gpt-4o" || pre == "o200k" || pre == "inkling2") t.pre_ = Pre::O200k;   // (Inkling 2: the same split)
         else if (pre == "kimi-k2") t.pre_ = Pre::Kimi;
         else if (pre == "tekken" || pre == "pixtral") t.pre_ = Pre::Tekken;
+        else if (pre == "tekken-num3") { t.pre_ = Pre::Tekken; t.num3_ = true; }   // (Mistral 5: NemoChonk)
         else if (pre == "deepseek-v3" || pre == "joyai-llm") t.pre_ = Pre::DeepseekV3;
         else if (pre.empty() || pre == "default" || pre == "gpt-2" || pre == "olmo" || pre == "gpt2") t.pre_ = Pre::Gpt2;
         else {
@@ -523,7 +530,7 @@ void Tokenizer::encode_plain(const std::string& text, std::vector<int32_t>& out,
     const auto parts = pre_ == Pre::Gpt2 ? pretokenize_gpt2(text)
                      : pre_ == Pre::O200k ? pretokenize_o200k(text)
                      : pre_ == Pre::Kimi ? pretokenize_o200k(text, true)
-                     : pre_ == Pre::Tekken ? pretokenize_o200k(text, false, true)
+                     : pre_ == Pre::Tekken ? pretokenize_o200k(text, false, true, num3_)
                      : pre_ == Pre::DeepseekV3 ? pretokenize_deepseek_v3(text)
                      : pretokenize_llama3(text, pre_ == Pre::Llama3 ? 3 : 1, pre_ == Pre::Qwen35);
     for (const auto& [off, len] : parts) bpe(text.substr(off, len), out);
