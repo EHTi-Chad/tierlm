@@ -211,8 +211,19 @@ about 700 MB unzipped) are bundled, so users only need an up-to-date graphics dr
 (`nvcuda.dll`) is delay-loaded, so the same program starts on PCs without an NVIDIA card. Without the CUDA toolkit, make
 only the `lite` one. They build into `build-release` and `build-release-vulkan`, then write
 `dist\tierlm-0.6.0-windows.zip` and `dist\tierlm-0.6.0-windows-lite.zip` (the tools, `web\`, `start-tierlm.bat`, an empty `models\` folder,
-the docs and all licences) plus a `.sha256` checksum. Publish
-both on a GitHub release, for example from WSL:
+the docs and all licences) plus a `.sha256` checksum.
+
+**The ROCm build (0.9.12):** `scripts\package-windows.bat 0.9.12 rocm` makes **`tierlm-0.9.12-windows-rocm.zip`**: Vulkan
+and the CPU engines as in the lite one, plus ggml's AMD engine (`ggml-hip.dll`, ggml's CUDA code compiled with AMD's
+ROCm, with machine code for RDNA2, RDNA3, RDNA3.5 and RDNA4: Radeon RX 6000, 7000, 9000 and Ryzen AI Max) and AMD's
+runtime, so users need only a recent Adrenalin driver. The card shows up as `ROCm0` (and `Vulkan0`); other GPUs use
+Vulkan. It needs ROCm 10 from AMD's Python packages with the GPU kernel package of each card family:
+`scripts\install-rocm.bat` installs them into `C:\rocm-sdk` (6 to 10 GB), then `set TIERLM_ROCM=C:\rocm-sdk`. The AMD
+engine is built on its own with ROCm's clang from `third_party\ggml` into `build-release-hip`; AMD's maths libraries
+go in a `rocm` folder that the start files put on `PATH` (`scripts\collect-rocm.ps1`). `TIERLM_ROCM_TARGETS` sets the
+card families (gfx names). The test builds on GitHub make it too.
+
+Publish them on a GitHub release, for example from WSL:
 
 ```bash
 gh release create v0.6.0 /mnt/c/dev/tierlm/dist/tierlm-0.6.0-windows-*.zip* --title "tierlm 0.6.0" --notes "..."

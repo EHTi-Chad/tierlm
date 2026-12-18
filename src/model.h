@@ -1,6 +1,7 @@
 #pragma once
 #include <chrono>
 #include "mapped_file.h"
+#include "ssd_keep.h"
 #include "dflash.h"
 #include "ngram.h"
 #include <cstdint>
@@ -285,7 +286,7 @@ struct LoadOptions {
 };
 
 // The SSD tier's read-ahead for one layer: its expert tensors on the drive (see prefetch_experts in model.cpp).
-struct SsdPrefetch { const ggml_tensor* parts[4] = {}; long long n_expert = 0; };
+struct SsdPrefetch { const ggml_tensor* parts[4] = {}; long long n_expert = 0; int layer = -1; SsdKeep* keep = nullptr; };
 
 // Where the time goes, accumulated over every eval_batch call (for profiling).
 struct EvalStats {
@@ -373,6 +374,8 @@ public:
     struct MtpPick { int32_t tok = -1; float p = 0.0f; };
     bool has_mtp() const { return mtp_ != nullptr; }
     // ---- a DFlash 2 drafter (see dflash.h), loaded with LoadOptions::dflash ----
+    // Every GPU in use runs CUDA, or there is none (speculate.cpp: guessing that loses is remembered longer elsewhere)
+    bool cuda_or_cpu() const { return strided_views_ok(); }
     bool has_dflash() const { return dfl_ != nullptr; }
     const DflashConfig* dflash_config() const;
     const std::string& dflash_path() const;
@@ -459,7 +462,14 @@ public:
     // in the cache are longer than the new size, or if it doesn't fit (the old size is then kept, unchanged).
     // Not while a step runs (the caller holds the engine's lock).
     void resize_ctx(int new_ctx);
-    int ctx_in_use() const { return hi_; }        // one past the highest cache position any conversation uses
+    // The fidelity check: the context memory made again EMPTY (every conversation forgotten) at new_ctx tokens and
+    // of another type ("f16", "q8_0", ...), the rest of the model as loaded. The check reads its text with the
+    // reference type, then with the loaded one, then puts the loaded size and type back. Throws if it doesn't fit
+    // (the old size and type are then made again). Not while a step runs (the caller holds the engine's lock).
+    void remake_kv(int new_ctx, const std::string& type);
+    int ctx_in_use() const { return hi_; }
+    // The SSD tier's keep set (ssd_keep.h): picks, how many found their expert kept in RAM, bytes kept and the budget
+    SsdKeep::Stats ssd_keep_stats() const { return ssd_keep_ ? ssd_keep_->stats() : SsdKeep::Stats{}; }        // one past the highest cache position any conversation uses
     // Bytes the KV cache takes per position, all layers (the hybrid models' fixed running memories aside), and how
     // much of that is in VRAM (the rest is in RAM).
     size_t kv_bytes_per_token(size_t* in_vram = nullptr) const;
@@ -717,6 +727,9 @@ private:
         bool cold_mapped = false;                // the RAM part is the file's whole expert tensor (see load: RAM short)
         int stream_turn = -1;                    // streamed prompt batches: 0 when this layer is streamed (see Stream::visits)
         ggml_tensor *up_s = nullptr, *gate_s = nullptr, *down_s = nullptr, *gate_inp_s = nullptr;   // shared expert
+        // (0.9.12, not CUDA) gate_s and up_s as one tensor, when they lie one after the other in the same buffer
+        // (a header over their memory, no copy): one product for both, then the GLU on its halves
+        ggml_tensor *gate_up_sj = nullptr;
         ggml_tensor *k_cache = nullptr, *v_cache = nullptr;   // [head_dim, n_head_kv, max_ctx]
         // Hybrid models: Gated DeltaNet layer
         bool recurrent = false;
@@ -775,11 +788,13 @@ private:
     ggml_backend* cpu_ = nullptr;                // fallback for ops the device can't run
     ggml_backend_sched* sched_ = nullptr;
     ggml_context* wctx_ = nullptr;               // weight tensor descriptors
-    ggml_context* pack_views_ = nullptr;         // views of tensors packed at load (Inkling 2), as the file's tensors
+    ggml_context* pack_views_ = nullptr;
+    ggml_context* join_ctx_ = nullptr;           // headers over neighbouring tensors joined at load (Layer::gate_up_sj)         // views of tensors packed at load (Inkling 2), as the file's tensors
     ggml_context* kvctx_ = nullptr;              // KV cache tensor descriptors
     std::vector<ggml_backend_buffer*> wbufs_;    // weight memory: one buffer in VRAM, one in system RAM
     std::vector<SsdPrefetch> ssd_pf_;            // per layer (sized at load, so Layer::ssd pointers stay valid)
     std::vector<std::unique_ptr<MappedFile>> maps_;   // the SSD tier's files (outlive wbufs_, freed in ~Model)
+    std::unique_ptr<SsdKeep> ssd_keep_;              // the SSD tier's keep set (ssd_keep.h; freed before maps_)
     size_t kept_ram_ = 0;                         // RAM weights held in RAM for this model (keep_in_ram)
     Placement place_;
     EvalStats stats_;
@@ -810,6 +825,7 @@ private:
     std::vector<Layer> loop_slots_;
     Layer& loop_slot(int li, int pass) { return pass == 0 ? layers_[li] : loop_slots_[(size_t)(pass - 1) * hp_.loop_n() + li - hp_.loop_lo]; }
     ggml_tensor *ple_embd_ = nullptr;            // Flash-Next: the PLE n-gram table [ple_dim, rows]
+    float ple_embd_scale_ = 1.0f;                // files with the table in 8-bit floats (FP8) keep one scale for all of it beside the table
     ggml_tensor *out_hc_norm_ = nullptr, *out_hc_down_ = nullptr, *out_hc_up_ = nullptr;   // the last stream mixer
     ggml_tensor *d4_out_fn_ = nullptr, *d4_out_base_ = nullptr, *d4_out_scale_ = nullptr;  // DeepSeek V4: the last stream mixer
     // DeepSeek V4's rings: positions are kept in slot pos % size, with room for d4_slack positions more than the
@@ -980,6 +996,7 @@ private:
     std::vector<Snapshot> ckpts_;                                  // (see checkpoint) in order of position
     int n_threads_last_ = 0;                                       // (for the profile)
     void profile_step(int n_tok, double prep_ms, double compute_ms, double out_ms, double build_ms = 0, double alloc_ms = 0);
+    bool hc_pre_ = false;                        // the stream mixers' norm weights hold their 1/HC (see load; hc_read)
     bool lend_plain_ = false;                    // layer split, RAM layers not pinned: prompts still lent to the GPU (see load)
     bool pin_layers_ = false;                    // layer split: RAM layers must run entirely on the CPU
     std::string device_name_;

@@ -40,6 +40,100 @@ experts. tierlm runs Unsloth's files and llama.cpp's layout (`inkling2_loop`), w
 
 Thinking off, measured on finished replies of up to 500 tokens of C++. Next for both: reading images.
 
+### New in 0.9.12: the first ROCm build for AMD cards, a model tree, a phone layout, an accuracy check
+
+- **tierlm's first ROCm build** (beta): a third download, `tierlm-0.9.12-windows-rocm.zip`, with AMD's ROCm engine
+  beside Vulkan. It has AMD's code for the RX 6000 (RDNA2), RX 7000 (RDNA3), Ryzen AI Max "Strix Halo" (RDNA3.5)
+  and RX 9000 (RDNA4) cards, and picks the right one for the card it finds; nothing else to install but the normal
+  AMD driver. On ROCm an AMD card takes the same paths as an NVIDIA one on CUDA (pinned weights, streaming RAM
+  experts for long prompts, the fused kernels, CUDA graphs as HIP graphs). AMD Radeon RX 9070 XT 16 GB, Ryzen 7
+  7800X3D, 31 GB RAM, Windows (sent in by a user), Qwen4-35B-A3B, the benchmark with MTP guessing, experts split
+  between the card, RAM and SSD:
+
+  | | Writing | Reading a prompt |
+  |---|---|---|
+  | Vulkan, 0.9.11.1: Swift IQ3_XXS, 16-bit context memory, 256K | 32.9 tok/s | 255 tok/s |
+  | **ROCm, 0.9.12: Swift IQ3_XXS, 16-bit context memory, 128K, VRAM experts following the conversation** | **55.9 tok/s** | **1,347 tok/s** |
+  | ROCm, 0.9.12: Unsloth UD-IQ4_XS, the same settings | 54.9 tok/s | 1,075 tok/s |
+  | ROCm, 0.9.12: Swift IQ3_XXS, 8-bit context memory, 128K | 49.8 tok/s | 596 tok/s |
+
+  On ROCm, keep the context memory at 16 bits for now: an 8-bit one is slower there (AMD's flash attention on a
+  compressed context memory; on NVIDIA it costs nothing), which 0.9.13 looks into. The ROCm download has the Vulkan
+  engine too, and the Vulkan-only download still runs AMD cards (and Intel Arc).
+- **NVIDIA's own 4-bit files of Qwen4 load**: `nvidia-Qwen4-35B.NVFP4.gguf` (46.0 GB), the GGUF of NVIDIA's
+  Qwen4-35B-A3B-NVFP4. Its experts are in NVFP4 with a scale for each expert, and its n-gram table is in 8-bit
+  floats (FP8 E4M3) with one scale for the whole table, a type tierlm's ggml didn't read before (ggml's own commit
+  for it, [docs/GGML_CHANGES.md](docs/GGML_CHANGES.md)). Everything else in the file is 16-bit, so less of it fits
+  on a card than of a Q4 file: it is the file for staying closest to the original model. RTX 5080 16 GB (CUDA 12.9),
+  Ryzen 7 9800X3D, 31 GB RAM, Windows; 128K, 8-bit context memory, experts in RAM with the VRAM experts following
+  the conversation (VRAM 10.9 GB, RAM 13.6 GB, the 20.5 GB n-gram table read from the SSD), MTP guessing 3
+  (adaptive up to 7) and prompt lookup 4: **71.4 tok/s** over a 19,249-token reply. The same PC writes 123.7 tok/s
+  with Unsloth's UD-Q4_K_M.
+  On a 32 GB card every expert fits: RTX 5090 32 GB (CUDA 12.9), Ryzen 9 9950X3D, 61 GB RAM, Windows; 256K,
+  8-bit context memory, all 10,240 experts in VRAM (VRAM 23.3 GB, the 20.5 GB n-gram table in RAM, nothing on the
+  SSD), a DFlash 2 drafter guessing 4 (adaptive up to 7) and prompt lookup 6: **241.5 tok/s** over a 6,469-token
+  reply.
+- **The page takes far less of the CPU**: the expert map and speed graph were drawn again on every frame of the
+  screen, model writing or not, with a colour looked up for each of a model's experts (10,240 for Qwen4). Measured in
+  headless Chrome with a Qwen4-sized map: 40 to 52 drawings a second at about 19 ms each, the page's thread busy 80
+  to 100% of the time. Now they're drawn when there is something new: once a second idle, about 19 times a second
+  while the model writes (14% of the thread), and not at all off screen. It matters on a PC whose cores all compute
+  the model's experts.
+- **"Change length…" always answers**: clicked while the model was writing, the button under Context did nothing
+  until the reply ended, and any problem was shown where the page hid it again. It now says what's in the way.
+- **GGUF models as a tree**: a List / Tree switch on the setup screen. Tree groups the models by who made them,
+  then the model, then its quants (largest first), each level folding open; picking a quant shows its size, kind,
+  layers, context and whether it has vision, an MTP draft layer or a DFlash 2 drafter beside it. Which view, and
+  which branches are open, are remembered.
+- **A phone layout**: on a phone, the chat is the page. One slim row on top (the model, the live speed and context);
+  the menu (Speed, Context, Model info, Settings, API, Chats) folds away and opens above the chat from its strip.
+  For tierlm on a server or PC reached from a phone with **Allow other devices**. Desktop is unchanged.
+- **Get started**: a walkthrough for first-time users on the setup screen (and by itself on a first setup): what
+  tierlm does, the hardware it found, a first model for this PC's VRAM and RAM, starting settings, loading, the
+  first message. Nothing is downloaded or loaded without your click. A **tierlm-setup skill** in
+  [skills/](skills/) lets an AI assistant (Claude, Codex, Copilot) walk someone through installing and tuning it.
+- **Check accuracy** (Model info): with an 8-, 5- or 4-bit context memory, tierlm reads a fixed text of about
+  1,300 tokens with a 16-bit one and with yours, and says how often the next word is the same and how far the
+  probabilities moved. It reads the 16-bit text twice to measure how much varies from one read to the next on
+  your setup, and judges the setting by what it adds beyond that. RTX 5090, Qwen4-35B-A3B UD-Q4_K_XL all on the
+  card: 8-bit matches on 94.3% of words, 5-bit 94.2%, 4-bit 93.2% (two 16-bit reads match exactly): small
+  differences. RTX 5080 with experts split between the card and RAM: two 16-bit reads match on 95.0%, 8-bit on
+  95.4%: the 8-bit context memory adds nothing measurable there.
+- **Faster on Vulkan**: prompts in 512-token batches (RTX 5090 on Vulkan capped like a 16 GB card, Qwen4 IQ3_XXS at
+  256K: prompts 980 -> 1,786 tok/s), pinned RAM weights on a dedicated card (up to 2,980 tok/s), fewer GPU steps a
+  token for Qwen4 (1,922 -> 1,581 on a Qwen4-shaped test model, the same results), a VRAM note of its own (a load on
+  Vulkan used CUDA's and left 7 expert layers in RAM), and DFlash 2's rests carried across replies.
+- **Pause when the model repeats itself** (Settings, on): six nearly identical tool calls in a row, with nearly
+  identical results, stop an agent run with a card: tell the model it's repeating, or let it carry on.
+- **Downloads go into the models folder you chose** on the setup screen, not tierlm's own.
+- **The summary line** (Copy specs) names only the GPUs the model is on, shows the words a check in a benchmark, and
+  names a model by its file when its own name is a stand-in.
+- **Testing, off by default**: an SSD keep set that locks the busiest experts read from the drive in RAM
+  (`TIERLM_SSD_KEEP=1`, [docs/TOOLS.md](docs/TOOLS.md)).
+
+Release check, RTX 5090 32 GB, Ryzen 9 9950X3D, 64 GB DDR5-6000, Windows 11, CUDA; Qwen4-35B-A3B UD-Q4_K_XL all on
+the card, 32K context, 16-bit context memory, no guessing, the benchmark (512-token prompt, 160-token answers), three
+runs in each of two sessions per version:
+
+| | 0.9.11.1 | 0.9.12 |
+|---|---|---|
+| Writing | 213.2 to 218.6 tok/s (mean 216.1) | 212.8 to 217.6 tok/s (mean 215.6) |
+| Prompts | 5,929 to 8,595 tok/s | 6,345 to 8,637 tok/s |
+
+RTX 3070 Laptop 8 GB, Ryzen 9 5900HX, 32 GB RAM, Windows, CUDA; Qwen4-35B-A3B UD-IQ3_XXS with experts in RAM, 32K
+context, 8-bit context memory, no guessing, the same benchmark: 0.9.11.1 30.9 to 32.2 tok/s (mean 31.6), 0.9.12 31.6
+to 32.5 tok/s (mean 31.9); prompts 262 to 264 tok/s for both.
+
+RTX 5080 16 GB, Ryzen 7 9800X3D, 31 GB RAM: Qwen4-35B-A3B UD-Q4_K_M, settings from Find the fastest settings (12.1 GB
+in VRAM, experts in RAM following the conversation, 128K, 8-bit context memory), MTP guessing: **123.7 tok/s** over a
+15,720-token reply (0.9.11 on the same PC: 111.1 tok/s over a 21,013-token reply at 256K).
+
+Engine (ggml) changes: a HIP fix so the AMD engine builds with ROCm, and fewer Vulkan dispatches
+([docs/GGML_CHANGES.md](docs/GGML_CHANGES.md)).
+
+Thank you to **d0gZpAw** and **eck0** for their tireless testing on their own hardware: this release, and its
+ROCm build above all, was checked on their PCs.
+
 ### New in 0.9.11.1: the context meter stays put
 
 - The Context meter no longer drops to 0 while the model thinks or writes a tool call. Only the meter was wrong there.
@@ -1070,11 +1164,13 @@ model is in RAM.
 
 **Steps**
 
-1. From [Releases](https://github.com/EHTi-Chad/tierlm/releases), download one of the two zips and extract it:
-   - **`tierlm-<version>-windows.zip`** (about 760 MB): everything, including NVIDIA's CUDA engine, the fastest
-     option on NVIDIA GeForce RTX cards. Works on every PC. Get this one if you have an NVIDIA RTX card.
-   - **`tierlm-<version>-windows-lite.zip`** (about 20 MB): the same app without CUDA. Runs on Intel Arc, AMD
-     Radeon and NVIDIA cards through Vulkan (slower than CUDA on NVIDIA), or on the CPU.
+1. From [Releases](https://github.com/EHTi-Chad/tierlm/releases), download one of the three zips and extract it:
+   - **`tierlm-<version>-windows.zip`** (about 765 MB): everything for NVIDIA, including NVIDIA's CUDA engine, the
+     fastest option on NVIDIA GeForce RTX cards. Works on every PC. Get this one if you have an NVIDIA RTX card.
+   - **`tierlm-<version>-windows-rocm.zip`** (about 1 GB, beta): with AMD's ROCm engine, the fastest option on AMD
+     Radeon RX 6000, 7000 and 9000 cards and Ryzen AI Max. Get this one if you have one of those.
+   - **`tierlm-<version>-windows-lite.zip`** (about 20 MB): the same app with only the Vulkan engine. Runs on Intel
+     Arc, AMD Radeon and NVIDIA cards (slower than CUDA or ROCm), or on the CPU.
 
    tierlm finds your graphics card and picks the fastest engine it has by itself. Nothing else to install: your
    normal graphics driver is enough.
@@ -1185,6 +1281,8 @@ Details and options: [docs/TOOLS.md](docs/TOOLS.md).
 - **[docs/tierlm-0.6.0-inside-the-engine.pdf](docs/tierlm-0.6.0-inside-the-engine.pdf)**: what the engine does, part by part, with diagrams, code and a comparison with llama.cpp
 - [docs/tierlm-0.5.0-guide.pdf](docs/tierlm-0.5.0-guide.pdf): the setup guide with every setting and test results
 - [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md): download, run, and use tierlm (no programming needed)
+- [skills/tierlm-setup](skills/tierlm-setup/SKILL.md): a skill for AI assistants (Claude, Codex, Copilot...), so
+  yours can walk you through installing and setting up tierlm
 - [docs/CONSOLE.md](docs/CONSOLE.md): running tierlm from the console, with no browser, for your own front end
 - [docs/FAQ.md](docs/FAQ.md): questions and troubleshooting
 - [docs/BUILD.md](docs/BUILD.md): building on Windows and Linux, GPU backends, making a release
@@ -1216,7 +1314,7 @@ Details and options: [docs/TOOLS.md](docs/TOOLS.md).
 - [x] Tool (function) calling in the API, for coding agents (opencode, Cline, Continue agent, Cursor agent mode)
 - [x] Anthropic's Messages API and OpenAI's Responses API, for Claude Code and Codex-style agents (0.8.7; checked with both SDKs, not yet with the agents)
 - [x] NVIDIA (CUDA) testing on an RTX 5090
-- [ ] AMD GPU testing via Vulkan/ROCm
+- [x] AMD GPU testing via Vulkan/ROCm (0.9.12: the ROCm build, tested on an RX 9070 XT)
 - [x] Several GPUs as VRAM tiers; auto-tuning of the speed settings; new chat layout with console, chats and benchmark
 - [x] Hot experts: per-model expert usage learned from use, the busiest experts kept in VRAM
 - [x] CUDA graphs: each token's GPU work replayed with one launch (about 50% faster generation than 0.4.0 on a laptop RTX 3070)
@@ -1249,6 +1347,8 @@ Details and options: [docs/TOOLS.md](docs/TOOLS.md).
 ## Credits and licence
 
 - Code: written by Claude (Anthropic), directed and tested by Chad Jameson (EHTi).
+- Testing: a big thank-you to **d0gZpAw** and **eck0** for their tireless testing on their own hardware. Their runs,
+  reports and patience shaped tierlm, and made its first ROCm build for AMD cards possible.
 - tierlm is released under the [MIT License](LICENSE). Copyright (c) 2026 Chad Jameson (EHTi).
 - Third-party components (ggml, cpp-httplib, nlohmann/json, KaTeX, stb_image) keep their own licences; see
   [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

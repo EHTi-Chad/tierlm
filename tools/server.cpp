@@ -53,6 +53,7 @@
 #include "glm.h"
 #include "qwen.h"
 #include "messages.h"
+#include "fidelity.h"
 #include "think_memo.h"
 #include "gemma4.h"
 #include "workspace.h"
@@ -191,9 +192,10 @@ std::string gguf_string(const std::string& path, const char* key) {
 }
 
 // The name to show for a model: the file's own name for it, unless that's empty or a packing tool's stand-in
-// (NVIDIA's Nemotron 3.5 Bolt GGUF says "Hf Packed 6226"), then the file name without .gguf or the split part.
+// (NVIDIA's Nemotron 3.5 Bolt GGUF says "Hf Packed 6226"; ukisai's Swift-Qwen4-35B-A3B says "Src", the name of the
+// folder it was converted from), then the file name without .gguf or the split part.
 std::string model_display_name(const std::string& name, const std::string& path) {
-    static const std::regex stand_in(R"(^\s*(hf[ _-]*packed\b.*|model|unnamed|untitled)\s*$)", std::regex::icase);
+    static const std::regex stand_in(R"(^\s*(hf[ _-]*packed\b.*|hf|model|models|unnamed|untitled|src|source|out|output|merged|tmp|temp|checkpoint|final|export)\s*$)", std::regex::icase);
     if (!name.empty() && !std::regex_match(name, stand_in)) return name;
     std::string f = std::filesystem::u8path(path).filename().u8string();
     static const std::regex tail(R"((-\d{5}-of-\d{5})?\.gguf$)", std::regex::icase);
@@ -2555,6 +2557,20 @@ int main(int argc, char** argv) {
                 const std::string id = model_key(eng.path);
                 return ms.contains(id) && ms[id].contains("tuned") && ms[id]["tuned"].contains("profile") ? ms[id]["tuned"]["profile"] : json();
             }()},
+            {"fidelity", [&] {                                       // (0.9.12: the last fidelity check of this context memory type)
+                const json ms = smodels();
+                const std::string id = model_key(eng.path);
+                if (!ms.contains(id) || !ms[id].contains("fidelity") || !ms[id]["fidelity"].is_object()) return json();
+                const json f = ms[id]["fidelity"];
+                return f.value("kv_type", std::string()) == eng.model->kv_type() ? f : json();
+            }()},
+            {"fidelity_on", !(std::getenv("TIERLM_FIDELITY") && std::getenv("TIERLM_FIDELITY")[0] == '0')},
+            {"ssd_keep", [&] {                                       // (0.9.12: the SSD tier's keep set, ssd_keep.h)
+                const SsdKeep::Stats k = eng.model->ssd_keep_stats();
+                if (!k.budget) return json();
+                return json{{"kept_bytes", k.kept_bytes}, {"budget", k.budget}, {"kept", k.kept}, {"experts", k.experts},
+                            {"picks", k.picks}, {"hits", k.hits}};
+            }()},
         };
         j["idle_eject_min"] = idle_minutes(); j["idle_fixed"] = a.idle_given; j["kv_split"] = sget("kv_split") == "off" ? "off" : "auto";
         if (!eng.model->kv_split_why().empty()) j["kv_split_why"] = eng.model->kv_split_why();
@@ -2597,7 +2613,7 @@ int main(int argc, char** argv) {
         for (auto& d : list) {
             if (d["backend"] != "Vulkan") continue;
             for (const auto& c : list)
-                if (c["backend"] == "CUDA" && c["description"] == d["description"]) d["same_gpu_as"] = c["id"];
+                if ((c["backend"] == "CUDA" || c["backend"] == "ROCm") && c["description"] == d["description"]) d["same_gpu_as"] = c["id"];
         }
         json j = {{"devices", list}, {"threads", a.threads}, {"hw_threads", (int)std::thread::hardware_concurrency()},
                   {"cpu_features", cpu_features()}, {"fast_cores", [] { std::string w; fast_cpus(&w); return w; }()},
@@ -2622,7 +2638,7 @@ int main(int argc, char** argv) {
             const std::string backend = reg ? ggml_backend_reg_name(reg) : "", desc = ggml_backend_dev_description(d);
             bool dup = false;                                   // one NVIDIA card is both CUDA0 and Vulkan0: list it once
             for (auto& g : gpus)
-                if (g["name"] == desc) { dup = true; if (backend == "CUDA") { g["id"] = ggml_backend_dev_name(d); g["backend"] = backend; g["api"] = gpu_api_text(backend); } }
+                if (g["name"] == desc) { dup = true; if (backend == "CUDA" || backend == "ROCm") { g["id"] = ggml_backend_dev_name(d); g["backend"] = backend; g["api"] = gpu_api_text(backend); } }
             if (!dup) gpus.push_back({{"id", ggml_backend_dev_name(d)}, {"name", desc}, {"backend", backend}, {"api", gpu_api_text(backend)},
                                       {"vram", total}, {"integrated", t == GGML_BACKEND_DEVICE_TYPE_IGPU}});
         }
@@ -2645,6 +2661,13 @@ int main(int argc, char** argv) {
     // Models in the models folder (and, if enabled, its subfolders, as LM Studio stores them), read from
     // their headers only (fast: no weights are loaded). "id" is the path relative to the folder.
     // Every .gguf in the models folder (subfolders too if enabled), described from its header.
+    // For the setup screen's tree view (0.9.12): the quant as people name it, and whether a vision file goes with it
+    auto tree_facts = [](json& m, const fs::path& p, const std::string& root) {
+        if (!m.value("supported", false)) return;
+        const std::string q = model_quant(p.u8string());
+        if (!q.empty()) m["quant"] = q;
+        if (m.value("embd", 0) > 0 && !vision_file_for(p.u8string(), m.value("embd", 0), root).empty()) m["vision"] = true;
+    };
     auto scan_models = [&](bool& exists) {
         json list = json::array();
         std::error_code ec;
@@ -2657,6 +2680,7 @@ int main(int argc, char** argv) {
             if (base_is_own) m["own"] = true;
             std::string sub = p.parent_path().lexically_relative(base).generic_u8string();
             m["folder"] = sub == "." ? "" : sub;
+            tree_facts(m, p, a.models);
             list.push_back(m);
         };
         exists = fs::is_directory(base, ec);
@@ -2687,6 +2711,7 @@ int main(int argc, char** argv) {
                 const std::string sub = it->path().parent_path().lexically_relative(own_models).generic_u8string();
                 m["folder"] = "tierlm models" + (sub == "." ? std::string() : "/" + sub);
                 m["own"] = true;
+                tree_facts(m, it->path(), own_models.u8string());
                 list.push_back(m);
             }
         }
@@ -2721,6 +2746,16 @@ int main(int argc, char** argv) {
     });
 
     // Change the models folder. Saved for next time.
+    // Where downloads go (0.9.12): the models folder chosen on the setup screen, or tierlm's own when there's none.
+    auto dl_root = [&]() -> fs::path {
+        std::string m;
+        { std::lock_guard<std::recursive_mutex> sl(settings_mu); m = a.models; }
+        std::error_code ec;
+        const fs::path p = fs::u8path(m);
+        if (!m.empty() && fs::is_directory(p, ec)) return fs::absolute(p, ec).lexically_normal();
+        return own_models;
+    };
+
     svr.Post("/api/folder", [&](const httplib::Request& req, httplib::Response& res) {
         json body = json::parse(req.body, nullptr, false);
         if (body.is_discarded()) { res.status = 400; res.set_content(dump({{"error", "bad request"}}), "application/json; charset=utf-8"); return; }
@@ -2736,8 +2771,8 @@ int main(int argc, char** argv) {
                 res.set_content(dump({{"error", "folder not found: " + f}}), "application/json; charset=utf-8");
                 return;
             }
+            std::lock_guard<std::recursive_mutex> sl(settings_mu);  // (downloads read it under this lock: dl_root)
             a.models = fs::absolute(fs::u8path(f), ec).make_preferred().u8string();
-            std::lock_guard<std::recursive_mutex> sl(settings_mu);
             settings["models_folder"] = a.models;
         }
         std::lock_guard<std::recursive_mutex> sl(settings_mu);
@@ -2856,6 +2891,60 @@ int main(int argc, char** argv) {
 
     // The loaded model again with another cache type, its other settings as saved (0.9.7: Model info offers an 8-bit
     // cache when that would make room for layers left in RAM, see kv_hint). {"kv_type": "q8_0"}. From this computer.
+    // The fidelity check (fidelity.h): does the loaded context memory type (8, 5 or 4 bits) still give the model's own
+    // answers? tierlm's fixed text is read with a 16-bit context memory and with the loaded one, and the predictions are
+    // compared word by word. The current chat is saved first (eng.save_current), then the cache is emptied: the next
+    // reply reads its conversation again. The result is kept with the model's settings ("fidelity") for the page.
+    // A 16- or 32-bit context memory is the reference itself: {"exact": true}. TIERLM_FIDELITY=0: turned off.
+    svr.Post("/api/fidelity", [&](const httplib::Request& req, httplib::Response& res) {
+        if (const char* e = std::getenv("TIERLM_FIDELITY"); e && e[0] == '0') return oai_error(res, 403, "the fidelity check is turned off (TIERLM_FIDELITY=0)");
+        if (!is_local(req)) return oai_error(res, 403, "only on the computer running tierlm", "permission_error");
+        if (!line.enter(mu, req.is_connection_closed)) return oai_error(res, 503, "busy: waited too long for earlier replies to finish");
+        std::lock_guard<std::shared_timed_mutex> lk(mu, std::adopt_lock);
+        if (!eng.model) return oai_error(res, 400, "no model is loaded");
+        const std::string kt = eng.model->kv_type();
+        // {"reference": "f32"} (tests): compare with a 32-bit context memory instead of the usual 16-bit one
+        std::string refk = "f16";
+        if (!req.body.empty()) { try { const json b = json::parse(req.body); refk = b.value("reference", refk); } catch (...) {} }
+        if (refk != "f16" && refk != "f32") return oai_error(res, 400, "reference must be f16 or f32");
+        if (kt == refk || (refk == "f16" && kt == "f32")) {
+            res.set_content(dump({{"exact", true}, {"kv_type", kt}}), "application/json; charset=utf-8");
+            return;
+        }
+        const std::vector<int32_t> ids = eng.tok.encode(fidelity_text());
+        eng.save_current();
+        FidelityResult f;
+        try {
+            std::fprintf(stderr, "fidelity check: %d tokens with a %s context memory, then %s\n", (int)ids.size(), refk.c_str(), kt.c_str());
+            f = fidelity_check(*eng.model, ids, eng.threads, refk, kt, kt, eng.model->max_ctx());
+        } catch (const std::exception& e) {
+            eng.cached.clear();
+            for (auto& sl : eng.slots) sl.cached.clear();
+            res.status = 500;
+            res.set_content(dump({{"error", std::string("the fidelity check stopped: ") + e.what()}}), "application/json; charset=utf-8");
+            return;
+        }
+        eng.model->reset();
+        eng.cached.clear();
+        for (int sq = 0; sq < (int)eng.slots.size(); ++sq) { eng.model->seq_reset(sq); eng.slots[sq].cached.clear(); }
+        std::fprintf(stderr, "fidelity check: %s matches 16-bit on %.1f%% of words, KL %.4f (worst 1%%: %.3f); two 16-bit reads match on %.1f%%, "
+                     "KL %.4f (the noise floor); %.1f s\n", kt.c_str(), 100.0 * f.top_match, f.kl_mean, f.kl_p99,
+                     100.0 * f.floor_top_match, f.floor_kl_mean, f.seconds);
+        const json r = {{"kv_type", kt}, {"reference", f.reference}, {"tokens", f.tokens}, {"top_match", f.top_match},
+                        {"kl_mean", f.kl_mean}, {"kl_p99", f.kl_p99}, {"kl_max", f.kl_max}, {"seconds", f.seconds},
+                        {"floor_top_match", f.floor_top_match}, {"floor_kl_mean", f.floor_kl_mean}, {"floor_kl_p99", f.floor_kl_p99},
+                        {"version", TIERLM_VERSION}};
+        if (refk == "f16") {                                   // (a test against 32 bits isn't kept for the page)
+            std::lock_guard<std::recursive_mutex> sl(settings_mu);
+            const std::string id = model_key(eng.path);
+            if (settings.contains("models") && settings["models"].contains(id) && settings["models"][id].is_object()) {
+                settings["models"][id]["fidelity"] = r;
+                write_settings(a.settings, settings);
+            }
+        }
+        res.set_content(dump(r), "application/json; charset=utf-8");
+    });
+
     svr.Post("/api/kvtype", [&](const httplib::Request& req, httplib::Response& res) {
         const json body = json::parse(req.body, nullptr, false);
         const std::string t = body.is_object() ? body.value("kv_type", std::string()) : std::string();
@@ -2951,7 +3040,10 @@ int main(int argc, char** argv) {
         return j;
     };
     svr.Get("/api/context", [&](const httplib::Request& req, httplib::Response& res) {
-        std::shared_lock<std::shared_timed_mutex> lk(mu);
+        // (0.9.12) While a reply is being written (or a model loaded) this answers at once that it's busy: it waited
+        // for the reply to end, and the page's "Change length..." button did nothing at all until then.
+        std::shared_lock<std::shared_timed_mutex> lk(mu, std::try_to_lock);
+        if (!lk.owns_lock()) return oai_error(res, 503, "The model is busy (writing a reply, or loading). Change the length when it's done.");
         if (!eng.model) return oai_error(res, 400, "no model is loaded");
         const int want = req.has_param("ctx") ? std::atoi(req.get_param_value("ctx").c_str()) : 0;
         res.set_content(dump(context_plan(want > 0 ? want : (eng.slots.empty() ? eng.model->max_ctx() : eng.ctx_per))), "application/json; charset=utf-8");
@@ -4253,6 +4345,7 @@ int main(int argc, char** argv) {
     // floor > 0: stop after the first timed question if it ran below that (tok/s), and return what it did; a setting that
     // slow can't win, and the rest of its questions took minutes (Qwen3.8-27B on an RTX 5080, feed-forward layers split:
     // 5 tok/s against 98, three settings x four questions = 20 minutes).
+    size_t meas_gen = 0, meas_checks = 0;               // the timed answers' tokens and checks (the benchmark's tokens a check)
     auto measure = [&](int n, int draft, double floor = 0) -> double {
         static const char* questions[] = {
             "Explain step by step how a refrigerator keeps food cold, for someone with no science background.",
@@ -4290,6 +4383,7 @@ int main(int argc, char** argv) {
                 const Gen g = generate(msgs, meas_sp, std::max(4, n), {}, nullptr, nullptr);
                 toks += (double)g.n_gen;
                 secs += g.gen_s;
+                meas_gen += g.n_gen; meas_checks += g.checks > 0 ? g.checks : g.n_gen;
                 if (floor > 0 && toks / std::max(secs, 1e-9) < floor) break;
             }
         } catch (...) { eng.spec = std::move(saved); eng.spec_changed(); eng.seed = saved_seed; eng.learn = true; throw; }
@@ -4675,6 +4769,7 @@ int main(int argc, char** argv) {
                 const bool cpu_work = (split && !eng.model->kv_stream()) || !eng.model->on_gpu();
                 const bool try_guess = has_mtp && (eng.model->has_mtp() || eng.model->has_dflash());
                 double best = 0;
+                double plain_code = 0;                        // (no split: the code half's speed without guessing)
                 int draft = 0;
                 if (split) {
                     // (hot experts: MoE models)
@@ -4709,7 +4804,7 @@ int main(int argc, char** argv) {
                         // every split measured at the same length so they compare like for like)
                         if (can_hot) n_gen = std::max(n_gen, 160);
                     }
-                    struct Cand { std::string mode, label; int draft; double tps; };
+                    struct Cand { std::string mode, label; int draft; double tps, code_tps; };   // (code_tps: the code half alone)
                     std::vector<Cand> cands;
                     bool no_hot = false;                             // hot experts had no VRAM left: skip live
                     for (const M& md : modes) {
@@ -4746,7 +4841,7 @@ int main(int argc, char** argv) {
                         const double t = std_tps(pf);
                         if (!record(label + ", " + threads_text(eng.threads) + ", no speculative decoding", {{"split_mode", m}}, t))
                             throw std::runtime_error("cancelled");
-                        cands.push_back({m, label, 0, t});
+                        cands.push_back({m, label, 0, t, pf.code_ms > 0 ? 1000.0 / pf.code_ms : 0});
                         if (top > 0 && t < top * 0.5) {
                             std::fprintf(stderr, "autotune: %s is under half the best so far: its other settings are skipped\n", label.c_str());
                             continue;
@@ -4771,7 +4866,7 @@ int main(int argc, char** argv) {
                                 if (!record(label + ", " + threads_text(eng.threads) + ", speculative decoding " + std::to_string(d) + " guesses",
                                             {{"split_mode", m}, {"draft_max", d}}, tg))
                                     throw std::runtime_error("cancelled");
-                                cands.push_back({m, label, d, tg});
+                                cands.push_back({m, label, d, tg, pg.code_ms > 0 ? 1000.0 / pg.code_ms : 0});
                                 if (k == 0) t2 = tg; else if (k == 1) t3 = tg;
                             }
                         }
@@ -4788,7 +4883,17 @@ int main(int argc, char** argv) {
                         if (c.tps > win->tps) win = &c;
                         if (c.draft == 0 && (!plain_win || c.tps > plain_win->tps)) plain_win = &c;
                     }
-                    if (win->draft > 0 && plain_win && win->tps < plain_win->tps * 1.03) win = plain_win;
+                    // (0.9.12) Guessing is adaptive: on prose, where few guesses land, it backs off by itself, so
+                    // the code half of the measurement decides it. Judged on the mix, a laptop whose speed moves a few
+                    // percent from minute to minute dropped guessing on noise (an RTX 3070 Laptop, Qwen4: then 1 word a
+                    // check on code instead of 3, 23 tok/s instead of 30). It's only dropped when it's slower on code.
+                    if (win->draft > 0 && plain_win && win->tps < plain_win->tps * 1.03 && win->code_tps < plain_win->code_tps * 1.03) win = plain_win;
+                    if (win->draft == 0) {                         // a guessing candidate that's clearly faster on code wins
+                        const Cand* g = nullptr;
+                        for (const Cand& c : cands)
+                            if (c.draft > 0 && c.mode == win->mode && c.code_tps > win->code_tps * 1.05 && c.tps > win->tps * 0.93 && (!g || c.tps > g->tps)) g = &c;
+                        if (g) win = g;
+                    }
                     {
                         const auto base_of = [](const std::string& m) {
                             return m.size() > 2 && m.compare(m.size() - 2, 2, "@1") == 0 ? m.substr(0, m.size() - 2) : m;
@@ -4811,7 +4916,9 @@ int main(int argc, char** argv) {
                     if (!status("Measuring")) throw std::runtime_error("cancelled");
                     size_deep();
                     size_runs(quick_tps());                  // a first, short run to size the others
-                    best = std_tps(measure_profile(n_gen, 0, 0, deep, false));
+                    const Prof p0 = measure_profile(n_gen, 0, 0, deep, false);
+                    best = std_tps(p0);
+                    plain_code = p0.code_ms > 0 ? 1000.0 / p0.code_ms : 0;
                     mode_text = eng.model->on_gpu() ? "All on the GPU" : "CPU only";
                     record(mode_text + (cpu_work ? ", " + threads_text(t0) : "") + ", no speculative decoding", json::object(), best);
                     mode = "auto";
@@ -4835,7 +4942,19 @@ int main(int argc, char** argv) {
                         const double t = std_tps(pt);
                         if (!record(mode_text + ", " + threads_text(c) + (draft > 0 ? ", speculative decoding " + std::to_string(draft) + " guesses" : ", no speculative decoding"),
                                     {{"threads", c}}, t)) throw std::runtime_error("cancelled");
-                        if (t > best * 1.02) { best = t; threads = c; }   // a clear win only: the default is a safe choice
+                        // A clear win only, measured twice (0.9.12): the default is a safe choice, and on a laptop one
+                        // short measurement 2% ahead was noise (4 threads chosen over 8 on an RTX 3070 Laptop: each check
+                        // then took 162 ms instead of about 95 in a real reply).
+                        if (t > best * 1.05) {
+                            if (!status("Checking " + threads_text(c) + " again")) throw std::runtime_error("cancelled");
+                            const double t_again = std_tps(measure_profile(n_gen, draft, 0, deep, false));
+                            eng.threads = threads;
+                            const double base_again = std_tps(measure_profile(n_gen, draft, 0, deep, false));
+                            eng.threads = c;
+                            if (t_again > base_again * 1.05) { best = std::max(t, t_again); threads = c; }
+                            else std::fprintf(stderr, "autotune: %s again: %.1f against %.1f with %s: not a clear win, kept\n",
+                                              threads_text(c).c_str(), t_again, base_again, threads_text(threads).c_str());
+                        }
                         if (t < best * 0.5) {                     // far off: something else is wrong, and the rest won't win
                             std::fprintf(stderr, "autotune: %s is under half the best: the other thread counts are skipped\n", threads_text(c).c_str());
                             break;
@@ -4847,6 +4966,7 @@ int main(int argc, char** argv) {
                 // ---- 3. speculative decoding (a model that isn't split; a split one was measured per split above) ----
                 if (!split && try_guess) {
                     const double plain = best;
+                    double best_code = plain_code;
                     for (int d = 1; d <= 4; ++d) {
                         if (!status("Measuring speculative decoding, " + std::to_string(d) + (d == 1 ? " guess" : " guesses") + " per check"))
                             throw std::runtime_error("cancelled");
@@ -4855,9 +4975,12 @@ int main(int argc, char** argv) {
                         if (!record(mode_text + (cpu_work ? ", " + threads_text(eng.threads) : "") + ", speculative decoding " +
                                     std::to_string(d) + (d == 1 ? " guess" : " guesses"), {{"draft_max", d}}, t))
                             throw std::runtime_error("cancelled");
-                        if (t > best) { best = t; draft = d; }
+                        if (t > best) { best = t; draft = d; best_code = pd.code_ms > 0 ? 1000.0 / pd.code_ms : 0; }
+                        else if (draft == 0 && pd.code_ms > 0 && 1000.0 / pd.code_ms > plain_code * 1.05 && t > plain * 0.93) {
+                            draft = d; best = t; best_code = 1000.0 / pd.code_ms;   // clearly faster on code: guessing earns it there
+                        }
                     }
-                    if (draft > 0 && best < plain * 1.03) draft = 0;    // not worth it for a sliver
+                    if (draft > 0 && best < plain * 1.03 && best_code < plain_code * 1.03) draft = 0;    // not worth it for a sliver (code decides, as above)
                     if (draft == 0) best = plain;
                 }
 
@@ -5056,12 +5179,15 @@ int main(int argc, char** argv) {
             const double p = measure_prompt(512);
             const int draft = eng.spec ? eng.draft_max : 0;
             measure(4, draft);                                  // warm-up
+            meas_gen = meas_checks = 0;
             const double g = measure(160, draft);
+            const double per_check = meas_checks > 0 ? (double)meas_gen / (double)meas_checks : 0;
             eng.model->reset();
             eng.cached.clear();
             std::fprintf(stderr, "benchmark: prompt %.1f tok/s, generation %.1f tok/s\n", p, g);
             res.set_content(dump({{"prompt_tps", std::round(p * 10) / 10}, {"gen_tps", std::round(g * 10) / 10},
                                   {"speculative", draft > 0}, {"draft_max", draft}, {"threads", eng.threads},
+                                  {"per_check", std::round(per_check * 10) / 10},
                                   // (what the numbers come from, for Copy specs)
                                   {"prompt_tokens", 512}, {"gen_tokens", 160}, {"questions", 3}}), "application/json; charset=utf-8");
         } catch (const std::exception& e) {
@@ -5310,7 +5436,7 @@ int main(int argc, char** argv) {
     auto v0_model = [&](const std::string& id, const std::string& type, bool loaded, const std::string& arch, int64_t ctx_max, int64_t ctx_loaded) {
         const auto slash = id.find('/');
         std::string quant;                                    // from the file name, as LM Studio shows it: Q4_K_M, Q8_0, MXFP4...
-        static const std::regex qre(R"((?:^|[-_.])((?:UD-)?(?:I?Q\d(?:_[A-Z0-9]+)*|MXFP4|BF16|F16|F32|\d(?:\.\d)?bpw))(?:[-_.]|$))", std::regex::icase);
+        static const std::regex qre(R"((?:^|[-_.])((?:UD-)?(?:I?Q\d(?:_[A-Z0-9]+)*|MXFP4|NVFP4|BF16|F16|F32|\d(?:\.\d)?bpw))(?:[-_.]|$))", std::regex::icase);
         std::smatch mq;
         const std::string stem = fs::u8path(id).stem().u8string();
         if (std::regex_search(stem, mq, qre)) quant = mq[1].str();
@@ -6211,6 +6337,7 @@ int main(int argc, char** argv) {
     // the page loads it. POST starts it (this computer only); GET says how it's going.
     static download::Status dl;
     static std::mutex dl_mu;
+    static fs::path dl_dir;                                              // (under dl_mu) where it's going
     static const char* kNomicUrl = "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q8_0.gguf";
     static const char* kNomicFile = "nomic-embed-text-v1.5.Q8_0.gguf";
     svr.Get("/api/embed/download", [&](const httplib::Request&, httplib::Response& res) {
@@ -6218,7 +6345,7 @@ int main(int argc, char** argv) {
         long long bytes = dl.bytes;
         if (dl.state == "downloading") {
             std::error_code ec;
-            const auto n = fs::file_size(own_models / (std::string(kNomicFile) + ".part"), ec);
+            const auto n = fs::file_size(dl_dir / (std::string(kNomicFile) + ".part"), ec);
             if (!ec) bytes = (long long)n;
         }
         res.set_content(dump({{"state", dl.state}, {"bytes", bytes}, {"total", (long long)dl.total}, {"error", dl.error},
@@ -6231,16 +6358,16 @@ int main(int argc, char** argv) {
             if (dl.running) { res.set_content(dump({{"state", dl.state}}), "application/json; charset=utf-8"); return; }
             dl.running = true; dl.state = "downloading"; dl.error.clear(); dl.file.clear(); dl.bytes = 0; dl.total = 0;
         }
-        const fs::path dir = own_models;                                 // downloads: always tierlm's own folder
-        // Already in tierlm's own models folder: use that one. (A copy elsewhere, such as LM Studio's, isn't used:
-        // tierlm keeps its own, so it doesn't depend on another app's files.)
+        const fs::path dir = dl_root();                                  // downloads: the models folder chosen (0.9.12)
+        { std::lock_guard<std::mutex> lk(dl_mu); dl_dir = dir; }
+        // Already in tierlm's own models folder or the one chosen: use that one.
         {
             bool exists = false;
             std::string found;
             for (const auto& m : scan_models(exists)) {
                 std::string f = m.value("file", std::string()), low = f;
                 for (char& ch : low) ch = (char)std::tolower((unsigned char)ch);
-                if (low.rfind("nomic-embed-text-v1.5", 0) == 0 && m.value("embedding", false) && m.value("own", false)) { found = m.value("id", std::string()); break; }
+                if (low.rfind("nomic-embed-text-v1.5", 0) == 0 && m.value("embedding", false)) { found = m.value("id", std::string()); break; }
             }
             if (!found.empty()) {
                 std::lock_guard<std::mutex> lk(dl_mu);
@@ -6363,7 +6490,7 @@ int main(int argc, char** argv) {
     });
     // The quant's name in a file name: UD-Q4_K_XL, Q4_K_M, IQ4_XS, Q8_0, BF16, MXFP4...
     auto quant_of = [](const std::string& name) {
-        static const std::regex re(R"(((?:UD-)?(?:I?Q\d_[A-Z0-9_]+|Q\d_\d|BF16|F16|F32|MXFP4[A-Z0-9_]*|TQ\d_\d)))", std::regex::icase);
+        static const std::regex re(R"(((?:UD-)?(?:I?Q\d_[A-Z0-9_]+|Q\d_\d|BF16|F16|F32|MXFP4[A-Z0-9_]*|NVFP4|TQ\d_\d)))", std::regex::icase);
         std::smatch m;
         return std::regex_search(name, m, re) ? m.str(1) : fs::u8path(name).stem().u8string();
     };
@@ -6528,13 +6655,29 @@ int main(int argc, char** argv) {
         // Laid out as models\<publisher>\<model>\ (0.9.10): the repo's name without "-GGUF", its quants as the repo
         // has them, its vision files in mmproj\ and its draft files in MTP\ (where tierlm looks for them). A folder
         // an earlier version made (with -GGUF) is kept using, so a paused download continues.
-        fs::path folder = own_models / fs::u8path(id);                   // always tierlm's own folder
+        // (0.9.12) Into the models folder chosen on the setup screen (G:\Models, say), so everything is in one place;
+        // tierlm's own folder only when none is chosen or it's gone. A download paused in tierlm's own folder by an
+        // earlier version continues there.
+        fs::path folder;
         {
             std::string nm = id.substr(id.find('/') + 1);
             for (const char* suf : { "-GGUF", "_GGUF", "-gguf", "_gguf", ".GGUF", ".gguf" })
                 if (nm.size() > std::strlen(suf) + 1 && nm.compare(nm.size() - std::strlen(suf), std::string::npos, suf) == 0) { nm.resize(nm.size() - std::strlen(suf)); break; }
+            auto place = [&](const fs::path& root) {
+                std::error_code ec0;
+                const fs::path old_style = root / fs::u8path(id);
+                return fs::exists(old_style, ec0) ? old_style : root / fs::u8path(id.substr(0, id.find('/'))) / fs::u8path(nm);
+            };
+            const fs::path root = dl_root();
+            folder = place(root);
             std::error_code ec0;
-            if (!fs::exists(folder, ec0)) folder = own_models / fs::u8path(id.substr(0, id.find('/'))) / fs::u8path(nm);
+            if (!fs::equivalent(root, own_models, ec0) && !fs::exists(folder, ec0)) {
+                const fs::path own = place(own_models);
+                bool paused = false;
+                for (const auto& de : fs::recursive_directory_iterator(own, fs::directory_options::skip_permission_denied, ec0))
+                    if (de.path().extension() == ".part") { paused = true; break; }
+                if (paused) folder = own;
+            }
         }
         // (0.9.11) "beside": a model this download is for, such as a DFlash 2 drafter (config.json and
         // model.safetensors) for Qwen4: into a DFlash2 folder next to the model's own folder (next to its quant's
@@ -6543,7 +6686,7 @@ int main(int argc, char** argv) {
             const fs::path mf = model_file(body["beside"].get<std::string>());
             if (mf.empty()) return oai_error(res, 400, "that model isn't in the models folder");
             fs::path d = mf.parent_path();
-            static const std::regex quant_dir(R"(^(UD-)?(I?Q[0-9]|BF16|F16|F32|MXFP4))", std::regex::icase);
+            static const std::regex quant_dir(R"(^(UD-)?(I?Q[0-9]|BF16|F16|F32|MXFP4|NVFP4))", std::regex::icase);
             if (std::regex_search(d.filename().u8string(), quant_dir)) d = d.parent_path();
             folder = d / "DFlash2";
         }

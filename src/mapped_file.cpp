@@ -18,6 +18,7 @@
 #    define NOMINMAX
 #  endif
 #  include <windows.h>
+#  include <psapi.h>
 #else
 #  include <fcntl.h>
 #  include <sys/mman.h>
@@ -238,5 +239,83 @@ void release_kept_ram(size_t bytes) {
     set_kept(g_kept);
 #else
     (void)bytes;
+#endif
+}
+
+size_t reserve_ram(size_t bytes) {
+    if (!bytes) return 0;
+#ifdef _WIN32
+    HANDLE proc = GetCurrentProcess();
+    if (!g_have_base) {
+        DWORD flags = 0;
+        if (!GetProcessWorkingSetSizeEx(proc, &g_base_min, &g_base_max, &flags)) return 0;
+        g_have_base = true;
+    }
+    const SIZE_T mn = g_base_min + g_kept + bytes + ((SIZE_T)256 << 20);
+    const SIZE_T mx = (std::max)(g_base_max, mn + ((SIZE_T)1 << 30));
+    if (!SetProcessWorkingSetSizeEx(proc, mn, mx, QUOTA_LIMITS_HARDWS_MIN_ENABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE)) return 0;
+    g_kept += bytes;
+    return bytes;
+#else
+    return 0;                                                   // (Linux: mlock is limited by RLIMIT_MEMLOCK instead)
+#endif
+}
+
+bool ram_room(unsigned long long& total, unsigned long long& room, size_t locked, bool rebase) {
+#ifdef _WIN32
+    (void)locked;                                               // (locked pages are in the working set's growth)
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof ms;
+    if (!GlobalMemoryStatusEx(&ms)) return false;
+    total = ms.ullTotalPhys;
+    PROCESS_MEMORY_COUNTERS_EX pm{};
+    pm.cb = sizeof pm;
+    const bool have_pm = K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pm, sizeof pm) != 0;
+    static unsigned long long ws0 = 0, priv0 = 0;
+    static bool based = false;
+    if (have_pm && (rebase || !based)) { ws0 = pm.WorkingSetSize; priv0 = pm.PrivateUsage; based = true; }
+    unsigned long long cache = 0;
+    if (have_pm && based) {
+        const unsigned long long ws_up = pm.WorkingSetSize > ws0 ? pm.WorkingSetSize - ws0 : 0;
+        const unsigned long long priv_up = pm.PrivateUsage > priv0 ? pm.PrivateUsage - priv0 : 0;
+        cache = ws_up > priv_up ? ws_up - priv_up : 0;
+    }
+    room = ms.ullAvailPhys + cache;
+    const unsigned long long commit = ms.ullTotalPageFile > ms.ullAvailPageFile ? ms.ullTotalPageFile - ms.ullAvailPageFile : 0;
+    static const bool log = std::getenv("TIERLM_SSD_LOG") != nullptr;
+    static ULONGLONG last = 0;
+    if (log && GetTickCount64() - last > 20000) {
+        last = GetTickCount64();
+        std::fprintf(stderr, "RAM now: %.1f GB in all, %.1f GB available, %.1f GB of the drive's pages in tierlm's working set "
+                     "(%.1f GB locked by the keep set): room %.1f GB; working set %.1f GB (%.1f at load), private %.1f GB (%.1f at load), committed %.1f GB\n",
+                     total / 1e9, ms.ullAvailPhys / 1e9, cache / 1e9, locked / 1e9, room / 1e9,
+                     pm.WorkingSetSize / 1e9, ws0 / 1e9, pm.PrivateUsage / 1e9, priv0 / 1e9, commit / 1e9);
+    }
+    return true;
+#else
+    unsigned long long avail = 0;
+    if (!ram_now(total, avail)) return false;
+    room = avail + locked;                                      // (MemAvailable counts the page cache, not locked pages)
+    return true;
+#endif
+}
+
+bool ram_now(unsigned long long& total, unsigned long long& avail) {
+#ifdef _WIN32
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof ms;
+    if (!GlobalMemoryStatusEx(&ms)) return false;
+    total = ms.ullTotalPhys; avail = ms.ullAvailPhys;
+    return true;
+#else
+    FILE* f = std::fopen("/proc/meminfo", "r");
+    if (!f) return false;
+    char key[64]; unsigned long long v = 0; total = avail = 0;
+    while (std::fscanf(f, "%63s %llu %*s", key, &v) == 2) {
+        if (!std::strcmp(key, "MemTotal:")) total = v << 10;
+        else if (!std::strcmp(key, "MemAvailable:")) avail = v << 10;
+    }
+    std::fclose(f);
+    return total > 0;
 #endif
 }

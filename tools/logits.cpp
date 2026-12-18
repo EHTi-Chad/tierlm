@@ -9,12 +9,15 @@
 //   tierlm-logits model.gguf --mtp id [id ...]       the MTP draft block's prediction after the last id (fed with the
 //                                                   model's hidden states; position 0 gets zeros)
 //   tierlm-logits model.gguf --mtp-step id [id ...]  the same, running the draft block one position at a time
+//   tierlm-logits model.gguf --fidelity TYPE id [id ...]  the fidelity check (fidelity.h): the ids read with a 16-bit
+//       context memory and with a TYPE one (q8_0, q5_0, q4_0); prints the top-word match, mean KL, 99th-percentile KL
 //   tierlm-logits model.gguf --gen N id [id ...]      N tokens of greedy generation after the ids (prints their ids)
 //   tierlm-logits model.gguf --gen-spec N id [id ...] the same with speculative decoding (MTP draft block). With
 //       TIERLM_DRAFT_SCRIPT=t1,t2,... the guesses come from that list (the expected continuation) instead, with every
 //       TIERLM_DRAFT_CORRUPT-th one changed, so that both accepted and rejected guesses are exercised.
 #include "model.h"
 #include "speculate.h"
+#include "fidelity.h"
 #include "gguf.h"
 #include <fstream>
 #include <sstream>
@@ -42,8 +45,9 @@ int main(int argc, char** argv) {
         // --parallel K: K conversations made from the ids (conversation s: the ids rotated by 3s, s fewer of them),
         // computed together in mixed steps (see below); prints each one's last logits, conversation 0 first.
         const int par = !std::strcmp(argv[2], "--parallel") ? std::atoi(argv[3]) : 0;
+        const std::string fid = !std::strcmp(argv[2], "--fidelity") ? argv[3] : "";
         const int n_gen = gen || gen_spec ? std::atoi(argv[3]) : 0;
-        int nb = 0, keep = 0, first = step || mtp || mtp_step ? 3 : gen || gen_spec || par ? 4 : 2;
+        int nb = 0, keep = 0, first = step || mtp || mtp_step ? 3 : gen || gen_spec || par || !fid.empty() ? 4 : 2;
         if (rollback) { nb = std::atoi(argv[3]); keep = std::atoi(argv[4]); first = 5; }
         std::vector<int32_t> ids;
         for (int i = first; i < argc; ++i) {
@@ -87,7 +91,20 @@ int main(int argc, char** argv) {
                 }
             }
         }
+        if (!fid.empty()) o.kv_type = fid;
         auto m = Model::load(argv[1], o);
+        if (!fid.empty()) {
+            const int nt = (int)std::max(1u, std::thread::hardware_concurrency());
+            const FidelityResult f = fidelity_check(*m, ids, nt, "f16", fid, fid, m->max_ctx());
+            std::printf("%.6f %.6e %.6e %.6e %d floor %.6f %.6e\n", f.top_match, f.kl_mean, f.kl_p99, f.kl_max, f.tokens,
+                        f.floor_top_match, f.floor_kl_mean);
+            // the model works afterwards: the ids' last logits, read again
+            const std::vector<float> l = m->eval(ids, nt);
+            int best = 0;
+            for (size_t i = 1; i < l.size(); ++i) if (l[i] > l[best]) best = (int)i;
+            std::fprintf(stderr, "after the check: %d tokens read again, top word %d, context %d, %s\n", (int)ids.size(), best, m->max_ctx(), m->kv_type());
+            return 0;
+        }
         if (std::getenv("TIERLM_SHOW_PLACEMENT")) {
             const auto& p = m->placement();
             std::fprintf(stderr, "%s: %s, VRAM %.2f MiB, RAM %.2f MiB, KV %d/%d, attention %d/%d, ffn %d/%d layers in VRAM\n",
