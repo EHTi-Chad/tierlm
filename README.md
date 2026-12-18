@@ -69,6 +69,10 @@ Thinking off, measured on finished replies of up to 500 tokens of C++. Next for 
   the conversation (VRAM 10.9 GB, RAM 13.6 GB, the 20.5 GB n-gram table read from the SSD), MTP guessing 3
   (adaptive up to 7) and prompt lookup 4: **71.4 tok/s** over a 19,249-token reply. The same PC writes 123.7 tok/s
   with Unsloth's UD-Q4_K_M.
+  On a 32 GB card every expert fits: RTX 5090 32 GB (CUDA 12.9), Ryzen 9 9950X3D, 61 GB RAM, Windows; 256K,
+  8-bit context memory, all 10,240 experts in VRAM (VRAM 23.3 GB, the 20.5 GB n-gram table in RAM, nothing on the
+  SSD), a DFlash 2 drafter guessing 4 (adaptive up to 7) and prompt lookup 6: **241.5 tok/s** over a 6,469-token
+  reply.
 - **The page takes far less of the CPU**: the expert map and speed graph were drawn again on every frame of the
   screen, model writing or not, with a colour looked up for each of a model's experts (10,240 for Qwen4). Measured in
   headless Chrome with a Qwen4-sized map: 40 to 52 drawings a second at about 19 ms each, the page's thread busy 80
