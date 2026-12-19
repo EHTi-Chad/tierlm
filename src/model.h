@@ -704,6 +704,16 @@ private:
     size_t lend_margin_ = (size_t)384 << 20;     // VRAM never lent (a check's and the drafter's working memory, the driver)
     std::vector<uint32_t> lend_stage_;           // the VRAM maps' new entries while their copies are queued
     void lend_maps(size_t k);
+    // (0.9.13) Context memory that grows with the conversation (with lend_: one CUDA card, one conversation). Each
+    // attention layer's keys and values (and QSA's indexer keys) are a region of their own whose memory is mapped as
+    // the conversation reaches it, instead of all of the context at load: at 256K, 16-bit, Qwen4-35B-A3B's 5.4 GB
+    // against the few hundred MB a chat uses, and the rest holds lent experts meanwhile. The placement still keeps
+    // room for all of it (the lent experts give it back as the conversation grows). TIERLM_KV_GROW=0: off.
+    struct KvGrow { ggml_tensor* t; ggml_backend_buffer_t buf; size_t row; int64_t rows; size_t mapped; };
+    std::vector<KvGrow> kv_grow_;
+    int kv_rows_ = 0;                            // rows every one of them has mapped
+    void kv_ensure(int rows);
+    size_t kv_unmapped() const;
     // (the stream's two VRAM slots, see setup_stream: given back between long prompts while experts are lent, their
     // tensors' places in the buffer kept to be made again)
     std::vector<std::pair<ggml_tensor*, size_t>> stream_park_;

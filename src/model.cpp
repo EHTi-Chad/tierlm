@@ -553,7 +553,7 @@ void Model::room_start(int need_mb, bool lower_ok) {
     size_t fr = 0, tot = 0;
     ggml_backend_dev_memory(ggml_backend_get_device(gpus_[0]), &fr, &tot);
     if (tot == 0) return;
-    fr = (size_t)std::max<long long>(0, (long long)fr - ((long long)limit_hide_mb_ << 20));   // (a VRAM limit: see limit_hide_mb_)
+    fr = (size_t)std::max<long long>(0, (long long)fr - ((long long)limit_hide_mb_ << 20) - (long long)kv_unmapped());   // (a VRAM limit: see limit_hide_mb_; context memory not mapped yet: kv_grow_)
     // free now = what the placement couldn't fill + what's kept free - the compute buffers already taken from it
     room_unfilled_mb_ = std::max(0, (int)(fr >> 20) - (place_.vram_reserve_mb - (int)(place_.compute_gpu >> 20)));
     room_own_ok_ = room_others(room_others0_mb_);
@@ -572,7 +572,7 @@ void Model::check_room(int n_tok) {
     size_t fr = 0, tot = 0;
     ggml_backend_dev_memory(ggml_backend_get_device(gpus_[0]), &fr, &tot);
     if (tot == 0) { room_done_ = true; return; }
-    const int real_free_mb = std::max(0, (int)(fr >> 20) - limit_hide_mb_);   // (a VRAM limit: the card as ending there)
+    const int real_free_mb = std::max(0, (int)(fr >> 20) - limit_hide_mb_ - (int)(kv_unmapped() >> 20));   // (a VRAM limit: the card as ending there; the context memory not mapped yet is spoken for, see kv_grow_)
     if (limit_mb_ > 0) tot = std::min(tot, (size_t)limit_mb_ << 20);
     // Other programs' VRAM isn't this model's working memory. What they took since the load (a browser's video, a game
     // started later, a second tierlm) is counted back in, so a card they filled is never noted as this model needing
@@ -4192,6 +4192,7 @@ void Model::restore(const Snapshot& s) {
     n_past_ = 0;
     free_cells_from(0, 0);
     alloc_cells(0, s.n_past);                                     // throws if the other conversations left no room
+    kv_ensure(cells_end());                                       // (0.9.13: the rows about to be written, see kv_grow_)
     n_past_ = s.n_past;
     seq_rope_[0] = s.rope;
     if ((int)seq_rope_[0].size() != s.n_past) {                   // (saved by a model without 3-part positions)
@@ -7109,6 +7110,7 @@ std::vector<float> Model::mtp_eval(const int32_t* ids, const float* h, int n_tok
         ggml_backend_tensor_set(g.img, words.data(), 0, sizeof(float) * words.size());
     } else ggml_backend_tensor_set(g.inp, ids, 0, sizeof(int32_t) * n_tok);
     ggml_backend_tensor_set(g.h_in, h, 0, sizeof(float) * (size_t)hp.hidden_width() * n_tok);
+    kv_ensure(kv_span(pos0 + n_tok));                              // (0.9.13: the draft block's cache grows too, see kv_grow_)
     if (g.mask) {
         const int n_kv = kv_span(pos0 + n_tok);                    // padded columns are future: -inf
         const ggml_fp16_t zero = ggml_fp32_to_fp16(0.0f), ninf = ggml_fp32_to_fp16(-INFINITY);
@@ -7588,6 +7590,35 @@ void Model::make_kv(int ctx, int n_seq) {
     }
     kv_bytes_ = 0;
     for (auto& g : place_.gpus) g.kv = 0;
+    // (0.9.13) context memory that grows with the conversation (see kv_grow_): the card's keys, values and indexer
+    // keys with the context's length as their last dimension, each in a region mapped as the conversation reaches it
+    kv_grow_.clear(); kv_rows_ = 0;
+    const bool grow = lend_buf_ && lend_commit_ && G == 1 && n_seq == 1 && !kv_stream_ &&
+                      !(std::getenv("TIERLM_KV_GROW") && !std::strcmp(std::getenv("TIERLM_KV_GROW"), "0"));
+    if (grow) {
+        auto alloc_fn = (ggml_backend_buffer_t (*)(int, size_t))nullptr;
+        ggml_backend_dev_t dev = ggml_backend_get_device(gpus_[0]);
+        if (ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev))
+            alloc_fn = (ggml_backend_buffer_t (*)(int, size_t))ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_vmm_buffer_alloc");
+        const char* dn = ggml_backend_dev_name(dev);
+        const char* digits = dn + std::strlen(dn);
+        while (digits > dn && digits[-1] >= '0' && digits[-1] <= '9') --digits;
+        const int devno = *digits ? std::atoi(digits) : 0;
+        std::vector<ggml_tensor*> rest;
+        for (ggml_tensor* t : kv_t[0]) {
+            const int last = t->ne[2] > 1 ? 2 : 1;                   // (keys, values: [hd, heads, rows]; indexer keys: [dim, rows])
+            const bool rows_ctx = t->ne[last] == ctx && (last == 2 || t->ne[2] == 1) && t->ne[3] == 1 && ggml_is_contiguous(t);
+            ggml_backend_buffer_t b = rows_ctx && alloc_fn ? alloc_fn(devno, ggml_nbytes(t)) : nullptr;
+            if (!b) { rest.push_back(t); continue; }
+            t->buffer = b;
+            t->data = ggml_backend_buffer_get_base(b);
+            kv_grow_.push_back({t, b, t->nb[last], t->ne[last], 0});
+            kvbufs_.push_back(b);
+            place_.gpus[0].kv += ggml_backend_buffer_get_size(b);
+            kv_bytes_ += ggml_backend_buffer_get_size(b);
+        }
+        kv_t[0] = rest;
+    }
     for (int tier = 0; tier <= G; ++tier) {
         auto& ts = kv_t[tier];
         if (ts.empty()) continue;
@@ -7600,6 +7631,55 @@ void Model::make_kv(int ctx, int n_seq) {
     }
     for (int i = 0; i < hp.n_layer; ++i)                              // Gemma 4: the layers sharing an earlier one's cache
         if (hp.kv_src(i) >= 0) { layers_[i].k_cache = layers_[hp.kv_src(i)].k_cache; layers_[i].v_cache = layers_[hp.kv_src(i)].v_cache; }
+    if (!kv_grow_.empty()) {
+        kv_ensure(std::min(ctx, 8192));
+        size_t full = 0;
+        for (const KvGrow& k : kv_grow_) full += ggml_nbytes(k.t);
+        std::fprintf(stderr, "context memory: grows with the conversation (%zu tensors, %.2f GB at the full %d tokens, %.2f GB mapped now)\n",
+                     kv_grow_.size(), full / 1e9, ctx, (full - kv_unmapped()) / 1e9);
+    }
+}
+
+// (0.9.13: see kv_grow_) Every growing tensor mapped for its first `rows` rows (in steps of 8,192 and the card's
+// granularity), the new memory zeroed (attention reads the cells of a span it hasn't written, masked). Room comes from
+// what the card has free beyond lend_margin_, else from the lent experts; without it, the conversation can't grow.
+void Model::kv_ensure(int rows) {
+    if (kv_grow_.empty() || rows <= kv_rows_) return;
+    const int64_t want_rows = std::min<int64_t>((int64_t)(rows + 8191) / 8192 * 8192, kv_grow_[0].rows);
+    const size_t g = lend_gran_ ? lend_gran_ : ((size_t)2 << 20);
+    auto up = [g](size_t x) { return (x + g - 1) / g * g; };
+    size_t need = 0;
+    for (const KvGrow& k : kv_grow_) {
+        const size_t to = std::min(up((size_t)std::min<int64_t>(want_rows, k.rows) * k.row), ggml_backend_buffer_get_size(k.buf));
+        if (to > k.mapped) need += to - k.mapped;
+    }
+    if (need) {
+        auto room = [&]() -> long long {
+            size_t fr = 0, tot = 0;
+            ggml_backend_dev_memory(ggml_backend_get_device(gpus_[0]), &fr, &tot);
+            return (long long)fr - ((long long)limit_hide_mb_ << 20) - (long long)lend_margin_;
+        };
+        if ((long long)need > room() && lent_experts() > 0) lend_drop();
+        for (KvGrow& k : kv_grow_) {
+            const size_t to = std::min(up((size_t)std::min<int64_t>(want_rows, k.rows) * k.row), ggml_backend_buffer_get_size(k.buf));
+            if (to <= k.mapped) continue;
+            if (!lend_commit_(k.buf, k.mapped, to - k.mapped)) {
+                if (lent_experts() > 0) { lend_drop(); if (lend_commit_(k.buf, k.mapped, to - k.mapped)) goto mapped; }
+                throw std::runtime_error("the card has no room left for more of this conversation's context memory");
+            }
+        mapped:
+            ggml_backend_tensor_memset(k.t, 0, k.mapped, std::min(to, ggml_nbytes(k.t)) - k.mapped);
+            k.mapped = to;
+        }
+    }
+    kv_rows_ = (int)want_rows;
+    lend_full_ = false;                                               // (what's free changed: the lending looks again)
+}
+
+size_t Model::kv_unmapped() const {
+    size_t u = 0;
+    for (const KvGrow& k : kv_grow_) u += ggml_backend_buffer_get_size(k.buf) - k.mapped;
+    return u;
 }
 
 bool Model::ringed(const Layer& L) const {
@@ -7682,11 +7762,12 @@ void Model::resize_ctx(int new_ctx) {
     const int old_ctx = max_ctx_;
     free_kv();
     std::string err;
-    try { make_kv(new_ctx, n_seq); }
+    try { make_kv(new_ctx, n_seq); kv_ensure(hi_); }   // (0.9.13: the rows written back, see kv_grow_)
     catch (const std::exception& e) {
         err = e.what();
         free_kv();
         make_kv(old_ctx, n_seq);                                      // (it fitted a moment ago)
+        kv_ensure(hi_);
         new_ctx = old_ctx;
     }
     // 3. back in
@@ -7744,12 +7825,13 @@ void Model::remake_kv(int new_ctx, const std::string& type) {
     free_kv();
     kv_t_ = want;
     std::string err;
-    try { make_kv(new_ctx, n_seq); }
+    try { make_kv(new_ctx, n_seq); kv_ensure(hi_); }   // (0.9.13: the rows written back, see kv_grow_)
     catch (const std::exception& e) {
         err = e.what();
         free_kv();
         kv_t_ = old_t;
         make_kv(old_ctx, n_seq);                                      // (it fitted a moment ago)
+        kv_ensure(hi_);
         new_ctx = old_ctx;
     }
     kv_f32_ = kv_t_ == GGML_TYPE_F32;
@@ -7785,6 +7867,7 @@ void Model::qsa_make_blocks() {
 // The GPU's copy of the indexer's keys with every whole block's key where it is kept (the row of the block's last
 // token: see qsa_mask_gpu), from the host's keys.
 void Model::qsa_upload_blocks() {
+    kv_ensure(cells_end());                                       // (0.9.13: see kv_grow_)
     qsa_make_blocks();                                            // (after a restore they are made from the keys again)
     for (const Layer& L : layers_) {
         if (!L.qsa_kc || L.qsa < 0) continue;
@@ -7804,6 +7887,7 @@ void Model::qsa_upload_blocks() {
 }
 
 void Model::qsa_upload() {
+    kv_ensure(cells_end());                                       // (0.9.13: see kv_grow_)
     qsa_kc_ok_ = true;
     qsa_bk_ok_ = false;                                           // (the blocks' keys: sent before the next step that needs them)
     for (const Layer& L : layers_) {
@@ -8062,6 +8146,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
     // (a prompt batch; see Plan and check_main_), so check after check runs the same graph again.
     const bool plan = reuse_on && check_main_ && snapshots > 1 && !groups && !any_image && !hp.dsv4;
     lend_before_step(n_tok);                                     // (0.9.13: see lend_)
+    kv_ensure(n_kv);                                             // (0.9.13: the span this step reads, see kv_grow_)
     stream_on_ = !plan && !groups && stream_ready(n_tok);
     const ReuseKey key{n_kv, routing != nullptr, n_logits, qsa_long_, want_hidden, n_tok, snapshots, hot_only_, qsa_gpu_, n_kv_swa, loop_draft_};
     const bool reuse = plan ? check_.g.ctx && key == check_.key : cacheable && reuse_.ctx && key == reuse_key_;
