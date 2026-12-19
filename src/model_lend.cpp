@@ -82,7 +82,14 @@ void Model::lend_fill(int max_experts) {
     size_t fr = 0, tot = 0;
     ggml_backend_dev_memory(ggml_backend_get_device(gpu), &fr, &tot);
     long long room = (long long)fr - ((long long)limit_hide_mb_ << 20) - (long long)lend_margin_;
-    if (room <= 0) { lend_full_ = true; return; }
+    if (room <= 0) {
+        lend_full_ = true;
+        static const bool log = std::getenv("TIERLM_LEND_LOG") != nullptr;
+        if (log) std::fprintf(stderr, "VRAM lent: full at %lld MB free (margin %zu MB); main compute buffers %zu MB\n",
+                              (long long)(fr >> 20) - limit_hide_mb_, lend_margin_ >> 20,
+                              ggml_backend_sched_get_buffer_size(sched_, gpu) >> 20);
+        return;
+    }
     const int E = hp_.n_expert;
     struct Cand { float s; int k, e; };
     std::vector<Cand> cs;
@@ -162,9 +169,22 @@ void Model::lend_before_step(int n_tok) {
     }
     if (lend_after_prompt_) {
         lend_after_prompt_ = false;
+        static const bool log = std::getenv("TIERLM_LEND_LOG") != nullptr;
+        auto free_mb = [&]() -> long long {
+            size_t fr = 0, tot = 0;
+            if (!gpus_.empty()) ggml_backend_dev_memory(ggml_backend_get_device(gpus_[0]), &fr, &tot);
+            return (long long)(fr >> 20) - limit_hide_mb_;
+        };
+        const long long f0 = log ? free_mb() : 0;
+        const size_t sb = !gpus_.empty() ? ggml_backend_sched_get_buffer_size(sched_, gpus_[0]) : 0;
         drop_plans();                                            // (graphs placed in the buffers about to go)
         ggml_backend_sched_release_buffers(sched_);
+        const long long f1 = log ? free_mb() : 0;
         if (lend_trim_ && !gpus_.empty()) lend_trim_(gpus_[0]);
+        const long long f2 = log ? free_mb() : 0;
+        if (log) std::fprintf(stderr, "VRAM lent: after a long prompt, %lld MB free; %lld after its compute buffers (%zu MB) went, %lld "
+                                      "after the engine's scratch; stream slots %zu MB\n", f0, f1, sb >> 20, f2,
+                              stream_.buf ? ggml_backend_buffer_get_size(stream_.buf) >> 20 : (size_t)0);
         lend_full_ = false;
     }
 }
