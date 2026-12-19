@@ -41,6 +41,7 @@ std::vector<float> Speculator::prompt(const std::vector<int32_t>& toks, int n_th
     // long prompt, copied again each time the vector grew.
     // A DFlash drafter: what it holds from s on is being redone; its context gets the last `window` tokens' taps.
     const bool dfl = m_.has_dflash();
+    const bool lookup_only = !self_ && !draft_src_ && n_draft_ == 0 && m_.mailbox_outputs();
     const int dwin = dfl ? m_.dflash_config()->window : 0, TW = dfl ? m_.dflash_tap_width() : 0;
     if (dfl) m_.dflash_forget(s);
     std::vector<float> lg, hrows;
@@ -51,7 +52,7 @@ std::vector<float> Speculator::prompt(const std::vector<int32_t>& toks, int n_th
         const int k = std::min(m_.batch_at(off), end - off);       // (fewer at a time far into a long context)
         std::vector<int32_t> part;
         const bool need_taps = dfl && off + k > end - dwin;
-        Model::EvalOut r = m_.eval_ex(toks.data() + off, k, n_threads, 1, !dfl || need_taps, 1, routing ? &part : nullptr);
+        Model::EvalOut r = m_.eval_ex(toks.data() + off, k, n_threads, 1, !lookup_only && (!dfl || need_taps), 1, routing ? &part : nullptr);
         if (need_taps && r.taps.size() == (size_t)k * TW) {
             const int from = std::max(off, end - dwin);
             m_.dflash_context(r.taps.data() + (size_t)(from - off) * TW, off + k - from, from, n_threads);
@@ -345,7 +346,9 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
     // ---- 2. check all guesses in one pass ----
     std::vector<int32_t> batch(1, x);
     batch.insert(batch.end(), drafts.begin(), drafts.end());
-    Model::EvalOut out = m_.eval_ex(batch.data(), k + 1, n_threads, k + 1, true, k > 0 ? k + 1 : 1, routing);
+    // Prompt lookup checks the logits and never reads the hidden states.
+    const bool lookup_only = !self_ && !draft_src_ && n_draft_ == 0 && m_.mailbox_outputs();
+    Model::EvalOut out = m_.eval_ex(batch.data(), k + 1, n_threads, k + 1, !lookup_only, k > 0 ? k + 1 : 1, routing);
 
     // ---- 3. keep the guesses the model agrees with, plus the model's own next token ----
     std::vector<int32_t> produced, accepted;
@@ -429,7 +432,7 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
             m_.mtp_eval(batch.data(), hrows.data(), m + 1, P, n_threads, nullptr, Model::MtpOut::Nothing);
         }
     }
-    h_last_.assign(out.hidden.begin() + (size_t)m * E, out.hidden.begin() + (size_t)(m + 1) * E);
+    if (!lookup_only) h_last_.assign(out.hidden.begin() + (size_t)m * E, out.hidden.begin() + (size_t)(m + 1) * E);
     h_pos_ = P + m;
     if (mtp_now) mtp_valid_ = P + m + 1;
     const auto t3 = sclk::now();

@@ -217,9 +217,23 @@ void Model::mb_setup() {
         mb_fns_.swiglu = (void (*)(int, float*, const float*, const float*))ggml_backend_reg_get_proc_address(creg, "ggml_backend_cpu_vec_swiglu_f32");
         if (const char* e = std::getenv("TIERLM_MOE_FUSED")) mb_fused_ = std::strcmp(e, "0") != 0;
         if (!mb_fns_.traits || !mb_fns_.swiglu) mb_fused_ = false;
+        const char* gemma = std::getenv("TIERLM_MAILBOX_FUSED");
+        if (mb_fused_ && hp.gemma4 && !mb_test_ && gemma && std::atoi(gemma) > 0)
+            mb_fns_.gemma = (MoeCpuFns::GemmaStep)ggml_backend_reg_get_proc_address(creg, "tierlm_gemma_moe_step");
     }
     std::fprintf(stderr, "mailbox: %d expert layers through the CPU worker (steps of up to %d tokens)%s%s\n", n, mb_max_tok_,
                  mb_fused_ ? ", fused" : "", mb_test_ ? " (test: all experts)" : "");
+}
+
+// Gemma lookup can reuse the picks posted for every layer without retaining hidden states for a drafter.
+bool Model::gemma_mailbox() const {
+    return hp_.gemma4 && hp_.is_moe() && mb_on_ && !mb_test_ && mb_worker_ && gpus_.size() == 1 &&
+           mb_mem_.size() == (size_t)hp_.n_layer && !has_mtp() && !has_dflash() && !hot_only_ && draft_pos_ < 0;
+}
+
+bool Model::mailbox_outputs() const {
+    static const bool enabled = [] { const char* e = std::getenv("TIERLM_MAILBOX_OUTPUTS"); return e && std::atoi(e) > 0; }();
+    return enabled && gemma_mailbox();
 }
 
 // A DFlash drafter for this model (0.9.11): a folder holding config.json (with a "dflash_config") and
@@ -1898,6 +1912,15 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     const bool use_hot = G == 1 && !by_layer && hp.is_moe() && !hp.mamba && usage.size() == (size_t)hp.n_layer * E;
     bool live = use_hot && (opt.live_hot || std::getenv("TIERLM_LIVE_EXPERTS"));
     std::vector<std::vector<int>> hot_ids(hp.n_layer);
+    // The mailbox posts scaled weights from the GPU. Keep the scale there only for a supported backend.
+    const bool mailbox_scale = [&] {
+        const char* on = std::getenv("TIERLM_MAILBOX");
+        if (!hp.gemma4 || !use_hot || !on || std::atoi(on) <= 0 || std::getenv("TIERLM_SCALE_CPU")) return false;
+        if (std::strncmp(ggml_backend_name(m->gpus_[0]), "CUDA", 4) != 0) return false;
+        auto reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(m->gpus_[0]));
+        return reg && ggml_backend_reg_get_proc_address(reg, "ggml_backend_moe_mailbox_alloc") &&
+                      ggml_backend_reg_get_proc_address(reg, "ggml_backend_moe_mailbox_free");
+    }();
     bool hot_decided = false;
     auto choose_hot = [&]() {
         std::vector<size_t> per(hp.n_layer, 0);                      // VRAM per expert, per layer
@@ -2030,8 +2053,10 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
                         continue;
                     }
                     if (nm.size() < 12 || nm.compare(nm.size() - 12, 12, "_exps.weight") != 0 || t->ne[2] != E) {
-                        on_cpu.push_back(t);                                 // not an expert matrix (Gemma 4's per-expert scale):
-                        continue;                                            // whole, read where the router weights are made (CPU)
+                        const bool scale = mailbox_scale && t->type == GGML_TYPE_F32 && ggml_nelements(t) == E &&
+                                           nm == "blk." + std::to_string(gr.layer) + ".ffn_down_exps.scale";
+                        (scale ? on_gpu : on_cpu).push_back(t);
+                        continue;
                     }
                     ggml_tensor* th = ggml_new_tensor_3d(m->wctx_, t->type, t->ne[0], t->ne[1], H + 1);
                     ggml_tensor* tc = ggml_new_tensor_3d(m->wctx_, t->type, t->ne[0], t->ne[1], E - H + 1);
@@ -5035,7 +5060,7 @@ ggml_tensor* Model::ffn_block(ggml_context* c, Graph& g, const Layer& L, ggml_te
             if (XW != mb->x_dim || NU != mb->n_used || od != mb->out_dim || n_tok > mb->max_tok) return nullptr;
             if (!g.moe_jobs) g.moe_jobs = std::make_shared<MoeJobs>();
             MoeJob j;
-            j.mb = mb; j.n_tok = n_tok; j.n_used = NU; j.out_dim = od;
+            j.mb = mb; j.n_tok = n_tok; j.n_used = NU; j.n_expert = NE; j.out_dim = od;
             j.ids.assign((size_t)NU * n_tok, -1);
             if (split) {
                 const int32_t u = L.cold_mapped ? -(int32_t)L.down_xc->ne[2] : (int32_t)L.down_xc->ne[2];
@@ -5063,6 +5088,14 @@ ggml_tensor* Model::ffn_block(ggml_context* c, Graph& g, const Layer& L, ggml_te
                 const ggml_type_traits_cpu* tr = mb_fns_.traits ? mb_fns_.traits(t->type) : nullptr;
                 return tr && tr->vec_dot;
             };
+            // Keep the regular graph ready if the CPU engine declines this shape or quantization.
+            if (mb_fns_.gemma && split && n_tok == 1 && hp.gelu_ffn && !hp.expert_relu2 && !hp.swiglu_oai &&
+                !L.cold_mapped && w_gu && w_dn && w_gu->ne[0] == XW && w_dn->ne[1] == od &&
+                plain(w_gu) && plain(w_dn)) {
+                j.gemma = mb_fns_.gemma;
+                j.gate_up = w_gu;
+                j.down = w_dn;
+            }
             const bool fuse = mb_fused_ && !hp.expert_relu2 && !hp.swiglu_oai && !hp.gelu_ffn && hp.situ_beta <= 0 &&
                               !(hp.dsv4 && hp.d4_clamp[L.index] > 0) && w_dn && (w_gu || (w_g && w_u)) &&
                               plain(w_gu) && plain(w_g) && plain(w_u) && plain(w_dn) && w_dn->ne[1] == od;
@@ -6099,7 +6132,21 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
     }
     tag(hp.ink ? (int)layers_.size() - 1 : prev_li);
 
-    if (!g.orders.empty()) {                                               // every layer's picks in one tensor
+    // POST already placed each layer's original expert IDs in pinned memory. Keep the usual GPU
+    // output if even one job fell back, visits a different layer or has a different width.
+    if (g.mb_ok && !groups && !want_hidden && mailbox_outputs() && g.moe_jobs &&
+        g.orders.size() == (size_t)hp.n_layer && g.order_layers.size() == g.orders.size() &&
+        g.moe_jobs->jobs.size() == g.orders.size()) {
+        g.mb_routing = true;
+        for (int l = 0; l < hp.n_layer; ++l) {
+            const MoeJob& j = g.moe_jobs->jobs[l];
+            if (g.order_layers[l] != l || j.mb != layers_[l].mb || j.n_tok != n_tok || j.n_used != hp.n_expert_used) {
+                g.mb_routing = false;
+                break;
+            }
+        }
+    }
+    if (!g.orders.empty() && !g.mb_routing) {                              // every layer's picks in one tensor
         // (Nemotron: blocks pick different numbers of experts, so the lists are joined end to end instead)
         bool even = true;
         for (ggml_tensor* o : g.orders) even &= o->ne[0] == g.orders[0]->ne[0];
@@ -8249,18 +8296,18 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
         // time slice at each of its waits: seconds a token at 8 threads. Reading experts from RAM gains nothing
         // from those cores anyway.)
         set_n_threads(mb_cpu_, n_threads, false);
-        mb_worker_->begin(g.moe_jobs.get());
+        mb_worker_->begin(g.moe_jobs.get(), n_threads);
     }
     const bool computed = ggml_backend_sched_graph_compute(sc, g.gf) == GGML_STATUS_SUCCESS;
     if (mb_run) {
-        if (computed) ggml_backend_sched_synchronize(sc);
+        // ggml_backend_sched_graph_compute has already synchronized the scheduler.
         if (!mb_worker_->end(!computed) && computed) {
-            std::fprintf(stderr, "mailbox: the CPU worker didn't answer in time: off from now on\n");
+            std::fprintf(stderr, "mailbox: invalid result or worker timeout, disabling the mailbox\n");
             mb_on_ = false;
             stream_on_ = false;
             if (!plan && !reuse) ggml_free(g.ctx);
             drop_plans();
-            throw std::runtime_error("the experts' CPU worker didn't answer (the mailbox is now off: try again)");
+            throw std::runtime_error("the experts' CPU worker failed (the mailbox is now off: try again)");
         }
     }
     if (streaming) {
@@ -8311,7 +8358,15 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
         const int L = hp.is_moe() ? hp.n_layer : 0, K = hp.n_expert_used, R = (int)g.orders.size();
         routing->assign((size_t)n_tok * L * K, -1);
         extra_picks_.clear();
-        if (g.routing) {                                                  // laid out [moe layer][token][pick]
+        if (g.mb_routing) {
+            // The worker has finished. Its RAM-only IDs are in j.ids, leaving POST's IDs intact.
+            for (int l = 0; l < L; ++l) {
+                const MoeJob& j = g.moe_jobs->jobs[l];
+                const char* src = (const char*)j.mb + ggml_moe_mailbox_ids_off(K, j.mb->max_tok);
+                for (int t = 0; t < n_tok; ++t)
+                    std::memcpy(routing->data() + ((size_t)t * L + l) * K, src + (size_t)t * K * sizeof(int32_t), K * sizeof(int32_t));
+            }
+        } else if (g.routing) {                                            // laid out [moe layer][token][pick]
             std::vector<int32_t> buf((size_t)ggml_nelements(g.routing));
             ggml_backend_tensor_get(g.routing, buf.data(), 0, sizeof(int32_t) * buf.size());
             size_t at = 0;
@@ -8435,6 +8490,11 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
     static const size_t cap_bytes = [] { const char* e = std::getenv("TIERLM_LIVE_MB"); return (size_t)((e ? std::atof(e) : 32.0) * 1024 * 1024); }();
     static const double share = [] { const char* e = std::getenv("TIERLM_LIVE_SHARE"); return e ? std::atof(e) : 0.08; }();
     static const bool eager = std::getenv("TIERLM_LIVE_EAGER") != nullptr;   // tests: swap at every chance
+    static const int per_layer = [] { const char* e = std::getenv("TIERLM_LIVE_PER_LAYER"); return e ? std::max(0, std::atoi(e)) : 2; }();
+    static const bool rank_on = std::getenv("TIERLM_LIVE_RANK") && std::atoi(std::getenv("TIERLM_LIVE_RANK")) > 0;
+    const bool rank = rank_on && !eager && per_layer > 0 && per_layer <= 2 && gemma_mailbox();
+    // A user-specified time share keeps the original credit system even when ranking.
+    static const bool explicit_share = std::getenv("TIERLM_LIVE_SHARE") != nullptr;
     const auto now0 = std::chrono::steady_clock::now();
     const bool prompt = n_tok > 16;                                             // (a speculative check is a few tokens: a word's step)
     if (!prompt && live_last_.time_since_epoch().count() != 0) {
@@ -8445,11 +8505,11 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
     size_t allowance = (size_t)8 << 20;                                         // (until moves have been timed)
     if (live_step_ms_ > 0 && live_ms_per_mb_ > 0) allowance = (size_t)(share * live_step_ms_ / live_ms_per_mb_ * 1024 * 1024);
     size_t budget_bytes = std::min(cap_bytes, live_credit_ + allowance);
-    if (prompt || eager) budget_bytes = cap_bytes;                              // a prompt: a long step (tests: every chance)
+    const bool fixed_budget = prompt || eager || (rank && !explicit_share);
+    if (fixed_budget) budget_bytes = cap_bytes;
     static const double prompt_ms = [] { const char* e = std::getenv("TIERLM_LIVE_PROMPT_MS"); return e ? std::atof(e) : 250.0; }();
     static const double prompt_hit = [] { const char* e = std::getenv("TIERLM_LIVE_PROMPT_HIT"); return e ? std::atof(e) : 0.62; }();
     const uint64_t picks0 = live_stats_.picks, hits0 = live_stats_.hits;
-    static const int per_layer = [] { const char* e = std::getenv("TIERLM_LIVE_PER_LAYER"); return e ? std::max(0, std::atoi(e)) : 2; }();
     static const float margin = [] { const char* e = std::getenv("TIERLM_LIVE_MARGIN"); return e ? (float)std::atof(e) : 1.3f; }();
     if ((int)routing.size() < n_tok * NL * K) return;
     // The RAM parts are kept in the file's layout in plain host memory (see the repack choice in load), so an expert
@@ -8510,7 +8570,34 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
     // speed of ordinary memory, 15.8 to 22.3 GB/s on PCIe 5.0 x16 cards that take 57.9 from pinned memory (RTX 5080 and
     // 5090, tierlm-linktest). Held at its largest from then on: 128 MB at most. TIERLM_LIVE_PIN=0: ordinary memory.
     static const bool pin_off = std::getenv("TIERLM_LIVE_PIN") && !std::strcmp(std::getenv("TIERLM_LIVE_PIN"), "0");
-    if (gpu && !pin_off && swap_pin_cap_ < stage) {
+    // The prompt stream is idle here (step waited for its copies, and stream_send refills each slot).
+    // Borrow a slot for the outgoing weights. One CUDA queue orders the three copies, even if a later
+    // move in this batch needs the same RAM slot. No CPU staging copy or extra pinned allocation.
+    static const bool duplex = std::getenv("TIERLM_LIVE_DUPLEX") && std::atoi(std::getenv("TIERLM_LIVE_DUPLEX")) > 0;
+    static const bool device_stage = [] {
+        const char* e = std::getenv("TIERLM_LIVE_DEVICE_STAGE");
+        return e ? std::atoi(e) > 0 : duplex;
+    }();
+    void* scratch = nullptr;
+    if (gpu && !pin_off && device_stage && stream_.buf && stream_.bytes && !std::strncmp(ggml_backend_name(gpu), "CUDA", 4)) {
+        const auto host = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(gpu));
+        const auto card = ggml_backend_get_default_buffer_type(gpu);
+        if (host && ggml_backend_buffer_get_type(stream_.buf) == card)
+            scratch = ggml_backend_buffer_get_base(stream_.buf);
+        for (const LiveLayer& ll : live_)
+            for (const LivePart& p : ll.parts)
+                if (ggml_backend_buffer_get_type(p.cold->buffer) != host || !p.hot->buffer ||
+                    ggml_backend_buffer_get_type(p.hot->buffer) != card || p.hot->nb[2] > stream_.bytes / 2 ||
+                    p.hot->ne[3] != 1 || p.cold->ne[3] != 1 || p.cold->nb[2] != p.hot->nb[2] || !ggml_is_contiguous(p.cold) ||
+                    !ggml_is_contiguous(p.hot) || p.hot->view_src) scratch = nullptr;
+    }
+    // Pipeline uploads and readbacks through the two idle prompt slots. Each event
+    // first marks an upload complete (the RAM source can be overwritten), then
+    // its download complete (the VRAM scratch and RAM can both be reused).
+    const bool pipeline = scratch && duplex && stream_.copy && stream_.ev[0] && stream_.ev[1];
+    const char* pending_ram[2] = {};
+    int turn = 0;
+    if (gpu && !scratch && !pin_off && swap_pin_cap_ < stage) {
         if (swap_pin_) { ggml_backend_synchronize(gpu); ggml_backend_buffer_free(swap_pin_); swap_pin_ = nullptr; swap_pin_cap_ = 0; }
         ggml_backend_buffer_type_t host = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(gpu));
         if (host) swap_pin_ = ggml_backend_buft_alloc_buffer(host, stage);
@@ -8549,31 +8636,88 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
         }
         jobs.clear(); pending.clear(); pin_used = 0; queued = true;
     };
-    if (gpu && !pin && swap_buf_.capacity() < stage) swap_buf_.reserve(stage);
+    if (gpu && !scratch && !pin && swap_buf_.capacity() < stage) swap_buf_.reserve(stage);
     static int start = 0;
     start = n ? (start + 1) % n : 0;
+    // Determine the best and second-best trade for each layer. The second
+    // cannot have a larger gain than the first. Stable ties retain rotation.
+    struct Trade { int layer, in, out; float gain; };
+    std::vector<Trade> trades;
+    const bool prioritize = rank && !burst;
+    if (prioritize) {
+        static const float floor = [] {
+            const char *s = std::getenv("TIERLM_LIVE_FLOOR");
+            return s ? std::max(0.0f, (float)std::atof(s)) : 3.0f;
+        }();
+        trades.reserve(n * per_layer);
+        for (int j = 0; j < n; ++j) {
+            const int idx = (start + j) % n;
+            const auto& l = live_[idx];
+            int in[2] = {-1, -1}, out[2] = {-1, -1};
+            for (int e = 0; e < E; ++e) {
+                const bool cold = l.slot_of[e] < 0;
+                int* best = cold ? in : out;
+                auto better = [&](int x) { return x < 0 || (cold ? l.score[e] > l.score[x] : l.score[e] < l.score[x]); };
+                if (better(best[0])) { best[1] = best[0]; best[0] = e; }
+                else if (better(best[1])) best[1] = e;
+            }
+            for (int k = 0; k < per_layer && in[k] >= 0 && out[k] >= 0; ++k) {
+                const float gain = l.score[in[k]] - margin * l.score[out[k]];
+                if (gain > floor) trades.push_back({idx, in[k], out[k], gain});
+            }
+        }
+        std::stable_sort(trades.begin(), trades.end(), [](const Trade& a, const Trade& b) { return a.gain > b.gain; });
+    }
     bool any = false;
     long long moved_total = 0;
     for (int pass = 0, moved = 1; moved && pass < (burst ? 64 : 1); ++pass) {     // (a burst: round after round while any layer moves one)
     moved = 0;
-    for (int j = 0; j < n && spent < budget_bytes; ++j) {
-        LiveLayer& ll = live_[(start + j) % n];
+    const int candidates = prioritize ? (int)trades.size() : n;
+    for (int j = 0; j < candidates && spent < budget_bytes; ++j) {
+        LiveLayer& ll = live_[prioritize ? trades[j].layer : (start + j) % n];
         size_t per_expert = 0;
         for (const LivePart& p : ll.parts) per_expert += 2 * p.hot->nb[2];   // (both ways)
-        for (int s = 0; s < per_layer && spent + per_expert <= budget_bytes; ++s) {
+        for (int s = 0; s < (prioritize ? 1 : per_layer) && spent + per_expert <= budget_bytes; ++s) {
             int in = -1, out = -1;                               // the best expert in RAM, the worst in VRAM
-            for (int e = 0; e < E; ++e) {
-                if (ll.slot_of[e] < 0) { if (in < 0 || ll.score[e] > ll.score[in]) in = e; }
-                else if (out < 0 || ll.score[e] < ll.score[out]) out = e;
+            if (prioritize) {
+                in = trades[j].in;
+                out = trades[j].out;
+            } else {
+                for (int e = 0; e < E; ++e) {
+                    if (ll.slot_of[e] < 0) { if (in < 0 || ll.score[e] > ll.score[in]) in = e; }
+                    else if (out < 0 || ll.score[e] < ll.score[out]) out = e;
+                }
+                if (in < 0 || out < 0 || ll.score[in] <= (eager ? ll.score[out] : ll.score[out] * margin + 0.5f)) break;
             }
-            if (in < 0 || out < 0 || ll.score[in] <= (eager ? ll.score[out] : ll.score[out] * margin + 0.5f)) break;
             // Trade places: `in` from its RAM slot into out's VRAM slot, `out` back into that RAM slot.
             const int slot = ll.slot_of[out], cs = ll.cold_of[in];
             for (const LivePart& p : ll.parts) {
                 const size_t per = p.hot->nb[2];
                 char* ram = (char*)p.cold->data + (size_t)cs * per;
                 const bool on_card = gpu && p.hot->buffer && ggml_backend_buffer_get_type(p.hot->buffer) == ggml_backend_get_default_buffer_type(gpu);
-                if (on_card && pin && per <= swap_pin_cap_) {
+                if (scratch) {
+                    ggml_tensor slice = *p.hot;
+                    slice.ne[2] = 1;
+                    slice.nb[3] = per;
+                    slice.data = (char*)p.hot->data + (size_t)slot * per;
+                    ggml_tensor tmp = slice;
+                    tmp.buffer = stream_.buf;
+                    const int i = pipeline ? (turn++ & 1) : 0;
+                    if (pipeline) {
+                        if (pending_ram[i]) ggml_backend_event_wait(gpu, stream_.ev[i]);
+                        if (pending_ram[1-i] == ram) ggml_backend_event_wait(gpu, stream_.ev[1-i]);
+                    }
+                    tmp.data = (char*)scratch + i * (stream_.bytes / 2);
+                    ggml_backend_tensor_copy_async(gpu, gpu, &slice, &tmp);
+                    ggml_backend_tensor_set_async(gpu, &slice, ram, 0, per);
+                    if (pipeline) {
+                        ggml_backend_event_record(stream_.ev[i], gpu);
+                        ggml_backend_event_wait(stream_.copy, stream_.ev[i]);
+                        ggml_backend_tensor_get_async(stream_.copy, &tmp, ram, 0, per);
+                        ggml_backend_event_record(stream_.ev[i], stream_.copy);
+                        pending_ram[i] = ram;
+                    } else ggml_backend_tensor_get_async(gpu, &tmp, ram, 0, per);
+                } else if (on_card && pin && per <= swap_pin_cap_) {
                     if (pin_used + per > swap_pin_cap_ || pending.count(ram)) flush();
                     jobs.push_back({p.hot, ram, (size_t)slot * per, per, pin_used});
                     pending.insert(ram);
@@ -8651,6 +8795,7 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
     }
     }
     if (gpu) flush();
+    if (any && pipeline) ggml_backend_synchronize(stream_.copy);
     if (any && gpu) ggml_backend_synchronize(gpu);                // the outgoing experts are in RAM before the CPU's next step
     const auto t1 = std::chrono::steady_clock::now();
     if (any) {
@@ -8667,7 +8812,7 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
         std::fprintf(stderr, "live: prompt batch of %d tokens, VRAM experts served %.0f%% of its picks; moved %zu MB in %.0f ms%s\n", n_tok,
                      picks ? 100.0 * hits / picks : 0.0, spent >> 20, std::chrono::duration<double, std::milli>(t1 - t0).count(), burst ? " (burst)" : "");
     live_last_ = t1;
-    live_credit_ = prompt || eager ? 0 : budget_bytes - std::min(spent, budget_bytes);
+    live_credit_ = fixed_budget ? 0 : budget_bytes - std::min(spent, budget_bytes);
 }
 
 }

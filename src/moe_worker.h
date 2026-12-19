@@ -15,6 +15,8 @@
 #include <chrono>
 #include <algorithm>
 #include <cstring>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -33,6 +35,8 @@ namespace tierlm {
 // mul_mat_id, swiglu, mul and adds use them: the same sums as the ggml graph it replaces. Only for weights in the
 // file's layout (not ggml's repacked one) and plain SwiGLU experts. TIERLM_MOE_FUSED=0: the ggml graph.
 struct MoeCpuFns {
+    using GemmaStep = bool (*)(const ggml_tensor*, const ggml_tensor*, const float*, const int32_t*, const float*, int, int, float*);
+    GemmaStep gemma = nullptr;  // optional single-token GeGLU operation from the CPU backend
     const ggml_type_traits_cpu* (*traits)(ggml_type) = nullptr;
     void (*swiglu)(int, float*, const float*, const float*) = nullptr;
 };
@@ -140,9 +144,11 @@ struct MoeJob {
     ggml_cgraph* gf = nullptr;
     ggml_gallocr_t galloc = nullptr;
     ggml_tensor *ids_t = nullptr, *out_t = nullptr;
+    MoeCpuFns::GemmaStep gemma = nullptr;
+    const ggml_tensor *gate_up = nullptr, *down = nullptr;  // eligible for the CPU backend fast path
     const int32_t* map_cold = nullptr;  // each expert's place among the RAM experts (its "none" being `none`), or null: all
     int32_t none = -1;
-    int n_tok = 0, n_used = 0, out_dim = 0;
+    int n_tok = 0, n_used = 0, n_expert = 0, out_dim = 0;
     std::vector<int32_t> ids;           // the worker's picks (-1: not in RAM, skipped by the CPU kernel)
     std::unique_ptr<MoeFused> fused;    // (the fused path's description, when the job uses it)
     bool out_direct = false;            // its result is written straight into the mailbox
@@ -181,20 +187,27 @@ public:
         return s;
     }
     // before a step's graph runs: the jobs it holds, in the order the GPU posts them
-    void begin(MoeJobs* jobs) {
+    void begin(MoeJobs* jobs, int threads) {
+        threads_ = threads;
         jobs_ = jobs;
         fail_.store(false);
         gen_.fetch_add(1, std::memory_order_release);
     }
-    // after it ran (the GPU waited for every job): false if a job wasn't answered in time. abort: the graph failed
-    // (its posts may never come): the worker stops waiting for them.
+    // Join every job before reusing the graph or mailbox. CUDA can finish all-VRAM
+    // layers before the worker acknowledges them. Abort releases waits for missing posts.
     bool end(bool abort = false) {
         if (abort) abort_.store(true);
         const int g = gen_.load(std::memory_order_acquire);
         const auto t0 = std::chrono::steady_clock::now();
         while (fin_.load(std::memory_order_acquire) != g) {
             moe_pause();
-            if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(10)) { fail_.store(true); break; }
+            if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(10)) {
+                // Do not release the graph while a slow CPU operation still uses its storage.
+                fail_.store(true);
+                abort_.store(true);
+                while (fin_.load(std::memory_order_acquire) != g) std::this_thread::yield();
+                break;
+            }
         }
         abort_.store(false);
         bool ok = !fail_.load();
@@ -207,24 +220,49 @@ private:
         ggml_moe_mailbox* mb = j.mb;
         char* base = (char*)mb;
         const int n = mb->n_tok, nu = j.n_used;
+        float* out = (float*)(base + ggml_moe_mailbox_out_off(nu, mb->max_tok, mb->x_dim));
+        const size_t bytes = sizeof(float) * (size_t)j.out_dim * j.n_tok;
+        if (n != j.n_tok) {
+            std::memset(out, 0, bytes);
+            fail_.store(true);
+            return;
+        }
         const int32_t* sel = (const int32_t*)(base + ggml_moe_mailbox_ids_off(nu, mb->max_tok));
         bool any = false;
         for (int i = 0; i < n * nu; ++i) {
             int32_t id = sel[i];
+            if (id < 0 || id >= j.n_expert) {
+                std::memset(out, 0, bytes);
+                fail_.store(true);
+                return;
+            }
             if (j.map_cold) { id = j.map_cold[id]; if (id == j.none) id = -1; }
             j.ids[i] = id;
             any |= id >= 0;
         }
         for (int i = n * nu; i < (int)j.ids.size(); ++i) j.ids[i] = -1;
-        float* out = (float*)(base + ggml_moe_mailbox_out_off(nu, mb->max_tok, mb->x_dim));
-        if (!any || n != j.n_tok) {
+        if (!any) {
             empty_n_.fetch_add(1, std::memory_order_relaxed);
-            std::memset(out, 0, sizeof(float) * (size_t)j.out_dim * n);
-            if (n != j.n_tok) fail_.store(true);
+            std::memset(out, 0, bytes);
             return;
         }
-        ggml_backend_graph_compute(cpu_, j.gf);
-        if (!j.out_direct) std::memcpy(out, j.out_t->data, sizeof(float) * (size_t)j.out_dim * n);
+        if (j.gemma && n == 1) {
+            const float* x = (const float*)(base + ggml_moe_mailbox_x_off(nu, mb->max_tok));
+            const float* w = (const float*)(base + ggml_moe_mailbox_w_off(nu, mb->max_tok));
+            if (j.gemma(j.gate_up, j.down, x, j.ids.data(), w, nu, threads_, out)) {
+                if (!reported_) {
+                    reported_ = true;
+                    if (std::getenv("TIERLM_PROFILE")) std::fprintf(stderr, "mailbox: compact Gemma CPU kernel active (%d threads)\n", threads_);
+                }
+                return;
+            }
+        }
+        if (ggml_backend_graph_compute(cpu_, j.gf) != GGML_STATUS_SUCCESS) {
+            std::memset(out, 0, bytes);
+            fail_.store(true);
+            return;
+        }
+        if (!j.out_direct) std::memcpy(out, j.out_t->data, bytes);
     }
     void loop() {
         int seen = 0;
@@ -259,6 +297,8 @@ private:
             fin_.store(g, std::memory_order_release);
         }
     }
+    int threads_ = 1;
+    bool reported_ = false;
     ggml_backend_t cpu_;
     std::thread th_;
     std::atomic<bool> stop_{false}, fail_{false}, abort_{false};
