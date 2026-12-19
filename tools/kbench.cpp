@@ -3,8 +3,9 @@
 //   tierlm-kbench [iterations]
 //
 // For Q8_0 weights of the shapes below times 1, 4 and 8 f32 columns: microseconds a product, the weights' GB/s,
-// and the largest difference from the CPU (relative to the largest value). Run it with GGML_CUDA_NO_TQ8=1 for
-// ggml's own path, without it for tierlm's (see third_party/ggml/src/ggml-cuda/tq8.cu).
+// and the largest difference from the CPU (relative to the largest value). The GPU's time is per product inside one
+// graph of many products, each with its own copy of the weights (so the card's L2 cache doesn't hold them), as a
+// reply's step runs them. GGML_CUDA_TQ8=1 times tierlm's Q8_0 kernel (third_party/ggml/src/ggml-cuda/tq8.cu).
 #include "backends.h"
 #include "ggml.h"
 #include "ggml-backend.h"
@@ -28,7 +29,7 @@ int main(int argc, char** argv) {
     ggml_backend_t cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
     if (!gpu || !cpu) { std::fprintf(stderr, "couldn't start the backends\n"); return 1; }
     std::printf("%s (%s), %s path, %d iterations\n", ggml_backend_dev_name(gdev), ggml_backend_dev_description(gdev),
-                std::getenv("GGML_CUDA_NO_TQ8") ? "ggml's" : "tierlm's", iters);
+                std::getenv("GGML_CUDA_TQ8") ? "tierlm's" : "ggml's", iters);
     std::printf("%6s %6s %4s %10s %9s %10s\n", "K", "M", "cols", "us", "GB/s", "max diff");
     // (Qwen4-35B-A3B's Q8_0 tensors: attn_qkv_gate, ssm_out / attn_output, the shared expert's, attn_q, the
     // hyper-connections' down_inject and up, ssm_beta_alpha)
@@ -48,24 +49,31 @@ int main(int argc, char** argv) {
             double us = 0;
             for (int side = 0; side < 2; ++side) {                 // 0: CPU, 1: GPU
                 ggml_backend_t be = side ? gpu : cpu;
-                ggml_init_params ip{ 8 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true };
+                const size_t wbytes = wq.size();
+                const int R = side ? (int)std::min<size_t>(128, std::max<size_t>(8, ((size_t)384 << 20) / wbytes + 1)) : 1;
+                ggml_init_params ip{ (size_t)(3 * R + 8) * ggml_tensor_overhead() + ggml_graph_overhead_custom(4 * R + 16, false), nullptr, true };
                 ggml_context* c = ggml_init(ip);
-                ggml_tensor* w = ggml_new_tensor_2d(c, GGML_TYPE_Q8_0, K, M);
                 ggml_tensor* x = ggml_new_tensor_2d(c, GGML_TYPE_F32, K, cols);
-                ggml_tensor* y = ggml_mul_mat(c, w, x);
-                ggml_cgraph* gf = ggml_new_graph(c);
-                ggml_build_forward_expand(gf, y);
+                std::vector<ggml_tensor*> ws, ys;
+                ggml_cgraph* gf = ggml_new_graph_custom(c, 4 * R + 16, false);
+                for (int r = 0; r < R; ++r) {
+                    ws.push_back(ggml_new_tensor_2d(c, GGML_TYPE_Q8_0, K, M));
+                    ys.push_back(ggml_mul_mat(c, ws.back(), x));
+                    ggml_build_forward_expand(gf, ys.back());
+                }
+                ggml_tensor* y = ys[0];
                 ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(c, be);
-                ggml_backend_tensor_set(w, wq.data(), 0, wq.size());
+                for (ggml_tensor* w : ws) ggml_backend_tensor_set(w, wq.data(), 0, wq.size());
                 ggml_backend_tensor_set(x, xf.data(), 0, xf.size() * sizeof(float));
                 ggml_backend_graph_compute(be, gf);
                 if (side) {
                     for (int i = 0; i < 5; ++i) ggml_backend_graph_compute(be, gf);
                     ggml_backend_synchronize(be);
+                    const int n = std::max(3, iters / R * 8);
                     const auto t0 = std::chrono::steady_clock::now();
-                    for (int i = 0; i < iters; ++i) ggml_backend_graph_compute(be, gf);
+                    for (int i = 0; i < n; ++i) ggml_backend_graph_compute(be, gf);
                     ggml_backend_synchronize(be);
-                    us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / iters;
+                    us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / ((double)n * R);
                 }
                 outs[side].resize((size_t)M * cols);
                 ggml_backend_tensor_get(y, outs[side].data(), 0, outs[side].size() * sizeof(float));
