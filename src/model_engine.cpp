@@ -114,7 +114,11 @@ bool Model::engine_make() {
         if (i == 0) m.hc_rank = y.hc_a_up ? (int)y.hc_a_up->ne[0] : 0;
         if (y.recurrent) {
             l.kind = GGML_TLM_DELTANET;
-            if (!y.wqkv_z || !y.ssm_beta_alpha) return no("DeltaNet layers without their joined projections");
+            if (!y.wqkv_z && (!y.wqkv || !y.wgate)) return no("DeltaNet layers without their projections");
+            if (!y.ssm_beta_alpha && (!y.ssm_beta || !y.ssm_alpha)) return no("DeltaNet layers without beta and alpha");
+            if (y.ssm_beta && y.ssm_beta->ne[1] != hp.ssm_v_heads) return no("DeltaNet with several updates a token");
+            l.qkv = mat(need(y.wqkv_z ? nullptr : y.wqkv, "DeltaNet")); l.z = mat(need(y.wqkv_z ? nullptr : y.wgate, "DeltaNet"));
+            l.beta = mat(need(y.ssm_beta_alpha ? nullptr : y.ssm_beta, "DeltaNet")); l.alpha = mat(need(y.ssm_beta_alpha ? nullptr : y.ssm_alpha, "DeltaNet"));
             if (y.conv_states.empty() || y.ssm_states.empty()) return no("DeltaNet memories missing");
             l.qkvz = mat(need(y.wqkv_z, "DeltaNet")); l.ba = mat(need(y.ssm_beta_alpha, "DeltaNet")); l.ssm_out = mat(need(y.ssm_out, "DeltaNet"));
             l.conv_w = f32p(need(y.ssm_conv1d, "DeltaNet")); l.dt = f32p(need(y.ssm_dt, "DeltaNet")); l.a = f32p(need(y.ssm_a, "DeltaNet"));
