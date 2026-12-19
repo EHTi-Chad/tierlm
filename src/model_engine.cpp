@@ -83,6 +83,7 @@ bool Model::engine_make() {
     m.n_layer = hp.n_layer; m.n_embd = hp.n_embd; m.hc = hp.hc; m.rms_eps = hp.rms_eps;
     m.hc_prescaled = hc_pre_ ? 1 : 0;
     m.ssm_state = hp.ssm_state; m.ssm_k_heads = hp.ssm_k_heads; m.ssm_v_heads = hp.ssm_v_heads; m.ssm_conv = hp.ssm_conv;
+    m.dn_sigmoid_gate = hp.dn_sigmoid_gate ? 1 : 0;
     m.n_head = hp.n_head; m.n_head_kv = hp.n_head_kv; m.head_dim = hp.head_dim; m.n_rot = hp.n_rot;
     m.rope_base = hp.rope_base; m.rope_scale = hp.rope_scale; m.rope_attn_factor = hp.rope_attn_factor; m.kq_scale = hp.kq_scale;
     m.qsa_heads = hp.qsa_heads; m.qsa_dim = hp.qsa_dim; m.qsa_budget = hp.qsa_budget; m.n_qsa = (int)qsa_.size();
