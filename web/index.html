@@ -2018,7 +2018,59 @@ function renderMdText(text) {
   }
   return think + mdBlocks(t.replace(/\r/g, ""));
 }
+// While a reply streams in (0.9.13): only what changed is drawn. The reply's finished paragraphs (up to the last blank
+// line outside a code block or $$ maths) are drawn once and kept; only the paragraph being written is drawn again,
+// every screen frame. Drawing the whole reply again for each word, as up to 0.9.12, took longer the longer the reply
+// got, so long replies came in jerks (at most 8 drawings a second past 2,000 characters). The reply is drawn whole
+// once more when it ends (setReply), which settles anything drawn in pieces (a numbered list split by a blank line).
+function liveRender(el) { return { src: "", fences: 0, stable: el.appendChild(document.createElement("div")), tail: el.appendChild(document.createElement("div")) }; }
+function liveUpdate(st, text) {
+  if (!text.startsWith(st.src)) { st.stable.innerHTML = ""; st.src = ""; st.fences = 0; }
+  // the last blank line after what's kept with an even number of ``` and $$ before it
+  let par = st.fences, cut = -1, cutPar = 0, i = st.src.length;
+  for (;;) {
+    const nl = text.indexOf("\n\n", i);
+    const f = text.indexOf("```", i), m = text.indexOf("$$", i);
+    const nxt = Math.min(nl < 0 ? Infinity : nl, f < 0 ? Infinity : f, m < 0 ? Infinity : m);
+    if (nxt === Infinity) break;
+    if (nxt === f) { par ^= 1; i = f + 3; }
+    else if (nxt === m) { par ^= 2; i = m + 2; }
+    else { if (!par) { cut = nl + 2; cutPar = par; } i = nl + 2; }
+  }
+  if (cut > st.src.length) {
+    st.stable.insertAdjacentHTML("beforeend", renderMd(text.slice(st.src.length, cut)));
+    st.src = text.slice(0, cut); st.fences = cutPar;
+  }
+  st.tail.innerHTML = renderMd(text.slice(st.src.length));
+}
+function liveReply(bubble, text) {
+  text = stripCalls(text);
+  let st = bubble._live;
+  if (!st) {
+    let body = bubble.querySelector(".md");
+    if (!body) { body = document.createElement("div"); body.className = "md"; bubble.prepend(body); }
+    body.innerHTML = "";
+    const det = document.createElement("details"); det.className = "think"; det.hidden = true;
+    const sum = det.appendChild(document.createElement("summary"));
+    const tb = det.appendChild(document.createElement("div"));
+    body.appendChild(det);
+    st = bubble._live = { det, sum, think: liveRender(tb), ans: liveRender(body) };
+  }
+  const open = text.indexOf("<think>");
+  let answer = text;
+  if (open >= 0) {
+    const close = text.indexOf("</think>", open);
+    const inner = text.slice(open + 7, close < 0 ? text.length : close);
+    answer = text.slice(0, open) + (close < 0 ? "" : text.slice(close + 8));
+    if (st.det.hidden) { st.det.hidden = false; st.det.open = bubble.dataset.think ? bubble.dataset.think === "open" : true; }
+    st.sum.textContent = close < 0 ? "Thinking…" : "Thinking";
+    if (close >= 0 && !bubble.dataset.think && !st.closedOnce) { st.closedOnce = true; st.det.open = false; }
+    liveUpdate(st.think, inner.replace(/^\s+/, ""));
+  }
+  liveUpdate(st.ans, answer.replace(/\r/g, ""));
+}
 function setReply(bubble, text) {
+  bubble._live = null;
   let body = bubble.querySelector(".md");
   if (!body) { body = document.createElement("div"); body.className = "md"; bubble.prepend(body); }
   body.innerHTML = renderMd(text);
@@ -2248,9 +2300,8 @@ async function streamReply(useWs) {
           reply += ev.text; onToken(ev);
           if (ev.text) nTok++;
           if (ev.tps) liveTps = ev.tps;
-          // (0.9.11: a long reply is drawn again at most every 120 ms, not every frame: each drawing lays out the whole
-          // reply, and a page busy drawing took the model's words late)
-          if (!drawPending) { drawPending = true; setTimeout(() => requestAnimationFrame(() => { drawPending = false; setReply(bubble, reply); live(); $("messages").scrollTop = $("messages").scrollHeight; }), reply.length > 2000 ? 120 : 0); }
+          // (0.9.13: once a screen frame, drawing only what changed: see liveReply)
+          if (!drawPending) { drawPending = true; requestAnimationFrame(() => { drawPending = false; liveReply(bubble, reply); live(); const ms = $("messages"); if (ms.scrollHeight - ms.scrollTop - ms.clientHeight < 400) ms.scrollTop = ms.scrollHeight; }); }
         }
         else if (ev.type === "done") {
           doneEv = ev;
