@@ -701,9 +701,15 @@ private:
     bool lend_after_prompt_ = false;             // a long prompt's step ran: its memory is given back at the next reply step
     bool lend_full_ = false;                     // the card had no more to lend (until the next long prompt)
     int lend_keep_tok_ = 64;                     // steps up to this many tokens keep the lent experts
-    size_t lend_margin_ = (size_t)640 << 20;     // VRAM never lent (a check's and the drafter's working memory, the driver)
+    size_t lend_margin_ = (size_t)384 << 20;     // VRAM never lent (a check's and the drafter's working memory, the driver)
     std::vector<uint32_t> lend_stage_;           // the VRAM maps' new entries while their copies are queued
     void lend_maps(size_t k);
+    // (the stream's two VRAM slots, see setup_stream: given back between long prompts while experts are lent, their
+    // tensors' places in the buffer kept to be made again)
+    std::vector<std::pair<ggml_tensor*, size_t>> stream_park_;
+    size_t stream_park_size_ = 0;
+    void stream_park();
+    bool stream_unpark();
     void lend_drop();
     void lend_fill(int max_experts);
     void lend_before_step(int n_tok);

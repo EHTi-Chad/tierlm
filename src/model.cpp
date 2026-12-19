@@ -7279,7 +7279,7 @@ void Model::setup_stream() {
 
 bool Model::stream_ready(int n_tok) const {
     static const int offload_batch = [] { const char* e = getenv("GGML_OP_OFFLOAD_MIN_BATCH"); return e ? atoi(e) : 32; }();
-    return !stream_.layers.empty() && n_tok >= std::max(offload_batch, stream_min_) &&
+    return !stream_.layers.empty() && stream_.buf && n_tok >= std::max(offload_batch, stream_min_) &&
            !std::getenv("TIERLM_OPPROF") && !std::getenv("TIERLM_TRACE");
 }
 

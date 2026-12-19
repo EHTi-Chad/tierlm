@@ -121,7 +121,7 @@ void Model::lend_fill(int max_experts) {
             const size_t want = (j + 1) * p.per;
             if (want <= p.mapped) continue;
             const size_t end = up(p.at + p.cap) - p.at;           // (the room's last piece ends here)
-            size_t gsz = up(std::max(want - p.mapped, (size_t)16 << 20));
+            size_t gsz = up(want - p.mapped);                    // (a piece of the card's granularity at a time: 2 MB)
             gsz = std::min(gsz, end - p.mapped);
             grow[q] = gsz;
             need += (long long)gsz;
@@ -164,6 +164,8 @@ void Model::lend_before_step(int n_tok) {
     if (!lend_buf_) return;
     if (n_tok > lend_keep_tok_) {
         if (lent_experts() > 0) lend_drop();
+        if (!stream_park_.empty() && !stream_unpark())
+            std::fprintf(stderr, "VRAM lent: the stream's VRAM slots couldn't be made again: this prompt goes without them\n");
         lend_after_prompt_ = true;
         return;
     }
@@ -181,10 +183,11 @@ void Model::lend_before_step(int n_tok) {
         ggml_backend_sched_release_buffers(sched_);
         const long long f1 = log ? free_mb() : 0;
         if (lend_trim_ && !gpus_.empty()) lend_trim_(gpus_[0]);
+        stream_park();
         const long long f2 = log ? free_mb() : 0;
         if (log) std::fprintf(stderr, "VRAM lent: after a long prompt, %lld MB free; %lld after its compute buffers (%zu MB) went, %lld "
-                                      "after the engine's scratch; stream slots %zu MB\n", f0, f1, sb >> 20, f2,
-                              stream_.buf ? ggml_backend_buffer_get_size(stream_.buf) >> 20 : (size_t)0);
+                                      "after the engine's scratch and the stream's slots (%zu MB)\n", f0, f1, sb >> 20, f2,
+                              stream_park_size_ >> 20);
         lend_full_ = false;
     }
 }
@@ -195,6 +198,32 @@ void Model::lend_after_alloc(int n_tok) {
     if (!lend_buf_ || n_tok > lend_keep_tok_ || lend_full_) return;
     static const int per_step = [] { const char* e = std::getenv("TIERLM_LEND_STEP"); return e ? std::max(1, std::atoi(e)) : 48; }();
     lend_fill(per_step);
+}
+
+// The stream's slots (setup_stream) given back: the buffer freed, each slot tensor's place in it kept.
+void Model::stream_park() {
+    if (!stream_.buf || !stream_.ctx) return;
+    if (stream_.copy) ggml_backend_synchronize(stream_.copy);
+    const char* base = (const char*)ggml_backend_buffer_get_base(stream_.buf);
+    stream_park_.clear();
+    for (ggml_tensor* t = ggml_get_first_tensor(stream_.ctx); t; t = ggml_get_next_tensor(stream_.ctx, t))
+        if (t->buffer == stream_.buf) stream_park_.push_back({t, (size_t)((const char*)t->data - base)});
+    stream_park_size_ = ggml_backend_buffer_get_size(stream_.buf);
+    ggml_backend_buffer_free(stream_.buf);
+    stream_.buf = nullptr;
+    for (auto& [t, off] : stream_park_) { t->buffer = nullptr; t->data = nullptr; }
+}
+
+// ... and made again before a long prompt: a new buffer, each tensor at its old place in it
+bool Model::stream_unpark() {
+    if (stream_park_.empty() || gpus_.empty()) return false;
+    ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer(ggml_backend_get_default_buffer_type(gpus_[0]), stream_park_size_);
+    if (!b) return false;
+    char* base = (char*)ggml_backend_buffer_get_base(b);
+    for (auto& [t, off] : stream_park_) { t->buffer = b; t->data = base + off; }
+    stream_.buf = b;
+    stream_park_.clear();
+    return true;
 }
 
 }  // namespace tierlm
