@@ -664,7 +664,7 @@ std::string pick_folder_windows(const std::string& start, bool& cancelled) {
 struct Batcher {
     std::mutex m;
     std::condition_variable cv, done_cv;
-    struct Req { int seq; std::vector<int32_t> ids; std::vector<float> logits; std::vector<int32_t> routing; bool done = false; std::string err; };
+    struct Req { int seq; std::vector<int32_t> ids; bool want_routing; std::vector<float> logits; std::vector<int32_t> routing; bool done = false; std::string err; };
     std::vector<Req*> pending;
     int active = 0;                      // replies running now (each asks for one step at a time)
     // Held around every model step the batcher runs, and by a reply that has the model to itself and guesses
@@ -694,7 +694,7 @@ struct Batcher {
         std::vector<float> lg;
         for (size_t at = 0; at < ids.size();) {
             const size_t n = std::min<size_t>(256, ids.size() - at);
-            Req r{seq, std::vector<int32_t>(ids.begin() + at, ids.begin() + at + n)};
+            Req r{seq, std::vector<int32_t>(ids.begin() + at, ids.begin() + at + n), routing != nullptr};
             {
                 std::unique_lock<std::mutex> lk(m);
                 pending.push_back(&r);
@@ -739,9 +739,11 @@ struct Batcher {
             std::string err;
             std::vector<std::vector<float>> out;
             std::vector<int32_t> routing;
-            const bool one_batch = n_tok <= model->batch();
+            // As with a single reply, skip gathering every layer's expert picks when nobody needs them.
+            const bool routes = n_tok <= model->batch() &&
+                std::any_of(batch.begin(), batch.end(), [](const Req* r) { return r->want_routing; });
             const auto c0 = std::chrono::steady_clock::now();
-            try { std::lock_guard<std::mutex> rl(run); out = model->eval_seqs(in, *threads, one_batch ? &routing : nullptr); }
+            try { std::lock_guard<std::mutex> rl(run); out = model->eval_seqs(in, *threads, routes ? &routing : nullptr); }
             catch (const std::exception& e) { err = e.what(); }
             if (log) {                           // TIERLM_BATCH_LOG=1: how well the steps are shared, every 2 s
                 const auto now = std::chrono::steady_clock::now();
@@ -763,7 +765,7 @@ struct Batcher {
                     if (!err.empty()) r->err = err;
                     else {
                         r->logits = std::move(out[i]);
-                        if (one_batch && per) r->routing.assign(routing.begin() + t0 * per, routing.begin() + (t0 + r->ids.size()) * per);
+                        if (routes && r->want_routing && per) r->routing.assign(routing.begin() + t0 * per, routing.begin() + (t0 + r->ids.size()) * per);
                     }
                     t0 += r->ids.size();
                     r->done = true;
