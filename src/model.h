@@ -284,6 +284,9 @@ struct LoadOptions {
     // RAM between steps, a few per step). Needs expert_usage. The RAM part keeps a copy of every expert (more RAM:
     // the VRAM experts are in both), so any expert can come or go without reading the file again.
     bool live_hot = false;
+    // (0.9.13) The MoE mailbox (see moe_worker.h): a token's expert layers in one GPU pass, the experts in RAM on a CPU
+    // worker. On by default (one CUDA or ROCm GPU); false, or TIERLM_MAILBOX=0: the earlier way (the page's setting).
+    bool mailbox = true;
     // Split context memory (0.9.8): -1 automatic (tierlm decides, see kv_split in model.cpp), 0 off (the page's setting:
     // the layout of 0.9.7, whole layers with their keys and values move to the CPU), 1 on wherever it applies and 2 off
     // (what Find the fastest settings measured faster for this model). TIERLM_KV_SPLIT=0/1 wins over it.
@@ -1030,7 +1033,7 @@ private:
     void* (*mb_alloc_)(size_t) = nullptr;
     void (*mb_free_)(void*) = nullptr;
     std::vector<void*> mb_mem_;
-    void mb_setup();
+    void mb_setup(const LoadOptions& opt);
     int draft_pos_ = -1;                                           // draft_mark: where the conversation was
     std::vector<std::pair<ggml_tensor*, ggml_tensor*>> draft_keep_; // (a running memory, its copy)
     std::vector<int> draft_pass_;                                  // (the loop pass each belongs to: 0 outside a loop)

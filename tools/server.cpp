@@ -2347,6 +2347,7 @@ int main(int argc, char** argv) {
         o.dflash = body.value("dflash", true);         // ...or a DFlash 2 drafter beside the model, when there is one (0.9.11)
         o.multi_gpu = body.value("multi_gpu", true);
         o.live_hot = body.value("live_experts", false);  // VRAM experts follow the conversation (see LoadOptions::live_hot)
+        o.mailbox = body.value("mailbox", true);         // (0.9.13) the MoE mailbox (see LoadOptions::mailbox)
         // the page's "Split context memory" setting (every model), then what Find the fastest settings measured for this one
         {
             const std::string cs = body.value("context_split", std::string());

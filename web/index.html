@@ -957,6 +957,10 @@ window.FIT = (() => {
             <div class="help">Goes with the setting above: while you chat, experts the conversation keeps using move into VRAM in place of ones it stopped using (a few per word, copied from RAM). Helps when a chat is about something different from what the model learned, such as code after a lot of plain text. Uses more RAM: the experts in VRAM are kept in RAM as well. Works even before tierlm has learned anything about the model.</div>
           </div>
           <div>
+            <label class="chk"><input type="checkbox" id="mailbox" checked> One GPU pass per word for experts in RAM</label>
+            <div class="help">Mixture-of-experts models with experts in RAM: the GPU sends each layer's experts that live in RAM to a CPU worker and carries on with its own work, picking up the answer in the same pass, instead of handing every layer over to the CPU and back. Much faster replies (Qwen4-35B-A3B on an RTX 5090 capped like a 16 GB card, 256K context: about 140 against 76 tok/s), the same answers. One NVIDIA or AMD (ROCm) card. Turn it off to go back to the earlier way if replies stop or slow down on your PC.</div>
+          </div>
+          <div>
             <label for="vramlim">VRAM limit (GB)</label>
             <input id="vramlim" type="number" value="0" min="0" step="0.5">
             <div class="help">0 uses all free VRAM. A lower number keeps VRAM free for other apps, or lets you see how the model would run on a smaller GPU.</div>
@@ -3213,6 +3217,7 @@ function applySaved() {
   // Settings saved before "Automatic" existed (no settings_v) had whole layers as the default: treat as Automatic.
   $("splitsel").value = (s.settings_v >= 2 || s.split_mode === "experts") && s.split_mode ? s.split_mode : "auto";
   $("hotexp").checked = s.hot_experts === true;   // opt-in: Find the fastest settings turns it on where it wins
+  $("mailbox").checked = s.mailbox !== false;     // (0.9.13) on unless turned off
   // which layout Find the fastest settings measured faster (split context memory or whole layers), for the same
   // context length and precision only
   ctxSplitSaved = s.context_split ? { v: s.context_split, ctx: s.ctx, kv: s.kv_type } : null;
@@ -3974,7 +3979,7 @@ function loadBody(p) {
                  flash_attn: $("fa").checked, kv_type: $("kvsel").value, batch: +$("batchsel").value,
                  cpu_cores: fastCores ? $("fastsel").value : "all", speculative: $("specon").checked && !$("specon").disabled, draft_max: +$("specn").value, dflash: !!(selModel.dflash && $("specsrc").value === "dflash"), lookup: +$("llook").value,
                  experts_used: selModel.experts && exp !== selModel.experts_used ? exp : 0, seed: +$("seed").value,
-                 force_cpu: $("forcecpu").checked, vram_limit_mb: Math.round(+$("vramlim").value * 1e9 / 1048576), ram_keep_mb: Math.round(+$("ramkeep").value * 1e9 / 1048576), split_mode: $("splitsel").value, settings_v: 2, multi_gpu: $("allgpus").checked, connections: +$("connsel").value || 1, min_tps: +$("mintps").value || 5, hot_experts: $("hotexp").checked || $("liveexp").checked, live_experts: $("liveexp").checked, top_k: +$("topk").value, top_p: +$("topp").value, min_p: +$("minp").value, repeat_penalty: +$("rpen").value, presence_penalty: +$("ppen").value, temperature: +$("temp").value };
+                 force_cpu: $("forcecpu").checked, vram_limit_mb: Math.round(+$("vramlim").value * 1e9 / 1048576), ram_keep_mb: Math.round(+$("ramkeep").value * 1e9 / 1048576), split_mode: $("splitsel").value, settings_v: 2, multi_gpu: $("allgpus").checked, connections: +$("connsel").value || 1, min_tps: +$("mintps").value || 5, hot_experts: $("hotexp").checked || $("liveexp").checked, live_experts: $("liveexp").checked, mailbox: $("mailbox").checked, top_k: +$("topk").value, top_p: +$("topp").value, min_p: +$("minp").value, repeat_penalty: +$("rpen").value, presence_penalty: +$("ppen").value, temperature: +$("temp").value };
   if ($("forcecpu").checked) body.device = "cpu";
   if (ctxSplitSaved && ctxSplitSaved.ctx === body.ctx && ctxSplitSaved.kv === body.kv_type && body.split_mode !== "experts")
     body.context_split = ctxSplitSaved.v;

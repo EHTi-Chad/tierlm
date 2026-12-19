@@ -162,11 +162,13 @@ Model::~Model() {
 // (0.9.13) The MoE mailbox (see moe_worker.h and Model::mb_on_): a mailbox for each layer whose experts it can take.
 // For now on with TIERLM_MAILBOX=1 (one CUDA or ROCm GPU); TIERLM_MAILBOX_TEST=1 (CPU only, tests): every MoE layer's
 // experts go through the worker.
-void Model::mb_setup() {
+void Model::mb_setup(const LoadOptions& opt) {
     const char* on = std::getenv("TIERLM_MAILBOX");
     const char* te = std::getenv("TIERLM_MAILBOX_TEST");
     mb_test_ = te && std::atoi(te) > 0 && main_ == cpu_;
-    mb_on_ = mb_test_ || (on && std::atoi(on) > 0);
+    const bool asked = on && std::atoi(on) > 0;                // (asked for: says why not, where it can't be used)
+    mb_on_ = mb_test_ || (on ? asked : opt.mailbox);
+    if (main_ == cpu_ && !mb_test_) mb_on_ = false;            // (no GPU: nothing to post from)
     if (!mb_on_) return;
     if (const char* e = std::getenv("TIERLM_MAILBOX_MAX_TOK")) mb_max_tok_ = std::clamp(std::atoi(e), 1, 64);
     const Hparams& hp = hp_;
@@ -178,7 +180,7 @@ void Model::mb_setup() {
             mb_free_ = (void (*)(void*))ggml_backend_reg_get_proc_address(reg, "ggml_backend_moe_mailbox_free");
         }
         if (!mb_alloc_ || !mb_free_) {
-            std::fprintf(stderr, "mailbox: not available here (one CUDA or ROCm GPU only)\n");
+            if (asked) std::fprintf(stderr, "mailbox: not available here (one CUDA or ROCm GPU only)\n");
             mb_on_ = false; mb_alloc_ = nullptr; mb_free_ = nullptr;
             return;
         }
@@ -3499,7 +3501,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     // (TIERLM_OVERLAP=2, for tests: the same graph, but each step still waits for the one before)
     { const char* e = std::getenv("TIERLM_OVERLAP"); m->overlap_ = !(e && !std::strcmp(e, "0")); }
     if (const char* e = std::getenv("TIERLM_COLD_SKIP")) m->cold_skip_ = std::max(0.0f, (float)std::atof(e));
-    m->mb_setup();
+    m->mb_setup(opt);
     ggml_backend_sched_set_overlap(m->sched_, m->overlap_ && !(std::getenv("TIERLM_OVERLAP") && !std::strcmp(std::getenv("TIERLM_OVERLAP"), "2")));
     m->graph_mem_size_ = ggml_tensor_overhead() * m->graph_size_ + ggml_graph_overhead_custom(m->graph_size_, false);
 
