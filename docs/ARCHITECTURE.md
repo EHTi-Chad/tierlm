@@ -851,6 +851,30 @@ off by default there). The difference: theirs starts empty and fills from what's
 tierlm learned about the model, adds a fading score with a swap margin, and trades places with the expert leaving
 so nothing is held twice.
 
+#### Trying the Gemma 4 mailbox and CUDA transfers
+
+For a Gemma 4 MoE split across RAM and one CUDA GPU, turn on live hot experts and set
+`TIERLM_MAILBOX=1` before starting tierlm. The router can then keep the per-expert down scale on the GPU.
+Set `TIERLM_SCALE_CPU=1` to keep that scale on the CPU for comparison. The options below are independent.
+
+| Option | What it changes |
+|---|---|
+| `TIERLM_MAILBOX_OUTPUTS=1` | When every layer posts its picks, read the original IDs from the completed mailboxes. Prompt lookup without a drafter can skip the hidden states. |
+| `TIERLM_MAILBOX_FUSED=1` | Ask the CPU backend for `tierlm_gemma_moe_step` on single-token steps. This handles 2,816 by 704 GeGLU experts with Q5_K or Q6_K gate/up and Q8_0 down. Missing operation, unsupported weights or `TIERLM_MOE_FUSED=0` keep the ordinary graph. |
+| `TIERLM_MAILBOX_HOT=1` | With a supporting CUDA backend, skip the input, weights and CPU result transfer when all the picks for a single token live on the GPU. The worker still acknowledges the IDs before any mailbox is reused. |
+| `TIERLM_LIVE_DEVICE_STAGE=1` | Use one idle CUDA prompt slot to hold outgoing weights while uploading the incoming expert from pinned RAM. Use the existing staging path when the slots or compatible buffers are unavailable. |
+| `TIERLM_LIVE_DUPLEX=1` | Enable device staging and use both slots to overlap uploads and downloads. CUDA events protect each slot and RAM source. Both queues finish before the next evaluation. Setting `TIERLM_LIVE_DEVICE_STAGE=0` disables both options. |
+| `TIERLM_LIVE_RANK=1` | Rank exchanges across eligible Gemma layers by incoming score minus 1.3 times outgoing score. Only gains above 3 qualify. This affects placement and can change floating-point rounding. All requested experts still run. |
+
+Ranking uses the existing byte limit (32 MiB by default) on ordinary decode steps. Set `TIERLM_LIVE_SHARE`
+explicitly to retain the time-based allowance. `TIERLM_LIVE_MARGIN` sets the multiplier and
+`TIERLM_LIVE_FLOOR` the minimum gain. Ranking applies with one or two exchanges allowed per layer.
+Prompt bursts and `TIERLM_LIVE_EAGER=1` use the original selection order.
+
+To check routing and swaps on CUDA, run `python tests/tiny_gemma4.py build/tierlm-logits mailbox`.
+The small model uses floating-point experts. To check the quantized path, run a matching model with
+`TIERLM_PROFILE=1` and look for `compact Gemma CPU kernel active` on the first eligible RAM pick.
+
 ## Long prompts with experts in RAM (0.9.1)
 
 Measured with Qwen3.8 Flash-Next UD-IQ3_XXS on the RTX 5090 + Ryzen 9 9950X3D (64 GB DDR5-6000, Windows 11), 64K

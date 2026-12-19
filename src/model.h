@@ -389,6 +389,7 @@ public:
     enum class MtpOut { Logits, Pick, Nothing };
     struct MtpPick { int32_t tok = -1; float p = 0.0f; };
     bool has_mtp() const { return mtp_ != nullptr; }
+    bool mailbox_outputs() const;                // Gemma 4 lookup without a drafter, one GPU and a mailbox per layer
     // ---- a DFlash 2 drafter (see dflash.h), loaded with LoadOptions::dflash ----
     // Every GPU in use runs CUDA, or there is none (speculate.cpp: guessing that loses is remembered longer elsewhere)
     bool cuda_or_cpu() const { return strided_views_ok(); }
@@ -566,6 +567,7 @@ private:
         bool kept = false;                       // belongs to a kept plan (see Plan): not freed after its step
         std::shared_ptr<MoeJobs> moe_jobs;       // (0.9.13) the mailbox jobs of its split layers (see moe_worker.h)
         bool mb_ok = false;                      // (0.9.13) its expert layers may go through their mailboxes
+        bool mb_routing = false;                 // read the original picks from the completed jobs
         ggml_tensor *img = nullptr, *keep = nullptr;   // images: image words [n_embd, n_tok], 1 for text tokens [1, n_tok]
         bool mrope = false;                      // pos holds 4 x n_tok 3-part positions
         ggml_tensor *hidden = nullptr;           // final-norm hidden states of every position (for the MTP head)
@@ -1031,6 +1033,7 @@ private:
     void (*mb_free_)(void*) = nullptr;
     std::vector<void*> mb_mem_;
     void mb_setup();
+    bool gemma_mailbox() const;
     int draft_pos_ = -1;                                           // draft_mark: where the conversation was
     std::vector<std::pair<ggml_tensor*, ggml_tensor*>> draft_keep_; // (a running memory, its copy)
     std::vector<int> draft_pass_;                                  // (the loop pass each belongs to: 0 outside a loop)

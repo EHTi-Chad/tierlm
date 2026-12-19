@@ -10,8 +10,9 @@ Each is written as a GGUF laid out as llama.cpp's converter writes Gemma 4 (norm
 tensor for the proportional RoPE), run with tierlm-logits and compared with transformers' logits for the same tokens.
 
 usage: python tests/tiny_gemma4.py build/tierlm-logits
+       python tests/tiny_gemma4.py build/tierlm-logits mailbox   (CUDA only)
 """
-import os, subprocess, sys, tempfile
+import os, re, subprocess, sys, tempfile
 import numpy as np
 import torch
 import gguf
@@ -130,10 +131,61 @@ def set_act(m, fn):
         if hasattr(layer, "act_fn"): layer.act_fn = fn
         if hasattr(layer, "experts"): layer.experts.act_fn = fn
 
+# Opt-in CUDA regression. Eager swaps remove the timing-dependent budget. Compare the mailbox worker
+# with and without the shortcuts, keeping the expert placement and arithmetic identical.
+def check_mailbox(exe, path, cfg, ids):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("TIERLM_")}
+    env.update(TIERLM_DEVICE="CUDA0", TIERLM_SPLIT="experts", TIERLM_HOT="live", TIERLM_LIVE_EAGER="1",
+               TIERLM_MAILBOX="1", TIERLM_MAILBOX_MAX_TOK="8", TIERLM_THREADS="2", TIERLM_SHOW_PLACEMENT="1",
+               TIERLM_PIN_WEIGHTS="1", TIERLM_STREAM="1", TIERLM_BATCH="32", TIERLM_COLD_OFFLOAD_MIN="32")
+    nl = cfg.num_hidden_layers
+    def run(n, step, fast):
+        options = dict(TIERLM_MAILBOX_OUTPUTS=fast, TIERLM_MAILBOX_HOT=fast, TIERLM_MAILBOX_FUSED=fast,
+                       TIERLM_LIVE_DEVICE_STAGE=fast, TIERLM_LIVE_DUPLEX=fast)
+        cmd = [exe, path] + (["--step"] if step else []) + list(map(str, ids[:n]))
+        r = subprocess.run(cmd, env={**env, **options}, capture_output=True, text=True, timeout=90)
+        if r.returncode != 0: sys.exit(f"mailbox: tierlm-logits failed: {r.stderr[-3000:]}")
+        return r
+
+    # Fit part of each layer's experts, allowing for differences in KV and weight padding.
+    for frac in (1.0, 0.85, 1.15, 0.7, 1.3):
+        env["TIERLM_VRAM_BYTES"] = str(int(os.path.getsize(path) * frac))
+        probe = run(1, False, "0")
+        if f"layers split between VRAM and RAM: {nl}" in probe.stderr: break
+    else:
+        sys.exit(f"mailbox: could not split all {nl} layers: {probe.stderr[-3000:]}")
+
+    # At the mailbox limit, just beyond it, reusing the streaming slots, and repeated one-token swaps.
+    for n, step in ((8, False), (9, False), (72, False), (40, True)):
+        with tempfile.TemporaryDirectory() as tmp:
+            for fast in ("0", "1"):
+                env["TIERLM_ROUTE_DUMP"] = os.path.join(tmp, fast + ".bin")
+                r = run(n, step, fast)
+                stats = re.search(r"live experts: (\d+) picks, (\d+) served from VRAM, (\d+) swaps", r.stderr)
+                if (f"mailbox: {nl} expert layers" not in r.stderr or f"long prompts: {nl} split layers" not in r.stderr
+                        or not stats or int(stats[1]) != n * nl * cfg.top_k_experts or (step and int(stats[3]) == 0)):
+                    sys.exit(f"mailbox: expected split, routing and live swaps: {r.stderr[-3000:]}")
+                logits = np.array([float(v) for v in r.stdout.split()])
+                if len(logits) != V or not np.isfinite(logits).all(): sys.exit("mailbox: invalid logits")
+                with open(env["TIERLM_ROUTE_DUMP"], "rb") as f:
+                    result = (f.read(), stats.groups(), r.stdout)
+                if fast == "0": reference = result
+                elif result != reference: sys.exit(f"mailbox: routing, live stats or logits changed at {n} tokens")
+        print(f"mailbox: {n} tokens, {stats[3]} swaps, routing and logits match")
+
 exe = sys.argv[1]
 only = sys.argv[2:]
 long_ids = [int(x) for x in np.random.default_rng(3).integers(2, V, 300)]   # > 256: batched prompts
 tests = [[5], [1, 2, 3], [7, 42, 99, 0, 13, 13, 64, 8, 21, 55, 117, 4, 4, 9], long_ids]
+if "mailbox" in only:
+    cfg, m = build(CASES["moe"], 53)
+    path = write(cfg, m)
+    try:
+        check_mailbox(exe, path, cfg, long_ids)
+    finally:
+        os.remove(path)
+        os.rmdir(os.path.dirname(path))
+
 ok = True
 for ci, (name, over) in enumerate(CASES.items()):
     if only and name not in only: continue
