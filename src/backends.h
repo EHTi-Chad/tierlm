@@ -33,7 +33,7 @@ long long process_vram_bytes(const std::string& gpu_description, long long* budg
 
 ggml_backend* cpu_backend_init();
 ggml_backend_buffer_type* cpu_buffer_type();
-void set_n_threads(ggml_backend* backend, int n_threads);   // for engines that use CPU threads
+void set_n_threads(ggml_backend* backend, int n_threads, bool may_pin = true);   // for engines that use CPU threads (may_pin false: never kept to the fast cores, see the MoE worker)
 void forget_cpu_backend(ggml_backend* backend);             // before freeing a CPU backend that set_n_threads saw
 
 // Fast cores first (0.9.11, off unless chosen): the CPU engine's threads, one per core, on this processor's fastest

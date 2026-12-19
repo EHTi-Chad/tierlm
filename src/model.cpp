@@ -8196,7 +8196,11 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
     // (0.9.13) the mailbox: the worker answers this graph's posts, in order (see moe_worker.h)
     const bool mb_run = mb_worker_ && g.moe_jobs && !g.moe_jobs->jobs.empty();
     if (mb_run) {
-        set_n_threads(mb_cpu_, n_threads);
+        // (its pool is never kept to the fast cores: with "fast cores first", the main CPU pool's threads are, and
+        // spinning there between its few CPU steps they took turns with the worker's on the same cores, a Windows
+        // time slice at each of its waits: seconds a token at 8 threads. Reading experts from RAM gains nothing
+        // from those cores anyway.)
+        set_n_threads(mb_cpu_, n_threads, false);
         mb_worker_->begin(g.moe_jobs.get());
     }
     const bool computed = ggml_backend_sched_graph_compute(sc, g.gf) == GGML_STATUS_SUCCESS;

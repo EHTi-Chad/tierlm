@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <map>
 #include <mutex>
+#include <thread>
 #include <stdexcept>
 #include <cstdlib>
 #include <string>
@@ -393,7 +394,7 @@ std::atomic<bool>& fast_flag() {
 void set_fast_cores(bool on) { fast_flag() = on; }
 bool fast_cores_on() { return fast_flag(); }
 
-void set_n_threads(ggml_backend* backend, int n_threads) {
+void set_n_threads(ggml_backend* backend, int n_threads, bool may_pin) {
     ggml_backend_dev_t dev = ggml_backend_get_device(backend);
     ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
     if (!reg) return;
@@ -404,8 +405,11 @@ void set_n_threads(ggml_backend* backend, int n_threads) {
     // (fast cores first: a pool whose threads each keep to one fast core; with OpenMP too, which uses the pool's
     // placement for its own threads)
     const std::vector<int> fc = fast_cores_on() ? fast_cpus() : std::vector<int>();
-    const bool pin = !fc.empty() && n_threads >= 1 && n_threads <= (int)fc.size();
-    if ((openmp && !pin) || n_threads < 1) {
+    const bool pin = may_pin && !fc.empty() && n_threads >= 1 && n_threads <= (int)fc.size();
+    // (may_pin false where other pools are pinned: a pool whose threads may run on any core, set so each time, as an
+    // OpenMP thread can come back from a pinned team still kept to its core)
+    const bool unpin = !may_pin && !fc.empty() && n_threads > 1;
+    if (((openmp && !pin) || n_threads < 1) && !unpin) {
         if (openmp) {                                                 // (no longer pinned: ggml's own threads again)
             std::lock_guard<std::mutex> lk(cpu_pools_mu());
             auto it = cpu_pools().find(backend);
@@ -434,6 +438,10 @@ void set_n_threads(ggml_backend* backend, int n_threads) {
     if (pin) {
         for (int c : fc) if (c >= 0 && c < GGML_MAX_N_THREADS) tpp.cpumask[c] = true;
         tpp.strict_cpu = true;
+    } else if (unpin) {
+        const int nc = std::min<int>(GGML_MAX_N_THREADS, (int)std::max(1u, std::thread::hardware_concurrency()));
+        for (int c = 0; c < nc; ++c) tpp.cpumask[c] = true;
+        tpp.strict_cpu = false;
     }
     ggml_threadpool* tp = tp_new(&tpp);
     if (!tp) return;
