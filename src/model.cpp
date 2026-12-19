@@ -4301,7 +4301,7 @@ ggml_tensor* Model::attn_gemma4(ggml_context* c, Graph& g, const Layer& L, ggml_
     return ggml_mul_mat(c, L.wo, ggml_reshape_2d(c, o, (int64_t)hd * hp.n_head, n_tok));
 }
 
-ggml_tensor* Model::attn_block(ggml_context* c, Graph& g, const Layer& L, ggml_tensor* h, int n_tok, int n_past) {
+ggml_tensor* Model::attn_block(ggml_context* c, Graph& g, const Layer& L, ggml_tensor* h, int n_tok, int n_past, bool cache_only) {
     if (hp_.mla) return attn_mla(c, g, L, h, n_tok, n_past);
     if (hp_.gemma4) return attn_gemma4(c, g, L, h, n_tok, n_past);
     const Hparams& hp = hp_;
@@ -4365,6 +4365,7 @@ ggml_tensor* Model::attn_block(ggml_context* c, Graph& g, const Layer& L, ggml_t
         if (kv_cpu) { g.cpu_ops.push_back(kset); g.cpu_ops.push_back(vset); }
         ggml_build_forward_expand(g.gf, kset);
         ggml_build_forward_expand(g.gf, vset);
+        if (cache_only) return nullptr;   // MTP catching up: the query isn't a dependency of either write
         const int n_at = ringed(L) ? (int)g.mask_swa->ne[0] : n_kv;
         ggml_tensor* kall = ggml_view_3d(c, L.k_cache, hd, hp.n_head_kv, n_at, knb1, knb2, 0);   // all tokens so far, padded
         ggml_tensor* vall = ggml_view_3d(c, L.v_cache, hd, hp.n_head_kv, n_at, vnb1, vnb2, 0);
@@ -6375,7 +6376,7 @@ void Model::mtp_pick_nodes(ggml_context* c, Graph& g) {
     ggml_build_forward_expand(g.gf, g.top); ggml_build_forward_expand(g.gf, g.top_p);
 }
 
-Model::Graph Model::build_mtp(int n_tok, int n_past, std::vector<uint8_t>* mem, bool images) {
+Model::Graph Model::build_mtp(int n_tok, int n_past, std::vector<uint8_t>* mem, bool images, bool cache_only) {
     const Hparams& hp = hp_;
     const Layer& L = *mtp_;
     const int n_kv = kv_span(n_past + n_tok);
@@ -6397,7 +6398,7 @@ Model::Graph Model::build_mtp(int n_tok, int n_past, std::vector<uint8_t>* mem, 
         g.keep = ggml_new_tensor_2d(c, GGML_TYPE_F32, 1, n_tok);         ggml_set_input(g.keep);
     }
     g.h_in = ggml_new_tensor_2d(c, GGML_TYPE_F32, hp.hidden_width(), n_tok);  ggml_set_input(g.h_in);
-    if (flash_attn_) { g.mask = ggml_new_tensor_2d(c, GGML_TYPE_F16, n_kv, n_tok); ggml_set_input(g.mask); }
+    if (flash_attn_ && !cache_only) { g.mask = ggml_new_tensor_2d(c, GGML_TYPE_F16, n_kv, n_tok); ggml_set_input(g.mask); }
     auto embed = [&] {                                            // the tokens' embeddings, images' words in their places
         ggml_tensor* e = ggml_get_rows(c, L.mtp_embd ? L.mtp_embd : tok_embd_, g.inp);
         return g.img ? ggml_add(c, ggml_mul(c, e, g.keep), g.img) : e;
@@ -6423,7 +6424,9 @@ Model::Graph Model::build_mtp(int n_tok, int n_past, std::vector<uint8_t>* mem, 
         x = ggml_reshape_2d(c, x, (int64_t)E * HC, n_tok);
         ggml_tensor* inj = nullptr;
         ggml_tensor* h = mix(x, L.hc_a_norm, L.hc_a_down, L.hc_a_up, L.hc_a_inj, &inj, L.hc_a_di);
-        x = add(x, attn_block(c, g, L, h, n_tok, n_past), inj);
+        ggml_tensor* a = attn_block(c, g, L, h, n_tok, n_past, cache_only);
+        if (cache_only) return g;
+        x = add(x, a, inj);
         h = mix(x, L.hc_f_norm, L.hc_f_down, L.hc_f_up, L.hc_f_inj, &inj, L.hc_f_di);
         x = add(x, ffn_block(c, g, L, h, n_tok, false), inj);
         g.hidden = ggml_cont(c, x); ggml_set_output(g.hidden); ggml_build_forward_expand(g.gf, g.hidden);   // [HC * E, n_tok]
@@ -6440,7 +6443,9 @@ Model::Graph Model::build_mtp(int n_tok, int n_past, std::vector<uint8_t>* mem, 
     ggml_tensor* hn = ggml_mul(c, ggml_rms_norm(c, g.h_in, hp.rms_eps), L.hnorm);
     ggml_tensor* x = ggml_mul_mat(c, L.eh_proj, ggml_concat(c, e, hn, 0));  // [n_embd, n_tok]
     ggml_tensor* h = ggml_mul(c, ggml_rms_norm(c, x, hp.rms_eps), L.attn_norm);
-    x = ggml_add(c, x, attn_block(c, g, L, h, n_tok, n_past));
+    ggml_tensor* a = attn_block(c, g, L, h, n_tok, n_past, cache_only);
+    if (cache_only) return g;
+    x = ggml_add(c, x, a);
     h = ggml_mul(c, ggml_rms_norm(c, x, hp.rms_eps), L.ffn_norm);
     x = ggml_add(c, x, ffn_block(c, g, L, h, n_tok, false));
     x = ggml_mul(c, ggml_rms_norm(c, x, hp.rms_eps), L.head_norm ? L.head_norm : out_norm_);
@@ -6462,8 +6467,9 @@ std::vector<float> Model::mtp_eval(const int32_t* ids, const float* h, int n_tok
     if (pos0 + n_tok > max_ctx_) throw std::runtime_error("MTP: past the end of the context");
     release_pending();
     const Hparams& hp = hp_;
-    // One token (each guess, and catching up after a check that kept none): the kept plan, run again (see Plan).
-    // A few tokens (catching up after a check): a second plan, so the main scheduler keeps the check's graph placed.
+    // The prompt and the tokens kept after a check already have the model's real hidden states. Each draft-block
+    // entry depends only on its own input, so its KV writes need neither attention over the cache nor the FFN or head.
+    const bool cache_only = want == MtpOut::Nothing && !h_out && !hp.mla && !hp.gemma4;
     bool any_image = false;                                       // (image words: a prompt step, built for them)
     for (int i = 0; i < n_tok; ++i) any_image = any_image || is_image_id(ids[i]);
     if (!any_image && mtpk_.sched && n_tok > mtpk_w_ && n_tok <= 9) {   // a few tokens, as many at a time as the plan takes
@@ -6477,15 +6483,21 @@ std::vector<float> Model::mtp_eval(const int32_t* ids, const float* h, int n_tok
         }
         return lg;
     }
-    Plan* const P = any_image ? nullptr : n_tok == 1 && mtp1_.sched ? &mtp1_ : n_tok > 1 && n_tok <= mtpk_w_ && mtpk_.sched ? &mtpk_ : nullptr;
+    // Keep the one-token guess placed even when catching up just one token.
+    Plan* P = nullptr;
+    if (!any_image) {
+        if (n_tok == 1 && mtp1_.sched && (!cache_only || !mtpk_.sched)) P = &mtp1_;
+        else if (n_tok <= mtpk_w_ && mtpk_.sched) P = &mtpk_;
+    }
     const bool plan = P != nullptr;
-    ReuseKey key{kv_span(pos0 + n_tok)};
+    // A cache-only graph has no attention span. Zero also distinguishes it from a prediction of the same width.
+    ReuseKey key{cache_only ? 0 : kv_span(pos0 + n_tok)};
     key.n_tok = n_tok;
     ggml_backend_sched* sc = plan ? P->sched : sched_;
     const bool rebuilt = plan && !(P->g.ctx && P->key == key);
-    if (plan && !(P->g.ctx && P->key == key)) {
+    if (rebuilt) {
         drop_plan(*P);
-        P->g = build_mtp(n_tok, pos0, &P->mem);
+        P->g = build_mtp(n_tok, pos0, &P->mem, false, cache_only);
         P->g.kept = true;
         P->key = key;
         ggml_backend_sched_reset(sc);
@@ -6493,7 +6505,7 @@ std::vector<float> Model::mtp_eval(const int32_t* ids, const float* h, int n_tok
     }
     Graph built;
     if (!plan) {
-        built = build_mtp(n_tok, pos0, nullptr, any_image);
+        built = build_mtp(n_tok, pos0, nullptr, any_image, cache_only);
         drop_reuse();
         ggml_backend_sched_reset(sched_);
         if (!ggml_backend_sched_alloc_graph(sched_, built.gf)) { ggml_free(built.ctx); throw std::runtime_error("failed to allocate compute memory"); }

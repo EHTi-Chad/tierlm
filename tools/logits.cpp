@@ -9,6 +9,8 @@
 //   tierlm-logits model.gguf --mtp id [id ...]       the MTP draft block's prediction after the last id (fed with the
 //                                                   model's hidden states; position 0 gets zeros)
 //   tierlm-logits model.gguf --mtp-step id [id ...]  the same, running the draft block one position at a time
+//   tierlm-logits model.gguf --mtp-cache id [id ...] the same, catching up two positions at a time, predicting
+//                                                   only on the last step
 //   tierlm-logits model.gguf --fidelity TYPE id [id ...]  the fidelity check (fidelity.h): the ids read with a 16-bit
 //       context memory and with a TYPE one (q8_0, q5_0, q4_0); prints the top-word match, mean KL, 99th-percentile KL
 //   tierlm-logits model.gguf --gen N id [id ...]      N tokens of greedy generation after the ids (prints their ids)
@@ -40,7 +42,8 @@ int main(int argc, char** argv) {
     try {
         bool step = !std::strcmp(argv[2], "--step");
         const bool rollback = !std::strcmp(argv[2], "--rollback");
-        const bool mtp = !std::strcmp(argv[2], "--mtp"), mtp_step = !std::strcmp(argv[2], "--mtp-step");
+        const bool mtp_cache = !std::strcmp(argv[2], "--mtp-cache");
+        const bool mtp = !std::strcmp(argv[2], "--mtp"), mtp_step = mtp_cache || !std::strcmp(argv[2], "--mtp-step");
         const bool gen = !std::strcmp(argv[2], "--gen"), gen_spec = !std::strcmp(argv[2], "--gen-spec");
         // --parallel K: K conversations made from the ids (conversation s: the ids rotated by 3s, s fewer of them),
         // computed together in mixed steps (see below); prints each one's last logits, conversation 0 first.
@@ -285,7 +288,14 @@ int main(int argc, char** argv) {
             std::vector<float> hprev((size_t)n * E, 0.0f);            // h_{t-1}; zeros at position 0
             std::copy(hid.begin(), hid.end() - E, hprev.begin() + E);
             if (mtp) lg = m->mtp_eval(ids.data(), hprev.data(), n, 0, nt);
-            else for (int t = 0; t < n; ++t) lg = m->mtp_eval(ids.data() + t, hprev.data() + (size_t)t * E, 1, t, nt);
+            else for (int t = 0; t < n; ) {
+                const int k = mtp_cache ? std::min(2, n - t) : 1;
+                const bool fill = mtp_cache && t + k < n;
+                lg = m->mtp_eval(ids.data() + t, hprev.data() + (size_t)t * E, k, t, nt, nullptr,
+                                 fill ? Model::MtpOut::Nothing : Model::MtpOut::Logits);
+                if (fill && !lg.empty()) throw std::runtime_error("MTP cache update returned a prediction");
+                t += k;
+            }
         } else if (rollback) {
             const size_t np = ids.size() - nb - 1;
             m->eval(std::vector<int32_t>(ids.begin(), ids.begin() + np), nt);
