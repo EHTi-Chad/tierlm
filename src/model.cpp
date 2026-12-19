@@ -148,6 +148,8 @@ Model::~Model() {
     if (sched_) ggml_backend_sched_free(sched_);
     free_kv();
     for (auto* b : wbufs_) if (b) ggml_backend_buffer_free(b);
+    if (lend_buf_) ggml_backend_buffer_free(lend_buf_);        // (0.9.13: the lent region, see lend_)
+    if (lend_ctx_) ggml_free(lend_ctx_);
     release_kept_ram(kept_ram_);
     if (pack_views_) ggml_free(pack_views_);
     if (join_ctx_) ggml_free(join_ctx_);
@@ -1919,6 +1921,32 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     // (Not yet for Nemotron, whose blocks have different numbers of experts: whole expert layers there.)
     const bool use_hot = G == 1 && !by_layer && hp.is_moe() && !hp.mamba && usage.size() == (size_t)hp.n_layer * E;
     bool live = use_hot && (opt.live_hot || std::getenv("TIERLM_LIVE_EXPERTS"));
+    // (0.9.13) VRAM lent to experts (see Model::lend_): live layers on one CUDA card with virtual memory management
+    size_t lend_gran = 0;
+    ggml_backend_buffer_t (*lend_alloc)(int, size_t) = nullptr;
+    int lend_dev = 0;
+    {
+        const char* le = std::getenv("TIERLM_LEND_VRAM");
+        const bool want = le ? std::strcmp(le, "0") != 0 : opt.lend_vram;
+        if (live && want && G == 1 && cuda_like(ggml_backend_name(m->gpus_[0]))) {
+            ggml_backend_dev_t dev = ggml_backend_get_device(m->gpus_[0]);
+            ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
+            auto gran = (size_t (*)(int))ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_vmm_granularity");
+            lend_alloc = (ggml_backend_buffer_t (*)(int, size_t))ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_vmm_buffer_alloc");
+            m->lend_commit_ = (bool (*)(ggml_backend_buffer_t, size_t, size_t))ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_vmm_commit");
+            m->lend_decommit_ = (size_t (*)(ggml_backend_buffer_t, size_t, size_t))ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_vmm_decommit");
+            m->lend_trim_ = (void (*)(ggml_backend_t))ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_trim_pools");
+            const char* dn = ggml_backend_dev_name(dev);              // ("CUDA0": the engine's own device number)
+            const char* digits = dn + std::strlen(dn);
+            while (digits > dn && digits[-1] >= '0' && digits[-1] <= '9') --digits;
+            lend_dev = *digits ? std::atoi(digits) : 0;
+            if (gran && lend_alloc && m->lend_commit_ && m->lend_decommit_) lend_gran = gran(lend_dev);
+            if (!lend_gran) std::fprintf(stderr, "VRAM lent to experts: not available on this card's engine (no virtual memory management)\n");
+        }
+    }
+    struct LendTh { int layer; ggml_tensor* hot; };
+    std::vector<LendTh> lend_th;                                   // the VRAM parts laid out in the lent region
+    std::map<const ggml_tensor*, LendPart> lend_info;              // ... and where (bind_layer)
     std::vector<std::vector<int>> hot_ids(hp.n_layer);
     bool hot_decided = false;
     auto choose_hot = [&]() {
@@ -2032,6 +2060,9 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
             }
             if (use_hot && gr.prio == 4 && gr.layer >= 0 && gr.layer < hp.n_layer) {
                 if (!hot_decided) {
+                    // (lent region: each VRAM part's own experts are mapped in whole pieces of the card's granularity,
+                    // up to one more piece each than they fill; the rest of it holds lent experts)
+                    if (lend_gran) budget -= std::min(budget, (size_t)hp.n_layer * 3 * lend_gran);
                     choose_hot();
                     hot_decided = true;
                     // Live: an expert moving into VRAM trades places with the one it replaces, which goes into
@@ -2059,7 +2090,8 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
                     ggml_tensor* tc = ggml_new_tensor_3d(m->wctx_, t->type, t->ne[0], t->ne[1], E - H + 1);
                     ggml_set_name(th, (nm + ".hot").c_str());
                     ggml_set_name(tc, (nm + ".cold").c_str());
-                    on_gpu.push_back(th);
+                    if (lend_gran && ggml_backend_buft_get_alloc_size(gpu_buft, th) == ggml_nbytes(th)) lend_th.push_back({gr.layer, th});
+                    else on_gpu.push_back(th);
                     on_cpu.push_back(tc);
                     hl.parts.push_back({t, th, tc});
                 }
@@ -2422,6 +2454,50 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
             m->place_.gpus[d].name = ggml_backend_dev_name(ggml_backend_get_device(m->gpus_[d]));
             alloc(bufts[d], on_dev[d], m->place_.gpus[d].weights);
             m->place_.gpu_weights += m->place_.gpus[d].weights;
+        }
+        // (0.9.13) The VRAM parts of the live layers in the lent region (see Model::lend_). Each: its own experts and
+        // the zero expert from the start of a piece, mapped now up to the end of the piece they end in (the rest of
+        // that piece is lent room that's always there), then room for every other expert of its layer, mapped as
+        // experts are lent.
+        if (!lend_th.empty()) {
+            const size_t g = lend_gran;
+            auto up = [g](size_t x) { return (x + g - 1) / g * g; };
+            size_t va = 0;
+            for (const LendTh& lt : lend_th) {
+                const size_t per = lt.hot->nb[2], own = ggml_nbytes(lt.hot), cap = (size_t)(E - (lt.hot->ne[2] - 1)) * per;
+                va += up(own + cap) + g;
+            }
+            m->lend_buf_ = lend_alloc(lend_dev, va);
+            if (!m->lend_buf_) throw std::runtime_error("not enough memory for the weights in CUDA (the lent region's address range)");
+            ggml_backend_buffer_set_usage(m->lend_buf_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+            char* base = (char*)ggml_backend_buffer_get_base(m->lend_buf_);
+            ggml_init_params lp{ (lend_th.size() + 8) * ggml_tensor_overhead(), nullptr, /*no_alloc=*/true };
+            m->lend_ctx_ = ggml_init(lp);
+            size_t cursor = 0, mapped = 0;
+            for (const LendTh& lt : lend_th) {
+                ggml_tensor* th = lt.hot;
+                const int H = (int)th->ne[2] - 1;
+                const size_t per = th->nb[2], own = ggml_nbytes(th), cap = (size_t)(E - H) * per;
+                const size_t perm_end = up(cursor + own);
+                if (!m->lend_commit_(m->lend_buf_, cursor, perm_end - cursor))
+                    throw std::runtime_error("not enough memory for the weights in CUDA (the lent region)");
+                mapped += perm_end - cursor;
+                th->buffer = m->lend_buf_;
+                th->data = base + cursor;
+                ggml_tensor* v = ggml_new_tensor_3d(m->lend_ctx_, th->type, th->ne[0], th->ne[1], th->ne[2] + (E - H));
+                ggml_set_name(v, (std::string(ggml_get_name(th)) + ".lend").c_str());
+                v->buffer = m->lend_buf_;
+                v->data = th->data;
+                LendPart lp2;
+                lp2.view = v; lp2.at = cursor + own; lp2.per = per; lp2.perm = perm_end - (cursor + own); lp2.mapped = lp2.perm; lp2.cap = cap;
+                lend_info[th] = lp2;
+                cursor = up(cursor + own + cap);
+            }
+            m->place_.gpus[0].weights += mapped;
+            m->place_.gpu_weights += mapped;
+            m->lend_gran_ = g;
+            std::fprintf(stderr, "VRAM lent to experts: %zu VRAM parts in a %.1f GB address range, %.2f GB of it mapped now\n",
+                         lend_th.size(), va / 1e9, mapped / 1e9);
         }
         if (pin_buft) {                                        // (see pin_buft above)
             const size_t before = m->place_.cpu_weights;
@@ -2865,12 +2941,16 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     auto bind_hot = [&](Layer& L, int i) {                         // a layer whose experts are split into VRAM and RAM parts
         auto it = hot_layers.find(i);
         if (it == hot_layers.end()) return;
+        // (0.9.13) all of a VRAM part's lent region, when it has one: the maps say which of its places hold an expert
+        bool lent_all = !it->second.parts.empty();
+        for (const HotSplit& sp : it->second.parts) lent_all = lent_all && lend_info.count(sp.hot);
         for (const HotSplit& sp : it->second.parts) {
             const std::string nm = ggml_get_name(sp.orig);
-            if (nm.find("ffn_gate_up_exps.weight") != std::string::npos) { L.gate_up_xh = sp.hot; L.gate_up_xc = sp.cold; }
-            else if (nm.find("ffn_gate_exps.weight") != std::string::npos) { L.gate_xh = sp.hot; L.gate_xc = sp.cold; }
-            else if (nm.find("ffn_up_exps.weight") != std::string::npos) { L.up_xh = sp.hot; L.up_xc = sp.cold; }
-            else if (nm.find("ffn_down_exps.weight") != std::string::npos) { L.down_xh = sp.hot; L.down_xc = sp.cold; }
+            ggml_tensor* vh = lent_all ? lend_info.at(sp.hot).view : sp.hot;
+            if (nm.find("ffn_gate_up_exps.weight") != std::string::npos) { L.gate_up_xh = vh; L.gate_up_xc = sp.cold; }
+            else if (nm.find("ffn_gate_exps.weight") != std::string::npos) { L.gate_xh = vh; L.gate_xc = sp.cold; }
+            else if (nm.find("ffn_up_exps.weight") != std::string::npos) { L.up_xh = vh; L.up_xc = sp.cold; }
+            else if (nm.find("ffn_down_exps.weight") != std::string::npos) { L.down_xh = vh; L.down_xc = sp.cold; }
         }
         for (const auto& [orig, vram] : it->second.bias) {
             const std::string nm = ggml_get_name(orig);
@@ -2899,7 +2979,19 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
             for (const HotSplit& sp : it->second.parts) ll.parts.push_back({sp.hot, sp.cold});
             ll.map_hot = it->second.map_hot; ll.map_cold = it->second.map_cold; ll.mask = it->second.mask;
             ll.map_hot_g = it->second.map_hot_g; ll.hot_bias_g = it->second.hot_bias_g; ll.hot_mask_g = it->second.hot_mask_g;
+            // (0.9.13) its lent region, in the same order as its parts (see Model::lend_)
+            LendLayer dl;
+            dl.live = (int)m->live_.size();
+            if (lent_all && m->lend_buf_) {
+                dl.cap = E;
+                for (const HotSplit& sp : it->second.parts) {
+                    const LendPart& p = lend_info.at(sp.hot);
+                    dl.parts.push_back(p);
+                    dl.cap = std::min(dl.cap, (int)(p.cap / p.per));
+                }
+            }
             m->live_.push_back(std::move(ll));
+            if (m->lend_buf_) { m->lend_.resize(m->live_.size()); m->lend_.back() = std::move(dl); }
         }
     };
     auto bind_layer = [&](int i) {
@@ -3522,6 +3614,12 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     { const char* e = std::getenv("TIERLM_OVERLAP"); m->overlap_ = !(e && !std::strcmp(e, "0")); }
     if (const char* e = std::getenv("TIERLM_COLD_SKIP")) m->cold_skip_ = std::max(0.0f, (float)std::atof(e));
     m->mb_setup(opt);
+    if (m->lend_buf_) {                                          // (0.9.13: see lend_)
+        if (const char* e = std::getenv("TIERLM_LEND_MARGIN_MB")) m->lend_margin_ = (size_t)std::max(0, std::atoi(e)) << 20;
+        if (const char* e = std::getenv("TIERLM_LEND_KEEP_TOK")) m->lend_keep_tok_ = std::max(1, std::atoi(e));
+        m->lend_after_prompt_ = true;                            // (the load reserved a long prompt's working memory)
+        std::fprintf(stderr, "VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)\n");
+    }
     ggml_backend_sched_set_overlap(m->sched_, m->overlap_ && !(std::getenv("TIERLM_OVERLAP") && !std::strcmp(std::getenv("TIERLM_OVERLAP"), "2")));
     m->graph_mem_size_ = ggml_tensor_overhead() * m->graph_size_ + ggml_graph_overhead_custom(m->graph_size_, false);
 
@@ -7963,6 +8061,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
     // A check of guesses (an undoable step): its graph stays placed on the main scheduler until another graph needs it
     // (a prompt batch; see Plan and check_main_), so check after check runs the same graph again.
     const bool plan = reuse_on && check_main_ && snapshots > 1 && !groups && !any_image && !hp.dsv4;
+    lend_before_step(n_tok);                                     // (0.9.13: see lend_)
     stream_on_ = !plan && !groups && stream_ready(n_tok);
     const ReuseKey key{n_kv, routing != nullptr, n_logits, qsa_long_, want_hidden, n_tok, snapshots, hot_only_, qsa_gpu_, n_kv_swa, loop_draft_};
     const bool reuse = plan ? check_.g.ctx && key == check_.key : cacheable && reuse_.ctx && key == reuse_key_;
@@ -7991,6 +8090,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
             throw std::runtime_error("failed to allocate compute memory");
         }
     }
+    lend_after_alloc(n_tok);                                     // (0.9.13: see lend_)
     auto t2 = clk::now();
     // TIERLM_PLAN_DIFF=1 (debugging): a check's graph laid out again should be, to the GPU, the graph it was the last
     // time at this size (the same tensors at the same places with the same inputs), or the GPU's recording of it is
@@ -8586,7 +8686,7 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
             int in = -1, out = -1;                               // the best expert in RAM, the worst in VRAM
             for (int e = 0; e < E; ++e) {
                 if (ll.slot_of[e] < 0) { if (in < 0 || ll.score[e] > ll.score[in]) in = e; }
-                else if (out < 0 || ll.score[e] < ll.score[out]) out = e;
+                else if (ll.slot_of[e] < ll.H && (out < 0 || ll.score[e] < ll.score[out])) out = e;   // (not a lent copy: see lend_)
             }
             if (in < 0 || out < 0 || ll.score[in] <= (eager ? ll.score[out] : ll.score[out] * margin + 0.5f)) break;
             // Trade places: `in` from its RAM slot into out's VRAM slot, `out` back into that RAM slot.

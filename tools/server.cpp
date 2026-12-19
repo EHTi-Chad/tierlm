@@ -2213,7 +2213,9 @@ int main(int argc, char** argv) {
                     // it, Windows lent the card RAM for those, or a kernel couldn't load at all: "shared object
                     // initialization failed", Flash-Next on an RTX 5090. So it goes on the card only when there is
                     // room for it beyond all of that: a model wholly in VRAM with VRAM to spare.)
-                    const size_t kept = (size_t)std::max(0, eng.model->placement().vram_reserve_mb) << 20;
+                    // (0.9.13: with a VRAM limit, the card's memory beyond it isn't there either: it went on the card
+                    // in that memory, over the limit, as no image reader would on a card that size)
+                    const size_t kept = (size_t)(std::max(0, eng.model->placement().vram_reserve_mb) + eng.model->limit_hide_mb()) << 20;
                     eng.vision = Vision::load(vf.u8string(), where, kept);
                     eng.vision_file = vf.filename().u8string();
                     std::fprintf(stderr, "vision: %s on %s (%.0f MB)\n", eng.vision_file.c_str(), eng.vision->device_name().c_str(),
@@ -2348,6 +2350,7 @@ int main(int argc, char** argv) {
         o.multi_gpu = body.value("multi_gpu", true);
         o.live_hot = body.value("live_experts", false);  // VRAM experts follow the conversation (see LoadOptions::live_hot)
         o.mailbox = body.value("mailbox", true);         // (0.9.13) the MoE mailbox (see LoadOptions::mailbox)
+        o.lend_vram = body.value("lend_vram", true);     // (0.9.13) VRAM lent to experts (see LoadOptions::lend_vram)
         // the page's "Split context memory" setting (every model), then what Find the fastest settings measured for this one
         {
             const std::string cs = body.value("context_split", std::string());

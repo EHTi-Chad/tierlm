@@ -68,7 +68,7 @@ if(MSVC)
   link_libraries(delayimp)
 endif()
 
-add_library(tierlm_core STATIC src/model_map.cpp src/planner.cpp src/tokenizer.cpp src/model.cpp src/mapped_file.cpp src/gguf_split.cpp src/speculate.cpp src/backends.cpp src/encoder.cpp src/vision.cpp src/image.cpp src/linktest.cpp src/gpumem.cpp src/dflash.cpp src/model_dflash.cpp src/ssd_keep.cpp)
+add_library(tierlm_core STATIC src/model_map.cpp src/planner.cpp src/tokenizer.cpp src/model.cpp src/mapped_file.cpp src/gguf_split.cpp src/speculate.cpp src/backends.cpp src/encoder.cpp src/vision.cpp src/image.cpp src/linktest.cpp src/gpumem.cpp src/dflash.cpp src/model_dflash.cpp src/model_lend.cpp src/ssd_keep.cpp)
 target_include_directories(tierlm_core PUBLIC src)
 target_include_directories(tierlm_core PRIVATE third_party/json)   # (src/dflash.cpp: a drafter's config.json)
 target_link_libraries(tierlm_core PUBLIC ggml)

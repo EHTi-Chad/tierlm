@@ -287,6 +287,10 @@ struct LoadOptions {
     // (0.9.13) The MoE mailbox (see moe_worker.h): a token's expert layers in one GPU pass, the experts in RAM on a CPU
     // worker. On by default (one CUDA or ROCm GPU); false, or TIERLM_MAILBOX=0: the earlier way (the page's setting).
     bool mailbox = true;
+    // (0.9.13) VRAM lent to experts (see Model::lend_): with the VRAM experts following the conversation on one NVIDIA
+    // card, the VRAM a long prompt's steps need (their working memory) holds more experts while replies are written,
+    // given back for the next long prompt. false, or TIERLM_LEND_VRAM=0: not done (the page's setting).
+    bool lend_vram = true;
     // Split context memory (0.9.8): -1 automatic (tierlm decides, see kv_split in model.cpp), 0 off (the page's setting:
     // the layout of 0.9.7, whole layers with their keys and values move to the CPU), 1 on wherever it applies and 2 off
     // (what Find the fastest settings measured faster for this model). TIERLM_KV_SPLIT=0/1 wins over it.
@@ -516,6 +520,12 @@ public:
     bool ink_fa() const;
     const char* kv_type() const;      // "f16", "f32", "q8_0", "q5_0" or "q4_0"
     int batch() const { return batch_; }
+    // (0.9.13) the card's free memory beyond a VRAM limit at the load (0: no limit): VRAM that isn't this model's
+    int limit_hide_mb() const { return limit_hide_mb_; }
+    // (0.9.13) experts in VRAM lent by a long prompt's memory now (see lend_), and their bytes
+    int lent_experts() const;
+    size_t lent_bytes() const;
+    bool lend_ready() const { return lend_buf_ != nullptr; }
     // The most tokens a check of guesses can have (the token before them and the guesses) without taking more
     // working memory than is kept free: at least 5; up to 9 where a prompt batch's memory is larger anyway.
     int check_width() const { return check_width_; }
@@ -658,6 +668,46 @@ private:
         ggml_tensor *hot_mask_g = nullptr;
     };
     std::vector<LiveLayer> live_;
+    // (0.9.13) VRAM lent to experts. A long prompt's steps need far more working memory than a reply's (an RTX 5090
+    // with Qwen4-35B-A3B and 4,096-token steps: 2.9 GB of compute buffers and 1.5 GB of the GPU engine's scratch,
+    // against about 0.2 GB a reply's step), and that VRAM sat empty while replies were written: on a 16 GB card it
+    // was more than the experts in VRAM had. Each split layer's VRAM part is laid out in a region whose memory is
+    // mapped on demand (ggml_cuda_vmm_region): its own experts and zero expert first, always mapped, then room for
+    // every other expert of the layer. While replies are written the room fills with copies of the busiest experts
+    // in RAM (they stay in RAM too: giving them back costs nothing), up to what the card has free; a long prompt's
+    // step gives them back first. The graphs see the whole region (Layer's VRAM parts are views over it), so lending
+    // changes only the maps (and what's mapped), never a graph. Live layers only; the live moves leave the lent
+    // copies alone.
+    struct LendPart {
+        ggml_tensor* view = nullptr;             // the whole region of this expert tensor (the graphs' VRAM part)
+        size_t at = 0;                           // the buffer offset of its first lent slot (after the zero expert)
+        size_t per = 0;                          // bytes an expert
+        size_t perm = 0;                         // bytes from `at` always mapped (the rest of the zero expert's piece)
+        size_t mapped = 0;                       // bytes from `at` mapped now (perm included)
+        size_t cap = 0;                          // bytes from `at` the region has room for
+    };
+    struct LendLayer {
+        int live = -1;                           // its entry in live_
+        int cap = 0;                             // lent slots the region has room for
+        std::vector<int> expert;                 // lent slot -> expert
+        std::vector<LendPart> parts;
+    };
+    std::vector<LendLayer> lend_;
+    ggml_backend_buffer_t lend_buf_ = nullptr;
+    size_t lend_gran_ = 0;
+    bool (*lend_commit_)(ggml_backend_buffer_t, size_t, size_t) = nullptr;
+    size_t (*lend_decommit_)(ggml_backend_buffer_t, size_t, size_t) = nullptr;
+    void (*lend_trim_)(ggml_backend_t) = nullptr;
+    bool lend_after_prompt_ = false;             // a long prompt's step ran: its memory is given back at the next reply step
+    bool lend_full_ = false;                     // the card had no more to lend (until the next long prompt)
+    int lend_keep_tok_ = 64;                     // steps up to this many tokens keep the lent experts
+    size_t lend_margin_ = (size_t)640 << 20;     // VRAM never lent (a check's and the drafter's working memory, the driver)
+    std::vector<uint32_t> lend_stage_;           // the VRAM maps' new entries while their copies are queued
+    void lend_maps(size_t k);
+    void lend_drop();
+    void lend_fill(int max_experts);
+    void lend_before_step(int n_tok);
+    void lend_after_alloc(int n_tok);
     mutable LiveStats live_stats_;
     Movement movement_;
     double stream_sent_ = 0;                     // (stream_send: this step's bytes)
@@ -826,6 +876,7 @@ private:
     ggml_backend_sched* sched_ = nullptr;
     ggml_context* wctx_ = nullptr;               // weight tensor descriptors
     ggml_context* pack_views_ = nullptr;
+    ggml_context* lend_ctx_ = nullptr;           // (0.9.13) the views over lend_buf_ (LendPart::view)
     ggml_context* join_ctx_ = nullptr;           // headers over neighbouring tensors joined at load (Layer::gate_up_sj)         // views of tensors packed at load (Inkling 2), as the file's tensors
     ggml_context* kvctx_ = nullptr;              // KV cache tensor descriptors
     std::vector<ggml_backend_buffer*> wbufs_;    // weight memory: one buffer in VRAM, one in system RAM

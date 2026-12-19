@@ -1,0 +1,180 @@
+// (0.9.13) VRAM lent to experts: see Model::lend_ in model.h.
+#include "model.h"
+#include "backends.h"
+#include "ggml-backend.h"
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+namespace tierlm {
+
+int Model::lent_experts() const {
+    int n = 0;
+    for (const LendLayer& dl : lend_) n += (int)dl.expert.size();
+    return n;
+}
+
+size_t Model::lent_bytes() const {
+    size_t b = 0;
+    for (const LendLayer& dl : lend_)
+        for (const LendPart& p : dl.parts) b += dl.expert.size() * p.per;
+    return b;
+}
+
+// A live layer's six maps, written whole from its places: its own experts (slot_of below H), its lent copies (slot_of
+// above H, see lend_) and the rest in RAM. Between steps only (no step reads them now).
+void Model::lend_maps(size_t k) {
+    const LiveLayer& ll = live_[k];
+    const int E = hp_.n_expert;
+    std::vector<int32_t> mh((size_t)E), mc((size_t)E);
+    std::vector<float> mk((size_t)E), hb((size_t)E);
+    for (int e = 0; e < E; ++e) {
+        const int s = ll.slot_of[e];
+        const bool vram = s >= 0;
+        mh[e] = vram ? s : ll.H;                                  // (H: the zero expert)
+        mc[e] = vram ? E - ll.H : ll.cold_of[e];                 // (E - H: the RAM part's zero expert)
+        mk[e] = vram ? 1.0f : 0.0f;
+        hb[e] = vram ? 0.0f : -1e9f;
+    }
+    ggml_backend_tensor_set(ll.map_hot, mh.data(), 0, sizeof(int32_t) * E);
+    ggml_backend_tensor_set(ll.map_cold, mc.data(), 0, sizeof(int32_t) * E);
+    ggml_backend_tensor_set(ll.mask, mk.data(), 0, sizeof(float) * E);
+    if (ll.map_hot_g) ggml_backend_tensor_set(ll.map_hot_g, mh.data(), 0, sizeof(int32_t) * E);
+    if (ll.hot_bias_g) ggml_backend_tensor_set(ll.hot_bias_g, hb.data(), 0, sizeof(float) * E);
+    if (ll.hot_mask_g) ggml_backend_tensor_set(ll.hot_mask_g, mk.data(), 0, sizeof(float) * E);
+}
+
+// Every lent copy given back: the maps first (their experts are in RAM again), then the memory, once nothing queued
+// reads it. A long prompt's step does this before it is built, so its working memory has the room.
+void Model::lend_drop() {
+    if (!lend_buf_) return;
+    bool any = false;
+    for (size_t k = 0; k < lend_.size() && k < live_.size(); ++k) {
+        LendLayer& dl = lend_[k];
+        if (dl.expert.empty()) continue;
+        LiveLayer& ll = live_[k];
+        for (int e : dl.expert) ll.slot_of[e] = -1;
+        dl.expert.clear();
+        lend_maps(k);
+        any = true;
+    }
+    if (!gpus_.empty()) ggml_backend_synchronize(gpus_[0]);
+    size_t freed = 0;
+    for (LendLayer& dl : lend_)
+        for (LendPart& p : dl.parts)
+            if (p.mapped > p.perm) {
+                freed += lend_decommit_(lend_buf_, p.at + p.perm, p.mapped - p.perm);
+                p.mapped = p.perm;
+            }
+    lend_full_ = false;
+    static const bool log = std::getenv("TIERLM_LEND_LOG") != nullptr;
+    if (log && (any || freed)) std::fprintf(stderr, "VRAM lent: given back for a long prompt (%.2f GB unmapped)\n", freed / 1e9);
+}
+
+// Up to max_experts more copies of the busiest experts in RAM, while the card has room beyond lend_margin_ (and a VRAM
+// limit's). Their bytes are queued on the card's queue, so the step about to run sees them; the maps are written
+// after. Called once a step's graph is allocated, so its working memory is already taken from what's free.
+void Model::lend_fill(int max_experts) {
+    if (!lend_buf_ || lend_full_ || gpus_.empty() || max_experts <= 0) return;
+    ggml_backend_t gpu = gpus_[0];
+    size_t fr = 0, tot = 0;
+    ggml_backend_dev_memory(ggml_backend_get_device(gpu), &fr, &tot);
+    long long room = (long long)fr - ((long long)limit_hide_mb_ << 20) - (long long)lend_margin_;
+    if (room <= 0) { lend_full_ = true; return; }
+    const int E = hp_.n_expert;
+    struct Cand { float s; int k, e; };
+    std::vector<Cand> cs;
+    for (size_t k = 0; k < lend_.size() && k < live_.size(); ++k) {
+        const LendLayer& dl = lend_[k];
+        if (dl.parts.empty() || (int)dl.expert.size() >= dl.cap) continue;
+        const LiveLayer& ll = live_[k];
+        for (int e = 0; e < E; ++e)
+            if (ll.slot_of[e] < 0 && ll.cold_of[e] >= 0 && ll.score[e] > 0.0f) cs.push_back({ll.score[e], (int)k, e});
+    }
+    if (cs.empty()) { lend_full_ = true; return; }
+    const size_t n_take = std::min(cs.size(), (size_t)max_experts * 4);   // (more than needed: some layers fill up)
+    std::partial_sort(cs.begin(), cs.begin() + n_take, cs.end(), [](const Cand& a, const Cand& b) { return a.s > b.s; });
+    const size_t g = lend_gran_;
+    auto up = [g](size_t x) { return (x + g - 1) / g * g; };
+    std::vector<char> touched(lend_.size(), 0);
+    int n = 0;
+    for (size_t i = 0; i < n_take && n < max_experts && !lend_full_; ++i) {
+        const Cand& c = cs[i];
+        LendLayer& dl = lend_[c.k];
+        LiveLayer& ll = live_[c.k];
+        if ((int)dl.expert.size() >= dl.cap || ll.slot_of[c.e] >= 0) continue;
+        const size_t j = dl.expert.size();
+        // map more of each part's room where slot j isn't mapped yet: 16 MB at a time (fewer pieces), never past it
+        std::vector<size_t> grow(dl.parts.size(), 0);
+        long long need = 0;
+        for (size_t q = 0; q < dl.parts.size(); ++q) {
+            const LendPart& p = dl.parts[q];
+            const size_t want = (j + 1) * p.per;
+            if (want <= p.mapped) continue;
+            const size_t end = up(p.at + p.cap) - p.at;           // (the room's last piece ends here)
+            size_t gsz = up(std::max(want - p.mapped, (size_t)16 << 20));
+            gsz = std::min(gsz, end - p.mapped);
+            grow[q] = gsz;
+            need += (long long)gsz;
+        }
+        if (need > room) { lend_full_ = true; break; }
+        bool ok = true;
+        for (size_t q = 0; q < dl.parts.size() && ok; ++q) {
+            if (!grow[q]) continue;
+            LendPart& p = dl.parts[q];
+            if (lend_commit_(lend_buf_, p.at + p.mapped, grow[q])) p.mapped += grow[q];
+            else ok = false;
+        }
+        room -= need;
+        if (!ok) { lend_full_ = true; break; }
+        // the expert's bytes: from its RAM place (pinned when the weights are) into lent slot j
+        for (size_t q = 0; q < dl.parts.size() && q < ll.parts.size(); ++q) {
+            const LendPart& p = dl.parts[q];
+            const char* src = (const char*)ll.parts[q].cold->data + (size_t)ll.cold_of[c.e] * p.per;
+            ggml_backend_tensor_set_async(gpu, p.view, src, (size_t)(ll.H + 1 + j) * p.per, p.per);
+        }
+        dl.expert.push_back(c.e);
+        ll.slot_of[c.e] = ll.H + 1 + (int)j;
+        touched[c.k] = 1;
+        ++n;
+    }
+    for (size_t k = 0; k < touched.size(); ++k) if (touched[k]) lend_maps(k);
+    static const bool log = std::getenv("TIERLM_LEND_LOG") != nullptr;
+    if (n && (log || lend_full_)) {
+        static int told = 0;
+        if (log || told++ < 3)
+            std::fprintf(stderr, "VRAM lent: %d experts in VRAM beyond the fixed set (%.2f GB)%s\n", lent_experts(), lent_bytes() / 1e9,
+                         lend_full_ ? ": the card is full" : "");
+    }
+}
+
+// Before a step is built: a long prompt's step gives the lent copies back (its working memory needs the room); the
+// first reply step after one gives back the long steps' working memory (the scheduler's buffers, the GPU engine's
+// scratch), which the lent copies then take.
+void Model::lend_before_step(int n_tok) {
+    if (!lend_buf_) return;
+    if (n_tok > lend_keep_tok_) {
+        if (lent_experts() > 0) lend_drop();
+        lend_after_prompt_ = true;
+        return;
+    }
+    if (lend_after_prompt_) {
+        lend_after_prompt_ = false;
+        drop_plans();                                            // (graphs placed in the buffers about to go)
+        ggml_backend_sched_release_buffers(sched_);
+        if (lend_trim_ && !gpus_.empty()) lend_trim_(gpus_[0]);
+        lend_full_ = false;
+    }
+}
+
+// After a reply step's graph is allocated (its working memory taken): lend a few more, a step at a time, so the
+// copies ride along with the reply instead of holding up its first token.
+void Model::lend_after_alloc(int n_tok) {
+    if (!lend_buf_ || n_tok > lend_keep_tok_ || lend_full_) return;
+    static const int per_step = [] { const char* e = std::getenv("TIERLM_LEND_STEP"); return e ? std::max(1, std::atoi(e)) : 48; }();
+    lend_fill(per_step);
+}
+
+}  // namespace tierlm
