@@ -682,6 +682,11 @@ void Model::check_room(int n_tok) {
         return;
     }
     vram_short_mb_ = want;
+    if (limit_mb_ > 0)
+        std::fprintf(stderr, "VRAM: a %d-token prompt step left %d MB of the VRAM limit free: the GPU's working memory outgrew "
+                             "the %d MB kept for it and went over the limit; from now on loads keep %d MB free\n",
+                     n_tok, free_mb, place_.vram_reserve_mb, want);
+    else
     std::fprintf(stderr, "VRAM: a %d-token prompt step left %d MB of the card free: the GPU's working memory outgrew the %d MB "
                          "kept for it, and long prompts slow down several times while Windows lends the card RAM; from now "
                          "on loads keep %d MB free\n", n_tok, free_mb, place_.vram_reserve_mb, want);
