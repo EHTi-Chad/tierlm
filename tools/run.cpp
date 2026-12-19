@@ -84,23 +84,24 @@ int main(int argc, char** argv) {
         std::fflush(stdout);
 
         // Generation: one new token per call; the cache holds everything before it.
-        std::vector<int32_t> out;
+        size_t generated = 0;
         std::string shown;
         model->reset_stats();
         auto g0 = Clock::now();
         for (int step = 0; step < n_gen; ++step) {
             int32_t next = (int32_t)(std::max_element(lg.begin(), lg.end()) - lg.begin());
             if (next == tok.eos() || next == tok.eot()) break;
-            out.push_back(next);
-            std::string text = tok.decode(out, false);       // print only the new part; keeps multi-byte chars intact
-            if (text.size() > shown.size()) { std::printf("%s", text.c_str() + shown.size()); std::fflush(stdout); shown = text; }
+            ++generated;
+            const size_t prev = shown.size();
+            tok.decode_append(shown, next);
+            if (shown.size() > prev) { std::printf("%s", shown.c_str() + prev); std::fflush(stdout); }
             if (step + 1 < n_gen) lg = model->eval({next}, n_threads);
         }
         const double gen_s = since(g0);
         std::printf("\n");
         std::fflush(stdout);
         std::fprintf(stderr, "\nprompt %.1f tok/s | generation: %zu tokens in %.1fs (%.2f tok/s)\n",
-                     prompt.size() / prompt_s, out.size(), gen_s, out.size() / gen_s);
+                     prompt.size() / prompt_s, generated, gen_s, generated / gen_s);
         if (std::getenv("TIERLM_PROFILE")) {
             const auto& s = model->stats();
             const double n = std::max(1, s.calls);
