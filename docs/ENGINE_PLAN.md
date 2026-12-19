@@ -49,3 +49,14 @@ as we can. Not a ceiling.
 - VRAM lent to experts (measured: +17% writing at an honest 16 GB, prompt reading -7% to win back).
 - Context memory that grows with the conversation. Not measured.
 - The chat page draws only what changed while a reply streams. Not measured.
+
+## Measured 2026-12-19 (RTX 5090, Qwen4-35B-A3B NVFP4, 256K, f16 context memory, plain decode)
+
+- Before: 119–120 tok/s, 8.3 ms a word (6.9 ms GPU work). Only 36 of 40 layers' experts fitted in VRAM.
+- NVIDIA's NVFP4 file keeps attention, the shared expert, hyper-connections and the head in BF16 (about 5 GB read
+  per word; the head alone 0.58 ms). `bf16_q8` (on; `TIERLM_BF16_Q8=0` off) reads those 340 matrices as Q8_0:
+  1.98 GB less per word, and the whole model (10,240 experts) fits on the card.
+- After: 175.4 / 176.7 tok/s, 5.7 ms a word (5.45 ms GPU work). Basalt: 382 (2.6 ms).
+- kbench (products inside one graph, own weight copies): ggml's Q8_0 mmvq is at 1.3–1.5 TB/s on the large matrices
+  (card ~1.8 TB/s). tq8 was no faster (now opt-in, `GGML_CUDA_TQ8=1`). The gap is the many small ops between the
+  products: next is fusing them (activation quantize ~0.6 ms, norms ~0.4, router + top-k ~0.35, hc ~0.3 a word).
