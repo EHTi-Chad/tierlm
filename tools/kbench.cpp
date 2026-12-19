@@ -30,7 +30,9 @@ int main(int argc, char** argv) {
     std::printf("%s (%s), %s path, %d iterations\n", ggml_backend_dev_name(gdev), ggml_backend_dev_description(gdev),
                 std::getenv("GGML_CUDA_NO_TQ8") ? "ggml's" : "tierlm's", iters);
     std::printf("%6s %6s %4s %10s %9s %10s\n", "K", "M", "cols", "us", "GB/s", "max diff");
-    const int shapes[][2] = { {2048, 512}, {2048, 2048}, {2048, 4096}, {2048, 8192}, {2048, 12288}, {4096, 2048}, {512, 2048}, {8192, 2048} };
+    // (Qwen4-35B-A3B's Q8_0 tensors: attn_qkv_gate, ssm_out / attn_output, the shared expert's, attn_q, the
+    // hyper-connections' down_inject and up, ssm_beta_alpha)
+    const int shapes[][2] = { {2048, 12288}, {4096, 2048}, {2048, 512}, {512, 2048}, {2048, 8192}, {8192, 260}, {256, 8192}, {2048, 64} };
     std::mt19937 rng(1234);
     std::normal_distribution<float> nd(0.0f, 1.0f);
     for (const auto& sh : shapes) {
