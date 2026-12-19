@@ -2351,6 +2351,7 @@ int main(int argc, char** argv) {
         o.live_hot = body.value("live_experts", false);  // VRAM experts follow the conversation (see LoadOptions::live_hot)
         o.mailbox = body.value("mailbox", true);         // (0.9.13) the MoE mailbox (see LoadOptions::mailbox)
         o.lend_vram = body.value("lend_vram", true);     // (0.9.13) VRAM lent to experts (see LoadOptions::lend_vram)
+        o.bf16_q8 = body.value("bf16_q8", true);         // (engine) BF16 product weights read as Q8_0 (see LoadOptions::bf16_q8)
         // the page's "Split context memory" setting (every model), then what Find the fastest settings measured for this one
         {
             const std::string cs = body.value("context_split", std::string());

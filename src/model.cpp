@@ -835,6 +835,57 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     }
     // From here the settings file is freed however loading ends (an error anywhere below throws).
     std::unique_ptr<gguf_context, void (*)(gguf_context*)> g_owner(g, gguf_free);
+    // (engine, see LoadOptions::bf16_q8) BF16 matrices of the plain products as Q8_0 from here on: their size, where
+    // they go and what reads them all see Q8_0; the file's BF16 bytes are turned into it as they're read (bf16_conv).
+    std::set<const ggml_tensor*> bf16_conv;
+    {
+        const char* e = std::getenv("TIERLM_BF16_Q8");
+        const bool want = e ? std::strcmp(e, "0") != 0 : opt.bf16_q8;
+        static const char* roles[] = { "attn_q", "attn_k", "attn_v", "attn_output", "attn_qkv", "attn_gate", "attn_qkv_gate",
+                                       "ssm_out", "ssm_beta_alpha", "ssm_in", "ffn_gate_shexp", "ffn_up_shexp", "ffn_down_shexp",
+                                       "ffn_gate", "ffn_up", "ffn_down", "hc_attn_down_inject", "hc_ffn_down_inject", "hc_attn_up",
+                                       "hc_ffn_up", "output_hc_down", "output_hc_up" };
+        size_t saved = 0;
+        if (want) for (const Source& s : sources) {
+            ggml_tensor* t = s.t;
+            if (t->type != GGML_TYPE_BF16 || t->ne[2] != 1 || t->ne[3] != 1 || t->ne[1] < 2 || t->ne[0] % 32 != 0) continue;
+            const std::string n = ggml_get_name(t);
+            bool ok = n == "output.weight";
+            if (!ok && n.compare(0, 4, "blk.") == 0) {
+                const size_t d1 = n.find('.', 4), d2 = n.rfind('.');
+                if (d1 != std::string::npos && d2 > d1 && n.compare(d2, std::string::npos, ".weight") == 0) {
+                    const std::string role = n.substr(d1 + 1, d2 - d1 - 1);
+                    for (const char* r : roles) if (role == r) { ok = true; break; }
+                }
+            }
+            if (!ok) continue;
+            const size_t before = ggml_nbytes(t);
+            t->type = GGML_TYPE_Q8_0;
+            t->nb[0] = ggml_type_size(GGML_TYPE_Q8_0);
+            t->nb[1] = ggml_row_size(GGML_TYPE_Q8_0, t->ne[0]);
+            for (int d = 2; d < GGML_MAX_DIMS; ++d) t->nb[d] = t->nb[d - 1] * t->ne[d - 1];
+            saved += before - ggml_nbytes(t);
+            bf16_conv.insert(t);
+        }
+        if (!bf16_conv.empty())
+            std::fprintf(stderr, "weights: %zu BF16 matrices read as Q8_0 (%.2f GB less to read each word; bf16_q8)\n", bf16_conv.size(), saved / 1e9);
+    }
+    // a converted tensor's file bytes (BF16) into dst as Q8_0, rows spread over a few threads
+    auto bf16_to_q8 = [](const ggml_tensor* t, const char* src, char* dst) {
+        const int64_t n0 = t->ne[0], n1 = t->ne[1];
+        const int nt = (int)std::max<int64_t>(1, std::min<int64_t>(8, n1 / 64));
+        std::vector<std::thread> th;
+        for (int w = 0; w < nt; ++w) th.emplace_back([=] {
+            std::vector<float> f((size_t)n0 * 64);
+            const int64_t r0 = n1 * w / nt, r1 = n1 * (w + 1) / nt;
+            for (int64_t r = r0; r < r1; r += 64) {
+                const int64_t nr = std::min<int64_t>(64, r1 - r);
+                ggml_bf16_to_fp32_row((const ggml_bf16_t*)(src + (size_t)r * n0 * 2), f.data(), nr * n0);
+                ggml_quantize_chunk(GGML_TYPE_Q8_0, f.data(), dst + (size_t)r * ggml_row_size(GGML_TYPE_Q8_0, n0), 0, nr, n0, nullptr);
+            }
+        });
+        for (auto& x : th) x.join();
+    };
 
     auto str = [&](const char* k) -> std::string { int64_t id = gguf_find_key(g, k); return id < 0 ? "" : gg::str_val(g, id); };
     // A whole number per layer: the key holds a list (Nemotron), or one number for every layer; missing: zeros.
@@ -2255,7 +2306,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
                     first.push_back(c);
                     continue;
                 }
-                if (n.compare(0, 4, "blk.") != 0 || n.find("tier_") != std::string::npos || !src_of.count(t)) continue;
+                if (n.compare(0, 4, "blk.") != 0 || n.find("tier_") != std::string::npos || !src_of.count(t) || bf16_conv.count(t)) continue;
                 if (n.size() > 5 && (n.compare(n.size() - 5, 5, ".cold") == 0 || n.compare(n.size() - 4, 4, ".hot") == 0)) continue;
                 const int l = std::atoi(n.c_str() + 4);
                 const bool ex = n.find("_exps") != std::string::npos;
@@ -2794,13 +2845,20 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
             report(total_bytes ? (float)((double)done_bytes / total_bytes) : 1.0f);
             next_report = done_bytes + total_bytes / 200;
         }
-        chunk.resize(n);
+        const bool conv = bf16_conv.count(s.t) != 0;                   // (bf16_q8: the file has BF16, twice as many bytes per row)
+        const size_t nf = conv ? (size_t)ggml_nelements(s.t) * 2 : n;
+        chunk.resize(nf);
         auto& f = files[s.part];
         const auto t_read = lclock::now();
         f.seekg((std::streamoff)s.offset);
-        if (!f.read(chunk.data(), (std::streamsize)n)) throw std::runtime_error("short read on " + paths[s.part]);
+        if (!f.read(chunk.data(), (std::streamsize)nf)) throw std::runtime_error("short read on " + paths[s.part]);
         read_s += since(t_read);
         const auto t_set = lclock::now();
+        if (conv) {
+            std::vector<char> q(n);
+            bf16_to_q8(s.t, chunk.data(), q.data());
+            std::memcpy(chunk.data(), q.data(), n);
+        }
         ggml_backend_tensor_set(s.t, chunk.data(), 0, n);
         if (auto bc = bias_copy.find(s.t); bc != bias_copy.end()) ggml_backend_tensor_set(bc->second, chunk.data(), 0, n);
         set_s += since(t_set);
@@ -2814,10 +2872,13 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
             for (ggml_tensor* p : pk.parts) {
                 const Source* sr = src_of.at(p);
                 const size_t n = ggml_nbytes(p);
-                chunk.resize(n);
+                const bool conv = bf16_conv.count(p) != 0;
+                const size_t nf = conv ? (size_t)ggml_nelements(p) * 2 : n;
+                chunk.resize(nf);
                 auto& f = files[sr->part];
                 f.seekg((std::streamoff)sr->offset);
-                if (!f.read(chunk.data(), (std::streamsize)n)) throw std::runtime_error("short read on " + paths[sr->part]);
+                if (!f.read(chunk.data(), (std::streamsize)nf)) throw std::runtime_error("short read on " + paths[sr->part]);
+                if (conv) { std::vector<char> q(n); bf16_to_q8(p, chunk.data(), q.data()); std::memcpy(chunk.data(), q.data(), n); }
                 ggml_backend_tensor_set(pk.t, chunk.data(), at, n);
                 at += n;
             }

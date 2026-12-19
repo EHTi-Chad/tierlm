@@ -965,6 +965,10 @@ window.FIT = (() => {
             <div class="help">Goes with letting the VRAM experts follow the conversation, on an NVIDIA card. Reading a long prompt needs a lot of working memory that sits empty while replies are written: on a 16 GB card, more than the experts in VRAM had. While a reply is written that memory holds copies of the busiest experts in RAM, which go again (at no cost: RAM keeps them) when the next long prompt comes. The first few seconds of a reply after a long prompt run at the old speed while the copies go over. Turn it off to keep that memory empty, as before.</div>
           </div>
           <div>
+            <label class="chk"><input type="checkbox" id="bf16q8" checked> Read 16-bit weights as 8-bit</label>
+            <div class="help">For models whose attention, shared expert and output weights are stored in 16 bits (BF16), like NVIDIA's NVFP4 Qwen4: those weights are turned into 8-bit (Q8_0, as most GGUFs ship them) while the model loads. Each word reads half as many bytes for them and they take half the memory, so more of the model fits in VRAM. Answers can differ very slightly from the 16-bit weights. Models without 16-bit weights aren't affected. Turn it off to keep them in 16 bits.</div>
+          </div>
+          <div>
             <label for="vramlim">VRAM limit (GB)</label>
             <input id="vramlim" type="number" value="0" min="0" step="0.5">
             <div class="help">0 uses all free VRAM. A lower number keeps VRAM free for other apps, or lets you see how the model would run on a smaller GPU. tierlm stays inside it, the GPU's working memory included, as it would on a card that size.</div>
@@ -3274,6 +3278,7 @@ function applySaved() {
   $("hotexp").checked = s.hot_experts === true;   // opt-in: Find the fastest settings turns it on where it wins
   $("mailbox").checked = s.mailbox !== false;     // (0.9.13) on unless turned off
   $("lendvram").checked = s.lend_vram !== false;  // (0.9.13) on unless turned off
+  $("bf16q8").checked = s.bf16_q8 !== false;      // (engine) on unless turned off
   // which layout Find the fastest settings measured faster (split context memory or whole layers), for the same
   // context length and precision only
   ctxSplitSaved = s.context_split ? { v: s.context_split, ctx: s.ctx, kv: s.kv_type } : null;
@@ -4035,7 +4040,7 @@ function loadBody(p) {
                  flash_attn: $("fa").checked, kv_type: $("kvsel").value, batch: +$("batchsel").value,
                  cpu_cores: fastCores ? $("fastsel").value : "all", speculative: $("specon").checked && !$("specon").disabled, draft_max: +$("specn").value, dflash: !!(selModel.dflash && $("specsrc").value === "dflash"), lookup: +$("llook").value,
                  experts_used: selModel.experts && exp !== selModel.experts_used ? exp : 0, seed: +$("seed").value,
-                 force_cpu: $("forcecpu").checked, vram_limit_mb: Math.round(+$("vramlim").value * 1e9 / 1048576), ram_keep_mb: Math.round(+$("ramkeep").value * 1e9 / 1048576), split_mode: $("splitsel").value, settings_v: 2, multi_gpu: $("allgpus").checked, connections: +$("connsel").value || 1, min_tps: +$("mintps").value || 5, hot_experts: $("hotexp").checked || $("liveexp").checked, live_experts: $("liveexp").checked, mailbox: $("mailbox").checked, lend_vram: $("lendvram").checked, top_k: +$("topk").value, top_p: +$("topp").value, min_p: +$("minp").value, repeat_penalty: +$("rpen").value, presence_penalty: +$("ppen").value, temperature: +$("temp").value };
+                 force_cpu: $("forcecpu").checked, vram_limit_mb: Math.round(+$("vramlim").value * 1e9 / 1048576), ram_keep_mb: Math.round(+$("ramkeep").value * 1e9 / 1048576), split_mode: $("splitsel").value, settings_v: 2, multi_gpu: $("allgpus").checked, connections: +$("connsel").value || 1, min_tps: +$("mintps").value || 5, hot_experts: $("hotexp").checked || $("liveexp").checked, live_experts: $("liveexp").checked, mailbox: $("mailbox").checked, lend_vram: $("lendvram").checked, bf16_q8: $("bf16q8").checked, top_k: +$("topk").value, top_p: +$("topp").value, min_p: +$("minp").value, repeat_penalty: +$("rpen").value, presence_penalty: +$("ppen").value, temperature: +$("temp").value };
   if ($("forcecpu").checked) body.device = "cpu";
   if (ctxSplitSaved && ctxSplitSaved.ctx === body.ctx && ctxSplitSaved.kv === body.kv_type && body.split_mode !== "experts")
     body.context_split = ctxSplitSaved.v;

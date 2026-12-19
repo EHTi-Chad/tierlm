@@ -291,6 +291,11 @@ struct LoadOptions {
     // card, the VRAM a long prompt's steps need (their working memory) holds more experts while replies are written,
     // given back for the next long prompt. false, or TIERLM_LEND_VRAM=0: not done (the page's setting).
     bool lend_vram = true;
+    // (engine) BF16 weights of the plain matrix products (attention, the shared expert, hyper-connections, the
+    // output head) turned into Q8_0 as they are read: half the bytes a word reads and half their memory, at 8 bits'
+    // accuracy (what Q8_0 GGUFs ship). NVIDIA's NVFP4 Qwen4 file keeps them all in BF16 (about 5 GB a word read).
+    // TIERLM_BF16_Q8=0 or bf16_q8 false: kept as BF16.
+    bool bf16_q8 = true;
     // Split context memory (0.9.8): -1 automatic (tierlm decides, see kv_split in model.cpp), 0 off (the page's setting:
     // the layout of 0.9.7, whole layers with their keys and values move to the CPU), 1 on wherever it applies and 2 off
     // (what Find the fastest settings measured faster for this model). TIERLM_KV_SPLIT=0/1 wins over it.
