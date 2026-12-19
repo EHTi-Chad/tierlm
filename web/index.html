@@ -963,7 +963,7 @@ window.FIT = (() => {
           <div>
             <label for="vramlim">VRAM limit (GB)</label>
             <input id="vramlim" type="number" value="0" min="0" step="0.5">
-            <div class="help">0 uses all free VRAM. A lower number keeps VRAM free for other apps, or lets you see how the model would run on a smaller GPU.</div>
+            <div class="help">0 uses all free VRAM. A lower number keeps VRAM free for other apps, or lets you see how the model would run on a smaller GPU. tierlm stays inside it, the GPU's working memory included, as it would on a card that size.</div>
           </div>
           <div>
             <label for="ramkeep">RAM to keep free (GB)</label>
