@@ -851,7 +851,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
             ggml_tensor* t = s.t;
             if (t->type != GGML_TYPE_BF16 || t->ne[2] != 1 || t->ne[3] != 1 || t->ne[1] < 2 || t->ne[0] % 32 != 0) continue;
             const std::string n = ggml_get_name(t);
-            bool ok = n == "output.weight";
+            bool ok = n == "output.weight" || n == "output_hc_down.weight" || n == "output_hc_up.weight";
             if (!ok && n.compare(0, 4, "blk.") == 0) {
                 const size_t d1 = n.find('.', 4), d2 = n.rfind('.');
                 if (d1 != std::string::npos && d2 > d1 && n.compare(d2, std::string::npos, ".weight") == 0) {
