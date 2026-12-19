@@ -677,6 +677,9 @@ private:
     void check_room(int n_tok);                  // after a long prompt's step: is the card nearly full? (see vram_short_mb)
     std::string note_path_, note_key_;           // where load noted the VRAM kept free, and this kind's line
     int vram_short_mb_ = 0;
+    // (0.9.13) A VRAM limit as a card of that size: the card's free memory beyond the limit, at placement, which the
+    // room checks (room_start, check_room) leave out, and the limit itself (0: none). See limit_like_card.
+    int limit_hide_mb_ = 0, limit_mb_ = 0;
     bool room_done_ = false, room_told_ = false; // (check_room: acted on, and said, once a load)
     bool room_others_told_ = false;              // (check_room: other programs filling the card, said once a load)
     bool room_warm_ = false;                     // (check_room: this is load's made-up step)

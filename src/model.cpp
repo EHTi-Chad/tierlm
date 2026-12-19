@@ -331,6 +331,16 @@ std::string mtp_companion(const std::string& model_path) {
 // driver). Too little: loads again with that much kept free, and notes it in opt.vram_note for next time, so it
 // happens once per model and context size.
 static std::string engine_for(const std::string& device);
+// (0.9.13) A VRAM limit is a hard limit: the GPU's working memory is kept inside it, as on a card of that size.
+// Up to 0.9.12 a limit kept 512 MB free whatever was needed, and the working memory went over it: a 16 GB limit
+// on an RTX 5090 with Qwen4-35B-A3B at 256K used about 18.6 GB (2,823 MB of working memory for 4,096-token
+// prompt steps), so it measured like a bigger card than it stood for (3,010 experts in VRAM against 1,525), and
+// VRAM meant to be left to other programs wasn't. The room checks then read the card as if it ended at the limit
+// (Model::limit_hide_mb_). TIERLM_LIKE_CARD=0: as before.
+static bool limit_like_card() {
+    static const bool on = !(std::getenv("TIERLM_LIKE_CARD") && std::strcmp(std::getenv("TIERLM_LIKE_CARD"), "0") == 0);
+    return on;
+}
 std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& opt) {
     LoadOptions o = opt;
     // (per context, batch, connections and placement kind: the hot-expert split needs more than whole layers)
@@ -395,7 +405,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     for (int attempt = 0;; ++attempt) {
         try { m = load_once(path, o); break; }
         catch (const std::runtime_error& e) {
-            if (attempt >= 2 || std::strcmp(e.what(), "failed to reserve compute memory") != 0 || opt.vram_budget_mb > 0) throw;
+            if (attempt >= 2 || std::strcmp(e.what(), "failed to reserve compute memory") != 0 || (opt.vram_budget_mb > 0 && !limit_like_card())) throw;
             const int was = o.vram_reserve_mb > 0 ? o.vram_reserve_mb : 512;
             o.vram_reserve_mb = was * 2;
             std::fprintf(stderr, "VRAM: the GPU's working memory didn't fit with %d MB kept free; loading again with %d MB kept\n",
@@ -415,7 +425,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     // From here on the card's free memory is followed (room_start), so check_room can tell this model's working memory
     // from other programs' VRAM, and bring a "min" note that asks for too much back down.
     auto follow = [&](Model& mm) {
-        mm.room_start(std::max(need_of(mm), key_mb), opt.vram_reserve_mb <= 0 && opt.vram_budget_mb <= 0 && floor_mb > 0 &&
+        mm.room_start(std::max(need_of(mm), key_mb), opt.vram_reserve_mb <= 0 && (opt.vram_budget_mb <= 0 || limit_like_card()) && floor_mb > 0 &&
                                                      !std::getenv("TIERLM_VRAM_BYTES"));
     };
     // The first load of a kind on a CUDA card, once the measured room is kept: one full prompt step of made-up tokens,
@@ -435,7 +445,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
         }
         follow(*mm);
         // (with a "min" note and no "ok" yet, the step also checks the note: see check_room)
-        if (off || warmed || o.vram_note.empty() || opt.vram_reserve_mb > 0 || opt.vram_budget_mb > 0 ||
+        if (off || warmed || o.vram_note.empty() || opt.vram_reserve_mb > 0 || (opt.vram_budget_mb > 0 && !limit_like_card()) ||
             std::getenv("TIERLM_VRAM_BYTES")) return mm;
         for (int round = 0; round < 2; ++round) {
             Model& M = *mm;
@@ -477,12 +487,8 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     };
     const int used = m->place_.vram_reserve_mb;
     int need = std::max(need_of(*m), opt.vram_reserve_mb <= 0 ? floor_mb : 0);
-    // (0.9.13) A VRAM limit is a hard limit: the GPU's working memory is kept inside it, as on a card of that size.
-    // Up to 0.9.12 a limit kept 512 MB free whatever was needed, and the working memory went over it: a 16 GB limit
-    // on an RTX 5090 with Qwen4-35B-A3B at 256K used about 18.6 GB (2,823 MB of working memory for 4,096-token
-    // prompt steps), so it measured like a bigger card than it stood for (3,010 experts in VRAM against 1,525), and
-    // VRAM meant to be left to other programs wasn't. TIERLM_LIKE_CARD=0: as before.
-    static const bool like_card = !(std::getenv("TIERLM_LIKE_CARD") && std::strcmp(std::getenv("TIERLM_LIKE_CARD"), "0") == 0);
+    // (a VRAM limit: as a card of that size, see limit_like_card)
+    const bool like_card = limit_like_card();
     const bool tight = m->place_.compute_gpu > 0 && need > used + 64 && (opt.vram_budget_mb <= 0 || like_card) && !std::getenv("TIERLM_VRAM_BYTES");
     // Keeping more free leaves fewer experts in VRAM, so each layer has more in RAM, and the two slots long prompts
     // stream them through (setup_stream) grow with the biggest layer's: about a 24th of what's given up (48 layers).
@@ -545,6 +551,7 @@ void Model::room_start(int need_mb, bool lower_ok) {
     size_t fr = 0, tot = 0;
     ggml_backend_dev_memory(ggml_backend_get_device(gpus_[0]), &fr, &tot);
     if (tot == 0) return;
+    fr = (size_t)std::max<long long>(0, (long long)fr - ((long long)limit_hide_mb_ << 20));   // (a VRAM limit: see limit_hide_mb_)
     // free now = what the placement couldn't fill + what's kept free - the compute buffers already taken from it
     room_unfilled_mb_ = std::max(0, (int)(fr >> 20) - (place_.vram_reserve_mb - (int)(place_.compute_gpu >> 20)));
     room_own_ok_ = room_others(room_others0_mb_);
@@ -563,7 +570,8 @@ void Model::check_room(int n_tok) {
     size_t fr = 0, tot = 0;
     ggml_backend_dev_memory(ggml_backend_get_device(gpus_[0]), &fr, &tot);
     if (tot == 0) { room_done_ = true; return; }
-    const int real_free_mb = (int)(fr >> 20);
+    const int real_free_mb = std::max(0, (int)(fr >> 20) - limit_hide_mb_);   // (a VRAM limit: the card as ending there)
+    if (limit_mb_ > 0) tot = std::min(tot, (size_t)limit_mb_ << 20);
     // Other programs' VRAM isn't this model's working memory. What they took since the load (a browser's video, a game
     // started later, a second tierlm) is counted back in, so a card they filled is never noted as this model needing
     // more kept free: noted, it stayed for every later load, with them long closed (0.9.7: 3 of a 27B model's layers
@@ -591,8 +599,8 @@ void Model::check_room(int n_tok) {
     const int free_mb = real_free_mb + others_mb;
     if (!room_told_ || log_all) {
         room_told_ = true;
-        std::fprintf(stderr, "VRAM: %d MB of the card free after a %d-token prompt step (%d MB kept free at load", real_free_mb,
-                     n_tok, place_.vram_reserve_mb);
+        std::fprintf(stderr, "VRAM: %d MB of the %s free after a %d-token prompt step (%d MB kept free at load", real_free_mb,
+                     limit_mb_ > 0 ? "VRAM limit" : "card", n_tok, place_.vram_reserve_mb);
         if (room_own_ok_ && (others_mb > 0 || log_all)) std::fprintf(stderr, "; other programs hold %d MB, %d more than at the load", others_now, others_since);
         if (room_own_ok_ && log_all && own_b >= 0)
             std::fprintf(stderr, "; this program %lld MB, Windows' budget for it %lld MB", own_b >> 20, budget_b >> 20);
@@ -1823,6 +1831,10 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
                 if (fr) avail = std::min(avail, (size_t)(fr * 0.4));
             }
             if (opt.vram_budget_mb > 0) avail = std::min(avail, (size_t)opt.vram_budget_mb << 20);
+            if (d == 0) {                                             // (the room checks read the card as ending at the limit)
+                m->limit_mb_ = opt.vram_budget_mb > 0 && limit_like_card() ? opt.vram_budget_mb : 0;
+                m->limit_hide_mb_ = m->limit_mb_ > 0 ? std::max(0, (int)(free >> 20) - m->limit_mb_) : 0;
+            }
             const size_t reserve = (size_t)(opt.vram_reserve_mb > 0 ? opt.vram_reserve_mb : 512) << 20;   // compute memory, scratch, driver (measured after: see load)
             m->place_.vram_reserve_mb = (int)(reserve >> 20);
             budgets[d] = avail > reserve ? avail - reserve : 0;
