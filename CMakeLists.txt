@@ -102,6 +102,10 @@ endif()
 add_executable(tierlm-dflash-check tools/dflash_check.cpp)
 target_link_libraries(tierlm-dflash-check PRIVATE tierlm_core)
 
+# (developers: the GPU's matrix products for replies' steps, timed and checked against the CPU)
+add_executable(tierlm-kbench tools/kbench.cpp)
+target_link_libraries(tierlm-kbench PRIVATE tierlm_core)
+
 add_executable(tierlm-kv tools/kv.cpp)
 target_link_libraries(tierlm-kv PRIVATE ggml)
 
