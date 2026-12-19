@@ -5678,7 +5678,9 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
     tr(x, "final", -1);
     if (want_hidden && !HC) { g.hidden = x; ggml_set_output(x); }          // [n_embd, n_tok]: what the MTP head reads
     ggml_tensor* last;
-    if (groups) {                                                           // several conversations: each one's last token
+    if (groups && grp.size() == (size_t)n_tok) {                            // one token each: already in order
+        last = x;
+    } else if (groups) {                                                    // several conversations: each one's last token
         g.out_idx = ggml_new_tensor_1d(c, GGML_TYPE_I32, (int64_t)grp.size());
         ggml_set_input(g.out_idx);
         last = ggml_get_rows(c, x, g.out_idx);                              // [n_embd, n_groups]
@@ -7480,12 +7482,16 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
                                  !std::getenv("TIERLM_DUMP_SCHED");
     // (DeepSeek V4: its graph's inputs depend on the position, so it's built every step)
     if (hp.dsv4 && groups && groups->size() > 1) throw std::runtime_error("DeepSeek V4 runs one conversation at a time");
-    const bool cacheable = reuse_on && n_tok == 1 && !groups && !any_image && snapshots <= 1 && !hp.dsv4;
+    // eval_seqs packs nonempty groups. With one token each only the ordered conversation IDs can change
+    // which running memories the graph reads and writes. A mixed prompt/decode batch still gets its own graph.
+    const bool decoding = groups ? groups->size() == (size_t)n_tok : n_tok == 1;
+    const bool cacheable = reuse_on && decoding && !any_image && snapshots <= 1 && !hp.dsv4;
     // A check of guesses (an undoable step): its graph stays placed on the main scheduler until another graph needs it
     // (a prompt batch; see Plan and check_main_), so check after check runs the same graph again.
     const bool plan = reuse_on && check_main_ && snapshots > 1 && !groups && !any_image && !hp.dsv4;
     stream_on_ = !plan && !groups && stream_ready(n_tok);
-    const ReuseKey key{n_kv, routing != nullptr, n_logits, qsa_long_, want_hidden, n_tok, snapshots, hot_only_, qsa_gpu_, n_kv_swa, loop_draft_};
+    ReuseKey key{n_kv, routing != nullptr, n_logits, qsa_long_, want_hidden, n_tok, snapshots, hot_only_, qsa_gpu_, n_kv_swa, loop_draft_};
+    if (cacheable && groups) key.seqs = tok_seq;
     const bool reuse = plan ? check_.g.ctx && key == check_.key : cacheable && reuse_.ctx && key == reuse_key_;
     ggml_backend_sched* const sc = sched_;
     Graph built;

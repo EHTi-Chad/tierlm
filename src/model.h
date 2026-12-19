@@ -907,13 +907,14 @@ private:
     // Attention covers the cache in steps of 256 positions (the extra ones are masked out), so the graph keeps the
     // same shapes from one token to the next and the GPU can replay it (CUDA graphs) instead of launching each op.
     int kv_span(int n) const { const int s = (n + 255) / 256 * 256; return s < max_ctx_ ? s : (n > max_ctx_ ? n : max_ctx_); }
-    // a reply's one-token graph, kept to run again (see step)
+    // One token per reply, kept to run again (see step).
     struct ReuseKey {
         int n_kv = 0; bool routing = false; int n_logits = 0; bool qsa_long = false; bool hidden = false;
         int n_tok = 1, snapshots = 1; bool hot_only = false, qsa_gpu = false; int n_kv_swa = 0, loop_draft = 0;
+        std::vector<int> seqs = {};   // eval_seqs: recurrent states are wired into the graph in this order
         bool operator==(const ReuseKey& o) const {
             return loop_draft == o.loop_draft && n_kv == o.n_kv && n_kv_swa == o.n_kv_swa && routing == o.routing && n_logits == o.n_logits && qsa_long == o.qsa_long && hidden == o.hidden &&
-                   n_tok == o.n_tok && snapshots == o.snapshots && hot_only == o.hot_only && qsa_gpu == o.qsa_gpu;
+                   n_tok == o.n_tok && snapshots == o.snapshots && hot_only == o.hot_only && qsa_gpu == o.qsa_gpu && seqs == o.seqs;
         }
     };
     Graph reuse_;

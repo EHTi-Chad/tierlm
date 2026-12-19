@@ -238,7 +238,8 @@ int main(int argc, char** argv) {
             // 1. a throwaway conversation (the last one) takes some cells, so the others' cells are scattered later;
             // 2. conversation 0's first half through the one-conversation path (eval);
             // 3. the other conversations' first halves together; then the throwaway one is dropped (a hole);
-            // 4. the rest in mixed steps: even conversations 1 token per step, odd ones up to 3.
+            // 4. decode twice in the same order, then reverse it at the same width (a different graph for
+            //    models with running memory), then mix prompt and decode steps as conversations finish.
             const int K = par, junk = par, n = (int)ids.size();
             std::vector<std::vector<int32_t>> seq(K);
             for (int s = 0; s < K; ++s) {
@@ -261,15 +262,16 @@ int main(int argc, char** argv) {
             };
             if (!in.empty()) run(in);
             m->seq_reset(junk);
-            for (;;) {
+            for (int round = 0;; ++round) {
                 in.clear();
                 for (int s = 0; s < K; ++s) {
-                    const size_t take = std::min<size_t>(seq[s].size() - at[s], s % 2 ? 3 : 1);
+                    const size_t take = std::min<size_t>(seq[s].size() - at[s], round >= 3 && s % 2 ? 3 : 1);
                     if (!take) continue;
                     in.push_back({s, std::vector<int32_t>(seq[s].begin() + at[s], seq[s].begin() + at[s] + take)});
                     at[s] += take;
                 }
                 if (in.empty()) break;
+                if (round == 2) std::reverse(in.begin(), in.end());
                 run(in);
             }
             for (int s = 0; s < K; ++s) for (float v : last[s]) std::printf("%.6g\n", v);
