@@ -161,10 +161,12 @@ bool Model::engine_make() {
         if (y.ple_key) {
             if (y.ple_states.empty() || !y.ple_states[0] || !on_card(y.ple_states[0]) || y.ple_states[0]->type != GGML_TYPE_F32)
                 return no("the n-gram memory not on the card");
-            if (!y.ple_conv || y.ple_conv->type != GGML_TYPE_F32) return no("an n-gram convolution that isn't F32");
+            if (!y.ple_conv || (y.ple_conv->type != GGML_TYPE_F32 && y.ple_conv->type != GGML_TYPE_F16 && y.ple_conv->type != GGML_TYPE_BF16))
+                return no("an n-gram convolution of an unexpected type");
             l.ple_key = mat(need(y.ple_key, "the n-gram embedding")); l.ple_value = mat(need(y.ple_value, "the n-gram embedding"));
             l.ple_norm_key = f32p(need(y.ple_norm_key, "the n-gram embedding")); l.ple_norm_query = f32p(need(y.ple_norm_query, "the n-gram embedding"));
             l.ple_norm_conv = f32p(need(y.ple_norm_conv, "the n-gram embedding")); l.ple_conv = f32p(need(y.ple_conv, "the n-gram embedding"));
+            if (!l.ple_conv) { l.ple_conv_raw = y.ple_conv->data; l.ple_conv_type = (int)y.ple_conv->type; }
             l.ple_state = (float*)y.ple_states[0]->data;
         }
     }
