@@ -369,6 +369,7 @@ public:
     // `out`: what of the prediction comes back from the GPU. Logits: all of them (n_vocab floats). Pick: only the
     // best token and its probability, worked out on the GPU (into *pick), and an empty vector: a guess needs no more,
     // and the whole row was 1 MB to copy and scan for a 248K-word vocabulary. Nothing: an empty vector (catching up).
+    // With Nothing and no h_out, the draft block only needs to write its keys and values.
     // TIERLM_MTP_GPU_PICK=0: Pick reads the whole row and works it out here, as before 0.9.8.2.
     enum class MtpOut { Logits, Pick, Nothing };
     struct MtpPick { int32_t tok = -1; float p = 0.0f; };
@@ -601,7 +602,7 @@ private:
     Graph build(int n_tok, int n_kv_end, bool want_routing, int n_logits = 1, bool want_hidden = false, int snapshots = 1,
                 const std::vector<SeqGroup>* groups = nullptr, std::vector<uint8_t>* mem = nullptr);
     struct Layer;
-    ggml_tensor* attn_block(ggml_context* c, Graph& g, const Layer& L, ggml_tensor* h, int n_tok, int n_past);
+    ggml_tensor* attn_block(ggml_context* c, Graph& g, const Layer& L, ggml_tensor* h, int n_tok, int n_past, bool cache_only = false);
     ggml_tensor* attn_mla(ggml_context* c, Graph& g, const Layer& L, ggml_tensor* h, int n_tok, int n_past);
     ggml_tensor* ffn_block(ggml_context* c, Graph& g, const Layer& L, ggml_tensor* h, int n_tok, bool want_routing,
                            ggml_tensor* router_in = nullptr);   // (Gemma 4: the router reads its own input)
@@ -617,7 +618,7 @@ private:
     // One graph: n_tok tokens of conversation 0 (groups null), or of the conversations in groups.
     EvalOut step(const int32_t* ids, int n_tok, int n_threads, int n_logits, bool want_hidden, int snapshots,
                  std::vector<int32_t>* routing, const std::vector<SeqGroup>* groups);
-    Graph build_mtp(int n_tok, int n_past, std::vector<uint8_t>* mem = nullptr, bool images = false);
+    Graph build_mtp(int n_tok, int n_past, std::vector<uint8_t>* mem = nullptr, bool images = false, bool cache_only = false);
     void mtp_pick_nodes(ggml_context* c, Graph& g);              // (the draft block's best token, on the GPU)
     // Every GPU in use is CUDA (or there is none: the CPU): their unary ops take strided views (see hc_read)
     bool strided_views_ok() const;
@@ -929,7 +930,7 @@ private:
     // Since 0.9.4 the check's graph is kept on the main scheduler instead (check_main_): that one holds the working
     // memory of a whole prompt batch, idle while a reply is written, so the check needs none of its own (695 MB for
     // Flash-Next on an RTX 5090: 330 more experts in VRAM) and a wider check costs no memory either. The draft
-    // block's catching-up step (2 to 9 tokens), which used the main scheduler between checks, has its own small one.
+    // block's catching-up step (1 to 9 tokens), which used the main scheduler between checks, has its own small one.
     struct Plan { Graph g; ReuseKey key; ggml_backend_sched* sched = nullptr; std::vector<uint8_t> mem; };
     Plan check_, mtp1_, mtpk_;
     // A DFlash drafter: its weights (in wctx_, "dflash." + the file's names), the selector's tables (read from the

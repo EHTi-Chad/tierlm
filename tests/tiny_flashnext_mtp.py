@@ -174,7 +174,9 @@ def main():
         path = write(cfg, m, mtp)
         for label, env, tol in (("exact", {"TIERLM_KV_F32": "1", "TIERLM_DEVICE": "cpu"}, 1e-4), ("normal", {}, 6e-2)):
             worst, top = 0.0, True
-            for mode, more in ((["--mtp"], {}), (["--mtp-step"], {}), (["--mtp"], {"TIERLM_MTP_STEP": "2"})):
+            # Catch up without a prediction, then switch back to predicting at the same or a different width.
+            for mode, more in ((["--mtp"], {}), (["--mtp-step"], {}), (["--mtp"], {"TIERLM_MTP_STEP": "2"}),
+                               (["--mtp-cache"], {}), (["--mtp-cache"], {"TIERLM_MTP_STEP": "1"})):
                 for ids in tests:
                     want = mtp_reference(cfg, m, mtp, ids)
                     r = subprocess.run([exe, path, *mode, *map(str, ids)], capture_output=True, text=True, env={**os.environ, **env, **more})

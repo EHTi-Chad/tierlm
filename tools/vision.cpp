@@ -117,7 +117,8 @@ int main(int argc, char** argv) {
                 std::copy(r.hidden.begin(), r.hidden.begin() + (size_t)(n - 1) * E, h.begin() + E);
                 for (int off = 0; off < n; off += chunk) {
                     const int k = std::min(chunk, n - off);
-                    logits = m->mtp_eval(ids.data() + off, h.data() + (size_t)off * E, k, off, threads);
+                    logits = m->mtp_eval(ids.data() + off, h.data() + (size_t)off * E, k, off, threads, nullptr,
+                                         off + k == n ? Model::MtpOut::Logits : Model::MtpOut::Nothing);
                 }
                 write_floats(argv[5], logits);
                 return 0;

@@ -289,10 +289,10 @@ for variant in NAMES:
             detail = ", ".join(f"{k} {v:.1e}" for k, v in worst_mode.items())
             print(f"{name + tag:16s}{label:7s}: worst relative diff {worst:.1e} (limit {tol:.0e}; {detail}), top token matches: {all_top}  ->  {'ok' if passed else 'FAIL'}")
         if split is None or split[1] in (0.0, 0.4):
-            # The MTP draft block, all at once and one position at a time (exact settings).
+            # Also fill the draft cache without predictions, then read it with a full step of the same width.
             env = PASSES(split_env)[0][1]
             worst = 0.0
-            for mode in (["--mtp"], ["--mtp-step"]):
+            for mode in (["--mtp"], ["--mtp-step"], ["--mtp-cache"]):
                 for ids in ([5], [1, 2, 3], [7, 42, 99, 0, 13, 13, 64, 8, 21, 55], long_ids):
                     want = mtp_reference(np.array(ids), variant)
                     run = subprocess.run([sys.argv[1], path, *[m for m in mode if m != "snapshot"], *map(str, ids)], capture_output=True, text=True,
