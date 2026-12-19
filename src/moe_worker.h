@@ -60,6 +60,14 @@ public:
         if (th_.joinable()) th_.join();
     }
     ggml_backend_t backend() const { return cpu_; }
+    // (profile: since the last take, the worker's time computing, waiting for posts, its jobs and those with no RAM picks)
+    struct Stats { double busy_ms = 0, wait_ms = 0; int64_t jobs = 0, empty = 0; };
+    Stats take_stats() {
+        Stats s;
+        s.busy_ms = busy_us_.exchange(0) / 1000.0; s.wait_ms = wait_us_.exchange(0) / 1000.0;
+        s.jobs = jobs_n_.exchange(0); s.empty = empty_n_.exchange(0);
+        return s;
+    }
     // before a step's graph runs: the jobs it holds, in the order the GPU posts them
     void begin(MoeJobs* jobs) {
         jobs_ = jobs;
@@ -98,6 +106,7 @@ private:
         for (int i = n * nu; i < (int)j.ids.size(); ++i) j.ids[i] = -1;
         float* out = (float*)(base + ggml_moe_mailbox_out_off(nu, mb->max_tok, mb->x_dim));
         if (!any || n != j.n_tok) {
+            empty_n_.fetch_add(1, std::memory_order_relaxed);
             std::memset(out, 0, sizeof(float) * (size_t)j.out_dim * n);
             if (n != j.n_tok) fail_.store(true);
             return;
@@ -126,7 +135,12 @@ private:
                 }
                 if (!posted) { fail_.store(true); break; }
                 std::atomic_thread_fence(std::memory_order_acquire);
+                const auto t1 = std::chrono::steady_clock::now();
                 process(j);
+                const auto t2 = std::chrono::steady_clock::now();
+                wait_us_.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count(), std::memory_order_relaxed);
+                busy_us_.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(t2 - t1).count(), std::memory_order_relaxed);
+                jobs_n_.fetch_add(1, std::memory_order_relaxed);
                 std::atomic_thread_fence(std::memory_order_release);
                 j.mb->done = j.mb->posted;
             }
@@ -137,6 +151,7 @@ private:
     std::thread th_;
     std::atomic<bool> stop_{false}, fail_{false}, abort_{false};
     std::atomic<int> gen_{0}, fin_{0};
+    std::atomic<int64_t> busy_us_{0}, wait_us_{0}, jobs_n_{0}, empty_n_{0};
     MoeJobs* jobs_ = nullptr;
 };
 

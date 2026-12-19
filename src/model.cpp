@@ -5421,6 +5421,12 @@ void Model::profile_step(int n_tok, double prep_ms, double compute_ms, double ou
     // what's left of the compute time: starting each split, waiting for it, switching devices
     std::fprintf(stderr, "profile:   between splits (starting, waiting, switching) %.2f ms per graph; CPU threads %d\n",
                  std::max(0.0, prof_.compute / n - accounted), n_threads_last_);
+    if (mb_worker_) {                                            // (0.9.13) the MoE mailbox's CPU worker
+        const MoeWorker::Stats w = mb_worker_->take_stats();
+        if (w.jobs > 0)
+            std::fprintf(stderr, "profile:   MoE worker: computing %.2f ms, waiting for the GPU %.2f ms per graph; %.1f layers a graph, %.1f with nothing in RAM\n",
+                         w.busy_ms / n, w.wait_ms / n, w.jobs / n, w.empty / n);
+    }
     prof_ = {};
 }
 
