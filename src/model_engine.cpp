@@ -1,0 +1,262 @@
+// tierlm's token engine for replies' words (see LoadOptions::engine and third_party/ggml/src/ggml-cuda/tlm-engine.cu).
+//
+// The engine runs a whole one-token step of the models it knows (Qwen4-35B-A3B's family first) written for that model,
+// on one NVIDIA or AMD card, from the weights and caches tierlm already loaded: nothing is copied, the KV cache, the
+// DeltaNet memories and the QSA keys are read and written where they are, so a prompt read by ggml's graph and the
+// words after it written by the engine (or the other way round) are one conversation.
+//
+// Used when the step is a plain reply word: one token, one conversation, nothing to undo, no hidden state asked for,
+// no images, every weight of the model on one card (no experts in RAM, no split layers) and a 16-bit cache. Anything
+// else runs ggml's graph as before.
+#include "model.h"
+#include "ggml-tlm.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <stdexcept>
+
+#include <chrono>
+
+static inline bool cuda_like(const char* name) {               // (as model.cpp's: NVIDIA's CUDA0, AMD's ROCm0)
+    return name && (std::strncmp(name, "CUDA", 4) == 0 || std::strncmp(name, "ROCm", 4) == 0);
+}
+
+namespace tierlm {
+
+void Model::engine_free() {
+    if (tlm_ && tlm_free_) tlm_free_(tlm_);
+    tlm_ = nullptr;
+    tlm_tried_ = false;
+    tlm_bk_ok_ = false;
+}
+
+namespace {
+bool on_card(const ggml_tensor* t) {
+    if (!t) return false;
+    ggml_backend_buffer_t b = t->buffer ? t->buffer : t->view_src ? t->view_src->buffer : nullptr;
+    return b && !ggml_backend_buffer_is_host(b);
+}
+ggml_tlm_mat mat(const ggml_tensor* t) {
+    ggml_tlm_mat m{};
+    if (!t) return m;
+    m.data = t->data; m.type = (int)t->type; m.ne0 = t->ne[0]; m.ne1 = t->ne[1]; m.nb1 = t->nb[1];
+    return m;
+}
+ggml_tlm_exp exps(const ggml_tensor* t) {
+    ggml_tlm_exp m{};
+    if (!t) return m;
+    m.data = t->data; m.type = (int)t->type; m.ne0 = t->ne[0]; m.ne1 = t->ne[1]; m.ne2 = t->ne[2]; m.nb1 = t->nb[1]; m.nb2 = t->nb[2];
+    return m;
+}
+const float* f32p(const ggml_tensor* t) { return t && t->type == GGML_TYPE_F32 ? (const float*)t->data : nullptr; }
+}
+
+// Makes the engine for this model, or says (once) why it can't be used. True: made.
+bool Model::engine_make() {
+    if (tlm_) return true;
+    if (tlm_tried_) return false;
+    tlm_tried_ = true;
+    const Hparams& hp = hp_;
+    auto no = [&](const std::string& why) {
+        tlm_why_ = why;
+        std::fprintf(stderr, "engine: not used for this model (%s): replies run ggml's graph\n", why.c_str());
+        return false;
+    };
+    if (hp.arch != "qwen4exp" || !hp.hc) return no("only Qwen4-35B-A3B's family so far");
+    if (gpus_.size() != 1) return no("more than one GPU");
+    const char* bn = ggml_backend_name(gpus_[0]);
+    if (!cuda_like(bn)) return no(std::string("not a CUDA or ROCm card (") + bn + ")");
+    if (!live_.empty() || hot_only_) return no("experts in RAM");
+    if (kv_t_ != GGML_TYPE_F16) return no("a context memory other than 16-bit");
+    if (kv_stream_ || swa_R_ || n_seq_max() != 1) return no("this context memory layout");
+    if (rope_freqs_ || !hp.rope_ff.empty()) return no("scaled rotary positions");
+    if (hp.mla || hp.mamba || hp.nemochonk || hp.dsv4 || hp.ink || hp.mhc) return no("this architecture");
+    ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(gpus_[0]));
+    tlm_create_ = (void* (*)(int, const void*, char*, size_t))ggml_backend_reg_get_proc_address(reg, "ggml_tlm_create");
+    tlm_step_ = (int (*)(void*, const float*, const float*, int, float*, float*))ggml_backend_reg_get_proc_address(reg, "ggml_tlm_step");
+    tlm_err_ = (const char* (*)(void*))ggml_backend_reg_get_proc_address(reg, "ggml_tlm_error");
+    tlm_free_ = (void (*)(void*))ggml_backend_reg_get_proc_address(reg, "ggml_tlm_free");
+    if (!tlm_create_ || !tlm_step_ || !tlm_err_ || !tlm_free_) return no("this build's GPU engine has no token engine");
+
+    ggml_tlm_model m{};
+    m.n_layer = hp.n_layer; m.n_embd = hp.n_embd; m.hc = hp.hc; m.rms_eps = hp.rms_eps;
+    m.hc_prescaled = hc_pre_ ? 1 : 0;
+    m.ssm_state = hp.ssm_state; m.ssm_k_heads = hp.ssm_k_heads; m.ssm_v_heads = hp.ssm_v_heads; m.ssm_conv = hp.ssm_conv;
+    m.n_head = hp.n_head; m.n_head_kv = hp.n_head_kv; m.head_dim = hp.head_dim; m.n_rot = hp.n_rot;
+    m.rope_base = hp.rope_base; m.rope_scale = hp.rope_scale; m.rope_attn_factor = hp.rope_attn_factor; m.kq_scale = hp.kq_scale;
+    m.qsa_heads = hp.qsa_heads; m.qsa_dim = hp.qsa_dim; m.qsa_budget = hp.qsa_budget; m.n_qsa = (int)qsa_.size();
+    m.n_expert = hp.n_expert; m.n_expert_used = hp.n_expert_used;
+    m.expert_renorm = hp.expert_renorm ? 1 : 0; m.expert_scale = hp.expert_scale;
+    if (!hp.expert_softmax_first) return no("routers that pick before their softmax");
+    m.n_vocab = hp.n_vocab;
+    if (hp.any_ple()) {
+        if (!ple_embd_) return no("the n-gram table is missing");
+        m.ple_dim = hp.ple_dim; m.ple_heads = hp.ngram.heads(); m.ple_kernel = hp.ple_kernel; m.ple_dil = hp.ngram.ngram;
+    }
+    std::vector<ggml_tlm_layer> L((size_t)hp.n_layer);
+    int ctx = 0;
+    // every tensor the engine reads must be in the card's memory
+    std::string where;
+    auto need = [&](const ggml_tensor* t, const char* what) {
+        if (t && !on_card(t) && where.empty()) where = what;
+        return t;
+    };
+    for (int i = 0; i < hp.n_layer; ++i) {
+        const Layer& y = layers_[i];
+        ggml_tlm_layer& l = L[(size_t)i];
+        auto mixer = [&](ggml_tlm_mixer& mx, ggml_tensor* norm, ggml_tensor* di, ggml_tensor* down, ggml_tensor* inj, ggml_tensor* up) {
+            mx.norm = f32p(need(norm, "a mixer's norm"));
+            mx.di = mat(need(di, "a mixer")); mx.down = mat(need(down, "a mixer")); mx.inj = mat(need(inj, "a mixer")); mx.up = mat(need(up, "a mixer"));
+        };
+        mixer(l.mix_attn, y.hc_a_norm, y.hc_a_di, y.hc_a_down, y.hc_a_inj, y.hc_a_up);
+        mixer(l.mix_ffn, y.hc_f_norm, y.hc_f_di, y.hc_f_down, y.hc_f_inj, y.hc_f_up);
+        if (i == 0) m.hc_rank = y.hc_a_up ? (int)y.hc_a_up->ne[0] : 0;
+        if (y.recurrent) {
+            l.kind = GGML_TLM_DELTANET;
+            if (!y.wqkv_z || !y.ssm_beta_alpha) return no("DeltaNet layers without their joined projections");
+            if (y.conv_states.empty() || y.ssm_states.empty()) return no("DeltaNet memories missing");
+            l.qkvz = mat(need(y.wqkv_z, "DeltaNet")); l.ba = mat(need(y.ssm_beta_alpha, "DeltaNet")); l.ssm_out = mat(need(y.ssm_out, "DeltaNet"));
+            l.conv_w = f32p(need(y.ssm_conv1d, "DeltaNet")); l.dt = f32p(need(y.ssm_dt, "DeltaNet")); l.a = f32p(need(y.ssm_a, "DeltaNet"));
+            l.ssm_norm = f32p(need(y.ssm_norm, "DeltaNet"));
+            ggml_tensor *cs = y.conv_states[0], *ss = y.ssm_states[0];
+            if (!cs || !ss || cs->type != GGML_TYPE_F32 || ss->type != GGML_TYPE_F32 || !on_card(cs) || !on_card(ss)) return no("DeltaNet memories not on the card");
+            l.conv_state = (float*)cs->data; l.ssm_state = (float*)ss->data;
+            if (y.ssm_conv_b || y.ssm_in || y.ssm_ba) return no("this DeltaNet variant");
+        } else {
+            l.kind = GGML_TLM_ATTENTION;
+            if (!hp.gated_attn || y.bq || y.attn_post_norm || y.sinks) return no("this attention variant");
+            l.wq = mat(need(y.wq, "attention")); l.wk = mat(need(y.wk, "attention")); l.wv = mat(need(y.wv, "attention")); l.wo = mat(need(y.wo, "attention"));
+            l.q_norm = f32p(need(y.q_norm, "attention")); l.k_norm = f32p(need(y.k_norm, "attention"));
+            if (!y.k_cache || !y.v_cache || !on_card(y.k_cache) || !on_card(y.v_cache)) return no("context memory not on the card");
+            l.k_cache = y.k_cache->data; l.v_cache = y.v_cache->data;
+            l.k_row = y.k_cache->nb[2]; l.v_row = y.v_cache->nb[2];
+            ctx = ctx ? std::min(ctx, (int)y.k_cache->ne[2]) : (int)y.k_cache->ne[2];
+            if (y.idx_k) {
+                if (y.qsa < 0 || !y.qsa_kc || !on_card(y.qsa_kc) || y.qsa_kc->type != GGML_TYPE_F16) return no("QSA's keys not on the card");
+                l.idx_q = mat(need(y.idx_q, "QSA")); l.idx_k = mat(need(y.idx_k, "QSA"));
+                l.idx_q_norm = f32p(need(y.idx_q_norm, "QSA")); l.idx_k_norm = f32p(need(y.idx_k_norm, "QSA"));
+                l.kc = y.qsa_kc->data;
+                l.qsa_ratio = qsa_[y.qsa].ratio;
+                l.qsa_slot = y.qsa;
+                ctx = std::min(ctx, (int)y.qsa_kc->ne[1]);
+            }
+        }
+        if (!y.router || y.router_b || y.exp_probs_b || y.lat_down || y.routed_norm || y.exp_scale) return no("this kind of experts");
+        if (y.gate_xh || y.gate_up_xh) return no("experts split between VRAM and RAM");
+        l.router = mat(need(y.router, "the router"));
+        l.gate_up = exps(need(y.gate_up_x, "the experts")); l.gate = exps(need(y.gate_x, "the experts")); l.up = exps(need(y.up_x, "the experts"));
+        l.down = exps(need(y.down_x, "the experts"));
+        l.sc_gu = f32p(need(y.x_scale_gu, "the experts' scales")); l.sc_gate = f32p(need(y.x_scale_gate, "the experts' scales"));
+        l.sc_up = f32p(need(y.x_scale_up, "the experts' scales"));
+        if (y.gate_xb || y.up_xb || y.down_xb) return no("experts with biases");
+        if (!y.gate_s || !y.up_s || !y.down_s) return no("experts without a shared expert");
+        l.gate_s = mat(need(y.gate_s, "the shared expert")); l.up_s = mat(need(y.up_s, "the shared expert"));
+        l.down_s = mat(need(y.down_s, "the shared expert")); l.gate_inp_s = mat(need(y.gate_inp_s, "the shared expert"));
+        if (i == 0) { m.n_ff_exp = (int)(y.down_x ? y.down_x->ne[0] : 0); m.n_ff_shexp = (int)y.down_s->ne[0]; }
+        if (y.ple_key) {
+            if (y.ple_states.empty() || !y.ple_states[0] || !on_card(y.ple_states[0]) || y.ple_states[0]->type != GGML_TYPE_F32)
+                return no("the n-gram memory not on the card");
+            if (!y.ple_conv || y.ple_conv->type != GGML_TYPE_F32) return no("an n-gram convolution that isn't F32");
+            l.ple_key = mat(need(y.ple_key, "the n-gram embedding")); l.ple_value = mat(need(y.ple_value, "the n-gram embedding"));
+            l.ple_norm_key = f32p(need(y.ple_norm_key, "the n-gram embedding")); l.ple_norm_query = f32p(need(y.ple_norm_query, "the n-gram embedding"));
+            l.ple_norm_conv = f32p(need(y.ple_norm_conv, "the n-gram embedding")); l.ple_conv = f32p(need(y.ple_conv, "the n-gram embedding"));
+            l.ple_state = (float*)y.ple_states[0]->data;
+        }
+    }
+    m.out_norm = f32p(need(out_hc_norm_, "the last mixer"));
+    m.out_down = mat(need(out_hc_down_, "the last mixer"));
+    m.out_up = mat(need(out_hc_up_, "the last mixer"));
+    m.head = mat(need(output_, "the output head"));
+    if (!where.empty()) return no(where + " isn't on the card");
+    m.ctx = ctx;
+    m.layers = L.data();
+    char err[512] = {};
+    const char* dn = ggml_backend_dev_name(ggml_backend_get_device(gpus_[0]));
+    const char* digits = dn + std::strlen(dn);
+    while (digits > dn && digits[-1] >= '0' && digits[-1] <= '9') --digits;
+    const int dev = *digits ? std::atoi(digits) : 0;
+    ggml_backend_synchronize(gpus_[0]);
+    tlm_ = tlm_create_(dev, &m, err, sizeof err);
+    if (!tlm_) return no(err);
+    tlm_idx_.assign((size_t)std::max(1, m.n_qsa * m.qsa_dim), 0.0f);
+    tlm_embd_.assign((size_t)hp.n_embd, 0.0f);
+    tlm_ple_.assign((size_t)std::max(1, m.ple_heads * m.ple_dim), 0.0f);
+    std::fprintf(stderr, "engine: replies run tierlm's token engine (%d layers on %s)\n", hp.n_layer, dn);
+    return true;
+}
+
+// One reply word by the engine. False: not taken (nothing changed; the graph runs it).
+bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int seq, bool image, int snapshots, bool want_hidden,
+                        int n_logits, const void* groups, EvalOut& res) {
+    if (n_tok != 1 || seq != 0 || cell != pos || image || snapshots > 1 || want_hidden || n_logits > 1 || groups) return false;
+    if (!engine_make()) { tlm_on_ = false; return false; }
+    const Hparams& hp = hp_;
+    using clk = std::chrono::steady_clock;
+    const auto t0 = clk::now();
+    // QSA: every whole block's key where the engine keeps them (see qsa_upload_blocks), once after ggml's graph ran
+    if (!qsa_.empty() && !tlm_bk_ok_) {
+        if (!qsa_kc_ok_) qsa_upload();
+        qsa_upload_blocks();
+        tlm_bk_ok_ = true;
+    }
+    // the token's embedding row (and its n-gram rows), as floats
+    const int32_t id = ids[0];
+    if (id < 0 || id >= tok_embd_->ne[1]) throw std::runtime_error("token id out of range");
+    {
+        const size_t rb = tok_embd_->nb[1];
+        std::vector<uint8_t> raw(rb);
+        ggml_backend_tensor_get(tok_embd_, raw.data(), (size_t)id * rb, rb);
+        const auto* tt = ggml_get_type_traits(tok_embd_->type);
+        if (tok_embd_->type == GGML_TYPE_F32) std::memcpy(tlm_embd_.data(), raw.data(), (size_t)hp.n_embd * 4);
+        else if (tt && tt->to_float) tt->to_float(raw.data(), tlm_embd_.data(), hp.n_embd);
+        else throw std::runtime_error("the embedding's type can't be read");
+        if (hp.embd_scale > 0) for (float& v : tlm_embd_) v *= hp.embd_scale;
+    }
+    if (hp.any_ple()) {
+        const int NH = hp.ngram.heads(), back = std::max(1, hp.ngram.ngram) - 1, D = hp.ple_dim;
+        const auto& all = seq_tok_[0];
+        const int lo = std::max(0, pos - back);
+        if ((int)all.size() < pos) throw std::runtime_error("the n-gram history is out of step with the conversation");
+        std::vector<int32_t> h(all.begin() + lo, all.begin() + pos);
+        h.push_back(id);
+        std::vector<int32_t> rows((size_t)NH);
+        hp.ngram.rows(h.data(), (int64_t)(pos - lo), rows.data());
+        const size_t rb = ple_embd_->nb[1];
+        std::vector<uint8_t> raw(rb);
+        const auto* tt = ggml_get_type_traits(ple_embd_->type);
+        for (int k = 0; k < NH; ++k) {
+            ggml_backend_tensor_get(ple_embd_, raw.data(), (size_t)rows[(size_t)k] * rb, rb);
+            float* out = tlm_ple_.data() + (size_t)k * D;
+            if (ple_embd_->type == GGML_TYPE_F32) std::memcpy(out, raw.data(), (size_t)D * 4);
+            else if (tt && tt->to_float) tt->to_float(raw.data(), out, D);
+            else throw std::runtime_error("the n-gram table's type can't be read");
+            if (ple_embd_scale_ != 1.0f) for (int j = 0; j < D; ++j) out[j] *= ple_embd_scale_;
+        }
+    }
+    res.logits.resize((size_t)hp.n_vocab);
+    if (tlm_step_(tlm_, tlm_embd_.data(), hp.any_ple() ? tlm_ple_.data() : nullptr, pos, res.logits.data(), tlm_idx_.data()) != 0) {
+        const std::string why = tlm_err_(tlm_);
+        engine_free();
+        tlm_on_ = false;                                          // (its caches may be half written: the conversation can't go on)
+        throw std::runtime_error("the token engine failed (" + why + "); it is off from now on");
+    }
+    // QSA: this word's raw indexer keys, kept on the host as ggml's steps keep them (see the end of step)
+    for (size_t qi = 0; qi < qsa_.size(); ++qi) {
+        const int D = hp.qsa_dim;
+        auto& v = qsa_[qi].keys[0];
+        v.resize((size_t)pos * D);
+        auto& bl = qsa_[qi].blocks[0];
+        if (bl.size() > (size_t)(pos / qsa_[qi].ratio) * D) bl.resize((size_t)(pos / qsa_[qi].ratio) * D);
+        v.insert(v.end(), tlm_idx_.begin() + (size_t)qi * D, tlm_idx_.begin() + (size_t)(qi + 1) * D);
+    }
+    static const bool prof = std::getenv("TIERLM_PROFILE") != nullptr;
+    if (prof) {
+        static double acc = 0; static int n = 0;
+        acc += std::chrono::duration<double, std::milli>(clk::now() - t0).count();
+        if (++n == 64) { std::fprintf(stderr, "profile: engine, 64 words: %.2f ms each\n", acc / n); acc = 0; n = 0; }
+    }
+    return true;
+}
+
+} // namespace tierlm

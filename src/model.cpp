@@ -148,6 +148,7 @@ Model::~Model() {
     if (sched_) ggml_backend_sched_free(sched_);
     free_kv();
     for (auto* b : wbufs_) if (b) ggml_backend_buffer_free(b);
+    engine_free();                                               // (engine: before the memory it reads goes)
     if (lend_buf_) ggml_backend_buffer_free(lend_buf_);        // (0.9.13: the lent region, see lend_)
     if (lend_ctx_) ggml_free(lend_ctx_);
     release_kept_ram(kept_ram_);
@@ -1979,6 +1980,8 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     {
         const char* le = std::getenv("TIERLM_LEND_VRAM");
         const bool want = le ? std::strcmp(le, "0") != 0 : opt.lend_vram;
+        const char* te = std::getenv("TIERLM_ENGINE");          // (engine, see LoadOptions::engine)
+        m->tlm_on_ = te ? std::strcmp(te, "0") != 0 : opt.engine;
         if (live && want && G == 1 && cuda_like(ggml_backend_name(m->gpus_[0]))) {
             ggml_backend_dev_t dev = ggml_backend_get_device(m->gpus_[0]);
             ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
@@ -7547,6 +7550,7 @@ std::vector<float> Model::eval_batch(const int32_t* ids, int n_tok, int n_thread
 // The KV cache (and the hybrid models' fixed-size running memories) at `ctx` positions, for n_seq conversations:
 // each layer's part on the device that computes the layer (layer_dev_), one buffer per device. Cleared to zero.
 void Model::make_kv(int ctx, int n_seq) {
+    engine_free();                                                // (engine: it holds the caches' places; made again when needed)
     const Hparams& hp = hp_;
     // (guessing ahead's copies of the running memories: made again for the new ones, see draft_mark)
     for (auto* b : draft_buf_) ggml_backend_buffer_free(b);
@@ -7949,6 +7953,7 @@ void Model::qsa_upload_blocks() {
 
 void Model::qsa_upload() {
     kv_ensure(cells_end());                                       // (0.9.13: see kv_grow_)
+    tlm_bk_ok_ = false;
     qsa_kc_ok_ = true;
     qsa_bk_ok_ = false;                                           // (the blocks' keys: sent before the next step that needs them)
     for (const Layer& L : layers_) {
@@ -8083,6 +8088,30 @@ void Model::drop_plan(Plan& p) {
 
 void Model::drop_plans() { drop_reuse(); drop_plan(check_); drop_plan(mtp1_); drop_plan(mtpk_); }
 
+// After a step: its tokens and positions are now the conversations' (the n-gram history, the rotary positions, the next
+// position), QSA's whole blocks are made, and the count of tokens in the first conversation.
+void Model::step_done(const int32_t* ids, int n_tok, const std::vector<int>& tok_seq, const std::vector<int>& tok_pos,
+                      const std::vector<std::array<int, 3>>& rope) {
+    const Hparams& hp = hp_;
+    if (hp.any_ple())                                             // Flash-Next: the tokens, for later n-grams
+        for (int t = 0; t < n_tok; ++t) {
+            auto& v = seq_tok_[tok_seq[t]];
+            if ((int)v.size() != tok_pos[t]) v.resize(tok_pos[t]);
+            v.push_back(is_image_id(ids[t]) ? (hp.ple_image_tok >= 0 ? hp.ple_image_tok : hp.ngram.eos) : ids[t]);
+        }
+    for (int t = 0; t < n_tok; ++t) {                            // the positions are now part of the conversations
+        auto& r = seq_rope_[tok_seq[t]];
+        if ((int)r.size() != tok_pos[t]) r.resize(tok_pos[t]);
+        r.push_back(rope[t]);
+        const auto& p = rope[t];
+        seq_next_[tok_seq[t]] = std::max(seq_next_[tok_seq[t]], is_image_id(ids[t]) ? seq_next_[tok_seq[t]] : p[0] + 1);
+    }
+    for (int t = 0; t < n_tok; ++t)
+        if (is_image_id(ids[t])) { const ImageRec* im = image_of(ids[t]); seq_next_[tok_seq[t]] = std::max(seq_next_[tok_seq[t]], rope[t][0] + std::max(im->rows, im->cols)); }
+    qsa_make_blocks();                                             // (after the positions above, which they need)
+    n_past_ = seq_past(0);
+}
+
 Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_logits, bool want_hidden, int snapshots,
                            std::vector<int32_t>* routing, const std::vector<SeqGroup>* groups) {
     const Hparams& hp = hp_;
@@ -8209,6 +8238,20 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
     lend_before_step(n_tok);                                     // (0.9.13: see lend_)
     kv_ensure(n_kv);                                             // (0.9.13: the span this step reads, see kv_grow_)
     stream_on_ = !plan && !groups && stream_ready(n_tok);
+    if (tlm_on_ && n_tok == 1) {                                 // (engine) a reply's word by the token engine
+        EvalOut res;
+        if (engine_step(ids, n_tok, tok_pos[0], cells[0], tok_seq[0], any_image, snapshots, want_hidden, n_logits, groups, res)) {
+            stream_on_ = false;
+            if (routing) routing->assign((size_t)n_tok * (hp.is_moe() ? hp.n_layer : 0) * hp.n_expert_used, -1);
+            auto t5 = clk::now();
+            stats_.calls++; stats_.tokens += n_tok;
+            stats_.compute_ms += ms(t0, t5);
+            undo_guard.on = false;
+            step_done(ids, n_tok, tok_seq, tok_pos, rope);
+            return res;
+        }
+    }
+    tlm_bk_ok_ = false;                                          // (engine: this step's keys reach the GPU's cache raw)
     const ReuseKey key{n_kv, routing != nullptr, n_logits, qsa_long_, want_hidden, n_tok, snapshots, hot_only_, qsa_gpu_, n_kv_swa, loop_draft_};
     const bool reuse = plan ? check_.g.ctx && key == check_.key : cacheable && reuse_.ctx && key == reuse_key_;
     ggml_backend_sched* const sc = sched_;
@@ -8658,23 +8701,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
     stats_.compute_ms += ms(t3, t4); stats_.output_ms += ms(t4, t5);
     stats_.splits = ggml_backend_sched_get_n_splits(sc); stats_.copies = ggml_backend_sched_get_n_copies(sc);
     undo_guard.on = false;
-    if (hp.any_ple())                                             // Flash-Next: the tokens, for later n-grams
-        for (int t = 0; t < n_tok; ++t) {
-            auto& v = seq_tok_[tok_seq[t]];
-            if ((int)v.size() != tok_pos[t]) v.resize(tok_pos[t]);
-            v.push_back(is_image_id(ids[t]) ? (hp.ple_image_tok >= 0 ? hp.ple_image_tok : hp.ngram.eos) : ids[t]);
-        }
-    for (int t = 0; t < n_tok; ++t) {                            // the positions are now part of the conversations
-        auto& r = seq_rope_[tok_seq[t]];
-        if ((int)r.size() != tok_pos[t]) r.resize(tok_pos[t]);
-        r.push_back(rope[t]);
-        const auto& p = rope[t];
-        seq_next_[tok_seq[t]] = std::max(seq_next_[tok_seq[t]], is_image_id(ids[t]) ? seq_next_[tok_seq[t]] : p[0] + 1);
-    }
-    for (int t = 0; t < n_tok; ++t)
-        if (is_image_id(ids[t])) { const ImageRec* im = image_of(ids[t]); seq_next_[tok_seq[t]] = std::max(seq_next_[tok_seq[t]], rope[t][0] + std::max(im->rows, im->cols)); }
-    qsa_make_blocks();                                             // (after the positions above, which they need)
-    n_past_ = seq_past(0);
+    step_done(ids, n_tok, tok_seq, tok_pos, rope);
     if (std::getenv("TIERLM_PROFILE")) profile_step(n_tok, ms(t0, t3), ms(t3, t4), ms(t4, t5), ms(t0, t1), ms(t1, t2));
     if (n_tok > 64 && std::getenv("TIERLM_PROFILE_PROMPT"))       // a prompt's batches, one line each
         std::fprintf(stderr, "prompt batch: %d tokens at %d: build %.0f, alloc %.0f, inputs %.0f, compute %.0f, after %.0f ms "

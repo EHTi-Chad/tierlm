@@ -291,6 +291,10 @@ struct LoadOptions {
     // card, the VRAM a long prompt's steps need (their working memory) holds more experts while replies are written,
     // given back for the next long prompt. false, or TIERLM_LEND_VRAM=0: not done (the page's setting).
     bool lend_vram = true;
+    // (engine) Replies' words by tierlm's own token engine (third_party/ggml/src/ggml-cuda/tlm-engine.cu) on models it
+    // knows (Qwen4-35B-A3B first), all on one NVIDIA or AMD card: the step written for the model instead of ggml's
+    // graph of general operations. TIERLM_ENGINE=0 or engine false: ggml's graph, as before.
+    bool engine = true;
     // (engine) BF16 weights of the plain matrix products (attention, the shared expert, hyper-connections, the
     // output head) turned into Q8_0 as they are read: half the bytes a word reads and half their memory, at 8 bits'
     // accuracy (what Q8_0 GGUFs ship). NVIDIA's NVFP4 Qwen4 file keeps them all in BF16 (about 5 GB a word read).
@@ -1120,6 +1124,21 @@ private:
     int n_threads_last_ = 0;                                       // (for the profile)
     void profile_step(int n_tok, double prep_ms, double compute_ms, double out_ms, double build_ms = 0, double alloc_ms = 0);
     bool hc_pre_ = false;                        // the stream mixers' norm weights hold their 1/HC (see load; hc_read)
+    // (engine, see LoadOptions::engine and model_engine.cpp) the token engine for replies' one-token steps
+    void* tlm_ = nullptr;
+    bool tlm_on_ = true, tlm_tried_ = false, tlm_bk_ok_ = false;   // (bk: the QSA block keys in the GPU's cache are the engine's)
+    std::string tlm_why_;                        // why it isn't used (said once)
+    void* (*tlm_create_)(int, const void*, char*, size_t) = nullptr;
+    int (*tlm_step_)(void*, const float*, const float*, int, float*, float*) = nullptr;
+    const char* (*tlm_err_)(void*) = nullptr;
+    void (*tlm_free_)(void*) = nullptr;
+    std::vector<float> tlm_idx_, tlm_embd_, tlm_ple_;
+    bool engine_step(const int32_t* ids, int n_tok, int pos, int cell, int seq, bool image, int snapshots, bool want_hidden,
+                     int n_logits, const void* groups, EvalOut& res);
+    bool engine_make();
+    void engine_free();
+    void step_done(const int32_t* ids, int n_tok, const std::vector<int>& tok_seq, const std::vector<int>& tok_pos,
+                   const std::vector<std::array<int, 3>>& rope);
     bool lend_plain_ = false;                    // layer split, RAM layers not pinned: prompts still lent to the GPU (see load)
     bool pin_layers_ = false;                    // layer split: RAM layers must run entirely on the CPU
     std::string device_name_;
