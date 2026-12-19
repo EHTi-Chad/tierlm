@@ -8,6 +8,7 @@
 // Used when the step is a plain reply word: one token, one conversation, nothing to undo, no hidden state asked for,
 // no images, every weight of the model on one card (no experts in RAM, no split layers) and a 16-bit cache. Anything
 // else runs ggml's graph as before.
+#include <set>
 #include "model.h"
 #include "ggml-tlm.h"
 
@@ -197,7 +198,15 @@ bool Model::engine_make() {
 // One reply word by the engine. False: not taken (nothing changed; the graph runs it).
 bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int seq, bool image, int snapshots, bool want_hidden,
                         int n_logits, const void* groups, EvalOut& res) {
-    if (n_tok != 1 || seq != 0 || cell != pos || image || snapshots > 1 || want_hidden || n_logits > 1 || groups) return false;
+    if (n_tok != 1 || seq != 0 || cell != pos || image || snapshots > 1 || want_hidden || n_logits > 1 || groups) {
+        // (once per kind: why a word went to ggml's graph instead)
+        static std::set<std::string> told;
+        std::string why = n_tok != 1 ? "several tokens at once" : seq != 0 ? "a second conversation" : cell != pos ? "a cache cell apart from its position"
+                        : image ? "an image" : snapshots > 1 ? "an undoable check of guesses" : want_hidden ? "the hidden state wanted"
+                        : n_logits > 1 ? "several tokens' logits wanted" : "several conversations at once";
+        if (told.insert(why).second) std::fprintf(stderr, "engine: a step went to ggml's graph (%s)\n", why.c_str());
+        return false;
+    }
     if (!engine_make()) { tlm_on_ = false; return false; }
     const Hparams& hp = hp_;
     using clk = std::chrono::steady_clock;
