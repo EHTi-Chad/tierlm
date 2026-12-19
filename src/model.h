@@ -1025,6 +1025,8 @@ private:
     int mb_max_tok_ = 8;
     std::unique_ptr<MoeWorker> mb_worker_;
     ggml_backend_t mb_cpu_ = nullptr;            // (the worker's own CPU engine)
+    MoeCpuFns mb_fns_;                           // (its CPU engine's own row functions, for the fused path)
+    bool mb_fused_ = true;                       // TIERLM_MOE_FUSED=0: the worker runs ggml graphs, not the fused path
     void* (*mb_alloc_)(size_t) = nullptr;
     void (*mb_free_)(void*) = nullptr;
     std::vector<void*> mb_mem_;

@@ -187,7 +187,9 @@ void Model::mb_setup() {
     int n = 0;
     for (Layer& L : layers_) {
         const bool split = L.map_hot_g && L.hot_mask_g && L.down_xc && L.down_xh;
-        const bool whole = mb_test_ && L.down_x && !L.map_hot;
+        // a layer whose experts are all in RAM ("experts in RAM"), its attention on the card; and every MoE layer in tests
+        const bool whole = L.down_x && !L.map_hot && L.down_x->buffer &&
+                           (mb_test_ || (ggml_backend_buffer_is_host(L.down_x->buffer) && main_ != cpu_));
         if (!split && !whole) continue;
         if (L.gate_xb || L.up_xb || L.down_xb || L.x_scale_gu || L.x_scale_gate || L.x_scale_up || hp.situ_beta > 0 || hp.ink ||
             hp.looped() || (hp.dsv4 && hp.d4_clamp[L.index] > 0))
@@ -209,8 +211,15 @@ void Model::mb_setup() {
     if (!n) { mb_on_ = false; return; }
     mb_cpu_ = cpu_backend_init();
     mb_worker_ = std::make_unique<MoeWorker>(mb_cpu_);
-    std::fprintf(stderr, "mailbox: %d expert layers through the CPU worker (steps of up to %d tokens)%s\n", n, mb_max_tok_,
-                 mb_test_ ? " (test: all experts)" : "");
+    {   // the fused path's functions, from the worker's CPU engine (see MoeFused)
+        ggml_backend_reg_t creg = ggml_backend_dev_backend_reg(ggml_backend_get_device(mb_cpu_));
+        mb_fns_.traits = (const ggml_type_traits_cpu* (*)(ggml_type))ggml_backend_reg_get_proc_address(creg, "ggml_backend_cpu_type_traits");
+        mb_fns_.swiglu = (void (*)(int, float*, const float*, const float*))ggml_backend_reg_get_proc_address(creg, "ggml_backend_cpu_vec_swiglu_f32");
+        if (const char* e = std::getenv("TIERLM_MOE_FUSED")) mb_fused_ = std::strcmp(e, "0") != 0;
+        if (!mb_fns_.traits || !mb_fns_.swiglu) mb_fused_ = false;
+    }
+    std::fprintf(stderr, "mailbox: %d expert layers through the CPU worker (steps of up to %d tokens)%s%s\n", n, mb_max_tok_,
+                 mb_fused_ ? ", fused" : "", mb_test_ ? " (test: all experts)" : "");
 }
 
 // A DFlash drafter for this model (0.9.11): a folder holding config.json (with a "dflash_config") and
@@ -5043,13 +5052,46 @@ ggml_tensor* Model::ffn_block(ggml_context* c, Graph& g, const Layer& L, ggml_te
             wt->data = base + ggml_moe_mailbox_w_off(NU, mb->max_tok);
             ggml_tensor* it = ggml_new_tensor_2d(j.ctx, GGML_TYPE_I32, NU, n_tok);
             it->data = j.ids.data();
-            ggml_context* const c0 = c;
-            ggml_tensor* const x0 = xin;
-            c = j.ctx; xin = xt;
-            ggml_tensor* out = split ? experts(L.gate_up_xc, L.gate_xc, L.up_xc, L.down_xc, it, wt)
-                                     : experts(L.gate_up_x, L.gate_x, L.up_x, L.down_x, it, wt);
-            if (out->view_src || !ggml_is_contiguous(out)) out = ggml_cont(c, out);
-            c = c0; xin = x0;
+            ggml_tensor *w_gu = split ? L.gate_up_xc : L.gate_up_x, *w_g = split ? L.gate_xc : L.gate_x,
+                        *w_u = split ? L.up_xc : L.up_x, *w_dn = split ? L.down_xc : L.down_x;
+            // the fused path (see MoeFused) where it applies: plain SwiGLU experts, weights in the file's layout in RAM
+            auto plain = [&](const ggml_tensor* t) {
+                if (!t) return true;
+                if (!t->buffer || !ggml_backend_buffer_is_host(t->buffer) || !ggml_is_contiguous(t)) return false;
+                const std::string bn = ggml_backend_buffer_name(t->buffer);
+                if (bn.find("REPACK") != std::string::npos || bn.find("AMX") != std::string::npos) return false;
+                const ggml_type_traits_cpu* tr = mb_fns_.traits ? mb_fns_.traits(t->type) : nullptr;
+                return tr && tr->vec_dot;
+            };
+            const bool fuse = mb_fused_ && !hp.expert_relu2 && !hp.swiglu_oai && !hp.gelu_ffn && hp.situ_beta <= 0 &&
+                              !(hp.dsv4 && hp.d4_clamp[L.index] > 0) && w_dn && (w_gu || (w_g && w_u)) &&
+                              plain(w_gu) && plain(w_g) && plain(w_u) && plain(w_dn) && w_dn->ne[1] == od;
+            ggml_tensor* out = nullptr;
+            if (fuse) {
+                auto fu = std::make_unique<MoeFused>();
+                fu->fn = mb_fns_;
+                fu->xw = (int)XW; fu->nu = NU; fu->d = od; fu->ff = (int)w_dn->ne[0];
+                if (w_gu) { fu->gu = (const char*)w_gu->data; fu->gu_rs = w_gu->nb[1]; fu->gu_es = w_gu->nb[2]; fu->t_gu = w_gu->type; }
+                else {
+                    fu->g = (const char*)w_g->data; fu->g_rs = w_g->nb[1]; fu->g_es = w_g->nb[2]; fu->t_g = w_g->type;
+                    fu->u = (const char*)w_u->data; fu->u_rs = w_u->nb[1]; fu->u_es = w_u->nb[2]; fu->t_u = w_u->type;
+                }
+                fu->dn = (const char*)w_dn->data; fu->dn_rs = w_dn->nb[1]; fu->dn_es = w_dn->nb[2]; fu->t_dn = w_dn->type;
+                ggml_tensor* args_a[2] = { xt, it };
+                ggml_tensor* a = ggml_custom_4d(j.ctx, GGML_TYPE_F32, 2 * fu->ff, NU, n_tok, 1, args_a, 2, moe_fused_a, GGML_N_TASKS_MAX, fu.get());
+                ggml_tensor* args_b[3] = { a, it, wt };
+                out = ggml_custom_4d(j.ctx, GGML_TYPE_F32, od, n_tok, 1, 1, args_b, 3, moe_fused_b, GGML_N_TASKS_MAX, fu.get());
+                out->data = base + ggml_moe_mailbox_out_off(NU, mb->max_tok, mb->x_dim);   // straight into the mailbox
+                j.out_direct = true;
+                j.fused = std::move(fu);
+            } else {
+                ggml_context* const c0 = c;
+                ggml_tensor* const x0 = xin;
+                c = j.ctx; xin = xt;
+                out = split ? experts(w_gu, w_g, w_u, w_dn, it, wt) : experts(w_gu, w_g, w_u, w_dn, it, wt);
+                if (out->view_src || !ggml_is_contiguous(out)) out = ggml_cont(c, out);
+                c = c0; xin = x0;
+            }
             ggml_set_output(out);
             j.gf = ggml_new_graph_custom(j.ctx, 512, false);
             ggml_build_forward_expand(j.gf, out);
