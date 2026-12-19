@@ -4746,6 +4746,9 @@ ggml_tensor* Model::attn_block(ggml_context* c, Graph& g, const Layer& L, ggml_t
             q = ggml_mul(c, ggml_rms_norm(c, q, hp.rms_eps), L.q_norm);
             k = ggml_mul(c, ggml_rms_norm(c, k, hp.rms_eps), L.k_norm);
         }
+        static const bool atrace = std::getenv("TIERLM_TRACE") != nullptr;   // (TIERLM_TRACE: the attention's own steps too)
+        auto atr = [&](ggml_tensor* t, const char* what) { if (atrace && t) ggml_format_name(t, "tr:%s-%d", what, L.index); return t; };
+        atr(v, "attn_v"); atr(q, "attn_qn");
         const int mode = hp.rope_neox ? GGML_ROPE_TYPE_NEOX : 0;
         ggml_tensor* ff = g.rope_ff ? g.rope_ff : rope_freqs_;           // YaRN (computed) or Llama 3.1 factors (file)
         if (L.rope) {                                                        // (Flint's full-attention layers: no positions)
@@ -4757,6 +4760,7 @@ ggml_tensor* Model::attn_block(ggml_context* c, Graph& g, const Layer& L, ggml_t
                 q = ggml_rope_ext(c, q, g.pos, ff, hp.n_rot, mode, hp.n_ctx, rbase, rscale, 0.0f, hp.rope_attn_factor, 32.0f, 1.0f);
                 k = ggml_rope_ext(c, k, g.pos, ff, hp.n_rot, mode, hp.n_ctx, rbase, rscale, 0.0f, hp.rope_attn_factor, 32.0f, 1.0f);
             }
+            atr(q, g.mrope ? "attn_qr_m" : "attn_qr");
         }
 
         // Write this batch's keys/values into the cache at their cells (g.cells; for one conversation alone, its
@@ -4910,6 +4914,7 @@ ggml_tensor* Model::attn_block(ggml_context* c, Graph& g, const Layer& L, ggml_t
                                              hd * hp.n_head, n_tok);
             o = ggml_mul(c, o, ggml_sigmoid(c, gate));
         }
+        atr(o, "attn_o");
         o = ggml_mul_mat(c, L.wo, o);
         return L.bo ? ggml_add(c, o, L.bo) : o;
 }
