@@ -243,12 +243,14 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
         }
     }
     res.logits.resize((size_t)hp.n_vocab);
+    const auto t1 = clk::now();
     if (tlm_step_(tlm_, tlm_embd_.data(), hp.any_ple() ? tlm_ple_.data() : nullptr, pos, res.logits.data(), tlm_idx_.data()) != 0) {
         const std::string why = tlm_err_(tlm_);
         engine_free();
         tlm_on_ = false;                                          // (its caches may be half written: the conversation can't go on)
         throw std::runtime_error("the token engine failed (" + why + "); it is off from now on");
     }
+    const auto t2 = clk::now();
     // QSA: this word's raw indexer keys, kept on the host as ggml's steps keep them (see the end of step)
     for (size_t qi = 0; qi < qsa_.size(); ++qi) {
         const int D = hp.qsa_dim;
@@ -260,9 +262,15 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
     }
     static const bool prof = std::getenv("TIERLM_PROFILE") != nullptr;
     if (prof) {
-        static double acc = 0; static int n = 0;
-        acc += std::chrono::duration<double, std::milli>(clk::now() - t0).count();
-        if (++n == 64) { std::fprintf(stderr, "profile: engine, 64 words: %.2f ms each\n", acc / n); acc = 0; n = 0; }
+        static double acc = 0, a_in = 0, a_step = 0; static int n = 0;
+        using ms = std::chrono::duration<double, std::milli>;
+        const auto t3 = clk::now();
+        acc += ms(t3 - t0).count(); a_in += ms(t1 - t0).count(); a_step += ms(t2 - t1).count();
+        if (++n == 64) {
+            std::fprintf(stderr, "profile: engine, 64 words: %.2f ms each (inputs %.3f, step %.3f, after %.3f)\n", acc / n, a_in / n, a_step / n,
+                         (acc - a_in - a_step) / n);
+            acc = a_in = a_step = 0; n = 0;
+        }
     }
     return true;
 }
