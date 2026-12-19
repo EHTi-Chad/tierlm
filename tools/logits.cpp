@@ -17,6 +17,7 @@
 //       TIERLM_DRAFT_CORRUPT-th one changed, so that both accepted and rejected guesses are exercised.
 #include "model.h"
 #include "speculate.h"
+#include "tokenizer.h"
 #include "fidelity.h"
 #include "gguf.h"
 #include <fstream>
@@ -55,6 +56,14 @@ int main(int argc, char** argv) {
             std::ifstream f(argv[i] + 1);                                    // @file: ids from a file (a long prompt)
             if (!f) throw std::runtime_error(std::string("can't open ") + (argv[i] + 1));
             for (int32_t t; f >> t;) ids.push_back(t);
+        }
+        // TIERLM_TEXT=file (tests): the ids are that file's text in the model's own tokenizer (any ids given are ignored)
+        if (const char* tf = std::getenv("TIERLM_TEXT")) {
+            std::ifstream f(tf, std::ios::binary);
+            if (!f) throw std::runtime_error(std::string("can't open ") + tf);
+            std::stringstream ss; ss << f.rdbuf();
+            ids = Tokenizer::from_gguf(argv[1]).encode(ss.str());
+            std::fprintf(stderr, "TIERLM_TEXT: %zu tokens\n", ids.size());
         }
         // Test hooks: TIERLM_RPC=host:port adds an RPC device (seen as a GPU); TIERLM_VRAM_MB limits the VRAM
         // the tier loader may use, forcing a model to be split between the device and RAM.
@@ -327,6 +336,26 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "%s\n", line.c_str());
             }
         } else if (!step) lg = m->eval(ids, nt);
+        else if (const char* tk = std::getenv("TIERLM_STEP_TOP")) {
+            // TIERLM_STEP_TOP=K (tests, with --step): after each token, its position and the K likeliest next tokens with
+            // their log-probabilities, "t id:lp id:lp ...", one line each (to compare two ways of running the model)
+            const int K = std::max(1, std::atoi(tk));
+            for (size_t t = 0; t < ids.size(); ++t) {
+                const std::vector<float> l = m->eval({ids[t]}, nt);
+                float mx = l[0];
+                for (float v : l) mx = std::max(mx, v);
+                double se = 0;
+                for (float v : l) se += std::exp((double)v - mx);
+                const double lse = mx + std::log(se);
+                std::vector<int> ord(l.size());
+                for (size_t i = 0; i < ord.size(); ++i) ord[i] = (int)i;
+                std::partial_sort(ord.begin(), ord.begin() + K, ord.end(), [&](int a, int b) { return l[a] > l[b]; });
+                std::printf("%zu", t);
+                for (int k = 0; k < K; ++k) std::printf(" %d:%.6f", ord[k], l[ord[k]] - lse);
+                std::printf("\n");
+            }
+            return 0;
+        }
         else for (int32_t id : ids) lg = m->eval({id}, nt);
         if (m->live_hot() && std::getenv("TIERLM_SHOW_PLACEMENT")) {
             const auto& ls = m->live_stats();
