@@ -845,7 +845,9 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         static const char* roles[] = { "attn_q", "attn_k", "attn_v", "attn_output", "attn_qkv", "attn_gate", "attn_qkv_gate",
                                        "ssm_out", "ssm_beta_alpha", "ssm_in", "ffn_gate_shexp", "ffn_up_shexp", "ffn_down_shexp",
                                        "ffn_gate", "ffn_up", "ffn_down", "hc_attn_down_inject", "hc_ffn_down_inject", "hc_attn_up",
-                                       "hc_ffn_up", "output_hc_down", "output_hc_up" };
+                                       "hc_ffn_up", "output_hc_down", "output_hc_up",
+                                       // (files that keep them apart: the mixers' down and inject, DeltaNet's beta and alpha)
+                                       "hc_attn_down", "hc_attn_inject", "hc_ffn_down", "hc_ffn_inject", "ssm_beta", "ssm_alpha" };
         size_t saved = 0;
         if (want) for (const Source& s : sources) {
             ggml_tensor* t = s.t;
