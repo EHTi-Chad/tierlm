@@ -146,13 +146,14 @@ bool Model::engine_make() {
                 ctx = std::min(ctx, (int)y.qsa_kc->ne[1]);
             }
         }
-        if (!y.router || y.router_b || y.exp_probs_b || y.lat_down || y.routed_norm || y.exp_scale) return no("this kind of experts");
+        if (!y.router || y.router_b || y.exp_probs_b || y.lat_down || y.routed_norm || y.router_scale) return no("this kind of experts");
         if (y.gate_xh || y.gate_up_xh) return no("experts split between VRAM and RAM");
         l.router = mat(need(y.router, "the router"));
         l.gate_up = exps(need(y.gate_up_x, "the experts")); l.gate = exps(need(y.gate_x, "the experts")); l.up = exps(need(y.up_x, "the experts"));
         l.down = exps(need(y.down_x, "the experts"));
         l.sc_gu = f32p(need(y.x_scale_gu, "the experts' scales")); l.sc_gate = f32p(need(y.x_scale_gate, "the experts' scales"));
         l.sc_up = f32p(need(y.x_scale_up, "the experts' scales"));
+        l.sc_down = f32p(need(y.exp_scale, "the experts' scales"));
         if (y.gate_xb || y.up_xb || y.down_xb) return no("experts with biases");
         if (!y.gate_s || !y.up_s || !y.down_s) return no("experts without a shared expert");
         l.gate_s = mat(need(y.gate_s, "the shared expert")); l.up_s = mat(need(y.up_s, "the shared expert"));
