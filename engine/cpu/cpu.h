@@ -14,6 +14,7 @@
 // a block (finer than ggml's 256-number Q8_K, so the error is no larger); the integer products are exact and
 // summed in float. F32 / F16 / BF16 weights take the float input as it is.
 #pragma once
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -71,9 +72,13 @@ void rows_level(int level, int type, const uint8_t* w, size_t rs, int nrows, int
 // The calling thread works too. Tasks are taken one at a time from a shared counter, so a slow core (an E-core, a
 // core busy with something else) just takes fewer of them: no thread is pinned and nothing assumes equal cores.
 // Pinning, priorities and core-type queries are OS calls and belong in src/platform/ (not here).
+// Pinning, priorities and core-type queries are OS calls and belong in src/platform/ (not here): the optional
+// ThreadInit runs first on each pool thread (thread 1 ..), so the platform layer can set them without this code
+// knowing; nothing here assumes a thread is on a fast core.
+using ThreadInit = void (*)(int thread, void* user);
 class Pool {
 public:
-    explicit Pool(int threads);     // total threads including the caller (>= 1)
+    explicit Pool(int threads, ThreadInit init = nullptr, void* init_user = nullptr);   // threads incl. the caller (>= 1)
     ~Pool();
     Pool(const Pool&) = delete;
     Pool& operator=(const Pool&) = delete;
@@ -83,10 +88,29 @@ public:
     template <class F> void run(int n_tasks, F&& f) {
         run(n_tasks, [](void* c, int task, int th) { (*(F*)c)(task, th); }, (void*)&f);
     }
+    // fn(ctx, thread) once on every thread at the same time (the caller is thread 0): code that splits work by its
+    // thread index and meets at a Barrier (a family's CpuLayers::run). Never call run / run_each from inside.
+    void run_each(void (*fn)(void* ctx, int thread), void* ctx);
+    template <class F> void run_each(F&& f) {
+        run_each([](void* c, int th) { (*(F*)c)(th); }, (void*)&f);
+    }
     struct Impl;
 private:
     int n_;
     Impl* im_;
+};
+
+// A reusable meeting point for `n` threads (run_each). Spins briefly, then yields: on a machine with more busy threads
+// than cores (a laptop, a shared box) a thread waiting for one that lost its core gives the core up.
+class Barrier {
+public:
+    explicit Barrier(int n) : n_(n) {}
+    void wait();
+    int size() const { return n_; }
+private:
+    int n_;
+    alignas(64) std::atomic<int> count_{0};
+    alignas(64) std::atomic<uint32_t> phase_{0};
 };
 
 // ---- dense layers in RAM ------------------------------------------------------------------------------------------

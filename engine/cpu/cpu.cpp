@@ -228,8 +228,10 @@ struct Pool::Impl {
     std::atomic<bool> stop{false};
     int n_tasks = 0;
     void (*fn)(void*, int, int) = nullptr;
+    void (*each)(void*, int) = nullptr;     // run_each's job (fn null)
     void* ctx = nullptr;
     void work(int thread) {
+        if (each) { each(ctx, thread); return; }
         for (;;) {
             const int t = next.fetch_add(1, std::memory_order_relaxed);
             if (t >= n_tasks) break;
@@ -248,10 +250,21 @@ struct Pool::Impl {
             left.fetch_sub(1, std::memory_order_acq_rel);
         }
     }
+    void go(int n) {                         // start the others, work as thread 0, wait for them
+        next.store(0, std::memory_order_relaxed);
+        left.store(n - 1, std::memory_order_relaxed);
+        gen.fetch_add(1, std::memory_order_release);
+        gen.notify_all();
+        work(0);
+        for (int i = 0; left.load(std::memory_order_acquire) != 0; ++i) {
+            cpu_relax();
+            if (i > 20000) std::this_thread::yield();    // a pool thread lost its core: let it have ours
+        }
+    }
 };
 
-Pool::Pool(int threads) : n_(std::max(1, threads)), im_(new Impl) {
-    for (int i = 1; i < n_; ++i) im_->th.emplace_back([this, i] { im_->loop(i); });
+Pool::Pool(int threads, ThreadInit init, void* init_user) : n_(std::max(1, threads)), im_(new Impl) {
+    for (int i = 1; i < n_; ++i) im_->th.emplace_back([this, i, init, init_user] { if (init) init(i, init_user); im_->loop(i); });
 }
 Pool::~Pool() {
     im_->stop.store(true);
@@ -264,13 +277,28 @@ void Pool::run(int n_tasks, void (*fn)(void*, int, int), void* ctx) {
     if (n_tasks <= 0) return;
     if (n_ == 1 || n_tasks == 1) { for (int t = 0; t < n_tasks; ++t) fn(ctx, t, 0); return; }
     Impl& m = *im_;
-    m.fn = fn; m.ctx = ctx; m.n_tasks = n_tasks;
-    m.next.store(0, std::memory_order_relaxed);
-    m.left.store(n_ - 1, std::memory_order_relaxed);
-    m.gen.fetch_add(1, std::memory_order_release);
-    m.gen.notify_all();
-    m.work(0);
-    while (m.left.load(std::memory_order_acquire) != 0) cpu_relax();
+    m.fn = fn; m.each = nullptr; m.ctx = ctx; m.n_tasks = n_tasks;
+    m.go(n_);
+}
+void Pool::run_each(void (*fn)(void*, int), void* ctx) {
+    if (n_ == 1) { fn(ctx, 0); return; }
+    Impl& m = *im_;
+    m.fn = nullptr; m.each = fn; m.ctx = ctx; m.n_tasks = 0;
+    m.go(n_);
+}
+
+void Barrier::wait() {
+    if (n_ <= 1) return;
+    const uint32_t ph = phase_.load(std::memory_order_acquire);
+    if (count_.fetch_add(1, std::memory_order_acq_rel) == n_ - 1) {
+        count_.store(0, std::memory_order_relaxed);
+        phase_.fetch_add(1, std::memory_order_acq_rel);
+        return;
+    }
+    for (int i = 0; phase_.load(std::memory_order_acquire) == ph; ++i) {
+        cpu_relax();
+        if (i > 2000) std::this_thread::yield();
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
