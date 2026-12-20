@@ -57,7 +57,7 @@ Kept in the family: k_gather_rows, k_pick_short, k_pick_last, k_mtp_in, k_add_co
 
 ## Evidence (host emulation on this box; no GPU)
 
-- `make test-gaps` (tests/gaps_emu.cpp): 41/41 with QUICK=1, 65/65 in full; references in double; widths 1-16
+- `make test-gaps` (tests/gaps_emu.cpp): 45/45 with QUICK=1, 65/65 in full; references in double; widths 1-16
   bit-identical for every kernel; mixed experts: NVFP4 + Q8_0 shared (F 256/256, 256/512), Q4_K + Q8_0 (256/256,
   256/128), IQ2_XS + Q6_K, Q4_K + BF16; the mixed launch equals the plain kernels bit for bit when the types agree.
 - Bit-identity of the extended kernels (wgemv_epi, experts, gdn, conv commit, attn prep): tests/golden_emu.cpp hashes
