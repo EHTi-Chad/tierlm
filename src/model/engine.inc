@@ -40,5 +40,10 @@
     int (*tlm_window_)(void*, int, const float*, const float*, int, int, float*, float*) = nullptr;
     int (*tlm_accept_)(void*, int) = nullptr;
     int tlm_pending_n_ = 0;                      // tokens of the engine's last undoable window (0: none pending)
-    bool engine_takes_windows();                 // windows (and hidden-state steps) may go to engine_step
+    int (*tlm_mtp_)(void*, int, int, const float*, const float*, float*, int32_t*, float*, float*) = nullptr;
+    bool engine_takes_windows();
+    // (TIERLM_ENGINE=2) the MTP draft block on the engine; false: not taken (mtp_eval's graph runs it)
+    bool engine_mtp(const int32_t* ids, const float* h, int n_tok, int pos0, std::vector<float>* h_out, int want, void* pick,
+                    std::vector<float>& logits);
+    void engine_embd_rows(const int32_t* ids, int n, float* out);                 // windows (and hidden-state steps) may go to engine_step
     bool engine_window(const int32_t* ids, int n_tok, int pos, int snapshots, int n_logits, bool want_hidden, EvalOut& res);

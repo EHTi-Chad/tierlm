@@ -64,6 +64,15 @@ struct Layer {
     float * ple_state = nullptr;    // [SL][HC E]
 };
 
+struct MtpBlock {                   // Qwen4's MTP draft block (multi-token prediction): blk.<n_layer>
+    bool on = false;
+    Layer layer;                    // a full-attention layer with its own KV cache (no indexer: dense attention)
+    Mat eh_proj;                    // [2E -> E]: [rms(embedding) enorm ; rms(copy k) hnorm] for each copy k
+    const float * enorm = nullptr;  // [E]
+    const float * hnorm = nullptr;  // [HC E]
+    Mixer head;                     // its own last mixer (no inject)
+};
+
 struct Model {
     int n_layer = 0, n_embd = 0, hc = 0, hc_rank = 0;
     float rms_eps = 1e-6f;
@@ -82,6 +91,7 @@ struct Model {
     std::vector<Layer> layers;
     Mixer out;                      // the last mixer (no inject)
     Mat head;
+    MtpBlock mtp;
     Mat tok_embd;                   // on the card: rows read by the step from token ids (family mode); else rows from the host
     float embd_scale = 1.0f;
 };
@@ -129,6 +139,11 @@ public:
     virtual int step(int n, int pos0, const float * embd, const int32_t * tokens, const float * ple, bool undo, float * logits, float * idx,
                      float * hidden = nullptr, float * taps = nullptr) = 0;
     virtual int accept(int n_keep) = 0;          // after an undo step: keep its first n_keep tokens' state
+    // The MTP block over n tokens at positions pos0..: embedding rows [n][E] (host floats), the stream copies it reads
+    // [n][HC E]; out: its own copies [n][HC E] (for the next guess) or null, the last token's best guess and its
+    // probability (picked on the card), and the last token's logits [n_vocab] or null (sampled drafting).
+    virtual int mtp_step(int n, int pos0, const float * embd, const float * h_in, float * h_out, int32_t * tok, float * prob,
+                         float * logits) = 0;
     virtual const std::string & error() const = 0;
 
     // ---- family mode ----

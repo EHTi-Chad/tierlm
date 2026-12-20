@@ -148,6 +148,10 @@ std::vector<float> Model::mtp_eval(const int32_t* ids, const float* h, int n_tok
     using pclk = std::chrono::steady_clock;
     const auto p0 = pclk::now();
     if (!mtp_) throw std::runtime_error("this model has no MTP draft block loaded");
+    {                                                             // (TIERLM_ENGINE=2: the block on the engine, model_engine.cpp)
+        std::vector<float> elg;
+        if (engine_mtp(ids, h, n_tok, pos0, h_out, (int)want, pick, elg)) return elg;
+    }
     std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());   // another loaded model waits for this step
     if (pos0 + n_tok > max_ctx_) throw std::runtime_error("MTP: past the end of the context");
     release_pending();
