@@ -122,3 +122,7 @@
 - rebuild/web/engine_setting.patch applied to src/ (c0c8320). CPU server rebuild timed out under load; not yet confirmed. CUDA half untested.
 - w7-kgaps: 14 T-tier kernels re-allocated on sm_120; NVFP4 window product went 0 -> 8 B spill. Measure Y1 before and after on the 5090; revert __launch_bounds__ there if it costs speed.
 - Preview stays on the code that ran this morning (bundle 2cd824f), not these merges.
+
+## w3-h merged (experts in RAM, prompt read at once, MTP catch-up fold)
+- New candidates: q4x-ramx, q4x-ramx-off, q4x-prefill. None run on a GPU yet; CMake tlm_q4x_cpu never configured.
+- Agent noticed ggml's path is far off the numpy reference (0.79) on --q8x tiny experts without .scale tensors. Look into it on the legacy path.
