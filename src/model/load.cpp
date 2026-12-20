@@ -2058,7 +2058,9 @@ void Model::LoadState::sec_placement() {
         const char* le = std::getenv("TIERLM_LEND_VRAM");
         const bool want = le ? std::strcmp(le, "0") != 0 : opt.lend_vram;
         const char* te = std::getenv("TIERLM_ENGINE");          // (engine, see LoadOptions::engine)
-        m->tlm_on_ = te ? std::strcmp(te, "0") != 0 : opt.engine;
+        m->tlm_v2_ = te ? std::strcmp(te, "2") == 0 : opt.engine_v2 == 1;   // (the new engine, see LoadOptions::engine_v2)
+        m->tlm_on_ = te ? std::strcmp(te, "0") != 0 : (opt.engine || m->tlm_v2_);
+        m->tlm_v2_drafter_ = opt.engine_v2_drafter;
         if (live && want && G == 1 && cuda_like(ggml_backend_name(m->gpus_[0]))) {
             ggml_backend_dev_t dev = ggml_backend_get_device(m->gpus_[0]);
             ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);

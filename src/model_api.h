@@ -63,6 +63,13 @@ struct LoadOptions {
     // knows (Qwen4-35B-A3B first), all on one NVIDIA or AMD card: the step written for the model instead of ggml's
     // graph of general operations. TIERLM_ENGINE=0 or engine false: ggml's graph, as before.
     bool engine = true;
+    // (engine) The new ggml-free engine (engine/families/<family>) for replies, in builds that have it for the model's
+    // family (new_engine_families()): 1 on, 0 off (the engines above, as before: the page's "Engine: Legacy").
+    // TIERLM_ENGINE (0, 1 or 2) wins over it.
+    int engine_v2 = 0;
+    // With engine_v2: the guesser (the MTP block or the DFlash 2 drafter) runs on the new engine too; false: on ggml's
+    // graphs, as before. TIERLM_Q4X_MTP=0 / TIERLM_Q4X_DFLASH=0 win over it.
+    bool engine_v2_drafter = true;
     // (engine) BF16 weights of the plain matrix products (attention, the shared expert, hyper-connections, the
     // output head) turned into Q8_0 as they are read: half the bytes a word reads and half their memory, at 8 bits'
     // accuracy (what Q8_0 GGUFs ship). NVIDIA's NVFP4 Qwen4 file keeps them all in BF16 (about 5 GB a word read).
@@ -127,5 +134,10 @@ struct Placement {
     // Work is shared between GPU and CPU (some layers or experts in RAM).
     bool split() const { return gpu_weights > 0 && cpu_weights > 0 && !all_on_gpu(); }
 };
+
+// The model families (GGUF general.architecture) this build's new ggml-free engine runs; empty: none (a build
+// without it). Programs test TIERLM_ENGINE_SETTING to know LoadOptions::engine_v2 and Model::engine_running exist.
+std::vector<std::string> new_engine_families();
+#define TIERLM_ENGINE_SETTING 1
 
 } // namespace tierlm

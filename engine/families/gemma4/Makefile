@@ -22,10 +22,10 @@ B         ?= build
 ENG       := ../..
 CORE      := $(ENG)/core
 VARIANTS  ?= e4b moe
-EMUFLAGS  := -std=c++17 -O2 -DTLM_HOST_EMU -ffp-contract=off -fno-strict-aliasing -I$(ENG) -I$(ENG)/include -Wall -Wno-unknown-pragmas -Wno-unused-function
-FAMFLAGS  := -std=c++17 -O2 -I$(ENG) -I$(ENG)/include -Wall -Wextra
+EMUFLAGS  := -std=c++17 -O2 -DTLM_HOST_EMU -ffp-contract=off -fno-strict-aliasing -I$(ENG) -I$(ENG)/include -I$(ENG)/../src -Wall -Wno-unknown-pragmas -Wno-unused-function
+FAMFLAGS  := -std=c++17 -O2 -I$(ENG) -I$(ENG)/include -I$(ENG)/../src -Wall -Wextra
 SRC       := g4.h g4_kernels.cuh g4_engine.cu $(wildcard ../../kernels/*.cuh ../../kernels/*.h)
-CORE_SRC  := $(CORE)/gguf.cpp $(CORE)/gguf_types.cpp $(CORE)/os_map.cpp $(CORE)/tensor_table.cpp $(CORE)/registry.cpp
+CORE_SRC  := $(CORE)/gguf.cpp $(CORE)/gguf_types.cpp $(ENG)/../src/platform/file_map_posix.cpp $(CORE)/tensor_table.cpp $(CORE)/registry.cpp
 
 .PHONY: test check-cuda check-host check-hip graph-lines clean
 
@@ -46,7 +46,7 @@ $(B)/family.o: family.cpp g4.h
 	$(CXX) $(FAMFLAGS) -c family.cpp -o $@
 $(B)/core_emu.a: $(CORE_SRC)
 	@mkdir -p $(B)/core
-	for f in $(CORE_SRC); do $(CXX) -std=c++17 -O1 -I$(ENG) -I$(ENG)/include -c $$f -o $(B)/core/$$(basename $$f .cpp).o || exit 1; done
+	for f in $(CORE_SRC); do $(CXX) -std=c++17 -O1 -I$(ENG) -I$(ENG)/include -I$(ENG)/../src -c $$f -o $(B)/core/$$(basename $$f .cpp).o || exit 1; done
 	ar rcs $@ $(B)/core/*.o
 $(B)/emu_test: tests/emu_test.cpp $(B)/g4_engine_emu.o $(B)/family.o $(B)/core_emu.a
 	$(CXX) $(FAMFLAGS) tests/emu_test.cpp $(B)/g4_engine_emu.o $(B)/family.o $(B)/core_emu.a -o $@

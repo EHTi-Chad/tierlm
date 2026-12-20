@@ -27,6 +27,8 @@
     void* tlm_ = nullptr;
     bool tlm_on_ = true, tlm_tried_ = false, tlm_bk_ok_ = false;   // (bk: the QSA block keys in the GPU's cache are the engine's)
     std::string tlm_why_;                        // why it isn't used (said once)
+    bool tlm_v2_ = false;                        // the new ggml-free engine (LoadOptions::engine_v2, TIERLM_ENGINE=2)
+    bool tlm_v2_drafter_ = true;                 // ...with the guesser on it (LoadOptions::engine_v2_drafter)
     void* (*tlm_create_)(int, const void*, char*, size_t) = nullptr;
     int (*tlm_step_)(void*, const float*, const float*, int, float*, float*) = nullptr;
     const char* (*tlm_err_)(void*) = nullptr;

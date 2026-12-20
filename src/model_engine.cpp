@@ -72,7 +72,6 @@ const float* f32p(const ggml_tensor* t) { return t && t->type == GGML_TYPE_F32 ?
 
 #if defined(TIERLM_Q4X_ENGINE)
 // ---- TIERLM_ENGINE=2: the ggml-free qwen4exp step behind the token engine's entry points ----
-bool engine_v2() { const char* e = std::getenv("TIERLM_ENGINE"); return e && std::strcmp(e, "2") == 0; }
 bool env_off(const char* k) { const char* e = std::getenv(k); return e && e[0] == '0'; }
 tlm::q4x::Mat q4m(const ggml_tlm_mat& a) {
     tlm::q4x::Mat w; w.data = a.data; w.type = a.type; w.ne0 = a.ne0; w.ne1 = a.ne1; w.nb1 = a.nb1; return w;
@@ -189,13 +188,26 @@ void q4x_free(void* p) { delete (Q4xBox*)p; }
 #endif
 }
 
+std::vector<std::string> new_engine_families() {
+#if defined(TIERLM_Q4X_ENGINE)
+    return {"qwen4exp"};
+#else
+    return {};
+#endif
+}
+
+const char* Model::engine_running() const {
+    if (tlm_) return tlm_v2_ ? "new" : "token";
+    return tlm_tried_ || !tlm_on_ ? "graph" : "";
+}
+
 // Makes the engine for this model, or says (once) why it can't be used. True: made.
 bool Model::engine_make() {
     if (tlm_) return true;
     if (tlm_tried_) return false;
     tlm_tried_ = true;
 #if !defined(TIERLM_Q4X_ENGINE)
-    if (const char* e2 = std::getenv("TIERLM_ENGINE"); e2 && std::strcmp(e2, "2") == 0)   // (said, not silent: a referee run read it)
+    if (tlm_v2_)                                 // (said, not silent: a referee run read it)
         std::fprintf(stderr, "engine: TIERLM_ENGINE=2, but this build has no qwen4exp step (configure with -DTIERLM_CUDA=ON -DTIERLM_Q4X_ENGINE=ON): "
                              "tierlm's token engine (or ggml's graph) runs instead\n");
 #endif
@@ -207,7 +219,7 @@ bool Model::engine_make() {
     };
     if (hp.arch != "qwen4exp" || !hp.hc) return no("only Qwen4-35B-A3B's family so far");
 #if defined(TIERLM_Q4X_EMU)                      // (tests: the engine's kernels on the host emulator, weights in RAM)
-    const bool emu = engine_v2();
+    const bool emu = tlm_v2_;
 #else
     const bool emu = false;
 #endif
@@ -222,7 +234,7 @@ bool Model::engine_make() {
     if (rope_freqs_ || !hp.rope_ff.empty()) return no("scaled rotary positions");
     if (hp.mla || hp.mamba || hp.nemochonk || hp.dsv4 || hp.ink || hp.mhc) return no("this architecture");
 #if defined(TIERLM_Q4X_ENGINE)
-    const bool v2 = engine_v2();
+    const bool v2 = tlm_v2_;
     if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; tlm_window_ = q4x_window; tlm_accept_ = q4x_accept; tlm_mtp_ = q4x_mtp_step; tlm_check_ = q4x_check; tlm_mtpk_ = q4x_mtp_chain; tlm_short_add_ = q4x_short_add; tlm_short_stats_ = q4x_short_stats;
               tlm_dfl_ctx_ = q4x_dfl_ctx; tlm_dfl_forget_ = q4x_dfl_forget; tlm_dfl_guess_ = q4x_dfl_guess; tlm_dfl_last_ = q4x_dfl_last; } else
 #endif
@@ -355,7 +367,7 @@ bool Model::engine_make() {
         q4x_mtp = tlm::q4x::MtpBlock{};
         const char* qm = std::getenv("TIERLM_Q4X_MTP");
         const Layer* y = mtp_.get();
-        if (y && !(qm && qm[0] == '0') && y->k_cache && y->v_cache && y->k_cache->type == GGML_TYPE_F16 && !y->head && !y->head_norm &&
+        if (y && (qm ? qm[0] != '0' : tlm_v2_drafter_) && y->k_cache && y->v_cache && y->k_cache->type == GGML_TYPE_F16 && !y->head && !y->head_norm &&
             !y->mtp_embd && y->hc_head_norm && y->eh_proj && !y->idx_q && y->router && y->down_x && y->down_s && !y->gate_xh && !y->up_xh &&
             !y->down_xh && !y->gate_up_xh && !y->router_b && !y->exp_probs_b) {
             tlm::q4x::Layer& L = q4x_mtp.layer;
@@ -389,7 +401,7 @@ bool Model::engine_make() {
         // them (the large matrices in Q8_0 unless TIERLM_DFLASH_Q8=0), the selector's codebooks copied to the card
         q4x_dfl = tlm::q4x::Drafter{};
         const char* qd = std::getenv("TIERLM_Q4X_DFLASH");
-        if (dfl_ && !(qd && qd[0] == '0')) {
+        if (dfl_ && (qd ? qd[0] != '0' : tlm_v2_drafter_)) {
             dflash_runtime();
             const Dflash& D = *dfl_;
             const DflashConfig& cf = D.cf;
@@ -452,7 +464,7 @@ bool Model::engine_make() {
 // plain step came first). Elsewhere only one-token steps, as before.
 bool Model::engine_takes_windows() {
 #if defined(TIERLM_Q4X_ENGINE)
-    return tlm_window_ || (engine_v2() && !tlm_tried_);
+    return tlm_window_ || (tlm_v2_ && !tlm_tried_);
 #else
     return false;
 #endif
@@ -462,7 +474,7 @@ bool Model::engine_takes_windows() {
 bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int seq, bool image, int snapshots, bool want_hidden,
                         int n_logits, const void* groups, EvalOut& res) {
 #if defined(TIERLM_Q4X_ENGINE)
-    if (engine_v2() && !tlm_tried_ && !engine_make()) { tlm_on_ = false; return false; }
+    if (tlm_v2_ && !tlm_tried_ && !engine_make()) { tlm_on_ = false; return false; }
 #endif
     if (tlm_window_ && (n_tok >= 2 || snapshots > 1 || want_hidden) && n_tok <= 16 && seq == 0 && cell == pos && !image && !groups && n_logits <= n_tok)
         return engine_window(ids, n_tok, pos, snapshots, n_logits, want_hidden, res);
@@ -700,7 +712,7 @@ bool Model::engine_mtp(const int32_t* ids, const float* h, int n, int pos0, std:
 
 bool Model::engine_check_able() {
 #if defined(TIERLM_Q4X_ENGINE)
-    return tlm_on_ && (tlm_check_ || (engine_v2() && !tlm_tried_));
+    return tlm_on_ && (tlm_check_ || (tlm_v2_ && !tlm_tried_));
 #else
     return false;
 #endif
