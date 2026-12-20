@@ -25,6 +25,7 @@
 namespace tlm {
 
 constexpr int kWidestWindow = 16;            // widest decode window (a check of 15 guesses and the token before them)
+constexpr int kMaxKeep = 1024;               // most candidates the sampler keeps (src/sampler.h: top_k 0 means 1024)
 
 // ---------------------------------------------------------------------------------------------------------------
 // Model metadata: the GGUF header with the "<arch>." prefix done for the family.
@@ -106,6 +107,8 @@ struct ExpertPart {
     Type ram_type = T_F32;          // may differ from vram.type (CPU repack)
     Layout ram_layout = Layout::File;
     const float* scale = nullptr;   // device: one output scale per expert, by expert id (NVFP4 files); may be null
+    const float* scale_host = nullptr;   // host copy of the same scales (the CPU worker's engine/cpu ExpertMat::scale);
+                                         // set whenever scale is set and some expert lives in RAM, else may be null
 };
 
 // What a RAM expert computes, for the CPU worker (the family states its own maths; the core runs it).
@@ -164,24 +167,25 @@ struct StepArgs {                             // device; the kernels read it, th
     int32_t loop_passes = 0;                  // looped models drafting with fewer passes (0: all)
     int32_t n_guess = 0;                      // guesses in this window (rows 1 .. n_guess of tokens); written on the
                                               // device by a device drafter, else by the core
-    uint64_t seed = 0;                        // sampling seed of the conversation; the draw for row r uses (seed, pos0 + r)
+    // No seed here: the sampler's generator state runs on across tokens and checks in its own device memory (sampler.h).
 };
 
 // What a check window kept, written on the card by the accept step (Sampler::keep_on_device) into mapped pinned memory:
 // the only bytes that cross the link per check (16 + 4 a token), instead of a row of logits per guess.
 struct KeepReport {
-    int32_t n_keep = 0;                       // guesses kept, 0 .. n_guess
-    int32_t n_out = 0;                        // tokens emitted: n_keep + 1 (the model's own token after the last kept guess)
-    int32_t stop = 0;                         // 1: an end-of-text token among them (n_out cut after it)
+    int32_t n_keep = 0;                       // guesses kept into the cache (with the anchor), 0 .. n_guess
+    int32_t n_out = 0;                        // tokens produced: n_keep + 1 (the model's own token after the last kept
+                                              // guess, or a guess that was an end token, which is produced, not kept)
+    int32_t stop = 0;                         // 1: the last produced token ends the reply
     uint32_t serial = 0;                      // bumped by each accept step: the host knows the report is this step's
     int32_t tokens[kWidestWindow] = {};       // the emitted tokens
 };
 
 // A drafter's candidate list for one guess (speculative sampling's q), on the device. Filled only when sampling.
-struct DraftCand {
-    int32_t n = 0;
-    int32_t id[16];
-    float q[16];
+struct DraftCand {                            // the draft's distribution() list for the guess, best first (a guess with
+    int32_t n = 0;                            // no draw: {d, 1}); longer than kMaxKeep: the check is accepted on the host
+    int32_t id[kMaxKeep];
+    float q[kMaxKeep];
 };
 
 struct StepIo {
@@ -204,16 +208,30 @@ struct StepIo {
 // ---------------------------------------------------------------------------------------------------------------
 // Captured graphs, kept by the core. Key: (kind, width). Dropped when the core changes an address a graph reads
 // (context resized, model reloaded); never for expert moves or growth inside reserved regions.
+enum GraphKind : int {                        // GraphCache::run's kind; graph_kind_name gives check G's KIND word
+    kGraphDecode = 0,                         // one decode window (width 1: a reply token; wider: a check)
+    kGraphPrompt = 1,                         // one prompt chunk (width = rows)
+    kGraphDraft = 2,                          // a device drafter's guessing (width = max_n)
+    kGraphAccept = 3,                         // the accept step plus the family's accept_on_device (width = window)
+};
+inline const char* graph_kind_name(int kind) {
+    switch (kind) { case kGraphDecode: return "decode"; case kGraphPrompt: return "prompt"; case kGraphDraft: return "draft"; case kGraphAccept: return "accept"; }
+    return "other";
+}
+
 class GraphCache {
 public:
     virtual ~GraphCache() = default;
     // Replays the graph for key, recording it first with `launches` if there is none. Not capturable: runs launches.
     virtual Status run(int kind, int width, StreamH s, const std::function<Status()>& launches, bool capturable) = 0;
     virtual void drop_all() = 0;
-    // Check G (identical graph): a hash of what was recorded for (kind, width): each launch's kernel, grid, block,
-    // shared bytes and argument bytes with device addresses replaced by (allocation, offset), in order. Printed once per
-    // key under TIERLM_GRAPH_HASH=1 as "graph <kind> <width> <16 hex digits>". false: nothing recorded for that key.
-    virtual bool fingerprint(int kind, int width, uint64_t& out) const { (void)kind; (void)width; out = 0; return false; }
+    // Check G (identical graph): what was recorded for (kind, width), as nodes (launches) and a structure hash; the hash
+    // and the line it is printed as are defined in engine/include/tlm/CHECK_LINES.md, "G" (no addresses: device
+    // pointers become (allocation number, offset), allocations numbered in the order the core makes them, which is
+    // fixed for a given model, settings and card). false: nothing recorded for that key.
+    virtual bool fingerprint(int kind, int width, uint64_t& hash, int& nodes) const {
+        (void)kind; (void)width; hash = 0; nodes = 0; return false;
+    }
 };
 
 // ---------------------------------------------------------------------------------------------------------------

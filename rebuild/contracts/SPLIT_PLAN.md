@@ -67,7 +67,7 @@ S6 and S5 both feed Track N; S3 and S10 feed N6.
 - **After S2:** S3 (2) and S4 (9) in parallel (placement files vs hparams files).
 - **After S5:** N0 (1). **After N0:** N1 (4), N3 (6), N4 (7, after S6) in parallel; N5 after N1; N6 after S3/S10;
   N7 follows N1-N5 per kernel; N8 per family once N6 is in.
-- **Rule for shared headers:** contracts (`rebuild/contracts/include/tlm/*.h`, later `engine/include/tlm/*.h`) change
+- **Rule for shared headers:** contracts (`engine/include/tlm/*.h`, moved from rebuild/contracts in wave 3) change
   only through compartment 1; a compartment that needs a change asks for it with the reason. model.h changes only in
   S1; afterwards each owner edits only its own `.inc`.
 

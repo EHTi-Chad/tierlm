@@ -23,6 +23,7 @@
 
 #include "backend.h"
 #include "core.h"
+#include "sampler.h"
 #include "status.h"
 
 namespace tlm {
@@ -42,9 +43,11 @@ public:
     // Called after every target step whose taps were asked for; drafters without taps ignore it.
     virtual Status observe(int seq, int64_t pos0, int n, StreamH s) { (void)seq; (void)pos0; (void)n; (void)s; return Status::good(); }
     // Guess up to max_n tokens after `anchor`, the token chosen at position pos (not yet in the target's cache).
-    virtual Status guess(int seq, int32_t anchor, int64_t pos, int max_n, bool sample, uint64_t seed, DraftOut& out) = 0;
+    // rng: null = best guesses; else guesses drawn from the drafter's probabilities on the engine's one generator
+    // (sampler.h Mt19937State, advanced in place), as the speculator draws them today.
+    virtual Status guess(int seq, int32_t anchor, int64_t pos, int max_n, Mt19937State* rng, DraftOut& out) = 0;
     // Device drafting: up to max_n guesses after StepIo::tokens[0] at position StepArgs::pos0, written into
-    // StepIo::tokens[1 .. n], StepIo::draft_p (and draft_q when StepArgs::seed's conversation samples), n into
+    // StepIo::tokens[1 .. n], StepIo::draft_p (and draft_q when the check samples, drawing on the sampler's device generator), n into
     // StepArgs::n_guess. Enqueued on s, reads every per-step number from device memory: capturable per max_n.
     virtual bool on_device() const { return false; }
     virtual Status guess_into(const StepIo& io, int max_n, StreamH s) {

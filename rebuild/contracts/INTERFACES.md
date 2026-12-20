@@ -7,9 +7,9 @@ dropped; device-side drafting and an on-device accept step (only a `KeepReport` 
 src/platform/; renames `WeightRef` -> `MatView`, `GgufModel` -> `GgufIndex`, `kMaxWindow` -> `kWidestWindow`,
 `ExpertLayer` -> `ExpertBank` (rule 8 hygiene); backend.h's Turing note fixed (int8 `mma.sync` exists on sm_75).
 
-Agent B, compartment 1. Draft headers in `include/tlm/`, compile-checked here with `./check.sh` (g++ and clang++,
+Agent B, compartment 1. Headers in `engine/include/tlm/` (moved there in wave 3), compile-checked with `engine/include/check.sh` (g++ and clang++,
 `-std=c++17 -Wall -Wextra -Werror -fsyntax-only`, each header alone; `mailbox.h` also as C11) plus a host-only smoke test
-(`tests/contract_smoke.cpp`: a fake core on CPU memory, a toy family, capture-once/replay per width, greedy sampler).
+(`engine/include/tests/contract_smoke.cpp`: a fake core on CPU memory, a toy family, capture-once/replay per width, greedy sampler).
 No GPU, CUDA or ROCm toolkit here: nothing was compiled with nvcc or hipcc.
 
 ## The headers
@@ -140,3 +140,17 @@ src/platform/ (line b's change; SPLIT_PLAN S9 moves today's OS code there).
    `max_tok` (today ggml-cpu takes the whole chunk). Size `max_tok` from measured link speed, not a constant.
 5. Should prompt chunks be captured per size bucket (256/512/1024/4096) or always run eagerly? The contract allows
    both (`capturable` is per width; prompts use `record_prompt` under the same GraphCache).
+
+## v3 (wave 3, line g: review R2, R3 contract side, R4)
+
+- Headers moved to `engine/include/tlm/` (include as `"tlm/<name>.h"` with `-I engine/include -I engine`).
+- sampler.h rewritten from src/sampler.h: rules in the host's order (min-p before top-p), top_k <= 0 = 1024, candidate
+  list of `kMaxKeep` = 1024 (top_k above it: host fallback), one generator state (`Mt19937State`) that runs on across
+  tokens and checks instead of a per-call seed (`StepArgs::seed` removed), `DrawFormula` (libstdc++ everywhere is a
+  new setting), bans instead of `logit_bias`, the accept step defined as accept_by_match / accept_by_ratio.
+  Renamed: SamplerParams -> PickRules (fields as tierlm::Sampling), draw -> pick, Draw -> Picked, Candidates -> Kept,
+  history/history_len -> PickInput. `DraftCand` holds kMaxKeep; `Drafter::guess` takes the generator state.
+- Check lines: one format each for P (`home tensor ...`, `home experts ...`), G (`graph: KIND tokens N nodes M hash H`)
+  and L (incl. `final`) in engine/include/tlm/CHECK_LINES.md. `placement_line` now prints the P format;
+  `GraphCache::fingerprint` also returns the node count; `GraphKind` + `graph_kind_name`.
+- `ExpertPart::scale_host`: host copy of the per-expert scales for the CPU worker.
