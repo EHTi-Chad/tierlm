@@ -1,4 +1,5 @@
 #include "speculate.h"
+#include "sampler.h"
 #include "vec_scan.h"
 #include <algorithm>
 #include <cmath>
@@ -123,19 +124,10 @@ std::vector<int32_t> Speculator::lookup_guesses(const std::vector<int32_t>& ctx,
 }
 
 // A token drawn from (token, weight) pairs (weights needn't add up to 1).
-int32_t Speculator::draw(const std::vector<std::pair<int32_t, float>>& w) {
-    double total = 0.0;
-    for (const auto& e : w) total += e.second;
-    std::uniform_real_distribution<double> u(0.0, total);
-    double r = u(*rng_);
-    for (const auto& e : w) { r -= e.second; if (r <= 0.0) return e.first; }
-    return w.back().first;
-}
+// (src/sampler.h's draw_weighted / prob_of)
+int32_t Speculator::draw(const std::vector<std::pair<int32_t, float>>& w) { return draw_weighted(w, *rng_); }
 
-float Speculator::prob_of(const std::vector<std::pair<int32_t, float>>& w, int32_t t) {
-    for (const auto& e : w) if (e.first == t) return e.second;
-    return 0.0f;
-}
+float Speculator::prob_of(const std::vector<std::pair<int32_t, float>>& w, int32_t t) { return tierlm::prob_of(w, t); }
 
 bool Speculator::self_draft_ok() const {
     return (m_.has_split_experts() || m_.hparams().looped()) && m_.draft_ok();
@@ -351,37 +343,12 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
     Model::EvalOut out = m_.eval_ex(batch.data(), k + 1, n_threads, k + 1, want_h, k > 0 ? k + 1 : 1, routing);
 
     // ---- 3. keep the guesses the model agrees with, plus the model's own next token ----
-    std::vector<int32_t> produced, accepted;
-    for (int i = 0; i <= k; ++i) {
-        const float* row = out.logits.data() + (size_t)i * V;
-        if (dist_) {
-            std::vector<int32_t> ctx(1, x);
-            ctx.insert(ctx.end(), accepted.begin(), accepted.end());
-            const std::vector<std::pair<int32_t, float>> p = dist_(row, ctx);
-            if (i == k) { produced.push_back(draw(p)); break; }
-            const int32_t d = drafts[i];
-            const float pd = prob_of(p, d), qd = prob_of(qs[i], d);
-            std::uniform_real_distribution<float> u(0.0f, 1.0f);
-            if (qd > 0.0f && u(*rng_) * qd < pd) {    // kept with probability min(1, p(d) / q(d))
-                produced.push_back(d);
-                if (stop(d)) break;
-                accepted.push_back(d);
-                continue;
-            }
-            // not kept: draw from what p has over q, max(0, p - q), normalised (p itself if nothing is left)
-            std::vector<std::pair<int32_t, float>> r;
-            for (const auto& [t, pt] : p) {
-                const float v = pt - prob_of(qs[i], t);
-                if (v > 0.0f) r.push_back({t, v});
-            }
-            produced.push_back(draw(r.empty() ? p : r));
-            break;
-        }
-        const int32_t t = sample(row, accepted);
-        produced.push_back(t);
-        if (i < k && t == drafts[i] && !stop(t)) { accepted.push_back(t); continue; }
-        break;
-    }
+    // (src/sampler.h's accept step, the one reference a device accept step matches: speculative sampling when the
+    // draft's probabilities are known (dist_), else the model's own pick against each guess)
+    const AcceptOut kept_out = dist_ ? accept_by_ratio(out.logits.data(), (size_t)V, x, drafts, qs, dist_, *rng_, stop)
+                                     : accept_by_match(out.logits.data(), (size_t)V, drafts, sample, stop);
+    const std::vector<int32_t>& produced = kept_out.produced;
+    const std::vector<int32_t>& accepted = kept_out.accepted;
     const int m = (int)accepted.size();
     m_.accept(1 + m);                                 // x and the m accepted guesses stay; the rest are undone
     if (routing && !routing->empty()) routing->resize(routing->size() / (size_t)(k + 1) * (size_t)(1 + m));
