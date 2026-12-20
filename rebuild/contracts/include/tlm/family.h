@@ -5,7 +5,8 @@
 //   2. bind(): after placement, turns tensors into MatViews and caches into views, uploads small tables;
 //   3. record_decode() / record_prompt(): enqueues its kernels on the core's stream, reading StepArgs from device
 //      memory, so the core can capture one graph per window width and replay it;
-//   4. reset() / accept(): the conversation-state calls the core can't do from the outside (recurrent undo copies).
+//   4. reset() / accept(): the conversation-state calls the core can't do from the outside (recurrent undo copies);
+//   5. optionally: CPU versions of its layers (cpu.h), a device-side accept, and the per-layer trace (check L).
 // It never allocates conversation memory, never samples, never moves experts, never calls a vendor API.
 //
 // Owners: this file 1. Implementations: 4 (Qwen4 hand-tuned step), 5 (prompt reading), 9 (other families).
@@ -23,8 +24,6 @@ namespace tlm {
 
 class Drafter;
 
-constexpr int kWidestWindow = 16;               // widest decode window (a check of 15 guesses and the token before them)
-
 struct FamilyNeeds {
     std::vector<CacheSpec> caches;           // every piece of per-conversation memory
     int max_window = 1;                      // widest decode window the family records (>= 1)
@@ -35,6 +34,18 @@ struct FamilyNeeds {
     int n_moe_layers = 0, n_used = 0;        // sizes StepIo::picks (0: no routing feedback)
     int n_vocab = 0;                         // logits kept per row (padding dropped)
     bool rewindable = true;                  // false: state that only moves forward (truncate means checkpoint or restart)
+    // CPU work (cpu.h). Placement may only choose what the family allows:
+    std::vector<uint8_t> cpu_attention;      // [n_layer]: 1 = this layer's attention may run on the CPU over RAM keys/values
+                                             // (LayerHome::GpuCpuAttn; the family sets a CpuAttnRecipe in bind). Empty: none
+    bool cpu_layers = false;                 // Family::cpu_layers() gives CPU versions of (some) whole layers (LayerHome::Cpu)
+};
+
+// One point of the per-layer trace (check L). The name and layer match the ggml path's TIERLM_TRACE names ("tr:<name>-<layer>"),
+// so the referee compares the two paths point by point. The family writes [width, n_tok] f32 for each point.
+struct TracePoint {
+    std::string name;                        // "attn_out", "ffn_out", "l_out", ... as the ggml graph names them
+    int layer = -1;                          // -1: not a layer's (embedding, final norm, logits)
+    int width = 0;                           // f32 numbers a row
 };
 
 // What the core tells the family before a step, on the host. Most families ignore it (the same values are in
@@ -79,8 +90,26 @@ public:
     virtual void save_host(int seq, std::vector<uint8_t>& out) const { (void)seq; out.clear(); }
     virtual Status load_host(int seq, const std::vector<uint8_t>& in) { (void)seq; (void)in; return Status::good(); }
 
+    // Device-side accept (optional): the same as accept(), enqueued on s, with n_keep read on the card from
+    // StepIo::keep->n_keep (written by the accept step just before), so a whole check runs without the host. Must be
+    // capturable (recorded once per width after the window). NotSupported: the core calls accept() after the report.
+    virtual Status accept_on_device(int width, StreamH s) { (void)width; (void)s; return Status::no(Code::NotSupported, "host accept"); }
+
     // The family's own drafter (an MTP block in the file), or null.
     virtual Drafter* drafter() { return nullptr; }
+
+    // CPU versions of whole layers (FamilyNeeds::cpu_layers), owned by the family, or null.
+    virtual CpuLayers* cpu_layers() { return nullptr; }
+
+    // The per-layer trace (check L). trace_points lists what record_decode_traced writes, in order; the core gives a
+    // device buffer and one byte offset per point (each [width, n_tok] f32). The traced recording is never captured and
+    // never replaces a recorded graph, so turning the trace on changes no captured graph (check G). A family without it
+    // can't pass check L except on tokens alone, so every new-engine family is expected to implement it.
+    virtual void trace_points(std::vector<TracePoint>& out) const { out.clear(); }
+    virtual Status record_decode_traced(int width, StreamH s, float* dst, const size_t* offsets) {
+        (void)width; (void)s; (void)dst; (void)offsets;
+        return Status::no(Code::NotSupported, "no trace");
+    }
 };
 
 // The registry: GGUF architecture name -> family. Families register themselves; the core looks up info.arch().
