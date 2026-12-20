@@ -642,7 +642,7 @@ static __device__ void smp_resolve_body(const SmpJob & j, SmpResolveSh & sh) {
             SMP_SYNC();
         }
     } else {
-        const int k = *j.n_guess;
+        const int k = smp_rows_active(j) - 1;           // n_guess, at most the window
         for (int i = 0; i <= k; ++i) {
             const SmpRow & row = j.row[i];
             if (j.mode == kSmpMatch) {                   // accept_by_match
