@@ -26,3 +26,11 @@
 - Stricter than ggml: refuses tensors running past end of file and inconsistent split sets (could reject a broken file ggml accepted; surface a clear message in the app).
 - Caps: 16M items per array, 1M keys, 4M tensors; u64 above INT64_MAX refused.
 - tiny_dflash.py writes no GGUF; tiny_deepseek4_hf.py fails in transformers (check).
+
+## Line b (w2-b, 82c9474..c4e9b1f): referee fixes, tools/logits.cpp switches
+- Fixed a wave-1 bug: the gate called tierlm-logits without the model argument (would have failed on the first PC run).
+- logits.cpp only syntax-checked; build it in the merged tree (CPU build with the fork copy) before any PC run.
+- Check L needs producers to write whole vectors (TIERLM_TRACE_DIR / TIERLM_TRACE_POS) and a final trace; check G needs graph-hash lines: give both to line a / compartment 4 (see rebuild/referee/TRACE_FORMAT.md).
+- On the first PC run, set check L tolerances to at least 3x the baseline's worst.
+- Q2_0 type id 42 is the fork's number (gguf-py lacks it): confirm against a published file before the engine accepts it.
+- gate.bat does not catch a SUBST drive or junction pointing at C:\tierlm (acceptable; documented).
