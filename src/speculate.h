@@ -67,7 +67,7 @@ public:
     void set_sampling(Dist dist, std::mt19937* rng) { dist_ = std::move(dist); rng_ = rng; }
     void clear_sampling() { dist_ = nullptr; rng_ = nullptr; }
     // (TIERLM_ENGINE=2) accept greedy checks on the card: only for a caller whose pick is the plain best token (no
-    // penalties, bans or budgets) and whose stop() is a fixed set of end tokens. TIERLM_Q4X_ACCEPT=1 turns it on, =0 off.
+    // penalties, bans or budgets) and whose stop() is a fixed set of end tokens. TIERLM_Q4X_ACCEPT=1 lets tierlm-logits turn it on; tierlm-server never does.
     void set_device_accept(bool on) { dev_accept_ = on; }
 
     // How many guesses per check, decided each time (draft block only): the draft block says how sure it is of each

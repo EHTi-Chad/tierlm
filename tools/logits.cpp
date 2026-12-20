@@ -240,6 +240,7 @@ int main(int argc, char** argv) {
             int steps = 0, drafted = 0, accepted = 0;
             // (one speculator for all the runs, as a server keeps one for all its replies: what it learns carries over)
             Speculator sp(*m, std::getenv("TIERLM_DRAFT_N") ? std::atoi(std::getenv("TIERLM_DRAFT_N")) : 3);
+            { const char* e = std::getenv("TIERLM_Q4X_ACCEPT"); sp.set_device_accept(e && std::atoi(e) == 1); }  // greedy only
             if (const char* ad = std::getenv("TIERLM_DRAFT_ADAPT")) sp.set_adaptive(std::atoi(ad) != 0);
             if (const char* lk = std::getenv("TIERLM_LOOKUP"); lk && like_greedy)
                 sp.set_lookup(std::atoi(lk), std::getenv("TIERLM_LOOKUP_MIN") ? std::atoi(std::getenv("TIERLM_LOOKUP_MIN")) : 2);
@@ -300,6 +301,7 @@ int main(int argc, char** argv) {
                 }
             } else {
                 Speculator sp(*m, std::getenv("TIERLM_DRAFT_N") ? std::atoi(std::getenv("TIERLM_DRAFT_N")) : 3);
+            { const char* e = std::getenv("TIERLM_Q4X_ACCEPT"); sp.set_device_accept(e && std::atoi(e) == 1); }  // greedy only
                 if (const char* ad = std::getenv("TIERLM_DRAFT_ADAPT")) sp.set_adaptive(std::atoi(ad) != 0);
                 if (const char* lk = std::getenv("TIERLM_LOOKUP"))
                     sp.set_lookup(std::atoi(lk), std::getenv("TIERLM_LOOKUP_MIN") ? std::atoi(std::getenv("TIERLM_LOOKUP_MIN")) : 2);

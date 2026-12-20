@@ -349,7 +349,8 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
     const bool want_h = m_.has_mtp() || m_.has_dflash();
     // (TIERLM_ENGINE=2 with the device accept: a greedy check is accepted on the card, only the kept tokens come back)
     static const int dev_env = [] { const char* e = std::getenv("TIERLM_Q4X_ACCEPT"); return e ? std::atoi(e) : -1; }();
-    const bool dev = (dev_env == 1 || (dev_env != 0 && dev_accept_)) && !dist_ && k > 0 && m_.engine_check_able();
+    // (only a caller that asked for it: tierlm-server's pick has penalties and bans, so an env switch alone must not reach it)
+    const bool dev = dev_accept_ && dev_env != 0 && !dist_ && k > 0 && m_.engine_check_able();
     if (dev) {
         if (!dev_end_made_) { for (int32_t t = 0; t < V; ++t) if (stop(t)) dev_end_.push_back(t); dev_end_made_ = true; }
         m_.engine_check_arm(dev_end_);
