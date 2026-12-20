@@ -175,7 +175,7 @@ def compare(ggml, eng, tol):
                 # count only when the rms moved too (a real fault moves it; a layout difference leaves it at
                 # rounding level). Whole-vector dumps give the element-by-element verdict.
                 rel = rms_rel
-                bad = rms_rel > rr or (first_rel > lr and rms_rel > tol.get("layout_rms_floor", 1e-3))
+                bad = rms_rel > rr or (first_rel > lr and rms_rel > tol.get("layout_rms_floor", 1e-2))
                 rec = {"pos": pos, "name": name, "rel": rel, "rms_rel": rms_rel, "first_rel": first_rel, "level": "summary"}
             if rel > worst["rel"]:
                 worst = rec

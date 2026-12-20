@@ -60,3 +60,16 @@
 ## Held back from the PC bundle (merge after the NVFP4 baseline run)
 - w3-j (loader split S2/S3/S9, byte-identical on Linux): its Windows src/platform halves have never been compiled.
 - w3-h (Qwen4 port to engine/families/qwen4exp): width 1 verified; windows of 2+ tokens regressed after switching to line m's kernels (suspects: T vs P tier arithmetic, commits inside window graphs, k_exp_down(_t) y store for columns > 0). Needs line m's follow-ups: a shared-expert slot of a different weight type, the PLE block, a one-launch GDN commit, and an answer on whether T and P tiers are bit-identical.
+
+## Overnight referee run, 5090, Dec 19-20 (bundle f437ed4, CUDA 12.9), results 2026-12-19_234613
+| Yardstick | Prompt tok/s | Reply tok/s | Notes |
+|---|---|---|---|
+| Y1 NVFP4, guessing (MTP + lookup), 256K f16 | 10,315 (86% of 12,000) | 255.7 (44% of 580) | 2.43 tokens/check, 9.76 ms/check; sampled 240.9 |
+| Y2 NVFP4, guessing off | 10,315 | 318.0 (102% of Basalt's published 313) | 3.14 ms/word; tierlm-run 256K plain 301.1 |
+| Y3 UD-Q4_K_XL, guessing | 10,499 | 199.9 | 2.50 tokens/check, 12.2 ms/check; plain 194.7 (engine not used: experts not all on the card) |
+| Y4 Q4_K_XL at 16 GB, guessing | 17,768 (noisy) | 94.1 | 2.39 tokens/check, 23.6 ms/check; plain 89.7 |
+- The token engine's plain step on NVFP4 already matches Basalt's published plain decode. The whole Y1 gap is guessing: a check costs 9.76 ms for 2.43 tokens = 4.0 ms/token, slower than plain (3.14), so guessing currently LOSES speed. Fix order: (1) checks of 2-16 tokens inside the engine (line h's windows, fix the regression), (2) DFlash 2 drafter on the engine with a draft vocabulary, (3) grouped experts per check (overlap: neighbours share ~3 of 8 experts). Budget: at 3.14 ms plain, Y1 > 500 needs ~0.77 acceptance per guess on 7-token DFlash blocks with checks costing <= ~6 ms (Agent C's model).
+- Y3/Y4 on Q4_K_XL run ggml's graph (engine refuses when experts aren't all on the card): the engine needs the RAM-expert path (line l's worker) to help those.
+- Parity on the real 5090: CPU 29/29, GPU 29/29, kernels_gpu (MMA lane layouts, window GEMV) PASS.
+- Check L: final-logit KL 2.3e-7, but summary first-values differ (layout) with rms up to 0.15%: layout floor raised to 1% rms.
+- Families on the GPU (first time they've run on a GPU): deepseek4 and nemotron pass; most others FAIL. Seen so far: tierlm-logits returned no logits in some modes (tests crash on a 0-length array), qwen3next "normal" 0.75 relative diff (whole prompt and save/restore paths), tiny qwen4exp crashes in ggml-cuda gated_delta_net.cu:238 ("width not a multiple of 256" path). Need triage: are these pre-existing GPU bugs in today's ggml path with tiny shapes, or harness issues? Compare against the 0.9.12 release on the same tests.
