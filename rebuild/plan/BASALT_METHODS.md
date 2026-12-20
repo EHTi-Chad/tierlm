@@ -260,3 +260,247 @@ grouped in-kernel by first-pair election (good, each expert read once). The weak
   FP4 tiles of 2c. No empty blocks.
 - **(3b) The shared expert on a high-priority side stream** (or kept as a group in the tile walk).
 - Estimates are included in 2c. Extra for 3a alone on wide checks: **~0.2-0.4 ms per 16-wide check.**
+
+## 4. Attention (QSA layers) for decode and windows at 256K
+
+**What Basalt does:**
+- **The KV cache:** f16 by default, as fixed-size pools of cells. A page is one indexer block of 4 cells
+  (kernels/qsa.hpp:106-113). It grows with the conversation through the elastic KV pool, so only used cells are
+  backed. Only a 256K-capable *range* is reserved, not 256K of memory.
+- **The indexer** narrows each query to its top-k blocks. The index keys are pooled per 4-cell block, and A3B keeps
+  2,048 blocks, i.e. 8,192 cells. Per layer that takes:
+  - indexer q/k projections in one launch;
+  - the post (norm, RoPE, append);
+  - block scores over the blocks that exist so far;
+  - block top-k.
+
+  All of this runs on its own side-stream branch beside the query projection. When every selection in the window is
+  the identity (context still under budget), the scores are skipped (record.cpp:16-17).
+- **Decode/window attention** (`qsa_dec_attn`, kernels/qsa_dec_attn.hpp:1-33) is flash-decode over the *selected
+  cells only*:
+  - One block per (64-cell chunk, KV head, query row). It stages K and V of the chunk in shared memory with
+    asynchronous copies and keeps the query heads (8 per KV head) in registers.
+  - A merge pass combines the chunks (log-sum-exp), walking only the chunks the row's selection reaches. In the same
+    pass it applies the sigmoid output gate and writes the q8_1 rows for the output projection.
+  - The block count therefore scales with the context in use (up to 128 chunks × 2 KV heads per row), so the card is
+    full at any length.
+- **One fused prelude for all T rows:** K norm + RoPE + KV append + indexer append (`qsa_dec_kv_post`), instead of
+  per-token norm/RoPE/append launches.
+- **Window rows are written into the cache at their positions.** A rejected row is simply overwritten by the next
+  window, so KV needs no undo.
+
+**tierlm today:** the same shape of work: k_attn_prep (norm/RoPE/append, indexer), k_qsa_score (grid 2×SMs),
+k_qsa_select, then k_attn and k_attn_comb (the gated combine, written as 8-bit). Differences:
+- k_attn cuts each token's span into a **fixed 32 parts**: grid (2 KV heads, 32, W), only 64 blocks a row at T = 1 on
+  170 SMs;
+- the output gate is applied in the combine, so it is already fused;
+- the QSA branch is serial with the Q/K/V products (one launch, so that is fine);
+- the indexer scoring always runs.
+
+**Gap / what to build:**
+- **(4a) Parts sized to the used span** (64-cell chunks), so the grid fills the card when the context is long.
+- **(4b) Skip the scoring while the selection is the identity.**
+- **(4c) The selection branch on a side stream.**
+
+At Y1's context (a few thousand cells, ~16 MB of KV a layer read at most), the attention is ~0.1-0.2 ms a step in
+total. **Estimate 0.05-0.15 ms/step at Y1, 0.3-1 ms at 128K+.** It is not on Y1's critical path.
+
+## 5. GDN (gated delta-net) layers
+
+**What Basalt does** (kernels/gdn_window.hpp:1-13, src/kernels/cuda/gdn_window.cu:1-15):
+- **State:** fp32 `[128 rows][h_v = 32][128 cols]` per layer, then the conv history `[C][3]`. Value head h uses key
+  head h % h_k.
+- **Kernel layout:** a cluster of 4 blocks per value head. Block `rank` owns 32 state columns, and warp g of a block
+  owns 32 rows. The state and every constant are loaded *before* the PDL grid-dependency wait.
+- **What one launch (`dec_gdn_rec`) does:**
+  - conv1d over [history | window] + SiLU + q/k L2 norm;
+  - the alpha/beta gates (rank 0 computes alpha, rank 1 beta, and the others read them through distributed shared
+    memory);
+  - the delta-rule recurrence over the T tokens from the untouched state;
+  - the gated RMS norm, reduced across the cluster through DSMEM;
+  - the q8_1 rows for the out projection.
+- **The window never writes the state.** The only exception is T = 1 with the mid chain's in-place flag. The commit
+  graph replays the kept rows into the state and the conv history (`gdn_commit_*`). It uses 32-128 persistent blocks
+  so it can trickle beside the draft, or it runs lazily inside the next window.
+- For T ≤ ~8 the whole thing lives inside the mid chain (section 1, item 2), with the qkv+z and out projections in the
+  same persistent kernel.
+
+**tierlm today:**
+- k_gdn: grid (Hv, 4), a quarter of a head's rows per block. The last block of a head forms the gated norm through a
+  counter.
+- The convolution is in the in-product's epilogue (WE_CONV).
+- An undo window keeps a journal, and k_gdn<0,1> plus k_gdn_conv_commit replay the kept tokens.
+
+This is the same idea as Basalt's. Two differences:
+- the commit runs inside the check graph (record_check → commits()) on the critical path, rather than lazily beside
+  the next draft;
+- the plain step pays k_gdn_conv_commit as an extra launch.
+
+**Gap / what to build:**
+- **(5a)** Fold GDN into the mid chain (counted in 1b).
+- **(5b)** Move the commit out of the check graph (counted in 1d).
+- **(5c)** Load the state before the PDL wait.
+
+**Estimate 0.05-0.1 ms/step beyond 1b/1d.** The state read (30 layers × 2 MB = 60 MB) is ~0.035 ms of bandwidth.
+
+## 6. DFlash 2 drafter
+
+**What Basalt does** (decode/dflash2.cpp, serve/solo.cpp:291-338):
+- **Context commit** (`commit` / `commit_after`, dflash2.cpp:330-390):
+  - Taps are the hc read's `mixed` rows of 5 target layers (each tapped layer's output as the next layer's block
+    input), copied by the window graph into a mapped/device tap buffer (record_layer.cpp:236-240, record_head.cpp:63-70).
+  - For the kept rows, one fc GEMM over the taps, the hidden norm, then each drafter layer's K/V projection (several
+    layers in one launch) and norm + RoPE.
+  - The results are written into that layer's **ring** (f16 K/V, `window` cells, per session), for every slot in one
+    launch.
+  - This starts from an event recorded **right after the last tapped layer, so it runs beside the target's head**,
+    not after the window.
+  - **The context's K/V is computed once per kept token and cached in the rings.** A draft never recomputes it.
+- **The draft** (`draft`, dflash2.cpp:530-600):
+  - Block of 8 rows: the anchor plus 7 mask rows. The mask rows' embeddings are gathered once at start and copied
+    device-to-device each draft. The anchor row is gathered on the device.
+  - Per layer: a captured graph "part" (norm + bf16 pack → conv_a GEMM → dynamic conv → q/k/v GEMM in one call; the
+    previous layer's o GEMM, conv add, MLP with conv, gate+up GEMM in one call, SwiGLU, down GEMM).
+  - Between parts, attention runs outside the graph, because ring positions change: q/k norm + RoPE + the block's K/V
+    appended into the ring, then `gqa_window_attn_segs` over ring + block with split-K over the context.
+  - That makes L+1 graph launches plus 2L kernel launches per draft, all PDL-linked.
+- **Weights and activations:**
+  - Weights: NVFP4_PLANES where shapes fit (q/k/v together, gate/up together), else Q8_0. About a quarter of BF16's
+    bytes: ~0.2-0.25 GB read per draft.
+  - Activations: bf16. GEMMs run on tensor cores (`q8mma` int8-weight MMA tables, or the NVFP4-planes wgemm).
+- **The draft head:** `head_topk::run` (src/kernels/cuda/head_topk.cu) scores the 7 mask rows against the int8 head's
+  rows **of the draft vocabulary only**: ~24K base tokens (data/draft-vocab/qwen4-mtp.txt) plus 1,024 context rows.
+  - It is a tensor-core GEMM with a fused top-16 per row. **No logits are written.** About 51 MB of head read instead
+    of 508 MB.
+  - Then the selector: a projection of rank `rank` and a `candidate_path` walk through the 16 candidates per
+    position, which picks the drafted path and its confidences.
+  - The selector's codebook rows for the listed tokens sit on the card. Others come from pinned host memory.
+- **What returns to the host:** 7 ids and 7 confidences (two small D2H copies), with one sync in `take`.
+- **Overlap:** the GDN commit graph is launched *after* the draft's kernels are queued, so the draft runs first.
+- **Cost per draft:** not given in the docs. From bytes (~0.25 GB of weights plus ~0.05 GB of head) and ~15 launches,
+  about **0.4-0.8 ms on a 5090** (estimate).
+
+**tierlm today** (q4x_engine.cu:943-1010, q4x_dflash.cuh): the same model maths. One graph a draft, plus pending
+context rows written by the next draft's graph: good, one launch and one sync. The differences that likely make up
+most of the ~6 ms:
+1. **Full-vocab draft head by default.** 248K rows of Q8_0, ~540 MB for 7 rows, through tier-P dp4a. The shortlist
+   (TIERLM_Q4X_DRAFT_VOCAB) is off by default, and it is "lowest 3/4 of ids", ~186K rows.
+2. **Drafter matrices as Q8_0 copies** (~0.43 GB), run through dp4a tier P with 8-bit activations re-quantized
+   between steps.
+3. **k_dfl_attn**: one block per (head, row) reading the whole ring with a warp a row ("to measure on the card",
+   README). With 32 heads × 8 rows × `window` cells, every block re-reads its KV head's ring from L2.
+4. **The context fc runs inside the next draft's graph**, after the target's check has finished, instead of beside the
+   target's head.
+
+**Gap / what to build:**
+- **(6a)** Draft vocabulary on by default: Basalt's ~24K list plus the conversation's recent tokens, scored by a fused
+  tensor-core GEMM + top-K kernel, with no logits to memory. **~1.0-2.0 ms saved.**
+- **(6b)** Drafter weights on tensor cores: NVFP4 for the drafter's large matrices (repacked from its BF16
+  safetensors at load, which is allowed for the drafter), or Q8_0 with int8 MMA, and bf16 activations. **~0.8-1.5 ms.**
+- **(6c)** Attention over the ring split by cell chunks, with the query heads of one KV head sharing the staged K/V.
+  **~0.5-1.5 ms** (to measure first).
+- **(6d)** Run the context commit beside the target's head (an event after the last tapped layer, on a second stream).
+  **~0.2-0.4 ms per round.**
+
+**Total target: 6 ms → ~0.7-1.2 ms per check, saving ~5 ms per round.**
+
+## 7. Verify / accept loop
+
+**What Basalt does:**
+- **Window width:** chosen per round by `DraftPolicy::window` (src/spec/draft_policy.cpp:193-211). It picks the T that
+  maximises (expected kept tokens) / (measured ms of a T-wide window):
+  - expected kept tokens = 1 + Σ Π chance_rate(draft confidence);
+  - the cost table is learned from timed windows (`observe_ms`), and widths it has not measured are probed now and
+    then.
+- **Limits and alternatives:** up to 7 drafts for DFlash 2 (block 8), up to `--spec` 8. Prompt lookup (a suffix
+  drafter) replaces the neural drafts when it holds a long match (slot_window.cpp:54-66). Drafts are kept down to 0.7
+  of the cumulative-confidence threshold.
+- **Accept:** greedy argmax of every row on the device inside the window graph, into mapped memory. The host compares
+  ≤16 picks with the drafts (a few ns) and calls `decode_kept(keep)`. That queues the drafter's context commit (if not
+  already done early) and defers the GDN commit until the next draft is queued.
+- **Sampled requests:** a sampling launch is queued behind the window before the single sync, with Philox draws keyed
+  to the position.
+- **Per round on the host: 2 syncs** (the window's end and the draft's `take`). The only data returned is T picks plus
+  7 drafts and 7 confidences.
+
+**tierlm today:**
+- Device accept (k_smp_select / finish / resolve over the full-vocab logits of W rows, k_keep_commit) with only the
+  report returned. Also 1 sync per check plus 1 per draft. This is already Basalt-shaped.
+- The width rule is two-level ("few/many", src/speculate.cpp:158-200) rather than a measured cost per width.
+- The accept graph includes the GDN commit (critical path, see 1d).
+- k_smp_select scans 248K × W logits. Basalt's greedy row argmax is the same order of work.
+
+**Gap / what to build:**
+- **(7a)** A per-width cost table and expected-tokens maximisation. This is an acceptance/throughput gain (fewer wasted
+  rows), not ms per step: **~5-10% tok/s**, typical for this kind of policy, not measured here.
+- **(7b)** The commit off the critical path (1d).
+- **(7c)** For greedy, an argmax fused with the head (or reading only the screened top-K, 2b) instead of a separate
+  full-row select. **~0.05-0.1 ms.**
+
+## 8. Prefill
+
+**What Basalt does:**
+- **Chunks:** chosen automatically, up to 16,384 tokens on one card with all experts resident (32,768 for dequantising
+  formats). The ceiling is 8,192 when auto-fit is on (load/resident_plan.cpp:115-118). The chunk's buffers *borrow
+  expert-cache slots* when needed (serve/prompt.cpp:140-200), falling back to 1,024.
+- **Routed experts** for prompts ≥1,024 tokens use **native FP4 block-scaled tensor cores**
+  (`mma.sync...kind::mxf4nvf4.block_scale.scale_vec::4X.m16n8k64...e2m1.e2m1.f32.ue4m3`, src/prefill/fp4_dense.cu:118):
+  - Activations are quantised to NVFP4.
+  - TMA loads feed a full/empty mbarrier pipeline, with a producer warp group beside 8 consumer warps (setmaxnreg).
+  - Tiles are 128 weight rows × 256 tokens × K 128 per stage. Token tiles walk fastest, so CTAs running together share
+    a weight tile.
+  - BF16 outputs leave through swizzled shared memory and TMA stores.
+- **Dense projections:** int8 GEMM (`Gemm::I8Out`, prefill/projection.cpp) on int8 tensor cores. MMQ grouped by expert
+  is used for GGUF-format experts.
+- **GDN:** a chunked prompt kernel (src/kernels/cuda/gdn_prompt.cu). **Attention:** the f16/i8 prompt kernels
+  (gqa_prompt_*.cuh).
+- **Result:** ~12-13K tok/s at 1.8K tokens, 31-33K at 16-32K.
+
+**tierlm today:** Engine::prefill tier P (gemm.cuh) in pieces of 512 (TIERLM_Q4X_PREFILL_MAX). The mixers, router
+and n-gram run 16 columns at a time. It is not captured and works only up to QSA's budget. The released path does
+~4,400 tok/s.
+
+**Gap / what to build:**
+- **(8a)** NVFP4 × NVFP4 block-scaled MMA GEMM for experts grouped by expert, with TMA/mbarrier and 128×256 tiles.
+- **(8b)** int8 GEMM for dense layers.
+- **(8c)** 4-16K chunks that borrow expert slots.
+- **(8d)** The mixers over N columns.
+
+This is not per-step decode time, so it is not in the ranking below. For a 37K-token prompt, **~8.4 s → ~1.2-3 s**
+(estimate from Basalt's rates).
+
+---
+
+## Ranking: ms saved, biggest first
+
+Two columns: a plain step (T = 1), and a Y1 DFlash round (one ~8-wide check plus one draft). Today the round is about
+15-20 ms for the check plus ~6 ms for the draft. Basalt's round is about 6.5 ms. All figures are estimates from bytes
+and launches, not measurements.
+
+| # | Build | Step (T=1) | DFlash round (8-wide) |
+|---|---|---|---|
+| 1 | **2a** Dense W8A8 int8 tensor-core products (persistent, cp.async ring, prefetch before the PDL wait, pair launches; Q8_0 bytes used as they are; tier T default) | 1.0-1.5 | 4-7 (dp4a cost grows with every column; this is most of the check's per-column slope) |
+| 2 | **6a-6d** DFlash drafter: draft-vocab fused top-K head, tensor-core matrices, chunked ring attention, commit beside the head | — | ~5 |
+| 3 | **2c + 3a** NVFP4 experts on f16 tensor cores (cvt e2m1 into A fragments, producer/consumer mbarrier pipeline, device-built plan, persistent work-item walk), GGUF blocks unchanged | 0.2-0.4 | 1.5-3 |
+| 4 | **1a** Persistent fused hc read (norm + down/inject/up + gated mean + 8-bit rows; previous FFN add and combine folded in; L2 prefetch of the next weights) | 0.6-1.0 | 1-2 |
+| 5 | **1b + 5a** GDN mid chain as one persistent kernel | 0.3-0.6 | 0.4-0.8 |
+| 6 | **1c** Side-stream concurrency in the graph (high-priority shared expert; QSA K/V/indexer branches) | 0.2-0.4 | 0.3-0.6 |
+| 7 | **1d / 5b / 7b** GDN commit out of the check graph, lazy beside the next draft; in-place state at T = 1 | 0.1-0.2 | 0.2-0.4 |
+| 8 | **2b** Screened int8 head (bit planes, exact top-K) | 0.08-0.12 | 0.1-0.2 |
+| 9 | **4a-4c** Attention parts sized to the span, scoring skipped while selection is the identity | 0.05-0.15 (Y1) | 0.1-0.3 |
+| 10 | **7c** Greedy argmax fused with or limited to the head's top-K | 0.05 | 0.1 |
+| — | **7a** Per-width cost-table window rule | — | +5-10% tok/s (acceptance, not ms) |
+| — | **8a-8d** Prefill on FP4/int8 tensor cores, 4-16K chunks | — | time to first token 3-6× |
+
+**Sum, if all land:**
+- Step: ~6-8 ms → ~2.5-3.5 ms, Basalt's 2.6-3.2 ms.
+- Y1 round: ~21-26 ms → ~6-8 ms. At Basalt's acceptance (5-7 tokens a round on code) that is 600-1,000 tok/s
+  against today's ~150.
+
+**Order of work:** 2a, then 2c/3a, then 1a, then 6.
+- 2a and 2c are kernel-library work with no layout change. They also make the check's per-column cost almost flat,
+  which is what lets wide DFlash windows pay.
+- 1a and 1b need persistent-kernel hand-off through global counters. A wait that never ends must abort, as Basalt's
+  bounded waits plus abort word do (wait_abort.hpp); never an unbounded spin.
+- Decision this needs from the coordinator: Basalt's rule is "a token's numbers do not depend on T within one kernel
+  family", not "tier T equals tier P bit for bit". 2a, 2c and 1a need that rule.
