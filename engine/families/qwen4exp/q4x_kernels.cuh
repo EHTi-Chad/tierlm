@@ -1,0 +1,196 @@
+// qwen4exp family: the decode step's own kernels (compartment 4, N1). Everything else the step runs is line m's kernel
+// library (engine/kernels: wgemv_epi, hc, router, experts, gdn, attn). What stays here because the library has no such
+// kernel yet: the step inputs (embedding rows, 8-bit n-gram rows), the n-gram embedding block (KERNEL_LIST K2) and its
+// commit, and the copy of the core's StepArgs into the kernels' Step. On engine/kernels/kcommon.cuh (CUDA, HIP and the
+// host emulator kemu.h from one source). Every kernel takes n token columns (1..16) from device memory.
+#pragma once
+#include "../../kernels/kcommon.cuh"
+
+namespace tlm {
+namespace q4x {
+
+constexpr int WS = TLM_WS;
+constexpr int WMAX = 16;                                   // widest window (columns)
+constexpr int PLE_SL_MAX = 32;                             // n-gram convolution history rows
+
+// The step's numbers in device memory (written before each replay). The library's kernels read &n (window width),
+// pos (each token's cell) and &n_keep (the accepted count for the commits).
+struct Step {
+    int n;          // tokens in the window (1..16)
+    int pos0;       // position of the first
+    int undo;       // 1: an undoable check: leave the conversation state alone
+    int n_keep;     // commits: tokens kept (in the step: undo ? 0 : n)
+    int pos[WMAX];  // pos0 + c
+};
+
+static __device__ __forceinline__ float silu_f(float x) { return x / (1.0f + expf(-x)); }
+static __device__ __forceinline__ float sigm_f(float x) { return 1.0f / (1.0f + expf(-x)); }
+static __device__ __forceinline__ int step_n(const Step * s) { const int n = s->n; return n < 1 ? 1 : n > WMAX ? WMAX : n; }
+
+// Sum over a block of up to 1024 threads (scratch: 32 floats of shared memory). Every thread gets the sum.
+static __device__ __forceinline__ float bsum(float v, float * scratch) {
+    const int lane = threadIdx.x % WS, w = threadIdx.x / WS, nw = (blockDim.x + WS - 1) / WS;
+    v = tlm_warp_sum(v);
+    __syncthreads();
+    if (lane == 0) scratch[w] = v;
+    __syncthreads();
+    const float t = lane < nw ? scratch[lane] : 0.0f;
+    return tlm_warp_sum(t);
+}
+
+// n columns of k floats into 8-bit blocks (column c at x + c xs; out + c os). One warp a block of 32; grid-stride.
+__global__ void __launch_bounds__(128) k_quant(const float * x, int xs, int k, A8g * out, int os, const Step * st) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int n = step_n(st), per = k / 32;
+    const int lane = threadIdx.x % WS, warp = (blockIdx.x * blockDim.x + threadIdx.x) / WS, warps = gridDim.x * blockDim.x / WS;
+    for (int i = warp; i < n * per; i += warps) {
+        const int c = i / per, b = i % per;
+        a8_put(out + (int64_t) c * os + b, x[(int64_t) c * xs + 32 * b + lane]);
+    }
+}
+
+// Family mode: the core's StepArgs (and the accept step's KeepReport) into the kernels' Step (one thread)
+__global__ void k_args(Step * st, const int32_t * n_tok, const int64_t * pos0, const int32_t * undo, const int32_t * n_keep, const int32_t * unused) {
+    (void) unused;
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int n = *n_tok < 1 ? 1 : *n_tok > WMAX ? WMAX : *n_tok;
+    st->n = n;
+    st->pos0 = (int) *pos0;
+    st->undo = undo ? *undo : 0;
+    st->n_keep = n_keep ? *n_keep : (st->undo ? 0 : n);
+    for (int c = 0; c < WMAX; ++c) st->pos[c] = st->pos0 + c;
+}
+
+// ---- the residual stream's copies X [c][HC E]: start as HC copies of the token's embedding row ----
+struct EmbedP {
+    float * X;
+    const float * rows;         // [c][E] floats (made on the host) ...
+    const int32_t * tok;        // ... or token ids, the row read from the embedding tensor here
+    const uint8_t * table; int type; int64_t row_bytes; int blk, bbytes;
+    float scale;
+    int E, HC;
+    const Step * st;
+};
+__global__ void __launch_bounds__(256) k_embed(const EmbedP p) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int c = blockIdx.y;
+    if (c >= step_n(p.st)) return;
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= p.E) return;
+    float v;
+    if (p.rows) v = p.rows[(int64_t) c * p.E + i];
+    else {
+        const uint8_t * row = p.table + (int64_t) p.tok[c] * p.row_bytes;
+        v = deq(p.type, row + (int64_t) (i / p.blk) * p.bbytes, i % p.blk) * p.scale;
+    }
+    float * x = p.X + (int64_t) c * p.HC * p.E + i;
+    for (int k = 0; k < p.HC; ++k) x[(int64_t) k * p.E] = v;
+}
+
+// ---- PLE: the n-gram rows' value, gated per copy by key . query, normed, through the dilated causal convolution ----
+// One block a copy k, the window's tokens in order: first each token's gate and norm (block sums), then each channel
+// with its history in registers: taps DIL apart over [kept inputs (SL rows) | the window's inputs].
+struct PleP {
+    float * X;
+    const float * key;          // [c][HC E]
+    const float * val;          // [c][E]
+    const float * nk, * nq, * nc, * conv;
+    float * state;              // [SL][C], oldest first
+    float * g;                  // journal: the window's normed inputs [c][C]
+    int E, HC, K, DIL;
+    float eps;
+    const Step * st;
+};
+__global__ void __launch_bounds__(1024) k_ple(const PleP p) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    TLM_SHARED float scratch[32];
+    TLM_SHARED float gts[WMAX], rgs[WMAX];
+    const int k = blockIdx.x, n = step_n(p.st);
+    const int64_t C = (int64_t) p.HC * p.E, off = (int64_t) k * p.E;
+    const int SL = (p.K - 1) * p.DIL;
+    for (int c = 0; c < n; ++c) {
+        const float * key = p.key + c * C, * x = p.X + c * C;
+        float sk = 0.0f, sq = 0.0f;
+        for (int e = threadIdx.x; e < p.E; e += blockDim.x) { const float a = key[off + e], b = x[off + e]; sk += a * a; sq += b * b; }
+        sk = bsum(sk, scratch);
+        sq = bsum(sq, scratch);
+        const float rk = k_rsqrt(sk / p.E + p.eps), rq = k_rsqrt(sq / p.E + p.eps);
+        float dot = 0.0f;
+        for (int e = threadIdx.x; e < p.E; e += blockDim.x) dot += key[off + e] * rk * p.nk[off + e] * x[off + e] * rq * p.nq[off + e];
+        dot = bsum(dot, scratch) / sqrtf((float) p.E);
+        const float gt = sigm_f(dot < 0.0f ? -sqrtf(fmaxf(fabsf(dot), 1e-6f)) : sqrtf(fmaxf(fabsf(dot), 1e-6f)));
+        float sg = 0.0f;
+        for (int e = threadIdx.x; e < p.E; e += blockDim.x) { const float gv = p.val[(int64_t) c * p.E + e] * gt; sg += gv * gv; }
+        sg = bsum(sg, scratch);
+        if (threadIdx.x == 0) { gts[c] = gt; rgs[c] = k_rsqrt(sg / p.E + p.eps); }
+    }
+    __syncthreads();
+    for (int e = threadIdx.x; e < p.E; e += blockDim.x) {
+        const int64_t ch = off + e;
+        float seq[PLE_SL_MAX + WMAX];
+        for (int r = 0; r < SL; ++r) seq[r] = p.state[(int64_t) r * C + ch];
+        for (int c = 0; c < n; ++c) {
+            const float gv = p.val[(int64_t) c * p.E + e] * gts[c];
+            const float gvn = gv * rgs[c] * p.nc[ch];
+            seq[SL + c] = gvn;
+            p.g[c * C + ch] = gvn;
+            float acc = 0.0f;
+            for (int t = 0; t < p.K; ++t) acc += seq[c + t * p.DIL] * p.conv[ch * p.K + t];
+            p.X[c * C + ch] += gv + silu_f(acc);
+        }
+        if (!p.st->undo) for (int r = 0; r < SL; ++r) p.state[(int64_t) r * C + ch] = seq[n + r];
+    }
+}
+
+// After a check: the n-gram convolution's history advanced by the n_keep tokens kept (grid: channels / 256)
+__global__ void __launch_bounds__(256) k_plecommit(float * state, const float * g, int C, int SL, const Step * st) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int nk = st->n_keep;
+    const int r = blockIdx.x * 256 + threadIdx.x;
+    if (nk <= 0 || r >= C) return;
+    float seq[PLE_SL_MAX + WMAX];
+    for (int k = 0; k < SL; ++k) seq[k] = state[(int64_t) k * C + r];
+    for (int t = 0; t < nk; ++t) seq[SL + t] = g[(int64_t) t * C + r];
+    for (int k = 0; k < SL; ++k) state[(int64_t) k * C + r] = seq[nk + k];
+}
+
+// A shared expert whose weights aren't the routed experts' type (the library's 9th expert slot reads one type):
+// silu(gate) x up x sigmoid(its gate) as 8-bit blocks, for its down product's WE_INJECT. (The gate's sigmoid is folded
+// in before the rounding: an 8-bit block is scale-free, so this equals scaling the product afterwards.)
+__global__ void __launch_bounds__(128) k_swiglu_quant(const float * g, const float * u, int F, const float * sg, A8g * out, const Step * st) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int n = step_n(st), per = F / 32;
+    const int lane = threadIdx.x % WS, warp = (blockIdx.x * blockDim.x + threadIdx.x) / WS, warps = gridDim.x * blockDim.x / WS;
+    for (int i = warp; i < n * per; i += warps) {
+        const int c = i / per, b = i % per;
+        const int64_t at = (int64_t) c * F + 32 * b + lane;
+        a8_put(out + (int64_t) c * per + b, silu_f(g[at]) * u[at] * (sg ? sigm_f(sg[c]) : 1.0f));
+    }
+}
+// (traced steps) a block output y [c][E] added to every copy: X[c][k] += y inj[c][k]
+// (y2: the shared expert's output when it ran apart, added into y first so the trace point is the whole block's)
+__global__ void __launch_bounds__(256) k_add_inject(float * X, float * y, const float * y2, const float * inj, int E, int HC, const Step * st) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int c = blockIdx.y, i = blockIdx.x * 256 + threadIdx.x;
+    if (c >= step_n(st) || i >= E) return;
+    const float v = y[(int64_t) c * E + i] + (y2 ? y2[(int64_t) c * E + i] : 0.0f);
+    y[(int64_t) c * E + i] = v;
+    for (int k = 0; k < HC; ++k) X[((int64_t) c * HC + k) * E + i] += v * inj[c * HC + k];
+}
+
+// n-gram convolution taps kept in 16 bits: F32 copies at bind time
+template <int T>
+__global__ void k_to_f32(const uint8_t * src, float * dst, int64_t n) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) dst[i] = (T == T_F16 ? h2f_d(ld16(src + 2 * i)) : bf2f(ld16(src + 2 * i)));
+}
+
+} // namespace q4x
+} // namespace tlm

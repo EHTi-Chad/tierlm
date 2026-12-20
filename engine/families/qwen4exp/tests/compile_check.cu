@@ -1,0 +1,10 @@
+// Compile check of the qwen4exp family's own kernels (q4x_kernels.cuh) for the CUDA targets (clang CUDA mode + CUDA 12.8
+// ptxas) and the HIP ones (clang -x hip with engine/kernels' shim). Device code only; line m's kernels, which the engine
+// also runs, have their own check (engine/kernels: check-cuda, check-hip). See ../Makefile.
+#include "../q4x_kernels.cuh"
+namespace tlm {
+namespace q4x {
+template __global__ void k_to_f32<T_F16>(const uint8_t *, float *, int64_t);
+template __global__ void k_to_f32<T_BF16>(const uint8_t *, float *, int64_t);
+} // namespace q4x
+} // namespace tlm
