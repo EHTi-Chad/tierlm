@@ -84,7 +84,8 @@ endif()
 
 # The new Qwen4 step (engine/families/qwen4exp, compartment 4): ggml-free, one source for CUDA and HIP. With it,
 # TIERLM_ENGINE=2 at run time sends the reply steps, guess checks and short windows the token engine took to the new
-# step; TIERLM_ENGINE unset, 0 or 1 is unchanged. CUDA builds only for now (HIP: engine/families/qwen4exp/CMAKE_CHANGES.md).
+# step; TIERLM_ENGINE unset, 0 or 1 is unchanged. CUDA builds (TIERLM_CUDA) and ROCm builds (GGML_HIP=ON, ggml's AMD
+# engine in this build: Linux, or scripts\build-rocm-engine.bat on Windows); a build with neither leaves it out.
 option(TIERLM_Q4X_ENGINE "Build the new ggml-free Qwen4 step (TIERLM_ENGINE=2 at run time)" OFF)
 if(TIERLM_Q4X_ENGINE AND TIERLM_CUDA)
   enable_language(CUDA)
@@ -100,6 +101,40 @@ if(TIERLM_Q4X_ENGINE AND TIERLM_CUDA)
   target_link_libraries(tierlm_core PRIVATE tlm_qwen4exp)
   target_compile_definitions(tierlm_core PRIVATE TIERLM_Q4X_ENGINE=1)
   target_include_directories(tierlm_core PRIVATE engine)
+elseif(TIERLM_Q4X_ENGINE AND GGML_HIP)
+  # AMD: the same source as HIP, for RDNA3 (RX 7700-7900: gfx1100-1102) and RDNA4 (RX 9060/9070: gfx1200/1201), the
+  # cards rebuild/plan/PLAN.md targets; ggml's own AMD engine keeps its wider list (AMDGPU_TARGETS / GPU_TARGETS).
+  # Wave32 (engine/gpu.h's TLM_WS), f32 denormals kept (the device sampler needs them), no fast-math.
+  set(TIERLM_Q4X_HIP_ARCHS "gfx1100;gfx1101;gfx1102;gfx1200;gfx1201" CACHE STRING "AMD targets of the new Qwen4 step")
+  # Targets that only link HIP code (tierlm_core and the programs, through tlm_qwen4exp) need an architecture list
+  # too: ggml's (AMDGPU_TARGETS / GPU_TARGETS) when given, else the step's. None comes from the build machine's card.
+  if(NOT CMAKE_HIP_ARCHITECTURES)
+    if(GPU_TARGETS)
+      set(CMAKE_HIP_ARCHITECTURES ${GPU_TARGETS})
+    elseif(AMDGPU_TARGETS)
+      set(CMAKE_HIP_ARCHITECTURES ${AMDGPU_TARGETS})
+    else()
+      set(CMAKE_HIP_ARCHITECTURES ${TIERLM_Q4X_HIP_ARCHS})
+    endif()
+  endif()
+  enable_language(HIP)
+  set_property(TARGET tierlm_core PROPERTY HIP_ARCHITECTURES ${CMAKE_HIP_ARCHITECTURES})
+  find_package(hip REQUIRED)
+  add_library(tlm_qwen4exp STATIC engine/families/qwen4exp/q4x_engine.cu engine/families/qwen4exp/family.cpp)
+  set_source_files_properties(engine/families/qwen4exp/q4x_engine.cu PROPERTIES LANGUAGE HIP)
+  target_include_directories(tlm_qwen4exp PUBLIC engine engine/include)
+  target_compile_features(tlm_qwen4exp PUBLIC cxx_std_17)
+  set_property(TARGET tlm_qwen4exp PROPERTY HIP_ARCHITECTURES ${TIERLM_Q4X_HIP_ARCHS})
+  set_property(TARGET tlm_qwen4exp PROPERTY HIP_STANDARD 17)
+  target_compile_definitions(tlm_qwen4exp PRIVATE TLM_HIP=1)
+  target_compile_options(tlm_qwen4exp PRIVATE
+    $<$<COMPILE_LANGUAGE:HIP>:-O3 -mno-wavefrontsize64 -fno-gpu-flush-denormals-to-zero -fno-fast-math -Wno-unused-result>)
+  target_link_libraries(tlm_qwen4exp PUBLIC hip::host)
+  target_link_libraries(tierlm_core PRIVATE tlm_qwen4exp)
+  target_compile_definitions(tierlm_core PRIVATE TIERLM_Q4X_ENGINE=1)
+  target_include_directories(tierlm_core PRIVATE engine)
+elseif(TIERLM_Q4X_ENGINE)
+  message(STATUS "TIERLM_Q4X_ENGINE: needs a CUDA (TIERLM_CUDA) or ROCm (GGML_HIP) build; left out")
 endif()
 
 # The new ggml-free engine (engine/, rebuild/plan/PLAN.md): the static library tlm_engine and its tests (ctest), and
