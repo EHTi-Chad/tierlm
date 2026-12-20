@@ -288,7 +288,7 @@ bool Model::engine_make() {
     if (!cuda_like(bn)) return no(std::string("not a CUDA or ROCm card (") + bn + ")");
     }
 #if defined(TIERLM_Q4X_ENGINE)
-    const bool ramx_ok = engine_v2() && !env_off("TIERLM_Q4X_RAMX");   // (the new step takes experts in RAM)
+    const bool ramx_ok = tlm_v2_ && !env_off("TIERLM_Q4X_RAMX");   // (the new step takes experts in RAM)
     q4x_ramx.clear();
 #else
     const bool ramx_ok = false;
@@ -594,7 +594,7 @@ bool Model::engine_takes_windows() {
 
 bool Model::engine_takes_prompts() {
 #if defined(TIERLM_Q4X_ENGINE)
-    return tlm_prefill_ || (engine_v2() && !tlm_tried_ && std::getenv("TIERLM_Q4X_PREFILL") && std::getenv("TIERLM_Q4X_PREFILL")[0] == '1');
+    return tlm_prefill_ || (tlm_v2_ && !tlm_tried_ && std::getenv("TIERLM_Q4X_PREFILL") && std::getenv("TIERLM_Q4X_PREFILL")[0] == '1');
 #else
     return false;
 #endif
@@ -609,7 +609,7 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
     if (tlm_window_ && (n_tok >= 2 || snapshots > 1 || want_hidden) && n_tok <= 16 && seq == 0 && cell == pos && !image && !groups && n_logits <= n_tok)
         return engine_window(ids, n_tok, pos, snapshots, n_logits, want_hidden, res);
 #if defined(TIERLM_Q4X_ENGINE)
-    if (n_tok > 16 && !tlm_ && !tlm_tried_ && engine_v2() && std::getenv("TIERLM_Q4X_PREFILL") && std::getenv("TIERLM_Q4X_PREFILL")[0] == '1') engine_make();
+    if (n_tok > 16 && !tlm_ && !tlm_tried_ && tlm_v2_ && std::getenv("TIERLM_Q4X_PREFILL") && std::getenv("TIERLM_Q4X_PREFILL")[0] == '1') engine_make();
 #endif
     if (tlm_prefill_ && n_tok > 16 && snapshots <= 1 && seq == 0 && cell == pos && !image && !groups && tlm_prefill_ok_(tlm_, n_tok, pos, std::max(1, n_logits)))
         return engine_window(ids, n_tok, pos, 1, n_logits, want_hidden, res);   // (TIERLM_Q4X_PREFILL=1: the prompt at once)
