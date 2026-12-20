@@ -79,3 +79,10 @@
 - Tiny flashnext/nemochonk widened to head size 16 so the CUDA kernel gets tested.
 - Real finding: tierlm's single-conversation and --parallel paths break an exact tie in the QSA indexer differently. Low impact, but should be one rule.
 - qwen35 GPU "normal"-mode bug not pinned: next PC run with `families.py --only tiny_qwen35 --env TIERLM_FAM_DIAG=1 TIERLM_TIMING=1` (gdn_diag.py); empty CPU-device outputs: exit_probe.py.
+
+## w5-ramx (c0fa0ab): experts in RAM, GPU side (engine/kernels/mailbox.cuh, engine/core/expert_home.*)
+- mailbox_emu 43/43 in host emulation with the real CPU worker; split == all-on-card bit for bit on exact weights; 2.8e-7 relative on random weights; deterministic across widths.
+- Wiring into the Qwen4 family: engine/kernels/MAILBOX_INTEGRATION.md (one commit, for the family's owner, after DFlash 2).
+- engine/cpu changed: per-pick answers + rows_same; AVX-512 multi-token groups lose the 512-bit gain for width-independence: measure on the 9950X3D.
+- experts.cuh: 2-line change would avoid one extra shared-expert read for RAM picks.
+- Contracts: ExpertPart::scale is in slot order (core.h says by expert id); HIP needs coherent mapped memory for the mailbox.
