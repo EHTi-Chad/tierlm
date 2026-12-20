@@ -236,7 +236,7 @@ __global__ void __launch_bounds__(1024) k_pick_last(const float * logits, int st
     tlm_pdl_trigger();
     TLM_SHARED float bv[32];
     TLM_SHARED int bi[32];
-    TLM_SHARED double sd[32];
+    TLM_SHARED double sd[1024];
     const float * l = logits + (int64_t) (step_n(st) - 1) * stride;
     float best = -INFINITY; int at = 0x7fffffff;
     for (int i = threadIdx.x; i < V; i += blockDim.x) if (l[i] > best) { best = l[i]; at = i; }
@@ -253,15 +253,12 @@ __global__ void __launch_bounds__(1024) k_pick_last(const float * logits, int st
     __syncthreads();
     const float mx = bv[0];
     double s = 0.0;
-    for (int i = threadIdx.x; i < V; i += blockDim.x) if (l[i] > mx - 20.0f) s += exp((double) (l[i] - mx));
-    if (lane == 0) sd[w] = 0.0;
-    __syncthreads();
-    for (int o = WS / 2; o > 0; o >>= 1) s += tlm_shfl_xor(s, o);
-    if (lane == 0) sd[w] = s;
+    for (int i = threadIdx.x; i < V; i += blockDim.x) if (l[i] > mx - 20.0f) s += (double) expf(l[i] - mx);
+    sd[threadIdx.x] = s;                                   // (doubles summed in thread order by one thread: once a guess)
     __syncthreads();
     if (threadIdx.x == 0) {
         double t = 0.0;
-        for (int j = 0; j < nw; ++j) t += sd[j];
+        for (int j = 0; j < (int) blockDim.x; ++j) t += sd[j];
         *tok = bi[0];
         *prob = (float) (1.0 / t);
     }
