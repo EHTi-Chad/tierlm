@@ -59,24 +59,48 @@ struct ExpDownArgs {
 };
 static __device__ __host__ __forceinline__ int exp_act_fb(int F, int act_stride) { return act_stride ? act_stride : F / 32; }
 
-// The block's group: thread 0 finds it; every thread reads it from shared memory after the barrier.
-// Returns the expert (-1: the shared expert) and m pairs (token, pick); m = 0: nothing for this block.
+static __device__ __forceinline__ int exp_popc(uint64_t v) {
+#if defined(__clang__) || defined(TLM_HOST_EMU)
+    return __builtin_popcountll(v);
+#else
+    return __popcll(v);
+#endif
+}
+// The block's group: warp 0 finds it (32 picks a step, ballots); every thread reads it from shared memory after the
+// barrier. Returns the expert (-1: the shared expert) and m pairs (token, pick); m = 0: nothing for this block.
+// The same group as a scan in (token, pick) order: the slot's pair is the first naming its expert, then every pair from
+// the slot on naming it, in order (at most kWinMax). The warp only spreads the scan over lanes: one coalesced read of the
+// picks instead of up to 2 n topk dependent reads by one thread.
 static __device__ __forceinline__ void exp_group(const int * sel, int topk, int nmax, int n, int slot, int & e_out, int & m_out,
                                                  int * tl, int * jl) {
     TLM_SHARED int s_e, s_m;
-    if (threadIdx.x == 0) {
+    if ((int) threadIdx.x < TLM_WS) {
+        const int lane = (int) threadIdx.x, N = n * topk;
         int m = 0, e = -1;
         if (slot == nmax * topk) {                              // the shared expert: every token
-            for (int c = 0; c < n; ++c) { tl[m] = c; jl[m] = topk; ++m; }
-        } else if (slot < n * topk && sel[slot] >= -1) {     // (sel < -1: a pick run elsewhere, nothing here)
+            if (lane < n) { tl[lane] = lane; jl[lane] = topk; }
+            if (n > TLM_WS)
+                for (int c = lane + TLM_WS; c < n; c += TLM_WS) { tl[c] = c; jl[c] = topk; }
+            m = n;
+        } else if (slot < N && sel[slot] >= -1) {            // (sel < -1: a pick run elsewhere, nothing here)
             e = sel[slot];
             bool first = true;
-            for (int i = 0; i < slot; ++i) if (sel[i] == e) { first = false; break; }
+            for (int i0 = 0; i0 < slot && first; i0 += TLM_WS) {
+                const int i = i0 + lane;
+                first = tlm_ballot(i < slot && sel[i] == e) == 0;
+            }
             if (first)
-                for (int i = slot; i < n * topk && m < kWinMax; ++i)
-                    if (sel[i] == e) { tl[m] = i / topk; jl[m] = i % topk; ++m; }
+                for (int i0 = slot; i0 < N && m < kWinMax; i0 += TLM_WS) {
+                    const int i = i0 + lane;
+                    const bool hit = i < N && sel[i] == e;
+                    const uint64_t b = tlm_ballot(hit);
+                    const int at = m + exp_popc(b & ((1ull << lane) - 1ull));
+                    if (hit && at < kWinMax) { tl[at] = i / topk; jl[at] = i % topk; }
+                    m += exp_popc(b);
+                    if (m > kWinMax) m = kWinMax;
+                }
         }
-        s_e = e; s_m = m;
+        if (lane == 0) { s_e = e; s_m = m; }
     }
     __syncthreads();
     e_out = s_e; m_out = s_m;
