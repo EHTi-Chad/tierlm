@@ -1,0 +1,9 @@
+# Candidates the gate measures against the baseline (the current default path, always measured first).
+# One a line:   name | VAR=value VAR2=value | note
+# The variables are set for every tierlm run of that candidate. Lines starting with # are left out.
+# Examples from today's switches (src/model.cpp, third_party/ggml); remove the # to measure one:
+# ggml-graph   | TIERLM_ENGINE=0        | replies by ggml's graph instead of tierlm's token engine
+# tq8          | GGML_CUDA_TQ8=1        | tierlm's own Q8_0 product kernel (docs/ENGINE_PLAN.md: not faster on Dec 19)
+# bf16-kept    | TIERLM_BF16_Q8=0       | BF16 product weights kept as BF16 (more accurate, about 2 GB more read a word)
+# no-kv-grow   | TIERLM_KV_GROW=0       | the whole context reserved at load, as before
+# no-lend      | TIERLM_LEND_VRAM=0     | no VRAM lent to experts
