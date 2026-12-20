@@ -8,9 +8,17 @@
 // Used when the step is a plain reply word: one token, one conversation, nothing to undo, no hidden state asked for,
 // no images, every weight of the model on one card (no experts in RAM, no split layers) and a 16-bit cache. Anything
 // else runs ggml's graph as before.
+//
+// TIERLM_ENGINE=2 (builds with TIERLM_Q4X_ENGINE, see engine/families/qwen4exp/CMAKE_CHANGES.md): the same steps run
+// the ggml-free port of that engine (engine/families/qwen4exp) instead, through the same four entry points; any other
+// value, or a build without it, is unchanged.
 #include <set>
 #include "model.h"
 #include "ggml-tlm.h"
+#if defined(TIERLM_Q4X_ENGINE)
+#include <memory>
+#include "families/qwen4exp/q4x.h"
+#endif
 
 #include <cmath>
 #include <cstdio>
@@ -51,6 +59,76 @@ ggml_tlm_exp exps(const ggml_tensor* t) {
     return m;
 }
 const float* f32p(const ggml_tensor* t) { return t && t->type == GGML_TYPE_F32 ? (const float*)t->data : nullptr; }
+
+#if defined(TIERLM_Q4X_ENGINE)
+// ---- TIERLM_ENGINE=2: the ggml-free qwen4exp step behind the token engine's entry points ----
+bool engine_v2() { const char* e = std::getenv("TIERLM_ENGINE"); return e && std::strcmp(e, "2") == 0; }
+bool env_off(const char* k) { const char* e = std::getenv(k); return e && e[0] == '0'; }
+tlm::q4x::Mat q4m(const ggml_tlm_mat& a) {
+    tlm::q4x::Mat w; w.data = a.data; w.type = a.type; w.ne0 = a.ne0; w.ne1 = a.ne1; w.nb1 = a.nb1; return w;
+}
+tlm::q4x::Mat q4m(const ggml_tlm_exp& a) {
+    tlm::q4x::Mat w; w.data = a.data; w.type = a.type; w.ne0 = a.ne0; w.ne1 = a.ne1; w.ne2 = a.ne2; w.nb1 = a.nb1; w.nb2 = a.nb2; return w;
+}
+tlm::q4x::Mixer q4mix(const ggml_tlm_mixer& x) {
+    tlm::q4x::Mixer o; o.norm = x.norm; o.di = q4m(x.di); o.down = q4m(x.down); o.inj = q4m(x.inj); o.up = q4m(x.up); return o;
+}
+struct Q4xBox { std::unique_ptr<tlm::q4x::Engine> e; std::string err; };
+void* q4x_create(int dev, const void* gm, char* err, size_t err_len) {
+    const ggml_tlm_model& g = *(const ggml_tlm_model*)gm;
+    tlm::q4x::Model m;
+    m.n_layer = g.n_layer; m.n_embd = g.n_embd; m.hc = g.hc; m.hc_rank = g.hc_rank; m.rms_eps = g.rms_eps; m.hc_prescaled = g.hc_prescaled != 0;
+    m.ssm_state = g.ssm_state; m.ssm_k_heads = g.ssm_k_heads; m.ssm_v_heads = g.ssm_v_heads; m.ssm_conv = g.ssm_conv;
+    m.dn_sigmoid_gate = g.dn_sigmoid_gate != 0;
+    m.n_head = g.n_head; m.n_head_kv = g.n_head_kv; m.head_dim = g.head_dim; m.n_rot = g.n_rot;
+    m.rope_base = g.rope_base; m.rope_scale = g.rope_scale; m.rope_attn_factor = g.rope_attn_factor; m.kq_scale = g.kq_scale;
+    m.qsa_heads = g.qsa_heads; m.qsa_dim = g.qsa_dim; m.qsa_budget = g.qsa_budget; m.n_qsa = g.n_qsa; m.ctx = g.ctx;
+    m.n_expert = g.n_expert; m.n_expert_used = g.n_expert_used; m.n_ff_exp = g.n_ff_exp; m.n_ff_shexp = g.n_ff_shexp;
+    m.expert_renorm = g.expert_renorm != 0; m.expert_scale = g.expert_scale != 0.0f ? g.expert_scale : 1.0f;
+    m.ple_dim = g.ple_dim; m.ple_heads = g.ple_heads; m.ple_kernel = g.ple_kernel; m.ple_dil = g.ple_dil;
+    m.n_vocab = g.n_vocab;
+    m.out.norm = g.out_norm; m.out.down = q4m(g.out_down); m.out.up = q4m(g.out_up);
+    m.head = q4m(g.head);
+    m.layers.resize((size_t)g.n_layer);
+    for (int i = 0; i < g.n_layer; ++i) {
+        const ggml_tlm_layer& a = g.layers[i];
+        tlm::q4x::Layer& L = m.layers[(size_t)i];
+        L.kind = a.kind == GGML_TLM_DELTANET ? tlm::q4x::DELTANET : tlm::q4x::ATTENTION;
+        L.mix_attn = q4mix(a.mix_attn); L.mix_ffn = q4mix(a.mix_ffn);
+        L.qkvz = q4m(a.qkvz); L.qkv = q4m(a.qkv); L.z = q4m(a.z); L.ba = q4m(a.ba); L.beta = q4m(a.beta); L.alpha = q4m(a.alpha);
+        L.ssm_out = q4m(a.ssm_out);
+        L.conv_w = a.conv_w; L.dt = a.dt; L.a = a.a; L.ssm_norm = a.ssm_norm; L.conv_state = a.conv_state; L.ssm_state = a.ssm_state;
+        L.wq = q4m(a.wq); L.wk = q4m(a.wk); L.wv = q4m(a.wv); L.wo = q4m(a.wo); L.q_norm = a.q_norm; L.k_norm = a.k_norm;
+        L.k_cache = a.k_cache; L.v_cache = a.v_cache; L.k_row = a.k_row; L.v_row = a.v_row;
+        L.idx_q = q4m(a.idx_q); L.idx_k = q4m(a.idx_k); L.idx_q_norm = a.idx_q_norm; L.idx_k_norm = a.idx_k_norm; L.kc = a.kc;
+        L.qsa_ratio = a.qsa_ratio; L.qsa_slot = a.qsa_slot;
+        L.router = q4m(a.router); L.gate_up = q4m(a.gate_up); L.gate = q4m(a.gate); L.up = q4m(a.up); L.down = q4m(a.down);
+        L.sc_gu = a.sc_gu; L.sc_gate = a.sc_gate; L.sc_up = a.sc_up; L.sc_down = a.sc_down;
+        L.gate_s = q4m(a.gate_s); L.up_s = q4m(a.up_s); L.down_s = q4m(a.down_s); L.gate_inp_s = q4m(a.gate_inp_s);
+        L.ple_key = q4m(a.ple_key); L.ple_value = q4m(a.ple_value);
+        L.ple_norm_key = a.ple_norm_key; L.ple_norm_query = a.ple_norm_query; L.ple_norm_conv = a.ple_norm_conv;
+        L.ple_conv = a.ple_conv; L.ple_conv_raw = a.ple_conv_raw; L.ple_conv_type = a.ple_conv_type; L.ple_state = a.ple_state;
+    }
+    tlm::q4x::Options o;
+    o.device = dev;
+    o.graphs = !env_off("TIERLM_ENGINE_GRAPH");
+    o.pdl = !env_off("TIERLM_ENGINE_PDL");
+    o.trace = std::getenv("TIERLM_ENGINE_TRACE") != nullptr;
+    o.graph_hash = std::getenv("TIERLM_GRAPH_HASH") && std::strcmp(std::getenv("TIERLM_GRAPH_HASH"), "0") != 0;
+    std::string why;
+    tlm::q4x::Engine* e = tlm::q4x::Engine::create(m, o, why);
+    if (!e) { if (err && err_len) std::snprintf(err, err_len, "%s", why.c_str()); return nullptr; }
+    auto* b = new Q4xBox();
+    b->e.reset(e);
+    return b;
+}
+int q4x_step(void* p, const float* embd, const float* ple, int pos, float* logits, float* idx) {
+    auto* b = (Q4xBox*)p;
+    return b->e->step(1, pos, embd, nullptr, ple, false, logits, idx);
+}
+const char* q4x_error(void* p) { return ((Q4xBox*)p)->e->error().c_str(); }
+void q4x_free(void* p) { delete (Q4xBox*)p; }
+#endif
 }
 
 // Makes the engine for this model, or says (once) why it can't be used. True: made.
@@ -73,11 +151,17 @@ bool Model::engine_make() {
     if (kv_stream_ || swa_R_ || n_seq_max() != 1) return no("this context memory layout");
     if (rope_freqs_ || !hp.rope_ff.empty()) return no("scaled rotary positions");
     if (hp.mla || hp.mamba || hp.nemochonk || hp.dsv4 || hp.ink || hp.mhc) return no("this architecture");
+#if defined(TIERLM_Q4X_ENGINE)
+    const bool v2 = engine_v2();
+    if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; } else
+#endif
+    {
     ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(gpus_[0]));
     tlm_create_ = (void* (*)(int, const void*, char*, size_t))ggml_backend_reg_get_proc_address(reg, "ggml_tlm_create");
     tlm_step_ = (int (*)(void*, const float*, const float*, int, float*, float*))ggml_backend_reg_get_proc_address(reg, "ggml_tlm_step");
     tlm_err_ = (const char* (*)(void*))ggml_backend_reg_get_proc_address(reg, "ggml_tlm_error");
     tlm_free_ = (void (*)(void*))ggml_backend_reg_get_proc_address(reg, "ggml_tlm_free");
+    }
     if (!tlm_create_ || !tlm_step_ || !tlm_err_ || !tlm_free_) return no("this build's GPU engine has no token engine");
 
     ggml_tlm_model m{};
@@ -191,6 +275,10 @@ bool Model::engine_make() {
     tlm_idx_.assign((size_t)std::max(1, m.n_qsa * m.qsa_dim), 0.0f);
     tlm_embd_.assign((size_t)hp.n_embd, 0.0f);
     tlm_ple_.assign((size_t)std::max(1, m.ple_heads * m.ple_dim), 0.0f);
+#if defined(TIERLM_Q4X_ENGINE)
+    if (v2) std::fprintf(stderr, "engine: replies run the ggml-free qwen4exp step (TIERLM_ENGINE=2; %d layers on %s)\n", hp.n_layer, dn);
+    else
+#endif
     std::fprintf(stderr, "engine: replies run tierlm's token engine (%d layers on %s)\n", hp.n_layer, dn);
     return true;
 }

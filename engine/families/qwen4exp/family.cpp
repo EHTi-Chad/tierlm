@@ -16,6 +16,7 @@
 #include "quant.h"
 
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -236,6 +237,8 @@ public:
         o.scratch = core.scratch().decode(kWidestWindow);
         o.dev_n_tok = &io.args->n_tok; o.dev_pos0 = &io.args->pos0; o.dev_undo = &io.args->undo; o.dev_n_keep = keep_dev;
         o.dev_tokens = io.tokens; o.dev_logits = io.logits; o.vocab_stride = io.vocab_stride; o.dev_ple_rows = ple_dev;
+        // check G from the engine's own recording until the core's GraphCache prints its fingerprints
+        o.graph_hash = std::getenv("TIERLM_GRAPH_HASH") && std::strcmp(std::getenv("TIERLM_GRAPH_HASH"), "0") != 0;
         std::string err;
         eng.reset(Engine::create(m, o, err));
         if (!eng) return Status::no(Code::NotSupported, err);
@@ -332,6 +335,9 @@ public:
         return eng->record(width, &td) == 0 ? Status::good() : Status::no(Code::DeviceError, eng->error());
     }
 
+    const Model & bound_model() const { return model; }
+    const float * staged_ple_rows() const { return (const float *) ple_stage; }
+
 private:
     Hp hp;
     Core * c = nullptr;
@@ -373,6 +379,10 @@ private:
 std::unique_ptr<Family> make_qwen4exp() { return std::unique_ptr<Family>(new Qwen4Family()); }
 
 } // namespace
+
+// Test hooks (emu_test's standalone-mode run): the Model a bound family made, the n-gram rows its last before_step staged
+const Model * qwen4exp_bound_model(const Family * f) { auto * q = dynamic_cast<const Qwen4Family *>(f); return q ? &q->bound_model() : nullptr; }
+const float * qwen4exp_staged_ple(const Family * f) { auto * q = dynamic_cast<const Qwen4Family *>(f); return q ? q->staged_ple_rows() : nullptr; }
 
 // Registered when this object file is linked in (the integrator links it whole: CMAKE_CHANGES.md)
 static FamilyEntry qwen4exp_entry("qwen4exp", &make_qwen4exp);

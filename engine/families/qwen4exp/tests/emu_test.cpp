@@ -22,7 +22,11 @@
 #include <string>
 #include <vector>
 
-namespace tlm { namespace q4x { extern int qwen4exp_family_linked; } }
+namespace tlm { namespace q4x {
+extern int qwen4exp_family_linked;
+const Model * qwen4exp_bound_model(const Family * f);
+const float * qwen4exp_staged_ple(const Family * f);
+} }
 
 using namespace tlm;
 
@@ -209,6 +213,16 @@ int main(int argc, char ** argv) {
     }
     const std::vector<float> ex_eng = read_f32(dir + "/expect_engine.bin"), ex_mod = read_f32(dir + "/expect_model.bin");
 
+    if (std::getenv("Q4X_ONLY_B")) {                       // (check G: untraced recordings only, every width once)
+        Run B;
+        if (!B.open(dir + "/tiny.gguf")) return 1;
+        for (const StepDef & s : steps) {
+            if (!B.window(s.pos0, s.toks, s.undo != 0, nullptr, nullptr)) return 1;
+            if (s.undo) B.fam->accept(0, (int) s.toks.size(), s.keep);
+        }
+        std::printf("emu_test: run B only (%zu steps)\n", steps.size());
+        return 0;
+    }
     Run A;
     if (!A.open(dir + "/tiny.gguf")) return 1;
     std::vector<TracePoint> tp;
@@ -226,6 +240,7 @@ int main(int argc, char ** argv) {
     std::map<std::string, double> worst_eng, worst_mod;
     std::map<int, double> worst_w;                         // logits by window width
     std::vector<std::vector<float>> kept_logits;           // (for 2.) the kept tokens' logits, in order
+    std::vector<float> A_logits;                           // (for 3.) every token's logits, in order
     size_t r = 0;
     std::FILE * dump = std::getenv("Q4X_DUMP") ? std::fopen(std::getenv("Q4X_DUMP"), "wb") : nullptr;
     std::FILE * sdump = std::getenv("Q4X_DUMP_STATE") ? std::fopen(std::getenv("Q4X_DUMP_STATE"), "wb") : nullptr;
@@ -257,6 +272,7 @@ int main(int argc, char ** argv) {
             worst_mod["logits"] = std::fmax(worst_mod["logits"], rel(lg, wm + (size_t) NP * E, V));
             worst_w[n] = std::fmax(worst_w[n], de);
             if (c < s.keep) kept_logits.emplace_back(lg, lg + V);
+            A_logits.insert(A_logits.end(), lg, lg + V);
         }
         if (s.undo) A.fam->accept(0, n, s.keep);
     }
@@ -280,7 +296,8 @@ int main(int argc, char ** argv) {
     std::printf("\n  limits (logits): engine-shaped %.0e, model %.0e\n", tol_eng, tol_mod);
 
     // ---- 2. widths don't change numbers: the kept tokens one at a time, untraced ----
-    if (std::getenv("Q4X_SKIP_B")) { std::printf("%s\n", ok ? "emu_test: all ok (run B skipped)" : "emu_test: FAILED"); return ok ? 0 : 1; }
+    if (std::getenv("Q4X_SKIP_B") && std::getenv("Q4X_SKIP_C")) { std::printf("%s\n", ok ? "emu_test: all ok (run B skipped)" : "emu_test: FAILED"); return ok ? 0 : 1; }
+    if (!std::getenv("Q4X_SKIP_B")) {
     Run B;
     if (!B.open(dir + "/tiny.gguf")) return 1;
     size_t k = 0, same = 0, total = 0;
@@ -299,6 +316,37 @@ int main(int argc, char ** argv) {
     ok &= bit;
     std::printf("widths 2-16 against one token at a time (kept tokens, state carried through checks and accepts): %zu/%zu "
                 "bit-identical%s -> %s\n", same, total, bit ? "" : (" (worst " + std::to_string(worst_b) + ")").c_str(), bit ? "ok" : "FAIL");
+    }
+    // ---- 3. standalone mode (what TIERLM_ENGINE=2 uses): its own working memory, inputs copied from pinned host
+    // memory, logits copied back, step() / accept(): the same logits bit for bit as the family run ----
+    if (!std::getenv("Q4X_SKIP_C")) {
+        Run C;
+        if (!C.open(dir + "/tiny.gguf")) return 1;
+        q4x::Model m = *q4x::qwen4exp_bound_model(C.fam.get());
+        q4x::Options o;
+        std::string why;
+        std::unique_ptr<q4x::Engine> eng(q4x::Engine::create(m, o, why));
+        if (!eng) { std::printf("standalone create: %s\n", why.c_str()); return 1; }
+        std::vector<float> lg((size_t) kWidestWindow * V);
+        size_t rr = 0, eq = 0, all = 0;
+        for (const StepDef & s : steps) {
+            const int n = (int) s.toks.size();
+            StepInfo si; si.seq = 0; si.pos0 = s.pos0; si.n_tok = n; si.tokens = s.toks.data(); si.undoable = s.undo != 0;
+            if (!C.fam->before_step(si).ok()) return 1;     // (only to make the n-gram rows)
+            if (eng->step(n, s.pos0, nullptr, s.toks.data(), q4x::qwen4exp_staged_ple(C.fam.get()), s.undo != 0, lg.data(), nullptr)) {
+                std::printf("standalone step: %s\n", eng->error().c_str()); return 1;
+            }
+            for (int c = 0; c < n; ++c, ++rr) {
+                ++all;
+                const float * want = A_logits.data() + rr * (size_t) V;
+                eq += std::memcmp(lg.data() + (size_t) c * V, want, (size_t) V * 4) == 0;
+            }
+            if (s.undo && eng->accept(s.keep)) { std::printf("standalone accept: %s\n", eng->error().c_str()); return 1; }
+        }
+        const bool sb = eq == all;
+        ok &= sb;
+        std::printf("standalone mode (step/accept, own memory) against the family run: %zu/%zu logits rows bit-identical -> %s\n", eq, all, sb ? "ok" : "FAIL");
+    }
     std::printf("%s\n", ok ? "emu_test: all ok" : "emu_test: FAILED");
     return ok ? 0 : 1;
 }

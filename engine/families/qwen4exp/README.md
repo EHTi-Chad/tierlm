@@ -1,0 +1,97 @@
+# engine/families/qwen4exp: the Qwen4 decode step, ggml-free (compartment 4, N1; wave 3 line h)
+
+The ggml fork's token engine (src/ggml-cuda/tlm-engine.cu at 16cc67d8, ~1,700 lines, one graph a token) ported onto the
+engine's own primitives, with windows of 1-16 tokens.
+
+| File | What |
+|---|---|
+| q4x.h | plain C++ API: `Model` (weights, caches, settings as device addresses and GGUF type numbers), `Engine` (standalone and family modes) |
+| q4x_kernels.cuh | every kernel, on engine/gpu.h, wdot.cuh (`Dq`, `A8g`, `dq_dot`) and quant.h (`deq`); CUDA, HIP and the host emulator from one source |
+| q4x_engine.cu | host side: record a window (~15 launches a DeltaNet layer, ~20 an attention layer), graphs per width, commit, check G hashing |
+| family.cpp | `tlm::Family` "qwen4exp": describe, bind, before_step (n-gram rows), record_decode[_traced], accept, accept_on_device, save/load_host, trace_points (attn_out-L, ffn_out-L, final); registered with `tlm::FamilyEntry` |
+| tests/ | SIMT emulator, tiny model + numpy references, emulator test with a fake core, compile checks, HIP shim extras |
+| CMAKE_CHANGES.md | the lines the integrator adds; the step.cpp/model.h hook windows need |
+
+## What changed from the token engine
+
+- **No ggml**: ggml's `vec_dot_*_q8_1` and `block_q8_1` replaced by wdot.cuh's shared form (each half unit of 16 weights
+  as int8 codes + scales, dp4a / v_dot4) and 8-bit activation blocks `A8g`; `ggml_type` by `tlm::Type`; common.cuh
+  helpers by gpu.h (`tlm_warp_sum`, `tlm_shfl*`, `tlm_pdl_*`, `tlm_launch`). The products' thread mapping is one half
+  unit a thread (every thread busy on a 2,048-wide row at one token), not ggml's vdr mapping.
+- **Windows 1-16**: every buffer has 16 columns, every kernel reads n from device memory, grids are sized by the recorded
+  width. Column c's arithmetic doesn't depend on n (sums in fixed order), so a token's numbers are the same in a plain
+  step and inside a check (tested bit for bit).
+- **Undo without copies**: an undoable window doesn't write the DeltaNet memories, convolution inputs or n-gram history;
+  it keeps a per-layer journal (post-convolution q/k/v, beta/alpha, raw convolution inputs, n-gram inputs) and three
+  commit launches advance the state by the kept tokens (KERNEL_LIST K6's recompute idea). Plain windows write state
+  directly.
+- **Deterministic QSA selection**: kept blocks listed in block order through block-wide prefix counts (the token engine
+  used atomics, so the list order varied run to run).
+- Kept as measured faster (WHY_IT_CIRCLED.md): one-pass mixer read (hcmix2), 32-row expert gate/up blocks, split-K mixer
+  products summed in order by the reader, the convolution in the in-products' epilogue, the gated norm by each head's
+  last block, PLE history in registers, PDL on sm_90+, the shared expert on a side stream, per-block L2 hints of the
+  block's own row. Dropped: the `TIERLM_ENGINE_FUSE=0` comparison paths (k_hcmix with counters, k_dnconv/k_dngate).
+  Not repeated: router picks inside wide kernels, prefetch of other layers, atomic split-K, norms fused into consumers.
+
+## Tests here (no GPU)
+
+`make test` (needs numpy + gguf): `tests/make_tiny.py` writes a tiny qwen4exp model (8 layers: 6 DeltaNet, 2 attention
+with QSA past an 8-cell budget, NVFP4 experts with per-expert scales, gated shared expert, joined down/inject and
+qkv+gate tensors, n-gram embedding on layer 1) at the smallest shapes the kernels take (tests/tiny_flashnext.py's
+shapes are below them: width 64, DeltaNet heads 8 wide), and two numpy references: *model* (the arithmetic) and
+*engine-shaped* (product inputs rounded to 8-bit blocks where the engine rounds them). With `LOGITS=tierlm-logits` it
+first checks the *model* reference against tierlm's ggml path (CPU): within the spread 8-bit rounding alone makes
+(0.8-6e-2 relative on logits, top token equal, 1-30 tokens). Then `tests/emu_test` runs the family on a fake core whose
+"GPU" is the SIMT emulator (tests/simt_emu.h: one fiber a thread, real barriers and shuffles), through the registry,
+over 31 steps / 66 tokens: width 1, plain windows of 2 and 4, checks of 5, 6, 8 and 16 with 0-16 kept.
+
+Results (Dec 19, this tree):
+- Per point, engine's stream and conversation state fed into the engine-shaped reference before each step: first
+  column of each window median 1.5-2.7e-7, worst 3.9e-3 (1 of 527 points over 1e-4: an 8-bit rounding flip); logits
+  worst 2.5e-7 everywhere. Later columns of a window carry an earlier column's flip through the window's own state
+  (worst 1.1e-2).
+- Widths 2-16 vs one token at a time, kept tokens through checks and accepts: 57/57 logits bit-identical.
+- Free running against the references (flips compound): logits worst 1.8e-2 (engine-shaped), 7.2e-2 (model).
+- Why "flips": every token has some value within ~1e-7 relative of an 8-bit rounding boundary (measured in the
+  reference), so float32 order differences flip a code now and then; each flip is a ~1/127 step on one number.
+
+Compile checks (`make check-cuda check-host check-hip`): clang 18 + CUDA 12.8 ptxas for sm_75, sm_86, sm_89, sm_120 (from
+sm_90 PTX), 91 kernels each; host side against the CUDA 12.8 runtime headers; HIP gfx1100/1101/1102/1200/1201 with
+engine/kernels' shim plus tests/hip_extra.h (v_dot4 used). Not built with nvcc or hipcc here (neither is installed).
+
+## Still ggml-shaped or old-engine-shaped
+
+- TIERLM_ENGINE=2 (src/model_engine.cpp) takes the weights and caches today's ggml loader placed, through the fork's
+  `ggml_tlm_model` struct, and the embedding / n-gram rows made on the host with ggml's type traits; only the compute is
+  new. Windows can't be reached from tierlm yet (CMAKE_CHANGES.md section 4).
+- Logits: standalone mode copies every row back (1 MB a token, 16 MB a 16-token check) until the GPU sampler (line k).
+- Experts per token (not grouped by expert), P tier only; no int8 MMA (T) or sm_120a (B) paths.
+- Weight types instantiated: Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2_K-Q6_K, IQ4_NL, IQ4_XS, MXFP4, NVFP4 (+ F32/F16/BF16 where
+  the token engine took floats). IQ1/IQ2/IQ3, TQ, Q1_0/Q2_0 refuse at create (the old path runs those files).
+- Shapes as the token engine: width a multiple of 256, DeltaNet heads 128 wide, attention heads 128/256, one n-gram layer,
+  experts all in VRAM, one conversation, no scaled rotary positions.
+
+## Contract gaps noticed (for compartment 1)
+
+1. `FamilyNeeds::scratch_decode` is per width; this family wants one decode scratch for every width (it asks the full
+   size at 16 and a token amount elsewhere). The undo journal lives there, so the core must not reuse decode scratch
+   between a check and its accept (say so in core.h).
+2. `CacheSpec::undo` assumes undo copies of Fixed caches; this family needs none (journal + commit). Fine as is with
+   undo = 0, but `accept()`'s comment ("puts back its Fixed caches from their undo copies") should allow "or advances".
+3. StepArgs mixes int32 and int64 fields: the family copies them into its own Step with one tiny kernel a step.
+4. accept_on_device: the family can't learn n_keep on the host for its n-gram history; it relies on the next
+   before_step's pos0 (authoritative), which works but isn't stated in family.h.
+5. Experts: the family reads expert tensors from the TensorTable and requires them on the card; binding through
+   `ExpertTable` (slot_of, mailbox) is the next step.
+6. Check G in family mode: the engine hashes its own launches (TIERLM_GRAPH_HASH) with allocation numbers in its own
+   registration order (arena, then the model's buffers in Model order); the core's GraphCache should print the real ones.
+
+## Kernels for line m (engine/kernels) to take over
+
+K4 `k_wprod` (window product: up to 4 matrices, split-K parts, epilogues STORE/PART/INJECT/DNCONV, in-block quantized
+float input) and `k_fprod` (float weights x float input); K3 `k_hcnorm` + `k_hcmix`; K5 `k_dnrec` (window recurrence +
+gated norm), K6 `k_dncommit`/`k_convcommit`; K7 `k_attprep` (window, indexer in order); K8 `k_qsa_score`/`k_qsa_select`
+(deterministic); K9 `k_attn`/`k_attcomb`; K10 `k_topk`; K11 `k_expgu`; K12 `k_expdown`; K1 `k_embed` (device row
+dequantize); K2 `k_ple`. Primitives for gpu.h: an L2-prefetch hint (inline asm here today), and a SIMT host-emulation
+mode (tests/simt_emu.h) so block-level kernels get host parity, not only warp-level ones. hip_shim.h additions:
+tests/hip_extra.h.

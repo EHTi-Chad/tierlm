@@ -5,7 +5,7 @@
 #                      runs the family's real kernels on the SIMT emulator (tests/simt_emu.h)
 #   make check-cuda    kernels -> PTX with clang (CUDA mode) -> SASS with CUDA 12.8's ptxas: sm_75, sm_86, sm_89, and
 #                      sm_120 (from sm_90 PTX: clang 18 has no sm_120), as engine/kernels' check-cuda
-#   make check-host    the whole engine (host + device) with clang in CUDA mode for sm_86 (host code against the CUDA
+#   make check-host    the engine's host side with clang in CUDA mode (launches, graphs, PDL attributes against the CUDA
 #                      runtime headers)
 #   make check-hip     kernels for gfx1100, gfx1101, gfx1102, gfx1200, gfx1201 with clang -x hip and the HIP shim
 #   make graph-lines   check G: the graph lines of two emulator runs must be equal
@@ -49,8 +49,8 @@ $(B)/emu_test: tests/emu_test.cpp $(B)/q4x_engine_emu.o $(B)/family_emu.o $(B)/c
 	$(CXX) $(FAMFLAGS) tests/emu_test.cpp $(B)/q4x_engine_emu.o $(B)/family_emu.o $(B)/core_emu.a -o $@
 
 graph-lines: $(B)/emu_test $(B)/tiny/scenario.txt
-	TIERLM_GRAPH_HASH=1 $(B)/emu_test $(B)/tiny 2>&1 | grep '^graph:' | sort > $(B)/g1.txt
-	TIERLM_GRAPH_HASH=1 $(B)/emu_test $(B)/tiny 2>&1 | grep '^graph:' | sort > $(B)/g2.txt
+	Q4X_ONLY_B=1 TIERLM_GRAPH_HASH=1 $(B)/emu_test $(B)/tiny 2>&1 | grep '^graph:' | sort > $(B)/g1.txt
+	Q4X_ONLY_B=1 TIERLM_GRAPH_HASH=1 $(B)/emu_test $(B)/tiny 2>&1 | grep '^graph:' | sort > $(B)/g2.txt
 	@cat $(B)/g1.txt
 	cmp $(B)/g1.txt $(B)/g2.txt && echo "graph-lines: two runs give the same lines"
 
@@ -66,9 +66,9 @@ check-cuda: tests/compile_check.cu $(SRC)
 
 check-host: $(SRC)
 	@mkdir -p $(B)
-	$(CLANG) -x cuda --cuda-path=$(CUDA128) --cuda-gpu-arch=sm_86 -isystem $(CLANG_STUB) -I$(ENG) -I$(ENG)/include \
+	$(CLANG) -x cuda --cuda-path=$(CUDA128) --cuda-host-only --cuda-gpu-arch=sm_86 -isystem $(CLANG_STUB) -I$(ENG) -I$(ENG)/include \
 	  -std=c++17 -O1 -Wno-unknown-cuda-version -c q4x_engine.cu -o $(B)/q4x_engine_sm86.o
-	@echo "check-host: q4x_engine.cu (host + device, sm_86) ok"
+	@echo "check-host: q4x_engine.cu host side against the CUDA 12.8 runtime headers ok (device side: check-cuda)"
 
 HIP_ARCHS := gfx1100 gfx1101 gfx1102 gfx1200 gfx1201
 check-hip: tests/compile_check.cu tests/hip_extra.h $(SRC)
