@@ -53,4 +53,15 @@ __device__ inline float fabsf(float a) { return __builtin_fabsf(a); }
 __device__ inline float roundf(float a) { return __builtin_roundf(a); }
 __device__ inline float fmaf(float a, float b, float c) { return __builtin_fmaf(a, b, c); }
 __device__ inline float ldexpf(float a, int e) { return __builtin_ldexpf(a, e); }
+// (the window kernels' maths: compile-check stand-ins built from LLVM's AMDGPU intrinsics; ROCm's own are exact)
+__device__ inline float expf(float a) { return __builtin_expf(a); }
+__device__ inline float sqrtf(float a) { return __builtin_sqrtf(a); }
+__device__ inline float log1pf(float a) { return __builtin_logf(1.0f + a); }
+__device__ inline float sinf(float a) { return __builtin_amdgcn_sinf(a * 0.15915494f); }
+__device__ inline float cosf(float a) { return __builtin_amdgcn_cosf(a * 0.15915494f); }
+__device__ inline float powf(float a, float b) { return __builtin_exp2f(b * __builtin_log2f(a)); }
 }
+#define INFINITY __builtin_inff()
+static __device__ __forceinline__ int atomicAdd(int * p, int v) { return __atomic_fetch_add(p, v, __ATOMIC_RELAXED); }
+static __device__ __forceinline__ unsigned atomicAdd(unsigned * p, unsigned v) { return __atomic_fetch_add(p, v, __ATOMIC_RELAXED); }
+static __device__ __forceinline__ void __threadfence() { __builtin_amdgcn_fence(__ATOMIC_SEQ_CST, "agent"); }
