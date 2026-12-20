@@ -51,6 +51,7 @@
     int (*tlm_dfl_guess_)(void*, int32_t, int, const float*, int32_t*, float*, int32_t*, float*) = nullptr;
     int (*tlm_dfl_last_)(void*, float*, float*) = nullptr;
     long tlm_dfl_walks_ = 0, tlm_dfl_walk_same_ = 0;   // (TIERLM_Q4X_DFLASH_CHECK) walks the host's walk agreed with
+    void engine_ramx_sync();                     // (TIERLM_ENGINE=2) experts in RAM: the engine follows their moves
     bool engine_dflash_context(const float* taps, int n_tok, int pos0);
     bool engine_dflash_forget(int from);
     bool engine_dflash_guess(int32_t anchor, int pos, bool sample, std::mt19937* rng, DflashGuess& out);

@@ -56,7 +56,7 @@ def primes_from(base, n):
     return out
 
 
-def build(seed=5, mtp=False):
+def build(seed=5, mtp=False, q8x=False):
     rng = np.random.default_rng(seed)
     E, HC, R, S, HK, HV, KC = C["E"], C["HC"], C["R"], C["S"], C["HK"], C["HV"], C["KC"]
     NH, NKV, HD, QH, QD, NE, F, F2, V = C["NH"], C["NKV"], C["HD"], C["QH"], C["QD"], C["NE"], C["F"], C["F2"], C["V"]
@@ -110,6 +110,17 @@ def build(seed=5, mtp=False):
             norm(b + "indexer.k_norm.weight", QD)
         plain(b + "ffn_gate_inp.weight", rng.standard_normal((NE, E)) / np.sqrt(E))
         for nm, shape in (("ffn_gate_exps", (NE, F, E)), ("ffn_up_exps", (NE, F, E)), ("ffn_down_exps", (NE, E, F))):
+            if q8x:                      # Q8_0 experts every side computes exactly (see --q8x below): no scales
+                x = np.zeros(shape, dtype=f32)   # one number a row: +-127 2^-k (k 5..7), so its block scale is 2^-k
+                at = rng.integers(0, shape[2], (NE, shape[1]))
+                val = rng.choice([-127.0, 127.0], (NE, shape[1])) * 2.0 ** -rng.integers(5, 8, (NE, shape[1]))
+                for e in range(NE):
+                    x[e, np.arange(shape[1]), at[e]] = val[e]
+                raw = quants.quantize(x, Q.Q8_0)
+                RAW[b + nm + ".weight"] = (raw, Q.Q8_0)
+                W[b + nm + ".weight"] = quants.dequantize(raw, Q.Q8_0).astype(f32).reshape(shape)
+                assert np.array_equal(W[b + nm + ".weight"], x)
+                continue
             x = (rng.standard_normal(shape) / np.sqrt(shape[2])).astype(f32)
             sc = rng.uniform(0.3, 3.0, NE).astype(f32)
             raw, held = nvfp4(x / sc[:, None, None])
@@ -478,6 +489,16 @@ if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--forced":
     print("  limits: median 1e-5; worst 5e-2; first columns: at most 2% over 1e-4 (later columns carry an earlier column's flip")
     print("  through the window's own state; emu_test's bit-identity check covers their arithmetic)")
     sys.exit(0 if ok else 1)
+
+if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--q8x":
+    # python3 -I make_tiny.py --q8x OUT.gguf: the same model with Q8_0 experts whose rows hold one nonzero number
+    # (+-127 codes, a power-of-two scale): every product of them is then one rounding of the same real number however a
+    # side splits its sums (the card's lanes, the CPU's 8-lane vectors), so experts in RAM can be checked bit for bit
+    # against all on the card (emu_test part 5)
+    T, RAW, W, ng = build(q8x=True)
+    write(sys.argv[2], T, RAW, ng)
+    print(f"make_tiny: {sys.argv[2]} (exact Q8_0 experts)")
+    sys.exit(0)
 
 if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--mtp":
     # python3 -I make_tiny.py --mtp OUT.gguf: the same model with an MTP draft block (layer 8)

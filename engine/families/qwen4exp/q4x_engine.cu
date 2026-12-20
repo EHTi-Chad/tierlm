@@ -15,6 +15,7 @@
 #include "../../kernels/gdn.cuh"
 #include "../../kernels/attn.cuh"
 #include "../../kernels/sampler.cuh"
+#include "../../kernels/mailbox.cuh"
 
 #include <cmath>
 #include <cstdio>
@@ -45,6 +46,7 @@ static bool r_alloc(void ** p, size_t n) { *p = std::calloc(1, n < 16 ? 16 : n);
 static void r_free(void * p) { std::free(p); }
 static bool r_alloc_host(void ** p, size_t n) { return r_alloc(p, n); }
 static void r_free_host(void * p) { std::free(p); }
+static bool r_alloc_mapped(void ** host, void ** dev, size_t n) { if (!r_alloc(host, n)) return false; *dev = *host; return true; }
 static void r_copy(void * d, const void * s, size_t n, CopyKind, rstream_t) { std::memcpy(d, s, n); }
 static void r_zero(void * d, size_t n, rstream_t) { std::memset(d, 0, n); }
 static bool r_sync(rstream_t, std::string &) { return true; }
@@ -55,6 +57,19 @@ static bool r_alloc(void ** p, size_t n) { if (cudaMalloc(p, n < 16 ? 16 : n) !=
 static void r_free(void * p) { cudaFree(p); }
 static bool r_alloc_host(void ** p, size_t n) { if (cudaMallocHost(p, n < 16 ? 16 : n) != cudaSuccess) { (void) cudaGetLastError(); return false; } std::memset(*p, 0, n); return true; }
 static void r_free_host(void * p) { cudaFreeHost(p); }
+// mapped pinned memory the card reads and writes over the bus (the RAM experts' mailboxes); HIP: coherent, or the card's
+// writes would wait in its L2 until the kernel ended (engine/kernels/MAILBOX_INTEGRATION.md)
+static bool r_alloc_mapped(void ** host, void ** dev, size_t n) {
+#if defined(TLM_HIP)
+    const unsigned flags = cudaHostAllocMapped | hipHostMallocCoherent;
+#else
+    const unsigned flags = cudaHostAllocMapped;
+#endif
+    if (cudaHostAlloc(host, n, flags) != cudaSuccess) { (void) cudaGetLastError(); return false; }
+    std::memset(*host, 0, n);
+    if (cudaHostGetDevicePointer(dev, *host, 0) != cudaSuccess) { (void) cudaGetLastError(); cudaFreeHost(*host); *host = nullptr; return false; }
+    return true;
+}
 static void r_copy(void * d, const void * s, size_t n, CopyKind k, rstream_t st) {
     cudaMemcpyAsync(d, s, n, k == H2D ? cudaMemcpyHostToDevice : k == D2H ? cudaMemcpyDeviceToHost : cudaMemcpyDeviceToDevice, st);
 }
@@ -143,6 +158,19 @@ public:
     float * h_embd = nullptr, * h_ple = nullptr, * h_logits = nullptr, * h_idx = nullptr, * h_hid = nullptr, * h_taps = nullptr;
     float * hid = nullptr, * taps = nullptr;              // device: drafter inputs (Options::want_hidden, tap_layers)
     int32_t * h_tok = nullptr;
+    // ---- experts in RAM (Layer::slot_of): per split layer its mailbox (mapped), slot_of and the kernels' state ----
+    struct Ramx { int layer = -1; void * host = nullptr; Mailbox * dev = nullptr; int32_t * slot_of = nullptr; int * st = nullptr; size_t bytes = 0; };
+    std::vector<Ramx> ramx;
+    std::vector<int> ramx_of;           // layer (n_layer + 1 with the MTP block) -> index in ramx or -1
+    int * r_selv = nullptr, * r_where = nullptr;   // shared scratch [16][topk]
+    float * r_ydummy = nullptr;         // experts.cuh's own combine goes here for split layers (nobody reads it)
+    long long r_timeout = 0;
+    struct RamGuard {                   // the worker armed around one step's work
+        Impl * e; bool on, done = false;
+        explicit RamGuard(Impl * x) : e(x), on(!x->ramx.empty() && x->o.ram_begin && x->o.ram_end) { if (on) e->o.ram_begin(e->o.ram_user); }
+        bool finish() { done = true; return !on || e->o.ram_end(e->o.ram_user, false); }
+        ~RamGuard() { if (on && !done) e->o.ram_end(e->o.ram_user, true); }
+    };
     int sh_cap = 0;                     // the shortlist's capacity (the MTP chain's and the drafter's draft vocabulary)
 
     // ---- the DFlash drafter (Model::dfl) ----
@@ -463,6 +491,16 @@ public:
 #undef X
             default: return fail(std::string("router weights of type ") + type_info(L.router.type).name);
         }
+        const int rxi = li < (int) ramx_of.size() ? ramx_of[(size_t) li] : -1;
+        MbxPostArgs pa; MbxCombArgs ca;
+        std::memset(&pa, 0, sizeof pa); std::memset(&ca, 0, sizeof ca);
+        if (rxi >= 0) {                                 // a split layer: the RAM picks posted to the CPU worker now
+            const Ramx & rx = ramx[(size_t) rxi];
+            pa.sel = sel; pa.wsel = wsel; pa.topk = NU; pa.nmax = W; pa.n_expert = m.n_expert; pa.slot_of = rx.slot_of;
+            pa.x = h; pa.x_stride = E; pa.x_dim = E; pa.sel_v = r_selv; pa.where = r_where; pa.st = rx.st; pa.n_dev = &cur->n;
+            mbx_bind_arrays(*(const Mailbox *) rx.host, rx.dev, &pa, &ca);
+            go("k_mbx_post", k_mbx_post<256>, dim3((unsigned) mbx_post_blocks(W, E)), dim3(256), 0, pa);
+        }
         ExpGuArgs ep;
         std::memset(&ep, 0, sizeof ep);
         const Mat & gm = L.gate_up.data ? L.gate_up : L.gate;
@@ -470,7 +508,7 @@ public:
         if (L.gate_up.data) { ep.u = ep.g + (size_t) F * gm.nb1; ep.u_row_bytes = ep.g_row_bytes; ep.u_exp_bytes = ep.g_exp_bytes; ep.sc_g = ep.sc_u = L.sc_gu; }
         else { ep.u = (const uint8_t *) L.up.data; ep.u_row_bytes = (int64_t) L.up.nb1; ep.u_exp_bytes = (int64_t) L.up.nb2; ep.sc_g = L.sc_gate; ep.sc_u = L.sc_up; }
         if (sh_slot) { ep.shg = (const uint8_t *) L.gate_s.data; ep.shu = (const uint8_t *) L.up_s.data; ep.sh_row_bytes = (int64_t) L.gate_s.nb1; ep.sh_sc_g = ep.sh_sc_u = 1.0f; }
-        ep.F = F; ep.K = E; ep.topk = NU; ep.nmax = W; ep.sel = sel; ep.x = hq; ep.x_stride = E / 32; ep.act = actq; ep.n_dev = &cur->n;
+        ep.F = F; ep.K = E; ep.topk = NU; ep.nmax = W; ep.sel = rxi >= 0 ? r_selv : sel; ep.x = hq; ep.x_stride = E / 32; ep.act = actq; ep.n_dev = &cur->n;
         const bool tt = W >= tier_t_min;
         switch (gm.type) {
 #define X(T) case T: if (tt) go("k_exp_gate_up_t<" #T ">", k_exp_gate_up_t<T>, dim3(F / 32, W * NU + 1), dim3(128), wgemv_smem(T), ep); \
@@ -489,11 +527,12 @@ public:
         std::memset(&dp, 0, sizeof dp);
         dp.d = (const uint8_t *) L.down.data; dp.row_bytes = (int64_t) L.down.nb1; dp.exp_bytes = (int64_t) L.down.nb2; dp.sc = L.sc_down;
         if (sh_slot) { dp.shd = (const uint8_t *) L.down_s.data; dp.sh_row_bytes = (int64_t) L.down_s.nb1; dp.sh_sc = 1.0f; dp.sg = L.gate_inp_s.data ? sgraw : nullptr; }
-        dp.E = E; dp.F = F; dp.topk = NU; dp.nmax = W; dp.sel = sel; dp.wsel = wsel; dp.act = actq; dp.yd = yd; dp.cnt = ecnt; dp.n_dev = &cur->n;
+        dp.E = E; dp.F = F; dp.topk = NU; dp.nmax = W; dp.sel = rxi >= 0 ? r_selv : sel; dp.wsel = wsel; dp.act = actq; dp.yd = yd; dp.cnt = ecnt; dp.n_dev = &cur->n;
         const bool apart = L.down_s.data && !sh_slot;   // (then the block's sum is stored, the shared part added, one add kernel)
         float * ty = tr ? trace_ptr(tr, tp) : apart ? yex : nullptr;
         ++tp;
-        if (ty) { dp.y = ty; dp.y_stride = E; }        // (traced: the block's output stored, then added below)
+        if (rxi >= 0) { dp.y = r_ydummy; dp.y_stride = E; }   // (split: k_mbx_combine sums the picks below)
+        else if (ty) { dp.y = ty; dp.y_stride = E; }   // (traced: the block's output stored, then added below)
         else { dp.X = X; dp.X_stride = (int64_t) HC * E; dp.inj = injf; dp.inj_stride = HC; dp.HC = HC; }
         switch (L.down.type) {
 #define X(T) case T: if (tt) go("k_exp_down_t<" #T ">", k_exp_down_t<T>, dim3(E / 32, W * NU + 1), dim3(64), wgemv_smem(T), dp); \
@@ -501,6 +540,13 @@ public:
             Q4_TYPES(X)
 #undef X
             default: return fail(std::string("expert weights of type ") + type_info(L.down.type).name);
+        }
+        if (rxi >= 0) {                                 // every pick in router order, each with its weight, then the shared expert
+            ca.where = r_where; ca.st = pa.st; ca.timeout = r_timeout; ca.wsel = wsel; ca.has_shared = sh_slot ? 1 : 0;
+            ca.sg = sh_slot && L.gate_inp_s.data ? sgraw : nullptr; ca.yd = yd; ca.E = E; ca.topk = NU; ca.nmax = W; ca.n_dev = &cur->n;
+            if (ty) { ca.y = ty; ca.y_stride = E; }
+            else { ca.X = X; ca.X_stride = (int64_t) HC * E; ca.inj = injf; ca.inj_stride = HC; ca.HC = HC; }
+            go("k_mbx_combine", k_mbx_combine<128>, dim3((unsigned) (E / 32)), dim3(128), 0, ca);
         }
         if (ty) go("k_add_inject", k_add_inject, dim3((E + 255) / 256, W), dim3(256), 0, X, ty,
                    (const float *) (L.down_s.data && !sh_slot ? ysh : nullptr), (const float *) injf, E, HC, (const Step *) cur);
@@ -581,6 +627,7 @@ public:
         else if (kind == kSmpRatio || r.temperature > 0.0f) { err = "a sampled accept without the generator"; return 1; }
         const int W = n;
         const int gk = kind == kSmpRatio ? 2 : r.temperature > 0.0f ? 1 : 0;
+        RamGuard rg(this);
 #if defined(TLM_HOST_EMU)
         (void) same; (void) gk;
         bool rec = true;
@@ -608,6 +655,7 @@ public:
 #endif
         std::string e2;
         if (!r_sync(stream, e2)) { err = e2; return 1; }
+        if (!rg.finish()) { err = "the RAM experts' worker didn't answer this check"; return 1; }
         rep.n_keep = hc_rep->n_keep; rep.n_out = hc_rep->n_out; rep.stop = hc_rep->stop != 0;
         for (int i = 0; i < 16; ++i) rep.tokens[i] = hc_rep->tokens[i];
         if (r.rng_state) std::memcpy(r.rng_state, hc_rng, sizeof(SmpMt));
@@ -1173,10 +1221,57 @@ public:
             L.ple_conv = (const float *) f;
         }
         if (m.dfl.on && !family && !dfl_build()) return false;
+        if (!ram_build()) return false;
         register_ranges(need);
         std::string e2;
         if (!r_sync(stream, e2)) return fail(e2);
         return err.empty();
+    }
+    // The split layers' mailboxes (mapped), slot_of copies and kernel state, and the shared scratch
+    bool ram_build() {
+        ramx_of.assign((size_t) m.n_layer + 1, -1);
+        const int NU = m.n_expert_used;
+        for (int li = 0; li < m.n_layer; ++li) {
+            const Layer & L = m.layers[(size_t) li];
+            if (!L.slot_of) continue;
+            Ramx rx;
+            rx.layer = li;
+            rx.bytes = mbx_size(NU, WMAX, E, E);
+            void * dv = nullptr;
+            if (!r_alloc_mapped(&rx.host, &dv, rx.bytes)) return fail("couldn't map host memory for the RAM experts' mailbox");
+            rx.dev = (Mailbox *) dv;
+            Mailbox * mb = (Mailbox *) rx.host;
+            mb->n_used = NU; mb->x_dim = E; mb->out_dim = E; mb->max_tok = WMAX;
+            void * so = nullptr, * st = nullptr;
+            if (!r_alloc(&so, (size_t) m.n_expert * 4) || !r_alloc(&st, MBX_ST_INTS * 4)) return fail("not enough VRAM for the RAM experts' state");
+            rx.slot_of = (int32_t *) so; rx.st = (int *) st;
+            r_copy(rx.slot_of, L.slot_of, (size_t) m.n_expert * 4, H2D, stream);
+            ramx_of[(size_t) li] = (int) ramx.size();
+            ramx.push_back(rx);
+        }
+        if (ramx.empty()) return true;
+        void * a = nullptr, * b = nullptr, * c = nullptr;
+        if (!r_alloc(&a, (size_t) WMAX * NU * 4) || !r_alloc(&b, (size_t) WMAX * NU * 4) || !r_alloc(&c, (size_t) WMAX * E * 4))
+            return fail("not enough VRAM for the RAM experts' scratch");
+        r_selv = (int *) a; r_where = (int *) b; r_ydummy = (float *) c;
+        int khz = 0;
+#if defined(TLM_HIP) && !defined(TLM_HOST_EMU)
+        if (hipDeviceGetAttribute(&khz, hipDeviceAttributeWallClockRate, o.device) != hipSuccess) khz = 100000;
+#endif
+        r_timeout = mbx_ticks(2000.0, khz);
+        return err.empty();
+    }
+    void * ram_mailbox(int layer) override {
+        const int i = layer >= 0 && layer < (int) ramx_of.size() ? ramx_of[(size_t) layer] : -1;
+        return i >= 0 ? ramx[(size_t) i].host : nullptr;
+    }
+    int set_slot_of(int layer, const int32_t * so) override {
+        const int i = layer >= 0 && layer < (int) ramx_of.size() ? ramx_of[(size_t) layer] : -1;
+        if (i < 0 || !so) { err = "set_slot_of: not a split layer"; return 1; }
+        r_copy(ramx[(size_t) i].slot_of, so, (size_t) m.n_expert * 4, H2D, stream);
+        std::string e2;
+        if (!r_sync(stream, e2)) { err = e2; return 1; }
+        return 0;
     }
     // The drafter's own memory besides the arena: F32 copies of its small vectors, the selector's codebooks on the
     // card, pinned rows; the ring's positions start unseen
@@ -1293,6 +1388,8 @@ public:
         add_range(arena, arena_bytes);
         for (void * p : extra) add_range(p, (size_t) m.ple_kernel * HC * E * 4);
         for (auto & pe : dfl_extra) add_range(pe.first, pe.second);
+        for (const Ramx & rx : ramx) { add_range(rx.dev, rx.bytes); add_range(rx.slot_of, (size_t) m.n_expert * 4); add_range(rx.st, MBX_ST_INTS * 4); }
+        add_range(r_selv, (size_t) WMAX * m.n_expert_used * 4); add_range(r_where, (size_t) WMAX * m.n_expert_used * 4); add_range(r_ydummy, (size_t) WMAX * E * 4);
         auto mat = [&](const Mat & w) { add_range(w.data, mat_bytes(w)); };
         auto vec = [&](const void * p, size_t n) { add_range(p, n * 4); };
         auto mix = [&](const Mixer & x) { vec(x.norm, (size_t) HC * E); mat(x.di); mat(x.down); mat(x.inj); mat(x.up); };
@@ -1409,6 +1506,14 @@ public:
                 if (L.qsa_ratio && (!ok(L.idx_q, E, "indexer q") || !ok(L.idx_k, E, "indexer k") || !L.idx_q_norm || !L.idx_k_norm || !L.kc)) return false;
             }
             if (!ok(L.router, E, "router")) return false;
+            if (L.slot_of) {
+                if (family) return bad("experts in RAM: standalone mode only");
+                if (L.sc_gu || L.sc_gate || L.sc_up || L.sc_down) return bad("experts in RAM with per-expert scales (not yet)");
+                for (int e = 0; e < m.n_expert; ++e) {
+                    const int s = L.slot_of[e], cap = (int) (L.down.ne2 > 0 ? L.down.ne2 : 0);
+                    if (s >= cap) return bad("a VRAM slot past the slot array");
+                }
+            }
             const Mat & gx = L.gate_up.data ? L.gate_up : L.gate;
             if (!gx.data || !L.down.data) return bad("the experts are missing");
             if (!qtype_ok(gx.type) || !qtype_ok(L.down.type) || (!L.gate_up.data && (!L.up.data || L.up.type != L.gate.type)))
@@ -1447,6 +1552,15 @@ public:
         if (own_arena && arena) r_free(arena);
         for (void * p : extra) r_free(p);
         for (auto & pe : dfl_extra) r_free(pe.first);
+        for (Ramx & rx : ramx) {
+#if defined(TLM_HOST_EMU)
+            r_free(rx.host);
+#else
+            if (rx.host) cudaFreeHost(rx.host);
+#endif
+            r_free(rx.slot_of); r_free(rx.st);
+        }
+        for (void * p : {(void *) r_selv, (void *) r_where, (void *) r_ydummy}) if (p) r_free(p);
         for (void * p : {(void *) h_din, (void *) h_dtaps, (void *) h_dout, (void *) h_demb}) if (p) r_free_host(p);
         for (void * p : {(void *) h_step, (void *) h_embd, (void *) h_tok, (void *) h_ple, (void *) h_logits, (void *) h_idx, (void *) h_hid, (void *) h_taps,
                           (void *) hc_rep, (void *) hc_in, (void *) hc_q, (void *) hc_rng, (void *) h_mstep, (void *) hm_e, (void *) hm_h, (void *) hm_hout, (void *) hm_logit, (void *) hm_pick}) if (p) r_free_host(p);
@@ -1501,6 +1615,7 @@ public:
         else { if (!e) { err = "embedding rows needed"; return 1; } std::memcpy(h_embd, e, (size_t) n * E * 4); }
         if (K_ple > 0) { if (!pl) { err = "n-gram rows needed"; return 1; } std::memcpy(h_ple, pl, (size_t) n * K_ple * 4); }
         const int W = n;
+        RamGuard rg(this);                                  // (split layers: the CPU worker armed for this step)
         if (o.trace) {                                      // traced: never captured
             std::vector<std::string> names; std::vector<int> layers, widths;
             trace_names(names, layers, widths);
@@ -1547,6 +1662,7 @@ public:
         }
         std::string e2;
         if (!r_sync(stream, e2)) { err = e2; return 1; }
+        if (!rg.finish()) { err = "the RAM experts' worker didn't answer this step (its numbers are dropped)"; return 1; }
         if (out_logits) std::memcpy(out_logits, h_logits, (size_t) n * vstride * 4);
         if (out_hid && o.want_hidden) std::memcpy(out_hid, h_hid, (size_t) n * HC * E * 4);
         if (out_taps && !o.tap_layers.empty()) std::memcpy(out_taps, h_taps, (size_t) n * o.tap_layers.size() * E * 4);
