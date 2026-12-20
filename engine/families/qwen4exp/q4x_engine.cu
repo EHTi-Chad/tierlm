@@ -666,11 +666,13 @@ public:
         return err.empty();
     }
 
-    // ---- a check: the window (undo-style), the accept step on the card, the state advanced by its count ----
+    // ---- a check: the window (undo-style), the accept step on the card, the state advanced by its count. A check of
+    // one token (no guesses: a plain reply word whose pick is made on the card) is a plain step, its state written as it
+    // goes: the anchor is always kept, so there is nothing to undo or replay ----
     bool record_check(int W) {
         copy(c_tok, hc_in, 4 * 64 * 4, H2D);                // tokens [0..15], n_guess at [16], end tokens at [32..]
         check_mode = true;
-        const bool ok = record_step(W, nullptr, true);
+        const bool ok = record_step(W, nullptr, W > 1);
         check_mode = false;
         if (!ok) return false;
         pmark(P_ACCEPT);
@@ -695,9 +697,11 @@ public:
         go("k_smp_resolve", k_smp_resolve, dim3(1), dim3(kSmpThreads), 0, j);
 #endif
         cur = d_step;
-        go("k_keep_commit", k_keep_commit, dim3(1), dim3(1), 0, cur, (const int32_t *) &c_rep->n_keep);
-        pmark(P_COMMIT);
-        if (!commits(W, true)) return false;
+        if (W > 1) {
+            go("k_keep_commit", k_keep_commit, dim3(1), dim3(1), 0, cur, (const int32_t *) &c_rep->n_keep);
+            pmark(P_COMMIT);
+            if (!commits(W, true)) return false;
+        }
         pmark(P_OUT);
         copy(hc_rep, c_rep, sizeof(SmpKeepReport), D2H);
         if (j.q || check_rules.temperature > 0.0f) copy(hc_rng, j.rng, sizeof(SmpMt), D2H);
@@ -718,7 +722,7 @@ public:
         if ((int) r.end.size() > 32) { err = "more than 32 end tokens"; return 1; }
         const double pt0 = prof_every ? now_ms() : 0.0;
         bool pgraph = false;
-        h_step->n = n; h_step->pos0 = pos0; h_step->undo = 1; h_step->n_keep = 0;
+        h_step->n = n; h_step->pos0 = pos0; h_step->undo = n > 1 ? 1 : 0; h_step->n_keep = n > 1 ? 0 : 1;   // (one token: a plain step)
         for (int c = 0; c < WMAX; ++c) h_step->pos[c] = pos0 + c;
         if (m.tok_embd.data) std::memcpy(h_tok, tokens, (size_t) n * 4);
         else std::memcpy(h_embd, e, (size_t) n * E * 4);

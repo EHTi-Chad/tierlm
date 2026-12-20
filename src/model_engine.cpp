@@ -606,7 +606,9 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
 #if defined(TIERLM_Q4X_ENGINE)
     if (tlm_v2_ && !tlm_tried_ && !engine_make()) { tlm_on_ = false; return false; }
 #endif
-    if (tlm_window_ && (n_tok >= 2 || snapshots > 1 || want_hidden) && n_tok <= 16 && seq == 0 && cell == pos && !image && !groups && n_logits <= n_tok)
+    // (a one-token step whose pick the caller armed for the card: a 1-wide check, only the token comes back)
+    const bool pick_on_card = n_tok == 1 && tlm_chk_armed_ && tlm_check_ && (int)tlm_chk_end_.size() <= 32;
+    if (tlm_window_ && (n_tok >= 2 || snapshots > 1 || want_hidden || pick_on_card) && n_tok <= 16 && seq == 0 && cell == pos && !image && !groups && n_logits <= n_tok)
         return engine_window(ids, n_tok, pos, snapshots, n_logits, want_hidden, res);
 #if defined(TIERLM_Q4X_ENGINE)
     if (n_tok > 16 && !tlm_ && !tlm_tried_ && tlm_v2_ && std::getenv("TIERLM_Q4X_PREFILL") && std::getenv("TIERLM_Q4X_PREFILL")[0] == '1') engine_make();
@@ -757,7 +759,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
     // the logits land where they're read: a window whose every row is wanted (a check) straight into res.logits; else a
     // buffer kept between windows and the wanted last rows copied (no fresh n x vocab buffer zeroed and copied twice)
     const int nl_w = std::max(1, n_logits);
-    const bool dev_check = tlm_chk_armed_ && snapshots > 1 && tlm_check_ && (int)tlm_chk_end_.size() <= 32;   // (no logits come back)
+    const bool dev_check = tlm_chk_armed_ && (snapshots > 1 || n == 1) && tlm_check_ && (int)tlm_chk_end_.size() <= 32;   // (no logits come back)
     const bool direct = n <= 16 && nl_w >= n && !dev_check;
     float* lg = nullptr;
     if (direct) { res.logits.resize((size_t)n * hp.n_vocab); lg = res.logits.data(); }
