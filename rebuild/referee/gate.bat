@@ -104,6 +104,20 @@ if not defined PY for /f "usebackq delims=" %%p in (`python -c "import sys;print
 if not defined PY goto no_python
 :py_ok
 call :say Python: %PY%
+rem  The family tests and the kernel parity fixtures need numpy, gguf, torch and transformers. They go in a
+rem  Python environment of the referee's own (made once, about 2-3 GB, 5-15 minutes), never in your system Python.
+set "PYENV=%REFEREE_HOME%\pyenv"
+if exist "%PYENV%\Scripts\python.exe" goto pyenv_ok
+if not "%FAMILIES%%PARITY%"=="00" (
+  call :say Setting up the referee's test Python in %PYENV%: once, 5-15 minutes
+  "%PY%" -m venv "%PYENV%" >>"%LOG%" 2>&1
+  "%PYENV%\Scripts\python.exe" -m pip install --upgrade pip >>"%LOG%" 2>&1
+  "%PYENV%\Scripts\python.exe" -m pip install numpy gguf safetensors transformers tokenizers pillow >>"%LOG%" 2>&1
+  "%PYENV%\Scripts\python.exe" -m pip install torch --index-url https://download.pytorch.org/whl/cpu >>"%LOG%" 2>&1
+)
+:pyenv_ok
+if exist "%PYENV%\Scripts\python.exe" set "PY=%PYENV%\Scripts\python.exe"
+if exist "%PYENV%\Scripts\python.exe" call :say Test Python: %PY%
 
 rem ---- the source: the rebuild branch from the bundle into SRC ----
 git --version >nul 2>&1 || goto no_git

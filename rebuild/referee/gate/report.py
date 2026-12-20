@@ -49,7 +49,9 @@ def build_rows(R):
             row = {"yardstick": y, "candidate": cn, "setup": setup, "mode": mode, "accuracy_pass": bool(acc and acc["pass"] and ids_ok["pass"]),
                    "accuracy_why": (acc or {}).get("why", "not checked") if not (acc and acc["pass"]) else ids_ok.get("why", ""),
                    "prompt_tps": None, "reply_tps": None, "ms_per_word": None, "spread_pct": None, "gates": {}}
-            if row["accuracy_pass"]:
+            if row["accuracy_pass"] or cn == "baseline":
+                if not row["accuracy_pass"]:
+                    row["note"] = "baseline: accuracy findings (" + row["accuracy_why"] + "); speed shown because the baseline is the yardstick"
                 row["prompt_tps"] = pr.get("median")
                 row["reply_tps"] = md.get("median")
                 row["spread_pct"] = max(md.get("spread_pct") or 0, pr.get("spread_pct") or 0)

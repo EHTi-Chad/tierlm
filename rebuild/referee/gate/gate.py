@@ -465,6 +465,11 @@ def main():
             done = R["accuracy"][sname][c["name"]]
             if done["pass"]:
                 passing.append(c)
+            elif c["name"] == "baseline":
+                # The baseline is what every candidate is measured against: its speed is always taken, and its
+                # accuracy findings are reported as findings about today's code, not a reason to skip it.
+                passing.append(c)
+                say("  baseline has accuracy findings on %s (measured anyway): %s" % (sname, done["why"]))
             else:
                 say("  %s FAILS accuracy on %s: %s" % (c["name"], sname, done["why"]))
         save()

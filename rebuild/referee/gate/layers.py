@@ -169,9 +169,14 @@ def compare(ggml, eng, tol):
             else:
                 n_sum += 1
                 rms_rel, first_rel = compare_summary(G[name], E[name])
-                rel = max(first_rel, 0.0)
-                bad = rms_rel > rr or first_rel > lr
-                rec = {"pos": pos, "name": name, "rel": rel, "rms_rel": rms_rel, "level": "summary"}
+                # Summary lines carry a vector's rms and its first few values. The first values depend on each
+                # side's memory layout (head order, rotated halves): on Chad's 5090 the token engine's attn_qr and
+                # attn_v differed by over 100% there while their rms matched to 1e-5. So differing first values
+                # count only when the rms moved too (a real fault moves it; a layout difference leaves it at
+                # rounding level). Whole-vector dumps give the element-by-element verdict.
+                rel = rms_rel
+                bad = rms_rel > rr or (first_rel > lr and rms_rel > tol.get("layout_rms_floor", 1e-3))
+                rec = {"pos": pos, "name": name, "rel": rel, "rms_rel": rms_rel, "first_rel": first_rel, "level": "summary"}
             if rel > worst["rel"]:
                 worst = rec
             if bad and first_bad is None:
