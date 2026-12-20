@@ -32,7 +32,10 @@
 
 #if defined(TLM_HIP) && !defined(TLM_HOST_EMU)
 #define cudaGraphInstantiateWithFlags hipGraphInstantiateWithFlags
+#define cudaEventCreate hipEventCreate
+#define cudaEventElapsedTime hipEventElapsedTime
 #endif
+#include <chrono>
 
 #if defined(TLM_HOST_EMU)
 struct dim3 { unsigned x, y, z; dim3(unsigned a = 1, unsigned b = 1, unsigned c = 1) : x(a), y(b), z(c) {} };
@@ -213,6 +216,95 @@ public:
     uint64_t hsh = 0;
     int nodes = 0;
     std::vector<GraphLine> glines;
+
+    // ---- TIERLM_Q4X_PROF=N: GPU time per stage of step() / check() / accept(), a table every N calls of a kind and width
+    // (stderr). Off (unset or 0): no marks are recorded, the graphs are the same as without it. On: each captured graph
+    // carries an event at every stage boundary (CUDA: external event nodes; HIP: graphs off, events on the stream);
+    // the event nodes cost a little and break PDL overlap at the boundaries, so the stages sum to a bit more than a run
+    // without it. Emulator: host clock (the kernels run synchronously there). ----
+    enum PStage { P_IN, P_EMBED, P_PLE, P_MIXA, P_GDN_IN, P_GDN, P_GDN_OUT, P_ATT_IN, P_ATT, P_ATT_OUT, P_MIXF, P_ROUTER,
+                  P_EXPERTS, P_SHARED, P_COMMIT, P_MIXO, P_HEAD, P_ACCEPT, P_OUT, P_END, P_N };
+    static const char * pname(int s) {
+        static const char * n[P_N] = {"inputs (H2D)", "embed", "n-gram (PLE)", "mixer: attention", "DeltaNet in", "DeltaNet core",
+            "DeltaNet out", "attention in", "attention core", "attention out", "mixer: ffn", "router+top-k", "experts", "shared expert",
+            "commit", "last mixer", "head (vocab)", "accept (sampler)", "outputs (D2H)", "end"};
+        return n[s];
+    }
+    enum PKind { PK_DECODE, PK_WINDOW, PK_CHECK, PK_COMMIT, PK_N };
+    int prof_every = [] { const char * e = std::getenv("TIERLM_Q4X_PROF"); const int v = e ? std::atoi(e) : 0; return v == 1 ? 64 : v < 0 ? 0 : v; }();
+    bool prof_rec = false;                 // marks wanted in what is being recorded now (step / check / accept only)
+    bool prof_capturing = false;
+    std::vector<int> prof_lab;             // the stage of each mark of the current recording
+    std::vector<int> prof_labs[PK_N][WMAX + 1];   // ... of each captured graph
+    static constexpr int kProfEv = 2048;
+#if defined(TLM_HOST_EMU)
+    std::vector<double> prof_t;            // host clock at each mark
+#else
+    std::vector<cudaEvent_t> prof_ev;
+#endif
+    struct PAcc { double st[P_N] = {}; double wall = 0, in = 0, run = 0, out = 0; long n = 0; };
+    PAcc prof_acc[PK_N][WMAX + 1];
+    static double now_ms() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+    void pmark(int stage) {
+        if (!prof_rec) return;
+        const size_t i = prof_lab.size();
+        if ((int) i >= kProfEv) return;
+        prof_lab.push_back(stage);
+#if defined(TLM_HOST_EMU)
+        prof_t.resize(kProfEv);
+        prof_t[i] = now_ms();
+#else
+        if (prof_ev.empty()) { prof_lab.pop_back(); return; }
+#if defined(TLM_HIP)
+        cudaEventRecord(prof_ev[i], stream);
+#else
+        cudaEventRecordWithFlags(prof_ev[i], stream, prof_capturing ? cudaEventRecordExternal : cudaEventRecordDefault);
+#endif
+#endif
+    }
+    // the recording about to start: marks on, and (captured or not) the label list starts again
+    // HIP: the timing events aren't put in graphs; the profiled run launches straight on the stream
+#if defined(TLM_HIP)
+    bool prof_uncaptured() const { return prof_every > 0; }
+#else
+    bool prof_uncaptured() const { return false; }
+#endif
+    void prof_begin(bool capturing) { if (!prof_every) return; prof_rec = true; prof_capturing = capturing; prof_lab.clear(); }
+    void prof_stop(int kind, int W, bool captured) {
+        if (!prof_rec) return;
+        pmark(P_END);
+        prof_rec = false;
+        if (captured) prof_labs[kind][W] = prof_lab;
+    }
+    // after the stream was synchronised: the stage times of the run that just ended (labels: the graph's, or the
+    // recording's when not captured), the host parts, and the table every prof_every calls
+    void prof_take(int kind, int W, bool from_graph, double t_in, double t_run, double t_out, double t_end) {
+        if (!prof_every) return;
+        const std::vector<int> & lab = from_graph ? prof_labs[kind][W] : prof_lab;
+        PAcc & a = prof_acc[kind][W];
+        for (size_t i = 0; i + 1 < lab.size(); ++i) {
+#if defined(TLM_HOST_EMU)
+            const double ms = prof_t[i + 1] - prof_t[i];
+#else
+            float f = 0.0f;
+            if (cudaEventElapsedTime(&f, prof_ev[i], prof_ev[i + 1]) != cudaSuccess) { (void) cudaGetLastError(); f = 0.0f; }
+            const double ms = f;
+#endif
+            a.st[lab[i]] += ms;
+        }
+        a.in += t_run - t_in; a.run += t_out - t_run; a.out += t_end - t_out; a.wall += t_end - t_in;
+        if (++a.n < prof_every) return;
+        static const char * kn[PK_N] = {"plain step", "window (undo)", "check on the card", "accept (commit)"};
+        double gpu = 0;
+        for (int s = 0; s < P_N; ++s) gpu += a.st[s];
+        const double d = (double) a.n;
+        std::fprintf(stderr, "[q4x prof] %s, %d token%s, %ld calls: %.3f ms a call = host in %.3f + launch..sync %.3f + host out %.3f; "
+                     "GPU stages %.3f ms (%.3f ms a token)\n", kn[kind], W, W > 1 ? "s" : "", a.n, a.wall / d, a.in / d, a.run / d, a.out / d,
+                     gpu / d, gpu / d / W);
+        for (int s = 0; s < P_N; ++s)
+            if (a.st[s] > 0) std::fprintf(stderr, "[q4x prof]    %-18s %8.3f ms %5.1f%%\n", pname(s), a.st[s] / d, gpu > 0 ? 100.0 * a.st[s] / gpu : 0.0);
+        a = PAcc{};
+    }
 
     bool fail(const std::string & why) { if (err.empty()) err = why; return false; }
     const std::string & error() const override { return err; }
@@ -403,6 +495,7 @@ public:
         const int F = m.n_ff_exp, NU = m.n_expert_used, F2 = m.n_ff_shexp;
         const int * pos = cur->pos;
         if (L.ple_key.data) {                           // the n-gram embedding
+            pmark(P_PLE);
             go("k_quant", k_quant, dim3(8), dim3(128), 0, (const float *) ple_in, K_ple, K_ple, pleq, K_ple / 32, (const Step *) cur);
             if (!products({{L.ple_key, wseg(L.ple_key, WE_STORE, pkey, HC * E)}, {L.ple_value, wseg(L.ple_value, WE_STORE, pval, E)}},
                           pleq, K_ple / 32, K_ple, W, "PLE")) return false;
@@ -413,6 +506,7 @@ public:
             pp.eps = m.rms_eps; pp.st = cur;
             go("k_ple", k_ple, dim3(HC), dim3(1024), 0, pp);
         }
+        pmark(P_MIXA);
         if (!mixer(L.mix_attn, true, W, "attention mixer")) return false;
         for (size_t j = 0; j < o.tap_layers.size(); ++j)       // a DFlash tap: this layer's attention input
             if (o.tap_layers[j] == li)
@@ -425,7 +519,9 @@ public:
             if (L.ba.data) l.push_back({L.ba, wseg(L.ba, WE_STORE, bab[g], 2 * Hv)});
             else { l.push_back({L.beta, wseg(L.beta, WE_STORE, bab[g], 2 * Hv)}); l.push_back({L.alpha, wseg(L.alpha, WE_STORE, bab[g] + Hv, 2 * Hv)}); }
             const ConvCfg cc{L.conv_w, L.conv_state, dcv[g]};
+            pmark(P_GDN_IN);
             if (!products(l, hq, E / 32, E, W, "DeltaNet in", 1, &cc)) return false;
+            pmark(P_GDN);
             const GdnArgs ga = gdn_args(li);
             if (undo_mode) go("k_gdn<1,0>", k_gdn<true, false>, dim3(Hv, 4), dim3(128), 0, ga);
             else {
@@ -433,6 +529,7 @@ public:
                 go("k_gdn_conv_commit", k_gdn_conv_commit, dim3((CD + 255) / 256), dim3(256), 0, L.conv_state, (const float *) proj[g], ps, CD,
                    m.ssm_conv, (const int *) &cur->n);
             }
+            pmark(P_GDN_OUT);
             if (tr && !products({{L.ssm_out, wseg(L.ssm_out, WE_STORE, trace_ptr(tr, tp), E)}}, oq, oq_cols(), S * Hv, W, "trace")) return false;
             ++tp;
             if (!products({{L.ssm_out, wseg(L.ssm_out, WE_INJECT, nullptr, 0)}}, oq, oq_cols(), S * Hv, W, "DeltaNet out")) return false;
@@ -441,7 +538,9 @@ public:
             std::vector<Prod> l = {{L.wq, wseg(L.wq, WE_STORE, qg, 2 * nh * hd)}, {L.wk, wseg(L.wk, WE_STORE, kk, nkv * hd)},
                                    {L.wv, wseg(L.wv, WE_STORE, vv, nkv * hd)}};
             if (L.qsa_ratio) { l.push_back({L.idx_q, wseg(L.idx_q, WE_STORE, iq, QH * D)}); l.push_back({L.idx_k, wseg(L.idx_k, WE_STORE, ik, D)}); }
+            pmark(P_ATT_IN);
             if (!products(l, hq, E / 32, E, W, "attention in")) return false;
+            pmark(P_ATT);
             AttnPrepArgs ap;
             std::memset(&ap, 0, sizeof ap);
             ap.qg = qg; ap.qg_stride = 2 * nh * hd; ap.gated = 1; ap.kk = kk; ap.kk_stride = nkv * hd; ap.vv = vv; ap.vv_stride = nkv * hd;
@@ -479,11 +578,14 @@ public:
             cp.part_o = part_o; cp.part_m = part_m; cp.part_l = part_l; cp.qg = qg; cp.qg_stride = 2 * nh * hd;
             cp.oq = oq; cp.oq_stride = oq_cols(); cp.n_head = nh; cp.hd = hd; cp.n_dev = &cur->n;
             go("k_attn_comb", k_attn_comb, dim3(nh, W), dim3(hd), 0, cp);
+            pmark(P_ATT_OUT);
             if (tr && !products({{L.wo, wseg(L.wo, WE_STORE, trace_ptr(tr, tp), E)}}, oq, oq_cols(), nh * hd, W, "trace")) return false;
             ++tp;
             if (!products({{L.wo, wseg(L.wo, WE_INJECT, nullptr, 0)}}, oq, oq_cols(), nh * hd, W, "attention out")) return false;
         }
+        pmark(P_MIXF);
         if (!mixer(L.mix_ffn, true, W, "feed-forward mixer")) return false;
+        pmark(P_ROUTER);
         // ---- the experts: router (+ shared gate) and top-k in one launch, grouped gate/up and down ----
         const bool sh_slot = L.down_s.data && L.gate_s.type == L.gate.type && L.up_s.type == L.gate.type && L.down_s.type == L.down.type;
         RouterArgs ra;
@@ -499,6 +601,7 @@ public:
 #undef X
             default: return fail(std::string("router weights of type ") + type_info(L.router.type).name);
         }
+        pmark(P_EXPERTS);
         const int rxi = li < (int) ramx_of.size() ? ramx_of[(size_t) li] : -1;
         MbxPostArgs pa; MbxCombArgs ca;
         std::memset(&pa, 0, sizeof pa); std::memset(&ca, 0, sizeof ca);
@@ -526,10 +629,12 @@ public:
             default: return fail(std::string("expert weights of type ") + type_info(gm.type).name);
         }
         if (L.down_s.data && !sh_slot) {               // a shared expert of another type than the routed ones: products
+            pmark(P_SHARED);
             if (!products({{L.gate_s, wseg(L.gate_s, WE_STORE, shg, F2)}, {L.up_s, wseg(L.up_s, WE_STORE, shu, F2)}}, hq, E / 32, E, W, "shared expert")) return false;
             go("k_swiglu_quant", k_swiglu_quant, dim3(8), dim3(128), 0, (const float *) shg, (const float *) shu, F2,
                (const float *) (L.gate_inp_s.data ? sgraw : nullptr), shq, (const Step *) cur);
             if (!products({{L.down_s, wseg(L.down_s, WE_STORE, ysh, E)}}, shq, F2 / 32, F2, W, "shared expert down")) return false;
+            pmark(P_EXPERTS);
         }
         ExpDownArgs dp;
         std::memset(&dp, 0, sizeof dp);
@@ -568,6 +673,7 @@ public:
         const bool ok = record_step(W, nullptr, true);
         check_mode = false;
         if (!ok) return false;
+        pmark(P_ACCEPT);
         SmpJob j;
         std::memset(&j, 0, sizeof j);
         j.logits = logits; j.stride = vstride; j.vocab = m.n_vocab; j.rows = W; j.r = check_rules;
@@ -590,7 +696,9 @@ public:
 #endif
         cur = d_step;
         go("k_keep_commit", k_keep_commit, dim3(1), dim3(1), 0, cur, (const int32_t *) &c_rep->n_keep);
+        pmark(P_COMMIT);
         if (!commits(W, true)) return false;
+        pmark(P_OUT);
         copy(hc_rep, c_rep, sizeof(SmpKeepReport), D2H);
         if (j.q || check_rules.temperature > 0.0f) copy(hc_rng, j.rng, sizeof(SmpMt), D2H);
         if (o.want_hidden) copy(h_hid, hid, (size_t) W * HC * E * 4, D2H);
@@ -608,6 +716,8 @@ public:
         if (n < 1 || n > WMAX || pos0 < 0 || pos0 + n > m.ctx) { err = "check window out of range"; return 1; }
         if (pending_undo) { err = "a check wasn't accepted before the next step"; return 1; }
         if ((int) r.end.size() > 32) { err = "more than 32 end tokens"; return 1; }
+        const double pt0 = prof_every ? now_ms() : 0.0;
+        bool pgraph = false;
         h_step->n = n; h_step->pos0 = pos0; h_step->undo = 1; h_step->n_keep = 0;
         for (int c = 0; c < WMAX; ++c) h_step->pos[c] = pos0 + c;
         if (m.tok_embd.data) std::memcpy(h_tok, tokens, (size_t) n * 4);
@@ -637,40 +747,53 @@ public:
         const int W = n;
         const int gk = kind == kSmpRatio ? 2 : r.temperature > 0.0f ? 1 : 0;
         RamGuard rg(this);
+        const double pt1 = prof_every ? now_ms() : 0.0;
 #if defined(TLM_HOST_EMU)
         (void) same; (void) gk;
         bool rec = true;
         for (const GraphLine & g : glines) if (g.kind == "accept" && g.width == W) rec = false;
         if (rec) begin_hash();
+        prof_begin(false);
         const bool ok = record_check(W);
+        prof_stop(PK_CHECK, W, false);
         if (rec) end_hash("accept", W);
         if (!ok) return 1;
 #else
         cudaGraphExec_t & gx = cgraphs[gk][W];
         if (gx && !same) { cudaGraphExecDestroy(gx); gx = nullptr; }
-        if (o.graphs) {
+        if (o.graphs && !prof_uncaptured()) {
+            pgraph = true;
             if (!gx) {
                 cudaGraph_t g = nullptr;
                 if (cudaStreamBeginCapture(stream, cudaStreamCaptureModeRelaxed) != cudaSuccess) { err = "graph capture failed to start"; return 1; }
                 begin_hash();
+                prof_begin(true);
                 const bool ok = record_check(W);
+                prof_stop(PK_CHECK, W, true);
                 end_hash("accept", W);
                 if (cudaStreamEndCapture(stream, &g) != cudaSuccess || !ok) { if (g) cudaGraphDestroy(g); (void) cudaGetLastError(); if (err.empty()) err = "graph capture failed"; return 1; }
                 if (cudaGraphInstantiateWithFlags(&gx, g, 0) != cudaSuccess) { cudaGraphDestroy(g); (void) cudaGetLastError(); err = "graph instantiate failed"; return 1; }
                 cudaGraphDestroy(g);
             }
             if (cudaGraphLaunch(gx, stream) != cudaSuccess) { (void) cudaGetLastError(); err = "graph launch failed"; return 1; }
-        } else if (!record_check(W)) return 1;
+        } else {
+            prof_begin(false);
+            const bool ok = record_check(W);
+            prof_stop(PK_CHECK, W, false);
+            if (!ok) return 1;
+        }
 #endif
         std::string e2;
         if (!r_sync(stream, e2)) { err = e2; return 1; }
         if (!rg.finish()) { err = "the RAM experts' worker didn't answer this check"; return 1; }
+        const double pt2 = prof_every ? now_ms() : 0.0;
         rep.n_keep = hc_rep->n_keep; rep.n_out = hc_rep->n_out; rep.stop = hc_rep->stop != 0;
         for (int i = 0; i < 16; ++i) rep.tokens[i] = hc_rep->tokens[i];
         if (r.rng_state) std::memcpy(r.rng_state, hc_rng, sizeof(SmpMt));
         if (out_hid && o.want_hidden) std::memcpy(out_hid, h_hid, (size_t) n * HC * E * 4);
         if (out_taps && !o.tap_layers.empty()) std::memcpy(out_taps, h_taps, (size_t) n * o.tap_layers.size() * E * 4);
         if (out_idx && m.n_qsa > 0) std::memcpy(out_idx, h_idx, (size_t) n * m.n_qsa * m.qsa_dim * 4);
+        if (prof_every) prof_take(PK_CHECK, W, pgraph, pt0, pt1, pt2, now_ms());
         return 0;
     }
 
@@ -1432,6 +1555,7 @@ public:
     bool record_step(int W, const TraceDst * tr, bool undo_mode) {
         cur = d_step;
         const int F = m.n_ff_exp, NU = m.n_expert_used, F2 = m.n_ff_shexp;
+        pmark(P_IN);
         if (!family) {
             copy(d_step, h_step, sizeof(Step), H2D);
             if (m.tok_embd.data) copy(tok, h_tok, (size_t) W * 4, H2D);
@@ -1441,6 +1565,7 @@ public:
             go("k_args", k_args, dim3(1), dim3(1), 0, cur, o.dev_n_tok, o.dev_pos0, o.dev_undo, (const int32_t *) nullptr, (const int32_t *) nullptr);
             if (K_ple > 0) copy(ple_in, o.dev_ple_rows, (size_t) W * K_ple * 4, D2D);
         }
+        pmark(P_EMBED);
         {
             EmbedP ep;
             std::memset(&ep, 0, sizeof ep);
@@ -1459,12 +1584,15 @@ public:
         // unchanged: skipped)
         if (undo_mode && family && !commits(W, false)) return false;
         // ---- the last mixer and the head ----
+        pmark(P_MIXO);
         if (o.want_hidden) copy(hid, X, (size_t) W * HC * E * 4, D2D);   // (MTP's input: the copies before the last mixer)
         if (!mixer(m.out, false, W, "last mixer")) return false;
         trace_copy(tr, tp++, h, E, E, W);
         float * lg = family ? o.dev_logits : logits;
         const int ls = family ? o.vocab_stride : vstride;
+        pmark(P_HEAD);
         if (!products({{m.head, wseg(m.head, WE_STORE, lg, ls, 1.0f, 0, m.n_vocab)}}, hq, E / 32, E, W, "output head")) return false;
+        pmark(P_OUT);
         if (!family) {
             if (!check_mode) copy(h_logits, logits, (size_t) W * vstride * 4, D2H);
             if (o.want_hidden) copy(h_hid, hid, (size_t) W * HC * E * 4, D2H);
@@ -1536,6 +1664,10 @@ public:
         }
         if (m.dfl.on && !family && !dfl_build()) return false;
         if (!ram_build()) return false;
+        if (family) prof_every = 0;                         // (TIERLM_Q4X_PROF: standalone steps only)
+#if !defined(TLM_HOST_EMU)
+        if (prof_every) { prof_ev.resize(kProfEv); for (auto & e : prof_ev) cudaEventCreate(&e); }   // (made here, not during a capture)
+#endif
         if (!family && n_gdn > 0 && !std::getenv("TIERLM_Q4X_COMMIT_ALL0")) {   // (TIERLM_Q4X_COMMIT_ALL0=1: per-layer launches)
             std::vector<GdnCommitLayer> tab;
             for (int li = 0; li < m.n_layer; ++li) {
@@ -1882,6 +2014,7 @@ public:
         for (auto & gg : kcgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & g : cugraphs) if (g) cudaGraphExecDestroy(g);
         for (auto & g : agraphs) if (g) cudaGraphExecDestroy(g);
+        for (auto & e : prof_ev) if (e) cudaEventDestroy(e);
         if (ev_fork) cudaEventDestroy(ev_fork);
         if (ev_join) cudaEventDestroy(ev_join);
         if (side) cudaStreamDestroy(side);
@@ -1949,6 +2082,9 @@ public:
         if (n < 1 || n > WMAX) { err = "window of " + std::to_string(n) + " tokens"; return 1; }
         if (pos0 < 0 || pos0 + n > m.ctx) { err = "position " + std::to_string(pos0 + n - 1) + " is past the context"; return 1; }
         if (pending_undo) { err = "a check wasn't accepted before the next step"; return 1; }
+        const double pt0 = prof_every ? now_ms() : 0.0;
+        const int pk = undo ? PK_WINDOW : PK_DECODE;
+        bool pgraph = false;
         h_step->n = n; h_step->pos0 = pos0; h_step->undo = undo ? 1 : 0; h_step->n_keep = undo ? 0 : n;
         for (int c = 0; c < WMAX; ++c) h_step->pos[c] = pos0 + c;
         if (m.tok_embd.data) { if (!tokens) { err = "token ids needed"; return 1; } std::memcpy(h_tok, tokens, (size_t) n * 4); }
@@ -1956,6 +2092,7 @@ public:
         if (K_ple > 0) { if (!pl) { err = "n-gram rows needed"; return 1; } std::memcpy(h_ple, pl, (size_t) n * K_ple * 4); }
         const int W = n;
         RamGuard rg(this);                                  // (split layers: the CPU worker armed for this step)
+        const double pt1 = prof_every ? now_ms() : 0.0;
         if (o.trace) {                                      // traced: never captured
             std::vector<std::string> names; std::vector<int> layers, widths;
             trace_names(names, layers, widths);
@@ -1974,17 +2111,22 @@ public:
 #if defined(TLM_HOST_EMU)
             const bool rec = !have_hash(W, undo);
             if (rec) begin_hash();
+            prof_begin(false);
             const bool ok = record_step(W, nullptr, undo);
+            prof_stop(pk, W, false);
             if (rec) end_hash(undo ? "check" : "decode", W);
             if (!ok) return 1;
 #else
-            if (o.graphs) {
+            if (o.graphs && !prof_uncaptured()) {
                 cudaGraphExec_t & gx = graphs[undo ? 1 : 0][W];
+                pgraph = true;
                 if (!gx) {
                     cudaGraph_t g = nullptr;
                     if (cudaStreamBeginCapture(stream, cudaStreamCaptureModeRelaxed) != cudaSuccess) { err = "graph capture failed to start"; return 1; }
                     begin_hash();
+                    prof_begin(true);
                     const bool ok = record_step(W, nullptr, undo);
+                    prof_stop(pk, W, true);
                     end_hash(undo ? "check" : "decode", W);
                     if (cudaStreamEndCapture(stream, &g) != cudaSuccess || !ok) { if (g) cudaGraphDestroy(g); (void) cudaGetLastError(); if (err.empty()) err = "graph capture failed"; return 1; }
                     if (cudaGraphInstantiateWithFlags(&gx, g, 0) != cudaSuccess) { cudaGraphDestroy(g); (void) cudaGetLastError(); err = "graph instantiate failed"; return 1; }
@@ -1994,7 +2136,9 @@ public:
             } else {
                 const bool rec = !have_hash(W, undo);
                 if (rec) begin_hash();
+                prof_begin(false);
                 const bool ok = record_step(W, nullptr, undo);
+                prof_stop(pk, W, false);
                 if (rec) end_hash(undo ? "check" : "decode", W);
                 if (!ok) return 1;
             }
@@ -2003,10 +2147,12 @@ public:
         std::string e2;
         if (!r_sync(stream, e2)) { err = e2; return 1; }
         if (!rg.finish()) { err = "the RAM experts' worker didn't answer this step (its numbers are dropped)"; return 1; }
+        const double pt2 = prof_every ? now_ms() : 0.0;
         if (out_logits) std::memcpy(out_logits, h_logits, (size_t) n * vstride * 4);
         if (out_hid && o.want_hidden) std::memcpy(out_hid, h_hid, (size_t) n * HC * E * 4);
         if (out_taps && !o.tap_layers.empty()) std::memcpy(out_taps, h_taps, (size_t) n * o.tap_layers.size() * E * 4);
         if (out_idx && m.n_qsa > 0) std::memcpy(out_idx, h_idx, (size_t) n * m.n_qsa * m.qsa_dim * 4);
+        if (prof_every && !o.trace) prof_take(pk, W, pgraph, pt0, pt1, pt2, now_ms());
         pending_undo = undo;
         pending_n = n;
         return 0;
@@ -2019,14 +2165,26 @@ public:
         if (n_keep < 0 || n_keep > pending_n) { err = "accept of more tokens than the check had"; return 1; }
         h_step->n = pending_n; h_step->n_keep = n_keep; h_step->undo = 0;
         const int W = pending_n;
+        const double pt0 = prof_every ? now_ms() : 0.0;
 #if !defined(TLM_HOST_EMU)
-        void * slot = &agraphs[W];                          // (captured once a width: the commits were ~2 launches a layer,
-#else                                                       //  each paid on the host)
+        void * slot = prof_uncaptured() ? nullptr : &agraphs[W];   // (captured once a width: the commits are ~2 launches a
+        const bool pgraph = slot && o.graphs;                         //  layer otherwise, each paid on the host)
+#else
         void * slot = nullptr;
+        const bool pgraph = false;
 #endif
-        const bool ok = run_rec(slot, "commit", W, [&] { copy(d_step, h_step, sizeof(Step), H2D); return commits(W); });
+        const bool ok = run_rec(slot, "commit", W, [&] {
+            prof_begin(pgraph);
+            pmark(P_IN);
+            copy(d_step, h_step, sizeof(Step), H2D);
+            pmark(P_COMMIT);
+            const bool r = commits(W);
+            prof_stop(PK_COMMIT, W, pgraph);
+            return r;
+        });
         std::string e2;
         if (!ok || !r_sync(stream, e2)) { if (err.empty()) err = e2; return 1; }
+        if (prof_every) { const double t = now_ms(); prof_take(PK_COMMIT, W, pgraph, pt0, pt0, t, t); }
         return 0;
     }
 
