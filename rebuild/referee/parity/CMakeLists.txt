@@ -13,13 +13,15 @@ set(TLM_ENGINE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../engine" CACHE PATH "the
 option(TLM_PARITY_CUDA "also build the GPU parity test for NVIDIA (CUDA)" OFF)
 option(TLM_PARITY_HIP "also build the GPU parity test for AMD (ROCm/HIP)" OFF)
 
-# The fixtures (gguf-py's decoding of random blocks of every format): made by gen_fixtures.py, needs gguf and numpy
+# The fixtures (gguf-py's decoding of random blocks of every format, all finite): written by line c's generator,
+# engine/kernels/tests/gen_fixtures.py (the one generator; the referee's own copy is gone), needs gguf and numpy
 find_package(Python3 COMPONENTS Interpreter)
 set(TLM_FIXTURES "${CMAKE_BINARY_DIR}/fixtures" CACHE PATH "where the fixtures are written")
+set(TLM_FIXTURE_GEN "${TLM_ENGINE_DIR}/kernels/tests/gen_fixtures.py")
 if(Python3_FOUND)
   add_custom_command(OUTPUT "${TLM_FIXTURES}/manifest.txt"
-                     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/gen_fixtures.py" "${TLM_FIXTURES}"
-                     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/gen_fixtures.py" COMMENT "parity fixtures (gguf-py)")
+                     COMMAND Python3::Interpreter -I "${TLM_FIXTURE_GEN}" "${TLM_FIXTURES}"
+                     DEPENDS "${TLM_FIXTURE_GEN}" COMMENT "parity fixtures (gguf-py, engine/kernels/tests/gen_fixtures.py)")
   add_custom_target(parity_fixtures DEPENDS "${TLM_FIXTURES}/manifest.txt")
 endif()
 

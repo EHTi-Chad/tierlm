@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 
+import check_lines
 from gguf_meta import control_tokens, read_kv
 
 EXE = ".exe" if os.name == "nt" else ""
@@ -251,17 +252,15 @@ def parse_routing(lines):
     return out
 
 
-GRAPH_LINE = re.compile(r"^graph: (\S+) tokens (\d+) nodes (\d+) hash ([0-9a-fA-F]+)")
-
-
 def parse_graphs(lines):
-    """TIERLM_GRAPH_HASH lines (TRACE_FORMAT.md, "G") -> sorted unique (kind, tokens, nodes, hash)."""
-    return sorted({(m.group(1), int(m.group(2)), int(m.group(3)), m.group(4).lower()) for m in (GRAPH_LINE.match(l) for l in lines) if m})
+    """TIERLM_GRAPH_HASH lines (CHECK_LINES.md "G") -> sorted unique (kind, tokens, nodes, hash). Format errors:
+    check_lines.read_graphs."""
+    return check_lines.read_graphs(lines)[0]
 
 
 def parse_homes(lines):
-    """TIERLM_SHOW_HOMES lines ("home ...", exact bytes) -> list of lines, in order."""
-    return [l.rstrip() for l in lines if l.startswith("home ")]
+    """TIERLM_SHOW_HOMES lines ("home ...", exact bytes) -> list of lines, in order. Format errors: check_lines.read_homes."""
+    return check_lines.read_homes(lines)[0]
 
 
 def parse_step_traces(lines):
@@ -277,17 +276,11 @@ def parse_step_traces(lines):
             continue
         if not line.startswith("trace "):
             continue
-        rec = parse_trace([line])
-        if not rec:
+        r = check_lines.parse_trace_line(line)
+        if not r:
             continue
-        name, shape, s, rms, last = rec[0]
-        head = line.split("|")[0].split()
-        p = pos
-        if "pos" in head:
-            try:
-                p = int(head[head.index("pos") + 1])
-            except (IndexError, ValueError):
-                pass
+        name, shape, s, rms, last = r["name"], r["shape"], r["sum"], r["rms"], r["last"]
+        p = r["pos"] if r["pos"] is not None else pos
         if p is None:
             continue
         out.setdefault(p, {})[name] = (shape, s, rms, last)
@@ -316,20 +309,15 @@ def parse_floats(stdout):
 
 
 def parse_trace(lines):
-    """TIERLM_TRACE lines: "trace NAME [a,b,c] sum S rms R | last: x y z w" -> [(name, shape, sum, rms, [x..])]."""
+    """TIERLM_TRACE lines in the CHECK_LINES.md "L" format -> [(name, shape, sum, rms, [x..])]; lines not in the format
+    are left out here (check_lines.trace_errors lists them)."""
     out = []
     for line in lines:
         if not line.startswith("trace "):
             continue
-        try:
-            head, last = line.split("| last:")
-            f = head.split()
-            name, shape = f[1], f[2]
-            s = float(f[f.index("sum") + 1])
-            rms = float(f[f.index("rms") + 1])
-            out.append((name, shape, s, rms, [float(x) for x in last.split()]))
-        except (ValueError, IndexError):
-            continue
+        r = check_lines.parse_trace_line(line)
+        if r:
+            out.append((r["name"], r["shape"], r["sum"], r["rms"], r["last"]))
     return out
 
 

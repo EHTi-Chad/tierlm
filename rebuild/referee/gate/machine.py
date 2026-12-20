@@ -1,4 +1,5 @@
-"""What the results were measured on: the PC, the driver, the CUDA toolkit, the build."""
+"""What the results were measured on: the PC, the driver, the CUDA or ROCm toolkit, the build."""
+import json
 import os
 import platform
 import re
@@ -32,7 +33,28 @@ def gpu_state():
     m = re.search(r"CUDA Version:\s*([\d.]+)", _out(["nvidia-smi"]))
     if m:
         cuda_drv = m.group(1)
+    if not gpus:
+        gpus = rocm_gpus()
     return {"gpus": gpus, "other_processes": apps, "driver_cuda": cuda_drv}
+
+
+def rocm_gpus():
+    """AMD cards from rocm-smi (gate.sh on the AMD tester): name, VRAM total/used, temperature, as far as it says."""
+    txt = _out(["rocm-smi", "--showproductname", "--showmeminfo", "vram", "--showtemp", "--showdriverversion", "--json"])
+    try:
+        d = json.loads(txt) if txt else {}
+    except ValueError:
+        return []
+    out = []
+    for card, v in sorted(d.items()):
+        if not card.startswith("card") or not isinstance(v, dict):
+            continue
+        get = lambda *keys: next((str(v[k]) for k in v if any(x.lower() in k.lower() for x in keys)), "")  # noqa: E731
+        mib = lambda b: str(int(b) // 1048576) if b.isdigit() else b  # noqa: E731
+        out.append({"name": get("Card Series", "Card model") or card, "driver": (d.get("system") or {}).get("Driver version", ""),
+                    "mem_total_mib": mib(get("Total Memory")), "mem_used_mib": mib(get("Total Used Memory")),
+                    "temp_c": get("Temperature (Sensor edge)", "Temperature"), "backend": "rocm"})
+    return out
 
 
 def cpu_ram():
@@ -76,7 +98,8 @@ def build_info(src_dir, bin_dir):
     if os.path.isfile(cache):
         with open(cache, encoding="utf-8", errors="replace") as f:
             txt = f.read()
-        for key in ("CMAKE_BUILD_TYPE", "CMAKE_CUDA_ARCHITECTURES", "CMAKE_CUDA_COMPILER", "TIERLM_CUDA", "CMAKE_CXX_COMPILER", "CMAKE_GENERATOR"):
+        for key in ("CMAKE_BUILD_TYPE", "CMAKE_CUDA_ARCHITECTURES", "CMAKE_CUDA_COMPILER", "TIERLM_CUDA", "CMAKE_CXX_COMPILER", "CMAKE_GENERATOR",
+                    "GGML_HIP", "AMDGPU_TARGETS", "GPU_TARGETS", "CMAKE_HIP_COMPILER", "CMAKE_HIP_ARCHITECTURES"):
             m = re.search(r"^%s:[A-Z]+=(.*)$" % key, txt, re.M)
             if m:
                 info[key] = m.group(1)

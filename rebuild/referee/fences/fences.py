@@ -2,7 +2,9 @@
 """The three fences of PLAN.md, checked by reading the source (Python standard library only):
 
   1. models    shared code never names a model           (allowed: families/ folders)
-  2. os        only the platform folder uses OS calls     (allowed: src/platform/, engine/platform/)
+  2. os        only the platform folder uses OS calls     (allowed: src/platform/ only; PLAN: no engine/platform/)
+               temporary exceptions until line j moves them to src/platform/: engine/core/os_map.* and engine/cpu's
+               thread code. Their hits are counted apart, never fail --strict, and print a warning each run.
   3. gpu-api   only the kernel library's backend headers name CUDA or HIP
                (allowed: engine/kernels/backend/, and engine/gpu.h until it moves there)
 
@@ -25,8 +27,13 @@ SCOPE = ["src", "engine"]          # fenced
 INFO = ["tools"]                   # reported, never fenced
 LAYOUT = {
     "models": ["engine/families/", "src/families/"],
-    "os": ["src/platform/", "engine/platform/"],
+    "os": ["src/platform/"],
     "gpu-api": ["engine/kernels/backend/", "engine/gpu.h"],
+}
+# Known OS code outside src/platform/ that is to move there (line j, S9). Reported as a warning, not a fence hit.
+TEMPORARY = {
+    "os": {"engine/core/os_map.": "line j moves os_map.* to src/platform/ (S9)",
+           "engine/cpu/": "engine/cpu's thread code (pinning, worker threads) goes through src/platform/ once line j has it"},
 }
 TITLES = {"models": "1. shared code never names a model", "os": "2. only the platform folder uses OS calls",
           "gpu-api": "3. only the backend headers name CUDA or HIP"}
@@ -111,6 +118,11 @@ def allowed(rel, fence):
     return any(rel == a or rel.startswith(a) for a in LAYOUT[fence])
 
 
+def temporary(rel, fence):
+    """The temporary exception rel falls under for this fence, or None."""
+    return next((k for k in TEMPORARY.get(fence, {}) if rel.startswith(k)), None)
+
+
 def scan(root, show):
     out = {"root": root, "fences": []}
     texts = {}
@@ -119,6 +131,7 @@ def scan(root, show):
             texts[rel] = split_code_comments(f.read())
     for fence, pats in PATTERNS.items():
         code_hits = com_hits = info_hits = 0
+        temp = Counter()
         by_file = Counter()
         examples = []
         words = Counter()
@@ -132,6 +145,9 @@ def scan(root, show):
                 if info:
                     info_hits += len(hc)
                     continue
+                if hc and temporary(rel, fence):
+                    temp[rel] += len(hc)
+                    continue
                 if hc:
                     code_hits += len(hc)
                     by_file[rel] += len(hc)
@@ -141,6 +157,8 @@ def scan(root, show):
                 com_hits += len(hm)
         out["fences"].append({"fence": fence, "title": TITLES[fence], "allowed": LAYOUT[fence], "code_hits": code_hits,
                               "comment_hits": com_hits, "apps_hits": info_hits, "files": len(by_file),
+                              "temporary": {"hits": sum(temp.values()), "by_file": dict(temp.most_common(12)),
+                                            "why": sorted({TEMPORARY[fence][temporary(r, fence)] for r in temp})},
                               "by_dir": dict(by_file.most_common(12)), "top_words": dict(words.most_common(12)), "examples": examples})
     return out
 
@@ -164,7 +182,16 @@ def main():
                 print("  words: " + ", ".join("%s %d" % kv for kv in f["top_words"].items()))
             for e in f["examples"]:
                 print("    " + e)
+            if f["temporary"]["hits"]:
+                print("  WARNING: %d hits under temporary exceptions (not counted above): %s" % (
+                    f["temporary"]["hits"], ", ".join("%s %d" % kv for kv in f["temporary"]["by_file"].items())))
+                for w in f["temporary"]["why"]:
+                    print("    to do: " + w)
             print()
+    for f in r["fences"]:
+        if f["temporary"]["hits"] and a.json:
+            sys.stderr.write("fences: WARNING: %s: %d hits under temporary exceptions (%s)\n" % (
+                f["fence"], f["temporary"]["hits"], ", ".join(f["temporary"]["by_file"])))
     if a.strict and any(f["code_hits"] for f in r["fences"]):
         return 1
     return 0

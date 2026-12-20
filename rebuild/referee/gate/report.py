@@ -5,10 +5,13 @@ import statistics
 
 from overlap import table as overlap_table
 
-# Yardstick -> (setup, reply mode). Y5-Y8 need other PCs.
-YARDSTICKS = {"Y1": ("nvfp4", "spec"), "Y2": ("nvfp4", "plain"), "Y3": ("q4kxl", "spec"), "Y4": ("q4kxl-16g", "spec")}
+# Yardstick -> (setup, reply mode). Y1-Y4: the 5090 (gate.bat); Y5: the 5080; Y6: the 3070 laptop; Y7: the RTX 2070 Super
+# desktop (gate.sh); Y8: the AMD tester (gate.sh, ROCm). Y6 and Y7 are the same run on different PCs.
+YARDSTICKS = {"Y1": ("nvfp4", "spec"), "Y2": ("nvfp4", "plain"), "Y3": ("q4kxl", "spec"), "Y4": ("q4kxl-16g", "spec"),
+              "Y5": ("q4kxl-128k", "spec"), "Y6": ("q4km-ram", "spec"), "Y7": ("q4km-ram", "spec"), "Y8": ("q4km-128k-q8kv", "spec")}
 SETUP_TEXT = {"nvfp4": "Qwen4-35B-A3B NVFP4 (NVIDIA)", "q4kxl": "Qwen4-35B-A3B UD-Q4_K_XL (Unsloth)",
-              "q4kxl-16g": "Qwen4-35B-A3B UD-Q4_K_XL, VRAM limit"}
+              "q4kxl-16g": "Qwen4-35B-A3B UD-Q4_K_XL, VRAM limit", "q4kxl-128k": "Qwen4-35B-A3B UD-Q4_K_XL, 128K",
+              "q4km-ram": "Qwen4-35B-A3B Q4_K_M, 32K, experts in RAM", "q4km-128k-q8kv": "Qwen4-35B-A3B Q4_K_M, 128K, 8-bit context memory"}
 
 
 def _f(v, fmt="%.1f"):
@@ -72,6 +75,12 @@ def build_rows(R):
                 row["withheld"] = "speed withheld: accuracy failed"
             g = row["gates"]
             g["accuracy"] = "PASS" if row["accuracy_pass"] else "FAIL"
+            goal = (S.get("goals") or {}).get(y, {})
+            for metric, key in (("prompt", "prompt_tps"), ("reply", "reply_tps")):
+                if row[key] is not None and metric in goal:          # an absolute goal (PLAN: Y8 60 tok/s)
+                    pct = 100.0 * row[key] / goal[metric]
+                    row["goal_pct_" + metric] = pct
+                    g["target_" + metric] = "PASS" if pct >= 100 else ("STOP" if pct < 50 else "BELOW")
             bas = S["basalt"].get(y, {})
             for metric, key in (("prompt", "prompt_tps"), ("reply", "reply_tps")):
                 v = row[key]
@@ -176,6 +185,9 @@ def markdown(R):
                              _f(g.get("tokens_per_check"), "%.2f"), _f(g.get("ms_per_check"), "%.3f"), _f(g.get("guesses_kept_pct"), "%.0f%%"),
                              r.get("sampled_note") or ""))
             L.append("")
+        if S.get("goals") and any(r["yardstick"] in S["goals"] for r in R["rows"]):
+            L += ["Goals without a Basalt figure (PLAN.md): " + ", ".join("%s %s %.0f tok/s" % (y, m, v) for y, d in S["goals"].items()
+                                                                          for m, v in d.items()) + "; PASS at the goal, under half = STOP.", ""]
         L += ["Basalt's figures (PLAN.md): Y1 prompt %.0f tok/s, Y1 reply %.0f tok/s, Y2 reply %.0f tok/s (published, to be re-measured). "
               "Targets: Y1 reply over %.0f tok/s; elsewhere 75%% of Basalt; under 50%% = stop and rethink. Basalt's Y1 used its own NVFP4 "
               "pack; tierlm's uses NVIDIA's NVFP4 GGUF." % (
@@ -288,6 +300,10 @@ def markdown(R):
         for fn in fz.get("fences", []):
             L.append("- %s: %d hits in code, %d in comments (%s)" % (fn["title"], fn["code_hits"], fn["comment_hits"],
                                                                     ", ".join("%s %d" % kv for kv in list(fn["by_dir"].items())[:6])))
+            tmp = fn.get("temporary") or {}
+            if tmp.get("hits"):
+                L.append("  - WARNING: %d more under temporary exceptions (%s): %s" % (
+                    tmp["hits"], ", ".join("%s %d" % kv for kv in tmp["by_file"].items()), "; ".join(tmp.get("why", []))))
         L.append("")
     if R.get("families"):
         L += ["## Model families (tiny models on this build's GPU)", "", "| Test | Families | Result |", "|---|---|---|"]

@@ -1,5 +1,5 @@
 // Kernel parity on the CPU: engine/quant.h's decoding and engine/wdot.cuh's dot products (the GPU code itself,
-// built as plain C++ with TLM_HOST_EMU) against gguf-py's decoding of the same blocks (gen_fixtures.py).
+// built as plain C++ with TLM_HOST_EMU) against gguf-py's decoding of the same blocks (engine/kernels/tests/gen_fixtures.py).
 //
 //     parity_cpu FIXTURE_DIR
 //
@@ -37,7 +37,7 @@ static bool dot_for(int t, const uint8_t* row, int cols, const A8g* a, float& ou
 int main(int argc, char** argv) {
     const std::string dir = argc > 1 ? argv[1] : "fixtures";
     const auto names = parity::manifest(dir);
-    if (names.empty()) { std::printf("no fixtures in %s (run gen_fixtures.py first)\n", dir.c_str()); return 2; }
+    if (names.empty()) { std::printf("no fixtures in %s (run engine/kernels/tests/gen_fixtures.py first)\n", dir.c_str()); return 2; }
     int fails = 0, missing = 0, passed = 0;
     std::vector<std::string> missing_names;
     std::printf("%-8s %5s %12s %12s %12s %12s  %s\n", "format", "type", "deq exact", "deq max err", "dot max err", "vs f32 act", "result");
