@@ -20,6 +20,7 @@
 #include "../../kernels/prefill_gdn.cuh"
 #include "../../kernels/prefill_attn.cuh"
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -882,6 +883,45 @@ public:
     cudaGraphExec_t dgraphs[WMAX + 1] = {}, dcgraphs[WMAX + 1] = {};
 #endif
     bool have_line(const char * kind, int w) const { for (const GraphLine & g : glines) if (g.kind == kind && g.width == w) return true; return false; }
+    // TIERLM_Q4X_DFL_PROF=1: each guess timed in parts (GPU events; the emulator: the host clock), graphs off for
+    // the guess while timing; every 64 guesses a line: taps in (copy, 8-bit), context update (fc, keys and values of
+    // the rows a check kept), forward (the block through the layers), selector (head, top candidates, projection,
+    // walk), copy to host; and the whole call's wall time. Off: nothing recorded, the guess's graph as before.
+    const bool dprof = [] { const char * e = std::getenv("TIERLM_Q4X_DFL_PROF"); return e && e[0] == '1'; }();
+    bool dprof_live = false;
+    double dprof_ms[6] = {}, dprof_wall = 0;
+    long dprof_n = 0, dprof_rows = 0;
+#if defined(TLM_HOST_EMU)
+    std::chrono::steady_clock::time_point dprof_t[6];
+    void dprof_mark(int i) { if (dprof_live) dprof_t[i] = std::chrono::steady_clock::now(); }
+#else
+    cudaEvent_t dprof_ev[6] = {};
+    void dprof_mark(int i) {
+        if (!dprof_live) return;
+        if (!dprof_ev[i] && cudaEventCreate(&dprof_ev[i]) != cudaSuccess) { (void) cudaGetLastError(); dprof_ev[i] = nullptr; return; }
+        cudaEventRecord(dprof_ev[i], stream);
+    }
+#endif
+    void dprof_add(int rows, double wall) {
+        for (int i = 1; i < 6; ++i) {
+#if defined(TLM_HOST_EMU)
+            dprof_ms[i] += std::chrono::duration<double, std::milli>(dprof_t[i] - dprof_t[i - 1]).count();
+#else
+            float ms = 0.0f;
+            if (dprof_ev[i - 1] && dprof_ev[i] && cudaEventElapsedTime(&ms, dprof_ev[i - 1], dprof_ev[i]) == cudaSuccess) dprof_ms[i] += ms;
+            else (void) cudaGetLastError();
+#endif
+        }
+        dprof_wall += wall; dprof_rows += rows;
+        if (++dprof_n == 64) {
+            const double n = (double) dprof_n, gpu = (dprof_ms[1] + dprof_ms[2] + dprof_ms[3] + dprof_ms[4] + dprof_ms[5]) / n;
+            std::fprintf(stderr, "DFlash drafter on the engine, 64 guesses: taps in %.3f ms + context update %.3f (%.1f rows) + forward %.3f + "
+                         "selector %.3f + copy to host %.3f = %.3f ms on the GPU; the whole call %.3f ms\n", dprof_ms[1] / n, dprof_ms[2] / n,
+                         dprof_rows / n, dprof_ms[3] / n, dprof_ms[4] / n, dprof_ms[5] / n, gpu, dprof_wall / n);
+            for (double & x : dprof_ms) x = 0;
+            dprof_wall = 0; dprof_n = dprof_rows = 0;
+        }
+    }
     // rec() enqueued as the captured graph *gx (made on first use), or straight on the stream; hashed the first time
     bool run_rec(void * gslot, const char * kind, int width, const std::function<bool()> & rec) {
         const bool first = !have_line(kind, width);
@@ -929,6 +969,7 @@ public:
         cur = &d_din->sc;
         copy(dtap, h_dtaps, (size_t) W * TW * 4, H2D);
         go("k_quant", k_quant, dim3(qblocks(W, TW)), dim3(128), 0, (const float *) dtap, TW, TW, dtapq, TW / 32, st);
+        dprof_mark(1);
         if (!products({{d.fc, wseg(d.fc, WE_STORE, dx, E)}}, dtapq, TW / 32, TW, W, "drafter fc")) return false;
         dfl_norm_go(nullptr, dx, dfl_hnorm, nullptr, dxq, W, st);
         for (size_t l = 0; l < d.layers.size(); ++l) {
@@ -937,6 +978,7 @@ public:
             DflRopeP rp{nullptr, 0, dk, d.n_kv, nullptr, dflf[l].k_norm, d.head_dim, d.eps, d.rope_theta, st, rk[l], rv[l], dv, ring_pos, d.window};
             go("k_dfl_rope", k_dfl_rope, dim3(d.n_kv, W), dim3(32), 0, rp);
         }
+        dprof_mark(2);
         return err.empty();
     }
     // The block (DflIn::ids at DflIn::sb's positions; dfl_emb_rows: bemb's rows) through the layers; then the head over
@@ -986,6 +1028,7 @@ public:
             dfl_conv_go(btmp, bcm, F.mbase, 1, bhid, nullptr);
         }
         dfl_norm_go(bhid, bres, dfl_norm, bx, bxq, B, sb);
+        dprof_mark(3);
         if (dfl_emb_rows) return err.empty();
         // the mask places (columns 1..): the target's head (or its shortlist rows), the best K each
         cur = &d_din->ss;
@@ -1008,10 +1051,12 @@ public:
         if (!products({{d.sel_proj, wseg(d.sel_proj, WE_STORE, dproj, d.sel_rank)}}, hx, E / 32, E, S1, "drafter selector")) return false;
         DflWalkP wp{d_pred, d_succ, dproj, d.sel_rank, dids, dval, K, S1, d_din, dtoks, dsure, dqp};
         go("k_dfl_walk", k_dfl_walk, dim3(1), dim3(256), dfl_walk_smem(d.sel_rank, K), wp);
+        dprof_mark(4);
         copy(h_dout, dtoks, (size_t) S1 * 4, D2H);
         copy(h_dout + WMAX, dsure, (size_t) S1 * 4, D2H);
         copy(h_dout + 2 * WMAX, dids, (size_t) S1 * K * 4, D2H);
         copy(h_dout + 2 * WMAX + WMAX * DFL_KMAX, dqp, (size_t) S1 * K * 4, D2H);
+        dprof_mark(5);
         return err.empty();
     }
     // the first k pending rows as DflIn::sc and h_dtaps
@@ -1086,18 +1131,24 @@ public:
         h_din->sample = uniforms ? 1 : 0;
         for (int c = 0; c < WMAX; ++c) h_din->u[c] = uniforms && c < S1 ? uniforms[c] : 0.0f;
 #if !defined(TLM_HOST_EMU)
-        void * slot = &dgraphs[w];
+        void * slot = dprof ? nullptr : &dgraphs[w];      // (timing the parts: straight on the stream, no graph)
 #else
         void * slot = nullptr;
 #endif
+        const auto wall0 = std::chrono::steady_clock::now();
+        dprof_live = dprof;
         if (!run_rec(slot, "dflash", w, [&] {
                 cur = &d_din->sb;
+                dprof_mark(0);
                 copy(d_din, h_din, sizeof(DflIn), H2D);
                 if (w > 0 && !dfl_ctx_part(w)) return false;
+                if (w == 0) { dprof_mark(1); dprof_mark(2); }
                 return dfl_block_part();
-            })) return 1;
+            })) { dprof_live = false; return 1; }
+        dprof_live = false;
         std::string e2;
         if (!r_sync(stream, e2)) { err = e2; return 1; }
+        if (dprof) dprof_add(w, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - wall0).count());
         if (w > 0) dfl_pop(w);
         for (int e = 0; e < S1; ++e) {
             if (toks) std::memcpy(&toks[e], h_dout + e, 4);
@@ -1855,6 +1906,7 @@ public:
         for (auto & gg : cgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & g : dgraphs) if (g) cudaGraphExecDestroy(g);
         for (auto & g : dcgraphs) if (g) cudaGraphExecDestroy(g);
+        for (auto & ev : dprof_ev) if (ev) cudaEventDestroy(ev);
         for (auto & gg : kcgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & g : cugraphs) if (g) cudaGraphExecDestroy(g);
         if (ev_fork) cudaEventDestroy(ev_fork);
