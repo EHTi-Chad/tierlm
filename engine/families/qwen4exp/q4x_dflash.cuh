@@ -1,0 +1,320 @@
+// qwen4exp family: the DFlash 2 drafter's own kernels (compartment 4). The drafter's products are line m's k_wgemv_epi
+// (8-bit activations, as everywhere in the step); what is particular to the drafter is here: its norms, its
+// per-token convolution along the block, its heads' norm and rotation (the context's keys into the ring), its
+// attention over the ring and the block, the top candidates of each mask place, and the candidate selector's walk.
+// Semantics: src/dflash.cpp (dflash_ctx_nodes, dflash_block_nodes, DflashSelector::walk). Columns n from device memory.
+#pragma once
+#include "q4x_kernels.cuh"
+
+namespace tlm {
+namespace q4x {
+
+constexpr int DFL_KMAX = 32;                               // candidates a mask place (selector_top_k)
+
+// A guess's inputs, copied to the card once a guess: the block's step (n = block), the head's (n = block - 1: the mask
+// places), the context update's (n = rows written this graph, pos = their positions), the block's token ids, and the
+// walk's uniforms (sample 0: greedy)
+struct DflIn {
+    Step sb, ss, sc;
+    int32_t ids[WMAX];
+    int sample;
+    float u[WMAX];
+};
+
+#if defined(TLM_HOST_EMU)
+static inline float dfl_mul(float a, float b) { return a * b; }      // (the emulator is built without contraction)
+static inline float dfl_add(float a, float b) { return a + b; }
+static inline double dfl_expd(double x) { return std::exp(x); }
+#else
+static __device__ __forceinline__ float dfl_mul(float a, float b) { return __fmul_rn(a, b); }
+static __device__ __forceinline__ float dfl_add(float a, float b) { return __fadd_rn(a, b); }
+static __device__ __forceinline__ double dfl_expd(double x) { return ::exp(x); }
+#endif
+
+// res (+= a, if a) then x = rms(res) w: to xo (floats, if set) and xq (8-bit blocks, if set). One block of 256 a column.
+struct DflNormP {
+    const float * a;
+    float * res;
+    const float * w;
+    float * xo;
+    A8g * xq;
+    int E;
+    float eps;
+    const Step * st;
+};
+__global__ void __launch_bounds__(256) k_dfl_norm(const DflNormP p) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    TLM_SHARED float scratch[32];
+    const int c = blockIdx.x;
+    if (c >= step_n(p.st)) return;
+    float * r = p.res + (int64_t) c * p.E;
+    float ss = 0.0f;
+    for (int i = threadIdx.x; i < p.E; i += blockDim.x) {
+        float v = r[i];
+        if (p.a) { v = p.a[(int64_t) c * p.E + i] + v; r[i] = v; }
+        ss += v * v;
+    }
+    ss = bsum(ss, scratch);
+    const float rs = k_rsqrt(ss / p.E + p.eps);
+    const int lane = threadIdx.x % WS, wid = threadIdx.x / WS, nw = blockDim.x / WS;
+    for (int b = wid; b < p.E / 32; b += nw) {
+        const int i = b * 32 + lane;
+        const float v = r[i] * rs * p.w[i];
+        if (p.xo) p.xo[(int64_t) c * p.E + i] = v;
+        if (p.xq) a8_put(p.xq + (int64_t) c * (p.E / 32) + b, v);
+    }
+}
+
+// The block's convolution (DFlash 2): out[t][i] = sum over taps j <= t of (base[side][j][i] + coef[t][side][j][i / gs])
+// x[t - j][i], terms added in tap order. A warp a (column, 32 channels): grid (E / 128, n), 128 threads.
+struct DflConvP {
+    const float * x;
+    const float * coef; int cs;     // [t][2 taps G]: (side, tap, group)
+    const float * base;             // [2][taps][E]
+    int side, taps, gs, G, E;
+    float * out;
+    A8g * outq;                     // (or null)
+    const Step * st;
+};
+__global__ void __launch_bounds__(128) k_dfl_conv(const DflConvP p) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int t = blockIdx.y;
+    if (t >= step_n(p.st)) return;
+    const int b = blockIdx.x * 4 + threadIdx.x / WS, lane = threadIdx.x % WS;
+    if (b >= p.E / 32) return;
+    const int i = b * 32 + lane, g = i / p.gs;
+    float acc = 0.0f;
+    for (int j = 0; j < p.taps && j <= t; ++j) {
+        const float cf = p.base[((int64_t) p.side * p.taps + j) * p.E + i] + p.coef[(int64_t) t * p.cs + ((int64_t) p.side * p.taps + j) * p.G + g];
+        const float term = cf * p.x[(int64_t) (t - j) * p.E + i];
+        acc = j == 0 ? term : acc + term;
+    }
+    p.out[(int64_t) t * p.E + i] = acc;
+    if (p.outq) a8_put(p.outq + (int64_t) t * (p.E / 32) + b, acc);
+}
+
+// Heads' RMS norm then NeoX rotation at each column's position (ggml's angles: pos theta_scale^i, by repeated products).
+// Heads 0..nq-1 of q (in place), then nk of k: in place, or (ring set: the context's update) as f16 into the ring row
+// pos % R with v's head beside it and the row's position noted. A warp a (head, column): grid (nq + nk, n), 32 threads.
+struct DflRopeP {
+    float * q; int nq;
+    float * k; int nk;
+    const float * qn, * kn;
+    int D;
+    float eps, theta;
+    const Step * st;
+    uint16_t * rk, * rv;            // ring: [R][nk D] f16 each, or null
+    const float * v;
+    int * ring_pos;
+    int R;
+};
+__global__ void __launch_bounds__(32) k_dfl_rope(const DflRopeP p) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int c = blockIdx.y, hh = blockIdx.x, lane = threadIdx.x;
+    if (c >= step_n(p.st)) return;
+    const bool isq = hh < p.nq;
+    const int head = isq ? hh : hh - p.nq;
+    float * x = isq ? p.q + ((int64_t) c * p.nq + head) * p.D : p.k + ((int64_t) c * p.nk + head) * p.D;
+    const float * w = isq ? p.qn : p.kn;
+    float ss = 0.0f;
+    for (int i = lane; i < p.D; i += 32) ss += x[i] * x[i];
+    ss = tlm_warp_sum(ss);
+    const float rs = k_rsqrt(ss / p.D + p.eps);
+    const int half = p.D / 2, pos = p.st->pos[c];
+    const float ts = k_pow(p.theta, -2.0f / (float) p.D);
+    const bool ring = !isq && p.rk;
+    const int64_t row = ring ? (int64_t) (pos % p.R) * p.nk * p.D + (int64_t) head * p.D : 0;
+    for (int i = lane; i < half; i += 32) {
+        float th = (float) pos;
+        for (int j = 0; j < i; ++j) th *= ts;
+        const float cs = k_cos(th), sn = k_sin(th);
+        const float x1 = x[i] * rs * w[i], x2 = x[i + half] * rs * w[i + half];
+        const float o1 = x1 * cs - x2 * sn, o2 = x2 * cs + x1 * sn;
+        if (ring) { p.rk[row + i] = f2h_bits(o1); p.rk[row + i + half] = f2h_bits(o2); }
+        else { x[i] = o1; x[i + half] = o2; }
+    }
+    if (ring) {
+        const float * vv = p.v + ((int64_t) c * p.nk + head) * p.D;
+        for (int i = lane; i < p.D; i += 32) p.rv[row + i] = f2h_bits(vv[i]);
+        if (head == 0 && lane == 0) p.ring_pos[pos % p.R] = pos;
+    }
+}
+
+// Attention of block column t, query head h: over the ring rows the block may see (a position before the block's
+// first, within the window of the query's own) and the block's columns 0..t. A warp a key row for the scores, then
+// the threads over the head's numbers for the output. grid (NH, n), 128 threads, (R + 16) floats of dynamic memory.
+struct DflAttnP {
+    const float * q;                // [t][NH D] (normed, rotated)
+    const float * kb, * vb;         // [t][KV D] the block's own
+    const uint16_t * rk, * rv;      // [R][KV D] f16
+    const int * ring_pos;
+    int R, window, NH, KV, D;
+    float scale;
+    float * o;                      // [t][NH D]
+    const Step * st;
+};
+__global__ void __launch_bounds__(128) k_dfl_attn(const DflAttnP p) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    TLM_DYN_SMEM(float, sc);
+    TLM_SHARED float scratch[32];
+    TLM_SHARED float qs[256];
+    const int h = blockIdx.x, t = blockIdx.y;
+    if (t >= step_n(p.st)) return;
+    const int kv = h / (p.NH / p.KV), D = p.D, KD = p.KV * p.D;
+    const int p0 = p.st->pos0, pq = p0 + t, rows = p.R + t + 1;
+    for (int i = threadIdx.x; i < D; i += blockDim.x) qs[i] = p.q[((int64_t) t * p.NH + h) * D + i];
+    __syncthreads();
+    const int lane = threadIdx.x % WS, wid = threadIdx.x / WS, nw = blockDim.x / WS;
+    for (int s = wid; s < rows; s += nw) {
+        bool seen = true;
+        if (s < p.R) { const int rp = p.ring_pos[s]; seen = rp >= 0 && rp < p0 && pq - rp < p.window; }
+        float d = 0.0f;
+        if (seen) {
+            if (s < p.R) { const uint16_t * kr = p.rk + (int64_t) s * KD + (int64_t) kv * D; for (int i = lane; i < D; i += 32) d += qs[i] * h2f_d(kr[i]); }
+            else { const float * kr = p.kb + (int64_t) (s - p.R) * KD + (int64_t) kv * D; for (int i = lane; i < D; i += 32) d += qs[i] * kr[i]; }
+            d = tlm_warp_sum(d);
+        }
+        if (lane == 0) sc[s] = seen ? d * p.scale : -INFINITY;
+    }
+    __syncthreads();
+    float mx = -INFINITY;
+    for (int s = threadIdx.x; s < rows; s += blockDim.x) mx = k_fmax(mx, sc[s]);
+    mx = tlm_warp_max<32>(mx);
+    if (lane == 0) scratch[wid] = mx;
+    __syncthreads();
+    mx = scratch[0];
+    for (int j = 1; j < nw; ++j) mx = k_fmax(mx, scratch[j]);
+    __syncthreads();
+    float sum = 0.0f;
+    for (int s = threadIdx.x; s < rows; s += blockDim.x) { const float e = sc[s] == -INFINITY ? 0.0f : k_exp(sc[s] - mx); sc[s] = e; sum += e; }
+    sum = bsum(sum, scratch);
+    const float inv = 1.0f / sum;
+    for (int i = threadIdx.x; i < D; i += blockDim.x) {
+        float acc = 0.0f;
+        for (int s = 0; s < rows; ++s) {
+            const float e = sc[s];
+            if (e == 0.0f) continue;
+            const float v = s < p.R ? h2f_d(p.rv[(int64_t) s * KD + (int64_t) kv * D + i]) : p.vb[(int64_t) (s - p.R) * KD + (int64_t) kv * D + i];
+            acc += e * v;
+        }
+        p.o[((int64_t) t * p.NH + h) * D + i] = acc * inv;
+    }
+}
+
+// The best K of a mask place's logits (column blockIdx.x): rows < n (*n_dev if set, else n_fix), ids through map (the
+// shortlist) or the row numbers. Highest first; equal logits: the lower id first. Each thread keeps its own best K,
+// then K rounds pick the best head of all. 256 threads.
+struct DflTopP {
+    const float * l; int ls;
+    int n_fix; const int * n_dev;
+    const int32_t * map;
+    int K;
+    int32_t * ids; float * val;     // [column][K]
+};
+static __device__ __forceinline__ bool dfl_better(float a, int ia, float b, int ib) { return a > b || (a == b && ia < ib); }
+__global__ void __launch_bounds__(256) k_dfl_top(const DflTopP p) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    TLM_SHARED float wv[8];
+    TLM_SHARED int wi[8], wt[8];
+    TLM_SHARED int win;
+    const float * l = p.l + (int64_t) blockIdx.x * p.ls;
+    const int n = p.n_dev ? *p.n_dev : p.n_fix;
+    float bv[DFL_KMAX];
+    int bi[DFL_KMAX];
+    for (int j = 0; j < p.K; ++j) { bv[j] = -INFINITY; bi[j] = 0x7fffffff; }
+    for (int r = threadIdx.x; r < n; r += blockDim.x) {
+        const float v = l[r];
+        const int id = p.map ? p.map[r] : r;
+        if (!(v == v) || !dfl_better(v, id, bv[p.K - 1], bi[p.K - 1])) continue;
+        int j = p.K - 1;
+        while (j > 0 && dfl_better(v, id, bv[j - 1], bi[j - 1])) { bv[j] = bv[j - 1]; bi[j] = bi[j - 1]; --j; }
+        bv[j] = v; bi[j] = id;
+    }
+    int head = 0;
+    const int lane = threadIdx.x % WS, wid = threadIdx.x / WS, nw = blockDim.x / WS;
+    for (int k = 0; k < p.K; ++k) {
+        float v = head < p.K ? bv[head] : -INFINITY;
+        int id = head < p.K ? bi[head] : 0x7fffffff, who = threadIdx.x;
+        for (int o = WS / 2; o > 0; o >>= 1) {
+            const float ov = tlm_shfl_xor(v, o); const int oi = tlm_shfl_xor(id, o), ow = tlm_shfl_xor(who, o);
+            if (dfl_better(ov, oi, v, id) || (ov == v && oi == id && ow < who)) { v = ov; id = oi; who = ow; }
+        }
+        if (lane == 0) { wv[wid] = v; wi[wid] = id; wt[wid] = who; }
+        __syncthreads();
+        if (threadIdx.x == 0) {
+            int b = 0;
+            for (int j = 1; j < nw; ++j) if (dfl_better(wv[j], wi[j], wv[b], wi[b])) b = j;
+            p.ids[(int64_t) blockIdx.x * p.K + k] = wi[b] == 0x7fffffff ? 0 : wi[b];
+            p.val[(int64_t) blockIdx.x * p.K + k] = wv[b];
+            win = wt[b];
+        }
+        __syncthreads();
+        if (threadIdx.x == win) ++head;
+        __syncthreads();
+    }
+}
+
+// The candidate selector's walk (DflashSelector::walk, its sums in its order): slot e's candidate c scores
+// unary[e][c] + < pred[prev] * proj[e], succ[cand] >; greedy: the first best; sampled (in->sample): drawn at
+// temperature 1 with in->u[e]. One block of 256 threads, rank floats of dynamic memory.
+struct DflWalkP {
+    const uint16_t * pred, * succ;
+    const float * proj; int rank;
+    const int32_t * ids; const float * unary;
+    int K, S;
+    const DflIn * in;
+    int32_t * toks; float * sure; float * q;
+};
+__global__ void __launch_bounds__(256) k_dfl_walk(const DflWalkP p) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    TLM_DYN_SMEM(float, a);
+    TLM_SHARED float s[DFL_KMAX];
+    TLM_SHARED int prev;
+    if (threadIdx.x == 0) prev = p.in->ids[0];
+    __syncthreads();
+    for (int e = 0; e < p.S; ++e) {
+        const uint16_t * pr = p.pred + (int64_t) prev * p.rank;
+        for (int r = threadIdx.x; r < p.rank; r += blockDim.x) a[r] = dfl_mul(bf2f(pr[r]), p.proj[(int64_t) e * p.rank + r]);
+        __syncthreads();
+        if ((int) threadIdx.x < p.K) {
+            const uint16_t * sr = p.succ + (int64_t) p.ids[(int64_t) e * p.K + threadIdx.x] * p.rank;
+            float dot = 0.0f;
+            for (int r = 0; r < p.rank; ++r) dot = dfl_add(dot, dfl_mul(a[r], bf2f(sr[r])));
+            s[threadIdx.x] = dfl_add(p.unary[(int64_t) e * p.K + threadIdx.x], dot);
+        }
+        __syncthreads();
+        if (threadIdx.x == 0) {
+            float top = s[0];
+            int pick = 0;
+            for (int c = 1; c < p.K; ++c) if (s[c] > top) { top = s[c]; pick = c; }
+            double pc[DFL_KMAX], sum = 0.0;
+            for (int c = 0; c < p.K; ++c) { pc[c] = dfl_expd((double) (s[c] - top)); sum += pc[c]; }
+            if (p.in->sample) {
+                const double u = p.in->u[e] * sum;
+                double acc = 0.0;
+                pick = p.K - 1;
+                for (int c = 0; c < p.K; ++c) { acc += pc[c]; if (u < acc) { pick = c; break; } }
+            }
+            for (int c = 0; c < p.K; ++c) p.q[(int64_t) e * p.K + c] = (float) (pc[c] / sum);
+            p.sure[e] = (float) (pc[pick] / sum);
+            prev = p.ids[(int64_t) e * p.K + pick];
+            p.toks[e] = prev;
+        }
+        __syncthreads();
+    }
+}
+
+// The ring rows at positions >= from: no longer seen
+__global__ void k_dfl_forget(int * ring_pos, int R, int from) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < R && ring_pos[i] >= from) ring_pos[i] = -1;
+}
+
+} // namespace q4x
+} // namespace tlm

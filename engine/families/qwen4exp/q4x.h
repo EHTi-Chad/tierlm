@@ -77,6 +77,33 @@ struct MtpBlock {                   // Qwen4's MTP draft block (multi-token pred
     float embd_scale = 1.0f;
 };
 
+// A DFlash 2 drafter (src/dflash.h): fc over the target's tapped layers into a ring of keys and values a layer, then a
+// block (the token chosen, then mask tokens) through its layers with their per-token convolutions, the target's head
+// over the mask places (top sel_k candidates each), and the candidate selector's walk, all on the card.
+struct DflVec {                     // a small vector in the file's type (F32 / F16 / BF16; F32 copies made at create)
+    const void * data = nullptr;
+    int type = 0;
+    int64_t n = 0;
+};
+struct DflLayer {
+    DflVec in_norm, post_norm, q_norm, k_norm;
+    DflVec aconv_base, mconv_base;  // [2][taps][E] (side, tap, channel)
+    Mat wq, wk, wv, wo, gate, up, down;
+    Mat aconv_proj, mconv_proj;     // [E -> 2 taps G]: rows (side, tap, group)
+};
+struct Drafter {
+    bool on = false;
+    int n_taps = 0, n_head = 0, n_kv = 0, head_dim = 0, ffn = 0, block = 0, window = 0;
+    int conv_taps = 0, conv_group = 0, sel_rank = 0, sel_k = 0, mask_id = -1;
+    float eps = 1e-6f, rope_theta = 1e7f;
+    Mat fc, sel_proj;               // [taps E -> E], [E -> rank]
+    Mat embd;                       // the target's token embedding on the card (the block's rows)
+    DflVec hidden_norm, norm;
+    std::vector<DflLayer> layers;
+    const uint16_t * pred = nullptr, * succ = nullptr;   // the selector's codebooks, BF16 [vocab][rank] in host memory
+    int draft_vocab = 0;            // > 0: the head reads the shortlist (short_add) instead of every row
+};
+
 struct Model {
     int n_layer = 0, n_embd = 0, hc = 0, hc_rank = 0;
     float rms_eps = 1e-6f;
@@ -96,6 +123,7 @@ struct Model {
     Mixer out;                      // the last mixer (no inject)
     Mat head;
     MtpBlock mtp;
+    Drafter dfl;                    // (n_layer 0 with dfl.on: the drafter alone, for tests)
     Mat tok_embd;                   // on the card: rows read by the step from token ids (family mode); else rows from the host
     float embd_scale = 1.0f;
 };
@@ -176,6 +204,21 @@ public:
     // shortlist picked the same; guesses whose best token was outside it
     virtual void short_stats(long & in, long & same, long & out) const = 0;
     virtual const std::string & error() const = 0;
+    // ---- the DFlash drafter (Model::dfl) ----
+    // n tokens' taps [n][taps E] (host floats) at positions pos0.. into the context ring. Rows are kept on the host and
+    // written by the next guess's graph (up to 16 a graph; more run at once in graphs of 16), so a check's kept tokens
+    // cost no launch of their own.
+    virtual int dfl_context(const float * taps, int n, int pos0) = 0;
+    virtual int dfl_forget(int from) = 0;        // ring rows at positions >= from are no longer seen
+    // A guess: the block from anchor at position pos (block - 1 guesses). uniforms: one a guess (sampled walk at
+    // temperature 1) or null (greedy). out: toks / sure [block - 1]; cand / q [block - 1][sel_k] the candidates and
+    // their probabilities (either may be null).
+    virtual int dfl_guess(int32_t anchor, int pos, const float * uniforms, int32_t * toks, float * sure, int32_t * cand, float * q) = 0;
+    // (tests) the block from these embedding rows [block][E] instead of token ids (pending context rows written first):
+    // its final hidden state [block][E], and every layer's ring keys [layers][window][kv head_dim] (as floats)
+    virtual int dfl_debug(const float * emb, int pos, float * hidden, float * ring_k) = 0;
+    // (tests) the last guess's candidate logits [block - 1][sel_k] and selector projections [block - 1][sel_rank]
+    virtual int dfl_last(float * unary, float * proj) = 0;
     // A check on the card: tokens[0] the anchor, tokens[1..n-1] the guesses, at positions pos0..; the window, the accept
     // step and the state's advance by the kept tokens in one graph a width; only the report (and hidden / taps for the
     // rows, Options) comes back, no logits. false-ish return (1): see error(); the conversation state is then unchanged
