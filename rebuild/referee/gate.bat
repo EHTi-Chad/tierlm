@@ -71,6 +71,8 @@ rem ----------------------------------------------------------------------------
 
 set "PAUSE_AT_END=yes"
 if /i "%~1"=="nopause" set "PAUSE_AT_END=no"
+if /i "%~1"=="quick" set "QUICK=1"
+if /i "%~2"=="quick" set "QUICK=1"
 rem  The folders are made absolute and tidied first (/ to \, .. resolved, trailing \ dropped), then none of the folders
 rem  this script writes to may be C:\tierlm or inside it, however it was typed.
 call :norm SRC "%SRC%"
