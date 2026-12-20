@@ -8,6 +8,8 @@ usage: python tests/tiny_models.py build/tierlm-logits [arch ...]
 """
 import os, subprocess, sys, tempfile
 import numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from tinyrun import logits_of
 import gguf
 
 V, CTX, BASE, EPS = 100, 512, 10000.0, 1e-5
@@ -234,7 +236,7 @@ for idx, name in enumerate(names):
                 if run.returncode != 0:
                     sys.exit(f"{name}: tierlm-logits failed: {run.stderr.strip()}")
                 placement = next((l for l in run.stderr.splitlines() if "VRAM" in l), "")
-                got = np.array([float(v) for v in run.stdout.split()])
+                got = logits_of(run)
                 worst = max(worst, float(np.abs(got - want).max() / np.abs(want).max()))
                 all_top &= bool(got.argmax() == want.argmax())
         # Several conversations at once (--parallel 3): each must match the reference on its own.
@@ -243,7 +245,7 @@ for idx, name in enumerate(names):
                                  env={**os.environ, **env})
             if run.returncode != 0:
                 sys.exit(f"{name}: tierlm-logits --parallel failed: {run.stderr.strip()}")
-            got = np.array([float(v) for v in run.stdout.split()]).reshape(3, -1)
+            got = logits_of(run, rows=3)
             n = len(ids)
             for sq in range(3):
                 sid = [ids[(i + 3 * sq) % n] for i in range(max(1, n - sq))]
@@ -267,7 +269,7 @@ if not os.environ.get("TIERLM_RPC"):
                                  env={**os.environ, "TIERLM_KV_F32": "1", **({} if "TIERLM_DEVICE" in os.environ else {"TIERLM_DEVICE": "cpu"})})
             if run.returncode != 0:
                 sys.exit(f"{name} (3 files): tierlm-logits failed: {run.stderr.strip()}")
-            got = np.array([float(v) for v in run.stdout.split()])
+            got = logits_of(run)
             worst = max(worst, float(np.abs(got - want).max() / np.abs(want).max()))
             all_top &= bool(got.argmax() == want.argmax())
         passed = worst < 1e-4 and all_top

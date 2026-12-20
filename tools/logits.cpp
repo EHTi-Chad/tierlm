@@ -52,6 +52,21 @@ namespace {
 using clk = std::chrono::steady_clock;
 double secs(clk::time_point a, clk::time_point b) { return std::chrono::duration<double>(b - a).count(); }
 const bool timing = std::getenv("TIERLM_TIMING") != nullptr;
+
+// The logits, one a line, flushed before main returns. No logits at all is an error, not an empty output with exit 0:
+// on the first GPU run (RTX 5090, Windows) several runs printed nothing and exited 0, and the tests could only crash
+// on a 0-length array. (Flushed here so nothing printed can be lost to a teardown that ends the process early.)
+int print_logits(const std::vector<std::vector<float>>& rows, const char* what) {
+    for (size_t s = 0; s < rows.size(); ++s)
+        if (rows[s].empty()) {
+            std::fprintf(stderr, "error: no logits for %s%s (the model's step returned none)\n", what,
+                         rows.size() > 1 ? (" (conversation " + std::to_string(s) + ")").c_str() : "");
+            return 1;
+        }
+    for (const auto& r : rows) for (float v : r) std::printf("%.6g\n", v);
+    std::fflush(stdout);
+    return 0;
+}
 }
 
 int main(int argc, char** argv) {
@@ -366,8 +381,7 @@ int main(int argc, char** argv) {
                 if (in.empty()) break;
                 run(in);
             }
-            for (int s = 0; s < K; ++s) for (float v : last[s]) std::printf("%.6g\n", v);
-            return 0;
+            return print_logits(last, "--parallel");
         } else if (mtp || mtp_step) {
             const int n = (int)ids.size(), E = m->hparams().hidden_width();
             std::vector<float> hid;
@@ -460,8 +474,7 @@ int main(int argc, char** argv) {
             const auto& ls = m->live_stats();
             std::fprintf(stderr, "live experts: %lld picks, %lld served from VRAM, %lld swaps\n", ls.picks, ls.hits, ls.swaps);
         }
-        for (float v : lg) std::printf("%.6g\n", v);
-        return 0;
+        return print_logits({lg}, mtp || mtp_step ? "the MTP block" : step ? "--step" : "the prompt");
     } catch (const std::exception& e) {
         std::fprintf(stderr, "error: %s\n", e.what());
         return 1;

@@ -9,6 +9,8 @@ usage: python tests/tiny_deepseek.py build/tierlm-logits
 """
 import os, subprocess, sys, tempfile
 import numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from tinyrun import logits_of
 import torch
 import gguf
 from transformers import DeepseekV2Config, DeepseekV2ForCausalLM, DeepseekV3Config, DeepseekV3ForCausalLM
@@ -140,13 +142,13 @@ for ci, (name, (over, layout)) in enumerate(CASES.items()):
                 r = subprocess.run([exe, path, *[x for x in mode if x != "snapshot"], *map(str, ids)], capture_output=True, text=True,
                                    env={**os.environ, **env, **({"TIERLM_SNAPSHOT": "1"} if mode == ["snapshot"] else {})})
                 if r.returncode != 0: sys.exit(f"{name}: tierlm-logits failed: {r.stderr.strip()[-600:]}")
-                got = np.array([float(v) for v in r.stdout.split()])
+                got = logits_of(r)
                 worst = max(worst, float(np.abs(got - want).max() / np.abs(want).max()))
                 top &= bool(got.argmax() == want.argmax())
         for ids in (tests[2], long_ids):                    # three conversations at once, each against the reference
             r = subprocess.run([exe, path, "--parallel", "3", *map(str, ids)], capture_output=True, text=True, env={**os.environ, **env})
             if r.returncode != 0: sys.exit(f"{name}: tierlm-logits --parallel failed: {r.stderr.strip()[-600:]}")
-            got = np.array([float(v) for v in r.stdout.split()]).reshape(3, -1)
+            got = logits_of(r, rows=3)
             n = len(ids)
             for sq in range(3):
                 want = ref_logits(m, [ids[(i + 3 * sq) % n] for i in range(max(1, n - sq))])

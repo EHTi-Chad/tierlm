@@ -149,6 +149,7 @@ def make(arch, pool, seed):
     w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
     return path, W, cfg
 
+if not os.path.isfile(exe("tierlm-embed")): sys.exit(f"FAIL: {exe('tierlm-embed')} is not built (cmake --build ... --target tierlm-embed)")
 for arch, pool in (("bert", 2), ("bert", 1), ("nomic-bert", 1)):
     path, W, cfg = make(arch, pool, 7 if arch == "bert" else 11)
     worst = 0.0

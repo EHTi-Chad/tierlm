@@ -176,6 +176,9 @@ set "BUILD_DIR=%SRC%\build-gate-cu%CUDA_VER%"
 call :say Building tierlm in %BUILD_DIR% (the first build takes 10-30 minutes)
 cmake -S "%SRC%" -B "%BUILD_DIR%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DTIERLM_CUDA=ON "-DCMAKE_CUDA_ARCHITECTURES=%CUDA_ARCHS%" "-DCMAKE_CUDA_COMPILER=%CUDA_FWD%/bin/nvcc.exe" "-DCUDAToolkit_ROOT=%CUDA_FWD%" >>"%LOG%" 2>&1 || goto build_fail
 cmake --build "%BUILD_DIR%" --target tierlm-logits tierlm-run tierlm-chat-check tierlm-tok-test tierlm-devices >>"%LOG%" 2>&1 || goto build_fail
+rem  The tiny-model tests (FAMILIES=1) also run tierlm-embed, tierlm-vision and tierlm-dflash-check. Built apart: if
+rem  one of them fails to build, only its tests fail (families.py says "not built"), not the gate.
+if "%FAMILIES%"=="1" cmake --build "%BUILD_DIR%" --target tierlm-embed tierlm-vision tierlm-dflash-check >>"%LOG%" 2>&1
 "%BUILD_DIR%\tierlm-devices.exe" >>"%LOG%" 2>&1
 call :say Build done
 

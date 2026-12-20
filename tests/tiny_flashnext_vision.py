@@ -31,7 +31,8 @@ import tiny_flashnext as fn
 import tiny_flashnext_mtp as fm
 
 build = sys.argv[1] if len(sys.argv) > 1 else "build"
-exe = os.path.join(build, "tierlm-vision")
+exe = os.path.join(build, "tierlm-vision" + (".exe" if os.name == "nt" else ""))
+if not os.path.isfile(exe): sys.exit(f"FAIL: {exe} is not built (cmake --build ... --target tierlm-vision)")
 tmp = tempfile.mkdtemp()
 VSTART, VEND, IMG = 297, 298, 299                      # vision start / end / image pad (the vocabulary is 300)
 VE, VH, VFF, VDEPTH, POS = 32, 2, 48, 2, 16

@@ -31,6 +31,8 @@ usage: python tests/tiny_inkling2.py build/tierlm-logits [case...]
 """
 import os, subprocess, sys, tempfile
 import numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from tinyrun import logits_of
 import torch
 import gguf
 import re
@@ -263,7 +265,7 @@ if __name__ == "__main__":
                         r = subprocess.run([exe, path, *mode, *map(str, ids)], capture_output=True, text=True, env=env)
                         if r.returncode != 0: sys.exit(f"{name} {split} {frac} {hot}: tierlm-logits failed ({r.returncode}): {r.stderr.strip()[-3000:]}")
                         place = next((l for l in r.stderr.splitlines() if "VRAM" in l), "")
-                        got = np.array([float(v) for v in r.stdout.split()])
+                        got = logits_of(r)
                         diffs.append(float(np.abs(got - want).max() / np.abs(want).max()))
                 mid, worst = float(np.median(diffs)), max(diffs)
                 passed = (mid < 6e-2 and worst < 0.6) if real else worst < 1e-3
@@ -288,14 +290,14 @@ if __name__ == "__main__":
                     r = subprocess.run([exe, path, *[x for x in mode if x != "snapshot"], *map(str, ids)], capture_output=True, text=True,
                                        env={**os.environ, **env, **({"TIERLM_SNAPSHOT": "1"} if mode == ["snapshot"] else {})})
                     if r.returncode != 0: sys.exit(f"{name}: tierlm-logits failed: {r.stderr.strip()[-3000:]}")
-                    got = np.array([float(v) for v in r.stdout.split()])
+                    got = logits_of(r)
                     if got.shape != want.shape: sys.exit(f"{name}: {got.shape[0]} logits, want {want.shape[0]}")
                     diffs.append(float(np.abs(got - want).max() / np.abs(want).max()))
                     top &= bool(got.argmax() == want.argmax())
             for ids in (tests[2], long_ids):                            # three conversations at once
                 r = subprocess.run([exe, path, "--parallel", "3", *map(str, ids)], capture_output=True, text=True, env={**os.environ, **env})
                 if r.returncode != 0: sys.exit(f"{name}: tierlm-logits --parallel failed: {r.stderr.strip()[-3000:]}")
-                got = np.array([float(v) for v in r.stdout.split()]).reshape(3, -1)
+                got = logits_of(r, rows=3)
                 n = len(ids)
                 for sq in range(3):
                     want = ref_logits(m, [ids[(i + 3 * sq) % n] for i in range(max(1, n - sq))])

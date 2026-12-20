@@ -251,7 +251,9 @@ fence 3; those macros belong in the backend header.
 ## Model families
 
 `families\families.py list` prints the table; `run --bin BUILD` runs every tiny test on the build's GPU (the gate does
-when `FAMILIES=1`). Every family in PLAN rule 4 has a tiny load-and-match test today:
+when `FAMILIES=1`). Each test's whole output goes to `families-logs\<test>.log` beside the results;
+`run --bin BUILD --only tiny_qwen35 --show --env TIERLM_VERBOSE=1` runs one test and prints it as it goes. The first
+GPU run's triage: families\GPU_TRIAGE.md. Every family in PLAN rule 4 has a tiny load-and-match test today:
 
 | Families | Test | Reference |
 |---|---|---|

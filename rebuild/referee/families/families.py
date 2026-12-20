@@ -2,10 +2,12 @@
 """Family coverage: every model family tierlm supports (PLAN rule 4) against the tiny-model tests in tests/.
 
     python families.py list [--src REPO]                       the coverage table (what exists, what is missing)
-    python families.py run --bin BUILD [--src REPO] [--json F] [--only TEST ...]
+    python families.py run --bin BUILD [--src REPO] [--json F] [--only TEST ...] [--logs DIR] [--show] [--env K=V ...]
         runs each tiny test with this Python against BUILD's tools, on the build's GPU (the tests' "normal" pass uses
         the default device: CUDA0 on an NVIDIA build, ROCm0 on an AMD one; their "exact" pass stays on the CPU), and
-        records PASS / FAIL / SKIP (a Python module the test needs is missing) per test.
+        records PASS / FAIL / SKIP (a Python module the test needs is missing) per test. Each test's whole output
+        (its stdout and stderr in the order they came: its result lines, the tierlm stderr it quotes, tracebacks) goes to <logs>/<test>.log. One test, watched as it runs:
+            python families.py run --bin C:\\dev\\tierlm-rebuild\\build-gate-cu12.9 --only tiny_qwen35 --show --logs C:\\dev\\referee\\results\\fam
 
 Each test builds tiny random models of its families, writes them as GGUF files the way the real converters do,
 and compares tierlm-logits with an independent reference (NumPy written from the architecture, or Hugging Face's
@@ -17,6 +19,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 
 EXE = ".exe" if os.name == "nt" else ""
@@ -67,11 +70,32 @@ def cmd_list(a):
     return 0
 
 
+# Tools a test runs from the build folder besides tierlm-logits (the gate builds them when FAMILIES=1)
+NEEDS = {"tiny_dflash.py": ["tierlm-logits", "tierlm-dflash-check"], "tiny_encoders.py": ["tierlm-tok-test", "tierlm-embed"],
+         "tiny_vision.py": ["tierlm-vision"], "tiny_flashnext_vision.py": ["tierlm-vision"]}
+FAIL_LINE = re.compile(r"->\s*FAIL\b|^FAIL\b|^Traceback ", re.M)
+
+
+def verdict(rc, text):
+    """PASS: exit code 0 and no line saying FAIL. (Not every test prints a last "PASS" line: tiny_gemma3/4 don't, and
+    the first GPU run counted them as failures although every pass was ok.)"""
+    return "PASS" if rc == 0 and not FAIL_LINE.search(text) else "FAIL"
+
+
 def cmd_run(a):
     src = a.src
     out = {"bin": a.bin, "python": sys.executable, "started": time.strftime("%Y-%m-%d %H:%M:%S"), "tests": []}
+    logs = a.logs or os.path.join(os.path.dirname(os.path.abspath(a.json)) if a.json else os.getcwd(), "families-logs")
+    os.makedirs(logs, exist_ok=True)
+    out["logs"] = logs
+    # The tests' children: UTF-8 text on Windows too (Python's default there is the ANSI code page), unbuffered so
+    # the saved log keeps the test's lines and tierlm's stderr in the order they came; plus any --env K=V given.
+    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}
+    for kv in a.env or []:
+        k, _, v = kv.partition("=")
+        env[k] = v
     for t, (fams, arg, ref, mods) in TESTS.items():
-        if a.only and t not in a.only:
+        if a.only and t not in a.only and t.removesuffix(".py") not in a.only:
             continue
         path = os.path.join(src, "tests", t)
         rec = {"test": t, "families": fams, "reference": ref}
@@ -85,21 +109,48 @@ def cmd_run(a):
             out["tests"].append(rec)
             print("%-26s SKIP (%s)" % (t, rec["detail"]), flush=True)
             continue
+        tools = NEEDS.get(t, ["tierlm-logits"])
+        unbuilt = [x for x in tools if not os.path.isfile(os.path.join(a.bin, x + EXE))]
+        if unbuilt:
+            rec.update(result="FAIL", detail="not built in %s: %s" % (a.bin, ", ".join(unbuilt)))
+            out["tests"].append(rec)
+            print("%-26s FAIL (%s)" % (t, rec["detail"]), flush=True)
+            continue
         target = os.path.join(a.bin, "tierlm-logits" + EXE) if arg == "logits" else a.bin
+        logf = os.path.join(logs, t.removesuffix(".py") + ".log")
+        cmd = [sys.executable, path, target]
         t0 = time.time()
-        try:
-            r = subprocess.run([sys.executable, path, target], capture_output=True, text=True, errors="replace", timeout=a.timeout, cwd=src)
-            text = r.stdout + r.stderr
-            last = [l for l in r.stdout.splitlines() if l.strip()]
-            verdict = "PASS" if r.returncode == 0 and last and last[-1].strip().startswith("PASS") else "FAIL"
-            # the GPU legs: lines the tests print for their "normal" pass (default device)
-            normal = [l for l in text.splitlines() if re.search(r"\bnormal\b", l)]
-            rec.update(result=verdict, seconds=round(time.time() - t0, 1), exit=r.returncode,
-                       gpu_lines=len(normal), gpu_fail=sum("FAIL" in l for l in normal), tail=text[-1200:])
-        except subprocess.TimeoutExpired:
-            rec.update(result="FAIL", detail="timed out after %d s" % a.timeout)
+        # stderr into stdout: one stream, in order (the first GPU run's tails had all of stdout, then all of stderr,
+        # cut to 1,200 characters)
+        with open(logf, "w", encoding="utf-8", errors="replace", newline="\n") as lf:
+            lf.write("# %s\n# command: %s\n# extra env: %s\n\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), subprocess.list2cmdline(cmd),
+                                                                  " ".join(a.env or []) or "-"))
+            lf.flush()
+            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                                 errors="replace", cwd=src, env=env)
+            killer = threading.Timer(a.timeout, p.kill)         # (a test that hangs, printing or not)
+            killer.start()
+            lines = []
+            for line in p.stdout:
+                lines.append(line)
+                lf.write(line)
+                lf.flush()
+                if a.show:
+                    sys.stdout.write("  | " + line)
+                    sys.stdout.flush()
+            rc = p.wait()
+            killer.cancel()
+            text = "".join(lines)
+            if time.time() - t0 >= a.timeout:
+                rec.update(result="FAIL", detail="timed out after %d s" % a.timeout, tail=text[-a.tail:], log=logf)
+                lf.write("\n# timed out after %d s\n" % a.timeout)
+            else:
+                normal = [l for l in text.splitlines() if re.search(r"\bnormal\b", l)]
+                rec.update(result=verdict(rc, text), seconds=round(time.time() - t0, 1), exit=rc,
+                           gpu_lines=len(normal), gpu_fail=sum("FAIL" in l for l in normal), tail=text[-a.tail:], log=logf)
+                lf.write("\n# exit code %d, %.1f s, %s\n" % (rc, time.time() - t0, rec["result"]))
         out["tests"].append(rec)
-        print("%-26s %s (%.0f s)" % (t, rec["result"], time.time() - t0), flush=True)
+        print("%-26s %s (%.0f s)  %s" % (t, rec["result"], time.time() - t0, logf), flush=True)
     if a.json:
         with open(a.json, "w", encoding="utf-8") as f:
             json.dump(out, f, indent=1)
@@ -114,6 +165,11 @@ def main():
     ap.add_argument("--json")
     ap.add_argument("--only", nargs="*")
     ap.add_argument("--timeout", type=int, default=1800)
+    ap.add_argument("--logs", help="folder for each test's whole output, <test>.log (default: families-logs beside --json, "
+                                   "else in the current folder)")
+    ap.add_argument("--show", action="store_true", help="also print each test's output as it runs")
+    ap.add_argument("--env", nargs="*", metavar="K=V", help="extra environment for the tests (e.g. TIERLM_VERBOSE=1 CUDA_LAUNCH_BLOCKING=1)")
+    ap.add_argument("--tail", type=int, default=4000, help="characters of output kept in the JSON (the log has all of it)")
     a = ap.parse_args()
     if a.what == "run" and not a.bin:
         sys.exit("run needs --bin")

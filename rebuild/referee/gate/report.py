@@ -310,7 +310,7 @@ def markdown(R):
     if R.get("families"):
         L += ["## Model families (tiny models on this build's GPU)", "", "| Test | Families | Result |", "|---|---|---|"]
         for t in R["families"].get("tests", []):
-            L.append("| %s | %s | %s |" % (t["test"], ", ".join(t["families"]), t["result"]))
+            L.append("| %s | %s | %s |" % (t["test"], ", ".join(t["families"]), t["result"] + (" (%s)" % t["detail"] if t.get("detail") else "")))
         L.append("")
     if R.get("parity"):
         L += ["## Kernel parity", ""] + ["- %s: %s" % (k, "PASS" if v["pass"] else "FAIL or incomplete (see the file)") for k, v in R["parity"].items()] + [""]
