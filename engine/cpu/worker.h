@@ -71,7 +71,9 @@ public:
     // ---- bind time (between steps). Each returns the job's index, or -1 when the description is inconsistent.
     // Experts: ram_index maps a model expert id (< n_expert) to an index into L's tensors, or -1 (not in RAM); null:
     // identity. mb's fixed fields (n_used, x_dim, out_dim, max_tok) must match L.
-    int add_experts(Mailbox* mb, const ExpertLayerCpu& L, const int32_t* ram_index, int n_expert);
+    // per_pick: answer each pick unweighted in out[n_tok][n_used][out_dim] (cpu.h expert_picks), for the card's
+    // fixed-order combine (engine/kernels/mailbox.cuh; the mailbox must be sized with its mbx_size).
+    int add_experts(Mailbox* mb, const ExpertLayerCpu& L, const int32_t* ram_index, int n_expert, bool per_pick = false);
     // RAM attention: in row = q | k | v (cpu.h's CpuAttnRecipe), out row = n_head * hd_v.
     int add_attn(RelayBox* box, const AttnJob& job);
     // RAM layers [box->layer_lo, box->layer_hi) of the family's CpuLayers (width() numbers a row, in and out).

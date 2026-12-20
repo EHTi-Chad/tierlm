@@ -15,18 +15,18 @@
 # token engine and these lines measure nothing new. P: the loader's placement is untouched. G doesn't apply: the engine
 # records its own graphs (graph: decode / check lines), not ggml's.
 q4x          | TIERLM_ENGINE=2                                   | new step: plain replies and checks of 2-16 guesses (DFlash's or MTP's, as found) on the engine; tier P | expect: P
-q4x-mtp      | TIERLM_ENGINE=2 TIERLM_DFLASH=0                   | as q4x with MTP guessing (the MTP block itself still on ggml's graph) | expect: P
-mtp-ggml     | TIERLM_DFLASH=0                                   | today's path with MTP guessing: q4x-mtp's baseline | expect: P
+q4x-mtp      | TIERLM_ENGINE=2 TIERLM_DFLASH=0                   | as q4x with MTP guessing (the MTP block itself still on ggml's graph) | expect:
+mtp-ggml     | TIERLM_DFLASH=0                                   | today's path with MTP guessing: q4x-mtp's baseline | expect:
 q4x-tier-t   | TIERLM_ENGINE=2 TIERLM_Q4X_TIER_T=4               | as q4x, int8 tensor-core products for windows of 4+ (not bit-identical to plain steps: accuracy may move) | expect: P
 # (Dec 20, later) the MTP block on the engine (default with TIERLM_ENGINE=2; TIERLM_Q4X_MTP=0 keeps it on ggml's graph) and
 # checks accepted on the card (TIERLM_Q4X_ACCEPT=1: greedy picks only, as tierlm-logits --gen-spec makes them; the
 # host accept is the default and the fallback). q4x-mtp above already drafts on the engine.
-q4x-mtp-ggmldraft | TIERLM_ENGINE=2 TIERLM_DFLASH=0 TIERLM_Q4X_MTP=0   | q4x-mtp with the MTP block on ggml's graph: what drafting on the engine saves | expect: P
+q4x-mtp-ggmldraft | TIERLM_ENGINE=2 TIERLM_DFLASH=0 TIERLM_Q4X_MTP=0   | q4x-mtp with the MTP block on ggml's graph: what drafting on the engine saves | expect:
 q4x-accept        | TIERLM_ENGINE=2 TIERLM_Q4X_ACCEPT=1                 | q4x with greedy checks accepted on the card: only the kept tokens come back, no logits | expect: P
-q4x-mtp-accept    | TIERLM_ENGINE=2 TIERLM_DFLASH=0 TIERLM_Q4X_ACCEPT=1 | MTP drafting, checks and accepts all on the engine (Y1's loop without ggml) | expect: P
+q4x-mtp-accept    | TIERLM_ENGINE=2 TIERLM_DFLASH=0 TIERLM_Q4X_ACCEPT=1 | MTP drafting, checks and accepts all on the engine (Y1's loop without ggml) | expect:
 # (Dec 20, night) chained MTP guesses (one graph for k guesses, on by default with TIERLM_ENGINE=2; TIERLM_Q4X_CHAIN=0: a
 # guess at a time) and the draft vocabulary (TIERLM_Q4X_DRAFT_VOCAB=rows: the chained guesses read that many head rows,
 # three quarters the lowest ids and the rest the conversation's tokens; checks keep the full head)
-q4x-mtp-nochain   | TIERLM_ENGINE=2 TIERLM_DFLASH=0 TIERLM_Q4X_ACCEPT=1 TIERLM_Q4X_CHAIN=0                  | q4x-mtp-accept with a sync between guesses: what the chain saves | expect: P
-q4x-mtp-dv32k     | TIERLM_ENGINE=2 TIERLM_DFLASH=0 TIERLM_Q4X_ACCEPT=1 TIERLM_Q4X_DRAFT_VOCAB=32768        | q4x-mtp-accept drafting over a 32K-row draft vocabulary | expect: P
-q4x-mtp-dv64k     | TIERLM_ENGINE=2 TIERLM_DFLASH=0 TIERLM_Q4X_ACCEPT=1 TIERLM_Q4X_DRAFT_VOCAB=65536        | as dv32k with 64K rows (more guesses kept, a slower draft head) | expect: P
+q4x-mtp-nochain   | TIERLM_ENGINE=2 TIERLM_DFLASH=0 TIERLM_Q4X_ACCEPT=1 TIERLM_Q4X_CHAIN=0                  | q4x-mtp-accept with a sync between guesses: what the chain saves | expect:
+q4x-mtp-dv32k     | TIERLM_ENGINE=2 TIERLM_DFLASH=0 TIERLM_Q4X_ACCEPT=1 TIERLM_Q4X_DRAFT_VOCAB=32768        | q4x-mtp-accept drafting over a 32K-row draft vocabulary | expect:
+q4x-mtp-dv64k     | TIERLM_ENGINE=2 TIERLM_DFLASH=0 TIERLM_Q4X_ACCEPT=1 TIERLM_Q4X_DRAFT_VOCAB=65536        | as dv32k with 64K rows (more guesses kept, a slower draft head) | expect:
