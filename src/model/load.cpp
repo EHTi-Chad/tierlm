@@ -804,16 +804,19 @@ struct Model::LoadState {
     bool offload = false;
     std::vector<ggml_backend_buffer_type_t> sched_bufts;
 
+    void sec_devices();    // pick the device(s), CPU backend, cold-offload threshold
     void run();          // the rest of load_once, not yet split into sections
 };
 
 std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptions& opt) {
     LoadState st(path, opt);
+    st.sec_devices();
     st.run();
     return std::move(st.m);
 }
 
-void Model::LoadState::run() {
+// ---- pick the device(s), CPU backend, cold-offload threshold ----
+void Model::LoadState::sec_devices() {
     m->batch_ = opt.batch > 0 ? std::min(opt.batch, 8192) : 256;
 
     // ---- pick the device ----
@@ -876,6 +879,9 @@ void Model::LoadState::run() {
         m->cold_offload_min_ = vtotal >= ((size_t)23 << 30) && !m->integrated_gpu() ? 512 : 128;
     }
 
+}
+
+void Model::LoadState::run() {
     // ---- read the headers: tensor shapes/types only, no data yet ----
     // A model may be split over several files; part 1 has the settings, every part has some tensors.
     split = gguf_split_info(path);
