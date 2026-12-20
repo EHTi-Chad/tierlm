@@ -314,6 +314,24 @@ __global__ void __launch_bounds__(1024) k_pick_last(const float * logits, int st
     }
 }
 
+// ---- prompt reading (TIERLM_Q4X_PREFILL): N columns at once ----
+// A block output y [c][E] added to every copy, as WE_INJECT does: X[c][k] += y[c] inj[c][k]. Grid (E / 256, N).
+__global__ void __launch_bounds__(256) k_pf_inject(float * X, const float * y, const float * inj, int E, int HC) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int c = blockIdx.y, i = blockIdx.x * 256 + threadIdx.x;
+    if (i >= E) return;
+    const float v = y[(int64_t) c * E + i];
+    for (int k = 0; k < HC; ++k) X[((int64_t) c * HC + k) * E + i] += v * inj[c * HC + k];
+}
+// Rows of floats copied: dst + c * ds <- src + c * ss, `width` numbers. Grid (ceil(width / 256), N).
+__global__ void __launch_bounds__(256) k_pf_rows(float * dst, int64_t ds, const float * src, int64_t ss, int width) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int c = blockIdx.y, i = blockIdx.x * 256 + threadIdx.x;
+    if (i < width) dst[(int64_t) c * ds + i] = src[(int64_t) c * ss + i];
+}
+
 // n-gram convolution taps kept in 16 bits: F32 copies at bind time
 template <int T>
 __global__ void k_to_f32(const uint8_t * src, float * dst, int64_t n) {

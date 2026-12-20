@@ -490,6 +490,15 @@ if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--forced":
     print("  through the window's own state; emu_test's bit-identity check covers their arithmetic)")
     sys.exit(0 if ok else 1)
 
+if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--pf":
+    # python3 -I make_tiny.py --pf OUT.gguf: the same model with a QSA budget of 128 cells, so prompts of up to 128 tokens
+    # see every cell (the prompt kernels' dense attention is then the decode path's span; emu_test part 6)
+    C["BUDGET"] = 128
+    T, RAW, W, ng = build()
+    write(sys.argv[2], T, RAW, ng)
+    print(f"make_tiny: {sys.argv[2]} (QSA budget 128)")
+    sys.exit(0)
+
 if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--q8x":
     # python3 -I make_tiny.py --q8x OUT.gguf: the same model with Q8_0 experts whose rows hold one nonzero number
     # (+-127 codes, a power-of-two scale): every product of them is then one rounding of the same real number however a

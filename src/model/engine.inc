@@ -51,11 +51,16 @@
     int (*tlm_dfl_guess_)(void*, int32_t, int, const float*, int32_t*, float*, int32_t*, float*) = nullptr;
     int (*tlm_dfl_last_)(void*, float*, float*) = nullptr;
     long tlm_dfl_walks_ = 0, tlm_dfl_walk_same_ = 0;   // (TIERLM_Q4X_DFLASH_CHECK) walks the host's walk agreed with
+    // (TIERLM_ENGINE=2, TIERLM_Q4X_PREFILL=1) prompts of 17+ tokens read at once by the engine (engine_window takes them)
+    int (*tlm_prefill_)(void*, int, int, const float*, const float*, int, float*, float*, float*, float*) = nullptr;
+    int (*tlm_prefill_max_)(void*) = nullptr;
+    bool (*tlm_prefill_ok_)(void*, int, int, int) = nullptr;
     void engine_ramx_sync();                     // (TIERLM_ENGINE=2) experts in RAM: the engine follows their moves
     bool engine_dflash_context(const float* taps, int n_tok, int pos0);
     bool engine_dflash_forget(int from);
     bool engine_dflash_guess(int32_t anchor, int pos, bool sample, std::mt19937* rng, DflashGuess& out);
     bool engine_takes_windows();
+    bool engine_takes_prompts();                 // (TIERLM_Q4X_PREFILL=1) prompts of 17+ tokens may go to engine_step
     // (TIERLM_ENGINE=2) checks accepted on the card: armed by the Speculator for one check (greedy, its end tokens);
     // engine_window then runs the engine's check (window + accept + the state's advance) and keeps only the report
     int (*tlm_check_)(void*, int, int, const int32_t*, const float*, const float*, const int32_t*, int, int32_t*, int*, int*,

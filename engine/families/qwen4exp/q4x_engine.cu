@@ -16,6 +16,9 @@
 #include "../../kernels/attn.cuh"
 #include "../../kernels/sampler.cuh"
 #include "../../kernels/mailbox.cuh"
+#include "../../kernels/prefill_moe.cuh"
+#include "../../kernels/prefill_gdn.cuh"
+#include "../../kernels/prefill_attn.cuh"
 
 #include <cmath>
 #include <cstdio>
@@ -703,7 +706,7 @@ public:
         if (m.mtp.draft_vocab > 0 && m.mtp.draft_vocab_check) copy(hm_pick + 2 * WMAX, sh_full, (size_t) 2 * k * 4, D2H);
         return err.empty();
     }
-    bool mtp_body(int W, float * pick, bool shortlist = false) {
+    bool mtp_body(int W, float * pick, bool shortlist = false, bool catchup = false) {
         const MtpBlock & B = m.mtp;
         MtpInP ip;
         std::memset(&ip, 0, sizeof ip);
@@ -719,6 +722,7 @@ public:
         go("k_add_copies", k_add_copies, dim3((E + 255) / 256, W), dim3(256), 0, X, (const float *) m_a, E, HC, (const Step *) cur);
         int tp = 0;
         if (!layer(m.n_layer, B.layer, W, nullptr, tp, false)) return false;
+        if (catchup) return err.empty();                    // (a catch-up: only the MTP cache's rows were wanted)
         copy(m_hout, X, (size_t) W * HC * E * 4, D2D);
         if (!mixer(B.head, false, W, "MTP mixer")) return false;
         if (shortlist) {                                    // the draft vocabulary: its rows only, ids mapped back on the card
@@ -736,6 +740,36 @@ public:
 #if !defined(TLM_HOST_EMU)
     cudaGraphExec_t kgraphs[WMAX + 1] = {};
 #endif
+    // ---- the MTP catch-up (after a check: the kept tokens' rows into the block's cache) waits for the next chain's
+    // graph and runs at its start (TIERLM_Q4X_MTP_FOLD=0: at once, as before) ----
+    int mp_n = 0, mp_pos = 0;
+    Step * d_cstep = nullptr, * h_cstep = nullptr;
+    float * hm_ce = nullptr, * hm_ch = nullptr;
+    bool mtp_fold = !(std::getenv("TIERLM_Q4X_MTP_FOLD") && std::getenv("TIERLM_Q4X_MTP_FOLD")[0] == '0');
+#if !defined(TLM_HOST_EMU)
+    cudaGraphExec_t kcgraphs[WMAX + 1][WMAX + 1] = {}, cugraphs[WMAX + 1] = {};
+#endif
+    bool record_catchup(int W) {
+        cur = d_cstep;
+        copy(d_cstep, h_cstep, sizeof(Step), H2D);
+        copy(m_e, hm_ce, (size_t) W * E * 4, H2D);
+        copy(m_h, hm_ch, (size_t) W * HC * E * 4, H2D);
+        return mtp_body(W, m_pick + 2 * WMAX, false, true);
+    }
+    int mtp_flush() {                                       // the waiting catch-up alone
+        if (!mp_n) return 0;
+        const int W = mp_n;
+        mp_n = 0;
+#if !defined(TLM_HOST_EMU)
+        void * slot = &cugraphs[W];
+#else
+        void * slot = nullptr;
+#endif
+        if (!run_rec(slot, "catchup", W, [&] { return record_catchup(W); })) return 1;
+        std::string e2;
+        if (!r_sync(stream, e2)) { err = e2; return 1; }
+        return 0;
+    }
     int mtp_chain(int k, int pos0, const float * e, const float * h_in, int32_t * toks, float * probs) override {
         if (family || !m.mtp.on || !m.mtp.embd.data) { err = "no chained MTP guesses in this engine"; return 1; }
         if (k < 1 || k > WMAX || pos0 < 0 || pos0 + k > m.ctx) { err = "MTP chain out of range"; return 1; }
@@ -743,33 +777,15 @@ public:
         for (int c = 0; c < WMAX; ++c) h_mstep->pos[c] = pos0 + c;
         std::memcpy(hm_e, e, (size_t) E * 4);
         std::memcpy(hm_h, h_in, (size_t) HC * E * 4);
-        bool rec = true;
-        for (const GraphLine & g : glines) if (g.kind == "draft" && g.width == k) rec = false;
-#if defined(TLM_HOST_EMU)
-        if (rec) begin_hash();
-        const bool ok = record_mtp_chain(k);
-        if (rec) end_hash("draft", k);
-        if (!ok) return 1;
+        // a catch-up waiting (mtp_step with nothing wanted): its rows go into the MTP cache first, in the same graph
+        const int pn = mp_n;
+        mp_n = 0;
+#if !defined(TLM_HOST_EMU)
+        void * slot = pn ? (void *) &kcgraphs[k][pn] : (void *) &kgraphs[k];
 #else
-        if (o.graphs) {
-            if (!kgraphs[k]) {
-                cudaGraph_t g = nullptr;
-                if (cudaStreamBeginCapture(stream, cudaStreamCaptureModeRelaxed) != cudaSuccess) { err = "graph capture failed to start"; return 1; }
-                begin_hash();
-                const bool ok = record_mtp_chain(k);
-                end_hash("draft", k);
-                if (cudaStreamEndCapture(stream, &g) != cudaSuccess || !ok) { if (g) cudaGraphDestroy(g); (void) cudaGetLastError(); if (err.empty()) err = "graph capture failed"; return 1; }
-                if (cudaGraphInstantiateWithFlags(&kgraphs[k], g, 0) != cudaSuccess) { cudaGraphDestroy(g); (void) cudaGetLastError(); err = "graph instantiate failed"; return 1; }
-                cudaGraphDestroy(g);
-            }
-            if (cudaGraphLaunch(kgraphs[k], stream) != cudaSuccess) { (void) cudaGetLastError(); err = "graph launch failed"; return 1; }
-        } else {
-            if (rec) begin_hash();
-            const bool ok = record_mtp_chain(k);
-            if (rec) end_hash("draft", k);
-            if (!ok) return 1;
-        }
+        void * slot = nullptr;
 #endif
+        if (!run_rec(slot, pn ? "draft+catchup" : "draft", pn ? k * 100 + pn : k, [&] { return (!pn || record_catchup(pn)) && record_mtp_chain(k); })) return 1;
         std::string e2;
         if (!r_sync(stream, e2)) { err = e2; return 1; }
         for (int i = 0; i < k; ++i) { std::memcpy(&toks[i], hm_pick + 2 * i, 4); probs[i] = hm_pick[2 * i + 1]; }
@@ -805,6 +821,17 @@ public:
 #endif
     int mtp_step(int n, int pos0, const float * e, const float * h_in, float * h_out, int32_t * tok, float * prob, float * lg) override {
         if (family || !m.mtp.on) { err = "no MTP block in this engine"; return 1; }
+        if (n == 0) return mtp_flush();                     // (the caller's MTP graph is about to read the cache)
+        if (!h_out && !tok && !prob && !lg && mtp_fold && m.mtp.embd.data && n <= WMAX && pos0 >= 0 && pos0 + n <= m.ctx) {
+            if (mp_n && mtp_flush()) return 1;              // (only the cache's rows wanted: they wait for the next chain)
+            h_cstep->n = n; h_cstep->pos0 = pos0; h_cstep->undo = 0; h_cstep->n_keep = n;
+            for (int c = 0; c < WMAX; ++c) h_cstep->pos[c] = pos0 + c;
+            std::memcpy(hm_ce, e, (size_t) n * E * 4);
+            std::memcpy(hm_ch, h_in, (size_t) n * HC * E * 4);
+            mp_n = n; mp_pos = pos0;
+            return 0;
+        }
+        if (mp_n && mtp_flush()) return 1;
         if (n < 1 || n > WMAX || pos0 < 0 || pos0 + n > m.ctx) { err = "MTP window out of range"; return 1; }
         h_mstep->n = n; h_mstep->pos0 = pos0; h_mstep->undo = 0; h_mstep->n_keep = n;
         for (int c = 0; c < WMAX; ++c) h_mstep->pos[c] = pos0 + c;
@@ -1117,6 +1144,283 @@ public:
         return 0;
     }
 
+    // ---- prompt reading (TIERLM_Q4X_PREFILL=1): n columns (17..pf_max) layer by layer. The products, experts,
+    // DeltaNet and attention run over all n columns at once (engine/kernels gemm.cuh, prefill_moe/gdn/attn.cuh); the
+    // per-column pieces the decode kernels already do (mixers, router, n-gram embedding) run 16 columns at a time on the
+    // same buffers rebased to the chunk. Not captured (one prompt, one shape); the state advances by all n columns. ----
+    int pf_max = 0;
+    void * pf_mem = nullptr;
+    float * Xp = nullptr, * hp = nullptr, * injfp = nullptr, * embp = nullptr, * plep = nullptr, * yp = nullptr, * projp = nullptr, * bap = nullptr,
+          * cvp = nullptr, * op = nullptr, * ctlp = nullptr, * qgp = nullptr, * kkp = nullptr, * vvp = nullptr, * qbufp = nullptr, * iqp = nullptr,
+          * ikp = nullptr, * iqbufp = nullptr, * idxp = nullptr, * wselp = nullptr, * sgp = nullptr, * gup = nullptr, * ydp = nullptr,
+          * shgup = nullptr, * yshp = nullptr, * tapsp = nullptr, * h_pf = nullptr;
+    A8g * hqp = nullptr, * oqp = nullptr, * actp = nullptr, * shactp = nullptr;
+    int * posp = nullptr, * selp = nullptr, * mcnt = nullptr, * mpos = nullptr, * minv = nullptr, * mte = nullptr, * mtp0 = nullptr, * mtn = nullptr, * mnt = nullptr;
+    Step * pfst = nullptr, * h_pfst = nullptr;
+    int * h_pos = nullptr;
+    int pf_tiles = 0;
+    std::string prefill_refuse(int n, int pos0, int n_logits) const override {
+        if (n <= 16 || n_logits < 1) return "17 tokens at least, and some logits";
+        if (pos0 < 0 || pos0 + n > m.ctx) return "past the context";
+        // the pieces the caller reads (prefill_piece); the conditions only tighten with the position, so the first piece
+        // and the last are checked
+        int c0 = 0, k = 0;
+        while ((k = prefill_piece(n - c0, prefill_max())) < n - c0) c0 += k;
+        const std::string a = pf_refuse(prefill_piece(n, prefill_max()), pos0, 1);
+        return !a.empty() ? a : pf_refuse(k, pos0 + c0, n_logits);
+    }
+    int prefill_max() const override { return pf_max > 0 ? pf_max : pf_cap(); }
+    int pf_cap() const { const char * e = std::getenv("TIERLM_Q4X_PREFILL_MAX"); const int v = e ? std::atoi(e) : 512; return v < 48 ? 48 : v > 4096 ? 4096 : v / 16 * 16; }
+    bool pf_alloc() {
+        if (pf_mem) return true;
+        const int N = pf_cap(), NU = m.n_expert_used, F = m.n_ff_exp, F2 = m.n_ff_shexp, D = m.qsa_dim > 0 ? m.qsa_dim : 32;
+        const int ps = CD + S * Hv, QD = m.qsa_heads * m.qsa_dim > 0 ? m.qsa_heads * m.qsa_dim : 32, NQ = m.n_qsa > 0 ? m.n_qsa * m.qsa_dim : 1;
+        const int oqw = (S * Hv > nh * hd ? S * Hv : nh * hd) / 32, ntap = (int) o.tap_layers.size();
+        pf_tiles = (N * NU + 31) / 32 + m.n_expert;
+        size_t off = 0;
+        std::vector<std::pair<void **, size_t>> list;
+        auto take = [&](void ** p, size_t bytes) { list.push_back({p, bytes}); };
+#define PT(ptr, T, n) take((void **) &ptr, (size_t) (n) * sizeof(T))
+        PT(Xp, float, (size_t) N * HC * E); PT(hp, float, (size_t) N * E); PT(hqp, A8g, (size_t) N * E / 32); PT(injfp, float, (size_t) N * HC);
+        PT(embp, float, (size_t) N * E); PT(plep, float, (size_t) N * (K_ple > 0 ? K_ple : 32)); PT(yp, float, (size_t) N * E);
+        PT(projp, float, (size_t) N * ps); PT(bap, float, (size_t) N * 2 * Hv); PT(cvp, float, (size_t) N * CD); PT(op, float, (size_t) N * S * Hv);
+        PT(ctlp, float, (size_t) (Hv > 0 ? Hv : 1) * ((N + kPfGdnC - 1) / kPfGdnC) * kPfGdnCtl); PT(oqp, A8g, (size_t) N * oqw);
+        PT(qgp, float, (size_t) N * 2 * nh * hd); PT(kkp, float, (size_t) N * nkv * hd); PT(vvp, float, (size_t) N * nkv * hd); PT(qbufp, float, (size_t) N * nh * hd);
+        PT(iqp, float, (size_t) N * QD); PT(ikp, float, (size_t) N * D); PT(iqbufp, float, (size_t) N * QD); PT(idxp, float, (size_t) N * NQ);
+        PT(selp, int, (size_t) N * NU); PT(wselp, float, (size_t) N * NU); PT(sgp, float, N); PT(posp, int, N);
+        PT(mcnt, int, m.n_expert); PT(mpos, int, (size_t) N * NU); PT(minv, int, (size_t) N * NU); PT(mte, int, pf_tiles); PT(mtp0, int, pf_tiles);
+        PT(mtn, int, pf_tiles); PT(mnt, int, 4); PT(gup, float, (size_t) N * NU * 2 * F); PT(actp, A8g, (size_t) N * NU * F / 32);
+        PT(ydp, float, (size_t) N * NU * E); PT(shgup, float, (size_t) N * 2 * (F2 > 0 ? F2 : 32)); PT(shactp, A8g, (size_t) N * (F2 > 0 ? F2 : 32) / 32);
+        PT(yshp, float, (size_t) N * E); PT(tapsp, float, (size_t) N * (ntap > 0 ? ntap : 1) * E); PT(pfst, Step, N / 16 + 1);
+#undef PT
+        for (auto & e : list) off += (e.second + 255) & ~(size_t) 255;
+        if (!r_alloc(&pf_mem, off)) return fail("not enough VRAM for reading prompts at once (TIERLM_Q4X_PREFILL_MAX smaller?)");
+        off = 0;
+        for (auto & e : list) { *e.first = (char *) pf_mem + off; off += (e.second + 255) & ~(size_t) 255; }
+        if (!r_alloc_host((void **) &h_pfst, sizeof(Step) * (N / 16 + 1)) || !r_alloc_host((void **) &h_pos, (size_t) N * 4) ||
+            !r_alloc_host((void **) &h_pf, (size_t) N * (E + (K_ple > 0 ? K_ple : 0)) * 4)) return fail("couldn't pin host memory for prompts");
+        pf_max = N;
+        return true;
+    }
+    // the decode kernels' buffers rebased to chunk k's 16 columns (restored by pf_base)
+    float * sv_X = nullptr, * sv_h = nullptr, * sv_injf = nullptr, * sv_sgraw = nullptr, * sv_wsel = nullptr; A8g * sv_hq = nullptr; int * sv_sel = nullptr;
+    void pf_save() { sv_X = X; sv_h = h; sv_injf = injf; sv_sgraw = sgraw; sv_wsel = wsel; sv_hq = hq; sv_sel = sel; }
+    void pf_base() { X = sv_X; h = sv_h; injf = sv_injf; sgraw = sv_sgraw; wsel = sv_wsel; hq = sv_hq; sel = sv_sel; cur = d_step; }
+    void pf_chunk(int k) {
+        const size_t c0 = (size_t) k * 16;
+        cur = pfst + k; X = Xp + c0 * HC * E; h = hp + c0 * E; hq = hqp + c0 * E / 32; injf = injfp + c0 * HC;
+        sel = selp + c0 * m.n_expert_used; wsel = wselp + c0 * m.n_expert_used; sgraw = sgp + c0;
+    }
+    bool gemm_go(const Mat & w, const A8g * x, int xs, int K, float * y, int64_t ys, int N, const char * what, const float * exp_scale = nullptr,
+                 const int * in_idx = nullptr, bool grouped = false, int bn = 0, int64_t row0 = 0, int rows = -1) {
+        GemmArgs p;
+        std::memset(&p, 0, sizeof p);
+        p.w = (const uint8_t *) w.data + row0 * (int64_t) w.nb1; p.row_bytes = (int64_t) w.nb1; p.exp_bytes = (int64_t) w.nb2;
+        p.M = rows >= 0 ? rows : (int) w.ne1; p.K = K; p.x = x; p.x_stride = xs; p.in_idx = in_idx; p.y = y; p.y_stride = ys; p.scale = 1.0f;
+        p.exp_scale = exp_scale; p.N = N;
+        if (grouped) { p.t_exp = mte; p.t_p0 = mtp0; p.t_n = mtn; p.ntiles = mnt; }
+        if (bn == 0) bn = gemm_pick_bn(N, false) == 32 ? 32 : 64;
+        const int nct = grouped ? pf_tiles : (N + bn - 1) / bn;
+        const dim3 g((unsigned) nct, (unsigned) ((p.M + kGemmBM - 1) / kGemmBM));
+        switch (w.type) {
+#define X(T) case T: if (bn == 32) go("k_gemm<" #T ",32>", k_gemm<T, 32, false>, g, dim3(gemm_threads(32)), gemm_smem_bytes(T), p); \
+                     else go("k_gemm<" #T ",64>", k_gemm<T, 64, false>, g, dim3(gemm_threads(64)), gemm_smem_bytes(T), p); break;
+            Q4_TYPES(X)
+#undef X
+            case T_F32: if (bn == 32) go("k_gemm_f<F32,32>", k_gemm_f<T_F32, 32>, g, dim3(kGemmThreads), 0, p); else go("k_gemm_f<F32,64>", k_gemm_f<T_F32, 64>, g, dim3(kGemmThreads), 0, p); break;
+            case T_F16: if (bn == 32) go("k_gemm_f<F16,32>", k_gemm_f<T_F16, 32>, g, dim3(kGemmThreads), 0, p); else go("k_gemm_f<F16,64>", k_gemm_f<T_F16, 64>, g, dim3(kGemmThreads), 0, p); break;
+            case T_BF16: if (bn == 32) go("k_gemm_f<BF16,32>", k_gemm_f<T_BF16, 32>, g, dim3(kGemmThreads), 0, p); else go("k_gemm_f<BF16,64>", k_gemm_f<T_BF16, 64>, g, dim3(kGemmThreads), 0, p); break;
+            default: return fail(std::string(what) + ": weight type " + type_info(w.type).name + " isn't read by the prompt kernels");
+        }
+        return err.empty();
+    }
+    // why a prompt can't be read at once here (empty: it can)
+    std::string pf_refuse(int n, int pos0, int n_logits) const {
+        if (family) return "family mode";
+        if (!ramx.empty()) return "experts in RAM";
+        if (n_logits > 16 || n_logits > n - (n - 1) / 16 * 16) return "logits of more tokens than the last 16 wanted";
+        if (nh % nkv || 64 % (nh / nkv)) return "query heads a key head that don't divide 64";
+        if (m.n_qsa > 0 && pos0 + n > m.qsa_budget) return "past QSA's budget (the sparse attention stays on the window path)";
+        for (const Layer & L : m.layers) {
+            if (L.kind == DELTANET && !L.qkvz.data && !L.qkv.data) return "DeltaNet without its projections";
+            if (L.sc_gu && !L.gate_up.data) return "joined scales on split experts";
+        }
+        return "";
+    }
+    bool record_prefill(int n, int pos0, bool want_hid, int n_logits) {
+        const int NU = m.n_expert_used, F = m.n_ff_exp, F2 = m.n_ff_shexp, NE = m.n_expert, nch = (n + 15) / 16;
+        pf_save();
+        // inputs: the embedding rows and n-gram rows, the positions, a Step per 16 columns
+        for (int k = 0; k < nch; ++k) {
+            Step & s = h_pfst[k];
+            const int w = n - 16 * k < 16 ? n - 16 * k : 16;
+            s.n = w; s.pos0 = pos0 + 16 * k; s.undo = 0; s.n_keep = w;
+            for (int c = 0; c < WMAX; ++c) s.pos[c] = s.pos0 + (c < w ? c : w - 1);
+        }
+        for (int c = 0; c < n; ++c) h_pos[c] = pos0 + c;
+        copy(pfst, h_pfst, sizeof(Step) * nch, H2D);
+        copy(posp, h_pos, (size_t) n * 4, H2D);
+        copy(embp, h_pf, (size_t) n * E * 4, H2D);
+        if (K_ple > 0) copy(plep, h_pf + (size_t) n * E, (size_t) n * K_ple * 4, H2D);
+        for (int k = 0; k < nch; ++k) {
+            pf_chunk(k);
+            EmbedP ep;
+            std::memset(&ep, 0, sizeof ep);
+            ep.X = X; ep.E = E; ep.HC = HC; ep.st = cur; ep.scale = 1.0f; ep.rows = embp + (size_t) k * 16 * E;
+            go("k_embed", k_embed, dim3((E + 255) / 256, 16), dim3(256), 0, ep);
+        }
+        const int ntap = (int) o.tap_layers.size();
+        for (int li = 0; li < m.n_layer; ++li) {
+            const Layer & L = m.layers[(size_t) li];
+            // the n-gram embedding and the attention mixer, 16 columns at a time
+            for (int k = 0; k < nch; ++k) {
+                pf_chunk(k);
+                if (L.ple_key.data) {
+                    go("k_quant", k_quant, dim3(8), dim3(128), 0, (const float *) (plep + (size_t) k * 16 * K_ple), K_ple, K_ple, pleq, K_ple / 32, (const Step *) cur);
+                    if (!products({{L.ple_key, wseg(L.ple_key, WE_STORE, pkey, HC * E)}, {L.ple_value, wseg(L.ple_value, WE_STORE, pval, E)}},
+                                  pleq, K_ple / 32, K_ple, 16, "PLE")) return false;
+                    PleP pp;
+                    std::memset(&pp, 0, sizeof pp);
+                    pp.X = X; pp.key = pkey; pp.val = pval; pp.nk = L.ple_norm_key; pp.nq = L.ple_norm_query; pp.nc = L.ple_norm_conv;
+                    pp.conv = L.ple_conv; pp.state = L.ple_state; pp.g = pg; pp.E = E; pp.HC = HC; pp.K = m.ple_kernel; pp.DIL = m.ple_dil;
+                    pp.eps = m.rms_eps; pp.st = cur;
+                    go("k_ple", k_ple, dim3(HC), dim3(1024), 0, pp);
+                }
+                if (!mixer(L.mix_attn, true, 16, "attention mixer")) return false;
+            }
+            pf_base();
+            for (int j = 0; j < ntap; ++j)
+                if (o.tap_layers[(size_t) j] == li)
+                    go("k_pf_rows", k_pf_rows, dim3((unsigned) ((E + 255) / 256), (unsigned) n), dim3(256), 0, tapsp + (size_t) j * E, (int64_t) ntap * E, (const float *) hp, (int64_t) E, E);
+            if (L.kind == DELTANET) {
+                const int ps = CD + S * Hv;
+                if (L.qkvz.data) { if (!gemm_go(L.qkvz, hqp, E / 32, E, projp, ps, n, "DeltaNet in")) return false; }
+                else {
+                    if (!gemm_go(L.qkv, hqp, E / 32, E, projp, ps, n, "DeltaNet in")) return false;
+                    if (!gemm_go(L.z, hqp, E / 32, E, projp + CD, ps, n, "DeltaNet gate")) return false;
+                }
+                if (L.ba.data) { if (!gemm_go(L.ba, hqp, E / 32, E, bap, 2 * Hv, n, "DeltaNet beta/alpha")) return false; }
+                else {
+                    if (!gemm_go(L.beta, hqp, E / 32, E, bap, 2 * Hv, n, "DeltaNet beta")) return false;
+                    if (!gemm_go(L.alpha, hqp, E / 32, E, bap + Hv, 2 * Hv, n, "DeltaNet alpha")) return false;
+                }
+                go("k_pf_gdn_conv", k_pf_gdn_conv, dim3((unsigned) ((CD + 255) / 256), (unsigned) ((n + 63) / 64)), dim3(256), 0, (const float *) projp, (int64_t) ps, n, CD,
+                   m.ssm_conv, L.conv_w, (const float *) L.conv_state, cvp, (int64_t) CD);
+                go("k_pf_gdn_conv_state", k_pf_gdn_conv_state, dim3((unsigned) ((CD + 255) / 256)), dim3(256), 0, L.conv_state, (const float *) projp, (int64_t) ps, n, CD, m.ssm_conv);
+                PfGdnArgs ga;
+                std::memset(&ga, 0, sizeof ga);
+                ga.state = L.ssm_state; ga.cv = cvp; ga.cv_stride = CD; ga.ba = bap; ga.ba_stride = 2 * Hv; ga.dt = L.dt; ga.A = L.a; ga.o = op; ga.o_stride = S * Hv;
+                ga.ctl = ctlp; ga.Hk = Hk; ga.Hv = Hv; ga.grouped = 0; ga.N = n; ga.write_state = 1; ga.eps = m.rms_eps;
+                go("k_pf_gdn_prep", k_pf_gdn_prep, dim3((unsigned) Hv, (unsigned) pf_gdn_chunks(n)), dim3(128), 0, ga);
+                go("k_pf_gdn_scan", k_pf_gdn_scan, dim3((unsigned) Hv, (unsigned) (S / 32)), dim3(128), 0, ga);
+                go("k_pf_gdn_norm", k_pf_gdn_norm, dim3((unsigned) Hv, (unsigned) n), dim3(128), 0, (const float *) op, (int64_t) S * Hv, (const float *) (projp + CD), (int64_t) ps,
+                   L.ssm_norm, oqp, (int64_t) S * Hv / 32, m.dn_sigmoid_gate ? 1 : 0, m.rms_eps);
+                if (!gemm_go(L.ssm_out, oqp, S * Hv / 32, S * Hv, yp, E, n, "DeltaNet out")) return false;
+            } else {
+                const int D = m.qsa_dim, QH = m.qsa_heads;
+                if (!gemm_go(L.wq, hqp, E / 32, E, qgp, 2 * nh * hd, n, "attention q") || !gemm_go(L.wk, hqp, E / 32, E, kkp, nkv * hd, n, "attention k") ||
+                    !gemm_go(L.wv, hqp, E / 32, E, vvp, nkv * hd, n, "attention v")) return false;
+                if (L.qsa_ratio && (!gemm_go(L.idx_q, hqp, E / 32, E, iqp, QH * D, n, "indexer q") || !gemm_go(L.idx_k, hqp, E / 32, E, ikp, D, n, "indexer k"))) return false;
+                AttnPrepArgs ap;
+                std::memset(&ap, 0, sizeof ap);
+                ap.qg = qgp; ap.qg_stride = 2 * nh * hd; ap.gated = 1; ap.kk = kkp; ap.kk_stride = nkv * hd; ap.vv = vvp; ap.vv_stride = nkv * hd;
+                ap.q_norm = L.q_norm; ap.k_norm = L.k_norm; ap.k_cache = (uint8_t *) L.k_cache; ap.v_cache = (uint8_t *) L.v_cache;
+                ap.k_cell = (int64_t) L.k_row; ap.v_cell = (int64_t) L.v_row; ap.kv_type = KV_F16; ap.qbuf = qbufp; ap.qbuf_stride = nh * hd;
+                ap.n_head = nh; ap.n_kv = nkv; ap.hd = hd; ap.n_rot = m.n_rot;
+                ap.base = m.rope_base; ap.fscale = m.rope_scale; ap.mscale = m.rope_attn_factor; ap.eps = m.rms_eps; ap.pos = posp;
+                if (L.qsa_ratio) {
+                    ap.iq = iqp; ap.iq_stride = QH * D; ap.ik = ikp; ap.ik_stride = D; ap.iq_norm = L.idx_q_norm; ap.ik_norm = L.idx_k_norm;
+                    ap.kc = (uint16_t *) L.kc; ap.iqbuf = iqbufp; ap.iqbuf_stride = QH * D;
+                    ap.ik_out = idxp + (size_t) (L.qsa_slot > 0 ? L.qsa_slot : 0) * D; ap.ik_out_stride = m.n_qsa * D;
+                    ap.qsa_heads = QH; ap.qsa_dim = D; ap.ratio = L.qsa_ratio;
+                }
+                go("k_pf_attn_prep", k_pf_attn_prep, dim3((unsigned) (nh + nkv + (L.qsa_ratio ? 1 : 0)), (unsigned) n), dim3(hd), 0, ap);
+                if (L.qsa_ratio) go("k_pf_qsa_bkeys", k_pf_qsa_bkeys, dim3((unsigned) n), dim3(hd), 0, ap);
+                PfAttArgs pa;
+                std::memset(&pa, 0, sizeof pa);
+                pa.q = qbufp; pa.q_stride = nh * hd; pa.k_cache = ap.k_cache; pa.v_cache = ap.v_cache; pa.k_cell = ap.k_cell; pa.v_cell = ap.v_cell;
+                pa.qg = qgp; pa.qg_stride = 2 * nh * hd; pa.oq = oqp; pa.oq_stride = nh * hd / 32; pa.n_head = nh; pa.n_kv = nkv; pa.N = n;
+                pa.scale = m.kq_scale > 0 ? m.kq_scale : 1.0f / std::sqrt((float) hd); pa.pos = posp;
+                const int QT = kPfAttRows / (nh / nkv);
+                const dim3 ag((unsigned) ((n + QT - 1) / QT), (unsigned) nkv);
+                if (hd == 256) go("k_pf_attn<256,f16>", k_pf_attn<256, KV_F16>, ag, dim3(256), pf_attn_smem(256), pa);
+                else           go("k_pf_attn<128,f16>", k_pf_attn<128, KV_F16>, ag, dim3(256), pf_attn_smem(128), pa);
+                if (!gemm_go(L.wo, oqp, nh * hd / 32, nh * hd, yp, E, n, "attention out")) return false;
+            }
+            go("k_pf_inject", k_pf_inject, dim3((unsigned) ((E + 255) / 256), (unsigned) n), dim3(256), 0, Xp, (const float *) yp, (const float *) injfp, E, HC);
+            // the feed-forward mixer and the router, 16 columns at a time
+            for (int k = 0; k < nch; ++k) {
+                pf_chunk(k);
+                if (!mixer(L.mix_ffn, true, 16, "feed-forward mixer")) return false;
+                RouterArgs ra;
+                std::memset(&ra, 0, sizeof ra);
+                ra.w = (const uint8_t *) L.router.data; ra.row_bytes = (int64_t) L.router.nb1;
+                if (L.gate_inp_s.data) { ra.wg = (const uint8_t *) L.gate_inp_s.data; ra.wg_row_bytes = (int64_t) L.gate_inp_s.nb1; ra.sg = sgraw; }
+                ra.h = h; ra.h_stride = E; ra.hq = hq; ra.hq_stride = E / 32; ra.ne = NE; ra.k = E; ra.topk = NU;
+                ra.mode = RT_SOFTMAX; ra.renorm = m.expert_renorm ? 1 : 0; ra.wscale = m.expert_scale != 0.0f ? m.expert_scale : 1.0f;
+                ra.logits = rlog; ra.cnt = rcnt; ra.sel = sel; ra.wsel = wsel; ra.n_dev = &cur->n;
+                switch (L.router.type) {
+#define X(T) case T: go("k_router<" #T ">", k_router<T>, dim3(sms), dim3(128), wgemv_smem(T), ra); break;
+                    Q4_TYPES(X) X(T_F32) X(T_F16) X(T_BF16)
+#undef X
+                    default: return fail(std::string("router weights of type ") + type_info(L.router.type).name);
+                }
+            }
+            pf_base();
+            // the experts, grouped by expert over every (token, pick); the shared expert over every token
+            const int P = n * NU, bn = P / (NE > 0 ? NE : 1) >= 48 ? 64 : 32;
+            MoePlan mp{mcnt, mpos, minv, mte, mtp0, mtn, mnt};
+            go("k_moe_count", k_moe_count, dim3((unsigned) NE), dim3(256), 0, (const int *) selp, P, mcnt);
+            if (bn == 32) go("k_moe_fill<32>", k_moe_fill<32>, dim3((unsigned) NE), dim3(256), 0, (const int *) selp, P, NU, NE, mp);
+            else          go("k_moe_fill<64>", k_moe_fill<64>, dim3((unsigned) NE), dim3(256), 0, (const int *) selp, P, NU, NE, mp);
+            if (L.gate_up.data) { if (!gemm_go(L.gate_up, hqp, E / 32, E, gup, 2 * F, P, "experts gate/up", L.sc_gu, mpos, true, bn)) return false; }
+            else if (!gemm_go(L.gate, hqp, E / 32, E, gup, 2 * F, P, "experts gate", L.sc_gate, mpos, true, bn) ||
+                     !gemm_go(L.up, hqp, E / 32, E, gup + F, 2 * F, P, "experts up", L.sc_up, mpos, true, bn)) return false;
+            go("k_moe_swiglu", k_moe_swiglu, dim3((unsigned) ((F / 32 + 7) / 8), (unsigned) P), dim3(256), 0, (const float *) gup, (int64_t) 2 * F, F, actp, (int64_t) F / 32);
+            if (!gemm_go(L.down, actp, F / 32, F, ydp, E, P, "experts down", L.sc_down, nullptr, true, bn)) return false;
+            const bool shared = L.down_s.data != nullptr;
+            if (shared) {
+                if (!gemm_go(L.gate_s, hqp, E / 32, E, shgup, 2 * F2, n, "shared gate") || !gemm_go(L.up_s, hqp, E / 32, E, shgup + F2, 2 * F2, n, "shared up")) return false;
+                go("k_moe_swiglu", k_moe_swiglu, dim3((unsigned) ((F2 / 32 + 7) / 8), (unsigned) n), dim3(256), 0, (const float *) shgup, (int64_t) 2 * F2, F2, shactp, (int64_t) F2 / 32);
+                if (!gemm_go(L.down_s, shactp, F2 / 32, F2, yshp, E, n, "shared down")) return false;
+            }
+            MoeCombArgs cb;
+            std::memset(&cb, 0, sizeof cb);
+            cb.yd = ydp; cb.yd_stride = E; cb.inv = minv; cb.wsel = wselp; cb.ysh = shared ? yshp : nullptr; cb.ysh_stride = E;
+            cb.sg = shared && L.gate_inp_s.data ? sgp : nullptr; cb.X = Xp; cb.X_stride = (int64_t) HC * E; cb.inj = injfp; cb.inj_stride = HC; cb.HC = HC;
+            cb.E = E; cb.topk = NU;
+            go("k_moe_combine", k_moe_combine, dim3((unsigned) ((E + 255) / 256), (unsigned) n), dim3(256), 0, cb);
+        }
+        // the last mixer and the head for the last chunk's columns; the drafters' inputs for every column
+        const int kl = nch - 1, wl = n - 16 * kl;
+        pf_chunk(kl);
+        if (!mixer(m.out, false, wl, "last mixer")) return false;
+        if (!products({{m.head, wseg(m.head, WE_STORE, logits, vstride, 1.0f, 0, m.n_vocab)}}, hq, E / 32, E, wl, "output head")) return false;
+        pf_base();
+        copy(h_logits, logits + (size_t) (wl - n_logits) * vstride, (size_t) n_logits * vstride * 4, D2H);
+        (void) want_hid;
+        return err.empty();
+    }
+    int prefill(int n, int pos0, const float * e, const float * pl, int n_logits, float * out_logits, float * out_idx, float * out_hid, float * out_taps) override {
+        if (n <= 16 || n_logits < 1) { err = "prefill: 17 tokens at least, and some logits"; return 1; }
+        if (pending_undo) { err = "a check wasn't accepted before the prompt"; return 1; }
+        if (!pf_alloc()) return 1;
+        if (n > pf_max || pos0 < 0 || pos0 + n > m.ctx) { err = "prefill: out of range"; return 2; }
+        const std::string why = pf_refuse(n, pos0, n_logits);
+        if (!why.empty()) { err = "prefill: " + why; return 2; }
+        std::memcpy(h_pf, e, (size_t) n * E * 4);
+        if (K_ple > 0) { if (!pl) { err = "n-gram rows needed"; return 1; } std::memcpy(h_pf + (size_t) n * E, pl, (size_t) n * K_ple * 4); }
+        if (!record_prefill(n, pos0, out_hid != nullptr, n_logits)) { pf_base(); return 1; }
+        std::string e2;
+        if (!r_sync(stream, e2)) { err = e2; return 1; }
+        if (out_logits) std::memcpy(out_logits, h_logits, (size_t) n_logits * vstride * 4);
+        if (out_idx && m.n_qsa > 0) r_copy(out_idx, idxp, (size_t) n * m.n_qsa * m.qsa_dim * 4, D2H, stream);
+        if (out_hid) r_copy(out_hid, Xp, (size_t) n * HC * E * 4, D2H, stream);
+        if (out_taps && !o.tap_layers.empty()) r_copy(out_taps, tapsp, (size_t) n * o.tap_layers.size() * E * 4, D2H, stream);
+        if (!r_sync(stream, e2)) { err = e2; return 1; }
+        return 0;
+    }
+
     // ---- one window of W columns, every kernel queued on the stream. undo_mode: the DeltaNet step leaves its memory
     // alone and the commits run at the end with Step::n_keep (0 for a check: accept() runs them again with the count) ----
     bool record_step(int W, const TraceDst * tr, bool undo_mode) {
@@ -1202,7 +1506,8 @@ public:
                 !r_alloc_host((void **) &h_logits, (size_t) WMAX * vstride * 4) ||
                 !r_alloc_host((void **) &hc_rep, sizeof(SmpKeepReport)) || !r_alloc_host((void **) &hc_in, 4 * 64 * 4) ||
                 !r_alloc_host((void **) &hc_q, sizeof(SmpDraftCand) * kSmpRows) || !r_alloc_host((void **) &hc_rng, sizeof(SmpMt)) ||
-                !r_alloc_host((void **) &h_mstep, sizeof(Step)) || !r_alloc_host((void **) &hm_e, (size_t) WMAX * E * 4) ||
+                !r_alloc_host((void **) &h_mstep, sizeof(Step)) || !r_alloc_host((void **) &h_cstep, sizeof(Step)) ||
+                !r_alloc_host((void **) &hm_ce, (size_t) WMAX * E * 4) || !r_alloc_host((void **) &hm_ch, (size_t) WMAX * HC * E * 4) || !r_alloc_host((void **) &hm_e, (size_t) WMAX * E * 4) ||
                 !r_alloc_host((void **) &hm_h, (size_t) WMAX * HC * E * 4) || !r_alloc_host((void **) &hm_hout, (size_t) WMAX * HC * E * 4) ||
                 !r_alloc_host((void **) &hm_logit, (size_t) vstride * 4) || !r_alloc_host((void **) &hm_pick, (4 * WMAX + 8) * 4) ||
                 !r_alloc_host((void **) &h_hid, (size_t) WMAX * HC * E * 4) ||
@@ -1319,7 +1624,7 @@ public:
         const size_t Wn = WMAX;
         TAKE(d_step, Step, 1);
         if (m.mtp.on) {
-            TAKE(d_mstep, Step, 1); TAKE(m_e, float, Wn * E); TAKE(m_h, float, Wn * HC * E); TAKE(m_a, float, Wn * E);
+            TAKE(d_mstep, Step, 1); TAKE(d_cstep, Step, 1); TAKE(m_e, float, Wn * E); TAKE(m_h, float, Wn * HC * E); TAKE(m_a, float, Wn * E);
             TAKE(m_hout, float, Wn * HC * E); TAKE(m_logits, float, Wn * vstride); TAKE(m_pick, float, 2 * Wn + 4);
             TAKE(m_enq, A8g, Wn * E / 32); TAKE(m_hnq, A8g, Wn * HC * E / 32);
             if (m.mtp.draft_vocab > 0) TAKE(sh_full, float, 2 * Wn + 4);
@@ -1544,6 +1849,8 @@ public:
         for (auto & gg : cgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & g : dgraphs) if (g) cudaGraphExecDestroy(g);
         for (auto & g : dcgraphs) if (g) cudaGraphExecDestroy(g);
+        for (auto & gg : kcgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
+        for (auto & g : cugraphs) if (g) cudaGraphExecDestroy(g);
         if (ev_fork) cudaEventDestroy(ev_fork);
         if (ev_join) cudaEventDestroy(ev_join);
         if (side) cudaStreamDestroy(side);
@@ -1560,8 +1867,9 @@ public:
 #endif
             r_free(rx.slot_of); r_free(rx.st);
         }
-        for (void * p : {(void *) r_selv, (void *) r_where, (void *) r_ydummy}) if (p) r_free(p);
-        for (void * p : {(void *) h_din, (void *) h_dtaps, (void *) h_dout, (void *) h_demb}) if (p) r_free_host(p);
+        for (void * p : {(void *) r_selv, (void *) r_where, (void *) r_ydummy, pf_mem}) if (p) r_free(p);
+        for (void * p : {(void *) h_pfst, (void *) h_pos, (void *) h_pf}) if (p) r_free_host(p);
+        for (void * p : {(void *) h_din, (void *) h_dtaps, (void *) h_dout, (void *) h_demb, (void *) h_cstep, (void *) hm_ce, (void *) hm_ch}) if (p) r_free_host(p);
         for (void * p : {(void *) h_step, (void *) h_embd, (void *) h_tok, (void *) h_ple, (void *) h_logits, (void *) h_idx, (void *) h_hid, (void *) h_taps,
                           (void *) hc_rep, (void *) hc_in, (void *) hc_q, (void *) hc_rng, (void *) h_mstep, (void *) hm_e, (void *) hm_h, (void *) hm_hout, (void *) hm_logit, (void *) hm_pick}) if (p) r_free_host(p);
     }

@@ -183,6 +183,9 @@ struct CheckReport {
     int32_t tokens[16] = {};
 };
 
+// How a prompt of `rest` tokens is read in pieces of at most `max` (prefill_max()): every piece 17 tokens or more
+inline int prefill_piece(int rest, int max) { return rest <= max ? rest : rest - max <= 16 ? rest / 2 : max; }
+
 class Engine {
 public:
     static Engine * create(const Model & m, const Options & o, std::string & err);
@@ -213,6 +216,15 @@ public:
     // shortlist picked the same; guesses whose best token was outside it
     virtual void short_stats(long & in, long & same, long & out) const = 0;
     virtual const std::string & error() const = 0;
+    // ---- a prompt read at once (TIERLM_Q4X_PREFILL) ----
+    // n tokens (17..prefill_max()) at positions pos0..: embedding rows [n][E] (host floats), n-gram rows [n][ple_heads
+    // ple_dim]; out: the last n_logits (<= 16, within the last 16-token chunk) tokens' logits, idx [n][n_qsa qsa_dim],
+    // hidden [n][HC E] (the copies before the last mixer), taps [n][taps E] (each may be null). The conversation state
+    // advances by all n (no undo). 2: this prompt isn't for this path (error() says why; nothing changed).
+    virtual int prefill(int n, int pos0, const float * embd, const float * ple, int n_logits, float * logits, float * idx, float * hidden,
+                        float * taps) = 0;
+    virtual int prefill_max() const = 0;
+    virtual std::string prefill_refuse(int n, int pos0, int n_logits) const = 0;   // why prefill() wouldn't take it ("" : it would)
     // ---- experts in RAM (Layer::slot_of) ----
     // A split layer's mailbox (host address, tlm/mailbox.h, sized by mailbox.cuh's mbx_size for per-pick answers), for
     // the caller's CPU worker (engine/cpu add_experts(..., per_pick = true)); null for other layers.

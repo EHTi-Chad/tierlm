@@ -48,6 +48,7 @@ void Model::engine_free() {
     if (tlm_ && tlm_free_) tlm_free_(tlm_);
     tlm_ = nullptr;
     tlm_dfl_ctx_ = nullptr; tlm_dfl_forget_ = nullptr; tlm_dfl_guess_ = nullptr; tlm_dfl_last_ = nullptr; tlm_dfl_walks_ = tlm_dfl_walk_same_ = 0;
+    tlm_prefill_ = nullptr; tlm_prefill_max_ = nullptr; tlm_prefill_ok_ = nullptr;
     tlm_tried_ = false;
     tlm_window_ = nullptr; tlm_accept_ = nullptr; tlm_mtp_ = nullptr; tlm_check_ = nullptr; tlm_mtpk_ = nullptr; tlm_short_add_ = nullptr; tlm_short_stats_ = nullptr; tlm_short_seen_ = 0; tlm_pending_n_ = 0; tlm_pending_committed_ = false;
     tlm_chk_armed_ = tlm_chk_done_ = false;
@@ -223,6 +224,16 @@ int q4x_dfl_guess(void* p, int32_t anchor, int pos, const float* u, int32_t* tok
     return ((Q4xBox*)p)->e->dfl_guess(anchor, pos, u, toks, sure, cand, q, q4x_dfl_rows);
 }
 int q4x_dfl_last(void* p, float* unary, float* proj) { return ((Q4xBox*)p)->e->dfl_last(unary, proj); }
+int q4x_prefill(void* p, int n, int pos0, const float* e, const float* pl, int nl, float* lg, float* idx, float* hid, float* taps) {
+    return ((Q4xBox*)p)->e->prefill(n, pos0, e, pl, nl, lg, idx, hid, taps);
+}
+int q4x_prefill_max(void* p) { return ((Q4xBox*)p)->e->prefill_max(); }
+bool q4x_prefill_ok(void* p, int n, int pos0, int nl) {
+    const std::string why = ((Q4xBox*)p)->e->prefill_refuse(n, pos0, nl);
+    static std::set<std::string> told;
+    if (!why.empty() && told.insert(why).second) std::fprintf(stderr, "engine: a prompt went to ggml's graph (prompt kernels: %s)\n", why.c_str());
+    return why.empty();
+}
 const char* q4x_error(void* p) { return ((Q4xBox*)p)->e->error().c_str(); }
 void q4x_free(void* p) {
     auto* b = (Q4xBox*)p;
@@ -278,7 +289,8 @@ bool Model::engine_make() {
 #if defined(TIERLM_Q4X_ENGINE)
     const bool v2 = engine_v2();
     if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; tlm_window_ = q4x_window; tlm_accept_ = q4x_accept; tlm_mtp_ = q4x_mtp_step; tlm_check_ = q4x_check; tlm_mtpk_ = q4x_mtp_chain; tlm_short_add_ = q4x_short_add; tlm_short_stats_ = q4x_short_stats;
-              tlm_dfl_ctx_ = q4x_dfl_ctx; tlm_dfl_forget_ = q4x_dfl_forget; tlm_dfl_guess_ = q4x_dfl_guess; tlm_dfl_last_ = q4x_dfl_last; } else
+              tlm_dfl_ctx_ = q4x_dfl_ctx; tlm_dfl_forget_ = q4x_dfl_forget; tlm_dfl_guess_ = q4x_dfl_guess; tlm_dfl_last_ = q4x_dfl_last;
+              if (const char* pe = std::getenv("TIERLM_Q4X_PREFILL"); pe && pe[0] == '1') { tlm_prefill_ = q4x_prefill; tlm_prefill_max_ = q4x_prefill_max; tlm_prefill_ok_ = q4x_prefill_ok; } } else
 #endif
     {
     ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(gpus_[0]));
@@ -568,6 +580,14 @@ bool Model::engine_takes_windows() {
 #endif
 }
 
+bool Model::engine_takes_prompts() {
+#if defined(TIERLM_Q4X_ENGINE)
+    return tlm_prefill_ || (engine_v2() && !tlm_tried_ && std::getenv("TIERLM_Q4X_PREFILL") && std::getenv("TIERLM_Q4X_PREFILL")[0] == '1');
+#else
+    return false;
+#endif
+}
+
 // One reply word by the engine. False: not taken (nothing changed; the graph runs it).
 bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int seq, bool image, int snapshots, bool want_hidden,
                         int n_logits, const void* groups, EvalOut& res) {
@@ -576,6 +596,11 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
 #endif
     if (tlm_window_ && (n_tok >= 2 || snapshots > 1 || want_hidden) && n_tok <= 16 && seq == 0 && cell == pos && !image && !groups && n_logits <= n_tok)
         return engine_window(ids, n_tok, pos, snapshots, n_logits, want_hidden, res);
+#if defined(TIERLM_Q4X_ENGINE)
+    if (n_tok > 16 && !tlm_ && !tlm_tried_ && engine_v2() && std::getenv("TIERLM_Q4X_PREFILL") && std::getenv("TIERLM_Q4X_PREFILL")[0] == '1') engine_make();
+#endif
+    if (tlm_prefill_ && n_tok > 16 && snapshots <= 1 && seq == 0 && cell == pos && !image && !groups && tlm_prefill_ok_(tlm_, n_tok, pos, std::max(1, n_logits)))
+        return engine_window(ids, n_tok, pos, 1, n_logits, want_hidden, res);   // (TIERLM_Q4X_PREFILL=1: the prompt at once)
     if (n_tok != 1 || seq != 0 || cell != pos || image || snapshots > 1 || want_hidden || n_logits > 1 || groups) {
         // (once per kind: why a word went to ggml's graph instead)
         static std::set<std::string> told;
@@ -716,7 +741,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         }
     }
     const int nq = std::max(1, (int)qsa_.size() * hp.qsa_dim);
-    std::vector<float> lg((size_t)n * hp.n_vocab), idx((size_t)n * nq);
+    std::vector<float> lg((size_t)std::min(n, 16) * hp.n_vocab), idx((size_t)n * nq);   // (a prompt: its last tokens' logits only)
     const bool undo = snapshots > 1;
     if (want_hidden) {                                            // the drafters' inputs, as build() makes them
         res.hidden.assign((size_t)n * hp.hidden_width(), 0.0f);
@@ -727,7 +752,25 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
     q4x_taps_out = want_hidden && dflash_tap_width() > 0 ? res.taps.data() : nullptr;
 #endif
     engine_ramx_sync();
-    if (tlm_chk_armed_ && undo && tlm_check_ && (int)tlm_chk_end_.size() <= 32) {   // the check accepted on the card
+    if (n > 16) {                                                 // a prompt read at once, in pieces of prefill_max() tokens
+        const int pm = tlm_prefill_max_(tlm_), nq_ = std::max(1, (int)qsa_.size() * hp.qsa_dim), nl = std::max(1, n_logits);
+        const int hw = hp.hidden_width(), tw = dflash_tap_width();
+        for (int c0 = 0, k = 0; c0 < n; c0 += k) {
+            k = tlm::q4x::prefill_piece(n - c0, pm);
+            const bool last = c0 + k == n;
+            const size_t pw = hp.any_ple() ? ple.size() / (size_t)n : 0;
+            if (tlm_prefill_(tlm_, k, pos + c0, embd.data() + (size_t)c0 * E, hp.any_ple() ? ple.data() + (size_t)c0 * pw : nullptr, last ? nl : 1, lg.data(),
+                             idx.data() + (size_t)c0 * nq_, want_hidden ? res.hidden.data() + (size_t)c0 * hw : nullptr,
+                             want_hidden && tw > 0 ? res.taps.data() + (size_t)c0 * tw : nullptr) != 0) {
+                const std::string why = tlm_err_(tlm_);
+                engine_free();
+                tlm_on_ = false;
+                throw std::runtime_error("the token engine's prompt read failed (" + why + "); it is off from now on");
+            }
+        }
+        tlm_pending_n_ = 0;
+        res.logits.assign(lg.begin(), lg.begin() + (ptrdiff_t)nl * hp.n_vocab);
+    } else if (tlm_chk_armed_ && undo && tlm_check_ && (int)tlm_chk_end_.size() <= 32) {   // the check accepted on the card
         tlm_chk_armed_ = false;
         std::vector<int32_t> prod(16);
         int nk = 0, no_ = 0;
@@ -787,17 +830,21 @@ void Model::engine_embd_rows(const int32_t* ids, int n, float* out) {
 // copies h [n][HC E]; want: MtpOut (Logits: the last token's logits; Pick: its best token and probability; Nothing).
 bool Model::engine_mtp(const int32_t* ids, const float* h, int n, int pos0, std::vector<float>* h_out, int want, void* pick,
                        std::vector<float>& logits) {
-    if (!tlm_on_ || !tlm_mtp_ || n < 1 || n > 16) return false;
+    // (a catch-up the engine keeps for its next chain goes into the cache first when ggml's MTP graph takes this one)
+    auto ggml_takes = [&] { if (tlm_ && tlm_mtp_) tlm_mtp_(tlm_, 0, 0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr); return false; };
+    if (!tlm_on_ || !tlm_mtp_ || n < 1 || n > 16) return ggml_takes();
     if (!tlm_ && !(engine_takes_windows() && engine_make())) return false;
     if (!tlm_ || !tlm_mtp_) return false;
-    for (int i = 0; i < n; ++i) if (is_image_id(ids[i])) return false;
+    for (int i = 0; i < n; ++i) if (is_image_id(ids[i])) return ggml_takes();
     const Hparams& hp = hp_;
     std::vector<float> e((size_t)n * hp.n_embd);
     engine_embd_rows(ids, n, e.data());
     std::vector<float> ho((size_t)n * hp.hidden_width());
     int32_t tok = -1; float p = 0.0f;
     if (want == (int)MtpOut::Logits) logits.assign((size_t)hp.n_vocab, 0.0f); else logits.clear();
-    if (tlm_mtp_(tlm_, n, pos0, e.data(), h, ho.data(), &tok, &p, want == (int)MtpOut::Logits ? logits.data() : nullptr) != 0) {
+    const bool nothing = want == (int)MtpOut::Nothing && !h_out;   // (only the cache's rows: the engine may keep them for its next chain)
+    if (tlm_mtp_(tlm_, n, pos0, e.data(), h, nothing ? nullptr : ho.data(), nothing ? nullptr : &tok, nothing ? nullptr : &p,
+                 want == (int)MtpOut::Logits ? logits.data() : nullptr) != 0) {
         // (the draft block's cache is the engine's to write: a failure turns the engine off, the graph takes over cleanly
         //  only from the next conversation, so say so)
         const std::string why = tlm_err_(tlm_);
@@ -849,6 +896,11 @@ bool Model::engine_mtp_chain(int32_t x, const float* h, int pos0, int k, std::ve
         engine_free();
         tlm_on_ = false;
         throw std::runtime_error("the token engine's chained guesses failed (" + why + "); it is off from now on");
+    }
+    if (std::getenv("TIERLM_Q4X_GUESS_LOG")) {                    // (tests: the chained guesses, to compare runs)
+        std::fprintf(stderr, "guesses at %d:", pos0);
+        for (int i = 0; i < k; ++i) std::fprintf(stderr, " %d/%.6g", toks[(size_t)i], probs[(size_t)i]);
+        std::fprintf(stderr, "\n");
     }
     return true;
 }
