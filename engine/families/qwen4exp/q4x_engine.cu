@@ -122,7 +122,8 @@ public:
     A8g * shq = nullptr;
     // pinned host memory (standalone)
     Step * h_step = nullptr;
-    float * h_embd = nullptr, * h_ple = nullptr, * h_logits = nullptr, * h_idx = nullptr;
+    float * h_embd = nullptr, * h_ple = nullptr, * h_logits = nullptr, * h_idx = nullptr, * h_hid = nullptr, * h_taps = nullptr;
+    float * hid = nullptr, * taps = nullptr;              // device: drafter inputs (Options::want_hidden, tap_layers)
     int32_t * h_tok = nullptr;
 
     // sizes
@@ -357,6 +358,9 @@ public:
                 go("k_ple", k_ple, dim3(HC), dim3(1024), 0, pp);
             }
             if (!mixer(L.mix_attn, true, W, "attention mixer")) return false;
+            for (size_t j = 0; j < o.tap_layers.size(); ++j)       // a DFlash tap: this layer's attention input
+                if (o.tap_layers[j] == li)
+                    for (int c = 0; c < W; ++c) copy(taps + ((size_t) c * o.tap_layers.size() + j) * E, h + (size_t) c * E, (size_t) E * 4, D2D);
             if (L.kind == DELTANET) {
                 const int g = gdn_index[li], ps = CD + S * Hv;
                 std::vector<Prod> l;
@@ -484,6 +488,7 @@ public:
         }
         if (undo_mode && !commits(W, false)) return false;
         // ---- the last mixer and the head ----
+        if (o.want_hidden) copy(hid, X, (size_t) W * HC * E * 4, D2D);   // (MTP's input: the copies before the last mixer)
         if (!mixer(m.out, false, W, "last mixer")) return false;
         trace_copy(tr, tp++, h, E, E, W);
         float * lg = family ? o.dev_logits : logits;
@@ -491,6 +496,8 @@ public:
         if (!products({{m.head, wseg(m.head, WE_STORE, lg, ls, 1.0f, 0, m.n_vocab)}}, hq, E / 32, E, W, "output head")) return false;
         if (!family) {
             copy(h_logits, logits, (size_t) W * vstride * 4, D2H);
+            if (o.want_hidden) copy(h_hid, hid, (size_t) W * HC * E * 4, D2H);
+            if (!o.tap_layers.empty()) copy(h_taps, taps, (size_t) W * o.tap_layers.size() * E * 4, D2H);
             if (m.n_qsa > 0) copy(h_idx, idxk, (size_t) W * m.n_qsa * m.qsa_dim * 4, D2H);
         }
         return err.empty();
@@ -534,6 +541,8 @@ public:
             if (!r_alloc_host((void **) &h_step, sizeof(Step)) || !r_alloc_host((void **) &h_embd, (size_t) WMAX * E * 4) ||
                 !r_alloc_host((void **) &h_tok, WMAX * 4) || !r_alloc_host((void **) &h_ple, (size_t) WMAX * (K_ple > 0 ? K_ple : 1) * 4) ||
                 !r_alloc_host((void **) &h_logits, (size_t) WMAX * vstride * 4) ||
+                !r_alloc_host((void **) &h_hid, (size_t) WMAX * HC * E * 4) ||
+                !r_alloc_host((void **) &h_taps, (size_t) WMAX * (o.tap_layers.size() + 1) * E * 4) ||
                 !r_alloc_host((void **) &h_idx, (size_t) WMAX * (m.n_qsa > 0 ? m.n_qsa * m.qsa_dim : 1) * 4)) return fail("couldn't pin host memory for the engine");
         }
         for (Layer & L : m.layers) {
@@ -580,6 +589,8 @@ public:
         const int K = K_ple > 0 ? K_ple : 32;
         TAKE(ple_in, float, Wn * K); TAKE(pleq, A8g, Wn * K / 32); TAKE(pkey, float, Wn * HC * E); TAKE(pval, float, Wn * E); TAKE(pg, float, Wn * HC * E);
         TAKE(embd, float, Wn * E); TAKE(tok, int32_t, Wn);
+        if (o.want_hidden) TAKE(hid, float, Wn * HC * E);
+        if (!o.tap_layers.empty()) TAKE(taps, float, Wn * o.tap_layers.size() * E);
         if (!family) TAKE(logits, float, Wn * vstride);
         TAKE(idxk, float, Wn * (m.n_qsa > 0 ? m.n_qsa * m.qsa_dim : 1));
         TAKE(rcnt, int, 1); TAKE(ecnt, int, E / 32 > 0 ? E / 32 : 1);
@@ -689,7 +700,7 @@ public:
 #endif
         if (own_arena && arena) r_free(arena);
         for (void * p : extra) r_free(p);
-        for (void * p : {(void *) h_step, (void *) h_embd, (void *) h_tok, (void *) h_ple, (void *) h_logits, (void *) h_idx}) if (p) r_free_host(p);
+        for (void * p : {(void *) h_step, (void *) h_embd, (void *) h_tok, (void *) h_ple, (void *) h_logits, (void *) h_idx, (void *) h_hid, (void *) h_taps}) if (p) r_free_host(p);
     }
 
     // ---- standalone steps ----
@@ -716,7 +727,8 @@ public:
         }
     }
 
-    int step(int n, int pos0, const float * e, const int32_t * tokens, const float * pl, bool undo, float * out_logits, float * out_idx) override {
+    int step(int n, int pos0, const float * e, const int32_t * tokens, const float * pl, bool undo, float * out_logits, float * out_idx,
+             float * out_hid, float * out_taps) override {
         if (family) { err = "step() is the standalone call"; return 1; }
         if (n < 1 || n > WMAX) { err = "window of " + std::to_string(n) + " tokens"; return 1; }
         if (pos0 < 0 || pos0 + n > m.ctx) { err = "position " + std::to_string(pos0 + n - 1) + " is past the context"; return 1; }
@@ -774,6 +786,8 @@ public:
         std::string e2;
         if (!r_sync(stream, e2)) { err = e2; return 1; }
         if (out_logits) std::memcpy(out_logits, h_logits, (size_t) n * vstride * 4);
+        if (out_hid && o.want_hidden) std::memcpy(out_hid, h_hid, (size_t) n * HC * E * 4);
+        if (out_taps && !o.tap_layers.empty()) std::memcpy(out_taps, h_taps, (size_t) n * o.tap_layers.size() * E * 4);
         if (out_idx && m.n_qsa > 0) std::memcpy(out_idx, h_idx, (size_t) n * m.n_qsa * m.qsa_dim * 4);
         pending_undo = undo;
         pending_n = n;

@@ -119,6 +119,19 @@ void Model::copy_many(const std::vector<std::pair<const ggml_tensor*, ggml_tenso
 }
 
 void Model::accept(int n_keep) {
+    if (tlm_pending_n_ > 0) {                                     // (engine, TIERLM_ENGINE=2) its check: it advances its own state
+        const int n = tlm_pending_n_, d = n - n_keep;
+        tlm_pending_n_ = 0;
+        std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());
+        if (tlm_accept_(tlm_, n_keep) != 0) {
+            const std::string why = tlm_err_(tlm_);
+            engine_free();
+            tlm_on_ = false;
+            throw std::runtime_error("the token engine's accept failed (" + why + "); it is off from now on");
+        }
+        if (d > 0) { n_past_ -= d; free_cells_from(0, n_past_); }
+        return;
+    }
     if (!pending_) return;
     Graph& g = *(Graph*)pending_;
     const int d = g.n_tok - n_keep;                               // tokens to drop
@@ -372,7 +385,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
         }
     }
 #endif
-    if (tlm_on_ && n_tok == 1) {                                 // (engine) a reply's word by the token engine
+    if (tlm_on_ && (n_tok == 1 || (n_tok <= 16 && engine_takes_windows()))) {   // (engine) a reply's word (or a window) by the token engine
         EvalOut res;
         if (engine_step(ids, n_tok, tok_pos[0], cells[0], tok_seq[0], any_image, snapshots, want_hidden, n_logits, groups, res)) {
             stream_on_ = false;

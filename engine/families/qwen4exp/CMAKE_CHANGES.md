@@ -50,12 +50,9 @@ or 1 is unchanged, and so is a build without these lines (TIERLM_ENGINE=2 then r
 (`$<LINK_LIBRARY:WHOLE_ARCHIVE,tlm_qwen4exp>` on CMake 3.24+, or refer to `tlm::q4x::qwen4exp_family_linked`), so
 `make_family("qwen4exp")` finds it. Until the core (Backend, ContextPool, GraphCache) exists, step.cpp only reports it.
 
-## 4. Windows from tierlm itself: window_hook.patch (src/model/engine.inc, src/model/step.cpp, src/model_engine.cpp)
+## 4. Windows from tierlm itself: applied (Dec 20)
 
-`git apply engine/families/qwen4exp/window_hook.patch` (applies to w3-h at db4eb1e; checked to compile with and without
-TIERLM_Q4X_ENGINE). With TIERLM_ENGINE=2 the engine also takes windows of 2-16 tokens (one conversation, cells = positions,
-no images, no hidden state wanted): undoable checks (snapshots > 1) and plain windows. `Model::accept` hands an engine
-check's n_keep to the engine (which advances its own DeltaNet / n-gram state) and cuts the KV rows as today.
-Everything else, and every build without the engine, is unchanged (tlm_window_ stays null).
-Limit that matters for Y1: DFlash and MTP ask for hidden states (`want_hidden`), so their checks still run ggml's graph;
-the engine needs the drafter taps as outputs next (the trace hook is the place: a point list of tapped layers).
+window_hook.patch is now in the tree (src/model/engine.inc, step.cpp, model_engine.cpp), extended: steps that want
+hidden states go to the engine too, and the engine is made by the first window if no plain step came first. Builds
+without TIERLM_Q4X_ENGINE are unchanged (tiny tests byte-identical with /tmp/rb-build). For the referee's candidates
+(rebuild/referee/candidates.txt, "q4x" lines) the GPU build needs sections 1-2 above.

@@ -56,7 +56,7 @@ def primes_from(base, n):
     return out
 
 
-def build(seed=5):
+def build(seed=5, mtp=False):
     rng = np.random.default_rng(seed)
     E, HC, R, S, HK, HV, KC = C["E"], C["HC"], C["R"], C["S"], C["HK"], C["HV"], C["KC"]
     NH, NKV, HD, QH, QD, NE, F, F2, V = C["NH"], C["NKV"], C["HD"], C["QH"], C["QD"], C["NE"], C["F"], C["F2"], C["V"]
@@ -82,13 +82,14 @@ def build(seed=5):
     norm("output_hc_norm.weight", HC * E)
     dense("output_hc_down.weight", R, HC * E)
     dense("output_hc_up.weight", HC * E, R)
-    for i in range(C["L"]):
+    for i in range(C["L"] + (1 if mtp else 0)):
         b = f"blk.{i}."
+        is_mtp = i == C["L"]
         for blk in ("attn", "ffn"):
             norm(b + f"hc_{blk}_norm.weight", HC * E)
             dense(b + f"hc_{blk}_down_inject.weight", R + HC, HC * E)
             dense(b + f"hc_{blk}_up.weight", HC * E, R)
-        if (i + 1) % 4:
+        if (i + 1) % 4 and not is_mtp:
             dense(b + "attn_qkv_gate.weight", CD + S * HV, E)
             dense(b + "ssm_beta_alpha.weight", 2 * HV, E)
             plain(b + "ssm_conv1d.weight", rng.standard_normal((CD, KC)) * 0.5)
@@ -119,6 +120,13 @@ def build(seed=5):
         dense(b + "ffn_up_shexp.weight", F2, E)
         dense(b + "ffn_down_shexp.weight", E, F2)
         plain(b + "ffn_gate_inp_shexp.weight", rng.standard_normal(E) / np.sqrt(E))
+        if is_mtp:                       # the MTP block's own pieces (as tests/tiny_flashnext_mtp.py lays them out)
+            dense(b + "nextn.eh_proj.weight", E, 2 * E)
+            norm(b + "nextn.enorm.weight", E)
+            norm(b + "nextn.hnorm.weight", HC * E)
+            norm(b + "nextn.hc_head_norm.weight", HC * E)
+            dense(b + "nextn.hc_head_down.weight", R, HC * E)
+            dense(b + "nextn.hc_head_up.weight", HC * E, R)
         if i == C["PLE_LAYER"]:
             K = NHEAD * C["PLE_DIM"]
             dense(b + "ple_key.weight", HC * E, K)
@@ -136,9 +144,9 @@ def build(seed=5):
     return T, RAW, W, ng
 
 
-def write(path, T, RAW, ng):
+def write(path, T, RAW, ng, mtp=False):
     w = gguf.GGUFWriter(path, A)
-    w.add_block_count(C["L"]); w.add_context_length(C["CTX"]); w.add_embedding_length(C["E"])
+    w.add_block_count(C["L"] + (1 if mtp else 0)); w.add_context_length(C["CTX"]); w.add_embedding_length(C["E"])
     w.add_head_count(C["NH"]); w.add_head_count_kv(C["NKV"])
     w.add_rope_freq_base(C["BASE"]); w.add_layer_norm_rms_eps(C["EPS"])
     w.add_expert_count(C["NE"]); w.add_expert_used_count(C["NU"])
@@ -151,7 +159,8 @@ def write(path, T, RAW, ng):
     w.add_uint32(f"{A}.hyper_connection.count", C["HC"]); w.add_uint32(f"{A}.hyper_connection.low_rank", C["R"])
     w.add_uint32(f"{A}.attention.indexer.head_count", C["QH"]); w.add_uint32(f"{A}.attention.indexer.key_length", C["QD"])
     w.add_uint32(f"{A}.attention.indexer.top_k", C["BUDGET"])
-    w.add_array(f"{A}.attention.compress_ratios", [0 if (i + 1) % 4 else C["RATIO"] for i in range(C["L"])])
+    w.add_array(f"{A}.attention.compress_ratios", [0 if (i + 1) % 4 else C["RATIO"] for i in range(C["L"])] + ([C["RATIO"]] if mtp else []))
+    if mtp: w.add_uint32(f"{A}.nextn_predict_layers", 1)
     w.add_array(f"{A}.ple.layers", [C["PLE_LAYER"]])
     w.add_uint32(f"{A}.ple.ngram_size", C["NGRAM"]); w.add_uint32(f"{A}.ple.heads_per_ngram", C["HPN"])
     w.add_uint32(f"{A}.ple.conv_kernel", C["PLE_K"]); w.add_uint32(f"{A}.ple.eos_token_id", C["EOS"])
@@ -469,6 +478,13 @@ if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--forced":
     print("  limits: median 1e-5; worst 5e-2; first columns: at most 2% over 1e-4 (later columns carry an earlier column's flip")
     print("  through the window's own state; emu_test's bit-identity check covers their arithmetic)")
     sys.exit(0 if ok else 1)
+
+if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--mtp":
+    # python3 -I make_tiny.py --mtp OUT.gguf: the same model with an MTP draft block (layer 8)
+    T, RAW, W, ng = build(mtp=True)
+    write(sys.argv[2], T, RAW, ng, mtp=True)
+    print(f"make_tiny: {sys.argv[2]} (with an MTP block)")
+    sys.exit(0)
 
 if __name__ == "__main__":
     out = sys.argv[1]

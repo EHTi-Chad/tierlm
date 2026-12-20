@@ -92,6 +92,9 @@ struct Options {
     bool pdl = true;                // sm_90+: programmatic dependent launch (TIERLM_ENGINE_PDL=0: off)
     bool trace = false;             // standalone: print check L lines for every step (no graphs then)
     bool graph_hash = false;        // print check G lines (TIERLM_GRAPH_HASH=1)
+    // drafter inputs every step writes (standalone: copied back with the logits; family mode: not yet):
+    bool want_hidden = false;       // the stream's copies before the last mixer [n][HC E] (what an MTP block reads)
+    std::vector<int> tap_layers;    // DFlash taps: the attention mixer's output h of these layers, [n][taps E] in this order
     // family mode (scratch set): enqueue on this stream, into this working memory, inputs and outputs at these
     // device addresses. Sizes: scratch_bytes(model).
     void * stream = nullptr;
@@ -122,7 +125,9 @@ public:
     // n tokens (1..16) at positions pos0.. : embedding rows [n][E] as floats (or null: token ids read on the card from
     // Model::tok_embd), n-gram rows [n][ple_heads ple_dim] (or null without PLE). undo: a check: the conversation state
     // stays as it was until accept(n_keep). logits: [n][n_vocab]; idx: [n][n_qsa qsa_dim] raw indexer keys (or null).
-    virtual int step(int n, int pos0, const float * embd, const int32_t * tokens, const float * ple, bool undo, float * logits, float * idx) = 0;
+    // hidden / taps: Options::want_hidden / tap_layers outputs ([n][HC E], [n][taps E]), or null
+    virtual int step(int n, int pos0, const float * embd, const int32_t * tokens, const float * ple, bool undo, float * logits, float * idx,
+                     float * hidden = nullptr, float * taps = nullptr) = 0;
     virtual int accept(int n_keep) = 0;          // after an undo step: keep its first n_keep tokens' state
     virtual const std::string & error() const = 0;
 
