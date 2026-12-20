@@ -811,6 +811,7 @@ struct Model::LoadState {
     void sec_placement();  // tier loader: KV precision, rings, per-layer memory, budgets, groups, hot experts, split KV, GPUs
     void sec_ssd();        // the SSD tier: what goes to the drive
     void sec_alloc();      // buffers: VRAM, pinned RAM, CPU repack, SSD files, cold experts mapped in place
+    void sec_read();       // read every tensor from the file(s) into place
     void run();          // the rest of load_once, not yet split into sections
 };
 
@@ -823,6 +824,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     st.sec_placement();
     st.sec_ssd();
     st.sec_alloc();
+    st.sec_read();
     st.run();
     return std::move(st.m);
 }
@@ -2851,7 +2853,8 @@ void Model::LoadState::sec_alloc() {
     }
 }
 
-void Model::LoadState::run() {
+// ---- read every tensor from the file(s) into place ----
+void Model::LoadState::sec_read() {
     // ---- stream every tensor's data from its file into wherever the tier loader put it ----
     for (const auto& p : paths) {
         files.emplace_back(std::filesystem::u8path(p), std::ios::binary);   // UTF-8 path, also on Windows
@@ -2979,6 +2982,9 @@ void Model::LoadState::run() {
     if (std::getenv("TIERLM_LOAD_TRACE"))
         std::fprintf(stderr, "load: reading the file %.1f s, splitting experts between VRAM and RAM %.1f s, copying the rest %.1f s\n",
                      read_s, split_s, set_s);
+}
+
+void Model::LoadState::run() {
     // MLA: the per-head key/value expansion rearranged into the layout attention uses (see mla_derive above): read
     // from the file, turned into numbers (whatever the file's type), reordered, and stored.
     if (!mla_derive.empty()) {
