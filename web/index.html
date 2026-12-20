@@ -412,6 +412,7 @@ window.FIT = (() => {
   .md .codeblock { position: relative; margin: 0 0 .8em; }
   .md pre { margin: 0; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; line-height: 1.45; }
   .md pre code { background: none; padding: 0; font-size: 12.5px; white-space: pre; }
+  .md pre code.livecode { display: block; }   /* (a code block being written: its 64-line pieces are blocks; looks the same) */
   .md .codelang { position: absolute; top: 4px; left: 10px; font-size: 10.5px; color: var(--faint); }
   .md .codeblock.haslang pre { padding-top: 20px; }
   .md .copy { position: absolute; top: 4px; right: 6px; font-size: 11px; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel-2); color: var(--muted); cursor: pointer; }
@@ -1463,9 +1464,13 @@ async function api(url, opts = {}) {
 let keyAsk = null;
 
 const $ = id => document.getElementById(id);
+// Numbers as this browser writes them, through one formatter made once (0.9.13: toLocaleString() makes a new one
+// each time, and the meters called it several times for every word); text set only when it changed.
+const NF = new Intl.NumberFormat(), fmtInt = n => NF.format(n);
+const setText = (el, t) => { if (el.textContent !== t) el.textContent = t; };
 // Token counts: in full up to 100,000, then K and M (1,048,576 is 1M: binary when it's a whole number of 1024s)
 const fmtTok = n => {
-  if (!(n >= 100000)) return (n || 0).toLocaleString();
+  if (!(n >= 100000)) return NF.format(n || 0);
   const k = n % 1024 === 0 ? n / 1024 : n / 1000;
   if (k < 1000) return (k >= 100 ? Math.round(k) : k.toFixed(1)) + "K";
   const m = n % 1048576 === 0 ? n / 1048576 : n / 1e6;
@@ -1883,7 +1888,12 @@ async function loadInfo() {
       (info.ssd_keep.picks > 0 ? `, ${Math.round(100 * info.ssd_keep.hits / info.ssd_keep.picks)}% of picks found there` : "") : "");
   resizeCanvases();
 }
+let ctxShown = "";
 function setContext(n) {
+  // (0.9.13: nothing to do when it's what the meter already shows)
+  const key = n + "|" + (info ? info.ctx : 0) + "|" + !!curChat?.autoArchive;
+  if (key === ctxShown) return;
+  ctxShown = key;
   $("ctxbig").firstChild.nodeValue = fmtTok(n);
   const f = info ? n / info.ctx : 0;
   $("ctxbar").style.width = Math.min(100, 100 * f) + "%";
@@ -1892,7 +1902,7 @@ function setContext(n) {
   const rc = $("rctx"); rc.style.width = Math.min(100, 100 * f) + "%";
   rc.classList.toggle("warn", f >= 0.9 && f < 0.995); rc.classList.toggle("full", f >= 0.995);
   $("rctxt").textContent = Math.round(100 * f) + "% ctx";
-  $("railstat").title = "Context: " + n.toLocaleString() + (info ? " of " + info.ctx.toLocaleString() : "") + " tokens";
+  $("railstat").title = "Context: " + fmtInt(n) + (info ? " of " + fmtInt(info.ctx) : "") + " tokens";
   const w = $("ctxwarn");
   w.hidden = f < 0.9;
   w.textContent = curChat?.autoArchive ? "Full: the oldest messages are archived as needed, and looked back at when relevant."
@@ -2049,7 +2059,68 @@ function liveUpdate(st, text) {
     st.stable.insertAdjacentHTML("beforeend", renderMd(text.slice(st.src.length, cut)));
     st.src = text.slice(0, cut); st.fences = cutPar;
   }
-  st.tail.innerHTML = renderMd(text.slice(st.src.length));
+  const tail = text.slice(st.src.length);
+  if (liveCode(st, tail)) return;
+  st.code = null;
+  st.tail.innerHTML = renderMd(tail);
+}
+// A code block being written (0.9.13): it has no blank line to cut at, so up to 0.9.13 the whole block so far was
+// drawn again every frame (a 1,500-line C++ class: 50,000 characters made into HTML and laid out 60 times a second,
+// slower and slower as it grew). Now the block is made once and each frame's new code is added to it as text; the text
+// before it in the paragraph is drawn once. When the block closes, or anything doesn't look as expected, the paragraph
+// is drawn the usual way again (and the whole reply once more when it ends).
+function liveChunk(c) { c.node = c.code.appendChild(document.createElement("div")).appendChild(document.createTextNode("")); c.lines = 0; }
+function countNl(t, from) { let n = 0; for (let i = t.indexOf("\n", from); i >= 0; i = t.indexOf("\n", i + 1)) n++; return n; }
+const FENCE_OPEN = /^ ?(```|~~~)\s*([\w+#.-]*)\s*$/;
+function liveCode(st, tail) {
+  let c = st.code;
+  if (c && (c.at !== st.src.length || !tail.startsWith(c.seen))) c = st.code = null;
+  if (!c) {
+    // the last fence opened in this paragraph and not closed, by the rules mdBlocks reads fences with
+    let open = -1, fence = "", lang = "", pos = 0, line0 = 0;
+    for (;;) {
+      const nl = tail.indexOf("\n", pos);
+      if (nl < 0) break;                                             // (the fence's own line must be whole)
+      const ln = tail.slice(pos, nl);
+      if (open < 0) { const m = ln.match(FENCE_OPEN); if (m) { open = pos; fence = m[1]; lang = m[2]; line0 = nl + 1; } }
+      else if (ln.trim().startsWith(fence)) open = -1;
+      pos = nl + 1;
+    }
+    if (open < 0) return false;
+    c = st.code = { at: st.src.length, seen: "", head: tail.slice(0, open), fenceLine: tail.slice(open, line0 - 1), lang,
+                    fence, body0: line0, shown: 0, lineAt: 0, page: null, code: null, node: null };
+  }
+  const body = tail.slice(c.body0).replace(/\r/g, "");
+  // a line (from the last one that was still being written) that closes the block: drawn the usual way from here
+  for (let p = c.lineAt; p <= body.length;) {
+    const nl = body.indexOf("\n", p), ln = body.slice(p, nl < 0 ? body.length : nl);
+    if (ln.trim().startsWith(c.fence)) { st.code = null; return false; }
+    if (nl < 0) break;
+    p = nl + 1;
+  }
+  const page = /^(html?|svg)$/i.test(c.lang) || /^\s*<(!doctype\s+html|html|svg)\b/i.test(body);
+  if (page !== c.page) {                                             // (made again if what it is changed: a web page gets Preview)
+    c.page = page;
+    st.tail.innerHTML = renderMd(c.head) + renderMd(c.fenceLine + "\n" + (page && !/^(html?|svg)$/i.test(c.lang) ? body.slice(0, 200).split("\n")[0] : ""));
+    c.code = st.tail.lastElementChild?.querySelector("pre > code");
+    if (!c.code) { st.code = null; return false; }
+    c.code.textContent = ""; c.code.classList.add("livecode"); c.shown = 0; liveChunk(c);
+  }
+  if (body.length > c.shown) {
+    // The code goes into pieces of 64 lines, each a block of its own (see .livecode): the browser lays out and measures
+    // only the piece being written, not every line of the block again each frame.
+    c.node.appendData(body.slice(c.shown));
+    c.lines += countNl(body, c.shown);
+    c.shown = body.length;
+    if (c.lines >= 64) {
+      const d = c.node.data, cut = d.lastIndexOf("\n") + 1, rest = d.slice(cut);
+      c.node.deleteData(cut, rest.length);
+      liveChunk(c); c.node.appendData(rest); c.lines = 0;
+    }
+  }
+  c.lineAt = body.lastIndexOf("\n") + 1;
+  c.seen = tail;
+  return true;
 }
 function liveReply(bubble, text) {
   text = stripCalls(text);
@@ -2266,11 +2337,12 @@ async function streamReply(useWs) {
     const lt = liveLine(bubble), secs = Math.round((performance.now() - (firstAt || sentAt)) / 1000);
     const all = Math.floor((performance.now() - sentAt) / 1000);                    // (the timer: since you sent it)
     const clock = all < 60 ? all + "s" : Math.floor(all / 60) + "m " + String(all % 60).padStart(2, "0") + "s";
-    if (!firstAt) { lt.innerHTML = (nPrompt ? "<b>Starting the reply…</b> · read " + nPrompt.toLocaleString() + " tokens" : "<b>Reading your message…</b>") + " · " + clock; return; }
+    const put = h => { if (lt._h !== h) { lt._h = h; lt.innerHTML = h; } };    // (0.9.13: only when it changed)
+    if (!firstAt) { put((nPrompt ? "<b>Starting the reply…</b> · read " + fmtInt(nPrompt) + " tokens" : "<b>Reading your message…</b>") + " · " + clock); return; }
     let doing = liveDoing(reply);
     // (while it thinks, the word changes every few seconds, so a long think still looks alive)
     if (doing === "Thinking") doing = THINK_WORDS[Math.floor(secs / 4) % THINK_WORDS.length];
-    lt.innerHTML = "<b>" + esc(doing) + "…</b> · " + clock + " · " + nTok.toLocaleString() + " tokens" + (liveTps ? " · " + liveTps.toFixed(1) + " tok/s" : "");
+    put("<b>" + esc(doing) + "…</b> · " + clock + " · " + fmtInt(nTok) + " tokens" + (liveTps ? " · " + liveTps.toFixed(1) + " tok/s" : ""));
   };
   const liveTimer = setInterval(live, 1000);
   try {
@@ -2679,6 +2751,7 @@ async function summariseArchive(btn) {
   renderHistory();
 }
 function onPrompt(ev) {
+  meterQ = null;
   mapDirty = true;
   lastReply = { n_prompt: ev.n_prompt, n_new: ev.n_new, prompt_tps: ev.prompt_tps, prompt_s: ev.prompt_s };
   if (ev.n_new >= 1024) lastPrefill = { tps: ev.prompt_tps, n_new: ev.n_new, n_prompt: ev.n_prompt };
@@ -2698,7 +2771,6 @@ function onToken(ev) {
   for (let l = 0; l < ev.routing.length; l++)
     for (const e of ev.routing[l]) if (e >= 0) { counts[l * E + e] += 1; flash[l * E + e] = 1; }   // (-1: a layer without experts)
   totalPicks += L * K;
-  $("tps").firstChild.nodeValue = ev.tps.toFixed(1); $("rtps").textContent = ev.tps.toFixed(1);
   // Speed over the last 16 tokens. With speculative decoding tokens arrive in bursts (a check yields 2-3 at once),
   // so a per-token speed would jump between very fast and slow.
   const now = performance.now();
@@ -2709,13 +2781,28 @@ function onToken(ev) {
     peakTimes.push(now); if (peakTimes.length > 33) peakTimes.shift();
     if (peakTimes.length === 33) {
       const r = 32000 / Math.max(1, now - peakTimes[0]);
-      if (r > peak.gen) { peak.gen = r; showPeak(); if (curChat) curChat.peak = { ...peak }; }
+      if (r > peak.gen) { peak.gen = r; meterPeak = true; if (curChat) curChat.peak = { ...peak }; }
     }
   }
-  setContext(ev.n_past);
+  queueMeters(ev.tps, ev.n_past);
   if (now - hitsAt > 100) { hitsAt = now; updateHits(); }   // (at most 10 times a second: at 400 tok/s every 4 tokens was 100)
 }
+// The speed, context and peak meters while words arrive (0.9.13): set once a screen frame with the newest numbers,
+// not once a word (at 500 tok/s that was 8 or more times a frame, each one making the page lay itself out again).
+let meterQ = null, meterRaf = 0, meterPeak = false;
+function queueMeters(tps, past) { meterQ = { tps, past }; if (!meterRaf) meterRaf = requestAnimationFrame(flushMeters); }
+function flushMeters() {
+  meterRaf = 0;
+  if (meterPeak) { meterPeak = false; showPeak(); }
+  const q = meterQ; meterQ = null;
+  if (!q) return;
+  const t = q.tps.toFixed(1), tn = $("tps").firstChild;
+  if (tn.nodeValue !== t) tn.nodeValue = t;
+  setText($("rtps"), t);
+  setContext(q.past);
+}
 function onDone(ev) {
+  meterQ = null; if (meterPeak) { meterPeak = false; showPeak(); }    // (the reply's own numbers, not a word's queued ones)
   if (lastReply) Object.assign(lastReply, { n_gen: ev.n_gen, gen_s: ev.gen_s, gen_tps: ev.gen_tps, spec: ev.spec || null, together: ev.together || 1 });
   $("tps").firstChild.nodeValue = ev.gen_tps.toFixed(1); $("rtps").textContent = ev.gen_tps.toFixed(1);
   $("lastreply").textContent = ev.n_gen + " tokens in " + ev.gen_s.toFixed(1) + " s";
@@ -2787,43 +2874,79 @@ const css = n => {
   if (now - cssAt > 500) { cssMemo = {}; cssAt = now; }
   return cssMemo[n] ??= getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 };
-let heatMemo = [], heatLo = "";
-function heatColor(t) {   // 0..1 -> background to amber to deep orange (64 steps, made once per colour scheme)
-  const lc = css("--heat-lo");
-  if (lc !== heatLo) { heatLo = lc; heatMemo = []; }
-  const q = Math.round(Math.max(0, Math.min(1, t)) * 63);
-  if (heatMemo[q]) return heatMemo[q];
-  t = q / 63;
-  const lo = hexToRgb(lc), mid = [224, 160, 67], hi = [194, 65, 12];
-  const [a, b, u] = t < 0.5 ? [lo, mid, t * 2] : [mid, hi, (t - 0.5) * 2];
-  return heatMemo[q] = `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * u)).join(",")})`;
+// A colour of the page as [r, g, b] (0.9.13): read through a hidden element, so any way of writing a colour (color-mix()
+// too) counts, and kept until the colour changes.
+let rgbProbe = null; const rgbMemo = new Map();
+function cssRgb(v) {
+  let c = rgbMemo.get(v);
+  if (c) return c;
+  if (!rgbProbe) { rgbProbe = document.createElement("i"); rgbProbe.style.display = "none"; document.body.appendChild(rgbProbe); }
+  rgbProbe.style.color = ""; rgbProbe.style.color = v;
+  const n = (getComputedStyle(rgbProbe).color.match(/[\d.]+/g) || []).map(Number);
+  // (rgb(r, g, b) in 0..255, or color(srgb r g b) in 0..1)
+  c = /color\(/.test(getComputedStyle(rgbProbe).color) ? n.slice(0, 3).map(x => Math.round(x * 255)) : n.slice(0, 3);
+  if (c.length < 3 || c.some(isNaN)) c = [128, 128, 128];
+  if (rgbMemo.size > 64) rgbMemo.clear();
+  rgbMemo.set(v, c);
+  return c;
 }
-function hexToRgb(h) { h = h.replace("#", ""); return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)); }
+// 0..1 -> background to amber to deep orange, 64 steps as one 32-bit pixel each (made once per colour scheme)
+let heatPx = null, heatLo = "";
+function heatTable(lc) {
+  if (lc === heatLo && heatPx) return heatPx;
+  heatLo = lc; heatPx = new Uint32Array(64);
+  const lo = cssRgb(lc), mid = [224, 160, 67], hi = [194, 65, 12];
+  for (let q = 0; q < 64; q++) {
+    const t = q / 63, [a, b, u] = t < 0.5 ? [lo, mid, t * 2] : [mid, hi, (t - 0.5) * 2];
+    heatPx[q] = px(a.map((v, i) => Math.round(v + (b[i] - v) * u)));
+  }
+  return heatPx;
+}
+const px = c => (255 << 24 | c[2] << 16 | c[1] << 8 | c[0]) >>> 0;     // [r, g, b] as one pixel (little-endian RGBA)
 let last = performance.now();
 // The map and the speed graph are drawn when there is something new to show (0.9.12), not on every frame of the
-// screen: 30 times a second while words arrive or an expert's flash fades, once a second otherwise (which experts are
-// in VRAM, the colours), and not at all while they're off the screen. Drawn every frame, the map kept one CPU core
-// busy the whole time the page was open, more the more experts a model had used, and on a PC whose cores are all
-// computing the model's experts that core was taken from the model.
+// screen: while words arrive or an expert's flash fades, once a second otherwise (which experts are in VRAM, the
+// colours), and not at all while they're off the screen. Drawn every frame, the map kept one CPU core busy the whole
+// time the page was open, more the more experts a model had used, and on a PC whose cores are all computing the
+// model's experts that core was taken from the model.
+// (0.9.13) The experts are drawn as one small picture, a pixel each, which the browser stretches over the map (one
+// drawing call instead of one or two per expert: over 20,000 a frame for Qwen4, about 15 ms on a fast PC and over
+// 40 ms on a slow one, so the map moved in jerks and the reply's words waited behind it). Now that a drawing costs
+// well under a millisecond, the map follows every screen frame while words arrive, as smoothly as the screen can.
 document.addEventListener("click", () => { mapDirty = true; }, true);          // (Heat / Sorted, the theme, a panel opened)
+// Whether the map and the speed graph are on the screen, told by the browser as it changes (0.9.13: asking it each
+// frame made it lay the page out an extra time per frame, while the reply was being added to it).
+let mapSeen = true, sparkSeen = true, spCache = { cv: null, key: "", lastPt: null, arr: null, first: null, at: 0 };
+if (window.IntersectionObserver) {
+  const io = new IntersectionObserver(es => { for (const e of es) { if (e.target === map) mapSeen = e.isIntersecting; else sparkSeen = e.isIntersecting; }
+                                              if (mapSeen || sparkSeen) mapDirty = true; });
+  io.observe(map); io.observe(spark);
+}
+let cellCv = null, cellCtx = null, cellImg = null, cellPx = null, gapCv = null, gapKey = "";
 function draw(now) {
   requestAnimationFrame(draw);
   const since = now - last;
   // (and never more than a fifth of the page's time: a drawing that took 12 ms on this PC waits 60 ms for the next)
-  if (since < (mapDirty || mapFading ? Math.max(33, 5 * mapCost) : 1000)) return;
-  if (!map.getClientRects().length && !spark.getClientRects().length) return;
+  if (since < (mapDirty || mapFading ? Math.max(15, 5 * mapCost) : 1000)) return;
+  if (!mapSeen && !sparkSeen) return;
   const dt = Math.min(since, 100) / 1000; last = now;                          // (after a quiet second, a new flash starts whole)
   const now0 = performance.now();
   mapDirty = false;
-  if (!E || !L) { if (L) drawSpeed(); return; }   // dense models: no expert map, but the speed graph
+  if (!E || !L || !mapSeen || !map.width || !map.height) { if (L) drawSpeed(); return; }   // dense models: no expert map, but the speed graph
   const dpr = window.devicePixelRatio || 1, strip = 7 * dpr;     // left strip: where each layer's experts live
   const W = map.width - strip, H = map.height, cw = W / E, ch = H / L, gap = Math.max(cw > 3 ? 1 : 0, Math.round(Math.min(cw, ch) * 0.12));
   mctx.clearRect(0, 0, map.width, H);
   let mx = 0; for (let i = 0; i < counts.length; i++) mx = Math.max(mx, counts[i]);
   const lo = css("--heat-lo"), fl = css("--flash"), cv = css("--vram"), cr = css("--ram"), ink = css("--ink");
+  const heat = heatTable(lo), loPx = heat[0], flc = cssRgb(fl), lmx = mx > 0 ? 63 / Math.log1p(mx) : 0;
   const fade = Math.exp(-dt * 5);
   let fading = false;
   rowOrder = mapSorted ? sortedRows() : null;
+  if (!cellCv || cellCv.width !== E || cellCv.height !== L) {
+    cellCv = document.createElement("canvas"); cellCv.width = E; cellCv.height = L; cellCtx = cellCv.getContext("2d");
+    cellImg = cellCtx.createImageData(E, L); cellPx = new Uint32Array(cellImg.data.buffer);
+  }
+  const heatOn = mapMode === "heat" && mx > 0;
   for (let l = 0; l < L; l++) {
     const hotRow = hotSets[l] && hotSets[l].size && hotSets[l].size < E ? hotSets[l] : null;
     if (hotRow) {                                                    // part of this layer's experts are in VRAM
@@ -2831,26 +2954,56 @@ function draw(now) {
       mctx.fillStyle = cr; mctx.fillRect(0, l * ch + gap / 2, strip - 2 * dpr, ch - gap);
       mctx.fillStyle = cv; mctx.fillRect(0, l * ch + gap / 2, (strip - 2 * dpr) * f, ch - gap);
     } else if (ffnVram.length === L) { mctx.fillStyle = ffnVram[l] ? cv : cr; mctx.fillRect(0, l * ch + gap / 2, strip - 2 * dpr, ch - gap); }
+    const ord = rowOrder ? rowOrder[l] : null, row = l * E;
     for (let pos = 0; pos < E; pos++) {
-      const e = rowOrder ? rowOrder[l][pos] : pos, i = l * E + e, x = strip + pos * cw, y = l * ch;
-      mctx.fillStyle = mapMode === "heat" && mx > 0 && counts[i] > 0 ? heatColor(Math.log1p(counts[i]) / Math.log1p(mx)) : lo;
-      mctx.fillRect(x + gap / 2, y + gap / 2, Math.max(1, cw - gap), Math.max(1, ch - gap));
-      if (flash[i] > 0.02) {
-        mctx.globalAlpha = Math.min(1, flash[i]);
-        mctx.fillStyle = fl;
-        mctx.fillRect(x + gap / 2, y + gap / 2, Math.max(1, cw - gap), Math.max(1, ch - gap));
-        mctx.globalAlpha = 1;
-        flash[i] *= fade; fading = true;
+      const e = ord ? ord[pos] : pos, i = row + e, c = counts[i];
+      let p = heatOn && c > 0 ? heat[Math.min(63, Math.round(Math.log1p(c) * lmx))] : loPx;
+      const f = flash[i];
+      if (f > 0.02) {                                                // this word's experts, fading (over the colour, as before)
+        const a = Math.min(1, f), b = 1 - a;
+        p = px([(p & 255) * b + flc[0] * a, (p >> 8 & 255) * b + flc[1] * a, (p >> 16 & 255) * b + flc[2] * a].map(Math.round));
+        flash[i] = f * fade; fading = true;
       } else flash[i] = 0;
-      if (hotRow && hotRow.has(e) && cw >= 3 * dpr) {                // ringed: kept in VRAM
-        mctx.strokeStyle = ink; mctx.lineWidth = Math.max(1, 1.5 * dpr);
+      cellPx[row + pos] = p;
+    }
+  }
+  cellCtx.putImageData(cellImg, 0, 0);
+  mctx.imageSmoothingEnabled = false;
+  mctx.drawImage(cellCv, strip, 0, W, H);
+  {                                                                  // the gaps between experts, cut out (made once per size)
+    const key = map.width + "x" + H + ":" + E + "x" + L + ":" + gap;
+    if (key !== gapKey) {
+      gapKey = key; gapCv = document.createElement("canvas"); gapCv.width = map.width; gapCv.height = H;
+      const g = gapCv.getContext("2d"); g.fillStyle = "#000";
+      if (gap > 0) {
+        for (let k = 0; k <= E; k++) g.fillRect(strip + k * cw - gap / 2, 0, gap, H);
+        for (let k = 0; k <= L; k++) g.fillRect(strip, k * ch - gap / 2, W, gap);
+      } else {
+        // (no gaps: the faint seams the experts drawn one by one had where an edge fell inside a pixel, kept as they were)
+        const seam = (v, col) => { const f = v - Math.floor(v), t = f * (1 - f); if (t <= 0) return;
+                                   g.globalAlpha = t; col ? g.fillRect(Math.floor(v), 0, 1, H) : g.fillRect(strip, Math.floor(v), W, 1); };
+        for (let k = 1; k < E; k++) seam(strip + k * cw, true);
+        for (let k = 1; k < L; k++) seam(k * ch, false);
+      }
+    }
+    mctx.globalCompositeOperation = "destination-out"; mctx.drawImage(gapCv, 0, 0); mctx.globalCompositeOperation = "source-over";
+  }
+  if (cw >= 3 * dpr) {                                               // ringed: kept in VRAM
+    mctx.strokeStyle = ink; mctx.lineWidth = Math.max(1, 1.5 * dpr);
+    for (let l = 0; l < L; l++) {
+      const hotRow = hotSets[l] && hotSets[l].size && hotSets[l].size < E ? hotSets[l] : null;
+      if (!hotRow) continue;
+      const ord = rowOrder ? rowOrder[l] : null, y = l * ch;
+      for (let pos = 0; pos < E; pos++) {
+        if (!hotRow.has(ord ? ord[pos] : pos)) continue;
+        const x = strip + pos * cw;
         mctx.strokeRect(x + gap / 2 + 0.5, y + gap / 2 + 0.5, Math.max(1, cw - gap) - 1, Math.max(1, ch - gap) - 1);
       }
     }
   }
   mapFading = fading;
   drawSpeed();
-  $("picks").textContent = totalPicks.toLocaleString() + " picks";
+  setText($("picks"), fmtInt(totalPicks) + " picks");
   mapCost = performance.now() - now0;
 
 // speed vs. context scatter
@@ -2866,21 +3019,48 @@ function drawSpeed() {
   sctx.textAlign = "right"; sctx.fillText(maxY + "", left - 4 * dpr, pad); sctx.fillText("0", left - 4 * dpr, SH - pad);
   sctx.textAlign = "left"; sctx.fillText("0", left + 2 * dpr, SH - 2 * dpr);
   sctx.textAlign = "right"; sctx.fillText(maxX.toLocaleString() + " tokens of context  ·  tok/s ↑", SW, SH - 2 * dpr);
-  sctx.fillStyle = css("--accent"); sctx.globalAlpha = 0.55;
-  const w = SW - left, h = SH - 1.5 * pad;
-  for (const [x, y] of speedPts) sctx.fillRect(left + x / maxX * w - dpr, SH - pad - y / maxY * h - dpr, 2.2 * dpr, 2.2 * dpr);
-  sctx.globalAlpha = 1;
+  // (0.9.13) The dots are kept in a picture of their own and only the new ones are added to it; it's drawn whole again
+  // when the scale or the colour changes, or when old dots were dropped (at most 4 times a second). Every dot drawn
+  // again every frame was up to 6,000 drawing calls a frame.
+  if (!SW || !SH) return;
+  const w = SW - left, h = SH - 1.5 * pad, acc = css("--accent"), key = SW + "x" + SH + "|" + maxX + "|" + maxY + "|" + acc, sc = spCache;
+  const now = performance.now();
+  if (!sc.cv || sc.cv.width !== SW || sc.cv.height !== SH) { sc.cv = document.createElement("canvas"); sc.cv.width = SW; sc.cv.height = SH; sc.key = ""; }
+  const g = sc.cv.getContext("2d");
+  let from = sc.lastPt ? speedPts.lastIndexOf(sc.lastPt) + 1 : 0;   // (after the last dot drawn)
+  if (key !== sc.key || sc.arr !== speedPts || !from || (speedPts[0] !== sc.first && now - sc.at > 250)) {
+    g.clearRect(0, 0, SW, SH); from = 0; sc.key = key; sc.arr = speedPts; sc.first = speedPts[0]; sc.at = now;
+  }
+  g.fillStyle = acc; g.globalAlpha = 0.55;
+  for (let i = from; i < speedPts.length; i++) { const [x, y] = speedPts[i]; g.fillRect(left + x / maxX * w - dpr, SH - pad - y / maxY * h - dpr, 2.2 * dpr, 2.2 * dpr); }
+  g.globalAlpha = 1;
+  sc.lastPt = speedPts[speedPts.length - 1] || null;
+  sctx.drawImage(sc.cv, 0, 0);
 }
 }
 requestAnimationFrame(draw);
 
 // Each row's experts, busiest first (the Sorted view): makes "a few experts do most of the work" visible.
 let rowOrder = null;
+// (0.9.13) Sorted by the browser's own number sort: each expert's count and number packed into one number (count × E
+// + the reverse of its number, so equal counts keep the lower number first, as before). The sort with a comparison
+// function, 40 rows of 256 for Qwen4 every frame, was a third of the map's time.
+let sortKeys = null;
 function sortedRows() {
   const out = [];
+  if (!sortKeys || sortKeys.length !== E) sortKeys = new Float64Array(E);
   for (let l = 0; l < L; l++) {
-    const idx = Array.from({ length: E }, (_, e) => e);
-    idx.sort((a, b) => counts[l * E + b] - counts[l * E + a] || a - b);
+    const idx = new Int32Array(E);
+    let whole = true;
+    for (let e = 0; e < E; e++) { const c = counts[l * E + e]; if (!Number.isInteger(c)) { whole = false; break; } sortKeys[e] = c * E + (E - 1 - e); }
+    if (whole && Number.isSafeInteger(sortKeys.reduce((m, v) => v > m ? v : m, 0))) {
+      sortKeys.sort();
+      for (let k = 0; k < E; k++) idx[k] = E - 1 - sortKeys[E - 1 - k] % E;
+    } else {
+      const a = Array.from({ length: E }, (_, e) => e);
+      a.sort((x, y) => counts[l * E + y] - counts[l * E + x] || x - y);
+      idx.set(a);
+    }
     out.push(idx);
   }
   return out;
@@ -2907,8 +3087,8 @@ function updateHits() {
   $("slotsv").textContent = k;
   let hits = 0, all = 0;
   for (let l = 0; l < L; l++) {
-    const row = Array.from(counts.slice(l * E, (l + 1) * E)).sort((a, b) => b - a);
-    for (let j = 0; j < E; j++) { all += row[j]; if (j < k) hits += row[j]; }
+    const row = counts.slice(l * E, (l + 1) * E).sort();             // (the browser's own number sort: smallest first)
+    for (let j = 0; j < E; j++) { all += row[j]; if (j >= E - k) hits += row[j]; }
   }
   const rate = all ? hits / all : 0, base = k / E;
   $("hit").style.width = (all ? 100 * rate : 0) + "%"; $("hitv").textContent = all ? (100 * rate).toFixed(0) + "%" : "–";
