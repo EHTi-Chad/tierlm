@@ -75,6 +75,15 @@ set "PAUSE_AT_END=yes"
 if /i "%~1"=="nopause" set "PAUSE_AT_END=no"
 if /i "%~1"=="quick" set "QUICK=1"
 if /i "%~2"=="quick" set "QUICK=1"
+rem  short: about 30-40 minutes. Y1 and Y2 on NVFP4 only, one rep, the new-step candidates in candidates-short.txt,
+rem  no family or parity tests. For a quick yes/no on a change, not for publishing.
+if /i "%~1"=="short" set "SHORT=1"
+if /i "%~2"=="short" set "SHORT=1"
+if "%SHORT%"=="1" set "QUICK=1"
+if "%SHORT%"=="1" set "YARDSTICKS=Y1 Y2"
+if "%SHORT%"=="1" set "FAMILIES=0"
+if "%SHORT%"=="1" set "PARITY=0"
+if "%SHORT%"=="1" set "CANDIDATES_FILE=%~dp0candidates-short.txt"
 rem  QUICK: the settings above would otherwise win over gate.py's short-run defaults (1 rep, 256-token replies, 64
 rem  checked tokens) and keep the 256K run on: cleared here so QUICK really is short.
 if "%QUICK%"=="1" (

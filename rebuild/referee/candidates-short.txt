@@ -1,0 +1,4 @@
+# The short run (gate-short.bat): does the new Qwen4 step run on the GPU, and how fast. Same format as candidates.txt.
+q4x          | TIERLM_ENGINE=2                                   | new step: plain replies and checks of 2-16 guesses (DFlash's or MTP's, as found) on the engine; tier P | expect: P
+q4x-mtp-accept    | TIERLM_ENGINE=2 TIERLM_DFLASH=0 TIERLM_Q4X_ACCEPT=1 | MTP drafting, checks and accepts all on the engine (Y1's loop without ggml) | expect:
+q4x-dflash-accept   | TIERLM_ENGINE=2 TIERLM_Q4X_ACCEPT=1                                   | DFlash drafting, checks and accepts all on the engine | expect: P
