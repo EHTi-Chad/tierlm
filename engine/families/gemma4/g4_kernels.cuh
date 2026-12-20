@@ -1,0 +1,434 @@
+// gemma4 family: the kernels the step needs that engine/kernels has no shared version of yet (KERNELS_NEEDED.md lists
+// them for the kernel library). Everything else is the library's (wgemv_epi, hc, router, experts, attn). On
+// engine/kernels/kcommon.cuh: CUDA, HIP and the host emulator (kemu.h) from one source. Every kernel reads the window
+// width (1..16) from device memory, and a token's numbers never depend on it.
+//
+//   k_g4_args         StepArgs -> the kernels' Step (n, positions), and the sliding layers' cell lists (each token's last
+//                     n_swa positions in ascending order, as ring cells), which the library's k_attn reads as a pick list
+//   k_g4_embed        embedding row by token id (any format) times sqrt(E); also as 8-bit blocks (the per-layer inputs'
+//                     projection reads it)
+//   k_g4_ple_in       per-layer inputs: per layer, rms(proj part) * w + table row * sqrt(P), times 1/sqrt(2)
+//   k_g4_norm3        up to three RMS norms of the stream in one pass (MoE layers: the MLP's, the router's (times its
+//                     scale and 1/sqrt(E)) and the experts' input)
+//   k_g4_post         Gemma's sandwich: a block's output(s) normed, (summed and normed again), added to the stream, the
+//                     stream times the layer's output scale; the block output (trace point) and the new stream's 8-bit
+//                     copy on request
+//   k_g4_gelu_mul_q   gelu(g) * pl as 8-bit blocks (the per-layer input's gate)
+//   k_g4_exp_gate_up  experts.cuh's grouped gate/up kernel with GeGLU (tanh) in place of SwiGLU; also the dense MLP (the
+//                     shared slot alone, topk 0)
+//   k_g4_attn_prep    q / k per-head RMS norm with weights, v RMS norm without, NeoX rotation with per-pair factors,
+//                     k / v into the f16 cache at the ring cell
+//   k_g4_attn<512>    attention for 512-wide heads (Gemma 4's full layers; the library's k_attn takes up to 256), written
+//                     as two 256-wide halves so the library's k_attn_comb combines them
+//   k_g4_softcap      logits = cap * tanh(logits / cap)
+#pragma once
+#include "../../kernels/kcommon.cuh"
+#include "../../kernels/experts.cuh"
+#include "../../kernels/attn.cuh"
+
+namespace tlm {
+namespace g4 {
+
+constexpr int WMAX = 16;                                   // widest window (columns)
+
+#if defined(TLM_HOST_EMU)
+static inline float k_tanh(float x) { return std::tanh(x); }
+#else
+static __device__ __forceinline__ float k_tanh(float x) { return tanhf(x); }
+#endif
+// tanh GELU as ggml writes it (the CUDA path computes it exactly; ggml's CPU path reads a 16-bit table instead)
+static __device__ __forceinline__ float k_gelu(float x) {
+    return 0.5f * x * (1.0f + k_tanh(0.79788456080286535587989211986876f * x * (1.0f + 0.044715f * x * x)));
+}
+
+// The step's numbers in device memory: &n (window width) and pos (each token's position) are what the library reads.
+struct Step {
+    int n;          // tokens in the window (1..16)
+    int pos0;       // position of the first
+    int pos[WMAX];  // pos0 + c
+};
+
+static __device__ __forceinline__ int step_n(const Step * s) { const int n = s->n; return n < 1 ? 1 : n > WMAX ? WMAX : n; }
+
+// One block of 256 threads. The sliding layers' lists: token c at position p sees L = min(p + 1, nswa) positions
+// p - L + 1 .. p, listed ascending as cells (q % ring) in sel[c][..]; info[c] = {1, L} (k_attn's pick-list form with R = 1).
+__global__ void __launch_bounds__(256) k_g4_args(Step * st, const int32_t * n_tok, const int64_t * pos0, int * sel, int * info,
+                                                 int nswa, int ring) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int n = *n_tok < 1 ? 1 : *n_tok > WMAX ? WMAX : *n_tok;
+    const int p0 = (int) *pos0;
+    if (threadIdx.x == 0) {
+        st->n = n;
+        st->pos0 = p0;
+        for (int c = 0; c < WMAX; ++c) st->pos[c] = p0 + c;
+    }
+    if (!sel) return;
+    for (int c = 0; c < n; ++c) {
+        const int p = p0 + c, L = p + 1 < nswa ? p + 1 : nswa;
+        for (int i = (int) threadIdx.x; i < L; i += (int) blockDim.x) sel[(size_t) c * nswa + i] = (p - L + 1 + i) % ring;
+        if (threadIdx.x == 0) { info[2 * c] = 1; info[2 * c + 1] = L; }
+    }
+}
+
+// x [c][E] = the token's embedding row * scale, read from the table by token id or copied from host floats (already
+// scaled); xq: the same as 8-bit blocks (or null). Grid (E / 256, kWinMax), 256 threads.
+struct EmbedArgs {
+    float * X; A8g * xq;
+    const float * rows;         // [c][E] floats, or null
+    const int32_t * tok;
+    const uint8_t * table; int type; int64_t row_bytes; int blk, bbytes;
+    float scale;
+    int E;
+    const Step * st;
+};
+__global__ void __launch_bounds__(256) k_g4_embed(const EmbedArgs p) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int c = (int) blockIdx.y;
+    if (c >= step_n(p.st)) return;
+    const int i = (int) (blockIdx.x * blockDim.x + threadIdx.x);
+    if (i >= p.E) return;                                       // (E a multiple of 32: whole warps)
+    float v;
+    if (p.rows) v = p.rows[(int64_t) c * p.E + i];
+    else {
+        const uint8_t * row = p.table + (int64_t) p.tok[c] * p.row_bytes;
+        v = deq(p.type, row + (int64_t) (i / p.blk) * p.bbytes, i % p.blk) * p.scale;
+    }
+    p.X[(int64_t) c * p.E + i] = v;
+    if (p.xq) a8_put(p.xq + (int64_t) c * (p.E / 32) + i / 32, v);
+}
+
+// pl [c][layer][P] = (rms(pr[c][layer]) * w + row[layer] * sqrt(P)) * (1 / sqrt(2)); pr already times 1/sqrt(E) (the
+// product's scale); row: the token's per-layer table row (by token id) or host floats. Grid (n_layer, kWinMax), 256 threads.
+struct PleInArgs {
+    const float * pr; const float * w;
+    const float * rows;
+    const int32_t * tok;
+    const uint8_t * table; int type; int64_t row_bytes; int blk, bbytes;
+    float * pl;
+    int P, NL; float eps, sqrt_p, inv_sqrt2;
+    const Step * st;
+};
+__global__ void __launch_bounds__(256) k_g4_ple_in(const PleInArgs p) {
+    TLM_SHARED float scratch[32];
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int l = (int) blockIdx.x, c = (int) blockIdx.y;
+    if (c >= step_n(p.st)) return;
+    const int64_t base = (int64_t) c * p.NL * p.P + (int64_t) l * p.P;
+    float ss = 0.0f;
+    for (int i = (int) threadIdx.x; i < p.P; i += (int) blockDim.x) ss = tlm_fma(p.pr[base + i], p.pr[base + i], ss);
+    ss = block_sum(ss, scratch);
+    const float r = k_rsqrt(ss / (float) p.P + p.eps);
+    for (int i = (int) threadIdx.x; i < p.P; i += (int) blockDim.x) {
+        const int j = l * p.P + i;
+        float e;
+        if (p.rows) e = p.rows[(int64_t) c * p.NL * p.P + j];
+        else {
+            const uint8_t * row = p.table + (int64_t) p.tok[c] * p.row_bytes;
+            e = deq(p.type, row + (int64_t) (j / p.blk) * p.bbytes, j % p.blk);
+        }
+        p.pl[base + i] = (p.pr[base + i] * r * p.w[i] + e * p.sqrt_p) * p.inv_sqrt2;
+    }
+}
+
+// Up to three RMS norms of the stream x (one sum of squares): out k = x * r * w_k (* s_k), as floats (xn_k, or null) and
+// 8-bit blocks (xq_k, or null); w_k null: that output is skipped. Grid kWinMax, 256 threads; E a multiple of 32.
+struct Norm3Args {
+    const float * X; int64_t X_stride;
+    const float * w[3]; float s[3];
+    float * xn[3]; A8g * xq[3];
+    int E; float eps;
+    const Step * st;
+};
+__global__ void __launch_bounds__(256) k_g4_norm3(const Norm3Args p) {
+    TLM_SHARED float scratch[32];
+    tlm_pdl_wait();
+    const int c = (int) blockIdx.x;
+    if (c >= step_n(p.st)) return;
+    const float * x = p.X + (size_t) c * p.X_stride;
+    float ss = 0.0f;
+    for (int i = (int) threadIdx.x; i < p.E; i += (int) blockDim.x) ss = tlm_fma(x[i], x[i], ss);
+    ss = block_sum(ss, scratch);
+    const float r = k_rsqrt(ss / (float) p.E + p.eps);
+    for (int i = (int) threadIdx.x; i < p.E; i += (int) blockDim.x) {
+        const float v = x[i] * r;
+        for (int k = 0; k < 3; ++k) {
+            if (!p.w[k]) continue;
+            float o = v * p.w[k][i];
+            if (p.s[k] != 1.0f) o = o * p.s[k];
+            if (p.xn[k]) p.xn[k][(size_t) c * p.E + i] = o;
+            if (p.xq[k]) a8_put(p.xq[k] + (size_t) c * (p.E / 32) + i / 32, o);
+        }
+    }
+    tlm_pdl_trigger();
+}
+
+// y = rms(a) * wa (+ rms(b) * wb); with w2: y = rms(y) * w2. Then X += y; X *= *oscale (if set). y written to `y` (the
+// trace point) if set; the new X as 8-bit blocks to xq if set. Grid kWinMax, 256 threads; E a multiple of 32.
+struct PostArgs {
+    const float * a; const float * wa; int a_stride;
+    const float * b; const float * wb; int b_stride;
+    const float * w2;
+    float * y; int y_stride;
+    float * X; int X_stride;
+    const float * oscale;
+    A8g * xq;
+    int E; float eps;
+    const Step * st;
+};
+static __device__ __forceinline__ float post_val(const PostArgs & p, int c, int i, float ra, float rb) {
+    float y = p.a[(size_t) c * p.a_stride + i] * ra * p.wa[i];
+    if (p.b) y = y + p.b[(size_t) c * p.b_stride + i] * rb * p.wb[i];
+    return y;
+}
+__global__ void __launch_bounds__(256) k_g4_post(const PostArgs p) {
+    TLM_SHARED float scratch[32];
+    tlm_pdl_wait();
+    const int c = (int) blockIdx.x;
+    if (c >= step_n(p.st)) return;
+    float sa = 0.0f, sb = 0.0f;
+    for (int i = (int) threadIdx.x; i < p.E; i += (int) blockDim.x) {
+        const float a = p.a[(size_t) c * p.a_stride + i];
+        sa = tlm_fma(a, a, sa);
+        if (p.b) { const float b = p.b[(size_t) c * p.b_stride + i]; sb = tlm_fma(b, b, sb); }
+    }
+    sa = block_sum(sa, scratch);
+    if (p.b) sb = block_sum(sb, scratch);
+    const float ra = k_rsqrt(sa / (float) p.E + p.eps), rb = p.b ? k_rsqrt(sb / (float) p.E + p.eps) : 0.0f;
+    float r2 = 1.0f;
+    if (p.w2) {
+        float s2 = 0.0f;
+        for (int i = (int) threadIdx.x; i < p.E; i += (int) blockDim.x) { const float y = post_val(p, c, i, ra, rb); s2 = tlm_fma(y, y, s2); }
+        s2 = block_sum(s2, scratch);
+        r2 = k_rsqrt(s2 / (float) p.E + p.eps);
+    }
+    for (int i = (int) threadIdx.x; i < p.E; i += (int) blockDim.x) {
+        float y = post_val(p, c, i, ra, rb);
+        if (p.w2) y = y * r2 * p.w2[i];
+        if (p.y) p.y[(size_t) c * p.y_stride + i] = y;
+        float * x = p.X + (size_t) c * p.X_stride + i;
+        float v = *x + y;
+        if (p.oscale) v = v * *p.oscale;
+        *x = v;
+        if (p.xq) a8_put(p.xq + (size_t) c * (p.E / 32) + i / 32, v);
+    }
+    tlm_pdl_trigger();
+}
+
+// out = gelu(g[c][i]) * pl[c][i] as 8-bit blocks [c][P / 32]. One warp a block of 32; grid-stride.
+__global__ void __launch_bounds__(128) k_g4_gelu_mul_q(const float * g, const float * pl, int pl_stride, int P, A8g * out, const Step * st) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int n = step_n(st), per = P / 32;
+    const int lane = tlm_lane(), warp = (int) ((blockIdx.x * blockDim.x + threadIdx.x) / TLM_WS), warps = (int) (gridDim.x * blockDim.x / TLM_WS);
+    for (int i = warp; i < n * per; i += warps) {
+        const int c = i / per, b = i % per;
+        a8_put(out + (int64_t) c * per + b, k_gelu(g[(int64_t) c * P + 32 * b + lane]) * pl[(int64_t) c * pl_stride + 32 * b + lane]);
+    }
+}
+
+// experts.cuh's k_exp_gate_up (the same grouping, products and layout) with a = gelu(gate) * up. Grid (F / 32,
+// nmax * topk + 1), 256 threads, dynamic shared memory wgemv_smem(T).
+template <int T>
+__global__ void __launch_bounds__(256) k_g4_exp_gate_up(const ExpGuArgs p) {
+    TLM_DYN_SMEM(uint32_t, smem);
+    TLM_SHARED int tl[kWinMax], jl[kWinMax];
+    TLM_SHARED float as[kWinMax][32];
+    const Tabs t = tabs_setup<T>(smem);
+    tlm_pdl_wait();
+    const int n = win_n(p.n_dev) < p.nmax ? win_n(p.n_dev) : p.nmax;
+    int e, m;
+    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl);
+    if (m == 0 || (e < 0 && !p.shg)) return;
+    const uint8_t * gw = e < 0 ? p.shg : p.g + (int64_t) e * p.g_exp_bytes;
+    const uint8_t * uw = e < 0 ? p.shu : p.u + (int64_t) e * p.u_exp_bytes;
+    const int64_t grb = e < 0 ? p.sh_row_bytes : p.g_row_bytes, urb = e < 0 ? p.sh_row_bytes : p.u_row_bytes;
+    const float sg = e < 0 ? p.sh_sc_g : p.sc_g ? p.sc_g[e] : 1.0f;
+    const float su = e < 0 ? p.sh_sc_u : p.sc_u ? p.sc_u[e] : 1.0f;
+    int coff[kWinMax];
+#pragma unroll
+    for (int c = 0; c < kWinMax; ++c) coff[c] = c < m ? tl[c] * p.x_stride : 0;
+    const int lane = tlm_lane(), wid = (int) threadIdx.x / TLM_WS, nw = (int) blockDim.x / TLM_WS;
+    const int f0 = (int) blockIdx.x * 32;
+    for (int i = 0; i < 32 / nw; ++i) {
+        const int fl = wid * (32 / nw) + i, f = f0 + fl;
+        float acc[kWinMax];
+#pragma unroll
+        for (int c = 0; c < kWinMax; ++c) acc[c] = 0.0f;
+        WLane<T, TLM_WS>::run(gw + (int64_t) f * grb, 0, p.K / 32, lane, m, p.x, coff, t, acc);
+        wreduce<TLM_WS>(acc, m);
+        const float gv = lane_pick(acc, lane);
+#pragma unroll
+        for (int c = 0; c < kWinMax; ++c) acc[c] = 0.0f;
+        WLane<T, TLM_WS>::run(uw + (int64_t) f * urb, 0, p.K / 32, lane, m, p.x, coff, t, acc);
+        wreduce<TLM_WS>(acc, m);
+        const float uv = lane_pick(acc, lane);
+        if (lane < m) as[lane][fl] = k_gelu(gv * sg) * (uv * su);
+    }
+    __syncthreads();
+    for (int c = wid; c < m; c += nw)
+        a8_put(p.act + ((size_t) tl[c] * (p.topk + 1) + jl[c]) * (p.F / 32) + blockIdx.x, as[c][lane]);
+    tlm_pdl_trigger();
+}
+
+// Attention prep. Grid (n_head + (k ? n_kv : 0), kWinMax); hd threads (<= 512, a multiple of 32).
+//   block h < n_head: qbuf[c][h] = rope(rms(q[c][h]) * q_norm)
+//   block n_head + g: k cell = rope(rms(k[c][g]) * k_norm), v cell = rms(v[c][g]) (v may be the raw k: keys as values)
+// rope: NeoX pairs (i, i + n_rot / 2) of the first n_rot numbers, theta = fscale * pos * base^(-2i / n_rot) / ff[i].
+struct PrepArgs {
+    const float * q; int q_stride;
+    const float * k; int k_stride;      // null: queries only (the layer reads an earlier layer's cache)
+    const float * v; int v_stride;
+    const float * q_norm, * k_norm;
+    const float * ff;                   // [n_rot / 2] or null
+    uint8_t * k_cache, * v_cache; int64_t k_cell, v_cell; int ring;
+    float * qbuf; int qbuf_stride;
+    int n_head, n_kv, hd, n_rot;
+    float base, fscale, eps;
+    const int * pos;
+    const int * n_dev;
+};
+static __device__ __forceinline__ float rope_ff(const float * sh, int t, int n_rot, float pos, float base, float fscale, const float * ff) {
+    if (t >= n_rot) return sh[t];
+    const int half = n_rot / 2, i = t % half;
+    float theta = fscale * pos * k_pow(base, -2.0f * (float) i / (float) n_rot);
+    if (ff) theta = theta / ff[i];
+    const float cs = k_cos(theta), sn = k_sin(theta);
+    return t < half ? sh[t] * cs - sh[t + half] * sn : sh[t - half] * sn + sh[t] * cs;
+}
+__global__ void __launch_bounds__(512) k_g4_attn_prep(const PrepArgs p) {
+    TLM_SHARED float sh[512];
+    TLM_SHARED float scratch[32];
+    tlm_pdl_wait();
+    const int n = win_n(p.n_dev);
+    const int b = (int) blockIdx.x, c = (int) blockIdx.y, t = (int) threadIdx.x, hd = p.hd;
+    if (c >= n) return;
+    const float pos = (float) p.pos[c];
+    if (b < p.n_head) {
+        const float x = p.q[(size_t) c * p.q_stride + (size_t) b * hd + t];
+        sh[t] = head_norm(x, t, hd, p.q_norm, p.eps, scratch);
+        __syncthreads();
+        p.qbuf[(size_t) c * p.qbuf_stride + (size_t) b * hd + t] = rope_ff(sh, t, p.n_rot, pos, p.base, p.fscale, p.ff);
+        tlm_pdl_trigger();
+        return;
+    }
+    const int g = b - p.n_head;
+    const float x = p.k[(size_t) c * p.k_stride + (size_t) g * hd + t];
+    const float vx = p.v[(size_t) c * p.v_stride + (size_t) g * hd + t];
+    sh[t] = head_norm(x, t, hd, p.k_norm, p.eps, scratch);
+    __syncthreads();
+    const float kr = rope_ff(sh, t, p.n_rot, pos, p.base, p.fscale, p.ff);
+    const float vn = head_norm(vx, t, hd, nullptr, p.eps, scratch);
+    const int64_t hb = kv_row_bytes(KV_F16, hd), cell = (int64_t) (p.pos[c] % p.ring);
+    kv_put32(KV_F16, p.k_cache + cell * p.k_cell + g * hb, t & ~31, kr);
+    kv_put32(KV_F16, p.v_cache + cell * p.v_cell + g * hb, t & ~31, vn);
+    tlm_pdl_trigger();
+}
+
+// Attention for heads of HD numbers (HD = 512), the library's k_attn scheme (AttArgs, the same span cut in kAttSplit parts,
+// the same pick lists, the same running max and sum) with each thread holding HD / 256 numbers of the output. The parts
+// are written as two 256-wide halves of each head ([2 n_head][kAttSplit][256], m and l repeated), the layout the
+// library's k_attn_comb reads for 2 n_head heads of 256: combining is per number, so the result is the head's.
+// Grid (n_kv, kAttSplit, kWinMax); 256 threads.
+template <int HD>
+__global__ void __launch_bounds__(256) k_g4_attn(const AttArgs p) {
+    constexpr int NW = 8, TILE = 32, PER = HD / 32, DT = HD / 256;
+    static_assert(HD % 256 == 0 && HD <= 512, "512-wide heads (256: the library's k_attn)");
+    TLM_SHARED float qs[kAttGMax * HD];
+    TLM_SHARED float sc[TILE][kAttGMax];
+    TLM_SHARED float mrun[kAttGMax], lrun[kAttGMax], alpha[kAttGMax];
+    TLM_SHARED int pidx[TILE];
+    tlm_pdl_wait();
+    const int n = win_n(p.n_dev);
+    const int g = (int) blockIdx.x, split = (int) blockIdx.y, c = (int) blockIdx.z;
+    if (c >= n) return;
+    const int G = p.n_head / p.n_kv;
+    const int pos = p.pos[c];
+    const bool sparse = p.info && p.info[2 * c];
+    const int L = sparse ? p.info[2 * c + 1] : pos + 1;
+    const int chunk = (L + kAttSplit - 1) / kAttSplit;
+    const int c0 = split * chunk, c1 = L < c0 + chunk ? L : c0 + chunk;
+    const int64_t hb = kv_row_bytes(KV_F16, HD);
+    for (int i = (int) threadIdx.x; i < G * HD; i += (int) blockDim.x) qs[i] = p.q[(size_t) c * p.q_stride + (size_t) g * G * HD + i];
+    if ((int) threadIdx.x < kAttGMax) { mrun[threadIdx.x] = -INFINITY; lrun[threadIdx.x] = 0.0f; }
+    float acc[DT][kAttGMax];
+#pragma unroll
+    for (int j = 0; j < DT; ++j)
+#pragma unroll
+        for (int h = 0; h < kAttGMax; ++h) acc[j][h] = 0.0f;
+    __syncthreads();
+    const int lane = tlm_lane(), wk = (int) threadIdx.x / TLM_WS;
+    const int nb = (pos + 1) / p.R, top_span = sparse ? L - (pos - nb * p.R + 1) : 0;
+    const int * sel = p.sel ? p.sel + (size_t) c * p.sel_stride : nullptr;
+    for (int t0 = c0; t0 < c1; t0 += TILE) {
+        const int nt = TILE < c1 - t0 ? TILE : c1 - t0;
+        if ((int) threadIdx.x < nt) {
+            const int i = t0 + (int) threadIdx.x;
+            pidx[threadIdx.x] = !sparse ? i : i < top_span ? sel[i / p.R] * p.R + i % p.R : nb * p.R + (i - top_span);
+        }
+        __syncthreads();
+        for (int tt = wk; tt < nt; tt += NW) {
+            const uint8_t * kr = p.k_cache + (int64_t) pidx[tt] * p.k_cell + g * hb;
+            float kv[PER];
+#pragma unroll
+            for (int j = 0; j < PER; ++j) kv[j] = kv_get(KV_F16, kr, lane * PER + j);
+            for (int h = 0; h < G; ++h) {
+                float d = 0.0f;
+#pragma unroll
+                for (int j = 0; j < PER; ++j) d = tlm_fma(kv[j], qs[h * HD + lane * PER + j], d);
+                d = tlm_warp_sum(d);
+                if (lane == 0) sc[tt][h] = d * p.scale;
+            }
+        }
+        __syncthreads();
+        if ((int) threadIdx.x < G) {
+            const int h = (int) threadIdx.x;
+            float mx = mrun[h];
+            for (int tt = 0; tt < nt; ++tt) mx = k_fmax(mx, sc[tt][h]);
+            const float a = k_exp(mrun[h] - mx);
+            float l = lrun[h] * a;
+            for (int tt = 0; tt < nt; ++tt) { const float e = k_exp(sc[tt][h] - mx); sc[tt][h] = e; l += e; }
+            mrun[h] = mx; lrun[h] = l; alpha[h] = a;
+        }
+        __syncthreads();
+#pragma unroll
+        for (int j = 0; j < DT; ++j) {
+            const int d = (int) threadIdx.x + 256 * j;
+#pragma unroll
+            for (int h = 0; h < kAttGMax; ++h) if (h < G) acc[j][h] *= alpha[h];
+            for (int tt = 0; tt < nt; ++tt) {
+                const float v = kv_get(KV_F16, p.v_cache + (int64_t) pidx[tt] * p.v_cell + g * hb, d);
+#pragma unroll
+                for (int h = 0; h < kAttGMax; ++h) if (h < G) acc[j][h] = tlm_fma(sc[tt][h], v, acc[j][h]);
+            }
+        }
+        __syncthreads();
+    }
+    const size_t po = (size_t) c * p.n_head * DT * kAttSplit;
+#pragma unroll
+    for (int j = 0; j < DT; ++j)
+#pragma unroll
+        for (int h = 0; h < kAttGMax; ++h)
+            if (h < G) p.part_o[(po + (size_t) ((g * G + h) * DT + j) * kAttSplit + split) * 256 + threadIdx.x] = acc[j][h];
+    if ((int) threadIdx.x < G * DT) {
+        const int h = (int) threadIdx.x / DT;
+        p.part_m[po + (size_t) ((g * G + h) * DT + (int) threadIdx.x % DT) * kAttSplit + split] = mrun[h];
+        p.part_l[po + (size_t) ((g * G + h) * DT + (int) threadIdx.x % DT) * kAttSplit + split] = lrun[h];
+    }
+    tlm_pdl_trigger();
+}
+
+// logits[c][v] = cap * tanh(logits[c][v] * (1 / cap)). Grid (V / 256 + 1, kWinMax), 256 threads.
+__global__ void __launch_bounds__(256) k_g4_softcap(float * lg, int stride, int V, float cap, const Step * st) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int c = (int) blockIdx.y, i = (int) (blockIdx.x * blockDim.x + threadIdx.x);
+    if (c >= step_n(st) || i >= V) return;
+    float * x = lg + (size_t) c * stride + i;
+    *x = k_tanh(*x * (1.0f / cap)) * cap;
+}
+
+} // namespace g4
+} // namespace tlm
