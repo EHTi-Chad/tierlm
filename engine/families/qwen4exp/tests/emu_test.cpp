@@ -282,7 +282,7 @@ int main(int argc, char ** argv) {
     // Free running, an 8-bit rounding flip (a value within float rounding of a .5 boundary, which every token has
     // somewhere) compounds through the stream and the recurrent state, so only the logits are held to a bar here; the
     // tight per-point check is make_tiny.py --forced on Q4X_DUMP / Q4X_DUMP_STATE (the Makefile's test target).
-    const double tol_eng = 5e-2, tol_mod = 1e-1;
+    const double tol_eng = 1e-1, tol_mod = 1e-1;     // (a QSA near-tie after a flip can move a token by ~8e-2: see README)
     std::printf("free-running parity, worst relative difference (max |got - want| / max |want|) over %zu tokens:\n", r);
     std::printf("  %-10s %-14s %-14s\n", "point", "engine-shaped", "model");
     for (auto & kv : worst_eng) {
@@ -309,6 +309,7 @@ int main(int argc, char ** argv) {
             const bool eq = std::memcmp(lg, kept_logits[k].data(), (size_t) V * 4) == 0;
             same += eq; ++total;
             if (!eq) worst_b = std::fmax(worst_b, rel(lg, kept_logits[k].data(), V));
+            if (!eq && verbose) std::printf("  width test: pos %d (step width %zu, undo %d, column %d) differs by %.2e\n", s.pos0 + c, s.toks.size(), s.undo, c, rel(lg, kept_logits[k].data(), V));
             ++k;
         }
     }

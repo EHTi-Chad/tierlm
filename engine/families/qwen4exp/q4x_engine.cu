@@ -201,6 +201,11 @@ public:
 
     // ---- products: line m's window product with epilogues (k_wgemv_epi; tier T k_wgemv_epi_t for windows of 4+) ----
     int sms = 8;
+    // Tier T (int8 tiles) from this window width on: TIERLM_Q4X_TIER_T=<w>. Off by default: line m's T kernels sum each
+    // (row, token) pair in another order than tier P, so a token checked in a T window gets slightly different numbers
+    // than in a plain step and greedy output could change with guessing (WHY_IT_CIRCLED rule 3). Measured here: P only,
+    // windows 2-16 bit-identical to one token at a time (57/57); T from 4, 20/57 (logits up to 1.8e-2 apart).
+    int tier_t_min = std::getenv("TIERLM_Q4X_TIER_T") ? std::atoi(std::getenv("TIERLM_Q4X_TIER_T")) : 99;
     static WSeg wseg(const Mat & w, int epi, float * out, int ostride, float scale = 1.0f, int64_t row0 = 0, int rows = -1) {
         WSeg s;
         std::memset(&s, 0, sizeof s);
@@ -224,7 +229,7 @@ public:
             if (cv) { p.conv_w = cv->cw; p.conv_state = cv->cst; p.cout = cv->cout; p.cout_stride = CD; p.cd = CD; p.kc = m.ssm_conv; }
             std::vector<Prod> rest;
             for (auto & e : list) { if (e.w.type == t && p.nseg < 4) p.s[p.nseg++] = e.s; else rest.push_back(e); }
-            const bool tt = W >= 4 && qtype_ok(t);
+            const bool tt = W >= tier_t_min && qtype_ok(t);
             int blocks = ((tt ? wepi_tiles(p) : wepi_items(p)) + 3) / 4;
             if (blocks > 4 * sms) blocks = 4 * sms;
             if (blocks < 1) blocks = 1;
@@ -296,7 +301,8 @@ public:
         return a;
     }
     // the conversation state advanced by Step::n_keep tokens: DeltaNet memories and convolution inputs, n-gram history
-    bool commits(int W) {
+    bool commits(int W, bool ple = true) {   // ple false: in a window's own graph, where k_ple already advanced it
+
         for (int li = 0; li < m.n_layer; ++li) {
             if (gdn_index[li] < 0) continue;
             GdnArgs a = gdn_args(li);
@@ -305,7 +311,7 @@ public:
             go("k_gdn_conv_commit", k_gdn_conv_commit, dim3((CD + 255) / 256), dim3(256), 0, m.layers[li].conv_state,
                (const float *) proj[gdn_index[li]], CD + S * Hv, CD, m.ssm_conv, (const int *) &d_step->n_keep);
         }
-        if (ple_layer >= 0)
+        if (ple && ple_layer >= 0)
             go("k_plecommit", k_plecommit, dim3((HC * E + 255) / 256), dim3(256), 0, m.layers[ple_layer].ple_state, (const float *) pg,
                HC * E, (m.ple_kernel - 1) * m.ple_dil, (const Step *) d_step);
         (void) W;
@@ -441,7 +447,7 @@ public:
             else { ep.u = (const uint8_t *) L.up.data; ep.u_row_bytes = (int64_t) L.up.nb1; ep.u_exp_bytes = (int64_t) L.up.nb2; ep.sc_g = L.sc_gate; ep.sc_u = L.sc_up; }
             if (sh_slot) { ep.shg = (const uint8_t *) L.gate_s.data; ep.shu = (const uint8_t *) L.up_s.data; ep.sh_row_bytes = (int64_t) L.gate_s.nb1; ep.sh_sc_g = ep.sh_sc_u = 1.0f; }
             ep.F = F; ep.K = E; ep.topk = NU; ep.nmax = W; ep.sel = sel; ep.x = hq; ep.x_stride = E / 32; ep.act = actq; ep.n_dev = &d_step->n;
-            const bool tt = W >= 4;
+            const bool tt = W >= tier_t_min;
             switch (gm.type) {
 #define X(T) case T: if (tt) go("k_exp_gate_up_t<" #T ">", k_exp_gate_up_t<T>, dim3(F / 32, W * NU + 1), dim3(128), wgemv_smem(T), ep); \
                      else go("k_exp_gate_up<" #T ">", k_exp_gate_up<T>, dim3(F / 32, W * NU + 1), dim3(256), wgemv_smem(T), ep); break;
@@ -476,7 +482,7 @@ public:
                        (const float *) (L.down_s.data && !sh_slot ? ysh : nullptr), (const float *) injf, E, HC, (const Step *) d_step);
             if (!err.empty()) return false;
         }
-        if (undo_mode && !commits(W)) return false;
+        if (undo_mode && !commits(W, false)) return false;
         // ---- the last mixer and the head ----
         if (!mixer(m.out, false, W, "last mixer")) return false;
         trace_copy(tr, tp++, h, E, E, W);
@@ -569,7 +575,7 @@ public:
         TAKE(score, float, Wn * ss); TAKE(qsel, int, Wn * top); TAKE(qinfo, int, Wn * 2);
         TAKE(part_o, float, Wn * nh * kAttSplit * hd); TAKE(part_m, float, Wn * nh * kAttSplit); TAKE(part_l, float, Wn * nh * kAttSplit);
         TAKE(rlog, float, Wn * (m.n_expert + 1)); TAKE(sgraw, float, Wn); TAKE(sel, int, Wn * m.n_expert_used); TAKE(wsel, float, Wn * m.n_expert_used);
-        TAKE(actq, A8g, Wn * m.n_expert_used * m.n_ff_exp / 32);
+        TAKE(actq, A8g, Wn * (m.n_expert_used + 1) * m.n_ff_exp / 32);   // [c][topk + 1][F / 32]: the library's layout (shared slot last)
         TAKE(shg, float, Wn * m.n_ff_shexp); TAKE(shu, float, Wn * m.n_ff_shexp); TAKE(ysh, float, Wn * E);
         const int K = K_ple > 0 ? K_ple : 32;
         TAKE(ple_in, float, Wn * K); TAKE(pleq, A8g, Wn * K / 32); TAKE(pkey, float, Wn * HC * E); TAKE(pval, float, Wn * E); TAKE(pg, float, Wn * HC * E);
