@@ -34,6 +34,7 @@
 #include <new>
 #include <thread>
 #include "model/internal.h"
+#include "tlm/tensor.h"       // check P lines (engine/include/tlm/CHECK_LINES.md)
 
 
 namespace tierlm {
@@ -507,7 +508,9 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     if (!o.vram_note.empty() && m->place_.compute_gpu > 0 && (need > o.vram_reserve_mb || (opt.vram_reserve_mb <= 0 && need + 256 < o.vram_reserve_mb)))
         note(need);
     m->note_path_ = o.vram_note; m->note_key_ = key;
-    if (!tight) return warm(std::move(m));
+    // check P (TIERLM_SHOW_HOMES): the final load's weights, one line each (see LoadState::sec_homes)
+    auto homes = [](std::unique_ptr<Model> mm) { if (!mm->homes_lines_.empty()) std::fputs(mm->homes_lines_.c_str(), stderr); return mm; };
+    if (!tight) return homes(warm(std::move(m)));
     std::fprintf(stderr, "VRAM: this model needs %d MB free for the GPU's working memory and %d MB was kept; loading again "
                          "with %d MB kept, so replies don't slow down when VRAM runs out (once: it's remembered)\n", need, used, need);
     m.reset();
@@ -516,7 +519,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     // (what it needs with that much kept, if still more: for next time)
     if (!o.vram_note.empty() && m->place_.compute_gpu > 0 && need_of(*m) > need + 64) note(need_of(*m));
     m->note_path_ = o.vram_note; m->note_key_ = key;
-    return warm(std::move(m));
+    return homes(warm(std::move(m)));
 }
 
 // After a long prompt's step (the card waited for): how much of the card is still free. The GPU engine takes its own
@@ -817,6 +820,7 @@ struct Model::LoadState {
     void sec_kv();         // the KV cache
     void sec_sched();      // graph size, flash attention, scheduler, streaming, batch sizes
     void sec_reserve();    // DFlash weights, compute memory reserve, draft plans
+    void sec_homes();      // check P: where every weight lives (TIERLM_SHOW_HOMES; printed by load)
 };
 
 std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptions& opt) {
@@ -834,6 +838,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     st.sec_kv();
     st.sec_sched();
     st.sec_reserve();
+    st.sec_homes();
     return std::move(st.m);
 }
 
@@ -3936,6 +3941,70 @@ void Model::LoadState::sec_reserve() {
         if (const char* e = std::getenv("TIERLM_MTP_STEP")) m->mtpk_w_ = std::clamp(std::atoi(e), 1, 9);   // (tests)
         make(m->mtpk_, m->mtpk_w_);
     }
+}
+
+// ---- check P (engine/include/tlm/CHECK_LINES.md, "P"): one line per weight saying where it lives ----
+// Only with TIERLM_SHOW_HOMES set (nothing is computed otherwise); Model::load prints the last load's lines. Order: the
+// weight context's (each file part's tensors in file order, part 1 first, then what the load added: an MTP file's
+// or DFlash drafter's tensors, repacks with their own names, the hot-expert split's VRAM bias copies and maps). Not
+// printed: tensors that aren't loaded (rearranged or packed instead) and the VRAM and RAM parts of a split expert
+// tensor, which is one "split" line under its file name with "home experts" lines (bytes: both parts together).
+void Model::LoadState::sec_homes() {
+    if (!std::getenv("TIERLM_SHOW_HOMES")) return;
+    std::map<const ggml_tensor*, std::pair<const HotLayer*, const HotSplit*>> split;
+    std::set<const ggml_tensor*> parts;
+    for (const auto& [l, hl] : hot_layers)
+        for (const HotSplit& sp : hl.parts) {
+            split[sp.orig] = {&hl, &sp};
+            parts.insert(sp.hot);
+            if (sp.cold != sp.orig) parts.insert(sp.cold);
+        }
+    auto bytes_of = [](const ggml_tensor* t) { return t->buffer ? ggml_backend_buffer_get_alloc_size(t->buffer, const_cast<ggml_tensor*>(t)) : ggml_nbytes(t); };
+    std::string out;
+    for (ggml_tensor* t = ggml_get_first_tensor(m->wctx_); t; t = ggml_get_next_tensor(m->wctx_, t)) {
+        if (parts.count(t)) continue;
+        tlm::TensorDesc d;
+        d.name = ggml_get_name(t);
+        d.type = (tlm::Type)t->type;
+        const bool conv = bf16_conv.count(t) > 0;
+        d.file_type = conv ? tlm::T_BF16 : d.type;
+        d.layout = conv ? tlm::Layout::Q8FromBf16 : tlm::Layout::File;
+        auto it = split.find(t);
+        if (it != split.end()) {
+            const HotLayer& hl = *it->second.first;
+            const HotSplit& sp = *it->second.second;
+            d.home = tlm::Home::Split;
+            d.device = 0;
+            d.bytes = bytes_of(sp.hot) + bytes_of(sp.cold);
+            out += tlm::placement_line(d) + "\n";
+            const int n = (int)t->ne[2];
+            std::vector<char> hot(n, 0);
+            for (int e : hl.ids) if (e >= 0 && e < n) hot[e] = 1;
+            const tlm::Home cold_home = hl.cold_mapped ? tlm::Home::Ssd : tlm::Home::Ram;
+            for (int e = 0; e < n; ) {
+                int f = e;
+                while (f + 1 < n && hot[f + 1] == hot[e]) ++f;
+                out += tlm::placement_experts_line(d, e, f, hot[e] ? tlm::Home::Vram : cold_home) + "\n";
+                e = f + 1;
+            }
+            continue;
+        }
+        if (!t->buffer) continue;                                   // not loaded (rearranged, packed or a pack's part)
+        d.bytes = bytes_of(t);
+        ggml_backend_buffer_type_t bt = ggml_backend_buffer_get_type(t->buffer);
+        int dev = -1;
+        for (int k = 0; k < G && dev < 0; ++k) if (bt == bufts[k]) dev = k;
+        if (m->lend_buf_ && t->buffer == m->lend_buf_) dev = 0;
+        if (ssd_set.count(t)) d.home = tlm::Home::Ssd;
+        else if (dev >= 0) { d.home = tlm::Home::Vram; d.device = dev; }
+        else {
+            d.home = tlm::Home::Ram;
+            if (std::string(ggml_backend_buft_name(bt)).find("REPACK") != std::string::npos) d.layout = tlm::Layout::CpuRepack;
+            else if (bt != cpu_buft && ggml_backend_buft_is_host(bt)) d.pinned = true;
+        }
+        out += tlm::placement_line(d) + "\n";
+    }
+    m->homes_lines_ = std::move(out);
 }
 
 } // namespace tierlm
