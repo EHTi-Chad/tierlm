@@ -125,6 +125,74 @@ static __device__ __forceinline__ void kv_put32(int kv, uint8_t * row, int i0, f
 // acc[c] += lane `sub`'s share (of W lanes) of row . x_c over units [u0, u1) (a unit: 32 numbers), for c < n.
 // x_c = x + coff[c] (A8g blocks; unit u of the row meets block u of x_c). Weights decoded once per half unit (wdot.cuh's
 // Dq) and used for all n columns.
+//
+// The columns run in fixed groups, [0] [1] [2, 3] [4..7] [8..11] [12..15], each group without branches inside: its
+// activation loads are issued together and its products follow, and a group runs only if its first column is < n (a
+// branch the whole warp takes alike). A column >= n inside a running group reads column 0's block and its sum is left
+// unspecified (callers use acc[c] for c < n only). Column c < n gets exactly the operations it got one column at a time,
+// so results are bit-identical to before and across widths; what changes is that a window of n columns waits for about
+// 1 + log2(n) rounds of activation loads a unit, not n (a column-by-column `if (c < n)` kept every load behind a branch).
+// Each group is a call with constant column bounds (plain unrolled loops, so acc / coff stay in registers).
+static_assert(kWinMax == 16, "the column groups assume 16 columns");
+#define TLM_WGROUPS(n, F, ...)                                                                                           \
+    do {                                                                                                                 \
+        F(0, 1, __VA_ARGS__);                                                                                            \
+        if ((n) > 1) F(1, 2, __VA_ARGS__);                                                                               \
+        if ((n) > 2) F(2, 4, __VA_ARGS__);                                                                               \
+        if ((n) > 4) F(4, 8, __VA_ARGS__);                                                                               \
+        if ((n) > 8) F(8, 12, __VA_ARGS__);                                                                              \
+        if ((n) > 12) F(12, 16, __VA_ARGS__);                                                                            \
+    } while (0)
+// formats whose half units carry a min term (the K-quants' and Q4_1 / Q5_1's m, 11 registers a column): groups of at
+// most 2 columns past the first two, which keeps them out of local memory on sm_120 (ptxas holds a 128- / 256-thread
+// block at 128 registers)
+#define TLM_WGROUPS2(n, F, ...)                                                                                          \
+    do {                                                                                                                 \
+        F(0, 1, __VA_ARGS__);                                                                                            \
+        if ((n) > 1) F(1, 2, __VA_ARGS__);                                                                               \
+        if ((n) > 2) F(2, 4, __VA_ARGS__);                                                                               \
+        if ((n) > 4) F(4, 6, __VA_ARGS__);                                                                               \
+        if ((n) > 6) F(6, 8, __VA_ARGS__);                                                                               \
+        if ((n) > 8) F(8, 10, __VA_ARGS__);                                                                              \
+        if ((n) > 10) F(10, 12, __VA_ARGS__);                                                                            \
+        if ((n) > 12) F(12, 14, __VA_ARGS__);                                                                            \
+        if ((n) > 14) F(14, 16, __VA_ARGS__);                                                                            \
+    } while (0)
+
+// column c's offset, or column 0's for c >= n: as integer arithmetic (a select between coff[c] and coff[0] would become a
+// select of addresses, a dynamic index, and put coff in local memory)
+static __device__ __forceinline__ int wl_off(const int * coff, int c, int n) {
+    return coff[0] + ((coff[c] - coff[0]) & -(int) (c < n));
+}
+template <int T, int C0, int C1>
+static __device__ __forceinline__ void wl_cols(const Dq & w0, const Dq & w1, const A8g * x, const int * coff, int u, int n, float * acc) {
+#pragma unroll
+    for (int c = C0; c < C1; ++c) {
+        const A8g & a = x[wl_off(coff, c, n) + u];
+        acc[c] = dq_dot<W<T>::OFF>(w0, a, 0, acc[c]);
+        acc[c] = dq_dot<W<T>::OFF>(w1, a, 1, acc[c]);
+    }
+}
+template <int C0, int C1>
+static __device__ __forceinline__ void wl_cols_f(const float * w, const A8g * x, const int * coff, int u, int n, float * acc) {
+#pragma unroll
+    for (int c = C0; c < C1; ++c) {
+        const A8g & a = x[wl_off(coff, c, n) + u];
+        float s = 0.0f;
+#pragma unroll
+        for (int i = 0; i < 32; ++i) s = tlm_fma(w[i], (float) a.q[i], s);
+        acc[c] = tlm_fma(s, a.d, acc[c]);
+    }
+}
+template <int GW, int C0, int C1>
+static __device__ __forceinline__ void wred_cols(float * acc) {
+#pragma unroll
+    for (int c = C0; c < C1; ++c) acc[c] = tlm_warp_sum<GW>(acc[c]);
+}
+#define TLM_WL_COLS(c0, c1, T) wl_cols<T, c0, c1>(w0, w1, x, coff, u, n, acc)
+#define TLM_WL_COLS_F(c0, c1, _) wl_cols_f<c0, c1>(w, x, coff, u, n, acc)
+#define TLM_WRED_COLS(c0, c1, GW) wred_cols<GW, c0, c1>(acc)
+
 template <int T, int GW, bool FLOAT = IsFloat<T>::v> struct WLane;
 template <int T, int GW> struct WLane<T, GW, false> {
     static __device__ __forceinline__ void run(const uint8_t * row, int u0, int u1, int sub, int n, const A8g * x, const int * coff,
@@ -133,14 +201,8 @@ template <int T, int GW> struct WLane<T, GW, false> {
             const uint8_t * blk = row + (size_t) (u / W<T>::UPB) * W<T>::BYTES;
             const Dq w0 = W<T>::dq(blk, u % W<T>::UPB, 0, t);
             const Dq w1 = W<T>::dq(blk, u % W<T>::UPB, 1, t);
-#pragma unroll
-            for (int c = 0; c < kWinMax; ++c) {
-                if (c < n) {
-                    const A8g & a = x[coff[c] + u];
-                    acc[c] = dq_dot<W<T>::OFF>(w0, a, 0, acc[c]);
-                    acc[c] = dq_dot<W<T>::OFF>(w1, a, 1, acc[c]);
-                }
-            }
+            if constexpr (W<T>::OFF) TLM_WGROUPS2(n, TLM_WL_COLS, T);
+            else TLM_WGROUPS(n, TLM_WL_COLS, T);
         }
     }
 };
@@ -151,26 +213,16 @@ template <int T, int GW> struct WLane<T, GW, true> {
             float w[32];
 #pragma unroll
             for (int i = 0; i < 32; ++i) w[i] = wf<T>(row, 32 * u + i);
-#pragma unroll
-            for (int c = 0; c < kWinMax; ++c) {
-                if (c < n) {
-                    const A8g & a = x[coff[c] + u];
-                    float s = 0.0f;
-#pragma unroll
-                    for (int i = 0; i < 32; ++i) s = tlm_fma(w[i], (float) a.q[i], s);
-                    acc[c] = tlm_fma(s, a.d, acc[c]);
-                }
-            }
+            TLM_WGROUPS(n, TLM_WL_COLS_F, 0);
         }
     }
 };
-// the n sums over each group of GW lanes (every lane of the group gets them)
+// the n sums over each group of GW lanes (every lane of the group gets them; columns >= n in a running group: unspecified)
 template <int GW>
 static __device__ __forceinline__ void wreduce(float * acc, int n) {
-#pragma unroll
-    for (int c = 0; c < kWinMax; ++c)
-        if (c < n) acc[c] = tlm_warp_sum<GW>(acc[c]);
+    TLM_WGROUPS(n, TLM_WRED_COLS, GW);
 }
+
 // Lane-parallel epilogues: token column `sub`'s sum (acc[sub]; 0 for sub >= kWinMax), read with constant indices only so
 // acc stays in registers (a loop over the runtime width would move it to local memory)
 static __device__ __forceinline__ float lane_pick(const float * acc, int sub) {

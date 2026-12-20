@@ -13,6 +13,7 @@
 #   make check-rocm      the same files, the device sampler and the whole qwen4exp step (q4x_engine.cu) against real HIP
 #                        headers and device libraries: AMDGPU assembly + VGPR/SGPR/scratch/occupancy per kernel
 #   make gpu-test        the same parity on a real card (kernels_gpu.cu; the first GPU job)
+#   make window-golden   every window width 1..16 through the window kernels, bit-identical to GOLDEN_OLD (an old engine/)
 #   make referee         the referee's parity_cpu (rebuild/referee/parity, unchanged) against these headers
 #   make regs            registers, stack and spills of every kernel from ptxas (after check-cuda)
 #
@@ -33,7 +34,7 @@ W3HDRS   := kemu.h kcommon.cuh wgemv_epi.cuh router.cuh hc.cuh experts.cuh attn.
 CC_SRCS  := tests/compile_check.cu tests/compile_check_w3.cu tests/compile_check_t.cu tests/compile_check_gaps.cu
 REFEREE  ?= ../../rebuild/referee/parity
 
-.PHONY: test test-gaps golden-check check-cuda check-nvcc check-hip check-hipcc check-rocm gpu-test referee grids regs clean
+.PHONY: test test-gaps golden-check window-golden check-cuda check-nvcc check-hip check-hipcc check-rocm gpu-test referee grids regs clean
 
 test: $(B)/parity_types $(B)/wgemv_emu $(B)/kernels_emu $(FIX)/manifest.txt
 	$(B)/parity_types $(FIX)
@@ -58,6 +59,17 @@ golden-check: tests/golden_emu.cpp $(HDRS) $(W3HDRS) $(FIX)/manifest.txt
 	$(B)/golden_old $(FIX) > $(B)/golden_old.txt
 	$(B)/golden_new $(FIX) > $(B)/golden_new.txt
 	diff $(B)/golden_old.txt $(B)/golden_new.txt && echo "golden-check: $$(wc -l < $(B)/golden_new.txt) outputs bit-identical"
+
+# wave 8: the window kernels at every width 1..16 (products, experts, router, FFN, mixer, DeltaNet, attention, QSA), old
+# tree against this one: the listings must be equal (GOLDEN_OLD as golden-check; QUICK=1: fewer product formats)
+window-golden: tests/window_golden.cpp $(HDRS) $(W3HDRS) $(FIX)/manifest.txt
+	@mkdir -p $(B)
+	$(CXX) $(CXXFLAGS) -Wno-missing-field-initializers -I.. -I../include $< -o $(B)/window_golden_new
+	cp tests/window_golden.cpp $(GOLDEN_OLD)/kernels/tests/window_golden_w8.cpp
+	$(CXX) $(CXXFLAGS) -w -I$(GOLDEN_OLD) -I$(GOLDEN_OLD)/include $(GOLDEN_OLD)/kernels/tests/window_golden_w8.cpp -o $(B)/window_golden_old
+	$(B)/window_golden_old $(FIX) $(if $(QUICK),--quick) > $(B)/window_golden_old.txt
+	$(B)/window_golden_new $(FIX) $(if $(QUICK),--quick) > $(B)/window_golden_new.txt
+	diff $(B)/window_golden_old.txt $(B)/window_golden_new.txt && echo "window-golden: $$(wc -l < $(B)/window_golden_new.txt) outputs bit-identical"
 
 $(B)/kernels_emu: tests/kernels_emu.cpp $(HDRS) $(W3HDRS)
 	@mkdir -p $(B)
