@@ -44,3 +44,9 @@
 - Rule 6 unproven for the new IQ types vs ggml-cpu: measure on Chad's PCs.
 - 4-token passes only ~1.4x one token: grouped/repack layout needs a numerics decision (32-number input scale blocks integer accumulation across units).
 - Contract gaps for compartment 1: HostCache lacks ring size/kind (AttnJob carries them); who clears `failed` (begin() does for now); CpuLayers::run needs a family-owned Barrier; rings must be >= window + max_tok - 1 rows.
+
+## Line m (w3-m, b9cf340..85952fb): Qwen4 window kernels in engine/kernels
+- 129/129 host-emulated parity; widths 1-16 bit-identical; compile-checked sm_75/86/89/120 and gfx1100-1102/1200/1201.
+- Spills 4-20 B in ~30 kernels; worst experts gate/up Q6_K/Q3_K on sm_120 (44 B): measure on the 5090 before deciding on __launch_bounds__.
+- Not done: PLE, head partials, drafter kernels, T-tier attention, one-launch commit for all layers, router folded into the mixer.
+- Call order for line h: engine/kernels/README.md, "Qwen4 step".
