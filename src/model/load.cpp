@@ -812,6 +812,7 @@ struct Model::LoadState {
     void sec_ssd();        // the SSD tier: what goes to the drive
     void sec_alloc();      // buffers: VRAM, pinned RAM, CPU repack, SSD files, cold experts mapped in place
     void sec_read();       // read every tensor from the file(s) into place
+    void sec_rearrange();  // MLA rearrangement
     void run();          // the rest of load_once, not yet split into sections
 };
 
@@ -825,6 +826,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     st.sec_ssd();
     st.sec_alloc();
     st.sec_read();
+    st.sec_rearrange();
     st.run();
     return std::move(st.m);
 }
@@ -2984,7 +2986,8 @@ void Model::LoadState::sec_read() {
                      read_s, split_s, set_s);
 }
 
-void Model::LoadState::run() {
+// ---- MLA rearrangement ----
+void Model::LoadState::sec_rearrange() {
     // MLA: the per-head key/value expansion rearranged into the layout attention uses (see mla_derive above): read
     // from the file, turned into numbers (whatever the file's type), reordered, and stored.
     if (!mla_derive.empty()) {
@@ -3042,6 +3045,9 @@ void Model::LoadState::run() {
             }
         }
     }
+}
+
+void Model::LoadState::run() {
     g_owner.reset(); g = nullptr;                                 // (the settings are all read)
 
     auto T = [&](const std::string& name, bool required = true) -> ggml_tensor* {
