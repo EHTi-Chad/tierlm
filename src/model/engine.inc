@@ -1,0 +1,38 @@
+    // src/model/engine.inc (inside class Model, S1): the MoE mailbox and the token engine's handles (owners 7 and 4)
+    // (0.9.13) The MoE mailbox (moe_worker.h): split layers' RAM experts on a worker thread, posted to and awaited from
+    // within one GPU graph. mb_on_: on for steps of up to mb_max_tok_ tokens (TIERLM_MAILBOX=0: off); mb_test_: tests,
+    // every MoE layer's experts through the worker on the CPU alone (TIERLM_MAILBOX_TEST=1).
+    bool mb_on_ = false, mb_test_ = false;
+    int mb_max_tok_ = 8;
+    std::unique_ptr<MoeWorker> mb_worker_;
+    ggml_backend_t mb_cpu_ = nullptr;            // (the worker's own CPU engine)
+    MoeCpuFns mb_fns_;                           // (its CPU engine's own row functions, for the fused path)
+    bool mb_fused_ = true;                       // TIERLM_MOE_FUSED=0: the worker runs ggml graphs, not the fused path
+    void* (*mb_alloc_)(size_t) = nullptr;
+    void (*mb_free_)(void*) = nullptr;
+    std::vector<void*> mb_mem_;
+    void mb_setup(const LoadOptions& opt);
+    int draft_pos_ = -1;                                           // draft_mark: where the conversation was
+    std::vector<std::pair<ggml_tensor*, ggml_tensor*>> draft_keep_; // (a running memory, its copy)
+    std::vector<int> draft_pass_;                                  // (the loop pass each belongs to: 0 outside a loop)
+    int draft_passes_ = 1;                                         // draft_mark: the passes the guesses run
+    std::vector<ggml_context*> draft_ctx_;
+    std::vector<struct ggml_backend_buffer*> draft_buf_;
+    float cold_skip_ = 0.0f;                                       // TIERLM_COLD_SKIP (see the split expert layers)
+    std::vector<Snapshot> ckpts_;                                  // (see checkpoint) in order of position
+    int n_threads_last_ = 0;                                       // (for the profile)
+    void profile_step(int n_tok, double prep_ms, double compute_ms, double out_ms, double build_ms = 0, double alloc_ms = 0);
+    bool hc_pre_ = false;                        // the stream mixers' norm weights hold their 1/HC (see load; hc_read)
+    // (engine, see LoadOptions::engine and model_engine.cpp) the token engine for replies' one-token steps
+    void* tlm_ = nullptr;
+    bool tlm_on_ = true, tlm_tried_ = false, tlm_bk_ok_ = false;   // (bk: the QSA block keys in the GPU's cache are the engine's)
+    std::string tlm_why_;                        // why it isn't used (said once)
+    void* (*tlm_create_)(int, const void*, char*, size_t) = nullptr;
+    int (*tlm_step_)(void*, const float*, const float*, int, float*, float*) = nullptr;
+    const char* (*tlm_err_)(void*) = nullptr;
+    void (*tlm_free_)(void*) = nullptr;
+    std::vector<float> tlm_idx_, tlm_embd_, tlm_ple_;
+    bool engine_step(const int32_t* ids, int n_tok, int pos, int cell, int seq, bool image, int snapshots, bool want_hidden,
+                     int n_logits, const void* groups, EvalOut& res);
+    bool engine_make();
+    void engine_free();

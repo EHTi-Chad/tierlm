@@ -27,8 +27,8 @@ Compartments: 1 core/contracts, 2 loader/placement, 2b repack, 3 kernels, 4 Qwen
 
 | ggml today | Used by | Replacement | Comp. |
 |---|---|---|---|
-| `gguf_init_from_file`, `gguf_free`, `gguf_find_key`, `gguf_get_kv_type`, `gguf_get_val_{u8,u16,u32,i32,u64,i64,f32,f64,bool,str,data}`, `gguf_get_arr_{n,type,data,str}`, `gguf_get_n_kv`, `gguf_get_key`, `gguf_type_name` (~250 sites) | model.cpp (hparams 893-1588), gguf_read.h, tokenizer.cpp, vision.cpp, encoder.cpp, model_map.cpp, server.cpp (setup screen, model list), tools kv/inspect | `tlm::GgufModel` (include/tlm/gguf.h) and `ModelInfo` (core.h) | 2 |
-| `gguf_get_n_tensors`, `gguf_get_tensor_{name,offset,size,type}`, `gguf_find_tensor`, `gguf_get_data_offset`, `no_alloc` ggml contexts of tensor descriptors | model.cpp 801-838, vision, encoder, model_map | `GgufModel::tensors()` -> `TensorDesc` | 2 |
+| `gguf_init_from_file`, `gguf_free`, `gguf_find_key`, `gguf_get_kv_type`, `gguf_get_val_{u8,u16,u32,i32,u64,i64,f32,f64,bool,str,data}`, `gguf_get_arr_{n,type,data,str}`, `gguf_get_n_kv`, `gguf_get_key`, `gguf_type_name` (~250 sites) | model.cpp (hparams 893-1588), gguf_read.h, tokenizer.cpp, vision.cpp, encoder.cpp, model_map.cpp, server.cpp (setup screen, model list), tools kv/inspect | `tlm::GgufIndex` (include/tlm/gguf.h) and `ModelInfo` (core.h) | 2 |
+| `gguf_get_n_tensors`, `gguf_get_tensor_{name,offset,size,type}`, `gguf_find_tensor`, `gguf_get_data_offset`, `no_alloc` ggml contexts of tensor descriptors | model.cpp 801-838, vision, encoder, model_map | `GgufIndex::tensors()` -> `TensorDesc` | 2 |
 | `gguf_split` / `gguf_split_info`, `gguf_is_later_part` (tierlm's own over gguf_*) | gguf_split.cpp, server.cpp | part discovery inside `open_gguf` | 2 |
 | Fork change 5 (type numbers checked before use), `GGML_TYPE_F8_E4M3` = 43 (picked from upstream) | every load | `open_gguf` refuses unknown type numbers; engine/quant.h has T_F8_E4M3 | 2 |
 | safetensors header (DFlash drafter, tierlm's own `read_safetensors_header`) | dflash.cpp | stays tierlm's own (not ggml) | 6 |
@@ -37,9 +37,9 @@ Compartments: 1 core/contracts, 2 loader/placement, 2b repack, 3 kernels, 4 Qwen
 
 | ggml today | Replacement | Comp. |
 |---|---|---|
-| `ggml_context`, `ggml_init`, `ggml_free`, `ggml_tensor` (1,281 sites), `ggml_new_tensor_{1d,2d,3d}`, `ggml_get_tensor`, `ggml_get_first/next_tensor`, `ggml_set_name`, `ggml_get_name`, `ggml_dup_tensor` | `TensorDesc` + `TensorTable` (tensor.h); per-family layer structs of `WeightRef` | 1, 2 |
+| `ggml_context`, `ggml_init`, `ggml_free`, `ggml_tensor` (1,281 sites), `ggml_new_tensor_{1d,2d,3d}`, `ggml_get_tensor`, `ggml_get_first/next_tensor`, `ggml_set_name`, `ggml_get_name`, `ggml_dup_tensor` | `TensorDesc` + `TensorTable` (tensor.h); per-family layer structs of `MatView` | 1, 2 |
 | `ggml_nbytes`, `ggml_nelements`, `ggml_element_size`, `ggml_row_size`, `ggml_type_size`, `ggml_type_name`, `ggml_is_quantized`, `ggml_n_dims`, `ggml_is_contiguous` | `tlm::type_info`, `row_bytes` (engine/quant.h); TensorDesc fields | 3 |
-| views over packed/joined tensors (`pack_views_`, `join_ctx_`, `lend_ctx_`), `ggml_backend_tensor_alloc` | WeightRef offsets into the same memory | 2b |
+| views over packed/joined tensors (`pack_views_`, `join_ctx_`, `lend_ctx_`), `ggml_backend_tensor_alloc` | MatView offsets into the same memory | 2b |
 
 ### C. Devices
 

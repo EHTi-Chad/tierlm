@@ -1,6 +1,8 @@
 // Host-only smoke test of the contracts: a fake core on CPU memory, a toy family (embedding row -> tied output head),
 // a greedy host sampler, and the call order the real core will use (describe, place, bind, before_step, capture and
-// replay per width, accept, reset). It proves the headers are usable together; it computes nothing real.
+// replay per width, accept, reset); v2 adds the device-side check loop (guess_into -> window -> keep_on_device ->
+// accept_on_device, only the KeepReport read back), the trace hook, and the relay protocol with a CPU worker thread
+// running a family's CpuLayers. It proves the headers are usable together; it computes nothing real.
 // Build: see ../check.sh (g++ -std=c++17, no GPU, no ggml).
 #include "tlm/core.h"
 #include "tlm/draft.h"
@@ -11,12 +13,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <atomic>
 #include <map>
+#include <thread>
 
 namespace tlm {
 
 // ---- a GGUF header in memory ----
-class FakeGguf : public GgufModel {
+class FakeGguf : public GgufIndex {
 public:
     std::map<std::string, int64_t> ints;
     std::map<std::string, std::string> strs;
@@ -100,8 +104,21 @@ public:
 class NoExperts : public ExpertTable {
 public:
     int n_layers() const override { return 0; }
-    const ExpertLayer* layer(int) const override { return nullptr; }
+    const ExpertBank* layer(int) const override { return nullptr; }
     void set_cpu_recipe(int, const CpuExpertRecipe&) override {}
+};
+
+// every layer on the card except what a test sets
+class FakeCpu : public CpuWork {
+public:
+    std::vector<LayerHome> h{LayerHome::Gpu};
+    CpuLayers* layers = nullptr;
+    const std::vector<LayerHome>& homes() const override { return h; }
+    RelayBox* layers_box(int, int*) override { return nullptr; }
+    RelayBox* attn_box(int, int) override { return nullptr; }
+    Status set_attn_recipe(const CpuAttnRecipe&) override { return Status::good(); }
+    Status set_layers(CpuLayers* l) override { layers = l; return Status::good(); }
+    int threads() const override { return 1; }
 };
 
 class FakeScratch : public Scratch {
@@ -113,7 +130,8 @@ public:
 
 class FakeCore : public Core {
 public:
-    FakeGguf g; FakeTable t; HostBackend be; FakeGraphs gr{be}; FakePool pool; NoExperts ex; FakeScratch sc;
+    FakeGguf g; FakeTable t; HostBackend be; FakeGraphs gr{be}; FakePool pool; NoExperts ex; FakeScratch sc; FakeCpu cw;
+    KeepReport keep;
     StepArgs args; std::vector<int32_t> toks; std::vector<float> logits; StepIo sio;
     std::unique_ptr<ModelInfo> mi;
     const ModelInfo& info() const override { return *mi; }
@@ -122,6 +140,7 @@ public:
     StreamH compute() override { return StreamH{&be}; }
     ContextPool& context() override { return pool; }
     ExpertTable& experts() override { return ex; }
+    CpuWork& cpu() override { return cw; }
     Scratch& scratch() override { return sc; }
     const StepIo& io() override { return sio; }
     GraphCache& graphs() override { return gr; }
@@ -168,6 +187,43 @@ public:
     }
     void reset(int) override { ++resets; }
     void accept(int, int, int) override {}
+    int dev_accepts = 0;
+    Status accept_on_device(int, StreamH) override { dev_accepts += io->keep->n_keep >= 0; return Status::good(); }
+    void trace_points(std::vector<TracePoint>& out) const override { out = {{"result_output", -1, V}}; }
+    Status record_decode_traced(int width, StreamH s, float* dst, const size_t* off) override {
+        Status st = record_decode(width, s);
+        if (st.ok()) std::memcpy((char*)dst + off[0], io->logits, sizeof(float) * (size_t)V * io->args->n_tok);
+        return st;
+    }
+};
+
+// a "device" drafter: guesses anchor+1, anchor+2, ... (mod V), written straight into StepIo, as an MTP block would
+class ToyDrafter : public Drafter {
+public:
+    int V = 0;
+    int max_guess() const override { return 3; }
+    Status guess(int, int32_t, int64_t, int, bool, uint64_t, DraftOut&) override { return Status::no(Code::NotSupported, "device only"); }
+    bool on_device() const override { return true; }
+    Status guess_into(const StepIo& io, int max_n, StreamH) override {
+        for (int i = 1; i <= max_n; ++i) { io.tokens[i] = (io.tokens[0] + i) % V; io.draft_p[i - 1] = 0.5f; }
+        io.args->n_guess = max_n; io.args->n_tok = max_n + 1;
+        return Status::good();
+    }
+    void forget(int, int64_t) override {}
+};
+
+// a family's CPU layers: doubles the hidden state (stands in for engine/cpu blocks)
+class ToyCpuLayers : public CpuLayers {
+public:
+    bool can_run(int) const override { return true; }
+    int width() const override { return 4; }
+    Status bind_host(const TensorTable&, const ContextPool&, const std::vector<LayerHome>&) override { return Status::good(); }
+    Status run(int lo, int hi, int, int64_t, int n_tok, float* x, int, int) override {
+        for (int l = lo; l < hi; ++l) for (int i = 0; i < width() * n_tok; ++i) x[i] *= 2.0f;
+        return Status::good();
+    }
+    void accept(int, int, int) override {}
+    void reset(int) override {}
 };
 
 class GreedyHost : public Sampler {
@@ -180,7 +236,61 @@ public:
         }
         return Status::good();
     }
+    // host stand-in of the accept step on the card: greedy picks, compare with the guesses, the report, the next anchor
+    Status keep_on_device(StreamH, const StepIo& io, int, const SamplerParams& p, const int32_t*, int) override {
+        if (p.temperature > 0) return Status::no(Code::NotSupported, "greedy only here");
+        const int ng = io.args->n_guess;
+        KeepReport& k = *io.keep;
+        int keep = 0;
+        for (int r = 0; r <= ng; ++r) {
+            int best = 0; const float* lg = io.logits + (size_t)r * io.vocab_stride;
+            for (int v = 1; v < io.vocab_stride; ++v) if (lg[v] > lg[best]) best = v;
+            k.tokens[r] = best;
+            if (r == ng || io.tokens[r + 1] != best) { keep = r; break; }
+        }
+        k.n_keep = keep; k.n_out = keep + 1; k.stop = 0; ++k.serial;
+        io.tokens[0] = k.tokens[keep];
+        io.args->pos0 += k.n_out;
+        return Status::good();
+    }
 };
+
+// the relay protocol on the host: a "GPU" thread posts, a CPU worker answers (std::atomic stands in for the fences)
+static bool relay_roundtrip(CpuLayers& cl) {
+    const int W = cl.width(), T = 2;
+    std::vector<uint8_t> mem(rl_size(W, W, T));
+    RelayBox* b = new (mem.data()) RelayBox();
+    b->kind = RELAY_LAYERS; b->layer_lo = 1; b->layer_hi = 3; b->in_width = b->out_width = W; b->max_tok = T;
+    float* in = (float*)(mem.data() + rl_in_off());
+    float* out = (float*)(mem.data() + rl_out_off(W, T));
+    std::atomic<bool> stop{false};
+    std::thread worker([&] {
+        while (!stop.load()) {
+            const uint32_t p = b->posted;
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (p == b->done) { std::this_thread::yield(); continue; }
+            std::memcpy(out, in, sizeof(float) * W * b->n_tok);
+            cl.run(b->layer_lo, b->layer_hi, b->seq, b->pos0, b->n_tok, out, 0, 1);
+            std::atomic_thread_fence(std::memory_order_release);
+            b->done = p;
+        }
+    });
+    bool good = true;
+    for (int step = 1; step <= 3; ++step) {
+        for (int i = 0; i < W * T; ++i) in[i] = (float)(i + step);
+        b->n_tok = T; b->pos0 = step;
+        std::atomic_thread_fence(std::memory_order_release);
+        b->posted = (uint32_t)step;
+        long spins = 0;
+        while (b->done != (uint32_t)step && ++spins < 2000000000L) std::this_thread::yield();
+        if (b->done != (uint32_t)step) { b->failed = 1; good = false; break; }
+        std::atomic_thread_fence(std::memory_order_acquire);
+        for (int i = 0; i < W * T; ++i) good = good && out[i] == 4.0f * (float)(i + step);   // two layers, each x2
+    }
+    stop = true;
+    worker.join();
+    return good;
+}
 
 static std::map<std::string, FamilyMaker>& reg() { static std::map<std::string, FamilyMaker> r; return r; }
 void register_family(const char* a, FamilyMaker m) { reg()[a] = m; }
@@ -214,7 +324,7 @@ int main() {
     core.t.v.push_back(td);
     for (const CacheSpec& c : needs.caches) { core.pool.specs.push_back(c); core.pool.mem.emplace_back(c.row_bytes * (size_t)c.rows); }
     core.sc.d.resize(needs.scratch_decode[needs.max_window]);
-    core.toks.resize(kMaxWindow); core.logits.resize((size_t)V * needs.max_window);
+    core.toks.resize(kWidestWindow); core.logits.resize((size_t)V * needs.max_window);
     core.sio.args = &core.args; core.sio.tokens = core.toks.data(); core.sio.logits = core.logits.data();
     core.sio.vocab_stride = V; core.sio.logit_rows = needs.max_window;
 
@@ -238,7 +348,38 @@ int main() {
     Draw d3[3]; assert(sampler.draw(core.compute(), core.logits.data(), 3, V, V, sp, nullptr, 0, d3, nullptr).ok());
     fam->accept(0, 3, 2);
     fam->reset(0);
-    std::printf("contract smoke: ok (captures %d, picks %d %d %d, resets %d)\n", core.gr.captures, d3[0].token, d3[1].token,
-                d3[2].token, static_cast<Toy*>(fam.get())->resets);
-    return core.gr.captures == 2 ? 0 : 1;
+    // ---- v2: the check loop on the "device": draft -> window -> accept step -> family accept; host reads the report ----
+    Toy* toy = static_cast<Toy*>(fam.get());
+    ToyDrafter dr; dr.V = V;
+    std::vector<float> dp(kWidestWindow);
+    core.sio.draft_p = dp.data(); core.sio.keep = &core.keep; core.sio.keep_host = &core.keep;
+    core.args.pos0 = 6; core.args.undo = 1; core.toks[0] = 1;
+    int emitted = 0;
+    for (int check = 0; check < 2; ++check) {
+        const int64_t pos_before = core.args.pos0;
+        assert(dr.guess_into(core.sio, 3, core.compute()).ok());
+        const int w = core.args.n_tok;
+        assert(core.gr.run(1, w, core.compute(), [&, w] { return fam->record_decode(w, core.compute()); }, fam->capturable(w)).ok());
+        assert(sampler.keep_on_device(core.compute(), core.sio, w, sp, nullptr, 0).ok());
+        assert(fam->accept_on_device(w, core.compute()).ok());
+        const KeepReport& k = *core.sio.keep_host;      // the only thing the host reads
+        // toy logits: token t predicts itself, so guesses t+1.. are refused: keep 0, emit the anchor's own pick
+        assert(k.n_keep == 0 && k.n_out == 1 && k.tokens[0] == core.toks[0] && core.args.pos0 == pos_before + 1);
+        emitted += k.n_out;
+    }
+    // ---- v2: the trace hook (never captured) ----
+    std::vector<TracePoint> pts; fam->trace_points(pts);
+    std::vector<float> tbuf((size_t)V * kWidestWindow); size_t off0 = 0;
+    core.args.n_tok = 1; core.toks[0] = 3;
+    const int caps_before = core.gr.captures;
+    assert(fam->record_decode_traced(1, core.compute(), tbuf.data(), &off0).ok());
+    assert(pts.size() == 1 && core.gr.captures == caps_before && tbuf[3] == core.logits[3]);
+    // ---- v2: whole layers on the CPU through a relay box ----
+    ToyCpuLayers cl;
+    assert(core.cw.set_layers(&cl).ok());
+    const bool relay_ok = relay_roundtrip(cl);
+    std::printf("contract smoke: ok (captures %d, picks %d %d %d, resets %d, device checks emitted %d, device accepts %d, "
+                "trace points %zu, relay %s)\n", core.gr.captures, d3[0].token, d3[1].token, d3[2].token, toy->resets, emitted,
+                toy->dev_accepts, pts.size(), relay_ok ? "ok" : "FAILED");
+    return core.gr.captures == 3 && relay_ok && toy->dev_accepts == 2 ? 0 : 1;
 }

@@ -11,6 +11,7 @@
 #include <cstdint>
 
 #include "backend.h"
+#include "core.h"
 #include "status.h"
 
 namespace tlm {
@@ -47,6 +48,17 @@ public:
     // Enqueued on s; out and cand are valid after the backend syncs s (one small copy).
     virtual Status draw(StreamH s, const float* logits, int rows, int vocab, int vocab_stride, const SamplerParams& p,
                         const int32_t* history, int history_len, Draw* out, Candidates* cand) = 0;
+
+    // The accept step of a check, on the card: for rows 0 .. n_guess of StepIo::logits pick the model's token (greedy,
+    // or the seeded draw; with sampling, speculative acceptance against StepIo::draft_q), compare with the guesses in
+    // StepIo::tokens[1 ..], count the kept ones, and write: StepIo::keep (the KeepReport: n_keep, the emitted tokens),
+    // StepIo::tokens[0] = the last emitted token (the next anchor) and StepArgs::pos0 += n_out. Reads n_guess and seed
+    // from StepArgs: capturable per width. The host reads only keep_host after the stream's event.
+    virtual Status keep_on_device(StreamH s, const StepIo& io, int width, const SamplerParams& p, const int32_t* history,
+                                  int history_len) {
+        (void)s; (void)io; (void)width; (void)p; (void)history; (void)history_len;
+        return Status::no(Code::NotSupported, "host accept");
+    }
 };
 
 } // namespace tlm

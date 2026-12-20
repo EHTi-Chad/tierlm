@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "backend.h"
+#include "cpu.h"
 #include "gguf.h"
 #include "mailbox.h"
 #include "status.h"
@@ -23,13 +24,15 @@
 
 namespace tlm {
 
+constexpr int kWidestWindow = 16;            // widest decode window (a check of 15 guesses and the token before them)
+
 // ---------------------------------------------------------------------------------------------------------------
 // Model metadata: the GGUF header with the "<arch>." prefix done for the family.
 class ModelInfo {
 public:
-    explicit ModelInfo(const GgufModel& g) : g_(g) { g_.get_str("general.architecture", arch_); }
+    explicit ModelInfo(const GgufIndex& g) : g_(g) { g_.get_str("general.architecture", arch_); }
     const std::string& arch() const { return arch_; }
-    const GgufModel& gguf() const { return g_; }
+    const GgufIndex& gguf() const { return g_; }
     std::string key(const char* suffix) const { return arch_ + "." + suffix; }
     int64_t num(const char* suffix, int64_t def) const { int64_t v; return g_.get_int(key(suffix), v) ? v : def; }
     double real(const char* suffix, double def) const { double v; return g_.get_float(key(suffix), v) ? v : def; }
@@ -42,13 +45,13 @@ public:
         return std::vector<int64_t>((size_t)n, num(suffix, def));
     }
 private:
-    const GgufModel& g_;
+    const GgufIndex& g_;
     std::string arch_;
 };
 
 // ---------------------------------------------------------------------------------------------------------------
 // Per-conversation memory: the context-memory pool. A family declares each piece in FamilyNeeds::caches; the core
-// places it (VRAM, else pinned RAM), grows it with the conversation and copies it for checkpoints, saves and restores.
+// places it (VRAM, else RAM: see CacheHome), grows it with the conversation and copies it for checkpoints, saves and restores.
 // The family never allocates conversation memory itself, so nothing about a conversation is hidden from the core.
 struct CacheSpec {
     enum Kind : uint8_t {
@@ -66,13 +69,23 @@ struct CacheSpec {
     Type type = T_F16;              // what a row holds (F16, F32, Q8_0 ...), for the core's sizes and the page
 };
 
+// Where a cache's rows live this load (placement decides, fixed for the load).
+enum class CacheHome : uint8_t {
+    Vram,           // the family's kernels read and write it on the card
+    Streamed,       // pinned RAM; the core copies the rows a step needs to a VRAM window before the step (today's split
+                    // context memory, kv_stream_), so the family reads it as Vram through `base`
+    Ram,            // RAM only: the card never reads it. Used by a CPU worker: attention on the CPU (LayerHome::GpuCpuAttn,
+                    // a CpuAttnRecipe names it) or a whole CPU layer's caches (LayerHome::Cpu). `base` is null, `host` set.
+};
+
 struct CacheView {
-    void* base = nullptr;           // device address of conversation `seq`'s row 0; stable for the whole load
+    void* base = nullptr;           // device address of conversation `seq`'s row 0; stable for the whole load (null: Ram)
+    void* host = nullptr;           // host address of row 0 (Streamed, Ram), else null
     size_t row_bytes = 0;
     int64_t rows_reserved = 0;      // address space
     int64_t rows_mapped = 0;        // backed now: the core keeps this >= pos + window before calling the family
     void* undo_base = nullptr;      // Fixed with undo > 0: `undo` more copies of row 0, one after the other
-    bool in_vram = true;            // false: pinned RAM (split context memory); the family reads it over the link
+    CacheHome home = CacheHome::Vram;
 };
 
 class ContextPool {
@@ -84,10 +97,10 @@ public:
 };
 
 // ---------------------------------------------------------------------------------------------------------------
-// Experts and their homes. One ExpertLayer per MoE layer. The VRAM part is a slot array; which expert is in which slot
+// Experts and their homes. One ExpertBank per MoE layer. The VRAM part is a slot array; which expert is in which slot
 // is a device array the kernels read (slot_of), so moves and loans change data, never a recorded graph.
 struct ExpertPart {
-    WeightRef vram;                 // ne2 = VRAM slots (own + lendable); slot s at vram.data + s * vram.nb2
+    MatView vram;                 // ne2 = VRAM slots (own + lendable); slot s at vram.data + s * vram.nb2
     const void* ram = nullptr;      // host copy of every expert (null: none in RAM), expert e at ram + e * ram_stride
     size_t ram_stride = 0;
     Type ram_type = T_F32;          // may differ from vram.type (CPU repack)
@@ -105,7 +118,7 @@ struct CpuExpertRecipe {
     const float* bias_gate = nullptr, * bias_up = nullptr, * bias_down = nullptr;   // host, per expert rows (gpt-oss)
 };
 
-struct ExpertLayer {
+struct ExpertBank {
     int layer = -1;
     int n_expert = 0, n_used = 0;
     int x_dim = 0, ff = 0, out_dim = 0;   // input width (latent width for LatentMoE), expert width, output width
@@ -123,7 +136,7 @@ class ExpertTable {
 public:
     virtual ~ExpertTable() = default;
     virtual int n_layers() const = 0;
-    virtual const ExpertLayer* layer(int il) const = 0;          // null: not a MoE layer
+    virtual const ExpertBank* layer(int il) const = 0;          // null: not a MoE layer
     // bind time: how the worker computes this layer's RAM experts
     virtual void set_cpu_recipe(int il, const CpuExpertRecipe& r) = 0;
 };
@@ -149,6 +162,26 @@ struct StepArgs {                             // device; the kernels read it, th
     int32_t want_taps = 0;
     int32_t hot_only = 0;                     // self-drafting: VRAM experts only (today's set_hot_only)
     int32_t loop_passes = 0;                  // looped models drafting with fewer passes (0: all)
+    int32_t n_guess = 0;                      // guesses in this window (rows 1 .. n_guess of tokens); written on the
+                                              // device by a device drafter, else by the core
+    uint64_t seed = 0;                        // sampling seed of the conversation; the draw for row r uses (seed, pos0 + r)
+};
+
+// What a check window kept, written on the card by the accept step (Sampler::keep_on_device) into mapped pinned memory:
+// the only bytes that cross the link per check (16 + 4 a token), instead of a row of logits per guess.
+struct KeepReport {
+    int32_t n_keep = 0;                       // guesses kept, 0 .. n_guess
+    int32_t n_out = 0;                        // tokens emitted: n_keep + 1 (the model's own token after the last kept guess)
+    int32_t stop = 0;                         // 1: an end-of-text token among them (n_out cut after it)
+    uint32_t serial = 0;                      // bumped by each accept step: the host knows the report is this step's
+    int32_t tokens[kWidestWindow] = {};       // the emitted tokens
+};
+
+// A drafter's candidate list for one guess (speculative sampling's q), on the device. Filled only when sampling.
+struct DraftCand {
+    int32_t n = 0;
+    int32_t id[16];
+    float q[16];
 };
 
 struct StepIo {
@@ -161,6 +194,11 @@ struct StepIo {
     int logit_rows = 0;                       // max_window (decode) or 1 (prompt)
     int16_t* picks = nullptr;                 // device [n_tok, n_moe_layers, n_used] or null: what the routers chose
     float* taps = nullptr;                    // device [tap_width, max rows] or null: hidden states for drafters
+    // device-side drafting and accepting (draft.h, sampler.h): a check never round-trips guesses or logits via the host
+    float* draft_p = nullptr;                 // device [kWidestWindow]: the drafter's probability of each guess
+    DraftCand* draft_q = nullptr;             // device [kWidestWindow] or null: candidates per guess (sampling only)
+    KeepReport* keep = nullptr;               // device alias of the mapped report
+    const KeepReport* keep_host = nullptr;    // host address of the same report
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -172,6 +210,10 @@ public:
     // Replays the graph for key, recording it first with `launches` if there is none. Not capturable: runs launches.
     virtual Status run(int kind, int width, StreamH s, const std::function<Status()>& launches, bool capturable) = 0;
     virtual void drop_all() = 0;
+    // Check G (identical graph): a hash of what was recorded for (kind, width): each launch's kernel, grid, block,
+    // shared bytes and argument bytes with device addresses replaced by (allocation, offset), in order. Printed once per
+    // key under TIERLM_GRAPH_HASH=1 as "graph <kind> <width> <16 hex digits>". false: nothing recorded for that key.
+    virtual bool fingerprint(int kind, int width, uint64_t& out) const { (void)kind; (void)width; out = 0; return false; }
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -185,6 +227,7 @@ public:
     virtual StreamH compute() = 0;            // the queue the family enqueues on
     virtual ContextPool& context() = 0;
     virtual ExpertTable& experts() = 0;
+    virtual CpuWork& cpu() = 0;               // layer homes, relay boxes, CPU recipes (cpu.h)
     virtual Scratch& scratch() = 0;
     virtual const StepIo& io() = 0;
     virtual GraphCache& graphs() = 0;

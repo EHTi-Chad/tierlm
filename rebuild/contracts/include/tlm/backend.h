@@ -16,7 +16,9 @@
 
 namespace tlm {
 
-enum class Vendor : uint8_t { Nvidia, Amd, Host };   // Host: the CPU stand-in used by tests (no GPU here)
+enum class Vendor : uint8_t { Nvidia, Amd, Host };   // Host: the CPU stand-in used by the contract tests only. The new
+                                                     // engine always runs on a card (CPU-only mode is dropped, Chad Dec 19);
+                                                     // CPU work is the workers of cpu.h beside a card, never a Backend.
 
 // The kernel tiers of PLAN.md's kernel library. A device supports P always; T and B when its hardware has them.
 enum class Tier : uint8_t { P = 0, T = 1, B = 2 };
@@ -30,7 +32,9 @@ struct DeviceInfo {
     int sms = 0;                    // SMs / CUs
     size_t vram_total = 0, vram_free = 0;
     size_t l2_bytes = 0;
-    Tier best_tier = Tier::P;       // T: mma.sync (sm_80+ NVIDIA; sm_75 has m16n8k8 FP16 only) or WMMA (RDNA3/4)
+    Tier best_tier = Tier::P;       // T: mma.sync on every NVIDIA target or WMMA (RDNA3/4). Turing (sm_75) has FP16
+                                    // m16n8k8 and int8 m8n8k16 (and int4 m8n8k32); sm_80+ adds BF16, m16n8k16 FP16
+                                    // and int8 m16n8k32. B: sm_120 only
     bool vmm = false;               // virtual memory reserve/map (growing context memory, lent experts)
     bool host_mapped_poll = false;  // a kernel may spin on pinned host memory (the RAM-expert mailbox)
     bool pdl = false;               // programmatic dependent launch (sm_90+)

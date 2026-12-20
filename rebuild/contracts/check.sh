@@ -10,10 +10,12 @@ for h in "$here"/include/tlm/*.h; do
     echo "#include \"tlm/$(basename "$h")\"" | "$cxx" -std=c++17 -Wall -Wextra -Werror -fsyntax-only "${inc[@]}" -x c++ -
     echo "ok  $(basename "$h")"
 done
-# mailbox.h is also C (the device side and the worker share it)
+# mailbox.h and relay.h are also C (the device side and the worker share them)
 echo '#include "tlm/mailbox.h"' | gcc -std=c11 -Wall -Werror -fsyntax-only -I "$here/include" -x c -
 echo "ok  mailbox.h as C"
+echo '#include "tlm/relay.h"' | gcc -std=c11 -Wall -Werror -fsyntax-only -I "$here/include" -x c -
+echo "ok  relay.h as C"
 out="$(mktemp -d)"
-"$cxx" -std=c++17 -Wall -Wextra -O1 "${inc[@]}" "$here/tests/contract_smoke.cpp" -o "$out/contract_smoke"
+"$cxx" -std=c++17 -Wall -Wextra -O1 "${inc[@]}" "$here/tests/contract_smoke.cpp" -o "$out/contract_smoke" -pthread
 "$out/contract_smoke"
 rm -rf "$out"

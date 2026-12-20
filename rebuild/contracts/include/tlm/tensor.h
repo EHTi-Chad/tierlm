@@ -66,7 +66,7 @@ struct TensorDesc {
 
 // The view a kernel takes of a 2-D (or per-expert 3-D) weight. Built from TensorDesc by the family at bind time;
 // kernels never see names, homes or files.
-struct WeightRef {
+struct MatView {
     const void* data = nullptr;     // device address
     Type type = T_F32;
     Layout layout = Layout::File;
@@ -75,14 +75,37 @@ struct WeightRef {
     bool valid() const { return data != nullptr && ne0 > 0 && ne1 > 0; }
 };
 
-inline WeightRef weight_ref(const TensorDesc& t) {
-    WeightRef w;
+inline MatView mat_view(const TensorDesc& t) {
+    MatView w;
     w.data = t.dev;
     w.type = t.type;
     w.layout = t.layout;
     w.ne0 = t.ne[0]; w.ne1 = t.ne[1]; w.ne2 = t.ne[2];
     w.nb1 = t.nb[1]; w.nb2 = t.nb[2];
     return w;
+}
+
+// Check P (placement): one line per tensor saying where it lives, in a fixed format, no addresses and no times, so two
+// runs (or the ggml path and the new engine) give byte-identical text for the same placement. Printed for every tensor
+// in file order under TIERLM_PLACEMENT=1, then the summary lines of the existing placement report. Load time is
+// reported beside it, never compared byte for byte.
+inline const char* home_name(Home h) {
+    switch (h) { case Home::Vram: return "vram"; case Home::Ram: return "ram"; case Home::Ssd: return "ssd"; case Home::Split: return "split"; }
+    return "?";
+}
+inline const char* layout_name(Layout l) {
+    switch (l) {
+        case Layout::File: return "file"; case Layout::Q8FromBf16: return "q8_from_bf16"; case Layout::F16FromBf16: return "f16_from_bf16";
+        case Layout::RowInterleave: return "interleave"; case Layout::Fp4Swizzled: return "fp4_swizzled"; case Layout::CpuRepack: return "cpu_repack";
+    }
+    return "?";
+}
+inline std::string placement_line(const TensorDesc& t) {
+    // "place blk.3.ffn_up_exps.weight home=split dev=0 file_type=12 type=12 layout=file bytes=150994944 pinned=0"
+    std::string s = "place " + t.name + " home=" + home_name(t.home) + " dev=" + std::to_string(t.device) +
+                    " file_type=" + std::to_string((int)t.file_type) + " type=" + std::to_string((int)t.type) +
+                    " layout=" + layout_name(t.layout) + " bytes=" + std::to_string(t.bytes) + " pinned=" + (t.pinned ? "1" : "0");
+    return s;
 }
 
 // The core's table of every tensor, by name. Lookups happen at bind time only (not per step).
