@@ -1,4 +1,4 @@
-// Bit-identity guard for kernels that wave 7 extended with options (wgemv_epi, experts, gdn, conv commit): runs them in
+// Bit-identity guard for kernels that wave 7 extended with options (wgemv_epi, experts, gdn, conv commit, attn prep): runs them in
 // host emulation on fixed inputs with every new option at its default and prints an FNV-1a hash of each output. Build it
 // against the headers before and after a change; the two listings must be equal line for line (Makefile: golden-check
 // with GOLDEN_OLD = a tree of the old engine/ headers).
@@ -7,6 +7,7 @@
 #define TLM_HOST_EMU 1
 #include "../glue.h"
 #include "../gdn.cuh"
+#include "../attn.cuh"
 #include "fixtures.h"
 
 #include <cstdio>
@@ -156,6 +157,26 @@ static void g_gdn(int grouped) {
         }
 }
 
+static void g_attn_prep() {
+    const int HD = 256, NH = 4, NKV = 2, NROT = 64, cells = 40;
+    const int64_t hb = kv_row_bytes(KV_F16, HD), cell = hb * NKV;
+    const auto qg = randv((size_t) kWinMax * NH * 2 * HD, 74), kk = randv((size_t) kWinMax * NKV * HD, 75), vv = randv((size_t) kWinMax * NKV * HD, 76);
+    std::vector<float> qn(HD, 1.1f), kn(HD, 0.9f);
+    std::vector<int> pos(kWinMax);
+    for (int c = 0; c < kWinMax; ++c) pos[c] = 9 + c;
+    for (int n : {16, 6}) {
+        std::vector<float> qb((size_t) kWinMax * NH * HD, -7);
+        std::vector<uint8_t> kc((size_t) cells * cell, 0), vc((size_t) cells * cell, 0);
+        AttnPrepArgs a{};
+        a.qg = qg.data(); a.qg_stride = NH * 2 * HD; a.gated = 1; a.kk = kk.data(); a.kk_stride = NKV * HD; a.vv = vv.data(); a.vv_stride = NKV * HD;
+        a.q_norm = qn.data(); a.k_norm = kn.data(); a.k_cache = kc.data(); a.v_cache = vc.data(); a.k_cell = cell; a.v_cell = cell; a.kv_type = KV_F16;
+        a.qbuf = qb.data(); a.qbuf_stride = NH * HD; a.n_head = NH; a.n_kv = NKV; a.hd = HD; a.n_rot = NROT;
+        a.base = 10000.0f; a.fscale = 1.0f; a.mscale = 1.0f; a.eps = 1e-6f; a.pos = pos.data(); a.n_dev = &n;
+        tlm_emu::launch(tlm_emu::dim(NH + NKV, kWinMax), tlm_emu::dim(HD), 0, [&] { k_attn_prep(a); });
+        std::printf("attn_prep n=%-2d %016llx\n", n, (unsigned long long) hv(vc, hv(kc, hv(qb))));
+    }
+}
+
 int main(int argc, char ** argv) {
     const std::string dir = argc > 1 ? argv[1] : "fixtures";
     std::map<std::string, fx::Fixture> fix;
@@ -167,5 +188,6 @@ int main(int argc, char ** argv) {
         if (fix.count(nm)) { g_experts(fix[nm], false); g_experts(fix[nm], true); }
     g_gdn(0);
     g_gdn(1);
+    g_attn_prep();
     return 0;
 }
