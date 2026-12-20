@@ -34,3 +34,7 @@
 - On the first PC run, set check L tolerances to at least 3x the baseline's worst.
 - Q2_0 type id 42 is the fork's number (gguf-py lacks it): confirm against a published file before the engine accepts it.
 - gate.bat does not catch a SUBST drive or junction pointing at C:\tierlm (acceptable; documented).
+
+## Found on Chad's PC (first MSVC build, Dec 19)
+- MSVC has a global ::type_info, so `using namespace tlm;` + `type_info(t)` is ambiguous (C2872). Parity files now call tlm::type_info. After waves 3l/3m merge: rename tlm::type_info to tlm::qtype_info everywhere (engine/quant.h, engine/cpu, engine/kernels, engine/include/tlm/tensor.h) so engine code builds on MSVC.
+- The main CUDA 12.9 build of the split tree (src/model/*) succeeded on Windows.
