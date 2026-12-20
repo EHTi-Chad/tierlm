@@ -6,7 +6,7 @@
 // Every length, count and offset in the file is checked against the file's size before it is used; a damaged or
 // hostile file gives Code::BadFile with the file, the byte position and what was wrong, never a crash.
 //
-// Plain C++17. No ggml, no GPU headers. OS calls only through os_map.h.
+// Plain C++17. No ggml, no GPU headers. OS calls only through src/platform/file_map.h.
 #pragma once
 #include <cstdint>
 #include <memory>
@@ -15,7 +15,7 @@
 #include <vector>
 
 #include "tlm/gguf.h"   // the contract: KvType, GgufTensorInfo, GgufIndex, open_gguf, Status
-#include "os_map.h"
+#include "platform/file_map.h"   // src/platform (OS code lives only there)
 
 namespace tlm {
 

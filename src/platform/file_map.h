@@ -1,8 +1,6 @@
-// tierlm engine core: the one OS service the GGUF reader needs, a whole file mapped read-only.
-//
-// INTEGRATOR NOTE: OS code belongs in src/platform/ (PLAN.md fence). This file and os_map.cpp sit in engine/core/ only
-// because wave 2 line e may not touch src/; move both into src/platform/ (or fold them into its mapped-file service,
-// S9) when the fences go in. Nothing else in engine/core/gguf* calls the OS.
+// src/platform/file_map.h: the one OS service the ggml-free GGUF reader (engine/core/gguf*) needs, a whole file mapped
+// read-only. OS code lives only in src/platform/ (PLAN.md fence); engine/ calls it from here (S9: was
+// engine/core/os_map.h). Halves: file_map_posix.cpp (Linux), file_map_win.cpp (Windows, not compiled in the sandbox).
 #pragma once
 #include <cstdint>
 #include <string>
@@ -16,7 +14,14 @@ public:
     FileMap(const FileMap&) = delete;
     FileMap& operator=(const FileMap&) = delete;
     FileMap(FileMap&& o) noexcept { *this = static_cast<FileMap&&>(o); }
-    FileMap& operator=(FileMap&& o) noexcept;
+    FileMap& operator=(FileMap&& o) noexcept {
+        if (this != &o) {
+            close();
+            data_ = o.data_; size_ = o.size_; file_ = o.file_; mapping_ = o.mapping_; fd_ = o.fd_;
+            o.data_ = nullptr; o.size_ = 0; o.file_ = nullptr; o.mapping_ = nullptr; o.fd_ = -1;
+        }
+        return *this;
+    }
 
     // Maps the whole file read-only. Nothing is read from the drive until a page is touched. An empty file maps to
     // data() == nullptr, size() == 0. On failure returns false and sets `why` (plain words with the OS's reason).

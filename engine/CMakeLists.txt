@@ -12,10 +12,13 @@
 find_package(Threads REQUIRED)
 
 add_library(tlm_engine STATIC
-  core/gguf.cpp core/gguf_types.cpp core/os_map.cpp core/registry.cpp core/tensor_table.cpp
+  core/gguf.cpp core/gguf_types.cpp core/registry.cpp core/tensor_table.cpp
+  ../src/platform/file_map_posix.cpp ../src/platform/file_map_win.cpp   # (OS code: src/platform only, S9)
   cpu/cpu.cpp cpu/kern_scalar.cpp)
 # Public: the contracts and engine/ itself. Never engine/core: its gguf.h would shadow ggml's gguf.h in src/.
 target_include_directories(tlm_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR})
+# src/ for "platform/file_map.h" (engine/core/gguf.h maps files through it)
+target_include_directories(tlm_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 target_link_libraries(tlm_engine PUBLIC Threads::Threads)
 # engine/cpu uses C++20 (std::atomic wait/notify); the public headers stay C++17 for src/.
 set_target_properties(tlm_engine PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)

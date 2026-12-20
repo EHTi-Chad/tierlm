@@ -1,5 +1,5 @@
 # Standalone build of the ggml-free GGUF reader and tools/gguf_diff (wave 2 line e, S10), for tests only.
-# The integrator wires engine/core/gguf*.cpp into the main build; os_map.* moves to src/platform/ then.
+# The integrator wires engine/core/gguf*.cpp into the main build. Its OS code is src/platform/file_map* (S9).
 #
 #   cmake -S engine/core -B build-core -G Ninja && cmake --build build-core -j2
 #   options: -DTLM_SANITIZE=ON (ASan + UBSan)   -DTLM_GGML_DIR=<ggml fork checkout> (gguf_diff --ggml)
@@ -27,8 +27,9 @@ if(TLM_SANITIZE AND NOT MSVC)
   add_link_options(-fsanitize=address,undefined)
 endif()
 
-add_library(tlm_gguf STATIC gguf.cpp gguf_types.cpp os_map.cpp)
-target_include_directories(tlm_gguf PUBLIC "${TLM_CONTRACTS}")
+add_library(tlm_gguf STATIC gguf.cpp gguf_types.cpp
+            "${TLM_ROOT}/src/platform/file_map_posix.cpp" "${TLM_ROOT}/src/platform/file_map_win.cpp")
+target_include_directories(tlm_gguf PUBLIC "${TLM_CONTRACTS}" "${TLM_ROOT}/src" "${TLM_ROOT}/engine")
 
 add_executable(gguf_diff "${TLM_ROOT}/tools/gguf_diff.cpp")
 target_link_libraries(gguf_diff PRIVATE tlm_gguf)
