@@ -242,6 +242,9 @@ def main():
         save()
         return 1
     R["candidates"] = load_candidates(env("CANDIDATES_FILE", os.path.join(REFEREE, "candidates.txt")))
+    if os.environ.get("Q4X", "").upper() == "OFF" and any(c["env"].get("TIERLM_ENGINE") == "2" for c in R["candidates"]):
+        R["problems"].append("This build has no new Qwen4 step (gate.bat's Q4X build failed and it built without it: see the "
+                             "gate-bat log). The TIERLM_ENGINE=2 candidates ran the old engine.")
     say("candidates: " + ", ".join(c["name"] for c in R["candidates"]))
 
     # ---- models and their prompts as token ids ----
