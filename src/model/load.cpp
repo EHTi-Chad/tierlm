@@ -729,10 +729,91 @@ static std::string engine_for(const std::string& device) {
     return n.substr(0, n.find('['));
 }
 
+// S2 (rebuild/contracts/SPLIT_PLAN.md): load_once's state, shared by its sections (one member function each). The
+// members are the locals that more than one section uses, in the order load_once declared them (so they are
+// destroyed in the same order); a section's own locals stay in its function.
+struct Model::LoadState {
+    LoadState(const std::string& path, const LoadOptions& opt)
+        : path(path), opt(opt), m(new Model()), device(opt.device), max_ctx(opt.max_ctx), hp(m->hp_),
+          usage(opt.expert_usage.empty() ? usage_env : opt.expert_usage) {}
+    const std::string& path;
+    const LoadOptions& opt;
+    std::unique_ptr<Model> m;
+    const std::string& device;
+    const int max_ctx;
+    SplitInfo split;
+    struct Source { int part; size_t offset; ggml_tensor* t; };
+    std::vector<Source> sources;
+    gguf_context* g = nullptr;                                     // part 1: the model's settings
+    std::unique_ptr<gguf_context, void (*)(gguf_context*)> g_owner{nullptr, gguf_free};
+    std::set<const ggml_tensor*> bf16_conv;
+    void (*bf16_to_q8)(const ggml_tensor* t, const char* src, char* dst) = nullptr;
+    std::string arch;
+    Hparams& hp;
+    struct MlaDerive { int layer; ggml_tensor *kv = nullptr, *k = nullptr, *v = nullptr; bool k_t = false, v_t = false; ggml_tensor *kb = nullptr, *vb = nullptr; };
+    std::vector<MlaDerive> mla_derive;
+    std::set<const ggml_tensor*> skip_load;                        // in the file but not loaded (rearranged instead)
+    struct InkPack { ggml_tensor* t; std::vector<ggml_tensor*> parts; };
+    std::vector<InkPack> ink_packs;
+    std::vector<std::string> paths;
+    bool opt_mtp = false;
+    bool want_mtp = false;
+    int nl_all = 0;
+    std::function<bool(int)> ring_il;
+    std::function<size_t(int)> layer_mem;
+    bool kv_ram_all = false;
+    std::function<size_t(int)> kv_part;
+    int G = 0;
+    ggml_backend_buffer_type_t cpu_buft = nullptr;
+    std::vector<ggml_backend_buffer_type_t> bufts;
+    size_t igpu_taken = 0;
+    std::vector<ggml_tensor*> on_cpu;
+    std::vector<bool> kv_gpu;
+    std::vector<std::vector<ggml_tensor*>> on_dev;       // per GPU
+    // Hot experts (experts in RAM, one GPU, with usage counts from earlier use): once the attention, router and KV
+    // cache are placed, the VRAM left goes to the most-used individual experts rather than to whole expert layers.
+    // A layer whose chosen experts are only some of its experts is split in two (see Layer::map_hot).
+    struct HotSplit { ggml_tensor *orig, *hot, *cold; };
+    // (bias: the experts' biases, gpt-oss. They are small, so they aren't split: the file's tensor stays in RAM for
+    // the RAM part and a whole copy goes into VRAM for the VRAM part, both looked up with the router's own ids.)
+    struct HotLayer { std::vector<int> ids; std::vector<HotSplit> parts; std::vector<std::pair<ggml_tensor*, ggml_tensor*>> bias;
+                      ggml_tensor *map_hot = nullptr, *map_cold = nullptr, *mask = nullptr;
+                      ggml_tensor *map_hot_g = nullptr, *hot_bias_g = nullptr, *hot_mask_g = nullptr;
+                      bool cold_mapped = false; };
+    std::map<int, HotLayer> hot_layers;
+    int E = 0;
+    std::vector<float> usage_env;                                     // tests: TIERLM_EXPERT_USAGE=<seed> makes up usage counts
+    const std::vector<float>& usage;
+    bool use_hot = false;
+    bool live = false;
+    size_t lend_gran = 0;
+    ggml_backend_buffer_t (*lend_alloc)(int, size_t) = nullptr;
+    int lend_dev = 0;
+    struct LendTh { int layer; ggml_tensor* hot; };
+    std::vector<LendTh> lend_th;                                   // the VRAM parts laid out in the lent region
+    std::map<const ggml_tensor*, LendPart> lend_info;              // ... and where (bind_layer)
+    std::vector<std::vector<int>> hot_ids;
+    std::vector<ggml_tensor*> on_ssd;
+    std::vector<ggml_tensor*> cold_inplace;                 // split layers' RAM parts read from the model file (RAM short)
+    std::set<const ggml_tensor*> ssd_set;
+    size_t copy_total = 0;                                   // bytes copied to the drive now (progress)
+    std::vector<std::ifstream> files;
+    int n_seq = 0;
+    std::vector<ggml_backend_t> backends;
+    int n_backends = 0;
+    bool offload = false;
+    std::vector<ggml_backend_buffer_type_t> sched_bufts;
+
+    void run();          // the rest of load_once, not yet split into sections
+};
+
 std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptions& opt) {
-    std::unique_ptr<Model> m(new Model());
-    const std::string& device = opt.device;
-    const int max_ctx = opt.max_ctx;
+    LoadState st(path, opt);
+    st.run();
+    return std::move(st.m);
+}
+
+void Model::LoadState::run() {
     m->batch_ = opt.batch > 0 ? std::min(opt.batch, 8192) : 256;
 
     // ---- pick the device ----
@@ -797,12 +878,9 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
 
     // ---- read the headers: tensor shapes/types only, no data yet ----
     // A model may be split over several files; part 1 has the settings, every part has some tensors.
-    const SplitInfo split = gguf_split_info(path);
+    split = gguf_split_info(path);
     if (!split.missing.empty())
         throw std::runtime_error("this model has " + std::to_string(split.count) + " parts, but " + split.missing + " is missing");
-    struct Source { int part; size_t offset; ggml_tensor* t; };
-    std::vector<Source> sources;
-    gguf_context* g = nullptr;                                     // part 1: the model's settings
     {
         std::vector<gguf_context*> gs;
         std::vector<ggml_context*> cs;
@@ -832,10 +910,9 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         cleanup();
     }
     // From here the settings file is freed however loading ends (an error anywhere below throws).
-    std::unique_ptr<gguf_context, void (*)(gguf_context*)> g_owner(g, gguf_free);
+    g_owner.reset(g);
     // (engine, see LoadOptions::bf16_q8) BF16 matrices of the plain products as Q8_0 from here on: their size, where
     // they go and what reads them all see Q8_0; the file's BF16 bytes are turned into it as they're read (bf16_conv).
-    std::set<const ggml_tensor*> bf16_conv;
     {
         const char* e = std::getenv("TIERLM_BF16_Q8");
         const bool want = e ? std::strcmp(e, "0") != 0 : opt.bf16_q8;
@@ -871,7 +948,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
             std::fprintf(stderr, "weights: %zu BF16 matrices read as Q8_0 (%.2f GB less to read each word; bf16_q8)\n", bf16_conv.size(), saved / 1e9);
     }
     // a converted tensor's file bytes (BF16) into dst as Q8_0, rows spread over a few threads
-    auto bf16_to_q8 = [](const ggml_tensor* t, const char* src, char* dst) {
+    bf16_to_q8 = [](const ggml_tensor* t, const char* src, char* dst) {
         const int64_t n0 = t->ne[0], n1 = t->ne[1];
         const int nt = (int)std::max<int64_t>(1, std::min<int64_t>(8, n1 / 64));
         std::vector<std::thread> th;
@@ -914,7 +991,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         return id < 0 ? def : (float)gg::num_val(g, id);
     };
 
-    const std::string arch = str("general.architecture");
+    arch = str("general.architecture");
     if (!arch_supported(arch)) throw std::runtime_error("the " + arch + " architecture is not supported yet");
     // PrismML's Bonsai 2: weights stored rotated (a Hadamard transform, declared under prism.hadamard.*). Without the
     // matching transform on the way in, the model loads and writes gibberish, so it is refused until tierlm has it.
@@ -923,7 +1000,6 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
            
             throw std::runtime_error("Bonsai 2 (ternary weights stored in a rotated form) is not supported yet");
         }
-    Hparams& hp = m->hp_;
     hp.arch          = arch;
     hp.n_layer       = u32(arch + ".block_count", true);
     hp.n_embd        = u32(arch + ".embedding_length", true);
@@ -1210,15 +1286,10 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     // n_head*(nope+v_dim)], as Hugging Face has it), or attn_k_b and attn_v_b, either already in the layout used here
     // or transposed. Sizes come from the tensors themselves, which can't disagree with the data; whatever isn't in
     // the layout used here is rearranged once at load (mla_derive below).
-    struct MlaDerive { int layer; ggml_tensor *kv = nullptr, *k = nullptr, *v = nullptr; bool k_t = false, v_t = false; ggml_tensor *kb = nullptr, *vb = nullptr; };
-    std::vector<MlaDerive> mla_derive;
-    std::set<const ggml_tensor*> skip_load;                        // in the file but not loaded (rearranged instead)
     // Inkling 2 (lean): weights that read the same input, or that are applied together, packed into one tensor at load,
     // so one GPU step does what several did (a token is thousands of small steps: see ink_layers). Only parts of one
     // type and row length; their bytes one after the other, as in the file. The parts aren't loaded: from then on they
     // are views of the pack (bound below), so nothing is stored twice.
-    struct InkPack { ggml_tensor* t; std::vector<ggml_tensor*> parts; };
-    std::vector<InkPack> ink_packs;
     if (hp.ink && std::getenv("TIERLM_INK_PLAIN") == nullptr && std::getenv("TIERLM_INK_NOPACK") == nullptr) {
         auto get = [&](const std::string& n) { return ggml_get_tensor(m->wctx_, n.c_str()); };
         // parts: each [ne0, rows] (or [ne0]); slices > 1: a 3-d pack of that many equal slices
@@ -1590,7 +1661,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     // block in their own types, the file is Q8_0); otherwise the built-in one stays. A built-in tensor of another type
     // is renamed and not loaded, and the file's takes its name.
     // TIERLM_MTP_FILE=0: the built-in one always, and a separate file only beside the model, as before.
-    std::vector<std::string> paths = split.paths;
+    paths = split.paths;
     // A DFlash drafter (0.9.11): when one suits this model, it's used instead of the MTP draft block (which then
     // isn't loaded: Qwen4's is 2 GB). Its tensors join the model's as "dflash." + their names, read from the
     // safetensors file as they are (BF16), and placed like the model's own small tensors (VRAM first); the selector's
@@ -1648,7 +1719,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
             }
         }
     }
-    const bool opt_mtp = opt.mtp && !use_dflash;
+    opt_mtp = opt.mtp && !use_dflash;
     static const bool mtp_file_on = !(std::getenv("TIERLM_MTP_FILE") && !std::strcmp(std::getenv("TIERLM_MTP_FILE"), "0"));
     const bool built_in = ggml_get_tensor(m->wctx_, ("blk." + std::to_string(hp.n_layer) + ".nextn.eh_proj.weight").c_str()) != nullptr;
     if (opt_mtp && (!built_in || mtp_file_on)) {
@@ -1728,9 +1799,9 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         }
     }
     // Layers to load: the model's, plus the MTP draft block (stored as layer n_layer) when speculating.
-    const bool want_mtp = opt_mtp && hp.n_nextn > 0 &&
+    want_mtp = opt_mtp && hp.n_nextn > 0 &&
                           ggml_get_tensor(m->wctx_, ("blk." + std::to_string(hp.n_layer) + ".nextn.eh_proj.weight").c_str());
-    const int nl_all = hp.n_layer + (want_mtp ? 1 : 0);
+    nl_all = hp.n_layer + (want_mtp ? 1 : 0);
     if (opt.experts_used > 0 && hp.n_expert > 0) hp.n_expert_used = std::min(opt.experts_used, hp.n_expert);
 
     // ---- tier loader: decide where each weight lives, VRAM first, then system RAM ----
@@ -1783,11 +1854,11 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         if (hp.n_swa > 0 && !hp.mla && !hp.dsv4 && !off && (force || (int64_t)R * nseq < m->max_ctx_)) m->swa_R_ = R;
         if (m->swa_R_) std::fprintf(stderr, "sliding-window layers: a ring of %d tokens per conversation instead of the whole context\n", R);
     }
-    auto ring_il = [&](int il) {
+    ring_il = [&](int il) {
         return m->swa_R_ > 0 && il < hp.n_layer && hp.is_swa(il) && !(hp.qsa_budget > 0 && il < (int)hp.qsa_ratio.size() && hp.qsa_ratio[il] > 0);
     };
     // Conversation memory per layer: a KV cache for attention layers, a small fixed-size state for DeltaNet layers.
-    auto layer_mem = [&](int il) -> size_t {
+    layer_mem = [&](int il) -> size_t {
         if (hp.is_recurrent(il))                                    // (a loop's layers: once a pass)
             return ((size_t)(hp.ssm_conv - 1) * hp.ssm_conv_dim() + (size_t)hp.ssm_mem_elems()) * 4 *
                    (size_t)std::max(1, opt.parallel) * (hp.looped() && il >= hp.loop_lo && il < hp.loop_hi ? (size_t)hp.loop_passes : 1);
@@ -1820,7 +1891,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     // holds weights instead: a model that only just misses the card (Qwen3.8-27B Q8_0, 29 GB, an RTX 5090) fits whole.
     // One GPU, plain attention layers (not MLA, DeepSeek V4, QSA or Inkling 2); running memories stay with their layer.
     const bool kv_plain = (int)m->gpus_.size() == 1 && !hp.mla && !hp.dsv4 && !hp.ink && hp.qsa_budget <= 0;
-    bool kv_ram_all = [&] { const char* e = std::getenv("TIERLM_KV_RAM"); return e && !std::strcmp(e, "1"); }() && kv_plain;
+    kv_ram_all = [&] { const char* e = std::getenv("TIERLM_KV_RAM"); return e && !std::strcmp(e, "1"); }() && kv_plain;
     // Split context memory (0.9.8): a dense model whose layers all fit on the card without their keys and values, but
     // not with them: every layer on the card, as many layers' keys and values beside them as still fit, the rest in
     // pinned RAM, copied to the card for each step (see kv_stream_). Short chats then run with every layer on the card,
@@ -1835,7 +1906,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     // measures now) or 2 (off: whole layers measured faster on this PC).
     const bool kv_split_on = kv_split_env == 1 || (kv_split_env == -1 && opt.kv_split == 1);
     const bool kv_split_want = kv_plain && (kv_split_env == 1 || (kv_split_env == -1 && (opt.kv_split == -1 || opt.kv_split == 1) && kv_split_cuda));
-    auto kv_part = [&](int il) -> size_t {                          // the keys and values in layer_mem(il)
+    kv_part = [&](int il) -> size_t {                          // the keys and values in layer_mem(il)
         if (!kv_ram_all || hp.is_recurrent(il) || hp.block_kind(il) == Hparams::kFfn) return 0;
         if (il < hp.n_layer && hp.kv_src(il) >= 0) return 0;
         const int64_t width = il < hp.n_layer ? (int64_t)hp.hd_at(il) * hp.kvh_at(il) : (int64_t)hp.head_dim * hp.n_head_kv;
@@ -1848,17 +1919,16 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     size_t kv_need = 0, kv_ram_bytes = 0;
     for (int il = 0; il < nl_all; ++il) { kv_need += card_mem(il); kv_ram_bytes += kv_part(il); }
     const bool tied = ggml_get_tensor(m->wctx_, "output.weight") == nullptr;
-    const int G = (int)m->gpus_.size();                  // GPUs in use (0: CPU only)
+    G = (int)m->gpus_.size();                  // GPUs in use (0: CPU only)
     ggml_backend_buffer_type_t gpu_buft = G ? ggml_backend_get_default_buffer_type(m->main_) : nullptr;
-    ggml_backend_buffer_type_t cpu_buft = cpu_buffer_type();
-    std::vector<ggml_backend_buffer_type_t> bufts(G);
+    cpu_buft = cpu_buffer_type();
+    bufts = std::vector<ggml_backend_buffer_type_t>(G);
     std::vector<size_t> budgets(G, 0);                     // VRAM each GPU can give to weights and the KV cache
     // Integrated graphics (Intel Arc / Iris in a laptop, AMD Radeon in an APU) have no memory of their own: their
     // "VRAM" is borrowed from system RAM, and the driver reports up to about half of RAM as available. Counting that
     // as VRAM and then giving the rest of the model the same RAM again overcommitted memory (a laptop with Intel Arc
     // graphics locked up). So an integrated GPU gets at most 40% of the RAM that's free, and what it takes comes off
     // the RAM budget below.
-    size_t igpu_taken = 0;
     {
         std::vector<size_t> forced;                        // tests: TIERLM_VRAM_BYTES=n[,n...] per GPU
         if (const char* e = std::getenv("TIERLM_VRAM_BYTES")) {
@@ -1944,38 +2014,22 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         if (a.prio != b.prio) return a.prio < b.prio;
         return a.prio == 2 ? a.layer > b.layer : a.layer < b.layer;
     });
-    std::vector<ggml_tensor*> on_gpu, on_cpu;
-    std::vector<bool> kv_gpu(nl_all, false);
-    std::vector<std::vector<ggml_tensor*>> on_dev(G);       // per GPU
+    std::vector<ggml_tensor*> on_gpu;
+    kv_gpu = std::vector<bool>(nl_all, false);
+    on_dev = std::vector<std::vector<ggml_tensor*>>(G);
     std::vector<int> ldev(nl_all, -1);                      // per layer: the GPU holding its KV cache, or -1
-    // Hot experts (experts in RAM, one GPU, with usage counts from earlier use): once the attention, router and KV
-    // cache are placed, the VRAM left goes to the most-used individual experts rather than to whole expert layers.
-    // A layer whose chosen experts are only some of its experts is split in two (see Layer::map_hot).
-    struct HotSplit { ggml_tensor *orig, *hot, *cold; };
-    // (bias: the experts' biases, gpt-oss. They are small, so they aren't split: the file's tensor stays in RAM for
-    // the RAM part and a whole copy goes into VRAM for the VRAM part, both looked up with the router's own ids.)
-    struct HotLayer { std::vector<int> ids; std::vector<HotSplit> parts; std::vector<std::pair<ggml_tensor*, ggml_tensor*>> bias;
-                      ggml_tensor *map_hot = nullptr, *map_cold = nullptr, *mask = nullptr;
-                      ggml_tensor *map_hot_g = nullptr, *hot_bias_g = nullptr, *hot_mask_g = nullptr;
-                      bool cold_mapped = false; };
-    std::map<int, HotLayer> hot_layers;
-    const int E = hp.n_expert;
-    std::vector<float> usage_env;                                     // tests: TIERLM_EXPERT_USAGE=<seed> makes up usage counts
+    E = hp.n_expert;
     if (const char* e = std::getenv("TIERLM_EXPERT_USAGE"); e && opt.expert_usage.empty() && hp.is_moe()) {
         uint32_t x = (uint32_t)std::strtoul(e, nullptr, 10) * 2654435761u + 1;
         usage_env.resize((size_t)hp.n_layer * E);
         for (auto& u : usage_env) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; u = (float)(x % 1000) * (x % 3 == 0 ? 0.0f : 1.0f); }
     }
-    const std::vector<float>& usage = opt.expert_usage.empty() ? usage_env : opt.expert_usage;
     hp.expert_bias = ggml_get_tensor(m->wctx_, "blk.0.ffn_down_exps.bias") != nullptr;
     auto is_bias = [](const ggml_tensor* t) { const std::string nm = ggml_get_name(t); return nm.size() > 5 && nm.compare(nm.size() - 5, 5, ".bias") == 0; };
     // (Not yet for Nemotron, whose blocks have different numbers of experts: whole expert layers there.)
-    const bool use_hot = G == 1 && !by_layer && hp.is_moe() && !hp.mamba && usage.size() == (size_t)hp.n_layer * E;
-    bool live = use_hot && (opt.live_hot || std::getenv("TIERLM_LIVE_EXPERTS"));
+    use_hot = G == 1 && !by_layer && hp.is_moe() && !hp.mamba && usage.size() == (size_t)hp.n_layer * E;
+    live = use_hot && (opt.live_hot || std::getenv("TIERLM_LIVE_EXPERTS"));
     // (0.9.13) VRAM lent to experts (see Model::lend_): live layers on one CUDA card with virtual memory management
-    size_t lend_gran = 0;
-    ggml_backend_buffer_t (*lend_alloc)(int, size_t) = nullptr;
-    int lend_dev = 0;
     {
         const char* le = std::getenv("TIERLM_LEND_VRAM");
         const bool want = le ? std::strcmp(le, "0") != 0 : opt.lend_vram;
@@ -1997,10 +2051,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
             if (!lend_gran) std::fprintf(stderr, "VRAM lent to experts: not available on this card's engine (no virtual memory management)\n");
         }
     }
-    struct LendTh { int layer; ggml_tensor* hot; };
-    std::vector<LendTh> lend_th;                                   // the VRAM parts laid out in the lent region
-    std::map<const ggml_tensor*, LendPart> lend_info;              // ... and where (bind_layer)
-    std::vector<std::vector<int>> hot_ids(hp.n_layer);
+    hot_ids = std::vector<std::vector<int>>(hp.n_layer);
     bool hot_decided = false;
     auto choose_hot = [&]() {
         std::vector<size_t> per(hp.n_layer, 0);                      // VRAM per expert, per layer
@@ -2252,8 +2303,6 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     // recently read ones in spare RAM), then, for models without experts or still too big, the first layers. A layer
     // whose experts are split for the hot-expert placement keeps its RAM part in RAM (that part isn't laid out as
     // in the file). TIERLM_SSD_LAYERS=n (tests): exactly n groups go to the drive, whatever fits.
-    std::vector<ggml_tensor*> on_ssd;
-    std::vector<ggml_tensor*> cold_inplace;                 // split layers' RAM parts read from the model file (RAM short)
     {
         std::map<const ggml_tensor*, const Source*> src_of;
         for (const Source& s : sources) src_of[s.t] = &s;
@@ -2576,8 +2625,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     m->place_.repacked = (int)on_repack.size();
     // The SSD tier's weights: mapped from the model's own file where it is (ssd_dir empty), or from tierlm's copy of
     // just those weights in ssd_dir (written now if it isn't there or doesn't match this model).
-    std::set<const ggml_tensor*> ssd_set(on_ssd.begin(), on_ssd.end());
-    size_t copy_total = 0;                                   // bytes copied to the drive now (progress)
+    ssd_set = std::set<const ggml_tensor*>(on_ssd.begin(), on_ssd.end());
     if (!on_ssd.empty()) {
         std::map<const ggml_tensor*, const Source*> src_of;
         for (const Source& s : sources) src_of[s.t] = &s;
@@ -2763,7 +2811,6 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         }
     }
     // ---- stream every tensor's data from its file into wherever the tier loader put it ----
-    std::vector<std::ifstream> files;
     for (const auto& p : paths) {
         files.emplace_back(std::filesystem::u8path(p), std::ios::binary);   // UTF-8 path, also on Windows
         if (!files.back()) throw std::runtime_error("cannot open " + p);
@@ -3594,7 +3641,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     }
 
     // ---- KV cache on the same device, in f16: half the size and memory traffic of f32 ----
-    const int n_seq = std::max(1, opt.parallel);
+    n_seq = std::max(1, opt.parallel);
     m->kv_bufts_.assign(bufts.begin(), bufts.end());
     m->kv_bufts_.push_back(cpu_buft);
     // TIERLM_KV_STREAM=1 (0.9.8 test, with TIERLM_KV_RAM=1): the keys and values in RAM are copied to the card for each
@@ -3633,9 +3680,9 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     if (ggml_is_quantized((ggml_type)m->kv_t_)) m->flash_attn_ = true;               // only flash attention reads a quantized cache
 
     // ---- scheduler: runs each op on the device, falling back to the CPU where needed ----
-    std::vector<ggml_backend_t> backends(m->gpus_.begin(), m->gpus_.end());
+    backends = std::vector<ggml_backend_t>(m->gpus_.begin(), m->gpus_.end());
     backends.push_back(m->cpu_);
-    const int n_backends = (int)backends.size();
+    n_backends = (int)backends.size();
     // The weights in system RAM stay there (see keep_in_ram): not the SSD tier's or other file-mapped parts.
     {
         std::vector<std::pair<const void*, size_t>> ranges;
@@ -3653,14 +3700,13 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     }
     // With weights split between VRAM and RAM, let the scheduler copy RAM weights to the GPU for big
     // batches (reading a long prompt), where that beats computing them on the CPU.
-    const bool offload = m->main_ != m->cpu_ && (m->place_.cpu_weights > 0 || !m->place_.kv_on_gpu);
+    offload = m->main_ != m->cpu_ && (m->place_.cpu_weights > 0 || !m->place_.kv_on_gpu);
     // Layer split: pin each layer's ops to its device (RAM layers to the CPU; with several GPUs, each layer to its
     // GPU too, so ops without weights don't wander to another card).
     m->pin_layers_ = m->main_ != m->cpu_ && m->place_.mode == "layers" && (m->place_.kv_gpu_layers < hp.n_layer || G > 1);
     // The CPU's working memory in pinned (page-locked) host memory from the first GPU's engine, when that's CUDA:
     // the GPU-to-CPU and CPU-to-GPU copies of each split layer's numbers (two per layer per word) then skip
     // the driver's staging copy. TIERLM_PINNED=0 uses plain memory, =1 pinned with any GPU engine that offers it.
-    std::vector<ggml_backend_buffer_type_t> sched_bufts;
     for (ggml_backend_t b : backends) sched_bufts.push_back(ggml_backend_get_default_buffer_type(b));
     {
         const char* e = std::getenv("TIERLM_PINNED");
@@ -3817,7 +3863,6 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
         if (const char* e = std::getenv("TIERLM_MTP_STEP")) m->mtpk_w_ = std::clamp(std::atoi(e), 1, 9);   // (tests)
         make(m->mtpk_, m->mtpk_w_);
     }
-    return m;
 }
 
 } // namespace tierlm
