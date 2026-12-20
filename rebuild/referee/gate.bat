@@ -118,9 +118,10 @@ call :say No bundle at %BUNDLE%: building %SRC% as it is
 :src_sub
 git -C "%SRC%" submodule init >>"%LOG%" 2>&1
 if exist "%MAIN_CLONE%\.git\modules\third_party\ggml" git -C "%SRC%" config submodule.third_party/ggml.url "%MAIN_CLONE%/.git/modules/third_party/ggml"
-git -C "%SRC%" submodule update >>"%LOG%" 2>&1 && goto src_done
+git -C "%SRC%" -c protocol.file.allow=always submodule update >>"%LOG%" 2>&1 && goto src_done
 call :say The ggml commit is not in %MAIN_CLONE%: fetching it from GitHub
-git -C "%SRC%\third_party\ggml" fetch https://github.com/EHTi-Chad/ggml.git >>"%LOG%" 2>&1
+git -C "%SRC%" config submodule.third_party/ggml.url https://github.com/EHTi-Chad/ggml.git
+if exist "%SRC%\.git\modules\third_party\ggml" git --git-dir="%SRC%\.git\modules\third_party\ggml" remote set-url origin https://github.com/EHTi-Chad/ggml.git >>"%LOG%" 2>&1
 git -C "%SRC%" submodule update >>"%LOG%" 2>&1 || goto sub_fail
 :src_done
 git -C "%SRC%" log -1 --oneline
