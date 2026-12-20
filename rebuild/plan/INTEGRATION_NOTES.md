@@ -115,3 +115,10 @@
 - Not wired: q35_hook.patch (applies cleanly) and CMAKE_CHANGES.md; integrate after the Qwen4 step has run on a GPU.
 - KERNELS_NEEDED.md: 11 library gaps (shared embedding/step-args kernels, dense SwiGLU epilogue, mixed-type shared expert, qwen3next ssm_ba launches, M-RoPE for images).
 - The engine must refuse CPU-repacked ggml weights (gave NaN in emulation); the hook now does. MTP draft step still on ggml.
+
+## 2026-12-20 afternoon merges
+- w6-loader, w7-gemma4, w7-gptoss (e30878e), w7-app (6eadb13), w7-kgaps merged into rebuild.
+- Family Makefiles (gemma4, qwen35, gptoss) now build src/platform/file_map_posix.cpp and add -I src. Their emulator tests compile and got into the MoE stage before a 400 s timeout on a loaded box (load ~10); rerun when quiet.
+- rebuild/web/engine_setting.patch applied to src/ (c0c8320). CPU server rebuild timed out under load; not yet confirmed. CUDA half untested.
+- w7-kgaps: 14 T-tier kernels re-allocated on sm_120; NVFP4 window product went 0 -> 8 B spill. Measure Y1 before and after on the 5090; revert __launch_bounds__ there if it costs speed.
+- Preview stays on the code that ran this morning (bundle 2cd824f), not these merges.
