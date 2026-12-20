@@ -22,6 +22,12 @@ set "SRC=C:\dev\tierlm-rebuild"
 set "MAIN_CLONE=C:\dev\tierlm"
 set "CUDA_VER=12.8"
 set "CUDA_ROOT=C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v%CUDA_VER%"
+rem  If the chosen toolkit is missing but 12.9 is installed, build with 12.9 and say so in the log.
+if not exist "%CUDA_ROOT%\bin\nvcc.exe" if exist "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9\bin\nvcc.exe" (
+  echo CUDA %CUDA_VER% not installed: building with CUDA 12.9 instead.
+  set "CUDA_VER=12.9"
+  set "CUDA_ROOT=C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9"
+)
 set "CUDA_ARCHS=120"
 set "PY=C:\dev\tierlm-oracle\Scripts\python.exe"
 
@@ -31,8 +37,8 @@ rem    MODEL_NVFP4  Qwen4-35B-A3B NVFP4 from NVIDIA            (Y1, Y2)
 rem    MODEL_Q4KXL  Qwen4-35B-A3B UD-Q4_K_XL from Unsloth      (Y3, Y4); a split model: its -00001-of- file
 rem  A draft (mtp) or DFlash file is found beside the model the way tierlm-server finds it.
 set "MODELS_ROOT=G:\Models"
-set "MODEL_NVFP4=G:\Models\nvidia\FILL_IN\FILL_IN.gguf"
-set "MODEL_Q4KXL=G:\Models\unsloth\FILL_IN\FILL_IN.gguf"
+set "MODEL_NVFP4=G:\Models\nvidia\Qwen4-35B-A3B-NVFP4\nvidia-Qwen4-35B.NVFP4.gguf"
+set "MODEL_Q4KXL=G:\Models\unsloth\Qwen4-35B-A3B\UD-Q4_K_XL\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
 
 rem  What to run
 rem    YARDSTICKS    any of Y1 Y2 Y3 Y4
