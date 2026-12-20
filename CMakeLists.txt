@@ -88,6 +88,14 @@ endif()
 # engine in this build: Linux, or scripts\build-rocm-engine.bat on Windows); a build with neither leaves it out.
 option(TIERLM_Q4X_ENGINE "Build the new ggml-free Qwen4 step (TIERLM_ENGINE=2 at run time)" OFF)
 if(TIERLM_Q4X_ENGINE AND TIERLM_CUDA)
+  # Every target from here on (the tools link tlm_qwen4exp through tierlm_core) must use the same CUDA runtime as
+  # ggml-cuda: the shared cudart64_12.dll unless GGML_STATIC. CMake's default is the static runtime, and mixing the two
+  # fails to link on Windows (LNK2005, the 5090 on Dec 20). Set before enable_language so the tools pick it up.
+  if(GGML_STATIC)
+    set(CMAKE_CUDA_RUNTIME_LIBRARY Static)
+  else()
+    set(CMAKE_CUDA_RUNTIME_LIBRARY Shared)
+  endif()
   enable_language(CUDA)
   add_library(tlm_qwen4exp STATIC engine/families/qwen4exp/q4x_engine.cu engine/families/qwen4exp/family.cpp)
   target_include_directories(tlm_qwen4exp PUBLIC engine engine/include)
