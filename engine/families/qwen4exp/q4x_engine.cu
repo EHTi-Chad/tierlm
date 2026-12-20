@@ -1448,7 +1448,10 @@ public:
         int tp = 0;
         for (int li = 0; li < m.n_layer; ++li)
             if (!layer(li, m.layers[li], W, tr, tp, undo_mode)) return false;
-        if (undo_mode && !commits(W, false)) return false;
+        // (family mode: the core's n_keep in device memory. Standalone undo steps always carry n_keep 0 (accept() or the
+        // check's own accept step advances the state), so the replay here would read and rewrite every DeltaNet memory
+        // unchanged: skipped)
+        if (undo_mode && family && !commits(W, false)) return false;
         // ---- the last mixer and the head ----
         if (o.want_hidden) copy(hid, X, (size_t) W * HC * E * 4, D2D);   // (MTP's input: the copies before the last mixer)
         if (!mixer(m.out, false, W, "last mixer")) return false;
