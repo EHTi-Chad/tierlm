@@ -1,4 +1,5 @@
-"""Check L: the token engine against ggml's graph, layer by layer, on decode steps (TRACE_FORMAT.md).
+"""Check L: the token engine against ggml's graph, layer by layer, on decode steps. Line format: CHECK_LINES.md "L"
+(read by check_lines.py); how the referee runs it: TRACE_FORMAT.md.
 
 Two runs of `tierlm-logits --step` over the same ids (the Y1 prompt and the first LAYER_STEPS tokens of the reference
 reply), one token a call, so every traced vector belongs to one known position:
@@ -21,6 +22,7 @@ import os
 import shutil
 import struct
 
+import check_lines
 from tools import parse_floats, parse_step_traces
 
 SIDES = {"ggml": {"TIERLM_TRACE": 1, "TIERLM_ENGINE": 0}, "engine": {"TIERLM_ENGINE_TRACE": 1}}
@@ -48,7 +50,7 @@ def capture(tools, model, env, ids_path, workdir, tag, side, pos_list):
     r = tools.call("logits", [model, "--step", "@" + ids_path], e)
     lines = [l for _, l in r.stderr]
     out = {"ok": r.rc == 0, "side": side, "steps": parse_step_traces(lines), "final": parse_floats(r.stdout), "dump": dump,
-           "notes": sorted({l for l in lines if l.startswith(ENGINE_NOTES)})[:6]}
+           "notes": sorted({l for l in lines if l.startswith(ENGINE_NOTES)})[:6], "format_errors": check_lines.trace_errors(lines)[:8]}
     if r.rc != 0:
         out["why"] = "exit %s: %s" % (r.rc, r.stderr_text()[-300:])
     return out
@@ -66,7 +68,7 @@ def save(ref_dir, cap):
     if os.path.isdir(cap["dump"]):
         shutil.copytree(cap["dump"], os.path.join(d, "vectors"))
     with open(os.path.join(d, "meta.json"), "w", encoding="utf-8") as f:
-        json.dump({"side": cap["side"], "notes": cap["notes"]}, f)
+        json.dump({"side": cap["side"], "notes": cap["notes"], "format_errors": cap.get("format_errors", [])}, f)
 
 
 def load(ref_dir):
@@ -77,12 +79,18 @@ def load(ref_dir):
         steps = {int(p): {n: tuple(v) for n, v in names.items()} for p, names in json.load(f).items()}
     with gzip.open(os.path.join(d, "final.txt.gz"), "rt", encoding="ascii") as f:
         final = parse_floats(f.read())
-    return {"ok": True, "side": "ggml", "steps": steps, "final": final, "dump": os.path.join(d, "vectors"), "notes": []}
+    with open(os.path.join(d, "meta.json"), encoding="utf-8") as f:
+        meta = json.load(f)
+    return {"ok": True, "side": "ggml", "steps": steps, "final": final, "dump": os.path.join(d, "vectors"), "notes": [],
+            "format_errors": meta.get("format_errors", [])}
 
 
 def read_vector(dump, pos, name):
-    p = os.path.join(dump, "p%d" % pos, name + ".f32")
-    if not os.path.isfile(p):
+    for n in check_lines.trace_file_names(name):
+        p = os.path.join(dump, "p%d" % pos, n + ".f32")
+        if os.path.isfile(p):
+            break
+    else:
         return None
     with open(p, "rb") as f:
         b = f.read()
@@ -133,6 +141,9 @@ def compare(ggml, eng, tol):
         return {"pass": True, "skipped": True, "why": "no ggml-side trace in the reference (this build's TIERLM_TRACE printed nothing)"}
     if not eng.get("ok"):
         return {"pass": False, "why": "the engine-side run failed: " + eng.get("why", "")}
+    ferr = [("ggml: " + e) for e in ggml.get("format_errors", [])] + [("engine: " + e) for e in eng.get("format_errors", [])]
+    if ferr:
+        return {"pass": False, "why": "%d trace lines not in CHECK_LINES.md's L format: %s" % (len(ferr), ferr[0]), "format_errors": ferr[:8]}
     if not eng.get("steps"):
         return {"pass": True, "skipped": True, "why": "the engine printed no trace%s" % (
             " (" + "; ".join(eng["notes"]) + ")" if eng.get("notes") else ": the token engine did not run, or has no TIERLM_ENGINE_TRACE")}
@@ -170,7 +181,9 @@ def compare(ggml, eng, tol):
            "positions": len(set(ggml["steps"]) & set(eng["steps"])), "missing_positions": missing_pos[:12],
            "level": "summary only" if not n_full else ("whole vectors" if not n_sum else "whole vectors at %d positions, summaries elsewhere" % len(
                [p for p in set(ggml["steps"]) & set(eng["steps"]) if os.path.isdir(os.path.join(ggml["dump"], "p%d" % p))])),
-           "notes": eng.get("notes", [])}
+           "notes": eng.get("notes", []),
+           "missing_min_names": {"ggml": check_lines.missing_min_names(ggml["steps"])[:12],
+                                 "engine": check_lines.missing_min_names(eng["steps"])[:12]}}
     why = []
     if n_full + n_sum == 0:
         why.append("no traced result in common")

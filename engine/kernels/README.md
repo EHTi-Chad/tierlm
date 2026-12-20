@@ -1,4 +1,4 @@
-# engine/kernels: kernel library, tier P start (wave 2, line c)
+# engine/kernels: kernel library, tiers P and T (wave 2 line c; wave 3 line m: Qwen4's window kernels)
 
 | File | What |
 |---|---|
@@ -7,10 +7,21 @@
 | ../gpu.h | CUDA/HIP from one source: runtime names, wave size guard, shuffles/reductions, byte select, PDL, cp.async, bulk copies (sm_90+), one int8 tile MMA (mma.sync sm_75/sm_80+, WMMA gfx11/gfx12) |
 | iq_grids.h | IQ code books, 16 bits a row (generated: tools/gen_iq_grids.py) |
 | wgemv.cuh | P-tier window product: 1-16 token columns x one weight matrix, any format, 8-bit activations; host-emulated build |
-| tests/ | fixtures, CPU parity of all formats, host-emulated window parity, compile check, HIP shim |
+| kemu.h | host emulation of whole kernels: a fiber per GPU thread, warp/block barriers, shuffles in the GPU's order |
+| kcommon.cuh | shared pieces: shared-memory spelling, silu/sigmoid/softplus, block sums, `a8_put`, f16 / q8_0 context-memory stores, `WLane<T, GW>` (per-lane window product for GW-lane groups, unit ranges, per-token offsets), `lane_pick` |
+| wgemv_epi.cuh | K4: up to 4 matrices of one format on one input, epilogues store / silu / 2 sigmoid / split-K part / inject into the HC copies / DeltaNet conv over the window; `k_gdn_conv_commit`; tier T `k_wgemv_epi_t` |
+| router.cuh | K10: router product (+ shared-expert gate row) and top-k in one launch; softmax (qwen) or sigmoid + bias |
+| hc.cuh | K3: `k_hc_norm` (per-copy RMS norm -> floats + 8-bit), `k_hc_mix` (silu(down parts), up read once for the window, sigmoid-gated mean -> h; inject shares) |
+| experts.cuh | K11/K12: grouped by expert inside the kernels (each picked expert read once for its tokens), shared expert as a 9th slot, SwiGLU, down + combine by the last block; tier T variants |
+| mma_rows.cuh | tier T core: 16 rows x 16 tokens a warp on int8 tiles (mma.sync / WMMA), every format through `Dq` |
+| attn.cuh | K7/K8/K9: attention prep (q/k norms, partial NeoX rope, f16 or q8_0 cache, QSA indexer + block keys), QSA score / select (ascending, deterministic), decode attention in 32 parts, combine x sigmoid(gate) |
+| gdn.cuh | K5/K6: gated DeltaNet window step (memory untouched) with the gated norm, commit of the accepted tokens (= a plain step, bit for bit) |
+| glue.h | X11: `MatView` -> kernel arguments (`mat_ok`, `wgemv_args`, `wseg`, experts / router / mixer weights); `kWinMax == kWidestWindow` |
+| tests/ | fixtures, CPU parity of all formats, host-emulated window parity, the window kernels in host emulation (kernels_emu.cpp), compile checks, HIP shim |
+| tools/ | gen_iq_grids.py; ptxas_regs.py and amdgpu_regs.py (registers / spills per kernel) |
 
-Run: `make test` (needs Python with gguf + numpy), `make check-cuda CUDA128=...`, `make check-nvcc`, `make check-hip`,
-`make referee`. Or the CMake project here (`ctest`).
+Run: `make test` (needs Python with gguf + numpy; QUICK=1 for fewer expert formats), `make check-cuda CUDA128=...`,
+`make check-nvcc`, `make check-hip`, `make regs`, `make referee`. Or the CMake project here (`ctest`).
 
 ## Notes for the integrator
 
@@ -22,3 +33,29 @@ Run: `make test` (needs Python with gguf + numpy), `make check-cuda CUDA128=...`
 - `row_half<T>(row, hu, a)` keeps its 3-argument form (global code books, slow); kernels pass a `Tabs` in shared memory.
 - `TLM_NO_LAUNCH` leaves out the host launch helpers (device-only builds, clang CUDA checks).
 - NVFP4's per-tensor FP32 scale: `WgemvArgs::scale`, applied once per output.
+
+## Qwen4 step on these kernels (for the family port, wave 3 line h)
+
+Every kernel reads the window width n (1..16) from device memory; outputs are bit-identical for any n. Token columns are
+laid out `[c][...]` with explicit strides. 8-bit activations (`A8g`) everywhere a product reads its input.
+
+Per layer, window of n tokens (X: [n][HC][E] floats):
+
+1. `k_hc_norm` (grid HC x 16) -> xn, xq.  `k_wgemv_epi` WE_PART on the mixer's di tensor (rows rank + HC, `parts` = 4,
+   scale 1/HC unless pre-scaled) -> sd / inj parts.  `k_hc_mix<up type>` (grid E/32, smem `hc_mix_smem`) -> h, hq, injf.
+2. GDN layer: `k_wgemv_epi` on hq with segments qkvz (WE_CONV: rows < cd convolve, raw kept) and ba (WE_STORE).
+   `k_gdn<true,false>` (grid Hv x 4) -> o and the gated norm's 8-bit oq (plain decode: `<true,true>`).
+   `k_wgemv_epi` WE_INJECT on ssm_out (folds the output into X with injf).  After acceptance: `k_gdn<false,true>`
+   and `k_gdn_conv_commit` with the accepted count (both read it from device memory).
+   Attention layer: `k_wgemv_epi` WE_STORE on q+gate, k, v, indexer q, indexer k (one launch if one type).
+   `k_attn_prep` (grid nh + nkv + 1 x 16, hd threads), `k_qsa_score` + `k_qsa_select` (grid 16, 1024 threads),
+   `k_attn<256, KV_F16 / KV_Q8_0>` (grid nkv x 32 x 16), `k_attn_comb` (grid nh x 16) -> oq; `k_wgemv_epi` WE_INJECT on wo.
+3. `k_hc_norm` + mixer as 1. (ffn), then `k_router<router type>` (any grid; the last block picks; shared gate row in the
+   same launch), `k_exp_gate_up<T>` (grid F/32 x (16 topk + 1)) and `k_exp_down<T>` (grid E/32 x (16 topk + 1); adds into
+   X with injf). Tier T (`*_t`, int8 tiles) for windows of about 4+ tokens; P for plain decode.
+
+Scratch the family owns: router logits [16][ne+1], counters (router 1, experts E/32, GDN Hv; zero at start, kept zero by
+the kernels), yd [16][topk+1][E], attention parts [16][nh][32][hd] + 2 x [16][nh][32], QSA scores [16][cells/R].
+
+Not here yet: the PLE block (K2), the head's pick partials (K13), the DFlash drafter (K15), persistent stage-2 kernels,
+tier B; GDN commit for all layers in one launch; T-tier attention.

@@ -34,7 +34,18 @@ REFEREE = os.path.dirname(HERE)
 with open(os.path.join(REFEREE, "prompts", "y1.txt"), encoding="utf-8") as _f:
     Y1_TEXT = _f.read().strip()             # PLAN.md's Y1 prompt, word for word
 
-FIND = {"nvfp4": "*Qwen4*35B*A3B*NVFP4*.gguf", "q4kxl": "*Qwen4*35B*A3B*UD-Q4_K_XL*.gguf"}
+FIND = {"nvfp4": "*Qwen4*35B*A3B*NVFP4*.gguf", "q4kxl": "*Qwen4*35B*A3B*UD-Q4_K_XL*.gguf", "q4km": "*Qwen4*35B*A3B*Q4_K_M*.gguf"}
+MODEL_VAR = {"nvfp4": "MODEL_NVFP4", "q4kxl": "MODEL_Q4KXL", "q4km": "MODEL_Q4KM"}
+# setup -> model, VRAM limit (MB, 0 none), default context (CTX_<SETUP> overrides; 0 = CTX), extra environment, whether
+# the experts sit (partly) in RAM (then SPEC_ENV_SPLIT is added, as tierlm-server lowers its lookup there)
+SETUPS = {
+    "nvfp4": ("nvfp4", 0, 0, {}, False),
+    "q4kxl": ("q4kxl", 0, 0, {}, False),
+    "q4kxl-16g": ("q4kxl", "Y4_VRAM_MB", 0, {}, True),
+    "q4kxl-128k": ("q4kxl", 0, 131072, {}, False),                                   # Y5: RTX 5080, 128K
+    "q4km-ram": ("q4km", 0, 32768, {"TIERLM_SPLIT": "experts"}, True),             # Y6 / Y7: experts in RAM, 32K
+    "q4km-128k-q8kv": ("q4km", 0, 131072, {"TIERLM_KV_TYPE": "q8_0"}, False),      # Y8: 128K, 8-bit context memory
+}
 
 
 def env(name, default=None):
@@ -127,8 +138,8 @@ def find_model(setting, pattern, root):
     if len(hits) == 1:
         return hits[0], "found by searching %s for %s" % (root, pattern)
     if not hits:
-        return None, "no file: set it in gate.bat (searched %s for %s)" % (root, pattern)
-    return None, "%d files match %s, set one in gate.bat: %s" % (len(hits), pattern, "; ".join(hits[:6]))
+        return None, "no file: set it in gate.bat or gate.sh (searched %s for %s)" % (root, pattern)
+    return None, "%d files match %s, set one in gate.bat or gate.sh: %s" % (len(hits), pattern, "; ".join(hits[:6]))
 
 
 def file_sig(path):
@@ -184,6 +195,7 @@ def main():
         "truth": env("CPU_REFERENCE", "1") == "1",
         "families": env("FAMILIES", "0") == "1",
         "regress_tol_pct": float(env("REGRESS_TOL_PCT", "2")),
+        "goals": {"Y8": {"reply": float(env("GOAL_Y8_REPLY", "60"))}},
         "basalt": {"Y1": {"prompt": float(env("BASALT_Y1_PROMPT", "12000")), "reply": float(env("BASALT_Y1_REPLY", "580"))},
                    "Y2": {"reply": float(env("BASALT_Y2_REPLY", "313"))}},
         "y1_reply_target": float(env("Y1_REPLY_TARGET", "500")),
@@ -240,12 +252,12 @@ def main():
             continue
         if YARDSTICKS[y][0] not in want_setups:
             want_setups.append(YARDSTICKS[y][0])
-    setup_def = {"nvfp4": ("nvfp4", 0), "q4kxl": ("q4kxl", 0), "q4kxl-16g": ("q4kxl", S["y4_vram_mb"])}
+    setup_def = {k: (v[0], S["y4_vram_mb"] if v[1] == "Y4_VRAM_MB" else v[1]) for k, v in SETUPS.items()}
     with open(S["prompt_file"], encoding="utf-8") as f:
         long_text = f.read()
     root = env("MODELS_ROOT", r"G:\Models")
     for key in sorted({setup_def[s][0] for s in want_setups}):
-        path, how = find_model(env("MODEL_NVFP4" if key == "nvfp4" else "MODEL_Q4KXL"), FIND[key], root)
+        path, how = find_model(env(MODEL_VAR[key]), FIND[key], root)
         if not path:
             R["problems"].append("Model %s: %s" % (key, how))
             continue
@@ -303,13 +315,13 @@ def main():
             R["problems"].append("Setup %s skipped: model %s unavailable." % (sname, mkey))
             continue
         M = R["models"][mkey]
-        senv = dict(base_env)
+        senv = dict(base_env, **SETUPS[sname][3])
         if vram:
             senv["TIERLM_VRAM_MB"] = vram
-        ctx = env_int("CTX_" + sname.upper().replace("-", "_"), S["ctx"])
+        ctx = env_int("CTX_" + sname.upper().replace("-", "_"), SETUPS[sname][2] or S["ctx"])
         if ctx > 0:
             senv["TIERLM_CTX"] = ctx
-        spec_env = dict(S["spec_env"], **(S["spec_env_split"] if vram else {}))
+        spec_env = dict(S["spec_env"], **(S["spec_env_split"] if SETUPS[sname][4] else {}))
         modes = sorted({YARDSTICKS[y][1] for y in S["yardsticks"] if y in YARDSTICKS and YARDSTICKS[y][0] == sname})
         if S["sampled"] and "Y1" in S["yardsticks"] and YARDSTICKS["Y1"][0] == sname:
             modes.append("sampled")
@@ -553,7 +565,7 @@ def main():
         if os.path.isfile(jf):
             with open(jf, encoding="utf-8") as f:
                 R["families"] = json.load(f)
-    for name in ("parity-cpu.txt", "parity-gpu.txt"):
+    for name in ("parity-cpu.txt", "parity-gpu.txt", "kernels-gpu.txt"):
         p = os.path.join(env("PARITY_OUT", out_dir), name)
         if os.path.isfile(p):
             with open(p, encoding="utf-8", errors="replace") as f:

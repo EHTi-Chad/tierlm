@@ -34,3 +34,19 @@
 - On the first PC run, set check L tolerances to at least 3x the baseline's worst.
 - Q2_0 type id 42 is the fork's number (gguf-py lacks it): confirm against a published file before the engine accepts it.
 - gate.bat does not catch a SUBST drive or junction pointing at C:\tierlm (acceptable; documented).
+
+## Found on Chad's PC (first MSVC build, Dec 19)
+- MSVC has a global ::type_info, so `using namespace tlm;` + `type_info(t)` is ambiguous (C2872). Parity files now call tlm::type_info. After waves 3l/3m merge: rename tlm::type_info to tlm::qtype_info everywhere (engine/quant.h, engine/cpu, engine/kernels, engine/include/tlm/tensor.h) so engine code builds on MSVC.
+- The main CUDA 12.9 build of the split tree (src/model/*) succeeded on Windows.
+
+## Line l (w3-l, ..65ec15a): CPU worker + 11 new types in engine/cpu
+- Parity 326/326 at all five levels; fake-GPU worker test passes (ASan+UBSan).
+- Rule 6 unproven for the new IQ types vs ggml-cpu: measure on Chad's PCs.
+- 4-token passes only ~1.4x one token: grouped/repack layout needs a numerics decision (32-number input scale blocks integer accumulation across units).
+- Contract gaps for compartment 1: HostCache lacks ring size/kind (AttnJob carries them); who clears `failed` (begin() does for now); CpuLayers::run needs a family-owned Barrier; rings must be >= window + max_tok - 1 rows.
+
+## Line m (w3-m, b9cf340..85952fb): Qwen4 window kernels in engine/kernels
+- 129/129 host-emulated parity; widths 1-16 bit-identical; compile-checked sm_75/86/89/120 and gfx1100-1102/1200/1201.
+- Spills 4-20 B in ~30 kernels; worst experts gate/up Q6_K/Q3_K on sm_120 (44 B): measure on the 5090 before deciding on __launch_bounds__.
+- Not done: PLE, head partials, drafter kernels, T-tier attention, one-launch commit for all layers, router folded into the mixer.
+- Call order for line h: engine/kernels/README.md, "Qwen4 step".

@@ -11,6 +11,11 @@ Switches for the candidates in the self-test:
   FAKE_GRAPH=x       the graphs it reports have another hash (check G)
   FAKE_HOMES=x       one layer's experts placed elsewhere (check P)
   FAKE_NO_CTX=1      ignores TIERLM_CTX (an old build: no "context:" line)
+  FAKE_OLD_FORMAT=1  prints the contract v2 P and G lines CHECK_LINES.md replaced ("place NAME home=...",
+                     "graph KIND WIDTH HEX") and a trace line without "sum": the referee must call them bad format
+The check lines P, G and L are printed exactly as engine/include/tlm/CHECK_LINES.md defines them (the per-tensor P lines
+as tlm::placement_line writes them). The ggml side spells the final norm's trace "final--1", as src/model/build.cpp and
+the fork's engine do today (the referee reads it as "final"); the engine side prints "final" and " pos P".
 Whole traced vectors (TIERLM_TRACE_DIR) are written only for a model whose file name has NVFP4, so the other setup
 exercises check L's summary-only path.
 """
@@ -89,6 +94,24 @@ def load(n_ids):
             moved = os.environ.get("FAKE_HOMES") and l == 2
             err("home layer %d: ffn %s, hot experts %d" % (l, "split" if moved else "vram", 32 if moved else 0))
         err("home context: %s tokens, kv f16, 123456 bytes" % os.environ.get("TIERLM_CTX", "512"))
+        homes_per_tensor()
+
+
+def homes_per_tensor():
+    """CHECK_LINES.md "P": one line per tensor in file order, "home experts" runs after a split one."""
+    if os.environ.get("FAKE_OLD_FORMAT"):
+        err("place token_embd.weight home=vram dev=0 file_type=12 type=12 layout=file bytes=1048576 pinned=0")
+        return
+    err("home tensor token_embd.weight vram device 0 pinned 0 layout file file_type 12 type 12 bytes 1048576")
+    for l in range(NL):
+        err("home tensor blk.%d.attn_q.weight vram device 0 pinned 0 layout q8_from_bf16 file_type 30 type 8 bytes 278528" % l)
+        if os.environ.get("FAKE_HOMES") and l == 2:
+            err("home tensor blk.%d.ffn_up_exps.weight split device 0 pinned 0 layout file file_type 12 type 12 bytes 9437184" % l)
+            err("home experts blk.%d.ffn_up_exps.weight 0-31 vram" % l)
+            err("home experts blk.%d.ffn_up_exps.weight 32-63 ram" % l)
+        else:
+            err("home tensor blk.%d.ffn_up_exps.weight vram device 0 pinned 0 layout file file_type 12 type 12 bytes 9437184" % l)
+    err("home tensor output.weight ram device -1 pinned 1 layout file file_type 14 type 14 bytes 430080")
 
 
 def graphs(spec):
@@ -99,7 +122,10 @@ def graphs(spec):
         h = 1469598103934665603
         for ch in "%s%d%s" % (kind, n, tag):
             h = ((h ^ ord(ch)) * 1099511628211) & 0xffffffffffffffff
-        err("graph: %s tokens %d nodes %d hash %016x" % (kind, n, 900 + n, h))
+        if os.environ.get("FAKE_OLD_FORMAT"):
+            err("graph %s %d %016x" % (kind, n, h))
+        else:
+            err("graph: %s tokens %d nodes %d hash %016x" % (kind, n, 900 + n, h))
 
 
 def step_time(n, per):
@@ -135,11 +161,17 @@ def step_traces(pos, model):
         v = trace_vec(pos, nm, engine)
         s = sum(v)
         rms = math.sqrt(sum(x * x for x in v) / len(v))
-        err("trace %-16s [%d,1,1] sum %.6g rms %.6g | last: %.5g %.5g %.5g %.5g" % (nm, WIDTH, s, rms, v[0], v[1], v[2], v[3]))
+        shown = "final--1" if nm == "final" and ggml else nm             # (today's spelling on the ggml side)
+        if os.environ.get("FAKE_OLD_FORMAT"):
+            err("trace %-16s [%d,1,1] %.6g %.6g | last: %.5g %.5g %.5g %.5g" % (shown, WIDTH, s, rms, v[0], v[1], v[2], v[3]))
+        elif engine:
+            err("trace %-16s [%d,1,1] sum %.6g rms %.6g pos %d | last: %.5g %.5g %.5g %.5g" % (shown, WIDTH, s, rms, pos, v[0], v[1], v[2], v[3]))
+        else:
+            err("trace %-16s [%d,1,1] sum %.6g rms %.6g | last: %.5g %.5g %.5g %.5g" % (shown, WIDTH, s, rms, v[0], v[1], v[2], v[3]))
         if dump and pos in want and "NVFP4" in os.path.basename(model):
             d = os.path.join(dump, "p%d" % pos)
             os.makedirs(d, exist_ok=True)
-            with open(os.path.join(d, nm + ".f32"), "wb") as f:
+            with open(os.path.join(d, shown + ".f32"), "wb") as f:
                 f.write(struct.pack("<%df" % len(v), *v))
 
 

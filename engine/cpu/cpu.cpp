@@ -111,6 +111,42 @@ const Kernels& kernels(int level) {
     return k_scalar::table();
 }
 
+const CodeTabs& code_tabs() {
+    static const CodeTabs* t = [] {
+        CodeTabs* c = new CodeTabs();
+        auto row8 = [](int g, int r, int mul, int add) {
+            uint64_t v = 0;
+            for (int i = 0; i < 8; ++i) v |= (uint64_t) (uint8_t) (int8_t) (mul * grid_value(g, r, i) + add) << (8 * i);
+            return v;
+        };
+        auto row4 = [](int g, int r) {
+            uint32_t v = 0;
+            for (int i = 0; i < 4; ++i) v |= (uint32_t) (uint8_t) grid_value(g, r, i) << (8 * i);
+            return v;
+        };
+        for (int r = 0; r < 256; ++r) c->g2xxs[r] = row8(G_IQ2XXS, r, 1, 0);
+        for (int r = 0; r < 512; ++r) c->g2xs[r] = row8(G_IQ2XS, r, 1, 0);
+        for (int r = 0; r < 1024; ++r) c->g2s[r] = row8(G_IQ2S, r, 1, 0);
+        for (int r = 0; r < 2048; ++r) c->g1s8[r] = row8(G_IQ1S, r, 8, 0);
+        for (int r = 0; r < 256; ++r) c->g3xxs[r] = row4(G_IQ3XXS, r);
+        for (int r = 0; r < 512; ++r) c->g3s[r] = row4(G_IQ3S, r);
+        auto mask = [](int bits) { uint64_t m = 0; for (int i = 0; i < 8; ++i) if (bits >> i & 1) m |= (uint64_t) 0xff << (8 * i); return m; };
+        for (int i = 0; i < 128; ++i) c->sign7[i] = mask(sign7(i));
+        for (int i = 0; i < 256; ++i) c->sign8[i] = mask(i);
+        for (int b = 0; b < 256; ++b) {
+            uint64_t q = 0;
+            for (int i = 0; i < 8; ++i) q |= (uint64_t) (uint8_t) (int8_t) (b >> i & 1 ? 1 : -1) << (8 * i);
+            c->q1[b] = q;
+            uint32_t q2 = 0;
+            for (int i = 0; i < 4; ++i) q2 |= (uint32_t) (uint8_t) (int8_t) (((b >> (2 * i)) & 3) - 1) << (8 * i);
+            c->q2[b] = q2;
+            for (int n = 0; n < 5; ++n) c->tq1[n][b] = (int8_t) tq1_trit((uint8_t) b, n);
+        }
+        return c;
+    }();
+    return *t;
+}
+
 bool type_ok(int type) { return k_scalar::table().type_ok(type); }
 void rows(int type, const uint8_t* w, size_t rs, int nrows, int n, const ActRow* a, int ntok, float* const* out) {
     kernels(cpu_level()).rows(type, w, rs, nrows, n, a, ntok, out);
@@ -192,8 +228,10 @@ struct Pool::Impl {
     std::atomic<bool> stop{false};
     int n_tasks = 0;
     void (*fn)(void*, int, int) = nullptr;
+    void (*each)(void*, int) = nullptr;     // run_each's job (fn null)
     void* ctx = nullptr;
     void work(int thread) {
+        if (each) { each(ctx, thread); return; }
         for (;;) {
             const int t = next.fetch_add(1, std::memory_order_relaxed);
             if (t >= n_tasks) break;
@@ -212,10 +250,21 @@ struct Pool::Impl {
             left.fetch_sub(1, std::memory_order_acq_rel);
         }
     }
+    void go(int n) {                         // start the others, work as thread 0, wait for them
+        next.store(0, std::memory_order_relaxed);
+        left.store(n - 1, std::memory_order_relaxed);
+        gen.fetch_add(1, std::memory_order_release);
+        gen.notify_all();
+        work(0);
+        for (int i = 0; left.load(std::memory_order_acquire) != 0; ++i) {
+            cpu_relax();
+            if (i > 20000) std::this_thread::yield();    // a pool thread lost its core: let it have ours
+        }
+    }
 };
 
-Pool::Pool(int threads) : n_(std::max(1, threads)), im_(new Impl) {
-    for (int i = 1; i < n_; ++i) im_->th.emplace_back([this, i] { im_->loop(i); });
+Pool::Pool(int threads, ThreadInit init, void* init_user) : n_(std::max(1, threads)), im_(new Impl) {
+    for (int i = 1; i < n_; ++i) im_->th.emplace_back([this, i, init, init_user] { if (init) init(i, init_user); im_->loop(i); });
 }
 Pool::~Pool() {
     im_->stop.store(true);
@@ -228,13 +277,28 @@ void Pool::run(int n_tasks, void (*fn)(void*, int, int), void* ctx) {
     if (n_tasks <= 0) return;
     if (n_ == 1 || n_tasks == 1) { for (int t = 0; t < n_tasks; ++t) fn(ctx, t, 0); return; }
     Impl& m = *im_;
-    m.fn = fn; m.ctx = ctx; m.n_tasks = n_tasks;
-    m.next.store(0, std::memory_order_relaxed);
-    m.left.store(n_ - 1, std::memory_order_relaxed);
-    m.gen.fetch_add(1, std::memory_order_release);
-    m.gen.notify_all();
-    m.work(0);
-    while (m.left.load(std::memory_order_acquire) != 0) cpu_relax();
+    m.fn = fn; m.each = nullptr; m.ctx = ctx; m.n_tasks = n_tasks;
+    m.go(n_);
+}
+void Pool::run_each(void (*fn)(void*, int), void* ctx) {
+    if (n_ == 1) { fn(ctx, 0); return; }
+    Impl& m = *im_;
+    m.fn = nullptr; m.each = fn; m.ctx = ctx; m.n_tasks = 0;
+    m.go(n_);
+}
+
+void Barrier::wait() {
+    if (n_ <= 1) return;
+    const uint32_t ph = phase_.load(std::memory_order_acquire);
+    if (count_.fetch_add(1, std::memory_order_acq_rel) == n_ - 1) {
+        count_.store(0, std::memory_order_relaxed);
+        phase_.fetch_add(1, std::memory_order_acq_rel);
+        return;
+    }
+    for (int i = 0; phase_.load(std::memory_order_acquire) == ph; ++i) {
+        cpu_relax();
+        if (i > 2000) std::this_thread::yield();
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -424,19 +488,95 @@ void mailbox_job(Pool& pool, Mailbox* mb, const ExpertLayerCpu& L, const int32_t
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// context-memory rows
+uint16_t f32_to_f16(float f) {
+    uint32_t x;
+    memcpy(&x, &f, 4);
+    const uint32_t s = (x >> 16) & 0x8000, ax = x & 0x7fffffff;
+    if (ax >= 0x7f800000) return (uint16_t) (s | 0x7c00 | (ax > 0x7f800000 ? 0x200 : 0));   // inf, nan
+    if (ax >= 0x477ff000) return (uint16_t) (s | 0x7c00);                                    // rounds past 65504
+    if (ax < 0x38800000) {                                                                   // half subnormal or 0
+        if (ax < 0x33000000) return (uint16_t) s;
+        const int e = (int) (ax >> 23);
+        const uint32_t m = (ax & 0x7fffff) | 0x800000;
+        const int sh = 126 - e;                                                              // value / 2^-24
+        uint32_t r = m >> sh;
+        const uint32_t rem = m & ((1u << sh) - 1), half = 1u << (sh - 1);
+        if (rem > half || (rem == half && (r & 1))) ++r;
+        return (uint16_t) (s | r);
+    }
+    uint32_t r = ((ax >> 13) - (112u << 10));
+    const uint32_t rem = ax & 0x1fff;
+    if (rem > 0x1000 || (rem == 0x1000 && (r & 1))) ++r;
+    return (uint16_t) (s | r);
+}
+bool kv_type_ok(int t) { return t == T_F32 || t == T_F16 || t == T_Q8_0 || t == T_Q5_0 || t == T_Q4_0; }
+size_t kv_head_bytes(int t, int hd) {
+    switch (t) {
+        case T_F32: return 4 * (size_t) hd;
+        case T_F16: return 2 * (size_t) hd;
+        case T_Q8_0: return (size_t) hd / 32 * 34;
+        case T_Q5_0: return (size_t) hd / 32 * 22;
+        case T_Q4_0: return (size_t) hd / 32 * 18;
+        default: return 0;
+    }
+}
+static inline void st16(uint8_t* p, uint16_t v) { p[0] = (uint8_t) v; p[1] = (uint8_t) (v >> 8); }
+void kv_store(int t, const float* x, int hd, uint8_t* dst) {
+    if (t == T_F32) { memcpy(dst, x, sizeof(float) * hd); return; }
+    if (t == T_F16) { for (int i = 0; i < hd; ++i) st16(dst + 2 * i, f32_to_f16(x[i])); return; }
+    for (int b = 0; b < hd / 32; ++b) {
+        const float* xb = x + 32 * b;
+        if (t == T_Q8_0) {
+            uint8_t* o = dst + 34 * b;
+            float amax = 0;
+            for (int i = 0; i < 32; ++i) amax = std::max(amax, std::fabs(xb[i]));
+            const float d = amax / 127.0f, id = d != 0 ? 1.0f / d : 0.0f;
+            st16(o, f32_to_f16(d));
+            for (int i = 0; i < 32; ++i) o[2 + i] = (uint8_t) (int8_t) std::round(xb[i] * id);
+            continue;
+        }
+        float amax = 0, mx = 0;                          // the number of largest magnitude, with its sign
+        for (int i = 0; i < 32; ++i) if (std::fabs(xb[i]) > amax) { amax = std::fabs(xb[i]); mx = xb[i]; }
+        if (t == T_Q4_0) {
+            uint8_t* o = dst + 18 * b;
+            const float d = mx / -8.0f, id = d != 0 ? 1.0f / d : 0.0f;
+            st16(o, f32_to_f16(d));
+            for (int i = 0; i < 16; ++i) {
+                const int a = std::min(15, (int) (xb[i] * id + 8.5f)), c = std::min(15, (int) (xb[i + 16] * id + 8.5f));
+                o[2 + i] = (uint8_t) (a | (c << 4));
+            }
+        } else {                                         // Q5_0
+            uint8_t* o = dst + 22 * b;
+            const float d = mx / -16.0f, id = d != 0 ? 1.0f / d : 0.0f;
+            st16(o, f32_to_f16(d));
+            uint32_t qh = 0;
+            for (int i = 0; i < 16; ++i) {
+                const int a = std::min(31, (int) (xb[i] * id + 16.5f)), c = std::min(31, (int) (xb[i + 16] * id + 16.5f));
+                o[6 + i] = (uint8_t) ((a & 15) | ((c & 15) << 4));
+                qh |= (uint32_t) (a >> 4) << i;
+                qh |= (uint32_t) (c >> 4) << (i + 16);
+            }
+            memcpy(o + 2, &qh, 4);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // attention: tasks = (kv head, run of slots); each gives partial (max, sum, value sums) for the group's queries;
 // then the parts are merged per query (with the head's sink, if any).
 void attention(Pool& pool, const AttnParams& p, const KvCache& kv, int n_tok, const float* q, const int32_t* qpos,
-               float* out, AttnScratch& s, int level) {
+               float* out, AttnScratch& s, int level, size_t q_stride, size_t out_stride) {
     const Kernels& K = kernels(level < 0 ? cpu_level() : level);
     const int G = p.n_head / p.n_kv_head, nq = G * n_tok, hk = p.hd_k, hv = p.hd_v;
     const float scale = p.scale > 0 ? p.scale : 1.0f / std::sqrt((float) hk);
     // positions held and what each query may see
     const int first_held = kv.ring > 0 ? std::max(0, kv.n_kv - kv.ring) : 0;
     int need_lo = kv.n_kv, need_hi = -1;
-    thread_local std::vector<int> lo_tl, hi_tl;   // (the caller's: see gemv)
-    std::vector<int>& lo = lo_tl;
-    std::vector<int>& hi = hi_tl;
+    if (!q_stride) q_stride = (size_t) p.n_head * hk;
+    if (!out_stride) out_stride = (size_t) p.n_head * hv;
+    std::vector<int>& lo = s.lo;
+    std::vector<int>& hi = s.hi;
     lo.resize(nq); hi.resize(nq);
     for (int t = 0; t < n_tok; ++t) {
         int a = first_held, b = kv.n_kv - 1;
@@ -446,12 +586,11 @@ void attention(Pool& pool, const AttnParams& p, const KvCache& kv, int n_tok, co
         if (a <= b) { need_lo = std::min(need_lo, a); need_hi = std::max(need_hi, b); }
     }
     // scaled queries, [n_head][n_tok][hk] so a group's are together
-    thread_local std::vector<float> qs_tl;
-    std::vector<float>& qs = qs_tl;
+    std::vector<float>& qs = s.qs;
     qs.resize((size_t) p.n_head * n_tok * hk);
     for (int t = 0; t < n_tok; ++t)
         for (int h = 0; h < p.n_head; ++h)
-            for (int i = 0; i < hk; ++i) qs[((size_t) h * n_tok + t) * hk + i] = q[((size_t) t * p.n_head + h) * hk + i] * scale;
+            for (int i = 0; i < hk; ++i) qs[((size_t) h * n_tok + t) * hk + i] = q[t * q_stride + (size_t) h * hk + i] * scale;
     // runs of positions, contiguous in slots (a ring wraps once at most)
     struct Seg { int s0, s1, pos0; };
     thread_local std::vector<Seg> segs_tl;
@@ -499,7 +638,7 @@ void attention(Pool& pool, const AttnParams& p, const KvCache& kv, int n_tok, co
             for (int sg = 0; sg < nseg; ++sg) M = std::max(M, s.part[((size_t) (h * nseg + sg) * nq) * per + i]);
             const float sink = p.sinks ? p.sinks[head] : -INFINITY;
             const float Mt = std::max(M, sink);
-            float* o = out + ((size_t) t * p.n_head + head) * hv;
+            float* o = out + t * out_stride + (size_t) head * hv;
             for (int j = 0; j < hv; ++j) o[j] = 0;
             if (Mt == -INFINITY) continue;                       // nothing to see: zeros
             float L = p.sinks ? std::exp(sink - Mt) : 0.0f;

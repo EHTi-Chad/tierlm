@@ -1,0 +1,217 @@
+// tierlm engine, kernel library tier P: the window product with what follows each row done in place (KERNEL_LIST K4).
+//
+// Up to 4 matrices of one format reading the same window input (n token columns of 8-bit activations), each with its
+// own epilogue:
+//
+//   WE_STORE    out[c * os + r] = v * scale
+//   WE_SILU     out[c * os + r] = silu(v * scale)
+//   WE_SIG2     out[c * os + r] = 2 sigmoid(v * scale)
+//   WE_PART     out[(c * parts + part) * os + r] = v * scale: a row's split-K parts (`parts` blocks of the row, so a
+//               matrix of few long rows, the mixers' 260 x 8,192, fills the card); the reader sums the parts in order
+//   WE_INJECT   X[c * xs + k * E + r] += v * scale * inj[c * is + k], every copy k < HC: a block's output added back to
+//               the hyper-connection copies (the previous block's output folded in, no separate add)
+//   WE_CONV     DeltaNet's input: out[c * os + r] = v * scale (the raw input, kept for the commit), and for rows r < cd
+//               the causal convolution over the window's tokens in order (taps: the kc - 1 inputs before the window from
+//               conv_state [cd][kc - 1], then the window's own), silu, to cout[c * cs + r]. The state is only read:
+//               k_gdn_conv_commit advances it once the accepted count is known.
+//
+// v = the row's dot with token column c. A warp takes a (row, part); lanes take units (32 numbers) as wgemv.cuh does;
+// each weight is decoded once for all n columns. Results do not depend on n (see kcommon.cuh).
+#pragma once
+#include "mma_rows.cuh"
+
+namespace tlm {
+
+enum WEpi : int { WE_STORE = 0, WE_SILU, WE_SIG2, WE_PART, WE_INJECT, WE_CONV };
+
+struct WSeg {
+    const uint8_t * w;          // first row
+    int64_t row_bytes;          // row to row
+    int rows;
+    int epi;
+    float * out;
+    int out_stride;             // floats from one token column to the next (WE_PART: from one part to the next)
+    float scale;
+};
+
+
+struct WgemvEpiArgs {
+    WSeg s[4];
+    int nseg;
+    int k;                      // numbers a row (a multiple of 32 * parts)
+    int parts;                  // split-K parts a row (1: whole rows)
+    const A8g * x;              // token column c's blocks at x + c * x_stride
+    int x_stride;
+    const int * n_dev;
+    // WE_INJECT
+    float * X; int64_t X_stride; int E, HC;
+    const float * inj; int inj_stride;
+    // WE_CONV
+    const float * conv_w;       // [cd][kc]
+    const float * conv_state;   // [cd][kc - 1], oldest first
+    float * cout; int cout_stride;
+    int cd, kc;
+};
+
+// The epilogue of row r, part `part`, run by every lane of the warp: lane c holds token c's sum v (c < n).
+static __device__ __forceinline__ void we_store(const WgemvEpiArgs & p, const WSeg & s, int r, int part, float v, int n) {
+    const int c = tlm_lane();
+    const float x = v * s.scale;
+    float cv = 0.0f;
+    if (s.epi == WE_CONV && r < p.cd) {                 // (r is the warp's: every lane takes this branch or none)
+        // tap j of token c reads the window's token c - (kc - 1) + j, or before the window the state
+        const float * cw = p.conv_w + (size_t) r * p.kc;
+        for (int j = 0; j < p.kc; ++j) {
+            const int src = c - (p.kc - 1) + j;
+            const float xs = tlm_shfl(x, src < 0 ? 0 : src);
+            const float in = src >= 0 ? xs : p.conv_state[(size_t) r * (p.kc - 1) + (p.kc - 1 + src)];
+            cv = tlm_fma(in, cw[j], cv);
+        }
+    }
+    if (c >= n) return;
+    switch (s.epi) {
+        case WE_STORE: s.out[(size_t) c * s.out_stride + r] = x; break;
+        case WE_SILU:  s.out[(size_t) c * s.out_stride + r] = k_silu(x); break;
+        case WE_SIG2:  s.out[(size_t) c * s.out_stride + r] = 2.0f * k_sigm(x); break;
+        case WE_PART:  s.out[((size_t) c * p.parts + part) * s.out_stride + r] = x; break;
+        case WE_INJECT:
+            for (int k = 0; k < p.HC; ++k) p.X[(size_t) c * p.X_stride + (size_t) k * p.E + r] += x * p.inj[(size_t) c * p.inj_stride + k];
+            break;
+        case WE_CONV:
+            s.out[(size_t) c * s.out_stride + r] = x;
+            if (r < p.cd) p.cout[(size_t) c * p.cout_stride + r] = k_silu(cv);
+            break;
+    }
+}
+
+// One warp's (row, part) item: the dot for every column, reduced; lane c runs token c's epilogue.
+template <int T>
+static __device__ __forceinline__ void wepi_item(const WgemvEpiArgs & p, int item, int n, const Tabs & t) {
+    const int part = item % p.parts;
+    int row = item / p.parts, si = 0;
+    while (si + 1 < p.nseg && row >= p.s[si].rows) { row -= p.s[si].rows; ++si; }
+    const WSeg & s = p.s[si];
+    const int upp = p.k / 32 / p.parts;
+    int coff[kWinMax];
+#pragma unroll
+    for (int c = 0; c < kWinMax; ++c) coff[c] = c * p.x_stride;
+    float acc[kWinMax];
+#pragma unroll
+    for (int c = 0; c < kWinMax; ++c) acc[c] = 0.0f;
+    WLane<T, TLM_WS>::run(s.w + (int64_t) row * s.row_bytes, part * upp, (part + 1) * upp, tlm_lane(), n, p.x, coff, t, acc);
+    wreduce<TLM_WS>(acc, n);
+    we_store(p, s, row, part, lane_pick(acc, tlm_lane()), n);
+}
+
+static __device__ __host__ __forceinline__ int wepi_items(const WgemvEpiArgs & p) {
+    int rows = 0;
+    for (int i = 0; i < p.nseg; ++i) rows += p.s[i].rows;
+    return rows * p.parts;
+}
+
+// Block: 4 warps, a (row, part) a warp at a time; grid: any size (grid-stride).
+template <int T>
+__global__ void __launch_bounds__(128) k_wgemv_epi(const WgemvEpiArgs p) {
+    TLM_DYN_SMEM(uint32_t, smem);
+    const Tabs t = tabs_setup<T>(smem);
+    if (GridOf<T>::v >= 0) __syncthreads();
+    tlm_pdl_wait();
+    const int n = win_n(p.n_dev);
+    const int warps = (int) blockDim.x / TLM_WS, items = wepi_items(p);
+    for (int it = (int) blockIdx.x * warps + (int) threadIdx.x / TLM_WS; it < items; it += (int) gridDim.x * warps)
+        wepi_item<T>(p, it, n, t);
+    tlm_pdl_trigger();
+}
+
+// ---- tier T (windows of about 4+ tokens): 16 rows a warp on the int8 tensor cores, the same epilogues ----
+static __device__ __host__ __forceinline__ int wepi_tiles(const WgemvEpiArgs & p) {
+    int t = 0;
+    for (int i = 0; i < p.nseg; ++i) t += (p.s[i].rows + 15) / 16;
+    return t * p.parts;
+}
+template <int T>
+__global__ void __launch_bounds__(128) k_wgemv_epi_t(const WgemvEpiArgs p) {
+#if defined(TLM_HAS_MMA_I8)
+    TLM_DYN_SMEM(uint32_t, smem);
+    TLM_SHARED MmaWarpSmem ws[4];
+    TLM_SHARED float res[4][kWinMax][16];
+    const Tabs t = tabs_setup<T>(smem);
+    if (GridOf<T>::v >= 0) __syncthreads();
+    tlm_pdl_wait();
+    const int n = win_n(p.n_dev);
+    const int wid = (int) threadIdx.x / TLM_WS, warps = (int) blockDim.x / TLM_WS, items = wepi_tiles(p);
+    int coff[kWinMax];
+#pragma unroll
+    for (int c = 0; c < kWinMax; ++c) coff[c] = c * p.x_stride;
+    const int upp = p.k / 32 / p.parts;
+    for (int it = (int) blockIdx.x * warps + wid; it < items; it += (int) gridDim.x * warps) {
+        const int part = it % p.parts;
+        int tile = it / p.parts, si = 0;
+        while (si + 1 < p.nseg && tile >= (p.s[si].rows + 15) / 16) { tile -= (p.s[si].rows + 15) / 16; ++si; }
+        const WSeg & s = p.s[si];
+        const int r0 = 16 * tile;
+        const int nr = s.rows - r0 < 16 ? s.rows - r0 : 16;
+        mma_rows16<T>(s.w + (int64_t) r0 * s.row_bytes, s.row_bytes, nr, part * upp, (part + 1) * upp, p.x, coff, n, t, ws[wid], &res[wid][0][0], 16);
+        for (int r = 0; r < nr; ++r) {
+            const int c = tlm_lane();
+            we_store(p, s, r0 + r, part, c < kWinMax ? res[wid][c][r] : 0.0f, n);
+        }
+        tlm_warp_barrier();
+    }
+    tlm_pdl_trigger();
+#endif
+}
+
+#if !defined(TLM_HOST_EMU) && !defined(TLM_HIP_SHIM) && !defined(TLM_NO_LAUNCH)
+// tier_t: the tensor-core variant (block formats only; the caller picks it for windows of about 4+ tokens on cards with
+// int8 tiles: every NVIDIA target, RDNA3/4)
+static inline bool wgemv_epi_launch(int t, const WgemvEpiArgs & p, cudaStream_t st, int cc_major, int sms, bool pdl, bool tier_t = false) {
+    const int warps = 4;
+    int blocks = ((tier_t ? wepi_tiles(p) : wepi_items(p)) + warps - 1) / warps;
+    if (blocks > 4 * sms) blocks = 4 * sms;
+    switch (t) {
+#define X(TT) case TT: return tlm_launch(k_wgemv_epi<TT>, dim3(blocks), dim3(32 * warps), wgemv_smem(TT), st, pdl, cc_major, p) == cudaSuccess;
+        X(T_F32) X(T_F16) X(T_BF16) X(T_F8_E4M3)
+#undef X
+#define X(TT) case TT: return (tier_t ? tlm_launch(k_wgemv_epi_t<TT>, dim3(blocks), dim3(32 * warps), wgemv_smem(TT), st, pdl, cc_major, p) \
+                                      : tlm_launch(k_wgemv_epi<TT>, dim3(blocks), dim3(32 * warps), wgemv_smem(TT), st, pdl, cc_major, p)) == cudaSuccess;
+        TLM_BLOCK_TYPES(X)
+#undef X
+        default: return false;
+    }
+}
+#endif
+#if defined(TLM_HOST_EMU)
+static inline bool wgemv_epi_emu(int t, const WgemvEpiArgs & p, int blocks = 8, bool tier_t = false) {
+    switch (t) {
+#define X(TT) case TT: ::tlm_emu::launch(::tlm_emu::dim(blocks), ::tlm_emu::dim(128), wgemv_smem(TT), [&] { k_wgemv_epi<TT>(p); }); return true;
+        X(T_F32) X(T_F16) X(T_BF16) X(T_F8_E4M3)
+#undef X
+#define X(TT) case TT: { if (tier_t) ::tlm_emu::launch(::tlm_emu::dim(blocks), ::tlm_emu::dim(128), wgemv_smem(TT), [&] { k_wgemv_epi_t<TT>(p); }); \
+                       else ::tlm_emu::launch(::tlm_emu::dim(blocks), ::tlm_emu::dim(128), wgemv_smem(TT), [&] { k_wgemv_epi<TT>(p); }); } return true;
+        TLM_BLOCK_TYPES(X)
+#undef X
+        default: return false;
+    }
+}
+#endif
+
+// After a check: DeltaNet's convolution state advanced over the first `acc` tokens of the window (acc from device
+// memory: the accepted count, 0..n). raw: the window's inputs (WE_CONV's out), column c at raw + c * raw_stride.
+__global__ void __launch_bounds__(256) k_gdn_conv_commit(float * conv_state, const float * raw, int raw_stride, int cd, int kc,
+                                                         const int * acc_dev) {
+    tlm_pdl_wait();
+    const int a = *acc_dev < 0 ? 0 : *acc_dev > kWinMax ? kWinMax : *acc_dev;
+    const int r = (int) (blockIdx.x * blockDim.x + threadIdx.x);
+    if (r < cd && a > 0) {
+        // new state[j] = [state, raw 0..a-1][a + j]; in place, ascending j (a source is never left of its target)
+        float * st = conv_state + (size_t) r * (kc - 1);
+        for (int j = 0; j < kc - 1; ++j) {
+            const int src = a + j;
+            st[j] = src < kc - 1 ? st[src] : raw[(size_t) (src - (kc - 1)) * raw_stride + r];
+        }
+    }
+    tlm_pdl_trigger();
+}
+
+} // namespace tlm

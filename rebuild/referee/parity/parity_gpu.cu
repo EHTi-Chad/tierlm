@@ -55,7 +55,7 @@ static bool launch_dot(int t, const uint8_t* w, size_t rb, int rows, int cols, c
 int main(int argc, char** argv) {
     const std::string dir = argc > 1 ? argv[1] : "fixtures";
     const auto names = parity::manifest(dir);
-    if (names.empty()) { std::printf("no fixtures in %s (run gen_fixtures.py first)\n", dir.c_str()); return 2; }
+    if (names.empty()) { std::printf("no fixtures in %s (run engine/kernels/tests/gen_fixtures.py first)\n", dir.c_str()); return 2; }
     int ndev = 0;
     CK(cudaGetDeviceCount(&ndev));
     if (ndev == 0) { std::printf("no GPU\n"); return 2; }
@@ -65,7 +65,7 @@ int main(int argc, char** argv) {
     for (const auto& name : names) {
         parity::Fixture f;
         if (!parity::load(dir, name, f)) { ++fails; continue; }
-        const TypeInfo ti = type_info(f.type);
+        const TypeInfo ti = tlm::type_info(f.type);
         if (!ti.supported) { ++missing; std::printf("%-8s %5d %12s\n", name.c_str(), f.type, "MISSING"); continue; }
         uint8_t* dw = nullptr; float* dq = nullptr; float* dd = nullptr; A8g* da = nullptr;
         CK(cudaMalloc((void**) &dw, f.raw.size()));

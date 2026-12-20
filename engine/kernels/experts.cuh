@@ -1,0 +1,274 @@
+// tierlm engine, kernel library tier P: the routed experts for a window of tokens, grouped by expert
+// (KERNEL_LIST K11 + K12; QWEN4_DECODE_BUDGET section 6, "extra routed experts": the second lever).
+//
+// Each picked expert's weights are read once for all the window's tokens that picked it. The grouping is made inside
+// the kernels from the router's picks, with no plan kernel: a block slot is one (token c, pick j) pair; the slot runs
+// only if (c, j) is the first pair, in (token, pick) order, that names its expert; it then gathers every pair of the
+// window naming the same expert (a token names an expert at most once, so at most n) and does them together. Later
+// pairs of the same expert leave at once. One extra slot is the shared expert, for all n tokens.
+//
+//   k_exp_gate_up: a = silu(gate . x_c * sg_e) * (up . x_c * su_e) per row of the expert's F, as 8-bit blocks
+//                  act[(c * (topk + 1) + j)][F / 32] (j = topk: the shared expert)
+//   k_exp_down:    yd[c][j][r] = down_e[r] . act_cj * sd_e; the last block to finish a span of 32 rows sums that span for
+//                  every token, in pick order: out = sum_j wsel[c][j] yd[c][j] + g_c yd[c][topk], g_c = sigmoid(sg[c]) (or
+//                  1 without a gate), and adds it to every copy k of X with inj[c][k] (hyper-connections) or stores it.
+//
+// A token's results never depend on which other tokens share its experts or on n: every (token, pick) dot is its own
+// sequence of operations, and the combine order is fixed.
+//
+// Grids: (F / 32, nmax * topk + 1) and (E / 32, nmax * topk + 1), nmax = the widest window the launch serves (the graph's
+// width; n <= nmax is read from device memory).
+#pragma once
+#include "mma_rows.cuh"
+
+namespace tlm {
+
+struct ExpGuArgs {
+    const uint8_t * g; int64_t g_row_bytes, g_exp_bytes;    // gate [experts][F rows][K]
+    const uint8_t * u; int64_t u_row_bytes, u_exp_bytes;    // up (a gate_up tensor: u = g + F rows, same expert stride)
+    const float * sc_g, * sc_u;                             // each expert's scale (NVFP4 files), or null
+    const uint8_t * shg, * shu; int64_t sh_row_bytes;       // the shared expert's gate and up (same type), or null
+    float sh_sc_g, sh_sc_u;
+    int F, K, topk, nmax;
+    const int * sel;                                        // [n][topk]
+    const A8g * x; int x_stride;                            // the experts' input: token c at x + c * x_stride
+    A8g * act;                                              // [n][topk + 1][F / 32]
+    const int * n_dev;
+};
+
+struct ExpDownArgs {
+    const uint8_t * d; int64_t row_bytes, exp_bytes;        // down [experts][E rows][F]
+    const float * sc;
+    const uint8_t * shd; int64_t sh_row_bytes; float sh_sc; // shared expert's down, or null
+    int E, F, topk, nmax;
+    const int * sel; const float * wsel;                    // [n][topk]
+    const float * sg;                                       // [n] the shared expert's raw gate, or null (weight 1)
+    const A8g * act;                                        // k_exp_gate_up's output
+    float * yd;                                             // scratch [kWinMax][topk + 1][E]
+    int * cnt;                                              // [E / 32] counters, 0 before and after
+    float * X; int64_t X_stride; const float * inj; int inj_stride; int HC;     // add into the copies, or
+    float * y; int y_stride;                                                    // (X null) store
+    const int * n_dev;
+};
+
+// The block's group: thread 0 finds it; every thread reads it from shared memory after the barrier.
+// Returns the expert (-1: the shared expert) and m pairs (token, pick); m = 0: nothing for this block.
+static __device__ __forceinline__ void exp_group(const int * sel, int topk, int nmax, int n, int slot, int & e_out, int & m_out,
+                                                 int * tl, int * jl) {
+    TLM_SHARED int s_e, s_m;
+    if (threadIdx.x == 0) {
+        int m = 0, e = -1;
+        if (slot == nmax * topk) {                              // the shared expert: every token
+            for (int c = 0; c < n; ++c) { tl[m] = c; jl[m] = topk; ++m; }
+        } else if (slot < n * topk) {
+            e = sel[slot];
+            bool first = true;
+            for (int i = 0; i < slot; ++i) if (sel[i] == e) { first = false; break; }
+            if (first)
+                for (int i = slot; i < n * topk && m < kWinMax; ++i)
+                    if (sel[i] == e) { tl[m] = i / topk; jl[m] = i % topk; ++m; }
+        }
+        s_e = e; s_m = m;
+    }
+    __syncthreads();
+    e_out = s_e; m_out = s_m;
+}
+
+// The end of every down block: count it (also blocks with nothing to do); the last of a 32-row span's blocks combines
+// the span for every token, in pick order, and adds it to the copies (or stores it).
+static __device__ __forceinline__ void exp_down_finish(const ExpDownArgs & p, int n, int r0) {
+    TLM_SHARED int last;
+    __threadfence();
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        last = atomicAdd(p.cnt + blockIdx.x, 1) == (int) gridDim.y - 1;
+        if (last) p.cnt[blockIdx.x] = 0;
+    }
+    __syncthreads();
+    if (last) {
+        __threadfence();
+        const volatile float * yd = p.yd;
+        for (int i = (int) threadIdx.x; i < n * 32; i += (int) blockDim.x) {
+            const int c = i / 32, r = r0 + i % 32;
+            float s = 0.0f;
+            for (int j = 0; j < p.topk; ++j) s = tlm_fma(p.wsel[(size_t) c * p.topk + j], yd[((size_t) c * (p.topk + 1) + j) * p.E + r], s);
+            if (p.shd) {
+                const float g = p.sg ? k_sigm(p.sg[c]) : 1.0f;
+                s = tlm_fma(g, yd[((size_t) c * (p.topk + 1) + p.topk) * p.E + r], s);
+            }
+            if (p.X)
+                for (int k = 0; k < p.HC; ++k) p.X[(size_t) c * p.X_stride + (size_t) k * p.E + r] += s * p.inj[(size_t) c * p.inj_stride + k];
+            else p.y[(size_t) c * p.y_stride + r] = s;
+        }
+    }
+}
+
+// 256 threads: 8 warps, 4 rows (gate and up) each, of the block's 32.
+template <int T>
+__global__ void __launch_bounds__(256) k_exp_gate_up(const ExpGuArgs p) {
+    TLM_DYN_SMEM(uint32_t, smem);
+    TLM_SHARED int tl[kWinMax], jl[kWinMax];
+    TLM_SHARED float as[kWinMax][32];
+    const Tabs t = tabs_setup<T>(smem);
+    tlm_pdl_wait();
+    const int n = win_n(p.n_dev) < p.nmax ? win_n(p.n_dev) : p.nmax;
+    int e, m;
+    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl);       // (its barrier also covers the code books)
+    if (m == 0 || (e < 0 && !p.shg)) return;
+    const uint8_t * gw = e < 0 ? p.shg : p.g + (int64_t) e * p.g_exp_bytes;
+    const uint8_t * uw = e < 0 ? p.shu : p.u + (int64_t) e * p.u_exp_bytes;
+    const int64_t grb = e < 0 ? p.sh_row_bytes : p.g_row_bytes, urb = e < 0 ? p.sh_row_bytes : p.u_row_bytes;
+    const float sg = e < 0 ? p.sh_sc_g : p.sc_g ? p.sc_g[e] : 1.0f;
+    const float su = e < 0 ? p.sh_sc_u : p.sc_u ? p.sc_u[e] : 1.0f;
+    int coff[kWinMax];
+#pragma unroll
+    for (int c = 0; c < kWinMax; ++c) coff[c] = c < m ? tl[c] * p.x_stride : 0;
+    const int lane = tlm_lane(), wid = (int) threadIdx.x / TLM_WS, nw = (int) blockDim.x / TLM_WS;
+    const int f0 = (int) blockIdx.x * 32;
+    for (int i = 0; i < 32 / nw; ++i) {
+        const int fl = wid * (32 / nw) + i, f = f0 + fl;
+        float acc[kWinMax];                                     // gate, then up: one set of sums live at a time
+#pragma unroll
+        for (int c = 0; c < kWinMax; ++c) acc[c] = 0.0f;
+        WLane<T, TLM_WS>::run(gw + (int64_t) f * grb, 0, p.K / 32, lane, m, p.x, coff, t, acc);
+        wreduce<TLM_WS>(acc, m);
+        const float gv = lane_pick(acc, lane);
+#pragma unroll
+        for (int c = 0; c < kWinMax; ++c) acc[c] = 0.0f;
+        WLane<T, TLM_WS>::run(uw + (int64_t) f * urb, 0, p.K / 32, lane, m, p.x, coff, t, acc);
+        wreduce<TLM_WS>(acc, m);
+        const float uv = lane_pick(acc, lane);
+        if (lane < m) as[lane][fl] = k_silu(gv * sg) * (uv * su);
+    }
+    __syncthreads();
+    for (int c = wid; c < m; c += nw)
+        a8_put(p.act + ((size_t) tl[c] * (p.topk + 1) + jl[c]) * (p.F / 32) + blockIdx.x, as[c][lane]);
+    tlm_pdl_trigger();
+}
+
+// 128 threads: 4 warps, 8 rows each of the block's 32, two rows at once (16 lanes a row: F = 512 is 16 units).
+template <int T>
+__global__ void __launch_bounds__(128) k_exp_down(const ExpDownArgs p) {
+    TLM_DYN_SMEM(uint32_t, smem);
+    TLM_SHARED int tl[kWinMax], jl[kWinMax];
+    const Tabs t = tabs_setup<T>(smem);
+    tlm_pdl_wait();
+    const int n = win_n(p.n_dev) < p.nmax ? win_n(p.n_dev) : p.nmax;
+    int e, m;
+    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl);
+    const int lane = tlm_lane(), wid = (int) threadIdx.x / TLM_WS, nw = (int) blockDim.x / TLM_WS;
+    const int r0 = (int) blockIdx.x * 32;
+    const int fb = p.F / 32;                                    // the activation's blocks a pair
+    if (m > 0 && (e >= 0 || p.shd)) {
+        const uint8_t * dw = e < 0 ? p.shd : p.d + (int64_t) e * p.exp_bytes;
+        const int64_t rb = e < 0 ? p.sh_row_bytes : p.row_bytes;
+        const float sc = e < 0 ? p.sh_sc : p.sc ? p.sc[e] : 1.0f;
+        int coff[kWinMax];
+#pragma unroll
+        for (int c = 0; c < kWinMax; ++c) coff[c] = c < m ? (tl[c] * (p.topk + 1) + jl[c]) * fb : 0;
+        const int half = lane / 16, sub = lane % 16;
+        for (int i = 0; i < 32 / nw / 2; ++i) {
+            const int r = r0 + wid * (32 / nw) + 2 * i + half;
+            float acc[kWinMax];
+#pragma unroll
+            for (int c = 0; c < kWinMax; ++c) acc[c] = 0.0f;
+            WLane<T, 16>::run(dw + (int64_t) r * rb, 0, fb, sub, m, p.act, coff, t, acc);
+            wreduce<16>(acc, m);
+            const float v = lane_pick(acc, sub);
+            if (sub < m) p.yd[((size_t) tl[sub] * (p.topk + 1) + jl[sub]) * p.E + r] = v * sc;
+        }
+    }
+    exp_down_finish(p, n, r0);
+    tlm_pdl_trigger();
+}
+
+// ---- tier T: the same two kernels on the int8 tensor cores (mma_rows.cuh); same grids, same outputs and counters ----
+// gate/up: 128 threads, warp 0 / 1: gate rows 0-15 / 16-31 of the block's 32, warp 2 / 3: up rows.
+template <int T>
+__global__ void __launch_bounds__(128) k_exp_gate_up_t(const ExpGuArgs p) {
+#if defined(TLM_HAS_MMA_I8)
+    TLM_DYN_SMEM(uint32_t, smem);
+    TLM_SHARED int tl[kWinMax], jl[kWinMax];
+    TLM_SHARED MmaWarpSmem ws[4];
+    TLM_SHARED float gs[kWinMax][32], us[kWinMax][32];
+    const Tabs t = tabs_setup<T>(smem);
+    tlm_pdl_wait();
+    const int n = win_n(p.n_dev) < p.nmax ? win_n(p.n_dev) : p.nmax;
+    int e, m;
+    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl);
+    if (m == 0 || (e < 0 && !p.shg)) return;
+    const int wid = (int) threadIdx.x / TLM_WS, lane = tlm_lane();
+    const bool up = wid >= 2;
+    const uint8_t * w = up ? (e < 0 ? p.shu : p.u + (int64_t) e * p.u_exp_bytes) : (e < 0 ? p.shg : p.g + (int64_t) e * p.g_exp_bytes);
+    const int64_t rb = e < 0 ? p.sh_row_bytes : up ? p.u_row_bytes : p.g_row_bytes;
+    const int f0 = (int) blockIdx.x * 32 + 16 * (wid & 1);
+    int coff[kWinMax];
+#pragma unroll
+    for (int c = 0; c < kWinMax; ++c) coff[c] = c < m ? tl[c] * p.x_stride : 0;
+    mma_rows16<T>(w + (int64_t) f0 * rb, rb, 16, 0, p.K / 32, p.x, coff, m, t, ws[wid], (up ? &us[0][0] : &gs[0][0]) + 16 * (wid & 1), 32);
+    __syncthreads();
+    const float sg = e < 0 ? p.sh_sc_g : p.sc_g ? p.sc_g[e] : 1.0f;
+    const float su = e < 0 ? p.sh_sc_u : p.sc_u ? p.sc_u[e] : 1.0f;
+    for (int c = wid; c < m; c += 4)
+        a8_put(p.act + ((size_t) tl[c] * (p.topk + 1) + jl[c]) * (p.F / 32) + blockIdx.x, k_silu(gs[c][lane] * sg) * (us[c][lane] * su));
+    tlm_pdl_trigger();
+#endif
+}
+
+// down: 64 threads, warp 0 / 1: rows 0-15 / 16-31 of the block's 32.
+template <int T>
+__global__ void __launch_bounds__(64) k_exp_down_t(const ExpDownArgs p) {
+#if defined(TLM_HAS_MMA_I8)
+    TLM_DYN_SMEM(uint32_t, smem);
+    TLM_SHARED int tl[kWinMax], jl[kWinMax];
+    TLM_SHARED MmaWarpSmem ws[2];
+    TLM_SHARED float ys[kWinMax][32];
+    const Tabs t = tabs_setup<T>(smem);
+    tlm_pdl_wait();
+    const int n = win_n(p.n_dev) < p.nmax ? win_n(p.n_dev) : p.nmax;
+    int e, m;
+    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl);
+    const int wid = (int) threadIdx.x / TLM_WS;
+    const int r0 = (int) blockIdx.x * 32;
+    const int fb = p.F / 32;
+    if (m > 0 && (e >= 0 || p.shd)) {
+        const uint8_t * dw = e < 0 ? p.shd : p.d + (int64_t) e * p.exp_bytes;
+        const int64_t rb = e < 0 ? p.sh_row_bytes : p.row_bytes;
+        const float sc = e < 0 ? p.sh_sc : p.sc ? p.sc[e] : 1.0f;
+        int coff[kWinMax];
+#pragma unroll
+        for (int c = 0; c < kWinMax; ++c) coff[c] = c < m ? (tl[c] * (p.topk + 1) + jl[c]) * fb : 0;
+        mma_rows16<T>(dw + (int64_t) (r0 + 16 * wid) * rb, rb, 16, 0, fb, p.act, coff, m, t, ws[wid], &ys[0][16 * wid], 32);
+        __syncthreads();
+        for (int i = (int) threadIdx.x; i < m * 32; i += (int) blockDim.x) {
+            const int c = i / 32, r = i % 32;
+            p.yd[((size_t) tl[c] * (p.topk + 1) + jl[c]) * p.E + r0 + r] = ys[c][r] * sc;
+        }
+    }
+    exp_down_finish(p, n, r0);
+    tlm_pdl_trigger();
+#endif
+}
+
+#if defined(TLM_HOST_EMU)
+static inline bool exp_gate_up_emu(int t, const ExpGuArgs & p, bool tier_t = false) {
+    switch (t) {
+#define X(TT) case TT: { if (tier_t) ::tlm_emu::launch(::tlm_emu::dim(p.F / 32, p.nmax * p.topk + 1), ::tlm_emu::dim(128), wgemv_smem(TT), [&] { k_exp_gate_up_t<TT>(p); }); \
+                       else ::tlm_emu::launch(::tlm_emu::dim(p.F / 32, p.nmax * p.topk + 1), ::tlm_emu::dim(256), wgemv_smem(TT), [&] { k_exp_gate_up<TT>(p); }); } return true;
+        TLM_BLOCK_TYPES(X)
+#undef X
+        default: return false;
+    }
+}
+static inline bool exp_down_emu(int t, const ExpDownArgs & p, bool tier_t = false) {
+    switch (t) {
+#define X(TT) case TT: { if (tier_t) ::tlm_emu::launch(::tlm_emu::dim(p.E / 32, p.nmax * p.topk + 1), ::tlm_emu::dim(64), wgemv_smem(TT), [&] { k_exp_down_t<TT>(p); }); \
+                       else ::tlm_emu::launch(::tlm_emu::dim(p.E / 32, p.nmax * p.topk + 1), ::tlm_emu::dim(128), wgemv_smem(TT), [&] { k_exp_down<TT>(p); }); } return true;
+        TLM_BLOCK_TYPES(X)
+#undef X
+        default: return false;
+    }
+}
+#endif
+
+} // namespace tlm

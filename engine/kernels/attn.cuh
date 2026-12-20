@@ -1,0 +1,374 @@
+// tierlm engine, kernel library tier P: gated attention with QSA for a window of tokens (KERNEL_LIST K7, K8, K9).
+// Reference maths: src/model/attn.cpp attn_block (Qwen3.5 / Flash-Next gated attention, per-head q/k norms, NeoX
+// rotation of the first n_rot numbers), the token engine's k_attprep / k_qsa_* / k_attn / k_attcomb.
+//
+//   k_attn_prep   per token c at position pos[c] (its cell): q heads RMS-normed (x q_norm) and rotated -> qbuf; k heads
+//                 normed and rotated, v as is, both into the context memory (f16 or q8_0); the QSA indexer: its raw key
+//                 into its f16 cache, its query heads normed and rotated, and when the token ends a block of R cells the
+//                 block key (mean of the block's R raw keys, normed, rotated to the block's first position) kept where the
+//                 block's last raw key was. The window's tokens are written at their own cells, so later tokens of the
+//                 window see earlier ones (causal inside the window).
+//   k_qsa_score   past the budget (more than `top` finished blocks): every finished block's score per token,
+//                 sum over the indexer's heads of relu(q_h . block key) / sqrt(D)
+//   k_qsa_select  per token: the `top` best blocks (radix select on the scores' bits), listed in ascending block order;
+//                 ties at the threshold taken lowest block first, so the list (and the attention's sum order) is fixed
+//   k_attn        per token: attention over its span (positions 0..pos, or the selected blocks then its own unfinished
+//                 block) in kAttSplit parts; a block per (KV head, part, token) with the head's G query heads together
+//   k_attn_comb   per token and head: the parts combined, times sigmoid(gate) -> floats (optional) and 8-bit blocks
+//
+// A token's results depend only on its own query, its position and the cells it sees, never on the window width.
+#pragma once
+#include "kcommon.cuh"
+
+namespace tlm {
+
+// NeoX rotation of the first n_rot numbers of a head held one a thread (t) in sh[]: pairs (i, i + n_rot / 2)
+static __device__ __forceinline__ float rope_neox(const float * sh, int t, int n_rot, float pos, float base, float fscale, float mscale) {
+    if (t >= n_rot) return sh[t];
+    const int half = n_rot / 2, i = t % half;
+    const float theta = fscale * pos * k_pow(base, -2.0f * (float) i / (float) n_rot);
+    const float cs = k_cos(theta) * mscale, sn = k_sin(theta) * mscale;
+    return t < half ? sh[t] * cs - sh[t + half] * sn : sh[t - half] * sn + sh[t] * cs;
+}
+
+struct AttnPrepArgs {
+    const float * qg; int qg_stride; int gated;     // token c's queries at qg + c * qg_stride; head h at h * hd * (gated ? 2 : 1)
+    const float * kk; int kk_stride;                // [n_kv][hd] per token
+    const float * vv; int vv_stride;
+    const float * q_norm, * k_norm;                 // [hd], or null (no norm)
+    uint8_t * k_cache, * v_cache; int64_t k_cell, v_cell;   // bytes a cell (all KV heads)
+    int kv_type;                                    // KV_F16 / KV_Q8_0
+    float * qbuf; int qbuf_stride;                  // [n_head][hd] per token
+    int n_head, n_kv, hd, n_rot;
+    float base, fscale, mscale, eps;
+    const int * pos;                                // [n] each token's position (= its cell)
+    // the QSA indexer (iq null: none)
+    const float * iq; int iq_stride; const float * ik; int ik_stride;
+    const float * iq_norm, * ik_norm;
+    uint16_t * kc;                                  // [cells][D] f16
+    float * iqbuf; int iqbuf_stride;                // [heads][D] per token
+    float * ik_out; int ik_out_stride;              // the raw key per token (for the host), or null
+    int qsa_heads, qsa_dim, ratio;
+    const int * n_dev;
+};
+
+// RMS norm of one head held one a thread (t < len; the rest pass 0), times w (or 1)
+static __device__ __forceinline__ float head_norm(float x, int t, int len, const float * w, float eps, float * scratch) {
+    const float ss = block_sum(t < len ? x * x : 0.0f, scratch);
+    return t < len ? x * k_rsqrt(ss / (float) len + eps) * (w ? w[t] : 1.0f) : 0.0f;
+}
+
+// Grid (n_head + n_kv + (indexer ? 1 : 0), kWinMax); hd threads (a multiple of 32, >= qsa_dim).
+__global__ void __launch_bounds__(256) k_attn_prep(const AttnPrepArgs p) {
+    TLM_SHARED float sh[512];
+    TLM_SHARED float scratch[32];
+    tlm_pdl_wait();
+    const int n = win_n(p.n_dev);
+    const int b = (int) blockIdx.x, c = (int) blockIdx.y, t = (int) threadIdx.x, hd = p.hd;
+    if (b < p.n_head + p.n_kv) {
+        if (c >= n) return;
+        const float pos = (float) p.pos[c];
+        if (b < p.n_head) {
+            const float x = p.qg[(size_t) c * p.qg_stride + (size_t) b * hd * (p.gated ? 2 : 1) + t];
+            sh[t] = head_norm(x, t, hd, p.q_norm, p.eps, scratch);
+            __syncthreads();
+            p.qbuf[(size_t) c * p.qbuf_stride + (size_t) b * hd + t] = rope_neox(sh, t, p.n_rot, pos, p.base, p.fscale, p.mscale);
+            return;
+        }
+        const int g = b - p.n_head;
+        const float x = p.kk[(size_t) c * p.kk_stride + (size_t) g * hd + t];
+        sh[t] = head_norm(x, t, hd, p.k_norm, p.eps, scratch);
+        __syncthreads();
+        const float kr = rope_neox(sh, t, p.n_rot, pos, p.base, p.fscale, p.mscale);
+        const int64_t hb = kv_row_bytes(p.kv_type, hd);
+        uint8_t * krow = p.k_cache + (int64_t) p.pos[c] * p.k_cell + g * hb;
+        uint8_t * vrow = p.v_cache + (int64_t) p.pos[c] * p.v_cell + g * hb;
+        kv_put32(p.kv_type, krow, t & ~31, kr);
+        kv_put32(p.kv_type, vrow, t & ~31, p.vv[(size_t) c * p.vv_stride + (size_t) g * hd + t]);
+        return;
+    }
+    // the indexer: one block (y = 0) for all the window's tokens, in order
+    if (c != 0 || !p.iq) return;
+    const int D = p.qsa_dim, R = p.ratio;
+    for (int cc = 0; cc < n; ++cc) {
+        if (t < D) {
+            const float raw = p.ik[(size_t) cc * p.ik_stride + t];
+            p.kc[(size_t) p.pos[cc] * D + t] = f2h_bits(raw);
+            if (p.ik_out) p.ik_out[(size_t) cc * p.ik_out_stride + t] = raw;
+        }
+        for (int h = 0; h < p.qsa_heads; ++h) {
+            const float x = t < D ? p.iq[(size_t) cc * p.iq_stride + (size_t) h * D + t] : 0.0f;
+            const float v = head_norm(x, t, D, p.iq_norm, p.eps, scratch);
+            if (t < D) sh[t] = v;
+            __syncthreads();
+            if (t < D) p.iqbuf[(size_t) cc * p.iqbuf_stride + (size_t) h * D + t] = rope_neox(sh, t, p.n_rot, (float) p.pos[cc], p.base, 1.0f, 1.0f);
+            __syncthreads();
+        }
+    }
+    __threadfence();
+    __syncthreads();
+    for (int cc = 0; cc < n; ++cc) {                    // block keys, after every raw key of the window is in
+        const int pc = p.pos[cc];
+        if ((pc + 1) % R != 0) continue;
+        float m = 0.0f;
+        if (t < D) {
+            for (int j = 0; j < R; ++j) m += h2f_d(((const volatile uint16_t *) p.kc)[(size_t) (pc - R + 1 + j) * D + t]);
+            m /= (float) R;
+        }
+        const float v = head_norm(m, t, D, p.ik_norm, p.eps, scratch);
+        if (t < D) sh[t] = v;
+        __syncthreads();
+        const float r = t < D ? rope_neox(sh, t, p.n_rot, (float) (pc - R + 1), p.base, 1.0f, 1.0f) : 0.0f;
+        __syncthreads();
+        if (t < D) p.kc[(size_t) pc * D + t] = f2h_bits(r);
+    }
+    tlm_pdl_trigger();
+}
+
+struct QsaArgs {
+    const uint16_t * kc;                            // the indexer's cache (block keys at each block's last cell)
+    const float * iq; int iq_stride;                // normed, rotated queries [heads][D] per token
+    float * score; int score_stride;                // [blocks] per token
+    int * sel; int sel_stride;                      // [top] per token: the kept blocks, ascending
+    int * info;                                     // [2] per token: sparse (1) or not, the span's length
+    int heads, D, R, top;
+    const int * pos;
+    const int * n_dev;
+};
+
+// Grid: any (e.g. 2-4 blocks an SM); 256 threads; dynamic shared memory kWinMax * heads * D floats.
+__global__ void __launch_bounds__(256) k_qsa_score(const QsaArgs p) {
+    TLM_DYN_SMEM(float, qs);
+    tlm_pdl_wait();
+    const int n = win_n(p.n_dev);
+    int nbmax = 0;
+    for (int c = 0; c < n; ++c) { const int nb = (p.pos[c] + 1) / p.R; if (nb > p.top && nb > nbmax) nbmax = nb; }
+    if (nbmax == 0) return;
+    const int hD = p.heads * p.D;
+    for (int i = (int) threadIdx.x; i < n * hD; i += (int) blockDim.x) qs[i] = p.iq[(size_t) (i / hD) * p.iq_stride + i % hD];
+    __syncthreads();
+    const int lane = tlm_lane(), per = p.D / TLM_WS;
+    const int warps = (int) gridDim.x * ((int) blockDim.x / TLM_WS);
+    const float inv = k_rsqrt((float) p.D);
+    for (int b = (int) blockIdx.x * ((int) blockDim.x / TLM_WS) + (int) threadIdx.x / TLM_WS; b < nbmax; b += warps) {
+        const uint16_t * k = p.kc + (size_t) (b * p.R + p.R - 1) * p.D;
+        float kv[8];
+#pragma unroll
+        for (int j = 0; j < 8; ++j) kv[j] = j < per ? h2f_d(k[lane * per + j]) : 0.0f;
+        for (int c = 0; c < n; ++c) {
+            const int nb = (p.pos[c] + 1) / p.R;
+            if (nb <= p.top || b >= nb) continue;                       // (the same for every lane)
+            float s = 0.0f;
+            for (int h = 0; h < p.heads; ++h) {
+                float d = 0.0f;
+#pragma unroll
+                for (int j = 0; j < 8; ++j) if (j < per) d = tlm_fma(kv[j], qs[c * hD + h * p.D + lane * per + j], d);
+                d = tlm_warp_sum(d);
+                s += k_fmax(d, 0.0f);
+            }
+            if (lane == 0) p.score[(size_t) c * p.score_stride + b] = s * inv;
+        }
+    }
+    tlm_pdl_trigger();
+}
+
+static __device__ __forceinline__ uint32_t f_key(float f) {         // order-preserving key of a float
+    uint32_t u;
+    memcpy(&u, &f, 4);
+    return (u & 0x80000000u) ? ~u : (u | 0x80000000u);
+}
+
+// Grid kWinMax (a block a token); 1024 threads.
+__global__ void __launch_bounds__(1024) k_qsa_select(const QsaArgs p) {
+    TLM_SHARED unsigned hist[256];
+    TLM_SHARED unsigned cnt_a[1024], cnt_t[1024];
+    TLM_SHARED unsigned prefix, mask_hi, want;
+    tlm_pdl_wait();
+    const int n = win_n(p.n_dev), c = (int) blockIdx.x, tid = (int) threadIdx.x, nt = (int) blockDim.x;
+    if (c >= n) return;
+    const int pos = p.pos[c], nb = (pos + 1) / p.R;
+    int * info = p.info + 2 * c;
+    if (nb <= p.top) {
+        if (tid == 0) { info[0] = 0; info[1] = pos + 1; }
+        return;
+    }
+    const float * sc = p.score + (size_t) c * p.score_stride;
+    if (tid == 0) { prefix = 0; mask_hi = 0; want = (unsigned) p.top; }
+    __syncthreads();
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        for (int i = tid; i < 256; i += nt) hist[i] = 0;
+        __syncthreads();
+        for (int b = tid; b < nb; b += nt) {
+            const uint32_t k = f_key(sc[b]);
+            if ((k & mask_hi) == prefix) atomicAdd(&hist[(k >> shift) & 0xff], 1u);
+        }
+        __syncthreads();
+        if (tid == 0) {                                                 // the digit where the top `want` end
+            unsigned acc = 0;
+            int d = 255;
+            for (; d > 0; --d) { if (acc + hist[d] >= want) break; acc += hist[d]; }
+            want -= acc;
+            prefix |= (uint32_t) d << shift;
+            mask_hi |= 0xffu << shift;
+        }
+        __syncthreads();
+    }
+    // prefix: the top-th largest key. Keep every block above it and the first `want` (lowest ids) equal to it, in order.
+    const uint32_t thr = prefix;
+    const int chunk = (nb + nt - 1) / nt, b0 = tid * chunk, b1 = b0 + chunk < nb ? b0 + chunk : nb;
+    unsigned na = 0, ntie = 0;
+    for (int b = b0; b < b1; ++b) { const uint32_t k = f_key(sc[b]); na += k > thr; ntie += k == thr; }
+    cnt_a[tid] = na; cnt_t[tid] = ntie;
+    __syncthreads();
+    if (tid == 0) {                                                     // exclusive prefix sums, in thread order
+        unsigned sa = 0, st = 0;
+        for (int i = 0; i < nt; ++i) { const unsigned a = cnt_a[i], tt = cnt_t[i]; cnt_a[i] = sa; cnt_t[i] = st; sa += a; st += tt; }
+    }
+    __syncthreads();
+    unsigned ab = cnt_a[tid], tb = cnt_t[tid];
+    int * sel = p.sel + (size_t) c * p.sel_stride;
+    for (int b = b0; b < b1; ++b) {
+        const uint32_t k = f_key(sc[b]);
+        const unsigned at = ab + (tb < want ? tb : want);
+        if (k > thr) { sel[at] = b; ++ab; }
+        else if (k == thr) { if (tb < want) sel[at] = b; ++tb; }
+    }
+    if (tid == 0) { info[0] = 1; info[1] = p.top * p.R + (pos - nb * p.R + 1); }
+    tlm_pdl_trigger();
+}
+
+constexpr int kAttSplit = 32;                       // parts a token's span is cut into
+constexpr int kAttGMax = 16;                        // query heads a KV head
+
+struct AttArgs {
+    const float * q; int q_stride;                  // normed, rotated queries [n_head][hd] per token
+    const uint8_t * k_cache, * v_cache; int64_t k_cell, v_cell;
+    float * part_o, * part_m, * part_l;             // per token: [n_head][kAttSplit][hd], [n_head][kAttSplit] x 2
+    int n_head, n_kv;
+    float scale;
+    const int * sel; int sel_stride; const int * info;     // k_qsa_select's lists (info null: always dense)
+    int R;
+    const int * pos;
+    const int * n_dev;
+};
+
+// Grid (n_kv, kAttSplit, kWinMax); 256 threads (HD <= 256).
+template <int HD, int KV>
+__global__ void __launch_bounds__(256) k_attn(const AttArgs p) {
+    constexpr int NW = 8, TILE = 32, PER = HD / 32;
+    TLM_SHARED float qs[kAttGMax * HD];
+    TLM_SHARED float sc[TILE][kAttGMax];
+    TLM_SHARED float mrun[kAttGMax], lrun[kAttGMax], alpha[kAttGMax];
+    TLM_SHARED int pidx[TILE];
+    tlm_pdl_wait();
+    const int n = win_n(p.n_dev);
+    const int g = (int) blockIdx.x, split = (int) blockIdx.y, c = (int) blockIdx.z;
+    if (c >= n) return;
+    const int G = p.n_head / p.n_kv;
+    const int pos = p.pos[c];
+    const bool sparse = p.info && p.info[2 * c];
+    const int L = sparse ? p.info[2 * c + 1] : pos + 1;
+    const int chunk = (L + kAttSplit - 1) / kAttSplit;
+    const int c0 = split * chunk, c1 = L < c0 + chunk ? L : c0 + chunk;
+    const int64_t hb = kv_row_bytes(KV, HD);
+    for (int i = (int) threadIdx.x; i < G * HD; i += (int) blockDim.x) qs[i] = p.q[(size_t) c * p.q_stride + (size_t) g * G * HD + i];
+    if ((int) threadIdx.x < kAttGMax) { mrun[threadIdx.x] = -INFINITY; lrun[threadIdx.x] = 0.0f; }
+    float acc[kAttGMax];
+#pragma unroll
+    for (int h = 0; h < kAttGMax; ++h) acc[h] = 0.0f;
+    __syncthreads();
+    const int lane = tlm_lane(), wk = (int) threadIdx.x / TLM_WS;
+    const int nb = (pos + 1) / p.R, top_span = sparse ? L - (pos - nb * p.R + 1) : 0;
+    const int * sel = p.sel ? p.sel + (size_t) c * p.sel_stride : nullptr;
+    for (int t0 = c0; t0 < c1; t0 += TILE) {
+        const int nt = TILE < c1 - t0 ? TILE : c1 - t0;
+        if ((int) threadIdx.x < nt) {
+            const int i = t0 + (int) threadIdx.x;
+            pidx[threadIdx.x] = !sparse ? i : i < top_span ? sel[i / p.R] * p.R + i % p.R : nb * p.R + (i - top_span);
+        }
+        __syncthreads();
+        for (int tt = wk; tt < nt; tt += NW) {
+            const uint8_t * kr = p.k_cache + (int64_t) pidx[tt] * p.k_cell + g * hb;
+            float kv[PER];
+#pragma unroll
+            for (int j = 0; j < PER; ++j) kv[j] = kv_get(KV, kr, lane * PER + j);
+            for (int h = 0; h < G; ++h) {
+                float d = 0.0f;
+#pragma unroll
+                for (int j = 0; j < PER; ++j) d = tlm_fma(kv[j], qs[h * HD + lane * PER + j], d);
+                d = tlm_warp_sum(d);
+                if (lane == 0) sc[tt][h] = d * p.scale;
+            }
+        }
+        __syncthreads();
+        if ((int) threadIdx.x < G) {                                   // running max and sum, each score's weight
+            const int h = (int) threadIdx.x;
+            float mx = mrun[h];
+            for (int tt = 0; tt < nt; ++tt) mx = k_fmax(mx, sc[tt][h]);
+            const float a = k_exp(mrun[h] - mx);
+            float l = lrun[h] * a;
+            for (int tt = 0; tt < nt; ++tt) { const float e = k_exp(sc[tt][h] - mx); sc[tt][h] = e; l += e; }
+            mrun[h] = mx; lrun[h] = l; alpha[h] = a;
+        }
+        __syncthreads();
+        const int d = (int) threadIdx.x;                               // (256 threads >= HD: one number a thread)
+        if (d < HD) {
+#pragma unroll
+            for (int h = 0; h < kAttGMax; ++h) if (h < G) acc[h] *= alpha[h];
+            for (int tt = 0; tt < nt; ++tt) {
+                const float v = kv_get(KV, p.v_cache + (int64_t) pidx[tt] * p.v_cell + g * hb, d);
+#pragma unroll
+                for (int h = 0; h < kAttGMax; ++h) if (h < G) acc[h] = tlm_fma(sc[tt][h], v, acc[h]);
+            }
+        }
+        __syncthreads();
+    }
+    const size_t po = (size_t) c * p.n_head * kAttSplit;
+    if ((int) threadIdx.x < HD) {
+#pragma unroll
+        for (int h = 0; h < kAttGMax; ++h)
+            if (h < G) p.part_o[((po + (size_t) (g * G + h) * kAttSplit + split)) * HD + threadIdx.x] = acc[h];
+    }
+    if ((int) threadIdx.x < G) {
+        p.part_m[po + (size_t) (g * G + threadIdx.x) * kAttSplit + split] = mrun[threadIdx.x];
+        p.part_l[po + (size_t) (g * G + threadIdx.x) * kAttSplit + split] = lrun[threadIdx.x];
+    }
+    tlm_pdl_trigger();
+}
+
+struct AttCombArgs {
+    const float * part_o, * part_m, * part_l;
+    const float * qg; int qg_stride;                // the gates: head h's at qg + c * qg_stride + h * 2 hd + hd (null: no gate)
+    float * o; int o_stride;                        // [n_head * hd] per token, or null
+    A8g * oq; int oq_stride;                        // [n_head * hd / 32] per token
+    int n_head, hd;
+    const int * n_dev;
+};
+
+// Grid (n_head, kWinMax); hd threads.
+__global__ void __launch_bounds__(256) k_attn_comb(const AttCombArgs p) {
+    tlm_pdl_wait();
+    const int n = win_n(p.n_dev);
+    const int h = (int) blockIdx.x, c = (int) blockIdx.y, d = (int) threadIdx.x;
+    if (c >= n) return;
+    const size_t po = (size_t) c * p.n_head * kAttSplit + (size_t) h * kAttSplit;
+    float M = -INFINITY;
+    for (int s = 0; s < kAttSplit; ++s) M = k_fmax(M, p.part_m[po + s]);
+    float num = 0.0f, den = 0.0f;
+    for (int s = 0; s < kAttSplit; ++s) {
+        const float m = p.part_m[po + s];
+        if (m == -INFINITY) continue;
+        const float w = k_exp(m - M);
+        num = tlm_fma(w, p.part_o[(po + s) * p.hd + d], num);
+        den = tlm_fma(w, p.part_l[po + s], den);
+    }
+    float o = den > 0.0f ? num / den : 0.0f;
+    if (p.qg) o *= k_sigm(p.qg[(size_t) c * p.qg_stride + (size_t) h * 2 * p.hd + p.hd + d]);
+    if (p.o) p.o[(size_t) c * p.o_stride + (size_t) h * p.hd + d] = o;
+    a8_put(p.oq + (size_t) c * p.oq_stride + ((size_t) h * p.hd + d) / 32, o);
+    tlm_pdl_trigger();
+}
+
+static inline size_t qsa_score_smem(int heads, int D) { return (size_t) kWinMax * heads * D * sizeof(float); }
+
+} // namespace tlm

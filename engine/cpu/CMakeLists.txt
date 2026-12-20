@@ -1,6 +1,6 @@
 # tierlm engine, CPU kernels (compartment 7): standalone build. The integrator adds tlm_cpu to the main build.
 #   cmake -S engine/cpu -B build-cpu -DCMAKE_BUILD_TYPE=Release && cmake --build build-cpu -j2
-#   build-cpu/tlm_cpu_parity ; build-cpu/tlm_cpu_bench
+#   build-cpu/tlm_cpu_parity ; build-cpu/tlm_cpu_worker_test ; build-cpu/tlm_cpu_bench
 cmake_minimum_required(VERSION 3.20)
 project(tlm_cpu CXX)
 set(CMAKE_CXX_STANDARD 20)
@@ -15,8 +15,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
   set(TLM_CPU_X86 ON)
 endif()
 
-add_library(tlm_cpu STATIC cpu.cpp kern_scalar.cpp)
-target_include_directories(tlm_cpu PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+add_library(tlm_cpu STATIC cpu.cpp worker.cpp kern_scalar.cpp)
+# engine/ too: the contracts' tensor.h includes "quant.h"
+target_include_directories(tlm_cpu PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(tlm_cpu PUBLIC Threads::Threads)
 if(TLM_CPU_X86)
   target_sources(tlm_cpu PRIVATE kern_avx2.cpp kern_avx2vnni.cpp kern_avx512.cpp kern_avx512vnni.cpp)
@@ -37,5 +38,7 @@ endif()
 
 add_executable(tlm_cpu_parity tests/parity.cpp)
 target_link_libraries(tlm_cpu_parity PRIVATE tlm_cpu)
+add_executable(tlm_cpu_worker_test tests/worker_test.cpp)
+target_link_libraries(tlm_cpu_worker_test PRIVATE tlm_cpu)
 add_executable(tlm_cpu_bench tests/bench.cpp)
 target_link_libraries(tlm_cpu_bench PRIVATE tlm_cpu)

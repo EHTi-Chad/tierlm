@@ -50,7 +50,7 @@ rem    N_ACC         reply tokens in the accuracy check
 rem    RUN_256K      1: also tierlm-run at 256K context (plain replies, its own timer)
 rem    Y4_VRAM_MB    the VRAM limit of Y4
 rem    FAMILIES      1: also run the tiny-model tests (every model family) on this build's GPU
-rem    PARITY        1: also build and run the kernel parity tests (rebuild\referee\parity)
+rem    PARITY        1: also build and run the kernel parity tests (rebuild\referee\parity and engine\kernels' kernels_gpu)
 rem    RECAPTURE     1: capture the accuracy reference again (it is kept between runs; do this only on purpose)
 set "YARDSTICKS=Y1 Y2 Y3 Y4"
 set "CANDIDATES_FILE=C:\dev\referee\candidates.txt"
@@ -73,6 +73,14 @@ set "PAUSE_AT_END=yes"
 if /i "%~1"=="nopause" set "PAUSE_AT_END=no"
 if /i "%~1"=="quick" set "QUICK=1"
 if /i "%~2"=="quick" set "QUICK=1"
+rem  QUICK: the settings above would otherwise win over gate.py's short-run defaults (1 rep, 256-token replies, 64
+rem  checked tokens) and keep the 256K run on: cleared here so QUICK really is short.
+if "%QUICK%"=="1" (
+  set "REPS="
+  set "REPLY_TOKENS="
+  set "N_ACC="
+  set "RUN_256K=0"
+)
 rem  The folders are made absolute and tidied first (/ to \, .. resolved, trailing \ dropped), then none of the folders
 rem  this script writes to may be C:\tierlm or inside it, however it was typed.
 call :norm SRC "%SRC%"
@@ -118,9 +126,10 @@ call :say No bundle at %BUNDLE%: building %SRC% as it is
 :src_sub
 git -C "%SRC%" submodule init >>"%LOG%" 2>&1
 if exist "%MAIN_CLONE%\.git\modules\third_party\ggml" git -C "%SRC%" config submodule.third_party/ggml.url "%MAIN_CLONE%/.git/modules/third_party/ggml"
-git -C "%SRC%" submodule update >>"%LOG%" 2>&1 && goto src_done
+git -C "%SRC%" -c protocol.file.allow=always submodule update >>"%LOG%" 2>&1 && goto src_done
 call :say The ggml commit is not in %MAIN_CLONE%: fetching it from GitHub
-git -C "%SRC%\third_party\ggml" fetch https://github.com/EHTi-Chad/ggml.git >>"%LOG%" 2>&1
+git -C "%SRC%" config submodule.third_party/ggml.url https://github.com/EHTi-Chad/ggml.git
+if exist "%SRC%\.git\modules\third_party\ggml" git --git-dir="%SRC%\.git\modules\third_party\ggml" remote set-url origin https://github.com/EHTi-Chad/ggml.git >>"%LOG%" 2>&1
 git -C "%SRC%" submodule update >>"%LOG%" 2>&1 || goto sub_fail
 :src_done
 git -C "%SRC%" log -1 --oneline
@@ -134,7 +143,10 @@ if not exist "%VSWHERE%" goto no_vs
 set "VSDIR="
 set /p VSDIR=<"%TEMP%\referee-vs.txt"
 if not defined VSDIR goto no_vs
-call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" >>"%LOG%" 2>&1
+rem  vcvars starts a telemetry helper (vctip.exe) that inherits and keeps open whatever file its output goes to,
+rem  which locked the log for the rest of the run. Telemetry off, and its output to nul.
+set "VSCMD_SKIP_SENDTELEMETRY=1"
+call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" >nul 2>&1
 if not defined VCINSTALLDIR goto no_vs
 :vs_ok
 call :say Visual Studio: %VCINSTALLDIR%
@@ -154,15 +166,22 @@ cmake --build "%BUILD_DIR%" --target tierlm-logits tierlm-run tierlm-chat-check 
 call :say Build done
 
 rem ---- kernel parity (optional; failures are reported, they don't stop the gate) ----
+rem  Fixtures from engine\kernels\tests\gen_fixtures.py (the one generator: every reference finite). Three tests on
+rem  them: the referee's parity_cpu and parity_gpu, and line c's kernels_gpu (window product, activation quantizer,
+rem  tile MMA on the card; engine\kernels, built for sm_75/86/89/120 by its own CMake file).
 if not "%PARITY%"=="1" goto parity_done
 mkdir "%PARITY_OUT%" 2>nul
 call :say Kernel parity: building and running
+"%PY%" -I "%SRC%\engine\kernels\tests\gen_fixtures.py" "%PARITY_OUT%\fixtures" >"%PARITY_OUT%\fixtures.txt" 2>&1
 set "PDIR=%SRC%\build-parity-cu%CUDA_VER%"
-cmake -S "%SRC%\rebuild\referee\parity" -B "%PDIR%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DTLM_PARITY_CUDA=ON "-DCMAKE_CUDA_ARCHITECTURES=%CUDA_ARCHS%" "-DCMAKE_CUDA_COMPILER=%CUDA_FWD%/bin/nvcc.exe" >"%PARITY_OUT%\build.txt" 2>&1
-cmake --build "%PDIR%" >>"%PARITY_OUT%\build.txt" 2>&1
-"%PY%" -I "%SRC%\rebuild\referee\parity\gen_fixtures.py" "%PARITY_OUT%\fixtures" >"%PARITY_OUT%\fixtures.txt" 2>&1
+cmake -S "%SRC%\rebuild\referee\parity" -B "%PDIR%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DTLM_PARITY_CUDA=ON "-DCMAKE_CUDA_ARCHITECTURES=%CUDA_ARCHS%" "-DCMAKE_CUDA_COMPILER=%CUDA_FWD%/bin/nvcc.exe" "-DPython3_EXECUTABLE=%PY%" >"%PARITY_OUT%\build.txt" 2>&1
+cmake --build "%PDIR%" --target parity_cpu parity_gpu >>"%PARITY_OUT%\build.txt" 2>&1
 if exist "%PDIR%\parity_cpu.exe" ( "%PDIR%\parity_cpu.exe" "%PARITY_OUT%\fixtures" >"%PARITY_OUT%\parity-cpu.txt" 2>&1 ) else ( echo parity_cpu did not build: see build.txt>"%PARITY_OUT%\parity-cpu.txt" )
 if exist "%PDIR%\parity_gpu.exe" ( "%PDIR%\parity_gpu.exe" "%PARITY_OUT%\fixtures" >"%PARITY_OUT%\parity-gpu.txt" 2>&1 ) else ( echo parity_gpu did not build: see build.txt>"%PARITY_OUT%\parity-gpu.txt" )
+set "KDIR=%SRC%\build-kernels-cu%CUDA_VER%"
+cmake -S "%SRC%\engine\kernels" -B "%KDIR%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DTLM_KERNELS_CUDA=ON "-DCMAKE_CUDA_COMPILER=%CUDA_FWD%/bin/nvcc.exe" "-DPython3_EXECUTABLE=%PY%" >"%PARITY_OUT%\kernels-build.txt" 2>&1
+cmake --build "%KDIR%" --target kernels_gpu >>"%PARITY_OUT%\kernels-build.txt" 2>&1
+if exist "%KDIR%\kernels_gpu.exe" ( "%KDIR%\kernels_gpu.exe" "%PARITY_OUT%\fixtures" >"%PARITY_OUT%\kernels-gpu.txt" 2>&1 ) else ( echo kernels_gpu did not build: see kernels-build.txt>"%PARITY_OUT%\kernels-gpu.txt" )
 :parity_done
 
 rem ---- the gate itself ----
