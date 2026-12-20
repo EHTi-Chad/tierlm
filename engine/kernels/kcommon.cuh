@@ -159,6 +159,10 @@ static_assert(kWinMax == 16, "the column groups assume 16 columns");
         if ((n) > 14) F(14, 16, __VA_ARGS__);                                                                            \
     } while (0)
 
+// block formats with a min term (float formats: none)
+template <int T, bool F = IsFloat<T>::v> struct HasMin { static constexpr bool v = W<T>::OFF; };
+template <int T> struct HasMin<T, true> { static constexpr bool v = false; };
+
 // column c's offset, or column 0's for c >= n: as integer arithmetic (a select between coff[c] and coff[0] would become a
 // select of addresses, a dynamic index, and put coff in local memory)
 static __device__ __forceinline__ int wl_off(const int * coff, int c, int n) {
@@ -223,6 +227,56 @@ static __device__ __forceinline__ void wreduce(float * acc, int n) {
     TLM_WGROUPS(n, TLM_WRED_COLS, GW);
 }
 
+// ---- two rows at once (wave 8): the same per-lane body for rows a and b, which share every activation load ----
+// Row a's sums are exactly WLane's for row a, row b's exactly WLane's for row b (the same lane, unit and column order);
+// a lane only reads each activation block once for both, and has both rows' weight loads in flight. Block formats only
+// share loads; float formats run the two rows one after the other.
+template <int T, int C0, int C1>
+static __device__ __forceinline__ void wl_cols2(const Dq & a0, const Dq & a1, const Dq & b0, const Dq & b1, const A8g * x, const int * coff,
+                                                int u, int n, float * acc_a, float * acc_b) {
+#pragma unroll
+    for (int c = C0; c < C1; ++c) {
+        const A8g & a = x[wl_off(coff, c, n) + u];
+        acc_a[c] = dq_dot<W<T>::OFF>(a0, a, 0, acc_a[c]);
+        acc_a[c] = dq_dot<W<T>::OFF>(a1, a, 1, acc_a[c]);
+        acc_b[c] = dq_dot<W<T>::OFF>(b0, a, 0, acc_b[c]);
+        acc_b[c] = dq_dot<W<T>::OFF>(b1, a, 1, acc_b[c]);
+    }
+}
+template <int GW, int C0, int C1>
+static __device__ __forceinline__ void wred_cols2(float * acc_a, float * acc_b) {
+#pragma unroll
+    for (int c = C0; c < C1; ++c) { acc_a[c] = tlm_warp_sum<GW>(acc_a[c]); acc_b[c] = tlm_warp_sum<GW>(acc_b[c]); }
+}
+#define TLM_WL_COLS2(c0, c1, T) wl_cols2<T, c0, c1>(a0, a1, b0, b1, x, coff, u, n, acc_a, acc_b)
+#define TLM_WRED_COLS2(c0, c1, GW) wred_cols2<GW, c0, c1>(acc_a, acc_b)
+
+template <int T, int GW, bool FLOAT = IsFloat<T>::v> struct WLane2;
+template <int T, int GW> struct WLane2<T, GW, false> {
+    static __device__ __forceinline__ void run(const uint8_t * ra, const uint8_t * rb, int u0, int u1, int sub, int n, const A8g * x,
+                                               const int * coff, const Tabs & t, float * acc_a, float * acc_b) {
+        for (int u = u0 + sub; u < u1; u += GW) {
+            const size_t bo = (size_t) (u / W<T>::UPB) * W<T>::BYTES;
+            const Dq a0 = W<T>::dq(ra + bo, u % W<T>::UPB, 0, t);
+            const Dq a1 = W<T>::dq(ra + bo, u % W<T>::UPB, 1, t);
+            const Dq b0 = W<T>::dq(rb + bo, u % W<T>::UPB, 0, t);
+            const Dq b1 = W<T>::dq(rb + bo, u % W<T>::UPB, 1, t);
+            if constexpr (W<T>::OFF) TLM_WGROUPS2(n, TLM_WL_COLS2, T);
+            else TLM_WGROUPS(n, TLM_WL_COLS2, T);
+        }
+    }
+};
+template <int T, int GW> struct WLane2<T, GW, true> {
+    static __device__ __forceinline__ void run(const uint8_t * ra, const uint8_t * rb, int u0, int u1, int sub, int n, const A8g * x,
+                                               const int * coff, const Tabs & t, float * acc_a, float * acc_b) {
+        WLane<T, GW>::run(ra, u0, u1, sub, n, x, coff, t, acc_a);
+        WLane<T, GW>::run(rb, u0, u1, sub, n, x, coff, t, acc_b);
+    }
+};
+template <int GW>
+static __device__ __forceinline__ void wreduce2(float * acc_a, float * acc_b, int n) {
+    TLM_WGROUPS(n, TLM_WRED_COLS2, GW);
+}
 // Lane-parallel epilogues: token column `sub`'s sum (acc[sub]; 0 for sub >= kWinMax), read with constant indices only so
 // acc stays in registers (a loop over the runtime width would move it to local memory)
 static __device__ __forceinline__ float lane_pick(const float * acc, int sub) {
