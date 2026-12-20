@@ -65,3 +65,6 @@
     bool ringed(const Layer& L) const;
     Graph build_dsv4(int n_tok, int n_past, bool want_routing, int n_logits, bool want_hidden, std::vector<uint8_t>* mem);
     std::vector<std::vector<int32_t>> seq_tok_;  // Flash-Next: each conversation's tokens (for the n-grams)
+    // S2: load_once's state and its sections (src/model/load.cpp)
+    struct LoadState;
+    std::string homes_lines_;                    // check P lines of this load (TIERLM_SHOW_HOMES), printed by load
