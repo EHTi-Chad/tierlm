@@ -1,5 +1,25 @@
 # engine/families/qwen4exp: the Qwen4 decode step, ggml-free (compartment 4, N1; wave 3 line h)
 
+**Status (Dec 20, night).**
+- **Chained MTP guesses:** `Engine::mtp_chain` makes k guesses in one graph. Each guess reads the previous pick on the
+  card, gathers its embedding row there, and feeds the block's own copies forward. It is on by default with
+  TIERLM_ENGINE=2; TIERLM_Q4X_CHAIN=0 goes back to a guess at a time. A cycle with TIERLM_Q4X_ACCEPT=1 is a draft graph,
+  then a check graph that returns only the report, then a 1-token MTP catch-up graph (not yet folded into the next draft
+  graph).
+- **Draft vocabulary:** set with TIERLM_Q4X_DRAFT_VOCAB=rows; off by default. Chained guesses read a compact copy of the
+  head's rows for a shortlist and map picks back to ids on the card. The shortlist starts as the lowest three quarters of
+  ids (in byte-level BPE, the earliest merges) and fills with the conversation's tokens. Checks keep the full head.
+- **Evidence (emulated):**
+  - Chained guesses and their confidences are identical to one at a time (15/15 checks).
+  - The draft vocabulary picks the same token whenever the full head's best is in the shortlist: 40/40, 44/44, 70/70.
+  - Output with guessing equals output without, in every mode.
+- **DFlash 2 on the engine: not done.** Its taps already come from the engine. Still to do:
+  - the drafter's forward pass (src/dflash.*: fc over the taps into its context ring, 5 layers over an 8-token block
+    with its own attention, per-token convolutions and norms), on the window products and attention kernels;
+  - its head over the draft vocabulary (the shortlist machinery above);
+  - the selector walk on the card;
+  - parity against tests/dflash_ref.py.
+
 **Status (Dec 20, evening): Y1's guessing loop on the engine.** (1) The MTP draft block runs on the engine
 (Engine::mtp_step: eh_proj input, the block's attention layer through the shared layer body, its own mixer, the head, the
 pick on the card; one graph per width); Model::mtp_eval asks the engine first (TIERLM_Q4X_MTP=0: ggml's graph).

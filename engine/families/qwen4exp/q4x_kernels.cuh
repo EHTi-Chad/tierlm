@@ -193,6 +193,48 @@ __global__ void k_keep_commit(Step * st, const int32_t * n_keep) {
     st->undo = 0;
 }
 
+// The draft vocabulary: rows ids[first..first+n) of the head copied to the shortlist's rows first.. (a warp a row)
+__global__ void __launch_bounds__(128) k_gather_rows(const uint8_t * src, int64_t rowb, const int32_t * ids, int first, int n, uint8_t * dst) {
+    const int r = blockIdx.x * 4 + threadIdx.x / 32, lane = threadIdx.x % 32;
+    if (r >= n) return;
+    const uint8_t * s = src + (int64_t) ids[first + r] * rowb;
+    uint8_t * d = dst + (int64_t) (first + r) * rowb;
+    for (int64_t i = lane; i < rowb; i += 32) d[i] = s[i];
+}
+// The best of the shortlist's logits (rows < *n_short), as the token's id (equal logits: the lower id), and its
+// probability over the shortlist. One block of 1024 threads.
+__global__ void __launch_bounds__(1024) k_pick_short(const float * l, const int32_t * ids, const int * n_short, int32_t * tok, float * prob) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    TLM_SHARED float bv[32];
+    TLM_SHARED int bi[32];
+    TLM_SHARED double sd[1024];
+    const int n = *n_short;
+    float best = -INFINITY; int at = 0x7fffffff;
+    for (int i = threadIdx.x; i < n; i += blockDim.x) { const int id = ids[i]; if (l[i] > best || (l[i] == best && id < at)) { best = l[i]; at = id; } }
+    const int lane = threadIdx.x % WS, w = threadIdx.x / WS, nw = blockDim.x / WS;
+    for (int o = WS / 2; o > 0; o >>= 1) {
+        const float ob = tlm_shfl_xor(best, o); const int oi = tlm_shfl_xor(at, o);
+        if (ob > best || (ob == best && oi < at)) { best = ob; at = oi; }
+    }
+    if (lane == 0) { bv[w] = best; bi[w] = at; }
+    __syncthreads();
+    if (threadIdx.x == 0)
+        for (int j = 1; j < nw; ++j) if (bv[j] > bv[0] || (bv[j] == bv[0] && bi[j] < bi[0])) { bv[0] = bv[j]; bi[0] = bi[j]; }
+    __syncthreads();
+    const float mx = bv[0];
+    double s = 0.0;
+    for (int i = threadIdx.x; i < n; i += blockDim.x) if (l[i] > mx - 20.0f) s += (double) expf(l[i] - mx);
+    sd[threadIdx.x] = s;
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        double t = 0.0;
+        for (int j = 0; j < (int) blockDim.x; ++j) t += sd[j];
+        *tok = bi[0];
+        *prob = (float) (1.0 / t);
+    }
+}
+
 // Between chained guesses: the next guess is one place further on
 __global__ void k_step_next(Step * st) {
     tlm_pdl_wait();

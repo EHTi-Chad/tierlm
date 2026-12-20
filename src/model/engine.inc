@@ -42,6 +42,9 @@
     int tlm_pending_n_ = 0;                      // tokens of the engine's last undoable window (0: none pending)
     int (*tlm_mtp_)(void*, int, int, const float*, const float*, float*, int32_t*, float*, float*) = nullptr;
     int (*tlm_mtpk_)(void*, int, int, const float*, const float*, int32_t*, float*) = nullptr;
+    int (*tlm_short_add_)(void*, const int32_t*, int) = nullptr;
+    void (*tlm_short_stats_)(void*, long*, long*, long*) = nullptr;
+    size_t tlm_short_seen_ = 0;                  // conversation tokens already offered to the draft vocabulary
     bool engine_takes_windows();
     // (TIERLM_ENGINE=2) checks accepted on the card: armed by the Speculator for one check (greedy, its end tokens);
     // engine_window then runs the engine's check (window + accept + the state's advance) and keeps only the report

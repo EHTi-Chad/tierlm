@@ -34,10 +34,15 @@ static inline bool cuda_like(const char* name) {               // (as model.cpp'
 namespace tierlm {
 
 void Model::engine_free() {
+    if (tlm_ && tlm_short_stats_ && std::getenv("TIERLM_Q4X_DRAFT_VOCAB_CHECK")) {
+        long in = 0, same = 0, out = 0;
+        tlm_short_stats_(tlm_, &in, &same, &out);
+        std::fprintf(stderr, "draft vocabulary: %ld guesses with the full head's best token in the shortlist, %ld of them picked the same; %ld outside it\n", in, same, out);
+    }
     if (tlm_ && tlm_free_) tlm_free_(tlm_);
     tlm_ = nullptr;
     tlm_tried_ = false;
-    tlm_window_ = nullptr; tlm_accept_ = nullptr; tlm_mtp_ = nullptr; tlm_check_ = nullptr; tlm_mtpk_ = nullptr; tlm_pending_n_ = 0; tlm_pending_committed_ = false;
+    tlm_window_ = nullptr; tlm_accept_ = nullptr; tlm_mtp_ = nullptr; tlm_check_ = nullptr; tlm_mtpk_ = nullptr; tlm_short_add_ = nullptr; tlm_short_stats_ = nullptr; tlm_short_seen_ = 0; tlm_pending_n_ = 0; tlm_pending_committed_ = false;
     tlm_chk_armed_ = tlm_chk_done_ = false;
     tlm_bk_ok_ = false;
 }
@@ -162,6 +167,8 @@ int q4x_check(void* p, int n, int pos0, const int32_t* toks, const float* embd, 
 int q4x_mtp_chain(void* p, int k, int pos0, const float* e, const float* h, int32_t* toks, float* probs) {
     return ((Q4xBox*)p)->e->mtp_chain(k, pos0, e, h, toks, probs);
 }
+int q4x_short_add(void* p, const int32_t* ids, int n) { return ((Q4xBox*)p)->e->short_add(ids, n); }
+void q4x_short_stats(void* p, long* a, long* b, long* c) { ((Q4xBox*)p)->e->short_stats(*a, *b, *c); }
 int q4x_mtp_step(void* p, int n, int pos0, const float* e, const float* h, float* h_out, int32_t* tok, float* prob, float* lg) {
     return ((Q4xBox*)p)->e->mtp_step(n, pos0, e, h, h_out, tok, prob, lg);
 }
@@ -199,7 +206,7 @@ bool Model::engine_make() {
     if (hp.mla || hp.mamba || hp.nemochonk || hp.dsv4 || hp.ink || hp.mhc) return no("this architecture");
 #if defined(TIERLM_Q4X_ENGINE)
     const bool v2 = engine_v2();
-    if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; tlm_window_ = q4x_window; tlm_accept_ = q4x_accept; tlm_mtp_ = q4x_mtp_step; tlm_check_ = q4x_check; tlm_mtpk_ = q4x_mtp_chain; } else
+    if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; tlm_window_ = q4x_window; tlm_accept_ = q4x_accept; tlm_mtp_ = q4x_mtp_step; tlm_check_ = q4x_check; tlm_mtpk_ = q4x_mtp_chain; tlm_short_add_ = q4x_short_add; tlm_short_stats_ = q4x_short_stats; } else
 #endif
     {
     ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(gpus_[0]));
@@ -351,6 +358,10 @@ bool Model::engine_make() {
             // chained guesses read the embedding on the card (TIERLM_Q4X_CHAIN=0: a guess at a time)
             const char* qc = std::getenv("TIERLM_Q4X_CHAIN");
             if (!(qc && qc[0] == '0') && tok_embd_ && (emu || on_card(tok_embd_))) { q4x_mtp.embd = q4t(tok_embd_); q4x_mtp.embd_scale = hp.embd_scale > 0 ? hp.embd_scale : 1.0f; }
+            // the draft vocabulary (TIERLM_Q4X_DRAFT_VOCAB=rows, off by default): the chained guesses read these head rows only
+            if (const char* dv = std::getenv("TIERLM_Q4X_DRAFT_VOCAB"); dv && std::atoi(dv) > 0 && q4x_mtp.embd.data)
+                q4x_mtp.draft_vocab = std::min(std::atoi(dv), hp.n_vocab);
+            q4x_mtp.draft_vocab_check = std::getenv("TIERLM_Q4X_DRAFT_VOCAB_CHECK") != nullptr;
             if (q4x_mtp.on && !emu)
                 for (const ggml_tensor* t : {y->eh_proj, y->wq, y->wo, y->down_x, y->k_cache, y->hc_head_up})
                     if (!on_card(t)) q4x_mtp.on = false;
@@ -362,6 +373,12 @@ bool Model::engine_make() {
 #if defined(TIERLM_Q4X_ENGINE)
     if (v2 && !q4x_mtp.on) tlm_mtp_ = nullptr;   // (no MTP block on the engine: mtp_eval's graph runs it)
     if (v2 && (!q4x_mtp.on || !q4x_mtp.embd.data)) tlm_mtpk_ = nullptr;
+    if (v2 && tlm_ && q4x_mtp.on && q4x_mtp.draft_vocab > 0) {   // the shortlist's start: the lowest ids (in byte-level BPE
+        std::vector<int32_t> first((size_t)(q4x_mtp.draft_vocab * 3 / 4));   //  vocabularies, the earliest merges: the most common)
+        for (size_t i = 0; i < first.size(); ++i) first[i] = (int32_t)i;
+        if (tlm_short_add_(tlm_, first.data(), (int)first.size()) != 0) return no(tlm_err_(tlm_));
+        tlm_short_seen_ = 0;
+    }
 #endif
     if (!tlm_) return no(err);
     tlm_idx_.assign((size_t)std::max(1, m.n_qsa * m.qsa_dim), 0.0f);
@@ -648,6 +665,14 @@ bool Model::engine_mtp_chain(int32_t x, const float* h, int pos0, int k, std::ve
     if (!tlm_ || !tlm_mtpk_) return false;
     if (pos0 + k > max_ctx_) return false;
     kv_ensure(kv_span(pos0 + k));
+    if (tlm_short_add_ && !seq_tok_.empty()) {                    // conversation tokens join the draft vocabulary
+        const auto& all = seq_tok_[0];
+        if (tlm_short_seen_ > all.size()) tlm_short_seen_ = 0;
+        std::vector<int32_t> fresh(all.begin() + (ptrdiff_t)tlm_short_seen_, all.end());
+        fresh.push_back(x);
+        tlm_short_seen_ = all.size();
+        if (tlm_short_add_(tlm_, fresh.data(), (int)fresh.size()) != 0) return false;
+    }
     std::vector<float> e((size_t)hp_.n_embd);
     engine_embd_rows(&x, 1, e.data());
     toks.assign((size_t)k, -1); probs.assign((size_t)k, 0.0f);

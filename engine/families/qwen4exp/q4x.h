@@ -72,6 +72,8 @@ struct MtpBlock {                   // Qwen4's MTP draft block (multi-token pred
     const float * hnorm = nullptr;  // [HC E]
     Mixer head;                     // its own last mixer (no inject)
     Mat embd;                       // the token embedding on the card, for chained guesses (mtp_chain); unset: no chain
+    int draft_vocab = 0;            // > 0: chained guesses read a shortlist of the head's rows (capacity), see short_add
+    bool draft_vocab_check = false; // (tests) also the full head's pick, counted against the shortlist's
     float embd_scale = 1.0f;
 };
 
@@ -167,6 +169,12 @@ public:
     // it reads, each guess's best token feeds the next on the card (its row read there, the block's own copies as input).
     // out: toks[k], probs[k]. No host round trip between the guesses.
     virtual int mtp_chain(int k, int pos0, const float * embd, const float * h_in, int32_t * toks, float * probs) = 0;
+    // The draft vocabulary (MtpBlock::draft_vocab): tokens whose head rows the chained guesses read (ids already in are
+    // skipped; past the capacity, the rest are left out). Its probabilities are over the shortlist alone.
+    virtual int short_add(const int32_t * ids, int n) = 0;
+    // (draft_vocab_check) guesses so far whose full-vocabulary best token was in the shortlist, and of those how many the
+    // shortlist picked the same; guesses whose best token was outside it
+    virtual void short_stats(long & in, long & same, long & out) const = 0;
     virtual const std::string & error() const = 0;
     // A check on the card: tokens[0] the anchor, tokens[1..n-1] the guesses, at positions pos0..; the window, the accept
     // step and the state's advance by the kept tokens in one graph a width; only the report (and hidden / taps for the
