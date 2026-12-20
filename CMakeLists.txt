@@ -98,6 +98,13 @@ if(TIERLM_Q4X_ENGINE AND TIERLM_CUDA)
     set_property(TARGET tlm_qwen4exp PROPERTY CUDA_ARCHITECTURES 75 86 89 120)
   endif()
   target_compile_options(tlm_qwen4exp PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3 --expt-relaxed-constexpr>)
+  # ggml-cuda links the shared CUDA runtime (cudart64_12.dll); CMake's default for a CUDA target is the static one, and
+  # both in one program fail to link on Windows (LNK2005, seen on the 5090 on Dec 20). Use the same runtime ggml-cuda uses.
+  if(GGML_STATIC)
+    set_property(TARGET tlm_qwen4exp PROPERTY CUDA_RUNTIME_LIBRARY Static)
+  else()
+    set_property(TARGET tlm_qwen4exp PROPERTY CUDA_RUNTIME_LIBRARY Shared)
+  endif()
   target_link_libraries(tierlm_core PRIVATE tlm_qwen4exp)
   target_compile_definitions(tierlm_core PRIVATE TIERLM_Q4X_ENGINE=1)
   target_include_directories(tierlm_core PRIVATE engine)
