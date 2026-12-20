@@ -50,3 +50,13 @@
 - Spills 4-20 B in ~30 kernels; worst experts gate/up Q6_K/Q3_K on sm_120 (44 B): measure on the 5090 before deciding on __launch_bounds__.
 - Not done: PLE, head partials, drafter kernels, T-tier attention, one-launch commit for all layers, router folded into the mixer.
 - Call order for line h: engine/kernels/README.md, "Qwen4 step".
+
+## Line k (w3-k, 76ff468..89983dd): GPU sampler + on-device accept; speculate.cpp uses sampler.*
+- 241,963 host-emulated checks match src/sampler.* bit for bit (tokens, distributions, generator state); vocab 248,320 covered.
+- R10 done: speculate.cpp accept via accept_by_match/accept_by_ratio; 1,369 tiny-test calls + 108 server chats identical.
+- Windows: MSVC's expf and std::uniform_real differ from glibc/libstdc++: the GPU sampler matches Linux hosts; on Windows either refuse the GPU sampler or use the engine's own expf/draw on the host too (decide before the GPU sampler is on by default).
+- tlm::Sampler class adapter not written (needs the backend stream type). NaN-logit rows may order differently on the GPU. HIP builds must keep float32 denormals.
+
+## Held back from the PC bundle (merge after the NVFP4 baseline run)
+- w3-j (loader split S2/S3/S9, byte-identical on Linux): its Windows src/platform halves have never been compiled.
+- w3-h (Qwen4 port to engine/families/qwen4exp): width 1 verified; windows of 2+ tokens regressed after switching to line m's kernels (suspects: T vs P tier arithmetic, commits inside window graphs, k_exp_down(_t) y store for columns > 0). Needs line m's follow-ups: a shared-expert slot of a different weight type, the PLE block, a one-launch GDN commit, and an answer on whether T and P tiers are bit-identical.
