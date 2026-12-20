@@ -185,7 +185,7 @@ static __device__ __forceinline__ double smp_dfma(double a, double b, double c) 
 #if defined(TLM_HOST_EMU)
     return std::fma(a, b, c);
 #else
-    return __builtin_fma(a, b, c);
+    return fma(a, b, c);   // IEEE fused multiply-add on CUDA and HIP devices (nvcc has no __builtin_fma)
 #endif
 }
 #endif
