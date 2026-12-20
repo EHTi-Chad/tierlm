@@ -814,6 +814,7 @@ struct Model::LoadState {
     void sec_read();       // read every tensor from the file(s) into place
     void sec_rearrange();  // MLA rearrangement
     void sec_bind();       // bind global tensors and every layer; MTP block; loops
+    void sec_kv();         // the KV cache
     void run();          // the rest of load_once, not yet split into sections
 };
 
@@ -829,6 +830,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     st.sec_read();
     st.sec_rearrange();
     st.sec_bind();
+    st.sec_kv();
     st.run();
     return std::move(st.m);
 }
@@ -3698,7 +3700,8 @@ void Model::LoadState::sec_bind() {
     }
 }
 
-void Model::LoadState::run() {
+// ---- the KV cache ----
+void Model::LoadState::sec_kv() {
 
     // ---- KV cache on the same device, in f16: half the size and memory traffic of f32 ----
     n_seq = std::max(1, opt.parallel);
@@ -3726,6 +3729,9 @@ void Model::LoadState::run() {
     m->seq_tok_.assign(n_seq, {});
     m->seq_next_.assign(n_seq, 0);
     m->n_free_ = m->max_ctx_;
+}
+
+void Model::LoadState::run() {
     // Several conversations in one step: a DeltaNet layer runs once per conversation, so the graph has more nodes.
     if (hp.hybrid && n_seq > 1) m->graph_size_ = 16384 + n_seq * hp.n_layer * 48;
     if (hp.ink) m->graph_size_ = 32768 + (hp.n_layer + (int)m->loop_slots_.size()) * (256 + n_seq * 64);   // (Inkling 2: many small ops a layer)
