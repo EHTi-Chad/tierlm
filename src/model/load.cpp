@@ -809,6 +809,7 @@ struct Model::LoadState {
     void sec_hparams();    // metadata helpers, hyperparameters of every family, MLA/Inkling load-time plans
     void sec_drafters();   // MTP companion file, DFlash drafter tensors, shape checks
     void sec_placement();  // tier loader: KV precision, rings, per-layer memory, budgets, groups, hot experts, split KV, GPUs
+    void sec_ssd();        // the SSD tier: what goes to the drive
     void run();          // the rest of load_once, not yet split into sections
 };
 
@@ -819,6 +820,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     st.sec_hparams();
     st.sec_drafters();
     st.sec_placement();
+    st.sec_ssd();
     st.run();
     return std::move(st.m);
 }
@@ -2325,7 +2327,8 @@ void Model::LoadState::sec_placement() {
     }
 }
 
-void Model::LoadState::run() {
+// ---- the SSD tier: what goes to the drive ----
+void Model::LoadState::sec_ssd() {
     // ---- the SSD tier: what doesn't fit in RAM is read from a drive as it's used ----
     // The weights left for RAM are checked against the RAM there is (less a margin for Windows and the other
     // programs). If they don't fit, whole groups of them are memory-mapped from a file instead of loaded: the
@@ -2491,6 +2494,9 @@ void Model::LoadState::run() {
             if (const char* e = std::getenv("TIERLM_TEST_RAM_FREE_MB")) m->place_.ram_free = (uint64_t)std::atoll(e) << 20;   // tests: the warning
         }
     }
+}
+
+void Model::LoadState::run() {
     auto alloc = [&](ggml_backend_buffer_type_t buft, std::vector<ggml_tensor*>& ts, uint64_t& bytes) {
         if (ts.empty()) return;
         ggml_backend_buffer* b = ggml_backend_buft_alloc_buffer_n(buft, ts.data(), (int)ts.size());
