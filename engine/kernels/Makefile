@@ -28,7 +28,7 @@ FIX      ?= $(B)/fixtures
 CXXFLAGS ?= -O2 -std=c++17 -ffp-contract=off -Wall -Wextra -Wno-unknown-pragmas
 HDRS     := ../quant.h ../wdot.cuh ../gpu.h iq_grids.h wgemv.cuh tests/fixtures.h
 W3HDRS   := kemu.h kcommon.cuh wgemv_epi.cuh router.cuh hc.cuh experts.cuh attn.cuh gdn.cuh glue.h
-CC_SRCS  := tests/compile_check.cu tests/compile_check_w3.cu
+CC_SRCS  := tests/compile_check.cu tests/compile_check_w3.cu tests/compile_check_t.cu
 REFEREE  ?= ../../rebuild/referee/parity
 
 .PHONY: test check-cuda check-nvcc check-hip check-hipcc gpu-test referee grids regs clean
