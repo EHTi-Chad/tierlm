@@ -145,13 +145,23 @@ void ActBuf::resize(int rows, int n) {
     rows_ = rows; n_ = n;
     const size_t nb = (size_t) rows * (n / 32);
     if (q_.size() < (size_t) rows * n + 64) q_.resize((size_t) rows * n + 64);
-    if (d_.size() < nb) { d_.resize(nb); ds_.resize(nb); s16_.resize(2 * nb); }
+    if (d_.size() < nb) { d_.resize(nb); ds_.resize(nb); s16_.resize(2 * nb); ds16_.resize(2 * nb); d8_.resize(8 * nb + 16); }
     if (x_.size() < (size_t) rows) x_.resize(rows);
 }
 void ActBuf::quantize(int r, const float* x) {
     const size_t nb = n_ / 32;
     x_[r] = x;
-    if (n_ % 32 == 0) quantize_act(x, n_, q_.data() + (size_t) r * n_, d_.data() + r * nb, ds_.data() + r * nb, s16_.data() + 2 * r * nb);
+    if (n_ % 32 ) return;
+    float* d = d_.data() + r * nb;
+    const int16_t* s16 = s16_.data() + 2 * r * nb;
+    quantize_act(x, n_, q_.data() + (size_t) r * n_, d, ds_.data() + r * nb, s16_.data() + 2 * r * nb);
+    float* d8 = d8_.data() + 8 * r * nb;
+    float* ds16 = ds16_.data() + 2 * r * nb;
+    for (size_t b = 0; b < nb; ++b) {
+        for (int i = 0; i < 8; ++i) d8[8 * b + i] = d[b];
+        ds16[2 * b] = d[b] * s16[2 * b];
+        ds16[2 * b + 1] = d[b] * s16[2 * b + 1];
+    }
 }
 ActRow ActBuf::row(int r) const {
     const size_t nb = n_ / 32;
@@ -161,6 +171,8 @@ ActRow ActBuf::row(int r) const {
     a.d = d_.data() + r * nb;
     a.ds = ds_.data() + r * nb;
     a.s16 = s16_.data() + 2 * r * nb;
+    a.d8 = d8_.data() + 8 * r * nb;
+    a.ds16 = ds16_.data() + 2 * r * nb;
     return a;
 }
 
@@ -461,7 +473,7 @@ void attention(Pool& pool, const AttnParams& p, const KvCache& kv, int n_tok, co
     }
     const int nseg = (int) segs.size(), per = 2 + hv;
     s.part.resize((size_t) p.n_kv_head * nseg * nq * per);
-    const size_t work_per = (size_t) nq * kAttnStep + hk + hv + 32;
+    const size_t work_per = attn_scratch_floats(nq, hk, hv);
     s.work.resize(work_per * pool.threads());
     pool.run(p.n_kv_head * nseg, [&](int task, int th) {
         const int h = task / nseg, sg = task % nseg;

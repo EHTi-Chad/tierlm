@@ -36,7 +36,10 @@ struct ActRow {
     const int8_t* q = nullptr;      // n codes
     const float* d = nullptr;       // n/32 scales: x[i] ~ d[i/32] * q[i]
     const float* ds = nullptr;      // n/32: d * sum of the block's codes (formats with a minimum per block)
-    const int16_t* s16 = nullptr;   // n/16: sum of each 16 codes (formats with a minimum per 16: Q2_K, Q3_K later)
+    const int16_t* s16 = nullptr;   // n/16: sum of each 16 codes
+    // derived, so the kernels load instead of build: (row-independent, made once per input)
+    const float* d8 = nullptr;      // n/32 * 8: each block's d, 8 times (one 256-bit load per unit)
+    const float* ds16 = nullptr;    // n/16: d * sum of each 16 codes (formats with a minimum per 16 numbers)
 };
 
 // Owns the storage of a few input rows (reused; grows only).
@@ -51,6 +54,7 @@ private:
     std::vector<int8_t> q_;
     std::vector<float> d_, ds_;
     std::vector<int16_t> s16_;
+    std::vector<float> d8_, ds16_;
     std::vector<const float*> x_;
 };
 void quantize_act(const float* x, int n, int8_t* q, float* d, float* ds, int16_t* s16);   // the reference quantizer
@@ -179,8 +183,11 @@ struct AttnTile {                   // one kv head, a run of slots, the queries 
     float* m;                       // out per query: running max, sum, and hd_v sums (unnormalised)
     float* l;
     float* acc;
-    float* scratch;                 // nq * kAttnStep + hd_k + hd_v + 32 floats, the thread's own
+    float* scratch;                 // attn_scratch_floats(nq, hd_k, hd_v) floats, the thread's own
 };
+inline size_t attn_scratch_floats(int nq, int hk, int hv) {
+    return (size_t) nq * kAttnStep + (size_t) kAttnStep * ((hk + 15) / 16 * 16 + (hv + 15) / 16 * 16) + 64;
+}
 struct Kernels {
     void (*rows)(int type, const uint8_t* w, size_t rs, int nrows, int n, const ActRow* a, int ntok, float* const* out);
     bool (*type_ok)(int type);

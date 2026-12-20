@@ -41,7 +41,8 @@ struct Tabs {
         for (int i = 0; i < 256; ++i) { ue4m3h[i] = ue4m3_half((uint8_t) i); e8m0h[i] = e8m0_half((uint8_t) i); e4m3[i] = f8e4m3((uint8_t) i); }
     }
 };
-static const Tabs& tabs() { static const Tabs t; return t; }
+static const Tabs g_tabs;                               // (built at load time; no guard check per call)
+static inline const Tabs& tabs() { return g_tabs; }
 
 #if defined(TLM_K_SCALAR)
 static inline float hf(uint16_t h) { return h2f(h); }
@@ -62,23 +63,29 @@ static inline void q3k_scales(const uint8_t* sb, int8_t out[16]) {   // Q3_K's 1
 }
 
 // ==================================================================================================================
-// cores: hold the per-token sums; unit<SG, MIN>(codes, scale lo, scale hi, min lo, min hi, unit index)
+// cores: hold the per-token sums.
+//   unit<SG, MIN>(codes, scale lo, scale hi, min lo, min hi, u): one unit; MIN: a minimum per unit (Q4_1, Q5_1)
+//   min8(m, u0): minimums of 8 units (one per unit; Q4_K, Q5_K); min16(m, u0): one per 16 numbers (Q2_K)
+// The input-side numbers each needs are precomputed per input (ActRow::d8, ds, ds16), so a token costs a load, the
+// integer product, a conversion, a multiply and an add per unit.
 #if defined(TLM_K_SCALAR)
 using Codes = const int8_t*;
 template <int T> struct Core {
     float acc[T], mn[T];
-    const int8_t* q[T]; const float* d[T]; const int16_t* s16[T];
-    explicit Core(const ActRow* a) { for (int t = 0; t < T; ++t) { acc[t] = mn[t] = 0; q[t] = a[t].q; d[t] = a[t].d; s16[t] = a[t].s16; } }
+    const ActRow* a;
+    explicit Core(const ActRow* a_) : a(a_) { for (int t = 0; t < T; ++t) acc[t] = mn[t] = 0; }
     template <bool SG, bool MIN> inline void unit(Codes c, float sl, float sh, float ml, float mh, int u) {
         for (int t = 0; t < T; ++t) {
-            const int8_t* x = q[t] + 32 * u;
+            const int8_t* x = a[t].q + 32 * u;
             int s0 = 0, s1 = 0;
             for (int i = 0; i < 16; ++i) s0 += c[i] * x[i];
             for (int i = 16; i < 32; ++i) s1 += c[i] * x[i];
-            acc[t] += (sl * (float) s0 + sh * (float) s1) * d[t][u];
-            if (MIN) mn[t] += d[t][u] * (ml * s16[t][2 * u] + mh * s16[t][2 * u + 1]);
+            acc[t] += (sl * (float) s0 + sh * (float) s1) * a[t].d[u];
+            if (MIN) mn[t] += ml * a[t].ds16[2 * u] + mh * a[t].ds16[2 * u + 1];
         }
     }
+    inline void min8(const float* m, int u0) { for (int t = 0; t < T; ++t) for (int i = 0; i < 8; ++i) mn[t] += m[i] * a[t].ds[u0 + i]; }
+    inline void min16(const float* m, int u0) { for (int t = 0; t < T; ++t) for (int i = 0; i < 16; ++i) mn[t] += m[i] * a[t].ds16[2 * u0 + i]; }
     inline void finish(float* const* out, int r) { for (int t = 0; t < T; ++t) out[t][r] = acc[t] - mn[t]; }
 };
 #else
@@ -93,29 +100,48 @@ static inline __m256i dot_u8s8_256(__m256i u, __m256i s) {   // 8 lanes: each th
 #endif
 }
 static inline float hsum256(__m256 v) {
-    __m128 a = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));
-    a = _mm_add_ps(a, _mm_movehl_ps(a, a));
-    a = _mm_add_ss(a, _mm_movehdup_ps(a));
-    return _mm_cvtss_f32(a);
+    __m128 x = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));
+    x = _mm_add_ps(x, _mm_movehl_ps(x, x));
+    x = _mm_add_ss(x, _mm_movehdup_ps(x));
+    return _mm_cvtss_f32(x);
 }
-#if !defined(TLM_K_512)
-template <int T> struct Core {
+static inline __m256 scales2(float sl, float sh) {   // 4 lanes sl (numbers 0-15), 4 lanes sh (16-31)
+    return sl == sh ? _mm256_set1_ps(sl) : _mm256_set_m128(_mm_set1_ps(sh), _mm_set1_ps(sl));
+}
+template <int T> struct MinAcc {                      // shared by the 256 and 512 cores
+    __m256 mv[T];
+    const ActRow* a;
+    void init(const ActRow* a_) { a = a_; for (int t = 0; t < T; ++t) mv[t] = _mm256_setzero_ps(); }
+    inline void min8(const float* m, int u0) {
+        const __m256 w = _mm256_loadu_ps(m);
+        for (int t = 0; t < T; ++t) mv[t] = _mm256_fmadd_ps(w, _mm256_loadu_ps(a[t].ds + u0), mv[t]);
+    }
+    inline void min16(const float* m, int u0) {
+        const __m256 w0 = _mm256_loadu_ps(m), w1 = _mm256_loadu_ps(m + 8);
+        for (int t = 0; t < T; ++t)
+            mv[t] = _mm256_fmadd_ps(w1, _mm256_loadu_ps(a[t].ds16 + 2 * u0 + 8), _mm256_fmadd_ps(w0, _mm256_loadu_ps(a[t].ds16 + 2 * u0), mv[t]));
+    }
+};
+template <int T> struct Core256 : MinAcc<T> {
     __m256 acc[T]; float mn[T];
-    const int8_t* q[T]; const float* d[T]; const int16_t* s16[T];
-    explicit Core(const ActRow* a) { for (int t = 0; t < T; ++t) { acc[t] = _mm256_setzero_ps(); mn[t] = 0; q[t] = a[t].q; d[t] = a[t].d; s16[t] = a[t].s16; } }
+    explicit Core256(const ActRow* a_) { this->init(a_); for (int t = 0; t < T; ++t) { acc[t] = _mm256_setzero_ps(); mn[t] = 0; } }
     template <bool SG, bool MIN> inline void unit(__m256i c, float sl, float sh, float ml, float mh, int u) {
-        const __m256 ws = _mm256_set_m128(_mm_set1_ps(sh), _mm_set1_ps(sl));
+        const __m256 ws = scales2(sl, sh);
         const __m256i cu = SG ? _mm256_abs_epi8(c) : c;
         for (int t = 0; t < T; ++t) {
-            __m256i av = _mm256_loadu_si256((const __m256i*) (q[t] + 32 * u));
+            __m256i av = _mm256_loadu_si256((const __m256i*) (this->a[t].q + 32 * u));
             if (SG) av = _mm256_sign_epi8(av, c);
             const __m256i id = dot_u8s8_256(cu, av);
-            acc[t] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(id), _mm256_mul_ps(ws, _mm256_set1_ps(d[t][u])), acc[t]);
-            if (MIN) mn[t] += d[t][u] * (ml * s16[t][2 * u] + mh * s16[t][2 * u + 1]);
+            acc[t] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(id), _mm256_mul_ps(ws, _mm256_loadu_ps(this->a[t].d8 + 8 * u)), acc[t]);
+            if (MIN) mn[t] += ml * this->a[t].ds16[2 * u] + mh * this->a[t].ds16[2 * u + 1];
         }
     }
-    inline void finish(float* const* out, int r) { for (int t = 0; t < T; ++t) out[t][r] = hsum256(acc[t]) - mn[t]; }
+    inline void finish(float* const* out, int r) {
+        for (int t = 0; t < T; ++t) out[t][r] = hsum256(_mm256_sub_ps(acc[t], this->mv[t])) - mn[t];
+    }
 };
+#if !defined(TLM_K_512)
+template <int T> using Core = Core256<T>;
 #else
 static inline __m512i dot_u8s8_512(__m512i u, __m512i s) {
 #if defined(TLM_K_VNNI)
@@ -125,45 +151,49 @@ static inline __m512i dot_u8s8_512(__m512i u, __m512i s) {
 #endif
 }
 // Two consecutive units a step in 512 bits: the first is held until its neighbour comes (decoders give units in order).
-template <int T> struct Core {
+// Pays off from 2 tokens on; one token runs the 256-bit core (measured: its decode is the cost, not the products).
+template <int T> struct Core512 : MinAcc<T> {
     __m512 acc[T]; float mn[T];
-    const int8_t* q[T]; const float* d[T]; const int16_t* s16[T];
-    __m256i pc; float psl = 0, psh = 0; int pu = -1; bool psg = false;
-    explicit Core(const ActRow* a) { for (int t = 0; t < T; ++t) { acc[t] = _mm512_setzero_ps(); mn[t] = 0; q[t] = a[t].q; d[t] = a[t].d; s16[t] = a[t].s16; } pc = _mm256_setzero_si256(); }
+    __m256i pc; __m256 pws; int pu = -1; bool psg = false;
+    explicit Core512(const ActRow* a_) { this->init(a_); for (int t = 0; t < T; ++t) { acc[t] = _mm512_setzero_ps(); mn[t] = 0; } pc = _mm256_setzero_si256(); pws = _mm256_setzero_ps(); }
     template <bool SG> inline void pair(__m512i c, __m512 ws, int u0, bool two) {
         const __m512i cu = SG ? _mm512_abs_epi8(c) : c;
         const __mmask64 neg = SG ? _mm512_movepi8_mask(c) : 0;
         for (int t = 0; t < T; ++t) {
-            __m512i av = two ? _mm512_loadu_si512((const void*) (q[t] + 32 * u0))
-                             : _mm512_zextsi256_si512(_mm256_loadu_si256((const __m256i*) (q[t] + 32 * u0)));
+            const ActRow& a = this->a[t];
+            __m512i av = two ? _mm512_loadu_si512((const void*) (a.q + 32 * u0))
+                             : _mm512_zextsi256_si512(_mm256_loadu_si256((const __m256i*) (a.q + 32 * u0)));
             if (SG) av = _mm512_mask_sub_epi8(av, neg, _mm512_setzero_si512(), av);
             const __m512i id = dot_u8s8_512(cu, av);
-            const __m512 da = _mm512_insertf32x8(_mm512_castps256_ps512(_mm256_set1_ps(d[t][u0])), _mm256_set1_ps(two ? d[t][u0 + 1] : 0.0f), 1);
-            acc[t] = _mm512_fmadd_ps(_mm512_cvtepi32_ps(id), _mm512_mul_ps(ws, da), acc[t]);
+            acc[t] = _mm512_fmadd_ps(_mm512_cvtepi32_ps(id), _mm512_mul_ps(ws, _mm512_loadu_ps(a.d8 + 8 * u0)), acc[t]);
         }
     }
     template <bool SG, bool MIN> inline void unit(__m256i c, float sl, float sh, float ml, float mh, int u) {
-        if (MIN) for (int t = 0; t < T; ++t) mn[t] += d[t][u] * (ml * s16[t][2 * u] + mh * s16[t][2 * u + 1]);
-        if (pu < 0) { pc = c; psl = sl; psh = sh; pu = u; psg = SG; return; }
-        const __m512i c2 = _mm512_inserti64x4(_mm512_castsi256_si512(pc), c, 1);
-        const __m512 ws = _mm512_insertf32x8(_mm512_castps256_ps512(_mm256_set_m128(_mm_set1_ps(psh), _mm_set1_ps(psl))),
-                                             _mm256_set_m128(_mm_set1_ps(sh), _mm_set1_ps(sl)), 1);
-        pair<SG>(c2, ws, pu, true);
+        if (MIN) for (int t = 0; t < T; ++t) mn[t] += ml * this->a[t].ds16[2 * u] + mh * this->a[t].ds16[2 * u + 1];
+        const __m256 ws = scales2(sl, sh);
+        if (pu < 0) { pc = c; pws = ws; pu = u; psg = SG; return; }
+        pair<SG>(_mm512_inserti64x4(_mm512_castsi256_si512(pc), c, 1), _mm512_insertf32x8(_mm512_castps256_ps512(pws), ws, 1), pu, true);
         pu = -1;
     }
     inline void finish(float* const* out, int r) {
-        if (pu >= 0) {
-            const __m512 ws = _mm512_castps256_ps512(_mm256_set_m128(_mm_set1_ps(psh), _mm_set1_ps(psl)));
-            const __m512i c1 = _mm512_zextsi256_si512(pc);
-            if (psg) pair<true>(c1, _mm512_insertf32x8(ws, _mm256_setzero_ps(), 1), pu, false);
-            else pair<false>(c1, _mm512_insertf32x8(ws, _mm256_setzero_ps(), 1), pu, false);
+        if (pu >= 0) {   // an odd unit left (rows of an odd number of units): upper half zero
+            const __m512 ws = _mm512_insertf32x8(_mm512_castps256_ps512(pws), _mm256_setzero_ps(), 1);
+            if (psg) pair<true>(_mm512_zextsi256_si512(pc), ws, pu, false);
+            else pair<false>(_mm512_zextsi256_si512(pc), ws, pu, false);
             pu = -1;
         }
-        for (int t = 0; t < T; ++t) out[t][r] = _mm512_reduce_add_ps(acc[t]) - mn[t];
+        for (int t = 0; t < T; ++t) out[t][r] = _mm512_reduce_add_ps(acc[t]) - hsum256(this->mv[t]) - mn[t];
     }
 };
+template <int T> struct CorePick { using type = Core512<T>; };
+template <> struct CorePick<1> { using type = Core256<1>; };
+template <int T> using Core = typename CorePick<T>::type;
 #endif
 #endif
+
+static inline void k4_unpack(const uint8_t* q, float d, float dm, float* sc, float* mn) {   // Q4_K / Q5_K
+    for (int u = 0; u < 8; ++u) { int a, m; k4_scale_min(u, q, a, m); sc[u] = d * a; mn[u] = dm * m; }
+}
 
 // ==================================================================================================================
 // decoders: one weight block -> units, in order. b: the block, u0: index of its first unit in the row.
@@ -194,22 +224,24 @@ template <class C> static inline void blk_nvfp4(const uint8_t* b, C& core, int u
 }
 template <class C> static inline void blk_q4_k(const uint8_t* b, C& core, int u0) {
     DEC_BEGIN
-    const float d = hf(rd16(b)), dm = hf(rd16(b + 2));
+    float sc[8], mn[8];
+    k4_unpack(b + 4, hf(rd16(b)), hf(rd16(b + 2)), sc, mn);
+    core.min8(mn, u0);
     for (int u = 0; u < 8; ++u) {
-        int sc, mn; k4_scale_min(u, b + 4, sc, mn);
         const uint8_t* x = b + 16 + 32 * (u / 2);
         for (int l = 0; l < 32; ++l) c[l] = (int8_t) ((u & 1) ? x[l] >> 4 : x[l] & 15);
-        UNIT(false, true, d * sc, d * sc, dm * mn, dm * mn, u0 + u);
+        UNIT(false, false, sc[u], sc[u], 0, 0, u0 + u);
     }
 }
 template <class C> static inline void blk_q5_k(const uint8_t* b, C& core, int u0) {
     DEC_BEGIN
-    const float d = hf(rd16(b)), dm = hf(rd16(b + 2));
+    float sc[8], mn[8];
+    k4_unpack(b + 4, hf(rd16(b)), hf(rd16(b + 2)), sc, mn);
+    core.min8(mn, u0);
     for (int u = 0; u < 8; ++u) {
-        int sc, mn; k4_scale_min(u, b + 4, sc, mn);
         const uint8_t* x = b + 48 + 32 * (u / 2);
         for (int l = 0; l < 32; ++l) c[l] = (int8_t) (((u & 1) ? x[l] >> 4 : x[l] & 15) | (((b[16 + l] >> u) & 1) << 4));
-        UNIT(false, true, d * sc, d * sc, dm * mn, dm * mn, u0 + u);
+        UNIT(false, false, sc[u], sc[u], 0, 0, u0 + u);
     }
 }
 template <class C> static inline void blk_q6_k(const uint8_t* b, C& core, int u0) {
@@ -231,12 +263,15 @@ template <class C> static inline void blk_q6_k(const uint8_t* b, C& core, int u0
 template <class C> static inline void blk_q2_k(const uint8_t* b, C& core, int u0) {
     DEC_BEGIN
     const float d = hf(rd16(b + 80)), dm = hf(rd16(b + 82));
+    float mn[16];
+    for (int i = 0; i < 16; ++i) mn[i] = dm * (b[i] >> 4);
+    core.min16(mn, u0);
     for (int n = 0; n < 2; ++n)
         for (int s = 0; s < 4; ++s) {
             const uint8_t* x = b + 16 + 32 * n;
             for (int l = 0; l < 32; ++l) c[l] = (int8_t) ((x[l] >> (2 * s)) & 3);
             const int is = 8 * n + 2 * s;
-            UNIT(false, true, d * (b[is] & 15), d * (b[is + 1] & 15), dm * (b[is] >> 4), dm * (b[is + 1] >> 4), u0 + 4 * n + s);
+            UNIT(false, false, d * (b[is] & 15), d * (b[is + 1] & 15), 0, 0, u0 + 4 * n + s);
         }
 }
 template <class C> static inline void blk_q3_k(const uint8_t* b, C& core, int u0) {
@@ -305,36 +340,32 @@ template <class C> static inline void blk_nvfp4(const uint8_t* b, C& core, int u
     }
 }
 template <class C> static inline void blk_q4_k(const uint8_t* b, C& core, int u0) {
-    const float d = hf(rd16(b)), dm = hf(rd16(b + 2));
+    float sc[8], mn[8];
+    k4_unpack(b + 4, hf(rd16(b)), hf(rd16(b + 2)), sc, mn);
+    core.min8(mn, u0);
     for (int j = 0; j < 4; ++j) {
         const __m256i x = _mm256_loadu_si256((const __m256i*) (b + 16 + 32 * j));
-        int sc, mn;
-        k4_scale_min(2 * j, b + 4, sc, mn);
-        { const __m256i cv = _mm256_and_si256(x, m4()); UNIT(false, true, d * sc, d * sc, dm * mn, dm * mn, u0 + 2 * j); }
-        k4_scale_min(2 * j + 1, b + 4, sc, mn);
-        { const __m256i cv = _mm256_and_si256(_mm256_srli_epi16(x, 4), m4()); UNIT(false, true, d * sc, d * sc, dm * mn, dm * mn, u0 + 2 * j + 1); }
+        { const __m256i cv = _mm256_and_si256(x, m4()); UNIT(false, false, sc[2 * j], sc[2 * j], 0, 0, u0 + 2 * j); }
+        { const __m256i cv = _mm256_and_si256(_mm256_srli_epi16(x, 4), m4()); UNIT(false, false, sc[2 * j + 1], sc[2 * j + 1], 0, 0, u0 + 2 * j + 1); }
     }
 }
 template <class C> static inline void blk_q5_k(const uint8_t* b, C& core, int u0) {
-    const float d = hf(rd16(b)), dm = hf(rd16(b + 2));
-    const __m256i qh = _mm256_loadu_si256((const __m256i*) (b + 16));
+    float sc[8], mn[8];
+    k4_unpack(b + 4, hf(rd16(b)), hf(rd16(b + 2)), sc, mn);
+    core.min8(mn, u0);
+    __m256i qh = _mm256_loadu_si256((const __m256i*) (b + 16));
     const __m256i one = _mm256_set1_epi8(1);
     for (int j = 0; j < 4; ++j) {
         const __m256i x = _mm256_loadu_si256((const __m256i*) (b + 48 + 32 * j));
-        int sc, mn;
-        const int u = 2 * j;
-        k4_scale_min(u, b + 4, sc, mn);
-        {
-            const __m256i hb = _mm256_slli_epi16(_mm256_and_si256(_mm256_srl_epi16(qh, _mm_cvtsi32_si128(u)), one), 4);
-            const __m256i cv = _mm256_or_si256(_mm256_and_si256(x, m4()), hb);
-            UNIT(false, true, d * sc, d * sc, dm * mn, dm * mn, u0 + u);
+        {   // bit 2j of each qh byte -> 0x10
+            const __m256i cv = _mm256_or_si256(_mm256_and_si256(x, m4()), _mm256_slli_epi16(_mm256_and_si256(qh, one), 4));
+            UNIT(false, false, sc[2 * j], sc[2 * j], 0, 0, u0 + 2 * j);
         }
-        k4_scale_min(u + 1, b + 4, sc, mn);
         {
-            const __m256i hb = _mm256_slli_epi16(_mm256_and_si256(_mm256_srl_epi16(qh, _mm_cvtsi32_si128(u + 1)), one), 4);
-            const __m256i cv = _mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(x, 4), m4()), hb);
-            UNIT(false, true, d * sc, d * sc, dm * mn, dm * mn, u0 + u + 1);
+            const __m256i cv = _mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(x, 4), m4()), _mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(qh, 1), one), 4));
+            UNIT(false, false, sc[2 * j + 1], sc[2 * j + 1], 0, 0, u0 + 2 * j + 1);
         }
+        qh = _mm256_srli_epi16(qh, 2);
     }
 }
 template <class C> static inline void blk_q6_k(const uint8_t* b, C& core, int u0) {
@@ -354,13 +385,17 @@ template <class C> static inline void blk_q6_k(const uint8_t* b, C& core, int u0
 }
 template <class C> static inline void blk_q2_k(const uint8_t* b, C& core, int u0) {
     const float d = hf(rd16(b + 80)), dm = hf(rd16(b + 82));
+    float mn[16];
+    for (int i = 0; i < 16; ++i) mn[i] = dm * (b[i] >> 4);
+    core.min16(mn, u0);
     const __m256i m3 = _mm256_set1_epi8(3);
     for (int n = 0; n < 2; ++n) {
-        const __m256i x = _mm256_loadu_si256((const __m256i*) (b + 16 + 32 * n));
+        __m256i x = _mm256_loadu_si256((const __m256i*) (b + 16 + 32 * n));
         for (int s = 0; s < 4; ++s) {
-            const __m256i cv = _mm256_and_si256(_mm256_srl_epi16(x, _mm_cvtsi32_si128(2 * s)), m3);
+            const __m256i cv = _mm256_and_si256(x, m3);
             const int is = 8 * n + 2 * s;
-            UNIT(false, true, d * (b[is] & 15), d * (b[is + 1] & 15), dm * (b[is] >> 4), dm * (b[is + 1] >> 4), u0 + 4 * n + s);
+            UNIT(false, false, d * (b[is] & 15), d * (b[is + 1] & 15), 0, 0, u0 + 4 * n + s);
+            x = _mm256_srli_epi16(x, 2);
         }
     }
 }
@@ -487,37 +522,12 @@ static void k_rows(int type, const uint8_t* w, size_t rs, int nrows, int n, cons
 }
 
 // ==================================================================================================================
-// attention tile
-static inline float vdot(const float* a, const float* b, int n) {
-    int i = 0;
-    float s = 0;
-#if defined(TLM_K_512)
-    __m512 v = _mm512_setzero_ps();
-    for (; i + 16 <= n; i += 16) v = _mm512_fmadd_ps(_mm512_loadu_ps(a + i), _mm512_loadu_ps(b + i), v);
-    s = _mm512_reduce_add_ps(v);
-#elif !defined(TLM_K_SCALAR)
-    __m256 v = _mm256_setzero_ps();
-    for (; i + 8 <= n; i += 8) v = _mm256_fmadd_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), v);
-    s = hsum256(v);
-#endif
-    for (; i < n; ++i) s += a[i] * b[i];
-    return s;
-}
-static inline void vaxpy(float* y, float a, const float* x, int n) {   // y += a x
-    int i = 0;
-#if defined(TLM_K_512)
-    const __m512 av = _mm512_set1_ps(a);
-    for (; i + 16 <= n; i += 16) _mm512_storeu_ps(y + i, _mm512_fmadd_ps(av, _mm512_loadu_ps(x + i), _mm512_loadu_ps(y + i)));
-#elif !defined(TLM_K_SCALAR)
-    const __m256 av = _mm256_set1_ps(a);
-    for (; i + 8 <= n; i += 8) _mm256_storeu_ps(y + i, _mm256_fmadd_ps(av, _mm256_loadu_ps(x + i), _mm256_loadu_ps(y + i)));
-#endif
-    for (; i < n; ++i) y[i] += a * x[i];
-}
-static inline void vscale(float* y, float a, int n) { for (int i = 0; i < n; ++i) y[i] *= a; }
-// one cache row (hd numbers) as floats; F32 rows are used in place
+// attention tile: kAttnStep positions at a time. Keys and values of the step are turned into floats once (rows of
+// the tile, zero padded to 8), then for each query of the group: scores 8 positions at a time (8 sums over the head,
+// reduced together), the online softmax step with a vector exp, and the value sums with the output kept in registers
+// across the step's positions.
 static inline const float* kv_row(int type, const uint8_t* p, int hd, float* buf) {
-    if (type == T_F32) return (const float*) p;
+    if (type == T_F32) { memcpy(buf, p, sizeof(float) * hd); return buf; }
     int i = 0;
     if (type == T_F16) {
 #if defined(TLM_K_512)
@@ -528,8 +538,7 @@ static inline const float* kv_row(int type, const uint8_t* p, int hd, float* buf
         for (; i < hd; ++i) buf[i] = hf(rd16(p + 2 * i));
         return buf;
     }
-    // Q8_0: blocks of 32 (34 bytes)
-    for (int b = 0; b < hd / 32; ++b) {
+    for (int b = 0; b < hd / 32; ++b) {                  // Q8_0: blocks of 32 (34 bytes)
         const uint8_t* blk = p + 34 * b;
         const float d = hf(rd16(blk));
 #if defined(TLM_K_512)
@@ -547,37 +556,82 @@ static inline const float* kv_row(int type, const uint8_t* p, int hd, float* buf
     return buf;
 }
 
+#if !defined(TLM_K_SCALAR)
+// exp of 8 floats (Cephes-style: x = n ln2 + r, polynomial for e^r; about 1 ulp); -inf gives exactly 0
+static inline __m256 exp8(__m256 x) {
+    const __m256 ninf = _mm256_cmp_ps(x, _mm256_set1_ps(-INFINITY), _CMP_EQ_OQ);
+    x = _mm256_min_ps(_mm256_max_ps(x, _mm256_set1_ps(-87.3f)), _mm256_set1_ps(88.3f));
+    const __m256 fx = _mm256_round_ps(_mm256_mul_ps(x, _mm256_set1_ps(1.44269504088896341f)), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    __m256 r = _mm256_fnmadd_ps(fx, _mm256_set1_ps(0.693359375f), x);
+    r = _mm256_fnmadd_ps(fx, _mm256_set1_ps(-2.12194440e-4f), r);
+    __m256 y = _mm256_set1_ps(1.9875691500e-4f);
+    y = _mm256_fmadd_ps(y, r, _mm256_set1_ps(1.3981999507e-3f));
+    y = _mm256_fmadd_ps(y, r, _mm256_set1_ps(8.3334519073e-3f));
+    y = _mm256_fmadd_ps(y, r, _mm256_set1_ps(4.1665795894e-2f));
+    y = _mm256_fmadd_ps(y, r, _mm256_set1_ps(1.6666665459e-1f));
+    y = _mm256_fmadd_ps(y, r, _mm256_set1_ps(5.0000001201e-1f));
+    y = _mm256_fmadd_ps(y, _mm256_mul_ps(r, r), _mm256_add_ps(r, _mm256_set1_ps(1.0f)));
+    const __m256i e = _mm256_slli_epi32(_mm256_add_epi32(_mm256_cvtps_epi32(fx), _mm256_set1_epi32(127)), 23);
+    return _mm256_andnot_ps(ninf, _mm256_mul_ps(y, _mm256_castsi256_ps(e)));
+}
+// 8 dot products of q with 8 rows (k, k + hd, ...): one vector of the 8 sums
+static inline __m256 dot8(const float* q, const float* k, int hd) {
+    __m256 a0 = _mm256_setzero_ps(), a1 = a0, a2 = a0, a3 = a0, a4 = a0, a5 = a0, a6 = a0, a7 = a0;
+    for (int d = 0; d < hd; d += 8) {
+        const __m256 qv = _mm256_loadu_ps(q + d);
+        a0 = _mm256_fmadd_ps(qv, _mm256_loadu_ps(k + d), a0);
+        a1 = _mm256_fmadd_ps(qv, _mm256_loadu_ps(k + hd + d), a1);
+        a2 = _mm256_fmadd_ps(qv, _mm256_loadu_ps(k + 2 * hd + d), a2);
+        a3 = _mm256_fmadd_ps(qv, _mm256_loadu_ps(k + 3 * hd + d), a3);
+        a4 = _mm256_fmadd_ps(qv, _mm256_loadu_ps(k + 4 * hd + d), a4);
+        a5 = _mm256_fmadd_ps(qv, _mm256_loadu_ps(k + 5 * hd + d), a5);
+        a6 = _mm256_fmadd_ps(qv, _mm256_loadu_ps(k + 6 * hd + d), a6);
+        a7 = _mm256_fmadd_ps(qv, _mm256_loadu_ps(k + 7 * hd + d), a7);
+    }
+    const __m256 t0 = _mm256_hadd_ps(a0, a1), t1 = _mm256_hadd_ps(a2, a3), t2 = _mm256_hadd_ps(a4, a5), t3 = _mm256_hadd_ps(a6, a7);
+    const __m256 u0 = _mm256_hadd_ps(t0, t1), u1 = _mm256_hadd_ps(t2, t3);
+    return _mm256_add_ps(_mm256_permute2f128_ps(u0, u1, 0x20), _mm256_permute2f128_ps(u0, u1, 0x31));
+}
+#endif
+
 static void k_attn_tile(const AttnTile& tl) {
     const AttnParams& p = *tl.p;
     const KvCache& kv = *tl.kv;
     const int nq = tl.nq, hk = p.hd_k, hv = p.hd_v;
-    constexpr int TB = kAttnStep;                           // positions a step
-    float* sc = tl.scratch;                                 // [nq][TB], then a key row and a value row
-    float* kbuf = sc + (size_t) nq * TB;
-    float* vbuf = kbuf + hk + 16;
+    constexpr int TB = kAttnStep;
+    // scratch: scores [nq][TB], key tile [TB][hk], value tile [TB][hv] (hk, hv padded to 16)
+    const int hkp = (hk + 15) / 16 * 16, hvp = (hv + 15) / 16 * 16;
+    float* sc = tl.scratch;
+    float* kt = sc + (size_t) nq * TB;
+    float* vt = kt + (size_t) TB * hkp;
     for (int i = 0; i < nq; ++i) { tl.m[i] = -INFINITY; tl.l[i] = 0; }
     for (size_t i = 0; i < (size_t) nq * hv; ++i) tl.acc[i] = 0.0f;
     const float cap = p.softcap;
+    // padded parts stay zero
+    for (size_t i = 0; i < (size_t) TB * hkp; ++i) kt[i] = 0;
+    for (size_t i = 0; i < (size_t) TB * hvp; ++i) vt[i] = 0;
     for (int s0 = tl.s0; s0 < tl.s1; s0 += TB) {
-        const int nb = mnn(TB, tl.s1 - s0), pos0 = tl.pos0 + (s0 - tl.s0);
-        bool any = false;
-        for (int j = 0; j < nb; ++j) {
-            const int pos = pos0 + j;
-            bool need = false;
-            for (int i = 0; i < nq; ++i) need |= pos >= tl.lo[i] && pos <= tl.hi[i];
-            if (!need) { for (int i = 0; i < nq; ++i) sc[i * TB + j] = -INFINITY; continue; }
-            any = true;
-            const float* kr = kv_row(kv.type, kv.k + (size_t) (s0 + j) * kv.k_row + (size_t) tl.kvh * kv.k_head, hk, kbuf);
-            for (int i = 0; i < nq; ++i) {
-                if (pos < tl.lo[i] || pos > tl.hi[i]) { sc[i * TB + j] = -INFINITY; continue; }
-                float s = vdot(tl.q[i], kr, hk);
-                if (cap > 0) s = cap * tanhf(s / cap);
-                sc[i * TB + j] = s;
-            }
-        }
+        const int nb = mnn(TB, tl.s1 - s0), pos0 = tl.pos0 + (s0 - tl.s0), pos1 = pos0 + nb - 1;
+        bool any = false, all = true;
+        for (int i = 0; i < nq; ++i) { any |= tl.lo[i] <= pos1 && tl.hi[i] >= pos0; all &= tl.lo[i] <= pos0 && tl.hi[i] >= pos1; }
         if (!any) continue;
+        const int nb8 = (nb + 7) / 8 * 8;
+        for (int j = 0; j < nb; ++j) kv_row(kv.type, kv.k + (size_t) (s0 + j) * kv.k_row + (size_t) tl.kvh * kv.k_head, hk, kt + (size_t) j * hkp);
+        for (int j = nb; j < nb8; ++j) for (int d = 0; d < hk; ++d) kt[(size_t) j * hkp + d] = 0;
+        // scores
         for (int i = 0; i < nq; ++i) {
-            float* si = sc + i * TB;
+            float* si = sc + (size_t) i * TB;
+            if (tl.lo[i] > pos1 || tl.hi[i] < pos0) { for (int j = 0; j < nb8; ++j) si[j] = -INFINITY; continue; }
+#if defined(TLM_K_SCALAR)
+            for (int j = 0; j < nb; ++j) { float s = 0; for (int d = 0; d < hk; ++d) s += tl.q[i][d] * kt[(size_t) j * hkp + d]; si[j] = s; }
+#else
+            if (hk % 8 == 0 && hkp == hk) for (int j = 0; j < nb8; j += 8) _mm256_storeu_ps(si + j, dot8(tl.q[i], kt + (size_t) j * hkp, hk));
+            else for (int j = 0; j < nb; ++j) { float s = 0; for (int d = 0; d < hk; ++d) s += tl.q[i][d] * kt[(size_t) j * hkp + d]; si[j] = s; }
+#endif
+            if (cap > 0) for (int j = 0; j < nb; ++j) si[j] = cap * tanhf(si[j] / cap);
+            for (int j = nb; j < nb8; ++j) si[j] = -INFINITY;
+            if (!all) for (int j = 0; j < nb; ++j) { const int pos = pos0 + j; if (pos < tl.lo[i] || pos > tl.hi[i]) si[j] = -INFINITY; }
+            // online softmax step
             float bm = -INFINITY;
             for (int j = 0; j < nb; ++j) bm = mx(bm, si[j]);
             if (bm == -INFINITY) continue;
@@ -585,21 +639,58 @@ static void k_attn_tile(const AttnTile& tl) {
             if (tl.m[i] != -INFINITY && nm != tl.m[i]) {
                 const float f = expf(tl.m[i] - nm);
                 tl.l[i] *= f;
-                vscale(tl.acc + (size_t) i * hv, f, hv);
+                float* a = tl.acc + (size_t) i * hv;
+                for (int d = 0; d < hv; ++d) a[d] *= f;
             }
             tl.m[i] = nm;
             float sum = 0;
-            for (int j = 0; j < nb; ++j) { const float e = si[j] == -INFINITY ? 0.0f : expf(si[j] - nm); si[j] = e; sum += e; }
+#if defined(TLM_K_SCALAR)
+            for (int j = 0; j < nb8; ++j) { const float e = si[j] == -INFINITY ? 0.0f : expf(si[j] - nm); si[j] = e; sum += e; }
+#else
+            __m256 sv = _mm256_setzero_ps();
+            const __m256 nmv = _mm256_set1_ps(nm);
+            for (int j = 0; j < nb8; j += 8) {
+                const __m256 e = exp8(_mm256_sub_ps(_mm256_loadu_ps(si + j), nmv));
+                _mm256_storeu_ps(si + j, e);
+                sv = _mm256_add_ps(sv, e);
+            }
+            sum = hsum256(sv);
+#endif
             tl.l[i] += sum;
         }
-        for (int j = 0; j < nb; ++j) {
-            bool need = false;
-            for (int i = 0; i < nq; ++i) need |= sc[i * TB + j] > 0 && tl.m[i] != -INFINITY;
-            if (!need) continue;
-            const float* vr = kv_row(kv.type, kv.v + (size_t) (s0 + j) * kv.v_row + (size_t) tl.kvh * kv.v_head, hv, vbuf);
-            for (int i = 0; i < nq; ++i) {
-                const float e = sc[i * TB + j];
-                if (e > 0 && tl.m[i] != -INFINITY) vaxpy(tl.acc + (size_t) i * hv, e, vr, hv);
+        // values
+        for (int j = 0; j < nb; ++j) kv_row(kv.type, kv.v + (size_t) (s0 + j) * kv.v_row + (size_t) tl.kvh * kv.v_head, hv, vt + (size_t) j * hvp);
+        for (int i = 0; i < nq; ++i) {
+            if (tl.m[i] == -INFINITY || tl.lo[i] > pos1 || tl.hi[i] < pos0) continue;
+            const float* pi = sc + (size_t) i * TB;
+            float* a = tl.acc + (size_t) i * hv;
+            int d = 0;
+#if defined(TLM_K_512)
+            for (; d + 32 <= hv; d += 32) {
+                __m512 r0 = _mm512_loadu_ps(a + d), r1 = _mm512_loadu_ps(a + d + 16);
+                for (int j = 0; j < nb; ++j) {
+                    const __m512 pj = _mm512_set1_ps(pi[j]);
+                    r0 = _mm512_fmadd_ps(pj, _mm512_loadu_ps(vt + (size_t) j * hvp + d), r0);
+                    r1 = _mm512_fmadd_ps(pj, _mm512_loadu_ps(vt + (size_t) j * hvp + d + 16), r1);
+                }
+                _mm512_storeu_ps(a + d, r0); _mm512_storeu_ps(a + d + 16, r1);
+            }
+#endif
+#if !defined(TLM_K_SCALAR)
+            for (; d + 16 <= hv; d += 16) {
+                __m256 r0 = _mm256_loadu_ps(a + d), r1 = _mm256_loadu_ps(a + d + 8);
+                for (int j = 0; j < nb; ++j) {
+                    const __m256 pj = _mm256_broadcast_ss(pi + j);
+                    r0 = _mm256_fmadd_ps(pj, _mm256_loadu_ps(vt + (size_t) j * hvp + d), r0);
+                    r1 = _mm256_fmadd_ps(pj, _mm256_loadu_ps(vt + (size_t) j * hvp + d + 8), r1);
+                }
+                _mm256_storeu_ps(a + d, r0); _mm256_storeu_ps(a + d + 8, r1);
+            }
+#endif
+            for (; d < hv; ++d) {
+                float r = a[d];
+                for (int j = 0; j < nb; ++j) r += pi[j] * vt[(size_t) j * hvp + d];
+                a[d] = r;
             }
         }
     }
