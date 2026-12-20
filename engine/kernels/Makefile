@@ -10,6 +10,8 @@
 #   make check-nvcc      the whole file (host + device) with NVCC for the same four architectures
 #   make check-hip       device code for gfx1100, gfx1101, gfx1102, gfx1200, gfx1201 with clang -x hip and
 #                        tests/hip_shim.h (no ROCm needed); with ROCm, HIPCC=hipcc builds it for real (check-hipcc)
+#   make check-rocm      the same files, the device sampler and the whole qwen4exp step (q4x_engine.cu) against real HIP
+#                        headers and device libraries: AMDGPU assembly + VGPR/SGPR/scratch/occupancy per kernel
 #   make gpu-test        the same parity on a real card (kernels_gpu.cu; the first GPU job)
 #   make referee         the referee's parity_cpu (rebuild/referee/parity, unchanged) against these headers
 #   make regs            registers, stack and spills of every kernel from ptxas (after check-cuda)
@@ -31,7 +33,7 @@ W3HDRS   := kemu.h kcommon.cuh wgemv_epi.cuh router.cuh hc.cuh experts.cuh attn.
 CC_SRCS  := tests/compile_check.cu tests/compile_check_w3.cu tests/compile_check_t.cu
 REFEREE  ?= ../../rebuild/referee/parity
 
-.PHONY: test check-cuda check-nvcc check-hip check-hipcc gpu-test referee grids regs clean
+.PHONY: test check-cuda check-nvcc check-hip check-hipcc check-rocm gpu-test referee grids regs clean
 
 test: $(B)/parity_types $(B)/wgemv_emu $(B)/kernels_emu $(FIX)/manifest.txt
 	$(B)/parity_types $(FIX)
@@ -86,7 +88,28 @@ check-hip: $(CC_SRCS) $(HDRS) $(W3HDRS) tests/hip_shim.h
 
 check-hipcc: $(CC_SRCS) $(HDRS) $(W3HDRS)
 	@mkdir -p $(B)
-	for f in $(CC_SRCS); do $(HIPCC) -x hip -std=c++17 -O3 -c $$f -o $(B)/$$(basename $$f .cu)_hipcc.o $(foreach a,$(HIP_ARCHS),--offload-arch=$(a)) || exit 1; done
+	for f in $(CC_SRCS); do $(HIPCC) -x hip -DTLM_HIP -std=c++17 -O3 -I.. -c $$f -o $(B)/$$(basename $$f .cu)_hipcc.o $(foreach a,$(HIP_ARCHS),--offload-arch=$(a)) || exit 1; done
+
+# check-rocm: real HIP headers and device libraries (ROCm, or Ubuntu's libamdhip64-dev 5.7 + rocm-device-libs-17) with a
+# clang new enough for gfx12 (18+), device code -> AMDGPU assembly for every kernel file, the device sampler and the
+# whole qwen4exp step (q4x_engine.cu), plus q4x_engine.cu's host side. Flags as the CMake HIP build: wave32, f32
+# denormals kept, no fast-math. Prints VGPR/SGPR/scratch/occupancy per file (tools/amdgpu_report.py; per kernel:
+# $(B)/rocm/*.tsv). ROCM_PATH=/opt/rocm on a ROCm install; ROCM_DL = a bitcode folder with oclc_isa_version_120x.bc if
+# the device libraries lack gfx12 (Ubuntu's 17 do; tools/gfx12_isa_bc.sh makes them).
+HIPCLANG ?= clang++-18
+ROCM_PATH ?= /opt/rocm
+ROCM_DL  ?=
+ROCM_FLAGS := -x hip --rocm-path=$(ROCM_PATH) $(if $(ROCM_DL),--rocm-device-lib-path=$(ROCM_DL)) -DTLM_HIP -std=c++17 -O3 \
+              -mno-wavefrontsize64 -fno-gpu-flush-denormals-to-zero -fno-fast-math -Wno-unused-result -I.. -I../include
+ROCM_SRCS := $(CC_SRCS) tests/sampler_compile.cu ../families/qwen4exp/q4x_engine.cu
+check-rocm: $(ROCM_SRCS) $(HDRS) $(W3HDRS)
+	@mkdir -p $(B)/rocm
+	@for f in $(ROCM_SRCS); do n=$$(basename $$f .cu); for a in $(HIP_ARCHS); do \
+	  nice $(HIPCLANG) $(ROCM_FLAGS) --offload-arch=$$a --cuda-device-only -S $$f -o $(B)/rocm/$${n}_$$a.s || exit 1; \
+	  python3 -I tools/amdgpu_report.py $(B)/rocm/$${n}_$$a.s > $(B)/rocm/$${n}_$$a.tsv; \
+	  python3 -I tools/amdgpu_report.py --summary $(B)/rocm/$${n}_$$a.s; done; done
+	nice $(HIPCLANG) $(ROCM_FLAGS) --offload-arch=gfx1100 --cuda-host-only -O1 -c ../families/qwen4exp/q4x_engine.cu -o $(B)/rocm/q4x_engine_host.o
+	@echo "check-rocm: q4x_engine.cu host side against $(ROCM_PATH)'s HIP headers ok"
 
 # the first GPU job (on a machine with a card): window product, activation quantizer and tile MMA on the device
 gpu-test: tests/kernels_gpu.cu tests/compile_check.cu $(HDRS) $(FIX)/manifest.txt

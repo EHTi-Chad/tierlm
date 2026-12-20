@@ -18,7 +18,8 @@
 | gdn.cuh | K5/K6: gated DeltaNet window step (memory untouched) with the gated norm, commit of the accepted tokens (= a plain step, bit for bit) |
 | glue.h | X11: `MatView` -> kernel arguments (`mat_ok`, `wgemv_args`, `wseg`, experts / router / mixer weights); `kWinMax == kWidestWindow` |
 | tests/ | fixtures, CPU parity of all formats, host-emulated window parity, the window kernels in host emulation (kernels_emu.cpp), compile checks, HIP shim |
-| tools/ | gen_iq_grids.py; ptxas_regs.py and amdgpu_regs.py (registers / spills per kernel) |
+| tools/ | gen_iq_grids.py; ptxas_regs.py and amdgpu_regs.py (registers / spills per kernel); amdgpu_report.py (VGPR/SGPR/scratch/LDS/occupancy/WMMA per kernel, `make check-rocm`); gfx12_isa_bc.sh |
+| AMD_STATUS.md | what runs on RDNA3/RDNA4 today, what falls back, what to measure on a card first |
 
 Run: `make test` (needs Python with gguf + numpy; QUICK=1 for fewer expert formats), `make check-cuda CUDA128=...`,
 `make check-nvcc`, `make check-hip`, `make regs`, `make referee`. Or the CMake project here (`ctest`).

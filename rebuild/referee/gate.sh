@@ -3,7 +3,8 @@
 #  tierlm referee for Linux: builds the "rebuild" branch with CUDA or ROCm and measures the yardsticks this PC runs,
 #  with nobody present. The Linux twin of gate.bat: same gate (gate/gate.py), same results files.
 #    RTX 2070 Super desktop (Linux Mint):  BACKEND=cuda, Y7 (Qwen4 Q4_K_M, 32K, experts in RAM)
-#    AMD tester (16 GB card):              BACKEND=rocm, Y8 (Qwen4 Q4_K_M, 128K, 8-bit context memory; goal 60 tok/s)
+#    AMD tester (16 GB card):              BACKEND=rocm, Y8 (Qwen4 Q4_K_M, 128K, 8-bit context memory; goal 60 tok/s),
+#                                          baseline and the TIERLM_ENGINE=2 candidates (candidates.txt "q4x" lines)
 #    Y5 (RTX 5080, 128K) and Y6 (RTX 3070 laptop) run here too if those PCs run Linux; else gate.bat with YARDSTICKS.
 #  Run:  bash gate.sh            (or: QUICK=1 bash gate.sh   for the short setup check)
 #  Results: $REFEREE_HOME/results/latest/gate-results.md (and .json). Every command: the newest results folder.
@@ -30,6 +31,9 @@ set -u
 : "${CUDA_ARCHS:=75}"
 : "${ROCM_PATH:=/opt/rocm}"
 : "${HIP_ARCHS:=}"
+#  Q4X           ON: build the new ggml-free Qwen4 step (the TIERLM_ENGINE=2 candidates). CUDA, and ROCm for RDNA3/RDNA4
+#                (gfx1100-1102, gfx1200/1201). If it fails to build, the run goes on without it, as gate.bat does.
+: "${Q4X:=ON}"
 : "${PY:=python3}"
 
 #  The models. Put the exact files here; a setting still holding FILL_IN is looked for under MODELS_ROOT (used only
@@ -134,13 +138,28 @@ else
     BUILD_DIR="$SRC/build-gate-rocm"
     GPU_FLAGS=(-DGGML_HIP=ON "-DAMDGPU_TARGETS=$HIP_ARCHS" "-DGPU_TARGETS=$HIP_ARCHS" "-DCMAKE_HIP_ARCHITECTURES=$HIP_ARCHS"
                "-DCMAKE_PREFIX_PATH=$ROCM_PATH" "-DCMAKE_HIP_COMPILER=$ROCM_PATH/lib/llvm/bin/clang++")
+    # the new step only for the card's own RDNA3/RDNA4 target (a faster build); another card: built without it
+    Q4X_ARCHS=$(echo "$HIP_ARCHS" | tr ';' '\n' | grep -x -E 'gfx110[012]|gfx120[01]' | paste -sd';' -)
+    if [ "$Q4X" = ON ] && [ -z "$Q4X_ARCHS" ]; then
+        say "The new Qwen4 step covers RDNA3/RDNA4 (gfx1100-1102, gfx1200/1201), not $HIP_ARCHS: building without it."
+        Q4X=OFF
+    fi
+    [ -n "$Q4X_ARCHS" ] && GPU_FLAGS+=("-DTIERLM_Q4X_HIP_ARCHS=$Q4X_ARCHS")
 fi
 
 # ---- build ----
 say "Building tierlm in $BUILD_DIR (the first build takes 10-40 minutes)"
-cmake -S "$SRC" -B "$BUILD_DIR" "${GEN[@]}" -DCMAKE_BUILD_TYPE=Release "${GPU_FLAGS[@]}" >>"$LOG" 2>&1 || stop "the build's cmake step failed. The end of $LOG says why."
-cmake --build "$BUILD_DIR" -j "$JOBS" --target tierlm-logits tierlm-run tierlm-chat-check tierlm-tok-test tierlm-devices >>"$LOG" 2>&1 \
-    || stop "the build failed. The end of $LOG says why."
+build_main() {
+    cmake -S "$SRC" -B "$BUILD_DIR" "${GEN[@]}" -DCMAKE_BUILD_TYPE=Release "${GPU_FLAGS[@]}" "-DTIERLM_Q4X_ENGINE=$Q4X" >>"$LOG" 2>&1 &&
+    cmake --build "$BUILD_DIR" -j "$JOBS" --target tierlm-logits tierlm-run tierlm-chat-check tierlm-tok-test tierlm-devices >>"$LOG" 2>&1
+}
+if ! build_main; then
+    [ "$Q4X" = ON ] || stop "the build failed. The end of $LOG says why."
+    say "The build with the new Qwen4 step failed: building again without it (the q4x candidates will run the old engine). See the log."
+    Q4X=OFF
+    build_main || stop "the build failed. The end of $LOG says why."
+fi
+say "New Qwen4 step (TIERLM_ENGINE=2): $([ "$Q4X" = ON ] && echo "built${Q4X_ARCHS:+ for $Q4X_ARCHS}" || echo "not built: q4x candidates run the old engine")"
 # The tiny-model tests (FAMILIES=1) also run tierlm-embed, tierlm-vision and tierlm-dflash-check: built apart, so a
 # failure there fails only those tests (families.py says "not built"), not the gate.
 [ "$FAMILIES" = 1 ] && { cmake --build "$BUILD_DIR" -j "$JOBS" --target tierlm-embed tierlm-vision tierlm-dflash-check >>"$LOG" 2>&1 || true; }
@@ -172,8 +191,14 @@ if [ "$PARITY" = 1 ]; then
     else
         HIPCC="$ROCM_PATH/bin/hipcc"
         ARCH_FLAGS=(); IFS=';' read -ra AS <<<"$HIP_ARCHS"; for a in "${AS[@]}"; do ARCH_FLAGS+=("--offload-arch=$a"); done
-        "$HIPCC" -x hip -std=c++17 -O3 -DTLM_HIP "${ARCH_FLAGS[@]}" "$SRC/engine/kernels/tests/kernels_gpu.cu" -o "$KDIR/kernels_gpu" \
+        "$HIPCC" -x hip -std=c++17 -O3 -DTLM_HIP -I"$SRC/engine" "${ARCH_FLAGS[@]}" "$SRC/engine/kernels/tests/kernels_gpu.cu" -o "$KDIR/kernels_gpu" \
             >"$PARITY_OUT/kernels-build.txt" 2>&1
+        # ROCm's own compiler on every kernel, the sampler and the qwen4exp step, for this card: registers, scratch,
+        # occupancy (engine/kernels/AMD_STATUS.md asks for these from a real ROCm)
+        if [ -n "${Q4X_ARCHS:-}" ]; then
+            make -C "$SRC/engine/kernels" check-rocm "B=$KDIR" "HIPCLANG=$ROCM_PATH/lib/llvm/bin/clang++" "ROCM_PATH=$ROCM_PATH" \
+                "HIP_ARCHS=${Q4X_ARCHS//;/ }" >"$PARITY_OUT/rocm-kernels.txt" 2>&1 || echo "check-rocm failed: see above" >>"$PARITY_OUT/rocm-kernels.txt"
+        fi
     fi
     if [ -x "$KDIR/kernels_gpu" ]; then "$KDIR/kernels_gpu" "$PARITY_OUT/fixtures" >"$PARITY_OUT/kernels-gpu.txt" 2>&1
     else echo "kernels_gpu did not build: see kernels-build.txt" >"$PARITY_OUT/kernels-gpu.txt"; fi

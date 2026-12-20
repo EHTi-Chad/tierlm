@@ -189,6 +189,43 @@ cmake --build build
 
 ---
 
+## AMD (ROCm) with the new Qwen4 step
+
+The new ggml-free Qwen4 step (`engine/families/qwen4exp`, `TIERLM_ENGINE=2` at run time) builds for AMD Radeon RX
+7700/7800/7900 (RDNA3: gfx1100, gfx1101, gfx1102) and RX 9060/9070 (RDNA4: gfx1200, gfx1201) from the same source as
+the CUDA one. It goes into a ROCm build of tierlm, that is one where ggml's AMD engine is in the same build
+(`-DGGML_HIP=ON`), with `-DTIERLM_Q4X_ENGINE=ON`. Without both, nothing changes: a CPU, Vulkan or CUDA build's targets
+are exactly as before. It is built wave32 with f32 denormals kept and without fast-math (the GPU sampler needs the
+denormals). `TIERLM_Q4X_HIP_ARCHS` picks its targets (default all five); ggml's own engine keeps `AMDGPU_TARGETS`.
+Status, what falls back and what still has to be measured on a card: `engine/kernels/AMD_STATUS.md`.
+
+**Linux** (the latest ROCm in `/opt/rocm`; `rocminfo` shows the card's gfx name):
+
+```bash
+cmake -S . -B build-rocm -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_HIP=ON -DTIERLM_Q4X_ENGINE=ON \
+  -DAMDGPU_TARGETS=gfx1101 -DGPU_TARGETS=gfx1101 -DCMAKE_HIP_ARCHITECTURES=gfx1101 -DTIERLM_Q4X_HIP_ARCHS=gfx1101 \
+  -DCMAKE_PREFIX_PATH=/opt/rocm -DCMAKE_HIP_COMPILER=/opt/rocm/lib/llvm/bin/clang++
+cmake --build build-rocm --target tierlm-server tierlm-run tierlm-logits
+TIERLM_ENGINE=2 ./build-rocm/tierlm-run ...          # unset, 0 or 1: the old engine
+```
+
+The referee does the same for the AMD tester: `BACKEND=rocm bash rebuild/referee/gate.sh` builds with the new step for
+the card's target (or without it if it fails or the card isn't RDNA3/RDNA4), then measures Y8 (Qwen4 Q4_K_M, 128K,
+8-bit context memory) for the baseline and the `TIERLM_ENGINE=2` candidates in `candidates.txt`, with the usual results
+files. With `PARITY=1` it also runs the kernel parity on the card and ROCm's register / occupancy report
+(`parity-*/rocm-kernels.txt`).
+
+**Windows**: `scripts\build-rocm-engine.bat` (or `scripts\build-rocm-engine.bat gfx1201` for one card) builds the
+same into `build-rocm-engine` with AMD's HIP SDK (`HIP_PATH`, set by its installer) or ROCm 10's Python packages
+(`TIERLM_ROCM`, see the ROCm release above). It is one build tree with ggml's AMD engine built in, for testing; the
+release zip (`package-windows.bat VERSION rocm`) builds `ggml-hip.dll` on its own and doesn't carry the new step yet.
+
+**Without a card or ROCm** (compile checks): in `engine/kernels`, `make check-hip` compiles every kernel for the five
+targets with clang and a HIP shim; `make check-rocm` does it against real HIP headers and device libraries (ROCm, or
+Ubuntu 24.04's `hipcc` + `libamdhip64-dev` with clang 18 and `tools/gfx12_isa_bc.sh` for RDNA4), including the whole
+Qwen4 step, and prints VGPRs, SGPRs, scratch and occupancy per kernel. The CMake project there has the same as
+`-DTLM_KERNELS_HIP=ON` (plus `kernels_gpu_hip`, the parity test on a card).
+
 ## Making a Windows release
 
 `scripts\package-windows.bat` builds a portable release and zips it. Portable builds (`-DTIERLM_PORTABLE=ON`) run on

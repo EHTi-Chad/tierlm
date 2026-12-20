@@ -112,7 +112,8 @@ typedef __nv_bfloat16 tlm_bf16;
 #ifndef TLM_WS
 #define TLM_WS 32
 #endif
-#if defined(__AMDGCN_WAVEFRONT_SIZE) && (__AMDGCN_WAVEFRONT_SIZE != TLM_WS)
+// (device passes only: clang defines __AMDGCN_WAVEFRONT_SIZE as 64 on the host pass of every HIP compile)
+#if defined(__HIP_DEVICE_COMPILE__) && defined(__AMDGCN_WAVEFRONT_SIZE) && (__AMDGCN_WAVEFRONT_SIZE != TLM_WS)
 #error "this HIP build's wave size differs from TLM_WS: build wave32 (-mno-wavefrontsize64) or pass -DTLM_WS=64"
 #endif
 #if TLM_WS != 32 && TLM_WS != 64
