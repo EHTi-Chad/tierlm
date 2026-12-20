@@ -808,6 +808,7 @@ struct Model::LoadState {
     void sec_headers();    // read the GGUF headers of every part; bf16_q8 setup
     void sec_hparams();    // metadata helpers, hyperparameters of every family, MLA/Inkling load-time plans
     void sec_drafters();   // MTP companion file, DFlash drafter tensors, shape checks
+    void sec_placement();  // tier loader: KV precision, rings, per-layer memory, budgets, groups, hot experts, split KV, GPUs
     void run();          // the rest of load_once, not yet split into sections
 };
 
@@ -817,6 +818,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     st.sec_headers();
     st.sec_hparams();
     st.sec_drafters();
+    st.sec_placement();
     st.run();
     return std::move(st.m);
 }
@@ -1821,7 +1823,8 @@ void Model::LoadState::sec_drafters() {
     }
 }
 
-void Model::LoadState::run() {
+// ---- tier loader: KV precision, rings, per-layer memory, budgets, groups, hot experts, split KV, GPUs ----
+void Model::LoadState::sec_placement() {
     // Layers to load: the model's, plus the MTP draft block (stored as layer n_layer) when speculating.
     want_mtp = opt_mtp && hp.n_nextn > 0 &&
                           ggml_get_tensor(m->wctx_, ("blk." + std::to_string(hp.n_layer) + ".nextn.eh_proj.weight").c_str());
@@ -2320,6 +2323,9 @@ void Model::LoadState::run() {
             std::fprintf(stderr, "context memory: %.2f GB of keys and values in RAM, attention over them on the CPU (TIERLM_KV_RAM=1)\n",
                          kv_ram_bytes / 1e9);
     }
+}
+
+void Model::LoadState::run() {
     // ---- the SSD tier: what doesn't fit in RAM is read from a drive as it's used ----
     // The weights left for RAM are checked against the RAM there is (less a margin for Windows and the other
     // programs). If they don't fit, whole groups of them are memory-mapped from a file instead of loaded: the
