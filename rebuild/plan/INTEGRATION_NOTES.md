@@ -99,3 +99,9 @@
 - MTP candidates declared identical placement but MTP places its block: expectation removed.
 - Baseline repeat: plain 318.8 tok/s, Y1 255.2 (2.32 tokens/check, 9.55 ms/check), prompt 10,759.
 - Open: check L notes for the q4x candidates said "token engine", not "ggml-free qwen4exp step": confirm TIERLM_ENGINE=2 actually reaches the new step on the PC (log line in the next run's speed logs).
+
+## w5-prefill (6b30da5..f317bc3): prompt-reading kernels (engine/kernels/gemm.cuh, prefill_moe/attn/gdn.cuh)
+- 41/41 host-emulated checks (products within 2.5e-7 of double; attention/DeltaNet match 16-token decode within 3.4e-7); compile-checked sm_75/86/89/120, gfx1100-1201.
+- 8-bit activations on every tier (FP4xFP4 off: Basalt's own KLD numbers are worse with it).
+- Model: Y1 prompt ~70-85 ms on the 5090 (21K-26K tok/s) vs 150 ms at Basalt's 12K. To be measured once wired into the Qwen4 family's prefill (not yet).
+- Open: QSA sparse attention for prompts > 2,048 cells; tensor-core attention needs an f16 tile in gpu.h; fuse SwiGLU + down (~4.5 ms); BN 128 spills up to 124 B on sm_120.
