@@ -56,3 +56,8 @@ See docs/ENGINE_PLAN.md for today's measurements (nsys breakdown of the 5.45 ms)
 - NVFP4 = NVFP4 inside GGUF files (safetensors reader later, if ever). Builds use CUDA 12.8.
 - Compartment 4 ports the existing Qwen4 token step (tlm-engine.cu in the ggml fork) into the ggml-free engine rather than starting over.
 - This chat is the only tierlm project chat. Chad's 5090 PC is off limits until he frees it.
+- Reply target on Y1: about 500 tok/s. 580 (Basalt) is a stretch goal, not a rule.
+- DFlash 2 drafter: the new engine keeps a small safetensors reader for drafter files only (tierlm has read RadixArk's DFlash 2 drafter since 0.9.11, approved by Chad). "No converted formats" is about model files.
+- Vulkan, pre-RTX-20 NVIDIA and RDNA2 are out of scope (Chad: CUDA and ROCm only, target cards listed above). No ggml compatibility release is planned.
+- OS-specific code lives in one place: src/platform/ (engine/ code calls it; no engine/platform/).
+- Ownership for wave 2 is in rebuild/review/REVIEW_WAVE1.md section 10. Only line a edits CMakeLists.txt, src/model.cpp and src/model.h. Other lines build their pieces with their own small CMake file inside their folder; the integrator wires them into the main build.
