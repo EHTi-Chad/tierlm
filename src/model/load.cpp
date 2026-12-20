@@ -816,7 +816,7 @@ struct Model::LoadState {
     void sec_bind();       // bind global tensors and every layer; MTP block; loops
     void sec_kv();         // the KV cache
     void sec_sched();      // graph size, flash attention, scheduler, streaming, batch sizes
-    void run();          // the rest of load_once, not yet split into sections
+    void sec_reserve();    // DFlash weights, compute memory reserve, draft plans
 };
 
 std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptions& opt) {
@@ -833,7 +833,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     st.sec_bind();
     st.sec_kv();
     st.sec_sched();
-    st.run();
+    st.sec_reserve();
     return std::move(st.m);
 }
 
@@ -3834,7 +3834,8 @@ void Model::LoadState::sec_sched() {
     if (m->hp_.dsv4) m->batch_span_ = 0;                             // (DeepSeek V4's attention has its own memory pattern)
 }
 
-void Model::LoadState::run() {
+// ---- DFlash weights, compute memory reserve, draft plans ----
+void Model::LoadState::sec_reserve() {
     if (m->dfl_) {                                                   // the DFlash drafter's weights, by name
         Dflash& D = *m->dfl_;
         const DflashConfig& cf = D.cf;
