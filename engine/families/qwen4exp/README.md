@@ -1,5 +1,21 @@
 # engine/families/qwen4exp: the Qwen4 decode step, ggml-free (compartment 4, N1; wave 3 line h)
 
+**Status (Dec 20, evening): Y1's guessing loop on the engine.** (1) The MTP draft block runs on the engine
+(Engine::mtp_step: eh_proj input, the block's attention layer through the shared layer body, its own mixer, the head, the
+pick on the card; one graph per width); Model::mtp_eval asks the engine first (TIERLM_Q4X_MTP=0: ggml's graph).
+(2) Checks can be accepted on the card (Engine::check: window, engine/kernels/sampler.cuh's accept step, the state advanced
+by the report's count, one graph per width and setting; only the report comes back, no logits). Speculator uses it with
+TIERLM_Q4X_ACCEPT=1 or set_device_accept(true), for callers whose pick is plain greedy (tierlm-logits --gen-spec, the
+referee's Y1); its stop() becomes a list of end tokens once. Host accept stays the default and the fallback.
+(3) A round today: k MTP steps (one graph each, a sync each for the pick), one check graph, one MTP catch-up graph. Not
+yet: chaining the k draft steps in one graph (needs the embedding row read on the card from the pick; tok_embd may sit in
+RAM), a device-side drafter for DFlash, sampled checks on the card from tierlm (the engine takes them: CheckRules with
+ratio / temperature and the generator state; the Speculator's sampling callbacks would need explicit settings).
+Evidence (host emulation): MTP logits within 1.0e-2 of ggml's block, same pick; device accept vs src/sampler.cpp on the
+same logits and generator: greedy match 10/10, sampled match 10/10, speculative ratio 10/10 (tokens, kept count and
+generator state identical); end to end through tierlm (tests/e2e_tierlm.sh), greedy with guessing == without in every
+mode (scripted, lookup, MTP on the engine or on ggml, accept on the card or the host), no fallbacks.
+
 **Status (Dec 20, later): tierlm reaches the engine for checks.** window_hook.patch is applied (src/model/engine.inc,
 step.cpp, model_engine.cpp): with TIERLM_ENGINE=2, plain replies, checks of 2-16 guesses, plain windows (prompts of up to
 16 tokens) and steps that want hidden states run on the engine; Model::accept hands it n_keep. The engine writes MTP's

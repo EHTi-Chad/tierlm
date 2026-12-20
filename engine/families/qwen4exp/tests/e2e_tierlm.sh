@@ -1,6 +1,7 @@
 #!/bin/bash
 # End to end through tierlm (tests/build_emu_tierlm.sh's binary: TIERLM_ENGINE=2 runs the qwen4exp step on the host
-# emulator): greedy output with guessing (scripted guesses wrong at different depths, prompt lookup, the MTP block) must
+# emulator): greedy output with guessing (scripted guesses wrong at different depths, prompt lookup, the MTP block on the
+# engine or on ggml's graph, the accept on the card or on the host) must
 # be identical to greedy output without, on the engine, and no step may fall back to ggml's graph. Against today's ggml
 # path (GGML, default build) the output is compared too: the two round products' inputs to 8 bits differently (logits
 # ~1e-2 apart), so they agree up to the first near-tie; where they part, the top-2 gap there is printed.
@@ -12,8 +13,10 @@ P="5 17 42 99 3 250 7 1 12 88"; N=24; ok=1
 for M in $D/tiny.gguf $D/tiny_mtp.gguf; do
   plain=$(TIERLM_ENGINE=2 $E $M --gen $N $P 2>/dev/null | tr '\n' ,)
   runs=("TIERLM_DRAFT_N=3 TIERLM_DRAFT_SCRIPT=${plain%,} TIERLM_DRAFT_CORRUPT=3" "TIERLM_DRAFT_N=8 TIERLM_DRAFT_SCRIPT=${plain%,} TIERLM_DRAFT_CORRUPT=2"
-        "TIERLM_DRAFT_N=15 TIERLM_DRAFT_SCRIPT=${plain%,} TIERLM_DRAFT_CORRUPT=6" "TIERLM_LOOKUP=8 TIERLM_NO_MTP=1")
-  case $M in *mtp*) runs+=("TIERLM_DRAFT_N=3");; esac
+        "TIERLM_DRAFT_N=15 TIERLM_DRAFT_SCRIPT=${plain%,} TIERLM_DRAFT_CORRUPT=6" "TIERLM_LOOKUP=8 TIERLM_NO_MTP=1"
+        "TIERLM_Q4X_ACCEPT=1 TIERLM_DRAFT_N=3 TIERLM_DRAFT_SCRIPT=${plain%,} TIERLM_DRAFT_CORRUPT=3"
+        "TIERLM_Q4X_ACCEPT=1 TIERLM_DRAFT_N=15 TIERLM_DRAFT_SCRIPT=${plain%,} TIERLM_DRAFT_CORRUPT=6")
+  case $M in *mtp*) runs+=("TIERLM_DRAFT_N=3" "TIERLM_DRAFT_N=3 TIERLM_Q4X_ACCEPT=1" "TIERLM_DRAFT_N=3 TIERLM_Q4X_MTP=0");; esac
   for r in "${runs[@]}"; do
     out=$(env $r TIERLM_ENGINE=2 $E $M --gen-spec $N $P 2>/tmp/e2e.err | tr '\n' ,)
     fb=$(grep -c "went to ggml" /tmp/e2e.err); st=$(grep '^steps' /tmp/e2e.err)

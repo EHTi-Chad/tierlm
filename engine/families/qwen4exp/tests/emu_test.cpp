@@ -17,7 +17,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <algorithm>
 #include <map>
+#include <random>
+#include "sampler.h"
 #include <sstream>
 #include <string>
 #include <vector>
@@ -296,7 +299,7 @@ int main(int argc, char ** argv) {
     std::printf("\n  limits (logits): engine-shaped %.0e, model %.0e\n", tol_eng, tol_mod);
 
     // ---- 2. widths don't change numbers: the kept tokens one at a time, untraced ----
-    if (std::getenv("Q4X_SKIP_B") && std::getenv("Q4X_SKIP_C")) { std::printf("%s\n", ok ? "emu_test: all ok (run B skipped)" : "emu_test: FAILED"); return ok ? 0 : 1; }
+    if (std::getenv("Q4X_SKIP_B") && std::getenv("Q4X_SKIP_C") && std::getenv("Q4X_SKIP_D")) { std::printf("%s\n", ok ? "emu_test: all ok (run B skipped)" : "emu_test: FAILED"); return ok ? 0 : 1; }
     if (!std::getenv("Q4X_SKIP_B")) {
     Run B;
     if (!B.open(dir + "/tiny.gguf")) return 1;
@@ -347,6 +350,95 @@ int main(int argc, char ** argv) {
         const bool sb = eq == all;
         ok &= sb;
         std::printf("standalone mode (step/accept, own memory) against the family run: %zu/%zu logits rows bit-identical -> %s\n", eq, all, sb ? "ok" : "FAIL");
+    }
+    // ---- 4. the accept step on the card (Engine::check: window + engine/kernels/sampler.cuh + the state's advance)
+    // against src/sampler.cpp's accept_by_match / accept_by_ratio on the same window's logits, with the same generator ----
+    if (!std::getenv("Q4X_SKIP_D")) {
+        Run D;
+        if (!D.open(dir + "/tiny.gguf")) return 1;
+        q4x::Model m = *q4x::qwen4exp_bound_model(D.fam.get());
+        q4x::Options o;
+        std::string why;
+        std::unique_ptr<q4x::Engine> eng(q4x::Engine::create(m, o, why));
+        if (!eng) { std::printf("accept test create: %s\n", why.c_str()); return 1; }
+        auto mt_state = [](const std::mt19937 & g, uint32_t * w) { std::stringstream ss; ss << g; for (int i = 0; i < 625; ++i) ss >> w[i]; };
+        auto mt_from = [](const uint32_t * w) { std::stringstream ss; for (int i = 0; i < 624; ++i) ss << w[i] << ' '; ss << w[624]; std::mt19937 g; ss >> g; return g; };
+        std::mt19937 gen(4242), host_rng(77);
+        std::vector<float> lg((size_t) kWidestWindow * V);
+        std::vector<int32_t> hist;
+        int pos = 0, cases = 0, same = 0;
+        std::map<std::string, std::pair<int, int>> by;
+        const int modes = 3;                            // greedy match, sampled match, speculative ratio
+        for (int it = 0; it < 30 && pos < 200; ++it) {
+            const int mode = it % modes;
+            const int n = 1 + (int) (gen() % 16);
+            if (pos + n + 1 > 250) break;
+            std::vector<int32_t> toks(n);
+            for (int c = 0; c < n; ++c) toks[c] = 2 + (int) (gen() % (V - 2));
+            // n-gram rows as the family makes them (its before_step), for this window
+            StepInfo si; si.seq = 0; si.pos0 = pos; si.n_tok = n; si.tokens = toks.data(); si.undoable = true;
+            if (!D.fam->before_step(si).ok()) return 1;
+            std::vector<float> ple(q4x::qwen4exp_staged_ple(D.fam.get()), q4x::qwen4exp_staged_ple(D.fam.get()) + (size_t) n * m.ple_heads * m.ple_dim);
+            // the logits of this window (undoable, nothing kept: the state stays)
+            if (eng->step(n, pos, nullptr, toks.data(), ple.data(), true, lg.data(), nullptr) || eng->accept(0)) { std::printf("accept test step: %s\n", eng->error().c_str()); return 1; }
+            // greedy rows: make the guesses the model's own picks now and then, so some are kept
+            if (mode == 0) for (int c = 1; c < n; ++c) if (gen() % 3) toks[c] = (int32_t) (std::max_element(lg.data() + (size_t) (c - 1) * V, lg.data() + (size_t) c * V) - (lg.data() + (size_t) (c - 1) * V));
+            if (mode == 0 && n > 1 && eng->step(n, pos, nullptr, toks.data(), ple.data(), true, lg.data(), nullptr)) return 1;
+            if (mode == 0 && n > 1 && eng->accept(0)) return 1;
+            std::vector<int32_t> guesses(toks.begin() + 1, toks.end());
+            const std::vector<int32_t> end = {1};
+            auto stop = [&](int32_t t) { return t == 1; };
+            tierlm::Sampling sp; sp.temperature = mode == 0 ? 0.0f : 0.8f; sp.top_p = 0.9f; sp.min_p = 0.05f; sp.top_k = 40;
+            sp.repeat_penalty = 1.0f; sp.presence_penalty = 0.0f; sp.frequency_penalty = 0.0f;
+            uint32_t st0[625];
+            mt_state(host_rng, st0);
+            std::mt19937 hr = host_rng;
+            tierlm::AcceptOut want;
+            std::vector<std::vector<int32_t>> qid(guesses.size());
+            std::vector<std::vector<float>> qp(guesses.size());
+            if (mode == 2) {                            // the draft's probabilities: random top-8 lists that contain the guess
+                std::vector<tierlm::Weights> qs;
+                for (size_t i = 0; i < guesses.size(); ++i) {
+                    tierlm::Weights w; float tot = 0;
+                    for (int t = 0; t < 8; ++t) { const int32_t id = t == 0 ? guesses[i] : 2 + (int32_t) (gen() % (V - 2)); bool dup = false; for (auto & e : w) dup |= e.first == id; if (dup) continue; const float v = 0.05f + (float) (gen() % 1000) / 1000.0f; w.push_back({id, v}); tot += v; }
+                    for (auto & e : w) e.second /= tot;
+                    std::sort(w.begin(), w.end(), [](const auto & a, const auto & b) { return a.second > b.second || (a.second == b.second && a.first < b.first); });
+                    for (auto & e : w) { qid[i].push_back(e.first); qp[i].push_back(e.second); }
+                    qs.push_back(w);
+                }
+                want = tierlm::accept_by_ratio(lg.data(), (size_t) V, toks[0], guesses, qs,
+                                               [&](const float * row, const std::vector<int32_t> &) { return tierlm::distribution(row, (size_t) V, sp, {}); }, hr, stop);
+            } else {
+                want = tierlm::accept_by_match(lg.data(), (size_t) V, guesses, [&](const float * row, const std::vector<int32_t> &) {
+                    return mode == 0 ? (int32_t) (std::max_element(row, row + V) - row) : tierlm::sample(row, (size_t) V, sp, {}, hr); }, stop);
+            }
+            q4x::CheckRules cr;
+            cr.temperature = sp.temperature; cr.top_p = sp.top_p; cr.min_p = sp.min_p; cr.top_k = sp.top_k; cr.ratio = mode == 2; cr.end = end;
+            cr.q_ids = qid.data(); cr.q_p = qp.data();
+            uint32_t dst[625];
+            std::memcpy(dst, st0, sizeof dst);
+            cr.rng_state = dst;
+            q4x::CheckReport rep;
+            if (eng->check(n, pos, toks.data(), nullptr, ple.data(), cr, rep, nullptr, nullptr, nullptr)) { std::printf("accept test check: %s\n", eng->error().c_str()); return 1; }
+            const std::vector<int32_t> got(rep.tokens, rep.tokens + rep.n_out);
+            uint32_t hst[625];
+            mt_state(hr, hst);
+            const bool eq = got == want.produced && rep.n_keep == (int) want.accepted.size() && std::memcmp(hst, dst, sizeof hst) == 0;
+            const char * mn = mode == 0 ? "greedy match" : mode == 1 ? "sampled match" : "speculative ratio";
+            by[mn].first += eq; by[mn].second += 1;
+            same += eq; ++cases;
+            if (!eq && verbose) std::printf("  accept case %d (%s, n %d): device keep %d out %d, host keep %zu out %zu\n", it, mn, n, rep.n_keep, rep.n_out, want.accepted.size(), want.produced.size());
+            host_rng = hr;
+            // the engine kept the anchor and n_keep guesses: the family's n-gram history and the position follow
+            StepInfo s2 = si; s2.n_tok = rep.n_keep + 1;
+            (void) D.fam->before_step(s2);
+            pos += rep.n_keep + 1;
+        }
+        const bool ab = same == cases && cases > 0;
+        ok &= ab;
+        std::printf("accept on the card vs src/sampler.cpp (same logits, same generator), %d checks:", cases);
+        for (auto & kv : by) std::printf(" %s %d/%d,", kv.first.c_str(), kv.second.first, kv.second.second);
+        std::printf(" tokens, kept count and generator state identical -> %s\n", ab ? "ok" : "FAIL");
     }
     std::printf("%s\n", ok ? "emu_test: all ok" : "emu_test: FAILED");
     return ok ? 0 : 1;

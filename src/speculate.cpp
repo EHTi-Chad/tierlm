@@ -340,13 +340,26 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
     batch.insert(batch.end(), drafts.begin(), drafts.end());
     // (hidden states, and DFlash's taps with them, only when MTP or DFlash read them: a plain step is the engine's)
     const bool want_h = m_.has_mtp() || m_.has_dflash();
+    // (TIERLM_ENGINE=2 with the device accept: a greedy check is accepted on the card, only the kept tokens come back)
+    static const int dev_env = [] { const char* e = std::getenv("TIERLM_Q4X_ACCEPT"); return e ? std::atoi(e) : -1; }();
+    const bool dev = (dev_env == 1 || (dev_env != 0 && dev_accept_)) && !dist_ && k > 0 && m_.engine_check_able();
+    if (dev) {
+        if (!dev_end_made_) { for (int32_t t = 0; t < V; ++t) if (stop(t)) dev_end_.push_back(t); dev_end_made_ = true; }
+        m_.engine_check_arm(dev_end_);
+    }
     Model::EvalOut out = m_.eval_ex(batch.data(), k + 1, n_threads, k + 1, want_h, k > 0 ? k + 1 : 1, routing);
 
     // ---- 3. keep the guesses the model agrees with, plus the model's own next token ----
     // (src/sampler.h's accept step, the one reference a device accept step matches: speculative sampling when the
     // draft's probabilities are known (dist_), else the model's own pick against each guess)
-    const AcceptOut kept_out = dist_ ? accept_by_ratio(out.logits.data(), (size_t)V, x, drafts, qs, dist_, *rng_, stop)
-                                     : accept_by_match(out.logits.data(), (size_t)V, drafts, sample, stop);
+    AcceptOut kept_out;
+    std::vector<int32_t> dev_prod;
+    int dev_keep = 0;
+    if (dev && m_.engine_check_take(dev_prod, dev_keep)) {
+        kept_out.produced = std::move(dev_prod);
+        kept_out.accepted.assign(drafts.begin(), drafts.begin() + dev_keep);
+    } else kept_out = dist_ ? accept_by_ratio(out.logits.data(), (size_t)V, x, drafts, qs, dist_, *rng_, stop)
+                            : accept_by_match(out.logits.data(), (size_t)V, drafts, sample, stop);
     const std::vector<int32_t>& produced = kept_out.produced;
     const std::vector<int32_t>& accepted = kept_out.accepted;
     const int m = (int)accepted.size();

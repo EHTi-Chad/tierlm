@@ -45,8 +45,8 @@ $(B)/core_emu.a: $(CORE_SRC)
 	@mkdir -p $(B)/core
 	for f in $(CORE_SRC); do $(CXX) -std=c++17 -O1 -I$(ENG) -I$(ENG)/include -c $$f -o $(B)/core/$$(basename $$f .cpp).o || exit 1; done
 	ar rcs $@ $(B)/core/*.o
-$(B)/emu_test: tests/emu_test.cpp $(B)/q4x_engine_emu.o $(B)/family_emu.o $(B)/core_emu.a
-	$(CXX) $(FAMFLAGS) tests/emu_test.cpp $(B)/q4x_engine_emu.o $(B)/family_emu.o $(B)/core_emu.a -o $@
+$(B)/emu_test: tests/emu_test.cpp $(B)/q4x_engine_emu.o $(B)/family_emu.o $(B)/core_emu.a ../../../src/sampler.cpp
+	$(CXX) $(FAMFLAGS) -I../../../src tests/emu_test.cpp ../../../src/sampler.cpp $(B)/q4x_engine_emu.o $(B)/family_emu.o $(B)/core_emu.a -o $@
 
 graph-lines: $(B)/emu_test $(B)/tiny/scenario.txt
 	Q4X_ONLY_B=1 TIERLM_GRAPH_HASH=1 $(B)/emu_test $(B)/tiny 2>&1 | grep '^graph:' | sort > $(B)/g1.txt

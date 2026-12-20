@@ -185,6 +185,85 @@ __global__ void __launch_bounds__(256) k_add_inject(float * X, float * y, const 
     for (int k = 0; k < HC; ++k) X[((int64_t) c * HC + k) * E + i] += v * inj[c * HC + k];
 }
 
+// After the accept step on the card: the commits advance the state by the anchor and the kept guesses
+__global__ void k_keep_commit(Step * st, const int32_t * n_keep) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    st->n_keep = *n_keep + 1;
+    st->undo = 0;
+}
+
+// ---- the MTP draft block's input: en = rms(embedding) enorm, hn_k = rms(copy k of the model's stream) hnorm, as 8-bit
+// blocks (eh_proj then reads [en ; hn_k] per copy, as two products). Grid (1 + HC, columns), 256 threads. ----
+struct MtpInP {
+    const float * e;            // [c][E] the tokens' embeddings
+    const float * h;            // [c][HC E] the stream copies (the model's, or the block's own for later guesses)
+    const float * enorm, * hnorm;
+    A8g * enq;                  // [c][E / 32]
+    A8g * hnq;                  // [c][HC E / 32]
+    int E, HC;
+    float eps;
+    const Step * st;
+};
+__global__ void __launch_bounds__(256) k_mtp_in(const MtpInP p) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    TLM_SHARED float scratch[32];
+    const int c = blockIdx.y, k = (int) blockIdx.x - 1;
+    if (c >= step_n(p.st)) return;
+    const float * x = k < 0 ? p.e + (int64_t) c * p.E : p.h + ((int64_t) c * p.HC + k) * p.E;
+    const float * w = k < 0 ? p.enorm : p.hnorm + (int64_t) k * p.E;
+    A8g * out = k < 0 ? p.enq + (int64_t) c * (p.E / 32) : p.hnq + ((int64_t) c * p.HC + k) * (p.E / 32);
+    float ss = 0.0f;
+    for (int i = threadIdx.x; i < p.E; i += blockDim.x) ss += x[i] * x[i];
+    ss = bsum(ss, scratch);
+    const float r = k_rsqrt(ss / p.E + p.eps);
+    const int lane = threadIdx.x % WS, wid = threadIdx.x / WS, nw = blockDim.x / WS;
+    for (int b = wid; b < p.E / 32; b += nw) a8_put(out + b, x[b * 32 + lane] * r * w[b * 32 + lane]);
+}
+// X[c][k] += a[c] for every copy k (the embedding half of eh_proj, added to each copy's half)
+__global__ void __launch_bounds__(256) k_add_copies(float * X, const float * a, int E, int HC, const Step * st) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int c = blockIdx.y, i = blockIdx.x * 256 + threadIdx.x;
+    if (c >= step_n(st) || i >= E) return;
+    for (int k = 0; k < HC; ++k) X[((int64_t) c * HC + k) * E + i] += a[(int64_t) c * E + i];
+}
+// The best token of the last column and its softmax probability (as the MTP block's pick on the card: tokens more than
+// 20 below the best add nothing that matters). One block of 1024 threads; equal logits: the lower id.
+__global__ void __launch_bounds__(1024) k_pick_last(const float * logits, int stride, int V, int32_t * tok, float * prob, const Step * st) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    TLM_SHARED float bv[32];
+    TLM_SHARED int bi[32];
+    TLM_SHARED double sd[1024];
+    const float * l = logits + (int64_t) (step_n(st) - 1) * stride;
+    float best = -INFINITY; int at = 0x7fffffff;
+    for (int i = threadIdx.x; i < V; i += blockDim.x) if (l[i] > best) { best = l[i]; at = i; }
+    const int lane = threadIdx.x % WS, w = threadIdx.x / WS, nw = blockDim.x / WS;
+    for (int o = WS / 2; o > 0; o >>= 1) {
+        const float ob = tlm_shfl_xor(best, o); const int oi = tlm_shfl_xor(at, o);
+        if (ob > best || (ob == best && oi < at)) { best = ob; at = oi; }
+    }
+    if (lane == 0) { bv[w] = best; bi[w] = at; }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        for (int j = 1; j < nw; ++j) if (bv[j] > bv[0] || (bv[j] == bv[0] && bi[j] < bi[0])) { bv[0] = bv[j]; bi[0] = bi[j]; }
+    }
+    __syncthreads();
+    const float mx = bv[0];
+    double s = 0.0;
+    for (int i = threadIdx.x; i < V; i += blockDim.x) if (l[i] > mx - 20.0f) s += (double) expf(l[i] - mx);
+    sd[threadIdx.x] = s;                                   // (doubles summed in thread order by one thread: once a guess)
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        double t = 0.0;
+        for (int j = 0; j < (int) blockDim.x; ++j) t += sd[j];
+        *tok = bi[0];
+        *prob = (float) (1.0 / t);
+    }
+}
+
 // n-gram convolution taps kept in 16 bits: F32 copies at bind time
 template <int T>
 __global__ void k_to_f32(const uint8_t * src, float * dst, int64_t n) {

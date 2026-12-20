@@ -107,6 +107,12 @@ public:
     const DflashConfig* dflash_config() const;
     const std::string& dflash_path() const;
     int dflash_tap_width() const;                 // the numbers per token in EvalOut::taps
+    // (TIERLM_ENGINE=2) a greedy check accepted on the card: arm before the check's eval_ex (the reply's end tokens);
+    // take after it: true with the produced tokens and the kept guesses' count if the engine did it (no logits came
+    // back), false if the step ran elsewhere (the logits are there: accept on the host). accept() still follows.
+    bool engine_check_able();
+    void engine_check_arm(const std::vector<int32_t>& end_tokens);
+    bool engine_check_take(std::vector<int32_t>& produced, int& n_keep);
     // Its guesses for after `anchor` (the token chosen at position pos, not yet in the cache): block - 1 tokens, how
     // sure the selector was of each, and (sample) the probabilities each was drawn from, over its candidates.
     struct DflashGuess { std::vector<int32_t> toks; std::vector<float> sure; std::vector<std::vector<std::pair<int32_t, float>>> q; };

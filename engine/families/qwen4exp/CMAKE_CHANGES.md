@@ -56,3 +56,10 @@ window_hook.patch is now in the tree (src/model/engine.inc, step.cpp, model_engi
 hidden states go to the engine too, and the engine is made by the first window if no plain step came first. Builds
 without TIERLM_Q4X_ENGINE are unchanged (tiny tests byte-identical with /tmp/rb-build). For the referee's candidates
 (rebuild/referee/candidates.txt, "q4x" lines) the GPU build needs sections 1-2 above.
+
+## 5. Shared files this line edited (Dec 20, evening), for the owners to review
+
+- src/model/mtp.cpp: three lines at the top of mtp_eval asking the engine first (Model::engine_mtp).
+- src/model.h: engine_check_able / engine_check_arm / engine_check_take (the device accept, see model_engine.cpp).
+- src/speculate.h / speculate.cpp: set_device_accept and the arm / take around the check's eval_ex (host accept unchanged
+  as the fallback). All of it is inert unless TIERLM_ENGINE=2 in a TIERLM_Q4X_ENGINE build.

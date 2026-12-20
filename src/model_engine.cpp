@@ -37,7 +37,8 @@ void Model::engine_free() {
     if (tlm_ && tlm_free_) tlm_free_(tlm_);
     tlm_ = nullptr;
     tlm_tried_ = false;
-    tlm_window_ = nullptr; tlm_accept_ = nullptr; tlm_pending_n_ = 0;
+    tlm_window_ = nullptr; tlm_accept_ = nullptr; tlm_mtp_ = nullptr; tlm_check_ = nullptr; tlm_pending_n_ = 0; tlm_pending_committed_ = false;
+    tlm_chk_armed_ = tlm_chk_done_ = false;
     tlm_bk_ok_ = false;
 }
 
@@ -75,9 +76,17 @@ tlm::q4x::Mixer q4mix(const ggml_tlm_mixer& x) {
     tlm::q4x::Mixer o; o.norm = x.norm; o.di = q4m(x.di); o.down = q4m(x.down); o.inj = q4m(x.inj); o.up = q4m(x.up); return o;
 }
 struct Q4xBox { std::unique_ptr<tlm::q4x::Engine> e; std::string err; };
-// (set by engine_make just before tlm_create_: the drafter inputs the engine writes every step)
+// (set by engine_make just before tlm_create_: the drafter inputs the engine writes every step, and the MTP block)
 bool q4x_want_hidden = false;
 std::vector<int> q4x_tap_layers;
+tlm::q4x::MtpBlock q4x_mtp;
+tlm::q4x::Mat q4t(const ggml_tensor* t) {
+    tlm::q4x::Mat w;
+    if (!t) return w;
+    w.data = t->data; w.type = (int)t->type; w.ne0 = t->ne[0]; w.ne1 = t->ne[1]; w.ne2 = t->ne[2]; w.nb1 = t->nb[1]; w.nb2 = t->nb[2];
+    return w;
+}
+const float* q4f(const ggml_tensor* t) { return t && t->type == GGML_TYPE_F32 ? (const float*)t->data : nullptr; }
 void* q4x_create(int dev, const void* gm, char* err, size_t err_len) {
     const ggml_tlm_model& g = *(const ggml_tlm_model*)gm;
     tlm::q4x::Model m;
@@ -121,6 +130,7 @@ void* q4x_create(int dev, const void* gm, char* err, size_t err_len) {
     o.graph_hash = std::getenv("TIERLM_GRAPH_HASH") && std::strcmp(std::getenv("TIERLM_GRAPH_HASH"), "0") != 0;
     o.want_hidden = q4x_want_hidden;
     o.tap_layers = q4x_tap_layers;
+    m.mtp = q4x_mtp;
     std::string why;
     tlm::q4x::Engine* e = tlm::q4x::Engine::create(m, o, why);
     if (!e) { if (err && err_len) std::snprintf(err, err_len, "%s", why.c_str()); return nullptr; }
@@ -138,6 +148,20 @@ int q4x_window(void* p, int n, const float* embd, const float* ple, int pos, int
     return ((Q4xBox*)p)->e->step(n, pos, embd, nullptr, ple, undo != 0, logits, idx, q4x_hidden_out, q4x_taps_out);
 }
 int q4x_accept(void* p, int n_keep) { return ((Q4xBox*)p)->e->accept(n_keep); }
+int q4x_check(void* p, int n, int pos0, const int32_t* toks, const float* embd, const float* ple, const int32_t* end, int n_end,
+              int32_t* out, int* n_keep, int* n_out, float* idx, float* hidden, float* taps) {
+    tlm::q4x::CheckRules r;
+    r.end.assign(end, end + n_end);
+    tlm::q4x::CheckReport rep;
+    const int rc = ((Q4xBox*)p)->e->check(n, pos0, toks, embd, ple, r, rep, idx, hidden, taps);
+    if (rc) return rc;
+    for (int i = 0; i < rep.n_out; ++i) out[i] = rep.tokens[i];
+    *n_keep = rep.n_keep; *n_out = rep.n_out;
+    return 0;
+}
+int q4x_mtp_step(void* p, int n, int pos0, const float* e, const float* h, float* h_out, int32_t* tok, float* prob, float* lg) {
+    return ((Q4xBox*)p)->e->mtp_step(n, pos0, e, h, h_out, tok, prob, lg);
+}
 const char* q4x_error(void* p) { return ((Q4xBox*)p)->e->error().c_str(); }
 void q4x_free(void* p) { delete (Q4xBox*)p; }
 #endif
@@ -172,7 +196,7 @@ bool Model::engine_make() {
     if (hp.mla || hp.mamba || hp.nemochonk || hp.dsv4 || hp.ink || hp.mhc) return no("this architecture");
 #if defined(TIERLM_Q4X_ENGINE)
     const bool v2 = engine_v2();
-    if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; tlm_window_ = q4x_window; tlm_accept_ = q4x_accept; } else
+    if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; tlm_window_ = q4x_window; tlm_accept_ = q4x_accept; tlm_mtp_ = q4x_mtp_step; tlm_check_ = q4x_check; } else
 #endif
     {
     ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(gpus_[0]));
@@ -299,9 +323,39 @@ bool Model::engine_make() {
                 if (dfl_->tap_slot[li] >= 0) q4x_tap_layers[(size_t)dfl_->tap_slot[li]] = li;
             for (int l : q4x_tap_layers) if (l < 0) return no("a DFlash tap past the last layer");
         }
+        // the MTP block (TIERLM_Q4X_MTP=0: it stays on ggml's graph): one full-attention layer with its own cache
+        q4x_mtp = tlm::q4x::MtpBlock{};
+        const char* qm = std::getenv("TIERLM_Q4X_MTP");
+        const Layer* y = mtp_.get();
+        if (y && !(qm && qm[0] == '0') && y->k_cache && y->v_cache && y->k_cache->type == GGML_TYPE_F16 && !y->head && !y->head_norm &&
+            !y->mtp_embd && y->hc_head_norm && y->eh_proj && !y->idx_q && y->router && y->down_x && y->down_s && !y->gate_xh && !y->up_xh &&
+            !y->down_xh && !y->gate_up_xh && !y->router_b && !y->exp_probs_b) {
+            tlm::q4x::Layer& L = q4x_mtp.layer;
+            auto mx = [&](tlm::q4x::Mixer& x, ggml_tensor* nrm, ggml_tensor* di, ggml_tensor* dn, ggml_tensor* inj, ggml_tensor* up) {
+                x.norm = q4f(nrm); x.di = q4t(di); x.down = q4t(dn); x.inj = q4t(inj); x.up = q4t(up);
+            };
+            L.kind = tlm::q4x::ATTENTION;
+            mx(L.mix_attn, y->hc_a_norm, y->hc_a_di, y->hc_a_down, y->hc_a_inj, y->hc_a_up);
+            mx(L.mix_ffn, y->hc_f_norm, y->hc_f_di, y->hc_f_down, y->hc_f_inj, y->hc_f_up);
+            L.wq = q4t(y->wq); L.wk = q4t(y->wk); L.wv = q4t(y->wv); L.wo = q4t(y->wo); L.q_norm = q4f(y->q_norm); L.k_norm = q4f(y->k_norm);
+            L.k_cache = y->k_cache->data; L.v_cache = y->v_cache->data; L.k_row = y->k_cache->nb[2]; L.v_row = y->v_cache->nb[2];
+            L.router = q4t(y->router); L.gate_up = q4t(y->gate_up_x); L.gate = q4t(y->gate_x); L.up = q4t(y->up_x); L.down = q4t(y->down_x);
+            L.sc_gu = q4f(y->x_scale_gu); L.sc_gate = q4f(y->x_scale_gate); L.sc_up = q4f(y->x_scale_up); L.sc_down = q4f(y->exp_scale);
+            L.gate_s = q4t(y->gate_s); L.up_s = q4t(y->up_s); L.down_s = q4t(y->down_s); L.gate_inp_s = q4t(y->gate_inp_s);
+            q4x_mtp.eh_proj = q4t(y->eh_proj); q4x_mtp.enorm = q4f(y->enorm); q4x_mtp.hnorm = q4f(y->hnorm);
+            mx(q4x_mtp.head, y->hc_head_norm, nullptr, y->hc_head_down, nullptr, y->hc_head_up);
+            q4x_mtp.on = q4x_mtp.enorm && q4x_mtp.hnorm && L.q_norm && L.k_norm;
+            if (q4x_mtp.on && !emu)
+                for (const ggml_tensor* t : {y->eh_proj, y->wq, y->wo, y->down_x, y->k_cache, y->hc_head_up})
+                    if (!on_card(t)) q4x_mtp.on = false;
+            ctx = std::min(ctx, (int)y->k_cache->ne[2]);
+        }
     }
 #endif
     tlm_ = tlm_create_(dev, &m, err, sizeof err);
+#if defined(TIERLM_Q4X_ENGINE)
+    if (v2 && !q4x_mtp.on) tlm_mtp_ = nullptr;   // (no MTP block on the engine: mtp_eval's graph runs it)
+#endif
     if (!tlm_) return no(err);
     tlm_idx_.assign((size_t)std::max(1, m.n_qsa * m.qsa_dim), 0.0f);
     tlm_embd_.assign((size_t)hp.n_embd, 0.0f);
@@ -481,15 +535,33 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
     q4x_hidden_out = want_hidden ? res.hidden.data() : nullptr;
     q4x_taps_out = want_hidden && dflash_tap_width() > 0 ? res.taps.data() : nullptr;
 #endif
-    if (tlm_window_(tlm_, n, embd.data(), hp.any_ple() ? ple.data() : nullptr, pos, undo ? 1 : 0, lg.data(), idx.data()) != 0) {
+    if (tlm_chk_armed_ && undo && tlm_check_ && (int)tlm_chk_end_.size() <= 32) {   // the check accepted on the card
+        tlm_chk_armed_ = false;
+        std::vector<int32_t> prod(16);
+        int nk = 0, no_ = 0;
+        if (tlm_check_(tlm_, n, pos, ids, embd.data(), hp.any_ple() ? ple.data() : nullptr, tlm_chk_end_.data(), (int)tlm_chk_end_.size(),
+                       prod.data(), &nk, &no_, idx.data(), want_hidden ? res.hidden.data() : nullptr,
+                       want_hidden && dflash_tap_width() > 0 ? res.taps.data() : nullptr) != 0) {
+            const std::string why = tlm_err_(tlm_);
+            engine_free();
+            tlm_on_ = false;
+            throw std::runtime_error("the token engine's check failed (" + why + "); it is off from now on");
+        }
+        prod.resize((size_t)no_);
+        tlm_chk_prod_ = prod; tlm_chk_keep_ = nk; tlm_chk_done_ = true;
+        tlm_pending_n_ = n; tlm_pending_committed_ = true;
+        res.logits.clear();
+    } else if (tlm_window_(tlm_, n, embd.data(), hp.any_ple() ? ple.data() : nullptr, pos, undo ? 1 : 0, lg.data(), idx.data()) != 0) {
         const std::string why = tlm_err_(tlm_);
         engine_free();
         tlm_on_ = false;
         throw std::runtime_error("the token engine failed (" + why + "); it is off from now on");
     }
-    tlm_pending_n_ = undo ? n : 0;
-    const int nl = std::max(1, n_logits);
-    res.logits.assign(lg.end() - (ptrdiff_t)nl * hp.n_vocab, lg.end());
+    else {
+        tlm_pending_n_ = undo ? n : 0;
+        const int nl = std::max(1, n_logits);
+        res.logits.assign(lg.end() - (ptrdiff_t)nl * hp.n_vocab, lg.end());
+    }
     for (size_t qi = 0; qi < qsa_.size(); ++qi) {                 // the window's raw indexer keys, as engine_step keeps them
         const int D = hp.qsa_dim;
         auto& v = qsa_[qi].keys[0];
@@ -498,6 +570,68 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         if (bl.size() > (size_t)(pos / qsa_[qi].ratio) * D) bl.resize((size_t)(pos / qsa_[qi].ratio) * D);
         for (int c = 0; c < n; ++c) v.insert(v.end(), idx.begin() + (size_t)c * nq + qi * D, idx.begin() + (size_t)c * nq + (qi + 1) * D);
     }
+    return true;
+}
+
+// The tokens' embedding rows as floats (host), as the engine's steps take them
+void Model::engine_embd_rows(const int32_t* ids, int n, float* out) {
+    const Hparams& hp = hp_;
+    const int E = hp.n_embd;
+    const size_t rb = tok_embd_->nb[1];
+    std::vector<uint8_t> raw(rb);
+    const auto* tt = ggml_get_type_traits(tok_embd_->type);
+    for (int c = 0; c < n; ++c) {
+        if (ids[c] < 0 || ids[c] >= tok_embd_->ne[1]) throw std::runtime_error("token id out of range");
+        ggml_backend_tensor_get(tok_embd_, raw.data(), (size_t)ids[c] * rb, rb);
+        float* o = out + (size_t)c * E;
+        if (tok_embd_->type == GGML_TYPE_F32) std::memcpy(o, raw.data(), (size_t)E * 4);
+        else if (tt && tt->to_float) tt->to_float(raw.data(), o, E);
+        else throw std::runtime_error("the embedding's type can't be read");
+        if (hp.embd_scale > 0) for (int j = 0; j < E; ++j) o[j] *= hp.embd_scale;
+    }
+}
+
+// (TIERLM_ENGINE=2) The MTP block's step on the engine: n tokens (a guess, or catching up after a check), their stream
+// copies h [n][HC E]; want: MtpOut (Logits: the last token's logits; Pick: its best token and probability; Nothing).
+bool Model::engine_mtp(const int32_t* ids, const float* h, int n, int pos0, std::vector<float>* h_out, int want, void* pick,
+                       std::vector<float>& logits) {
+    if (!tlm_on_ || !tlm_mtp_ || n < 1 || n > 16) return false;
+    if (!tlm_ && !(engine_takes_windows() && engine_make())) return false;
+    if (!tlm_ || !tlm_mtp_) return false;
+    for (int i = 0; i < n; ++i) if (is_image_id(ids[i])) return false;
+    const Hparams& hp = hp_;
+    std::vector<float> e((size_t)n * hp.n_embd);
+    engine_embd_rows(ids, n, e.data());
+    std::vector<float> ho((size_t)n * hp.hidden_width());
+    int32_t tok = -1; float p = 0.0f;
+    if (want == (int)MtpOut::Logits) logits.assign((size_t)hp.n_vocab, 0.0f); else logits.clear();
+    if (tlm_mtp_(tlm_, n, pos0, e.data(), h, ho.data(), &tok, &p, want == (int)MtpOut::Logits ? logits.data() : nullptr) != 0) {
+        // (the draft block's cache is the engine's to write: a failure turns the engine off, the graph takes over cleanly
+        //  only from the next conversation, so say so)
+        const std::string why = tlm_err_(tlm_);
+        engine_free();
+        tlm_on_ = false;
+        throw std::runtime_error("the token engine's MTP step failed (" + why + "); it is off from now on");
+    }
+    if (h_out) *h_out = std::move(ho);
+    if (want == (int)MtpOut::Pick && pick) { ((MtpPick*)pick)->tok = tok; ((MtpPick*)pick)->p = p; }
+    return true;
+}
+
+bool Model::engine_check_able() {
+#if defined(TIERLM_Q4X_ENGINE)
+    return tlm_on_ && (tlm_check_ || (engine_v2() && !tlm_tried_));
+#else
+    return false;
+#endif
+}
+void Model::engine_check_arm(const std::vector<int32_t>& end_tokens) { tlm_chk_end_ = end_tokens; tlm_chk_armed_ = true; tlm_chk_done_ = false; }
+bool Model::engine_check_take(std::vector<int32_t>& produced, int& n_keep) {
+    tlm_chk_armed_ = false;
+    if (!tlm_chk_done_) return false;
+    tlm_chk_done_ = false;
+    produced = tlm_chk_prod_;
+    n_keep = tlm_chk_keep_;
     return true;
 }
 
