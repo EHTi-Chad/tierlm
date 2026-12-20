@@ -135,7 +135,10 @@ if not exist "%VSWHERE%" goto no_vs
 set "VSDIR="
 set /p VSDIR=<"%TEMP%\referee-vs.txt"
 if not defined VSDIR goto no_vs
-call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" >>"%LOG%" 2>&1
+rem  vcvars starts a telemetry helper (vctip.exe) that inherits and keeps open whatever file its output goes to,
+rem  which locked the log for the rest of the run. Telemetry off, and its output to nul.
+set "VSCMD_SKIP_SENDTELEMETRY=1"
+call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" >nul 2>&1
 if not defined VCINSTALLDIR goto no_vs
 :vs_ok
 call :say Visual Studio: %VCINSTALLDIR%
