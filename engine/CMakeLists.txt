@@ -51,6 +51,7 @@ endif()
 
 add_executable(tlm_contract_smoke include/tests/contract_smoke.cpp)
 target_link_libraries(tlm_contract_smoke PRIVATE tlm_engine)
+target_compile_options(tlm_contract_smoke PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/UNDEBUG,-UNDEBUG>)   # it checks with assert()
 add_test(NAME tlm_contract_smoke COMMAND tlm_contract_smoke)
 if(NOT WIN32)
   add_test(NAME tlm_contract_headers COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/include/check.sh)
