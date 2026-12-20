@@ -24,7 +24,7 @@ from transformers.models.qwen4_exp.modeling_qwen4_exp import Qwen4ExpForCausalLM
 
 V, EOS = 300, 1
 BASE = dict(vocab_size=V, hidden_size=64, num_hidden_layers=4, num_attention_heads=4, num_key_value_heads=2, head_dim=16,
-            linear_key_head_dim=8, linear_value_head_dim=8, linear_num_key_heads=2, linear_num_value_heads=4,
+            linear_key_head_dim=16, linear_value_head_dim=16, linear_num_key_heads=2, linear_num_value_heads=4,
             moe_intermediate_size=24, shared_expert_intermediate_size=24, num_experts=16, num_experts_per_tok=4,
             hc_count=4, hc_lowrank=16, ple_layer_ids=[2], ple_embed_dim=64, ngram_size=3, heads_per_ngram=2,
             ngram_vocab_size_base=1000, make_ngram_vocab_size_divisible_by=8, split_ngram_parts=1,
@@ -40,7 +40,9 @@ CASES = {
     # QSA past its budget: each query attends only to the blocks its indexer ranks highest (tiny budgets, so the
     # test contexts are far past them)
     "qsa-8":       dict(indexer_budget=8),
-    "qsa-16":      dict(indexer_budget=16, num_hidden_layers=8),
+    # (16 indexer heads: with 2, a block's score, a sum of relu'd products, is often exactly 0 for several blocks, and
+    # which tied block top-k keeps is up to the implementation; with 16-wide DeltaNet heads this case hit such a tie)
+    "qsa-16":      dict(indexer_budget=16, num_hidden_layers=8, indexer_n_heads=16),
     "fp8-table":   dict(),
     "nvidia":      dict(moe_intermediate_size=64),                         # (NVFP4 rows: 64 values to a block)
 }

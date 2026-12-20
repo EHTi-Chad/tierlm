@@ -33,7 +33,7 @@ rng = np.random.default_rng(55)
 V, E, CTX, EPS, LN_EPS = 96, 32, 512, 1e-5, 1e-6
 NS, MAX_FORGET, CLAMP = 3, 0.5, 16.0         # streams; retention's max forget; the activation's tanh clamp
 # GDP: heads (query/key heads = value heads), key size, value size, updates a token, convolution width
-GH, GK, GV, NH, KC = 2, 8, 4, 3, 4
+GH, GK, GV, NH, KC = 2, 16, 4, 3, 4   # (key size 16: the smallest the CUDA delta-net kernel has)
 GQ, GKD, GVD = GH * GK, GH * NH * GK, GH * NH * GV    # q, k, v widths
 GO = GH * GV                                         # the output width (before attn_output)
 # sparse MQA: query heads, head size (one key/value head); indexer: heads, head size, how many tokens it keeps

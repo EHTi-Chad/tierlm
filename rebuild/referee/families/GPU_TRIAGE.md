@@ -152,3 +152,66 @@ code and its stderr (tests/tinyrun.py) instead of the NumPy error, and families.
 3. GPU bug 2: the bisect above.
 4. tiny_dflash, tiny_encoders, tiny_vision, tiny_flashnext_vision, tiny_gemma3/4 should pass once built/judged
    correctly (they pass on CPU here); their GPU legs haven't run yet.
+
+## Follow-up (w5-gpufix, Dec 20; Linux CPU only, nothing here ran on a GPU)
+
+### Bug 1: fixed as a fork patch, test models widened
+- docs/ggml-patches/0001-gdn-supports-op.patch (format-patch against 16cc67d8, applies cleanly; README there says how it
+  gets into the fork). supports_op: GATED_DELTA_NET only for S_v in {16, 32, 64, 128} with q/k rows S_v wide.
+- tests: tiny_flashnext `linear_key/value_head_dim` 8 -> 16 (its DeltaNet conv is then 128 channels, so SSM_CONV is
+  on the card too); tiny_nemochonk `GK` 8 -> 16 (conv 152 channels: SSM_CONV stays on the CPU, the delta-net kernel runs
+  on the card); tiny_flashnext_mtp follows tiny_flashnext's BASE. All three pass on a CPU build (with the patch in the
+  tree). The new weights put tiny_flashnext's qsa-16 case on an exact tie in the QSA indexer (2 heads: relu'd scores
+  are often exactly 0, and tierlm's one-conversation and `--parallel` paths then kept different blocks from token 20,
+  0.10 off; HF agreed with the parallel one): that case now has 16 indexer heads (worst 1.4e-05 exact). Worth knowing:
+  tierlm's own paths break QSA ties differently.
+
+### Bug 2: candidates from the code, and one run that pins it
+What a whole prompt does that one token at a time doesn't, on this model (tiny_qwen35: S = 16, 2 key / 4 value heads,
+conv 128 channels, F32 weights, FF 48):
+1. F32 products with 4..16 columns go to ggml-cuda's MMF kernel (TF32 mma) when rows are a multiple of 32 (qkv 128,
+   z 64, attention q/k/v/o, DeltaNet out); 1..3 columns use MMVF, > 16 cuBLAS. Whole prompts of 10 tokens and the
+   restore's 5-token steps hit MMF; --step never does; --parallel 3's steps are 27+ columns (cuBLAS). This fits the
+   pattern best, but sensenova has the same shapes and its whole prompt passes (2e-2, though 40x its --step error).
+2. The delta-net kernel at S_v = 16: a 16-thread block (num_warps shrinks to 1 for 4 heads), so its
+   `warp_reduce_sum<4>` uses a full 0xffffffff mask with lanes 16-31 absent (undefined behaviour in CUDA); and the
+   kernel's in-place state write when the gdn+cpy cache fusion fires (it fires for both paths here).
+3. ssm_conv's long-token kernel (n > 32, 32-token tiles), only on the 256/44/150-token steps.
+4. Flash attention over many query rows with the f16 cache, the gated-q views (q is a strided view of [q | gate] going
+   into rms_norm and rope); these are the same code for sensenova, which argues against them.
+5. CUDA graphs / ggml-cuda fusions that only match multi-token shapes (unary+mul fusion with broadcast operands is
+   refused for n > 1, so the unfused paths run there).
+Nothing in tierlm's graph code (build.cpp / attn.cpp) differs between the two paths beyond shapes (`all` only skips
+a ggml_cont of a column view), so no fix was made there.
+
+The next run, one command (adds `gdn_diag` to the logs, result INFO):
+```
+python rebuild\referee\families\families.py run --bin <build> --only tiny_qwen35 --env TIERLM_FAM_DIAG=1 TIERLM_TIMING=1 --logs <dir>
+```
+gdn_diag.py (this folder) prints, for qwen3next and qwen35: the error at 1, 2, 3, 4, 5, 8, 10, 16, 17, 33, 64, 256, 257
+and 300 tokens on the CPU and the GPU; then at the failing lengths the error with each switch (f32 KV, flash attention
+off, GGML_CUDA_DISABLE_FUSION, GGML_CUDA_DISABLE_GRAPHS, CUDA_LAUNCH_BLOCKING, 32-token steps, cuBLAS f32, and each op
+type moved to the CPU with TIERLM_CPU_OPS) and which ones clear it; then TIERLM_TRACE=1 on both devices at the shortest
+failing length, every traced tensor's RMS and last numbers side by side, and the first tensor (and layer) more than 3%
+off. Reading it: "MUL_MAT on cpu" clearing it with failures only at 4..16 tokens = candidate 1; "GATED_DELTA_NET on
+cpu" = candidate 2; failing only from 33 tokens and cleared by "SSM_CONV on cpu" = 3; "no fusion"/"no CUDA graphs" =
+5. If the trace run itself comes out right, the trace's graph splits hide it (fusion or graph capture across nodes).
+
+### Problem 3: what can make tierlm-logits exit 0 with nothing on stdout (device=cpu, CUDA build, Windows)
+From the code (tools/logits.cpp, Model::eval) the possibilities are:
+1. The step returned an empty vector (`eval` returns {} only for no ids; `eval_ex` with no logits read back) and the
+   old code printed nothing. Since w4-fam this is "error: no logits ..." and exit 1.
+2. Output lost on the way out: stdout to a pipe is fully buffered; with the UCRT as a DLL, stdio is flushed late in
+   process exit, after other DLLs' detach code runs. A fault or a TerminateProcess(…, 0) in a DLL's teardown (CUDA
+   runtime, the OpenMP runtime with ggml-cpu's worker threads still parked, a backend DLL freed while its threads
+   run) ends the process with main's exit code 0 and the buffer unflushed. Intermittent, CPU-device runs only (they
+   are the ones with a busy CPU thread pool), not on Linux: fits all of it. w4-fam's fflush in print_logits removes
+   the symptom; it doesn't remove the teardown fault.
+3. Something calling exit(0)/ExitProcess(0) during load or the step: no such call in src/ or tools/logits.cpp (grep),
+   so it would be inside ggml or a driver.
+exit_probe.py (this folder, also run by TIERLM_FAM_DIAG=1) repeats the five kinds of failing run 25 times each, plus
+one-thread, CUDA_VISIBLE_DEVICES=-1 and GPU controls, all with TIERLM_TIMING=1, and sorts each outcome: ok /
+no-logits (1) / lost-output, i.e. exit 0 after "time: prompt" (2) / died-step or died-load, i.e. exit 0 before it (3) /
+crash with its code. Run it once against the new build and once against the Dec 19 build (before the fflush):
+`python rebuild\referee\families\exit_probe.py <old build>\tierlm-logits.exe`. With TIERLM_TIMING=1 in --env, every
+test's "printed no logits" message now carries those time lines too.
