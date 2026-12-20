@@ -97,7 +97,7 @@ struct Drafter {
     int conv_taps = 0, conv_group = 0, sel_rank = 0, sel_k = 0, mask_id = -1;
     float eps = 1e-6f, rope_theta = 1e7f;
     Mat fc, sel_proj;               // [taps E -> E], [E -> rank]
-    Mat embd;                       // the target's token embedding on the card (the block's rows)
+    Mat embd;                       // the target's token embedding on the card (the block's rows); unset: rows from the host
     DflVec hidden_norm, norm;
     std::vector<DflLayer> layers;
     const uint16_t * pred = nullptr, * succ = nullptr;   // the selector's codebooks, BF16 [vocab][rank] in host memory
@@ -212,8 +212,10 @@ public:
     virtual int dfl_forget(int from) = 0;        // ring rows at positions >= from are no longer seen
     // A guess: the block from anchor at position pos (block - 1 guesses). uniforms: one a guess (sampled walk at
     // temperature 1) or null (greedy). out: toks / sure [block - 1]; cand / q [block - 1][sel_k] the candidates and
-    // their probabilities (either may be null).
-    virtual int dfl_guess(int32_t anchor, int pos, const float * uniforms, int32_t * toks, float * sure, int32_t * cand, float * q) = 0;
+    // their probabilities (either may be null). rows: the anchor's and the mask token's embedding rows [2][E] (host
+    // floats), needed when Drafter::embd is unset.
+    virtual int dfl_guess(int32_t anchor, int pos, const float * uniforms, int32_t * toks, float * sure, int32_t * cand, float * q,
+                          const float * rows = nullptr) = 0;
     // (tests) the block from these embedding rows [block][E] instead of token ids (pending context rows written first):
     // its final hidden state [block][E], and every layer's ring keys [layers][window][kv head_dim] (as floats)
     virtual int dfl_debug(const float * emb, int pos, float * hidden, float * ring_k) = 0;

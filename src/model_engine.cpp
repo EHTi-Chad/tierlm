@@ -39,8 +39,11 @@ void Model::engine_free() {
         tlm_short_stats_(tlm_, &in, &same, &out);
         std::fprintf(stderr, "draft vocabulary: %ld guesses with the full head's best token in the shortlist, %ld of them picked the same; %ld outside it\n", in, same, out);
     }
+    if (tlm_dfl_walks_ > 0 && std::getenv("TIERLM_Q4X_DFLASH_CHECK"))
+        std::fprintf(stderr, "DFlash on the engine: %ld of %ld walks gave the host walk's tokens and probabilities\n", tlm_dfl_walk_same_, tlm_dfl_walks_);
     if (tlm_ && tlm_free_) tlm_free_(tlm_);
     tlm_ = nullptr;
+    tlm_dfl_ctx_ = nullptr; tlm_dfl_forget_ = nullptr; tlm_dfl_guess_ = nullptr; tlm_dfl_last_ = nullptr; tlm_dfl_walks_ = tlm_dfl_walk_same_ = 0;
     tlm_tried_ = false;
     tlm_window_ = nullptr; tlm_accept_ = nullptr; tlm_mtp_ = nullptr; tlm_check_ = nullptr; tlm_mtpk_ = nullptr; tlm_short_add_ = nullptr; tlm_short_stats_ = nullptr; tlm_short_seen_ = 0; tlm_pending_n_ = 0; tlm_pending_committed_ = false;
     tlm_chk_armed_ = tlm_chk_done_ = false;
@@ -85,6 +88,7 @@ struct Q4xBox { std::unique_ptr<tlm::q4x::Engine> e; std::string err; };
 bool q4x_want_hidden = false;
 std::vector<int> q4x_tap_layers;
 tlm::q4x::MtpBlock q4x_mtp;
+tlm::q4x::Drafter q4x_dfl;
 tlm::q4x::Mat q4t(const ggml_tensor* t) {
     tlm::q4x::Mat w;
     if (!t) return w;
@@ -136,6 +140,7 @@ void* q4x_create(int dev, const void* gm, char* err, size_t err_len) {
     o.want_hidden = q4x_want_hidden;
     o.tap_layers = q4x_tap_layers;
     m.mtp = q4x_mtp;
+    m.dfl = q4x_dfl;
     std::string why;
     tlm::q4x::Engine* e = tlm::q4x::Engine::create(m, o, why);
     if (!e) { if (err && err_len) std::snprintf(err, err_len, "%s", why.c_str()); return nullptr; }
@@ -147,6 +152,7 @@ int q4x_step(void* p, const float* embd, const float* ple, int pos, float* logit
     auto* b = (Q4xBox*)p;
     return b->e->step(1, pos, embd, nullptr, ple, false, logits, idx);
 }
+const float* q4x_dfl_rows = nullptr;            // (set by engine_dflash_guess: the anchor's and the mask's rows, embedding off the card)
 float* q4x_hidden_out = nullptr;                 // (set by engine_window around tlm_window_: where hidden / taps go)
 float* q4x_taps_out = nullptr;
 int q4x_window(void* p, int n, const float* embd, const float* ple, int pos, int undo, float* logits, float* idx) {
@@ -172,6 +178,12 @@ void q4x_short_stats(void* p, long* a, long* b, long* c) { ((Q4xBox*)p)->e->shor
 int q4x_mtp_step(void* p, int n, int pos0, const float* e, const float* h, float* h_out, int32_t* tok, float* prob, float* lg) {
     return ((Q4xBox*)p)->e->mtp_step(n, pos0, e, h, h_out, tok, prob, lg);
 }
+int q4x_dfl_ctx(void* p, const float* taps, int n, int pos0) { return ((Q4xBox*)p)->e->dfl_context(taps, n, pos0); }
+int q4x_dfl_forget(void* p, int from) { return ((Q4xBox*)p)->e->dfl_forget(from); }
+int q4x_dfl_guess(void* p, int32_t anchor, int pos, const float* u, int32_t* toks, float* sure, int32_t* cand, float* q) {
+    return ((Q4xBox*)p)->e->dfl_guess(anchor, pos, u, toks, sure, cand, q, q4x_dfl_rows);
+}
+int q4x_dfl_last(void* p, float* unary, float* proj) { return ((Q4xBox*)p)->e->dfl_last(unary, proj); }
 const char* q4x_error(void* p) { return ((Q4xBox*)p)->e->error().c_str(); }
 void q4x_free(void* p) { delete (Q4xBox*)p; }
 #endif
@@ -204,9 +216,15 @@ bool Model::engine_make() {
     if (kv_stream_ || swa_R_ || n_seq_max() != 1) return no("this context memory layout");
     if (rope_freqs_ || !hp.rope_ff.empty()) return no("scaled rotary positions");
     if (hp.mla || hp.mamba || hp.nemochonk || hp.dsv4 || hp.ink || hp.mhc) return no("this architecture");
+#if !defined(TIERLM_Q4X_ENGINE)
+    if (const char* e2 = std::getenv("TIERLM_ENGINE"); e2 && std::strcmp(e2, "2") == 0)   // (said, not silent: a referee run read it)
+        std::fprintf(stderr, "engine: TIERLM_ENGINE=2, but this build has no qwen4exp step (configure with -DTIERLM_CUDA=ON -DTIERLM_Q4X_ENGINE=ON): "
+                             "tierlm's token engine runs instead\n");
+#endif
 #if defined(TIERLM_Q4X_ENGINE)
     const bool v2 = engine_v2();
-    if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; tlm_window_ = q4x_window; tlm_accept_ = q4x_accept; tlm_mtp_ = q4x_mtp_step; tlm_check_ = q4x_check; tlm_mtpk_ = q4x_mtp_chain; tlm_short_add_ = q4x_short_add; tlm_short_stats_ = q4x_short_stats; } else
+    if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; tlm_window_ = q4x_window; tlm_accept_ = q4x_accept; tlm_mtp_ = q4x_mtp_step; tlm_check_ = q4x_check; tlm_mtpk_ = q4x_mtp_chain; tlm_short_add_ = q4x_short_add; tlm_short_stats_ = q4x_short_stats;
+              tlm_dfl_ctx_ = q4x_dfl_ctx; tlm_dfl_forget_ = q4x_dfl_forget; tlm_dfl_guess_ = q4x_dfl_guess; tlm_dfl_last_ = q4x_dfl_last; } else
 #endif
     {
     ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(gpus_[0]));
@@ -367,14 +385,51 @@ bool Model::engine_make() {
                     if (!on_card(t)) q4x_mtp.on = false;
             ctx = std::min(ctx, (int)y->k_cache->ne[2]);
         }
+        // the DFlash drafter (TIERLM_Q4X_DFLASH=0: it stays on its ggml graphs): its weights as dflash_runtime leaves
+        // them (the large matrices in Q8_0 unless TIERLM_DFLASH_Q8=0), the selector's codebooks copied to the card
+        q4x_dfl = tlm::q4x::Drafter{};
+        const char* qd = std::getenv("TIERLM_Q4X_DFLASH");
+        if (dfl_ && !(qd && qd[0] == '0')) {
+            dflash_runtime();
+            const Dflash& D = *dfl_;
+            const DflashConfig& cf = D.cf;
+            tlm::q4x::Drafter& d = q4x_dfl;
+            auto vec = [](const ggml_tensor* t) { tlm::q4x::DflVec v; if (t) { v.data = t->data; v.type = (int)t->type; v.n = ggml_nelements(t); } return v; };
+            d.n_taps = (int)cf.taps.size(); d.n_head = cf.n_head; d.n_kv = cf.n_kv; d.head_dim = cf.head_dim; d.ffn = cf.ffn; d.block = cf.block;
+            d.window = cf.window; d.conv_taps = cf.conv_taps; d.conv_group = cf.conv_group; d.sel_rank = cf.sel_rank; d.sel_k = cf.sel_k;
+            d.mask_id = cf.mask_id; d.eps = cf.eps; d.rope_theta = cf.rope_theta;
+            d.fc = q4t(D.w.fc); d.sel_proj = q4t(D.w.sel_proj); d.hidden_norm = vec(D.w.hidden_norm); d.norm = vec(D.w.norm);
+            std::vector<const ggml_tensor*> card = {D.w.fc, D.w.sel_proj, D.w.hidden_norm, D.w.norm};
+            for (const DflashLayer& y : D.w.layers) {
+                tlm::q4x::DflLayer l;
+                l.in_norm = vec(y.in_norm); l.post_norm = vec(y.post_norm); l.q_norm = vec(y.q_norm); l.k_norm = vec(y.k_norm);
+                l.aconv_base = vec(y.aconv_base); l.mconv_base = vec(y.mconv_base);
+                l.wq = q4t(y.wq); l.wk = q4t(y.wk); l.wv = q4t(y.wv); l.wo = q4t(y.wo); l.gate = q4t(y.gate); l.up = q4t(y.up); l.down = q4t(y.down);
+                l.aconv_proj = q4t(y.aconv_proj); l.mconv_proj = q4t(y.mconv_proj);
+                d.layers.push_back(l);
+                for (const ggml_tensor* t : {y.wq, y.wk, y.wv, y.wo, y.gate, y.up, y.down, y.aconv_proj, y.mconv_proj, y.in_norm, y.aconv_base}) card.push_back(t);
+            }
+            d.pred = D.sel.pred; d.succ = D.sel.succ;
+            if (tok_embd_ && (emu || on_card(tok_embd_))) d.embd = q4t(tok_embd_);   // (else the guess's two rows from the host)
+            d.on = true;
+            for (const ggml_tensor* t : card) if (!t || (!emu && !on_card(t))) d.on = false;
+            if (const char* dv = std::getenv("TIERLM_Q4X_DRAFT_VOCAB"); d.on && dv && std::atoi(dv) > 0) d.draft_vocab = std::min(std::atoi(dv), hp.n_vocab);
+            if (!d.on) std::fprintf(stderr, "engine: the DFlash drafter stays on its ggml graphs (its weights aren't all on the card)\n");
+        }
     }
 #endif
     tlm_ = tlm_create_(dev, &m, err, sizeof err);
 #if defined(TIERLM_Q4X_ENGINE)
     if (v2 && !q4x_mtp.on) tlm_mtp_ = nullptr;   // (no MTP block on the engine: mtp_eval's graph runs it)
     if (v2 && (!q4x_mtp.on || !q4x_mtp.embd.data)) tlm_mtpk_ = nullptr;
-    if (v2 && tlm_ && q4x_mtp.on && q4x_mtp.draft_vocab > 0) {   // the shortlist's start: the lowest ids (in byte-level BPE
-        std::vector<int32_t> first((size_t)(q4x_mtp.draft_vocab * 3 / 4));   //  vocabularies, the earliest merges: the most common)
+    if (v2 && tlm_ && q4x_dfl.on && tlm_dfl_forget_(tlm_, 0) != 0) {    // (the engine refused the drafter: ggml's graphs run it)
+        std::fprintf(stderr, "engine: the DFlash drafter stays on its ggml graphs (%s)\n", tlm_err_(tlm_));
+        q4x_dfl.on = false;
+    }
+    if (v2 && !q4x_dfl.on) { tlm_dfl_ctx_ = nullptr; tlm_dfl_forget_ = nullptr; tlm_dfl_guess_ = nullptr; tlm_dfl_last_ = nullptr; }
+    const int dv_cap = std::max(q4x_mtp.on ? q4x_mtp.draft_vocab : 0, q4x_dfl.on ? q4x_dfl.draft_vocab : 0);
+    if (v2 && tlm_ && dv_cap > 0) {                               // the shortlist's start: the lowest ids (in byte-level BPE
+        std::vector<int32_t> first((size_t)(dv_cap * 3 / 4));     //  vocabularies, the earliest merges: the most common)
         for (size_t i = 0; i < first.size(); ++i) first[i] = (int32_t)i;
         if (tlm_short_add_(tlm_, first.data(), (int)first.size()) != 0) return no(tlm_err_(tlm_));
         tlm_short_seen_ = 0;
@@ -385,7 +440,8 @@ bool Model::engine_make() {
     tlm_embd_.assign((size_t)hp.n_embd, 0.0f);
     tlm_ple_.assign((size_t)std::max(1, m.ple_heads * m.ple_dim), 0.0f);
 #if defined(TIERLM_Q4X_ENGINE)
-    if (v2) std::fprintf(stderr, "engine: replies run the ggml-free qwen4exp step (TIERLM_ENGINE=2; %d layers on %s)\n", hp.n_layer, dn);
+    if (v2) std::fprintf(stderr, "engine: replies run the ggml-free qwen4exp step (TIERLM_ENGINE=2; %d layers on %s%s)\n", hp.n_layer, dn,
+                         q4x_dfl.on ? "; the DFlash drafter too" : "");
     else
 #endif
     std::fprintf(stderr, "engine: replies run tierlm's token engine (%d layers on %s)\n", hp.n_layer, dn);
@@ -681,6 +737,74 @@ bool Model::engine_mtp_chain(int32_t x, const float* h, int pos0, int k, std::ve
         engine_free();
         tlm_on_ = false;
         throw std::runtime_error("the token engine's chained guesses failed (" + why + "); it is off from now on");
+    }
+    return true;
+}
+
+// (TIERLM_ENGINE=2) the DFlash drafter on the engine: false when the engine doesn't run it (its ggml graphs do)
+bool Model::engine_dflash_context(const float* taps, int n_tok, int pos0) {
+    if (!tlm_on_) return false;
+    if (!tlm_ && !(engine_takes_windows() && engine_make())) return false;   // (a prompt's context may come before any step)
+    if (!tlm_ || !tlm_dfl_ctx_) return false;
+    if (tlm_dfl_ctx_(tlm_, taps, n_tok, pos0) != 0) {
+        const std::string why = tlm_err_(tlm_);
+        engine_free();
+        tlm_on_ = false;
+        throw std::runtime_error("the token engine's drafter context failed (" + why + "); it is off from now on");
+    }
+    return true;
+}
+bool Model::engine_dflash_forget(int from) {
+    if (!tlm_ || !tlm_dfl_forget_) return false;
+    return tlm_dfl_forget_(tlm_, from) == 0;
+}
+bool Model::engine_dflash_guess(int32_t anchor, int pos, bool sample, std::mt19937* rng, DflashGuess& out) {
+    if (!tlm_ || !tlm_on_ || !tlm_dfl_guess_ || is_image_id(anchor)) return false;
+    const DflashConfig& cf = dfl_->cf;
+    const int S = cf.block - 1, K = cf.sel_k;
+    if (tlm_short_add_ && !seq_tok_.empty()) {                    // conversation tokens join the draft vocabulary
+        const auto& all = seq_tok_[0];
+        if (tlm_short_seen_ > all.size()) tlm_short_seen_ = 0;
+        std::vector<int32_t> fresh(all.begin() + (ptrdiff_t)tlm_short_seen_, all.end());
+        fresh.push_back(anchor);
+        tlm_short_seen_ = all.size();
+        if (tlm_short_add_(tlm_, fresh.data(), (int)fresh.size()) != 0) return false;
+    }
+    std::vector<float> u(S, 0.0f), q((size_t)S * K), rows((size_t)2 * hp_.n_embd);
+    if (sample && rng) { std::uniform_real_distribution<float> ud(0.0f, 1.0f); for (float& x : u) x = ud(*rng); }   // (as the host's draws)
+    const int32_t two[2] = {anchor, cf.mask_id};
+    engine_embd_rows(two, 2, rows.data());
+    std::vector<int32_t> cand((size_t)S * K);
+    out.toks.assign((size_t)S, -1); out.sure.assign((size_t)S, 0.0f); out.q.clear();
+#if defined(TIERLM_Q4X_ENGINE)
+    q4x_dfl_rows = rows.data();
+#endif
+    const int rc = tlm_dfl_guess_(tlm_, anchor, pos, sample && rng ? u.data() : nullptr, out.toks.data(), out.sure.data(), cand.data(), q.data());
+#if defined(TIERLM_Q4X_ENGINE)
+    q4x_dfl_rows = nullptr;
+#endif
+    if (rc != 0) {
+        const std::string why = tlm_err_(tlm_);
+        engine_free();
+        tlm_on_ = false;
+        throw std::runtime_error("the token engine's drafter failed (" + why + "); it is off from now on");
+    }
+    if (sample)
+        for (int e = 0; e < S; ++e) {
+            std::vector<std::pair<int32_t, float>> w;
+            for (int c = 0; c < K; ++c) w.push_back({cand[(size_t)e * K + c], q[(size_t)e * K + c]});
+            out.q.push_back(std::move(w));
+        }
+    if (std::getenv("TIERLM_Q4X_DFLASH_CHECK") && tlm_dfl_last_) {    // (tests) the host's walk over the same candidates
+        std::vector<float> unary((size_t)S * K), proj((size_t)S * cf.sel_rank), qh;
+        std::vector<int> chosen;
+        if (tlm_dfl_last_(tlm_, unary.data(), proj.data()) == 0) {
+            const std::vector<int32_t> w = dfl_->sel.walk(cand.data(), unary.data(), proj.data(), S, anchor, sample ? 1.0f : 0.0f,
+                                                          sample && rng ? u.data() : nullptr, &qh, &chosen);
+            bool same = w == out.toks;
+            for (size_t i = 0; i < q.size() && same; ++i) same = std::fabs(q[i] - qh[i]) <= 1e-6f * std::max(1.0f, std::fabs(qh[i]));
+            ++tlm_dfl_walks_; tlm_dfl_walk_same_ += same;
+        }
     }
     return true;
 }

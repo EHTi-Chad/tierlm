@@ -263,6 +263,24 @@ int main(int argc, char ** argv) {
     }
     std::printf("walk on the card: same tokens and probabilities as DflashSelector::walk's sums in %d of %d walks (1 greedy, 8 sampled)\n", walk_same, walks);
 
+    // the embedding rows from the host (Drafter::embd unset): the same guess
+    {
+        Model m3 = m;
+        m3.dfl.embd = Mat{};
+        Engine * e3 = Engine::create(m3, o, why);
+        if (!e3) { std::fprintf(stderr, "dfl_test: no engine: %s\n", why.c_str()); return 1; }
+        std::vector<int32_t> t1(S1), t3(S1), c1((size_t) S1 * K), c3((size_t) S1 * K);
+        std::vector<float> q1((size_t) S1 * K), q3((size_t) S1 * K), r2((size_t) 2 * H);
+        std::memcpy(r2.data(), store["tok_embd"].vals.data() + (size_t) anchor * H, (size_t) H * 4);
+        std::memcpy(r2.data() + H, store["tok_embd"].vals.data() + (size_t) d.mask_id * H, (size_t) H * 4);
+        e3->dfl_context(taps.data(), N, 0);
+        e->dfl_guess(anchor, N, nullptr, t1.data(), nullptr, c1.data(), q1.data());
+        if (e3->dfl_guess(anchor, N, nullptr, t3.data(), nullptr, c3.data(), q3.data(), r2.data())) { std::fprintf(stderr, "dfl_guess: %s\n", e3->error().c_str()); return 1; }
+        const bool same = t1 == t3 && c1 == c3 && std::memcmp(q1.data(), q3.data(), q1.size() * 4) == 0;
+        if (!same) ++bad;
+        std::printf("embedding rows from the host: the same guess as from the table on the card: %s\n", same ? "yes" : "NO");
+        delete e3;
+    }
     // the shortlist: the head's rows of the lowest 3/4 of its capacity plus a few others
     {
         Model m2 = m;

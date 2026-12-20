@@ -45,6 +45,15 @@
     int (*tlm_short_add_)(void*, const int32_t*, int) = nullptr;
     void (*tlm_short_stats_)(void*, long*, long*, long*) = nullptr;
     size_t tlm_short_seen_ = 0;                  // conversation tokens already offered to the draft vocabulary
+    // (TIERLM_ENGINE=2) the DFlash drafter on the engine (TIERLM_Q4X_DFLASH=0: on ggml's graphs); false: not taken
+    int (*tlm_dfl_ctx_)(void*, const float*, int, int) = nullptr;
+    int (*tlm_dfl_forget_)(void*, int) = nullptr;
+    int (*tlm_dfl_guess_)(void*, int32_t, int, const float*, int32_t*, float*, int32_t*, float*) = nullptr;
+    int (*tlm_dfl_last_)(void*, float*, float*) = nullptr;
+    long tlm_dfl_walks_ = 0, tlm_dfl_walk_same_ = 0;   // (TIERLM_Q4X_DFLASH_CHECK) walks the host's walk agreed with
+    bool engine_dflash_context(const float* taps, int n_tok, int pos0);
+    bool engine_dflash_forget(int from);
+    bool engine_dflash_guess(int32_t anchor, int pos, bool sample, std::mt19937* rng, DflashGuess& out);
     bool engine_takes_windows();
     // (TIERLM_ENGINE=2) checks accepted on the card: armed by the Speculator for one check (greedy, its end tokens);
     // engine_window then runs the engine's check (window + accept + the state's advance) and keeps only the report

@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
@@ -163,7 +164,9 @@ public:
     std::vector<std::pair<void *, size_t>> dfl_extra;    // own allocations for the drafter (F32 copies, codebooks)
     std::vector<float> pend;            // context rows not yet written (host): pend_n rows from position pend_pos
     int pend_n = 0, pend_pos = 0, dfl_cap = 0, TW = 0;
-    bool dfl_emb_rows = false;          // (dfl_debug) the block from bemb's rows
+    bool dfl_emb_rows = false;          // the block from bemb's rows (dfl_debug; Drafter::embd unset: the anchor's row copied in)
+    bool dfl_mask_rows = false;         // bemb's rows 1.. hold the mask token's
+    float * h_demb = nullptr;           // pinned: the anchor's row
 
     // sizes
     int E = 0, HC = 0, S = 0, Hk = 0, Hv = 0, CD = 0, nh = 0, nkv = 0, hd = 0, K_ple = 0, n_gdn = 0, ss = 0, top = 0, vstride = 0;
@@ -872,7 +875,10 @@ public:
             EmbedP ep;
             std::memset(&ep, 0, sizeof ep);
             ep.X = bres; ep.E = E; ep.HC = 1; ep.st = sb; ep.scale = 1.0f;
-            if (dfl_emb_rows) ep.rows = bemb;
+            if (dfl_emb_rows || !d.embd.data) {
+                if (!dfl_emb_rows) copy(bemb, h_demb, (size_t) E * 4, H2D);
+                ep.rows = bemb;
+            }
             else {
                 const Mat & te = d.embd;
                 ep.tok = d_din->ids; ep.table = (const uint8_t *) te.data; ep.type = te.type; ep.row_bytes = (int64_t) te.nb1;
@@ -976,11 +982,20 @@ public:
         if (!r_sync(stream, e2)) { err = e2; return 1; }
         return 0;
     }
-    int dfl_guess(int32_t anchor, int pos, const float * uniforms, int32_t * toks, float * sure, int32_t * cand, float * q) override {
+    int dfl_guess(int32_t anchor, int pos, const float * uniforms, int32_t * toks, float * sure, int32_t * cand, float * q,
+                  const float * rows) override {
         if (!m.dfl.on || family) { err = "no DFlash drafter in this engine"; return 1; }
         const Drafter & d = m.dfl;
         const int B = d.block, S1 = B - 1, K = d.sel_k;
         if (anchor < 0 || anchor >= m.n_vocab || pos < 0) { err = "a guess out of range"; return 1; }
+        if (!d.embd.data) {                          // (rows from the host: the anchor's each guess, the mask's once)
+            if (!rows) { err = "the guess's embedding rows are needed"; return 1; }
+            std::memcpy(h_demb, rows, (size_t) E * 4);
+            if (!dfl_mask_rows) {
+                for (int c = 1; c < B; ++c) r_copy(bemb + (size_t) c * E, rows + E, (size_t) E * 4, H2D, stream);
+                dfl_mask_rows = true;
+            }
+        }
         while (pend_n > dfl_cap) if (dfl_flush(dfl_cap)) return 1;
         const int w = pend_n;
         dfl_stage(w);
@@ -1033,7 +1048,7 @@ public:
             for (int c = 0; c < WMAX; ++c) sb.pos[c] = pos + c;
             h_din->ss = sb;
             r_copy(bemb, emb, (size_t) d.block * E * 4, H2D, stream);
-            dfl_emb_rows = true;
+            dfl_emb_rows = true; dfl_mask_rows = false;
             copy(d_din, h_din, sizeof(DflIn), H2D);
             const bool ok = dfl_block_part();
             dfl_emb_rows = false;
@@ -1123,8 +1138,9 @@ public:
 #if !defined(TLM_HIP)
         cudaDeviceGetAttribute(&cc_major, cudaDevAttrComputeCapabilityMajor, o.device);
         pdl = o.pdl && cc_major >= 9;
-        cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, o.device);
 #endif
+        // the grids' block counts follow the card's SMs / CUs (CUDA and HIP alike)
+        if (cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, o.device) != cudaSuccess || sms < 1) { (void) cudaGetLastError(); sms = 8; }
         if (!tlm_check_wave(o.device)) return fail("the card's wave size isn't the build's (32)");
 #endif
         // the arena: sizes first, then pointers
@@ -1181,7 +1197,8 @@ public:
         const int cw = std::min(WMAX, d.window);
         dfl_cap = cw;
         if (!r_alloc_host((void **) &h_din, sizeof(DflIn)) || !r_alloc_host((void **) &h_dtaps, (size_t) cw * TW * 4) ||
-            !r_alloc_host((void **) &h_dout, (size_t) (2 * WMAX + 2 * WMAX * DFL_KMAX) * 4)) return fail("couldn't pin host memory for the drafter");
+            !r_alloc_host((void **) &h_dout, (size_t) (2 * WMAX + 2 * WMAX * DFL_KMAX) * 4) || !r_alloc_host((void **) &h_demb, (size_t) E * 4))
+            return fail("couldn't pin host memory for the drafter");
         dfl_hnorm = dfl_f32(d.hidden_norm, "hidden norm"); dfl_norm = dfl_f32(d.norm, "norm");
         for (const DflLayer & L : d.layers)
             dflf.push_back({dfl_f32(L.in_norm, "input norm"), dfl_f32(L.post_norm, "post-attention norm"), dfl_f32(L.q_norm, "q norm"),
@@ -1320,7 +1337,7 @@ public:
         if (d.block < 2 || d.block > WMAX || d.sel_k < 1 || d.sel_k > DFL_KMAX || d.sel_k > m.n_vocab) return bad("a block or candidate count past the kernels' limits");
         if (E % 32 || d.conv_group < 1 || E % d.conv_group || d.conv_taps < 1 || d.conv_taps > 8 || d.ffn % 32 || d.ffn <= 0) return bad("unexpected widths");
         if (d.window < 1 || d.sel_rank < 1 || d.mask_id < 0 || d.mask_id >= m.n_vocab || !d.pred || !d.succ) return bad("unexpected window, selector or mask token");
-        if (!d.embd.data || d.embd.ne0 != E || !(qtype_ok(d.embd.type) || ftype_ok(d.embd.type))) return bad("no embedding table the engine can read");
+        if (d.embd.data && (d.embd.ne0 != E || !(qtype_ok(d.embd.type) || ftype_ok(d.embd.type)))) return bad("an embedding table the engine can't read");
         if (m.n_vocab <= 0 || m.head.ne1 < m.n_vocab || m.head.ne0 != E) return bad("no output head");
         auto ok = [&](const Mat & w, int64_t k, int64_t rows, const char * what) {
             if (!w.data) return bad(std::string(what) + " is missing");
@@ -1430,15 +1447,26 @@ public:
         if (own_arena && arena) r_free(arena);
         for (void * p : extra) r_free(p);
         for (auto & pe : dfl_extra) r_free(pe.first);
-        for (void * p : {(void *) h_din, (void *) h_dtaps, (void *) h_dout}) if (p) r_free_host(p);
+        for (void * p : {(void *) h_din, (void *) h_dtaps, (void *) h_dout, (void *) h_demb}) if (p) r_free_host(p);
         for (void * p : {(void *) h_step, (void *) h_embd, (void *) h_tok, (void *) h_ple, (void *) h_logits, (void *) h_idx, (void *) h_hid, (void *) h_taps,
                           (void *) hc_rep, (void *) hc_in, (void *) hc_q, (void *) hc_rng, (void *) h_mstep, (void *) hm_e, (void *) hm_h, (void *) hm_hout, (void *) hm_logit, (void *) hm_pick}) if (p) r_free_host(p);
     }
 
     // ---- standalone steps ----
+    // check L lines (engine/include/tlm/CHECK_LINES.md "L"), and the whole last column of each vector as
+    // <TIERLM_TRACE_DIR>/p<P>/<NAME>.f32 when the step's last position P is in TIERLM_TRACE_POS
     void print_trace(int n, int pos0, const float * dev) {
         std::vector<std::string> names; std::vector<int> layers, widths;
         trace_names(names, layers, widths);
+        std::string vdir;
+        if (const char * td = std::getenv("TIERLM_TRACE_DIR"); td && *td && std::getenv("TIERLM_TRACE_POS")) {
+            const std::string want = std::string(",") + std::getenv("TIERLM_TRACE_POS") + ",";
+            if (want.find("," + std::to_string(pos0 + n - 1) + ",") != std::string::npos) {
+                vdir = std::string(td) + "/p" + std::to_string(pos0 + n - 1);
+                std::error_code ec;
+                std::filesystem::create_directories(vdir, ec);
+            }
+        }
         size_t off = 0;
         std::vector<float> v;
         for (size_t i = 0; i < names.size(); ++i) {
@@ -1453,6 +1481,8 @@ public:
             double sm = 0, sq = 0;
             for (float f : v) { sm += f; sq += (double) f * f; }
             const float * last = v.data() + (size_t) widths[i] * (n - 1);
+            if (!vdir.empty())
+                if (FILE * f = std::fopen((vdir + "/" + names[i] + ".f32").c_str(), "wb")) { std::fwrite(last, 4, (size_t) widths[i], f); std::fclose(f); }
             std::fprintf(stderr, "trace %-16s [%d,%d,1] sum %.6g rms %.6g pos %d | last: %.5g %.5g %.5g %.5g\n", names[i].c_str(), widths[i], n, sm,
                          std::sqrt(sq / (double) (cnt ? cnt : 1)), pos0 + n - 1, last[0], widths[i] > 1 ? last[1] : 0.0f, widths[i] > 2 ? last[2] : 0.0f,
                          widths[i] > 3 ? last[3] : 0.0f);
