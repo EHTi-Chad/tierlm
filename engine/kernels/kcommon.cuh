@@ -184,4 +184,14 @@ static __device__ __forceinline__ Tabs tabs_setup(uint32_t * smem) {
     return t;
 }
 
+// DeltaNet's convolution state: row r of the convolution state advanced by a (1..kWinMax) accepted tokens
+static __device__ __forceinline__ void gdn_conv_commit_row(float * conv_state, const float * raw, int raw_stride, int kc, int a, int r) {
+    // new state[j] = [state, raw 0..a-1][a + j]; in place, ascending j (a source is never left of its target)
+    float * st = conv_state + (size_t) r * (kc - 1);
+    for (int j = 0; j < kc - 1; ++j) {
+        const int src = a + j;
+        st[j] = src < kc - 1 ? st[src] : raw[(size_t) (src - (kc - 1)) * raw_stride + r];
+    }
+}
+
 } // namespace tlm
