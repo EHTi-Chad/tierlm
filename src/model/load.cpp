@@ -815,6 +815,7 @@ struct Model::LoadState {
     void sec_rearrange();  // MLA rearrangement
     void sec_bind();       // bind global tensors and every layer; MTP block; loops
     void sec_kv();         // the KV cache
+    void sec_sched();      // graph size, flash attention, scheduler, streaming, batch sizes
     void run();          // the rest of load_once, not yet split into sections
 };
 
@@ -831,6 +832,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     st.sec_rearrange();
     st.sec_bind();
     st.sec_kv();
+    st.sec_sched();
     st.run();
     return std::move(st.m);
 }
@@ -3731,7 +3733,8 @@ void Model::LoadState::sec_kv() {
     m->n_free_ = m->max_ctx_;
 }
 
-void Model::LoadState::run() {
+// ---- graph size, flash attention, scheduler, streaming, batch sizes ----
+void Model::LoadState::sec_sched() {
     // Several conversations in one step: a DeltaNet layer runs once per conversation, so the graph has more nodes.
     if (hp.hybrid && n_seq > 1) m->graph_size_ = 16384 + n_seq * hp.n_layer * 48;
     if (hp.ink) m->graph_size_ = 32768 + (hp.n_layer + (int)m->loop_slots_.size()) * (256 + n_seq * 64);   // (Inkling 2: many small ops a layer)
@@ -3829,6 +3832,9 @@ void Model::LoadState::run() {
     }
     if (const char* e = std::getenv("TIERLM_BATCH_SPAN")) m->batch_span_ = std::max(0, std::atoi(e));
     if (m->hp_.dsv4) m->batch_span_ = 0;                             // (DeepSeek V4's attention has its own memory pattern)
+}
+
+void Model::LoadState::run() {
     if (m->dfl_) {                                                   // the DFlash drafter's weights, by name
         Dflash& D = *m->dfl_;
         const DflashConfig& cf = D.cf;
