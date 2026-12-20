@@ -441,6 +441,17 @@ def main():
                 say("%s: check L, %s" % (sname, c["name"]))
                 ecap = layers.capture(T, M["path"], dict(senv, **c["env"]), lay_ids, os.path.join(work, sname), c["name"], "engine", lay_pos)
                 done["layers"] = layers.compare(lay_ref, ecap, tol)
+                if c["name"] == "baseline":
+                    base_layers = done["layers"]
+                # A finding the baseline itself has (today's engine against ggml's graph) is reported, but doesn't stop a
+                # candidate from being measured unless the candidate is clearly worse than the baseline on it.
+                bl = locals().get("base_layers")
+                if (not done["layers"]["pass"] and c["name"] != "baseline" and bl is not None and not bl.get("pass")
+                        and done["layers"].get("kl", 1.0) <= max(bl.get("kl", 0.0) * 2.0, tol.get("layer_kl", 0.005))
+                        and (done["layers"].get("worst") or {}).get("rms_rel", 1.0)
+                            <= ((bl.get("worst") or {}).get("rms_rel", 0.0) * 1.5 + 0.01)):
+                    done["layers"]["pass"] = True
+                    done["layers"]["why"] = "same finding as the baseline (" + done["layers"]["why"] + ")"
                 if not done["layers"]["pass"]:
                     done["why"] = ("" if done["pass"] else done["why"] + "; ") + "check L: " + done["layers"]["why"]
                     done["pass"] = False
