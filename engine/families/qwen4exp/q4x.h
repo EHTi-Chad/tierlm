@@ -1,0 +1,146 @@
+// qwen4exp family (Qwen4-35B-A3B, Qwen3.8 Flash-Next): the hand-tuned decode step, ggml-free (compartment 4, N1).
+//
+// Plain C++ here (no GPU or ggml headers): what a caller hands over (Model: the weights, caches and settings, as device
+// addresses and GGUF type numbers) and what it gets (Engine). Two callers:
+//   - src/model_engine.cpp (TIERLM_ENGINE=2): today's loader placed the weights and caches; Engine owns its working
+//     memory, captures one graph per window width and copies logits back (standalone mode);
+//   - the family (family.cpp, tlm::Family "qwen4exp"): the core places everything and captures; Engine only enqueues
+//     on the core's stream into the core's scratch (family mode).
+// Shapes the kernels take (checked at create): width a multiple of 256, DeltaNet heads 128 wide, attention heads 128
+// or 256 wide, 1-8 stream copies, mixer rank a multiple of 32, convolution taps <= 8, n-gram history <= 32 rows.
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace tlm {
+namespace q4x {
+
+struct Mat {                        // one weight matrix (or expert stack) on the card
+    const void * data = nullptr;
+    int type = 0;                   // GGUF type number (engine/quant.h tlm::Type)
+    int64_t ne0 = 0, ne1 = 0, ne2 = 1;
+    size_t nb1 = 0, nb2 = 0;        // bytes a row, bytes an expert
+    bool valid() const { return data != nullptr && ne0 > 0 && ne1 > 0; }
+};
+
+struct Mixer {                      // a stream mixer (hyper-connections read)
+    const float * norm = nullptr;   // [HC E]
+    Mat di;                         // down and inject in one tensor (rank + HC rows), or ...
+    Mat down, inj;                  // ... apart
+    Mat up;                         // [rank -> HC E]
+};
+
+enum Kind : int { DELTANET = 0, ATTENTION = 1 };
+
+struct Layer {
+    int kind = DELTANET;
+    Mixer mix_attn, mix_ffn;
+    // Gated DeltaNet
+    Mat qkvz, qkv, z, ba, beta, alpha, ssm_out;
+    const float * conv_w = nullptr, * dt = nullptr, * a = nullptr, * ssm_norm = nullptr;
+    float * conv_state = nullptr;   // [conv_dim][kc - 1], oldest first
+    float * ssm_state = nullptr;    // [Hv][S][S], transposed per head
+    // gated attention (+ QSA indexer)
+    Mat wq, wk, wv, wo;
+    const float * q_norm = nullptr, * k_norm = nullptr;
+    void * k_cache = nullptr, * v_cache = nullptr;   // f16 rows, one a position
+    size_t k_row = 0, v_row = 0;                     // bytes a position
+    Mat idx_q, idx_k;
+    const float * idx_q_norm = nullptr, * idx_k_norm = nullptr;
+    void * kc = nullptr;            // indexer keys, f16 [ctx][qsa_dim]
+    int qsa_ratio = 0, qsa_slot = -1;
+    // experts
+    Mat router, gate_up, gate, up, down;
+    const float * sc_gu = nullptr, * sc_gate = nullptr, * sc_up = nullptr, * sc_down = nullptr;   // NVFP4 per-expert scales
+    Mat gate_s, up_s, down_s, gate_inp_s;
+    // n-gram embedding (PLE)
+    Mat ple_key, ple_value;
+    const float * ple_norm_key = nullptr, * ple_norm_query = nullptr, * ple_norm_conv = nullptr;
+    const float * ple_conv = nullptr;                // F32 taps, or ...
+    const void * ple_conv_raw = nullptr;             // ... F16 / BF16 (made F32 at create)
+    int ple_conv_type = 0;
+    float * ple_state = nullptr;    // [SL][HC E]
+};
+
+struct Model {
+    int n_layer = 0, n_embd = 0, hc = 0, hc_rank = 0;
+    float rms_eps = 1e-6f;
+    bool hc_prescaled = false;      // the mixers' norm weights hold the 1/HC already
+    int ssm_state = 0, ssm_k_heads = 0, ssm_v_heads = 0, ssm_conv = 0;
+    bool dn_sigmoid_gate = true;
+    int n_head = 0, n_head_kv = 0, head_dim = 0, n_rot = 0;
+    float rope_base = 10000.0f, rope_scale = 1.0f, rope_attn_factor = 1.0f, kq_scale = 0.0f;
+    int qsa_heads = 0, qsa_dim = 0, qsa_budget = 0, n_qsa = 0;
+    int n_expert = 0, n_expert_used = 0, n_ff_exp = 0, n_ff_shexp = 0;
+    bool expert_renorm = true;
+    float expert_scale = 1.0f;
+    int n_vocab = 0;
+    int ple_dim = 0, ple_heads = 0, ple_kernel = 0, ple_dil = 0;
+    int ctx = 0;                    // positions the caches hold
+    std::vector<Layer> layers;
+    Mixer out;                      // the last mixer (no inject)
+    Mat head;
+    Mat tok_embd;                   // on the card: rows read by the step from token ids (family mode); else rows from the host
+    float embd_scale = 1.0f;
+};
+
+struct Options {
+    int device = 0;
+    bool graphs = true;             // standalone: one captured graph per width (TIERLM_ENGINE_GRAPH=0: off)
+    bool pdl = true;                // sm_90+: programmatic dependent launch (TIERLM_ENGINE_PDL=0: off)
+    bool trace = false;             // standalone: print check L lines for every step (no graphs then)
+    bool graph_hash = false;        // print check G lines (TIERLM_GRAPH_HASH=1)
+    // family mode (scratch set): enqueue on this stream, into this working memory, inputs and outputs at these
+    // device addresses. Sizes: scratch_bytes(model).
+    void * stream = nullptr;
+    void * scratch = nullptr;
+    const int32_t * dev_n_tok = nullptr;   // StepArgs fields (device)
+    const int64_t * dev_pos0 = nullptr;
+    const int32_t * dev_undo = nullptr;
+    const int32_t * dev_n_keep = nullptr;  // KeepReport::n_keep (device), for the device-side commit; may be null
+    const int32_t * dev_tokens = nullptr;  // [max rows] token ids
+    float * dev_logits = nullptr;          // [vocab_stride][rows]
+    int vocab_stride = 0;
+    const float * dev_ple_rows = nullptr;  // [rows][ple_heads ple_dim]: n-gram rows, staged by the family before a step
+};
+
+// Where a family's per-layer trace points land (family.h TracePoint order: see trace_names)
+struct TraceDst {
+    float * base = nullptr;         // device
+    const size_t * offsets = nullptr;   // bytes, one a point
+};
+
+class Engine {
+public:
+    static Engine * create(const Model & m, const Options & o, std::string & err);
+    static size_t scratch_bytes(const Model & m);
+    virtual ~Engine() = default;
+
+    // ---- standalone mode ----
+    // n tokens (1..16) at positions pos0.. : embedding rows [n][E] as floats (or null: token ids read on the card from
+    // Model::tok_embd), n-gram rows [n][ple_heads ple_dim] (or null without PLE). undo: a check: the conversation state
+    // stays as it was until accept(n_keep). logits: [n][n_vocab]; idx: [n][n_qsa qsa_dim] raw indexer keys (or null).
+    virtual int step(int n, int pos0, const float * embd, const int32_t * tokens, const float * ple, bool undo, float * logits, float * idx) = 0;
+    virtual int accept(int n_keep) = 0;          // after an undo step: keep its first n_keep tokens' state
+    virtual const std::string & error() const = 0;
+
+    // ---- family mode ----
+    virtual int record(int width, const TraceDst * trace) = 0;    // one window on Options::stream
+    virtual int record_commit() = 0;                              // advance state by *dev_n_keep tokens
+    virtual void reset() = 0;                                     // zero the conversation state it owns (none: caches)
+
+    // ---- checks ----
+    // trace points every step writes when traced (family.h): attn_out-L, ffn_out-L for each layer, then final
+    virtual void trace_names(std::vector<std::string> & names, std::vector<int> & layers, std::vector<int> & widths) const = 0;
+    // check G: (kind, width, nodes, hash) of every graph recorded so far, in recording order
+    struct GraphLine { std::string kind; int width; int nodes; uint64_t hash; };
+    virtual std::vector<GraphLine> graph_lines() const = 0;
+};
+
+// "graph: decode tokens 1 nodes 312 hash 0123456789abcdef" (CHECK_LINES.md, G)
+std::string graph_line_text(const Engine::GraphLine & g);
+
+} // namespace q4x
+} // namespace tlm
