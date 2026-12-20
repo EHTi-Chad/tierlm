@@ -805,12 +805,14 @@ struct Model::LoadState {
     std::vector<ggml_backend_buffer_type_t> sched_bufts;
 
     void sec_devices();    // pick the device(s), CPU backend, cold-offload threshold
+    void sec_headers();    // read the GGUF headers of every part; bf16_q8 setup
     void run();          // the rest of load_once, not yet split into sections
 };
 
 std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptions& opt) {
     LoadState st(path, opt);
     st.sec_devices();
+    st.sec_headers();
     st.run();
     return std::move(st.m);
 }
@@ -881,7 +883,8 @@ void Model::LoadState::sec_devices() {
 
 }
 
-void Model::LoadState::run() {
+// ---- read the GGUF headers of every part; bf16_q8 setup ----
+void Model::LoadState::sec_headers() {
     // ---- read the headers: tensor shapes/types only, no data yet ----
     // A model may be split over several files; part 1 has the settings, every part has some tensors.
     split = gguf_split_info(path);
@@ -969,6 +972,9 @@ void Model::LoadState::run() {
         });
         for (auto& x : th) x.join();
     };
+}
+
+void Model::LoadState::run() {
 
     auto str = [&](const char* k) -> std::string { int64_t id = gguf_find_key(g, k); return id < 0 ? "" : gg::str_val(g, id); };
     // A whole number per layer: the key holds a list (Nemotron), or one number for every layer; missing: zeros.
