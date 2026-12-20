@@ -1,4 +1,4 @@
-// tierlm engine core: the ggml-free GGUF reader (S10). Implements the contract tlm::GgufModel
+// tierlm engine core: the ggml-free GGUF reader (S10). Implements the contract tlm::GgufIndex
 // (rebuild/contracts/include/tlm/gguf.h) and adds what the loader (N6) and gguf_diff need on top: every value as
 // stored (all 13 value types, arrays of arrays), each part's own settings, the data section of each part, and the
 // tensor bytes through a read-only file mapping (no copy; the OS reads pages when touched).
@@ -14,7 +14,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include "tlm/gguf.h"   // the contract: KvType, GgufTensorInfo, GgufModel, open_gguf, Status
+#include "tlm/gguf.h"   // the contract: KvType, GgufTensorInfo, GgufIndex, open_gguf, Status
 #include "os_map.h"
 
 namespace tlm {
@@ -71,7 +71,7 @@ struct GgufOpenOptions {
     bool keep_map = true;       // keep each file mapped after the header is read (tensor_data() works)
 };
 
-class GgufFile final : public GgufModel {
+class GgufFile final : public GgufIndex {
 public:
     // ---- the contract (settings are part 0's, as llama.cpp reads a split model) ----
     KvType type_of(const std::string& key) const override;

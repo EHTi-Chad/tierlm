@@ -1,4 +1,4 @@
-// Checks the GgufModel contract's getters and the mapped tensor bytes on the files make_edge_cases.py writes.
+// Checks the GgufIndex contract's getters and the mapped tensor bytes on the files make_edge_cases.py writes.
 // usage: gguf_api_test <edge case dir>
 #include "../gguf.h"
 #include "../gguf_types.h"
@@ -16,7 +16,7 @@ int main(int argc, char** argv) {
     using namespace tlm;
 
     {   // settings
-        std::unique_ptr<GgufModel> m;
+        std::unique_ptr<GgufIndex> m;
         Status s = open_gguf(dir + "/edge_all_kv.gguf", m);
         CHECK(s.ok());
         if (!s.ok()) { std::printf("%s\n", s.why.c_str()); return 1; }
@@ -135,7 +135,7 @@ int main(int argc, char** argv) {
     }
 
     {   // errors come back as Status, not crashes
-        std::unique_ptr<GgufModel> m;
+        std::unique_ptr<GgufIndex> m;
         Status s = open_gguf(dir + "/does-not-exist.gguf", m);
         CHECK(!s.ok() && s.code == Code::BadFile && s.why.find("can't open") != std::string::npos);
     }

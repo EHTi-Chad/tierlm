@@ -547,7 +547,7 @@ Status open_gguf_file(const std::string& path_in, std::unique_ptr<GgufFile>& out
     return Status::good();
 }
 
-Status open_gguf(const std::string& path, std::unique_ptr<GgufModel>& out) {
+Status open_gguf(const std::string& path, std::unique_ptr<GgufIndex>& out) {
     std::unique_ptr<GgufFile> f;
     Status s = open_gguf_file(path, f, GgufOpenOptions{});
     if (s.ok()) out = std::move(f);
