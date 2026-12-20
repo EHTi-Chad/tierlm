@@ -807,6 +807,7 @@ struct Model::LoadState {
     void sec_devices();    // pick the device(s), CPU backend, cold-offload threshold
     void sec_headers();    // read the GGUF headers of every part; bf16_q8 setup
     void sec_hparams();    // metadata helpers, hyperparameters of every family, MLA/Inkling load-time plans
+    void sec_drafters();   // MTP companion file, DFlash drafter tensors, shape checks
     void run();          // the rest of load_once, not yet split into sections
 };
 
@@ -815,6 +816,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     st.sec_devices();
     st.sec_headers();
     st.sec_hparams();
+    st.sec_drafters();
     st.run();
     return std::move(st.m);
 }
@@ -1671,7 +1673,8 @@ void Model::LoadState::sec_hparams() {
     m->n_expert_used_file_ = hp.n_expert_used;
 }
 
-void Model::LoadState::run() {
+// ---- MTP companion file, DFlash drafter tensors, shape checks ----
+void Model::LoadState::sec_drafters() {
     // Speculation with a separate MTP draft file: add its draft-block tensors as one more part. A model with its own
     // draft block takes the separate file's instead when there is one (0.9.10): an "mtp-" file is put there on
     // purpose, and is how a newer draft block comes (Qwen4-35B-A3B's of Dec 7, its built-in one being the old one).
@@ -1816,6 +1819,9 @@ void Model::LoadState::run() {
                 bad("expert count (against ffn_gate_inp)");
         }
     }
+}
+
+void Model::LoadState::run() {
     // Layers to load: the model's, plus the MTP draft block (stored as layer n_layer) when speculating.
     want_mtp = opt_mtp && hp.n_nextn > 0 &&
                           ggml_get_tensor(m->wctx_, ("blk." + std::to_string(hp.n_layer) + ".nextn.eh_proj.weight").c_str());
