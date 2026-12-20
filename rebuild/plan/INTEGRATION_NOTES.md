@@ -105,3 +105,7 @@
 - 8-bit activations on every tier (FP4xFP4 off: Basalt's own KLD numbers are worse with it).
 - Model: Y1 prompt ~70-85 ms on the 5090 (21K-26K tok/s) vs 150 ms at Basalt's 12K. To be measured once wired into the Qwen4 family's prefill (not yet).
 - Open: QSA sparse attention for prompts > 2,048 cells; tensor-core attention needs an f16 tile in gpu.h; fuse SwiGLU + down (~4.5 ms); BN 128 spills up to 124 B on sm_120.
+
+## w6-web (7cd3d09): phase 9 first pass, web/index.html
+- Main-thread CPU while streaming roughly halved (500 tok/s: 130 -> 69 ms per second; p95 per frame 46 -> 20 ms). Expert map 9.7 -> 2.3 ms per draw and now at screen rate (was ~13 fps: the visible notchiness). Code blocks appended in pieces; meters once per frame; speed-graph dots cached; no forced layouts. Look and features unchanged; Secret Fit untouched.
+- Next: one event per write in tools/server.cpp (JSON token events are now the main cost), eased scroll, eased speed number. True frame rates still to measure on Chad's PC (rebuild/web/SMOOTHNESS.md has the side-by-side check).
