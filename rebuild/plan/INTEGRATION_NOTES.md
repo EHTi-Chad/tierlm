@@ -73,3 +73,9 @@
 - Parity on the real 5090: CPU 29/29, GPU 29/29, kernels_gpu (MMA lane layouts, window GEMV) PASS.
 - Check L: final-logit KL 2.3e-7, but summary first-values differ (layout) with rms up to 0.15%: layout floor raised to 1% rms.
 - Families on the GPU (first time they've run on a GPU): deepseek4 and nemotron pass; most others FAIL. Seen so far: tierlm-logits returned no logits in some modes (tests crash on a 0-length array), qwen3next "normal" 0.75 relative diff (whole prompt and save/restore paths), tiny qwen4exp crashes in ggml-cuda gated_delta_net.cu:238 ("width not a multiple of 256" path). Need triage: are these pre-existing GPU bugs in today's ggml path with tiny shapes, or harness issues? Compare against the 0.9.12 release on the same tests.
+
+## w5-gpufix (5e84c3b): family-test GPU bugs
+- docs/ggml-patches/0001-gdn-supports-op.patch: CUDA GATED_DELTA_NET only for head sizes 16/32/64/128 (else CPU, no abort). Needs Chad's OK to go into the EHTi-Chad/ggml fork (and a new pin); not compiled with nvcc yet.
+- Tiny flashnext/nemochonk widened to head size 16 so the CUDA kernel gets tested.
+- Real finding: tierlm's single-conversation and --parallel paths break an exact tie in the QSA indexer differently. Low impact, but should be one rule.
+- qwen35 GPU "normal"-mode bug not pinned: next PC run with `families.py --only tiny_qwen35 --env TIERLM_FAM_DIAG=1 TIERLM_TIMING=1` (gdn_diag.py); empty CPU-device outputs: exit_probe.py.
