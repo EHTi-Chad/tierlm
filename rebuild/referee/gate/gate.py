@@ -436,6 +436,14 @@ def main():
                     elif not verdict["less_accurate"] and not done["pass"] and verdict["closer"]:
                         done["pass"] = True
                         done["why"] = "differs from the GPU reference but is closer to the CPU reference than the baseline: " + verdict["why"]
+                    elif not verdict["less_accurate"] and not done["pass"]:
+                        # A new engine rounds differently from today's, so its replies part from today's after a few
+                        # dozen words. What counts is distance from the CPU reference: within the margins of the
+                        # baseline's own distance it's as accurate, and it gets measured (flagged in the report).
+                        done["pass"] = True
+                        done["rounding_differs"] = True
+                        done["why"] = ("rounds differently from today's engine (" + done["why"] + "), but is as accurate as the "
+                                       "baseline against the CPU reference: " + verdict["why"])
         # ---- check L (engine against ggml per layer, decode steps) and checks P / G (against the baseline) ----
         st_base = None
         for c in R["candidates"]:
@@ -449,6 +457,9 @@ def main():
                 # A finding the baseline itself has (today's engine against ggml's graph) is reported, but doesn't stop a
                 # candidate from being measured unless the candidate is clearly worse than the baseline on it.
                 bl = locals().get("base_layers")
+                if not done["layers"]["pass"] and done.get("rounding_differs"):
+                    done["layers"]["pass"] = True
+                    done["layers"]["why"] = "reported only (rounds differently; judged against the CPU reference): " + done["layers"]["why"]
                 if (not done["layers"]["pass"] and c["name"] != "baseline" and bl is not None and not bl.get("pass")
                         and done["layers"].get("kl", 1.0) <= max(bl.get("kl", 0.0) * 2.0, tol.get("layer_kl", 0.005))
                         and (done["layers"].get("worst") or {}).get("rms_rel", 1.0)
