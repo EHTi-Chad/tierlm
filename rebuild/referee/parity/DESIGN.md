@@ -35,12 +35,12 @@ subnormals mixed in, since those take a different decoding path), seeded so the 
 ```
 engine/
   CMakeLists.txt            add_subdirectory(tests/parity) once engine/ has its own project
-  core/  repack/  families/  platform/
+  core/  repack/  families/                 (OS calls: src/platform/ only)
   kernels/
     backend/                cuda.h, hip.h (today: engine/gpu.h)
     p/  t/  b/              tiers: portable, tensor-core, Blackwell
   tests/parity/             this folder, moved
-    gen_fixtures.py         fixtures (once per build folder, needs gguf + numpy)
+    (fixtures: engine/kernels/tests/gen_fixtures.py, the one generator; needs gguf + numpy)
     parity_common.h         loading, activations, the reference dot
     parity_cpu.cpp          P0 + P1 under TLM_HOST_EMU          target parity_cpu   (every build)
     parity_gpu.cu           P0 + P1 on the GPU                  target parity_gpu   (TLM_PARITY_CUDA / TLM_PARITY_HIP)

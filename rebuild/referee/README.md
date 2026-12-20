@@ -64,6 +64,26 @@ slower on a yardstick); per yardstick the Basalt target: **PASS** (Y1 reply over
 Basalt), **BELOW** (50-75%), **STOP** (under 50%: stop and rethink, PLAN rule 5). Today's baseline will show STOP on
 Y1: that is the starting point, not a fault of the gate.
 
+## Linux: gate.sh (the RTX 2070 Super desktop, the AMD tester)
+
+`gate.sh` is gate.bat for Linux: the same gate (gate/gate.py), the same results files, for the yardsticks the other PCs
+run. `BACKEND` picks the build: `cuda` (CUDA 12.8 in `/usr/local/cuda-12.8`, 12.9 if 12.8 is missing; `CUDA_ARCHS=75`
+for the RTX 2070 Super) or `rocm` (`ROCM_PATH`, default `/opt/rocm`; the card's gfx name from `rocminfo`, or
+`HIP_ARCHS`). The main build is the top-level CMake with `-DTIERLM_CUDA=ON`, or `-DGGML_HIP=ON` with ROCm's clang.
+
+| Yardstick | Setup | Model (`gate.sh` setting) | Context | Also |
+|---|---|---|---|---|
+| Y5 | RTX 5080 | UD-Q4_K_XL (`MODEL_Q4KXL`) | 128K | guessing |
+| Y6 | RTX 3070 laptop | Q4_K_M (`MODEL_Q4KM`) | 32K | experts in RAM (`TIERLM_SPLIT=experts`), the server's lookup for that (`SPEC_ENV_SPLIT`) |
+| Y7 | RTX 2070 Super desktop (`BACKEND=cuda`: the default yardstick) | as Y6 | 32K | as Y6 |
+| Y8 | AMD tester, 16 GB (`BACKEND=rocm`: the default) | Q4_K_M | 128K | 8-bit context memory (`TIERLM_KV_TYPE=q8_0`); goal 60 tok/s reply (`GOAL_Y8_REPLY`) |
+
+Once: put `gate.sh` and the bundle in `~/referee`, set `MODEL_Q4KM` (or leave `FILL_IN` and put the model under
+`~/Models`), then `bash ~/referee/gate.sh` (`QUICK=1 bash ~/referee/gate.sh` for the short setup check). Every setting
+can be given in the environment instead of editing the file. Results: `~/referee/results/latest/gate-results.md`.
+There is no Basalt figure for Y5-Y8: their "Basalt target" column shows the Y8 goal only. **Not run anywhere yet** (no
+Linux GPU here): the ROCm build of the whole tree, `rocm-smi` parsing, and hipcc for kernels_gpu are untested.
+
 ## Getting the code onto the PC
 
 Nothing is pushed. `make-bundle.sh` (run in the cloud repo) writes `tierlm-rebuild.bundle` (about 7 MB, the
@@ -111,6 +131,8 @@ alike.
 | `CPU_REFERENCE` / `TRACE` | 1 / 1 | the CPU reference; the per-layer trace |
 | `ACC_TIE_EPS` `ACC_MEAN_DLP` `ACC_MAX_DLP` `ACC_KL_MAX` `ACC_TRACE_RMS_REL` | 0.25 / 0.02 / 0.5 / 0.005 / 0.05 | accuracy tolerances (below) |
 | `BASALT_Y1_PROMPT` `BASALT_Y1_REPLY` `BASALT_Y2_REPLY` | 12000 / 580 / 313 | Basalt's figures from PLAN.md |
+| `QUICK` | 0 | 1: one rep, 256-token replies, 64 checked tokens, no 256K run. (Until Dec 19 gate.bat's own REPS / REPLY_TOKENS / N_ACC / RUN_256K lines overrode this, so a "quick" run took nearly as long as a full one; gate.bat now clears them when QUICK=1.) |
+| `MODEL_Q4KM`, `GOAL_Y8_REPLY`, `CTX_Q4KXL_128K`, `CTX_Q4KM_RAM`, `CTX_Q4KM_128K_Q8KV` | -, 60, 131072, 32768, 131072 | gate.sh's yardsticks (Linux, above) |
 | `PROMPT_FILE` | `prompts\prompt-1800.txt` | the prompt-speed text (a frozen copy of the start of docs/ARCHITECTURE.md, roughly 1,800 tokens (the results give the count), the size Basalt's 12,872 tok/s was measured at) |
 
 ## How it measures
@@ -153,7 +175,7 @@ floor, shown in the results. A candidate passes when:
 | trace | each traced result's RMS within 5% |
 | guessing | the timed replies' ids equal the candidate's own plain greedy reply (same tie rule): guessing must not change text |
 | check L (`gate\layers.py`) | on decode steps (`--step`, Y1 prompt + 64 reply tokens) the token engine's per-layer vectors (`TIERLM_ENGINE_TRACE`) match ggml's (`TIERLM_TRACE`, kept with the reference) at the same position: whole vectors within 3% (max difference / max value) and cosine 0.999 where the build writes them, else the trace lines' RMS and first numbers; final logits KL <= 0.005. The first layer out of tolerance is named. Format: TRACE_FORMAT.md |
-| checks P, G (`gate\structure.py`) | placement lines and per-layer homes (`TIERLM_SHOW_HOMES`, exact bytes), and the graphs recorded (`TIERLM_GRAPH_HASH`), equal the baseline's; judged only for a candidate declaring `expect: P G` in candidates.txt |
+| checks P, G (`gate\structure.py`) | placement lines and every `home` line incl. per-tensor ones (`TIERLM_SHOW_HOMES`, exact bytes), and the graphs recorded (`TIERLM_GRAPH_HASH`), equal the baseline's; any line not in CHECK_LINES.md's format is "bad format"; judged only for a candidate declaring `expect: P G` in candidates.txt |
 
 "Never less accurate" (PLAN rule 6) is judged against a **CPU reference**: the same ids on the CPU with a 32-bit
 context memory. A candidate further from it than the baseline (by more than 25% + 0.002 nats, or KL + 0.0002) fails
@@ -168,23 +190,35 @@ floor (they should be at least 3 times it).
 tools/logits.cpp (compartment 0's since wave 2) has, all off unless set: `TIERLM_CTX=N`, `TIERLM_TIMING=1`,
 `TIERLM_TEXT_SPECIAL=1` + `TIERLM_IDS_ONLY=1` (the Y1 ids with Qwen4's control tokens, without loading the weights; the
 gate checks them against its own split-at-control-tokens method), `TIERLM_LOOKUP_MIN`, `TIERLM_SAMPLE_TOPP`,
-`TIERLM_SAMPLE_SPEC`, `TIERLM_STEP_MARK`, `TIERLM_SHOW_HOMES`. No CMake change needed. Still missing (other owners;
-TRACE_FORMAT.md says exactly what to print):
-1. **Whole traced vectors** (`TIERLM_TRACE_DIR` / `TIERLM_TRACE_POS`) in src/model.cpp and the engine: until then check L
-   compares the trace lines only ("summary only"). Neither side prints `final` yet.
-2. **Graph hashes** (`TIERLM_GRAPH_HASH`): G reports "no hook"; a candidate declaring G fails until it exists.
-3. **Per-tensor homes** for P: today's lines are per layer (what `Placement` exposes); the new engine should print one per tensor.
+`TIERLM_SAMPLE_SPEC`, `TIERLM_STEP_MARK`, `TIERLM_SHOW_HOMES`. No CMake change needed.
+
+The check lines are defined in engine/include/tlm/CHECK_LINES.md (P, G, L) and read by `gate/check_lines.py` only.
+Still missing on the ggml path, because tools/logits.cpp cannot reach them (the trace callback, graphs and placed
+tensors are private to `Model`). NEEDS_FROM_SRC.md gives the exact calls; `producers/ggml_check_lines.h` prints them
+(tested here on a CPU ggml: CHECK LINES PASS):
+1. **Whole traced vectors** (`TIERLM_TRACE_DIR` / `TIERLM_TRACE_POS`) and ` pos P`: until src/ calls the header,
+   check L compares the trace lines only ("summary only"). Both producers spell the final norm `final--1`; the referee
+   reads it as `final`.
+2. **Graph lines** (`TIERLM_GRAPH_HASH`): G reports "no hook"; a candidate declaring G fails until they exist.
+3. **Per-tensor homes** for P (`home tensor` / `home experts`): needs a `Model` accessor for the placed tensors.
 4. **The current release** (`C:\tierlm`) ships no tierlm-logits: the baseline is the rebuild branch's default path.
+
+Not done, on purpose (REVIEW_WAVE2 R8): the seeded sampled Y1 still uses logits.cpp's own sampler (top-k then top-p),
+not src/sampler. Switching changes the baseline's sampled figures, so it waits until the first full baseline exists.
 
 ## Kernel parity
 
-`parity\`: design in `parity\DESIGN.md`. Runs on any machine:
+`parity\`: design in `parity\DESIGN.md`. Fixtures come from engine/kernels/tests/gen_fixtures.py (line c's, the one
+generator: every reference finite; the referee's own copy, with 768 non-finite IQ1_M values, is gone). Runs on any machine:
 ```
-python parity/gen_fixtures.py fixtures && g++ -std=c++17 -O2 -I../../engine parity/parity_cpu.cpp -o parity_cpu && ./parity_cpu fixtures
+python3 -I ../../engine/kernels/tests/gen_fixtures.py fixtures && g++ -std=c++17 -O2 -I../../engine parity/parity_cpu.cpp -o parity_cpu && ./parity_cpu fixtures
 ```
-(or `cmake -S parity -B build-parity && cmake --build build-parity && ctest --test-dir build-parity`). Here: 18
-formats bit for bit, dots within 4e-8, 11 formats missing from engine/quant.h (parity/MISSING_TYPES.md; Q1_0 and Q2_0
-fixtures from our own decoders, which match the pinned ggml fork's bit for bit), three planted bugs caught. `gate.bat` builds and runs the CPU and GPU versions when `PARITY=1`.
+(or `cmake -S parity -B build-parity && cmake --build build-parity && ctest --test-dir build-parity`). Dec 19 (rebuild at
+d1ed5db): **29 formats pass, 0 fail, 0 missing** (parity/MISSING_TYPES.md). With `PARITY=1`, gate.bat and gate.sh run
+three tests on the same fixtures: the referee's `parity_cpu` and `parity_gpu`, and line c's `kernels_gpu`
+(engine/kernels/tests/kernels_gpu.cu: window product, activation quantizer, tile MMA on the card; gate.bat builds it with
+`cmake -S engine\kernels -DTLM_KERNELS_CUDA=ON`, gate.sh with `make gpu-test` or hipcc). Outputs: `parity-cpu.txt`,
+`parity-gpu.txt`, `kernels-gpu.txt` in `results\parity-<date_time>\`, summarised in the results.
 
 ## Fences
 
@@ -196,17 +230,20 @@ engine/core/ repack/          shared: no model names, no OS calls, no CUDA/HIP n
 engine/kernels/backend/       the only place naming CUDA or HIP (today engine/gpu.h)
 engine/kernels/p/ t/ b/       kernels: CUDA/HIP common subset only (__global__, threadIdx are fine; cudaXxx/hipXxx not)
 engine/families/<family>/     may name its model
-src/platform/, engine/platform/   the only places with OS calls
+src/platform/                 the only place with OS calls (no engine/platform/: PLAN)
 tools/                        the apps: reported, not fenced
 ```
 
-Today (Dec 19, rebuild branch), in src/ and engine/, counting code (comments apart):
+Today (Dec 19, rebuild at d1ed5db), in src/ and engine/, counting code (comments apart):
 
 | Fence | Hits in code | Files | Most | In comments | In tools/ |
 |---|---|---|---|---|---|
-| 1. shared code never names a model | 165 | 8 | src/model.cpp 103, src/tokenizer.cpp 36 | 401 | 304 |
-| 2. only the platform folder uses OS calls | 94 | 6 | src/mapped_file.cpp 41, src/backends.cpp 29, src/ssd_keep.cpp 13 | 0 | 67 |
-| 3. only backend headers name CUDA or HIP | 71 | 7 | src/model.cpp 33, src/backends.cpp 20, engine/quant.h 7 | 106 | 33 |
+| 1. shared code never names a model | 166 | 15 | src/model/load.cpp 94, src/tokenizer.cpp 36 | 387 | 304 |
+| 2. only the platform folder uses OS calls | 116 (+16 temporary: engine/core/os_map.cpp) | 17 | src/mapped_file.cpp 41, src/backends.cpp 29, src/ssd_keep.cpp 13 | 0 | 67 |
+| 3. only backend headers name CUDA or HIP | 110 | 15 | engine/kernels/tests/kernels_gpu.cu 32, src/model/load.cpp 21, src/backends.cpp 20 | 128 | 33 |
+
+Temporary exceptions to fence 2, until line j moves them to src/platform/: engine/core/os_map.* and engine/cpu's thread
+code. Their hits are counted apart, printed as a WARNING each run (and in the results), and never fail `--strict`.
 
 engine/quant.h's 7 are its host/device macros (`__CUDACC__`, `__HIP__`, `__CUDA_ARCH__`...): the seed already crosses
 fence 3; those macros belong in the backend header.
@@ -243,7 +280,8 @@ every family:
 ## What was verified here, and what wasn't
 
 Ran here (Linux, no GPU): the whole gate against stand-in tools (`selftest\selftest.py`: reference captured and
-reused, an inaccurate candidate rejected with no speed, a slower one called slower, a faster one accepted, a more
+reused, Y5/Y7/Y8 with their contexts and settings, the P/G/L lines in CHECK_LINES.md's format and the contract v2 ones
+refused, the contract helpers' P lines compiled and read, an inaccurate candidate rejected with no speed, a slower one called slower, a faster one accepted, a more
 precise one passed through the CPU reference, true speeds recovered); the kernel parity CPU test (above); the fences
 on this tree; the bundle made, cloned, fetched and checked out the way gate.bat does.
 
@@ -258,16 +296,20 @@ Unsloth file being taken for Qwen4's chat template (the results say if it isn't)
 ## Files
 
 ```
-gate.bat                  the launcher (settings at the top)
+gate.bat                  the launcher on Windows, the 5090 (settings at the top)
+gate.sh                   the launcher on Linux, the RTX 2070 Super desktop and the AMD tester (BACKEND=cuda|rocm)
+gate-quick.bat            gate.bat with QUICK=1
 candidates.txt            example candidates
 make-bundle.sh            the rebuild branch as one file, for the PC
-TRACE_FORMAT.md           what the engines must print for checks L, P, G
-gate/                     gate.py (the run), accuracy.py, layers.py (check L), structure.py (P, G), overlap.py,
-                          measure.py, tools.py, report.py, machine.py, gguf_meta.py
+TRACE_FORMAT.md           how the referee runs checks L, P, G (formats: engine/include/tlm/CHECK_LINES.md)
+NEEDS_FROM_SRC.md         the calls src/ must make for G, L and per-tensor P on the ggml path
+producers/                ggml_check_lines.h (G hash and lines, L lines and whole vectors for the ggml path) and its test
+gate/                     gate.py (the run), accuracy.py, layers.py (check L), structure.py (P, G), check_lines.py (the one
+                          reader of P/G/L lines), overlap.py, measure.py, tools.py, report.py, machine.py, gguf_meta.py
 prompts/                  y1.txt (Y1's prompt), prompt-1800.txt (the prompt-speed text)
-parity/                   DESIGN.md, MISSING_TYPES.md (the one list, 11), CMakeLists.txt, gen_fixtures.py, ref_decoders.py
-                          (Q1_0, Q2_0), parity_common.h, parity_cpu.cpp, parity_gpu.cu
+parity/                   DESIGN.md, MISSING_TYPES.md (the one list: empty), CMakeLists.txt, ref_decoders.py (Q1_0, Q2_0),
+                          parity_common.h, parity_cpu.cpp, parity_gpu.cu
 fences/fences.py          the three fences
 families/families.py      family coverage and the tiny tests on the GPU
-selftest/                 selftest.py and the stand-in tools
+selftest/                 selftest.py and the stand-in tools (they print CHECK_LINES.md's formats)
 ```
