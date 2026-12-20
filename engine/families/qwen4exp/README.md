@@ -1,5 +1,18 @@
 # engine/families/qwen4exp: the Qwen4 decode step, ggml-free (compartment 4, N1; wave 3 line h)
 
+**Status (Dec 19, late, commit after merging rebuild 7e124f5):** the step now runs on line m's kernels (engine/kernels:
+wgemv_epi, hc, router, experts, gdn, attn); this folder keeps only k_embed, k_quant, k_ple, k_plecommit, k_args,
+k_swiglu_quant, k_add_inject, k_to_f32. On m's kernels: per-step parity with state forced is exact (logits 1.6e-7..2.9e-7,
+first columns over 1e-4 only at 8-bit flips: 2 attn_out, 5 ffn_out of 248); width-1 steps traced == untraced bit for
+bit. **Open:** windows of 2+ tokens are not yet bit-identical to one token at a time (20/57; standalone vs family 24/66),
+the ffn_out trace of later window columns is wrong (up to 4e2) though the logits are exact, and free-running parity
+drifts (logits 1.8). Suspects, in order: tier T (k_*_t, chosen for windows >= 4) vs tier P arithmetic; the in-graph
+commits of undo-mode windows (k_gdn<false,true> per layer after the window); the y/trace store of k_exp_down(_t) for
+columns > 0. The results below the line are from my own kernels before the switch (commit 51a6b5a), where all of this
+passed: 57/57 bit-identical, standalone 66/66.
+
+---
+
 The ggml fork's token engine (src/ggml-cuda/tlm-engine.cu at 16cc67d8, ~1,700 lines, one graph a token) ported onto the
 engine's own primitives, with windows of 1-16 tokens.
 
