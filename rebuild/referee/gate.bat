@@ -21,6 +21,8 @@ set "BUNDLE=C:\dev\referee\tierlm-rebuild.bundle"
 set "SRC=C:\dev\tierlm-rebuild"
 set "MAIN_CLONE=C:\dev\tierlm"
 set "CUDA_VER=12.8"
+rem  ON: build the new ggml-free Qwen4 step (TIERLM_ENGINE=2 candidates). If it fails to build, the run goes on without it.
+set "Q4X=ON"
 set "CUDA_ROOT=C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v%CUDA_VER%"
 rem  If the chosen toolkit is missing but 12.9 is installed, build with 12.9 and say so in the log.
 if not exist "%CUDA_ROOT%\bin\nvcc.exe" if exist "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9\bin\nvcc.exe" (
@@ -174,8 +176,14 @@ set "CUDA_FWD=%CUDA_ROOT:\=/%"
 rem ---- build ----
 set "BUILD_DIR=%SRC%\build-gate-cu%CUDA_VER%"
 call :say Building tierlm in %BUILD_DIR% (the first build takes 10-30 minutes)
-cmake -S "%SRC%" -B "%BUILD_DIR%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DTIERLM_CUDA=ON "-DCMAKE_CUDA_ARCHITECTURES=%CUDA_ARCHS%" "-DCMAKE_CUDA_COMPILER=%CUDA_FWD%/bin/nvcc.exe" "-DCUDAToolkit_ROOT=%CUDA_FWD%" >>"%LOG%" 2>&1 || goto build_fail
-cmake --build "%BUILD_DIR%" --target tierlm-logits tierlm-run tierlm-chat-check tierlm-tok-test tierlm-devices >>"%LOG%" 2>&1 || goto build_fail
+:configure
+cmake -S "%SRC%" -B "%BUILD_DIR%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DTIERLM_CUDA=ON "-DTIERLM_Q4X_ENGINE=%Q4X%" "-DCMAKE_CUDA_ARCHITECTURES=%CUDA_ARCHS%" "-DCMAKE_CUDA_COMPILER=%CUDA_FWD%/bin/nvcc.exe" "-DCUDAToolkit_ROOT=%CUDA_FWD%" >>"%LOG%" 2>&1 || goto build_fail
+cmake --build "%BUILD_DIR%" --target tierlm-logits tierlm-run tierlm-chat-check tierlm-tok-test tierlm-devices >>"%LOG%" 2>&1 && goto build_ok
+if /i not "%Q4X%"=="ON" goto build_fail
+call :say The build with the new Qwen4 step failed: building again without it ^(the q4x candidates will run the old engine^). See the log.
+set "Q4X=OFF"
+goto configure
+:build_ok
 rem  The tiny-model tests (FAMILIES=1) also run tierlm-embed, tierlm-vision and tierlm-dflash-check. Built apart: if
 rem  one of them fails to build, only its tests fail (families.py says "not built"), not the gate.
 if "%FAMILIES%"=="1" cmake --build "%BUILD_DIR%" --target tierlm-embed tierlm-vision tierlm-dflash-check >>"%LOG%" 2>&1
