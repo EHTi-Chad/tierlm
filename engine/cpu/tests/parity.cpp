@@ -394,12 +394,16 @@ static void test_attn(int best, Pool& pool) {
         {"q8_0 softcap 30, hd_v 96", T_Q8_0, 128, 96, 200, 0, 0, 1, true, false, 30},
         {"f16 non-causal (encoder)", T_F16, 64, 64, 77, 0, 0, 4, false, false, 0},
         {"f16 hd256 long 4000", T_F16, 256, 256, 4000, 0, 0, 1, true, false, 0},
+        {"q4_0 full causal hd128", T_Q4_0, 128, 128, 333, 0, 0, 2, true, false, 0},
+        {"q5_0 window 100 + sinks", T_Q5_0, 64, 64, 300, 0, 100, 3, true, true, 0},
+        {"q4_0 ring 128, 4 tokens", T_Q4_0, 64, 64, 400, 128, 128, 4, true, false, 0},
+        {"q5_0 softcap, hd_v 96", T_Q5_0, 128, 96, 150, 0, 0, 1, true, false, 30},
     };
     AttnScratch scr;
     for (const Case& c : cases) {
         const int H = 8, KH = 2, G = H / KH;
         const int slots = c.ring > 0 ? c.ring : c.n_kv;
-        auto rowb = [&](int hd) { return c.type == T_F32 ? 4 * hd : c.type == T_F16 ? 2 * hd : hd / 32 * 34; };
+        auto rowb = [&](int hd) { return (int) kv_head_bytes(c.type, hd); };
         const size_t kh = rowb(c.hk), vh = rowb(c.hv);
         std::vector<uint8_t> K(kh * KH * slots), V(vh * KH * slots);
         std::vector<float> Kf((size_t) slots * KH * c.hk), Vf((size_t) slots * KH * c.hv);
@@ -408,7 +412,10 @@ static void test_attn(int best, Pool& pool) {
             for (auto& v : src) v = nrand();
             if (c.type == T_F32) { memcpy(p, src.data(), 4 * hd); memcpy(f, src.data(), 4 * hd); }
             else if (c.type == T_F16) for (int i = 0; i < hd; ++i) { put16(p + 2 * i, f2h(src[i])); f[i] = h2f(f2h(src[i])); }
-            else for (int b = 0; b < hd / 32; ++b) {
+            else if (c.type != T_Q8_0) {                 // q4_0 / q5_0: the library's writer, read back by deq
+                kv_store(c.type, src.data(), hd, p);
+                for (int i = 0; i < hd; ++i) f[i] = deq(c.type, p + kv_head_bytes(c.type, 32) * (i / 32), i % 32);
+            } else for (int b = 0; b < hd / 32; ++b) {
                 float amax = 0;
                 for (int i = 0; i < 32; ++i) amax = std::max(amax, std::fabs(src[32 * b + i]));
                 const uint16_t dh = f2h(amax / 127.f);
@@ -476,6 +483,55 @@ static void test_attn(int best, Pool& pool) {
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+static void test_kv_store() {
+    printf("kv_store: f16 rounding vs the test's own converter; q8_0 / q5_0 / q4_0 within half a step, the formats' rules\n");
+    int bad = 0;
+    for (int i = 0; i < 200000; ++i) {
+        float v = nrand() * std::ldexp(1.0f, (int) (rng() % 40) - 28);
+        if (i % 7 == 0) v = urand(-70000.f, 70000.f);
+        if (f32_to_f16(v) != f2h(v) && std::fabs(v) < 65504.f) ++bad;
+    }
+    verdict("f32_to_f16 == reference (mismatches)", bad, 0);
+    for (int t : {T_Q8_0, T_Q5_0, T_Q4_0}) {
+        const int hd = 256;
+        std::vector<float> x(hd);
+        std::vector<uint8_t> b(kv_head_bytes(t, hd));
+        double worst = 0;
+        for (int rep = 0; rep < 200; ++rep) {
+            for (auto& v : x) v = nrand() * (rep % 3 ? 1.f : 30.f);
+            if (rep == 7) for (auto& v : x) v = 0;
+            kv_store(t, x.data(), hd, b.data());
+            const size_t bb = kv_head_bytes(t, 32);
+            for (int blk = 0; blk < hd / 32; ++blk) {
+                float amax = 0;
+                for (int i = 0; i < 32; ++i) amax = std::max(amax, std::fabs(x[32 * blk + i]));
+                const float step = amax / (t == T_Q8_0 ? 127.f : t == T_Q5_0 ? 16.f : 8.f);
+                for (int i = 0; i < 32; ++i) {
+                    const float r = deq(t, b.data() + bb * blk, i);
+                    // half a step, plus the stored scale's f16 rounding (code up to 16 x 2^-11 relative); q4_0 / q5_0's
+                    // top code is clipped (the positive end has one code less): a full step there
+                    const double lim = step * (t == T_Q8_0 ? 0.5 : 1.0) + amax * 1e-2 + 1e-30;
+                    worst = std::max(worst, std::fabs(r - x[32 * blk + i]) / lim);
+                }
+            }
+        }
+        char name[64];
+        snprintf(name, sizeof name, "kv_store %s (error / bound)", type_info(t).name);
+        verdict(name, worst, 1.0);
+    }
+    // the formats' rules on a hand block: q4_0 picks the signed extreme, d = max / -8
+    {
+        float x[32];
+        for (int i = 0; i < 32; ++i) x[i] = (float) (i - 12) * 0.5f;   // -6 .. 9.5: the extreme is +9.5
+        uint8_t b[18];
+        kv_store(T_Q4_0, x, 32, b);
+        const float d = h2f(rd16(b));
+        double e = std::fabs(d - 9.5f / -8.0f) + std::fabs(deq(T_Q4_0, b, 31) - 9.5f);
+        verdict("q4_0 hand block (d = max / -8, max exact)", e, 1e-3);
+    }
+}
+
 int main(int argc, char** argv) {
     const int best = cpu_best_level();
     printf("CPU: best level %s, used %s\n", level_name(best), level_name(cpu_level()));
@@ -485,6 +541,7 @@ int main(int argc, char** argv) {
     test_gemv(best, pool);
     test_experts(best, pool);
     test_attn(best, pool);
+    test_kv_store();
     printf(g_fail ? "PARITY FAIL: %d checks\n" : "PARITY PASS\n", g_fail);
     return g_fail ? 1 : 0;
 }

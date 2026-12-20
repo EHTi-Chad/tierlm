@@ -146,7 +146,7 @@ void mailbox_job(Pool& pool, Mailbox* mb, const ExpertLayerCpu& L, const int32_t
 
 // ---- attention over context memory in RAM -------------------------------------------------------------------------
 struct KvCache {
-    int type = 1;                   // tlm::T_F16, T_Q8_0 or T_F32 (same for k and v)
+    int type = 1;                   // tlm::T_F16, T_Q8_0, T_Q5_0, T_Q4_0 or T_F32 (same for k and v)
     const uint8_t* k = nullptr;     // position slot s, kv head h: k + s * k_row + h * k_head (bytes)
     const uint8_t* v = nullptr;
     size_t k_row = 0, k_head = 0, v_row = 0, v_head = 0;
@@ -163,10 +163,20 @@ struct AttnParams {
     const float* sinks = nullptr;   // [n_head] or null: one extra logit per head in the softmax's sum, no value
 };
 
-// q: [n_tok][n_head][hd_k] f32, qpos[t] = token t's position; out: [n_tok][n_head][hd_v].
-struct AttnScratch { std::vector<float> part, work; };
+// q: [n_tok][n_head][hd_k] f32 (token t at q + t * q_stride; 0: n_head * hd_k), qpos[t] = token t's position;
+// out: [n_tok][n_head][hd_v] (token t at out + t * out_stride; 0: n_head * hd_v).
+struct AttnScratch { std::vector<float> part, work, qs; std::vector<int> lo, hi; };
 void attention(Pool& pool, const AttnParams& p, const KvCache& kv, int n_tok, const float* q, const int32_t* qpos,
-               float* out, AttnScratch& s, int level = -1);
+               float* out, AttnScratch& s, int level = -1, size_t q_stride = 0, size_t out_stride = 0);
+
+// Context-memory rows: the types a cache in RAM may hold, the bytes of one head of hd numbers, and the writer (the
+// formats' own rounding: f16 to nearest even; q8_0 d = max|x| / 127, codes rounded half away from zero; q4_0 / q5_0
+// d = (the number of largest magnitude) / -8 or / -16, codes truncated after + 8.5 or + 16.5, as every GGUF engine
+// writes them, so a cache written here reads the same on the card and back). hd: a multiple of 32 for the block types.
+bool kv_type_ok(int type);
+size_t kv_head_bytes(int type, int hd);
+void kv_store(int type, const float* x, int hd, uint8_t* dst);
+uint16_t f32_to_f16(float f);
 
 // ---- internal tables (one per level) --------------------------------------------------------------------------------
 constexpr int kAttnStep = 32;       // positions an attention tile scores at a time

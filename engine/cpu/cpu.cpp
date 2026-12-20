@@ -460,19 +460,95 @@ void mailbox_job(Pool& pool, Mailbox* mb, const ExpertLayerCpu& L, const int32_t
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// context-memory rows
+uint16_t f32_to_f16(float f) {
+    uint32_t x;
+    memcpy(&x, &f, 4);
+    const uint32_t s = (x >> 16) & 0x8000, ax = x & 0x7fffffff;
+    if (ax >= 0x7f800000) return (uint16_t) (s | 0x7c00 | (ax > 0x7f800000 ? 0x200 : 0));   // inf, nan
+    if (ax >= 0x477ff000) return (uint16_t) (s | 0x7c00);                                    // rounds past 65504
+    if (ax < 0x38800000) {                                                                   // half subnormal or 0
+        if (ax < 0x33000000) return (uint16_t) s;
+        const int e = (int) (ax >> 23);
+        const uint32_t m = (ax & 0x7fffff) | 0x800000;
+        const int sh = 126 - e;                                                              // value / 2^-24
+        uint32_t r = m >> sh;
+        const uint32_t rem = m & ((1u << sh) - 1), half = 1u << (sh - 1);
+        if (rem > half || (rem == half && (r & 1))) ++r;
+        return (uint16_t) (s | r);
+    }
+    uint32_t r = ((ax >> 13) - (112u << 10));
+    const uint32_t rem = ax & 0x1fff;
+    if (rem > 0x1000 || (rem == 0x1000 && (r & 1))) ++r;
+    return (uint16_t) (s | r);
+}
+bool kv_type_ok(int t) { return t == T_F32 || t == T_F16 || t == T_Q8_0 || t == T_Q5_0 || t == T_Q4_0; }
+size_t kv_head_bytes(int t, int hd) {
+    switch (t) {
+        case T_F32: return 4 * (size_t) hd;
+        case T_F16: return 2 * (size_t) hd;
+        case T_Q8_0: return (size_t) hd / 32 * 34;
+        case T_Q5_0: return (size_t) hd / 32 * 22;
+        case T_Q4_0: return (size_t) hd / 32 * 18;
+        default: return 0;
+    }
+}
+static inline void st16(uint8_t* p, uint16_t v) { p[0] = (uint8_t) v; p[1] = (uint8_t) (v >> 8); }
+void kv_store(int t, const float* x, int hd, uint8_t* dst) {
+    if (t == T_F32) { memcpy(dst, x, sizeof(float) * hd); return; }
+    if (t == T_F16) { for (int i = 0; i < hd; ++i) st16(dst + 2 * i, f32_to_f16(x[i])); return; }
+    for (int b = 0; b < hd / 32; ++b) {
+        const float* xb = x + 32 * b;
+        if (t == T_Q8_0) {
+            uint8_t* o = dst + 34 * b;
+            float amax = 0;
+            for (int i = 0; i < 32; ++i) amax = std::max(amax, std::fabs(xb[i]));
+            const float d = amax / 127.0f, id = d != 0 ? 1.0f / d : 0.0f;
+            st16(o, f32_to_f16(d));
+            for (int i = 0; i < 32; ++i) o[2 + i] = (uint8_t) (int8_t) std::round(xb[i] * id);
+            continue;
+        }
+        float amax = 0, mx = 0;                          // the number of largest magnitude, with its sign
+        for (int i = 0; i < 32; ++i) if (std::fabs(xb[i]) > amax) { amax = std::fabs(xb[i]); mx = xb[i]; }
+        if (t == T_Q4_0) {
+            uint8_t* o = dst + 18 * b;
+            const float d = mx / -8.0f, id = d != 0 ? 1.0f / d : 0.0f;
+            st16(o, f32_to_f16(d));
+            for (int i = 0; i < 16; ++i) {
+                const int a = std::min(15, (int) (xb[i] * id + 8.5f)), c = std::min(15, (int) (xb[i + 16] * id + 8.5f));
+                o[2 + i] = (uint8_t) (a | (c << 4));
+            }
+        } else {                                         // Q5_0
+            uint8_t* o = dst + 22 * b;
+            const float d = mx / -16.0f, id = d != 0 ? 1.0f / d : 0.0f;
+            st16(o, f32_to_f16(d));
+            uint32_t qh = 0;
+            for (int i = 0; i < 16; ++i) {
+                const int a = std::min(31, (int) (xb[i] * id + 16.5f)), c = std::min(31, (int) (xb[i + 16] * id + 16.5f));
+                o[6 + i] = (uint8_t) ((a & 15) | ((c & 15) << 4));
+                qh |= (uint32_t) (a >> 4) << i;
+                qh |= (uint32_t) (c >> 4) << (i + 16);
+            }
+            memcpy(o + 2, &qh, 4);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // attention: tasks = (kv head, run of slots); each gives partial (max, sum, value sums) for the group's queries;
 // then the parts are merged per query (with the head's sink, if any).
 void attention(Pool& pool, const AttnParams& p, const KvCache& kv, int n_tok, const float* q, const int32_t* qpos,
-               float* out, AttnScratch& s, int level) {
+               float* out, AttnScratch& s, int level, size_t q_stride, size_t out_stride) {
     const Kernels& K = kernels(level < 0 ? cpu_level() : level);
     const int G = p.n_head / p.n_kv_head, nq = G * n_tok, hk = p.hd_k, hv = p.hd_v;
     const float scale = p.scale > 0 ? p.scale : 1.0f / std::sqrt((float) hk);
     // positions held and what each query may see
     const int first_held = kv.ring > 0 ? std::max(0, kv.n_kv - kv.ring) : 0;
     int need_lo = kv.n_kv, need_hi = -1;
-    thread_local std::vector<int> lo_tl, hi_tl;   // (the caller's: see gemv)
-    std::vector<int>& lo = lo_tl;
-    std::vector<int>& hi = hi_tl;
+    if (!q_stride) q_stride = (size_t) p.n_head * hk;
+    if (!out_stride) out_stride = (size_t) p.n_head * hv;
+    std::vector<int>& lo = s.lo;
+    std::vector<int>& hi = s.hi;
     lo.resize(nq); hi.resize(nq);
     for (int t = 0; t < n_tok; ++t) {
         int a = first_held, b = kv.n_kv - 1;
@@ -482,12 +558,11 @@ void attention(Pool& pool, const AttnParams& p, const KvCache& kv, int n_tok, co
         if (a <= b) { need_lo = std::min(need_lo, a); need_hi = std::max(need_hi, b); }
     }
     // scaled queries, [n_head][n_tok][hk] so a group's are together
-    thread_local std::vector<float> qs_tl;
-    std::vector<float>& qs = qs_tl;
+    std::vector<float>& qs = s.qs;
     qs.resize((size_t) p.n_head * n_tok * hk);
     for (int t = 0; t < n_tok; ++t)
         for (int h = 0; h < p.n_head; ++h)
-            for (int i = 0; i < hk; ++i) qs[((size_t) h * n_tok + t) * hk + i] = q[((size_t) t * p.n_head + h) * hk + i] * scale;
+            for (int i = 0; i < hk; ++i) qs[((size_t) h * n_tok + t) * hk + i] = q[t * q_stride + (size_t) h * hk + i] * scale;
     // runs of positions, contiguous in slots (a ring wraps once at most)
     struct Seg { int s0, s1, pos0; };
     thread_local std::vector<Seg> segs_tl;
@@ -535,7 +610,7 @@ void attention(Pool& pool, const AttnParams& p, const KvCache& kv, int n_tok, co
             for (int sg = 0; sg < nseg; ++sg) M = std::max(M, s.part[((size_t) (h * nseg + sg) * nq) * per + i]);
             const float sink = p.sinks ? p.sinks[head] : -INFINITY;
             const float Mt = std::max(M, sink);
-            float* o = out + ((size_t) t * p.n_head + head) * hv;
+            float* o = out + t * out_stride + (size_t) head * hv;
             for (int j = 0; j < hv; ++j) o[j] = 0;
             if (Mt == -INFINITY) continue;                       // nothing to see: zeros
             float L = p.sinks ? std::exp(sink - Mt) : 0.0f;

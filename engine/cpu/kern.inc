@@ -702,19 +702,41 @@ static inline const float* kv_row(int type, const uint8_t* p, int hd, float* buf
         for (; i < hd; ++i) buf[i] = hf(rd16(p + 2 * i));
         return buf;
     }
-    for (int b = 0; b < hd / 32; ++b) {                  // Q8_0: blocks of 32 (34 bytes)
-        const uint8_t* blk = p + 34 * b;
+    // block types, 32 numbers a block: Q8_0 (34 bytes), Q4_0 (18), Q5_0 (22). Codes, then d * code.
+    const int bb = type == T_Q4_0 ? 18 : type == T_Q5_0 ? 22 : 34;
+    for (int b = 0; b < hd / 32; ++b) {
+        const uint8_t* blk = p + (size_t) bb * b;
         const float d = hf(rd16(blk));
+        alignas(32) int8_t c4[32];
+        const int8_t* c = (const int8_t*) (blk + 2);
+        if (type != T_Q8_0) {
+#if defined(TLM_K_SCALAR)
+            if (type == T_Q4_0) for (int i = 0; i < 16; ++i) { c4[i] = (int8_t) ((blk[2 + i] & 15) - 8); c4[i + 16] = (int8_t) ((blk[2 + i] >> 4) - 8); }
+            else {
+                const uint32_t qh = rd32(blk + 2);
+                for (int i = 0; i < 16; ++i) {
+                    c4[i] = (int8_t) (((blk[6 + i] & 15) | ((qh >> i & 1) << 4)) - 16);
+                    c4[i + 16] = (int8_t) (((blk[6 + i] >> 4) | ((qh >> (i + 16) & 1) << 4)) - 16);
+                }
+            }
+#else
+            __m256i cv;
+            if (type == T_Q4_0) cv = _mm256_sub_epi8(nib16v(blk + 2), _mm256_set1_epi8(8));
+            else cv = _mm256_sub_epi8(_mm256_or_si256(nib16v(blk + 6), bits32(rd32(blk + 2))), _mm256_set1_epi8(16));
+            _mm256_store_si256((__m256i*) c4, cv);
+#endif
+            c = c4;
+        }
 #if defined(TLM_K_512)
         const __m512 dv = _mm512_set1_ps(d);
         for (int j = 0; j < 32; j += 16)
-            _mm512_storeu_ps(buf + 32 * b + j, _mm512_mul_ps(dv, _mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(_mm_loadu_si128((const __m128i*) (blk + 2 + j))))));
+            _mm512_storeu_ps(buf + 32 * b + j, _mm512_mul_ps(dv, _mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(_mm_loadu_si128((const __m128i*) (c + j))))));
 #elif !defined(TLM_K_SCALAR)
         const __m256 dv = _mm256_set1_ps(d);
         for (int j = 0; j < 32; j += 8)
-            _mm256_storeu_ps(buf + 32 * b + j, _mm256_mul_ps(dv, _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64((const __m128i*) (blk + 2 + j))))));
+            _mm256_storeu_ps(buf + 32 * b + j, _mm256_mul_ps(dv, _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64((const __m128i*) (c + j))))));
 #else
-        for (int j = 0; j < 32; ++j) buf[32 * b + j] = d * (float) (int8_t) blk[2 + j];
+        for (int j = 0; j < 32; ++j) buf[32 * b + j] = d * (float) c[j];
 #endif
     }
     return buf;
