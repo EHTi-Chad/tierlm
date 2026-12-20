@@ -429,6 +429,165 @@ template <class C> static inline void blk_iq4_xs(const uint8_t* b, C& core, int 
 #endif
 
 // ==================================================================================================================
+// the formats read through code tables (CodeTabs, cpu.cpp): every unit is 4 groups of 8 codes, each a uint64 (byte i =
+// code i), signed, then one product per unit as above. UNITC hands the 4 groups to the core.
+#if defined(TLM_K_SCALAR)
+#define UNITC(c0, c1, c2, c3, sl, sh, u) do { const uint64_t cc_[4] = {c0, c1, c2, c3}; int8_t c_[32]; memcpy(c_, cc_, 32); \
+    core.template unit<true, false>(c_, sl, sh, 0, 0, u); } while (0)
+#else
+#define UNITC(c0, c1, c2, c3, sl, sh, u) do { \
+    const __m256i cv_ = _mm256_set_epi64x((long long) (c3), (long long) (c2), (long long) (c1), (long long) (c0)); \
+    core.template unit<true, false>(cv_, sl, sh, 0, 0, u); } while (0)
+#endif
+static const CodeTabs& g_ct = code_tabs();          // (built on first use: a function-local static in cpu.cpp)
+// negate the bytes of g where m is 0xff (g's bytes are never 0 there: the IQ2/IQ3 levels are all >= 1)
+static inline uint64_t neg8(uint64_t g, uint64_t m) { return (g ^ m) + (m & 0x0101010101010101ULL); }
+// add +1 (pos) or -1 to every byte of g, which holds -8, 0 or 8 (no byte crosses into its neighbour)
+static inline uint64_t delta8(uint64_t g, bool neg) {
+    const uint64_t h = 0x8080808080808080ULL, d = neg ? 0xffffffffffffffffULL : 0x0101010101010101ULL;
+    return ((g & ~h) + (d & ~h)) ^ ((g ^ d) & h);
+}
+
+template <class C> static inline void blk_iq2_xxs(const uint8_t* b, C& core, int u0) {
+    const float d = hf(rd16(b)) * 0.25f;
+    for (int ib = 0; ib < 8; ++ib) {
+        const uint8_t* q = b + 2 + 8 * ib;
+        const uint32_t a1 = rd32(q + 4);
+        const float db = d * (0.5f + (float) (a1 >> 28));
+        UNITC(neg8(g_ct.g2xxs[q[0]], g_ct.sign7[a1 & 127]), neg8(g_ct.g2xxs[q[1]], g_ct.sign7[(a1 >> 7) & 127]),
+              neg8(g_ct.g2xxs[q[2]], g_ct.sign7[(a1 >> 14) & 127]), neg8(g_ct.g2xxs[q[3]], g_ct.sign7[(a1 >> 21) & 127]), db, db, u0 + ib);
+    }
+}
+template <class C> static inline void blk_iq2_xs(const uint8_t* b, C& core, int u0) {
+    const float d = hf(rd16(b)) * 0.25f;
+    for (int u = 0; u < 8; ++u) {
+        uint64_t c[4];
+        for (int k = 0; k < 4; ++k) { const uint16_t q = rd16(b + 2 + 8 * u + 2 * k); c[k] = neg8(g_ct.g2xs[q & 511], g_ct.sign7[q >> 9]); }
+        const int s = b[66 + u];
+        UNITC(c[0], c[1], c[2], c[3], d * (0.5f + (float) (s & 15)), d * (0.5f + (float) (s >> 4)), u0 + u);
+    }
+}
+template <class C> static inline void blk_iq2_s(const uint8_t* b, C& core, int u0) {
+    const float d = hf(rd16(b)) * 0.25f;
+    for (int u = 0; u < 8; ++u) {
+        uint64_t c[4];
+        const int qh = b[66 + u];
+        for (int k = 0; k < 4; ++k) {
+            const int g = 4 * u + k;
+            c[k] = neg8(g_ct.g2s[b[2 + g] | (((qh >> (2 * k)) & 3) << 8)], g_ct.sign8[b[34 + g]]);
+        }
+        const int s = b[74 + u];
+        UNITC(c[0], c[1], c[2], c[3], d * (0.5f + (float) (s & 15)), d * (0.5f + (float) (s >> 4)), u0 + u);
+    }
+}
+template <class C> static inline void blk_iq3_xxs(const uint8_t* b, C& core, int u0) {
+    const float d = hf(rd16(b)) * 0.5f;
+    for (int ib = 0; ib < 8; ++ib) {
+        const uint32_t a1 = rd32(b + 66 + 4 * ib);
+        const uint8_t* q = b + 2 + 8 * ib;
+        uint64_t c[4];
+        for (int k = 0; k < 4; ++k)
+            c[k] = neg8((uint64_t) g_ct.g3xxs[q[2 * k]] | (uint64_t) g_ct.g3xxs[q[2 * k + 1]] << 32, g_ct.sign7[(a1 >> (7 * k)) & 127]);
+        const float db = d * (0.5f + (float) (a1 >> 28));
+        UNITC(c[0], c[1], c[2], c[3], db, db, u0 + ib);
+    }
+}
+template <class C> static inline void blk_iq3_s(const uint8_t* b, C& core, int u0) {
+    const float d = hf(rd16(b));
+    for (int u = 0; u < 8; ++u) {
+        const int qh = b[66 + u];
+        uint64_t c[4];
+        for (int k = 0; k < 4; ++k) {
+            const int g = 4 * u + k;
+            const int r0 = b[2 + 2 * g] | (((qh >> (2 * k)) & 1) << 8), r1 = b[3 + 2 * g] | (((qh >> (2 * k + 1)) & 1) << 8);
+            c[k] = neg8((uint64_t) g_ct.g3s[r0] | (uint64_t) g_ct.g3s[r1] << 32, g_ct.sign8[b[74 + g]]);
+        }
+        const float db = d * (float) (1 + 2 * ((b[106 + u / 2] >> (4 * (u & 1))) & 15));
+        UNITC(c[0], c[1], c[2], c[3], db, db, u0 + u);
+    }
+}
+// IQ1: value = dl * (level + delta), delta = +-1/8 per 32 (IQ1_S) or per 8 (IQ1_M): codes 8 level +- 1, scale dl / 8
+template <class C> static inline void blk_iq1_s(const uint8_t* b, C& core, int u0) {
+    const float d = hf(rd16(b)) * 0.125f;
+    for (int ib = 0; ib < 8; ++ib) {
+        const uint16_t qh = rd16(b + 34 + 2 * ib);
+        const bool neg = qh & 0x8000;
+        uint64_t c[4];
+        for (int k = 0; k < 4; ++k) c[k] = delta8(g_ct.g1s8[b[2 + 4 * ib + k] | (((qh >> (3 * k)) & 7) << 8)], neg);
+        const float dl = d * (float) (2 * ((qh >> 12) & 7) + 1);
+        UNITC(c[0], c[1], c[2], c[3], dl, dl, u0 + ib);
+    }
+}
+template <class C> static inline void blk_iq1_m(const uint8_t* b, C& core, int u0) {
+    const uint16_t s0 = rd16(b + 48), s1 = rd16(b + 50), s2 = rd16(b + 52), s3 = rd16(b + 54);
+    const float d = hf((uint16_t) ((s0 >> 12) | ((s1 >> 12) << 4) | ((s2 >> 12) << 8) | ((s3 >> 12) << 12))) * 0.125f;
+    for (int u = 0; u < 8; ++u) {
+        uint64_t c[4];
+        for (int k = 0; k < 4; ++k) {
+            const int g = 4 * u + k;
+            const int qh = (b[32 + g / 2] >> (4 * (g & 1))) & 15;
+            c[k] = delta8(g_ct.g1s8[b[g] | ((qh & 7) << 8)], qh & 8);
+        }
+        const uint16_t sw = rd16(b + 48 + 2 * (u / 2));
+        const int k0 = 2 * u;
+        const float sl = d * (float) (2 * ((sw >> (3 * (k0 % 4))) & 7) + 1), sh = d * (float) (2 * ((sw >> (3 * ((k0 + 1) % 4))) & 7) + 1);
+        UNITC(c[0], c[1], c[2], c[3], sl, sh, u0 + u);
+    }
+}
+// ternary and 1-/2-bit formats: one scale a block
+template <class C> static inline void blk_tq1_0(const uint8_t* b, C& core, int u0) {
+    const float d = hf(rd16(b + 52));
+    for (int u = 0; u < 8; ++u) {
+        int8_t c8[32];
+        if (u < 5) for (int j = 0; j < 32; ++j) c8[j] = g_ct.tq1[u][b[j]];
+        else if (u < 7) for (int j = 0; j < 32; ++j) c8[j] = g_ct.tq1[2 * (u - 5) + j / 16][b[32 + j % 16]];
+        else {
+            for (int j = 0; j < 16; ++j) c8[j] = g_ct.tq1[4][b[32 + j]];
+            for (int j = 16; j < 32; ++j) c8[j] = g_ct.tq1[(j - 16) / 4][b[48 + (j - 16) % 4]];
+        }
+        uint64_t c[4];
+        memcpy(c, c8, 32);
+        UNITC(c[0], c[1], c[2], c[3], d, d, u0 + u);
+    }
+}
+template <class C> static inline void blk_tq2_0(const uint8_t* b, C& core, int u0) {
+    const float d = hf(rd16(b + 64));
+#if defined(TLM_K_SCALAR)
+    for (int u = 0; u < 8; ++u) {
+        const uint8_t* x = b + 32 * (u / 4);
+        int8_t c[32];
+        for (int j = 0; j < 32; ++j) c[j] = (int8_t) (((x[j] >> (2 * (u % 4))) & 3) - 1);
+        UNIT(true, false, d, d, 0, 0, u0 + u);
+    }
+#else
+    const __m256i m3 = _mm256_set1_epi8(3), one = _mm256_set1_epi8(1);
+    for (int h = 0; h < 2; ++h) {
+        __m256i x = _mm256_loadu_si256((const __m256i*) (b + 32 * h));
+        for (int s = 0; s < 4; ++s) {
+            const __m256i cv = _mm256_sub_epi8(_mm256_and_si256(x, m3), one);
+            UNIT(true, false, d, d, 0, 0, u0 + 4 * h + s);
+            x = _mm256_srli_epi16(x, 2);
+        }
+    }
+#endif
+}
+template <class C> static inline void blk_q1_0(const uint8_t* b, C& core, int u0) {
+    const float d = hf(rd16(b));
+    for (int u = 0; u < 4; ++u) {
+        const uint8_t* q = b + 2 + 4 * u;
+        UNITC(g_ct.q1[q[0]], g_ct.q1[q[1]], g_ct.q1[q[2]], g_ct.q1[q[3]], d, d, u0 + u);
+    }
+}
+template <class C> static inline void blk_q2_0(const uint8_t* b, C& core, int u0) {
+    const float d = hf(rd16(b));
+    for (int u = 0; u < 2; ++u) {
+        const uint8_t* q = b + 2 + 8 * u;
+        auto p = [&](int k) { return (uint64_t) g_ct.q2[q[2 * k]] | (uint64_t) g_ct.q2[q[2 * k + 1]] << 32; };
+        UNITC(p(0), p(1), p(2), p(3), d, d, u0 + u);
+    }
+}
+
+// ==================================================================================================================
 // rows
 template <int T, void (*BLK)(const uint8_t*, Core<T>&, int)>
 static void rows_blk_t(int blk, int bytes, const uint8_t* w, size_t rs, int nrows, int n, const ActRow* a, float* const* out) {
@@ -497,6 +656,9 @@ static void rows_t(int type, const uint8_t* w, size_t rs, int nrows, int n, cons
         B(T_Q4_0, blk_q4_0) B(T_Q4_1, blk_q4_1) B(T_Q5_0, blk_q5_0) B(T_Q5_1, blk_q5_1) B(T_Q8_0, blk_q8_0)
         B(T_Q2_K, blk_q2_k) B(T_Q3_K, blk_q3_k) B(T_Q4_K, blk_q4_k) B(T_Q5_K, blk_q5_k) B(T_Q6_K, blk_q6_k)
         B(T_IQ4_NL, blk_iq4_nl) B(T_IQ4_XS, blk_iq4_xs) B(T_MXFP4, blk_mxfp4) B(T_NVFP4, blk_nvfp4)
+        B(T_IQ2_XXS, blk_iq2_xxs) B(T_IQ2_XS, blk_iq2_xs) B(T_IQ2_S, blk_iq2_s) B(T_IQ3_XXS, blk_iq3_xxs)
+        B(T_IQ3_S, blk_iq3_s) B(T_IQ1_S, blk_iq1_s) B(T_IQ1_M, blk_iq1_m) B(T_TQ1_0, blk_tq1_0) B(T_TQ2_0, blk_tq2_0)
+        B(T_Q1_0, blk_q1_0) B(T_Q2_0, blk_q2_0)
 #undef B
         case T_F32: case T_F16: case T_BF16: case T_F8_E4M3: rows_float_t<T>(type, w, rs, nrows, n, a, out); return;
         default: return;
@@ -507,6 +669,8 @@ static bool k_type_ok(int type) {
     switch (type) {
         case T_Q4_0: case T_Q4_1: case T_Q5_0: case T_Q5_1: case T_Q8_0: case T_Q2_K: case T_Q3_K: case T_Q4_K:
         case T_Q5_K: case T_Q6_K: case T_IQ4_NL: case T_IQ4_XS: case T_MXFP4: case T_NVFP4:
+        case T_IQ2_XXS: case T_IQ2_XS: case T_IQ2_S: case T_IQ3_XXS: case T_IQ3_S: case T_IQ1_S: case T_IQ1_M:
+        case T_TQ1_0: case T_TQ2_0: case T_Q1_0: case T_Q2_0:
         case T_F32: case T_F16: case T_BF16: case T_F8_E4M3: return true;
         default: return false;
     }

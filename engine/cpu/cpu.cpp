@@ -111,6 +111,42 @@ const Kernels& kernels(int level) {
     return k_scalar::table();
 }
 
+const CodeTabs& code_tabs() {
+    static const CodeTabs* t = [] {
+        CodeTabs* c = new CodeTabs();
+        auto row8 = [](int g, int r, int mul, int add) {
+            uint64_t v = 0;
+            for (int i = 0; i < 8; ++i) v |= (uint64_t) (uint8_t) (int8_t) (mul * grid_value(g, r, i) + add) << (8 * i);
+            return v;
+        };
+        auto row4 = [](int g, int r) {
+            uint32_t v = 0;
+            for (int i = 0; i < 4; ++i) v |= (uint32_t) (uint8_t) grid_value(g, r, i) << (8 * i);
+            return v;
+        };
+        for (int r = 0; r < 256; ++r) c->g2xxs[r] = row8(G_IQ2XXS, r, 1, 0);
+        for (int r = 0; r < 512; ++r) c->g2xs[r] = row8(G_IQ2XS, r, 1, 0);
+        for (int r = 0; r < 1024; ++r) c->g2s[r] = row8(G_IQ2S, r, 1, 0);
+        for (int r = 0; r < 2048; ++r) c->g1s8[r] = row8(G_IQ1S, r, 8, 0);
+        for (int r = 0; r < 256; ++r) c->g3xxs[r] = row4(G_IQ3XXS, r);
+        for (int r = 0; r < 512; ++r) c->g3s[r] = row4(G_IQ3S, r);
+        auto mask = [](int bits) { uint64_t m = 0; for (int i = 0; i < 8; ++i) if (bits >> i & 1) m |= (uint64_t) 0xff << (8 * i); return m; };
+        for (int i = 0; i < 128; ++i) c->sign7[i] = mask(sign7(i));
+        for (int i = 0; i < 256; ++i) c->sign8[i] = mask(i);
+        for (int b = 0; b < 256; ++b) {
+            uint64_t q = 0;
+            for (int i = 0; i < 8; ++i) q |= (uint64_t) (uint8_t) (int8_t) (b >> i & 1 ? 1 : -1) << (8 * i);
+            c->q1[b] = q;
+            uint32_t q2 = 0;
+            for (int i = 0; i < 4; ++i) q2 |= (uint32_t) (uint8_t) (int8_t) (((b >> (2 * i)) & 3) - 1) << (8 * i);
+            c->q2[b] = q2;
+            for (int n = 0; n < 5; ++n) c->tq1[n][b] = (int8_t) tq1_trit((uint8_t) b, n);
+        }
+        return c;
+    }();
+    return *t;
+}
+
 bool type_ok(int type) { return k_scalar::table().type_ok(type); }
 void rows(int type, const uint8_t* w, size_t rs, int nrows, int n, const ActRow* a, int ntok, float* const* out) {
     kernels(cpu_level()).rows(type, w, rs, nrows, n, a, ntok, out);

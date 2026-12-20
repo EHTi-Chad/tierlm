@@ -188,6 +188,21 @@ struct AttnTile {                   // one kv head, a run of slots, the queries 
 inline size_t attn_scratch_floats(int nq, int hk, int hv) {
     return (size_t) nq * kAttnStep + (size_t) kAttnStep * ((hk + 15) / 16 * 16 + (hv + 15) / 16 * 16) + 64;
 }
+// Code tables for the IQ1/IQ2/IQ3, ternary and 1-/2-bit formats, built once from engine/quant.h's code books and shared by
+// every level (data only). A "row" packs 8 codes into a uint64 (byte i = code i) or 4 into a uint32, so a level's
+// decoder takes a group of 8 numbers with one or two loads.
+struct CodeTabs {
+    uint64_t g2xxs[256], g2xs[512], g2s[1024];     // IQ2 rows: levels 8 / 25 / 43
+    uint64_t g1s8[2048];                           // IQ1 rows times 8: -8 / 0 / 8 (the delta adds -1 or +1 to each)
+    uint32_t g3xxs[256], g3s[512];                 // IQ3 rows: 4 codes each
+    uint64_t sign7[128];                           // 7 sign bits + parity -> 0xff in the bytes to negate
+    uint64_t sign8[256];                           // a plain sign byte -> the same mask
+    uint64_t q1[256];                              // Q1_0: a byte -> 8 codes of +-1
+    uint32_t q2[256];                              // Q2_0: a byte -> 4 codes of -1..2
+    int8_t tq1[5][256];                            // TQ1_0: trit n of a base-3 byte, -1..1
+};
+const CodeTabs& code_tabs();
+
 struct Kernels {
     void (*rows)(int type, const uint8_t* w, size_t rs, int nrows, int n, const ActRow* a, int ntok, float* const* out);
     bool (*type_ok)(int type);

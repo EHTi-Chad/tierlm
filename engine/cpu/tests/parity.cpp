@@ -71,6 +71,15 @@ static void random_row(int t, int n, uint8_t* out) {
             case T_Q3_K: put16(p + 108, hs(0.001f, 0.01f)); break;
             case T_MXFP4: p[0] = (uint8_t) (118 + rng() % 12); break;
             case T_NVFP4: for (int s = 0; s < 4; ++s) p[s] = (uint8_t) (0x18 + rng() % 0x40); break;
+            case T_IQ2_XXS: case T_IQ2_XS: case T_IQ2_S: case T_IQ3_XXS: case T_IQ3_S: case T_IQ1_S: case T_Q1_0: case T_Q2_0:
+                put16(p, hs(0.0005f, 0.005f)); break;
+            case T_TQ1_0: put16(p + 52, hs(0.001f, 0.02f)); break;
+            case T_TQ2_0: put16(p + 64, hs(0.001f, 0.02f)); break;
+            case T_IQ1_M: {                             // d lives in the top nibbles of the 4 scale words
+                const uint16_t h = hs(0.0005f, 0.005f);
+                for (int k = 0; k < 4; ++k) p[48 + 2 * k + 1] = (uint8_t) ((p[48 + 2 * k + 1] & 0x0f) | (((h >> (4 * k)) & 15) << 4));
+                break;
+            }
             default: break;
         }
     }
@@ -91,7 +100,9 @@ static void verdict(const char* what, double err, double lim, const std::string&
 }
 
 static const int kTypes[] = {T_Q4_0, T_Q4_1, T_Q5_0, T_Q5_1, T_Q8_0, T_Q2_K, T_Q3_K, T_Q4_K, T_Q5_K, T_Q6_K,
-                             T_IQ4_NL, T_IQ4_XS, T_MXFP4, T_NVFP4, T_BF16, T_F16, T_F32, T_F8_E4M3};
+                             T_IQ4_NL, T_IQ4_XS, T_MXFP4, T_NVFP4, T_BF16, T_F16, T_F32, T_F8_E4M3,
+                             T_IQ2_XXS, T_IQ2_XS, T_IQ2_S, T_IQ3_XXS, T_IQ3_S, T_IQ1_S, T_IQ1_M, T_TQ1_0, T_TQ2_0,
+                             T_Q1_0, T_Q2_0};
 
 // ---------------------------------------------------------------------------------------------------------------
 static void test_rows(int best) {
