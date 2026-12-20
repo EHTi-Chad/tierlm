@@ -813,6 +813,7 @@ struct Model::LoadState {
     void sec_alloc();      // buffers: VRAM, pinned RAM, CPU repack, SSD files, cold experts mapped in place
     void sec_read();       // read every tensor from the file(s) into place
     void sec_rearrange();  // MLA rearrangement
+    void sec_bind();       // bind global tensors and every layer; MTP block; loops
     void run();          // the rest of load_once, not yet split into sections
 };
 
@@ -827,6 +828,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     st.sec_alloc();
     st.sec_read();
     st.sec_rearrange();
+    st.sec_bind();
     st.run();
     return std::move(st.m);
 }
@@ -3047,7 +3049,8 @@ void Model::LoadState::sec_rearrange() {
     }
 }
 
-void Model::LoadState::run() {
+// ---- bind global tensors and every layer; MTP block; loops ----
+void Model::LoadState::sec_bind() {
     g_owner.reset(); g = nullptr;                                 // (the settings are all read)
 
     auto T = [&](const std::string& name, bool required = true) -> ggml_tensor* {
@@ -3693,6 +3696,9 @@ void Model::LoadState::run() {
                 m->loop_slots_.push_back(S);
             }
     }
+}
+
+void Model::LoadState::run() {
 
     // ---- KV cache on the same device, in f16: half the size and memory traffic of f32 ----
     n_seq = std::max(1, opt.parallel);
