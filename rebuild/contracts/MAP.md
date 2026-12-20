@@ -5,6 +5,19 @@ Agent B, compartment 1. Read from the code on branch `rebuild` (origin/engine 5b
 not checked out in this repo). Line ranges come from `tools/cxx_index.py` (a brace counter, not a parser: ranges are
 right for tierlm's style, re-run it when lines move).
 
+
+**After S0/S1 (wave 2):** line numbers below are src/model.cpp and src/model.h **at c9dff09**. src/model.cpp is now
+src/model/*.cpp: load.cpp (35, 41-3825), state.cpp (3826-4403), attn.cpp (4404-4923), ffn.cpp (4924-5490),
+build.cpp (5491-6337), dsv4.cpp (6343-6377, 6692-7002), ink.cpp (6378-6691), mtp.cpp (6338-6342, 7003-7242),
+stream.cpp (7243-7535), kv.cpp (7556-7977), step.cpp (7536-7555, 7978-8720), live.cpp (8721-8974), internal.h
+(36-40, 51 and declarations). src/model.h: Hparams (51-240) is src/model/hparams.h; LoadOptions, EvalStats,
+Placement (242-318, 323-364) are src/model_api.h; Model's private section is src/model/{build 583-666, experts
+667-746, room 752-776, layer 777-896, load 897-962, qsa 976-989, homes 990-1018, step 1019-1048, drafting
+1049-1102, engine 1103-1139, state 1140-1198}.inc. Contract names renamed in v2: WeightRef -> MatView, GgufModel ->
+GgufIndex, kMaxWindow -> kWidestWindow, ExpertLayer -> ExpertBank. Today's CPU paths (split mode "layers",
+TIERLM_KV_RAM) map to cpu.h's LayerHome::Cpu and LayerHome::GpuCpuAttn; the `device=cpu` mode has no new-engine
+counterpart (dropped).
+
 ## Legend
 
 **Layer** (PLAN.md architecture):

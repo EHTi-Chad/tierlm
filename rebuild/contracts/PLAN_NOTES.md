@@ -17,7 +17,7 @@ decision from Chad.
    tq8, CPU kernel exports, the token engine. Anyone using the doc as the removal inventory misses a third of it.
    GGML_DEPENDENCIES.md uses the fork itself.
 
-3. **Decision: what runs on the CPU without ggml.** Today ggml-cpu runs (a) RAM experts (the worker borrows ggml-cpu's
+3. **(Decided Dec 19: (a)-(c) kept with tierlm's own CPU kernels, (d) dropped; contracts v2 cpu.h/relay.h.) Decision: what runs on the CPU without ggml.** Today ggml-cpu runs (a) RAM experts (the worker borrows ggml-cpu's
    per-type dot products), (b) whole layers placed in RAM (split mode "layers": dense models bigger than VRAM, e.g.
    README's "24 GB card, Llama 3.3 70B at 6 bits"), (c) attention over context memory in RAM (`TIERLM_KV_RAM`), (d)
    `device=cpu` (no GPU at all). Rule 3 removes ggml; rules 4 and 6 keep every family and never let a yardstick get
@@ -26,7 +26,7 @@ decision from Chad.
    card for every step (likely slower than the CPU for dense decode: PCIe ~25-50 GB/s against DDR5 ~70-90 GB/s); or
    keep ggml's CPU backend for (b)-(d) only; or drop (b)-(d) with a note in the release.
 
-4. **Decision: cards and setups the new engine won't cover.** Rule 2 lists sm_75-sm_120 and gfx1100-1102/1200-1201
+4. **(Decided Dec 19: Vulkan, pre-RTX 20 and RDNA2 out of scope; no compatibility release; multi-GPU in a later phase.) Decision: cards and setups the new engine won't cover.** Rule 2 lists sm_75-sm_120 and gfx1100-1102/1200-1201
    with no Vulkan. Today tierlm also runs on Vulkan (Intel Arc and iGPUs, NVIDIA cards older than Turing, any AMD card),
    on ROCm for RDNA2 (RX 6000: BUILD.md says the ROCm build carries RDNA2 code), and on several GPUs at once as extra
    VRAM tiers (ARCHITECTURE "Several GPUs"). When ggml is removed (rule 3) those users lose tierlm. Either keep the
