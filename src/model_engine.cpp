@@ -37,6 +37,7 @@ void Model::engine_free() {
     if (tlm_ && tlm_free_) tlm_free_(tlm_);
     tlm_ = nullptr;
     tlm_tried_ = false;
+    tlm_window_ = nullptr; tlm_accept_ = nullptr; tlm_pending_n_ = 0;
     tlm_bk_ok_ = false;
 }
 
@@ -74,6 +75,9 @@ tlm::q4x::Mixer q4mix(const ggml_tlm_mixer& x) {
     tlm::q4x::Mixer o; o.norm = x.norm; o.di = q4m(x.di); o.down = q4m(x.down); o.inj = q4m(x.inj); o.up = q4m(x.up); return o;
 }
 struct Q4xBox { std::unique_ptr<tlm::q4x::Engine> e; std::string err; };
+// (set by engine_make just before tlm_create_: the drafter inputs the engine writes every step)
+bool q4x_want_hidden = false;
+std::vector<int> q4x_tap_layers;
 void* q4x_create(int dev, const void* gm, char* err, size_t err_len) {
     const ggml_tlm_model& g = *(const ggml_tlm_model*)gm;
     tlm::q4x::Model m;
@@ -115,6 +119,8 @@ void* q4x_create(int dev, const void* gm, char* err, size_t err_len) {
     o.pdl = !env_off("TIERLM_ENGINE_PDL");
     o.trace = std::getenv("TIERLM_ENGINE_TRACE") != nullptr;
     o.graph_hash = std::getenv("TIERLM_GRAPH_HASH") && std::strcmp(std::getenv("TIERLM_GRAPH_HASH"), "0") != 0;
+    o.want_hidden = q4x_want_hidden;
+    o.tap_layers = q4x_tap_layers;
     std::string why;
     tlm::q4x::Engine* e = tlm::q4x::Engine::create(m, o, why);
     if (!e) { if (err && err_len) std::snprintf(err, err_len, "%s", why.c_str()); return nullptr; }
@@ -126,6 +132,12 @@ int q4x_step(void* p, const float* embd, const float* ple, int pos, float* logit
     auto* b = (Q4xBox*)p;
     return b->e->step(1, pos, embd, nullptr, ple, false, logits, idx);
 }
+float* q4x_hidden_out = nullptr;                 // (set by engine_window around tlm_window_: where hidden / taps go)
+float* q4x_taps_out = nullptr;
+int q4x_window(void* p, int n, const float* embd, const float* ple, int pos, int undo, float* logits, float* idx) {
+    return ((Q4xBox*)p)->e->step(n, pos, embd, nullptr, ple, undo != 0, logits, idx, q4x_hidden_out, q4x_taps_out);
+}
+int q4x_accept(void* p, int n_keep) { return ((Q4xBox*)p)->e->accept(n_keep); }
 const char* q4x_error(void* p) { return ((Q4xBox*)p)->e->error().c_str(); }
 void q4x_free(void* p) { delete (Q4xBox*)p; }
 #endif
@@ -143,9 +155,16 @@ bool Model::engine_make() {
         return false;
     };
     if (hp.arch != "qwen4exp" || !hp.hc) return no("only Qwen4-35B-A3B's family so far");
+#if defined(TIERLM_Q4X_EMU)                      // (tests: the engine's kernels on the host emulator, weights in RAM)
+    const bool emu = engine_v2();
+#else
+    const bool emu = false;
+#endif
+    if (!emu) {
     if (gpus_.size() != 1) return no("more than one GPU");
     const char* bn = ggml_backend_name(gpus_[0]);
     if (!cuda_like(bn)) return no(std::string("not a CUDA or ROCm card (") + bn + ")");
+    }
     if (!live_.empty() || hot_only_) return no("experts in RAM");
     if (kv_t_ != GGML_TYPE_F16) return no("a context memory other than 16-bit");
     if (kv_stream_ || swa_R_ || n_seq_max() != 1) return no("this context memory layout");
@@ -153,7 +172,7 @@ bool Model::engine_make() {
     if (hp.mla || hp.mamba || hp.nemochonk || hp.dsv4 || hp.ink || hp.mhc) return no("this architecture");
 #if defined(TIERLM_Q4X_ENGINE)
     const bool v2 = engine_v2();
-    if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; } else
+    if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; tlm_window_ = q4x_window; tlm_accept_ = q4x_accept; } else
 #endif
     {
     ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(gpus_[0]));
@@ -185,7 +204,7 @@ bool Model::engine_make() {
     // every tensor the engine reads must be in the card's memory
     std::string where;
     auto need = [&](const ggml_tensor* t, const char* what) {
-        if (t && !on_card(t) && where.empty()) where = what;
+        if (t && !emu && !on_card(t) && where.empty()) where = what;
         return t;
     };
     for (int i = 0; i < hp.n_layer; ++i) {
@@ -210,7 +229,7 @@ bool Model::engine_make() {
             l.conv_w = f32p(need(y.ssm_conv1d, "DeltaNet")); l.dt = f32p(need(y.ssm_dt, "DeltaNet")); l.a = f32p(need(y.ssm_a, "DeltaNet"));
             l.ssm_norm = f32p(need(y.ssm_norm, "DeltaNet"));
             ggml_tensor *cs = y.conv_states[0], *ss = y.ssm_states[0];
-            if (!cs || !ss || cs->type != GGML_TYPE_F32 || ss->type != GGML_TYPE_F32 || !on_card(cs) || !on_card(ss)) return no("DeltaNet memories not on the card");
+            if (!cs || !ss || cs->type != GGML_TYPE_F32 || ss->type != GGML_TYPE_F32 || (!emu && !on_card(cs)) || (!emu && !on_card(ss))) return no("DeltaNet memories not on the card");
             l.conv_state = (float*)cs->data; l.ssm_state = (float*)ss->data;
             if (y.ssm_conv_b || y.ssm_in || y.ssm_ba) return no("this DeltaNet variant");
         } else {
@@ -218,12 +237,12 @@ bool Model::engine_make() {
             if (!hp.gated_attn || y.bq || y.attn_post_norm || y.sinks) return no("this attention variant");
             l.wq = mat(need(y.wq, "attention")); l.wk = mat(need(y.wk, "attention")); l.wv = mat(need(y.wv, "attention")); l.wo = mat(need(y.wo, "attention"));
             l.q_norm = f32p(need(y.q_norm, "attention")); l.k_norm = f32p(need(y.k_norm, "attention"));
-            if (!y.k_cache || !y.v_cache || !on_card(y.k_cache) || !on_card(y.v_cache)) return no("context memory not on the card");
+            if (!y.k_cache || !y.v_cache || (!emu && !on_card(y.k_cache)) || (!emu && !on_card(y.v_cache))) return no("context memory not on the card");
             l.k_cache = y.k_cache->data; l.v_cache = y.v_cache->data;
             l.k_row = y.k_cache->nb[2]; l.v_row = y.v_cache->nb[2];
             ctx = ctx ? std::min(ctx, (int)y.k_cache->ne[2]) : (int)y.k_cache->ne[2];
             if (y.idx_k) {
-                if (y.qsa < 0 || !y.qsa_kc || !on_card(y.qsa_kc) || y.qsa_kc->type != GGML_TYPE_F16) return no("QSA's keys not on the card");
+                if (y.qsa < 0 || !y.qsa_kc || (!emu && !on_card(y.qsa_kc)) || y.qsa_kc->type != GGML_TYPE_F16) return no("QSA's keys not on the card");
                 l.idx_q = mat(need(y.idx_q, "QSA")); l.idx_k = mat(need(y.idx_k, "QSA"));
                 l.idx_q_norm = f32p(need(y.idx_q_norm, "QSA")); l.idx_k_norm = f32p(need(y.idx_k_norm, "QSA"));
                 l.kc = y.qsa_kc->data;
@@ -246,7 +265,7 @@ bool Model::engine_make() {
         l.down_s = mat(need(y.down_s, "the shared expert")); l.gate_inp_s = mat(need(y.gate_inp_s, "the shared expert"));
         if (i == 0) { m.n_ff_exp = (int)(y.down_x ? y.down_x->ne[0] : 0); m.n_ff_shexp = (int)y.down_s->ne[0]; }
         if (y.ple_key) {
-            if (y.ple_states.empty() || !y.ple_states[0] || !on_card(y.ple_states[0]) || y.ple_states[0]->type != GGML_TYPE_F32)
+            if (y.ple_states.empty() || !y.ple_states[0] || (!emu && !on_card(y.ple_states[0])) || y.ple_states[0]->type != GGML_TYPE_F32)
                 return no("the n-gram memory not on the card");
             if (!y.ple_conv || (y.ple_conv->type != GGML_TYPE_F32 && y.ple_conv->type != GGML_TYPE_F16 && y.ple_conv->type != GGML_TYPE_BF16))
                 return no("an n-gram convolution of an unexpected type");
@@ -265,11 +284,23 @@ bool Model::engine_make() {
     m.ctx = ctx;
     m.layers = L.data();
     char err[512] = {};
-    const char* dn = ggml_backend_dev_name(ggml_backend_get_device(gpus_[0]));
+    const char* dn = emu ? "the host emulator" : ggml_backend_dev_name(ggml_backend_get_device(gpus_[0]));
     const char* digits = dn + std::strlen(dn);
     while (digits > dn && digits[-1] >= '0' && digits[-1] <= '9') --digits;
     const int dev = *digits ? std::atoi(digits) : 0;
-    ggml_backend_synchronize(gpus_[0]);
+    if (!emu) ggml_backend_synchronize(gpus_[0]);
+#if defined(TIERLM_Q4X_ENGINE)
+    if (v2) {                                    // the drafters' inputs: MTP reads the copies, DFlash its tapped layers
+        q4x_want_hidden = true;
+        q4x_tap_layers.clear();
+        if (dfl_) {
+            q4x_tap_layers.assign(dfl_->cf.taps.size(), -1);
+            for (int li = 0; li < (int)dfl_->tap_slot.size(); ++li)
+                if (dfl_->tap_slot[li] >= 0) q4x_tap_layers[(size_t)dfl_->tap_slot[li]] = li;
+            for (int l : q4x_tap_layers) if (l < 0) return no("a DFlash tap past the last layer");
+        }
+    }
+#endif
     tlm_ = tlm_create_(dev, &m, err, sizeof err);
     if (!tlm_) return no(err);
     tlm_idx_.assign((size_t)std::max(1, m.n_qsa * m.qsa_dim), 0.0f);
@@ -286,6 +317,8 @@ bool Model::engine_make() {
 // One reply word by the engine. False: not taken (nothing changed; the graph runs it).
 bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int seq, bool image, int snapshots, bool want_hidden,
                         int n_logits, const void* groups, EvalOut& res) {
+    if (tlm_window_ && (n_tok >= 2 || snapshots > 1 || want_hidden) && n_tok <= 16 && seq == 0 && cell == pos && !image && !groups && n_logits <= n_tok)
+        return engine_window(ids, n_tok, pos, snapshots, n_logits, want_hidden, res);
     if (n_tok != 1 || seq != 0 || cell != pos || image || snapshots > 1 || want_hidden || n_logits > 1 || groups) {
         // (once per kind: why a word went to ggml's graph instead)
         static std::set<std::string> told;
@@ -368,6 +401,84 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
                          (acc - a_in - a_step) / n);
             acc = a_in = a_step = 0; n = 0;
         }
+    }
+    return true;
+}
+
+// (TIERLM_ENGINE=2) A window of n tokens by the engine: a check of guesses (snapshots > 1: undoable, Model::accept
+// keeps the first n_keep) or a plain window. Cells must be the positions (one conversation; engine_step checked the first).
+bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int n_logits, bool want_hidden, EvalOut& res) {
+    if (!engine_make() || !tlm_window_) return false;
+    const Hparams& hp = hp_;
+    const int E = hp.n_embd;
+    if (!qsa_.empty() && !tlm_bk_ok_) {
+        if (!qsa_kc_ok_) qsa_upload();
+        qsa_upload_blocks();
+        tlm_bk_ok_ = true;
+    }
+    std::vector<float> embd((size_t)n * E), ple;
+    const size_t rb = tok_embd_->nb[1];
+    std::vector<uint8_t> raw(rb);
+    const auto* tt = ggml_get_type_traits(tok_embd_->type);
+    for (int c = 0; c < n; ++c) {
+        if (ids[c] < 0 || ids[c] >= tok_embd_->ne[1]) throw std::runtime_error("token id out of range");
+        ggml_backend_tensor_get(tok_embd_, raw.data(), (size_t)ids[c] * rb, rb);
+        float* o = embd.data() + (size_t)c * E;
+        if (tok_embd_->type == GGML_TYPE_F32) std::memcpy(o, raw.data(), (size_t)E * 4);
+        else if (tt && tt->to_float) tt->to_float(raw.data(), o, E);
+        else throw std::runtime_error("the embedding's type can't be read");
+        if (hp.embd_scale > 0) for (int j = 0; j < E; ++j) o[j] *= hp.embd_scale;
+    }
+    if (hp.any_ple()) {
+        const int NH = hp.ngram.heads(), D = hp.ple_dim;
+        const auto& all = seq_tok_[0];
+        if ((int)all.size() < pos) throw std::runtime_error("the n-gram history is out of step with the conversation");
+        std::vector<int32_t> h(all.begin(), all.begin() + pos);
+        h.insert(h.end(), ids, ids + n);
+        ple.assign((size_t)n * NH * D, 0.0f);
+        std::vector<int32_t> rows((size_t)NH);
+        const size_t pb = ple_embd_->nb[1];
+        std::vector<uint8_t> pr(pb);
+        const auto* pt = ggml_get_type_traits(ple_embd_->type);
+        for (int c = 0; c < n; ++c) {
+            hp.ngram.rows(h.data(), (int64_t)(pos + c), rows.data());
+            for (int k = 0; k < NH; ++k) {
+                ggml_backend_tensor_get(ple_embd_, pr.data(), (size_t)rows[(size_t)k] * pb, pb);
+                float* o = ple.data() + ((size_t)c * NH + k) * D;
+                if (ple_embd_->type == GGML_TYPE_F32) std::memcpy(o, pr.data(), (size_t)D * 4);
+                else if (pt && pt->to_float) pt->to_float(pr.data(), o, D);
+                else throw std::runtime_error("the n-gram table's type can't be read");
+                if (ple_embd_scale_ != 1.0f) for (int j = 0; j < D; ++j) o[j] *= ple_embd_scale_;
+            }
+        }
+    }
+    const int nq = std::max(1, (int)qsa_.size() * hp.qsa_dim);
+    std::vector<float> lg((size_t)n * hp.n_vocab), idx((size_t)n * nq);
+    const bool undo = snapshots > 1;
+    if (want_hidden) {                                            // the drafters' inputs, as build() makes them
+        res.hidden.assign((size_t)n * hp.hidden_width(), 0.0f);
+        res.taps.assign((size_t)n * dflash_tap_width(), 0.0f);
+    }
+#if defined(TIERLM_Q4X_ENGINE)
+    q4x_hidden_out = want_hidden ? res.hidden.data() : nullptr;
+    q4x_taps_out = want_hidden && dflash_tap_width() > 0 ? res.taps.data() : nullptr;
+#endif
+    if (tlm_window_(tlm_, n, embd.data(), hp.any_ple() ? ple.data() : nullptr, pos, undo ? 1 : 0, lg.data(), idx.data()) != 0) {
+        const std::string why = tlm_err_(tlm_);
+        engine_free();
+        tlm_on_ = false;
+        throw std::runtime_error("the token engine failed (" + why + "); it is off from now on");
+    }
+    tlm_pending_n_ = undo ? n : 0;
+    const int nl = std::max(1, n_logits);
+    res.logits.assign(lg.end() - (ptrdiff_t)nl * hp.n_vocab, lg.end());
+    for (size_t qi = 0; qi < qsa_.size(); ++qi) {                 // the window's raw indexer keys, as engine_step keeps them
+        const int D = hp.qsa_dim;
+        auto& v = qsa_[qi].keys[0];
+        v.resize((size_t)pos * D);
+        auto& bl = qsa_[qi].blocks[0];
+        if (bl.size() > (size_t)(pos / qsa_[qi].ratio) * D) bl.resize((size_t)(pos / qsa_[qi].ratio) * D);
+        for (int c = 0; c < n; ++c) v.insert(v.end(), idx.begin() + (size_t)c * nq + qi * D, idx.begin() + (size_t)c * nq + (qi + 1) * D);
     }
     return true;
 }
