@@ -1,13 +1,4 @@
 // src/model/load.cpp: part of tierlm::Model, cut from src/model.cpp (S0, rebuild/contracts/SPLIT_PLAN.md).
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#endif
 #include "model.h"
 #include "gguf_split.h"
 #include "ggml.h"
@@ -1991,11 +1982,9 @@ void Model::LoadState::sec_placement() {
         size_t free_ram = 0, total_ram = 0;
         if (ggml_backend_dev_t cd = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) ggml_backend_dev_memory(cd, &free_ram, &total_ram);
         in.ram_free = free_ram; in.ram_total = total_ram;
-#ifdef _WIN32
-        // what Windows can still promise (RAM and page file together, less what programs have asked for already)
-        MEMORYSTATUSEX ms{}; ms.dwLength = sizeof(ms);
-        if (GlobalMemoryStatusEx(&ms)) { in.commit_known = true; in.commit_avail = ms.ullAvailPageFile; in.commit_total = ms.ullTotalPageFile; }
-#endif
+        // what the OS can still promise (Windows: RAM and page file together, less what programs have asked for already)
+        unsigned long long ct = 0, ca = 0;
+        if (commit_now(ct, ca)) { in.commit_known = true; in.commit_avail = ca; in.commit_total = ct; }
     }
     // settings: LoadOptions and the test switches
     if (const char* e = std::getenv("TIERLM_VRAM_BYTES")) {        // tests: TIERLM_VRAM_BYTES=n[,n...] per GPU

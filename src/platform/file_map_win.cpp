@@ -1,11 +1,12 @@
-// INTEGRATOR NOTE: moves to src/platform/ (see os_map.h). The Windows body is written but not compiled here (no
-// Windows toolchain in the agent sandbox); build it on the 5090 PC before relying on it.
-#include "os_map.h"
+// src/platform/file_map_win.cpp: the Windows half of platform/file_map.h (S9: was engine/core/os_map.cpp's _WIN32
+// branch, unchanged). NOT COMPILED IN THE AGENT SANDBOX (no Windows toolchain there): build it on the 5090 PC before
+// relying on it.
+#ifdef _WIN32
+#include "platform/file_map.h"
 
 #include <cstring>
 #include <utility>
 
-#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -13,26 +14,8 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
-#else
-#include <cerrno>
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
 
 namespace tlm::os {
-
-FileMap& FileMap::operator=(FileMap&& o) noexcept {
-    if (this != &o) {
-        close();
-        data_ = o.data_; size_ = o.size_; file_ = o.file_; mapping_ = o.mapping_; fd_ = o.fd_;
-        o.data_ = nullptr; o.size_ = 0; o.file_ = nullptr; o.mapping_ = nullptr; o.fd_ = -1;
-    }
-    return *this;
-}
-
-#ifdef _WIN32
 
 static std::string last_error_text() {
     const DWORD e = GetLastError();
@@ -73,30 +56,6 @@ void FileMap::close() {
     data_ = nullptr; mapping_ = nullptr; file_ = nullptr; size_ = 0;
 }
 
-#else
-
-bool FileMap::open(const std::string& path, std::string& why) {
-    close();
-    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) { why = std::string("can't open: ") + std::strerror(errno); return false; }
-    struct stat st;
-    if (fstat(fd, &st) != 0) { why = std::string("can't read the size: ") + std::strerror(errno); ::close(fd); return false; }
-    if (!S_ISREG(st.st_mode)) { why = "not a regular file"; ::close(fd); return false; }
-    fd_ = fd;
-    size_ = (uint64_t)st.st_size;
-    if (size_ == 0) return true;
-    void* p = mmap(nullptr, (size_t)size_, PROT_READ, MAP_SHARED, fd, 0);
-    if (p == MAP_FAILED) { why = std::string("can't map: ") + std::strerror(errno); close(); return false; }
-    data_ = (const uint8_t*)p;
-    return true;
-}
-
-void FileMap::close() {
-    if (data_) munmap((void*)data_, (size_t)size_);
-    if (fd_ >= 0) ::close(fd_);
-    data_ = nullptr; fd_ = -1; size_ = 0;
-}
+} // namespace tlm::os
 
 #endif
-
-} // namespace tlm::os
