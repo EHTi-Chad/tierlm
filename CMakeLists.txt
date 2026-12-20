@@ -82,6 +82,26 @@ if(TIERLM_CUDA AND CMAKE_CUDA_ARCHITECTURES AND NOT CMAKE_CUDA_ARCHITECTURES MAT
   target_compile_definitions(tierlm_core PRIVATE TIERLM_CUDA_ARCHS="${TIERLM_CUDA_ARCH_LIST}")
 endif()
 
+# The new Qwen4 step (engine/families/qwen4exp, compartment 4): ggml-free, one source for CUDA and HIP. With it,
+# TIERLM_ENGINE=2 at run time sends the reply steps, guess checks and short windows the token engine took to the new
+# step; TIERLM_ENGINE unset, 0 or 1 is unchanged. CUDA builds only for now (HIP: engine/families/qwen4exp/CMAKE_CHANGES.md).
+option(TIERLM_Q4X_ENGINE "Build the new ggml-free Qwen4 step (TIERLM_ENGINE=2 at run time)" OFF)
+if(TIERLM_Q4X_ENGINE AND TIERLM_CUDA)
+  enable_language(CUDA)
+  add_library(tlm_qwen4exp STATIC engine/families/qwen4exp/q4x_engine.cu engine/families/qwen4exp/family.cpp)
+  target_include_directories(tlm_qwen4exp PUBLIC engine engine/include)
+  target_compile_features(tlm_qwen4exp PUBLIC cxx_std_17)
+  if(CMAKE_CUDA_ARCHITECTURES AND NOT CMAKE_CUDA_ARCHITECTURES MATCHES "native|all")
+    set_property(TARGET tlm_qwen4exp PROPERTY CUDA_ARCHITECTURES ${CMAKE_CUDA_ARCHITECTURES})
+  else()
+    set_property(TARGET tlm_qwen4exp PROPERTY CUDA_ARCHITECTURES 75 86 89 120)
+  endif()
+  target_compile_options(tlm_qwen4exp PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3 --expt-relaxed-constexpr>)
+  target_link_libraries(tierlm_core PRIVATE tlm_qwen4exp)
+  target_compile_definitions(tierlm_core PRIVATE TIERLM_Q4X_ENGINE=1)
+  target_include_directories(tierlm_core PRIVATE engine)
+endif()
+
 # The new ggml-free engine (engine/, rebuild/plan/PLAN.md): the static library tlm_engine and its tests (ctest), and
 # Model::step asking the family registry first (src/model/step.cpp; TIERLM_NEW_ENGINE=0 at run time skips it). OFF:
 # nothing here is added and the build is the same as before.
