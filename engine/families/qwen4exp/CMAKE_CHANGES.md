@@ -63,3 +63,7 @@ without TIERLM_Q4X_ENGINE are unchanged (tiny tests byte-identical with /tmp/rb-
 - src/model.h: engine_check_able / engine_check_arm / engine_check_take (the device accept, see model_engine.cpp).
 - src/speculate.h / speculate.cpp: set_device_accept and the arm / take around the check's eval_ex (host accept unchanged
   as the fallback). All of it is inert unless TIERLM_ENGINE=2 in a TIERLM_Q4X_ENGINE build.
+- (Dec 21) src/model_dflash.cpp: one line each at the top of dflash_context, dflash_guess and dflash_forget asking the
+  engine first (Model::engine_dflash_*, model_engine.cpp); src/model/engine.inc: their handles. Inert as above.
+- (Dec 21) tests/dflash_ref.py: `--a8` (every product's input rounded to 8-bit blocks first, as the engine and ggml with
+  Q8_0 weights compute); without it the script is unchanged.

@@ -7,6 +7,7 @@
 // memory, and the grids are sized by the recorded width.
 #include "q4x.h"
 #include "q4x_kernels.cuh"
+#include "q4x_dflash.cuh"
 #include "../../kernels/wgemv_epi.cuh"
 #include "../../kernels/hc.cuh"
 #include "../../kernels/router.cuh"
@@ -19,6 +20,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -140,6 +143,30 @@ public:
     float * h_embd = nullptr, * h_ple = nullptr, * h_logits = nullptr, * h_idx = nullptr, * h_hid = nullptr, * h_taps = nullptr;
     float * hid = nullptr, * taps = nullptr;              // device: drafter inputs (Options::want_hidden, tap_layers)
     int32_t * h_tok = nullptr;
+    int sh_cap = 0;                     // the shortlist's capacity (the MTP chain's and the drafter's draft vocabulary)
+
+    // ---- the DFlash drafter (Model::dfl) ----
+    DflIn * d_din = nullptr, * h_din = nullptr;
+    float * dtap = nullptr, * dx = nullptr, * dk = nullptr, * dv = nullptr;
+    A8g * dtapq = nullptr, * dxq = nullptr;
+    std::vector<uint16_t *> rk, rv;     // per layer: the ring's keys and values [R][KV D] f16
+    int * ring_pos = nullptr;
+    float * bres = nullptr, * bhid = nullptr, * bx = nullptr, * bx2 = nullptr, * bca = nullptr, * bcm = nullptr, * bq = nullptr, * bk = nullptr,
+          * bv = nullptr, * bo = nullptr, * btmp = nullptr, * bg = nullptr, * bu = nullptr, * bemb = nullptr;
+    A8g * bxq = nullptr, * bx2q = nullptr, * boq = nullptr, * bmq = nullptr;
+    float * dlog = nullptr, * dval = nullptr, * dproj = nullptr, * dsure = nullptr, * dqp = nullptr;
+    int32_t * dids = nullptr, * dtoks = nullptr;
+    float * h_dtaps = nullptr, * h_dout = nullptr;
+    const uint16_t * d_pred = nullptr, * d_succ = nullptr;
+    struct DflF { const float * in_norm, * post_norm, * q_norm, * k_norm, * abase, * mbase; };
+    std::vector<DflF> dflf;
+    const float * dfl_hnorm = nullptr, * dfl_norm = nullptr;
+    std::vector<std::pair<void *, size_t>> dfl_extra;    // own allocations for the drafter (F32 copies, codebooks)
+    std::vector<float> pend;            // context rows not yet written (host): pend_n rows from position pend_pos
+    int pend_n = 0, pend_pos = 0, dfl_cap = 0, TW = 0;
+    bool dfl_emb_rows = false;          // the block from bemb's rows (dfl_debug; Drafter::embd unset: the anchor's row copied in)
+    bool dfl_mask_rows = false;         // bemb's rows 1.. hold the mask token's
+    float * h_demb = nullptr;           // pinned: the anchor's row
 
     // sizes
     int E = 0, HC = 0, S = 0, Hk = 0, Hv = 0, CD = 0, nh = 0, nkv = 0, hd = 0, K_ple = 0, n_gdn = 0, ss = 0, top = 0, vstride = 0;
@@ -648,8 +675,8 @@ public:
         if (!mixer(B.head, false, W, "MTP mixer")) return false;
         if (shortlist) {                                    // the draft vocabulary: its rows only, ids mapped back on the card
             Mat sh = m.head;
-            sh.data = sh_head; sh.ne1 = m.mtp.draft_vocab;
-            if (!products({{sh, wseg(sh, WE_STORE, sh_logits, m.mtp.draft_vocab)}}, hq, E / 32, E, W, "MTP draft head")) return false;
+            sh.data = sh_head; sh.ne1 = sh_cap;
+            if (!products({{sh, wseg(sh, WE_STORE, sh_logits, sh_cap)}}, hq, E / 32, E, W, "MTP draft head")) return false;
             go("k_pick_short", k_pick_short, dim3(1), dim3(1024), 0, (const float *) sh_logits, (const int32_t *) sh_ids, (const int *) sh_n, (int32_t *) pick, pick + 1);
             if (!m.mtp.draft_vocab_check) return err.empty();
         }
@@ -706,10 +733,10 @@ public:
         return 0;
     }
     int short_add(const int32_t * ids, int n) override {
-        if (m.mtp.draft_vocab <= 0) return 0;
+        if (sh_cap <= 0) return 0;
         if (sh_in.empty()) sh_in.assign((size_t) m.n_vocab, 0);
         const int first = (int) sh_host.size();
-        for (int i = 0; i < n && (int) sh_host.size() < m.mtp.draft_vocab; ++i)
+        for (int i = 0; i < n && (int) sh_host.size() < sh_cap; ++i)
             if (ids[i] >= 0 && ids[i] < m.n_vocab && !sh_in[(size_t) ids[i]]) { sh_in[(size_t) ids[i]] = 1; sh_host.push_back(ids[i]); }
         const int added = (int) sh_host.size() - first;
         if (added == 0) return 0;
@@ -770,6 +797,275 @@ public:
         if (tok) std::memcpy(tok, hm_pick, 4);
         if (prob) std::memcpy(prob, hm_pick + 1, 4);
         if (lg) std::memcpy(lg, hm_logit, (size_t) m.n_vocab * 4);
+        return 0;
+    }
+
+    // ---- the DFlash drafter (Model::dfl): the context update and the guess, as dflash_ctx_nodes / dflash_block_nodes
+    // and DflashSelector::walk do them; one graph a width of context rows folded in (0..16), one for updates alone ----
+#if !defined(TLM_HOST_EMU)
+    cudaGraphExec_t dgraphs[WMAX + 1] = {}, dcgraphs[WMAX + 1] = {};
+#endif
+    bool have_line(const char * kind, int w) const { for (const GraphLine & g : glines) if (g.kind == kind && g.width == w) return true; return false; }
+    // rec() enqueued as the captured graph *gx (made on first use), or straight on the stream; hashed the first time
+    bool run_rec(void * gslot, const char * kind, int width, const std::function<bool()> & rec) {
+        const bool first = !have_line(kind, width);
+#if !defined(TLM_HOST_EMU)
+        cudaGraphExec_t * gx = (cudaGraphExec_t *) gslot;
+        if (o.graphs && gx) {
+            if (!*gx) {
+                cudaGraph_t g = nullptr;
+                if (cudaStreamBeginCapture(stream, cudaStreamCaptureModeRelaxed) != cudaSuccess) return fail("graph capture failed to start");
+                begin_hash();
+                const bool ok = rec();
+                end_hash(kind, width);
+                if (cudaStreamEndCapture(stream, &g) != cudaSuccess || !ok) { if (g) cudaGraphDestroy(g); (void) cudaGetLastError(); return fail("graph capture failed"); }
+                if (cudaGraphInstantiateWithFlags(gx, g, 0) != cudaSuccess) { cudaGraphDestroy(g); (void) cudaGetLastError(); return fail("graph instantiate failed"); }
+                cudaGraphDestroy(g);
+            }
+            if (cudaGraphLaunch(*gx, stream) != cudaSuccess) { (void) cudaGetLastError(); return fail("graph launch failed"); }
+            return true;
+        }
+#else
+        (void) gslot;
+#endif
+        if (first) begin_hash();
+        const bool ok = rec();
+        if (first) end_hash(kind, width);
+        return ok;
+    }
+    void dfl_norm_go(const float * a, float * res, const float * w, float * xo, A8g * xq, int W, const Step * st) {
+        DflNormP np{a, res, w, xo, xq, E, m.dfl.eps, st};
+        go("k_dfl_norm", k_dfl_norm, dim3(W), dim3(256), 0, np);
+    }
+    void dfl_conv_go(const float * x, const float * coef, const float * base, int side, float * out, A8g * outq) {
+        const Drafter & d = m.dfl;
+        const int G = E / d.conv_group;
+        DflConvP cp{x, coef, 2 * d.conv_taps * G, base, side, d.conv_taps, d.conv_group, G, E, out, outq, (const Step *) &d_din->sb};
+        go("k_dfl_conv", k_dfl_conv, dim3((E / 32 + 3) / 4, d.block), dim3(128), 0, cp);
+    }
+    unsigned qblocks(int n, int k) const { const int w = n * (k / 32); int b = (w + 3) / 4; return (unsigned) (b < 1 ? 1 : b > 4 * sms ? 4 * sms : b); }
+    // W context rows (h_dtaps, positions in DflIn::sc) -> fc, hidden norm -> each layer's keys (normed, rotated) and
+    // values, f16 into the ring rows pos % window
+    bool dfl_ctx_part(int W) {
+        const Drafter & d = m.dfl;
+        const int KD = d.n_kv * d.head_dim;
+        const Step * st = &d_din->sc;
+        cur = &d_din->sc;
+        copy(dtap, h_dtaps, (size_t) W * TW * 4, H2D);
+        go("k_quant", k_quant, dim3(qblocks(W, TW)), dim3(128), 0, (const float *) dtap, TW, TW, dtapq, TW / 32, st);
+        if (!products({{d.fc, wseg(d.fc, WE_STORE, dx, E)}}, dtapq, TW / 32, TW, W, "drafter fc")) return false;
+        dfl_norm_go(nullptr, dx, dfl_hnorm, nullptr, dxq, W, st);
+        for (size_t l = 0; l < d.layers.size(); ++l) {
+            const DflLayer & L = d.layers[l];
+            if (!products({{L.wk, wseg(L.wk, WE_STORE, dk, KD)}, {L.wv, wseg(L.wv, WE_STORE, dv, KD)}}, dxq, E / 32, E, W, "drafter context")) return false;
+            DflRopeP rp{nullptr, 0, dk, d.n_kv, nullptr, dflf[l].k_norm, d.head_dim, d.eps, d.rope_theta, st, rk[l], rv[l], dv, ring_pos, d.window};
+            go("k_dfl_rope", k_dfl_rope, dim3(d.n_kv, W), dim3(32), 0, rp);
+        }
+        return err.empty();
+    }
+    // The block (DflIn::ids at DflIn::sb's positions; dfl_emb_rows: bemb's rows) through the layers; then the head over
+    // the mask places, their top candidates, the selector's projection and walk, and the results to h_dout
+    bool dfl_block_part() {
+        const Drafter & d = m.dfl;
+        const int B = d.block, S1 = B - 1, K = d.sel_k, KD = d.n_kv * d.head_dim, QD = d.n_head * d.head_dim;
+        const int CR = 2 * d.conv_taps * (E / d.conv_group);
+        const Step * sb = &d_din->sb;
+        cur = &d_din->sb;
+        {
+            EmbedP ep;
+            std::memset(&ep, 0, sizeof ep);
+            ep.X = bres; ep.E = E; ep.HC = 1; ep.st = sb; ep.scale = 1.0f;
+            if (dfl_emb_rows || !d.embd.data) {
+                if (!dfl_emb_rows) copy(bemb, h_demb, (size_t) E * 4, H2D);
+                ep.rows = bemb;
+            }
+            else {
+                const Mat & te = d.embd;
+                ep.tok = d_din->ids; ep.table = (const uint8_t *) te.data; ep.type = te.type; ep.row_bytes = (int64_t) te.nb1;
+                ep.blk = type_info(te.type).blk; ep.bbytes = type_info(te.type).bytes;
+            }
+            go("k_embed", k_embed, dim3((E + 255) / 256, B), dim3(256), 0, ep);
+        }
+        for (size_t l = 0; l < d.layers.size(); ++l) {
+            const DflLayer & L = d.layers[l];
+            const DflF & F = dflf[l];
+            dfl_norm_go(l == 0 ? nullptr : bhid, bres, F.in_norm, bx, bxq, B, sb);
+            if (!products({{L.aconv_proj, wseg(L.aconv_proj, WE_STORE, bca, CR)}}, bxq, E / 32, E, B, "drafter attention convolution")) return false;
+            dfl_conv_go(bx, bca, F.abase, 0, bx2, bx2q);
+            if (!products({{L.wq, wseg(L.wq, WE_STORE, bq, QD)}, {L.wk, wseg(L.wk, WE_STORE, bk, KD)}, {L.wv, wseg(L.wv, WE_STORE, bv, KD)}},
+                          bx2q, E / 32, E, B, "drafter qkv")) return false;
+            DflRopeP rp{bq, d.n_head, bk, d.n_kv, F.q_norm, F.k_norm, d.head_dim, d.eps, d.rope_theta, sb, nullptr, nullptr, nullptr, nullptr, d.window};
+            go("k_dfl_rope", k_dfl_rope, dim3(d.n_head + d.n_kv, B), dim3(32), 0, rp);
+            DflAttnP ap{bq, bk, bv, rk[l], rv[l], ring_pos, d.window, d.window, d.n_head, d.n_kv, d.head_dim, 1.0f / std::sqrt((float) d.head_dim), bo, sb};
+            go("k_dfl_attn", k_dfl_attn, dim3(d.n_head, B), dim3(128), (size_t) (d.window + WMAX) * 4, ap);
+            go("k_quant", k_quant, dim3(qblocks(B, QD)), dim3(128), 0, (const float *) bo, QD, QD, boq, QD / 32, sb);
+            if (!products({{L.wo, wseg(L.wo, WE_STORE, btmp, E)}}, boq, QD / 32, QD, B, "drafter o")) return false;
+            dfl_conv_go(btmp, bca, F.abase, 1, bx2, nullptr);
+            dfl_norm_go(bx2, bres, F.post_norm, bx, bxq, B, sb);
+            if (!products({{L.mconv_proj, wseg(L.mconv_proj, WE_STORE, bcm, CR)}}, bxq, E / 32, E, B, "drafter MLP convolution")) return false;
+            dfl_conv_go(bx, bcm, F.mbase, 0, bx2, bx2q);
+            if (!products({{L.gate, wseg(L.gate, WE_STORE, bg, d.ffn)}, {L.up, wseg(L.up, WE_STORE, bu, d.ffn)}}, bx2q, E / 32, E, B, "drafter MLP")) return false;
+            go("k_swiglu_quant", k_swiglu_quant, dim3(qblocks(B, d.ffn)), dim3(128), 0, (const float *) bg, (const float *) bu, d.ffn, (const float *) nullptr, bmq, sb);
+            if (!products({{L.down, wseg(L.down, WE_STORE, btmp, E)}}, bmq, d.ffn / 32, d.ffn, B, "drafter down")) return false;
+            dfl_conv_go(btmp, bcm, F.mbase, 1, bhid, nullptr);
+        }
+        dfl_norm_go(bhid, bres, dfl_norm, bx, bxq, B, sb);
+        if (dfl_emb_rows) return err.empty();
+        // the mask places (columns 1..): the target's head (or its shortlist rows), the best K each
+        cur = &d_din->ss;
+        const A8g * hx = bxq + E / 32;
+        DflTopP tp;
+        std::memset(&tp, 0, sizeof tp);
+        tp.l = dlog; tp.K = K; tp.ids = dids; tp.val = dval;
+        if (d.draft_vocab > 0) {
+            Mat sh = m.head;
+            sh.data = sh_head; sh.ne1 = sh_cap;
+            if (!products({{sh, wseg(sh, WE_STORE, dlog, sh_cap)}}, hx, E / 32, E, S1, "drafter draft head")) return false;
+            tp.ls = sh_cap; tp.n_dev = sh_n; tp.map = sh_ids;
+        } else {
+            if (!products({{m.head, wseg(m.head, WE_STORE, dlog, vstride, 1.0f, 0, m.n_vocab)}}, hx, E / 32, E, S1, "drafter head")) return false;
+            tp.ls = vstride; tp.n_fix = m.n_vocab;
+        }
+        go("k_dfl_top", k_dfl_top, dim3(S1), dim3(256), 0, tp);
+        if (!products({{d.sel_proj, wseg(d.sel_proj, WE_STORE, dproj, d.sel_rank)}}, hx, E / 32, E, S1, "drafter selector")) return false;
+        DflWalkP wp{d_pred, d_succ, dproj, d.sel_rank, dids, dval, K, S1, d_din, dtoks, dsure, dqp};
+        go("k_dfl_walk", k_dfl_walk, dim3(1), dim3(256), (size_t) d.sel_rank * 4, wp);
+        copy(h_dout, dtoks, (size_t) S1 * 4, D2H);
+        copy(h_dout + WMAX, dsure, (size_t) S1 * 4, D2H);
+        copy(h_dout + 2 * WMAX, dids, (size_t) S1 * K * 4, D2H);
+        copy(h_dout + 2 * WMAX + WMAX * DFL_KMAX, dqp, (size_t) S1 * K * 4, D2H);
+        return err.empty();
+    }
+    // the first k pending rows as DflIn::sc and h_dtaps
+    void dfl_stage(int k) {
+        Step & sc = h_din->sc;
+        sc.n = k < 1 ? 1 : k; sc.pos0 = pend_pos; sc.undo = 0; sc.n_keep = k;
+        for (int c = 0; c < WMAX; ++c) sc.pos[c] = pend_pos + (c < k ? c : (k > 0 ? k - 1 : 0));
+        if (k > 0) std::memcpy(h_dtaps, pend.data(), (size_t) k * TW * 4);
+    }
+    void dfl_pop(int k) {
+        pend.erase(pend.begin(), pend.begin() + (ptrdiff_t) k * TW);
+        pend_pos += k; pend_n -= k;
+    }
+    int dfl_flush(int k) {
+        dfl_stage(k);
+#if !defined(TLM_HOST_EMU)
+        void * slot = &dcgraphs[k];
+#else
+        void * slot = nullptr;
+#endif
+        if (!run_rec(slot, "dflash-context", k, [&] { cur = &d_din->sc; copy(d_din, h_din, sizeof(DflIn), H2D); return dfl_ctx_part(k); })) return 1;
+        std::string e2;
+        if (!r_sync(stream, e2)) { err = e2; return 1; }
+        dfl_pop(k);
+        return 0;
+    }
+    int dfl_context(const float * taps, int n, int pos0) override {
+        if (!m.dfl.on || family) { err = "no DFlash drafter in this engine"; return 1; }
+        if (n <= 0) return 0;
+        const int skip = n > m.dfl.window ? n - m.dfl.window : 0;      // (only the last window rows can be seen)
+        taps += (size_t) skip * TW; pos0 += skip; n -= skip;
+        if (pend_n > 0 && pos0 != pend_pos + pend_n && dfl_flush(pend_n)) return 1;   // (not the next rows: what's kept first)
+        while (pend_n > dfl_cap) if (dfl_flush(dfl_cap)) return 1;
+        if (pend_n == 0) pend_pos = pos0;
+        pend.insert(pend.end(), taps, taps + (size_t) n * TW);
+        pend_n += n;
+        if (pend_n > m.dfl.window) dfl_pop(pend_n - m.dfl.window);     // (rows a later one of the same ring row replaces)
+        while (pend_n > dfl_cap) if (dfl_flush(dfl_cap)) return 1;
+        return 0;
+    }
+    int dfl_forget(int from) override {
+        if (!m.dfl.on || family) { err = "no DFlash drafter in this engine"; return 1; }
+        if (pend_n > 0 && from < pend_pos + pend_n) { const int keep = from > pend_pos ? from - pend_pos : 0; pend.resize((size_t) keep * TW); pend_n = keep; }
+        go("k_dfl_forget", k_dfl_forget, dim3((unsigned) ((m.dfl.window + 255) / 256)), dim3(256), 0, ring_pos, m.dfl.window, from);
+        std::string e2;
+        if (!r_sync(stream, e2)) { err = e2; return 1; }
+        return 0;
+    }
+    int dfl_guess(int32_t anchor, int pos, const float * uniforms, int32_t * toks, float * sure, int32_t * cand, float * q,
+                  const float * rows) override {
+        if (!m.dfl.on || family) { err = "no DFlash drafter in this engine"; return 1; }
+        const Drafter & d = m.dfl;
+        const int B = d.block, S1 = B - 1, K = d.sel_k;
+        if (anchor < 0 || anchor >= m.n_vocab || pos < 0) { err = "a guess out of range"; return 1; }
+        if (!d.embd.data) {                          // (rows from the host: the anchor's each guess, the mask's once)
+            if (!rows) { err = "the guess's embedding rows are needed"; return 1; }
+            std::memcpy(h_demb, rows, (size_t) E * 4);
+            if (!dfl_mask_rows) {
+                for (int c = 1; c < B; ++c) r_copy(bemb + (size_t) c * E, rows + E, (size_t) E * 4, H2D, stream);
+                dfl_mask_rows = true;
+            }
+        }
+        while (pend_n > dfl_cap) if (dfl_flush(dfl_cap)) return 1;
+        const int w = pend_n;
+        dfl_stage(w);
+        Step & sb = h_din->sb;
+        sb.n = B; sb.pos0 = pos; sb.undo = 0; sb.n_keep = B;
+        for (int c = 0; c < WMAX; ++c) sb.pos[c] = pos + c;
+        Step & ss = h_din->ss;
+        ss = sb; ss.n = S1; ss.n_keep = S1;
+        for (int c = 0; c < WMAX; ++c) h_din->ids[c] = c == 0 ? anchor : d.mask_id;
+        h_din->sample = uniforms ? 1 : 0;
+        for (int c = 0; c < WMAX; ++c) h_din->u[c] = uniforms && c < S1 ? uniforms[c] : 0.0f;
+#if !defined(TLM_HOST_EMU)
+        void * slot = &dgraphs[w];
+#else
+        void * slot = nullptr;
+#endif
+        if (!run_rec(slot, "dflash", w, [&] {
+                cur = &d_din->sb;
+                copy(d_din, h_din, sizeof(DflIn), H2D);
+                if (w > 0 && !dfl_ctx_part(w)) return false;
+                return dfl_block_part();
+            })) return 1;
+        std::string e2;
+        if (!r_sync(stream, e2)) { err = e2; return 1; }
+        if (w > 0) dfl_pop(w);
+        for (int e = 0; e < S1; ++e) {
+            if (toks) std::memcpy(&toks[e], h_dout + e, 4);
+            if (sure) sure[e] = h_dout[WMAX + e];
+        }
+        if (cand) std::memcpy(cand, h_dout + 2 * WMAX, (size_t) S1 * K * 4);
+        if (q) std::memcpy(q, h_dout + 2 * WMAX + WMAX * DFL_KMAX, (size_t) S1 * K * 4);
+        return 0;
+    }
+    // (tests) the candidates' logits and the selector's projections of the last guess: [block - 1][sel_k], [block - 1][rank]
+    int dfl_last(float * unary, float * proj) override {
+        const int S1 = m.dfl.block - 1;
+        if (unary) r_copy(unary, dval, (size_t) S1 * m.dfl.sel_k * 4, D2H, stream);
+        if (proj) r_copy(proj, dproj, (size_t) S1 * m.dfl.sel_rank * 4, D2H, stream);
+        std::string e2;
+        if (!r_sync(stream, e2)) { err = e2; return 1; }
+        return 0;
+    }
+    int dfl_debug(const float * emb, int pos, float * hidden, float * ring_k) override {
+        if (!m.dfl.on || family) { err = "no DFlash drafter in this engine"; return 1; }
+        const Drafter & d = m.dfl;
+        if (emb) {
+            while (pend_n > 0) if (dfl_flush(pend_n < dfl_cap ? pend_n : dfl_cap)) return 1;
+            Step & sb = h_din->sb;
+            sb.n = d.block; sb.pos0 = pos; sb.undo = 0; sb.n_keep = d.block;
+            for (int c = 0; c < WMAX; ++c) sb.pos[c] = pos + c;
+            h_din->ss = sb;
+            r_copy(bemb, emb, (size_t) d.block * E * 4, H2D, stream);
+            dfl_emb_rows = true; dfl_mask_rows = false;
+            copy(d_din, h_din, sizeof(DflIn), H2D);
+            const bool ok = dfl_block_part();
+            dfl_emb_rows = false;
+            if (!ok) return 1;
+            if (hidden) r_copy(hidden, bx, (size_t) d.block * E * 4, D2H, stream);
+        } else if (hidden) r_copy(hidden, bx, (size_t) d.block * E * 4, D2H, stream);
+        std::string e2;
+        if (!r_sync(stream, e2)) { err = e2; return 1; }
+        if (ring_k) {
+            const size_t per = (size_t) d.window * d.n_kv * d.head_dim;
+            std::vector<uint16_t> tmp(per);
+            for (size_t l = 0; l < d.layers.size(); ++l) {
+                r_copy(tmp.data(), rk[l], per * 2, D2H, stream);
+                if (!r_sync(stream, e2)) { err = e2; return 1; }
+                for (size_t i = 0; i < per; ++i) ring_k[l * per + i] = h2f(tmp[i]);
+            }
+        }
         return 0;
     }
 
@@ -842,8 +1138,9 @@ public:
 #if !defined(TLM_HIP)
         cudaDeviceGetAttribute(&cc_major, cudaDevAttrComputeCapabilityMajor, o.device);
         pdl = o.pdl && cc_major >= 9;
-        cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, o.device);
 #endif
+        // the grids' block counts follow the card's SMs / CUs (CUDA and HIP alike)
+        if (cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, o.device) != cudaSuccess || sms < 1) { (void) cudaGetLastError(); sms = 8; }
         if (!tlm_check_wave(o.device)) return fail("the card's wave size isn't the build's (32)");
 #endif
         // the arena: sizes first, then pointers
@@ -875,7 +1172,45 @@ public:
             else return fail("an n-gram convolution of an unexpected type");
             L.ple_conv = (const float *) f;
         }
+        if (m.dfl.on && !family && !dfl_build()) return false;
         register_ranges(need);
+        std::string e2;
+        if (!r_sync(stream, e2)) return fail(e2);
+        return err.empty();
+    }
+    // The drafter's own memory besides the arena: F32 copies of its small vectors, the selector's codebooks on the
+    // card, pinned rows; the ring's positions start unseen
+    const float * dfl_f32(const DflVec & v, const char * what) {
+        if (!v.data || v.n <= 0) { fail(std::string("the drafter's ") + what + " is missing"); return nullptr; }
+        if (v.type == T_F32) return (const float *) v.data;
+        void * f = nullptr;
+        if (!r_alloc(&f, (size_t) v.n * 4)) { fail("not enough VRAM for the drafter"); return nullptr; }
+        dfl_extra.push_back({f, (size_t) v.n * 4});
+        const unsigned g = (unsigned) ((v.n + 255) / 256);
+        if (v.type == T_F16) go("k_to_f32<1>", k_to_f32<T_F16>, dim3(g), dim3(256), 0, (const uint8_t *) v.data, (float *) f, v.n);
+        else if (v.type == T_BF16) go("k_to_f32<30>", k_to_f32<T_BF16>, dim3(g), dim3(256), 0, (const uint8_t *) v.data, (float *) f, v.n);
+        else { fail(std::string("the drafter's ") + what + " is of an unexpected type"); return nullptr; }
+        return (const float *) f;
+    }
+    bool dfl_build() {
+        const Drafter & d = m.dfl;
+        const int cw = std::min(WMAX, d.window);
+        dfl_cap = cw;
+        if (!r_alloc_host((void **) &h_din, sizeof(DflIn)) || !r_alloc_host((void **) &h_dtaps, (size_t) cw * TW * 4) ||
+            !r_alloc_host((void **) &h_dout, (size_t) (2 * WMAX + 2 * WMAX * DFL_KMAX) * 4) || !r_alloc_host((void **) &h_demb, (size_t) E * 4))
+            return fail("couldn't pin host memory for the drafter");
+        dfl_hnorm = dfl_f32(d.hidden_norm, "hidden norm"); dfl_norm = dfl_f32(d.norm, "norm");
+        for (const DflLayer & L : d.layers)
+            dflf.push_back({dfl_f32(L.in_norm, "input norm"), dfl_f32(L.post_norm, "post-attention norm"), dfl_f32(L.q_norm, "q norm"),
+                            dfl_f32(L.k_norm, "k norm"), dfl_f32(L.aconv_base, "attention convolution"), dfl_f32(L.mconv_base, "MLP convolution")});
+        const size_t cb = (size_t) m.n_vocab * d.sel_rank * 2;
+        void * pr = nullptr, * su = nullptr;
+        if (!r_alloc(&pr, cb) || !r_alloc(&su, cb)) { if (pr) r_free(pr); return fail("not enough VRAM for the drafter's selector"); }
+        dfl_extra.push_back({pr, cb}); dfl_extra.push_back({su, cb});
+        r_copy(pr, d.pred, cb, H2D, stream); r_copy(su, d.succ, cb, H2D, stream);
+        d_pred = (const uint16_t *) pr; d_succ = (const uint16_t *) su;
+        std::vector<int> unseen((size_t) d.window, -1);
+        r_copy(ring_pos, unseen.data(), unseen.size() * 4, H2D, stream);
         std::string e2;
         if (!r_sync(stream, e2)) return fail(e2);
         return err.empty();
@@ -892,10 +1227,31 @@ public:
             TAKE(d_mstep, Step, 1); TAKE(m_e, float, Wn * E); TAKE(m_h, float, Wn * HC * E); TAKE(m_a, float, Wn * E);
             TAKE(m_hout, float, Wn * HC * E); TAKE(m_logits, float, Wn * vstride); TAKE(m_pick, float, 2 * Wn + 4);
             TAKE(m_enq, A8g, Wn * E / 32); TAKE(m_hnq, A8g, Wn * HC * E / 32);
-            if (m.mtp.draft_vocab > 0) {
-                TAKE(sh_head, uint8_t, (size_t) m.mtp.draft_vocab * m.head.nb1); TAKE(sh_ids, int32_t, m.mtp.draft_vocab);
-                TAKE(sh_n, int, 4); TAKE(sh_logits, float, m.mtp.draft_vocab); TAKE(sh_full, float, 2 * Wn + 4);
-            }
+            if (m.mtp.draft_vocab > 0) TAKE(sh_full, float, 2 * Wn + 4);
+        }
+        sh_cap = std::max(m.mtp.on ? m.mtp.draft_vocab : 0, m.dfl.on && !family ? m.dfl.draft_vocab : 0);
+        if (sh_cap > 0) {
+            TAKE(sh_head, uint8_t, (size_t) sh_cap * m.head.nb1); TAKE(sh_ids, int32_t, sh_cap);
+            TAKE(sh_n, int, 4); TAKE(sh_logits, float, sh_cap);
+        }
+        if (m.dfl.on && !family) {                       // the drafter: context rows, ring, block, head, walk
+            const Drafter & d = m.dfl;
+            const int KD = d.n_kv * d.head_dim, QD = d.n_head * d.head_dim, B = d.block, S1 = B - 1, G = E / d.conv_group;
+            const int cw = std::min(WMAX, d.window);
+            TW = d.n_taps * E;
+            TAKE(d_din, DflIn, 1); TAKE(dtap, float, (size_t) cw * TW); TAKE(dtapq, A8g, (size_t) cw * TW / 32);
+            TAKE(dx, float, (size_t) cw * E); TAKE(dxq, A8g, (size_t) cw * E / 32); TAKE(dk, float, (size_t) cw * KD); TAKE(dv, float, (size_t) cw * KD);
+            rk.assign(d.layers.size(), nullptr); rv.assign(d.layers.size(), nullptr);
+            for (size_t l = 0; l < d.layers.size(); ++l) { TAKE(rk[l], uint16_t, (size_t) d.window * KD); TAKE(rv[l], uint16_t, (size_t) d.window * KD); }
+            TAKE(ring_pos, int, d.window);
+            TAKE(bres, float, (size_t) B * E); TAKE(bhid, float, (size_t) B * E); TAKE(bx, float, (size_t) B * E); TAKE(bx2, float, (size_t) B * E);
+            TAKE(bemb, float, (size_t) B * E); TAKE(btmp, float, (size_t) B * E);
+            TAKE(bca, float, (size_t) B * 2 * d.conv_taps * G); TAKE(bcm, float, (size_t) B * 2 * d.conv_taps * G);
+            TAKE(bq, float, (size_t) B * QD); TAKE(bk, float, (size_t) B * KD); TAKE(bv, float, (size_t) B * KD); TAKE(bo, float, (size_t) B * QD);
+            TAKE(bg, float, (size_t) B * d.ffn); TAKE(bu, float, (size_t) B * d.ffn);
+            TAKE(bxq, A8g, (size_t) B * E / 32); TAKE(bx2q, A8g, (size_t) B * E / 32); TAKE(boq, A8g, (size_t) B * QD / 32); TAKE(bmq, A8g, (size_t) B * d.ffn / 32);
+            TAKE(dlog, float, (size_t) S1 * std::max(vstride, sh_cap)); TAKE(dids, int32_t, (size_t) S1 * d.sel_k); TAKE(dval, float, (size_t) S1 * d.sel_k);
+            TAKE(dproj, float, (size_t) S1 * d.sel_rank); TAKE(dtoks, int32_t, WMAX); TAKE(dsure, float, WMAX); TAKE(dqp, float, (size_t) S1 * d.sel_k);
         }
         TAKE(X, float, Wn * HC * E); TAKE(xn, float, Wn * HC * E); TAKE(xq, A8g, Wn * HC * E / 32);
         TAKE(sd, float, Wn * HC * m.hc_rank); TAKE(inj, float, Wn * HC * HC); TAKE(injf, float, Wn * HC);
@@ -936,6 +1292,7 @@ public:
         ranges.clear();
         add_range(arena, arena_bytes);
         for (void * p : extra) add_range(p, (size_t) m.ple_kernel * HC * E * 4);
+        for (auto & pe : dfl_extra) add_range(pe.first, pe.second);
         auto mat = [&](const Mat & w) { add_range(w.data, mat_bytes(w)); };
         auto vec = [&](const void * p, size_t n) { add_range(p, n * 4); };
         auto mix = [&](const Mixer & x) { vec(x.norm, (size_t) HC * E); mat(x.di); mat(x.down); mat(x.inj); mat(x.up); };
@@ -956,6 +1313,14 @@ public:
         for (const Layer & L : m.layers) reg_layer(L);
         if (m.mtp.on) { reg_layer(m.mtp.layer); mat(m.mtp.eh_proj); mat(m.mtp.embd); vec(m.mtp.enorm, E); vec(m.mtp.hnorm, (size_t) HC * E); mix(m.mtp.head); }
         mix(m.out); mat(m.head); mat(m.tok_embd);
+        if (m.dfl.on && !family) {
+            mat(m.dfl.fc); mat(m.dfl.sel_proj); mat(m.dfl.embd);
+            for (const DflLayer & L : m.dfl.layers)
+                for (const Mat * w : {&L.wq, &L.wk, &L.wv, &L.wo, &L.gate, &L.up, &L.down, &L.aconv_proj, &L.mconv_proj}) mat(*w);
+            auto dv = [&](const DflVec & v) { if (v.type == T_F32) add_range(v.data, (size_t) v.n * 4); };
+            dv(m.dfl.hidden_norm); dv(m.dfl.norm);
+            for (const DflLayer & L : m.dfl.layers) for (const DflVec * v : {&L.in_norm, &L.post_norm, &L.q_norm, &L.k_norm, &L.aconv_base, &L.mconv_base}) dv(*v);
+        }
         if (family) {
             add_range(o.dev_logits, (size_t) o.vocab_stride * WMAX * 4);
             add_range(o.dev_n_tok, 4); add_range(o.dev_pos0, 8); add_range(o.dev_undo, 4); add_range(o.dev_n_keep, 4);
@@ -963,7 +1328,43 @@ public:
         }
     }
 
+    bool dfl_shapes() {
+        const Drafter & d = m.dfl;
+        auto bad = [&](const std::string & w) { return fail("DFlash drafter: " + w); };
+        if (family) return bad("standalone mode only");
+        if (d.layers.empty() || d.n_taps < 1 || d.head_dim < 2 || d.head_dim % 2 || d.head_dim > 256) return bad("unexpected heads or layers");
+        if (d.n_kv < 1 || d.n_head % d.n_kv || (d.n_head * d.head_dim) % 32 || (d.n_kv * d.head_dim) % 2) return bad("heads that don't divide");
+        if (d.block < 2 || d.block > WMAX || d.sel_k < 1 || d.sel_k > DFL_KMAX || d.sel_k > m.n_vocab) return bad("a block or candidate count past the kernels' limits");
+        if (E % 32 || d.conv_group < 1 || E % d.conv_group || d.conv_taps < 1 || d.conv_taps > 8 || d.ffn % 32 || d.ffn <= 0) return bad("unexpected widths");
+        if (d.window < 1 || d.sel_rank < 1 || d.mask_id < 0 || d.mask_id >= m.n_vocab || !d.pred || !d.succ) return bad("unexpected window, selector or mask token");
+        if (d.embd.data && (d.embd.ne0 != E || !(qtype_ok(d.embd.type) || ftype_ok(d.embd.type)))) return bad("an embedding table the engine can't read");
+        if (m.n_vocab <= 0 || m.head.ne1 < m.n_vocab || m.head.ne0 != E) return bad("no output head");
+        auto ok = [&](const Mat & w, int64_t k, int64_t rows, const char * what) {
+            if (!w.data) return bad(std::string(what) + " is missing");
+            if (!qtype_ok(w.type) && !ftype_ok(w.type)) return bad(std::string(what) + ": weight type " + type_info(w.type).name + " isn't read by the engine");
+            if (w.ne0 != k || w.ne1 != rows) return bad(std::string(what) + ": unexpected shape");
+            if (!ftype_ok(w.type) && k % blk_of(w.type)) return bad(std::string(what) + ": width not whole blocks");
+            return true;
+        };
+        const int64_t QD = (int64_t) d.n_head * d.head_dim, KD = (int64_t) d.n_kv * d.head_dim, CR = 2LL * d.conv_taps * (E / d.conv_group);
+        if (!ok(d.fc, (int64_t) d.n_taps * E, E, "fc") || !ok(d.sel_proj, E, d.sel_rank, "selector projection") || !ok(m.head, E, m.head.ne1, "output head")) return false;
+        for (const DflLayer & L : d.layers)
+            if (!ok(L.wq, E, QD, "q") || !ok(L.wk, E, KD, "k") || !ok(L.wv, E, KD, "v") || !ok(L.wo, QD, E, "o") || !ok(L.gate, E, d.ffn, "gate") ||
+                !ok(L.up, E, d.ffn, "up") || !ok(L.down, d.ffn, E, "down") || !ok(L.aconv_proj, E, CR, "attention convolution") ||
+                !ok(L.mconv_proj, E, CR, "MLP convolution")) return false;
+        auto vok = [&](const DflVec & v, int64_t n) { return v.data && v.n == n && (v.type == T_F32 || v.type == T_F16 || v.type == T_BF16); };
+        if (!vok(d.hidden_norm, E) || !vok(d.norm, E)) return bad("norms of an unexpected shape");
+        for (const DflLayer & L : d.layers)
+            if (!vok(L.in_norm, E) || !vok(L.post_norm, E) || !vok(L.q_norm, d.head_dim) || !vok(L.k_norm, d.head_dim) ||
+                !vok(L.aconv_base, 2LL * d.conv_taps * E) || !vok(L.mconv_base, 2LL * d.conv_taps * E)) return bad("a layer's vectors of an unexpected shape");
+        return true;
+    }
     bool check_shapes() {
+        if (m.n_layer == 0 && m.dfl.on) return dfl_shapes();   // (tests: the drafter alone)
+        if (m.dfl.on && !dfl_shapes()) {                     // (the step still runs; the drafter stays on ggml's graph)
+            std::fprintf(stderr, "engine: %s: the drafter isn't run by the engine\n", err.c_str());
+            err.clear(); m.dfl.on = false;
+        }
         auto bad = [&](const std::string & w) { return fail(w); };
         if (HC < 1 || HC > kHcMax) return bad("more stream copies than the mixer kernel takes");
         if (m.hc_rank > kRankMax || m.n_expert > kExpertsMax || m.n_expert_used > kTopkMax) return bad("mixer rank or experts past the kernels' limits");
@@ -1036,6 +1437,8 @@ public:
         for (auto & g : mgraphs) if (g) cudaGraphExecDestroy(g);
         for (auto & g : kgraphs) if (g) cudaGraphExecDestroy(g);
         for (auto & gg : cgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
+        for (auto & g : dgraphs) if (g) cudaGraphExecDestroy(g);
+        for (auto & g : dcgraphs) if (g) cudaGraphExecDestroy(g);
         if (ev_fork) cudaEventDestroy(ev_fork);
         if (ev_join) cudaEventDestroy(ev_join);
         if (side) cudaStreamDestroy(side);
@@ -1043,14 +1446,27 @@ public:
 #endif
         if (own_arena && arena) r_free(arena);
         for (void * p : extra) r_free(p);
+        for (auto & pe : dfl_extra) r_free(pe.first);
+        for (void * p : {(void *) h_din, (void *) h_dtaps, (void *) h_dout, (void *) h_demb}) if (p) r_free_host(p);
         for (void * p : {(void *) h_step, (void *) h_embd, (void *) h_tok, (void *) h_ple, (void *) h_logits, (void *) h_idx, (void *) h_hid, (void *) h_taps,
                           (void *) hc_rep, (void *) hc_in, (void *) hc_q, (void *) hc_rng, (void *) h_mstep, (void *) hm_e, (void *) hm_h, (void *) hm_hout, (void *) hm_logit, (void *) hm_pick}) if (p) r_free_host(p);
     }
 
     // ---- standalone steps ----
+    // check L lines (engine/include/tlm/CHECK_LINES.md "L"), and the whole last column of each vector as
+    // <TIERLM_TRACE_DIR>/p<P>/<NAME>.f32 when the step's last position P is in TIERLM_TRACE_POS
     void print_trace(int n, int pos0, const float * dev) {
         std::vector<std::string> names; std::vector<int> layers, widths;
         trace_names(names, layers, widths);
+        std::string vdir;
+        if (const char * td = std::getenv("TIERLM_TRACE_DIR"); td && *td && std::getenv("TIERLM_TRACE_POS")) {
+            const std::string want = std::string(",") + std::getenv("TIERLM_TRACE_POS") + ",";
+            if (want.find("," + std::to_string(pos0 + n - 1) + ",") != std::string::npos) {
+                vdir = std::string(td) + "/p" + std::to_string(pos0 + n - 1);
+                std::error_code ec;
+                std::filesystem::create_directories(vdir, ec);
+            }
+        }
         size_t off = 0;
         std::vector<float> v;
         for (size_t i = 0; i < names.size(); ++i) {
@@ -1065,6 +1481,8 @@ public:
             double sm = 0, sq = 0;
             for (float f : v) { sm += f; sq += (double) f * f; }
             const float * last = v.data() + (size_t) widths[i] * (n - 1);
+            if (!vdir.empty())
+                if (FILE * f = std::fopen((vdir + "/" + names[i] + ".f32").c_str(), "wb")) { std::fwrite(last, 4, (size_t) widths[i], f); std::fclose(f); }
             std::fprintf(stderr, "trace %-16s [%d,%d,1] sum %.6g rms %.6g pos %d | last: %.5g %.5g %.5g %.5g\n", names[i].c_str(), widths[i], n, sm,
                          std::sqrt(sq / (double) (cnt ? cnt : 1)), pos0 + n - 1, last[0], widths[i] > 1 ? last[1] : 0.0f, widths[i] > 2 ? last[2] : 0.0f,
                          widths[i] > 3 ? last[3] : 0.0f);

@@ -117,6 +117,28 @@ Compile checks (`make check-cuda check-host check-hip`): clang 18 + CUDA 12.8 pt
 sm_90 PTX), 91 kernels each; host side against the CUDA 12.8 runtime headers; HIP gfx1100/1101/1102/1200/1201 with
 engine/kernels' shim plus tests/hip_extra.h (v_dot4 used). Not built with nvcc or hipcc here (neither is installed).
 
+## The DFlash 2 drafter on the engine (Dec 21)
+
+With TIERLM_ENGINE=2 and a drafter found (TIERLM_Q4X_DFLASH=0: its ggml graphs instead), q4x_dflash.cuh + the
+Impl's dfl_* run src/dflash.cpp's drafter on the card: fc over the taps into each layer's ring (f16, ring positions on
+the card), the block's layers with their per-token convolutions and attention over ring + block, the target's head (or
+the draft-vocabulary shortlist, TIERLM_Q4X_DRAFT_VOCAB) with the top sel_k of each mask place, the selector's
+projection and walk (its sums in DflashSelector::walk's order). A check's kept rows are not written at once: the next
+guess's graph writes them first (one graph per count of pending rows, 0-16), so a round costs one launch and one sync.
+Only the guesses (and the candidates' probabilities when sampling) come back. The large matrices are the Q8_0 copies
+dflash_runtime makes; the selector's codebooks are copied to the card (2 x vocab x rank x 2 bytes: 254 MB for 248K x
+256). Without the embedding table on the card, the anchor's and the mask's rows come from the host.
+
+Tests: `make dfl-test` (the drafter alone, F32 / BF16 / Q8_0 weights; tests/dflash_ref.py --a8 within 5e-3: ring
+3e-4, block 2-4e-4; exact activations cost 1.1-1.4e-2 on the ring keys, 1e-3 on the block: 8-bit rounding, as ggml's
+with Q8_0 weights; candidates = the head's top K; the walk = the host's in 9/9; rows from the host = table on the card;
+context folded a row a guess vs. all at once: 7/7 bit-identical), and e2e_tierlm.sh's DFlash modes (random drafters
+from tests/make_tiny_dflash.py, windows 64 and 16, accept on the card, draft vocabulary, drafter on ggml: guessing ==
+plain, 0 fallbacks, walks 23/23 the host's).
+
+Not yet: the shortlist is "lowest 3/4 of ids + conversation tokens" (a frequency-based one wants real text); the
+attention reads the ring with a warp a row (fine at 2K, to measure on the card); HIP walk uses float exp.
+
 ## Still ggml-shaped or old-engine-shaped
 
 - TIERLM_ENGINE=2 (src/model_engine.cpp) takes the weights and caches today's ggml loader placed, through the fork's

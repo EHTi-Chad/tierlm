@@ -5,7 +5,9 @@
 # be identical to greedy output without, on the engine, and no step may fall back to ggml's graph. Against today's ggml
 # path (GGML, default build) the output is compared too: the two round products' inputs to 8 bits differently (logits
 # ~1e-2 apart), so they agree up to the first near-tie; where they part, the top-2 gap there is printed.
-# usage: e2e_tierlm.sh DIR (make_tiny.py's output, with tiny_mtp.gguf from make_tiny.py --mtp)
+# usage: e2e_tierlm.sh DIR (make_tiny.py's output, with tiny_mtp.gguf from make_tiny.py --mtp, and DIR/dfl, DIR/dfl16
+# from make_tiny_dflash.py: random DFlash 2 drafters, windows 64 and 16; the drafter on the engine, its walks checked
+# against the host's walk, or on its ggml graphs)
 D=${1:-build/tiny}
 R=$(cd "$(dirname "$0")/../../../.." && pwd)
 E=${EMU:-$R/build-emu/tierlm-logits}; G=${GGML:-$R/build-rb/tierlm-logits}
@@ -16,6 +18,9 @@ for M in $D/tiny.gguf $D/tiny_mtp.gguf; do
         "TIERLM_DRAFT_N=15 TIERLM_DRAFT_SCRIPT=${plain%,} TIERLM_DRAFT_CORRUPT=6" "TIERLM_LOOKUP=8 TIERLM_NO_MTP=1"
         "TIERLM_Q4X_ACCEPT=1 TIERLM_DRAFT_N=3 TIERLM_DRAFT_SCRIPT=${plain%,} TIERLM_DRAFT_CORRUPT=3"
         "TIERLM_Q4X_ACCEPT=1 TIERLM_DRAFT_N=15 TIERLM_DRAFT_SCRIPT=${plain%,} TIERLM_DRAFT_CORRUPT=6")
+  case $M in *tiny.gguf) runs+=("TIERLM_DFLASH=$D/dfl TIERLM_Q4X_DFLASH_CHECK=1" "TIERLM_DFLASH=$D/dfl TIERLM_Q4X_ACCEPT=1"
+                                "TIERLM_DFLASH=$D/dfl TIERLM_Q4X_DRAFT_VOCAB=160" "TIERLM_DFLASH=$D/dfl16 TIERLM_Q4X_DFLASH_CHECK=1"
+                                "TIERLM_DFLASH=$D/dfl TIERLM_Q4X_DFLASH=0");; esac
   case $M in *mtp*) runs+=("TIERLM_DRAFT_N=3" "TIERLM_DRAFT_N=3 TIERLM_Q4X_ACCEPT=1" "TIERLM_DRAFT_N=3 TIERLM_Q4X_MTP=0"
                            "TIERLM_DRAFT_N=4 TIERLM_DRAFT_ADAPT=0 TIERLM_Q4X_CHAIN=0" "TIERLM_DRAFT_N=4 TIERLM_DRAFT_ADAPT=0 TIERLM_Q4X_ACCEPT=1"
                            "TIERLM_DRAFT_N=4 TIERLM_DRAFT_ADAPT=0 TIERLM_Q4X_ACCEPT=1 TIERLM_Q4X_DRAFT_VOCAB=160 TIERLM_Q4X_DRAFT_VOCAB_CHECK=1");; esac
@@ -25,7 +30,10 @@ for M in $D/tiny.gguf $D/tiny_mtp.gguf; do
     [ "$out" = "$plain" ] && [ "$fb" = 0 ] && res=ok || { res=FAIL; ok=0; }
     dv=$(grep 'draft vocabulary' /tmp/e2e.err | sed 's/draft vocabulary: //')
     if [ -n "$dv" ]; then set -- $(echo "$dv" | grep -o '[0-9]*' | head -2); [ "$1" = "$2" ] || { res=FAIL; ok=0; }; dv=" [draft vocabulary: $dv]"; fi
-    echo "$(basename $M) $(echo "$r" | sed "s/TIERLM_DRAFT_SCRIPT=[^ ]* //"): guessed == plain, $fb fallbacks ($st)$dv -> $res"
+    dw=$(grep 'DFlash on the engine' /tmp/e2e.err | sed 's/DFlash on the engine: //')
+    if [ -n "$dw" ]; then set -- $(echo "$dw" | grep -o '[0-9]*' | head -2); [ "$1" = "$2" ] || { res=FAIL; ok=0; }; dv="$dv [$dw]"; fi
+    case "$r" in *TIERLM_Q4X_DFLASH=0*) ;; *TIERLM_DFLASH*) grep -q "the DFlash drafter too" /tmp/e2e.err || { res=FAIL; ok=0; dv="$dv [drafter not on the engine]"; };; esac
+    echo "$(basename $M) $(echo "$r" | sed "s/TIERLM_DRAFT_SCRIPT=[^ ]* //;s#$D/##g"): guessed == plain, $fb fallbacks ($st)$dv -> $res"
   done
   ggml=$($G $M --gen $N $P 2>/dev/null | tr '\n' ,)
   python3 - "$plain" "$ggml" "$M" "$G" "$P" <<'PY'

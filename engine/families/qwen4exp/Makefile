@@ -9,6 +9,8 @@
 #                      runtime headers)
 #   make check-hip     kernels for gfx1100, gfx1101, gfx1102, gfx1200, gfx1201 with clang -x hip and the HIP shim
 #   make graph-lines   check G: the graph lines of two emulator runs must be equal
+#   make dfl-test      the DFlash drafter alone on the emulator (tests/dfl_test.cpp) with F32, BF16 and Q8_0 weights,
+#                      each checked by tests/dflash_ref.py --a8 (its products' inputs in 8 bits, as the engine's)
 # Lean on purpose (2-core box): one translation unit at a time, no parallel jobs.
 
 PY        ?= python3
@@ -22,10 +24,10 @@ ENG       := ../..
 CORE      := $(ENG)/core
 EMUFLAGS  := -std=c++17 -O2 -DTLM_HOST_EMU -ffp-contract=off -fno-strict-aliasing -I$(ENG) -I$(ENG)/include -Wall -Wno-unknown-pragmas -Wno-unused-function
 FAMFLAGS  := -std=c++17 -O2 -I$(ENG) -I$(ENG)/include -Wall -Wextra
-SRC       := q4x.h q4x_kernels.cuh q4x_engine.cu family.cpp $(wildcard ../../kernels/*.cuh ../../kernels/*.h)
+SRC       := q4x.h q4x_kernels.cuh q4x_dflash.cuh q4x_engine.cu family.cpp $(wildcard ../../kernels/*.cuh ../../kernels/*.h)
 CORE_SRC  := $(CORE)/gguf.cpp $(CORE)/gguf_types.cpp $(CORE)/os_map.cpp $(CORE)/tensor_table.cpp $(CORE)/registry.cpp
 
-.PHONY: test check-cuda check-host check-hip graph-lines clean
+.PHONY: test dfl-test check-cuda check-host check-hip graph-lines clean
 
 test: $(B)/emu_test $(B)/tiny/scenario.txt
 	Q4X_DUMP=$(B)/got.bin Q4X_DUMP_STATE=$(B)/state.bin $(B)/emu_test $(B)/tiny
@@ -47,6 +49,13 @@ $(B)/core_emu.a: $(CORE_SRC)
 	ar rcs $@ $(B)/core/*.o
 $(B)/emu_test: tests/emu_test.cpp $(B)/q4x_engine_emu.o $(B)/family_emu.o $(B)/core_emu.a ../../../src/sampler.cpp
 	$(CXX) $(FAMFLAGS) -I../../../src tests/emu_test.cpp ../../../src/sampler.cpp $(B)/q4x_engine_emu.o $(B)/family_emu.o $(B)/core_emu.a -o $@
+
+$(B)/dfl_test: tests/dfl_test.cpp $(B)/q4x_engine_emu.o
+	$(CXX) $(FAMFLAGS) tests/dfl_test.cpp $(B)/q4x_engine_emu.o -o $@
+dfl-test: $(B)/dfl_test
+	@for w in f32 bf16 q8; do $(B)/dfl_test $(B)/dfl_$$w.bin $$w || exit 1; \
+	  echo "exact activations (8-bit rounding's cost, for the record):"; $(PY) -I ../../../tests/dflash_ref.py $(B)/dfl_$$w.bin; \
+	  echo "8-bit activations, as the engine computes:"; $(PY) -I ../../../tests/dflash_ref.py $(B)/dfl_$$w.bin --a8 || exit 1; done
 
 graph-lines: $(B)/emu_test $(B)/tiny/scenario.txt
 	Q4X_ONLY_B=1 TIERLM_GRAPH_HASH=1 $(B)/emu_test $(B)/tiny 2>&1 | grep '^graph:' | sort > $(B)/g1.txt

@@ -22,6 +22,7 @@ int Model::dflash_tap_width() const { return dfl_ ? (int)dfl_->cf.taps.size() * 
 
 void Model::dflash_forget(int from) {
     if (!dfl_) return;
+    engine_dflash_forget(from);                  // (TIERLM_ENGINE=2: the engine's ring too)
     for (int& p : dfl_->ring_pos) if (p >= from) p = -1;
 }
 
@@ -131,6 +132,7 @@ void Model::dflash_runtime() {
 
 void Model::dflash_context(const float* taps, int n_tok, int pos0, int n_threads) {
     if (!dfl_ || n_tok <= 0) return;
+    if (engine_dflash_context(taps, n_tok, pos0)) return;     // (TIERLM_ENGINE=2: the drafter on the engine)
     std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());
     dflash_runtime();
     Dflash& D = *dfl_;
@@ -170,6 +172,7 @@ void Model::dflash_context(const float* taps, int n_tok, int pos0, int n_threads
 Model::DflashGuess Model::dflash_guess(int32_t anchor, int pos, int n_threads, bool sample, std::mt19937* rng) {
     DflashGuess out;
     if (!dfl_) return out;
+    if (engine_dflash_guess(anchor, pos, sample, rng, out)) return out;   // (TIERLM_ENGINE=2: the drafter on the engine)
     std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());
     dflash_runtime();
     Dflash& D = *dfl_;
