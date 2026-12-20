@@ -35,6 +35,7 @@
 #include <thread>
 #include "model/internal.h"
 #include "tlm/tensor.h"       // check P lines (engine/include/tlm/CHECK_LINES.md)
+#include "core/placement.h"
 
 
 namespace tierlm {
@@ -49,8 +50,8 @@ std::vector<std::string> supported_archs() { return std::vector<std::string>(std
 
 
 // The speed of the link from pinned RAM to the card, in GB/s (0 if it can't be measured): 64 MB copied a few times,
-// the best kept. About 30 ms. Decides how much context memory the split layout may stream (see kv_split below).
-static constexpr double kFastLinkGBs = 20;   // (provisional: set from the laptop's and the desktops' measured speeds)
+// the best kept. About 30 ms. Decides how much context memory the split layout may stream (src/core/placement.cpp,
+// kFastLinkGBs).
 static double link_gbs_measure(ggml_backend_t gpu);
 // (the fastest seen for each card while tierlm runs: a load after another must choose the same, and a busy moment
 // can only read low)
@@ -769,7 +770,6 @@ struct Model::LoadState {
     int G = 0;
     ggml_backend_buffer_type_t cpu_buft = nullptr;
     std::vector<ggml_backend_buffer_type_t> bufts;
-    size_t igpu_taken = 0;
     std::vector<ggml_tensor*> on_cpu;
     std::vector<bool> kv_gpu;
     std::vector<std::vector<ggml_tensor*>> on_dev;       // per GPU
@@ -806,6 +806,7 @@ struct Model::LoadState {
     int n_backends = 0;
     bool offload = false;
     std::vector<ggml_backend_buffer_type_t> sched_bufts;
+    place::Plan plan;                            // S3: what sec_placement decided (src/core/placement.h)
 
     void sec_devices();    // pick the device(s), CPU backend, cold-offload threshold
     void sec_headers();    // read the GGUF headers of every part; bf16_q8 setup
@@ -1949,9 +1950,7 @@ void Model::LoadState::sec_placement() {
     const bool kv_split_cuda = !m->gpus_.empty() && cuda_like(ggml_backend_name(m->gpus_[0]));
     // The page's setting "Split context memory" (opt.kv_split): Off keeps the layout of 0.9.7 whatever is measured.
     // Find the fastest settings measures both layouts and loads the winner with opt.kv_split 1 (on, whatever the link
-    // measures now) or 2 (off: whole layers measured faster on this PC).
-    const bool kv_split_on = kv_split_env == 1 || (kv_split_env == -1 && opt.kv_split == 1);
-    const bool kv_split_want = kv_plain && (kv_split_env == 1 || (kv_split_env == -1 && (opt.kv_split == -1 || opt.kv_split == 1) && kv_split_cuda));
+    // measures now) or 2 (off: whole layers measured faster on this PC). (Decided in place::plan_placement.)
     kv_part = [&](int il) -> size_t {                          // the keys and values in layer_mem(il)
         if (!kv_ram_all || hp.is_recurrent(il) || hp.block_kind(il) == Hparams::kFfn) return 0;
         if (il < hp.n_layer && hp.kv_src(il) >= 0) return 0;
@@ -1961,120 +1960,110 @@ void Model::LoadState::sec_placement() {
         if (hp.looped() && il >= hp.loop_lo && il < hp.loop_hi) b *= (size_t)hp.loop_passes;
         return b;
     };
-    auto card_mem = [&](int il) -> size_t { return layer_mem(il) - kv_part(il); };   // what a layer's memory asks of VRAM
-    size_t kv_need = 0, kv_ram_bytes = 0;
-    for (int il = 0; il < nl_all; ++il) { kv_need += card_mem(il); kv_ram_bytes += kv_part(il); }
-    const bool tied = ggml_get_tensor(m->wctx_, "output.weight") == nullptr;
-    G = (int)m->gpus_.size();                  // GPUs in use (0: CPU only)
+    // ---- the placement itself: a pure function of what is gathered here (src/core/placement.*, S3) ----
+    G = (int)m->gpus_.size();                            // GPUs in use (0: CPU only)
     ggml_backend_buffer_type_t gpu_buft = G ? ggml_backend_get_default_buffer_type(m->main_) : nullptr;
     cpu_buft = cpu_buffer_type();
     bufts = std::vector<ggml_backend_buffer_type_t>(G);
-    std::vector<size_t> budgets(G, 0);                     // VRAM each GPU can give to weights and the KV cache
-    // Integrated graphics (Intel Arc / Iris in a laptop, AMD Radeon in an APU) have no memory of their own: their
-    // "VRAM" is borrowed from system RAM, and the driver reports up to about half of RAM as available. Counting that
-    // as VRAM and then giving the rest of the model the same RAM again overcommitted memory (a laptop with Intel Arc
-    // graphics locked up). So an integrated GPU gets at most 40% of the RAM that's free, and what it takes comes off
-    // the RAM budget below.
+    place::Input in;
+    // hardware: each card's memory (integrated graphics borrow theirs from RAM, see place::plan_placement)
+    for (int d = 0; d < G; ++d) {
+        bufts[d] = ggml_backend_get_default_buffer_type(m->gpus_[d]);
+        size_t free = 0, total = 0;
+        ggml_backend_dev_memory(ggml_backend_get_device(m->gpus_[d]), &free, &total);
+        if (d == 0 && std::getenv("TIERLM_ROOM_LOG")) {           // (what the placement goes by, beside what Windows says)
+            long long bud = -1;
+            const long long own = process_vram_bytes(ggml_backend_dev_description(ggml_backend_get_device(m->gpus_[0])), &bud);
+            if (own >= 0)
+                std::fprintf(stderr, "VRAM: before the load %zu MB of the card's %zu MB read free (this program holds %lld MB; "
+                                     "Windows' budget for it %lld MB)\n", free >> 20, total >> 20, own >> 20, bud >> 20);
+        }
+        place::Gpu gi;
+        gi.free = free; gi.total = total;
+        gi.igpu = ggml_backend_dev_type(ggml_backend_get_device(m->gpus_[d])) == GGML_BACKEND_DEVICE_TYPE_IGPU;
+        in.gpus.push_back(gi);
+        if (d == 0) {                                             // (the room checks read the card as ending at the limit)
+            m->limit_mb_ = opt.vram_budget_mb > 0 && limit_like_card() ? opt.vram_budget_mb : 0;
+            m->limit_hide_mb_ = m->limit_mb_ > 0 ? std::max(0, (int)(free >> 20) - m->limit_mb_) : 0;
+        }
+    }
     {
-        std::vector<size_t> forced;                        // tests: TIERLM_VRAM_BYTES=n[,n...] per GPU
-        if (const char* e = std::getenv("TIERLM_VRAM_BYTES")) {
-            std::string v = e;
-            for (size_t q = 0; q <= v.size(); ) {
-                size_t comma = v.find(',', q);
-                if (comma == std::string::npos) comma = v.size();
-                forced.push_back((size_t)std::strtoull(v.substr(q, comma - q).c_str(), nullptr, 10));
-                q = comma + 1;
-            }
-        }
-        for (int d = 0; d < G; ++d) {
-            bufts[d] = ggml_backend_get_default_buffer_type(m->gpus_[d]);
-            size_t free = 0, total = 0;
-            ggml_backend_dev_memory(ggml_backend_get_device(m->gpus_[d]), &free, &total);
-            size_t avail = free;
-            if (d == 0 && std::getenv("TIERLM_ROOM_LOG")) {           // (what the placement goes by, beside what Windows says)
-                long long bud = -1;
-                const long long own = process_vram_bytes(ggml_backend_dev_description(ggml_backend_get_device(m->gpus_[0])), &bud);
-                if (own >= 0)
-                    std::fprintf(stderr, "VRAM: before the load %zu MB of the card's %zu MB read free (this program holds %lld MB; "
-                                         "Windows' budget for it %lld MB)\n", free >> 20, total >> 20, own >> 20, bud >> 20);
-            }
-            const bool igpu = ggml_backend_dev_type(ggml_backend_get_device(m->gpus_[d])) == GGML_BACKEND_DEVICE_TYPE_IGPU;
-            if (igpu) {
-                size_t fr = 0, tr = 0;
-                if (ggml_backend_dev_t cd = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) ggml_backend_dev_memory(cd, &fr, &tr);
-                if (fr) avail = std::min(avail, (size_t)(fr * 0.4));
-            }
-            if (opt.vram_budget_mb > 0) avail = std::min(avail, (size_t)opt.vram_budget_mb << 20);
-            if (d == 0) {                                             // (the room checks read the card as ending at the limit)
-                m->limit_mb_ = opt.vram_budget_mb > 0 && limit_like_card() ? opt.vram_budget_mb : 0;
-                m->limit_hide_mb_ = m->limit_mb_ > 0 ? std::max(0, (int)(free >> 20) - m->limit_mb_) : 0;
-            }
-            const size_t reserve = (size_t)(opt.vram_reserve_mb > 0 ? opt.vram_reserve_mb : 512) << 20;   // compute memory, scratch, driver (measured after: see load)
-            m->place_.vram_reserve_mb = (int)(reserve >> 20);
-            budgets[d] = avail > reserve ? avail - reserve : 0;
-            if (!forced.empty()) budgets[d] = forced[std::min((size_t)d, forced.size() - 1)];
-            if (igpu) igpu_taken += budgets[d] + reserve;
+        size_t free_ram = 0, total_ram = 0;
+        if (ggml_backend_dev_t cd = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) ggml_backend_dev_memory(cd, &free_ram, &total_ram);
+        in.ram_free = free_ram; in.ram_total = total_ram;
+#ifdef _WIN32
+        // what Windows can still promise (RAM and page file together, less what programs have asked for already)
+        MEMORYSTATUSEX ms{}; ms.dwLength = sizeof(ms);
+        if (GlobalMemoryStatusEx(&ms)) { in.commit_known = true; in.commit_avail = ms.ullAvailPageFile; in.commit_total = ms.ullTotalPageFile; }
+#endif
+    }
+    // settings: LoadOptions and the test switches
+    if (const char* e = std::getenv("TIERLM_VRAM_BYTES")) {        // tests: TIERLM_VRAM_BYTES=n[,n...] per GPU
+        std::string v = e;
+        for (size_t q = 0; q <= v.size(); ) {
+            size_t comma = v.find(',', q);
+            if (comma == std::string::npos) comma = v.size();
+            in.vram_forced.push_back((size_t)std::strtoull(v.substr(q, comma - q).c_str(), nullptr, 10));
+            q = comma + 1;
         }
     }
-    size_t budget = G ? budgets[0] : 0;
-    struct Group { int prio, layer; std::vector<ggml_tensor*> t; size_t bytes = 0; };
-    std::vector<Group> groups;
-    // "auto": mixture-of-experts models keep attention (and DeltaNet) on the GPU with the experts in RAM, since
-    // the CPU then only reads the few experts each token picks; dense models move whole layers.
-    const bool by_layer = opt.split_mode == "auto" ? !hp.is_moe() : opt.split_mode != "experts";
-    m->place_.mode = by_layer ? "layers" : "experts";
-    auto find_group = [&](int prio, int layer) -> Group& {
-        for (auto& gr : groups) if (gr.prio == prio && gr.layer == layer) return gr;
-        groups.push_back({prio, layer, {}, 0});
-        return groups.back();
-    };
-    for (ggml_tensor* t = ggml_get_first_tensor(m->wctx_); t; t = ggml_get_next_tensor(m->wctx_, t)) {
-        if (skip_load.count(t)) continue;                                // rearranged at load instead (MLA)
-        const std::string name = ggml_get_name(t);
-        int prio = 1, layer = -1;
-        bool own = false;                                                // a group of its own
-        // (TIERLM_EMBD_VRAM=1, developers: the table in VRAM when it fits, to measure what its place costs)
-        if (name == "token_embd.weight") { prio = tied || std::getenv("TIERLM_EMBD_VRAM") ? 1 : 9; own = true; }   // only looked up by row: fine in RAM
-        else if (name == "per_layer_token_embd.weight") { prio = 9; own = true; }   // Flash-Next's n-gram table: 16 rows a token
-        else if (name == "output.weight") { prio = 1; layer = hp.n_layer; own = true; }
-        else if (name.compare(0, 4, "blk.") == 0) {
-            layer = std::atoi(name.c_str() + 4);
-            if (layer >= nl_all) continue;                               // draft (MTP) blocks: only when speculating
-            const std::string rest = name.substr(name.find('.', 4) + 1);
-            if (by_layer) prio = 2;                                      // the whole layer moves together
-            else if (rest.find("_exps") != std::string::npos)
-                // The draft block's experts go into VRAM before the model's: every guess and every catch-up runs
-                // them, and left in RAM (where they landed whenever the model's experts filled VRAM) each of those
-                // calls went GPU - CPU - GPU. TIERLM_MTP_VRAM=0: after the model's, as before 0.8.7.
-                prio = layer == hp.n_layer && !(std::getenv("TIERLM_MTP_VRAM") && !std::strcmp(std::getenv("TIERLM_MTP_VRAM"), "0")) ? 3 : 4;
-            else if (rest.compare(0, 9, "ffn_gate.") == 0 || rest.compare(0, 7, "ffn_up.") == 0 || rest.compare(0, 9, "ffn_down.") == 0) prio = 3;
-            else own = true;
-        } else { prio = 0; own = true; }
-        Group& gr = own ? (groups.push_back({prio, layer, {}, 0}), groups.back()) : find_group(prio, layer);
-        gr.t.push_back(t);
-        if (gpu_buft) gr.bytes += GGML_PAD(ggml_backend_buft_get_alloc_size(gpu_buft, t), ggml_backend_buft_get_alignment(gpu_buft));
-    }
-    // Layer mode fills VRAM from the last layer backwards, so the hand-off to the GPU happens once, and the
-    // output layer (also in VRAM) follows straight on.
-    std::stable_sort(groups.begin(), groups.end(), [&](const Group& a, const Group& b) {
-        if (a.prio != b.prio) return a.prio < b.prio;
-        return a.prio == 2 ? a.layer > b.layer : a.layer < b.layer;
-    });
-    std::vector<ggml_tensor*> on_gpu;
-    kv_gpu = std::vector<bool>(nl_all, false);
-    on_dev = std::vector<std::vector<ggml_tensor*>>(G);
-    std::vector<int> ldev(nl_all, -1);                      // per layer: the GPU holding its KV cache, or -1
+    in.vram_budget_mb = opt.vram_budget_mb;
+    in.vram_reserve_mb = opt.vram_reserve_mb;
+    in.split_mode = opt.split_mode;
+    in.live_wanted = opt.live_hot || std::getenv("TIERLM_LIVE_EXPERTS");
+    in.embd_vram = std::getenv("TIERLM_EMBD_VRAM") != nullptr;
+    in.mtp_vram_first = !(std::getenv("TIERLM_MTP_VRAM") && !std::strcmp(std::getenv("TIERLM_MTP_VRAM"), "0"));
+    { const char* e = std::getenv("TIERLM_KV_RAM"); in.kv_ram_env = e && !std::strcmp(e, "1"); }
+    in.kv_split_env = kv_split_env;
+    in.kv_split_opt = opt.kv_split;
+    in.kv_split_card = kv_split_cuda;
+    if (const char* le = std::getenv("TIERLM_LINK_GBS")) { in.link_set = true; in.link_gbs = std::atof(le); }
+    in.ram_budget_mb = opt.ram_budget_mb;
+    in.ram_keep_mb = opt.ram_keep_mb;
+    in.ssd = opt.ssd;
+    if (const char* e = std::getenv("TIERLM_SSD_LAYERS")) in.ssd_layers_forced = std::atoi(e);
+    { const char* off_env = std::getenv("TIERLM_SSD"); in.ssd_off = off_env && std::string(off_env) == "0"; }   // TIERLM_SSD=0: never (tests)
+    in.cold_forced = std::getenv("TIERLM_COLD_MAPPED") ? std::atoi(std::getenv("TIERLM_COLD_MAPPED")) : -1;   // tests
+    if (const char* e = std::getenv("TIERLM_TEST_RAM_FREE_MB")) { in.test_ram_free_set = true; in.test_ram_free_mb = std::atoll(e); }
+    // the model: sizes of every weight and of each layer's context memory
     E = hp.n_expert;
+    in.n_layer = hp.n_layer; in.n_expert = hp.n_expert; in.n_expert_used = hp.n_expert_used; in.nl_all = nl_all;
+    in.d4_hash = hp.d4_hash; in.moe = hp.is_moe(); in.mamba = hp.mamba; in.dsv4 = hp.dsv4; in.kv_plain = kv_plain;
+    {
+        const bool was = kv_ram_all;
+        kv_ram_all = true;                                         // (kv_part: the keys and values, were they in RAM)
+        for (int il = 0; il < nl_all; ++il) { in.layer_mem.push_back(layer_mem(il)); in.kv_bytes.push_back(kv_part(il)); }
+        kv_ram_all = was;
+    }
     if (const char* e = std::getenv("TIERLM_EXPERT_USAGE"); e && opt.expert_usage.empty() && hp.is_moe()) {
         uint32_t x = (uint32_t)std::strtoul(e, nullptr, 10) * 2654435761u + 1;
         usage_env.resize((size_t)hp.n_layer * E);
         for (auto& u : usage_env) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; u = (float)(x % 1000) * (x % 3 == 0 ? 0.0f : 1.0f); }
     }
+    in.usage = usage;
+    std::vector<ggml_tensor*> ts;                                  // place::Input::tensors, in the weight context's order
+    {
+        std::map<const ggml_tensor*, const Source*> src_of;
+        for (const Source& s : sources) src_of[s.t] = &s;
+        for (ggml_tensor* t = ggml_get_first_tensor(m->wctx_); t; t = ggml_get_next_tensor(m->wctx_, t)) {
+            place::Tensor pt;
+            pt.name = ggml_get_name(t);
+            if (gpu_buft) pt.gpu_bytes = GGML_PAD(ggml_backend_buft_get_alloc_size(gpu_buft, t), ggml_backend_buft_get_alignment(gpu_buft));
+            pt.cpu_bytes = ggml_backend_buft_get_alloc_size(cpu_buft, t);
+            pt.nbytes = ggml_nbytes(t);
+            pt.ne2 = t->ne[2];
+            pt.nb2 = t->nb[2];
+            pt.skip = skip_load.count(t) > 0;
+            auto it = src_of.find(t);
+            pt.in_file = it != src_of.end();
+            pt.aligned32 = pt.in_file && it->second->offset % 32 == 0;
+            pt.bf16_conv = bf16_conv.count(t) > 0;
+            in.tensors.push_back(pt);
+            ts.push_back(t);
+        }
+    }
     hp.expert_bias = ggml_get_tensor(m->wctx_, "blk.0.ffn_down_exps.bias") != nullptr;
-    auto is_bias = [](const ggml_tensor* t) { const std::string nm = ggml_get_name(t); return nm.size() > 5 && nm.compare(nm.size() - 5, 5, ".bias") == 0; };
-    // (Not yet for Nemotron, whose blocks have different numbers of experts: whole expert layers there.)
-    use_hot = G == 1 && !by_layer && hp.is_moe() && !hp.mamba && usage.size() == (size_t)hp.n_layer * E;
-    live = use_hot && (opt.live_hot || std::getenv("TIERLM_LIVE_EXPERTS"));
+    live = place::live_experts(in);
     // (0.9.13) VRAM lent to experts (see Model::lend_): live layers on one CUDA card with virtual memory management
     {
         const char* le = std::getenv("TIERLM_LEND_VRAM");
@@ -2097,419 +2086,85 @@ void Model::LoadState::sec_placement() {
             if (!lend_gran) std::fprintf(stderr, "VRAM lent to experts: not available on this card's engine (no virtual memory management)\n");
         }
     }
-    hot_ids = std::vector<std::vector<int>>(hp.n_layer);
-    bool hot_decided = false;
-    auto choose_hot = [&]() {
-        std::vector<size_t> per(hp.n_layer, 0);                      // VRAM per expert, per layer
-        for (const Group& gr : groups)
-            if (gr.prio == 4 && gr.layer >= 0 && gr.layer < hp.n_layer) {
-                size_t bias = 0;                                         // (their VRAM copies are whole: taken off the budget first)
-                for (const ggml_tensor* t : gr.t)
-                    if (is_bias(t)) bias += GGML_PAD(ggml_backend_buft_get_alloc_size(gpu_buft, t), ggml_backend_buft_get_alignment(gpu_buft));
-                per[gr.layer] = (gr.bytes - bias) / E + 1;
-                budget -= std::min(budget, bias);
-            }
-        struct Cand { float u; int l, e; };
-        std::vector<Cand> cs;
-        for (int l = 0; l < hp.n_layer; ++l)
-            for (int e = 0; e < E; ++e)
-                if (per[l] && usage[(size_t)l * E + e] > 0 && !(hp.dsv4 && l < hp.d4_hash))   // (V4's table-routed layers: whole)
-                    cs.push_back({usage[(size_t)l * E + e], l, e});
-        std::stable_sort(cs.begin(), cs.end(), [](const Cand& a, const Cand& b) { return a.u > b.u; });
-        std::vector<std::vector<char>> taken(hp.n_layer, std::vector<char>(E, 0));
-        auto take = [&](int l, int e) {
-            const size_t need = per[l] * (hot_ids[l].empty() ? 2 : 1);   // the first one also pays for the zero expert
-            if (need > budget) return false;
-            budget -= need;
-            hot_ids[l].push_back(e);
-            taken[l][e] = 1;
-            return true;
-        };
-        for (const Cand& c : cs) take(c.l, c.e);
-        // VRAM still free: the never-used experts too, layer by layer (whole layers need no split)
-        for (int l = 0; l < hp.n_layer; ++l)
-            for (int e = 0; e < E && per[l]; ++e)
-                if (!taken[l][e]) take(l, e);
-        // Both parts of a split layer need at least n_used experts (the zero expert included), so each token's
-        // picks can be made distinct there (see distinct_ids). Too few in VRAM: the layer stays in RAM; too few
-        // left in RAM: the least-used chosen ones go back (they were taken busiest first).
-        const int need_part = std::max(1, hp.n_expert_used);
-        for (int l = 0; l < hp.n_layer; ++l) {
-            int H = (int)hot_ids[l].size();
-            if (H == 0 || H == E) continue;
-            if (H + 1 < need_part) { budget += per[l] * (H + 1); hot_ids[l].clear(); continue; }
-            while (E - H + 1 < need_part) { hot_ids[l].pop_back(); budget += per[l]; --H; }
-        }
-        for (int l = 0; l < hp.n_layer; ++l) {
-            if ((int)hot_ids[l].size() == E) budget += per[l];        // complete layer: no zero expert needed
-            std::sort(hot_ids[l].begin(), hot_ids[l].end());
-        }
-    };
-    bool kv_split = false;
-    double kv_link = 0;                                          // the link's speed, when it was measured (GB/s)
-    // m->kv_split_why_: what was decided and why, for this model on this PC, in plain words (shown on the page)
-    const bool kv_split_able = kv_plain && (kv_split_cuda || kv_split_env == 1) && !kv_ram_all && by_layer && G == 1 && gpu_buft;
-    if (kv_split_able) {
-        size_t w = 0, mem = 0, kvb = 0;
-        for (const Group& gr : groups) if (gr.prio < 9) w += gr.bytes;
-        kv_ram_all = true;                                       // (card_mem: a layer's memory without its keys and values)
-        for (int il = 0; il < nl_all; ++il) { mem += card_mem(il); kvb += kv_part(il); }
-        kv_ram_all = false;
-        char why[512];
-        if (w + mem + kvb <= budget)
-            m->kv_split_why_ = "Not needed: the whole model and its context memory fit on the card.";
-        else if (w + mem > budget) {
-            std::snprintf(why, sizeof why, "Not used: even without its context memory the model needs %.1f GB, more than the %.1f GB "
-                          "tierlm can use on the card, so some layers run on the CPU.", (w + mem) / 1e9, budget / 1e9);
-            m->kv_split_why_ = why;
-        } else if (!kv_split_want && kv_split_env == -1 && opt.kv_split == 2)
-            m->kv_split_why_ = "Off for this model: Find the fastest settings measured both ways on this PC, and moving some whole "
-                               "layers to the CPU was faster.";
-        else if (!kv_split_want)
-            m->kv_split_why_ = "Off (your setting): the model and its context memory don't all fit on the card, so some whole "
-                               "layers run on the CPU, as in 0.9.7.";
-        else {
-            kv_split = true;
-            if (!kv_split_on) {
-                // Automatic. A small spill (at most 1.5 GB and 30% of the keys and values) is streamed on any link. A bigger
-                // one only over a fast link: the copy each step grows with the chat, and over a laptop's link (an RTX 3070
-                // laptop, 1.7 GB of 2.3 streamed) it was slower than moving layers to the CPU past ~30K tokens, while over an
-                // RTX 5080's PCIe 5 link (3.4 GB of 4.9) it was 2.7x faster even at 87K. TIERLM_LINK_GBS=x sets the speed (tests).
-                const size_t spill = w + mem + kvb - budget;
-                const bool small = spill <= (size_t)1536 << 20 && spill * 10 <= kvb * 3;
-                if (!small) {
-                    const char* le = std::getenv("TIERLM_LINK_GBS");
-                    kv_link = le ? std::atof(le) : link_gbs(m->gpus_[0]);
-                    kv_split = kv_link >= kFastLinkGBs;
-                    std::fprintf(stderr, "context memory: %.2f GB would be streamed; the link to the card runs at %.1f GB/s (%s %.0f): %s\n",
-                                 spill / 1e9, kv_link, kv_split ? "at least" : "under", kFastLinkGBs,
-                                 kv_split ? "splitting" : "moving layers instead");
-                    if (!kv_split) {
-                        std::snprintf(why, sizeof why, "Off for this model and context length: about %.1f GB of context memory would have "
-                                      "to be copied to the card for each word, and the link to your card measured %.0f GB/s, too slow for "
-                                      "that to win in long chats. Some whole layers run on the CPU instead, as in 0.9.7.", spill / 1e9, kv_link);
-                        m->kv_split_why_ = why;
-                    }
-                }
-            }
-        }
-        if (kv_split) {
-            kv_ram_all = true;
-            std::fprintf(stderr, "context memory: every layer fits on the card without its keys and values (%.2f of %.2f GB); "
-                                 "splitting them%s\n", (w + mem) / 1e9, budget / 1e9, kv_split_env == 1 ? " (TIERLM_KV_SPLIT=1)" : "");
-        }
+    in.lend_gran = lend_gran;
+    // plan
+    double link_measured = -1;
+    std::vector<std::string> said;
+    const char* record = std::getenv("TIERLM_PLACEMENT_RECORD");
+    place::Io io;
+    io.measure_link = [&] { link_measured = link_gbs(m->gpus_[0]); return link_measured; };
+    io.say = [&](const std::string& s) { std::fputs(s.c_str(), stderr); if (record) said.push_back(s); };
+    plan = place::plan_placement(in, io);
+    if (record) {                                                  // recorded inputs (rebuild/loader/tests/placement_replay)
+        std::ofstream f(std::filesystem::u8path(record), std::ios::app);
+        f << place::write_input(in) << "link " << link_measured << "\n";
+        for (const std::string& s : said) f << "say " << s.substr(0, s.size() - (!s.empty() && s.back() == '\n')) << "\n";
+        f << place::write_plan(plan);
     }
-    if (G <= 1) {
-        bool kv_decided = false, layers_full = false;
-        for (const Group& gr : groups) {
-            if (!by_layer && gr.prio >= 3 && !kv_decided) {                  // the KV cache goes before the FFNs
-                const bool fit = gpu_buft && kv_need <= budget;
-                if (fit) budget -= kv_need;
-                std::fill(kv_gpu.begin(), kv_gpu.end(), fit);
-                kv_decided = true;
-            }
-            if (use_hot && gr.prio == 4 && gr.layer >= 0 && gr.layer < hp.n_layer) {
-                if (!hot_decided) {
-                    // (lent region: each VRAM part's own experts are mapped in whole pieces of the card's granularity,
-                    // up to one more piece each than they fill; the rest of it holds lent experts)
-                    if (lend_gran) budget -= std::min(budget, (size_t)hp.n_layer * 3 * lend_gran);
-                    choose_hot();
-                    hot_decided = true;
-                    // Live: an expert moving into VRAM trades places with the one it replaces, which goes into
-                    // its RAM slot, so the RAM part stays the size of the fixed set's (no second copy).
-                }
-                const int H = (int)hot_ids[gr.layer].size();
-                if (H == E || H == 0) { for (ggml_tensor* t : gr.t) (H ? on_gpu : on_cpu).push_back(t); continue; }
-                HotLayer& hl = hot_layers[gr.layer];
-                hl.ids = hot_ids[gr.layer];
-                for (ggml_tensor* t : gr.t) {
-                    const std::string nm = ggml_get_name(t);
-                    if (is_bias(t)) {
-                        ggml_tensor* tv = ggml_dup_tensor(m->wctx_, t);
-                        ggml_set_name(tv, (nm + ".vram").c_str());
-                        on_gpu.push_back(tv);
-                        on_cpu.push_back(t);
-                        hl.bias.push_back({t, tv});
-                        continue;
-                    }
-                    if (nm.size() < 12 || nm.compare(nm.size() - 12, 12, "_exps.weight") != 0 || t->ne[2] != E) {
-                        on_cpu.push_back(t);                                 // not an expert matrix (Gemma 4's per-expert scale):
-                        continue;                                            // whole, read where the router weights are made (CPU)
-                    }
-                    ggml_tensor* th = ggml_new_tensor_3d(m->wctx_, t->type, t->ne[0], t->ne[1], H + 1);
-                    ggml_tensor* tc = ggml_new_tensor_3d(m->wctx_, t->type, t->ne[0], t->ne[1], E - H + 1);
-                    ggml_set_name(th, (nm + ".hot").c_str());
-                    ggml_set_name(tc, (nm + ".cold").c_str());
-                    if (lend_gran && ggml_backend_buft_get_alloc_size(gpu_buft, th) == ggml_nbytes(th)) lend_th.push_back({gr.layer, th});
-                    else on_gpu.push_back(th);
-                    on_cpu.push_back(tc);
-                    hl.parts.push_back({t, th, tc});
-                }
-                const std::string b = "blk." + std::to_string(gr.layer) + ".tier_";
-                hl.map_hot = ggml_new_tensor_2d(m->wctx_, GGML_TYPE_I32, 1, E);  ggml_set_name(hl.map_hot, (b + "map_hot").c_str());
-                hl.map_cold = ggml_new_tensor_2d(m->wctx_, GGML_TYPE_I32, 1, E); ggml_set_name(hl.map_cold, (b + "map_cold").c_str());
-                hl.mask = ggml_new_tensor_2d(m->wctx_, GGML_TYPE_F32, 1, E);    ggml_set_name(hl.mask, (b + "mask").c_str());
-                on_cpu.push_back(hl.map_hot); on_cpu.push_back(hl.map_cold); on_cpu.push_back(hl.mask);
-                hl.map_hot_g = ggml_new_tensor_2d(m->wctx_, GGML_TYPE_I32, 1, E);   ggml_set_name(hl.map_hot_g, (b + "map_hot_g").c_str());
-                hl.hot_bias_g = ggml_new_tensor_2d(m->wctx_, GGML_TYPE_F32, E, 1);  ggml_set_name(hl.hot_bias_g, (b + "hot_bias_g").c_str());
-                hl.hot_mask_g = ggml_new_tensor_2d(m->wctx_, GGML_TYPE_F32, 1, E);  ggml_set_name(hl.hot_mask_g, (b + "hot_mask_g").c_str());
-                on_gpu.push_back(hl.map_hot_g); on_gpu.push_back(hl.hot_bias_g); on_gpu.push_back(hl.hot_mask_g);
-                continue;
-            }
-            size_t need = gr.bytes + (by_layer && gr.prio == 2 && gr.layer >= 0 && gr.layer < nl_all ? card_mem(gr.layer) : 0);
-            bool gpu = gpu_buft && gr.prio < 9 && need <= budget && !(gr.prio == 2 && layers_full);
-            if (gr.prio == 2 && !gpu) layers_full = true;                    // keep the VRAM layers contiguous
-            if (gpu) budget -= need;
-            if (gpu && by_layer && gr.prio == 2 && gr.layer >= 0 && gr.layer < nl_all) kv_gpu[gr.layer] = true;
-            for (ggml_tensor* t : gr.t) (gpu ? on_gpu : on_cpu).push_back(t);
+    // ---- carry the plan out: the hot-expert split's tensors made in the plan's order, the weights' lists, the layers ----
+    ts.resize(plan.items.size(), nullptr);
+    for (size_t i = in.tensors.size(); i < plan.items.size(); ++i) {
+        const place::Item& x = plan.items[i];
+        ggml_tensor* src = x.of >= 0 ? ts[x.of] : nullptr;
+        ggml_tensor* t = nullptr;
+        switch (x.kind) {
+            case place::kBiasCopy: t = ggml_dup_tensor(m->wctx_, src); break;
+            case place::kHot: case place::kCold: t = ggml_new_tensor_3d(m->wctx_, src->type, src->ne[0], src->ne[1], x.experts); break;
+            case place::kMapHot: case place::kMapCold: case place::kMapHotG: t = ggml_new_tensor_2d(m->wctx_, GGML_TYPE_I32, 1, E); break;
+            case place::kMask: case place::kHotMaskG: t = ggml_new_tensor_2d(m->wctx_, GGML_TYPE_F32, 1, E); break;
+            case place::kHotBiasG: t = ggml_new_tensor_2d(m->wctx_, GGML_TYPE_F32, E, 1); break;
+            default: throw std::runtime_error("placement: unknown item");
         }
-        if (!by_layer && !kv_decided) {
-            const bool fit = gpu_buft && kv_need <= budget;
-            std::fill(kv_gpu.begin(), kv_gpu.end(), fit);
-        }
-        if (G == 1) { on_dev[0] = on_gpu; for (int i = 0; i < nl_all; ++i) ldev[i] = kv_gpu[i] ? 0 : -1; }
-    } else if (by_layer) {
-        // Several GPUs, whole layers: from the last layer backwards, fill the first GPU, then the next, then RAM.
-        // The output layer and the small global tensors go on the first GPU, next to the last layers.
-        int cur = 0;
-        for (const Group& gr : groups) {
-            const bool layer_group = gr.prio == 2 && gr.layer >= 0 && gr.layer < nl_all;
-            const size_t need = gr.bytes + (layer_group ? layer_mem(gr.layer) : 0);
-            int d = -1;
-            if (gr.prio == 2) { while (cur < G && need > budgets[cur]) ++cur; if (cur < G) d = cur; }   // contiguous
-            else if (gr.prio < 9) for (int k = 0; k < G && d < 0; ++k) if (need <= budgets[k]) d = k;
-            if (d >= 0) { budgets[d] -= need; for (ggml_tensor* t : gr.t) on_dev[d].push_back(t); if (layer_group) ldev[gr.layer] = d; }
-            else for (ggml_tensor* t : gr.t) on_cpu.push_back(t);
-        }
-    } else {
-        // Several GPUs, experts in RAM: each layer's attention, router and KV cache go on a GPU (from the last
-        // layer backwards, filling one GPU, then the next), then the experts: on their layer's GPU if it has room,
-        // else on another GPU, else in RAM.
-        std::vector<size_t> core(nl_all, 0);
-        for (const Group& gr : groups) if (gr.prio < 3 && gr.layer >= 0 && gr.layer < nl_all) core[gr.layer] += gr.bytes;
-        int cur = 0;
-        for (int il = nl_all - 1; il >= 0; --il) {
-            const size_t need = core[il] + layer_mem(il);
-            while (cur < G && need > budgets[cur]) ++cur;
-            if (cur == G) break;                                     // the remaining layers stay in RAM
-            ldev[il] = cur;
-            budgets[cur] -= need;
-        }
-        for (const Group& gr : groups) {
-            int d = -1;
-            if (gr.prio >= 9) d = -1;
-            else if (gr.prio < 3 && gr.layer >= 0 && gr.layer < nl_all) d = ldev[gr.layer];   // already counted
-            else {
-                const int pref = gr.layer >= 0 && gr.layer < nl_all ? ldev[gr.layer] : 0;
-                if (pref >= 0 && gr.bytes <= budgets[pref]) d = pref;
-                for (int k = 0; k < G && d < 0; ++k) if (gr.bytes <= budgets[k]) d = k;
-                if (d >= 0) budgets[d] -= gr.bytes;
-            }
-            for (ggml_tensor* t : gr.t) (d >= 0 ? on_dev[d] : on_cpu).push_back(t);
-        }
+        ggml_set_name(t, x.name.c_str());
+        ts[i] = t;
+        // (the plan counted the RAM these take as the CPU buffer type does: check it)
+        if (x.kind != place::kHot && x.kind != place::kBiasCopy && ggml_backend_buft_get_alloc_size(cpu_buft, t) != x.cpu_bytes)
+            std::fprintf(stderr, "placement: %s takes %zu bytes of RAM, not the %llu planned\n", x.name.c_str(),
+                         ggml_backend_buft_get_alloc_size(cpu_buft, t), (unsigned long long)x.cpu_bytes);
     }
-    if (G > 1) for (int i = 0; i < nl_all; ++i) kv_gpu[i] = ldev[i] >= 0;
-    for (bool k : kv_gpu) m->place_.kv_gpu_layers += k;
-    m->place_.kv_on_gpu = gpu_buft && m->place_.kv_gpu_layers == nl_all;
+    for (const place::HotLayer& h : plan.hot) {
+        HotLayer& hl = hot_layers[h.layer];
+        hl.ids = h.ids;
+        for (const place::HotPart& sp : h.parts) hl.parts.push_back({ts[sp.orig], ts[sp.hot], ts[sp.cold]});
+        for (const auto& [o, c] : h.bias) hl.bias.push_back({ts[o], ts[c]});
+        hl.map_hot = ts[h.map_hot]; hl.map_cold = ts[h.map_cold]; hl.mask = ts[h.mask];
+        hl.map_hot_g = ts[h.map_hot_g]; hl.hot_bias_g = ts[h.hot_bias_g]; hl.hot_mask_g = ts[h.hot_mask_g];
+        hl.cold_mapped = h.cold_mapped;
+    }
+    on_dev = std::vector<std::vector<ggml_tensor*>>(G);
+    for (int d = 0; d < G; ++d)
+        for (int i : plan.on_dev[d]) {
+            ggml_tensor* t = ts[i];
+            if (plan.items[i].kind == place::kHot && lend_gran && ggml_backend_buft_get_alloc_size(gpu_buft, t) == ggml_nbytes(t))
+                lend_th.push_back({plan.items[i].layer, t});
+            else on_dev[d].push_back(t);
+        }
+    for (int i : plan.on_cpu) on_cpu.push_back(ts[i]);
+    for (int i : plan.on_ssd) on_ssd.push_back(ts[i]);
+    for (int i : plan.cold_inplace) cold_inplace.push_back(ts[i]);
+    use_hot = plan.use_hot;
+    hot_ids = plan.hot_ids;
+    kv_gpu = plan.kv_gpu;
+    kv_ram_all = plan.kv_ram_all;
+    m->place_.mode = plan.by_layer ? "layers" : "experts";
+    if (plan.vram_reserve_mb >= 0) m->place_.vram_reserve_mb = plan.vram_reserve_mb;
+    m->place_.kv_gpu_layers += plan.kv_gpu_layers;
+    m->place_.kv_on_gpu = plan.kv_on_gpu;
     m->layer_kv_gpu_ = kv_gpu;
-    m->layer_dev_ = ldev;
-    m->kv_ram_.assign(nl_all, false);
-    if (kv_ram_all) {
-        for (int il = 0; il < nl_all; ++il) m->kv_ram_[il] = kv_part(il) > 0;
-        m->place_.kv_on_gpu = false;
-        if (kv_split) {
-            // the VRAM left after every layer: keys and values back on the card, from the last layer down, while they fit
-            size_t on = 0, off = 0;
-            int n_on = 0, n_off = 0;
-            for (int il = nl_all - 1; il >= 0; --il) {
-                const size_t b = kv_part(il);
-                if (!b) continue;
-                if (b <= budget) { budget -= b; m->kv_ram_[il] = false; on += b; ++n_on; }
-                else { off += b; ++n_off; }
-            }
-            m->kv_stream_ = true;
-            m->kv_streamed_bytes_ = off;
-            std::fprintf(stderr, "context memory: %d layers' keys and values on the card (%.2f GB), %d in pinned RAM streamed to the card "
-                                 "each step (%.2f GB)\n", n_on, on / 1e9, n_off, off / 1e9);
-            char why[512];
-            const std::string over = kv_link > 0 ? ", over a link that measured " + std::to_string((int)std::lround(kv_link)) + " GB/s" : "";
-            std::snprintf(why, sizeof why, "On: every layer of the model is on the card. Its context memory doesn't all fit beside "
-                          "them, so %.1f GB of it waits in RAM and is copied to the card as each word is written%s. Short chats run "
-                          "at full speed; long ones slow a little as the copy grows. Without this, whole layers would run on the CPU.",
-                          off / 1e9, over.c_str());
-            m->kv_split_why_ = why;
-        } else
-            std::fprintf(stderr, "context memory: %.2f GB of keys and values in RAM, attention over them on the CPU (TIERLM_KV_RAM=1)\n",
-                         kv_ram_bytes / 1e9);
-    }
+    m->layer_dev_ = plan.ldev;
+    m->kv_ram_ = plan.kv_ram;
+    if (plan.kv_stream) { m->kv_stream_ = true; m->kv_streamed_bytes_ = plan.kv_streamed; }
+    if (plan.why_set) m->kv_split_why_ = plan.kv_split_why;
 }
 
-// ---- the SSD tier: what goes to the drive ----
+// ---- the SSD tier: what goes to the drive (decided in place::plan_placement) ----
 void Model::LoadState::sec_ssd() {
-    // ---- the SSD tier: what doesn't fit in RAM is read from a drive as it's used ----
-    // The weights left for RAM are checked against the RAM there is (less a margin for Windows and the other
-    // programs). If they don't fit, whole groups of them are memory-mapped from a file instead of loaded: the
-    // least-used expert layers first (each token reads only the experts it picks, and the operating system keeps the
-    // recently read ones in spare RAM), then, for models without experts or still too big, the first layers. A layer
-    // whose experts are split for the hot-expert placement keeps its RAM part in RAM (that part isn't laid out as
-    // in the file). TIERLM_SSD_LAYERS=n (tests): exactly n groups go to the drive, whatever fits.
-    {
-        std::map<const ggml_tensor*, const Source*> src_of;
-        for (const Source& s : sources) src_of[s.t] = &s;
-        size_t ram_need = 0;
-        for (ggml_tensor* t : on_cpu) ram_need += ggml_backend_buft_get_alloc_size(cpu_buft, t);
-        size_t free_ram = 0, total_ram = 0;
-        if (ggml_backend_dev_t cd = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) ggml_backend_dev_memory(cd, &free_ram, &total_ram);
-        free_ram = free_ram > igpu_taken ? free_ram - igpu_taken : 0;   // what integrated graphics borrow is RAM too
-        size_t ram_budget = 0;
-        if (opt.ram_budget_mb > 0) ram_budget = (size_t)opt.ram_budget_mb << 20;
-        else if (free_ram) {
-            // The margin is for programs opened after the load: what's open now is already out of free_ram. 0.9.13: 3 GB or
-            // 12% of RAM (0.9.11 kept 25% up to 40 GB, after a 32 GB work PC with a browser and mail open was paged out with
-            // 1.5 GB kept; on a PC that runs models that left 7.8 GB of 31 unused and read 27 GB from a SATA drive instead).
-            // ram_keep_mb (the setup screen's "RAM to keep free") sets it by hand.
-            const size_t margin = opt.ram_keep_mb > 0 ? (size_t)opt.ram_keep_mb << 20 : std::max((size_t)3 << 30, (size_t)(total_ram * 0.12));
-            // the KV cache and compute memory of the layers on the CPU come out of RAM too
-            size_t kv_ram = 0;
-            for (int il = 0; il < nl_all; ++il) kv_ram += kv_gpu[il] ? kv_part(il) : layer_mem(il);
-            const size_t other = margin + kv_ram + ((size_t)1 << 30);
-            ram_budget = free_ram > other ? free_ram - other : 0;
-#ifdef _WIN32
-            // and what Windows can still promise (RAM and page file together, less what programs have asked for
-            // already), less 4 GB: near that limit Windows grows the page file and pages programs out
-            MEMORYSTATUSEX ms{}; ms.dwLength = sizeof(ms);
-            if (GlobalMemoryStatusEx(&ms) && ms.ullAvailPageFile > 0) {
-                const size_t commit_left = ms.ullAvailPageFile > ((uint64_t)4 << 30) ? (size_t)(ms.ullAvailPageFile - ((uint64_t)4 << 30)) : 0;
-                if (commit_left < ram_budget) {
-                    std::fprintf(stderr, "RAM: Windows can promise %.1f GB more (programs have asked for %.1f of %.1f GB, page file included): "
-                                 "keeping the model's RAM part under %.1f GB\n", ms.ullAvailPageFile / 1e9,
-                                 (ms.ullTotalPageFile - ms.ullAvailPageFile) / 1e9, ms.ullTotalPageFile / 1e9, commit_left / 1e9);
-                    ram_budget = commit_left;
-                }
-            }
-#endif
-        }
-        int forced = -1;
-        if (const char* e = std::getenv("TIERLM_SSD_LAYERS")) forced = std::atoi(e);
-        const char* off_env = std::getenv("TIERLM_SSD");             // TIERLM_SSD=0: never (tests)
-        const int force_cold = std::getenv("TIERLM_COLD_MAPPED") ? std::atoi(std::getenv("TIERLM_COLD_MAPPED")) : -1;   // tests
-        const bool want = opt.ssd != 0 && !(off_env && std::string(off_env) == "0") && (forced > 0 || force_cold > 0 || (opt.ssd == 1 && ram_budget && ram_need > ram_budget) ||
-                                           (opt.ssd < 0 && ram_budget && ram_need > ram_budget));
-        if (want) {
-            // Groups that can go: per layer, its expert tensors (MoE), else all of its weights; in the file's layout.
-            struct Cand { int layer; bool experts; float use; std::vector<ggml_tensor*> t; size_t bytes = 0; };
-            std::map<std::pair<int, int>, Cand> cand;                 // (0 experts / 1 other, layer)
-            std::vector<Cand> first;                                  // tables looked up by row: the drive suits them best
-            for (ggml_tensor* t : on_cpu) {
-                const std::string n = ggml_get_name(t);
-                if (n == "per_layer_token_embd.weight" && src_of.count(t)) {
-                    Cand c; c.layer = -1; c.experts = true; c.use = -1; c.t.push_back(t); c.bytes = ggml_nbytes(t);
-                    first.push_back(c);
-                    continue;
-                }
-                if (n.compare(0, 4, "blk.") != 0 || n.find("tier_") != std::string::npos || !src_of.count(t) || bf16_conv.count(t)) continue;
-                if (n.size() > 5 && (n.compare(n.size() - 5, 5, ".cold") == 0 || n.compare(n.size() - 4, 4, ".hot") == 0)) continue;
-                const int l = std::atoi(n.c_str() + 4);
-                const bool ex = n.find("_exps") != std::string::npos;
-                Cand& c = cand[{ex ? 0 : 1, l}];
-                c.layer = l; c.experts = ex;
-                c.t.push_back(t);
-                c.bytes += ggml_nbytes(t);
-            }
-            std::vector<Cand> order;
-            for (auto& [k, c] : cand) {
-                c.use = 0;
-                if (c.experts && usage.size() == (size_t)hp.n_layer * E && c.layer < hp.n_layer)
-                    for (int e = 0; e < E; ++e) c.use += usage[(size_t)c.layer * E + e];
-                order.push_back(c);
-            }
-            std::stable_sort(order.begin(), order.end(), [](const Cand& a, const Cand& b) {
-                if (a.experts != b.experts) return a.experts;            // expert layers first
-                if (a.use != b.use) return a.use < b.use;                // the least used first
-                return a.layer < b.layer;
-            });
-            order.insert(order.begin(), first.begin(), first.end());
-            std::set<const ggml_tensor*> moved;
-            std::set<int> ssd_layer_set;
-            int taken = 0;
-            for (const Cand& c : order) {
-                // Tables looked up by row (the n-gram table) go to the drive once RAM is short; expert layers only when
-                // they can't fit at all (more than the PC's RAM less 3 GB): Windows makes room for weights a little over
-                // the budget above, and running them from RAM is much faster (see the RAM parts of split layers below).
-                // (0.9.11: less 6 GB or 20% of RAM, not 3 GB: see the margin above; and never past the budget's own
-                // limit when Windows can't promise more)
-                // Below 48 GB of RAM not at all: there the model's RAM part keeps to the budget, and expert layers go to
-                // the drive like the rest (a 32 GB PC with an RTX 5080 held 23.1 GB of Qwen4 in RAM and stopped responding).
-                const size_t keep = std::max((size_t)6 << 30, (size_t)(total_ram * 0.12));
-                size_t relaxed = total_ram >= ((size_t)48 << 30) && total_ram > keep ? total_ram - keep : 0;
-#ifdef _WIN32
-                { MEMORYSTATUSEX ms{}; ms.dwLength = sizeof(ms);
-                  if (GlobalMemoryStatusEx(&ms) && ms.ullAvailPageFile > ((uint64_t)4 << 30)) relaxed = std::min(relaxed, (size_t)(ms.ullAvailPageFile - ((uint64_t)4 << 30))); }
-#endif
-                if (forced >= 0 ? taken >= forced : ram_need <= (c.layer < 0 ? ram_budget : std::max(ram_budget, relaxed))) break;
-                for (ggml_tensor* t : c.t) { moved.insert(t); on_ssd.push_back(t); ram_need -= std::min(ram_need, ggml_backend_buft_get_alloc_size(cpu_buft, t)); }
-                if (c.layer >= 0) ssd_layer_set.insert(c.layer); else m->place_.ssd_ngram = true;
-                ++taken;
-            }
-            if (!moved.empty()) {
-                std::vector<ggml_tensor*> keep;
-                for (ggml_tensor* t : on_cpu) if (!moved.count(t)) keep.push_back(t);
-                on_cpu.swap(keep);
-            }
-            // Still too much, and the layers are split between VRAM and RAM (their RAM parts are made at load, so they
-            // aren't in the file to read from): the least-used layers' RAM parts become the file's own expert tensors,
-            // read where they are, as used. The picks still go to the experts in VRAM first; the ones in RAM are read
-            // from the file, which Windows keeps in spare RAM and can drop when short (without writing it to its page
-            // file, as it would the RAM part's memory: that is what slowed a 64 GB PC down to a crawl).
-            // Only when it can't fit at all (more than the PC's RAM less 3 GB): measured on a 64 GB PC with Flash-Next, RAM parts
-            // 10 GB over the usual budget still ran at 48 tok/s held in RAM (Windows makes room), against 31 read from the file.
-            const bool cannot_fit = total_ram && ram_need + ((size_t)3 << 30) > total_ram;
-            if (((forced < 0 && cannot_fit && force_cold != 0) || force_cold > 0) && !hot_layers.empty()) {   // (TIERLM_COLD_MAPPED=0: never)
-                struct Cold { float use; int layer; size_t bytes; };
-                std::vector<Cold> cs;
-                for (auto& [l, hl] : hot_layers) {
-                    bool ok = true;
-                    size_t bytes = 0;
-                    for (const HotSplit& sp : hl.parts) {
-                        auto it = src_of.find(sp.orig);
-                        if (it == src_of.end() || it->second->offset % 32 != 0) ok = false;
-                        bytes += ggml_backend_buft_get_alloc_size(cpu_buft, sp.cold);
-                    }
-                    if (!ok) continue;
-                    float use = 0;
-                    std::vector<char> hot(E, 0);
-                    for (int e : hl.ids) hot[e] = 1;
-                    for (int e = 0; e < E; ++e) if (!hot[e]) use += usage[(size_t)l * E + e];
-                    cs.push_back({use, l, bytes});
-                }
-                std::stable_sort(cs.begin(), cs.end(), [](const Cold& a, const Cold& b) { return a.use < b.use; });
-                std::set<const ggml_tensor*> gone;
-                for (const Cold& c : cs) {
-                    if (force_cold > 0 ? m->place_.cold_mapped_layers >= force_cold : ram_need <= ram_budget) break;
-                    HotLayer& hl = hot_layers[c.layer];
-                    for (HotSplit& sp : hl.parts) { gone.insert(sp.cold); cold_inplace.push_back(sp.orig); sp.cold = sp.orig; }
-                    hl.cold_mapped = true;
-                    ram_need -= std::min(ram_need, c.bytes);
-                    ++m->place_.cold_mapped_layers;
-                }
-                if (!gone.empty()) {
-                    std::vector<ggml_tensor*> keep;
-                    for (ggml_tensor* t : on_cpu) if (!gone.count(t)) keep.push_back(t);
-                    on_cpu.swap(keep);
-                    std::fprintf(stderr, "RAM: the experts in RAM of %d split layers are read from the model's file as used "
-                                 "(RAM is too small to hold them all)\n", m->place_.cold_mapped_layers);
-                }
-            }
-            m->place_.ssd_layers = (int)ssd_layer_set.size();
-            if (forced < 0 && ram_need > ram_budget)
-                std::fprintf(stderr, "note: the weights left for RAM (%.1f GB) are still more than it has room for (%.1f GB)\n",
-                             ram_need / 1e9, ram_budget / 1e9);
-        }
-        if (!on_cpu.empty()) {
-            m->place_.ram_need = ram_need + ((size_t)1 << 30);
-            m->place_.ram_free = free_ram;
-            if (const char* e = std::getenv("TIERLM_TEST_RAM_FREE_MB")) m->place_.ram_free = (uint64_t)std::atoll(e) << 20;   // tests: the warning
-        }
+    if (plan.ssd_planned) m->place_.ssd_layers = plan.ssd_layers;
+    if (plan.ssd_ngram) m->place_.ssd_ngram = true;
+    m->place_.cold_mapped_layers += plan.cold_mapped_layers;
+    if (plan.ram_set) {
+        m->place_.ram_need = plan.ram_need;
+        m->place_.ram_free = plan.ram_free;
     }
 }
 
