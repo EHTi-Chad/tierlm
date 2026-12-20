@@ -125,6 +125,7 @@ public:
     void * arena = nullptr;
     bool own_arena = false;
     std::vector<void *> extra;          // own allocations besides the arena (F32 copies of 16-bit taps)
+    std::vector<std::pair<void *, size_t>> extra_dev;   // other own device allocations (the commit table)
     float * X = nullptr, * xn = nullptr, * sd = nullptr, * inj = nullptr, * injf = nullptr, * h = nullptr;
     A8g * xq = nullptr, * hq = nullptr, * oq = nullptr, * actq = nullptr, * pleq = nullptr;
     std::vector<float *> proj, dcv, bab;           // per DeltaNet layer
@@ -202,6 +203,7 @@ public:
     // sizes
     int E = 0, HC = 0, S = 0, Hk = 0, Hv = 0, CD = 0, nh = 0, nkv = 0, hd = 0, K_ple = 0, n_gdn = 0, ss = 0, top = 0, vstride = 0;
     std::vector<int> gdn_index;         // layer -> DeltaNet index or -1
+    GdnCommitLayer * gdn_tab = nullptr; // standalone: k_gdn_commit_all's table (device), one row a DeltaNet layer
     int ple_layer = -1;
 
     // ---- check G: launches hashed as recorded ----
@@ -377,8 +379,11 @@ public:
     // the conversation state advanced by Step::n_keep tokens: DeltaNet memories and convolution inputs, n-gram history
     bool commits(int W, bool ple = true) {   // ple false: in a window's own graph, where k_ple already advanced it
         cur = d_step;
-
-        for (int li = 0; li < m.n_layer; ++li) {
+        if (gdn_tab) {                       // standalone: every DeltaNet layer's replay and convolution advance in one launch
+            if (n_gdn > 0)                   // (engine/kernels gdn.cuh: the same operations as the per-layer pair below)
+                go("k_gdn_commit_all", k_gdn_commit_all, dim3((unsigned) Hv, 5, (unsigned) n_gdn), dim3(128), 0, (const GdnCommitLayer *) gdn_tab);
+        }
+        for (int li = 0; li < m.n_layer && !gdn_tab; ++li) {
             if (gdn_index[li] < 0) continue;
             GdnArgs a = gdn_args(li);
             a.n_dev = &cur->n_keep;
@@ -595,6 +600,7 @@ public:
     }
 #if !defined(TLM_HOST_EMU)
     cudaGraphExec_t cgraphs[3][WMAX + 1] = {};
+    cudaGraphExec_t agraphs[WMAX + 1] = {};
 #endif
     int check(int n, int pos0, const int32_t * tokens, const float * e, const float * pl, const CheckRules & r, CheckReport & rep,
               float * out_idx, float * out_hid, float * out_taps) override {
@@ -1530,6 +1536,26 @@ public:
         }
         if (m.dfl.on && !family && !dfl_build()) return false;
         if (!ram_build()) return false;
+        if (!family && n_gdn > 0 && !std::getenv("TIERLM_Q4X_COMMIT_ALL0")) {   // (TIERLM_Q4X_COMMIT_ALL0=1: per-layer launches)
+            std::vector<GdnCommitLayer> tab;
+            for (int li = 0; li < m.n_layer; ++li) {
+                if (gdn_index[li] < 0) continue;
+                cur = d_step;
+                GdnArgs a = gdn_args(li);
+                a.n_dev = &d_step->n_keep;
+                GdnCommitLayer L{};
+                L.g = a; L.conv_state = m.layers[li].conv_state; L.raw = proj[gdn_index[li]]; L.raw_stride = CD + S * Hv;
+                L.cd = CD; L.kc = m.ssm_conv; L.acc_dev = &d_step->n_keep;
+                tab.push_back(L);
+            }
+            void * t = nullptr;
+            if (!r_alloc(&t, tab.size() * sizeof(GdnCommitLayer))) return fail("not enough VRAM for the commit table");
+            extra_dev.push_back({t, tab.size() * sizeof(GdnCommitLayer)});
+            r_copy(t, tab.data(), tab.size() * sizeof(GdnCommitLayer), H2D, stream);
+            std::string e3;
+            if (!r_sync(stream, e3)) return fail(e3);
+            gdn_tab = (GdnCommitLayer *) t;
+        }
         register_ranges(need);
         std::string e2;
         if (!r_sync(stream, e2)) return fail(e2);
@@ -1696,6 +1722,7 @@ public:
         add_range(arena, arena_bytes);
         for (void * p : extra) add_range(p, (size_t) m.ple_kernel * HC * E * 4);
         for (auto & pe : dfl_extra) add_range(pe.first, pe.second);
+        for (auto & pe : extra_dev) add_range(pe.first, pe.second);
         for (const Ramx & rx : ramx) { add_range(rx.dev, rx.bytes); add_range(rx.slot_of, (size_t) m.n_expert * 4); add_range(rx.st, MBX_ST_INTS * 4); }
         add_range(r_selv, (size_t) WMAX * m.n_expert_used * 4); add_range(r_where, (size_t) WMAX * m.n_expert_used * 4); add_range(r_ydummy, (size_t) WMAX * E * 4);
         auto mat = [&](const Mat & w) { add_range(w.data, mat_bytes(w)); };
@@ -1854,6 +1881,7 @@ public:
         for (auto & g : dcgraphs) if (g) cudaGraphExecDestroy(g);
         for (auto & gg : kcgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & g : cugraphs) if (g) cudaGraphExecDestroy(g);
+        for (auto & g : agraphs) if (g) cudaGraphExecDestroy(g);
         if (ev_fork) cudaEventDestroy(ev_fork);
         if (ev_join) cudaEventDestroy(ev_join);
         if (side) cudaStreamDestroy(side);
@@ -1862,6 +1890,7 @@ public:
         if (own_arena && arena) r_free(arena);
         for (void * p : extra) r_free(p);
         for (auto & pe : dfl_extra) r_free(pe.first);
+        for (auto & pe : extra_dev) r_free(pe.first);
         for (Ramx & rx : ramx) {
 #if defined(TLM_HOST_EMU)
             r_free(rx.host);
@@ -1989,12 +2018,13 @@ public:
         pending_undo = false;
         if (n_keep < 0 || n_keep > pending_n) { err = "accept of more tokens than the check had"; return 1; }
         h_step->n = pending_n; h_step->n_keep = n_keep; h_step->undo = 0;
-        copy(d_step, h_step, sizeof(Step), H2D);
-        bool rec = true;
-        for (const GraphLine & g : glines) if (g.kind == "accept" && g.width == pending_n) rec = false;
-        if (rec) begin_hash();
-        const bool ok = commits(pending_n);
-        if (rec) end_hash("accept", pending_n);
+        const int W = pending_n;
+#if !defined(TLM_HOST_EMU)
+        void * slot = &agraphs[W];                          // (captured once a width: the commits were ~2 launches a layer,
+#else                                                       //  each paid on the host)
+        void * slot = nullptr;
+#endif
+        const bool ok = run_rec(slot, "commit", W, [&] { copy(d_step, h_step, sizeof(Step), H2D); return commits(W); });
         std::string e2;
         if (!ok || !r_sync(stream, e2)) { if (err.empty()) err = e2; return 1; }
         return 0;
