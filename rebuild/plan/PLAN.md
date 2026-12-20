@@ -47,3 +47,12 @@ See docs/ENGINE_PLAN.md for today's measurements (nsys breakdown of the 5.45 ms)
 - There is no GPU and no CUDA/ROCm toolkit here. You can read code, write documents and scripts, and run Python/bash/gcc on the CPU. Say plainly what you could not verify.
 - Chad's PCs: 5090 PC builds in C:\dev\tierlm (Visual Studio 2022 x64 Native Tools; models in G:\Models laid out as <publisher>\<model>\ with mtp/mmproj subfolders; SSD tier on G:\Load-Space). C:\tierlm is the copy he runs; never write there.
 - Plain, specific English in deliverables. Numbers with units. Short.
+
+## Decisions from Chad (Dec 19, evening)
+
+- CPU work kept, with tierlm's own CPU kernels (no ggml-cpu): experts in RAM, whole layers in RAM, context memory (attention) in RAM. CPU-only mode (no GPU) is dropped.
+- One model across two GPUs: kept, in a later phase (single card first).
+- Basalt's Y1 run (580 tok/s) used Basalt's own NVFP4 pack; tierlm's Y1 uses NVIDIA's NVFP4 Qwen4 GGUF.
+- NVFP4 = NVFP4 inside GGUF files (safetensors reader later, if ever). Builds use CUDA 12.8.
+- Compartment 4 ports the existing Qwen4 token step (tlm-engine.cu in the ggml fork) into the ggml-free engine rather than starting over.
+- This chat is the only tierlm project chat. Chad's 5090 PC is off limits until he frees it.
