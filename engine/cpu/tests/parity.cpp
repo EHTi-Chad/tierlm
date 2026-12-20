@@ -12,7 +12,7 @@
 // Exit 1 on any failure.
 #include "../cpu.h"
 #include "../../quant.h"
-#include "../../../rebuild/contracts/include/tlm/mailbox.h"
+#include "../../include/tlm/mailbox.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>

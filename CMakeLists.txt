@@ -82,6 +82,17 @@ if(TIERLM_CUDA AND CMAKE_CUDA_ARCHITECTURES AND NOT CMAKE_CUDA_ARCHITECTURES MAT
   target_compile_definitions(tierlm_core PRIVATE TIERLM_CUDA_ARCHS="${TIERLM_CUDA_ARCH_LIST}")
 endif()
 
+# The new ggml-free engine (engine/, rebuild/plan/PLAN.md): the static library tlm_engine and its tests (ctest), and
+# Model::step asking the family registry first (src/model/step.cpp; TIERLM_NEW_ENGINE=0 at run time skips it). OFF:
+# nothing here is added and the build is the same as before.
+option(TIERLM_NEW_ENGINE "Build the new ggml-free engine (tlm_engine) into tierlm_core, with its tests" OFF)
+if(TIERLM_NEW_ENGINE)
+  enable_testing()
+  add_subdirectory(engine)
+  target_link_libraries(tierlm_core PRIVATE tlm_engine)
+  target_compile_definitions(tierlm_core PRIVATE TIERLM_NEW_ENGINE=1)
+endif()
+
 foreach(tool inspect plan tok_test logits run bench embed vision)
   string(REPLACE "_" "-" name ${tool})
   add_executable(tierlm-${name} tools/${tool}.cpp)

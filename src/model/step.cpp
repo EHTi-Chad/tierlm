@@ -34,8 +34,38 @@
 #include <new>
 #include <thread>
 #include "model/internal.h"
+#ifdef TIERLM_NEW_ENGINE
+#include "core/registry.h"
+#include "core/tensor_table.h"
+#endif
 
 namespace tierlm {
+
+#ifdef TIERLM_NEW_ENGINE
+// (N0, new engine) Model::step asks the family registry first. TIERLM_NEW_ENGINE=0: never (today's path only).
+static bool new_engine_wanted() {
+    static const bool on = !(std::getenv("TIERLM_NEW_ENGINE") && !std::strcmp(std::getenv("TIERLM_NEW_ENGINE"), "0"));
+    return on;
+}
+// The TensorTable adapter's input: today's placed weights, one TensorDesc each, in the order the loader made them.
+// Homes at the tensor level only (a buffer the CPU can read: RAM; another buffer: the card; none: not placed).
+static void placed_tensors(ggml_context* w, tlm::PlacedTensorTable& out) {
+    out.clear();
+    if (!w) return;
+    for (ggml_tensor* t = ggml_get_first_tensor(w); t; t = ggml_get_next_tensor(w, t)) {
+        tlm::TensorDesc d;
+        d.name = ggml_get_name(t);
+        d.n_dims = ggml_n_dims(t);
+        for (int i = 0; i < 4; ++i) { d.ne[i] = t->ne[i]; d.nb[i] = t->nb[i]; }
+        d.file_type = d.type = (tlm::Type)t->type;              // ggml's type numbers are the GGUF file's
+        d.bytes = ggml_nbytes(t);
+        if (t->buffer && ggml_backend_buffer_is_host(t->buffer)) { d.home = tlm::Home::Ram; d.host = t->data; }
+        else if (t->buffer) { d.home = tlm::Home::Vram; d.device = 0; d.dev = t->data; }
+        else d.home = tlm::Home::Ssd;
+        (void)out.add(std::move(d));
+    }
+}
+#endif
 
 // Long prompts are processed in batches of up to batch_ tokens (batch_at), which bounds the memory a single graph needs.
 std::vector<float> Model::eval(const std::vector<int32_t>& ids, int n_threads, std::vector<int32_t>* routing) {
@@ -327,6 +357,21 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
     lend_before_step(n_tok);                                     // (0.9.13: see lend_)
     kv_ensure(n_kv);                                             // (0.9.13: the span this step reads, see kv_grow_)
     stream_on_ = !plan && !groups && stream_ready(n_tok);
+#ifdef TIERLM_NEW_ENGINE
+    // (N0) The new engine first: a family registered for this architecture would run the step here. No family is
+    // registered yet, and the core it binds to (Backend, ContextPool, GraphCache) is not in this build, so a registered
+    // family is only reported once and today's path below runs, unchanged.
+    if (new_engine_wanted() && tlm::has_family(hp.arch)) {
+        static bool told = false;
+        if (!told) {
+            told = true;
+            tlm::PlacedTensorTable placed;
+            placed_tensors(wctx_, placed);
+            std::fprintf(stderr, "engine: a new-engine family is registered for %s (%zu tensors placed), but its core is not "
+                                 "built yet: today's path runs\n", hp.arch.c_str(), placed.count());
+        }
+    }
+#endif
     if (tlm_on_ && n_tok == 1) {                                 // (engine) a reply's word by the token engine
         EvalOut res;
         if (engine_step(ids, n_tok, tok_pos[0], cells[0], tok_seq[0], any_image, snapshots, want_hidden, n_logits, groups, res)) {

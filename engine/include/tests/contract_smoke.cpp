@@ -202,7 +202,7 @@ class ToyDrafter : public Drafter {
 public:
     int V = 0;
     int max_guess() const override { return 3; }
-    Status guess(int, int32_t, int64_t, int, bool, uint64_t, DraftOut&) override { return Status::no(Code::NotSupported, "device only"); }
+    Status guess(int, int32_t, int64_t, int, Mt19937State*, DraftOut&) override { return Status::no(Code::NotSupported, "device only"); }
     bool on_device() const override { return true; }
     Status guess_into(const StepIo& io, int max_n, StreamH) override {
         for (int i = 1; i <= max_n; ++i) { io.tokens[i] = (io.tokens[0] + i) % V; io.draft_p[i - 1] = 0.5f; }
@@ -228,7 +228,10 @@ public:
 
 class GreedyHost : public Sampler {
 public:
-    Status draw(StreamH, const float* lg, int rows, int vocab, int stride, const SamplerParams& p, const int32_t*, int, Draw* out, Candidates*) override {
+    Status seed(StreamH, uint32_t) override { return Status::good(); }
+    Status rng_from_host(StreamH, const Mt19937State&) override { return Status::good(); }
+    Status rng_to_host(StreamH, Mt19937State&) override { return Status::good(); }
+    Status pick(StreamH, const float* lg, int rows, int vocab, int stride, const PickRules& p, const PickInput&, Picked* out, Kept*) override {
         if (p.temperature > 0) return Status::no(Code::NotSupported, "greedy only here");
         for (int r = 0; r < rows; ++r) {
             int best = 0; for (int v = 1; v < vocab; ++v) if (lg[(size_t)r * stride + v] > lg[(size_t)r * stride + best]) best = v;
@@ -237,7 +240,7 @@ public:
         return Status::good();
     }
     // host stand-in of the accept step on the card: greedy picks, compare with the guesses, the report, the next anchor
-    Status keep_on_device(StreamH, const StepIo& io, int, const SamplerParams& p, const int32_t*, int) override {
+    Status keep_on_device(StreamH, const StepIo& io, int, const PickRules& p, const PickInput&) override {
         if (p.temperature > 0) return Status::no(Code::NotSupported, "greedy only here");
         const int ng = io.args->n_guess;
         KeepReport& k = *io.keep;
@@ -332,7 +335,8 @@ int main() {
     assert(st.ok());
 
     GreedyHost sampler;
-    SamplerParams sp; sp.temperature = 0;
+    PickRules sp; sp.temperature = 0;
+    const PickInput pin;
     // three single-token steps and one window of 3: the width-1 graph is captured once and replayed
     const int32_t prompt[] = {1, 2, 3};
     for (int i = 0; i < 3; ++i) {
@@ -340,12 +344,12 @@ int main() {
         StepInfo si; si.n_tok = 1; si.pos0 = i; si.tokens = &prompt[i];
         assert(fam->before_step(si).ok());
         assert(core.gr.run(0, 1, core.compute(), [&] { return fam->record_decode(1, core.compute()); }, fam->capturable(1)).ok());
-        Draw d; assert(sampler.draw(core.compute(), core.logits.data(), 1, V, V, sp, nullptr, 0, &d, nullptr).ok());
+        Picked d; assert(sampler.pick(core.compute(), core.logits.data(), 1, V, V, sp, pin, &d, nullptr).ok());
         assert(d.token == prompt[i]);
     }
     core.args.n_tok = 3; core.args.pos0 = 3; core.args.undo = 1; core.toks[0] = 4; core.toks[1] = 0; core.toks[2] = 2;
     assert(core.gr.run(0, 3, core.compute(), [&] { return fam->record_decode(3, core.compute()); }, fam->capturable(3)).ok());
-    Draw d3[3]; assert(sampler.draw(core.compute(), core.logits.data(), 3, V, V, sp, nullptr, 0, d3, nullptr).ok());
+    Picked d3[3]; assert(sampler.pick(core.compute(), core.logits.data(), 3, V, V, sp, pin, d3, nullptr).ok());
     fam->accept(0, 3, 2);
     fam->reset(0);
     // ---- v2: the check loop on the "device": draft -> window -> accept step -> family accept; host reads the report ----
@@ -360,7 +364,7 @@ int main() {
         assert(dr.guess_into(core.sio, 3, core.compute()).ok());
         const int w = core.args.n_tok;
         assert(core.gr.run(1, w, core.compute(), [&, w] { return fam->record_decode(w, core.compute()); }, fam->capturable(w)).ok());
-        assert(sampler.keep_on_device(core.compute(), core.sio, w, sp, nullptr, 0).ok());
+        assert(sampler.keep_on_device(core.compute(), core.sio, w, sp, pin).ok());
         assert(fam->accept_on_device(w, core.compute()).ok());
         const KeepReport& k = *core.sio.keep_host;      // the only thing the host reads
         // toy logits: token t predicts itself, so guesses t+1.. are refused: keep 0, emit the anchor's own pick
@@ -378,6 +382,14 @@ int main() {
     ToyCpuLayers cl;
     assert(core.cw.set_layers(&cl).ok());
     const bool relay_ok = relay_roundtrip(cl);
+    // ---- check P / G line formats (CHECK_LINES.md) ----
+    {
+        TensorDesc t; t.name = "blk.3.ffn_up_exps.weight"; t.home = Home::Split; t.device = 0; t.file_type = T_Q4_K;
+        t.type = T_Q4_K; t.bytes = 150994944;
+        assert(placement_line(t) == "home tensor blk.3.ffn_up_exps.weight split device 0 pinned 0 layout file file_type 12 type 12 bytes 150994944");
+        assert(placement_experts_line(t, 0, 95, Home::Vram) == "home experts blk.3.ffn_up_exps.weight 0-95 vram");
+        assert(std::string(graph_kind_name(kGraphDecode)) == "decode");
+    }
     std::printf("contract smoke: ok (captures %d, picks %d %d %d, resets %d, device checks emitted %d, device accepts %d, "
                 "trace points %zu, relay %s)\n", core.gr.captures, d3[0].token, d3[1].token, d3[2].token, toy->resets, emitted,
                 toy->dev_accepts, pts.size(), relay_ok ? "ok" : "FAILED");

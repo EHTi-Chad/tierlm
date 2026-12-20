@@ -40,11 +40,14 @@ struct FamilyNeeds {
     bool cpu_layers = false;                 // Family::cpu_layers() gives CPU versions of (some) whole layers (LayerHome::Cpu)
 };
 
-// One point of the per-layer trace (check L). The name and layer match the ggml path's TIERLM_TRACE names ("tr:<name>-<layer>"),
-// so the referee compares the two paths point by point. The family writes [width, n_tok] f32 for each point.
+// One point of the per-layer trace (check L). The printed NAME is "<name>-<layer>" (layer from 0 in file order), or
+// <name> alone when layer is -1, matching the ggml path's TIERLM_TRACE names, so the referee compares the two paths
+// point by point. Every family lists at least attn_out-L and ffn_out-L for each layer (block outputs before they are
+// added back) and "final" (the hidden state after the final norm). The family writes [width, n_tok] f32 for each
+// point; the core prints the lines and writes the whole vectors (engine/include/tlm/CHECK_LINES.md, "L").
 struct TracePoint {
-    std::string name;                        // "attn_out", "ffn_out", "l_out", ... as the ggml graph names them
-    int layer = -1;                          // -1: not a layer's (embedding, final norm, logits)
+    std::string name;                        // "attn_out", "ffn_out", "final", ... as the ggml graph names them; no spaces
+    int layer = -1;                          // -1: not a layer's (embedding, "final", logits)
     int width = 0;                           // f32 numbers a row
 };
 
