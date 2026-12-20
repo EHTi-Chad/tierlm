@@ -193,6 +193,14 @@ __global__ void k_keep_commit(Step * st, const int32_t * n_keep) {
     st->undo = 0;
 }
 
+// Between chained guesses: the next guess is one place further on
+__global__ void k_step_next(Step * st) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    st->pos0 += 1;
+    st->pos[0] += 1;
+}
+
 // ---- the MTP draft block's input: en = rms(embedding) enorm, hn_k = rms(copy k of the model's stream) hnorm, as 8-bit
 // blocks (eh_proj then reads [en ; hn_k] per copy, as two products). Grid (1 + HC, columns), 256 threads. ----
 struct MtpInP {

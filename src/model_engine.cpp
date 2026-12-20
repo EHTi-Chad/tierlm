@@ -37,7 +37,7 @@ void Model::engine_free() {
     if (tlm_ && tlm_free_) tlm_free_(tlm_);
     tlm_ = nullptr;
     tlm_tried_ = false;
-    tlm_window_ = nullptr; tlm_accept_ = nullptr; tlm_mtp_ = nullptr; tlm_check_ = nullptr; tlm_pending_n_ = 0; tlm_pending_committed_ = false;
+    tlm_window_ = nullptr; tlm_accept_ = nullptr; tlm_mtp_ = nullptr; tlm_check_ = nullptr; tlm_mtpk_ = nullptr; tlm_pending_n_ = 0; tlm_pending_committed_ = false;
     tlm_chk_armed_ = tlm_chk_done_ = false;
     tlm_bk_ok_ = false;
 }
@@ -159,6 +159,9 @@ int q4x_check(void* p, int n, int pos0, const int32_t* toks, const float* embd, 
     *n_keep = rep.n_keep; *n_out = rep.n_out;
     return 0;
 }
+int q4x_mtp_chain(void* p, int k, int pos0, const float* e, const float* h, int32_t* toks, float* probs) {
+    return ((Q4xBox*)p)->e->mtp_chain(k, pos0, e, h, toks, probs);
+}
 int q4x_mtp_step(void* p, int n, int pos0, const float* e, const float* h, float* h_out, int32_t* tok, float* prob, float* lg) {
     return ((Q4xBox*)p)->e->mtp_step(n, pos0, e, h, h_out, tok, prob, lg);
 }
@@ -196,7 +199,7 @@ bool Model::engine_make() {
     if (hp.mla || hp.mamba || hp.nemochonk || hp.dsv4 || hp.ink || hp.mhc) return no("this architecture");
 #if defined(TIERLM_Q4X_ENGINE)
     const bool v2 = engine_v2();
-    if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; tlm_window_ = q4x_window; tlm_accept_ = q4x_accept; tlm_mtp_ = q4x_mtp_step; tlm_check_ = q4x_check; } else
+    if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; tlm_window_ = q4x_window; tlm_accept_ = q4x_accept; tlm_mtp_ = q4x_mtp_step; tlm_check_ = q4x_check; tlm_mtpk_ = q4x_mtp_chain; } else
 #endif
     {
     ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(gpus_[0]));
@@ -345,6 +348,9 @@ bool Model::engine_make() {
             q4x_mtp.eh_proj = q4t(y->eh_proj); q4x_mtp.enorm = q4f(y->enorm); q4x_mtp.hnorm = q4f(y->hnorm);
             mx(q4x_mtp.head, y->hc_head_norm, nullptr, y->hc_head_down, nullptr, y->hc_head_up);
             q4x_mtp.on = q4x_mtp.enorm && q4x_mtp.hnorm && L.q_norm && L.k_norm;
+            // chained guesses read the embedding on the card (TIERLM_Q4X_CHAIN=0: a guess at a time)
+            const char* qc = std::getenv("TIERLM_Q4X_CHAIN");
+            if (!(qc && qc[0] == '0') && tok_embd_ && (emu || on_card(tok_embd_))) { q4x_mtp.embd = q4t(tok_embd_); q4x_mtp.embd_scale = hp.embd_scale > 0 ? hp.embd_scale : 1.0f; }
             if (q4x_mtp.on && !emu)
                 for (const ggml_tensor* t : {y->eh_proj, y->wq, y->wo, y->down_x, y->k_cache, y->hc_head_up})
                     if (!on_card(t)) q4x_mtp.on = false;
@@ -355,6 +361,7 @@ bool Model::engine_make() {
     tlm_ = tlm_create_(dev, &m, err, sizeof err);
 #if defined(TIERLM_Q4X_ENGINE)
     if (v2 && !q4x_mtp.on) tlm_mtp_ = nullptr;   // (no MTP block on the engine: mtp_eval's graph runs it)
+    if (v2 && (!q4x_mtp.on || !q4x_mtp.embd.data)) tlm_mtpk_ = nullptr;
 #endif
     if (!tlm_) return no(err);
     tlm_idx_.assign((size_t)std::max(1, m.n_qsa * m.qsa_dim), 0.0f);
@@ -632,6 +639,24 @@ bool Model::engine_check_take(std::vector<int32_t>& produced, int& n_keep) {
     tlm_chk_done_ = false;
     produced = tlm_chk_prod_;
     n_keep = tlm_chk_keep_;
+    return true;
+}
+
+bool Model::engine_mtp_chain(int32_t x, const float* h, int pos0, int k, std::vector<int32_t>& toks, std::vector<float>& probs) {
+    if (!tlm_on_ || k < 2 || k > 16 || is_image_id(x)) return false;
+    if (!tlm_ && !(engine_takes_windows() && engine_make())) return false;
+    if (!tlm_ || !tlm_mtpk_) return false;
+    if (pos0 + k > max_ctx_) return false;
+    kv_ensure(kv_span(pos0 + k));
+    std::vector<float> e((size_t)hp_.n_embd);
+    engine_embd_rows(&x, 1, e.data());
+    toks.assign((size_t)k, -1); probs.assign((size_t)k, 0.0f);
+    if (tlm_mtpk_(tlm_, k, pos0, e.data(), h, toks.data(), probs.data()) != 0) {
+        const std::string why = tlm_err_(tlm_);
+        engine_free();
+        tlm_on_ = false;
+        throw std::runtime_error("the token engine's chained guesses failed (" + why + "); it is off from now on");
+    }
     return true;
 }
 

@@ -71,6 +71,8 @@ struct MtpBlock {                   // Qwen4's MTP draft block (multi-token pred
     const float * enorm = nullptr;  // [E]
     const float * hnorm = nullptr;  // [HC E]
     Mixer head;                     // its own last mixer (no inject)
+    Mat embd;                       // the token embedding on the card, for chained guesses (mtp_chain); unset: no chain
+    float embd_scale = 1.0f;
 };
 
 struct Model {
@@ -161,6 +163,10 @@ public:
     // probability (picked on the card), and the last token's logits [n_vocab] or null (sampled drafting).
     virtual int mtp_step(int n, int pos0, const float * embd, const float * h_in, float * h_out, int32_t * tok, float * prob,
                          float * logits) = 0;
+    // k guesses in one graph (MtpBlock::embd set): from the token at pos0 (its embedding row, host floats) and the copies
+    // it reads, each guess's best token feeds the next on the card (its row read there, the block's own copies as input).
+    // out: toks[k], probs[k]. No host round trip between the guesses.
+    virtual int mtp_chain(int k, int pos0, const float * embd, const float * h_in, int32_t * toks, float * probs) = 0;
     virtual const std::string & error() const = 0;
     // A check on the card: tokens[0] the anchor, tokens[1..n-1] the guesses, at positions pos0..; the window, the accept
     // step and the state's advance by the kept tokens in one graph a width; only the report (and hidden / taps for the

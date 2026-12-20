@@ -41,6 +41,7 @@
     int (*tlm_accept_)(void*, int) = nullptr;
     int tlm_pending_n_ = 0;                      // tokens of the engine's last undoable window (0: none pending)
     int (*tlm_mtp_)(void*, int, int, const float*, const float*, float*, int32_t*, float*, float*) = nullptr;
+    int (*tlm_mtpk_)(void*, int, int, const float*, const float*, int32_t*, float*) = nullptr;
     bool engine_takes_windows();
     // (TIERLM_ENGINE=2) checks accepted on the card: armed by the Speculator for one check (greedy, its end tokens);
     // engine_window then runs the engine's check (window + accept + the state's advance) and keeps only the report

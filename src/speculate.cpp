@@ -267,13 +267,20 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
         // hopeless, one draft-block step a check for nothing (Qwen4 on an RTX 5090: 0.55 ms of a 10 ms check).
         // TIERLM_DRAFT_EARLY_STOP=0: as before.)
         static const bool early_stop = !(std::getenv("TIERLM_DRAFT_EARLY_STOP") && !std::strcmp(std::getenv("TIERLM_DRAFT_EARLY_STOP"), "0"));
+        // (TIERLM_ENGINE=2: the greedy guesses made in one graph on the card, then taken here one by one with the same
+        // stops: a stop depends only on the guesses before it, so the same guesses are kept; the rest are dropped)
+        std::vector<int32_t> ch_tok;
+        std::vector<float> ch_p;
+        const bool chained = !self_used && !dist_ && lim > 1 && m_.engine_mtp_chain(tok, h.data(), P, lim, ch_tok, ch_p);
         for (int i = 0; i < lim; ++i) {
             if (early_stop && adapt && ad_n_ >= 8 && n_max == n_many && n_many > n_few && i == n_few && chance * trust < bar) break;
             // (greedy guesses from the draft block: only its best token and how sure it is come back, see MtpOut)
             const bool pick_only = !self_used && !dist_;
             Model::MtpPick pk;
             const auto dt0 = std::chrono::steady_clock::now();
-            std::vector<float> lg = self_used ? m_.eval_ex(&tok, 1, n_threads, 1, false, 1).logits
+            if (chained) { pk.tok = ch_tok[(size_t)i]; pk.p = ch_p[(size_t)i]; }
+            std::vector<float> lg = chained ? std::vector<float>()
+                                  : self_used ? m_.eval_ex(&tok, 1, n_threads, 1, false, 1).logits
                                               : m_.mtp_eval(&tok, h.data(), 1, P + i, n_threads, &hn,
                                                             pick_only ? Model::MtpOut::Pick : Model::MtpOut::Logits, &pk);
             if (parts) part_draft += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - dt0).count();
@@ -313,7 +320,7 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
             drafts.push_back(d);
             if (stop(d)) break;
             tok = d;
-            h.swap(hn);
+            if (!chained) h.swap(hn);
         }
         if (marked) { m_.draft_rewind(); self_cut(m_, false); }      // back to x's place (the check writes it all again)
         cut_to_few(drafts, conf, qs, n_many, n_few, n_max, adapt, trust, bar, stop);

@@ -113,6 +113,9 @@ public:
     bool engine_check_able();
     void engine_check_arm(const std::vector<int32_t>& end_tokens);
     bool engine_check_take(std::vector<int32_t>& produced, int& n_keep);
+    // (TIERLM_ENGINE=2) k greedy guesses of the MTP block in one graph from token x at pos0 and the copies h it reads:
+    // false if the engine can't (then mtp_eval a guess at a time). TIERLM_Q4X_CHAIN=0: never.
+    bool engine_mtp_chain(int32_t x, const float* h, int pos0, int k, std::vector<int32_t>& toks, std::vector<float>& probs);
     // Its guesses for after `anchor` (the token chosen at position pos, not yet in the cache): block - 1 tokens, how
     // sure the selector was of each, and (sample) the probabilities each was drawn from, over its candidates.
     struct DflashGuess { std::vector<int32_t> toks; std::vector<float> sure; std::vector<std::vector<std::pair<int32_t, float>>> q; };

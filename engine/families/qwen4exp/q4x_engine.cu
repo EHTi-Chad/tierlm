@@ -590,10 +590,40 @@ public:
     // ---- the MTP block over W columns: input, its layer, its own mixer, the head, the last column's pick ----
     bool record_mtp(int W) {
         cur = d_mstep;
-        const MtpBlock & B = m.mtp;
         copy(d_mstep, h_mstep, sizeof(Step), H2D);
         copy(m_e, hm_e, (size_t) W * E * 4, H2D);
         copy(m_h, hm_h, (size_t) W * HC * E * 4, H2D);
+        if (!mtp_body(W, m_pick)) return false;
+        copy(hm_pick, m_pick, 8, D2H);
+        copy(hm_hout, m_hout, (size_t) W * HC * E * 4, D2H);
+        return err.empty();
+    }
+    // k chained guesses of one column each: guess i reads guess i-1's pick (its embedding row gathered here) and the
+    // block's own copies; picks to m_pick[2i], m_pick[2i + 1]
+    bool record_mtp_chain(int k) {
+        cur = d_mstep;
+        copy(d_mstep, h_mstep, sizeof(Step), H2D);
+        copy(m_e, hm_e, (size_t) E * 4, H2D);
+        copy(m_h, hm_h, (size_t) HC * E * 4, H2D);
+        const Mat & te = m.mtp.embd;
+        for (int i = 0; i < k; ++i) {
+            if (i > 0) {
+                go("k_step_next", k_step_next, dim3(1), dim3(1), 0, cur);
+                EmbedP ep;
+                std::memset(&ep, 0, sizeof ep);
+                ep.X = m_e; ep.E = E; ep.HC = 1; ep.st = cur; ep.scale = m.mtp.embd_scale;
+                ep.tok = (const int32_t *) (m_pick + 2 * (i - 1)); ep.table = (const uint8_t *) te.data; ep.type = te.type;
+                ep.row_bytes = (int64_t) te.nb1; ep.blk = type_info(te.type).blk; ep.bbytes = type_info(te.type).bytes;
+                go("k_embed", k_embed, dim3((E + 255) / 256, 1), dim3(256), 0, ep);
+                copy(m_h, m_hout, (size_t) HC * E * 4, D2D);
+            }
+            if (!mtp_body(1, m_pick + 2 * i)) return false;
+        }
+        copy(hm_pick, m_pick, (size_t) 2 * k * 4, D2H);
+        return err.empty();
+    }
+    bool mtp_body(int W, float * pick) {
+        const MtpBlock & B = m.mtp;
         MtpInP ip;
         std::memset(&ip, 0, sizeof ip);
         ip.e = m_e; ip.h = m_h; ip.enorm = B.enorm; ip.hnorm = B.hnorm; ip.enq = m_enq; ip.hnq = m_hnq; ip.E = E; ip.HC = HC;
@@ -611,10 +641,50 @@ public:
         copy(m_hout, X, (size_t) W * HC * E * 4, D2D);
         if (!mixer(B.head, false, W, "MTP mixer")) return false;
         if (!products({{m.head, wseg(m.head, WE_STORE, m_logits, vstride, 1.0f, 0, m.n_vocab)}}, hq, E / 32, E, W, "MTP head")) return false;
-        go("k_pick_last", k_pick_last, dim3(1), dim3(1024), 0, (const float *) m_logits, vstride, m.n_vocab, (int32_t *) m_pick, m_pick + 1, (const Step *) cur);
-        copy(hm_pick, m_pick, 8, D2H);
-        copy(hm_hout, m_hout, (size_t) W * HC * E * 4, D2H);
+        go("k_pick_last", k_pick_last, dim3(1), dim3(1024), 0, (const float *) m_logits, vstride, m.n_vocab, (int32_t *) pick, pick + 1, (const Step *) cur);
         return err.empty();
+    }
+#if !defined(TLM_HOST_EMU)
+    cudaGraphExec_t kgraphs[WMAX + 1] = {};
+#endif
+    int mtp_chain(int k, int pos0, const float * e, const float * h_in, int32_t * toks, float * probs) override {
+        if (family || !m.mtp.on || !m.mtp.embd.data) { err = "no chained MTP guesses in this engine"; return 1; }
+        if (k < 1 || k > WMAX || pos0 < 0 || pos0 + k > m.ctx) { err = "MTP chain out of range"; return 1; }
+        h_mstep->n = 1; h_mstep->pos0 = pos0; h_mstep->undo = 0; h_mstep->n_keep = 1;
+        for (int c = 0; c < WMAX; ++c) h_mstep->pos[c] = pos0 + c;
+        std::memcpy(hm_e, e, (size_t) E * 4);
+        std::memcpy(hm_h, h_in, (size_t) HC * E * 4);
+        bool rec = true;
+        for (const GraphLine & g : glines) if (g.kind == "draft" && g.width == k) rec = false;
+#if defined(TLM_HOST_EMU)
+        if (rec) begin_hash();
+        const bool ok = record_mtp_chain(k);
+        if (rec) end_hash("draft", k);
+        if (!ok) return 1;
+#else
+        if (o.graphs) {
+            if (!kgraphs[k]) {
+                cudaGraph_t g = nullptr;
+                if (cudaStreamBeginCapture(stream, cudaStreamCaptureModeRelaxed) != cudaSuccess) { err = "graph capture failed to start"; return 1; }
+                begin_hash();
+                const bool ok = record_mtp_chain(k);
+                end_hash("draft", k);
+                if (cudaStreamEndCapture(stream, &g) != cudaSuccess || !ok) { if (g) cudaGraphDestroy(g); (void) cudaGetLastError(); if (err.empty()) err = "graph capture failed"; return 1; }
+                if (cudaGraphInstantiateWithFlags(&kgraphs[k], g, 0) != cudaSuccess) { cudaGraphDestroy(g); (void) cudaGetLastError(); err = "graph instantiate failed"; return 1; }
+                cudaGraphDestroy(g);
+            }
+            if (cudaGraphLaunch(kgraphs[k], stream) != cudaSuccess) { (void) cudaGetLastError(); err = "graph launch failed"; return 1; }
+        } else {
+            if (rec) begin_hash();
+            const bool ok = record_mtp_chain(k);
+            if (rec) end_hash("draft", k);
+            if (!ok) return 1;
+        }
+#endif
+        std::string e2;
+        if (!r_sync(stream, e2)) { err = e2; return 1; }
+        for (int i = 0; i < k; ++i) { std::memcpy(&toks[i], hm_pick + 2 * i, 4); probs[i] = hm_pick[2 * i + 1]; }
+        return 0;
     }
 #if !defined(TLM_HOST_EMU)
     cudaGraphExec_t mgraphs[WMAX + 1] = {};
@@ -750,7 +820,7 @@ public:
                 !r_alloc_host((void **) &hc_q, sizeof(SmpDraftCand) * kSmpRows) || !r_alloc_host((void **) &hc_rng, sizeof(SmpMt)) ||
                 !r_alloc_host((void **) &h_mstep, sizeof(Step)) || !r_alloc_host((void **) &hm_e, (size_t) WMAX * E * 4) ||
                 !r_alloc_host((void **) &hm_h, (size_t) WMAX * HC * E * 4) || !r_alloc_host((void **) &hm_hout, (size_t) WMAX * HC * E * 4) ||
-                !r_alloc_host((void **) &hm_logit, (size_t) vstride * 4) || !r_alloc_host((void **) &hm_pick, 16) ||
+                !r_alloc_host((void **) &hm_logit, (size_t) vstride * 4) || !r_alloc_host((void **) &hm_pick, (2 * WMAX + 4) * 4) ||
                 !r_alloc_host((void **) &h_hid, (size_t) WMAX * HC * E * 4) ||
                 !r_alloc_host((void **) &h_taps, (size_t) WMAX * (o.tap_layers.size() + 1) * E * 4) ||
                 !r_alloc_host((void **) &h_idx, (size_t) WMAX * (m.n_qsa > 0 ? m.n_qsa * m.qsa_dim : 1) * 4)) return fail("couldn't pin host memory for the engine");
@@ -781,7 +851,7 @@ public:
         TAKE(d_step, Step, 1);
         if (m.mtp.on) {
             TAKE(d_mstep, Step, 1); TAKE(m_e, float, Wn * E); TAKE(m_h, float, Wn * HC * E); TAKE(m_a, float, Wn * E);
-            TAKE(m_hout, float, Wn * HC * E); TAKE(m_logits, float, Wn * vstride); TAKE(m_pick, float, 4);
+            TAKE(m_hout, float, Wn * HC * E); TAKE(m_logits, float, Wn * vstride); TAKE(m_pick, float, 2 * Wn + 4);
             TAKE(m_enq, A8g, Wn * E / 32); TAKE(m_hnq, A8g, Wn * HC * E / 32);
         }
         TAKE(X, float, Wn * HC * E); TAKE(xn, float, Wn * HC * E); TAKE(xq, A8g, Wn * HC * E / 32);
@@ -841,7 +911,7 @@ public:
             vec(L.ple_state, (size_t) (m.ple_kernel - 1) * m.ple_dil * HC * E);
         };
         for (const Layer & L : m.layers) reg_layer(L);
-        if (m.mtp.on) { reg_layer(m.mtp.layer); mat(m.mtp.eh_proj); vec(m.mtp.enorm, E); vec(m.mtp.hnorm, (size_t) HC * E); mix(m.mtp.head); }
+        if (m.mtp.on) { reg_layer(m.mtp.layer); mat(m.mtp.eh_proj); mat(m.mtp.embd); vec(m.mtp.enorm, E); vec(m.mtp.hnorm, (size_t) HC * E); mix(m.mtp.head); }
         mix(m.out); mat(m.head); mat(m.tok_embd);
         if (family) {
             add_range(o.dev_logits, (size_t) o.vocab_stride * WMAX * 4);
@@ -921,6 +991,7 @@ public:
 #if !defined(TLM_HOST_EMU)
         for (auto & gg : graphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & g : mgraphs) if (g) cudaGraphExecDestroy(g);
+        for (auto & g : kgraphs) if (g) cudaGraphExecDestroy(g);
         for (auto & gg : cgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         if (ev_fork) cudaEventDestroy(ev_fork);
         if (ev_join) cudaEventDestroy(ev_join);
