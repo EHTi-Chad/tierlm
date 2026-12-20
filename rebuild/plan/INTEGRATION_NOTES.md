@@ -18,3 +18,11 @@
 - Open: grouped multi-token layout or CPU repack for 4-token passes; slow scalar Q6_K/IQ4_XS/NVFP4; no SSE4/AVX1 level; multi-token attention slow; the 11 new formats from line c to add; q4_0/q5_0 context memory; MLA attention.
 - Thread pinning to move into src/platform/.
 - Contracts (line a): ExpertPart::scale is device-side; the CPU worker needs a host copy.
+
+## Line e (w2-e, b886c59): ggml-free GGUF reader in engine/core/, tools/gguf_diff.cpp
+- 76 files / 86 comparisons vs gguf-py: 0 differences; 85/85 identical vs ggml's reader; corruption sweep clean under ASan+UBSan.
+- Move engine/core/os_map.* into src/platform/; its Windows half has never been compiled.
+- Apply line a's rename of GgufModel when merging.
+- Stricter than ggml: refuses tensors running past end of file and inconsistent split sets (could reject a broken file ggml accepted; surface a clear message in the app).
+- Caps: 16M items per array, 1M keys, 4M tensors; u64 above INT64_MAX refused.
+- tiny_dflash.py writes no GGUF; tiny_deepseek4_hf.py fails in transformers (check).
