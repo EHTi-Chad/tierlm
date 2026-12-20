@@ -462,6 +462,9 @@ requests from the same computer. Elsewhere it returns HTTP 501.
 | `live_experts` | `true`: as `hot_experts`, then while the model runs, experts the conversation keeps using move into VRAM in place of ones it stopped using (uses more RAM: the VRAM experts stay in RAM too). Works before anything is learned. Default `false`; `/api/autotune` measures it as a fourth split mode |
 | `split_mode` | When the model doesn't fit in VRAM: `auto` (default: `experts` for MoE models, `layers` for the rest), `layers` (whole layers in VRAM, the first ones in RAM) or `experts` (attention and context in VRAM, experts in RAM) |
 | `vram_limit_mb` | Use at most this much VRAM; 0 (default) uses what's free |
+| `engine_v2` | (builds with the new engine, since 0.9.14) `true`: replies by the new ggml-free engine, for a model whose family is in `new_engine_families` (`/api/models`). Default `false`: the legacy engines. The `TIERLM_ENGINE` environment variable wins over it. See [NEW_ENGINE.md](NEW_ENGINE.md) |
+| `engine_v2_drafter` | With `engine_v2`: the draft model (DFlash 2 or the MTP layer) runs on the new engine too. Default `true`; `false` runs it the legacy way |
+| `engine_v2_accept` | With `engine_v2`: greedy guesses are checked on the graphics card (on-device verification). Default `false` |
 
 Any loaded model is freed first. The settings are saved for this model. Returns
 `{"ok": true, "device": "...", "load_s": 3.2}`, or an `error` with HTTP 400/500.
@@ -694,6 +697,25 @@ tokens.
   empty for a token that completes a character later.
 - `routing[layer]` lists the experts the router picked for this token in that layer, best first.
 - `tps` is the average generation speed of this reply so far.
+
+**2b. `tokens`** (since 0.9.14), instead of `token`, when the request has `"merge_tokens": true` (tierlm's page
+sends it): the tokens written since the last write, as one event (at most one write per 8 ms). Fewer events to
+read at a few hundred tokens a second.
+
+```json
+{"type": "tokens", "n": 3, "texts": [" Par", "is", "."], "tps": 61.2, "n_past": 61, "pasts": [59, 60, 61],
+ "ago": [4.1, 2.0, 0.0], "layers": 40, "picks": "DAAoAAMAOQAJAD0AFgAAAA..."}
+```
+
+- `texts[i]` and `pasts[i]` are what `text` and `n_past` would have been for each token; `tps` and `n_past` are
+  the newest token's.
+- `ago[i]`: how many milliseconds before the newest token each one was written.
+- `picks`: every token's `routing` packed as base64 of little-endian 16-bit numbers, token after token, layer after
+  layer (`n * layers * experts_used` numbers; `65535` where a layer picked none). Empty for a dense model.
+
+Without `merge_tokens` the stream is exactly as before. `/v1/chat/completions` takes `"merge_tokens": true` too:
+the words written between two writes go out as one chunk (one per run of `reasoning_content` or `content`)
+instead of one chunk per token; without it, one chunk per token as OpenAI's API does.
 
 **3. `done`**, at the end:
 

@@ -711,6 +711,9 @@ struct Engine {
     std::unique_ptr<Speculator> spec;   // speculative decoding with the model's MTP draft block, when turned on
     int draft_max = 0;                  // most tokens the draft block guesses per check (0: 2 for MoE models, 3 for dense)
     float draft_p_min = 0.0f;           // stop guessing once the draft block is less sure than this (0: always guess draft_max)
+    // (0.9.14) The page's "Engine" settings for this load (see load_options): the new ggml-free engine, its guesser on
+    // it, and guesses checked on the card. All off/legacy unless asked for.
+    bool v2 = false, v2_drafter = true, dev_accept = false;
     // Prompt lookup (guesses copied from earlier in the conversation): most tokens guessed per check; -1 chooses
     // for the model and how it's placed, 0 turns it off. `look` does it alone when the draft block is off.
     int lookup = -1;
@@ -853,6 +856,7 @@ struct Engine {
     std::unique_ptr<Speculator> make_spec(int d) {
         if (!model || d <= 0) return nullptr;
         auto sp = std::make_unique<Speculator>(*model, d, draft_p_min);
+        sp->set_device_accept(dev_accept);   // (the new engine's "check guesses on the card"; off: the host's accept, as before)
         // With a draft block: d guesses a check, or up to 8 when the block is sure of that many and they pay for what
         // they add to the check (Speculator::set_adaptive). TIERLM_DRAFT_ADAPT=N: up to N (0: always d). Measured on
         // an RTX 5090 (0.9.5), Qwen3.8 Flash-Next UD-IQ3_XXS at 256K, 500-token code replies, 4 a load: always 3
@@ -1739,6 +1743,16 @@ static std::string gpu_api_text(const std::string& backend) {
     return backend;
 }
 
+// (0.9.14) The model families the new ggml-free engine runs in this build (src/model_api.h); empty: it has none.
+std::vector<std::string> engine_families() {
+#if defined(TIERLM_ENGINE_SETTING)
+    static const std::vector<std::string> f = new_engine_families();
+    return f;
+#else
+    return {};
+#endif
+}
+
 struct AsyncSink {
     httplib::DataSink& sink;
     std::mutex m;
@@ -1748,23 +1762,54 @@ struct AsyncSink {
     std::atomic<bool> alive{true};
     std::thread th;
     bool direct = false;                              // (written right here instead, as before 0.9.11: for A/B checks)
+    // (0.9.14) Merged events, for a client that asks for them ("merge_tokens": true; the page does): what arrives
+    // between two writes goes out as one event instead of one per token. merge(add) folds one token into the caller's
+    // pending state; pend_out turns that state into the event's text and empties it. Both run under this sink's lock,
+    // and the state is the caller's (kept alive by pend_out's captures). slice_ms: at most one write per this many ms
+    // (the page draws once a screen frame, so 8 ms loses nothing it shows). Without merge() nothing here changes.
+    std::function<std::string()> pend_out;
+    bool pend = false;
+    int slice_ms = 0;
     explicit AsyncSink(httplib::DataSink& s, bool direct_ = false) : sink(s), direct(direct_) { if (!direct) th = std::thread([this] { run(); }); }
     void run() {
+        auto last = std::chrono::steady_clock::time_point{};
         for (;;) {
             std::string batch;
             {
                 std::unique_lock<std::mutex> l(m);
-                cv.wait(l, [&] { return closing || !q.empty(); });
-                if (q.empty() && closing) return;
+                cv.wait(l, [&] { return closing || !q.empty() || pend; });
+                if (q.empty() && !pend && closing) return;
+                if (slice_ms > 0 && !closing) {           // (merging: wait out the rest of the slice; more tokens fold in)
+                    const auto due = last + std::chrono::milliseconds(slice_ms);
+                    cv.wait_until(l, due, [&] { return closing; });
+                }
                 batch.swap(q);
+                if (pend) { batch += pend_out(); pend = false; }
             }
+            last = std::chrono::steady_clock::now();
             if (alive && !sink.write(batch.data(), batch.size())) alive = false;
         }
     }
     bool push(const std::string& s) {
         if (!alive) return false;
         if (direct) { if (!sink.write(s.data(), s.size())) alive = false; return alive.load(); }
-        { std::lock_guard<std::mutex> l(m); q += s; }
+        {
+            std::lock_guard<std::mutex> l(m);
+            if (pend) { q += pend_out(); pend = false; }  // (merged tokens first: events keep their order)
+            q += s;
+        }
+        cv.notify_one();
+        return true;
+    }
+    template <class F> bool merge(F&& add) {
+        if (!alive) return false;
+        if (direct) {
+            std::string s;
+            { std::lock_guard<std::mutex> l(m); add(); s = pend_out(); }
+            if (!sink.write(s.data(), s.size())) alive = false;
+            return alive.load();
+        }
+        { std::lock_guard<std::mutex> l(m); add(); pend = true; }
         cv.notify_one();
         return true;
     }
@@ -1776,6 +1821,53 @@ struct AsyncSink {
         if (th.joinable()) th.join();
     }
     ~AsyncSink() { finish(); }
+};
+
+// (0.9.14) The page's token events merged (AsyncSink::merge): one "tokens" event per write, with each token's text,
+// position and how long before the newest one it came (so speeds drawn from arrival times stay right), and every
+// token's picks packed as base64 of 16-bit numbers (token by token, layer by layer; 0xFFFF: none): reading 320
+// numbers a token as JSON was the page's biggest cost at a few hundred tokens a second.
+struct TokenBatch {
+    json texts = json::array();
+    std::vector<int> pasts;
+    std::vector<double> at;                           // (seconds, steady clock)
+    std::string picks;                                // (2 bytes a pick, little-endian)
+    int layers = 0;
+    double tps = 0;
+    int n_past = 0;
+    void add(const std::string& text, double t, int past, const std::vector<int32_t>& r, int L, int K) {
+        texts.push_back(text); pasts.push_back(past); tps = t; n_past = past;
+        at.push_back(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
+        if (K <= 0 || L <= 0) return;
+        layers = L;
+        const bool have = r.size() >= (size_t)L * K;
+        for (size_t i = 0; i < (size_t)L * K; ++i) {
+            const int32_t e = have ? r[i] : -1;
+            const uint16_t v = e < 0 || e > 0xFFFE ? 0xFFFF : (uint16_t)e;
+            picks += (char)(v & 0xFF); picks += (char)(v >> 8);
+        }
+    }
+    static std::string b64(const std::string& in) {
+        static const char* T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        std::string o;
+        o.reserve((in.size() + 2) / 3 * 4);
+        size_t i = 0;
+        for (; i + 2 < in.size(); i += 3) {
+            const uint32_t v = (uint8_t)in[i] << 16 | (uint8_t)in[i + 1] << 8 | (uint8_t)in[i + 2];
+            o += T[v >> 18]; o += T[v >> 12 & 63]; o += T[v >> 6 & 63]; o += T[v & 63];
+        }
+        if (i + 1 == in.size()) { const uint32_t v = (uint8_t)in[i] << 16; o += T[v >> 18]; o += T[v >> 12 & 63]; o += "=="; }
+        else if (i + 2 == in.size()) { const uint32_t v = (uint8_t)in[i] << 16 | (uint8_t)in[i + 1] << 8; o += T[v >> 18]; o += T[v >> 12 & 63]; o += T[v >> 6 & 63]; o += '='; }
+        return o;
+    }
+    std::string take() {
+        json ago = json::array();
+        for (double x : at) ago.push_back(std::round((at.back() - x) * 1e4) / 10);   // (ms, 0.1 ms steps)
+        json j = {{"type", "tokens"}, {"n", (int)pasts.size()}, {"texts", std::move(texts)}, {"tps", tps}, {"n_past", n_past},
+                  {"pasts", pasts}, {"ago", std::move(ago)}, {"layers", layers}, {"picks", b64(picks)}};
+        texts = json::array(); pasts.clear(); at.clear(); picks.clear();
+        return "data: " + dump(j) + "\n\n";
+    }
 };
 
 int main(int argc, char** argv) {
@@ -2251,6 +2343,17 @@ int main(int argc, char** argv) {
         o.lend_vram = body.value("lend_vram", true);     // (0.9.13) VRAM lent to experts (see LoadOptions::lend_vram)
         o.bf16_q8 = body.value("bf16_q8", true);         // (engine) BF16 product weights read as Q8_0 (see LoadOptions::bf16_q8)
         o.engine = body.value("engine", true);           // (engine) replies by tierlm's token engine (see LoadOptions::engine)
+        // (0.9.14) The page's "Engine" setting, for builds with the new ggml-free engine (engine_families()): "engine_v2"
+        // true runs it for this model (TIERLM_ENGINE=2 for this load); false or missing: the legacy engines. With it,
+        // "engine_v2_drafter" (default true) runs the guesser on it too and "engine_v2_accept" (default false) checks
+        // greedy guesses on the card. TIERLM_ENGINE, TIERLM_Q4X_MTP / _DFLASH and TIERLM_Q4X_ACCEPT win over them.
+        eng.v2 = body.value("engine_v2", false) && !engine_families().empty();
+        eng.v2_drafter = body.value("engine_v2_drafter", true);
+        eng.dev_accept = eng.v2 && body.value("engine_v2_accept", false);
+#if defined(TIERLM_ENGINE_SETTING)
+        o.engine_v2 = eng.v2 ? 1 : 0;
+        o.engine_v2_drafter = eng.v2_drafter;
+#endif
         // the page's "Split context memory" setting (every model), then what Find the fastest settings measured for this one
         {
             const std::string cs = body.value("context_split", std::string());
@@ -2491,6 +2594,14 @@ int main(int argc, char** argv) {
                     if (m.contains(k)) sv[k] = m[k];
             j["saved_sampling"] = sv;
         }
+        // (0.9.14) The engine settings and which engine writes replies, in builds with the new engine (others: unchanged)
+        if (!engine_families().empty()) {
+            j["new_engine_families"] = engine_families();
+            j["engine_v2"] = eng.v2; j["engine_v2_drafter"] = eng.v2_drafter; j["engine_v2_accept"] = eng.dev_accept;
+#if defined(TIERLM_ENGINE_SETTING)
+            j["engine_running"] = eng.model->engine_running();
+#endif
+        }
         info_set(j);
         res.set_content(dump(j), "application/json; charset=utf-8");
     });
@@ -2650,6 +2761,7 @@ int main(int argc, char** argv) {
                   {"can_pick", false},
 #endif
         };
+        if (!engine_families().empty()) j["new_engine_families"] = engine_families();   // (0.9.14: the page's "Engine" setting)
         res.set_content(dump(j), "application/json; charset=utf-8");
     });
 
@@ -4094,6 +4206,10 @@ int main(int argc, char** argv) {
             // take them: a page busy drawing a long reply (or a 3D preview) read them late, and every token waited.
             AsyncSink out(sink, body.value("direct_write", false));
             auto send = [&](const json& j) { return out.push("data: " + dump(j) + "\n\n"); };
+            // (0.9.14) "merge_tokens": true (the page): one "tokens" event per write instead of a "token" event per token
+            const bool merge = body.value("merge_tokens", false);
+            auto batch = std::make_shared<TokenBatch>();
+            if (merge) { out.pend_out = [batch] { return batch->take(); }; out.slice_ms = 8; }
             // Wait in line, telling the page how many requests are ahead ("queue" events), so it can say so.
             bool gone = false;
             if (!line.enter_reply(mu, *lock, reply_slots, [&] { return gone || !sink.is_writable(); },
@@ -4223,6 +4339,7 @@ int main(int argc, char** argv) {
                     [&](const json& p) { json j = p; j["type"] = "prompt"; send(j); },
                     [&](const std::string& delta, double tps, const std::vector<int32_t>& routing) {
                         if (!eng.slots.empty()) together = std::max(together, (int)eng.slots.size() - eng.free_slots.load());
+                        if (merge) { const int past = tl_past; return out.merge([&] { batch->add(delta, tps, past, routing, L, K); }); }
                         json picks = json::array();
                         if (K > 0 && routing.size() >= (size_t)L * K)
                             for (int l = 0; l < L; ++l)
@@ -5596,10 +5713,36 @@ int main(int argc, char** argv) {
                 };
                 tl_image_tokens = body.value("image_tokens", 0);   // image detail (0: automatic)
                 take_think(body);
+                // (0.9.14, tierlm's own field) "merge_tokens": true: the words written between two writes go out as one
+                // chunk (one per run of thinking or answer) instead of a chunk per token. Without it: as before.
+                auto runs = std::make_shared<std::vector<std::pair<int, std::string>>>();
+                if (body.value("merge_tokens", false)) {
+                    out.slice_ms = 8;
+                    out.pend_out = [runs, id, created, model_id] {
+                        std::string s;
+                        for (const auto& r : *runs)
+                            s += "data: " + dump(json{{"id", id}, {"object", "chat.completion.chunk"}, {"created", created}, {"model", model_id},
+                                                      {"choices", json::array({{{"index", 0}, {"delta", {{r.first ? "content" : "reasoning_content", r.second}}},
+                                                                                {"logprobs", nullptr}, {"finish_reason", nullptr}}})}}) + "\n\n";
+                        runs->clear();
+                        return s;
+                    };
+                }
+                auto merge_parts = [&](const std::pair<std::string, std::string>& p) {
+                    if (p.first.empty() && p.second.empty()) return true;
+                    return out.merge([&] {
+                        for (int k = 0; k < 2; ++k) {
+                            const std::string& t = k ? p.second : p.first;
+                            if (t.empty()) continue;
+                            if (!runs->empty() && runs->back().first == k) runs->back().second += t;
+                            else runs->push_back({k, t});
+                        }
+                    });
+                };
                 Gen g = generate(messages, sp, max_tokens, stops, nullptr,
                                  [&](const std::string& delta, double, const std::vector<int32_t>&) {
                                      if (delta.empty()) return true;
-                                     return send_parts(split.feed(delta));
+                                     return out.pend_out ? merge_parts(split.feed(delta)) : send_parts(split.feed(delta));
                                  }, tools);
                 if (g.stop != "abort") send_parts(split.feed("", true));
                 if (g.stop != "abort") {
