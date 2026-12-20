@@ -50,15 +50,12 @@ or 1 is unchanged, and so is a build without these lines (TIERLM_ENGINE=2 then r
 (`$<LINK_LIBRARY:WHOLE_ARCHIVE,tlm_qwen4exp>` on CMake 3.24+, or refer to `tlm::q4x::qwen4exp_family_linked`), so
 `make_family("qwen4exp")` finds it. Until the core (Backend, ContextPool, GraphCache) exists, step.cpp only reports it.
 
-## 4. Not CMake, but needed for windows from tierlm itself (step.cpp / model.h are lines g's and a's)
+## 4. Windows from tierlm itself: window_hook.patch (src/model/engine.inc, src/model/step.cpp, src/model_engine.cpp)
 
-The engine takes windows of 2-16 tokens with undo (`Engine::step(n, pos0, ..., undo=true)` then `accept(n_keep)`), but
-today's `Model::step` sends only `n_tok == 1` to `engine_step`, and `Model::accept` knows only ggml's pending graph. To
-measure checks on the yardsticks (the budget's biggest lever) the hook needs, behind `TIERLM_ENGINE=2`:
-- step.cpp: `if (tlm_on_ && (n_tok == 1 || engine_v2_window_ok))` where the window case is one conversation, cells equal
-  to positions, no images, `snapshots >= n_tok` or 0, `n_logits` 1 or n_tok, no hidden state wanted (MTP / DFlash taps
-  come later from `TraceDst`-style outputs);
-- model.h: a member to remember that the engine ran the last undoable step, and `Model::accept(n_keep)` calling the
-  engine's `accept(n_keep)` (then `n_past_ -= d; free_cells_from(0, n_past_)` as today) instead of the ggml rollback;
-- model_engine.cpp then needs an `engine_window(...)` beside `engine_step` (the embedding and n-gram rows for n tokens,
-  the QSA host keys for n tokens). Line h can write it once the two members exist.
+`git apply engine/families/qwen4exp/window_hook.patch` (applies to w3-h at db4eb1e; checked to compile with and without
+TIERLM_Q4X_ENGINE). With TIERLM_ENGINE=2 the engine also takes windows of 2-16 tokens (one conversation, cells = positions,
+no images, no hidden state wanted): undoable checks (snapshots > 1) and plain windows. `Model::accept` hands an engine
+check's n_keep to the engine (which advances its own DeltaNet / n-gram state) and cuts the KV rows as today.
+Everything else, and every build without the engine, is unchanged (tlm_window_ stays null).
+Limit that matters for Y1: DFlash and MTP ask for hidden states (`want_hidden`), so their checks still run ggml's graph;
+the engine needs the drafter taps as outputs next (the trace hook is the place: a point list of tapped layers).

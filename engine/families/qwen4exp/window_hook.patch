@@ -1,0 +1,162 @@
+diff --git a/src/model/engine.inc b/src/model/engine.inc
+index d5f0fb4..b2d6f69 100644
+--- a/src/model/engine.inc
++++ b/src/model/engine.inc
+@@ -36,3 +36,8 @@
+                      int n_logits, const void* groups, EvalOut& res);
+     bool engine_make();
+     void engine_free();
++    // (TIERLM_ENGINE=2) windows of 2-16 tokens: a check of guesses (undoable, accept() keeps n_keep) or a plain window
++    int (*tlm_window_)(void*, int, const float*, const float*, int, int, float*, float*) = nullptr;
++    int (*tlm_accept_)(void*, int) = nullptr;
++    int tlm_pending_n_ = 0;                      // tokens of the engine's last undoable window (0: none pending)
++    bool engine_window(const int32_t* ids, int n_tok, int pos, int snapshots, int n_logits, EvalOut& res);
+diff --git a/src/model/step.cpp b/src/model/step.cpp
+index 6cbefe3..e9e5b3d 100644
+--- a/src/model/step.cpp
++++ b/src/model/step.cpp
+@@ -119,6 +119,19 @@ void Model::copy_many(const std::vector<std::pair<const ggml_tensor*, ggml_tenso
+ }
+ 
+ void Model::accept(int n_keep) {
++    if (tlm_pending_n_ > 0) {                                     // (engine, TIERLM_ENGINE=2) its check: it advances its own state
++        const int n = tlm_pending_n_, d = n - n_keep;
++        tlm_pending_n_ = 0;
++        std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());
++        if (tlm_accept_(tlm_, n_keep) != 0) {
++            const std::string why = tlm_err_(tlm_);
++            engine_free();
++            tlm_on_ = false;
++            throw std::runtime_error("the token engine's accept failed (" + why + "); it is off from now on");
++        }
++        if (d > 0) { n_past_ -= d; free_cells_from(0, n_past_); }
++        return;
++    }
+     if (!pending_) return;
+     Graph& g = *(Graph*)pending_;
+     const int d = g.n_tok - n_keep;                               // tokens to drop
+@@ -372,7 +385,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
+         }
+     }
+ #endif
+-    if (tlm_on_ && n_tok == 1) {                                 // (engine) a reply's word by the token engine
++    if (tlm_on_ && (n_tok == 1 || (tlm_window_ && n_tok <= 16))) {   // (engine) a reply's word (or a window) by the token engine
+         EvalOut res;
+         if (engine_step(ids, n_tok, tok_pos[0], cells[0], tok_seq[0], any_image, snapshots, want_hidden, n_logits, groups, res)) {
+             stream_on_ = false;
+diff --git a/src/model_engine.cpp b/src/model_engine.cpp
+index 3e8acb2..3428cfb 100644
+--- a/src/model_engine.cpp
++++ b/src/model_engine.cpp
+@@ -37,6 +37,7 @@ void Model::engine_free() {
+     if (tlm_ && tlm_free_) tlm_free_(tlm_);
+     tlm_ = nullptr;
+     tlm_tried_ = false;
++    tlm_window_ = nullptr; tlm_accept_ = nullptr; tlm_pending_n_ = 0;
+     tlm_bk_ok_ = false;
+ }
+ 
+@@ -126,6 +127,10 @@ int q4x_step(void* p, const float* embd, const float* ple, int pos, float* logit
+     auto* b = (Q4xBox*)p;
+     return b->e->step(1, pos, embd, nullptr, ple, false, logits, idx);
+ }
++int q4x_window(void* p, int n, const float* embd, const float* ple, int pos, int undo, float* logits, float* idx) {
++    return ((Q4xBox*)p)->e->step(n, pos, embd, nullptr, ple, undo != 0, logits, idx);
++}
++int q4x_accept(void* p, int n_keep) { return ((Q4xBox*)p)->e->accept(n_keep); }
+ const char* q4x_error(void* p) { return ((Q4xBox*)p)->e->error().c_str(); }
+ void q4x_free(void* p) { delete (Q4xBox*)p; }
+ #endif
+@@ -153,7 +158,7 @@ bool Model::engine_make() {
+     if (hp.mla || hp.mamba || hp.nemochonk || hp.dsv4 || hp.ink || hp.mhc) return no("this architecture");
+ #if defined(TIERLM_Q4X_ENGINE)
+     const bool v2 = engine_v2();
+-    if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; } else
++    if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; tlm_window_ = q4x_window; tlm_accept_ = q4x_accept; } else
+ #endif
+     {
+     ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(gpus_[0]));
+@@ -286,6 +291,8 @@ bool Model::engine_make() {
+ // One reply word by the engine. False: not taken (nothing changed; the graph runs it).
+ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int seq, bool image, int snapshots, bool want_hidden,
+                         int n_logits, const void* groups, EvalOut& res) {
++    if (tlm_window_ && n_tok >= 2 && n_tok <= 16 && seq == 0 && cell == pos && !image && !want_hidden && !groups && n_logits <= n_tok)
++        return engine_window(ids, n_tok, pos, snapshots, n_logits, res);
+     if (n_tok != 1 || seq != 0 || cell != pos || image || snapshots > 1 || want_hidden || n_logits > 1 || groups) {
+         // (once per kind: why a word went to ggml's graph instead)
+         static std::set<std::string> told;
+@@ -372,4 +379,74 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
+     return true;
+ }
+ 
++// (TIERLM_ENGINE=2) A window of n tokens by the engine: a check of guesses (snapshots > 1: undoable, Model::accept
++// keeps the first n_keep) or a plain window. Cells must be the positions (one conversation; engine_step checked the first).
++bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int n_logits, EvalOut& res) {
++    if (!engine_make() || !tlm_window_) return false;
++    const Hparams& hp = hp_;
++    const int E = hp.n_embd;
++    if (!qsa_.empty() && !tlm_bk_ok_) {
++        if (!qsa_kc_ok_) qsa_upload();
++        qsa_upload_blocks();
++        tlm_bk_ok_ = true;
++    }
++    std::vector<float> embd((size_t)n * E), ple;
++    const size_t rb = tok_embd_->nb[1];
++    std::vector<uint8_t> raw(rb);
++    const auto* tt = ggml_get_type_traits(tok_embd_->type);
++    for (int c = 0; c < n; ++c) {
++        if (ids[c] < 0 || ids[c] >= tok_embd_->ne[1]) throw std::runtime_error("token id out of range");
++        ggml_backend_tensor_get(tok_embd_, raw.data(), (size_t)ids[c] * rb, rb);
++        float* o = embd.data() + (size_t)c * E;
++        if (tok_embd_->type == GGML_TYPE_F32) std::memcpy(o, raw.data(), (size_t)E * 4);
++        else if (tt && tt->to_float) tt->to_float(raw.data(), o, E);
++        else throw std::runtime_error("the embedding's type can't be read");
++        if (hp.embd_scale > 0) for (int j = 0; j < E; ++j) o[j] *= hp.embd_scale;
++    }
++    if (hp.any_ple()) {
++        const int NH = hp.ngram.heads(), D = hp.ple_dim;
++        const auto& all = seq_tok_[0];
++        if ((int)all.size() < pos) throw std::runtime_error("the n-gram history is out of step with the conversation");
++        std::vector<int32_t> h(all.begin(), all.begin() + pos);
++        h.insert(h.end(), ids, ids + n);
++        ple.assign((size_t)n * NH * D, 0.0f);
++        std::vector<int32_t> rows((size_t)NH);
++        const size_t pb = ple_embd_->nb[1];
++        std::vector<uint8_t> pr(pb);
++        const auto* pt = ggml_get_type_traits(ple_embd_->type);
++        for (int c = 0; c < n; ++c) {
++            hp.ngram.rows(h.data(), (int64_t)(pos + c), rows.data());
++            for (int k = 0; k < NH; ++k) {
++                ggml_backend_tensor_get(ple_embd_, pr.data(), (size_t)rows[(size_t)k] * pb, pb);
++                float* o = ple.data() + ((size_t)c * NH + k) * D;
++                if (ple_embd_->type == GGML_TYPE_F32) std::memcpy(o, pr.data(), (size_t)D * 4);
++                else if (pt && pt->to_float) pt->to_float(pr.data(), o, D);
++                else throw std::runtime_error("the n-gram table's type can't be read");
++                if (ple_embd_scale_ != 1.0f) for (int j = 0; j < D; ++j) o[j] *= ple_embd_scale_;
++            }
++        }
++    }
++    const int nq = std::max(1, (int)qsa_.size() * hp.qsa_dim);
++    std::vector<float> lg((size_t)n * hp.n_vocab), idx((size_t)n * nq);
++    const bool undo = snapshots > 1;
++    if (tlm_window_(tlm_, n, embd.data(), hp.any_ple() ? ple.data() : nullptr, pos, undo ? 1 : 0, lg.data(), idx.data()) != 0) {
++        const std::string why = tlm_err_(tlm_);
++        engine_free();
++        tlm_on_ = false;
++        throw std::runtime_error("the token engine failed (" + why + "); it is off from now on");
++    }
++    tlm_pending_n_ = undo ? n : 0;
++    const int nl = std::max(1, n_logits);
++    res.logits.assign(lg.end() - (ptrdiff_t)nl * hp.n_vocab, lg.end());
++    for (size_t qi = 0; qi < qsa_.size(); ++qi) {                 // the window's raw indexer keys, as engine_step keeps them
++        const int D = hp.qsa_dim;
++        auto& v = qsa_[qi].keys[0];
++        v.resize((size_t)pos * D);
++        auto& bl = qsa_[qi].blocks[0];
++        if (bl.size() > (size_t)(pos / qsa_[qi].ratio) * D) bl.resize((size_t)(pos / qsa_[qi].ratio) * D);
++        for (int c = 0; c < n; ++c) v.insert(v.end(), idx.begin() + (size_t)c * nq + qi * D, idx.begin() + (size_t)c * nq + (qi + 1) * D);
++    }
++    return true;
++}
++
+ } // namespace tierlm
