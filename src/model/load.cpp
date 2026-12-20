@@ -806,6 +806,7 @@ struct Model::LoadState {
 
     void sec_devices();    // pick the device(s), CPU backend, cold-offload threshold
     void sec_headers();    // read the GGUF headers of every part; bf16_q8 setup
+    void sec_hparams();    // metadata helpers, hyperparameters of every family, MLA/Inkling load-time plans
     void run();          // the rest of load_once, not yet split into sections
 };
 
@@ -813,6 +814,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     LoadState st(path, opt);
     st.sec_devices();
     st.sec_headers();
+    st.sec_hparams();
     st.run();
     return std::move(st.m);
 }
@@ -974,7 +976,8 @@ void Model::LoadState::sec_headers() {
     };
 }
 
-void Model::LoadState::run() {
+// ---- metadata helpers, hyperparameters of every family, MLA/Inkling load-time plans ----
+void Model::LoadState::sec_hparams() {
 
     auto str = [&](const char* k) -> std::string { int64_t id = gguf_find_key(g, k); return id < 0 ? "" : gg::str_val(g, id); };
     // A whole number per layer: the key holds a list (Nemotron), or one number for every layer; missing: zeros.
@@ -1666,6 +1669,9 @@ void Model::LoadState::run() {
         }
     }
     m->n_expert_used_file_ = hp.n_expert_used;
+}
+
+void Model::LoadState::run() {
     // Speculation with a separate MTP draft file: add its draft-block tensors as one more part. A model with its own
     // draft block takes the separate file's instead when there is one (0.9.10): an "mtp-" file is put there on
     // purpose, and is how a newer draft block comes (Qwen4-35B-A3B's of Dec 7, its built-in one being the old one).
