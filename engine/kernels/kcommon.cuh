@@ -1,0 +1,187 @@
+// tierlm engine, kernel library: what the window kernels share (wave 3, line m).
+//
+//   - TLM_SHARED / TLM_DYN_SMEM: shared memory spelled for CUDA, HIP and host emulation (kemu.h)
+//   - small maths (silu, sigmoid, softplus) spelled once, so every kernel rounds alike
+//   - block sums, the 8-bit activation store (a8_put, equal to wdot.cuh's a8_store), f16 / q8_0 stores
+//   - wlane<T, W>: the per-lane body of a window product, for a group of W lanes (W = 32: a warp a row; W = 8 / 16:
+//     4 / 2 rows a warp, for short rows such as the mixers' 256 and the experts' 512), over a range of units (split-K),
+//     with each token column's activation at its own offset (the grouped experts' token lists)
+//
+// The window: n token columns (1..kWinMax), read from device memory, never a launch argument, so one captured graph
+// serves every step. Every result of token c is computed by the same sequence of operations whatever n is and whichever
+// other tokens share the launch: outputs are bit-identical across window widths (tests/kernels_emu.cpp checks it).
+#pragma once
+#include "wgemv.cuh"
+#include "kemu.h"
+
+namespace tlm {
+
+#if defined(TLM_HOST_EMU)
+#define TLM_SHARED static
+#define TLM_DYN_SMEM(T, name) T * name = (T *) ::tlm_emu::dyn_smem()
+static inline float k_exp(float x) { return std::exp(x); }
+static inline float k_log1p(float x) { return std::log1p(x); }
+static inline float k_sqrt(float x) { return std::sqrt(x); }
+static inline float k_cos(float x) { return std::cos(x); }
+static inline float k_sin(float x) { return std::sin(x); }
+static inline float k_pow(float a, float b) { return std::pow(a, b); }
+static inline float k_fmax(float a, float b) { return std::fmax(a, b); }
+#else
+#define TLM_SHARED __shared__
+#define TLM_DYN_SMEM(T, name) extern __shared__ int4 tlm_dsm[]; T * name = (T *) tlm_dsm
+static __device__ __forceinline__ float k_exp(float x) { return expf(x); }
+static __device__ __forceinline__ float k_log1p(float x) { return log1pf(x); }
+static __device__ __forceinline__ float k_sqrt(float x) { return sqrtf(x); }
+static __device__ __forceinline__ float k_cos(float x) { return cosf(x); }
+static __device__ __forceinline__ float k_sin(float x) { return sinf(x); }
+static __device__ __forceinline__ float k_pow(float a, float b) { return powf(a, b); }
+static __device__ __forceinline__ float k_fmax(float a, float b) { return fmaxf(a, b); }
+#endif
+static __device__ __forceinline__ float k_rsqrt(float x) { return 1.0f / k_sqrt(x); }    // (same on every side)
+static __device__ __forceinline__ float k_sigm(float x) { return 1.0f / (1.0f + k_exp(-x)); }
+static __device__ __forceinline__ float k_silu(float x) { return x / (1.0f + k_exp(-x)); }
+static __device__ __forceinline__ float k_softplus(float x) { return x > 20.0f ? x : k_log1p(k_exp(x)); }
+
+// the window width from device memory, clamped to 1..kWinMax
+static __device__ __forceinline__ int win_n(const int * n_dev) {
+    const int n = *n_dev;
+    return n < 1 ? 1 : n > kWinMax ? kWinMax : n;
+}
+
+// Sum over the whole block (blockDim.x a multiple of 32, at most 1024); scratch: 32 floats of shared memory. Every thread
+// gets the sum. Fixed order: each warp's butterfly, then a butterfly over the warps' sums (missing warps as 0).
+static __device__ __forceinline__ float block_sum(float v, float * scratch) {
+    const int lane = tlm_lane(), w = (int) threadIdx.x / TLM_WS, nw = (int) blockDim.x / TLM_WS;
+    v = tlm_warp_sum(v);
+    __syncthreads();
+    if (lane == 0) scratch[w] = v;
+    __syncthreads();
+    return tlm_warp_sum(lane < nw ? scratch[lane] : 0.0f);
+}
+
+// 32 lanes (one value each, lanes 0..31 of a warp) write one 8-bit activation block: wdot.cuh's a8_store, bit for bit
+// (and also built for host emulation)
+static __device__ __forceinline__ void a8_put(A8g * dst, float v) {
+    const int lane = tlm_lane() & 31;
+    const float amax = tlm_warp_max<32>(fabsf(v));
+    const float d = amax / 127.0f;
+    const int q = amax == 0.0f ? 0 : (int) roundf(v / d);
+    dst->q[lane] = (int8_t) q;
+    const int s = tlm_warp_sum<16>(q);
+    if (lane == 0) { dst->d = d; dst->s0 = d * (float) s; dst->pad = 0.0f; }
+    if (lane == 16) dst->s1 = d * (float) s;
+}
+
+// float -> IEEE half bits, round to nearest even (the same integer code on every side; NaN kept as NaN)
+static __device__ __host__ __forceinline__ uint16_t f2h_bits(float f) {
+    uint32_t x;
+    memcpy(&x, &f, 4);
+    const uint32_t s = (x >> 16) & 0x8000u;
+    const uint32_t a = x & 0x7fffffffu;
+    if (a >= 0x7f800000u) return (uint16_t) (s | 0x7c00u | (a > 0x7f800000u ? 0x200u : 0u));
+    if (a >= 0x477ff000u) return (uint16_t) (s | 0x7c00u);                   // rounds to >= 65520: infinity
+    if (a < 0x38800000u) {                                                    // below 2^-14: subnormal or zero
+        if (a < 0x33000000u) return (uint16_t) s;                             // below half the smallest subnormal
+        const uint32_t m = (a & 0x7fffffu) | 0x800000u;
+        const int sh = 126 - (int) (a >> 23);                                 // 14..24: m >> (sh) is the half mantissa
+        const uint32_t q = m >> sh, rem = m & ((1u << sh) - 1), half = 1u << (sh - 1);
+        return (uint16_t) (s | (q + (rem > half || (rem == half && (q & 1)))));
+    }
+    const uint32_t q = ((a >> 13) - (112u << 10)), rem = a & 0x1fffu;
+    return (uint16_t) (s | (q + (rem > 0x1000u || (rem == 0x1000u && (q & 1)))));
+}
+
+// Context memory: a row of `hd` numbers as f16 or as q8_0 blocks (34 bytes: f16 d, 32 int8; ggml's layout)
+enum CtxType : int { KV_F16 = 0, KV_Q8_0 = 1 };   // context memory (not gguf.h's KvType: metadata)
+static __device__ __host__ __forceinline__ int64_t kv_row_bytes(int kv, int hd) { return kv == KV_Q8_0 ? (int64_t) hd / 32 * 34 : (int64_t) hd * 2; }
+static __device__ __forceinline__ float kv_get(int kv, const uint8_t * row, int i) {
+    if (kv == KV_F16) return h2f_d(ld16(row + 2 * i));
+    const uint8_t * b = row + (i / 32) * 34;
+    return h2f_d(ld16(b)) * (float) (int8_t) b[2 + i % 32];
+}
+// One warp stores 32 consecutive numbers (lane l: number i0 + l, i0 a multiple of 32) of a row. q8_0: d = max|x| / 127
+// kept as f16, codes round(x / d) with the unrounded d (as ggml's quantize_row_q8_0).
+static __device__ __forceinline__ void kv_put32(int kv, uint8_t * row, int i0, float v) {
+    const int lane = tlm_lane() & 31;
+    if (kv == KV_F16) {
+        *(uint16_t *) (row + 2 * (i0 + lane)) = f2h_bits(v);             // (rows are 2-byte aligned)
+        return;
+    }
+    uint8_t * b = row + (i0 / 32) * 34;
+    const float amax = tlm_warp_max<32>(fabsf(v));
+    const float d = amax / 127.0f, id = d != 0.0f ? 1.0f / d : 0.0f;
+    b[2 + lane] = (uint8_t) (int8_t) (int) roundf(v * id);
+    if (lane == 0) *(uint16_t *) b = f2h_bits(d);
+}
+
+// ---- the per-lane body of a window product ----
+// acc[c] += lane `sub`'s share (of W lanes) of row . x_c over units [u0, u1) (a unit: 32 numbers), for c < n.
+// x_c = x + coff[c] (A8g blocks; unit u of the row meets block u of x_c). Weights decoded once per half unit (wdot.cuh's
+// Dq) and used for all n columns.
+template <int T, int GW, bool FLOAT = IsFloat<T>::v> struct WLane;
+template <int T, int GW> struct WLane<T, GW, false> {
+    static __device__ __forceinline__ void run(const uint8_t * row, int u0, int u1, int sub, int n, const A8g * x, const int * coff,
+                                               const Tabs & t, float * acc) {
+        for (int u = u0 + sub; u < u1; u += GW) {
+            const uint8_t * blk = row + (size_t) (u / W<T>::UPB) * W<T>::BYTES;
+            const Dq w0 = W<T>::dq(blk, u % W<T>::UPB, 0, t);
+            const Dq w1 = W<T>::dq(blk, u % W<T>::UPB, 1, t);
+#pragma unroll
+            for (int c = 0; c < kWinMax; ++c) {
+                if (c < n) {
+                    const A8g & a = x[coff[c] + u];
+                    acc[c] = dq_dot<W<T>::OFF>(w0, a, 0, acc[c]);
+                    acc[c] = dq_dot<W<T>::OFF>(w1, a, 1, acc[c]);
+                }
+            }
+        }
+    }
+};
+template <int T, int GW> struct WLane<T, GW, true> {
+    static __device__ __forceinline__ void run(const uint8_t * row, int u0, int u1, int sub, int n, const A8g * x, const int * coff,
+                                               const Tabs &, float * acc) {
+        for (int u = u0 + sub; u < u1; u += GW) {
+            float w[32];
+#pragma unroll
+            for (int i = 0; i < 32; ++i) w[i] = wf<T>(row, 32 * u + i);
+#pragma unroll
+            for (int c = 0; c < kWinMax; ++c) {
+                if (c < n) {
+                    const A8g & a = x[coff[c] + u];
+                    float s = 0.0f;
+#pragma unroll
+                    for (int i = 0; i < 32; ++i) s = tlm_fma(w[i], (float) a.q[i], s);
+                    acc[c] = tlm_fma(s, a.d, acc[c]);
+                }
+            }
+        }
+    }
+};
+// the n sums over each group of GW lanes (every lane of the group gets them)
+template <int GW>
+static __device__ __forceinline__ void wreduce(float * acc, int n) {
+#pragma unroll
+    for (int c = 0; c < kWinMax; ++c)
+        if (c < n) acc[c] = tlm_warp_sum<GW>(acc[c]);
+}
+// Lane-parallel epilogues: token column `sub`'s sum (acc[sub]; 0 for sub >= kWinMax), read with constant indices only so
+// acc stays in registers (a loop over the runtime width would move it to local memory)
+static __device__ __forceinline__ float lane_pick(const float * acc, int sub) {
+    float v = 0.0f;
+#pragma unroll
+    for (int c = 0; c < kWinMax; ++c)
+        if (c == sub) v = acc[c];
+    return v;
+}
+// code books into shared memory for the formats that have one (call from every thread, then __syncthreads)
+template <int T>
+static __device__ __forceinline__ Tabs tabs_setup(uint32_t * smem) {
+    Tabs t{nullptr};
+    if (GridOf<T>::v >= 0) {
+        tabs_fill(GridOf<T>::v, smem, (int) threadIdx.x, (int) blockDim.x);
+        t.g = smem;
+    }
+    return t;
+}
+
+} // namespace tlm

@@ -1,0 +1,167 @@
+// tierlm engine, kernel library tier P: the experts' router for a window of tokens, product and pick in one launch
+// (KERNEL_LIST K10; the token engine's router products + k_topk).
+//
+//   logits[c][e] = router[e] . h_c          (e < ne; the router read once for all n tokens)
+//   sg[c]        = gate_s . h_c             (the shared expert's gate row, if any: raw, sigmoid applied by the reader)
+//   then for each token, by the last block to finish (a counter, set back to 0 by that block):
+//     RT_SOFTMAX  (qwen): p = softmax(logits); the top k of p; weights p, divided by their sum if renorm (at least
+//                 2^-14, as the token engine), times wscale
+//     RT_SIGMOID  (deepseek-style): p = sigmoid(logits); picked by p + bias[e]; weights p (renormed / scaled as above)
+//   Ties go to the lower expert id. sel[c][j], wsel[c][j] for j < k, in pick order (largest first).
+//
+// Weights: float types (F32 / F16 / BF16, as files keep routers) dotted with the float input h (exact products in a fixed
+// order: lane l takes numbers l, l + 32, ...), or block types with the 8-bit input hq (wgemv's lane body).
+#pragma once
+#include "kcommon.cuh"
+
+namespace tlm {
+
+enum RouterMode : int { RT_SOFTMAX = 0, RT_SIGMOID = 1 };
+constexpr int kExpertsMax = 512;                // experts a router kernel takes (16 a lane)
+constexpr int kTopkMax = 16;
+
+struct RouterArgs {
+    const uint8_t * w; int64_t row_bytes;       // [ne rows][k]
+    const uint8_t * wg; int64_t wg_row_bytes;   // shared expert gate: one row of the same type, or null
+    const float * h; int h_stride;              // float input (float weights)
+    const A8g * hq; int hq_stride;              // 8-bit input (block weights)
+    int ne, k, topk;
+    int mode, renorm;
+    const float * bias;                         // RT_SIGMOID: [ne]
+    float wscale;
+    float * logits;                             // scratch [kWinMax][ne + 1]
+    int * cnt;                                  // one counter, 0 before and after
+    int * sel; float * wsel;                    // [kWinMax][topk]
+    float * sg;                                 // [kWinMax] or null
+    const int * n_dev;
+};
+
+// one row (warp) for every token: float weights x float input
+template <int T>
+static __device__ __forceinline__ void router_row_f(const RouterArgs & p, const uint8_t * row, int n, float * acc) {
+    const int lane = tlm_lane();
+    for (int i = lane; i < p.k; i += TLM_WS) {
+        const float w = wf<T>(row, i);
+#pragma unroll
+        for (int c = 0; c < kWinMax; ++c)
+            if (c < n) acc[c] = tlm_fma(w, p.h[(size_t) c * p.h_stride + i], acc[c]);
+    }
+}
+
+// The picks of one token, by one warp: each lane holds experts lane, lane + 32, ...
+static __device__ __forceinline__ void router_pick(const RouterArgs & p, int c) {
+    const int lane = tlm_lane();
+    const volatile float * lg = p.logits + (size_t) c * (p.ne + 1);    // (written by other blocks)
+    constexpr int PER = kExpertsMax / 32;
+    float v[PER], key[PER];
+    if (p.mode == RT_SOFTMAX) {
+        float mx = -INFINITY;
+#pragma unroll
+        for (int i = 0; i < PER; ++i) { const int e = 32 * i + lane; v[i] = e < p.ne ? lg[e] : -INFINITY; mx = k_fmax(mx, v[i]); }
+        mx = tlm_warp_max(mx);
+        float s = 0.0f;
+#pragma unroll
+        for (int i = 0; i < PER; ++i) { const int e = 32 * i + lane; v[i] = e < p.ne ? k_exp(v[i] - mx) : 0.0f; s += v[i]; }
+        s = tlm_warp_sum(s);
+        const float inv = 1.0f / s;
+#pragma unroll
+        for (int i = 0; i < PER; ++i) { const int e = 32 * i + lane; v[i] *= inv; key[i] = e < p.ne ? v[i] : -INFINITY; }
+    } else {
+#pragma unroll
+        for (int i = 0; i < PER; ++i) {
+            const int e = 32 * i + lane;
+            v[i] = e < p.ne ? k_sigm(lg[e]) : 0.0f;
+            key[i] = e < p.ne ? v[i] + (p.bias ? p.bias[e] : 0.0f) : -INFINITY;
+        }
+    }
+    float wv[kTopkMax];
+    int at[kTopkMax];
+#pragma unroll
+    for (int j = 0; j < kTopkMax; ++j) {
+        wv[j] = 0.0f; at[j] = 0;
+        if (j < p.topk) {                                                  // (the same for every lane)
+            float best = -INFINITY, bw = 0.0f;
+            int bi = 0x7fffffff;
+#pragma unroll
+            for (int i = 0; i < PER; ++i)
+                if (key[i] > best) { best = key[i]; bw = v[i]; bi = 32 * i + lane; }  // (ascending ids: the first wins ties)
+            for (int o = TLM_WS / 2; o > 0; o >>= 1) {
+                const float ob = tlm_shfl_xor(best, o), ow = tlm_shfl_xor(bw, o);
+                const int oi = tlm_shfl_xor(bi, o);
+                if (ob > best || (ob == best && oi < bi)) { best = ob; bw = ow; bi = oi; }
+            }
+            wv[j] = bw; at[j] = bi;
+#pragma unroll
+            for (int i = 0; i < PER; ++i)
+                if (32 * i + lane == bi) key[i] = -INFINITY;
+        }
+    }
+    if (lane == 0) {
+        float sum = 0.0f;
+#pragma unroll
+        for (int j = 0; j < kTopkMax; ++j) if (j < p.topk) sum += wv[j];
+        const float div = p.renorm ? k_fmax(sum, 6.103515625e-5f) : 1.0f;
+#pragma unroll
+        for (int j = 0; j < kTopkMax; ++j) {
+            if (j < p.topk) {
+                p.sel[(size_t) c * p.topk + j] = at[j];
+                p.wsel[(size_t) c * p.topk + j] = wv[j] / div * p.wscale;
+            }
+        }
+        if (p.sg) p.sg[c] = lg[p.ne];
+    }
+}
+
+// Block: 4 warps, a row a warp (grid-stride over ne + 1 rows); any grid size. The last block picks for every token.
+template <int T>
+__global__ void __launch_bounds__(128) k_router(const RouterArgs p) {
+    TLM_DYN_SMEM(uint32_t, smem);
+    TLM_SHARED int last;
+    const Tabs t = tabs_setup<T>(smem);
+    if (GridOf<T>::v >= 0) __syncthreads();
+    tlm_pdl_wait();
+    const int n = win_n(p.n_dev);
+    const int warps = (int) blockDim.x / TLM_WS;
+    const int rows = p.ne + (p.wg ? 1 : 0);
+    for (int r = (int) blockIdx.x * warps + (int) threadIdx.x / TLM_WS; r < rows; r += (int) gridDim.x * warps) {
+        const uint8_t * row = r < p.ne ? p.w + (int64_t) r * p.row_bytes : p.wg;
+        float acc[kWinMax];
+#pragma unroll
+        for (int c = 0; c < kWinMax; ++c) acc[c] = 0.0f;
+        if (IsFloat<T>::v) router_row_f<T>(p, row, n, acc);
+        else {
+            int coff[kWinMax];
+#pragma unroll
+            for (int c = 0; c < kWinMax; ++c) coff[c] = c * p.hq_stride;
+            WLane<T, TLM_WS>::run(row, 0, p.k / 32, tlm_lane(), n, p.hq, coff, t, acc);
+        }
+        wreduce<TLM_WS>(acc, n);
+        const float v = lane_pick(acc, tlm_lane());
+        if (tlm_lane() < n) p.logits[(size_t) tlm_lane() * (p.ne + 1) + r] = v;
+    }
+    __threadfence();
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        last = atomicAdd(p.cnt, 1) == (int) gridDim.x - 1;
+        if (last) *p.cnt = 0;
+    }
+    __syncthreads();
+    if (last) {
+        __threadfence();
+        for (int c = (int) threadIdx.x / TLM_WS; c < n; c += warps) router_pick(p, c);
+    }
+    tlm_pdl_trigger();
+}
+
+#if defined(TLM_HOST_EMU)
+static inline bool router_emu(int t, const RouterArgs & p, int blocks = 4) {
+    switch (t) {
+#define X(TT) case TT: ::tlm_emu::launch(::tlm_emu::dim(blocks), ::tlm_emu::dim(128), wgemv_smem(TT), [&] { k_router<TT>(p); }); return true;
+        TLM_BLOCK_TYPES(X) X(T_F32) X(T_F16) X(T_BF16)
+#undef X
+        default: return false;
+    }
+}
+#endif
+
+} // namespace tlm
