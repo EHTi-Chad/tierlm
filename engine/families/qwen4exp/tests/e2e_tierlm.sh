@@ -16,12 +16,16 @@ for M in $D/tiny.gguf $D/tiny_mtp.gguf; do
         "TIERLM_DRAFT_N=15 TIERLM_DRAFT_SCRIPT=${plain%,} TIERLM_DRAFT_CORRUPT=6" "TIERLM_LOOKUP=8 TIERLM_NO_MTP=1"
         "TIERLM_Q4X_ACCEPT=1 TIERLM_DRAFT_N=3 TIERLM_DRAFT_SCRIPT=${plain%,} TIERLM_DRAFT_CORRUPT=3"
         "TIERLM_Q4X_ACCEPT=1 TIERLM_DRAFT_N=15 TIERLM_DRAFT_SCRIPT=${plain%,} TIERLM_DRAFT_CORRUPT=6")
-  case $M in *mtp*) runs+=("TIERLM_DRAFT_N=3" "TIERLM_DRAFT_N=3 TIERLM_Q4X_ACCEPT=1" "TIERLM_DRAFT_N=3 TIERLM_Q4X_MTP=0");; esac
+  case $M in *mtp*) runs+=("TIERLM_DRAFT_N=3" "TIERLM_DRAFT_N=3 TIERLM_Q4X_ACCEPT=1" "TIERLM_DRAFT_N=3 TIERLM_Q4X_MTP=0"
+                           "TIERLM_DRAFT_N=4 TIERLM_DRAFT_ADAPT=0 TIERLM_Q4X_CHAIN=0" "TIERLM_DRAFT_N=4 TIERLM_DRAFT_ADAPT=0 TIERLM_Q4X_ACCEPT=1"
+                           "TIERLM_DRAFT_N=4 TIERLM_DRAFT_ADAPT=0 TIERLM_Q4X_ACCEPT=1 TIERLM_Q4X_DRAFT_VOCAB=160 TIERLM_Q4X_DRAFT_VOCAB_CHECK=1");; esac
   for r in "${runs[@]}"; do
     out=$(env $r TIERLM_ENGINE=2 $E $M --gen-spec $N $P 2>/tmp/e2e.err | tr '\n' ,)
     fb=$(grep -c "went to ggml" /tmp/e2e.err); st=$(grep '^steps' /tmp/e2e.err)
     [ "$out" = "$plain" ] && [ "$fb" = 0 ] && res=ok || { res=FAIL; ok=0; }
-    echo "$(basename $M) $(echo "$r" | sed "s/TIERLM_DRAFT_SCRIPT=[^ ]* //"): guessed == plain, $fb fallbacks ($st) -> $res"
+    dv=$(grep 'draft vocabulary' /tmp/e2e.err | sed 's/draft vocabulary: //')
+    if [ -n "$dv" ]; then set -- $(echo "$dv" | grep -o '[0-9]*' | head -2); [ "$1" = "$2" ] || { res=FAIL; ok=0; }; dv=" [draft vocabulary: $dv]"; fi
+    echo "$(basename $M) $(echo "$r" | sed "s/TIERLM_DRAFT_SCRIPT=[^ ]* //"): guessed == plain, $fb fallbacks ($st)$dv -> $res"
   done
   ggml=$($G $M --gen $N $P 2>/dev/null | tr '\n' ,)
   python3 - "$plain" "$ggml" "$M" "$G" "$P" <<'PY'
