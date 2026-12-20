@@ -65,5 +65,10 @@ without TIERLM_Q4X_ENGINE are unchanged (tiny tests byte-identical with /tmp/rb-
   as the fallback). All of it is inert unless TIERLM_ENGINE=2 in a TIERLM_Q4X_ENGINE build.
 - (Dec 21) src/model_dflash.cpp: one line each at the top of dflash_context, dflash_guess and dflash_forget asking the
   engine first (Model::engine_dflash_*, model_engine.cpp); src/model/engine.inc: their handles. Inert as above.
+- (Dec 21, later) CMakeLists.txt: after the Q4X block (not its HIP lines), `tlm_q4x_cpu` (engine/cpu: cpu.cpp, worker.cpp,
+  the kern_* levels with their flags, C++20) linked into tierlm_core when tlm_qwen4exp exists: the RAM experts' worker.
+  Not configured here (no CUDA/HIP toolchain on this box); the same sources build with engine/cpu's Makefile.
+- (Dec 21, later) src/model/step.cpp: the engine hook also takes prompts of 17+ tokens when engine_takes_prompts()
+  (TIERLM_Q4X_PREFILL=1); src/model/engine.inc: the prompt handles, engine_ramx_sync, engine_takes_prompts.
 - (Dec 21) tests/dflash_ref.py: `--a8` (every product's input rounded to 8-bit blocks first, as the engine and ggml with
   Q8_0 weights compute); without it the script is unchanged.

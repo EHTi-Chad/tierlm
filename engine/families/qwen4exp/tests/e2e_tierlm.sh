@@ -35,7 +35,10 @@ for M in $D/tiny.gguf $D/tiny_mtp.gguf $D/tiny_q8x.gguf $D/tiny_pf.gguf; do
   for r in "${runs[@]}"; do
     out=$(env $r TIERLM_ENGINE=2 $E $M --gen-spec $N $PP 2>/tmp/e2e.err | tr '\n' ,)
     fb=$(grep -c "went to ggml" /tmp/e2e.err); st=$(grep '^steps' /tmp/e2e.err)
-    [ "$out" = "$plain" ] && [ "$fb" = 0 ] && res=ok || { res=FAIL; ok=0; }
+    want=$plain                                         # (a prompt read at once: against the same read without guesses,
+    pe=$(echo "$r" | grep -o 'TIERLM_Q4X_PREFILL[^ ]*' | tr '\n' ' ')   #  its numbers differ from ggml's read by roundings)
+    [ -n "$pe" ] && want=$(env $pe TIERLM_ENGINE=2 $E $M --gen $N $PP 2>/dev/null | tr '\n' ,)
+    [ "$out" = "$want" ] && [ "$fb" = 0 ] && res=ok || { res=FAIL; ok=0; }
     dv=$(grep 'draft vocabulary' /tmp/e2e.err | sed 's/draft vocabulary: //')
     if [ -n "$dv" ]; then set -- $(echo "$dv" | grep -o '[0-9]*' | head -2); [ "$1" = "$2" ] || { res=FAIL; ok=0; }; dv=" [draft vocabulary: $dv]"; fi
     dw=$(grep 'DFlash on the engine' /tmp/e2e.err | sed 's/DFlash on the engine: //')

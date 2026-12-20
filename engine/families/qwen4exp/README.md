@@ -139,6 +139,25 @@ plain, 0 fallbacks, walks 23/23 the host's).
 Not yet: the shortlist is "lowest 3/4 of ids + conversation tokens" (a frequency-based one wants real text); the
 attention reads the ring with a warp a row (fine at 2K, to measure on the card); HIP walk uses float exp.
 
+## Experts in RAM, prompts at once, the MTP catch-up (Dec 21, later)
+
+- Experts in RAM (Layer::slot_of, MAILBOX_INTEGRATION.md): a split layer posts its RAM picks (k_mbx_post) right after
+  the router, runs its VRAM picks with sel_v, and k_mbx_combine adds every pick in router order; the CPU worker
+  (engine/cpu, one per-pick job per split layer) is armed around each step / check (Options::ram_begin / ram_end).
+  model_engine.cpp maps tierlm's split layers (gate_xh / down_xc, map_hot / map_cold / hot_mask; live layers follow
+  their moves before each engine call). Not with per-expert scales (NVFP4) yet; not in prompts read at once.
+  emu_test part 5 (make_tiny --q8x: one nonzero number a row, so both sides round once): split == all on the card bit
+  for bit over the whole scenario (66/66 rows, windows 1-16, checks), the CPU at scalar and best levels; e2e
+  TIERLM_Q4X_RAMX_TEST (the host emulator only: every layer split as a placement would) == plain, 0 fallbacks.
+- Prompts at once (TIERLM_Q4X_PREFILL=1, Engine::prefill): products, experts, DeltaNet and attention over all columns
+  (gemm.cuh tier P, prefill_moe/gdn/attn.cuh); mixers, router and n-gram embedding 16 columns at a time on rebased
+  buffers. Up to QSA's budget; pieces of TIERLM_Q4X_PREFILL_MAX (512). Not captured (launch-bound until the mixers
+  take N columns). emu_test part 6: 40 and 100 tokens at once vs windows of 16, last logits 1e-2 apart, next steps
+  1.5e-2, top tokens equal (the 8-bit roundings' spread); e2e: replies equal, with drafters and in pieces.
+- The MTP catch-up (mtp_step with nothing wanted) waits and runs at the start of the next chain's graph
+  (TIERLM_Q4X_MTP_FOLD=0: at once); a catch-up needs only the block's layer (no mixer, no head). 23/23 chains' guesses
+  and probabilities identical with and without (TIERLM_Q4X_GUESS_LOG).
+
 ## Still ggml-shaped or old-engine-shaped
 
 - TIERLM_ENGINE=2 (src/model_engine.cpp) takes the weights and caches today's ggml loader placed, through the fork's

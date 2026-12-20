@@ -213,7 +213,7 @@ static bool prefill_test(const std::string & path) {
     const int V = R.n_vocab, E = m.n_embd, NP = m.ple_heads * m.ple_dim;
     std::mt19937 rng(9);
     bool all_ok = true;
-    for (int N : {40, 100}) {
+    for (int N : {40, 100, 70}) {
         std::vector<int32_t> toks((size_t) N + 4);
         for (auto & t : toks) t = 2 + (int32_t) (rng() % (uint32_t) (V - 2));
         // the n-gram rows of every token (the family makes them a window at a time) and the embedding rows
@@ -229,8 +229,8 @@ static bool prefill_test(const std::string & path) {
         for (int c = 0; c < N + 4; ++c)
             for (int i = 0; i < E; ++i)
                 emb[(size_t) c * E + i] = deq(m.tok_embd.type, (const uint8_t *) m.tok_embd.data + (size_t) toks[(size_t) c] * m.tok_embd.nb1 + (size_t) (i / ti.blk) * ti.bytes, i % ti.blk) * m.embd_scale;
-        std::vector<std::vector<float>> out(2);
-        for (int side = 0; side < 2; ++side) {
+        std::vector<std::vector<float>> out(3);
+        for (int side = 0; side < 3; ++side) {
             Run Q;                                       // (fresh caches and states)
             if (!Q.open(path)) return false;
             q4x::Model mq = *q4x::qwen4exp_bound_model(Q.fam.get());
@@ -248,11 +248,13 @@ static bool prefill_test(const std::string & path) {
                     }
                     if (c0 + n == N) out[0].insert(out[0].end(), lg.begin() + (size_t) (n - 1) * V, lg.begin() + (size_t) n * V);
                 }
-            } else {
-                if (eng->prefill(N, 0, emb.data(), ple.data(), 1, lg.data(), nullptr, nullptr, nullptr)) {
+            } else {                                     // side 1: one read; side 2: two pieces (the second goes on from the first)
+                const int a = side == 1 ? N : q4x::prefill_piece(N, 48);
+                if ((a < N && eng->prefill(a, 0, emb.data(), ple.data(), 1, lg.data(), nullptr, nullptr, nullptr)) ||
+                    eng->prefill(N - (a < N ? a : 0), a < N ? a : 0, emb.data() + (size_t) (a < N ? a : 0) * E, ple.data() + (size_t) (a < N ? a : 0) * NP, 1, lg.data(), nullptr, nullptr, nullptr)) {
                     std::printf("prompt read at once: prefill: %s\n", eng->error().c_str()); return false;
                 }
-                out[1].insert(out[1].end(), lg.begin(), lg.begin() + V);
+                out[(size_t) side].insert(out[(size_t) side].end(), lg.begin(), lg.begin() + V);
             }
             for (int c = N; c < N + 4; ++c) {            // then plain steps
                 if (eng->step(1, c, emb.data() + (size_t) c * E, nullptr, ple.data() + (size_t) c * NP, false, lg.data(), nullptr)) {
@@ -261,8 +263,9 @@ static bool prefill_test(const std::string & path) {
                 out[(size_t) side].insert(out[(size_t) side].end(), lg.begin(), lg.begin() + V);
             }
         }
-        double worst = 0, last = 0;
+        double worst = 0, last = 0, wp = 0;
         int top_same = 0;
+        for (int r = 0; r < 5; ++r) wp = std::fmax(wp, rel(out[2].data() + (size_t) r * V, out[1].data() + (size_t) r * V, V));
         for (int r = 0; r < 5; ++r) {
             const float * a = out[0].data() + (size_t) r * V, * b = out[1].data() + (size_t) r * V;
             const double d = rel(b, a, V);
@@ -270,10 +273,10 @@ static bool prefill_test(const std::string & path) {
             if (r == 0) last = d;
             top_same += std::max_element(a, a + V) - a == std::max_element(b, b + V) - b;
         }
-        const bool good = worst < 5e-2 && top_same == 5;
+        const bool good = worst < 5e-2 && top_same == 5 && wp < 5e-2;
         all_ok &= good;
         std::printf("prompt of %d tokens read at once vs in windows of 16: last token's logits %.1e apart, the next 4 steps' worst %.1e, "
-                    "top token the same %d/5 (bar 5e-2: the 8-bit roundings' spread) -> %s\n", N, last, worst, top_same, good ? "ok" : "FAIL");
+                    "top token the same %d/5; in two pieces vs one, worst %.1e (bar 5e-2: the 8-bit roundings' spread) -> %s\n", N, last, worst, top_same, wp, good ? "ok" : "FAIL");
     }
     return all_ok;
 }

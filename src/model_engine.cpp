@@ -756,7 +756,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         const int pm = tlm_prefill_max_(tlm_), nq_ = std::max(1, (int)qsa_.size() * hp.qsa_dim), nl = std::max(1, n_logits);
         const int hw = hp.hidden_width(), tw = dflash_tap_width();
         for (int c0 = 0, k = 0; c0 < n; c0 += k) {
-            k = tlm::q4x::prefill_piece(n - c0, pm);
+            k = n - c0 <= pm ? n - c0 : n - c0 - pm <= 16 ? (n - c0) / 2 : pm;   // (q4x.h prefill_piece)
             const bool last = c0 + k == n;
             const size_t pw = hp.any_ple() ? ple.size() / (size_t)n : 0;
             if (tlm_prefill_(tlm_, k, pos + c0, embd.data() + (size_t)c0 * E, hp.any_ple() ? ple.data() + (size_t)c0 * pw : nullptr, last ? nl : 1, lg.data(),
