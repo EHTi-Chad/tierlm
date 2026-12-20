@@ -14,7 +14,7 @@ The rate and length can also be set per request: POST /api/chat?tps=1000&tokens=
 fields "fake_tps" / "fake_tokens" in the JSON body. Everything else under /api/ answers with a harmless
 default so the page comes up as if a MoE model (Qwen4-35B-A3B's shape by default) were loaded.
 """
-import argparse, json, os, random, re, sys, time, threading
+import argparse, base64, json, os, random, re, struct, sys, time, threading
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
@@ -90,14 +90,19 @@ class H(BaseHTTPRequestHandler):
                 "kv_type": "f16", "flash_attn": True, "split_mode": "experts", "attn_gpu": L, "ffn_gpu": L,
                 "kv_on_gpu": True, "kv_gpu_layers": L, "all_on_gpu": True, "hot_experts": L * E, "ffn_vram": [True] * L,
                 "ssd_weights": 0, "vision": False, "thinking": False, "think_switch": False, "connections": 1,
-                "saved_sampling": {}, "ram_free": 40e9, "learned_tokens": 0}
+                "saved_sampling": {}, "ram_free": 40e9, "learned_tokens": 0,
+                **({"new_engine_families": ["qwen4exp"], "engine_v2": True, "engine_v2_drafter": True, "engine_v2_accept": False,
+                    "engine_running": "new"} if ARGS.new_engine else {})}
 
     def do_GET(self):
         u = urlparse(self.path)
         if u.path.startswith("/api/"):
             p = u.path
             if p == "/api/info": return self.send_json(self.info())
-            if p == "/api/models": return self.send_json({"models": [], "bundled": []})
+            if p == "/api/models":
+                m = {"models": [], "bundled": []}
+                if ARGS.new_engine: m["new_engine_families"] = ["qwen4exp"]
+                return self.send_json(m)
             if p == "/api/chats": return self.send_json({"chats": [], "folder": "/tmp/fake-chats"})
             if p == "/api/activity": return self.send_json({"recs": [], "now": int(time.time() * 1000), "totals": {}})
             if p == "/api/log": return self.send_json({"lines": []})
@@ -126,9 +131,9 @@ class H(BaseHTTPRequestHandler):
         q = parse_qs(u.query)
         tps = float(q.get("tps", [req.get("fake_tps", ARGS.tps)])[0])
         ntok = int(q.get("tokens", [req.get("fake_tokens", ARGS.tokens)])[0])
-        self.stream(tps, ntok)
+        self.stream(tps, ntok, bool(req.get("merge_tokens")) and not ARGS.no_merge)
 
-    def stream(self, tps, ntok):
+    def stream(self, tps, ntok, merge=False):
         L, E, K = ARGS.layers, ARGS.experts, ARGS.used
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream"); self.send_header("Cache-Control", "no-cache")
@@ -159,12 +164,22 @@ class H(BaseHTTPRequestHandler):
                 el = time.perf_counter() - t0
                 while sent < due:
                     tk, j, picks = evs[sent]
-                    batch.append("data: " + dump({"type": "token", "text": tk, "tps": round(j / el, 3) if el > 0 else 0.0,
-                                                  "n_past": n_prompt + j + 1, "routing": picks}) + "\n\n")
+                    if merge: batch.append((tk, j, picks, t0 + j / tps))
+                    else: batch.append("data: " + dump({"type": "token", "text": tk, "tps": round(j / el, 3) if el > 0 else 0.0,
+                                                        "n_past": n_prompt + j + 1, "routing": picks}) + "\n\n")
                     sent += 1
-                if batch: write("".join(batch))
+                if batch and merge:   # tools/server.cpp's TokenBatch: one "tokens" event per write
+                    last = batch[-1]
+                    write("data: " + dump({"type": "tokens", "n": len(batch), "texts": [b[0] for b in batch],
+                                           "tps": round(last[1] / el, 3) if el > 0 else 0.0, "n_past": n_prompt + last[1] + 1,
+                                           "pasts": [n_prompt + b[1] + 1 for b in batch],
+                                           "ago": [round((last[3] - b[3]) * 1e4) / 10 for b in batch],
+                                           "layers": L, "picks": base64.b64encode(b"".join(struct.pack("<%dH" % (L * K), *[e for l in range(L) for e in b[2][l]])
+                                                                                        for b in batch)).decode()}) + "\n\n")
+                elif batch: write("".join(batch))
                 d = t0 + sent / tps - time.perf_counter()
-                time.sleep(max(0.0005, min(d, 0.01)))
+                # (merged: at most one write per 8 ms, as tools/server.cpp's AsyncSink slice)
+                time.sleep(max(0.008 if merge else 0.0005, min(d, 0.01)))
             gen_s = time.perf_counter() - t0
             write("data: " + dump({"type": "done", "n_gen": sent, "gen_s": gen_s, "gen_tps": sent / gen_s, "stop": "stop",
                                    "n_past": n_prompt + sent, "n_prompt": n_prompt, "reused": 0, "prompt_s": 0.02,
@@ -180,6 +195,8 @@ def main():
     ap.add_argument("--tokens", type=int, default=16000); ap.add_argument("--think", type=int, default=0)
     ap.add_argument("--layers", type=int, default=40); ap.add_argument("--experts", type=int, default=256)
     ap.add_argument("--used", type=int, default=8)
+    ap.add_argument("--no-merge", action="store_true", help="one event per token even when the page asks for merged events (to measure the merge alone)")
+    ap.add_argument("--new-engine", action="store_true", help="act as a build with the new ggml-free engine (the page's Engine setting)")
     ap.add_argument("--page", default="", help="serve this file as index.html (the rest from web/): the page before a change, side by side")
     ap.add_argument("--web", default="", help="serve this folder instead of the repo's web/ (e.g. a copy of the page before a change)")
     ARGS = ap.parse_args()

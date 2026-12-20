@@ -79,6 +79,35 @@ Not changed: the server, the wire format, the page's look, the reply's final ren
 4. `content-visibility: auto` for old messages in long chats, so off-screen messages aren't laid out. Left out because it can make the scrollbar jump when a long saved chat opens.
 5. True frame rates on a GPU machine weren't measured. This VM can't produce them.
 
+## Wave 7 (w7-app): merged token events, eased scroll and speed
+
+- **One event per write** (`tools/server.cpp`, `AsyncSink::merge` + `TokenBatch`). The page now asks `/api/chat` for
+  `"merge_tokens": true`; the server then sends one `tokens` event per write (at most one write per 8 ms) with each
+  token's text, position and time offset (`ago`), and every pick packed as base64 of 16-bit numbers instead of 320
+  JSON numbers a token. Clients that don't ask get exactly the old stream: checked with a tiny MoE model (CPU build,
+  temperature 0), old and new binaries give identical `/api/chat`, `/v1/chat/completions` (streamed and not),
+  `/api/info`, `/api/models` and `/api/load` output apart from timing numbers. Merged, the same 300 tokens came as
+  10 events instead of 302 with identical texts, positions and picks; `/v1/chat/completions` with `merge_tokens`
+  gave 16 chunks instead of 302 with the same text.
+- Measured with the new page against `fake_server.py` (now speaks the merged format; `--no-merge` keeps one event per
+  token; merged writes every 8 ms as the server does), 8,000 tokens, Chrome CPU profile on this VM:
+
+  | | 500 tok/s per token | merged | 1000 tok/s per token | merged |
+  |---|---|---|---|---|
+  | reading events (`streamReply`, ms) | 687 | 188 | 607 | 191 |
+  | events + map counts (`streamReply` + `onToken` + decode, ms) | 1,068 | 731 | 1,005 | 785 |
+  | garbage collection (ms) | 877 | 690 | 596 | 250 |
+
+  Reading the stream costs about a third of what it did. The whole page's CPU per second didn't move outside this
+  VM's noise (load average ~9), so the true gain on Chad's PC is still to be felt.
+- **Eased scroll-follow** (`followBottom`): the reply glides to the newest line (80 ms time constant) instead of
+  jumping a line at a time; same 400 px rule for when it follows; wheel up, touch or Up/PageUp/Home lets go until the
+  reader is back at the bottom. Reduced motion: jumps as before.
+- **Eased speed number** (`easeTps`): the tok/s number glides to the newest speed (~0.3 s) and lands exactly on the
+  reply's own speed at the end. Look unchanged.
+- Check on the page: `measure.py` as above; the counts on the expert map, tokens, speed-graph points and final text
+  were identical merged and per token (3,000-token reply).
+
 ## How Chad can feel the difference
 
 Same reply, same speed, side by side, with no model needed. From the repo, in two terminals:
