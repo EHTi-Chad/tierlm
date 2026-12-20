@@ -194,6 +194,11 @@ bool Model::engine_make() {
     if (tlm_) return true;
     if (tlm_tried_) return false;
     tlm_tried_ = true;
+#if !defined(TIERLM_Q4X_ENGINE)
+    if (const char* e2 = std::getenv("TIERLM_ENGINE"); e2 && std::strcmp(e2, "2") == 0)   // (said, not silent: a referee run read it)
+        std::fprintf(stderr, "engine: TIERLM_ENGINE=2, but this build has no qwen4exp step (configure with -DTIERLM_CUDA=ON -DTIERLM_Q4X_ENGINE=ON): "
+                             "tierlm's token engine (or ggml's graph) runs instead\n");
+#endif
     const Hparams& hp = hp_;
     auto no = [&](const std::string& why) {
         tlm_why_ = why;
@@ -216,11 +221,6 @@ bool Model::engine_make() {
     if (kv_stream_ || swa_R_ || n_seq_max() != 1) return no("this context memory layout");
     if (rope_freqs_ || !hp.rope_ff.empty()) return no("scaled rotary positions");
     if (hp.mla || hp.mamba || hp.nemochonk || hp.dsv4 || hp.ink || hp.mhc) return no("this architecture");
-#if !defined(TIERLM_Q4X_ENGINE)
-    if (const char* e2 = std::getenv("TIERLM_ENGINE"); e2 && std::strcmp(e2, "2") == 0)   // (said, not silent: a referee run read it)
-        std::fprintf(stderr, "engine: TIERLM_ENGINE=2, but this build has no qwen4exp step (configure with -DTIERLM_CUDA=ON -DTIERLM_Q4X_ENGINE=ON): "
-                             "tierlm's token engine runs instead\n");
-#endif
 #if defined(TIERLM_Q4X_ENGINE)
     const bool v2 = engine_v2();
     if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; tlm_window_ = q4x_window; tlm_accept_ = q4x_accept; tlm_mtp_ = q4x_mtp_step; tlm_check_ = q4x_check; tlm_mtpk_ = q4x_mtp_chain; tlm_short_add_ = q4x_short_add; tlm_short_stats_ = q4x_short_stats;

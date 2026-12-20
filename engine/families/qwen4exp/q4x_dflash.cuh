@@ -24,11 +24,12 @@ struct DflIn {
 #if defined(TLM_HOST_EMU)
 static inline float dfl_mul(float a, float b) { return a * b; }      // (the emulator is built without contraction)
 static inline float dfl_add(float a, float b) { return a + b; }
-static inline double dfl_expd(double x) { return std::exp(x); }
+#elif defined(TLM_HIP)                                              // (no fused multiply-add: k_dfl_walk turns contraction off)
+static __device__ __forceinline__ float dfl_mul(float a, float b) { return a * b; }
+static __device__ __forceinline__ float dfl_add(float a, float b) { return a + b; }
 #else
 static __device__ __forceinline__ float dfl_mul(float a, float b) { return __fmul_rn(a, b); }
 static __device__ __forceinline__ float dfl_add(float a, float b) { return __fadd_rn(a, b); }
-static __device__ __forceinline__ double dfl_expd(double x) { return ::exp(x); }
 #endif
 
 // res (+= a, if a) then x = rms(res) w: to xo (floats, if set) and xq (8-bit blocks, if set). One block of 256 a column.
@@ -271,6 +272,9 @@ struct DflWalkP {
     int32_t * toks; float * sure; float * q;
 };
 __global__ void __launch_bounds__(256) k_dfl_walk(const DflWalkP p) {
+#if defined(TLM_HIP) && !defined(TLM_HOST_EMU)
+#pragma clang fp contract(off)
+#endif
     tlm_pdl_wait();
     tlm_pdl_trigger();
     TLM_DYN_SMEM(float, a);
@@ -294,7 +298,7 @@ __global__ void __launch_bounds__(256) k_dfl_walk(const DflWalkP p) {
             int pick = 0;
             for (int c = 1; c < p.K; ++c) if (s[c] > top) { top = s[c]; pick = c; }
             double pc[DFL_KMAX], sum = 0.0;
-            for (int c = 0; c < p.K; ++c) { pc[c] = dfl_expd((double) (s[c] - top)); sum += pc[c]; }
+            for (int c = 0; c < p.K; ++c) { pc[c] = (double) k_exp(s[c] - top); sum += pc[c]; }   // (float exp: no double one on HIP)
             if (p.in->sample) {
                 const double u = p.in->u[e] * sum;
                 double acc = 0.0;
