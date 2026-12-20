@@ -37,8 +37,13 @@ template <class X> static inline X mnn(X a, X b) { return a < b ? a : b; }
 
 struct Tabs {
     float ue4m3h[256], e8m0h[256], e4m3[256];
+    uint16_t iq4p[256], fp4p[256];                      // a byte -> its two 4-bit codes looked up (low code in the low byte)
     Tabs() {
         for (int i = 0; i < 256; ++i) { ue4m3h[i] = ue4m3_half((uint8_t) i); e8m0h[i] = e8m0_half((uint8_t) i); e4m3[i] = f8e4m3((uint8_t) i); }
+        for (int i = 0; i < 256; ++i) {
+            iq4p[i] = (uint16_t) ((uint8_t) k_iq4nl_h[i & 15] | (uint8_t) k_iq4nl_h[i >> 4] << 8);
+            fp4p[i] = (uint16_t) ((uint8_t) k_fp4_h[i & 15] | (uint8_t) k_fp4_h[i >> 4] << 8);
+        }
     }
 };
 static const Tabs g_tabs;                               // (built at load time; no guard check per call)
@@ -202,7 +207,9 @@ static inline void k4_unpack(const uint8_t* q, float d, float dm, float* sc, flo
 #define UNIT(SG, MIN, sl, sh, ml, mh, u) core.template unit<SG, MIN>(c, sl, sh, ml, mh, u)
 
 static inline void nib16(const uint8_t* p, int8_t* c, int off) { for (int i = 0; i < 16; ++i) { c[i] = (int8_t) ((p[i] & 15) - off); c[i + 16] = (int8_t) ((p[i] >> 4) - off); } }
-static inline void nib16_tab(const uint8_t* p, int8_t* c, const int8_t* tab) { for (int i = 0; i < 16; ++i) { c[i] = tab[p[i] & 15]; c[i + 16] = tab[p[i] >> 4]; } }
+static inline void nib16_tab(const uint8_t* p, int8_t* c, const uint16_t* pair) {   // one lookup a byte
+    for (int i = 0; i < 16; ++i) { const uint16_t v = pair[p[i]]; c[i] = (int8_t) (v & 255); c[i + 16] = (int8_t) (v >> 8); }
+}
 
 template <class C> static inline void blk_q4_0(const uint8_t* b, C& core, int u0) { DEC_BEGIN nib16(b + 2, c, 8); const float d = hf(rd16(b)); UNIT(true, false, d, d, 0, 0, u0); }
 template <class C> static inline void blk_q4_1(const uint8_t* b, C& core, int u0) { DEC_BEGIN nib16(b + 4, c, 0); const float d = hf(rd16(b)), m = -hf(rd16(b + 2)); UNIT(false, true, d, d, m, m, u0); }
@@ -213,12 +220,15 @@ static inline void q5_codes(const uint8_t* b, const uint8_t* qs, int8_t* c, int 
 template <class C> static inline void blk_q5_0(const uint8_t* b, C& core, int u0) { DEC_BEGIN q5_codes(b + 2, b + 6, c, 16); const float d = hf(rd16(b)); UNIT(true, false, d, d, 0, 0, u0); }
 template <class C> static inline void blk_q5_1(const uint8_t* b, C& core, int u0) { DEC_BEGIN q5_codes(b + 4, b + 8, c, 0); const float d = hf(rd16(b)), m = -hf(rd16(b + 2)); UNIT(false, true, d, d, m, m, u0); }
 template <class C> static inline void blk_q8_0(const uint8_t* b, C& core, int u0) { DEC_BEGIN memcpy(c, b + 2, 32); const float d = hf(rd16(b)); UNIT(true, false, d, d, 0, 0, u0); }
-template <class C> static inline void blk_iq4_nl(const uint8_t* b, C& core, int u0) { DEC_BEGIN nib16_tab(b + 2, c, k_iq4nl_h); const float d = hf(rd16(b)); UNIT(true, false, d, d, 0, 0, u0); }
-template <class C> static inline void blk_mxfp4(const uint8_t* b, C& core, int u0) { DEC_BEGIN nib16_tab(b + 1, c, k_fp4_h); const float d = tabs().e8m0h[b[0]]; UNIT(true, false, d, d, 0, 0, u0); }
+template <class C> static inline void blk_iq4_nl(const uint8_t* b, C& core, int u0) { DEC_BEGIN nib16_tab(b + 2, c, tabs().iq4p); const float d = hf(rd16(b)); UNIT(true, false, d, d, 0, 0, u0); }
+template <class C> static inline void blk_mxfp4(const uint8_t* b, C& core, int u0) { DEC_BEGIN nib16_tab(b + 1, c, tabs().fp4p); const float d = tabs().e8m0h[b[0]]; UNIT(true, false, d, d, 0, 0, u0); }
 template <class C> static inline void blk_nvfp4(const uint8_t* b, C& core, int u0) {
     DEC_BEGIN
-    for (int u = 0; u < 2; ++u) {
-        for (int e = 0; e < 32; ++e) { const int sub = 2 * u + e / 16, j = e % 16; const uint8_t x = b[4 + sub * 8 + j % 8]; c[e] = k_fp4_h[j < 8 ? x & 15 : x >> 4]; }
+    for (int u = 0; u < 2; ++u) {                       // 16 numbers a scale: 8 bytes, low nibbles then high
+        for (int h = 0; h < 2; ++h) {
+            const uint8_t* p = b + 4 + 16 * u + 8 * h;
+            for (int j = 0; j < 8; ++j) { const uint16_t v = tabs().fp4p[p[j]]; c[16 * h + j] = (int8_t) (v & 255); c[16 * h + 8 + j] = (int8_t) (v >> 8); }
+        }
         UNIT(true, false, tabs().ue4m3h[b[2 * u]], tabs().ue4m3h[b[2 * u + 1]], 0, 0, u0 + u);
     }
 }
@@ -250,14 +260,16 @@ template <class C> static inline void blk_q6_k(const uint8_t* b, C& core, int u0
     const int8_t* sc = (const int8_t*) (b + 192);
     for (int n = 0; n < 2; ++n) {
         const uint8_t* ql = b + 64 * n, * qh = b + 128 + 32 * n;
-        for (int k = 0; k < 4; ++k) {
-            for (int l = 0; l < 32; ++l) {
-                const int lo = k & 1 ? ql[l + 32] : ql[l];
-                const int q = (k < 2 ? lo & 15 : lo >> 4) | (((qh[l] >> (2 * k)) & 3) << 4);
-                c[l] = (int8_t) (q - 32);
-            }
-            UNIT(true, false, d * sc[8 * n + 2 * k], d * sc[8 * n + 2 * k + 1], 0, 0, u0 + 4 * n + k);
-        }
+        const int8_t* s = sc + 8 * n;
+        // the four units of a half, each with its own fixed nibble and high-bit pair (no per-number choice)
+        for (int l = 0; l < 32; ++l) c[l] = (int8_t) (((ql[l] & 15) | ((qh[l] & 3) << 4)) - 32);
+        UNIT(true, false, d * s[0], d * s[1], 0, 0, u0 + 4 * n);
+        for (int l = 0; l < 32; ++l) c[l] = (int8_t) (((ql[l + 32] & 15) | ((qh[l] & 12) << 2)) - 32);
+        UNIT(true, false, d * s[2], d * s[3], 0, 0, u0 + 4 * n + 1);
+        for (int l = 0; l < 32; ++l) c[l] = (int8_t) (((ql[l] >> 4) | (qh[l] & 48)) - 32);
+        UNIT(true, false, d * s[4], d * s[5], 0, 0, u0 + 4 * n + 2);
+        for (int l = 0; l < 32; ++l) c[l] = (int8_t) (((ql[l + 32] >> 4) | ((qh[l] & 192) >> 2)) - 32);
+        UNIT(true, false, d * s[6], d * s[7], 0, 0, u0 + 4 * n + 3);
     }
 }
 template <class C> static inline void blk_q2_k(const uint8_t* b, C& core, int u0) {
@@ -292,7 +304,7 @@ template <class C> static inline void blk_iq4_xs(const uint8_t* b, C& core, int 
     const uint16_t sh = rd16(b + 2);
     for (int ib = 0; ib < 8; ++ib) {
         const int ls = ((b[4 + ib / 2] >> (4 * (ib % 2))) & 15) | (((sh >> (2 * ib)) & 3) << 4);
-        nib16_tab(b + 8 + 16 * ib, c, k_iq4nl_h);
+        nib16_tab(b + 8 + 16 * ib, c, tabs().iq4p);
         const float s = d * (float) (ls - 32);
         UNIT(true, false, s, s, 0, 0, u0 + ib);
     }

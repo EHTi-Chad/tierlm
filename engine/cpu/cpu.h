@@ -3,7 +3,7 @@
 //   - experts in RAM: one MoE layer's picked experts (gate and up products, the gated activation, the down product,
 //     weighted sum over the picks) for one or a few tokens, straight from the GGUF bytes (engine/quant.h formats);
 //   - whole layers in RAM: matrix times a few vectors (attention projections, dense FFN) with the same row products;
-//   - context memory in RAM: attention of a few query tokens over f16 / q8_0 / f32 keys and values, GQA, full, causal,
+//   - context memory in RAM: attention of a few query tokens over f16 / q8_0 / q5_0 / q4_0 / f32 keys and values, GQA, full, causal,
 //     sliding window (plain or ring), sinks, softcap.
 //
 // No ggml. One binary for every x86-64 CPU: the row products and attention are compiled several times (scalar,
