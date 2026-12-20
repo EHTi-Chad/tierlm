@@ -61,6 +61,11 @@ template <int T> struct GemmOcc {
 #else
 #define TLM_GEMM_BOUNDS(T, BN, MMA) __launch_bounds__(gemm_threads(BN), !(MMA) ? 1 : BN == 128 ? (GemmOcc<T>::v == 4 ? 2 : 1) : GemmOcc<T>::v)
 #endif
+#if defined(TLM_MMA_C_N)
+constexpr int kGemmCN = TLM_MMA_C_N;                // accumulators a lane holds per 16 x 16 tile
+#else
+constexpr int kGemmCN = 8;                          // (host pass of a CUDA / HIP build: the tile code is left out)
+#endif
 constexpr int kGemmLd = 48;                         // bytes a shared tile row: 16-byte aligned, conflict-free fragment loads
 
 
@@ -173,7 +178,7 @@ __global__ void TLM_GEMM_BOUNDS(T, BN, MMA) k_gemm(const GemmArgs p) {
     get_x(0, 0);
 
     constexpr int TC = BN * 16 / NT;                // tier P: tokens a thread (x 4 rows)
-    float acc[MMA ? NJ * TLM_MMA_C_N : 4 * TC];
+    float acc[MMA ? NJ * kGemmCN : 4 * TC];
 #pragma unroll
     for (int i = 0; i < (int) (sizeof acc / sizeof acc[0]); ++i) acc[i] = 0.0f;
 

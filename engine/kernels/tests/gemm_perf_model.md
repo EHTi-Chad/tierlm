@@ -135,5 +135,5 @@ Scratch: ctl Hv x chunks x 2,112 floats, plus MoE gu [N*topk][2F], act, yd [N*to
   - DeltaNet chunks against the decode kernel: 3.4e-7 on outputs and 4e-7 on the memory, for strong and weak decay; the
     convolution is exact.
 - Compile checks: sm_75 / 86 / 89 / 120 (ptxas 12.8) and gfx1100-1201 (clang, HIP shim). No spills on AMD.
-- Not verified: speed on any card; nvcc and hipcc builds (no toolkit here); real Qwen4 weights; the host launch helper
-  `gemm_launch` (compiled only with TLM_NO_LAUNCH off, which these checks do not do).
+- Host pass with the launch helper `gemm_launch`: syntax-checked only (`check-host`, clang against the CUDA 12.8 headers).
+- Not verified: speed on any card; nvcc and hipcc builds (no toolkit here); real Qwen4 weights.

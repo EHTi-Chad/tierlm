@@ -4,6 +4,7 @@
 #   make -f tests/gemm.mk check-cuda  clang (CUDA mode) -> PTX -> CUDA 12.8 ptxas for sm_75, sm_86, sm_89, sm_120 (sm_120
 #                                     assembled from sm_90 PTX: clang 18 has no sm_120), as the Makefile's check-cuda
 #   make -f tests/gemm.mk check-hip   gfx1100, gfx1101, gfx1102, gfx1200, gfx1201 with tests/hip_shim.h (no ROCm needed)
+#   make -f tests/gemm.mk check-host  host pass with the launch helper (clang --cuda-host-only, syntax only)
 #   make -f tests/gemm.mk regs        registers / spills / occupancy per kernel from the ptxas output (after check-cuda)
 #   make -f tests/gemm.mk check-nvcc  the whole file with NVCC (on a machine with CUDA)
 #
@@ -18,7 +19,7 @@ CXXFLAGS ?= -O1 -std=c++17 -ffp-contract=off -Wall -Wextra -Wno-unknown-pragmas
 HDRS     := ../quant.h ../wdot.cuh ../gpu.h kemu.h kcommon.cuh mma_rows.cuh attn.cuh gdn.cuh gemm.cuh prefill_moe.cuh prefill_attn.cuh prefill_gdn.cuh
 SRC      := tests/gemm_compile_check.cu
 
-.PHONY: test check-cuda check-hip check-nvcc regs
+.PHONY: test check-cuda check-hip check-host check-nvcc regs
 
 test: $(B)/gemm_emu
 	$(B)/gemm_emu $(if $(QUICK),--quick)
@@ -42,6 +43,11 @@ check-hip: $(SRC) $(HDRS) tests/hip_shim.h
 	  $(CLANG) -x hip --cuda-device-only -nogpuinc -nogpulib --offload-arch=$$a -DTLM_HIP -DTLM_HIP_SHIM -I.. \
 	    -std=c++17 -O2 -S $(SRC) -o $(B)/gemm_$$a.s || exit 1; \
 	  echo "check-hip: $$a ok (wmma $$(grep -c v_wmma_i32_16x16x16_iu8 $(B)/gemm_$$a.s), dot4 $$(grep -c v_dot4_i32_iu8 $(B)/gemm_$$a.s), scratch $$(grep -c 'scratch_store' $(B)/gemm_$$a.s))"; done
+
+check-host: tests/gemm_host_check.cu $(HDRS)
+	@mkdir -p $(CLANG_STUB) && touch $(CLANG_STUB)/curand_mtgp32_kernel.h
+	$(CLANG) -x cuda --cuda-path=$(CUDA128) --cuda-host-only -isystem $(CLANG_STUB) -std=c++17 -Wno-unknown-cuda-version -I.. \
+	  -fsyntax-only tests/gemm_host_check.cu && echo "check-host: ok"
 
 regs:
 	@python3 -I tests/gemm_regs.py $(B)/gemm_sm_75.ptxas $(B)/gemm_sm_86.ptxas $(B)/gemm_sm_89.ptxas $(B)/gemm_sm_120.ptxas
