@@ -753,7 +753,20 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         }
     }
     const int nq = std::max(1, (int)qsa_.size() * hp.qsa_dim);
-    std::vector<float> lg((size_t)std::min(n, 16) * hp.n_vocab), idx((size_t)n * nq);   // (a prompt: its last tokens' logits only)
+    std::vector<float> idx((size_t)n * nq);
+    // the logits land where they're read: a window whose every row is wanted (a check) straight into res.logits; else a
+    // buffer kept between windows and the wanted last rows copied (no fresh n x vocab buffer zeroed and copied twice)
+    const int nl_w = std::max(1, n_logits);
+    const bool dev_check = tlm_chk_armed_ && snapshots > 1 && tlm_check_ && (int)tlm_chk_end_.size() <= 32;   // (no logits come back)
+    const bool direct = n <= 16 && nl_w >= n && !dev_check;
+    float* lg = nullptr;
+    if (direct) { res.logits.resize((size_t)n * hp.n_vocab); lg = res.logits.data(); }
+    else {                                                        // (one engine a process, as q4x_box: one buffer)
+        static std::vector<float> keep;
+        const size_t want = (size_t)std::min(n, 16) * hp.n_vocab;
+        if (keep.size() < want) keep.resize(want);
+        lg = keep.data();
+    }
     const bool undo = snapshots > 1;
     if (want_hidden) {                                            // the drafters' inputs, as build() makes them
         res.hidden.assign((size_t)n * hp.hidden_width(), 0.0f);
@@ -771,7 +784,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
             k = n - c0 <= pm ? n - c0 : n - c0 - pm <= 16 ? (n - c0) / 2 : pm;   // (q4x.h prefill_piece)
             const bool last = c0 + k == n;
             const size_t pw = hp.any_ple() ? ple.size() / (size_t)n : 0;
-            if (tlm_prefill_(tlm_, k, pos + c0, embd.data() + (size_t)c0 * E, hp.any_ple() ? ple.data() + (size_t)c0 * pw : nullptr, last ? nl : 1, lg.data(),
+            if (tlm_prefill_(tlm_, k, pos + c0, embd.data() + (size_t)c0 * E, hp.any_ple() ? ple.data() + (size_t)c0 * pw : nullptr, last ? nl : 1, lg,
                              idx.data() + (size_t)c0 * nq_, want_hidden ? res.hidden.data() + (size_t)c0 * hw : nullptr,
                              want_hidden && tw > 0 ? res.taps.data() + (size_t)c0 * tw : nullptr) != 0) {
                 const std::string why = tlm_err_(tlm_);
@@ -781,8 +794,8 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
             }
         }
         tlm_pending_n_ = 0;
-        res.logits.assign(lg.begin(), lg.begin() + (ptrdiff_t)nl * hp.n_vocab);
-    } else if (tlm_chk_armed_ && undo && tlm_check_ && (int)tlm_chk_end_.size() <= 32) {   // the check accepted on the card
+        res.logits.assign(lg, lg + (size_t)nl * hp.n_vocab);
+    } else if (dev_check) {                                       // the check accepted on the card
         tlm_chk_armed_ = false;
         std::vector<int32_t> prod(16);
         int nk = 0, no_ = 0;
@@ -798,7 +811,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         tlm_chk_prod_ = prod; tlm_chk_keep_ = nk; tlm_chk_done_ = true;
         tlm_pending_n_ = n; tlm_pending_committed_ = true;
         res.logits.clear();
-    } else if (tlm_window_(tlm_, n, embd.data(), hp.any_ple() ? ple.data() : nullptr, pos, undo ? 1 : 0, lg.data(), idx.data()) != 0) {
+    } else if (tlm_window_(tlm_, n, embd.data(), hp.any_ple() ? ple.data() : nullptr, pos, undo ? 1 : 0, lg, idx.data()) != 0) {
         const std::string why = tlm_err_(tlm_);
         engine_free();
         tlm_on_ = false;
@@ -806,8 +819,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
     }
     else {
         tlm_pending_n_ = undo ? n : 0;
-        const int nl = std::max(1, n_logits);
-        res.logits.assign(lg.end() - (ptrdiff_t)nl * hp.n_vocab, lg.end());
+        if (!direct) res.logits.assign(lg + (size_t)(n - nl_w) * hp.n_vocab, lg + (size_t)n * hp.n_vocab);
     }
     for (size_t qi = 0; qi < qsa_.size(); ++qi) {                 // the window's raw indexer keys, as engine_step keeps them
         const int D = hp.qsa_dim;
