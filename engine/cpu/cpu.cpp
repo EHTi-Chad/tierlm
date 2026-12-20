@@ -1,0 +1,521 @@
+// tierlm engine, CPU side: level detection, input quantizing, the thread pool, and the drivers (dense rows, experts,
+// attention) that split work over the pool and call the level's kernels.
+#include "cpu.h"
+#include "../quant.h"
+#include "../../rebuild/contracts/include/tlm/mailbox.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+
+#if defined(_MSC_VER)
+#include <intrin.h>
+#include <immintrin.h>
+#elif defined(__x86_64__) || defined(__i386__)
+#include <cpuid.h>
+#include <immintrin.h>
+#endif
+
+namespace tlm {
+namespace cpu {
+
+// ---------------------------------------------------------------------------------------------------------------
+// levels
+const char* level_name(int l) {
+    static const char* n[] = {"scalar", "avx2", "avx2-vnni", "avx512", "avx512-vnni"};
+    return l >= 0 && l < L_COUNT ? n[l] : "?";
+}
+
+#if defined(__x86_64__) || defined(_M_X64)
+static void cpuid(int leaf, int sub, unsigned r[4]) {
+#if defined(_MSC_VER)
+    int x[4];
+    __cpuidex(x, leaf, sub);
+    for (int i = 0; i < 4; ++i) r[i] = (unsigned) x[i];
+#else
+    __cpuid_count(leaf, sub, r[0], r[1], r[2], r[3]);
+#endif
+}
+static unsigned long long xgetbv0() {
+#if defined(_MSC_VER)
+    return _xgetbv(0);
+#else
+    unsigned lo, hi;
+    __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+    return ((unsigned long long) hi << 32) | lo;
+#endif
+}
+static int detect() {
+    unsigned r[4];
+    cpuid(0, 0, r);
+    const unsigned max_leaf = r[0];
+    if (max_leaf < 7) return L_SCALAR;
+    cpuid(1, 0, r);
+    const bool osxsave = r[2] >> 27 & 1, fma = r[2] >> 12 & 1, f16c = r[2] >> 29 & 1, avx = r[2] >> 28 & 1;
+    if (!osxsave || !avx) return L_SCALAR;
+    const unsigned long long xcr = xgetbv0();
+    const bool ymm = (xcr & 6) == 6, zmm = (xcr & 0xe6) == 0xe6;
+    cpuid(7, 0, r);
+    const bool avx2 = r[1] >> 5 & 1, a512f = r[1] >> 16 & 1, a512dq = r[1] >> 17 & 1, a512bw = r[1] >> 30 & 1,
+               a512vl = r[1] >> 31 & 1, a512vnni = r[2] >> 11 & 1;
+    const unsigned sub_max = r[0];
+    bool avxvnni = false;
+    if (sub_max >= 1) { cpuid(7, 1, r); avxvnni = r[0] >> 4 & 1; }
+    if (!(ymm && avx2 && fma && f16c)) return L_SCALAR;
+    if (zmm && a512f && a512bw && a512vl && a512dq) return a512vnni ? L_AVX512_VNNI : L_AVX512;
+    return avxvnni ? L_AVX2_VNNI : L_AVX2;
+}
+#else
+static int detect() { return L_SCALAR; }
+#endif
+
+int cpu_best_level() { static const int b = detect(); return b; }
+static std::atomic<int> g_forced{-1};
+static int env_level() {
+    const char* e = std::getenv("TLM_CPU_LEVEL");
+    if (!e || !*e) return -1;
+    for (int l = 0; l < L_COUNT; ++l) if (!std::strcmp(e, level_name(l))) return l;
+    return std::atoi(e);
+}
+int cpu_level() {
+    const int f = g_forced.load(std::memory_order_relaxed);
+    if (f >= 0) return f;
+    static const int lv = [] { const int e = env_level(); return e >= 0 ? std::min(e, cpu_best_level()) : cpu_best_level(); }();
+    return lv;
+}
+void set_cpu_level(int l) { g_forced.store(l < 0 ? -1 : std::min(l, cpu_best_level())); }
+
+// per-level tables (kern_*.cpp)
+#define TLM_DECL(ns) namespace ns { const Kernels& table(); }
+TLM_DECL(k_scalar)
+#if defined(TLM_CPU_X86)
+TLM_DECL(k_avx2)
+TLM_DECL(k_avx2vnni)
+TLM_DECL(k_avx512)
+TLM_DECL(k_avx512vnni)
+#endif
+const Kernels& kernels(int level) {
+#if defined(TLM_CPU_X86)
+    switch (std::min(level, cpu_best_level())) {
+        case L_AVX512_VNNI: return k_avx512vnni::table();
+        case L_AVX512: return k_avx512::table();
+        case L_AVX2_VNNI: return k_avx2vnni::table();
+        case L_AVX2: return k_avx2::table();
+        default: break;
+    }
+#endif
+    (void) level;
+    return k_scalar::table();
+}
+
+bool type_ok(int type) { return k_scalar::table().type_ok(type); }
+void rows(int type, const uint8_t* w, size_t rs, int nrows, int n, const ActRow* a, int ntok, float* const* out) {
+    kernels(cpu_level()).rows(type, w, rs, nrows, n, a, ntok, out);
+}
+void rows_level(int level, int type, const uint8_t* w, size_t rs, int nrows, int n, const ActRow* a, int ntok,
+                float* const* out) {
+    kernels(level).rows(type, w, rs, nrows, n, a, ntok, out);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// input quantizing: 32 numbers a block, d = max|x| / 127, codes rounded to nearest
+void quantize_act(const float* x, int n, int8_t* q, float* d, float* ds, int16_t* s16) {
+    for (int b = 0; b < n / 32; ++b) {
+        const float* xb = x + 32 * b;
+        float amax = 0;
+        for (int i = 0; i < 32; ++i) amax = std::max(amax, std::fabs(xb[i]));
+        const float db = amax / 127.0f, id = amax > 0 ? 127.0f / amax : 0.0f;
+        int sum0 = 0, sum1 = 0;
+        for (int i = 0; i < 32; ++i) {
+            const int v = (int) std::nearbyint(xb[i] * id);
+            q[32 * b + i] = (int8_t) v;
+            (i < 16 ? sum0 : sum1) += v;
+        }
+        d[b] = db;
+        ds[b] = db * (float) (sum0 + sum1);
+        s16[2 * b] = (int16_t) sum0;
+        s16[2 * b + 1] = (int16_t) sum1;
+    }
+}
+
+void ActBuf::resize(int rows, int n) {
+    rows_ = rows; n_ = n;
+    const size_t nb = (size_t) rows * (n / 32);
+    if (q_.size() < (size_t) rows * n + 64) q_.resize((size_t) rows * n + 64);
+    if (d_.size() < nb) { d_.resize(nb); ds_.resize(nb); s16_.resize(2 * nb); ds16_.resize(2 * nb); d8_.resize(8 * nb + 16); }
+    if (x_.size() < (size_t) rows) x_.resize(rows);
+}
+void ActBuf::quantize(int r, const float* x) {
+    const size_t nb = n_ / 32;
+    x_[r] = x;
+    if (n_ % 32 ) return;
+    float* d = d_.data() + r * nb;
+    const int16_t* s16 = s16_.data() + 2 * r * nb;
+    quantize_act(x, n_, q_.data() + (size_t) r * n_, d, ds_.data() + r * nb, s16_.data() + 2 * r * nb);
+    float* d8 = d8_.data() + 8 * r * nb;
+    float* ds16 = ds16_.data() + 2 * r * nb;
+    for (size_t b = 0; b < nb; ++b) {
+        for (int i = 0; i < 8; ++i) d8[8 * b + i] = d[b];
+        ds16[2 * b] = d[b] * s16[2 * b];
+        ds16[2 * b + 1] = d[b] * s16[2 * b + 1];
+    }
+}
+ActRow ActBuf::row(int r) const {
+    const size_t nb = n_ / 32;
+    ActRow a;
+    a.x = x_[r];
+    a.q = q_.data() + (size_t) r * n_;
+    a.d = d_.data() + r * nb;
+    a.ds = ds_.data() + r * nb;
+    a.s16 = s16_.data() + 2 * r * nb;
+    a.d8 = d8_.data() + 8 * r * nb;
+    a.ds16 = ds16_.data() + 2 * r * nb;
+    return a;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// pool: workers wait on an atomic generation number (spin a while, then block in atomic::wait), take tasks from a
+// shared counter, and count themselves out.
+static inline void cpu_relax() {
+#if defined(__x86_64__) || defined(_M_X64)
+    _mm_pause();
+#endif
+}
+
+struct Pool::Impl {
+    std::vector<std::thread> th;
+    std::atomic<uint32_t> gen{0};
+    std::atomic<int> next{0}, left{0};
+    std::atomic<bool> stop{false};
+    int n_tasks = 0;
+    void (*fn)(void*, int, int) = nullptr;
+    void* ctx = nullptr;
+    void work(int thread) {
+        for (;;) {
+            const int t = next.fetch_add(1, std::memory_order_relaxed);
+            if (t >= n_tasks) break;
+            fn(ctx, t, thread);
+        }
+    }
+    void loop(int thread) {
+        uint32_t seen = 0;
+        for (;;) {
+            uint32_t g = gen.load(std::memory_order_acquire);
+            for (int i = 0; g == seen && i < 20000; ++i) { cpu_relax(); g = gen.load(std::memory_order_acquire); }
+            if (g == seen) { gen.wait(seen, std::memory_order_acquire); continue; }
+            seen = g;
+            if (stop.load(std::memory_order_relaxed)) return;
+            work(thread);
+            left.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    }
+};
+
+Pool::Pool(int threads) : n_(std::max(1, threads)), im_(new Impl) {
+    for (int i = 1; i < n_; ++i) im_->th.emplace_back([this, i] { im_->loop(i); });
+}
+Pool::~Pool() {
+    im_->stop.store(true);
+    im_->gen.fetch_add(1, std::memory_order_release);
+    im_->gen.notify_all();
+    for (auto& t : im_->th) t.join();
+    delete im_;
+}
+void Pool::run(int n_tasks, void (*fn)(void*, int, int), void* ctx) {
+    if (n_tasks <= 0) return;
+    if (n_ == 1 || n_tasks == 1) { for (int t = 0; t < n_tasks; ++t) fn(ctx, t, 0); return; }
+    Impl& m = *im_;
+    m.fn = fn; m.ctx = ctx; m.n_tasks = n_tasks;
+    m.next.store(0, std::memory_order_relaxed);
+    m.left.store(n_ - 1, std::memory_order_relaxed);
+    m.gen.fetch_add(1, std::memory_order_release);
+    m.gen.notify_all();
+    m.work(0);
+    while (m.left.load(std::memory_order_acquire) != 0) cpu_relax();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// dense rows
+void gemv(Pool& pool, int type, const uint8_t* w, size_t rs, int nrows, int n, const float* x, size_t x_stride,
+          int ntok, float* out, size_t out_stride, const float* bias) {
+    thread_local ActBuf ab_tl;                // (the caller's; workers reach it through this reference, not their own)
+    ActBuf& ab = ab_tl;
+    ab.resize(ntok, n);
+    for (int t = 0; t < ntok; ++t) ab.quantize(t, x + (size_t) t * x_stride);
+    const Kernels& K = kernels(cpu_level());
+    const int chunk = std::max(16, std::min(256, nrows / (pool.threads() * 8) / 16 * 16));
+    const int n_tasks = (nrows + chunk - 1) / chunk;
+    pool.run(n_tasks, [&](int task, int) {
+        const int r0 = task * chunk, nr = std::min(chunk, nrows - r0);
+        for (int t0 = 0; t0 < ntok; t0 += kMaxTok) {
+            const int nt = std::min(kMaxTok, ntok - t0);
+            ActRow a[kMaxTok];
+            float* o[kMaxTok];
+            for (int i = 0; i < nt; ++i) { a[i] = ab.row(t0 + i); o[i] = out + (size_t) (t0 + i) * out_stride + r0; }
+            K.rows(type, w + (size_t) r0 * rs, rs, nr, n, a, nt, o);
+            if (bias) for (int i = 0; i < nt; ++i) for (int r = 0; r < nr; ++r) o[i][r] += bias[r0 + r];
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// experts
+static inline float silu(float x) { return x / (1.0f + std::exp(-x)); }
+static inline float sigm(float x) { return 1.0f / (1.0f + std::exp(-x)); }
+void act_apply(Act a, float clamp, float alpha, float beta, int n, const float* g, const float* u, float* out) {
+    switch (a) {
+        case Act::SwiGlu:
+            if (clamp > 0) for (int i = 0; i < n; ++i) out[i] = silu(std::min(g[i], clamp)) * std::max(-clamp, std::min(u[i], clamp));
+            else for (int i = 0; i < n; ++i) out[i] = silu(g[i]) * u[i];
+            break;
+        case Act::GeGlu:
+            for (int i = 0; i < n; ++i) {
+                const float x = g[i];
+                out[i] = 0.5f * x * (1.0f + std::tanh(0.79788456080286535588f * x * (1.0f + 0.044715f * x * x))) * u[i];
+            }
+            break;
+        case Act::SwiGluOai:
+            for (int i = 0; i < n; ++i) {
+                const float x = std::min(g[i], clamp), y = std::max(-clamp, std::min(u[i], clamp));
+                out[i] = x / (1.0f + std::exp(-alpha * x)) * (y + 1.0f);
+            }
+            break;
+        case Act::Relu2:
+            for (int i = 0; i < n; ++i) {
+                float x = clamp > 0 ? clamp * std::tanh(u[i] / clamp) : u[i];
+                x = x > 0 ? x : 0;
+                out[i] = x * x;
+            }
+            break;
+        case Act::SoftcapSwiGlu:
+            for (int i = 0; i < n; ++i)
+                out[i] = alpha * std::tanh(g[i] / alpha) * beta * std::tanh(u[i] / beta) * sigm(g[i]);
+            break;
+    }
+}
+
+void expert_block(Pool& pool, const ExpertLayerCpu& L, int n_tok, int nu, const float* x, const int32_t* ids,
+                  const float* w, float* out, ExpertScratch& s) {
+    const int np = n_tok * nu, ff = L.ff, d = L.d;
+    const bool relu2 = L.act == Act::Relu2, joined = L.gate_up.base != nullptr;
+    const Kernels& K = kernels(cpu_level());
+    // group the picks by expert (stable: token, then pick order inside a group)
+    s.order.clear(); s.group_start.clear(); s.group_expert.clear();
+    {
+        thread_local std::vector<std::pair<int, int>> v;
+        v.clear();
+        for (int i = 0; i < np; ++i) if (ids[i] >= 0) v.push_back({ids[i], i});
+        std::stable_sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (size_t i = 0; i < v.size(); ++i) {
+            if (i == 0 || v[i].first != v[i - 1].first) { s.group_start.push_back((int) i); s.group_expert.push_back(v[i].first); }
+            s.order.push_back(v[i].second);
+        }
+        s.group_start.push_back((int) v.size());
+    }
+    const int ng = (int) s.group_expert.size();
+    if (ng == 0) { std::memset(out, 0, sizeof(float) * (size_t) d * n_tok); return; }
+    s.xin.resize(n_tok, L.xw);
+    for (int t = 0; t < n_tok; ++t) s.xin.quantize(t, x + (size_t) t * L.xw);
+    if (s.gu.size() < (size_t) np * 2 * ff) s.gu.resize((size_t) np * 2 * ff);
+    if (s.act.size() < (size_t) np * ff) s.act.resize((size_t) np * ff);
+
+    // A: gate and up rows of each expert group (relu2: up only). Task = (group, chunk of rows).
+    const int rows_a = relu2 ? ff : 2 * ff;
+    const int ca = 64, chunks_a = (rows_a + ca - 1) / ca;
+    pool.run(ng * chunks_a, [&](int task, int) {
+        const int g = task / chunks_a, r0 = (task % chunks_a) * ca, nr = std::min(ca, rows_a - r0);
+        const int e = s.group_expert[g];
+        for (int p0 = s.group_start[g]; p0 < s.group_start[g + 1]; p0 += kMaxTok) {
+            const int nt = std::min(kMaxTok, s.group_start[g + 1] - p0);
+            ActRow a[kMaxTok];
+            float* o[kMaxTok];
+            // rows [r0, r0+nr) in "gate|up" numbering; relu2: up rows stored at ff.. (gate part unused)
+            int lo = r0, hi = r0 + nr;
+            auto pass = [&](const ExpertMat& M, int mrow0, int nrr, int dst0, bool is_up) {
+                for (int i = 0; i < nt; ++i) {
+                    const int pk = s.order[p0 + i];
+                    a[i] = s.xin.row(pk / nu);
+                    o[i] = s.gu.data() + (size_t) pk * 2 * ff + dst0;
+                }
+                K.rows(M.type, M.base + (size_t) e * M.es + (size_t) mrow0 * M.rs, M.rs, nrr, L.xw, a, nt, o);
+                const ExpertMat& SB = joined ? L.gate_up : M;   // scale: per matrix (joined: one for both)
+                const float sc = SB.scale ? SB.scale[e] : 1.0f;
+                const ExpertMat& BM = joined ? (is_up ? L.up : L.gate) : M;   // biases: given per half
+                const float* b = BM.bias ? BM.bias + (size_t) e * BM.bias_es + (dst0 - (is_up ? ff : 0)) : nullptr;
+                if (sc != 1.0f || b) for (int i = 0; i < nt; ++i) for (int r = 0; r < nrr; ++r) o[i][r] = o[i][r] * sc + (b ? b[r] : 0.0f);
+            };
+            if (relu2) { pass(L.up, lo, hi - lo, ff + lo, true); continue; }
+            if (joined) {
+                // joined rows: gate part [lo, min(hi, ff)), up part [max(lo, ff), hi)
+                if (lo < ff) pass(L.gate_up, lo, std::min(hi, ff) - lo, lo, false);
+                if (hi > ff) { const int a0 = std::max(lo, ff); pass(L.gate_up, a0, hi - a0, a0, true); }
+            } else {
+                if (lo < ff) pass(L.gate, lo, std::min(hi, ff) - lo, lo, false);
+                if (hi > ff) { const int a0 = std::max(lo, ff); pass(L.up, a0 - ff, hi - a0, a0, true); }
+            }
+        }
+    });
+    // B1: each pick's activation, quantized for the down rows
+    s.pick.resize(np, ff);
+    pool.run(ng, [&](int g, int) {
+        for (int p = s.group_start[g]; p < s.group_start[g + 1]; ++p) {
+            const int pk = s.order[p];
+            const float* gu = s.gu.data() + (size_t) pk * 2 * ff;
+            float* av = s.act.data() + (size_t) pk * ff;
+            act_apply(L.act, L.clamp, L.alpha, L.beta, ff, gu, gu + ff, av);
+            s.pick.quantize(pk, av);
+        }
+    });
+    // B2: down rows for a chunk of outputs; each pick's product, then the weighted sum in pick order
+    const int cb = 32, chunks_b = (d + cb - 1) / cb, nth = pool.threads();
+    if (s.tmp.size() < (size_t) nth * np * cb) s.tmp.resize((size_t) nth * np * cb);
+    pool.run(chunks_b, [&](int task, int th) {
+        const int r0 = task * cb, nr = std::min(cb, d - r0);
+        float* tmp = s.tmp.data() + (size_t) th * np * cb;            // [pick][row]
+        for (int g = 0; g < ng; ++g) {
+            const int e = s.group_expert[g];
+            const ExpertMat& M = L.down;
+            for (int p0 = s.group_start[g]; p0 < s.group_start[g + 1]; p0 += kMaxTok) {
+                const int nt = std::min(kMaxTok, s.group_start[g + 1] - p0);
+                ActRow a[kMaxTok];
+                float* o[kMaxTok];
+                for (int i = 0; i < nt; ++i) { const int pk = s.order[p0 + i]; a[i] = s.pick.row(pk); o[i] = tmp + (size_t) pk * cb; }
+                K.rows(M.type, M.base + (size_t) e * M.es + (size_t) r0 * M.rs, M.rs, nr, ff, a, nt, o);
+                const float sc = M.scale ? M.scale[e] : 1.0f;
+                const float* b = M.bias ? M.bias + (size_t) e * M.bias_es + r0 : nullptr;
+                if (sc != 1.0f || b) for (int i = 0; i < nt; ++i) for (int r = 0; r < nr; ++r) o[i][r] = o[i][r] * sc + (b ? b[r] : 0.0f);
+            }
+        }
+        for (int t = 0; t < n_tok; ++t) {
+            float* ot = out + (size_t) t * d + r0;
+            bool first = true;
+            for (int k = 0; k < nu; ++k) {
+                const int pk = t * nu + k;
+                if (ids[pk] < 0) continue;
+                const float wk = w[pk];
+                const float* v = tmp + (size_t) pk * cb;
+                if (first) for (int r = 0; r < nr; ++r) ot[r] = v[r] * wk;
+                else for (int r = 0; r < nr; ++r) ot[r] += v[r] * wk;
+                first = false;
+            }
+            if (first) for (int r = 0; r < nr; ++r) ot[r] = 0.0f;
+        }
+    });
+}
+
+void mailbox_job(Pool& pool, Mailbox* mb, const ExpertLayerCpu& L, const int32_t* ram_index, ExpertScratch& s,
+                 std::vector<int32_t>& ids_tmp) {
+    char* base = (char*) mb;
+    const int n = mb->n_tok, nu = mb->n_used, mt = mb->max_tok;
+    const int32_t* sel = (const int32_t*) (base + mb_ids_off(nu, mt));
+    const float* w = (const float*) (base + mb_w_off(nu, mt));
+    const float* x = (const float*) (base + mb_x_off(nu, mt));
+    float* out = (float*) (base + mb_out_off(nu, mt, mb->x_dim));
+    ids_tmp.resize((size_t) n * nu);
+    for (int i = 0; i < n * nu; ++i) {
+        int32_t id = sel[i];
+        if (ram_index && id >= 0) id = ram_index[id];
+        ids_tmp[i] = id;
+    }
+    expert_block(pool, L, n, nu, x, ids_tmp.data(), w, out, s);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// attention: tasks = (kv head, run of slots); each gives partial (max, sum, value sums) for the group's queries;
+// then the parts are merged per query (with the head's sink, if any).
+void attention(Pool& pool, const AttnParams& p, const KvCache& kv, int n_tok, const float* q, const int32_t* qpos,
+               float* out, AttnScratch& s, int level) {
+    const Kernels& K = kernels(level < 0 ? cpu_level() : level);
+    const int G = p.n_head / p.n_kv_head, nq = G * n_tok, hk = p.hd_k, hv = p.hd_v;
+    const float scale = p.scale > 0 ? p.scale : 1.0f / std::sqrt((float) hk);
+    // positions held and what each query may see
+    const int first_held = kv.ring > 0 ? std::max(0, kv.n_kv - kv.ring) : 0;
+    int need_lo = kv.n_kv, need_hi = -1;
+    thread_local std::vector<int> lo_tl, hi_tl;   // (the caller's: see gemv)
+    std::vector<int>& lo = lo_tl;
+    std::vector<int>& hi = hi_tl;
+    lo.resize(nq); hi.resize(nq);
+    for (int t = 0; t < n_tok; ++t) {
+        int a = first_held, b = kv.n_kv - 1;
+        if (p.causal) b = std::min(b, (int) qpos[t]);
+        if (p.window > 0) a = std::max(a, (int) qpos[t] - p.window + 1);
+        for (int g = 0; g < G; ++g) { lo[g * n_tok + t] = a; hi[g * n_tok + t] = b; }
+        if (a <= b) { need_lo = std::min(need_lo, a); need_hi = std::max(need_hi, b); }
+    }
+    // scaled queries, [n_head][n_tok][hk] so a group's are together
+    thread_local std::vector<float> qs_tl;
+    std::vector<float>& qs = qs_tl;
+    qs.resize((size_t) p.n_head * n_tok * hk);
+    for (int t = 0; t < n_tok; ++t)
+        for (int h = 0; h < p.n_head; ++h)
+            for (int i = 0; i < hk; ++i) qs[((size_t) h * n_tok + t) * hk + i] = q[((size_t) t * p.n_head + h) * hk + i] * scale;
+    // runs of positions, contiguous in slots (a ring wraps once at most)
+    struct Seg { int s0, s1, pos0; };
+    thread_local std::vector<Seg> segs_tl;
+    std::vector<Seg>& segs = segs_tl;
+    segs.clear();
+    if (need_hi >= need_lo) {
+        const int span = need_hi - need_lo + 1;
+        const int target = std::max(1, pool.threads() * 4 / std::max(1, p.n_kv_head));
+        int run = std::max(64, (span + target - 1) / target);
+        run = (run + 31) / 32 * 32;
+        for (int a = need_lo; a <= need_hi; a += run) {
+            const int b = std::min(need_hi + 1, a + run);
+            if (kv.ring > 0) {
+                const int sa = a % kv.ring, len = b - a;
+                if (sa + len <= kv.ring) segs.push_back({sa, sa + len, a});
+                else { const int l1 = kv.ring - sa; segs.push_back({sa, kv.ring, a}); segs.push_back({0, len - l1, a + l1}); }
+            } else segs.push_back({a, b, a});
+        }
+    }
+    const int nseg = (int) segs.size(), per = 2 + hv;
+    s.part.resize((size_t) p.n_kv_head * nseg * nq * per);
+    const size_t work_per = attn_scratch_floats(nq, hk, hv);
+    s.work.resize(work_per * pool.threads());
+    pool.run(p.n_kv_head * nseg, [&](int task, int th) {
+        const int h = task / nseg, sg = task % nseg;
+        const float* qp[512];
+        thread_local std::vector<const float*> qv;
+        const float** qq = qp;
+        if (nq > 512) { qv.resize(nq); qq = qv.data(); }
+        for (int i = 0; i < nq; ++i) qq[i] = qs.data() + ((size_t) (h * G) * n_tok + i) * hk;   // i = g * n_tok + t
+        float* base = s.part.data() + (size_t) task * nq * per;
+        AttnTile tl;
+        tl.p = &p; tl.kv = &kv; tl.kvh = h;
+        tl.s0 = segs[sg].s0; tl.s1 = segs[sg].s1; tl.pos0 = segs[sg].pos0;
+        tl.nq = nq; tl.q = qq; tl.lo = lo.data(); tl.hi = hi.data();
+        tl.m = base; tl.l = base + nq; tl.acc = base + 2 * nq;
+        tl.scratch = s.work.data() + work_per * th;
+        K.attn_tile(tl);
+    });
+    // merge
+    for (int h = 0; h < p.n_kv_head; ++h)
+        for (int i = 0; i < nq; ++i) {
+            const int g = i / n_tok, t = i % n_tok, head = h * G + g;
+            float M = -INFINITY;
+            for (int sg = 0; sg < nseg; ++sg) M = std::max(M, s.part[((size_t) (h * nseg + sg) * nq) * per + i]);
+            const float sink = p.sinks ? p.sinks[head] : -INFINITY;
+            const float Mt = std::max(M, sink);
+            float* o = out + ((size_t) t * p.n_head + head) * hv;
+            for (int j = 0; j < hv; ++j) o[j] = 0;
+            if (Mt == -INFINITY) continue;                       // nothing to see: zeros
+            float L = p.sinks ? std::exp(sink - Mt) : 0.0f;
+            for (int sg = 0; sg < nseg; ++sg) {
+                const float* base = s.part.data() + (size_t) (h * nseg + sg) * nq * per;
+                const float m = base[i];
+                if (m == -INFINITY) continue;
+                const float f = std::exp(m - Mt);
+                L += base[nq + i] * f;
+                const float* a = base + 2 * nq + (size_t) i * hv;
+                for (int j = 0; j < hv; ++j) o[j] += a[j] * f;
+            }
+            const float inv = L > 0 ? 1.0f / L : 0.0f;
+            for (int j = 0; j < hv; ++j) o[j] *= inv;
+        }
+}
+
+} // namespace cpu
+} // namespace tlm
