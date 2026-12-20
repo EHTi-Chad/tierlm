@@ -187,6 +187,7 @@ public:
     A8g * bxq = nullptr, * bx2q = nullptr, * boq = nullptr, * bmq = nullptr;
     float * dlog = nullptr, * dval = nullptr, * dproj = nullptr, * dsure = nullptr, * dqp = nullptr;
     int32_t * dids = nullptr, * dtoks = nullptr;
+    float * dtpv = nullptr; int32_t * dtpi = nullptr; int dtop_pieces = 1;   // (k_dfl_top_part's lists)
     float * h_dtaps = nullptr, * h_dout = nullptr;
     const uint16_t * d_pred = nullptr, * d_succ = nullptr;
     struct DflF { const float * in_norm, * post_norm, * q_norm, * k_norm, * abase, * mbase; };
@@ -1001,10 +1002,12 @@ public:
             if (!products({{m.head, wseg(m.head, WE_STORE, dlog, vstride, 1.0f, 0, m.n_vocab)}}, hx, E / 32, E, S1, "drafter head")) return false;
             tp.ls = vstride; tp.n_fix = m.n_vocab;
         }
-        go("k_dfl_top", k_dfl_top, dim3(S1), dim3(256), 0, tp);
+        tp.pv = dtpv; tp.pi = dtpi; tp.pieces = dtop_pieces;
+        go("k_dfl_top_part", k_dfl_top_part, dim3(S1, dtop_pieces), dim3(256), 0, tp);
+        go("k_dfl_top_merge", k_dfl_top_merge, dim3(S1), dim3(256), 0, tp);
         if (!products({{d.sel_proj, wseg(d.sel_proj, WE_STORE, dproj, d.sel_rank)}}, hx, E / 32, E, S1, "drafter selector")) return false;
         DflWalkP wp{d_pred, d_succ, dproj, d.sel_rank, dids, dval, K, S1, d_din, dtoks, dsure, dqp};
-        go("k_dfl_walk", k_dfl_walk, dim3(1), dim3(256), (size_t) d.sel_rank * 4, wp);
+        go("k_dfl_walk", k_dfl_walk, dim3(1), dim3(256), dfl_walk_smem(d.sel_rank, K), wp);
         copy(h_dout, dtoks, (size_t) S1 * 4, D2H);
         copy(h_dout + WMAX, dsure, (size_t) S1 * 4, D2H);
         copy(h_dout + 2 * WMAX, dids, (size_t) S1 * K * 4, D2H);
@@ -1651,6 +1654,8 @@ public:
             TAKE(bg, float, (size_t) B * d.ffn); TAKE(bu, float, (size_t) B * d.ffn);
             TAKE(bxq, A8g, (size_t) B * E / 32); TAKE(bx2q, A8g, (size_t) B * E / 32); TAKE(boq, A8g, (size_t) B * QD / 32); TAKE(bmq, A8g, (size_t) B * d.ffn / 32);
             TAKE(dlog, float, (size_t) S1 * std::max(vstride, sh_cap)); TAKE(dids, int32_t, (size_t) S1 * d.sel_k); TAKE(dval, float, (size_t) S1 * d.sel_k);
+            dtop_pieces = (std::max(m.n_vocab, sh_cap) + DFL_TOP_PIECE - 1) / DFL_TOP_PIECE;
+            TAKE(dtpv, float, (size_t) S1 * dtop_pieces * d.sel_k); TAKE(dtpi, int32_t, (size_t) S1 * dtop_pieces * d.sel_k);
             TAKE(dproj, float, (size_t) S1 * d.sel_rank); TAKE(dtoks, int32_t, WMAX); TAKE(dsure, float, WMAX); TAKE(dqp, float, (size_t) S1 * d.sel_k);
         }
         TAKE(X, float, Wn * HC * E); TAKE(xn, float, Wn * HC * E); TAKE(xq, A8g, Wn * HC * E / 32);
@@ -1739,7 +1744,7 @@ public:
         if (d.block < 2 || d.block > WMAX || d.sel_k < 1 || d.sel_k > DFL_KMAX || d.sel_k > m.n_vocab) return bad("a block or candidate count past the kernels' limits");
         if (E % 32 || d.conv_group < 1 || E % d.conv_group || d.conv_taps < 1 || d.conv_taps > 8 || d.ffn % 32 || d.ffn <= 0) return bad("unexpected widths");
         // (k_dfl_attn: (window + 16) scores and a 16 KB piece of the ring in 48 KB of shared memory)
-        if (d.window < 1 || (d.window + WMAX) * 4 + DFL_ATT_STAGE * 2 + 1280 > 48 * 1024 || d.sel_rank < 1 || d.mask_id < 0 || d.mask_id >= m.n_vocab || !d.pred || !d.succ) return bad("unexpected window, selector or mask token");
+        if (d.window < 1 || (d.window + WMAX) * 4 + DFL_ATT_STAGE * 2 + 1280 > 48 * 1024 || d.sel_rank < 1 || dfl_walk_smem(d.sel_rank, d.sel_k) > 48 * 1024 || d.mask_id < 0 || d.mask_id >= m.n_vocab || !d.pred || !d.succ) return bad("unexpected window, selector or mask token");
         if (d.embd.data && (d.embd.ne0 != E || !(qtype_ok(d.embd.type) || ftype_ok(d.embd.type)))) return bad("an embedding table the engine can't read");
         if (m.n_vocab <= 0 || m.head.ne1 < m.n_vocab || m.head.ne0 != E) return bad("no output head");
         auto ok = [&](const Mat & w, int64_t k, int64_t rows, const char * what) {

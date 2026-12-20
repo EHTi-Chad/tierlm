@@ -256,40 +256,43 @@ __global__ void __launch_bounds__(128) k_dfl_attn(const DflAttnP p) {
 }
 
 // The best K of a mask place's logits (column blockIdx.x): rows < n (*n_dev if set, else n_fix), ids through map (the
-// shortlist) or the row numbers. Highest first; equal logits: the lower id first. Each thread keeps its own best K,
-// then K rounds pick the best head of all. 256 threads.
+// shortlist) or the row numbers. Highest first; equal logits: the lower id first. In two kernels: k_dfl_top_part, a
+// block a column and piece of DFL_TOP_PIECE rows, keeps its piece's best K (value, id) in part; k_dfl_top_merge, a
+// block a column, the best K of the pieces' lists. (value, id) is a strict order and every logit but NaN is a
+// candidate, so the K picked and their order are those of one block over all the rows, as before the split, bit for
+// bit. (Before: 7 or 15 blocks over the whole 248K-word head, one block a column, about 0.15 ms on an RTX 5090.)
+// Each block: every thread keeps its own best K, then K rounds pick the best head of all. 256 threads.
+constexpr int DFL_TOP_PIECE = 2048;
 struct DflTopP {
     const float * l; int ls;
     int n_fix; const int * n_dev;
     const int32_t * map;
     int K;
     int32_t * ids; float * val;     // [column][K]
+    float * pv; int32_t * pi;       // the pieces' lists [column][piece][K] (raw ids: 0x7fffffff for none)
+    int pieces;
 };
 static __device__ __forceinline__ bool dfl_better(float a, int ia, float b, int ib) { return a > b || (a == b && ia < ib); }
-__global__ void __launch_bounds__(256) k_dfl_top(const DflTopP p) {
-    tlm_pdl_wait();
-    tlm_pdl_trigger();
-    TLM_SHARED float wv[8];
-    TLM_SHARED int wi[8], wt[8];
-    TLM_SHARED int win;
-    const float * l = p.l + (int64_t) blockIdx.x * p.ls;
-    const int n = p.n_dev ? *p.n_dev : p.n_fix;
+// the block's best K of n candidates get(r) -> (value, id); out_raw: ids as found (else 0 for none)
+template <class Get>
+static __device__ __forceinline__ void dfl_top_block(const Get & get, int n, int K, int32_t * oid, float * oval, bool out_raw,
+                                                     float * wv, int * wi, int * wt, int & win) {
     float bv[DFL_KMAX];
     int bi[DFL_KMAX];
-    for (int j = 0; j < p.K; ++j) { bv[j] = -INFINITY; bi[j] = 0x7fffffff; }
+    for (int j = 0; j < K; ++j) { bv[j] = -INFINITY; bi[j] = 0x7fffffff; }
     for (int r = threadIdx.x; r < n; r += blockDim.x) {
-        const float v = l[r];
-        const int id = p.map ? p.map[r] : r;
-        if (!(v == v) || !dfl_better(v, id, bv[p.K - 1], bi[p.K - 1])) continue;
-        int j = p.K - 1;
+        float v; int id;
+        get(r, v, id);
+        if (!(v == v) || !dfl_better(v, id, bv[K - 1], bi[K - 1])) continue;
+        int j = K - 1;
         while (j > 0 && dfl_better(v, id, bv[j - 1], bi[j - 1])) { bv[j] = bv[j - 1]; bi[j] = bi[j - 1]; --j; }
         bv[j] = v; bi[j] = id;
     }
     int head = 0;
     const int lane = threadIdx.x % WS, wid = threadIdx.x / WS, nw = blockDim.x / WS;
-    for (int k = 0; k < p.K; ++k) {
-        float v = head < p.K ? bv[head] : -INFINITY;
-        int id = head < p.K ? bi[head] : 0x7fffffff, who = threadIdx.x;
+    for (int k = 0; k < K; ++k) {
+        float v = head < K ? bv[head] : -INFINITY;
+        int id = head < K ? bi[head] : 0x7fffffff, who = threadIdx.x;
         for (int o = WS / 2; o > 0; o >>= 1) {
             const float ov = tlm_shfl_xor(v, o); const int oi = tlm_shfl_xor(id, o), ow = tlm_shfl_xor(who, o);
             if (dfl_better(ov, oi, v, id) || (ov == v && oi == id && ow < who)) { v = ov; id = oi; who = ow; }
@@ -299,8 +302,8 @@ __global__ void __launch_bounds__(256) k_dfl_top(const DflTopP p) {
         if (threadIdx.x == 0) {
             int b = 0;
             for (int j = 1; j < nw; ++j) if (dfl_better(wv[j], wi[j], wv[b], wi[b])) b = j;
-            p.ids[(int64_t) blockIdx.x * p.K + k] = wi[b] == 0x7fffffff ? 0 : wi[b];
-            p.val[(int64_t) blockIdx.x * p.K + k] = wv[b];
+            oid[k] = out_raw || wi[b] != 0x7fffffff ? wi[b] : 0;
+            oval[k] = wv[b];
             win = wt[b];
         }
         __syncthreads();
@@ -308,10 +311,37 @@ __global__ void __launch_bounds__(256) k_dfl_top(const DflTopP p) {
         __syncthreads();
     }
 }
+__global__ void __launch_bounds__(256) k_dfl_top_part(const DflTopP p) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    TLM_SHARED float wv[8];
+    TLM_SHARED int wi[8], wt[8];
+    TLM_SHARED int win;
+    const float * l = p.l + (int64_t) blockIdx.x * p.ls;
+    const int n = p.n_dev ? *p.n_dev : p.n_fix;
+    const int r0 = (int) blockIdx.y * DFL_TOP_PIECE, nr = n - r0 < DFL_TOP_PIECE ? n - r0 : DFL_TOP_PIECE;
+    const int32_t * map = p.map;
+    const int64_t o = ((int64_t) blockIdx.x * p.pieces + blockIdx.y) * p.K;
+    dfl_top_block([&](int r, float & v, int & id) { v = l[r0 + r]; id = map ? map[r0 + r] : r0 + r; }, nr, p.K, p.pi + o, p.pv + o, true, wv, wi, wt, win);
+}
+__global__ void __launch_bounds__(256) k_dfl_top_merge(const DflTopP p) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    TLM_SHARED float wv[8];
+    TLM_SHARED int wi[8], wt[8];
+    TLM_SHARED int win;
+    const int64_t o = (int64_t) blockIdx.x * p.pieces * p.K;
+    const float * pv = p.pv + o;
+    const int32_t * pi = p.pi + o;
+    dfl_top_block([&](int r, float & v, int & id) { v = pv[r]; id = pi[r]; }, p.pieces * p.K, p.K,
+                  p.ids + (int64_t) blockIdx.x * p.K, p.val + (int64_t) blockIdx.x * p.K, false, wv, wi, wt, win);
+}
 
 // The candidate selector's walk (DflashSelector::walk, its sums in its order): slot e's candidate c scores
 // unary[e][c] + < pred[prev] * proj[e], succ[cand] >; greedy: the first best; sampled (in->sample): drawn at
-// temperature 1 with in->u[e]. One block of 256 threads, rank floats of dynamic memory.
+// temperature 1 with in->u[e]. One block of 256 threads; dynamic memory: rank floats, then the slot's K successor rows
+// (copied in by all threads at once, then each candidate's dot product read from there in the same order as before:
+// bit-identical; before, each of its rank terms waited on its own read from VRAM). dfl_walk_smem.
 struct DflWalkP {
     const uint16_t * pred, * succ;
     const float * proj; int rank;
@@ -320,6 +350,7 @@ struct DflWalkP {
     const DflIn * in;
     int32_t * toks; float * sure; float * q;
 };
+static inline size_t dfl_walk_smem(int rank, int K) { return (size_t) rank * 4 + (size_t) K * (rank + 2) * 2; }
 __global__ void __launch_bounds__(256) k_dfl_walk(const DflWalkP p) {
 #if defined(TLM_HIP) && !defined(TLM_HOST_EMU)
 #pragma clang fp contract(off)
@@ -327,6 +358,8 @@ __global__ void __launch_bounds__(256) k_dfl_walk(const DflWalkP p) {
     tlm_pdl_wait();
     tlm_pdl_trigger();
     TLM_DYN_SMEM(float, a);
+    uint16_t * rows = (uint16_t *) (a + p.rank);           // the slot's candidates' successor rows, rank + 2 apart
+    const int RS = p.rank + 2;
     TLM_SHARED float s[DFL_KMAX];
     TLM_SHARED int prev;
     if (threadIdx.x == 0) prev = p.in->ids[0];
@@ -334,9 +367,13 @@ __global__ void __launch_bounds__(256) k_dfl_walk(const DflWalkP p) {
     for (int e = 0; e < p.S; ++e) {
         const uint16_t * pr = p.pred + (int64_t) prev * p.rank;
         for (int r = threadIdx.x; r < p.rank; r += blockDim.x) a[r] = dfl_mul(bf2f(pr[r]), p.proj[(int64_t) e * p.rank + r]);
+        for (int w = threadIdx.x; w < p.K * p.rank; w += blockDim.x) {
+            const int c = w / p.rank, r = w - c * p.rank;
+            rows[c * RS + r] = p.succ[(int64_t) p.ids[(int64_t) e * p.K + c] * p.rank + r];
+        }
         __syncthreads();
         if ((int) threadIdx.x < p.K) {
-            const uint16_t * sr = p.succ + (int64_t) p.ids[(int64_t) e * p.K + threadIdx.x] * p.rank;
+            const uint16_t * sr = rows + threadIdx.x * RS;
             float dot = 0.0f;
             for (int r = 0; r < p.rank; ++r) dot = dfl_add(dot, dfl_mul(a[r], bf2f(sr[r])));
             s[threadIdx.x] = dfl_add(p.unary[(int64_t) e * p.K + threadIdx.x], dot);
