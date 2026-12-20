@@ -12,3 +12,9 @@
 - Open: K-quant scale unpack per half, 48-byte activation block, GPU virtual memory and graph-node updates in gpu.h; small register spills (4-16 B) in a few GEMV kernels.
 - gpu.h refuses wave64 HIP builds; RDNA3/4 must build wave32 (the HIP default on gfx11/gfx12).
 - Compile checks were done with clang-18 + CUDA 12.8 ptxas and with nvcc 13.0; a real nvcc 12.8 build still has to happen on Chad's PC.
+
+## Line d (w2-d, 8c2c0da..899d370): CPU kernels in engine/cpu/
+- Parity passes at all five dispatch levels (246 checks). Speed numbers from this box are not trustworthy (overloaded, ~1 core): re-benchmark on Chad's PCs (9950X3D, 9800X3D, 5900HX laptop, i9-9900K).
+- Open: grouped multi-token layout or CPU repack for 4-token passes; slow scalar Q6_K/IQ4_XS/NVFP4; no SSE4/AVX1 level; multi-token attention slow; the 11 new formats from line c to add; q4_0/q5_0 context memory; MLA attention.
+- Thread pinning to move into src/platform/.
+- Contracts (line a): ExpertPart::scale is device-side; the CPU worker needs a host copy.
