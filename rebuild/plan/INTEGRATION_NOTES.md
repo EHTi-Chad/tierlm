@@ -109,3 +109,9 @@
 ## w6-web (7cd3d09): phase 9 first pass, web/index.html
 - Main-thread CPU while streaming roughly halved (500 tok/s: 130 -> 69 ms per second; p95 per frame 46 -> 20 ms). Expert map 9.7 -> 2.3 ms per draw and now at screen rate (was ~13 fps: the visible notchiness). Code blocks appended in pieces; meters once per frame; speed-graph dots cached; no forced layouts. Look and features unchanged; Secret Fit untouched.
 - Next: one event per write in tools/server.cpp (JSON token events are now the main cost), eased scroll, eased speed number. True frame rates still to measure on Chad's PC (rebuild/web/SMOOTHNESS.md has the side-by-side check).
+
+## w6-qwen35 (157b0b1): qwen35 / qwen35moe / qwen3next family on the engine (engine/families/qwen35/, files only)
+- Windows 1-16 bit-identical to one at a time (47/47 per model), family == standalone (58/58), logits within 2.6e-7 of the reference with state forced; end-to-end emulator build within 2e-6, guessing on == off.
+- Not wired: q35_hook.patch (applies cleanly) and CMAKE_CHANGES.md; integrate after the Qwen4 step has run on a GPU.
+- KERNELS_NEEDED.md: 11 library gaps (shared embedding/step-args kernels, dense SwiGLU epilogue, mixed-type shared expert, qwen3next ssm_ba launches, M-RoPE for images).
+- The engine must refuse CPU-repacked ggml weights (gave NaN in emulation); the hook now does. MTP draft step still on ggml.
