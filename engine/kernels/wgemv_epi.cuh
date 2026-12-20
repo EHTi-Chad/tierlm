@@ -14,6 +14,8 @@
 //               the causal convolution over the window's tokens in order (taps: the kc - 1 inputs before the window from
 //               conv_state [cd][kc - 1], then the window's own), silu, to cout[c * cs + r]. The state is only read:
 //               k_gdn_conv_commit advances it once the accepted count is known.
+//   WE_ADD      X[c * xs + r] += v * scale (* sigmoid(add_mul[c]) or * add_mul[c] when add_mul is set): a block's output
+//               added to a plain stream (one copy; no multiplier vector to load)
 //
 // v = the row's dot with token column c. A warp takes a (row, part); lanes take units (32 numbers) as wgemv.cuh does;
 // each weight is decoded once for all n columns. Results do not depend on n (see kcommon.cuh).
@@ -22,7 +24,7 @@
 
 namespace tlm {
 
-enum WEpi : int { WE_STORE = 0, WE_SILU, WE_SIG2, WE_PART, WE_INJECT, WE_CONV };
+enum WEpi : int { WE_STORE = 0, WE_SILU, WE_SIG2, WE_PART, WE_INJECT, WE_CONV, WE_ADD };
 
 struct WSeg {
     const uint8_t * w;          // first row
@@ -51,6 +53,8 @@ struct WgemvEpiArgs {
     const float * conv_state;   // [cd][kc - 1], oldest first
     float * cout; int cout_stride;
     int cd, kc;
+    // WE_ADD (uses X, X_stride): an optional per-token multiplier, 1: sigmoid(add_mul[c]), 2: add_mul[c]
+    const float * add_mul; int add_mul_mode;
 };
 
 // The epilogue of row r, part `part`, run by every lane of the warp: lane c holds token c's sum v (c < n).
@@ -80,6 +84,9 @@ static __device__ __forceinline__ void we_store(const WgemvEpiArgs & p, const WS
         case WE_CONV:
             s.out[(size_t) c * s.out_stride + r] = x;
             if (r < p.cd) p.cout[(size_t) c * p.cout_stride + r] = k_silu(cv);
+            break;
+        case WE_ADD:
+            p.X[(size_t) c * p.X_stride + r] += !p.add_mul ? x : x * (p.add_mul_mode == 1 ? k_sigm(p.add_mul[c]) : p.add_mul[c]);
             break;
     }
 }
@@ -203,14 +210,7 @@ __global__ void __launch_bounds__(256) k_gdn_conv_commit(float * conv_state, con
     tlm_pdl_wait();
     const int a = *acc_dev < 0 ? 0 : *acc_dev > kWinMax ? kWinMax : *acc_dev;
     const int r = (int) (blockIdx.x * blockDim.x + threadIdx.x);
-    if (r < cd && a > 0) {
-        // new state[j] = [state, raw 0..a-1][a + j]; in place, ascending j (a source is never left of its target)
-        float * st = conv_state + (size_t) r * (kc - 1);
-        for (int j = 0; j < kc - 1; ++j) {
-            const int src = a + j;
-            st[j] = src < kc - 1 ? st[src] : raw[(size_t) (src - (kc - 1)) * raw_stride + r];
-        }
-    }
+    if (r < cd && a > 0) gdn_conv_commit_row(conv_state, raw, raw_stride, kc, a, r);
     tlm_pdl_trigger();
 }
 

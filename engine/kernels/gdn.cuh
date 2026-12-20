@@ -39,18 +39,32 @@ struct GdnArgs {
     int Hk, Hv, grouped;
     float eps;
     const int * n_dev;                              // OUT: the window width; commit: the accepted count
+    // (wave 7) 1: ba holds beta and alpha per key head, Qwen3-Next's ssm_ba as the file has it: key head h's rows
+    // [R betas | R alphas] (R = Hv / Hk; value head iv belongs to key head iv / R): one WE_STORE segment for the matrix
+    int ba_khead;
 };
 
-// Grid (Hv, 4); 128 threads.
+// where value head iv's beta and alpha sit in a token's ba row
+static __device__ __forceinline__ int gdn_beta_at(const GdnArgs & p, int iv) {
+    if (!p.ba_khead) return iv;
+    const int R = p.Hv / p.Hk;
+    return (iv / R) * 2 * R + iv % R;
+}
+static __device__ __forceinline__ int gdn_alpha_at(const GdnArgs & p, int iv) {
+    if (!p.ba_khead) return p.Hv + iv;
+    const int R = p.Hv / p.Hk;
+    return (iv / R) * 2 * R + R + iv % R;
+}
+
+// One block's work: value head iv, rows quarter `by` (of gy = 4 blocks a head). 128 threads.
 template <bool OUT, bool WRITE>
-__global__ void __launch_bounds__(128) k_gdn(const GdnArgs p) {
+static __device__ __forceinline__ void gdn_run(const GdnArgs & p, int iv, int by, int gy) {
     constexpr int S = kGdnS, RW = 8;
     TLM_SHARED int last;
     TLM_SHARED float scratch[32];
-    const int iv = (int) blockIdx.x;
     const int kh = p.grouped ? iv / (p.Hv / p.Hk) : iv % p.Hk;
     const int lane = tlm_lane(), wk = (int) threadIdx.x / TLM_WS;
-    const int j0 = (int) blockIdx.y * 32 + wk * RW;
+    const int j0 = by * 32 + wk * RW;
     float * M = p.state + (size_t) iv * S * S;
     float m[RW][4];                                 // (its own memory: read before the dependency wait)
 #pragma unroll
@@ -77,8 +91,8 @@ __global__ void __launch_bounds__(128) k_gdn(const GdnArgs p) {
 #pragma unroll
         for (int i = 0; i < 4; ++i) { q[i] *= rq; k[i] *= rk; }
         const float * ba = p.ba + (size_t) c * p.ba_stride;
-        const float bt = k_sigm(ba[iv]);
-        const float eg = k_exp(k_softplus(ba[p.Hv + iv] + p.dt[iv]) * p.A[iv]);
+        const float bt = k_sigm(ba[gdn_beta_at(p, iv)]);
+        const float eg = k_exp(k_softplus(ba[gdn_alpha_at(p, iv)] + p.dt[iv]) * p.A[iv]);
         const float * v = cv + (size_t) 2 * p.Hk * S + (size_t) iv * S;
 #pragma unroll
         for (int r = 0; r < RW; ++r) {
@@ -104,7 +118,7 @@ __global__ void __launch_bounds__(128) k_gdn(const GdnArgs p) {
         __threadfence();
         __syncthreads();
         if (threadIdx.x == 0) {
-            last = atomicAdd(p.cnt + iv, 1) == (int) gridDim.y - 1;
+            last = atomicAdd(p.cnt + iv, 1) == gy - 1;
             if (last) p.cnt[iv] = 0;
         }
         __syncthreads();
@@ -119,6 +133,39 @@ __global__ void __launch_bounds__(128) k_gdn(const GdnArgs p) {
                 a8_put(p.oq + (size_t) c * p.oq_stride + ((size_t) iv * S + j) / 32, val);
             }
         }
+    }
+}
+
+// Grid (Hv, 4); 128 threads.
+template <bool OUT, bool WRITE>
+__global__ void __launch_bounds__(128) k_gdn(const GdnArgs p) {
+    gdn_run<OUT, WRITE>(p, (int) blockIdx.x, (int) blockIdx.y, (int) gridDim.y);
+    tlm_pdl_trigger();
+}
+
+// ---- (wave 7) the commit of every DeltaNet layer in one launch, after a check ----
+// Per layer: the memory replay of k_gdn<false, true> (the accepted count from g.n_dev) and the convolution state's
+// advance of k_gdn_conv_commit (same count: acc_dev, normally g.n_dev). The same operations per element as the per-layer
+// launches, so the state is bit-identical to them. The layer table lives in device memory (written once at bind).
+struct GdnCommitLayer {
+    GdnArgs g;                                      // state, cv, ba, dt, A, Hk, Hv, grouped, ba_khead, eps, n_dev
+    float * conv_state; const float * raw; int raw_stride, cd, kc;
+    const int * acc_dev;
+};
+// Grid (max Hv, 5, layers), 128 threads: y < 4 the memory rows of value head x (x < that layer's Hv), y = 4 the
+// convolution rows x * 128 + thread, stepping by max Hv * 128.
+__global__ void __launch_bounds__(128) k_gdn_commit_all(const GdnCommitLayer * layers) {
+    const GdnCommitLayer & L = layers[blockIdx.z];
+    if (blockIdx.y < 4) {
+        const GdnArgs g = L.g;
+        if ((int) blockIdx.x < g.Hv) gdn_run<false, true>(g, (int) blockIdx.x, (int) blockIdx.y, 4);
+        else tlm_pdl_wait();
+    } else {
+        tlm_pdl_wait();
+        const int a = *L.acc_dev < 0 ? 0 : *L.acc_dev > kWinMax ? kWinMax : *L.acc_dev;
+        if (a > 0)
+            for (int r = (int) (blockIdx.x * blockDim.x + threadIdx.x); r < L.cd; r += (int) (gridDim.x * blockDim.x))
+                gdn_conv_commit_row(L.conv_state, L.raw, L.raw_stride, L.kc, a, r);
     }
     tlm_pdl_trigger();
 }

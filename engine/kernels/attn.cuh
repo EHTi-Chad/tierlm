@@ -50,7 +50,24 @@ struct AttnPrepArgs {
     float * ik_out; int ik_out_stride;              // the raw key per token (for the host), or null
     int qsa_heads, qsa_dim, ratio;
     const int * n_dev;
+    // (wave 7) M-RoPE for image / video tokens (mpos null: plain NeoX by pos[]): component j (0 time, 1 height, 2 width,
+    // 3 extra) of token c's position at mpos[j * mpos_stride + c]; msec[4]: the sections in rotation pairs. Rotation pair
+    // i takes its position from the section it falls in: interleaved (mrope_inter = 1, Qwen3-VL / Qwen3.5: i % 3 picks
+    // t / h / w while i < 3 x that section, else the extra) or contiguous (0, Qwen2-VL: [s0 t | s1 h | s2 w | rest e]).
+    // With all components equal this is plain NeoX, bit for bit. The cell written stays pos[c]. q and k heads only (not
+    // the QSA indexer).
+    const int * mpos; int mpos_stride; int msec[4]; int mrope_inter;
 };
+
+// the position rotation pair i (of n_rot / 2) of token c uses
+static __device__ __forceinline__ float mrope_pos(const AttnPrepArgs & p, int c, int i) {
+    const int sd = p.msec[0] + p.msec[1] + p.msec[2] + p.msec[3];
+    const int s = sd > 0 ? i % sd : i;
+    int j;
+    if (p.mrope_inter) j = (s % 3 == 1 && s < 3 * p.msec[1]) ? 1 : (s % 3 == 2 && s < 3 * p.msec[2]) ? 2 : (s % 3 == 0 && s < 3 * p.msec[0]) ? 0 : 3;
+    else j = s < p.msec[0] ? 0 : s < p.msec[0] + p.msec[1] ? 1 : s < p.msec[0] + p.msec[1] + p.msec[2] ? 2 : 3;
+    return (float) p.mpos[(size_t) j * p.mpos_stride + c];
+}
 
 // RMS norm of one head held one a thread (t < len; the rest pass 0), times w (or 1)
 static __device__ __forceinline__ float head_norm(float x, int t, int len, const float * w, float eps, float * scratch) {
@@ -67,7 +84,7 @@ __global__ void __launch_bounds__(256) k_attn_prep(const AttnPrepArgs p) {
     const int b = (int) blockIdx.x, c = (int) blockIdx.y, t = (int) threadIdx.x, hd = p.hd;
     if (b < p.n_head + p.n_kv) {
         if (c >= n) return;
-        const float pos = (float) p.pos[c];
+        const float pos = p.mpos ? mrope_pos(p, c, t % (p.n_rot / 2 > 0 ? p.n_rot / 2 : 1)) : (float) p.pos[c];
         if (b < p.n_head) {
             const float x = p.qg[(size_t) c * p.qg_stride + (size_t) b * hd * (p.gated ? 2 : 1) + t];
             sh[t] = head_norm(x, t, hd, p.q_norm, p.eps, scratch);

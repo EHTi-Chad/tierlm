@@ -12,7 +12,8 @@
 //   async copies         tlm_cp_async16 / tlm_cp_async_commit / tlm_cp_async_wait<N> (sm_80+: cp.async; else plain
 //                        copies); sm_90+: tlm_bulk_g2s + mbarrier helpers (TLM_HAS_BULK)
 //   tensor cores         one int8 tile product, C[16x16] (int32) += A[16x32] * B[16x32]^T, both K-contiguous:
-//                        mma.sync m16n8k32 on sm_80+, m8n8k16 on sm_75, WMMA iu8 on gfx11 / gfx12 (TLM_HAS_MMA_I8)
+//                        mma.sync m16n8k32 on sm_80+, m8n8k16 on sm_75, WMMA iu8 on gfx11 / gfx12 (TLM_HAS_MMA_I8);
+//                        one f16 tile MMA with f32 sums (m16n8k16 sm_80+, m16n8k8 sm_75, WMMA f16 gfx11 / gfx12: TLM_HAS_MMA_F16)
 #pragma once
 
 #if defined(TLM_HOST_EMU)
@@ -523,3 +524,156 @@ static __device__ __forceinline__ void tlm_mma_store(const tlm_mma_c & c, int32_
     }
 }
 #endif // TLM_HAS_MMA_I8
+
+
+// Tensor cores, f16 (wave 7): one f16 tile product with f32 sums for every target that has one.
+//
+//   C[16 x 16] (f32) += A[16 x 16] (f16) * B[16 x 16]^T (f16)
+//
+// A: 16 rows x 16 numbers of K, B: 16 columns x the same 16 of K, both K-contiguous (IEEE half bits) with a row pitch of
+// `ld` halves (even; a multiple of 8 for the HIP paths, which load 16-byte vectors). Warp-collective, as the int8 tile.
+// tlm_mmh_c_at(i, row, col) names each of the TLM_MMH_C_N accumulators a lane holds.
+//
+//   NVIDIA sm_80+ : 2 x mma.sync.m16n8k16.f32.f16.f16.f32 (one per 8 columns)
+//   NVIDIA sm_75  : 4 x mma.sync.m16n8k8.f32.f16.f16.f32  (the same fragments: k 0-7 then k 8-15)
+//   AMD gfx11     : v_wmma_f32_16x16x16_f16 (wave32; lanes 16-31 repeat lanes 0-15's A/B; C rows 2i + lane / 16)
+//   AMD gfx12     : v_wmma_f32_16x16x16_f16 (gfx12 layout: lanes 16-31 hold K 8-15; C rows i + 8 (lane / 16))
+//   host emulation: the whole tile, sums over k in order in f32 (fma), once per warp
+// The sums' order inside a tile is the hardware's: results agree across targets to f32 rounding, not bit for bit.
+#if defined(TLM_HOST_EMU)
+#define TLM_HAS_MMA_F16 1
+#define TLM_MMH_C_N 256
+struct tlm_mmh_a { uint16_t v[16][16]; };
+struct tlm_mmh_b { uint16_t v[16][16]; };
+struct tlm_mmh_c { float v[16 * 16]; };
+#elif defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 750)
+#define TLM_HAS_MMA_F16 1
+#define TLM_MMH_C_N 8
+struct tlm_mmh_a { uint32_t r[4]; };
+struct tlm_mmh_b { uint32_t r[4]; };                        // [n-half j: k 0-7, k 8-15]
+struct tlm_mmh_c { float r[8]; };
+#elif defined(TLM_MMA_GFX11)
+#define TLM_HAS_MMA_F16 1
+#define TLM_MMH_C_N 8
+typedef _Float16 tlm_v16h __attribute__((ext_vector_type(16)));
+typedef _Float16 tlm_v8h __attribute__((ext_vector_type(8)));
+typedef float tlm_v8f __attribute__((ext_vector_type(8)));
+struct tlm_mmh_a { tlm_v16h k; };
+struct tlm_mmh_b { tlm_v16h k; };
+struct tlm_mmh_c { tlm_v8f r; };
+#elif defined(TLM_MMA_GFX12)
+#define TLM_HAS_MMA_F16 1
+#define TLM_MMH_C_N 8
+typedef _Float16 tlm_v8h __attribute__((ext_vector_type(8)));
+typedef float tlm_v8f __attribute__((ext_vector_type(8)));
+struct tlm_mmh_a { tlm_v8h k; };
+struct tlm_mmh_b { tlm_v8h k; };
+struct tlm_mmh_c { tlm_v8f r; };
+#endif
+
+#if defined(TLM_HAS_MMA_F16)
+#if defined(TLM_HOST_EMU)
+static inline void tlm_mmh_zero(tlm_mmh_c & c) { std::memset(c.v, 0, sizeof c.v); }
+static inline void tlm_mmh_load_a(tlm_mmh_a & a, const uint16_t * p, int ld) { for (int r = 0; r < 16; ++r) std::memcpy(a.v[r], p + r * ld, 32); }
+static inline void tlm_mmh_load_b(tlm_mmh_b & b, const uint16_t * p, int ld) { for (int r = 0; r < 16; ++r) std::memcpy(b.v[r], p + r * ld, 32); }
+static inline float tlm_mmh_h2f(uint16_t h) {                // (IEEE half -> float, exact)
+    const uint32_t s = (uint32_t) (h & 0x8000u) << 16, e = (h >> 10) & 0x1fu, m = h & 0x3ffu;
+    uint32_t x;
+    if (e == 0) { if (!m) x = s; else { float f = (float) m * 5.9604644775390625e-8f; std::memcpy(&x, &f, 4); x |= s; } }
+    else if (e == 31) x = s | 0x7f800000u | (m << 13);
+    else x = s | ((e + 112u) << 23) | (m << 13);
+    float f; std::memcpy(&f, &x, 4); return f;
+}
+static inline void tlm_mmh(tlm_mmh_c & c, const tlm_mmh_a & a, const tlm_mmh_b & b) {
+    for (int m = 0; m < 16; ++m)
+        for (int n = 0; n < 16; ++n) {
+            float s = c.v[m * 16 + n];
+            for (int k = 0; k < 16; ++k) s = std::fma(tlm_mmh_h2f(a.v[m][k]), tlm_mmh_h2f(b.v[n][k]), s);
+            c.v[m * 16 + n] = s;
+        }
+}
+static inline void tlm_mmh_c_at(int i, int & row, int & col) { row = i / 16; col = i % 16; }
+static inline float tlm_mmh_c_get(const tlm_mmh_c & c, int i) { return c.v[i]; }
+static inline void tlm_mmh_c_set(tlm_mmh_c & c, int i, float v) { c.v[i] = v; }
+#elif defined(__CUDA_ARCH__)
+static __device__ __forceinline__ void tlm_mmh_zero(tlm_mmh_c & c) {
+#pragma unroll
+    for (int i = 0; i < 8; ++i) c.r[i] = 0.0f;
+}
+static __device__ __forceinline__ void tlm_mmh_load_a(tlm_mmh_a & a, const uint16_t * p, int ld) {
+    const int g = tlm_lane() >> 2, t = tlm_lane() & 3;
+    a.r[0] = *(const uint32_t *) (p + g * ld + 2 * t);
+    a.r[1] = *(const uint32_t *) (p + (g + 8) * ld + 2 * t);
+    a.r[2] = *(const uint32_t *) (p + g * ld + 8 + 2 * t);
+    a.r[3] = *(const uint32_t *) (p + (g + 8) * ld + 8 + 2 * t);
+}
+static __device__ __forceinline__ void tlm_mmh_load_b(tlm_mmh_b & b, const uint16_t * p, int ld) {
+    const int g = tlm_lane() >> 2, t = tlm_lane() & 3;
+    b.r[0] = *(const uint32_t *) (p + g * ld + 2 * t);
+    b.r[1] = *(const uint32_t *) (p + g * ld + 8 + 2 * t);
+    b.r[2] = *(const uint32_t *) (p + (g + 8) * ld + 2 * t);
+    b.r[3] = *(const uint32_t *) (p + (g + 8) * ld + 8 + 2 * t);
+}
+static __device__ __forceinline__ void tlm_mmh(tlm_mmh_c & c, const tlm_mmh_a & a, const tlm_mmh_b & b) {
+#pragma unroll
+    for (int j = 0; j < 2; ++j) {                           // columns 8j..8j+7
+#if __CUDA_ARCH__ >= 800
+        asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+                     : "+f"(c.r[4 * j + 0]), "+f"(c.r[4 * j + 1]), "+f"(c.r[4 * j + 2]), "+f"(c.r[4 * j + 3])
+                     : "r"(a.r[0]), "r"(a.r[1]), "r"(a.r[2]), "r"(a.r[3]), "r"(b.r[2 * j]), "r"(b.r[2 * j + 1]));
+#else
+#pragma unroll
+        for (int kh = 0; kh < 2; ++kh)                      // k 8kh..8kh+7
+            asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5}, {%6}, {%0,%1,%2,%3};"
+                         : "+f"(c.r[4 * j + 0]), "+f"(c.r[4 * j + 1]), "+f"(c.r[4 * j + 2]), "+f"(c.r[4 * j + 3])
+                         : "r"(a.r[2 * kh]), "r"(a.r[2 * kh + 1]), "r"(b.r[2 * j + kh]));
+#endif
+    }
+}
+static __device__ __forceinline__ void tlm_mmh_c_at(int i, int & row, int & col) {
+    const int g = tlm_lane() >> 2, t = tlm_lane() & 3;
+    row = g + 8 * ((i >> 1) & 1);
+    col = 8 * (i >> 2) + 2 * t + (i & 1);
+}
+static __device__ __forceinline__ float tlm_mmh_c_get(const tlm_mmh_c & c, int i) { return c.r[i]; }
+static __device__ __forceinline__ void tlm_mmh_c_set(tlm_mmh_c & c, int i, float v) { c.r[i] = v; }
+#elif defined(TLM_MMA_GFX11)
+static __device__ __forceinline__ void tlm_mmh_zero(tlm_mmh_c & c) { c.r = (tlm_v8f) {0, 0, 0, 0, 0, 0, 0, 0}; }
+static __device__ __forceinline__ void tlm_mmh_load_a(tlm_mmh_a & a, const uint16_t * p, int ld) {
+    const uint16_t * q = p + (tlm_lane() & 15) * ld;
+    const tlm_v8h lo = *(const tlm_v8h *) q, hi = *(const tlm_v8h *) (q + 8);
+    a.k = __builtin_shufflevector(lo, hi, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+}
+static __device__ __forceinline__ void tlm_mmh_load_b(tlm_mmh_b & b, const uint16_t * p, int ld) {
+    const uint16_t * q = p + (tlm_lane() & 15) * ld;
+    const tlm_v8h lo = *(const tlm_v8h *) q, hi = *(const tlm_v8h *) (q + 8);
+    b.k = __builtin_shufflevector(lo, hi, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+}
+static __device__ __forceinline__ void tlm_mmh(tlm_mmh_c & c, const tlm_mmh_a & a, const tlm_mmh_b & b) {
+    c.r = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a.k, b.k, c.r);
+}
+static __device__ __forceinline__ void tlm_mmh_c_at(int i, int & row, int & col) {
+    row = 2 * i + (tlm_lane() >> 4);
+    col = tlm_lane() & 15;
+}
+static __device__ __forceinline__ float tlm_mmh_c_get(const tlm_mmh_c & c, int i) { return c.r[i]; }
+static __device__ __forceinline__ void tlm_mmh_c_set(tlm_mmh_c & c, int i, float v) { c.r[i] = v; }
+#elif defined(TLM_MMA_GFX12)
+static __device__ __forceinline__ void tlm_mmh_zero(tlm_mmh_c & c) { c.r = (tlm_v8f) {0, 0, 0, 0, 0, 0, 0, 0}; }
+static __device__ __forceinline__ void tlm_mmh_load_a(tlm_mmh_a & a, const uint16_t * p, int ld) {
+    a.k = *(const tlm_v8h *) (p + (tlm_lane() & 15) * ld + 8 * (tlm_lane() >> 4));
+}
+static __device__ __forceinline__ void tlm_mmh_load_b(tlm_mmh_b & b, const uint16_t * p, int ld) {
+    b.k = *(const tlm_v8h *) (p + (tlm_lane() & 15) * ld + 8 * (tlm_lane() >> 4));
+}
+static __device__ __forceinline__ void tlm_mmh(tlm_mmh_c & c, const tlm_mmh_a & a, const tlm_mmh_b & b) {
+    c.r = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(a.k, b.k, c.r);
+}
+static __device__ __forceinline__ void tlm_mmh_c_at(int i, int & row, int & col) {
+    row = i + 8 * (tlm_lane() >> 4);
+    col = tlm_lane() & 15;
+}
+static __device__ __forceinline__ float tlm_mmh_c_get(const tlm_mmh_c & c, int i) { return c.r[i]; }
+static __device__ __forceinline__ void tlm_mmh_c_set(tlm_mmh_c & c, int i, float v) { c.r[i] = v; }
+#endif
+#endif // TLM_HAS_MMA_F16

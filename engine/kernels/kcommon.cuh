@@ -37,6 +37,13 @@ static __device__ __forceinline__ float k_sin(float x) { return sinf(x); }
 static __device__ __forceinline__ float k_pow(float a, float b) { return powf(a, b); }
 static __device__ __forceinline__ float k_fmax(float a, float b) { return fmaxf(a, b); }
 #endif
+// __launch_bounds__(n) with a minimum of one block an SM on CUDA. Measured (wave 7, ptxas 12.8, sm_120): k_ffn_gate_up<Q8_0>
+// went from 80 registers + 32 B spills to 106 registers and none. HIP and the host emulator: the plain bound.
+#if defined(TLM_HIP) || defined(TLM_HOST_EMU)
+#define TLM_LB1(n) __launch_bounds__(n)
+#else
+#define TLM_LB1(n) __launch_bounds__(n, 1)
+#endif
 static __device__ __forceinline__ float k_rsqrt(float x) { return 1.0f / k_sqrt(x); }    // (same on every side)
 static __device__ __forceinline__ float k_sigm(float x) { return 1.0f / (1.0f + k_exp(-x)); }
 static __device__ __forceinline__ float k_silu(float x) { return x / (1.0f + k_exp(-x)); }
@@ -182,6 +189,16 @@ static __device__ __forceinline__ Tabs tabs_setup(uint32_t * smem) {
         t.g = smem;
     }
     return t;
+}
+
+// DeltaNet's convolution state: row r of the convolution state advanced by a (1..kWinMax) accepted tokens
+static __device__ __forceinline__ void gdn_conv_commit_row(float * conv_state, const float * raw, int raw_stride, int kc, int a, int r) {
+    // new state[j] = [state, raw 0..a-1][a + j]; in place, ascending j (a source is never left of its target)
+    float * st = conv_state + (size_t) r * (kc - 1);
+    for (int j = 0; j < kc - 1; ++j) {
+        const int src = a + j;
+        st[j] = src < kc - 1 ? st[src] : raw[(size_t) (src - (kc - 1)) * raw_stride + r];
+    }
 }
 
 } // namespace tlm

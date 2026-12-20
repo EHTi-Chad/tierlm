@@ -7,8 +7,10 @@
 //   wgemv  every format: window widths 1..16, outputs within 1e-5 of the sum of |products| of the double reference;
 //          every column bit-identical across widths
 //   mma    the int8 tile product (gpu.h) against a plain loop: exact
+//   mmh    the f16 tile product (gpu.h, wave 7) on small integers (exact in f32) against a plain loop: exact
 // Last line: PARITY PASS / PARITY FAIL.
 #include "../wgemv.cuh"
+#include "../kcommon.cuh"
 #include "fixtures.h"
 #include "compile_check.cu"
 
@@ -25,6 +27,22 @@ template <typename T> static T * dev(const std::vector<T> & h) {
     CK(cudaMalloc((void **) &d, h.size() * sizeof(T) + 16));
     CK(cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice));
     return d;
+}
+
+// the f16 tile: A, B (16 x 16 halves each, K-contiguous) through shared memory (pitch 24), C stored by tlm_mmh_c_at
+__global__ void k_mmh_check(const uint16_t * a, const uint16_t * b, float * c) {
+#if defined(TLM_HAS_MMA_F16)
+    __shared__ __align__(16) uint16_t sa[16 * 24], sb[16 * 24];
+    for (int i = (int) threadIdx.x; i < 256; i += TLM_WS) { sa[(i / 16) * 24 + i % 16] = a[i]; sb[(i / 16) * 24 + i % 16] = b[i]; }
+    __syncthreads();
+    tlm_mmh_a fa; tlm_mmh_b fb; tlm_mmh_c fc;
+    tlm_mmh_zero(fc);
+    tlm_mmh_load_a(fa, sa, 24);
+    tlm_mmh_load_b(fb, sb, 24);
+    tlm_mmh(fc, fa, fb);
+    tlm_mmh(fc, fa, fb);                                    // twice: accumulates
+    for (int i = 0; i < TLM_MMH_C_N; ++i) { int r, cc; tlm_mmh_c_at(i, r, cc); c[r * 16 + cc] = tlm_mmh_c_get(fc, i); }
+#endif
 }
 
 int main(int argc, char ** argv) {
@@ -60,6 +78,30 @@ int main(int argc, char ** argv) {
                 if (r != c[m * 16 + n]) ++bad;
             }
         std::printf("mma int8 16x16x32: %s (%d wrong)\n", bad ? "FAIL" : "pass", bad);
+        fails += bad != 0;
+    }
+
+    // mmh
+    {
+        std::vector<uint16_t> a(256), b(256);
+        std::vector<float> af(256), bf(256), c(256, -1.0f);
+        for (int i = 0; i < 256; ++i) {
+            af[i] = (float) ((i * 37 + 11) % 17 - 8); bf[i] = (float) ((i * 53 + 5) % 15 - 7);
+            a[i] = f2h_bits(af[i]); b[i] = f2h_bits(bf[i]);
+        }
+        uint16_t * da = dev(a), * db = dev(b);
+        float * dc = dev(c);
+        k_mmh_check<<<1, TLM_WS, 0, s>>>(da, db, dc);
+        CK(cudaStreamSynchronize(s));
+        CK(cudaMemcpy(c.data(), dc, 256 * 4, cudaMemcpyDeviceToHost));
+        int bad = 0;
+        for (int m = 0; m < 16; ++m)
+            for (int n = 0; n < 16; ++n) {
+                float r = 0;
+                for (int k = 0; k < 16; ++k) r += af[m * 16 + k] * bf[n * 16 + k];
+                if (2 * r != c[m * 16 + n]) ++bad;
+            }
+        std::printf("mma f16 16x16x16: %s (%d wrong)\n", bad ? "FAIL" : "pass", bad);
         fails += bad != 0;
     }
 

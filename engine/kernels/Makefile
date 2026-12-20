@@ -29,16 +29,35 @@ B        ?= build
 FIX      ?= $(B)/fixtures
 CXXFLAGS ?= -O2 -std=c++17 -ffp-contract=off -Wall -Wextra -Wno-unknown-pragmas
 HDRS     := ../quant.h ../wdot.cuh ../gpu.h iq_grids.h wgemv.cuh tests/fixtures.h
-W3HDRS   := kemu.h kcommon.cuh wgemv_epi.cuh router.cuh hc.cuh experts.cuh attn.cuh gdn.cuh glue.h
-CC_SRCS  := tests/compile_check.cu tests/compile_check_w3.cu tests/compile_check_t.cu
+W3HDRS   := kemu.h kcommon.cuh wgemv_epi.cuh router.cuh hc.cuh experts.cuh attn.cuh gdn.cuh glue.h step.cuh ffn.cuh ple.cuh
+CC_SRCS  := tests/compile_check.cu tests/compile_check_w3.cu tests/compile_check_t.cu tests/compile_check_gaps.cu
 REFEREE  ?= ../../rebuild/referee/parity
 
-.PHONY: test check-cuda check-nvcc check-hip check-hipcc check-rocm gpu-test referee grids regs clean
+.PHONY: test test-gaps golden-check check-cuda check-nvcc check-hip check-hipcc check-rocm gpu-test referee grids regs clean
 
 test: $(B)/parity_types $(B)/wgemv_emu $(B)/kernels_emu $(FIX)/manifest.txt
 	$(B)/parity_types $(FIX)
 	$(B)/wgemv_emu $(FIX)
 	$(B)/kernels_emu $(FIX) $(if $(QUICK),--quick)
+
+# wave 7: the kernel-gap kernels (gaps_emu), and the bit-identity guard for the kernels wave 7 extended (golden_emu built
+# against GOLDEN_OLD, a copy of the engine/ tree before the change, and against this tree: the listings must be equal)
+test-gaps: $(B)/gaps_emu $(FIX)/manifest.txt
+	$(B)/gaps_emu $(FIX) $(if $(QUICK),--quick)
+
+$(B)/gaps_emu: tests/gaps_emu.cpp $(HDRS) $(W3HDRS)
+	@mkdir -p $(B)
+	$(CXX) $(CXXFLAGS) -Wno-missing-field-initializers -I.. -I../include $< -o $@
+
+GOLDEN_OLD ?=
+golden-check: tests/golden_emu.cpp $(HDRS) $(W3HDRS) $(FIX)/manifest.txt
+	@mkdir -p $(B)
+	$(CXX) $(CXXFLAGS) -Wno-missing-field-initializers -I.. -I../include $< -o $(B)/golden_new
+	cp tests/golden_emu.cpp $(GOLDEN_OLD)/kernels/tests/golden_emu_w7.cpp
+	$(CXX) $(CXXFLAGS) -w -I$(GOLDEN_OLD) -I$(GOLDEN_OLD)/include $(GOLDEN_OLD)/kernels/tests/golden_emu_w7.cpp -o $(B)/golden_old
+	$(B)/golden_old $(FIX) > $(B)/golden_old.txt
+	$(B)/golden_new $(FIX) > $(B)/golden_new.txt
+	diff $(B)/golden_old.txt $(B)/golden_new.txt && echo "golden-check: $$(wc -l < $(B)/golden_new.txt) outputs bit-identical"
 
 $(B)/kernels_emu: tests/kernels_emu.cpp $(HDRS) $(W3HDRS)
 	@mkdir -p $(B)
