@@ -15,6 +15,17 @@
 //   tierlm-logits model.gguf --gen-spec N id [id ...] the same with speculative decoding (MTP draft block). With
 //       TIERLM_DRAFT_SCRIPT=t1,t2,... the guesses come from that list (the expected continuation) instead, with every
 //       TIERLM_DRAFT_CORRUPT-th one changed, so that both accepted and rejected guesses are exercised.
+// Referee switches (rebuild/referee; none of them changes anything when unset):
+//   TIERLM_CTX=N          reserve a context of N tokens (at least what the run needs), as a server started with -c N
+//   TIERLM_TIMING=1       "time: ..." lines on stderr (steady clock): load, prompt, reply / steps, in seconds
+//   TIERLM_TEXT_SPECIAL=1 with TIERLM_TEXT: control tokens in the text (<|im_start|> ...) are read as control tokens
+//   TIERLM_IDS_ONLY=1     with TIERLM_TEXT: print the ids (one line) and stop, without loading the weights
+//   TIERLM_LOOKUP_MIN=M   prompt lookup's shortest match (default 2; tierlm-server uses 3)
+//   TIERLM_SAMPLE_TOPP=P  with TIERLM_SAMPLE_RUNS: after the TOPK cut, keep the likeliest tokens up to probability P
+//   TIERLM_SAMPLE_SPEC=1  with TIERLM_SAMPLE_RUNS and --gen-spec: the same guessing settings as a greedy --gen-spec
+//                         (TIERLM_LOOKUP, TIERLM_LOOKUP_MIN), and its stats line with lookup
+//   TIERLM_STEP_MARK=1    with --step: "step-pos T" on stderr before each position's step (to tell traces apart)
+//   TIERLM_SHOW_HOMES=1   "home ..." lines: where each layer's weights and context memory were placed, exact bytes
 #include "model.h"
 #include "speculate.h"
 #include "tokenizer.h"
@@ -31,12 +42,20 @@
 #include <cstring>
 #include <random>
 #include <thread>
+#include <chrono>
 #include "ggml-backend.h"
 #include "backends.h"
 
 using namespace tierlm;
 
+namespace {
+using clk = std::chrono::steady_clock;
+double secs(clk::time_point a, clk::time_point b) { return std::chrono::duration<double>(b - a).count(); }
+const bool timing = std::getenv("TIERLM_TIMING") != nullptr;
+}
+
 int main(int argc, char** argv) {
+    const auto t_start = clk::now();
     if (argc < 3) { std::fprintf(stderr, "usage: %s model.gguf [--step] id [id ...]\n", argv[0]); return 1; }
     try {
         bool step = !std::strcmp(argv[2], "--step");
@@ -62,8 +81,13 @@ int main(int argc, char** argv) {
             std::ifstream f(tf, std::ios::binary);
             if (!f) throw std::runtime_error(std::string("can't open ") + tf);
             std::stringstream ss; ss << f.rdbuf();
-            ids = Tokenizer::from_gguf(argv[1]).encode(ss.str());
+            ids = Tokenizer::from_gguf(argv[1]).encode(ss.str(), std::getenv("TIERLM_TEXT_SPECIAL") != nullptr);
             std::fprintf(stderr, "TIERLM_TEXT: %zu tokens\n", ids.size());
+            if (std::getenv("TIERLM_IDS_ONLY")) {
+                for (size_t i = 0; i < ids.size(); ++i) std::printf(i ? " %d" : "%d", ids[i]);
+                std::printf("\n");
+                return 0;
+            }
         }
         // Test hooks: TIERLM_RPC=host:port adds an RPC device (seen as a GPU); TIERLM_VRAM_MB limits the VRAM
         // the tier loader may use, forcing a model to be split between the device and RAM.
@@ -80,6 +104,11 @@ int main(int argc, char** argv) {
         o.dflash = gen_spec;                                               // (a DFlash drafter: TIERLM_DFLASH=folder, or one beside the model)
         o.max_ctx = std::max<int>(o.max_ctx, (int)ids.size() + n_gen + 16);
         if (par) { o.parallel = par + 1; o.max_ctx = std::max<int>(o.max_ctx, (int)ids.size() * par + 64); }
+        if (const char* cv = std::getenv("TIERLM_CTX")) {                  // the context a server would reserve
+            const int want = std::atoi(cv);
+            if (want < o.max_ctx) std::fprintf(stderr, "TIERLM_CTX=%d is less than this run needs: %d\n", want, o.max_ctx);
+            o.max_ctx = std::max(o.max_ctx, want);
+        }
         // TIERLM_HOT=1 (tests): the busiest experts in VRAM, as the app's "Keep the busiest experts in VRAM", from a
         // made-up usage (lower-numbered experts busier, a different order in each layer); =live: live hot experts
         if (const char* hv = std::getenv("TIERLM_HOT")) {
@@ -102,6 +131,8 @@ int main(int argc, char** argv) {
         }
         if (!fid.empty()) o.kv_type = fid;
         auto m = Model::load(argv[1], o);
+        if (timing) std::fprintf(stderr, "time: load %.6f s\n", secs(t_start, clk::now()));
+        if (std::getenv("TIERLM_CTX")) std::fprintf(stderr, "context: %d tokens\n", m->max_ctx());
         if (!fid.empty()) {
             const int nt = (int)std::max(1u, std::thread::hardware_concurrency());
             const FidelityResult f = fidelity_check(*m, ids, nt, "f16", fid, fid, m->max_ctx());
@@ -129,6 +160,21 @@ int main(int argc, char** argv) {
                 for (const auto& gp : p.gpus)
                     std::fprintf(stderr, "  %s: %.2f MiB weights, %d layers' KV\n", gp.name.c_str(), gp.weights / 1048576.0, gp.layers);
         }
+        if (std::getenv("TIERLM_SHOW_HOMES")) {                           // exact, so two builds' placements can be compared
+            const auto& p = m->placement();
+            std::fprintf(stderr, "home weights: vram %llu ram %llu pinned %llu ssd %llu bytes, mode %s\n", (unsigned long long)p.gpu_weights,
+                         (unsigned long long)p.cpu_weights, (unsigned long long)p.pinned_weights, (unsigned long long)p.ssd_weights, p.mode.c_str());
+            std::fprintf(stderr, "home layers: %d, attention in vram %d, ffn in vram %d, kv in vram %d, ssd %d, cold-mapped %d, repacked %d\n",
+                         p.layers, p.attn_gpu, p.ffn_gpu, p.kv_gpu_layers, p.ssd_layers, p.cold_mapped_layers, p.repacked);
+            for (size_t l = 0; l < p.ffn_vram.size(); ++l) {
+                const size_t hot = l < p.hot.size() ? p.hot[l].size() : 0;
+                std::fprintf(stderr, "home layer %zu: ffn %s, hot experts %zu\n", l, p.ffn_vram[l] ? "vram" : hot ? "split" : "ram", hot);
+            }
+            for (const auto& gp : p.gpus)
+                std::fprintf(stderr, "home gpu %s: weights %llu kv %llu bytes, %d layers\n", gp.name.c_str(), (unsigned long long)gp.weights,
+                             (unsigned long long)gp.kv, gp.layers);
+            std::fprintf(stderr, "home context: %d tokens, kv %s, %llu bytes\n", m->max_ctx(), m->kv_type(), (unsigned long long)m->kv_bytes());
+        }
         const int nt = std::getenv("TIERLM_THREADS") ? std::atoi(std::getenv("TIERLM_THREADS")) : std::max(1, (int)std::thread::hardware_concurrency() / 2);
 
         // TIERLM_ROUTING_CHECK=1 (tests): the routing of the tokens given, and the later passes' picks of layers run
@@ -149,6 +195,8 @@ int main(int argc, char** argv) {
             const int R = std::atoi(std::getenv("TIERLM_SAMPLE_RUNS")), V = m->hparams().n_vocab;
             const float T = std::getenv("TIERLM_SAMPLE_TEMP") ? (float)std::atof(std::getenv("TIERLM_SAMPLE_TEMP")) : 1.0f;
             const int K = std::getenv("TIERLM_SAMPLE_TOPK") ? std::atoi(std::getenv("TIERLM_SAMPLE_TOPK")) : 4;
+            const float P = std::getenv("TIERLM_SAMPLE_TOPP") ? (float)std::atof(std::getenv("TIERLM_SAMPLE_TOPP")) : 1.0f;
+            const bool like_greedy = gen_spec && std::getenv("TIERLM_SAMPLE_SPEC") != nullptr;
             std::mt19937 rng((gen_spec ? 12345u : 777u) + (std::getenv("TIERLM_SAMPLE_SEED") ? 7919u * (unsigned)std::atoi(std::getenv("TIERLM_SAMPLE_SEED")) : 0u));
             auto dist = [&](const float* row, const std::vector<int32_t>&) {
                 std::vector<int32_t> idx(V);
@@ -158,6 +206,14 @@ int main(int argc, char** argv) {
                 double sum = 0;
                 for (int i = 0; i < K; ++i) sum += std::exp((row[idx[i]] - row[idx[0]]) / T);
                 for (int i = 0; i < K; ++i) out.push_back({idx[i], (float)(std::exp((row[idx[i]] - row[idx[0]]) / T) / sum)});
+                if (P < 1.0f) {                                            // top-p after top-k (the likeliest first)
+                    double cum = 0, kept = 0;
+                    size_t n = 0;
+                    while (n < out.size() && cum < P) cum += out[n++].second;
+                    out.resize(std::max<size_t>(1, n));
+                    for (const auto& e : out) kept += e.second;
+                    for (auto& e : out) e.second = (float)(e.second / kept);
+                }
                 return out;
             };
             auto draw = [&](const std::vector<std::pair<int32_t, float>>& w) {
@@ -170,17 +226,25 @@ int main(int argc, char** argv) {
             // (one speculator for all the runs, as a server keeps one for all its replies: what it learns carries over)
             Speculator sp(*m, std::getenv("TIERLM_DRAFT_N") ? std::atoi(std::getenv("TIERLM_DRAFT_N")) : 3);
             if (const char* ad = std::getenv("TIERLM_DRAFT_ADAPT")) sp.set_adaptive(std::atoi(ad) != 0);
+            if (const char* lk = std::getenv("TIERLM_LOOKUP"); lk && like_greedy)
+                sp.set_lookup(std::atoi(lk), std::getenv("TIERLM_LOOKUP_MIN") ? std::atoi(std::getenv("TIERLM_LOOKUP_MIN")) : 2);
+            int look_ok = 0, looked = 0;
+            double t_prompt = 0, t_reply = 0;
             for (int run = 0; run < R; ++run) {
                 m->reset();
                 std::vector<int32_t> out;
+                const auto t0 = clk::now();
+                auto t1 = t0;
                 if (gen) {
                     lg = m->eval(ids, nt);
+                    t1 = clk::now();
                     while ((int)out.size() < n_gen) { out.push_back(draw(dist(lg.data(), {}))); lg = m->eval({out.back()}, nt); }
                 } else {
                     sp.set_state(Speculator::State());
                     sp.reset_stats();
                     sp.set_sampling(dist, &rng);
                     lg = sp.prompt(ids, nt);
+                    t1 = clk::now();
                     int32_t x = draw(dist(lg.data(), {}));
                     out.push_back(x);
                     while ((int)out.size() < n_gen) {
@@ -191,24 +255,39 @@ int main(int argc, char** argv) {
                     }
                     out.resize(n_gen);
                     steps += sp.stats().steps; drafted += sp.stats().drafted; accepted += sp.stats().accepted;
+                    look_ok += sp.stats().look_ok; looked += sp.stats().looked;
                 }
+                t_prompt += secs(t0, t1);
+                t_reply += secs(t1, clk::now());
                 for (size_t i = 0; i < out.size(); ++i) std::printf(i ? ",%d" : "%d", out[i]);
                 std::printf("\n");
             }
-            if (gen_spec) std::fprintf(stderr, "steps %d, drafted %d, accepted %d\n", steps, drafted, accepted);
+            if (timing) {
+                std::fprintf(stderr, "time: prompt %d tokens %.6f s\n", (int)ids.size() * R, t_prompt);
+                std::fprintf(stderr, "time: reply %d tokens %.6f s\n", n_gen * R, t_reply);
+            }
+            if (gen_spec && like_greedy) std::fprintf(stderr, "steps %d, drafted %d, accepted %d, lookup %d/%d\n", steps, drafted, accepted, look_ok, looked);
+            else if (gen_spec) std::fprintf(stderr, "steps %d, drafted %d, accepted %d\n", steps, drafted, accepted);
             return 0;
         }
         if (gen || gen_spec) {
             auto argmax = [](const float* v, int n) { return (int32_t)(std::max_element(v, v + n) - v); };
             const int V = m->hparams().n_vocab;
             std::vector<int32_t> out;
+            auto t0 = clk::now(), t1 = t0;
             if (gen) {
                 lg = m->eval(ids, nt);
+                t1 = clk::now();
                 while ((int)out.size() < n_gen) { out.push_back(argmax(lg.data(), V)); lg = m->eval({out.back()}, nt); }
+                if (timing) {
+                    std::fprintf(stderr, "time: prompt %zu tokens %.6f s\n", ids.size(), secs(t0, t1));
+                    std::fprintf(stderr, "time: reply %d tokens %.6f s\n", n_gen, secs(t1, clk::now()));
+                }
             } else {
                 Speculator sp(*m, std::getenv("TIERLM_DRAFT_N") ? std::atoi(std::getenv("TIERLM_DRAFT_N")) : 3);
                 if (const char* ad = std::getenv("TIERLM_DRAFT_ADAPT")) sp.set_adaptive(std::atoi(ad) != 0);
-                if (const char* lk = std::getenv("TIERLM_LOOKUP")) sp.set_lookup(std::atoi(lk), 2);
+                if (const char* lk = std::getenv("TIERLM_LOOKUP"))
+                    sp.set_lookup(std::atoi(lk), std::getenv("TIERLM_LOOKUP_MIN") ? std::atoi(std::getenv("TIERLM_LOOKUP_MIN")) : 2);
                 if (std::getenv("TIERLM_SELF_DRAFT")) {                   // guesses from the VRAM experts only
                     sp.set_self_draft(true);
                     std::fprintf(stderr, "self draft: %s\n", sp.self_draft_ok() ? "on" : "not possible here");
@@ -228,7 +307,9 @@ int main(int argc, char** argv) {
                         return d;
                     });
                 }
+                t0 = clk::now();
                 lg = sp.prompt(ids, nt);
+                t1 = clk::now();
                 int32_t x = argmax(lg.data(), V);
                 out.push_back(x);
                 while ((int)out.size() < n_gen) {
@@ -239,6 +320,10 @@ int main(int argc, char** argv) {
                 }
                 out.resize(n_gen);
                 const auto& st = sp.stats();
+                if (timing) {
+                    std::fprintf(stderr, "time: prompt %zu tokens %.6f s\n", ids.size(), secs(t0, t1));
+                    std::fprintf(stderr, "time: reply %d tokens %.6f s\n", n_gen, secs(t1, clk::now()));
+                }
                 std::fprintf(stderr, "steps %d, drafted %d, accepted %d, lookup %d/%d\n", st.steps, st.drafted, st.accepted, st.look_ok, st.looked);
             }
             for (int32_t t : out) std::printf("%d\n", t);
@@ -335,12 +420,18 @@ int main(int argc, char** argv) {
                 }
                 std::fprintf(stderr, "%s\n", line.c_str());
             }
-        } else if (!step) lg = m->eval(ids, nt);
+        } else if (!step) {
+            const auto t0 = clk::now();
+            lg = m->eval(ids, nt);
+            if (timing) std::fprintf(stderr, "time: prompt %zu tokens %.6f s\n", ids.size(), secs(t0, clk::now()));
+        }
         else if (const char* tk = std::getenv("TIERLM_STEP_TOP")) {
             // TIERLM_STEP_TOP=K (tests, with --step): after each token, its position and the K likeliest next tokens with
             // their log-probabilities, "t id:lp id:lp ...", one line each (to compare two ways of running the model)
             const int K = std::max(1, std::atoi(tk));
+            const bool mark = std::getenv("TIERLM_STEP_MARK") != nullptr;
             for (size_t t = 0; t < ids.size(); ++t) {
+                if (mark) std::fprintf(stderr, "step-pos %zu\n", t);
                 const std::vector<float> l = m->eval({ids[t]}, nt);
                 float mx = l[0];
                 for (float v : l) mx = std::max(mx, v);
@@ -356,7 +447,15 @@ int main(int argc, char** argv) {
             }
             return 0;
         }
-        else for (int32_t id : ids) lg = m->eval({id}, nt);
+        else {
+            const bool mark = std::getenv("TIERLM_STEP_MARK") != nullptr;
+            const auto t0 = clk::now();
+            for (size_t t = 0; t < ids.size(); ++t) {
+                if (mark) std::fprintf(stderr, "step-pos %zu\n", t);
+                lg = m->eval({ids[t]}, nt);
+            }
+            if (timing) std::fprintf(stderr, "time: steps %zu tokens %.6f s\n", ids.size(), secs(t0, clk::now()));
+        }
         if (m->live_hot() && std::getenv("TIERLM_SHOW_PLACEMENT")) {
             const auto& ls = m->live_stats();
             std::fprintf(stderr, "live experts: %lld picks, %lld served from VRAM, %lld swaps\n", ls.picks, ls.hits, ls.swaps);

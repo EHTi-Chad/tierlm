@@ -1,6 +1,9 @@
 """gate-results.md and gate-results.json: one row per yardstick and candidate, accuracy before speed."""
 import json
 import os
+import statistics
+
+from overlap import table as overlap_table
 
 # Yardstick -> (setup, reply mode). Y5-Y8 need other PCs.
 YARDSTICKS = {"Y1": ("nvfp4", "spec"), "Y2": ("nvfp4", "plain"), "Y3": ("q4kxl", "spec"), "Y4": ("q4kxl-16g", "spec")}
@@ -10,6 +13,18 @@ SETUP_TEXT = {"nvfp4": "Qwen4-35B-A3B NVFP4 (NVIDIA)", "q4kxl": "Qwen4-35B-A3B U
 
 def _f(v, fmt="%.1f"):
     return "-" if v is None else fmt % v
+
+
+def guess_stats(md):
+    """From a mode's reps: guesses kept %, tokens a check (1 + accepted/steps, all reps' long runs together), ms a check
+    (median of the reps)."""
+    sp = md.get("spec") or []
+    if not sp:
+        return {}
+    dr, ac, stp = sum(s["drafted"] for s in sp), sum(s["accepted"] for s in sp), sum(s["steps"] for s in sp)
+    ms = [s["ms_per_check"] for s in sp if s.get("ms_per_check")]
+    return {"guesses_kept_pct": 100.0 * ac / dr if dr else None, "tokens_per_check": 1.0 + ac / stp if stp else None,
+            "ms_per_check": statistics.median(ms) if ms else None, "kept": ac, "drafted": dr, "checks": stp}
 
 
 def build_rows(R):
@@ -39,10 +54,14 @@ def build_rows(R):
                 row["spread_prompt_tps"] = pr.get("spread_pct") or 0
                 if row["reply_tps"]:
                     row["ms_per_word"] = 1000.0 / row["reply_tps"]
-                if md.get("spec"):
-                    dr = sum(s["drafted"] for s in md["spec"])
-                    ac = sum(s["accepted"] for s in md["spec"])
-                    row["guesses_kept_pct"] = 100.0 * ac / dr if dr else None
+                row.update(guess_stats(md))
+                row["timer"], row["context"] = md.get("timer"), md.get("context")
+                sm = sp.get("sampled") if mode == "spec" else None
+                if sm and sm.get("median"):
+                    row["sampled_reply_tps"] = sm["median"]
+                    row["sampled"] = guess_stats(sm)
+                    if sm.get("nondeterministic"):
+                        row["sampled_note"] = "the seeded sampled reply differed between reps"
                 r256 = sp.get("run_256k")
                 if r256 and r256.get("ok"):
                     row["run_256k_reply_tps"] = r256["reply_tps"]
@@ -124,19 +143,39 @@ def markdown(R):
         if R["models"]:
             m = next(iter(R["models"].values()))
             L[-2] = L[-2].replace("ids 0-0", "ids %d-%d" % (m.get("short_n", 0) + 1, m.get("long_n", 0)))
-        L += ["| Yardstick | Candidate | Accuracy | Prompt tok/s | Reply tok/s | ms/word | % of Basalt (prompt / reply) | vs baseline (prompt / reply) | Basalt target | 256K run reply tok/s |",
-              "|---|---|---|---|---|---|---|---|---|---|"]
+        L += ["| Yardstick | Candidate | Accuracy | Context | Prompt tok/s | Reply tok/s | ms/word | % of Basalt (prompt / reply) | vs baseline (prompt / reply) | Basalt target | 256K run reply tok/s |",
+              "|---|---|---|---|---|---|---|---|---|---|---|"]
         for r in R["rows"]:
             g = r["gates"]
             tgt = " / ".join(v for k, v in g.items() if k.startswith("target_")) or "n/a"
             vs = "-" if r["candidate"] == "baseline" else "%s / %s" % (_f(r.get("vs_baseline_prompt_tps"), "%+.1f%%"), _f(r.get("vs_baseline_reply_tps"), "%+.1f%%"))
             if any(g.get(k) == "FAIL" for k in ("no_regress_prompt", "no_regress_reply")):
                 vs += " **SLOWER**"
-            L.append("| %s | %s | %s | %s | %s | %s | %s / %s | %s | %s | %s |" % (
-                r["yardstick"], r["candidate"], "PASS" if r["accuracy_pass"] else "**FAIL**",
+            L.append("| %s | %s | %s | %s | %s | %s | %s | %s / %s | %s | %s | %s |" % (
+                r["yardstick"], r["candidate"], "PASS" if r["accuracy_pass"] else "**FAIL**", _f(r.get("context"), "%d"),
                 _f(r["prompt_tps"], "%.0f"), _f(r["reply_tps"]), _f(r["ms_per_word"], "%.2f"),
                 _f(r.get("basalt_pct_prompt"), "%.0f%%"), _f(r.get("basalt_pct_reply"), "%.0f%%"), vs, tgt, _f(r.get("run_256k_reply_tps"))))
         L.append("")
+        gl = [r for r in R["rows"] if r.get("tokens_per_check") is not None or r.get("sampled_reply_tps")]
+        if gl:
+            L += ["### Guessing", "",
+                  "Tokens a check = 1 + accepted / steps (one check = one pass over a token and its guesses); ms a check = the warm "
+                  "checks' time (long run minus short run) / their number. Sampled: seeded, temperature %s, top-k %s, top-p %s, seed %s "
+                  "(Basalt's defaults for this model: temperature 1.0, top-k 20, top-p 0.95), not judged for accuracy or speed." % (
+                      S["sample"]["TIERLM_SAMPLE_TEMP"], S["sample"]["TIERLM_SAMPLE_TOPK"], S["sample"]["TIERLM_SAMPLE_TOPP"],
+                      S["sample"]["TIERLM_SAMPLE_SEED"]) if S.get("sample") else "", "",
+                  "| Yardstick | Candidate | Reply | tok/s | Tokens a check | ms a check | Guesses kept | Timer |", "|---|---|---|---|---|---|---|---|"]
+            for r in gl:
+                if r.get("tokens_per_check") is not None:
+                    L.append("| %s | %s | greedy | %s | %s | %s | %s | %s |" % (r["yardstick"], r["candidate"], _f(r["reply_tps"]),
+                             _f(r.get("tokens_per_check"), "%.2f"), _f(r.get("ms_per_check"), "%.3f"), _f(r.get("guesses_kept_pct"), "%.0f%%"),
+                             r.get("timer") or "-"))
+                if r.get("sampled_reply_tps"):
+                    g = r.get("sampled") or {}
+                    L.append("| %s | %s | sampled | %s | %s | %s | %s | %s |" % (r["yardstick"], r["candidate"], _f(r["sampled_reply_tps"]),
+                             _f(g.get("tokens_per_check"), "%.2f"), _f(g.get("ms_per_check"), "%.3f"), _f(g.get("guesses_kept_pct"), "%.0f%%"),
+                             r.get("sampled_note") or ""))
+            L.append("")
         L += ["Basalt's figures (PLAN.md): Y1 prompt %.0f tok/s, Y1 reply %.0f tok/s, Y2 reply %.0f tok/s (published, to be re-measured). "
               "Targets: Y1 reply over %.0f tok/s; elsewhere 75%% of Basalt; under 50%% = stop and rethink. Basalt's Y1 used its own NVFP4 "
               "pack; tierlm's uses NVIDIA's NVFP4 GGUF." % (
@@ -145,16 +184,30 @@ def markdown(R):
         L += ["## Accuracy", "",
               "Tolerances: near tie < %(tie_eps)g nats; mean log-prob change <= %(mean_dlp)g, largest <= %(max_dlp)g nats; "
               "prompt-path KL <= %(kl_max)g nats; trace RMS within %(trace_rms_rel)g." % S["tolerances"], "",
-              "| Setup | Candidate | Reply ids | Steps: flips / mean / max change (nats) | Prompt KL | Trace worst | From the CPU reference: mean change / KL | Result |",
-              "|---|---|---|---|---|---|---|---|"]
+              "Check L (engine against ggml's graph per layer, decode steps): each vector within %g (max |difference| / max |ggml|), "
+              "cosine >= %g for whole vectors, final-logit KL <= %g." % (S["tolerances"].get("layer_rel", 0.03), S["tolerances"].get("layer_cos", 0.999),
+                                                                        S["tolerances"]["kl_max"]), "",
+              "| Setup | Candidate | Reply ids | Steps: flips / mean / max change (nats) | Prompt KL | Trace worst | Check L | From the CPU reference: mean change / KL | Result |",
+              "|---|---|---|---|---|---|---|---|---|"]
         for sname, d in R["accuracy"].items():
             for cn, a in d.items():
                 g, s, fl, t = a.get("gen", {}), a.get("steptop", {}), a.get("final", {}), a.get("trace", {})
                 vc = a.get("vs_cpu") or {}
-                L.append("| %s | %s | %s | %s / %s / %s | %s | %s | %s | %s |" % (
+                ly = a.get("layers")
+                if not ly:
+                    lys = "-"
+                elif ly.get("skipped"):
+                    lys = "skipped: " + ly["why"]
+                else:
+                    w = ly.get("worst") or {}
+                    lys = "%s, worst %s %.2f%% at %s; KL %s" % ("PASS" if ly["pass"] else "**FAIL**", w.get("name", "-"), 100 * w.get("rel", 0),
+                                                              w.get("pos", "-"), _f(ly.get("kl"), "%.1e")) + \
+                        ("" if ly["pass"] else ": " + ly["why"]) + " (%s)" % ly.get("level", "")
+                L.append("| %s | %s | %s | %s / %s / %s | %s | %s | %s | %s | %s |" % (
                     sname, cn + (" (2nd capture)" if a.get("from_capture") else ""), g.get("why", "-"), s.get("flips", "-"),
                     _f(s.get("mean_dlp"), "%.4f"), _f(s.get("max_dlp"), "%.4f"), _f(fl.get("kl"), "%.2e"),
                     "-" if t.get("skipped") or "worst_rms_rel" not in t else ("%.2f%%" % (100 * t["worst_rms_rel"]) + (" (%s)" % t["worst"] if t.get("worst") else "")),
+                    lys,
                     "%s / %s" % (_f(vc.get("mean_dlp"), "%.4f"), _f(vc.get("kl"), "%.2e")) if vc else "-",
                     ("PASS" + (": " + a["why"] if "CPU" in a.get("why", "") else "")) if a["pass"] else "**FAIL**: " + a.get("why", "")))
         L.append("")
@@ -166,6 +219,21 @@ def markdown(R):
                 _f(fl.get("steptop", {}).get("mean_dlp"), "%.4f"), _f(fl.get("steptop", {}).get("max_dlp"), "%.4f"),
                 _f(fl.get("final", {}).get("kl"), "%.2e")))
         L.append("")
+    stl = [(sn, cn, a["structure"]) for sn, d in R["accuracy"].items() for cn, a in d.items() if a.get("structure")]
+    if stl:
+        L += ["## Placement (P) and graphs (G) against the baseline", "",
+              "P: placement report and every layer's home, exact bytes. G: the graphs recorded (TIERLM_GRAPH_HASH). Judged only for a "
+              "candidate that declares them (candidates.txt, \"expect: P G\").", "",
+              "| Setup | Candidate | P | G | Declared | Load s | Context | Result |", "|---|---|---|---|---|---|---|---|"]
+        for sn, cn, x in stl:
+            L.append("| %s | %s | %s | %s | %s | %s | %s | %s |" % (sn, cn, x["P"]["state"] + (": " + " ".join(x["P"].get("diff", [])[:2]) if x["P"].get("diff") else ""),
+                     x["G"]["state"], " ".join(x.get("expect", [])) or "-", _f(x.get("load_s"), "%.1f"), _f(x.get("context"), "%d"),
+                     "PASS" if x["pass"] else "**FAIL**: " + x["why"]))
+        L.append("")
+    if R.get("overlap"):
+        L += ["## Expert overlap over the Y1 reply (baseline, greedy)", ""]
+        for sn, ov in R["overlap"].items():
+            L += ["%s: %s reply tokens." % (sn, ov.get("tokens", 0)), ""] + overlap_table(ov) + [""]
     if R["speed"]:
         L += ["## Speed detail", "", "| Setup | Candidate | What | Median | Reps | Spread | Notes |", "|---|---|---|---|---|---|---|"]
         for sname, d in R["speed"].items():
@@ -178,9 +246,11 @@ def markdown(R):
                     reps = ", ".join(_f(x) for x in m.get("rates", []))
                     extra = []
                     if m.get("spec"):
-                        dr = sum(s["drafted"] for s in m["spec"])
-                        ac = sum(s["accepted"] for s in m["spec"])
-                        extra.append("guesses kept %d/%d" % (ac, dr))
+                        g = guess_stats(m)
+                        extra.append("guesses kept %d/%d, %.2f tokens a check, %s ms a check" % (g["kept"], g["drafted"], g["tokens_per_check"] or 0,
+                                                                                             _f(g.get("ms_per_check"), "%.3f")))
+                    if m.get("timer"):
+                        extra.append("timer: " + m["timer"])
                     if m.get("ids_check") and not m["ids_check"]["pass"]:
                         extra.append("ids: " + m["ids_check"]["why"])
                     extra += sorted(set(m.get("notes", [])))[:2]
@@ -204,7 +274,7 @@ def markdown(R):
     for k, m in R["models"].items():
         L.append("- Model %s: %s (%.2f GB, arch %s); Y1 prompt %d tokens (%d control); prompt text %d tokens%s" % (
             k, m["path"], m["sig"]["bytes"] / 1e9, m.get("arch"), m["y1_tokens"], m["y1_control_tokens"], m["long_n"],
-            "; " + m["found"] if m.get("found") else ""))
+            "; " + m["found"] if m.get("found") else "") + ("; tokenized by " + m["tokenized_by"] if m.get("tokenized_by") else ""))
     for sname, st in R["setups"].items():
         L.append("- Setup %s: %s; settings %s; guessing settings %s" % (
             sname, SETUP_TEXT.get(sname, sname) + (" %d MB" % st["vram_mb"] if st["vram_mb"] else ""),
@@ -233,8 +303,10 @@ def markdown(R):
           "reference captured once from the baseline (README, \"Accuracy\"). A candidate that fails gets no speed figures." % S["top_k"],
           "- Speed comes from tierlm-logits (the Y1 prompt through Qwen4's chat template as tierlm-server builds it, ids from tierlm's own tokenizer), "
           "timed from the line it prints after loading to the end of the reply: long run minus short run, so loading and the first steps never count.",
-          "- Context: tierlm-logits sizes its context to the prompt and reply (it has no context option), so the 256K setting is only in the "
-          "tierlm-run column (plain replies, no chat template: tierlm-run doesn't parse control tokens).",
+          "- Context: every GPU run reserves the yardstick's context (TIERLM_CTX=%s; the 'Context' column is what the model reported). "
+          "The CPU reference is sized to its run. %s" % (S.get("ctx"), "The tierlm-run column is an extra cross-check (plain replies, no chat template)."
+                                                          if S.get("run_256k") else ""),
+          "- Times: tierlm-logits's own steady clock (TIERLM_TIMING) where the build prints it, else when its lines arrive ('timer' in the speed detail).",
           "- Guessing (Y1, Y3, Y4): tierlm-logits --gen-spec with %s, which approximates tierlm-server's defaults (2 guesses for MoE, adaptive up "
-          "to 8, prompt lookup); the server's lookup needs 3 matching tokens where tierlm-logits takes 2." % " ".join("%s=%s" % kv for kv in S["spec_env"].items()), ""]
+          "to 8, prompt lookup with 3 matching tokens as the server)." % " ".join("%s=%s" % kv for kv in S["spec_env"].items()), ""]
     return "\n".join(L) + "\n"

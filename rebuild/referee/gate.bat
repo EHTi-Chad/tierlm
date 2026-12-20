@@ -65,8 +65,14 @@ rem ----------------------------------------------------------------------------
 
 set "PAUSE_AT_END=yes"
 if /i "%~1"=="nopause" set "PAUSE_AT_END=no"
-if /i "%SRC%"=="C:\tierlm" goto bad_src
-if /i "%REFEREE_HOME%"=="C:\tierlm" goto bad_src
+rem  The folders are made absolute and tidied first (/ to \, .. resolved, trailing \ dropped), then none of the folders
+rem  this script writes to may be C:\tierlm or inside it, however it was typed.
+call :norm SRC "%SRC%"
+call :norm REFEREE_HOME "%REFEREE_HOME%"
+call :norm CANDIDATES_FILE "%CANDIDATES_FILE%"
+call :running_copy "%SRC%" || goto bad_src
+call :running_copy "%REFEREE_HOME%" || goto bad_src
+call :running_copy "%CANDIDATES_FILE%" || goto bad_src
 if not exist "%REFEREE_HOME%\results" mkdir "%REFEREE_HOME%\results"
 for /f "usebackq delims=" %%t in (`powershell -NoProfile -Command "Get-Date -Format yyyy-MM-dd_HHmmss"`) do set "STAMP=%%t"
 if not defined STAMP set "STAMP=run"
@@ -164,7 +170,10 @@ call :say gate.py finished with code %RC%. Results: %REFEREE_HOME%\results\lates
 goto end
 
 :bad_src
-echo SRC and REFEREE_HOME must not be C:\tierlm (the copy you run). Change them at the top of this file.
+echo SRC, REFEREE_HOME and CANDIDATES_FILE must not be C:\tierlm or inside it (the copy you run). Change them at the top of this file.
+echo   SRC=%SRC%
+echo   REFEREE_HOME=%REFEREE_HOME%
+echo   CANDIDATES_FILE=%CANDIDATES_FILE%
 set "RC=1" & goto end
 :no_python
 call :say STOP: no Python found. Set PY at the top of this file.
@@ -197,6 +206,31 @@ set "RC=1" & goto end
 :say
 echo %*
 >>"%LOG%" echo %*
+exit /b 0
+
+:norm
+rem  %1: a variable to set; %2: a path. Sets it to the full path: / turned to \, a \\?\ prefix dropped, .. and repeated \
+rem  resolved by Windows, no trailing \ (except after a drive letter).
+set "N_P=%~2"
+if not defined N_P exit /b 0
+set "N_P=%N_P:/=\%"
+if "%N_P:~0,4%"=="\\?\" set "N_P=%N_P:~4%"
+for %%I in ("%N_P%") do set "N_P=%%~fI"
+:norm_strip
+if "%N_P:~-1%"=="\" (
+    if not "%N_P:~-2%"==":\" (
+        set "N_P=%N_P:~0,-1%"
+        goto norm_strip
+    )
+)
+set "%~1=%N_P%"
+exit /b 0
+
+:running_copy
+rem  Exit code 1 when %1 (already tidied by :norm) is C:\tierlm or a folder or file inside it.
+set "G_P=%~1"
+if /i "%G_P%"=="C:\tierlm" exit /b 1
+if /i "%G_P:~0,10%"=="C:\tierlm\" exit /b 1
 exit /b 0
 
 :end

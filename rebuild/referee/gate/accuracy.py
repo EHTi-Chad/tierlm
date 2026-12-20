@@ -18,6 +18,7 @@ A candidate passes when (tolerances in TOL, settable from gate.bat):
            token's log-prob differs by at most mean_dlp on average and max_dlp at worst
   final    KL(reference || candidate) over the whole vocabulary <= kl_max, same top token (unless a near tie)
   trace    each traced result's RMS within trace_rms_rel (relative) of the reference's, when both have a trace
+           (the prompt path through ggml's graph; check L, in layers.py, compares the token engine on decode steps)
 Speculative replies (Y1, Y3, Y4) are greedy too: the timed runs' ids are checked against the candidate's own `gen` by
 the same tie rule (guessing must not change the reply).
 
@@ -39,6 +40,8 @@ TOL = {
     "max_dlp": 0.50,       # nats: the largest such change anywhere
     "kl_max": 0.005,       # nats: KL(reference || candidate) of the prompt path's last logits
     "trace_rms_rel": 0.05, # relative: a traced per-layer result's RMS
+    "layer_rel": 0.03,     # check L: max |engine - ggml| / max |ggml| of one traced vector (or of its first numbers)
+    "layer_cos": 0.999,    # check L: cosine of a whole traced vector against ggml's
     "cpu_margin_rel": 0.25,  # against the CPU reference: further than the baseline by more than 25% ...
     "cpu_margin_dlp": 0.002, # ... plus 0.002 nats (mean change) ...
     "cpu_margin_kl": 0.0002, # ... or plus 0.0002 nats (KL) counts as less accurate
@@ -61,7 +64,7 @@ def run_captures(tools, model, env, y1_ids_path, n_acc, top_k, workdir, tag, wit
     reply, so that every capture compared with the reference has read exactly the same ids."""
     os.makedirs(workdir, exist_ok=True)
     out = {"ok": True, "errors": []}
-    r = tools.call("logits", ["--gen", n_acc, "@" + y1_ids_path], env)
+    r = tools.call("logits", [model, "--gen", n_acc, "@" + y1_ids_path], env)
     gen = parse_ids(r.stdout)
     if r.rc != 0 or len(gen) != n_acc:
         out["ok"] = False
@@ -72,14 +75,14 @@ def run_captures(tools, model, env, y1_ids_path, n_acc, top_k, workdir, tag, wit
     tf = read_ids(y1_ids_path) + out["tf_gen"]
     tf_path = os.path.join(workdir, tag + ".tf_ids.txt")
     write_ids(tf_path, tf)
-    r = tools.call("logits", ["--step", "@" + tf_path], dict(env, TIERLM_STEP_TOP=top_k))
+    r = tools.call("logits", [model, "--step", "@" + tf_path], dict(env, TIERLM_STEP_TOP=top_k))
     st = parse_steptop(r.stdout)
     if r.rc != 0 or len(st) != len(tf):
         out["ok"] = False
         out["errors"].append("--step (TIERLM_STEP_TOP): exit %s, %d rows for %d ids. %s" % (r.rc, len(st), len(tf), r.stderr_text()[-400:]))
         return out
     out["steptop"] = st
-    r = tools.call("logits", ["@" + tf_path], env)
+    r = tools.call("logits", [model, "@" + tf_path], env)
     fl = parse_floats(r.stdout)
     if r.rc != 0 or len(fl) < 2:
         out["ok"] = False
@@ -87,7 +90,7 @@ def run_captures(tools, model, env, y1_ids_path, n_acc, top_k, workdir, tag, wit
         return out
     out["final"] = fl
     if with_trace:
-        r = tools.call("logits", ["@" + y1_ids_path], dict(env, TIERLM_TRACE=1, TIERLM_ENGINE=0))
+        r = tools.call("logits", [model, "@" + y1_ids_path], dict(env, TIERLM_TRACE=1, TIERLM_ENGINE=0))
         out["trace"] = parse_trace([l for _, l in r.stderr])
         if r.rc != 0:
             out["errors"].append("trace run: exit %s (trace left out)" % r.rc)
@@ -254,11 +257,11 @@ def capture_truth(tools, model, env, y1_ids_path, ref, tdir):
     tf_path = os.path.join(tdir, "tf_ids.txt")
     write_ids(tf_path, tf)
     top_k = len(ref["steptop"][0]) if ref["steptop"] else 8
-    r = tools.call("logits", ["--step", "@" + tf_path], dict(env, TIERLM_STEP_TOP=top_k), timeout=4 * 3600)
+    r = tools.call("logits", [model, "--step", "@" + tf_path], dict(env, TIERLM_STEP_TOP=top_k), timeout=4 * 3600)
     st = parse_steptop(r.stdout)
     if r.rc != 0 or len(st) != len(tf):
         return {"ok": False, "errors": ["CPU steps: exit %s, %d rows for %d ids" % (r.rc, len(st), len(tf))]}
-    r = tools.call("logits", ["@" + tf_path], env, timeout=4 * 3600)
+    r = tools.call("logits", [model, "@" + tf_path], env, timeout=4 * 3600)
     fl = parse_floats(r.stdout)
     if r.rc != 0 or len(fl) != len(ref["final"]):
         return {"ok": False, "errors": ["CPU final logits: exit %s, %d numbers" % (r.rc, len(fl))]}

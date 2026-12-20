@@ -1,5 +1,7 @@
 # Candidates the gate measures against the baseline (the current default path, always measured first).
-# One a line:   name | VAR=value VAR2=value | note
+# One a line:   name | VAR=value VAR2=value | note | expect: P G
+# The last field is optional: "expect: P" and/or "G" declares the candidate leaves placement / the recorded graphs
+# exactly as the baseline has them (a refactor); the gate fails it if they differ (TRACE_FORMAT.md).
 # The variables are set for every tierlm run of that candidate. Lines starting with # are left out.
 # Examples from today's switches (src/model.cpp, third_party/ggml); remove the # to measure one:
 # ggml-graph   | TIERLM_ENGINE=0        | replies by ggml's graph instead of tierlm's token engine

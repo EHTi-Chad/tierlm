@@ -7,6 +7,8 @@ Python reader: the formats' definitions, independent of tierlm's code.
 Per format NAME: NAME.bin = int32 "TLMF", type number, rows, cols, then the raw blocks; NAME.f32 = rows x cols floats.
 manifest.txt lists them. Deterministic: the same files every time (seeded by the type number).
 Formats gguf-py has but engine/quant.h doesn't are written too: the parity test lists them as missing.
+Q1_0 and Q2_0 (types 41, 42), which gguf-py 0.19 can't decode, are decoded by ref_decoders.py (written from the formats'
+definitions); gguf-py is used instead for any of them it can decode.
 """
 import os
 import struct
@@ -15,6 +17,9 @@ import sys
 import numpy as np
 from gguf import GGMLQuantizationType as Q, GGML_QUANT_SIZES
 from gguf.quants import dequantize
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ref_decoders  # noqa: E402
 
 ROWS, COLS = 16, 2048
 
@@ -98,6 +103,18 @@ def main():
             print("%-8s %d of the decoded numbers are not finite (kept: the test skips them)" % (name, int(bad.sum())))
         write(out, name, qt.value, raw, ref)
         names.append(name)
+    # Q1_0, Q2_0: from ref_decoders where gguf-py couldn't
+    for name, (tnum, blk, nbytes) in ref_decoders.FORMATS.items():
+        if name in names:
+            continue
+        rng = np.random.default_rng(1000 + tnum)
+        n = ROWS * COLS // blk
+        b = rng.integers(0, 256, (n, nbytes), dtype=np.uint8)
+        b[:, 0:2] = f16_scales(rng, n).view(np.uint8).reshape(n, 2)
+        raw = b.reshape(-1)
+        write(out, name, tnum, raw, ref_decoders.DECODE[name](raw))
+        names.append(name)
+        print("%-8s decoded by ref_decoders.py (gguf-py can't)" % name)
     # F8_E4M3: tierlm's own type number 43 (not a ggml type; Flash-Next's n-gram table), decoded per the format
     rng = np.random.default_rng(1043)
     raw = rng.integers(0, 256, ROWS * COLS, dtype=np.uint8)

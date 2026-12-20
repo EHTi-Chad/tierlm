@@ -72,7 +72,9 @@ branch's whole history). On the PC, `gate.bat`:
   `rebuild` (detached). It stops, changing nothing, if that folder has uncommitted changes.
 - takes `third_party\ggml` from `C:\dev\tierlm`'s own copy (no download when that has the commit), else from GitHub.
 - builds in `C:\dev\tierlm-rebuild\build-gate-cu<CUDA_VER>` (one folder per toolkit, so switching never mixes).
-`C:\tierlm` is never touched; the script refuses to use it.
+`C:\tierlm` is never touched: gate.bat makes SRC, REFEREE_HOME and CANDIDATES_FILE absolute (/ to \, `..` resolved,
+trailing \ dropped) and refuses C:\tierlm or anything inside it; gate.py checks its output folders the same way.
+Not covered: a SUBST drive or junction pointing there.
 
 The gate's own scripts run from the checkout (`C:\dev\tierlm-rebuild\rebuild\referee\gate\`), so a new bundle
 brings a new referee. Only `gate.bat` itself is the copy in `C:\dev\referee` (it holds your settings): if this
@@ -96,7 +98,14 @@ alike.
 |---|---|---|
 | `REPS` / `REPLY_TOKENS` / `N_ACC` | 3 / 1024 / 256 | reps per figure; reply length timed; reply tokens checked for accuracy |
 | `REGRESS_TOL_PCT` | 2 | a candidate is "slower" only beyond this or the reps' spread, whichever is larger |
-| `SPEC_ENV` | `TIERLM_DRAFT_N=2 TIERLM_DRAFT_ADAPT=8 TIERLM_LOOKUP=6` | guessing settings for Y1/Y3 (the server's defaults for a MoE model) |
+| `SPEC_ENV` | `TIERLM_DRAFT_N=2 TIERLM_DRAFT_ADAPT=8 TIERLM_LOOKUP=6 TIERLM_LOOKUP_MIN=3` | guessing settings for Y1/Y3 (the server's defaults for a MoE model, lookup match 3 as the server) |
+| `CTX` (`CTX_NVFP4`, `CTX_Q4KXL`, `CTX_Q4KXL_16G`) | 262144 | context every GPU run of Y1-Y4 reserves (`TIERLM_CTX`); 0 = sized to the run, as before |
+| `LAYERS` / `LAYER_STEPS` | 1 / 64 | check L and the decode steps it traces |
+| `STRUCTURE` | 1 | checks P and G |
+| `SAMPLED` `SAMPLE_TEMP` `SAMPLE_TOPK` `SAMPLE_TOPP` `SAMPLE_SEED` | 1 / 1.0 / 20 / 0.95 / 1 | the seeded sampled Y1 (Basalt's defaults for this model) |
+| `OVERLAP` / `OVERLAP_TOKENS` | 1 / `REPLY_TOKENS` | expert overlap over the baseline's greedy Y1 reply |
+| `ACC_LAYER_REL` `ACC_LAYER_COS` | 0.03 / 0.999 | check L tolerances (TRACE_FORMAT.md) |
+| `RUN_256K` | 0 | also time `tierlm-run -c 262144` (a cross-check; the timed runs reserve 256K themselves now) |
 | `SPEC_ENV_SPLIT` | `TIERLM_LOOKUP=4` | added for Y4 (the server's lookup when experts are split) |
 | `THREADS` | (tierlm's default) | `TIERLM_THREADS` for every run |
 | `CPU_REFERENCE` / `TRACE` | 1 / 1 | the CPU reference; the per-layer trace |
@@ -111,13 +120,24 @@ tierlm-server builds it (`tierlm-chat-check qwen4-prompt`, effort "high", the se
 with tierlm's own tokenizer: split at the control tokens read from the GGUF, the text between them tokenized by
 `tierlm-tok-test` (it prints what it got for each case; see "What the tools can't do yet").
 
-**Speed.** `tierlm-logits` with `TIERLM_SHOW_PLACEMENT=1` prints a line once the model is loaded and placed; that is
+**Speed.** Every timed run reserves the yardstick's context (`TIERLM_CTX`, 256K for Y1-Y4; the results show what the
+model reported) and sets `TIERLM_TIMING=1`: tierlm-logits then prints its own steady-clock `time: prompt/reply ...`
+lines, which the gate uses. With a build that lacks them it falls back to line arrival times, as follows (the results
+say which, "timer"). `tierlm-logits` with `TIERLM_SHOW_PLACEMENT=1` prints a line once the model is loaded and placed; that is
 the start mark, so loading never counts. A guessing reply (`--gen-spec`) ends at its "steps ... accepted" line; a
 plain reply (`--gen`) and a prompt (`--gen 1`) end when the process exits. Each figure is a long run minus a short
 run (reply: 1024 minus 32 tokens; prompt: all ids minus the first 256), so the prompt, the first steps' graph capture
 and freeing the model drop out; the median of the reps is reported with their spread. Greedy throughout (no seed
 needed), fixed reply length (an end-of-reply token doesn't stop it), one untimed warm-up run per setup. The self-test
 recovers the stand-in's true speeds within a few percent despite load times that vary by 0.2 s.
+
+**Guessing figures** (Y1, Y3, Y4): tokens a check (1 + accepted / steps) and ms a check (warm checks: long run minus
+short run, divided by their difference in checks). Beside greedy Y1, a **seeded sampled Y1** at Basalt's defaults for
+this model (temperature 1.0, top-k 20, top-p 0.95; `TIERLM_SAMPLE_*`, same guessing settings): reported, not judged
+(greedy may flatter acceptance). Basalt's 580 was a 16K-token reply; ours is `REPLY_TOKENS` (1,024) long.
+
+**Expert overlap** (`gate\overlap.py`): the baseline's greedy Y1 reply read with `TIERLM_SHOW_ROUTING`; per layer, the
+share of experts a token shares with the next, and the distinct experts a window of 2, 4, 8 tokens reads.
 
 **Accuracy** (`gate\accuracy.py`). Captured once from the baseline and kept in `C:\dev\referee\reference\<setup>`:
 the first 256 greedy reply tokens; the Y1 prompt plus that reply fed one token at a time with the top 8 log-probs at
@@ -132,6 +152,8 @@ floor, shown in the results. A candidate passes when:
 | prompt path | KL(reference ‖ candidate) ≤ 0.005 nats, same top token |
 | trace | each traced result's RMS within 5% |
 | guessing | the timed replies' ids equal the candidate's own plain greedy reply (same tie rule): guessing must not change text |
+| check L (`gate\layers.py`) | on decode steps (`--step`, Y1 prompt + 64 reply tokens) the token engine's per-layer vectors (`TIERLM_ENGINE_TRACE`) match ggml's (`TIERLM_TRACE`, kept with the reference) at the same position: whole vectors within 3% (max difference / max value) and cosine 0.999 where the build writes them, else the trace lines' RMS and first numbers; final logits KL <= 0.005. The first layer out of tolerance is named. Format: TRACE_FORMAT.md |
+| checks P, G (`gate\structure.py`) | placement lines and per-layer homes (`TIERLM_SHOW_HOMES`, exact bytes), and the graphs recorded (`TIERLM_GRAPH_HASH`), equal the baseline's; judged only for a candidate declaring `expect: P G` in candidates.txt |
 
 "Never less accurate" (PLAN rule 6) is judged against a **CPU reference**: the same ids on the CPU with a 32-bit
 context memory. A candidate further from it than the baseline (by more than 25% + 0.002 nats, or KL + 0.0002) fails
@@ -141,23 +163,18 @@ today's build (ggml's CPU path); PLAN drops CPU-only mode from the new engine, s
 delete `reference\*-cpu`. The tolerances are first guesses: after the first run, check them against the baseline's
 floor (they should be at least 3 times it).
 
-## What the tools can't do yet (and what would fix it)
+## What the tools can do now, and what is still missing
 
-The gate uses only tools that exist. These gaps shape it; each fix is small and belongs to whoever owns tools/:
-
-1. **No context option in tierlm-logits**: it sizes the context to the prompt and reply, so the accuracy and timed
-   runs don't reserve 256K. The 256K column comes from `tierlm-run -c 262144`, which has no chat template (it doesn't
-   parse control tokens) and no guessing. Fix: `TIERLM_CTX=N` in tools/logits.cpp.
-2. **No timing in tierlm-logits**: speed comes from when lines arrive. Fix: print "gen: N tokens in S s" (steady
-   clock) to stderr after `--gen` / `--gen-spec`, and the prompt's time.
-3. **TIERLM_TEXT doesn't parse control tokens**, and **tierlm-tok-test has no "print the ids" mode**: hence the
-   splitting and the "wrong answer" trick. Fix: `TIERLM_TEXT_SPECIAL=1` (encode with parse_special) or `tok-test --ids`.
-4. **Guessing differs slightly from the server**: tierlm-logits's prompt lookup takes 2 matching tokens, the
-   server 3. Fix: an env switch for the match length, or the same default.
-5. **The trace exists only on ggml's graph**: `TIERLM_TRACE` turns tierlm's token engine off, so the per-layer check
-   can't see the new engine. Fix: the engine prints the same `trace NAME [shape] sum S rms R | last: ...` lines.
-6. **The current release can't be measured the same way**: `C:\tierlm` ships no tierlm-logits. The baseline is the
-   rebuild branch's default path; a release comparison needs the tools in the release (or the server's API).
+tools/logits.cpp (compartment 0's since wave 2) has, all off unless set: `TIERLM_CTX=N`, `TIERLM_TIMING=1`,
+`TIERLM_TEXT_SPECIAL=1` + `TIERLM_IDS_ONLY=1` (the Y1 ids with Qwen4's control tokens, without loading the weights; the
+gate checks them against its own split-at-control-tokens method), `TIERLM_LOOKUP_MIN`, `TIERLM_SAMPLE_TOPP`,
+`TIERLM_SAMPLE_SPEC`, `TIERLM_STEP_MARK`, `TIERLM_SHOW_HOMES`. No CMake change needed. Still missing (other owners;
+TRACE_FORMAT.md says exactly what to print):
+1. **Whole traced vectors** (`TIERLM_TRACE_DIR` / `TIERLM_TRACE_POS`) in src/model.cpp and the engine: until then check L
+   compares the trace lines only ("summary only"). Neither side prints `final` yet.
+2. **Graph hashes** (`TIERLM_GRAPH_HASH`): G reports "no hook"; a candidate declaring G fails until it exists.
+3. **Per-tensor homes** for P: today's lines are per layer (what `Placement` exposes); the new engine should print one per tensor.
+4. **The current release** (`C:\tierlm`) ships no tierlm-logits: the baseline is the rebuild branch's default path.
 
 ## Kernel parity
 
@@ -166,8 +183,8 @@ The gate uses only tools that exist. These gaps shape it; each fix is small and 
 python parity/gen_fixtures.py fixtures && g++ -std=c++17 -O2 -I../../engine parity/parity_cpu.cpp -o parity_cpu && ./parity_cpu fixtures
 ```
 (or `cmake -S parity -B build-parity && cmake --build build-parity && ctest --test-dir build-parity`). Here: 18
-formats bit for bit, dots within 4e-8, 9 formats (IQ1/IQ2/IQ3, TQ) missing from engine/quant.h, three planted bugs
-caught. `gate.bat` builds and runs the CPU and GPU versions when `PARITY=1`.
+formats bit for bit, dots within 4e-8, 11 formats missing from engine/quant.h (parity/MISSING_TYPES.md; Q1_0 and Q2_0
+fixtures from our own decoders, which match the pinned ggml fork's bit for bit), three planted bugs caught. `gate.bat` builds and runs the CPU and GPU versions when `PARITY=1`.
 
 ## Fences
 
@@ -230,7 +247,9 @@ reused, an inaccurate candidate rejected with no speed, a slower one called slow
 precise one passed through the CPU reference, true speeds recovered); the kernel parity CPU test (above); the fences
 on this tree; the bundle made, cloned, fetched and checked out the way gate.bat does.
 
-**Not verified** (no Windows, no GPU, no CUDA here): gate.bat itself (cmd syntax, vswhere, vcvars64, the build); that
+**Not verified** (no Windows, no GPU, no CUDA here): gate.bat itself (cmd syntax, vswhere, vcvars64, the build, the new
+path tidying); tools/logits.cpp's new switches (syntax-checked with g++ only, not built or run); check L's tolerances
+on real traces; that
 the real tools print what the stand-ins print in the same order (`working memory on the GPU:` before the reply,
 `steps ...` before the ids); load and run times; whether the tolerances suit the real run-to-run noise; the CPU
 reference's time and memory on a 35B model; `parity_gpu.cu` (never compiled); the family tests on the GPU; the
@@ -242,9 +261,12 @@ Unsloth file being taken for Qwen4's chat template (the results say if it isn't)
 gate.bat                  the launcher (settings at the top)
 candidates.txt            example candidates
 make-bundle.sh            the rebuild branch as one file, for the PC
-gate/                     gate.py (the run), accuracy.py, measure.py, tools.py, report.py, machine.py, gguf_meta.py
+TRACE_FORMAT.md           what the engines must print for checks L, P, G
+gate/                     gate.py (the run), accuracy.py, layers.py (check L), structure.py (P, G), overlap.py,
+                          measure.py, tools.py, report.py, machine.py, gguf_meta.py
 prompts/                  y1.txt (Y1's prompt), prompt-1800.txt (the prompt-speed text)
-parity/                   DESIGN.md, CMakeLists.txt, gen_fixtures.py, parity_common.h, parity_cpu.cpp, parity_gpu.cu
+parity/                   DESIGN.md, MISSING_TYPES.md (the one list, 11), CMakeLists.txt, gen_fixtures.py, ref_decoders.py
+                          (Q1_0, Q2_0), parity_common.h, parity_cpu.cpp, parity_gpu.cu
 fences/fences.py          the three fences
 families/families.py      family coverage and the tiny tests on the GPU
 selftest/                 selftest.py and the stand-in tools

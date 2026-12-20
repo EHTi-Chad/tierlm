@@ -13,21 +13,34 @@ first step's graph capture, and (for exit marks) freeing the model.
   prompt tok/s = (ids_long - ids_short) / (time_long - time_short)    (ids_short+1 .. ids_long, read in batches)
 A rep is one long and one short run (their order alternates); the result is the median rep, with the spread of all
 reps beside it.
+
+When tierlm-logits prints its own steady-clock times (TIERLM_TIMING=1, set on every timed run: "time: reply N tokens S s",
+"time: prompt N tokens S s"), those replace the arrival times (the same long-minus-short difference, without pipe and
+process-exit noise); the results say which timer each figure used ("timer": "tool" or "arrival").
+
+Guessing runs also give, per check (one pass of the model over the token and its guesses):
+  tokens a check = 1 + accepted / steps                       (of the long run, as the tool counts them)
+  ms a check     = (time_long - time_short) / (steps_long - steps_short)   (warm checks only)
 """
 import re
 import statistics
 
-from tools import parse_ids
+from tools import parse_context, parse_ids, parse_times
 
 START = "working memory on the GPU:"
 SPEC_END = re.compile(r"^steps (\d+), drafted (\d+), accepted (\d+)(?:, lookup (\d+)/(\d+))?")
 RUN_LINE = re.compile(r"prompt ([\d.]+) tok/s \| generation: (\d+) tokens in ([\d.]+)s \(([\d.]+) tok/s\)")
 
 
-def _span(res, spec):
-    """Seconds from the start mark to the end mark, or None (and why)."""
+def _span(res, spec, what="reply"):
+    """Seconds from the start mark to the end mark, or None (and why). The tool's own time for `what` when it printed one."""
     if res.rc != 0 or res.timed_out:
         return None, "exit %s%s" % (res.rc, " (timed out)" if res.timed_out else "")
+    tt = parse_times(l for _, l in res.stderr).get(what)
+    if tt:
+        res.timer = "tool"
+        return tt[1], None
+    res.timer = "arrival"
     t0 = res.first_time(START)
     if t0 is None:
         return None, "no '%s' line: not on a GPU, or TIERLM_SHOW_PLACEMENT not honoured" % START
@@ -58,31 +71,44 @@ def _summary(rates, notes):
 
 
 def reply_pair(tools, model, env, ids_path, spec, n_long, n_short, long_first):
-    """One rep: a long and a short reply. Returns (rate or None, long run's ids, spec stats, note)."""
+    """One rep: a long and a short reply. Returns (rate or None, long run's ids, spec stats, note, info). The spec stats
+    (guessing runs) carry tokens_per_check and ms_per_check (when both runs' checks were counted); info: the timer used
+    and the context the long run reserved (its "context:" line, printed when TIERLM_CTX is set)."""
     flag = "--gen-spec" if spec else "--gen"
-    env = dict(env, TIERLM_SHOW_PLACEMENT=1)
+    env = dict(env, TIERLM_SHOW_PLACEMENT=1, TIERLM_TIMING=1)
     runs = {}
     for n in ((n_long, n_short) if long_first else (n_short, n_long)):
-        runs[n] = tools.call("logits", [flag, n, "@" + ids_path], env)
+        runs[n] = tools.call("logits", [model, flag, n, "@" + ids_path], env)
     dl, wl = _span(runs[n_long], spec)
     ds, ws = _span(runs[n_short], spec)
     ids = parse_ids(runs[n_long].stdout)
     st = spec_stats(runs[n_long]) if spec else None
+    timer = getattr(runs[n_long], "timer", None)
+    ctx = parse_context(l for _, l in runs[n_long].stderr)
+    if st:
+        st["timer"], st["context"] = timer, ctx
+        if st["steps"]:
+            st["tokens_per_check"] = 1.0 + st["accepted"] / st["steps"]
+        ss = spec_stats(runs[n_short])
+        if dl is not None and ds is not None and ss and st["steps"] > ss["steps"]:
+            st["ms_per_check"] = 1000.0 * (dl - ds) / (st["steps"] - ss["steps"])
+            st["tokens_per_check_warm"] = (n_long - n_short) / (st["steps"] - ss["steps"])
+    info = {"timer": timer, "context": ctx}
     if dl is None or ds is None:
-        return None, ids, st, "long run: %s; short run: %s" % (wl or "ok", ws or "ok")
+        return None, ids, st, "long run: %s; short run: %s" % (wl or "ok", ws or "ok"), info
     if dl <= ds:
-        return None, ids, st, "long run (%.3f s) not longer than short run (%.3f s)" % (dl, ds)
-    return (n_long - n_short) / (dl - ds), ids, st, None
+        return None, ids, st, "long run (%.3f s) not longer than short run (%.3f s)" % (dl, ds), info
+    return (n_long - n_short) / (dl - ds), ids, st, None, info
 
 
 def prompt_pair(tools, model, env, long_path, n_long_ids, short_path, n_short_ids, long_first):
-    env = dict(env, TIERLM_SHOW_PLACEMENT=1)
+    env = dict(env, TIERLM_SHOW_PLACEMENT=1, TIERLM_TIMING=1)
     runs = {}
     order = (("L", long_path), ("S", short_path)) if long_first else (("S", short_path), ("L", long_path))
     for k, p in order:
-        runs[k] = tools.call("logits", ["--gen", 1, "@" + p], env)
-    dl, wl = _span(runs["L"], False)
-    ds, ws = _span(runs["S"], False)
+        runs[k] = tools.call("logits", [model, "--gen", 1, "@" + p], env)
+    dl, wl = _span(runs["L"], False, "prompt")
+    ds, ws = _span(runs["S"], False, "prompt")
     if dl is None or ds is None:
         return None, "long run: %s; short run: %s" % (wl or "ok", ws or "ok")
     if dl <= ds:
@@ -92,7 +118,7 @@ def prompt_pair(tools, model, env, long_path, n_long_ids, short_path, n_short_id
 
 def warmup(tools, model, env, ids_path):
     """One untimed run: reads the model file into the OS's file cache and lets the driver settle."""
-    r = tools.call("logits", ["--gen", 4, "@" + ids_path], dict(env, TIERLM_SHOW_PLACEMENT=1))
+    r = tools.call("logits", [model, "--gen", 4, "@" + ids_path], dict(env, TIERLM_SHOW_PLACEMENT=1))
     return r.rc == 0, r
 
 

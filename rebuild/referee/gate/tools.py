@@ -6,6 +6,7 @@ except tierlm-run, which times its own generation.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -148,9 +149,27 @@ class Tools:
                                (len(got), len(texts), r.rc, (r.stdout + r.stderr_text())[-800:]))
         return [[int(x) for x in g.split()] for g in got]
 
+    def tokenize_special_direct(self, model, text):
+        """The ids of text with its control tokens parsed, by tierlm-logits itself (TIERLM_TEXT + TIERLM_TEXT_SPECIAL +
+        TIERLM_IDS_ONLY: the GGUF's tokenizer only, no weights loaded). None if this build's tierlm-logits can't."""
+        fd, path = tempfile.mkstemp(suffix=".txt")
+        with os.fdopen(fd, "wb") as f:
+            f.write(text.encode("utf-8"))
+        try:
+            r = self.call("logits", [model, "0"], {"TIERLM_TEXT": path, "TIERLM_TEXT_SPECIAL": 1, "TIERLM_IDS_ONLY": 1}, timeout=600)
+        finally:
+            os.unlink(path)
+        lines = [l for l in r.stdout.splitlines() if l.strip()]
+        if r.rc != 0 or len(lines) != 1:
+            return None
+        try:
+            return [int(x) for x in lines[0].split()]
+        except ValueError:
+            return None
+
     def tokenize_with_specials(self, model, text, meta=None):
         """As tierlm-server encodes a prompt (special tokens parsed): split at the control tokens, the pieces between
-        them tokenized as plain text."""
+        them tokenized as plain text. (tokenize_special_direct does it in one call where the build can.)"""
         meta = meta or read_kv(model, want={"tokenizer.ggml.tokens", "tokenizer.ggml.token_type"})
         ctl = control_tokens(meta)
         order = sorted(ctl, key=len, reverse=True)
@@ -188,13 +207,90 @@ def read_ids(path):
 
 
 def parse_ids(stdout):
-    """--gen / --gen-spec output: one id a line."""
+    """--gen / --gen-spec output: one id a line; a sampled reply (TIERLM_SAMPLE_RUNS): ids separated by commas."""
     out = []
-    for l in stdout.split():
+    for l in re.split(r"[\s,]+", stdout):
         try:
             out.append(int(l))
         except ValueError:
             pass
+    return out
+
+
+TIME_LINE = re.compile(r"^time: (load|prompt|reply|steps)(?: (\d+) tokens)? ([\d.]+) s")
+
+
+def parse_times(lines):
+    """tierlm-logits's TIERLM_TIMING lines -> {"load": s, "prompt": (n, s), "reply": (n, s), "steps": (n, s)}."""
+    out = {}
+    for line in lines:
+        m = TIME_LINE.match(line)
+        if m:
+            what, n, sec = m.group(1), m.group(2), float(m.group(3))
+            out[what] = sec if what == "load" else (int(n or 0), sec)
+    return out
+
+
+def parse_context(lines):
+    for line in lines:
+        if line.startswith("context: "):
+            try:
+                return int(line.split()[1])
+            except (IndexError, ValueError):
+                return None
+    return None
+
+
+def parse_routing(lines):
+    """TIERLM_SHOW_ROUTING lines, "routing: e e e | e e e | ..." one a token -> [[set of experts per layer] per token]."""
+    out = []
+    for line in lines:
+        if not line.startswith("routing:"):
+            continue
+        out.append([frozenset(int(x) for x in part.split() if int(x) >= 0) for part in line[len("routing:"):].split("|")])
+    return out
+
+
+GRAPH_LINE = re.compile(r"^graph: (\S+) tokens (\d+) nodes (\d+) hash ([0-9a-fA-F]+)")
+
+
+def parse_graphs(lines):
+    """TIERLM_GRAPH_HASH lines (TRACE_FORMAT.md, "G") -> sorted unique (kind, tokens, nodes, hash)."""
+    return sorted({(m.group(1), int(m.group(2)), int(m.group(3)), m.group(4).lower()) for m in (GRAPH_LINE.match(l) for l in lines) if m})
+
+
+def parse_homes(lines):
+    """TIERLM_SHOW_HOMES lines ("home ...", exact bytes) -> list of lines, in order."""
+    return [l.rstrip() for l in lines if l.startswith("home ")]
+
+
+def parse_step_traces(lines):
+    """Trace lines from a --step run with TIERLM_STEP_MARK=1, grouped by position: a line's own "pos P" field when it has
+    one, else the last "step-pos P" line before it. -> {pos: {name: (shape, sum, rms, [first numbers])}}."""
+    out, pos = {}, None
+    for line in lines:
+        if line.startswith("step-pos "):
+            try:
+                pos = int(line.split()[1])
+            except (IndexError, ValueError):
+                pos = None
+            continue
+        if not line.startswith("trace "):
+            continue
+        rec = parse_trace([line])
+        if not rec:
+            continue
+        name, shape, s, rms, last = rec[0]
+        head = line.split("|")[0].split()
+        p = pos
+        if "pos" in head:
+            try:
+                p = int(head[head.index("pos") + 1])
+            except (IndexError, ValueError):
+                pass
+        if p is None:
+            continue
+        out.setdefault(p, {})[name] = (shape, s, rms, last)
     return out
 
 

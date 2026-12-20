@@ -20,12 +20,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import accuracy  # noqa: E402
+import layers  # noqa: E402
 import machine  # noqa: E402
 import measure  # noqa: E402
+import overlap  # noqa: E402
 import report  # noqa: E402
+import structure  # noqa: E402
 from report import YARDSTICKS  # noqa: E402
 from gguf_meta import read_kv  # noqa: E402
-from tools import Tools, write_ids  # noqa: E402
+from tools import Tools, parse_ids, parse_routing, write_ids  # noqa: E402
 
 REFEREE = os.path.dirname(HERE)
 with open(os.path.join(REFEREE, "prompts", "y1.txt"), encoding="utf-8") as _f:
@@ -63,8 +66,34 @@ def parse_env_list(s):
     return out
 
 
+RUNNING_COPY = "c:\\tierlm"
+
+
+def under_running_copy(path):
+    """True when path is C:\\tierlm or inside it, however written (case, / or \\, trailing separators, .., a \\\\?\\
+    prefix). The copy Chad runs is never written to (gate.bat checks the same before it starts)."""
+    if not path:
+        return False
+    p = str(path).replace("/", "\\").strip().strip('"')
+    if p.startswith("\\\\?\\") or p.startswith("\\\\.\\"):
+        p = p[4:]
+    parts = []
+    for part in p.split("\\"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if len(parts) > 1:
+                parts.pop()
+            continue
+        parts.append(part)
+    norm = "\\".join(parts).lower()
+    return norm == RUNNING_COPY or norm.startswith(RUNNING_COPY + "\\")
+
+
 def load_candidates(path):
-    cands = [{"name": "baseline", "env": {}, "note": "the current default path"}]
+    """candidates.txt: "name | VAR=value ... | note | expect: P G" (the 4th field optional: checks the candidate declares
+    it passes, structure.py)."""
+    cands = [{"name": "baseline", "env": {}, "note": "the current default path", "expect": []}]
     if path and os.path.isfile(path):
         with open(path, encoding="utf-8") as f:
             for line in f:
@@ -75,8 +104,9 @@ def load_candidates(path):
                 name = parts[0]
                 if name == "baseline" or any(c["name"] == name for c in cands):
                     continue
+                exp = parts[3].split(":", 1)[-1].split() if len(parts) > 3 else []
                 cands.append({"name": name, "env": parse_env_list(parts[1] if len(parts) > 1 else ""),
-                              "note": parts[2] if len(parts) > 2 else ""})
+                              "note": parts[2] if len(parts) > 2 else "", "expect": [x.upper() for x in exp if x.upper() in ("P", "G")]})
     return cands
 
 
@@ -134,10 +164,19 @@ def main():
         "n_acc": env_int("N_ACC", 64 if quick else 256),
         "top_k": env_int("TOP_K", 8),
         "prompt_short_ids": env_int("PROMPT_SHORT_IDS", 256),
-        "run_256k": env("RUN_256K", "0" if quick else "1") == "1",
+        "run_256k": env("RUN_256K", "0") == "1",
+        "ctx": env_int("CTX", 262144),          # TIERLM_CTX for every GPU run of Y1-Y4 (0: sized to the run, as before)
+        "layers": env("LAYERS", "1") == "1",    # check L: engine against ggml, layer by layer, on decode steps
+        "layer_steps": env_int("LAYER_STEPS", 16 if quick else 64),
+        "structure": env("STRUCTURE", "1") == "1",   # checks P and G
+        "sampled": env("SAMPLED", "1") == "1",  # a seeded sampled Y1 beside the greedy one
+        "sample": {"TIERLM_SAMPLE_TEMP": env("SAMPLE_TEMP", "1.0"), "TIERLM_SAMPLE_TOPK": env("SAMPLE_TOPK", "20"),
+                   "TIERLM_SAMPLE_TOPP": env("SAMPLE_TOPP", "0.95"), "TIERLM_SAMPLE_SEED": env("SAMPLE_SEED", "1")},
+        "overlap": env("OVERLAP", "1") == "1",
+        "overlap_tokens": env_int("OVERLAP_TOKENS", 0),
         "ctx_256k": env_int("CTX_256K", 262144),
         "y4_vram_mb": env_int("Y4_VRAM_MB", 16384),
-        "spec_env": parse_env_list(env("SPEC_ENV", "TIERLM_DRAFT_N=2 TIERLM_DRAFT_ADAPT=8 TIERLM_LOOKUP=6")),
+        "spec_env": parse_env_list(env("SPEC_ENV", "TIERLM_DRAFT_N=2 TIERLM_DRAFT_ADAPT=8 TIERLM_LOOKUP=6 TIERLM_LOOKUP_MIN=3")),
         "spec_env_split": parse_env_list(env("SPEC_ENV_SPLIT", "TIERLM_LOOKUP=4")),
         "threads": env("THREADS"),
         "effort": env("EFFORT", ""),
@@ -153,8 +192,13 @@ def main():
         "tolerances": accuracy.tol_from_env(),
         "prompt_file": env("PROMPT_FILE", os.path.join(REFEREE, "prompts", "prompt-1800.txt")),
     }
+    if not S["overlap_tokens"]:
+        S["overlap_tokens"] = S["reply_tokens"]
     stamp = time.strftime("%Y-%m-%d_%H%M%S")
     res_root = env("RESULTS_DIR", os.path.join(args.home, "results"))
+    for what, pth in (("REFEREE_HOME", args.home), ("RESULTS_DIR", res_root), ("REF_DIR", env("REF_DIR"))):
+        if under_running_copy(pth):
+            sys.exit("%s is %s: inside C:\\tierlm, the copy you run. The referee never writes there." % (what, pth))
     out_dir = os.path.join(res_root, stamp)
     os.makedirs(out_dir, exist_ok=True)
     work = os.path.join(out_dir, "work")
@@ -218,6 +262,16 @@ def main():
                 R["notes"].append("%s: tierlm doesn't take its chat template for Qwen4's; the Y1 prompt uses Qwen4's layout anyway." % key)
             text = T.qwen4_prompt(Y1_TEXT, S["effort"])
             ids, n_ctl = T.tokenize_with_specials(path, text, meta)
+            direct = T.tokenize_special_direct(path, text)        # tierlm-logits's own parse_special (TIERLM_TEXT_SPECIAL)
+            if direct is None:
+                M["tokenized_by"] = "split at the control tokens + tierlm-tok-test (this tierlm-logits has no TIERLM_TEXT_SPECIAL)"
+            elif direct == ids:
+                M["tokenized_by"] = "tierlm-logits TIERLM_TEXT_SPECIAL (the same ids as the split method)"
+            else:
+                M["tokenized_by"] = "tierlm-logits TIERLM_TEXT_SPECIAL"
+                R["notes"].append("%s: the Y1 prompt's ids from tierlm-logits's parse_special (%d) differ from the split method's (%d); "
+                                  "using tierlm-logits's (as tierlm-server encodes)." % (key, len(direct), len(ids)))
+                ids = direct
             long_ids = T.tokenize_plain(path, [long_text])[0]
         except Exception as e:  # noqa: BLE001
             R["problems"].append("Model %s: could not read it or make its prompt (%s)" % (key, e))
@@ -252,8 +306,13 @@ def main():
         senv = dict(base_env)
         if vram:
             senv["TIERLM_VRAM_MB"] = vram
+        ctx = env_int("CTX_" + sname.upper().replace("-", "_"), S["ctx"])
+        if ctx > 0:
+            senv["TIERLM_CTX"] = ctx
         spec_env = dict(S["spec_env"], **(S["spec_env_split"] if vram else {}))
         modes = sorted({YARDSTICKS[y][1] for y in S["yardsticks"] if y in YARDSTICKS and YARDSTICKS[y][0] == sname})
+        if S["sampled"] and "Y1" in S["yardsticks"] and YARDSTICKS["Y1"][0] == sname:
+            modes.append("sampled")
         R["setups"][sname] = {"model": mkey, "vram_mb": vram, "env": senv, "spec_env": spec_env, "modes": modes}
         plen = M["y1_tokens"]
 
@@ -290,6 +349,34 @@ def main():
             ref = accuracy.load_reference(rdir)
             R["accuracy"].setdefault(sname, {})["baseline"] = dict(floor, from_capture=True)
             caps[(sname, "baseline")] = capB
+        # ---- check L's ggml side: kept with the reference (captured again if missing or its settings changed) ----
+        lay_ref, lay_ids, lay_pos = None, None, []
+        if S["layers"]:
+            lay_ids = os.path.join(work, sname, "layers_ids.txt")
+            os.makedirs(os.path.dirname(lay_ids), exist_ok=True)
+            n_lay = min(S["layer_steps"], len(ref["gen"]))
+            write_ids(lay_ids, accuracy.read_ids(M["y1_ids"]) + ref["gen"][:n_lay])
+            lay_pos = layers.positions(plen, n_lay)
+            lay_ref = layers.load(rdir)
+            lmeta = os.path.join(rdir, "layers", "meta.json")
+            want = {"n_steps": n_lay, "positions": lay_pos}
+            if lay_ref is not None:
+                with open(lmeta, encoding="utf-8") as f:
+                    if {k: v for k, v in json.load(f).items() if k in want} != want:
+                        lay_ref = None
+            if lay_ref is None:
+                say("%s: check L, the ggml side (per-layer trace on %d decode steps)" % (sname, plen + n_lay))
+                gcap = layers.capture(T, M["path"], senv, lay_ids, os.path.join(work, sname), "ref", "ggml", lay_pos)
+                if gcap["ok"]:
+                    layers.save(rdir, gcap)
+                    with open(lmeta, encoding="utf-8") as f:
+                        lm = json.load(f)
+                    lm.update(want)
+                    with open(lmeta, "w", encoding="utf-8") as f:
+                        json.dump(lm, f)
+                    lay_ref = layers.load(rdir)
+                else:
+                    R["problems"].append("Setup %s: check L's ggml-side run failed (%s); check L skipped." % (sname, gcap.get("why")))
         R["setups"][sname]["reference"] = {"dir": rdir, "commit": ref["meta"].get("commit"), "captured": ref["meta"].get("captured"),
                                            "floor": ref["meta"].get("floor")}
 
@@ -301,7 +388,8 @@ def main():
             truth = accuracy.load_truth(tdir, ref)
             if truth is None:
                 say("%s: capturing the CPU reference (slow: the whole model on the CPU)" % sname)
-                truth = accuracy.capture_truth(T, M["path"], dict(senv, TIERLM_DEVICE="cpu", TIERLM_KV_F32=1), M["y1_ids"], ref, tdir)
+                cenv = {k: v for k, v in senv.items() if k != "TIERLM_CTX"}     # (the CPU's 32-bit context memory: sized to the run)
+                truth = accuracy.capture_truth(T, M["path"], dict(cenv, TIERLM_DEVICE="cpu", TIERLM_KV_F32=1), M["y1_ids"], ref, tdir)
                 if not truth.get("ok"):
                     R["problems"].append("Setup %s: the CPU reference failed (%s); accuracy judged against the GPU reference only." %
                                          (sname, "; ".join(truth.get("errors", []))))
@@ -333,6 +421,34 @@ def main():
                     elif not verdict["less_accurate"] and not done["pass"] and verdict["closer"]:
                         done["pass"] = True
                         done["why"] = "differs from the GPU reference but is closer to the CPU reference than the baseline: " + verdict["why"]
+        # ---- check L (engine against ggml per layer, decode steps) and checks P / G (against the baseline) ----
+        st_base = None
+        for c in R["candidates"]:
+            done = R["accuracy"][sname][c["name"]]
+            if lay_ref is not None:
+                say("%s: check L, %s" % (sname, c["name"]))
+                ecap = layers.capture(T, M["path"], dict(senv, **c["env"]), lay_ids, os.path.join(work, sname), c["name"], "engine", lay_pos)
+                done["layers"] = layers.compare(lay_ref, ecap, tol)
+                if not done["layers"]["pass"]:
+                    done["why"] = ("" if done["pass"] else done["why"] + "; ") + "check L: " + done["layers"]["why"]
+                    done["pass"] = False
+            if S["structure"]:
+                say("%s: checks P and G, %s" % (sname, c["name"]))
+                cs = structure.capture(T, M["path"], dict(senv, **c["env"]), M["y1_ids"], spec_env)
+                if c["name"] == "baseline":
+                    st_base = cs
+                    want_ctx = senv.get("TIERLM_CTX")
+                    if want_ctx and cs.get("context") is not None and cs["context"] < int(want_ctx):
+                        R["problems"].append("Setup %s: asked for a %s-token context, the model reserved %d." % (sname, want_ctx, cs["context"]))
+                    elif want_ctx and cs.get("ok") and cs.get("context") is None:
+                        R["notes"].append("Setup %s: tierlm-logits printed no 'context:' line: this build ignores TIERLM_CTX, so runs are "
+                                          "sized to the prompt and reply." % sname)
+                done["structure"] = structure.compare(st_base or cs, cs, c.get("expect", []))
+                done["structure"]["load_s"] = cs.get("load_s")
+                done["structure"]["context"] = cs.get("context")
+                if not done["structure"]["pass"]:
+                    done["why"] = ("" if done["pass"] else done["why"] + "; ") + "checks P/G: " + done["structure"]["why"]
+                    done["pass"] = False
         for c in R["candidates"]:
             done = R["accuracy"][sname][c["name"]]
             if done["pass"]:
@@ -354,17 +470,24 @@ def main():
             for c in passing:
                 for mode in modes:
                     say("%s: %s reply, %s, rep %d/%d" % (sname, mode, c["name"], rep + 1, S["reps"]))
-                    e = dict(senv, **(spec_env if mode == "spec" else {}))
+                    e = dict(senv, **(spec_env if mode in ("spec", "sampled") else {}))
+                    if mode == "sampled":
+                        e.update(S["sample"], TIERLM_SAMPLE_RUNS=1, TIERLM_SAMPLE_SPEC=1)
                     e.update(c["env"])
-                    rate, ids, st, why = measure.reply_pair(T, M["path"], e, M["y1_ids"], mode == "spec", S["reply_tokens"],
-                                                            S["reply_short"], long_first=rep % 2 == 1)
+                    rate, ids, st, why, info = measure.reply_pair(T, M["path"], e, M["y1_ids"], mode != "plain", S["reply_tokens"],
+                                                                  S["reply_short"], long_first=rep % 2 == 1)
                     d = sp.setdefault(c["name"], {}).setdefault(mode, {"rates": [], "notes": [], "spec": []})
                     d["rates"].append(rate)
+                    d["timer"], d["context"] = info.get("timer"), info.get("context")
                     if why:
                         d["notes"].append(why)
                     if st:
                         d["spec"].append(st)
-                    if ids:
+                    if ids and mode == "sampled":         # (no greedy reference to compare with; the same seed must repeat)
+                        d.setdefault("first_ids_hash", ids_hash(ids))
+                        if d["first_ids_hash"] != ids_hash(ids):
+                            d["nondeterministic"] = True
+                    elif ids:
                         own = caps.get((sname, c["name"])) or {}
                         g = accuracy.compare_gen({"gen": own.get("gen", ref["gen"]), "steptop": own.get("steptop", ref["steptop"]),
                                                   "tf_gen": own.get("tf_gen", ref["gen"])}, ids, plen, tol, n=S["n_acc"])
@@ -390,6 +513,21 @@ def main():
                 say("%s: tierlm-run at %d context, %s" % (sname, S["ctx_256k"], c["name"]))
                 sp.setdefault(c["name"], {})["run_256k"] = measure.run_256k(T, M["path"], dict(senv, **c["env"]), Y1_TEXT,
                                                                            S["reply_tokens"], S["ctx_256k"], vram)
+            save()
+        # ---- expert overlap over the baseline's greedy Y1 reply (routing read in one call over prompt + reply) ----
+        if S["overlap"] and any(c["name"] == "baseline" for c in passing):
+            say("%s: expert overlap over the reply (%d tokens)" % (sname, S["overlap_tokens"]))
+            reply = ref["gen"][:S["overlap_tokens"]]
+            if S["overlap_tokens"] > len(reply):
+                r = T.call("logits", [M["path"], "--gen", S["overlap_tokens"], "@" + M["y1_ids"]], senv)
+                reply = parse_ids(r.stdout) if r.rc == 0 else reply
+            ov_ids = os.path.join(work, sname, "overlap_ids.txt")
+            write_ids(ov_ids, accuracy.read_ids(M["y1_ids"]) + reply)
+            r = T.call("logits", [M["path"], "@" + ov_ids], dict(senv, TIERLM_SHOW_ROUTING=1))
+            rows_r = parse_routing(l for _, l in r.stderr)
+            R.setdefault("overlap", {})[sname] = overlap.overlap(rows_r, plen) if r.rc == 0 else {"ok": False, "why": "exit %s" % r.rc}
+            with open(os.path.join(work, sname, "routing.txt"), "w", encoding="utf-8") as f:
+                f.write("\n".join(l for _, l in r.stderr if l.startswith("routing:")) + "\n")
             save()
         for (cn, mode), g in acc_raw.items():
             sp[cn][mode]["ids_check"] = g
