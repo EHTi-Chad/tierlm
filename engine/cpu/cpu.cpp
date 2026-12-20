@@ -2,7 +2,7 @@
 // attention) that split work over the pool and call the level's kernels.
 #include "cpu.h"
 #include "../quant.h"
-#include "../../rebuild/contracts/include/tlm/mailbox.h"
+#include "../include/tlm/mailbox.h"
 
 #include <algorithm>
 #include <atomic>

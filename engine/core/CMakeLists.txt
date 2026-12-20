@@ -15,7 +15,7 @@ option(TLM_SANITIZE "build with ASan and UBSan" OFF)
 set(TLM_GGML_DIR "" CACHE PATH "ggml fork checkout: builds gguf_diff --ggml")
 
 get_filename_component(TLM_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
-set(TLM_CONTRACTS "${TLM_ROOT}/rebuild/contracts/include")   # later engine/include
+set(TLM_CONTRACTS "${TLM_ROOT}/engine/include")
 
 if(MSVC)
   add_compile_options(/W4)
