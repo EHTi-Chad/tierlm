@@ -145,8 +145,14 @@ __global__ void __launch_bounds__(32) k_dfl_rope(const DflRopeP p) {
 }
 
 // Attention of block column t, query head h: over the ring rows the block may see (a position before the block's
-// first, within the window of the query's own) and the block's columns 0..t. A warp a key row for the scores, then
-// the threads over the head's numbers for the output. grid (NH, n), 128 threads, (R + 16) floats of dynamic memory.
+// first, within the window of the query's own) and the block's columns 0..t. grid (NH, n), 128 threads, (R + 16)
+// floats of dynamic memory. The ring is read in pieces of DFL_ATT_STAGE f16 numbers: a piece's rows of this head's
+// keys (then values) copied to shared memory by all threads at once (many reads in flight), then used from there.
+// Each score and each output number is summed exactly as before the pieces (a warp a key row: each lane's terms in
+// order, then the warp's butterfly; a thread an output number: the rows in order), so the results are bit-identical;
+// only the reads moved. (Before: every key row's and value row's read waited on its own L2 round trip, 2 x 2048 of
+// them a block, about 0.4 ms a layer on an RTX 5090 at window 2048: the drafter's largest fixed cost.)
+constexpr int DFL_ATT_STAGE = 8192;                        // f16 numbers a piece (16 KB of shared memory)
 struct DflAttnP {
     const float * q;                // [t][NH D] (normed, rotated)
     const float * kb, * vb;         // [t][KV D] the block's own
@@ -163,23 +169,47 @@ __global__ void __launch_bounds__(128) k_dfl_attn(const DflAttnP p) {
     TLM_DYN_SMEM(float, sc);
     TLM_SHARED float scratch[32];
     TLM_SHARED float qs[256];
+    TLM_SHARED uint32_t piece32[DFL_ATT_STAGE / 2];
+    uint16_t * piece = (uint16_t *) piece32;
     const int h = blockIdx.x, t = blockIdx.y;
     if (t >= step_n(p.st)) return;
-    const int kv = h / (p.NH / p.KV), D = p.D, KD = p.KV * p.D;
+    const int kv = h / (p.NH / p.KV), D = p.D, KD = p.KV * p.D, HW = D / 2;
     const int p0 = p.st->pos0, pq = p0 + t, rows = p.R + t + 1;
+    const int CH = DFL_ATT_STAGE / D;                      // ring rows a piece
     for (int i = threadIdx.x; i < D; i += blockDim.x) qs[i] = p.q[((int64_t) t * p.NH + h) * D + i];
-    __syncthreads();
     const int lane = threadIdx.x % WS, wid = threadIdx.x / WS, nw = blockDim.x / WS;
-    for (int s = wid; s < rows; s += nw) {
-        bool seen = true;
-        if (s < p.R) { const int rp = p.ring_pos[s]; seen = rp >= 0 && rp < p0 && pq - rp < p.window; }
-        float d = 0.0f;
-        if (seen) {
-            if (s < p.R) { const uint16_t * kr = p.rk + (int64_t) s * KD + (int64_t) kv * D; for (int i = lane; i < D; i += 32) d += qs[i] * h2f_d(kr[i]); }
-            else { const float * kr = p.kb + (int64_t) (s - p.R) * KD + (int64_t) kv * D; for (int i = lane; i < D; i += 32) d += qs[i] * kr[i]; }
-            d = tlm_warp_sum(d);
+    // the scores: the ring a piece at a time (rows not seen: -inf, not read), then the block's own columns
+    for (int c0 = 0; c0 < p.R; c0 += CH) {
+        const int nr = p.R - c0 < CH ? p.R - c0 : CH;
+        for (int s = threadIdx.x; s < nr; s += blockDim.x) {
+            const int rp = p.ring_pos[c0 + s];
+            sc[c0 + s] = rp >= 0 && rp < p0 && pq - rp < p.window ? 0.0f : -INFINITY;
         }
-        if (lane == 0) sc[s] = seen ? d * p.scale : -INFINITY;
+        __syncthreads();
+        for (int w = threadIdx.x; w < nr * HW; w += blockDim.x) {
+            const int r = w / HW, j = w - r * HW;
+            if (sc[c0 + r] == 0.0f)
+                piece32[r * HW + j] = ((const uint32_t *) (p.rk + (int64_t) (c0 + r) * KD + (int64_t) kv * D))[j];
+        }
+        __syncthreads();
+        for (int r = wid; r < nr; r += nw) {
+            const bool seen = sc[c0 + r] == 0.0f;
+            float d = 0.0f;
+            if (seen) {
+                const uint16_t * kr = piece + r * D;
+                for (int i = lane; i < D; i += 32) d += qs[i] * h2f_d(kr[i]);
+                d = tlm_warp_sum(d);
+            }
+            if (seen && lane == 0) sc[c0 + r] = d * p.scale;      // (not seen: -inf already)
+        }
+        __syncthreads();
+    }
+    for (int s = p.R + wid; s < rows; s += nw) {
+        const float * kr = p.kb + (int64_t) (s - p.R) * KD + (int64_t) kv * D;
+        float d = 0.0f;
+        for (int i = lane; i < D; i += 32) d += qs[i] * kr[i];
+        d = tlm_warp_sum(d);
+        if (lane == 0) sc[s] = d * p.scale;
     }
     __syncthreads();
     float mx = -INFINITY;
@@ -194,16 +224,35 @@ __global__ void __launch_bounds__(128) k_dfl_attn(const DflAttnP p) {
     for (int s = threadIdx.x; s < rows; s += blockDim.x) { const float e = sc[s] == -INFINITY ? 0.0f : k_exp(sc[s] - mx); sc[s] = e; sum += e; }
     sum = bsum(sum, scratch);
     const float inv = 1.0f / sum;
-    for (int i = threadIdx.x; i < D; i += blockDim.x) {
-        float acc = 0.0f;
-        for (int s = 0; s < rows; ++s) {
-            const float e = sc[s];
-            if (e == 0.0f) continue;
-            const float v = s < p.R ? h2f_d(p.rv[(int64_t) s * KD + (int64_t) kv * D + i]) : p.vb[(int64_t) (s - p.R) * KD + (int64_t) kv * D + i];
-            acc += e * v;
+    // the output: each thread its numbers i0 and i1 (D <= 256), the rows in order, the ring a piece at a time
+    const int i0 = threadIdx.x, i1 = threadIdx.x + blockDim.x;
+    const bool h0 = i0 < D, h1 = i1 < D;
+    float acc0 = 0.0f, acc1 = 0.0f;
+    for (int c0 = 0; c0 < p.R; c0 += CH) {
+        const int nr = p.R - c0 < CH ? p.R - c0 : CH;
+        __syncthreads();                                   // (the last piece read by every thread)
+        for (int w = threadIdx.x; w < nr * HW; w += blockDim.x) {
+            const int r = w / HW, j = w - r * HW;
+            if (sc[c0 + r] != 0.0f)
+                piece32[r * HW + j] = ((const uint32_t *) (p.rv + (int64_t) (c0 + r) * KD + (int64_t) kv * D))[j];
         }
-        p.o[((int64_t) t * p.NH + h) * D + i] = acc * inv;
+        __syncthreads();
+        for (int s = 0; s < nr; ++s) {
+            const float e = sc[c0 + s];
+            if (e == 0.0f) continue;
+            if (h0) { const float v = h2f_d(piece[s * D + i0]); acc0 += e * v; }
+            if (h1) { const float v = h2f_d(piece[s * D + i1]); acc1 += e * v; }
+        }
     }
+    for (int s = p.R; s < rows; ++s) {
+        const float e = sc[s];
+        if (e == 0.0f) continue;
+        const float * vr = p.vb + (int64_t) (s - p.R) * KD + (int64_t) kv * D;
+        if (h0) { const float v = vr[i0]; acc0 += e * v; }
+        if (h1) { const float v = vr[i1]; acc1 += e * v; }
+    }
+    if (h0) p.o[((int64_t) t * p.NH + h) * D + i0] = acc0 * inv;
+    if (h1) p.o[((int64_t) t * p.NH + h) * D + i1] = acc1 * inv;
 }
 
 // The best K of a mask place's logits (column blockIdx.x): rows < n (*n_dev if set, else n_fix), ids through map (the

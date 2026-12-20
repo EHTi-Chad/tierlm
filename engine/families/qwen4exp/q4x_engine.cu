@@ -1738,7 +1738,8 @@ public:
         if (d.n_kv < 1 || d.n_head % d.n_kv || (d.n_head * d.head_dim) % 32 || (d.n_kv * d.head_dim) % 2) return bad("heads that don't divide");
         if (d.block < 2 || d.block > WMAX || d.sel_k < 1 || d.sel_k > DFL_KMAX || d.sel_k > m.n_vocab) return bad("a block or candidate count past the kernels' limits");
         if (E % 32 || d.conv_group < 1 || E % d.conv_group || d.conv_taps < 1 || d.conv_taps > 8 || d.ffn % 32 || d.ffn <= 0) return bad("unexpected widths");
-        if (d.window < 1 || d.sel_rank < 1 || d.mask_id < 0 || d.mask_id >= m.n_vocab || !d.pred || !d.succ) return bad("unexpected window, selector or mask token");
+        // (k_dfl_attn: (window + 16) scores and a 16 KB piece of the ring in 48 KB of shared memory)
+        if (d.window < 1 || (d.window + WMAX) * 4 + DFL_ATT_STAGE * 2 + 1280 > 48 * 1024 || d.sel_rank < 1 || d.mask_id < 0 || d.mask_id >= m.n_vocab || !d.pred || !d.succ) return bad("unexpected window, selector or mask token");
         if (d.embd.data && (d.embd.ne0 != E || !(qtype_ok(d.embd.type) || ftype_ok(d.embd.type)))) return bad("an embedding table the engine can't read");
         if (m.n_vocab <= 0 || m.head.ne1 < m.n_vocab || m.head.ne0 != E) return bad("no output head");
         auto ok = [&](const Mat & w, int64_t k, int64_t rows, const char * what) {
