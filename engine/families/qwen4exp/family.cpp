@@ -73,7 +73,8 @@ public:
     Status describe(const ModelInfo & info, FamilyNeeds & out) override {
         if (info.arch() != "qwen4exp") return Status::no(Code::NotSupported, "not a qwen4exp file");
         Hp & h = hp;
-        h.n_layer = (int) info.num("block_count", 0); h.E = (int) info.num("embedding_length", 0);
+        h.n_layer = (int) (info.num("block_count", 0) - info.num("nextn_predict_layers", 0));   // (an MTP block is the last block)
+        h.E = (int) info.num("embedding_length", 0);
         h.HC = (int) info.num("hyper_connection.count", 0); h.rank = (int) info.num("hyper_connection.low_rank", 256);
         h.S = (int) info.num("ssm.state_size", 0); h.Hk = (int) info.num("ssm.group_count", 0); h.Hv = (int) info.num("ssm.time_step_rank", 0);
         h.kc = (int) info.num("ssm.conv_kernel", 4);

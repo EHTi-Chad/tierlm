@@ -9,3 +9,12 @@
 # bf16-kept    | TIERLM_BF16_Q8=0       | BF16 product weights kept as BF16 (more accurate, about 2 GB more read a word)
 # no-kv-grow   | TIERLM_KV_GROW=0       | the whole context reserved at load, as before
 # no-lend      | TIERLM_LEND_VRAM=0     | no VRAM lent to experts
+
+# ---- compartment 4 (line h): the ggml-free qwen4exp step, engine/families/qwen4exp. Needs a build with the CMake lines
+# of engine/families/qwen4exp/CMAKE_CHANGES.md sections 1-2 (TIERLM_Q4X_ENGINE); without them TIERLM_ENGINE=2 is today's
+# token engine and these lines measure nothing new. P: the loader's placement is untouched. G doesn't apply: the engine
+# records its own graphs (graph: decode / check lines), not ggml's.
+q4x          | TIERLM_ENGINE=2                                   | new step: plain replies and checks of 2-16 guesses (DFlash's or MTP's, as found) on the engine; tier P | expect: P
+q4x-mtp      | TIERLM_ENGINE=2 TIERLM_DFLASH=0                   | as q4x with MTP guessing (the MTP block itself still on ggml's graph) | expect: P
+mtp-ggml     | TIERLM_DFLASH=0                                   | today's path with MTP guessing: q4x-mtp's baseline | expect: P
+q4x-tier-t   | TIERLM_ENGINE=2 TIERLM_Q4X_TIER_T=4               | as q4x, int8 tensor-core products for windows of 4+ (not bit-identical to plain steps: accuracy may move) | expect: P

@@ -385,7 +385,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
         }
     }
 #endif
-    if (tlm_on_ && (n_tok == 1 || (tlm_window_ && n_tok <= 16))) {   // (engine) a reply's word (or a window) by the token engine
+    if (tlm_on_ && (n_tok == 1 || (n_tok <= 16 && engine_takes_windows()))) {   // (engine) a reply's word (or a window) by the token engine
         EvalOut res;
         if (engine_step(ids, n_tok, tok_pos[0], cells[0], tok_seq[0], any_image, snapshots, want_hidden, n_logits, groups, res)) {
             stream_on_ = false;

@@ -1,0 +1,37 @@
+#!/bin/bash
+# End to end through tierlm (tests/build_emu_tierlm.sh's binary: TIERLM_ENGINE=2 runs the qwen4exp step on the host
+# emulator): greedy output with guessing (scripted guesses wrong at different depths, prompt lookup, the MTP block) must
+# be identical to greedy output without, on the engine, and no step may fall back to ggml's graph. Against today's ggml
+# path (GGML, default build) the output is compared too: the two round products' inputs to 8 bits differently (logits
+# ~1e-2 apart), so they agree up to the first near-tie; where they part, the top-2 gap there is printed.
+# usage: e2e_tierlm.sh DIR (make_tiny.py's output, with tiny_mtp.gguf from make_tiny.py --mtp)
+D=${1:-build/tiny}
+R=$(cd "$(dirname "$0")/../../../.." && pwd)
+E=${EMU:-$R/build-emu/tierlm-logits}; G=${GGML:-$R/build-rb/tierlm-logits}
+P="5 17 42 99 3 250 7 1 12 88"; N=24; ok=1
+for M in $D/tiny.gguf $D/tiny_mtp.gguf; do
+  plain=$(TIERLM_ENGINE=2 $E $M --gen $N $P 2>/dev/null | tr '\n' ,)
+  runs=("TIERLM_DRAFT_N=3 TIERLM_DRAFT_SCRIPT=${plain%,} TIERLM_DRAFT_CORRUPT=3" "TIERLM_DRAFT_N=8 TIERLM_DRAFT_SCRIPT=${plain%,} TIERLM_DRAFT_CORRUPT=2"
+        "TIERLM_DRAFT_N=15 TIERLM_DRAFT_SCRIPT=${plain%,} TIERLM_DRAFT_CORRUPT=6" "TIERLM_LOOKUP=8 TIERLM_NO_MTP=1")
+  case $M in *mtp*) runs+=("TIERLM_DRAFT_N=3");; esac
+  for r in "${runs[@]}"; do
+    out=$(env $r TIERLM_ENGINE=2 $E $M --gen-spec $N $P 2>/tmp/e2e.err | tr '\n' ,)
+    fb=$(grep -c "went to ggml" /tmp/e2e.err); st=$(grep '^steps' /tmp/e2e.err)
+    [ "$out" = "$plain" ] && [ "$fb" = 0 ] && res=ok || { res=FAIL; ok=0; }
+    echo "$(basename $M) $(echo "$r" | sed "s/TIERLM_DRAFT_SCRIPT=[^ ]* //"): guessed == plain, $fb fallbacks ($st) -> $res"
+  done
+  ggml=$($G $M --gen $N $P 2>/dev/null | tr '\n' ,)
+  python3 - "$plain" "$ggml" "$M" "$G" "$P" <<'PY'
+import sys, subprocess, numpy as np
+e, g = [list(map(int, x.strip(',').split(','))) for x in sys.argv[1:3]]
+n = next((i for i in range(len(e)) if e[i] != g[i]), len(e))
+msg = f"{sys.argv[3].split('/')[-1]}: engine and ggml greedy agree for {n} of {len(e)} tokens"
+if n < len(e):
+    ids = sys.argv[5].split() + list(map(str, g[:n]))
+    v = np.array(list(map(float, subprocess.run([sys.argv[4], sys.argv[3], *ids], capture_output=True, text=True).stdout.split())))
+    o = np.argsort(-v)
+    msg += f"; at token {n} ggml's top two are {(v[o[0]] - v[o[1]]) / abs(v).max():.1%} of the logit scale apart (a near-tie)"
+print(msg)
+PY
+done
+[ $ok = 1 ] && echo "e2e: all ok" || { echo "e2e: FAILED"; exit 1; }

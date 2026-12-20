@@ -40,4 +40,5 @@
     int (*tlm_window_)(void*, int, const float*, const float*, int, int, float*, float*) = nullptr;
     int (*tlm_accept_)(void*, int) = nullptr;
     int tlm_pending_n_ = 0;                      // tokens of the engine's last undoable window (0: none pending)
+    bool engine_takes_windows();                 // windows (and hidden-state steps) may go to engine_step
     bool engine_window(const int32_t* ids, int n_tok, int pos, int snapshots, int n_logits, bool want_hidden, EvalOut& res);

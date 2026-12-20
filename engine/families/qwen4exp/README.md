@@ -1,5 +1,16 @@
 # engine/families/qwen4exp: the Qwen4 decode step, ggml-free (compartment 4, N1; wave 3 line h)
 
+**Status (Dec 20, later): tierlm reaches the engine for checks.** window_hook.patch is applied (src/model/engine.inc,
+step.cpp, model_engine.cpp): with TIERLM_ENGINE=2, plain replies, checks of 2-16 guesses, plain windows (prompts of up to
+16 tokens) and steps that want hidden states run on the engine; Model::accept hands it n_keep. The engine writes MTP's
+input (the copies before the last mixer) and DFlash's taps every step, so MTP / DFlash checks stay on it. Not yet on the
+engine: the MTP block's own draft step (still ggml's graph), DFlash's drafter, the accept on the device (the host
+accepts). tests/build_emu_tierlm.sh builds tierlm-logits with the engine on the host emulator; tests/e2e_tierlm.sh:
+greedy output with guessing (scripted guesses wrong at depths 2-6 with 3-15 guesses, prompt lookup, MTP) identical to
+without, 0 fallbacks to ggml, on the tiny model and the tiny model with an MTP block (make_tiny.py --mtp). Against
+ggml's path: 24/24 tokens on one model; on the other they part at token 2, where ggml's top two logits are 0.6% of the
+scale apart (the two paths round products' inputs differently: logits ~1.4e-2 apart, same as ggml vs the reference).
+
 **Status (Dec 20, db4eb1e + window_hook.patch):** the step runs on line m's kernels (engine/kernels); this folder keeps
 k_embed, k_quant, k_ple, k_plecommit, k_args, k_swiglu_quant, k_add_inject, k_to_f32. The window regression of Dec 19 was
 two bugs here (none in engine/kernels): the experts' activation buffer was smaller than the library's [n][topk+1][F/32]

@@ -314,9 +314,22 @@ bool Model::engine_make() {
     return true;
 }
 
+// TIERLM_ENGINE=2 builds: windows and hidden-state steps go to the engine too (it is made by the first of them if no
+// plain step came first). Elsewhere only one-token steps, as before.
+bool Model::engine_takes_windows() {
+#if defined(TIERLM_Q4X_ENGINE)
+    return tlm_window_ || (engine_v2() && !tlm_tried_);
+#else
+    return false;
+#endif
+}
+
 // One reply word by the engine. False: not taken (nothing changed; the graph runs it).
 bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int seq, bool image, int snapshots, bool want_hidden,
                         int n_logits, const void* groups, EvalOut& res) {
+#if defined(TIERLM_Q4X_ENGINE)
+    if (engine_v2() && !tlm_tried_ && !engine_make()) { tlm_on_ = false; return false; }
+#endif
     if (tlm_window_ && (n_tok >= 2 || snapshots > 1 || want_hidden) && n_tok <= 16 && seq == 0 && cell == pos && !image && !groups && n_logits <= n_tok)
         return engine_window(ids, n_tok, pos, snapshots, n_logits, want_hidden, res);
     if (n_tok != 1 || seq != 0 || cell != pos || image || snapshots > 1 || want_hidden || n_logits > 1 || groups) {
@@ -410,6 +423,11 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
 bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int n_logits, bool want_hidden, EvalOut& res) {
     if (!engine_make() || !tlm_window_) return false;
     const Hparams& hp = hp_;
+    if (pos == 0)                                                 // a conversation's start: its running states from zero
+        for (const Layer& y : layers_)                            // (ggml's graph starts them so; the engine reads them)
+            for (ggml_tensor* t : {y.conv_states.empty() ? nullptr : y.conv_states[0], y.ssm_states.empty() ? nullptr : y.ssm_states[0],
+                                   y.ple_states.empty() ? nullptr : y.ple_states[0]})
+                if (t) ggml_backend_tensor_memset(t, 0, 0, ggml_nbytes(t));
     const int E = hp.n_embd;
     if (!qsa_.empty() && !tlm_bk_ok_) {
         if (!qsa_kc_ok_) qsa_upload();
