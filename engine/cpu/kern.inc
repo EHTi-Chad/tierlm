@@ -195,6 +195,13 @@ template <> struct CorePick<1> { using type = Core256<1>; };
 template <int T> using Core = typename CorePick<T>::type;
 #endif
 #endif
+// The core whose per-token sums don't depend on how many tokens share the pass (expert_picks: a token's numbers are the
+// same in a plain step and inside a check window). On the AVX-512 levels that is the 256-bit core for every T.
+#if defined(TLM_K_512)
+template <int T> using CoreSame = Core256<T>;
+#else
+template <int T> using CoreSame = Core<T>;
+#endif
 
 static inline void k4_unpack(const uint8_t* q, float d, float dm, float* sc, float* mn) {   // Q4_K / Q5_K
     for (int u = 0; u < 8; ++u) { int a, m; k4_scale_min(u, q, a, m); sc[u] = d * a; mn[u] = dm * m; }
@@ -616,7 +623,7 @@ template <class C> static inline void blk_q2_0(const uint8_t* b, C& core, int u0
 
 // ==================================================================================================================
 // rows
-template <int T, void (*BLK)(const uint8_t*, Core<T>&, int)>
+template <class C, void (*BLK)(const uint8_t*, C&, int)>
 static void rows_blk_t(int blk, int bytes, const uint8_t* w, size_t rs, int nrows, int n, const ActRow* a, float* const* out) {
     const int nb = n / blk, upb = blk / 32;
     for (int r = 0; r < nrows; ++r) {
@@ -624,7 +631,7 @@ static void rows_blk_t(int blk, int bytes, const uint8_t* w, size_t rs, int nrow
 #if !defined(TLM_K_SCALAR)
         if (r + 1 < nrows) for (int o = 0; o < 4; ++o) _mm_prefetch((const char*) (row + rs) + 64 * o, _MM_HINT_T0);
 #endif
-        Core<T> core(a);
+        C core(a);
         for (int i = 0; i < nb; ++i) BLK(row + (size_t) i * bytes, core, i * upb);
         core.finish(out, r);
     }
@@ -676,10 +683,10 @@ static void rows_float_t(int type, const uint8_t* w, size_t rs, int nrows, int n
     }
 }
 
-template <int T>
+template <int T, template <int> class CC = Core>
 static void rows_t(int type, const uint8_t* w, size_t rs, int nrows, int n, const ActRow* a, float* const* out) {
     switch (type) {
-#define B(TY, F) case TY: rows_blk_t<T, F<Core<T>>>(type_info(TY).blk, type_info(TY).bytes, w, rs, nrows, n, a, out); return;
+#define B(TY, F) case TY: rows_blk_t<CC<T>, F<CC<T>>>(type_info(TY).blk, type_info(TY).bytes, w, rs, nrows, n, a, out); return;
         B(T_Q4_0, blk_q4_0) B(T_Q4_1, blk_q4_1) B(T_Q5_0, blk_q5_0) B(T_Q5_1, blk_q5_1) B(T_Q8_0, blk_q8_0)
         B(T_Q2_K, blk_q2_k) B(T_Q3_K, blk_q3_k) B(T_Q4_K, blk_q4_k) B(T_Q5_K, blk_q5_k) B(T_Q6_K, blk_q6_k)
         B(T_IQ4_NL, blk_iq4_nl) B(T_IQ4_XS, blk_iq4_xs) B(T_MXFP4, blk_mxfp4) B(T_NVFP4, blk_nvfp4)
@@ -709,6 +716,15 @@ static void k_rows(int type, const uint8_t* w, size_t rs, int nrows, int n, cons
         case 2: rows_t<2>(type, w, rs, nrows, n, a, out); break;
         case 3: rows_t<3>(type, w, rs, nrows, n, a, out); break;
         default: rows_t<4>(type, w, rs, nrows, n, a, out); break;
+    }
+}
+
+static void k_rows_same(int type, const uint8_t* w, size_t rs, int nrows, int n, const ActRow* a, int ntok, float* const* out) {
+    switch (ntok) {
+        case 1: rows_t<1, CoreSame>(type, w, rs, nrows, n, a, out); break;
+        case 2: rows_t<2, CoreSame>(type, w, rs, nrows, n, a, out); break;
+        case 3: rows_t<3, CoreSame>(type, w, rs, nrows, n, a, out); break;
+        default: rows_t<4, CoreSame>(type, w, rs, nrows, n, a, out); break;
     }
 }
 
@@ -912,7 +928,7 @@ static void k_attn_tile(const AttnTile& tl) {
 } // namespace
 
 const Kernels& table() {
-    static const Kernels k = {k_rows, k_type_ok, k_attn_tile};
+    static const Kernels k = {k_rows, k_type_ok, k_attn_tile, k_rows_same};
     return k;
 }
 

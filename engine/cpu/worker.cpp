@@ -43,6 +43,7 @@ struct Worker::Job {
     ExpertLayerCpu L;
     const int32_t* ram_index = nullptr;
     int n_expert = 0;
+    bool per_pick = false;
     ExpertScratch es;
     std::vector<int32_t> ids;
     // attention
@@ -71,14 +72,14 @@ Worker::~Worker() {
 
 static Worker::Job* new_job(std::vector<std::unique_ptr<Worker::Job>>& v) { v.emplace_back(new Worker::Job()); return v.back().get(); }
 
-int Worker::add_experts(Mailbox* mb, const ExpertLayerCpu& L, const int32_t* ram_index, int n_expert) {
+int Worker::add_experts(Mailbox* mb, const ExpertLayerCpu& L, const int32_t* ram_index, int n_expert, bool per_pick) {
     if (!mb || mb->n_used <= 0 || mb->max_tok <= 0 || mb->x_dim != L.xw || mb->out_dim != L.d || n_expert <= 0) return -1;
     if (L.xw % 32 || L.ff % 32) return -1;
     Job* j = new_job(jobs_);
     j->kind = K_EXPERTS;
     j->mb = mb;
     j->posted = &mb->posted; j->done = &mb->done; j->failed = &mb->failed;
-    j->L = L; j->ram_index = ram_index; j->n_expert = n_expert;
+    j->L = L; j->ram_index = ram_index; j->n_expert = n_expert; j->per_pick = per_pick;
     j->ids.reserve((size_t) mb->n_used * mb->max_tok);
     return (int) jobs_.size() - 1;
 }
@@ -207,7 +208,7 @@ bool Worker::serve(Job& j, uint32_t posted) {
             const int32_t* sel = (const int32_t*) ((char*) mb + mb_ids_off(nu, mb->max_tok));
             for (int i = 0; i < n * nu && ok; ++i) ok = sel[i] < j.n_expert;   // (< 0: no pick)
         }
-        if (ok) mailbox_job(pool, mb, j.L, j.ram_index, j.es, j.ids);
+        if (ok) mailbox_job(pool, mb, j.L, j.ram_index, j.es, j.ids, j.per_pick);
     } else if (j.kind == K_ATTN) {
         RelayBox* b = j.box;
         const AttnJob& a = j.aj;
