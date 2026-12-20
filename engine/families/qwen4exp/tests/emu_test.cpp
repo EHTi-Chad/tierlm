@@ -3,6 +3,11 @@
 // Family calls the real core will make (describe, bind, before_step, record_decode[_traced], accept). Checks:
 //   1. per-layer parity: every trace point (attn_out-L, ffn_out-L, final) and the logits of every token, widths 1-16,
 //      against the numpy references (engine-shaped: tight; model: loose)
+//   5. (DIR/tiny_q8x.gguf, make_tiny.py --q8x) experts in RAM: standalone engines with every layer's experts split
+//      between VRAM slots (permuted) and RAM (the CPU worker, engine/cpu, through the mailboxes) against all on the card:
+//      logits bit-identical (exact expert weights), checks and accepts included
+//   6. (DIR/tiny_pf.gguf, make_tiny.py --pf) a prompt read at once (Engine::prefill: gemm.cuh, prefill_*.cuh) against
+//      the same prompt in windows of 16: the last token's logits and the next steps' within the 8-bit roundings' spread
 //   2. widths don't change numbers: the kept tokens of every window, recomputed one token at a time, give bit-identical
 //      logits (and the conversation state after a check's accept is the one-at-a-time state)
 // usage: emu_test DIR  (DIR from make_tiny.py)
@@ -21,6 +26,9 @@
 #include <map>
 #include <random>
 #include "sampler.h"
+#include "cpu/cpu.h"
+#include "cpu/worker.h"
+#include "tlm/mailbox.h"
 #include <sstream>
 #include <string>
 #include <vector>
@@ -197,6 +205,174 @@ struct Run {
 
 } // namespace
 
+// A prompt of N tokens: windows of 16 (step) against one read (prefill), then a few steps after it from each
+static bool prefill_test(const std::string & path) {
+    Run R;
+    if (!R.open(path)) return false;
+    q4x::Model m = *q4x::qwen4exp_bound_model(R.fam.get());
+    const int V = R.n_vocab, E = m.n_embd, NP = m.ple_heads * m.ple_dim;
+    std::mt19937 rng(9);
+    bool all_ok = true;
+    for (int N : {40, 100, 70}) {
+        std::vector<int32_t> toks((size_t) N + 4);
+        for (auto & t : toks) t = 2 + (int32_t) (rng() % (uint32_t) (V - 2));
+        // the n-gram rows of every token (the family makes them a window at a time) and the embedding rows
+        std::vector<float> ple, emb((size_t) (N + 4) * E);
+        for (int c0 = 0; c0 < N + 4; c0 += 16) {
+            const int n = std::min(16, N + 4 - c0);
+            StepInfo si; si.seq = 0; si.pos0 = c0; si.n_tok = n; si.tokens = toks.data() + c0; si.undoable = false;
+            if (!R.fam->before_step(si).ok()) return false;
+            const float * pr = q4x::qwen4exp_staged_ple(R.fam.get());
+            ple.insert(ple.end(), pr, pr + (size_t) n * NP);
+        }
+        const TypeInfo ti = type_info(m.tok_embd.type);
+        for (int c = 0; c < N + 4; ++c)
+            for (int i = 0; i < E; ++i)
+                emb[(size_t) c * E + i] = deq(m.tok_embd.type, (const uint8_t *) m.tok_embd.data + (size_t) toks[(size_t) c] * m.tok_embd.nb1 + (size_t) (i / ti.blk) * ti.bytes, i % ti.blk) * m.embd_scale;
+        std::vector<std::vector<float>> out(3);
+        for (int side = 0; side < 3; ++side) {
+            Run Q;                                       // (fresh caches and states)
+            if (!Q.open(path)) return false;
+            q4x::Model mq = *q4x::qwen4exp_bound_model(Q.fam.get());
+            mq.tok_embd = q4x::Mat{};                    // (rows from the host on both sides)
+            q4x::Options o;
+            std::string why;
+            std::unique_ptr<q4x::Engine> eng(q4x::Engine::create(mq, o, why));
+            if (!eng) { std::printf("prompt read at once: create: %s\n", why.c_str()); return false; }
+            std::vector<float> lg((size_t) kWidestWindow * V);
+            if (side == 0) {
+                for (int c0 = 0; c0 < N; c0 += 16) {
+                    const int n = std::min(16, N - c0);
+                    if (eng->step(n, c0, emb.data() + (size_t) c0 * E, nullptr, ple.data() + (size_t) c0 * NP, false, lg.data(), nullptr)) {
+                        std::printf("prompt read at once: step: %s\n", eng->error().c_str()); return false;
+                    }
+                    if (c0 + n == N) out[0].insert(out[0].end(), lg.begin() + (size_t) (n - 1) * V, lg.begin() + (size_t) n * V);
+                }
+            } else {                                     // side 1: one read; side 2: two pieces (the second goes on from the first)
+                const int a = side == 1 ? N : q4x::prefill_piece(N, 48);
+                if ((a < N && eng->prefill(a, 0, emb.data(), ple.data(), 1, lg.data(), nullptr, nullptr, nullptr)) ||
+                    eng->prefill(N - (a < N ? a : 0), a < N ? a : 0, emb.data() + (size_t) (a < N ? a : 0) * E, ple.data() + (size_t) (a < N ? a : 0) * NP, 1, lg.data(), nullptr, nullptr, nullptr)) {
+                    std::printf("prompt read at once: prefill: %s\n", eng->error().c_str()); return false;
+                }
+                out[(size_t) side].insert(out[(size_t) side].end(), lg.begin(), lg.begin() + V);
+            }
+            for (int c = N; c < N + 4; ++c) {            // then plain steps
+                if (eng->step(1, c, emb.data() + (size_t) c * E, nullptr, ple.data() + (size_t) c * NP, false, lg.data(), nullptr)) {
+                    std::printf("prompt read at once: step: %s\n", eng->error().c_str()); return false;
+                }
+                out[(size_t) side].insert(out[(size_t) side].end(), lg.begin(), lg.begin() + V);
+            }
+        }
+        double worst = 0, last = 0, wp = 0;
+        int top_same = 0;
+        for (int r = 0; r < 5; ++r) wp = std::fmax(wp, rel(out[2].data() + (size_t) r * V, out[1].data() + (size_t) r * V, V));
+        for (int r = 0; r < 5; ++r) {
+            const float * a = out[0].data() + (size_t) r * V, * b = out[1].data() + (size_t) r * V;
+            const double d = rel(b, a, V);
+            worst = std::fmax(worst, d);
+            if (r == 0) last = d;
+            top_same += std::max_element(a, a + V) - a == std::max_element(b, b + V) - b;
+        }
+        const bool good = worst < 5e-2 && top_same == 5 && wp < 5e-2;
+        all_ok &= good;
+        std::printf("prompt of %d tokens read at once vs in windows of 16: last token's logits %.1e apart, the next 4 steps' worst %.1e, "
+                    "top token the same %d/5; in two pieces vs one, worst %.1e (bar 5e-2: the 8-bit roundings' spread) -> %s\n", N, last, worst, top_same, wp, good ? "ok" : "FAIL");
+    }
+    return all_ok;
+}
+
+// One placement of the experts: per layer, which experts sit in VRAM and in which slot order (the rest in RAM)
+static bool ram_experts_test(const std::string & path, const std::vector<StepDef> & steps, bool verbose) {
+    struct Case { const char * name; int mode; };   // 0: all in VRAM, slots reversed; 1: the even experts in VRAM; 2: none in VRAM on odd layers
+    std::vector<float> want;
+    bool all_ok = true;
+    // make_tiny --q8x's experts (one nonzero number a row, power-of-two scales): each product is one rounding of the same
+    // real number on both sides whatever their sum order, so split == all on the card bit for bit, at the CPU's scalar
+    // level and at its best (the last case). (The inputs' and activations' 8-bit codes are rounded by two formulas,
+    // x / d on the card and x * (1 / d) on the CPU: equal but for a value within an ulp of a .5 boundary.)
+    cpu::set_cpu_level(cpu::L_SCALAR);
+    for (int ci = -1; ci < 4; ++ci) {
+        Run R;
+        if (!R.open(path)) return false;
+        q4x::Model m = *q4x::qwen4exp_bound_model(R.fam.get());
+        const int NE = m.n_expert, V = R.n_vocab;
+        std::vector<std::vector<uint8_t>> hot;           // (kept alive: the slot arrays)
+        std::vector<std::vector<int32_t>> slot_of((size_t) m.n_layer);
+        std::unique_ptr<cpu::Worker> wk;
+        long long ram_picks_layers = 0;
+        if (ci == 3) cpu::set_cpu_level(-1);
+        if (ci >= 0) {
+            cpu::Worker::Options wo; wo.threads = 2;
+            wk.reset(new cpu::Worker(wo));
+            for (int li = 0; li < m.n_layer; ++li) {
+                q4x::Layer & L = m.layers[(size_t) li];
+                std::vector<int> vram;
+                if (ci == 0) for (int e = NE - 1; e >= 0; --e) vram.push_back(e);
+                else if (ci == 1 || ci == 3) for (int e = NE - 2; e >= 0; e -= 2) vram.push_back(e);
+                else if (li % 2 == 0) for (int e = 0; e < NE; e += 3) vram.push_back(e);
+                slot_of[(size_t) li].assign((size_t) NE, -1);
+                for (size_t sl = 0; sl < vram.size(); ++sl) slot_of[(size_t) li][(size_t) vram[sl]] = (int32_t) sl;
+                for (q4x::Mat * w : {&L.gate_up, &L.gate, &L.up, &L.down}) {
+                    if (!w->data) continue;
+                    const size_t slots = vram.empty() ? 1 : vram.size();
+                    hot.emplace_back(slots * w->nb2, 0);
+                    for (size_t sl = 0; sl < vram.size(); ++sl) std::memcpy(hot.back().data() + sl * w->nb2, (const uint8_t *) w->data + (size_t) vram[sl] * w->nb2, w->nb2);
+                    w->data = hot.back().data(); w->ne2 = (int64_t) slots;
+                }
+                L.slot_of = slot_of[(size_t) li].data();
+            }
+        }
+        q4x::Model whole = *q4x::qwen4exp_bound_model(R.fam.get());     // (the RAM copies: every expert, file layout)
+        q4x::Options o;
+        if (wk) {
+            o.ram_user = wk.get();
+            o.ram_begin = [](void * u) { ((cpu::Worker *) u)->begin(); };
+            o.ram_end = [](void * u, bool abort) { return ((cpu::Worker *) u)->end(abort); };
+        }
+        std::string why;
+        std::unique_ptr<q4x::Engine> eng(q4x::Engine::create(m, o, why));
+        if (!eng) { std::printf("experts in RAM: create: %s\n", why.c_str()); return false; }
+        if (wk)
+            for (int li = 0; li < m.n_layer; ++li) {
+                const q4x::Layer & W = whole.layers[(size_t) li];
+                cpu::ExpertLayerCpu c;
+                c.xw = m.n_embd; c.ff = m.n_ff_exp; c.d = m.n_embd;
+                auto em = [](const q4x::Mat & w) { cpu::ExpertMat x; x.base = (const uint8_t *) w.data; x.type = w.type; x.es = w.nb2; x.rs = w.nb1; return x; };
+                if (W.gate_up.data) c.gate_up = em(W.gate_up); else { c.gate = em(W.gate); c.up = em(W.up); }
+                c.down = em(W.down);
+                if (wk->add_experts((Mailbox *) eng->ram_mailbox(li), c, nullptr, NE, true) < 0) { std::printf("experts in RAM: the worker refused layer %d\n", li); return false; }
+            }
+        std::vector<float> lg((size_t) kWidestWindow * V), got;
+        for (const StepDef & s : steps) {
+            const int n = (int) s.toks.size();
+            StepInfo si; si.seq = 0; si.pos0 = s.pos0; si.n_tok = n; si.tokens = s.toks.data(); si.undoable = s.undo != 0;
+            if (!R.fam->before_step(si).ok()) return false;
+            if (eng->step(n, s.pos0, nullptr, s.toks.data(), q4x::qwen4exp_staged_ple(R.fam.get()), s.undo != 0, lg.data(), nullptr)) {
+                std::printf("experts in RAM: step: %s\n", eng->error().c_str()); return false;
+            }
+            got.insert(got.end(), lg.begin(), lg.begin() + (size_t) n * V);
+            if (s.undo && eng->accept(s.keep)) { std::printf("experts in RAM: accept: %s\n", eng->error().c_str()); return false; }
+        }
+        if (ci < 0) { want = got; continue; }
+        for (int li = 0; li < m.n_layer; ++li) ram_picks_layers += ((const Mailbox *) eng->ram_mailbox(li))->posted;
+        size_t eq = 0, rows = got.size() / (size_t) V;
+        double worst = 0;
+        for (size_t r = 0; r < rows; ++r) {
+            const bool same = std::memcmp(got.data() + r * V, want.data() + r * V, (size_t) V * 4) == 0;
+            eq += same;
+            if (!same) worst = std::fmax(worst, rel(got.data() + r * V, want.data() + r * V, V));
+        }
+        const char * names[4] = {"every expert in VRAM, slots reversed", "even experts in VRAM, odd ones in RAM",
+                                 "a third in VRAM on even layers, all in RAM on odd", "even experts in VRAM, the CPU's best level"};
+        const bool good = eq == rows && (ci == 0 ? ram_picks_layers == 0 : ram_picks_layers > 0);
+        all_ok &= good;
+        std::printf("experts in RAM (%s): %zu/%zu logits rows bit-identical to all on the card, %lld windows posted to the worker%s -> %s\n",
+                    names[ci], eq, rows, ram_picks_layers, eq == rows ? "" : (" (worst " + std::to_string(worst) + ")").c_str(), good ? "ok" : "FAIL");
+        (void) verbose;
+    }
+    return all_ok;
+}
+
 int main(int argc, char ** argv) {
     if (argc < 2) { std::fprintf(stderr, "usage: emu_test DIR\n"); return 2; }
     (void) tlm::q4x::qwen4exp_family_linked;
@@ -299,7 +475,7 @@ int main(int argc, char ** argv) {
     std::printf("\n  limits (logits): engine-shaped %.0e, model %.0e\n", tol_eng, tol_mod);
 
     // ---- 2. widths don't change numbers: the kept tokens one at a time, untraced ----
-    if (std::getenv("Q4X_SKIP_B") && std::getenv("Q4X_SKIP_C") && std::getenv("Q4X_SKIP_D")) { std::printf("%s\n", ok ? "emu_test: all ok (run B skipped)" : "emu_test: FAILED"); return ok ? 0 : 1; }
+    if (std::getenv("Q4X_SKIP_B") && std::getenv("Q4X_SKIP_C") && std::getenv("Q4X_SKIP_D") && std::getenv("Q4X_SKIP_E") && std::getenv("Q4X_SKIP_F")) { std::printf("%s\n", ok ? "emu_test: all ok (run B skipped)" : "emu_test: FAILED"); return ok ? 0 : 1; }
     if (!std::getenv("Q4X_SKIP_B")) {
     Run B;
     if (!B.open(dir + "/tiny.gguf")) return 1;
@@ -439,6 +615,18 @@ int main(int argc, char ** argv) {
         std::printf("accept on the card vs src/sampler.cpp (same logits, same generator), %d checks:", cases);
         for (auto & kv : by) std::printf(" %s %d/%d,", kv.first.c_str(), kv.second.first, kv.second.second);
         std::printf(" tokens, kept count and generator state identical -> %s\n", ab ? "ok" : "FAIL");
+    }
+    // ---- 6. a prompt read at once ----
+    if (!std::getenv("Q4X_SKIP_F")) {
+        std::ifstream probe(dir + "/tiny_pf.gguf");
+        if (!probe) std::printf("prompt read at once: skipped (no %s/tiny_pf.gguf: make_tiny.py --pf)\n", dir.c_str());
+        else if (!prefill_test(dir + "/tiny_pf.gguf")) ok = false;
+    }
+    // ---- 5. experts in RAM ----
+    if (!std::getenv("Q4X_SKIP_E")) {
+        std::ifstream probe(dir + "/tiny_q8x.gguf");
+        if (!probe) { std::printf("experts in RAM: skipped (no %s/tiny_q8x.gguf: make_tiny.py --q8x)\n", dir.c_str()); }
+        else if (!ram_experts_test(dir + "/tiny_q8x.gguf", steps, verbose)) ok = false;
     }
     std::printf("%s\n", ok ? "emu_test: all ok" : "emu_test: FAILED");
     return ok ? 0 : 1;

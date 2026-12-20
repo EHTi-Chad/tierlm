@@ -29,13 +29,23 @@ CORE_SRC  := $(CORE)/gguf.cpp $(CORE)/gguf_types.cpp $(CORE)/tensor_table.cpp $(
 
 .PHONY: test dfl-test check-cuda check-host check-hip graph-lines clean
 
-test: $(B)/emu_test $(B)/tiny/scenario.txt
+CPULIB    := $(ENG)/cpu/build/libtlm_cpu.a
+
+test: $(B)/emu_test $(B)/tiny/scenario.txt $(B)/tiny/tiny_q8x.gguf
 	Q4X_DUMP=$(B)/got.bin Q4X_DUMP_STATE=$(B)/state.bin $(B)/emu_test $(B)/tiny
 	$(PY) -I tests/make_tiny.py --forced $(B)/tiny $(B)/got.bin $(B)/state.bin
 
 $(B)/tiny/scenario.txt: tests/make_tiny.py
 	@mkdir -p $(B)
 	$(PY) -I tests/make_tiny.py $(B)/tiny $(LOGITS)
+
+$(B)/tiny/tiny_q8x.gguf: tests/make_tiny.py
+	@mkdir -p $(B)/tiny
+	$(PY) -I tests/make_tiny.py --q8x $@
+
+$(CPULIB): FORCE
+	$(MAKE) -C $(ENG)/cpu build/libtlm_cpu.a
+FORCE:
 
 $(B)/q4x_engine_emu.o: $(SRC)
 	@mkdir -p $(B)
@@ -47,8 +57,8 @@ $(B)/core_emu.a: $(CORE_SRC)
 	@mkdir -p $(B)/core
 	for f in $(CORE_SRC); do $(CXX) -std=c++17 -O1 -I$(ENG) -I$(ENG)/include -I$(ENG)/../src -c $$f -o $(B)/core/$$(basename $$f .cpp).o || exit 1; done
 	ar rcs $@ $(B)/core/*.o
-$(B)/emu_test: tests/emu_test.cpp $(B)/q4x_engine_emu.o $(B)/family_emu.o $(B)/core_emu.a ../../../src/sampler.cpp
-	$(CXX) $(FAMFLAGS) -I../../../src tests/emu_test.cpp ../../../src/sampler.cpp $(B)/q4x_engine_emu.o $(B)/family_emu.o $(B)/core_emu.a -o $@
+$(B)/emu_test: tests/emu_test.cpp $(B)/q4x_engine_emu.o $(B)/family_emu.o $(B)/core_emu.a ../../../src/sampler.cpp $(CPULIB)
+	$(CXX) $(FAMFLAGS) -I../../../src tests/emu_test.cpp ../../../src/sampler.cpp $(B)/q4x_engine_emu.o $(B)/family_emu.o $(B)/core_emu.a $(CPULIB) -lpthread -o $@
 
 $(B)/dfl_test: tests/dfl_test.cpp $(B)/q4x_engine_emu.o
 	$(CXX) $(FAMFLAGS) tests/dfl_test.cpp $(B)/q4x_engine_emu.o -o $@

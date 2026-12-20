@@ -55,6 +55,10 @@ struct Layer {
     Mat router, gate_up, gate, up, down;
     const float * sc_gu = nullptr, * sc_gate = nullptr, * sc_up = nullptr, * sc_down = nullptr;   // NVFP4 per-expert scales
     Mat gate_s, up_s, down_s, gate_inp_s;
+    // Experts split between VRAM and RAM (standalone mode): router, gate_up / gate / up / down above are then the VRAM
+    // slot arrays (expert slot s at data + s nb2), slot_of [n_expert] (host) each expert's slot or -1: in RAM, answered
+    // by the caller's CPU worker through ram_mailbox(layer) (engine/kernels/mailbox.cuh). No per-expert scales then.
+    const int32_t * slot_of = nullptr;
     // n-gram embedding (PLE)
     Mat ple_key, ple_value;
     const float * ple_norm_key = nullptr, * ple_norm_query = nullptr, * ple_norm_conv = nullptr;
@@ -149,6 +153,11 @@ struct Options {
     float * dev_logits = nullptr;          // [vocab_stride][rows]
     int vocab_stride = 0;
     const float * dev_ple_rows = nullptr;  // [rows][ple_heads ple_dim]: n-gram rows, staged by the family before a step
+    // standalone, split layers (Layer::slot_of): the CPU worker that answers their mailboxes, armed around each step's
+    // work (ram_begin before it is queued, ram_end after the stream is synchronised; false: the step can't be trusted)
+    void (*ram_begin)(void * user) = nullptr;
+    bool (*ram_end)(void * user, bool abort) = nullptr;
+    void * ram_user = nullptr;
 };
 
 // Where a family's per-layer trace points land (family.h TracePoint order: see trace_names)
@@ -173,6 +182,9 @@ struct CheckReport {
     bool stop = false;
     int32_t tokens[16] = {};
 };
+
+// How a prompt of `rest` tokens is read in pieces of at most `max` (prefill_max()): every piece 17 tokens or more
+inline int prefill_piece(int rest, int max) { return rest <= max ? rest : rest - max <= 16 ? rest / 2 : max; }
 
 class Engine {
 public:
@@ -204,6 +216,21 @@ public:
     // shortlist picked the same; guesses whose best token was outside it
     virtual void short_stats(long & in, long & same, long & out) const = 0;
     virtual const std::string & error() const = 0;
+    // ---- a prompt read at once (TIERLM_Q4X_PREFILL) ----
+    // n tokens (17..prefill_max()) at positions pos0..: embedding rows [n][E] (host floats), n-gram rows [n][ple_heads
+    // ple_dim]; out: the last n_logits (<= 16, within the last 16-token chunk) tokens' logits, idx [n][n_qsa qsa_dim],
+    // hidden [n][HC E] (the copies before the last mixer), taps [n][taps E] (each may be null). The conversation state
+    // advances by all n (no undo). 2: this prompt isn't for this path (error() says why; nothing changed).
+    virtual int prefill(int n, int pos0, const float * embd, const float * ple, int n_logits, float * logits, float * idx, float * hidden,
+                        float * taps) = 0;
+    virtual int prefill_max() const = 0;
+    virtual std::string prefill_refuse(int n, int pos0, int n_logits) const = 0;   // why prefill() wouldn't take it ("" : it would)
+    // ---- experts in RAM (Layer::slot_of) ----
+    // A split layer's mailbox (host address, tlm/mailbox.h, sized by mailbox.cuh's mbx_size for per-pick answers), for
+    // the caller's CPU worker (engine/cpu add_experts(..., per_pick = true)); null for other layers.
+    virtual void * ram_mailbox(int layer) = 0;
+    // New homes for a split layer's experts (between steps, after their bytes moved): slot_of [n_expert]
+    virtual int set_slot_of(int layer, const int32_t * slot_of) = 0;
     // ---- the DFlash drafter (Model::dfl) ----
     // n tokens' taps [n][taps E] (host floats) at positions pos0.. into the context ring. Rows are kept on the host and
     // written by the next guess's graph (up to 16 a graph; more run at once in graphs of 16), so a check's kept tokens
