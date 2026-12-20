@@ -106,7 +106,7 @@ static inline float hsum256(__m256 v) {
     return _mm_cvtss_f32(x);
 }
 static inline __m256 scales2(float sl, float sh) {   // 4 lanes sl (numbers 0-15), 4 lanes sh (16-31)
-    return sl == sh ? _mm256_set1_ps(sl) : _mm256_set_m128(_mm_set1_ps(sh), _mm_set1_ps(sl));
+    return _mm256_set_m128(_mm_set1_ps(sh), _mm_set1_ps(sl));
 }
 template <int T> struct MinAcc {                      // shared by the 256 and 512 cores
     __m256 mv[T];
@@ -444,7 +444,8 @@ static const CodeTabs& g_ct = code_tabs();          // (built on first use: a fu
 static inline uint64_t neg8(uint64_t g, uint64_t m) { return (g ^ m) + (m & 0x0101010101010101ULL); }
 // add +1 (pos) or -1 to every byte of g, which holds -8, 0 or 8 (no byte crosses into its neighbour)
 static inline uint64_t delta8(uint64_t g, bool neg) {
-    const uint64_t h = 0x8080808080808080ULL, d = neg ? 0xffffffffffffffffULL : 0x0101010101010101ULL;
+    // (no branch: the delta's sign is random per group, a branch on it mispredicts half the time)
+    const uint64_t h = 0x8080808080808080ULL, d = 0x0101010101010101ULL | (((uint64_t) 0 - (uint64_t) neg) & 0xfefefefefefefefeULL);
     return ((g & ~h) + (d & ~h)) ^ ((g ^ d) & h);
 }
 
@@ -461,23 +462,19 @@ template <class C> static inline void blk_iq2_xxs(const uint8_t* b, C& core, int
 template <class C> static inline void blk_iq2_xs(const uint8_t* b, C& core, int u0) {
     const float d = hf(rd16(b)) * 0.25f;
     for (int u = 0; u < 8; ++u) {
-        uint64_t c[4];
-        for (int k = 0; k < 4; ++k) { const uint16_t q = rd16(b + 2 + 8 * u + 2 * k); c[k] = neg8(g_ct.g2xs[q & 511], g_ct.sign7[q >> 9]); }
+        // (each group a separate expression, not an array: the four go to the core in registers, never through memory)
+        auto grp = [&](int k) { const uint16_t q = rd16(b + 2 + 8 * u + 2 * k); return neg8(g_ct.g2xs[q & 511], g_ct.sign7[q >> 9]); };
         const int s = b[66 + u];
-        UNITC(c[0], c[1], c[2], c[3], d * (0.5f + (float) (s & 15)), d * (0.5f + (float) (s >> 4)), u0 + u);
+        UNITC(grp(0), grp(1), grp(2), grp(3), d * (0.5f + (float) (s & 15)), d * (0.5f + (float) (s >> 4)), u0 + u);
     }
 }
 template <class C> static inline void blk_iq2_s(const uint8_t* b, C& core, int u0) {
     const float d = hf(rd16(b)) * 0.25f;
     for (int u = 0; u < 8; ++u) {
-        uint64_t c[4];
         const int qh = b[66 + u];
-        for (int k = 0; k < 4; ++k) {
-            const int g = 4 * u + k;
-            c[k] = neg8(g_ct.g2s[b[2 + g] | (((qh >> (2 * k)) & 3) << 8)], g_ct.sign8[b[34 + g]]);
-        }
+        auto grp = [&](int k) { const int g = 4 * u + k; return neg8(g_ct.g2s[b[2 + g] | (((qh >> (2 * k)) & 3) << 8)], g_ct.sign8[b[34 + g]]); };
         const int s = b[74 + u];
-        UNITC(c[0], c[1], c[2], c[3], d * (0.5f + (float) (s & 15)), d * (0.5f + (float) (s >> 4)), u0 + u);
+        UNITC(grp(0), grp(1), grp(2), grp(3), d * (0.5f + (float) (s & 15)), d * (0.5f + (float) (s >> 4)), u0 + u);
     }
 }
 template <class C> static inline void blk_iq3_xxs(const uint8_t* b, C& core, int u0) {
@@ -485,25 +482,24 @@ template <class C> static inline void blk_iq3_xxs(const uint8_t* b, C& core, int
     for (int ib = 0; ib < 8; ++ib) {
         const uint32_t a1 = rd32(b + 66 + 4 * ib);
         const uint8_t* q = b + 2 + 8 * ib;
-        uint64_t c[4];
-        for (int k = 0; k < 4; ++k)
-            c[k] = neg8((uint64_t) g_ct.g3xxs[q[2 * k]] | (uint64_t) g_ct.g3xxs[q[2 * k + 1]] << 32, g_ct.sign7[(a1 >> (7 * k)) & 127]);
+        auto grp = [&](int k) {
+            return neg8((uint64_t) g_ct.g3xxs[q[2 * k]] | (uint64_t) g_ct.g3xxs[q[2 * k + 1]] << 32, g_ct.sign7[(a1 >> (7 * k)) & 127]);
+        };
         const float db = d * (0.5f + (float) (a1 >> 28));
-        UNITC(c[0], c[1], c[2], c[3], db, db, u0 + ib);
+        UNITC(grp(0), grp(1), grp(2), grp(3), db, db, u0 + ib);
     }
 }
 template <class C> static inline void blk_iq3_s(const uint8_t* b, C& core, int u0) {
     const float d = hf(rd16(b));
     for (int u = 0; u < 8; ++u) {
         const int qh = b[66 + u];
-        uint64_t c[4];
-        for (int k = 0; k < 4; ++k) {
+        auto grp = [&](int k) {
             const int g = 4 * u + k;
             const int r0 = b[2 + 2 * g] | (((qh >> (2 * k)) & 1) << 8), r1 = b[3 + 2 * g] | (((qh >> (2 * k + 1)) & 1) << 8);
-            c[k] = neg8((uint64_t) g_ct.g3s[r0] | (uint64_t) g_ct.g3s[r1] << 32, g_ct.sign8[b[74 + g]]);
-        }
+            return neg8((uint64_t) g_ct.g3s[r0] | (uint64_t) g_ct.g3s[r1] << 32, g_ct.sign8[b[74 + g]]);
+        };
         const float db = d * (float) (1 + 2 * ((b[106 + u / 2] >> (4 * (u & 1))) & 15));
-        UNITC(c[0], c[1], c[2], c[3], db, db, u0 + u);
+        UNITC(grp(0), grp(1), grp(2), grp(3), db, db, u0 + u);
     }
 }
 // IQ1: value = dl * (level + delta), delta = +-1/8 per 32 (IQ1_S) or per 8 (IQ1_M): codes 8 level +- 1, scale dl / 8
@@ -512,43 +508,62 @@ template <class C> static inline void blk_iq1_s(const uint8_t* b, C& core, int u
     for (int ib = 0; ib < 8; ++ib) {
         const uint16_t qh = rd16(b + 34 + 2 * ib);
         const bool neg = qh & 0x8000;
-        uint64_t c[4];
-        for (int k = 0; k < 4; ++k) c[k] = delta8(g_ct.g1s8[b[2 + 4 * ib + k] | (((qh >> (3 * k)) & 7) << 8)], neg);
+        auto grp = [&](int k) { return delta8(g_ct.g1s8[b[2 + 4 * ib + k] | (((qh >> (3 * k)) & 7) << 8)], neg); };
         const float dl = d * (float) (2 * ((qh >> 12) & 7) + 1);
-        UNITC(c[0], c[1], c[2], c[3], dl, dl, u0 + ib);
+        UNITC(grp(0), grp(1), grp(2), grp(3), dl, dl, u0 + ib);
     }
 }
 template <class C> static inline void blk_iq1_m(const uint8_t* b, C& core, int u0) {
     const uint16_t s0 = rd16(b + 48), s1 = rd16(b + 50), s2 = rd16(b + 52), s3 = rd16(b + 54);
     const float d = hf((uint16_t) ((s0 >> 12) | ((s1 >> 12) << 4) | ((s2 >> 12) << 8) | ((s3 >> 12) << 12))) * 0.125f;
     for (int u = 0; u < 8; ++u) {
-        uint64_t c[4];
-        for (int k = 0; k < 4; ++k) {
-            const int g = 4 * u + k;
-            const int qh = (b[32 + g / 2] >> (4 * (g & 1))) & 15;
-            c[k] = delta8(g_ct.g1s8[b[g] | ((qh & 7) << 8)], qh & 8);
-        }
+        const int h0 = b[32 + 2 * u], h1 = b[33 + 2 * u];     // the 4 groups' nibbles: 3 row bits, delta sign
+        auto grp = [&](int k) {
+            const int qh = ((k < 2 ? h0 : h1) >> (4 * (k & 1))) & 15;
+            return delta8(g_ct.g1s8[b[4 * u + k] | ((qh & 7) << 8)], qh & 8);
+        };
         const uint16_t sw = rd16(b + 48 + 2 * (u / 2));
-        const int k0 = 2 * u;
-        const float sl = d * (float) (2 * ((sw >> (3 * (k0 % 4))) & 7) + 1), sh = d * (float) (2 * ((sw >> (3 * ((k0 + 1) % 4))) & 7) + 1);
-        UNITC(c[0], c[1], c[2], c[3], sl, sh, u0 + u);
+        const int k0 = 2 * (u & 1);                           // (16-number scale 2u and 2u+1, 4 to a word)
+        const float sl = d * (float) (2 * ((sw >> (3 * k0)) & 7) + 1), sh = d * (float) (2 * ((sw >> (3 * (k0 + 1))) & 7) + 1);
+        UNITC(grp(0), grp(1), grp(2), grp(3), sl, sh, u0 + u);
     }
 }
-// ternary and 1-/2-bit formats: one scale a block
+// ternary and 1-/2-bit formats: one scale a block. TQ1_0: 5 trits a byte (units 0-4: bytes 0-31; 5-6: bytes 32-47,
+// two trits each; 7: trit 4 of bytes 32-47, then bytes 48-51's 4 trits); trit n of x = ((x 3^n) mod 256) 3 / 256 - 1.
 template <class C> static inline void blk_tq1_0(const uint8_t* b, C& core, int u0) {
     const float d = hf(rd16(b + 52));
+#if defined(TLM_K_SCALAR)
     for (int u = 0; u < 8; ++u) {
-        int8_t c8[32];
-        if (u < 5) for (int j = 0; j < 32; ++j) c8[j] = g_ct.tq1[u][b[j]];
-        else if (u < 7) for (int j = 0; j < 32; ++j) c8[j] = g_ct.tq1[2 * (u - 5) + j / 16][b[32 + j % 16]];
+        int8_t c[32];
+        if (u < 5) for (int j = 0; j < 32; ++j) c[j] = g_ct.tq1[u][b[j]];
+        else if (u < 7) for (int j = 0; j < 32; ++j) c[j] = g_ct.tq1[2 * (u - 5) + j / 16][b[32 + j % 16]];
         else {
-            for (int j = 0; j < 16; ++j) c8[j] = g_ct.tq1[4][b[32 + j]];
-            for (int j = 16; j < 32; ++j) c8[j] = g_ct.tq1[(j - 16) / 4][b[48 + (j - 16) % 4]];
+            for (int j = 0; j < 16; ++j) c[j] = g_ct.tq1[4][b[32 + j]];
+            for (int j = 16; j < 32; ++j) c[j] = g_ct.tq1[(j - 16) / 4][b[48 + (j - 16) % 4]];
         }
-        uint64_t c[4];
-        memcpy(c, c8, 32);
-        UNITC(c[0], c[1], c[2], c[3], d, d, u0 + u);
+        UNIT(true, false, d, d, 0, 0, u0 + u);
     }
+#else
+    const __m256i z = _mm256_setzero_si256(), lo8 = _mm256_set1_epi16(0xff), three = _mm256_set1_epi16(3), one = _mm256_set1_epi8(1);
+    auto trits = [&](__m256i x, __m256i p) {             // x: source bytes, p: 3^n per byte
+        const __m256i yl = _mm256_srli_epi16(_mm256_mullo_epi16(_mm256_and_si256(_mm256_mullo_epi16(_mm256_unpacklo_epi8(x, z), _mm256_unpacklo_epi8(p, z)), lo8), three), 8);
+        const __m256i yh = _mm256_srli_epi16(_mm256_mullo_epi16(_mm256_and_si256(_mm256_mullo_epi16(_mm256_unpackhi_epi8(x, z), _mm256_unpackhi_epi8(p, z)), lo8), three), 8);
+        return _mm256_sub_epi8(_mm256_packus_epi16(yl, yh), one);
+    };
+    const __m256i x0 = _mm256_loadu_si256((const __m256i*) b);
+    static const uint8_t pw[5] = {1, 3, 9, 27, 81};
+    for (int u = 0; u < 5; ++u) { const __m256i cv = trits(x0, _mm256_set1_epi8((char) pw[u])); UNIT(true, false, d, d, 0, 0, u0 + u); }
+    const __m128i x16 = _mm_loadu_si128((const __m128i*) (b + 32));
+    const __m256i x1 = _mm256_set_m128i(x16, x16);
+    { const __m256i cv = trits(x1, _mm256_set_m128i(_mm_set1_epi8(3), _mm_set1_epi8(1))); UNIT(true, false, d, d, 0, 0, u0 + 5); }
+    { const __m256i cv = trits(x1, _mm256_set_m128i(_mm_set1_epi8(27), _mm_set1_epi8(9))); UNIT(true, false, d, d, 0, 0, u0 + 6); }
+    {
+        const __m128i t4 = _mm_shuffle_epi8(_mm_cvtsi32_si128((int) rd32(b + 48)), _mm_setr_epi8(0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3));
+        const __m256i cv = trits(_mm256_set_m128i(t4, x16),
+                                 _mm256_set_m128i(_mm_setr_epi8(1, 1, 1, 1, 3, 3, 3, 3, 9, 9, 9, 9, 27, 27, 27, 27), _mm_set1_epi8(81)));
+        UNIT(true, false, d, d, 0, 0, u0 + 7);
+    }
+#endif
 }
 template <class C> static inline void blk_tq2_0(const uint8_t* b, C& core, int u0) {
     const float d = hf(rd16(b + 64));

@@ -1,6 +1,6 @@
 // tierlm engine, CPU kernels: microbenchmarks. Weight bytes read per second against this box's own read bandwidth.
 //
-//   tlm_cpu_bench [MB of weights, default 512] [reps, default 5]
+//   tlm_cpu_bench [MB of weights, default 512; 0: section 0 only] [reps, default 5]
 //
 // 0. in cache: a 1 MB matrix (stays in L2), 1 thread, every level: the kernels' own speed with no memory limit
 // 1. read bandwidth: sum of a large buffer, 1..N threads (the ceiling for any row product)
@@ -55,6 +55,10 @@ static void fill_random(std::vector<uint8_t>& v, int type, int n, int rows) {
             case T_Q3_K: h(108); break;
             case T_MXFP4: p[0] = (uint8_t) (120 + r() % 8); break;
             case T_NVFP4: for (int s = 0; s < 4; ++s) p[s] = (uint8_t) (0x20 + r() % 0x30); break;
+            case T_IQ2_XXS: case T_IQ2_XS: case T_IQ2_S: case T_IQ3_XXS: case T_IQ3_S: case T_IQ1_S: case T_Q1_0: case T_Q2_0: h(0); break;
+            case T_TQ1_0: h(52); break;
+            case T_TQ2_0: h(64); break;
+            case T_IQ1_M: for (int k = 0; k < 4; ++k) p[49 + 2 * k] = (uint8_t) ((p[49 + 2 * k] & 0x0f) | ((k == 3 ? 2 : 0) << 4)); break;
             default: break;
         }
     }
@@ -72,7 +76,9 @@ int main(int argc, char** argv) {
     printf("in cache (1 MB of weights, 1 thread, best of 30): GB/s of weights, tokens 1 / 4\n");
     {
         const int n = 4096;
-        const int types0[] = {T_Q4_K, T_Q5_K, T_Q6_K, T_Q8_0, T_IQ4_XS, T_MXFP4, T_NVFP4, T_Q4_0, T_BF16, T_F16};
+        const int types0[] = {T_Q4_K, T_Q5_K, T_Q6_K, T_Q8_0, T_IQ4_XS, T_MXFP4, T_NVFP4, T_Q4_0, T_BF16, T_F16,
+                              T_IQ2_XXS, T_IQ2_XS, T_IQ2_S, T_IQ3_XXS, T_IQ3_S, T_IQ1_S, T_IQ1_M, T_TQ1_0, T_TQ2_0,
+                              T_Q1_0, T_Q2_0};
         std::vector<float> x(4 * n);
         std::mt19937 r(1);
         for (auto& v : x) v = std::normal_distribution<float>()(r);
@@ -109,6 +115,7 @@ int main(int argc, char** argv) {
         }
         printf("\n");
     }
+    if (MB == 0) return 0;
 
     // ---- 1. read bandwidth
     std::vector<double> bw(hw + 1, 0);
