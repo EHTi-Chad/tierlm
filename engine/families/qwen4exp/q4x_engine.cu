@@ -1,11 +1,18 @@
 // qwen4exp family: the decode step's host side (see q4x.h). One source for CUDA (nvcc / clang), HIP (hipcc) and the
-// host emulator of the tests (TLM_HOST_EMU: compiled as C++, kernels run on tests/simt_emu.h).
+// host emulator of the tests (TLM_HOST_EMU: compiled as C++, kernels run on engine/kernels/kemu.h). The kernels are
+// line m's library (engine/kernels, "Qwen4 step" in its README) plus the few in q4x_kernels.cuh.
 //
 // Structure as the ggml fork's token engine (record() enqueues a whole step; ~15 kernels a DeltaNet layer, ~20 an
 // attention layer), with window widths 1-16: every buffer has 16 columns, every kernel reads n from the Step in device
 // memory, and the grids are sized by the recorded width.
 #include "q4x.h"
 #include "q4x_kernels.cuh"
+#include "../../kernels/wgemv_epi.cuh"
+#include "../../kernels/hc.cuh"
+#include "../../kernels/router.cuh"
+#include "../../kernels/experts.cuh"
+#include "../../kernels/gdn.cuh"
+#include "../../kernels/attn.cuh"
 
 #include <cmath>
 #include <cstdio>
@@ -17,6 +24,10 @@
 
 #if defined(TLM_HIP) && !defined(TLM_HOST_EMU)
 #define cudaGraphInstantiateWithFlags hipGraphInstantiateWithFlags
+#endif
+
+#if defined(TLM_HOST_EMU)
+struct dim3 { unsigned x, y, z; dim3(unsigned a = 1, unsigned b = 1, unsigned c = 1) : x(a), y(b), z(c) {} };
 #endif
 
 namespace tlm {
@@ -72,8 +83,6 @@ std::string graph_line_text(const Engine::GraphLine & g) {
     return b;
 }
 
-struct Prod { Mat w; Seg s; };
-
 class Impl final : public Engine {
 public:
     Model m;
@@ -83,7 +92,7 @@ public:
     rstream_t stream{}, side{};
 #if !defined(TLM_HOST_EMU)
     cudaEvent_t ev_fork = nullptr, ev_join = nullptr;
-    cudaGraphExec_t graphs[WMAX + 1] = {};
+    cudaGraphExec_t graphs[2][WMAX + 1] = {};
     int cc_major = 0;
 #endif
     bool pdl = false;
@@ -96,7 +105,7 @@ public:
     std::vector<void *> extra;          // own allocations besides the arena (F32 copies of 16-bit taps)
     float * X = nullptr, * xn = nullptr, * sd = nullptr, * inj = nullptr, * injf = nullptr, * h = nullptr;
     A8g * xq = nullptr, * hq = nullptr, * oq = nullptr, * actq = nullptr, * pleq = nullptr;
-    std::vector<float *> proj, dcv, xin, bab;           // per DeltaNet layer
+    std::vector<float *> proj, dcv, bab;           // per DeltaNet layer
     float * dno = nullptr;
     int * dncnt = nullptr;
     float * qg = nullptr, * kk = nullptr, * vv = nullptr, * qbuf = nullptr, * iq = nullptr, * ik = nullptr, * iqbuf = nullptr, * score = nullptr;
@@ -108,7 +117,9 @@ public:
     float * embd = nullptr, * logits = nullptr, * idxk = nullptr, * tbuf = nullptr;
     int32_t * tok = nullptr;
     Step * d_step = nullptr;
-    DnLayer * dn_tab = nullptr;
+    int * rcnt = nullptr, * ecnt = nullptr;
+    float * yd = nullptr, * yex = nullptr;
+    A8g * shq = nullptr;
     // pinned host memory (standalone)
     Step * h_step = nullptr;
     float * h_embd = nullptr, * h_ple = nullptr, * h_logits = nullptr, * h_idx = nullptr;
@@ -182,70 +193,50 @@ public:
         }
         if (!err.empty()) return;
 #if defined(TLM_HOST_EMU)
-        emu::launch(g, b, smem, [&]() { k(static_cast<KA>(args)...); });
+        ::tlm_emu::launch(::tlm_emu::dim(g.x, g.y, g.z), ::tlm_emu::dim(b.x, b.y, b.z), smem, [&]() { k(static_cast<KA>(args)...); });
 #else
         if (tlm_launch(k, g, b, smem, stream, pdl, cc_major, static_cast<KA>(args)...) != cudaSuccess) fail(name + ": " + cudaGetErrorString(cudaGetLastError()));
 #endif
     }
 
-    // ---- products ----
-    static Seg seg(const Mat & w, int epi, float * out, int ostride, float scale = 1.0f, int64_t row0 = 0, int rows = -1) {
-        Seg s;
+    // ---- products: line m's window product with epilogues (k_wgemv_epi; tier T k_wgemv_epi_t for windows of 4+) ----
+    int sms = 8;
+    static WSeg wseg(const Mat & w, int epi, float * out, int ostride, float scale = 1.0f, int64_t row0 = 0, int rows = -1) {
+        WSeg s;
         std::memset(&s, 0, sizeof s);
         s.w = (const uint8_t *) w.data + row0 * (int64_t) w.nb1;
-        s.rowb = (int64_t) w.nb1;
+        s.row_bytes = (int64_t) w.nb1;
         s.rows = rows >= 0 ? rows : (int) w.ne1;
-        s.epi = epi; s.out = out; s.ostride = ostride; s.scale = scale;
+        s.epi = epi; s.out = out; s.out_stride = ostride; s.scale = scale;
         return s;
     }
-    Segs segs_base() const {
-        Segs p;
-        std::memset(&p, 0, sizeof p);
-        p.X = X; p.inj = injf; p.E = E; p.HC = HC; p.st = d_step;
-        return p;
-    }
-    struct DnCfg { const float * cw; float * cst; float * cout; float * xin; };
-    // Matrices reading one input: grouped by weight type, a launch a type. Block types read y (or yf made 8-bit in each
-    // block when y is null); float types read yf.
-    bool products(const std::vector<Prod> & all, const A8g * y, int ystride, const float * yf, int yfstride, int k, int W, const char * what,
-                  int ks = 1, const DnCfg * dn = nullptr, const float * yg = nullptr) {
+    struct Prod { Mat w; WSeg s; };
+    struct ConvCfg { const float * cw; const float * cst; float * cout; };
+    // Matrices reading one 8-bit input (column stride xs blocks): grouped by type, up to 4 a launch
+    bool products(const std::vector<Prod> & all, const A8g * x, int xs, int k, int W, const char * what, int parts = 1, const ConvCfg * cv = nullptr) {
         std::vector<Prod> list = all;
         while (!list.empty()) {
             const int t = list[0].w.type;
-            Segs p = segs_base();
-            const bool fl = ftype_ok(t);
-            if (fl && !yf) return fail(std::string(what) + ": float weights need a float input here");
-            p.y = fl ? nullptr : y; p.ystride = ystride;
-            p.yf = fl ? yf : (y ? nullptr : yf); p.yfstride = yfstride; p.yg = yg;
-            p.k = k; p.ks = fl ? 1 : ks;
-            if (dn) { p.cw = dn->cw; p.cst = dn->cst; p.cout = dn->cout; p.xin = dn->xin; p.cd = CD; p.kc = m.ssm_conv; p.cstride = CD; }
+            WgemvEpiArgs p;
+            std::memset(&p, 0, sizeof p);
+            p.k = k; p.parts = qtype_ok(t) ? parts : 1; p.x = x; p.x_stride = xs; p.n_dev = &d_step->n;
+            p.X = X; p.X_stride = (int64_t) HC * E; p.E = E; p.HC = HC; p.inj = injf; p.inj_stride = HC;
+            if (cv) { p.conv_w = cv->cw; p.conv_state = cv->cst; p.cout = cv->cout; p.cout_stride = CD; p.cd = CD; p.kc = m.ssm_conv; }
             std::vector<Prod> rest;
-            for (auto & e : list) {
-                if (e.w.type == t && p.n < 4) p.s[p.n++] = e.s;
-                else rest.push_back(e);
-            }
-            int blocks = 0;
-            for (int i = 0; i < p.n; ++i) { p.start[i] = blocks; blocks += p.s[i].rows * p.ks; }
-            p.start[p.n] = blocks;
-            if (blocks > 0) {
-                const size_t smem = (!fl && p.yf) ? (size_t) W * (k / 32) * sizeof(A8g) : 0;
-                if (smem > 48 * 1024) return fail(std::string(what) + ": input too long for the in-block quantizer");
-                if (fl) {
-                    switch (t) {
-                        case T_F32: go("k_fprod<0>", k_fprod<T_F32>, dim3(blocks), dim3(FG_NW * 32), 0, p); break;
-                        case T_F16: go("k_fprod<1>", k_fprod<T_F16>, dim3(blocks), dim3(FG_NW * 32), 0, p); break;
-                        default:    go("k_fprod<30>", k_fprod<T_BF16>, dim3(blocks), dim3(FG_NW * 32), 0, p); break;
-                    }
-                } else {
-                    const bool wide = blocks < 1024 && k >= 4096;   // few long rows (mixers): 8 warps a row
-                    switch (t) {
-#define X(T) case T: { if (wide) go("k_wprod<" #T ",8>", k_wprod<T, 8>, dim3(blocks), dim3(256), smem, p); \
-                     else go("k_wprod<" #T ",4>", k_wprod<T, 4>, dim3(blocks), dim3(128), smem, p); } break;
-                        Q4_TYPES(X)
+            for (auto & e : list) { if (e.w.type == t && p.nseg < 4) p.s[p.nseg++] = e.s; else rest.push_back(e); }
+            const bool tt = W >= 4 && qtype_ok(t);
+            int blocks = ((tt ? wepi_tiles(p) : wepi_items(p)) + 3) / 4;
+            if (blocks > 4 * sms) blocks = 4 * sms;
+            if (blocks < 1) blocks = 1;
+            switch (t) {
+#define X(T) case T: if (tt) go("k_wgemv_epi_t<" #T ">", k_wgemv_epi_t<T>, dim3(blocks), dim3(128), wgemv_smem(T), p); \
+                     else go("k_wgemv_epi<" #T ">", k_wgemv_epi<T>, dim3(blocks), dim3(128), wgemv_smem(T), p); break;
+                Q4_TYPES(X)
 #undef X
-                        default: return fail(std::string(what) + ": weight type " + type_info(t).name + " isn't read by the engine");
-                    }
-                }
+                case T_F32: go("k_wgemv_epi<T_F32>", k_wgemv_epi<T_F32>, dim3(blocks), dim3(128), 0, p); break;
+                case T_F16: go("k_wgemv_epi<T_F16>", k_wgemv_epi<T_F16>, dim3(blocks), dim3(128), 0, p); break;
+                case T_BF16: go("k_wgemv_epi<T_BF16>", k_wgemv_epi<T_BF16>, dim3(blocks), dim3(128), 0, p); break;
+                default: return fail(std::string(what) + ": weight type " + type_info(t).name + " isn't read by the engine");
             }
             list.swap(rest);
         }
@@ -256,25 +247,30 @@ public:
     bool mixer(const Mixer & mx, bool inject, int W, const char * what) {
         const int rank = m.hc_rank;
         const float s = m.hc_prescaled ? 1.0f : 1.0f / HC;
-        go("k_hcnorm", k_hcnorm, dim3(HC * (E / 256), W), dim3(256), 0, X, mx.norm, xn, xq, E, HC, m.rms_eps, (const Step *) d_step);
+        HcNormArgs na;
+        std::memset(&na, 0, sizeof na);
+        na.X = X; na.X_stride = (int64_t) HC * E; na.w = mx.norm; na.xn = xn; na.xn_stride = (int64_t) HC * E; na.xq = xq;
+        na.xq_stride = (int64_t) HC * E / 32; na.E = E; na.HC = HC; na.eps = m.rms_eps; na.n_dev = &d_step->n;
+        go("k_hc_norm", k_hc_norm, dim3(HC, W), dim3(256), 0, na);
         auto splits = [&](const Mat & w) { return !w.data || (qtype_ok(w.type) && (HC * E / blk_of(w.type)) % HC == 0); };
         const int ks = (mx.di.data ? splits(mx.di) : splits(mx.down) && (!inject || splits(mx.inj))) ? HC : 1;
         std::vector<Prod> l;
         if (mx.di.data) {
-            l.push_back({mx.di, seg(mx.di, EPI_PART, sd, ks * rank, s, 0, rank)});
-            if (inject) l.push_back({mx.di, seg(mx.di, EPI_PART, inj, ks * HC, s, rank, HC)});
+            l.push_back({mx.di, wseg(mx.di, WE_PART, sd, rank, s, 0, rank)});
+            if (inject) l.push_back({mx.di, wseg(mx.di, WE_PART, inj, HC, s, rank, HC)});
         } else {
-            l.push_back({mx.down, seg(mx.down, EPI_PART, sd, ks * rank, s)});
-            if (inject) l.push_back({mx.inj, seg(mx.inj, EPI_PART, inj, ks * HC, s)});
+            l.push_back({mx.down, wseg(mx.down, WE_PART, sd, rank, s)});
+            if (inject) l.push_back({mx.inj, wseg(mx.inj, WE_PART, inj, HC, s)});
         }
-        if (!products(l, xq, HC * E / 32, xn, HC * E, HC * E, W, what, ks)) return false;
-        MixP mp;
+        if (!products(l, xq, HC * E / 32, HC * E, W, what, ks)) return false;
+        HcMixArgs mp;
         std::memset(&mp, 0, sizeof mp);
-        mp.up = (const uint8_t *) mx.up.data; mp.rowb = (int64_t) mx.up.nb1; mp.sd = sd; mp.rank = rank; mp.parts = ks; mp.xn = xn;
-        mp.h = h; mp.hq = hq; mp.E = E; mp.HC = HC; mp.scale = s; mp.injr = inj; mp.injf = inject ? injf : nullptr; mp.st = d_step;
-        const size_t smem = (size_t) (rank / 32) * sizeof(A8g);
+        mp.up = (const uint8_t *) mx.up.data; mp.up_row_bytes = (int64_t) mx.up.nb1; mp.up_scale = 1.0f;
+        mp.sd = sd; mp.sd_stride = rank; mp.inj = inject ? inj : nullptr; mp.inj_stride = HC; mp.parts = ks;
+        mp.xn = xn; mp.xn_stride = (int64_t) HC * E; mp.h = h; mp.h_stride = E; mp.hq = hq; mp.hq_stride = E / 32;
+        mp.injf = inject ? injf : nullptr; mp.injf_stride = HC; mp.E = E; mp.HC = HC; mp.rank = rank; mp.s = s; mp.n_dev = &d_step->n;
         switch (mx.up.type) {
-#define X(T) case T: go("k_hcmix<" #T ">", k_hcmix<T>, dim3(E / 32, W), dim3(1024), smem, mp); break;
+#define X(T) case T: go("k_hc_mix<" #T ">", k_hc_mix<T>, dim3(E / 32), dim3(256), hc_mix_smem(T, rank), mp); break;
             Q4_TYPES(X)
 #undef X
             default: return fail(std::string(what) + ": the mixer's up weights are " + type_info(mx.up.type).name);
@@ -282,7 +278,6 @@ public:
         return err.empty();
     }
 
-    // copy a trace point (device) out of an internal buffer: [W][n] floats, column stride cs
     void trace_copy(const TraceDst * t, int idx, const float * src, int n, int cs, int W) {
         if (!t) return;
         float * dst = (float *) ((char *) t->base + t->offsets[idx]);
@@ -290,8 +285,36 @@ public:
     }
     float * trace_ptr(const TraceDst * t, int idx) const { return t ? (float *) ((char *) t->base + t->offsets[idx]) : nullptr; }
 
-    // ---- one window of W columns, every kernel queued on the stream ----
-    bool record_step(int W, const TraceDst * tr) {
+    GdnArgs gdn_args(int li) {
+        const int g = gdn_index[li];
+        const Layer & L = m.layers[li];
+        GdnArgs a;
+        std::memset(&a, 0, sizeof a);
+        a.state = L.ssm_state; a.cv = dcv[g]; a.cv_stride = CD; a.ba = bab[g]; a.ba_stride = 2 * Hv; a.dt = L.dt; a.A = L.a;
+        a.o = dno; a.o_stride = S * Hv; a.z = proj[g] + CD; a.z_stride = CD + S * Hv; a.norm_w = L.ssm_norm; a.oq = oq; a.oq_stride = oq_cols();
+        a.cnt = dncnt; a.sig_gate = m.dn_sigmoid_gate ? 1 : 0; a.Hk = Hk; a.Hv = Hv; a.grouped = 0; a.eps = m.rms_eps; a.n_dev = &d_step->n;
+        return a;
+    }
+    // the conversation state advanced by Step::n_keep tokens: DeltaNet memories and convolution inputs, n-gram history
+    bool commits(int W) {
+        for (int li = 0; li < m.n_layer; ++li) {
+            if (gdn_index[li] < 0) continue;
+            GdnArgs a = gdn_args(li);
+            a.n_dev = &d_step->n_keep;
+            go("k_gdn<0,1>", k_gdn<false, true>, dim3(Hv, 4), dim3(128), 0, a);
+            go("k_gdn_conv_commit", k_gdn_conv_commit, dim3((CD + 255) / 256), dim3(256), 0, m.layers[li].conv_state,
+               (const float *) proj[gdn_index[li]], CD + S * Hv, CD, m.ssm_conv, (const int *) &d_step->n_keep);
+        }
+        if (ple_layer >= 0)
+            go("k_plecommit", k_plecommit, dim3((HC * E + 255) / 256), dim3(256), 0, m.layers[ple_layer].ple_state, (const float *) pg,
+               HC * E, (m.ple_kernel - 1) * m.ple_dil, (const Step *) d_step);
+        (void) W;
+        return err.empty();
+    }
+
+    // ---- one window of W columns, every kernel queued on the stream. undo_mode: the DeltaNet step leaves its memory
+    // alone and the commits run at the end with Step::n_keep (0 for a check: accept() runs them again with the count) ----
+    bool record_step(int W, const TraceDst * tr, bool undo_mode) {
         const int F = m.n_ff_exp, NU = m.n_expert_used, F2 = m.n_ff_shexp;
         if (!family) {
             copy(d_step, h_step, sizeof(Step), H2D);
@@ -299,7 +322,7 @@ public:
             else copy(embd, h_embd, (size_t) W * E * 4, H2D);
             if (K_ple > 0) copy(ple_in, h_ple, (size_t) W * K_ple * 4, H2D);
         } else {
-            go("k_args", k_args, dim3(1), dim3(1), 0, d_step, o.dev_n_tok, o.dev_pos0, o.dev_undo, o.dev_n_keep, (const int32_t *) nullptr);
+            go("k_args", k_args, dim3(1), dim3(1), 0, d_step, o.dev_n_tok, o.dev_pos0, o.dev_undo, (const int32_t *) nullptr, (const int32_t *) nullptr);
             if (K_ple > 0) copy(ple_in, o.dev_ple_rows, (size_t) W * K_ple * 4, D2D);
         }
         {
@@ -312,13 +335,14 @@ public:
             } else ep.rows = embd;
             go("k_embed", k_embed, dim3((E + 255) / 256, W), dim3(256), 0, ep);
         }
-        int tp = 0;                                         // trace point index
+        const int * pos = d_step->pos;
+        int tp = 0;
         for (int li = 0; li < m.n_layer; ++li) {
             const Layer & L = m.layers[li];
             if (L.ple_key.data) {                           // the n-gram embedding
                 go("k_quant", k_quant, dim3(8), dim3(128), 0, (const float *) ple_in, K_ple, K_ple, pleq, K_ple / 32, (const Step *) d_step);
-                if (!products({{L.ple_key, seg(L.ple_key, EPI_STORE, pkey, HC * E)}, {L.ple_value, seg(L.ple_value, EPI_STORE, pval, E)}},
-                              pleq, K_ple / 32, ple_in, K_ple, K_ple, W, "PLE")) return false;
+                if (!products({{L.ple_key, wseg(L.ple_key, WE_STORE, pkey, HC * E)}, {L.ple_value, wseg(L.ple_value, WE_STORE, pval, E)}},
+                              pleq, K_ple / 32, K_ple, W, "PLE")) return false;
                 PleP pp;
                 std::memset(&pp, 0, sizeof pp);
                 pp.X = X; pp.key = pkey; pp.val = pval; pp.nk = L.ple_norm_key; pp.nq = L.ple_norm_query; pp.nc = L.ple_norm_conv;
@@ -328,149 +352,144 @@ public:
             }
             if (!mixer(L.mix_attn, true, W, "attention mixer")) return false;
             if (L.kind == DELTANET) {
-                const int g = gdn_index[li];
-                const int ps = CD + S * Hv;
+                const int g = gdn_index[li], ps = CD + S * Hv;
                 std::vector<Prod> l;
-                if (L.qkvz.data) l.push_back({L.qkvz, seg(L.qkvz, EPI_DNCONV, proj[g], ps)});
-                else { l.push_back({L.qkv, seg(L.qkv, EPI_DNCONV, proj[g], ps)}); l.push_back({L.z, seg(L.z, EPI_STORE, proj[g] + CD, ps)}); }
-                if (L.ba.data) l.push_back({L.ba, seg(L.ba, EPI_STORE, bab[g], 2 * Hv)});
-                else { l.push_back({L.beta, seg(L.beta, EPI_STORE, bab[g], 2 * Hv)}); l.push_back({L.alpha, seg(L.alpha, EPI_STORE, bab[g] + Hv, 2 * Hv)}); }
-                const DnCfg dc{L.conv_w, L.conv_state, dcv[g], xin[g]};
-                if (!products(l, hq, E / 32, h, E, E, W, "DeltaNet in", 1, &dc)) return false;
-                DnP dp;
-                std::memset(&dp, 0, sizeof dp);
-                dp.state = L.ssm_state; dp.cv = dcv[g]; dp.cvs = CD; dp.ba = bab[g]; dp.bas = 2 * Hv; dp.dt = L.dt; dp.A = L.a;
-                dp.o = dno; dp.os = S * Hv; dp.z = proj[g] + CD; dp.zs = ps; dp.norm_w = L.ssm_norm; dp.oq = oq; dp.oqs = oq_cols();
-                dp.cnt = dncnt; dp.sig_gate = m.dn_sigmoid_gate ? 1 : 0; dp.Hk = Hk; dp.Hv = Hv; dp.eps = m.rms_eps; dp.st = d_step;
-                go("k_dnrec", k_dnrec, dim3(Hv, 4), dim3(128), 0, dp);
-                if (tr && !products({{L.ssm_out, seg(L.ssm_out, EPI_STORE, trace_ptr(tr, tp), E)}}, oq, oq_cols(), nullptr, 0, S * Hv, W, "trace")) return false;
-                ++tp;
-                if (!products({{L.ssm_out, seg(L.ssm_out, EPI_INJECT, nullptr, 0)}}, oq, oq_cols(), nullptr, 0, S * Hv, W, "DeltaNet out")) return false;
-            } else {
-                std::vector<Prod> l = {{L.wq, seg(L.wq, EPI_STORE, qg, 2 * nh * hd)}, {L.wk, seg(L.wk, EPI_STORE, kk, nkv * hd)},
-                                       {L.wv, seg(L.wv, EPI_STORE, vv, nkv * hd)}};
-                const int D = m.qsa_dim, QH = m.qsa_heads;
-                if (L.qsa_ratio) { l.push_back({L.idx_q, seg(L.idx_q, EPI_STORE, iq, QH * D)}); l.push_back({L.idx_k, seg(L.idx_k, EPI_STORE, ik, D)}); }
-                if (!products(l, hq, E / 32, h, E, E, W, "attention in")) return false;
-                AttnP ap;
-                std::memset(&ap, 0, sizeof ap);
-                ap.qg = qg; ap.qgs = 2 * nh * hd; ap.kk = kk; ap.kks = nkv * hd; ap.vv = vv; ap.vvs = nkv * hd;
-                ap.q_norm = L.q_norm; ap.k_norm = L.k_norm; ap.k_cache = (uint16_t *) L.k_cache; ap.v_cache = (uint16_t *) L.v_cache;
-                ap.k_row = (int64_t) (L.k_row / 2); ap.v_row = (int64_t) (L.v_row / 2); ap.qbuf = qbuf;
-                ap.n_head = nh; ap.n_head_kv = nkv; ap.hd = hd; ap.n_rot = m.n_rot;
-                ap.base = m.rope_base; ap.fscale = m.rope_scale; ap.mscale = m.rope_attn_factor; ap.eps = m.rms_eps;
-                ap.iq = iq; ap.iqs = QH * D; ap.ik = ik; ap.iks = D; ap.iq_norm = L.idx_q_norm; ap.ik_norm = L.idx_k_norm;
-                ap.kc = (uint16_t *) L.kc; ap.iqbuf = iqbuf; ap.ik_out = idxk + (size_t) (L.qsa_slot > 0 ? L.qsa_slot : 0) * D;
-                ap.ik_outs = m.n_qsa * D; ap.qsa_heads = QH; ap.qsa_dim = D; ap.ratio = L.qsa_ratio; ap.st = d_step;
-                go("k_attprep", k_attprep, dim3(nh + nkv + (L.qsa_ratio ? 1 : 0), W), dim3(hd), 0, ap);
-                AttP at;
-                std::memset(&at, 0, sizeof at);
-                at.q = qbuf; at.k_cache = ap.k_cache; at.v_cache = ap.v_cache; at.k_row = ap.k_row; at.v_row = ap.v_row;
-                at.part_o = part_o; at.part_m = part_m; at.part_l = part_l; at.n_head = nh; at.n_head_kv = nkv; at.hd = hd;
-                at.scale = m.kq_scale > 0 ? m.kq_scale : 1.0f / std::sqrt((float) hd);
-                at.R = L.qsa_ratio ? L.qsa_ratio : 1; at.st = d_step;
-                if (L.qsa_ratio) {
-                    QsaP qp;
-                    std::memset(&qp, 0, sizeof qp);
-                    qp.kc = (const uint16_t *) L.kc; qp.iq = iqbuf; qp.score = score; qp.ss = ss; qp.sel = qsel; qp.info = qinfo;
-                    qp.heads = QH; qp.D = D; qp.R = L.qsa_ratio; qp.top = m.qsa_budget / L.qsa_ratio; qp.st = d_step;
-                    go("k_qsa_score", k_qsa_score, dim3(256, W), dim3(256), (size_t) QH * D * 4, qp);
-                    go("k_qsa_select", k_qsa_select, dim3(W), dim3(1024), 0, qp);
-                    at.sel = qsel; at.top = qp.top; at.info = qinfo;
+                if (L.qkvz.data) l.push_back({L.qkvz, wseg(L.qkvz, WE_CONV, proj[g], ps)});
+                else { l.push_back({L.qkv, wseg(L.qkv, WE_CONV, proj[g], ps)}); l.push_back({L.z, wseg(L.z, WE_STORE, proj[g] + CD, ps)}); }
+                if (L.ba.data) l.push_back({L.ba, wseg(L.ba, WE_STORE, bab[g], 2 * Hv)});
+                else { l.push_back({L.beta, wseg(L.beta, WE_STORE, bab[g], 2 * Hv)}); l.push_back({L.alpha, wseg(L.alpha, WE_STORE, bab[g] + Hv, 2 * Hv)}); }
+                const ConvCfg cc{L.conv_w, L.conv_state, dcv[g]};
+                if (!products(l, hq, E / 32, E, W, "DeltaNet in", 1, &cc)) return false;
+                const GdnArgs ga = gdn_args(li);
+                if (undo_mode) go("k_gdn<1,0>", k_gdn<true, false>, dim3(Hv, 4), dim3(128), 0, ga);
+                else {
+                    go("k_gdn<1,1>", k_gdn<true, true>, dim3(Hv, 4), dim3(128), 0, ga);
+                    go("k_gdn_conv_commit", k_gdn_conv_commit, dim3((CD + 255) / 256), dim3(256), 0, L.conv_state, (const float *) proj[g], ps, CD,
+                       m.ssm_conv, (const int *) &d_step->n);
                 }
-                if (hd == 256) go("k_attn<256>", k_attn<256>, dim3(nkv, ATT_SPLIT, W), dim3(256), 0, at);
-                else           go("k_attn<128>", k_attn<128>, dim3(nkv, ATT_SPLIT, W), dim3(256), 0, at);
-                CombP cp;
-                std::memset(&cp, 0, sizeof cp);
-                cp.part_o = part_o; cp.part_m = part_m; cp.part_l = part_l; cp.qg = qg; cp.qgs = 2 * nh * hd; cp.oq = oq; cp.oqs = oq_cols();
-                cp.hd = hd; cp.n_head = nh; cp.st = d_step;
-                go("k_attcomb", k_attcomb, dim3(nh, W), dim3(hd), 0, cp);
-                if (tr && !products({{L.wo, seg(L.wo, EPI_STORE, trace_ptr(tr, tp), E)}}, oq, oq_cols(), nullptr, 0, nh * hd, W, "trace")) return false;
+                if (tr && !products({{L.ssm_out, wseg(L.ssm_out, WE_STORE, trace_ptr(tr, tp), E)}}, oq, oq_cols(), S * Hv, W, "trace")) return false;
                 ++tp;
-                if (!products({{L.wo, seg(L.wo, EPI_INJECT, nullptr, 0)}}, oq, oq_cols(), nullptr, 0, nh * hd, W, "attention out")) return false;
+                if (!products({{L.ssm_out, wseg(L.ssm_out, WE_INJECT, nullptr, 0)}}, oq, oq_cols(), S * Hv, W, "DeltaNet out")) return false;
+            } else {
+                const int D = m.qsa_dim, QH = m.qsa_heads;
+                std::vector<Prod> l = {{L.wq, wseg(L.wq, WE_STORE, qg, 2 * nh * hd)}, {L.wk, wseg(L.wk, WE_STORE, kk, nkv * hd)},
+                                       {L.wv, wseg(L.wv, WE_STORE, vv, nkv * hd)}};
+                if (L.qsa_ratio) { l.push_back({L.idx_q, wseg(L.idx_q, WE_STORE, iq, QH * D)}); l.push_back({L.idx_k, wseg(L.idx_k, WE_STORE, ik, D)}); }
+                if (!products(l, hq, E / 32, E, W, "attention in")) return false;
+                AttnPrepArgs ap;
+                std::memset(&ap, 0, sizeof ap);
+                ap.qg = qg; ap.qg_stride = 2 * nh * hd; ap.gated = 1; ap.kk = kk; ap.kk_stride = nkv * hd; ap.vv = vv; ap.vv_stride = nkv * hd;
+                ap.q_norm = L.q_norm; ap.k_norm = L.k_norm; ap.k_cache = (uint8_t *) L.k_cache; ap.v_cache = (uint8_t *) L.v_cache;
+                ap.k_cell = (int64_t) L.k_row; ap.v_cell = (int64_t) L.v_row; ap.kv_type = KV_F16; ap.qbuf = qbuf; ap.qbuf_stride = nh * hd;
+                ap.n_head = nh; ap.n_kv = nkv; ap.hd = hd; ap.n_rot = m.n_rot;
+                ap.base = m.rope_base; ap.fscale = m.rope_scale; ap.mscale = m.rope_attn_factor; ap.eps = m.rms_eps; ap.pos = pos;
+                if (L.qsa_ratio) {
+                    ap.iq = iq; ap.iq_stride = QH * D; ap.ik = ik; ap.ik_stride = D; ap.iq_norm = L.idx_q_norm; ap.ik_norm = L.idx_k_norm;
+                    ap.kc = (uint16_t *) L.kc; ap.iqbuf = iqbuf; ap.iqbuf_stride = QH * D;
+                    ap.ik_out = idxk + (size_t) (L.qsa_slot > 0 ? L.qsa_slot : 0) * D; ap.ik_out_stride = m.n_qsa * D;
+                    ap.qsa_heads = QH; ap.qsa_dim = D; ap.ratio = L.qsa_ratio;
+                }
+                ap.n_dev = &d_step->n;
+                go("k_attn_prep", k_attn_prep, dim3(nh + nkv + (L.qsa_ratio ? 1 : 0), W), dim3(hd), 0, ap);
+                AttArgs at;
+                std::memset(&at, 0, sizeof at);
+                at.q = qbuf; at.q_stride = nh * hd; at.k_cache = ap.k_cache; at.v_cache = ap.v_cache; at.k_cell = ap.k_cell; at.v_cell = ap.v_cell;
+                at.part_o = part_o; at.part_m = part_m; at.part_l = part_l; at.n_head = nh; at.n_kv = nkv;
+                at.scale = m.kq_scale > 0 ? m.kq_scale : 1.0f / std::sqrt((float) hd); at.R = L.qsa_ratio ? L.qsa_ratio : 1; at.pos = pos; at.n_dev = &d_step->n;
+                if (L.qsa_ratio) {
+                    QsaArgs qp;
+                    std::memset(&qp, 0, sizeof qp);
+                    qp.kc = (const uint16_t *) L.kc; qp.iq = iqbuf; qp.iq_stride = QH * D; qp.score = score; qp.score_stride = ss;
+                    qp.sel = qsel; qp.sel_stride = top; qp.info = qinfo; qp.heads = QH; qp.D = D; qp.R = L.qsa_ratio; qp.top = m.qsa_budget / L.qsa_ratio;
+                    qp.pos = pos; qp.n_dev = &d_step->n;
+                    go("k_qsa_score", k_qsa_score, dim3(2 * sms), dim3(256), qsa_score_smem(QH, D), qp);
+                    go("k_qsa_select", k_qsa_select, dim3(W), dim3(1024), 0, qp);
+                    at.sel = qsel; at.sel_stride = top; at.info = qinfo;
+                }
+                if (hd == 256) go("k_attn<256,f16>", k_attn<256, KV_F16>, dim3(nkv, kAttSplit, W), dim3(256), 0, at);
+                else           go("k_attn<128,f16>", k_attn<128, KV_F16>, dim3(nkv, kAttSplit, W), dim3(256), 0, at);
+                AttCombArgs cp;
+                std::memset(&cp, 0, sizeof cp);
+                cp.part_o = part_o; cp.part_m = part_m; cp.part_l = part_l; cp.qg = qg; cp.qg_stride = 2 * nh * hd;
+                cp.oq = oq; cp.oq_stride = oq_cols(); cp.n_head = nh; cp.hd = hd; cp.n_dev = &d_step->n;
+                go("k_attn_comb", k_attn_comb, dim3(nh, W), dim3(hd), 0, cp);
+                if (tr && !products({{L.wo, wseg(L.wo, WE_STORE, trace_ptr(tr, tp), E)}}, oq, oq_cols(), nh * hd, W, "trace")) return false;
+                ++tp;
+                if (!products({{L.wo, wseg(L.wo, WE_INJECT, nullptr, 0)}}, oq, oq_cols(), nh * hd, W, "attention out")) return false;
             }
             if (!mixer(L.mix_ffn, true, W, "feed-forward mixer")) return false;
-            // ---- the experts (the shared expert on the side stream) ----
-            const bool shx = L.down_s.data != nullptr;
-#if !defined(TLM_HOST_EMU)
-            const bool br = shx && !hashing_only_;
-            if (br) { cudaEventRecord(ev_fork, stream); cudaStreamWaitEvent(side, ev_fork, 0); std::swap(stream, side); }
-#endif
-            if (shx) {
-                if (!products({{L.gate_s, seg(L.gate_s, EPI_STORE, shg, F2)}, {L.up_s, seg(L.up_s, EPI_STORE, shu, F2)}}, hq, E / 32, h, E, E, W, "shared expert gate/up")) return false;
-                if (!products({{L.down_s, seg(L.down_s, EPI_STORE, ysh, E)}}, nullptr, 0, shg, F2, F2, W, "shared expert down", 1, nullptr, shu)) return false;
+            // ---- the experts: router (+ shared gate) and top-k in one launch, grouped gate/up and down ----
+            const bool sh_slot = L.down_s.data && L.gate_s.type == L.gate.type && L.up_s.type == L.gate.type && L.down_s.type == L.down.type;
+            RouterArgs ra;
+            std::memset(&ra, 0, sizeof ra);
+            ra.w = (const uint8_t *) L.router.data; ra.row_bytes = (int64_t) L.router.nb1;
+            if (L.gate_inp_s.data) { ra.wg = (const uint8_t *) L.gate_inp_s.data; ra.wg_row_bytes = (int64_t) L.gate_inp_s.nb1; ra.sg = sgraw; }
+            ra.h = h; ra.h_stride = E; ra.hq = hq; ra.hq_stride = E / 32; ra.ne = m.n_expert; ra.k = E; ra.topk = NU;
+            ra.mode = RT_SOFTMAX; ra.renorm = m.expert_renorm ? 1 : 0; ra.wscale = m.expert_scale != 0.0f ? m.expert_scale : 1.0f;
+            ra.logits = rlog; ra.cnt = rcnt; ra.sel = sel; ra.wsel = wsel; ra.n_dev = &d_step->n;
+            switch (L.router.type) {
+#define X(T) case T: go("k_router<" #T ">", k_router<T>, dim3(sms), dim3(128), wgemv_smem(T), ra); break;
+                Q4_TYPES(X) X(T_F32) X(T_F16) X(T_BF16)
+#undef X
+                default: return fail(std::string("router weights of type ") + type_info(L.router.type).name);
             }
-#if !defined(TLM_HOST_EMU)
-            if (br) { cudaEventRecord(ev_join, stream); std::swap(stream, side); }
-#endif
-            std::vector<Prod> rl = {{L.router, seg(L.router, EPI_STORE, rlog, m.n_expert)}};
-            if (L.gate_inp_s.data) rl.push_back({L.gate_inp_s, seg(L.gate_inp_s, EPI_STORE, sgraw, 1)});
-            if (!products(rl, hq, E / 32, h, E, E, W, "router")) return false;
-            TopkP tk;
-            std::memset(&tk, 0, sizeof tk);
-            tk.logits = rlog; tk.ls = m.n_expert; tk.ne = m.n_expert; tk.nu = NU; tk.renorm = m.expert_renorm ? 1 : 0;
-            tk.wscale = m.expert_scale != 0.0f ? m.expert_scale : 1.0f; tk.sel = sel; tk.wsel = wsel; tk.st = d_step;
-            if (m.n_expert <= 8 * WS) go("k_topk<8>", k_topk<8>, dim3(W), dim3(32), 0, tk);
-            else                      go("k_topk<32>", k_topk<32>, dim3(W), dim3(32), 0, tk);
-            ExpP ep;
+            ExpGuArgs ep;
             std::memset(&ep, 0, sizeof ep);
-            int et;
-            if (L.gate_up.data) { ep.gu = (const uint8_t *) L.gate_up.data; ep.gu_nb1 = L.gate_up.nb1; ep.gu_nb2 = L.gate_up.nb2; ep.sc_gu = L.sc_gu; et = L.gate_up.type; }
-            else {
-                ep.g = (const uint8_t *) L.gate.data; ep.g_nb1 = L.gate.nb1; ep.g_nb2 = L.gate.nb2; ep.sc_g = L.sc_gate;
-                ep.u = (const uint8_t *) L.up.data; ep.u_nb1 = L.up.nb1; ep.u_nb2 = L.up.nb2; ep.sc_u = L.sc_up;
-                et = L.gate.type;
-            }
-            ep.hq = hq; ep.sel = sel; ep.actq = actq; ep.F = F; ep.K = E; ep.nu = NU; ep.st = d_step;
-            switch (et) {
-#define X(T) case T: go("k_expgu<" #T ">", k_expgu<T>, dim3(F / GU_RB, NU, W), dim3(GU_RB * 32), 0, ep); break;
+            const Mat & gm = L.gate_up.data ? L.gate_up : L.gate;
+            ep.g = (const uint8_t *) gm.data; ep.g_row_bytes = (int64_t) gm.nb1; ep.g_exp_bytes = (int64_t) gm.nb2;
+            if (L.gate_up.data) { ep.u = ep.g + (size_t) F * gm.nb1; ep.u_row_bytes = ep.g_row_bytes; ep.u_exp_bytes = ep.g_exp_bytes; ep.sc_g = ep.sc_u = L.sc_gu; }
+            else { ep.u = (const uint8_t *) L.up.data; ep.u_row_bytes = (int64_t) L.up.nb1; ep.u_exp_bytes = (int64_t) L.up.nb2; ep.sc_g = L.sc_gate; ep.sc_u = L.sc_up; }
+            if (sh_slot) { ep.shg = (const uint8_t *) L.gate_s.data; ep.shu = (const uint8_t *) L.up_s.data; ep.sh_row_bytes = (int64_t) L.gate_s.nb1; ep.sh_sc_g = ep.sh_sc_u = 1.0f; }
+            ep.F = F; ep.K = E; ep.topk = NU; ep.nmax = W; ep.sel = sel; ep.x = hq; ep.x_stride = E / 32; ep.act = actq; ep.n_dev = &d_step->n;
+            const bool tt = W >= 4;
+            switch (gm.type) {
+#define X(T) case T: if (tt) go("k_exp_gate_up_t<" #T ">", k_exp_gate_up_t<T>, dim3(F / 32, W * NU + 1), dim3(128), wgemv_smem(T), ep); \
+                     else go("k_exp_gate_up<" #T ">", k_exp_gate_up<T>, dim3(F / 32, W * NU + 1), dim3(256), wgemv_smem(T), ep); break;
                 Q4_TYPES(X)
 #undef X
-                default: return fail(std::string("expert weights of type ") + type_info(et).name);
+                default: return fail(std::string("expert weights of type ") + type_info(gm.type).name);
             }
-            DownP dp;
+            if (L.down_s.data && !sh_slot) {               // a shared expert of another type than the routed ones: products
+                if (!products({{L.gate_s, wseg(L.gate_s, WE_STORE, shg, F2)}, {L.up_s, wseg(L.up_s, WE_STORE, shu, F2)}}, hq, E / 32, E, W, "shared expert")) return false;
+                go("k_swiglu_quant", k_swiglu_quant, dim3(8), dim3(128), 0, (const float *) shg, (const float *) shu, F2,
+                   (const float *) (L.gate_inp_s.data ? sgraw : nullptr), shq, (const Step *) d_step);
+                if (!products({{L.down_s, wseg(L.down_s, WE_STORE, ysh, E)}}, shq, F2 / 32, F2, W, "shared expert down")) return false;
+            }
+            ExpDownArgs dp;
             std::memset(&dp, 0, sizeof dp);
-            dp.d = (const uint8_t *) L.down.data; dp.nb1 = L.down.nb1; dp.nb2 = L.down.nb2; dp.sel = sel; dp.wsel = wsel; dp.sc_down = L.sc_down;
-            dp.actq = actq; dp.y = trace_ptr(tr, tp++); dp.X = X; dp.inj = injf; dp.ysh = shx ? ysh : nullptr;
-            dp.sg = shx && L.gate_inp_s.data ? sgraw : nullptr; dp.F = F; dp.nu = NU; dp.E = E; dp.HC = HC; dp.st = d_step;
-#if !defined(TLM_HOST_EMU)
-            if (br) cudaStreamWaitEvent(stream, ev_join, 0);
-#endif
+            dp.d = (const uint8_t *) L.down.data; dp.row_bytes = (int64_t) L.down.nb1; dp.exp_bytes = (int64_t) L.down.nb2; dp.sc = L.sc_down;
+            if (sh_slot) { dp.shd = (const uint8_t *) L.down_s.data; dp.sh_row_bytes = (int64_t) L.down_s.nb1; dp.sh_sc = 1.0f; dp.sg = L.gate_inp_s.data ? sgraw : nullptr; }
+            dp.E = E; dp.F = F; dp.topk = NU; dp.nmax = W; dp.sel = sel; dp.wsel = wsel; dp.act = actq; dp.yd = yd; dp.cnt = ecnt; dp.n_dev = &d_step->n;
+            const bool apart = L.down_s.data && !sh_slot;   // (then the block's sum is stored, the shared part added, one add kernel)
+            float * ty = tr ? trace_ptr(tr, tp) : apart ? yex : nullptr;
+            ++tp;
+            if (ty) { dp.y = ty; dp.y_stride = E; }        // (traced: the block's output stored, then added below)
+            else { dp.X = X; dp.X_stride = (int64_t) HC * E; dp.inj = injf; dp.inj_stride = HC; dp.HC = HC; }
             switch (L.down.type) {
-#define X(T) case T: go("k_expdown<" #T ">", k_expdown<T>, dim3(E / 4, W), dim3(NU * 32), 0, dp); break;
+#define X(T) case T: if (tt) go("k_exp_down_t<" #T ">", k_exp_down_t<T>, dim3(E / 32, W * NU + 1), dim3(64), wgemv_smem(T), dp); \
+                     else go("k_exp_down<" #T ">", k_exp_down<T>, dim3(E / 32, W * NU + 1), dim3(128), wgemv_smem(T), dp); break;
                 Q4_TYPES(X)
 #undef X
                 default: return fail(std::string("expert weights of type ") + type_info(L.down.type).name);
             }
+            if (ty) go("k_add_inject", k_add_inject, dim3((E + 255) / 256, W), dim3(256), 0, X, ty,
+                       (const float *) (L.down_s.data && !sh_slot ? ysh : nullptr), (const float *) injf, E, HC, (const Step *) d_step);
             if (!err.empty()) return false;
         }
+        if (undo_mode && !commits(W)) return false;
         // ---- the last mixer and the head ----
         if (!mixer(m.out, false, W, "last mixer")) return false;
         trace_copy(tr, tp++, h, E, E, W);
         float * lg = family ? o.dev_logits : logits;
         const int ls = family ? o.vocab_stride : vstride;
-        if (!products({{m.head, seg(m.head, EPI_STORE, lg, ls, 1.0f, 0, m.n_vocab)}}, hq, E / 32, h, E, E, W, "output head")) return false;
+        if (!products({{m.head, wseg(m.head, WE_STORE, lg, ls, 1.0f, 0, m.n_vocab)}}, hq, E / 32, E, W, "output head")) return false;
         if (!family) {
             copy(h_logits, logits, (size_t) W * vstride * 4, D2H);
             if (m.n_qsa > 0) copy(h_idx, idxk, (size_t) W * m.n_qsa * m.qsa_dim * 4, D2H);
         }
         return err.empty();
     }
-    bool hashing_only_ = false;
     int oq_cols() const { return (S * Hv > nh * hd ? S * Hv : nh * hd) / 32; }
-
-    bool record_commit_k() {
-        if (n_gdn == 0 && ple_layer < 0) return true;
-        CommitP cp;
-        std::memset(&cp, 0, sizeof cp);
-        cp.L = dn_tab; cp.cvs = CD; cp.bas = 2 * Hv; cp.Hk = Hk; cp.Hv = Hv; cp.cd = CD; cp.kc = m.ssm_conv; cp.eps = m.rms_eps; cp.st = d_step;
-        if (ple_layer >= 0) { cp.ple_state = m.layers[ple_layer].ple_state; cp.ple_g = pg; cp.ple_C = HC * E; cp.ple_SL = (m.ple_kernel - 1) * m.ple_dil; }
-        if (family) go("k_args", k_args, dim3(1), dim3(1), 0, d_step, o.dev_n_tok, o.dev_pos0, o.dev_undo, o.dev_n_keep, (const int32_t *) nullptr);
-        if (n_gdn > 0) go("k_dncommit", k_dncommit, dim3(Hv, 4, n_gdn), dim3(128), 0, cp);
-        const int C = std::max(CD, ple_layer >= 0 ? HC * E : 0);
-        go("k_convcommit", k_convcommit, dim3((C + 255) / 256, n_gdn + (ple_layer >= 0 ? 1 : 0)), dim3(256), 0, cp);
-        return err.empty();
-    }
 
     // ---- create ----
     bool build(const Model & mm, const Options & oo) {
@@ -496,6 +515,7 @@ public:
 #if !defined(TLM_HIP)
         cudaDeviceGetAttribute(&cc_major, cudaDevAttrComputeCapabilityMajor, o.device);
         pdl = o.pdl && cc_major >= 9;
+        cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, o.device);
 #endif
         if (!tlm_check_wave(o.device)) return fail("the card's wave size isn't the build's (32)");
 #endif
@@ -521,15 +541,6 @@ public:
             else return fail("an n-gram convolution of an unexpected type");
             L.ple_conv = (const float *) f;
         }
-        // DeltaNet table for the commit
-        std::vector<DnLayer> tab;
-        for (int i = 0; i < m.n_layer; ++i) {
-            const int g = gdn_index[i];
-            if (g < 0) continue;
-            const Layer & L = m.layers[i];
-            tab.push_back({L.ssm_state, L.conv_state, dcv[g], bab[g], xin[g], L.dt, L.a});
-        }
-        if (!tab.empty()) r_copy(dn_tab, tab.data(), tab.size() * sizeof(DnLayer), H2D, stream);
         register_ranges(need);
         std::string e2;
         if (!r_sync(stream, e2)) return fail(e2);
@@ -546,9 +557,9 @@ public:
         TAKE(X, float, Wn * HC * E); TAKE(xn, float, Wn * HC * E); TAKE(xq, A8g, Wn * HC * E / 32);
         TAKE(sd, float, Wn * HC * m.hc_rank); TAKE(inj, float, Wn * HC * HC); TAKE(injf, float, Wn * HC);
         TAKE(h, float, Wn * E); TAKE(hq, A8g, Wn * E / 32);
-        proj.assign((size_t) n_gdn, nullptr); dcv.assign((size_t) n_gdn, nullptr); xin.assign((size_t) n_gdn, nullptr); bab.assign((size_t) n_gdn, nullptr);
+        proj.assign((size_t) n_gdn, nullptr); dcv.assign((size_t) n_gdn, nullptr); bab.assign((size_t) n_gdn, nullptr);
         for (int g = 0; g < n_gdn; ++g) {
-            TAKE(proj[g], float, Wn * (CD + S * Hv)); TAKE(dcv[g], float, Wn * CD); TAKE(xin[g], float, Wn * CD); TAKE(bab[g], float, Wn * 2 * Hv);
+            TAKE(proj[g], float, Wn * (CD + S * Hv)); TAKE(dcv[g], float, Wn * CD); TAKE(bab[g], float, Wn * 2 * Hv);
         }
         TAKE(dno, float, Wn * S * Hv); TAKE(dncnt, int, Hv > 0 ? Hv : 1);
         TAKE(oq, A8g, Wn * oq_cols());
@@ -556,8 +567,8 @@ public:
         const int QD = m.qsa_heads * m.qsa_dim > 0 ? m.qsa_heads * m.qsa_dim : 1;
         TAKE(iq, float, Wn * QD); TAKE(ik, float, Wn * (m.qsa_dim > 0 ? m.qsa_dim : 1)); TAKE(iqbuf, float, Wn * QD);
         TAKE(score, float, Wn * ss); TAKE(qsel, int, Wn * top); TAKE(qinfo, int, Wn * 2);
-        TAKE(part_o, float, Wn * nh * ATT_SPLIT * hd); TAKE(part_m, float, Wn * nh * ATT_SPLIT); TAKE(part_l, float, Wn * nh * ATT_SPLIT);
-        TAKE(rlog, float, Wn * m.n_expert); TAKE(sgraw, float, Wn); TAKE(sel, int, Wn * m.n_expert_used); TAKE(wsel, float, Wn * m.n_expert_used);
+        TAKE(part_o, float, Wn * nh * kAttSplit * hd); TAKE(part_m, float, Wn * nh * kAttSplit); TAKE(part_l, float, Wn * nh * kAttSplit);
+        TAKE(rlog, float, Wn * (m.n_expert + 1)); TAKE(sgraw, float, Wn); TAKE(sel, int, Wn * m.n_expert_used); TAKE(wsel, float, Wn * m.n_expert_used);
         TAKE(actq, A8g, Wn * m.n_expert_used * m.n_ff_exp / 32);
         TAKE(shg, float, Wn * m.n_ff_shexp); TAKE(shu, float, Wn * m.n_ff_shexp); TAKE(ysh, float, Wn * E);
         const int K = K_ple > 0 ? K_ple : 32;
@@ -565,7 +576,8 @@ public:
         TAKE(embd, float, Wn * E); TAKE(tok, int32_t, Wn);
         if (!family) TAKE(logits, float, Wn * vstride);
         TAKE(idxk, float, Wn * (m.n_qsa > 0 ? m.n_qsa * m.qsa_dim : 1));
-        TAKE(dn_tab, DnLayer, n_gdn > 0 ? n_gdn : 1);
+        TAKE(rcnt, int, 1); TAKE(ecnt, int, E / 32 > 0 ? E / 32 : 1);
+        TAKE(yd, float, Wn * (m.n_expert_used + 1) * E); TAKE(yex, float, Wn * E); TAKE(shq, A8g, Wn * (m.n_ff_shexp > 0 ? m.n_ff_shexp : 32) / 32);
 #undef TAKE
         return off;
     }
@@ -602,14 +614,15 @@ public:
 
     bool check_shapes() {
         auto bad = [&](const std::string & w) { return fail(w); };
-        if (HC < 1 || HC > 8) return bad("hyper-connection copies other than 1 to 8");
+        if (HC < 1 || HC > kHcMax) return bad("more stream copies than the mixer kernel takes");
+        if (m.hc_rank > kRankMax || m.n_expert > kExpertsMax || m.n_expert_used > kTopkMax) return bad("mixer rank or experts past the kernels' limits");
         if (E % 256) return bad("a width that isn't a multiple of 256");
         if (m.hc_rank % 32 || m.hc_rank <= 0 || m.hc_rank > 4096) return bad("a mixer rank that isn't a multiple of 32 (up to 4096)");
         if (S != 128) return bad("DeltaNet heads other than 128 wide");
         if (Hk <= 0 || Hv % Hk) return bad("DeltaNet value heads that aren't a multiple of the key heads");
-        if (m.ssm_conv < 2 || m.ssm_conv > DN_KC_MAX) return bad("an unexpected DeltaNet convolution");
+        if (m.ssm_conv < 2 || m.ssm_conv > 8) return bad("an unexpected DeltaNet convolution");
         if (hd != 128 && hd != 256) return bad("attention heads other than 128 or 256 wide");
-        if (nkv <= 0 || nh % nkv || nh / nkv > ATT_GMAX) return bad("more than 16 query heads a key/value head");
+        if (nkv <= 0 || nh % nkv || nh / nkv > kAttGMax) return bad("more than 16 query heads a key/value head");
         if (m.n_rot > hd || m.n_rot % 2) return bad("an unexpected rotation width");
         if (m.n_qsa > 0 && (m.qsa_dim % 32 || m.qsa_dim > 256 || m.qsa_dim < m.n_rot || m.qsa_budget <= 0)) return bad("an unexpected QSA indexer");
         if (m.n_expert > 1024 || m.n_expert_used > 16 || m.n_expert_used < 1 || m.n_ff_exp % 32 || m.n_ff_shexp % 32 || E % 4) return bad("unexpected expert sizes");
@@ -650,6 +663,8 @@ public:
                 return bad("expert weights of a type the engine doesn't read");
             if (!ok(L.gate_s, E, "shared gate") || !ok(L.up_s, E, "shared up") || !ok(L.down_s, m.n_ff_shexp, "shared down", true)) return false;
             if (L.gate_inp_s.data && !ok(L.gate_inp_s, E, "shared expert gate")) return false;
+            if (L.gate_inp_s.data && L.gate_inp_s.type != L.router.type) return bad("the shared expert's gate isn't the router's type");
+            if (L.down_s.data && L.gate_s.type != L.up_s.type) return bad("shared gate and up of different types");
             if (L.ple_key.data && (!ok(L.ple_key, K_ple, "PLE key") || !ok(L.ple_value, K_ple, "PLE value") || !L.ple_norm_key || !L.ple_norm_query ||
                                    !L.ple_norm_conv || (!L.ple_conv && !L.ple_conv_raw) || !L.ple_state)) return false;
             if (L.ple_key.data && L.ple_key.ne1 != (int64_t) HC * E) return bad("PLE key rows aren't one a copy");
@@ -660,7 +675,7 @@ public:
 
     ~Impl() override {
 #if !defined(TLM_HOST_EMU)
-        for (auto & g : graphs) if (g) cudaGraphExecDestroy(g);
+        for (auto & gg : graphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         if (ev_fork) cudaEventDestroy(ev_fork);
         if (ev_join) cudaEventDestroy(ev_join);
         if (side) cudaStreamDestroy(side);
@@ -700,7 +715,8 @@ public:
         if (n < 1 || n > WMAX) { err = "window of " + std::to_string(n) + " tokens"; return 1; }
         if (pos0 < 0 || pos0 + n > m.ctx) { err = "position " + std::to_string(pos0 + n - 1) + " is past the context"; return 1; }
         if (pending_undo) { err = "a check wasn't accepted before the next step"; return 1; }
-        h_step->n = n; h_step->pos0 = pos0; h_step->undo = undo ? 1 : 0; h_step->n_keep = n;
+        h_step->n = n; h_step->pos0 = pos0; h_step->undo = undo ? 1 : 0; h_step->n_keep = undo ? 0 : n;
+        for (int c = 0; c < WMAX; ++c) h_step->pos[c] = pos0 + c;
         if (m.tok_embd.data) { if (!tokens) { err = "token ids needed"; return 1; } std::memcpy(h_tok, tokens, (size_t) n * 4); }
         else { if (!e) { err = "embedding rows needed"; return 1; } std::memcpy(h_embd, e, (size_t) n * E * 4); }
         if (K_ple > 0) { if (!pl) { err = "n-gram rows needed"; return 1; } std::memcpy(h_ple, pl, (size_t) n * K_ple * 4); }
@@ -714,36 +730,37 @@ public:
             void * tb = nullptr;
             if (!r_alloc(&tb, tot * 4)) { err = "no VRAM for the trace"; return 1; }
             TraceDst td{(float *) tb, offs.data()};
-            const bool ok = record_step(W, &td);
+            const bool ok = record_step(W, &td, undo);
             std::string e2;
             if (!ok || !r_sync(stream, e2)) { if (err.empty()) err = e2; r_free(tb); return 1; }
             print_trace(n, pos0, (const float *) tb);
             r_free(tb);
         } else {
 #if defined(TLM_HOST_EMU)
-            const bool rec = !have_hash(W);
+            const bool rec = !have_hash(W, undo);
             if (rec) begin_hash();
-            const bool ok = record_step(W, nullptr);
-            if (rec) end_hash("decode", W);
+            const bool ok = record_step(W, nullptr, undo);
+            if (rec) end_hash(undo ? "check" : "decode", W);
             if (!ok) return 1;
 #else
             if (o.graphs) {
-                if (!graphs[W]) {
+                cudaGraphExec_t & gx = graphs[undo ? 1 : 0][W];
+                if (!gx) {
                     cudaGraph_t g = nullptr;
                     if (cudaStreamBeginCapture(stream, cudaStreamCaptureModeRelaxed) != cudaSuccess) { err = "graph capture failed to start"; return 1; }
                     begin_hash();
-                    const bool ok = record_step(W, nullptr);
-                    end_hash("decode", W);
+                    const bool ok = record_step(W, nullptr, undo);
+                    end_hash(undo ? "check" : "decode", W);
                     if (cudaStreamEndCapture(stream, &g) != cudaSuccess || !ok) { if (g) cudaGraphDestroy(g); (void) cudaGetLastError(); if (err.empty()) err = "graph capture failed"; return 1; }
-                    if (cudaGraphInstantiateWithFlags(&graphs[W], g, 0) != cudaSuccess) { cudaGraphDestroy(g); (void) cudaGetLastError(); err = "graph instantiate failed"; return 1; }
+                    if (cudaGraphInstantiateWithFlags(&gx, g, 0) != cudaSuccess) { cudaGraphDestroy(g); (void) cudaGetLastError(); err = "graph instantiate failed"; return 1; }
                     cudaGraphDestroy(g);
                 }
-                if (cudaGraphLaunch(graphs[W], stream) != cudaSuccess) { (void) cudaGetLastError(); err = "graph launch failed"; return 1; }
+                if (cudaGraphLaunch(gx, stream) != cudaSuccess) { (void) cudaGetLastError(); err = "graph launch failed"; return 1; }
             } else {
-                const bool rec = !have_hash(W);
+                const bool rec = !have_hash(W, undo);
                 if (rec) begin_hash();
-                const bool ok = record_step(W, nullptr);
-                if (rec) end_hash("decode", W);
+                const bool ok = record_step(W, nullptr, undo);
+                if (rec) end_hash(undo ? "check" : "decode", W);
                 if (!ok) return 1;
             }
 #endif
@@ -756,7 +773,7 @@ public:
         pending_n = n;
         return 0;
     }
-    bool have_hash(int W) const { for (const GraphLine & g : glines) if (g.kind == "decode" && g.width == W) return true; return false; }
+    bool have_hash(int W, bool undo) const { for (const GraphLine & g : glines) if (g.kind == (undo ? "check" : "decode") && g.width == W) return true; return false; }
 
     int accept(int n_keep) override {
         if (!pending_undo) return 0;
@@ -767,7 +784,7 @@ public:
         bool rec = true;
         for (const GraphLine & g : glines) if (g.kind == "accept" && g.width == pending_n) rec = false;
         if (rec) begin_hash();
-        const bool ok = record_commit_k();
+        const bool ok = commits(pending_n);
         if (rec) end_hash("accept", pending_n);
         std::string e2;
         if (!ok || !r_sync(stream, e2)) { if (err.empty()) err = e2; return 1; }
@@ -778,11 +795,14 @@ public:
         if (!family) { err = "record() is the family call"; return 1; }
         const bool rec = !tr;
         if (rec) begin_hash();
-        const bool ok = record_step(width, tr);
+        const bool ok = record_step(width, tr, width > 1);   // (family: windows undo-style, plain steps write state)
         if (rec) end_hash("decode", width);
         return ok ? 0 : 1;
     }
-    int record_commit() override { return record_commit_k() ? 0 : 1; }
+    int record_commit() override {
+        go("k_args", k_args, dim3(1), dim3(1), 0, d_step, o.dev_n_tok, o.dev_pos0, o.dev_undo, o.dev_n_keep, (const int32_t *) nullptr);
+        return commits(0) ? 0 : 1;
+    }
     void reset() override {}
 
     void trace_names(std::vector<std::string> & names, std::vector<int> & layers, std::vector<int> & widths) const override {

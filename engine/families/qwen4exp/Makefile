@@ -22,7 +22,7 @@ ENG       := ../..
 CORE      := $(ENG)/core
 EMUFLAGS  := -std=c++17 -O2 -DTLM_HOST_EMU -ffp-contract=off -fno-strict-aliasing -I$(ENG) -I$(ENG)/include -Wall -Wno-unknown-pragmas -Wno-unused-function
 FAMFLAGS  := -std=c++17 -O2 -I$(ENG) -I$(ENG)/include -Wall -Wextra
-SRC       := q4x.h q4x_kernels.cuh q4x_engine.cu family.cpp tests/simt_emu.h
+SRC       := q4x.h q4x_kernels.cuh q4x_engine.cu family.cpp $(wildcard ../../kernels/*.cuh ../../kernels/*.h)
 CORE_SRC  := $(CORE)/gguf.cpp $(CORE)/gguf_types.cpp $(CORE)/os_map.cpp $(CORE)/tensor_table.cpp $(CORE)/registry.cpp
 
 .PHONY: test check-cuda check-host check-hip graph-lines clean
