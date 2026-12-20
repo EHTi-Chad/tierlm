@@ -3,6 +3,7 @@
 
     python families.py list [--src REPO]                       the coverage table (what exists, what is missing)
     python families.py run --bin BUILD [--src REPO] [--json F] [--only TEST ...] [--logs DIR] [--show] [--env K=V ...]
+    (--env TIERLM_FAM_DIAG=1: also the diagnoses in DIAGS, e.g. gdn_diag.py for tiny_qwen35's GPU error)
         runs each tiny test with this Python against BUILD's tools, on the build's GPU (the tests' "normal" pass uses
         the default device: CUDA0 on an NVIDIA build, ROCm0 on an AMD one; their "exact" pass stays on the CPU), and
         records PASS / FAIL / SKIP (a Python module the test needs is missing) per test. Each test's whole output
@@ -42,6 +43,12 @@ TESTS = {
     "tiny_encoders.py": (["bert", "nomic-bert"], "dir", "tokenizers / NumPy", ["tokenizers"]),
     "tiny_vision.py": (["mmproj (qwen35 vision)"], "dir", "Hugging Face's Qwen3_5 vision", ["torch", "transformers", "PIL"]),
     "tiny_flashnext_vision.py": (["mmproj (qwen4exp vision)"], "dir", "Hugging Face's Qwen4Exp vision", ["torch", "transformers", "PIL"]),
+}
+# Diagnoses (in this folder): run after the tests when TIERLM_FAM_DIAG=1 is in the environment (--env TIERLM_FAM_DIAG=1)
+# or when named in --only; they report (result INFO) and never fail the run.
+DIAGS = {
+    "gdn_diag.py": (["qwen35", "qwen3next"], "logits", "tiny_qwen35's GPU error by prompt length, switch, op and layer", []),
+    "exit_probe.py": (["qwen3next"], "logits", "CPU-device runs repeated: where a run that prints nothing stopped", []),
 }
 # PLAN rule 4's list
 FAMILIES = ["llama", "qwen2", "qwen3", "qwen3moe", "olmoe", "qwen35", "qwen35moe", "qwen3next", "qwen4exp", "flint", "gpt-oss",
@@ -94,10 +101,13 @@ def cmd_run(a):
     for kv in a.env or []:
         k, _, v = kv.partition("=")
         env[k] = v
-    for t, (fams, arg, ref, mods) in TESTS.items():
-        if a.only and t not in a.only and t.removesuffix(".py") not in a.only:
+    diag_on = env.get("TIERLM_FAM_DIAG", "") not in ("", "0")
+    items = [(t, v, os.path.join(src, "tests", t), False) for t, v in TESTS.items()]
+    items += [(t, v, os.path.join(os.path.dirname(os.path.abspath(__file__)), t), True) for t, v in DIAGS.items()]
+    for t, (fams, arg, ref, mods), path, diag in items:
+        named = a.only and (t in a.only or t.removesuffix(".py") in a.only)
+        if (a.only and not named and not diag) or (diag and not named and not diag_on):
             continue
-        path = os.path.join(src, "tests", t)
         rec = {"test": t, "families": fams, "reference": ref}
         if not os.path.isfile(path):
             rec.update(result="MISSING", detail="no such test")
@@ -145,8 +155,8 @@ def cmd_run(a):
                 rec.update(result="FAIL", detail="timed out after %d s" % a.timeout, tail=text[-a.tail:], log=logf)
                 lf.write("\n# timed out after %d s\n" % a.timeout)
             else:
-                normal = [l for l in text.splitlines() if re.search(r"\bnormal\b", l)]
-                rec.update(result=verdict(rc, text), seconds=round(time.time() - t0, 1), exit=rc,
+                normal = [] if diag else [l for l in text.splitlines() if re.search(r"\bnormal\b", l)]
+                rec.update(result=("INFO" if rc == 0 else "FAIL") if diag else verdict(rc, text), seconds=round(time.time() - t0, 1), exit=rc,
                            gpu_lines=len(normal), gpu_fail=sum("FAIL" in l for l in normal), tail=text[-a.tail:], log=logf)
                 lf.write("\n# exit code %d, %.1f s, %s\n" % (rc, time.time() - t0, rec["result"]))
         out["tests"].append(rec)
@@ -154,7 +164,7 @@ def cmd_run(a):
     if a.json:
         with open(a.json, "w", encoding="utf-8") as f:
             json.dump(out, f, indent=1)
-    return 0 if all(t["result"] in ("PASS", "SKIP") for t in out["tests"]) else 1
+    return 0 if all(t["result"] in ("PASS", "SKIP", "INFO") for t in out["tests"]) else 1
 
 
 def main():
