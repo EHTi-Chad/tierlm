@@ -93,7 +93,7 @@ It is one function with ~40 lambdas sharing locals (`m`, `g`, `hp`, `opt`, `on_d
 | 368-581 | `Model` public API (load, eval, eval_ex, accept, mtp_eval, dflash_*, truncate, checkpoints, save/restore, live stats, drafting modes, resize/remake, info getters, several conversations) | A | 1 | the frozen facade (INTERFACES.md "App-facing API") |
 | 584-637 | `Graph`: a built ggml graph's inputs/outputs, rollback views, routing, CPU/GPU op lists | C | - | replaced by StepIo + GraphCache |
 | 639-666 | build/attn/ffn/ink/mtp declarations | F | 9 | |
-| 668-689 | `LivePart`, `LiveLayer` (expert slots, maps) | C | 7 | ExpertLayer |
+| 668-689 | `LivePart`, `LiveLayer` (expert slots, maps) | C | 7 | ExpertBank |
 | 690-745 | lending (`LendPart`, `LendLayer`), `KvGrow`, stream parking | C | 7 / 2 | Backend::Region |
 | 752-776 | VRAM room watch state | C | 2 | |
 | 777-896 | `Layer`: every family's tensor pointers in one struct (~170 fields) | F | 9 | MIXED: per-family layer structs; the hot/cold/mailbox fields (`*_xh`, `*_xc`, `map_hot`, `mb`) are core 7 |
@@ -113,7 +113,7 @@ It is one function with ~40 lambdas sharing locals (`m`, `g`, `hp`, `opt`, `on_d
    are ggml-only and go.
 2. **`Model::ffn_block` (5024-5489)**: the router and expert maths (family) are woven with five tier mechanisms (hot/cold
    split with id remaps, mailbox post/wait, prompt streaming slots, cold skip, SSD prefetch). Split: the family calls
-   one block `moe(x, layer)`; the tier mechanics live behind `ExpertLayer` (slot_of map, mailbox) and the kernel
+   one block `moe(x, layer)`; the tier mechanics live behind `ExpertBank` (slot_of map, mailbox) and the kernel
    library's expert kernels read the map. The family never sees hot/cold.
 3. **`Model::attn_block` (4723-4922)**: shared GQA attention + split context memory (KV in pinned RAM, attention in
    pieces combined by log-sum-exp) + CPU attention over RAM KV + QSA hooks. Split: block = attention over a `CacheView`;
@@ -537,7 +537,7 @@ Other tools that use ggml directly: attn_check, kbench, dflash_check, kv, inspec
 
 | Lines | Kind | Name | Layer | Comp. | Note |
 |---|---|---|---|---|---|
-| 16-16 | fn | `key_name` | C | 2 | typed reads over gguf_context: folds into GgufModel |
+| 16-16 | fn | `key_name` | C | 2 | typed reads over gguf_context: folds into GgufIndex |
 | 18-25 | fn | `whole_type` | C | 2 |  |
 | 26-26 | fn | `number_type` | C | 2 |  |
 | 27-27 | fn | `is_array` | C | 2 |  |
@@ -589,7 +589,7 @@ Other tools that use ggml directly: attn_check, kbench, dflash_check, kv, inspec
 
 | Lines | Kind | Name | Layer | Comp. | Note |
 |---|---|---|---|---|---|
-| 20-30 | fn | `in` | A | 1 | tokenizer (reads vocab via gguf_*: needs GgufModel) |
+| 20-30 | fn | `in` | A | 1 | tokenizer (reads vocab via gguf_*: needs GgufIndex) |
 | 31-31 | fn | `is_letter` | A | 1 |  |
 | 32-32 | fn | `is_number` | A | 1 |  |
 | 33-33 | fn | `is_space` | A | 1 |  |

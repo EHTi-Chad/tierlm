@@ -2,7 +2,7 @@
 //
 // A family is a recipe of shared blocks (FAMILY_BLOCKS.md) for one or more GGUF architectures. It:
 //   1. describe(): reads the metadata and says what it needs (caches, scratch, window widths, taps), before placement;
-//   2. bind(): after placement, turns tensors into WeightRefs and caches into views, uploads small tables;
+//   2. bind(): after placement, turns tensors into MatViews and caches into views, uploads small tables;
 //   3. record_decode() / record_prompt(): enqueues its kernels on the core's stream, reading StepArgs from device
 //      memory, so the core can capture one graph per window width and replay it;
 //   4. reset() / accept(): the conversation-state calls the core can't do from the outside (recurrent undo copies).
@@ -23,12 +23,12 @@ namespace tlm {
 
 class Drafter;
 
-constexpr int kMaxWindow = 16;               // widest decode window (a check of 15 guesses and the token before them)
+constexpr int kWidestWindow = 16;               // widest decode window (a check of 15 guesses and the token before them)
 
 struct FamilyNeeds {
     std::vector<CacheSpec> caches;           // every piece of per-conversation memory
     int max_window = 1;                      // widest decode window the family records (>= 1)
-    size_t scratch_decode[kMaxWindow + 1] = {};   // bytes, per width (index 0 unused)
+    size_t scratch_decode[kWidestWindow + 1] = {};   // bytes, per width (index 0 unused)
     int prompt_rows = 0;                     // most rows a prompt chunk takes (0: prompts go through decode windows)
     size_t scratch_prompt = 0;               // bytes for a chunk of prompt_rows
     int tap_width = 0;                       // numbers per row in StepIo::taps (0: no taps)

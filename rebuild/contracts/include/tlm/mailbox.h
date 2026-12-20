@@ -3,7 +3,7 @@
 // same bytes mean the same thing from either side.
 //
 // Owner: compartment 7 (RAM experts). The family's MoE step (compartments 4, 9) calls the kernel library's post/wait
-// kernels with a Mailbox* from ExpertLayer::mailbox (core.h); it never touches the worker.
+// kernels with a Mailbox* from ExpertBank::mailbox (core.h); it never touches the worker.
 //
 // One step of one MoE layer:
 //   GPU  post: writes x [x_dim, n_tok] f32, ids [n_used, n_tok] i32, w [n_used, n_tok] f32 into the arrays, then

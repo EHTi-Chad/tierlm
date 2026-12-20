@@ -10,11 +10,11 @@ No GPU, CUDA or ROCm toolkit here: nothing was compiled with nvcc or hipcc.
 | Header | Contract | Direction | Today's code it replaces |
 |---|---|---|---|
 | `status.h` | `Status` {code, plain-words reason} | all | exceptions + `tlm_why_` strings |
-| `tensor.h` | `TensorDesc` (name, shape, file type, memory type, layout, strides, role, layer, home VRAM/RAM/SSD/Split, device, pinned, device ptr, host ptr, file part/offset), `WeightRef` (what kernels take), `TensorTable` | core -> family | `ggml_tensor` + `Layer`'s 170 pointers + `ggml_tlm_mat` |
-| `gguf.h` | `GgufModel` (typed keys, arrays, tensor records over all split parts), `open_gguf` | loader -> core | `gguf_*`, gguf_read.h, gguf_split.cpp |
+| `tensor.h` | `TensorDesc` (name, shape, file type, memory type, layout, strides, role, layer, home VRAM/RAM/SSD/Split, device, pinned, device ptr, host ptr, file part/offset), `MatView` (what kernels take), `TensorTable` | core -> family | `ggml_tensor` + `Layer`'s 170 pointers + `ggml_tlm_mat` |
+| `gguf.h` | `GgufIndex` (typed keys, arrays, tensor records over all split parts), `open_gguf` | loader -> core | `gguf_*`, gguf_read.h, gguf_split.cpp |
 | `backend.h` | `DeviceInfo` (vendor, arch, tier, vmm, mapped-poll, PDL, BF16, FP4), opaque `StreamH`/`EventH`/`GraphH`, `MemKind`, `Region` (reserve/map/unmap), abstract `Backend` (alloc, copy, events, capture/replay) | kernels -> core, families | ggml backends, devices, buffers, sched, the fork's VMM and mailbox allocators |
 | `mailbox.h` | `Mailbox` POD + array offsets, shared by GPU post/wait kernels and the CPU worker (C and C++) | 7 | `ggml_moe_mailbox` (fork) |
-| `core.h` | `ModelInfo` (metadata with the arch prefix), `CacheSpec`/`CacheView`/`ContextPool` (per-conversation memory), `ExpertPart`/`ExpertLayer`/`ExpertTable` (homes, slot map, mailbox, CPU recipe), `Scratch`, `StepArgs`/`StepIo` (device-resident step inputs/outputs), `GraphCache`, `Core` | core -> family | make_kv, kv_grow_, live_/lend_, reserve_worst, graph_mem_/reuse_/plans, Graph inputs |
+| `core.h` | `ModelInfo` (metadata with the arch prefix), `CacheSpec`/`CacheView`/`ContextPool` (per-conversation memory), `ExpertPart`/`ExpertBank`/`ExpertTable` (homes, slot map, mailbox, CPU recipe), `Scratch`, `StepArgs`/`StepIo` (device-resident step inputs/outputs), `GraphCache`, `Core` | core -> family | make_kv, kv_grow_, live_/lend_, reserve_worst, graph_mem_/reuse_/plans, Graph inputs |
 | `family.h` | `FamilyNeeds` (caches, widths, scratch, taps, routing feedback size, vocab, rewindable), `StepInfo`, `Family` (describe, role_of, bind, before_step, record_decode, capturable, record_prompt, reset, accept, save_host/load_host, drafter), registry | family -> core | Hparams parsing, build/build_dsv4/ink_layers, engine_make/engine_step, accept's rollback, QSA/n-gram host state |
 | `draft.h` | `Drafter` (observe taps, guess, forget), `DraftOut` | 6 | mtp_eval, dflash_guess/context/forget |
 | `sampler.h` | `SamplerParams`, `Draw`, `Candidates`, `Sampler::draw` on device logits | 1/3 -> app | tools/server.cpp sample(), mtp_pick_nodes |
@@ -34,7 +34,7 @@ No GPU, CUDA or ROCm toolkit here: nothing was compiled with nvcc or hipcc.
 3. **Addresses are stable for a load.** Regions are reserved at full size and mapped as needed (`Backend::reserve/map`);
    where a card has no VMM (expected on ROCm under Windows, to check), the fallback maps everything at once (today's
    behaviour without `kv_grow_`/lending), never moves an address.
-4. **Experts move by data, never by graph.** `ExpertLayer::slot_of` (device) says where each expert is; kernels read
+4. **Experts move by data, never by graph.** `ExpertBank::slot_of` (device) says where each expert is; kernels read
    it; live moves, loans and SSD keeps change it between steps. Experts not in VRAM go through the mailbox. The family
    writes the maths (router variant, activation) and a `CpuExpertRecipe` for the worker; it never sees tiers.
 5. **Families never allocate, sample, move experts or call vendor APIs.** They enqueue kernels on `Core::compute()`.
@@ -58,7 +58,7 @@ new engine's switches.
 open_gguf -> ModelInfo -> make_family(arch) -> family.describe(info, needs)      [refuse -> old engine]
 placement(tensors, needs, devices, options) -> homes; read pass; repack            [compartment 2 / 2b]
 core makes ContextPool (needs.caches), Scratch, StepIo, ExpertTable, mailboxes
-family.bind(core)                                                                  [WeightRefs, cache views, uploads]
+family.bind(core)                                                                  [MatViews, cache views, uploads]
 
 per step (decode, width w):
   core: cells/positions, grow pool rows to pos+w, apply queued expert moves, write StepArgs + tokens
@@ -88,7 +88,7 @@ per step (decode, width w):
 
 ## Open questions for Chad / the other compartments
 
-1. `kMaxWindow` = 16 (today's checks reach 9 by memory, `check_width`): enough?
+1. `kWidestWindow` = 16 (today's checks reach 9 by memory, `check_width`): enough?
 2. Routing feedback as int16 picks per token, layer, slot: fine for 512 experts; a family with more needs int32.
 3. Should prompt chunks be captured per size bucket (256/512/1024/4096) or always run eagerly? The contract allows
    both (`capturable` is per width; prompts use `record_prompt` under the same GraphCache).

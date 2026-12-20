@@ -16,7 +16,7 @@
 namespace tlm {
 
 // ---- a GGUF header in memory ----
-class FakeGguf : public GgufModel {
+class FakeGguf : public GgufIndex {
 public:
     std::map<std::string, int64_t> ints;
     std::map<std::string, std::string> strs;
@@ -100,7 +100,7 @@ public:
 class NoExperts : public ExpertTable {
 public:
     int n_layers() const override { return 0; }
-    const ExpertLayer* layer(int) const override { return nullptr; }
+    const ExpertBank* layer(int) const override { return nullptr; }
     void set_cpu_recipe(int, const CpuExpertRecipe&) override {}
 };
 
@@ -214,7 +214,7 @@ int main() {
     core.t.v.push_back(td);
     for (const CacheSpec& c : needs.caches) { core.pool.specs.push_back(c); core.pool.mem.emplace_back(c.row_bytes * (size_t)c.rows); }
     core.sc.d.resize(needs.scratch_decode[needs.max_window]);
-    core.toks.resize(kMaxWindow); core.logits.resize((size_t)V * needs.max_window);
+    core.toks.resize(kWidestWindow); core.logits.resize((size_t)V * needs.max_window);
     core.sio.args = &core.args; core.sio.tokens = core.toks.data(); core.sio.logits = core.logits.data();
     core.sio.vocab_stride = V; core.sio.logit_rows = needs.max_window;
 

@@ -1,7 +1,7 @@
 // tierlm engine contracts: reading a GGUF file without ggml (replaces gguf_init_from_file / gguf_get_* / gguf_split).
 //
 // Owner: compartment 2 (loader). Families read metadata only through ModelInfo (core.h), which wraps this.
-// A split model ("-00001-of-00003.gguf") is one GgufModel over all its parts.
+// A split model ("-00001-of-00003.gguf") is one GgufIndex over all its parts.
 #pragma once
 #include <cstdint>
 #include <memory>
@@ -24,9 +24,9 @@ struct GgufTensorInfo {
     uint64_t bytes = 0;
 };
 
-class GgufModel {
+class GgufIndex {
 public:
-    virtual ~GgufModel() = default;
+    virtual ~GgufIndex() = default;
     // Header values. Missing key: KvType::None. Numbers convert between integer widths and to float as gguf_read.h does.
     virtual KvType type_of(const std::string& key) const = 0;
     virtual bool get_int(const std::string& key, int64_t& out) const = 0;
@@ -43,6 +43,6 @@ public:
 };
 
 // Opens part 1 (or the only file) and finds the other parts beside it. Header only: no tensor data is read.
-Status open_gguf(const std::string& path, std::unique_ptr<GgufModel>& out);
+Status open_gguf(const std::string& path, std::unique_ptr<GgufIndex>& out);
 
 } // namespace tlm

@@ -27,9 +27,9 @@ namespace tlm {
 // Model metadata: the GGUF header with the "<arch>." prefix done for the family.
 class ModelInfo {
 public:
-    explicit ModelInfo(const GgufModel& g) : g_(g) { g_.get_str("general.architecture", arch_); }
+    explicit ModelInfo(const GgufIndex& g) : g_(g) { g_.get_str("general.architecture", arch_); }
     const std::string& arch() const { return arch_; }
-    const GgufModel& gguf() const { return g_; }
+    const GgufIndex& gguf() const { return g_; }
     std::string key(const char* suffix) const { return arch_ + "." + suffix; }
     int64_t num(const char* suffix, int64_t def) const { int64_t v; return g_.get_int(key(suffix), v) ? v : def; }
     double real(const char* suffix, double def) const { double v; return g_.get_float(key(suffix), v) ? v : def; }
@@ -42,7 +42,7 @@ public:
         return std::vector<int64_t>((size_t)n, num(suffix, def));
     }
 private:
-    const GgufModel& g_;
+    const GgufIndex& g_;
     std::string arch_;
 };
 
@@ -84,10 +84,10 @@ public:
 };
 
 // ---------------------------------------------------------------------------------------------------------------
-// Experts and their homes. One ExpertLayer per MoE layer. The VRAM part is a slot array; which expert is in which slot
+// Experts and their homes. One ExpertBank per MoE layer. The VRAM part is a slot array; which expert is in which slot
 // is a device array the kernels read (slot_of), so moves and loans change data, never a recorded graph.
 struct ExpertPart {
-    WeightRef vram;                 // ne2 = VRAM slots (own + lendable); slot s at vram.data + s * vram.nb2
+    MatView vram;                 // ne2 = VRAM slots (own + lendable); slot s at vram.data + s * vram.nb2
     const void* ram = nullptr;      // host copy of every expert (null: none in RAM), expert e at ram + e * ram_stride
     size_t ram_stride = 0;
     Type ram_type = T_F32;          // may differ from vram.type (CPU repack)
@@ -105,7 +105,7 @@ struct CpuExpertRecipe {
     const float* bias_gate = nullptr, * bias_up = nullptr, * bias_down = nullptr;   // host, per expert rows (gpt-oss)
 };
 
-struct ExpertLayer {
+struct ExpertBank {
     int layer = -1;
     int n_expert = 0, n_used = 0;
     int x_dim = 0, ff = 0, out_dim = 0;   // input width (latent width for LatentMoE), expert width, output width
@@ -123,7 +123,7 @@ class ExpertTable {
 public:
     virtual ~ExpertTable() = default;
     virtual int n_layers() const = 0;
-    virtual const ExpertLayer* layer(int il) const = 0;          // null: not a MoE layer
+    virtual const ExpertBank* layer(int il) const = 0;          // null: not a MoE layer
     // bind time: how the worker computes this layer's RAM experts
     virtual void set_cpu_recipe(int il, const CpuExpertRecipe& r) = 0;
 };

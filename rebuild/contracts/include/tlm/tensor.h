@@ -66,7 +66,7 @@ struct TensorDesc {
 
 // The view a kernel takes of a 2-D (or per-expert 3-D) weight. Built from TensorDesc by the family at bind time;
 // kernels never see names, homes or files.
-struct WeightRef {
+struct MatView {
     const void* data = nullptr;     // device address
     Type type = T_F32;
     Layout layout = Layout::File;
@@ -75,8 +75,8 @@ struct WeightRef {
     bool valid() const { return data != nullptr && ne0 > 0 && ne1 > 0; }
 };
 
-inline WeightRef weight_ref(const TensorDesc& t) {
-    WeightRef w;
+inline MatView mat_view(const TensorDesc& t) {
+    MatView w;
     w.data = t.dev;
     w.type = t.type;
     w.layout = t.layout;

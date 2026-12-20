@@ -207,7 +207,7 @@ Block ids refer to the catalogue at the end. "opt" = present when the file has t
 | F4 | softcapped SwiGLU | | inkling2 |
 | F5 | input-clamped SwiGLU | per layer | deepseek4 |
 | M1 | router | score: softmax / sigmoid / sqrt-softplus; choosing bias; groups; softmax before or after top-k; renorm; scale; hash table; hot-only bias | every MoE |
-| M2 | routed experts over ExpertLayer | gate_up joined or apart, per-expert scales (NVFP4), per-expert biases, activation F1-F5, slot_of map, mailbox post/wait | every MoE |
+| M2 | routed experts over ExpertBank | gate_up joined or apart, per-expert scales (NVFP4), per-expert biases, activation F1-F5, slot_of map, mailbox post/wait | every MoE |
 | M3 | shared expert | sigmoid gate opt; relu² | qwen35moe, qwen3next, qwen4exp, deepseek*, nemotron, nemochonk, flint opt |
 | M4 | latent projection around experts | | nemotron, nemochonk |
 | M5 | dense MLP beside experts | own norms | gemma4 26B |
