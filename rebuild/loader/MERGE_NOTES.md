@@ -91,3 +91,13 @@ Still needs the first MSVC build (and a run) on the PC:
    Replaying it on Windows is fine; replaying it on Linux works for the inputs (>> skips \r) but should be checked.
 8. src/backends.cpp, src/gpumem.cpp, src/ssd_keep.cpp still carry OS code outside src/platform/ (not line j's; see
    rebuild/contracts/CMAKE_CHANGES_J.md).
+
+## For the integrator: rebuild moved on while this ran
+
+w6-loader is rebuild 59d8171 + w3-j. rebuild has since gained 10 commits (to dbea19f). `git merge-tree` of w6-loader
+with dbea19f is clean, but two things need doing in that merge:
+- **engine/families/qwen35/Makefile** (new in rebuild, w6-qwen35) lists `$(CORE)/os_map.cpp` like qwen4exp's did:
+  same fix, `CORE_SRC` takes `$(ENG)/../src/platform/file_map_posix.cpp` instead, and the core objects' compile line
+  gets `-I$(ENG)/../src`. Without it its `make test` fails (no os_map.cpp; gguf.h needs platform/file_map.h).
+- CMakeLists.txt: rebuild's 2cd824f (CMAKE_CUDA_RUNTIME_LIBRARY set before enable_language, for every target) merges
+  in cleanly beside w3-j's lines; keep rebuild's version of that block.
