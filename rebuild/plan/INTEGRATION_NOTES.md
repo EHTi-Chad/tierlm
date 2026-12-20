@@ -86,3 +86,16 @@
 - engine/cpu changed: per-pick answers + rows_same; AVX-512 multi-token groups lose the 512-bit gain for width-independence: measure on the 9950X3D.
 - experts.cuh: 2-line change would avoid one extra shared-expert read for RAM picks.
 - Contracts: ExpertPart::scale is in slot order (core.h says by expert id); HIP needs coherent mapped memory for the mailbox.
+
+## w5-rocm (86c071a): AMD build of the new engine
+- GGML_HIP=ON + TIERLM_Q4X_ENGINE builds tlm_qwen4exp as HIP for gfx1100/1101/1102/1200/1201 (wave32, denormals kept, no fast-math). CPU builds unchanged.
+- All 199 kernels compile for all five targets with Ubuntu's hipcc 5.7 + clang-18 (latest ROCm unreachable here); VGPR max 152; int8 WMMA per arch; no RDNA4-only features used.
+- Bug fixed in engine/gpu.h: the wave-size #error fired on HIP host passes; now device passes only.
+- gate.sh: Q4X=ON for AMD with fallback; Y8 baseline + TIERLM_ENGINE=2. scripts/build-rocm-engine.bat, docs/BUILD.md AMD section, engine/kernels/AMD_STATUS.md.
+- For the qwen4exp owner: on HIP the CU count is never read (sms stays 8): fix before measuring AMD speed. Release zips don't include the new engine yet.
+
+## Run 2026-12-20_064707 (bundle 122a04b), partial findings
+- All candidates' greedy outputs identical to the reference; but every candidate inherited the baseline's check L finding (summary layout) and was refused speed: fixed (findings shared with the baseline no longer block candidates).
+- MTP candidates declared identical placement but MTP places its block: expectation removed.
+- Baseline repeat: plain 318.8 tok/s, Y1 255.2 (2.32 tokens/check, 9.55 ms/check), prompt 10,759.
+- Open: check L notes for the q4x candidates said "token engine", not "ggml-free qwen4exp step": confirm TIERLM_ENGINE=2 actually reaches the new step on the PC (log line in the next run's speed logs).
