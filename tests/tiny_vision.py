@@ -22,7 +22,8 @@ from PIL import Image
 from transformers import Qwen3_5Config, Qwen3_5ForConditionalGeneration
 
 build = sys.argv[1] if len(sys.argv) > 1 else "build"
-exe = os.path.join(build, "tierlm-vision")
+exe = os.path.join(build, "tierlm-vision" + (".exe" if os.name == "nt" else ""))
+if not os.path.isfile(exe): sys.exit(f"FAIL: {exe} is not built (cmake --build ... --target tierlm-vision)")
 torch.manual_seed(7)
 rng = np.random.default_rng(7)
 tmp = tempfile.mkdtemp()

@@ -141,6 +141,9 @@ say "Building tierlm in $BUILD_DIR (the first build takes 10-40 minutes)"
 cmake -S "$SRC" -B "$BUILD_DIR" "${GEN[@]}" -DCMAKE_BUILD_TYPE=Release "${GPU_FLAGS[@]}" >>"$LOG" 2>&1 || stop "the build's cmake step failed. The end of $LOG says why."
 cmake --build "$BUILD_DIR" -j "$JOBS" --target tierlm-logits tierlm-run tierlm-chat-check tierlm-tok-test tierlm-devices >>"$LOG" 2>&1 \
     || stop "the build failed. The end of $LOG says why."
+# The tiny-model tests (FAMILIES=1) also run tierlm-embed, tierlm-vision and tierlm-dflash-check: built apart, so a
+# failure there fails only those tests (families.py says "not built"), not the gate.
+[ "$FAMILIES" = 1 ] && { cmake --build "$BUILD_DIR" -j "$JOBS" --target tierlm-embed tierlm-vision tierlm-dflash-check >>"$LOG" 2>&1 || true; }
 "$BUILD_DIR/tierlm-devices" >>"$LOG" 2>&1
 say "Build done"
 

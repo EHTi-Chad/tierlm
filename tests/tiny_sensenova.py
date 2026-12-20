@@ -14,6 +14,8 @@ usage: python tests/tiny_sensenova.py build/tierlm-logits
 """
 import os, subprocess, sys, tempfile
 import numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from tinyrun import logits_of
 import gguf
 
 rng = np.random.default_rng(57)
@@ -245,13 +247,13 @@ for name, var in VARIANTS.items():
                 for ids in ([5], [1, 2, 3], [7, 42, 99, 0, 13, 13, 64, 8, 21, 55], long_ids):
                     want = reference(np.array(ids), var)
                     run = run_logits(path, [*[m for m in mode if m != "snapshot"], *map(str, ids)], {**env, **({"TIERLM_SNAPSHOT": "1"} if mode == ["snapshot"] else {})})
-                    got = np.array([float(x) for x in run.stdout.split()])
+                    got = logits_of(run)
                     worst = max(worst, float(np.abs(got - want).max() / np.abs(want).max()))
                     all_top &= bool(got.argmax() == want.argmax())
                 worst_mode["one token at a time" if mode == ["--step"] else "saved and restored" if mode else "whole prompt"] = worst
             worst = 0.0
             for ids in ([7, 42, 99, 0, 13, 13, 64, 8, 21, 55], long_ids):
-                got = np.array([float(x) for x in run_logits(path, ["--parallel", "3", *map(str, ids)], env).stdout.split()]).reshape(3, -1)
+                got = logits_of(run_logits(path, ["--parallel", "3", *map(str, ids)], env), rows=3)
                 n = len(ids)
                 for sq in range(3):
                     want = reference(np.array([ids[(i + 3 * sq) % n] for i in range(max(1, n - sq))]), var)
@@ -268,7 +270,7 @@ for name, var in VARIANTS.items():
         for mode in (["--mtp"], ["--mtp-step"]):
             for ids in ([5], [1, 2, 3], [7, 42, 99, 0, 13, 13, 64, 8, 21, 55], long_ids):
                 want = mtp_reference(np.array(ids), var)
-                got = np.array([float(x) for x in run_logits(path, [*mode, *map(str, ids)], env).stdout.split()])
+                got = logits_of(run_logits(path, [*mode, *map(str, ids)], env))
                 worst = max(worst, float(np.abs(got - want).max() / np.abs(want).max()))
         passed = worst < 1e-4
         ok &= passed

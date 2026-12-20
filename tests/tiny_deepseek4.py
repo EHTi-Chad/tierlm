@@ -22,6 +22,8 @@ usage: python tests/tiny_deepseek4.py build/tierlm-logits
 """
 import math, os, subprocess, sys, tempfile
 import numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from tinyrun import logits_of
 import gguf
 
 rng = np.random.default_rng(404)
@@ -288,7 +290,7 @@ if __name__ == "__main__":
                 run = subprocess.run([exe, path, *args, *map(str, ids)], capture_output=True, text=True,
                                      encoding="utf-8", errors="replace", env={**os.environ, **menv})
                 if run.returncode != 0: sys.exit(f"tierlm-logits failed: {run.stderr.strip()[-2000:]}")
-                got = np.array([float(v) for v in run.stdout.split()])
+                got = logits_of(run)
                 if len(got) != V: sys.exit(f"tierlm-logits printed {len(got)} numbers: {run.stderr.strip()[-2000:]}")
                 worst = max(worst, float(np.abs(got - want).max() / np.abs(want).max()))
                 all_top &= bool(got.argmax() == want.argmax())
