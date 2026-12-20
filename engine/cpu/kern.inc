@@ -37,8 +37,13 @@ template <class X> static inline X mnn(X a, X b) { return a < b ? a : b; }
 
 struct Tabs {
     float ue4m3h[256], e8m0h[256], e4m3[256];
+    uint16_t iq4p[256], fp4p[256];                      // a byte -> its two 4-bit codes looked up (low code in the low byte)
     Tabs() {
         for (int i = 0; i < 256; ++i) { ue4m3h[i] = ue4m3_half((uint8_t) i); e8m0h[i] = e8m0_half((uint8_t) i); e4m3[i] = f8e4m3((uint8_t) i); }
+        for (int i = 0; i < 256; ++i) {
+            iq4p[i] = (uint16_t) ((uint8_t) k_iq4nl_h[i & 15] | (uint8_t) k_iq4nl_h[i >> 4] << 8);
+            fp4p[i] = (uint16_t) ((uint8_t) k_fp4_h[i & 15] | (uint8_t) k_fp4_h[i >> 4] << 8);
+        }
     }
 };
 static const Tabs g_tabs;                               // (built at load time; no guard check per call)
@@ -106,7 +111,7 @@ static inline float hsum256(__m256 v) {
     return _mm_cvtss_f32(x);
 }
 static inline __m256 scales2(float sl, float sh) {   // 4 lanes sl (numbers 0-15), 4 lanes sh (16-31)
-    return sl == sh ? _mm256_set1_ps(sl) : _mm256_set_m128(_mm_set1_ps(sh), _mm_set1_ps(sl));
+    return _mm256_set_m128(_mm_set1_ps(sh), _mm_set1_ps(sl));
 }
 template <int T> struct MinAcc {                      // shared by the 256 and 512 cores
     __m256 mv[T];
@@ -202,7 +207,9 @@ static inline void k4_unpack(const uint8_t* q, float d, float dm, float* sc, flo
 #define UNIT(SG, MIN, sl, sh, ml, mh, u) core.template unit<SG, MIN>(c, sl, sh, ml, mh, u)
 
 static inline void nib16(const uint8_t* p, int8_t* c, int off) { for (int i = 0; i < 16; ++i) { c[i] = (int8_t) ((p[i] & 15) - off); c[i + 16] = (int8_t) ((p[i] >> 4) - off); } }
-static inline void nib16_tab(const uint8_t* p, int8_t* c, const int8_t* tab) { for (int i = 0; i < 16; ++i) { c[i] = tab[p[i] & 15]; c[i + 16] = tab[p[i] >> 4]; } }
+static inline void nib16_tab(const uint8_t* p, int8_t* c, const uint16_t* pair) {   // one lookup a byte
+    for (int i = 0; i < 16; ++i) { const uint16_t v = pair[p[i]]; c[i] = (int8_t) (v & 255); c[i + 16] = (int8_t) (v >> 8); }
+}
 
 template <class C> static inline void blk_q4_0(const uint8_t* b, C& core, int u0) { DEC_BEGIN nib16(b + 2, c, 8); const float d = hf(rd16(b)); UNIT(true, false, d, d, 0, 0, u0); }
 template <class C> static inline void blk_q4_1(const uint8_t* b, C& core, int u0) { DEC_BEGIN nib16(b + 4, c, 0); const float d = hf(rd16(b)), m = -hf(rd16(b + 2)); UNIT(false, true, d, d, m, m, u0); }
@@ -213,12 +220,15 @@ static inline void q5_codes(const uint8_t* b, const uint8_t* qs, int8_t* c, int 
 template <class C> static inline void blk_q5_0(const uint8_t* b, C& core, int u0) { DEC_BEGIN q5_codes(b + 2, b + 6, c, 16); const float d = hf(rd16(b)); UNIT(true, false, d, d, 0, 0, u0); }
 template <class C> static inline void blk_q5_1(const uint8_t* b, C& core, int u0) { DEC_BEGIN q5_codes(b + 4, b + 8, c, 0); const float d = hf(rd16(b)), m = -hf(rd16(b + 2)); UNIT(false, true, d, d, m, m, u0); }
 template <class C> static inline void blk_q8_0(const uint8_t* b, C& core, int u0) { DEC_BEGIN memcpy(c, b + 2, 32); const float d = hf(rd16(b)); UNIT(true, false, d, d, 0, 0, u0); }
-template <class C> static inline void blk_iq4_nl(const uint8_t* b, C& core, int u0) { DEC_BEGIN nib16_tab(b + 2, c, k_iq4nl_h); const float d = hf(rd16(b)); UNIT(true, false, d, d, 0, 0, u0); }
-template <class C> static inline void blk_mxfp4(const uint8_t* b, C& core, int u0) { DEC_BEGIN nib16_tab(b + 1, c, k_fp4_h); const float d = tabs().e8m0h[b[0]]; UNIT(true, false, d, d, 0, 0, u0); }
+template <class C> static inline void blk_iq4_nl(const uint8_t* b, C& core, int u0) { DEC_BEGIN nib16_tab(b + 2, c, tabs().iq4p); const float d = hf(rd16(b)); UNIT(true, false, d, d, 0, 0, u0); }
+template <class C> static inline void blk_mxfp4(const uint8_t* b, C& core, int u0) { DEC_BEGIN nib16_tab(b + 1, c, tabs().fp4p); const float d = tabs().e8m0h[b[0]]; UNIT(true, false, d, d, 0, 0, u0); }
 template <class C> static inline void blk_nvfp4(const uint8_t* b, C& core, int u0) {
     DEC_BEGIN
-    for (int u = 0; u < 2; ++u) {
-        for (int e = 0; e < 32; ++e) { const int sub = 2 * u + e / 16, j = e % 16; const uint8_t x = b[4 + sub * 8 + j % 8]; c[e] = k_fp4_h[j < 8 ? x & 15 : x >> 4]; }
+    for (int u = 0; u < 2; ++u) {                       // 16 numbers a scale: 8 bytes, low nibbles then high
+        for (int h = 0; h < 2; ++h) {
+            const uint8_t* p = b + 4 + 16 * u + 8 * h;
+            for (int j = 0; j < 8; ++j) { const uint16_t v = tabs().fp4p[p[j]]; c[16 * h + j] = (int8_t) (v & 255); c[16 * h + 8 + j] = (int8_t) (v >> 8); }
+        }
         UNIT(true, false, tabs().ue4m3h[b[2 * u]], tabs().ue4m3h[b[2 * u + 1]], 0, 0, u0 + u);
     }
 }
@@ -250,14 +260,16 @@ template <class C> static inline void blk_q6_k(const uint8_t* b, C& core, int u0
     const int8_t* sc = (const int8_t*) (b + 192);
     for (int n = 0; n < 2; ++n) {
         const uint8_t* ql = b + 64 * n, * qh = b + 128 + 32 * n;
-        for (int k = 0; k < 4; ++k) {
-            for (int l = 0; l < 32; ++l) {
-                const int lo = k & 1 ? ql[l + 32] : ql[l];
-                const int q = (k < 2 ? lo & 15 : lo >> 4) | (((qh[l] >> (2 * k)) & 3) << 4);
-                c[l] = (int8_t) (q - 32);
-            }
-            UNIT(true, false, d * sc[8 * n + 2 * k], d * sc[8 * n + 2 * k + 1], 0, 0, u0 + 4 * n + k);
-        }
+        const int8_t* s = sc + 8 * n;
+        // the four units of a half, each with its own fixed nibble and high-bit pair (no per-number choice)
+        for (int l = 0; l < 32; ++l) c[l] = (int8_t) (((ql[l] & 15) | ((qh[l] & 3) << 4)) - 32);
+        UNIT(true, false, d * s[0], d * s[1], 0, 0, u0 + 4 * n);
+        for (int l = 0; l < 32; ++l) c[l] = (int8_t) (((ql[l + 32] & 15) | ((qh[l] & 12) << 2)) - 32);
+        UNIT(true, false, d * s[2], d * s[3], 0, 0, u0 + 4 * n + 1);
+        for (int l = 0; l < 32; ++l) c[l] = (int8_t) (((ql[l] >> 4) | (qh[l] & 48)) - 32);
+        UNIT(true, false, d * s[4], d * s[5], 0, 0, u0 + 4 * n + 2);
+        for (int l = 0; l < 32; ++l) c[l] = (int8_t) (((ql[l + 32] >> 4) | ((qh[l] & 192) >> 2)) - 32);
+        UNIT(true, false, d * s[6], d * s[7], 0, 0, u0 + 4 * n + 3);
     }
 }
 template <class C> static inline void blk_q2_k(const uint8_t* b, C& core, int u0) {
@@ -292,7 +304,7 @@ template <class C> static inline void blk_iq4_xs(const uint8_t* b, C& core, int 
     const uint16_t sh = rd16(b + 2);
     for (int ib = 0; ib < 8; ++ib) {
         const int ls = ((b[4 + ib / 2] >> (4 * (ib % 2))) & 15) | (((sh >> (2 * ib)) & 3) << 4);
-        nib16_tab(b + 8 + 16 * ib, c, k_iq4nl_h);
+        nib16_tab(b + 8 + 16 * ib, c, tabs().iq4p);
         const float s = d * (float) (ls - 32);
         UNIT(true, false, s, s, 0, 0, u0 + ib);
     }
@@ -429,6 +441,180 @@ template <class C> static inline void blk_iq4_xs(const uint8_t* b, C& core, int 
 #endif
 
 // ==================================================================================================================
+// the formats read through code tables (CodeTabs, cpu.cpp): every unit is 4 groups of 8 codes, each a uint64 (byte i =
+// code i), signed, then one product per unit as above. UNITC hands the 4 groups to the core.
+#if defined(TLM_K_SCALAR)
+#define UNITC(c0, c1, c2, c3, sl, sh, u) do { const uint64_t cc_[4] = {c0, c1, c2, c3}; int8_t c_[32]; memcpy(c_, cc_, 32); \
+    core.template unit<true, false>(c_, sl, sh, 0, 0, u); } while (0)
+#else
+#define UNITC(c0, c1, c2, c3, sl, sh, u) do { \
+    const __m256i cv_ = _mm256_set_epi64x((long long) (c3), (long long) (c2), (long long) (c1), (long long) (c0)); \
+    core.template unit<true, false>(cv_, sl, sh, 0, 0, u); } while (0)
+#endif
+static const CodeTabs& g_ct = code_tabs();          // (built on first use: a function-local static in cpu.cpp)
+// negate the bytes of g where m is 0xff (g's bytes are never 0 there: the IQ2/IQ3 levels are all >= 1)
+static inline uint64_t neg8(uint64_t g, uint64_t m) { return (g ^ m) + (m & 0x0101010101010101ULL); }
+// add +1 (pos) or -1 to every byte of g, which holds -8, 0 or 8 (no byte crosses into its neighbour)
+static inline uint64_t delta8(uint64_t g, bool neg) {
+    // (no branch: the delta's sign is random per group, a branch on it mispredicts half the time)
+    const uint64_t h = 0x8080808080808080ULL, d = 0x0101010101010101ULL | (((uint64_t) 0 - (uint64_t) neg) & 0xfefefefefefefefeULL);
+    return ((g & ~h) + (d & ~h)) ^ ((g ^ d) & h);
+}
+
+template <class C> static inline void blk_iq2_xxs(const uint8_t* b, C& core, int u0) {
+    const float d = hf(rd16(b)) * 0.25f;
+    for (int ib = 0; ib < 8; ++ib) {
+        const uint8_t* q = b + 2 + 8 * ib;
+        const uint32_t a1 = rd32(q + 4);
+        const float db = d * (0.5f + (float) (a1 >> 28));
+        UNITC(neg8(g_ct.g2xxs[q[0]], g_ct.sign7[a1 & 127]), neg8(g_ct.g2xxs[q[1]], g_ct.sign7[(a1 >> 7) & 127]),
+              neg8(g_ct.g2xxs[q[2]], g_ct.sign7[(a1 >> 14) & 127]), neg8(g_ct.g2xxs[q[3]], g_ct.sign7[(a1 >> 21) & 127]), db, db, u0 + ib);
+    }
+}
+template <class C> static inline void blk_iq2_xs(const uint8_t* b, C& core, int u0) {
+    const float d = hf(rd16(b)) * 0.25f;
+    for (int u = 0; u < 8; ++u) {
+        // (each group a separate expression, not an array: the four go to the core in registers, never through memory)
+        auto grp = [&](int k) { const uint16_t q = rd16(b + 2 + 8 * u + 2 * k); return neg8(g_ct.g2xs[q & 511], g_ct.sign7[q >> 9]); };
+        const int s = b[66 + u];
+        UNITC(grp(0), grp(1), grp(2), grp(3), d * (0.5f + (float) (s & 15)), d * (0.5f + (float) (s >> 4)), u0 + u);
+    }
+}
+template <class C> static inline void blk_iq2_s(const uint8_t* b, C& core, int u0) {
+    const float d = hf(rd16(b)) * 0.25f;
+    for (int u = 0; u < 8; ++u) {
+        const int qh = b[66 + u];
+        auto grp = [&](int k) { const int g = 4 * u + k; return neg8(g_ct.g2s[b[2 + g] | (((qh >> (2 * k)) & 3) << 8)], g_ct.sign8[b[34 + g]]); };
+        const int s = b[74 + u];
+        UNITC(grp(0), grp(1), grp(2), grp(3), d * (0.5f + (float) (s & 15)), d * (0.5f + (float) (s >> 4)), u0 + u);
+    }
+}
+template <class C> static inline void blk_iq3_xxs(const uint8_t* b, C& core, int u0) {
+    const float d = hf(rd16(b)) * 0.5f;
+    for (int ib = 0; ib < 8; ++ib) {
+        const uint32_t a1 = rd32(b + 66 + 4 * ib);
+        const uint8_t* q = b + 2 + 8 * ib;
+        auto grp = [&](int k) {
+            return neg8((uint64_t) g_ct.g3xxs[q[2 * k]] | (uint64_t) g_ct.g3xxs[q[2 * k + 1]] << 32, g_ct.sign7[(a1 >> (7 * k)) & 127]);
+        };
+        const float db = d * (0.5f + (float) (a1 >> 28));
+        UNITC(grp(0), grp(1), grp(2), grp(3), db, db, u0 + ib);
+    }
+}
+template <class C> static inline void blk_iq3_s(const uint8_t* b, C& core, int u0) {
+    const float d = hf(rd16(b));
+    for (int u = 0; u < 8; ++u) {
+        const int qh = b[66 + u];
+        auto grp = [&](int k) {
+            const int g = 4 * u + k;
+            const int r0 = b[2 + 2 * g] | (((qh >> (2 * k)) & 1) << 8), r1 = b[3 + 2 * g] | (((qh >> (2 * k + 1)) & 1) << 8);
+            return neg8((uint64_t) g_ct.g3s[r0] | (uint64_t) g_ct.g3s[r1] << 32, g_ct.sign8[b[74 + g]]);
+        };
+        const float db = d * (float) (1 + 2 * ((b[106 + u / 2] >> (4 * (u & 1))) & 15));
+        UNITC(grp(0), grp(1), grp(2), grp(3), db, db, u0 + u);
+    }
+}
+// IQ1: value = dl * (level + delta), delta = +-1/8 per 32 (IQ1_S) or per 8 (IQ1_M): codes 8 level +- 1, scale dl / 8
+template <class C> static inline void blk_iq1_s(const uint8_t* b, C& core, int u0) {
+    const float d = hf(rd16(b)) * 0.125f;
+    for (int ib = 0; ib < 8; ++ib) {
+        const uint16_t qh = rd16(b + 34 + 2 * ib);
+        const bool neg = qh & 0x8000;
+        auto grp = [&](int k) { return delta8(g_ct.g1s8[b[2 + 4 * ib + k] | (((qh >> (3 * k)) & 7) << 8)], neg); };
+        const float dl = d * (float) (2 * ((qh >> 12) & 7) + 1);
+        UNITC(grp(0), grp(1), grp(2), grp(3), dl, dl, u0 + ib);
+    }
+}
+template <class C> static inline void blk_iq1_m(const uint8_t* b, C& core, int u0) {
+    const uint16_t s0 = rd16(b + 48), s1 = rd16(b + 50), s2 = rd16(b + 52), s3 = rd16(b + 54);
+    const float d = hf((uint16_t) ((s0 >> 12) | ((s1 >> 12) << 4) | ((s2 >> 12) << 8) | ((s3 >> 12) << 12))) * 0.125f;
+    for (int u = 0; u < 8; ++u) {
+        const int h0 = b[32 + 2 * u], h1 = b[33 + 2 * u];     // the 4 groups' nibbles: 3 row bits, delta sign
+        auto grp = [&](int k) {
+            const int qh = ((k < 2 ? h0 : h1) >> (4 * (k & 1))) & 15;
+            return delta8(g_ct.g1s8[b[4 * u + k] | ((qh & 7) << 8)], qh & 8);
+        };
+        const uint16_t sw = rd16(b + 48 + 2 * (u / 2));
+        const int k0 = 2 * (u & 1);                           // (16-number scale 2u and 2u+1, 4 to a word)
+        const float sl = d * (float) (2 * ((sw >> (3 * k0)) & 7) + 1), sh = d * (float) (2 * ((sw >> (3 * (k0 + 1))) & 7) + 1);
+        UNITC(grp(0), grp(1), grp(2), grp(3), sl, sh, u0 + u);
+    }
+}
+// ternary and 1-/2-bit formats: one scale a block. TQ1_0: 5 trits a byte (units 0-4: bytes 0-31; 5-6: bytes 32-47,
+// two trits each; 7: trit 4 of bytes 32-47, then bytes 48-51's 4 trits); trit n of x = ((x 3^n) mod 256) 3 / 256 - 1.
+template <class C> static inline void blk_tq1_0(const uint8_t* b, C& core, int u0) {
+    const float d = hf(rd16(b + 52));
+#if defined(TLM_K_SCALAR)
+    for (int u = 0; u < 8; ++u) {
+        int8_t c[32];
+        if (u < 5) for (int j = 0; j < 32; ++j) c[j] = g_ct.tq1[u][b[j]];
+        else if (u < 7) for (int j = 0; j < 32; ++j) c[j] = g_ct.tq1[2 * (u - 5) + j / 16][b[32 + j % 16]];
+        else {
+            for (int j = 0; j < 16; ++j) c[j] = g_ct.tq1[4][b[32 + j]];
+            for (int j = 16; j < 32; ++j) c[j] = g_ct.tq1[(j - 16) / 4][b[48 + (j - 16) % 4]];
+        }
+        UNIT(true, false, d, d, 0, 0, u0 + u);
+    }
+#else
+    const __m256i z = _mm256_setzero_si256(), lo8 = _mm256_set1_epi16(0xff), three = _mm256_set1_epi16(3), one = _mm256_set1_epi8(1);
+    auto trits = [&](__m256i x, __m256i p) {             // x: source bytes, p: 3^n per byte
+        const __m256i yl = _mm256_srli_epi16(_mm256_mullo_epi16(_mm256_and_si256(_mm256_mullo_epi16(_mm256_unpacklo_epi8(x, z), _mm256_unpacklo_epi8(p, z)), lo8), three), 8);
+        const __m256i yh = _mm256_srli_epi16(_mm256_mullo_epi16(_mm256_and_si256(_mm256_mullo_epi16(_mm256_unpackhi_epi8(x, z), _mm256_unpackhi_epi8(p, z)), lo8), three), 8);
+        return _mm256_sub_epi8(_mm256_packus_epi16(yl, yh), one);
+    };
+    const __m256i x0 = _mm256_loadu_si256((const __m256i*) b);
+    static const uint8_t pw[5] = {1, 3, 9, 27, 81};
+    for (int u = 0; u < 5; ++u) { const __m256i cv = trits(x0, _mm256_set1_epi8((char) pw[u])); UNIT(true, false, d, d, 0, 0, u0 + u); }
+    const __m128i x16 = _mm_loadu_si128((const __m128i*) (b + 32));
+    const __m256i x1 = _mm256_set_m128i(x16, x16);
+    { const __m256i cv = trits(x1, _mm256_set_m128i(_mm_set1_epi8(3), _mm_set1_epi8(1))); UNIT(true, false, d, d, 0, 0, u0 + 5); }
+    { const __m256i cv = trits(x1, _mm256_set_m128i(_mm_set1_epi8(27), _mm_set1_epi8(9))); UNIT(true, false, d, d, 0, 0, u0 + 6); }
+    {
+        const __m128i t4 = _mm_shuffle_epi8(_mm_cvtsi32_si128((int) rd32(b + 48)), _mm_setr_epi8(0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3));
+        const __m256i cv = trits(_mm256_set_m128i(t4, x16),
+                                 _mm256_set_m128i(_mm_setr_epi8(1, 1, 1, 1, 3, 3, 3, 3, 9, 9, 9, 9, 27, 27, 27, 27), _mm_set1_epi8(81)));
+        UNIT(true, false, d, d, 0, 0, u0 + 7);
+    }
+#endif
+}
+template <class C> static inline void blk_tq2_0(const uint8_t* b, C& core, int u0) {
+    const float d = hf(rd16(b + 64));
+#if defined(TLM_K_SCALAR)
+    for (int u = 0; u < 8; ++u) {
+        const uint8_t* x = b + 32 * (u / 4);
+        int8_t c[32];
+        for (int j = 0; j < 32; ++j) c[j] = (int8_t) (((x[j] >> (2 * (u % 4))) & 3) - 1);
+        UNIT(true, false, d, d, 0, 0, u0 + u);
+    }
+#else
+    const __m256i m3 = _mm256_set1_epi8(3), one = _mm256_set1_epi8(1);
+    for (int h = 0; h < 2; ++h) {
+        __m256i x = _mm256_loadu_si256((const __m256i*) (b + 32 * h));
+        for (int s = 0; s < 4; ++s) {
+            const __m256i cv = _mm256_sub_epi8(_mm256_and_si256(x, m3), one);
+            UNIT(true, false, d, d, 0, 0, u0 + 4 * h + s);
+            x = _mm256_srli_epi16(x, 2);
+        }
+    }
+#endif
+}
+template <class C> static inline void blk_q1_0(const uint8_t* b, C& core, int u0) {
+    const float d = hf(rd16(b));
+    for (int u = 0; u < 4; ++u) {
+        const uint8_t* q = b + 2 + 4 * u;
+        UNITC(g_ct.q1[q[0]], g_ct.q1[q[1]], g_ct.q1[q[2]], g_ct.q1[q[3]], d, d, u0 + u);
+    }
+}
+template <class C> static inline void blk_q2_0(const uint8_t* b, C& core, int u0) {
+    const float d = hf(rd16(b));
+    for (int u = 0; u < 2; ++u) {
+        const uint8_t* q = b + 2 + 8 * u;
+        auto p = [&](int k) { return (uint64_t) g_ct.q2[q[2 * k]] | (uint64_t) g_ct.q2[q[2 * k + 1]] << 32; };
+        UNITC(p(0), p(1), p(2), p(3), d, d, u0 + u);
+    }
+}
+
+// ==================================================================================================================
 // rows
 template <int T, void (*BLK)(const uint8_t*, Core<T>&, int)>
 static void rows_blk_t(int blk, int bytes, const uint8_t* w, size_t rs, int nrows, int n, const ActRow* a, float* const* out) {
@@ -497,6 +683,9 @@ static void rows_t(int type, const uint8_t* w, size_t rs, int nrows, int n, cons
         B(T_Q4_0, blk_q4_0) B(T_Q4_1, blk_q4_1) B(T_Q5_0, blk_q5_0) B(T_Q5_1, blk_q5_1) B(T_Q8_0, blk_q8_0)
         B(T_Q2_K, blk_q2_k) B(T_Q3_K, blk_q3_k) B(T_Q4_K, blk_q4_k) B(T_Q5_K, blk_q5_k) B(T_Q6_K, blk_q6_k)
         B(T_IQ4_NL, blk_iq4_nl) B(T_IQ4_XS, blk_iq4_xs) B(T_MXFP4, blk_mxfp4) B(T_NVFP4, blk_nvfp4)
+        B(T_IQ2_XXS, blk_iq2_xxs) B(T_IQ2_XS, blk_iq2_xs) B(T_IQ2_S, blk_iq2_s) B(T_IQ3_XXS, blk_iq3_xxs)
+        B(T_IQ3_S, blk_iq3_s) B(T_IQ1_S, blk_iq1_s) B(T_IQ1_M, blk_iq1_m) B(T_TQ1_0, blk_tq1_0) B(T_TQ2_0, blk_tq2_0)
+        B(T_Q1_0, blk_q1_0) B(T_Q2_0, blk_q2_0)
 #undef B
         case T_F32: case T_F16: case T_BF16: case T_F8_E4M3: rows_float_t<T>(type, w, rs, nrows, n, a, out); return;
         default: return;
@@ -507,6 +696,8 @@ static bool k_type_ok(int type) {
     switch (type) {
         case T_Q4_0: case T_Q4_1: case T_Q5_0: case T_Q5_1: case T_Q8_0: case T_Q2_K: case T_Q3_K: case T_Q4_K:
         case T_Q5_K: case T_Q6_K: case T_IQ4_NL: case T_IQ4_XS: case T_MXFP4: case T_NVFP4:
+        case T_IQ2_XXS: case T_IQ2_XS: case T_IQ2_S: case T_IQ3_XXS: case T_IQ3_S: case T_IQ1_S: case T_IQ1_M:
+        case T_TQ1_0: case T_TQ2_0: case T_Q1_0: case T_Q2_0:
         case T_F32: case T_F16: case T_BF16: case T_F8_E4M3: return true;
         default: return false;
     }
@@ -538,19 +729,41 @@ static inline const float* kv_row(int type, const uint8_t* p, int hd, float* buf
         for (; i < hd; ++i) buf[i] = hf(rd16(p + 2 * i));
         return buf;
     }
-    for (int b = 0; b < hd / 32; ++b) {                  // Q8_0: blocks of 32 (34 bytes)
-        const uint8_t* blk = p + 34 * b;
+    // block types, 32 numbers a block: Q8_0 (34 bytes), Q4_0 (18), Q5_0 (22). Codes, then d * code.
+    const int bb = type == T_Q4_0 ? 18 : type == T_Q5_0 ? 22 : 34;
+    for (int b = 0; b < hd / 32; ++b) {
+        const uint8_t* blk = p + (size_t) bb * b;
         const float d = hf(rd16(blk));
+        alignas(32) int8_t c4[32];
+        const int8_t* c = (const int8_t*) (blk + 2);
+        if (type != T_Q8_0) {
+#if defined(TLM_K_SCALAR)
+            if (type == T_Q4_0) for (int i = 0; i < 16; ++i) { c4[i] = (int8_t) ((blk[2 + i] & 15) - 8); c4[i + 16] = (int8_t) ((blk[2 + i] >> 4) - 8); }
+            else {
+                const uint32_t qh = rd32(blk + 2);
+                for (int i = 0; i < 16; ++i) {
+                    c4[i] = (int8_t) (((blk[6 + i] & 15) | ((qh >> i & 1) << 4)) - 16);
+                    c4[i + 16] = (int8_t) (((blk[6 + i] >> 4) | ((qh >> (i + 16) & 1) << 4)) - 16);
+                }
+            }
+#else
+            __m256i cv;
+            if (type == T_Q4_0) cv = _mm256_sub_epi8(nib16v(blk + 2), _mm256_set1_epi8(8));
+            else cv = _mm256_sub_epi8(_mm256_or_si256(nib16v(blk + 6), bits32(rd32(blk + 2))), _mm256_set1_epi8(16));
+            _mm256_store_si256((__m256i*) c4, cv);
+#endif
+            c = c4;
+        }
 #if defined(TLM_K_512)
         const __m512 dv = _mm512_set1_ps(d);
         for (int j = 0; j < 32; j += 16)
-            _mm512_storeu_ps(buf + 32 * b + j, _mm512_mul_ps(dv, _mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(_mm_loadu_si128((const __m128i*) (blk + 2 + j))))));
+            _mm512_storeu_ps(buf + 32 * b + j, _mm512_mul_ps(dv, _mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(_mm_loadu_si128((const __m128i*) (c + j))))));
 #elif !defined(TLM_K_SCALAR)
         const __m256 dv = _mm256_set1_ps(d);
         for (int j = 0; j < 32; j += 8)
-            _mm256_storeu_ps(buf + 32 * b + j, _mm256_mul_ps(dv, _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64((const __m128i*) (blk + 2 + j))))));
+            _mm256_storeu_ps(buf + 32 * b + j, _mm256_mul_ps(dv, _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64((const __m128i*) (c + j))))));
 #else
-        for (int j = 0; j < 32; ++j) buf[32 * b + j] = d * (float) (int8_t) blk[2 + j];
+        for (int j = 0; j < 32; ++j) buf[32 * b + j] = d * (float) c[j];
 #endif
     }
     return buf;

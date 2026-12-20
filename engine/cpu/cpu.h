@@ -3,7 +3,7 @@
 //   - experts in RAM: one MoE layer's picked experts (gate and up products, the gated activation, the down product,
 //     weighted sum over the picks) for one or a few tokens, straight from the GGUF bytes (engine/quant.h formats);
 //   - whole layers in RAM: matrix times a few vectors (attention projections, dense FFN) with the same row products;
-//   - context memory in RAM: attention of a few query tokens over f16 / q8_0 / f32 keys and values, GQA, full, causal,
+//   - context memory in RAM: attention of a few query tokens over f16 / q8_0 / q5_0 / q4_0 / f32 keys and values, GQA, full, causal,
 //     sliding window (plain or ring), sinks, softcap.
 //
 // No ggml. One binary for every x86-64 CPU: the row products and attention are compiled several times (scalar,
@@ -14,6 +14,7 @@
 // a block (finer than ggml's 256-number Q8_K, so the error is no larger); the integer products are exact and
 // summed in float. F32 / F16 / BF16 weights take the float input as it is.
 #pragma once
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -71,9 +72,13 @@ void rows_level(int level, int type, const uint8_t* w, size_t rs, int nrows, int
 // The calling thread works too. Tasks are taken one at a time from a shared counter, so a slow core (an E-core, a
 // core busy with something else) just takes fewer of them: no thread is pinned and nothing assumes equal cores.
 // Pinning, priorities and core-type queries are OS calls and belong in src/platform/ (not here).
+// Pinning, priorities and core-type queries are OS calls and belong in src/platform/ (not here): the optional
+// ThreadInit runs first on each pool thread (thread 1 ..), so the platform layer can set them without this code
+// knowing; nothing here assumes a thread is on a fast core.
+using ThreadInit = void (*)(int thread, void* user);
 class Pool {
 public:
-    explicit Pool(int threads);     // total threads including the caller (>= 1)
+    explicit Pool(int threads, ThreadInit init = nullptr, void* init_user = nullptr);   // threads incl. the caller (>= 1)
     ~Pool();
     Pool(const Pool&) = delete;
     Pool& operator=(const Pool&) = delete;
@@ -83,10 +88,29 @@ public:
     template <class F> void run(int n_tasks, F&& f) {
         run(n_tasks, [](void* c, int task, int th) { (*(F*)c)(task, th); }, (void*)&f);
     }
+    // fn(ctx, thread) once on every thread at the same time (the caller is thread 0): code that splits work by its
+    // thread index and meets at a Barrier (a family's CpuLayers::run). Never call run / run_each from inside.
+    void run_each(void (*fn)(void* ctx, int thread), void* ctx);
+    template <class F> void run_each(F&& f) {
+        run_each([](void* c, int th) { (*(F*)c)(th); }, (void*)&f);
+    }
     struct Impl;
 private:
     int n_;
     Impl* im_;
+};
+
+// A reusable meeting point for `n` threads (run_each). Spins briefly, then yields: on a machine with more busy threads
+// than cores (a laptop, a shared box) a thread waiting for one that lost its core gives the core up.
+class Barrier {
+public:
+    explicit Barrier(int n) : n_(n) {}
+    void wait();
+    int size() const { return n_; }
+private:
+    int n_;
+    alignas(64) std::atomic<int> count_{0};
+    alignas(64) std::atomic<uint32_t> phase_{0};
 };
 
 // ---- dense layers in RAM ------------------------------------------------------------------------------------------
@@ -146,7 +170,7 @@ void mailbox_job(Pool& pool, Mailbox* mb, const ExpertLayerCpu& L, const int32_t
 
 // ---- attention over context memory in RAM -------------------------------------------------------------------------
 struct KvCache {
-    int type = 1;                   // tlm::T_F16, T_Q8_0 or T_F32 (same for k and v)
+    int type = 1;                   // tlm::T_F16, T_Q8_0, T_Q5_0, T_Q4_0 or T_F32 (same for k and v)
     const uint8_t* k = nullptr;     // position slot s, kv head h: k + s * k_row + h * k_head (bytes)
     const uint8_t* v = nullptr;
     size_t k_row = 0, k_head = 0, v_row = 0, v_head = 0;
@@ -163,10 +187,20 @@ struct AttnParams {
     const float* sinks = nullptr;   // [n_head] or null: one extra logit per head in the softmax's sum, no value
 };
 
-// q: [n_tok][n_head][hd_k] f32, qpos[t] = token t's position; out: [n_tok][n_head][hd_v].
-struct AttnScratch { std::vector<float> part, work; };
+// q: [n_tok][n_head][hd_k] f32 (token t at q + t * q_stride; 0: n_head * hd_k), qpos[t] = token t's position;
+// out: [n_tok][n_head][hd_v] (token t at out + t * out_stride; 0: n_head * hd_v).
+struct AttnScratch { std::vector<float> part, work, qs; std::vector<int> lo, hi; };
 void attention(Pool& pool, const AttnParams& p, const KvCache& kv, int n_tok, const float* q, const int32_t* qpos,
-               float* out, AttnScratch& s, int level = -1);
+               float* out, AttnScratch& s, int level = -1, size_t q_stride = 0, size_t out_stride = 0);
+
+// Context-memory rows: the types a cache in RAM may hold, the bytes of one head of hd numbers, and the writer (the
+// formats' own rounding: f16 to nearest even; q8_0 d = max|x| / 127, codes rounded half away from zero; q4_0 / q5_0
+// d = (the number of largest magnitude) / -8 or / -16, codes truncated after + 8.5 or + 16.5, as every GGUF engine
+// writes them, so a cache written here reads the same on the card and back). hd: a multiple of 32 for the block types.
+bool kv_type_ok(int type);
+size_t kv_head_bytes(int type, int hd);
+void kv_store(int type, const float* x, int hd, uint8_t* dst);
+uint16_t f32_to_f16(float f);
 
 // ---- internal tables (one per level) --------------------------------------------------------------------------------
 constexpr int kAttnStep = 32;       // positions an attention tile scores at a time
@@ -188,6 +222,21 @@ struct AttnTile {                   // one kv head, a run of slots, the queries 
 inline size_t attn_scratch_floats(int nq, int hk, int hv) {
     return (size_t) nq * kAttnStep + (size_t) kAttnStep * ((hk + 15) / 16 * 16 + (hv + 15) / 16 * 16) + 64;
 }
+// Code tables for the IQ1/IQ2/IQ3, ternary and 1-/2-bit formats, built once from engine/quant.h's code books and shared by
+// every level (data only). A "row" packs 8 codes into a uint64 (byte i = code i) or 4 into a uint32, so a level's
+// decoder takes a group of 8 numbers with one or two loads.
+struct CodeTabs {
+    uint64_t g2xxs[256], g2xs[512], g2s[1024];     // IQ2 rows: levels 8 / 25 / 43
+    uint64_t g1s8[2048];                           // IQ1 rows times 8: -8 / 0 / 8 (the delta adds -1 or +1 to each)
+    uint32_t g3xxs[256], g3s[512];                 // IQ3 rows: 4 codes each
+    uint64_t sign7[128];                           // 7 sign bits + parity -> 0xff in the bytes to negate
+    uint64_t sign8[256];                           // a plain sign byte -> the same mask
+    uint64_t q1[256];                              // Q1_0: a byte -> 8 codes of +-1
+    uint32_t q2[256];                              // Q2_0: a byte -> 4 codes of -1..2
+    int8_t tq1[5][256];                            // TQ1_0: trit n of a base-3 byte, -1..1
+};
+const CodeTabs& code_tabs();
+
 struct Kernels {
     void (*rows)(int type, const uint8_t* w, size_t rs, int nrows, int n, const ActRow* a, int ntok, float* const* out);
     bool (*type_ok)(int type);
