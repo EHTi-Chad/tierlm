@@ -35,6 +35,7 @@
 //   POST /v1/embeddings        embeddings from the embedding model loaded next to the chat model (/api/embed)
 #include "model.h"
 #include "speculate.h"
+#include "sampler.h"
 #include "gguf_split.h"
 #include "tokenizer.h"
 #include "encoder.h"
@@ -375,7 +376,6 @@ std::string format_chat(const json& messages, ChatFmt f, const Tokenizer& tok, i
     }
 }
 
-// Sampling settings, as in LM Studio / llama.cpp.
 // A reply stuck in a loop: its last tokens are one block of p tokens (1 to 1,024) over and over, word for word, for
 // at least 1,024 tokens and five rounds. Thinking and code repeat lines and numbers on purpose, but not like that; a
 // model in this state (GLM-4.7-Flash with penalties it isn't made for) never comes out of it, and with no length
@@ -392,109 +392,7 @@ static bool stuck_repeating(const std::vector<int32_t>& t) {
     return false;
 }
 
-struct Sampling {
-    float temperature = 0.7f, top_p = 0.9f, min_p = 0.05f, repeat_penalty = 1.1f;
-    float presence_penalty = 0.0f, frequency_penalty = 0.0f;   // OpenAI's: subtracted from a used token's logit
-    int top_k = 40, repeat_last_n = 64;
-};
-
-// Penalties for tokens already used, then temperature with top-k, top-p (nucleus) and min-p filtering. All three
-// penalties look at the last repeat_last_n tokens, as llama.cpp and LM Studio do: the repetition penalty divides a
-// used token's logit (multiplies a negative one), then the presence penalty is taken off once and the frequency
-// penalty once per use (Qwen recommends presence 1.5 for its instruct mode, to stop it repeating itself).
-// temperature <= 0 means always take the most likely token (after the penalty).
-// Only the top-k candidates matter, so one pass over the vocabulary keeps the best ones in a small heap, without
-// copying the logits or computing every probability (gpt-oss has 201,088 tokens: that pass is most of the cost).
-// The tokens sampling could pick, best first, with their weights (not normalised; greedy: the one best token), and
-// how many of them top-p keeps (n). sample() draws from them; distribution() gives them as probabilities.
-static std::vector<std::pair<float, int32_t>> candidates(const float* lg, size_t nv, const Sampling& s, const std::vector<int32_t>& recent,
-                                                         size_t& n, double& cum) {
-    // Tokens used in the last repeat_last_n positions, with their penalised logits (each token once).
-    std::vector<std::pair<int32_t, float>> pen;
-    const bool rep = s.repeat_penalty > 0.0f && s.repeat_penalty != 1.0f;
-    if (rep || s.presence_penalty != 0.0f || s.frequency_penalty != 0.0f) {
-        const size_t n = std::min<size_t>(recent.size(), (size_t)std::max(0, s.repeat_last_n));
-        std::vector<std::pair<int32_t, int>> used;                 // each token once, with how often it was used
-        for (size_t i = recent.size() - n; i < recent.size(); ++i) {
-            const int32_t t = recent[i];
-            if (t < 0 || (size_t)t >= nv) continue;
-            auto it = std::find_if(used.begin(), used.end(), [t](auto& q) { return q.first == t; });
-            if (it != used.end()) ++it->second; else used.push_back({t, 1});
-        }
-        for (const auto& [t, cnt] : used) {
-            float v = lg[t];
-            if (rep) v = v > 0 ? v / s.repeat_penalty : v * s.repeat_penalty;
-            v -= s.presence_penalty + s.frequency_penalty * (float)cnt;
-            pen.push_back({t, v});
-        }
-    }
-    const bool greedy = s.temperature <= 0.0f;
-    const size_t keep = greedy ? 1 : std::min<size_t>(s.top_k > 0 ? (size_t)s.top_k : 1024, nv);
-    // The best keep + |pen| tokens by their logits before the penalty: after it, the best `keep` are among these plus
-    // the penalised ones (a token outside them is beaten by at least `keep` tokens the penalty didn't touch).
-    using C = std::pair<float, int32_t>;
-    auto better = [](const C& a, const C& b) { return a.first > b.first || (a.first == b.first && a.second < b.second); };
-    const size_t want = std::min(nv, keep + pen.size());
-    std::vector<C> h;
-    h.reserve(want + pen.size());
-    auto one = [&](size_t i) {                         // h is a heap with its worst candidate first
-        const float v = lg[i];
-        if (h.size() < want) { h.push_back({v, (int32_t)i}); std::push_heap(h.begin(), h.end(), better); }
-        else if (v > h.front().first) { std::pop_heap(h.begin(), h.end(), better); h.back() = {v, (int32_t)i}; std::push_heap(h.begin(), h.end(), better); }
-    };
-    // Once h is full, eight tokens at a time: their best is compared with h's worst, and only a group that beats it
-    // is looked at token by token (the same tokens in the same order as one at a time; Flash-Next's 248,320 tokens:
-    // 0.12 to 0.18 ms a row against 0.23 to 0.26 on a 2.1 GHz Xeon, for every row a check samples)
-    size_t i = 0;
-    for (; i < nv && h.size() < want; ++i) one(i);
-    for (; i + 8 <= nv; i += 8) {
-        float m = lg[i];
-        for (int k = 1; k < 8; ++k) m = lg[i + k] > m ? lg[i + k] : m;
-        if (!(m > h.front().first)) continue;
-        for (int k = 0; k < 8; ++k) one(i + k);
-    }
-    for (; i < nv; ++i) one(i);
-    for (const auto& [t, v] : pen) {
-        auto it = std::find_if(h.begin(), h.end(), [t = t](const C& c) { return c.second == t; });
-        if (it != h.end()) it->first = v; else h.push_back({v, t});
-    }
-    std::sort(h.begin(), h.end(), better);            // best first; equal logits: the lower token id, like max_element
-    if (greedy) { n = 1; cum = 1.0; return {{1.0f, h[0].second}}; }
-    if (h.size() > keep) h.resize(keep);
-    const float mx = h[0].first;
-    std::vector<std::pair<float, int32_t>> p(h.size());
-    for (size_t i = 0; i < h.size(); ++i) p[i] = {std::exp((h[i].first - mx) / s.temperature), h[i].second};
-    // min-p: drop tokens less than min_p times as likely as the best one (p[0].first is 1 after scaling).
-    if (s.min_p > 0.0f) while (p.size() > 1 && p.back().first < s.min_p * p[0].first) p.pop_back();
-    double total = 0;
-    for (auto& x : p) total += x.first;
-    cum = 0;
-    n = 0;
-    while (n < p.size() && cum < s.top_p * total) cum += p[n++].first;
-    if (n == 0) n = 1, cum = p[0].first;
-    return p;
-}
-
-int32_t sample(const float* lg, size_t nv, const Sampling& s, const std::vector<int32_t>& recent, std::mt19937& rng) {
-    size_t n = 0;
-    double cum = 0;
-    const std::vector<std::pair<float, int32_t>> p = candidates(lg, nv, s, recent, n, cum);
-    if (s.temperature <= 0.0f) return p[0].second;
-    std::uniform_real_distribution<double> u(0.0, cum);
-    double r = u(rng);
-    for (size_t i = 0; i < n; ++i) { r -= p[i].first; if (r <= 0) return p[i].second; }
-    return p[n - 1].second;
-}
-
-// The probabilities sample() picks with: (token, probability) for each token it could pick.
-std::vector<std::pair<int32_t, float>> distribution(const float* lg, size_t nv, const Sampling& s, const std::vector<int32_t>& recent) {
-    size_t n = 0;
-    double cum = 0;
-    const std::vector<std::pair<float, int32_t>> p = candidates(lg, nv, s, recent, n, cum);
-    std::vector<std::pair<int32_t, float>> out(n);
-    for (size_t i = 0; i < n; ++i) out[i] = {p[i].second, (float)(p[i].first / cum)};
-    return out;
-}
+// The sampler (Sampling, sample(), distribution()) is in src/sampler.h.
 
 // Length of the longest prefix of s that does not end inside a multi-byte UTF-8 character.
 size_t utf8_complete(const std::string& s) {
