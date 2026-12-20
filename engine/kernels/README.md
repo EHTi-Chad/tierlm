@@ -4,7 +4,7 @@
 |---|---|
 | ../quant.h | GGUF formats: 29 types (adds IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, TQ1_0, TQ2_0, Q1_0, Q2_0); host/device `deq` |
 | ../wdot.cuh | every block format as one shared form `Dq` (16 int8 codes + d + m, scales after the integer dot) for tiers P and T; dp4a half-unit dots; register 16-entry tables; IQ code books in shared memory |
-| ../gpu.h | CUDA/HIP from one source: runtime names, wave size guard, shuffles/reductions, byte select, PDL, cp.async, bulk copies (sm_90+), one int8 tile MMA (mma.sync sm_75/sm_80+, WMMA gfx11/gfx12) |
+| ../gpu.h | CUDA/HIP from one source: runtime names, wave size guard, shuffles/reductions, byte select, PDL, cp.async, bulk copies (sm_90+), one int8 tile MMA (mma.sync sm_75/sm_80+, WMMA gfx11/gfx12), one f16 tile MMA with f32 sums (w7: m16n8k16 sm_80+, m16n8k8 sm_75, WMMA f16 gfx11/gfx12) |
 | iq_grids.h | IQ code books, 16 bits a row (generated: tools/gen_iq_grids.py) |
 | wgemv.cuh | P-tier window product: 1-16 token columns x one weight matrix, any format, 8-bit activations; host-emulated build |
 | kemu.h | host emulation of whole kernels: a fiber per GPU thread, warp/block barriers, shuffles in the GPU's order |
@@ -16,12 +16,18 @@
 | mma_rows.cuh | tier T core: 16 rows x 16 tokens a warp on int8 tiles (mma.sync / WMMA), every format through `Dq` |
 | attn.cuh | K7/K8/K9: attention prep (q/k norms, partial NeoX rope, f16 or q8_0 cache, QSA indexer + block keys), QSA score / select (ascending, deterministic), decode attention in 32 parts, combine x sigmoid(gate) |
 | gdn.cuh | K5/K6: gated DeltaNet window step (memory untouched) with the gated norm, commit of the accepted tokens (= a plain step, bit for bit) |
+| step.cuh | (w7) `Step` (the window's numbers every family wrote), `k_step_args` / `k_step_keep` / `k_step_next`, `k_embed_rows` (embedding rows on the card, any format, HC copies), `k_a8_cols` |
+| ffn.cuh | (w7) dense gated FFN: `k_ffn_gate_up` (P) / `k_ffn_gate_up_t` (T), SwiGLU or GeGLU, per-token multiplier; the down product is wgemv_epi's `WE_ADD` / `WE_INJECT` |
+| ple.cuh | (w7) the n-gram block (K2, Qwen4's PLE) and its commit, moved from the qwen4exp family |
+| attn_t.cuh | (w7) `k_attn_t`: causal attention on the f16 tensor cores (gpu.h's f16 tile), prompts and dense decode windows |
+| glue_w7.h | (w7) MatView helpers for the kernels above, mixed-type shared expert, the one-launch commit table |
+| GAPS_DONE.md | (w7) which family kernel each new library kernel replaces |
 | glue.h | X11: `MatView` -> kernel arguments (`mat_ok`, `wgemv_args`, `wseg`, experts / router / mixer weights); `kWinMax == kWidestWindow` |
 | tests/ | fixtures, CPU parity of all formats, host-emulated window parity, the window kernels in host emulation (kernels_emu.cpp), compile checks, HIP shim |
 | tools/ | gen_iq_grids.py; ptxas_regs.py and amdgpu_regs.py (registers / spills per kernel); amdgpu_report.py (VGPR/SGPR/scratch/LDS/occupancy/WMMA per kernel, `make check-rocm`); gfx12_isa_bc.sh |
 | AMD_STATUS.md | what runs on RDNA3/RDNA4 today, what falls back, what to measure on a card first |
 
-Run: `make test` (needs Python with gguf + numpy; QUICK=1 for fewer expert formats), `make check-cuda CUDA128=...`,
+Run: `make test`, `make test-gaps` (wave 7 kernels), `make golden-check GOLDEN_OLD=<old engine/>` (needs Python with gguf + numpy; QUICK=1 for fewer expert formats), `make check-cuda CUDA128=...`,
 `make check-nvcc`, `make check-hip`, `make regs`, `make referee`. Or the CMake project here (`ctest`).
 
 ## Notes for the integrator
@@ -58,5 +64,6 @@ Per layer, window of n tokens (X: [n][HC][E] floats):
 Scratch the family owns: router logits [16][ne+1], counters (router 1, experts E/32, GDN Hv; zero at start, kept zero by
 the kernels), yd [16][topk+1][E], attention parts [16][nh][32][hd] + 2 x [16][nh][32], QSA scores [16][cells/R].
 
-Not here yet: the PLE block (K2), the head's pick partials (K13), the DFlash drafter (K15), persistent stage-2 kernels,
-tier B; GDN commit for all layers in one launch; T-tier attention.
+Not here yet: the head's pick partials (K13), the DFlash drafter (K15), persistent stage-2 kernels, tier B; QSA-sparse
+T-tier attention. (Wave 7 added the PLE block, the one-launch GDN commit, the mixed-type shared expert, the dense FFN,
+M-RoPE and the f16 tile attention: GAPS_DONE.md.)

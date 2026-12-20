@@ -37,6 +37,13 @@ static __device__ __forceinline__ float k_sin(float x) { return sinf(x); }
 static __device__ __forceinline__ float k_pow(float a, float b) { return powf(a, b); }
 static __device__ __forceinline__ float k_fmax(float a, float b) { return fmaxf(a, b); }
 #endif
+// __launch_bounds__(n) with a minimum of one block an SM on CUDA. Measured (wave 7, ptxas 12.8, sm_120): k_ffn_gate_up<Q8_0>
+// went from 80 registers + 32 B spills to 106 registers and none. HIP and the host emulator: the plain bound.
+#if defined(TLM_HIP) || defined(TLM_HOST_EMU)
+#define TLM_LB1(n) __launch_bounds__(n)
+#else
+#define TLM_LB1(n) __launch_bounds__(n, 1)
+#endif
 static __device__ __forceinline__ float k_rsqrt(float x) { return 1.0f / k_sqrt(x); }    // (same on every side)
 static __device__ __forceinline__ float k_sigm(float x) { return 1.0f / (1.0f + k_exp(-x)); }
 static __device__ __forceinline__ float k_silu(float x) { return x / (1.0f + k_exp(-x)); }

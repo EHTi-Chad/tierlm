@@ -49,7 +49,7 @@ static __device__ __forceinline__ float ffn_combine(const FfnGuArgs & p, int c, 
 
 // Grid F / 32; 256 threads: 8 warps, 4 rows (gate and up) each of the block's 32.
 template <int T>
-__global__ void __launch_bounds__(256) k_ffn_gate_up(const FfnGuArgs p) {
+__global__ void TLM_LB1(256) k_ffn_gate_up(const FfnGuArgs p) {
     TLM_DYN_SMEM(uint32_t, smem);
     TLM_SHARED float as[kWinMax][32];
     const Tabs t = tabs_setup<T>(smem);

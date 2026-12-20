@@ -168,7 +168,7 @@ __global__ void __launch_bounds__(256) k_exp_gate_up(const ExpGuArgs p) {
 // legacy quants, floats, MXFP4 / NVFP4), the routed experts in T: one launch. Same grid, outputs and arithmetic per slot as
 // k_exp_gate_up<T> for the routed slots and k_exp_gate_up<TS> for the shared slot.
 template <int T, int TS>
-__global__ void __launch_bounds__(256) k_exp_gate_up_mx(const ExpGuArgs p) {
+__global__ void TLM_LB1(256) k_exp_gate_up_mx(const ExpGuArgs p) {
     static_assert(GridOf<TS>::v < 0, "the shared expert's type must not need code books in shared memory");
     TLM_DYN_SMEM(uint32_t, smem);
     TLM_SHARED int tl[kWinMax], jl[kWinMax];
@@ -225,7 +225,7 @@ __global__ void __launch_bounds__(128) k_exp_down(const ExpDownArgs p) {
     tlm_pdl_trigger();
 }
 template <int T, int TS>
-__global__ void __launch_bounds__(128) k_exp_down_mx(const ExpDownArgs p) {
+__global__ void TLM_LB1(128) k_exp_down_mx(const ExpDownArgs p) {
     static_assert(GridOf<TS>::v < 0, "the shared expert's type must not need code books in shared memory");
     TLM_DYN_SMEM(uint32_t, smem);
     TLM_SHARED int tl[kWinMax], jl[kWinMax];
