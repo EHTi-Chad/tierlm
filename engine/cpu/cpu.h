@@ -161,12 +161,20 @@ struct ExpertScratch {
 // x: [n_tok][xw]. Picks of the same expert by several tokens read its weights once.
 void expert_block(Pool& pool, const ExpertLayerCpu& L, int n_tok, int nu, const float* x, const int32_t* ids,
                   const float* w, float* out, ExpertScratch& s);
+// The same picks, each pick's own result unweighted and not summed: out[(t * nu + k) * d + r] = expert(ids)(x_t)[r]
+// for ids[t * nu + k] >= 0 (other rows untouched; w is not read). For the card's fixed-order combine
+// (engine/kernels/mailbox.cuh): it adds every pick, from VRAM or RAM, in pick order with its own weight, so a token's
+// sum is the same whichever side ran each expert.
+void expert_picks(Pool& pool, const ExpertLayerCpu& L, int n_tok, int nu, const float* x, const int32_t* ids,
+                  float* out, ExpertScratch& s);
 
 // The mailbox job of one layer (contracts/include/tlm/mailbox.h): reads n_tok, ids, w, x; maps each id through
 // ram_index (expert id -> index into L's tensors, or -1: not in RAM; null: identity); writes out. Does not touch
 // `done` (the worker publishes it after its release fence).
+// per_pick: the out array holds [n_tok][n_used][out_dim] (expert_picks; the card's mailbox.cuh sizes it with mbx_size),
+// else [n_tok][out_dim] (expert_block).
 void mailbox_job(Pool& pool, Mailbox* mb, const ExpertLayerCpu& L, const int32_t* ram_index, ExpertScratch& s,
-                 std::vector<int32_t>& ids_tmp);
+                 std::vector<int32_t>& ids_tmp, bool per_pick = false);
 
 // ---- attention over context memory in RAM -------------------------------------------------------------------------
 struct KvCache {
@@ -241,6 +249,9 @@ struct Kernels {
     void (*rows)(int type, const uint8_t* w, size_t rs, int nrows, int n, const ActRow* a, int ntok, float* const* out);
     bool (*type_ok)(int type);
     void (*attn_tile)(const AttnTile& t);
+    // rows with each token's sums independent of ntok (the AVX-512 levels' 2-unit core changes the order from 2 tokens
+    // on): what expert_picks uses, so a token's numbers are the same whatever window or expert group it is in
+    void (*rows_same)(int type, const uint8_t* w, size_t rs, int nrows, int n, const ActRow* a, int ntok, float* const* out);
 };
 const Kernels& kernels(int level);
 
