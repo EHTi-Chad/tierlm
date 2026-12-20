@@ -37,7 +37,8 @@ void Model::engine_free() {
     if (tlm_ && tlm_free_) tlm_free_(tlm_);
     tlm_ = nullptr;
     tlm_tried_ = false;
-    tlm_window_ = nullptr; tlm_accept_ = nullptr; tlm_mtp_ = nullptr; tlm_pending_n_ = 0;
+    tlm_window_ = nullptr; tlm_accept_ = nullptr; tlm_mtp_ = nullptr; tlm_check_ = nullptr; tlm_pending_n_ = 0; tlm_pending_committed_ = false;
+    tlm_chk_armed_ = tlm_chk_done_ = false;
     tlm_bk_ok_ = false;
 }
 
@@ -147,6 +148,17 @@ int q4x_window(void* p, int n, const float* embd, const float* ple, int pos, int
     return ((Q4xBox*)p)->e->step(n, pos, embd, nullptr, ple, undo != 0, logits, idx, q4x_hidden_out, q4x_taps_out);
 }
 int q4x_accept(void* p, int n_keep) { return ((Q4xBox*)p)->e->accept(n_keep); }
+int q4x_check(void* p, int n, int pos0, const int32_t* toks, const float* embd, const float* ple, const int32_t* end, int n_end,
+              int32_t* out, int* n_keep, int* n_out, float* idx, float* hidden, float* taps) {
+    tlm::q4x::CheckRules r;
+    r.end.assign(end, end + n_end);
+    tlm::q4x::CheckReport rep;
+    const int rc = ((Q4xBox*)p)->e->check(n, pos0, toks, embd, ple, r, rep, idx, hidden, taps);
+    if (rc) return rc;
+    for (int i = 0; i < rep.n_out; ++i) out[i] = rep.tokens[i];
+    *n_keep = rep.n_keep; *n_out = rep.n_out;
+    return 0;
+}
 int q4x_mtp_step(void* p, int n, int pos0, const float* e, const float* h, float* h_out, int32_t* tok, float* prob, float* lg) {
     return ((Q4xBox*)p)->e->mtp_step(n, pos0, e, h, h_out, tok, prob, lg);
 }
@@ -184,7 +196,7 @@ bool Model::engine_make() {
     if (hp.mla || hp.mamba || hp.nemochonk || hp.dsv4 || hp.ink || hp.mhc) return no("this architecture");
 #if defined(TIERLM_Q4X_ENGINE)
     const bool v2 = engine_v2();
-    if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; tlm_window_ = q4x_window; tlm_accept_ = q4x_accept; tlm_mtp_ = q4x_mtp_step; } else
+    if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; tlm_window_ = q4x_window; tlm_accept_ = q4x_accept; tlm_mtp_ = q4x_mtp_step; tlm_check_ = q4x_check; } else
 #endif
     {
     ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(gpus_[0]));
@@ -523,15 +535,33 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
     q4x_hidden_out = want_hidden ? res.hidden.data() : nullptr;
     q4x_taps_out = want_hidden && dflash_tap_width() > 0 ? res.taps.data() : nullptr;
 #endif
-    if (tlm_window_(tlm_, n, embd.data(), hp.any_ple() ? ple.data() : nullptr, pos, undo ? 1 : 0, lg.data(), idx.data()) != 0) {
+    if (tlm_chk_armed_ && undo && tlm_check_ && (int)tlm_chk_end_.size() <= 32) {   // the check accepted on the card
+        tlm_chk_armed_ = false;
+        std::vector<int32_t> prod(16);
+        int nk = 0, no_ = 0;
+        if (tlm_check_(tlm_, n, pos, ids, embd.data(), hp.any_ple() ? ple.data() : nullptr, tlm_chk_end_.data(), (int)tlm_chk_end_.size(),
+                       prod.data(), &nk, &no_, idx.data(), want_hidden ? res.hidden.data() : nullptr,
+                       want_hidden && dflash_tap_width() > 0 ? res.taps.data() : nullptr) != 0) {
+            const std::string why = tlm_err_(tlm_);
+            engine_free();
+            tlm_on_ = false;
+            throw std::runtime_error("the token engine's check failed (" + why + "); it is off from now on");
+        }
+        prod.resize((size_t)no_);
+        tlm_chk_prod_ = prod; tlm_chk_keep_ = nk; tlm_chk_done_ = true;
+        tlm_pending_n_ = n; tlm_pending_committed_ = true;
+        res.logits.clear();
+    } else if (tlm_window_(tlm_, n, embd.data(), hp.any_ple() ? ple.data() : nullptr, pos, undo ? 1 : 0, lg.data(), idx.data()) != 0) {
         const std::string why = tlm_err_(tlm_);
         engine_free();
         tlm_on_ = false;
         throw std::runtime_error("the token engine failed (" + why + "); it is off from now on");
     }
-    tlm_pending_n_ = undo ? n : 0;
-    const int nl = std::max(1, n_logits);
-    res.logits.assign(lg.end() - (ptrdiff_t)nl * hp.n_vocab, lg.end());
+    else {
+        tlm_pending_n_ = undo ? n : 0;
+        const int nl = std::max(1, n_logits);
+        res.logits.assign(lg.end() - (ptrdiff_t)nl * hp.n_vocab, lg.end());
+    }
     for (size_t qi = 0; qi < qsa_.size(); ++qi) {                 // the window's raw indexer keys, as engine_step keeps them
         const int D = hp.qsa_dim;
         auto& v = qsa_[qi].keys[0];
@@ -585,6 +615,23 @@ bool Model::engine_mtp(const int32_t* ids, const float* h, int n, int pos0, std:
     }
     if (h_out) *h_out = std::move(ho);
     if (want == (int)MtpOut::Pick && pick) { ((MtpPick*)pick)->tok = tok; ((MtpPick*)pick)->p = p; }
+    return true;
+}
+
+bool Model::engine_check_able() {
+#if defined(TIERLM_Q4X_ENGINE)
+    return tlm_on_ && (tlm_check_ || (engine_v2() && !tlm_tried_));
+#else
+    return false;
+#endif
+}
+void Model::engine_check_arm(const std::vector<int32_t>& end_tokens) { tlm_chk_end_ = end_tokens; tlm_chk_armed_ = true; tlm_chk_done_ = false; }
+bool Model::engine_check_take(std::vector<int32_t>& produced, int& n_keep) {
+    tlm_chk_armed_ = false;
+    if (!tlm_chk_done_) return false;
+    tlm_chk_done_ = false;
+    produced = tlm_chk_prod_;
+    n_keep = tlm_chk_keep_;
     return true;
 }
 

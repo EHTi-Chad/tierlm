@@ -66,6 +66,9 @@ public:
     using Dist = std::function<std::vector<std::pair<int32_t, float>>(const float* logits, const std::vector<int32_t>& context)>;
     void set_sampling(Dist dist, std::mt19937* rng) { dist_ = std::move(dist); rng_ = rng; }
     void clear_sampling() { dist_ = nullptr; rng_ = nullptr; }
+    // (TIERLM_ENGINE=2) accept greedy checks on the card: only for a caller whose pick is the plain best token (no
+    // penalties, bans or budgets) and whose stop() is a fixed set of end tokens. TIERLM_Q4X_ACCEPT=1 turns it on, =0 off.
+    void set_device_accept(bool on) { dev_accept_ = on; }
 
     // How many guesses per check, decided each time (draft block only): the draft block says how sure it is of each
     // guess, and a guess is worth checking only while the chance that it and all those before it are kept, times the
@@ -128,6 +131,9 @@ private:
     int32_t draw(const std::vector<std::pair<int32_t, float>>& w);
     static float prob_of(const std::vector<std::pair<int32_t, float>>& w, int32_t t);
     Dist dist_;
+    bool dev_accept_ = false;
+    std::vector<int32_t> dev_end_;            // stop()'s tokens, found once (the device accept step takes a list)
+    bool dev_end_made_ = false;
     std::mt19937* rng_ = nullptr;
     std::vector<float> h_last_;   // the model's final hidden state at position h_pos_
     int h_pos_ = -1;

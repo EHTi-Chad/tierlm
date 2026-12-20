@@ -18,3 +18,9 @@ q4x          | TIERLM_ENGINE=2                                   | new step: pla
 q4x-mtp      | TIERLM_ENGINE=2 TIERLM_DFLASH=0                   | as q4x with MTP guessing (the MTP block itself still on ggml's graph) | expect: P
 mtp-ggml     | TIERLM_DFLASH=0                                   | today's path with MTP guessing: q4x-mtp's baseline | expect: P
 q4x-tier-t   | TIERLM_ENGINE=2 TIERLM_Q4X_TIER_T=4               | as q4x, int8 tensor-core products for windows of 4+ (not bit-identical to plain steps: accuracy may move) | expect: P
+# (Dec 20, later) the MTP block on the engine (default with TIERLM_ENGINE=2; TIERLM_Q4X_MTP=0 keeps it on ggml's graph) and
+# checks accepted on the card (TIERLM_Q4X_ACCEPT=1: greedy picks only, as tierlm-logits --gen-spec makes them; the
+# host accept is the default and the fallback). q4x-mtp above already drafts on the engine.
+q4x-mtp-ggmldraft | TIERLM_ENGINE=2 TIERLM_DFLASH=0 TIERLM_Q4X_MTP=0   | q4x-mtp with the MTP block on ggml's graph: what drafting on the engine saves | expect: P
+q4x-accept        | TIERLM_ENGINE=2 TIERLM_Q4X_ACCEPT=1                 | q4x with greedy checks accepted on the card: only the kept tokens come back, no logits | expect: P
+q4x-mtp-accept    | TIERLM_ENGINE=2 TIERLM_DFLASH=0 TIERLM_Q4X_ACCEPT=1 | MTP drafting, checks and accepts all on the engine (Y1's loop without ggml) | expect: P

@@ -13,6 +13,7 @@
 #include "../../kernels/experts.cuh"
 #include "../../kernels/gdn.cuh"
 #include "../../kernels/attn.cuh"
+#include "../../kernels/sampler.cuh"
 
 #include <cmath>
 #include <cstdio>
@@ -122,7 +123,12 @@ public:
     float * m_e = nullptr, * m_h = nullptr, * m_a = nullptr, * m_hout = nullptr, * m_logits = nullptr, * m_pick = nullptr;   // device
     A8g * m_enq = nullptr, * m_hnq = nullptr;
     float * hm_e = nullptr, * hm_h = nullptr, * hm_hout = nullptr, * hm_logit = nullptr, * hm_pick = nullptr;              // pinned
-    Step * cur = nullptr;               // the Step the kernels being recorded read (d_step or d_mstep)
+    Step * cur = nullptr;
+    // the accept step (check): sampler scratch, the job's inputs, the report
+    uint8_t * smp_scr = nullptr; int32_t * c_tok = nullptr, * c_ng = nullptr, * c_end = nullptr; SmpDraftCand * c_q = nullptr;
+    SmpKeepReport * c_rep = nullptr; SmpKeepReport * hc_rep = nullptr; int32_t * hc_in = nullptr; SmpDraftCand * hc_q = nullptr;
+    SmpMt * hc_rng = nullptr;
+    bool check_mode = false; int check_end_n = 0; int check_mode_kind = kSmpMatch; SmpRules check_rules{};               // the Step the kernels being recorded read (d_step or d_mstep)
     int * rcnt = nullptr, * ecnt = nullptr;
     float * yd = nullptr, * yex = nullptr;
     A8g * shq = nullptr;
@@ -471,6 +477,116 @@ public:
         return err.empty();
     }
 
+    // ---- a check: the window (undo-style), the accept step on the card, the state advanced by its count ----
+    bool record_check(int W) {
+        copy(c_tok, hc_in, 4 * 64 * 4, H2D);                // tokens [0..15], n_guess at [16], end tokens at [32..]
+        check_mode = true;
+        const bool ok = record_step(W, nullptr, true);
+        check_mode = false;
+        if (!ok) return false;
+        SmpJob j;
+        std::memset(&j, 0, sizeof j);
+        j.logits = logits; j.stride = vstride; j.vocab = m.n_vocab; j.rows = W; j.r = check_rules;
+        j.end = c_tok + 32; j.n_end = check_end_n; j.mode = check_mode_kind; j.tokens = c_tok; j.n_guess = c_tok + 16; j.pos0 = nullptr;
+        j.q = check_mode_kind == kSmpRatio ? c_q : nullptr;
+        size_t off_row = 0, off_rng = 0;
+        smp_scratch_bytes(kSmpRows, m.n_vocab, &off_row, &off_rng);
+        j.cand = (uint64_t *) smp_scr; j.row = (SmpRow *) (smp_scr + off_row); j.rng = (SmpMt *) (smp_scr + off_rng); j.report = c_rep;
+        if (!smp_prepare(j)) return fail("the accept step can't take these settings on the card");
+        if (j.q || check_rules.temperature > 0.0f) {
+            copy(c_q, hc_q, sizeof(SmpDraftCand) * kSmpRows, H2D);
+            copy(j.rng, hc_rng, sizeof(SmpMt), H2D);
+        }
+#if defined(TLM_HOST_EMU)
+        smp_run_emu(j);
+#else
+        go("k_smp_select", k_smp_select, dim3((unsigned) j.n_chunks, (unsigned) j.rows), dim3(kSmpThreads), 0, j);
+        go("k_smp_finish", k_smp_finish, dim3((unsigned) j.rows), dim3(kSmpThreads), 0, j);
+        go("k_smp_resolve", k_smp_resolve, dim3(1), dim3(kSmpThreads), 0, j);
+#endif
+        cur = d_step;
+        go("k_keep_commit", k_keep_commit, dim3(1), dim3(1), 0, cur, (const int32_t *) &c_rep->n_keep);
+        if (!commits(W, true)) return false;
+        copy(hc_rep, c_rep, sizeof(SmpKeepReport), D2H);
+        if (j.q || check_rules.temperature > 0.0f) copy(hc_rng, j.rng, sizeof(SmpMt), D2H);
+        if (o.want_hidden) copy(h_hid, hid, (size_t) W * HC * E * 4, D2H);
+        if (!o.tap_layers.empty()) copy(h_taps, taps, (size_t) W * o.tap_layers.size() * E * 4, D2H);
+        if (m.n_qsa > 0) copy(h_idx, idxk, (size_t) W * m.n_qsa * m.qsa_dim * 4, D2H);
+        return err.empty();
+    }
+#if !defined(TLM_HOST_EMU)
+    cudaGraphExec_t cgraphs[3][WMAX + 1] = {};
+#endif
+    int check(int n, int pos0, const int32_t * tokens, const float * e, const float * pl, const CheckRules & r, CheckReport & rep,
+              float * out_idx, float * out_hid, float * out_taps) override {
+        if (family) { err = "check() is the standalone call"; return 1; }
+        if (n < 1 || n > WMAX || pos0 < 0 || pos0 + n > m.ctx) { err = "check window out of range"; return 1; }
+        if (pending_undo) { err = "a check wasn't accepted before the next step"; return 1; }
+        if ((int) r.end.size() > 32) { err = "more than 32 end tokens"; return 1; }
+        h_step->n = n; h_step->pos0 = pos0; h_step->undo = 1; h_step->n_keep = 0;
+        for (int c = 0; c < WMAX; ++c) h_step->pos[c] = pos0 + c;
+        if (m.tok_embd.data) std::memcpy(h_tok, tokens, (size_t) n * 4);
+        else std::memcpy(h_embd, e, (size_t) n * E * 4);
+        if (K_ple > 0) std::memcpy(h_ple, pl, (size_t) n * K_ple * 4);
+        std::memset(hc_in, 0, 4 * 64 * 4);
+        std::memcpy(hc_in, tokens, (size_t) n * 4);
+        hc_in[16] = n - 1;
+        for (size_t i = 0; i < r.end.size(); ++i) hc_in[32 + i] = r.end[i];
+        const int kind = r.ratio ? kSmpRatio : kSmpMatch;
+        SmpRules rules{};
+        rules.temperature = r.temperature; rules.top_p = r.top_p; rules.min_p = r.min_p; rules.top_k = r.top_k;
+        rules.repeat_penalty = 1.0f;
+        // the graph is recorded for the settings it was made with: a change re-records it
+        const bool same = kind == check_mode_kind && (int) r.end.size() == check_end_n && std::memcmp(&rules, &check_rules, sizeof rules) == 0;
+        check_mode_kind = kind; check_end_n = (int) r.end.size(); check_rules = rules;
+        if (r.ratio) {
+            if (n > 1 && (!r.q_ids || !r.q_p)) { err = "ratio accept without the draft's probabilities (q_ids, q_p: one list a guess)"; return 1; }
+            for (int i = 0; i < n - 1; ++i) {
+                SmpDraftCand & q = hc_q[i];
+                q.n = (int) std::min<size_t>(r.q_ids[i].size(), kSmpKeep);
+                for (int t = 0; t < q.n; ++t) { q.id[t] = r.q_ids[i][(size_t) t]; q.q[t] = r.q_p[i][(size_t) t]; }
+            }
+        }
+        if (r.rng_state) std::memcpy(hc_rng, r.rng_state, sizeof(SmpMt));
+        else if (kind == kSmpRatio || r.temperature > 0.0f) { err = "a sampled accept without the generator"; return 1; }
+        const int W = n;
+        const int gk = kind == kSmpRatio ? 2 : r.temperature > 0.0f ? 1 : 0;
+#if defined(TLM_HOST_EMU)
+        (void) same; (void) gk;
+        bool rec = true;
+        for (const GraphLine & g : glines) if (g.kind == "accept" && g.width == W) rec = false;
+        if (rec) begin_hash();
+        const bool ok = record_check(W);
+        if (rec) end_hash("accept", W);
+        if (!ok) return 1;
+#else
+        cudaGraphExec_t & gx = cgraphs[gk][W];
+        if (gx && !same) { cudaGraphExecDestroy(gx); gx = nullptr; }
+        if (o.graphs) {
+            if (!gx) {
+                cudaGraph_t g = nullptr;
+                if (cudaStreamBeginCapture(stream, cudaStreamCaptureModeRelaxed) != cudaSuccess) { err = "graph capture failed to start"; return 1; }
+                begin_hash();
+                const bool ok = record_check(W);
+                end_hash("accept", W);
+                if (cudaStreamEndCapture(stream, &g) != cudaSuccess || !ok) { if (g) cudaGraphDestroy(g); (void) cudaGetLastError(); if (err.empty()) err = "graph capture failed"; return 1; }
+                if (cudaGraphInstantiateWithFlags(&gx, g, 0) != cudaSuccess) { cudaGraphDestroy(g); (void) cudaGetLastError(); err = "graph instantiate failed"; return 1; }
+                cudaGraphDestroy(g);
+            }
+            if (cudaGraphLaunch(gx, stream) != cudaSuccess) { (void) cudaGetLastError(); err = "graph launch failed"; return 1; }
+        } else if (!record_check(W)) return 1;
+#endif
+        std::string e2;
+        if (!r_sync(stream, e2)) { err = e2; return 1; }
+        rep.n_keep = hc_rep->n_keep; rep.n_out = hc_rep->n_out; rep.stop = hc_rep->stop != 0;
+        for (int i = 0; i < 16; ++i) rep.tokens[i] = hc_rep->tokens[i];
+        if (r.rng_state) std::memcpy(r.rng_state, hc_rng, sizeof(SmpMt));
+        if (out_hid && o.want_hidden) std::memcpy(out_hid, h_hid, (size_t) n * HC * E * 4);
+        if (out_taps && !o.tap_layers.empty()) std::memcpy(out_taps, h_taps, (size_t) n * o.tap_layers.size() * E * 4);
+        if (out_idx && m.n_qsa > 0) std::memcpy(out_idx, h_idx, (size_t) n * m.n_qsa * m.qsa_dim * 4);
+        return 0;
+    }
+
     // ---- the MTP block over W columns: input, its layer, its own mixer, the head, the last column's pick ----
     bool record_mtp(int W) {
         cur = d_mstep;
@@ -584,7 +700,7 @@ public:
         const int ls = family ? o.vocab_stride : vstride;
         if (!products({{m.head, wseg(m.head, WE_STORE, lg, ls, 1.0f, 0, m.n_vocab)}}, hq, E / 32, E, W, "output head")) return false;
         if (!family) {
-            copy(h_logits, logits, (size_t) W * vstride * 4, D2H);
+            if (!check_mode) copy(h_logits, logits, (size_t) W * vstride * 4, D2H);
             if (o.want_hidden) copy(h_hid, hid, (size_t) W * HC * E * 4, D2H);
             if (!o.tap_layers.empty()) copy(h_taps, taps, (size_t) W * o.tap_layers.size() * E * 4, D2H);
             if (m.n_qsa > 0) copy(h_idx, idxk, (size_t) W * m.n_qsa * m.qsa_dim * 4, D2H);
@@ -630,6 +746,8 @@ public:
             if (!r_alloc_host((void **) &h_step, sizeof(Step)) || !r_alloc_host((void **) &h_embd, (size_t) WMAX * E * 4) ||
                 !r_alloc_host((void **) &h_tok, WMAX * 4) || !r_alloc_host((void **) &h_ple, (size_t) WMAX * (K_ple > 0 ? K_ple : 1) * 4) ||
                 !r_alloc_host((void **) &h_logits, (size_t) WMAX * vstride * 4) ||
+                !r_alloc_host((void **) &hc_rep, sizeof(SmpKeepReport)) || !r_alloc_host((void **) &hc_in, 4 * 64 * 4) ||
+                !r_alloc_host((void **) &hc_q, sizeof(SmpDraftCand) * kSmpRows) || !r_alloc_host((void **) &hc_rng, sizeof(SmpMt)) ||
                 !r_alloc_host((void **) &h_mstep, sizeof(Step)) || !r_alloc_host((void **) &hm_e, (size_t) WMAX * E * 4) ||
                 !r_alloc_host((void **) &hm_h, (size_t) WMAX * HC * E * 4) || !r_alloc_host((void **) &hm_hout, (size_t) WMAX * HC * E * 4) ||
                 !r_alloc_host((void **) &hm_logit, (size_t) vstride * 4) || !r_alloc_host((void **) &hm_pick, 16) ||
@@ -687,6 +805,10 @@ public:
         TAKE(ple_in, float, Wn * K); TAKE(pleq, A8g, Wn * K / 32); TAKE(pkey, float, Wn * HC * E); TAKE(pval, float, Wn * E); TAKE(pg, float, Wn * HC * E);
         TAKE(embd, float, Wn * E); TAKE(tok, int32_t, Wn);
         if (o.want_hidden) TAKE(hid, float, Wn * HC * E);
+        if (!family) {
+            TAKE(smp_scr, uint8_t, smp_scratch_bytes(kSmpRows, m.n_vocab)); TAKE(c_tok, int32_t, 64); TAKE(c_ng, int32_t, 4);
+            TAKE(c_end, int32_t, 64); TAKE(c_q, SmpDraftCand, kSmpRows); TAKE(c_rep, SmpKeepReport, 1);
+        }
         if (!o.tap_layers.empty()) TAKE(taps, float, Wn * o.tap_layers.size() * E);
         if (!family) TAKE(logits, float, Wn * vstride);
         TAKE(idxk, float, Wn * (m.n_qsa > 0 ? m.n_qsa * m.qsa_dim : 1));
@@ -799,6 +921,7 @@ public:
 #if !defined(TLM_HOST_EMU)
         for (auto & gg : graphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & g : mgraphs) if (g) cudaGraphExecDestroy(g);
+        for (auto & gg : cgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         if (ev_fork) cudaEventDestroy(ev_fork);
         if (ev_join) cudaEventDestroy(ev_join);
         if (side) cudaStreamDestroy(side);
@@ -807,7 +930,7 @@ public:
         if (own_arena && arena) r_free(arena);
         for (void * p : extra) r_free(p);
         for (void * p : {(void *) h_step, (void *) h_embd, (void *) h_tok, (void *) h_ple, (void *) h_logits, (void *) h_idx, (void *) h_hid, (void *) h_taps,
-                          (void *) h_mstep, (void *) hm_e, (void *) hm_h, (void *) hm_hout, (void *) hm_logit, (void *) hm_pick}) if (p) r_free_host(p);
+                          (void *) hc_rep, (void *) hc_in, (void *) hc_q, (void *) hc_rng, (void *) h_mstep, (void *) hm_e, (void *) hm_h, (void *) hm_hout, (void *) hm_logit, (void *) hm_pick}) if (p) r_free_host(p);
     }
 
     // ---- standalone steps ----

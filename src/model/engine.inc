@@ -42,6 +42,13 @@
     int tlm_pending_n_ = 0;                      // tokens of the engine's last undoable window (0: none pending)
     int (*tlm_mtp_)(void*, int, int, const float*, const float*, float*, int32_t*, float*, float*) = nullptr;
     bool engine_takes_windows();
+    // (TIERLM_ENGINE=2) checks accepted on the card: armed by the Speculator for one check (greedy, its end tokens);
+    // engine_window then runs the engine's check (window + accept + the state's advance) and keeps only the report
+    int (*tlm_check_)(void*, int, int, const int32_t*, const float*, const float*, const int32_t*, int, int32_t*, int*, int*,
+                      float*, float*, float*) = nullptr;
+    bool tlm_chk_armed_ = false, tlm_chk_done_ = false, tlm_pending_committed_ = false;
+    std::vector<int32_t> tlm_chk_end_, tlm_chk_prod_;
+    int tlm_chk_keep_ = 0;
     // (TIERLM_ENGINE=2) the MTP draft block on the engine; false: not taken (mtp_eval's graph runs it)
     bool engine_mtp(const int32_t* ids, const float* h, int n_tok, int pos0, std::vector<float>* h_out, int want, void* pick,
                     std::vector<float>& logits);

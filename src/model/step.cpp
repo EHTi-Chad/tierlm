@@ -123,7 +123,9 @@ void Model::accept(int n_keep) {
         const int n = tlm_pending_n_, d = n - n_keep;
         tlm_pending_n_ = 0;
         std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());
-        if (tlm_accept_(tlm_, n_keep) != 0) {
+        const bool done = tlm_pending_committed_;                  // (accepted on the card: the engine advanced already)
+        tlm_pending_committed_ = false;
+        if (!done && tlm_accept_(tlm_, n_keep) != 0) {
             const std::string why = tlm_err_(tlm_);
             engine_free();
             tlm_on_ = false;

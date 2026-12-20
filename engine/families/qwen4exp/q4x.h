@@ -125,6 +125,23 @@ struct TraceDst {
     const size_t * offsets = nullptr;   // bytes, one a point
 };
 
+// A check accepted on the card (line m/k's engine/kernels/sampler.cuh): what decides which guesses stay
+struct CheckRules {
+    float temperature = 0.0f, top_p = 1.0f, min_p = 0.0f;   // temperature 0: greedy (the model's best token)
+    int top_k = 0;
+    bool ratio = false;                     // speculative sampling (needs q) instead of matching the model's pick
+    std::vector<int32_t> end;               // tokens that end a reply (a guess that is one is produced, not kept)
+    const std::vector<int32_t> * q_ids = nullptr;   // ratio: per guess i, the draft's candidates (ids, probabilities)
+    const std::vector<float> * q_p = nullptr;
+    uint32_t * rng_state = nullptr;         // ratio / sampled: std::mt19937's 624 words + index (625 uint32), in and out
+};
+struct CheckReport {
+    int n_keep = 0;                         // guesses kept (the cache keeps the anchor and these)
+    int n_out = 0;                          // tokens produced (the kept guesses, then the model's own, unless a stop)
+    bool stop = false;
+    int32_t tokens[16] = {};
+};
+
 class Engine {
 public:
     static Engine * create(const Model & m, const Options & o, std::string & err);
@@ -145,6 +162,12 @@ public:
     virtual int mtp_step(int n, int pos0, const float * embd, const float * h_in, float * h_out, int32_t * tok, float * prob,
                          float * logits) = 0;
     virtual const std::string & error() const = 0;
+    // A check on the card: tokens[0] the anchor, tokens[1..n-1] the guesses, at positions pos0..; the window, the accept
+    // step and the state's advance by the kept tokens in one graph a width; only the report (and hidden / taps for the
+    // rows, Options) comes back, no logits. false-ish return (1): see error(); the conversation state is then unchanged
+    // only if the failure came before the graph ran.
+    virtual int check(int n, int pos0, const int32_t * tokens, const float * embd, const float * ple, const CheckRules & r,
+                      CheckReport & rep, float * idx, float * hidden, float * taps) = 0;
 
     // ---- family mode ----
     virtual int record(int width, const TraceDst * trace) = 0;    // one window on Options::stream

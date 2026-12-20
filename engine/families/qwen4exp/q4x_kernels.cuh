@@ -185,6 +185,14 @@ __global__ void __launch_bounds__(256) k_add_inject(float * X, float * y, const 
     for (int k = 0; k < HC; ++k) X[((int64_t) c * HC + k) * E + i] += v * inj[c * HC + k];
 }
 
+// After the accept step on the card: the commits advance the state by the anchor and the kept guesses
+__global__ void k_keep_commit(Step * st, const int32_t * n_keep) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    st->n_keep = *n_keep + 1;
+    st->undo = 0;
+}
+
 // ---- the MTP draft block's input: en = rms(embedding) enorm, hn_k = rms(copy k of the model's stream) hnorm, as 8-bit
 // blocks (eh_proj then reads [en ; hn_k] per copy, as two products). Grid (1 + HC, columns), 256 threads. ----
 struct MtpInP {
