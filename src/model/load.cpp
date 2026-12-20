@@ -810,6 +810,7 @@ struct Model::LoadState {
     void sec_drafters();   // MTP companion file, DFlash drafter tensors, shape checks
     void sec_placement();  // tier loader: KV precision, rings, per-layer memory, budgets, groups, hot experts, split KV, GPUs
     void sec_ssd();        // the SSD tier: what goes to the drive
+    void sec_alloc();      // buffers: VRAM, pinned RAM, CPU repack, SSD files, cold experts mapped in place
     void run();          // the rest of load_once, not yet split into sections
 };
 
@@ -821,6 +822,7 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
     st.sec_drafters();
     st.sec_placement();
     st.sec_ssd();
+    st.sec_alloc();
     st.run();
     return std::move(st.m);
 }
@@ -2496,7 +2498,8 @@ void Model::LoadState::sec_ssd() {
     }
 }
 
-void Model::LoadState::run() {
+// ---- buffers: VRAM, pinned RAM, CPU repack, SSD files, cold experts mapped in place ----
+void Model::LoadState::sec_alloc() {
     auto alloc = [&](ggml_backend_buffer_type_t buft, std::vector<ggml_tensor*>& ts, uint64_t& bytes) {
         if (ts.empty()) return;
         ggml_backend_buffer* b = ggml_backend_buft_alloc_buffer_n(buft, ts.data(), (int)ts.size());
@@ -2846,6 +2849,9 @@ void Model::LoadState::run() {
             }
         }
     }
+}
+
+void Model::LoadState::run() {
     // ---- stream every tensor's data from its file into wherever the tier loader put it ----
     for (const auto& p : paths) {
         files.emplace_back(std::filesystem::u8path(p), std::ios::binary);   // UTF-8 path, also on Windows
