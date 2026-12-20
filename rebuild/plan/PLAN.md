@@ -68,3 +68,4 @@ See docs/ENGINE_PLAN.md for today's measurements (nsys breakdown of the 5.45 ms)
 - Goal is as fast as actually possible and as accurate as possible. No "good enough" percentage.
 - Use Basalt's working methods to get there: study its hot path (decode step, window checks, DFlash drafter, kernels, launch shapes, fusion, memory layout) and write our own C++/CUDA/HIP that does the same things. Still no copied code.
 - Nothing in the new engine counts as done until it beats today's engine on Chad's 5090, measured on the card.
+- Accuracy rule (follows from the above): tier T (tensor cores) is the default where it exists and no longer has to match tier P bit for bit; it is checked against a double/CPU reference. Kept rule, as in Basalt: within one kernel family a token's numbers must not depend on the window width, so guessing never changes output.
