@@ -80,6 +80,15 @@ public:
     // read from RAM) the count stays as set. Off (the default): always n_draft guesses. tierlm-server turns it on
     // for draft blocks (up to 8; TIERLM_DRAFT_ADAPT=0 turns it off).
     void set_adaptive(bool on, int most = 8) { adapt_ = on; adapt_most_ = std::max(1, most); }
+    // Width by measured cost (TIERLM_DRAFT_COST=1, or this; off by default until timed on the card): each check's
+    // guesses are cut to the count k that gives the most expected tokens per millisecond, E(k) / (guessing + check of
+    // k + 1), where a check's time for each width is measured as replies go (widths not seen yet: a line through
+    // those that were) and each guess's chance of being kept is its sureness as kept lately (guesses of like
+    // sureness, given all before them were kept). Guesses all come at once here (DFlash, the engine's chained MTP),
+    // so the cut costs nothing; elsewhere the plain adaptive rule applies. Greedy output never changes with it: only
+    // which guesses are checked.
+    void set_cost_mode(bool on) { cost_mode_ = on; }
+    bool cost_mode() const { return cost_mode_; }
     bool adaptive() const { return adapt_; }
     int adaptive_most() const { return adapt_most_; }
 
@@ -182,6 +191,17 @@ private:
     double ad_w_ = 0, ad_t_ = 0, ad_ww_ = 0, ad_wt_ = 0, ad_n_ = 0;   // checks' widths and times: a line through them gives the cost per token
     double ad_guess_ms_ = 1.0;         // one guess, and its share of the catching up
     double ad_pred_ = 0, ad_kept_ = 0; // of the guesses that were put to the test: the sureness they came with, and how many were kept
+    // set_cost_mode: a check's time by width (running averages, per model) and how often guesses of each sureness
+    // (20 bands) were kept when tested
+    bool cost_mode_ = false;
+    double cw_ms_[17] = {}, cw_n_[17] = {};
+    double cs_w_ = 0, cs_t_ = 0, cs_ww_ = 0, cs_wt_ = 0, cs_n_ = 0;   // all widths: a line through them
+    double cal_test_[20] = {}, cal_kept_[20] = {};
+    double cg_ms_ = 0; int cg_n_ = 0;   // guessing's time a check (when guessed)
+    long cost_hist_[17] = {}; long cost_checks_ = 0;
+    double cost_check_ms(int w) const;
+    double cost_keep_p(float sure) const;
+    int cost_pick(const std::vector<float>& conf, double guess_ms) const;
     std::FILE* trace_ = nullptr;       // TIERLM_SPEC_TRACE
     std::vector<float> trace_q_;       // this check's guesses: how sure the draft block was of each
 };
