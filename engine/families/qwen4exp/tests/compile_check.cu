@@ -10,5 +10,6 @@ template __global__ void k_to_f32<T_F16>(const uint8_t *, float *, int64_t);
 template __global__ void k_to_f32<T_BF16>(const uint8_t *, float *, int64_t);
 template __global__ void k_hc_fused<T_Q8_0, T_Q8_0>(const HcFusedArgs);
 template __global__ void k_gdn_mid<T_Q8_0, T_Q8_0>(const GdnMidArgs);
+template __global__ void k_hc_down<T_Q8_0>(const HcNormArgs, const WgemvEpiArgs);
 } // namespace q4x
 } // namespace tlm

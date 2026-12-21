@@ -209,6 +209,152 @@ __global__ void __launch_bounds__(128) k_gdn_mid(const GdnMidArgs p) {
     tlm_pdl_trigger();
 }
 
+// ---- The mixer's first half as ONE launch with a plain grid (no queue): k_hc_norm folded into the down/inject
+// product. Block (8 row items, part k) with 256 threads: it computes the RMS of copy k for every token exactly as
+// k_hc_norm's block (same strided loop, same block sum), rounds the normed copy into 8-bit blocks in shared memory
+// exactly as k_hc_norm writes them, then each warp takes one (row, part k) item of the product exactly as k_wgemv_epi
+// (same lane mapping, same reduction, same epilogue). The blocks of x = 0 also store the floats xn for k_hc_mix.
+// Bit-identical to k_hc_norm + the product. Needs split-K parts == HC (one part a copy) and E / 32 units a part.
+// Grid (ceil(rows / 8), HC); dynamic shared memory hc_down_smem(W, E).
+template <int TD>
+__global__ void __launch_bounds__(256) k_hc_down(const HcNormArgs na, const WgemvEpiArgs p) {
+    static_assert(GridOf<TD>::v < 0, "k_hc_down reads formats without code books");
+    TLM_DYN_SMEM(uint32_t, smem);
+    TLM_SHARED float scratch[32];
+    A8g * xs = (A8g *) smem;                                    // [c][E / 32]: copy k of token c, 8-bit
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int n = win_n(na.n_dev);
+    const int k = (int) blockIdx.y, E = na.E, ub = E / 32;
+    for (int c = 0; c < n; ++c) {
+        const float * x = na.X + (size_t) c * na.X_stride + (size_t) k * E;
+        float ss = 0.0f;
+        for (int i = (int) threadIdx.x; i < E; i += (int) blockDim.x) ss = tlm_fma(x[i], x[i], ss);
+        ss = block_sum(ss, scratch);
+        const float r = k_rsqrt(ss / (float) E + na.eps);
+        for (int i = (int) threadIdx.x; i < E; i += (int) blockDim.x) {
+            const size_t j = (size_t) k * E + i;
+            const float v = x[i] * r * na.w[j];
+            if (blockIdx.x == 0) na.xn[(size_t) c * na.xn_stride + j] = v;
+            a8_put(xs + c * ub + i / 32, v);
+        }
+    }
+    __syncthreads();
+    const int wid = (int) threadIdx.x / TLM_WS, nw = (int) blockDim.x / TLM_WS;
+    int row = (int) blockIdx.x * nw + wid, si = 0;
+    int rows = 0;
+    for (int i = 0; i < p.nseg; ++i) rows += p.s[i].rows;
+    if (row >= rows) return;
+    while (si + 1 < p.nseg && row >= p.s[si].rows) { row -= p.s[si].rows; ++si; }
+    const WSeg & sg = p.s[si];
+    const int upp = p.k / 32 / p.parts;                         // == ub
+    int coff[kWinMax];
+#pragma unroll
+    for (int c = 0; c < kWinMax; ++c) coff[c] = c * ub;
+    float acc[kWinMax];
+#pragma unroll
+    for (int c = 0; c < kWinMax; ++c) acc[c] = 0.0f;
+    const uint8_t * rp = sg.w + (int64_t) row * sg.row_bytes;
+    const int pb = upp * W<TD>::BYTES / W<TD>::UPB;             // the part's bytes
+    if (TD == T_Q8_0 && pb % 16 == 0 && ((uintptr_t) rp + (size_t) k * pb) % 16 == 0) {
+        // the part's bytes through shared memory with 16-byte loads (see k_wgemv_q8s), then the same arithmetic
+        uint8_t * st = (uint8_t *) (xs + (size_t) n * ub) + (size_t) wid * pb;
+        const int4 * src = (const int4 *) (rp + (size_t) k * pb);
+        for (int q = tlm_lane(); q < pb / 16; q += TLM_WS) { const int4 t = src[q]; int4 * d = (int4 *) st + q; d->x = t.x; d->y = t.y; d->z = t.z; d->w = t.w; }
+        tlm_warp_barrier();
+        for (int u = tlm_lane(); u < upp; u += TLM_WS) {
+            const uint8_t * blk = st + (size_t) u * 34;
+            const Dq w0 = W<T_Q8_0>::dq(blk, 0, 0, Tabs{nullptr});
+            const Dq w1 = W<T_Q8_0>::dq(blk, 0, 1, Tabs{nullptr});
+#pragma unroll
+            for (int c = 0; c < kWinMax; ++c) {
+                if (c < n) {
+                    const A8g & a = xs[c * ub + u];
+                    acc[c] = dq_dot<false>(w0, a, 0, acc[c]);
+                    acc[c] = dq_dot<false>(w1, a, 1, acc[c]);
+                }
+            }
+        }
+    } else
+        WLane<TD, TLM_WS>::run(rp, k * upp, (k + 1) * upp, tlm_lane(), n, xs - (size_t) k * upp, coff, Tabs{nullptr}, acc);
+    wreduce<TLM_WS>(acc, n);
+    we_store(p, sg, row, k, lane_pick(acc, tlm_lane()), n);
+}
+// the window's 8-bit copies, then 8 warps' staged part rows (E / 32 Q8_0 blocks each)
+static inline size_t hc_down_smem(int W, int E) { return (size_t) W * (E / 32) * sizeof(A8g) + (size_t) 8 * ((E / 32 * 34 + 15) / 16 * 16); }
+
+// ---- Q8_0 window product, rows staged through shared memory: k_wgemv_epi<Q8_0>'s arithmetic, bit for bit (same lane
+// to unit mapping, same dq_dot order, same reduction and epilogue), but each warp reads its row with 16-byte coalesced
+// loads (a Q8_0 block is 34 bytes, so the plain path reads it as 17 two-byte loads a lane), the next row's loads issued
+// before the current row is summed. Whole rows (parts 1), rows 16-byte aligned, at most kQ8sMaxRow bytes.
+// Block 128 threads; dynamic shared memory 4 x the row bytes rounded up to 16; grid: any (grid-stride over rows).
+constexpr int kQ8sVec = 9;                                      // 16-byte loads a lane a row
+constexpr int kQ8sMaxRow = 32 * 16 * kQ8sVec;                   // 4,608 bytes: rows of up to 4,336 numbers
+static __device__ __forceinline__ const WSeg & q8s_seg(const WgemvEpiArgs & p, int & row) {
+    int si = 0;
+    while (si + 1 < p.nseg && row >= p.s[si].rows) { row -= p.s[si].rows; ++si; }
+    return p.s[si];
+}
+static __device__ __forceinline__ void q8s_load(const WgemvEpiArgs & p, int it, int lane, int nv, int4 (&v)[kQ8sVec]) {
+    const WSeg & sg = q8s_seg(p, it);
+    const int4 * src = (const int4 *) (sg.w + (int64_t) it * sg.row_bytes);
+#pragma unroll
+    for (int j = 0; j < kQ8sVec; ++j) {
+        const int q = lane + 32 * j;
+        if (q < nv) { const int4 t = src[q]; v[j].x = t.x; v[j].y = t.y; v[j].z = t.z; v[j].w = t.w; }
+    }
+}
+__global__ void __launch_bounds__(128) k_wgemv_q8s(const WgemvEpiArgs p) {
+    TLM_DYN_SMEM(uint32_t, smem);
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int n = win_n(p.n_dev);
+    const int lane = tlm_lane(), wid = (int) threadIdx.x / TLM_WS;
+    const int U = p.k / 32;                                     // units (blocks) a row
+    const int rb = U * 34, nv = (rb + 15) / 16, ws = nv * 16;
+    uint8_t * sm = (uint8_t *) smem + (size_t) wid * ws;
+    int rows = 0;
+    for (int i = 0; i < p.nseg; ++i) rows += p.s[i].rows;
+    const int stride = (int) gridDim.x * ((int) blockDim.x / TLM_WS);
+    int item = (int) blockIdx.x * ((int) blockDim.x / TLM_WS) + wid;
+    int4 v[kQ8sVec];
+#pragma unroll
+    for (int j = 0; j < kQ8sVec; ++j) { v[j].x = 0; v[j].y = 0; v[j].z = 0; v[j].w = 0; }
+    if (item < rows) q8s_load(p, item, lane, nv, v);
+    while (item < rows) {
+#pragma unroll
+        for (int j = 0; j < kQ8sVec; ++j) {
+            const int q = lane + 32 * j;
+            if (q < nv) { int4 * d = (int4 *) sm + q; d->x = v[j].x; d->y = v[j].y; d->z = v[j].z; d->w = v[j].w; }
+        }
+        tlm_warp_barrier();
+        const int next = item + stride;
+        if (next < rows) q8s_load(p, next, lane, nv, v);
+        float acc[kWinMax];
+#pragma unroll
+        for (int c = 0; c < kWinMax; ++c) acc[c] = 0.0f;
+        for (int u = lane; u < U; u += TLM_WS) {
+            const uint8_t * blk = sm + (size_t) u * 34;
+            const Dq w0 = W<T_Q8_0>::dq(blk, 0, 0, Tabs{nullptr});
+            const Dq w1 = W<T_Q8_0>::dq(blk, 0, 1, Tabs{nullptr});
+#pragma unroll
+            for (int c = 0; c < kWinMax; ++c) {
+                if (c < n) {
+                    const A8g & a = p.x[(size_t) c * p.x_stride + u];
+                    acc[c] = dq_dot<false>(w0, a, 0, acc[c]);
+                    acc[c] = dq_dot<false>(w1, a, 1, acc[c]);
+                }
+            }
+        }
+        wreduce<TLM_WS>(acc, n);
+        int r = item;
+        const WSeg & sg = q8s_seg(p, r);
+        we_store(p, sg, r, 0, lane_pick(acc, lane), n);
+        tlm_warp_barrier();
+        item = next;
+    }
+}
+
 static inline size_t hc_fused_smem(int rank) { return (size_t) kWinMax * (rank / 32) * sizeof(A8g); }
 
 } // namespace q4x
