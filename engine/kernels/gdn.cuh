@@ -68,13 +68,19 @@ static __device__ __forceinline__ int gdn_alpha_at(const GdnArgs & p, int iv) {
 // own chain (decay, the delta's dot, update, read-out). The gated norm takes one warp a token. Every number is computed by
 // the same operations in the same order as before (bit-identical); a window of n tokens no longer waits on 2n rounds of
 // global reads and norm sums in its serial part.
+// the per-token staging both recurrence versions use: one shared-memory copy a kernel (a kernel that can run either
+// version, k_gdn_mid with its own buffers, stays under the 48 KB static limit)
+struct GdnStage { float q[kWinMax][kGdnS], k[kWinMax][kGdnS], v[kWinMax][32], bt[kWinMax], eg[kWinMax]; };
+static __device__ __forceinline__ GdnStage & gdn_stage() { TLM_SHARED GdnStage st; return st; }
+
 template <bool OUT, bool WRITE>
 static __device__ __forceinline__ void gdn_run_v2(const GdnArgs & p, int iv, int by, int gy) {
     constexpr int S = kGdnS, RW = 8;
     TLM_SHARED int last;
-    TLM_SHARED float qn_s[kWinMax][S], kn_s[kWinMax][S];   // normed q, k per token (16 KB)
-    TLM_SHARED float bt_s[kWinMax], eg_s[kWinMax];         // beta, decay per token
-    TLM_SHARED float v_s[kWinMax][32];                     // the block's 32 rows of v per token
+    GdnStage & st_ = gdn_stage();                          // (one copy a kernel, shared with gdn_run_v1's staging)
+    auto & qn_s = st_.q; auto & kn_s = st_.k;              // normed q, k per token (16 KB)
+    auto & bt_s = st_.bt; auto & eg_s = st_.eg;            // beta, decay per token
+    auto & v_s = st_.v;                                    // the block's 32 rows of v per token
     const int kh = p.grouped ? iv / (p.Hv / p.Hk) : iv % p.Hk;
     const int lane = tlm_lane(), wk = (int) threadIdx.x / TLM_WS;
     const int j0 = by * 32 + wk * RW;
@@ -192,7 +198,8 @@ static __device__ __forceinline__ void gdn_run_v1(const GdnArgs & p, int iv, int
     // Every token's inputs staged before the recurrence (the loop below then waits on no global load): warp w forms
     // tokens w, w + 4, ...: q and k normed (the same lane mapping and sums as before), beta and the decay; and this
     // block's 32 rows of v. Same operations, same order: bit-identical.
-    TLM_SHARED float gq[kWinMax][S], gk[kWinMax][S], gv[kWinMax][32], gbt[kWinMax], geg[kWinMax];
+    GdnStage & st_ = gdn_stage();
+    auto & gq = st_.q; auto & gk = st_.k; auto & gv = st_.v; auto & gbt = st_.bt; auto & geg = st_.eg;
     {
         const int nwg = (int) blockDim.x / TLM_WS;
         for (int c = wk; c < n; c += nwg) {
