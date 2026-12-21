@@ -28,7 +28,7 @@ static std::vector<float> randv(size_t n, unsigned seed, float scale = 1.0f) {
 }
 struct Mat { int type = 0, rows = 0, k = 0; int64_t rb = 0; std::vector<uint8_t> raw; };
 static Mat cut(const fx::Fixture & f, int rows, int k, unsigned seed) {
-    const TypeInfo ti = type_info(f.type);
+    const TypeInfo ti = qtype_info(f.type);
     Mat m;
     m.type = f.type; m.rows = rows; m.k = k; m.rb = (int64_t) k / ti.blk * ti.bytes;
     m.raw.resize((size_t) rows * m.rb);
@@ -47,7 +47,7 @@ static double ref_dot(const Mat & m, int row, const A8g * x, double & mag) {
     double s = 0;
     mag = 0;
     const uint8_t * r = &m.raw[(size_t) row * m.rb];
-    const int blk = type_info(m.type).blk, bytes = type_info(m.type).bytes;
+    const int blk = qtype_info(m.type).blk, bytes = qtype_info(m.type).bytes;
     for (int i = 0; i < m.k; ++i) {
         const double w = deq(m.type, r + (size_t) (i / blk) * bytes, i % blk);
         const double p = w * ((double) x[i / 32].q[i % 32] * x[i / 32].d);
@@ -189,8 +189,8 @@ static bool run_type(const fx::Fixture & f) {
 }
 
 // routed NVFP4 on the tensor cores + the shared expert in Q8_0 by tier P, one launch pair (k_exp_*_tc_mx)
-static bool run_mx(const fx::Fixture & fr, const fx::Fixture & fs) {
-    const int K = 512, F = 256, E = 128, NEXP = 12, TOPK = 4, HC = 2, FB = F / 32;
+static bool run_mx(const fx::Fixture & fr, const fx::Fixture & fs, int K = 512, int F = 256, int E = 128, int NEXP = 12, int TOPK = 4, int NMAXW = kWinMax) {
+    const int HC = 2, FB = F / 32;
     const Mat g = cut(fr, NEXP * F, K, 11), u = cut(fr, NEXP * F, K, 12), d = cut(fr, NEXP * E, F, 13);
     const Mat sg_ = cut(fs, F, K, 14), su_ = cut(fs, F, K, 15), sd_ = cut(fs, E, F, 16);
     std::mt19937 rng(78);
@@ -224,13 +224,18 @@ static bool run_mx(const fx::Fixture & fr, const fx::Fixture & fs) {
         b.sc = scd.data(); b.topk = TOPK; b.nmax = kWinMax; b.sel = sel.data(); b.wsel = wsel.data(); b.sg = sgv.data();
         b.act = o.act.data(); b.yd = yd.data(); b.cnt = cnt.data(); b.n_dev = &n;
         b.X = o.X.data(); b.X_stride = HC * E; b.inj = inj.data(); b.inj_stride = HC; b.HC = HC;
+        std::vector<int> plan(router_plan_ints(TOPK), -9);      // the router's plan, as qwen4exp runs it
+        if (tc) {
+            tlm_emu::launch(tlm_emu::dim(1), tlm_emu::dim(128), 0, [&] { k_expert_plan(sel.data(), TOPK, &n, plan.data()); });
+            a.plan = plan.data(); b.plan = plan.data();
+        }
         if (tc) { if (!wexp_mx_emu<T_NVFP4, T_Q8_0>(a, b)) { std::printf("FAIL: wexp_ok_mx refused\n"); std::exit(1); } }
         else exp_mx_emu<T_NVFP4, T_Q8_0>(a, b, false);
         return o;
     };
-    const Out t16 = run(kWinMax, true), p16 = run(kWinMax, false);
+    const Out t16 = run(NMAXW, true), p16 = run(NMAXW, false);
     long same = 0, total = 0;
-    for (int n = 1; n < kWinMax; ++n) {
+    for (int n = 1; n < NMAXW; ++n) {
         const Out t = run(n, true);
         for (int c = 0; c < n; ++c) {
             total += 1; same += std::memcmp(&t.act[(size_t) c * (TOPK + 1) * FB], &t16.act[(size_t) c * (TOPK + 1) * FB], sizeof(A8g) * (TOPK + 1) * FB) == 0;
@@ -239,7 +244,7 @@ static bool run_mx(const fx::Fixture & fr, const fx::Fixture & fs) {
     }
     long sh_same = 0, sh_total = 0, codes = 0, diff = 0;
     double xe = 0, xm = 0;
-    for (int c = 0; c < kWinMax; ++c) {
+    for (int c = 0; c < NMAXW; ++c) {
         sh_total++;
         sh_same += std::memcmp(&t16.act[((size_t) c * (TOPK + 1) + TOPK) * FB], &p16.act[((size_t) c * (TOPK + 1) + TOPK) * FB], sizeof(A8g) * FB) == 0;
         for (int j = 0; j < TOPK; ++j)
@@ -247,7 +252,7 @@ static bool run_mx(const fx::Fixture & fr, const fx::Fixture & fs) {
                 for (int i = 0; i < 32; ++i) { ++codes; diff += t16.act[((size_t) c * (TOPK + 1) + j) * FB + b].q[i] != p16.act[((size_t) c * (TOPK + 1) + j) * FB + b].q[i]; }
         for (int i = 0; i < HC * E; ++i) { xe = std::max(xe, (double) std::fabs(t16.X[(size_t) c * HC * E + i] - p16.X[(size_t) c * HC * E + i])); xm = std::max(xm, (double) std::fabs(p16.X[(size_t) c * HC * E + i] - X0[(size_t) c * HC * E + i])); }
     }
-    std::printf("mx NVFP4+Q8_0 widths 1..15 vs 16: %ld / %ld token rows bit-identical; shared slot = tier P's bits %ld / %ld; routed codes differing from P %ld / %ld; "
+    std::printf("mx K=%d F=%d E=%d: widths", K, F, E); std::printf(" 1..15 vs 16: %ld / %ld token rows bit-identical; shared slot = tier P's bits %ld / %ld; routed codes differing from P %ld / %ld; "
                 "output vs P worst %.2e of the output's scale\n", same, total, sh_same, sh_total, diff, codes, xe / (xm + 1e-30));
     return same == total && sh_same == sh_total && xe / (xm + 1e-30) < 1e-2;
 }
@@ -262,7 +267,10 @@ int main(int argc, char ** argv) {
     }
     {
         fx::Fixture fr, fs;
-        if (fx::load(dir, "NVFP4", fr) && fx::load(dir, "Q8_0", fs)) ok = run_mx(fr, fs) && ok;
+        if (fx::load(dir, "NVFP4", fr) && fx::load(dir, "Q8_0", fs)) {
+            ok = run_mx(fr, fs) && ok;
+            ok = run_mx(fr, fs, 2048, 512, 2048, 16, 8, 4) && ok;      // Qwen4-35B-A3B's shapes (16 of its 256 experts), W 1..4
+        }
     }
     std::printf(ok ? "wexp_emu: ok\n" : "wexp_emu: FAIL\n");
     return ok ? 0 : 1;
