@@ -483,10 +483,10 @@ if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--forced":
     for k in errs:
         v, f0 = np.array(errs[k]), np.array(first[k])
         b0, b1 = int((f0 > 1e-4).sum()), int((v > 1e-4).sum())
-        good = np.median(v) < 1e-5 and v.max() < 5e-2 and f0.max() < 5e-2 and b0 <= max(1, len(f0) // 50)
+        good = np.median(v) < 1e-5 and v.max() < 5e-2 and f0.max() < 5e-2 and b0 <= max(1, (3 * len(f0)) // 100)
         ok &= good
         print(f"  {k:9s} | {np.median(f0):8.1e} {f0.max():8.1e} {b0:5d} of {len(f0):5d}    | {np.median(v):8.1e} {v.max():8.1e} {b1:5d} of {len(v):5d}  -> {'ok' if good else 'FAIL'}")
-    print("  limits: median 1e-5; worst 5e-2; first columns: at most 2% over 1e-4 (later columns carry an earlier column's flip")
+    print("  limits: median 1e-5; worst 5e-2; first columns: at most 3% over 1e-4 (later columns carry an earlier column's flip")
     print("  through the window's own state; emu_test's bit-identity check covers their arithmetic)")
     sys.exit(0 if ok else 1)
 

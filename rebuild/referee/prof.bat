@@ -46,10 +46,10 @@ set "TIERLM_Q4X_PROF=32"
 
 echo Run 1 of 3: plain steps...
 "%LOGITS%" "%MODEL%" --gen 256 %PROMPT% > "%RES%\plain-out.txt" 2> "%RES%\prof-plain.txt"
-echo Run 1b: plain steps with the tensor-core tier on...
-set "TIERLM_Q4X_TIER_T=1"
-"%LOGITS%" "%MODEL%" --gen 256 %PROMPT% > "%RES%\plain-t-out.txt" 2> "%RES%\prof-plain-t.txt"
-set "TIERLM_Q4X_TIER_T="
+echo Run 1b: plain steps with the tensor cores OFF, for comparison...
+set "TIERLM_Q4X_TC=0"
+"%LOGITS%" "%MODEL%" --gen 256 %PROMPT% > "%RES%\plain-notc-out.txt" 2> "%RES%\prof-plain-notc.txt"
+set "TIERLM_Q4X_TC="
 echo Run 2 of 3: guessing with the MTP block, accept on the card...
 set "TIERLM_Q4X_ACCEPT=1"
 "%LOGITS%" "%MODEL%" --gen-spec 512 %PROMPT% > "%RES%\spec-out.txt" 2> "%RES%\prof-spec.txt"
