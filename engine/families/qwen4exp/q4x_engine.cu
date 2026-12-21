@@ -10,6 +10,7 @@
 #include "q4x_dflash.cuh"
 #include "../../kernels/wgemv_epi.cuh"
 #include "../../kernels/wtc.cuh"
+#include "../../kernels/wexp_tc.cuh"
 #include "../../kernels/hc.cuh"
 #include "../../kernels/router.cuh"
 #include "../../kernels/experts.cuh"
@@ -281,12 +282,13 @@ public:
     // than in a plain step and greedy output could change with guessing (WHY_IT_CIRCLED rule 3). Measured here: P only,
     // windows 2-16 bit-identical to one token at a time (57/57); T from 4, 20/57 (logits up to 1.8e-2 apart).
     int tier_t_min = std::getenv("TIERLM_Q4X_TIER_T") ? std::atoi(std::getenv("TIERLM_Q4X_TIER_T")) : 99;
-    // (wave 8) Q8_0 products on the int8 tensor cores (engine/kernels/wtc.cuh) for every width, plain steps included, so a
-    // token's numbers don't depend on the window: the default on cards with int8 tiles (NVIDIA sm_80+, RDNA3/4).
-    // TIERLM_Q4X_TC=0: tier P (dp4a) as before.
+    // (wave 8) Q8_0 products and the experts on the int8 tensor cores (engine/kernels/wtc.cuh, wexp_tc.cuh) for every
+    // width, plain steps included, so a token's numbers don't depend on the window. OFF by default: measured on the
+    // 5090 (Dec 21) k_wq8_tc made a plain step 7.29 ms against tier P's 5.90. TIERLM_Q4X_TC=1 turns it on (cards with
+    // int8 tiles: NVIDIA sm_80+, RDNA3/4).
     bool tc_on() const {
-        static const bool off = std::getenv("TIERLM_Q4X_TC") && std::getenv("TIERLM_Q4X_TC")[0] == '0';
-        if (off) return false;
+        static const bool on = std::getenv("TIERLM_Q4X_TC") && std::getenv("TIERLM_Q4X_TC")[0] == '1';
+        if (!on) return false;
 #if defined(TLM_HOST_EMU) || defined(TLM_HIP)
         return true;
 #else
@@ -531,8 +533,15 @@ public:
         if (sh_slot) { ep.shg = (const uint8_t *) L.gate_s.data; ep.shu = (const uint8_t *) L.up_s.data; ep.sh_row_bytes = (int64_t) L.gate_s.nb1; ep.sh_sc_g = ep.sh_sc_u = 1.0f; }
         ep.F = F; ep.K = E; ep.topk = NU; ep.nmax = W; ep.sel = rxi >= 0 ? r_selv : sel; ep.x = hq; ep.x_stride = E / 32; ep.act = actq; ep.n_dev = &cur->n;
         const bool tt = W >= tier_t_min;
+        // (wave 8) the experts on the int8 tensor cores, weights streamed (engine/kernels/wexp_tc.cuh), every width
+        ExpDownArgs dshape;
+        std::memset(&dshape, 0, sizeof dshape);
+        dshape.d = (const uint8_t *) L.down.data; dshape.row_bytes = (int64_t) L.down.nb1; dshape.exp_bytes = (int64_t) L.down.nb2; dshape.F = F;
+        if (sh_slot) { dshape.shd = (const uint8_t *) L.down_s.data; dshape.sh_row_bytes = (int64_t) L.down_s.nb1; }
+        const bool xtc = tc_on() && gm.type == L.down.type && wexp_ok(gm.type, ep, dshape);
         switch (gm.type) {
-#define X(T) case T: if (tt) go("k_exp_gate_up_t<" #T ">", k_exp_gate_up_t<T>, dim3(F / 32, W * NU + 1), dim3(128), wgemv_smem(T), ep); \
+#define X(T) case T: if constexpr (XcOk<T>::v) if (xtc) { go("k_exp_gu_tc<" #T ">", k_exp_gu_tc<T>, dim3(F / 32, W * NU + 1), dim3(128), wexp_gu_smem<T>(), ep); break; } \
+                 if (tt) go("k_exp_gate_up_t<" #T ">", k_exp_gate_up_t<T>, dim3(F / 32, W * NU + 1), dim3(128), wgemv_smem(T), ep); \
                  else go("k_exp_gate_up<" #T ">", k_exp_gate_up<T>, dim3(F / 32, W * NU + 1), dim3(256), wgemv_smem(T), ep); break;
             Q4_TYPES(X)
 #undef X
@@ -556,7 +565,8 @@ public:
         else if (ty) { dp.y = ty; dp.y_stride = E; }   // (traced: the block's output stored, then added below)
         else { dp.X = X; dp.X_stride = (int64_t) HC * E; dp.inj = injf; dp.inj_stride = HC; dp.HC = HC; }
         switch (L.down.type) {
-#define X(T) case T: if (tt) go("k_exp_down_t<" #T ">", k_exp_down_t<T>, dim3(E / 32, W * NU + 1), dim3(64), wgemv_smem(T), dp); \
+#define X(T) case T: if constexpr (XcOk<T>::v) if (xtc) { go("k_exp_down_tc<" #T ">", k_exp_down_tc<T>, dim3(E / 32, W * NU + 1), dim3(128), wexp_down_smem<T>(), dp); break; } \
+                 if (tt) go("k_exp_down_t<" #T ">", k_exp_down_t<T>, dim3(E / 32, W * NU + 1), dim3(64), wgemv_smem(T), dp); \
                  else go("k_exp_down<" #T ">", k_exp_down<T>, dim3(E / 32, W * NU + 1), dim3(128), wgemv_smem(T), dp); break;
             Q4_TYPES(X)
 #undef X
