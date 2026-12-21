@@ -44,12 +44,12 @@ set "PROMPT=1 2 3 4 5 6 7 8 9 10"
 set "TIERLM_ENGINE=2"
 set "TIERLM_Q4X_PROF=32"
 call :run plain-default    --gen
-call :run plain-nopdl      --gen "TIERLM_ENGINE_PDL=0"
-call :run dflash-v32k      --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DFL_PROF=2" "TIERLM_Q4X_DRAFT_VOCAB=32768"
-call :run dflash-noplan    --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DFL_PROF=2" "TIERLM_Q4X_DRAFT_VOCAB=32768" "TIERLM_Q4X_PLAN=0"
-call :run dflash-nopdl     --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DFL_PROF=2" "TIERLM_Q4X_DRAFT_VOCAB=32768" "TIERLM_ENGINE_PDL=0"
-call :run dflash-split128  --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DFL_PROF=2" "TIERLM_Q4X_DRAFT_VOCAB=32768" "TIERLM_Q4X_ATT_SPLIT=128"
-call :run dflash-nogdnmid  --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DFL_PROF=2" "TIERLM_Q4X_DRAFT_VOCAB=32768" "TIERLM_Q4X_GDN_MID=0"
+call :run plain-tc2        --gen "TIERLM_Q4X_TC=1"
+call :run plain-noplan     --gen "TIERLM_Q4X_PLAN=0"
+call :run dflash-default   --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DFL_PROF=3"
+call :run dflash-tc2       --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DFL_PROF=3" "TIERLM_Q4X_TC=1"
+call :run dflash-nopdl     --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DFL_PROF=3" "TIERLM_ENGINE_PDL=0"
+call :run dflash-split128  --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DFL_PROF=3" "TIERLM_Q4X_ATT_SPLIT=128"
 echo.
 echo Done. The tables are in %RES%
 echo The preview in %OUT% has the new build too.
