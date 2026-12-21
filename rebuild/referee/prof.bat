@@ -46,15 +46,16 @@ set "TIERLM_Q4X_PROF=32"
 
 echo Run 1 of 3: plain steps...
 "%LOGITS%" "%MODEL%" --gen 256 %PROMPT% > "%RES%\plain-out.txt" 2> "%RES%\prof-plain.txt"
-echo Run 1b: plain steps with the tensor cores OFF, for comparison...
-set "TIERLM_Q4X_TC=0"
-"%LOGITS%" "%MODEL%" --gen 256 %PROMPT% > "%RES%\plain-notc-out.txt" 2> "%RES%\prof-plain-notc.txt"
+echo Run 1b: plain steps with the tensor cores ON, for comparison...
+set "TIERLM_Q4X_TC=1"
+"%LOGITS%" "%MODEL%" --gen 256 %PROMPT% > "%RES%\plain-tc-out.txt" 2> "%RES%\prof-plain-tc.txt"
 set "TIERLM_Q4X_TC="
 echo Run 2 of 3: guessing with the MTP block, accept on the card...
 set "TIERLM_Q4X_ACCEPT=1"
+set "TIERLM_DFLASH=0"
 "%LOGITS%" "%MODEL%" --gen-spec 512 %PROMPT% > "%RES%\spec-out.txt" 2> "%RES%\prof-spec.txt"
 echo Run 3 of 3: guessing with the DFlash 2 drafter...
-set "TIERLM_DFLASH=%DFL%"
+set "TIERLM_DFLASH="
 set "TIERLM_Q4X_DFL_PROF=1"
 "%LOGITS%" "%MODEL%" --gen-spec 512 %PROMPT% > "%RES%\dflash-out.txt" 2> "%RES%\prof-dflash.txt"
 
