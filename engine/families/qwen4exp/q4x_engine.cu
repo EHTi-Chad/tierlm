@@ -1396,12 +1396,15 @@ public:
             dfl_conv_go(bx, bca, F.abase, 0, bx2, bx2q);
             if (!products({{L.wq, wseg(L.wq, WE_STORE, bq, QD)}, {L.wk, wseg(L.wk, WE_STORE, bk, KD)}, {L.wv, wseg(L.wv, WE_STORE, bv, KD)}},
                           bx2q, E / 32, E, B, "drafter qkv")) return false;
+            // (the split attention rotates q and the block's k itself: one launch fewer a layer; TIERLM_Q4X_DFL_FUSE=0: apart)
+            const bool rope_in = dfl_attn_split && dfl_fuse && d.head_dim * B * 4 <= DFL_AP_HALVES * 2;
             DflRopeP rp{bq, d.n_head, bk, d.n_kv, F.q_norm, F.k_norm, d.head_dim, d.eps, d.rope_theta, sb, nullptr, nullptr, nullptr, nullptr, d.window};
-            go("k_dfl_rope", k_dfl_rope, dim3(d.n_head + d.n_kv, B), dim3(32), 0, rp);
+            if (!rope_in) go("k_dfl_rope", k_dfl_rope, dim3(d.n_head + d.n_kv, B), dim3(32), 0, rp);
             const bool oq = dfl_fuse && d.head_dim % 32 == 0;    // (the attention's output in 8 bits from the attention itself)
             if (dfl_attn_split) {
                 DflAttnPart ap{bq, bk, bv, rk[l], rv[l], ring_pos, d.window, d.window, d.n_head, d.n_kv, d.head_dim, datt_gb, datt_rows, datt_npc,
-                               1.0f / std::sqrt((float) d.head_dim), datt_m, datt_l, datt_acc, sb};
+                               1.0f / std::sqrt((float) d.head_dim), datt_m, datt_l, datt_acc, sb,
+                               rope_in ? F.q_norm : nullptr, rope_in ? F.k_norm : nullptr, d.eps, d.rope_theta};
                 go("k_dfl_attn_part", k_dfl_attn_part, dim3(d.n_kv, datt_npc, d.n_head / d.n_kv / datt_gb), dim3(256), 0, ap);
                 DflAttnMerge mp{datt_m, datt_l, datt_acc, d.n_head, d.head_dim, datt_npc, bo, oq ? boq : nullptr, sb};
                 go("k_dfl_attn_merge", k_dfl_attn_merge, dim3(d.n_head, B), dim3(128), 0, mp);

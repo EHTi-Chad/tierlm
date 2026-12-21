@@ -321,7 +321,27 @@ struct DflAttnPart {
     float scale;
     float * pm, * pl, * pacc;       // [query (t NH + h)][npc], [..][npc], [..][npc][D]
     const Step * st;
+    const float * qn, * kn;         // (set) q and the block's k are raw: their heads' norm and rotation done here, as
+    float eps, theta;               //  k_dfl_rope does them (the same lanes, sums and products: the same numbers)
 };
+// k_dfl_rope's norm and rotation of one head row x [D] at position pos into out [D], by one warp (all 32 lanes)
+static __device__ __forceinline__ void dfl_rope_row(const float * x, const float * w, int D, float eps, float theta, int pos, float * out) {
+    const int lane = threadIdx.x % 32;
+    float ss = 0.0f;
+    for (int i = lane; i < D; i += 32) ss += x[i] * x[i];
+    ss = tlm_warp_sum(ss);
+    const float rs = k_rsqrt(ss / D + eps);
+    const int half = D / 2;
+    const float ts = k_pow(theta, -2.0f / (float) D);
+    for (int i = lane; i < half; i += 32) {
+        float th = (float) pos;
+        for (int j = 0; j < i; ++j) th *= ts;
+        const float cs = k_cos(th), sn = k_sin(th);
+        const float x1 = x[i] * rs * w[i], x2 = x[i + half] * rs * w[i + half];
+        const float o1 = x1 * cs - x2 * sn, o2 = x2 * cs + x1 * sn;
+        out[i] = o1; out[i + half] = o2;
+    }
+}
 __global__ void __launch_bounds__(256) k_dfl_attn_part(const DflAttnPart p) {
     tlm_pdl_wait();
     tlm_pdl_trigger();
@@ -337,10 +357,20 @@ __global__ void __launch_bounds__(256) k_dfl_attn_part(const DflAttnPart p) {
     const int r0 = own ? 0 : pc * p.rows;
     const int nr = own ? n : (p.R - r0 < p.rows ? p.R - r0 : p.rows);
     const int p0 = p.st->pos0;
-    for (int i = threadIdx.x; i < nq * D; i += blockDim.x) {
-        const int q = i / D, d = i - q * D, gh = q / n, t = q - gh * n;
-        qs[i] = p.q[((int64_t) t * p.NH + h0 + gh) * D + d];
-    }
+    if (p.qn) {                                            // (a warp a query: k_dfl_rope's norm and rotation)
+        for (int q = (int) threadIdx.x / WS; q < nq; q += (int) blockDim.x / WS) {
+            const int gh = q / n, t = q - gh * n;
+            dfl_rope_row(p.q + ((int64_t) t * p.NH + h0 + gh) * D, p.qn, D, p.eps, p.theta, p.st->pos[t], qs + q * D);
+        }
+    } else
+        for (int i = threadIdx.x; i < nq * D; i += blockDim.x) {
+            const int q = i / D, d = i - q * D, gh = q / n, t = q - gh * n;
+            qs[i] = p.q[((int64_t) t * p.NH + h0 + gh) * D + d];
+        }
+    float * kown = (float *) tile32;                       // (the block's own piece: its rotated keys, [n][D] floats)
+    if (own && p.kn)
+        for (int r = (int) threadIdx.x / WS; r < nr; r += (int) blockDim.x / WS)
+            dfl_rope_row(p.kb + (int64_t) r * KD + (int64_t) kv * D, p.kn, D, p.eps, p.theta, p.st->pos[r], kown + r * D);
     for (int r = threadIdx.x; r < nr; r += blockDim.x) {
         int rp = -1;
         if (!own) { rp = p.ring_pos[r0 + r]; if (!(rp >= 0 && rp < p0)) rp = -1; }
@@ -363,7 +393,7 @@ __global__ void __launch_bounds__(256) k_dfl_attn_part(const DflAttnPart p) {
         if (ok) {
             float a = 0.0f;
             const float * qv = qs + q * D;
-            if (own) { const float * kr = p.kb + (int64_t) r * KD + (int64_t) kv * D; for (int k = 0; k < D; ++k) a += qv[k] * kr[k]; }
+            if (own) { const float * kr = p.kn ? kown + r * D : p.kb + (int64_t) r * KD + (int64_t) kv * D; for (int k = 0; k < D; ++k) a += qv[k] * kr[k]; }
             else { const uint16_t * kr = tile + r * RS; for (int k = 0; k < D; ++k) a += qv[k] * h2f_d(kr[k]); }
             d = a * p.scale;
         }
