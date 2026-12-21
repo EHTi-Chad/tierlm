@@ -284,8 +284,9 @@ public:
     // windows 2-16 bit-identical to one token at a time (57/57); T from 4, 20/57 (logits up to 1.8e-2 apart).
     int tier_t_min = std::getenv("TIERLM_Q4X_TIER_T") ? std::atoi(std::getenv("TIERLM_Q4X_TIER_T")) : 99;
     // the DFlash drafter's products on tier T (int8 tiles) at every width, so its context rows come out the same however
-    // many a guess folds in (TIERLM_Q4X_DFL_TIER_T=0: tier P, as before); prod_t is set while the drafter records
-    const bool dfl_tier_t = !(std::getenv("TIERLM_Q4X_DFL_TIER_T") && std::getenv("TIERLM_Q4X_DFL_TIER_T")[0] == '0');
+    // many a guess folds in; off by default (TIERLM_Q4X_DFL_TIER_T=1 turns it on): on an RTX 5090 (Dec 21) the drafter
+    // on tier T made an illegal memory access; prod_t is set while the drafter records
+    const bool dfl_tier_t = std::getenv("TIERLM_Q4X_DFL_TIER_T") && std::getenv("TIERLM_Q4X_DFL_TIER_T")[0] == '1';
     bool prod_t = false;
     static WSeg wseg(const Mat & w, int epi, float * out, int ostride, float scale = 1.0f, int64_t row0 = 0, int rows = -1) {
         WSeg s;
