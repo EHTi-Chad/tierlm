@@ -151,6 +151,11 @@ static __device__ __forceinline__ void exp_gu_body(const ExpGuArgs & p, int e, i
     for (int c = 0; c < kWinMax; ++c) coff[c] = c < m ? tl[c] * p.x_stride : 0;
     const int lane = tlm_lane(), wid = (int) threadIdx.x / TLM_WS, nw = (int) blockDim.x / TLM_WS;
     const int f0 = (int) blockIdx.x * 32;
+    for (int i = 0; i < 32 / nw; ++i) {                         // all the warp's rows into L1 at once (no arithmetic)
+        const int f = f0 + wid * (32 / nw) + i;
+        wl_prefetch<T, TLM_WS>(gw + (int64_t) f * grb, 0, p.K / 32, lane);
+        wl_prefetch<T, TLM_WS>(uw + (int64_t) f * urb, 0, p.K / 32, lane);
+    }
     for (int i = 0; i < 32 / nw; ++i) {
         const int fl = wid * (32 / nw) + i, f = f0 + fl;
         float gv, uv;
@@ -232,6 +237,8 @@ static __device__ __forceinline__ void exp_down_body(const ExpDownArgs & p, int 
 #pragma unroll
     for (int c = 0; c < kWinMax; ++c) coff[c] = c < m ? (tl[c] * (p.topk + 1) + jl[c]) * fb : 0;
     const int half = lane / 16, sub = lane % 16;
+    for (int r = 0; r < 32 / nw / 2; ++r)                       // all the warp's rows into L1 at once (no arithmetic)
+        wl_prefetch<T, 16>(dw + (int64_t) (r0 + wid * (32 / nw) + 2 * r + half) * rb_, 0, units, sub);
     // rows of warp wid: r0 + 8 wid + 0..7; a pass takes 4 (half h: rows + h and + h + 2), each row's sums as one at a time
     for (int i = 0; i < 32 / nw / 4; ++i) {
         const int ra = r0 + wid * (32 / nw) + 4 * i + half, rb = ra + 2;
