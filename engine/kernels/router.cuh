@@ -42,11 +42,11 @@ struct RouterArgs {
 constexpr int kPlanInts = 2 + 2 * kWinMax;
 static inline size_t router_plan_ints(int topk) { return 1 + (size_t) kWinMax * topk * kPlanInts; }
 
-// one row (warp) for every token: float weights x float input. Lane l takes numbers l, l + 32, ... in order; 16 of them
+// one row (warp) for every token: float weights x float input. Lane l takes numbers l, l + 32, ... in order; 32 of them
 // a step with their weight loads issued together, and the token columns in branch-free groups (kcommon.cuh's layout):
 // column c's sum is the same fma chain as one number at a time, so results are unchanged, but a row no longer waits for
 // k / 32 dependent rounds of loads.
-constexpr int kRtStep = 16;                         // numbers a lane takes a step (loads issued together)
+constexpr int kRtStep = 32;                         // numbers a lane takes a step (loads issued together)
 template <int C0, int C1>
 static __device__ __forceinline__ void router_cols_f(const RouterArgs & p, const float * w, int i0, int nv, int n, float * acc) {
 #pragma unroll
@@ -178,7 +178,7 @@ __global__ void __launch_bounds__(128) k_expert_plan(const int * sel, int topk, 
 
 // Block: 4 warps, a row a warp (grid-stride over ne + 1 rows); any grid size. The last block picks for every token.
 template <int T>
-__global__ void __launch_bounds__(128) k_router(const RouterArgs p) {
+__global__ void TLM_LB1(128) k_router(const RouterArgs p) {
     TLM_DYN_SMEM(uint32_t, smem);
     TLM_SHARED int last;
     const Tabs t = tabs_setup<T>(smem);
