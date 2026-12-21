@@ -1210,8 +1210,12 @@ public:
         go("k_gather_rows", k_gather_rows, dim3((unsigned) ((added + 3) / 4)), dim3(128), 0, (const uint8_t *) m.head.data, (int64_t) m.head.nb1,
            (const int32_t *) sh_ids, first, added, sh_head);
         cur = keep;
-        std::string e2;
-        if (!r_sync(stream, e2)) { err = e2; return 1; }
+        // (no sync: the next guess's graph follows on the stream, and both copies' sources are pageable host memory, which
+        //  the runtime has copied out by the time cudaMemcpyAsync returns; a sync here made every guess that added a
+        //  conversation token wait for the card, and launch its graph only after)
+#if !defined(TLM_HOST_EMU)
+        if (cudaGetLastError() != cudaSuccess) { err = "the draft vocabulary's update failed"; return 1; }
+#endif
         return 0;
     }
     void short_stats(long & in, long & same, long & out) const override { in = st_in; same = st_same; out = st_out; }
