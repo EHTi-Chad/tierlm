@@ -48,6 +48,7 @@ def vec(name):
 
 H, NT, D, NH, KV, R, B, TAPS, GS = 256, 3, 64, 4, 2, 32, 8, 2, 16
 G = H // GS
+if "l0.k_ring" in T: R = int(T["l0.k_ring"][1][1])     # (the window the dump was made with: dfl_test's DFL_TEST_R)
 eps, theta = 1e-6, 10000.0
 
 
@@ -75,7 +76,7 @@ def conv(h, delta, base):  # h [B, H]; delta [B, TAPS, G]; base [TAPS, H]
     return out.reshape(B, H)
 
 
-N = 20
+N = T["taps"][0].size // (NT * H)                    # (dfl_test's context rows: 20, or DFL_TEST_N)
 taps = T["taps"][0].reshape(N, NT * H)
 ctx = rms(A(taps) @ mat("fc").T, vec("hidden_norm"))
 emb = T["emb"][0].reshape(B, H)

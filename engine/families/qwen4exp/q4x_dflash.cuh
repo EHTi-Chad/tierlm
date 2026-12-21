@@ -301,6 +301,136 @@ __global__ void __launch_bounds__(128) k_dfl_attn(const DflAttnP p) {
     }
 }
 
+// The block's attention split over the ring (TIERLM_Q4X_DFL_ATTN=1: k_dfl_attn above). k_dfl_attn_part: a block a
+// (KV head, piece of DFL_AP_ROWS ring rows, group of gb query heads): the piece's keys and values are read once into
+// shared memory and serve all gb x n queries (the query heads sharing that KV head, every block column); per query
+// the piece's softmax max, sum and weighted values go to part (piece npc - 1: the block's own columns, causal).
+// k_dfl_attn_merge: a block a (query head, column) adds the pieces up in order (max first, then each piece scaled).
+// The sums are not k_dfl_attn's order (checked against tests/dflash_ref.py's double reference instead); they don't
+// depend on how many context rows a guess folds in. (k_dfl_attn re-read its KV head's whole ring for each query head
+// and column, a warp a row: on an RTX 5090 at window 2048 its 5 layers were most of the drafter's forward time.)
+constexpr int DFL_AP_HALVES = 8192;                        // f16 numbers of the staged piece (rows x (D + 2))
+constexpr int DFL_AP_QF = 4096;                            // query floats (gb x n x D)
+constexpr int DFL_AP_SC = 2048;                            // scores (gb x n x rows)
+struct DflAttnPart {
+    const float * q;                // [t][NH D] (normed, rotated)
+    const float * kb, * vb;         // [t][KV D] the block's own
+    const uint16_t * rk, * rv;      // [R][KV D] f16
+    const int * ring_pos;
+    int R, window, NH, KV, D, gb, rows, npc;   // rows: ring rows a piece; npc: pieces (ring pieces + 1 for the block)
+    float scale;
+    float * pm, * pl, * pacc;       // [query (t NH + h)][npc], [..][npc], [..][npc][D]
+    const Step * st;
+};
+__global__ void __launch_bounds__(256) k_dfl_attn_part(const DflAttnPart p) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    TLM_SHARED uint32_t tile32[DFL_AP_HALVES / 2];
+    TLM_SHARED float qs[DFL_AP_QF];
+    TLM_SHARED float sc[DFL_AP_SC];
+    TLM_SHARED int seen[256];
+    const uint16_t * tile = (const uint16_t *) tile32;
+    const int kv = blockIdx.x, pc = blockIdx.y, n = step_n(p.st), D = p.D, KD = p.KV * D, G = p.NH / p.KV;
+    const int h0 = kv * G + (int) blockIdx.z * p.gb, nq = p.gb * n;
+    const int RS = D + 2, RS32 = RS / 2;                   // (a row's f16 numbers padded by one word: no bank conflicts)
+    const bool own = pc == p.npc - 1;                      // the block's own columns
+    const int r0 = own ? 0 : pc * p.rows;
+    const int nr = own ? n : (p.R - r0 < p.rows ? p.R - r0 : p.rows);
+    const int p0 = p.st->pos0;
+    for (int i = threadIdx.x; i < nq * D; i += blockDim.x) {
+        const int q = i / D, d = i - q * D, gh = q / n, t = q - gh * n;
+        qs[i] = p.q[((int64_t) t * p.NH + h0 + gh) * D + d];
+    }
+    for (int r = threadIdx.x; r < nr; r += blockDim.x) {
+        int rp = -1;
+        if (!own) { rp = p.ring_pos[r0 + r]; if (!(rp >= 0 && rp < p0)) rp = -1; }
+        seen[r] = own ? 1 : rp >= 0 ? rp + 1 : 0;           // (ring: the row's position + 1, 0 not seen)
+    }
+    __syncthreads();
+    // the keys: the ring's f16 rows into the tile (rows not seen: not read); the block's own are read where they are
+    if (!own)
+        for (int w = threadIdx.x; w < nr * (D / 2); w += blockDim.x) {
+            const int r = w / (D / 2), j = w - r * (D / 2);
+            if (seen[r]) tile32[r * RS32 + j] = ((const uint32_t *) (p.rk + (int64_t) (r0 + r) * KD + (int64_t) kv * D))[j];
+        }
+    __syncthreads();
+    for (int i = threadIdx.x; i < nq * nr; i += blockDim.x) {
+        const int q = i / nr, r = i - q * nr, t = q % n;
+        bool ok = seen[r] != 0;
+        if (ok && !own) ok = p0 + t - (seen[r] - 1) < p.window;
+        if (ok && own) ok = r <= t;
+        float d = -INFINITY;
+        if (ok) {
+            float a = 0.0f;
+            const float * qv = qs + q * D;
+            if (own) { const float * kr = p.kb + (int64_t) r * KD + (int64_t) kv * D; for (int k = 0; k < D; ++k) a += qv[k] * kr[k]; }
+            else { const uint16_t * kr = tile + r * RS; for (int k = 0; k < D; ++k) a += qv[k] * h2f_d(kr[k]); }
+            d = a * p.scale;
+        }
+        sc[i] = d;
+    }
+    __syncthreads();
+    // per query: the piece's max and sum, a warp a query; the scores become weights
+    const int lane = threadIdx.x % WS, wid = threadIdx.x / WS, nw = blockDim.x / WS;
+    for (int q = wid; q < nq; q += nw) {
+        float mx = -INFINITY;
+        for (int r = lane; r < nr; r += 32) mx = k_fmax(mx, sc[q * nr + r]);
+        mx = tlm_warp_max<32>(mx);
+        float sum = 0.0f;
+        for (int r = lane; r < nr; r += 32) { const float v = sc[q * nr + r]; const float e = v == -INFINITY ? 0.0f : k_exp(v - mx); sc[q * nr + r] = e; sum += e; }
+        sum = tlm_warp_sum(sum);
+        if (lane == 0) {
+            const int gh = q / n, t = q - gh * n;
+            const int64_t qi = (int64_t) t * p.NH + h0 + gh;
+            p.pm[qi * p.npc + pc] = mx; p.pl[qi * p.npc + pc] = sum;
+        }
+    }
+    __syncthreads();                                       // (the keys read: the tile takes the values)
+    if (!own)
+        for (int w = threadIdx.x; w < nr * (D / 2); w += blockDim.x) {
+            const int r = w / (D / 2), j = w - r * (D / 2);
+            if (seen[r]) tile32[r * RS32 + j] = ((const uint32_t *) (p.rv + (int64_t) (r0 + r) * KD + (int64_t) kv * D))[j];
+        }
+    __syncthreads();
+    for (int i = threadIdx.x; i < nq * D; i += blockDim.x) {
+        const int q = i / D, d = i - q * D, gh = q / n, t = q - gh * n;
+        float a = 0.0f;
+        for (int r = 0; r < nr; ++r) {
+            const float e = sc[q * nr + r];
+            if (e == 0.0f) continue;
+            a += e * (own ? p.vb[(int64_t) r * KD + (int64_t) kv * D + d] : h2f_d(tile[r * RS + d]));
+        }
+        p.pacc[(((int64_t) t * p.NH + h0 + gh) * p.npc + pc) * D + d] = a;
+    }
+}
+struct DflAttnMerge {
+    const float * pm, * pl, * pacc;
+    int NH, D, npc;
+    float * o;                      // [t][NH D]
+    A8g * oq;                       // (or null) o in 8-bit blocks [t][NH D / 32] (D % 32 == 0)
+    const Step * st;
+};
+__global__ void __launch_bounds__(128) k_dfl_attn_merge(const DflAttnMerge p) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int h = blockIdx.x, t = blockIdx.y;
+    if (t >= step_n(p.st)) return;
+    const int64_t qi = (int64_t) t * p.NH + h;
+    const float * pm = p.pm + qi * p.npc, * pl = p.pl + qi * p.npc;
+    float M = -INFINITY;
+    for (int c = 0; c < p.npc; ++c) M = k_fmax(M, pm[c]);
+    float l = 0.0f;
+    for (int c = 0; c < p.npc; ++c) if (pm[c] != -INFINITY) l += pl[c] * k_exp(pm[c] - M);
+    const float inv = 1.0f / l;
+    for (int d = threadIdx.x; d < p.D; d += blockDim.x) {
+        float a = 0.0f;
+        for (int c = 0; c < p.npc; ++c) if (pm[c] != -INFINITY) a += p.pacc[(qi * p.npc + c) * p.D + d] * k_exp(pm[c] - M);
+        const float o = a * inv;
+        p.o[qi * p.D + d] = o;
+        if (p.oq) a8_put(p.oq + qi * (p.D / 32) + d / 32, o);
+    }
+}
+
 // The best K of a mask place's logits (column blockIdx.x): rows < n (*n_dev if set, else n_fix), ids through map (the
 // shortlist) or the row numbers. Highest first; equal logits: the lower id first. In two kernels: k_dfl_top_part, a
 // block a column and piece of DFL_TOP_PIECE rows, keeps its piece's best K (value, id) in part; k_dfl_top_merge, a

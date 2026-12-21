@@ -196,6 +196,10 @@ public:
     float * dlog = nullptr, * dval = nullptr, * dproj = nullptr, * dsure = nullptr, * dqp = nullptr;
     int32_t * dids = nullptr, * dtoks = nullptr;
     float * dtpv = nullptr; int32_t * dtpi = nullptr; int dtop_pieces = 1;   // (k_dfl_top_part's lists)
+    // the attention split over the ring (k_dfl_attn_part / _merge; TIERLM_Q4X_DFL_ATTN=1: k_dfl_attn, one block a query)
+    const bool dfl_attn_split = !(std::getenv("TIERLM_Q4X_DFL_ATTN") && std::getenv("TIERLM_Q4X_DFL_ATTN")[0] == '1');
+    float * datt_m = nullptr, * datt_l = nullptr, * datt_acc = nullptr;
+    int datt_gb = 1, datt_rows = 1, datt_npc = 1;
     float * h_dtaps = nullptr, * h_dout = nullptr;
     const uint16_t * d_pred = nullptr, * d_succ = nullptr;
     struct DflF { const float * in_norm, * post_norm, * q_norm, * k_norm, * abase, * mbase; };
@@ -1328,9 +1332,17 @@ public:
             DflRopeP rp{bq, d.n_head, bk, d.n_kv, F.q_norm, F.k_norm, d.head_dim, d.eps, d.rope_theta, sb, nullptr, nullptr, nullptr, nullptr, d.window};
             go("k_dfl_rope", k_dfl_rope, dim3(d.n_head + d.n_kv, B), dim3(32), 0, rp);
             const bool oq = dfl_fuse && d.head_dim % 32 == 0;    // (the attention's output in 8 bits from the attention itself)
+            if (dfl_attn_split) {
+                DflAttnPart ap{bq, bk, bv, rk[l], rv[l], ring_pos, d.window, d.window, d.n_head, d.n_kv, d.head_dim, datt_gb, datt_rows, datt_npc,
+                               1.0f / std::sqrt((float) d.head_dim), datt_m, datt_l, datt_acc, sb};
+                go("k_dfl_attn_part", k_dfl_attn_part, dim3(d.n_kv, datt_npc, d.n_head / d.n_kv / datt_gb), dim3(256), 0, ap);
+                DflAttnMerge mp{datt_m, datt_l, datt_acc, d.n_head, d.head_dim, datt_npc, bo, oq ? boq : nullptr, sb};
+                go("k_dfl_attn_merge", k_dfl_attn_merge, dim3(d.n_head, B), dim3(128), 0, mp);
+            } else {
             DflAttnP ap{bq, bk, bv, rk[l], rv[l], ring_pos, d.window, d.window, d.n_head, d.n_kv, d.head_dim, 1.0f / std::sqrt((float) d.head_dim), bo, sb,
                         oq ? boq : nullptr};
             go("k_dfl_attn", k_dfl_attn, dim3(d.n_head, B), dim3(128), (size_t) (d.window + WMAX) * 4, ap);
+            }
             if (!oq) go("k_quant", k_quant, dim3(qblocks(B, QD)), dim3(128), 0, (const float *) bo, QD, QD, boq, QD / 32, sb);
             if (!products({{L.wo, wseg(L.wo, WE_STORE, btmp, E)}}, boq, QD / 32, QD, B, "drafter o")) return false;
             dfl_conv_norm_go(btmp, bca, F.abase, bx2, bres, F.post_norm, bx, bxq);
@@ -2105,6 +2117,15 @@ public:
             TAKE(bxq, A8g, (size_t) B * E / 32); TAKE(bx2q, A8g, (size_t) B * E / 32); TAKE(boq, A8g, (size_t) B * QD / 32); TAKE(bmq, A8g, (size_t) B * d.ffn / 32);
             TAKE(dlog, float, (size_t) S1 * std::max(vstride, sh_cap)); TAKE(dids, int32_t, (size_t) S1 * d.sel_k); TAKE(dval, float, (size_t) S1 * d.sel_k);
             dtop_pieces = (std::max(m.n_vocab, sh_cap) + DFL_TOP_PIECE - 1) / DFL_TOP_PIECE;
+            {   // the split attention's sizes: query heads a block (a divisor of the group), ring rows a piece, pieces
+                const int G = d.n_head / d.n_kv, D = d.head_dim;
+                datt_gb = G;
+                while (datt_gb > 1 && (G % datt_gb || datt_gb * B * D > DFL_AP_QF)) --datt_gb;
+                datt_rows = std::min({256, DFL_AP_HALVES / (D + 2), DFL_AP_SC / (datt_gb * B)});
+                datt_npc = (d.window + datt_rows - 1) / datt_rows + 1;
+            }
+            TAKE(datt_m, float, (size_t) d.n_head * B * datt_npc); TAKE(datt_l, float, (size_t) d.n_head * B * datt_npc);
+            TAKE(datt_acc, float, (size_t) d.n_head * B * datt_npc * d.head_dim);
             TAKE(dtpv, float, (size_t) S1 * dtop_pieces * d.sel_k); TAKE(dtpi, int32_t, (size_t) S1 * dtop_pieces * d.sel_k);
             TAKE(dproj, float, (size_t) S1 * d.sel_rank); TAKE(dtoks, int32_t, WMAX); TAKE(dsure, float, WMAX); TAKE(dqp, float, (size_t) S1 * d.sel_k);
         }
