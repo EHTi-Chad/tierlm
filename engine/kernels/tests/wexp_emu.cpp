@@ -7,6 +7,7 @@
 //
 //     wexp_emu FIXTURE_DIR
 #define TLM_HOST_EMU 1
+#define TLM_XC_POISON 1          // the warps' tiles start as garbage, as on a card (the emulator's static shared arrays start at 0)
 #include "../glue.h"
 #include "../wexp_tc.cuh"
 #include "fixtures.h"
