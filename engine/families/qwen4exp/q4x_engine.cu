@@ -60,7 +60,13 @@ static bool r_sync(rstream_t, std::string &) { return true; }
 #else
 typedef cudaStream_t rstream_t;
 enum CopyKind { H2D, D2H, D2D };
-static bool r_alloc(void ** p, size_t n) { if (cudaMalloc(p, n < 16 ? 16 : n) != cudaSuccess) { (void) cudaGetLastError(); return false; } return cudaMemset(*p, 0, n < 16 ? 16 : n) == cudaSuccess; }
+// (the zeroing runs on the legacy default stream, which the engine's non-blocking streams don't wait for: without the
+// synchronize, a copy queued on the engine's stream right after (the commit table, the drafter's ring positions, the RAM
+// experts' homes) could land first and be zeroed after it: the 5090's null-pointer read in k_gdn_commit_all, Dec 21)
+static bool r_alloc(void ** p, size_t n) {
+    if (cudaMalloc(p, n < 16 ? 16 : n) != cudaSuccess) { (void) cudaGetLastError(); return false; }
+    return cudaMemset(*p, 0, n < 16 ? 16 : n) == cudaSuccess && cudaDeviceSynchronize() == cudaSuccess;
+}
 static void r_free(void * p) { cudaFree(p); }
 static bool r_alloc_host(void ** p, size_t n) { if (cudaMallocHost(p, n < 16 ? 16 : n) != cudaSuccess) { (void) cudaGetLastError(); return false; } std::memset(*p, 0, n); return true; }
 static void r_free_host(void * p) { cudaFreeHost(p); }
