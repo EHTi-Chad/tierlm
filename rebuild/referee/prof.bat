@@ -47,9 +47,10 @@ set "TIERLM_TEXT=%REF%\human.txt"
 set "TIERLM_TEXT_SPECIAL=1"
 set "TIERLM_TIMING=1"
 set "PROMPT=1"
-call :run human-v32k       --gen-spec "TIERLM_Q4X_ACCEPT=1"
-call :run human-vfull      --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DRAFT_VOCAB=0"
-call :run human-vfull-tc   --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DRAFT_VOCAB=0" "TIERLM_Q4X_TC=1"
+call :run human-engine     --gen-spec "TIERLM_Q4X_ACCEPT=1"
+call :run human-dflggml    --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DFLASH=0"
+call :run human-noaccept   --gen-spec
+call :run human-plain      --gen
 echo.
 echo Done. The tables are in %RES%
 echo The preview in %OUT% has the new build too.
