@@ -218,8 +218,8 @@ static __device__ __forceinline__ void wl_prefetch(const uint8_t * row, int u0, 
 template <int T, int GW, bool FLOAT = IsFloat<T>::v> struct WLane;
 template <int T, int GW> struct WLane<T, GW, false> {
     static __device__ __forceinline__ void run(const uint8_t * row, int u0, int u1, int sub, int n, const A8g * x, const int * coff,
-                                               const Tabs & t, float * acc) {
-        wl_prefetch<T, GW>(row, u0, u1, sub);
+                                               const Tabs & t, float * acc, bool pf = false) {
+        if (pf) wl_prefetch<T, GW>(row, u0, u1, sub);
         for (int u = u0 + sub; u < u1; u += GW) {
             const uint8_t * blk = row + (size_t) (u / W<T>::UPB) * W<T>::BYTES;
             const Dq w0 = W<T>::dq(blk, u % W<T>::UPB, 0, t);
@@ -231,7 +231,7 @@ template <int T, int GW> struct WLane<T, GW, false> {
 };
 template <int T, int GW> struct WLane<T, GW, true> {
     static __device__ __forceinline__ void run(const uint8_t * row, int u0, int u1, int sub, int n, const A8g * x, const int * coff,
-                                               const Tabs &, float * acc) {
+                                               const Tabs &, float * acc, bool = false) {
         for (int u = u0 + sub; u < u1; u += GW) {
             float w[32];
 #pragma unroll
@@ -273,9 +273,8 @@ static __device__ __forceinline__ void wred_cols2(float * acc_a, float * acc_b) 
 template <int T, int GW, bool FLOAT = IsFloat<T>::v> struct WLane2;
 template <int T, int GW> struct WLane2<T, GW, false> {
     static __device__ __forceinline__ void run(const uint8_t * ra, const uint8_t * rb, int u0, int u1, int sub, int n, const A8g * x,
-                                               const int * coff, const Tabs & t, float * acc_a, float * acc_b) {
-        wl_prefetch<T, GW>(ra, u0, u1, sub);
-        wl_prefetch<T, GW>(rb, u0, u1, sub);
+                                               const int * coff, const Tabs & t, float * acc_a, float * acc_b, bool pf = false) {
+        if (pf) { wl_prefetch<T, GW>(ra, u0, u1, sub); wl_prefetch<T, GW>(rb, u0, u1, sub); }
         for (int u = u0 + sub; u < u1; u += GW) {
             const size_t bo = (size_t) (u / W<T>::UPB) * W<T>::BYTES;
             const Dq a0 = W<T>::dq(ra + bo, u % W<T>::UPB, 0, t);
@@ -289,7 +288,7 @@ template <int T, int GW> struct WLane2<T, GW, false> {
 };
 template <int T, int GW> struct WLane2<T, GW, true> {
     static __device__ __forceinline__ void run(const uint8_t * ra, const uint8_t * rb, int u0, int u1, int sub, int n, const A8g * x,
-                                               const int * coff, const Tabs & t, float * acc_a, float * acc_b) {
+                                               const int * coff, const Tabs & t, float * acc_a, float * acc_b, bool = false) {
         WLane<T, GW>::run(ra, u0, u1, sub, n, x, coff, t, acc_a);
         WLane<T, GW>::run(rb, u0, u1, sub, n, x, coff, t, acc_b);
     }

@@ -286,6 +286,13 @@ public:
     // width, plain steps included, so a token's numbers don't depend on the window. OFF by default: measured on the
     // 5090 (Dec 21) k_wq8_tc made a plain step 7.29 ms against tier P's 5.90. TIERLM_Q4X_TC=1 turns it on (cards with
     // int8 tiles: NVIDIA sm_80+, RDNA3/4).
+    // (wave 8) switches for card comparisons (results identical either way):
+    //   TIERLM_Q4X_PF   bit 1: tier-P dense products prefetch their rows into L1; bit 2: tier-P experts do. Default 0 (off:
+    //                   both measured slower on the 5090, run 2 of Dec 21).
+    //   TIERLM_Q4X_GDN  DeltaNet window body: 0 by width (default: inputs pre-computed from 4 tokens on), 1 the original
+    //                   token-by-token body always, 2 the pre-computed one always.
+    static int knob_pf() { static const int v = std::getenv("TIERLM_Q4X_PF") ? std::atoi(std::getenv("TIERLM_Q4X_PF")) : 0; return v; }
+    static int knob_gdn() { static const int v = std::getenv("TIERLM_Q4X_GDN") ? std::atoi(std::getenv("TIERLM_Q4X_GDN")) : 0; return v; }
     bool tc_on() const {
         static const bool on = std::getenv("TIERLM_Q4X_TC") && std::getenv("TIERLM_Q4X_TC")[0] == '1';
         if (!on) return false;
@@ -313,7 +320,7 @@ public:
             const int t = list[0].w.type;
             WgemvEpiArgs p;
             std::memset(&p, 0, sizeof p);
-            p.k = k; p.parts = qtype_ok(t) ? parts : 1; p.x = x; p.x_stride = xs; p.n_dev = &cur->n;
+            p.k = k; p.parts = qtype_ok(t) ? parts : 1; p.x = x; p.x_stride = xs; p.n_dev = &cur->n; p.pf = (knob_pf() & 1) ? 1 : 0;
             p.X = X; p.X_stride = (int64_t) HC * E; p.E = E; p.HC = HC; p.inj = injf; p.inj_stride = HC;
             if (cv) { p.conv_w = cv->cw; p.conv_state = cv->cst; p.cout = cv->cout; p.cout_stride = CD; p.cd = CD; p.kc = m.ssm_conv; }
             std::vector<Prod> rest;
@@ -391,7 +398,7 @@ public:
         std::memset(&a, 0, sizeof a);
         a.state = L.ssm_state; a.cv = dcv[g]; a.cv_stride = CD; a.ba = bab[g]; a.ba_stride = 2 * Hv; a.dt = L.dt; a.A = L.a;
         a.o = dno; a.o_stride = S * Hv; a.z = proj[g] + CD; a.z_stride = CD + S * Hv; a.norm_w = L.ssm_norm; a.oq = oq; a.oq_stride = oq_cols();
-        a.cnt = dncnt; a.sig_gate = m.dn_sigmoid_gate ? 1 : 0; a.Hk = Hk; a.Hv = Hv; a.grouped = 0; a.eps = m.rms_eps; a.n_dev = &cur->n;
+        a.cnt = dncnt; a.sig_gate = m.dn_sigmoid_gate ? 1 : 0; a.Hk = Hk; a.Hv = Hv; a.grouped = 0; a.eps = m.rms_eps; a.n_dev = &cur->n; a.gdn_v = knob_gdn();
         return a;
     }
     // the conversation state advanced by Step::n_keep tokens: DeltaNet memories and convolution inputs, n-gram history
@@ -531,7 +538,7 @@ public:
         if (L.gate_up.data) { ep.u = ep.g + (size_t) F * gm.nb1; ep.u_row_bytes = ep.g_row_bytes; ep.u_exp_bytes = ep.g_exp_bytes; ep.sc_g = ep.sc_u = L.sc_gu; }
         else { ep.u = (const uint8_t *) L.up.data; ep.u_row_bytes = (int64_t) L.up.nb1; ep.u_exp_bytes = (int64_t) L.up.nb2; ep.sc_g = L.sc_gate; ep.sc_u = L.sc_up; }
         if (sh_slot) { ep.shg = (const uint8_t *) L.gate_s.data; ep.shu = (const uint8_t *) L.up_s.data; ep.sh_row_bytes = (int64_t) L.gate_s.nb1; ep.sh_sc_g = ep.sh_sc_u = 1.0f; }
-        ep.F = F; ep.K = E; ep.topk = NU; ep.nmax = W; ep.sel = rxi >= 0 ? r_selv : sel; ep.x = hq; ep.x_stride = E / 32; ep.act = actq; ep.n_dev = &cur->n;
+        ep.F = F; ep.K = E; ep.topk = NU; ep.nmax = W; ep.sel = rxi >= 0 ? r_selv : sel; ep.x = hq; ep.x_stride = E / 32; ep.act = actq; ep.n_dev = &cur->n; ep.pf = (knob_pf() & 2) ? 1 : 0;
         const bool tt = W >= tier_t_min;
         // (wave 8) the experts on the int8 tensor cores, weights streamed (engine/kernels/wexp_tc.cuh), every width
         ExpDownArgs dshape;
@@ -557,7 +564,7 @@ public:
         std::memset(&dp, 0, sizeof dp);
         dp.d = (const uint8_t *) L.down.data; dp.row_bytes = (int64_t) L.down.nb1; dp.exp_bytes = (int64_t) L.down.nb2; dp.sc = L.sc_down;
         if (sh_slot) { dp.shd = (const uint8_t *) L.down_s.data; dp.sh_row_bytes = (int64_t) L.down_s.nb1; dp.sh_sc = 1.0f; dp.sg = L.gate_inp_s.data ? sgraw : nullptr; }
-        dp.E = E; dp.F = F; dp.topk = NU; dp.nmax = W; dp.sel = rxi >= 0 ? r_selv : sel; dp.wsel = wsel; dp.act = actq; dp.yd = yd; dp.cnt = ecnt; dp.n_dev = &cur->n;
+        dp.E = E; dp.F = F; dp.topk = NU; dp.nmax = W; dp.sel = rxi >= 0 ? r_selv : sel; dp.wsel = wsel; dp.act = actq; dp.yd = yd; dp.cnt = ecnt; dp.n_dev = &cur->n; dp.pf = (knob_pf() & 2) ? 1 : 0;
         const bool apart = L.down_s.data && !sh_slot;   // (then the block's sum is stored, the shared part added, one add kernel)
         float * ty = tr ? trace_ptr(tr, tp) : apart ? yex : nullptr;
         ++tp;
