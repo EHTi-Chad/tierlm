@@ -958,6 +958,17 @@ public:
         DflNormP np{a, res, w, xo, xq, E, m.dfl.eps, st};
         go("k_dfl_norm", k_dfl_norm, dim3(W), dim3(256), 0, np);
     }
+    // the convolution's side 1 into out, then the norm adding it into res (xo, xq out), in one launch (k_dfl_conv_norm);
+    // TIERLM_Q4X_DFL_FUSE=0: the two kernels, as before
+    const bool dfl_fuse = !(std::getenv("TIERLM_Q4X_DFL_FUSE") && std::getenv("TIERLM_Q4X_DFL_FUSE")[0] == '0');
+    void dfl_conv_norm_go(const float * x, const float * coef, const float * base, float * out, float * res, const float * w, float * xo, A8g * xq) {
+        const Drafter & d = m.dfl;
+        if (!dfl_fuse) { dfl_conv_go(x, coef, base, 1, out, nullptr); dfl_norm_go(out, res, w, xo, xq, d.block, &d_din->sb); return; }
+        const int G = E / d.conv_group;
+        DflConvNormP cn{DflConvP{x, coef, 2 * d.conv_taps * G, base, 1, d.conv_taps, d.conv_group, G, E, out, nullptr, (const Step *) &d_din->sb},
+                        DflNormP{nullptr, res, w, xo, xq, E, d.eps, (const Step *) &d_din->sb}};
+        go("k_dfl_conv_norm", k_dfl_conv_norm, dim3(d.block), dim3(256), 0, cn);
+    }
     void dfl_conv_go(const float * x, const float * coef, const float * base, int side, float * out, A8g * outq) {
         const Drafter & d = m.dfl;
         const int G = E / d.conv_group;
@@ -1015,27 +1026,29 @@ public:
         for (size_t l = 0; l < d.layers.size(); ++l) {
             const DflLayer & L = d.layers[l];
             const DflF & F = dflf[l];
-            dfl_norm_go(l == 0 ? nullptr : bhid, bres, F.in_norm, bx, bxq, B, sb);
+            if (l == 0 || !dfl_fuse) dfl_norm_go(l == 0 ? nullptr : bhid, bres, F.in_norm, bx, bxq, B, sb);   // (else fused below)
             if (!products({{L.aconv_proj, wseg(L.aconv_proj, WE_STORE, bca, CR)}}, bxq, E / 32, E, B, "drafter attention convolution")) return false;
             dfl_conv_go(bx, bca, F.abase, 0, bx2, bx2q);
             if (!products({{L.wq, wseg(L.wq, WE_STORE, bq, QD)}, {L.wk, wseg(L.wk, WE_STORE, bk, KD)}, {L.wv, wseg(L.wv, WE_STORE, bv, KD)}},
                           bx2q, E / 32, E, B, "drafter qkv")) return false;
             DflRopeP rp{bq, d.n_head, bk, d.n_kv, F.q_norm, F.k_norm, d.head_dim, d.eps, d.rope_theta, sb, nullptr, nullptr, nullptr, nullptr, d.window};
             go("k_dfl_rope", k_dfl_rope, dim3(d.n_head + d.n_kv, B), dim3(32), 0, rp);
-            DflAttnP ap{bq, bk, bv, rk[l], rv[l], ring_pos, d.window, d.window, d.n_head, d.n_kv, d.head_dim, 1.0f / std::sqrt((float) d.head_dim), bo, sb};
+            const bool oq = dfl_fuse && d.head_dim % 32 == 0;    // (the attention's output in 8 bits from the attention itself)
+            DflAttnP ap{bq, bk, bv, rk[l], rv[l], ring_pos, d.window, d.window, d.n_head, d.n_kv, d.head_dim, 1.0f / std::sqrt((float) d.head_dim), bo, sb,
+                        oq ? boq : nullptr};
             go("k_dfl_attn", k_dfl_attn, dim3(d.n_head, B), dim3(128), (size_t) (d.window + WMAX) * 4, ap);
-            go("k_quant", k_quant, dim3(qblocks(B, QD)), dim3(128), 0, (const float *) bo, QD, QD, boq, QD / 32, sb);
+            if (!oq) go("k_quant", k_quant, dim3(qblocks(B, QD)), dim3(128), 0, (const float *) bo, QD, QD, boq, QD / 32, sb);
             if (!products({{L.wo, wseg(L.wo, WE_STORE, btmp, E)}}, boq, QD / 32, QD, B, "drafter o")) return false;
-            dfl_conv_go(btmp, bca, F.abase, 1, bx2, nullptr);
-            dfl_norm_go(bx2, bres, F.post_norm, bx, bxq, B, sb);
+            dfl_conv_norm_go(btmp, bca, F.abase, bx2, bres, F.post_norm, bx, bxq);
             if (!products({{L.mconv_proj, wseg(L.mconv_proj, WE_STORE, bcm, CR)}}, bxq, E / 32, E, B, "drafter MLP convolution")) return false;
             dfl_conv_go(bx, bcm, F.mbase, 0, bx2, bx2q);
             if (!products({{L.gate, wseg(L.gate, WE_STORE, bg, d.ffn)}, {L.up, wseg(L.up, WE_STORE, bu, d.ffn)}}, bx2q, E / 32, E, B, "drafter MLP")) return false;
             go("k_swiglu_quant", k_swiglu_quant, dim3(qblocks(B, d.ffn)), dim3(128), 0, (const float *) bg, (const float *) bu, d.ffn, (const float *) nullptr, bmq, sb);
             if (!products({{L.down, wseg(L.down, WE_STORE, btmp, E)}}, bmq, d.ffn / 32, d.ffn, B, "drafter down")) return false;
-            dfl_conv_go(btmp, bcm, F.mbase, 1, bhid, nullptr);
+            if (dfl_fuse) dfl_conv_norm_go(btmp, bcm, F.mbase, bhid, bres, l + 1 < d.layers.size() ? dflf[l + 1].in_norm : dfl_norm, bx, bxq);
+            else dfl_conv_go(btmp, bcm, F.mbase, 1, bhid, nullptr);
         }
-        dfl_norm_go(bhid, bres, dfl_norm, bx, bxq, B, sb);
+        if (!dfl_fuse) dfl_norm_go(bhid, bres, dfl_norm, bx, bxq, B, sb);
         dprof_mark(3);
         if (dfl_emb_rows) return err.empty();
         // the mask places (columns 1..): the target's head (or its shortlist rows), the best K each

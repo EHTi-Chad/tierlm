@@ -96,6 +96,45 @@ __global__ void __launch_bounds__(128) k_dfl_conv(const DflConvP p) {
     if (p.outq) a8_put(p.outq + (int64_t) t * (p.E / 32) + b, acc);
 }
 
+// The block's convolution's second half (side 1) and then the norm that adds it into the residual, in one kernel: a
+// block of 256 a column. Each channel's convolution and the norm's sums are those of k_dfl_conv and k_dfl_norm (the
+// same threads over the same channels in the same order), so the results are bit-identical; one launch fewer, and the
+// convolution's output is read from a register instead of memory. (outq of the convolution: none here.)
+struct DflConvNormP { DflConvP c; DflNormP n; };
+__global__ void __launch_bounds__(256) k_dfl_conv_norm(const DflConvNormP p) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    TLM_SHARED float scratch[32];
+    const int t = blockIdx.x;
+    if (t >= step_n(p.n.st)) return;
+    const DflConvP & cp = p.c;
+    const int E = p.n.E;
+    float * r = p.n.res + (int64_t) t * E;
+    float ss = 0.0f;
+    for (int i = threadIdx.x; i < E; i += blockDim.x) {
+        const int g = i / cp.gs;
+        float acc = 0.0f;
+        for (int j = 0; j < cp.taps && j <= t; ++j) {
+            const float cf = cp.base[((int64_t) cp.side * cp.taps + j) * cp.E + i] + cp.coef[(int64_t) t * cp.cs + ((int64_t) cp.side * cp.taps + j) * cp.G + g];
+            const float term = cf * cp.x[(int64_t) (t - j) * cp.E + i];
+            acc = j == 0 ? term : acc + term;
+        }
+        cp.out[(int64_t) t * cp.E + i] = acc;
+        float v = r[i];
+        v = acc + v; r[i] = v;
+        ss += v * v;
+    }
+    ss = bsum(ss, scratch);
+    const float rs = k_rsqrt(ss / E + p.n.eps);
+    const int lane = threadIdx.x % WS, wid = threadIdx.x / WS, nw = blockDim.x / WS;
+    for (int b = wid; b < E / 32; b += nw) {
+        const int i = b * 32 + lane;
+        const float v = r[i] * rs * p.n.w[i];
+        if (p.n.xo) p.n.xo[(int64_t) t * E + i] = v;
+        if (p.n.xq) a8_put(p.n.xq + (int64_t) t * (E / 32) + b, v);
+    }
+}
+
 // Heads' RMS norm then NeoX rotation at each column's position (ggml's angles: pos theta_scale^i, by repeated products).
 // Heads 0..nq-1 of q (in place), then nk of k: in place, or (ring set: the context's update) as f16 into the ring row
 // pos % R with v's head beside it and the row's position noted. A warp a (head, column): grid (nq + nk, n), 32 threads.
@@ -162,6 +201,7 @@ struct DflAttnP {
     float scale;
     float * o;                      // [t][NH D]
     const Step * st;
+    A8g * oq;                       // (or null) o in 8-bit blocks too [t][NH D / 32], as k_quant would make them (D % 32 == 0)
 };
 __global__ void __launch_bounds__(128) k_dfl_attn(const DflAttnP p) {
     tlm_pdl_wait();
@@ -251,8 +291,14 @@ __global__ void __launch_bounds__(128) k_dfl_attn(const DflAttnP p) {
         if (h0) { const float v = vr[i0]; acc0 += e * v; }
         if (h1) { const float v = vr[i1]; acc1 += e * v; }
     }
-    if (h0) p.o[((int64_t) t * p.NH + h) * D + i0] = acc0 * inv;
-    if (h1) p.o[((int64_t) t * p.NH + h) * D + i1] = acc1 * inv;
+    const float o0 = acc0 * inv, o1 = acc1 * inv;
+    if (h0) p.o[((int64_t) t * p.NH + h) * D + i0] = o0;
+    if (h1) p.o[((int64_t) t * p.NH + h) * D + i1] = o1;
+    if (p.oq) {                                            // (a warp's 32 numbers are one 8-bit block: D % 32 == 0)
+        A8g * q = p.oq + (int64_t) t * (p.NH * D / 32) + (int64_t) h * D / 32;
+        if (h0) a8_put(q + i0 / 32, o0);
+        if (h1) a8_put(q + i1 / 32, o1);
+    }
 }
 
 // The best K of a mask place's logits (column blockIdx.x): rows < n (*n_dev if set, else n_fix), ids through map (the
