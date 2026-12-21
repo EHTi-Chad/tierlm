@@ -199,10 +199,14 @@ static inline bool wtc2_ok(int t, const WgemvEpiArgs & p) {
 }
 // split-K slices for a launch, from its shape and the card only (never the window width, so a token's bits don't depend
 // on it): the fewest dividing the part's chunks that give at least 4 items an SM, within the workspace (ws_floats)
+// (5090, Dec 21: splitting every launch to 4 items an SM made both W = 1 and W = 8 slower, 6.53 vs 5.43 ms plain: items of
+// one chunk spent more on the slice round trip than they saved. Now only launches with fewer tiles than SMs split, and
+// only while each slice keeps at least 4 chunks.)
 static inline int wtc2_split(const WgemvEpiArgs & p, int sms, size_t ws_floats, int tk_max) {
-    const int tiles = wepi_tiles(p), nch = p.k / p.parts / kTc2Ch, want = 4 * (sms > 0 ? sms : 1);
+    const int tiles = wepi_tiles(p), nch = p.k / p.parts / kTc2Ch, want = sms > 0 ? sms : 1;
     int ks = 1;
-    while (tiles * ks < want && nch % (2 * ks) == 0 && (size_t) tiles * 2 * ks * 256 <= ws_floats && tiles <= tk_max) ks *= 2;
+    while (tiles * ks < want && nch % (2 * ks) == 0 && nch / (2 * ks) >= 4 && (size_t) tiles * 2 * ks * 256 <= ws_floats && tiles <= tk_max)
+        ks *= 2;
     return ks;
 }
 static inline int wtc2_blocks(const WgemvEpiArgs & p, int sms) {
