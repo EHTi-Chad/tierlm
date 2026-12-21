@@ -214,6 +214,9 @@ public:
     // next step, check or prompt read waits for it on the card (wait_commit), the host only in settle().
     Step * d_cmt = nullptr, * h_cmt = nullptr;
     bool cmt_pending = false;
+    // TIERLM_Q4X_COMMIT_ASYNC=1: the side-stream commit above; default: in the check's graph / accept()'s own graph with a
+    // host sync, as before (the async one crashed DFlash checks on the card, Dec 21, under investigation)
+    bool cmt_async = std::getenv("TIERLM_Q4X_COMMIT_ASYNC") && std::getenv("TIERLM_Q4X_COMMIT_ASYNC")[0] == '1';
     int ple_layer = -1;
 
     // ---- check G: launches hashed as recorded ----
@@ -380,7 +383,9 @@ public:
     // (row, token) pair in another order than tier P, so a token checked in a T window gets slightly different numbers
     // than in a plain step and greedy output could change with guessing (WHY_IT_CIRCLED rule 3). Measured here: P only,
     // windows 2-16 bit-identical to one token at a time (57/57); T from 4, 20/57 (logits up to 1.8e-2 apart).
-    unsigned * hcf_ctr = nullptr;       // the fused mixer's counters [5] (TIERLM_Q4X_HC_FUSED=0: three launches a mixer)
+    // attention parts a token (TIERLM_Q4X_ATT_SPLIT=128: up to 128 parts of 64+ cells; default 32: the fixed 32 parts as before)
+    int att_split = [] { const char * e = std::getenv("TIERLM_Q4X_ATT_SPLIT"); const int v = e ? std::atoi(e) : 32; return v < 1 ? 1 : v > 512 ? 512 : v; }();
+    unsigned * hcf_ctr = nullptr;       // the fused mixer's counters [5] (TIERLM_Q4X_HC_FUSED=1; default: three launches a mixer)
     unsigned * gdn_ctr = nullptr;       // the fused DeltaNet middle's counters [5] (TIERLM_Q4X_GDN_MID=0: 3-4 launches)
     bool shared_mx = !(std::getenv("TIERLM_Q4X_SHARED_MX") && std::getenv("TIERLM_Q4X_SHARED_MX")[0] == '0');
     int tier_t_min = std::getenv("TIERLM_Q4X_TIER_T") ? std::atoi(std::getenv("TIERLM_Q4X_TIER_T")) : 99;
@@ -609,6 +614,7 @@ public:
             at.q = qbuf; at.q_stride = nh * hd; at.k_cache = ap.k_cache; at.v_cache = ap.v_cache; at.k_cell = ap.k_cell; at.v_cell = ap.v_cell;
             at.part_o = part_o; at.part_m = part_m; at.part_l = part_l; at.n_head = nh; at.n_kv = nkv;
             at.scale = m.kq_scale > 0 ? m.kq_scale : 1.0f / std::sqrt((float) hd); at.R = L.qsa_ratio ? L.qsa_ratio : 1; at.pos = pos; at.n_dev = &cur->n;
+            at.split = att_split; at.min_chunk = att_split != kAttSplit ? 64 : 0;   // (parts of 64+ cells, up to att_split of them)
             if (L.qsa_ratio) {
                 QsaArgs qp;
                 std::memset(&qp, 0, sizeof qp);
@@ -619,12 +625,12 @@ public:
                 go("k_qsa_select", k_qsa_select, dim3(W), dim3(1024), 0, qp);
                 at.sel = qsel; at.sel_stride = top; at.info = qinfo;
             }
-            if (hd == 256) go("k_attn<256,f16>", k_attn<256, KV_F16>, dim3(nkv, kAttSplit, W), dim3(256), 0, at);
-            else           go("k_attn<128,f16>", k_attn<128, KV_F16>, dim3(nkv, kAttSplit, W), dim3(256), 0, at);
+            if (hd == 256) go("k_attn<256,f16>", k_attn<256, KV_F16>, dim3(nkv, att_split, W), dim3(256), 0, at);
+            else           go("k_attn<128,f16>", k_attn<128, KV_F16>, dim3(nkv, att_split, W), dim3(256), 0, at);
             AttCombArgs cp;
             std::memset(&cp, 0, sizeof cp);
             cp.part_o = part_o; cp.part_m = part_m; cp.part_l = part_l; cp.qg = qg; cp.qg_stride = 2 * nh * hd;
-            cp.oq = oq; cp.oq_stride = oq_cols(); cp.n_head = nh; cp.hd = hd; cp.n_dev = &cur->n;
+            cp.oq = oq; cp.oq_stride = oq_cols(); cp.n_head = nh; cp.hd = hd; cp.n_dev = &cur->n; cp.split = att_split;
             go("k_attn_comb", k_attn_comb, dim3(nh, W), dim3(hd), 0, cp);
             pmark(P_ATT_OUT);
             if (tr && !products({{L.wo, wseg(L.wo, WE_STORE, trace_ptr(tr, tp), E)}}, oq, oq_cols(), nh * hd, W, "trace")) return false;
@@ -776,7 +782,7 @@ public:
         if (W > 1) {                                        // (the kept count for the commit: in the graph after a check
             go("k_keep_commit", k_keep_commit, dim3(1), dim3(1), 0, gdn_tab ? d_cmt : cur, (const int32_t *) &c_rep->n_keep);
             pmark(P_COMMIT);                                //  with gdn_tab, as its own graph after it otherwise)
-            if (!gdn_tab && !commits(W, true)) return false;
+            if (!(gdn_tab && cmt_async) && !commits(W, true)) return false;
         }
         pmark(P_OUT);
         copy(hc_rep, c_rep, sizeof(SmpKeepReport), D2H);
@@ -910,7 +916,7 @@ public:
         if (out_taps && !o.tap_layers.empty()) std::memcpy(out_taps, h_taps, (size_t) n * o.tap_layers.size() * E * 4);
         if (out_idx && m.n_qsa > 0) std::memcpy(out_idx, h_idx, (size_t) n * m.n_qsa * m.qsa_dim * 4);
         if (prof_every) prof_take(PK_CHECK, W, pgraph, pt0, pt1, pt2, now_ms());
-        if (W > 1 && gdn_tab && !commit_async(0, "commit-after-check", [&] { return commits(W, true); })) return 1;
+        if (W > 1 && gdn_tab && cmt_async && !commit_async(0, "commit-after-check", [&] { return commits(W, true); })) return 1;
         return 0;
     }
 
@@ -1946,7 +1952,7 @@ public:
         const int QD = m.qsa_heads * m.qsa_dim > 0 ? m.qsa_heads * m.qsa_dim : 1;
         TAKE(iq, float, Wn * QD); TAKE(ik, float, Wn * (m.qsa_dim > 0 ? m.qsa_dim : 1)); TAKE(iqbuf, float, Wn * QD);
         TAKE(score, float, Wn * ss); TAKE(qsel, int, Wn * top); TAKE(qinfo, int, Wn * 2);
-        TAKE(part_o, float, Wn * nh * kAttSplit * hd); TAKE(part_m, float, Wn * nh * kAttSplit); TAKE(part_l, float, Wn * nh * kAttSplit);
+        TAKE(part_o, float, Wn * nh * att_split * hd); TAKE(part_m, float, Wn * nh * att_split); TAKE(part_l, float, Wn * nh * att_split);
         TAKE(rlog, float, Wn * (m.n_expert + 1)); TAKE(sgraw, float, Wn); TAKE(sel, int, Wn * m.n_expert_used); TAKE(wsel, float, Wn * m.n_expert_used);
         TAKE(actq, A8g, Wn * (m.n_expert_used + 1) * std::max(m.n_ff_exp, m.n_ff_shexp) / 32);   // [c][topk + 1][max(F, Fs) / 32]: the library's layout (shared slot last)
         TAKE(shg, float, Wn * m.n_ff_shexp); TAKE(shu, float, Wn * m.n_ff_shexp); TAKE(ysh, float, Wn * E);
@@ -1962,7 +1968,8 @@ public:
         if (!family) TAKE(logits, float, Wn * vstride);
         TAKE(idxk, float, Wn * (m.n_qsa > 0 ? m.n_qsa * m.qsa_dim : 1));
         TAKE(rcnt, int, 1); TAKE(ecnt, int, E / 32 > 0 ? E / 32 : 1);
-        if (!(std::getenv("TIERLM_Q4X_HC_FUSED") && std::getenv("TIERLM_Q4X_HC_FUSED")[0] == '0')) TAKE(hcf_ctr, unsigned, 8);
+        if (std::getenv("TIERLM_Q4X_HC_FUSED") && std::getenv("TIERLM_Q4X_HC_FUSED")[0] == '1') TAKE(hcf_ctr, unsigned, 8);   // (off by default:
+        // measured 0.2 ms slower than the three launches on the 5090, Dec 21)
         if (!(std::getenv("TIERLM_Q4X_GDN_MID") && std::getenv("TIERLM_Q4X_GDN_MID")[0] == '0')) TAKE(gdn_ctr, unsigned, 8);
         TAKE(yd, float, Wn * (m.n_expert_used + 1) * E); TAKE(yex, float, Wn * E); TAKE(shq, A8g, Wn * (m.n_ff_shexp > 0 ? m.n_ff_shexp : 32) / 32);
 #undef TAKE
@@ -2290,8 +2297,8 @@ public:
         h_step->n = pending_n; h_step->n_keep = n_keep; h_step->undo = 0;
         const int W = pending_n;
         const double pt0 = prof_every ? now_ms() : 0.0;
-        if (gdn_tab) {                                      // off the critical path: queued on the side stream, no host wait
-            h_cmt->n = W; h_cmt->n_keep = n_keep; h_cmt->undo = 0;
+        if (gdn_tab) h_cmt->n = W, h_cmt->n_keep = n_keep, h_cmt->undo = 0;   // (the commit reads its count from d_cmt)
+        if (gdn_tab && cmt_async) {                         // off the critical path: queued on the side stream, no host wait
             if (!commit_async(1, "commit", [&] {
                     prof_begin(o.graphs && !prof_uncaptured());
                     pmark(P_IN);
@@ -2322,7 +2329,8 @@ public:
         const bool ok = run_rec(slot, "commit", W, [&] {
             prof_begin(pgraph);
             pmark(P_IN);
-            copy(d_step, h_step, sizeof(Step), H2D);
+            if (gdn_tab) copy(d_cmt, h_cmt, sizeof(Step), H2D);
+            else copy(d_step, h_step, sizeof(Step), H2D);
             pmark(P_COMMIT);
             const bool r = commits(W);
             prof_stop(PK_COMMIT, W, pgraph);
