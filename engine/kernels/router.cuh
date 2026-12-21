@@ -34,19 +34,26 @@ struct RouterArgs {
     int * sel; float * wsel;                    // [kWinMax][topk]
     float * sg;                                 // [kWinMax] or null
     const int * n_dev;
+    // (wave 8) or null: the window's expert groups for the experts kernels, made by the last block after the picks
+    // (experts.cuh's exp_group order: groups by their first (token, pick) slot, members in slot order), at plan:
+    // [0] the group count, then group g at 1 + g * kPlanInts: expert, m, tokens [16], picks [16]
+    int * plan;
 };
+constexpr int kPlanInts = 2 + 2 * kWinMax;
+static inline size_t router_plan_ints(int topk) { return 1 + (size_t) kWinMax * topk * kPlanInts; }
 
-// one row (warp) for every token: float weights x float input. Lane l takes numbers l, l + 32, ... in order; 4 of them
+// one row (warp) for every token: float weights x float input. Lane l takes numbers l, l + 32, ... in order; 16 of them
 // a step with their weight loads issued together, and the token columns in branch-free groups (kcommon.cuh's layout):
 // column c's sum is the same fma chain as one number at a time, so results are unchanged, but a row no longer waits for
 // k / 32 dependent rounds of loads.
+constexpr int kRtStep = 16;                         // numbers a lane takes a step (loads issued together)
 template <int C0, int C1>
 static __device__ __forceinline__ void router_cols_f(const RouterArgs & p, const float * w, int i0, int nv, int n, float * acc) {
 #pragma unroll
     for (int c = C0; c < C1; ++c) {
         const float * h = p.h + (size_t) (c < n ? c : 0) * p.h_stride + i0;
 #pragma unroll
-        for (int t = 0; t < 4; ++t)
+        for (int t = 0; t < kRtStep; ++t)
             if (t < nv) acc[c] = tlm_fma(w[t], h[32 * t], acc[c]);
     }
 }
@@ -54,12 +61,12 @@ static __device__ __forceinline__ void router_cols_f(const RouterArgs & p, const
 template <int T>
 static __device__ __forceinline__ void router_row_f(const RouterArgs & p, const uint8_t * row, int n, float * acc) {
     const int lane = tlm_lane();
-    for (int b = 0; b < p.k; b += 4 * TLM_WS) {
+    for (int b = 0; b < p.k; b += kRtStep * TLM_WS) {
         const int i0 = b + lane;
-        const int nv = (p.k - b) / TLM_WS < 4 ? (p.k - b) / TLM_WS : 4;     // (the same for every lane: k is a multiple of 32)
-        float w[4];
+        const int nv = (p.k - b) / TLM_WS < kRtStep ? (p.k - b) / TLM_WS : kRtStep;   // (the same for every lane: k % 32 == 0)
+        float w[kRtStep];
 #pragma unroll
-        for (int t = 0; t < 4; ++t) w[t] = t < nv ? wf<T>(row, i0 + 32 * t) : 0.0f;
+        for (int t = 0; t < kRtStep; ++t) w[t] = t < nv ? wf<T>(row, i0 + 32 * t) : 0.0f;
         TLM_WGROUPS(n, TLM_RT_COLS, 0);
     }
 }
@@ -128,6 +135,47 @@ static __device__ __forceinline__ void router_pick(const RouterArgs & p, int c) 
     }
 }
 
+
+// The expert plan (p.plan), by the whole last block after the picks are written. Slot i = (token i / topk, pick i % topk);
+// a slot is its expert's group head if no earlier slot names the same expert (picks < -1: run elsewhere, no group).
+static __device__ __forceinline__ void router_plan(const int * sel, int topk, int n, int * plan) {
+    TLM_SHARED int s_sel[kWinMax * kTopkMax], s_head[kWinMax * kTopkMax];
+    const int N = n * topk;
+    for (int i = (int) threadIdx.x; i < N; i += (int) blockDim.x) s_sel[i] = ((const volatile int *) sel)[i];
+    __syncthreads();
+    for (int i = (int) threadIdx.x; i < N; i += (int) blockDim.x) {
+        const int e = s_sel[i];
+        bool head = e >= -1;
+        for (int j = 0; j < i && head; ++j) head = s_sel[j] != e;
+        s_head[i] = head;
+    }
+    __syncthreads();
+    for (int i = (int) threadIdx.x; i < N; i += (int) blockDim.x) {
+        if (!s_head[i]) continue;
+        int g = 0;
+        for (int j = 0; j < i; ++j) g += s_head[j];
+        const int e = s_sel[i];
+        int * o = plan + 1 + (size_t) g * kPlanInts;
+        int m = 0;
+        for (int j = i; j < N && m < kWinMax; ++j)
+            if (s_sel[j] == e) { o[2 + m] = j / topk; o[2 + kWinMax + m] = j % topk; ++m; }
+        o[0] = e; o[1] = m;
+    }
+    if (threadIdx.x == 0) {
+        int ng = 0;
+        for (int i = 0; i < N; ++i) ng += s_head[i];
+        plan[0] = ng;
+    }
+}
+
+// the plan alone for picks made elsewhere (one block, 128 threads); n from device memory
+__global__ void __launch_bounds__(128) k_expert_plan(const int * sel, int topk, const int * n_dev, int * plan) {
+    tlm_pdl_wait();
+    router_plan(sel, topk, win_n(n_dev), plan);
+    tlm_pdl_trigger();
+}
+#define TLM_HAS_PLAN 1
+
 // Block: 4 warps, a row a warp (grid-stride over ne + 1 rows); any grid size. The last block picks for every token.
 template <int T>
 __global__ void __launch_bounds__(128) k_router(const RouterArgs p) {
@@ -165,6 +213,10 @@ __global__ void __launch_bounds__(128) k_router(const RouterArgs p) {
     if (last) {
         __threadfence();
         for (int c = (int) threadIdx.x / TLM_WS; c < n; c += warps) router_pick(p, c);
+        if (p.plan) {
+            __syncthreads();
+            router_plan(p.sel, p.topk, n, p.plan);
+        }
     }
     tlm_pdl_trigger();
 }
