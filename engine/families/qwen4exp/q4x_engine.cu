@@ -418,6 +418,17 @@ public:
     // on tier T made an illegal memory access; prod_t is set while the drafter records
     const bool dfl_tier_t = std::getenv("TIERLM_Q4X_DFL_TIER_T") && std::getenv("TIERLM_Q4X_DFL_TIER_T")[0] == '1';
     bool prod_t = false;
+    // the DFlash drafter's Q8_0 products alone on the int8 tensor cores (k_wq8_tc2 / k_wq8_tc, as TIERLM_Q4X_TC=1 runs
+    // every product): TIERLM_Q4X_DFL_TC=1 (to measure; off by default); prod_tc is set while the drafter records
+    bool prod_tc = false;
+    bool dfl_tc() const {
+        static const bool on = std::getenv("TIERLM_Q4X_DFL_TC") && std::getenv("TIERLM_Q4X_DFL_TC")[0] == '1';
+#if defined(TLM_HOST_EMU) || defined(TLM_HIP)
+        return on;
+#else
+        return on && cc_major >= 8;
+#endif
+    }
     // (wave 8) Q8_0 products and the experts on the int8 tensor cores (engine/kernels/wtc.cuh, wexp_tc.cuh) for every
     // width, plain steps included, so a token's numbers don't depend on the window. OFF by default: measured on the
     // 5090 (Dec 21) k_wq8_tc made a plain step 7.29 ms against tier P's 5.90. TIERLM_Q4X_TC=1 turns it on (cards with
@@ -459,13 +470,13 @@ public:
             std::vector<Prod> rest;
             for (auto & e : list) { if (e.w.type == t && p.nseg < 4) p.s[p.nseg++] = e.s; else rest.push_back(e); }
 #if !defined(TLM_HIP)
-            if (tc_on() && wtc2_ok(t, p)) {            // (wave 8) Q8_0, NVIDIA: fragments straight from the ring (wtc.cuh v2)
+            if ((tc_on() || prod_tc) && wtc2_ok(t, p)) {            // (wave 8) Q8_0, NVIDIA: fragments straight from the ring (wtc.cuh v2)
                 go("k_wq8_tc2", k_wq8_tc2<T_Q8_0>, dim3((unsigned) wtc2_blocks(p, sms)), dim3(256), wtc2_smem(), p);
                 list.swap(rest);
                 continue;
             }
 #endif
-            if (tc_on() && wtc_ok(t, p)) {             // (wave 8) Q8_0: the streamed tensor-core product, every width
+            if ((tc_on() || prod_tc) && wtc_ok(t, p)) {             // (wave 8) Q8_0: the streamed tensor-core product, every width
                 go("k_wq8_tc", k_wq8_tc<T_Q8_0>, dim3((unsigned) wtc_blocks(p, sms)), dim3(128), wtc_smem(), p);
                 list.swap(rest);
                 continue;
@@ -1328,7 +1339,7 @@ public:
     // values, f16 into the ring rows pos % window
     struct ProdT { bool & f; bool was; ProdT(bool & x, bool on) : f(x), was(x) { f = on; } ~ProdT() { f = was; } };
     bool dfl_ctx_part(int W) {
-        const ProdT pt(prod_t, dfl_tier_t);
+        const ProdT pt(prod_t, dfl_tier_t), ptc(prod_tc, dfl_tc());
         const Drafter & d = m.dfl;
         const int KD = d.n_kv * d.head_dim;
         const Step * st = &d_din->sc;
@@ -1356,7 +1367,7 @@ public:
     }
     // the block through the layers to the final norm (bx, bxq)
     bool dfl_forward_part() {
-        const ProdT pt(prod_t, dfl_tier_t);
+        const ProdT pt(prod_t, dfl_tier_t), ptc(prod_tc, dfl_tc());
         const Drafter & d = m.dfl;
         const int B = d.block, S1 = B - 1, K = d.sel_k, KD = d.n_kv * d.head_dim, QD = d.n_head * d.head_dim;
         const int CR = 2 * d.conv_taps * (E / d.conv_group);
@@ -1417,7 +1428,7 @@ public:
     // the mask places (columns 1..): the target's head (or its shortlist rows), the best K each; the selector's
     // projection and walk; the results to h_dout
     bool dfl_select_part() {
-        const ProdT pt(prod_t, dfl_tier_t);
+        const ProdT pt(prod_t, dfl_tier_t), ptc(prod_tc, dfl_tc());
         const Drafter & d = m.dfl;
         const int S1 = d.block - 1, K = d.sel_k;
         cur = &d_din->ss;
