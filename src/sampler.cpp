@@ -4,6 +4,9 @@
 
 #include <algorithm>
 #include <cmath>
+#if defined(__SSE2__) || (defined(_M_X64) && !defined(_M_ARM64EC))
+#include <xmmintrin.h>
+#endif
 
 namespace tierlm {
 
@@ -51,16 +54,25 @@ std::vector<std::pair<float, int32_t>> sampling_candidates(const float* lg, size
         if (h.size() < want) { h.push_back({v, (int32_t)i}); std::push_heap(h.begin(), h.end(), better); }
         else if (v > h.front().first) { std::pop_heap(h.begin(), h.end(), better); h.back() = {v, (int32_t)i}; std::push_heap(h.begin(), h.end(), better); }
     };
-    // Once h is full, eight tokens at a time: their best is compared with h's worst, and only a group that beats it
-    // is looked at token by token (the same tokens in the same order as one at a time; Flash-Next's 248,320 tokens:
-    // 0.12 to 0.18 ms a row against 0.23 to 0.26 on a 2.1 GHz Xeon, for every row a check samples)
+    // Once h is full, eight tokens at a time. h's worst logit can only rise, so only tokens beating it now can enter
+    // the heap: on x86 one packed compare picks them and only those go through one(), in token order (one() checks
+    // again as the cutoff rises), giving the same heap as one at a time. Elsewhere: the group's best against h's worst.
     size_t i = 0;
     for (; i < nv && h.size() < want; ++i) one(i);
     for (; i + 8 <= nv; i += 8) {
+#if defined(__SSE2__) || (defined(_M_X64) && !defined(_M_ARM64EC))
+        const __m128 cut = _mm_set1_ps(h.front().first);
+        const __m128 lo = _mm_cmpgt_ps(_mm_loadu_ps(lg + i), cut);
+        const __m128 hi = _mm_cmpgt_ps(_mm_loadu_ps(lg + i + 4), cut);
+        unsigned hits = (unsigned)_mm_movemask_ps(lo) | ((unsigned)_mm_movemask_ps(hi) << 4);
+        if (!hits || std::isnan(lg[i])) continue;     // as in the scalar scan, a leading NaN skips the group
+        for (int k = 0; hits; ++k, hits >>= 1) if (hits & 1) one(i + k);
+#else
         float m = lg[i];
         for (int k = 1; k < 8; ++k) m = lg[i + k] > m ? lg[i + k] : m;
         if (!(m > h.front().first)) continue;
         for (int k = 0; k < 8; ++k) one(i + k);
+#endif
     }
     for (; i < nv; ++i) one(i);
     for (const auto& [t, v] : pen) {
