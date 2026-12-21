@@ -80,3 +80,32 @@ If the whole call is much longer than the GPU time, the cost is on the host side
 - The query heads of one KV head share each staged ring piece. This needs split-free sums to stay bit-identical, and parallelism drops to n_kv x n blocks, so I estimate a gain under 0.1 ms. Skipped for now.
 - The context commit beside the target's head, on a second stream, from the taps on the card. That removes the taps' copy to the host and back. ~0.05 ms.
 - Fewer launches: fuse each convolution with the following norm. This can stay bit-identical with the same thread mapping.
+
+## Dec 21: after the 5090's first numbers
+
+The 5090's TIERLM_Q4X_DFL_PROF=1 run (drafter on tier P, before b4c8d62) gave taps 0.03 + context 0.41 (1.9 rows) +
+forward 2.85 + selector 1.12 = 4.4 ms. Mode 1 runs without graphs, so on Windows each of its ~70 launches adds the
+driver's launch time to the part it falls in: the context's 0.41 ms is mostly launch gaps (its GPU work is ~22 MB of fc
+plus small products). The main check's own head over the same vocabulary took 0.33 ms in that run, so the drafter's
+head should be about the same.
+
+Commits since:
+- 4096b53 drafter tier T off by default: k_wgemv_epi_t made an illegal memory access on the 5090 with the drafter's
+  products; TIERLM_Q4X_DFL_TIER_T=1 turns it on. Not found by reading the kernel. To locate it on the card:
+  `compute-sanitizer --tool memcheck tierlm-logits ...` with TIERLM_Q4X_DFL_TIER_T=1.
+- b4c8d62 taps on the card; 0e1998c 15 fewer launches (both bit-identical).
+- 3ca05b5 the check's context rows written right after the check, without a sync, overlapping the host's work
+  (bit-identical; TIERLM_Q4X_DFL_CTX_NOW=0 goes back). TIERLM_Q4X_DFL_PROF=2 times the real graph.
+- 776afe1 split-ring attention (k_dfl_attn_part / _merge). Each block takes a ~63-row piece of one KV head's ring for
+  all its query heads and columns. Before, every (query head, column) re-read the whole ring in ~32 serial pieces:
+  ~150 us a layer at window 2048. Not bit-identical; against the double reference, the error matches the old kernel's
+  to 3 digits. TIERLM_Q4X_DFL_ATTN=1 goes back.
+
+Expected GPU time per guess now: products ~0.2 ms + head 0.33 + attention ~0.1 + selector rest ~0.05 + ~70 graph
+nodes ~0.15 = about 0.8 ms. The head is the largest single part. TIERLM_Q4X_DRAFT_VOCAB=32768 would cut it to
+~0.05 ms, if tokens per check hold.
+
+To run on the 5090 (Y1 prompt, TIERLM_ENGINE=2, Speculative on):
+1. `TIERLM_Q4X_DFL_PROF=2`: the line "64 guesses (graphs): X ms on the GPU; the whole call Y ms". The goal is about 1 ms.
+2. The same with `TIERLM_Q4X_DFL_ATTN=1` to see the split attention's gain.
+3. `TIERLM_Q4X_DRAFT_VOCAB=32768`: compare guessing ms and tokens per check with step 1.
