@@ -198,6 +198,9 @@ public:
     std::vector<float> pend;            // context rows not yet written (host): pend_n rows from position pend_pos
     int pend_n = 0, pend_pos = 0, dfl_cap = 0, TW = 0;
     bool pend_dev = false;              // the pending rows are in dtap on the card (dfl_take_taps), not in pend
+    DflIn * h_dinc = nullptr;           // (dfl_take_taps' own update: its inputs, apart from the guess's h_din)
+    // a check's rows from the card written at once, before the host's next guess (TIERLM_Q4X_DFL_CTX_NOW=0: by the guess)
+    const bool dfl_ctx_now = !(std::getenv("TIERLM_Q4X_DFL_CTX_NOW") && std::getenv("TIERLM_Q4X_DFL_CTX_NOW")[0] == '0');
     bool dfl_emb_rows = false;          // the block from bemb's rows (dfl_debug; Drafter::embd unset: the anchor's row copied in)
     bool dfl_mask_rows = false;         // bemb's rows 1.. hold the mask token's
     float * h_demb = nullptr;           // pinned: the anchor's row
@@ -887,13 +890,18 @@ public:
     // and DflashSelector::walk do them; one graph a width of context rows folded in (0..16), one for updates alone ----
 #if !defined(TLM_HOST_EMU)
     cudaGraphExec_t dgraphs[2][WMAX + 1] = {}, dcgraphs[2][WMAX + 1] = {};   // [pend_dev]
+    cudaGraphExec_t dagraphs[WMAX + 1] = {};                                  // dfl_take_taps' updates
 #endif
     bool have_line(const char * kind, int w) const { for (const GraphLine & g : glines) if (g.kind == kind && g.width == w) return true; return false; }
     // TIERLM_Q4X_DFL_PROF=1: each guess timed in parts (GPU events; the emulator: the host clock), graphs off for
     // the guess while timing; every 64 guesses a line: taps in (copy, 8-bit), context update (fc, keys and values of
     // the rows a check kept), forward (the block through the layers), selector (head, top candidates, projection,
     // walk), copy to host; and the whole call's wall time. Off: nothing recorded, the guess's graph as before.
-    const bool dprof = [] { const char * e = std::getenv("TIERLM_Q4X_DFL_PROF"); return e && e[0] == '1'; }();
+    // TIERLM_Q4X_DFL_PROF=2: the guess as it runs (its graph), timed whole: GPU ms between events around it, and the call's
+    // wall ms (mode 1 runs without graphs, so on Windows each of its ~85 launches adds the driver's launch time to the parts)
+    const int dprof_mode = [] { const char * e = std::getenv("TIERLM_Q4X_DFL_PROF"); return e && (e[0] == '1' || e[0] == '2') ? e[0] - '0' : 0; }();
+    const bool dprof = dprof_mode == 1;
+    double dprof_whole = 0;
     bool dprof_live = false;
     double dprof_ms[6] = {}, dprof_wall = 0;
     long dprof_n = 0, dprof_rows = 0;
@@ -909,7 +917,7 @@ public:
     }
 #endif
     void dprof_add(int rows, double wall) {
-        for (int i = 1; i < 6; ++i) {
+        for (int i = 1; i < 6 && dprof_mode == 1; ++i) {
 #if defined(TLM_HOST_EMU)
             dprof_ms[i] += std::chrono::duration<double, std::milli>(dprof_t[i] - dprof_t[i - 1]).count();
 #else
@@ -919,7 +927,11 @@ public:
 #endif
         }
         dprof_wall += wall; dprof_rows += rows;
-        if (++dprof_n == 64) {
+        if (++dprof_n == 64 && dprof_mode == 2) {
+            std::fprintf(stderr, "DFlash drafter on the engine, 64 guesses (graphs): %.3f ms on the GPU (%.1f context rows); the whole call %.3f ms\n",
+                         dprof_whole / dprof_n, (double) dprof_rows / dprof_n, dprof_wall / dprof_n);
+            dprof_whole = dprof_wall = 0; dprof_n = dprof_rows = 0;
+        } else if (dprof_n == 64) {
             const double n = (double) dprof_n, gpu = (dprof_ms[1] + dprof_ms[2] + dprof_ms[3] + dprof_ms[4] + dprof_ms[5]) / n;
             std::fprintf(stderr, "DFlash drafter on the engine, 64 guesses: taps in %.3f ms + context update %.3f (%.1f rows) + forward %.3f + "
                          "selector %.3f + copy to host %.3f = %.3f ms on the GPU; the whole call %.3f ms\n", dprof_ms[1] / n, dprof_ms[2] / n,
@@ -1133,6 +1145,22 @@ public:
         if (pend_n == 0) { pend_pos = pos0; pend_dev = true; }
         r_copy(dtap + (size_t) pend_n * TW, taps + (size_t) off * TW, (size_t) n * TW * 4, D2D, stream);
         pend_n += n;
+        if (dfl_ctx_now) {
+            // written now, without a sync: the card does it while the host finishes this check and prepares the next
+            // guess (which then has no rows to fold in). Its inputs from h_dinc: the guess rewrites h_din before this
+            // update's copy of them may have run. The same kernels on the same rows as the guess's fold: the same ring.
+            const int k = pend_n;
+            Step & sc = h_dinc->sc;
+            sc.n = k; sc.pos0 = pend_pos; sc.undo = 0; sc.n_keep = k;
+            for (int c = 0; c < WMAX; ++c) sc.pos[c] = pend_pos + (c < k ? c : k - 1);
+#if !defined(TLM_HOST_EMU)
+            void * slot = &dagraphs[k];
+#else
+            void * slot = nullptr;
+#endif
+            if (!run_rec(slot, "dflash-context-now", k, [&] { cur = &d_din->sc; copy(d_din, h_dinc, sizeof(DflIn), H2D); return dfl_ctx_part(k); })) return 1;
+            dfl_pop(k);
+        }
         return 0;
     }
     int dfl_forget(int from) override {
@@ -1180,6 +1208,9 @@ public:
 #endif
         const auto wall0 = std::chrono::steady_clock::now();
         dprof_live = dprof;
+#if !defined(TLM_HOST_EMU)
+        if (dprof_mode == 2) { dprof_live = true; dprof_mark(0); dprof_live = false; }
+#endif
         if (!run_rec(slot, pend_dev && w > 0 ? "dflash-dev" : "dflash", w, [&] {
                 cur = &d_din->sb;
                 dprof_mark(0);
@@ -1189,9 +1220,19 @@ public:
                 return dfl_block_part();
             })) { dprof_live = false; return 1; }
         dprof_live = false;
+#if !defined(TLM_HOST_EMU)
+        if (dprof_mode == 2) { dprof_live = true; dprof_mark(5); dprof_live = false; }
+#endif
         std::string e2;
         if (!r_sync(stream, e2)) { err = e2; return 1; }
-        if (dprof) dprof_add(w, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - wall0).count());
+#if !defined(TLM_HOST_EMU)
+        if (dprof_mode == 2) {
+            float ms = 0.0f;                         // (the end event went in right after the graph, before the sync)
+            if (dprof_ev[0] && dprof_ev[5] && cudaEventElapsedTime(&ms, dprof_ev[0], dprof_ev[5]) == cudaSuccess) dprof_whole += ms;
+            (void) cudaGetLastError();
+        }
+#endif
+        if (dprof_mode) dprof_add(w, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - wall0).count());
         if (w > 0) dfl_pop(w);
         for (int e = 0; e < S1; ++e) {
             if (toks) std::memcpy(&toks[e], h_dout + e, 4);
@@ -1693,7 +1734,7 @@ public:
         const Drafter & d = m.dfl;
         const int cw = std::min(WMAX, d.window);
         dfl_cap = cw;
-        if (!r_alloc_host((void **) &h_din, sizeof(DflIn)) || !r_alloc_host((void **) &h_dtaps, (size_t) cw * TW * 4) ||
+        if (!r_alloc_host((void **) &h_din, sizeof(DflIn)) || !r_alloc_host((void **) &h_dinc, sizeof(DflIn)) || !r_alloc_host((void **) &h_dtaps, (size_t) cw * TW * 4) ||
             !r_alloc_host((void **) &h_dout, (size_t) (2 * WMAX + 2 * WMAX * DFL_KMAX) * 4) || !r_alloc_host((void **) &h_demb, (size_t) E * 4))
             return fail("couldn't pin host memory for the drafter");
         dfl_hnorm = dfl_f32(d.hidden_norm, "hidden norm"); dfl_norm = dfl_f32(d.norm, "norm");
@@ -1949,6 +1990,7 @@ public:
         for (auto & gg : cgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & gg : dgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & gg : dcgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
+        for (auto & g : dagraphs) if (g) cudaGraphExecDestroy(g);
         for (auto & ev : dprof_ev) if (ev) cudaEventDestroy(ev);
         for (auto & gg : kcgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & g : cugraphs) if (g) cudaGraphExecDestroy(g);
@@ -1970,7 +2012,7 @@ public:
         }
         for (void * p : {(void *) r_selv, (void *) r_where, (void *) r_ydummy, pf_mem}) if (p) r_free(p);
         for (void * p : {(void *) h_pfst, (void *) h_pos, (void *) h_pf}) if (p) r_free_host(p);
-        for (void * p : {(void *) h_din, (void *) h_dtaps, (void *) h_dout, (void *) h_demb, (void *) h_cstep, (void *) hm_ce, (void *) hm_ch}) if (p) r_free_host(p);
+        for (void * p : {(void *) h_din, (void *) h_dinc, (void *) h_dtaps, (void *) h_dout, (void *) h_demb, (void *) h_cstep, (void *) hm_ce, (void *) hm_ch}) if (p) r_free_host(p);
         for (void * p : {(void *) h_step, (void *) h_embd, (void *) h_tok, (void *) h_ple, (void *) h_logits, (void *) h_idx, (void *) h_hid, (void *) h_taps,
                           (void *) hc_rep, (void *) hc_in, (void *) hc_q, (void *) hc_rng, (void *) h_mstep, (void *) hm_e, (void *) hm_h, (void *) hm_hout, (void *) hm_logit, (void *) hm_pick}) if (p) r_free_host(p);
     }
