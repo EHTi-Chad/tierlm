@@ -171,6 +171,8 @@ public:
     bool check_mode = false; int check_end_n = 0; int check_mode_kind = kSmpMatch; SmpRules check_rules{};               // the Step the kernels being recorded read (d_step or d_mstep)
     int * rcnt = nullptr, * ecnt = nullptr;
     int * eplan = nullptr;                 // (wave 8) the router's expert plan (router.cuh)
+    float * tcws = nullptr; int * tctk = nullptr;   // (wave 8) tensor-core split-K sums and tile tickets (wtc.cuh v2)
+    static constexpr size_t kTcWs = (size_t) 1 << 20, kTcTk = 4096;
     float * yd = nullptr, * yex = nullptr;
     A8g * shq = nullptr;
     // pinned host memory (standalone)
@@ -459,6 +461,7 @@ public:
             for (auto & e : list) { if (e.w.type == t && p.nseg < 4) p.s[p.nseg++] = e.s; else rest.push_back(e); }
 #if !defined(TLM_HIP)
             if (tc_on() && wtc2_ok(t, p)) {            // (wave 8) Q8_0, NVIDIA: fragments straight from the ring (wtc.cuh v2)
+                p.tc_ws = tcws; p.tc_tk = tctk; p.tc_ks = wtc2_split(p, sms, kTcWs, (int) kTcTk);   // (split from the shape only)
                 go("k_wq8_tc2", k_wq8_tc2<T_Q8_0>, dim3((unsigned) wtc2_blocks(p, sms)), dim3(256), wtc2_smem(), p);
                 list.swap(rest);
                 continue;
@@ -2019,6 +2022,7 @@ public:
         if (family) { arena = o.scratch; if (!arena) return fail("no scratch memory"); r_zero(arena, need, stream); }
         else { if (!r_alloc(&arena, need)) return fail("not enough VRAM for the engine's working memory"); own_arena = true; }
         layout((char *) arena);
+        r_zero(tctk, kTcTk * sizeof(int), stream);     // (the tensor-core tile tickets start at zero; kernels leave them so)
         if (!family) {
             if (!r_alloc_host((void **) &h_step, sizeof(Step)) || !r_alloc_host((void **) &h_embd, (size_t) WMAX * E * 4) ||
                 !r_alloc_host((void **) &h_tok, WMAX * 4) || !r_alloc_host((void **) &h_ple, (size_t) WMAX * (K_ple > 0 ? K_ple : 1) * 4) ||
@@ -2236,11 +2240,15 @@ public:
         if (!o.tap_layers.empty()) TAKE(taps, float, Wn * o.tap_layers.size() * E);
         if (!family) TAKE(logits, float, Wn * vstride);
         TAKE(idxk, float, Wn * (m.n_qsa > 0 ? m.n_qsa * m.qsa_dim : 1));
+<<<<<<< HEAD
         TAKE(rcnt, int, 1); TAKE(ecnt, int, E / 32 > 0 ? E / 32 : 1); TAKE(eplan, int, router_plan_ints(m.n_expert_used));
         if (std::getenv("TIERLM_Q4X_HC_FUSED") && std::getenv("TIERLM_Q4X_HC_FUSED")[0] == '1') TAKE(hcf_ctr, unsigned, 8);   // (off by default:
         // measured 0.2 ms slower than the three launches on the 5090, Dec 21)
         if (std::getenv("TIERLM_Q4X_GDN_MID") && std::getenv("TIERLM_Q4X_GDN_MID")[0] == '1') TAKE(gdn_ctr, unsigned, 8);   // (off by default:
         // neutral on the 5090, and its in-product doesn't use the staged Q8_0 rows of k_wgemv_q8s)
+=======
+        TAKE(rcnt, int, 1); TAKE(ecnt, int, E / 32 > 0 ? E / 32 : 1); TAKE(eplan, int, router_plan_ints(m.n_expert_used)); TAKE(tcws, float, kTcWs); TAKE(tctk, int, kTcTk);
+>>>>>>> w8-window
         TAKE(yd, float, Wn * (m.n_expert_used + 1) * E); TAKE(yex, float, Wn * E); TAKE(shq, A8g, Wn * (m.n_ff_shexp > 0 ? m.n_ff_shexp : 32) / 32);
 #undef TAKE
         return off;

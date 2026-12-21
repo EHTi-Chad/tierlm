@@ -55,6 +55,9 @@ struct WgemvEpiArgs {
     int cd, kc;
     // WE_ADD (uses X, X_stride): an optional per-token multiplier, 1: sigmoid(add_mul[c]), 2: add_mul[c]
     const float * add_mul; int add_mul_mode;
+    // (wave 8) wtc.cuh v2's split-K: tc_ks slices of K a tile (1 or 0: none), their sums at tc_ws, tile tickets at
+    // tc_tk (zero before and after). Zero (callers that clear the struct): no split.
+    float * tc_ws; int * tc_tk; int tc_ks;
 };
 
 // The epilogue of row r, part `part`, run by every lane of the warp: lane c holds token c's sum v (c < n).

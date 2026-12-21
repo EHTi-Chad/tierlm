@@ -197,8 +197,17 @@ static inline bool wtc2_ok(int t, const WgemvEpiArgs & p) {
         if (p.s[i].row_bytes % 16 != 0 || ((uintptr_t) p.s[i].w) % 16 != 0) return false;
     return true;
 }
+// split-K slices for a launch, from its shape and the card only (never the window width, so a token's bits don't depend
+// on it): the fewest dividing the part's chunks that give at least 4 items an SM, within the workspace (ws_floats)
+static inline int wtc2_split(const WgemvEpiArgs & p, int sms, size_t ws_floats, int tk_max) {
+    const int tiles = wepi_tiles(p), nch = p.k / p.parts / kTc2Ch, want = 4 * (sms > 0 ? sms : 1);
+    int ks = 1;
+    while (tiles * ks < want && nch % (2 * ks) == 0 && (size_t) tiles * 2 * ks * 256 <= ws_floats && tiles <= tk_max) ks *= 2;
+    return ks;
+}
 static inline int wtc2_blocks(const WgemvEpiArgs & p, int sms) {
-    const int items = wepi_tiles(p), cap = 2 * (sms > 0 ? sms : 1);
+    const int ks = p.tc_ks > 1 ? p.tc_ks : 1;
+    const int items = wepi_tiles(p) * ks, cap = 2 * (sms > 0 ? sms : 1);
     return items < 1 ? 1 : items < cap ? items : cap;
 }
 
@@ -230,9 +239,11 @@ static __device__ __forceinline__ void tc2_mma(int (&d)[4], const uint32_t (&a)[
     (void) d; (void) a; (void) b;
 #endif
 }
-static __device__ __forceinline__ void wtc2_issue(const WgemvEpiArgs & p, uint8_t * st, int it, int j, int nch) {
+// item `it` of a launch with ks slices: tile item it / ks, slice it % ks (chunks [slice cpi, (slice + 1) cpi) of its part)
+static __device__ __forceinline__ void wtc2_issue(const WgemvEpiArgs & p, uint8_t * st, int it, int jj, int nch, int ks) {
     int si, tile, part;
-    wtc_item(p, it, si, tile, part);
+    wtc_item(p, it / ks, si, tile, part);
+    const int j = (it % ks) * (nch / ks) + jj;
     const WSeg & s = p.s[si];
     const int64_t off = ((int64_t) part * nch + j) * kTc2RowBytes;
     for (int i = (int) threadIdx.x; i < 16 * (kTc2RowBytes / 16); i += (int) blockDim.x) {
@@ -249,12 +260,14 @@ __global__ void TLM_LB1(256) k_wq8_tc2(const WgemvEpiArgs p) {
     TLM_DYN_SMEM(uint8_t, ring);
     TLM_SHARED float red[8][16][kWinMax];
     const int lane = tlm_lane(), wid = (int) threadIdx.x / TLM_WS, g = lane >> 2, c = lane & 3;
-    const int items = wepi_tiles(p), G = (int) gridDim.x;
-    const int nch = p.k / p.parts / kTc2Ch;
+    TLM_SHARED int last;
+    const int ks = p.tc_ks > 1 && p.tc_ws ? p.tc_ks : 1;
+    const int items = wepi_tiles(p) * ks, G = (int) gridDim.x;
+    const int nch = p.k / p.parts / kTc2Ch, cpi = nch / ks;          // chunks a part, chunks an item
     const int mine = (int) blockIdx.x < items ? (items - 1 - (int) blockIdx.x) / G + 1 : 0;
-    const int Q = mine * nch;
+    const int Q = mine * cpi;
     for (int q = 0; q < kTc2Stages - 1; ++q) {
-        if (q < Q) wtc2_issue(p, ring + (q % kTc2Stages) * kTc2StageBytes, (int) blockIdx.x + (q / nch) * G, q % nch, nch);
+        if (q < Q) wtc2_issue(p, ring + (q % kTc2Stages) * kTc2StageBytes, (int) blockIdx.x + (q / cpi) * G, q % cpi, nch, ks);
         tlm_cp_async_commit();
     }
     tlm_pdl_wait();
@@ -270,11 +283,12 @@ __global__ void TLM_LB1(256) k_wq8_tc2(const WgemvEpiArgs p) {
         __syncthreads();
         {
             const int qn = q + kTc2Stages - 1;
-            if (qn < Q) wtc2_issue(p, ring + (qn % kTc2Stages) * kTc2StageBytes, (int) blockIdx.x + (qn / nch) * G, qn % nch, nch);
+            if (qn < Q) wtc2_issue(p, ring + (qn % kTc2Stages) * kTc2StageBytes, (int) blockIdx.x + (qn / cpi) * G, qn % cpi, nch, ks);
             tlm_cp_async_commit();
         }
-        const int it = (int) blockIdx.x + (q / nch) * G, j = q % nch;
-        const int part = it % p.parts;
+        const int it = (int) blockIdx.x + (q / cpi) * G, ti = it / ks, sl = it % ks, jj = q % cpi;
+        const int j = sl * cpi + jj;                                    // the chunk within the part
+        const int part = ti % p.parts;
         const uint8_t * st = ring + (q % kTc2Stages) * kTc2StageBytes;
 #pragma unroll
         for (int bi = 0; bi < 2; ++bi) {
@@ -300,7 +314,7 @@ __global__ void TLM_LB1(256) k_wq8_tc2(const WgemvEpiArgs p) {
                 }
             }
         }
-        if (j == nch - 1) {                         // the item's last chunk: the warps' sums in order, the epilogue
+        if (jj == cpi - 1) {                        // the item's last chunk: the warps' sums in order, then the slices'
 #pragma unroll
             for (int t = 0; t < 2; ++t) {
                 red[wid][g][8 * t + 2 * c] = acc[t][0]; red[wid][g][8 * t + 2 * c + 1] = acc[t][1];
@@ -309,13 +323,40 @@ __global__ void TLM_LB1(256) k_wq8_tc2(const WgemvEpiArgs p) {
             }
             __syncthreads();
             int si, tile, pt;
-            wtc_item(p, it, si, tile, pt);
+            wtc_item(p, ti, si, tile, pt);
             const WSeg & s = p.s[si];
-            for (int r = 2 * wid; r < 2 * wid + 2; ++r) {
-                float v = 0.0f;
-                if (lane < kWinMax)
-                    for (int w = 0; w < 8; ++w) v += red[w][r][lane];
-                if (16 * tile + r < s.rows) we_store(p, s, 16 * tile + r, part, v, n);
+            if (ks == 1) {
+                for (int r = 2 * wid; r < 2 * wid + 2; ++r) {
+                    float v = 0.0f;
+                    if (lane < kWinMax)
+                        for (int w = 0; w < 8; ++w) v += red[w][r][lane];
+                    if (16 * tile + r < s.rows) we_store(p, s, 16 * tile + r, part, v, n);
+                }
+            } else {
+                // this slice's sums to the workspace; the tile's last slice to finish adds them in slice order
+                float * wsl = p.tc_ws + ((size_t) ti * ks + sl) * 256;
+                for (int i = (int) threadIdx.x; i < 256; i += (int) blockDim.x) {
+                    float v = 0.0f;
+                    for (int w = 0; w < 8; ++w) v += red[w][i / 16][i % 16];
+                    wsl[i] = v;
+                }
+                __threadfence();
+                __syncthreads();
+                if (threadIdx.x == 0) {
+                    last = atomicAdd(p.tc_tk + ti, 1) == ks - 1;
+                    if (last) p.tc_tk[ti] = 0;
+                }
+                __syncthreads();
+                if (last) {
+                    __threadfence();
+                    const volatile float * wt = p.tc_ws + (size_t) ti * ks * 256;
+                    for (int r = 2 * wid; r < 2 * wid + 2; ++r) {
+                        float v = 0.0f;
+                        if (lane < kWinMax)
+                            for (int q2 = 0; q2 < ks; ++q2) v += wt[q2 * 256 + r * 16 + lane];
+                        if (16 * tile + r < s.rows) we_store(p, s, 16 * tile + r, part, v, n);
+                    }
+                }
             }
         }
     }
