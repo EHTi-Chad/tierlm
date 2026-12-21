@@ -43,13 +43,12 @@ set "LOGITS=%BDIR%\tierlm-logits.exe"
 set "PROMPT=1 2 3 4 5 6 7 8 9 10"
 set "TIERLM_ENGINE=2"
 set "TIERLM_Q4X_PROF=32"
+set "TIERLM_Q4X_COMMIT_ALL0=1"
+set "TIERLM_Q4X_HC_FUSED=0"
 call :run plain-default    --gen
-call :run plain-nohc       --gen "TIERLM_Q4X_HC_FUSED=0"
-call :run plain-nogdnmid   --gen "TIERLM_Q4X_GDN_MID=0"
-call :run plain-noshmx     --gen "TIERLM_Q4X_SHARED_MX=0"
 call :run dflash-default   --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DFL_PROF=2"
-call :run mtp-default      --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_DFLASH=0"
-call :run dflash-noprof    --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_PROF="
+call :run dflash-oldattn   --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DFL_PROF=2" "TIERLM_Q4X_DFL_ATTN=1"
+call :run dflash-vocab32k  --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DFL_PROF=2" "TIERLM_Q4X_DRAFT_VOCAB=32768"
 echo.
 echo Done. The tables are in %RES%
 echo The preview in %OUT% has the new build too.
