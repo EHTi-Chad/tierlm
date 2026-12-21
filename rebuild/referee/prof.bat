@@ -43,26 +43,39 @@ set "LOGITS=%BDIR%\tierlm-logits.exe"
 set "PROMPT=1 2 3 4 5 6 7 8 9 10"
 set "TIERLM_ENGINE=2"
 set "TIERLM_Q4X_PROF=32"
-
-echo Run 1 of 3: plain steps...
-"%LOGITS%" "%MODEL%" --gen 256 %PROMPT% > "%RES%\plain-out.txt" 2> "%RES%\prof-plain.txt"
-echo Run 1b: plain steps with the tensor cores ON, for comparison...
-set "TIERLM_Q4X_TC=1"
-"%LOGITS%" "%MODEL%" --gen 256 %PROMPT% > "%RES%\plain-tc-out.txt" 2> "%RES%\prof-plain-tc.txt"
-set "TIERLM_Q4X_TC="
-echo Run 2 of 3: guessing with the MTP block, accept on the card...
-set "TIERLM_Q4X_ACCEPT=1"
-set "TIERLM_DFLASH=0"
-"%LOGITS%" "%MODEL%" --gen-spec 512 %PROMPT% > "%RES%\spec-out.txt" 2> "%RES%\prof-spec.txt"
-echo Run 3 of 3: guessing with the DFlash 2 drafter...
-set "TIERLM_DFLASH="
-set "TIERLM_Q4X_DFL_PROF=2"
-"%LOGITS%" "%MODEL%" --gen-spec 512 %PROMPT% > "%RES%\dflash-out.txt" 2> "%RES%\prof-dflash.txt"
-
+call :run plain-default    --gen
+call :run plain-pf1        --gen "TIERLM_Q4X_PF=1"
+call :run plain-pf2        --gen "TIERLM_Q4X_PF=2"
+call :run plain-gdn2       --gen "TIERLM_Q4X_GDN=2"
+call :run dflash-default   --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DFL_PROF=2"
+call :run dflash-pf1       --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_PF=1"
+call :run dflash-pf2       --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_PF=2"
+call :run dflash-gdn1      --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_GDN=1"
 echo.
 echo Done. The tables are in %RES%
 echo The preview in %OUT% has the new build too.
+echo done > "%RES%\done.txt"
 pause
+exit /b 0
+
+:run
+setlocal
+set "NAME=%~1"
+set "MODE=%~2"
+shift
+shift
+:a
+if "%~1"=="" goto go
+set "%~1"
+shift
+goto a
+:go
+echo %NAME%...
+set "N=256"
+if "%MODE%"=="--gen-spec" set "N=512"
+"%LOGITS%" "%MODEL%" %MODE% %N% %PROMPT% > "%RES%\%NAME%-out.txt" 2> "%RES%\%NAME%.txt"
+echo exit %ERRORLEVEL% >> "%RES%\%NAME%.txt"
+endlocal
 exit /b 0
 :fail
 echo.
