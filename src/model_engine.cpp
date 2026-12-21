@@ -43,11 +43,14 @@ void Model::engine_free() {
         tlm_short_stats_(tlm_, &in, &same, &out);
         std::fprintf(stderr, "draft vocabulary: %ld guesses with the full head's best token in the shortlist, %ld of them picked the same; %ld outside it\n", in, same, out);
     }
+    if (tlm_dfl_card_ > 0 && std::getenv("TIERLM_Q4X_DFLASH_CHECK"))
+        std::fprintf(stderr, "DFlash on the engine: %ld context updates from the card's taps\n", tlm_dfl_card_);
     if (tlm_dfl_walks_ > 0 && std::getenv("TIERLM_Q4X_DFLASH_CHECK"))
         std::fprintf(stderr, "DFlash on the engine: %ld of %ld walks gave the host walk's tokens and probabilities\n", tlm_dfl_walk_same_, tlm_dfl_walks_);
     if (tlm_ && tlm_free_) tlm_free_(tlm_);
     tlm_ = nullptr;
     tlm_dfl_ctx_ = nullptr; tlm_dfl_forget_ = nullptr; tlm_dfl_guess_ = nullptr; tlm_dfl_last_ = nullptr; tlm_dfl_walks_ = tlm_dfl_walk_same_ = 0;
+    tlm_dfl_take_ = nullptr; tlm_taps_keep_ = false; tlm_taps_n_ = 0; tlm_taps_pos_ = -1; tlm_dfl_card_ = 0;
     tlm_prefill_ = nullptr; tlm_prefill_max_ = nullptr; tlm_prefill_ok_ = nullptr;
     tlm_tried_ = false;
     tlm_window_ = nullptr; tlm_accept_ = nullptr; tlm_mtp_ = nullptr; tlm_check_ = nullptr; tlm_mtpk_ = nullptr; tlm_short_add_ = nullptr; tlm_short_stats_ = nullptr; tlm_short_seen_ = 0; tlm_pending_n_ = 0; tlm_pending_committed_ = false;
@@ -223,6 +226,7 @@ int q4x_dfl_guess(void* p, int32_t anchor, int pos, const float* u, int32_t* tok
     return ((Q4xBox*)p)->e->dfl_guess(anchor, pos, u, toks, sure, cand, q, q4x_dfl_rows);
 }
 int q4x_dfl_last(void* p, float* unary, float* proj) { return ((Q4xBox*)p)->e->dfl_last(unary, proj); }
+int q4x_dfl_take(void* p, int n, int pos0) { return ((Q4xBox*)p)->e->dfl_take_taps(n, pos0); }
 int q4x_prefill(void* p, int n, int pos0, const float* e, const float* pl, int nl, float* lg, float* idx, float* hid, float* taps) {
     return ((Q4xBox*)p)->e->prefill(n, pos0, e, pl, nl, lg, idx, hid, taps);
 }
@@ -301,7 +305,7 @@ bool Model::engine_make() {
 #if defined(TIERLM_Q4X_ENGINE)
     const bool v2 = tlm_v2_;
     if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; tlm_window_ = q4x_window; tlm_accept_ = q4x_accept; tlm_mtp_ = q4x_mtp_step; tlm_check_ = q4x_check; tlm_mtpk_ = q4x_mtp_chain; tlm_short_add_ = q4x_short_add; tlm_short_stats_ = q4x_short_stats;
-              tlm_dfl_ctx_ = q4x_dfl_ctx; tlm_dfl_forget_ = q4x_dfl_forget; tlm_dfl_guess_ = q4x_dfl_guess; tlm_dfl_last_ = q4x_dfl_last;
+              tlm_dfl_ctx_ = q4x_dfl_ctx; tlm_dfl_forget_ = q4x_dfl_forget; tlm_dfl_guess_ = q4x_dfl_guess; tlm_dfl_last_ = q4x_dfl_last; tlm_dfl_take_ = q4x_dfl_take;
               if (const char* pe = std::getenv("TIERLM_Q4X_PREFILL"); pe && pe[0] == '1') { tlm_prefill_ = q4x_prefill; tlm_prefill_max_ = q4x_prefill_max; tlm_prefill_ok_ = q4x_prefill_ok; } } else
 #endif
     {
@@ -477,7 +481,7 @@ bool Model::engine_make() {
     if (!emu) ggml_backend_synchronize(gpus_[0]);
 #if defined(TIERLM_Q4X_ENGINE)
     if (v2) {                                    // the drafters' inputs: MTP reads the copies, DFlash its tapped layers
-        q4x_want_hidden = true;
+        q4x_want_hidden = !dfl_;                 // (a DFlash drafter replaces the MTP block: nothing reads the hidden states)
         q4x_tap_layers.clear();
         if (dfl_) {
             q4x_tap_layers.assign(dfl_->cf.taps.size(), -1);
@@ -560,7 +564,7 @@ bool Model::engine_make() {
         std::fprintf(stderr, "engine: the DFlash drafter stays on its ggml graphs (%s)\n", tlm_err_(tlm_));
         q4x_dfl.on = false;
     }
-    if (v2 && !q4x_dfl.on) { tlm_dfl_ctx_ = nullptr; tlm_dfl_forget_ = nullptr; tlm_dfl_guess_ = nullptr; tlm_dfl_last_ = nullptr; }
+    if (v2 && !q4x_dfl.on) { tlm_dfl_ctx_ = nullptr; tlm_dfl_forget_ = nullptr; tlm_dfl_guess_ = nullptr; tlm_dfl_last_ = nullptr; tlm_dfl_take_ = nullptr; }
     const int dv_cap = std::max(q4x_mtp.on ? q4x_mtp.draft_vocab : 0, q4x_dfl.on ? q4x_dfl.draft_vocab : 0);
     if (v2 && tlm_ && dv_cap > 0) {                               // the shortlist's start: the lowest ids (in byte-level BPE
         std::vector<int32_t> first((size_t)(dv_cap * 3 / 4));     //  vocabularies, the earliest merges: the most common)
@@ -770,13 +774,17 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         lg = keep.data();
     }
     const bool undo = snapshots > 1;
-    if (want_hidden) {                                            // the drafters' inputs, as build() makes them
-        res.hidden.assign((size_t)n * hp.hidden_width(), 0.0f);
-        res.taps.assign((size_t)n * dflash_tap_width(), 0.0f);
-    }
+    // the drafters' inputs, as build() makes them: the hidden states for the MTP block (a DFlash drafter replaces it),
+    // the taps for a DFlash drafter unless they stay on the card for it (engine_dflash_keep_taps, one step)
+    const bool keep = tlm_taps_keep_ && n <= 16;
+    tlm_taps_keep_ = false;
+    tlm_taps_n_ = 0; tlm_taps_pos_ = -1;
+    const bool want_taps = want_hidden && dflash_tap_width() > 0 && !keep;
+    if (want_hidden && !dfl_) res.hidden.assign((size_t)n * hp.hidden_width(), 0.0f);
+    if (want_taps) res.taps.assign((size_t)n * dflash_tap_width(), 0.0f);
 #if defined(TIERLM_Q4X_ENGINE)
-    q4x_hidden_out = want_hidden ? res.hidden.data() : nullptr;
-    q4x_taps_out = want_hidden && dflash_tap_width() > 0 ? res.taps.data() : nullptr;
+    q4x_hidden_out = want_hidden && !dfl_ ? res.hidden.data() : nullptr;
+    q4x_taps_out = want_taps ? res.taps.data() : nullptr;
 #endif
     engine_ramx_sync();
     if (n > 16) {                                                 // a prompt read at once, in pieces of prefill_max() tokens
@@ -787,7 +795,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
             const bool last = c0 + k == n;
             const size_t pw = hp.any_ple() ? ple.size() / (size_t)n : 0;
             if (tlm_prefill_(tlm_, k, pos + c0, embd.data() + (size_t)c0 * E, hp.any_ple() ? ple.data() + (size_t)c0 * pw : nullptr, last ? nl : 1, lg,
-                             idx.data() + (size_t)c0 * nq_, want_hidden ? res.hidden.data() + (size_t)c0 * hw : nullptr,
+                             idx.data() + (size_t)c0 * nq_, want_hidden && !dfl_ ? res.hidden.data() + (size_t)c0 * hw : nullptr,
                              want_hidden && tw > 0 ? res.taps.data() + (size_t)c0 * tw : nullptr) != 0) {
                 const std::string why = tlm_err_(tlm_);
                 engine_free();
@@ -802,8 +810,8 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         std::vector<int32_t> prod(16);
         int nk = 0, no_ = 0;
         if (tlm_check_(tlm_, n, pos, ids, embd.data(), hp.any_ple() ? ple.data() : nullptr, tlm_chk_end_.data(), (int)tlm_chk_end_.size(),
-                       prod.data(), &nk, &no_, idx.data(), want_hidden ? res.hidden.data() : nullptr,
-                       want_hidden && dflash_tap_width() > 0 ? res.taps.data() : nullptr) != 0) {
+                       prod.data(), &nk, &no_, idx.data(), want_hidden && !dfl_ ? res.hidden.data() : nullptr,
+                       want_taps ? res.taps.data() : nullptr) != 0) {
             const std::string why = tlm_err_(tlm_);
             engine_free();
             tlm_on_ = false;
@@ -831,6 +839,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         if (bl.size() > (size_t)(pos / qsa_[qi].ratio) * D) bl.resize((size_t)(pos / qsa_[qi].ratio) * D);
         for (int c = 0; c < n; ++c) v.insert(v.end(), idx.begin() + (size_t)c * nq + qi * D, idx.begin() + (size_t)c * nq + (qi + 1) * D);
     }
+    if (keep && want_hidden) { tlm_taps_n_ = n; tlm_taps_pos_ = pos; }   // (the taps on the card, for engine_dflash_take)
     return true;
 }
 
@@ -965,6 +974,26 @@ bool Model::engine_dflash_context(const float* taps, int n_tok, int pos0) {
         tlm_on_ = false;
         throw std::runtime_error("the token engine's drafter context failed (" + why + "); it is off from now on");
     }
+    return true;
+}
+bool Model::engine_dflash_keep_taps() {
+    if (!tlm_ || !tlm_on_ || !tlm_dfl_take_ || !tlm_window_) return false;
+    static const bool on = !(std::getenv("TIERLM_Q4X_DFL_TAPS_HOST") && std::getenv("TIERLM_Q4X_DFL_TAPS_HOST")[0] == '1');
+    if (!on) return false;                       // (TIERLM_Q4X_DFL_TAPS_HOST=1: the taps through the host, as before)
+    tlm_taps_keep_ = true;
+    return true;
+}
+bool Model::engine_dflash_take(int n, int pos0) {
+    tlm_taps_keep_ = false;                      // (also when the step didn't go to the engine: the next one copies out)
+    if (!tlm_ || !tlm_dfl_take_ || tlm_taps_pos_ != pos0 || n < 1 || n > tlm_taps_n_) return false;
+    tlm_taps_n_ = 0; tlm_taps_pos_ = -1;
+    if (tlm_dfl_take_(tlm_, n, pos0) != 0) {
+        const std::string why = tlm_err_(tlm_);
+        engine_free();
+        tlm_on_ = false;
+        throw std::runtime_error("the token engine's drafter context failed (" + why + "); it is off from now on");
+    }
+    ++tlm_dfl_card_;
     return true;
 }
 bool Model::engine_dflash_forget(int from) {

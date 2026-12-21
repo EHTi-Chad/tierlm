@@ -14,6 +14,8 @@ Branch w8-dfl. Nothing here has run on a GPU. The estimates are worked out from 
 | 2 | `k_dfl_walk`: each candidate's dot product read rank (256) codebook numbers from VRAM, one after another, for each of 7-15 slots. | 0.15-0.3 ms | ~0.05 ms | 5a53b70 |
 | 3 | `k_dfl_top`: one block per mask place over the whole 248K-word head (7-15 blocks on a 170-SM card). | ~0.15 ms | ~0.03 ms | 5a53b70 |
 | 4 | Drafter matrices and head on tier P (dp4a). Tier T only starts at TIERLM_Q4X_TIER_T, which is off by default. | (to measure) | tier T at every width | f1f2acf |
+| 6 | The check's taps went card -> host -> four host copies -> host -> card, every check; with DFlash the hidden states were copied out too, for nothing | 0.1-0.2 ms (host) | one copy on the card | b4c8d62 |
+| 7 | ~100 kernel launches per guess: conv + norm fused, the attention writes its own 8-bit output (15 fewer) | ~0.05 ms | | 0e1998c |
 | 5 | Two embedding-row reads per guess (`ggml_backend_tensor_get`, each waiting on ggml's stream), not needed when the table is on the card. | 0.02-0.1 ms | 0 | 200f0d9 |
 
 Ruled out by reading the code:
@@ -46,6 +48,17 @@ Changes:
 - e2e fails if the ggml-drafter run makes no guesses.
 
 Also fixed: the TIERLM_Q4X_ENGINE build didn't compile, because model_engine.cpp still called the removed `engine_v2()`.
+
+Switches that go back to the old behaviour: TIERLM_Q4X_DFL_TIER_T=0 (tier P), TIERLM_Q4X_DFL_TAPS_HOST=1 (taps through
+the host), TIERLM_Q4X_DFL_FUSE=0 (separate kernels). 6 and 7 are bit-identical (emulator: every guess and reply the
+same as before; dfl_test traces byte-identical).
+
+Draft vocabulary: with TIERLM_Q4X_DRAFT_VOCAB=N the head already scores only the shortlist rows, so only N x 7 logits are
+written (~1 MB at N=32K). A fused top-K would save microseconds; the saving is the shortlist itself (~0.25 ms of head
+reads). It stays a switch until tokens per check are measured on the real model.
+
+Tensor cores: TIERLM_Q4X_TIER_T defaults to 99, so the main step runs tier P (dp4a). Only the drafter now defaults to
+tier T (f1f2acf).
 
 ## Timing mode
 

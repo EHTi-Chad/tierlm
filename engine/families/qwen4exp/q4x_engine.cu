@@ -203,6 +203,7 @@ public:
     std::vector<std::pair<void *, size_t>> dfl_extra;    // own allocations for the drafter (F32 copies, codebooks)
     std::vector<float> pend;            // context rows not yet written (host): pend_n rows from position pend_pos
     int pend_n = 0, pend_pos = 0, dfl_cap = 0, TW = 0;
+    bool pend_dev = false;              // the pending rows are in dtap on the card (dfl_take_taps), not in pend
     bool dfl_emb_rows = false;          // the block from bemb's rows (dfl_debug; Drafter::embd unset: the anchor's row copied in)
     bool dfl_mask_rows = false;         // bemb's rows 1.. hold the mask token's
     float * h_demb = nullptr;           // pinned: the anchor's row
@@ -379,8 +380,9 @@ public:
     // windows 2-16 bit-identical to one token at a time (57/57); T from 4, 20/57 (logits up to 1.8e-2 apart).
     int tier_t_min = std::getenv("TIERLM_Q4X_TIER_T") ? std::atoi(std::getenv("TIERLM_Q4X_TIER_T")) : 99;
     // the DFlash drafter's products on tier T (int8 tiles) at every width, so its context rows come out the same however
-    // many a guess folds in (TIERLM_Q4X_DFL_TIER_T=0: tier P, as before); prod_t is set while the drafter records
-    const bool dfl_tier_t = !(std::getenv("TIERLM_Q4X_DFL_TIER_T") && std::getenv("TIERLM_Q4X_DFL_TIER_T")[0] == '0');
+    // many a guess folds in; off by default (TIERLM_Q4X_DFL_TIER_T=1 turns it on): on an RTX 5090 (Dec 21) the drafter
+    // on tier T made an illegal memory access; prod_t is set while the drafter records
+    const bool dfl_tier_t = std::getenv("TIERLM_Q4X_DFL_TIER_T") && std::getenv("TIERLM_Q4X_DFL_TIER_T")[0] == '1';
     bool prod_t = false;
     // (wave 8) Q8_0 products and the experts on the int8 tensor cores (engine/kernels/wtc.cuh, wexp_tc.cuh) for every
     // width, plain steps included, so a token's numbers don't depend on the window. OFF by default: measured on the
@@ -1045,7 +1047,7 @@ public:
     // ---- the DFlash drafter (Model::dfl): the context update and the guess, as dflash_ctx_nodes / dflash_block_nodes
     // and DflashSelector::walk do them; one graph a width of context rows folded in (0..16), one for updates alone ----
 #if !defined(TLM_HOST_EMU)
-    cudaGraphExec_t dgraphs[WMAX + 1] = {}, dcgraphs[WMAX + 1] = {};
+    cudaGraphExec_t dgraphs[2][WMAX + 1] = {}, dcgraphs[2][WMAX + 1] = {};   // [pend_dev]
 #endif
     bool have_line(const char * kind, int w) const { for (const GraphLine & g : glines) if (g.kind == kind && g.width == w) return true; return false; }
     // TIERLM_Q4X_DFL_PROF=1: each guess timed in parts (GPU events; the emulator: the host clock), graphs off for
@@ -1118,6 +1120,17 @@ public:
         DflNormP np{a, res, w, xo, xq, E, m.dfl.eps, st};
         go("k_dfl_norm", k_dfl_norm, dim3(W), dim3(256), 0, np);
     }
+    // the convolution's side 1 into out, then the norm adding it into res (xo, xq out), in one launch (k_dfl_conv_norm);
+    // TIERLM_Q4X_DFL_FUSE=0: the two kernels, as before
+    const bool dfl_fuse = !(std::getenv("TIERLM_Q4X_DFL_FUSE") && std::getenv("TIERLM_Q4X_DFL_FUSE")[0] == '0');
+    void dfl_conv_norm_go(const float * x, const float * coef, const float * base, float * out, float * res, const float * w, float * xo, A8g * xq) {
+        const Drafter & d = m.dfl;
+        if (!dfl_fuse) { dfl_conv_go(x, coef, base, 1, out, nullptr); dfl_norm_go(out, res, w, xo, xq, d.block, &d_din->sb); return; }
+        const int G = E / d.conv_group;
+        DflConvNormP cn{DflConvP{x, coef, 2 * d.conv_taps * G, base, 1, d.conv_taps, d.conv_group, G, E, out, nullptr, (const Step *) &d_din->sb},
+                        DflNormP{nullptr, res, w, xo, xq, E, d.eps, (const Step *) &d_din->sb}};
+        go("k_dfl_conv_norm", k_dfl_conv_norm, dim3(d.block), dim3(256), 0, cn);
+    }
     void dfl_conv_go(const float * x, const float * coef, const float * base, int side, float * out, A8g * outq) {
         const Drafter & d = m.dfl;
         const int G = E / d.conv_group;
@@ -1134,7 +1147,7 @@ public:
         const int KD = d.n_kv * d.head_dim;
         const Step * st = &d_din->sc;
         cur = &d_din->sc;
-        copy(dtap, h_dtaps, (size_t) W * TW * 4, H2D);
+        if (!pend_dev) copy(dtap, h_dtaps, (size_t) W * TW * 4, H2D);   // (pend_dev: the rows are in dtap already)
         go("k_quant", k_quant, dim3(qblocks(W, TW)), dim3(128), 0, (const float *) dtap, TW, TW, dtapq, TW / 32, st);
         dprof_mark(1);
         if (!products({{d.fc, wseg(d.fc, WE_STORE, dx, E)}}, dtapq, TW / 32, TW, W, "drafter fc")) return false;
@@ -1175,27 +1188,29 @@ public:
         for (size_t l = 0; l < d.layers.size(); ++l) {
             const DflLayer & L = d.layers[l];
             const DflF & F = dflf[l];
-            dfl_norm_go(l == 0 ? nullptr : bhid, bres, F.in_norm, bx, bxq, B, sb);
+            if (l == 0 || !dfl_fuse) dfl_norm_go(l == 0 ? nullptr : bhid, bres, F.in_norm, bx, bxq, B, sb);   // (else fused below)
             if (!products({{L.aconv_proj, wseg(L.aconv_proj, WE_STORE, bca, CR)}}, bxq, E / 32, E, B, "drafter attention convolution")) return false;
             dfl_conv_go(bx, bca, F.abase, 0, bx2, bx2q);
             if (!products({{L.wq, wseg(L.wq, WE_STORE, bq, QD)}, {L.wk, wseg(L.wk, WE_STORE, bk, KD)}, {L.wv, wseg(L.wv, WE_STORE, bv, KD)}},
                           bx2q, E / 32, E, B, "drafter qkv")) return false;
             DflRopeP rp{bq, d.n_head, bk, d.n_kv, F.q_norm, F.k_norm, d.head_dim, d.eps, d.rope_theta, sb, nullptr, nullptr, nullptr, nullptr, d.window};
             go("k_dfl_rope", k_dfl_rope, dim3(d.n_head + d.n_kv, B), dim3(32), 0, rp);
-            DflAttnP ap{bq, bk, bv, rk[l], rv[l], ring_pos, d.window, d.window, d.n_head, d.n_kv, d.head_dim, 1.0f / std::sqrt((float) d.head_dim), bo, sb};
+            const bool oq = dfl_fuse && d.head_dim % 32 == 0;    // (the attention's output in 8 bits from the attention itself)
+            DflAttnP ap{bq, bk, bv, rk[l], rv[l], ring_pos, d.window, d.window, d.n_head, d.n_kv, d.head_dim, 1.0f / std::sqrt((float) d.head_dim), bo, sb,
+                        oq ? boq : nullptr};
             go("k_dfl_attn", k_dfl_attn, dim3(d.n_head, B), dim3(128), (size_t) (d.window + WMAX) * 4, ap);
-            go("k_quant", k_quant, dim3(qblocks(B, QD)), dim3(128), 0, (const float *) bo, QD, QD, boq, QD / 32, sb);
+            if (!oq) go("k_quant", k_quant, dim3(qblocks(B, QD)), dim3(128), 0, (const float *) bo, QD, QD, boq, QD / 32, sb);
             if (!products({{L.wo, wseg(L.wo, WE_STORE, btmp, E)}}, boq, QD / 32, QD, B, "drafter o")) return false;
-            dfl_conv_go(btmp, bca, F.abase, 1, bx2, nullptr);
-            dfl_norm_go(bx2, bres, F.post_norm, bx, bxq, B, sb);
+            dfl_conv_norm_go(btmp, bca, F.abase, bx2, bres, F.post_norm, bx, bxq);
             if (!products({{L.mconv_proj, wseg(L.mconv_proj, WE_STORE, bcm, CR)}}, bxq, E / 32, E, B, "drafter MLP convolution")) return false;
             dfl_conv_go(bx, bcm, F.mbase, 0, bx2, bx2q);
             if (!products({{L.gate, wseg(L.gate, WE_STORE, bg, d.ffn)}, {L.up, wseg(L.up, WE_STORE, bu, d.ffn)}}, bx2q, E / 32, E, B, "drafter MLP")) return false;
             go("k_swiglu_quant", k_swiglu_quant, dim3(qblocks(B, d.ffn)), dim3(128), 0, (const float *) bg, (const float *) bu, d.ffn, (const float *) nullptr, bmq, sb);
             if (!products({{L.down, wseg(L.down, WE_STORE, btmp, E)}}, bmq, d.ffn / 32, d.ffn, B, "drafter down")) return false;
-            dfl_conv_go(btmp, bcm, F.mbase, 1, bhid, nullptr);
+            if (dfl_fuse) dfl_conv_norm_go(btmp, bcm, F.mbase, bhid, bres, l + 1 < d.layers.size() ? dflf[l + 1].in_norm : dfl_norm, bx, bxq);
+            else dfl_conv_go(btmp, bcm, F.mbase, 1, bhid, nullptr);
         }
-        dfl_norm_go(bhid, bres, dfl_norm, bx, bxq, B, sb);
+        if (!dfl_fuse) dfl_norm_go(bhid, bres, dfl_norm, bx, bxq, B, sb);
         dprof_mark(3);
         if (dfl_emb_rows) return err.empty();
         // the mask places (columns 1..): the target's head (or its shortlist rows), the best K each
@@ -1232,20 +1247,21 @@ public:
         Step & sc = h_din->sc;
         sc.n = k < 1 ? 1 : k; sc.pos0 = pend_pos; sc.undo = 0; sc.n_keep = k;
         for (int c = 0; c < WMAX; ++c) sc.pos[c] = pend_pos + (c < k ? c : (k > 0 ? k - 1 : 0));
-        if (k > 0) std::memcpy(h_dtaps, pend.data(), (size_t) k * TW * 4);
+        if (k > 0 && !pend_dev) std::memcpy(h_dtaps, pend.data(), (size_t) k * TW * 4);
     }
-    void dfl_pop(int k) {
-        pend.erase(pend.begin(), pend.begin() + (ptrdiff_t) k * TW);
+    void dfl_pop(int k) {                    // (rows on the card go all at once: dfl_take_taps flushes before they'd overflow)
+        if (!pend_dev) pend.erase(pend.begin(), pend.begin() + (ptrdiff_t) k * TW);
         pend_pos += k; pend_n -= k;
+        if (pend_n == 0) pend_dev = false;
     }
     int dfl_flush(int k) {
         dfl_stage(k);
 #if !defined(TLM_HOST_EMU)
-        void * slot = &dcgraphs[k];
+        void * slot = &dcgraphs[pend_dev ? 1 : 0][k];
 #else
         void * slot = nullptr;
 #endif
-        if (!run_rec(slot, "dflash-context", k, [&] { cur = &d_din->sc; copy(d_din, h_din, sizeof(DflIn), H2D); return dfl_ctx_part(k); })) return 1;
+        if (!run_rec(slot, pend_dev ? "dflash-context-dev" : "dflash-context", k, [&] { cur = &d_din->sc; copy(d_din, h_din, sizeof(DflIn), H2D); return dfl_ctx_part(k); })) return 1;
         std::string e2;
         if (!r_sync(stream, e2)) { err = e2; return 1; }
         dfl_pop(k);
@@ -1254,6 +1270,7 @@ public:
     int dfl_context(const float * taps, int n, int pos0) override {
         if (!m.dfl.on || family) { err = "no DFlash drafter in this engine"; return 1; }
         if (n <= 0) return 0;
+        if (pend_dev && pend_n > 0 && dfl_flush(pend_n)) return 1;     // (rows from the card first: they come before these)
         const int skip = n > m.dfl.window ? n - m.dfl.window : 0;      // (only the last window rows can be seen)
         taps += (size_t) skip * TW; pos0 += skip; n -= skip;
         if (pend_n > 0 && pos0 != pend_pos + pend_n && dfl_flush(pend_n)) return 1;   // (not the next rows: what's kept first)
@@ -1265,9 +1282,28 @@ public:
         while (pend_n > dfl_cap) if (dfl_flush(dfl_cap)) return 1;
         return 0;
     }
+    int dfl_take_taps(int n, int pos0) override {
+        if (!m.dfl.on || family) { err = "no DFlash drafter in this engine"; return 1; }
+        if (o.tap_layers.empty() || !taps) { err = "this engine keeps no taps"; return 1; }
+        if (n <= 0) return 0;
+        if (n > WMAX) { err = "more taps than a step has"; return 1; }
+        int off = 0;
+        if (n > dfl_cap) { off = n - dfl_cap; n = dfl_cap; pos0 += off; }   // (window < 16: earlier rows' ring rows are rewritten by later ones)
+        if (pend_n > 0 && (!pend_dev || pos0 != pend_pos + pend_n || pend_n + n > dfl_cap))
+            while (pend_n > 0) if (dfl_flush(pend_n < dfl_cap ? pend_n : dfl_cap)) return 1;
+        if (pend_n == 0) { pend_pos = pos0; pend_dev = true; }
+        r_copy(dtap + (size_t) pend_n * TW, taps + (size_t) off * TW, (size_t) n * TW * 4, D2D, stream);
+        pend_n += n;
+        return 0;
+    }
     int dfl_forget(int from) override {
         if (!m.dfl.on || family) { err = "no DFlash drafter in this engine"; return 1; }
-        if (pend_n > 0 && from < pend_pos + pend_n) { const int keep = from > pend_pos ? from - pend_pos : 0; pend.resize((size_t) keep * TW); pend_n = keep; }
+        if (pend_n > 0 && from < pend_pos + pend_n) {
+            const int keep = from > pend_pos ? from - pend_pos : 0;
+            if (!pend_dev) pend.resize((size_t) keep * TW);
+            pend_n = keep;
+            if (pend_n == 0) pend_dev = false;
+        }
         go("k_dfl_forget", k_dfl_forget, dim3((unsigned) ((m.dfl.window + 255) / 256)), dim3(256), 0, ring_pos, m.dfl.window, from);
         std::string e2;
         if (!r_sync(stream, e2)) { err = e2; return 1; }
@@ -1299,13 +1335,13 @@ public:
         h_din->sample = uniforms ? 1 : 0;
         for (int c = 0; c < WMAX; ++c) h_din->u[c] = uniforms && c < S1 ? uniforms[c] : 0.0f;
 #if !defined(TLM_HOST_EMU)
-        void * slot = dprof ? nullptr : &dgraphs[w];      // (timing the parts: straight on the stream, no graph)
+        void * slot = dprof ? nullptr : &dgraphs[pend_dev ? 1 : 0][w];   // (timing the parts: straight on the stream, no graph)
 #else
         void * slot = nullptr;
 #endif
         const auto wall0 = std::chrono::steady_clock::now();
         dprof_live = dprof;
-        if (!run_rec(slot, "dflash", w, [&] {
+        if (!run_rec(slot, pend_dev && w > 0 ? "dflash-dev" : "dflash", w, [&] {
                 cur = &d_din->sb;
                 dprof_mark(0);
                 copy(d_din, h_din, sizeof(DflIn), H2D);
@@ -2105,8 +2141,8 @@ public:
         for (auto & g : mgraphs) if (g) cudaGraphExecDestroy(g);
         for (auto & g : kgraphs) if (g) cudaGraphExecDestroy(g);
         for (auto & gg : cgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
-        for (auto & g : dgraphs) if (g) cudaGraphExecDestroy(g);
-        for (auto & g : dcgraphs) if (g) cudaGraphExecDestroy(g);
+        for (auto & gg : dgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
+        for (auto & gg : dcgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & ev : dprof_ev) if (ev) cudaEventDestroy(ev);
         for (auto & gg : kcgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & g : cugraphs) if (g) cudaGraphExecDestroy(g);

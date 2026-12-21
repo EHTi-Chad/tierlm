@@ -41,7 +41,10 @@ for M in $D/tiny.gguf $D/tiny_mtp.gguf $D/tiny_q8x.gguf $D/tiny_pf.gguf; do
     [ "$out" = "$want" ] && [ "$fb" = 0 ] && res=ok || { res=FAIL; ok=0; }
     dv=$(grep 'draft vocabulary' /tmp/e2e.err | sed 's/draft vocabulary: //')
     if [ -n "$dv" ]; then set -- $(echo "$dv" | grep -o '[0-9]*' | head -2); [ "$1" = "$2" ] || { res=FAIL; ok=0; }; dv=" [draft vocabulary: $dv]"; fi
-    dw=$(grep 'DFlash on the engine' /tmp/e2e.err | sed 's/DFlash on the engine: //')
+    dw=$(grep 'DFlash on the engine: .* walks' /tmp/e2e.err | sed 's/DFlash on the engine: //')
+    dc=$(grep -o "DFlash on the engine: [0-9]* context updates from the card" /tmp/e2e.err | grep -o '[0-9]*')
+    [ -n "$dc" ] && dv="$dv [$dc context updates from the card's taps]"
+    case "$r" in *TIERLM_Q4X_DFLASH_CHECK*) [ "${dc:-0}" -gt 0 ] || { res=FAIL; ok=0; dv="$dv [no context update from the card]"; };; esac
     if [ -n "$dw" ]; then set -- $(echo "$dw" | grep -o '[0-9]*' | head -2); [ "$1" = "$2" ] || { res=FAIL; ok=0; }; dv="$dv [$dw]"; fi
     case "$r" in *PREFILL=1*) grep -q "prompt kernels" /tmp/e2e.err && { res=FAIL; ok=0; dv="$dv [a prompt went to ggml]"; };; esac
     case "$r" in *RAMX_TEST*) rw=$(grep -o 'experts in RAM: [0-9]* windows' /tmp/e2e.err | grep -o '[0-9]*'); [ "${rw:-0}" -gt 0 ] || { res=FAIL; ok=0; }; dv="$dv [$rw windows to the CPU worker]";; esac
