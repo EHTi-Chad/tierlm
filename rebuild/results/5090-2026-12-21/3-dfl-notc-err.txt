@@ -1,0 +1,15 @@
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 32579 MiB):
+  Device 0: NVIDIA GeForce RTX 5090, compute capability 12.0, VMM: yes, VRAM: 32579 MiB
+weights: 566 BF16 matrices read as Q8_0 (2.16 GB less to read each word; bf16_q8)
+speculative decoding: DFlash 2 drafter from G:\Models\nvidia\Qwen4-35B-A3B-NVFP4\DFlash2 (instead of the MTP draft block)
+RAM: 21.5 GB of weights pinned
+VRAM: this model needs 1155 MB free for the GPU's working memory and 512 MB was kept; loading again with 1155 MB kept, so replies don't slow down when VRAM runs out (once: it's remembered)
+weights: 566 BF16 matrices read as Q8_0 (2.16 GB less to read each word; bf16_q8)
+speculative decoding: DFlash 2 drafter from G:\Models\nvidia\Qwen4-35B-A3B-NVFP4\DFlash2 (instead of the MTP draft block)
+RAM: 21.5 GB of weights pinned
+engine: replies run the ggml-free qwen4exp step (TIERLM_ENGINE=2; 40 layers on CUDA0; the DFlash drafter too)
+CUDA error: an illegal memory access was encountered
+  current device: 0, in function ~ggml_backend_cuda_buffer_context at C:\dev\tierlm-rebuild\third_party\ggml\src\ggml-cuda\ggml-cuda.cu:832
+  cudaFree(dev_ptr)
+C:\dev\tierlm-rebuild\third_party\ggml\src\ggml-cuda\ggml-cuda.cu:112: CUDA error
+exit -1073740791 

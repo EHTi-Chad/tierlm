@@ -1,0 +1,10 @@
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 32579 MiB):
+  Device 0: NVIDIA GeForce RTX 5090, compute capability 12.0, VMM: yes, VRAM: 32579 MiB
+weights: 566 BF16 matrices read as Q8_0 (2.16 GB less to read each word; bf16_q8)
+RAM: 21.5 GB of weights pinned
+VRAM: this model needs 966 MB free for the GPU's working memory and 512 MB was kept; loading again with 966 MB kept, so replies don't slow down when VRAM runs out (once: it's remembered)
+weights: 566 BF16 matrices read as Q8_0 (2.16 GB less to read each word; bf16_q8)
+RAM: 21.5 GB of weights pinned
+engine: not used for this model (mixer up isn't a block type): replies run ggml's graph
+steps 149, drafted 447, accepted 234, lookup 0/0
+exit 0 
