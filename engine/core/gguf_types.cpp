@@ -4,13 +4,13 @@
 #include <iterator>
 #include <vector>
 
-#include "quant.h"   // engine/quant.h: tlm::type_info, what the kernels decode (the in_quant_h column comes from it)
+#include "quant.h"   // engine/quant.h: tlm::qtype_info, what the kernels decode (the in_quant_h column comes from it)
 
 namespace tlm {
 
 // Block sizes and bytes a block follow the published GGUF format definitions; the comments say what a block holds,
 // so a reviewer can check each number without another source open. The last column (in_quant_h) is not written here:
-// it is filled from tlm::type_info (engine/quant.h), so the two tables can't disagree (review X8/R7).
+// it is filled from tlm::qtype_info (engine/quant.h), so the two tables can't disagree (review X8/R7).
 static const GgufTypeRow kBase[] = {
     // id  name        blk  bytes quant
     {  0, "F32",         1,   4, false, false },
@@ -55,7 +55,7 @@ static const GgufTypeRow kBase[] = {
 static const std::vector<GgufTypeRow>& table() {
     static const std::vector<GgufTypeRow> rows = [] {
         std::vector<GgufTypeRow> v(std::begin(kBase), std::end(kBase));
-        for (GgufTypeRow& r : v) r.in_quant_h = tlm::type_info(r.id).supported;
+        for (GgufTypeRow& r : v) r.in_quant_h = tlm::qtype_info(r.id).supported;
         return v;
     }();
     return rows;

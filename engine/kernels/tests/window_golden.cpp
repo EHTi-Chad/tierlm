@@ -48,7 +48,7 @@ static std::vector<A8g> a8cols(int k, unsigned seed) {
 }
 struct Rows { int type = 0, rows = 0, k = 0; int64_t rb = 0; std::vector<uint8_t> raw; };
 static bool cut(const fx::Fixture & f, int rows, int k, unsigned seed, Rows & m) {
-    const TypeInfo ti = tlm::type_info(f.type);
+    const TypeInfo ti = tlm::qtype_info(f.type);
     const int blk = is_float_type(f.type) ? 1 : ti.blk;
     if (blk <= 0 || k % blk != 0 || f.cols % k != 0) return false;
     const int per = f.cols / k;

@@ -27,6 +27,9 @@ struct ggml_backend_event;
 
 namespace tierlm {
 
+// (TIERLM_ENGINE=2) wait for the new engine's queued state commit (src/model_engine.cpp); a no-op without it
+void engine_settle();
+
 // The architectures tierlm can run. Most modern models are variations on one transformer design; these
 // switches describe the variations, so one graph builder covers them all.
 //   llama     Llama 2/3, Mistral, Mixtral (MoE), and most Llama-style models
@@ -127,6 +130,11 @@ public:
     void dflash_context(const float* taps, int n_tok, int pos0, int n_threads);
     // Positions from `from` on are no longer the conversation's: the drafter's context forgets them.
     void dflash_forget(int from);
+    // (TIERLM_ENGINE=2, drafter on the engine) the next step's taps stay on the card: true if so (its EvalOut then has
+    // no taps); engine_dflash_take: that step's first n rows at pos0 into the drafter's context from the card (n 0:
+    // only clears the request). False: not taken, the host's taps path as before.
+    bool engine_dflash_keep_taps();
+    bool engine_dflash_take(int n, int pos0);
     std::vector<float> mtp_eval(const int32_t* ids, const float* h, int n_tok, int pos0, int n_threads,
                                 std::vector<float>* h_out = nullptr, MtpOut out = MtpOut::Logits, MtpPick* pick = nullptr);
     // Keep only the first n tokens. Hybrid models can't rewind their running memory, so for them anything

@@ -52,7 +52,12 @@ static void r_zero(void * d, size_t n, rstream_t) { std::memset(d, 0, n); }
 static bool r_sync(rstream_t, std::string &) { return true; }
 #else
 typedef cudaStream_t rstream_t;
-static bool r_alloc(void ** p, size_t n) { if (cudaMalloc(p, n < 16 ? 16 : n) != cudaSuccess) { (void) cudaGetLastError(); return false; } return cudaMemset(*p, 0, n < 16 ? 16 : n) == cudaSuccess; }
+// (the zeroing runs on the legacy default stream, which a non-blocking stream doesn't wait for: wait for it here, or a copy
+// queued on the engine's stream right after could land first and be zeroed; see qwen4exp's r_alloc, Dec 21)
+static bool r_alloc(void ** p, size_t n) {
+    if (cudaMalloc(p, n < 16 ? 16 : n) != cudaSuccess) { (void) cudaGetLastError(); return false; }
+    return cudaMemset(*p, 0, n < 16 ? 16 : n) == cudaSuccess && cudaDeviceSynchronize() == cudaSuccess;
+}
 static void r_free(void * p) { cudaFree(p); }
 static bool r_alloc_host(void ** p, size_t n) { if (cudaMallocHost(p, n < 16 ? 16 : n) != cudaSuccess) { (void) cudaGetLastError(); return false; } std::memset(*p, 0, n); return true; }
 static void r_free_host(void * p) { cudaFreeHost(p); }
@@ -217,7 +222,7 @@ public:
 #define X(T) case T: go("k_wgemv_epi<" #T ">", k_wgemv_epi<T>, dim3(blocks), dim3(128), 0, p); break;
                 GPO_FTYPES(X)
 #undef X
-                default: return fail(std::string(what) + ": weight type " + type_info(t).name + " isn't read by the engine");
+                default: return fail(std::string(what) + ": weight type " + qtype_info(t).name + " isn't read by the engine");
             }
             list.swap(rest);
         }
@@ -291,7 +296,7 @@ public:
 #define X(T) case T: go("k_router<" #T ">", k_router<T>, dim3(sms), dim3(128), wgemv_smem(T), ra); break;
             GPO_TYPES(X) GPO_FTYPES(X)
 #undef X
-            default: return fail(std::string("router weights of type ") + type_info(L.router.type).name);
+            default: return fail(std::string("router weights of type ") + qtype_info(L.router.type).name);
         }
         PickArgs pk;
         std::memset(&pk, 0, sizeof pk);
@@ -319,7 +324,7 @@ public:
 #define X(T) case T: go("k_gpo_gate_up<" #T ">", k_gpo_gate_up<T>, dim3(F / 32, slots), dim3(256), 0, gq); break;
             GPO_FTYPES(X)
 #undef X
-            default: return fail(std::string("expert weights of type ") + type_info(gm.type).name);
+            default: return fail(std::string("expert weights of type ") + qtype_info(gm.type).name);
         }
         DownArgs dq;
         std::memset(&dq, 0, sizeof dq);
@@ -337,7 +342,7 @@ public:
 #define X(T) case T: go("k_gpo_down<" #T ">", k_gpo_down<T>, dim3(E / 32, slots), dim3(128), 0, dq); break;
             GPO_FTYPES(X)
 #undef X
-            default: return fail(std::string("expert weights of type ") + type_info(L.down_x.type).name);
+            default: return fail(std::string("expert weights of type ") + qtype_info(L.down_x.type).name);
         }
         if (ty) go("k_gpo_add", k_gpo_add, dim3((E + 255) / 256, W), dim3(256), 0, X, ty, (const float *) nullptr, E, (const Step *) d_step);
         return err.empty();
@@ -359,7 +364,7 @@ public:
             ep.X = X; ep.E = E; ep.st = d_step;
             if (m.tok_embd.data) {
                 ep.tok = family ? o.dev_tokens : tok; ep.table = (const uint8_t *) m.tok_embd.data; ep.type = m.tok_embd.type;
-                ep.row_bytes = (int64_t) m.tok_embd.nb1; ep.blk = type_info(m.tok_embd.type).blk; ep.bbytes = type_info(m.tok_embd.type).bytes;
+                ep.row_bytes = (int64_t) m.tok_embd.nb1; ep.blk = qtype_info(m.tok_embd.type).blk; ep.bbytes = qtype_info(m.tok_embd.type).bytes;
             } else ep.rows = embd;
             go("k_gpo_embed", k_gpo_embed, dim3((E + 255) / 256, W), dim3(256), 0, ep);
         }
@@ -393,7 +398,7 @@ public:
         if (m.ctx < 1) return fail("no context memory");
         if (!m.out_norm || !m.head.valid()) return fail("no final norm or head");
         if (m.head.ne0 != E || !type_ok(m.head.type)) return fail("the head's shape or type");
-        if (m.tok_embd.data && (m.tok_embd.ne0 != E || type_info(m.tok_embd.type).blk <= 0)) return fail("the embedding's shape or type");
+        if (m.tok_embd.data && (m.tok_embd.ne0 != E || qtype_info(m.tok_embd.type).blk <= 0)) return fail("the embedding's shape or type");
         if (hd != 64 && hd != 128 && hd != 256) return fail("attention heads " + std::to_string(hd) + " wide (64, 128 or 256 taken)");
         if (nkv < 1 || nh % nkv || nh / nkv > kAttGMax) return fail("attention head counts");
         if (m.n_rot < 2 || m.n_rot > hd || m.n_rot % 2 || m.n_rot > kRotMax) return fail("the rotated size");

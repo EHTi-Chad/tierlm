@@ -73,7 +73,7 @@ static void rand_rows(int t, int n, int rows, std::vector<uint8_t>& out) {
     const size_t rs = row_bytes(t, n);
     out.resize(rs * rows);
     for (auto& b : out) b = (uint8_t) rng();
-    const int bb = type_info(t).bytes;
+    const int bb = qtype_info(t).bytes;
     for (size_t o = 0; o < out.size(); o += bb) { const uint16_t h = f32_to_f16(urand(0.002f, 0.02f)); out[o] = (uint8_t) h; out[o + 1] = (uint8_t) (h >> 8); }
 }
 

@@ -15,8 +15,8 @@ inline EmbedRowsArgs embed_rows_args(const MatView & table, float * X, int64_t X
     const bool fl = table.type == T_F32 || table.type == T_F16 || table.type == T_BF16 || table.type == T_F8_E4M3;
     a.X = X; a.X_stride = X_stride; a.HC = HC;
     a.tok = tok; a.table = (const uint8_t *) table.data; a.type = table.type; a.row_bytes = (int64_t) table.nb1;
-    a.blk = fl ? 1 : tlm::type_info(table.type).blk;
-    a.bbytes = fl ? (table.type == T_F32 ? 4 : table.type == T_F8_E4M3 ? 1 : 2) : tlm::type_info(table.type).bytes;
+    a.blk = fl ? 1 : tlm::qtype_info(table.type).blk;
+    a.bbytes = fl ? (table.type == T_F32 ? 4 : table.type == T_F8_E4M3 ? 1 : 2) : tlm::qtype_info(table.type).bytes;
     a.vocab = (int) table.ne1; a.scale = scale; a.E = (int) table.ne0; a.n_dev = n_dev;
     return a;
 }

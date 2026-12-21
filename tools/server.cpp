@@ -884,7 +884,7 @@ struct Engine {
         const int L = lookup_len();
         if (spec) spec->set_lookup(L);
         look.reset();
-        if (!spec && L > 0 && model) { look = std::make_unique<Speculator>(*model, 0); look->set_lookup(L); }
+        if (!spec && L > 0 && model) { look = std::make_unique<Speculator>(*model, 0); look->set_lookup(L); look->set_device_accept(dev_accept); }
         // Guessing with the model cut down to its VRAM experts (no draft block; experts split between VRAM and RAM).
         // TIERLM_SELF_DRAFT=N: N guesses per check (experimental).
         if (!spec && model) {
@@ -893,7 +893,7 @@ struct Engine {
             if (n > 0) {
                 auto sd = std::make_unique<Speculator>(*model, n);
                 sd->set_self_draft(true);
-                if (sd->self_draft_ok()) { sd->set_lookup(L); look = std::move(sd); }
+                if (sd->self_draft_ok()) { sd->set_lookup(L); sd->set_device_accept(dev_accept); look = std::move(sd); }
             }
         }
     }
@@ -2185,6 +2185,12 @@ int main(int argc, char** argv) {
         // (Qwen3.6-35B-A3B, RTX 3070 laptop: 35 tok/s with 1 or 2, 28 with 3); dense models do best with 3.
         if (eng.draft_max <= 0) eng.draft_max = eng.model->hparams().is_moe() ? 2 : 3;
         if (opt.mtp) eng.spec = eng.make_spec(eng.draft_max);      // (no draft layer: guesses from the VRAM experts, if split)
+        // (said plainly: a DFlash drafter beside the model guesses nothing when this load has speculative decoding off,
+        //  e.g. a saved "Find the fastest settings" result that measured guessing slower; replies then show only prompt lookup)
+        if (!opt.mtp && opt.dflash && !dflash_companion(path).empty())
+            std::fprintf(stderr, "speculative decoding: OFF for this load, so the DFlash drafter in %s isn't used (turn on Speculative "
+                                 "in the model's settings; a saved Find the fastest settings result may have turned it off)\n",
+                         dflash_companion(path).c_str());
         if (eng.spec && !eng.model->has_mtp() && !eng.model->has_dflash())
             std::fprintf(stderr, "speculative decoding: guesses from the experts in VRAM, %d per check\n", eng.draft_max);
         eng.spec_changed();
@@ -3918,6 +3924,10 @@ int main(int argc, char** argv) {
             // TIERLM_SPEC_SAMPLING=0: guess the best, keep it if the model's draw agrees.
             static const bool spec_sampling = !(std::getenv("TIERLM_SPEC_SAMPLING") && !std::strcmp(std::getenv("TIERLM_SPEC_SAMPLING"), "0"));
             struct ClearSampling { Speculator* s; ~ClearSampling() { s->clear_sampling(); } } clear_sampling{spx};
+            // (the new engine's check on the card picks the model's best token: only for a plain greedy pick, no
+            // penalties, no banned ends; otherwise this reply accepts on the host)
+            spx->set_device_accept(eng.dev_accept && sp.temperature <= 0.0f && sp.repeat_penalty == 1.0f && sp.presence_penalty == 0.0f &&
+                                   sp.frequency_penalty == 0.0f && no_end.empty());
             if (sp.temperature > 0.0f && spec_sampling && no_end.empty())
                 spx->set_sampling([&](const float* row, const std::vector<int32_t>& ctx) {
                     force_close = budget_force(ctx);                // (ctx: the tokens before this row not yet added)

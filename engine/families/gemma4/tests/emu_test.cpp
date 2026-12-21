@@ -165,7 +165,7 @@ struct Run {
             d.name = ts[i].name; d.n_dims = ts[i].n_dims;
             for (int k = 0; k < 4; ++k) d.ne[k] = ts[i].ne[k];
             d.file_type = d.type = (Type) ts[i].type;
-            const TypeInfo ti = type_info(ts[i].type);
+            const TypeInfo ti = qtype_info(ts[i].type);
             d.nb[0] = (size_t) ti.bytes; d.nb[1] = (size_t) row_bytes(ts[i].type, d.ne[0]); d.nb[2] = d.nb[1] * d.ne[1]; d.nb[3] = d.nb[2] * d.ne[2];
             d.bytes = ts[i].bytes;
             d.home = Home::Vram; d.device = 0; d.dev = (void *) core.g->tensor_data(i);
@@ -200,7 +200,7 @@ struct Run {
 
 // A table's row as floats on the host (engine/quant.h's host decoder), times scale
 void host_row(const g4::Mat & t, int row, float scale, float * out) {
-    const TypeInfo ti = type_info(t.type);
+    const TypeInfo ti = qtype_info(t.type);
     const uint8_t * r = (const uint8_t *) t.data + (size_t) row * t.nb1;
     for (int64_t i = 0; i < t.ne0; ++i) out[i] = deq(t.type, r + (i / ti.blk) * ti.bytes, (int) (i % ti.blk)) * scale;
 }

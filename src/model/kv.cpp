@@ -41,6 +41,7 @@ namespace tierlm {
 // The KV cache (and the hybrid models' fixed-size running memories) at `ctx` positions, for n_seq conversations:
 // each layer's part on the device that computes the layer (layer_dev_), one buffer per device. Cleared to zero.
 void Model::make_kv(int ctx, int n_seq) {
+    engine_settle();                                              // (the new engine's queued commit first)
     engine_free();                                                // (engine: it holds the caches' places; made again when needed)
     const Hparams& hp = hp_;
     // (guessing ahead's copies of the running memories: made again for the new ones, see draft_mark)
@@ -267,6 +268,7 @@ size_t Model::kv_bytes_per_token(size_t* in_vram) const {
 }
 
 void Model::free_kv() {
+    engine_settle();                                              // (the new engine's queued commit first)
     for (auto* b : kvbufs_) if (b) ggml_backend_buffer_free(b);
     kvbufs_.clear();
     if (kvctx_) ggml_free(kvctx_);
@@ -278,6 +280,7 @@ void Model::free_kv() {
 // copied; the running memories of hybrid layers are copied whole. If the new size doesn't fit, the old one is made
 // again and the conversations are as they were.
 void Model::resize_ctx(int new_ctx) {
+    engine_settle();                                              // (the new engine's queued commit first)
     std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());
     if (new_ctx == max_ctx_) return;
     if (new_ctx < 256) throw std::runtime_error("the context must be at least 256 tokens");
@@ -364,6 +367,7 @@ void Model::resize_ctx(int new_ctx) {
 }
 
 void Model::remake_kv(int new_ctx, const std::string& type) {
+    engine_settle();                                              // (the new engine's queued commit first)
     std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());
     if (new_ctx < 256) throw std::runtime_error("the context must be at least 256 tokens");
     const int want = type == "f32" ? GGML_TYPE_F32 : type == "q8_0" ? GGML_TYPE_Q8_0 : type == "q5_0" ? GGML_TYPE_Q5_0 :

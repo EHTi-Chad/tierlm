@@ -149,13 +149,28 @@ std::vector<int32_t> walk(const std::vector<uint16_t> & pred, const std::vector<
     return res;
 }
 
+// DFL_TEST_TRACE=FILE: every guess's tokens, sureness, candidates and probabilities (and the block's hidden states and
+// ring) appended raw, to compare two builds bit for bit (cmp)
+FILE * trace = nullptr;
+void tr(const void * p, size_t n) { if (trace && p) std::fwrite(p, 1, n, trace); }
+int g_S1 = 0, g_K = 0;
+int tg(Engine * e, int32_t anchor, int pos, const float * u, int32_t * toks, float * sure, int32_t * cand, float * q, const float * rows = nullptr) {
+    const int rc = e->dfl_guess(anchor, pos, u, toks, sure, cand, q, rows);
+    tr(toks, (size_t) g_S1 * 4); tr(sure, (size_t) g_S1 * 4); tr(cand, (size_t) g_S1 * g_K * 4); tr(q, (size_t) g_S1 * g_K * 4);
+    return rc;
+}
+
 } // namespace
 
 int main(int argc, char ** argv) {
     if (argc < 2) { std::fprintf(stderr, "usage: dfl_test OUT.bin [f32|bf16|q8]\n"); return 1; }
     if (argc > 2) mode = argv[2];
-    const int H = 256, NT = 3, N = 20, B = 8, R = 32, D = 64, NH = 4, KV = 2, F = 512, TAPS = 2, GS = 16, G = H / GS, L = 2;
-    const int V = 512, RANK = 32, K = 8;
+    // (DFL_TEST_N / _R / _V / _K: a longer context, a larger window, vocabulary or candidate count than the defaults, for kernels that work in pieces)
+    auto envi = [](const char * n, int dflt) { const char * v = std::getenv(n); return v && std::atoi(v) > 0 ? std::atoi(v) : dflt; };
+    const int H = 256, NT = 3, N = envi("DFL_TEST_N", 20), B = 8, R = envi("DFL_TEST_R", 32), D = 64, NH = 4, KV = 2, F = 512, TAPS = 2, GS = 16, G = H / GS, L = 2;
+    const int V = envi("DFL_TEST_V", 512), RANK = 32, K = envi("DFL_TEST_K", 8);
+    if (const char * t = std::getenv("DFL_TEST_TRACE")) trace = std::fopen(t, "ab");
+    g_S1 = B - 1; g_K = K;
     Model m;
     m.n_layer = 0; m.n_embd = H; m.n_vocab = V; m.ctx = 4096;
     Drafter & d = m.dfl;
@@ -193,6 +208,7 @@ int main(int argc, char ** argv) {
     if (e->dfl_context(taps.data(), N, 0)) { std::fprintf(stderr, "dfl_context: %s\n", e->error().c_str()); return 1; }
     std::vector<float> hid((size_t) B * H), ring((size_t) L * R * KV * D);
     if (e->dfl_debug(emb.data(), N, hid.data(), ring.data())) { std::fprintf(stderr, "dfl_debug: %s\n", e->error().c_str()); return 1; }
+    tr(hid.data(), hid.size() * 4); tr(ring.data(), ring.size() * 4);
     out = std::fopen(argv[1], "wb");
     for (const std::string & n : order) if (n != "head" && n != "tok_embd" && n != "sel_proj") dump(n, store[n].vals, store[n].ne);
     for (int l = 0; l < L; ++l)
@@ -237,9 +253,10 @@ int main(int argc, char ** argv) {
     }
     std::vector<float> hb((size_t) B * H);
     e->dfl_debug(rows.data(), N, hb.data(), nullptr);       // (the same block as the guess's, its hidden state)
+    tr(hb.data(), hb.size() * 4);
     std::vector<int32_t> toks(S1), cand((size_t) S1 * K);
     std::vector<float> sure(S1), q((size_t) S1 * K), unary((size_t) S1 * K), proj((size_t) S1 * RANK), qh;
-    if (e->dfl_guess(anchor, N, nullptr, toks.data(), sure.data(), cand.data(), q.data()) || e->dfl_last(unary.data(), proj.data())) {
+    if (tg(e, anchor, N, nullptr, toks.data(), sure.data(), cand.data(), q.data()) || e->dfl_last(unary.data(), proj.data())) {
         std::fprintf(stderr, "dfl_guess: %s\n", e->error().c_str()); return 1;
     }
     cands_ok(cand.data(), hb, nullptr, "full head");
@@ -256,7 +273,7 @@ int main(int argc, char ** argv) {
     for (int rep = 0; rep < 8; ++rep) {
         std::vector<float> u(S1);
         for (float & x : u) x = ud(rng);
-        if (e->dfl_guess(anchor, N, u.data(), toks.data(), sure.data(), cand.data(), q.data()) || e->dfl_last(unary.data(), proj.data())) {
+        if (tg(e, anchor, N, u.data(), toks.data(), sure.data(), cand.data(), q.data()) || e->dfl_last(unary.data(), proj.data())) {
             std::fprintf(stderr, "dfl_guess: %s\n", e->error().c_str()); return 1;
         }
         check_walk(u.data());
@@ -274,8 +291,8 @@ int main(int argc, char ** argv) {
         std::memcpy(r2.data(), store["tok_embd"].vals.data() + (size_t) anchor * H, (size_t) H * 4);
         std::memcpy(r2.data() + H, store["tok_embd"].vals.data() + (size_t) d.mask_id * H, (size_t) H * 4);
         e3->dfl_context(taps.data(), N, 0);
-        e->dfl_guess(anchor, N, nullptr, t1.data(), nullptr, c1.data(), q1.data());
-        if (e3->dfl_guess(anchor, N, nullptr, t3.data(), nullptr, c3.data(), q3.data(), r2.data())) { std::fprintf(stderr, "dfl_guess: %s\n", e3->error().c_str()); return 1; }
+        tg(e, anchor, N, nullptr, t1.data(), nullptr, c1.data(), q1.data());
+        if (tg(e3, anchor, N, nullptr, t3.data(), nullptr, c3.data(), q3.data(), r2.data())) { std::fprintf(stderr, "dfl_guess: %s\n", e3->error().c_str()); return 1; }
         const bool same = t1 == t3 && c1 == c3 && std::memcmp(q1.data(), q3.data(), q1.size() * 4) == 0;
         if (!same) ++bad;
         std::printf("embedding rows from the host: the same guess as from the table on the card: %s\n", same ? "yes" : "NO");
@@ -294,7 +311,7 @@ int main(int argc, char ** argv) {
         for (int32_t t : ids) allowed[(size_t) t] = 1;
         e2->short_add(ids.data(), (int) ids.size());
         e2->dfl_context(taps.data(), N, 0);
-        if (e2->dfl_guess(anchor, N, nullptr, toks.data(), sure.data(), cand.data(), q.data())) { std::fprintf(stderr, "dfl_guess: %s\n", e2->error().c_str()); return 1; }
+        if (tg(e2, anchor, N, nullptr, toks.data(), sure.data(), cand.data(), q.data())) { std::fprintf(stderr, "dfl_guess: %s\n", e2->error().c_str()); return 1; }
         int outside = 0;
         for (int32_t t : cand) outside += !allowed[(size_t) t];
         if (outside) { ++bad; std::fprintf(stderr, "shortlist: %d candidates outside it\n", outside); }
@@ -313,14 +330,14 @@ int main(int argc, char ** argv) {
         a->dfl_context(t2.data(), N2, 0);
         b->dfl_context(t2.data(), 5, 0);
         for (int p = 5; p < N2; ++p) {           // b: a row, then a guess that writes it
-            b->dfl_guess(anchor, p, nullptr, tb.data(), nullptr, cb.data(), qb.data());
+            tg(b, anchor, p, nullptr, tb.data(), nullptr, cb.data(), qb.data());
             b->dfl_context(t2.data() + (size_t) p * NT * H, 1, p);
         }
         for (int extra = 0; extra < 6; ++extra) {
             const int p = N2 + extra;
             const int32_t an = (int32_t) (anchor + 13 * extra);
             if (extra > 0) { a->dfl_context(t2.data() + (size_t) (p - 1) * NT * H, 1, p - 1); b->dfl_context(t2.data() + (size_t) (p - 1) * NT * H, 1, p - 1); }
-            if (a->dfl_guess(an, p, nullptr, ta.data(), nullptr, ca.data(), qa.data()) || b->dfl_guess(an, p, nullptr, tb.data(), nullptr, cb.data(), qb.data())) {
+            if (tg(a, an, p, nullptr, ta.data(), nullptr, ca.data(), qa.data()) || tg(b, an, p, nullptr, tb.data(), nullptr, cb.data(), qb.data())) {
                 std::fprintf(stderr, "dfl_guess: %s %s\n", a->error().c_str(), b->error().c_str()); return 1;
             }
             ++total;
@@ -330,8 +347,8 @@ int main(int argc, char ** argv) {
         a->dfl_forget(25); b->dfl_forget(25);
         a->dfl_context(t2.data() + (size_t) 25 * NT * H, N2 - 25, 25);
         for (int p = 25; p < N2; ++p) b->dfl_context(t2.data() + (size_t) p * NT * H, 1, p);
-        a->dfl_guess(anchor, N2, nullptr, ta.data(), nullptr, ca.data(), qa.data());
-        b->dfl_guess(anchor, N2, nullptr, tb.data(), nullptr, cb.data(), qb.data());
+        tg(a, anchor, N2, nullptr, ta.data(), nullptr, ca.data(), qa.data());
+        tg(b, anchor, N2, nullptr, tb.data(), nullptr, cb.data(), qb.data());
         ++total;
         same += ta == tb && ca == cb && std::memcmp(qa.data(), qb.data(), qa.size() * 4) == 0;
         if (same != total) ++bad;
@@ -339,6 +356,7 @@ int main(int argc, char ** argv) {
         delete a; delete b;
     }
     delete e;
+    if (trace) std::fclose(trace);
     std::printf(bad ? "dfl_test: FAIL\n" : "dfl_test: ok\n");
     return bad ? 1 : 0;
 }

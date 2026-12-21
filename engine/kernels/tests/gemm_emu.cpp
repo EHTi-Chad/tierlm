@@ -60,7 +60,7 @@ static Mat make_mat(int type, int rows, int k, unsigned seed) {
     Mat m;
     m.type = type; m.rows = rows; m.k = k;
     std::mt19937 r(seed);
-    const TypeInfo ti = type_info(type);
+    const TypeInfo ti = qtype_info(type);
     m.ref.resize((size_t) rows * k);
     if (is_float_type(type) || type == T_F8_E4M3) {
         const int es = type == T_F32 ? 4 : type == T_F8_E4M3 ? 1 : 2;
@@ -135,7 +135,7 @@ static void test_gemm(int M, int K, int N, bool widths) {
     }
     for (size_t i = 0; i < yT.size(); ++i) err = std::max(err, std::fabs((double) yT[i] - ref[i]) / mag[i]);
     char nm[96];
-    std::snprintf(nm, sizeof nm, "gemm %-8s M %d K %d N %d", type_info(T).name, M, K, N);
+    std::snprintf(nm, sizeof nm, "gemm %-8s M %d K %d N %d", qtype_info(T).name, M, K, N);
     report(nm, err, 2e-6, same, same ? (IsFloat<T>::v ? "P (float)  " : widths ? "T=P, widths" : "T=P        ") : "BITS DIFFER");
 }
 
@@ -257,7 +257,7 @@ static void test_moe(int n, int E, int topk, int H, int F) {
     for (size_t i = 0; i < ref.size(); ++i) amax = std::max(amax, std::fabs(ref[i]));
     for (size_t i = 0; i < ref.size(); ++i) err = std::max(err, std::fabs(o64[i] - ref[i]) / amax);
     char nm[96];
-    std::snprintf(nm, sizeof nm, "moe %-8s n %d E %d top %d H %d F %d", type_info(T).name, n, E, topk, H, F);
+    std::snprintf(nm, sizeof nm, "moe %-8s n %d E %d top %d H %d F %d", qtype_info(T).name, n, E, topk, H, F);
     report(nm, err, 1e-3, same && plan_ok, plan_ok ? (same ? "plan ok, widths/tiers same" : "plan ok, BITS DIFFER") : "PLAN BAD");
 }
 

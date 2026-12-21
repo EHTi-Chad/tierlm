@@ -91,7 +91,7 @@ struct Model {
         shg.assign(g_eb, 0); shu.assign(g_eb, 0); shd.assign(d_eb, 0);
         sc_g.assign(NE, 1.0f); sc_u.assign(NE, 1.0f); sc_d.assign(NE, 1.0f);
     }
-    float wq(int t, const uint8_t* row, int i) const { return deq(t, row + (size_t) (i / 32) * type_info(t).bytes, i % 32); }
+    float wq(int t, const uint8_t* row, int i) const { return deq(t, row + (size_t) (i / 32) * qtype_info(t).bytes, i % 32); }
 };
 
 static void put_q8(uint8_t* blk, float d, const int8_t* q) {
