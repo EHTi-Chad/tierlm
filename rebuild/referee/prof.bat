@@ -34,7 +34,9 @@ set "PATH=%CUDA_ROOT%\bin;%PATH%"
 
 echo Building in %BDIR% (CUDA %CUDA_VER%)...
 cmake -S "%SRC%" -B "%BDIR%" -DTIERLM_Q4X_ENGINE=ON >> "%RES%\build.log" 2>&1 || goto fail
-cmake --build "%BDIR%" --target tierlm-logits >> "%RES%\build.log" 2>&1 || goto fail
+rem (a running test server keeps its exe locked; Windows still lets a running exe be renamed, so move it aside)
+if exist "%BDIR%\tierlm-server.exe" move /y "%BDIR%\tierlm-server.exe" "%BDIR%\tierlm-server-old-%STAMP%.exe" >nul 2>&1
+cmake --build "%BDIR%" --target tierlm-server tierlm-logits >> "%RES%\build.log" 2>&1 || goto fail
 findstr /c:"TIERLM_Q4X_ENGINE:BOOL=ON" "%BDIR%\CMakeCache.txt" >nul || ( echo This build has no new Qwen4 step. & goto fail )
 robocopy "%SRC%\web" "%OUT%\web" /E /NFL /NDL /NJH /NJS /NP >nul
 set "PATH=%BDIR%;%BDIR%\bin;%PATH%"
@@ -48,9 +50,9 @@ set "TIERLM_TEXT_SPECIAL=1"
 set "TIERLM_TIMING=1"
 set "PROMPT=1"
 call :run human-engine     --gen-spec "TIERLM_Q4X_ACCEPT=1"
-call :run human-dflggml    --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DFLASH=0"
-call :run human-noaccept   --gen-spec
-call :run human-plain      --gen
+call :run plain-default    --gen
+call :run dflash-default   --gen-spec "TIERLM_Q4X_ACCEPT=1"
+call :run dflash-tc        --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_TC=1"
 echo.
 echo Done. The tables are in %RES%
 echo The preview in %OUT% has the new build too.
