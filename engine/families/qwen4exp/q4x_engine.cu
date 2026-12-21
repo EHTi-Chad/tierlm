@@ -480,7 +480,7 @@ public:
             std::vector<Prod> rest;
             for (auto & e : list) { if (e.w.type == t && p.nseg < 4) p.s[p.nseg++] = e.s; else rest.push_back(e); }
 #if !defined(TLM_HIP)
-            if ((tc_on() || prod_tc) && wtc2_ok(t, p)) {            // (wave 8) Q8_0, NVIDIA: fragments straight from the ring (wtc.cuh v2)
+            if ((prod_dfl ? prod_tc : tc_on()) && wtc2_ok(t, p)) {            // (wave 8) Q8_0, NVIDIA: fragments straight from the ring (wtc.cuh v2)
                 // split-K (from the shape only): opt-in, TIERLM_Q4X_TC_SPLIT=1; measured slower as first built (Dec 21)
                 static const bool tc_split = std::getenv("TIERLM_Q4X_TC_SPLIT") && std::getenv("TIERLM_Q4X_TC_SPLIT")[0] == '1';
                 p.tc_ws = tcws; p.tc_tk = tctk; p.tc_ks = tc_split ? wtc2_split(p, sms, kTcWs, (int) kTcTk) : 1;
@@ -489,7 +489,7 @@ public:
                 continue;
             }
 #endif
-            if ((tc_on() || prod_tc) && wtc_ok(t, p)) {             // (wave 8) Q8_0: the streamed tensor-core product, every width
+            if ((prod_dfl ? prod_tc : tc_on()) && wtc_ok(t, p)) {             // (wave 8) Q8_0: the streamed tensor-core product, every width
                 go("k_wq8_tc", k_wq8_tc<T_Q8_0>, dim3((unsigned) wtc_blocks(p, sms)), dim3(128), wtc_smem(), p);
                 list.swap(rest);
                 continue;
