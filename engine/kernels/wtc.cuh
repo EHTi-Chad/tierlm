@@ -179,10 +179,160 @@ __global__ void TLM_LB1(128) k_wq8_tc(const WgemvEpiArgs p) {
 #endif
 }
 
+
+// ---- v2 (wave 8, after the first 5090 runs): fragments straight from the ring, 8 warps, n-tiles of 8 by width ----
+// Same items, epilogues and per-(row, column) independence as k_wq8_tc; what changes is the consumer:
+//   - 256 threads (8 warps); a 512-value chunk (16 Q8_0 blocks, 544 bytes a row) per stage, 4 stages; warp w takes
+//     blocks 2w, 2w + 1 of each chunk;
+//   - each block's 16 rows x 32 codes go from the ring straight into the m16n8k32 A fragment (2-byte loads: Q8_0 blocks
+//     are 34 bytes), the tokens' codes straight from the activations into B: no staging copy, no warp barrier;
+//   - one mma per 8 token columns that the window has (ceil(n / 8) of 2);
+//   - the 8 warps' sums added in warp order. NVIDIA sm_80+ (raw mma.sync) and host emulation only.
+constexpr int kTc2Ch = 512, kTc2Blocks = kTc2Ch / 32, kTc2RowBytes = kTc2Blocks * 34, kTc2Stages = 4;
+constexpr int kTc2StageBytes = 16 * kTc2RowBytes;
+static inline size_t wtc2_smem() { return (size_t) kTc2Stages * kTc2StageBytes; }
+static inline bool wtc2_ok(int t, const WgemvEpiArgs & p) {
+    if (t != T_Q8_0 || p.nseg < 1 || p.parts < 1 || p.k % p.parts != 0 || (p.k / p.parts) % kTc2Ch != 0) return false;
+    for (int i = 0; i < p.nseg; ++i)
+        if (p.s[i].row_bytes % 16 != 0 || ((uintptr_t) p.s[i].w) % 16 != 0) return false;
+    return true;
+}
+static inline int wtc2_blocks(const WgemvEpiArgs & p, int sms) {
+    const int items = wepi_tiles(p), cap = 2 * (sms > 0 ? sms : 1);
+    return items < 1 ? 1 : items < cap ? items : cap;
+}
+
+// d += A (16 x 32 int8, rows g / g + 8, k 4c.. and 16 + 4c..) x B (32 x 8, column g): mma.sync m16n8k32 s8
+static __device__ __forceinline__ void tc2_mma(int (&d)[4], const uint32_t (&a)[4], const uint32_t (&b)[2]) {
+#if defined(TLM_HOST_EMU)
+    static uint32_t sa[32][32][4], sb[32][32][2];          // [warp][lane]
+    const int lane = tlm_lane(), w = (int) threadIdx.x / 32;
+    for (int i = 0; i < 4; ++i) sa[w][lane][i] = a[i];
+    sb[w][lane][0] = b[0]; sb[w][lane][1] = b[1];
+    ::tlm_emu::warp_sync();
+    const int g = lane >> 2, c = lane & 3;
+    for (int o = 0; o < 4; ++o) {
+        const int row = g + 8 * (o >> 1), col = 2 * c + (o & 1);
+        int sum = 0;
+        for (int k = 0; k < 32; ++k) {
+            const int al = (row & 7) * 4 + (k & 15) / 4, ar = (row >> 3) + 2 * (k >> 4);
+            const int bl = col * 4 + (k & 15) / 4, br = k >> 4;
+            const int8_t av = (int8_t) (sa[w][al][ar] >> (8 * (k & 3))), bv = (int8_t) (sb[w][bl][br] >> (8 * (k & 3)));
+            sum += (int) av * (int) bv;
+        }
+        d[o] += sum;
+    }
+    ::tlm_emu::warp_sync();
+#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+                 : "+r"(d[0]), "+r"(d[1]), "+r"(d[2]), "+r"(d[3]) : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b[0]), "r"(b[1]));
+#else
+    (void) d; (void) a; (void) b;
+#endif
+}
+static __device__ __forceinline__ void wtc2_issue(const WgemvEpiArgs & p, uint8_t * st, int it, int j, int nch) {
+    int si, tile, part;
+    wtc_item(p, it, si, tile, part);
+    const WSeg & s = p.s[si];
+    const int64_t off = ((int64_t) part * nch + j) * kTc2RowBytes;
+    for (int i = (int) threadIdx.x; i < 16 * (kTc2RowBytes / 16); i += (int) blockDim.x) {
+        const int r = i / (kTc2RowBytes / 16), piece = i % (kTc2RowBytes / 16);
+        const int row = 16 * tile + r < s.rows ? 16 * tile + r : s.rows - 1;
+        tlm_cp_async16(st + r * kTc2RowBytes + 16 * piece, s.w + (int64_t) row * s.row_bytes + off + 16 * piece);
+    }
+}
+
+template <int T>
+__global__ void TLM_LB1(256) k_wq8_tc2(const WgemvEpiArgs p) {
+#if defined(TLM_HOST_EMU) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800)
+    static_assert(T == T_Q8_0, "k_wq8_tc2 reads Q8_0");
+    TLM_DYN_SMEM(uint8_t, ring);
+    TLM_SHARED float red[8][16][kWinMax];
+    const int lane = tlm_lane(), wid = (int) threadIdx.x / TLM_WS, g = lane >> 2, c = lane & 3;
+    const int items = wepi_tiles(p), G = (int) gridDim.x;
+    const int nch = p.k / p.parts / kTc2Ch;
+    const int mine = (int) blockIdx.x < items ? (items - 1 - (int) blockIdx.x) / G + 1 : 0;
+    const int Q = mine * nch;
+    for (int q = 0; q < kTc2Stages - 1; ++q) {
+        if (q < Q) wtc2_issue(p, ring + (q % kTc2Stages) * kTc2StageBytes, (int) blockIdx.x + (q / nch) * G, q % nch, nch);
+        tlm_cp_async_commit();
+    }
+    tlm_pdl_wait();
+    const int n = win_n(p.n_dev), nt = (n + 7) / 8;
+    // the token columns this thread feeds into B (column g of n-tile t) and reads in C (columns 2c, 2c + 1 of tile t)
+    const A8g * xb0 = p.x + (size_t) (g < n ? g : 0) * p.x_stride;
+    const A8g * xb1 = p.x + (size_t) (g + 8 < n ? g + 8 : 0) * p.x_stride;
+    float acc[2][4];
+#pragma unroll
+    for (int t = 0; t < 2; ++t) acc[t][0] = acc[t][1] = acc[t][2] = acc[t][3] = 0.0f;
+    for (int q = 0; q < Q; ++q) {
+        tlm_cp_async_wait<kTc2Stages - 2>();
+        __syncthreads();
+        {
+            const int qn = q + kTc2Stages - 1;
+            if (qn < Q) wtc2_issue(p, ring + (qn % kTc2Stages) * kTc2StageBytes, (int) blockIdx.x + (qn / nch) * G, qn % nch, nch);
+            tlm_cp_async_commit();
+        }
+        const int it = (int) blockIdx.x + (q / nch) * G, j = q % nch;
+        const int part = it % p.parts;
+        const uint8_t * st = ring + (q % kTc2Stages) * kTc2StageBytes;
+#pragma unroll
+        for (int bi = 0; bi < 2; ++bi) {
+            const int bb = 2 * wid + bi;
+            const int u = (part * nch + j) * kTc2Blocks + bb;
+            const uint8_t * r0 = st + g * kTc2RowBytes + 34 * bb, * r1 = r0 + 8 * kTc2RowBytes;
+            const uint32_t a[4] = {ld32a2(r0 + 2 + 4 * c), ld32a2(r1 + 2 + 4 * c), ld32a2(r0 + 18 + 4 * c), ld32a2(r1 + 18 + 4 * c)};
+            const float dw0 = h2f_d(ld16(r0)), dw1 = h2f_d(ld16(r1));
+#pragma unroll
+            for (int t = 0; t < 2; ++t) {
+                if (t < nt) {
+                    const A8g & xa = (t == 0 ? xb0 : xb1)[u];
+                    const uint32_t b[2] = {*(const uint32_t *) (xa.q + 4 * c), *(const uint32_t *) (xa.q + 16 + 4 * c)};
+                    int d[4] = {0, 0, 0, 0};
+                    tc2_mma(d, a, b);
+                    const int c0 = 8 * t + 2 * c, c1 = c0 + 1;
+                    const float da0 = c0 < n ? p.x[(size_t) c0 * p.x_stride + u].d : 0.0f;
+                    const float da1 = c1 < n ? p.x[(size_t) c1 * p.x_stride + u].d : 0.0f;
+                    acc[t][0] = tlm_fma(dw0 * da0, (float) d[0], acc[t][0]);
+                    acc[t][1] = tlm_fma(dw0 * da1, (float) d[1], acc[t][1]);
+                    acc[t][2] = tlm_fma(dw1 * da0, (float) d[2], acc[t][2]);
+                    acc[t][3] = tlm_fma(dw1 * da1, (float) d[3], acc[t][3]);
+                }
+            }
+        }
+        if (j == nch - 1) {                         // the item's last chunk: the warps' sums in order, the epilogue
+#pragma unroll
+            for (int t = 0; t < 2; ++t) {
+                red[wid][g][8 * t + 2 * c] = acc[t][0]; red[wid][g][8 * t + 2 * c + 1] = acc[t][1];
+                red[wid][g + 8][8 * t + 2 * c] = acc[t][2]; red[wid][g + 8][8 * t + 2 * c + 1] = acc[t][3];
+                acc[t][0] = acc[t][1] = acc[t][2] = acc[t][3] = 0.0f;
+            }
+            __syncthreads();
+            int si, tile, pt;
+            wtc_item(p, it, si, tile, pt);
+            const WSeg & s = p.s[si];
+            for (int r = 2 * wid; r < 2 * wid + 2; ++r) {
+                float v = 0.0f;
+                if (lane < kWinMax)
+                    for (int w = 0; w < 8; ++w) v += red[w][r][lane];
+                if (16 * tile + r < s.rows) we_store(p, s, 16 * tile + r, part, v, n);
+            }
+        }
+    }
+    tlm_cp_async_wait<0>();
+    tlm_pdl_trigger();
+#endif
+}
+
 #if defined(TLM_HOST_EMU)
 static inline bool wtc_emu(const WgemvEpiArgs & p, int blocks) {
     if (!wtc_ok(T_Q8_0, p)) return false;
     ::tlm_emu::launch(::tlm_emu::dim(blocks), ::tlm_emu::dim(128), wtc_smem(), [&] { k_wq8_tc<T_Q8_0>(p); });
+    return true;
+}
+static inline bool wtc2_emu(const WgemvEpiArgs & p, int blocks) {
+    if (!wtc2_ok(T_Q8_0, p)) return false;
+    ::tlm_emu::launch(::tlm_emu::dim(blocks), ::tlm_emu::dim(256), wtc2_smem(), [&] { k_wq8_tc2<T_Q8_0>(p); });
     return true;
 }
 #endif
