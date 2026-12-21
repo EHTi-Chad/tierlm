@@ -52,7 +52,7 @@ set "PROMPT=1"
 call :run human-default    --gen-spec "TIERLM_Q4X_ACCEPT=1"
 call :run human-tc         --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_TC=1"
 call :run human-tc-exp     --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_TC=1" "TIERLM_Q4X_TC_EXPERTS=1"
-call :run human-tierT      --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_TIER_T=1"
+call :run plain-tc-exp     --gen "TIERLM_Q4X_TC=1" "TIERLM_Q4X_TC_EXPERTS=1"
 echo.
 echo Done. The tables are in %RES%
 echo The preview in %OUT% has the new build too.
