@@ -8,6 +8,7 @@
 #include "q4x.h"
 #include "q4x_kernels.cuh"
 #include "q4x_dflash.cuh"
+#include "q4x_hcfused.cuh"
 #include "../../kernels/wgemv_epi.cuh"
 #include "../../kernels/wtc.cuh"
 #include "../../kernels/wexp_tc.cuh"
@@ -215,6 +216,12 @@ public:
     int E = 0, HC = 0, S = 0, Hk = 0, Hv = 0, CD = 0, nh = 0, nkv = 0, hd = 0, K_ple = 0, n_gdn = 0, ss = 0, top = 0, vstride = 0;
     std::vector<int> gdn_index;         // layer -> DeltaNet index or -1
     GdnCommitLayer * gdn_tab = nullptr; // standalone: k_gdn_commit_all's table (device), one row a DeltaNet layer
+    // The commit (DeltaNet memories, convolution inputs, n-gram history advanced by the kept tokens) runs off the
+    // critical path (standalone, with gdn_tab): as its own graph on the side stream after a check or accept(), reading
+    // its count from d_cmt, while the host and the drafter (MTP / DFlash graphs touch none of that state) go on; the
+    // next step, check or prompt read waits for it on the card (wait_commit), the host only in settle().
+    Step * d_cmt = nullptr, * h_cmt = nullptr;
+    bool cmt_pending = false;
     int ple_layer = -1;
 
     // ---- check G: launches hashed as recorded ----
@@ -381,6 +388,9 @@ public:
     // (row, token) pair in another order than tier P, so a token checked in a T window gets slightly different numbers
     // than in a plain step and greedy output could change with guessing (WHY_IT_CIRCLED rule 3). Measured here: P only,
     // windows 2-16 bit-identical to one token at a time (57/57); T from 4, 20/57 (logits up to 1.8e-2 apart).
+    unsigned * hcf_ctr = nullptr;       // the fused mixer's counters [5] (TIERLM_Q4X_HC_FUSED=0: three launches a mixer)
+    unsigned * gdn_ctr = nullptr;       // the fused DeltaNet middle's counters [5] (TIERLM_Q4X_GDN_MID=0: 3-4 launches)
+    bool shared_mx = !(std::getenv("TIERLM_Q4X_SHARED_MX") && std::getenv("TIERLM_Q4X_SHARED_MX")[0] == '0');
     int tier_t_min = std::getenv("TIERLM_Q4X_TIER_T") ? std::atoi(std::getenv("TIERLM_Q4X_TIER_T")) : 99;
     // the DFlash drafter's products on tier T (int8 tiles) at every width, so its context rows come out the same however
     // many a guess folds in; off by default (TIERLM_Q4X_DFL_TIER_T=1 turns it on): on an RTX 5090 (Dec 21) the drafter
@@ -462,7 +472,6 @@ public:
         std::memset(&na, 0, sizeof na);
         na.X = X; na.X_stride = (int64_t) HC * E; na.w = mx.norm; na.xn = xn; na.xn_stride = (int64_t) HC * E; na.xq = xq;
         na.xq_stride = (int64_t) HC * E / 32; na.E = E; na.HC = HC; na.eps = m.rms_eps; na.n_dev = &cur->n;
-        go("k_hc_norm", k_hc_norm, dim3(HC, W), dim3(256), 0, na);
         auto splits = [&](const Mat & w) { return !w.data || (qtype_ok(w.type) && (HC * E / blk_of(w.type)) % HC == 0); };
         const int ks = (mx.di.data ? splits(mx.di) : splits(mx.down) && (!inject || splits(mx.inj))) ? HC : 1;
         std::vector<Prod> l;
@@ -473,13 +482,30 @@ public:
             l.push_back({mx.down, wseg(mx.down, WE_PART, sd, rank, s)});
             if (inject) l.push_back({mx.inj, wseg(mx.inj, WE_PART, inj, HC, s)});
         }
-        if (!products(l, xq, HC * E / 32, HC * E, W, what, ks)) return false;
+        const bool fuse = hcf_ctr != nullptr && mx.up.type == T_Q8_0 && l[0].w.type == T_Q8_0 && (l.size() < 2 || l[1].w.type == T_Q8_0) &&
+                          rank <= kRankMax && rank % 32 == 0;
+        if (!fuse) go("k_hc_norm", k_hc_norm, dim3(HC, W), dim3(256), 0, na);
+        if (!fuse && !products(l, xq, HC * E / 32, HC * E, W, what, ks)) return false;
         HcMixArgs mp;
         std::memset(&mp, 0, sizeof mp);
         mp.up = (const uint8_t *) mx.up.data; mp.up_row_bytes = (int64_t) mx.up.nb1; mp.up_scale = 1.0f;
         mp.sd = sd; mp.sd_stride = rank; mp.inj = inject ? inj : nullptr; mp.inj_stride = HC; mp.parts = ks;
         mp.xn = xn; mp.xn_stride = (int64_t) HC * E; mp.h = h; mp.h_stride = E; mp.hq = hq; mp.hq_stride = E / 32;
         mp.injf = inject ? injf : nullptr; mp.injf_stride = HC; mp.E = E; mp.HC = HC; mp.rank = rank; mp.s = s; mp.n_dev = &cur->n;
+        if (fuse) {                                     // norm, down/inject and mix in one persistent launch (q4x_hcfused.cuh)
+            HcFusedArgs fa;
+            std::memset(&fa, 0, sizeof fa);
+            fa.na = na; fa.pc = mp; fa.W = W; fa.ctr = hcf_ctr;
+            WgemvEpiArgs & pb = fa.pb;
+            pb.k = HC * E; pb.parts = ks; pb.x = xq; pb.x_stride = HC * E / 32; pb.n_dev = &cur->n;
+            pb.X = X; pb.X_stride = (int64_t) HC * E; pb.E = E; pb.HC = HC; pb.inj = injf; pb.inj_stride = HC;
+            for (auto & e : l) pb.s[pb.nseg++] = e.s;
+            fa.nb = (wepi_items(pb) + 7) / 8;
+            const int items = HC * W + fa.nb + E / 32;
+            const int blocks = std::max(1, std::min(2 * sms, items));   // (2 resident a SM at 106 registers; more just exit)
+            go("k_hc_fused<Q8_0,Q8_0>", k_hc_fused<T_Q8_0, T_Q8_0>, dim3((unsigned) blocks), dim3(256), hc_fused_smem(rank), fa);
+            return err.empty();
+        }
         switch (mx.up.type) {
 #define X(T) case T: go("k_hc_mix<" #T ">", k_hc_mix<T>, dim3(E / 32), dim3(256), hc_mix_smem(T, rank), mp); break;
             Q4_TYPES(X)
@@ -508,7 +534,7 @@ public:
     }
     // the conversation state advanced by Step::n_keep tokens: DeltaNet memories and convolution inputs, n-gram history
     bool commits(int W, bool ple = true) {   // ple false: in a window's own graph, where k_ple already advanced it
-        cur = d_step;
+        cur = gdn_tab ? d_cmt : d_step;
         if (gdn_tab) {                       // standalone: every DeltaNet layer's replay and convolution advance in one launch
             if (n_gdn > 0)                   // (engine/kernels gdn.cuh: the same operations as the per-layer pair below)
                 go("k_gdn_commit_all", k_gdn_commit_all, dim3((unsigned) Hv, 5, (unsigned) n_gdn), dim3(128), 0, (const GdnCommitLayer *) gdn_tab);
@@ -558,6 +584,27 @@ public:
             else { l.push_back({L.beta, wseg(L.beta, WE_STORE, bab[g], 2 * Hv)}); l.push_back({L.alpha, wseg(L.alpha, WE_STORE, bab[g] + Hv, 2 * Hv)}); }
             const ConvCfg cc{L.conv_w, L.conv_state, dcv[g]};
             pmark(P_GDN_IN);
+            bool same_t = gdn_ctr != nullptr && !tr && l.size() <= 4 && L.ssm_out.type == T_Q8_0;
+            for (auto & e : l) same_t = same_t && e.w.type == T_Q8_0;
+            if (same_t) {                               // in-product, recurrence (+ convolution advance), out-product: one launch
+                GdnMidArgs ga;
+                std::memset(&ga, 0, sizeof ga);
+                WgemvEpiArgs & pi = ga.pin;
+                pi.k = E; pi.parts = 1; pi.x = hq; pi.x_stride = E / 32; pi.n_dev = &cur->n;
+                pi.X = X; pi.X_stride = (int64_t) HC * E; pi.E = E; pi.HC = HC; pi.inj = injf; pi.inj_stride = HC;
+                pi.conv_w = cc.cw; pi.conv_state = cc.cst; pi.cout = cc.cout; pi.cout_stride = CD; pi.cd = CD; pi.kc = m.ssm_conv;
+                for (auto & e : l) pi.s[pi.nseg++] = e.s;
+                ga.g = gdn_args(li); ga.write = undo_mode ? 0 : 1;
+                ga.conv_state = L.conv_state; ga.raw = proj[g]; ga.raw_stride = ps; ga.cd = CD; ga.kc = m.ssm_conv; ga.acc_dev = &cur->n;
+                WgemvEpiArgs & po = ga.pout;
+                po.k = S * Hv; po.parts = 1; po.x = oq; po.x_stride = oq_cols(); po.n_dev = &cur->n;
+                po.X = X; po.X_stride = (int64_t) HC * E; po.E = E; po.HC = HC; po.inj = injf; po.inj_stride = HC;
+                po.s[po.nseg++] = wseg(L.ssm_out, WE_INJECT, nullptr, 0);
+                ga.n1 = (wepi_items(pi) + 3) / 4; ga.n3 = (wepi_items(po) + 3) / 4; ga.ctr = gdn_ctr;
+                const int items = ga.n1 + Hv * 4 + (undo_mode ? 0 : (CD + 127) / 128) + ga.n3;
+                go("k_gdn_mid<Q8_0,Q8_0>", k_gdn_mid<T_Q8_0, T_Q8_0>, dim3((unsigned) std::max(1, std::min(4 * sms, items))), dim3(128), 0, ga);
+                ++tp;                                   // (the trace point this layer would have written: traced steps never fuse)
+            } else {
             if (!products(l, hq, E / 32, E, W, "DeltaNet in", 1, &cc)) return false;
             pmark(P_GDN);
             const GdnArgs ga = gdn_args(li);
@@ -571,6 +618,7 @@ public:
             if (tr && !products({{L.ssm_out, wseg(L.ssm_out, WE_STORE, trace_ptr(tr, tp), E)}}, oq, oq_cols(), S * Hv, W, "trace")) return false;
             ++tp;
             if (!products({{L.ssm_out, wseg(L.ssm_out, WE_INJECT, nullptr, 0)}}, oq, oq_cols(), S * Hv, W, "DeltaNet out")) return false;
+            }
         } else {
             const int D = m.qsa_dim, QH = m.qsa_heads;
             std::vector<Prod> l = {{L.wq, wseg(L.wq, WE_STORE, qg, 2 * nh * hd)}, {L.wk, wseg(L.wk, WE_STORE, kk, nkv * hd)},
@@ -656,15 +704,33 @@ public:
         ep.g = (const uint8_t *) gm.data; ep.g_row_bytes = (int64_t) gm.nb1; ep.g_exp_bytes = (int64_t) gm.nb2;
         if (L.gate_up.data) { ep.u = ep.g + (size_t) F * gm.nb1; ep.u_row_bytes = ep.g_row_bytes; ep.u_exp_bytes = ep.g_exp_bytes; ep.sc_g = ep.sc_u = L.sc_gu; }
         else { ep.u = (const uint8_t *) L.up.data; ep.u_row_bytes = (int64_t) L.up.nb1; ep.u_exp_bytes = (int64_t) L.up.nb2; ep.sc_g = L.sc_gate; ep.sc_u = L.sc_up; }
-        if (sh_slot) { ep.shg = (const uint8_t *) L.gate_s.data; ep.shu = (const uint8_t *) L.up_s.data; ep.sh_row_bytes = (int64_t) L.gate_s.nb1; ep.sh_sc_g = ep.sh_sc_u = 1.0f; }
-        ep.F = F; ep.K = E; ep.topk = NU; ep.nmax = W; ep.sel = rxi >= 0 ? r_selv : sel; ep.x = hq; ep.x_stride = E / 32; ep.act = actq; ep.n_dev = &cur->n; ep.pf = (knob_pf() & 2) ? 1 : 0;
         const bool tt = W >= tier_t_min;
+        // A shared expert of another type (NVIDIA's NVFP4 file: Q8_0 after bf16_q8, routed NVFP4) rides as the 9th slot
+        // of the same two launches (engine/kernels experts.cuh k_exp_*_mx<T, Q8_0>) instead of 4 launches of its own
+        // (TIERLM_Q4X_SHARED_MX=0: the separate products, as before)
+        auto mx_t = [](int t) { return t == T_NVFP4 || t == T_MXFP4 || t == T_Q4_K || t == T_Q5_K || t == T_Q3_K || t == T_Q2_K || t == T_IQ4_XS; };
+        const bool mx = shared_mx && !sh_slot && L.down_s.data && rxi < 0 && L.gate_s.type == T_Q8_0 && L.up_s.type == T_Q8_0 &&
+                        L.down_s.type == T_Q8_0 && L.up_s.nb1 == L.gate_s.nb1 && mx_t(gm.type) && mx_t(L.down.type);
+        const int Fs = mx && F2 != F ? F2 : 0, fbw = Fs ? (F > F2 ? F : F2) / 32 : 0;
+        if (sh_slot || mx) { ep.shg = (const uint8_t *) L.gate_s.data; ep.shu = (const uint8_t *) L.up_s.data; ep.sh_row_bytes = (int64_t) L.gate_s.nb1; ep.sh_sc_g = ep.sh_sc_u = 1.0f; }
+        ep.F = F; ep.K = E; ep.topk = NU; ep.nmax = W; ep.sel = rxi >= 0 ? r_selv : sel; ep.x = hq; ep.x_stride = E / 32; ep.act = actq; ep.n_dev = &cur->n; ep.pf = (knob_pf() & 2) ? 1 : 0;
+        ep.Fs = Fs; ep.act_stride = fbw;
         // (wave 8) the experts on the int8 tensor cores, weights streamed (engine/kernels/wexp_tc.cuh), every width
         ExpDownArgs dshape;
         std::memset(&dshape, 0, sizeof dshape);
         dshape.d = (const uint8_t *) L.down.data; dshape.row_bytes = (int64_t) L.down.nb1; dshape.exp_bytes = (int64_t) L.down.nb2; dshape.F = F;
         if (sh_slot) { dshape.shd = (const uint8_t *) L.down_s.data; dshape.sh_row_bytes = (int64_t) L.down_s.nb1; }
-        const bool xtc = tc_on() && gm.type == L.down.type && wexp_ok(gm.type, ep, dshape);
+        const bool xtc = !mx && tc_on() && gm.type == L.down.type && wexp_ok(gm.type, ep, dshape);
+        if (mx) {
+            const dim3 g((unsigned) ((Fs > F ? Fs : F) / 32), (unsigned) (W * NU + 1));
+            switch (gm.type) {
+#define X(T) case T: if (tt) go("k_exp_gate_up_t_mx<" #T ",Q8_0>", k_exp_gate_up_t_mx<T, T_Q8_0>, g, dim3(128), wgemv_smem(T), ep); \
+                     else go("k_exp_gate_up_mx<" #T ",Q8_0>", k_exp_gate_up_mx<T, T_Q8_0>, g, dim3(256), wgemv_smem(T), ep); break;
+                X(T_NVFP4) X(T_MXFP4) X(T_Q4_K) X(T_Q5_K) X(T_Q3_K) X(T_Q2_K) X(T_IQ4_XS)
+#undef X
+                default: return fail("shared expert slot: routed type");
+            }
+        } else
         switch (gm.type) {
 #define X(T) case T: if constexpr (XcOk<T>::v) if (xtc) { go("k_exp_gu_tc<" #T ">", k_exp_gu_tc<T>, dim3(F / 32, W * NU + 1), dim3(128), wexp_gu_smem<T>(), ep); break; } \
                  if (tt) go("k_exp_gate_up_t<" #T ">", k_exp_gate_up_t<T>, dim3(F / 32, W * NU + 1), dim3(128), wgemv_smem(T), ep); \
@@ -673,7 +739,7 @@ public:
 #undef X
             default: return fail(std::string("expert weights of type ") + qtype_info(gm.type).name);
         }
-        if (L.down_s.data && !sh_slot) {               // a shared expert of another type than the routed ones: products
+        if (L.down_s.data && !sh_slot && !mx) {        // a shared expert of another type than the routed ones: products
             pmark(P_SHARED);
             if (!products({{L.gate_s, wseg(L.gate_s, WE_STORE, shg, F2)}, {L.up_s, wseg(L.up_s, WE_STORE, shu, F2)}}, hq, E / 32, E, W, "shared expert")) return false;
             go("k_swiglu_quant", k_swiglu_quant, dim3(8), dim3(128), 0, (const float *) shg, (const float *) shu, F2,
@@ -684,14 +750,24 @@ public:
         ExpDownArgs dp;
         std::memset(&dp, 0, sizeof dp);
         dp.d = (const uint8_t *) L.down.data; dp.row_bytes = (int64_t) L.down.nb1; dp.exp_bytes = (int64_t) L.down.nb2; dp.sc = L.sc_down;
-        if (sh_slot) { dp.shd = (const uint8_t *) L.down_s.data; dp.sh_row_bytes = (int64_t) L.down_s.nb1; dp.sh_sc = 1.0f; dp.sg = L.gate_inp_s.data ? sgraw : nullptr; }
+        if (sh_slot || mx) { dp.shd = (const uint8_t *) L.down_s.data; dp.sh_row_bytes = (int64_t) L.down_s.nb1; dp.sh_sc = 1.0f; dp.sg = L.gate_inp_s.data ? sgraw : nullptr; }
         dp.E = E; dp.F = F; dp.topk = NU; dp.nmax = W; dp.sel = rxi >= 0 ? r_selv : sel; dp.wsel = wsel; dp.act = actq; dp.yd = yd; dp.cnt = ecnt; dp.n_dev = &cur->n; dp.pf = (knob_pf() & 2) ? 1 : 0;
-        const bool apart = L.down_s.data && !sh_slot;   // (then the block's sum is stored, the shared part added, one add kernel)
+        dp.Fs = Fs; dp.act_stride = fbw;
+        const bool apart = L.down_s.data && !sh_slot && !mx;   // (then the block's sum is stored, the shared part added, one add kernel)
         float * ty = tr ? trace_ptr(tr, tp) : apart ? yex : nullptr;
         ++tp;
         if (rxi >= 0) { dp.y = r_ydummy; dp.y_stride = E; }   // (split: k_mbx_combine sums the picks below)
         else if (ty) { dp.y = ty; dp.y_stride = E; }   // (traced: the block's output stored, then added below)
         else { dp.X = X; dp.X_stride = (int64_t) HC * E; dp.inj = injf; dp.inj_stride = HC; dp.HC = HC; }
+        if (mx) {
+            switch (L.down.type) {
+#define X(T) case T: if (tt) go("k_exp_down_t_mx<" #T ",Q8_0>", k_exp_down_t_mx<T, T_Q8_0>, dim3(E / 32, W * NU + 1), dim3(64), wgemv_smem(T), dp); \
+                     else go("k_exp_down_mx<" #T ",Q8_0>", k_exp_down_mx<T, T_Q8_0>, dim3(E / 32, W * NU + 1), dim3(128), wgemv_smem(T), dp); break;
+                X(T_NVFP4) X(T_MXFP4) X(T_Q4_K) X(T_Q5_K) X(T_Q3_K) X(T_Q2_K) X(T_IQ4_XS)
+#undef X
+                default: return fail("shared expert slot: routed type");
+            }
+        } else
         switch (L.down.type) {
 #define X(T) case T: if constexpr (XcOk<T>::v) if (xtc) { go("k_exp_down_tc<" #T ">", k_exp_down_tc<T>, dim3(E / 32, W * NU + 1), dim3(128), wexp_down_smem<T>(), dp); break; } \
                  if (tt) go("k_exp_down_t<" #T ">", k_exp_down_t<T>, dim3(E / 32, W * NU + 1), dim3(64), wgemv_smem(T), dp); \
@@ -708,7 +784,7 @@ public:
             go("k_mbx_combine", k_mbx_combine<128>, dim3((unsigned) (E / 32)), dim3(128), 0, ca);
         }
         if (ty) go("k_add_inject", k_add_inject, dim3((E + 255) / 256, W), dim3(256), 0, X, ty,
-                   (const float *) (L.down_s.data && !sh_slot ? ysh : nullptr), (const float *) injf, E, HC, (const Step *) cur);
+                   (const float *) (apart ? ysh : nullptr), (const float *) injf, E, HC, (const Step *) cur);
         return err.empty();
     }
 
@@ -743,10 +819,10 @@ public:
         go("k_smp_resolve", k_smp_resolve, dim3(1), dim3(kSmpThreads), 0, j);
 #endif
         cur = d_step;
-        if (W > 1) {
-            go("k_keep_commit", k_keep_commit, dim3(1), dim3(1), 0, cur, (const int32_t *) &c_rep->n_keep);
-            pmark(P_COMMIT);
-            if (!commits(W, true)) return false;
+        if (W > 1) {                                        // (the kept count for the commit: in the graph after a check
+            go("k_keep_commit", k_keep_commit, dim3(1), dim3(1), 0, gdn_tab ? d_cmt : cur, (const int32_t *) &c_rep->n_keep);
+            pmark(P_COMMIT);                                //  with gdn_tab, as its own graph after it otherwise)
+            if (!gdn_tab && !commits(W, true)) return false;
         }
         pmark(P_OUT);
         copy(hc_rep, c_rep, sizeof(SmpKeepReport), D2H);
@@ -760,6 +836,41 @@ public:
     cudaGraphExec_t cgraphs[3][WMAX + 1] = {};
     cudaGraphExec_t agraphs[WMAX + 1] = {};
 #endif
+#if !defined(TLM_HOST_EMU)
+    cudaGraphExec_t cmt_graphs[2] = {};                    // the commit after a check (count already on the card), after accept()
+#endif
+    // rec() (the commit) as a graph on the side stream behind what the main stream has queued so far
+    bool commit_async(int which, const char * kind, const std::function<bool()> & rec) {
+#if defined(TLM_HOST_EMU)
+        (void) which;
+        return run_rec(nullptr, kind, 1, rec);
+#else
+        void * slot = prof_uncaptured() ? nullptr : &cmt_graphs[which];
+        if (cudaEventRecord(ev_fork, stream) != cudaSuccess || cudaStreamWaitEvent(side, ev_fork, 0) != cudaSuccess) return fail("the commit's stream order failed");
+        std::swap(stream, side);
+        const bool ok = run_rec(slot, kind, 1, rec);
+        std::swap(stream, side);
+        if (!ok) return false;
+        if (cudaEventRecord(ev_join, side) != cudaSuccess) return fail("the commit's event failed");
+        cmt_pending = true;
+        return true;
+#endif
+    }
+    void wait_commit() {                                    // the main stream behind the pending commit (no host wait)
+#if !defined(TLM_HOST_EMU)
+        if (cmt_pending) { cudaStreamWaitEvent(stream, ev_join, 0); cmt_pending = false; }
+#endif
+    }
+    int settle() override {                                 // the host behind the pending commit
+#if !defined(TLM_HOST_EMU)
+        if (cmt_pending) {
+            std::string e2;
+            if (!r_sync(side, e2)) { err = e2; return 1; }
+            cmt_pending = false;
+        }
+#endif
+        return 0;
+    }
     int check(int n, int pos0, const int32_t * tokens, const float * e, const float * pl, const CheckRules & r, CheckReport & rep,
               float * out_idx, float * out_hid, float * out_taps) override {
         if (family) { err = "check() is the standalone call"; return 1; }
@@ -797,6 +908,7 @@ public:
         const int W = n;
         const int gk = kind == kSmpRatio ? 2 : r.temperature > 0.0f ? 1 : 0;
         RamGuard rg(this);
+        wait_commit();
         const double pt1 = prof_every ? now_ms() : 0.0;
 #if defined(TLM_HOST_EMU)
         (void) same; (void) gk;
@@ -844,6 +956,7 @@ public:
         if (out_taps && !o.tap_layers.empty()) std::memcpy(out_taps, h_taps, (size_t) n * o.tap_layers.size() * E * 4);
         if (out_idx && m.n_qsa > 0) std::memcpy(out_idx, h_idx, (size_t) n * m.n_qsa * m.qsa_dim * 4);
         if (prof_every) prof_take(PK_CHECK, W, pgraph, pt0, pt1, pt2, now_ms());
+        if (W > 1 && gdn_tab && !commit_async(0, "commit-after-check", [&] { return commits(W, true); })) return 1;
         return 0;
     }
 
@@ -1716,6 +1829,7 @@ public:
         if (!why.empty()) { err = "prefill: " + why; return 2; }
         std::memcpy(h_pf, e, (size_t) n * E * 4);
         if (K_ple > 0) { if (!pl) { err = "n-gram rows needed"; return 1; } std::memcpy(h_pf + (size_t) n * E, pl, (size_t) n * K_ple * 4); }
+        wait_commit();
         if (!record_prefill(n, pos0, out_hid != nullptr, n_logits)) { pf_base(); return 1; }
         std::string e2;
         if (!r_sync(stream, e2)) { err = e2; return 1; }
@@ -1820,7 +1934,7 @@ public:
                 !r_alloc_host((void **) &h_logits, (size_t) WMAX * vstride * 4) ||
                 !r_alloc_host((void **) &hc_rep, sizeof(SmpKeepReport)) || !r_alloc_host((void **) &hc_in, 4 * 64 * 4) ||
                 !r_alloc_host((void **) &hc_q, sizeof(SmpDraftCand) * kSmpRows) || !r_alloc_host((void **) &hc_rng, sizeof(SmpMt)) ||
-                !r_alloc_host((void **) &h_mstep, sizeof(Step)) || !r_alloc_host((void **) &h_cstep, sizeof(Step)) ||
+                !r_alloc_host((void **) &h_mstep, sizeof(Step)) || !r_alloc_host((void **) &h_cstep, sizeof(Step)) || !r_alloc_host((void **) &h_cmt, sizeof(Step)) ||
                 !r_alloc_host((void **) &hm_ce, (size_t) WMAX * E * 4) || !r_alloc_host((void **) &hm_ch, (size_t) WMAX * HC * E * 4) || !r_alloc_host((void **) &hm_e, (size_t) WMAX * E * 4) ||
                 !r_alloc_host((void **) &hm_h, (size_t) WMAX * HC * E * 4) || !r_alloc_host((void **) &hm_hout, (size_t) WMAX * HC * E * 4) ||
                 !r_alloc_host((void **) &hm_logit, (size_t) vstride * 4) || !r_alloc_host((void **) &hm_pick, (4 * WMAX + 8) * 4) ||
@@ -1851,10 +1965,10 @@ public:
                 if (gdn_index[li] < 0) continue;
                 cur = d_step;
                 GdnArgs a = gdn_args(li);
-                a.n_dev = &d_step->n_keep;
+                a.n_dev = &d_cmt->n_keep;
                 GdnCommitLayer L{};
                 L.g = a; L.conv_state = m.layers[li].conv_state; L.raw = proj[gdn_index[li]]; L.raw_stride = CD + S * Hv;
-                L.cd = CD; L.kc = m.ssm_conv; L.acc_dev = &d_step->n_keep;
+                L.cd = CD; L.kc = m.ssm_conv; L.acc_dev = &d_cmt->n_keep;
                 tab.push_back(L);
             }
             void * t = nullptr;
@@ -1961,6 +2075,7 @@ public:
 #define TAKE(ptr, T, n) ptr = (T *) take((size_t) (n) * sizeof(T))
         const size_t Wn = WMAX;
         TAKE(d_step, Step, 1);
+        if (!family) TAKE(d_cmt, Step, 1);
         if (m.mtp.on) {
             TAKE(d_mstep, Step, 1); TAKE(d_cstep, Step, 1); TAKE(m_e, float, Wn * E); TAKE(m_h, float, Wn * HC * E); TAKE(m_a, float, Wn * E);
             TAKE(m_hout, float, Wn * HC * E); TAKE(m_logits, float, Wn * vstride); TAKE(m_pick, float, 2 * Wn + 4);
@@ -2008,7 +2123,7 @@ public:
         TAKE(score, float, Wn * ss); TAKE(qsel, int, Wn * top); TAKE(qinfo, int, Wn * 2);
         TAKE(part_o, float, Wn * nh * kAttSplit * hd); TAKE(part_m, float, Wn * nh * kAttSplit); TAKE(part_l, float, Wn * nh * kAttSplit);
         TAKE(rlog, float, Wn * (m.n_expert + 1)); TAKE(sgraw, float, Wn); TAKE(sel, int, Wn * m.n_expert_used); TAKE(wsel, float, Wn * m.n_expert_used);
-        TAKE(actq, A8g, Wn * (m.n_expert_used + 1) * m.n_ff_exp / 32);   // [c][topk + 1][F / 32]: the library's layout (shared slot last)
+        TAKE(actq, A8g, Wn * (m.n_expert_used + 1) * std::max(m.n_ff_exp, m.n_ff_shexp) / 32);   // [c][topk + 1][max(F, Fs) / 32]: the library's layout (shared slot last)
         TAKE(shg, float, Wn * m.n_ff_shexp); TAKE(shu, float, Wn * m.n_ff_shexp); TAKE(ysh, float, Wn * E);
         const int K = K_ple > 0 ? K_ple : 32;
         TAKE(ple_in, float, Wn * K); TAKE(pleq, A8g, Wn * K / 32); TAKE(pkey, float, Wn * HC * E); TAKE(pval, float, Wn * E); TAKE(pg, float, Wn * HC * E);
@@ -2022,6 +2137,8 @@ public:
         if (!family) TAKE(logits, float, Wn * vstride);
         TAKE(idxk, float, Wn * (m.n_qsa > 0 ? m.n_qsa * m.qsa_dim : 1));
         TAKE(rcnt, int, 1); TAKE(ecnt, int, E / 32 > 0 ? E / 32 : 1);
+        if (!(std::getenv("TIERLM_Q4X_HC_FUSED") && std::getenv("TIERLM_Q4X_HC_FUSED")[0] == '0')) TAKE(hcf_ctr, unsigned, 8);
+        if (!(std::getenv("TIERLM_Q4X_GDN_MID") && std::getenv("TIERLM_Q4X_GDN_MID")[0] == '0')) TAKE(gdn_ctr, unsigned, 8);
         TAKE(yd, float, Wn * (m.n_expert_used + 1) * E); TAKE(yex, float, Wn * E); TAKE(shq, A8g, Wn * (m.n_ff_shexp > 0 ? m.n_ff_shexp : 32) / 32);
 #undef TAKE
         return off;
@@ -2196,6 +2313,8 @@ public:
         for (auto & gg : kcgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & g : cugraphs) if (g) cudaGraphExecDestroy(g);
         for (auto & g : agraphs) if (g) cudaGraphExecDestroy(g);
+        if (cmt_pending && side) cudaStreamSynchronize(side);
+        for (auto & g : cmt_graphs) if (g) cudaGraphExecDestroy(g);
         for (auto & e : prof_ev) if (e) cudaEventDestroy(e);
         if (ev_fork) cudaEventDestroy(ev_fork);
         if (ev_join) cudaEventDestroy(ev_join);
@@ -2216,7 +2335,7 @@ public:
         }
         for (void * p : {(void *) r_selv, (void *) r_where, (void *) r_ydummy, pf_mem}) if (p) r_free(p);
         for (void * p : {(void *) h_pfst, (void *) h_pos, (void *) h_pf}) if (p) r_free_host(p);
-        for (void * p : {(void *) h_din, (void *) h_dinc, (void *) h_dtaps, (void *) h_dout, (void *) h_demb, (void *) h_cstep, (void *) hm_ce, (void *) hm_ch}) if (p) r_free_host(p);
+        for (void * p : {(void *) h_din, (void *) h_dinc, (void *) h_dtaps, (void *) h_dout, (void *) h_demb, (void *) h_cstep, (void *) hm_ce, (void *) hm_ch, (void *) h_cmt}) if (p) r_free_host(p);
         for (void * p : {(void *) h_step, (void *) h_embd, (void *) h_tok, (void *) h_ple, (void *) h_logits, (void *) h_idx, (void *) h_hid, (void *) h_taps,
                           (void *) hc_rep, (void *) hc_in, (void *) hc_q, (void *) hc_rng, (void *) h_mstep, (void *) hm_e, (void *) hm_h, (void *) hm_hout, (void *) hm_logit, (void *) hm_pick}) if (p) r_free_host(p);
     }
@@ -2274,6 +2393,7 @@ public:
         if (K_ple > 0) { if (!pl) { err = "n-gram rows needed"; return 1; } std::memcpy(h_ple, pl, (size_t) n * K_ple * 4); }
         const int W = n;
         RamGuard rg(this);                                  // (split layers: the CPU worker armed for this step)
+        wait_commit();
         const double pt1 = prof_every ? now_ms() : 0.0;
         if (o.trace) {                                      // traced: never captured
             std::vector<std::string> names; std::vector<int> layers, widths;
@@ -2348,6 +2468,28 @@ public:
         h_step->n = pending_n; h_step->n_keep = n_keep; h_step->undo = 0;
         const int W = pending_n;
         const double pt0 = prof_every ? now_ms() : 0.0;
+        if (gdn_tab) {                                      // off the critical path: queued on the side stream, no host wait
+            h_cmt->n = W; h_cmt->n_keep = n_keep; h_cmt->undo = 0;
+            if (!commit_async(1, "commit", [&] {
+                    prof_begin(o.graphs && !prof_uncaptured());
+                    pmark(P_IN);
+                    copy(d_cmt, h_cmt, sizeof(Step), H2D);
+                    pmark(P_COMMIT);
+                    const bool r = commits(W);
+                    prof_stop(PK_COMMIT, 1, o.graphs && !prof_uncaptured());
+                    return r;
+                })) return 1;
+            if (prof_every) {
+                if (settle()) return 1;
+                const double t = now_ms();
+#if defined(TLM_HOST_EMU)
+                prof_take(PK_COMMIT, 1, false, pt0, pt0, t, t);
+#else
+                prof_take(PK_COMMIT, 1, o.graphs && !prof_uncaptured(), pt0, pt0, t, t);
+#endif
+            }
+            return 0;
+        }
 #if !defined(TLM_HOST_EMU)
         void * slot = prof_uncaptured() ? nullptr : &agraphs[W];   // (captured once a width: the commits are ~2 launches a
         const bool pgraph = slot && o.graphs;                         //  layer otherwise, each paid on the host)

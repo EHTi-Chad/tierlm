@@ -947,7 +947,9 @@ void Model::LoadState::sec_headers() {
                                        "ffn_gate", "ffn_up", "ffn_down", "hc_attn_down_inject", "hc_ffn_down_inject", "hc_attn_up",
                                        "hc_ffn_up", "output_hc_down", "output_hc_up",
                                        // (files that keep them apart: the mixers' down and inject, DeltaNet's beta and alpha)
-                                       "hc_attn_down", "hc_attn_inject", "hc_ffn_down", "hc_ffn_inject", "ssm_beta", "ssm_alpha" };
+                                       "hc_attn_down", "hc_attn_inject", "hc_ffn_down", "hc_ffn_inject", "ssm_beta", "ssm_alpha",
+                                       // (the MTP block's own input projection and last mixer: blk.<n_layer>.nextn.*)
+                                       "nextn.eh_proj", "nextn.hc_head_down", "nextn.hc_head_up" };
         size_t saved = 0;
         if (want) for (const Source& s : sources) {
             ggml_tensor* t = s.t;

@@ -27,6 +27,9 @@ struct ggml_backend_event;
 
 namespace tierlm {
 
+// (TIERLM_ENGINE=2) wait for the new engine's queued state commit (src/model_engine.cpp); a no-op without it
+void engine_settle();
+
 // The architectures tierlm can run. Most modern models are variations on one transformer design; these
 // switches describe the variations, so one graph builder covers them all.
 //   llama     Llama 2/3, Mistral, Mixtral (MoE), and most Llama-style models
