@@ -9,6 +9,7 @@
 #include "q4x_kernels.cuh"
 #include "q4x_dflash.cuh"
 #include "../../kernels/wgemv_epi.cuh"
+#include "../../kernels/wtc.cuh"
 #include "../../kernels/hc.cuh"
 #include "../../kernels/router.cuh"
 #include "../../kernels/experts.cuh"
@@ -280,6 +281,18 @@ public:
     // than in a plain step and greedy output could change with guessing (WHY_IT_CIRCLED rule 3). Measured here: P only,
     // windows 2-16 bit-identical to one token at a time (57/57); T from 4, 20/57 (logits up to 1.8e-2 apart).
     int tier_t_min = std::getenv("TIERLM_Q4X_TIER_T") ? std::atoi(std::getenv("TIERLM_Q4X_TIER_T")) : 99;
+    // (wave 8) Q8_0 products on the int8 tensor cores (engine/kernels/wtc.cuh) for every width, plain steps included, so a
+    // token's numbers don't depend on the window: the default on cards with int8 tiles (NVIDIA sm_80+, RDNA3/4).
+    // TIERLM_Q4X_TC=0: tier P (dp4a) as before.
+    bool tc_on() const {
+        static const bool off = std::getenv("TIERLM_Q4X_TC") && std::getenv("TIERLM_Q4X_TC")[0] == '0';
+        if (off) return false;
+#if defined(TLM_HOST_EMU) || defined(TLM_HIP)
+        return true;
+#else
+        return cc_major >= 8;
+#endif
+    }
     static WSeg wseg(const Mat & w, int epi, float * out, int ostride, float scale = 1.0f, int64_t row0 = 0, int rows = -1) {
         WSeg s;
         std::memset(&s, 0, sizeof s);
@@ -303,6 +316,11 @@ public:
             if (cv) { p.conv_w = cv->cw; p.conv_state = cv->cst; p.cout = cv->cout; p.cout_stride = CD; p.cd = CD; p.kc = m.ssm_conv; }
             std::vector<Prod> rest;
             for (auto & e : list) { if (e.w.type == t && p.nseg < 4) p.s[p.nseg++] = e.s; else rest.push_back(e); }
+            if (tc_on() && wtc_ok(t, p)) {             // (wave 8) Q8_0: the streamed tensor-core product, every width
+                go("k_wq8_tc", k_wq8_tc<T_Q8_0>, dim3((unsigned) wtc_blocks(p, sms)), dim3(128), wtc_smem(), p);
+                list.swap(rest);
+                continue;
+            }
             const bool tt = W >= tier_t_min && qtype_ok(t);
             int blocks = ((tt ? wepi_tiles(p) : wepi_items(p)) + 3) / 4;
             if (blocks > 4 * sms) blocks = 4 * sms;

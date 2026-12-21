@@ -3,6 +3,7 @@
 // check-hip; with `wmma` counts > 0 on AMD and mma.sync in the CUDA SASS).
 #include "../wgemv_epi.cuh"
 #include "../experts.cuh"
+#include "../wtc.cuh"
 
 namespace tlm {
 
@@ -10,5 +11,6 @@ namespace tlm {
               template __global__ void k_exp_gate_up_t<TT>(const ExpGuArgs); template __global__ void k_exp_down_t<TT>(const ExpDownArgs);
 TLM_BLOCK_TYPES(X)
 #undef X
+template __global__ void k_wq8_tc<T_Q8_0>(const WgemvEpiArgs);    // (wave 8) the streamed tensor-core dense product
 
 } // namespace tlm
