@@ -197,29 +197,10 @@ static __device__ __forceinline__ void wred_cols(float * acc) {
 #define TLM_WL_COLS_F(c0, c1, _) wl_cols_f<c0, c1>(w, x, coff, u, n, acc)
 #define TLM_WRED_COLS(c0, c1, GW) wred_cols<GW, c0, c1>(acc)
 
-// A hint that a lane will read [p, p + bytes) soon (bytes <= 128): the lines are requested into L1 now, so the later
-// loads wait on L1, not on memory. No registers held, no effect on results. NVIDIA only (elsewhere nothing).
-static __device__ __forceinline__ void tlm_prefetch(const void * p, int bytes) {
-#if defined(__CUDA_ARCH__)
-    asm volatile("prefetch.global.L1 [%0];" :: "l"(p));
-    const char * e = (const char *) p + bytes - 1;
-    if ((((uintptr_t) p) >> 7) != (((uintptr_t) e) >> 7)) asm volatile("prefetch.global.L1 [%0];" :: "l"(e));
-#else
-    (void) p; (void) bytes;
-#endif
-}
-// every unit a lane of a GW-lane group will take of a row, over units [u0, u1)
-template <int T, int GW>
-static __device__ __forceinline__ void wl_prefetch(const uint8_t * row, int u0, int u1, int sub) {
-    if constexpr (!IsFloat<T>::v)
-        for (int u = u0 + sub; u < u1; u += GW) tlm_prefetch(row + (size_t) (u / W<T>::UPB) * W<T>::BYTES, W<T>::BYTES);
-}
-
 template <int T, int GW, bool FLOAT = IsFloat<T>::v> struct WLane;
 template <int T, int GW> struct WLane<T, GW, false> {
     static __device__ __forceinline__ void run(const uint8_t * row, int u0, int u1, int sub, int n, const A8g * x, const int * coff,
-                                               const Tabs & t, float * acc, bool pf = false) {
-        if (pf) wl_prefetch<T, GW>(row, u0, u1, sub);
+                                               const Tabs & t, float * acc) {
         for (int u = u0 + sub; u < u1; u += GW) {
             const uint8_t * blk = row + (size_t) (u / W<T>::UPB) * W<T>::BYTES;
             const Dq w0 = W<T>::dq(blk, u % W<T>::UPB, 0, t);
@@ -231,7 +212,7 @@ template <int T, int GW> struct WLane<T, GW, false> {
 };
 template <int T, int GW> struct WLane<T, GW, true> {
     static __device__ __forceinline__ void run(const uint8_t * row, int u0, int u1, int sub, int n, const A8g * x, const int * coff,
-                                               const Tabs &, float * acc, bool = false) {
+                                               const Tabs &, float * acc) {
         for (int u = u0 + sub; u < u1; u += GW) {
             float w[32];
 #pragma unroll
@@ -273,8 +254,7 @@ static __device__ __forceinline__ void wred_cols2(float * acc_a, float * acc_b) 
 template <int T, int GW, bool FLOAT = IsFloat<T>::v> struct WLane2;
 template <int T, int GW> struct WLane2<T, GW, false> {
     static __device__ __forceinline__ void run(const uint8_t * ra, const uint8_t * rb, int u0, int u1, int sub, int n, const A8g * x,
-                                               const int * coff, const Tabs & t, float * acc_a, float * acc_b, bool pf = false) {
-        if (pf) { wl_prefetch<T, GW>(ra, u0, u1, sub); wl_prefetch<T, GW>(rb, u0, u1, sub); }
+                                               const int * coff, const Tabs & t, float * acc_a, float * acc_b) {
         for (int u = u0 + sub; u < u1; u += GW) {
             const size_t bo = (size_t) (u / W<T>::UPB) * W<T>::BYTES;
             const Dq a0 = W<T>::dq(ra + bo, u % W<T>::UPB, 0, t);
@@ -288,7 +268,7 @@ template <int T, int GW> struct WLane2<T, GW, false> {
 };
 template <int T, int GW> struct WLane2<T, GW, true> {
     static __device__ __forceinline__ void run(const uint8_t * ra, const uint8_t * rb, int u0, int u1, int sub, int n, const A8g * x,
-                                               const int * coff, const Tabs & t, float * acc_a, float * acc_b, bool = false) {
+                                               const int * coff, const Tabs & t, float * acc_a, float * acc_b) {
         WLane<T, GW>::run(ra, u0, u1, sub, n, x, coff, t, acc_a);
         WLane<T, GW>::run(rb, u0, u1, sub, n, x, coff, t, acc_b);
     }

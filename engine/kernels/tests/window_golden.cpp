@@ -157,6 +157,11 @@ static void w_experts(const fx::Fixture & f, const fx::Fixture * fs) {
             b.act = act.data(); b.yd = yd.data(); b.cnt = cnt.data(); b.n_dev = &n;
             if (mode == 0) { b.X = X.data(); b.X_stride = HC * E; b.inj = inj.data(); b.inj_stride = HC; b.HC = HC; }
             else { b.y = y.data(); b.y_stride = E; }
+#if defined(TLM_HAS_PLAN)
+            std::vector<int> plan(router_plan_ints(TOPK), -9);   // (new tree) the experts read the router's plan: same outputs
+            tlm_emu::launch(tlm_emu::dim(1), tlm_emu::dim(128), 0, [&] { k_expert_plan(sel.data(), TOPK, &n, plan.data()); });
+            a.plan = plan.data(); b.plan = plan.data();
+#endif
             if (fs) exp_mx_emu<T_NVFP4, T_Q8_0>(a, b, false);
             else { exp_gate_up_emu(f.type, a); exp_down_emu(f.type, b); }
             out("experts", f.name, fs ? (mode ? "mx-st" : "mx-inj") : (mode ? "store" : "inject"), n, hv(cnt, hv(mode ? y : X, hv(act))));

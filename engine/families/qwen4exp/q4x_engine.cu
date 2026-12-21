@@ -162,6 +162,7 @@ public:
     SmpMt * hc_rng = nullptr;
     bool check_mode = false; int check_end_n = 0; int check_mode_kind = kSmpMatch; SmpRules check_rules{};               // the Step the kernels being recorded read (d_step or d_mstep)
     int * rcnt = nullptr, * ecnt = nullptr;
+    int * eplan = nullptr;                 // (wave 8) the router's expert plan (router.cuh)
     float * yd = nullptr, * yex = nullptr;
     A8g * shq = nullptr;
     // pinned host memory (standalone)
@@ -406,11 +407,8 @@ public:
     // 5090 (Dec 21) k_wq8_tc made a plain step 7.29 ms against tier P's 5.90. TIERLM_Q4X_TC=1 turns it on (cards with
     // int8 tiles: NVIDIA sm_80+, RDNA3/4).
     // (wave 8) switches for card comparisons (results identical either way):
-    //   TIERLM_Q4X_PF   bit 1: tier-P dense products prefetch their rows into L1; bit 2: tier-P experts do. Default 0 (off:
-    //                   both measured slower on the 5090, run 2 of Dec 21).
     //   TIERLM_Q4X_GDN  DeltaNet window body: 0 by width (default: inputs pre-computed from 4 tokens on), 1 the original
     //                   token-by-token body always, 2 the pre-computed one always.
-    static int knob_pf() { static const int v = std::getenv("TIERLM_Q4X_PF") ? std::atoi(std::getenv("TIERLM_Q4X_PF")) : 0; return v; }
     static int knob_gdn() { static const int v = std::getenv("TIERLM_Q4X_GDN") ? std::atoi(std::getenv("TIERLM_Q4X_GDN")) : 0; return v; }
     bool tc_on() const {
         static const bool on = std::getenv("TIERLM_Q4X_TC") && std::getenv("TIERLM_Q4X_TC")[0] == '1';
@@ -439,7 +437,7 @@ public:
             const int t = list[0].w.type;
             WgemvEpiArgs p;
             std::memset(&p, 0, sizeof p);
-            p.k = k; p.parts = qtype_ok(t) ? parts : 1; p.x = x; p.x_stride = xs; p.n_dev = &cur->n; p.pf = (knob_pf() & 1) ? 1 : 0;
+            p.k = k; p.parts = qtype_ok(t) ? parts : 1; p.x = x; p.x_stride = xs; p.n_dev = &cur->n;
             p.X = X; p.X_stride = (int64_t) HC * E; p.E = E; p.HC = HC; p.inj = injf; p.inj_stride = HC;
             if (cv) { p.conv_w = cv->cw; p.conv_state = cv->cst; p.cout = cv->cout; p.cout_stride = CD; p.cd = CD; p.kc = m.ssm_conv; }
             std::vector<Prod> rest;
@@ -685,14 +683,20 @@ public:
         ra.h = h; ra.h_stride = E; ra.hq = hq; ra.hq_stride = E / 32; ra.ne = m.n_expert; ra.k = E; ra.topk = NU;
         ra.mode = RT_SOFTMAX; ra.renorm = m.expert_renorm ? 1 : 0; ra.wscale = m.expert_scale != 0.0f ? m.expert_scale : 1.0f;
         ra.logits = rlog; ra.cnt = rcnt; ra.sel = sel; ra.wsel = wsel; ra.n_dev = &cur->n;
+        const int rxi = li < (int) ramx_of.size() ? ramx_of[(size_t) li] : -1;
+        const bool use_plan = rxi < 0 && !(std::getenv("TIERLM_Q4X_PLAN") && std::getenv("TIERLM_Q4X_PLAN")[0] == '0');
+        if (use_plan) ra.plan = eplan;      // (wave 8) groups listed once by the router; TIERLM_Q4X_PLAN=0: each block scans
         switch (L.router.type) {
 #define X(T) case T: go("k_router<" #T ">", k_router<T>, dim3(sms), dim3(128), wgemv_smem(T), ra); break;
             Q4_TYPES(X) X(T_F32) X(T_F16) X(T_BF16)
 #undef X
             default: return fail(std::string("router weights of type ") + qtype_info(L.router.type).name);
         }
+<<<<<<< HEAD
         pmark(P_EXPERTS);
         const int rxi = li < (int) ramx_of.size() ? ramx_of[(size_t) li] : -1;
+=======
+>>>>>>> w8-window
         MbxPostArgs pa; MbxCombArgs ca;
         std::memset(&pa, 0, sizeof pa); std::memset(&ca, 0, sizeof ca);
         if (rxi >= 0) {                                 // a split layer: the RAM picks posted to the CPU worker now
@@ -708,6 +712,11 @@ public:
         ep.g = (const uint8_t *) gm.data; ep.g_row_bytes = (int64_t) gm.nb1; ep.g_exp_bytes = (int64_t) gm.nb2;
         if (L.gate_up.data) { ep.u = ep.g + (size_t) F * gm.nb1; ep.u_row_bytes = ep.g_row_bytes; ep.u_exp_bytes = ep.g_exp_bytes; ep.sc_g = ep.sc_u = L.sc_gu; }
         else { ep.u = (const uint8_t *) L.up.data; ep.u_row_bytes = (int64_t) L.up.nb1; ep.u_exp_bytes = (int64_t) L.up.nb2; ep.sc_g = L.sc_gate; ep.sc_u = L.sc_up; }
+<<<<<<< HEAD
+=======
+        if (sh_slot) { ep.shg = (const uint8_t *) L.gate_s.data; ep.shu = (const uint8_t *) L.up_s.data; ep.sh_row_bytes = (int64_t) L.gate_s.nb1; ep.sh_sc_g = ep.sh_sc_u = 1.0f; }
+        ep.F = F; ep.K = E; ep.topk = NU; ep.nmax = W; ep.sel = rxi >= 0 ? r_selv : sel; ep.x = hq; ep.x_stride = E / 32; ep.act = actq; ep.n_dev = &cur->n; ep.plan = use_plan ? eplan : nullptr;
+>>>>>>> w8-window
         const bool tt = W >= tier_t_min;
         // A shared expert of another type (NVIDIA's NVFP4 file: Q8_0 after bf16_q8, routed NVFP4) rides as the 9th slot
         // of the same two launches (engine/kernels experts.cuh k_exp_*_mx<T, Q8_0>) instead of 4 launches of its own
@@ -754,10 +763,16 @@ public:
         ExpDownArgs dp;
         std::memset(&dp, 0, sizeof dp);
         dp.d = (const uint8_t *) L.down.data; dp.row_bytes = (int64_t) L.down.nb1; dp.exp_bytes = (int64_t) L.down.nb2; dp.sc = L.sc_down;
+<<<<<<< HEAD
         if (sh_slot || mx) { dp.shd = (const uint8_t *) L.down_s.data; dp.sh_row_bytes = (int64_t) L.down_s.nb1; dp.sh_sc = 1.0f; dp.sg = L.gate_inp_s.data ? sgraw : nullptr; }
         dp.E = E; dp.F = F; dp.topk = NU; dp.nmax = W; dp.sel = rxi >= 0 ? r_selv : sel; dp.wsel = wsel; dp.act = actq; dp.yd = yd; dp.cnt = ecnt; dp.n_dev = &cur->n; dp.pf = (knob_pf() & 2) ? 1 : 0;
         dp.Fs = Fs; dp.act_stride = fbw;
         const bool apart = L.down_s.data && !sh_slot && !mx;   // (then the block's sum is stored, the shared part added, one add kernel)
+=======
+        if (sh_slot) { dp.shd = (const uint8_t *) L.down_s.data; dp.sh_row_bytes = (int64_t) L.down_s.nb1; dp.sh_sc = 1.0f; dp.sg = L.gate_inp_s.data ? sgraw : nullptr; }
+        dp.E = E; dp.F = F; dp.topk = NU; dp.nmax = W; dp.sel = rxi >= 0 ? r_selv : sel; dp.wsel = wsel; dp.act = actq; dp.yd = yd; dp.cnt = ecnt; dp.n_dev = &cur->n; dp.plan = use_plan ? eplan : nullptr;
+        const bool apart = L.down_s.data && !sh_slot;   // (then the block's sum is stored, the shared part added, one add kernel)
+>>>>>>> w8-window
         float * ty = tr ? trace_ptr(tr, tp) : apart ? yex : nullptr;
         ++tp;
         if (rxi >= 0) { dp.y = r_ydummy; dp.y_stride = E; }   // (split: k_mbx_combine sums the picks below)
@@ -2157,9 +2172,13 @@ public:
         if (!o.tap_layers.empty()) TAKE(taps, float, Wn * o.tap_layers.size() * E);
         if (!family) TAKE(logits, float, Wn * vstride);
         TAKE(idxk, float, Wn * (m.n_qsa > 0 ? m.n_qsa * m.qsa_dim : 1));
+<<<<<<< HEAD
         TAKE(rcnt, int, 1); TAKE(ecnt, int, E / 32 > 0 ? E / 32 : 1);
         if (!(std::getenv("TIERLM_Q4X_HC_FUSED") && std::getenv("TIERLM_Q4X_HC_FUSED")[0] == '0')) TAKE(hcf_ctr, unsigned, 8);
         if (!(std::getenv("TIERLM_Q4X_GDN_MID") && std::getenv("TIERLM_Q4X_GDN_MID")[0] == '0')) TAKE(gdn_ctr, unsigned, 8);
+=======
+        TAKE(rcnt, int, 1); TAKE(ecnt, int, E / 32 > 0 ? E / 32 : 1); TAKE(eplan, int, router_plan_ints(m.n_expert_used));
+>>>>>>> w8-window
         TAKE(yd, float, Wn * (m.n_expert_used + 1) * E); TAKE(yex, float, Wn * E); TAKE(shq, A8g, Wn * (m.n_ff_shexp > 0 ? m.n_ff_shexp : 32) / 32);
 #undef TAKE
         return off;
