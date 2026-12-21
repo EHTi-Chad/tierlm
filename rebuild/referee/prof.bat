@@ -1,0 +1,66 @@
+@echo off
+rem Speed profile of the new ggml-free Qwen4 step on this PC. Updates C:\dev\tierlm-rebuild from the bundle, builds
+rem (TIERLM_Q4X_ENGINE on), refreshes the preview in C:\dev\tierlm-preview, then runs three timed runs on NVIDIA's NVFP4
+rem file and writes every table to C:\dev\referee\results\prof-<date>-<time>\. Never touches C:\tierlm.
+rem Close other programs that use the graphics card first. Takes about 10-20 minutes.
+setlocal
+set "REF=C:\dev\referee"
+set "SRC=C:\dev\tierlm-rebuild"
+set "OUT=C:\dev\tierlm-preview"
+set "BUNDLE=%REF%\tierlm-rebuild.bundle"
+set "MODEL=G:\Models\nvidia\Qwen4-35B-A3B-NVFP4\nvidia-Qwen4-35B.NVFP4.gguf"
+set "DFL=G:\Models\nvidia\Qwen4-35B-A3B-NVFP4\DFlash2"
+for /f %%t in ('powershell -NoProfile -Command "Get-Date -Format yyyy-MM-dd_HHmmss"') do set "STAMP=%%t"
+set "RES=%REF%\results\prof-%STAMP%"
+mkdir "%RES%" 2>nul
+
+echo Updating %SRC% from the bundle...
+git -C "%SRC%" fetch "%BUNDLE%" "+refs/heads/rebuild:refs/remotes/bundle/rebuild" > "%RES%\build.log" 2>&1 || goto fail
+git -C "%SRC%" checkout --detach refs/remotes/bundle/rebuild >> "%RES%\build.log" 2>&1 || goto fail
+git -C "%SRC%" log --oneline -1 > "%RES%\commit.txt"
+
+set "BDIR="
+for %%v in (12.8 12.9) do if exist "%SRC%\build-gate-cu%%v\build.ninja" set "BDIR=%SRC%\build-gate-cu%%v" & set "CUDA_VER=%%v"
+if not defined BDIR ( echo No referee build in %SRC%: run gate-short.bat first. & goto fail )
+set "CUDA_ROOT=C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v%CUDA_VER%"
+set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+"%VSWHERE%" -version "[17.0,18.0)" -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath > "%TEMP%\prof-vs.txt" 2>nul
+set "VSDIR="
+set /p VSDIR=<"%TEMP%\prof-vs.txt"
+if not defined VSDIR ( echo Visual Studio 2022 not found. & goto fail )
+set "VSCMD_SKIP_SENDTELEMETRY=1"
+call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" >nul 2>&1
+set "PATH=%CUDA_ROOT%\bin;%PATH%"
+
+echo Building in %BDIR% (CUDA %CUDA_VER%)...
+cmake -S "%SRC%" -B "%BDIR%" -DTIERLM_Q4X_ENGINE=ON >> "%RES%\build.log" 2>&1 || goto fail
+cmake --build "%BDIR%" --target tierlm-server tierlm-run tierlm-devices tierlm-logits >> "%RES%\build.log" 2>&1 || goto fail
+findstr /c:"TIERLM_Q4X_ENGINE:BOOL=ON" "%BDIR%\CMakeCache.txt" >nul || ( echo This build has no new Qwen4 step. & goto fail )
+for %%t in (server run devices) do copy /y "%BDIR%\tierlm-%%t.exe" "%OUT%\" >nul
+robocopy "%SRC%\web" "%OUT%\web" /E /NFL /NDL /NJH /NJS /NP >nul
+set "PATH=%BDIR%;%BDIR%\bin;%PATH%"
+set "LOGITS=%BDIR%\tierlm-logits.exe"
+set "PROMPT=1 2 3 4 5 6 7 8 9 10"
+set "TIERLM_ENGINE=2"
+set "TIERLM_Q4X_PROF=32"
+
+echo Run 1 of 3: plain steps...
+"%LOGITS%" "%MODEL%" --gen 256 %PROMPT% > "%RES%\plain-out.txt" 2> "%RES%\prof-plain.txt"
+echo Run 2 of 3: guessing with the MTP block, accept on the card...
+set "TIERLM_Q4X_ACCEPT=1"
+"%LOGITS%" "%MODEL%" --gen-spec 512 %PROMPT% > "%RES%\spec-out.txt" 2> "%RES%\prof-spec.txt"
+echo Run 3 of 3: guessing with the DFlash 2 drafter...
+set "TIERLM_DFLASH=%DFL%"
+set "TIERLM_Q4X_DFL_PROF=1"
+"%LOGITS%" "%MODEL%" --gen-spec 512 %PROMPT% > "%RES%\dflash-out.txt" 2> "%RES%\prof-dflash.txt"
+
+echo.
+echo Done. The tables are in %RES%
+echo The preview in %OUT% has the new build too.
+pause
+exit /b 0
+:fail
+echo.
+echo Something failed: see %RES%\build.log
+pause
+exit /b 1
