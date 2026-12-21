@@ -241,11 +241,11 @@ public:
     // the event nodes cost a little and break PDL overlap at the boundaries, so the stages sum to a bit more than a run
     // without it. Emulator: host clock (the kernels run synchronously there). ----
     enum PStage { P_IN, P_EMBED, P_PLE, P_MIXA, P_GDN_IN, P_GDN, P_GDN_OUT, P_ATT_IN, P_ATT, P_ATT_OUT, P_MIXF, P_ROUTER,
-                  P_EXPERTS, P_SHARED, P_COMMIT, P_MIXO, P_HEAD, P_ACCEPT, P_OUT, P_END, P_N };
+                  P_EXPERTS, P_SHARED, P_COMMIT, P_MIXO, P_HEAD, P_ACCEPT, P_OUT, P_MIXUP, P_END, P_N };
     static const char * pname(int s) {
         static const char * n[P_N] = {"inputs (H2D)", "embed", "n-gram (PLE)", "mixer: attention", "DeltaNet in", "DeltaNet core",
             "DeltaNet out", "attention in", "attention core", "attention out", "mixer: ffn", "router+top-k", "experts", "shared expert",
-            "commit", "last mixer", "head (vocab)", "accept (sampler)", "outputs (D2H)", "end"};
+            "commit", "last mixer", "head (vocab)", "accept (sampler)", "outputs (D2H)", "mixers' 2nd half", "end"};
         return n[s];
     }
     enum PKind { PK_DECODE, PK_WINDOW, PK_CHECK, PK_COMMIT, PK_N };
@@ -393,7 +393,9 @@ public:
     // windows 2-16 bit-identical to one token at a time (57/57); T from 4, 20/57 (logits up to 1.8e-2 apart).
     // attention parts a token (TIERLM_Q4X_ATT_SPLIT=128: up to 128 parts of 64+ cells; default 32: the fixed 32 parts as before)
     int att_split = [] { const char * e = std::getenv("TIERLM_Q4X_ATT_SPLIT"); const int v = e ? std::atoi(e) : 32; return v < 1 ? 1 : v > 512 ? 512 : v; }();
-    bool q8s_on = !(std::getenv("TIERLM_Q4X_Q8S") && std::getenv("TIERLM_Q4X_Q8S")[0] == '0');
+ float * mix4_vpart = nullptr; int * mix4_cnt = nullptr;   // k_hc_mix4's scratch (TIERLM_Q4X_HC_MIX4=1; default: k_hc_mix)
+    // (TIERLM_Q4X_Q8S=1: the staged Q8_0 product; off by default: 0.14 ms slower than k_wgemv_epi on the 5090, Dec 21)
+    bool q8s_on = std::getenv("TIERLM_Q4X_Q8S") && std::getenv("TIERLM_Q4X_Q8S")[0] == '1';
     bool hc_down_on = !(std::getenv("TIERLM_Q4X_HC_DOWN") && std::getenv("TIERLM_Q4X_HC_DOWN")[0] == '0');   // (k_hc_down; 0: norm + product)
     unsigned * hcf_ctr = nullptr;       // the fused mixer's counters [5] (TIERLM_Q4X_HC_FUSED=1; default: three launches a mixer)
     unsigned * gdn_ctr = nullptr;       // the fused DeltaNet middle's counters [5] (TIERLM_Q4X_GDN_MID=1; default: 3-4 launches)
@@ -504,6 +506,11 @@ public:
             const int items = HC * W + fa.nb + E / 32;
             const int blocks = std::max(1, std::min(2 * sms, items));   // (2 resident a SM at 106 registers; more just exit)
             go("k_hc_fused<Q8_0,Q8_0>", k_hc_fused<T_Q8_0, T_Q8_0>, dim3((unsigned) blocks), dim3(256), hc_fused_smem(rank), fa);
+            return err.empty();
+        }
+        pmark(P_MIXUP);                                 // (the up product and gated mean of every mixer, all layers together)
+        if (mix4_vpart && mx.up.type == T_Q8_0 && HC <= 4) {   // a block per (32 positions, copy): 4x the blocks, bit-identical
+            go("k_hc_mix4<Q8_0>", k_hc_mix4<T_Q8_0>, dim3(E / 32, HC), dim3(256), hc_mix_smem(T_Q8_0, rank), mp, mix4_vpart, mix4_cnt);
             return err.empty();
         }
         switch (mx.up.type) {
@@ -2005,7 +2012,8 @@ public:
         if (!family) TAKE(logits, float, Wn * vstride);
         TAKE(idxk, float, Wn * (m.n_qsa > 0 ? m.n_qsa * m.qsa_dim : 1));
         TAKE(rcnt, int, 1); TAKE(ecnt, int, E / 32 > 0 ? E / 32 : 1);
-        if (std::getenv("TIERLM_Q4X_HC_FUSED") && std::getenv("TIERLM_Q4X_HC_FUSED")[0] == '1') TAKE(hcf_ctr, unsigned, 8);   // (off by default:
+        if (std::getenv("TIERLM_Q4X_HC_FUSED") && std::getenv("TIERLM_Q4X_HC_FUSED")[0] == '1') TAKE(hcf_ctr, unsigned, 8);
+        if (std::getenv("TIERLM_Q4X_HC_MIX4") && std::getenv("TIERLM_Q4X_HC_MIX4")[0] == '1') { TAKE(mix4_vpart, float, Wn * HC * E); TAKE(mix4_cnt, int, E / 32); }   // (off by default:
         // measured 0.2 ms slower than the three launches on the 5090, Dec 21)
         if (std::getenv("TIERLM_Q4X_GDN_MID") && std::getenv("TIERLM_Q4X_GDN_MID")[0] == '1') TAKE(gdn_ctr, unsigned, 8);   // (off by default:
         // neutral on the 5090, and its in-product doesn't use the staged Q8_0 rows of k_wgemv_q8s)
