@@ -12,6 +12,7 @@
 #include "../../kernels/wgemv_epi.cuh"
 #include "../../kernels/wtc.cuh"
 #include "../../kernels/wexp_tc.cuh"
+#include "../../kernels/wexp_pipe.cuh"
 #include "../../kernels/hc.cuh"
 #include "../../kernels/router.cuh"
 #include "../../kernels/experts.cuh"
@@ -173,6 +174,13 @@ public:
     int * eplan = nullptr;                 // (wave 8) the router's expert plan (router.cuh)
     float * tcws = nullptr; int * tctk = nullptr;   // (wave 8) tensor-core split-K sums and tile tickets (wtc.cuh v2)
     static constexpr size_t kTcWs = (size_t) 1 << 20, kTcTk = 4096;
+    // TIERLM_Q4X_EXP2=1: NVFP4 experts on the f16 tensor cores through a producer / consumer pipeline (engine/kernels/
+    // wexp_pipe.cuh), the shared expert's work in the same two launches. NVIDIA cards with sm_90+ (else as without it); off
+    // until timed on the card. xp_h: gate/up's output, f16 [c][topk + 1][max(F, Fs)]; xp_cnt: down's counters [E / 16].
+    bool xp_on = std::getenv("TIERLM_Q4X_EXP2") && std::getenv("TIERLM_Q4X_EXP2")[0] == '1';
+    bool xp_told = false;
+    uint16_t * xp_h = nullptr; int * xp_cnt = nullptr;
+    int xp_fit_gu = 8, xp_fit_dn = 16;      // blocks that fit the card at once
     float * yd = nullptr, * yex = nullptr;
     A8g * shq = nullptr;
     // pinned host memory (standalone)
@@ -812,7 +820,22 @@ public:
         static const bool tc_x = std::getenv("TIERLM_Q4X_TC_EXPERTS") && std::getenv("TIERLM_Q4X_TC_EXPERTS")[0] == '1';
         const bool xtc = !mx && tc_on() && tc_x && gm.type == L.down.type && wexp_ok(gm.type, ep, dshape);
         const bool xmx = mx && tc_on() && tc_x && gm.type == L.down.type && wexp_ok_mx(gm.type, ep, dshape);   // (routed on the tensor cores)
-        if (mx) {
+        // the pipelined kernels, when the file's shapes fit them (wexp_pipe.cuh's xp_ok); the shared expert rides in the same
+        // launches as it does in the others (sh_slot: NVFP4, mx: Q8_0), or runs apart as before
+        XpGuArgs xg; XpDownArgs xd;
+        bool xp = false;
+        if (xp_on && use_plan) {
+            std::memset(&xg, 0, sizeof xg); std::memset(&xd, 0, sizeof xd);
+            xg.sh = xd.sh = sh_slot ? XP_SH_FP4 : mx ? XP_SH_Q8 : XP_ROUTED;
+            xg.e = ep; xg.e.Fs = xg.sh != XP_ROUTED && F2 != F ? F2 : 0;
+            xg.xf = h; xg.xf_stride = E; xg.h = xp_h; xg.h_stride = std::max(m.n_ff_exp, m.n_ff_shexp);
+            xd.e = dshape; xd.e.E = E; xd.e.Fs = xg.e.Fs; xd.e.topk = NU; xd.e.nmax = W; xd.e.plan = eplan;
+            if (mx) { xd.e.shd = (const uint8_t *) L.down_s.data; xd.e.sh_row_bytes = (int64_t) L.down_s.nb1; }
+            xp = xp_ok(gm.type, L.down.type, xg, xd);
+            if (!xp && !xp_told) { xp_told = true; std::fprintf(stderr, "experts: TIERLM_Q4X_EXP2: this file's experts don't fit the pipelined kernels; the usual ones run\n"); }
+        }
+        if (xp) go("k_xp_gate_up", k_xp_gate_up, dim3((unsigned) xp_gu_grid(xg, xp_fit_gu)), dim3(kXpThreads), xp_gu_smem(), xg);
+        else if (mx) {
             const dim3 g((unsigned) ((Fs > F ? Fs : F) / 32), (unsigned) (W * NU + 1));
             switch (gm.type) {
 #define X(T) case T: if constexpr (XcOk<T>::v) if (xmx) { go("k_exp_gu_tc_mx<" #T ",Q8_0>", k_exp_gu_tc_mx<T, T_Q8_0>, g, dim3(128), wexp_gu_smem<T>(), ep); break; } \
@@ -851,7 +874,11 @@ public:
         if (rxi >= 0) { dp.y = r_ydummy; dp.y_stride = E; }   // (split: k_mbx_combine sums the picks below)
         else if (ty) { dp.y = ty; dp.y_stride = E; }   // (traced: the block's output stored, then added below)
         else { dp.X = X; dp.X_stride = (int64_t) HC * E; dp.inj = injf; dp.inj_stride = HC; dp.HC = HC; }
-        if (mx) {
+        if (xp) {
+            const int fs = xd.e.Fs;
+            xd.e = dp; xd.e.Fs = fs; xd.e.act_stride = 0; xd.e.cnt = xp_cnt; xd.h = xg.h; xd.h_stride = xg.h_stride;
+            go("k_xp_down", k_xp_down, dim3((unsigned) xp_down_grid(xd, xp_fit_dn)), dim3(kXpThreads), xp_down_smem(), xd);
+        } else if (mx) {
             switch (L.down.type) {
 #define X(T) case T: if constexpr (XcOk<T>::v) if (xmx) { go("k_exp_down_tc_mx<" #T ",Q8_0>", k_exp_down_tc_mx<T, T_Q8_0>, dim3(E / 32, W * NU + 1), dim3(128), wexp_down_smem<T>(), dp); break; } \
                      if (tt) go("k_exp_down_t_mx<" #T ",Q8_0>", k_exp_down_t_mx<T, T_Q8_0>, dim3(E / 32, W * NU + 1), dim3(64), wgemv_smem(T), dp); \
@@ -2078,6 +2105,22 @@ public:
         if (cudaFuncSetAttribute((const void *) k_hc_down<T_Q8_0>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) hc_down_smem(WMAX, E) + 1024) != cudaSuccess) {
             (void) cudaGetLastError(); hc_down_on = false;
         }
+#if !defined(TLM_HIP)
+        if (xp_on) {                                    // (gate/up keeps 80 KB of stages: past the 48 KB a kernel gets unasked)
+            int a = 0, b = 0;
+            const bool ok = cc_major >= 9 &&
+                cudaFuncSetAttribute((const void *) k_xp_gate_up, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) xp_gu_smem()) == cudaSuccess &&
+                cudaFuncSetAttribute((const void *) k_xp_down, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) xp_down_smem()) == cudaSuccess &&
+                cudaOccupancyMaxActiveBlocksPerMultiprocessor(&a, (const void *) k_xp_gate_up, kXpThreads, xp_gu_smem()) == cudaSuccess &&
+                cudaOccupancyMaxActiveBlocksPerMultiprocessor(&b, (const void *) k_xp_down, kXpThreads, xp_down_smem()) == cudaSuccess && a > 0 && b > 0;
+            if (!ok) { (void) cudaGetLastError(); xp_on = false; }
+            xp_fit_gu = a * sms; xp_fit_dn = b * sms;
+            std::fprintf(stderr, ok ? "experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; %d and %d blocks fit the card)\n"
+                                    : "experts: TIERLM_Q4X_EXP2 needs a card with compute capability 9.0 or later; the usual kernels run\n", xp_fit_gu, xp_fit_dn);
+        }
+#else
+        xp_on = false;
+#endif
 #endif
         // the arena: sizes first, then pointers
         const size_t need = layout(nullptr);
@@ -2311,6 +2354,7 @@ public:
         // measured 0.2 ms slower than the three launches on the 5090, Dec 21)
         if (std::getenv("TIERLM_Q4X_GDN_MID") && std::getenv("TIERLM_Q4X_GDN_MID")[0] == '1') TAKE(gdn_ctr, unsigned, 8);   // (off by default:
         // neutral on the 5090, and its in-product doesn't use the staged Q8_0 rows of k_wgemv_q8s)
+        if (xp_on) { TAKE(xp_h, uint16_t, Wn * (m.n_expert_used + 1) * std::max(m.n_ff_exp, m.n_ff_shexp)); TAKE(xp_cnt, int, E / 16 > 0 ? E / 16 : 1); }
         TAKE(yd, float, Wn * (m.n_expert_used + 1) * E); TAKE(yex, float, Wn * E); TAKE(shq, A8g, Wn * (m.n_ff_shexp > 0 ? m.n_ff_shexp : 32) / 32);
 #undef TAKE
         return off;

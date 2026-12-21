@@ -24,7 +24,7 @@ from gguf import quants
 Q = gguf.GGMLQuantizationType
 A = "qwen4exp"
 C = dict(V=300, E=256, HC=4, R=32, L=8, S=128, HK=2, HV=4, KC=4, NH=2, NKV=1, HD=128, NROT=32, QH=2, QD=32, BUDGET=8, RATIO=4,
-         NE=8, NU=2, F=64, F2=64, PLE_LAYER=1, NGRAM=3, HPN=2, PLE_DIM=32, PLE_K=4, EOS=1, CTX=256, EPS=1e-6, BASE=10000.0)
+         NE=8, NU=2, F=int(os.environ.get("TINY_F", 64)), F2=int(os.environ.get("TINY_F", 64)), PLE_LAYER=1, NGRAM=3, HPN=2, PLE_DIM=32, PLE_K=4, EOS=1, CTX=256, EPS=1e-6, BASE=10000.0)
 f32 = np.float32
 
 
