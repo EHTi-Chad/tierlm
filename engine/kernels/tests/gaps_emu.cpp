@@ -73,7 +73,7 @@ struct Mat {
     }
 };
 static bool cut(const fx::Fixture & f, int rows, int k, unsigned seed, Mat & m) {
-    const TypeInfo ti = tlm::type_info(f.type);
+    const TypeInfo ti = tlm::qtype_info(f.type);
     const int blk = is_float_type(f.type) ? 1 : ti.blk;
     if (blk <= 0 || k % blk != 0 || f.cols % k != 0) return false;
     const int per = f.cols / k;
@@ -120,7 +120,7 @@ static void test_embed(const fx::Fixture & f) {
     const int E = 512, V = 12, HC = 3;
     Mat t;
     if (!cut(f, V, E, 21, t)) return;
-    const TypeInfo ti = tlm::type_info(f.type);
+    const TypeInfo ti = tlm::qtype_info(f.type);
     const int blk = is_float_type(f.type) ? 1 : ti.blk;
     const int bbytes = is_float_type(f.type) ? (f.type == T_F32 ? 4 : f.type == T_F8_E4M3 ? 1 : 2) : ti.bytes;
     std::vector<int32_t> tok(kWinMax);

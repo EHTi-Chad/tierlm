@@ -260,7 +260,7 @@ public:
             hp.ng.rows(hist.data(), s.pos0 + c, rows.data());
             for (int k = 0; k < NH; ++k) {
                 const uint8_t * row = ple_table + (size_t) rows[(size_t) k] * ple_row_bytes;
-                const TypeInfo ti = type_info(ple_type);
+                const TypeInfo ti = qtype_info(ple_type);
                 float * o = out + ((size_t) c * NH + k) * D;
                 for (int j = 0; j < D; ++j) o[j] = deq(ple_type, row + (size_t) (j / ti.blk) * ti.bytes, j % ti.blk) * ple_scale;
             }

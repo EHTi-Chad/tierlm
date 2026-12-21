@@ -65,7 +65,7 @@ int main(int argc, char** argv) {
     for (const auto& name : names) {
         parity::Fixture f;
         if (!parity::load(dir, name, f)) { ++fails; continue; }
-        const TypeInfo ti = tlm::type_info(f.type);
+        const TypeInfo ti = tlm::qtype_info(f.type);
         if (!ti.supported) { ++missing; std::printf("%-8s %5d %12s\n", name.c_str(), f.type, "MISSING"); continue; }
         uint8_t* dw = nullptr; float* dq = nullptr; float* dd = nullptr; A8g* da = nullptr;
         CK(cudaMalloc((void**) &dw, f.raw.size()));

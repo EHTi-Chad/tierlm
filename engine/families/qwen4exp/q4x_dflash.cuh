@@ -578,6 +578,7 @@ __global__ void __launch_bounds__(256) k_dfl_walk(const DflWalkP p) {
 
 // The ring rows at positions >= from: no longer seen
 __global__ void k_dfl_forget(int * ring_pos, int R, int from) {
+    tlm_pdl_wait();
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < R && ring_pos[i] >= from) ring_pos[i] = -1;
 }

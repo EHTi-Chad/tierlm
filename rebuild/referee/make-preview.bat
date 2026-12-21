@@ -36,6 +36,7 @@ if not exist "%OUT%\tierlm-settings.json" if exist "C:\tierlm\tierlm-settings.js
   echo setlocal
   echo cd /d "%%~dp0"
   echo set "TIERLM_ENGINE=2"
+  echo set "TIERLM_Q4X_Q8S=0"
   echo echo.
   echo echo  tierlm PREVIEW with the new engine. Your browser opens http://127.0.0.1:8041 in a few seconds.
   echo echo  Load NVIDIA's NVFP4 Qwen4 file. The window shows "engine: replies run the ggml-free qwen4exp step" when it's on.

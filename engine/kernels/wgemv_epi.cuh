@@ -91,32 +91,39 @@ static __device__ __forceinline__ void we_store(const WgemvEpiArgs & p, const WS
     }
 }
 
-// One warp's (row, part) item: the dot for every column, reduced; lane c runs token c's epilogue.
+// One warp's item: rows 2i and 2i + 1 of a segment (the last pair of an odd segment: one row), one part. The dot for
+// every column, reduced; lane c runs token c's epilogue for each row. Both rows share the activation loads (WLane2);
+// each row's sums are the ones a warp working on that row alone gets.
 template <int T>
 static __device__ __forceinline__ void wepi_item(const WgemvEpiArgs & p, int item, int n, const Tabs & t) {
     const int part = item % p.parts;
-    int row = item / p.parts, si = 0;
-    while (si + 1 < p.nseg && row >= p.s[si].rows) { row -= p.s[si].rows; ++si; }
+    int pr = item / p.parts, si = 0;
+    while (si + 1 < p.nseg && pr >= (p.s[si].rows + 1) / 2) { pr -= (p.s[si].rows + 1) / 2; ++si; }
     const WSeg & s = p.s[si];
+    const int r0 = 2 * pr;
+    const bool two = r0 + 1 < s.rows;
     const int upp = p.k / 32 / p.parts;
     int coff[kWinMax];
 #pragma unroll
     for (int c = 0; c < kWinMax; ++c) coff[c] = c * p.x_stride;
-    float acc[kWinMax];
+    float acc_a[kWinMax], acc_b[kWinMax];
 #pragma unroll
-    for (int c = 0; c < kWinMax; ++c) acc[c] = 0.0f;
-    WLane<T, TLM_WS>::run(s.w + (int64_t) row * s.row_bytes, part * upp, (part + 1) * upp, tlm_lane(), n, p.x, coff, t, acc);
-    wreduce<TLM_WS>(acc, n);
-    we_store(p, s, row, part, lane_pick(acc, tlm_lane()), n);
+    for (int c = 0; c < kWinMax; ++c) { acc_a[c] = 0.0f; acc_b[c] = 0.0f; }
+    const uint8_t * ra = s.w + (int64_t) r0 * s.row_bytes;
+    WLane2<T, TLM_WS>::run(ra, two ? ra + s.row_bytes : ra, part * upp, (part + 1) * upp, tlm_lane(), n, p.x, coff, t, acc_a, acc_b);
+    wreduce2<TLM_WS>(acc_a, acc_b, n);
+    we_store(p, s, r0, part, lane_pick(acc_a, tlm_lane()), n);
+    if (two) we_store(p, s, r0 + 1, part, lane_pick(acc_b, tlm_lane()), n);
 }
 
+// items of a launch: row pairs x parts
 static __device__ __host__ __forceinline__ int wepi_items(const WgemvEpiArgs & p) {
-    int rows = 0;
-    for (int i = 0; i < p.nseg; ++i) rows += p.s[i].rows;
-    return rows * p.parts;
+    int pairs = 0;
+    for (int i = 0; i < p.nseg; ++i) pairs += (p.s[i].rows + 1) / 2;
+    return pairs * p.parts;
 }
 
-// Block: 4 warps, a (row, part) a warp at a time; grid: any size (grid-stride).
+// Block: 4 warps, a (row pair, part) a warp at a time; grid: any size (grid-stride).
 template <int T>
 __global__ void __launch_bounds__(128) k_wgemv_epi(const WgemvEpiArgs p) {
     TLM_DYN_SMEM(uint32_t, smem);
@@ -125,8 +132,10 @@ __global__ void __launch_bounds__(128) k_wgemv_epi(const WgemvEpiArgs p) {
     tlm_pdl_wait();
     const int n = win_n(p.n_dev);
     const int warps = (int) blockDim.x / TLM_WS, items = wepi_items(p);
-    for (int it = (int) blockIdx.x * warps + (int) threadIdx.x / TLM_WS; it < items; it += (int) gridDim.x * warps)
+    const int step = (int) gridDim.x * warps;
+    for (int it = (int) blockIdx.x * warps + (int) threadIdx.x / TLM_WS; it < items; it += step) {
         wepi_item<T>(p, it, n, t);
+    }
     tlm_pdl_trigger();
 }
 

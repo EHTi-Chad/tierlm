@@ -44,7 +44,7 @@ int main(int argc, char** argv) {
     for (const auto& name : names) {
         parity::Fixture f;
         if (!parity::load(dir, name, f)) { std::printf("%-8s cannot read the fixture\n", name.c_str()); ++fails; continue; }
-        const TypeInfo ti = tlm::type_info(f.type);
+        const TypeInfo ti = tlm::qtype_info(f.type);
         if (!ti.supported) { ++missing; missing_names.push_back(name); std::printf("%-8s %5d %12s\n", name.c_str(), f.type, "MISSING"); continue; }
         if ((int64_t) f.row_bytes() != row_bytes(f.type, f.cols)) {
             std::printf("%-8s row is %zu bytes, quant.h says %lld: FAIL\n", name.c_str(), f.row_bytes(), (long long) row_bytes(f.type, f.cols));

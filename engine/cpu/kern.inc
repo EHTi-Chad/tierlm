@@ -52,7 +52,7 @@ static inline const Tabs& tabs() { return g_tabs; }
 #if defined(TLM_K_SCALAR)
 static inline float hf(uint16_t h) { return h2f(h); }
 #else
-static inline float hf(uint16_t h) { return _cvtsh_ss(h); }
+static inline float hf(uint16_t h) { return _mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128(h))); }   // (F16C; MSVC has no _cvtsh_ss)
 #endif
 
 static inline void q3k_scales(const uint8_t* sb, int8_t out[16]) {   // Q3_K's 16 six-bit scales, minus 32
@@ -686,7 +686,7 @@ static void rows_float_t(int type, const uint8_t* w, size_t rs, int nrows, int n
 template <int T, template <int> class CC = Core>
 static void rows_t(int type, const uint8_t* w, size_t rs, int nrows, int n, const ActRow* a, float* const* out) {
     switch (type) {
-#define B(TY, F) case TY: rows_blk_t<CC<T>, F<CC<T>>>(type_info(TY).blk, type_info(TY).bytes, w, rs, nrows, n, a, out); return;
+#define B(TY, F) case TY: rows_blk_t<CC<T>, F<CC<T>>>(qtype_info(TY).blk, qtype_info(TY).bytes, w, rs, nrows, n, a, out); return;
         B(T_Q4_0, blk_q4_0) B(T_Q4_1, blk_q4_1) B(T_Q5_0, blk_q5_0) B(T_Q5_1, blk_q5_1) B(T_Q8_0, blk_q8_0)
         B(T_Q2_K, blk_q2_k) B(T_Q3_K, blk_q3_k) B(T_Q4_K, blk_q4_k) B(T_Q5_K, blk_q5_k) B(T_Q6_K, blk_q6_k)
         B(T_IQ4_NL, blk_iq4_nl) B(T_IQ4_XS, blk_iq4_xs) B(T_MXFP4, blk_mxfp4) B(T_NVFP4, blk_nvfp4)

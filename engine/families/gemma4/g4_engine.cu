@@ -218,7 +218,7 @@ public:
 #define X(T) case T: go("k_wgemv_epi<" #T ">", k_wgemv_epi<T>, dim3(blocks), dim3(128), 0, p); break;
                 G4_FTYPES(X)
 #undef X
-                default: return fail(std::string(what) + ": weight type " + type_info(t).name + " isn't read by the engine");
+                default: return fail(std::string(what) + ": weight type " + qtype_info(t).name + " isn't read by the engine");
             }
             list.swap(rest);
         }
@@ -310,7 +310,7 @@ public:
 #define X(T) case T: go("k_g4_exp_gate_up<" #T ">", k_g4_exp_gate_up<T>, dim3(F / 32, slots), dim3(256), 0, ep); break;
             G4_FTYPES(X)
 #undef X
-            default: return fail(std::string("feed-forward weights of type ") + type_info(t).name);
+            default: return fail(std::string("feed-forward weights of type ") + qtype_info(t).name);
         }
         return err.empty();
     }
@@ -322,7 +322,7 @@ public:
 #define X(T) case T: go("k_exp_down<" #T ">", k_exp_down<T>, dim3(E / 32, slots), dim3(128), 0, dp); break;
             G4_FTYPES(X)
 #undef X
-            default: return fail(std::string("feed-forward weights of type ") + type_info(t).name);
+            default: return fail(std::string("feed-forward weights of type ") + qtype_info(t).name);
         }
         return err.empty();
     }
@@ -340,7 +340,7 @@ public:
 #define X(T) case T: go("k_router<" #T ">", k_router<T>, dim3(sms), dim3(128), wgemv_smem(T), ra); break;
             G4_TYPES(X) G4_FTYPES(X)
 #undef X
-            default: return fail(std::string("router weights of type ") + type_info(L.router.type).name);
+            default: return fail(std::string("router weights of type ") + qtype_info(L.router.type).name);
         }
         const Mat & gm = L.gate_up_x.data ? L.gate_up_x : L.gate_x;
         ExpGuArgs ep;
@@ -379,7 +379,7 @@ public:
             ep.X = X; ep.xq = P ? xq : nullptr; ep.E = E; ep.st = d_step; ep.scale = m.embd_scale;
             if (m.tok_embd.data) {
                 ep.tok = tokens; ep.table = (const uint8_t *) m.tok_embd.data; ep.type = m.tok_embd.type;
-                ep.row_bytes = (int64_t) m.tok_embd.nb1; ep.blk = type_info(m.tok_embd.type).blk; ep.bbytes = type_info(m.tok_embd.type).bytes;
+                ep.row_bytes = (int64_t) m.tok_embd.nb1; ep.blk = qtype_info(m.tok_embd.type).blk; ep.bbytes = qtype_info(m.tok_embd.type).bytes;
             } else ep.rows = embd;
             go("k_g4_embed", k_g4_embed, dim3((E + 255) / 256, W), dim3(256), 0, ep);
         }
@@ -392,7 +392,7 @@ public:
             pa.sqrt_p = std::sqrt((float) P); pa.inv_sqrt2 = 1.0f / std::sqrt(2.0f); pa.st = d_step;
             if (m.ple_tok.data) {
                 pa.tok = tokens; pa.table = (const uint8_t *) m.ple_tok.data; pa.type = m.ple_tok.type; pa.row_bytes = (int64_t) m.ple_tok.nb1;
-                pa.blk = type_info(m.ple_tok.type).blk; pa.bbytes = type_info(m.ple_tok.type).bytes;
+                pa.blk = qtype_info(m.ple_tok.type).blk; pa.bbytes = qtype_info(m.ple_tok.type).bytes;
             } else pa.rows = plerows;
             go("k_g4_ple_in", k_g4_ple_in, dim3(NL, W), dim3(256), 0, pa);
         }
@@ -450,13 +450,13 @@ public:
         if (m.ctx < 1) return fail("no context memory");
         if (!m.out_norm || !m.head.valid()) return fail("no final norm or head");
         if (m.head.ne0 != E || !wtype_ok(m.head.type)) return fail("the head's shape or type");
-        if (m.tok_embd.data && (m.tok_embd.ne0 != E || type_info(m.tok_embd.type).blk <= 0)) return fail("the embedding's shape or type");
+        if (m.tok_embd.data && (m.tok_embd.ne0 != E || qtype_info(m.tok_embd.type).blk <= 0)) return fail("the embedding's shape or type");
         if (nh < 1) return fail("no attention heads");
         if (P) {
             if (P % 32) return fail("per-layer inputs " + std::to_string(P) + " wide (a multiple of 32 taken)");
             if (!m.ple_model_proj.valid() || m.ple_model_proj.ne0 != E || m.ple_model_proj.ne1 != (int64_t) NL * P || !m.ple_norm)
                 return fail("the per-layer projection's shape");
-            if (m.ple_tok.data && (m.ple_tok.ne0 != (int64_t) NL * P || type_info(m.ple_tok.type).blk <= 0)) return fail("the per-layer table's shape");
+            if (m.ple_tok.data && (m.ple_tok.ne0 != (int64_t) NL * P || qtype_info(m.ple_tok.type).blk <= 0)) return fail("the per-layer table's shape");
         }
         for (int li = 0; li < NL; ++li) {
             const Layer & L = m.layers[(size_t) li];

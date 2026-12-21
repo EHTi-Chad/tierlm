@@ -26,9 +26,9 @@ using namespace tlm;
 
 template <int T>
 static bool check_block(const fx::Fixture & f, double & dq_err, double & dot_err, double & f32_err, bool & same) {
-    if (W<T>::UPB * 32 != type_info(T).blk || W<T>::BYTES != type_info(T).bytes) {
+    if (W<T>::UPB * 32 != qtype_info(T).blk || W<T>::BYTES != qtype_info(T).bytes) {
         std::printf("  wdot.cuh: %d numbers / %d bytes a block, quant.h: %d / %d\n", W<T>::UPB * 32, W<T>::BYTES,
-                    type_info(T).blk, type_info(T).bytes);
+                    qtype_info(T).blk, qtype_info(T).bytes);
         return false;
     }
     static uint32_t smem[2 * 2048];
@@ -111,7 +111,7 @@ int main(int argc, char ** argv) {
     for (const auto & name : names) {
         fx::Fixture f;
         if (!fx::load(dir, name, f)) { std::printf("%-8s cannot read the fixture: FAIL\n", name.c_str()); ++fails; continue; }
-        const TypeInfo ti = type_info(f.type);
+        const TypeInfo ti = qtype_info(f.type);
         if (!ti.supported) { std::printf("%-8s %5d MISSING\n", name.c_str(), f.type); ++missing; continue; }
         if ((int64_t) f.row_bytes() != row_bytes(f.type, f.cols)) { std::printf("%-8s row bytes differ: FAIL\n", name.c_str()); ++fails; continue; }
         size_t exact = 0, total = 0;

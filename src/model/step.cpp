@@ -135,6 +135,7 @@ void Model::accept(int n_keep) {
         return;
     }
     if (!pending_) return;
+    engine_settle();
     Graph& g = *(Graph*)pending_;
     const int d = g.n_tok - n_keep;                               // tokens to drop
     std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());
@@ -400,6 +401,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
             return res;
         }
     }
+    engine_settle();                                              // (the new engine's queued commit before ggml's graph)
     tlm_bk_ok_ = false;                                          // (engine: this step's keys reach the GPU's cache raw)
     const ReuseKey key{n_kv, routing != nullptr, n_logits, qsa_long_, want_hidden, n_tok, snapshots, hot_only_, qsa_gpu_, n_kv_swa, loop_draft_};
     const bool reuse = plan ? check_.g.ctx && key == check_.key : cacheable && reuse_.ctx && key == reuse_key_;

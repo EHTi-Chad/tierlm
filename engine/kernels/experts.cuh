@@ -20,6 +20,7 @@
 // width; n <= nmax is read from device memory).
 #pragma once
 #include "mma_rows.cuh"
+#include "router.cuh"
 
 namespace tlm {
 
@@ -37,6 +38,7 @@ struct ExpGuArgs {
     // (wave 7) the shared expert's own width: Fs rows (0: F), the activation's blocks a pair (0: F / 32; with Fs: at
     // least max(F, Fs) / 32), and grid x = max(F, Fs) / 32. Its own weight type: k_exp_gate_up_mx<T, TS>.
     int Fs, act_stride;
+    const int * plan;                                       // (wave 8) router.cuh's expert plan for these picks, or null
 };
 
 struct ExpDownArgs {
@@ -56,27 +58,69 @@ struct ExpDownArgs {
     // into the copies (no multiplier vector). no_combine: skip the counters and the combine (a caller that combines
     // itself, e.g. mailbox.cuh's k_mbx_combine; yd is then the output).
     int Fs, act_stride, no_combine;
+    const int * plan;                                       // (wave 8) router.cuh's expert plan for these picks, or null
 };
 static __device__ __host__ __forceinline__ int exp_act_fb(int F, int act_stride) { return act_stride ? act_stride : F / 32; }
 
-// The block's group: thread 0 finds it; every thread reads it from shared memory after the barrier.
-// Returns the expert (-1: the shared expert) and m pairs (token, pick); m = 0: nothing for this block.
+static __device__ __forceinline__ int exp_popc(uint64_t v) {
+#if defined(__clang__) || defined(TLM_HOST_EMU)
+    return __builtin_popcountll(v);
+#else
+    return __popcll(v);
+#endif
+}
+// The block's group: warp 0 finds it (32 picks a step, ballots); every thread reads it from shared memory after the
+// barrier. Returns the expert (-1: the shared expert) and m pairs (token, pick); m = 0: nothing for this block.
+// The same group as a scan in (token, pick) order: the slot's pair is the first naming its expert, then every pair from
+// the slot on naming it, in order (at most kWinMax). The warp only spreads the scan over lanes: one coalesced read of the
+// picks instead of up to 2 n topk dependent reads by one thread.
+// With a plan (router.cuh: the same groups, listed once by the router), block slot g < the group count takes group g and
+// the other routed slots have nothing; the shared slot is as without. A group's members are the same either way.
 static __device__ __forceinline__ void exp_group(const int * sel, int topk, int nmax, int n, int slot, int & e_out, int & m_out,
-                                                 int * tl, int * jl) {
+                                                 int * tl, int * jl, const int * plan = nullptr) {
     TLM_SHARED int s_e, s_m;
-    if (threadIdx.x == 0) {
+    if (plan && slot != nmax * topk) {
+        if ((int) threadIdx.x < TLM_WS) {
+            const int lane = (int) threadIdx.x;
+            int e = -1, m = 0;
+            if (slot < plan[0]) {
+                const int * g = plan + 1 + (size_t) slot * kPlanInts;
+                e = g[0]; m = g[1];
+                if (lane < m) { tl[lane] = g[2 + lane]; jl[lane] = g[2 + kWinMax + lane]; }
+            }
+            if (lane == 0) { s_e = e; s_m = m; }
+        }
+        __syncthreads();
+        e_out = s_e; m_out = s_m;
+        return;
+    }
+    if ((int) threadIdx.x < TLM_WS) {
+        const int lane = (int) threadIdx.x, N = n * topk;
         int m = 0, e = -1;
         if (slot == nmax * topk) {                              // the shared expert: every token
-            for (int c = 0; c < n; ++c) { tl[m] = c; jl[m] = topk; ++m; }
-        } else if (slot < n * topk && sel[slot] >= -1) {     // (sel < -1: a pick run elsewhere, nothing here)
+            if (lane < n) { tl[lane] = lane; jl[lane] = topk; }
+            if (n > TLM_WS)
+                for (int c = lane + TLM_WS; c < n; c += TLM_WS) { tl[c] = c; jl[c] = topk; }
+            m = n;
+        } else if (slot < N && sel[slot] >= -1) {            // (sel < -1: a pick run elsewhere, nothing here)
             e = sel[slot];
             bool first = true;
-            for (int i = 0; i < slot; ++i) if (sel[i] == e) { first = false; break; }
+            for (int i0 = 0; i0 < slot && first; i0 += TLM_WS) {
+                const int i = i0 + lane;
+                first = tlm_ballot(i < slot && sel[i] == e) == 0;
+            }
             if (first)
-                for (int i = slot; i < n * topk && m < kWinMax; ++i)
-                    if (sel[i] == e) { tl[m] = i / topk; jl[m] = i % topk; ++m; }
+                for (int i0 = slot; i0 < N && m < kWinMax; i0 += TLM_WS) {
+                    const int i = i0 + lane;
+                    const bool hit = i < N && sel[i] == e;
+                    const uint64_t b = tlm_ballot(hit);
+                    const int at = m + exp_popc(b & ((1ull << lane) - 1ull));
+                    if (hit && at < kWinMax) { tl[at] = i / topk; jl[at] = i % topk; }
+                    m += exp_popc(b);
+                    if (m > kWinMax) m = kWinMax;
+                }
         }
-        s_e = e; s_m = m;
+        if (lane == 0) { s_e = e; s_m = m; }
     }
     __syncthreads();
     e_out = s_e; m_out = s_m;
@@ -129,17 +173,27 @@ static __device__ __forceinline__ void exp_gu_body(const ExpGuArgs & p, int e, i
     const int f0 = (int) blockIdx.x * 32;
     for (int i = 0; i < 32 / nw; ++i) {
         const int fl = wid * (32 / nw) + i, f = f0 + fl;
-        float acc[kWinMax];                                     // gate, then up: one set of sums live at a time
+        float gv, uv;
+        if constexpr (!HasMin<T>::v) {                          // gate and up of row f in one pass (shared activation loads)
+            float ag[kWinMax], au[kWinMax];
 #pragma unroll
-        for (int c = 0; c < kWinMax; ++c) acc[c] = 0.0f;
-        WLane<T, TLM_WS>::run(gw + (int64_t) f * grb, 0, p.K / 32, lane, m, p.x, coff, t, acc);
-        wreduce<TLM_WS>(acc, m);
-        const float gv = lane_pick(acc, lane);
+            for (int c = 0; c < kWinMax; ++c) { ag[c] = 0.0f; au[c] = 0.0f; }
+            WLane2<T, TLM_WS>::run(gw + (int64_t) f * grb, uw + (int64_t) f * urb, 0, p.K / 32, lane, m, p.x, coff, t, ag, au);
+            wreduce2<TLM_WS>(ag, au, m);
+            gv = lane_pick(ag, lane); uv = lane_pick(au, lane);
+        } else {                                                // (formats with a min term: one row at a time, fewer registers)
+            float acc[kWinMax];
 #pragma unroll
-        for (int c = 0; c < kWinMax; ++c) acc[c] = 0.0f;
-        WLane<T, TLM_WS>::run(uw + (int64_t) f * urb, 0, p.K / 32, lane, m, p.x, coff, t, acc);
-        wreduce<TLM_WS>(acc, m);
-        const float uv = lane_pick(acc, lane);
+            for (int c = 0; c < kWinMax; ++c) acc[c] = 0.0f;
+            WLane<T, TLM_WS>::run(gw + (int64_t) f * grb, 0, p.K / 32, lane, m, p.x, coff, t, acc);
+            wreduce<TLM_WS>(acc, m);
+            gv = lane_pick(acc, lane);
+#pragma unroll
+            for (int c = 0; c < kWinMax; ++c) acc[c] = 0.0f;
+            WLane<T, TLM_WS>::run(uw + (int64_t) f * urb, 0, p.K / 32, lane, m, p.x, coff, t, acc);
+            wreduce<TLM_WS>(acc, m);
+            uv = lane_pick(acc, lane);
+        }
         if (lane < m) as[lane][fl] = k_silu(gv * sg) * (uv * su);
     }
     __syncthreads();
@@ -159,7 +213,7 @@ __global__ void __launch_bounds__(256) k_exp_gate_up(const ExpGuArgs p) {
     tlm_pdl_wait();
     const int n = win_n(p.n_dev) < p.nmax ? win_n(p.n_dev) : p.nmax;
     int e, m;
-    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl);       // (its barrier also covers the code books)
+    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl, p.plan);       // (its barrier also covers the code books)
     if (m == 0 || (e < 0 && !p.shg) || (int) blockIdx.x * 32 >= exp_width(e, p.F, p.Fs)) return;
     exp_gu_body<T>(p, e, m, tl, jl, t, as);
     tlm_pdl_trigger();
@@ -177,7 +231,7 @@ __global__ void TLM_LB1(256) k_exp_gate_up_mx(const ExpGuArgs p) {
     tlm_pdl_wait();
     const int n = win_n(p.n_dev) < p.nmax ? win_n(p.n_dev) : p.nmax;
     int e, m;
-    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl);
+    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl, p.plan);
     if (m == 0 || (e < 0 && !p.shg) || (int) blockIdx.x * 32 >= exp_width(e, p.F, p.Fs)) return;
     if (e < 0) exp_gu_body<TS>(p, e, m, tl, jl, Tabs{nullptr}, as);
     else exp_gu_body<T>(p, e, m, tl, jl, t, as);
@@ -185,28 +239,33 @@ __global__ void TLM_LB1(256) k_exp_gate_up_mx(const ExpGuArgs p) {
 }
 
 // The body of a down block for the group (e, m) (m > 0, weights present). 128 threads: 4 warps, 8 rows each of the
-// block's 32, two rows at once (16 lanes a row: F = 512 is 16 units).
+// block's 32, four rows a pass (16 lanes a row, F = 512 is 16 units; each 16 lanes take two rows sharing loads).
 template <int T>
 static __device__ __forceinline__ void exp_down_body(const ExpDownArgs & p, int e, int m, const int * tl, const int * jl, const Tabs & t, int r0) {
     const int lane = tlm_lane(), wid = (int) threadIdx.x / TLM_WS, nw = (int) blockDim.x / TLM_WS;
     const int fb = exp_act_fb(p.F, p.act_stride);              // the activation's blocks a pair
     const int units = exp_width(e, p.F, p.Fs) / 32;
     const uint8_t * dw = e < 0 ? p.shd : p.d + (int64_t) e * p.exp_bytes;
-    const int64_t rb = e < 0 ? p.sh_row_bytes : p.row_bytes;
+    const int64_t rb_ = e < 0 ? p.sh_row_bytes : p.row_bytes;
     const float sc = e < 0 ? p.sh_sc : p.sc ? p.sc[e] : 1.0f;
     int coff[kWinMax];
 #pragma unroll
     for (int c = 0; c < kWinMax; ++c) coff[c] = c < m ? (tl[c] * (p.topk + 1) + jl[c]) * fb : 0;
     const int half = lane / 16, sub = lane % 16;
-    for (int i = 0; i < 32 / nw / 2; ++i) {
-        const int r = r0 + wid * (32 / nw) + 2 * i + half;
-        float acc[kWinMax];
+    // rows of warp wid: r0 + 8 wid + 0..7; a pass takes 4 (half h: rows + h and + h + 2), each row's sums as one at a time
+    for (int i = 0; i < 32 / nw / 4; ++i) {
+        const int ra = r0 + wid * (32 / nw) + 4 * i + half, rb = ra + 2;
+        float aa[kWinMax], ab[kWinMax];
 #pragma unroll
-        for (int c = 0; c < kWinMax; ++c) acc[c] = 0.0f;
-        WLane<T, 16>::run(dw + (int64_t) r * rb, 0, units, sub, m, p.act, coff, t, acc);
-        wreduce<16>(acc, m);
-        const float v = lane_pick(acc, sub);
-        if (sub < m) p.yd[((size_t) tl[sub] * (p.topk + 1) + jl[sub]) * p.E + r] = v * sc;
+        for (int c = 0; c < kWinMax; ++c) { aa[c] = 0.0f; ab[c] = 0.0f; }
+        WLane2<T, 16>::run(dw + (int64_t) ra * rb_, dw + (int64_t) rb * rb_, 0, units, sub, m, p.act, coff, t, aa, ab);
+        wreduce2<16>(aa, ab, m);
+        const float va = lane_pick(aa, sub), vb = lane_pick(ab, sub);
+        if (sub < m) {
+            float * yd = p.yd + ((size_t) tl[sub] * (p.topk + 1) + jl[sub]) * p.E;
+            yd[ra] = va * sc;
+            yd[rb] = vb * sc;
+        }
     }
 }
 
@@ -218,7 +277,7 @@ __global__ void __launch_bounds__(128) k_exp_down(const ExpDownArgs p) {
     tlm_pdl_wait();
     const int n = win_n(p.n_dev) < p.nmax ? win_n(p.n_dev) : p.nmax;
     int e, m;
-    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl);
+    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl, p.plan);
     const int r0 = (int) blockIdx.x * 32;
     if (m > 0 && (e >= 0 || p.shd)) exp_down_body<T>(p, e, m, tl, jl, t, r0);
     exp_down_finish(p, n, r0);
@@ -233,7 +292,7 @@ __global__ void TLM_LB1(128) k_exp_down_mx(const ExpDownArgs p) {
     tlm_pdl_wait();
     const int n = win_n(p.n_dev) < p.nmax ? win_n(p.n_dev) : p.nmax;
     int e, m;
-    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl);
+    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl, p.plan);
     const int r0 = (int) blockIdx.x * 32;
     if (m > 0 && e < 0 && p.shd) exp_down_body<TS>(p, e, m, tl, jl, Tabs{nullptr}, r0);
     else if (m > 0 && e >= 0) exp_down_body<T>(p, e, m, tl, jl, t, r0);
@@ -296,7 +355,7 @@ __global__ void __launch_bounds__(128) k_exp_gate_up_t(const ExpGuArgs p) {
     tlm_pdl_wait();
     const int n = win_n(p.n_dev) < p.nmax ? win_n(p.n_dev) : p.nmax;
     int e, m;
-    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl);
+    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl, p.plan);
     if (m == 0 || (e < 0 && !p.shg) || (int) blockIdx.x * 32 >= exp_width(e, p.F, p.Fs)) return;
     exp_gu_body_t<T>(p, e, m, tl, jl, t, ws, gs, us);
     tlm_pdl_trigger();
@@ -314,7 +373,7 @@ __global__ void __launch_bounds__(128) k_exp_gate_up_t_mx(const ExpGuArgs p) {
     tlm_pdl_wait();
     const int n = win_n(p.n_dev) < p.nmax ? win_n(p.n_dev) : p.nmax;
     int e, m;
-    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl);
+    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl, p.plan);
     if (m == 0 || (e < 0 && !p.shg) || (int) blockIdx.x * 32 >= exp_width(e, p.F, p.Fs)) return;
     if (e < 0) exp_gu_body_t<TS>(p, e, m, tl, jl, Tabs{nullptr}, ws, gs, us);
     else exp_gu_body_t<T>(p, e, m, tl, jl, t, ws, gs, us);
@@ -333,7 +392,7 @@ __global__ void __launch_bounds__(64) k_exp_down_t(const ExpDownArgs p) {
     tlm_pdl_wait();
     const int n = win_n(p.n_dev) < p.nmax ? win_n(p.n_dev) : p.nmax;
     int e, m;
-    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl);
+    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl, p.plan);
     const int r0 = (int) blockIdx.x * 32;
     if (m > 0 && (e >= 0 || p.shd)) exp_down_body_t<T>(p, e, m, tl, jl, t, ws, ys, r0);
     exp_down_finish(p, n, r0);
@@ -352,7 +411,7 @@ __global__ void __launch_bounds__(64) k_exp_down_t_mx(const ExpDownArgs p) {
     tlm_pdl_wait();
     const int n = win_n(p.n_dev) < p.nmax ? win_n(p.n_dev) : p.nmax;
     int e, m;
-    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl);
+    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl, p.plan);
     const int r0 = (int) blockIdx.x * 32;
     if (m > 0 && e < 0 && p.shd) exp_down_body_t<TS>(p, e, m, tl, jl, Tabs{nullptr}, ws, ys, r0);
     else if (m > 0 && e >= 0) exp_down_body_t<T>(p, e, m, tl, jl, t, ws, ys, r0);

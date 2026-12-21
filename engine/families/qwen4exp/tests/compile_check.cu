@@ -3,9 +3,13 @@
 // also runs, have their own check (engine/kernels: check-cuda, check-hip). See ../Makefile.
 #include "../q4x_kernels.cuh"
 #include "../q4x_dflash.cuh"
+#include "../q4x_hcfused.cuh"
 namespace tlm {
 namespace q4x {
 template __global__ void k_to_f32<T_F16>(const uint8_t *, float *, int64_t);
 template __global__ void k_to_f32<T_BF16>(const uint8_t *, float *, int64_t);
+template __global__ void k_hc_fused<T_Q8_0, T_Q8_0>(const HcFusedArgs);
+template __global__ void k_gdn_mid<T_Q8_0, T_Q8_0>(const GdnMidArgs);
+template __global__ void k_hc_down<T_Q8_0>(const HcNormArgs, const WgemvEpiArgs);
 } // namespace q4x
 } // namespace tlm

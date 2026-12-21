@@ -32,6 +32,7 @@ struct HcNormArgs {
 __global__ void __launch_bounds__(256) k_hc_norm(const HcNormArgs p) {
     TLM_SHARED float scratch[32];
     tlm_pdl_wait();
+    tlm_pdl_trigger();                              // (early: the next launch is scheduled now; it waits for this one to finish)
     const int n = win_n(p.n_dev);
     const int k = (int) blockIdx.x, c = (int) blockIdx.y;
     if (c >= n) return;
@@ -67,6 +68,21 @@ struct HcMixArgs {
 constexpr int kHcMax = 4;                       // copies the mixer kernel takes (Qwen4: 4)
 constexpr int kRankMax = 512;
 
+// the mixer's per-position epilogue for token columns [C0, C1) (kcommon.cuh's groups; columns >= n read column 0 and
+// store nothing): g = sigmoid(up . z) times the copy, summed over the copies, (0+1)+(2+3)
+template <int C0, int C1>
+static __device__ __forceinline__ void hc_cols(const HcMixArgs & p, const float * acc, int n, int k, int e, int el, int lane, float (*hs)[32]) {
+#pragma unroll
+    for (int c = C0; c < C1; ++c) {
+        const int cc = c < n ? c : 0;
+        float v = k < p.HC ? k_sigm(acc[c] * p.up_scale) * p.xn[(size_t) cc * p.xn_stride + (size_t) k * p.E + e] : 0.0f;
+        v += tlm_shfl_xor(v, 8);
+        v += tlm_shfl_xor(v, 16);
+        if (lane == 0 && c < n) hs[c][el] = v * p.s;
+    }
+}
+#define TLM_HC_COLS(c0, c1, _) hc_cols<c0, c1>(p, acc, n, k, e, el, lane, hs)
+
 // Grid E / 32 blocks; 256 threads. Dynamic shared memory: hc_mix_smem(type, rank).
 template <int T>
 __global__ void __launch_bounds__(256) k_hc_mix(const HcMixArgs p) {
@@ -75,6 +91,7 @@ __global__ void __launch_bounds__(256) k_hc_mix(const HcMixArgs p) {
     const Tabs t = tabs_setup<T>(smem);
     A8g * zq = (A8g *) (smem + ((tabs_words(GridOf<T>::v) + 3) & ~3));   // [kWinMax][rank / 32]
     tlm_pdl_wait();
+    tlm_pdl_trigger();                              // (early: the next launch is scheduled now; it waits for this one to finish)
     const int n = win_n(p.n_dev);
     const int lane = tlm_lane(), wid = (int) threadIdx.x / TLM_WS, nw = (int) blockDim.x / TLM_WS;
     const int rb = p.rank / 32;
@@ -104,15 +121,7 @@ __global__ void __launch_bounds__(256) k_hc_mix(const HcMixArgs p) {
         for (int c = 0; c < kWinMax; ++c) acc[c] = 0.0f;
         if (k < p.HC) WLane<T, 8>::run(p.up + ((int64_t) k * p.E + e) * p.up_row_bytes, 0, rb, sub, n, zq, coff, t, acc);
         wreduce<8>(acc, n);
-#pragma unroll
-        for (int c = 0; c < kWinMax; ++c) {
-            if (c < n) {
-                float v = k < p.HC ? k_sigm(acc[c] * p.up_scale) * p.xn[(size_t) c * p.xn_stride + (size_t) k * p.E + e] : 0.0f;
-                v += tlm_shfl_xor(v, 8);                                  // copies 0+1, 2+3; then (0+1)+(2+3)
-                v += tlm_shfl_xor(v, 16);
-                if (lane == 0) hs[c][el] = v * p.s;
-            }
-        }
+        TLM_WGROUPS(n, TLM_HC_COLS, 0);                                   // (columns in branch-free groups)
     }
     __syncthreads();
     for (int c = wid; c < n; c += nw) {

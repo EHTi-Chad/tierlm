@@ -80,6 +80,7 @@ __global__ void __launch_bounds__(256) k_attn_prep(const AttnPrepArgs p) {
     TLM_SHARED float sh[512];
     TLM_SHARED float scratch[32];
     tlm_pdl_wait();
+    tlm_pdl_trigger();                              // (early: the next launch is scheduled now; it waits for this one to finish)
     const int n = win_n(p.n_dev);
     const int b = (int) blockIdx.x, c = (int) blockIdx.y, t = (int) threadIdx.x, hd = p.hd;
     if (b < p.n_head + p.n_kv) {
@@ -157,6 +158,7 @@ struct QsaArgs {
 __global__ void __launch_bounds__(256) k_qsa_score(const QsaArgs p) {
     TLM_DYN_SMEM(float, qs);
     tlm_pdl_wait();
+    tlm_pdl_trigger();                              // (early: the next launch is scheduled now; it waits for this one to finish)
     const int n = win_n(p.n_dev);
     int nbmax = 0;
     for (int c = 0; c < n; ++c) { const int nb = (p.pos[c] + 1) / p.R; if (nb > p.top && nb > nbmax) nbmax = nb; }
@@ -195,12 +197,34 @@ static __device__ __forceinline__ uint32_t f_key(float f) {         // order-pre
     return (u & 0x80000000u) ? ~u : (u | 0x80000000u);
 }
 
+// Inclusive prefix sum of v over the block's threads in thread order (blockDim.x a multiple of 32, at most 1024); every
+// thread gets its own prefix and *total the block's sum. ws: 32 words of shared memory. Integers: any order of additions
+// gives the same result as a serial pass.
+static __device__ __forceinline__ unsigned qsa_block_scan(unsigned v, unsigned * ws, unsigned * total) {
+    const int lane = tlm_lane(), w = (int) threadIdx.x / TLM_WS, nw = (int) blockDim.x / TLM_WS;
+#pragma unroll
+    for (int o = 1; o < TLM_WS; o <<= 1) {
+        const unsigned t = tlm_shfl((int) v, lane >= o ? lane - o : lane);
+        if (lane >= o) v += t;
+    }
+    __syncthreads();
+    if (lane == TLM_WS - 1) ws[w] = v;
+    __syncthreads();
+    unsigned before = 0, all = 0;
+    for (int i = 0; i < nw; ++i) { const unsigned x = ws[i]; if (i < w) before += x; all += x; }
+    *total = all;
+    return before + v;
+}
+
 // Grid kWinMax (a block a token); 1024 threads.
+// (wave 8) The digit search and the list offsets are block-wide scans instead of one thread's serial passes over 256 bins
+// and 1024 counts (those took most of the kernel's time once a chat passes the budget); the kept list is the same.
 __global__ void __launch_bounds__(1024) k_qsa_select(const QsaArgs p) {
-    TLM_SHARED unsigned hist[256];
-    TLM_SHARED unsigned cnt_a[1024], cnt_t[1024];
+    TLM_SHARED unsigned hist[256], suf[257];
+    TLM_SHARED unsigned ws[32];
     TLM_SHARED unsigned prefix, mask_hi, want;
     tlm_pdl_wait();
+    tlm_pdl_trigger();                              // (early: the next launch is scheduled now; it waits for this one to finish)
     const int n = win_n(p.n_dev), c = (int) blockIdx.x, tid = (int) threadIdx.x, nt = (int) blockDim.x;
     if (c >= n) return;
     const int pos = p.pos[c], nb = (pos + 1) / p.R;
@@ -220,13 +244,23 @@ __global__ void __launch_bounds__(1024) k_qsa_select(const QsaArgs p) {
             if ((k & mask_hi) == prefix) atomicAdd(&hist[(k >> shift) & 0xff], 1u);
         }
         __syncthreads();
-        if (tid == 0) {                                                 // the digit where the top `want` end
-            unsigned acc = 0;
-            int d = 255;
-            for (; d > 0; --d) { if (acc + hist[d] >= want) break; acc += hist[d]; }
-            want -= acc;
-            prefix |= (uint32_t) d << shift;
-            mask_hi |= 0xffu << shift;
+        // the digit where the top `want` end: the largest d >= 1 whose suffix count sum_{d' >= d} hist[d'] reaches want
+        // (0 if none), and the count above it. suf[d] = that suffix sum, from a scan over the bins in falling order.
+        {
+            unsigned tot;
+            const unsigned sv = qsa_block_scan(tid < 256 ? hist[255 - tid] : 0u, ws, &tot);
+            if (tid < 256) suf[255 - tid] = sv;
+            if (tid == 0) suf[256] = 0;
+            __syncthreads();
+            const unsigned wnt = want;
+            unsigned hits;
+            (void) qsa_block_scan(tid >= 1 && tid < 256 && suf[tid] >= wnt ? 1u : 0u, ws, &hits);
+            if (tid == 0) {                                         // (suf falls as d rises: the hits are d = 1..hits)
+                const int d = (int) hits;
+                want = wnt - suf[d + 1];
+                prefix |= (uint32_t) d << shift;
+                mask_hi |= 0xffu << shift;
+            }
         }
         __syncthreads();
     }
@@ -235,14 +269,10 @@ __global__ void __launch_bounds__(1024) k_qsa_select(const QsaArgs p) {
     const int chunk = (nb + nt - 1) / nt, b0 = tid * chunk, b1 = b0 + chunk < nb ? b0 + chunk : nb;
     unsigned na = 0, ntie = 0;
     for (int b = b0; b < b1; ++b) { const uint32_t k = f_key(sc[b]); na += k > thr; ntie += k == thr; }
-    cnt_a[tid] = na; cnt_t[tid] = ntie;
+    unsigned tot;
+    unsigned ab = qsa_block_scan(na, ws, &tot) - na;               // exclusive prefix sums, in thread order
     __syncthreads();
-    if (tid == 0) {                                                     // exclusive prefix sums, in thread order
-        unsigned sa = 0, st = 0;
-        for (int i = 0; i < nt; ++i) { const unsigned a = cnt_a[i], tt = cnt_t[i]; cnt_a[i] = sa; cnt_t[i] = st; sa += a; st += tt; }
-    }
-    __syncthreads();
-    unsigned ab = cnt_a[tid], tb = cnt_t[tid];
+    unsigned tb = qsa_block_scan(ntie, ws, &tot) - ntie;
     int * sel = p.sel + (size_t) c * p.sel_stride;
     for (int b = b0; b < b1; ++b) {
         const uint32_t k = f_key(sc[b]);
@@ -267,9 +297,13 @@ struct AttArgs {
     int R;
     const int * pos;
     const int * n_dev;
+    // parts sized to the span (0, 0: kAttSplit parts of ceil(L / kAttSplit) cells, as before): `split` parts at most
+    // (the part buffers' stride), each at least `min_chunk` cells, so a long span fills the card and a short one isn't cut
+    // into slivers. Depends only on the token's span, never on the window.
+    int split, min_chunk;
 };
 
-// Grid (n_kv, kAttSplit, kWinMax); 256 threads (HD <= 256).
+// Grid (n_kv, split or kAttSplit, kWinMax); 256 threads (HD <= 256).
 template <int HD, int KV>
 __global__ void __launch_bounds__(256) k_attn(const AttArgs p) {
     constexpr int NW = 8, TILE = 32, PER = HD / 32;
@@ -278,6 +312,7 @@ __global__ void __launch_bounds__(256) k_attn(const AttArgs p) {
     TLM_SHARED float mrun[kAttGMax], lrun[kAttGMax], alpha[kAttGMax];
     TLM_SHARED int pidx[TILE];
     tlm_pdl_wait();
+    tlm_pdl_trigger();                              // (early: the next launch is scheduled now; it waits for this one to finish)
     const int n = win_n(p.n_dev);
     const int g = (int) blockIdx.x, split = (int) blockIdx.y, c = (int) blockIdx.z;
     if (c >= n) return;
@@ -285,7 +320,9 @@ __global__ void __launch_bounds__(256) k_attn(const AttArgs p) {
     const int pos = p.pos[c];
     const bool sparse = p.info && p.info[2 * c];
     const int L = sparse ? p.info[2 * c + 1] : pos + 1;
-    const int chunk = (L + kAttSplit - 1) / kAttSplit;
+    const int S = p.split > 0 ? p.split : kAttSplit;
+    int chunk = (L + S - 1) / S;
+    if (p.min_chunk > chunk) chunk = p.min_chunk;
     const int c0 = split * chunk, c1 = L < c0 + chunk ? L : c0 + chunk;
     const int64_t hb = kv_row_bytes(KV, HD);
     for (int i = (int) threadIdx.x; i < G * HD; i += (int) blockDim.x) qs[i] = p.q[(size_t) c * p.q_stride + (size_t) g * G * HD + i];
@@ -340,15 +377,15 @@ __global__ void __launch_bounds__(256) k_attn(const AttArgs p) {
         }
         __syncthreads();
     }
-    const size_t po = (size_t) c * p.n_head * kAttSplit;
+    const size_t po = (size_t) c * p.n_head * S;
     if ((int) threadIdx.x < HD) {
 #pragma unroll
         for (int h = 0; h < kAttGMax; ++h)
-            if (h < G) p.part_o[((po + (size_t) (g * G + h) * kAttSplit + split)) * HD + threadIdx.x] = acc[h];
+            if (h < G) p.part_o[((po + (size_t) (g * G + h) * S + split)) * HD + threadIdx.x] = acc[h];
     }
     if ((int) threadIdx.x < G) {
-        p.part_m[po + (size_t) (g * G + threadIdx.x) * kAttSplit + split] = mrun[threadIdx.x];
-        p.part_l[po + (size_t) (g * G + threadIdx.x) * kAttSplit + split] = lrun[threadIdx.x];
+        p.part_m[po + (size_t) (g * G + threadIdx.x) * S + split] = mrun[threadIdx.x];
+        p.part_l[po + (size_t) (g * G + threadIdx.x) * S + split] = lrun[threadIdx.x];
     }
     tlm_pdl_trigger();
 }
@@ -360,19 +397,22 @@ struct AttCombArgs {
     A8g * oq; int oq_stride;                        // [n_head * hd / 32] per token
     int n_head, hd;
     const int * n_dev;
+    int split;                                      // AttArgs::split (0: kAttSplit)
 };
 
 // Grid (n_head, kWinMax); hd threads.
 __global__ void __launch_bounds__(256) k_attn_comb(const AttCombArgs p) {
     tlm_pdl_wait();
+    tlm_pdl_trigger();                              // (early: the next launch is scheduled now; it waits for this one to finish)
     const int n = win_n(p.n_dev);
     const int h = (int) blockIdx.x, c = (int) blockIdx.y, d = (int) threadIdx.x;
     if (c >= n) return;
-    const size_t po = (size_t) c * p.n_head * kAttSplit + (size_t) h * kAttSplit;
+    const int S = p.split > 0 ? p.split : kAttSplit;
+    const size_t po = (size_t) c * p.n_head * S + (size_t) h * S;
     float M = -INFINITY;
-    for (int s = 0; s < kAttSplit; ++s) M = k_fmax(M, p.part_m[po + s]);
+    for (int s = 0; s < S; ++s) M = k_fmax(M, p.part_m[po + s]);
     float num = 0.0f, den = 0.0f;
-    for (int s = 0; s < kAttSplit; ++s) {
+    for (int s = 0; s < S; ++s) {
         const float m = p.part_m[po + s];
         if (m == -INFINITY) continue;
         const float w = k_exp(m - M);

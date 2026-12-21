@@ -52,7 +52,7 @@ static void put16(uint8_t* p, uint16_t v) { p[0] = (uint8_t) v; p[1] = (uint8_t)
 
 // a random row of `n` numbers of type t (valid scale fields)
 static void random_row(int t, int n, uint8_t* out) {
-    const TypeInfo ti = type_info(t);
+    const TypeInfo ti = qtype_info(t);
     const int64_t bytes = row_bytes(t, n);
     for (int64_t i = 0; i < bytes; ++i) out[i] = (uint8_t) (rng() & 0xff);
     auto hs = [&](float a, float b) { return f2h(urand(a, b)); };
@@ -85,7 +85,7 @@ static void random_row(int t, int n, uint8_t* out) {
     }
 }
 static void decode_row(int t, int n, const uint8_t* row, float* out) {
-    const TypeInfo ti = type_info(t);
+    const TypeInfo ti = qtype_info(t);
     for (int i = 0; i < n; ++i) {
         const int b = i / ti.blk;
         out[i] = deq(t, row + (size_t) b * ti.bytes, i % ti.blk);
@@ -111,7 +111,7 @@ static void test_rows(int best) {
     for (int t : kTypes) {
         const bool fl = is_float_type(t) || t == T_F8_E4M3;
         for (int n : {1024, 1000}) {
-            if (n % type_info(t).blk) continue;
+            if (n % qtype_info(t).blk) continue;
             const size_t rs = row_bytes(t, n);
             std::vector<uint8_t> W(rs * NR + 64);
             for (int r = 0; r < NR; ++r) random_row(t, n, W.data() + rs * r);
@@ -155,7 +155,7 @@ static void test_rows(int best) {
                         }
                 }
                 char name[96], info[64];
-                snprintf(name, sizeof name, "%s n=%d %s", type_info(t).name, n, level_name(lv));
+                snprintf(name, sizeof name, "%s n=%d %s", qtype_info(t).name, n, level_name(lv));
                 snprintf(info, sizeof info, "vs float input: %.2e rel L2", std::sqrt(l2e / l2r));
                 verdict(name, worst, fl ? 1e-5 : 2e-5, info);
                 if (std::sqrt(l2e / l2r) > 2e-2) { ++g_fail; printf("    FAIL: input quantizing error too large\n"); }
@@ -190,7 +190,7 @@ static void test_gemv(int best, Pool& pool) {
                 }
             }
             char name[96];
-            snprintf(name, sizeof name, "gemv %s %s (vs float input, rel L2)", type_info(t).name, level_name(lv));
+            snprintf(name, sizeof name, "gemv %s %s (vs float input, rel L2)", qtype_info(t).name, level_name(lv));
             verdict(name, std::sqrt(e2 / r2), is_float_type(t) ? 1e-6 : 2e-2);
         }
     }
@@ -517,7 +517,7 @@ static void test_kv_store() {
             }
         }
         char name[64];
-        snprintf(name, sizeof name, "kv_store %s (error / bound)", type_info(t).name);
+        snprintf(name, sizeof name, "kv_store %s (error / bound)", qtype_info(t).name);
         verdict(name, worst, 1.0);
     }
     // the formats' rules on a hand block: q4_0 picks the signed extreme, d = max / -8
