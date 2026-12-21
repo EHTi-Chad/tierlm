@@ -169,10 +169,19 @@ void Model::dflash_context(const float* taps, int n_tok, int pos0, int n_threads
     D.ctx_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
+// TIERLM_Q4X_GUESS_LOG (tests): each DFlash guess, where it ran, its tokens and how sure each was, to compare runs
+static void dflash_log(const char* where, int pos, const Model::DflashGuess& g) {
+    static const bool on = std::getenv("TIERLM_Q4X_GUESS_LOG") != nullptr;
+    if (!on) return;
+    std::fprintf(stderr, "dflash guesses (%s) at %d:", where, pos);
+    for (size_t i = 0; i < g.toks.size(); ++i) std::fprintf(stderr, " %d/%.9g", g.toks[i], i < g.sure.size() ? g.sure[i] : 0.0f);
+    std::fprintf(stderr, "\n");
+}
+
 Model::DflashGuess Model::dflash_guess(int32_t anchor, int pos, int n_threads, bool sample, std::mt19937* rng) {
     DflashGuess out;
     if (!dfl_) return out;
-    if (engine_dflash_guess(anchor, pos, sample, rng, out)) return out;   // (TIERLM_ENGINE=2: the drafter on the engine)
+    if (engine_dflash_guess(anchor, pos, sample, rng, out)) { dflash_log("engine", pos, out); return out; }   // (TIERLM_ENGINE=2: the drafter on the engine)
     std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());
     dflash_runtime();
     Dflash& D = *dfl_;
@@ -216,6 +225,7 @@ Model::DflashGuess Model::dflash_guess(int32_t anchor, int pos, int n_threads, b
             out.q.push_back(std::move(w));
         }
     }
+    dflash_log("ggml", pos, out);
     D.guess_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     if (++D.guesses == 256 && std::getenv("TIERLM_PROFILE")) {
         std::fprintf(stderr, "profile: DFlash drafter, 256 guesses: %.2f ms each, context updates %.2f ms each\n", D.guess_ms / 256, D.ctx_ms / 256);

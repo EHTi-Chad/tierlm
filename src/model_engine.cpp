@@ -575,7 +575,7 @@ bool Model::engine_make() {
     tlm_ple_.assign((size_t)std::max(1, m.ple_heads * m.ple_dim), 0.0f);
 #if defined(TIERLM_Q4X_ENGINE)
     if (v2) std::fprintf(stderr, "engine: replies run the ggml-free qwen4exp step (TIERLM_ENGINE=2; %d layers on %s%s)\n", hp.n_layer, dn,
-                         q4x_dfl.on ? "; the DFlash drafter too" : "");
+                         q4x_dfl.on ? "; the DFlash drafter too" : dfl_ ? "; the DFlash drafter on its ggml graphs, fed the engine's taps" : "");
     else
 #endif
     std::fprintf(stderr, "engine: replies run tierlm's token engine (%d layers on %s)\n", hp.n_layer, dn);
@@ -983,14 +983,24 @@ bool Model::engine_dflash_guess(int32_t anchor, int pos, bool sample, std::mt199
         tlm_short_seen_ = all.size();
         if (tlm_short_add_(tlm_, fresh.data(), (int)fresh.size()) != 0) return false;
     }
-    std::vector<float> u(S, 0.0f), q((size_t)S * K), rows((size_t)2 * hp_.n_embd);
+    std::vector<float> u(S, 0.0f), q((size_t)S * K), rows;
     if (sample && rng) { std::uniform_real_distribution<float> ud(0.0f, 1.0f); for (float& x : u) x = ud(*rng); }   // (as the host's draws)
-    const int32_t two[2] = {anchor, cf.mask_id};
-    engine_embd_rows(two, 2, rows.data());
+    // the anchor's and the mask's embedding rows, only for an engine that doesn't read the table on the card (each
+    // row was a read from VRAM waiting on ggml's stream, every guess, for nothing when the table is on the card)
+#if defined(TIERLM_Q4X_ENGINE)
+    const bool need_rows = !q4x_dfl.embd.data;
+#else
+    const bool need_rows = true;
+#endif
+    if (need_rows) {
+        rows.resize((size_t)2 * hp_.n_embd);
+        const int32_t two[2] = {anchor, cf.mask_id};
+        engine_embd_rows(two, 2, rows.data());
+    }
     std::vector<int32_t> cand((size_t)S * K);
     out.toks.assign((size_t)S, -1); out.sure.assign((size_t)S, 0.0f); out.q.clear();
 #if defined(TIERLM_Q4X_ENGINE)
-    q4x_dfl_rows = rows.data();
+    q4x_dfl_rows = need_rows ? rows.data() : nullptr;
 #endif
     const int rc = tlm_dfl_guess_(tlm_, anchor, pos, sample && rng ? u.data() : nullptr, out.toks.data(), out.sure.data(), cand.data(), q.data());
 #if defined(TIERLM_Q4X_ENGINE)

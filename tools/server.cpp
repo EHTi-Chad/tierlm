@@ -2185,6 +2185,12 @@ int main(int argc, char** argv) {
         // (Qwen3.6-35B-A3B, RTX 3070 laptop: 35 tok/s with 1 or 2, 28 with 3); dense models do best with 3.
         if (eng.draft_max <= 0) eng.draft_max = eng.model->hparams().is_moe() ? 2 : 3;
         if (opt.mtp) eng.spec = eng.make_spec(eng.draft_max);      // (no draft layer: guesses from the VRAM experts, if split)
+        // (said plainly: a DFlash drafter beside the model guesses nothing when this load has speculative decoding off,
+        //  e.g. a saved "Find the fastest settings" result that measured guessing slower; replies then show only prompt lookup)
+        if (!opt.mtp && opt.dflash && !dflash_companion(path).empty())
+            std::fprintf(stderr, "speculative decoding: OFF for this load, so the DFlash drafter in %s isn't used (turn on Speculative "
+                                 "in the model's settings; a saved Find the fastest settings result may have turned it off)\n",
+                         dflash_companion(path).c_str());
         if (eng.spec && !eng.model->has_mtp() && !eng.model->has_dflash())
             std::fprintf(stderr, "speculative decoding: guesses from the experts in VRAM, %d per check\n", eng.draft_max);
         eng.spec_changed();
