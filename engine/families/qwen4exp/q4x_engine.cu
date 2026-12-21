@@ -568,8 +568,10 @@ public:
         return err.empty();
     }
 
-    // One layer of a window (the model's, or the MTP block's: li = n_layer, an attention layer)
-    bool layer(int li, const Layer & L, int W, const TraceDst * tr, int & tp, bool undo_mode) {
+    // One layer of a window (the model's, or the MTP block's: li = n_layer, an attention layer). kv_only (an attention
+    // layer: the MTP block's catch-up): only what the context memory needs, the mixer, the key and value products and
+    // their rows into the cache (k_attn_prep's key heads); no queries, attention, experts. The rows are the same bytes.
+    bool layer(int li, const Layer & L, int W, const TraceDst * tr, int & tp, bool undo_mode, bool kv_only = false) {
         const int F = m.n_ff_exp, NU = m.n_expert_used, F2 = m.n_ff_shexp;
         const int * pos = cur->pos;
         if (L.ple_key.data) {                           // the n-gram embedding
@@ -635,8 +637,10 @@ public:
             }
         } else {
             const int D = m.qsa_dim, QH = m.qsa_heads;
-            std::vector<Prod> l = {{L.wq, wseg(L.wq, WE_STORE, qg, 2 * nh * hd)}, {L.wk, wseg(L.wk, WE_STORE, kk, nkv * hd)},
-                                   {L.wv, wseg(L.wv, WE_STORE, vv, nkv * hd)}};
+            std::vector<Prod> l;
+            if (!kv_only) l.push_back({L.wq, wseg(L.wq, WE_STORE, qg, 2 * nh * hd)});
+            l.push_back({L.wk, wseg(L.wk, WE_STORE, kk, nkv * hd)});
+            l.push_back({L.wv, wseg(L.wv, WE_STORE, vv, nkv * hd)});
             if (L.qsa_ratio) { l.push_back({L.idx_q, wseg(L.idx_q, WE_STORE, iq, QH * D)}); l.push_back({L.idx_k, wseg(L.idx_k, WE_STORE, ik, D)}); }
             pmark(P_ATT_IN);
             if (!products(l, hq, E / 32, E, W, "attention in")) return false;
@@ -655,7 +659,9 @@ public:
                 ap.qsa_heads = QH; ap.qsa_dim = D; ap.ratio = L.qsa_ratio;
             }
             ap.n_dev = &cur->n;
-            go("k_attn_prep", k_attn_prep, dim3(nh + nkv + (L.qsa_ratio ? 1 : 0), W), dim3(hd), 0, ap);
+            if (kv_only) ap.n_head = 0;                 // (block b is then key head b: no query heads)
+            go("k_attn_prep", k_attn_prep, dim3(ap.n_head + nkv + (L.qsa_ratio ? 1 : 0), W), dim3(hd), 0, ap);
+            if (kv_only) return err.empty();
             AttArgs at;
             std::memset(&at, 0, sizeof at);
             at.q = qbuf; at.q_stride = nh * hd; at.k_cache = ap.k_cache; at.v_cache = ap.v_cache; at.k_cell = ap.k_cell; at.v_cell = ap.v_cell;
@@ -1030,8 +1036,10 @@ public:
             if (!products({{right, wseg(right, WE_STORE, X + (size_t) k * E, HC * E)}}, m_hnq + (size_t) k * E / 32, HC * E / 32, E, W, "MTP input")) return false;
         go("k_add_copies", k_add_copies, dim3((E + 255) / 256, W), dim3(256), 0, X, (const float *) m_a, E, HC, (const Step *) cur);
         int tp = 0;
-        if (!layer(m.n_layer, B.layer, W, nullptr, tp, false)) return false;
-        if (catchup) return err.empty();                    // (a catch-up: only the MTP cache's rows were wanted)
+        // A catch-up wants only the MTP cache's rows: since the idea of PR #3 (cache-only MTP updates), the layer stops
+        // once they're written (TIERLM_Q4X_MTP_KV_ONLY=0: the whole layer, as before)
+        if (!layer(m.n_layer, B.layer, W, nullptr, tp, false, catchup && mtp_kv_only && B.layer.kind != DELTANET)) return false;
+        if (catchup) return err.empty();
         copy(m_hout, X, (size_t) W * HC * E * 4, D2D);
         if (!mixer(B.head, false, W, "MTP mixer")) return false;
         if (shortlist) {                                    // the draft vocabulary: its rows only, ids mapped back on the card
@@ -1055,8 +1063,21 @@ public:
     Step * d_cstep = nullptr, * h_cstep = nullptr;
     float * hm_ce = nullptr, * hm_ch = nullptr;
     bool mtp_fold = !(std::getenv("TIERLM_Q4X_MTP_FOLD") && std::getenv("TIERLM_Q4X_MTP_FOLD")[0] == '0');
+    bool mtp_kv_only = !(std::getenv("TIERLM_Q4X_MTP_KV_ONLY") && std::getenv("TIERLM_Q4X_MTP_KV_ONLY")[0] == '0');
 #if !defined(TLM_HOST_EMU)
     cudaGraphExec_t kcgraphs[WMAX + 1][WMAX + 1] = {}, cugraphs[WMAX + 1] = {};
+#endif
+#if defined(TLM_HOST_EMU)
+    // (tests: Q4X_MTP_KV_HASH=1 prints a hash of the MTP block's context memory, cells 0..n-1, after each chain)
+    void mtp_kv_hash(int n) const {
+        static const bool on = std::getenv("Q4X_MTP_KV_HASH") && std::getenv("Q4X_MTP_KV_HASH")[0] == '1';
+        if (!on || !m.mtp.layer.k_cache) return;
+        uint64_t h = 1469598103934665603ull;
+        auto mix = [&](const void * p, size_t b) { for (size_t i = 0; i < b; ++i) { h ^= ((const uint8_t *) p)[i]; h *= 1099511628211ull; } };
+        mix(m.mtp.layer.k_cache, (size_t) n * m.mtp.layer.k_row);
+        mix(m.mtp.layer.v_cache, (size_t) n * m.mtp.layer.v_row);
+        std::fprintf(stderr, "mtp kv: %d cells %016llx\n", n, (unsigned long long) h);
+    }
 #endif
     bool record_catchup(int W) {
         cur = d_cstep;
@@ -1097,6 +1118,9 @@ public:
         if (!run_rec(slot, pn ? "draft+catchup" : "draft", pn ? k * 100 + pn : k, [&] { return (!pn || record_catchup(pn)) && record_mtp_chain(k); })) return 1;
         std::string e2;
         if (!r_sync(stream, e2)) { err = e2; return 1; }
+#if defined(TLM_HOST_EMU)
+        mtp_kv_hash(pos0 + k);
+#endif
         for (int i = 0; i < k; ++i) { std::memcpy(&toks[i], hm_pick + 2 * i, 4); probs[i] = hm_pick[2 * i + 1]; }
         if (m.mtp.draft_vocab > 0 && m.mtp.draft_vocab_check)
             for (int i = 0; i < k; ++i) {
