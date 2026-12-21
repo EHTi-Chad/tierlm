@@ -56,7 +56,7 @@ set "TIERLM_DFLASH=0"
 "%LOGITS%" "%MODEL%" --gen-spec 512 %PROMPT% > "%RES%\spec-out.txt" 2> "%RES%\prof-spec.txt"
 echo Run 3 of 3: guessing with the DFlash 2 drafter...
 set "TIERLM_DFLASH="
-set "TIERLM_Q4X_DFL_PROF=1"
+set "TIERLM_Q4X_DFL_PROF=2"
 "%LOGITS%" "%MODEL%" --gen-spec 512 %PROMPT% > "%RES%\dflash-out.txt" 2> "%RES%\prof-dflash.txt"
 
 echo.
