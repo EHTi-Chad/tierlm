@@ -2006,7 +2006,7 @@ public:
 #if !defined(TLM_HOST_EMU)
         if (prof_every) { prof_ev.resize(kProfEv); for (auto & e : prof_ev) cudaEventCreate(&e); }   // (made here, not during a capture)
 #endif
-        if (!family && n_gdn > 0 && !std::getenv("TIERLM_Q4X_COMMIT_ALL0")) {   // (TIERLM_Q4X_COMMIT_ALL0=1: per-layer launches)
+        if (!family && n_gdn > 0 && std::getenv("TIERLM_Q4X_COMMIT_ALL") && std::getenv("TIERLM_Q4X_COMMIT_ALL")[0] == '1') {   // (opt-in: the table holds each layer's conv_state as it was at build, and compute-sanitizer on the 5090 caught k_gdn_commit_all reading address 0 from it: the per-layer launches read the pointers when they run)
             std::vector<GdnCommitLayer> tab;
             for (int li = 0; li < m.n_layer; ++li) {
                 if (gdn_index[li] < 0) continue;
