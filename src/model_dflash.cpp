@@ -40,9 +40,20 @@ void Model::dflash_runtime() {
         mats.erase(std::remove_if(mats.begin(), mats.end(), [](ggml_tensor** t) { return (*t)->type != GGML_TYPE_BF16 || (*t)->ne[0] % 32 != 0; }), mats.end());
         ggml_init_params qp{ ggml_tensor_overhead() * (mats.size() + 1), nullptr, true };
         D.q8_ctx = ggml_init(qp);
-        std::vector<ggml_tensor*> qs;
+        // TIERLM_DFLASH_NVFP4=1 (to measure): the layers' large matrices (q, k, v, o, gate, up, down) in NVFP4 instead,
+        // about half Q8_0's bytes a guess; the rest stay Q8_0
+        static const bool nv = std::getenv("TIERLM_DFLASH_NVFP4") && std::getenv("TIERLM_DFLASH_NVFP4")[0] == '1';
+        std::vector<ggml_type> tys;
         for (ggml_tensor** t : mats) {
-            ggml_tensor* q = ggml_new_tensor_2d(D.q8_ctx, GGML_TYPE_Q8_0, (*t)->ne[0], (*t)->ne[1]);
+            bool big = false;
+            for (DflashLayer& L : D.w.layers)
+                for (ggml_tensor** b : {&L.wq, &L.wk, &L.wv, &L.wo, &L.gate, &L.up, &L.down}) big = big || b == t;
+            tys.push_back(nv && big && (*t)->ne[0] % 64 == 0 ? GGML_TYPE_NVFP4 : GGML_TYPE_Q8_0);
+        }
+        std::vector<ggml_tensor*> qs;
+        for (size_t mi = 0; mi < mats.size(); ++mi) {
+            ggml_tensor** t = mats[mi];
+            ggml_tensor* q = ggml_new_tensor_2d(D.q8_ctx, tys[mi], (*t)->ne[0], (*t)->ne[1]);
             ggml_set_name(q, ggml_get_name(*t));
             qs.push_back(q);
         }
@@ -57,7 +68,7 @@ void Model::dflash_runtime() {
             raw.resize((size_t)n0 * n1); f.resize((size_t)n0 * n1); qd.resize(ggml_nbytes(qs[i]));
             ggml_backend_tensor_get(t, raw.data(), 0, ggml_nbytes(t));
             ggml_bf16_to_fp32_row(raw.data(), f.data(), n0 * n1);
-            ggml_quantize_chunk(GGML_TYPE_Q8_0, f.data(), qd.data(), 0, n1, n0, nullptr);
+            ggml_quantize_chunk(tys[i], f.data(), qd.data(), 0, n1, n0, nullptr);
             ggml_backend_tensor_set(qs[i], qd.data(), 0, qd.size());
             *mats[i] = qs[i];
         }

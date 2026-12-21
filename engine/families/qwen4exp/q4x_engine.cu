@@ -206,6 +206,7 @@ public:
     A8g * bxq = nullptr, * bx2q = nullptr, * boq = nullptr, * bmq = nullptr;
     float * dlog = nullptr, * dval = nullptr, * dproj = nullptr, * dsure = nullptr, * dqp = nullptr;
     int32_t * dids = nullptr, * dtoks = nullptr;
+    float * dout = nullptr;             // (dtoks, dsure, dids, dqp inside it)
     float * dtpv = nullptr; int32_t * dtpi = nullptr; int dtop_pieces = 1;   // (k_dfl_top_part's lists)
     // the attention split over the ring (k_dfl_attn_part / _merge; TIERLM_Q4X_DFL_ATTN=1: k_dfl_attn, one block a query)
     const bool dfl_attn_split = !(std::getenv("TIERLM_Q4X_DFL_ATTN") && std::getenv("TIERLM_Q4X_DFL_ATTN")[0] == '1');
@@ -421,6 +422,17 @@ public:
     // on tier T made an illegal memory access; prod_t is set while the drafter records
     const bool dfl_tier_t = std::getenv("TIERLM_Q4X_DFL_TIER_T") && std::getenv("TIERLM_Q4X_DFL_TIER_T")[0] == '1';
     bool prod_t = false;
+    // the DFlash drafter's Q8_0 products alone on the int8 tensor cores (k_wq8_tc2 / k_wq8_tc, as TIERLM_Q4X_TC=1 runs
+    // every product): TIERLM_Q4X_DFL_TC=1 (to measure; off by default); prod_tc is set while the drafter records
+    bool prod_tc = false;
+    bool dfl_tc() const {
+        static const bool on = std::getenv("TIERLM_Q4X_DFL_TC") && std::getenv("TIERLM_Q4X_DFL_TC")[0] == '1';
+#if defined(TLM_HOST_EMU) || defined(TLM_HIP)
+        return on;
+#else
+        return on && cc_major >= 8;
+#endif
+    }
     // (wave 8) Q8_0 products and the experts on the int8 tensor cores (engine/kernels/wtc.cuh, wexp_tc.cuh) for every
     // width, plain steps included, so a token's numbers don't depend on the window. OFF by default: measured on the
     // 5090 (Dec 21) k_wq8_tc made a plain step 7.29 ms against tier P's 5.90. TIERLM_Q4X_TC=1 turns it on (cards with
@@ -462,14 +474,14 @@ public:
             std::vector<Prod> rest;
             for (auto & e : list) { if (e.w.type == t && p.nseg < 4) p.s[p.nseg++] = e.s; else rest.push_back(e); }
 #if !defined(TLM_HIP)
-            if (tc_on() && wtc2_ok(t, p)) {            // (wave 8) Q8_0, NVIDIA: fragments straight from the ring (wtc.cuh v2)
+            if ((tc_on() || prod_tc) && wtc2_ok(t, p)) {            // (wave 8) Q8_0, NVIDIA: fragments straight from the ring (wtc.cuh v2)
                 p.tc_ws = tcws; p.tc_tk = tctk; p.tc_ks = wtc2_split(p, sms, kTcWs, (int) kTcTk);   // (split from the shape only)
                 go("k_wq8_tc2", k_wq8_tc2<T_Q8_0>, dim3((unsigned) wtc2_blocks(p, sms)), dim3(256), wtc2_smem(), p);
                 list.swap(rest);
                 continue;
             }
 #endif
-            if (tc_on() && wtc_ok(t, p)) {             // (wave 8) Q8_0: the streamed tensor-core product, every width
+            if ((tc_on() || prod_tc) && wtc_ok(t, p)) {             // (wave 8) Q8_0: the streamed tensor-core product, every width
                 go("k_wq8_tc", k_wq8_tc<T_Q8_0>, dim3((unsigned) wtc_blocks(p, sms)), dim3(128), wtc_smem(), p);
                 list.swap(rest);
                 continue;
@@ -1337,7 +1349,7 @@ public:
     // values, f16 into the ring rows pos % window
     struct ProdT { bool & f; bool was; ProdT(bool & x, bool on) : f(x), was(x) { f = on; } ~ProdT() { f = was; } };
     bool dfl_ctx_part(int W) {
-        const ProdT pt(prod_t, dfl_tier_t);
+        const ProdT pt(prod_t, dfl_tier_t), ptc(prod_tc, dfl_tc());
         const Drafter & d = m.dfl;
         const int KD = d.n_kv * d.head_dim;
         const Step * st = &d_din->sc;
@@ -1365,7 +1377,7 @@ public:
     }
     // the block through the layers to the final norm (bx, bxq)
     bool dfl_forward_part() {
-        const ProdT pt(prod_t, dfl_tier_t);
+        const ProdT pt(prod_t, dfl_tier_t), ptc(prod_tc, dfl_tc());
         const Drafter & d = m.dfl;
         const int B = d.block, S1 = B - 1, K = d.sel_k, KD = d.n_kv * d.head_dim, QD = d.n_head * d.head_dim;
         const int CR = 2 * d.conv_taps * (E / d.conv_group);
@@ -1394,12 +1406,15 @@ public:
             dfl_conv_go(bx, bca, F.abase, 0, bx2, bx2q);
             if (!products({{L.wq, wseg(L.wq, WE_STORE, bq, QD)}, {L.wk, wseg(L.wk, WE_STORE, bk, KD)}, {L.wv, wseg(L.wv, WE_STORE, bv, KD)}},
                           bx2q, E / 32, E, B, "drafter qkv")) return false;
+            // (the split attention rotates q and the block's k itself: one launch fewer a layer; TIERLM_Q4X_DFL_FUSE=0: apart)
+            const bool rope_in = dfl_attn_split && dfl_fuse && d.head_dim * B * 4 <= DFL_AP_HALVES * 2;
             DflRopeP rp{bq, d.n_head, bk, d.n_kv, F.q_norm, F.k_norm, d.head_dim, d.eps, d.rope_theta, sb, nullptr, nullptr, nullptr, nullptr, d.window};
-            go("k_dfl_rope", k_dfl_rope, dim3(d.n_head + d.n_kv, B), dim3(32), 0, rp);
+            if (!rope_in) go("k_dfl_rope", k_dfl_rope, dim3(d.n_head + d.n_kv, B), dim3(32), 0, rp);
             const bool oq = dfl_fuse && d.head_dim % 32 == 0;    // (the attention's output in 8 bits from the attention itself)
             if (dfl_attn_split) {
                 DflAttnPart ap{bq, bk, bv, rk[l], rv[l], ring_pos, d.window, d.window, d.n_head, d.n_kv, d.head_dim, datt_gb, datt_rows, datt_npc,
-                               1.0f / std::sqrt((float) d.head_dim), datt_m, datt_l, datt_acc, sb};
+                               1.0f / std::sqrt((float) d.head_dim), datt_m, datt_l, datt_acc, sb,
+                               rope_in ? F.q_norm : nullptr, rope_in ? F.k_norm : nullptr, d.eps, d.rope_theta};
                 go("k_dfl_attn_part", k_dfl_attn_part, dim3(d.n_kv, datt_npc, d.n_head / d.n_kv / datt_gb), dim3(256), 0, ap);
                 DflAttnMerge mp{datt_m, datt_l, datt_acc, d.n_head, d.head_dim, datt_npc, bo, oq ? boq : nullptr, sb};
                 go("k_dfl_attn_merge", k_dfl_attn_merge, dim3(d.n_head, B), dim3(128), 0, mp);
@@ -1426,7 +1441,7 @@ public:
     // the mask places (columns 1..): the target's head (or its shortlist rows), the best K each; the selector's
     // projection and walk; the results to h_dout
     bool dfl_select_part() {
-        const ProdT pt(prod_t, dfl_tier_t);
+        const ProdT pt(prod_t, dfl_tier_t), ptc(prod_tc, dfl_tc());
         const Drafter & d = m.dfl;
         const int S1 = d.block - 1, K = d.sel_k;
         cur = &d_din->ss;
@@ -1450,10 +1465,7 @@ public:
         DflWalkP wp{d_pred, d_succ, dproj, d.sel_rank, dids, dval, K, S1, d_din, dtoks, dsure, dqp};
         go("k_dfl_walk", k_dfl_walk, dim3(1), dim3(256), dfl_walk_smem(d.sel_rank, K), wp);
         dprof_mark(4);
-        copy(h_dout, dtoks, (size_t) S1 * 4, D2H);
-        copy(h_dout + WMAX, dsure, (size_t) S1 * 4, D2H);
-        copy(h_dout + 2 * WMAX, dids, (size_t) S1 * K * 4, D2H);
-        copy(h_dout + 2 * WMAX + WMAX * DFL_KMAX, dqp, (size_t) S1 * K * 4, D2H);
+        copy(h_dout, dout, ((size_t) 2 * WMAX + WMAX * DFL_KMAX + (size_t) S1 * K) * 4, D2H);   // (one copy: dout is h_dout's layout)
         dprof_mark(5);
         return err.empty();
     }
@@ -2205,7 +2217,7 @@ public:
             TAKE(bq, float, (size_t) B * QD); TAKE(bk, float, (size_t) B * KD); TAKE(bv, float, (size_t) B * KD); TAKE(bo, float, (size_t) B * QD);
             TAKE(bg, float, (size_t) B * d.ffn); TAKE(bu, float, (size_t) B * d.ffn);
             TAKE(bxq, A8g, (size_t) B * E / 32); TAKE(bx2q, A8g, (size_t) B * E / 32); TAKE(boq, A8g, (size_t) B * QD / 32); TAKE(bmq, A8g, (size_t) B * d.ffn / 32);
-            TAKE(dlog, float, (size_t) S1 * std::max(vstride, sh_cap)); TAKE(dids, int32_t, (size_t) S1 * d.sel_k); TAKE(dval, float, (size_t) S1 * d.sel_k);
+            TAKE(dlog, float, (size_t) S1 * std::max(vstride, sh_cap)); TAKE(dval, float, (size_t) S1 * d.sel_k);
             dtop_pieces = (std::max(m.n_vocab, sh_cap) + DFL_TOP_PIECE - 1) / DFL_TOP_PIECE;
             {   // the split attention's sizes: query heads a block (a divisor of the group), ring rows a piece, pieces
                 const int G = d.n_head / d.n_kv, D = d.head_dim;
@@ -2217,7 +2229,10 @@ public:
             TAKE(datt_m, float, (size_t) d.n_head * B * datt_npc); TAKE(datt_l, float, (size_t) d.n_head * B * datt_npc);
             TAKE(datt_acc, float, (size_t) d.n_head * B * datt_npc * d.head_dim);
             TAKE(dtpv, float, (size_t) S1 * dtop_pieces * d.sel_k); TAKE(dtpi, int32_t, (size_t) S1 * dtop_pieces * d.sel_k);
-            TAKE(dproj, float, (size_t) S1 * d.sel_rank); TAKE(dtoks, int32_t, WMAX); TAKE(dsure, float, WMAX); TAKE(dqp, float, (size_t) S1 * d.sel_k);
+            TAKE(dproj, float, (size_t) S1 * d.sel_rank);
+            // the guess's results in h_dout's layout, so one copy brings them back: tokens, sureness, candidates, probabilities
+            TAKE(dout, float, (size_t) 2 * WMAX + 2 * WMAX * DFL_KMAX);
+            dtoks = (int32_t *) dout; dsure = dout + WMAX; dids = (int32_t *) (dout + 2 * WMAX); dqp = dout + 2 * WMAX + WMAX * DFL_KMAX;
         }
         TAKE(X, float, Wn * HC * E); TAKE(xn, float, Wn * HC * E); TAKE(xq, A8g, Wn * HC * E / 32);
         TAKE(sd, float, Wn * HC * m.hc_rank); TAKE(inj, float, Wn * HC * HC); TAKE(injf, float, Wn * HC);
