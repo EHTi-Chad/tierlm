@@ -36,15 +36,31 @@ struct RouterArgs {
     const int * n_dev;
 };
 
-// one row (warp) for every token: float weights x float input
+// one row (warp) for every token: float weights x float input. Lane l takes numbers l, l + 32, ... in order; 4 of them
+// a step with their weight loads issued together, and the token columns in branch-free groups (kcommon.cuh's layout):
+// column c's sum is the same fma chain as one number at a time, so results are unchanged, but a row no longer waits for
+// k / 32 dependent rounds of loads.
+template <int C0, int C1>
+static __device__ __forceinline__ void router_cols_f(const RouterArgs & p, const float * w, int i0, int nv, int n, float * acc) {
+#pragma unroll
+    for (int c = C0; c < C1; ++c) {
+        const float * h = p.h + (size_t) (c < n ? c : 0) * p.h_stride + i0;
+#pragma unroll
+        for (int t = 0; t < 4; ++t)
+            if (t < nv) acc[c] = tlm_fma(w[t], h[32 * t], acc[c]);
+    }
+}
+#define TLM_RT_COLS(c0, c1, _) router_cols_f<c0, c1>(p, w, i0, nv, n, acc)
 template <int T>
 static __device__ __forceinline__ void router_row_f(const RouterArgs & p, const uint8_t * row, int n, float * acc) {
     const int lane = tlm_lane();
-    for (int i = lane; i < p.k; i += TLM_WS) {
-        const float w = wf<T>(row, i);
+    for (int b = 0; b < p.k; b += 4 * TLM_WS) {
+        const int i0 = b + lane;
+        const int nv = (p.k - b) / TLM_WS < 4 ? (p.k - b) / TLM_WS : 4;     // (the same for every lane: k is a multiple of 32)
+        float w[4];
 #pragma unroll
-        for (int c = 0; c < kWinMax; ++c)
-            if (c < n) acc[c] = tlm_fma(w, p.h[(size_t) c * p.h_stride + i], acc[c]);
+        for (int t = 0; t < 4; ++t) w[t] = t < nv ? wf<T>(row, i0 + 32 * t) : 0.0f;
+        TLM_WGROUPS(n, TLM_RT_COLS, 0);
     }
 }
 
