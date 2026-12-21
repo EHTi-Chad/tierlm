@@ -475,7 +475,9 @@ public:
             for (auto & e : list) { if (e.w.type == t && p.nseg < 4) p.s[p.nseg++] = e.s; else rest.push_back(e); }
 #if !defined(TLM_HIP)
             if ((tc_on() || prod_tc) && wtc2_ok(t, p)) {            // (wave 8) Q8_0, NVIDIA: fragments straight from the ring (wtc.cuh v2)
-                p.tc_ws = tcws; p.tc_tk = tctk; p.tc_ks = wtc2_split(p, sms, kTcWs, (int) kTcTk);   // (split from the shape only)
+                // split-K (from the shape only): opt-in, TIERLM_Q4X_TC_SPLIT=1; measured slower as first built (Dec 21)
+                static const bool tc_split = std::getenv("TIERLM_Q4X_TC_SPLIT") && std::getenv("TIERLM_Q4X_TC_SPLIT")[0] == '1';
+                p.tc_ws = tcws; p.tc_tk = tctk; p.tc_ks = tc_split ? wtc2_split(p, sms, kTcWs, (int) kTcTk) : 1;
                 go("k_wq8_tc2", k_wq8_tc2<T_Q8_0>, dim3((unsigned) wtc2_blocks(p, sms)), dim3(256), wtc2_smem(), p);
                 list.swap(rest);
                 continue;
@@ -793,10 +795,12 @@ public:
         dshape.d = (const uint8_t *) L.down.data; dshape.row_bytes = (int64_t) L.down.nb1; dshape.exp_bytes = (int64_t) L.down.nb2; dshape.F = F;
         if (sh_slot) { dshape.shd = (const uint8_t *) L.down_s.data; dshape.sh_row_bytes = (int64_t) L.down_s.nb1; }
         const bool xtc = !mx && tc_on() && gm.type == L.down.type && wexp_ok(gm.type, ep, dshape);
+        const bool xmx = mx && tc_on() && gm.type == L.down.type && wexp_ok_mx(gm.type, ep, dshape);   // (routed on the tensor cores)
         if (mx) {
             const dim3 g((unsigned) ((Fs > F ? Fs : F) / 32), (unsigned) (W * NU + 1));
             switch (gm.type) {
-#define X(T) case T: if (tt) go("k_exp_gate_up_t_mx<" #T ",Q8_0>", k_exp_gate_up_t_mx<T, T_Q8_0>, g, dim3(128), wgemv_smem(T), ep); \
+#define X(T) case T: if constexpr (XcOk<T>::v) if (xmx) { go("k_exp_gu_tc_mx<" #T ",Q8_0>", k_exp_gu_tc_mx<T, T_Q8_0>, g, dim3(128), wexp_gu_smem<T>(), ep); break; } \
+                     if (tt) go("k_exp_gate_up_t_mx<" #T ",Q8_0>", k_exp_gate_up_t_mx<T, T_Q8_0>, g, dim3(128), wgemv_smem(T), ep); \
                      else go("k_exp_gate_up_mx<" #T ",Q8_0>", k_exp_gate_up_mx<T, T_Q8_0>, g, dim3(256), wgemv_smem(T), ep); break;
                 X(T_NVFP4) X(T_MXFP4) X(T_Q4_K) X(T_Q5_K) X(T_Q3_K) X(T_Q2_K) X(T_IQ4_XS)
 #undef X
@@ -833,7 +837,8 @@ public:
         else { dp.X = X; dp.X_stride = (int64_t) HC * E; dp.inj = injf; dp.inj_stride = HC; dp.HC = HC; }
         if (mx) {
             switch (L.down.type) {
-#define X(T) case T: if (tt) go("k_exp_down_t_mx<" #T ",Q8_0>", k_exp_down_t_mx<T, T_Q8_0>, dim3(E / 32, W * NU + 1), dim3(64), wgemv_smem(T), dp); \
+#define X(T) case T: if constexpr (XcOk<T>::v) if (xmx) { go("k_exp_down_tc_mx<" #T ",Q8_0>", k_exp_down_tc_mx<T, T_Q8_0>, dim3(E / 32, W * NU + 1), dim3(128), wexp_down_smem<T>(), dp); break; } \
+                     if (tt) go("k_exp_down_t_mx<" #T ",Q8_0>", k_exp_down_t_mx<T, T_Q8_0>, dim3(E / 32, W * NU + 1), dim3(64), wgemv_smem(T), dp); \
                      else go("k_exp_down_mx<" #T ",Q8_0>", k_exp_down_mx<T, T_Q8_0>, dim3(E / 32, W * NU + 1), dim3(128), wgemv_smem(T), dp); break;
                 X(T_NVFP4) X(T_MXFP4) X(T_Q4_K) X(T_Q5_K) X(T_Q3_K) X(T_Q2_K) X(T_IQ4_XS)
 #undef X
