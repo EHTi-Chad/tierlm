@@ -546,7 +546,8 @@ bool Model::engine_make() {
                 for (int k : {2, 3, 6, 7, 8, 10, 11, 12, 13, 14, 20, 23, 39, 40}) if ((int)t->type == k) return true;
                 return false;
             };
-            for (const ggml_tensor* t : {y->eh_proj, y->hc_a_up, y->hc_f_up, y->hc_head_up, y->wo, y->down_s})
+            for (const ggml_tensor* t : {y->eh_proj, y->hc_a_up, y->hc_f_up, y->hc_head_up, y->wo, y->down_s, y->down_x, y->gate_x, y->up_x,
+                                         y->gate_up_x})
                 if (q4x_mtp.on && !blk_t(t)) {
                     std::fprintf(stderr, "engine: the MTP block stays on ggml's graph (%s is %s)\n", ggml_get_name(t), ggml_type_name(t->type));
                     q4x_mtp.on = false;

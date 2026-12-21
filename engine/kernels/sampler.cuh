@@ -758,17 +758,21 @@ static inline void smp_seed_emu(SmpMt * m, uint32_t seed) { smp_mt_seed(*m, seed
 #else
 static __global__ void __launch_bounds__(kSmpThreads) k_smp_select(const SmpJob j) {
     __shared__ SmpSelectSh sh;
+    tlm_pdl_wait();                                     // (launched with PDL behind the head's product: its logits first)
     smp_select_body(j, (int) blockIdx.x, (int) blockIdx.y, sh);
 }
 static __global__ void __launch_bounds__(kSmpThreads) k_smp_finish(const SmpJob j) {
     __shared__ SmpFinishSh sh;
+    tlm_pdl_wait();
     smp_finish_body(j, (int) blockIdx.x, sh);
 }
 static __global__ void __launch_bounds__(kSmpThreads) k_smp_resolve(const SmpJob j) {
     __shared__ SmpResolveSh sh;
+    tlm_pdl_wait();
     smp_resolve_body(j, sh);
 }
 static __global__ void k_smp_seed(SmpMt * m, uint32_t seed) {
+    tlm_pdl_wait();
     if (threadIdx.x == 0 && blockIdx.x == 0) smp_mt_seed(*m, seed);
 }
 #if !defined(TLM_HIP_SHIM) && !defined(TLM_NO_LAUNCH)

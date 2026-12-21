@@ -195,6 +195,7 @@ __global__ void k_keep_commit(Step * st, const int32_t * n_keep) {
 
 // The draft vocabulary: rows ids[first..first+n) of the head copied to the shortlist's rows first.. (a warp a row)
 __global__ void __launch_bounds__(128) k_gather_rows(const uint8_t * src, int64_t rowb, const int32_t * ids, int first, int n, uint8_t * dst) {
+    tlm_pdl_wait();
     const int r = blockIdx.x * 4 + threadIdx.x / 32, lane = threadIdx.x % 32;
     if (r >= n) return;
     const uint8_t * s = src + (int64_t) ids[first + r] * rowb;
@@ -335,6 +336,7 @@ __global__ void __launch_bounds__(256) k_pf_rows(float * dst, int64_t ds, const 
 // n-gram convolution taps kept in 16 bits: F32 copies at bind time
 template <int T>
 __global__ void k_to_f32(const uint8_t * src, float * dst, int64_t n) {
+    tlm_pdl_wait();
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) dst[i] = (T == T_F16 ? h2f_d(ld16(src + 2 * i)) : bf2f(ld16(src + 2 * i)));
 }
