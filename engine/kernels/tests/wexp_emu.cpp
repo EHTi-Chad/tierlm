@@ -188,6 +188,70 @@ static bool run_type(const fx::Fixture & f) {
     return ok;
 }
 
+// routed NVFP4 on the tensor cores + the shared expert in Q8_0 by tier P, one launch pair (k_exp_*_tc_mx)
+static bool run_mx(const fx::Fixture & fr, const fx::Fixture & fs) {
+    const int K = 512, F = 256, E = 128, NEXP = 12, TOPK = 4, HC = 2, FB = F / 32;
+    const Mat g = cut(fr, NEXP * F, K, 11), u = cut(fr, NEXP * F, K, 12), d = cut(fr, NEXP * E, F, 13);
+    const Mat sg_ = cut(fs, F, K, 14), su_ = cut(fs, F, K, 15), sd_ = cut(fs, E, F, 16);
+    std::mt19937 rng(78);
+    std::vector<int> sel((size_t) kWinMax * TOPK);
+    std::vector<float> wsel(sel.size());
+    for (int c = 0; c < kWinMax; ++c) {
+        std::vector<int> pool(NEXP);
+        for (int e = 0; e < NEXP; ++e) pool[e] = e;
+        std::shuffle(pool.begin(), pool.end(), rng);
+        for (int j = 0; j < TOPK; ++j) { sel[(size_t) c * TOPK + j] = pool[j]; wsel[(size_t) c * TOPK + j] = 0.1f + 0.2f * j; }
+    }
+    const auto scg = randv(NEXP, 61, 0.2f), scu = randv(NEXP, 62, 0.2f), scd = randv(NEXP, 63, 0.2f), sgv = randv(kWinMax, 64);
+    const auto inj = randv((size_t) kWinMax * HC, 66), X0 = randv((size_t) kWinMax * HC * E, 65);
+    std::vector<A8g> xa;
+    for (int c = 0; c < kWinMax; ++c) { const auto v = randv(K, 400 + c); for (int b = 0; b < K / 32; ++b) { A8g a; a8_quant(&v[32 * b], &a); xa.push_back(a); } }
+    struct Out { std::vector<A8g> act; std::vector<float> X; };
+    auto run = [&](int n, bool tc) {
+        Out o;
+        A8g z{}; std::memset(&z, 0x5a, sizeof z);
+        o.act.assign((size_t) kWinMax * (TOPK + 1) * FB, z);
+        o.X = X0;
+        std::vector<float> yd((size_t) kWinMax * (TOPK + 1) * E, 0);
+        std::vector<int> cnt(E / 32, 0);
+        ExpGuArgs a{};
+        a.g = g.raw.data(); a.g_row_bytes = g.rb; a.g_exp_bytes = g.rb * F; a.u = u.raw.data(); a.u_row_bytes = u.rb; a.u_exp_bytes = u.rb * F;
+        a.shg = sg_.raw.data(); a.shu = su_.raw.data(); a.sh_row_bytes = sg_.rb; a.sh_sc_g = 0.5f; a.sh_sc_u = 0.7f;
+        a.F = F; a.K = K; a.sc_g = scg.data(); a.sc_u = scu.data(); a.topk = TOPK; a.nmax = kWinMax; a.sel = sel.data();
+        a.x = xa.data(); a.x_stride = K / 32; a.act = o.act.data(); a.n_dev = &n;
+        ExpDownArgs b{};
+        b.d = d.raw.data(); b.row_bytes = d.rb; b.exp_bytes = d.rb * E; b.E = E; b.F = F; b.shd = sd_.raw.data(); b.sh_row_bytes = sd_.rb; b.sh_sc = 0.9f;
+        b.sc = scd.data(); b.topk = TOPK; b.nmax = kWinMax; b.sel = sel.data(); b.wsel = wsel.data(); b.sg = sgv.data();
+        b.act = o.act.data(); b.yd = yd.data(); b.cnt = cnt.data(); b.n_dev = &n;
+        b.X = o.X.data(); b.X_stride = HC * E; b.inj = inj.data(); b.inj_stride = HC; b.HC = HC;
+        if (tc) { if (!wexp_mx_emu<T_NVFP4, T_Q8_0>(a, b)) { std::printf("FAIL: wexp_ok_mx refused\n"); std::exit(1); } }
+        else exp_mx_emu<T_NVFP4, T_Q8_0>(a, b, false);
+        return o;
+    };
+    const Out t16 = run(kWinMax, true), p16 = run(kWinMax, false);
+    long same = 0, total = 0;
+    for (int n = 1; n < kWinMax; ++n) {
+        const Out t = run(n, true);
+        for (int c = 0; c < n; ++c) {
+            total += 1; same += std::memcmp(&t.act[(size_t) c * (TOPK + 1) * FB], &t16.act[(size_t) c * (TOPK + 1) * FB], sizeof(A8g) * (TOPK + 1) * FB) == 0;
+            total += 1; same += std::memcmp(&t.X[(size_t) c * HC * E], &t16.X[(size_t) c * HC * E], 4 * HC * E) == 0;
+        }
+    }
+    long sh_same = 0, sh_total = 0, codes = 0, diff = 0;
+    double xe = 0, xm = 0;
+    for (int c = 0; c < kWinMax; ++c) {
+        sh_total++;
+        sh_same += std::memcmp(&t16.act[((size_t) c * (TOPK + 1) + TOPK) * FB], &p16.act[((size_t) c * (TOPK + 1) + TOPK) * FB], sizeof(A8g) * FB) == 0;
+        for (int j = 0; j < TOPK; ++j)
+            for (int b = 0; b < FB; ++b)
+                for (int i = 0; i < 32; ++i) { ++codes; diff += t16.act[((size_t) c * (TOPK + 1) + j) * FB + b].q[i] != p16.act[((size_t) c * (TOPK + 1) + j) * FB + b].q[i]; }
+        for (int i = 0; i < HC * E; ++i) { xe = std::max(xe, (double) std::fabs(t16.X[(size_t) c * HC * E + i] - p16.X[(size_t) c * HC * E + i])); xm = std::max(xm, (double) std::fabs(p16.X[(size_t) c * HC * E + i] - X0[(size_t) c * HC * E + i])); }
+    }
+    std::printf("mx NVFP4+Q8_0 widths 1..15 vs 16: %ld / %ld token rows bit-identical; shared slot = tier P's bits %ld / %ld; routed codes differing from P %ld / %ld; "
+                "output vs P worst %.2e of the output's scale\n", same, total, sh_same, sh_total, diff, codes, xe / (xm + 1e-30));
+    return same == total && sh_same == sh_total && xe / (xm + 1e-30) < 1e-2;
+}
+
 int main(int argc, char ** argv) {
     const std::string dir = argc > 1 ? argv[1] : "fixtures";
     bool ok = true;
@@ -195,6 +259,10 @@ int main(int argc, char ** argv) {
         fx::Fixture f;
         if (!fx::load(dir, nm, f)) { std::printf("no %s fixture\n", nm); return 2; }
         ok = run_type(f) && ok;
+    }
+    {
+        fx::Fixture fr, fs;
+        if (fx::load(dir, "NVFP4", fr) && fx::load(dir, "Q8_0", fs)) ok = run_mx(fr, fs) && ok;
     }
     std::printf(ok ? "wexp_emu: ok\n" : "wexp_emu: FAIL\n");
     return ok ? 0 : 1;
