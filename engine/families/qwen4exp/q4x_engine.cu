@@ -197,6 +197,7 @@ public:
     std::vector<std::pair<void *, size_t>> dfl_extra;    // own allocations for the drafter (F32 copies, codebooks)
     std::vector<float> pend;            // context rows not yet written (host): pend_n rows from position pend_pos
     int pend_n = 0, pend_pos = 0, dfl_cap = 0, TW = 0;
+    bool pend_dev = false;              // the pending rows are in dtap on the card (dfl_take_taps), not in pend
     bool dfl_emb_rows = false;          // the block from bemb's rows (dfl_debug; Drafter::embd unset: the anchor's row copied in)
     bool dfl_mask_rows = false;         // bemb's rows 1.. hold the mask token's
     float * h_demb = nullptr;           // pinned: the anchor's row
@@ -884,7 +885,7 @@ public:
     // ---- the DFlash drafter (Model::dfl): the context update and the guess, as dflash_ctx_nodes / dflash_block_nodes
     // and DflashSelector::walk do them; one graph a width of context rows folded in (0..16), one for updates alone ----
 #if !defined(TLM_HOST_EMU)
-    cudaGraphExec_t dgraphs[WMAX + 1] = {}, dcgraphs[WMAX + 1] = {};
+    cudaGraphExec_t dgraphs[2][WMAX + 1] = {}, dcgraphs[2][WMAX + 1] = {};   // [pend_dev]
 #endif
     bool have_line(const char * kind, int w) const { for (const GraphLine & g : glines) if (g.kind == kind && g.width == w) return true; return false; }
     // TIERLM_Q4X_DFL_PROF=1: each guess timed in parts (GPU events; the emulator: the host clock), graphs off for
@@ -973,7 +974,7 @@ public:
         const int KD = d.n_kv * d.head_dim;
         const Step * st = &d_din->sc;
         cur = &d_din->sc;
-        copy(dtap, h_dtaps, (size_t) W * TW * 4, H2D);
+        if (!pend_dev) copy(dtap, h_dtaps, (size_t) W * TW * 4, H2D);   // (pend_dev: the rows are in dtap already)
         go("k_quant", k_quant, dim3(qblocks(W, TW)), dim3(128), 0, (const float *) dtap, TW, TW, dtapq, TW / 32, st);
         dprof_mark(1);
         if (!products({{d.fc, wseg(d.fc, WE_STORE, dx, E)}}, dtapq, TW / 32, TW, W, "drafter fc")) return false;
@@ -1071,20 +1072,21 @@ public:
         Step & sc = h_din->sc;
         sc.n = k < 1 ? 1 : k; sc.pos0 = pend_pos; sc.undo = 0; sc.n_keep = k;
         for (int c = 0; c < WMAX; ++c) sc.pos[c] = pend_pos + (c < k ? c : (k > 0 ? k - 1 : 0));
-        if (k > 0) std::memcpy(h_dtaps, pend.data(), (size_t) k * TW * 4);
+        if (k > 0 && !pend_dev) std::memcpy(h_dtaps, pend.data(), (size_t) k * TW * 4);
     }
-    void dfl_pop(int k) {
-        pend.erase(pend.begin(), pend.begin() + (ptrdiff_t) k * TW);
+    void dfl_pop(int k) {                    // (rows on the card go all at once: dfl_take_taps flushes before they'd overflow)
+        if (!pend_dev) pend.erase(pend.begin(), pend.begin() + (ptrdiff_t) k * TW);
         pend_pos += k; pend_n -= k;
+        if (pend_n == 0) pend_dev = false;
     }
     int dfl_flush(int k) {
         dfl_stage(k);
 #if !defined(TLM_HOST_EMU)
-        void * slot = &dcgraphs[k];
+        void * slot = &dcgraphs[pend_dev ? 1 : 0][k];
 #else
         void * slot = nullptr;
 #endif
-        if (!run_rec(slot, "dflash-context", k, [&] { cur = &d_din->sc; copy(d_din, h_din, sizeof(DflIn), H2D); return dfl_ctx_part(k); })) return 1;
+        if (!run_rec(slot, pend_dev ? "dflash-context-dev" : "dflash-context", k, [&] { cur = &d_din->sc; copy(d_din, h_din, sizeof(DflIn), H2D); return dfl_ctx_part(k); })) return 1;
         std::string e2;
         if (!r_sync(stream, e2)) { err = e2; return 1; }
         dfl_pop(k);
@@ -1093,6 +1095,7 @@ public:
     int dfl_context(const float * taps, int n, int pos0) override {
         if (!m.dfl.on || family) { err = "no DFlash drafter in this engine"; return 1; }
         if (n <= 0) return 0;
+        if (pend_dev && pend_n > 0 && dfl_flush(pend_n)) return 1;     // (rows from the card first: they come before these)
         const int skip = n > m.dfl.window ? n - m.dfl.window : 0;      // (only the last window rows can be seen)
         taps += (size_t) skip * TW; pos0 += skip; n -= skip;
         if (pend_n > 0 && pos0 != pend_pos + pend_n && dfl_flush(pend_n)) return 1;   // (not the next rows: what's kept first)
@@ -1104,9 +1107,28 @@ public:
         while (pend_n > dfl_cap) if (dfl_flush(dfl_cap)) return 1;
         return 0;
     }
+    int dfl_take_taps(int n, int pos0) override {
+        if (!m.dfl.on || family) { err = "no DFlash drafter in this engine"; return 1; }
+        if (o.tap_layers.empty() || !taps) { err = "this engine keeps no taps"; return 1; }
+        if (n <= 0) return 0;
+        if (n > WMAX) { err = "more taps than a step has"; return 1; }
+        int off = 0;
+        if (n > dfl_cap) { off = n - dfl_cap; n = dfl_cap; pos0 += off; }   // (window < 16: earlier rows' ring rows are rewritten by later ones)
+        if (pend_n > 0 && (!pend_dev || pos0 != pend_pos + pend_n || pend_n + n > dfl_cap))
+            while (pend_n > 0) if (dfl_flush(pend_n < dfl_cap ? pend_n : dfl_cap)) return 1;
+        if (pend_n == 0) { pend_pos = pos0; pend_dev = true; }
+        r_copy(dtap + (size_t) pend_n * TW, taps + (size_t) off * TW, (size_t) n * TW * 4, D2D, stream);
+        pend_n += n;
+        return 0;
+    }
     int dfl_forget(int from) override {
         if (!m.dfl.on || family) { err = "no DFlash drafter in this engine"; return 1; }
-        if (pend_n > 0 && from < pend_pos + pend_n) { const int keep = from > pend_pos ? from - pend_pos : 0; pend.resize((size_t) keep * TW); pend_n = keep; }
+        if (pend_n > 0 && from < pend_pos + pend_n) {
+            const int keep = from > pend_pos ? from - pend_pos : 0;
+            if (!pend_dev) pend.resize((size_t) keep * TW);
+            pend_n = keep;
+            if (pend_n == 0) pend_dev = false;
+        }
         go("k_dfl_forget", k_dfl_forget, dim3((unsigned) ((m.dfl.window + 255) / 256)), dim3(256), 0, ring_pos, m.dfl.window, from);
         std::string e2;
         if (!r_sync(stream, e2)) { err = e2; return 1; }
@@ -1138,13 +1160,13 @@ public:
         h_din->sample = uniforms ? 1 : 0;
         for (int c = 0; c < WMAX; ++c) h_din->u[c] = uniforms && c < S1 ? uniforms[c] : 0.0f;
 #if !defined(TLM_HOST_EMU)
-        void * slot = dprof ? nullptr : &dgraphs[w];      // (timing the parts: straight on the stream, no graph)
+        void * slot = dprof ? nullptr : &dgraphs[pend_dev ? 1 : 0][w];   // (timing the parts: straight on the stream, no graph)
 #else
         void * slot = nullptr;
 #endif
         const auto wall0 = std::chrono::steady_clock::now();
         dprof_live = dprof;
-        if (!run_rec(slot, "dflash", w, [&] {
+        if (!run_rec(slot, pend_dev && w > 0 ? "dflash-dev" : "dflash", w, [&] {
                 cur = &d_din->sb;
                 dprof_mark(0);
                 copy(d_din, h_din, sizeof(DflIn), H2D);
@@ -1911,8 +1933,8 @@ public:
         for (auto & g : mgraphs) if (g) cudaGraphExecDestroy(g);
         for (auto & g : kgraphs) if (g) cudaGraphExecDestroy(g);
         for (auto & gg : cgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
-        for (auto & g : dgraphs) if (g) cudaGraphExecDestroy(g);
-        for (auto & g : dcgraphs) if (g) cudaGraphExecDestroy(g);
+        for (auto & gg : dgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
+        for (auto & gg : dcgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & ev : dprof_ev) if (ev) cudaEventDestroy(ev);
         for (auto & gg : kcgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & g : cugraphs) if (g) cudaGraphExecDestroy(g);

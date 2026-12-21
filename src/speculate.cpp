@@ -355,6 +355,9 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
         if (!dev_end_made_) { for (int32_t t = 0; t < V; ++t) if (stop(t)) dev_end_.push_back(t); dev_end_made_ = true; }
         m_.engine_check_arm(dev_end_);
     }
+    // (TIERLM_ENGINE=2, the drafter on the engine, its update due right after this check: the check's taps stay on the
+    // card and go into the drafter's context from there, without their trip to the host and back; the same rows)
+    const bool dfl_card = m_.has_dflash() && dfl_next_ == P && dfl_rest_ == 0 && dfl_pend_.empty() && m_.engine_dflash_keep_taps();
     Model::EvalOut out = m_.eval_ex(batch.data(), k + 1, n_threads, k + 1, want_h, k > 0 ? k + 1 : 1, routing);
 
     // ---- 3. keep the guesses the model agrees with, plus the model's own next token ----
@@ -391,7 +394,10 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
     // ---- 4. bring the draft block up to date with what was kept ----
     if (m_.has_dflash()) {
         const int TW = m_.dflash_tap_width();
-        if (dfl_next_ == P && out.taps.size() >= (size_t)(m + 1) * TW) {
+        const bool on_card = dfl_card && dfl_next_ == P && out.taps.empty() && m_.engine_dflash_take(m + 1, P);
+        if (dfl_card && !on_card) m_.engine_dflash_take(0, P);   // (not taken: the flag goes)
+        if (on_card) dfl_next_ = P + m + 1;
+        else if (dfl_next_ == P && out.taps.size() >= (size_t)(m + 1) * TW) {
             if (dfl_pend_.empty()) dfl_pend_pos_ = P;
             dfl_pend_.insert(dfl_pend_.end(), out.taps.begin(), out.taps.begin() + (size_t)(m + 1) * TW);
             const size_t cap = (size_t)m_.dflash_config()->window * TW;      // (only the last window can be seen)

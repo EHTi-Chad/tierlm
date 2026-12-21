@@ -236,6 +236,10 @@ public:
     // written by the next guess's graph (up to 16 a graph; more run at once in graphs of 16), so a check's kept tokens
     // cost no launch of their own.
     virtual int dfl_context(const float * taps, int n, int pos0) = 0;
+    // The first n rows of the last step's own taps (on the card) at positions pos0.. into the context ring, as
+    // dfl_context with the same rows would, without their trip to the host and back: copied on the card now, written
+    // by the next guess's graph. Must come before the next step (which writes its own taps there).
+    virtual int dfl_take_taps(int n, int pos0) = 0;
     virtual int dfl_forget(int from) = 0;        // ring rows at positions >= from are no longer seen
     // A guess: the block from anchor at position pos (block - 1 guesses). uniforms: one a guess (sampled walk at
     // temperature 1) or null (greedy). out: toks / sure [block - 1]; cand / q [block - 1][sel_k] the candidates and

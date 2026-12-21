@@ -52,6 +52,10 @@
     int (*tlm_dfl_forget_)(void*, int) = nullptr;
     int (*tlm_dfl_guess_)(void*, int32_t, int, const float*, int32_t*, float*, int32_t*, float*) = nullptr;
     int (*tlm_dfl_last_)(void*, float*, float*) = nullptr;
+    int (*tlm_dfl_take_)(void*, int, int) = nullptr;
+    bool tlm_taps_keep_ = false;                 // the next step's taps stay on the card for the drafter (not copied out)
+    int tlm_taps_n_ = 0, tlm_taps_pos_ = -1;     // the last step's taps on the card: rows, first position
+    long tlm_dfl_card_ = 0;                      // (TIERLM_Q4X_DFLASH_CHECK) context updates taken from the card's taps
     long tlm_dfl_walks_ = 0, tlm_dfl_walk_same_ = 0;   // (TIERLM_Q4X_DFLASH_CHECK) walks the host's walk agreed with
     // (TIERLM_ENGINE=2, TIERLM_Q4X_PREFILL=1) prompts of 17+ tokens read at once by the engine (engine_window takes them)
     int (*tlm_prefill_)(void*, int, int, const float*, const float*, int, float*, float*, float*, float*) = nullptr;
