@@ -89,3 +89,29 @@ unprofiled step: compare the total with a run without TIERLM_Q4X_PROF.
 - 10: greedy pick fused into the head's products (argmax per row from the epilogue, no full-row select).
 - 6: shared expert on a high-priority side stream: low value here (it already rides as the 9th slot of the expert
   kernels); QSA side branches only.
+
+## Dec 21: first 5090 tables, and the launch-count work
+
+Tier P plain step 5.90 ms: mixers 1.50 (81 x 3 launches), DeltaNet in/core/out 0.63/0.31/0.30, attention 0.24/0.20/0.10,
+router+top-k 0.58, experts 1.11, shared expert 0.41, head 0.32, D2H 0.06. 8-token check 11.4 ms (mixers 2.7, router
+2.0, experts 2.5). Most stages are 3-10x over their byte floor: the step is bound by launches and latency.
+
+On this branch since (each with an off switch; host emulator proof in the commit):
+- Token embedding read on the card from the ids (TIERLM_Q4X_EMBD_CARD=0: host rows).
+- The commit after a check or accept() runs as its own graph on the side stream, the next main-model graph waits for
+  it on the card, nothing waits on the host; engine_settle() before anything outside the engine touches the state.
+  (TIERLM_Q4X_COMMIT_ALL0=1: the old in-graph per-layer commits.)
+- The shared expert of another type (Q8_0 after bf16_q8, routed NVFP4) rides as the 9th slot of the routed experts'
+  two launches (k_exp_*_mx / *_t_mx) instead of 4 launches of its own (TIERLM_Q4X_SHARED_MX=0: as before). Not
+  bit-identical to the separate path (the gate's sigmoid applied after the down product instead of folded before its
+  8-bit rounding): top-8 logprobs within 9e-3 on the tiny model, same tokens.
+- The mixer as one persistent launch (k_hc_fused: norm, down/inject, mix as a queue of items with counters;
+  TIERLM_Q4X_HC_FUSED=0: three launches). Bit-identical.
+- The DeltaNet middle as one persistent launch (k_gdn_mid: in-product with convolution, recurrence and gated norm,
+  convolution advance, out-product; TIERLM_Q4X_GDN_MID=0: 3-4 launches). Bit-identical.
+- Decode graph of the tiny 8-layer model: 159 nodes -> 75. Estimated for Qwen4-35B-A3B: ~560 launches a step -> ~240.
+- MTP on NVIDIA's NVFP4 file: bf16_q8 now also converts blk.N.nextn.{eh_proj,hc_head_down,hc_head_up}; and an MTP
+  block the step can't read now stays on ggml's graph instead of turning the whole engine off.
+
+Run on the 5090 (same commands as above); compare TIERLM_Q4X_HC_FUSED=0 / TIERLM_Q4X_GDN_MID=0 / TIERLM_Q4X_SHARED_MX=0
+one at a time to see each one's share.

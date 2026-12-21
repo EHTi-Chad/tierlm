@@ -257,6 +257,14 @@ void q4x_free(void* p) {
 #endif
 }
 
+// (TIERLM_ENGINE=2) the new engine's queued state commit finished on the host: called before anything outside the
+// engine reads or writes the DeltaNet / n-gram state (ggml's graphs, saves, resets); a no-op otherwise
+void engine_settle() {
+#if defined(TIERLM_Q4X_ENGINE)
+    if (q4x_box && q4x_box->e) q4x_box->e->settle();
+#endif
+}
+
 std::vector<std::string> new_engine_families() {
 #if defined(TIERLM_Q4X_ENGINE)
     return {"qwen4exp"};
@@ -527,6 +535,18 @@ bool Model::engine_make() {
             if (q4x_mtp.on && !emu)
                 for (const ggml_tensor* t : {y->eh_proj, y->wq, y->wo, y->down_x, y->k_cache, y->hc_head_up})
                     if (!on_card(t)) q4x_mtp.on = false;
+            // (block types where the step needs them; otherwise the block stays on ggml's graph and the engine still runs
+            // the model: NVIDIA's NVFP4 file keeps nextn.* in BF16 unless bf16_q8 turns them into Q8_0)
+            auto blk_t = [](const ggml_tensor* t) {
+                if (!t) return true;
+                for (int k : {2, 3, 6, 7, 8, 10, 11, 12, 13, 14, 20, 23, 39, 40}) if ((int)t->type == k) return true;
+                return false;
+            };
+            for (const ggml_tensor* t : {y->eh_proj, y->hc_a_up, y->hc_f_up, y->hc_head_up, y->wo, y->down_s})
+                if (q4x_mtp.on && !blk_t(t)) {
+                    std::fprintf(stderr, "engine: the MTP block stays on ggml's graph (%s is %s)\n", ggml_get_name(t), ggml_type_name(t->type));
+                    q4x_mtp.on = false;
+                }
             ctx = std::min(ctx, (int)y->k_cache->ne[2]);
         }
         // the DFlash drafter (TIERLM_Q4X_DFLASH=0: it stays on its ggml graphs): its weights as dflash_runtime leaves
@@ -734,6 +754,7 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
 bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int n_logits, bool want_hidden, EvalOut& res) {
     if (!engine_make() || !tlm_window_) return false;
     const Hparams& hp = hp_;
+    if (pos == 0) engine_settle();                                // (a queued commit lands before the states are zeroed)
     if (pos == 0)                                                 // a conversation's start: its running states from zero
         for (const Layer& y : layers_)                            // (ggml's graph starts them so; the engine reads them)
             for (ggml_tensor* t : {y.conv_states.empty() ? nullptr : y.conv_states[0], y.ssm_states.empty() ? nullptr : y.ssm_states[0],

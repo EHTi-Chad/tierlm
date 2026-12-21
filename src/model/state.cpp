@@ -185,6 +185,7 @@ int32_t Model::add_image(uint64_t key, std::vector<float> words, int rows, int c
 int Model::cells_end() const { return hi_; }
 
 void Model::clear_state(int s) {
+    engine_settle();                                              // (the new engine's queued commit first)
     std::vector<uint8_t> zeros;
     for (Layer& L : layers_)
         for (ggml_tensor* t : {L.recurrent ? L.conv_states[s] : nullptr, L.recurrent ? L.ssm_states[s] : nullptr,
@@ -337,6 +338,7 @@ void Model::seq_truncate(int s, int n) {
 }
 
 void Model::reset() {
+    engine_settle();                                              // (the new engine's queued commit first)
     release_pending();
     std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());
     n_past_ = 0;
@@ -346,6 +348,7 @@ void Model::reset() {
 }
 
 void Model::checkpoint() {
+    engine_settle();                                              // (the new engine's queued commit first)
     if (!hp_.hybrid) return;
     release_pending();
     std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());
@@ -381,6 +384,7 @@ void Model::checkpoint() {
 }
 
 void Model::truncate(int n) {
+    engine_settle();                                              // (the new engine's queued commit first)
     release_pending();
     if (n >= n_past_) return;
     // DeepSeek V4: its rings keep d4_slack positions more than they need, so going back that far is just forgetting;
@@ -424,6 +428,7 @@ static std::vector<std::pair<int, int>> runs_of(const std::vector<int>& cells) {
 }
 
 Model::Snapshot Model::save() const {
+    engine_settle();                                              // (the new engine's queued commit first)
     std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());
     Snapshot s;
     s.n_past = n_past_;
@@ -466,6 +471,7 @@ Model::Snapshot Model::save() const {
 }
 
 void Model::restore(const Snapshot& s) {
+    engine_settle();                                              // (the new engine's queued commit first)
     release_pending();
     ckpts_.clear();
     std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());
@@ -532,6 +538,7 @@ bool Model::draft_ok() const {
 }
 
 bool Model::draft_mark() {
+    engine_settle();                                              // (the new engine's queued commit first)
     std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());
     if (!draft_ok()) return false;
     if (draft_keep_.empty() && (hp_.hybrid || hp_.ink)) {          // the copies, made once, beside the originals
@@ -580,6 +587,7 @@ bool Model::draft_mark() {
 }
 
 void Model::draft_rewind() {
+    engine_settle();                                              // (the new engine's queued commit first)
     std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());
     if (draft_pos_ < 0) return;
     release_pending();

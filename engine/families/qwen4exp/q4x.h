@@ -266,6 +266,11 @@ public:
     // check G: (kind, width, nodes, hash) of every graph recorded so far, in recording order
     struct GraphLine { std::string kind; int width; int nodes; uint64_t hash; };
     virtual std::vector<GraphLine> graph_lines() const = 0;
+
+    // ---- standalone: the conversation state's commit after a check or accept() runs on a side stream, ordered before
+    // the engine's next step on the card; settle() waits for it on the host (call before anything else reads or writes
+    // the DeltaNet / n-gram state: another graph, a save, a reset) ----
+    virtual int settle() = 0;
 };
 
 // "graph: decode tokens 1 nodes 312 hash 0123456789abcdef" (CHECK_LINES.md, G)
