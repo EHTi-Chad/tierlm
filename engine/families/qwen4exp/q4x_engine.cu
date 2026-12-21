@@ -1182,6 +1182,7 @@ public:
 #if !defined(TLM_HOST_EMU)
     cudaGraphExec_t dgraphs[2][WMAX + 1] = {}, dcgraphs[2][WMAX + 1] = {};   // [pend_dev]
     cudaGraphExec_t dagraphs[WMAX + 1] = {};                                  // dfl_take_taps' updates
+    cudaGraphExec_t dpgraphs[3][WMAX + 1] = {};                               // (TIERLM_Q4X_DFL_PROF=3's parts)
 #endif
     bool have_line(const char * kind, int w) const { for (const GraphLine & g : glines) if (g.kind == kind && g.width == w) return true; return false; }
     // TIERLM_Q4X_DFL_PROF=1: each guess timed in parts (GPU events; the emulator: the host clock), graphs off for
@@ -1190,7 +1191,9 @@ public:
     // walk), copy to host; and the whole call's wall time. Off: nothing recorded, the guess's graph as before.
     // TIERLM_Q4X_DFL_PROF=2: the guess as it runs (its graph), timed whole: GPU ms between events around it, and the call's
     // wall ms (mode 1 runs without graphs, so on Windows each of its ~85 launches adds the driver's launch time to the parts)
-    const int dprof_mode = [] { const char * e = std::getenv("TIERLM_Q4X_DFL_PROF"); return e && (e[0] == '1' || e[0] == '2') ? e[0] - '0' : 0; }();
+    // TIERLM_Q4X_DFL_PROF=3: the guess as three captured graphs (context rows, forward, selector) with GPU events between:
+    // each part's time without mode 1's launch gaps (a graph launch between parts adds a few microseconds)
+    const int dprof_mode = [] { const char * e = std::getenv("TIERLM_Q4X_DFL_PROF"); return e && e[0] >= '1' && e[0] <= '3' ? e[0] - '0' : 0; }();
     const bool dprof = dprof_mode == 1;
     double dprof_whole = 0;
     bool dprof_live = false;
@@ -1208,7 +1211,7 @@ public:
     }
 #endif
     void dprof_add(int rows, double wall) {
-        for (int i = 1; i < 6 && dprof_mode == 1; ++i) {
+        for (int i = 1; i < 6 && (dprof_mode == 1 || dprof_mode == 3); ++i) {
 #if defined(TLM_HOST_EMU)
             dprof_ms[i] += std::chrono::duration<double, std::milli>(dprof_t[i] - dprof_t[i - 1]).count();
 #else
@@ -1306,6 +1309,12 @@ public:
     // The block (DflIn::ids at DflIn::sb's positions; dfl_emb_rows: bemb's rows) through the layers; then the head over
     // the mask places, their top candidates, the selector's projection and walk, and the results to h_dout
     bool dfl_block_part() {
+        if (!dfl_forward_part()) return false;
+        if (dfl_emb_rows) return err.empty();
+        return dfl_select_part();
+    }
+    // the block through the layers to the final norm (bx, bxq)
+    bool dfl_forward_part() {
         const ProdT pt(prod_t, dfl_tier_t);
         const Drafter & d = m.dfl;
         const int B = d.block, S1 = B - 1, K = d.sel_k, KD = d.n_kv * d.head_dim, QD = d.n_head * d.head_dim;
@@ -1362,8 +1371,14 @@ public:
         }
         if (!dfl_fuse) dfl_norm_go(bhid, bres, dfl_norm, bx, bxq, B, sb);
         dprof_mark(3);
-        if (dfl_emb_rows) return err.empty();
-        // the mask places (columns 1..): the target's head (or its shortlist rows), the best K each
+        return err.empty();
+    }
+    // the mask places (columns 1..): the target's head (or its shortlist rows), the best K each; the selector's
+    // projection and walk; the results to h_dout
+    bool dfl_select_part() {
+        const ProdT pt(prod_t, dfl_tier_t);
+        const Drafter & d = m.dfl;
+        const int S1 = d.block - 1, K = d.sel_k;
         cur = &d_din->ss;
         const A8g * hx = bxq + E / 32;
         DflTopP tp;
@@ -1509,6 +1524,20 @@ public:
         dprof_live = dprof;
 #if !defined(TLM_HOST_EMU)
         if (dprof_mode == 2) { dprof_live = true; dprof_mark(0); dprof_live = false; }
+#endif
+#if !defined(TLM_HOST_EMU)
+        if (dprof_mode == 3) {                       // (the parts as their own graphs, events between them)
+            dprof_live = true; dprof_mark(0); dprof_live = false;
+            if (!run_rec(&dpgraphs[pend_dev && w > 0 ? 1 : 0][w], pend_dev && w > 0 ? "dflash-p0-dev" : "dflash-p0", w, [&] {
+                    cur = &d_din->sb; copy(d_din, h_din, sizeof(DflIn), H2D);
+                    return w > 0 ? dfl_ctx_part(w) : err.empty(); })) { dprof_live = false; return 1; }
+            dprof_live = true; dprof_mark(1); dprof_mark(2); dprof_live = false;
+            if (!run_rec(&dpgraphs[2][0], "dflash-p1", 0, [&] { return dfl_forward_part(); })) { dprof_live = false; return 1; }
+            dprof_live = true; dprof_mark(3); dprof_live = false;
+            if (!run_rec(&dpgraphs[2][1], "dflash-p2", 0, [&] { return dfl_select_part(); })) { dprof_live = false; return 1; }
+            dprof_live = true; dprof_mark(4); dprof_mark(5);
+            dprof_live = false;
+        } else
 #endif
         if (!run_rec(slot, pend_dev && w > 0 ? "dflash-dev" : "dflash", w, [&] {
                 cur = &d_din->sb;
@@ -2337,6 +2366,7 @@ public:
         for (auto & gg : dgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & gg : dcgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & g : dagraphs) if (g) cudaGraphExecDestroy(g);
+        for (auto & gg : dpgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & ev : dprof_ev) if (ev) cudaEventDestroy(ev);
         for (auto & gg : kcgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & g : cugraphs) if (g) cudaGraphExecDestroy(g);
