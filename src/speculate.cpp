@@ -14,6 +14,37 @@ namespace tierlm {
 Speculator::Speculator(Model& m, int n_draft, float p_min) : m_(m), n_draft_(std::max(0, n_draft)), p_min_(p_min) {
     // TIERLM_SPEC_TRACE=file (developers): a line per check (appended; every speculator of the process writes there)
     if (const char* e = std::getenv("TIERLM_SPEC_TRACE"); e && *e) trace_ = std::fopen(e, "a");
+    if (const char* e = std::getenv("TIERLM_DRAFT_COST")) cost_mode_ = e[0] == '1';
+}
+
+// (set_cost_mode) a check of width w: its measured time once seen twice, else the line through every check timed
+// (else 0: nothing known yet, so no cut is made)
+double Speculator::cost_check_ms(int w) const {
+    if (w >= 1 && w <= 16 && cw_n_[w] >= 2.0) return cw_ms_[w];
+    if (cs_n_ < 4) return 0.0;
+    const double n = cs_n_, mw = cs_w_ / n, mt = cs_t_ / n, var = cs_ww_ / n - mw * mw, cov = cs_wt_ / n - mw * mt;
+    const double b = var > 0.25 ? std::max(0.0, cov / var) : mt / (mw + 4.0), a = std::max(0.0, mt - b * mw);
+    return a + b * w;
+}
+// a guess of this sureness, its chance of being kept given those before it were: as such guesses were kept lately
+// (two guesses' worth of the sureness itself to start)
+double Speculator::cost_keep_p(float sure) const {
+    const int b = std::min(19, std::max(0, (int)(sure * 20.0f)));
+    return (cal_kept_[b] + 2.0 * sure) / (cal_test_[b] + 2.0);
+}
+// the count of guesses (0..conf.size()) with the most expected tokens per millisecond
+int Speculator::cost_pick(const std::vector<float>& conf, double guess_ms) const {
+    const int n = (int)conf.size();
+    if (n == 0 || cost_check_ms(1) <= 0.0) return n;
+    int best = 0;
+    double rate = 1.0 / (guess_ms + cost_check_ms(1)), e = 1.0, chain = 1.0;
+    for (int i = 0; i < n; ++i) {
+        chain *= cost_keep_p(conf[(size_t)i]);
+        e += chain;
+        const double t = guess_ms + cost_check_ms(i + 2);
+        if (t > 0.0 && e / t > rate) { rate = e / t; best = i + 1; }
+    }
+    return best;
 }
 Speculator::~Speculator() { if (trace_) std::fclose(trace_); }
 
@@ -165,7 +196,11 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
     const int most = m_.has_dflash() ? std::min(adapt_most_, m_.dflash_config()->block - 1) : adapt_most_;
     const int n_many = std::max(n_draft_, std::min(most, m_.check_width() - 1));   // (never fewer than were set)
     const int n_few = n_draft_;
-    const int n_max = std::max(0, std::min(adapt && ad_n_ >= 8 ? n_many : n_draft_, room));
+    const bool cost = cost_mode_ && (m_.has_mtp() || m_.has_dflash()) && !draft_src_ && n_draft_ > 0;
+    bool guessed = false;                             // (set_cost_mode: this check's guessing is timed)
+    // (cost mode: a DFlash block's guesses all come at once, so all of them are offered to the cut; an MTP block's
+    //  count is the adaptive rule's, the cut then applies to the engine's chained guesses)
+    const int n_max = std::max(0, std::min((adapt && ad_n_ >= 8) || (cost && m_.has_dflash()) ? n_many : n_draft_, room));
     // What one more token must bring in to be worth its place in the check: the reply's speed times the token's cost.
     double theta = 0.5;
     if (adapt && ad_ms_ > 0 && ad_n_ >= 8) {
@@ -237,11 +272,12 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
             const auto dt0 = std::chrono::steady_clock::now();
             dfl_flush(n_threads);
             Model::DflashGuess gs = m_.dflash_guess(x, P, n_threads, dist_ != nullptr, rng_);
+            guessed = true;
             if (parts) part_draft += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - dt0).count();
             for (int i = 0; i < (int)gs.toks.size() && i < n_dfl; ++i) {
                 const float sure = gs.sure[i];
-                if (p_min_ > 0.0f && sure < p_min_) break;
-                if (adapt && i >= n_few && chance * trust * sure < bar * 0.5) break;   // (hopeless, as with a draft block)
+                if (!cost && p_min_ > 0.0f && sure < p_min_) break;
+                if (!cost && adapt && i >= n_few && chance * trust * sure < bar * 0.5) break;   // (hopeless, as with a draft block)
                 drafts.push_back(gs.toks[i]);
                 conf.push_back(sure);
                 chance *= trust * sure;
@@ -249,7 +285,12 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
                 if (dist_) qs.push_back(gs.q[i]);
                 if (stop(gs.toks[i])) break;
             }
-            cut_to_few(drafts, conf, qs, n_many, n_few, n_max, adapt, trust, bar, stop);
+            if (cost) {                                      // (the count with the most tokens per ms)
+                const int kk = cost_pick(conf, cg_n_ > 0 ? cg_ms_ : 0.0);
+                drafts.resize((size_t)kk); conf.resize((size_t)kk);
+                if (dist_) qs.resize((size_t)kk);
+                if (trace_) trace_q_.resize((size_t)kk);
+            } else cut_to_few(drafts, conf, qs, n_many, n_few, n_max, adapt, trust, bar, stop);
         }
     } else if (m_.has_mtp() && !self_used && mtp_rest_ > 0) {
         --mtp_rest_;                                  // (resting: a plain step)
@@ -272,8 +313,9 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
         std::vector<int32_t> ch_tok;
         std::vector<float> ch_p;
         const bool chained = !self_used && !dist_ && lim > 1 && m_.engine_mtp_chain(tok, h.data(), P, lim, ch_tok, ch_p);
+        guessed = lim > 0;
         for (int i = 0; i < lim; ++i) {
-            if (early_stop && adapt && ad_n_ >= 8 && n_max == n_many && n_many > n_few && i == n_few && chance * trust < bar) break;
+            if (!(cost && chained) && early_stop && adapt && ad_n_ >= 8 && n_max == n_many && n_many > n_few && i == n_few && chance * trust < bar) break;
             // (greedy guesses from the draft block: only its best token and how sure it is come back, see MtpOut)
             const bool pick_only = !self_used && !dist_;
             Model::MtpPick pk;
@@ -289,8 +331,8 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
             if (pick_only) {
                 d = pk.tok;
                 sure = pk.p;
-                if (p_min_ > 0.0f && sure < p_min_) break;
-                if (adapt && i >= n_few && chance * trust * sure < bar * 0.5) break;   // (hopeless: see below)
+                if (!(cost && chained) && p_min_ > 0.0f && sure < p_min_) break;
+                if (!(cost && chained) && adapt && i >= n_few && chance * trust * sure < bar * 0.5) break;   // (hopeless: see below)
             } else if (dist_) {                              // sampling: draw the guess from the draft block's probabilities
                 std::vector<int32_t> ctx(1, x);
                 ctx.insert(ctx.end(), drafts.begin(), drafts.end());
@@ -323,7 +365,12 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
             if (!chained) h.swap(hn);
         }
         if (marked) { m_.draft_rewind(); self_cut(m_, false); }      // back to x's place (the check writes it all again)
-        cut_to_few(drafts, conf, qs, n_many, n_few, n_max, adapt, trust, bar, stop);
+        if (cost && chained) {
+            const int kk = cost_pick(conf, cg_n_ > 0 ? cg_ms_ : 0.0);
+            drafts.resize((size_t)kk); conf.resize((size_t)kk);
+            if (dist_) qs.resize((size_t)kk);
+            if (trace_) trace_q_.resize((size_t)kk);
+        } else cut_to_few(drafts, conf, qs, n_many, n_few, n_max, adapt, trust, bar, stop);
     }
     // With the draft block's guesses, lookup only extends them: when lookup's guess starts with all of the draft
     // block's, two independent guessers agree and the longer guess is worth checking; when they differ, the draft block (usually the better
@@ -435,6 +482,29 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
     st_.check_s += std::chrono::duration<double>(t2 - t1).count();
     st_.catch_s += std::chrono::duration<double>(t3 - t2).count();
     st_.steps++; st_.drafted += k; st_.accepted += m;
+    if (cost) {                                       // (set_cost_mode) what this check tells: its width's time, the guessing's time, the keeps
+        const double cms = std::chrono::duration<double, std::milli>(t2 - t1).count(), gms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        const int w = std::min(16, k + 1);
+        const double keep = 0.95, keepl = 0.99;
+        cw_ms_[w] = cw_n_[w] < 1.0 ? cms : keep * cw_ms_[w] + (1.0 - keep) * cms; cw_n_[w] += 1.0;
+        cs_n_ = cs_n_ * keepl + 1; cs_w_ = cs_w_ * keepl + w; cs_t_ = cs_t_ * keepl + cms; cs_ww_ = cs_ww_ * keepl + (double)w * w; cs_wt_ = cs_wt_ * keepl + w * cms;
+        if (guessed) { cg_ms_ = cg_n_ == 0 ? gms : keep * cg_ms_ + (1.0 - keep) * gms; ++cg_n_; }
+        if (from_lookup == 0)
+            for (int i = 0; i < (int)conf.size() && i < k && i <= m; ++i) {
+                const int b = std::min(19, std::max(0, (int)(conf[(size_t)i] * 20.0f)));
+                cal_test_[b] = cal_test_[b] * 0.999 + 1.0; cal_kept_[b] = cal_kept_[b] * 0.999 + (i < m ? 1.0 : 0.0);
+            }
+        ++cost_hist_[w]; ++cost_checks_;
+        static const bool log = std::getenv("TIERLM_DRAFT_COST_LOG") != nullptr;   // (developers) every 256 checks
+        if (log && cost_checks_ % 256 == 0) {
+            std::fprintf(stderr, "draft cost: guessing %.3f ms; check ms by width:", cg_ms_);
+            for (int i = 1; i <= 16; ++i) if (cw_n_[i] > 0) std::fprintf(stderr, " %d:%.2f", i, cw_ms_[i]);
+            std::fprintf(stderr, "; widths picked:");
+            for (int i = 1; i <= 16; ++i) if (cost_hist_[i]) std::fprintf(stderr, " %d:%ld", i, cost_hist_[i]);
+            std::fprintf(stderr, "\n");
+            for (long& h : cost_hist_) h = 0;
+        }
+    }
     if (adapt_) {                                     // what this check tells (recent checks count most)
         const double ms = std::chrono::duration<double, std::milli>(t3 - t0).count(), check_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
         const double keep = 0.97, keepw = 0.99;
