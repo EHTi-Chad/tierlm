@@ -37,6 +37,8 @@
 #if defined(TLM_HIP) && !defined(TLM_HOST_EMU)
 #define cudaGraphInstantiateWithFlags hipGraphInstantiateWithFlags
 #define cudaEventCreate hipEventCreate
+#define cudaFuncSetAttribute hipFuncSetAttribute
+#define cudaFuncAttributeMaxDynamicSharedMemorySize hipFuncAttributeMaxDynamicSharedMemorySize
 #define cudaEventElapsedTime hipEventElapsedTime
 #endif
 #include <chrono>
@@ -63,7 +65,13 @@ static bool r_sync(rstream_t, std::string &) { return true; }
 #else
 typedef cudaStream_t rstream_t;
 enum CopyKind { H2D, D2H, D2D };
-static bool r_alloc(void ** p, size_t n) { if (cudaMalloc(p, n < 16 ? 16 : n) != cudaSuccess) { (void) cudaGetLastError(); return false; } return cudaMemset(*p, 0, n < 16 ? 16 : n) == cudaSuccess; }
+// (the zeroing runs on the legacy default stream, which the engine's non-blocking streams don't wait for: without the
+// synchronize, a copy queued on the engine's stream right after (the commit table, the drafter's ring positions, the RAM
+// experts' homes) could land first and be zeroed after it: the 5090's null-pointer read in k_gdn_commit_all, Dec 21)
+static bool r_alloc(void ** p, size_t n) {
+    if (cudaMalloc(p, n < 16 ? 16 : n) != cudaSuccess) { (void) cudaGetLastError(); return false; }
+    return cudaMemset(*p, 0, n < 16 ? 16 : n) == cudaSuccess && cudaDeviceSynchronize() == cudaSuccess;
+}
 static void r_free(void * p) { cudaFree(p); }
 static bool r_alloc_host(void ** p, size_t n) { if (cudaMallocHost(p, n < 16 ? 16 : n) != cudaSuccess) { (void) cudaGetLastError(); return false; } std::memset(*p, 0, n); return true; }
 static void r_free_host(void * p) { cudaFreeHost(p); }
@@ -398,8 +406,10 @@ public:
     // windows 2-16 bit-identical to one token at a time (57/57); T from 4, 20/57 (logits up to 1.8e-2 apart).
     // attention parts a token (TIERLM_Q4X_ATT_SPLIT=128: up to 128 parts of 64+ cells; default 32: the fixed 32 parts as before)
     int att_split = [] { const char * e = std::getenv("TIERLM_Q4X_ATT_SPLIT"); const int v = e ? std::atoi(e) : 32; return v < 1 ? 1 : v > 512 ? 512 : v; }();
+    bool q8s_on = !(std::getenv("TIERLM_Q4X_Q8S") && std::getenv("TIERLM_Q4X_Q8S")[0] == '0');
+    bool hc_down_on = !(std::getenv("TIERLM_Q4X_HC_DOWN") && std::getenv("TIERLM_Q4X_HC_DOWN")[0] == '0');   // (k_hc_down; 0: norm + product)
     unsigned * hcf_ctr = nullptr;       // the fused mixer's counters [5] (TIERLM_Q4X_HC_FUSED=1; default: three launches a mixer)
-    unsigned * gdn_ctr = nullptr;       // the fused DeltaNet middle's counters [5] (TIERLM_Q4X_GDN_MID=0: 3-4 launches)
+    unsigned * gdn_ctr = nullptr;       // the fused DeltaNet middle's counters [5] (TIERLM_Q4X_GDN_MID=1; default: 3-4 launches)
     bool shared_mx = !(std::getenv("TIERLM_Q4X_SHARED_MX") && std::getenv("TIERLM_Q4X_SHARED_MX")[0] == '0');
     int tier_t_min = std::getenv("TIERLM_Q4X_TIER_T") ? std::atoi(std::getenv("TIERLM_Q4X_TIER_T")) : 99;
     // the DFlash drafter's products on tier T (int8 tiles) at every width, so its context rows come out the same however
@@ -463,6 +473,17 @@ public:
             int blocks = ((tt ? wepi_tiles(p) : wepi_items(p)) + 3) / 4;
             if (blocks > 4 * sms) blocks = 4 * sms;
             if (blocks < 1) blocks = 1;
+            // Q8_0 whole rows: the staged kernel (q4x_hcfused.cuh k_wgemv_q8s; TIERLM_Q4X_Q8S=0 off), bit-identical
+            if (q8s_on && !tt && t == T_Q8_0 && p.parts == 1 && p.k % 256 == 0 && p.k / 32 * 34 <= kQ8sMaxRow) {
+                bool al = true;
+                for (int i = 0; i < p.nseg; ++i) al = al && ((uintptr_t) p.s[i].w % 16 == 0) && (p.s[i].row_bytes % 16 == 0);
+                if (al) {
+                    const size_t sm = (size_t) 4 * ((p.k / 32 * 34 + 15) / 16 * 16);
+                    go("k_wgemv_q8s", k_wgemv_q8s, dim3(blocks), dim3(128), sm, p);
+                    list.swap(rest);
+                    continue;
+                }
+            }
             switch (t) {
 #define X(T) case T: if (tt) go("k_wgemv_epi_t<" #T ">", k_wgemv_epi_t<T>, dim3(blocks), dim3(128), wgemv_smem(T), p); \
                      else go("k_wgemv_epi<" #T ">", k_wgemv_epi<T>, dim3(blocks), dim3(128), wgemv_smem(T), p); break;
@@ -498,8 +519,20 @@ public:
         }
         const bool fuse = hcf_ctr != nullptr && mx.up.type == T_Q8_0 && l[0].w.type == T_Q8_0 && (l.size() < 2 || l[1].w.type == T_Q8_0) &&
                           rank <= kRankMax && rank % 32 == 0;
-        if (!fuse) go("k_hc_norm", k_hc_norm, dim3(HC, W), dim3(256), 0, na);
-        if (!fuse && !products(l, xq, HC * E / 32, HC * E, W, what, ks)) return false;
+        // norm folded into the down/inject product (k_hc_down, q4x_hcfused.cuh): one launch instead of two, bit-identical
+        const bool down1 = !fuse && hc_down_on && ks == HC && l[0].w.type == T_Q8_0 && (l.size() < 2 || l[1].w.type == T_Q8_0);
+        if (down1) {
+            WgemvEpiArgs pb;
+            std::memset(&pb, 0, sizeof pb);
+            pb.k = HC * E; pb.parts = ks; pb.x = xq; pb.x_stride = HC * E / 32; pb.n_dev = &cur->n;
+            pb.X = X; pb.X_stride = (int64_t) HC * E; pb.E = E; pb.HC = HC; pb.inj = injf; pb.inj_stride = HC;
+            int rows = 0;
+            for (auto & e : l) { pb.s[pb.nseg++] = e.s; rows += e.s.rows; }
+            go("k_hc_down<Q8_0>", k_hc_down<T_Q8_0>, dim3((unsigned) ((rows + 7) / 8), (unsigned) HC), dim3(256), hc_down_smem(W, E), na, pb);
+        } else if (!fuse) {
+            go("k_hc_norm", k_hc_norm, dim3(HC, W), dim3(256), 0, na);
+            if (!products(l, xq, HC * E / 32, HC * E, W, what, ks)) return false;
+        }
         HcMixArgs mp;
         std::memset(&mp, 0, sizeof mp);
         mp.up = (const uint8_t *) mx.up.data; mp.up_row_bytes = (int64_t) mx.up.nb1; mp.up_scale = 1.0f;
@@ -1976,6 +2009,10 @@ public:
         // the grids' block counts follow the card's SMs / CUs (CUDA and HIP alike)
         if (cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, o.device) != cudaSuccess || sms < 1) { (void) cudaGetLastError(); sms = 8; }
         if (!tlm_check_wave(o.device)) return fail("the card's wave size isn't the build's (32)");
+        // k_hc_down keeps a window's 8-bit copy in shared memory: 48 KB at 16 tokens, past the default with its scratch
+        if (cudaFuncSetAttribute((const void *) k_hc_down<T_Q8_0>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) hc_down_smem(WMAX, E) + 1024) != cudaSuccess) {
+            (void) cudaGetLastError(); hc_down_on = false;
+        }
 #endif
         // the arena: sizes first, then pointers
         const size_t need = layout(nullptr);
@@ -2202,7 +2239,8 @@ public:
         TAKE(rcnt, int, 1); TAKE(ecnt, int, E / 32 > 0 ? E / 32 : 1); TAKE(eplan, int, router_plan_ints(m.n_expert_used));
         if (std::getenv("TIERLM_Q4X_HC_FUSED") && std::getenv("TIERLM_Q4X_HC_FUSED")[0] == '1') TAKE(hcf_ctr, unsigned, 8);   // (off by default:
         // measured 0.2 ms slower than the three launches on the 5090, Dec 21)
-        if (!(std::getenv("TIERLM_Q4X_GDN_MID") && std::getenv("TIERLM_Q4X_GDN_MID")[0] == '0')) TAKE(gdn_ctr, unsigned, 8);
+        if (std::getenv("TIERLM_Q4X_GDN_MID") && std::getenv("TIERLM_Q4X_GDN_MID")[0] == '1') TAKE(gdn_ctr, unsigned, 8);   // (off by default:
+        // neutral on the 5090, and its in-product doesn't use the staged Q8_0 rows of k_wgemv_q8s)
         TAKE(yd, float, Wn * (m.n_expert_used + 1) * E); TAKE(yex, float, Wn * E); TAKE(shq, A8g, Wn * (m.n_ff_shexp > 0 ? m.n_ff_shexp : 32) / 32);
 #undef TAKE
         return off;
