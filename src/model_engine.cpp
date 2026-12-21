@@ -551,7 +551,11 @@ bool Model::engine_make() {
             if (tok_embd_ && (emu || on_card(tok_embd_))) d.embd = q4t(tok_embd_);   // (else the guess's two rows from the host)
             d.on = true;
             for (const ggml_tensor* t : card) if (!t || (!emu && !on_card(t))) d.on = false;
-            if (const char* dv = std::getenv("TIERLM_Q4X_DRAFT_VOCAB"); d.on && dv && std::atoi(dv) > 0) d.draft_vocab = std::min(std::atoi(dv), hp.n_vocab);
+            // the drafter's head over a draft vocabulary of 32K rows by default (the lowest ids, then the conversation's
+            // tokens): RTX 5090, Qwen4 NVFP4 (Dec 21): 1.23 ms a guess against 1.42 with the whole 248K head, 398/812
+            // guesses kept against 396/826. TIERLM_Q4X_DRAFT_VOCAB=N: N rows; 0: the whole vocabulary.
+            if (const char* dv = std::getenv("TIERLM_Q4X_DRAFT_VOCAB"); d.on && (dv ? std::atoi(dv) : 32768) > 0)
+                d.draft_vocab = (dv ? std::atoi(dv) : 32768) < hp.n_vocab ? (dv ? std::atoi(dv) : 32768) : 0;   // (not smaller: the whole head)
             if (!d.on) std::fprintf(stderr, "engine: the DFlash drafter stays on its ggml graphs (its weights aren't all on the card)\n");
         }
     }
