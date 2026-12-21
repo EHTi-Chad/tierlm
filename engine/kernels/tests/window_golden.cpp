@@ -1,7 +1,8 @@
 // Bit-identity guard for the window kernels (wave 8, window speed): every token width 1..16 through the tier-P window
 // products and what uses their per-lane body (wgemv_epi with every epilogue, split-K parts, the convolution; the grouped
-// experts, mixed-type experts; router; dense FFN gate/up; the stream mixer), the DeltaNet window step and its commit, and
-// decode attention, in host emulation on fixed inputs. Prints an FNV-1a hash of each output (whole buffers, so columns
+// experts, mixed-type experts; router; dense FFN gate/up; the stream mixer), the DeltaNet window step and its commit,
+// decode attention and the QSA block scoring / selection, in host emulation on fixed inputs. Prints an FNV-1a hash of
+// each output (whole buffers, so columns
 // past n must stay untouched too). Build it against the headers before and after a change; the listings must be equal
 // line for line (Makefile: window-golden with GOLDEN_OLD = a tree of the old engine/).
 //
@@ -287,6 +288,32 @@ static void w_attn() {
     }
 }
 
+// ---- QSA block scoring and the top-`top` selection (sparse attention past the budget), with tied scores ----
+static void w_qsa(int top) {
+    const int QH = 4, D = 128, R = 4, cells = 1800;
+    const int nbmax = (cells + kWinMax) / R + 1;
+    std::vector<uint16_t> kc((size_t) (cells + kWinMax) * D);
+    {
+        const auto kr = randv(kc.size(), 101, 0.5f);
+        for (size_t i = 0; i < kc.size(); ++i) kc[i] = f2h_bits(kr[i]);
+        for (int b = 5; b < nbmax; b += 5)               // every 5th block's key equal to block 1's: tied scores
+            std::memcpy(&kc[(size_t) (b * R + R - 1) * D], &kc[(size_t) (1 * R + R - 1) * D], (size_t) D * 2);
+    }
+    const auto iq = randv((size_t) kWinMax * QH * D, 102);
+    std::vector<int> pos(kWinMax);
+    for (int c = 0; c < kWinMax; ++c) pos[c] = cells - 7 + c;
+    for (int n = 1; n <= kWinMax; ++n) {
+        std::vector<float> score((size_t) kWinMax * nbmax, -7.0f);
+        std::vector<int> sel((size_t) kWinMax * top, -1), info((size_t) kWinMax * 2, -1);
+        QsaArgs q{kc.data(), iq.data(), QH * D, score.data(), nbmax, sel.data(), top, info.data(), QH, D, R, top, pos.data(), &n};
+        tlm_emu::launch(tlm_emu::dim(3), tlm_emu::dim(256), qsa_score_smem(QH, D), [&] { k_qsa_score(q); });
+        tlm_emu::launch(tlm_emu::dim(kWinMax), tlm_emu::dim(1024), 0, [&] { k_qsa_select(q); });
+        char m[16];
+        std::snprintf(m, sizeof m, "top %d", top);
+        out("qsa", "", m, n, hv(info, hv(sel, hv(score))));
+    }
+}
+
 int main(int argc, char ** argv) {
     const std::string dir = argc > 1 ? argv[1] : "fixtures";
     const bool quick = argc > 2 && std::string(argv[2]) == "--quick";
@@ -307,5 +334,7 @@ int main(int argc, char ** argv) {
     w_gdn(1);
     w_attn<256, KV_F16>();
     w_attn<128, KV_Q8_0>();
+    w_qsa(64);
+    w_qsa(300);
     return 0;
 }
