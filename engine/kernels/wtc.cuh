@@ -191,6 +191,19 @@ __global__ void TLM_LB1(128) k_wq8_tc(const WgemvEpiArgs p) {
 constexpr int kTc2Ch = 512, kTc2Blocks = kTc2Ch / 32, kTc2RowBytes = kTc2Blocks * 34, kTc2Stages = 4;
 constexpr int kTc2StageBytes = 16 * kTc2RowBytes;
 static inline size_t wtc2_smem() { return (size_t) kTc2Stages * kTc2StageBytes; }
+// The D2 build (TIERLM_Q4X_DENSE2=1): the same sums in the same order, bit for bit; what changes is when things load, after
+// Basalt's dense kernel (rebuild/plan/BASALT_METHODS.md 2a):
+//   - 8 stages, one block an SM: 7 chunks (61 KB) requested before the dependent-launch wait, a whole tile of 3,584 numbers
+//     (two tiles of 2,048), where 4 stages held 26 KB: a matrix with fewer tiles than SMs (DeltaNet out: 128) used to
+//     stream its last 5 of 8 chunks one round trip at a time;
+//   - the next kernel is let in once the block has requested its last chunk, not when the grid has ended;
+//   - the activations of a chunk are read before the wait for its weights;
+//   - a staged row takes 560 bytes, not 544 (an odd number of 16-byte units), so the eight rows a tile load touches lie on
+//     different shared-memory banks; odd blocks (4-byte aligned) load in whole words.
+template <bool D2> struct Tc2G {
+    static constexpr int ST = D2 ? 8 : kTc2Stages, RP = D2 ? kTc2RowBytes + 16 : kTc2RowBytes, SB = 16 * RP;
+};
+static inline size_t wtc2_d2_smem() { return (size_t) Tc2G<true>::ST * Tc2G<true>::SB; }    // (71,680 bytes: the launch opts in)
 static inline bool wtc2_ok(int t, const WgemvEpiArgs & p) {
     if (t != T_Q8_0 || p.nseg < 1 || p.parts < 1 || p.k % p.parts != 0 || (p.k / p.parts) % kTc2Ch != 0) return false;
     for (int i = 0; i < p.nseg; ++i)
@@ -214,11 +227,15 @@ static inline int wtc2_blocks(const WgemvEpiArgs & p, int sms) {
     const int items = wepi_tiles(p) * ks, cap = 2 * (sms > 0 ? sms : 1);
     return items < 1 ? 1 : items < cap ? items : cap;
 }
+static inline int wtc2_d2_blocks(const WgemvEpiArgs & p, int sms) {
+    const int items = wepi_tiles(p), cap = sms > 0 ? sms : 1;
+    return items < 1 ? 1 : items < cap ? items : cap;
+}
 
 // d += A (16 x 32 int8, rows g / g + 8, k 4c.. and 16 + 4c..) x B (32 x 8, column g): mma.sync m16n8k32 s8
 static __device__ __forceinline__ void tc2_mma(int (&d)[4], const uint32_t (&a)[4], const uint32_t (&b)[2]) {
 #if defined(TLM_HOST_EMU)
-    static uint32_t sa[32][32][4], sb[32][32][2];          // [warp][lane]
+    static TLM_EMU_TLS uint32_t sa[32][32][4], sb[32][32][2];   // [warp][lane]
     const int lane = tlm_lane(), w = (int) threadIdx.x / 32;
     for (int i = 0; i < 4; ++i) sa[w][lane][i] = a[i];
     sb[w][lane][0] = b[0]; sb[w][lane][1] = b[1];
@@ -243,8 +260,18 @@ static __device__ __forceinline__ void tc2_mma(int (&d)[4], const uint32_t (&a)[
     (void) d; (void) a; (void) b;
 #endif
 }
+// d = A x B: the same tile product from a zero accumulator (the hardware's zero register, no moves in the loop)
+static __device__ __forceinline__ void tc2_mma0(int (&d)[4], const uint32_t (&a)[4], const uint32_t (&b)[2]) {
+#if !defined(TLM_HOST_EMU) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    asm("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};"
+        : "=r"(d[0]), "=r"(d[1]), "=r"(d[2]), "=r"(d[3]) : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b[0]), "r"(b[1]), "r"(0));
+#else
+    d[0] = d[1] = d[2] = d[3] = 0;
+    tc2_mma(d, a, b);
+#endif
+}
 // item `it` of a launch with ks slices: tile item it / ks, slice it % ks (chunks [slice cpi, (slice + 1) cpi) of its part)
-static __device__ __forceinline__ void wtc2_issue(const WgemvEpiArgs & p, uint8_t * st, int it, int jj, int nch, int ks) {
+static __device__ __forceinline__ void wtc2_issue(const WgemvEpiArgs & p, uint8_t * st, int it, int jj, int nch, int ks, int rp = kTc2RowBytes) {
     int si, tile, part;
     wtc_item(p, it / ks, si, tile, part);
     const int j = (it % ks) * (nch / ks) + jj;
@@ -253,28 +280,30 @@ static __device__ __forceinline__ void wtc2_issue(const WgemvEpiArgs & p, uint8_
     for (int i = (int) threadIdx.x; i < 16 * (kTc2RowBytes / 16); i += (int) blockDim.x) {
         const int r = i / (kTc2RowBytes / 16), piece = i % (kTc2RowBytes / 16);
         const int row = 16 * tile + r < s.rows ? 16 * tile + r : s.rows - 1;
-        tlm_cp_async16(st + r * kTc2RowBytes + 16 * piece, s.w + (int64_t) row * s.row_bytes + off + 16 * piece);
+        tlm_cp_async16(st + r * rp + 16 * piece, s.w + (int64_t) row * s.row_bytes + off + 16 * piece);
     }
 }
 
-template <int T>
+template <int T, bool D2 = false>
 __global__ void TLM_LB1(256) k_wq8_tc2(const WgemvEpiArgs p) {
 #if defined(TLM_HOST_EMU) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800)
     static_assert(T == T_Q8_0, "k_wq8_tc2 reads Q8_0");
+    constexpr int ST = Tc2G<D2>::ST, RP = Tc2G<D2>::RP, SB = Tc2G<D2>::SB;
     TLM_DYN_SMEM(uint8_t, ring);
     TLM_SHARED float red[8][16][kWinMax];
     const int lane = tlm_lane(), wid = (int) threadIdx.x / TLM_WS, g = lane >> 2, c = lane & 3;
     TLM_SHARED int last;
-    const int ks = p.tc_ks > 1 && p.tc_ws ? p.tc_ks : 1;
+    const int ks = !D2 && p.tc_ks > 1 && p.tc_ws ? p.tc_ks : 1;
     const int items = wepi_tiles(p) * ks, G = (int) gridDim.x;
     const int nch = p.k / p.parts / kTc2Ch, cpi = nch / ks;          // chunks a part, chunks an item
     const int mine = (int) blockIdx.x < items ? (items - 1 - (int) blockIdx.x) / G + 1 : 0;
     const int Q = mine * cpi;
-    for (int q = 0; q < kTc2Stages - 1; ++q) {
-        if (q < Q) wtc2_issue(p, ring + (q % kTc2Stages) * kTc2StageBytes, (int) blockIdx.x + (q / cpi) * G, q % cpi, nch, ks);
+    for (int q = 0; q < ST - 1; ++q) {
+        if (q < Q) wtc2_issue(p, ring + (q % ST) * SB, (int) blockIdx.x + (q / cpi) * G, q % cpi, nch, ks, RP);
         tlm_cp_async_commit();
     }
     tlm_pdl_wait();
+    if (D2 && Q < ST) tlm_pdl_trigger();            // (everything this block reads is on its way)
     const int n = win_n(p.n_dev), nt = (n + 7) / 8;
     // the token columns this thread feeds into B (column g of n-tile t) and reads in C (columns 2c, 2c + 1 of tile t)
     const A8g * xb0 = p.x + (size_t) (g < n ? g : 0) * p.x_stride;
@@ -283,27 +312,63 @@ __global__ void TLM_LB1(256) k_wq8_tc2(const WgemvEpiArgs p) {
 #pragma unroll
     for (int t = 0; t < 2; ++t) acc[t][0] = acc[t][1] = acc[t][2] = acc[t][3] = 0.0f;
     for (int q = 0; q < Q; ++q) {
-        tlm_cp_async_wait<kTc2Stages - 2>();
-        __syncthreads();
-        {
-            const int qn = q + kTc2Stages - 1;
-            if (qn < Q) wtc2_issue(p, ring + (qn % kTc2Stages) * kTc2StageBytes, (int) blockIdx.x + (qn / cpi) * G, qn % cpi, nch, ks);
-            tlm_cp_async_commit();
-        }
         const int it = (int) blockIdx.x + (q / cpi) * G, ti = it / ks, sl = it % ks, jj = q % cpi;
         const int j = sl * cpi + jj;                                    // the chunk within the part
         const int part = ti % p.parts;
-        const uint8_t * st = ring + (q % kTc2Stages) * kTc2StageBytes;
+        uint32_t xw[2][2][2];                       // (D2) the chunk's activations, read while its weights land: [block][n-tile]
+        float xd[2][2][2];
+        if constexpr (D2) {
+#pragma unroll
+            for (int bi = 0; bi < 2; ++bi) {
+                const int u = (part * nch + j) * kTc2Blocks + 2 * wid + bi;
+#pragma unroll
+                for (int t = 0; t < 2; ++t) {
+                    xw[bi][t][0] = xw[bi][t][1] = 0u;
+                    xd[bi][t][0] = xd[bi][t][1] = 0.0f;
+                    if (t < nt) {
+                        const A8g & xa = (t == 0 ? xb0 : xb1)[u];
+                        const int c0 = 8 * t + 2 * c;
+                        xw[bi][t][0] = *(const uint32_t *) (xa.q + 4 * c); xw[bi][t][1] = *(const uint32_t *) (xa.q + 16 + 4 * c);
+                        if (c0 < n) xd[bi][t][0] = p.x[(size_t) c0 * p.x_stride + u].d;
+                        if (c0 + 1 < n) xd[bi][t][1] = p.x[(size_t) (c0 + 1) * p.x_stride + u].d;
+                    }
+                }
+            }
+        }
+        tlm_cp_async_wait<ST - 2>();
+        __syncthreads();
+        {
+            const int qn = q + ST - 1;
+            if (qn < Q) wtc2_issue(p, ring + (qn % ST) * SB, (int) blockIdx.x + (qn / cpi) * G, qn % cpi, nch, ks, RP);
+            tlm_cp_async_commit();
+            if (D2 && qn == Q - 1) tlm_pdl_trigger();
+        }
+        const uint8_t * st = ring + (q % ST) * SB;
 #pragma unroll
         for (int bi = 0; bi < 2; ++bi) {
             const int bb = 2 * wid + bi;
             const int u = (part * nch + j) * kTc2Blocks + bb;
-            const uint8_t * r0 = st + g * kTc2RowBytes + 34 * bb, * r1 = r0 + 8 * kTc2RowBytes;
-            const uint32_t a[4] = {ld32a2(r0 + 2 + 4 * c), ld32a2(r1 + 2 + 4 * c), ld32a2(r0 + 18 + 4 * c), ld32a2(r1 + 18 + 4 * c)};
+            const uint8_t * r0 = st + g * RP + 34 * bb, * r1 = r0 + 8 * RP;
+            uint32_t a[4];
+            if (D2 && bi == 1) {                    // (an odd block's codes start on a 4-byte boundary)
+                a[0] = *(const uint32_t *) (r0 + 2 + 4 * c); a[1] = *(const uint32_t *) (r1 + 2 + 4 * c);
+                a[2] = *(const uint32_t *) (r0 + 18 + 4 * c); a[3] = *(const uint32_t *) (r1 + 18 + 4 * c);
+            } else {
+                a[0] = ld32a2(r0 + 2 + 4 * c); a[1] = ld32a2(r1 + 2 + 4 * c); a[2] = ld32a2(r0 + 18 + 4 * c); a[3] = ld32a2(r1 + 18 + 4 * c);
+            }
             const float dw0 = h2f_d(ld16(r0)), dw1 = h2f_d(ld16(r1));
 #pragma unroll
             for (int t = 0; t < 2; ++t) {
-                if (t < nt) {
+                if constexpr (D2) {
+                    if (t < nt) {
+                        int d[4];
+                        tc2_mma0(d, a, xw[bi][t]);
+                        acc[t][0] = tlm_fma(dw0 * xd[bi][t][0], (float) d[0], acc[t][0]);
+                        acc[t][1] = tlm_fma(dw0 * xd[bi][t][1], (float) d[1], acc[t][1]);
+                        acc[t][2] = tlm_fma(dw1 * xd[bi][t][0], (float) d[2], acc[t][2]);
+                        acc[t][3] = tlm_fma(dw1 * xd[bi][t][1], (float) d[3], acc[t][3]);
+                    }
+                } else if (t < nt) {
                     const A8g & xa = (t == 0 ? xb0 : xb1)[u];
                     const uint32_t b[2] = {*(const uint32_t *) (xa.q + 4 * c), *(const uint32_t *) (xa.q + 16 + 4 * c)};
                     int d[4] = {0, 0, 0, 0};
@@ -365,7 +430,7 @@ __global__ void TLM_LB1(256) k_wq8_tc2(const WgemvEpiArgs p) {
         }
     }
     tlm_cp_async_wait<0>();
-    tlm_pdl_trigger();
+    if (!D2) tlm_pdl_trigger();
 #endif
 }
 
@@ -373,6 +438,11 @@ __global__ void TLM_LB1(256) k_wq8_tc2(const WgemvEpiArgs p) {
 static inline bool wtc_emu(const WgemvEpiArgs & p, int blocks) {
     if (!wtc_ok(T_Q8_0, p)) return false;
     ::tlm_emu::launch(::tlm_emu::dim(blocks), ::tlm_emu::dim(128), wtc_smem(), [&] { k_wq8_tc<T_Q8_0>(p); });
+    return true;
+}
+static inline bool wtc2_d2_emu(const WgemvEpiArgs & p, int blocks) {
+    if (!wtc2_ok(T_Q8_0, p)) return false;
+    ::tlm_emu::launch(::tlm_emu::dim(blocks), ::tlm_emu::dim(256), wtc2_d2_smem(), [&] { k_wq8_tc2<T_Q8_0, true>(p); });
     return true;
 }
 static inline bool wtc2_emu(const WgemvEpiArgs & p, int blocks) {

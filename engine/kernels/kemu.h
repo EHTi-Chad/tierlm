@@ -42,6 +42,16 @@ __asm__(".text\n.weak tlm_emu_swap\n.type tlm_emu_swap,@function\ntlm_emu_swap:\
         "popq %r15\npopq %r14\npopq %r13\npopq %r12\npopq %rbx\npopq %rbp\nret\n");
 #endif
 
+// TLM_EMU_MT (tests of kernels whose blocks wait for each other): blocks run on several OS threads at once
+// (launch_mt), each with its own block state; the kernels' shared memory is per thread and the atomics are real.
+#if defined(TLM_EMU_MT)
+#include <atomic>
+#include <thread>
+#define TLM_EMU_TLS thread_local
+#else
+#define TLM_EMU_TLS
+#endif
+
 namespace tlm_emu {
 
 struct D3 { unsigned x = 1, y = 1, z = 1; };
@@ -69,7 +79,8 @@ struct State {
 #endif
     std::function<void()> body;
 };
-inline State & S() { static State s; return s; }
+inline int & poison() { static int b = 0xcd; return b; }          // what a block finds in its dynamic shared memory
+inline State & S() { static TLM_EMU_TLS State s; return s; }
 
 constexpr size_t kStack = 128 * 1024;
 
@@ -177,10 +188,32 @@ inline void launch(D3 grid, D3 block, size_t dyn_smem, F && f) {
         for (unsigned y = 0; y < grid.y; ++y)
             for (unsigned x = 0; x < grid.x; ++x) {
                 s.bid.x = x; s.bid.y = y; s.bid.z = z;
-                std::memset(s.dsmem.data(), 0xcd, s.dsmem.size());    // garbage, as on the GPU
+                std::memset(s.dsmem.data(), poison(), s.dsmem.size());    // garbage, as on the GPU
                 run_block();
             }
 }
+#if defined(TLM_EMU_MT)
+// The same grid with `resident` blocks running at a time, handed out in order as slots free up (as on a card's SMs).
+template <class F>
+inline void launch_mt(D3 grid, D3 block, size_t dyn_smem, int resident, F && f) {
+    const unsigned nb = grid.x * grid.y * grid.z;
+    std::atomic<unsigned> next{0};
+    auto work = [&] {
+        State & s = S();
+        s.grid = grid; s.block = block; s.nthreads = (int) (block.x * block.y * block.z);
+        s.dsmem.resize(dyn_smem);
+        s.body = [&] { f(); };
+        for (unsigned b; (b = next.fetch_add(1)) < nb;) {
+            s.bid.x = b % grid.x; s.bid.y = b / grid.x % grid.y; s.bid.z = b / (grid.x * grid.y);
+            std::memset(s.dsmem.data(), poison(), s.dsmem.size());
+            run_block();
+        }
+    };
+    std::vector<std::thread> t;
+    for (int i = 0; i < resident; ++i) t.emplace_back(work);
+    for (auto & x : t) x.join();
+}
+#endif
 inline D3 dim(unsigned x, unsigned y = 1, unsigned z = 1) { D3 d; d.x = x; d.y = y; d.z = z; return d; }
 
 inline D3 tidx() { const State & s = S(); D3 d; d.x = (unsigned) s.cur % s.block.x; d.y = (unsigned) s.cur / s.block.x % s.block.y; d.z = (unsigned) s.cur / (s.block.x * s.block.y); return d; }
@@ -214,9 +247,15 @@ inline T shfl_idx(T v, int src) {             // src: absolute lane in the warp
 #define __launch_bounds__(...)
 #endif
 static inline void __syncthreads() { ::tlm_emu::block_sync(); }
+#if defined(TLM_EMU_MT)
+static inline void __threadfence() { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
+static inline int atomicAdd(int * p, int v) { return __atomic_fetch_add(p, v, __ATOMIC_SEQ_CST); }
+static inline unsigned atomicAdd(unsigned * p, unsigned v) { return __atomic_fetch_add(p, v, __ATOMIC_SEQ_CST); }
+#else
 static inline void __threadfence() {}
 static inline int atomicAdd(int * p, int v) { const int o = *p; *p = o + v; return o; }
 static inline unsigned atomicAdd(unsigned * p, unsigned v) { const unsigned o = *p; *p = o + v; return o; }
+#endif
 static inline float rsqrtf(float x) { return 1.0f / std::sqrt(x); }
 
 // gpu.h's lane functions, which it leaves out of host builds

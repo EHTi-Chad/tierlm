@@ -58,6 +58,7 @@ struct WgemvEpiArgs {
     // (wave 8) wtc.cuh v2's split-K: tc_ks slices of K a tile (1 or 0: none), their sums at tc_ws, tile tickets at
     // tc_tk (zero before and after). Zero (callers that clear the struct): no split.
     float * tc_ws; int * tc_tk; int tc_ks;
+    int early;                  // tier P: 1 lets the next kernel in right after this one's own wait (0: when it ends)
 };
 
 // The epilogue of row r, part `part`, run by every lane of the warp: lane c holds token c's sum v (c < n).
@@ -133,6 +134,7 @@ __global__ void __launch_bounds__(128) k_wgemv_epi(const WgemvEpiArgs p) {
     const Tabs t = tabs_setup<T>(smem);
     if (GridOf<T>::v >= 0) __syncthreads();
     tlm_pdl_wait();
+    if (p.early) tlm_pdl_trigger();
     const int n = win_n(p.n_dev);
     const int warps = (int) blockDim.x / TLM_WS, items = wepi_items(p);
     const int step = (int) gridDim.x * warps;

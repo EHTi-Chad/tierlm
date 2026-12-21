@@ -9,6 +9,7 @@
 #include "q4x_kernels.cuh"
 #include "q4x_dflash.cuh"
 #include "q4x_hcfused.cuh"
+#include "q4x_hcread.cuh"
 #include "../../kernels/wgemv_epi.cuh"
 #include "../../kernels/wtc.cuh"
 #include "../../kernels/wexp_tc.cuh"
@@ -419,6 +420,29 @@ public:
     // (k_hc_down: TIERLM_Q4X_HC_DOWN=1; off by default: every block of a copy re-rounds the whole window to 8 bits, work that
     // grows with the width: neutral at 1 token, 1.66 ms slower at 8 on the 5090, Dec 21)
     bool hc_down_on = std::getenv("TIERLM_Q4X_HC_DOWN") && std::getenv("TIERLM_Q4X_HC_DOWN")[0] == '1';
+    // TIERLM_Q4X_DENSE2=1 (off until timed on the card): the mixers as one launch (k_hc_read, q4x_hcread.cuh); the Q8_0
+    // products on their D2 build where TIERLM_Q4X_TC has them on the tensor cores (wtc.cuh, bit-identical to k_wq8_tc2),
+    // and tier P's letting the next kernel in at their start instead of their end. With TIERLM_Q4X_TC=0 the mixers and the
+    // products can be timed apart.
+    static bool dense2_env() {
+#if defined(TLM_HIP)
+        return false;                       // (NVIDIA's tile product)
+#else
+        static const bool on = std::getenv("TIERLM_Q4X_DENSE2") && std::getenv("TIERLM_Q4X_DENSE2")[0] == '1';
+        return on;
+#endif
+    }
+    bool dense2 = dense2_env();             // (build(): off on cards before sm_80 or when a launch can't have its shared memory)
+    float * hcr_part = nullptr, * hcr_ssq = nullptr;
+    unsigned * hcr_ctr = nullptr;           // two sets of k_hc_read's counters, taken in turn: a mixer may start while the one before ends
+    int hcr_turn = 0;
+    int * h_hcr_gave = nullptr;             // host memory: a wait inside a mixer passed its bound
+    // the stream's end, and whether every mixer in it got what it waited for
+    bool sync_step(std::string & e2) {
+        if (!r_sync(stream, e2)) return false;
+        if (h_hcr_gave && *(volatile int *) h_hcr_gave) { e2 = "a mixer's wait for its first half ran out (TIERLM_Q4X_DENSE2=0 runs the mixers as before)"; return false; }
+        return true;
+    }
     unsigned * hcf_ctr = nullptr;       // the fused mixer's counters [5] (TIERLM_Q4X_HC_FUSED=1; default: three launches a mixer)
     unsigned * gdn_ctr = nullptr;       // the fused DeltaNet middle's counters [5] (TIERLM_Q4X_GDN_MID=1; default: 3-4 launches)
     bool shared_mx = !(std::getenv("TIERLM_Q4X_SHARED_MX") && std::getenv("TIERLM_Q4X_SHARED_MX")[0] == '0');
@@ -483,6 +507,11 @@ public:
             if ((prod_dfl ? prod_tc : tc_on()) && wtc2_ok(t, p)) {            // (wave 8) Q8_0, NVIDIA: fragments straight from the ring (wtc.cuh v2)
                 // split-K (from the shape only): opt-in, TIERLM_Q4X_TC_SPLIT=1; measured slower as first built (Dec 21)
                 static const bool tc_split = std::getenv("TIERLM_Q4X_TC_SPLIT") && std::getenv("TIERLM_Q4X_TC_SPLIT")[0] == '1';
+                if (dense2) {
+                    go("k_wq8_tc2<D2>", k_wq8_tc2<T_Q8_0, true>, dim3((unsigned) wtc2_d2_blocks(p, sms)), dim3(256), wtc2_d2_smem(), p);
+                    list.swap(rest);
+                    continue;
+                }
                 p.tc_ws = tcws; p.tc_tk = tctk; p.tc_ks = tc_split ? wtc2_split(p, sms, kTcWs, (int) kTcTk) : 1;
                 go("k_wq8_tc2", k_wq8_tc2<T_Q8_0>, dim3((unsigned) wtc2_blocks(p, sms)), dim3(256), wtc2_smem(), p);
                 list.swap(rest);
@@ -495,6 +524,7 @@ public:
                 continue;
             }
             const bool tt = (W >= tier_t_min || prod_t) && qtype_ok(t);
+            p.early = dense2 && !prod_dfl ? 1 : 0;
             int blocks = ((tt ? wepi_tiles(p) : wepi_items(p)) + 3) / 4;
             if (blocks > 4 * sms) blocks = 4 * sms;
             if (blocks < 1) blocks = 1;
@@ -524,10 +554,50 @@ public:
         return err.empty();
     }
 
+#if !defined(TLM_HIP)
+    // the mixer's matrices as k_hc_read takes them: Q8_0, rows back to back, 16-byte aligned
+    template <int ME, int MR>
+    static bool hcr_reads(const Mixer & mx, bool inject) {
+        using G = Hcr<ME, MR, 16>;
+        auto ok = [](const Mat & w, int64_t rb, int64_t rows) { return w.data && w.type == T_Q8_0 && (int64_t) w.nb1 == rb && w.ne1 >= rows && (uintptr_t) w.data % 16 == 0; };
+        if (!ok(mx.up, G::UROW, (int64_t) 4 * ME)) return false;
+        if (mx.di.data) return ok(mx.di, G::DROW, MR + (inject ? 4 : 0));
+        return ok(mx.down, G::DROW, MR) && (!inject || ok(mx.inj, G::DROW, 4));
+    }
+    // the mixer in one launch (q4x_hcread.cuh)
+    template <int ME, int MR>
+    bool mixer1(const Mixer & mx, bool inject, int W, float s) {
+        using G = Hcr<ME, MR, 16>;
+        HcReadArgs a;
+        std::memset(&a, 0, sizeof a);
+        a.X = X; a.X_stride = (int64_t) 4 * ME; a.w = mx.norm;
+        a.down = (const uint8_t *) (mx.di.data ? mx.di.data : mx.down.data);
+        a.inject = !inject ? nullptr : mx.di.data ? a.down + (int64_t) MR * G::DROW : (const uint8_t *) mx.inj.data;
+        a.up = (const uint8_t *) mx.up.data; a.part = hcr_part; a.ssq = hcr_ssq; a.h = h; a.h_stride = ME; a.hq = hq; a.hq_stride = ME / 32;
+        a.injf = inject ? injf : nullptr; a.injf_stride = 4; a.s = s; a.up_scale = 1.0f; a.eps = m.rms_eps; a.n_dev = &cur->n;
+        a.ctr = hcr_ctr + (size_t) hcr_turn * 4 * kHcrApart; a.gave_up = h_hcr_gave;
+        hcr_turn ^= 1;
+        const int nc = hcr_nc(W);
+        const dim3 g((unsigned) hcr_blocks(G::items(inject), sms));
+        const size_t sm = hcr_smem<ME, MR>(nc);
+        if (nc == 1) go("k_hc_read<1>", k_hc_read<ME, MR, 1>, g, dim3(256), sm, a);
+        else if (nc == 8) go("k_hc_read<8>", k_hc_read<ME, MR, 8>, g, dim3(256), sm, a);
+        else go("k_hc_read<16>", k_hc_read<ME, MR, 16>, g, dim3(256), sm, a);
+        return err.empty();
+    }
+#endif
     // a stream mixer: norm, down/inject (split-K parts), up and the gated mean; h and hq out (and injf)
     bool mixer(const Mixer & mx, bool inject, int W, const char * what) {
         const int rank = m.hc_rank;
         const float s = m.hc_prescaled ? 1.0f : 1.0f / HC;
+#if !defined(TLM_HIP)
+        if (dense2 && HC == 4) {
+            if (E == 2048 && rank == 256 && hcr_reads<2048, 256>(mx, inject)) return mixer1<2048, 256>(mx, inject, W, s);
+#if defined(TLM_HOST_EMU)
+            if (E == 1024 && rank == 32 && hcr_reads<1024, 32>(mx, inject)) return mixer1<1024, 32>(mx, inject, W, s);   // (tests)
+#endif
+        }
+#endif
         HcNormArgs na;
         std::memset(&na, 0, sizeof na);
         na.X = X; na.X_stride = (int64_t) HC * E; na.w = mx.norm; na.xn = xn; na.xn_stride = (int64_t) HC * E; na.xq = xq;
@@ -1039,7 +1109,7 @@ public:
         }
 #endif
         std::string e2;
-        if (!r_sync(stream, e2)) { err = e2; return 1; }
+        if (!sync_step(e2)) { err = e2; return 1; }
         if (!rg.finish()) { err = "the RAM experts' worker didn't answer this check"; return 1; }
         const double pt2 = prof_every ? now_ms() : 0.0;
         rep.n_keep = hc_rep->n_keep; rep.n_out = hc_rep->n_out; rep.stop = hc_rep->stop != 0;
@@ -1167,7 +1237,7 @@ public:
 #endif
         if (!run_rec(slot, "catchup", W, [&] { return record_catchup(W); })) return 1;
         std::string e2;
-        if (!r_sync(stream, e2)) { err = e2; return 1; }
+        if (!sync_step(e2)) { err = e2; return 1; }
         return 0;
     }
     int mtp_chain(int k, int pos0, const float * e, const float * h_in, int32_t * toks, float * probs) override {
@@ -1187,7 +1257,7 @@ public:
 #endif
         if (!run_rec(slot, pn ? "draft+catchup" : "draft", pn ? k * 100 + pn : k, [&] { return (!pn || record_catchup(pn)) && record_mtp_chain(k); })) return 1;
         std::string e2;
-        if (!r_sync(stream, e2)) { err = e2; return 1; }
+        if (!sync_step(e2)) { err = e2; return 1; }
 #if defined(TLM_HOST_EMU)
         mtp_kv_hash(pos0 + k);
 #endif
@@ -1274,7 +1344,7 @@ public:
 #endif
         if (lg) copy(hm_logit, m_logits + (size_t) (n - 1) * vstride, (size_t) m.n_vocab * 4, D2H);
         std::string e2;
-        if (!r_sync(stream, e2)) { err = e2; return 1; }
+        if (!sync_step(e2)) { err = e2; return 1; }
         if (h_out) std::memcpy(h_out, hm_hout, (size_t) n * HC * E * 4);
         if (tok) std::memcpy(tok, hm_pick, 4);
         if (prob) std::memcpy(prob, hm_pick + 1, 4);
@@ -1984,12 +2054,12 @@ public:
         wait_commit();
         if (!record_prefill(n, pos0, out_hid != nullptr, n_logits)) { pf_base(); return 1; }
         std::string e2;
-        if (!r_sync(stream, e2)) { err = e2; return 1; }
+        if (!sync_step(e2)) { err = e2; return 1; }
         if (out_logits) std::memcpy(out_logits, h_logits, (size_t) n_logits * vstride * 4);
         if (out_idx && m.n_qsa > 0) r_copy(out_idx, idxp, (size_t) n * m.n_qsa * m.qsa_dim * 4, D2H, stream);
         if (out_hid) r_copy(out_hid, Xp, (size_t) n * HC * E * 4, D2H, stream);
         if (out_taps && !o.tap_layers.empty()) r_copy(out_taps, tapsp, (size_t) n * o.tap_layers.size() * E * 4, D2H, stream);
-        if (!r_sync(stream, e2)) { err = e2; return 1; }
+        if (!sync_step(e2)) { err = e2; return 1; }
         return 0;
     }
 
@@ -2078,12 +2148,24 @@ public:
         if (cudaFuncSetAttribute((const void *) k_hc_down<T_Q8_0>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) hc_down_smem(WMAX, E) + 1024) != cudaSuccess) {
             (void) cudaGetLastError(); hc_down_on = false;
         }
+#if !defined(TLM_HIP)
+        if (dense2) {                       // (shared memory past the default 48 KB: every launch of these opts in)
+            auto opt = [](auto k, size_t bytes) { return cudaFuncSetAttribute((const void *) k, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) bytes) == cudaSuccess; };
+            if (cc_major < 8 || !opt(k_hc_read<2048, 256, 1>, hcr_smem<2048, 256>(1)) || !opt(k_hc_read<2048, 256, 8>, hcr_smem<2048, 256>(8)) ||
+                !opt(k_hc_read<2048, 256, 16>, hcr_smem<2048, 256>(16)) || !opt(k_wq8_tc2<T_Q8_0, true>, wtc2_d2_smem())) {
+                (void) cudaGetLastError(); dense2 = false;
+                std::fprintf(stderr, "engine: TIERLM_Q4X_DENSE2 isn't for this card: the products and mixers run as before\n");
+            }
+        }
 #endif
+#endif
+        if (dense2 && !r_alloc_host((void **) &h_hcr_gave, sizeof(int))) return fail("couldn't pin host memory for the engine");
         // the arena: sizes first, then pointers
         const size_t need = layout(nullptr);
         if (family) { arena = o.scratch; if (!arena) return fail("no scratch memory"); r_zero(arena, need, stream); }
         else { if (!r_alloc(&arena, need)) return fail("not enough VRAM for the engine's working memory"); own_arena = true; }
         layout((char *) arena);
+        if (hcr_ctr) r_zero(hcr_ctr, 8 * kHcrApart * sizeof(unsigned), stream);
         r_zero(tctk, kTcTk * sizeof(int), stream);     // (the tensor-core tile tickets start at zero; kernels leave them so)
         if (!family) {
             if (!r_alloc_host((void **) &h_step, sizeof(Step)) || !r_alloc_host((void **) &h_embd, (size_t) WMAX * E * 4) ||
@@ -2306,6 +2388,7 @@ public:
         if (!family) TAKE(logits, float, Wn * vstride);
         TAKE(idxk, float, Wn * (m.n_qsa > 0 ? m.n_qsa * m.qsa_dim : 1));
         TAKE(rcnt, int, 1); TAKE(ecnt, int, E / 32 > 0 ? E / 32 : 1); TAKE(eplan, int, router_plan_ints(m.n_expert_used)); TAKE(tcws, float, kTcWs); TAKE(tctk, int, kTcTk);
+        if (dense2_env()) { TAKE(hcr_part, float, Wn * 2 * HC * (m.hc_rank + 8)); TAKE(hcr_ssq, float, Wn * 2 * HC); TAKE(hcr_ctr, unsigned, 8 * kHcrApart); }
         if (std::getenv("TIERLM_Q4X_HC_FUSED") && std::getenv("TIERLM_Q4X_HC_FUSED")[0] == '1') TAKE(hcf_ctr, unsigned, 8);   // (off by default:
         if (std::getenv("TIERLM_Q4X_HC_MIX4") && std::getenv("TIERLM_Q4X_HC_MIX4")[0] == '1') { TAKE(mix4_vpart, float, Wn * HC * E); TAKE(mix4_cnt, int, E / 32); }   // (off by default:
         // measured 0.2 ms slower than the three launches on the 5090, Dec 21)
@@ -2507,6 +2590,7 @@ public:
             r_free(rx.slot_of); r_free(rx.st);
         }
         for (void * p : {(void *) r_selv, (void *) r_where, (void *) r_ydummy, pf_mem}) if (p) r_free(p);
+        if (h_hcr_gave) r_free_host(h_hcr_gave);
         for (void * p : {(void *) h_pfst, (void *) h_pos, (void *) h_pf}) if (p) r_free_host(p);
         for (void * p : {(void *) h_din, (void *) h_dinc, (void *) h_dtaps, (void *) h_dout, (void *) h_demb, (void *) h_cstep, (void *) hm_ce, (void *) hm_ch, (void *) h_cmt}) if (p) r_free_host(p);
         for (void * p : {(void *) h_step, (void *) h_embd, (void *) h_tok, (void *) h_ple, (void *) h_logits, (void *) h_idx, (void *) h_hid, (void *) h_taps,
@@ -2620,7 +2704,7 @@ public:
 #endif
         }
         std::string e2;
-        if (!r_sync(stream, e2)) { err = e2; return 1; }
+        if (!sync_step(e2)) { err = e2; return 1; }
         if (!rg.finish()) { err = "the RAM experts' worker didn't answer this step (its numbers are dropped)"; return 1; }
         const double pt2 = prof_every ? now_ms() : 0.0;
         if (out_logits) std::memcpy(out_logits, h_logits, (size_t) n * vstride * 4);

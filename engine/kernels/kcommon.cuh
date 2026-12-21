@@ -17,7 +17,7 @@
 namespace tlm {
 
 #if defined(TLM_HOST_EMU)
-#define TLM_SHARED static
+#define TLM_SHARED static TLM_EMU_TLS
 #define TLM_DYN_SMEM(T, name) T * name = (T *) ::tlm_emu::dyn_smem()
 static inline float k_exp(float x) { return std::exp(x); }
 static inline float k_log1p(float x) { return std::log1p(x); }
