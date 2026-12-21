@@ -44,13 +44,12 @@ set "PROMPT=1 2 3 4 5 6 7 8 9 10"
 set "TIERLM_ENGINE=2"
 set "TIERLM_Q4X_PROF=32"
 call :run plain-default    --gen
-call :run plain-pf1        --gen "TIERLM_Q4X_PF=1"
-call :run plain-pf2        --gen "TIERLM_Q4X_PF=2"
-call :run plain-gdn2       --gen "TIERLM_Q4X_GDN=2"
+call :run plain-nohc       --gen "TIERLM_Q4X_HC_FUSED=0"
+call :run plain-nogdnmid   --gen "TIERLM_Q4X_GDN_MID=0"
+call :run plain-noshmx     --gen "TIERLM_Q4X_SHARED_MX=0"
 call :run dflash-default   --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DFL_PROF=2"
-call :run dflash-pf1       --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_PF=1"
-call :run dflash-pf2       --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_PF=2"
-call :run dflash-gdn1      --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_GDN=1"
+call :run mtp-default      --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_DFLASH=0"
+call :run dflash-noprof    --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_PROF="
 echo.
 echo Done. The tables are in %RES%
 echo The preview in %OUT% has the new build too.
