@@ -43,14 +43,13 @@ set "LOGITS=%BDIR%\tierlm-logits.exe"
 set "PROMPT=1 2 3 4 5 6 7 8 9 10"
 set "TIERLM_ENGINE=2"
 set "TIERLM_Q4X_PROF=32"
-call :run plain-default    --gen
-call :run plain-tc         --gen "TIERLM_Q4X_TC=1"
-call :run plain-mix4       --gen "TIERLM_Q4X_HC_MIX4=1"
-call :run dflash-default   --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DFL_PROF=2"
-call :run dflash-tc        --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DFL_PROF=2" "TIERLM_Q4X_TC=1"
-call :run dflash-tc-mix4   --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DFL_PROF=2" "TIERLM_Q4X_TC=1" "TIERLM_Q4X_HC_MIX4=1"
-call :run dflash-nvfp4dfl  --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DFL_PROF=2" "TIERLM_DFLASH_NVFP4=1"
-call :run dflash-tc-dfltc   --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DFL_PROF=2" "TIERLM_Q4X_TC=1" "TIERLM_Q4X_DFL_TC=1"
+set "TIERLM_Q4X_DFL_PROF=2"
+call :run dflash-default   --gen-spec "TIERLM_Q4X_ACCEPT=1"
+call :run dflash-noplan    --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_PLAN=0"
+call :run dflash-nohcdown  --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_HC_DOWN=0"
+call :run dflash-commitall --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_COMMIT_ALL=1"
+call :run dflash-allthree  --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_PLAN=0" "TIERLM_Q4X_HC_DOWN=0" "TIERLM_Q4X_COMMIT_ALL=1"
+call :run dflash-shmx0     --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_SHARED_MX=0"
 echo.
 echo Done. The tables are in %RES%
 echo The preview in %OUT% has the new build too.
