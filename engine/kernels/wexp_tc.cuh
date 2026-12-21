@@ -92,6 +92,20 @@ static __device__ __forceinline__ void xc_stage_act(XcAct & xa, const A8g * x, i
         if (piece == 0) { xa.d[uu][c] = d; xa.s0[uu][c] = s0; xa.s1[uu][c] = s1; }
     }
 }
+// The tiles' other halves must be zero (a half's 16 codes go to K 16h..16h + 15 of tile h only): shared memory starts
+// with whatever the last kernel left (the host emulator's static arrays start at zero, which hid this: on the 5090
+// TIERLM_Q4X_TC_EXPERTS=1 accepted 6 guesses in 1993 steps). Each warp clears its own tiles once.
+static __device__ __forceinline__ void xc_zero_tiles(XcWarp & w) {
+    int * a = (int *) &w.a[0][0];
+#if defined(TLM_XC_POISON)                          // (tests: shared memory as a card may leave it, before the clear)
+    for (int i = tlm_lane(); i < 2 * 16 * 32 / 4; i += TLM_WS) a[i] = 0x5a3c9617;
+    tlm_warp_barrier();
+#endif
+#if !defined(TLM_XC_SKIP_CLEAR)
+    for (int i = tlm_lane(); i < 2 * 16 * 32 / 4; i += TLM_WS) a[i] = 0;
+#endif
+    tlm_warp_barrier();
+}
 // one warp: its 16 ring rows (row0 .. row0 + 15 of the stage) x the staged tokens over units [ua, ub) of the chunk
 template <int T>
 static __device__ __forceinline__ void xc_tile(const uint8_t * st, int row0, const XcAct & xa, int ua, int ub, XcWarp & w, const Tabs & t,
@@ -157,6 +171,7 @@ static __device__ __forceinline__ void xc_gu_routed(const ExpGuArgs & p, int e, 
         tlm_cp_async_commit();
     }
     const int wid = (int) threadIdx.x / TLM_WS, lane = tlm_lane();
+    xc_zero_tiles(ws[wid]);
     const Tabs tb{nullptr};
     float acc[TLM_MMA_C_N];
 #pragma unroll
@@ -209,6 +224,7 @@ static __device__ __forceinline__ void xc_down_routed(const ExpDownArgs & p, int
         tlm_cp_async_commit();
     }
     const int wid = (int) threadIdx.x / TLM_WS, lane = tlm_lane(), kh = wid >> 1;
+    xc_zero_tiles(ws[wid]);
     const Tabs tb{nullptr};
     float acc[TLM_MMA_C_N];
 #pragma unroll
