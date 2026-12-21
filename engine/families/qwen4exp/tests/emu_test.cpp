@@ -169,7 +169,7 @@ struct Run {
             d.name = ts[i].name; d.n_dims = ts[i].n_dims;
             for (int k = 0; k < 4; ++k) d.ne[k] = ts[i].ne[k];
             d.file_type = d.type = (Type) ts[i].type;
-            const TypeInfo ti = type_info(ts[i].type);
+            const TypeInfo ti = qtype_info(ts[i].type);
             d.nb[0] = (size_t) ti.bytes; d.nb[1] = (size_t) row_bytes(ts[i].type, d.ne[0]); d.nb[2] = d.nb[1] * d.ne[1]; d.nb[3] = d.nb[2] * d.ne[2];
             d.bytes = ts[i].bytes;
             void * p = (void *) core.g->tensor_data(i);
@@ -225,7 +225,7 @@ static bool prefill_test(const std::string & path) {
             const float * pr = q4x::qwen4exp_staged_ple(R.fam.get());
             ple.insert(ple.end(), pr, pr + (size_t) n * NP);
         }
-        const TypeInfo ti = type_info(m.tok_embd.type);
+        const TypeInfo ti = qtype_info(m.tok_embd.type);
         for (int c = 0; c < N + 4; ++c)
             for (int i = 0; i < E; ++i)
                 emb[(size_t) c * E + i] = deq(m.tok_embd.type, (const uint8_t *) m.tok_embd.data + (size_t) toks[(size_t) c] * m.tok_embd.nb1 + (size_t) (i / ti.blk) * ti.bytes, i % ti.blk) * m.embd_scale;

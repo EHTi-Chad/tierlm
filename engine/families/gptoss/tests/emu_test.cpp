@@ -168,7 +168,7 @@ struct Run {
             d.name = ts[i].name; d.n_dims = ts[i].n_dims;
             for (int k = 0; k < 4; ++k) d.ne[k] = ts[i].ne[k];
             d.file_type = d.type = (Type) ts[i].type;
-            const TypeInfo ti = type_info(ts[i].type);
+            const TypeInfo ti = qtype_info(ts[i].type);
             d.nb[0] = (size_t) ti.bytes; d.nb[1] = (size_t) row_bytes(ts[i].type, d.ne[0]); d.nb[2] = d.nb[1] * d.ne[1]; d.nb[3] = d.nb[2] * d.ne[2];
             d.bytes = ts[i].bytes;
             d.home = Home::Vram; d.device = 0; d.dev = (void *) core.g->tensor_data(i);

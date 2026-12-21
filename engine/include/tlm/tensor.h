@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-#include "quant.h"   // engine/quant.h: tlm::Type, type_info, row_bytes (host-only use here)
+#include "quant.h"   // engine/quant.h: tlm::Type, qtype_info, row_bytes (host-only use here)
 
 namespace tlm {
 

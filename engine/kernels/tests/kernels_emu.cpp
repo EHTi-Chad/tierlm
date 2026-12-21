@@ -74,7 +74,7 @@ struct Mat {
     }
 };
 static bool cut(const fx::Fixture & f, int rows, int k, unsigned seed, Mat & m) {
-    const TypeInfo ti = type_info(f.type);
+    const TypeInfo ti = qtype_info(f.type);
     const int blk = is_float_type(f.type) ? 1 : ti.blk;
     if (blk <= 0 || k % blk != 0 || f.cols % k != 0) return false;
     const int per = f.cols / k;                                     // pieces a fixture row

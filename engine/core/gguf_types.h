@@ -16,7 +16,7 @@ struct GgufTypeRow {
     int blk;             // numbers a block (1 for plain number types)
     int bytes;           // bytes a block
     bool quant;          // a block format (not a plain number type)
-    bool in_quant_h;     // engine/quant.h decodes it today (filled from tlm::type_info: one source)
+    bool in_quant_h;     // engine/quant.h decodes it today (filled from tlm::qtype_info: one source)
 };
 
 // Null for a number the reader refuses: never assigned, or retired from GGUF files (4, 5: Q4_2/Q4_3; 31-33, 36-38:

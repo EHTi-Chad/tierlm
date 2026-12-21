@@ -225,7 +225,7 @@ public:
 #define X(T) case T: go("k_wgemv_epi<" #T ">", k_wgemv_epi<T>, dim3(blocks), dim3(128), 0, p); break;
                 Q35_FTYPES(X)
 #undef X
-                default: return fail(std::string(what) + ": weight type " + type_info(t).name + " isn't read by the engine");
+                default: return fail(std::string(what) + ": weight type " + qtype_info(t).name + " isn't read by the engine");
             }
             list.swap(rest);
         }
@@ -360,7 +360,7 @@ public:
 #define X(T) case T: go("k_router<" #T ">", k_router<T>, dim3(sms), dim3(128), wgemv_smem(T), ra); break;
                 Q35_TYPES(X) Q35_FTYPES(X)
 #undef X
-                default: return fail(std::string("router weights of type ") + type_info(L.router.type).name);
+                default: return fail(std::string("router weights of type ") + qtype_info(L.router.type).name);
             }
             if (L.gate_inp_s.data && !gate_in_router &&      // (the shared gate row in another type: a product of its own)
                 !products({{L.gate_inp_s, wseg(L.gate_inp_s, WE_STORE, sgraw, 1, 0, 1)}}, xq, E / 32, E, W, "shared expert gate")) return false;
@@ -387,7 +387,7 @@ public:
 #define X(T) case T: go("k_exp_gate_up<" #T ">", k_exp_gate_up<T>, dim3(F / 32, slots), dim3(256), 0, ep); break;
             Q35_FTYPES(X)
 #undef X
-            default: return fail(std::string("feed-forward weights of type ") + type_info(gu_type).name);
+            default: return fail(std::string("feed-forward weights of type ") + qtype_info(gu_type).name);
         }
         const bool apart = moe && L.down_s.data && !slot;
         if (apart) {                                 // the shared expert in another type: products, SwiGLU, down
@@ -408,7 +408,7 @@ public:
 #define X(T) case T: go("k_exp_down<" #T ">", k_exp_down<T>, dim3(E / 32, slots), dim3(128), 0, dp); break;
             Q35_FTYPES(X)
 #undef X
-            default: return fail(std::string("feed-forward weights of type ") + type_info(dn_type).name);
+            default: return fail(std::string("feed-forward weights of type ") + qtype_info(dn_type).name);
         }
         if (ty) go("k_q35_ffn_add", k_q35_ffn_add, dim3((E + 255) / 256, W), dim3(256), 0, X, ty, (const float *) (apart ? ysh : nullptr),
                    sg, E, (const Step *) d_step);
@@ -429,7 +429,7 @@ public:
             ep.X = X; ep.E = E; ep.st = d_step; ep.scale = m.embd_scale;
             if (m.tok_embd.data) {
                 ep.tok = family ? o.dev_tokens : tok; ep.table = (const uint8_t *) m.tok_embd.data; ep.type = m.tok_embd.type;
-                ep.row_bytes = (int64_t) m.tok_embd.nb1; ep.blk = type_info(m.tok_embd.type).blk; ep.bbytes = type_info(m.tok_embd.type).bytes;
+                ep.row_bytes = (int64_t) m.tok_embd.nb1; ep.blk = qtype_info(m.tok_embd.type).blk; ep.bbytes = qtype_info(m.tok_embd.type).bytes;
             } else ep.rows = embd;
             go("k_q35_embed", k_q35_embed, dim3((E + 255) / 256, W), dim3(256), 0, ep);
         }
@@ -464,7 +464,7 @@ public:
         if (m.ctx < 1) return fail("no context memory");
         if (!m.out_norm || !m.head.valid()) return fail("no final norm or head");
         if (m.head.ne0 != E || (!qtype_ok(m.head.type) && !ftype_ok(m.head.type))) return fail("the head's shape or type");
-        if (m.tok_embd.data && (m.tok_embd.ne0 != E || type_info(m.tok_embd.type).blk <= 0)) return fail("the embedding's shape or type");
+        if (m.tok_embd.data && (m.tok_embd.ne0 != E || qtype_info(m.tok_embd.type).blk <= 0)) return fail("the embedding's shape or type");
         bool any_dn = false, any_at = false;
         for (const Layer & L : m.layers) {
             if (!L.attn_norm || !L.ffn_norm) return fail("a layer without its norms");

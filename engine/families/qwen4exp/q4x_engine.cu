@@ -100,7 +100,7 @@ static bool qtype_ok(int t) {
     return false;
 }
 static bool ftype_ok(int t) { return t == T_F32 || t == T_F16 || t == T_BF16; }
-static int blk_of(int t) { return type_info(t).blk; }
+static int blk_of(int t) { return qtype_info(t).blk; }
 
 static size_t mat_bytes(const Mat & m) { return m.ne2 > 1 ? m.nb2 * (size_t) m.ne2 : m.nb1 * (size_t) m.ne1; }
 
@@ -433,7 +433,7 @@ public:
                 case T_F32: go("k_wgemv_epi<T_F32>", k_wgemv_epi<T_F32>, dim3(blocks), dim3(128), 0, p); break;
                 case T_F16: go("k_wgemv_epi<T_F16>", k_wgemv_epi<T_F16>, dim3(blocks), dim3(128), 0, p); break;
                 case T_BF16: go("k_wgemv_epi<T_BF16>", k_wgemv_epi<T_BF16>, dim3(blocks), dim3(128), 0, p); break;
-                default: return fail(std::string(what) + ": weight type " + type_info(t).name + " isn't read by the engine");
+                default: return fail(std::string(what) + ": weight type " + qtype_info(t).name + " isn't read by the engine");
             }
             list.swap(rest);
         }
@@ -470,7 +470,7 @@ public:
 #define X(T) case T: go("k_hc_mix<" #T ">", k_hc_mix<T>, dim3(E / 32), dim3(256), hc_mix_smem(T, rank), mp); break;
             Q4_TYPES(X)
 #undef X
-            default: return fail(std::string(what) + ": the mixer's up weights are " + type_info(mx.up.type).name);
+            default: return fail(std::string(what) + ": the mixer's up weights are " + qtype_info(mx.up.type).name);
         }
         return err.empty();
     }
@@ -623,7 +623,7 @@ public:
 #define X(T) case T: go("k_router<" #T ">", k_router<T>, dim3(sms), dim3(128), wgemv_smem(T), ra); break;
             Q4_TYPES(X) X(T_F32) X(T_F16) X(T_BF16)
 #undef X
-            default: return fail(std::string("router weights of type ") + type_info(L.router.type).name);
+            default: return fail(std::string("router weights of type ") + qtype_info(L.router.type).name);
         }
         pmark(P_EXPERTS);
         const int rxi = li < (int) ramx_of.size() ? ramx_of[(size_t) li] : -1;
@@ -650,7 +650,7 @@ public:
                  else go("k_exp_gate_up<" #T ">", k_exp_gate_up<T>, dim3(F / 32, W * NU + 1), dim3(256), wgemv_smem(T), ep); break;
             Q4_TYPES(X)
 #undef X
-            default: return fail(std::string("expert weights of type ") + type_info(gm.type).name);
+            default: return fail(std::string("expert weights of type ") + qtype_info(gm.type).name);
         }
         if (L.down_s.data && !sh_slot) {               // a shared expert of another type than the routed ones: products
             pmark(P_SHARED);
@@ -676,7 +676,7 @@ public:
                  else go("k_exp_down<" #T ">", k_exp_down<T>, dim3(E / 32, W * NU + 1), dim3(128), wgemv_smem(T), dp); break;
             Q4_TYPES(X)
 #undef X
-            default: return fail(std::string("expert weights of type ") + type_info(L.down.type).name);
+            default: return fail(std::string("expert weights of type ") + qtype_info(L.down.type).name);
         }
         if (rxi >= 0) {                                 // every pick in router order, each with its weight, then the shared expert
             ca.where = r_where; ca.st = pa.st; ca.timeout = r_timeout; ca.wsel = wsel; ca.has_shared = sh_slot ? 1 : 0;
@@ -851,7 +851,7 @@ public:
                 std::memset(&ep, 0, sizeof ep);
                 ep.X = m_e; ep.E = E; ep.HC = 1; ep.st = cur; ep.scale = m.mtp.embd_scale;
                 ep.tok = (const int32_t *) (m_pick + 2 * (i - 1)); ep.table = (const uint8_t *) te.data; ep.type = te.type;
-                ep.row_bytes = (int64_t) te.nb1; ep.blk = type_info(te.type).blk; ep.bbytes = type_info(te.type).bytes;
+                ep.row_bytes = (int64_t) te.nb1; ep.blk = qtype_info(te.type).blk; ep.bbytes = qtype_info(te.type).bytes;
                 go("k_embed", k_embed, dim3((E + 255) / 256, 1), dim3(256), 0, ep);
                 copy(m_h, m_hout, (size_t) HC * E * 4, D2D);
             }
@@ -1158,7 +1158,7 @@ public:
             else {
                 const Mat & te = d.embd;
                 ep.tok = d_din->ids; ep.table = (const uint8_t *) te.data; ep.type = te.type; ep.row_bytes = (int64_t) te.nb1;
-                ep.blk = type_info(te.type).blk; ep.bbytes = type_info(te.type).bytes;
+                ep.blk = qtype_info(te.type).blk; ep.bbytes = qtype_info(te.type).bytes;
             }
             go("k_embed", k_embed, dim3((E + 255) / 256, B), dim3(256), 0, ep);
         }
@@ -1442,7 +1442,7 @@ public:
             case T_F32: if (bn == 32) go("k_gemm_f<F32,32>", k_gemm_f<T_F32, 32>, g, dim3(kGemmThreads), 0, p); else go("k_gemm_f<F32,64>", k_gemm_f<T_F32, 64>, g, dim3(kGemmThreads), 0, p); break;
             case T_F16: if (bn == 32) go("k_gemm_f<F16,32>", k_gemm_f<T_F16, 32>, g, dim3(kGemmThreads), 0, p); else go("k_gemm_f<F16,64>", k_gemm_f<T_F16, 64>, g, dim3(kGemmThreads), 0, p); break;
             case T_BF16: if (bn == 32) go("k_gemm_f<BF16,32>", k_gemm_f<T_BF16, 32>, g, dim3(kGemmThreads), 0, p); else go("k_gemm_f<BF16,64>", k_gemm_f<T_BF16, 64>, g, dim3(kGemmThreads), 0, p); break;
-            default: return fail(std::string(what) + ": weight type " + type_info(w.type).name + " isn't read by the prompt kernels");
+            default: return fail(std::string(what) + ": weight type " + qtype_info(w.type).name + " isn't read by the prompt kernels");
         }
         return err.empty();
     }
@@ -1575,7 +1575,7 @@ public:
 #define X(T) case T: go("k_router<" #T ">", k_router<T>, dim3(sms), dim3(128), wgemv_smem(T), ra); break;
                     Q4_TYPES(X) X(T_F32) X(T_F16) X(T_BF16)
 #undef X
-                    default: return fail(std::string("router weights of type ") + type_info(L.router.type).name);
+                    default: return fail(std::string("router weights of type ") + qtype_info(L.router.type).name);
                 }
             }
             pf_base();
@@ -1655,7 +1655,7 @@ public:
             ep.X = X; ep.E = E; ep.HC = HC; ep.st = cur; ep.scale = m.embd_scale;
             if (m.tok_embd.data) {
                 ep.tok = family ? o.dev_tokens : tok; ep.table = (const uint8_t *) m.tok_embd.data; ep.type = m.tok_embd.type;
-                ep.row_bytes = (int64_t) m.tok_embd.nb1; ep.blk = type_info(m.tok_embd.type).blk; ep.bbytes = type_info(m.tok_embd.type).bytes;
+                ep.row_bytes = (int64_t) m.tok_embd.nb1; ep.blk = qtype_info(m.tok_embd.type).blk; ep.bbytes = qtype_info(m.tok_embd.type).bytes;
             } else ep.rows = embd;
             go("k_embed", k_embed, dim3((E + 255) / 256, W), dim3(256), 0, ep);
         }
@@ -1991,7 +1991,7 @@ public:
         if (m.n_vocab <= 0 || m.head.ne1 < m.n_vocab || m.head.ne0 != E) return bad("no output head");
         auto ok = [&](const Mat & w, int64_t k, int64_t rows, const char * what) {
             if (!w.data) return bad(std::string(what) + " is missing");
-            if (!qtype_ok(w.type) && !ftype_ok(w.type)) return bad(std::string(what) + ": weight type " + type_info(w.type).name + " isn't read by the engine");
+            if (!qtype_ok(w.type) && !ftype_ok(w.type)) return bad(std::string(what) + ": weight type " + qtype_info(w.type).name + " isn't read by the engine");
             if (w.ne0 != k || w.ne1 != rows) return bad(std::string(what) + ": unexpected shape");
             if (!ftype_ok(w.type) && k % blk_of(w.type)) return bad(std::string(what) + ": width not whole blocks");
             return true;
@@ -2033,7 +2033,7 @@ public:
         if (m.tok_embd.data && !(qtype_ok(m.tok_embd.type) || ftype_ok(m.tok_embd.type) || m.tok_embd.type == T_Q8_0)) return bad("an embedding type the engine can't read");
         auto ok = [&](const Mat & w, int64_t k, const char * what, bool block_only = false) {
             if (!w.data) return bad(std::string(what) + " is missing");
-            if (!qtype_ok(w.type) && !ftype_ok(w.type)) return bad(std::string(what) + ": weight type " + type_info(w.type).name + " isn't read by the engine");
+            if (!qtype_ok(w.type) && !ftype_ok(w.type)) return bad(std::string(what) + ": weight type " + qtype_info(w.type).name + " isn't read by the engine");
             if (block_only && !qtype_ok(w.type)) return bad(std::string(what) + " isn't a block type");
             if (w.ne0 != k) return bad(std::string(what) + ": unexpected input width");
             if (!ftype_ok(w.type) && k % blk_of(w.type)) return bad(std::string(what) + ": width not whole blocks");

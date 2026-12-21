@@ -38,7 +38,7 @@ template <class F> static void timed(F&& f, double& med, double& best) {
 static void fill_random(std::vector<uint8_t>& v, int type, int n, int rows) {
     std::mt19937 r(7);
     for (auto& b : v) b = (uint8_t) r();
-    const TypeInfo ti = type_info(type);
+    const TypeInfo ti = qtype_info(type);
     if (ti.blk == 1) {                                          // float types: small sane numbers
         for (size_t i = 0; i + 1 < v.size(); i += 2) { v[i] = 0; v[i + 1] = (uint8_t) (0x30 + (r() & 7)); }
         return;
@@ -94,7 +94,7 @@ int main(int argc, char** argv) {
             std::vector<uint8_t> W(rs * nr);
             fill_random(W, t, n, nr);
             std::vector<float> out(4 * (size_t) nr);
-            printf("%-8s", type_info(t).name);
+            printf("%-8s", qtype_info(t).name);
             for (int lv = 0; lv <= best_lv; ++lv) {
                 double g[2];
                 for (int k = 0; k < 2; ++k) {
@@ -164,7 +164,7 @@ int main(int argc, char** argv) {
             set_cpu_level(lv);
             for (int nt : {1, 4}) {
                 if (lv == L_SCALAR && nt == 4) continue;
-                printf("%-8s %-12s %5d", type_info(t).name, level_name(lv), nt);
+                printf("%-8s %-12s %5d", qtype_info(t).name, level_name(lv), nt);
                 for (int th = 1; th <= hw; ++th) {
                     Pool pool(th);
                     double med, best;
@@ -216,7 +216,7 @@ int main(int argc, char** argv) {
                     expert_block(pool, L, nt, nu, x.data(), ids.data(), w.data(), out.data(), s);
                 }, med, best);
                 printf("  %-6s %d tok, %d thr: %.3f ms [%.3f], %.1f GB/s of expert weights (%.0f%% of read bw)\n",
-                       type_info(t).name, nt, th, med * 1e3, best * 1e3, bytes / med / 1e9, 100 * bytes / med / 1e9 / bw[th]);
+                       qtype_info(t).name, nt, th, med * 1e3, best * 1e3, bytes / med / 1e9, 100 * bytes / med / 1e9 / bw[th]);
             }
         }
     }
@@ -247,7 +247,7 @@ int main(int argc, char** argv) {
                 timed([&] { attention(pool, p, kv, nt, q.data(), qpos.data(), out.data(), s); }, med, best);
                 const double bytes = 2.0 * hb * KH * nkv;
                 printf("  %-5s %d tok, %d thr: %.2f ms [%.2f], %.1f GB/s of context memory (%.0f%% of read bw)\n",
-                       type_info(type).name, nt, th, med * 1e3, best * 1e3, bytes / med / 1e9, 100 * bytes / med / 1e9 / bw[th]);
+                       qtype_info(type).name, nt, th, med * 1e3, best * 1e3, bytes / med / 1e9, 100 * bytes / med / 1e9 / bw[th]);
             }
         }
     }

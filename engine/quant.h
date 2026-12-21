@@ -42,7 +42,7 @@ enum Type : int {
 };
 
 struct TypeInfo { const char * name; int blk; int bytes; bool supported; };
-inline TypeInfo type_info(int t) {
+inline TypeInfo qtype_info(int t) {
     switch (t) {
         case T_F32:    return {"F32", 1, 4, true};
         case T_F16:    return {"F16", 1, 2, true};
@@ -77,8 +77,8 @@ inline TypeInfo type_info(int t) {
     }
 }
 inline bool is_float_type(int t) { return t == T_F32 || t == T_F16 || t == T_BF16; }
-inline bool is_block_type(int t) { return type_info(t).supported && type_info(t).blk >= 32; }
-inline int64_t row_bytes(int t, int64_t n) { const TypeInfo i = type_info(t); return i.blk ? n / i.blk * i.bytes : 0; }
+inline bool is_block_type(int t) { return qtype_info(t).supported && qtype_info(t).blk >= 32; }
+inline int64_t row_bytes(int t, int64_t n) { const TypeInfo i = qtype_info(t); return i.blk ? n / i.blk * i.bytes : 0; }
 
 // ---- small number formats ----
 TLM_HD float h2f(uint16_t h) {                          // IEEE half
