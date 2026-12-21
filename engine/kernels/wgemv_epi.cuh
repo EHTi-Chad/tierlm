@@ -55,6 +55,9 @@ struct WgemvEpiArgs {
     int cd, kc;
     // WE_ADD (uses X, X_stride): an optional per-token multiplier, 1: sigmoid(add_mul[c]), 2: add_mul[c]
     const float * add_mul; int add_mul_mode;
+    // (wave 8) 1: prefetch each warp's rows (and its next row pair) into L1. 0 (callers that zero the struct): off. Measured
+    // slower on the 5090 in run 2 (Dec 21): kept as a switch for one more card comparison.
+    int pf;
 };
 
 // The epilogue of row r, part `part`, run by every lane of the warp: lane c holds token c's sum v (c < n).
@@ -110,7 +113,7 @@ static __device__ __forceinline__ void wepi_item(const WgemvEpiArgs & p, int ite
 #pragma unroll
     for (int c = 0; c < kWinMax; ++c) { acc_a[c] = 0.0f; acc_b[c] = 0.0f; }
     const uint8_t * ra = s.w + (int64_t) r0 * s.row_bytes;
-    WLane2<T, TLM_WS>::run(ra, two ? ra + s.row_bytes : ra, part * upp, (part + 1) * upp, tlm_lane(), n, p.x, coff, t, acc_a, acc_b);
+    WLane2<T, TLM_WS>::run(ra, two ? ra + s.row_bytes : ra, part * upp, (part + 1) * upp, tlm_lane(), n, p.x, coff, t, acc_a, acc_b, p.pf != 0);
     wreduce2<TLM_WS>(acc_a, acc_b, n);
     we_store(p, s, r0, part, lane_pick(acc_a, tlm_lane()), n);
     if (two) we_store(p, s, r0 + 1, part, lane_pick(acc_b, tlm_lane()), n);
@@ -146,7 +149,7 @@ __global__ void __launch_bounds__(128) k_wgemv_epi(const WgemvEpiArgs p) {
     const int warps = (int) blockDim.x / TLM_WS, items = wepi_items(p);
     const int step = (int) gridDim.x * warps;
     for (int it = (int) blockIdx.x * warps + (int) threadIdx.x / TLM_WS; it < items; it += step) {
-        if (it + step < items) wepi_prefetch<T>(p, it + step);          // the warp's next rows, while this one runs
+        if (p.pf && it + step < items) wepi_prefetch<T>(p, it + step);          // the warp's next rows, while this one runs
         wepi_item<T>(p, it, n, t);
     }
     tlm_pdl_trigger();
