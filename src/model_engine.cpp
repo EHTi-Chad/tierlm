@@ -288,7 +288,7 @@ bool Model::engine_make() {
     if (!cuda_like(bn)) return no(std::string("not a CUDA or ROCm card (") + bn + ")");
     }
 #if defined(TIERLM_Q4X_ENGINE)
-    const bool ramx_ok = engine_v2() && !env_off("TIERLM_Q4X_RAMX");   // (the new step takes experts in RAM)
+    const bool ramx_ok = tlm_v2_ && !env_off("TIERLM_Q4X_RAMX");   // (the new step takes experts in RAM)
     q4x_ramx.clear();
 #else
     const bool ramx_ok = false;
@@ -594,7 +594,7 @@ bool Model::engine_takes_windows() {
 
 bool Model::engine_takes_prompts() {
 #if defined(TIERLM_Q4X_ENGINE)
-    return tlm_prefill_ || (engine_v2() && !tlm_tried_ && std::getenv("TIERLM_Q4X_PREFILL") && std::getenv("TIERLM_Q4X_PREFILL")[0] == '1');
+    return tlm_prefill_ || (tlm_v2_ && !tlm_tried_ && std::getenv("TIERLM_Q4X_PREFILL") && std::getenv("TIERLM_Q4X_PREFILL")[0] == '1');
 #else
     return false;
 #endif
@@ -606,10 +606,12 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
 #if defined(TIERLM_Q4X_ENGINE)
     if (tlm_v2_ && !tlm_tried_ && !engine_make()) { tlm_on_ = false; return false; }
 #endif
-    if (tlm_window_ && (n_tok >= 2 || snapshots > 1 || want_hidden) && n_tok <= 16 && seq == 0 && cell == pos && !image && !groups && n_logits <= n_tok)
+    // (a one-token step whose pick the caller armed for the card: a 1-wide check, only the token comes back)
+    const bool pick_on_card = n_tok == 1 && tlm_chk_armed_ && tlm_check_ && (int)tlm_chk_end_.size() <= 32;
+    if (tlm_window_ && (n_tok >= 2 || snapshots > 1 || want_hidden || pick_on_card) && n_tok <= 16 && seq == 0 && cell == pos && !image && !groups && n_logits <= n_tok)
         return engine_window(ids, n_tok, pos, snapshots, n_logits, want_hidden, res);
 #if defined(TIERLM_Q4X_ENGINE)
-    if (n_tok > 16 && !tlm_ && !tlm_tried_ && engine_v2() && std::getenv("TIERLM_Q4X_PREFILL") && std::getenv("TIERLM_Q4X_PREFILL")[0] == '1') engine_make();
+    if (n_tok > 16 && !tlm_ && !tlm_tried_ && tlm_v2_ && std::getenv("TIERLM_Q4X_PREFILL") && std::getenv("TIERLM_Q4X_PREFILL")[0] == '1') engine_make();
 #endif
     if (tlm_prefill_ && n_tok > 16 && snapshots <= 1 && seq == 0 && cell == pos && !image && !groups && tlm_prefill_ok_(tlm_, n_tok, pos, std::max(1, n_logits)))
         return engine_window(ids, n_tok, pos, 1, n_logits, want_hidden, res);   // (TIERLM_Q4X_PREFILL=1: the prompt at once)
@@ -753,7 +755,20 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         }
     }
     const int nq = std::max(1, (int)qsa_.size() * hp.qsa_dim);
-    std::vector<float> lg((size_t)std::min(n, 16) * hp.n_vocab), idx((size_t)n * nq);   // (a prompt: its last tokens' logits only)
+    std::vector<float> idx((size_t)n * nq);
+    // the logits land where they're read: a window whose every row is wanted (a check) straight into res.logits; else a
+    // buffer kept between windows and the wanted last rows copied (no fresh n x vocab buffer zeroed and copied twice)
+    const int nl_w = std::max(1, n_logits);
+    const bool dev_check = tlm_chk_armed_ && (snapshots > 1 || n == 1) && tlm_check_ && (int)tlm_chk_end_.size() <= 32;   // (no logits come back)
+    const bool direct = n <= 16 && nl_w >= n && !dev_check;
+    float* lg = nullptr;
+    if (direct) { res.logits.resize((size_t)n * hp.n_vocab); lg = res.logits.data(); }
+    else {                                                        // (one engine a process, as q4x_box: one buffer)
+        static std::vector<float> keep;
+        const size_t want = (size_t)std::min(n, 16) * hp.n_vocab;
+        if (keep.size() < want) keep.resize(want);
+        lg = keep.data();
+    }
     const bool undo = snapshots > 1;
     if (want_hidden) {                                            // the drafters' inputs, as build() makes them
         res.hidden.assign((size_t)n * hp.hidden_width(), 0.0f);
@@ -771,7 +786,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
             k = n - c0 <= pm ? n - c0 : n - c0 - pm <= 16 ? (n - c0) / 2 : pm;   // (q4x.h prefill_piece)
             const bool last = c0 + k == n;
             const size_t pw = hp.any_ple() ? ple.size() / (size_t)n : 0;
-            if (tlm_prefill_(tlm_, k, pos + c0, embd.data() + (size_t)c0 * E, hp.any_ple() ? ple.data() + (size_t)c0 * pw : nullptr, last ? nl : 1, lg.data(),
+            if (tlm_prefill_(tlm_, k, pos + c0, embd.data() + (size_t)c0 * E, hp.any_ple() ? ple.data() + (size_t)c0 * pw : nullptr, last ? nl : 1, lg,
                              idx.data() + (size_t)c0 * nq_, want_hidden ? res.hidden.data() + (size_t)c0 * hw : nullptr,
                              want_hidden && tw > 0 ? res.taps.data() + (size_t)c0 * tw : nullptr) != 0) {
                 const std::string why = tlm_err_(tlm_);
@@ -781,8 +796,8 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
             }
         }
         tlm_pending_n_ = 0;
-        res.logits.assign(lg.begin(), lg.begin() + (ptrdiff_t)nl * hp.n_vocab);
-    } else if (tlm_chk_armed_ && undo && tlm_check_ && (int)tlm_chk_end_.size() <= 32) {   // the check accepted on the card
+        res.logits.assign(lg, lg + (size_t)nl * hp.n_vocab);
+    } else if (dev_check) {                                       // the check accepted on the card
         tlm_chk_armed_ = false;
         std::vector<int32_t> prod(16);
         int nk = 0, no_ = 0;
@@ -798,7 +813,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         tlm_chk_prod_ = prod; tlm_chk_keep_ = nk; tlm_chk_done_ = true;
         tlm_pending_n_ = n; tlm_pending_committed_ = true;
         res.logits.clear();
-    } else if (tlm_window_(tlm_, n, embd.data(), hp.any_ple() ? ple.data() : nullptr, pos, undo ? 1 : 0, lg.data(), idx.data()) != 0) {
+    } else if (tlm_window_(tlm_, n, embd.data(), hp.any_ple() ? ple.data() : nullptr, pos, undo ? 1 : 0, lg, idx.data()) != 0) {
         const std::string why = tlm_err_(tlm_);
         engine_free();
         tlm_on_ = false;
@@ -806,8 +821,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
     }
     else {
         tlm_pending_n_ = undo ? n : 0;
-        const int nl = std::max(1, n_logits);
-        res.logits.assign(lg.end() - (ptrdiff_t)nl * hp.n_vocab, lg.end());
+        if (!direct) res.logits.assign(lg + (size_t)(n - nl_w) * hp.n_vocab, lg + (size_t)n * hp.n_vocab);
     }
     for (size_t qi = 0; qi < qsa_.size(); ++qi) {                 // the window's raw indexer keys, as engine_step keeps them
         const int D = hp.qsa_dim;
