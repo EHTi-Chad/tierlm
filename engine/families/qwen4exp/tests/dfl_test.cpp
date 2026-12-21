@@ -165,9 +165,9 @@ int tg(Engine * e, int32_t anchor, int pos, const float * u, int32_t * toks, flo
 int main(int argc, char ** argv) {
     if (argc < 2) { std::fprintf(stderr, "usage: dfl_test OUT.bin [f32|bf16|q8]\n"); return 1; }
     if (argc > 2) mode = argv[2];
-    // (DFL_TEST_R / _V / _K: a larger window, vocabulary or candidate count than the defaults, for kernels that work in pieces)
+    // (DFL_TEST_N / _R / _V / _K: a longer context, a larger window, vocabulary or candidate count than the defaults, for kernels that work in pieces)
     auto envi = [](const char * n, int dflt) { const char * v = std::getenv(n); return v && std::atoi(v) > 0 ? std::atoi(v) : dflt; };
-    const int H = 256, NT = 3, N = 20, B = 8, R = envi("DFL_TEST_R", 32), D = 64, NH = 4, KV = 2, F = 512, TAPS = 2, GS = 16, G = H / GS, L = 2;
+    const int H = 256, NT = 3, N = envi("DFL_TEST_N", 20), B = 8, R = envi("DFL_TEST_R", 32), D = 64, NH = 4, KV = 2, F = 512, TAPS = 2, GS = 16, G = H / GS, L = 2;
     const int V = envi("DFL_TEST_V", 512), RANK = 32, K = envi("DFL_TEST_K", 8);
     if (const char * t = std::getenv("DFL_TEST_TRACE")) trace = std::fopen(t, "ab");
     g_S1 = B - 1; g_K = K;
