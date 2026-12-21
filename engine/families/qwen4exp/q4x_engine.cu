@@ -806,8 +806,12 @@ public:
         std::memset(&dshape, 0, sizeof dshape);
         dshape.d = (const uint8_t *) L.down.data; dshape.row_bytes = (int64_t) L.down.nb1; dshape.exp_bytes = (int64_t) L.down.nb2; dshape.F = F;
         if (sh_slot) { dshape.shd = (const uint8_t *) L.down_s.data; dshape.sh_row_bytes = (int64_t) L.down_s.nb1; }
-        const bool xtc = !mx && tc_on() && gm.type == L.down.type && wexp_ok(gm.type, ep, dshape);
-        const bool xmx = mx && tc_on() && gm.type == L.down.type && wexp_ok_mx(gm.type, ep, dshape);   // (routed on the tensor cores)
+        // (the expert kernels on the tensor cores have their own switch, TIERLM_Q4X_TC_EXPERTS=1, on top of TIERLM_Q4X_TC=1: on
+        // the 5090 (Dec 21) TC=1 with them gave 1 accepted guess in 13,986 while the emulator, at the file's shapes, matches
+        // tier P; off until the card says otherwise)
+        static const bool tc_x = std::getenv("TIERLM_Q4X_TC_EXPERTS") && std::getenv("TIERLM_Q4X_TC_EXPERTS")[0] == '1';
+        const bool xtc = !mx && tc_on() && tc_x && gm.type == L.down.type && wexp_ok(gm.type, ep, dshape);
+        const bool xmx = mx && tc_on() && tc_x && gm.type == L.down.type && wexp_ok_mx(gm.type, ep, dshape);   // (routed on the tensor cores)
         if (mx) {
             const dim3 g((unsigned) ((Fs > F ? Fs : F) / 32), (unsigned) (W * NU + 1));
             switch (gm.type) {
