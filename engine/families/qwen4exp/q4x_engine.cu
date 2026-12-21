@@ -396,7 +396,9 @@ public:
  float * mix4_vpart = nullptr; int * mix4_cnt = nullptr;   // k_hc_mix4's scratch (TIERLM_Q4X_HC_MIX4=1; default: k_hc_mix)
     // (TIERLM_Q4X_Q8S=1: the staged Q8_0 product; off by default: 0.14 ms slower than k_wgemv_epi on the 5090, Dec 21)
     bool q8s_on = std::getenv("TIERLM_Q4X_Q8S") && std::getenv("TIERLM_Q4X_Q8S")[0] == '1';
-    bool hc_down_on = !(std::getenv("TIERLM_Q4X_HC_DOWN") && std::getenv("TIERLM_Q4X_HC_DOWN")[0] == '0');   // (k_hc_down; 0: norm + product)
+    // (k_hc_down: TIERLM_Q4X_HC_DOWN=1; off by default: every block of a copy re-rounds the whole window to 8 bits, work that
+    // grows with the width: neutral at 1 token, 1.66 ms slower at 8 on the 5090, Dec 21)
+    bool hc_down_on = std::getenv("TIERLM_Q4X_HC_DOWN") && std::getenv("TIERLM_Q4X_HC_DOWN")[0] == '1';
     unsigned * hcf_ctr = nullptr;       // the fused mixer's counters [5] (TIERLM_Q4X_HC_FUSED=1; default: three launches a mixer)
     unsigned * gdn_ctr = nullptr;       // the fused DeltaNet middle's counters [5] (TIERLM_Q4X_GDN_MID=1; default: 3-4 launches)
     bool shared_mx = !(std::getenv("TIERLM_Q4X_SHARED_MX") && std::getenv("TIERLM_Q4X_SHARED_MX")[0] == '0');
