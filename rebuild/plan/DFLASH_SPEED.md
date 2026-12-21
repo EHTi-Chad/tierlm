@@ -109,3 +109,23 @@ To run on the 5090 (Y1 prompt, TIERLM_ENGINE=2, Speculative on):
 1. `TIERLM_Q4X_DFL_PROF=2`: the line "64 guesses (graphs): X ms on the GPU; the whole call Y ms". The goal is about 1 ms.
 2. The same with `TIERLM_Q4X_DFL_ATTN=1` to see the split attention's gain.
 3. `TIERLM_Q4X_DRAFT_VOCAB=32768`: compare guessing ms and tokens per check with step 1.
+
+## Dec 21, afternoon
+
+Card (PROF=2/3, graphs): 1.42 ms a guess with split attention (old attention 2.20), 1.23 ms with the 32K draft
+vocabulary, which acceptance kept (398/812 vs 396/826): now the default (e9878be). Later: 1.0-1.35 ms (forward
+0.84-0.96, selector 0.17-0.20).
+
+Since then:
+- c6c109f the guess's results in one copy back (bit-identical).
+- 1f169ef the split attention rotates q and the block's keys itself: 5 launches fewer a guess (bit-identical).
+- 9d431df TIERLM_DFLASH_NVFP4=1: the layers' q/k/v/o/gate/up/down loaded as NVFP4 (about half the forward's weight
+  bytes; changes the guesses: measure acceptance).
+- 7b786d1 TIERLM_Q4X_DFL_TC=1: the drafter's Q8_0 products alone on the tensor-core kernels (k_wq8_tc2 / k_wq8_tc).
+- TIERLM_Q4X_DFL_PROF=3: per-part GPU times with graphs (af36527).
+
+Left in the forward (estimate): ~0.3 ms of Q8_0 weight reads, 13 kernels a layer x 5 (~0.3 ms of small-kernel latency),
+attention ~0.1 ms. Next, by expected gain: NVFP4 and TC as measured; then one persistent kernel a drafter layer.
+Drafter tier T (TIERLM_Q4X_DFL_TIER_T=1) crashed on the card before rebuild's allocation-zeroing fix (3b980be); retest
+it before hunting a bug in k_wgemv_epi_t.
+
