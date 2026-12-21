@@ -393,6 +393,9 @@ __global__ void __launch_bounds__(256) k_hc_mix4(const HcMixArgs p, float * vpar
     const int n = win_n(p.n_dev);
     const int lane = tlm_lane(), wid = (int) threadIdx.x / TLM_WS, nw = (int) blockDim.x / TLM_WS;
     const int rb = p.rank / 32, k = (int) blockIdx.y, bx = (int) blockIdx.x;
+    TLM_SHARED float xs4[kWinMax][32];                          // this block's xn (32 positions of copy k, the window)
+    for (int i = (int) threadIdx.x; i < n * 32; i += (int) blockDim.x)
+        xs4[i / 32][i % 32] = p.xn[(size_t) (i / 32) * p.xn_stride + (size_t) k * p.E + bx * 32 + i % 32];
     for (int i = wid; i < n * rb; i += nw) {
         const int c = i / rb, b = i % rb;
         float z = 0.0f;
@@ -419,7 +422,7 @@ __global__ void __launch_bounds__(256) k_hc_mix4(const HcMixArgs p, float * vpar
 #pragma unroll
     for (int c = 0; c < kWinMax; ++c)
         if (c < n && sub == 0)
-            vpart[((size_t) c * p.HC + k) * p.E + e] = k_sigm(acc[c] * p.up_scale) * p.xn[(size_t) c * p.xn_stride + (size_t) k * p.E + e];
+            vpart[((size_t) c * p.HC + k) * p.E + e] = k_sigm(acc[c] * p.up_scale) * xs4[c][el];
     __threadfence();
     __syncthreads();
     if (threadIdx.x == 0) {

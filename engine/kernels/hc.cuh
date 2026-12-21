@@ -80,6 +80,13 @@ __global__ void __launch_bounds__(256) k_hc_mix(const HcMixArgs p) {
     const int n = win_n(p.n_dev);
     const int lane = tlm_lane(), wid = (int) threadIdx.x / TLM_WS, nw = (int) blockDim.x / TLM_WS;
     const int rb = p.rank / 32;
+    // this block's xn (32 positions x HC copies x the window) staged first: its loads overlap the z work below, and the
+    // gated mean then reads shared memory instead of waiting on a global load a token
+    TLM_SHARED float xs[kWinMax][kHcMax][32];
+    for (int i = (int) threadIdx.x; i < n * p.HC * 32; i += (int) blockDim.x) {
+        const int c = i / (p.HC * 32), k = (i / 32) % p.HC, el = i % 32;
+        xs[c][k][el] = p.xn[(size_t) c * p.xn_stride + (size_t) k * p.E + blockIdx.x * 32 + el];
+    }
     // z for every token: silu of the down parts' sum (parts added in order), as 8-bit blocks
     for (int i = wid; i < n * rb; i += nw) {
         const int c = i / rb, b = i % rb;
@@ -109,7 +116,7 @@ __global__ void __launch_bounds__(256) k_hc_mix(const HcMixArgs p) {
 #pragma unroll
         for (int c = 0; c < kWinMax; ++c) {
             if (c < n) {
-                float v = k < p.HC ? k_sigm(acc[c] * p.up_scale) * p.xn[(size_t) c * p.xn_stride + (size_t) k * p.E + e] : 0.0f;
+                float v = k < p.HC ? k_sigm(acc[c] * p.up_scale) * xs[c][k][el] : 0.0f;
                 v += tlm_shfl_xor(v, 8);                                  // copies 0+1, 2+3; then (0+1)+(2+3)
                 v += tlm_shfl_xor(v, 16);
                 if (lane == 0) hs[c][el] = v * p.s;
