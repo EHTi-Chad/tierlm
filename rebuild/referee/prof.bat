@@ -34,22 +34,23 @@ set "PATH=%CUDA_ROOT%\bin;%PATH%"
 
 echo Building in %BDIR% (CUDA %CUDA_VER%)...
 cmake -S "%SRC%" -B "%BDIR%" -DTIERLM_Q4X_ENGINE=ON >> "%RES%\build.log" 2>&1 || goto fail
-cmake --build "%BDIR%" --target tierlm-server tierlm-run tierlm-devices tierlm-logits >> "%RES%\build.log" 2>&1 || goto fail
+cmake --build "%BDIR%" --target tierlm-logits >> "%RES%\build.log" 2>&1 || goto fail
 findstr /c:"TIERLM_Q4X_ENGINE:BOOL=ON" "%BDIR%\CMakeCache.txt" >nul || ( echo This build has no new Qwen4 step. & goto fail )
-for %%t in (server run devices) do copy /y "%BDIR%\tierlm-%%t.exe" "%OUT%\" >nul
 robocopy "%SRC%\web" "%OUT%\web" /E /NFL /NDL /NJH /NJS /NP >nul
 set "PATH=%BDIR%;%BDIR%\bin;%PATH%"
 set "LOGITS=%BDIR%\tierlm-logits.exe"
 set "PROMPT=1 2 3 4 5 6 7 8 9 10"
 set "TIERLM_ENGINE=2"
 set "TIERLM_Q4X_PROF=32"
-call :run plain-default    --gen
-call :run plain-noq8s      --gen "TIERLM_Q4X_Q8S=0"
-call :run plain-nohcdown   --gen "TIERLM_Q4X_HC_DOWN=0"
-call :run plain-tc         --gen "TIERLM_Q4X_TC=1"
-call :run dflash-default   --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DFL_PROF=3"
-call :run dflash-tc        --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DFL_PROF=3" "TIERLM_Q4X_TC=1"
-call :run dflash-tc-commit --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DFL_PROF=3" "TIERLM_Q4X_TC=1" "TIERLM_Q4X_COMMIT_ALL=1"
+set "TIERLM_Q4X_DFL_PROF=2"
+set "TIERLM_TEXT=%REF%\human.txt"
+set "TIERLM_TEXT_SPECIAL=1"
+set "TIERLM_TIMING=1"
+set "PROMPT=1"
+call :run human-engine     --gen-spec "TIERLM_Q4X_ACCEPT=1"
+call :run human-dflggml    --gen-spec "TIERLM_Q4X_ACCEPT=1" "TIERLM_Q4X_DFLASH=0"
+call :run human-noaccept   --gen-spec
+call :run human-plain      --gen
 echo.
 echo Done. The tables are in %RES%
 echo The preview in %OUT% has the new build too.
@@ -71,7 +72,7 @@ goto a
 :go
 echo %NAME%...
 set "N=256"
-if "%MODE%"=="--gen-spec" set "N=512"
+if "%MODE%"=="--gen-spec" set "N=2000"
 "%LOGITS%" "%MODEL%" %MODE% %N% %PROMPT% > "%RES%\%NAME%-out.txt" 2> "%RES%\%NAME%.txt"
 echo exit %ERRORLEVEL% >> "%RES%\%NAME%.txt"
 endlocal

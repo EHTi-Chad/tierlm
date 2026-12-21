@@ -174,7 +174,6 @@ template <bool OUT, bool WRITE>
 static __device__ __forceinline__ void gdn_run_v1(const GdnArgs & p, int iv, int by, int gy) {
     constexpr int S = kGdnS, RW = 8;
     TLM_SHARED int last;
-    TLM_SHARED float scratch[32];
     const int kh = p.grouped ? iv / (p.Hv / p.Hk) : iv % p.Hk;
     const int lane = tlm_lane(), wk = (int) threadIdx.x / TLM_WS;
     const int j0 = by * 32 + wk * RW;
@@ -190,24 +189,41 @@ static __device__ __forceinline__ void gdn_run_v1(const GdnArgs & p, int iv, int
     if (OUT) n = win_n(p.n_dev);
     else n = *p.n_dev < 0 ? 0 : *p.n_dev > kWinMax ? kWinMax : *p.n_dev;
     const float qs = k_rsqrt((float) S);
-    for (int c = 0; c < n; ++c) {
-        const float * cv = p.cv + (size_t) c * p.cv_stride;
-        float q[4], k[4];
-        float sq = 0.0f, sk = 0.0f;
+    // Every token's inputs staged before the recurrence (the loop below then waits on no global load): warp w forms
+    // tokens w, w + 4, ...: q and k normed (the same lane mapping and sums as before), beta and the decay; and this
+    // block's 32 rows of v. Same operations, same order: bit-identical.
+    TLM_SHARED float gq[kWinMax][S], gk[kWinMax][S], gv[kWinMax][32], gbt[kWinMax], geg[kWinMax];
+    {
+        const int nwg = (int) blockDim.x / TLM_WS;
+        for (int c = wk; c < n; c += nwg) {
+            const float * cv = p.cv + (size_t) c * p.cv_stride;
+            float q[4], k[4];
+            float sq = 0.0f, sk = 0.0f;
 #pragma unroll
-        for (int i = 0; i < 4; ++i) {
-            q[i] = cv[(size_t) kh * S + 4 * lane + i];
-            k[i] = cv[(size_t) (p.Hk + kh) * S + 4 * lane + i];
-            sq = tlm_fma(q[i], q[i], sq);
-            sk = tlm_fma(k[i], k[i], sk);
+            for (int i = 0; i < 4; ++i) {
+                q[i] = cv[(size_t) kh * S + 4 * lane + i];
+                k[i] = cv[(size_t) (p.Hk + kh) * S + 4 * lane + i];
+                sq = tlm_fma(q[i], q[i], sq);
+                sk = tlm_fma(k[i], k[i], sk);
+            }
+            const float rq = k_rsqrt(tlm_warp_sum(sq) + p.eps), rk = k_rsqrt(tlm_warp_sum(sk) + p.eps);
+#pragma unroll
+            for (int i = 0; i < 4; ++i) { gq[c][4 * lane + i] = q[i] * rq; gk[c][4 * lane + i] = k[i] * rk; }
+            gv[c][lane] = cv[(size_t) 2 * p.Hk * S + (size_t) iv * S + by * 32 + lane];
+            if (lane == 0) {
+                const float * ba = p.ba + (size_t) c * p.ba_stride;
+                gbt[c] = k_sigm(ba[gdn_beta_at(p, iv)]);
+                geg[c] = k_exp(k_softplus(ba[gdn_alpha_at(p, iv)] + p.dt[iv]) * p.A[iv]);
+            }
         }
-        const float rq = k_rsqrt(tlm_warp_sum(sq) + p.eps), rk = k_rsqrt(tlm_warp_sum(sk) + p.eps);
+        __syncthreads();
+    }
+    for (int c = 0; c < n; ++c) {
+        float q[4], k[4];
 #pragma unroll
-        for (int i = 0; i < 4; ++i) { q[i] *= rq; k[i] *= rk; }
-        const float * ba = p.ba + (size_t) c * p.ba_stride;
-        const float bt = k_sigm(ba[gdn_beta_at(p, iv)]);
-        const float eg = k_exp(k_softplus(ba[gdn_alpha_at(p, iv)] + p.dt[iv]) * p.A[iv]);
-        const float * v = cv + (size_t) 2 * p.Hk * S + (size_t) iv * S;
+        for (int i = 0; i < 4; ++i) { q[i] = gq[c][4 * lane + i]; k[i] = gk[c][4 * lane + i]; }
+        const float bt = gbt[c], eg = geg[c];
+        const float * v = gv[c] - (size_t) (by * 32);
 #pragma unroll
         for (int r = 0; r < RW; ++r) {
             float d = 0.0f;
@@ -238,13 +254,28 @@ static __device__ __forceinline__ void gdn_run_v1(const GdnArgs & p, int iv, int
         __syncthreads();
         if (last) {
             __threadfence();
-            const int j = (int) threadIdx.x;
-            for (int c = 0; c < n; ++c) {
-                const float y = ((const volatile float *) p.o)[(size_t) c * p.o_stride + (size_t) iv * S + j];
-                const float ss = block_sum(y * y, scratch);
-                const float zz = p.z[(size_t) c * p.z_stride + (size_t) iv * S + j];
-                const float val = y * k_rsqrt(ss / (float) S + p.eps) * p.norm_w[j] * (p.sig_gate ? k_sigm(zz) : k_silu(zz));
-                a8_put(p.oq + (size_t) c * p.oq_stride + ((size_t) iv * S + j) / 32, val);
+            // every token's norm in one round of barriers: per token the same operations as block_sum (warp butterfly,
+            // then the butterfly over the warps' partials), so the same numbers as one block_sum a token
+            TLM_SHARED float gpart[kWinMax][32];
+            const int j = (int) threadIdx.x, nwb = (int) blockDim.x / TLM_WS;
+            float yv[kWinMax], sv[kWinMax];
+#pragma unroll
+            for (int c = 0; c < kWinMax; ++c) {
+                yv[c] = c < n ? ((const volatile float *) p.o)[(size_t) c * p.o_stride + (size_t) iv * S + j] : 0.0f;
+                sv[c] = c < n ? tlm_warp_sum(yv[c] * yv[c]) : 0.0f;
+            }
+            if (lane == 0)
+#pragma unroll
+                for (int c = 0; c < kWinMax; ++c) if (c < n) gpart[c][wk] = sv[c];
+            __syncthreads();
+#pragma unroll
+            for (int c = 0; c < kWinMax; ++c) {
+                if (c < n) {
+                    const float ss = tlm_warp_sum(lane < nwb ? gpart[c][lane] : 0.0f);
+                    const float zz = p.z[(size_t) c * p.z_stride + (size_t) iv * S + j];
+                    const float val = yv[c] * k_rsqrt(ss / (float) S + p.eps) * p.norm_w[j] * (p.sig_gate ? k_sigm(zz) : k_silu(zz));
+                    a8_put(p.oq + (size_t) c * p.oq_stride + ((size_t) iv * S + j) / 32, val);
+                }
             }
         }
     }

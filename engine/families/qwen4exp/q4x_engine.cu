@@ -171,6 +171,8 @@ public:
     bool check_mode = false; int check_end_n = 0; int check_mode_kind = kSmpMatch; SmpRules check_rules{};               // the Step the kernels being recorded read (d_step or d_mstep)
     int * rcnt = nullptr, * ecnt = nullptr;
     int * eplan = nullptr;                 // (wave 8) the router's expert plan (router.cuh)
+    float * tcws = nullptr; int * tctk = nullptr;   // (wave 8) tensor-core split-K sums and tile tickets (wtc.cuh v2)
+    static constexpr size_t kTcWs = (size_t) 1 << 20, kTcTk = 4096;
     float * yd = nullptr, * yex = nullptr;
     A8g * shq = nullptr;
     // pinned host memory (standalone)
@@ -255,11 +257,11 @@ public:
     // the event nodes cost a little and break PDL overlap at the boundaries, so the stages sum to a bit more than a run
     // without it. Emulator: host clock (the kernels run synchronously there). ----
     enum PStage { P_IN, P_EMBED, P_PLE, P_MIXA, P_GDN_IN, P_GDN, P_GDN_OUT, P_ATT_IN, P_ATT, P_ATT_OUT, P_MIXF, P_ROUTER,
-                  P_EXPERTS, P_SHARED, P_COMMIT, P_MIXO, P_HEAD, P_ACCEPT, P_OUT, P_END, P_N };
+                  P_EXPERTS, P_SHARED, P_COMMIT, P_MIXO, P_HEAD, P_ACCEPT, P_OUT, P_MIXUP, P_END, P_N };
     static const char * pname(int s) {
         static const char * n[P_N] = {"inputs (H2D)", "embed", "n-gram (PLE)", "mixer: attention", "DeltaNet in", "DeltaNet core",
             "DeltaNet out", "attention in", "attention core", "attention out", "mixer: ffn", "router+top-k", "experts", "shared expert",
-            "commit", "last mixer", "head (vocab)", "accept (sampler)", "outputs (D2H)", "end"};
+            "commit", "last mixer", "head (vocab)", "accept (sampler)", "outputs (D2H)", "mixers' 2nd half", "end"};
         return n[s];
     }
     enum PKind { PK_DECODE, PK_WINDOW, PK_CHECK, PK_COMMIT, PK_N };
@@ -407,8 +409,12 @@ public:
     // windows 2-16 bit-identical to one token at a time (57/57); T from 4, 20/57 (logits up to 1.8e-2 apart).
     // attention parts a token (TIERLM_Q4X_ATT_SPLIT=128: up to 128 parts of 64+ cells; default 32: the fixed 32 parts as before)
     int att_split = [] { const char * e = std::getenv("TIERLM_Q4X_ATT_SPLIT"); const int v = e ? std::atoi(e) : 32; return v < 1 ? 1 : v > 512 ? 512 : v; }();
-    bool q8s_on = !(std::getenv("TIERLM_Q4X_Q8S") && std::getenv("TIERLM_Q4X_Q8S")[0] == '0');
-    bool hc_down_on = !(std::getenv("TIERLM_Q4X_HC_DOWN") && std::getenv("TIERLM_Q4X_HC_DOWN")[0] == '0');   // (k_hc_down; 0: norm + product)
+ float * mix4_vpart = nullptr; int * mix4_cnt = nullptr;   // k_hc_mix4's scratch (TIERLM_Q4X_HC_MIX4=1; default: k_hc_mix)
+    // (TIERLM_Q4X_Q8S=1: the staged Q8_0 product; off by default: 0.14 ms slower than k_wgemv_epi on the 5090, Dec 21)
+    bool q8s_on = std::getenv("TIERLM_Q4X_Q8S") && std::getenv("TIERLM_Q4X_Q8S")[0] == '1';
+    // (k_hc_down: TIERLM_Q4X_HC_DOWN=1; off by default: every block of a copy re-rounds the whole window to 8 bits, work that
+    // grows with the width: neutral at 1 token, 1.66 ms slower at 8 on the 5090, Dec 21)
+    bool hc_down_on = std::getenv("TIERLM_Q4X_HC_DOWN") && std::getenv("TIERLM_Q4X_HC_DOWN")[0] == '1';
     unsigned * hcf_ctr = nullptr;       // the fused mixer's counters [5] (TIERLM_Q4X_HC_FUSED=1; default: three launches a mixer)
     unsigned * gdn_ctr = nullptr;       // the fused DeltaNet middle's counters [5] (TIERLM_Q4X_GDN_MID=1; default: 3-4 launches)
     bool shared_mx = !(std::getenv("TIERLM_Q4X_SHARED_MX") && std::getenv("TIERLM_Q4X_SHARED_MX")[0] == '0');
@@ -471,6 +477,9 @@ public:
             for (auto & e : list) { if (e.w.type == t && p.nseg < 4) p.s[p.nseg++] = e.s; else rest.push_back(e); }
 #if !defined(TLM_HIP)
             if ((tc_on() || prod_tc) && wtc2_ok(t, p)) {            // (wave 8) Q8_0, NVIDIA: fragments straight from the ring (wtc.cuh v2)
+                // split-K (from the shape only): opt-in, TIERLM_Q4X_TC_SPLIT=1; measured slower as first built (Dec 21)
+                static const bool tc_split = std::getenv("TIERLM_Q4X_TC_SPLIT") && std::getenv("TIERLM_Q4X_TC_SPLIT")[0] == '1';
+                p.tc_ws = tcws; p.tc_tk = tctk; p.tc_ks = tc_split ? wtc2_split(p, sms, kTcWs, (int) kTcTk) : 1;
                 go("k_wq8_tc2", k_wq8_tc2<T_Q8_0>, dim3((unsigned) wtc2_blocks(p, sms)), dim3(256), wtc2_smem(), p);
                 list.swap(rest);
                 continue;
@@ -565,6 +574,11 @@ public:
             go("k_hc_fused<Q8_0,Q8_0>", k_hc_fused<T_Q8_0, T_Q8_0>, dim3((unsigned) blocks), dim3(256), hc_fused_smem(rank), fa);
             return err.empty();
         }
+        pmark(P_MIXUP);                                 // (the up product and gated mean of every mixer, all layers together)
+        if (mix4_vpart && mx.up.type == T_Q8_0 && HC <= 4) {   // a block per (32 positions, copy): 4x the blocks, bit-identical
+            go("k_hc_mix4<Q8_0>", k_hc_mix4<T_Q8_0>, dim3(E / 32, HC), dim3(256), hc_mix_smem(T_Q8_0, rank), mp, mix4_vpart, mix4_cnt);
+            return err.empty();
+        }
         switch (mx.up.type) {
 #define X(T) case T: go("k_hc_mix<" #T ">", k_hc_mix<T>, dim3(E / 32), dim3(256), hc_mix_smem(T, rank), mp); break;
             Q4_TYPES(X)
@@ -613,8 +627,10 @@ public:
         return err.empty();
     }
 
-    // One layer of a window (the model's, or the MTP block's: li = n_layer, an attention layer)
-    bool layer(int li, const Layer & L, int W, const TraceDst * tr, int & tp, bool undo_mode) {
+    // One layer of a window (the model's, or the MTP block's: li = n_layer, an attention layer). kv_only (an attention
+    // layer: the MTP block's catch-up): only what the context memory needs, the mixer, the key and value products and
+    // their rows into the cache (k_attn_prep's key heads); no queries, attention, experts. The rows are the same bytes.
+    bool layer(int li, const Layer & L, int W, const TraceDst * tr, int & tp, bool undo_mode, bool kv_only = false) {
         const int F = m.n_ff_exp, NU = m.n_expert_used, F2 = m.n_ff_shexp;
         const int * pos = cur->pos;
         if (L.ple_key.data) {                           // the n-gram embedding
@@ -680,8 +696,10 @@ public:
             }
         } else {
             const int D = m.qsa_dim, QH = m.qsa_heads;
-            std::vector<Prod> l = {{L.wq, wseg(L.wq, WE_STORE, qg, 2 * nh * hd)}, {L.wk, wseg(L.wk, WE_STORE, kk, nkv * hd)},
-                                   {L.wv, wseg(L.wv, WE_STORE, vv, nkv * hd)}};
+            std::vector<Prod> l;
+            if (!kv_only) l.push_back({L.wq, wseg(L.wq, WE_STORE, qg, 2 * nh * hd)});
+            l.push_back({L.wk, wseg(L.wk, WE_STORE, kk, nkv * hd)});
+            l.push_back({L.wv, wseg(L.wv, WE_STORE, vv, nkv * hd)});
             if (L.qsa_ratio) { l.push_back({L.idx_q, wseg(L.idx_q, WE_STORE, iq, QH * D)}); l.push_back({L.idx_k, wseg(L.idx_k, WE_STORE, ik, D)}); }
             pmark(P_ATT_IN);
             if (!products(l, hq, E / 32, E, W, "attention in")) return false;
@@ -700,7 +718,9 @@ public:
                 ap.qsa_heads = QH; ap.qsa_dim = D; ap.ratio = L.qsa_ratio;
             }
             ap.n_dev = &cur->n;
-            go("k_attn_prep", k_attn_prep, dim3(nh + nkv + (L.qsa_ratio ? 1 : 0), W), dim3(hd), 0, ap);
+            if (kv_only) ap.n_head = 0;                 // (block b is then key head b: no query heads)
+            go("k_attn_prep", k_attn_prep, dim3(ap.n_head + nkv + (L.qsa_ratio ? 1 : 0), W), dim3(hd), 0, ap);
+            if (kv_only) return err.empty();
             AttArgs at;
             std::memset(&at, 0, sizeof at);
             at.q = qbuf; at.q_stride = nh * hd; at.k_cache = ap.k_cache; at.v_cache = ap.v_cache; at.k_cell = ap.k_cell; at.v_cell = ap.v_cell;
@@ -783,10 +803,12 @@ public:
         dshape.d = (const uint8_t *) L.down.data; dshape.row_bytes = (int64_t) L.down.nb1; dshape.exp_bytes = (int64_t) L.down.nb2; dshape.F = F;
         if (sh_slot) { dshape.shd = (const uint8_t *) L.down_s.data; dshape.sh_row_bytes = (int64_t) L.down_s.nb1; }
         const bool xtc = !mx && tc_on() && gm.type == L.down.type && wexp_ok(gm.type, ep, dshape);
+        const bool xmx = mx && tc_on() && gm.type == L.down.type && wexp_ok_mx(gm.type, ep, dshape);   // (routed on the tensor cores)
         if (mx) {
             const dim3 g((unsigned) ((Fs > F ? Fs : F) / 32), (unsigned) (W * NU + 1));
             switch (gm.type) {
-#define X(T) case T: if (tt) go("k_exp_gate_up_t_mx<" #T ",Q8_0>", k_exp_gate_up_t_mx<T, T_Q8_0>, g, dim3(128), wgemv_smem(T), ep); \
+#define X(T) case T: if constexpr (XcOk<T>::v) if (xmx) { go("k_exp_gu_tc_mx<" #T ",Q8_0>", k_exp_gu_tc_mx<T, T_Q8_0>, g, dim3(128), wexp_gu_smem<T>(), ep); break; } \
+                     if (tt) go("k_exp_gate_up_t_mx<" #T ",Q8_0>", k_exp_gate_up_t_mx<T, T_Q8_0>, g, dim3(128), wgemv_smem(T), ep); \
                      else go("k_exp_gate_up_mx<" #T ",Q8_0>", k_exp_gate_up_mx<T, T_Q8_0>, g, dim3(256), wgemv_smem(T), ep); break;
                 X(T_NVFP4) X(T_MXFP4) X(T_Q4_K) X(T_Q5_K) X(T_Q3_K) X(T_Q2_K) X(T_IQ4_XS)
 #undef X
@@ -823,7 +845,8 @@ public:
         else { dp.X = X; dp.X_stride = (int64_t) HC * E; dp.inj = injf; dp.inj_stride = HC; dp.HC = HC; }
         if (mx) {
             switch (L.down.type) {
-#define X(T) case T: if (tt) go("k_exp_down_t_mx<" #T ",Q8_0>", k_exp_down_t_mx<T, T_Q8_0>, dim3(E / 32, W * NU + 1), dim3(64), wgemv_smem(T), dp); \
+#define X(T) case T: if constexpr (XcOk<T>::v) if (xmx) { go("k_exp_down_tc_mx<" #T ",Q8_0>", k_exp_down_tc_mx<T, T_Q8_0>, dim3(E / 32, W * NU + 1), dim3(128), wexp_down_smem<T>(), dp); break; } \
+                     if (tt) go("k_exp_down_t_mx<" #T ",Q8_0>", k_exp_down_t_mx<T, T_Q8_0>, dim3(E / 32, W * NU + 1), dim3(64), wgemv_smem(T), dp); \
                      else go("k_exp_down_mx<" #T ",Q8_0>", k_exp_down_mx<T, T_Q8_0>, dim3(E / 32, W * NU + 1), dim3(128), wgemv_smem(T), dp); break;
                 X(T_NVFP4) X(T_MXFP4) X(T_Q4_K) X(T_Q5_K) X(T_Q3_K) X(T_Q2_K) X(T_IQ4_XS)
 #undef X
@@ -1075,8 +1098,10 @@ public:
             if (!products({{right, wseg(right, WE_STORE, X + (size_t) k * E, HC * E)}}, m_hnq + (size_t) k * E / 32, HC * E / 32, E, W, "MTP input")) return false;
         go("k_add_copies", k_add_copies, dim3((E + 255) / 256, W), dim3(256), 0, X, (const float *) m_a, E, HC, (const Step *) cur);
         int tp = 0;
-        if (!layer(m.n_layer, B.layer, W, nullptr, tp, false)) return false;
-        if (catchup) return err.empty();                    // (a catch-up: only the MTP cache's rows were wanted)
+        // A catch-up wants only the MTP cache's rows: since the idea of PR #3 (cache-only MTP updates), the layer stops
+        // once they're written (TIERLM_Q4X_MTP_KV_ONLY=0: the whole layer, as before)
+        if (!layer(m.n_layer, B.layer, W, nullptr, tp, false, catchup && mtp_kv_only && B.layer.kind != DELTANET)) return false;
+        if (catchup) return err.empty();
         copy(m_hout, X, (size_t) W * HC * E * 4, D2D);
         if (!mixer(B.head, false, W, "MTP mixer")) return false;
         if (shortlist) {                                    // the draft vocabulary: its rows only, ids mapped back on the card
@@ -1100,8 +1125,21 @@ public:
     Step * d_cstep = nullptr, * h_cstep = nullptr;
     float * hm_ce = nullptr, * hm_ch = nullptr;
     bool mtp_fold = !(std::getenv("TIERLM_Q4X_MTP_FOLD") && std::getenv("TIERLM_Q4X_MTP_FOLD")[0] == '0');
+    bool mtp_kv_only = !(std::getenv("TIERLM_Q4X_MTP_KV_ONLY") && std::getenv("TIERLM_Q4X_MTP_KV_ONLY")[0] == '0');
 #if !defined(TLM_HOST_EMU)
     cudaGraphExec_t kcgraphs[WMAX + 1][WMAX + 1] = {}, cugraphs[WMAX + 1] = {};
+#endif
+#if defined(TLM_HOST_EMU)
+    // (tests: Q4X_MTP_KV_HASH=1 prints a hash of the MTP block's context memory, cells 0..n-1, after each chain)
+    void mtp_kv_hash(int n) const {
+        static const bool on = std::getenv("Q4X_MTP_KV_HASH") && std::getenv("Q4X_MTP_KV_HASH")[0] == '1';
+        if (!on || !m.mtp.layer.k_cache) return;
+        uint64_t h = 1469598103934665603ull;
+        auto mix = [&](const void * p, size_t b) { for (size_t i = 0; i < b; ++i) { h ^= ((const uint8_t *) p)[i]; h *= 1099511628211ull; } };
+        mix(m.mtp.layer.k_cache, (size_t) n * m.mtp.layer.k_row);
+        mix(m.mtp.layer.v_cache, (size_t) n * m.mtp.layer.v_row);
+        std::fprintf(stderr, "mtp kv: %d cells %016llx\n", n, (unsigned long long) h);
+    }
 #endif
     bool record_catchup(int W) {
         cur = d_cstep;
@@ -1142,6 +1180,9 @@ public:
         if (!run_rec(slot, pn ? "draft+catchup" : "draft", pn ? k * 100 + pn : k, [&] { return (!pn || record_catchup(pn)) && record_mtp_chain(k); })) return 1;
         std::string e2;
         if (!r_sync(stream, e2)) { err = e2; return 1; }
+#if defined(TLM_HOST_EMU)
+        mtp_kv_hash(pos0 + k);
+#endif
         for (int i = 0; i < k; ++i) { std::memcpy(&toks[i], hm_pick + 2 * i, 4); probs[i] = hm_pick[2 * i + 1]; }
         if (m.mtp.draft_vocab > 0 && m.mtp.draft_vocab_check)
             for (int i = 0; i < k; ++i) {
@@ -2031,6 +2072,7 @@ public:
         if (family) { arena = o.scratch; if (!arena) return fail("no scratch memory"); r_zero(arena, need, stream); }
         else { if (!r_alloc(&arena, need)) return fail("not enough VRAM for the engine's working memory"); own_arena = true; }
         layout((char *) arena);
+        r_zero(tctk, kTcTk * sizeof(int), stream);     // (the tensor-core tile tickets start at zero; kernels leave them so)
         if (!family) {
             if (!r_alloc_host((void **) &h_step, sizeof(Step)) || !r_alloc_host((void **) &h_embd, (size_t) WMAX * E * 4) ||
                 !r_alloc_host((void **) &h_tok, WMAX * 4) || !r_alloc_host((void **) &h_ple, (size_t) WMAX * (K_ple > 0 ? K_ple : 1) * 4) ||
@@ -2062,7 +2104,7 @@ public:
 #if !defined(TLM_HOST_EMU)
         if (prof_every) { prof_ev.resize(kProfEv); for (auto & e : prof_ev) cudaEventCreate(&e); }   // (made here, not during a capture)
 #endif
-        if (!family && n_gdn > 0 && std::getenv("TIERLM_Q4X_COMMIT_ALL") && std::getenv("TIERLM_Q4X_COMMIT_ALL")[0] == '1') {   // (opt-in: the table holds each layer's conv_state as it was at build, and compute-sanitizer on the 5090 caught k_gdn_commit_all reading address 0 from it: the per-layer launches read the pointers when they run)
+        if (!family && n_gdn > 0 && !(std::getenv("TIERLM_Q4X_COMMIT_ALL") && std::getenv("TIERLM_Q4X_COMMIT_ALL")[0] == '0')) {   // (the null read compute-sanitizer caught was r_alloc's zeroing racing the table's upload, fixed in 3b980be; on again after a clean 5090 run, 0.2 ms saved per check; 0: per-layer launches)
             std::vector<GdnCommitLayer> tab;
             for (int li = 0; li < m.n_layer; ++li) {
                 if (gdn_index[li] < 0) continue;
@@ -2251,8 +2293,9 @@ public:
         if (!o.tap_layers.empty()) TAKE(taps, float, Wn * o.tap_layers.size() * E);
         if (!family) TAKE(logits, float, Wn * vstride);
         TAKE(idxk, float, Wn * (m.n_qsa > 0 ? m.n_qsa * m.qsa_dim : 1));
-        TAKE(rcnt, int, 1); TAKE(ecnt, int, E / 32 > 0 ? E / 32 : 1); TAKE(eplan, int, router_plan_ints(m.n_expert_used));
+        TAKE(rcnt, int, 1); TAKE(ecnt, int, E / 32 > 0 ? E / 32 : 1); TAKE(eplan, int, router_plan_ints(m.n_expert_used)); TAKE(tcws, float, kTcWs); TAKE(tctk, int, kTcTk);
         if (std::getenv("TIERLM_Q4X_HC_FUSED") && std::getenv("TIERLM_Q4X_HC_FUSED")[0] == '1') TAKE(hcf_ctr, unsigned, 8);   // (off by default:
+        if (std::getenv("TIERLM_Q4X_HC_MIX4") && std::getenv("TIERLM_Q4X_HC_MIX4")[0] == '1') { TAKE(mix4_vpart, float, Wn * HC * E); TAKE(mix4_cnt, int, E / 32); }   // (off by default:
         // measured 0.2 ms slower than the three launches on the 5090, Dec 21)
         if (std::getenv("TIERLM_Q4X_GDN_MID") && std::getenv("TIERLM_Q4X_GDN_MID")[0] == '1') TAKE(gdn_ctr, unsigned, 8);   // (off by default:
         // neutral on the 5090, and its in-product doesn't use the staged Q8_0 rows of k_wgemv_q8s)

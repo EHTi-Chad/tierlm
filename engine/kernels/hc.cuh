@@ -71,17 +71,19 @@ constexpr int kRankMax = 512;
 // the mixer's per-position epilogue for token columns [C0, C1) (kcommon.cuh's groups; columns >= n read column 0 and
 // store nothing): g = sigmoid(up . z) times the copy, summed over the copies, (0+1)+(2+3)
 template <int C0, int C1>
-static __device__ __forceinline__ void hc_cols(const HcMixArgs & p, const float * acc, int n, int k, int e, int el, int lane, float (*hs)[32]) {
+static __device__ __forceinline__ void hc_cols(const HcMixArgs & p, const float * acc, int n, int k, int e, int el, int lane, float (*hs)[32],
+                                                const float (*xs)[kHcMax][32]) {
 #pragma unroll
     for (int c = C0; c < C1; ++c) {
         const int cc = c < n ? c : 0;
-        float v = k < p.HC ? k_sigm(acc[c] * p.up_scale) * p.xn[(size_t) cc * p.xn_stride + (size_t) k * p.E + e] : 0.0f;
+        float v = k < p.HC ? k_sigm(acc[c] * p.up_scale) * xs[cc][k][el] : 0.0f;   // (the block's staged xn)
+        (void) e;
         v += tlm_shfl_xor(v, 8);
         v += tlm_shfl_xor(v, 16);
         if (lane == 0 && c < n) hs[c][el] = v * p.s;
     }
 }
-#define TLM_HC_COLS(c0, c1, _) hc_cols<c0, c1>(p, acc, n, k, e, el, lane, hs)
+#define TLM_HC_COLS(c0, c1, _) hc_cols<c0, c1>(p, acc, n, k, e, el, lane, hs, xs)
 
 // Grid E / 32 blocks; 256 threads. Dynamic shared memory: hc_mix_smem(type, rank).
 template <int T>
@@ -95,6 +97,13 @@ __global__ void __launch_bounds__(256) k_hc_mix(const HcMixArgs p) {
     const int n = win_n(p.n_dev);
     const int lane = tlm_lane(), wid = (int) threadIdx.x / TLM_WS, nw = (int) blockDim.x / TLM_WS;
     const int rb = p.rank / 32;
+    // this block's xn (32 positions x HC copies x the window) staged first: its loads overlap the z work below, and the
+    // gated mean then reads shared memory instead of waiting on a global load a token
+    TLM_SHARED float xs[kWinMax][kHcMax][32];
+    for (int i = (int) threadIdx.x; i < n * p.HC * 32; i += (int) blockDim.x) {
+        const int c = i / (p.HC * 32), k = (i / 32) % p.HC, el = i % 32;
+        xs[c][k][el] = p.xn[(size_t) c * p.xn_stride + (size_t) k * p.E + blockIdx.x * 32 + el];
+    }
     // z for every token: silu of the down parts' sum (parts added in order), as 8-bit blocks
     for (int i = wid; i < n * rb; i += nw) {
         const int c = i / rb, b = i % rb;

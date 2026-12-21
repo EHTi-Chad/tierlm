@@ -52,7 +52,12 @@ static void r_zero(void * d, size_t n, rstream_t) { std::memset(d, 0, n); }
 static bool r_sync(rstream_t, std::string &) { return true; }
 #else
 typedef cudaStream_t rstream_t;
-static bool r_alloc(void ** p, size_t n) { if (cudaMalloc(p, n < 16 ? 16 : n) != cudaSuccess) { (void) cudaGetLastError(); return false; } return cudaMemset(*p, 0, n < 16 ? 16 : n) == cudaSuccess; }
+// (the zeroing runs on the legacy default stream, which a non-blocking stream doesn't wait for: wait for it here, or a copy
+// queued on the engine's stream right after could land first and be zeroed; see qwen4exp's r_alloc, Dec 21)
+static bool r_alloc(void ** p, size_t n) {
+    if (cudaMalloc(p, n < 16 ? 16 : n) != cudaSuccess) { (void) cudaGetLastError(); return false; }
+    return cudaMemset(*p, 0, n < 16 ? 16 : n) == cudaSuccess && cudaDeviceSynchronize() == cudaSuccess;
+}
 static void r_free(void * p) { cudaFree(p); }
 static bool r_alloc_host(void ** p, size_t n) { if (cudaMallocHost(p, n < 16 ? 16 : n) != cudaSuccess) { (void) cudaGetLastError(); return false; } std::memset(*p, 0, n); return true; }
 static void r_free_host(void * p) { cudaFreeHost(p); }

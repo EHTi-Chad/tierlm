@@ -220,21 +220,43 @@ template <int TD>
 __global__ void __launch_bounds__(256) k_hc_down(const HcNormArgs na, const WgemvEpiArgs p) {
     static_assert(GridOf<TD>::v < 0, "k_hc_down reads formats without code books");
     TLM_DYN_SMEM(uint32_t, smem);
-    TLM_SHARED float scratch[32];
+    TLM_SHARED float hd_part[kWinMax][32];
+    TLM_SHARED float hd_r[kWinMax];
     A8g * xs = (A8g *) smem;                                    // [c][E / 32]: copy k of token c, 8-bit
     tlm_pdl_wait();
     tlm_pdl_trigger();
     const int n = win_n(na.n_dev);
     const int k = (int) blockIdx.y, E = na.E, ub = E / 32;
-    for (int c = 0; c < n; ++c) {
-        const float * x = na.X + (size_t) c * na.X_stride + (size_t) k * E;
-        float ss = 0.0f;
-        for (int i = (int) threadIdx.x; i < E; i += (int) blockDim.x) ss = tlm_fma(x[i], x[i], ss);
-        ss = block_sum(ss, scratch);
-        const float r = k_rsqrt(ss / (float) E + na.eps);
+    // every token's sum of squares at once (one round of barriers for the window, not one a token): per token the same
+    // sequence of operations as k_hc_norm's block_sum (each thread's strided partial, the warp butterfly, the butterfly
+    // over the warps' partials), so the same r
+    {
+        float ssv[kWinMax];
+#pragma unroll
+        for (int c = 0; c < kWinMax; ++c) ssv[c] = 0.0f;
         for (int i = (int) threadIdx.x; i < E; i += (int) blockDim.x) {
-            const size_t j = (size_t) k * E + i;
-            const float v = x[i] * r * na.w[j];
+#pragma unroll
+            for (int c = 0; c < kWinMax; ++c)
+                if (c < n) { const float xv = na.X[(size_t) c * na.X_stride + (size_t) k * E + i]; ssv[c] = tlm_fma(xv, xv, ssv[c]); }
+        }
+        const int lane = tlm_lane(), w = (int) threadIdx.x / TLM_WS, nw8 = (int) blockDim.x / TLM_WS;
+#pragma unroll
+        for (int c = 0; c < kWinMax; ++c) if (c < n) ssv[c] = tlm_warp_sum(ssv[c]);
+        if (lane == 0)
+#pragma unroll
+            for (int c = 0; c < kWinMax; ++c) if (c < n) hd_part[c][w] = ssv[c];
+        __syncthreads();
+        if ((int) threadIdx.x < TLM_WS)
+#pragma unroll
+            for (int c = 0; c < kWinMax; ++c)
+                if (c < n) { const float t = tlm_warp_sum(lane < nw8 ? hd_part[c][lane] : 0.0f); if (lane == 0) hd_r[c] = k_rsqrt(t / (float) E + na.eps); }
+        __syncthreads();
+    }
+    for (int i = (int) threadIdx.x; i < E; i += (int) blockDim.x) {
+        const size_t j = (size_t) k * E + i;
+        const float wj = na.w[j];
+        for (int c = 0; c < n; ++c) {
+            const float v = na.X[(size_t) c * na.X_stride + (size_t) k * E + i] * hd_r[c] * wj;
             if (blockIdx.x == 0) na.xn[(size_t) c * na.xn_stride + j] = v;
             a8_put(xs + c * ub + i / 32, v);
         }
@@ -352,6 +374,73 @@ __global__ void __launch_bounds__(128) k_wgemv_q8s(const WgemvEpiArgs p) {
         we_store(p, sg, r, 0, lane_pick(acc, lane), n);
         tlm_warp_barrier();
         item = next;
+    }
+}
+
+// ---- k_hc_mix with a block per (32 positions, copy k) instead of per 32 positions (4x the blocks: the plain kernel runs
+// only E / 32 = 64 blocks on a 170-SM card). Each block: the down parts' silu as 8-bit blocks (as k_hc_mix), its 32 up
+// rows of copy k, sigmoid x xn into vpart[c][k][e]; the last of the HC blocks of a position group sums the copies in
+// k_hc_mix's order ((v0 + v1) + (v2 + v3)), scales, and writes h and hq. Bit-identical to k_hc_mix.
+// Grid (E / 32, HC); 256 threads; dynamic shared memory hc_mix_smem(T, rank). cnt: [E / 32] zero before and after.
+template <int T>
+__global__ void __launch_bounds__(256) k_hc_mix4(const HcMixArgs p, float * vpart, int * cnt) {
+    static_assert(GridOf<T>::v < 0, "k_hc_mix4 reads formats without code books");
+    TLM_DYN_SMEM(uint32_t, smem);
+    TLM_SHARED int last;
+    A8g * zq = (A8g *) smem;                                    // [kWinMax][rank / 32]
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int n = win_n(p.n_dev);
+    const int lane = tlm_lane(), wid = (int) threadIdx.x / TLM_WS, nw = (int) blockDim.x / TLM_WS;
+    const int rb = p.rank / 32, k = (int) blockIdx.y, bx = (int) blockIdx.x;
+    TLM_SHARED float xs4[kWinMax][32];                          // this block's xn (32 positions of copy k, the window)
+    for (int i = (int) threadIdx.x; i < n * 32; i += (int) blockDim.x)
+        xs4[i / 32][i % 32] = p.xn[(size_t) (i / 32) * p.xn_stride + (size_t) k * p.E + bx * 32 + i % 32];
+    for (int i = wid; i < n * rb; i += nw) {
+        const int c = i / rb, b = i % rb;
+        float z = 0.0f;
+        for (int q = 0; q < p.parts; ++q) z += p.sd[((size_t) c * p.parts + q) * p.sd_stride + 32 * b + lane];
+        a8_put(zq + c * rb + b, k_silu(z));
+    }
+    if (p.injf && bx == 0 && k == 0 && (int) threadIdx.x < n * p.HC) {
+        const int c = (int) threadIdx.x / p.HC, kk = (int) threadIdx.x % p.HC;
+        float z = 0.0f;
+        for (int q = 0; q < p.parts; ++q) z += p.inj[((size_t) c * p.parts + q) * p.inj_stride + kk];
+        p.injf[(size_t) c * p.injf_stride + kk] = 2.0f * k_sigm(z);
+    }
+    __syncthreads();
+    // 8 lanes a row: warp w, lane group g -> position el = 4 w + g of this group, copy k
+    const int g = lane / 8, sub = lane % 8, el = wid * 4 + g, e = bx * 32 + el;
+    int coff[kWinMax];
+#pragma unroll
+    for (int c = 0; c < kWinMax; ++c) coff[c] = c * rb;
+    float acc[kWinMax];
+#pragma unroll
+    for (int c = 0; c < kWinMax; ++c) acc[c] = 0.0f;
+    WLane<T, 8>::run(p.up + ((int64_t) k * p.E + e) * p.up_row_bytes, 0, rb, sub, n, zq, coff, Tabs{nullptr}, acc);
+    wreduce<8>(acc, n);
+#pragma unroll
+    for (int c = 0; c < kWinMax; ++c)
+        if (c < n && sub == 0)
+            vpart[((size_t) c * p.HC + k) * p.E + e] = k_sigm(acc[c] * p.up_scale) * xs4[c][el];
+    __threadfence();
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        last = atomicAdd(cnt + bx, 1) == p.HC - 1;
+        if (last) cnt[bx] = 0;
+    }
+    __syncthreads();
+    if (!last) return;
+    __threadfence();
+    const volatile float * vp = vpart;
+    for (int c = wid; c < n; c += nw) {
+        const int ee = bx * 32 + lane;
+        float v[4];
+#pragma unroll
+        for (int kk = 0; kk < 4; ++kk) v[kk] = kk < p.HC ? vp[((size_t) c * p.HC + kk) * p.E + ee] : 0.0f;
+        const float h = ((v[0] + v[1]) + (v[2] + v[3])) * p.s;
+        p.h[(size_t) c * p.h_stride + ee] = h;
+        a8_put(p.hq + (size_t) c * p.hq_stride + bx, h);
     }
 }
 

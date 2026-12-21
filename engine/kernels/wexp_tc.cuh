@@ -136,23 +136,16 @@ static __device__ __forceinline__ void xc_tile(const uint8_t * st, int row0, con
 }
 #endif
 
-// gate/up: grid (max(F, Fs) / 32, nmax * topk + 1), 128 threads, dynamic shared memory wexp_gu_smem<T>().
-// Warp w: ring rows 16w .. 16w + 15 (warps 0, 1: gate rows f0 .. f0 + 31; warps 2, 3: the same up rows).
-template <int T>
-__global__ void __launch_bounds__(128) k_exp_gu_tc(const ExpGuArgs p) {
 #if defined(TLM_HAS_MMA_I8)
-    static_assert(XcOk<T>::v, "k_exp_gu_tc: format");
+// the gate/up block of a routed group (e, m) or the shared expert in T: 64 ring rows (warps 0, 1: gate rows f0 ..
+// f0 + 31; warps 2, 3: the same up rows), then silu(gate) x up as 8-bit blocks
+template <int T>
+static __device__ __forceinline__ void xc_gu_routed(const ExpGuArgs & p, int e, int m, const int * tl, const int * jl) {
     TLM_DYN_SMEM(uint8_t, ring);
-    TLM_SHARED int tl[kWinMax], jl[kWinMax];
     TLM_SHARED XcWarp ws[4];
     TLM_SHARED XcAct xa;
     TLM_SHARED float gs[kWinMax][32], us[kWinMax][32];
     constexpr int RB = XcOk<T>::rb;
-    tlm_pdl_wait();
-    const int n = win_n(p.n_dev) < p.nmax ? win_n(p.n_dev) : p.nmax;
-    int e, m;
-    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl, p.plan);
-    if (m == 0 || (e < 0 && !p.shg) || (int) blockIdx.x * 32 >= exp_width(e, p.F, p.Fs)) return;
     const uint8_t * gw = e < 0 ? p.shg : p.g + (int64_t) e * p.g_exp_bytes;
     const uint8_t * uw = e < 0 ? p.shu : p.u + (int64_t) e * p.u_exp_bytes;
     const int64_t grb = e < 0 ? p.sh_row_bytes : p.g_row_bytes, urb = e < 0 ? p.sh_row_bytes : p.u_row_bytes;
@@ -195,73 +188,131 @@ __global__ void __launch_bounds__(128) k_exp_gu_tc(const ExpGuArgs p) {
     const int fb = exp_act_fb(p.F, p.act_stride);
     for (int c = wid; c < m; c += 4)
         a8_put(p.act + ((size_t) tl[c] * (p.topk + 1) + jl[c]) * fb + blockIdx.x, k_silu(gs[c][lane] * sg) * (us[c][lane] * su));
-    tlm_pdl_trigger();
-#endif
 }
-
-// down: grid (E / 32, nmax * topk + 1), 128 threads, dynamic shared memory wexp_down_smem<T>(). Warp w: ring rows
-// 16 (w & 1) .. + 15 over units [4 (w >> 1), 4 (w >> 1) + 4) of each chunk; the two K halves added in that order.
+// the down block of a group (rows r0 .. r0 + 31); warp w: ring rows 16 (w & 1) .. + 15 over units [4 (w >> 1), + 4) of
+// each chunk, the two K halves added in that order
 template <int T>
-__global__ void __launch_bounds__(128) k_exp_down_tc(const ExpDownArgs p) {
-#if defined(TLM_HAS_MMA_I8)
-    static_assert(XcOk<T>::v, "k_exp_down_tc: format");
+static __device__ __forceinline__ void xc_down_routed(const ExpDownArgs & p, int e, int m, const int * tl, const int * jl, int r0) {
     TLM_DYN_SMEM(uint8_t, ring);
-    TLM_SHARED int tl[kWinMax], jl[kWinMax];
     TLM_SHARED XcWarp ws[4];
     TLM_SHARED XcAct xa;
     TLM_SHARED float red[2][kWinMax][32];
     constexpr int RB = XcOk<T>::rb;
+    const int fb = exp_act_fb(p.F, p.act_stride);
+    const int nch = exp_width(e, p.F, p.Fs) / kXcCh;
+    const uint8_t * dw = e < 0 ? p.shd : p.d + (int64_t) e * p.exp_bytes;
+    const int64_t rb = e < 0 ? p.sh_row_bytes : p.row_bytes;
+    const float sc = e < 0 ? p.sh_sc : p.sc ? p.sc[e] : 1.0f;
+    auto rowp = [&](int r) { return dw + (int64_t) (r0 + r) * rb; };
+    for (int j = 0; j < kXcStages - 1; ++j) {
+        if (j < nch) xc_issue<T>(ring + j * 32 * RB, 32, j, rowp);
+        tlm_cp_async_commit();
+    }
+    const int wid = (int) threadIdx.x / TLM_WS, lane = tlm_lane(), kh = wid >> 1;
+    const Tabs tb{nullptr};
+    float acc[TLM_MMA_C_N];
+#pragma unroll
+    for (int i = 0; i < TLM_MMA_C_N; ++i) acc[i] = 0.0f;
+    auto off = [&](int c) { return (tl[c] * (p.topk + 1) + jl[c]) * fb; };
+    for (int j = 0; j < nch; ++j) {
+        tlm_cp_async_wait<kXcStages - 2>();
+        __syncthreads();
+        if (j + kXcStages - 1 < nch) xc_issue<T>(ring + ((j + kXcStages - 1) % kXcStages) * 32 * RB, 32, j + kXcStages - 1, rowp);
+        tlm_cp_async_commit();
+        xc_stage_act(xa, p.act, m, j, off);
+        __syncthreads();
+        xc_tile<T>(ring + (j % kXcStages) * 32 * RB, 16 * (wid & 1), xa, 4 * kh, 4 * kh + 4, ws[wid], tb, acc);
+    }
+    tlm_cp_async_wait<0>();
+#if defined(TLM_HOST_EMU)
+    if (lane == 0)
+#endif
+#pragma unroll
+    for (int i = 0; i < TLM_MMA_C_N; ++i) {
+        int r, col;
+        tlm_mma_c_at(i, r, col);
+        if (col < m) red[kh][col][16 * (wid & 1) + r] = acc[i];
+    }
+    __syncthreads();
+    for (int i = (int) threadIdx.x; i < m * 32; i += (int) blockDim.x) {
+        const int c = i / 32, r = i % 32;
+        p.yd[((size_t) tl[c] * (p.topk + 1) + jl[c]) * p.E + r0 + r] = (red[0][c][r] + red[1][c][r]) * sc;
+    }
+    (void) lane;
+}
+#endif
+
+// gate/up: grid (max(F, Fs) / 32, nmax * topk + 1), 128 threads, dynamic shared memory wexp_gu_smem<T>().
+template <int T>
+__global__ void __launch_bounds__(128) k_exp_gu_tc(const ExpGuArgs p) {
+#if defined(TLM_HAS_MMA_I8)
+    static_assert(XcOk<T>::v, "k_exp_gu_tc: format");
+    TLM_SHARED int tl[kWinMax], jl[kWinMax];
+    tlm_pdl_wait();
+    const int n = win_n(p.n_dev) < p.nmax ? win_n(p.n_dev) : p.nmax;
+    int e, m;
+    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl, p.plan);
+    if (m == 0 || (e < 0 && !p.shg) || (int) blockIdx.x * 32 >= exp_width(e, p.F, p.Fs)) return;
+    xc_gu_routed<T>(p, e, m, tl, jl);
+    tlm_pdl_trigger();
+#endif
+}
+// down: grid (E / 32, nmax * topk + 1), 128 threads, dynamic shared memory wexp_down_smem<T>().
+template <int T>
+__global__ void __launch_bounds__(128) k_exp_down_tc(const ExpDownArgs p) {
+#if defined(TLM_HAS_MMA_I8)
+    static_assert(XcOk<T>::v, "k_exp_down_tc: format");
+    TLM_SHARED int tl[kWinMax], jl[kWinMax];
     tlm_pdl_wait();
     const int n = win_n(p.n_dev) < p.nmax ? win_n(p.n_dev) : p.nmax;
     int e, m;
     exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl, p.plan);
     const int r0 = (int) blockIdx.x * 32;
-    if (m > 0 && (e >= 0 || p.shd)) {
-        const int fb = exp_act_fb(p.F, p.act_stride);
-        const int nch = exp_width(e, p.F, p.Fs) / kXcCh;
-        const uint8_t * dw = e < 0 ? p.shd : p.d + (int64_t) e * p.exp_bytes;
-        const int64_t rb = e < 0 ? p.sh_row_bytes : p.row_bytes;
-        const float sc = e < 0 ? p.sh_sc : p.sc ? p.sc[e] : 1.0f;
-        auto rowp = [&](int r) { return dw + (int64_t) (r0 + r) * rb; };
-        for (int j = 0; j < kXcStages - 1; ++j) {
-            if (j < nch) xc_issue<T>(ring + j * 32 * RB, 32, j, rowp);
-            tlm_cp_async_commit();
-        }
-        const int wid = (int) threadIdx.x / TLM_WS, lane = tlm_lane(), kh = wid >> 1;
-        const Tabs tb{nullptr};
-        float acc[TLM_MMA_C_N];
-#pragma unroll
-        for (int i = 0; i < TLM_MMA_C_N; ++i) acc[i] = 0.0f;
-        auto off = [&](int c) { return (tl[c] * (p.topk + 1) + jl[c]) * fb; };
-        for (int j = 0; j < nch; ++j) {
-            tlm_cp_async_wait<kXcStages - 2>();
-            __syncthreads();
-            if (j + kXcStages - 1 < nch) xc_issue<T>(ring + ((j + kXcStages - 1) % kXcStages) * 32 * RB, 32, j + kXcStages - 1, rowp);
-            tlm_cp_async_commit();
-            xc_stage_act(xa, p.act, m, j, off);
-            __syncthreads();
-            xc_tile<T>(ring + (j % kXcStages) * 32 * RB, 16 * (wid & 1), xa, 4 * kh, 4 * kh + 4, ws[wid], tb, acc);
-        }
-        tlm_cp_async_wait<0>();
-#if defined(TLM_HOST_EMU)
-        if (lane == 0)
-#endif
-#pragma unroll
-        for (int i = 0; i < TLM_MMA_C_N; ++i) {
-            int r, col;
-            tlm_mma_c_at(i, r, col);
-            if (col < m) red[kh][col][16 * (wid & 1) + r] = acc[i];
-        }
-        __syncthreads();
-        for (int i = (int) threadIdx.x; i < m * 32; i += (int) blockDim.x) {
-            const int c = i / 32, r = i % 32;
-            p.yd[((size_t) tl[c] * (p.topk + 1) + jl[c]) * p.E + r0 + r] = (red[0][c][r] + red[1][c][r]) * sc;
-        }
-        (void) lane;
-    }
+    if (m > 0 && (e >= 0 || p.shd)) xc_down_routed<T>(p, e, m, tl, jl, r0);
     exp_down_finish(p, n, r0);
     tlm_pdl_trigger();
 #endif
+}
+
+// ---- the mixed-type shared slot (wave 8): routed experts in T on the tensor cores, the shared expert in TS (Q8_0 in
+// NVIDIA's NVFP4 files) as tier P inside the same launch (experts.cuh's bodies, 4 warps): k_exp_*_mx's grids and outputs.
+template <int T, int TS>
+__global__ void __launch_bounds__(128) k_exp_gu_tc_mx(const ExpGuArgs p) {
+#if defined(TLM_HAS_MMA_I8)
+    static_assert(GridOf<TS>::v < 0, "the shared expert's type must not need code books in shared memory");
+    TLM_SHARED int tl[kWinMax], jl[kWinMax];
+    TLM_SHARED float as[kWinMax][32];
+    tlm_pdl_wait();
+    const int n = win_n(p.n_dev) < p.nmax ? win_n(p.n_dev) : p.nmax;
+    int e, m;
+    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl, p.plan);
+    if (m == 0 || (e < 0 && !p.shg) || (int) blockIdx.x * 32 >= exp_width(e, p.F, p.Fs)) return;
+    if (e < 0) { exp_gu_body<TS>(p, e, m, tl, jl, Tabs{nullptr}, as); tlm_pdl_trigger(); return; }
+    xc_gu_routed<T>(p, e, m, tl, jl);
+    tlm_pdl_trigger();
+#endif
+}
+template <int T, int TS>
+__global__ void __launch_bounds__(128) k_exp_down_tc_mx(const ExpDownArgs p) {
+#if defined(TLM_HAS_MMA_I8)
+    static_assert(GridOf<TS>::v < 0, "the shared expert's type must not need code books in shared memory");
+    TLM_SHARED int tl[kWinMax], jl[kWinMax];
+    tlm_pdl_wait();
+    const int n = win_n(p.n_dev) < p.nmax ? win_n(p.n_dev) : p.nmax;
+    int e, m;
+    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl, p.plan);
+    const int r0 = (int) blockIdx.x * 32;
+    if (m > 0 && e < 0 && p.shd) exp_down_body<TS>(p, e, m, tl, jl, Tabs{nullptr}, r0);
+    else if (m > 0 && e >= 0) xc_down_routed<T>(p, e, m, tl, jl, r0);
+    exp_down_finish(p, n, r0);
+    tlm_pdl_trigger();
+#endif
+}
+// the mixed launches' shape check: the routed experts as wexp_ok, the shared expert read by tier P
+static inline bool wexp_ok_mx(int t, const ExpGuArgs & g, const ExpDownArgs & d) {
+    ExpGuArgs g2 = g; ExpDownArgs d2 = d;
+    g2.shg = g2.shu = nullptr; g2.Fs = 0; d2.shd = nullptr;
+    return wexp_ok(t, g2, d2);
 }
 
 #if defined(TLM_HOST_EMU)
@@ -269,6 +320,13 @@ template <int T>
 static inline void wexp_emu_t(const ExpGuArgs & g, const ExpDownArgs & d) {
     ::tlm_emu::launch(::tlm_emu::dim(exp_gu_blocks(g), g.nmax * g.topk + 1), ::tlm_emu::dim(128), wexp_gu_smem<T>(), [&] { k_exp_gu_tc<T>(g); });
     ::tlm_emu::launch(::tlm_emu::dim(d.E / 32, d.nmax * d.topk + 1), ::tlm_emu::dim(128), wexp_down_smem<T>(), [&] { k_exp_down_tc<T>(d); });
+}
+template <int T, int TS>
+static inline bool wexp_mx_emu(const ExpGuArgs & g, const ExpDownArgs & d) {
+    if (!wexp_ok_mx(T, g, d)) return false;
+    ::tlm_emu::launch(::tlm_emu::dim(exp_gu_blocks(g), g.nmax * g.topk + 1), ::tlm_emu::dim(128), wexp_gu_smem<T>(), [&] { k_exp_gu_tc_mx<T, TS>(g); });
+    ::tlm_emu::launch(::tlm_emu::dim(d.E / 32, d.nmax * d.topk + 1), ::tlm_emu::dim(128), wexp_down_smem<T>(), [&] { k_exp_down_tc_mx<T, TS>(d); });
+    return true;
 }
 static inline bool wexp_emu(int t, const ExpGuArgs & g, const ExpDownArgs & d) {
     if (!wexp_ok(t, g, d)) return false;
