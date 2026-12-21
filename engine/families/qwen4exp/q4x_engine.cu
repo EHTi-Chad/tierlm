@@ -448,7 +448,7 @@ public:
     //                   token-by-token body always, 2 the pre-computed one always.
     static int knob_gdn() { static const int v = std::getenv("TIERLM_Q4X_GDN") ? std::atoi(std::getenv("TIERLM_Q4X_GDN")) : 0; return v; }
     bool tc_on() const {
-        static const bool on = std::getenv("TIERLM_Q4X_TC") && std::getenv("TIERLM_Q4X_TC")[0] == '1';
+        static const bool on = !(std::getenv("TIERLM_Q4X_TC") && std::getenv("TIERLM_Q4X_TC")[0] == '0');   // (on by default since Dec 21: correct on the 5090 and ~8% faster with DFlash; 0: tier P)
         if (!on) return false;
 #if defined(TLM_HOST_EMU) || defined(TLM_HIP)
         return true;
