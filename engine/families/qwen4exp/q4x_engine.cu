@@ -412,6 +412,10 @@ public:
  float * mix4_vpart = nullptr; int * mix4_cnt = nullptr;   // k_hc_mix4's scratch (TIERLM_Q4X_HC_MIX4=1; default: k_hc_mix)
     // (TIERLM_Q4X_Q8S=1: the staged Q8_0 product; off by default: 0.14 ms slower than k_wgemv_epi on the 5090, Dec 21)
     bool q8s_on = std::getenv("TIERLM_Q4X_Q8S") && std::getenv("TIERLM_Q4X_Q8S")[0] == '1';
+    // the DFlash drafter's Q8_0 products keep the staged kernel whatever the step's choice (TIERLM_Q4X_DFL_Q8S=0: they
+    // follow it): with it off (f2bc680) the drafter's guess went from 1.1 to about 3 ms on the 5090 (Dec 21)
+    const bool dfl_q8s = !(std::getenv("TIERLM_Q4X_DFL_Q8S") && std::getenv("TIERLM_Q4X_DFL_Q8S")[0] == '0');
+    bool prod_dfl = false;                  // (set while the drafter records)
     // (k_hc_down: TIERLM_Q4X_HC_DOWN=1; off by default: every block of a copy re-rounds the whole window to 8 bits, work that
     // grows with the width: neutral at 1 token, 1.66 ms slower at 8 on the 5090, Dec 21)
     bool hc_down_on = std::getenv("TIERLM_Q4X_HC_DOWN") && std::getenv("TIERLM_Q4X_HC_DOWN")[0] == '1';
@@ -495,7 +499,7 @@ public:
             if (blocks > 4 * sms) blocks = 4 * sms;
             if (blocks < 1) blocks = 1;
             // Q8_0 whole rows: the staged kernel (q4x_hcfused.cuh k_wgemv_q8s; TIERLM_Q4X_Q8S=0 off), bit-identical
-            if (q8s_on && !tt && t == T_Q8_0 && p.parts == 1 && p.k % 256 == 0 && p.k / 32 * 34 <= kQ8sMaxRow) {
+            if ((q8s_on || (prod_dfl && dfl_q8s)) && !tt && t == T_Q8_0 && p.parts == 1 && p.k % 256 == 0 && p.k / 32 * 34 <= kQ8sMaxRow) {
                 bool al = true;
                 for (int i = 0; i < p.nseg; ++i) al = al && ((uintptr_t) p.s[i].w % 16 == 0) && (p.s[i].row_bytes % 16 == 0);
                 if (al) {
@@ -1380,7 +1384,7 @@ public:
     // values, f16 into the ring rows pos % window
     struct ProdT { bool & f; bool was; ProdT(bool & x, bool on) : f(x), was(x) { f = on; } ~ProdT() { f = was; } };
     bool dfl_ctx_part(int W) {
-        const ProdT pt(prod_t, dfl_tier_t), ptc(prod_tc, dfl_tc());
+        const ProdT pt(prod_t, dfl_tier_t), ptc(prod_tc, dfl_tc()), pdf(prod_dfl, true);
         const Drafter & d = m.dfl;
         const int KD = d.n_kv * d.head_dim;
         const Step * st = &d_din->sc;
@@ -1408,7 +1412,7 @@ public:
     }
     // the block through the layers to the final norm (bx, bxq)
     bool dfl_forward_part() {
-        const ProdT pt(prod_t, dfl_tier_t), ptc(prod_tc, dfl_tc());
+        const ProdT pt(prod_t, dfl_tier_t), ptc(prod_tc, dfl_tc()), pdf(prod_dfl, true);
         const Drafter & d = m.dfl;
         const int B = d.block, S1 = B - 1, K = d.sel_k, KD = d.n_kv * d.head_dim, QD = d.n_head * d.head_dim;
         const int CR = 2 * d.conv_taps * (E / d.conv_group);
@@ -1472,7 +1476,7 @@ public:
     // the mask places (columns 1..): the target's head (or its shortlist rows), the best K each; the selector's
     // projection and walk; the results to h_dout
     bool dfl_select_part() {
-        const ProdT pt(prod_t, dfl_tier_t), ptc(prod_tc, dfl_tc());
+        const ProdT pt(prod_t, dfl_tier_t), ptc(prod_tc, dfl_tc()), pdf(prod_dfl, true);
         const Drafter & d = m.dfl;
         const int S1 = d.block - 1, K = d.sel_k;
         cur = &d_din->ss;
