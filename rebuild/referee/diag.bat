@@ -15,14 +15,12 @@ set "TIERLM_ENGINE=2"
 set "TIERLM_Q4X_ACCEPT=1"
 set "P=1 2 3 4 5 6 7 8 9 10"
 
-call :run 1-mtp-tc        "TIERLM_DFLASH=0"
-call :run 2-mtp-notc      "TIERLM_DFLASH=0" "TIERLM_Q4X_TC=0"
-call :run 3-dfl-notc      "TIERLM_Q4X_TC=0"
-call :run 4-dfl-notc-dflP "TIERLM_Q4X_TC=0" "TIERLM_Q4X_DFL_TIER_T=0"
-call :run 5-dfl-notc-ggml "TIERLM_Q4X_TC=0" "TIERLM_Q4X_DFLASH=0"
-call :run 6-dfl-tc
-call :run 7-mtp-notc-prof "TIERLM_DFLASH=0" "TIERLM_Q4X_TC=0" "TIERLM_Q4X_PROF=32"
-call :run 8-dfl-notc-prof "TIERLM_Q4X_TC=0" "TIERLM_Q4X_PROF=32" "TIERLM_Q4X_DFL_PROF=1"
+call :run 1-commit0   "TIERLM_Q4X_COMMIT_ALL0=1"
+call :run 2-embd0     "TIERLM_Q4X_EMBD_CARD=0"
+call :run 3-hc0       "TIERLM_Q4X_HC_FUSED=0"
+call :run 4-gdnmid0   "TIERLM_Q4X_GDN_MID=0"
+call :run 5-shmx0     "TIERLM_Q4X_SHARED_MX=0"
+call :run 6-allold    "TIERLM_Q4X_COMMIT_ALL0=1" "TIERLM_Q4X_EMBD_CARD=0" "TIERLM_Q4X_HC_FUSED=0" "TIERLM_Q4X_GDN_MID=0" "TIERLM_Q4X_SHARED_MX=0"
 echo done > "%RES%\done.txt"
 exit /b 0
 
@@ -37,7 +35,7 @@ shift
 goto a
 :go
 echo %NAME%...
-"%LOGITS%" "%MODEL%" --gen-spec 384 %P% > "%RES%\%NAME%-out.txt" 2> "%RES%\%NAME%-err.txt"
+"%LOGITS%" "%MODEL%" --gen-spec 256 %P% > "%RES%\%NAME%-out.txt" 2> "%RES%\%NAME%-err.txt"
 echo exit %ERRORLEVEL% >> "%RES%\%NAME%-err.txt"
 endlocal
 exit /b 0
