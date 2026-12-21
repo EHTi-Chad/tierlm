@@ -51,6 +51,8 @@ constexpr int kSmpKeep = 1024;              // = kMaxKeep (tlm/core.h): most can
 constexpr int kSmpRows = 16;                // = kWidestWindow: most rows (a check of 15 guesses and the token before)
 constexpr int kSmpChunk = 4096;             // tokens a select block takes
 constexpr int kSmpThreads = 256;            // every kernel's block size
+constexpr int kSmpDraws = 2 * kSmpRows;     // generator outputs an accept step takes at most (a double a row; ratio: fewer)
+constexpr uint32_t kSmpRaw = 0x80000000u;   // SmpMt::next's top bit: word[] holds outputs made on the host, not the state
 
 // ---- mirrors of the contract's types (tlm/sampler.h, tlm/core.h); same layout, checked in tests/sampler_emu.cpp ----
 struct SmpRules {                           // tlm::PickRules
@@ -89,11 +91,25 @@ struct SmpJob {
     const int32_t * banned; int n_banned;   // -inf
     const int32_t * end; int n_end;         // accept: tokens that end a reply
     const int32_t * skip; int n_skip;       // accept: tokens never put into the recent list
+    // or null; else device ints read when the kernels run, in place of n_recent, n_banned, n_skip (a captured graph
+    // keeps its job by value, and the recent list grows and changes from one check to the next)
+    const int32_t * dyn;
     int mode;                               // SmpMode
     int32_t * tokens;                       // accept: [0] = anchor x, [1 .. n_guess] = guesses; [0] <- next anchor
     const int32_t * n_guess;                // accept: StepArgs::n_guess (device)
     int64_t * pos0;                         // accept: StepArgs::pos0 (device) or null; += n_keep + 1
     const SmpDraftCand * q;                 // ratio: per guess
+    // Inputs for a captured graph (Engine::check), each in place of the ones above when set. The job itself is then in
+    // device memory too (k_smp_*_at), written anew before each launch, so settings and lists change without a new graph.
+    const int32_t * tflag;                  // accept: [rows], a flag a token of `tokens`: 1 never in the recent list
+                                            //   (skip), 2 ends a reply (end). The host knows the anchor and the guesses,
+                                            //   so no list of any length is searched here. report->stop then says only
+                                            //   that a guess ended the reply
+    const int32_t * qn, * qid;              // ratio: guess i's list is qn[i] entries at qid + i * q_stride, qp + i * q_stride
+    const float * qp;
+    int q_stride;
+    const uint32_t * draws; int n_draws;    // the generator's next outputs, made on the host, in place of rng: the host's
+    int32_t * n_drawn;                      //   std::mt19937 stays the one state, and moves on by the count written here
     // scratch (smp_scratch_bytes)
     uint64_t * cand;                        // [rows][n_chunks][keepc]
     SmpRow * row;                           // [rows]
@@ -242,6 +258,7 @@ static __device__ __forceinline__ void smp_mt_seed(SmpMt & m, uint32_t seed) {
     m.next = 624;
 }
 static __device__ __forceinline__ uint32_t smp_mt_next(SmpMt & m) {
+    if (m.next & kSmpRaw) return m.word[m.next++ & ~kSmpRaw];
     if (m.next >= 624) {
         for (int i = 0; i < 624; ++i) {
             const uint32_t y = (m.word[i] & 0x80000000u) | (m.word[i + 1 < 624 ? i + 1 : 0] & 0x7fffffffu);
@@ -418,6 +435,9 @@ static __device__ int smp_draw_weighted(const float * w, int n, SmpMt & m, SmpDr
 // ---------------------------------------------------------------------------------------------------------------------
 // Kernel bodies
 
+static __device__ __forceinline__ int smp_n_recent(const SmpJob & j) { return j.dyn ? j.dyn[0] : j.n_recent; }
+static __device__ __forceinline__ int smp_n_banned(const SmpJob & j) { return j.dyn ? j.dyn[1] : j.n_banned; }
+static __device__ __forceinline__ int smp_n_skip(const SmpJob & j) { return j.dyn ? j.dyn[2] : j.n_skip; }
 static __device__ __forceinline__ int smp_rows_active(const SmpJob & j) {
     return j.mode == kSmpPick ? j.rows : (*j.n_guess + 1 < j.rows ? *j.n_guess + 1 : j.rows);
 }
@@ -428,6 +448,7 @@ struct SmpSelectSh {
     SmpSelSh sel;
     uint64_t best[kSmpThreads];
     int32_t ext[kSmpRows];
+    int skipf[kSmpRows];
     int n_ext, rec0, rec1;
 };
 
@@ -450,21 +471,26 @@ static __device__ void smp_select_body(const SmpJob & j, int c, int r, SmpSelect
     // the penalty window: pick reads the last min(n, repeat_last_n) recent tokens (as sampling_candidates does);
     // the accept step's row r reads the anchor and the guesses before row r, newest first, without the skip tokens,
     // then the recent list, repeat_last_n in all (as the server's recent_with)
+    const int n_recent = smp_n_recent(j), n_skip = smp_n_skip(j);
+    const int cap = R.repeat_last_n > 0 ? R.repeat_last_n : 0;
+    const int n_tk = j.mode == kSmpPick ? 0 : r + 1;      // the anchor and the guesses before row r
+    SMP_PFOR(k, n_tk) sh.skipf[k] = j.tflag ? j.tflag[k] & 1 : 0;
+    SMP_SYNC();
+    if (!j.tflag) SMP_PFOR(i, n_tk * n_skip) {                          // (a skip list of control tokens can be long: in parallel)
+        const int k = i / n_skip, q = i - k * n_skip;
+        if (j.skip[q] == j.tokens[k]) sh.skipf[k] = 1;
+    }
+    SMP_SYNC();
     if (SMP_TID == 0) {
-        const int cap = R.repeat_last_n > 0 ? R.repeat_last_n : 0;
         sh.n_ext = 0;
         if (j.mode == kSmpPick) {
-            const int n = j.n_recent < cap ? j.n_recent : cap;
-            sh.rec0 = j.n_recent - n; sh.rec1 = j.n_recent;
+            const int n = n_recent < cap ? n_recent : cap;
+            sh.rec0 = n_recent - n; sh.rec1 = n_recent;
         } else {
-            for (int k = r; k >= 0 && sh.n_ext < cap; --k) {
-                const int32_t t = j.tokens[k];
-                bool skip = false;
-                for (int q = 0; q < j.n_skip; ++q) skip = skip || j.skip[q] == t;
-                if (!skip) sh.ext[sh.n_ext++] = t;
-            }
+            for (int k = r; k >= 0 && sh.n_ext < cap; --k)
+                if (!sh.skipf[k]) sh.ext[sh.n_ext++] = j.tokens[k];
             const int room = cap - sh.n_ext;
-            sh.rec0 = 0; sh.rec1 = j.n_recent < room ? j.n_recent : room;
+            sh.rec0 = 0; sh.rec1 = n_recent < room ? n_recent : room;
         }
     }
     SMP_PFOR(i, len) sh.cnt[i] = 0;
@@ -476,7 +502,8 @@ static __device__ void smp_select_body(const SmpJob & j, int c, int r, SmpSelect
             if (t >= lo && t < lo + len) smp_atomic_add(&sh.cnt[t - lo], 1);
         }
     }
-    SMP_PFOR(q, j.n_banned) {
+    const int n_banned = smp_n_banned(j);
+    SMP_PFOR(q, n_banned) {
         const int32_t t = j.banned[q];
         if (t >= lo && t < lo + len) smp_atomic_or(&sh.cnt[t - lo], 1 << 30);
     }
@@ -606,6 +633,10 @@ static __device__ bool smp_is_end(const SmpJob & j, int32_t t, SmpResolveSh & sh
     SMP_SYNC();
     return e;
 }
+// Does token c of j.tokens (t; 1 + i: guess i) end a reply?
+static __device__ bool smp_tok_end(const SmpJob & j, int c, int32_t t, SmpResolveSh & sh) {
+    return j.tflag ? (j.tflag[c] & 2) != 0 : smp_is_end(j, t, sh);
+}
 // prob_of: the first entry for t in (id, p)[0 .. n), else 0 (every thread)
 static __device__ float smp_prob_of(const int32_t * id, const float * p, int n, int32_t t, SmpResolveSh & sh) {
     if (SMP_TID == 0) sh.idx = n;
@@ -627,8 +658,9 @@ static __device__ int smp_sample_row(const SmpRow & row, SmpResolveSh & sh) {
 
 // resolve: one block
 static __device__ void smp_resolve_body(const SmpJob & j, SmpResolveSh & sh) {
-    SMP_PFOR(i, 624) sh.mt.word[i] = j.rng->word[i];
-    if (SMP_TID == 0) { sh.mt.next = j.rng->next; sh.np = 0; sh.n_keep = 0; }
+    if (j.draws) { SMP_PFOR(i, j.n_draws) sh.mt.word[i] = j.draws[i]; }
+    else { SMP_PFOR(i, 624) sh.mt.word[i] = j.rng->word[i]; }
+    if (SMP_TID == 0) { sh.mt.next = j.draws ? kSmpRaw : j.rng->next; sh.np = 0; sh.n_keep = 0; }
     SMP_SYNC();
     if (j.mode == kSmpPick) {
         for (int r = 0; r < j.rows; ++r) {
@@ -647,7 +679,7 @@ static __device__ void smp_resolve_body(const SmpJob & j, SmpResolveSh & sh) {
             const SmpRow & row = j.row[i];
             if (j.mode == kSmpMatch) {                   // accept_by_match
                 const int32_t t = row.id[smp_sample_row(row, sh)];
-                const bool e = smp_is_end(j, t, sh);
+                const bool e = i < k && t == j.tokens[1 + i] && smp_tok_end(j, 1 + i, t, sh);
                 if (SMP_TID == 0) {
                     sh.produced[sh.np++] = t;
                     sh.go = i < k && t == j.tokens[1 + i] && !e;
@@ -666,13 +698,15 @@ static __device__ void smp_resolve_body(const SmpJob & j, SmpResolveSh & sh) {
                 break;
             }
             const int32_t d = j.tokens[1 + i];
-            const SmpDraftCand & qc = j.q[i];
+            const int32_t * const q_id = j.qn ? j.qid + (int64_t) i * j.q_stride : j.q[i].id;
+            const float * const q_p = j.qn ? j.qp + (int64_t) i * j.q_stride : j.q[i].q;
+            const int q_n = j.qn ? j.qn[i] : j.q[i].n;
             const float pd = smp_prob_of(row.id, row.p, row.n, d, sh);
-            const float qd = smp_prob_of(qc.id, qc.q, qc.n, d, sh);
+            const float qd = smp_prob_of(q_id, q_p, q_n, d, sh);
             if (SMP_TID == 0) sh.keep_guess = qd > 0.0f && smp_fmul(smp_draw_float(sh.mt), qd) < pd;
             SMP_SYNC();
             if (sh.keep_guess) {
-                const bool e = smp_is_end(j, d, sh);
+                const bool e = smp_tok_end(j, 1 + i, d, sh);
                 if (SMP_TID == 0) { sh.produced[sh.np++] = d; if (!e) ++sh.n_keep; }
                 SMP_SYNC();
                 if (e) break;
@@ -682,7 +716,7 @@ static __device__ void smp_resolve_body(const SmpJob & j, SmpResolveSh & sh) {
             const int n = row.n;
             SMP_PFOR(t, n) {
                 float qt = 0.0f;
-                for (int z = 0; z < qc.n; ++z) if (qc.id[z] == row.id[t]) { qt = qc.q[z]; break; }
+                for (int z = 0; z < q_n; ++z) if (q_id[z] == row.id[t]) { qt = q_p[z]; break; }
                 sh.w[t] = smp_fsub(row.p[t], qt);
             }
             SMP_SYNC();
@@ -701,7 +735,7 @@ static __device__ void smp_resolve_body(const SmpJob & j, SmpResolveSh & sh) {
         }
         const int np = sh.np;
         const int32_t last = sh.produced[np - 1];
-        const bool stop = smp_is_end(j, last, sh);
+        const bool stop = !j.tflag ? smp_is_end(j, last, sh) : np <= k && last == j.tokens[np] && (j.tflag[np] & 2) != 0;
         SMP_PFOR(q, np) j.report->tokens[q] = sh.produced[q];
         if (SMP_TID == 0) {
             j.report->n_keep = sh.n_keep;
@@ -713,6 +747,7 @@ static __device__ void smp_resolve_body(const SmpJob & j, SmpResolveSh & sh) {
         }
     }
     SMP_SYNC();
+    if (j.draws) { if (SMP_TID == 0) *j.n_drawn = (int32_t) (sh.mt.next & ~kSmpRaw); return; }
     SMP_PFOR(i, 624) j.rng->word[i] = sh.mt.word[i];
     if (SMP_TID == 0) j.rng->next = sh.mt.next;
 }
@@ -745,13 +780,16 @@ static inline size_t smp_scratch_bytes(int rows, int vocab, size_t * off_row = n
 
 #if defined(TLM_HOST_EMU)
 // The three kernels, block by block on the CPU.
-static inline void smp_run_emu(const SmpJob & j) {
+static inline void smp_rows_emu(const SmpJob & j) {          // (select and finish alone: the rows' lists, nothing drawn)
     static std::vector<SmpSelectSh> s1(1);
     static std::vector<SmpFinishSh> s2(1);
-    static std::vector<SmpResolveSh> s3(1);
     for (int r = 0; r < j.rows; ++r)
         for (int c = 0; c < j.n_chunks; ++c) smp_select_body(j, c, r, s1[0]);
     for (int r = 0; r < j.rows; ++r) smp_finish_body(j, r, s2[0]);
+}
+static inline void smp_run_emu(const SmpJob & j) {
+    static std::vector<SmpResolveSh> s3(1);
+    smp_rows_emu(j);
     smp_resolve_body(j, s3[0]);
 }
 static inline void smp_seed_emu(SmpMt * m, uint32_t seed) { smp_mt_seed(*m, seed); }
@@ -769,6 +807,25 @@ static __global__ void __launch_bounds__(kSmpThreads) k_smp_finish(const SmpJob 
 static __global__ void __launch_bounds__(kSmpThreads) k_smp_resolve(const SmpJob j) {
     __shared__ SmpResolveSh sh;
     tlm_pdl_wait();
+    smp_resolve_body(j, sh);
+}
+// The same with the job in device memory, read when the kernel runs (after the wait: what wrote it comes first)
+static __global__ void __launch_bounds__(kSmpThreads) k_smp_select_at(const SmpJob * jp) {
+    __shared__ SmpSelectSh sh;
+    tlm_pdl_wait();
+    const SmpJob j = *jp;
+    smp_select_body(j, (int) blockIdx.x, (int) blockIdx.y, sh);
+}
+static __global__ void __launch_bounds__(kSmpThreads) k_smp_finish_at(const SmpJob * jp) {
+    __shared__ SmpFinishSh sh;
+    tlm_pdl_wait();
+    const SmpJob j = *jp;
+    smp_finish_body(j, (int) blockIdx.x, sh);
+}
+static __global__ void __launch_bounds__(kSmpThreads) k_smp_resolve_at(const SmpJob * jp) {
+    __shared__ SmpResolveSh sh;
+    tlm_pdl_wait();
+    const SmpJob j = *jp;
     smp_resolve_body(j, sh);
 }
 static __global__ void k_smp_seed(SmpMt * m, uint32_t seed) {

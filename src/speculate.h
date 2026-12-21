@@ -29,6 +29,7 @@ struct SpecStats {
     int accepted = 0;      // guesses the model agreed with
     int looked = 0;        // of the guesses, those from prompt lookup
     int look_ok = 0;       // prompt-lookup guesses the model agreed with
+    int carded = 0;        // of the checks, those picked and accepted on the card (no logits came back)
     double guess_s = 0, check_s = 0, catch_s = 0;   // time guessing, checking, and bringing the draft block up to date
 };
 
@@ -65,10 +66,20 @@ public:
     // draft block's best, kept when the model's own pick (sample) agrees.
     using Dist = std::function<std::vector<std::pair<int32_t, float>>(const float* logits, const std::vector<int32_t>& context)>;
     void set_sampling(Dist dist, std::mt19937* rng) { dist_ = std::move(dist); rng_ = rng; }
-    void clear_sampling() { dist_ = nullptr; rng_ = nullptr; }
+    void clear_sampling() { dist_ = nullptr; rng_ = nullptr; card_ = nullptr; card_rng_ = nullptr; }
     // (TIERLM_ENGINE=2) accept greedy checks on the card: only for a caller whose pick is the plain best token (no
-    // penalties, bans or budgets) and whose stop() is a fixed set of end tokens. TIERLM_Q4X_ACCEPT=1 lets tierlm-logits turn it on; tierlm-server never does.
+    // penalties, bans or budgets). TIERLM_Q4X_ACCEPT=1 lets tierlm-logits turn it on; =0 turns this and card sampling off.
     void set_device_accept(bool on) { dev_accept_ = on; }
+    // (TIERLM_ENGINE=2) Card sampling: checks picked and accepted on the card with the reply's own settings, the same
+    // tokens from the same generator as sample / dist above give, and no row of logits comes back (with an MTP draft
+    // block, its rows neither). Asked before each check, for x and the guesses it will check: rules() writes the
+    // settings, the recent tokens before x (newest first, without the ones never penalised) and which of x and the
+    // guesses are never penalised, and says true; or false when this check has to be picked on the host (banned tokens, a
+    // forced token), which then happens through sample / dist: a reply can switch from check to check. rng: the generator
+    // sample draws from. Unset (or clear_sampling()): the host picks, as before.
+    struct CardRules { Sampling s; std::vector<int32_t> recent; std::vector<uint8_t> skip; };
+    using CardRulesFn = std::function<bool(int32_t x, const std::vector<int32_t>& guesses, CardRules& out)>;
+    void set_card_sampling(CardRulesFn rules, std::mt19937* rng) { card_ = std::move(rules); card_rng_ = rng; }
 
     // How many guesses per check, decided each time (draft block only): the draft block says how sure it is of each
     // guess, and a guess is worth checking only while the chance that it and all those before it are kept, times the
@@ -141,8 +152,8 @@ private:
     static float prob_of(const std::vector<std::pair<int32_t, float>>& w, int32_t t);
     Dist dist_;
     bool dev_accept_ = false;
-    std::vector<int32_t> dev_end_;            // stop()'s tokens, found once (the device accept step takes a list)
-    bool dev_end_made_ = false;
+    CardRulesFn card_;
+    std::mt19937* card_rng_ = nullptr;
     std::mt19937* rng_ = nullptr;
     std::vector<float> h_last_;   // the model's final hidden state at position h_pos_
     int h_pos_ = -1;

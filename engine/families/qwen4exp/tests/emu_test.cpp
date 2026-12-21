@@ -35,6 +35,7 @@
 
 namespace tlm { namespace q4x {
 extern int qwen4exp_family_linked;
+extern const float * emu_check_logits;
 const Model * qwen4exp_bound_model(const Family * f);
 const float * qwen4exp_staged_ple(const Family * f);
 } }
@@ -528,93 +529,128 @@ int main(int argc, char ** argv) {
         std::printf("standalone mode (step/accept, own memory) against the family run: %zu/%zu logits rows bit-identical -> %s\n", eq, all, sb ? "ok" : "FAIL");
     }
     // ---- 4. the accept step on the card (Engine::check: window + engine/kernels/sampler.cuh + the state's advance)
-    // against src/sampler.cpp's accept_by_match / accept_by_ratio on the same window's logits, with the same generator ----
+    // against src/sampler.cpp's accept_by_match / accept_by_ratio on the same window's logits, with the same generator:
+    // the chat page's settings, changed at every check on one engine (the graph's inputs, never recorded again), no
+    // guesses, prompt lookup's (certain), a drafter's (short lists) and an MTP block's (long lists), with stops.
+    // Q4X_CHECKS checks (default 4000) with made-up rows of logits in place of the window's (the emulator takes about a
+    // second a token of a window: everything else in check() is as always), then Q4X_WINDOW_CHECKS (default 24) whole ----
     if (!std::getenv("Q4X_SKIP_D")) {
-        Run D;
-        if (!D.open(dir + "/tiny.gguf")) return 1;
-        q4x::Model m = *q4x::qwen4exp_bound_model(D.fam.get());
-        q4x::Options o;
-        std::string why;
-        std::unique_ptr<q4x::Engine> eng(q4x::Engine::create(m, o, why));
-        if (!eng) { std::printf("accept test create: %s\n", why.c_str()); return 1; }
-        auto mt_state = [](const std::mt19937 & g, uint32_t * w) { std::stringstream ss; ss << g; for (int i = 0; i < 625; ++i) ss >> w[i]; };
-        auto mt_from = [](const uint32_t * w) { std::stringstream ss; for (int i = 0; i < 624; ++i) ss << w[i] << ' '; ss << w[624]; std::mt19937 g; ss >> g; return g; };
+        struct Set { const char * name; tierlm::Sampling s; };
+        auto mk = [](float T, int k, float p, float mp, float rep, float pres = 0.0f, float freq = 0.0f, int last = 64) {
+            tierlm::Sampling s; s.temperature = T; s.top_k = k; s.top_p = p; s.min_p = mp; s.repeat_penalty = rep;
+            s.presence_penalty = pres; s.frequency_penalty = freq; s.repeat_last_n = last; return s; };
+        const Set sets[] = {{"T1 k20 p.95", mk(1.0f, 20, 0.95f, 0.0f, 1.0f)}, {"T.7 k40 p.9 m.05 r1.1", mk(0.7f, 40, 0.9f, 0.05f, 1.1f)},
+                            {"T1 k40 p.95 m.05", mk(1.0f, 40, 0.95f, 0.05f, 1.0f)}, {"T.7 k20 p.95 m.05 r1.1 pres1.5", mk(0.7f, 20, 0.95f, 0.05f, 1.1f, 1.5f)},
+                            {"T1 k0 p1 r1.1 pres.3 freq.5 last8", mk(1.0f, 0, 1.0f, 0.0f, 1.1f, 0.3f, 0.5f, 8)}, {"greedy", mk(0.0f, 40, 0.9f, 0.05f, 1.0f)},
+                            {"greedy r1.1", mk(0.0f, 20, 0.95f, 0.0f, 1.1f)}};
+        const char * const srcs[] = {"no guesses", "lookup", "drafter", "wide lists", "matched (no ratio)"};
+        const int made_n = std::getenv("Q4X_CHECKS") ? std::atoi(std::getenv("Q4X_CHECKS")) : 4000;
+        const int want_n = made_n + (std::getenv("Q4X_WINDOW_CHECKS") ? std::atoi(std::getenv("Q4X_WINDOW_CHECKS")) : 24);
         std::mt19937 gen(4242), host_rng(77);
         std::vector<float> lg((size_t) kWidestWindow * V);
-        std::vector<int32_t> hist;
-        int pos = 0, cases = 0, same = 0;
+        // (many ends and skipped tokens, so the tiny vocabulary meets them)
+        auto stop = [&](int32_t t) { return t % 16 == 1; };
+        auto skipped = [&](int32_t t) { return stop(t) || t % 16 == 2; };
+        int cases = 0, same = 0, stops = 0, all_kept = 0, banned_n = 0;
+        long kept = 0, guessed = 0;
         std::map<std::string, std::pair<int, int>> by;
-        const int modes = 3;                            // greedy match, sampled match, speculative ratio
-        for (int it = 0; it < 30 && pos < 200; ++it) {
-            const int mode = it % modes;
-            const int n = 1 + (int) (gen() % 16);
-            if (pos + n + 1 > 250) break;
-            std::vector<int32_t> toks(n);
-            for (int c = 0; c < n; ++c) toks[c] = 2 + (int) (gen() % (V - 2));
-            // n-gram rows as the family makes them (its before_step), for this window
-            StepInfo si; si.seq = 0; si.pos0 = pos; si.n_tok = n; si.tokens = toks.data(); si.undoable = true;
-            if (!D.fam->before_step(si).ok()) return 1;
-            std::vector<float> ple(q4x::qwen4exp_staged_ple(D.fam.get()), q4x::qwen4exp_staged_ple(D.fam.get()) + (size_t) n * m.ple_heads * m.ple_dim);
-            // the logits of this window (undoable, nothing kept: the state stays)
-            if (eng->step(n, pos, nullptr, toks.data(), ple.data(), true, lg.data(), nullptr) || eng->accept(0)) { std::printf("accept test step: %s\n", eng->error().c_str()); return 1; }
-            // greedy rows: make the guesses the model's own picks now and then, so some are kept
-            if (mode == 0) for (int c = 1; c < n; ++c) if (gen() % 3) toks[c] = (int32_t) (std::max_element(lg.data() + (size_t) (c - 1) * V, lg.data() + (size_t) c * V) - (lg.data() + (size_t) (c - 1) * V));
-            if (mode == 0 && n > 1 && eng->step(n, pos, nullptr, toks.data(), ple.data(), true, lg.data(), nullptr)) return 1;
-            if (mode == 0 && n > 1 && eng->accept(0)) return 1;
-            std::vector<int32_t> guesses(toks.begin() + 1, toks.end());
-            const std::vector<int32_t> end = {1};
-            auto stop = [&](int32_t t) { return t == 1; };
-            tierlm::Sampling sp; sp.temperature = mode == 0 ? 0.0f : 0.8f; sp.top_p = 0.9f; sp.min_p = 0.05f; sp.top_k = 40;
-            sp.repeat_penalty = 1.0f; sp.presence_penalty = 0.0f; sp.frequency_penalty = 0.0f;
-            uint32_t st0[625];
-            mt_state(host_rng, st0);
-            std::mt19937 hr = host_rng;
-            tierlm::AcceptOut want;
-            std::vector<std::vector<int32_t>> qid(guesses.size());
-            std::vector<std::vector<float>> qp(guesses.size());
-            if (mode == 2) {                            // the draft's probabilities: random top-8 lists that contain the guess
-                std::vector<tierlm::Weights> qs;
-                for (size_t i = 0; i < guesses.size(); ++i) {
-                    tierlm::Weights w; float tot = 0;
-                    for (int t = 0; t < 8; ++t) { const int32_t id = t == 0 ? guesses[i] : 2 + (int32_t) (gen() % (V - 2)); bool dup = false; for (auto & e : w) dup |= e.first == id; if (dup) continue; const float v = 0.05f + (float) (gen() % 1000) / 1000.0f; w.push_back({id, v}); tot += v; }
-                    for (auto & e : w) e.second /= tot;
-                    std::sort(w.begin(), w.end(), [](const auto & a, const auto & b) { return a.second > b.second || (a.second == b.second && a.first < b.first); });
-                    for (auto & e : w) { qid[i].push_back(e.first); qp[i].push_back(e.second); }
-                    qs.push_back(w);
-                }
-                want = tierlm::accept_by_ratio(lg.data(), (size_t) V, toks[0], guesses, qs,
-                                               [&](const float * row, const std::vector<int32_t> &) { return tierlm::distribution(row, (size_t) V, sp, {}); }, hr, stop);
-            } else {
-                want = tierlm::accept_by_match(lg.data(), (size_t) V, guesses, [&](const float * row, const std::vector<int32_t> &) {
-                    return mode == 0 ? (int32_t) (std::max_element(row, row + V) - row) : tierlm::sample(row, (size_t) V, sp, {}, hr); }, stop);
+        std::unique_ptr<Run> D;
+        std::unique_ptr<q4x::Engine> eng;
+        q4x::Model m;
+        std::vector<int32_t> cached;                    // the conversation, for the penalties
+        int pos = 1 << 20;
+        while (cases < want_n) {
+            const bool made = cases < made_n;
+            if (pos + 18 > 250 || cases == made_n) {    // a new conversation
+                eng.reset(); D.reset(new Run);
+                if (!D->open(dir + "/tiny.gguf")) return 1;
+                m = *q4x::qwen4exp_bound_model(D->fam.get());
+                std::string why;
+                eng.reset(q4x::Engine::create(m, q4x::Options(), why));
+                if (!eng) { std::printf("accept test create: %s\n", why.c_str()); return 1; }
+                pos = 0; cached.clear();
             }
+            const Set & st = sets[gen() % 7];
+            const tierlm::Sampling & sp = st.s;
+            int src = (int) (gen() % 5);
+            if (sp.temperature <= 0.0f && src >= 2) src = 4;
+            const bool ratio = sp.temperature > 0.0f && src != 4;
+            const int n = src == 0 ? 1 : 2 + (int) (gen() % (made ? gen() % 4 ? 7 : 15 : 4));
+            std::vector<int32_t> banned;
+            if (gen() % 8 == 0) for (int b = 0; b < 3; ++b) banned.push_back((int32_t) (gen() % (uint32_t) V));
+            auto unend = [&](const float * row) { std::vector<float> r(row, row + V); for (int32_t t : banned) r[(size_t) t] = -INFINITY; return r; };
+            auto recent_with = [&](const std::vector<int32_t> & extra) {    // (tools/server.cpp's)
+                std::vector<int32_t> rc;
+                for (size_t j = extra.size(); j > 0 && (int) rc.size() < sp.repeat_last_n; --j) if (!skipped(extra[j - 1])) rc.push_back(extra[j - 1]);
+                for (size_t j = cached.size(); j > 0 && (int) rc.size() < sp.repeat_last_n; --j) if (!skipped(cached[j - 1])) rc.push_back(cached[j - 1]);
+                return rc; };
+            std::vector<int32_t> toks(1, 2 + (int32_t) (gen() % (uint32_t) (V - 2)));
+            std::vector<tierlm::Weights> qs;
+            std::vector<float> ple;
+            // the window's logits (undoable, nothing kept: the state stays), its guesses made one after the other from them
+            for (;;) {
+                const int w = (int) toks.size();
+                StepInfo si; si.seq = 0; si.pos0 = pos; si.n_tok = w; si.tokens = toks.data(); si.undoable = true;
+                if (!D->fam->before_step(si).ok()) return 1;
+                const float * sg = q4x::qwen4exp_staged_ple(D->fam.get());
+                ple.assign(sg, sg + (size_t) w * m.ple_heads * m.ple_dim);
+                if (made) {                             // (flat enough that many tokens are in play; ties now and then)
+                    std::normal_distribution<float> nd(0.0f, 1.5f + (float) (gen() % 4));
+                    for (int32_t t = 0; t < V; ++t) lg[(size_t) (w - 1) * V + (size_t) t] = gen() % 40 ? nd(gen) : (float) ((int) (gen() % 5) - 2);
+                } else if (eng->step(w, pos, nullptr, toks.data(), ple.data(), true, lg.data(), nullptr) || eng->accept(0)) { std::printf("accept test step: %s\n", eng->error().c_str()); return 1; }
+                if (w == n) break;
+                std::vector<float> row(lg.begin() + (size_t) (w - 1) * V, lg.begin() + (size_t) w * V);
+                tierlm::Sampling sq = sp;
+                sq.temperature = sp.temperature > 0.0f ? sp.temperature : 0.7f; sq.top_p = 1.0f; sq.min_p = 0.0f; sq.top_k = src == 3 ? 100 : 20;
+                tierlm::Weights l = tierlm::distribution(unend(row.data()).data(), (size_t) V, sq, recent_with(toks));
+                int32_t d = tierlm::draw_weighted(l, gen);
+                if (src == 1 || src == 4) d = gen() % 4 ? l[0].first : (int32_t) (gen() % (uint32_t) V);
+                if (gen() % 12 == 0) d = (int32_t) (gen() % (uint32_t) V) / 16 * 16 + 1;       // (a guess that ends the reply)
+                if (d >= V) d = 1;
+                if (src == 1) l = {{d, 1.0f}};
+                else for (auto & e : l) e.second *= 0.5f + (float) (gen() % 1000) / 1000.0f;   // (a drafter that is a little off)
+                qs.push_back(l);
+                toks.push_back(d);
+            }
+            const std::vector<int32_t> guesses(toks.begin() + 1, toks.end());
+            std::mt19937 hr = host_rng, dr = host_rng;
+            const tierlm::AcceptOut want = ratio
+                ? tierlm::accept_by_ratio(lg.data(), (size_t) V, toks[0], guesses, qs, [&](const float * row, const std::vector<int32_t> & ctx) {
+                      return tierlm::distribution(unend(row).data(), (size_t) V, sp, recent_with(ctx)); }, hr, stop)
+                : tierlm::accept_by_match(lg.data(), (size_t) V, guesses, [&](const float * row, const std::vector<int32_t> & acc) {
+                      std::vector<int32_t> extra(1, toks[0]);
+                      extra.insert(extra.end(), acc.begin(), acc.end());
+                      return tierlm::sample(unend(row).data(), (size_t) V, sp, recent_with(extra), hr); }, stop);
             q4x::CheckRules cr;
-            cr.temperature = sp.temperature; cr.top_p = sp.top_p; cr.min_p = sp.min_p; cr.top_k = sp.top_k; cr.ratio = mode == 2; cr.end = end;
-            cr.q_ids = qid.data(); cr.q_p = qp.data();
-            uint32_t dst[625];
-            std::memcpy(dst, st0, sizeof dst);
-            cr.rng_state = dst;
+            cr.temperature = sp.temperature; cr.top_p = sp.top_p; cr.min_p = sp.min_p; cr.top_k = sp.top_k;
+            cr.repeat_penalty = sp.repeat_penalty; cr.presence_penalty = sp.presence_penalty; cr.frequency_penalty = sp.frequency_penalty;
+            cr.repeat_last_n = sp.repeat_last_n; cr.ratio = ratio; cr.banned = banned; cr.recent = recent_with({});
+            for (int32_t t : toks) cr.flags.push_back((skipped(t) ? 1 : 0) | (stop(t) ? 2 : 0));
+            cr.q = &qs; cr.rng = &dr;
             q4x::CheckReport rep;
+            q4x::emu_check_logits = made ? lg.data() : nullptr;
             if (eng->check(n, pos, toks.data(), nullptr, ple.data(), cr, rep, nullptr, nullptr, nullptr)) { std::printf("accept test check: %s\n", eng->error().c_str()); return 1; }
             const std::vector<int32_t> got(rep.tokens, rep.tokens + rep.n_out);
-            uint32_t hst[625];
-            mt_state(hr, hst);
-            const bool eq = got == want.produced && rep.n_keep == (int) want.accepted.size() && std::memcmp(hst, dst, sizeof hst) == 0;
-            const char * mn = mode == 0 ? "greedy match" : mode == 1 ? "sampled match" : "speculative ratio";
-            by[mn].first += eq; by[mn].second += 1;
-            same += eq; ++cases;
-            if (!eq && verbose) std::printf("  accept case %d (%s, n %d): device keep %d out %d, host keep %zu out %zu\n", it, mn, n, rep.n_keep, rep.n_out, want.accepted.size(), want.produced.size());
+            const bool g_stop = want.accepted.size() < guesses.size() && want.produced.back() == guesses[want.accepted.size()] && stop(want.produced.back());
+            const bool eq = got == want.produced && rep.n_keep == (int) want.accepted.size() && hr == dr && rep.stop == g_stop;
+            for (const std::string & k : {std::string(st.name), std::string(srcs[src])}) { by[k].first += eq; by[k].second += 1; }
+            same += eq; ++cases; stops += g_stop; all_kept += n > 1 && rep.n_keep == n - 1; banned_n += !banned.empty();
+            kept += (long) want.accepted.size(); guessed += n - 1;
+            if (!eq && verbose) std::printf("  accept case %d (%s, %s, n %d): device keep %d out %d, host keep %zu out %zu\n", cases, st.name, srcs[src], n, rep.n_keep, rep.n_out, want.accepted.size(), want.produced.size());
             host_rng = hr;
             // the engine kept the anchor and n_keep guesses: the family's n-gram history and the position follow
-            StepInfo s2 = si; s2.n_tok = rep.n_keep + 1;
-            (void) D.fam->before_step(s2);
+            StepInfo s2; s2.seq = 0; s2.pos0 = pos; s2.n_tok = rep.n_keep + 1; s2.tokens = toks.data(); s2.undoable = true;
+            (void) D->fam->before_step(s2);
+            cached.insert(cached.end(), toks.begin(), toks.begin() + rep.n_keep + 1);
             pos += rep.n_keep + 1;
         }
         const bool ab = same == cases && cases > 0;
         ok &= ab;
-        std::printf("accept on the card vs src/sampler.cpp (same logits, same generator), %d checks:", cases);
+        q4x::emu_check_logits = nullptr;
+        std::printf("accept on the card vs src/sampler.cpp (same logits, same generator), %d checks (%d with the whole window):", cases, cases - made_n);
         for (auto & kv : by) std::printf(" %s %d/%d,", kv.first.c_str(), kv.second.first, kv.second.second);
-        std::printf(" tokens, kept count and generator state identical -> %s\n", ab ? "ok" : "FAIL");
+        std::printf(" %ld of %ld guesses kept, %d checks kept all, %d ended by a guess, %d with banned tokens; tokens, kept count and generator state identical -> %s\n",
+                    kept, guessed, all_kept, stops, banned_n, ab ? "ok" : "FAIL");
     }
     // ---- 6. a prompt read at once ----
     if (!std::getenv("Q4X_SKIP_F")) {

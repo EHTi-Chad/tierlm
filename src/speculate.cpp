@@ -236,6 +236,9 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
             }
         }
     };
+    static const int dev_env = [] { const char* e = std::getenv("TIERLM_Q4X_ACCEPT"); return e ? std::atoi(e) : -1; }();
+    const bool dev_able = dev_env != 0 && (card_ || dev_accept_) && m_.engine_check_able();
+    const bool card_on = dev_able && card_;
     // ---- 1. guess ----
     trace_q_.clear();
     std::vector<int32_t> drafts;
@@ -321,7 +324,23 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
             Model::MtpPick pk;
             const auto dt0 = std::chrono::steady_clock::now();
             if (chained) { pk.tok = ch_tok[(size_t)i]; pk.p = ch_p[(size_t)i]; }
-            std::vector<float> lg = chained ? std::vector<float>()
+            // (card sampling: the block's distribution is worked out on the card, its row of logits stays there)
+            std::vector<std::pair<int32_t, float>> card_q;
+            bool q_done = false;
+            if (dist_ && card_on && !self_used) {
+                CardRules cr;
+                if (card_(x, drafts, cr)) {
+                    Model::CardCheck cc;
+                    cc.s = cr.s;
+                    auto add = [&](int32_t t, size_t c) { if ((int)cc.recent.size() < cr.s.repeat_last_n && !cr.skip[c]) cc.recent.push_back(t); };
+                    for (size_t j = drafts.size(); j > 0; --j) add(drafts[j - 1], j);
+                    add(x, 0);
+                    for (int32_t t : cr.recent) if ((int)cc.recent.size() < cr.s.repeat_last_n) cc.recent.push_back(t);
+                    cc.rng = card_rng_;
+                    q_done = m_.engine_mtp_dist(tok, h.data(), P + i, cc, hn, card_q);
+                }
+            }
+            std::vector<float> lg = chained || q_done ? std::vector<float>()
                                   : self_used ? m_.eval_ex(&tok, 1, n_threads, 1, false, 1).logits
                                               : m_.mtp_eval(&tok, h.data(), 1, P + i, n_threads, &hn,
                                                             pick_only ? Model::MtpOut::Pick : Model::MtpOut::Logits, &pk);
@@ -336,7 +355,7 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
             } else if (dist_) {                              // sampling: draw the guess from the draft block's probabilities
                 std::vector<int32_t> ctx(1, x);
                 ctx.insert(ctx.end(), drafts.begin(), drafts.end());
-                std::vector<std::pair<int32_t, float>> q = dist_(lg.data(), ctx);
+                std::vector<std::pair<int32_t, float>> q = q_done ? std::move(card_q) : dist_(lg.data(), ctx);
                 if (q.empty()) break;
                 float qmax = 0.0f;
                 for (const auto& e : q) qmax = std::max(qmax, e.second);
@@ -394,14 +413,22 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
     batch.insert(batch.end(), drafts.begin(), drafts.end());
     // (hidden states, and DFlash's taps with them, only when MTP or DFlash read them: a plain step is the engine's)
     const bool want_h = m_.has_mtp() || m_.has_dflash();
-    // (TIERLM_ENGINE=2 with the device accept: a greedy check is accepted on the card, only the kept tokens come back)
-    static const int dev_env = [] { const char* e = std::getenv("TIERLM_Q4X_ACCEPT"); return e ? std::atoi(e) : -1; }();
-    // (only a caller that asked for it: tierlm-server's pick has penalties and bans, so an env switch alone must not reach it)
-    // (k = 0, no guesses: the reply word's own pick is made on the card the same way, no logits come back either)
-    const bool dev = dev_accept_ && dev_env != 0 && !dist_ && m_.engine_check_able();
-    if (dev) {
-        if (!dev_end_made_) { for (int32_t t = 0; t < V; ++t) if (stop(t)) dev_end_.push_back(t); dev_end_made_ = true; }
-        m_.engine_check_arm(dev_end_);
+    // (TIERLM_ENGINE=2: the check picked and accepted on the card when the caller's settings allow it, set_card_sampling
+    // / set_device_accept; only the kept tokens come back. k = 0, no guesses: the reply word's own pick, the same way)
+    bool dev = false;
+    if (dev_able) {
+        CardRules cr;
+        cr.s = Sampling();
+        cr.s.temperature = 0.0f; cr.s.repeat_penalty = 1.0f;
+        dev = card_on ? card_(x, drafts, cr) : dev_accept_ && !dist_;
+        if (dev) {
+            Model::CardCheck cc;
+            cc.s = cr.s; cc.ratio = (bool)dist_; cc.recent = std::move(cr.recent);
+            cc.flags.resize((size_t)k + 1);
+            for (int i = 0; i <= k; ++i) cc.flags[(size_t)i] = ((size_t)i < cr.skip.size() && cr.skip[(size_t)i] ? 1 : 0) | (i > 0 && stop(drafts[(size_t)i - 1]) ? 2 : 0);
+            cc.q = &qs; cc.rng = card_rng_;
+            m_.engine_check_arm(std::move(cc));
+        }
     }
     // (TIERLM_ENGINE=2, the drafter on the engine, its update due right after this check: the check's taps stay on the
     // card and go into the drafter's context from there, without their trip to the host and back; the same rows)
@@ -417,6 +444,7 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
     if (dev && m_.engine_check_take(dev_prod, dev_keep)) {
         kept_out.produced = std::move(dev_prod);
         kept_out.accepted.assign(drafts.begin(), drafts.begin() + dev_keep);
+        ++st_.carded;
     } else kept_out = dist_ ? accept_by_ratio(out.logits.data(), (size_t)V, x, drafts, qs, dist_, *rng_, stop)
                             : accept_by_match(out.logits.data(), (size_t)V, drafts, sample, stop);
     const std::vector<int32_t>& produced = kept_out.produced;
