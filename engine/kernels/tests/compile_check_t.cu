@@ -4,6 +4,7 @@
 #include "../wgemv_epi.cuh"
 #include "../experts.cuh"
 #include "../wtc.cuh"
+#include "../wexp_tc.cuh"
 
 namespace tlm {
 
@@ -12,5 +13,8 @@ namespace tlm {
 TLM_BLOCK_TYPES(X)
 #undef X
 template __global__ void k_wq8_tc<T_Q8_0>(const WgemvEpiArgs);    // (wave 8) the streamed tensor-core dense product
+#define X(TT) template __global__ void k_exp_gu_tc<TT>(const ExpGuArgs); template __global__ void k_exp_down_tc<TT>(const ExpDownArgs);
+X(T_NVFP4) X(T_Q4_0) X(T_Q4_1) X(T_IQ4_NL) X(T_Q4_K)                // (wave 8) the streamed tensor-core experts
+#undef X
 
 } // namespace tlm

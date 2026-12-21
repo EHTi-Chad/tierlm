@@ -195,10 +195,31 @@ static __device__ __forceinline__ uint32_t f_key(float f) {         // order-pre
     return (u & 0x80000000u) ? ~u : (u | 0x80000000u);
 }
 
+// Inclusive prefix sum of v over the block's threads in thread order (blockDim.x a multiple of 32, at most 1024); every
+// thread gets its own prefix and *total the block's sum. ws: 32 words of shared memory. Integers: any order of additions
+// gives the same result as a serial pass.
+static __device__ __forceinline__ unsigned qsa_block_scan(unsigned v, unsigned * ws, unsigned * total) {
+    const int lane = tlm_lane(), w = (int) threadIdx.x / TLM_WS, nw = (int) blockDim.x / TLM_WS;
+#pragma unroll
+    for (int o = 1; o < TLM_WS; o <<= 1) {
+        const unsigned t = tlm_shfl((int) v, lane >= o ? lane - o : lane);
+        if (lane >= o) v += t;
+    }
+    __syncthreads();
+    if (lane == TLM_WS - 1) ws[w] = v;
+    __syncthreads();
+    unsigned before = 0, all = 0;
+    for (int i = 0; i < nw; ++i) { const unsigned x = ws[i]; if (i < w) before += x; all += x; }
+    *total = all;
+    return before + v;
+}
+
 // Grid kWinMax (a block a token); 1024 threads.
+// (wave 8) The digit search and the list offsets are block-wide scans instead of one thread's serial passes over 256 bins
+// and 1024 counts (those took most of the kernel's time once a chat passes the budget); the kept list is the same.
 __global__ void __launch_bounds__(1024) k_qsa_select(const QsaArgs p) {
-    TLM_SHARED unsigned hist[256];
-    TLM_SHARED unsigned cnt_a[1024], cnt_t[1024];
+    TLM_SHARED unsigned hist[256], suf[257];
+    TLM_SHARED unsigned ws[32];
     TLM_SHARED unsigned prefix, mask_hi, want;
     tlm_pdl_wait();
     const int n = win_n(p.n_dev), c = (int) blockIdx.x, tid = (int) threadIdx.x, nt = (int) blockDim.x;
@@ -220,13 +241,23 @@ __global__ void __launch_bounds__(1024) k_qsa_select(const QsaArgs p) {
             if ((k & mask_hi) == prefix) atomicAdd(&hist[(k >> shift) & 0xff], 1u);
         }
         __syncthreads();
-        if (tid == 0) {                                                 // the digit where the top `want` end
-            unsigned acc = 0;
-            int d = 255;
-            for (; d > 0; --d) { if (acc + hist[d] >= want) break; acc += hist[d]; }
-            want -= acc;
-            prefix |= (uint32_t) d << shift;
-            mask_hi |= 0xffu << shift;
+        // the digit where the top `want` end: the largest d >= 1 whose suffix count sum_{d' >= d} hist[d'] reaches want
+        // (0 if none), and the count above it. suf[d] = that suffix sum, from a scan over the bins in falling order.
+        {
+            unsigned tot;
+            const unsigned sv = qsa_block_scan(tid < 256 ? hist[255 - tid] : 0u, ws, &tot);
+            if (tid < 256) suf[255 - tid] = sv;
+            if (tid == 0) suf[256] = 0;
+            __syncthreads();
+            const unsigned wnt = want;
+            unsigned hits;
+            (void) qsa_block_scan(tid >= 1 && tid < 256 && suf[tid] >= wnt ? 1u : 0u, ws, &hits);
+            if (tid == 0) {                                         // (suf falls as d rises: the hits are d = 1..hits)
+                const int d = (int) hits;
+                want = wnt - suf[d + 1];
+                prefix |= (uint32_t) d << shift;
+                mask_hi |= 0xffu << shift;
+            }
         }
         __syncthreads();
     }
@@ -235,14 +266,10 @@ __global__ void __launch_bounds__(1024) k_qsa_select(const QsaArgs p) {
     const int chunk = (nb + nt - 1) / nt, b0 = tid * chunk, b1 = b0 + chunk < nb ? b0 + chunk : nb;
     unsigned na = 0, ntie = 0;
     for (int b = b0; b < b1; ++b) { const uint32_t k = f_key(sc[b]); na += k > thr; ntie += k == thr; }
-    cnt_a[tid] = na; cnt_t[tid] = ntie;
+    unsigned tot;
+    unsigned ab = qsa_block_scan(na, ws, &tot) - na;               // exclusive prefix sums, in thread order
     __syncthreads();
-    if (tid == 0) {                                                     // exclusive prefix sums, in thread order
-        unsigned sa = 0, st = 0;
-        for (int i = 0; i < nt; ++i) { const unsigned a = cnt_a[i], tt = cnt_t[i]; cnt_a[i] = sa; cnt_t[i] = st; sa += a; st += tt; }
-    }
-    __syncthreads();
-    unsigned ab = cnt_a[tid], tb = cnt_t[tid];
+    unsigned tb = qsa_block_scan(ntie, ws, &tot) - ntie;
     int * sel = p.sel + (size_t) c * p.sel_stride;
     for (int b = b0; b < b1; ++b) {
         const uint32_t k = f_key(sc[b]);

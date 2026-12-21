@@ -17,7 +17,8 @@
 // With outputs, the last of a head's 4 blocks also makes the gated norm for every token: rms_norm(o) * w * sigmoid(z)
 // (Qwen4 / Flash-Next) or silu(z), as 8-bit blocks for the out product.
 //
-// Block: a value head's quarter of the rows (4 warps x 8 rows); a lane holds 4 of a row's S = 128 numbers.
+// Block: a value head's quarter of the rows (4 warps x 8 rows); a lane holds 4 of a row's S = 128 numbers. 128 threads
+// (the gated norm's sum is the 128-thread block sum's order).
 #pragma once
 #include "kcommon.cuh"
 
@@ -57,11 +58,19 @@ static __device__ __forceinline__ int gdn_alpha_at(const GdnArgs & p, int iv) {
 }
 
 // One block's work: value head iv, rows quarter `by` (of gy = 4 blocks a head). 128 threads.
+//
+// (wave 8) What doesn't depend on the memory is done for every token first, spread over the block's warps: q and k normed,
+// beta, the decay and the block's 32 rows of v, into shared memory. The token-by-token part then only carries the memory's
+// own chain (decay, the delta's dot, update, read-out). The gated norm takes one warp a token. Every number is computed by
+// the same operations in the same order as before (bit-identical); a window of n tokens no longer waits on 2n rounds of
+// global reads and norm sums in its serial part.
 template <bool OUT, bool WRITE>
 static __device__ __forceinline__ void gdn_run(const GdnArgs & p, int iv, int by, int gy) {
     constexpr int S = kGdnS, RW = 8;
     TLM_SHARED int last;
-    TLM_SHARED float scratch[32];
+    TLM_SHARED float qn_s[kWinMax][S], kn_s[kWinMax][S];   // normed q, k per token (16 KB)
+    TLM_SHARED float bt_s[kWinMax], eg_s[kWinMax];         // beta, decay per token
+    TLM_SHARED float v_s[kWinMax][32];                     // the block's 32 rows of v per token
     const int kh = p.grouped ? iv / (p.Hv / p.Hk) : iv % p.Hk;
     const int lane = tlm_lane(), wk = (int) threadIdx.x / TLM_WS;
     const int j0 = by * 32 + wk * RW;
@@ -76,7 +85,8 @@ static __device__ __forceinline__ void gdn_run(const GdnArgs & p, int iv, int by
     if (OUT) n = win_n(p.n_dev);
     else n = *p.n_dev < 0 ? 0 : *p.n_dev > kWinMax ? kWinMax : *p.n_dev;
     const float qs = k_rsqrt((float) S);
-    for (int c = 0; c < n; ++c) {
+    // every token's inputs: warp wk takes tokens wk, wk + 4, ... (all lanes of a warp do a token alike)
+    for (int c = wk; c < n; c += (int) blockDim.x / TLM_WS) {
         const float * cv = p.cv + (size_t) c * p.cv_stride;
         float q[4], k[4];
         float sq = 0.0f, sk = 0.0f;
@@ -89,17 +99,26 @@ static __device__ __forceinline__ void gdn_run(const GdnArgs & p, int iv, int by
         }
         const float rq = k_rsqrt(tlm_warp_sum(sq) + p.eps), rk = k_rsqrt(tlm_warp_sum(sk) + p.eps);
 #pragma unroll
-        for (int i = 0; i < 4; ++i) { q[i] *= rq; k[i] *= rk; }
+        for (int i = 0; i < 4; ++i) { qn_s[c][4 * lane + i] = q[i] * rq; kn_s[c][4 * lane + i] = k[i] * rk; }
         const float * ba = p.ba + (size_t) c * p.ba_stride;
-        const float bt = k_sigm(ba[gdn_beta_at(p, iv)]);
-        const float eg = k_exp(k_softplus(ba[gdn_alpha_at(p, iv)] + p.dt[iv]) * p.A[iv]);
-        const float * v = cv + (size_t) 2 * p.Hk * S + (size_t) iv * S;
+        if (lane == 0) {
+            bt_s[c] = k_sigm(ba[gdn_beta_at(p, iv)]);
+            eg_s[c] = k_exp(k_softplus(ba[gdn_alpha_at(p, iv)] + p.dt[iv]) * p.A[iv]);
+        }
+        v_s[c][lane] = cv[(size_t) 2 * p.Hk * S + (size_t) iv * S + by * 32 + lane];
+    }
+    __syncthreads();
+    for (int c = 0; c < n; ++c) {
+        float q[4], k[4];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) { q[i] = qn_s[c][4 * lane + i]; k[i] = kn_s[c][4 * lane + i]; }
+        const float bt = bt_s[c], eg = eg_s[c];
 #pragma unroll
         for (int r = 0; r < RW; ++r) {
             float d = 0.0f;
 #pragma unroll
             for (int i = 0; i < 4; ++i) { m[r][i] *= eg; d = tlm_fma(m[r][i], k[i], d); }
-            const float dl = (v[j0 + r] - tlm_warp_sum(d)) * bt;
+            const float dl = (v_s[c][wk * RW + r] - tlm_warp_sum(d)) * bt;
             float y = 0.0f;
 #pragma unroll
             for (int i = 0; i < 4; ++i) { m[r][i] = tlm_fma(dl, k[i], m[r][i]); y = tlm_fma(m[r][i], q[i], y); }
@@ -124,13 +143,23 @@ static __device__ __forceinline__ void gdn_run(const GdnArgs & p, int iv, int by
         __syncthreads();
         if (last) {
             __threadfence();
-            const int j = (int) threadIdx.x;
-            for (int c = 0; c < n; ++c) {
-                const float y = ((const volatile float *) p.o)[(size_t) c * p.o_stride + (size_t) iv * S + j];
-                const float ss = block_sum(y * y, scratch);
-                const float zz = p.z[(size_t) c * p.z_stride + (size_t) iv * S + j];
-                const float val = y * k_rsqrt(ss / (float) S + p.eps) * p.norm_w[j] * (p.sig_gate ? k_sigm(zz) : k_silu(zz));
-                a8_put(p.oq + (size_t) c * p.oq_stride + ((size_t) iv * S + j) / 32, val);
+            // the gated norm, a warp a token: the head's 128 outputs as 4 groups of 32 (number 32 g + lane), their squares
+            // summed as a 128-thread block sum does it (each group's butterfly, then a butterfly over the 4 sums)
+            for (int c = wk; c < n; c += (int) blockDim.x / TLM_WS) {
+                float y[4], s[4];
+#pragma unroll
+                for (int g = 0; g < 4; ++g) {
+                    y[g] = ((const volatile float *) p.o)[(size_t) c * p.o_stride + (size_t) iv * S + 32 * g + lane];
+                    s[g] = tlm_warp_sum(y[g] * y[g]);
+                }
+                const float ss = tlm_warp_sum(lane == 0 ? s[0] : lane == 1 ? s[1] : lane == 2 ? s[2] : lane == 3 ? s[3] : 0.0f);
+#pragma unroll
+                for (int g = 0; g < 4; ++g) {
+                    const int j = 32 * g + lane;
+                    const float zz = p.z[(size_t) c * p.z_stride + (size_t) iv * S + j];
+                    const float val = y[g] * k_rsqrt(ss / (float) S + p.eps) * p.norm_w[j] * (p.sig_gate ? k_sigm(zz) : k_silu(zz));
+                    a8_put(p.oq + (size_t) c * p.oq_stride + ((size_t) iv * S + j) / 32, val);
+                }
             }
         }
     }
@@ -154,7 +183,7 @@ struct GdnCommitLayer {
 };
 // Grid (max Hv, 5, layers), 128 threads: y < 4 the memory rows of value head x (x < that layer's Hv), y = 4 the
 // convolution rows x * 128 + thread, stepping by max Hv * 128.
-__global__ void __launch_bounds__(128) k_gdn_commit_all(const GdnCommitLayer * layers) {
+__global__ void TLM_LB1(128) k_gdn_commit_all(const GdnCommitLayer * layers) {
     const GdnCommitLayer & L = layers[blockIdx.z];
     if (blockIdx.y < 4) {
         const GdnArgs g = L.g;

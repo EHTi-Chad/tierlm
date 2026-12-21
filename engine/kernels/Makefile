@@ -30,15 +30,16 @@ B        ?= build
 FIX      ?= $(B)/fixtures
 CXXFLAGS ?= -O2 -std=c++17 -ffp-contract=off -Wall -Wextra -Wno-unknown-pragmas
 HDRS     := ../quant.h ../wdot.cuh ../gpu.h iq_grids.h wgemv.cuh tests/fixtures.h
-W3HDRS   := wtc.cuh kemu.h kcommon.cuh wgemv_epi.cuh router.cuh hc.cuh experts.cuh attn.cuh gdn.cuh glue.h step.cuh ffn.cuh ple.cuh
+W3HDRS   := wtc.cuh wexp_tc.cuh kemu.h kcommon.cuh wgemv_epi.cuh router.cuh hc.cuh experts.cuh attn.cuh gdn.cuh glue.h step.cuh ffn.cuh ple.cuh
 CC_SRCS  := tests/compile_check.cu tests/compile_check_w3.cu tests/compile_check_t.cu tests/compile_check_gaps.cu
 REFEREE  ?= ../../rebuild/referee/parity
 
 .PHONY: test test-gaps golden-check window-golden check-cuda check-nvcc check-hip check-hipcc check-rocm gpu-test referee grids regs clean
 
-test: $(B)/parity_types $(B)/wgemv_emu $(B)/kernels_emu $(B)/wtc_emu $(FIX)/manifest.txt
+test: $(B)/parity_types $(B)/wgemv_emu $(B)/kernels_emu $(B)/wtc_emu $(B)/wexp_emu $(FIX)/manifest.txt
 	$(B)/parity_types $(FIX)
 	$(B)/wtc_emu $(FIX)
+	$(B)/wexp_emu $(FIX)
 	$(B)/wgemv_emu $(FIX)
 	$(B)/kernels_emu $(FIX) $(if $(QUICK),--quick)
 
@@ -71,6 +72,10 @@ window-golden: tests/window_golden.cpp $(HDRS) $(W3HDRS) $(FIX)/manifest.txt
 	$(B)/window_golden_old $(FIX) $(if $(QUICK),--quick) > $(B)/window_golden_old.txt
 	$(B)/window_golden_new $(FIX) $(if $(QUICK),--quick) > $(B)/window_golden_new.txt
 	diff $(B)/window_golden_old.txt $(B)/window_golden_new.txt && echo "window-golden: $$(wc -l < $(B)/window_golden_new.txt) outputs bit-identical"
+
+$(B)/wexp_emu: tests/wexp_emu.cpp wexp_tc.cuh $(HDRS) $(W3HDRS)
+	@mkdir -p $(B)
+	$(CXX) $(CXXFLAGS) -Wno-missing-field-initializers -I.. -I../include $< -o $@
 
 $(B)/wtc_emu: tests/wtc_emu.cpp wtc.cuh $(HDRS) $(W3HDRS)
 	@mkdir -p $(B)

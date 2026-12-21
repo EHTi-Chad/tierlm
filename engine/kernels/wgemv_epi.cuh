@@ -116,6 +116,18 @@ static __device__ __forceinline__ void wepi_item(const WgemvEpiArgs & p, int ite
     if (two) we_store(p, s, r0 + 1, part, lane_pick(acc_b, tlm_lane()), n);
 }
 
+// the next item's two rows into L1 (each lane its own units), so the warp's next item doesn't start on memory latency
+template <int T>
+static __device__ __forceinline__ void wepi_prefetch(const WgemvEpiArgs & p, int item) {
+    const int part = item % p.parts;
+    int pr = item / p.parts, si = 0;
+    while (si + 1 < p.nseg && pr >= (p.s[si].rows + 1) / 2) { pr -= (p.s[si].rows + 1) / 2; ++si; }
+    const WSeg & s = p.s[si];
+    const int r0 = 2 * pr, upp = p.k / 32 / p.parts;
+    wl_prefetch<T, TLM_WS>(s.w + (int64_t) r0 * s.row_bytes, part * upp, (part + 1) * upp, tlm_lane());
+    if (r0 + 1 < s.rows) wl_prefetch<T, TLM_WS>(s.w + (int64_t) (r0 + 1) * s.row_bytes, part * upp, (part + 1) * upp, tlm_lane());
+}
+
 // items of a launch: row pairs x parts
 static __device__ __host__ __forceinline__ int wepi_items(const WgemvEpiArgs & p) {
     int pairs = 0;
@@ -132,8 +144,11 @@ __global__ void __launch_bounds__(128) k_wgemv_epi(const WgemvEpiArgs p) {
     tlm_pdl_wait();
     const int n = win_n(p.n_dev);
     const int warps = (int) blockDim.x / TLM_WS, items = wepi_items(p);
-    for (int it = (int) blockIdx.x * warps + (int) threadIdx.x / TLM_WS; it < items; it += (int) gridDim.x * warps)
+    const int step = (int) gridDim.x * warps;
+    for (int it = (int) blockIdx.x * warps + (int) threadIdx.x / TLM_WS; it < items; it += step) {
+        if (it + step < items) wepi_prefetch<T>(p, it + step);          // the warp's next rows, while this one runs
         wepi_item<T>(p, it, n, t);
+    }
     tlm_pdl_trigger();
 }
 
