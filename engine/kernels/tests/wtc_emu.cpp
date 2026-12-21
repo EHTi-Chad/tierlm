@@ -61,7 +61,9 @@ int main(int argc, char ** argv) {
     fx::Fixture f;
     if (!fx::load(dir, "Q8_0", f)) { std::printf("no Q8_0 fixture in %s\n", dir.c_str()); return 2; }
     bool ok = true;
+    for (const int which : {1, 2})
     for (const int K : {256, 512, 2048}) {
+        if (which == 2 && K % kTc2Ch != 0) continue;
         const int R0 = 37, R1 = 64, R2 = 29, E = 67, HC = 2, CD = 21, KC = 4;
         const Mat a = cut(f, R0, K, 1), b = cut(f, R1, K, 2), c = cut(f, R2, K, 3), d = cut(f, E, K, 4);
         std::vector<A8g> x((size_t) kWinMax * K / 32);
@@ -72,7 +74,7 @@ int main(int argc, char ** argv) {
         const auto inj = randv((size_t) kWinMax * HC, 60), X0 = randv((size_t) kWinMax * HC * E, 61);
         const auto cw = randv((size_t) CD * KC, 70), cs = randv((size_t) CD * (KC - 1), 71);
         struct Out { std::vector<float> o1, o2, o3, X, oc, co, op; };
-        auto run = [&](int n, bool tc) {
+        auto run = [&](int n, int tc) {
             Out o;
             o.o1.assign((size_t) kWinMax * R0, -1); o.o2.assign((size_t) kWinMax * R1, -1); o.o3.assign((size_t) kWinMax * R2, -1);
             o.X = X0; o.oc.assign((size_t) kWinMax * R0, -1); o.co.assign((size_t) kWinMax * CD, -1);
@@ -93,16 +95,17 @@ int main(int argc, char ** argv) {
             r.s[0] = {b.raw.data(), b.rb, R1, WE_PART, o.op.data(), R1, 1.0f};
             r.nseg = 1; r.k = K; r.parts = parts; r.x = x.data(); r.x_stride = K / 32; r.n_dev = &n;
             for (const WgemvEpiArgs * e : {&p, &q, &r}) {
-                if (tc) { if (!wtc_emu(*e, 3)) { std::printf("FAIL: wtc_ok refused a Q8_0 launch\n"); std::exit(1); } }
+                if (tc == 1) { if (!wtc_emu(*e, 3)) { std::printf("FAIL: wtc_ok refused a Q8_0 launch\n"); std::exit(1); } }
+                else if (tc == 2) { if (!wtc2_emu(*e, 3)) { std::printf("FAIL: wtc2_ok refused a Q8_0 launch\n"); std::exit(1); } }
                 else wgemv_epi_emu(T_Q8_0, *e, 3);
             }
             return o;
         };
-        const Out t16 = run(kWinMax, true), p16 = run(kWinMax, false);
+        const Out t16 = run(kWinMax, which), p16 = run(kWinMax, 0);
         // 1. widths
         int same = 0, total = 0;
         for (int n = 1; n < kWinMax; ++n) {
-            const Out t = run(n, true);
+            const Out t = run(n, which);
             auto cmp = [&](const std::vector<float> & v, const std::vector<float> & w, int per_col, int cols_used) {
                 for (int col = 0; col < kWinMax; ++col)
                     for (int i = 0; i < per_col; ++i) {
@@ -121,7 +124,7 @@ int main(int argc, char ** argv) {
                     if (std::memcmp(&a1, &a2, 4) == 0) ++same;
                 }
         }
-        std::printf("K=%-4d widths 1..15 vs 16: %d / %d outputs bit-identical\n", K, same, total);
+        std::printf("v%d K=%-4d widths 1..15 vs 16: %d / %d outputs bit-identical\n", which, K, same, total);
         ok = ok && same == total;
         // 2. accuracy (the stored segment and the split-K parts summed, against double)
         double et = 0, ep = 0, ept = 0;
@@ -142,7 +145,7 @@ int main(int argc, char ** argv) {
                 ept = std::max(ept, std::fabs(s - r) / (mag + 1e-30));
             }
         }
-        std::printf("K=%-4d worst error / sum|products| vs double: tensor cores %.2e (parts %.2e), tier P %.2e\n", K, et, ept, ep);
+        std::printf("v%d K=%-4d worst error / sum|products| vs double: tensor cores %.2e (parts %.2e), tier P %.2e\n", which, K, et, ept, ep);
         ok = ok && et < 2e-6 && ept < 2e-6;
     }
     std::printf(ok ? "wtc_emu: ok\n" : "wtc_emu: FAIL\n");
