@@ -32,6 +32,7 @@ struct HcNormArgs {
 __global__ void __launch_bounds__(256) k_hc_norm(const HcNormArgs p) {
     TLM_SHARED float scratch[32];
     tlm_pdl_wait();
+    tlm_pdl_trigger();                              // (early: the next launch is scheduled now; it waits for this one to finish)
     const int n = win_n(p.n_dev);
     const int k = (int) blockIdx.x, c = (int) blockIdx.y;
     if (c >= n) return;
@@ -75,6 +76,7 @@ __global__ void __launch_bounds__(256) k_hc_mix(const HcMixArgs p) {
     const Tabs t = tabs_setup<T>(smem);
     A8g * zq = (A8g *) (smem + ((tabs_words(GridOf<T>::v) + 3) & ~3));   // [kWinMax][rank / 32]
     tlm_pdl_wait();
+    tlm_pdl_trigger();                              // (early: the next launch is scheduled now; it waits for this one to finish)
     const int n = win_n(p.n_dev);
     const int lane = tlm_lane(), wid = (int) threadIdx.x / TLM_WS, nw = (int) blockDim.x / TLM_WS;
     const int rb = p.rank / 32;

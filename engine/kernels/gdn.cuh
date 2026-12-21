@@ -72,6 +72,7 @@ static __device__ __forceinline__ void gdn_run(const GdnArgs & p, int iv, int by
 #pragma unroll
         for (int i = 0; i < 4; ++i) m[r][i] = M[(size_t) (j0 + r) * S + 4 * lane + i];
     tlm_pdl_wait();
+    tlm_pdl_trigger();                              // (early: the next launch is scheduled now; it waits for this one to finish)
     int n;
     if (OUT) n = win_n(p.n_dev);
     else n = *p.n_dev < 0 ? 0 : *p.n_dev > kWinMax ? kWinMax : *p.n_dev;

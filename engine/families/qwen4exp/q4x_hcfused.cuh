@@ -58,6 +58,7 @@ __global__ void __launch_bounds__(256) k_hc_fused(const HcFusedArgs p) {
     A8g * zq = (A8g *) smem;                                    // [kWinMax][rank / 32]
     const Tabs none{nullptr};
     tlm_pdl_wait();
+    tlm_pdl_trigger();                              // (early: the next launch is scheduled now; it waits for this one to finish)
     const int n = win_n(p.na.n_dev);
     const int HC = p.na.HC, E = p.na.E;
     const int nA = HC * p.W, nB = p.nb, nC = E / 32, total = nA + nB + nC;
@@ -167,6 +168,7 @@ __global__ void __launch_bounds__(128) k_gdn_mid(const GdnMidArgs p) {
     TLM_SHARED int s_item;
     const Tabs none{nullptr};
     tlm_pdl_wait();
+    tlm_pdl_trigger();                              // (early: the next launch is scheduled now; it waits for this one to finish)
     const int n = win_n(p.pin.n_dev);
     const int nw = (int) blockDim.x / TLM_WS, wid = (int) threadIdx.x / TLM_WS;
     const int ng = p.g.Hv * 4, ncv = p.write ? (p.cd + (int) blockDim.x - 1) / (int) blockDim.x : 0;

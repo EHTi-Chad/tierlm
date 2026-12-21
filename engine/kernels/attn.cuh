@@ -80,6 +80,7 @@ __global__ void __launch_bounds__(256) k_attn_prep(const AttnPrepArgs p) {
     TLM_SHARED float sh[512];
     TLM_SHARED float scratch[32];
     tlm_pdl_wait();
+    tlm_pdl_trigger();                              // (early: the next launch is scheduled now; it waits for this one to finish)
     const int n = win_n(p.n_dev);
     const int b = (int) blockIdx.x, c = (int) blockIdx.y, t = (int) threadIdx.x, hd = p.hd;
     if (b < p.n_head + p.n_kv) {
@@ -157,6 +158,7 @@ struct QsaArgs {
 __global__ void __launch_bounds__(256) k_qsa_score(const QsaArgs p) {
     TLM_DYN_SMEM(float, qs);
     tlm_pdl_wait();
+    tlm_pdl_trigger();                              // (early: the next launch is scheduled now; it waits for this one to finish)
     const int n = win_n(p.n_dev);
     int nbmax = 0;
     for (int c = 0; c < n; ++c) { const int nb = (p.pos[c] + 1) / p.R; if (nb > p.top && nb > nbmax) nbmax = nb; }
@@ -201,6 +203,7 @@ __global__ void __launch_bounds__(1024) k_qsa_select(const QsaArgs p) {
     TLM_SHARED unsigned cnt_a[1024], cnt_t[1024];
     TLM_SHARED unsigned prefix, mask_hi, want;
     tlm_pdl_wait();
+    tlm_pdl_trigger();                              // (early: the next launch is scheduled now; it waits for this one to finish)
     const int n = win_n(p.n_dev), c = (int) blockIdx.x, tid = (int) threadIdx.x, nt = (int) blockDim.x;
     if (c >= n) return;
     const int pos = p.pos[c], nb = (pos + 1) / p.R;
@@ -282,6 +285,7 @@ __global__ void __launch_bounds__(256) k_attn(const AttArgs p) {
     TLM_SHARED float mrun[kAttGMax], lrun[kAttGMax], alpha[kAttGMax];
     TLM_SHARED int pidx[TILE];
     tlm_pdl_wait();
+    tlm_pdl_trigger();                              // (early: the next launch is scheduled now; it waits for this one to finish)
     const int n = win_n(p.n_dev);
     const int g = (int) blockIdx.x, split = (int) blockIdx.y, c = (int) blockIdx.z;
     if (c >= n) return;
@@ -372,6 +376,7 @@ struct AttCombArgs {
 // Grid (n_head, kWinMax); hd threads.
 __global__ void __launch_bounds__(256) k_attn_comb(const AttCombArgs p) {
     tlm_pdl_wait();
+    tlm_pdl_trigger();                              // (early: the next launch is scheduled now; it waits for this one to finish)
     const int n = win_n(p.n_dev);
     const int h = (int) blockIdx.x, c = (int) blockIdx.y, d = (int) threadIdx.x;
     if (c >= n) return;
