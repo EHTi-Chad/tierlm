@@ -13,6 +13,7 @@ WINDOW_SPEED.md: measurements) and `rebuild/results/` (timings from the RTX 5090
 - Ask before using the graphics card or restarting the preview: it's the PC he works and plays on.
 - The main branch is `rebuild` on https://github.com/EHTi-Chad/tierlm. The old `main` holds the released versions: leave it alone.
 - Push only when he asks. Commits are authored `ehti-chad <chad@ehti.ca>`, plain messages, no Claude session links.
+- NVFP4 is for RTX 50 cards only. AMD cards use only the regular GGUF models the old engine already runs (Chad, Dec 22).
 - GGUF and NVFP4 files as they come from Hugging Face, no converted formats. CUDA and ROCm only, no Vulkan, no ggml in
   the new engine. Every new path gets a switch and leaves the old one as the fallback.
 - Speed floor, NVIDIA only: 464 tok/s on average (80% of Basalt's 580) writing code with Qwen4-35B-A3B NVFP4 at 256K, f16 KV
@@ -73,9 +74,9 @@ What made the difference:
    RAM runs on the new engine since Dec 22 (`rebuild/results/5090-2026-12-22`), split or whole layers. What still goes to
    ggml: reading prompts, a context memory other than f16, part of the attention or context memory off the card, more than
    one conversation at once, images, two cards. During a reply the VRAM experts don't follow the conversation yet.
-6. AMD goes alongside all of this (Chad, Dec 22). A test package for an RX 9070 XT is made (`scripts/package-preview-amd.bat`)
-   and waits for the tester's report: HANDOFF.md, phase 2.
-7. Then the other models, NemoChonk (Mistral 5) first. `engine/families/` has gemma4, gptoss and qwen35, not connected to
+6. AMD testing is parked (Chad, Dec 22); every change still compiles for it. The test package: `scripts/package-preview-amd.bat`.
+7. The other models. NemoChonk (Mistral 5) is on the new engine since Dec 22 and comes before the list above until it is right
+   on both his PCs. Then `engine/families/`: it has gemma4, gptoss and qwen35, not connected to
    the app yet. Other PCs need builds for their cards (20/30/40 series: sm_75, sm_86, sm_89).
 
 ## Learned the hard way

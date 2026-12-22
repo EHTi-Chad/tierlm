@@ -4,15 +4,16 @@ The new engine has never run on an AMD card. You are the first. It may write non
 too, so please send it back all the same.
 
 You need: Windows 10 or 11, a recent Adrenalin driver, and one model:
-  nvidia-Qwen4-35B.NVFP4.gguf (46 GB), NVIDIA's Qwen4-35B-A3B NVFP4, with its DFlash2 folder beside it.
-  64 GB of RAM is comfortable. 32 GB has not been tried with this build.
-  IQ3 and IQ2 files are no use for this test: they run on the old engine.
+  Qwen4-35B-A3B UD-IQ4_XS from Unsloth on Hugging Face (unsloth/Qwen4-35B-A3B-GGUF): both files, 32 GB together, in one
+  folder. It should fit a PC with 32 GB of RAM. No drafter file is needed.
+  Please don't use another kind of file: NVFP4 is for NVIDIA's RTX 50 cards, and IQ3, IQ2 and IQ1 run on the old engine.
 
 THE TEST
 1. Unzip into a new folder, not over your normal tierlm. Close games and other heavy programs.
 2. Double-click START-AMD-TEST.bat and press 1. Your browser opens the page.
-3. Choose your models folder and the model. Set: context memory 16-bit, context 64K. Tick "Keep the busiest experts in
-   VRAM" and "Let the VRAM experts follow the conversation". Load it. The first load may run twice while it measures the card.
+3. Choose your models folder and the model (the file ending in 00001-of-00002). Set: context memory 16-bit, context 64K.
+   Tick "Keep the busiest experts in VRAM" and "Let the VRAM experts follow the conversation". Load it. The first load may
+   run twice while it measures the card.
 4. Ask these, each in a new chat, and let each reply finish:
      a) Write a complete Python command line todo app with argparse, a JSON file store, due dates and unit tests.
      b) Write me a 1000 word essay about whales.

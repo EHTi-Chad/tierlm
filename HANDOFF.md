@@ -27,6 +27,8 @@ There is no speed bar for AMD, other models or other cards. They must be correct
 
 **Standing rules**
 
+- **NVFP4 files are for RTX 50 cards only. AMD cards use only the regular GGUF models the old engine already runs**, never
+  NVFP4 (Chad, Dec 22). The RTX 20, 30 and 40 get those GGUF files too.
 - Correct output comes before speed. A build that writes wrong text has no speed.
 - Other engines' ideas are fine to study. Their code is never copied.
 - `C:\tierlm` is Chad's working copy. Never write there. Work under `C:\dev`.
@@ -75,7 +77,7 @@ Two things set the speed: **milliseconds per check** and **tokens kept per check
 | 6 | Guessing (DFlash, MTP, prompt lookup) | `q4x_dflash.cuh`, `src/speculate.cpp` | DFlash and MTP run on the engine |
 | 7 | Experts in RAM | `engine/cpu/`, `engine/kernels/mailbox.cuh` | Works for plain GGUF quants and, since Dec 22, for NVFP4: experts split or whole layers in RAM. Not run on a real 16 GB card yet |
 | 8 | AMD | same source built as HIP, `engine/kernels/AMD_STATUS.md` | The whole Windows program builds for the RX 9070 family, packaged by `scripts/package-preview-amd.bat`. Never run on a card. The ROCm release zip does not carry the new step yet |
-| 9 | Other model families | `engine/families/` gemma4, gptoss, qwen35 | Written, not connected to the app. NemoChonk not started |
+| 9 | Other model families | `engine/families/` gemma4, gptoss, qwen35 | Written, not connected to the app. NemoChonk (`nemochonk/`): in the app since Dec 22, inside the qwen4exp engine |
 | 10 | App: server, web page, settings | `tools/server.cpp`, `web/` | Works |
 
 **How a reply runs:** the server hands the step a token. The drafter guesses up to 7 more on the card. The step checks all
@@ -90,9 +92,9 @@ has to keep that path working.
 
 ## 4. The plan
 
-**Phases 1 and 2 run side by side** (Chad, Dec 22); the rest follow in this order. A phase ends when its gate passes, not
-when its code is written. While an AMD tester has the package, phase 1 goes on; when their report comes back, what it shows
-goes first.
+**NemoChonk on the NVIDIA cards comes first, and AMD testing waits** (Chad, Dec 22): "lets not test on amd yet". It must
+run on his RTX 5090 and RTX 5080 (16 GB, 32 GB of RAM) from the same UD-Q8_K_XL file (58 GB), across VRAM, RAM and SSD as
+the old engine does. The rest follow in this order. A phase ends when its gate passes, not when its code is written.
 
 ### Phase 1: Qwen4 NVFP4 clears the bar
 1. Find the chat page's 1.3 ms a check. Test the same prompt with the browser visible, then minimized. If drawing is the
@@ -106,17 +108,21 @@ goes first.
 
 **Gate:** rule 1 passes in Chad's own test.
 
-### Phase 2: AMD runs it (alongside phase 1)
-1. **Tester package: made Dec 22, waiting for the test.** `dist\tierlm-0.9.13-preview1-windows-rx9070.zip`, for a tester with
+### Phase 2: AMD runs it (parked, Dec 22; its code still has to compile)
+1. **Tester package: made Dec 22, not sent, off the GitHub page.** `dist\tierlm-0.9.13-preview1-windows-rx9070.zip`, for a tester with
    an RX 9070 XT, from the same code as the NVIDIA preview (11ef0182). They double-click `START-AMD-TEST.bat` and send back
-   whether the replies read correctly, the specs line and the log. Chad sends it.
+   whether the replies read correctly, the specs line and the log. Chad sends it. The model is Unsloth's UD-IQ4_XS GGUF
+   (32 GB; the tester has 32 GB of RAM and a 7800X3D). No card has run that file on the new engine yet: check it on the
+   5090, limited to 16 GB, first.
 2. **Fix what the report shows**, wrong text first. The start file's choice 2 turns the card's matrix units off
    (`TIERLM_Q4X_TC=0`) and choice 3 runs the old engine: which of them writes correctly says where to look.
 3. **Compare the speed with the old engine**: the same card, file and settings, choice 1 against choice 3. The default
-   branch waits for this (section 9). 0.9.12's 55.9 tok/s on an RX 9070 XT was with an IQ3_XXS file, which the new engine
-   doesn't read yet, so it can't be compared directly.
-4. **The other AMD cards**: RX 7000 next, then 6000 and 5000, each with a package of its own and a tester.
-5. **The new step in the ROCm release zip.**
+   branch waits for this (section 9). 0.9.12 wrote 54.9 tok/s with UD-IQ4_XS on an RX 9070 XT, 7800X3D and 31 GB of RAM
+   (128K, MTP guessing). Its 55.9 was with an IQ3_XXS file, which the new engine doesn't read yet.
+4. **The IQ3, IQ2 and IQ1 files.** The old engine runs them on AMD; the new step refuses their expert types today and the whole
+   model goes to the old engine (Unsloth's UD-IQ3_XXS and others). They matter most on 16 GB cards.
+5. **The other AMD cards**: RX 7000 next, then 6000 and 5000, each with a package of its own and a tester.
+6. **The new step in the ROCm release zip.**
 
 Every preview from here on is made for both, from one commit: `package-preview.bat` and `package-preview-amd.bat`.
 
@@ -124,18 +130,16 @@ Every preview from here on is made for both, from one commit: `package-preview.b
 
 ### Phase 3: ggml out of the Qwen4 path
 Finish our own prompt reading, including long prompts (ggml's reads about 6,000 to 7,500 tok/s here; don't ship slower).
-Then loading and memory through our own core, then images. Also the weight types the new step refuses today, which send the
-whole model to the old engine: IQ3 and IQ2 experts (Unsloth's UD-IQ3_XXS and others).
+Then loading and memory through our own core, then images.
 
 **Gate:** Qwen4 loads, reads and replies with no ggml call, on both builds.
 
 ### Phase 4: cards the model does not fit
 NVFP4 with some experts in RAM runs on the new engine since Dec 22, tried on a 5090 limited to 16 GB. Test on the
-RTX 5080 (16 GB) and the RTX 3070 laptop (8 GB). Each
-needs a build for its card.
+RTX 5080 (16 GB). The RTX 3070 laptop (8 GB) gets a 4-bit GGUF instead. Each needs a build for its card.
 
 ### Phase 5: the other models
-NemoChonk (Mistral 5) first, then gemma4, gpt-oss and qwen35, then the rest of the README's list. A family moves only
+NemoChonk (Mistral 5) runs on the new engine since Dec 22 (`engine/families/nemochonk`), then gemma4, gpt-oss and qwen35, then the rest of the README's list. A family moves only
 when it is at least as accurate and as fast as on the old engine.
 
 ### Phase 6: ggml gone, then release
@@ -218,7 +222,7 @@ have failed, or the next step cannot be undone.
 |---|---|---|
 | Compiles | `make check-cuda`, `make check-host`, then the real VS 2022 + CUDA 12.9 build | `make check-hip` (gfx1100, 1101, 1102, 1200, 1201), then a real ROCm build |
 | Correct | `make test`; the referee's `gate.bat` | the referee's `gate.sh` with `BACKEND=rocm`, on a tester's card |
-| Reads real files | one GGUF quant and one NVFP4 file, output read by a person | the same |
+| Reads real files | one GGUF quant and, on the RTX 50, one NVFP4 file, output read by a person | one GGUF quant, output read by a person |
 | Speed | section 5; the bar applies | recorded, no bar |
 | No ggml | see below | the same |
 | Final | Chad's test | an AMD tester's run |
