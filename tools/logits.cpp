@@ -136,6 +136,7 @@ int main(int argc, char** argv) {
                 const int E = u(arch + ".expert_count");
                 // (Inkling 2's earlier looped layout counts a loop layer once for every pass over it)
                 if (const int passes = u(arch + ".num_loops"); passes > 1) L -= (passes - 1) * (u(arch + ".loop.core_end") - u(arch + ".loop.core_start"));
+                L -= u(arch + ".nextn_predict_layers");       // (an MTP block's layer isn't one of the model's: with it the usage was ignored)
                 gguf_free(gc);
                 if (L > 0 && E > 0) {
                     o.expert_usage.assign((size_t)L * E, 0.0f);

@@ -447,6 +447,22 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
         ++st_.carded;
     } else kept_out = dist_ ? accept_by_ratio(out.logits.data(), (size_t)V, x, drafts, qs, dist_, *rng_, stop)
                             : accept_by_match(out.logits.data(), (size_t)V, drafts, sample, stop);
+    // TIERLM_SPEC_DIST=file (developers; sampling, picked on the host: TIERLM_Q4X_CARD_SAMPLING=0): a line per tested
+    // guess: place, which guess, guesses, kept, the guess, then the drafter's token:chance list, |, and the model's
+    static std::FILE* const dist_log = [] { const char* e = std::getenv("TIERLM_SPEC_DIST"); return e && *e ? std::fopen(e, "a") : nullptr; }();
+    if (dist_log && dist_ && out.logits.size() >= (size_t)(k + 1) * V) {
+        const int kept = (int)kept_out.accepted.size();
+        for (int i = 0; i < k && i <= kept; ++i) {
+            std::vector<int32_t> ctx(1, x);
+            ctx.insert(ctx.end(), drafts.begin(), drafts.begin() + i);
+            std::fprintf(dist_log, "%d %d %d %d %d", P, i, k, kept, drafts[(size_t)i]);
+            for (const auto& e : qs[(size_t)i]) std::fprintf(dist_log, " %d:%.5g", e.first, e.second);
+            std::fprintf(dist_log, " |");
+            for (const auto& e : dist_(out.logits.data() + (size_t)i * V, ctx)) std::fprintf(dist_log, " %d:%.5g", e.first, e.second);
+            std::fprintf(dist_log, "\n");
+        }
+        std::fflush(dist_log);
+    }
     const std::vector<int32_t>& produced = kept_out.produced;
     const std::vector<int32_t>& accepted = kept_out.accepted;
     const int m = (int)accepted.size();
