@@ -420,19 +420,20 @@ public:
     // (k_hc_down: TIERLM_Q4X_HC_DOWN=1; off by default: every block of a copy re-rounds the whole window to 8 bits, work that
     // grows with the width: neutral at 1 token, 1.66 ms slower at 8 on the 5090, Dec 21)
     bool hc_down_on = std::getenv("TIERLM_Q4X_HC_DOWN") && std::getenv("TIERLM_Q4X_HC_DOWN")[0] == '1';
-    // TIERLM_Q4X_DENSE2=1 (off until timed on the card): the mixers as one launch (k_hc_read, q4x_hcread.cuh); the Q8_0
-    // products on their D2 build where TIERLM_Q4X_TC has them on the tensor cores (wtc.cuh, bit-identical to k_wq8_tc2),
-    // and tier P's letting the next kernel in at their start instead of their end. With TIERLM_Q4X_TC=0 the mixers and the
-    // products can be timed apart.
-    static bool dense2_env() {
+    // Two switches, both off until timed on the card, each on its own or together (NVIDIA only):
+    //   TIERLM_Q4X_HC_READ=1  the mixers as one launch (k_hc_read, q4x_hcread.cuh) instead of three
+    //   TIERLM_Q4X_DENSE2=1   the Q8_0 products' D2 build where TIERLM_Q4X_TC has them on the tensor cores (wtc.cuh:
+    //                         k_wq8_tc2's bits), and products on tier P let the next kernel in at their start, not their end
+    static bool env_on(const char * name) {
 #if defined(TLM_HIP)
+        (void) name;
         return false;                       // (NVIDIA's tile product)
 #else
-        static const bool on = std::getenv("TIERLM_Q4X_DENSE2") && std::getenv("TIERLM_Q4X_DENSE2")[0] == '1';
-        return on;
+        const char * e = std::getenv(name);
+        return e && e[0] == '1';
 #endif
     }
-    bool dense2 = dense2_env();             // (build(): off on cards before sm_80 or when a launch can't have its shared memory)
+    bool dense2 = env_on("TIERLM_Q4X_DENSE2"), hc_read = env_on("TIERLM_Q4X_HC_READ");   // (build(): off where the card can't)
     float * hcr_part = nullptr, * hcr_ssq = nullptr;
     unsigned * hcr_ctr = nullptr;           // two sets of k_hc_read's counters, taken in turn: a mixer may start while the one before ends
     int hcr_turn = 0;
@@ -440,7 +441,7 @@ public:
     // the stream's end, and whether every mixer in it got what it waited for
     bool sync_step(std::string & e2) {
         if (!r_sync(stream, e2)) return false;
-        if (h_hcr_gave && *(volatile int *) h_hcr_gave) { e2 = "a mixer's wait for its first half ran out (TIERLM_Q4X_DENSE2=0 runs the mixers as before)"; return false; }
+        if (h_hcr_gave && *(volatile int *) h_hcr_gave) { e2 = "a mixer's wait for its first half ran out (TIERLM_Q4X_HC_READ=0 runs the mixers as before)"; return false; }
         return true;
     }
     unsigned * hcf_ctr = nullptr;       // the fused mixer's counters [5] (TIERLM_Q4X_HC_FUSED=1; default: three launches a mixer)
@@ -591,7 +592,7 @@ public:
         const int rank = m.hc_rank;
         const float s = m.hc_prescaled ? 1.0f : 1.0f / HC;
 #if !defined(TLM_HIP)
-        if (dense2 && HC == 4) {
+        if (hc_read && HC == 4) {
             if (E == 2048 && rank == 256 && hcr_reads<2048, 256>(mx, inject)) return mixer1<2048, 256>(mx, inject, W, s);
 #if defined(TLM_HOST_EMU)
             if (E == 1024 && rank == 32 && hcr_reads<1024, 32>(mx, inject)) return mixer1<1024, 32>(mx, inject, W, s);   // (tests)
@@ -2149,17 +2150,24 @@ public:
             (void) cudaGetLastError(); hc_down_on = false;
         }
 #if !defined(TLM_HIP)
-        if (dense2) {                       // (shared memory past the default 48 KB: every launch of these opts in)
-            auto opt = [](auto k, size_t bytes) { return cudaFuncSetAttribute((const void *) k, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) bytes) == cudaSuccess; };
-            if (cc_major < 8 || !opt(k_hc_read<2048, 256, 1>, hcr_smem<2048, 256>(1)) || !opt(k_hc_read<2048, 256, 8>, hcr_smem<2048, 256>(8)) ||
-                !opt(k_hc_read<2048, 256, 16>, hcr_smem<2048, 256>(16)) || !opt(k_wq8_tc2<T_Q8_0, true>, wtc2_d2_smem())) {
-                (void) cudaGetLastError(); dense2 = false;
-                std::fprintf(stderr, "engine: TIERLM_Q4X_DENSE2 isn't for this card: the products and mixers run as before\n");
-            }
+        // (shared memory past the default 48 KB: the launches of these opt in)
+        auto opt = [](const void * k, size_t bytes) {
+            if (cudaFuncSetAttribute(k, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) bytes) == cudaSuccess) return true;
+            (void) cudaGetLastError();
+            return false;
+        };
+        if (dense2 && (cc_major < 8 || !opt((const void *) k_wq8_tc2<T_Q8_0, true>, wtc2_d2_smem()))) {
+            dense2 = false;
+            std::fprintf(stderr, "engine: TIERLM_Q4X_DENSE2 isn't for this card: the products run as before\n");
+        }
+        if (hc_read && (cc_major < 8 || !opt((const void *) k_hc_read<2048, 256, 1>, hcr_smem<2048, 256>(1)) ||
+                        !opt((const void *) k_hc_read<2048, 256, 8>, hcr_smem<2048, 256>(8)) || !opt((const void *) k_hc_read<2048, 256, 16>, hcr_smem<2048, 256>(16)))) {
+            hc_read = false;
+            std::fprintf(stderr, "engine: TIERLM_Q4X_HC_READ isn't for this card: the mixers run as before\n");
         }
 #endif
 #endif
-        if (dense2 && !r_alloc_host((void **) &h_hcr_gave, sizeof(int))) return fail("couldn't pin host memory for the engine");
+        if (hc_read && !r_alloc_host((void **) &h_hcr_gave, sizeof(int))) return fail("couldn't pin host memory for the engine");
         // the arena: sizes first, then pointers
         const size_t need = layout(nullptr);
         if (family) { arena = o.scratch; if (!arena) return fail("no scratch memory"); r_zero(arena, need, stream); }
@@ -2388,7 +2396,7 @@ public:
         if (!family) TAKE(logits, float, Wn * vstride);
         TAKE(idxk, float, Wn * (m.n_qsa > 0 ? m.n_qsa * m.qsa_dim : 1));
         TAKE(rcnt, int, 1); TAKE(ecnt, int, E / 32 > 0 ? E / 32 : 1); TAKE(eplan, int, router_plan_ints(m.n_expert_used)); TAKE(tcws, float, kTcWs); TAKE(tctk, int, kTcTk);
-        if (dense2_env()) { TAKE(hcr_part, float, Wn * 2 * HC * (m.hc_rank + 8)); TAKE(hcr_ssq, float, Wn * 2 * HC); TAKE(hcr_ctr, unsigned, 8 * kHcrApart); }
+        if (env_on("TIERLM_Q4X_HC_READ")) { TAKE(hcr_part, float, Wn * 2 * HC * (m.hc_rank + 8)); TAKE(hcr_ssq, float, Wn * 2 * HC); TAKE(hcr_ctr, unsigned, 8 * kHcrApart); }
         if (std::getenv("TIERLM_Q4X_HC_FUSED") && std::getenv("TIERLM_Q4X_HC_FUSED")[0] == '1') TAKE(hcf_ctr, unsigned, 8);   // (off by default:
         if (std::getenv("TIERLM_Q4X_HC_MIX4") && std::getenv("TIERLM_Q4X_HC_MIX4")[0] == '1') { TAKE(mix4_vpart, float, Wn * HC * E); TAKE(mix4_cnt, int, E / 32); }   // (off by default:
         // measured 0.2 ms slower than the three launches on the 5090, Dec 21)

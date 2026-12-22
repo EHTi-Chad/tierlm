@@ -1,4 +1,4 @@
-// qwen4exp family: the stream mixer (hyper-connections read) as ONE launch, the second try (TIERLM_Q4X_DENSE2=1).
+// qwen4exp family: the stream mixer (hyper-connections read) as ONE launch, the second try (TIERLM_Q4X_HC_READ=1).
 //
 //     r[k]  = 1 / sqrt(mean(X[k]^2) + eps)                          every copy k < HC of a token
 //     z     = silu(s * down . (X w r)),  inj[k] = 2 sigmoid(s * inject[k] . (X w r))
@@ -19,8 +19,8 @@
 //
 // Items, claimed in this order: R / 32 x 2 HC down items, 2 HC inject items (if the mixer injects), E / 32 up items
 // (32 positions, every copy). A block waits only for items claimed before the one it holds, so the read ends however
-// few of its blocks are resident; the wait is bounded anyway: past the bound it sets *gave_up (host memory the engine
-// checks after its sync) and goes on.
+// few of its blocks are resident; every wait is bounded anyway: past the bound it sets *gave_up (host memory the engine
+// checks after its sync: the step then fails with a message) and goes on.
 //
 // A token's numbers don't depend on the window: each (row, column) sum's operations are fixed by the row alone, and the
 // three builds (NC = 1, 8, 16 columns) run the same operations a column. They are not the three launches' bits (the
@@ -53,7 +53,7 @@ constexpr int kHcrApart = 64;                   // counters this many words apar
 #if defined(TLM_EMU_MT)
 constexpr long long kHcrSpins = 1LL << 28;      // (the emulator's blocks share a few cores: a poll gives its core away)
 #else
-constexpr long long kHcrSpins = 1LL << 24;      // polls before a wait gives up (seconds)
+constexpr long long kHcrSpins = 1LL << 20;      // polls before a wait gives up: under a second (Windows resets a card stuck for 2)
 #endif
 
 constexpr int hcr_odd16(int b) { return ((b / 16) & 1) ? b : b + 16; }     // an odd number of 16-byte units: rows on different banks
@@ -155,11 +155,12 @@ static __device__ __forceinline__ void hcr_copy(uint8_t * dst, const uint8_t * s
     for (int i = (int) threadIdx.x; i < bytes / 16; i += (int) blockDim.x) tlm_cp_async16(dst + 16 * i, src + 16 * i);
 #endif
 }
-static __device__ __forceinline__ void hcr_landed(uint64_t * bar, unsigned phase) {
+static __device__ __forceinline__ void hcr_landed(uint64_t * bar, unsigned phase, int * gave_up) {
 #if defined(TLM_HAS_BULK)
-    while (!tlm_mbar_try_wait(bar, phase)) {}
+    for (long long spins = 0; !tlm_mbar_try_wait(bar, phase);)
+        if (++spins > kHcrSpins) { *(volatile int *) gave_up = 1; break; }
 #else
-    (void) bar; (void) phase;
+    (void) bar; (void) phase; (void) gave_up;
     tlm_cp_async_wait<0>();
     __syncthreads();
 #endif
@@ -234,7 +235,7 @@ static __device__ __forceinline__ void hcr_down(const HcReadArgs & p, int item, 
         for (int w = 0; w < 8; ++w) t += sw[tid * 8 + w];
         p.ssq[tid * G::HS + hs] = t;
     }
-    hcr_landed((uint64_t *) sm, phase);
+    hcr_landed((uint64_t *) sm, phase, p.gave_up);
     // warp: rows 16 mt .., a quarter of the half copy's blocks in order
     const int mt = wid >> 2, qt = wid & 3, g = lane >> 2, c4 = lane & 3;
     if (16 * mt < rows) {
@@ -354,7 +355,7 @@ static __device__ __forceinline__ void hcr_up(const HcReadArgs & p, int u, int n
         }
         p.injf[(size_t) c * p.injf_stride + k2] = 2.0f * k_sigm(z * p.s);
     }
-    hcr_landed((uint64_t *) sm, phase);
+    hcr_landed((uint64_t *) sm, phase, p.gave_up);
     __syncthreads();                                                    // (z)
     // warp: 16 rows of one copy, the whole K, blocks in order
     const int g = lane >> 2, c4 = lane & 3, k = wid >> 1, e16 = 16 * (wid & 1);
