@@ -1,0 +1,18 @@
+@echo off
+rem tierlm PREVIEW: the new ggml-free engine for Qwen4 (qwen4exp) models. Other models run as in tierlm today.
+rem Runs on port 8041, so it can't clash with your normal tierlm on 8040. Close this window to stop it.
+setlocal
+cd /d "%~dp0"
+set "TIERLM_ENGINE=2"
+set "TIERLM_Q4X_HC_READ=1"
+set "TIERLM_Q4X_EXP2=1"
+set "TIERLM_Q4X_ROUTER2=1"
+set "TIERLM_Q4X_DENSE2=1"
+set "TIERLM_Q4X_Q8S=0"
+echo.
+echo  tierlm PREVIEW with the new engine. Your browser opens http://127.0.0.1:8041 in a few seconds.
+echo  Load NVIDIA's NVFP4 Qwen4 file. The window shows "engine: replies run the ggml-free qwen4exp step" when it's on.
+echo.
+start "" /b cmd /c "ping -n 4 127.0.0.1 >nul & start http://127.0.0.1:8041"
+tierlm-server.exe --web web --port 8041
+pause

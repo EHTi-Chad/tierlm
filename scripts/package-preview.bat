@@ -1,0 +1,63 @@
+@echo off
+rem Builds a PREVIEW of tierlm with the new ggml-free Qwen4 engine for another PC, and zips it into dist\.
+rem     scripts\package-preview.bat 0.9.13-preview1
+rem For GeForce RTX 50-series cards (sm_120) and any x86 processor: a CPU engine for every generation, the C runtime built
+rem in, NVIDIA's CUDA runtime beside it. No settings, chats or models go in. Needs Visual Studio 2022 and CUDA 12.9.
+rem Other cards: set TIERLM_CUDA_ARCHS first, e.g. "86;89;120".
+setlocal
+if "%~1"=="" ( echo usage: scripts\package-preview.bat VERSION   e.g. 0.9.13-preview1 & exit /b 1 )
+set "VER=%~1"
+cd /d "%~dp0.."
+if not defined TIERLM_CUDA_ARCHS set "TIERLM_CUDA_ARCHS=120"
+set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+set "VSDIR="
+"%VSWHERE%" -version "[17.0,18.0)" -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath > "%TEMP%\preview-vs.txt" 2>nul
+set /p VSDIR=<"%TEMP%\preview-vs.txt"
+if not defined VSDIR ( echo Visual Studio 2022 not found. & exit /b 1 )
+set "VSCMD_SKIP_SENDTELEMETRY=1"
+call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" >nul 2>&1
+set "CUDA_ROOT=%ProgramFiles%\NVIDIA GPU Computing Toolkit\CUDA\v12.9"
+if not exist "%CUDA_ROOT%\bin\nvcc.exe" ( echo CUDA 12.9 not found. & exit /b 1 )
+set "PATH=%CUDA_ROOT%\bin;%PATH%"
+set "BDIR=build-preview-portable"
+cmake -S . -B %BDIR% -G Ninja -DCMAKE_BUILD_TYPE=Release -DTIERLM_CUDA=ON -DTIERLM_VULKAN=OFF -DTIERLM_PORTABLE=ON -DTIERLM_Q4X_ENGINE=ON "-DCMAKE_CUDA_ARCHITECTURES=%TIERLM_CUDA_ARCHS%" -DTIERLM_VERSION=%VER% || exit /b 1
+cmake --build %BDIR% || exit /b 1
+set "NAME=tierlm-%VER%-windows-rtx50"
+set "OUT=dist\%NAME%"
+if exist "%OUT%" ( echo %OUT% is already there: move or delete it first ^(it may hold settings, chats or models^). & exit /b 1 )
+mkdir "%OUT%\web\vendor" "%OUT%\web\fonts" "%OUT%\models" "%OUT%\licenses" || exit /b 1
+for %%t in (server run devices) do copy /y "%BDIR%\tierlm-%%t.exe" "%OUT%\" >nul || exit /b 1
+copy /y "%BDIR%\ggml*.dll" "%OUT%\" >nul || exit /b 1
+if not exist "%OUT%\ggml-cpu-x64.dll" ( echo The CPU engines are missing. & exit /b 1 )
+for %%f in ("%CUDA_ROOT%\bin\cudart64_*.dll" "%CUDA_ROOT%\bin\cublas64_*.dll" "%CUDA_ROOT%\bin\cublasLt64_*.dll") do copy /y "%%~f" "%OUT%\" >nul || exit /b 1
+for %%f in (index.html bench.html bench-data.js) do copy /y "web\%%f" "%OUT%\web\" >nul || exit /b 1
+copy /y web\vendor\katex.min.js "%OUT%\web\vendor\" >nul || exit /b 1
+copy /y web\fonts\*.woff2 "%OUT%\web\fonts\" >nul || exit /b 1
+copy /y web\fonts\OFL.txt "%OUT%\licenses\fonts-OFL.txt" >nul
+if exist "%CUDA_ROOT%\EULA.txt" copy /y "%CUDA_ROOT%\EULA.txt" "%OUT%\licenses\NVIDIA-CUDA-EULA.txt" >nul
+copy /y LICENSE "%OUT%\licenses\tierlm-LICENSE.txt" >nul
+copy /y THIRD_PARTY_NOTICES.md "%OUT%\licenses\" >nul
+copy /y third_party\ggml\LICENSE "%OUT%\licenses\ggml-LICENSE.txt" >nul
+copy /y third_party\httplib\LICENSE "%OUT%\licenses\cpp-httplib-LICENSE.txt" >nul
+copy /y third_party\json\LICENSE.MIT "%OUT%\licenses\nlohmann-json-LICENSE.txt" >nul
+copy /y web\vendor\katex-LICENSE.txt "%OUT%\licenses\katex-LICENSE.txt" >nul
+copy /y third_party\stb\LICENSE "%OUT%\licenses\stb_image-LICENSE.txt" >nul
+copy /y scripts\start-tierlm-preview.bat "%OUT%\" >nul || exit /b 1
+echo Put your .gguf model file in this folder.> "%OUT%\models\PUT-MODEL-HERE.txt"
+(
+  echo tierlm %VER%: a PREVIEW of the new engine, for GeForce RTX 50-series cards.
+  echo.
+  echo 1. Unzip this into a folder of its own, not over your normal tierlm.
+  echo 2. Double-click start-tierlm-preview.bat. Your browser opens http://127.0.0.1:8041.
+  echo 3. Pick your models folder, then load NVIDIA's Qwen4-35B-A3B NVFP4 file. Its DFlash2 folder goes beside it.
+  echo.
+  echo The new engine runs Qwen4-35B-A3B's replies, also with part of its experts in RAM. Everything else runs as in
+  echo tierlm 0.9.12. The window says "engine: replies run the ggml-free qwen4exp step" when the new engine is on.
+) > "%OUT%\README-FIRST.txt"
+echo == Zipping ==
+if exist "dist\%NAME%.zip" del "dist\%NAME%.zip"
+powershell -NoProfile -Command "Compress-Archive -Path 'dist\%NAME%\*' -DestinationPath 'dist\%NAME%.zip'" || exit /b 1
+powershell -NoProfile -Command "(Get-FileHash 'dist\%NAME%.zip' -Algorithm SHA256).Hash.ToLower() + '  %NAME%.zip' | Out-File -Encoding ascii 'dist\%NAME%.zip.sha256'"
+echo Done: dist\%NAME%.zip
+type "dist\%NAME%.zip.sha256"
+exit /b 0
