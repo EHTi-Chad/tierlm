@@ -1,5 +1,7 @@
 # tierlm: notes for Claude Code
 
+**`HANDOFF.md` has the project rules, the plan, who does what and how a change gets from idea to release. Read it too.**
+
 tierlm runs large language models from GGUF files on a PC, across VRAM, RAM and SSD. This branch (`rebuild`) holds its
 new engine: tierlm's own CUDA/HIP kernels, no ggml in the reply path. Read this file first, then `rebuild/plan/`
 (PLAN.md: rules and architecture; BASALT_METHODS.md: the techniques we followed; DFLASH_SPEED.md, STEP_SPEED.md and
@@ -9,10 +11,13 @@ WINDOW_SPEED.md: measurements) and `rebuild/results/` (timings from the RTX 5090
 
 - `C:\tierlm` is the copy he uses. Never write there. All work happens under `C:\dev`.
 - Ask before using the graphics card or restarting the preview: it's the PC he works and plays on.
+- The main branch is `rebuild` on https://github.com/EHTi-Chad/tierlm. The old `main` holds the released versions: leave it alone.
 - Push only when he asks. Commits are authored `ehti-chad <chad@ehti.ca>`, plain messages, no Claude session links.
 - GGUF and NVFP4 files as they come from Hugging Face, no converted formats. CUDA and ROCm only, no Vulkan, no ggml in
   the new engine. Every new path gets a switch and leaves the old one as the fallback.
-- As fast as possible and as accurate as possible. Never trade correct output for speed.
+- Speed floor, NVIDIA only: 464 tok/s on average (80% of Basalt's 580) writing code with Qwen4-35B-A3B NVFP4 at 256K, f16 KV
+  cache, on the RTX 5090. The goal is still as fast and as accurate as possible. Never trade correct output for speed.
+- Every change builds for both NVIDIA (CUDA) and AMD (ROCm).
 - Techniques from other engines are fine to learn from. Their code is not copied.
 - Report speed from his real settings in the chat page, code and prose both. Greedy or API-only numbers misled us twice.
   He tests each build himself and that result counts.
@@ -35,7 +40,7 @@ at https://github.com/EHTi-Chad/tierlm and check out `rebuild`. Without a GPU: `
 ## State, Dec 21 2026 (evening)
 
 Qwen4-35B-A3B NVFP4, 256K context, f16 KV cache, RTX 5090, in the chat page, sampling on:
-code 494 tok/s (9,820 tokens), 453 on top of a 22K chat, essay 221. That afternoon: 245 and 182. Basalt: about 580 on code.
+six code replies averaged 410 tok/s (298 to 494), essay 221. That afternoon: 245 and 182. Basalt: about 580 on code.
 Through the API, with no page drawing: 498 to 563 on code at 256K, 559 to 596 at 128K, about 245 on the essay.
 
 Settings: batch 1024, DFlash 4 guesses adaptive to 7, temperature 1, top-k 20, top-p .95, min-p .05, repeat penalty 1.
