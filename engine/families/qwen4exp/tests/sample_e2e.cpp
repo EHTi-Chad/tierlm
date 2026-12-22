@@ -4,7 +4,8 @@
 // generator must end in the same state. A third writing of every reply switches between card and host at random checks.
 //   sample_e2e MODEL.gguf none|lookup|mtp|dflash REPLIES TOKENS [seed] [set]      (dflash: TIERLM_DFLASH=folder; it runs
 //   with prompt lookup 6 beside it, as the chat page). set: any (default), a (temperature 0.7, top_k 40, top_p 0.9,
-//   min_p 0.05, repeat penalty 1.1) or b (temperature 1, top_k 20, top_p 0.95, no min_p, no penalty), no thinking limit
+//   min_p 0.05, repeat penalty 1.1) or b (temperature 1, top_k 20, top_p 0.95, no min_p, no penalty), no thinking limit; c (with lookup):
+//   nearly greedy, guesses mostly right, so many are kept and the state moves on by several tokens a check
 // Guesses: none; prompt lookup's (certain guesses); the MTP block's, drawn; a DFlash drafter's, drawn from its
 // candidates. Every reply has its own settings (the chat page's: temperature 1 / 0.7 / 0, top_k 20 / 40, top_p 0.95 /
 // 0.9, min_p 0 / 0.05, repeat penalty 1 / 1.1, presence, frequency), some a thinking limit, whose closing token the
@@ -26,10 +27,13 @@ using namespace tierlm;
 namespace {
 
 struct Setup { Sampling s; int budget = 0; uint32_t seed = 0; std::vector<int32_t> prompt; };
-struct Result { std::vector<int32_t> out; std::mt19937 rng; SpecStats st; bool ended = false; };
+struct Result { std::vector<int32_t> out; std::mt19937 rng; SpecStats st; bool ended = false; int forced = 0; };
 
 constexpr int32_t kOpen = 7, kClose = 9, kLine = 5;           // (the "thinking" marks and a line's end, by residue below)
 const std::vector<int32_t>* g_conv = nullptr;                  // (the reply being written: what prompt lookup searches)
+std::vector<int32_t> g_script;                               // (set c) the reply without guesses
+size_t g_prompt = 0;
+bool g_plain = false;                                        // (writing it)
 int g_mod = 48;                                              // (one token in this many ends a reply, one more is a control token)
 bool is_end(int32_t t) { return t % g_mod == 1; }
 bool is_skip(int32_t t) { return is_end(t) || t % g_mod == 2; }
@@ -52,7 +56,7 @@ Result write(Model& m, Speculator& sp, const Setup& u, int how, int max_tokens, 
         if (u.budget <= 0) return false;
         bool inth = in_think, nl = think_nl;
         int n = think_n;
-        auto due = [&] { return inth && n >= u.budget && (nl || n >= u.budget + 24); };
+        auto due = [&] { return inth && n >= u.budget && (nl || n >= u.budget + 3); };
         for (int32_t t : ahead) {
             if (t == kOpen) inth = true; else if (t == kClose) inth = false;
             else if (inth) { ++n; nl = t % 16 == kLine; }
@@ -62,6 +66,7 @@ Result write(Model& m, Speculator& sp, const Setup& u, int how, int max_tokens, 
     };
     auto unend = [&](const float* row) -> const float* {
         if (!force_close) return row;
+        ++r.forced;
         unended.assign((size_t)V, -INFINITY);
         unended[kClose] = 0.0f;
         return unended.data();
@@ -133,16 +138,29 @@ int main(int argc, char** argv) {
     auto m = Model::load(argv[1], o);
     const int V = m->hparams().n_vocab;
     const std::string set = argc > 6 ? argv[6] : "any";
-    if (set == "any") g_mod = 12;                         // (replies that end by a token, their guesses too)
+    if (set == "any") g_mod = 24;                         // (replies that end by a token, their guesses too)
     if ((src == "mtp") != m->has_mtp() || (src == "dflash") != m->has_dflash()) { std::printf("sample_e2e: the model has no such guesser\n"); return 2; }
     Speculator sp(*m, src == "none" ? 0 : src == "lookup" ? 6 : 4);
     if (src == "dflash") sp.set_lookup(6);
     if (src == "lookup") {                                // (lookup's own guesses, without its timed pauses)
-        sp.set_lookup(6, 2);
-        sp.set_draft_source([&](int, int32_t x, int n) { std::vector<int32_t> c = *g_conv; c.push_back(x); return sp.lookup_guesses(c, n); });
+        sp.set_lookup(6, 1);
+        sp.set_draft_source([&](int pos, int32_t x, int n) {
+            std::vector<int32_t> c = *g_conv;
+            c.push_back(x);
+            std::vector<int32_t> d;
+            if (!g_script.empty()) {                      // (set c: what the reply says without guesses, one in 5 wrong)
+                for (size_t j = c.size() - g_prompt; j < g_script.size() && (int)d.size() < n; ++j) d.push_back(j % 5 == 4 ? 10 : g_script[j]);
+                return d;
+            }
+            if (g_plain) return d;
+            d = sp.lookup_guesses(c, n);
+            // (a random model seldom repeats itself: then what followed some earlier place, certain guesses all the same)
+            for (size_t j = (size_t)(pos * 7 + x) % c.size(); d.empty() || ((int)d.size() < n && j < c.size()); ++j) d.push_back(c[j % c.size()]);
+            return d;
+        });
     }
     long checks[3] = {}, carded[3] = {}, drafted[3] = {}, accepted[3] = {};
-    int bad = 0, ended = 0, budgets = 0, looked = 0;
+    int bad = 0, ended = 0, budgets = 0, looked = 0, forced = 0;
     for (int i = 0; i < replies; ++i) {
         Setup u;
         const float temps[] = {1.0f, 0.7f, 1.0f, 0.7f, 0.0f}, reps[] = {1.0f, 1.1f}, tps[] = {0.95f, 0.9f}, mps[] = {0.0f, 0.05f};
@@ -150,23 +168,27 @@ int main(int argc, char** argv) {
         u.s.repeat_penalty = reps[g() % 2]; u.s.presence_penalty = g() % 4 ? 0.0f : 1.5f; u.s.frequency_penalty = g() % 4 ? 0.0f : 0.5f;
         u.s.repeat_last_n = 64;
         if (g() % 6 == 0) { u.s.top_k = 0; u.s.top_p = 1.0f; u.s.min_p = 0.0f; }       // (long lists: every token)
-        if (g() % 3 == 0) { u.budget = 6 + (int)(g() % 20); }
+        if (g() % 3 == 0) { u.budget = 2 + (int)(g() % 4); }
         if (set != "any") {
             u.budget = 0;
             u.s = Sampling();
             u.s.repeat_last_n = 64;
             if (set == "a") { u.s.temperature = 0.7f; u.s.top_k = 40; u.s.top_p = 0.9f; u.s.min_p = 0.05f; u.s.repeat_penalty = 1.1f; }
+            else if (set == "c") { u.s.temperature = 0.03f; u.s.top_k = 40; u.s.top_p = 0.9f; u.s.min_p = 0.05f; u.s.repeat_penalty = 1.1f; }
             else { u.s.temperature = 1.0f; u.s.top_k = 20; u.s.top_p = 0.95f; u.s.min_p = 0.0f; u.s.repeat_penalty = 1.0f; }
         }
         u.seed = g();
         const int np = 8 + (int)(g() % 12), period = 3 + (int)(g() % 4);
         for (int k = 0; k < np; ++k) u.prompt.push_back(k < period ? 10 + (int32_t)(g() % 30) : u.prompt[(size_t)(k - period)]);
         Result r[3];
+        g_prompt = u.prompt.size();
+        g_script.clear();
+        if (set == "c") { g_plain = true; g_script = write(*m, sp, u, 0, n_tok, V).out; g_plain = false; }
         for (int how = 0; how < 3; ++how) {
             r[how] = write(*m, sp, u, how, n_tok, V);
             checks[how] += r[how].st.steps; carded[how] += r[how].st.carded; drafted[how] += r[how].st.drafted; accepted[how] += r[how].st.accepted;
         }
-        ended += r[0].ended; budgets += u.budget > 0; looked += r[1].st.looked;
+        ended += r[0].ended; budgets += u.budget > 0; forced += r[0].forced; looked += r[1].st.looked;
         for (int how = 1; how < 3; ++how)
             if (r[how].out != r[0].out || !(r[how].rng == r[0].rng)) {
                 ++bad;
@@ -177,10 +199,11 @@ int main(int argc, char** argv) {
             }
     }
     // (without a thinking limit every check of the second writing must have been the card's)
-    const bool ok = bad == 0 && carded[0] == 0 && carded[1] > 0 && (budgets > 0 || carded[1] == checks[1]) && carded[2] > 0 && carded[2] < checks[2];
-    std::printf("sample_e2e %s, settings %s: %d replies (%d ended by a token, %d with a thinking limit); host %ld checks (%ld of %ld guesses kept); "
+    const bool ok = bad == 0 && carded[0] == 0 && carded[1] > 0 && (budgets > 0 || carded[1] == checks[1]) && carded[2] > 0 && carded[2] < checks[2] &&
+                    (src == "none" || drafted[1] > 0) && (set != "c" || accepted[1] > 0) && (forced == 0 || carded[1] < checks[1]);
+    std::printf("sample_e2e %s, settings %s: %d replies (%d ended by a token, %d with a thinking limit, its closing token forced in %d rows); host %ld checks (%ld of %ld guesses kept); "
                 "card %ld checks, %ld on the card (%d guesses from lookup); switching %ld checks, %ld on the card; tokens and generators identical in %d of %d -> %s\n",
-                src.c_str(), set.c_str(), replies, ended, budgets, checks[0], accepted[0], drafted[0], checks[1], carded[1], looked, checks[2], carded[2],
+                src.c_str(), set.c_str(), replies, ended, budgets, forced, checks[0], accepted[0], drafted[0], checks[1], carded[1], looked, checks[2], carded[2],
                 2 * replies - bad, 2 * replies, ok ? "ok" : "FAIL");
     return ok ? 0 : 1;
 }
