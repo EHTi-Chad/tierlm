@@ -277,6 +277,9 @@ window.FIT = (() => {
   .msg .live .dots i:nth-child(2) { animation-delay: .2s; } .msg .live .dots i:nth-child(3) { animation-delay: .4s; }
   @keyframes livedot { 0%, 80%, 100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1); } }
   @media (prefers-reduced-motion: reduce) { .msg .live .dots i { animation: none; opacity: .8; } }
+  /* (Screen drawing: fewer frames, see nextDraw) what moves by itself would have the screen drawn at every frame anyway */
+  body.fewframes .msg .live .dots i { animation-timing-function: steps(2); }
+  body.fewframes .bar > div { transition: none; }
   .msg .meta { display: block; margin-top: 6px; font-size: 11.5px; color: var(--faint); white-space: pre-line; }
   .msg.tool { align-self: flex-start; max-width: 92%; background: transparent; border: 1px solid var(--line); border-radius: 10px;
               padding: 7px 10px; font-size: 13px; white-space: normal; }
@@ -1286,6 +1289,12 @@ window.FIT = (() => {
         </div>
         <div class="help" id="llookhelp">Same answers, faster when the reply repeats text from the conversation (editing a file, quoting
           code): tierlm guesses the repeat and the model checks it in one pass. Works with every model.</div>
+        <div class="lrow2">
+          <label for="drawsel">Screen drawing in a reply</label>
+          <select id="drawsel"><option value="1">Every screen frame</option><option value="2">Every 2nd frame</option><option value="3">Every 3rd frame</option></select>
+        </div>
+        <div class="help">Drawing this page takes a little of the graphics card's time while the model writes. On a fast screen (120 Hz and
+          up), fewer frames give some of it back to the model. For this browser only; it counts from the next reply.</div>
         <div class="lrow2 hostonly">
           <label for="idlesel">Put the model away</label>
           <select id="idlesel"><option value="0">Never</option><option value="10">After 10 minutes idle</option><option value="30">After 30 minutes idle</option>
@@ -2202,8 +2211,35 @@ function addMsg(role, text, files, images) {
   $("messages").scrollTop = $("messages").scrollHeight;
   return d;
 }
+// Screen drawing in a reply (Settings, "tierlm.drawevery"): the words, the glide, the meters, the map and the graph drawn
+// at every screen frame (1, as always) or together at every 2nd or 3rd one. Each time the screen is drawn the graphics
+// card leaves the model for a moment: on an RTX 5090 with a 165 Hz screen about 0.8 of a check's 8.8 ms, and about half
+// of that at every 3rd frame. An even count of frames, not a rate, so the motion stays even on any screen. Never slower than
+// about 40 a second: a 60 Hz screen draws every frame whatever is chosen.
+let drawEvery = 1, drawQ = [], drawTick = 0, drawLast = 0, drawFrames = 0, frameMs = 0;
+try { drawEvery = Math.min(3, Math.max(1, +localStorage.getItem("tierlm.drawevery") || 1)); } catch (e) {}
+function nextDraw(f) {
+  if (!drawQ.length && (drawEvery < 2 || !busy)) return requestAnimationFrame(f);
+  drawQ.push(f);
+  if (!drawTick) { drawFrames = 0; drawLast = 0; drawTick = requestAnimationFrame(drawStep); }
+  return 1;
+}
+function drawStep(now) {
+  if (drawLast) { const d = now - drawLast; if (d > 0 && d < 100) frameMs = frameMs ? frameMs + (d - frameMs) * 0.1 : d; }
+  drawLast = now;
+  const every = busy ? Math.max(1, Math.min(drawEvery, Math.floor(25 / (frameMs || 25)))) : 1;
+  if (++drawFrames < every) { drawTick = requestAnimationFrame(drawStep); return; }
+  drawFrames = 0; drawTick = 0;
+  const q = drawQ; drawQ = [];
+  // (asked again while drawing: the count goes on from this frame)
+  drawTick = 1;
+  for (const f of q) { try { f(now); } catch (e) { console.error(e); } }
+  drawTick = 0;
+  if (drawQ.length) drawTick = requestAnimationFrame(drawStep);
+}
 function setBusy(b) {
   busy = b;
+  document.body.classList.toggle("fewframes", b && drawEvery > 1);
   $("stop").style.display = b ? "" : "none";
   $("send").textContent = b ? "Add" : "Send";                     // (while it works, a message waits for its next step)
   $("send").title = b ? "Give the model this message at its next step, without stopping it" : "";
@@ -2344,7 +2380,7 @@ function followBottom() {
   if (gap < 8) followHold = false;
   if (followHold || gap >= 400) return;
   if (calmMotion.matches) { ms.scrollTop = ms.scrollHeight; return; }
-  if (!glideRaf) { glideAt = performance.now(); glideRaf = requestAnimationFrame(glide); }
+  if (!glideRaf) { glideAt = performance.now(); glideRaf = nextDraw(glide); }
 }
 function glide(now) {
   glideRaf = 0;
@@ -2352,7 +2388,7 @@ function glide(now) {
   if (followHold || d <= 0.5 || d >= 400) return;
   const dt = Math.min(0.05, Math.max(0, (now - glideAt) / 1000)); glideAt = now;
   ms.scrollTop += Math.min(d, Math.max(1, d * (1 - Math.exp(-dt / 0.08))));
-  glideRaf = requestAnimationFrame(glide);
+  glideRaf = nextDraw(glide);
 }
 {
   const ms = $("messages"), hold = () => { if (ms.scrollHeight - ms.scrollTop - ms.clientHeight > 2) followHold = true; };
@@ -2422,7 +2458,7 @@ async function streamReply(useWs) {
           onToken(ev);
           if (ev.tps) liveTps = ev.tps;
           // (0.9.13: once a screen frame, drawing only what changed: see liveReply; 0.9.14: the bottom followed smoothly)
-          if (!drawPending) { drawPending = true; requestAnimationFrame(() => { drawPending = false; liveReply(bubble, reply); live(); followBottom(); }); }
+          if (!drawPending) { drawPending = true; nextDraw(() => { drawPending = false; liveReply(bubble, reply); live(); followBottom(); }); }
         }
         else if (ev.type === "done") {
           doneEv = ev;
@@ -2853,7 +2889,7 @@ function onToken(ev) {
 // The speed, context and peak meters while words arrive (0.9.13): set once a screen frame with the newest numbers,
 // not once a word (at 500 tok/s that was 8 or more times a frame, each one making the page lay itself out again).
 let meterQ = null, meterRaf = 0, meterPeak = false;
-function queueMeters(tps, past) { meterQ = { tps, past }; if (!meterRaf) meterRaf = requestAnimationFrame(flushMeters); }
+function queueMeters(tps, past) { meterQ = { tps, past }; if (!meterRaf) meterRaf = nextDraw(flushMeters); }
 function flushMeters() {
   meterRaf = 0;
   if (meterPeak) { meterPeak = false; showPeak(); }
@@ -2874,7 +2910,7 @@ function easeTps() {
   const t = tpsShown.toFixed(1), tn = $("tps").firstChild;
   if (tn.nodeValue !== t) tn.nodeValue = t;
   setText($("rtps"), t);
-  if (tpsShown !== tpsTarget && !meterRaf) meterRaf = requestAnimationFrame(flushMeters);
+  if (tpsShown !== tpsTarget && !meterRaf) meterRaf = nextDraw(flushMeters);
 }
 function setTpsNow(v) {                         // (a finished reply's speed, or another app's: shown as it is)
   tpsShown = tpsTarget = v; tpsAt = performance.now();
@@ -3003,7 +3039,7 @@ if (window.IntersectionObserver) {
 }
 let cellCv = null, cellCtx = null, cellImg = null, cellPx = null, gapCv = null, gapKey = "";
 function draw(now) {
-  requestAnimationFrame(draw);
+  nextDraw(draw);
   const since = now - last;
   // (and never more than a fifth of the page's time: a drawing that took 12 ms on this PC waits 60 ms for the next)
   if (since < (mapDirty || mapFading ? Math.max(15, 5 * mapCost) : 1000)) return;
@@ -4542,6 +4578,8 @@ $("thinksel").onchange = async () => {
   try { await api("/api/thinking", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); } catch (e) {}
   if (info) { if (harm) info.reasoning_effort = v; else if (lvl) { info.think_level = v; info.thinking = v !== "off"; } else info.thinking = v === "1"; }
 };
+$("drawsel").value = String(drawEvery);
+$("drawsel").onchange = () => { drawEvery = +$("drawsel").value; try { localStorage.setItem("tierlm.drawevery", String(drawEvery)); } catch (e) {} };
 $("picdetail").onchange = () => { try { localStorage.setItem("tierlm.picdetail", $("picdetail").value); } catch (e) {} };
 $("thinkmax").onchange = () => { try { localStorage.setItem("tierlm.thinkmax", $("thinkmax").value); } catch (e) {} };
 $("wsrounds").onchange = () => { try { localStorage.setItem("tierlm.wsrounds", $("wsrounds").value); } catch (e) {} };

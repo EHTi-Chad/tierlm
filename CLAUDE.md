@@ -57,9 +57,11 @@ What made the difference:
 
 ## Next, in this order
 
-1. The chat page costs about 1.3 ms a check on code (7.8 against 6.5 ms "checking" in the log). Text streaming is ruled
-   out (it has its own thread). Suspect, not proven: the page's drawing uses the same card. Test: the same prompt with the
-   browser visible and minimized. If so, draw the speed graph and the experts map less often and keep text and scroll smooth.
+1. The chat page's drawing costs 0.8 to 0.9 ms a check on code on the same card (measured, `rebuild/results/5090-2026-12-21d`):
+   it goes with how often the screen is drawn (165 Hz), not with the speed graph. Settings, "Screen drawing in a reply":
+   every 3rd frame saves about 0.4 ms (some 5%); off until Chad has judged the smoothness. An animated page left open in
+   the preview panel costs more on top (0.3 ms for a small 3D scene) and nothing while hidden: not paused yet. This alone
+   doesn't clear the bar: tokens kept a check move the speed far more.
 2. The single-token step, about 4.5 ms; it sets the speed of prose, where only 1.3 tokens a check are kept. Basalt's is
    about 2.6 to 3.2. Not yet tried: the DeltaNet layer as one persistent kernel, more launches overlapping. The four new
    kernels were never timed at one token (`C:\dev\referee\matrix.bat` with `matrix-runs.txt` does it).
