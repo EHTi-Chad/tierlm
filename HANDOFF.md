@@ -77,11 +77,14 @@ to the SSD.
 gemma4, gpt-oss and qwen35 first, then the rest of `rebuild/MODELS.md`, **embedding models and image reading included**. A family
 moves only when it is at least as accurate and as fast as on the old engine.
 
+**Test PCs:** the 5090 PC, the 5080 PC, and the RTX 3070 laptop (8 GB, a Ryzen 9 5900HX and 32 GB of RAM), where nearly every
+model spills. The laptop needs a build with its card's code (sm_86): the preview zips are for the RTX 50 only.
+
 **Gate, for each family:** every box of its row in `rebuild/MODELS.md` ticked, both spill columns included.
 
 ### Phase 5: ggml gone, then release
 Remove ggml from the build, package both builds, update the docs, and Chad releases. **Each build must hold the code for every card
-in scope** (NVIDIA: sm_75, 86, 89, 120; AMD: the 11 targets in `scripts\check-cards.bat`). The preview zips are for one card family.
+in scope** (NVIDIA: sm_75, 86, 89, 120; AMD: the 11 targets in `scripts\check-cards.bat`). The preview zips aren't: each is for one card family.
 
 ---
 

@@ -45,10 +45,13 @@ settings.
 **His PC, git and GitHub**
 - `C:\tierlm` is the copy he uses. Never write there. All work happens under `C:\dev`.
 - The graphics card: lent since Dec 22, until he says he's back at the 5090 PC. After that ask first, each day: it's the PC he
-  works and plays on. Always ask before restarting the preview.
+  works and plays on. Every new session waits for his go before its first use. Always ask before restarting the preview.
 - Push, publish and release only when he says so. The repo is public: nothing private in it.
 - Commits are authored `ehti-chad <chad@ehti.ca>`, plain messages, no session links.
 - Main branch: `rebuild` on https://github.com/EHTi-Chad/tierlm. Leave `main` alone.
+
+**Automatic** (`.claude/settings.json`, scripts in `.claude/hooks`): a new session or `/clear` starts with `STATUS.md` in the context.
+When a session ends or is compacted, it is saved as text in `.claude/transcripts/`: private, never committed, for searching only.
 
 **After each finished piece:** run `/handoff`. It brings `STATUS.md` and `rebuild/MODELS.md` up to date, commits, and tells him
 whether it's a good time for a new session. Each fact lives in one file: a rule or lesson here, the plan or process in

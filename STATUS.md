@@ -1,11 +1,11 @@
 # tierlm new engine: status
 
-**As of Dec 22, 2026, 2:19 PM (Toronto), commit `0fec07f4` on `rebuild`.** Rewritten by `/handoff`. Rules, paths and lessons: `CLAUDE.md`. Plan and
+**As of Dec 22, 2026, 2:26 PM (Toronto), commit `0fec07f4` on `rebuild`.** Rewritten by `/handoff`. Rules, paths and lessons: `CLAUDE.md`. Plan and
 process: `HANDOFF.md`. Each model's state: `rebuild/MODELS.md`.
 
 ## State
 
-- Branch `rebuild`, last code commit `0fec07f4`; the commit after it only reorganizes these notes. Nothing since `aebc5764` is pushed.
+- Branch `rebuild`, last code commit `0fec07f4`; the commits after it only change these notes and add the hooks. Nothing since `aebc5764` is pushed.
 - Last build Chad tested: `6b9e84b` (Dec 21 evening). His own preview still runs that day's build.
 - On GitHub: pre-release `v0.9.13-preview1`, the RTX 50 zip built from `11ef0182` (Qwen4 only). The latest release is 0.9.12.
 - **Built, not sent:** `dist\tierlm-0.9.13-preview2-windows-rtx50.zip` (630 MB, sha256 172424260bc04fc2...), Qwen4 and NemoChonk, for the
@@ -36,7 +36,7 @@ process: `HANDOFF.md`. Each model's state: `rebuild/MODELS.md`.
   together (`abaa2a98`). Preview 2 built.
 - Chad's scope written down, `rebuild/MODELS.md` made from the loading code (`8d7280cd`, `b8f5451d`).
 - Qwen4 rechecked after NemoChonk's changes, its first regular GGUF result, and `scripts\check-cards.bat` (`0fec07f4`).
-- These notes split into rules, state and process.
+- These notes split into rules, state and process. Hooks save each session's transcript and start a new one with this file.
 
 ## Numbers
 
@@ -79,7 +79,7 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 
 ## Next, in this order
 
-1. Finish Qwen4 on the new engine (`HANDOFF.md`, phase 3). Needs nobody.
+1. Finish Qwen4 on the new engine (`HANDOFF.md`, phase 3). Needs only his go for the card.
 2. With Chad's OK: push, and put preview 2 on the GitHub pre-release page for the 5080 PC.
 3. **His test on the 5080:** NemoChonk UD-Q8_K_XL in `C:\tierlm\models\unsloth\NemoChonk-Nano-95B-A7B-Preview-GGUF`, 64K, 16-bit, guessing
    off, "Keep the busiest experts in VRAM" and "Let the VRAM experts follow the conversation" on. Wanted back: each reply's tok/s and
@@ -101,6 +101,7 @@ Nothing on the engine since the RAM pool. The standing list is in `CLAUDE.md`, "
 - A drive read that stalls: a step waits up to 8 seconds, then fails with a message. Windows' own 2-second limit on the graphics driver
   was never hit in our tests.
 - `rebuild/referee/nemochonk/acc.sh`: tidied from a working script, not run since. (`nc.py` was used today and works.)
+- `/handoff` itself hasn't been run. The hooks fired in a real Claude Code session started from a script, not yet in the desktop app.
 - The full `gate.bat` on any Dec 22 build. Speeds in Chad's chat page for anything after Dec 21.
 
 ## Open questions for Chad
@@ -117,3 +118,5 @@ Qwen4's IQ1 to IQ3 files on the new engine. `Q4_TYPES` in `engine/families/qwen4
 the old engine; the kernels have them for NemoChonk (`NC_TYPES`), never run. Let Qwen4's experts use them, on the card and in RAM, then check
 UD-IQ3_XXS and ISTA-DASLab's IQ3_S with `rebuild/referee/qwen4-acc.sh` and time them. After that, the spill to the SSD: the `hp.nemochonk` checks
 for `cold_all` and `follow_file` in `src/model/load.cpp` keep Qwen4 out of the RAM pool. Then Flash-Next (78 to 120 GB).
+
+Last session transcript: `.claude/transcripts/2026-12-22_13-27_b032a6ef.txt` (archive, do not read in full; search it only when STATUS.md lacks something)

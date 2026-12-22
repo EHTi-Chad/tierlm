@@ -1,0 +1,28 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|clear",
+        "hooks": [
+          { "type": "command", "command": "python", "args": ["-I", "${CLAUDE_PROJECT_DIR}/.claude/hooks/print_status.py", "1"], "timeout": 20 },
+          { "type": "command", "command": "python", "args": ["-I", "${CLAUDE_PROJECT_DIR}/.claude/hooks/print_status.py", "2"], "timeout": 20 },
+          { "type": "command", "command": "python", "args": ["-I", "${CLAUDE_PROJECT_DIR}/.claude/hooks/print_status.py", "3"], "timeout": 20 }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python", "args": ["-I", "${CLAUDE_PROJECT_DIR}/.claude/hooks/save_transcript.py"], "timeout": 60, "statusMessage": "Saving the transcript" }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python", "args": ["-I", "${CLAUDE_PROJECT_DIR}/.claude/hooks/save_transcript.py"], "timeout": 60 }
+        ]
+      }
+    ]
+  }
+}

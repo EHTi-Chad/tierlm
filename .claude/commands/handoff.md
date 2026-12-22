@@ -16,13 +16,18 @@ Do a project handoff. Write only what you verified this session; mark anything e
    - Not tested: never drop this section. Take a line out only when a result exists, and add whatever this session left untested
    - Open questions for Chad
    - Exact next step: one paragraph a new session can act on. It must not wait on anything Chad has parked
+   - The very last line, from the path that `python .claude/hooks/save_transcript.py --this-session` prints (the hooks keep that file
+     up to date until the session ends):
+     `Last session transcript: <path> (archive, do not read in full; search it only when STATUS.md lacks something)`
 3. Bring `rebuild/MODELS.md` up to date for every model this session touched, both spill columns included. Tick a box only when there
    is a result to point to, and name the result in the notes. Untick it if later work made the result stale.
 4. A new permanent rule or lesson goes in `CLAUDE.md`. A change to the plan or process goes in `HANDOFF.md`. Each fact lives in one
    file. `CLAUDE.md` stays under 150 lines: if it won't fit, move the lessons to `rebuild/LESSONS.md` and link to it. Never cut a rule,
    and never change the SCOPE block: only Chad does.
 5. Put new measurements in a dated folder under `rebuild/results/`.
-6. Commit as `ehti-chad <chad@ehti.ca>`, plain message, no session links. Do not push.
+6. Commit as `ehti-chad <chad@ehti.ca>`, plain message, no session links. Do not push. Nothing from `.claude/transcripts/` is ever
+   committed: the repo is public.
 7. Give me a five-line summary: what changed, the number that matters, what is waiting on me.
-8. End by telling me whether it's a good time to start a new session, and why: yes when a piece is finished and committed, no when
-   something is half done or still running.
+8. Tell me whether it's a good time to start a new session, and why: yes when a piece is finished and committed, no when something
+   is half done or still running.
+9. End with exactly this line: Type /clear to start the next session.
