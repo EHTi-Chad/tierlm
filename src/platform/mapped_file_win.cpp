@@ -97,6 +97,41 @@ void MappedFile::prefetch_many(const std::vector<std::pair<const void*, size_t>>
     if (!r.empty()) PrefetchVirtualMemory(GetCurrentProcess(), r.size(), r.data(), 0);
 }
 
+DirectFile::~DirectFile() { if (h_) CloseHandle((HANDLE)h_); }
+void DirectFile::open(const std::string& path) {
+    path_ = path;
+    HANDLE f = INVALID_HANDLE_VALUE;
+    for (DWORD fl : {(DWORD)(FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING), (DWORD)FILE_FLAG_OVERLAPPED}) {   // (a drive that can't be read around the cache: through it)
+        f = CreateFileW(widen(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, fl, nullptr);
+        if (f != INVALID_HANDLE_VALUE) break;
+    }
+    if (f == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot open " + path + " (Windows error " + std::to_string((unsigned long)GetLastError()) + ")");
+    h_ = f;
+}
+void DirectFile::read_many(const std::vector<Read>& r) {
+    constexpr size_t Q = 32;
+    struct Op { OVERLAPPED ov{}; HANDLE ev = nullptr; };
+    static thread_local struct Ops { Op o[Q]; Ops() { for (Op& x : o) x.ev = CreateEventW(nullptr, TRUE, FALSE, nullptr); } ~Ops() { for (Op& x : o) CloseHandle(x.ev); } } ops;
+    DWORD bad = 0;
+    auto finish = [&](size_t i) {
+        DWORD got = 0;
+        if (!GetOverlappedResult((HANDLE)r[i].f->h_, &ops.o[i % Q].ov, &got, TRUE)) { const DWORD e = GetLastError(); if (e != ERROR_HANDLE_EOF) bad = e; }
+    };
+    size_t done = 0, sent = 0;
+    for (; sent < r.size() && !bad; ++sent) {
+        if (sent - done == Q) finish(done++);
+        Op& x = ops.o[sent % Q];
+        x.ov = OVERLAPPED{};
+        x.ov.Offset = (DWORD)r[sent].off; x.ov.OffsetHigh = (DWORD)(r[sent].off >> 32); x.ov.hEvent = x.ev;
+        if (!ReadFile((HANDLE)r[sent].f->h_, r[sent].to, (DWORD)r[sent].n, nullptr, &x.ov)) {
+            const DWORD e = GetLastError();
+            if (e != ERROR_IO_PENDING) { bad = e == ERROR_HANDLE_EOF ? 0 : e; if (bad) break; }
+        }
+    }
+    while (done < sent) finish(done++);
+    if (bad) throw std::runtime_error("reading the model's file failed (Windows error " + std::to_string((unsigned long)bad) + ")");
+}
+
 std::vector<DriveInfo> list_drives() {
     std::vector<DriveInfo> out;
     wchar_t buf[512];

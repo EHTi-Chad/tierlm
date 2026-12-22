@@ -1,5 +1,5 @@
 @echo off
-rem tierlm PREVIEW: the new ggml-free engine for Qwen4 (qwen4exp) models. Other models run as in tierlm today.
+rem tierlm PREVIEW: the new ggml-free engine for Qwen4 (qwen4exp) and NemoChonk models. Other models run as in tierlm today.
 rem Runs on port 8041, so it can't clash with your normal tierlm on 8040. Close this window to stop it.
 setlocal
 cd /d "%~dp0"
@@ -13,7 +13,7 @@ rem (the number of guesses a check picked by what each costs on this card; =0 or
 set "TIERLM_DRAFT_COST=1"
 echo.
 echo  tierlm PREVIEW with the new engine. Your browser opens http://127.0.0.1:8041 in a few seconds.
-echo  Load NVIDIA's NVFP4 Qwen4 file. The window shows "engine: replies run the ggml-free qwen4exp step" when it's on.
+echo  Load a Qwen4-35B-A3B or NemoChonk file. The window shows "engine: replies run the ggml-free ... step" when it's on.
 echo.
 start "" /b cmd /c "ping -n 4 127.0.0.1 >nul & start http://127.0.0.1:8041"
 tierlm-server.exe --web web --port 8041

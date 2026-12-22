@@ -37,6 +37,26 @@ private:
 #endif
 };
 
+// A file read in pieces around the OS's cache, many at once (a RAM pool of its own holds what it reads: ram_pool.h).
+class DirectFile {
+public:
+    struct Read { DirectFile* f; unsigned long long off; void* to; size_t n; };   // off, to, n: multiples of 4096 (the file's end may cut the last short)
+    DirectFile() = default;
+    ~DirectFile();
+    DirectFile(const DirectFile&) = delete;
+    DirectFile& operator=(const DirectFile&) = delete;
+    void open(const std::string& path);           // throws std::runtime_error with the reason
+    const std::string& path() const { return path_; }
+    static void read_many(const std::vector<Read>& r);   // all of them, up to 32 under way at a time; throws on a failed read
+private:
+    std::string path_;
+#ifdef _WIN32
+    void* h_ = nullptr;
+#else
+    int fd_ = -1;
+#endif
+};
+
 // The drives the SSD tier can use: fixed drives on Windows (C:\, D:\, ...), mounted disk file systems elsewhere.
 struct DriveInfo { std::string path; std::string label; unsigned long long free_bytes = 0, total_bytes = 0; };
 std::vector<DriveInfo> list_drives();

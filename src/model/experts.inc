@@ -13,6 +13,8 @@
         ggml_tensor *hot_mask_g = nullptr;
     };
     std::vector<LiveLayer> live_;
+    // which of a layer's expert tensors this is, in the RAM pool's order (gate_up, gate, up, down)
+    int pool_part(int layer, const ggml_tensor* cold) const { const Layer& y = layers_[(size_t)layer]; return cold == y.gate_up_xc ? 0 : cold == y.gate_xc ? 1 : cold == y.up_xc ? 2 : 3; }
     // (0.9.13) VRAM lent to experts. A long prompt's steps need far more working memory than a reply's (an RTX 5090
     // with Qwen4-35B-A3B and 4,096-token steps: 2.9 GB of compute buffers and 1.5 GB of the GPU engine's scratch,
     // against about 0.2 GB a reply's step), and that VRAM sat empty while replies were written: on a 16 GB card it

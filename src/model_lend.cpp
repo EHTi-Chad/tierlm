@@ -144,9 +144,11 @@ void Model::lend_fill(int max_experts) {
         // the expert's bytes: from its RAM place (pinned when the weights are) into lent slot j
         for (size_t q = 0; q < dl.parts.size() && q < ll.parts.size(); ++q) {
             const LendPart& p = dl.parts[q];
-            const char* src = (const char*)ll.parts[q].cold->data + (size_t)ll.cold_of[c.e] * p.per;
+            const uint8_t* in_pool = pool_ && pool_->has(ll.layer, c.e) ? pool_->at(ll.layer, pool_part(ll.layer, ll.parts[q].cold))[c.e] : nullptr;
+            const char* src = in_pool ? (const char*)in_pool : (const char*)ll.parts[q].cold->data + (size_t)ll.cold_of[c.e] * p.per;
             ggml_backend_tensor_set_async(gpu, p.view, src, (size_t)(ll.H + 1 + j) * p.per, p.per);
         }
+        if (pool_ && pool_->has(ll.layer, c.e)) { ggml_backend_synchronize(gpu); pool_->drop(ll.layer, c.e); }   // (its bytes have been read: the place is free)
         dl.expert.push_back(c.e);
         ll.slot_of[c.e] = ll.H + 1 + (int)j;
         touched[c.k] = 1;

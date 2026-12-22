@@ -48,6 +48,7 @@ namespace tierlm {
 void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
     const Hparams& hp = hp_;
     const int E = hp.n_expert, K = hp.n_expert_used, NL = hp.n_layer;
+    RamPool* const pool = pool_.get();
     // How much to move per step: a share of the step's own time (TIERLM_LIVE_SHARE, default 8%), from how long the
     // last steps took and how fast moves went, at most TIERLM_LIVE_MB (default 32). Measured on an RTX 3070 laptop with
     // Qwen3.6-35B-A3B over five subjects: a fixed 32 MB per word spent a quarter of the time moving experts and ran
@@ -180,24 +181,28 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
     for (int j = 0; j < n && spent < budget_bytes; ++j) {
         LiveLayer& ll = live_[(start + j) % n];
         size_t per_expert = 0;
-        for (const LivePart& p : ll.parts) per_expert += (ll.mapped ? 1 : 2) * p.hot->nb[2];   // (both ways; from the file: one)
+        for (const LivePart& p : ll.parts) per_expert += (ll.mapped && !pool ? 1 : 2) * p.hot->nb[2];   // (both ways; from the file: one)
         for (int s = 0; s < per_layer && spent + per_expert <= budget_bytes; ++s) {
             int in = -1, out = -1;                               // the best expert in RAM, the worst in VRAM
             for (int e = 0; e < E; ++e) {
-                if (ll.slot_of[e] < 0) { if (in < 0 || ll.score[e] > ll.score[in]) in = e; }
-                else if (ll.slot_of[e] < ll.H && (out < 0 || ll.score[e] < ll.score[out])) out = e;   // (not a lent copy: see lend_)
+                if (ll.slot_of[e] < 0) { if ((in < 0 || ll.score[e] > ll.score[in]) && (!pool || pool->has(ll.layer, e))) in = e; }
+                else if ((pool || ll.slot_of[e] < ll.H) && (out < 0 || ll.score[e] < ll.score[out])) out = e;   // (not a lent copy, see lend_; with a RAM pool those trade too: nothing else holds them)
             }
             if (in < 0 || out < 0 || ll.score[in] <= (eager ? ll.score[out] : ll.score[out] * margin + 0.5f)) break;
             // Trade places: `in` from its RAM slot into out's VRAM slot, `out` back into that RAM slot.
+            // (with a RAM pool: the same trade, in's place in the pool)
             const int slot = ll.slot_of[out], cs = ll.cold_of[in];
-            for (const LivePart& p : ll.parts) {
+            LendLayer* const lent = slot > ll.H ? &lend_[(size_t)((start + j) % n)] : nullptr;
+            for (size_t q = 0; q < ll.parts.size(); ++q) {
+                const LivePart p{lent ? lent->parts[q].view : ll.parts[q].hot, ll.parts[q].cold};
                 const size_t per = p.hot->nb[2];
-                char* ram = (char*)p.cold->data + (size_t)cs * per;
+                char* ram = pool ? (char*)pool->at(ll.layer, pool_part(ll.layer, p.cold))[in] : (char*)p.cold->data + (size_t)cs * per;
+                const bool back = pool || !ll.mapped;
                 const bool on_card = gpu && p.hot->buffer && ggml_backend_buffer_get_type(p.hot->buffer) == ggml_backend_get_default_buffer_type(gpu);
                 if (on_card && pin && per <= swap_pin_cap_) {
                     if (pin_used + per > swap_pin_cap_ || pending.count(ram)) flush();
-                    jobs.push_back({p.hot, ram, (size_t)slot * per, per, pin_used, !ll.mapped});
-                    if (!ll.mapped) pending.insert(ram);
+                    jobs.push_back({p.hot, ram, (size_t)slot * per, per, pin_used, back});
+                    if (back) pending.insert(ram);
                     pin_used += per;
                 } else if (on_card) {
                     flush();
@@ -205,14 +210,15 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
                     if (swap_buf_.size() + per > swap_buf_.capacity()) { ggml_backend_synchronize(gpu); swap_buf_.clear(); }
                     const size_t off = swap_buf_.size();
                     swap_buf_.insert(swap_buf_.end(), ram, ram + per);          // (capacity reserved: never moves)
-                    if (!ll.mapped) ggml_backend_tensor_get_async(gpu, p.hot, ram, (size_t)slot * per, per);
+                    if (back) ggml_backend_tensor_get_async(gpu, p.hot, ram, (size_t)slot * per, per);
                     ggml_backend_tensor_set_async(gpu, p.hot, swap_buf_.data() + off, (size_t)slot * per, per);
                 } else {
                     swap_buf_.assign(ram, ram + per);
-                    if (!ll.mapped) ggml_backend_tensor_get(p.hot, ram, (size_t)slot * per, per);
+                    if (back) ggml_backend_tensor_get(p.hot, ram, (size_t)slot * per, per);
                     ggml_backend_tensor_set(p.hot, swap_buf_.data(), (size_t)slot * per, per);
                 }
             }
+            if (pool) pool->trade(ll.layer, in, out);
             const int32_t h_in = slot, h_out = ll.H, c_in = ll.mapped ? E : E - ll.H, c_out = ll.mapped ? out : cs;
             const float m_in = 1.0f, m_out = 0.0f;
             ggml_backend_tensor_set(ll.map_hot, &h_in, sizeof(int32_t) * in, sizeof(int32_t));
@@ -257,7 +263,9 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
                     }
                 }
             }
-            ll.slot_of[in] = slot; ll.slot_of[out] = -1; ll.in_slot[slot] = in;
+            ll.slot_of[in] = slot; ll.slot_of[out] = -1;
+            if (lent) lent->expert[(size_t)(slot - ll.H - 1)] = in;
+            else ll.in_slot[slot] = in;
             ll.cold_of[out] = c_out; ll.cold_of[in] = -1;
             spent += per_expert;
             live_stats_.swaps++;

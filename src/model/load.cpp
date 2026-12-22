@@ -108,6 +108,7 @@ uint64_t Model::ram_table_bytes() const {
 Model::~Model() {
     release_pending();
     mb_worker_.reset();                                         // (before the mailboxes it reads)
+    pool_.reset();
     ssd_keep_.reset();                                          // (its locked pages are in maps_)
     if (stream_.copy) ggml_backend_synchronize(stream_.copy);
     for (auto* e : stream_.ev) if (e) ggml_backend_event_free(e);
@@ -814,6 +815,7 @@ struct Model::LoadState {
     void sec_placement();  // tier loader: KV precision, rings, per-layer memory, budgets, groups, hot experts, split KV, GPUs
     void sec_ssd();        // the SSD tier: what goes to the drive
     void sec_alloc();      // buffers: VRAM, pinned RAM, CPU repack, SSD files, cold experts mapped in place
+    void sec_pool();       // the new engine's RAM pool (ram_pool.h)
     void sec_read();       // read every tensor from the file(s) into place
     void sec_rearrange();  // MLA rearrangement
     void sec_bind();       // bind global tensors and every layer; MTP block; loops
@@ -2076,8 +2078,8 @@ void Model::LoadState::sec_placement() {
         m->tlm_v2_ = te ? std::strcmp(te, "2") == 0 : opt.engine_v2 == 1;   // (the new engine, see LoadOptions::engine_v2)
         m->tlm_on_ = te ? std::strcmp(te, "0") != 0 : (opt.engine || m->tlm_v2_);
         m->tlm_v2_drafter_ = opt.engine_v2_drafter;
-        // (the new engine's worker reads any expert from the file and tells the keep set what was picked: with too little RAM
-        // for a split model, its RAM then holds the busiest experts of every layer, not all of some layers'; TIERLM_COLD_ALL=0: off)
+        // (the new engine reads any expert from the file into a RAM pool: with too little RAM for a split model, its RAM then
+        // holds the experts of every layer used last, not all of some layers'; TIERLM_COLD_ALL=0: off)
         const char* ca = std::getenv("TIERLM_COLD_ALL");
         in.cold_all = m->tlm_on_ && m->tlm_v2_ && hp.nemochonk && !(ca && !std::strcmp(ca, "0"));
         if (live && want && G == 1 && cuda_like(ggml_backend_name(m->gpus_[0]))) {
@@ -2575,6 +2577,49 @@ void Model::LoadState::sec_alloc() {
             }
         }
     }
+}
+
+// ---- the new engine's RAM pool over the split layers whose RAM part is the model's file (ram_pool.h) ----
+void Model::LoadState::sec_pool() {
+    const Hparams& hp = m->hp_;
+    const int E = hp.n_expert;
+    auto pool = std::make_unique<RamPool>();
+    std::vector<std::pair<int, int>> first;
+    for (const LiveLayer& ll : m->live_) {
+        if (!ll.mapped) return;
+        const Layer& y = m->layers_[(size_t)ll.layer];
+        RamPool::Part parts[RamPool::kParts];
+        const ggml_tensor* const t[RamPool::kParts] = {y.gate_up_xc, y.gate_xc, y.up_xc, y.down_xc};
+        for (int k = 0; k < RamPool::kParts; ++k) {
+            if (!t[k]) continue;
+            for (const auto& mf : m->maps_)
+                if ((const char*)t[k]->data >= mf->data() && (const char*)t[k]->data < mf->data() + mf->size()) {
+                    parts[k].mapped = (const char*)t[k]->data; parts[k].stride = t[k]->nb[2];
+                    parts[k].file = pool->add_file(mf->path()); parts[k].off = (uint64_t)((const char*)t[k]->data - mf->data());
+                }
+            if (parts[k].file < 0) return;                         // (not from a file: as before)
+        }
+        pool->add_layer(ll.layer, E, parts);
+        for (int e = 0; e < E; ++e) if (ll.slot_of[(size_t)e] < 0) first.push_back({ll.layer, e});
+    }
+    // the busiest first, by what earlier use taught (none yet: some of every layer)
+    const std::vector<float>& u = opt.expert_usage;
+    auto use = [&](const std::pair<int, int>& x) { const size_t i = (size_t)x.first * E + x.second; return i < u.size() ? u[i] : 0.0f; };
+    std::stable_sort(first.begin(), first.end(), [&](const auto& a, const auto& b) { const float x = use(a), y = use(b); return x != y ? x > y : a.second < b.second; });
+    // what's free now, less what is kept for other programs ("RAM to keep free", or 3 GB or an eighth of the PC's RAM)
+    unsigned long long total = 0, avail = 0;
+    if (!ram_now(total, avail)) return;
+    if (const char* e = std::getenv("TIERLM_TEST_PC_RAM_MB")) total = (unsigned long long)std::atoll(e) << 20;
+    const unsigned long long keep = opt.ram_keep_mb > 0 ? (unsigned long long)opt.ram_keep_mb << 20 : std::max(3ull << 30, total / 8);
+    size_t budget = avail > keep ? (size_t)(avail - keep) : 0;
+    if (const char* e = std::getenv("TIERLM_RAM_POOL_MB")) budget = (size_t)std::atoll(e) << 20;
+    const auto t0 = std::chrono::steady_clock::now();
+    if (!pool->start(budget, first)) { std::fprintf(stderr, "RAM pool: not enough RAM free for it (%.1f GB): the experts come from the file\n", budget / 1e9); return; }
+    const RamPool::Stats s = pool->take_stats();
+    std::fprintf(stderr, "RAM pool: %d of the %d experts outside VRAM in %.1f GB of RAM, the ones used last; the rest read from the drive when picked (filled in %.1f s)\n",
+                 s.held, (int)first.size(), s.bytes / 1e9, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    m->pool_ = std::move(pool);
+    m->lend_after_prompt_ = true;                                    // (ggml's graphs won't run: the first step gives their working memory to experts)
 }
 
 // ---- read every tensor from the file(s) into place ----
@@ -3289,12 +3334,6 @@ void Model::LoadState::sec_bind() {
             pf.layer = i;
             L.ssd = &pf;
         }
-        if (L.cold_mapped && L.down_xc) {                          // (a split layer's RAM part read from the file: the same, for the new engine)
-            SsdPrefetch& pf = m->ssd_pf_[i];
-            pf.parts[0] = L.gate_up_xc; pf.parts[1] = L.gate_xc; pf.parts[2] = L.up_xc; pf.parts[3] = L.down_xc;
-            pf.n_expert = L.down_xc->ne[2];
-            pf.layer = i;
-        }
         if (L.idx_q) {                                              // QSA: its indexer's norms, for the mask-making op
             QsaLayer Q;
             Q.layer = i; Q.ratio = hp.qsa_ratio[i];
@@ -3309,10 +3348,8 @@ void Model::LoadState::sec_bind() {
     }
     // The SSD tier's keep set (ssd_keep.h): the busiest of the experts on the drive locked in RAM, up to what's free
     // beyond a margin (a quarter of RAM, at most 4 GB) and at most what's on the drive.
-    const char* keep_env = std::getenv("TIERLM_SSD_KEEP");
-    const char* all_env = std::getenv("TIERLM_COLD_ALL");
-    const bool keep_cold = m->tlm_on_ && m->tlm_v2_ && hp.nemochonk && !(all_env && !std::strcmp(all_env, "0")) && m->place_.cold_mapped_layers > 0 && !(keep_env && !std::strcmp(keep_env, "0"));
-    if ((m->place_.ssd_weights > 0 && SsdKeep::enabled()) || keep_cold) {
+    if (m->place_.cold_mapped_layers > 0 && m->live_.size() && m->live_[0].mapped) sec_pool();
+    if (m->place_.ssd_weights > 0 && SsdKeep::enabled()) {
         auto keep = std::make_unique<SsdKeep>();
         size_t on_drive = 0;
         for (SsdPrefetch& pf : m->ssd_pf_) {
@@ -3333,10 +3370,7 @@ void Model::LoadState::sec_bind() {
         }
         budget = std::min(budget, on_drive);
         if (budget > 0) {
-            std::vector<float> use = opt.expert_usage;             // (experts in VRAM need no place in RAM)
-            for (const auto& [l, hl] : hot_layers)
-                for (int e : hl.ids) if (hl.cold_mapped && ((size_t)l + 1) * hp.n_expert <= use.size()) use[(size_t)l * hp.n_expert + e] = 0.0f;
-            keep->start(budget, use, hp.n_layer);
+            keep->start(budget, opt.expert_usage, hp.n_layer);
             for (SsdPrefetch& pf : m->ssd_pf_) if (pf.layer >= 0) pf.keep = keep.get();
             m->ssd_keep_ = std::move(keep);
             std::fprintf(stderr, "SSD tier: up to %.1f GB of the busiest experts on the drive kept in RAM\n", budget / 1e9);

@@ -370,7 +370,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
     // A check of guesses (an undoable step): its graph stays placed on the main scheduler until another graph needs it
     // (a prompt batch; see Plan and check_main_), so check after check runs the same graph again.
     const bool plan = reuse_on && check_main_ && snapshots > 1 && !groups && !any_image && !hp.dsv4;
-    lend_before_step(n_tok);                                     // (0.9.13: see lend_)
+    lend_before_step(pool_ && tlm_on_ ? std::min(n_tok, 16) : n_tok);                                     // (0.9.13: see lend_)
     kv_ensure(n_kv);                                             // (0.9.13: the span this step reads, see kv_grow_)
     stream_on_ = !plan && !groups && stream_ready(n_tok);
 #ifdef TIERLM_NEW_ENGINE
@@ -396,7 +396,16 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
             // learned, as with ggml's graph; else none)
             const bool picks = routing && engine_picks(n_tok, *routing);
             if (routing && !picks) routing->assign((size_t)n_tok * (hp.is_moe() ? hp.n_layer : 0) * hp.n_expert_used, -1);
-            if (picks && !live_.empty() && !live_frozen_) adapt_hot(*routing, n_tok);
+            if (picks) {
+                // TIERLM_ENGINE_ROUTE_DUMP=file (developers): each step's picks, int16 [n_tok][n_layer][n_used] after int32 n_tok
+                static FILE* const dump = [] { const char* e = std::getenv("TIERLM_ENGINE_ROUTE_DUMP"); return e ? std::fopen(e, "wb") : nullptr; }();
+                if (dump) {
+                    const int32_t nt = n_tok;
+                    std::vector<int16_t> v(routing->begin(), routing->end());
+                    std::fwrite(&nt, sizeof nt, 1, dump); std::fwrite(v.data(), sizeof(int16_t), v.size(), dump); std::fflush(dump);
+                }
+            }
+            if (picks && !live_.empty() && !live_frozen_ && n_tok <= 16) adapt_hot(*routing, n_tok);   // (a prompt's windows did it themselves)
             auto t5 = clk::now();
             stats_.calls++; stats_.tokens += n_tok;
             stats_.compute_ms += ms(t0, t5);

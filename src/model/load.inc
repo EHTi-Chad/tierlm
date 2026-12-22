@@ -12,6 +12,7 @@
     std::vector<ggml_backend_buffer*> wbufs_;    // weight memory: one buffer in VRAM, one in system RAM
     std::vector<SsdPrefetch> ssd_pf_;            // per layer (sized at load, so Layer::ssd pointers stay valid)
     std::vector<std::unique_ptr<MappedFile>> maps_;   // the SSD tier's files (outlive wbufs_, freed in ~Model)
+    std::unique_ptr<RamPool> pool_;              // (the new engine) the RAM part of a model whose experts fit neither VRAM nor RAM (ram_pool.h)
     std::unique_ptr<SsdKeep> ssd_keep_;              // the SSD tier's keep set (ssd_keep.h; freed before maps_)
     size_t kept_ram_ = 0;                         // RAM weights held in RAM for this model (keep_in_ram)
     Placement place_;

@@ -133,6 +133,8 @@ struct ExpertMat {
     const uint8_t* base = nullptr;
     int type = 0;
     size_t es = 0, rs = 0;
+    const uint8_t* const* at = nullptr;   // expert e's rows start at at[e] instead (experts moved about by a RAM pool; read after `ahead`)
+    const uint8_t* expert(int e) const { return at ? at[e] : base + (size_t)e * es; }
     const float* scale = nullptr;   // host, per expert (NVFP4 files: the product times scale[e]); may be null
     const float* bias = nullptr;    // host, per expert rows (gpt-oss); expert e's at bias + e * bias_es
     size_t bias_es = 0;
@@ -145,8 +147,8 @@ struct ExpertLayerCpu {
     Act act = Act::SwiGlu;
     float clamp = 0, alpha = 0, beta = 0;
     // experts whose bytes may be on the drive (a mapped file): told which ones the picks need (each once; by their index
-    // in the matrices above), before they are read
-    void (*ahead)(void* user, const int* experts, int n) = nullptr;
+    // in the matrices above), before they are read. False: they can't be had, the job fails
+    bool (*ahead)(void* user, const int* experts, int n) = nullptr;
     void* ahead_user = nullptr;
 };
 
@@ -163,13 +165,13 @@ struct ExpertScratch {
 
 // out[t * d + r] = sum over k < nu with ids[t * nu + k] >= 0, in k order, of w[t * nu + k] * expert(ids)(x_t)[r].
 // x: [n_tok][xw]. Picks of the same expert by several tokens read its weights once.
-void expert_block(Pool& pool, const ExpertLayerCpu& L, int n_tok, int nu, const float* x, const int32_t* ids,
+bool expert_block(Pool& pool, const ExpertLayerCpu& L, int n_tok, int nu, const float* x, const int32_t* ids,
                   const float* w, float* out, ExpertScratch& s);
 // The same picks, each pick's own result unweighted and not summed: out[(t * nu + k) * d + r] = expert(ids)(x_t)[r]
 // for ids[t * nu + k] >= 0 (other rows untouched; w is not read). For the card's fixed-order combine
 // (engine/kernels/mailbox.cuh): it adds every pick, from VRAM or RAM, in pick order with its own weight, so a token's
 // sum is the same whichever side ran each expert.
-void expert_picks(Pool& pool, const ExpertLayerCpu& L, int n_tok, int nu, const float* x, const int32_t* ids,
+bool expert_picks(Pool& pool, const ExpertLayerCpu& L, int n_tok, int nu, const float* x, const int32_t* ids,
                   float* out, ExpertScratch& s);
 
 // The mailbox job of one layer (contracts/include/tlm/mailbox.h): reads n_tok, ids, w, x; maps each id through
@@ -177,7 +179,7 @@ void expert_picks(Pool& pool, const ExpertLayerCpu& L, int n_tok, int nu, const 
 // `done` (the worker publishes it after its release fence).
 // per_pick: the out array holds [n_tok][n_used][out_dim] (expert_picks; the card's mailbox.cuh sizes it with mbx_size),
 // else [n_tok][out_dim] (expert_block).
-void mailbox_job(Pool& pool, Mailbox* mb, const ExpertLayerCpu& L, const int32_t* ram_index, ExpertScratch& s,
+bool mailbox_job(Pool& pool, Mailbox* mb, const ExpertLayerCpu& L, const int32_t* ram_index, ExpertScratch& s,
                  std::vector<int32_t>& ids_tmp, bool per_pick = false);
 
 // ---- attention over context memory in RAM -------------------------------------------------------------------------

@@ -49,10 +49,14 @@ echo Put your .gguf model file in this folder.> "%OUT%\models\PUT-MODEL-HERE.txt
   echo.
   echo 1. Unzip this into a folder of its own, not over your normal tierlm.
   echo 2. Double-click start-tierlm-preview.bat. Your browser opens http://127.0.0.1:8041.
-  echo 3. Pick your models folder, then load NVIDIA's Qwen4-35B-A3B NVFP4 file. Its DFlash2 folder goes beside it.
+  echo 3. Pick your models folder, then load a model the new engine runs:
+  echo      Qwen4-35B-A3B: NVIDIA's NVFP4 file, its DFlash2 folder beside it.
+  echo      NemoChonk-Nano-95B-A7B: Unsloth's GGUF files. On a 16 GB card with 32 GB of RAM the 58 GB UD-Q8_K_XL runs from
+  echo      VRAM, RAM and the SSD together. Turn speculative decoding off for it, for now.
+  echo    Use 16-bit context memory, and tick "Keep the busiest experts in VRAM" and "Let the VRAM experts follow the conversation".
   echo.
-  echo The new engine runs Qwen4-35B-A3B's replies, also with part of its experts in RAM. Everything else runs as in
-  echo tierlm 0.9.12. The window says "engine: replies run the ggml-free qwen4exp step" when the new engine is on.
+  echo Every other model runs as in tierlm 0.9.12. When the new engine is on, the window says "engine: replies run the
+  echo ggml-free qwen4exp step" for Qwen4, or "nemochonk step" for NemoChonk.
 ) > "%OUT%\README-FIRST.txt"
 echo == Zipping ==
 if exist "dist\%NAME%.zip" del "dist\%NAME%.zip"

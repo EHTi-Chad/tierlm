@@ -96,7 +96,7 @@ tlm::q4x::Mixer q4mix(const ggml_tlm_mixer& x) {
 // models stay on ggml's graph)
 // experts read from the model's file as used (RAM too small for them all, or a whole layer on the drive): the picks' bytes
 // asked for together, before the worker reads them; the keep set counts them, and the ones it holds need no reading
-void read_ahead(void* user, const int* experts, int n) {
+bool read_ahead(void* user, const int* experts, int n) {
     const SsdPrefetch& pf = *(const SsdPrefetch*)user;
     thread_local std::vector<std::pair<const void*, size_t>> v;
     thread_local std::vector<char> kept;
@@ -107,8 +107,17 @@ void read_ahead(void* user, const int* experts, int n) {
         for (const ggml_tensor* t : pf.parts) if (t) v.push_back({(const char*)t->data + (size_t)experts[i] * t->nb[2], t->nb[2]});
     }
     MappedFile::prefetch_many(v);
+    return true;
+}
+// a model with a RAM pool: the picks are in it when this returns
+struct PoolJob { RamPool* pool; int layer; };
+bool pool_ahead(void* user, const int* experts, int n) {
+    const PoolJob& j = *(const PoolJob*)user;
+    try { j.pool->acquire(j.layer, experts, n); return true; }
+    catch (const std::exception& e) { std::fprintf(stderr, "RAM pool: %s\n", e.what()); return false; }   // (the step fails and says so)
 }
 struct Q4xRamx {
+    std::shared_ptr<PoolJob> pool;               // (cpu.ahead's)
     int layer = -1, live = -1;                   // live: its entry in Model::live_ (homes may move), or -1 (fixed)
     std::vector<int32_t> slot_of, ram_index;     // expert -> VRAM slot or -1; expert -> index in the RAM part or -1
     tlm::cpu::ExpertLayerCpu cpu;                // the RAM part (host memory)
@@ -436,7 +445,11 @@ std::string Model::engine_nc_model() {
         r.cpu.xw = r.cpu.d = hp.latent; r.cpu.ff = (int)rd->ne[0];
         r.cpu.up = em(ru); r.cpu.down = em(rd);
         r.cpu.act = tlm::cpu::Act::Relu2; r.cpu.clamp = hp.relu2_clamp;
-        if (y.cold_mapped || y.ssd) { r.cpu.ahead = read_ahead; r.cpu.ahead_user = &ssd_pf_[(size_t)i]; }
+        if (pool_ && split && y.cold_mapped) {
+            r.pool = std::make_shared<PoolJob>(PoolJob{pool_.get(), i});
+            r.cpu.ahead = pool_ahead; r.cpu.ahead_user = r.pool.get();
+            r.cpu.up.at = pool_->at(i, 2); r.cpu.down.at = pool_->at(i, 3);
+        } else if (y.ssd) { r.cpu.ahead = read_ahead; r.cpu.ahead_user = &ssd_pf_[(size_t)i]; }
         if (!r.take_scales({nullptr, nullptr, y.x_scale_up, y.exp_scale}, NE)) return "expert scales of an unexpected shape";
         q4x_ramx.push_back(std::move(r));
     }
@@ -611,7 +624,6 @@ bool Model::engine_make() {
             auto em = [](const ggml_tensor* t) { tlm::cpu::ExpertMat x; if (t) { x.base = (const uint8_t*)t->data; x.type = (int)t->type; x.es = t->nb[2]; x.rs = t->nb[1]; } return x; };
             r.cpu.xw = hp.n_embd; r.cpu.d = hp.n_embd; r.cpu.ff = (int)y.down_xc->ne[0];
             r.cpu.gate_up = em(y.gate_up_xc); r.cpu.gate = em(y.gate_xc); r.cpu.up = em(y.up_xc); r.cpu.down = em(y.down_xc);
-            if (y.cold_mapped) { r.cpu.ahead = read_ahead; r.cpu.ahead_user = &ssd_pf_[(size_t)i]; }
             if (!r.take_scales({y.x_scale_gu, y.x_scale_gate, y.x_scale_up, y.exp_scale}, NE)) return no("expert scales of an unexpected shape");
             q4x_ramx.push_back(std::move(r));
 #else
@@ -858,6 +870,7 @@ bool Model::engine_takes_windows() {
 
 bool Model::engine_takes_prompts() {
 #if defined(TIERLM_Q4X_ENGINE)
+    if (pool_) return true;                                       // (in windows of 16: see engine_step)
     return tlm_prefill_ || (tlm_v2_ && !tlm_tried_ && std::getenv("TIERLM_Q4X_PREFILL") && std::getenv("TIERLM_Q4X_PREFILL")[0] == '1');
 #else
     return false;
@@ -872,6 +885,28 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
 #endif
     // (a one-token step whose pick the caller armed for the card: a 1-wide check, only the token comes back)
     const bool pick_on_card = n_tok == 1 && tlm_chk_armed_ && tlm_check_;
+    prompt_picks_.clear();
+    if (pool_ && tlm_window_ && n_tok > 16 && snapshots <= 1 && seq == 0 && cell == pos && !image && !groups) {
+        // A prompt of a model with a RAM pool: windows of 16 tokens, each reading only the experts its tokens pick. ggml's
+        // graph would read the experts from the file, past the pool. The VRAM experts follow window by window.
+        std::vector<float> hid;
+        const size_t hw = want_hidden && !dfl_ ? (size_t)hp_.hidden_width() : 0;
+        for (int off = 0; off < n_tok; off += 16) {
+            const int k = std::min(16, n_tok - off);
+            const bool last = off + k == n_tok;
+            EvalOut r;
+            if (!engine_window(ids + off, k, pos + off, 1, last ? std::min(k, std::max(1, n_logits)) : 1, want_hidden, r)) return false;
+            if (hw) hid.insert(hid.end(), r.hidden.begin(), r.hidden.end());
+            std::vector<int32_t> part;
+            if (engine_picks(k, part)) {
+                if (!last && !live_.empty() && !live_frozen_) adapt_hot(part, k);
+                prompt_picks_.insert(prompt_picks_.end(), part.begin(), part.end());
+            }
+            if (last) res.logits = std::move(r.logits);
+        }
+        if (hw) res.hidden = std::move(hid);
+        return true;
+    }
     if (tlm_window_ && (n_tok >= 2 || snapshots > 1 || want_hidden || pick_on_card) && n_tok <= 16 && seq == 0 && cell == pos && !image && !groups && n_logits <= n_tok)
         return engine_window(ids, n_tok, pos, snapshots, n_logits, want_hidden, res);
 #if defined(TIERLM_Q4X_ENGINE)
@@ -1253,6 +1288,7 @@ bool Model::engine_mtp_chain(int32_t x, const float* h, int pos0, int k, std::ve
 
 bool Model::engine_picks(int n_tok, std::vector<int32_t>& routing) {
 #if defined(TIERLM_Q4X_ENGINE)
+    if (n_tok > 16 && prompt_picks_.size() == (size_t)n_tok * hp_.n_layer * hp_.n_expert_used) { routing = prompt_picks_; return true; }
     const int32_t* p = q4x_box && q4x_box == tlm_ && q4x_box->e && n_tok <= 16 ? q4x_box->e->last_picks() : nullptr;
     if (!p) return false;
     const int L = hp_.n_layer, K = hp_.n_expert_used;            // [layer][16][pick] -> [token][layer][pick]

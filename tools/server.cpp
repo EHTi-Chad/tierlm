@@ -4043,6 +4043,9 @@ int main(int argc, char** argv) {
         else
             std::fprintf(stderr, "reply: %zu tokens at %.1f tok/s (%s)\n", r.n_gen, r.n_gen / std::max(r.gen_s, 1e-9), r.stop.c_str());
         if (!vram_note.empty()) std::fprintf(stderr, "reply: %s\n", vram_note.c_str() + 2);
+        if (RamPool::Stats ps; eng.model->pool_stats(ps) && ps.picks > 0 && r.n_gen > 0)      // (the prompt's reads with the reply's)
+            std::fprintf(stderr, "reply: RAM pool: %.1f experts a word from RAM, %.1f from the drive (%.1f ms a word)\n", (double)(ps.picks - ps.reads) / r.n_gen,
+                         (double)ps.reads / r.n_gen, ps.read_ms / r.n_gen);
         activity.finish(act, true, r.stop, r.n_gen, r.gen_s, r.checks, r.accepted, npast());
         // This reply's thinking, for when an app sends the reply back without it (split as the API routes send it).
         if (keep_thinking && last_msg.is_object()) {

@@ -208,7 +208,7 @@ bool Worker::serve(Job& j, uint32_t posted) {
             const int32_t* sel = (const int32_t*) ((char*) mb + mb_ids_off(nu, mb->max_tok));
             for (int i = 0; i < n * nu && ok; ++i) ok = sel[i] < j.n_expert;   // (< 0: no pick)
         }
-        if (ok) mailbox_job(pool, mb, j.L, j.ram_index, j.es, j.ids, j.per_pick);
+        if (ok) ok = mailbox_job(pool, mb, j.L, j.ram_index, j.es, j.ids, j.per_pick);
     } else if (j.kind == K_ATTN) {
         RelayBox* b = j.box;
         const AttnJob& a = j.aj;

@@ -3,6 +3,7 @@
 #include "moe_worker.h"
 #include "mapped_file.h"
 #include "ssd_keep.h"
+#include "ram_pool.h"
 #include "dflash.h"
 #include "ngram.h"
 #include "sampler.h"
@@ -236,6 +237,8 @@ public:
     void remake_kv(int new_ctx, const std::string& type);
     int ctx_in_use() const { return hi_; }
     // The SSD tier's keep set (ssd_keep.h): picks, how many found their expert kept in RAM, bytes kept and the budget
+    // (the RAM pool's use since the last call: false when the model has none)
+    bool pool_stats(RamPool::Stats& s) { if (!pool_) return false; s = pool_->take_stats(); return true; }
     SsdKeep::Stats ssd_keep_stats() const { return ssd_keep_ ? ssd_keep_->stats() : SsdKeep::Stats{}; }        // one past the highest cache position any conversation uses
     // Bytes the KV cache takes per position, all layers (the hybrid models' fixed running memories aside), and how
     // much of that is in VRAM (the rest is in RAM).

@@ -48,6 +48,25 @@ void MappedFile::prefetch_many(const std::vector<std::pair<const void*, size_t>>
     for (const auto& [p, n] : ranges) prefetch(p, n);
 }
 
+DirectFile::~DirectFile() { if (fd_ >= 0) ::close(fd_); }
+void DirectFile::open(const std::string& path) {
+    path_ = path;
+    fd_ = ::open(path.c_str(), O_RDONLY);
+    if (fd_ < 0) throw std::runtime_error("cannot open " + path);
+}
+void DirectFile::read_many(const std::vector<Read>& r) {
+    for (const Read& x : r) ::posix_fadvise(x.f->fd_, (off_t)x.off, (off_t)x.n, POSIX_FADV_WILLNEED);   // (all asked for first)
+    for (const Read& x : r) {
+        for (size_t at = 0; at < x.n; ) {
+            const ssize_t got = ::pread(x.f->fd_, (char*)x.to + at, x.n - at, (off_t)(x.off + at));
+            if (got < 0) throw std::runtime_error("reading the model's file failed");
+            if (got == 0) break;                          // (the file's end)
+            at += (size_t)got;
+        }
+        ::posix_fadvise(x.f->fd_, (off_t)x.off, (off_t)x.n, POSIX_FADV_DONTNEED);
+    }
+}
+
 std::vector<DriveInfo> list_drives() {
     std::vector<DriveInfo> out;
     FILE* f = std::fopen("/proc/mounts", "r");
