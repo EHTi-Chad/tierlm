@@ -213,6 +213,7 @@ private:
     double cost_check_ms(int w) const;
     double cost_keep_p(float sure) const;
     int cost_pick(const std::vector<float>& conf, double guess_ms) const;
+    bool cost_more(int have, int most, double e, double chain, double p, double guess_ms) const;
     std::FILE* trace_ = nullptr;       // TIERLM_SPEC_TRACE
     std::vector<float> trace_q_;       // this check's guesses: how sure the draft block was of each
 };

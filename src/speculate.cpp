@@ -46,6 +46,22 @@ int Speculator::cost_pick(const std::vector<float>& conf, double guess_ms) const
     }
     return best;
 }
+// Sampling: is one more guess worth checking, after `have` guesses (e: the words expected so far, chain: the chance they
+// are all kept)? p: a guess's chance at the next place, known before it is drawn; the places after it are taken to be as
+// sure. Nothing here may depend on the guess itself: a rule that looks at the drawn guess and then leaves it out makes
+// the word at that place come from the model's draw only when an unlikely word was guessed, and the reply leans to the
+// likelier words (Dec 22: cost_pick did, with sampling). Decided before the draw, the words' chances are the model's.
+bool Speculator::cost_more(int have, int most, double e, double chain, double p, double guess_ms) const {
+    const double now = guess_ms + cost_check_ms(have + 1);
+    if (cost_check_ms(1) <= 0.0 || now <= 0.0) return true;
+    const double rate = e / now;
+    for (int n = have + 1; n <= most; ++n) {
+        chain *= p; e += chain;
+        const double t = guess_ms + cost_check_ms(n + 1);
+        if (t > 0.0 && e / t > rate) return true;
+    }
+    return false;
+}
 Speculator::~Speculator() { if (trace_) std::fclose(trace_); }
 
 std::vector<float> Speculator::prompt(const std::vector<int32_t>& toks, int n_threads, std::vector<int32_t>* routing) {
@@ -277,8 +293,17 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
             Model::DflashGuess gs = m_.dflash_guess(x, P, n_threads, dist_ != nullptr, rng_);
             guessed = true;
             if (parts) part_draft += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - dt0).count();
+            const bool ahead = cost && dist_ && gs.q.size() >= gs.toks.size();   // (sampling: each place decided before its guess is looked at)
+            double c_e = 1.0, c_chain = 1.0;
             for (int i = 0; i < (int)gs.toks.size() && i < n_dfl; ++i) {
-                const float sure = gs.sure[i];
+                float sure = gs.sure[i];
+                if (ahead) {                                 // the place's best chance, whichever word was drawn
+                    sure = 0.0f;
+                    for (const auto& c : gs.q[i]) sure = std::max(sure, c.second);
+                    const double p = cost_keep_p(sure);
+                    if (!cost_more(i, std::min((int)gs.toks.size(), n_dfl), c_e, c_chain, p, cg_n_ > 0 ? cg_ms_ : 0.0)) break;
+                    c_chain *= p; c_e += c_chain;
+                }
                 if (!cost && p_min_ > 0.0f && sure < p_min_) break;
                 if (!cost && adapt && i >= n_few && chance * trust * sure < bar * 0.5) break;   // (hopeless, as with a draft block)
                 drafts.push_back(gs.toks[i]);
@@ -288,7 +313,8 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
                 if (dist_) qs.push_back(gs.q[i]);
                 if (stop(gs.toks[i])) break;
             }
-            if (cost) {                                      // (the count with the most tokens per ms)
+            if (ahead) {}
+            else if (cost) {                                 // (greedy: the count with the most tokens per ms)
                 const int kk = cost_pick(conf, cg_n_ > 0 ? cg_ms_ : 0.0);
                 drafts.resize((size_t)kk); conf.resize((size_t)kk);
                 if (dist_) qs.resize((size_t)kk);

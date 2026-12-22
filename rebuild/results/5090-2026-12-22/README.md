@@ -42,3 +42,27 @@ TIERLM_SPEC_DIST, 4,368 tested guesses on five prompts: 78% kept (human 76, nico
   1 to 2 points more: about 3% more tokens a check at 4 guesses (worked out from the logged chances, not run).
 - **Pauses.** After 8 checks slower than plain steps the drafter rests 32 steps, then 64, up to 512. On nine code replies
   that was 0 to 9% of the time, at 4.0 ms a word against about 2.1 with guesses: a few percent at most.
+
+## TIERLM_DRAFT_COST=1: the number of guesses from what each costs (off unless set; on in the preview's start file)
+
+2,048-token replies, API, nothing drawn, in the order run (human, nico, castle, python, castle, human, nico, python,
+castle; then the essay). 256K, all on the card:
+
+| | Code, tok/s | Average | Essay |
+|---|---|---|---|
+| As it was | 520 487 356 534 437 455 541 581 413 | 480 | 256 |
+| As it was, again | 472 452 460 588 420 439 487 564 442 | 480 | 258 |
+| By cost, decided before each guess | 476 430 448 583 412 563 601 631 475 | 513 | 282 |
+| The same, again | 482 498 391 495 420 649 504 593 427 | 495 | 274 |
+
+With the 15.3 GB limit (human, castle, python, nico, castle, human, python; essay): as it was 277 179 275 273 153 291 271,
+average 246, essay 128; by cost 275 208 259 283 181 296 287, average 256, essay 148.
+
+**With sampling, the first form of this rule changed the output.** It dropped a guess by that guess's own chance, so an
+unlikely word was more often replaced by a fresh draw: worked out exactly on 1,498 logged places with a cut at 0.3, 1.1% of
+the next word's chance moved on average, 24% at worst, always toward the likelier words. Deciding from the drafter's list
+before the draw moves none (1e-17). The adaptive rule used without this switch still looks at the drawn guesses from the
+5th on, so it has a smaller lean of the same kind there: not measured, to be fixed the same way.
+
+Cards: q4x_engine.cu compiles whole for sm_75, 86, 89 and 120, and for gfx1010, 1012, 1030, 1032, 1100, 1101, 1102, 1200
+and 1201 (RX 5000 and 6000 needed another clock instruction in the mailbox). Only the RTX 5090 has run it.

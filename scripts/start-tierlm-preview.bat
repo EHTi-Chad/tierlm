@@ -9,6 +9,8 @@ set "TIERLM_Q4X_EXP2=1"
 set "TIERLM_Q4X_ROUTER2=1"
 set "TIERLM_Q4X_DENSE2=1"
 set "TIERLM_Q4X_Q8S=0"
+rem (the number of guesses a check picked by what each costs on this card; =0 or leave it out: as before)
+set "TIERLM_DRAFT_COST=1"
 echo.
 echo  tierlm PREVIEW with the new engine. Your browser opens http://127.0.0.1:8041 in a few seconds.
 echo  Load NVIDIA's NVFP4 Qwen4 file. The window shows "engine: replies run the ggml-free qwen4exp step" when it's on.
