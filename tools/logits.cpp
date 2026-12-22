@@ -292,7 +292,8 @@ int main(int argc, char** argv) {
             const int V = m->hparams().n_vocab;
             std::vector<int32_t> out;
             auto t0 = clk::now(), t1 = t0;
-            if (gen) {
+            // TIERLM_SPEC_OFF=1 (tests, with --gen-spec): the drafter loaded, so the model is placed the same, but no guesses made
+            if (gen || std::getenv("TIERLM_SPEC_OFF")) {
                 lg = m->eval(ids, nt);
                 t1 = clk::now();
                 while ((int)out.size() < n_gen) { out.push_back(argmax(lg.data(), V)); lg = m->eval({out.back()}, nt); }

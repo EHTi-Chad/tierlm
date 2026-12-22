@@ -624,6 +624,12 @@ bool Model::engine_make() {
             auto em = [](const ggml_tensor* t) { tlm::cpu::ExpertMat x; if (t) { x.base = (const uint8_t*)t->data; x.type = (int)t->type; x.es = t->nb[2]; x.rs = t->nb[1]; } return x; };
             r.cpu.xw = hp.n_embd; r.cpu.d = hp.n_embd; r.cpu.ff = (int)y.down_xc->ne[0];
             r.cpu.gate_up = em(y.gate_up_xc); r.cpu.gate = em(y.gate_xc); r.cpu.up = em(y.up_xc); r.cpu.down = em(y.down_xc);
+            if (pool_ && y.cold_mapped) {        // the RAM pool holds them (or fetches them from the file)
+                r.pool = std::make_shared<PoolJob>(PoolJob{pool_.get(), i});
+                r.cpu.ahead = pool_ahead; r.cpu.ahead_user = r.pool.get();
+                tlm::cpu::ExpertMat* const to[RamPool::kParts] = {&r.cpu.gate_up, &r.cpu.gate, &r.cpu.up, &r.cpu.down};
+                for (int k = 0; k < RamPool::kParts; ++k) if (to[k]->base) to[k]->at = pool_->at(i, k);
+            } else if (y.ssd) { r.cpu.ahead = read_ahead; r.cpu.ahead_user = &ssd_pf_[(size_t)i]; }
             if (!r.take_scales({y.x_scale_gu, y.x_scale_gate, y.x_scale_up, y.exp_scale}, NE)) return no("expert scales of an unexpected shape");
             q4x_ramx.push_back(std::move(r));
 #else
@@ -877,6 +883,17 @@ bool Model::engine_takes_prompts() {
 #endif
 }
 
+// The n-gram table on the drive: every row this step reads asked for together, not one page fault after another (as
+// ggml's steps do, src/model/step.cpp)
+void Model::engine_ngram_ahead(const std::vector<int32_t>& rows) {
+    static const bool off = std::getenv("TIERLM_NO_NGRAM_PREFETCH") != nullptr;
+    if (off || !place_.ssd_ngram || !ple_embd_->buffer || !ggml_backend_buffer_is_host(ple_embd_->buffer)) return;
+    std::vector<std::pair<const void*, size_t>> r;
+    r.reserve(rows.size());
+    for (int32_t id : rows) r.push_back({(const char*)ple_embd_->data + (size_t)id * ple_embd_->nb[1], ple_embd_->nb[1]});
+    MappedFile::prefetch_many(r);
+}
+
 // One reply word by the engine. False: not taken (nothing changed; the graph runs it).
 bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int seq, bool image, int snapshots, bool want_hidden,
                         int n_logits, const void* groups, EvalOut& res) {
@@ -889,14 +906,15 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
     if (pool_ && tlm_window_ && n_tok > 16 && snapshots <= 1 && seq == 0 && cell == pos && !image && !groups) {
         // A prompt of a model with a RAM pool: windows of 16 tokens, each reading only the experts its tokens pick. ggml's
         // graph would read the experts from the file, past the pool. The VRAM experts follow window by window.
-        std::vector<float> hid;
+        std::vector<float> hid, taps;                             // (a drafter's inputs: MTP's hidden states, DFlash's taps)
         const size_t hw = want_hidden && !dfl_ ? (size_t)hp_.hidden_width() : 0;
         for (int off = 0; off < n_tok; off += 16) {
             const int k = std::min(16, n_tok - off);
             const bool last = off + k == n_tok;
             EvalOut r;
-            if (!engine_window(ids + off, k, pos + off, 1, last ? std::min(k, std::max(1, n_logits)) : 1, want_hidden, r)) return false;
+            if (!engine_window(ids + off, k, pos + off, 1, last ? std::min(k, std::max(1, n_logits)) : 1, want_hidden, r, off)) return false;
             if (hw) hid.insert(hid.end(), r.hidden.begin(), r.hidden.end());
+            taps.insert(taps.end(), r.taps.begin(), r.taps.end());
             std::vector<int32_t> part;
             if (engine_picks(k, part)) {
                 if (!last && !live_.empty() && !live_frozen_) adapt_hot(part, k);
@@ -905,6 +923,7 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
             if (last) res.logits = std::move(r.logits);
         }
         if (hw) res.hidden = std::move(hid);
+        res.taps = std::move(taps);
         return true;
     }
     if (tlm_window_ && (n_tok >= 2 || snapshots > 1 || want_hidden || pick_on_card) && n_tok <= 16 && seq == 0 && cell == pos && !image && !groups && n_logits <= n_tok)
@@ -962,6 +981,7 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
         std::vector<int32_t> rows((size_t)NH);
         hp.ngram.rows(h.data(), (int64_t)(pos - lo), rows.data());
         const size_t rb = ple_embd_->nb[1];
+        engine_ngram_ahead(rows);
         std::vector<uint8_t> raw(rb);
         const auto* tt = ggml_get_type_traits(ple_embd_->type);
         for (int k = 0; k < NH; ++k) {
@@ -1009,7 +1029,8 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
 
 // (TIERLM_ENGINE=2) A window of n tokens by the engine: a check of guesses (snapshots > 1: undoable, Model::accept
 // keeps the first n_keep) or a plain window. Cells must be the positions (one conversation; engine_step checked the first).
-bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int n_logits, bool want_hidden, EvalOut& res) {
+// before: ids[-before .. -1] are the step's earlier tokens (a prompt read window by window: not in seq_tok_ until it is done).
+bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int n_logits, bool want_hidden, EvalOut& res, int before) {
     if (!engine_make() || !tlm_window_) return false;
     const Hparams& hp = hp_;
     if (pos == 0) engine_settle();                                // (a queued commit lands before the states are zeroed)
@@ -1049,18 +1070,19 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
     if (hp.any_ple()) {
         const int NH = hp.ngram.heads(), D = hp.ple_dim;
         const auto& all = seq_tok_[0];
-        if ((int)all.size() < pos) throw std::runtime_error("the n-gram history is out of step with the conversation");
-        std::vector<int32_t> h(all.begin(), all.begin() + pos);
-        h.insert(h.end(), ids, ids + n);
+        if ((int)all.size() < pos - before) throw std::runtime_error("the n-gram history is out of step with the conversation");
+        std::vector<int32_t> h(all.begin(), all.begin() + (pos - before));
+        h.insert(h.end(), ids - before, ids + n);
         ple.assign((size_t)n * NH * D, 0.0f);
-        std::vector<int32_t> rows((size_t)NH);
+        std::vector<int32_t> rows((size_t)n * NH);
+        for (int c = 0; c < n; ++c) hp.ngram.rows(h.data(), (int64_t)(pos + c), rows.data() + (size_t)c * NH);
+        engine_ngram_ahead(rows);
         const size_t pb = ple_embd_->nb[1];
         std::vector<uint8_t> pr(pb);
         const auto* pt = ggml_get_type_traits(ple_embd_->type);
         for (int c = 0; c < n; ++c) {
-            hp.ngram.rows(h.data(), (int64_t)(pos + c), rows.data());
             for (int k = 0; k < NH; ++k) {
-                ggml_backend_tensor_get(ple_embd_, pr.data(), (size_t)rows[(size_t)k] * pb, pb);
+                ggml_backend_tensor_get(ple_embd_, pr.data(), (size_t)rows[(size_t)c * NH + k] * pb, pb);
                 float* o = ple.data() + ((size_t)c * NH + k) * D;
                 if (ple_embd_->type == GGML_TYPE_F32) std::memcpy(o, pr.data(), (size_t)D * 4);
                 else if (pt && pt->to_float) pt->to_float(pr.data(), o, D);

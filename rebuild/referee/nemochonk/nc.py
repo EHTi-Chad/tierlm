@@ -39,7 +39,7 @@ def run(name,n=400,temp=1,tag=''):
         if j.get('type')=='done': last=j
         elif 'texts' in j: txt+=[str(x) for x in j['texts']]
         elif 'text' in j: txt.append(str(j['text']))
-        elif 'error' in j: print('ERROR',str(j)[:300])
+        elif 'error' in j or j.get('type')=='error': print('ERROR',str(j)[:300])
     if not last: print(name,'no end'); return
     c=(last.get('spec') or {}).get('checks') or last['n_gen']
     print('%-7s %5d tok %6.1f tok/s  %.2f ms a check'%(name,last['n_gen'],last['gen_tps'],1000*last['gen_s']/c),flush=True)

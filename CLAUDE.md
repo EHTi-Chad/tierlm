@@ -6,12 +6,15 @@ SCOPE
 - Runs on NVIDIA (CUDA 12.9) and AMD (ROCm), as two builds from the same code.
 - NVIDIA cards: RTX 20 series up to the current generation.
 - AMD cards: RX 5000 series up to the current generation.
-- NVFP4 models: NVIDIA RTX 50 series only.
-- GGUF models: on both NVIDIA and AMD, every model the old engine supported, moved to our own new code.
 - The finished program has NO ggml and NO use of the old engine, including loading, prompt reading, images and fallbacks.
-- Models bigger than the graphics card must run, on both NVIDIA and AMD: VRAM first, then RAM, then SSD. This includes models too big for VRAM and RAM together. This is a core part of tierlm, not an extra, and it applies to every model family.
+- All supported models (every model the old engine supported, moved to our own new code) must run on BOTH AMD and NVIDIA. GGUF format only, for now. The one exception is NVFP4: NVIDIA RTX 50 series only.
+- Models bigger than the graphics card must run: VRAM first, then RAM, then SSD. This includes models too big for VRAM and RAM together. This is a core part of tierlm, not an extra, and it applies to every model family.
 - When a model spills to RAM or SSD, don't refuse to run it and don't tell me to use a smaller file. Run it, and tell me what speed to expect.
 - A model isn't finished moving to the new engine until its RAM and SSD spill works there too.
+
+**The name (Chad, Dec 22):** the app is called tierlm because, as models grow larger, we split them, based on your performance
+metrics and the model's composition, into the VRAM tier first, then the RAM tier, and finally the SSD tier. The order is the same for every
+model; how each one is split differs, for performance.
 
 tierlm runs large language models from GGUF files on a PC, across VRAM, RAM and SSD. This branch, `rebuild`, holds its new
 engine: our own CUDA/HIP kernels. This file holds what stays true: rules, paths, build commands, lessons. Then read:

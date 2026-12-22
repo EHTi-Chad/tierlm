@@ -492,7 +492,8 @@ Plan plan_placement(const Input& in, const Io& io) {
             // Still too much, and the layers are split between VRAM and RAM (their RAM parts are made at load, so they
             // aren't in the file to read from): the least-used layers' RAM parts become the file's own expert tensors,
             // read where they are, as used. Only when it can't fit at all (more than the PC's RAM less 3 GB).
-            const bool cannot_fit = total_ram && ram_need + ((size_t)3 << 30) > total_ram;
+            // (cold_when_short: the RAM free now decides. The rest would be loaded into RAM that isn't there, and paged)
+            const bool cannot_fit = (total_ram && ram_need + ((size_t)3 << 30) > total_ram) || (in.cold_when_short && ram_budget && ram_need > ram_budget);
             if (((forced < 0 && cannot_fit && force_cold != 0) || force_cold > 0) && !p.hot.empty()) {   // (TIERLM_COLD_MAPPED=0: never)
                 std::map<int, HotLayer*> by_id;                       // (load_once kept them in a map by layer)
                 for (HotLayer& hl : p.hot) by_id[hl.layer] = &hl;

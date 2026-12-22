@@ -65,6 +65,7 @@
     int (*tlm_prefill_max_)(void*) = nullptr;
     bool (*tlm_prefill_ok_)(void*, int, int, int) = nullptr;
     void engine_ramx_sync();                     // (TIERLM_ENGINE=2) experts in RAM: the engine follows their moves
+    void engine_ngram_ahead(const std::vector<int32_t>& rows);   // the n-gram table on the drive: these rows read together
     bool engine_dflash_context(const float* taps, int n_tok, int pos0);
     bool engine_dflash_forget(int from);
     bool engine_dflash_guess(int32_t anchor, int pos, bool sample, std::mt19937* rng, DflashGuess& out);
@@ -83,4 +84,4 @@
     bool engine_mtp(const int32_t* ids, const float* h, int n_tok, int pos0, std::vector<float>* h_out, int want, void* pick,
                     std::vector<float>& logits);
     void engine_embd_rows(const int32_t* ids, int n, float* out);                 // windows (and hidden-state steps) may go to engine_step
-    bool engine_window(const int32_t* ids, int n_tok, int pos, int snapshots, int n_logits, bool want_hidden, EvalOut& res);
+    bool engine_window(const int32_t* ids, int n_tok, int pos, int snapshots, int n_logits, bool want_hidden, EvalOut& res, int before = 0);

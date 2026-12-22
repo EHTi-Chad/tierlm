@@ -816,6 +816,7 @@ struct Model::LoadState {
     void sec_ssd();        // the SSD tier: what goes to the drive
     void sec_alloc();      // buffers: VRAM, pinned RAM, CPU repack, SSD files, cold experts mapped in place
     void sec_pool();       // the new engine's RAM pool (ram_pool.h)
+    bool pool_ok = false;  // ... may be used: the new engine, a family that reads its experts through it
     void sec_read();       // read every tensor from the file(s) into place
     void sec_rearrange();  // MLA rearrangement
     void sec_bind();       // bind global tensors and every layer; MTP block; loops
@@ -2079,9 +2080,14 @@ void Model::LoadState::sec_placement() {
         m->tlm_on_ = te ? std::strcmp(te, "0") != 0 : (opt.engine || m->tlm_v2_);
         m->tlm_v2_drafter_ = opt.engine_v2_drafter;
         // (the new engine reads any expert from the file into a RAM pool: with too little RAM for a split model, its RAM then
-        // holds the experts of every layer used last, not all of some layers'; TIERLM_COLD_ALL=0: off)
-        const char* ca = std::getenv("TIERLM_COLD_ALL");
-        in.cold_all = m->tlm_on_ && m->tlm_v2_ && hp.nemochonk && !(ca && !std::strcmp(ca, "0"));
+        // holds the experts of every layer used last, not all of some layers'; TIERLM_COLD_ALL=0: off, for Qwen4's
+        // family alone TIERLM_Q4X_POOL=0. Qwen4's only where its engine can run: ggml's graph would read past the pool)
+        auto off = [](const char* k) { const char* e = std::getenv(k); return e && !std::strcmp(e, "0"); };
+        const bool q4 = hp.arch == "qwen4exp" && hp.hc && G == 1 && opt.parallel <= 1 && m->kv_t_ == GGML_TYPE_F16 &&
+                        cuda_like(ggml_backend_name(m->gpus_[0])) && !off("TIERLM_Q4X_POOL") && !off("TIERLM_Q4X_RAMX");
+        pool_ok = m->tlm_on_ && m->tlm_v2_ && (hp.nemochonk || q4) && !off("TIERLM_COLD_ALL");
+        in.cold_all = pool_ok;
+        in.cold_when_short = pool_ok && q4;
         if (live && want && G == 1 && cuda_like(ggml_backend_name(m->gpus_[0]))) {
             ggml_backend_dev_t dev = ggml_backend_get_device(m->gpus_[0]);
             ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
@@ -2894,7 +2900,7 @@ void Model::LoadState::sec_bind() {
         L.map_hot_g = it->second.map_hot_g; L.hot_bias_g = it->second.hot_bias_g; L.hot_mask_g = it->second.hot_mask_g;
         L.cold_mapped = it->second.cold_mapped;
         // (a RAM part read from the file: only with the new engine's keep set, see cold_all; ggml's graph as before)
-        const bool follow_file = it->second.cold_mapped && m->tlm_on_ && m->tlm_v2_ && hp.nemochonk && !(std::getenv("TIERLM_COLD_ALL") && !std::strcmp(std::getenv("TIERLM_COLD_ALL"), "0"));
+        const bool follow_file = it->second.cold_mapped && pool_ok;
         if (live && (!it->second.cold_mapped || follow_file)) {       // the starting set; adapt_hot moves experts from here
             LiveLayer ll;
             ll.mapped = it->second.cold_mapped;

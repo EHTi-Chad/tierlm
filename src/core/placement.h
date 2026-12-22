@@ -61,6 +61,7 @@ struct Input {
     bool ssd_off = false;           // TIERLM_SSD=0
     int cold_forced = -1;           // TIERLM_COLD_MAPPED
     bool cold_all = false;          // RAM too small for the split layers' RAM parts: every one of them read from the file (the busiest kept in RAM, ssd_keep.h)
+    bool cold_when_short = false;   // ... already when they don't fit the RAM that is free now, not only when the PC's RAM could never hold them
     bool test_ram_free_set = false; // TIERLM_TEST_RAM_FREE_MB
     int64_t test_ram_free_mb = 0;
     // ---- model ----
