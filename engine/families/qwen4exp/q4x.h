@@ -59,7 +59,9 @@ struct Layer {
     Mat gate_s, up_s, down_s, gate_inp_s;
     // Experts split between VRAM and RAM (standalone mode): router, gate_up / gate / up / down above are then the VRAM
     // slot arrays (expert slot s at data + s nb2), slot_of [n_expert] (host) each expert's slot or -1: in RAM, answered
-    // by the caller's CPU worker through ram_mailbox(layer) (engine/kernels/mailbox.cuh). No per-expert scales then.
+    // by the caller's CPU worker through ram_mailbox(layer) (engine/kernels/mailbox.cuh). The per-expert scales above are
+    // then host arrays by expert id [n_expert], read at create only: the engine keeps its own copy on the card in slot
+    // order and set_slot_of moves it along with the experts.
     const int32_t * slot_of = nullptr;
     // n-gram embedding (PLE)
     Mat ple_key, ple_value;

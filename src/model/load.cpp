@@ -348,7 +348,9 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
                             (engine.empty() || engine == "CUDA" ? "" : " " + engine) +
                             // (0.9.12: with a DFlash drafter, its working memory: its own note, so turning it off
                             // gives its VRAM back to experts at once; CUDA notes with no drafter keep their key)
-                            (opt.mtp && opt.dflash ? " +dflash" : "") + " ";
+                            (opt.mtp && opt.dflash ? " +dflash" : "") +
+                            // (the new engine's memory comes on top of the graph's: its own note)
+                            ([&]{ const char* te = std::getenv("TIERLM_ENGINE"); return te ? !std::strcmp(te, "2") : opt.engine_v2 == 1; }() ? " +v2" : "") + " ";
     // "min <key>": the least a long prompt was seen to need on this card (see check_room): never kept below
     int floor_mb = 0, key_mb = 0;                                  // (key_mb: what a load before this one measured)
     bool warmed = false;                                           // "ok <key>": a full prompt step fitted (see warm, below)
@@ -414,7 +416,13 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     if (opt.vram_budget_mb > 0) vram_total = std::min(vram_total, (size_t)opt.vram_budget_mb << 20);   // (a limit: sized as that card)
     const int runtime = [&]{ const char* e = std::getenv("TIERLM_VRAM_SCRATCH_MB");
                              return e ? std::atoi(e) : std::clamp((int)(vram_total >> 20) / 32, 192, 640); }();
-    auto need_of = [&](const Model& mm) { return (int)(mm.place_.compute_gpu >> 20) + runtime; };
+    // The new engine's own memory (its arena, the drafter's tables, its kernels and recorded graphs) stays beside the
+    // prompt graph's: about 530 MB for Qwen4-35B-A3B with its DFlash drafter (RTX 5090, Dec 22). It is made at the first
+    // reply, after the load's measurements, so it is counted here.
+    auto need_of = [&](const Model& mm) {
+        const int own = mm.tlm_on_ && mm.tlm_v2_ && mm.hp_.arch == "qwen4exp" ? 544 : 0;
+        return (int)(mm.place_.compute_gpu >> 20) + runtime + own;
+    };
     // From here on the card's free memory is followed (room_start), so check_room can tell this model's working memory
     // from other programs' VRAM, and bring a "min" note that asks for too much back down.
     auto follow = [&](Model& mm) {
@@ -2254,7 +2262,9 @@ void Model::LoadState::sec_alloc() {
     // repacked (all of it on the CPU), 2,149 pinned in the file's layout; replies 41 tok/s against 39-40.
     std::vector<ggml_tensor*> on_repack;
     ggml_backend_buffer_type_t repack_buft = nullptr;
-    if (opt.repack && !std::getenv("TIERLM_NO_REPACK") && !pin_buft && !m->lend_plain_) {
+    // (the new engine's CPU worker reads experts in RAM in the file's layout, never a repacked one)
+    const bool v2_plain = m->tlm_on_ && m->tlm_v2_ && m->hp_.arch == "qwen4exp";
+    if (opt.repack && !std::getenv("TIERLM_NO_REPACK") && !pin_buft && !m->lend_plain_ && !v2_plain) {
         ggml_backend_dev_t cdev = ggml_backend_get_device(m->cpu_);
         auto get_extra = (ggml_backend_dev_get_extra_bufts_t)ggml_backend_reg_get_proc_address(
             ggml_backend_dev_backend_reg(cdev), "ggml_backend_dev_get_extra_bufts");

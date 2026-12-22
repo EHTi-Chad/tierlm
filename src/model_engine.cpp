@@ -97,6 +97,27 @@ struct Q4xRamx {
     int layer = -1, live = -1;                   // live: its entry in Model::live_ (homes may move), or -1 (fixed)
     std::vector<int32_t> slot_of, ram_index;     // expert -> VRAM slot or -1; expert -> index in the RAM part or -1
     tlm::cpu::ExpertLayerCpu cpu;                // the RAM part (host memory)
+    // NVFP4 files: each expert's scale (gate_up, gate, up, down), by expert id and, for the worker, by index in the RAM
+    // part (cpu.*.scale point into ram_sc: sized once, rewritten when experts move)
+    std::vector<float> sc[4], ram_sc[4];
+    void ram_scales() {
+        for (int k = 0; k < 4; ++k)
+            for (size_t e = 0; e < ram_index.size() && !sc[k].empty(); ++e)
+                if (ram_index[e] >= 0 && (size_t)ram_index[e] < ram_sc[k].size()) ram_sc[k][(size_t)ram_index[e]] = sc[k][e];
+    }
+    // (after ram_index is set) reads the file's scales (null: none) and hands the worker's order to cpu
+    bool take_scales(const ggml_tensor* const (&t)[4], int n_expert) {
+        tlm::cpu::ExpertMat* const to[4] = {&cpu.gate_up, &cpu.gate, &cpu.up, &cpu.down};
+        for (int k = 0; k < 4; ++k) {
+            if (!t[k]) continue;
+            if (t[k]->type != GGML_TYPE_F32 || ggml_nelements(t[k]) != n_expert) return false;
+            sc[k].resize((size_t)n_expert); ram_sc[k].assign((size_t)n_expert, 1.0f);
+            ggml_backend_tensor_get(const_cast<ggml_tensor*>(t[k]), sc[k].data(), 0, sizeof(float) * (size_t)n_expert);
+            to[k]->scale = ram_sc[k].data();
+        }
+        ram_scales();
+        return true;
+    }
     std::vector<std::vector<uint8_t>> own;       // (tests: slot arrays made here)
 };
 struct Q4xBox {
@@ -185,7 +206,12 @@ void* q4x_create(int dev, const void* gm, char* err, size_t err_len) {
         o.ram_user = b->wk.get();
         o.ram_begin = [](void* u) { ((tlm::cpu::Worker*)u)->begin(); };
         o.ram_end = [](void* u, bool abort) { return ((tlm::cpu::Worker*)u)->end(abort); };
-        for (const Q4xRamx& r : b->ramx) m.layers[(size_t)r.layer].slot_of = r.slot_of.data();
+        for (const Q4xRamx& r : b->ramx) {
+            tlm::q4x::Layer& L = m.layers[(size_t)r.layer];
+            L.slot_of = r.slot_of.data();
+            auto by_id = [&](int k) { return r.sc[k].empty() ? nullptr : r.sc[k].data(); };   // (split: the scales by expert id, see q4x.h)
+            L.sc_gu = by_id(0); L.sc_gate = by_id(1); L.sc_up = by_id(2); L.sc_down = by_id(3);
+        }
     }
     std::string why;
     tlm::q4x::Engine* e = tlm::q4x::Engine::create(m, o, why);
@@ -415,10 +441,12 @@ bool Model::engine_make() {
         }
         if (!y.router || y.router_b || y.exp_probs_b || y.lat_down || y.routed_norm || y.router_scale) return no("this kind of experts");
         l.router = mat(need(y.router, "the router"));
+        // a layer whose experts are all in RAM (whole layers of experts, or none of its experts chosen for VRAM)
+        const ggml_tensor* const gx = y.gate_up_x ? y.gate_up_x : y.gate_x;
+        const bool whole_ram = !emu && !(y.gate_xh || y.gate_up_xh) && gx && !on_card(gx);
         if (y.gate_xh || y.gate_up_xh) {         // split: the VRAM part's slot arrays here, the RAM part to the CPU worker
 #if defined(TIERLM_Q4X_ENGINE)
             if (!ramx_ok) return no("experts split between VRAM and RAM");
-            if (y.x_scale_gu || y.x_scale_gate || y.x_scale_up || y.exp_scale) return no("experts in RAM with per-expert scales");
             if (!y.down_xh || !y.down_xc || !y.map_hot || !y.map_cold || !y.hot_mask || (y.gate_up_xh ? !y.gate_up_xc : (!y.gate_xc || !y.up_xc)))
                 return no("this split of the experts");
             for (const ggml_tensor* c : {y.gate_up_xc, y.gate_xc, y.up_xc, y.down_xc}) {
@@ -441,9 +469,33 @@ bool Model::engine_make() {
             auto em = [](const ggml_tensor* t) { tlm::cpu::ExpertMat x; if (t) { x.base = (const uint8_t*)t->data; x.type = (int)t->type; x.es = t->nb[2]; x.rs = t->nb[1]; } return x; };
             r.cpu.xw = hp.n_embd; r.cpu.d = hp.n_embd; r.cpu.ff = (int)y.down_xc->ne[0];
             r.cpu.gate_up = em(y.gate_up_xc); r.cpu.gate = em(y.gate_xc); r.cpu.up = em(y.up_xc); r.cpu.down = em(y.down_xc);
+            if (!r.take_scales({y.x_scale_gu, y.x_scale_gate, y.x_scale_up, y.exp_scale}, NE)) return no("expert scales of an unexpected shape");
             q4x_ramx.push_back(std::move(r));
 #else
             return no("experts split between VRAM and RAM");
+#endif
+        } else if (whole_ram) {                  // no VRAM slots: every pick is the CPU worker's
+#if defined(TIERLM_Q4X_ENGINE)
+            if (!ramx_ok) return no("experts in RAM");
+            if (!y.down_x || (!y.gate_up_x && !y.up_x)) return no("this kind of experts");
+            for (const ggml_tensor* c : {y.gate_up_x, y.gate_up_x ? nullptr : y.gate_x, y.gate_up_x ? nullptr : y.up_x, y.down_x}) {
+                const ggml_backend_buffer_t cb = c ? (c->buffer ? c->buffer : c->view_src ? c->view_src->buffer : nullptr) : nullptr;
+                if (c && (!cb || !ggml_backend_buffer_is_host(cb))) return no("experts in RAM not in host memory in the file's layout");
+            }
+            auto shape = [](const ggml_tensor* t) { ggml_tlm_exp x = exps(t); x.ne2 = 0; return x; };   // (types and strides; no slot, so never read on the card)
+            l.gate_up = shape(y.gate_up_x); l.gate = shape(y.gate_up_x ? nullptr : y.gate_x); l.up = shape(y.gate_up_x ? nullptr : y.up_x); l.down = shape(y.down_x);
+            Q4xRamx r;
+            r.layer = i;
+            const int NE = hp.n_expert;
+            r.slot_of.assign((size_t)NE, -1); r.ram_index.resize((size_t)NE);
+            for (int e = 0; e < NE; ++e) r.ram_index[e] = e;
+            auto em = [](const ggml_tensor* t) { tlm::cpu::ExpertMat x; if (t) { x.base = (const uint8_t*)t->data; x.type = (int)t->type; x.es = t->nb[2]; x.rs = t->nb[1]; } return x; };
+            r.cpu.xw = hp.n_embd; r.cpu.d = hp.n_embd; r.cpu.ff = (int)y.down_x->ne[0];
+            r.cpu.gate_up = em(y.gate_up_x); r.cpu.gate = em(y.gate_up_x ? nullptr : y.gate_x); r.cpu.up = em(y.gate_up_x ? nullptr : y.up_x); r.cpu.down = em(y.down_x);
+            if (!r.take_scales({y.x_scale_gu, y.x_scale_gate, y.x_scale_up, y.exp_scale}, NE)) return no("expert scales of an unexpected shape");
+            q4x_ramx.push_back(std::move(r));
+#else
+            return no("experts in RAM");
 #endif
         } else {
             l.gate_up = exps(need(y.gate_up_x, "the experts")); l.gate = exps(need(y.gate_x, "the experts")); l.up = exps(need(y.up_x, "the experts"));
@@ -451,7 +503,7 @@ bool Model::engine_make() {
 #if defined(TIERLM_Q4X_EMU)
             // (tests, the host emulator: TIERLM_Q4X_RAMX_TEST=k splits every layer as a placement would: experts e % k == 0
             // in VRAM slots, last first, the rest answered by the CPU worker from the file's tensors)
-            if (const char* rt = std::getenv("TIERLM_Q4X_RAMX_TEST"); rt && std::atoi(rt) > 0 && ramx_ok && !y.x_scale_gu && !y.x_scale_gate && !y.exp_scale) {
+            if (const char* rt = std::getenv("TIERLM_Q4X_RAMX_TEST"); rt && std::atoi(rt) > 0 && ramx_ok) {
                 const int k = std::atoi(rt), NE = hp.n_expert;
                 Q4xRamx r;
                 r.layer = i;
@@ -470,13 +522,16 @@ bool Model::engine_make() {
                 auto em = [](const ggml_tensor* t) { tlm::cpu::ExpertMat x; if (t) { x.base = (const uint8_t*)t->data; x.type = (int)t->type; x.es = t->nb[2]; x.rs = t->nb[1]; } return x; };
                 r.cpu.xw = hp.n_embd; r.cpu.d = hp.n_embd; r.cpu.ff = (int)y.down_x->ne[0];
                 r.cpu.gate_up = em(y.gate_up_x); r.cpu.gate = em(y.gate_x); r.cpu.up = em(y.up_x); r.cpu.down = em(y.down_x);
+                if (!r.take_scales({y.x_scale_gu, y.x_scale_gate, y.x_scale_up, y.exp_scale}, NE)) return no("expert scales of an unexpected shape");
                 q4x_ramx.push_back(std::move(r));
             }
 #endif
         }
-        l.sc_gu = f32p(need(y.x_scale_gu, "the experts' scales")); l.sc_gate = f32p(need(y.x_scale_gate, "the experts' scales"));
-        l.sc_up = f32p(need(y.x_scale_up, "the experts' scales"));
-        l.sc_down = f32p(need(y.exp_scale, "the experts' scales"));
+        if (!(y.gate_xh || y.gate_up_xh) && !whole_ram) {   // (with experts in RAM they sit there too: Q4xRamx::take_scales has them)
+            l.sc_gu = f32p(need(y.x_scale_gu, "the experts' scales")); l.sc_gate = f32p(need(y.x_scale_gate, "the experts' scales"));
+            l.sc_up = f32p(need(y.x_scale_up, "the experts' scales"));
+            l.sc_down = f32p(need(y.exp_scale, "the experts' scales"));
+        }
         if (y.gate_xb || y.up_xb || y.down_xb) return no("experts with biases");
         if (!y.gate_s || !y.up_s || !y.down_s) return no("experts without a shared expert");
         l.gate_s = mat(need(y.gate_s, "the shared expert")); l.up_s = mat(need(y.up_s, "the shared expert"));
@@ -1064,6 +1119,7 @@ void Model::engine_ramx_sync() {
             r.slot_of[e] = ll.slot_of[e];
             r.ram_index[e] = ll.slot_of[e] >= 0 ? -1 : ll.cold_of[e];
         }
+        r.ram_scales();
         if (q4x_box->e->set_slot_of(r.layer, r.slot_of.data()) != 0)
             throw std::runtime_error("the token engine couldn't follow the experts' moves (" + q4x_box->e->error() + ")");
     }

@@ -204,8 +204,36 @@ public:
     float * h_embd = nullptr, * h_ple = nullptr, * h_logits = nullptr, * h_idx = nullptr, * h_hid = nullptr, * h_taps = nullptr;
     float * hid = nullptr, * taps = nullptr;              // device: drafter inputs (Options::want_hidden, tap_layers)
     int32_t * h_tok = nullptr;
+    // TIERLM_Q4X_MEM_LOG=1 (developers): the card's free memory as the engine is made and each graph captured
+    static bool mem_log() { static const bool on = std::getenv("TIERLM_Q4X_MEM_LOG") && std::getenv("TIERLM_Q4X_MEM_LOG")[0] == '1'; return on; }
+    size_t mem_last = 0;
+    void mem_note(const char * what, int w = 0) {
+#if !defined(TLM_HOST_EMU)
+        if (!mem_log()) return;
+        size_t fr = 0, tot = 0;
+        if (cudaMemGetInfo(&fr, &tot) == cudaSuccess) mem_last = fr, std::fprintf(stderr, "engine memory: %zu MB free, %s %d\n", fr >> 20, what, w);
+#else
+        (void) what; (void) w;
+#endif
+    }
     // ---- experts in RAM (Layer::slot_of): per split layer its mailbox (mapped), slot_of and the kernels' state ----
-    struct Ramx { int layer = -1; void * host = nullptr; Mailbox * dev = nullptr; int32_t * slot_of = nullptr; int * st = nullptr; size_t bytes = 0; };
+    // (sc_*: NVFP4's per-expert scales, gate_up / gate / up / down: by expert id on the host, by VRAM slot on the card)
+    struct Ramx {
+        int layer = -1; void * host = nullptr; Mailbox * dev = nullptr; int32_t * slot_of = nullptr; int * st = nullptr; size_t bytes = 0;
+        int cap = 0;                                       // VRAM slots (0: every expert of the layer is in RAM)
+        std::vector<float> sc_id[4], sc_slot;              // [n_expert] each; [4][cap], what the card has
+        float * sc_dev = nullptr;                          // [4][cap], or null: a file without scales, or no slots
+    };
+    // the scales of the experts now in VRAM, in slot order, to the card (copied on the engine's stream; the caller syncs)
+    void ram_scales(Ramx & rx, const int32_t * so) {
+        if (!rx.sc_dev) return;
+        std::fill(rx.sc_slot.begin(), rx.sc_slot.end(), 1.0f);
+        for (int k = 0; k < 4; ++k)
+            if (!rx.sc_id[k].empty())
+                for (int e = 0; e < m.n_expert; ++e)
+                    if (so[e] >= 0 && so[e] < rx.cap) rx.sc_slot[(size_t) k * rx.cap + so[e]] = rx.sc_id[k][(size_t) e];
+        r_copy(rx.sc_dev, rx.sc_slot.data(), rx.sc_slot.size() * 4, H2D, stream);
+    }
     std::vector<Ramx> ramx;
     std::vector<int> ramx_of;           // layer (n_layer + 1 with the MTP block) -> index in ramx or -1
     int * r_selv = nullptr, * r_where = nullptr;   // shared scratch [16][topk]
@@ -422,6 +450,13 @@ public:
         ::tlm_emu::launch(::tlm_emu::dim(g.x, g.y, g.z), ::tlm_emu::dim(b.x, b.y, b.z), smem, [&]() { k(static_cast<KA>(args)...); });
 #else
         if (tlm_launch(k, g, b, smem, stream, pdl, cc_major, static_cast<KA>(args)...) != cudaSuccess) fail(name + ": " + cudaGetErrorString(cudaGetLastError()));
+        if (mem_log()) {                                    // (a launch that took card memory: its name)
+            size_t fr = 0, tot = 0;
+            if (cudaMemGetInfo(&fr, &tot) == cudaSuccess) {
+                if (mem_last > fr + (8u << 20)) std::fprintf(stderr, "engine memory: %s took %zu MB\n", name.c_str(), (mem_last - fr) >> 20);
+                mem_last = fr;
+            }
+        }
 #endif
     }
 
@@ -927,7 +962,10 @@ public:
             xp = xp_ok(gm.type, L.down.type, xg, xd);
             if (!xp && !xp_told) { xp_told = true; std::fprintf(stderr, "experts: TIERLM_Q4X_EXP2: this file's experts don't fit the pipelined kernels; the usual ones run\n"); }
         }
-        if (xp) go("k_xp_gate_up", k_xp_gate_up, dim3((unsigned) xp_gu_grid(xg, xp_fit_gu)), dim3(kXpThreads), xp_gu_smem(), xg);
+        // (a layer with no expert in VRAM and its shared expert apart: nothing for the card's expert kernels)
+        const bool no_vram = rxi >= 0 && ramx[(size_t) rxi].cap < 1 && !sh_slot;
+        if (no_vram) {}
+        else if (xp) go("k_xp_gate_up", k_xp_gate_up, dim3((unsigned) xp_gu_grid(xg, xp_fit_gu)), dim3(kXpThreads), xp_gu_smem(), xg);
         else if (mx) {
             const dim3 g((unsigned) ((Fs > F ? Fs : F) / 32), (unsigned) (W * NU + 1));
             switch (gm.type) {
@@ -967,7 +1005,8 @@ public:
         if (rxi >= 0) { dp.y = r_ydummy; dp.y_stride = E; }   // (split: k_mbx_combine sums the picks below)
         else if (ty) { dp.y = ty; dp.y_stride = E; }   // (traced: the block's output stored, then added below)
         else { dp.X = X; dp.X_stride = (int64_t) HC * E; dp.inj = injf; dp.inj_stride = HC; dp.HC = HC; }
-        if (xp) {
+        if (no_vram) {}
+        else if (xp) {
             const int fs = xd.e.Fs;
             xd.e = dp; xd.e.Fs = fs; xd.e.act_stride = 0; xd.e.cnt = xp_cnt; xd.h = xg.h; xd.h_stride = xg.h_stride;
             go("k_xp_down", k_xp_down, dim3((unsigned) xp_down_grid(xd, xp_fit_dn)), dim3(kXpThreads), xp_down_smem(), xd);
@@ -1158,6 +1197,7 @@ public:
                 end_hash("accept", W);
                 if (cudaStreamEndCapture(stream, &g) != cudaSuccess || !ok) { if (g) cudaGraphDestroy(g); (void) cudaGetLastError(); if (err.empty()) err = "graph capture failed"; return 1; }
                 if (cudaGraphInstantiateWithFlags(&gx, g, 0) != cudaSuccess) { cudaGraphDestroy(g); (void) cudaGetLastError(); err = "graph instantiate failed"; return 1; }
+                mem_note("a graph captured, tokens wide:", W);
                 cudaGraphDestroy(g);
             }
             if (cudaGraphLaunch(gx, stream) != cudaSuccess) { (void) cudaGetLastError(); err = "graph launch failed"; return 1; }
@@ -1393,6 +1433,7 @@ public:
                 end_hash("mtp", W);
                 if (cudaStreamEndCapture(stream, &g) != cudaSuccess || !ok) { if (g) cudaGraphDestroy(g); (void) cudaGetLastError(); if (err.empty()) err = "graph capture failed"; return 1; }
                 if (cudaGraphInstantiateWithFlags(&mgraphs[W], g, 0) != cudaSuccess) { cudaGraphDestroy(g); (void) cudaGetLastError(); err = "graph instantiate failed"; return 1; }
+                mem_note("a graph captured, tokens wide:", W);
                 cudaGraphDestroy(g);
             }
             if (cudaGraphLaunch(mgraphs[W], stream) != cudaSuccess) { (void) cudaGetLastError(); err = "graph launch failed"; return 1; }
@@ -1518,6 +1559,7 @@ public:
                 end_hash(kind, width);
                 if (cudaStreamEndCapture(stream, &g) != cudaSuccess || !ok) { if (g) cudaGraphDestroy(g); (void) cudaGetLastError(); return fail("graph capture failed"); }
                 if (cudaGraphInstantiateWithFlags(gx, g, 0) != cudaSuccess) { cudaGraphDestroy(g); (void) cudaGetLastError(); return fail("graph instantiate failed"); }
+                mem_note("a graph captured, tokens wide:", width);
                 cudaGraphDestroy(g);
             }
             if (cudaGraphLaunch(*gx, stream) != cudaSuccess) { (void) cudaGetLastError(); return fail("graph launch failed"); }
@@ -2278,6 +2320,7 @@ public:
         if (hc_read && !r_alloc_host((void **) &h_hcr_gave, sizeof(int))) return fail("couldn't pin host memory for the engine");
         // the arena: sizes first, then pointers
         const size_t need = layout(nullptr);
+        mem_note("before the arena, MB of it:", (int) (need >> 20));
         if (family) { arena = o.scratch; if (!arena) return fail("no scratch memory"); r_zero(arena, need, stream); }
         else { if (!r_alloc(&arena, need)) return fail("not enough VRAM for the engine's working memory"); own_arena = true; }
         layout((char *) arena);
@@ -2308,8 +2351,10 @@ public:
             else return fail("an n-gram convolution of an unexpected type");
             L.ple_conv = (const float *) f;
         }
+        mem_note("before the drafter's tables");
         if (m.dfl.on && !family && !dfl_build()) return false;
         if (!ram_build()) return false;
+        mem_note("the RAM experts' state made");
         if (family) prof_every = 0;                         // (TIERLM_Q4X_PROF: standalone steps only)
 #if !defined(TLM_HOST_EMU)
         if (prof_every) { prof_ev.resize(kProfEv); for (auto & e : prof_ev) cudaEventCreate(&e); }   // (made here, not during a capture)
@@ -2344,7 +2389,7 @@ public:
         ramx_of.assign((size_t) m.n_layer + 1, -1);
         const int NU = m.n_expert_used;
         for (int li = 0; li < m.n_layer; ++li) {
-            const Layer & L = m.layers[(size_t) li];
+            Layer & L = m.layers[(size_t) li];
             if (!L.slot_of) continue;
             Ramx rx;
             rx.layer = li;
@@ -2358,8 +2403,23 @@ public:
             if (!r_alloc(&so, (size_t) m.n_expert * 4) || !r_alloc(&st, MBX_ST_INTS * 4)) return fail("not enough VRAM for the RAM experts' state");
             rx.slot_of = (int32_t *) so; rx.st = (int *) st;
             r_copy(rx.slot_of, L.slot_of, (size_t) m.n_expert * 4, H2D, stream);
+            rx.cap = (int) L.down.ne2;
+            const float ** const sc[4] = {&L.sc_gu, &L.sc_gate, &L.sc_up, &L.sc_down};
+            if (rx.cap < 1) L.sc_gu = L.sc_gate = L.sc_up = L.sc_down = nullptr;
+            if (L.sc_gu || L.sc_gate || L.sc_up || L.sc_down) {
+                void * sd = nullptr;
+                if (!r_alloc(&sd, (size_t) 4 * rx.cap * 4)) {
+                    r_free(rx.slot_of); r_free(rx.st); r_free_host(rx.host);
+                    return fail("not enough VRAM for the RAM experts' scales");
+                }
+                rx.sc_dev = (float *) sd;
+                rx.sc_slot.resize((size_t) 4 * rx.cap);
+                for (int k = 0; k < 4; ++k)
+                    if (*sc[k]) { rx.sc_id[k].assign(*sc[k], *sc[k] + m.n_expert); *sc[k] = rx.sc_dev + (size_t) k * rx.cap; }
+            }
             ramx_of[(size_t) li] = (int) ramx.size();
-            ramx.push_back(rx);
+            ramx.push_back(std::move(rx));
+            ram_scales(ramx.back(), L.slot_of);
         }
         if (ramx.empty()) return true;
         void * a = nullptr, * b = nullptr, * c = nullptr;
@@ -2371,6 +2431,8 @@ public:
         if (hipDeviceGetAttribute(&khz, hipDeviceAttributeWallClockRate, o.device) != hipSuccess) khz = 100000;
 #endif
         r_timeout = mbx_ticks(2000.0, khz);
+        std::string e2;
+        if (!r_sync(stream, e2)) return fail(e2);          // (the maps and scales are there before the first step)
         return err.empty();
     }
     void * ram_mailbox(int layer) override {
@@ -2380,7 +2442,10 @@ public:
     int set_slot_of(int layer, const int32_t * so) override {
         const int i = layer >= 0 && layer < (int) ramx_of.size() ? ramx_of[(size_t) layer] : -1;
         if (i < 0 || !so) { err = "set_slot_of: not a split layer"; return 1; }
+        for (int e = 0; e < m.n_expert; ++e)
+            if (so[e] >= ramx[(size_t) i].cap) { err = "set_slot_of: a VRAM slot past the slot array"; return 1; }
         r_copy(ramx[(size_t) i].slot_of, so, (size_t) m.n_expert * 4, H2D, stream);
+        ram_scales(ramx[(size_t) i], so);
         std::string e2;
         if (!r_sync(stream, e2)) { err = e2; return 1; }
         return 0;
@@ -2523,7 +2588,7 @@ public:
         for (void * p : extra) add_range(p, (size_t) m.ple_kernel * HC * E * 4);
         for (auto & pe : dfl_extra) add_range(pe.first, pe.second);
         for (auto & pe : extra_dev) add_range(pe.first, pe.second);
-        for (const Ramx & rx : ramx) { add_range(rx.dev, rx.bytes); add_range(rx.slot_of, (size_t) m.n_expert * 4); add_range(rx.st, MBX_ST_INTS * 4); }
+        for (const Ramx & rx : ramx) { add_range(rx.dev, rx.bytes); add_range(rx.slot_of, (size_t) m.n_expert * 4); add_range(rx.st, MBX_ST_INTS * 4); add_range(rx.sc_dev, rx.sc_slot.size() * 4); }
         add_range(r_selv, (size_t) WMAX * m.n_expert_used * 4); add_range(r_where, (size_t) WMAX * m.n_expert_used * 4); add_range(r_ydummy, (size_t) WMAX * E * 4);
         auto mat = [&](const Mat & w) { add_range(w.data, mat_bytes(w)); };
         auto vec = [&](const void * p, size_t n) { add_range(p, n * 4); };
@@ -2537,7 +2602,7 @@ public:
             vec(L.q_norm, hd); vec(L.k_norm, hd);
             add_range(L.k_cache, L.k_row * (size_t) m.ctx); add_range(L.v_cache, L.v_row * (size_t) m.ctx);
             vec(L.idx_q_norm, m.qsa_dim); vec(L.idx_k_norm, m.qsa_dim); add_range(L.kc, (size_t) m.ctx * m.qsa_dim * 2);
-            vec(L.sc_gu, m.n_expert); vec(L.sc_gate, m.n_expert); vec(L.sc_up, m.n_expert); vec(L.sc_down, m.n_expert);
+            if (!L.slot_of) { vec(L.sc_gu, m.n_expert); vec(L.sc_gate, m.n_expert); vec(L.sc_up, m.n_expert); vec(L.sc_down, m.n_expert); }
             vec(L.ple_norm_key, (size_t) HC * E); vec(L.ple_norm_query, (size_t) HC * E); vec(L.ple_norm_conv, (size_t) HC * E);
             if (L.ple_conv && L.ple_conv_raw == nullptr) vec(L.ple_conv, (size_t) m.ple_kernel * HC * E);
             vec(L.ple_state, (size_t) (m.ple_kernel - 1) * m.ple_dil * HC * E);
@@ -2644,7 +2709,6 @@ public:
             if (!ok(L.router, E, "router")) return false;
             if (L.slot_of) {
                 if (family) return bad("experts in RAM: standalone mode only");
-                if (L.sc_gu || L.sc_gate || L.sc_up || L.sc_down) return bad("experts in RAM with per-expert scales (not yet)");
                 for (int e = 0; e < m.n_expert; ++e) {
                     const int s = L.slot_of[e], cap = (int) (L.down.ne2 > 0 ? L.down.ne2 : 0);
                     if (s >= cap) return bad("a VRAM slot past the slot array");
@@ -2705,6 +2769,7 @@ public:
             if (rx.host) cudaFreeHost(rx.host);
 #endif
             r_free(rx.slot_of); r_free(rx.st);
+            if (rx.sc_dev) r_free(rx.sc_dev);
         }
         for (void * p : {(void *) r_selv, (void *) r_where, (void *) r_ydummy, pf_mem}) if (p) r_free(p);
         if (h_hcr_gave) r_free_host(h_hcr_gave);
@@ -2806,6 +2871,7 @@ public:
                     end_hash(undo ? "check" : "decode", W);
                     if (cudaStreamEndCapture(stream, &g) != cudaSuccess || !ok) { if (g) cudaGraphDestroy(g); (void) cudaGetLastError(); if (err.empty()) err = "graph capture failed"; return 1; }
                     if (cudaGraphInstantiateWithFlags(&gx, g, 0) != cudaSuccess) { cudaGraphDestroy(g); (void) cudaGetLastError(); err = "graph instantiate failed"; return 1; }
+                mem_note("a graph captured, tokens wide:", W);
                     cudaGraphDestroy(g);
                 }
                 if (cudaGraphLaunch(gx, stream) != cudaSuccess) { (void) cudaGetLastError(); err = "graph launch failed"; return 1; }

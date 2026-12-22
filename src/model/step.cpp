@@ -397,6 +397,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
             stats_.calls++; stats_.tokens += n_tok;
             stats_.compute_ms += ms(t0, t5);
             undo_guard.on = false;
+            lend_after_alloc(n_tok);                             // (experts in RAM: a few more into the VRAM left; the next step's maps follow)
             step_done(ids, n_tok, tok_seq, tok_pos, rope);
             return res;
         }
