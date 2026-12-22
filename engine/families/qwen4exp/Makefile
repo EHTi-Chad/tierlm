@@ -11,6 +11,8 @@
 #   make graph-lines   check G: the graph lines of two emulator runs must be equal
 #   make dfl-test      the DFlash drafter alone on the emulator (tests/dfl_test.cpp) with F32, BF16 and Q8_0 weights,
 #                      each checked by tests/dflash_ref.py --a8 (its products' inputs in 8 bits, as the engine's)
+#   make hcread-test   the one-launch mixer read alone (tests/hcread_emu.cpp, about 2 minutes): widths, blocks running at
+#                      once on real threads, poisoned shared memory, a double-precision reference
 # Lean on purpose (2-core box): one translation unit at a time, no parallel jobs.
 
 PY        ?= python3
@@ -24,10 +26,10 @@ ENG       := ../..
 CORE      := $(ENG)/core
 EMUFLAGS  := -std=c++17 -O2 -DTLM_HOST_EMU -ffp-contract=off -fno-strict-aliasing -I$(ENG) -I$(ENG)/include -Wall -Wno-unknown-pragmas -Wno-unused-function
 FAMFLAGS  := -std=c++17 -O2 -I$(ENG) -I$(ENG)/include -Wall -Wextra
-SRC       := q4x.h q4x_kernels.cuh q4x_dflash.cuh q4x_hcfused.cuh q4x_engine.cu family.cpp $(wildcard ../../kernels/*.cuh ../../kernels/*.h)
+SRC       := q4x.h q4x_kernels.cuh q4x_dflash.cuh q4x_hcfused.cuh q4x_hcread.cuh q4x_engine.cu family.cpp $(wildcard ../../kernels/*.cuh ../../kernels/*.h)
 CORE_SRC  := $(CORE)/gguf.cpp $(CORE)/gguf_types.cpp $(CORE)/tensor_table.cpp $(ENG)/../src/platform/file_map_posix.cpp $(CORE)/registry.cpp
 
-.PHONY: test dfl-test check-cuda check-host check-hip graph-lines clean
+.PHONY: test dfl-test hcread-test check-cuda check-host check-hip graph-lines clean
 
 CPULIB    := $(ENG)/cpu/build/libtlm_cpu.a
 
@@ -66,6 +68,12 @@ dfl-test: $(B)/dfl_test
 	@for w in f32 bf16 q8; do $(B)/dfl_test $(B)/dfl_$$w.bin $$w || exit 1; \
 	  echo "exact activations (8-bit rounding's cost, for the record):"; $(PY) -I ../../../tests/dflash_ref.py $(B)/dfl_$$w.bin; \
 	  echo "8-bit activations, as the engine computes:"; $(PY) -I ../../../tests/dflash_ref.py $(B)/dfl_$$w.bin --a8 || exit 1; done
+
+$(B)/hcread_emu: tests/hcread_emu.cpp q4x_hcread.cuh $(wildcard ../../kernels/*.cuh ../../kernels/*.h)
+	@mkdir -p $(B)
+	$(CXX) $(filter-out -DTLM_HOST_EMU,$(EMUFLAGS)) tests/hcread_emu.cpp -lpthread -o $@
+hcread-test: $(B)/hcread_emu
+	$(B)/hcread_emu
 
 graph-lines: $(B)/emu_test $(B)/tiny/scenario.txt
 	Q4X_ONLY_B=1 TIERLM_GRAPH_HASH=1 $(B)/emu_test $(B)/tiny 2>&1 | grep '^graph:' | sort > $(B)/g1.txt
