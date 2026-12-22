@@ -4,7 +4,7 @@ Written Dec 21, brought up to date Dec 22, 2026 (13:30). Read `CLAUDE.md` first 
 paths), then this. Chad Jameson owns the project and decides. He is not a kernel programmer: plain words, one step at a time,
 numbers with their settings.
 
-**The goal (Chad, Dec 22):** NVIDIA and AMD both running fully on the new engine, every model, no ggml. Then `rebuild` becomes
+**The scope is fixed: the top of `CLAUDE.md`, in Chad's words. Each model's state: `rebuild/MODELS.md`.** When it's done, `rebuild` becomes
 GitHub's default branch, on the condition in section 9.
 
 ---
@@ -21,7 +21,8 @@ GitHub's default branch, on the condition in section 9.
 There is no speed floor for AMD, other models or other cards: correct, and as fast as we can.
 
 **Standing rules** beyond `CLAUDE.md`'s
-- Each new path gets a switch, so it can be turned off without a rebuild. The old engine is the fallback only while a family moves.
+- Each new path gets a switch, so it can be turned off without a rebuild. While a family moves, the old engine still
+  catches what the new one can't do; the finished program has neither it nor any fallback.
 - Cards: RTX 20, 30, 40 and 50 (CUDA 12.9); RX 5000, 6000, 7000 and 9000 (latest ROCm).
 - AMD cards use only the regular GGUF models the old engine already runs; the RTX 20, 30 and 40 get those too.
 
@@ -106,8 +107,10 @@ card, several conversations at once, images, two cards, NemoChonk's MTP block. Q
 **Gate:** both models load, read and reply with no ggml call, on both builds.
 
 ### Phase 4: the other models
-gemma4, gpt-oss and qwen35 (written, not connected), then the README's list. A family moves only when it is at least as accurate
-and as fast as on the old engine. RTX 20 to 40 cards need builds of their own (sm_75, 86, 89).
+gemma4, gpt-oss and qwen35 (written, not connected), then the rest of `rebuild/MODELS.md`, embedding models and image reading
+included, one family at a time. A family moves only when it is at least as accurate
+and as fast as on the old engine. The one NVIDIA build must hold the code for every card
+(sm_75, 86, 89, 120), and the one AMD build likewise: today's zips are for single card families.
 
 ### Phase 5: ggml gone, then release
 Remove ggml from the build, package both builds, update the docs, and Chad releases.

@@ -1,20 +1,34 @@
 # tierlm: notes for Claude Code
 
+This is the fixed scope. Only I change it. (Chad, Dec 22 2026)
+
+SCOPE
+- Runs on NVIDIA (CUDA 12.9) and AMD (ROCm), as two builds from the same code.
+- NVIDIA cards: RTX 20 series up to the current generation.
+- AMD cards: RX 5000 series up to the current generation.
+- NVFP4 models: NVIDIA RTX 50 series only.
+- GGUF models: on both NVIDIA and AMD, every model the old engine supported, moved to our own new code.
+- The finished program has NO ggml and NO use of the old engine, including loading, prompt reading, images and fallbacks.
+
+Where each model stands: `rebuild/MODELS.md` (kept up to date with every change).
+
 tierlm runs large language models from GGUF files on a PC, across VRAM, RAM and SSD. This branch, `rebuild`, holds its new
-engine: our own CUDA/HIP kernels, no ggml in the reply path. **Read `HANDOFF.md` too**: the plan, what each part does, what was
-tried and failed, and what isn't tested. Timings: `rebuild/results/`. Older design notes: `rebuild/plan/`; these two files win.
+engine: our own CUDA/HIP kernels. Replies of two families run on it; the rest still uses ggml. **Read `HANDOFF.md` too**: the
+plan, what each part does, what was tried and failed, and what isn't tested. Timings: `rebuild/results/`. Older design notes:
+`rebuild/plan/`; these files win.
 
 ## Rules (Chad's; changing one is his decision)
 
 - `C:\tierlm` is the copy he uses. Never write there. All work happens under `C:\dev`.
-- Ask before using the graphics card or restarting the preview: it's the PC he works and plays on. A yes covers that day's work only.
+- The graphics card: lent since Dec 22, until he says he's back at the 5090 PC. After that ask first, each day. Always ask before
+  restarting the preview.
 - Push, publish and release only when he says so. Commits are authored `ehti-chad <chad@ehti.ca>`, plain messages, no session links.
 - Main branch: `rebuild` on https://github.com/EHTi-Chad/tierlm (public: nothing private in it). Leave `main` alone.
-- The goal: replace the old engine completely. NVIDIA and AMD fully on the new engine, every model, no ggml, no fallback.
+- Finish one model family before starting the next. Order so far: Qwen4 and NemoChonk, then the rest of `rebuild/MODELS.md`.
 - Correct output before speed. Techniques from other engines may be learned from; their code is not copied.
-- Model files as they come from Hugging Face. CUDA and ROCm only, no Vulkan. Cards: RTX 20 to 50, RX 5000 to 9000. Every change
-  compiles for both. Work for small cards must not slow the 5090.
-- NVFP4 is for RTX 50 cards only. AMD uses only the regular GGUF models the old engine already runs. AMD testing is parked.
+- Model files as they come from Hugging Face. No Vulkan. Every change compiles for both NVIDIA and AMD. Work for small cards must
+  not slow the 5090. Testing on AMD cards is parked until he says so.
+- After each finished piece: update this file and `rebuild/MODELS.md`, commit, and tell him it's a good time for a new session.
 - Speed floor: 464 tok/s on average writing code, Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090, in his own chat-page test.
 - Say what is measured and what is an estimate, with the settings. His own test of a build decides. One step at a time, plain words.
 
@@ -35,7 +49,7 @@ GitHub's pre-release page still has preview 1 (Qwen4 only). The commits since `a
 
 ## Next step
 
-1. Ask Chad for the card. Rerun Qwen4 NVFP4 on the 5090 (speed and accuracy): kernels it shares with NemoChonk changed on
+1. Rerun Qwen4 NVFP4 on the 5090 (speed and accuracy): kernels it shares with NemoChonk changed on
    Dec 22 after its last run. Then compile the changed engine for AMD and the older RTX cards (not done either).
 2. With his OK, push, and put preview 2 on the GitHub pre-release page for the 5080 PC (he is there; the zip is on the 5090 PC).
 3. His test on the 5080: NemoChonk UD-Q8_K_XL in `C:\tierlm\models\unsloth\NemoChonk-Nano-95B-A7B-Preview-GGUF`, 64K, 16-bit, guessing
