@@ -546,7 +546,7 @@ void Model::room_start(int need_mb, bool lower_ok) {
     size_t fr = 0, tot = 0;
     ggml_backend_dev_memory(ggml_backend_get_device(gpus_[0]), &fr, &tot);
     if (tot == 0) return;
-    fr = (size_t)std::max<long long>(0, (long long)fr - ((long long)limit_hide_mb_ << 20) - (long long)kv_unmapped());   // (a VRAM limit: see limit_hide_mb_; context memory not mapped yet: kv_grow_)
+    fr = (size_t)std::max<long long>(0, (long long)fr - ((long long)limit_hide_mb_ << 20) - (long long)kv_spoken());   // (a VRAM limit: see limit_hide_mb_; context memory not mapped yet: kv_grow_)
     // free now = what the placement couldn't fill + what's kept free - the compute buffers already taken from it
     room_unfilled_mb_ = std::max(0, (int)(fr >> 20) - (place_.vram_reserve_mb - (int)(place_.compute_gpu >> 20)));
     room_own_ok_ = room_others(room_others0_mb_);
@@ -565,7 +565,7 @@ void Model::check_room(int n_tok) {
     size_t fr = 0, tot = 0;
     ggml_backend_dev_memory(ggml_backend_get_device(gpus_[0]), &fr, &tot);
     if (tot == 0) { room_done_ = true; return; }
-    const int real_free_mb = std::max(0, (int)(fr >> 20) - limit_hide_mb_ - (int)(kv_unmapped() >> 20));   // (a VRAM limit: the card as ending there; the context memory not mapped yet is spoken for, see kv_grow_)
+    const int real_free_mb = std::max(0, (int)(fr >> 20) - limit_hide_mb_ - (int)(kv_spoken() >> 20));   // (a VRAM limit: the card as ending there; the context memory not mapped yet is spoken for, see kv_grow_)
     if (limit_mb_ > 0) tot = std::min(tot, (size_t)limit_mb_ << 20);
     // Other programs' VRAM isn't this model's working memory. What they took since the load (a browser's video, a game
     // started later, a second tierlm) is counted back in, so a card they filled is never noted as this model needing
@@ -2087,7 +2087,40 @@ void Model::LoadState::sec_placement() {
     place::Io io;
     io.measure_link = [&] { link_measured = link_gbs(m->gpus_[0]); return link_measured; };
     io.say = [&](const std::string& s) { std::fputs(s.c_str(), stderr); if (record) said.push_back(s); };
-    plan = place::plan_placement(in, io);
+    // Context memory that grows, for a model whose weights all fit the card (see Model::kv_solo_): planned with room for
+    // the first kv_solo_ rows only. Taken when that puts every layer on the card; else the plan is as before. (One CUDA
+    // card, one conversation, no lent experts. With "lend_vram" off or TIERLM_KV_GROW=0: not done.)
+    bool planned = false;
+    {
+        const char* ge = std::getenv("TIERLM_KV_GROW");
+        const char* se = std::getenv("TIERLM_KV_GROW_ROWS");
+        const int rows = se ? std::max(8192, std::atoi(se)) : 65536;
+        if (!live && !lend_gran && opt.lend_vram && !(ge && !std::strcmp(ge, "0")) && G == 1 && kv_plain && opt.parallel <= 1 && !hp.dsv4 &&
+            m->swa_R_ == 0 && m->max_ctx_ > rows && cuda_like(ggml_backend_name(m->gpus_[0]))) {
+            ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(m->gpus_[0]));
+            auto gran = (size_t (*)(int))ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_vmm_granularity");
+            auto commit = (bool (*)(ggml_backend_buffer_t, size_t, size_t))ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_vmm_commit");
+            const char* dn = ggml_backend_dev_name(ggml_backend_get_device(m->gpus_[0]));
+            const char* digits = dn + std::strlen(dn);
+            while (digits > dn && digits[-1] >= '0' && digits[-1] <= '9') --digits;
+            const size_t gr = gran && commit ? gran(*digits ? std::atoi(digits) : 0) : 0;
+            if (gr) {
+                place::Input small = in;
+                for (int il = 0; il < nl_all; ++il) {
+                    if (hp.is_recurrent(il)) continue;
+                    small.layer_mem[il] = (uint64_t)((double)in.layer_mem[il] * rows / m->max_ctx_) + 3 * gr;
+                    small.kv_bytes[il] = (uint64_t)((double)in.kv_bytes[il] * rows / m->max_ctx_);
+                }
+                plan = place::plan_placement(small, io);
+                bool all = plan.hot.empty() && !plan.kv_stream && !plan.kv_ram_all && plan.on_ssd.empty();
+                for (int il = 0; il < nl_all && all; ++il) all = plan.kv_gpu[il] && plan.ldev[il] >= 0;
+                for (int i : plan.on_cpu)
+                    if (i < (int)in.tensors.size() && in.tensors[i].name.find("_exps") != std::string::npos) all = false;
+                if (all) { planned = true; m->kv_solo_ = rows; m->lend_commit_ = commit; m->lend_gran_ = gr; }
+            }
+        }
+    }
+    if (!planned) plan = place::plan_placement(in, io);
     if (record) {                                                  // recorded inputs (rebuild/loader/tests/placement_replay)
         std::ofstream f(std::filesystem::u8path(record), std::ios::app);
         f.precision(17);                                           // (the replay plans with this link speed: all its digits)

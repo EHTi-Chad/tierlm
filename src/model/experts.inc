@@ -58,6 +58,12 @@
     int kv_rows_ = 0;                            // rows every one of them has mapped
     void kv_ensure(int rows);
     size_t kv_unmapped() const;
+    // The same growing context memory without lent experts, for a model whose weights are all on the card: the
+    // placement keeps room for this many rows (0: not in use) and longer conversations take what the card has free.
+    // At 256K, 16-bit, Qwen4-35B-A3B NVFP4 needs 33.7 GB of a 32.6 GB card with all of it allocated at load.
+    int kv_solo_ = 0;
+    bool kv_tight_told_ = false;
+    size_t kv_spoken() const;
     // (the stream's two VRAM slots, see setup_stream: given back between long prompts while experts are lent, their
     // tensors' places in the buffer kept to be made again)
     std::vector<std::pair<ggml_tensor*, size_t>> stream_park_;

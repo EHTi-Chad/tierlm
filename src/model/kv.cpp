@@ -150,7 +150,7 @@ void Model::make_kv(int ctx, int n_seq) {
     // (0.9.13) context memory that grows with the conversation (see kv_grow_): the card's keys, values and indexer
     // keys with the context's length as their last dimension, each in a region mapped as the conversation reaches it
     kv_grow_.clear(); kv_rows_ = 0;
-    const bool grow = lend_buf_ && lend_commit_ && G == 1 && n_seq == 1 && !kv_stream_ &&
+    const bool grow = (lend_buf_ || kv_solo_ > 0) && lend_commit_ && G == 1 && n_seq == 1 && !kv_stream_ &&
                       !(std::getenv("TIERLM_KV_GROW") && !std::strcmp(std::getenv("TIERLM_KV_GROW"), "0"));
     if (grow) {
         auto alloc_fn = (ggml_backend_buffer_t (*)(int, size_t))nullptr;
@@ -222,11 +222,23 @@ void Model::kv_ensure(int rows) {
             if (to <= k.mapped) continue;
             if (!lend_commit_(k.buf, k.mapped, to - k.mapped)) {
                 if (lent_experts() > 0) { lend_drop(); if (lend_commit_(k.buf, k.mapped, to - k.mapped)) goto mapped; }
-                throw std::runtime_error("the card has no room left for more of this conversation's context memory");
+                throw std::runtime_error("the card has no room left for more of this conversation's context memory (it holds " +
+                                         std::to_string(kv_rows_) + " tokens): start a new chat, or load the model with a smaller prompt batch");
             }
         mapped:
             ggml_backend_tensor_memset(k.t, 0, k.mapped, std::min(to, ggml_nbytes(k.t)) - k.mapped);
             k.mapped = to;
+        }
+    }
+    // (kv_solo_: past what the placement kept room for, said once when the card is nearly full, before Windows starts
+    // moving this model's memory off the card)
+    if (kv_solo_ > 0 && need && want_rows > kv_solo_ && !kv_tight_told_) {
+        size_t fr = 0, tot = 0;
+        ggml_backend_dev_memory(ggml_backend_get_device(gpus_[0]), &fr, &tot);
+        if (tot && fr < ((size_t)384 << 20)) {
+            kv_tight_told_ = true;
+            std::fprintf(stderr, "context memory: this conversation reached %lld tokens and the card is nearly full (%zu MB free): longer than "
+                         "this, replies may slow down\n", (long long)want_rows, fr >> 20);
         }
     }
     kv_rows_ = (int)want_rows;
@@ -236,6 +248,17 @@ void Model::kv_ensure(int rows) {
 size_t Model::kv_unmapped() const {
     size_t u = 0;
     for (const KvGrow& k : kv_grow_) u += ggml_backend_buffer_get_size(k.buf) - k.mapped;
+    return u;
+}
+
+// What of the context memory not mapped yet the placement kept room for: all of it, or with kv_solo_ its first rows
+size_t Model::kv_spoken() const {
+    if (kv_solo_ <= 0) return kv_unmapped();
+    size_t u = 0;
+    for (const KvGrow& k : kv_grow_) {
+        const size_t want = (size_t)std::min<int64_t>(kv_solo_, k.rows) * k.row;
+        if (want > k.mapped) u += want - k.mapped;
+    }
     return u;
 }
 
