@@ -2095,7 +2095,7 @@ void Model::LoadState::sec_placement() {
         const char* ge = std::getenv("TIERLM_KV_GROW");
         const char* se = std::getenv("TIERLM_KV_GROW_ROWS");
         const int rows = se ? std::max(8192, std::atoi(se)) : 65536;
-        if (!live && !lend_gran && opt.lend_vram && !(ge && !std::strcmp(ge, "0")) && G == 1 && kv_plain && opt.parallel <= 1 && !hp.dsv4 &&
+        if (!live && !lend_gran && opt.lend_vram && !(ge && !std::strcmp(ge, "0")) && G == 1 && !hp.mla && !hp.ink && opt.parallel <= 1 && !hp.dsv4 &&
             m->swa_R_ == 0 && m->max_ctx_ > rows && cuda_like(ggml_backend_name(m->gpus_[0]))) {
             ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(m->gpus_[0]));
             auto gran = (size_t (*)(int))ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_vmm_granularity");
@@ -2104,6 +2104,7 @@ void Model::LoadState::sec_placement() {
             const char* digits = dn + std::strlen(dn);
             while (digits > dn && digits[-1] >= '0' && digits[-1] <= '9') --digits;
             const size_t gr = gran && commit ? gran(*digits ? std::atoi(digits) : 0) : 0;
+            if (!gr) std::fprintf(stderr, "context memory: all of it kept at load (this card's engine has no virtual memory management)\n");
             if (gr) {
                 place::Input small = in;
                 for (int il = 0; il < nl_all; ++il) {
