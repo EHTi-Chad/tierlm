@@ -59,9 +59,10 @@ the cards, the CPU's share of a model whose whole layers sit in RAM. A reader an
 ## Notes
 
 - **a** The whole engine file, NemoChonk included, for the RTX 20 to 50 and all 11 AMD targets, Dec 22 afternoon
-  (`scripts\check-cards.bat`, `rebuild/results/5090-2026-12-22-qwen4b`). The whole AMD app: for the RX 9070 family only.
-- **b** On the RTX 5090, same results folder: NVFP4 (speed, accuracy) and Unsloth's regular UD-Q4_K_XL (accuracy). **IQ1 to IQ3
-  files are refused and run on the old engine** (`Q4_TYPES` in `q4x_engine.cu`).
+  (`scripts\check-cards.bat`, `rebuild/results/5090-2026-12-22-qwen4-iq`). The whole AMD app: for the RX 9070 family only.
+- **b** On the RTX 5090, same results folder: NVFP4 (speed, accuracy) and Unsloth's regular UD-Q4_K_XL (accuracy). Unsloth's
+  UD-IQ3_XXS and ISTA-DASLab's IQ3_S (speed, accuracy, guessing): `rebuild/results/5090-2026-12-22-qwen4-iq`. IQ1 to IQ3 weights are
+  read in the experts only; in another tensor they still send the file to the old engine.
 - **c** Also sent to ggml: a context memory other than 16-bit, attention or context memory off the card, several conversations at
   once, two cards, and anything `engine_make` in `src/model_engine.cpp` refuses.
 - **d** The same code as Qwen4.
@@ -71,7 +72,8 @@ the cards, the CPU's share of a model whose whole layers sit in RAM. A reader an
 - **g** Its kernels passed other compilers on Dec 20 (clang with CUDA 12.8's assembler, and a stand-in for AMD's headers). Never
   through CUDA 12.9 or ROCm 10 as a whole.
 - **h** Runs in the app; the saved results are DFlash's.
-- **i** RAM: NVFP4 (speed, accuracy) and UD-Q4_K_XL (accuracy) with the RTX 5090 limited to 15.3 GB, results `5090-2026-12-22-qwen4b`. SSD: the
+- **i** RAM: NVFP4 (speed, accuracy) and UD-Q4_K_XL (accuracy) with the RTX 5090 limited to 15.3 GB, results `5090-2026-12-22-qwen4b`;
+  UD-IQ3_XXS and IQ3_S (speed, accuracy) the same way, `5090-2026-12-22-qwen4-iq`. SSD: the
   RAM pool is for NemoChonk only so far.
 - **j** The 5080 PC imitated on the 5090 (15.3 GB card limit, 23 GB of RAM free, the rest from the SSD), and the full 5090 with RAM:
   `rebuild/results/5090-2026-12-22-nemochonk`.

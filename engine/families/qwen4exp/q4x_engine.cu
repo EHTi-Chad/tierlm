@@ -111,9 +111,11 @@ static bool r_sync(rstream_t st, std::string & err) {
 #if defined(TLM_DEV_TYPES)                                       // (developers: a quick build for the files at hand)
 #define Q4_TYPES(X) X(T_Q8_0) X(T_MXFP4) X(T_NVFP4) X(T_Q4_K)
 #define NC_TYPES(X) X(T_MXFP4) X(T_Q8_0)
+#define IQ_TYPES(X)
 #else
-// NemoChonk's experts: also the 1- to 3-bit formats its small files use
-#define NC_TYPES(X) Q4_TYPES(X) X(T_IQ1_S) X(T_IQ1_M) X(T_IQ2_XXS) X(T_IQ2_XS) X(T_IQ2_S) X(T_IQ3_XXS) X(T_IQ3_S)
+// The routed experts' types, NemoChonk's and Qwen4's: also the 1- to 3-bit formats the small files use
+#define IQ_TYPES(X) X(T_IQ1_S) X(T_IQ1_M) X(T_IQ2_XXS) X(T_IQ2_XS) X(T_IQ2_S) X(T_IQ3_XXS) X(T_IQ3_S)
+#define NC_TYPES(X) Q4_TYPES(X) IQ_TYPES(X)
 #define Q4_TYPES(X) X(T_Q4_0) X(T_Q4_1) X(T_Q5_0) X(T_Q5_1) X(T_Q8_0) X(T_Q2_K) X(T_Q3_K) X(T_Q4_K) X(T_Q5_K) X(T_Q6_K) \
     X(T_IQ4_NL) X(T_IQ4_XS) X(T_MXFP4) X(T_NVFP4)
 #endif
@@ -128,6 +130,17 @@ static bool qtype_ok(int t) {
     Q4_TYPES(X)
 #undef X
     return false;
+}
+static bool iq_type(int t) {
+#define X(T) if (t == T) return true;
+    IQ_TYPES(X)
+#undef X
+    return false;
+}
+// Qwen4's routed experts (TIERLM_Q4X_IQ=0: a file with IQ1 to IQ3 experts is refused, the old engine runs it)
+static bool ex_type_ok(int t) {
+    static const bool iq = !(std::getenv("TIERLM_Q4X_IQ") && std::getenv("TIERLM_Q4X_IQ")[0] == '0');
+    return qtype_ok(t) || (iq && iq_type(t));
 }
 static bool ftype_ok(int t) { return t == T_F32 || t == T_F16 || t == T_BF16; }
 static int blk_of(int t) { return qtype_info(t).blk; }
@@ -951,7 +964,7 @@ public:
         // A shared expert of another type (NVIDIA's NVFP4 file: Q8_0 after bf16_q8, routed NVFP4) rides as the 9th slot
         // of the same two launches (engine/kernels experts.cuh k_exp_*_mx<T, Q8_0>) instead of 4 launches of its own
         // (TIERLM_Q4X_SHARED_MX=0: the separate products, as before)
-        auto mx_t = [](int t) { return t == T_NVFP4 || t == T_MXFP4 || t == T_Q4_K || t == T_Q5_K || t == T_Q3_K || t == T_Q2_K || t == T_IQ4_XS; };
+        auto mx_t = [](int t) { return t == T_NVFP4 || t == T_MXFP4 || t == T_Q4_K || t == T_Q5_K || t == T_Q3_K || t == T_Q2_K || t == T_IQ4_XS || iq_type(t); };
         const bool mx = shared_mx && !sh_slot && L.down_s.data && rxi < 0 && L.gate_s.type == T_Q8_0 && L.up_s.type == T_Q8_0 &&
                         L.down_s.type == T_Q8_0 && L.up_s.nb1 == L.gate_s.nb1 && mx_t(gm.type) && mx_t(L.down.type);
         const int Fs = mx && F2 != F ? F2 : 0, fbw = Fs ? (F > F2 ? F : F2) / 32 : 0;
@@ -993,7 +1006,7 @@ public:
 #define X(T) case T: if constexpr (XcOk<T>::v) if (xmx) { go("k_exp_gu_tc_mx<" #T ",Q8_0>", k_exp_gu_tc_mx<T, T_Q8_0>, g, dim3(128), wexp_gu_smem<T>(), ep); break; } \
                      if (tt) go("k_exp_gate_up_t_mx<" #T ",Q8_0>", k_exp_gate_up_t_mx<T, T_Q8_0>, g, dim3(128), wgemv_smem(T), ep); \
                      else go("k_exp_gate_up_mx<" #T ",Q8_0>", k_exp_gate_up_mx<T, T_Q8_0>, g, dim3(256), wgemv_smem(T), ep); break;
-                X(T_NVFP4) X(T_MXFP4) X(T_Q4_K) X(T_Q5_K) X(T_Q3_K) X(T_Q2_K) X(T_IQ4_XS)
+                X(T_NVFP4) X(T_MXFP4) X(T_Q4_K) X(T_Q5_K) X(T_Q3_K) X(T_Q2_K) X(T_IQ4_XS) IQ_TYPES(X)
 #undef X
                 default: return fail("shared expert slot: routed type");
             }
@@ -1002,7 +1015,7 @@ public:
 #define X(T) case T: if constexpr (XcOk<T>::v) if (xtc) { go("k_exp_gu_tc<" #T ">", k_exp_gu_tc<T>, dim3(F / 32, W * NU + 1), dim3(128), wexp_gu_smem<T>(), ep); break; } \
                  if (tt) go("k_exp_gate_up_t<" #T ">", k_exp_gate_up_t<T>, dim3(F / 32, W * NU + 1), dim3(128), wgemv_smem(T), ep); \
                  else go("k_exp_gate_up<" #T ">", k_exp_gate_up<T>, dim3(F / 32, W * NU + 1), dim3(256), wgemv_smem(T), ep); break;
-            Q4_TYPES(X)
+            Q4_TYPES(X) IQ_TYPES(X)
 #undef X
             default: return fail(std::string("expert weights of type ") + qtype_info(gm.type).name);
         }
@@ -1036,7 +1049,7 @@ public:
 #define X(T) case T: if constexpr (XcOk<T>::v) if (xmx) { go("k_exp_down_tc_mx<" #T ",Q8_0>", k_exp_down_tc_mx<T, T_Q8_0>, dim3(E / 32, W * NU + 1), dim3(128), wexp_down_smem<T>(), dp); break; } \
                      if (tt) go("k_exp_down_t_mx<" #T ",Q8_0>", k_exp_down_t_mx<T, T_Q8_0>, dim3(E / 32, W * NU + 1), dim3(64), wgemv_smem(T), dp); \
                      else go("k_exp_down_mx<" #T ",Q8_0>", k_exp_down_mx<T, T_Q8_0>, dim3(E / 32, W * NU + 1), dim3(128), wgemv_smem(T), dp); break;
-                X(T_NVFP4) X(T_MXFP4) X(T_Q4_K) X(T_Q5_K) X(T_Q3_K) X(T_Q2_K) X(T_IQ4_XS)
+                X(T_NVFP4) X(T_MXFP4) X(T_Q4_K) X(T_Q5_K) X(T_Q3_K) X(T_Q2_K) X(T_IQ4_XS) IQ_TYPES(X)
 #undef X
                 default: return fail("shared expert slot: routed type");
             }
@@ -1045,7 +1058,7 @@ public:
 #define X(T) case T: if constexpr (XcOk<T>::v) if (xtc) { go("k_exp_down_tc<" #T ">", k_exp_down_tc<T>, dim3(E / 32, W * NU + 1), dim3(128), wexp_down_smem<T>(), dp); break; } \
                  if (tt) go("k_exp_down_t<" #T ">", k_exp_down_t<T>, dim3(E / 32, W * NU + 1), dim3(64), wgemv_smem(T), dp); \
                  else go("k_exp_down<" #T ">", k_exp_down<T>, dim3(E / 32, W * NU + 1), dim3(128), wgemv_smem(T), dp); break;
-            Q4_TYPES(X)
+            Q4_TYPES(X) IQ_TYPES(X)
 #undef X
             default: return fail(std::string("expert weights of type ") + qtype_info(L.down.type).name);
         }
@@ -2044,6 +2057,7 @@ public:
         for (const Layer & L : m.layers) {
             if (L.kind == DELTANET && !L.qkvz.data && !L.qkv.data) return "DeltaNet without its projections";
             if (L.sc_gu && !L.gate_up.data) return "joined scales on split experts";
+            if (iq_type((L.gate_up.data ? L.gate_up : L.gate).type) || iq_type(L.down.type)) return "IQ1 to IQ3 experts";
         }
         return "";
     }
@@ -2756,7 +2770,7 @@ public:
             }
             const Mat & gx = L.gate_up.data ? L.gate_up : L.gate;
             if (!gx.data || !L.down.data) return bad("the experts are missing");
-            if (!qtype_ok(gx.type) || !qtype_ok(L.down.type) || (!L.gate_up.data && (!L.up.data || L.up.type != L.gate.type)))
+            if (!ex_type_ok(gx.type) || !ex_type_ok(L.down.type) || (!L.gate_up.data && (!L.up.data || L.up.type != L.gate.type)))
                 return bad("expert weights of a type the engine doesn't read");
             if (!ok(L.gate_s, E, "shared gate") || !ok(L.up_s, E, "shared up") || !ok(L.down_s, m.n_ff_shexp, "shared down", true)) return false;
             if (L.gate_inp_s.data && !ok(L.gate_inp_s, E, "shared expert gate")) return false;

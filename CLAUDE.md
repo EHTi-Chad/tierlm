@@ -29,6 +29,7 @@ settings.
 
 **The work**
 - Correct output before speed. A build that writes wrong text has no speed.
+- The old engine is a dead end (Dec 22): no fixes and no speed runs on it.
 - Speed floor: 464 tok/s on average (80% of Basalt's 580) writing code, Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090, in his own
   chat-page test. No floor for AMD, other models or other cards: correct, and as fast as we can.
 - Finish one model family before starting the next. Order so far: Qwen4 and NemoChonk, then the rest of `rebuild/MODELS.md`.
