@@ -236,7 +236,8 @@ fallback works, and the README and docs match what the program does.
 
 - **`rebuild` on https://github.com/EHTi-Chad/tierlm is the project's main branch now** (Chad, Dec 21). Start from it,
   branch worktrees from it, and merge back into it. The old `main` branch holds the released versions people download
-  (0.9.12, ggml engine). Leave it alone, and don't change GitHub's default branch, until Chad says so.
+  (0.9.12, ggml engine). Leave it alone, and don't change GitHub's default branch, until Chad says so. He plans to make
+  `rebuild` the default once there is a working build for both NVIDIA and AMD that is faster than the current release (Dec 22).
 - Author every commit `ehti-chad <chad@ehti.ca>`, in plain words.
   Keep contributors' authorship: three commits are Tom Heiber's. No Claude session links.
 - Small commits that build. One worktree per builder, removed after the merge.
