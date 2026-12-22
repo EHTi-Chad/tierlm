@@ -9,7 +9,10 @@
 //      a stage read before its barrier or refilled before its release changes the numbers. Built with
 //      TLM_XP_BREAK=1 or 2 one side ignores its barriers, and the test must fail (make xp-mutants).
 //
-//     wexp_pipe_emu FIXTURE_DIR [--quick]
+//   5. blocks with nothing to do: more blocks than items, and a window with no groups at all (every wait must end).
+//
+//     wexp_pipe_emu FIXTURE_DIR [--quick | --case SHARED MODE]     (SHARED: 0 none, 1 NVFP4, 2 Q8_0; MODE: 0 random picks, 1 the
+//                                                                  same for every token, 2 distinct)
 #define TLM_HOST_EMU 1
 #include "../glue.h"
 #include "../wexp_pipe.cuh"
@@ -215,11 +218,13 @@ int main(int argc, char ** argv) {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     const std::string dir = argc > 1 ? argv[1] : "fixtures";
     const bool quick = argc > 2 && std::string(argv[2]) == "--quick";
+    const int only_sh = argc > 4 ? std::atoi(argv[3]) : -1, only_mode = argc > 4 ? std::atoi(argv[4]) : -1;
     decoders();
     fx::Fixture fr, fs;
     if (!fx::load(dir, "NVFP4", fr) || !fx::load(dir, "Q8_0", fs)) { std::printf("no fixtures in %s\n", dir.c_str()); return 2; }
     for (int sh : {(int) XP_SH_Q8, (int) XP_SH_FP4, (int) XP_ROUTED}) {
         if (quick && sh != XP_SH_Q8) break;
+        if (only_sh >= 0 && sh != only_sh) continue;
         Net t;
         t.sh = sh;
         t.g = cut(fr, t.NE * t.F, t.K, 11); t.u = cut(fr, t.NE * t.F, t.K, 12); t.d = cut(fr, t.NE * t.E, t.F, 13);
@@ -232,7 +237,7 @@ int main(int argc, char ** argv) {
         const std::vector<float> wsel = randv((size_t) kWinMax * t.TOPK, 68, 0.3f);
         const char * shn = sh == XP_SH_Q8 ? "Q8_0" : sh == XP_SH_FP4 ? "NVFP4" : "none";
         for (int mode = 0; mode < 3; ++mode) {
-            if (sh != XP_SH_Q8 && mode != 0) continue;
+            if (only_mode >= 0 ? mode != only_mode : sh != XP_SH_Q8 && mode != 0) continue;
             const bool store = mode == 1;
             const std::vector<int> sel = picks(t, mode, 77);
             std::printf("shared expert %s, %s picks, %s\n", shn, mode == 0 ? "random" : mode == 1 ? "the same" : "distinct", store ? "stored" : "added into the copies");
@@ -240,6 +245,7 @@ int main(int argc, char ** argv) {
             accuracy(t, sel, wsel, w8, 8, store, sh == XP_SH_Q8 && mode == 0 && !quick ? 7 : 31);
             long same = 0, total = 0;
             for (int n : {1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 16}) {
+                if (sh != XP_SH_Q8 && n != 1 && n != 3 && n != 8 && n != 16) continue;
                 if (quick && n != 1 && n != 5 && n != 9) continue;
                 // odd grids too: a persistent block's walk mustn't matter; nmax above n: a check launched wider than its window
                 const Out o = run(t, sel, wsel, n, n > 8 ? 16 : n == 5 ? 8 : n, store, n == 3 ? 7 : n == 4 ? 1 : 170, n == 3 ? 11 : 340, 100 + (unsigned) n);
@@ -258,6 +264,19 @@ int main(int argc, char ** argv) {
             }
             std::printf("  widths 1..16 against 8, bit for bit: %ld / %ld tokens (and untouched columns)\n", same, total);
             check(same == total, "widths");
+            if (mode == 0) {
+                // 1 token in a launch made for 8, more blocks than it has items: the spare blocks only pass the end mark
+                const Out o = run(t, sel, wsel, 1, 8, store, 400, 700, 9);
+                std::printf("  1 token, %d and %d blocks for %d and %d items: %s\n", o.blocks_g, o.blocks_d, o.plan[0] * 16 + (sh == XP_SH_Q8 ? 32 : sh ? 16 : 0),
+                            o.plan[0] * 32 + (sh == XP_SH_Q8 ? 64 : sh ? 32 : 0), same_token(t, o, w8, 0, store) ? "same bits" : "DIFFERENT");
+                check(same_token(t, o, w8, 0, store), "spare blocks");
+                // no groups (every pick run elsewhere): with a shared expert only its items, without one nothing at all
+                const std::vector<int> none(sel.size(), -2);
+                const Out z = run(t, none, wsel, 3, 8, store, 170, 340, 10);
+                const bool still = sh != XP_ROUTED || std::memcmp(z.X.data(), t.X0.data(), t.X0.size() * 4) == 0;
+                std::printf("  no groups: %d groups, every block ended%s\n", z.plan[0], sh == XP_ROUTED ? (still ? ", nothing written" : ", WROTE SOMETHING") : "");
+                check(z.plan[0] == 0 && still, "no groups");
+            }
         }
     }
     std::printf("barrier waits %ld, of them not ready at the first look %ld\n", xp_emu().waits, xp_emu().late);

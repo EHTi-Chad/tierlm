@@ -90,7 +90,7 @@ static inline bool xp_ok(int tr, int td, const XpGuArgs & g, const XpDownArgs & 
     const int F = g.e.F, Fs = g.e.Fs ? g.e.Fs : F;
     if (tr != T_NVFP4 || td != T_NVFP4 || g.sh == XP_END || d.sh != g.sh) return false;
     if (!g.e.plan || !d.e.plan || d.e.F != F || d.e.Fs != g.e.Fs || g.e.nmax > kWinMax || g.e.nmax != d.e.nmax) return false;
-    if (g.e.K % kXpK || F % kXpK || Fs % kXpK || d.e.E % 64 || g.h_stride < (F > Fs ? F : Fs) || g.h_stride % 8 || g.xf_stride % 4) return false;
+    if (g.e.K <= 0 || F <= 0 || d.e.E <= 0 || g.e.K % kXpK || F % kXpK || Fs % kXpK || d.e.E % 64 || g.h_stride < (F > Fs ? F : Fs) || g.h_stride % 8 || g.xf_stride % 4) return false;
     if (g.e.g_row_bytes != g.e.K / 64 * 36 || g.e.u_row_bytes != g.e.g_row_bytes || d.e.row_bytes != F / 64 * 36) return false;
     if (!al(g.e.g, g.e.g_row_bytes, g.e.g_exp_bytes) || !al(g.e.u, g.e.u_row_bytes, g.e.u_exp_bytes) || !al(d.e.d, d.e.row_bytes, d.e.exp_bytes)) return false;
     if (g.sh != XP_ROUTED) {
@@ -397,6 +397,7 @@ static __device__ __forceinline__ void xp_lookup(const XpWalk & w, int item, XpR
     const int lane = tlm_lane();
     tlm_warp_barrier();                                         // (the lanes finish an item apart: all are done with the last record)
     int grp = -1, first = 0, tiles = w.plan[0];
+    if (tiles > w.n * w.topk) tiles = w.n * w.topk;             // (never, with a plan for this window: keeps the walk finite)
     const int want = item < w.sh_items ? -1 : (item - w.sh_items) / w.per;
     if (w.n <= kXpTile) {
         if (want < tiles) grp = want;                           // (-1 for a shared item)
