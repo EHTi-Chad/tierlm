@@ -1,13 +1,16 @@
 # tierlm new engine: status
 
-**As of Dec 22, 2026, 3:16 PM (Toronto), commit `fbffb23a` on `rebuild`.** Rewritten by `/handoff`. Rules, paths and lessons: `CLAUDE.md`. Plan and
+**As of Dec 22, 2026, 3:25 PM (Toronto), commit `fbffb23a` on `rebuild`.** Rewritten by `/handoff`. Rules, paths and lessons: `CLAUDE.md`. Plan and
 process: `HANDOFF.md`. Each model's state: `rebuild/MODELS.md`.
 
 ## State
 
+- Rechecked after a `/clear`, no code changed and the graphics card not used: the tree is clean, no build or test is running, and the IQ1 to IQ3
+  speeds, accuracy and compile results below match their logs. Everything else here is carried over, unverified in that session.
 - Branch `rebuild`, last commit before this file's own `fbffb23a` (Qwen4's IQ1 to IQ3 files). `build-gate-cu12.9` has it; the zips and
   `build-preview-portable` are older. Nothing since `aebc5764` is pushed.
-- Last build Chad tested: `6b9e84b` (Dec 21 evening). His own preview still runs that day's build.
+- Last build Chad tested: `6b9e84b` (Dec 21 evening). His own preview still has that day's build; its server
+  wasn't running at 3:22 PM Dec 22 (its window is still open, nothing answers on port 8041). Why it stopped isn't known; no crash is logged.
 - On GitHub: pre-release `v0.9.13-preview1`, the RTX 50 zip built from `11ef0182` (Qwen4 only). The latest release is 0.9.12.
 - **Built, not sent:** `dist\tierlm-0.9.13-preview2-windows-rtx50.zip` (630 MB, sha256 172424260bc04fc2...), Qwen4 and NemoChonk, for the
   5080 PC. In it Qwen4's IQ1 to IQ3 files still run on the old engine. The zip is on the 5090 PC; Chad is at the 5080 PC.
@@ -133,5 +136,7 @@ Qwen4's spill to the SSD on the new engine. The `hp.nemochonk` checks for `cold_
 test with its UD-Q8_K_XL (62 GB, in `G:\Models\unsloth\Qwen4-35B-A3B`), the 5080 PC imitated as for NemoChonk (`rebuild/referee/nemochonk`: `ballast.py`,
 `nc.py`): accuracy with `rebuild/referee/qwen4-acc.sh`, then speed. Its shared expert and DFlash guessing are what NemoChonk's pool never had to
 handle. Then Flash-Next (78 to 120 GB). A new session needs his go before it uses the card.
+The script that timed the IQ files (`speed.sh`, around `nc.py`) is not in the repo: its text is in `.claude/transcripts/2026-12-22_14-34_459b1dd7.txt`,
+at 14:53:51.
 
-Last session transcript: `.claude/transcripts/2026-12-22_14-34_459b1dd7.txt` (archive, do not read in full; search it only when STATUS.md lacks something)
+Last session transcript: `.claude/transcripts/2026-12-22_15-21_12b88468.txt` (archive, do not read in full; search it only when STATUS.md lacks something)
