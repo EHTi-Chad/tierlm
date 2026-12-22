@@ -17,7 +17,7 @@ WINDOW_SPEED.md: measurements) and `rebuild/results/` (timings from the RTX 5090
   the new engine. Every new path gets a switch and leaves the old one as the fallback.
 - Speed floor, NVIDIA only: 464 tok/s on average (80% of Basalt's 580) writing code with Qwen4-35B-A3B NVFP4 at 256K, f16 KV
   cache, on the RTX 5090. The goal is still as fast and as accurate as possible. Never trade correct output for speed.
-- Every change builds for both NVIDIA (CUDA) and AMD (ROCm).
+- Every change builds for both NVIDIA (CUDA) and AMD (ROCm). Cards: RTX 20 to 50, RX 5000 to 9000 (Chad, Dec 22).
 - Techniques from other engines are fine to learn from. Their code is not copied.
 - Report speed from his real settings in the chat page, code and prose both. Greedy or API-only numbers misled us twice.
   He tests each build himself and that result counts.

@@ -58,7 +58,7 @@ See docs/ENGINE_PLAN.md for today's measurements (nsys breakdown of the 5.45 ms)
 - This chat is the only tierlm project chat. Chad's 5090 PC is off limits until he frees it.
 - Reply target on Y1: about 500 tok/s. 580 (Basalt) is a stretch goal, not a rule.
 - DFlash 2 drafter: the new engine keeps a small safetensors reader for drafter files only (tierlm has read RadixArk's DFlash 2 drafter since 0.9.11, approved by Chad). "No converted formats" is about model files.
-- Vulkan, pre-RTX-20 NVIDIA and RDNA2 are out of scope (Chad: CUDA and ROCm only, target cards listed above). No ggml compatibility release is planned.
+- Vulkan and pre-RTX-20 NVIDIA are out of scope (Chad: CUDA and ROCm only). RX 5000 and 6000 (RDNA1/2) are in since Dec 22 (Chad). No ggml compatibility release is planned.
 - OS-specific code lives in one place: src/platform/ (engine/ code calls it; no engine/platform/).
 - Ownership for wave 2 is in rebuild/review/REVIEW_WAVE1.md section 10. Only line a edits CMakeLists.txt, src/model.cpp and src/model.h. Other lines build their pieces with their own small CMake file inside their folder; the integrator wires them into the main build.
 - Speed bar raised (Dec 19, 23:43): at least 85% of Basalt on the same model, card and settings (was 75%). Y1 reply: about 500 tok/s (85% of 580 = 493); Y2 plain: about 266 tok/s (85% of 313). Today: 60% on a plain GGUF (189 vs 313).

@@ -30,7 +30,9 @@ There is no speed bar for AMD, other models or other cards. They must be correct
 - Ask before using his graphics card or restarting the preview. Push, publish and release only when he says so.
 - Each new path gets a switch, so it can be turned off without a rebuild. During the change-over the old engine is the
   fallback; it goes away family by family as rule 4 is met.
-- Cards in scope: NVIDIA RTX 20, 30, 40 and 50 (CUDA 12.9); AMD RX 7700, 7800, 7900, 9060 and 9070 (latest ROCm). No Vulkan.
+- Cards in scope: NVIDIA RTX 20, 30, 40 and 50 (CUDA 12.9); AMD RX 5000, 6000, 7000 and
+  9000 (latest ROCm; widened by Chad, Dec 22, from the 7000 and 9000). No Vulkan. The engine file compiles for all of them
+  (gfx1010 to gfx1201); no AMD card has run it, and AMD's own ROCm support for the RX 5000 is uncertain.
 
 ---
 

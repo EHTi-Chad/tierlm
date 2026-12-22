@@ -118,10 +118,10 @@ if(TIERLM_Q4X_ENGINE AND TIERLM_CUDA)
   target_compile_definitions(tierlm_core PRIVATE TIERLM_Q4X_ENGINE=1)
   target_include_directories(tierlm_core PRIVATE engine)
 elseif(TIERLM_Q4X_ENGINE AND GGML_HIP)
-  # AMD: the same source as HIP, for RDNA3 (RX 7700-7900: gfx1100-1102) and RDNA4 (RX 9060/9070: gfx1200/1201), the
-  # cards rebuild/plan/PLAN.md targets; ggml's own AMD engine keeps its wider list (AMDGPU_TARGETS / GPU_TARGETS).
+  # AMD: the same source as HIP, for RDNA1 (RX 5000: gfx1010/1012), RDNA2 (RX 6000: gfx1030-1034), RDNA3 (RX 7000:
+  # gfx1100-1102) and RDNA4 (RX 9000: gfx1200/1201), the cards in scope (HANDOFF.md); ggml's own AMD engine keeps its wider list (AMDGPU_TARGETS / GPU_TARGETS).
   # Wave32 (engine/gpu.h's TLM_WS), f32 denormals kept (the device sampler needs them), no fast-math.
-  set(TIERLM_Q4X_HIP_ARCHS "gfx1100;gfx1101;gfx1102;gfx1200;gfx1201" CACHE STRING "AMD targets of the new Qwen4 step")
+  set(TIERLM_Q4X_HIP_ARCHS "gfx1010;gfx1012;gfx1030;gfx1031;gfx1032;gfx1034;gfx1100;gfx1101;gfx1102;gfx1200;gfx1201" CACHE STRING "AMD targets of the new Qwen4 step")
   # Targets that only link HIP code (tierlm_core and the programs, through tlm_qwen4exp) need an architecture list
   # too: ggml's (AMDGPU_TARGETS / GPU_TARGETS) when given, else the step's. None comes from the build machine's card.
   if(NOT CMAKE_HIP_ARCHITECTURES)

@@ -71,8 +71,15 @@ static inline long long mbx_clock() {
 static inline void mbx_pause() { std::this_thread::yield(); }
 #elif defined(TLM_HIP)
 static __device__ __forceinline__ void mbx_fence_sys() { __builtin_amdgcn_fence(__ATOMIC_SEQ_CST, ""); }
-// RDNA3/4 real-time counter (100 MHz on gfx11/gfx12; the host converts the timeout with hipDeviceAttributeWallClockRate)
-static __device__ __forceinline__ long long mbx_clock() { return (long long) __builtin_amdgcn_s_sendmsg_rtnl(0x83); }
+// The real-time counter (100 MHz; the host converts the timeout with hipDeviceAttributeWallClockRate): RDNA3/4 (gfx11,
+// gfx12) ask for it with a message, RDNA1/2 (gfx10: RX 5000 and 6000) read it with an instruction gfx11 dropped
+static __device__ __forceinline__ long long mbx_clock() {
+#if defined(__GFX10__)
+    return (long long) __builtin_amdgcn_s_memrealtime();
+#else
+    return (long long) __builtin_amdgcn_s_sendmsg_rtnl(0x83);
+#endif
+}
 static __device__ __forceinline__ void mbx_pause() { __builtin_amdgcn_s_sleep(2); }
 #else
 static __device__ __forceinline__ void mbx_fence_sys() { __threadfence_system(); }

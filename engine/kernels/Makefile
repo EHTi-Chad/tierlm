@@ -140,7 +140,7 @@ check-nvcc: $(CC_SRCS) $(HDRS) $(W3HDRS)
 	  -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 || exit 1; done
 	@echo "check-nvcc: sm_75 sm_86 sm_89 sm_120 ok"
 
-HIP_ARCHS := gfx1100 gfx1101 gfx1102 gfx1200 gfx1201
+HIP_ARCHS := gfx1010 gfx1012 gfx1030 gfx1031 gfx1032 gfx1034 gfx1100 gfx1101 gfx1102 gfx1200 gfx1201
 check-hip: $(CC_SRCS) $(HDRS) $(W3HDRS) tests/hip_shim.h
 	@mkdir -p $(B)
 	@for f in $(CC_SRCS); do n=$$(basename $$f .cu); for a in $(HIP_ARCHS); do \
