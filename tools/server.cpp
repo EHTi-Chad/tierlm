@@ -3995,6 +3995,7 @@ int main(int argc, char** argv) {
             const SpecStats& st = spx->stats();
             r.drafted = st.drafted; r.accepted = st.accepted; r.checks = st.steps; r.looked = st.looked; r.look_ok = st.look_ok;
             r.guess_ms = st.guess_s * 1e3; r.check_ms = st.check_s * 1e3; r.catch_ms = st.catch_s * 1e3;
+            if (st.carded > 0) std::fprintf(stderr, "reply: %d of %d checks picked on the graphics card\n", st.carded, st.steps);
         }
         if (r.stop != "stop") r.full = native ? raw : visible;
         if (r.stop != "stop" && r.stop != "abort") {                                  // release held-back text

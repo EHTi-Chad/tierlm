@@ -174,7 +174,7 @@ int main(int argc, char** argv) {
             u.s = Sampling();
             u.s.repeat_last_n = 64;
             if (set == "a") { u.s.temperature = 0.7f; u.s.top_k = 40; u.s.top_p = 0.9f; u.s.min_p = 0.05f; u.s.repeat_penalty = 1.1f; }
-            else if (set == "c") { u.s.temperature = 0.03f; u.s.top_k = 40; u.s.top_p = 0.9f; u.s.min_p = 0.05f; u.s.repeat_penalty = 1.1f; }
+            else if (set == "c") { u.s.temperature = 1e-4f; u.s.top_k = 40; u.s.top_p = 0.9f; u.s.min_p = 0.05f; u.s.repeat_penalty = 1.1f; }
             else { u.s.temperature = 1.0f; u.s.top_k = 20; u.s.top_p = 0.95f; u.s.min_p = 0.0f; u.s.repeat_penalty = 1.0f; }
         }
         u.seed = g();
