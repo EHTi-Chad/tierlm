@@ -69,7 +69,10 @@ What made the difference:
    an "out of room" message. Needs a graceful answer.
 4. Find the fastest settings and the Benchmark page ban end tokens, so they pick on the host and read low, and the
    "no speculative decoding" row runs with DFlash guesses. The card side already takes up to 64 banned tokens.
-5. NVFP4 with some experts in RAM falls back to the old engine ("per-expert scales"): matters on 8 and 16 GB cards.
+5. No fallback to the old engine, on any card (Chad, Dec 22: the goal is to replace it completely). NVFP4 with experts in
+   RAM runs on the new engine since Dec 22 (`rebuild/results/5090-2026-12-22`), split or whole layers. What still goes to
+   ggml: reading prompts, a context memory other than f16, part of the attention or context memory off the card, more than
+   one conversation at once, images, two cards. During a reply the VRAM experts don't follow the conversation yet.
 6. Then the other models, NemoChonk (Mistral 5) first. `engine/families/` has gemma4, gptoss and qwen35, not connected to
    the app yet. Other PCs need builds for their cards (20/30/40 series: sm_75, sm_86, sm_89).
 
@@ -78,6 +81,8 @@ What made the difference:
 - Slower on the card, now off: L1 prefetch, split-K tensor cores (`TC_SPLIT`), the first tensor-core experts
   (`TC_EXPERTS`), the first fused mixer (`HC_FUSED`), `HC_DOWN`, staged Q8_0 loads for the step (the drafter keeps them).
 - The card's shared memory isn't zeroed; the emulator's is. Test with poisoned shared memory.
+- A kernel that calls into the driver's code (the bulk copy, `cp.async.bulk`) makes the driver set aside call stack for
+  every thread the card can hold: 3 GB on the 5090, at its first graph. `TIERLM_Q4X_MEM_LOG=1` shows who takes memory.
 - `cudaMemset` runs on the legacy stream and raced uploads on ours: sync at allocation.
 - Shared memory past 48 KB needs the launch attribute set. Every wait on a counter or barrier must be bounded.
 - MSVC lacks `_cvtsh_ss` and finds `type_info` ambiguous. An exe that is running can be renamed but not overwritten.

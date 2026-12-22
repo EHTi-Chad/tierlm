@@ -68,7 +68,7 @@ Two things set the speed: **milliseconds per check** and **tokens kept per check
 | 4 | Qwen4 reply step | `engine/families/qwen4exp/` | Runs in the app. The part that reached 494 |
 | 5 | Prompt reading | same folder, `TIERLM_Q4X_PREFILL=1` | Written, off. Refuses prompts past the sparse-attention budget, so ggml reads prompts today |
 | 6 | Guessing (DFlash, MTP, prompt lookup) | `q4x_dflash.cuh`, `src/speculate.cpp` | DFlash and MTP run on the engine |
-| 7 | Experts in RAM | `engine/cpu/`, `engine/kernels/mailbox.cuh` | Works for plain GGUF quants. NVFP4 with experts in RAM falls back to the old engine |
+| 7 | Experts in RAM | `engine/cpu/`, `engine/kernels/mailbox.cuh` | Works for plain GGUF quants and, since Dec 22, for NVFP4: experts split or whole layers in RAM. Not run on a real 16 GB card yet |
 | 8 | AMD | same source built as HIP, `engine/kernels/AMD_STATUS.md` | Compiles. Never run. The ROCm release zip does not carry the new step yet |
 | 9 | Other model families | `engine/families/` gemma4, gptoss, qwen35 | Written, not connected to the app. NemoChonk not started |
 | 10 | App: server, web page, settings | `tools/server.cpp`, `web/` | Works |
