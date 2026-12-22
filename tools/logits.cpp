@@ -448,7 +448,10 @@ int main(int argc, char** argv) {
             // their log-probabilities, "t id:lp id:lp ...", one line each (to compare two ways of running the model)
             const int K = std::max(1, std::atoi(tk));
             const bool mark = std::getenv("TIERLM_STEP_MARK") != nullptr;
+            // TIERLM_STEP_RESET=N: a new conversation every N tokens (many short texts in one load)
+            const size_t part = std::getenv("TIERLM_STEP_RESET") ? (size_t)std::max(0, std::atoi(std::getenv("TIERLM_STEP_RESET"))) : 0;
             for (size_t t = 0; t < ids.size(); ++t) {
+                if (part && t && t % part == 0) m->reset();
                 if (mark) std::fprintf(stderr, "step-pos %zu\n", t);
                 const std::vector<float> l = m->eval({ids[t]}, nt);
                 float mx = l[0];
@@ -462,6 +465,15 @@ int main(int argc, char** argv) {
                 std::printf("%zu", t);
                 for (int k = 0; k < K; ++k) std::printf(" %d:%.6f", ord[k], l[ord[k]] - lse);
                 std::printf("\n");
+                // TIERLM_SAVE_AT=p1,p2,... TIERLM_SAVE_DIR=folder: the conversation's whole memory (Model::save) after those
+                // positions, parts one after another, their sizes in p<P>.txt (to compare two engines' memories)
+                static const std::string at = std::string(",") + (std::getenv("TIERLM_SAVE_AT") ? std::getenv("TIERLM_SAVE_AT") : "") + ",";
+                if (const char* dir = std::getenv("TIERLM_SAVE_DIR"); dir && at.find("," + std::to_string(t) + ",") != std::string::npos) {
+                    const Model::Snapshot sn = m->save();
+                    const std::string base = std::string(dir) + "/p" + std::to_string(t);
+                    if (FILE* f = std::fopen((base + ".bin").c_str(), "wb")) { for (const auto& q : sn.parts) std::fwrite(q.data(), 1, q.size(), f); std::fclose(f); }
+                    if (FILE* f = std::fopen((base + ".txt").c_str(), "wb")) { for (const auto& q : sn.parts) std::fprintf(f, "%zu\n", q.size()); std::fclose(f); }
+                }
             }
             return 0;
         }

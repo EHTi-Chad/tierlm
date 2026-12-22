@@ -60,7 +60,28 @@ struct WgemvEpiArgs {
     // tc_tk (zero before and after). Zero (callers that clear the struct): no split.
     float * tc_ws; int * tc_tk; int tc_ks;
     int early;                  // tier P: 1 lets the next kernel in right after this one's own wait (0: when it ends)
+    // float weights only: the input before its rounding to 8 bits, token column c at xf + c * xf_stride (null: the 8-bit
+    // blocks). Flash-Next's UD-IQ3_XXS keeps DeltaNet's alpha and beta and the mixers' inject weights in F32, and the old engine
+    // gives those exact inputs. It did not cure that file's worse stretches (rebuild/results/5090-2026-12-22-flash-next).
+    const float * xf; int xf_stride;
 };
+
+// Lane `lane`'s sums of a float row for the n columns, float input: units (32 numbers) lane, lane + 32, ... in order
+template <int T>
+static __device__ __forceinline__ void wepi_float_row(const WgemvEpiArgs & p, const uint8_t * row, int u0, int u1, int lane, int n, float * acc) {
+    for (int u = u0 + lane; u < u1; u += TLM_WS) {
+        float w[32];
+#pragma unroll
+        for (int i = 0; i < 32; ++i) w[i] = wf<T>(row, 32 * u + i);
+        for (int c = 0; c < n; ++c) {
+            const float * x = p.xf + (size_t) c * p.xf_stride + 32 * u;
+            float s = acc[c];
+#pragma unroll
+            for (int i = 0; i < 32; ++i) s = tlm_fma(w[i], x[i], s);
+            acc[c] = s;
+        }
+    }
+}
 
 // The epilogue of row r, part `part`, run by every lane of the warp: lane c holds token c's sum v (c < n).
 static __device__ __forceinline__ void we_store(const WgemvEpiArgs & p, const WSeg & s, int r, int part, float v, int n) {
@@ -116,7 +137,13 @@ static __device__ __forceinline__ void wepi_item(const WgemvEpiArgs & p, int ite
 #pragma unroll
     for (int c = 0; c < kWinMax; ++c) { acc_a[c] = 0.0f; acc_b[c] = 0.0f; }
     const uint8_t * ra = s.w + (int64_t) r0 * s.row_bytes;
-    WLane2<T, TLM_WS>::run(ra, two ? ra + s.row_bytes : ra, part * upp, (part + 1) * upp, tlm_lane(), n, p.x, coff, t, acc_a, acc_b);
+    bool exact = false;
+    if constexpr (IsFloat<T>::v) if (p.xf) {
+        exact = true;
+        wepi_float_row<T>(p, ra, part * upp, (part + 1) * upp, tlm_lane(), n, acc_a);
+        if (two) wepi_float_row<T>(p, ra + s.row_bytes, part * upp, (part + 1) * upp, tlm_lane(), n, acc_b);
+    }
+    if (!exact) WLane2<T, TLM_WS>::run(ra, two ? ra + s.row_bytes : ra, part * upp, (part + 1) * upp, tlm_lane(), n, p.x, coff, t, acc_a, acc_b);
     wreduce2<TLM_WS>(acc_a, acc_b, n);
     we_store(p, s, r0, part, lane_pick(acc_a, tlm_lane()), n);
     if (two) we_store(p, s, r0 + 1, part, lane_pick(acc_b, tlm_lane()), n);

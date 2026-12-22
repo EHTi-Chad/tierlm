@@ -179,8 +179,9 @@ attention reads the ring with a warp a row (fine at 2K, to measure on the card);
   with TINY_F=256, and TINY_X16=1 for --forced). `make test-xp`, `xp-mutants`, `check-xp` in engine/kernels.
 - Experts per token (not grouped by expert), P tier only; no int8 MMA (T) or sm_120a (B) paths.
 - Weight types instantiated: Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2_K-Q6_K, IQ4_NL, IQ4_XS, MXFP4, NVFP4 (+ F32/F16/BF16 where
-  the token engine took floats). IQ1/IQ2/IQ3: the routed experts only (off: `TIERLM_Q4X_IQ=0`), on another
-  tensor they refuse at create, and so do TQ, Q1_0/Q2_0 (the old path runs those files).
+  the token engine took floats). IQ1/IQ2/IQ3 and Q2_0: the routed experts only (off: `TIERLM_Q4X_IQ=0`), on another
+  tensor they refuse at create, and so do TQ and Q1_0
+  (DeltaNet, attention and mixer matrices kept as floats get the input as floats, `TIERLM_Q4X_FLOAT_IN=0`: rounded to 8 bits) (the old path runs those files).
 - Shapes as the token engine: width a multiple of 256, DeltaNet heads 128 wide, attention heads 128/256, one n-gram layer,
   experts all in VRAM, one conversation, no scaled rotary positions.
 

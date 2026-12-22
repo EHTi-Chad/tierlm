@@ -32,7 +32,8 @@ settings.
 
 **The work**
 - Correct output before speed. A build that writes wrong text has no speed.
-- The old engine is a dead end (Dec 22): no fixes and no speed runs on it.
+- The old engine is a dead end (Dec 22): no fixes and no speed runs on it. By the end its code is deleted. Its only use is a number
+  to test and then beat: every model must run better on the new engine.
 - Speed floor: 464 tok/s on average (80% of Basalt's 580) writing code, Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090, in his own
   chat-page test. No floor for AMD, other models or other cards: correct, and as fast as we can.
 - Finish one model family before starting the next. Order so far: Qwen4 and NemoChonk, then the rest of `rebuild/MODELS.md`.
@@ -116,6 +117,8 @@ was slower.
 **Testing**
 - Compare engines from the same learned experts, in the same order, with replies of the same length: 200-word runs misled us on Dec 22.
 - The accuracy test reads word by word: it can't see a broken prompt or broken guessing. Send a chat prompt past 16 tokens too.
+- One long text can't judge a fragile model: Flash-Next tips into a worse stretch after about 500 words on both engines, depending on the
+  VRAM split. Run several splits (`TIERLM_VRAM_MB`) of both engines, and fresh passages (`TIERLM_STEP_RESET=1024`).
 - Guessing on against off: hold the experts in place (`TIERLM_LIVE_PER_LAYER=0`, `TIERLM_LEND_VRAM=0`) and check the log that guesses were
   made in one run and none in the other. DFlash ignores `TIERLM_DRAFT_N=0`; `TIERLM_SPEC_OFF=1` turns it off in tierlm-logits.
 - Greedy or API-only speeds misled us twice. Card memory at 0 MB free makes every number wrong.

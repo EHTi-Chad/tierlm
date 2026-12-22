@@ -113,8 +113,8 @@ static bool r_sync(rstream_t st, std::string & err) {
 #define NC_TYPES(X) X(T_MXFP4) X(T_Q8_0)
 #define IQ_TYPES(X)
 #else
-// The routed experts' types, NemoChonk's and Qwen4's: also the 1- to 3-bit formats the small files use
-#define IQ_TYPES(X) X(T_IQ1_S) X(T_IQ1_M) X(T_IQ2_XXS) X(T_IQ2_XS) X(T_IQ2_S) X(T_IQ3_XXS) X(T_IQ3_S)
+// The routed experts' types, NemoChonk's and Qwen4's: also the 1- to 3-bit formats the small files use (Q2_0: Flash-Next's UD-IQ3_XXS)
+#define IQ_TYPES(X) X(T_IQ1_S) X(T_IQ1_M) X(T_IQ2_XXS) X(T_IQ2_XS) X(T_IQ2_S) X(T_IQ3_XXS) X(T_IQ3_S) X(T_Q2_0)
 #define NC_TYPES(X) Q4_TYPES(X) IQ_TYPES(X)
 #define Q4_TYPES(X) X(T_Q4_0) X(T_Q4_1) X(T_Q5_0) X(T_Q5_1) X(T_Q8_0) X(T_Q2_K) X(T_Q3_K) X(T_Q4_K) X(T_Q5_K) X(T_Q6_K) \
     X(T_IQ4_NL) X(T_IQ4_XS) X(T_MXFP4) X(T_NVFP4)
@@ -137,7 +137,7 @@ static bool iq_type(int t) {
 #undef X
     return false;
 }
-// Qwen4's routed experts (TIERLM_Q4X_IQ=0: a file with IQ1 to IQ3 experts is refused, the old engine runs it)
+// Qwen4's routed experts (TIERLM_Q4X_IQ=0: a file with IQ1 to IQ3 or Q2_0 experts is refused, the old engine runs it)
 static bool ex_type_ok(int t) {
     static const bool iq = !(std::getenv("TIERLM_Q4X_IQ") && std::getenv("TIERLM_Q4X_IQ")[0] == '0');
     return qtype_ok(t) || (iq && iq_type(t));
@@ -579,7 +579,10 @@ public:
     struct Prod { Mat w; WSeg s; };
     struct ConvCfg { const float * cw; const float * cst; float * cout; };
     // Matrices reading one 8-bit input (column stride xs blocks): grouped by type, up to 4 a launch
-    bool products(const std::vector<Prod> & all, const A8g * x, int xs, int k, int W, const char * what, int parts = 1, const ConvCfg * cv = nullptr) {
+    // xf: the same input as floats (stride xfs), for the matrices kept as floats (TIERLM_Q4X_FLOAT_IN=0: the 8-bit input, as before)
+    const bool float_in = !(std::getenv("TIERLM_Q4X_FLOAT_IN") && std::getenv("TIERLM_Q4X_FLOAT_IN")[0] == '0');
+    bool products(const std::vector<Prod> & all, const A8g * x, int xs, int k, int W, const char * what, int parts = 1, const ConvCfg * cv = nullptr,
+                  const float * xf = nullptr, int xfs = 0) {
         std::vector<Prod> list = all;
         while (!list.empty()) {
             const int t = list[0].w.type;
@@ -588,6 +591,7 @@ public:
             p.k = k; p.parts = qtype_ok(t) ? parts : 1; p.x = x; p.x_stride = xs; p.n_dev = &cur->n;
             p.X = X; p.X_stride = (int64_t) HC * E; p.E = E; p.HC = HC; p.inj = injf; p.inj_stride = HC;
             if (cv) { p.conv_w = cv->cw; p.conv_state = cv->cst; p.cout = cv->cout; p.cout_stride = CD; p.cd = CD; p.kc = m.ssm_conv; }
+            if (float_in && ftype_ok(t)) { p.xf = xf; p.xf_stride = xfs; }
             std::vector<Prod> rest;
             for (auto & e : list) { if (e.w.type == t && p.nseg < 4) p.s[p.nseg++] = e.s; else rest.push_back(e); }
 #if !defined(TLM_HIP)
@@ -713,7 +717,7 @@ public:
             go("k_hc_down<Q8_0>", k_hc_down<T_Q8_0>, dim3((unsigned) ((rows + 7) / 8), (unsigned) HC), dim3(256), hc_down_smem(W, E), na, pb);
         } else if (!fuse) {
             go("k_hc_norm", k_hc_norm, dim3(HC, W), dim3(256), 0, na);
-            if (!products(l, xq, HC * E / 32, HC * E, W, what, ks)) return false;
+            if (!products(l, xq, HC * E / 32, HC * E, W, what, ks, nullptr, xn, HC * E)) return false;
         }
         HcMixArgs mp;
         std::memset(&mp, 0, sizeof mp);
@@ -846,7 +850,7 @@ public:
                 go("k_gdn_mid<Q8_0,Q8_0>", k_gdn_mid<T_Q8_0, T_Q8_0>, dim3((unsigned) std::max(1, std::min(4 * sms, items))), dim3(128), 0, ga);
                 ++tp;                                   // (the trace point this layer would have written: traced steps never fuse)
             } else {
-            if (!products(l, hq, E / 32, E, W, "DeltaNet in", 1, &cc)) return false;
+            if (!products(l, hq, E / 32, E, W, "DeltaNet in", 1, &cc, h, E)) return false;
             pmark(P_GDN);
             const GdnArgs ga = gdn_args(li);
             if (undo_mode) go("k_gdn<1,0>", k_gdn<true, false>, dim3(Hv, 4), dim3(128), 0, ga);
@@ -868,7 +872,7 @@ public:
             l.push_back({L.wv, wseg(L.wv, WE_STORE, vv, nkv * hd)});
             if (L.qsa_ratio) { l.push_back({L.idx_q, wseg(L.idx_q, WE_STORE, iq, QH * D)}); l.push_back({L.idx_k, wseg(L.idx_k, WE_STORE, ik, D)}); }
             pmark(P_ATT_IN);
-            if (!products(l, hq, E / 32, E, W, "attention in")) return false;
+            if (!products(l, hq, E / 32, E, W, "attention in", 1, nullptr, h, E)) return false;
             pmark(P_ATT);
             AttnPrepArgs ap;
             std::memset(&ap, 0, sizeof ap);
@@ -2057,7 +2061,7 @@ public:
         for (const Layer & L : m.layers) {
             if (L.kind == DELTANET && !L.qkvz.data && !L.qkv.data) return "DeltaNet without its projections";
             if (L.sc_gu && !L.gate_up.data) return "joined scales on split experts";
-            if (iq_type((L.gate_up.data ? L.gate_up : L.gate).type) || iq_type(L.down.type)) return "IQ1 to IQ3 experts";
+            if (iq_type((L.gate_up.data ? L.gate_up : L.gate).type) || iq_type(L.down.type)) return "IQ1 to IQ3 or Q2_0 experts";
         }
         return "";
     }
