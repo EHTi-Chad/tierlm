@@ -5,6 +5,7 @@
 #include "../q4x_dflash.cuh"
 #include "../q4x_hcfused.cuh"
 #include "../q4x_hcread.cuh"
+#include "../../../kernels/wexp_pipe.cuh"       // (the experts of TIERLM_Q4X_EXP2=1; plain kernels, so including them checks them)
 namespace tlm {
 namespace q4x {
 template __global__ void k_to_f32<T_F16>(const uint8_t *, float *, int64_t);

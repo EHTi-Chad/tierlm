@@ -24,7 +24,7 @@ from gguf import quants
 Q = gguf.GGMLQuantizationType
 A = "qwen4exp"
 C = dict(V=300, E=256, HC=4, R=32, L=8, S=128, HK=2, HV=4, KC=4, NH=2, NKV=1, HD=128, NROT=32, QH=2, QD=32, BUDGET=8, RATIO=4,
-         NE=8, NU=2, F=64, F2=64, PLE_LAYER=1, NGRAM=3, HPN=2, PLE_DIM=32, PLE_K=4, EOS=1, CTX=256, EPS=1e-6, BASE=10000.0)
+         NE=8, NU=2, F=int(os.environ.get("TINY_F", 64)), F2=int(os.environ.get("TINY_F", 64)), PLE_LAYER=1, NGRAM=3, HPN=2, PLE_DIM=32, PLE_K=4, EOS=1, CTX=256, EPS=1e-6, BASE=10000.0)
 f32 = np.float32
 if os.environ.get("TINY_E"): C["E"] = int(os.environ["TINY_E"])   # (another width: 1024 is the narrowest k_hc_read takes)
 
@@ -318,13 +318,14 @@ class Ref:
             top = np.argsort(-p, kind="stable")[:C["NU"]]
             wts = p[top] / max(p[top].sum(), 6.103515625e-5)
             ys = np.zeros(E, f32)
-            ah = self.a(h)
+            xa = h16 if self.eng and os.environ.get("TINY_X16") else self.a      # (TINY_X16=1: TIERLM_Q4X_EXP2's 16-bit activations)
+            ah = xa(h)
             for j, e in enumerate(top):
                 gv = W[b + "ffn_gate_exps.weight"][e] @ ah; uv = W[b + "ffn_up_exps.weight"][e] @ ah
                 act = silu(gv) * uv
-                ys = ys + (W[b + "ffn_down_exps.weight"][e] @ self.a(act)) * f32(wts[j])
-            sg = self.mm(b + "ffn_gate_shexp.weight", h); su = self.mm(b + "ffn_up_shexp.weight", h)
-            ysh = self.mm(b + "ffn_down_shexp.weight", silu(sg) * su)
+                ys = ys + (W[b + "ffn_down_exps.weight"][e] @ xa(act)) * f32(wts[j])
+            sg = (W[b + "ffn_gate_shexp.weight"] @ ah).astype(f32); su = (W[b + "ffn_up_shexp.weight"] @ ah).astype(f32)
+            ysh = (W[b + "ffn_down_shexp.weight"] @ xa(silu(sg) * su)).astype(f32)
             gs = sigm(np.dot(W[b + "ffn_gate_inp_shexp.weight"], h))
             ffn = (ys + gs * ysh).astype(f32)
             out[f"ffn_out-{li}"] = ffn
