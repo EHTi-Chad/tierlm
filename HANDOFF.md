@@ -1,176 +1,168 @@
 # tierlm new engine: project handoff
 
-For Claude Code, from the chat that built this engine. Written Dec 21, 2026. The code is on GitHub:
-https://github.com/EHTi-Chad/tierlm, branch **`rebuild`**, which is the project's main branch now.
-Read `CLAUDE.md` first (paths, settings, lessons), then this. Older files under `rebuild/plan/` still explain the design,
-but some of their targets are out of date: the rules below win.
-
-**The goal (Chad, Dec 22):** NVIDIA and AMD both running fully on the new engine, every model, no ggml. Then `rebuild`
-becomes GitHub's default branch, on the condition in section 9.
-
-Chad Jameson owns the project and decides. He is not a kernel programmer: give him plain words, one step at a time, and
+Written Dec 21, brought up to date Dec 22, 2026 (13:30). Read `CLAUDE.md` first (rules in short, latest speeds, the next step,
+paths), then this. Chad Jameson owns the project and decides. He is not a kernel programmer: plain words, one step at a time,
 numbers with their settings.
 
----
-
-## 1. The rules
-
-| # | Rule | How it is checked | Status tonight |
-|---|---|---|---|
-| 1 | **Speed bar, NVIDIA only:** at least 80% of Basalt's 580 tok/s, so **464 tok/s on average**, writing code, at 256K context with a 16-bit KV cache. Only for Qwen4-35B-A3B NVFP4 on Chad's RTX 5090 | Section 5 | **Not met yet.** Six code replies averaged 410 (298 to 494) |
-| 2 | **Runs on NVIDIA and AMD.** Two separate builds every time: CUDA and ROCm | Both builds pass their gates for every change | NVIDIA runs. **AMD: the whole program builds since Dec 22 (RX 9070 family) and a tester package is ready, but the new step has never run on an AMD card** |
-| 3 | **Runs GGUF files and NVFP4 models** as they come from Hugging Face. No converted or tierlm-only model files | Load and read back both kinds | Both load. The new engine covers only the Qwen4 family (`qwen4exp`) |
-| 4 | **No ggml.** The finished engine contains none | Source and link check, section 6 | **Not met yet.** Replies on Qwen4 use no ggml kernels. Prompt reading, loading, every other model and the fallback still do |
-
-Rule 1 is a floor, not the goal. The goal Chad set on Dec 20 stands: as fast as possible and as accurate as possible.
-There is no speed bar for AMD, other models or other cards. They must be correct, and as fast as we can make them.
-
-**Standing rules**
-
-- **NVFP4 files are for RTX 50 cards only. AMD cards use only the regular GGUF models the old engine already runs**, never
-  NVFP4 (Chad, Dec 22). The RTX 20, 30 and 40 get those GGUF files too.
-- Correct output comes before speed. A build that writes wrong text has no speed.
-- Other engines' ideas are fine to study. Their code is never copied.
-- `C:\tierlm` is Chad's working copy. Never write there. Work under `C:\dev`.
-- Ask before using his graphics card or restarting the preview. Push, publish and release only when he says so.
-- Each new path gets a switch, so it can be turned off without a rebuild. During the change-over the old engine is the
-  fallback; it goes away family by family as rule 4 is met.
-- Cards in scope: NVIDIA RTX 20, 30, 40 and 50 (CUDA 12.9); AMD RX 5000, 6000, 7000 and
-  9000 (latest ROCm; widened by Chad, Dec 22, from the 7000 and 9000). No Vulkan. The engine file compiles for all of them
-  (gfx1010 to gfx1201); no AMD card has run it, and AMD's own ROCm support for the RX 5000 is uncertain.
+**The goal (Chad, Dec 22):** NVIDIA and AMD both running fully on the new engine, every model, no ggml. Then `rebuild` becomes
+GitHub's default branch, on the condition in section 9.
 
 ---
 
-## 2. Where the speed stands
+## 1. The rules and where they stand
 
-Chad's own replies in the chat page, Dec 21, 8:37 to 8:52 PM, 256K, 16-bit KV cache, sampling on:
+| # | Rule | Status, Dec 22 |
+|---|---|---|
+| 1 | **Speed floor, NVIDIA:** 464 tok/s on average (80% of Basalt's 580) writing code, Qwen4-35B-A3B NVFP4, 256K, f16 KV, RTX 5090, in Chad's chat-page test | **Not met in his test:** 410 on the Dec 21 build. Through the API 504 on Dec 22; he hasn't tested that build |
+| 2 | **Runs on NVIDIA and AMD**, two builds every time | NVIDIA runs. AMD: the whole Windows program built on Dec 22 morning; **never run on a card**. NemoChonk's kernels haven't been compiled for AMD |
+| 3 | **GGUF and NVFP4 files** as they come from Hugging Face | Qwen4 (`qwen4exp`) and NemoChonk run on the new engine. NVFP4 on RTX 50 cards only |
+| 4 | **No ggml**, no fallback to the old engine, on any card | **Not met.** See section 4, phase 3 |
 
-| Reply | Tokens | tok/s | Tokens a check | ms a check |
-|---|---|---|---|---|
-| C++ `human` class | 9,820 | 494.4 | 4.6 | 9.3 |
-| Voxel castle, second version, on a 22K chat | 10,920 | 453.1 | 4.4 | 9.7 |
-| Voxel castle, first try | 15,252 | 440.9 | 4.1 | 9.3 |
-| C++ `Nico` class | 10,374 | 423.0 | 3.8 | 9.0 |
-| C++ `Nico` class, another run | 17,791 | 352.8 | 3.2 | 9.1 |
-| Animated voxel castle | 22,126 | 297.9 | 2.6 | 8.7 |
-| **Average of the six** | | **410** (379 weighted by tokens) | | |
-| Essay (not part of the bar) | 2,253 | 220.9 | 1.3 | 5.9 |
+There is no speed floor for AMD, other models or other cards: correct, and as fast as we can.
 
-Two things set the speed: **milliseconds per check** and **tokens kept per check**.
+**Standing rules** beyond `CLAUDE.md`'s
+- Each new path gets a switch, so it can be turned off without a rebuild. The old engine is the fallback only while a family moves.
+- Cards: RTX 20, 30, 40 and 50 (CUDA 12.9); RX 5000, 6000, 7000 and 9000 (latest ROCm).
+- AMD cards use only the regular GGUF models the old engine already runs; the RTX 20, 30 and 40 get those too.
 
-- The same engine through the API, with no page drawing, takes about 8 ms a check. The chat page adds about 1.3.
-  Removing that would put these six at about 478 on average, by arithmetic, which clears the bar.
-- The slow replies are the ones where fewer guesses were kept, not the ones where the card was slower.
+**Chad's decisions on Dec 22, in order:** no fallback, replace the old engine; the card range above; `rebuild` becomes the default
+branch on section 9's condition; NVFP4 only for the RTX 50; AMD testing parked and its zip taken off the GitHub page;
+NemoChonk next, on his 5090 and 5080, **the 5080 with the same 58 GB UD-Q8_K_XL**, from VRAM, RAM and SSD (not a smaller file).
+
+**Still his to decide:** whether "every 3rd frame" in "Screen drawing in a reply" is smooth enough; the floor test's five-prompt
+minimum; the cost rule (`TIERLM_DRAFT_COST=1`, on in the zips, off by default); when his own preview gets the new build.
 
 ---
 
-## 3. What the project is made of
+## 2. What the project is made of
 
-| # | Compartment | Where | State |
-|---|---|---|---|
-| 0 | Referee: accuracy and speed gates | `rebuild/referee/`, `C:\dev\referee` | Works. The full `gate.bat` has not been run on tonight's build |
-| 1 | Core and contracts | `engine/core/`, `engine/include/tlm/`, `rebuild/contracts/` | GGUF reader and tensor table are our own. Not used for the app's loading yet |
-| 2 | Loading and placement (VRAM, RAM, SSD) | `src/model/`, `src/core/placement.*` | Works on ggml buffers. `rebuild/contracts/GGML_DEPENDENCIES.md` lists each call to replace |
-| 3 | Kernels | `engine/kernels/` | Portable tier (P), tensor-core tier (T/TC), and tonight's fast NVIDIA kernels |
-| 4 | Qwen4 reply step | `engine/families/qwen4exp/` | Runs in the app. The part that reached 494 |
-| 5 | Prompt reading | same folder, `TIERLM_Q4X_PREFILL=1` | Written, off. Refuses prompts past the sparse-attention budget, so ggml reads prompts today |
-| 6 | Guessing (DFlash, MTP, prompt lookup) | `q4x_dflash.cuh`, `src/speculate.cpp` | DFlash and MTP run on the engine |
-| 7 | Experts in RAM | `engine/cpu/`, `engine/kernels/mailbox.cuh` | Works for plain GGUF quants and, since Dec 22, for NVFP4: experts split or whole layers in RAM. Not run on a real 16 GB card yet |
-| 8 | AMD | same source built as HIP, `engine/kernels/AMD_STATUS.md` | The whole Windows program builds for the RX 9070 family, packaged by `scripts/package-preview-amd.bat`. Never run on a card. The ROCm release zip does not carry the new step yet |
-| 9 | Other model families | `engine/families/` gemma4, gptoss, qwen35 | Written, not connected to the app. NemoChonk (`nemochonk/`): in the app since Dec 22, inside the qwen4exp engine |
-| 10 | App: server, web page, settings | `tools/server.cpp`, `web/` | Works |
+| Part | Where | State |
+|---|---|---|
+| Referee: accuracy and speed gates | `rebuild/referee/`, `C:\dev\referee` | Works. The full `gate.bat` hasn't run on any Dec 22 build |
+| Loading and placement | `src/model/`, `src/core/placement.*` | Works, on ggml's buffers. `rebuild/contracts/GGML_DEPENDENCIES.md` lists each call to replace |
+| Kernels | `engine/kernels/` | Shared by the families |
+| Qwen4 step, and the engine's frame (graphs, checks, sampling on the card, experts in RAM) | `engine/families/qwen4exp/` | In the app |
+| NemoChonk step | `engine/families/nemochonk/`: `nc_kernels.cuh`, `nc_recipe.inc` (included in `q4x_engine.cu`); `engine_nc_model` in `src/model_engine.cpp` | In the app since Dec 22 |
+| Experts in RAM: CPU worker and mailbox | `engine/cpu/`, `engine/kernels/mailbox.cuh` | In the app |
+| RAM pool: experts that fit neither card nor RAM | `src/ram_pool.*`, `sec_pool` in `src/model/load.cpp` | In the app, NemoChonk only |
+| VRAM experts following the reply, spare VRAM lent to experts | `src/model/live.cpp`, `src/model_lend.cpp` | On the new engine since Dec 22 when some experts are in RAM (`TIERLM_Q4X_PICKS=0`: off) |
+| Guessing (DFlash, MTP, prompt lookup) | `q4x_dflash.cuh`, `src/speculate.cpp` | Qwen4: DFlash and MTP on the engine. NemoChonk: its MTP block runs on ggml's graph |
+| Prompt reading | `TIERLM_Q4X_PREFILL=1` (Qwen4) | Written, off: ggml reads prompts. NemoChonk with the RAM pool reads them on the engine, 16 tokens at a time |
+| Other families | `engine/families/` gemma4, gptoss, qwen35 | Written, not connected to the app |
+| App: server, page, settings | `tools/server.cpp`, `web/` | Works |
 
-**How a reply runs:** the server hands the step a token. The drafter guesses up to 7 more on the card. The step checks all
-of them at once as one captured graph. The sampler, also on the card, keeps or rejects them with the user's settings. Only
-the kept tokens come back.
+**How a reply runs:** the drafter guesses up to 7 more words on the card; the step checks them together as one captured graph;
+the sampler, also on the card, keeps or rejects them with the user's settings; only the kept words come back.
 
-**Tonight's fast kernels are partly NVIDIA-only.** The pipelined experts, the early weight loading and the overlapping
-launches use hardware AMD does not have. AMD runs the portable and WMMA kernels instead. Any change to shared code
-has to keep that path working.
+**NemoChonk on a small PC:** the busiest experts in VRAM, about 6,700 more in the RAM pool (the ones used last), the rest read from
+the model's file when picked. An expert leaving VRAM takes the pool place of the one going in. The pool takes the RAM that is
+free less 3 GB or an eighth (or "RAM to keep free"). Switches: `TIERLM_COLD_ALL=0` (the old layout), `TIERLM_RAM_POOL_MB`.
+
+---
+
+## 3. Speeds and accuracy
+
+`CLAUDE.md` has the latest. Every run: `rebuild/results/5090-2026-12-21*`, `5090-2026-12-22` (Qwen4) and `5090-2026-12-22-nemochonk`.
+
+- Qwen4: about 7.3 ms a check at 3.9 guesses through the API; the chat page adds 0.8 to 0.9 ms (it draws 165 times a second).
+  Words kept a check move the speed most: 78% of guesses are kept, and the text decides most of that.
+- NemoChonk: about 10 ms a word on the full 5090; 19 to 23 on the imitated 5080 PC, 8 to 11 of them waiting for the drive (2 GB/s here).
 
 ---
 
 ## 4. The plan
 
-**NemoChonk on the NVIDIA cards comes first, and AMD testing waits** (Chad, Dec 22): "lets not test on amd yet". It must
-run on his RTX 5090 and RTX 5080 (16 GB, 32 GB of RAM) from the same UD-Q8_K_XL file (58 GB), across VRAM, RAM and SSD as
-the old engine does. The rest follow in this order. A phase ends when its gate passes, not when its code is written.
+A phase ends when its gate passes, not when its code is written.
 
-### Phase 1: Qwen4 NVFP4 clears the bar
-1. Find the chat page's 1.3 ms a check. Test the same prompt with the browser visible, then minimized. If drawing is the
-   cause, draw the speed graph and experts map less often. Text and scrolling must stay as smooth as they are: Chad likes them.
-2. Speed up the single-token step (about 4.5 ms). It sets prose speed, and code too whenever guesses run dry.
-   Start by timing tonight's four kernels at one token. Nobody has.
-3. Look at why some code replies keep only 2.6 to 3.2 tokens a check, and whether the guess-width rule can do better.
-4. Very long chats: a graceful answer when the card fills (estimated near 150K tokens; tested to 80K).
-5. Let the Benchmark and Find-fastest pages use the card's sampling, and fix the "no speculative decoding" row, which
-   runs with guesses on.
+### Now: NemoChonk on both of Chad's PCs
+1. `CLAUDE.md`, "Next step": Qwen4 checked again, AMD compiled, preview 2 to the 5080, his test.
+2. Fix what the 5080 shows. Its SSD's speed decides much; ours reads 2 GB/s.
+3. Faster steps: the router and latent input, the stream reads and the shared expert are mostly launch latency (results, last table).
+4. Its MTP block on the engine. On ggml's graph it gained nothing (section 5).
+5. Long prompts with the pool are slow by arithmetic (16 tokens at a time) and untimed. A first load runs twice.
 
-**Gate:** rule 1 passes in Chad's own test.
+**Gate:** right text on the real 5080 and at least the old engine's speed there, by his test.
 
-### Phase 2: AMD runs it (parked, Dec 22; its code still has to compile)
-1. **Tester package: made Dec 22, not sent, off the GitHub page.** `dist\tierlm-0.9.13-preview1-windows-rx9070.zip`, for a tester with
-   an RX 9070 XT, from the same code as the NVIDIA preview (11ef0182). They double-click `START-AMD-TEST.bat` and send back
-   whether the replies read correctly, the specs line and the log. Chad sends it. The model is Unsloth's UD-IQ4_XS GGUF
-   (32 GB; the tester has 32 GB of RAM and a 7800X3D). No card has run that file on the new engine yet: check it on the
-   5090, limited to 16 GB, first.
-2. **Fix what the report shows**, wrong text first. The start file's choice 2 turns the card's matrix units off
-   (`TIERLM_Q4X_TC=0`) and choice 3 runs the old engine: which of them writes correctly says where to look.
-3. **Compare the speed with the old engine**: the same card, file and settings, choice 1 against choice 3. The default
-   branch waits for this (section 9). 0.9.12 wrote 54.9 tok/s with UD-IQ4_XS on an RX 9070 XT, 7800X3D and 31 GB of RAM
-   (128K, MTP guessing). Its 55.9 was with an IQ3_XXS file, which the new engine doesn't read yet.
-4. **The IQ3, IQ2 and IQ1 files.** The old engine runs them on AMD; the new step refuses their expert types today and the whole
-   model goes to the old engine (Unsloth's UD-IQ3_XXS and others). They matter most on 16 GB cards.
-5. **The other AMD cards**: RX 7000 next, then 6000 and 5000, each with a package of its own and a tester.
-6. **The new step in the ROCm release zip.**
+### Phase 1: Qwen4 clears the floor
+1. His chat-page test of a Dec 22 build. 2. The single-token step (about 4 to 4.5 ms). 3. Very long chats: tested to 80K, by
+arithmetic full near 150K; needs a graceful answer. 4. The Benchmark and Find-fastest pages ban end tokens, so they pick on
+the host and read low; the "no speculative decoding" row runs with guesses on.
 
-Every preview from here on is made for both, from one commit: `package-preview.bat` and `package-preview-amd.bat`.
+**Gate:** rule 1 in his own test.
 
-**Gate:** correct replies on a real AMD card, from the packaged build.
+### Phase 2: AMD runs it (parked)
+A tester package for an RX 9070 XT exists (`dist\tierlm-0.9.13-preview1-windows-rx9070.zip`, `scripts\package-preview-amd.bat`), not sent
+to anyone and off the GitHub page. When it resumes: remake it from the current code; the tester's model is Unsloth's Qwen4
+UD-IQ4_XS (32 GB; the engine has its types, never run); the tester has a 7800X3D and 32 GB of RAM. `BUILD.txt` names the last commit
+that touched `engine/`, notes included: leave `*.md` out there. 0.9.12 wrote 54.9 tok/s with that file on such a PC.
 
-### Phase 3: ggml out of the Qwen4 path
-Finish our own prompt reading, including long prompts (ggml's reads about 6,000 to 7,500 tok/s here; don't ship slower).
-Then loading and memory through our own core, then images.
+**Gate:** correct replies on a real AMD card, and a comparison with the old engine on the same card, file and settings.
 
-**Gate:** Qwen4 loads, reads and replies with no ggml call, on both builds.
+### Phase 3: ggml out of the Qwen4 and NemoChonk paths
+What still goes to ggml: prompts (all but the RAM pool's), context memory other than f16, attention or context memory off the
+card, several conversations at once, images, two cards, NemoChonk's MTP block. Qwen4's IQ3, IQ2 and IQ1 experts are refused by
+`Q4_TYPES`; the kernels can read them (`NC_TYPES` has them for NemoChonk, never run). Then loading and memory through our own core.
 
-### Phase 4: cards the model does not fit
-NVFP4 with some experts in RAM runs on the new engine since Dec 22, tried on a 5090 limited to 16 GB. Test on the
-RTX 5080 (16 GB). The RTX 3070 laptop (8 GB) gets a 4-bit GGUF instead. Each needs a build for its card.
+**Gate:** both models load, read and reply with no ggml call, on both builds.
 
-### Phase 5: the other models
-NemoChonk (Mistral 5) runs on the new engine since Dec 22 (`engine/families/nemochonk`), then gemma4, gpt-oss and qwen35, then the rest of the README's list. A family moves only
-when it is at least as accurate and as fast as on the old engine.
+### Phase 4: the other models
+gemma4, gpt-oss and qwen35 (written, not connected), then the README's list. A family moves only when it is at least as accurate
+and as fast as on the old engine. RTX 20 to 40 cards need builds of their own (sm_75, 86, 89).
 
-### Phase 6: ggml gone, then release
-Remove ggml from the build when the last family has moved. Package both builds, update the docs, and Chad releases.
-
-**Every change must compile for AMD**, whichever phase it belongs to.
+### Phase 5: ggml gone, then release
+Remove ggml from the build, package both builds, update the docs, and Chad releases.
 
 ---
 
-## 5. How speed is measured
+## 5. Tried, and why not to try it again
 
-We were wrong about speed more than once by measuring the wrong thing. These rules come from that.
+**Experts in RAM and on the SSD** (NemoChonk, the 5080 PC imitated; the old engine averaged 44 tok/s, the RAM pool 49)
+- Every layer's RAM experts left to Windows' file cache: 15 to 51 tok/s, and the PC left with 0.8 GB of RAM.
+- The busiest experts locked in RAM (`ssd_keep`): 38 to 43. What was used last matters more than what is used most.
+- VRAM following the reply without writing the outgoing expert to RAM: 30 to 42; it then came back from the drive.
+- Smarter rules than last-used, on recorded picks: no better (6.1 to 10.7 drive reads a word against 6.3). More room is what
+  helps: 1,000 more experts in RAM, 4.0.
+- Reading an expert in small pieces: 256 KB 3.7 ms, 1 MB 2.2, a part at once 1.9.
 
-**The bar test (rule 1).** Chad runs it, in the chat page:
-- Qwen4-35B-A3B NVFP4 from NVIDIA with its DFlash 2 drafter, on the RTX 5090, 256K context, f16 KV cache, sampling on.
-- At least five code prompts, each in a new chat, each reply 2,000 tokens or longer and finished.
-- The score is the plain average of the tok/s in each reply's specs line. **List every run, slow ones included.**
+**Guessing**
+- NemoChonk's MTP with 2 guesses on ggml's graph: 44 to 49% kept, 33 and 44 tok/s, no gain. On the old engine none either.
+- Drawing DFlash's guesses with the reply's top-p and min-p: about 3% more words a check at best (worked out), not the cause of slow replies.
+- Dropping a guess by that guess's own chance changes the output with sampling. Decide before it is drawn (`TIERLM_DRAFT_COST`). The
+  older adaptive rule still leans that way from the 5th guess on: not measured, not fixed.
 
-The five-prompt minimum is a proposal: 580 was one prompt, and one lucky prompt should not pass or fail us. Confirm it with Chad.
+**Kernels, slower on the 5090, off:** L1 prefetch, split-K tensor cores (`TC_SPLIT`), the first tensor-core experts (`TC_EXPERTS`), the
+first fused mixer (`HC_FUSED`), `HC_DOWN`, staged Q8_0 loads for the step.
 
-**For every speed claim**
-- Give the build's commit, context, KV type, sampling, guesses, reply length and free card memory.
-- Say *measured* or *estimated*. A number from the emulator is neither: it has no speed.
-- Compare with the previous build, same prompts, same evening. Repeat runs: they vary by 10% or more, because the text differs.
-- Report ms a check **and** tokens a check. tok/s alone hides which one moved.
-- Report code and prose. Never greedy only, and never the API only.
-- Check free card memory first. At 0 MB free every number is wrong.
+**The chat page:** the speed graph isn't what costs time, the screen refresh is; turning off the browser's graphics acceleration was slower.
+
+**Learned the hard way**
+- The card's shared memory isn't zeroed; the emulator's is. Test with poisoned shared memory. Bound every wait.
+- A kernel that calls into the driver's code (`cp.async.bulk`) makes the driver set aside 3 GB on the 5090. `TIERLM_Q4X_MEM_LOG=1` shows it.
+- `cudaMemset` runs on the legacy stream and raced uploads on ours: sync at allocation. Past 48 KB of shared memory, set the attribute.
+- ggml pads a tensor whose rows aren't a multiple of 512 wide; code that compares sizes exactly skipped NemoChonk's experts.
+- `/api/load` saves the settings it is given over the user's own: tests use a settings file of their own.
+- An exe that is running can be renamed but not overwritten. MSVC lacks `_cvtsh_ss`. After a merge, look for conflict markers.
+- Compare engines from the same learned experts, in the same order, with replies of the same length: 200-word runs misled us on Dec 22.
+- Greedy or API-only speeds misled us twice. Card memory at 0 MB free makes every number wrong.
 
 ---
 
-## 6. Who does what
+## 6. Not tested
+
+- **NemoChonk on the real 5080**, in the chat page, with long prompts, images, or a context past 5,000 tokens (its sparse attention
+  is checked to 4,654). Its smaller files (IQ1 to Q4): their kernels compile, none has run.
+- **Qwen4 since NemoChonk went in**: `wgemv_epi.cuh`, `router.cuh`, the worker, expert moves and lending changed after its last run.
+  Preview 2 contains that code.
+- **AMD and the RTX 20, 30 and 40** since NemoChonk went in: not even compiled. No card but the 5090 has run any of the new engine.
+- The Linux half of `DirectFile` (`mapped_file_posix.cpp`): not compiled. The CPU emulator tests (`make test`): need Linux, not run here.
+- A drive read that stalls: a step waits up to 8 seconds, then fails with a message. Windows' own 2-second limit on the graphics
+  driver was never hit in our tests.
+- `rebuild/referee/nemochonk/nc.py` and `acc.sh`: tidied from working scripts, not run since.
+- The full `gate.bat` on any Dec 22 build. Speeds in Chad's chat page for anything after Dec 21.
+
+---
+
+## 7. Who does what
 
 One agent never both writes a change and declares it good.
 
@@ -196,7 +188,7 @@ could not test.
 
 ---
 
-## 7. The life of a change
+## 8. The life of a change
 
 1. **Measure.** Find where the time goes on the card. No optimising from a guess.
 2. **Brief.** Write the goal, the expected saving with its reasoning, and the gates.
@@ -210,7 +202,7 @@ could not test.
 7. **Keep it only if it helps.** Slower, or no difference: leave it off and write down the result. Do not delete the lesson.
 8. **Merge.** Check for conflict markers. Rerun the gates on the merged tree: pieces that pass alone can fail together.
 9. **Both builds:** CUDA and ROCm from the same commit.
-10. **Chad tests** in the preview. Give him one file or one click, what to run, and the number you expect.
+10. **Chad tests** in the preview or on the 5080. Give him one file or one click, what to run, and the number you expect.
 11. **Record** in `rebuild/results/` and update `CLAUDE.md`. Turn the switch on by default only after his test.
 
 **Stop and tell Chad** when output is wrong, a gate cannot be run, the card is full, two tries at the same idea
@@ -234,48 +226,28 @@ It reports many hits today, so it is a count to bring down, not a pass.
 
 ---
 
-## 8. The two builds
+### How speed is measured
 
-**NVIDIA (CUDA 12.9).** On the 5090 PC: Visual Studio 2022, build folder `C:\dev\tierlm-rebuild\build-gate-cu12.9`,
-50-series only. A release needs every card in scope: `CMAKE_CUDA_ARCHITECTURES="75;86;89;120"`.
-`TIERLM_Q4X_ENGINE` must be ON; it is OFF by default.
+**The floor test (rule 1).** Chad runs it in the chat page: Qwen4-35B-A3B NVFP4 with its DFlash 2 drafter, RTX 5090, 256K, f16,
+sampling on; at least five code prompts (a proposal: confirm it with him), each in a new chat, 2,000 tokens or longer and
+finished. The score is the plain average of the specs lines. **List every run, slow ones included.**
 
-**AMD (ROCm).** `docs/BUILD.md`, "AMD (ROCm) with the new Qwen4 step". On Windows `scripts\build-rocm-engine.bat`, on
-Linux the CMake lines there. A tester's Windows zip: `scripts\package-preview-amd.bat VERSION`, with ROCm 10 in
-`C:\rocm-sdk` (this PC has the RX 9070 family's kernel package only; `scripts\install-rocm.bat` gets the others). The start
-file leaves the four NVIDIA switches off. `AMD_STATUS.md` was written on Dec 20, so check its open items against the code: the
-card-size fix it asks for looks done.
-
-Build both from the same commit, name them for it, and never report one as tested because the other was.
-
-**Releases.** `scripts\package-windows.bat` in `C:\dev\tierlm`, output in `C:\dev\tierlm\dist`, or the "Windows test
-build" workflow on GitHub. Chad publishes. Before a release: both builds pass, an upgrade keeps users' settings, the
-fallback works, and the README and docs match what the program does.
+For every speed claim: the build's commit, context, KV type, sampling, guesses, reply length and free card memory; *measured* or
+*estimated*; the previous build on the same prompts the same evening, repeated (runs vary by 10% or more); ms a check and words a
+check; code and prose. Never greedy only, never the API only.
 
 ---
 
-## 9. Git
+## 9. Git, builds and releases
 
-- **`rebuild` on https://github.com/EHTi-Chad/tierlm is the project's main branch now** (Chad, Dec 21). Start from it,
-  branch worktrees from it, and merge back into it. The old `main` branch holds the released versions people download
-  (0.9.12, ggml engine). Leave it alone, and don't change GitHub's default branch, until Chad says so. He plans to make
-  `rebuild` the default once there is a working build for both NVIDIA and AMD that is faster than the current release (Dec 22).
-  The order he gave: the goal at the top of this file, then the switch, on that condition.
-- Author every commit `ehti-chad <chad@ehti.ca>`, in plain words.
-  Keep contributors' authorship: three commits are Tom Heiber's. No Claude session links.
-- Small commits that build. One worktree per builder, removed after the merge.
-- Before a push Chad has asked for: check authors, secrets, session links and stray binaries.
-- The repo is public. Nothing private goes in it.
-- Tag the build Chad accepts, so there is always a known good one to go back to. Tonight's is 6b9e84b.
-
----
-
-## 10. First session (done Dec 21 and 22)
-
-1. Read `CLAUDE.md` and this file. Tell Chad in a few lines what you understood, and ask about anything that conflicts.
-2. Fix the folder's git: `origin` in `C:\dev\tierlm-rebuild` points at a bundle file and HEAD is detached. Point it at
-   GitHub, fetch, and check out `rebuild`. Keep the local `CLAUDE.md` and `HANDOFF.md` if they are newer. `git status` shows
-   `src/model/load.cpp` as changed; that is line endings only.
-3. Confirm the build works and that `make check-hip` or its Windows equivalent can run on this PC. The `make` checks
-   were run on Linux, so they may need WSL or Git Bash and clang. Say what is missing.
-4. Ask Chad for the card, then do phase 1, item 1. It is short, and it is the most likely way over the bar.
+- **`rebuild` is the main branch.** The old `main` holds the released versions (0.9.12, ggml engine): leave it alone, and don't change
+  GitHub's default branch until Chad says so. His condition: a working build for both NVIDIA and AMD that is faster than the
+  current release. The order he gave: the goal at the top, then the switch.
+- Author every commit `ehti-chad <chad@ehti.ca>`, in plain words. Keep contributors' authorship: three commits are Tom Heiber's.
+- Before a push he has asked for: check authors, secrets, session links and stray binaries. The repo is public.
+- Tag the build he accepts. The last one he tested is 6b9e84b (Dec 21).
+- **NVIDIA:** VS 2022, CUDA 12.9, `TIERLM_Q4X_ENGINE=ON`. `build-gate-cu12.9` is 50-series only and tuned to this PC's processor: zips come from
+  `scripts\package-preview.bat`. A release needs `CMAKE_CUDA_ARCHITECTURES="75;86;89;120"`, by `package-windows.bat`.
+- **AMD:** ROCm 10 in `C:\rocm-sdk`, with the RX 9070 family's kernel package only (`scripts\install-rocm.bat` gets the others).
+  `docs/BUILD.md` has the rest. Build both from the same commit, and never report one as tested because the other was.
+- **GitHub now:** pre-release `v0.9.13-preview1` with the RTX 50 zip built from 11ef0182. 0.9.12 is still the latest release.
