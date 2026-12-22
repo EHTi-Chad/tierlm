@@ -1,11 +1,12 @@
 # tierlm new engine: status
 
-**As of Dec 22, 2026, 2:26 PM (Toronto), commit `0fec07f4` on `rebuild`.** Rewritten by `/handoff`. Rules, paths and lessons: `CLAUDE.md`. Plan and
+**As of Dec 22, 2026, 2:34 PM (Toronto), commit `3084c106` on `rebuild`.** Rewritten by `/handoff`. Rules, paths and lessons: `CLAUDE.md`. Plan and
 process: `HANDOFF.md`. Each model's state: `rebuild/MODELS.md`.
 
 ## State
 
-- Branch `rebuild`, last code commit `0fec07f4`; the commits after it only change these notes and add the hooks. Nothing since `aebc5764` is pushed.
+- Branch `rebuild`, last commit before this file's own `3084c106` (notes and hooks). The engine's code last changed in `abaa2a98`, and every
+  build here is newer than that. Nothing since `aebc5764` is pushed.
 - Last build Chad tested: `6b9e84b` (Dec 21 evening). His own preview still runs that day's build.
 - On GitHub: pre-release `v0.9.13-preview1`, the RTX 50 zip built from `11ef0182` (Qwen4 only). The latest release is 0.9.12.
 - **Built, not sent:** `dist\tierlm-0.9.13-preview2-windows-rtx50.zip` (630 MB, sha256 172424260bc04fc2...), Qwen4 and NemoChonk, for the
@@ -36,7 +37,7 @@ process: `HANDOFF.md`. Each model's state: `rebuild/MODELS.md`.
   together (`abaa2a98`). Preview 2 built.
 - Chad's scope written down, `rebuild/MODELS.md` made from the loading code (`8d7280cd`, `b8f5451d`).
 - Qwen4 rechecked after NemoChonk's changes, its first regular GGUF result, and `scripts\check-cards.bat` (`0fec07f4`).
-- These notes split into rules, state and process. Hooks save each session's transcript and start a new one with this file.
+- These notes split into rules, state and process. Hooks save each session's transcript and start a new one with this file (`939d106f`, `3084c106`).
 
 ## Numbers
 
@@ -88,7 +89,8 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 
 ## Tried and failed
 
-Nothing on the engine since the RAM pool. The standing list is in `CLAUDE.md`, "Learned the hard way".
+This session changed no engine code, so nothing new failed there. Qwen4's two IQ3 files were tried as they are and refused ("expert weights
+of a type the engine doesn't read"): the exact next step. The standing list is in `CLAUDE.md`, "Learned the hard way".
 
 ## Not tested
 
@@ -101,7 +103,8 @@ Nothing on the engine since the RAM pool. The standing list is in `CLAUDE.md`, "
 - A drive read that stalls: a step waits up to 8 seconds, then fails with a message. Windows' own 2-second limit on the graphics driver
   was never hit in our tests.
 - `rebuild/referee/nemochonk/acc.sh`: tidied from a working script, not run since. (`nc.py` was used today and works.)
-- `/handoff` itself hasn't been run. The hooks fired in a real Claude Code session started from a script, not yet in the desktop app.
+- `/handoff` typed as a command: a session loads its commands when it starts, so the first run was done by hand from its file. The hooks
+  fired in a real Claude Code session started from a script, not yet in the desktop app.
 - The full `gate.bat` on any Dec 22 build. Speeds in Chad's chat page for anything after Dec 21.
 
 ## Open questions for Chad
