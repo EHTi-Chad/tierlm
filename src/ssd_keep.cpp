@@ -65,6 +65,8 @@ void SsdKeep::add_layer(int layer, int n_expert, const std::vector<Part>& parts)
 void SsdKeep::start(size_t budget, const std::vector<float>& usage, int n_layer) {
     if (started_ || layers_.empty() || !budget) return;
     budget_ = budget;
+    // (nothing known yet: every expert a hair above nothing, so the RAM fills with some of them at once; picks then decide)
+    for (Layer& L : layers_) std::fill(L.score.begin(), L.score.end(), 1e-3f);
     // seeds: earlier use, scaled so a few hundred new picks can overtake it
     for (Layer& L : layers_) {
         if (usage.empty() || (size_t)n_layer * L.n_expert > usage.size() || L.index >= n_layer) continue;
@@ -72,7 +74,7 @@ void SsdKeep::start(size_t budget, const std::vector<float>& usage, int n_layer)
         double sum = 0;
         for (int e = 0; e < L.n_expert; ++e) sum += u[e];
         if (sum <= 0) continue;
-        for (int e = 0; e < L.n_expert; ++e) L.score[e] = (float)(64.0 * L.n_expert * u[e] / sum / 8.0);
+        for (int e = 0; e < L.n_expert; ++e) L.score[e] = 1e-3f + (float)(64.0 * L.n_expert * u[e] / sum / 8.0);
     }
     reserved_ = reserve_ram(budget_);
     started_ = true;
@@ -183,7 +185,8 @@ void SsdKeep::rebalance() {
         std::lock_guard<std::mutex> lk(mu_);
         for (int li = 0; li < (int)layers_.size(); ++li)
             for (int e = 0; e < layers_[li].n_expert; ++e) {
-                all.push_back({layers_[li].score[e], li, e});
+                // (one already kept stays unless another is clearly busier: swapping two of about equal use only costs reads)
+                all.push_back({layers_[li].kept[e].load() ? layers_[li].score[e] * 1.3f + 0.25f : layers_[li].score[e], li, e});
                 layers_[li].score[e] *= 0.85f;
             }
     }

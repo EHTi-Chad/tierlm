@@ -392,7 +392,11 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
         EvalOut res;
         if (engine_step(ids, n_tok, tok_pos[0], cells[0], tok_seq[0], any_image, snapshots, want_hidden, n_logits, groups, res)) {
             stream_on_ = false;
-            if (routing) routing->assign((size_t)n_tok * (hp.is_moe() ? hp.n_layer : 0) * hp.n_expert_used, -1);
+            // (the experts it picked, when some are in RAM: the VRAM ones then follow the conversation, and the busiest are
+            // learned, as with ggml's graph; else none)
+            const bool picks = routing && engine_picks(n_tok, *routing);
+            if (routing && !picks) routing->assign((size_t)n_tok * (hp.is_moe() ? hp.n_layer : 0) * hp.n_expert_used, -1);
+            if (picks && !live_.empty() && !live_frozen_) adapt_hot(*routing, n_tok);
             auto t5 = clk::now();
             stats_.calls++; stats_.tokens += n_tok;
             stats_.compute_ms += ms(t0, t5);

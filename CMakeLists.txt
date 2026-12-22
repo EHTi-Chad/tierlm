@@ -107,6 +107,11 @@ if(TIERLM_Q4X_ENGINE AND TIERLM_CUDA)
     set_property(TARGET tlm_qwen4exp PROPERTY CUDA_ARCHITECTURES 75 86 89 120)
   endif()
   target_compile_options(tlm_qwen4exp PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3 --expt-relaxed-constexpr>)
+  # (developers: only the weight types of the files at hand, for a quick build; never for a release)
+  option(TIERLM_Q4X_DEV_TYPES "Build the new step's kernels for a few weight types only" OFF)
+  if(TIERLM_Q4X_DEV_TYPES)
+    target_compile_definitions(tlm_qwen4exp PRIVATE TLM_DEV_TYPES=1)
+  endif()
   # ggml-cuda links the shared CUDA runtime (cudart64_12.dll); CMake's default for a CUDA target is the static one, and
   # both in one program fail to link on Windows (LNK2005, seen on the 5090 on Dec 20). Use the same runtime ggml-cuda uses.
   if(GGML_STATIC)

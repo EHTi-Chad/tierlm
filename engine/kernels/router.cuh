@@ -228,18 +228,19 @@ __global__ void TLM_LB1(128) k_router(const RouterArgs p) {
 // the last block picks 8 tokens at a time. Same outputs as k_router (logits in another summing order, so not bit for bit
 // with it); a token's numbers don't depend on the window's width.
 constexpr int kRxThreads = 256, kRxWarps = 8, kRxPer = 8, kRxRows = 2;
+template <int PER = kRxPer>
 static inline bool router_x_ok(int t, const RouterArgs & p) {
-    return (t == T_F32 || t == T_F16 || t == T_BF16) && p.k % kRxThreads == 0 && p.k / kRxThreads <= kRxPer && p.ne <= kExpertsMax;
+    return (t == T_F32 || t == T_F16 || t == T_BF16) && p.k % kRxThreads == 0 && p.k / kRxThreads <= PER && p.ne <= kExpertsMax;
 }
 static inline int router_x_blocks(const RouterArgs & p) { return (p.ne + (p.wg ? 1 : 0) + kRxRows - 1) / kRxRows; }
 
-template <int C0, int C1>
-static __device__ __forceinline__ void router_x_cols(const RouterArgs & p, const float (*w)[kRxPer], int per, float (*acc)[kWinMax]) {
+template <int C0, int C1, int PER>
+static __device__ __forceinline__ void router_x_cols(const RouterArgs & p, const float (*w)[PER], int per, float (*acc)[kWinMax]) {
 #pragma unroll
     for (int c = C0; c < C1; ++c) {
         const float * h = p.h + (size_t) c * p.h_stride + threadIdx.x;
 #pragma unroll
-        for (int i = 0; i < kRxPer; ++i) {
+        for (int i = 0; i < PER; ++i) {
             if (i >= per) continue;
             const float x = h[(size_t) i * kRxThreads];
 #pragma unroll
@@ -248,19 +249,19 @@ static __device__ __forceinline__ void router_x_cols(const RouterArgs & p, const
     }
 }
 
-template <int T>
+template <int T, int PER = kRxPer>                                   // (PER: numbers a thread holds at most, 256 PER a row)
 __global__ void TLM_LB1(256) k_router_x(const RouterArgs p) {
     TLM_SHARED float part[kRxRows][32][kRxWarps];
     TLM_SHARED int last;
     const int tid = (int) threadIdx.x, lane = tlm_lane(), warp = tid / TLM_WS;
     const int rows = p.ne + (p.wg ? 1 : 0), r0 = (int) blockIdx.x * kRxRows, per = p.k / kRxThreads;
-    float w[kRxRows][kRxPer];
+    float w[kRxRows][PER];
 #pragma unroll
     for (int r = 0; r < kRxRows; ++r) {
         const int e = r0 + r;
         const uint8_t * row = e < p.ne ? p.w + (int64_t) e * p.row_bytes : p.wg;
 #pragma unroll
-        for (int i = 0; i < kRxPer; ++i) w[r][i] = e < rows && i < per ? wf<T>(row, tid + i * kRxThreads) : 0.0f;
+        for (int i = 0; i < PER; ++i) w[r][i] = e < rows && i < per ? wf<T>(row, tid + i * kRxThreads) : 0.0f;
     }
     tlm_pdl_wait();
     const int n = win_n(p.n_dev);

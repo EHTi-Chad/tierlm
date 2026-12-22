@@ -34,6 +34,7 @@ struct WSeg {
     float * out;
     int out_stride;             // floats from one token column to the next (WE_PART: from one part to the next)
     float scale;
+    int conv0;                  // WE_CONV: this segment's first row among the convolution's cd channels (q, k, v in matrices of their own)
 };
 
 
@@ -66,13 +67,14 @@ static __device__ __forceinline__ void we_store(const WgemvEpiArgs & p, const WS
     const int c = tlm_lane();
     const float x = v * s.scale;
     float cv = 0.0f;
-    if (s.epi == WE_CONV && r < p.cd) {                 // (r is the warp's: every lane takes this branch or none)
+    const int cr = r + s.conv0;
+    if (s.epi == WE_CONV && cr < p.cd) {                // (r is the warp's: every lane takes this branch or none)
         // tap j of token c reads the window's token c - (kc - 1) + j, or before the window the state
-        const float * cw = p.conv_w + (size_t) r * p.kc;
+        const float * cw = p.conv_w + (size_t) cr * p.kc;
         for (int j = 0; j < p.kc; ++j) {
             const int src = c - (p.kc - 1) + j;
             const float xs = tlm_shfl(x, src < 0 ? 0 : src);
-            const float in = src >= 0 ? xs : p.conv_state[(size_t) r * (p.kc - 1) + (p.kc - 1 + src)];
+            const float in = src >= 0 ? xs : p.conv_state[(size_t) cr * (p.kc - 1) + (p.kc - 1 + src)];
             cv = tlm_fma(in, cw[j], cv);
         }
     }
@@ -87,7 +89,7 @@ static __device__ __forceinline__ void we_store(const WgemvEpiArgs & p, const WS
             break;
         case WE_CONV:
             s.out[(size_t) c * s.out_stride + r] = x;
-            if (r < p.cd) p.cout[(size_t) c * p.cout_stride + r] = k_silu(cv);
+            if (cr < p.cd) p.cout[(size_t) c * p.cout_stride + cr] = k_silu(cv);
             break;
         case WE_ADD:
             p.X[(size_t) c * p.X_stride + r] += !p.add_mul ? x : x * (p.add_mul_mode == 1 ? k_sigm(p.add_mul[c]) : p.add_mul[c]);

@@ -34,7 +34,7 @@ void Model::lend_maps(size_t k) {
         const int s = ll.slot_of[e];
         const bool vram = s >= 0;
         mh[e] = vram ? s : ll.H;                                  // (H: the zero expert)
-        mc[e] = vram ? E - ll.H : ll.cold_of[e];                 // (E - H: the RAM part's zero expert)
+        mc[e] = vram ? (ll.mapped ? E : E - ll.H) : ll.cold_of[e];   // (E - H: the RAM part's zero expert; the file has none: E, skipped)
         mk[e] = vram ? 1.0f : 0.0f;
         hb[e] = vram ? 0.0f : -1e9f;
     }
@@ -100,7 +100,12 @@ void Model::lend_fill(int max_experts) {
         for (int e = 0; e < E; ++e)
             if (ll.slot_of[e] < 0 && ll.cold_of[e] >= 0 && ll.score[e] > 0.0f) cs.push_back({ll.score[e], (int)k, e});
     }
-    if (cs.empty()) { lend_full_ = true; return; }
+    static const bool why = std::getenv("TIERLM_LEND_LOG") != nullptr;
+    if (cs.empty()) {
+        lend_full_ = true;
+        if (why) std::fprintf(stderr, "VRAM lent: no expert in RAM has been used yet, or every layer's room is taken (%zu layers)\n", lend_.size());
+        return;
+    }
     const size_t n_take = std::min(cs.size(), (size_t)max_experts * 4);   // (more than needed: some layers fill up)
     std::partial_sort(cs.begin(), cs.begin() + n_take, cs.end(), [](const Cand& a, const Cand& b) { return a.s > b.s; });
     const size_t g = lend_gran_;
@@ -118,15 +123,15 @@ void Model::lend_fill(int max_experts) {
         long long need = 0;
         for (size_t q = 0; q < dl.parts.size(); ++q) {
             const LendPart& p = dl.parts[q];
-            const size_t want = (j + 1) * p.per;
+            const size_t want = (j + 1) * p.per + p.pad;
             if (want <= p.mapped) continue;
-            const size_t end = up(p.at + p.cap) - p.at;           // (the room's last piece ends here)
+            const size_t end = up(p.at + p.cap + p.pad) - p.at;           // (the room's last piece ends here)
             size_t gsz = up(want - p.mapped);                    // (a piece of the card's granularity at a time: 2 MB)
             gsz = std::min(gsz, end - p.mapped);
             grow[q] = gsz;
             need += (long long)gsz;
         }
-        if (need > room) { lend_full_ = true; break; }
+        if (need > room) { lend_full_ = true; if (why) std::fprintf(stderr, "VRAM lent: the next one needs %lld MB, %lld are free\n", need >> 20, room >> 20); break; }
         bool ok = true;
         for (size_t q = 0; q < dl.parts.size() && ok; ++q) {
             if (!grow[q]) continue;
@@ -135,7 +140,7 @@ void Model::lend_fill(int max_experts) {
             else ok = false;
         }
         room -= need;
-        if (!ok) { lend_full_ = true; break; }
+        if (!ok) { lend_full_ = true; if (why) std::fprintf(stderr, "VRAM lent: the card gave no memory\n"); break; }
         // the expert's bytes: from its RAM place (pinned when the weights are) into lent slot j
         for (size_t q = 0; q < dl.parts.size() && q < ll.parts.size(); ++q) {
             const LendPart& p = dl.parts[q];

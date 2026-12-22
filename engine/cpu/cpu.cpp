@@ -348,6 +348,22 @@ void act_apply(Act a, float clamp, float alpha, float beta, int n, const float* 
             }
             break;
         case Act::Relu2:
+            if (clamp > 0) {
+                // tanh by its continued fraction (within 1e-7 of it up to 1.5), in a loop the compiler can run several
+                // numbers wide; the few larger ones after it
+                const float inv = 1.0f / clamp, big = 1.5f;
+                float mx = 0.0f;
+                for (int i = 0; i < n; ++i) {
+                    const float x = (u[i] > 0.0f ? u[i] : 0.0f) * inv, x2 = x * x;
+                    const float t = clamp * x * (135135.0f + x2 * (17325.0f + x2 * (378.0f + x2))) / (135135.0f + x2 * (62370.0f + x2 * (3150.0f + x2 * 28.0f)));
+                    out[i] = t * t;
+                    mx = mx > x ? mx : x;
+                }
+                if (mx > big)
+                    for (int i = 0; i < n; ++i)
+                        if (u[i] * inv > big) { const float t = clamp * std::tanh(u[i] * inv); out[i] = t * t; }
+                break;
+            }
             for (int i = 0; i < n; ++i) {
                 float x = clamp > 0 ? clamp * std::tanh(u[i] / clamp) : u[i];
                 x = x > 0 ? x : 0;
@@ -382,6 +398,7 @@ static void expert_run(Pool& pool, const ExpertLayerCpu& L, int n_tok, int nu, c
     }
     const int ng = (int) s.group_expert.size();
     if (ng == 0) { if (!per_pick) std::memset(out, 0, sizeof(float) * (size_t) d * n_tok); return; }
+    if (L.ahead) L.ahead(L.ahead_user, s.group_expert.data(), ng);
     s.xin.resize(n_tok, L.xw);
     for (int t = 0; t < n_tok; ++t) s.xin.quantize(t, x + (size_t) t * L.xw);
     if (s.gu.size() < (size_t) np * 2 * ff) s.gu.resize((size_t) np * 2 * ff);

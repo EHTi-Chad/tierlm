@@ -3,6 +3,7 @@
     struct LivePart { ggml_tensor *hot, *cold; };   // an expert tensor's VRAM part and its RAM part (the rest)
     struct LiveLayer {
         int layer = 0, H = 0;
+        bool mapped = false;                     // its RAM part is the model's file, every expert at its own index: experts are copied in, none written back
         std::vector<int> slot_of, in_slot;       // expert -> VRAM slot (-1: not there); slot -> expert
         std::vector<int> cold_of;                // expert -> RAM slot (-1: in VRAM)
         std::vector<float> score;                // learned use, then recent picks (fading)
@@ -26,6 +27,7 @@
         ggml_tensor* view = nullptr;             // the whole region of this expert tensor (the graphs' VRAM part)
         size_t at = 0;                           // the buffer offset of its first lent slot (after the zero expert)
         size_t per = 0;                          // bytes an expert
+        size_t pad = 0;                          // bytes past the last expert ggml's kernels may read (rows not a multiple of 512 wide): mapped too
         size_t perm = 0;                         // bytes from `at` always mapped (the rest of the zero expert's piece)
         size_t mapped = 0;                       // bytes from `at` mapped now (perm included)
         size_t cap = 0;                          // bytes from `at` the region has room for

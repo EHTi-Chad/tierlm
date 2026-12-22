@@ -37,6 +37,8 @@
     bool engine_step(const int32_t* ids, int n_tok, int pos, int cell, int seq, bool image, int snapshots, bool want_hidden,
                      int n_logits, const void* groups, EvalOut& res);
     bool engine_make();
+    bool engine_picks(int n_tok, std::vector<int32_t>& routing);   // the engine's last step's expert picks, as a graph's routing is laid out
+    std::string engine_nc_model();               // (NemoChonk's weights for the new engine; "": done, else why not)
     void engine_free();
     // (TIERLM_ENGINE=2) windows of 2-16 tokens: a check of guesses (undoable, accept() keeps n_keep) or a plain window
     int (*tlm_window_)(void*, int, const float*, const float*, int, int, float*, float*) = nullptr;

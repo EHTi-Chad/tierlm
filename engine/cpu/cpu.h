@@ -144,6 +144,10 @@ struct ExpertLayerCpu {
     ExpertMat gate, up, down;       // Relu2: only up (and down)
     Act act = Act::SwiGlu;
     float clamp = 0, alpha = 0, beta = 0;
+    // experts whose bytes may be on the drive (a mapped file): told which ones the picks need (each once; by their index
+    // in the matrices above), before they are read
+    void (*ahead)(void* user, const int* experts, int n) = nullptr;
+    void* ahead_user = nullptr;
 };
 
 // Reusable working memory for one layer's worker (grows only; no allocation in steady state).

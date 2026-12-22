@@ -60,6 +60,7 @@ struct Input {
     int ssd_layers_forced = -1;     // TIERLM_SSD_LAYERS
     bool ssd_off = false;           // TIERLM_SSD=0
     int cold_forced = -1;           // TIERLM_COLD_MAPPED
+    bool cold_all = false;          // RAM too small for the split layers' RAM parts: every one of them read from the file (the busiest kept in RAM, ssd_keep.h)
     bool test_ram_free_set = false; // TIERLM_TEST_RAM_FREE_MB
     int64_t test_ram_free_mb = 0;
     // ---- model ----

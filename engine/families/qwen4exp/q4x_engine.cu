@@ -24,6 +24,7 @@
 #include "../../kernels/prefill_moe.cuh"
 #include "../../kernels/prefill_gdn.cuh"
 #include "../../kernels/prefill_attn.cuh"
+#include "../nemochonk/nc_kernels.cuh"
 
 #include <chrono>
 #include <cmath>
@@ -107,8 +108,21 @@ static bool r_sync(rstream_t st, std::string & err) {
 
 // The weight types the kernels are built for (each kernel template is made once a type and a card: keep the list to
 // what the supported files use; another type refuses at create and the old path runs the model)
+#if defined(TLM_DEV_TYPES)                                       // (developers: a quick build for the files at hand)
+#define Q4_TYPES(X) X(T_Q8_0) X(T_MXFP4) X(T_NVFP4) X(T_Q4_K)
+#define NC_TYPES(X) X(T_MXFP4) X(T_Q8_0)
+#else
+// NemoChonk's experts: also the 1- to 3-bit formats its small files use
+#define NC_TYPES(X) Q4_TYPES(X) X(T_IQ1_S) X(T_IQ1_M) X(T_IQ2_XXS) X(T_IQ2_XS) X(T_IQ2_S) X(T_IQ3_XXS) X(T_IQ3_S)
 #define Q4_TYPES(X) X(T_Q4_0) X(T_Q4_1) X(T_Q5_0) X(T_Q5_1) X(T_Q8_0) X(T_Q2_K) X(T_Q3_K) X(T_Q4_K) X(T_Q5_K) X(T_Q6_K) \
     X(T_IQ4_NL) X(T_IQ4_XS) X(T_MXFP4) X(T_NVFP4)
+#endif
+static bool nc_type_ok(int t) {
+#define X(T) if (t == T) return true;
+    NC_TYPES(X)
+#undef X
+    return false;
+}
 static bool qtype_ok(int t) {
 #define X(T) if (t == T) return true;
     Q4_TYPES(X)
@@ -198,6 +212,7 @@ public:
     uint16_t * xp_h = nullptr; int * xp_cnt = nullptr;
     int xp_fit_gu = 8, xp_fit_dn = 16;      // blocks that fit the card at once
     float * yd = nullptr, * yex = nullptr;
+    int32_t * picks = nullptr, * h_picks = nullptr;   // (Options::want_picks) [n_layer][WMAX][n_expert_used], the card's and the host's
     A8g * shq = nullptr;
     // pinned host memory (standalone)
     Step * h_step = nullptr;
@@ -739,7 +754,9 @@ public:
         return a;
     }
     // the conversation state advanced by Step::n_keep tokens: DeltaNet memories and convolution inputs, n-gram history
-    bool commits(int W, bool ple = true) {   // ple false: in a window's own graph, where k_ple already advanced it
+    bool commits(int W, bool ple = true) {
+        if (m.nc) { cur = d_step; return nc_commits(); }
+        // ple false: in a window's own graph, where k_ple already advanced it
         cur = gdn_tab ? d_cmt : d_step;
         if (gdn_tab) {                       // standalone: every DeltaNet layer's replay and convolution advance in one launch
             if (n_gdn > 0)                   // (engine/kernels gdn.cuh: the same operations as the per-layer pair below)
@@ -760,10 +777,13 @@ public:
         return err.empty();
     }
 
+#include "../nemochonk/nc_recipe.inc"
+
     // One layer of a window (the model's, or the MTP block's: li = n_layer, an attention layer). kv_only (an attention
     // layer: the MTP block's catch-up): only what the context memory needs, the mixer, the key and value products and
     // their rows into the cache (k_attn_prep's key heads); no queries, attention, experts. The rows are the same bytes.
     bool layer(int li, const Layer & L, int W, const TraceDst * tr, int & tp, bool undo_mode, bool kv_only = false) {
+        if (m.nc) return nc_layer(li, L, W, tr, tp, undo_mode);
         const int F = m.n_ff_exp, NU = m.n_expert_used, F2 = m.n_ff_shexp;
         const int * pos = cur->pos;
         if (L.ple_key.data) {                           // the n-gram embedding
@@ -910,6 +930,7 @@ public:
 #undef X
             default: return fail(std::string("router weights of type ") + qtype_info(L.router.type).name);
         }
+        if (picks && li < m.n_layer) copy(picks + (size_t) li * WMAX * NU, sel, (size_t) W * NU * 4, D2D);
         pmark(P_EXPERTS);
         MbxPostArgs pa; MbxCombArgs ca;
         std::memset(&pa, 0, sizeof pa); std::memset(&ca, 0, sizeof ca);
@@ -1074,7 +1095,8 @@ public:
         }
         pmark(P_OUT);
         copy(hc_out, c_out, sizeof(CheckOut), D2H);
-        if (o.want_hidden) copy(h_hid, hid, (size_t) W * HC * E * 4, D2H);
+        if (o.want_hidden) copy(h_hid, hid, (size_t) W * hid_w() * 4, D2H);
+        if (picks) copy(h_picks, picks, (size_t) m.n_layer * WMAX * m.n_expert_used * 4, D2H);
         if (!o.tap_layers.empty()) copy(h_taps, taps, (size_t) W * o.tap_layers.size() * E * 4, D2H);
         if (m.n_qsa > 0) copy(h_idx, idxk, (size_t) W * m.n_qsa * m.qsa_dim * 4, D2H);
         return err.empty();
@@ -1216,7 +1238,7 @@ public:
         rep.n_keep = hr.n_keep; rep.n_out = hr.n_out; rep.stop = hr.stop != 0;
         for (int i = 0; i < 16; ++i) rep.tokens[i] = hr.tokens[i];
         if (r.temperature > 0.0f) r.rng->discard((unsigned long long) hc_out->drawn);
-        if (out_hid && o.want_hidden) std::memcpy(out_hid, h_hid, (size_t) n * HC * E * 4);
+        if (out_hid && o.want_hidden) std::memcpy(out_hid, h_hid, (size_t) n * hid_w() * 4);
         if (out_taps && !o.tap_layers.empty()) std::memcpy(out_taps, h_taps, (size_t) n * o.tap_layers.size() * E * 4);
         if (out_idx && m.n_qsa > 0) std::memcpy(out_idx, h_idx, (size_t) n * m.n_qsa * m.qsa_dim * 4);
         if (prof_every) prof_take(PK_CHECK, W, pgraph, pt0, pt1, pt2, now_ms());
@@ -2235,8 +2257,12 @@ public:
         if (undo_mode && family && !commits(W, false)) return false;
         // ---- the last mixer and the head ----
         pmark(P_MIXO);
+        if (m.nc) {                                     // (the last read and norm came with the last layer; its MTP block reads them)
+            if (o.want_hidden) copy(hid, h, (size_t) W * E * 4, D2D);
+        } else {
         if (o.want_hidden) copy(hid, X, (size_t) W * HC * E * 4, D2D);   // (MTP's input: the copies before the last mixer)
         if (!mixer(m.out, false, W, "last mixer")) return false;
+        }
         trace_copy(tr, tp++, h, E, E, W);
         float * lg = family ? o.dev_logits : logits;
         const int ls = family ? o.vocab_stride : vstride;
@@ -2245,21 +2271,25 @@ public:
         pmark(P_OUT);
         if (!family) {
             if (!check_mode) copy(h_logits, logits, (size_t) W * vstride * 4, D2H);
-            if (o.want_hidden) copy(h_hid, hid, (size_t) W * HC * E * 4, D2H);
+            if (o.want_hidden) copy(h_hid, hid, (size_t) W * hid_w() * 4, D2H);
+            if (picks && !check_mode) copy(h_picks, picks, (size_t) m.n_layer * WMAX * NU * 4, D2H);
             if (!o.tap_layers.empty()) copy(h_taps, taps, (size_t) W * o.tap_layers.size() * E * 4, D2H);
             if (m.n_qsa > 0) copy(h_idx, idxk, (size_t) W * m.n_qsa * m.qsa_dim * 4, D2H);
         }
         return err.empty();
     }
+    int hid_w() const { return m.nc ? E : HC * E; }                    // a token's hidden state (Options::want_hidden)
+    const int32_t * last_picks() const override { return h_picks; }
     int oq_cols() const { return (S * Hv > nh * hd ? S * Hv : nh * hd) / 32; }
 
     // ---- create ----
     bool build(const Model & mm, const Options & oo) {
         m = mm; o = oo;
         family = o.scratch != nullptr;            // (family mode: the core's scratch; its stream may be a null handle)
-        E = m.n_embd; HC = m.hc; S = m.ssm_state; Hk = m.ssm_k_heads; Hv = m.ssm_v_heads; CD = 2 * S * Hk + S * Hv;
+        E = m.n_embd; HC = m.hc; S = m.ssm_state; Hk = m.ssm_k_heads; Hv = m.ssm_v_heads; CD = m.nc ? S * Hv * (1 + m.gdp_updates) + m.gdp_vdim * Hv * m.gdp_updates : 2 * S * Hk + S * Hv;
         nh = m.n_head; nkv = m.n_head_kv; hd = m.head_dim; K_ple = m.ple_heads * m.ple_dim;
-        if (!check_shapes()) return false;
+        if (m.nc) { xp_on = hc_read = false; m.mtp.on = false; m.dfl.on = false; }   // (qwen4exp's own kernels and drafters)
+        if (m.nc ? !nc_shapes() : !check_shapes()) return false;
         // 16-bit n-gram taps: F32 copies (made below, once the stream exists)
         gdn_index.assign((size_t) m.n_layer, -1);
         for (int i = 0; i < m.n_layer; ++i) {
@@ -2336,6 +2366,7 @@ public:
                 !r_alloc_host((void **) &hm_ce, (size_t) WMAX * E * 4) || !r_alloc_host((void **) &hm_ch, (size_t) WMAX * HC * E * 4) || !r_alloc_host((void **) &hm_e, (size_t) WMAX * E * 4) ||
                 !r_alloc_host((void **) &hm_h, (size_t) WMAX * HC * E * 4) || !r_alloc_host((void **) &hm_hout, (size_t) WMAX * HC * E * 4) ||
                 !r_alloc_host((void **) &hm_logit, (size_t) vstride * 4) || !r_alloc_host((void **) &hm_pick, (4 * WMAX + 8) * 4) ||
+                (o.want_picks && !r_alloc_host((void **) &h_picks, (size_t) m.n_layer * WMAX * m.n_expert_used * 4)) ||
                 !r_alloc_host((void **) &h_hid, (size_t) WMAX * HC * E * 4) ||
                 !r_alloc_host((void **) &h_taps, (size_t) WMAX * (o.tap_layers.size() + 1) * E * 4) ||
                 !r_alloc_host((void **) &h_idx, (size_t) WMAX * (m.n_qsa > 0 ? m.n_qsa * m.qsa_dim : 1) * 4)) return fail("couldn't pin host memory for the engine");
@@ -2359,7 +2390,8 @@ public:
 #if !defined(TLM_HOST_EMU)
         if (prof_every) { prof_ev.resize(kProfEv); for (auto & e : prof_ev) cudaEventCreate(&e); }   // (made here, not during a capture)
 #endif
-        if (!family && n_gdn > 0 && !(std::getenv("TIERLM_Q4X_COMMIT_ALL") && std::getenv("TIERLM_Q4X_COMMIT_ALL")[0] == '0')) {   // (the null read compute-sanitizer caught was r_alloc's zeroing racing the table's upload, fixed in 3b980be; on again after a clean 5090 run, 0.2 ms saved per check; 0: per-layer launches)
+        if (m.nc) { if (n_gdn > 0 && !nc_commit_table()) return false; }
+        else if (!family && n_gdn > 0 && !(std::getenv("TIERLM_Q4X_COMMIT_ALL") && std::getenv("TIERLM_Q4X_COMMIT_ALL")[0] == '0')) {   // (the null read compute-sanitizer caught was r_alloc's zeroing racing the table's upload, fixed in 3b980be; on again after a clean 5090 run, 0.2 ms saved per check; 0: per-layer launches)
             std::vector<GdnCommitLayer> tab;
             for (int li = 0; li < m.n_layer; ++li) {
                 if (gdn_index[li] < 0) continue;
@@ -2387,18 +2419,18 @@ public:
     // The split layers' mailboxes (mapped), slot_of copies and kernel state, and the shared scratch
     bool ram_build() {
         ramx_of.assign((size_t) m.n_layer + 1, -1);
-        const int NU = m.n_expert_used;
+        const int NU = m.n_expert_used, XW = m.nc ? m.latent : E;   // (the experts' own width)
         for (int li = 0; li < m.n_layer; ++li) {
             Layer & L = m.layers[(size_t) li];
             if (!L.slot_of) continue;
             Ramx rx;
             rx.layer = li;
-            rx.bytes = mbx_size(NU, WMAX, E, E);
+            rx.bytes = mbx_size(NU, WMAX, XW, XW);
             void * dv = nullptr;
             if (!r_alloc_mapped(&rx.host, &dv, rx.bytes)) return fail("couldn't map host memory for the RAM experts' mailbox");
             rx.dev = (Mailbox *) dv;
             Mailbox * mb = (Mailbox *) rx.host;
-            mb->n_used = NU; mb->x_dim = E; mb->out_dim = E; mb->max_tok = WMAX;
+            mb->n_used = NU; mb->x_dim = XW; mb->out_dim = XW; mb->max_tok = WMAX;
             void * so = nullptr, * st = nullptr;
             if (!r_alloc(&so, (size_t) m.n_expert * 4) || !r_alloc(&st, MBX_ST_INTS * 4)) return fail("not enough VRAM for the RAM experts' state");
             rx.slot_of = (int32_t *) so; rx.st = (int *) st;
@@ -2430,7 +2462,7 @@ public:
 #if defined(TLM_HIP) && !defined(TLM_HOST_EMU)
         if (hipDeviceGetAttribute(&khz, hipDeviceAttributeWallClockRate, o.device) != hipSuccess) khz = 100000;
 #endif
-        r_timeout = mbx_ticks(2000.0, khz);
+        r_timeout = mbx_ticks(o.ram_wait_ms, khz);
         std::string e2;
         if (!r_sync(stream, e2)) return fail(e2);          // (the maps and scales are there before the first step)
         return err.empty();
@@ -2545,7 +2577,7 @@ public:
         TAKE(h, float, Wn * E); TAKE(hq, A8g, Wn * E / 32);
         proj.assign((size_t) n_gdn, nullptr); dcv.assign((size_t) n_gdn, nullptr); bab.assign((size_t) n_gdn, nullptr);
         for (int g = 0; g < n_gdn; ++g) {
-            TAKE(proj[g], float, Wn * (CD + S * Hv)); TAKE(dcv[g], float, Wn * CD); TAKE(bab[g], float, Wn * 2 * Hv);
+            TAKE(proj[g], float, Wn * (m.nc ? nc_ps() : CD + S * Hv)); TAKE(dcv[g], float, Wn * CD); TAKE(bab[g], float, Wn * 2 * Hv);
         }
         TAKE(dno, float, Wn * S * Hv); TAKE(dncnt, int, Hv > 0 ? Hv : 1);
         TAKE(oq, A8g, Wn * oq_cols());
@@ -2554,6 +2586,14 @@ public:
         TAKE(iq, float, Wn * QD); TAKE(ik, float, Wn * (m.qsa_dim > 0 ? m.qsa_dim : 1)); TAKE(iqbuf, float, Wn * QD);
         TAKE(score, float, Wn * ss); TAKE(qsel, int, Wn * top); TAKE(qinfo, int, Wn * 2);
         TAKE(part_o, float, Wn * nh * att_split * hd); TAKE(part_m, float, Wn * nh * att_split); TAKE(part_l, float, Wn * nh * att_split);
+        if (m.nc) {
+            size_t fw = (size_t) m.n_ff_shexp;
+            for (const Layer & L : m.layers) fw = std::max(fw, (size_t) L.nc.up_d.ne1);
+            TAKE(ya, float, Wn * E); TAKE(yb, float, Wn * E); TAKE(h2, float, Wn * E); TAKE(h2q, A8g, Wn * E / 32); TAKE(lnq, A8g, Wn * E / 32);
+            TAKE(ffu, float, Wn * fw); TAKE(ffq, A8g, Wn * fw / 32); TAKE(lat, float, Wn * m.latent); TAKE(latq, A8g, Wn * m.latent / 32);
+            TAKE(moe, float, Wn * m.latent); TAKE(moeq, A8g, Wn * m.latent / 32); TAKE(iwt, float, Wn * m.qsa_heads);
+        }
+        if (o.want_picks && !family) TAKE(picks, int32_t, (size_t) m.n_layer * Wn * m.n_expert_used);
         TAKE(rlog, float, Wn * (m.n_expert + 1)); TAKE(sgraw, float, Wn); TAKE(sel, int, Wn * m.n_expert_used); TAKE(wsel, float, Wn * m.n_expert_used);
         TAKE(actq, A8g, Wn * (m.n_expert_used + 1) * std::max(m.n_ff_exp, m.n_ff_shexp) / 32);   // [c][topk + 1][max(F, Fs) / 32]: the library's layout (shared slot last)
         TAKE(shg, float, Wn * m.n_ff_shexp); TAKE(shu, float, Wn * m.n_ff_shexp); TAKE(ysh, float, Wn * E);
@@ -2776,7 +2816,7 @@ public:
         for (void * p : {(void *) h_pfst, (void *) h_pos, (void *) h_pf}) if (p) r_free_host(p);
         for (void * p : {(void *) h_din, (void *) h_dinc, (void *) h_dtaps, (void *) h_dout, (void *) h_demb, (void *) h_cstep, (void *) hm_ce, (void *) hm_ch, (void *) h_cmt}) if (p) r_free_host(p);
         for (void * p : {(void *) h_step, (void *) h_embd, (void *) h_tok, (void *) h_ple, (void *) h_logits, (void *) h_idx, (void *) h_hid, (void *) h_taps,
-                          (void *) hc_out, (void *) hc_in, (void *) hc_q, (void *) hc_row, (void *) h_mstep, (void *) hm_e, (void *) hm_h, (void *) hm_hout, (void *) hm_logit, (void *) hm_pick}) if (p) r_free_host(p);
+                          (void *) hc_out, (void *) hc_in, (void *) hc_q, (void *) hc_row, (void *) h_picks, (void *) h_mstep, (void *) hm_e, (void *) hm_h, (void *) hm_hout, (void *) hm_logit, (void *) hm_pick}) if (p) r_free_host(p);
     }
 
     // ---- standalone steps ----
@@ -2891,7 +2931,7 @@ public:
         if (!rg.finish()) { err = "the RAM experts' worker didn't answer this step (its numbers are dropped)"; return 1; }
         const double pt2 = prof_every ? now_ms() : 0.0;
         if (out_logits) std::memcpy(out_logits, h_logits, (size_t) n * vstride * 4);
-        if (out_hid && o.want_hidden) std::memcpy(out_hid, h_hid, (size_t) n * HC * E * 4);
+        if (out_hid && o.want_hidden) std::memcpy(out_hid, h_hid, (size_t) n * hid_w() * 4);
         if (out_taps && !o.tap_layers.empty()) std::memcpy(out_taps, h_taps, (size_t) n * o.tap_layers.size() * E * 4);
         if (out_idx && m.n_qsa > 0) std::memcpy(out_idx, h_idx, (size_t) n * m.n_qsa * m.qsa_dim * 4);
         if (prof_every && !o.trace) prof_take(pk, W, pgraph, pt0, pt1, pt2, now_ms());

@@ -420,7 +420,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     // prompt graph's: about 530 MB for Qwen4-35B-A3B with its DFlash drafter (RTX 5090, Dec 22). It is made at the first
     // reply, after the load's measurements, so it is counted here.
     auto need_of = [&](const Model& mm) {
-        const int own = mm.tlm_on_ && mm.tlm_v2_ && mm.hp_.arch == "qwen4exp" ? 544 : 0;
+        const int own = mm.tlm_on_ && mm.tlm_v2_ && (mm.hp_.arch == "qwen4exp" || mm.hp_.nemochonk) ? 544 : 0;
         return (int)(mm.place_.compute_gpu >> 20) + runtime + own;
     };
     // From here on the card's free memory is followed (room_start), so check_room can tell this model's working memory
@@ -1991,6 +1991,11 @@ void Model::LoadState::sec_placement() {
     {
         size_t free_ram = 0, total_ram = 0;
         if (ggml_backend_dev_t cd = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) ggml_backend_dev_memory(cd, &free_ram, &total_ram);
+        // (tests: placed as a PC with this much RAM and this much of it free, in MB: "31700,24000")
+        if (const char* e = std::getenv("TIERLM_TEST_PC_RAM_MB")) {
+            total_ram = (size_t)std::atoll(e) << 20;
+            if (const char* c = std::strchr(e, ',')) free_ram = std::min(free_ram, (size_t)std::atoll(c + 1) << 20);
+        }
         in.ram_free = free_ram; in.ram_total = total_ram;
         // what the OS can still promise (Windows: RAM and page file together, less what programs have asked for already)
         unsigned long long ct = 0, ca = 0;
@@ -2071,6 +2076,10 @@ void Model::LoadState::sec_placement() {
         m->tlm_v2_ = te ? std::strcmp(te, "2") == 0 : opt.engine_v2 == 1;   // (the new engine, see LoadOptions::engine_v2)
         m->tlm_on_ = te ? std::strcmp(te, "0") != 0 : (opt.engine || m->tlm_v2_);
         m->tlm_v2_drafter_ = opt.engine_v2_drafter;
+        // (the new engine's worker reads any expert from the file and tells the keep set what was picked: with too little RAM
+        // for a split model, its RAM then holds the busiest experts of every layer, not all of some layers'; TIERLM_COLD_ALL=0: off)
+        const char* ca = std::getenv("TIERLM_COLD_ALL");
+        in.cold_all = m->tlm_on_ && m->tlm_v2_ && hp.nemochonk && !(ca && !std::strcmp(ca, "0"));
         if (live && want && G == 1 && cuda_like(ggml_backend_name(m->gpus_[0]))) {
             ggml_backend_dev_t dev = ggml_backend_get_device(m->gpus_[0]);
             ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
@@ -2179,7 +2188,7 @@ void Model::LoadState::sec_placement() {
     for (int d = 0; d < G; ++d)
         for (int i : plan.on_dev[d]) {
             ggml_tensor* t = ts[i];
-            if (plan.items[i].kind == place::kHot && lend_gran && ggml_backend_buft_get_alloc_size(gpu_buft, t) == ggml_nbytes(t))
+            if (plan.items[i].kind == place::kHot && lend_gran && ggml_backend_buft_get_alloc_size(gpu_buft, t) <= ggml_nbytes(t) + 4096)   // (a little more: see LendPart::pad)
                 lend_th.push_back({plan.items[i].layer, t});
             else on_dev[d].push_back(t);
         }
@@ -2263,7 +2272,7 @@ void Model::LoadState::sec_alloc() {
     std::vector<ggml_tensor*> on_repack;
     ggml_backend_buffer_type_t repack_buft = nullptr;
     // (the new engine's CPU worker reads experts in RAM in the file's layout, never a repacked one)
-    const bool v2_plain = m->tlm_on_ && m->tlm_v2_ && m->hp_.arch == "qwen4exp";
+    const bool v2_plain = m->tlm_on_ && m->tlm_v2_ && (m->hp_.arch == "qwen4exp" || m->hp_.nemochonk);
     if (opt.repack && !std::getenv("TIERLM_NO_REPACK") && !pin_buft && !m->lend_plain_ && !v2_plain) {
         ggml_backend_dev_t cdev = ggml_backend_get_device(m->cpu_);
         auto get_extra = (ggml_backend_dev_get_extra_bufts_t)ggml_backend_reg_get_proc_address(
@@ -2320,9 +2329,10 @@ void Model::LoadState::sec_alloc() {
             const size_t g = lend_gran;
             auto up = [g](size_t x) { return (x + g - 1) / g * g; };
             size_t va = 0;
+            const ggml_backend_buffer_type_t lend_buft = ggml_backend_get_default_buffer_type(m->gpus_[0]);
             for (const LendTh& lt : lend_th) {
                 const size_t per = lt.hot->nb[2], own = ggml_nbytes(lt.hot), cap = (size_t)(E - (lt.hot->ne[2] - 1)) * per;
-                va += up(own + cap) + g;
+                va += up(own + cap + ggml_backend_buft_get_alloc_size(lend_buft, lt.hot) - own) + g;
             }
             m->lend_buf_ = lend_alloc(lend_dev, va);
             if (!m->lend_buf_) throw std::runtime_error("not enough memory for the weights in CUDA (the lent region's address range)");
@@ -2334,8 +2344,8 @@ void Model::LoadState::sec_alloc() {
             for (const LendTh& lt : lend_th) {
                 ggml_tensor* th = lt.hot;
                 const int H = (int)th->ne[2] - 1;
-                const size_t per = th->nb[2], own = ggml_nbytes(th), cap = (size_t)(E - H) * per;
-                const size_t perm_end = up(cursor + own);
+                const size_t per = th->nb[2], own = ggml_nbytes(th), cap = (size_t)(E - H) * per, pad = ggml_backend_buft_get_alloc_size(lend_buft, th) - own;
+                const size_t perm_end = up(cursor + own + pad);
                 if (!m->lend_commit_(m->lend_buf_, cursor, perm_end - cursor))
                     throw std::runtime_error("not enough memory for the weights in CUDA (the lent region)");
                 mapped += perm_end - cursor;
@@ -2346,9 +2356,9 @@ void Model::LoadState::sec_alloc() {
                 v->buffer = m->lend_buf_;
                 v->data = th->data;
                 LendPart lp2;
-                lp2.view = v; lp2.at = cursor + own; lp2.per = per; lp2.perm = perm_end - (cursor + own); lp2.mapped = lp2.perm; lp2.cap = cap;
+                lp2.view = v; lp2.at = cursor + own; lp2.per = per; lp2.pad = pad; lp2.perm = perm_end - (cursor + own); lp2.mapped = lp2.perm; lp2.cap = cap;
                 lend_info[th] = lp2;
-                cursor = up(cursor + own + cap);
+                cursor = up(cursor + own + cap + pad);
             }
             m->place_.gpus[0].weights += mapped;
             m->place_.gpu_weights += mapped;
@@ -2838,15 +2848,18 @@ void Model::LoadState::sec_bind() {
         L.map_hot = it->second.map_hot; L.map_cold = it->second.map_cold; L.hot_mask = it->second.mask;
         L.map_hot_g = it->second.map_hot_g; L.hot_bias_g = it->second.hot_bias_g; L.hot_mask_g = it->second.hot_mask_g;
         L.cold_mapped = it->second.cold_mapped;
-        if (live && !it->second.cold_mapped) {                        // the starting set; adapt_hot moves experts from here
+        // (a RAM part read from the file: only with the new engine's keep set, see cold_all; ggml's graph as before)
+        const bool follow_file = it->second.cold_mapped && m->tlm_on_ && m->tlm_v2_ && hp.nemochonk && !(std::getenv("TIERLM_COLD_ALL") && !std::strcmp(std::getenv("TIERLM_COLD_ALL"), "0"));
+        if (live && (!it->second.cold_mapped || follow_file)) {       // the starting set; adapt_hot moves experts from here
             LiveLayer ll;
+            ll.mapped = it->second.cold_mapped;
             ll.layer = i;
             ll.H = (int)it->second.ids.size();
             ll.slot_of.assign((size_t)std::max(E, 0), -1);
             ll.cold_of.assign((size_t)std::max(E, 0), -1);
             ll.in_slot = it->second.ids;
             for (int k = 0; k < ll.H; ++k) ll.slot_of[ll.in_slot[k]] = k;
-            for (int e = 0, ci = 0; e < E; ++e) if (ll.slot_of[e] < 0) ll.cold_of[e] = ci++;   // (as load lays the RAM part out)
+            for (int e = 0, ci = 0; e < E; ++e) if (ll.slot_of[e] < 0) ll.cold_of[e] = ll.mapped ? e : ci++;   // (as load lays the RAM part out; the file: its own place)
             // Learned use as the starting score, scaled so the busiest expert counts as a few recent picks: the
             // conversation takes over within a few dozen tokens.
             float mx = 0;
@@ -3276,6 +3289,12 @@ void Model::LoadState::sec_bind() {
             pf.layer = i;
             L.ssd = &pf;
         }
+        if (L.cold_mapped && L.down_xc) {                          // (a split layer's RAM part read from the file: the same, for the new engine)
+            SsdPrefetch& pf = m->ssd_pf_[i];
+            pf.parts[0] = L.gate_up_xc; pf.parts[1] = L.gate_xc; pf.parts[2] = L.up_xc; pf.parts[3] = L.down_xc;
+            pf.n_expert = L.down_xc->ne[2];
+            pf.layer = i;
+        }
         if (L.idx_q) {                                              // QSA: its indexer's norms, for the mask-making op
             QsaLayer Q;
             Q.layer = i; Q.ratio = hp.qsa_ratio[i];
@@ -3290,7 +3309,10 @@ void Model::LoadState::sec_bind() {
     }
     // The SSD tier's keep set (ssd_keep.h): the busiest of the experts on the drive locked in RAM, up to what's free
     // beyond a margin (a quarter of RAM, at most 4 GB) and at most what's on the drive.
-    if (m->place_.ssd_weights > 0 && SsdKeep::enabled()) {
+    const char* keep_env = std::getenv("TIERLM_SSD_KEEP");
+    const char* all_env = std::getenv("TIERLM_COLD_ALL");
+    const bool keep_cold = m->tlm_on_ && m->tlm_v2_ && hp.nemochonk && !(all_env && !std::strcmp(all_env, "0")) && m->place_.cold_mapped_layers > 0 && !(keep_env && !std::strcmp(keep_env, "0"));
+    if ((m->place_.ssd_weights > 0 && SsdKeep::enabled()) || keep_cold) {
         auto keep = std::make_unique<SsdKeep>();
         size_t on_drive = 0;
         for (SsdPrefetch& pf : m->ssd_pf_) {
@@ -3311,7 +3333,10 @@ void Model::LoadState::sec_bind() {
         }
         budget = std::min(budget, on_drive);
         if (budget > 0) {
-            keep->start(budget, opt.expert_usage, hp.n_layer);
+            std::vector<float> use = opt.expert_usage;             // (experts in VRAM need no place in RAM)
+            for (const auto& [l, hl] : hot_layers)
+                for (int e : hl.ids) if (hl.cold_mapped && ((size_t)l + 1) * hp.n_expert <= use.size()) use[(size_t)l * hp.n_expert + e] = 0.0f;
+            keep->start(budget, use, hp.n_layer);
             for (SsdPrefetch& pf : m->ssd_pf_) if (pf.layer >= 0) pf.keep = keep.get();
             m->ssd_keep_ = std::move(keep);
             std::fprintf(stderr, "SSD tier: up to %.1f GB of the busiest experts on the drive kept in RAM\n", budget / 1e9);

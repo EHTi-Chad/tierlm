@@ -36,8 +36,23 @@ struct Mixer {                      // a stream mixer (hyper-connections read)
 
 enum Kind : int { DELTANET = 0, ATTENTION = 1 };
 
+// NemoChonk's layer (engine/families/nemochonk): what Layer below has no place for. Its GDP mixer uses Layer's wq / wk / wv,
+// z, beta, alpha, ssm_out, conv_w ... ssm_state; its sparse MQA wq ... wo, idx_q, idx_k and the caches; its experts router,
+// up, down, up_s, down_s, slot_of.
+struct NcLayer {
+    char ffn = 0;                   // after the mixer: '-' dense, 'E' latent experts, 0 nothing
+    const float * ra = nullptr, * wa = nullptr, * ma = nullptr;      // the mixer's read, write [HC] and retention [HC][HC]
+    const float * rf = nullptr, * wf = nullptr, * mf = nullptr;      // the feed-forward part's
+    const float * rm = nullptr;                                      // the experts' own read (at the layer's start)
+    const float * attn_norm = nullptr, * ffn_norm = nullptr, * exp_norm = nullptr, * routed_norm = nullptr;
+    const float * iqn = nullptr, * iqn_b = nullptr, * ikn = nullptr, * ikn_b = nullptr;   // the indexer's LayerNorms
+    const float * bias = nullptr;                                    // added to the experts' scores for the choice, or null
+    Mat iw, up_d, down_d, lat_down, lat_up;
+};
+
 struct Layer {
     int kind = DELTANET;
+    NcLayer nc;
     Mixer mix_attn, mix_ffn;
     // Gated DeltaNet
     Mat qkvz, qkv, z, ba, beta, alpha, ssm_out;
@@ -132,6 +147,12 @@ struct Model {
     Mat head;
     MtpBlock mtp;
     Drafter dfl;                    // (n_layer 0 with dfl.on: the drafter alone, for tests)
+    // NemoChonk (nc): hc streams of fixed weights, GDP heads gdp_vdim wide with gdp_updates steps a token, qsa_heads x qsa_dim
+    // the indexer and qsa_budget the positions it keeps, experts in a latent width, relu(c tanh(x / c))^2
+    bool nc = false;
+    int gdp_updates = 1, gdp_vdim = 0, latent = 0;
+    float ln_eps = 1e-6f, relu2_clamp = 0.0f;
+    const float * nc_head_read = nullptr, * nc_out_norm = nullptr;
     Mat tok_embd;                   // on the card: rows read by the step from token ids (family mode); else rows from the host
     float embd_scale = 1.0f;
 };
@@ -144,6 +165,7 @@ struct Options {
     bool graph_hash = false;        // print check G lines (TIERLM_GRAPH_HASH=1)
     // drafter inputs every step writes (standalone: copied back with the logits; family mode: not yet):
     bool want_hidden = false;       // the stream's copies before the last mixer [n][HC E] (what an MTP block reads)
+    bool want_picks = false;        // standalone: every step's expert picks copied back (last_picks)
     std::vector<int> tap_layers;    // DFlash taps: the attention mixer's output h of these layers, [n][taps E] in this order
     // family mode (scratch set): enqueue on this stream, into this working memory, inputs and outputs at these
     // device addresses. Sizes: scratch_bytes(model).
@@ -162,6 +184,7 @@ struct Options {
     void (*ram_begin)(void * user) = nullptr;
     bool (*ram_end)(void * user, bool abort) = nullptr;
     void * ram_user = nullptr;
+    double ram_wait_ms = 2000.0;    // how long a step waits for a split layer's answer before it gives up
 };
 
 // Where a family's per-layer trace points land (family.h TracePoint order: see trace_names)
@@ -252,6 +275,9 @@ public:
     // A split layer's mailbox (host address, tlm/mailbox.h, sized by mailbox.cuh's mbx_size for per-pick answers), for
     // the caller's CPU worker (engine/cpu add_experts(..., per_pick = true)); null for other layers.
     virtual void * ram_mailbox(int layer) = 0;
+    // The experts each layer picked in the last step or check: [n_layer][16][n_expert_used] (host memory, good until the
+    // next one), or null: not kept (Options::want_picks)
+    virtual const int32_t * last_picks() const = 0;
     // New homes for a split layer's experts (between steps, after their bytes moved): slot_of [n_expert]
     virtual int set_slot_of(int layer, const int32_t * slot_of) = 0;
     // ---- the DFlash drafter (Model::dfl) ----

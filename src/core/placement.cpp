@@ -516,7 +516,7 @@ Plan plan_placement(const Input& in, const Io& io) {
                 std::stable_sort(cs.begin(), cs.end(), [](const Cold& a, const Cold& b) { return a.use < b.use; });
                 std::set<int> gone;
                 for (const Cold& c : cs) {
-                    if (force_cold > 0 ? p.cold_mapped_layers >= force_cold : ram_need <= ram_budget) break;
+                    if (force_cold > 0 ? p.cold_mapped_layers >= force_cold : !in.cold_all && ram_need <= ram_budget) break;
                     HotLayer& hl = *by_id[c.layer];
                     for (HotPart& sp : hl.parts) { gone.insert(sp.cold); cold_inplace.push_back(sp.orig); sp.cold = sp.orig; }
                     hl.cold_mapped = true;
