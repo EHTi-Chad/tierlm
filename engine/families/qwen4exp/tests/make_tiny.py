@@ -317,13 +317,14 @@ class Ref:
             top = np.argsort(-p, kind="stable")[:C["NU"]]
             wts = p[top] / max(p[top].sum(), 6.103515625e-5)
             ys = np.zeros(E, f32)
-            ah = self.a(h)
+            xa = h16 if self.eng and os.environ.get("TINY_X16") else self.a      # (TINY_X16=1: TIERLM_Q4X_EXP2's 16-bit activations)
+            ah = xa(h)
             for j, e in enumerate(top):
                 gv = W[b + "ffn_gate_exps.weight"][e] @ ah; uv = W[b + "ffn_up_exps.weight"][e] @ ah
                 act = silu(gv) * uv
-                ys = ys + (W[b + "ffn_down_exps.weight"][e] @ self.a(act)) * f32(wts[j])
-            sg = self.mm(b + "ffn_gate_shexp.weight", h); su = self.mm(b + "ffn_up_shexp.weight", h)
-            ysh = self.mm(b + "ffn_down_shexp.weight", silu(sg) * su)
+                ys = ys + (W[b + "ffn_down_exps.weight"][e] @ xa(act)) * f32(wts[j])
+            sg = (W[b + "ffn_gate_shexp.weight"] @ ah).astype(f32); su = (W[b + "ffn_up_shexp.weight"] @ ah).astype(f32)
+            ysh = (W[b + "ffn_down_shexp.weight"] @ xa(silu(sg) * su)).astype(f32)
             gs = sigm(np.dot(W[b + "ffn_gate_inp_shexp.weight"], h))
             ffn = (ys + gs * ysh).astype(f32)
             out[f"ffn_out-{li}"] = ffn

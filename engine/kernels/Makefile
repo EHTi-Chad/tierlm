@@ -30,11 +30,11 @@ B        ?= build
 FIX      ?= $(B)/fixtures
 CXXFLAGS ?= -O2 -std=c++17 -ffp-contract=off -Wall -Wextra -Wno-unknown-pragmas
 HDRS     := ../quant.h ../wdot.cuh ../gpu.h iq_grids.h wgemv.cuh tests/fixtures.h
-W3HDRS   := wtc.cuh wexp_tc.cuh kemu.h kcommon.cuh wgemv_epi.cuh router.cuh hc.cuh experts.cuh attn.cuh gdn.cuh glue.h step.cuh ffn.cuh ple.cuh
+W3HDRS   := wtc.cuh wexp_tc.cuh wexp_pipe.cuh kemu.h kcommon.cuh wgemv_epi.cuh router.cuh hc.cuh experts.cuh attn.cuh gdn.cuh glue.h step.cuh ffn.cuh ple.cuh
 CC_SRCS  := tests/compile_check.cu tests/compile_check_w3.cu tests/compile_check_t.cu tests/compile_check_gaps.cu
 REFEREE  ?= ../../rebuild/referee/parity
 
-.PHONY: test test-gaps golden-check window-golden check-cuda check-nvcc check-hip check-hipcc check-rocm gpu-test referee grids regs clean
+.PHONY: test-xp xp-mutants check-xp test test-gaps golden-check window-golden check-cuda check-nvcc check-hip check-hipcc check-rocm gpu-test referee grids regs clean
 
 test: $(B)/parity_types $(B)/wgemv_emu $(B)/kernels_emu $(B)/wtc_emu $(B)/wexp_emu $(FIX)/manifest.txt
 	$(B)/parity_types $(FIX)
@@ -72,6 +72,27 @@ window-golden: tests/window_golden.cpp $(HDRS) $(W3HDRS) $(FIX)/manifest.txt
 	$(B)/window_golden_old $(FIX) $(if $(QUICK),--quick) > $(B)/window_golden_old.txt
 	$(B)/window_golden_new $(FIX) $(if $(QUICK),--quick) > $(B)/window_golden_new.txt
 	diff $(B)/window_golden_old.txt $(B)/window_golden_new.txt && echo "window-golden: $$(wc -l < $(B)/window_golden_new.txt) outputs bit-identical"
+
+# the pipelined experts (wexp_pipe.cuh, TIERLM_Q4X_EXP2=1) in host emulation: about 10 minutes, QUICK=1 two
+test-xp: $(B)/wexp_pipe_emu $(FIX)/manifest.txt
+	$(B)/wexp_pipe_emu $(FIX) $(if $(QUICK),--quick)
+$(B)/wexp_pipe_emu: tests/wexp_pipe_emu.cpp wexp_pipe.cuh $(HDRS) $(W3HDRS)
+	@mkdir -p $(B)
+	$(CXX) $(CXXFLAGS) -Wno-missing-field-initializers -I.. -I../include $< -o $@
+# ... and with one side ignoring its barriers: both must fail
+xp-mutants: tests/wexp_pipe_emu.cpp wexp_pipe.cuh $(FIX)/manifest.txt
+	@mkdir -p $(B)
+	@for k in 1 2; do $(CXX) $(CXXFLAGS) -Wno-missing-field-initializers -DTLM_XP_BREAK=$$k -I.. -I../include $< -o $(B)/xp_mut$$k || exit 1; \
+	  if $(B)/xp_mut$$k $(FIX) --quick > /dev/null 2>&1; then echo "xp-mutants: $$k passed, it must not"; exit 1; else echo "xp-mutants: $$k fails, as it must"; fi; done
+# their device code alone, registers and spills shown: sm_120 (byte-table decode) and sm_120a (the E2M1 conversion)
+check-xp: tests/xp_compile.cu wexp_pipe.cuh $(HDRS) $(W3HDRS)
+	@mkdir -p $(B) $(CLANG_STUB) && touch $(CLANG_STUB)/curand_mtgp32_kernel.h
+	@for v in "sm_120 -DTLM_XP=1" "sm_120a -DTLM_XP_FORCE_CVT=1"; do set -- $$v; \
+	  $(CLANG) -x cuda --cuda-path=$(CUDA128) --cuda-device-only --cuda-gpu-arch=sm_90 -isystem $(CLANG_STUB) -DTLM_NO_LAUNCH $$2 \
+	    -std=c++17 -O2 -Wno-unknown-cuda-version -S $< -o $(B)/xp_$$1.ptx || exit 1; \
+	  if [ $$1 = sm_120a ]; then sed -i 's/^\.version .*/.version 8.7/; s/^\.target sm_90/.target sm_120a/' $(B)/xp_$$1.ptx; fi; \
+	  $(CUDA128)/bin/ptxas -arch=$$1 -O3 -v $(B)/xp_$$1.ptx -o $(B)/xp_$$1.cubin 2>&1 | grep -A3 "Compiling entry.*k_xp" | grep "Used\|spill\|rror" | sed "s/^/$$1: /"; \
+	  test -f $(B)/xp_$$1.cubin || exit 1; done
 
 $(B)/wexp_emu: tests/wexp_emu.cpp wexp_tc.cuh $(HDRS) $(W3HDRS)
 	@mkdir -p $(B)

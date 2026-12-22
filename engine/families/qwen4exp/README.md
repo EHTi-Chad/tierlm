@@ -164,6 +164,10 @@ attention reads the ring with a warp a row (fine at 2K, to measure on the card);
   `ggml_tlm_model` struct, and the embedding / n-gram rows made on the host with ggml's type traits; only the compute is
   new. Windows can't be reached from tierlm yet (CMAKE_CHANGES.md section 4).
 - Logits: standalone mode copies every row back (1 MB a token, 16 MB a 16-token check) until the GPU sampler (line k).
+- (Dec 21) `TIERLM_Q4X_EXP2=1`: NVFP4 experts on the f16 tensor cores through a producer / consumer pipeline
+  (engine/kernels/wexp_pipe.cuh), the shared expert's work in the same two launches. Off until timed on a card; sm_90+,
+  shapes in multiples of 256. Activations are 16-bit, so its numbers aren't tier P's (whole-step check: make_tiny.py
+  with TINY_F=256, and TINY_X16=1 for --forced). `make test-xp`, `xp-mutants`, `check-xp` in engine/kernels.
 - Experts per token (not grouped by expert), P tier only; no int8 MMA (T) or sm_120a (B) paths.
 - Weight types instantiated: Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2_K-Q6_K, IQ4_NL, IQ4_XS, MXFP4, NVFP4 (+ F32/F16/BF16 where
   the token engine took floats). IQ1/IQ2/IQ3, TQ, Q1_0/Q2_0 refuse at create (the old path runs those files).
