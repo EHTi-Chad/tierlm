@@ -5,8 +5,7 @@ the current path (the baseline), with nobody at the PC. A candidate that changes
 
 ## What Chad does
 
-1. **Once:** make the folder `C:\dev\referee` and put two files in it: `gate.bat` (this folder's) and
-   `tierlm-rebuild.bundle` (the rebuild branch as one file, made with `make-bundle.sh`; an agent can drop both there).
+1. **Once:** make the folder `C:\dev\referee` and put `gate.bat` (this folder's) in it.
 2. **Once:** open `gate.bat` in Notepad and set the two model lines, `MODEL_NVFP4` and `MODEL_Q4KXL`, to the exact
    files in `G:\Models`. (If you leave `FILL_IN`, it searches `G:\Models` and uses the file only if exactly one
    matches.) The build uses CUDA 12.8; if only 12.9 is installed, set `CUDA_VER=12.9`.
@@ -78,7 +77,7 @@ for the RTX 2070 Super) or `rocm` (`ROCM_PATH`, default `/opt/rocm`; the card's 
 | Y7 | RTX 2070 Super desktop (`BACKEND=cuda`: the default yardstick) | as Y6 | 32K | as Y6 |
 | Y8 | AMD tester, 16 GB (`BACKEND=rocm`: the default) | Q4_K_M | 128K | 8-bit context memory (`TIERLM_KV_TYPE=q8_0`); goal 60 tok/s reply (`GOAL_Y8_REPLY`) |
 
-Once: put `gate.sh` and the bundle in `~/referee`, set `MODEL_Q4KM` (or leave `FILL_IN` and put the model under
+Once: put `gate.sh` and the bundle (made with `make-bundle.sh`) in `~/referee`, set `MODEL_Q4KM` (or leave `FILL_IN` and put the model under
 `~/Models`), then `bash ~/referee/gate.sh` (`QUICK=1 bash ~/referee/gate.sh` for the short setup check). Every setting
 can be given in the environment instead of editing the file. Results: `~/referee/results/latest/gate-results.md`.
 There is no Basalt figure for Y5-Y8: their "Basalt target" column shows the Y8 goal only. **Not run anywhere yet** (no
@@ -86,17 +85,16 @@ Linux GPU here): the ROCm build of the whole tree, `rocm-smi` parsing, and hipcc
 
 ## Getting the code onto the PC
 
-Nothing is pushed. `make-bundle.sh` (run in the cloud repo) writes `tierlm-rebuild.bundle` (about 7 MB, the
-branch's whole history). On the PC, `gate.bat`:
-- clones it into `C:\dev\tierlm-rebuild` the first time, and later fetches it and checks out the bundle's
-  `rebuild` (detached). It stops, changing nothing, if that folder has uncommitted changes.
+`gate.bat` on the PC:
+- builds `C:\dev\tierlm-rebuild` as it is. It never switches the branch or fetches: get new code with git first.
+  Uncommitted changes are built too, and the results say so. If the folder is missing, it clones `rebuild` from GitHub.
 - takes `third_party\ggml` from `C:\dev\tierlm`'s own copy (no download when that has the commit), else from GitHub.
 - builds in `C:\dev\tierlm-rebuild\build-gate-cu<CUDA_VER>` (one folder per toolkit, so switching never mixes).
 `C:\tierlm` is never touched: gate.bat makes SRC, REFEREE_HOME and CANDIDATES_FILE absolute (/ to \, `..` resolved,
 trailing \ dropped) and refuses C:\tierlm or anything inside it; gate.py checks its output folders the same way.
 Not covered: a SUBST drive or junction pointing there.
 
-The gate's own scripts run from the checkout (`C:\dev\tierlm-rebuild\rebuild\referee\gate\`), so a new bundle
+The gate's own scripts run from the checkout (`C:\dev\tierlm-rebuild\rebuild\referee\gate\`), so new code
 brings a new referee. Only `gate.bat` itself is the copy in `C:\dev\referee` (it holds your settings): if this
 folder's `gate.bat` changes, copy your settings into the new one.
 

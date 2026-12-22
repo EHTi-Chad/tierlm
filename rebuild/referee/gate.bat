@@ -9,16 +9,17 @@ rem ============================================================================
 setlocal EnableExtensions DisableDelayedExpansion
 
 rem ---------------------------------------------- SETTINGS ----------------------------------------------------------
-rem  REFEREE_HOME  the referee's own folder: this file, the bundle, candidates.txt, the saved reference, the results
-rem  BUNDLE        the rebuild branch as one file (made by make-bundle.sh); without it, SRC is used as it is
-rem  SRC           where the rebuild branch is checked out and built (its own folder: never C:\tierlm)
+rem  REFEREE_HOME  the referee's own folder: this file, candidates.txt, the saved reference, the results
+rem  SRC           the code to build (its own folder: never C:\tierlm). Built as it is: its branch, commit and files are
+rem                left alone, so get new code with git first. Only when it is missing is it cloned, from REPO
+rem  REPO          where a missing SRC is cloned from (its rebuild branch)
 rem  MAIN_CLONE    your usual clone: its copy of ggml is borrowed for the submodule (no download if it has the commit)
 rem  CUDA_VER      the CUDA toolkit to build with: 12.8 (PLAN, Chad's decision). 12.9 works too (the releases until now)
 rem  CUDA_ARCHS    GPU generations to build for: 120 = RTX 50 (this PC). 75;86;89;120 = every target card, slower build
 rem  PY            Python (the tests' environment has numpy and gguf, needed for the kernel parity fixtures)
 set "REFEREE_HOME=C:\dev\referee"
-set "BUNDLE=C:\dev\referee\tierlm-rebuild.bundle"
 set "SRC=C:\dev\tierlm-rebuild"
+set "REPO=https://github.com/EHTi-Chad/tierlm.git"
 set "MAIN_CLONE=C:\dev\tierlm"
 set "CUDA_VER=12.8"
 rem  ON: build the new ggml-free Qwen4 step (TIERLM_ENGINE=2 candidates). If it fails to build, the run goes on without it.
@@ -130,24 +131,17 @@ if not "%FAMILIES%%PARITY%"=="00" (
 if exist "%PYENV%\Scripts\python.exe" set "PY=%PYENV%\Scripts\python.exe"
 if exist "%PYENV%\Scripts\python.exe" call :say Test Python: %PY%
 
-rem ---- the source: the rebuild branch from the bundle into SRC ----
+rem ---- the source: SRC as it is (cloned only when it is missing) ----
 git --version >nul 2>&1 || goto no_git
-if not exist "%BUNDLE%" goto src_nobundle
-if exist "%SRC%\.git" goto src_fetch
-call :say Cloning the rebuild branch from the bundle into %SRC%
-git clone --branch rebuild "%BUNDLE%" "%SRC%" >>"%LOG%" 2>&1 || goto src_fail
+if exist "%SRC%\.git" goto src_asis
+call :say No code in %SRC% yet: cloning the rebuild branch from %REPO%
+git clone --branch rebuild "%REPO%" "%SRC%" >>"%LOG%" 2>&1 || goto src_fail
 goto src_sub
-:src_fetch
+:src_asis
+call :say Building %SRC% as it is
 set "DIRTY="
 for /f "delims=" %%s in ('git -C "%SRC%" status --porcelain --untracked-files^=no') do set "DIRTY=1"
-if defined DIRTY goto src_dirty
-call :say Updating %SRC% from the bundle
-git -C "%SRC%" fetch "%BUNDLE%" "+refs/heads/rebuild:refs/remotes/bundle/rebuild" >>"%LOG%" 2>&1 || goto src_fail
-git -C "%SRC%" checkout --detach refs/remotes/bundle/rebuild >>"%LOG%" 2>&1 || goto src_fail
-goto src_sub
-:src_nobundle
-if not exist "%SRC%\.git" goto no_src
-call :say No bundle at %BUNDLE%: building %SRC% as it is
+if defined DIRTY call :say NOTE: it has uncommitted changes. They are built and tested too, and the results say so.
 :src_sub
 git -C "%SRC%" submodule init >>"%LOG%" 2>&1
 if exist "%MAIN_CLONE%\.git\modules\third_party\ggml" git -C "%SRC%" config submodule.third_party/ggml.url "%MAIN_CLONE%/.git/modules/third_party/ggml"
@@ -242,14 +236,8 @@ set "RC=1" & goto end
 :no_git
 call :say STOP: Git is not on PATH.
 set "RC=1" & goto end
-:no_src
-call :say STOP: no bundle at %BUNDLE% and no checkout in %SRC%. See README.md, "Getting the code onto this PC".
-set "RC=1" & goto end
-:src_dirty
-call :say STOP: %SRC% has uncommitted changes and the referee will not overwrite them. Commit or remove them, or delete the folder.
-set "RC=1" & goto end
 :src_fail
-call :say STOP: could not get the rebuild branch from %BUNDLE%. See %LOG%.
+call :say STOP: could not clone the rebuild branch from %REPO%. See %LOG%.
 set "RC=1" & goto end
 :sub_fail
 call :say STOP: could not check out third_party\ggml. See %LOG%.

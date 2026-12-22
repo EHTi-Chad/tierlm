@@ -1,23 +1,21 @@
 @echo off
-rem Speed profile of the new ggml-free Qwen4 step on this PC. Updates C:\dev\tierlm-rebuild from the bundle, builds
-rem (TIERLM_Q4X_ENGINE on), refreshes the preview in C:\dev\tierlm-preview, then runs three timed runs on NVIDIA's NVFP4
+rem Speed profile of the new ggml-free Qwen4 step on this PC. Builds C:\dev\tierlm-rebuild as it is
+rem (its branch and files are left alone; TIERLM_Q4X_ENGINE on), refreshes the preview in C:\dev\tierlm-preview, then runs three timed runs on NVIDIA's NVFP4
 rem file and writes every table to C:\dev\referee\results\prof-<date>-<time>\. Never touches C:\tierlm.
 rem Close other programs that use the graphics card first. Takes about 10-20 minutes.
 setlocal
 set "REF=C:\dev\referee"
 set "SRC=C:\dev\tierlm-rebuild"
 set "OUT=C:\dev\tierlm-preview"
-set "BUNDLE=%REF%\tierlm-rebuild.bundle"
 set "MODEL=G:\Models\nvidia\Qwen4-35B-A3B-NVFP4\nvidia-Qwen4-35B.NVFP4.gguf"
 set "DFL=G:\Models\nvidia\Qwen4-35B-A3B-NVFP4\DFlash2"
 for /f %%t in ('powershell -NoProfile -Command "Get-Date -Format yyyy-MM-dd_HHmmss"') do set "STAMP=%%t"
 set "RES=%REF%\results\prof-%STAMP%"
 mkdir "%RES%" 2>nul
 
-echo Updating %SRC% from the bundle...
-git -C "%SRC%" fetch "%BUNDLE%" "+refs/heads/rebuild:refs/remotes/bundle/rebuild" > "%RES%\build.log" 2>&1 || goto fail
-git -C "%SRC%" checkout --detach refs/remotes/bundle/rebuild >> "%RES%\build.log" 2>&1 || goto fail
-git -C "%SRC%" log --oneline -1 > "%RES%\commit.txt"
+rem (commit.txt: the commit, its branch and any files with uncommitted changes)
+git -C "%SRC%" log --oneline -1 > "%RES%\commit.txt" 2> "%RES%\build.log" || goto fail
+git -C "%SRC%" status --short --branch >> "%RES%\commit.txt" 2>> "%RES%\build.log" || goto fail
 
 set "BDIR="
 for %%v in (12.8 12.9) do if exist "%SRC%\build-gate-cu%%v\build.ninja" set "BDIR=%SRC%\build-gate-cu%%v" & set "CUDA_VER=%%v"
