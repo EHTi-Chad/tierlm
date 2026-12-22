@@ -5,6 +5,9 @@ https://github.com/EHTi-Chad/tierlm, branch **`rebuild`**, which is the project'
 Read `CLAUDE.md` first (paths, settings, lessons), then this. Older files under `rebuild/plan/` still explain the design,
 but some of their targets are out of date: the rules below win.
 
+**The goal (Chad, Dec 22):** NVIDIA and AMD both running fully on the new engine, every model, no ggml. Then `rebuild`
+becomes GitHub's default branch, on the condition in section 9.
+
 Chad Jameson owns the project and decides. He is not a kernel programmer: give him plain words, one step at a time, and
 numbers with their settings.
 
@@ -15,7 +18,7 @@ numbers with their settings.
 | # | Rule | How it is checked | Status tonight |
 |---|---|---|---|
 | 1 | **Speed bar, NVIDIA only:** at least 80% of Basalt's 580 tok/s, so **464 tok/s on average**, writing code, at 256K context with a 16-bit KV cache. Only for Qwen4-35B-A3B NVFP4 on Chad's RTX 5090 | Section 5 | **Not met yet.** Six code replies averaged 410 (298 to 494) |
-| 2 | **Runs on NVIDIA and AMD.** Two separate builds every time: CUDA and ROCm | Both builds pass their gates for every change | NVIDIA runs. **AMD compiles for all five targets, but the new step has never run on an AMD card** |
+| 2 | **Runs on NVIDIA and AMD.** Two separate builds every time: CUDA and ROCm | Both builds pass their gates for every change | NVIDIA runs. **AMD: the whole program builds since Dec 22 (RX 9070 family) and a tester package is ready, but the new step has never run on an AMD card** |
 | 3 | **Runs GGUF files and NVFP4 models** as they come from Hugging Face. No converted or tierlm-only model files | Load and read back both kinds | Both load. The new engine covers only the Qwen4 family (`qwen4exp`) |
 | 4 | **No ggml.** The finished engine contains none | Source and link check, section 6 | **Not met yet.** Replies on Qwen4 use no ggml kernels. Prompt reading, loading, every other model and the fallback still do |
 
@@ -71,7 +74,7 @@ Two things set the speed: **milliseconds per check** and **tokens kept per check
 | 5 | Prompt reading | same folder, `TIERLM_Q4X_PREFILL=1` | Written, off. Refuses prompts past the sparse-attention budget, so ggml reads prompts today |
 | 6 | Guessing (DFlash, MTP, prompt lookup) | `q4x_dflash.cuh`, `src/speculate.cpp` | DFlash and MTP run on the engine |
 | 7 | Experts in RAM | `engine/cpu/`, `engine/kernels/mailbox.cuh` | Works for plain GGUF quants and, since Dec 22, for NVFP4: experts split or whole layers in RAM. Not run on a real 16 GB card yet |
-| 8 | AMD | same source built as HIP, `engine/kernels/AMD_STATUS.md` | Compiles. Never run. The ROCm release zip does not carry the new step yet |
+| 8 | AMD | same source built as HIP, `engine/kernels/AMD_STATUS.md` | The whole Windows program builds for the RX 9070 family, packaged by `scripts/package-preview-amd.bat`. Never run on a card. The ROCm release zip does not carry the new step yet |
 | 9 | Other model families | `engine/families/` gemma4, gptoss, qwen35 | Written, not connected to the app. NemoChonk not started |
 | 10 | App: server, web page, settings | `tools/server.cpp`, `web/` | Works |
 
@@ -87,7 +90,9 @@ has to keep that path working.
 
 ## 4. The plan
 
-Work in this order. A phase ends when its gate passes, not when its code is written.
+**Phases 1 and 2 run side by side** (Chad, Dec 22); the rest follow in this order. A phase ends when its gate passes, not
+when its code is written. While an AMD tester has the package, phase 1 goes on; when their report comes back, what it shows
+goes first.
 
 ### Phase 1: Qwen4 NVFP4 clears the bar
 1. Find the chat page's 1.3 ms a check. Test the same prompt with the browser visible, then minimized. If drawing is the
@@ -101,20 +106,32 @@ Work in this order. A phase ends when its gate passes, not when its code is writ
 
 **Gate:** rule 1 passes in Chad's own test.
 
-### Phase 2: AMD runs it
-Build ROCm from the same commit, run it on a real RDNA3 or RDNA4 card, and compare its output with NVIDIA's. Then
-put the new step in the ROCm release zip. This needs an outside tester: ask Chad who has which AMD card.
+### Phase 2: AMD runs it (alongside phase 1)
+1. **Tester package: made Dec 22, waiting for the test.** `dist\tierlm-0.9.13-preview1-windows-rx9070.zip`, for a tester with
+   an RX 9070 XT, from the same code as the NVIDIA preview (11ef0182). They double-click `START-AMD-TEST.bat` and send back
+   whether the replies read correctly, the specs line and the log. Chad sends it.
+2. **Fix what the report shows**, wrong text first. The start file's choice 2 turns the card's matrix units off
+   (`TIERLM_Q4X_TC=0`) and choice 3 runs the old engine: which of them writes correctly says where to look.
+3. **Compare the speed with the old engine**: the same card, file and settings, choice 1 against choice 3. The default
+   branch waits for this (section 9). 0.9.12's 55.9 tok/s on an RX 9070 XT was with an IQ3_XXS file, which the new engine
+   doesn't read yet, so it can't be compared directly.
+4. **The other AMD cards**: RX 7000 next, then 6000 and 5000, each with a package of its own and a tester.
+5. **The new step in the ROCm release zip.**
+
+Every preview from here on is made for both, from one commit: `package-preview.bat` and `package-preview-amd.bat`.
 
 **Gate:** correct replies on a real AMD card, from the packaged build.
 
 ### Phase 3: ggml out of the Qwen4 path
 Finish our own prompt reading, including long prompts (ggml's reads about 6,000 to 7,500 tok/s here; don't ship slower).
-Then loading and memory through our own core, then images.
+Then loading and memory through our own core, then images. Also the weight types the new step refuses today, which send the
+whole model to the old engine: IQ3 and IQ2 experts (Unsloth's UD-IQ3_XXS and others).
 
 **Gate:** Qwen4 loads, reads and replies with no ggml call, on both builds.
 
 ### Phase 4: cards the model does not fit
-NVFP4 with some experts in RAM on the new engine. Test on the RTX 5080 (16 GB) and the RTX 3070 laptop (8 GB). Each
+NVFP4 with some experts in RAM runs on the new engine since Dec 22, tried on a 5090 limited to 16 GB. Test on the
+RTX 5080 (16 GB) and the RTX 3070 laptop (8 GB). Each
 needs a build for its card.
 
 ### Phase 5: the other models
@@ -124,8 +141,7 @@ when it is at least as accurate and as fast as on the old engine.
 ### Phase 6: ggml gone, then release
 Remove ggml from the build when the last family has moved. Package both builds, update the docs, and Chad releases.
 
-Phase 1 comes first because Chad said so. From today, though, **every change must still compile for AMD.** That gate does
-not wait for phase 2.
+**Every change must compile for AMD**, whichever phase it belongs to.
 
 ---
 
@@ -221,7 +237,9 @@ It reports many hits today, so it is a count to bring down, not a pass.
 `TIERLM_Q4X_ENGINE` must be ON; it is OFF by default.
 
 **AMD (ROCm).** `docs/BUILD.md`, "AMD (ROCm) with the new Qwen4 step". On Windows `scripts\build-rocm-engine.bat`, on
-Linux the CMake lines there. `AMD_STATUS.md` was written on Dec 20, so check its open items against the code: the
+Linux the CMake lines there. A tester's Windows zip: `scripts\package-preview-amd.bat VERSION`, with ROCm 10 in
+`C:\rocm-sdk` (this PC has the RX 9070 family's kernel package only; `scripts\install-rocm.bat` gets the others). The start
+file leaves the four NVIDIA switches off. `AMD_STATUS.md` was written on Dec 20, so check its open items against the code: the
 card-size fix it asks for looks done.
 
 Build both from the same commit, name them for it, and never report one as tested because the other was.
@@ -238,6 +256,7 @@ fallback works, and the README and docs match what the program does.
   branch worktrees from it, and merge back into it. The old `main` branch holds the released versions people download
   (0.9.12, ggml engine). Leave it alone, and don't change GitHub's default branch, until Chad says so. He plans to make
   `rebuild` the default once there is a working build for both NVIDIA and AMD that is faster than the current release (Dec 22).
+  The order he gave: the goal at the top of this file, then the switch, on that condition.
 - Author every commit `ehti-chad <chad@ehti.ca>`, in plain words.
   Keep contributors' authorship: three commits are Tom Heiber's. No Claude session links.
 - Small commits that build. One worktree per builder, removed after the merge.
@@ -247,7 +266,7 @@ fallback works, and the README and docs match what the program does.
 
 ---
 
-## 10. First session
+## 10. First session (done Dec 21 and 22)
 
 1. Read `CLAUDE.md` and this file. Tell Chad in a few lines what you understood, and ask about anything that conflicts.
 2. Fix the folder's git: `origin` in `C:\dev\tierlm-rebuild` points at a bundle file and HEAD is detached. Point it at

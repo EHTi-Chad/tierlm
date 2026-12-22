@@ -220,6 +220,11 @@ same into `build-rocm-engine` with AMD's HIP SDK (`HIP_PATH`, set by its install
 (`TIERLM_ROCM`, see the ROCm release above). It is one build tree with ggml's AMD engine built in, for testing; the
 release zip (`package-windows.bat VERSION rocm`) builds `ggml-hip.dll` on its own and doesn't carry the new step yet.
 
+**A Windows zip for an AMD tester**: `scripts\package-preview-amd.bat 0.9.13-preview1`, with ROCm 10's Python packages in
+`C:\rocm-sdk` (or `TIERLM_ROCM`). It is a portable build for the RX 9070 family (gfx1201; `TIERLM_ROCM_TARGETS` for others)
+with AMD's runtime, Microsoft's C++ runtime, one start file and the test's steps. `scripts\package-preview.bat` makes the
+NVIDIA one: run both from the same commit.
+
 **Without a card or ROCm** (compile checks): in `engine/kernels`, `make check-hip` compiles every kernel for the five
 targets with clang and a HIP shim; `make check-rocm` does it against real HIP headers and device libraries (ROCm, or
 Ubuntu 24.04's `hipcc` + `libamdhip64-dev` with clang 18 and `tools/gfx12_isa_bc.sh` for RDNA4), including the whole

@@ -3,6 +3,9 @@
 Targets (rebuild/plan/PLAN.md): RX 7700/7800/7900 = gfx1101/gfx1101/gfx1100 (RDNA3; gfx1102 = RX 7600 is in the list
 too), RX 9060/9070 = gfx1200/gfx1201 (RDNA4). Goal Y8: Qwen4 Q4_K_M, 128K, 8-bit context memory, 16 GB card, 60+ tok/s.
 
+**Dec 22:** the whole Windows program, with this step in it, builds with ROCm 10's own compiler for gfx1201 (portable, ggml's
+AMD engine as `ggml-hip.dll`), and `scripts\package-preview-amd.bat` makes the tester's zip.
+
 **Nothing has run on an AMD card yet.** Everything below comes from compilers on a machine with no GPU: clang 18 with
 real HIP headers and device libraries (Ubuntu 24.04's HIP 5.7.1, plus gfx12 ISA constants made by
 tools/gfx12_isa_bc.sh), and Ubuntu's hipcc 5.7 (clang 17) for gfx1100. That isn't the latest ROCm. Repeat it with
@@ -47,7 +50,7 @@ directly.
 - Programmatic dependent launch (sm_90+) is a no-op: plain launches inside hipGraph replays.
 - cp.async and bulk copies (sm_80+/sm_90) become plain loads.
 - Tier B (FP4 MMA, sm_120a) is NVIDIA-only.
-- **Fix before measuring speed (qwen4exp owner):** q4x_engine.cu queries the multiprocessor count only when the build
+- **Fixed (was: before measuring speed).** q4x_engine.cu queried the multiprocessor count only when the build
   isn't HIP (`#if !defined(TLM_HIP)` around the cudaDeviceGetAttribute block, about line 733). On AMD, `sms` stays at 8.
   That sizes k_router (8 blocks), k_qsa_score (16) and the capped grids (32) for an 8-CU card, while an RX 7800 XT has
   60 CUs and an RX 9070 XT 64. Move the MultiProcessorCount query out of that block (gpu.h maps it to

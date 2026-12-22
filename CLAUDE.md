@@ -73,7 +73,9 @@ What made the difference:
    RAM runs on the new engine since Dec 22 (`rebuild/results/5090-2026-12-22`), split or whole layers. What still goes to
    ggml: reading prompts, a context memory other than f16, part of the attention or context memory off the card, more than
    one conversation at once, images, two cards. During a reply the VRAM experts don't follow the conversation yet.
-6. Then the other models, NemoChonk (Mistral 5) first. `engine/families/` has gemma4, gptoss and qwen35, not connected to
+6. AMD goes alongside all of this (Chad, Dec 22). A test package for an RX 9070 XT is made (`scripts/package-preview-amd.bat`)
+   and waits for the tester's report: HANDOFF.md, phase 2.
+7. Then the other models, NemoChonk (Mistral 5) first. `engine/families/` has gemma4, gptoss and qwen35, not connected to
    the app yet. Other PCs need builds for their cards (20/30/40 series: sm_75, sm_86, sm_89).
 
 ## Learned the hard way
