@@ -14,7 +14,7 @@ GitHub's default branch, on the condition in section 9.
 | # | Rule | Status, Dec 22 |
 |---|---|---|
 | 1 | **Speed floor, NVIDIA:** 464 tok/s on average (80% of Basalt's 580) writing code, Qwen4-35B-A3B NVFP4, 256K, f16 KV, RTX 5090, in Chad's chat-page test | **Not met in his test:** 410 on the Dec 21 build. Through the API 504 on Dec 22; he hasn't tested that build |
-| 2 | **Runs on NVIDIA and AMD**, two builds every time | NVIDIA runs. AMD: the whole Windows program built on Dec 22 morning; **never run on a card**. NemoChonk's kernels haven't been compiled for AMD |
+| 2 | **Runs on NVIDIA and AMD**, two builds every time | NVIDIA runs. AMD: the whole Windows program built on Dec 22 morning; **never run on a card**. The engine with NemoChonk compiles for all of them since the afternoon |
 | 3 | **GGUF and NVFP4 files** as they come from Hugging Face | Qwen4 (`qwen4exp`) and NemoChonk run on the new engine. NVFP4 on RTX 50 cards only |
 | 4 | **No ggml**, no fallback to the old engine, on any card | **Not met.** See section 4, phase 3 |
 
@@ -76,7 +76,7 @@ free less 3 GB or an eighth (or "RAM to keep free"). Switches: `TIERLM_COLD_ALL=
 A phase ends when its gate passes, not when its code is written.
 
 ### Now: NemoChonk on both of Chad's PCs
-1. `CLAUDE.md`, "Next step": Qwen4 checked again, AMD compiled, preview 2 to the 5080, his test.
+1. Qwen4 checked again and all cards compiled: done Dec 22. Preview 2 to the 5080 and his test: `CLAUDE.md`, "Next step".
 2. Fix what the 5080 shows. Its SSD's speed decides much; ours reads 2 GB/s.
 3. Faster steps: the router and latent input, the stream reads and the shared expert are mostly launch latency (results, last table).
 4. Its MTP block on the engine. On ggml's graph it gained nothing (section 5).
@@ -156,9 +156,10 @@ first fused mixer (`HC_FUSED`), `HC_DOWN`, staged Q8_0 loads for the step.
 
 - **NemoChonk on the real 5080**, in the chat page, with long prompts, images, or a context past 5,000 tokens (its sparse attention
   is checked to 4,654). Its smaller files (IQ1 to Q4): their kernels compile, none has run.
-- **Qwen4 since NemoChonk went in**: `wgemv_epi.cuh`, `router.cuh`, the worker, expert moves and lending changed after its last run.
-  Preview 2 contains that code.
-- **AMD and the RTX 20, 30 and 40** since NemoChonk went in: not even compiled. No card but the 5090 has run any of the new engine.
+- **Qwen4** in his chat page, and past 5,000 tokens, since NemoChonk went in. Through the API it was rerun: right, and no slower
+  (results `5090-2026-12-22-qwen4b`). Its UD-Q8_K_XL, Flash-Next, and any spill to the SSD: not run on the new engine.
+- **AMD and the RTX 20, 30 and 40**: everything compiles (`scripts\check-cards.bat`), nothing has run. No card but the 5090 has run
+  any of the new engine.
 - The Linux half of `DirectFile` (`mapped_file_posix.cpp`): not compiled. The CPU emulator tests (`make test`): need Linux, not run here.
 - A drive read that stalls: a step waits up to 8 seconds, then fails with a message. Windows' own 2-second limit on the graphics
   driver was never hit in our tests.

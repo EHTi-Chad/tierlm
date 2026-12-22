@@ -35,16 +35,18 @@ plan, what each part does, what was tried and failed, and what isn't tested. Tim
 - Speed floor: 464 tok/s on average writing code, Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090, in his own chat-page test.
 - Say what is measured and what is an estimate, with the settings. His own test of a build decides. One step at a time, plain words.
 
-## State, Dec 22 2026 (13:30)
+## State, Dec 22 2026 (afternoon)
 
 | Model, PC | Latest speed | Settings |
 |---|---|---|
-| Qwen4 NVFP4, 5090 | code 504 tok/s on average, essay 278 (morning build, not rerun since) | API, 256K, DFlash 4 to 7, cost rule on |
-| Qwen4 NVFP4, 5090 limited to 16 GB | code 256, essay 148 (morning build) | API, 64K |
+| Qwen4 NVFP4, 5090 | code 509 tok/s on average, essay 286 | API, 256K, DFlash 4 to 7, cost rule on |
+| Qwen4 NVFP4, 5090 limited to 16 GB | code 309, essay 177 | API, 64K, experts in RAM |
 | Qwen4 NVFP4, 5090, **Chad's chat page** | code 410, essay 221 (Dec 21 build): the floor isn't met yet by his test | 256K |
 | **NemoChonk** UD-Q8_K_XL (58 GB), 5090 | 102 on average | API, 64K, no guessing |
 | NemoChonk, the 5080 PC imitated (16 GB card, 32 GB RAM, SSD) | 44 to 54; old engine 39 to 50 | API, 64K / 32K, no guessing |
 
+Qwen4 is right after NemoChonk's changes: perplexity 2.808 (old engine 2.818) with NVFP4, 2.824 (2.819) with Unsloth's UD-Q4_K_XL.
+The engine compiles for every NVIDIA and AMD card in scope: `scripts\check-cards.bat nvidia` / `amd`, **run both after each change**.
 NemoChonk is right on the new engine: perplexity 3.080 on both engines over 4,654 tokens. It has **not run on the real 5080**.
 
 Ready, not sent: `dist\tierlm-0.9.13-preview2-windows-rtx50.zip` (630 MB, sha256 172424260bc04fc2...), the build for the 5080.
@@ -52,8 +54,9 @@ GitHub's pre-release page still has preview 1 (Qwen4 only). The commits since `a
 
 ## Next step
 
-1. Rerun Qwen4 NVFP4 on the 5090 (speed and accuracy): kernels it shares with NemoChonk changed on
-   Dec 22 after its last run. Then compile the changed engine for AMD and the older RTX cards (not done either).
+1. Finish Qwen4 (`rebuild/MODELS.md`), needs nobody: (a) its IQ1 to IQ3 files on the new engine: `Q4_TYPES` leaves those types out,
+   the kernels have them for NemoChonk; (b) spill to the SSD: let Qwen4 use the RAM pool (`hp.nemochonk` checks for `cold_all` and
+   `follow_file` in `src/model/load.cpp`); (c) Flash-Next, the same family, 78 to 120 GB; (d) prompts, images and loading off ggml.
 2. With his OK, push, and put preview 2 on the GitHub pre-release page for the 5080 PC (he is there; the zip is on the 5090 PC).
 3. His test on the 5080: NemoChonk UD-Q8_K_XL in `C:\tierlm\models\unsloth\NemoChonk-Nano-95B-A7B-Preview-GGUF`, 64K, 16-bit, guessing
    off, "Keep the busiest experts in VRAM" and "Let the VRAM experts follow the conversation" on. Wanted back: each reply's
