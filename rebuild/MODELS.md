@@ -15,7 +15,7 @@ The spill columns are ticked for NVIDIA results.
 
 | Family (name in the file) | Written | In the app | Compiles, NVIDIA | Tested, NVIDIA | Compiles, AMD | Tested, AMD | spills to RAM, tested | spills to SSD, tested | Still ggml |
 |---|---|---|---|---|---|---|---|---|---|
-| Qwen4-35B-A3B (`qwen4exp`) | [x] | [x] | [x] a | [x] b | [x] a | [ ] | [x] i | [ ] i | loading, memory, prompts, images, and the cases in c |
+| Qwen4-35B-A3B (`qwen4exp`) | [x] | [x] | [x] a | [x] b | [x] a | [ ] | [x] i | [x] i | loading, memory, prompts (but not the RAM pool's), images, and the cases in c |
 | Qwen3.8 Flash-Next (`qwen4exp`) | [x] d | [x] d | [x] a | [ ] | [x] a | [ ] | [ ] | [ ] | the same |
 | NemoChonk (`nemochonk`) | [x] | [x] | [x] a | [x] e | [x] a | [ ] | [x] j | [x] j | loading, memory, prompts (but not the RAM pool's), its MTP block, and c |
 | Qwen3.5 / 3.6 / 3.8 dense (`qwen35`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything |
@@ -43,7 +43,7 @@ The spill columns are ticked for NVIDIA results.
 | Embedding: BERT style, bge, MiniLM, e5 (`bert`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything (`src/encoder.cpp`) |
 | Embedding: nomic-embed-text (`nomic-bert`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything (`src/encoder.cpp`) |
 | Images: `qwen3vl_merger` files, for Qwen3.5 / 3.6 / 3.8, Flash-Next and Qwen4 | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything (`src/vision.cpp`), and prompts with an image in them |
-| Guessing: DFlash 2 drafter (Qwen4) | [x] | [x] | [x] a | [x] b | [x] a | [ ] | [ ] | [ ] | loading; its prompt part |
+| Guessing: DFlash 2 drafter (Qwen4) | [x] | [x] | [x] a | [x] b | [x] a | [ ] | [x] k | [x] k | loading; its prompt part |
 | Guessing: MTP block, Qwen4 | [x] | [x] | [x] a | [ ] h | [x] a | [ ] | [ ] | [ ] | loading |
 | Guessing: MTP block, the Qwen3.5 types, SenseNova-Loop, NemoChonk | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
 
@@ -59,7 +59,7 @@ the cards, the CPU's share of a model whose whole layers sit in RAM. A reader an
 ## Notes
 
 - **a** The whole engine file, NemoChonk included, for the RTX 20 to 50 and all 11 AMD targets, Dec 22 afternoon
-  (`scripts\check-cards.bat`, `rebuild/results/5090-2026-12-22-qwen4-iq`). The whole AMD app: for the RX 9070 family only.
+  (`scripts\check-cards.bat`, `rebuild/results/5090-2026-12-22-qwen4-iq`, again after the SSD change, `-qwen4-ssd`). The whole AMD app: for the RX 9070 family only.
 - **b** On the RTX 5090, same results folder: NVFP4 (speed, accuracy) and Unsloth's regular UD-Q4_K_XL (accuracy). Unsloth's
   UD-IQ3_XXS and ISTA-DASLab's IQ3_S (speed, accuracy, guessing): `rebuild/results/5090-2026-12-22-qwen4-iq`. IQ1 to IQ3 weights are
   read in the experts only; in another tensor they still send the file to the old engine.
@@ -73,10 +73,11 @@ the cards, the CPU's share of a model whose whole layers sit in RAM. A reader an
   through CUDA 12.9 or ROCm 10 as a whole.
 - **h** Runs in the app; the saved results are DFlash's.
 - **i** RAM: NVFP4 (speed, accuracy) and UD-Q4_K_XL (accuracy) with the RTX 5090 limited to 15.3 GB, results `5090-2026-12-22-qwen4b`;
-  UD-IQ3_XXS and IQ3_S (speed, accuracy) the same way, `5090-2026-12-22-qwen4-iq`. SSD: the
-  RAM pool is for NemoChonk only so far.
+  UD-IQ3_XXS and IQ3_S (speed, accuracy) the same way, `5090-2026-12-22-qwen4-iq`. SSD: UD-Q8_K_XL (speed, accuracy),
+  the 5080 PC imitated, `5090-2026-12-22-qwen4-ssd`.
 - **j** The 5080 PC imitated on the 5090 (15.3 GB card limit, 23 GB of RAM free, the rest from the SSD), and the full 5090 with RAM:
   `rebuild/results/5090-2026-12-22-nemochonk`.
+- **k** With the model's experts in RAM (`5090-2026-12-22-qwen4b`, `-qwen4-iq`) and on the SSD (`-qwen4-ssd`); the drafter itself stays on the card.
 
 RX 5000 cards: ROCm 10 as installed here has no library package for them (`scripts\install-rocm.bat` starts at the RX 6000).
 Our own code compiles for them; ggml's AMD part may not run there. It stops mattering when ggml is gone.

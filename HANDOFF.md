@@ -30,7 +30,8 @@ the sampler, also on the card, keeps or rejects them with the user's settings; o
 **NemoChonk on a small PC:** the busiest experts in VRAM, about 6,700 more in the RAM pool (the ones used last), the rest read from
 the model's file when picked. An expert leaving VRAM takes the pool place of the one going in. The pool takes the RAM that is
 free less 3 GB or an eighth (or "RAM to keep free"). With the pool, prompts are read on the engine too, 16 tokens at a time.
-Switches: `TIERLM_COLD_ALL=0` (the old layout), `TIERLM_RAM_POOL_MB`.
+Switches: `TIERLM_COLD_ALL=0` (the old layout), `TIERLM_RAM_POOL_MB`. Qwen4 uses the same pool (`TIERLM_Q4X_POOL=0`: off), and starts it as soon
+as its experts don't fit the RAM free at load; its n-gram table goes to the drive before any expert.
 
 ---
 

@@ -115,6 +115,9 @@ was slower.
 
 **Testing**
 - Compare engines from the same learned experts, in the same order, with replies of the same length: 200-word runs misled us on Dec 22.
+- The accuracy test reads word by word: it can't see a broken prompt or broken guessing. Send a chat prompt past 16 tokens too.
+- Guessing on against off: hold the experts in place (`TIERLM_LIVE_PER_LAYER=0`, `TIERLM_LEND_VRAM=0`) and check the log that guesses were
+  made in one run and none in the other. DFlash ignores `TIERLM_DRAFT_N=0`; `TIERLM_SPEC_OFF=1` turns it off in tierlm-logits.
 - Greedy or API-only speeds misled us twice. Card memory at 0 MB free makes every number wrong.
 - `/api/load` saves the settings it is given over the user's own: tests use a settings file of their own.
 - An exe that is running can be renamed but not overwritten. MSVC lacks `_cvtsh_ss`. After a merge, look for conflict markers.
