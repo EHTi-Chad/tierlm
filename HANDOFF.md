@@ -104,12 +104,14 @@ What still goes to ggml: prompts (all but the RAM pool's), context memory other 
 card, several conversations at once, images, two cards, NemoChonk's MTP block. Qwen4's IQ3, IQ2 and IQ1 experts are refused by
 `Q4_TYPES`; the kernels can read them (`NC_TYPES` has them for NemoChonk, never run). Then loading and memory through our own core.
 
-**Gate:** both models load, read and reply with no ggml call, on both builds.
+Qwen4's experts need the RAM pool as well: it is NemoChonk's only today.
+
+**Gate:** both models load, read and reply with no ggml call, on both builds, also when they spill to RAM and to the SSD.
 
 ### Phase 4: the other models
 gemma4, gpt-oss and qwen35 (written, not connected), then the rest of `rebuild/MODELS.md`, embedding models and image reading
 included, one family at a time. A family moves only when it is at least as accurate
-and as fast as on the old engine. The one NVIDIA build must hold the code for every card
+and as fast as on the old engine, and isn't finished until it spills to RAM and to the SSD on the new one. The one NVIDIA build must hold the code for every card
 (sm_75, 86, 89, 120), and the one AMD build likewise: today's zips are for single card families.
 
 ### Phase 5: ggml gone, then release

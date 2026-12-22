@@ -8,41 +8,44 @@ embedding types), `is_vision_file` in `src/vision.cpp:129` (1 kind of image file
 whole engine file, for every card in scope. "Tested" means a real model file on a real card, on the **new** engine.
 Old-engine results don't count here.
 
+**A family is finished only when its RAM and SSD spill works on the new engine too.** The spill columns are ticked for NVIDIA
+results; on AMD no spill has run for any family.
+
 ## Chat models
 
-| Family (name in the file) | Written | In the app | Compiles, NVIDIA | Tested, NVIDIA | Compiles, AMD | Tested, AMD | Still ggml |
-|---|---|---|---|---|---|---|---|
-| Qwen4-35B-A3B (`qwen4exp`) | [x] | [x] | [ ] a | [x] NVFP4 only b | [ ] a | [ ] | loading, memory, prompts, images, and the cases in c |
-| Qwen3.8 Flash-Next (`qwen4exp`) | [x] d | [x] d | [ ] a | [ ] | [ ] a | [ ] | the same |
-| NemoChonk (`nemochonk`) | [x] | [x] | [ ] a | [x] e | [ ] | [ ] | loading, memory, prompts (but not the RAM pool's), its MTP block, and c |
-| Qwen3.5 / 3.6 / 3.8 dense (`qwen35`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | everything |
-| Qwen3.5 / 3.6 MoE (`qwen35moe`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | everything |
-| Qwen3-Next, Qwen3-Coder-Next (`qwen3next`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | everything |
-| gpt-oss 20b, 120b, HyperNova (`gpt-oss`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | everything |
-| Gemma 4 E2B, E4B, 26B, 31B (`gemma4`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | everything |
-| Gemma 3 (`gemma3`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
-| Llama 2 / 3, Mistral, Mixtral, TinyLlama (`llama`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
-| Qwen2, Qwen2.5 (`qwen2`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
-| Qwen3 (`qwen3`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
-| Qwen3 MoE (`qwen3moe`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
-| OLMoE (`olmoe`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
-| DeepSeek V2 / V3 / R1, Kimi K2, Moonlight, GLM-4.7-Flash (`deepseek2`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
-| DeepSeek V4 Flash (`deepseek4`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
-| Nemotron 3.5 (`nemotron_h_moe`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
-| Inkling 2 (`inkling2`, `inkling2_loop`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
-| SenseNova-Loop (`sensenova_loop`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
-| Flint (`flint`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
+| Family (name in the file) | Written | In the app | Compiles, NVIDIA | Tested, NVIDIA | Compiles, AMD | Tested, AMD | spills to RAM, tested | spills to SSD, tested | Still ggml |
+|---|---|---|---|---|---|---|---|---|---|
+| Qwen4-35B-A3B (`qwen4exp`) | [x] | [x] | [ ] a | [x] NVFP4 only b | [ ] a | [ ] | [x] i | [ ] i | loading, memory, prompts, images, and the cases in c |
+| Qwen3.8 Flash-Next (`qwen4exp`) | [x] d | [x] d | [ ] a | [ ] | [ ] a | [ ] | [ ] | [ ] | the same |
+| NemoChonk (`nemochonk`) | [x] | [x] | [ ] a | [x] e | [ ] | [ ] | [x] j | [x] j | loading, memory, prompts (but not the RAM pool's), its MTP block, and c |
+| Qwen3.5 / 3.6 / 3.8 dense (`qwen35`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything |
+| Qwen3.5 / 3.6 MoE (`qwen35moe`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything |
+| Qwen3-Next, Qwen3-Coder-Next (`qwen3next`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything |
+| gpt-oss 20b, 120b, HyperNova (`gpt-oss`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything |
+| Gemma 4 E2B, E4B, 26B, 31B (`gemma4`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything |
+| Gemma 3 (`gemma3`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
+| Llama 2 / 3, Mistral, Mixtral, TinyLlama (`llama`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
+| Qwen2, Qwen2.5 (`qwen2`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
+| Qwen3 (`qwen3`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
+| Qwen3 MoE (`qwen3moe`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
+| OLMoE (`olmoe`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
+| DeepSeek V2 / V3 / R1, Kimi K2, Moonlight, GLM-4.7-Flash (`deepseek2`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
+| DeepSeek V4 Flash (`deepseek4`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
+| Nemotron 3.5 (`nemotron_h_moe`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
+| Inkling 2 (`inkling2`, `inkling2_loop`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
+| SenseNova-Loop (`sensenova_loop`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
+| Flint (`flint`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
 
 ## Embedding models, images and guessing
 
-| Part | Written | In the app | Compiles, NVIDIA | Tested, NVIDIA | Compiles, AMD | Tested, AMD | Still ggml |
-|---|---|---|---|---|---|---|---|
-| Embedding: BERT style, bge, MiniLM, e5 (`bert`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything (`src/encoder.cpp`) |
-| Embedding: nomic-embed-text (`nomic-bert`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything (`src/encoder.cpp`) |
-| Images: `qwen3vl_merger` files, for Qwen3.5 / 3.6 / 3.8, Flash-Next and Qwen4 | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything (`src/vision.cpp`), and prompts with an image in them |
-| Guessing: DFlash 2 drafter (Qwen4) | [x] | [x] | [ ] a | [x] b | [ ] a | [ ] | loading; its prompt part |
-| Guessing: MTP block, Qwen4 | [x] | [x] | [ ] a | [ ] h | [ ] a | [ ] | loading |
-| Guessing: MTP block, the Qwen3.5 types, SenseNova-Loop, NemoChonk | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
+| Part | Written | In the app | Compiles, NVIDIA | Tested, NVIDIA | Compiles, AMD | Tested, AMD | spills to RAM, tested | spills to SSD, tested | Still ggml |
+|---|---|---|---|---|---|---|---|---|---|
+| Embedding: BERT style, bge, MiniLM, e5 (`bert`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything (`src/encoder.cpp`) |
+| Embedding: nomic-embed-text (`nomic-bert`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything (`src/encoder.cpp`) |
+| Images: `qwen3vl_merger` files, for Qwen3.5 / 3.6 / 3.8, Flash-Next and Qwen4 | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything (`src/vision.cpp`), and prompts with an image in them |
+| Guessing: DFlash 2 drafter (Qwen4) | [x] | [x] | [ ] a | [x] b | [ ] a | [ ] | [ ] | [ ] | loading; its prompt part |
+| Guessing: MTP block, Qwen4 | [x] | [x] | [ ] a | [ ] h | [ ] a | [ ] | [ ] | [ ] | loading |
+| Guessing: MTP block, the Qwen3.5 types, SenseNova-Loop, NemoChonk | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
 
 The old engine refuses other image files (Gemma's, Nemotron's, Qwen2.5-VL's), Bonsai 2, Phi, GLM-4.5 / 4.6 and MiniMax, so they
 aren't in the scope.
@@ -69,6 +72,10 @@ the cards, the CPU's share of a model whose whole layers sit in RAM. A reader an
 - **g** Its kernels passed other compilers on Dec 20 (clang with CUDA 12.8's assembler, and a stand-in for AMD's headers). Never
   through CUDA 12.9 or ROCm 10 as a whole.
 - **h** Runs in the app; the saved Dec 21 and 22 results are DFlash's.
+- **i** RAM: NVFP4 with the RTX 5090 limited to 15.3 GB, `rebuild/results/5090-2026-12-22`. SSD: the RAM pool is for NemoChonk only
+  so far, and no saved result has Qwen4's experts on the SSD.
+- **j** The 5080 PC imitated on the 5090 (15.3 GB card limit, 23 GB of RAM free, the rest from the SSD), and the full 5090 with RAM:
+  `rebuild/results/5090-2026-12-22-nemochonk`. Not on the real RTX 5080.
 
 RX 5000 cards: ROCm 10 as installed here has no library package for them (`scripts\install-rocm.bat` starts at the RX 6000).
 Our own code compiles for them; ggml's AMD part may not run there. It stops mattering when ggml is gone.

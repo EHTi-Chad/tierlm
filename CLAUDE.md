@@ -9,6 +9,9 @@ SCOPE
 - NVFP4 models: NVIDIA RTX 50 series only.
 - GGUF models: on both NVIDIA and AMD, every model the old engine supported, moved to our own new code.
 - The finished program has NO ggml and NO use of the old engine, including loading, prompt reading, images and fallbacks.
+- Models bigger than the graphics card must run, on both NVIDIA and AMD: VRAM first, then RAM, then SSD. This includes models too big for VRAM and RAM together. This is a core part of tierlm, not an extra, and it applies to every model family.
+- When a model spills to RAM or SSD, don't refuse to run it and don't tell me to use a smaller file. Run it, and tell me what speed to expect.
+- A model isn't finished moving to the new engine until its RAM and SSD spill works there too.
 
 Where each model stands: `rebuild/MODELS.md` (kept up to date with every change).
 
