@@ -2,14 +2,14 @@
 
 From the loading code: `kArchs` in `src/model/load.cpp:34` (20 chat model types), `is_encoder_arch` in `src/encoder.cpp:14` (2
 embedding types), `is_vision_file` in `src/vision.cpp:129` (1 kind of image file), `mtp_companion` and `dflash_companion`
-(drafters). Scope: the top of `CLAUDE.md`. Updated Dec 22, 2026.
+(drafters). Scope: the top of `CLAUDE.md`. What hasn't been run yet, in detail:
+`STATUS.md`, "Not tested". Updated Dec 22, 2026.
 
 **A box is ticked only when a result exists**, and the notes name it. "Compiles" means the real compiler (CUDA 12.9 or ROCm 10), the
 whole engine file, for every card in scope. "Tested" means a real model file on a real card, on the **new** engine.
 Old-engine results don't count here.
 
-**A family is finished only when its RAM and SSD spill works on the new engine too.** The spill columns are ticked for NVIDIA
-results; on AMD no spill has run for any family.
+The spill columns are ticked for NVIDIA results.
 
 ## Chat models
 
@@ -61,20 +61,20 @@ the cards, the CPU's share of a model whose whole layers sit in RAM. A reader an
 - **a** The whole engine file, NemoChonk included, for the RTX 20 to 50 and all 11 AMD targets, Dec 22 afternoon
   (`scripts\check-cards.bat`, `rebuild/results/5090-2026-12-22-qwen4b`). The whole AMD app: for the RX 9070 family only.
 - **b** On the RTX 5090, same results folder: NVFP4 (speed, accuracy) and Unsloth's regular UD-Q4_K_XL (accuracy). **IQ1 to IQ3
-  files are refused and run on the old engine** (`Q4_TYPES` in `q4x_engine.cu`). UD-Q8_K_XL: not run.
+  files are refused and run on the old engine** (`Q4_TYPES` in `q4x_engine.cu`).
 - **c** Also sent to ggml: a context memory other than 16-bit, attention or context memory off the card, several conversations at
   once, two cards, and anything `engine_make` in `src/model_engine.cpp` refuses.
-- **d** The same code as Qwen4; no saved result of it with a Flash-Next file.
-- **e** UD-Q8_K_XL on the RTX 5090: `rebuild/results/5090-2026-12-22-nemochonk`. Not on the real RTX 5080. Other files: not run.
+- **d** The same code as Qwen4.
+- **e** UD-Q8_K_XL on the RTX 5090: `rebuild/results/5090-2026-12-22-nemochonk`.
 - **f** The step that writes a reply. Matches a reference on small made-up models in an emulator (each folder's README.md under
   `engine/families/`). No long prompts, no experts in RAM, no 8-bit context memory, 16-bit only.
 - **g** Its kernels passed other compilers on Dec 20 (clang with CUDA 12.8's assembler, and a stand-in for AMD's headers). Never
   through CUDA 12.9 or ROCm 10 as a whole.
-- **h** Runs in the app; the saved Dec 21 and 22 results are DFlash's.
-- **i** RAM: NVFP4 (speed, accuracy) and UD-Q4_K_XL (accuracy) with the RTX 5090 limited to 15.3 GB, results `5090-2026-12-22-qwen4b`. SSD: the RAM pool is for NemoChonk only
-  so far, and no saved result has Qwen4's experts on the SSD.
+- **h** Runs in the app; the saved results are DFlash's.
+- **i** RAM: NVFP4 (speed, accuracy) and UD-Q4_K_XL (accuracy) with the RTX 5090 limited to 15.3 GB, results `5090-2026-12-22-qwen4b`. SSD: the
+  RAM pool is for NemoChonk only so far.
 - **j** The 5080 PC imitated on the 5090 (15.3 GB card limit, 23 GB of RAM free, the rest from the SSD), and the full 5090 with RAM:
-  `rebuild/results/5090-2026-12-22-nemochonk`. Not on the real RTX 5080.
+  `rebuild/results/5090-2026-12-22-nemochonk`.
 
 RX 5000 cards: ROCm 10 as installed here has no library package for them (`scripts\install-rocm.bat` starts at the RX 6000).
 Our own code compiles for them; ggml's AMD part may not run there. It stops mattering when ggml is gone.
