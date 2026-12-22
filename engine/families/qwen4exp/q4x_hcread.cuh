@@ -146,9 +146,16 @@ static __device__ __forceinline__ uint32_t hcr_ld(const uint8_t * p) {
     else return ld32a2(p);
 }
 
-// `bytes` from global src to staged dst, on the item's barrier (sm_90+: thread 0, the copy engine; else 16 bytes a thread)
+// The staged copies: 16 bytes a thread (cp.async). The copy engine's one-thread bulk copy (sm_90+) is a call into the
+// driver's code, and a graph holding such a kernel made the driver set aside 3,086 MB on an RTX 5090 (Dec 22) as call
+// stack for every thread the card can hold. -DTLM_HCR_BULK_COPY builds it again, to time.
+#if defined(TLM_HAS_BULK) && defined(TLM_HCR_BULK_COPY)
+#define TLM_HCR_BULK 1
+#endif
+
+// `bytes` from global src to staged dst, on the item's barrier (TLM_HCR_BULK: thread 0, the copy engine; else 16 bytes a thread)
 static __device__ __forceinline__ void hcr_copy(uint8_t * dst, const uint8_t * src, int bytes, uint64_t * bar) {
-#if defined(TLM_HAS_BULK)
+#if defined(TLM_HCR_BULK)
     if (threadIdx.x == 0) tlm_bulk_g2s(dst, src, (unsigned) bytes, bar);
 #else
     (void) bar;
@@ -156,7 +163,7 @@ static __device__ __forceinline__ void hcr_copy(uint8_t * dst, const uint8_t * s
 #endif
 }
 static __device__ __forceinline__ void hcr_landed(uint64_t * bar, unsigned phase, int * gave_up) {
-#if defined(TLM_HAS_BULK)
+#if defined(TLM_HCR_BULK)
     for (long long spins = 0; !tlm_mbar_try_wait(bar, phase);)
         if (++spins > kHcrSpins) { *(volatile int *) gave_up = 1; break; }
 #else
@@ -169,7 +176,7 @@ template <class G>
 static __device__ __forceinline__ void hcr_issue(const HcReadArgs & p, int item, int nd, uint8_t * sm, bool first) {
     uint64_t * bar = (uint64_t *) sm;
     const int rows = item < G::DG * G::HS ? G::DR : G::HC;
-#if defined(TLM_HAS_BULK)
+#if defined(TLM_HCR_BULK)
     if (threadIdx.x == 0) {
         if (!first) asm volatile("fence.proxy.async;" ::: "memory");    // (the stage's last readers before the engine writes it)
         tlm_mbar_expect_tx(bar, item < nd ? (unsigned) (rows * G::DB) : (unsigned) (G::HC * G::UC));
@@ -420,7 +427,7 @@ __global__ void TLM_LB1(256) k_hc_read(const HcReadArgs p) {
     const int nd = G::DG * G::HS + (p.inject ? G::HS : 0), total = nd + G::NU;
     unsigned out = 0;                                                   // (thread 0) the blocks out before this one
     if (tid == 0) {
-#if defined(TLM_HAS_BULK)
+#if defined(TLM_HCR_BULK)
         tlm_mbar_init((uint64_t *) sm, 1);
         asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
 #endif
