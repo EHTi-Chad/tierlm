@@ -1,26 +1,25 @@
 # tierlm new engine: status
 
-**As of Dec 22, 2026, 4:15 PM (Toronto), commit `2d5ceee9` on `rebuild`.** Rewritten by `/handoff`. Rules, paths and lessons: `CLAUDE.md`. Plan and
+**As of Dec 22, 2026, 5:43 PM (Toronto), commit `dfbaf452` on `rebuild`.** Rewritten by `/handoff`. Rules, paths and lessons: `CLAUDE.md`. Plan and
 process: `HANDOFF.md`. Each model's state: `rebuild/MODELS.md`.
 
 ## State
 
-- Branch `rebuild`, last commit before this file's own `2d5ceee9` (Qwen4 across VRAM, RAM and SSD). `build-gate-cu12.9` has it; the zips
-  and `build-preview-portable` are older. Chad asked on Dec 22 for a push to GitHub right after this handoff: `git status -sb` shows whether
-  it went. The push doesn't publish preview 2.
+- Branch `rebuild`, last commit before this file's own `dfbaf452` (Flash-Next). **Not pushed:** it and this file's commit; GitHub has `f418c270`.
+  `build-gate-cu12.9` has the code; the zips and `build-preview-portable` are older.
 - Last build Chad tested: `6b9e84b` (Dec 21 evening). His own preview still has that day's build; its server
   wasn't running at 3:22 PM Dec 22, and nothing was on port 8041 after 4 PM either. Why it stopped isn't known; no crash is logged.
 - On GitHub: pre-release `v0.9.13-preview1`, the RTX 50 zip built from `11ef0182` (Qwen4 only). The latest release is 0.9.12.
 - **Built, not sent:** `dist\tierlm-0.9.13-preview2-windows-rtx50.zip` (630 MB, sha256 172424260bc04fc2...), Qwen4 and NemoChonk, for the
-  5080 PC. In it Qwen4's IQ1 to IQ3 files still run on the old engine, and Qwen4 has no SSD spill of its own. The zip is on the 5090 PC; Chad is at the 5080 PC.
-- The AMD tester zip (`dist\tierlm-0.9.13-preview1-windows-rx9070.zip`) was made this morning, before NemoChonk. It was sent to nobody
-  and isn't on the GitHub page.
+  5080 PC. In it Qwen4's IQ1 to IQ3 files still run on the old engine, and Qwen4 has no SSD spill of its own. The zip is on the 5090 PC.
+- The AMD tester zip (`dist\tierlm-0.9.13-preview1-windows-rx9070.zip`) is from Dec 22 morning, before NemoChonk. Sent to nobody.
 
 | What Chad asked for | Where it stands |
 |---|---|
 | The speed floor | **Not met in his test** (below). Through the API it is passed; he hasn't tested that build |
 | NVIDIA and AMD | The engine compiles for every card in scope. The whole AMD app compiles for the RX 9070 family |
-| GGUF and NVFP4 files | Two families reply on the new engine |
+| GGUF and NVFP4 files | Two families reply on the new engine; Flash-Next runs there, not yet proven right |
+| Every model better than on the old engine (Dec 22: that engine is only a number to beat, then deleted) | **Not met** |
 | No ggml | **Not met** |
 
 | Part (where it lives: `HANDOFF.md`, section 1) | State |
@@ -29,19 +28,14 @@ process: `HANDOFF.md`. Each model's state: `rebuild/MODELS.md`.
 | Loading and placement | Works, on ggml's buffers |
 | Our own file reader and tensor table | Written, not used by the app yet |
 | Experts in RAM, and VRAM experts following the reply | In the app, on the new engine |
-| RAM pool | In the app, NemoChonk and Qwen4 |
+| RAM pool | In the app, NemoChonk, Qwen4 and Flash-Next |
 | Guessing | DFlash and MTP on the engine for Qwen4 |
 | Prompt reading | Written for Qwen4, off |
 | App: server, page, settings | Works |
 
-**Done since `aebc5764` (Dec 22, 11:34 AM)**
-- NemoChonk on the new engine, with experts across VRAM, RAM and SSD (`ee272b3c`), and the RAM pool for models bigger than VRAM and RAM
-  together (`abaa2a98`). Preview 2 built.
-- Chad's scope written down, `rebuild/MODELS.md` made from the loading code (`8d7280cd`, `b8f5451d`).
-- Qwen4 rechecked after NemoChonk's changes, its first regular GGUF result, and `scripts\check-cards.bat` (`0fec07f4`).
-- Qwen4's IQ1 to IQ3 files on the new engine, on the card and with experts in RAM (`fbffb23a`).
-- Qwen4 bigger than VRAM and RAM together, with DFlash (`2d5ceee9`). Chad's new wording of two scope rules is in `CLAUDE.md`.
-- These notes split into rules, state and process. Hooks save each session's transcript and start a new one with this file (`939d106f`, `3084c106`).
+**Done on Dec 22**
+- NemoChonk and Qwen4 on the new engine across VRAM, RAM and SSD (`ee272b3c`, `abaa2a98`, `2d5ceee9`), Qwen4's IQ1 to IQ3 files (`fbffb23a`).
+- Flash-Next, both files, runs on the new engine; Q4_K_M from VRAM, RAM and SSD (`dfbaf452`).
 
 ## Numbers
 
@@ -81,6 +75,9 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 
 - Accuracy, perplexity new against old: Qwen4 NVFP4 2.808 / 2.818, Unsloth's UD-Q4_K_XL 2.824 / 2.819, UD-IQ3_XXS
   2.833 / 2.819, IQ3_S 2.866 / 2.874, UD-Q8_K_XL 2.826 / 2.832 and 2.820 with experts from the SSD (4,916 tokens); NemoChonk 3.080 / 3.080 (4,654 tokens). With experts in RAM the same to within 0.015.
+- Flash-Next, perplexity old / new, no speed measured: UD-IQ3_XXS on five fresh passages 4.973 / 5.252, 9 of 10 stretches the same, one 5.00 /
+  8.11. One long text (4,916 tokens): 4.790 / 8.507 with the whole card, 4.816 / 5.008 limited to 22 GB; first 2,048 at 26 GB 5.17 / 9.55, at 18 GB
+  7.18 / 6.52. Q4_K_M, 3,000 tokens: 5.796 / 7.436. All runs: `rebuild/results/5090-2026-12-22-flash-next`.
 - UD-Q8_K_XL with experts in RAM and on the SSD, held in place, temperature 0: the same 300 tokens with DFlash and without, one prompt.
   With experts moving, as in the app, the texts differ (rounding on the card and the processor; inferred).
 - Both IQ files at temperature 0: the same text with guessing on and off, 3 prompts of 200 tokens each, all on the card.
@@ -91,12 +88,13 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 
 ## In progress
 
-- Finishing Qwen4: the IQ files and the spill to the SSD are done; Flash-Next is left (the exact next step). Nothing is half-written: the tree is clean.
+- Flash-Next: it runs, every card compiles; its accuracy after about 500 words isn't settled (the exact next step). Nothing is half-written.
+- Stopped at Chad's word: he is using the 5090 PC. **Ask before using the card again.**
 - NemoChonk waits for preview 2 to reach the 5080 PC.
 
 ## Next, in this order
 
-1. Finish Qwen4 on the new engine (`HANDOFF.md`, phase 3): Flash-Next. Needs only his go for the card.
+1. Flash-Next right on the new engine, then faster than the old one (`HANDOFF.md`, phase 3). Needs his go for the card.
 2. With Chad's OK: put preview 2, or a newer one with Qwen4's SSD spill, on the GitHub pre-release page for the 5080 PC.
 3. **His test on the 5080:** NemoChonk UD-Q8_K_XL in `C:\tierlm\models\unsloth\NemoChonk-Nano-95B-A7B-Preview-GGUF`, 64K, 16-bit, guessing
    off, "Keep the busiest experts in VRAM" and "Let the VRAM experts follow the conversation" on. Wanted back: each reply's tok/s and
@@ -105,9 +103,8 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 
 ## Tried and failed
 
-- Qwen4 through the pool, first try: any prompt past 16 tokens failed ("the n-gram history is out of step"). Fixed. The accuracy test
-  goes word by word and missed it: always send a chat prompt too.
-- A small RAM pool (12.6 GB): 30 to 48 tok/s with DFlash, 45 to 65 without. Not a fair pair, not followed up.
+- Flash-Next's worse stretches: not the 8-bit inputs, not one wrong expert, not a sudden bad write to the DeltaNet memory, not the optional fast
+  paths. Each was my explanation for a while, and a test ruled it out. A single long text also misled me.
 - **The old engine is a dead end (Chad, Dec 22): leave it.** So that it isn't taken for a new-engine bug: with DFlash and experts in RAM it
   stops on "illegal memory access" (the Dec 21 server too). The standing list is in `CLAUDE.md`, "Learned the hard way".
 
@@ -115,9 +112,12 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 
 - **NemoChonk on the real 5080**, in the chat page, with long prompts, images, or a context past 5,000 tokens (its sparse attention is
   checked to 4,654). Its smaller files (IQ1 to Q4): their kernels compile, none has run.
-- **Qwen4** in his chat page, and past 5,000 tokens, since NemoChonk went in. Its UD-IQ4_XS, Flash-Next, and its MTP guessing
-  on its own: no saved result on the new engine. UD-Q4_K_XL's speed: not timed. IQ1_S experts
-  (no file here has them), and the RAM pool with Qwen4's NVFP4 or IQ files: not checked.
+- **Flash-Next:** speed, a chat reply read by a person, a prompt past 16 tokens (its windows through the pool), its MTP file, images, more than
+  4,916 tokens, the 5080 PC imitated, and an old-engine speed to beat. The `fn3`, `fn4` and `big` settings of `qwen4-speed.sh`: never run.
+- **Qwen4 and NemoChonk since the Flash-Next change:** not rerun. The change is for matrices kept as floats, which I expect their files don't
+  use there once `bf16_q8` is on: unverified.
+- **Qwen4** in his chat page, and past 5,000 tokens, since NemoChonk went in. Its UD-IQ4_XS and its MTP guessing on its own: no saved result
+  on the new engine. UD-Q4_K_XL's speed: not timed. IQ1_S experts, and the RAM pool with its NVFP4 or IQ files: not checked.
 - **Qwen4's SSD spill** on the real 5080, in the chat page, with long prompts (read 16 tokens at a time, so slow by arithmetic; not timed),
   images, far less free RAM, or an old-engine speed to compare with. New to the model it gave 94 and 129 on code, 103 on the essay.
 - Free card memory: Qwen4 NVFP4 at 256K had 2.7 GB free where it had 7.2 before. Once there are learned experts for a file, its context
@@ -127,24 +127,23 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 - A drive read that stalls: a step waits up to 8 seconds, then fails with a message. Windows' own 2-second limit on the graphics driver
   was never hit in our tests.
 - `rebuild/referee/nemochonk/acc.sh`: tidied from a working script, not run since. (`nc.py` was used today and works.)
-- `/handoff` typed as a command: a session loads its commands when it starts, so the first run was done by hand from its file. The hooks
-  fired in a real Claude Code session started from a script, not yet in the desktop app.
 - The full `gate.bat` on any Dec 22 build. Speeds in Chad's chat page for anything after Dec 21.
 
 ## Open questions for Chad
 
 - Preview 2 on the GitHub pre-release page, or a new zip with Qwen4's SSD spill first?
 - The cost rule (`TIERLM_DRAFT_COST=1`, on in the zips): on by default?
+- `CLAUDE.md` still says the old engine catches what the new one can't do while a family moves. Models not moved yet run only there. Keep that line?
 - When does his own preview get the new build?
 - Is "every 3rd frame" in "Screen drawing in a reply" smooth enough?
 - The floor test's five-prompt minimum: right?
 
 ## Exact next step
 
-Qwen3.8 Flash-Next on the new engine (the same `qwen4exp` code as Qwen4; files in `G:\Models\unsloth\Qwen3.8-Flash-Next`: UD-IQ3_XXS 84 GB, Q4_K_M 119 GB).
-Nothing of it has run there yet. First see whether `engine_make` in `src/model_engine.cpp` takes it (the log says `engine: replies run` or
-why not). Then accuracy against the old engine with `rebuild/referee/qwen4-acc.sh` (`new16`, `old16`, and `pool` for the SSD), a chat prompt
-past 16 tokens, and speed with `rebuild/referee/qwen4-speed.sh` (add its file to the list there). Q4_K_M is bigger than
-this PC's VRAM and RAM together. A new session needs Chad's go before it uses the card.
+Settle Flash-Next's accuracy (`G:\Models\unsloth\Qwen3.8-Flash-Next`). Without the card: write 8 or more fresh test texts of about 1,000 words
+(code, prose, chat), since one text has misled us. With Chad's go for the card: run both engines over them with `TIERLM_STEP_RESET=1024` at two or
+three `TIERLM_VRAM_MB` limits, UD-IQ3_XXS first. If the new engine still loses more stretches, start from the one known spot (`text.txt`, words 480 to
+700, whole card) and compare DeltaNet memories with `TIERLM_SAVE_AT`; layers 18, 21 and 24 come out 0.5 to 0.7% large. Also find why Q4_K_M scores
+worse than the 3-bit file on both engines: something they share may be wrong. Then a chat prompt past 16 tokens, and speed against the old engine's.
 
-Last session transcript: `.claude/transcripts/2026-12-22_15-25_2c50c967.txt` (archive, do not read in full; search it only when STATUS.md lacks something)
+Last session transcript: `.claude/transcripts/2026-12-22_16-16_b0c4238b.txt` (archive, do not read in full; search it only when STATUS.md lacks something)

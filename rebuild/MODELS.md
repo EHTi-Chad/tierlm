@@ -16,7 +16,7 @@ The spill columns are ticked for NVIDIA results.
 | Family (name in the file) | Written | In the app | Compiles, NVIDIA | Tested, NVIDIA | Compiles, AMD | Tested, AMD | spills to RAM, tested | spills to SSD, tested | Still ggml |
 |---|---|---|---|---|---|---|---|---|---|
 | Qwen4-35B-A3B (`qwen4exp`) | [x] | [x] | [x] a | [x] b | [x] a | [ ] | [x] i | [x] i | loading, memory, prompts (but not the RAM pool's), images, and the cases in c |
-| Qwen3.8 Flash-Next (`qwen4exp`) | [x] d | [x] d | [x] a | [ ] | [x] a | [ ] | [ ] | [ ] | the same |
+| Qwen3.8 Flash-Next (`qwen4exp`) | [x] d | [x] d | [x] a | [ ] l | [x] a | [ ] | [ ] l | [ ] l | the same |
 | NemoChonk (`nemochonk`) | [x] | [x] | [x] a | [x] e | [x] a | [ ] | [x] j | [x] j | loading, memory, prompts (but not the RAM pool's), its MTP block, and c |
 | Qwen3.5 / 3.6 / 3.8 dense (`qwen35`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything |
 | Qwen3.5 / 3.6 MoE (`qwen35moe`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything |
@@ -59,13 +59,13 @@ the cards, the CPU's share of a model whose whole layers sit in RAM. A reader an
 ## Notes
 
 - **a** The whole engine file, NemoChonk included, for the RTX 20 to 50 and all 11 AMD targets, Dec 22 afternoon
-  (`scripts\check-cards.bat`, `rebuild/results/5090-2026-12-22-qwen4-iq`, again after the SSD change, `-qwen4-ssd`). The whole AMD app: for the RX 9070 family only.
+  (`scripts\check-cards.bat`, `rebuild/results/5090-2026-12-22-qwen4-iq`, again after the SSD change, `-qwen4-ssd`, and with Flash-Next, `-flash-next`). The whole AMD app: for the RX 9070 family only.
 - **b** On the RTX 5090, same results folder: NVFP4 (speed, accuracy) and Unsloth's regular UD-Q4_K_XL (accuracy). Unsloth's
   UD-IQ3_XXS and ISTA-DASLab's IQ3_S (speed, accuracy, guessing): `rebuild/results/5090-2026-12-22-qwen4-iq`. IQ1 to IQ3 weights are
   read in the experts only; in another tensor they still send the file to the old engine.
 - **c** Also sent to ggml: a context memory other than 16-bit, attention or context memory off the card, several conversations at
   once, two cards, and anything `engine_make` in `src/model_engine.cpp` refuses.
-- **d** The same code as Qwen4.
+- **d** The same code as Qwen4, with Q2_0 experts for its UD-IQ3_XXS.
 - **e** UD-Q8_K_XL on the RTX 5090: `rebuild/results/5090-2026-12-22-nemochonk`.
 - **f** The step that writes a reply. Matches a reference on small made-up models in an emulator (each folder's README.md under
   `engine/families/`). No long prompts, no experts in RAM, no 8-bit context memory, 16-bit only.
@@ -78,6 +78,8 @@ the cards, the CPU's share of a model whose whole layers sit in RAM. A reader an
 - **j** The 5080 PC imitated on the 5090 (15.3 GB card limit, 23 GB of RAM free, the rest from the SSD), and the full 5090 with RAM:
   `rebuild/results/5090-2026-12-22-nemochonk`.
 - **k** With the model's experts in RAM (`5090-2026-12-22-qwen4b`, `-qwen4-iq`) and on the SSD (`-qwen4-ssd`); the drafter itself stays on the card.
+- **l** It runs on the RTX 5090: UD-IQ3_XXS from VRAM and RAM, Q4_K_M from VRAM, RAM and the SSD. Not ticked: past about 500 words it can score
+  worse than the old engine, and no speed or chat reply exists. `rebuild/results/5090-2026-12-22-flash-next`.
 
 RX 5000 cards: ROCm 10 as installed here has no library package for them (`scripts\install-rocm.bat` starts at the RX 6000).
 Our own code compiles for them; ggml's AMD part may not run there. It stops mattering when ggml is gone.
