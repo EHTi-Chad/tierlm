@@ -464,7 +464,7 @@ requests from the same computer. Elsewhere it returns HTTP 501.
 | `vram_limit_mb` | Use at most this much VRAM; 0 (default) uses what's free |
 | `engine_v2` | (builds with the new engine, since 0.9.14) `true`: replies by the new ggml-free engine, for a model whose family is in `new_engine_families` (`/api/models`). Default `false`: the legacy engines. The `TIERLM_ENGINE` environment variable wins over it. See [NEW_ENGINE.md](NEW_ENGINE.md) |
 | `engine_v2_drafter` | With `engine_v2`: the draft model (DFlash 2 or the MTP layer) runs on the new engine too. Default `true`; `false` runs it the legacy way |
-| `engine_v2_accept` | With `engine_v2`: greedy guesses are checked on the graphics card (on-device verification). Default `false` |
+| `engine_v2_accept` | With `engine_v2` and `TIERLM_Q4X_CARD_SAMPLING=0`: greedy guesses are checked on the graphics card. Default `false`. Without that variable every reply's words are picked and its guesses checked on the card, whatever this says |
 
 Any loaded model is freed first. The settings are saved for this model. Returns
 `{"ok": true, "device": "...", "load_s": 3.2}`, or an `error` with HTTP 400/500.

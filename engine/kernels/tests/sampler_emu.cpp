@@ -133,10 +133,10 @@ static void run_job(const SmpJob & h) {
     const bool acc = h.mode != tlm::kSmpPick;
     const int rows_used = acc ? *h.n_guess + 1 : h.rows;
     d.logits = b.up(h.logits, (size_t) rows_used * h.stride);
-    d.recent = b.up(h.recent, (size_t) h.n_recent + (size_t) (h.rows - 1) * h.recent_stride);
-    d.banned = b.up(h.banned, h.n_banned);
+    if (!h.dyn) d.recent = b.up(h.recent, (size_t) h.n_recent + (size_t) (h.rows - 1) * h.recent_stride);
+    if (!h.dyn) d.banned = b.up(h.banned, h.n_banned);
     d.end = b.up(h.end, h.n_end);
-    d.skip = b.up(h.skip, h.n_skip);
+    if (!h.dyn) d.skip = b.up(h.skip, h.n_skip);
     if (acc) {
         d.tokens = b.up(h.tokens, (size_t) rows_used);
         d.n_guess = b.up(h.n_guess, 1);
@@ -144,6 +144,14 @@ static void run_job(const SmpJob & h) {
         d.q = b.up(h.q, (size_t) (*h.n_guess > 0 ? *h.n_guess : 1));
         d.report = b.up(h.report, 1);
     }
+    if (acc) {
+        d.dyn = b.up(h.dyn, 3); d.tflag = b.up(h.tflag, (size_t) rows_used);
+        const size_t g = (size_t) (*h.n_guess > 0 ? *h.n_guess : 1);
+        d.qn = b.up(h.qn, g);
+        if (h.qid) { d.qid = b.up(h.qid, g * h.q_stride); d.qp = (const float *) d.qid + (h.qp - (const float *) h.qid); }
+        d.draws = b.up(h.draws, (size_t) h.n_draws); d.n_drawn = b.up(h.n_drawn, 1);
+    }
+    if (h.dyn) { d.recent = b.up(h.recent, (size_t) h.dyn[0]); d.banned = b.up(h.banned, (size_t) h.dyn[1]); d.skip = b.up(h.skip, (size_t) h.dyn[2]); }
     d.picked = b.up(h.picked, acc ? 0 : (size_t) h.rows);
     d.kept = b.up(h.kept, acc ? 0 : (size_t) h.rows);
     std::vector<uint8_t> zero(tlm::smp_scratch_bytes(h.rows, h.vocab));
@@ -151,10 +159,11 @@ static void run_job(const SmpJob & h) {
     tlm::smp_scratch_bytes(h.rows, h.vocab, &a, &c);
     uint8_t * sc = b.up(zero.data(), zero.size());
     d.cand = (uint64_t *) sc; d.row = (tlm::SmpRow *) (sc + a); d.rng = (tlm::SmpMt *) (sc + c);
-    CK(cudaMemcpy(d.rng, h.rng, sizeof(tlm::SmpMt), cudaMemcpyHostToDevice));
+    if (h.rng) CK(cudaMemcpy(d.rng, h.rng, sizeof(tlm::SmpMt), cudaMemcpyHostToDevice));
     if (!tlm::smp_launch(d, 0)) { std::printf("launch failed\n"); std::exit(3); }
     CK(cudaDeviceSynchronize());
-    CK(cudaMemcpy(h.rng, d.rng, sizeof(tlm::SmpMt), cudaMemcpyDeviceToHost));
+    if (h.rng) CK(cudaMemcpy(h.rng, d.rng, sizeof(tlm::SmpMt), cudaMemcpyDeviceToHost));
+    b.down(h.n_drawn, d.n_drawn, 1);
     b.down(h.picked, d.picked, acc ? 0 : (size_t) h.rows);
     b.down(h.kept, d.kept, acc ? 0 : (size_t) h.rows);
     if (acc) {
@@ -197,7 +206,7 @@ int main(int argc, char ** argv) {
     const float pres[] = {0.0f, 1.5f, -2.0f, 0.3f};
     const float freqs[] = {0.0f, 0.5f, -1.0f};
     const int lastns[] = {0, 1, 8, 64, 4096, -5};
-    long draws = 0, rowsets = 0, accepts_m = 0, accepts_r = 0, refused = 0, kept_m = 0, kept_r = 0;
+    long draws = 0, rowsets = 0, accepts_m = 0, accepts_r = 0, refused = 0, kept_m = 0, kept_r = 0, graphs = 0;
     std::vector<float> lg;
     for (long cs = 0; cs < n_cases; ++cs) {
         const size_t nv = vocabs[g() % (sizeof vocabs / sizeof *vocabs)];
@@ -358,12 +367,126 @@ int main(int argc, char ** argv) {
                             pos0 == 1000 + (int64_t) o.accepted.size() + 1;
             expect(ok, mode == tlm::kSmpMatch ? "accept_by_match" : "accept_by_ratio", cs);
             expect(from_state(*sc.rng) == rh, mode == tlm::kSmpMatch ? "rng after match" : "rng after ratio", cs);
+            // the same step as a captured graph runs it (Engine::check): the guesses' flags in place of the skip and end
+            // lists, packed candidate lists, the generator's outputs made on the host and only their count coming back;
+            // and once more with the list sizes read from device memory (SmpJob::dyn)
+            for (int form = 0; form < 2; ++form) {
+                std::vector<int32_t> toks2 = tokens, flag(tokens.size()), qn((size_t) std::max(k, 1));
+                std::vector<int32_t> packed((size_t) std::max(k, 1) * 2 * tlm::kSmpKeep);
+                for (size_t c = 0; c < tokens.size(); ++c) flag[c] = (is_skip(tokens[c]) ? 1 : 0) | (is_end(tokens[c]) ? 2 : 0);
+                for (int i = 0; i < k; ++i) {
+                    qn[i] = qd[i].n;
+                    std::memcpy(&packed[(size_t) i * 2 * tlm::kSmpKeep], qd[i].id, (size_t) qd[i].n * 4);
+                    std::memcpy(&packed[((size_t) i * 2 + 1) * tlm::kSmpKeep], qd[i].q, (size_t) qd[i].n * 4);
+                }
+                std::mt19937 rn(seed), rs(seed);
+                uint32_t outs[tlm::kSmpDraws];
+                { std::mt19937 t = rn; for (uint32_t & u : outs) u = (uint32_t) t(); }
+                int32_t drawn = -1;
+                tlm::SmpKeepReport r2{};
+                SmpJob j2 = j;
+                j2.tokens = toks2.data(); j2.report = &r2; j2.pos0 = nullptr;
+                const int32_t dyn[3] = {(int32_t) cached.size(), (int32_t) banned.size(), (int32_t) skip.size()};
+                if (form == 0) {
+                    j2.tflag = flag.data(); j2.end = j2.skip = nullptr; j2.n_end = j2.n_skip = 0;
+                    j2.q = nullptr; j2.qn = qn.data(); j2.qid = packed.data(); j2.qp = (const float *) packed.data() + tlm::kSmpKeep; j2.q_stride = 2 * tlm::kSmpKeep;
+                    j2.rng = nullptr; j2.draws = outs; j2.n_draws = tlm::kSmpDraws; j2.n_drawn = &drawn;
+                } else { j2.dyn = dyn; j2.n_recent = j2.n_banned = j2.n_skip = 1 << 20; *sc.rng = to_state(rs); }
+                run_job(j2);
+                bool same = std::vector<int32_t>(r2.tokens, r2.tokens + r2.n_out) == o.produced && r2.n_keep == (int) o.accepted.size();
+                if (form == 0) {
+                    const size_t kk = o.accepted.size();
+                    same = same && drawn >= 0 && r2.stop == (kk < guesses.size() && o.produced.back() == guesses[kk] && is_end(guesses[kk]) ? 1 : 0);
+                    rn.discard((unsigned long long) std::max(drawn, 0));
+                } else rn = from_state(*sc.rng);
+                expect(same, form == 0 ? "accept, graph's inputs" : "accept, sizes on the device", cs);
+                expect(rn == rh, form == 0 ? "rng after it, graph's inputs" : "rng after it, sizes on the device", cs);
+                if (form == 0) ++graphs;
+            }
             if (mode == tlm::kSmpMatch) { ++accepts_m; kept_m += (long) o.accepted.size(); }
             else { ++accepts_r; kept_r += (long) o.accepted.size(); }
         }
     }
+    // ---- the chat page's settings on Qwen4's vocabulary, checks of 1 to 8 rows with a captured graph's inputs, one job
+    // and one generator all along (as a reply): no guesses, prompt lookup's (certain) and a drafter's (its 20 candidates) ----
+    const size_t VQ = 248320;
+    const long big = n_cases / 4;
+    long big_kept = 0, big_guessed = 0, big_ends = 0, big_rows = 0;
+    {
+        Scratch sc(tlm::kSmpRows, (int) VQ);
+        std::vector<float> rows(8 * VQ);
+        std::mt19937 rh(99), rn(99);
+        std::vector<int32_t> cached;
+        const float T[] = {1.0f, 0.7f, 1.0f, 0.7f, 0.7f, 1.0f, 0.0f}, P[] = {0.95f, 0.9f}, M[] = {0.0f, 0.05f}, RP[] = {1.0f, 1.1f};
+        for (long cs = 0; cs < big; ++cs) {
+            tierlm::Sampling s;
+            s.temperature = T[g() % 7]; s.top_k = g() % 2 ? 20 : 40; s.top_p = P[g() % 2]; s.min_p = M[g() % 2]; s.repeat_penalty = RP[g() % 2];
+            s.presence_penalty = g() % 4 ? 0.0f : 1.5f; s.frequency_penalty = g() % 4 ? 0.0f : 0.5f; s.repeat_last_n = 64;
+            const int src = (int) (g() % 4), k = src == 0 ? 0 : 1 + (int) (g() % 7);
+            const bool ratio = s.temperature > 0.0f;
+            auto is_end = [](int32_t t) { return t % 32 == 1; };
+            auto is_skip = [](int32_t t) { return t % 32 <= 2; };
+            auto recent_with = [&](const std::vector<int32_t> & extra) {
+                std::vector<int32_t> rc;
+                for (size_t q = extra.size(); q > 0 && (int) rc.size() < s.repeat_last_n; --q) if (!is_skip(extra[q - 1])) rc.push_back(extra[q - 1]);
+                for (size_t q = cached.size(); q > 0 && (int) rc.size() < s.repeat_last_n; --q) if (!is_skip(cached[q - 1])) rc.push_back(cached[q - 1]);
+                return rc;
+            };
+            // (a row of a language model: a wide floor and a few dozen tokens that stand out, some used lately)
+            std::vector<int32_t> tokens(1, (int32_t) (g() % VQ));
+            std::vector<tierlm::Weights> qs;
+            uint32_t z = g();
+            for (int i = 0; i <= k; ++i) {
+                float * r = rows.data() + (size_t) i * VQ;
+                for (size_t t = 0; t < VQ; ++t) { z = z * 1664525u + 1013904223u; r[t] = -2.0f + 6.0f * (float) (z >> 8) / 16777216.0f; }
+                for (int t = 0; t < 48; ++t) r[t % 4 == 0 && !cached.empty() ? cached[g() % cached.size()] : (int32_t) (g() % VQ)] = 8.0f + (float) (g() % 1000) / 60.0f;
+                if (i == k) break;
+                tierlm::Sampling sq = s;
+                if (!ratio) sq.temperature = 0.7f;
+                sq.top_k = 20; sq.top_p = 1.0f; sq.min_p = 0.0f;
+                tierlm::Weights l = tierlm::distribution(r, VQ, sq, recent_with(tokens));
+                const int32_t d = src == 1 || !ratio ? l[g() % 3 ? 0 : g() % l.size()].first : tierlm::draw_weighted(l, g);
+                if (src == 1) l = {{d, 1.0f}};
+                else for (auto & e : l) e.second *= 0.6f + (float) (g() % 1000) / 1250.0f;
+                qs.push_back(l);
+                tokens.push_back(d);
+            }
+            const std::vector<int32_t> guesses(tokens.begin() + 1, tokens.end());
+            const tierlm::AcceptOut o = ratio
+                ? tierlm::accept_by_ratio(rows.data(), VQ, tokens[0], guesses, qs, [&](const float * row, const std::vector<int32_t> & ctx) {
+                      return tierlm::distribution(row, VQ, s, recent_with(ctx)); }, rh, is_end)
+                : tierlm::accept_by_match(rows.data(), VQ, guesses, [&](const float * row, const std::vector<int32_t> & acc) {
+                      std::vector<int32_t> extra(1, tokens[0]);
+                      extra.insert(extra.end(), acc.begin(), acc.end());
+                      return tierlm::sample(row, VQ, s, recent_with(extra), rh); }, is_end);
+            std::vector<int32_t> toks = tokens, flag, qn(8), packed(8 * 128);
+            for (int32_t t : tokens) flag.push_back((is_skip(t) ? 1 : 0) | (is_end(t) ? 2 : 0));
+            for (int i = 0; i < k; ++i) {
+                qn[i] = (int32_t) qs[i].size();
+                for (size_t e = 0; e < qs[i].size(); ++e) { packed[(size_t) i * 128 + e] = qs[i][e].first; std::memcpy(&packed[(size_t) i * 128 + 64 + e], &qs[i][e].second, 4); }
+            }
+            const std::vector<int32_t> rec = recent_with({});
+            uint32_t outs[tlm::kSmpDraws];
+            { std::mt19937 t = rn; for (uint32_t & u : outs) u = (uint32_t) t(); }
+            int32_t drawn = 0, n_guess = k;
+            tlm::SmpKeepReport rp{};
+            SmpJob j = base_job(s, rows.data(), k + 1, (int) VQ, (int64_t) VQ, sc);
+            j.recent = rec.data(); j.n_recent = (int) rec.size(); j.mode = ratio ? tlm::kSmpRatio : tlm::kSmpMatch;
+            j.tokens = toks.data(); j.tflag = flag.data(); j.n_guess = &n_guess; j.report = &rp;
+            j.qn = qn.data(); j.qid = packed.data(); j.qp = (const float *) packed.data() + 64; j.q_stride = 128;
+            j.rng = nullptr; j.draws = outs; j.n_draws = tlm::kSmpDraws; j.n_drawn = &drawn;
+            expect(tlm::smp_prepare(j), "chat settings taken", cs);
+            run_job(j);
+            rn.discard((unsigned long long) drawn);
+            expect(std::vector<int32_t>(rp.tokens, rp.tokens + rp.n_out) == o.produced && rp.n_keep == (int) o.accepted.size(), "chat settings, tokens", cs);
+            expect(rn == rh, "chat settings, rng", cs);
+            cached.insert(cached.end(), tokens.begin(), tokens.begin() + 1 + (long) o.accepted.size());
+            big_kept += (long) o.accepted.size(); big_guessed += k; big_rows += k + 1; big_ends += is_end(o.produced.back());
+        }
+    }
+    std::printf("the chat page's settings, vocabulary %zu: %ld checks, %ld rows, %ld of %ld guesses kept, %ld ended by an end token\n", VQ, big, big_rows, big_kept, big_guessed, big_ends);
     std::printf("%ld checks, %ld failed: %ld seeded draws, %ld multi-row picks, %ld match-accept steps (%ld guesses kept), "
-                "%ld ratio-accept steps (%ld kept), %ld refused (host fallback)\n",
-                g_checks, g_fail, draws, rowsets, accepts_m, kept_m, accepts_r, kept_r, refused);
+                "%ld ratio-accept steps (%ld kept), %ld of them again with a captured graph's inputs, %ld refused (host fallback)\n",
+                g_checks, g_fail, draws, rowsets, accepts_m, kept_m, accepts_r, kept_r, graphs, refused);
     return g_fail ? 1 : 0;
 }

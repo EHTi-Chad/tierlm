@@ -20,6 +20,15 @@
   - the selector walk on the card;
   - parity against tests/dflash_ref.py.
 
+**Status (Dec 21): checks are picked and accepted on the card with the reply's own settings.** Engine::check takes all of
+src/sampler.h's settings (CheckRules: temperature, top_k up to 1024, top_p, min_p, the penalties and their recent tokens),
+the guesses' flags (never penalised, ends the reply) and their candidate lists. They are one block of device memory
+(CheckIn) written before each check, the sampler's job with them, so one graph a width serves every setting. The
+generator stays the host's std::mt19937: its next 32 outputs go along, and it moves on by the count that comes back, so
+card and host picks can alternate within a reply. Engine::mtp_dist gives a drawn MTP guess's distribution the same way.
+Speculator::set_card_sampling, on by default in tierlm-server (TIERLM_Q4X_CARD_SAMPLING=0: off). Tests: emu_test part 4
+(4000 checks), tests/sample_e2e.cpp (whole replies, card against host against switching), engine/kernels' sampler_check.sh.
+
 **Status (Dec 20, evening): Y1's guessing loop on the engine.** (1) The MTP draft block runs on the engine
 (Engine::mtp_step: eh_proj input, the block's attention layer through the shared layer body, its own mixer, the head, the
 pick on the card; one graph per width); Model::mtp_eval asks the engine first (TIERLM_Q4X_MTP=0: ggml's graph).

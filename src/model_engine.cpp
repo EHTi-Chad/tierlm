@@ -53,7 +53,7 @@ void Model::engine_free() {
     tlm_dfl_take_ = nullptr; tlm_taps_keep_ = false; tlm_taps_n_ = 0; tlm_taps_pos_ = -1; tlm_dfl_card_ = 0;
     tlm_prefill_ = nullptr; tlm_prefill_max_ = nullptr; tlm_prefill_ok_ = nullptr;
     tlm_tried_ = false;
-    tlm_window_ = nullptr; tlm_accept_ = nullptr; tlm_mtp_ = nullptr; tlm_check_ = nullptr; tlm_mtpk_ = nullptr; tlm_short_add_ = nullptr; tlm_short_stats_ = nullptr; tlm_short_seen_ = 0; tlm_pending_n_ = 0; tlm_pending_committed_ = false;
+    tlm_window_ = nullptr; tlm_accept_ = nullptr; tlm_mtp_ = nullptr; tlm_check_ = nullptr; tlm_mtpd_ = nullptr; tlm_mtpk_ = nullptr; tlm_short_add_ = nullptr; tlm_short_stats_ = nullptr; tlm_short_seen_ = 0; tlm_pending_n_ = 0; tlm_pending_committed_ = false;
     tlm_chk_armed_ = tlm_chk_done_ = false;
     tlm_bk_ok_ = false;
 }
@@ -211,16 +211,26 @@ int q4x_window(void* p, int n, const float* embd, const float* ple, int pos, int
     return ((Q4xBox*)p)->e->step(n, pos, embd, q4x_tok_on_card ? q4x_ids : nullptr, ple, undo != 0, logits, idx, q4x_hidden_out, q4x_taps_out);
 }
 int q4x_accept(void* p, int n_keep) { return ((Q4xBox*)p)->e->accept(n_keep); }
-int q4x_check(void* p, int n, int pos0, const int32_t* toks, const float* embd, const float* ple, const int32_t* end, int n_end,
-              int32_t* out, int* n_keep, int* n_out, float* idx, float* hidden, float* taps) {
+tlm::q4x::CheckRules q4x_rules(const Model::CardCheck& c) {
     tlm::q4x::CheckRules r;
-    r.end.assign(end, end + n_end);
+    r.temperature = c.s.temperature; r.top_p = c.s.top_p; r.min_p = c.s.min_p; r.top_k = c.s.top_k;
+    r.repeat_penalty = c.s.repeat_penalty; r.presence_penalty = c.s.presence_penalty; r.frequency_penalty = c.s.frequency_penalty;
+    r.repeat_last_n = c.s.repeat_last_n;
+    r.ratio = c.ratio; r.recent = c.recent; r.flags = c.flags; r.q = c.q; r.rng = c.rng;
+    return r;
+}
+int q4x_check(void* p, int n, int pos0, const int32_t* toks, const float* embd, const float* ple, const Model::CardCheck* c,
+              int32_t* out, int* n_keep, int* n_out, float* idx, float* hidden, float* taps) {
+    const tlm::q4x::CheckRules r = q4x_rules(*c);
     tlm::q4x::CheckReport rep;
     const int rc = ((Q4xBox*)p)->e->check(n, pos0, toks, embd, ple, r, rep, idx, hidden, taps);
     if (rc) return rc;
     for (int i = 0; i < rep.n_out; ++i) out[i] = rep.tokens[i];
     *n_keep = rep.n_keep; *n_out = rep.n_out;
     return 0;
+}
+int q4x_mtp_dist(void* p, int pos0, const float* e, const float* h, float* h_out, const Model::CardCheck* c, Weights* q) {
+    return ((Q4xBox*)p)->e->mtp_dist(pos0, e, h, h_out, q4x_rules(*c), *q);
 }
 int q4x_mtp_chain(void* p, int k, int pos0, const float* e, const float* h, int32_t* toks, float* probs) {
     return ((Q4xBox*)p)->e->mtp_chain(k, pos0, e, h, toks, probs);
@@ -322,7 +332,7 @@ bool Model::engine_make() {
     if (hp.mla || hp.mamba || hp.nemochonk || hp.dsv4 || hp.ink || hp.mhc) return no("this architecture");
 #if defined(TIERLM_Q4X_ENGINE)
     const bool v2 = tlm_v2_;
-    if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; tlm_window_ = q4x_window; tlm_accept_ = q4x_accept; tlm_mtp_ = q4x_mtp_step; tlm_check_ = q4x_check; tlm_mtpk_ = q4x_mtp_chain; tlm_short_add_ = q4x_short_add; tlm_short_stats_ = q4x_short_stats;
+    if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; tlm_window_ = q4x_window; tlm_accept_ = q4x_accept; tlm_mtp_ = q4x_mtp_step; tlm_check_ = q4x_check; tlm_mtpd_ = q4x_mtp_dist; tlm_mtpk_ = q4x_mtp_chain; tlm_short_add_ = q4x_short_add; tlm_short_stats_ = q4x_short_stats;
               tlm_dfl_ctx_ = q4x_dfl_ctx; tlm_dfl_forget_ = q4x_dfl_forget; tlm_dfl_guess_ = q4x_dfl_guess; tlm_dfl_last_ = q4x_dfl_last; tlm_dfl_take_ = q4x_dfl_take;
               if (const char* pe = std::getenv("TIERLM_Q4X_PREFILL"); pe && pe[0] == '1') { tlm_prefill_ = q4x_prefill; tlm_prefill_max_ = q4x_prefill_max; tlm_prefill_ok_ = q4x_prefill_ok; } } else
 #endif
@@ -604,7 +614,7 @@ bool Model::engine_make() {
 #endif
     tlm_ = tlm_create_(dev, &m, err, sizeof err);
 #if defined(TIERLM_Q4X_ENGINE)
-    if (v2 && !q4x_mtp.on) tlm_mtp_ = nullptr;   // (no MTP block on the engine: mtp_eval's graph runs it)
+    if (v2 && !q4x_mtp.on) { tlm_mtp_ = nullptr; tlm_mtpd_ = nullptr; }   // (no MTP block on the engine: mtp_eval's graph runs it)
     if (v2 && (!q4x_mtp.on || !q4x_mtp.embd.data)) tlm_mtpk_ = nullptr;
     if (v2 && tlm_ && q4x_dfl.on && tlm_dfl_forget_(tlm_, 0) != 0) {    // (the engine refused the drafter: ggml's graphs run it)
         std::fprintf(stderr, "engine: the DFlash drafter stays on its ggml graphs (%s)\n", tlm_err_(tlm_));
@@ -657,7 +667,7 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
     if (tlm_v2_ && !tlm_tried_ && !engine_make()) { tlm_on_ = false; return false; }
 #endif
     // (a one-token step whose pick the caller armed for the card: a 1-wide check, only the token comes back)
-    const bool pick_on_card = n_tok == 1 && tlm_chk_armed_ && tlm_check_ && (int)tlm_chk_end_.size() <= 32;
+    const bool pick_on_card = n_tok == 1 && tlm_chk_armed_ && tlm_check_;
     if (tlm_window_ && (n_tok >= 2 || snapshots > 1 || want_hidden || pick_on_card) && n_tok <= 16 && seq == 0 && cell == pos && !image && !groups && n_logits <= n_tok)
         return engine_window(ids, n_tok, pos, snapshots, n_logits, want_hidden, res);
 #if defined(TIERLM_Q4X_ENGINE)
@@ -825,7 +835,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
     // the logits land where they're read: a window whose every row is wanted (a check) straight into res.logits; else a
     // buffer kept between windows and the wanted last rows copied (no fresh n x vocab buffer zeroed and copied twice)
     const int nl_w = std::max(1, n_logits);
-    const bool dev_check = tlm_chk_armed_ && (snapshots > 1 || n == 1) && tlm_check_ && (int)tlm_chk_end_.size() <= 32;   // (no logits come back)
+    const bool dev_check = tlm_chk_armed_ && (snapshots > 1 || n == 1) && tlm_check_;   // (no logits come back)
     const bool direct = n <= 16 && nl_w >= n && !dev_check;
     float* lg = nullptr;
     if (direct) { res.logits.resize((size_t)n * hp.n_vocab); lg = res.logits.data(); }
@@ -871,7 +881,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         tlm_chk_armed_ = false;
         std::vector<int32_t> prod(16);
         int nk = 0, no_ = 0;
-        if (tlm_check_(tlm_, n, pos, ids, embd.data(), hp.any_ple() ? ple.data() : nullptr, tlm_chk_end_.data(), (int)tlm_chk_end_.size(),
+        if (tlm_check_(tlm_, n, pos, ids, embd.data(), hp.any_ple() ? ple.data() : nullptr, &tlm_chk_,
                        prod.data(), &nk, &no_, idx.data(), want_hidden && !dfl_ ? res.hidden.data() : nullptr,
                        want_taps ? res.taps.data() : nullptr) != 0) {
             const std::string why = tlm_err_(tlm_);
@@ -961,7 +971,20 @@ bool Model::engine_check_able() {
     return false;
 #endif
 }
-void Model::engine_check_arm(const std::vector<int32_t>& end_tokens) { tlm_chk_end_ = end_tokens; tlm_chk_armed_ = true; tlm_chk_done_ = false; }
+void Model::engine_check_arm(CardCheck c) {
+    tlm_chk_armed_ = tlm_chk_done_ = false;
+#if defined(TIERLM_Q4X_ENGINE)
+    if (const char* why = tlm::q4x::check_refuse(q4x_rules(c))) {
+        static std::set<std::string> told;
+        if (told.insert(why).second) std::fprintf(stderr, "engine: a reply's words are picked on the host (%s)\n", why);
+        return;
+    }
+    tlm_chk_ = std::move(c);
+    tlm_chk_armed_ = true;
+#else
+    (void)c;
+#endif
+}
 bool Model::engine_check_take(std::vector<int32_t>& produced, int& n_keep) {
     tlm_chk_armed_ = false;
     if (!tlm_chk_done_) return false;
@@ -969,6 +992,28 @@ bool Model::engine_check_take(std::vector<int32_t>& produced, int& n_keep) {
     produced = tlm_chk_prod_;
     n_keep = tlm_chk_keep_;
     return true;
+}
+
+bool Model::engine_mtp_dist(int32_t id, const float* h, int pos0, const CardCheck& c, std::vector<float>& h_out, Weights& q) {
+#if defined(TIERLM_Q4X_ENGINE)
+    if (!tlm_on_ || is_image_id(id) || tlm::q4x::check_refuse(q4x_rules(c))) return false;
+    if (!tlm_ && !(engine_takes_windows() && engine_make())) return false;
+    if (!tlm_ || !tlm_mtpd_ || pos0 + 1 > max_ctx_) return false;
+    kv_ensure(kv_span(pos0 + 1));
+    std::vector<float> e((size_t)hp_.n_embd);
+    engine_embd_rows(&id, 1, e.data());
+    h_out.resize((size_t)hp_.hidden_width());
+    if (tlm_mtpd_(tlm_, pos0, e.data(), h, h_out.data(), &c, &q) != 0) {
+        const std::string why = tlm_err_(tlm_);
+        engine_free();
+        tlm_on_ = false;
+        throw std::runtime_error("the token engine's MTP step failed (" + why + "); it is off from now on");
+    }
+    return true;
+#else
+    (void)id; (void)h; (void)pos0; (void)c; (void)h_out; (void)q;
+    return false;
+#endif
 }
 
 bool Model::engine_mtp_chain(int32_t x, const float* h, int pos0, int k, std::vector<int32_t>& toks, std::vector<float>& probs) {

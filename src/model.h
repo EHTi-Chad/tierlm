@@ -5,6 +5,7 @@
 #include "ssd_keep.h"
 #include "dflash.h"
 #include "ngram.h"
+#include "sampler.h"
 #include <cstdint>
 #include <functional>
 #include <random>
@@ -113,15 +114,34 @@ public:
     const DflashConfig* dflash_config() const;
     const std::string& dflash_path() const;
     int dflash_tap_width() const;                 // the numbers per token in EvalOut::taps
-    // (TIERLM_ENGINE=2) a greedy check accepted on the card: arm before the check's eval_ex (the reply's end tokens);
-    // take after it: true with the produced tokens and the kept guesses' count if the engine did it (no logits came
-    // back), false if the step ran elsewhere (the logits are there: accept on the host). accept() still follows.
+    // (TIERLM_ENGINE=2) a check picked and accepted on the card, as src/sampler.h's sample() / accept_by_match /
+    // accept_by_ratio would from its logits, to the token: arm before the check's eval_ex; take after it: true with the
+    // produced tokens and the kept guesses' count if the engine did it (no logits came back), false if the step ran
+    // elsewhere (the logits are there, the generator untouched: accept on the host). accept() still follows. Arming
+    // settings the card doesn't take (top_k above 1024, ...) does nothing, so take then says false.
+    // The generator: the host's std::mt19937 stays the only one. Its next outputs go to the card with each check and it
+    // moves on by as many as were used, so host and card picks can alternate within a reply at no cost. The numbers
+    // are made from those outputs with libstdc++'s formulas; MSVC's library has its own (std::uniform_real_distribution
+    // is left to the library), so on Windows a reply with a seed picked on the card can differ from one picked on the
+    // host: the same distribution, not the same tokens.
+    struct CardCheck {
+        Sampling s;
+        bool ratio = false;                       // accept_by_ratio (q: a list per guess), else accept_by_match
+        std::vector<int32_t> recent;              // the penalties' tokens before x, newest first, skipped ones left out
+        std::vector<int32_t> flags;               // x, then the guesses: 1 never penalised (skipped), 2 ends the reply
+        const std::vector<Weights>* q = nullptr;
+        std::mt19937* rng = nullptr;              // (temperature > 0)
+    };
     bool engine_check_able();
-    void engine_check_arm(const std::vector<int32_t>& end_tokens);
+    void engine_check_arm(CardCheck c);
     bool engine_check_take(std::vector<int32_t>& produced, int& n_keep);
     // (TIERLM_ENGINE=2) k greedy guesses of the MTP block in one graph from token x at pos0 and the copies h it reads:
     // false if the engine can't (then mtp_eval a guess at a time). TIERLM_Q4X_CHAIN=0: never.
     bool engine_mtp_chain(int32_t x, const float* h, int pos0, int k, std::vector<int32_t>& toks, std::vector<float>& probs);
+    // (TIERLM_ENGINE=2) one step of the MTP block whose guess will be drawn: distribution() of its logits under c's
+    // settings (c.recent: every recent token, x's and the guesses' included), worked out on the card. false: not taken
+    // (mtp_eval gives the logits).
+    bool engine_mtp_dist(int32_t id, const float* h, int pos0, const CardCheck& c, std::vector<float>& h_out, Weights& q);
     // Its guesses for after `anchor` (the token chosen at position pos, not yet in the cache): block - 1 tokens, how
     // sure the selector was of each, and (sample) the probabilities each was drawn from, over its candidates.
     struct DflashGuess { std::vector<int32_t> toks; std::vector<float> sure; std::vector<std::vector<std::pair<int32_t, float>>> q; };

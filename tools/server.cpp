@@ -3785,16 +3785,22 @@ int main(int argc, char** argv) {
         int think_n = 0;
         bool think_nl = false;
         bool force_close = false, budget_told = false;
-        auto budget_force = [&](const std::vector<int32_t>& ahead) {
+        // (is the closing token due after `ahead`? every: or after some of its first tokens, one or more)
+        auto budget_due = [&](const std::vector<int32_t>& ahead, bool every) {
             if (!budgeted) return false;
             bool inth = in_think, nl = think_nl;
             int n = think_n;
+            auto due = [&] { return inth && n >= think_budget && (nl || n >= think_budget + 512); };
             for (int32_t t : ahead) {
                 if (t == think_open_id) inth = true;
                 else if (t == think_close_id) inth = false;
                 else if (inth) { ++n; const std::string piece = tok.decode({t}); if (!piece.empty()) nl = piece.back() == '\n'; }
+                if (every && due()) return true;
             }
-            const bool f = inth && n >= think_budget && (nl || n >= think_budget + 512);
+            return due();
+        };
+        auto budget_force = [&](const std::vector<int32_t>& ahead) {
+            const bool f = budget_due(ahead, false);
             if (f && !budget_told) {
                 budget_told = true;
                 std::fprintf(stderr, "chat: the thinking reached its limit (%d tokens), so it was closed and the answer begins\n", think_budget);
@@ -3926,10 +3932,28 @@ int main(int argc, char** argv) {
             // TIERLM_SPEC_SAMPLING=0: guess the best, keep it if the model's draw agrees.
             static const bool spec_sampling = !(std::getenv("TIERLM_SPEC_SAMPLING") && !std::strcmp(std::getenv("TIERLM_SPEC_SAMPLING"), "0"));
             struct ClearSampling { Speculator* s; ~ClearSampling() { s->clear_sampling(); } } clear_sampling{spx};
-            // (the new engine's check on the card picks the model's best token: only for a plain greedy pick, no
-            // penalties, no banned ends; otherwise this reply accepts on the host)
+            // The new engine picks and accepts on the card with this reply's settings, so no row of logits comes back
+            // (set_card_sampling: the same tokens as pick and the distribution below from the same generator). Default
+            // on wherever that engine runs; TIERLM_Q4X_CARD_SAMPLING=0: only a plain greedy pick is made there, and
+            // only with the "engine_v2_accept" setting, as before. Picked on the host still: a reply with banned
+            // tokens, top_k above 1024, penalties over more than 1024 tokens, and every check in which the thinking
+            // budget may force its closing token (from there on until it is closed; the answer is the card's again).
+            static const bool card_sampling = !(std::getenv("TIERLM_Q4X_CARD_SAMPLING") && !std::strcmp(std::getenv("TIERLM_Q4X_CARD_SAMPLING"), "0"));
+            const bool penalised = (sp.repeat_penalty > 0.0f && sp.repeat_penalty != 1.0f) || sp.presence_penalty != 0.0f || sp.frequency_penalty != 0.0f;
+            if (card_sampling && no_end.empty() && (sp.temperature <= 0.0f || sp.top_k <= 1024) && (!penalised || sp.repeat_last_n <= 1024))
+                spx->set_card_sampling([&, penalised](int32_t x0, const std::vector<int32_t>& guesses, Speculator::CardRules& cr) {
+                    std::vector<int32_t> toks(1, x0);
+                    toks.insert(toks.end(), guesses.begin(), guesses.end());
+                    if (budgeted && think_n + (int)toks.size() >= think_budget && budget_due(toks, true)) return false;
+                    cr.s = sp;
+                    if (penalised) {
+                        cr.recent = recent_with({});
+                        for (int32_t t : toks) cr.skip.push_back(is_end(t) || tok.is_control(t));
+                    } else cr.skip.assign(toks.size(), 1);
+                    return true;
+                }, &rng);
             spx->set_device_accept(eng.dev_accept && sp.temperature <= 0.0f && sp.repeat_penalty == 1.0f && sp.presence_penalty == 0.0f &&
-                                   sp.frequency_penalty == 0.0f && no_end.empty());
+                                   sp.frequency_penalty == 0.0f && no_end.empty() && !budgeted);
             if (sp.temperature > 0.0f && spec_sampling && no_end.empty())
                 spx->set_sampling([&](const float* row, const std::vector<int32_t>& ctx) {
                     force_close = budget_force(ctx);                // (ctx: the tokens before this row not yet added)
@@ -3971,6 +3995,7 @@ int main(int argc, char** argv) {
             const SpecStats& st = spx->stats();
             r.drafted = st.drafted; r.accepted = st.accepted; r.checks = st.steps; r.looked = st.looked; r.look_ok = st.look_ok;
             r.guess_ms = st.guess_s * 1e3; r.check_ms = st.check_s * 1e3; r.catch_ms = st.catch_s * 1e3;
+            if (st.carded > 0) std::fprintf(stderr, "reply: %d of %d checks picked on the graphics card\n", st.carded, st.steps);
         }
         if (r.stop != "stop") r.full = native ? raw : visible;
         if (r.stop != "stop" && r.stop != "abort") {                                  // release held-back text

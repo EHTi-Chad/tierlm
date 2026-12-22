@@ -8,6 +8,9 @@ namespace tlm {
 __global__ void __launch_bounds__(kSmpThreads) cc_smp_select(const SmpJob j) { __shared__ SmpSelectSh sh; smp_select_body(j, (int) blockIdx.x, (int) blockIdx.y, sh); }
 __global__ void __launch_bounds__(kSmpThreads) cc_smp_finish(const SmpJob j) { __shared__ SmpFinishSh sh; smp_finish_body(j, (int) blockIdx.x, sh); }
 __global__ void __launch_bounds__(kSmpThreads) cc_smp_resolve(const SmpJob j) { __shared__ SmpResolveSh sh; smp_resolve_body(j, sh); }
+__global__ void __launch_bounds__(kSmpThreads) cc_smp_select_at(const SmpJob * jp) { __shared__ SmpSelectSh sh; tlm_pdl_wait(); const SmpJob j = *jp; smp_select_body(j, (int) blockIdx.x, (int) blockIdx.y, sh); }
+__global__ void __launch_bounds__(kSmpThreads) cc_smp_finish_at(const SmpJob * jp) { __shared__ SmpFinishSh sh; tlm_pdl_wait(); const SmpJob j = *jp; smp_finish_body(j, (int) blockIdx.x, sh); }
+__global__ void __launch_bounds__(kSmpThreads) cc_smp_resolve_at(const SmpJob * jp) { __shared__ SmpResolveSh sh; tlm_pdl_wait(); const SmpJob j = *jp; smp_resolve_body(j, sh); }
 __global__ void cc_smp_seed(SmpMt * m, uint32_t seed) { if (threadIdx.x == 0) smp_mt_seed(*m, seed); }
 } // namespace tlm
 

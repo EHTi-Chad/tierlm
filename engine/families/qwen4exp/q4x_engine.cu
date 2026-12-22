@@ -51,6 +51,10 @@ struct dim3 { unsigned x, y, z; dim3(unsigned a = 1, unsigned b = 1, unsigned c 
 
 namespace tlm {
 namespace q4x {
+#if defined(TLM_HOST_EMU)
+extern const float * emu_check_logits;
+const float * emu_check_logits = nullptr;                   // (tests) check()'s logits given, [n][n_vocab]: no window is run
+#endif
 
 // ---- the few runtime calls, three ways ----
 #if defined(TLM_HOST_EMU)
@@ -165,12 +169,23 @@ public:
     std::vector<int32_t> sh_host; std::vector<uint8_t> sh_in;    // the shortlist's ids, membership by id
     long st_in = 0, st_same = 0, st_out = 0;
     float * hm_e = nullptr, * hm_h = nullptr, * hm_hout = nullptr, * hm_logit = nullptr, * hm_pick = nullptr;              // pinned
-    Step * cur = nullptr;
-    // the accept step (check): sampler scratch, the job's inputs, the report
-    uint8_t * smp_scr = nullptr; int32_t * c_tok = nullptr, * c_ng = nullptr, * c_end = nullptr; SmpDraftCand * c_q = nullptr;
-    SmpKeepReport * c_rep = nullptr; SmpKeepReport * hc_rep = nullptr; int32_t * hc_in = nullptr; SmpDraftCand * hc_q = nullptr;
-    SmpMt * hc_rng = nullptr;
-    bool check_mode = false; int check_end_n = 0; int check_mode_kind = kSmpMatch; SmpRules check_rules{};               // the Step the kernels being recorded read (d_step or d_mstep)
+    Step * cur = nullptr;                  // the Step the kernels being recorded read (d_step or d_mstep)
+    // the accept step (check): sampler scratch, the job's inputs, the report.
+    // One block of inputs a check, copied to the card at the start of its graph: the sampler's job (settings, sizes and
+    // pointers) with its lists, so the graph is the same whatever the settings. Lists of draft candidates past kQs
+    // entries (an MTP block sampled with a wide top_k) go in c_q, by a graph of their own (cgraphs[1]).
+    static constexpr int kQs = 64;
+    struct CheckIn {
+        SmpJob job;
+        int32_t tok[kSmpRows], flag[kSmpRows], n_guess, qn[kSmpRows];
+        uint32_t draws[kSmpDraws];
+        int32_t banned[kCheckBanned], recent[kCheckRecent];
+        struct { int32_t id[kQs]; float p[kQs]; } q[kSmpRows];     // (last: a check of W tokens copies W - 1)
+    };
+    struct CheckOut { SmpKeepReport rep; int32_t drawn; };
+    uint8_t * smp_scr = nullptr; CheckIn * c_in = nullptr, * hc_in = nullptr; SmpDraftCand * c_q = nullptr, * hc_q = nullptr;
+    CheckOut * c_out = nullptr, * hc_out = nullptr;
+    bool check_mode = false;
     int * rcnt = nullptr, * ecnt = nullptr;
     int * eplan = nullptr;                 // (wave 8) the router's expert plan (router.cuh)
     float * tcws = nullptr; int * tctk = nullptr;   // (wave 8) tensor-core split-K sums and tile tickets (wtc.cuh v2)
@@ -989,49 +1004,44 @@ public:
     // ---- a check: the window (undo-style), the accept step on the card, the state advanced by its count. A check of
     // one token (no guesses: a plain reply word whose pick is made on the card) is a plain step, its state written as it
     // goes: the anchor is always kept, so there is nothing to undo or replay ----
-    bool record_check(int W) {
-        copy(c_tok, hc_in, 4 * 64 * 4, H2D);                // tokens [0..15], n_guess at [16], end tokens at [32..]
+    bool record_check(int W, bool big_q) {
+        copy(c_in, hc_in, offsetof(CheckIn, q) + (size_t) (W - 1) * sizeof(hc_in->q[0]), H2D);
+        if (big_q) copy(c_q, hc_q, sizeof(SmpDraftCand) * (size_t) (W - 1), H2D);
+#if defined(TLM_HOST_EMU)
+        const bool given = emu_check_logits != nullptr;
+        if (given) for (int c = 0; c < W; ++c) std::memcpy(logits + (size_t) c * vstride, emu_check_logits + (size_t) c * m.n_vocab, (size_t) m.n_vocab * 4);
+#else
+        const bool given = false;
+#endif
         check_mode = true;
-        const bool ok = record_step(W, nullptr, W > 1);
+        const bool ok = given || record_step(W, nullptr, W > 1);
         check_mode = false;
         if (!ok) return false;
         pmark(P_ACCEPT);
-        SmpJob j;
-        std::memset(&j, 0, sizeof j);
-        j.logits = logits; j.stride = vstride; j.vocab = m.n_vocab; j.rows = W; j.r = check_rules;
-        j.end = c_tok + 32; j.n_end = check_end_n; j.mode = check_mode_kind; j.tokens = c_tok; j.n_guess = c_tok + 16; j.pos0 = nullptr;
-        j.q = check_mode_kind == kSmpRatio ? c_q : nullptr;
-        size_t off_row = 0, off_rng = 0;
-        smp_scratch_bytes(kSmpRows, m.n_vocab, &off_row, &off_rng);
-        j.cand = (uint64_t *) smp_scr; j.row = (SmpRow *) (smp_scr + off_row); j.rng = (SmpMt *) (smp_scr + off_rng); j.report = c_rep;
-        if (!smp_prepare(j)) return fail("the accept step can't take these settings on the card");
-        if (j.q || check_rules.temperature > 0.0f) {
-            copy(c_q, hc_q, sizeof(SmpDraftCand) * kSmpRows, H2D);
-            copy(j.rng, hc_rng, sizeof(SmpMt), H2D);
-        }
+        const SmpJob * dj = &c_in->job;
 #if defined(TLM_HOST_EMU)
-        smp_run_emu(j);
+        smp_run_emu(*dj);
 #else
-        go("k_smp_select", k_smp_select, dim3((unsigned) j.n_chunks, (unsigned) j.rows), dim3(kSmpThreads), 0, j);
-        go("k_smp_finish", k_smp_finish, dim3((unsigned) j.rows), dim3(kSmpThreads), 0, j);
-        go("k_smp_resolve", k_smp_resolve, dim3(1), dim3(kSmpThreads), 0, j);
+        const unsigned nch = (unsigned) ((m.n_vocab + kSmpChunk - 1) / kSmpChunk);
+        go("k_smp_select", k_smp_select_at, dim3(nch, (unsigned) W), dim3(kSmpThreads), 0, dj);
+        go("k_smp_finish", k_smp_finish_at, dim3((unsigned) W), dim3(kSmpThreads), 0, dj);
+        go("k_smp_resolve", k_smp_resolve_at, dim3(1), dim3(kSmpThreads), 0, dj);
 #endif
         cur = d_step;
-        if (W > 1) {                                        // (the kept count for the commit: in the graph after a check
-            go("k_keep_commit", k_keep_commit, dim3(1), dim3(1), 0, gdn_tab ? d_cmt : cur, (const int32_t *) &c_rep->n_keep);
+        if (W > 1 && !given) {                              // (the kept count for the commit: in the graph after a check
+            go("k_keep_commit", k_keep_commit, dim3(1), dim3(1), 0, gdn_tab ? d_cmt : cur, (const int32_t *) &c_out->rep.n_keep);
             pmark(P_COMMIT);                                //  with gdn_tab, as its own graph after it otherwise)
             if (!(gdn_tab && cmt_async) && !commits(W, true)) return false;
         }
         pmark(P_OUT);
-        copy(hc_rep, c_rep, sizeof(SmpKeepReport), D2H);
-        if (j.q || check_rules.temperature > 0.0f) copy(hc_rng, j.rng, sizeof(SmpMt), D2H);
+        copy(hc_out, c_out, sizeof(CheckOut), D2H);
         if (o.want_hidden) copy(h_hid, hid, (size_t) W * HC * E * 4, D2H);
         if (!o.tap_layers.empty()) copy(h_taps, taps, (size_t) W * o.tap_layers.size() * E * 4, D2H);
         if (m.n_qsa > 0) copy(h_idx, idxk, (size_t) W * m.n_qsa * m.qsa_dim * 4, D2H);
         return err.empty();
     }
 #if !defined(TLM_HOST_EMU)
-    cudaGraphExec_t cgraphs[3][WMAX + 1] = {};
+    cudaGraphExec_t cgraphs[2][WMAX + 1] = {};             // [draft candidates in c_q]
     cudaGraphExec_t agraphs[WMAX + 1] = {};
 #endif
 #if !defined(TLM_HOST_EMU)
@@ -1069,12 +1079,28 @@ public:
 #endif
         return 0;
     }
+    // The sampler's job for rows of logits on the card, its lists in the block d (host copy h) that goes there before it runs
+    bool smp_job(SmpJob & j, const float * lg, int rows, const CheckRules & r, int mode, CheckIn * d, CheckIn * h) {
+        std::memset(&j, 0, sizeof j);
+        j.logits = lg; j.stride = vstride; j.vocab = m.n_vocab; j.rows = rows; j.mode = mode;
+        j.r.temperature = r.temperature; j.r.top_p = r.top_p; j.r.min_p = r.min_p; j.r.top_k = r.top_k;
+        j.r.repeat_penalty = r.repeat_penalty; j.r.presence_penalty = r.presence_penalty; j.r.frequency_penalty = r.frequency_penalty;
+        j.r.repeat_last_n = r.repeat_last_n;
+        std::copy(r.recent.begin(), r.recent.end(), h->recent); j.recent = d->recent; j.n_recent = (int) r.recent.size();
+        std::copy(r.banned.begin(), r.banned.end(), h->banned); j.banned = d->banned; j.n_banned = (int) r.banned.size();
+        size_t off_row = 0;
+        smp_scratch_bytes(kSmpRows, m.n_vocab, &off_row);
+        j.cand = (uint64_t *) smp_scr; j.row = (SmpRow *) (smp_scr + off_row);
+        return smp_prepare(j);
+    }
     int check(int n, int pos0, const int32_t * tokens, const float * e, const float * pl, const CheckRules & r, CheckReport & rep,
               float * out_idx, float * out_hid, float * out_taps) override {
         if (family) { err = "check() is the standalone call"; return 1; }
         if (n < 1 || n > WMAX || pos0 < 0 || pos0 + n > m.ctx) { err = "check window out of range"; return 1; }
         if (pending_undo) { err = "a check wasn't accepted before the next step"; return 1; }
-        if ((int) r.end.size() > 32) { err = "more than 32 end tokens"; return 1; }
+        if (const char * why = check_refuse(r)) { err = std::string("the accept step on the card: ") + why; return 1; }
+        if (!r.flags.empty() && (int) r.flags.size() != n) { err = "a check's flags: one a token"; return 1; }
+        if (r.ratio && n > 1 && (!r.q || (int) r.q->size() < n - 1)) { err = "ratio accept without the draft's probabilities (q: one list a guess)"; return 1; }
         const double pt0 = prof_every ? now_ms() : 0.0;
         bool pgraph = false;
         h_step->n = n; h_step->pos0 = pos0; h_step->undo = n > 1 ? 1 : 0; h_step->n_keep = n > 1 ? 0 : 1;   // (one token: a plain step)
@@ -1082,45 +1108,44 @@ public:
         if (m.tok_embd.data) std::memcpy(h_tok, tokens, (size_t) n * 4);
         else std::memcpy(h_embd, e, (size_t) n * E * 4);
         if (K_ple > 0) std::memcpy(h_ple, pl, (size_t) n * K_ple * 4);
-        std::memset(hc_in, 0, 4 * 64 * 4);
-        std::memcpy(hc_in, tokens, (size_t) n * 4);
-        hc_in[16] = n - 1;
-        for (size_t i = 0; i < r.end.size(); ++i) hc_in[32 + i] = r.end[i];
-        const int kind = r.ratio ? kSmpRatio : kSmpMatch;
-        SmpRules rules{};
-        rules.temperature = r.temperature; rules.top_p = r.top_p; rules.min_p = r.min_p; rules.top_k = r.top_k;
-        rules.repeat_penalty = 1.0f;
-        // the graph is recorded for the settings it was made with: a change re-records it
-        const bool same = kind == check_mode_kind && (int) r.end.size() == check_end_n && std::memcmp(&rules, &check_rules, sizeof rules) == 0;
-        check_mode_kind = kind; check_end_n = (int) r.end.size(); check_rules = rules;
-        if (r.ratio) {
-            if (n > 1 && (!r.q_ids || !r.q_p)) { err = "ratio accept without the draft's probabilities (q_ids, q_p: one list a guess)"; return 1; }
+        CheckIn & in = *hc_in;
+        SmpJob & j = in.job;
+        if (!smp_job(j, logits, n, r, r.ratio ? kSmpRatio : kSmpMatch, c_in, hc_in)) { err = "the accept step can't take these settings on the card"; return 1; }
+        for (int c = 0; c < n; ++c) { in.tok[c] = tokens[c]; in.flag[c] = r.flags.empty() ? 0 : r.flags[(size_t) c]; }
+        in.n_guess = n - 1;
+        j.tokens = c_in->tok; j.tflag = c_in->flag; j.n_guess = &c_in->n_guess; j.report = &c_out->rep;
+        // the generator's next outputs (std::mt19937 gives the same ones in every library); it moves on by those used, below
+        j.draws = c_in->draws; j.n_draws = kSmpDraws; j.n_drawn = &c_out->drawn;
+        if (r.temperature > 0.0f) { std::mt19937 g = *r.rng; for (uint32_t & u : in.draws) u = (uint32_t) g(); }
+        bool big_q = false;
+        if (r.ratio && n > 1) {
+            for (int i = 0; i < n - 1; ++i) big_q = big_q || (*r.q)[(size_t) i].size() > (size_t) kQs;
             for (int i = 0; i < n - 1; ++i) {
-                SmpDraftCand & q = hc_q[i];
-                q.n = (int) std::min<size_t>(r.q_ids[i].size(), kSmpKeep);
-                for (int t = 0; t < q.n; ++t) { q.id[t] = r.q_ids[i][(size_t) t]; q.q[t] = r.q_p[i][(size_t) t]; }
+                const DraftList & l = (*r.q)[(size_t) i];
+                int32_t * id = big_q ? hc_q[i].id : in.q[i].id;
+                float * p = big_q ? hc_q[i].q : in.q[i].p;
+                in.qn[i] = (int32_t) l.size();
+                for (size_t t = 0; t < l.size(); ++t) { id[t] = l[t].first; p[t] = l[t].second; }
             }
+            j.qn = c_in->qn;
+            j.qid = big_q ? c_q[0].id : c_in->q[0].id; j.qp = big_q ? c_q[0].q : c_in->q[0].p;
+            j.q_stride = (int) ((big_q ? sizeof(SmpDraftCand) : sizeof(in.q[0])) / 4);
         }
-        if (r.rng_state) std::memcpy(hc_rng, r.rng_state, sizeof(SmpMt));
-        else if (kind == kSmpRatio || r.temperature > 0.0f) { err = "a sampled accept without the generator"; return 1; }
         const int W = n;
-        const int gk = kind == kSmpRatio ? 2 : r.temperature > 0.0f ? 1 : 0;
         RamGuard rg(this);
         wait_commit();
         const double pt1 = prof_every ? now_ms() : 0.0;
 #if defined(TLM_HOST_EMU)
-        (void) same; (void) gk;
         bool rec = true;
         for (const GraphLine & g : glines) if (g.kind == "accept" && g.width == W) rec = false;
         if (rec) begin_hash();
         prof_begin(false);
-        const bool ok = record_check(W);
+        const bool ok = record_check(W, big_q);
         prof_stop(PK_CHECK, W, false);
         if (rec) end_hash("accept", W);
         if (!ok) return 1;
 #else
-        cudaGraphExec_t & gx = cgraphs[gk][W];
-        if (gx && !same) { cudaGraphExecDestroy(gx); gx = nullptr; }
+        cudaGraphExec_t & gx = cgraphs[big_q ? 1 : 0][W];
         if (o.graphs && !prof_uncaptured()) {
             pgraph = true;
             if (!gx) {
@@ -1128,7 +1153,7 @@ public:
                 if (cudaStreamBeginCapture(stream, cudaStreamCaptureModeRelaxed) != cudaSuccess) { err = "graph capture failed to start"; return 1; }
                 begin_hash();
                 prof_begin(true);
-                const bool ok = record_check(W);
+                const bool ok = record_check(W, big_q);
                 prof_stop(PK_CHECK, W, true);
                 end_hash("accept", W);
                 if (cudaStreamEndCapture(stream, &g) != cudaSuccess || !ok) { if (g) cudaGraphDestroy(g); (void) cudaGetLastError(); if (err.empty()) err = "graph capture failed"; return 1; }
@@ -1138,7 +1163,7 @@ public:
             if (cudaGraphLaunch(gx, stream) != cudaSuccess) { (void) cudaGetLastError(); err = "graph launch failed"; return 1; }
         } else {
             prof_begin(false);
-            const bool ok = record_check(W);
+            const bool ok = record_check(W, big_q);
             prof_stop(PK_CHECK, W, false);
             if (!ok) return 1;
         }
@@ -1147,9 +1172,10 @@ public:
         if (!sync_step(e2)) { err = e2; return 1; }
         if (!rg.finish()) { err = "the RAM experts' worker didn't answer this check"; return 1; }
         const double pt2 = prof_every ? now_ms() : 0.0;
-        rep.n_keep = hc_rep->n_keep; rep.n_out = hc_rep->n_out; rep.stop = hc_rep->stop != 0;
-        for (int i = 0; i < 16; ++i) rep.tokens[i] = hc_rep->tokens[i];
-        if (r.rng_state) std::memcpy(r.rng_state, hc_rng, sizeof(SmpMt));
+        const SmpKeepReport & hr = hc_out->rep;
+        rep.n_keep = hr.n_keep; rep.n_out = hr.n_out; rep.stop = hr.stop != 0;
+        for (int i = 0; i < 16; ++i) rep.tokens[i] = hr.tokens[i];
+        if (r.temperature > 0.0f) r.rng->discard((unsigned long long) hc_out->drawn);
         if (out_hid && o.want_hidden) std::memcpy(out_hid, h_hid, (size_t) n * HC * E * 4);
         if (out_taps && !o.tap_layers.empty()) std::memcpy(out_taps, h_taps, (size_t) n * o.tap_layers.size() * E * 4);
         if (out_idx && m.n_qsa > 0) std::memcpy(out_idx, h_idx, (size_t) n * m.n_qsa * m.qsa_dim * 4);
@@ -1334,7 +1360,7 @@ public:
     int mtp_step(int n, int pos0, const float * e, const float * h_in, float * h_out, int32_t * tok, float * prob, float * lg) override {
         if (family || !m.mtp.on) { err = "no MTP block in this engine"; return 1; }
         if (n == 0) return mtp_flush();                     // (the caller's MTP graph is about to read the cache)
-        if (!h_out && !tok && !prob && !lg && mtp_fold && m.mtp.embd.data && n <= WMAX && pos0 >= 0 && pos0 + n <= m.ctx) {
+        if (!h_out && !tok && !prob && !lg && !md_rules && mtp_fold && m.mtp.embd.data && n <= WMAX && pos0 >= 0 && pos0 + n <= m.ctx) {
             if (mp_n && mtp_flush()) return 1;              // (only the cache's rows wanted: they wait for the next chain)
             h_cstep->n = n; h_cstep->pos0 = pos0; h_cstep->undo = 0; h_cstep->n_keep = n;
             for (int c = 0; c < WMAX; ++c) h_cstep->pos[c] = pos0 + c;
@@ -1378,12 +1404,46 @@ public:
         }
 #endif
         if (lg) copy(hm_logit, m_logits + (size_t) (n - 1) * vstride, (size_t) m.n_vocab * 4, D2H);
+        if (md_rules) {                                     // (mtp_dist) select and finish on the block's row; the row's list back
+            if (!smp_job(hc_in->job, m_logits + (size_t) (n - 1) * vstride, 1, *md_rules, kSmpPick, c_in, hc_in)) { err = "these settings can't be sampled on the card"; return 1; }
+            copy(c_in, hc_in, offsetof(CheckIn, q), H2D);
+            const SmpJob * dj = &c_in->job;
+#if defined(TLM_HOST_EMU)
+            smp_rows_emu(*dj);
+#else
+            go("k_smp_select", k_smp_select_at, dim3((unsigned) hc_in->job.n_chunks), dim3(kSmpThreads), 0, dj);
+            go("k_smp_finish", k_smp_finish_at, dim3(1), dim3(kSmpThreads), 0, dj);
+            if (!err.empty()) return 1;
+#endif
+            copy(hc_row, hc_in->job.row, sizeof(SmpRow), D2H);
+        }
         std::string e2;
         if (!sync_step(e2)) { err = e2; return 1; }
         if (h_out) std::memcpy(h_out, hm_hout, (size_t) n * HC * E * 4);
         if (tok) std::memcpy(tok, hm_pick, 4);
         if (prob) std::memcpy(prob, hm_pick + 1, 4);
         if (lg) std::memcpy(lg, hm_logit, (size_t) m.n_vocab * 4);
+        return 0;
+    }
+
+    const CheckRules * md_rules = nullptr;                  // (mtp_dist, for the mtp_step it runs)
+    SmpRow * hc_row = nullptr;
+    int mtp_dist(int pos0, const float * e, const float * h_in, float * h_out, const CheckRules & r, DraftList & dist) override {
+        CheckRules q = r;
+        q.ratio = false; q.q = nullptr;
+        // (a list drawn from on the host: no generator is read here. The sampler's own list is oldest first and reads its
+        //  last repeat_last_n; ours is newest first: cut to those, then the order doesn't matter)
+        const size_t cap = (size_t) std::max(0, q.repeat_last_n);
+        if (q.recent.size() > cap) q.recent.resize(cap);
+        std::mt19937 none;
+        if (!q.rng) q.rng = &none;
+        if (const char * why = check_refuse(q)) { err = std::string("the draft's distribution on the card: ") + why; return 1; }
+        md_rules = &q;
+        const int rc = mtp_step(1, pos0, e, h_in, h_out, nullptr, nullptr, nullptr);
+        md_rules = nullptr;
+        if (rc) return rc;
+        dist.resize((size_t) hc_row->n);
+        for (int i = 0; i < hc_row->n; ++i) dist[(size_t) i] = {hc_row->id[i], hc_row->p[i]};
         return 0;
     }
 
@@ -2227,8 +2287,8 @@ public:
             if (!r_alloc_host((void **) &h_step, sizeof(Step)) || !r_alloc_host((void **) &h_embd, (size_t) WMAX * E * 4) ||
                 !r_alloc_host((void **) &h_tok, WMAX * 4) || !r_alloc_host((void **) &h_ple, (size_t) WMAX * (K_ple > 0 ? K_ple : 1) * 4) ||
                 !r_alloc_host((void **) &h_logits, (size_t) WMAX * vstride * 4) ||
-                !r_alloc_host((void **) &hc_rep, sizeof(SmpKeepReport)) || !r_alloc_host((void **) &hc_in, 4 * 64 * 4) ||
-                !r_alloc_host((void **) &hc_q, sizeof(SmpDraftCand) * kSmpRows) || !r_alloc_host((void **) &hc_rng, sizeof(SmpMt)) ||
+                !r_alloc_host((void **) &hc_out, sizeof(CheckOut)) || !r_alloc_host((void **) &hc_in, sizeof(CheckIn)) ||
+                !r_alloc_host((void **) &hc_q, sizeof(SmpDraftCand) * kSmpRows) || !r_alloc_host((void **) &hc_row, sizeof(SmpRow)) ||
                 !r_alloc_host((void **) &h_mstep, sizeof(Step)) || !r_alloc_host((void **) &h_cstep, sizeof(Step)) || !r_alloc_host((void **) &h_cmt, sizeof(Step)) ||
                 !r_alloc_host((void **) &hm_ce, (size_t) WMAX * E * 4) || !r_alloc_host((void **) &hm_ch, (size_t) WMAX * HC * E * 4) || !r_alloc_host((void **) &hm_e, (size_t) WMAX * E * 4) ||
                 !r_alloc_host((void **) &hm_h, (size_t) WMAX * HC * E * 4) || !r_alloc_host((void **) &hm_hout, (size_t) WMAX * HC * E * 4) ||
@@ -2437,8 +2497,8 @@ public:
         TAKE(embd, float, Wn * E); TAKE(tok, int32_t, Wn);
         if (o.want_hidden) TAKE(hid, float, Wn * HC * E);
         if (!family) {
-            TAKE(smp_scr, uint8_t, smp_scratch_bytes(kSmpRows, m.n_vocab)); TAKE(c_tok, int32_t, 64); TAKE(c_ng, int32_t, 4);
-            TAKE(c_end, int32_t, 64); TAKE(c_q, SmpDraftCand, kSmpRows); TAKE(c_rep, SmpKeepReport, 1);
+            TAKE(smp_scr, uint8_t, smp_scratch_bytes(kSmpRows, m.n_vocab)); TAKE(c_in, CheckIn, 1);
+            TAKE(c_q, SmpDraftCand, kSmpRows); TAKE(c_out, CheckOut, 1);
         }
         if (!o.tap_layers.empty()) TAKE(taps, float, Wn * o.tap_layers.size() * E);
         if (!family) TAKE(logits, float, Wn * vstride);
@@ -2651,7 +2711,7 @@ public:
         for (void * p : {(void *) h_pfst, (void *) h_pos, (void *) h_pf}) if (p) r_free_host(p);
         for (void * p : {(void *) h_din, (void *) h_dinc, (void *) h_dtaps, (void *) h_dout, (void *) h_demb, (void *) h_cstep, (void *) hm_ce, (void *) hm_ch, (void *) h_cmt}) if (p) r_free_host(p);
         for (void * p : {(void *) h_step, (void *) h_embd, (void *) h_tok, (void *) h_ple, (void *) h_logits, (void *) h_idx, (void *) h_hid, (void *) h_taps,
-                          (void *) hc_rep, (void *) hc_in, (void *) hc_q, (void *) hc_rng, (void *) h_mstep, (void *) hm_e, (void *) hm_h, (void *) hm_hout, (void *) hm_logit, (void *) hm_pick}) if (p) r_free_host(p);
+                          (void *) hc_out, (void *) hc_in, (void *) hc_q, (void *) hc_row, (void *) h_mstep, (void *) hm_e, (void *) hm_h, (void *) hm_hout, (void *) hm_logit, (void *) hm_pick}) if (p) r_free_host(p);
     }
 
     // ---- standalone steps ----

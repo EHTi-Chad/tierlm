@@ -11,7 +11,9 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace tlm {
@@ -166,20 +168,39 @@ struct TraceDst {
     const size_t * offsets = nullptr;   // bytes, one a point
 };
 
-// A check accepted on the card (line m/k's engine/kernels/sampler.cuh): what decides which guesses stay
+// A check accepted on the card (line m/k's engine/kernels/sampler.cuh): the reply's sampling settings (src/sampler.h's
+// rules, to the bit) and what decides which guesses stay. All of it is read by the check's graph from device memory, so
+// it may change from one check to the next at no cost.
+constexpr int kCheckRecent = 1024;          // most recent tokens the penalties read
+constexpr int kCheckBanned = 64;
+constexpr int kCheckTopK = 1024;            // (top_k 0: this many)
+using DraftList = std::vector<std::pair<int32_t, float>>;   // a guess's candidates and probabilities, or a row's
 struct CheckRules {
     float temperature = 0.0f, top_p = 1.0f, min_p = 0.0f;   // temperature 0: greedy (the model's best token)
-    int top_k = 0;
+    float repeat_penalty = 1.0f, presence_penalty = 0.0f, frequency_penalty = 0.0f;
+    int top_k = 0, repeat_last_n = 0;
     bool ratio = false;                     // speculative sampling (needs q) instead of matching the model's pick
-    std::vector<int32_t> end;               // tokens that end a reply (a guess that is one is produced, not kept)
-    const std::vector<int32_t> * q_ids = nullptr;   // ratio: per guess i, the draft's candidates (ids, probabilities)
-    const std::vector<float> * q_p = nullptr;
-    uint32_t * rng_state = nullptr;         // ratio / sampled: std::mt19937's 624 words + index (625 uint32), in and out
+    std::vector<int32_t> recent;            // the penalties' tokens before the anchor, newest first, skipped ones left out
+    std::vector<int32_t> flags;             // [n] the anchor, then the guesses: 1 never in the recent list, 2 ends a reply
+                                            // (a guess that ends the reply is produced, not kept); empty: none
+    std::vector<int32_t> banned;            // never picked
+    const std::vector<DraftList> * q = nullptr;     // ratio: a list per guess
+    std::mt19937 * rng = nullptr;           // sampled: moved on by exactly the outputs the host's sampler would take
 };
+// Why a check with these rules can't be accepted on the card (null: it can)
+inline const char * check_refuse(const CheckRules & r) {
+    if (r.temperature > 0.0f && r.top_k > kCheckTopK) return "top_k above 1024";
+    if (r.recent.size() > (size_t) kCheckRecent) return "more than 1024 recent tokens";
+    if (r.banned.size() > (size_t) kCheckBanned) return "more than 64 banned tokens";
+    if ((r.temperature > 0.0f || r.ratio) && !r.rng) return "no generator";
+    if (r.ratio && !(r.temperature > 0.0f)) return "a ratio accept at temperature 0";
+    if (r.ratio && r.q) for (const DraftList & l : *r.q) if (l.size() > (size_t) kCheckTopK) return "more than 1024 candidates for a guess";
+    return nullptr;
+}
 struct CheckReport {
     int n_keep = 0;                         // guesses kept (the cache keeps the anchor and these)
     int n_out = 0;                          // tokens produced (the kept guesses, then the model's own, unless a stop)
-    bool stop = false;
+    bool stop = false;                      // the last one is a guess that ends the reply
     int32_t tokens[16] = {};
 };
 
@@ -258,6 +279,10 @@ public:
     // only if the failure came before the graph ran.
     virtual int check(int n, int pos0, const int32_t * tokens, const float * embd, const float * ple, const CheckRules & r,
                       CheckReport & rep, float * idx, float * hidden, float * taps) = 0;
+    // mtp_step for one token whose guess is to be drawn: the probabilities r's sampler picks with over the draft block's
+    // logits (src/sampler.h's distribution(), to the bit; r.recent: every recent token, newest first), worked out on
+    // the card, so no logits row comes back.
+    virtual int mtp_dist(int pos0, const float * e, const float * h, float * h_out, const CheckRules & r, DraftList & dist) = 0;
 
     // ---- family mode ----
     virtual int record(int width, const TraceDst * trace) = 0;    // one window on Options::stream

@@ -52,6 +52,7 @@ __device__ inline float fmaxf(float a, float b) { return __builtin_fmaxf(a, b); 
 __device__ inline float fabsf(float a) { return __builtin_fabsf(a); }
 __device__ inline float roundf(float a) { return __builtin_roundf(a); }
 __device__ inline float fmaf(float a, float b, float c) { return __builtin_fmaf(a, b, c); }
+__device__ inline double fma(double a, double b, double c) { return __builtin_fma(a, b, c); }
 __device__ inline float ldexpf(float a, int e) { return __builtin_ldexpf(a, e); }
 // (the window kernels' maths: compile-check stand-ins built from LLVM's AMDGPU intrinsics; ROCm's own are exact)
 __device__ inline float expf(float a) { return __builtin_expf(a); }

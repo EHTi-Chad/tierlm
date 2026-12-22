@@ -31,9 +31,12 @@ options appear:
 
 - **Run the draft model on the new engine** (on by default). The small model that guesses the next few words runs
   on the new engine too, so there's no hand-over between engines. Turn it off to run the draft model the legacy way.
-- **Check guesses on the graphics card (on-device verification)** (off by default). The card decides which guesses
-  to keep, and only the kept words go back to the CPU. Used with temperature 0 (always picking the most likely
-  word). Off: the CPU decides, as before.
+- **Check guesses on the graphics card (on-device verification)**. The card now picks every word and decides which
+  guesses to keep whatever this says, with the reply's own settings (temperature, top-k, top-p, min-p and the
+  penalties), and only the kept words go back to the CPU. The CPU still picks when the settings ask for a top-k above
+  1024, when end-of-reply words are banned (the benchmark's fixed-length replies), and while a thinking limit is about
+  to close the thinking. The environment variable `TIERLM_Q4X_CARD_SAMPLING=0` turns this off; the setting then
+  decides for replies at temperature 0, as before.
 
 ## Which engine ran?
 

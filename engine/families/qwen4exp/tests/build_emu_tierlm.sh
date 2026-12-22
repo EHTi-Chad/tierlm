@@ -18,4 +18,7 @@ ar r "$O/libtierlm_core.a" "$O/model_engine.o" "$O/q4x_engine.o"
 c++ -O3 "$B/CMakeFiles/tierlm-logits.dir/tools/logits.cpp.o" -o "$O/tierlm-logits" "$O/libtierlm_core.a" "$R/engine/cpu/build/libtlm_cpu.a" \
     "$B/third_party/ggml/src/libggml.a" -ldl "$B/third_party/ggml/src/libggml-cpu.a" "$B/third_party/ggml/src/libggml-base.a" -lm \
     /usr/lib/gcc/x86_64-linux-gnu/13/libgomp.so /usr/lib/x86_64-linux-gnu/libpthread.a
+# (card sampling end to end, tests/sample_e2e.cpp: MODEL none|lookup|mtp|dflash REPLIES TOKENS [seed] [set])
+g++ -std=gnu++17 -O2 $INC -w "$R/engine/families/qwen4exp/tests/sample_e2e.cpp" -o "$O/sample_e2e" "$O/libtierlm_core.a" "$R/engine/cpu/build/libtlm_cpu.a" \
+    "$B/third_party/ggml/src/libggml.a" -ldl "$B/third_party/ggml/src/libggml-cpu.a" "$B/third_party/ggml/src/libggml-base.a" -lm -lgomp -lpthread
 echo "built $O/tierlm-logits (TIERLM_ENGINE=2: the qwen4exp step on the host emulator)"

@@ -67,12 +67,14 @@
     bool engine_dflash_guess(int32_t anchor, int pos, bool sample, std::mt19937* rng, DflashGuess& out);
     bool engine_takes_windows();
     bool engine_takes_prompts();                 // (TIERLM_Q4X_PREFILL=1) prompts of 17+ tokens may go to engine_step
-    // (TIERLM_ENGINE=2) checks accepted on the card: armed by the Speculator for one check (greedy, its end tokens);
+    // (TIERLM_ENGINE=2) checks accepted on the card: armed by the Speculator for one check (its settings and lists);
     // engine_window then runs the engine's check (window + accept + the state's advance) and keeps only the report
-    int (*tlm_check_)(void*, int, int, const int32_t*, const float*, const float*, const int32_t*, int, int32_t*, int*, int*,
+    int (*tlm_check_)(void*, int, int, const int32_t*, const float*, const float*, const CardCheck*, int32_t*, int*, int*,
                       float*, float*, float*) = nullptr;
+    int (*tlm_mtpd_)(void*, int, const float*, const float*, float*, const CardCheck*, Weights*) = nullptr;
     bool tlm_chk_armed_ = false, tlm_chk_done_ = false, tlm_pending_committed_ = false;
-    std::vector<int32_t> tlm_chk_end_, tlm_chk_prod_;
+    CardCheck tlm_chk_;
+    std::vector<int32_t> tlm_chk_prod_;
     int tlm_chk_keep_ = 0;
     // (TIERLM_ENGINE=2) the MTP draft block on the engine; false: not taken (mtp_eval's graph runs it)
     bool engine_mtp(const int32_t* ids, const float* h, int n_tok, int pos0, std::vector<float>* h_out, int want, void* pick,
