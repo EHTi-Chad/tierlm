@@ -2,7 +2,9 @@
 // with TIERLM_ENGINE=2 on the host emulator, each one twice from the same seed: picked on the "card" (set_card_sampling)
 // and picked on the host from the logits, as tools/server.cpp sets both up. The tokens must be the same and the
 // generator must end in the same state. A third writing of every reply switches between card and host at random checks.
-//   sample_e2e MODEL.gguf none|lookup|mtp|dflash REPLIES TOKENS [seed]      (dflash: TIERLM_DFLASH=folder)
+//   sample_e2e MODEL.gguf none|lookup|mtp|dflash REPLIES TOKENS [seed] [set]      (dflash: TIERLM_DFLASH=folder; it runs
+//   with prompt lookup 6 beside it, as the chat page). set: any (default), a (temperature 0.7, top_k 40, top_p 0.9,
+//   min_p 0.05, repeat penalty 1.1) or b (temperature 1, top_k 20, top_p 0.95, no min_p, no penalty), no thinking limit
 // Guesses: none; prompt lookup's (certain guesses); the MTP block's, drawn; a DFlash drafter's, drawn from its
 // candidates. Every reply has its own settings (the chat page's: temperature 1 / 0.7 / 0, top_k 20 / 40, top_p 0.95 /
 // 0.9, min_p 0 / 0.05, repeat penalty 1 / 1.1, presence, frequency), some a thinking limit, whose closing token the
@@ -28,8 +30,9 @@ struct Result { std::vector<int32_t> out; std::mt19937 rng; SpecStats st; bool e
 
 constexpr int32_t kOpen = 7, kClose = 9, kLine = 5;           // (the "thinking" marks and a line's end, by residue below)
 const std::vector<int32_t>* g_conv = nullptr;                  // (the reply being written: what prompt lookup searches)
-bool is_end(int32_t t) { return t % 48 == 1; }
-bool is_skip(int32_t t) { return is_end(t) || t % 48 == 2; }
+int g_mod = 48;                                              // (one token in this many ends a reply, one more is a control token)
+bool is_end(int32_t t) { return t % g_mod == 1; }
+bool is_skip(int32_t t) { return is_end(t) || t % g_mod == 2; }
 
 // how: 0 host, 1 card, 2 switching
 Result write(Model& m, Speculator& sp, const Setup& u, int how, int max_tokens, int V) {
@@ -126,17 +129,20 @@ int main(int argc, char** argv) {
     const int replies = std::atoi(argv[3]), n_tok = std::atoi(argv[4]);
     std::mt19937 g(argc > 5 ? (uint32_t)std::atoi(argv[5]) : 1u);
     LoadOptions o;
-    o.max_ctx = 512; o.mtp = src == "mtp"; o.dflash = src == "dflash";
+    o.max_ctx = 512; o.mtp = src == "mtp" || src == "dflash"; o.dflash = src == "dflash";
     auto m = Model::load(argv[1], o);
     const int V = m->hparams().n_vocab;
+    const std::string set = argc > 6 ? argv[6] : "any";
+    if (set == "any") g_mod = 12;                         // (replies that end by a token, their guesses too)
     if ((src == "mtp") != m->has_mtp() || (src == "dflash") != m->has_dflash()) { std::printf("sample_e2e: the model has no such guesser\n"); return 2; }
     Speculator sp(*m, src == "none" ? 0 : src == "lookup" ? 6 : 4);
+    if (src == "dflash") sp.set_lookup(6);
     if (src == "lookup") {                                // (lookup's own guesses, without its timed pauses)
         sp.set_lookup(6, 2);
         sp.set_draft_source([&](int, int32_t x, int n) { std::vector<int32_t> c = *g_conv; c.push_back(x); return sp.lookup_guesses(c, n); });
     }
     long checks[3] = {}, carded[3] = {}, drafted[3] = {}, accepted[3] = {};
-    int bad = 0, ended = 0, budgets = 0;
+    int bad = 0, ended = 0, budgets = 0, looked = 0;
     for (int i = 0; i < replies; ++i) {
         Setup u;
         const float temps[] = {1.0f, 0.7f, 1.0f, 0.7f, 0.0f}, reps[] = {1.0f, 1.1f}, tps[] = {0.95f, 0.9f}, mps[] = {0.0f, 0.05f};
@@ -144,7 +150,14 @@ int main(int argc, char** argv) {
         u.s.repeat_penalty = reps[g() % 2]; u.s.presence_penalty = g() % 4 ? 0.0f : 1.5f; u.s.frequency_penalty = g() % 4 ? 0.0f : 0.5f;
         u.s.repeat_last_n = 64;
         if (g() % 6 == 0) { u.s.top_k = 0; u.s.top_p = 1.0f; u.s.min_p = 0.0f; }       // (long lists: every token)
-        if (g() % 3 == 0) { u.budget = 6 + (int)(g() % 20); ++budgets; }
+        if (g() % 3 == 0) { u.budget = 6 + (int)(g() % 20); }
+        if (set != "any") {
+            u.budget = 0;
+            u.s = Sampling();
+            u.s.repeat_last_n = 64;
+            if (set == "a") { u.s.temperature = 0.7f; u.s.top_k = 40; u.s.top_p = 0.9f; u.s.min_p = 0.05f; u.s.repeat_penalty = 1.1f; }
+            else { u.s.temperature = 1.0f; u.s.top_k = 20; u.s.top_p = 0.95f; u.s.min_p = 0.0f; u.s.repeat_penalty = 1.0f; }
+        }
         u.seed = g();
         const int np = 8 + (int)(g() % 12), period = 3 + (int)(g() % 4);
         for (int k = 0; k < np; ++k) u.prompt.push_back(k < period ? 10 + (int32_t)(g() % 30) : u.prompt[(size_t)(k - period)]);
@@ -153,7 +166,7 @@ int main(int argc, char** argv) {
             r[how] = write(*m, sp, u, how, n_tok, V);
             checks[how] += r[how].st.steps; carded[how] += r[how].st.carded; drafted[how] += r[how].st.drafted; accepted[how] += r[how].st.accepted;
         }
-        ended += r[0].ended;
+        ended += r[0].ended; budgets += u.budget > 0; looked += r[1].st.looked;
         for (int how = 1; how < 3; ++how)
             if (r[how].out != r[0].out || !(r[how].rng == r[0].rng)) {
                 ++bad;
@@ -163,10 +176,11 @@ int main(int argc, char** argv) {
                             u.s.top_p, u.s.min_p, u.s.repeat_penalty, u.budget, how == 1 ? "card" : "switching", d, r[0].out.size(), r[how].rng == r[0].rng ? "" : ", generator too");
             }
     }
-    const bool ok = bad == 0 && carded[0] == 0 && carded[1] > 0 && carded[2] > 0 && carded[2] < checks[2];
-    std::printf("sample_e2e %s: %d replies (%d ended by a token, %d with a thinking limit); host %ld checks (%ld of %ld guesses kept); "
-                "card %ld checks, %ld on the card; switching %ld checks, %ld on the card; tokens and generators identical in %d of %d -> %s\n",
-                src.c_str(), replies, ended, budgets, checks[0], accepted[0], drafted[0], checks[1], carded[1], checks[2], carded[2],
+    // (without a thinking limit every check of the second writing must have been the card's)
+    const bool ok = bad == 0 && carded[0] == 0 && carded[1] > 0 && (budgets > 0 || carded[1] == checks[1]) && carded[2] > 0 && carded[2] < checks[2];
+    std::printf("sample_e2e %s, settings %s: %d replies (%d ended by a token, %d with a thinking limit); host %ld checks (%ld of %ld guesses kept); "
+                "card %ld checks, %ld on the card (%d guesses from lookup); switching %ld checks, %ld on the card; tokens and generators identical in %d of %d -> %s\n",
+                src.c_str(), set.c_str(), replies, ended, budgets, checks[0], accepted[0], drafted[0], checks[1], carded[1], looked, checks[2], carded[2],
                 2 * replies - bad, 2 * replies, ok ? "ok" : "FAIL");
     return ok ? 0 : 1;
 }
