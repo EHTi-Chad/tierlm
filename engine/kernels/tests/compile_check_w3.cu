@@ -41,3 +41,6 @@ bool tlm_compile_check_w3_host(const tlm::WgemvEpiArgs & p, cudaStream_t s) {
     return ok;
 }
 #endif
+
+template __global__ void tlm::k_router_x<tlm::T_BF16>(const tlm::RouterArgs);
+template __global__ void tlm::k_router_x<tlm::T_F32>(const tlm::RouterArgs);

@@ -285,8 +285,8 @@ static void test_wgemv_part_conv(const fx::Fixture & f, bool tier_t = false) {
 
 
 // ---- K10: router product + pick ----
-static void test_router(int type, const fx::Fixture * f, int mode) {
-    const int K = 256, NE = 64, TOPK = 8;
+static void test_router(int type, const fx::Fixture * f, int mode, bool wide = false, int K = 256, int NE = 64) {
+    const int TOPK = 8;
     Mat m, mg;
     if (type == T_F32) { m = f32mat(NE, K, 41, 0.1f); mg = f32mat(1, K, 42, 0.1f); }
     else if (type == T_Q8_0) { m = q8mat(NE, K, 44, 0.1f); mg = q8mat(1, K, 45, 0.1f); }
@@ -315,7 +315,7 @@ static void test_router(int type, const fx::Fixture * f, int mode) {
         p.h = h.data(); p.h_stride = K; p.hq = hq.data(); p.hq_stride = K / 32;
         p.topk = TOPK; p.mode = mode; p.renorm = 1; p.bias = bias.data(); p.wscale = 1.5f;
         p.logits = o.logits.data(); p.cnt = &o.cnt; p.sel = o.sel.data(); p.wsel = o.wsel.data(); p.sg = o.sg.data(); p.n_dev = &n;
-        router_emu(m.type, p, 5);
+        if (wide) { if (!router_x_emu(m.type, p)) o.cnt = -1; } else router_emu(m.type, p, 5);
         return o;
     };
     const Out o16 = run(kWinMax);
@@ -365,7 +365,7 @@ static void test_router(int type, const fx::Fixture * f, int mode) {
         }
     }
     char nm[64];
-    std::snprintf(nm, sizeof nm, "router %s %s", type_name_rt(m.type), mode == RT_SOFTMAX ? "softmax" : "sigmoid+bias");
+    std::snprintf(nm, sizeof nm, "router%s %d %s %s", wide ? " x" : "", K, type_name_rt(m.type), mode == RT_SOFTMAX ? "softmax" : "sigmoid+bias");
     report(nm, err, 2e-5, same, picks_ok ? "picks ok" : "PICKS BAD", picks_ok);
 }
 
@@ -844,6 +844,14 @@ int main(int argc, char ** argv) {
     std::map<std::string, fx::Fixture> fix;
     for (const auto & nm : names) { fx::Fixture f; if (fx::load(dir, nm, f)) fix[nm] = f; }
     std::printf("%-34s %10s %13s %6s\n", "kernel", "max err", "", "width");
+    if (argc > 2 && !std::strcmp(argv[2], "--router")) {          // (the block-a-row router alone)
+        test_router(T_F32, nullptr, RT_SOFTMAX, true);
+        test_router(T_F32, nullptr, RT_SIGMOID, true);
+        test_router(T_F32, nullptr, RT_SOFTMAX, true, 2048, 256);
+        if (fix.count("BF16")) test_router(T_BF16, &fix["BF16"], RT_SOFTMAX, true);
+        std::printf("%s\n", g_fail ? "FAILED" : "ok");
+        return g_fail ? 1 : 0;
+    }
     test_f16();
     for (auto & kv : fix) test_wgemv_epi(kv.second);
     for (auto & kv : fix) if (!IsFloatRt(kv.second.type)) test_wgemv_epi(kv.second, true);
@@ -852,6 +860,10 @@ int main(int argc, char ** argv) {
     test_router(T_F32, nullptr, RT_SIGMOID);
     if (fix.count("BF16")) test_router(T_BF16, &fix["BF16"], RT_SOFTMAX);
     test_router(T_Q8_0, nullptr, RT_SOFTMAX);
+    test_router(T_F32, nullptr, RT_SOFTMAX, true);
+    test_router(T_F32, nullptr, RT_SIGMOID, true);
+    test_router(T_F32, nullptr, RT_SOFTMAX, true, 2048, 256);
+    if (fix.count("BF16")) test_router(T_BF16, &fix["BF16"], RT_SOFTMAX, true);
     for (const char * nm : {"Q8_0", "NVFP4"}) if (fix.count(nm)) test_hc(fix[nm]);
     for (auto & kv : fix) {
         if (IsFloatRt(kv.second.type)) continue;

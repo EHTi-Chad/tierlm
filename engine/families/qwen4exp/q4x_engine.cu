@@ -839,7 +839,14 @@ public:
         const int rxi = li < (int) ramx_of.size() ? ramx_of[(size_t) li] : -1;
         const bool use_plan = rxi < 0 && !(std::getenv("TIERLM_Q4X_PLAN") && std::getenv("TIERLM_Q4X_PLAN")[0] == '0');
         if (use_plan) ra.plan = eplan;      // (wave 8) groups listed once by the router; TIERLM_Q4X_PLAN=0: each block scans
-        switch (L.router.type) {
+        // (a block a row pair, weights fetched before the wait: router.cuh k_router_x; TIERLM_Q4X_ROUTER2=1, to time)
+        static const bool router2 = std::getenv("TIERLM_Q4X_ROUTER2") && std::getenv("TIERLM_Q4X_ROUTER2")[0] == '1';
+        if (router2 && router_x_ok(L.router.type, ra)) switch (L.router.type) {
+            case T_F32: go("k_router_x<T_F32>", k_router_x<T_F32>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra); break;
+            case T_F16: go("k_router_x<T_F16>", k_router_x<T_F16>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra); break;
+            default:    go("k_router_x<T_BF16>", k_router_x<T_BF16>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra); break;
+        }
+        else switch (L.router.type) {
 #define X(T) case T: go("k_router<" #T ">", k_router<T>, dim3(sms), dim3(128), wgemv_smem(T), ra); break;
             Q4_TYPES(X) X(T_F32) X(T_F16) X(T_BF16)
 #undef X

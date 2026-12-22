@@ -221,7 +221,100 @@ __global__ void TLM_LB1(128) k_router(const RouterArgs p) {
     tlm_pdl_trigger();
 }
 
+// The router for float weights, a whole block a row (TIERLM_Q4X_ROUTER2). k_router gives a row to one warp, whose lanes
+// fetch their numbers in two dependent rounds that start only when the mixer before has finished. Here 256 threads share
+// a row, so each holds at most kRxPer of its numbers: one round of loads, issued before the dependency wait (weights are
+// constant), so they arrive during the mixer's tail. The block takes kRxRows rows and reads the inputs once for them;
+// the last block picks 8 tokens at a time. Same outputs as k_router (logits in another summing order, so not bit for bit
+// with it); a token's numbers don't depend on the window's width.
+constexpr int kRxThreads = 256, kRxWarps = 8, kRxPer = 8, kRxRows = 2;
+static inline bool router_x_ok(int t, const RouterArgs & p) {
+    return (t == T_F32 || t == T_F16 || t == T_BF16) && p.k % kRxThreads == 0 && p.k / kRxThreads <= kRxPer && p.ne <= kExpertsMax;
+}
+static inline int router_x_blocks(const RouterArgs & p) { return (p.ne + (p.wg ? 1 : 0) + kRxRows - 1) / kRxRows; }
+
+template <int C0, int C1>
+static __device__ __forceinline__ void router_x_cols(const RouterArgs & p, const float (*w)[kRxPer], int per, float (*acc)[kWinMax]) {
+#pragma unroll
+    for (int c = C0; c < C1; ++c) {
+        const float * h = p.h + (size_t) c * p.h_stride + threadIdx.x;
+#pragma unroll
+        for (int i = 0; i < kRxPer; ++i) {
+            if (i >= per) continue;
+            const float x = h[(size_t) i * kRxThreads];
+#pragma unroll
+            for (int r = 0; r < kRxRows; ++r) acc[r][c] = tlm_fma(w[r][i], x, acc[r][c]);
+        }
+    }
+}
+
+template <int T>
+__global__ void TLM_LB1(256) k_router_x(const RouterArgs p) {
+    TLM_SHARED float part[kRxRows][32][kRxWarps];
+    TLM_SHARED int last;
+    const int tid = (int) threadIdx.x, lane = tlm_lane(), warp = tid / TLM_WS;
+    const int rows = p.ne + (p.wg ? 1 : 0), r0 = (int) blockIdx.x * kRxRows, per = p.k / kRxThreads;
+    float w[kRxRows][kRxPer];
+#pragma unroll
+    for (int r = 0; r < kRxRows; ++r) {
+        const int e = r0 + r;
+        const uint8_t * row = e < p.ne ? p.w + (int64_t) e * p.row_bytes : p.wg;
+#pragma unroll
+        for (int i = 0; i < kRxPer; ++i) w[r][i] = e < rows && i < per ? wf<T>(row, tid + i * kRxThreads) : 0.0f;
+    }
+    tlm_pdl_wait();
+    const int n = win_n(p.n_dev);
+    float acc[kRxRows][kWinMax];
+#pragma unroll
+    for (int r = 0; r < kRxRows; ++r)
+#pragma unroll
+        for (int c = 0; c < kWinMax; ++c) acc[r][c] = 0.0f;
+    router_x_cols<0, 1>(p, w, per, acc);
+    if (n > 1) router_x_cols<1, 2>(p, w, per, acc);
+    if (n > 2) router_x_cols<2, 4>(p, w, per, acc);
+    if (n > 4) router_x_cols<4, 8>(p, w, per, acc);
+    if (n > 8) router_x_cols<8, 16>(p, w, per, acc);
+#pragma unroll
+    for (int r = 0; r < kRxRows; ++r) {
+        wreduce<TLM_WS>(acc[r], n);
+        const float v = lane_pick(acc[r], lane);
+        if (lane < n) part[r][lane][warp] = v;
+    }
+    __syncthreads();
+    if (warp < kRxRows && lane < n && r0 + warp < rows) {
+        const float * q = part[warp][lane];
+        p.logits[(size_t) lane * (p.ne + 1) + r0 + warp] = ((q[0] + q[4]) + (q[2] + q[6])) + ((q[1] + q[5]) + (q[3] + q[7]));
+    }
+    __threadfence();
+    __syncthreads();
+    if (tid == 0) {
+        last = atomicAdd(p.cnt, 1) == (int) gridDim.x - 1;
+        if (last) *p.cnt = 0;
+    }
+    __syncthreads();
+    tlm_pdl_trigger();                  // (the experts' blocks may take their places now; they wait for this grid's end)
+    if (last) {
+        __threadfence();
+        for (int c = warp; c < n; c += kRxWarps) router_pick(p, c);
+        if (p.plan) {
+            __syncthreads();
+            router_plan(p.sel, p.topk, n, p.plan);
+        }
+    }
+}
+#define TLM_HAS_ROUTER_X 1
+
 #if defined(TLM_HOST_EMU)
+static inline bool router_x_emu(int t, const RouterArgs & p) {
+    if (!router_x_ok(t, p)) return false;
+    const auto g = ::tlm_emu::dim(router_x_blocks(p));
+    switch (t) {
+#define X(TT) case TT: ::tlm_emu::launch(g, ::tlm_emu::dim(kRxThreads), 0, [&] { k_router_x<TT>(p); }); return true;
+        X(T_F32) X(T_F16) X(T_BF16)
+#undef X
+        default: return false;
+    }
+}
 static inline bool router_emu(int t, const RouterArgs & p, int blocks = 4) {
     switch (t) {
 #define X(TT) case TT: ::tlm_emu::launch(::tlm_emu::dim(blocks), ::tlm_emu::dim(128), wgemv_smem(TT), [&] { k_router<TT>(p); }); return true;
