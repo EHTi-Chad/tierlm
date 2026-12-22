@@ -1,15 +1,14 @@
 @echo off
-rem Updates C:\dev\tierlm-rebuild from the bundle, builds the server, puts it in C:\dev\tierlm-preview and restarts the
-rem preview. Stops only tierlm servers started from C:\dev. Keeps the preview's settings and start file.
+rem Builds the server from C:\dev\tierlm-rebuild as it is (its branch and files are left alone: get new code with git
+rem first), puts it in C:\dev\tierlm-preview and restarts the preview. Stops only tierlm servers started from C:\dev.
+rem Keeps the preview's settings and start file. The log says which commit it was, and which files had changes.
 setlocal
 set "SRC=C:\dev\tierlm-rebuild"
 set "OUT=C:\dev\tierlm-preview"
 set "LOG=C:\dev\referee\results\update-preview.log"
 echo Updating the preview... > "%LOG%"
-echo Getting the code...
-git -C "%SRC%" fetch "%~dp0tierlm-rebuild.bundle" "+refs/heads/rebuild:refs/remotes/bundle/rebuild" >> "%LOG%" 2>&1 || goto fail
-git -C "%SRC%" checkout --detach refs/remotes/bundle/rebuild >> "%LOG%" 2>&1 || goto fail
-git -C "%SRC%" log --oneline -1 >> "%LOG%"
+git -C "%SRC%" log --oneline -1 >> "%LOG%" 2>&1 || goto fail
+git -C "%SRC%" status --short --branch >> "%LOG%" 2>&1 || goto fail
 set "BDIR="
 for %%v in (12.8 12.9) do if exist "%SRC%\build-gate-cu%%v\build.ninja" set "BDIR=%SRC%\build-gate-cu%%v" & set "CUDA_VER=%%v"
 if not defined BDIR goto fail
