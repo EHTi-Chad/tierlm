@@ -2112,10 +2112,18 @@ void Model::LoadState::sec_placement() {
                     small.kv_bytes[il] = (uint64_t)((double)in.kv_bytes[il] * rows / m->max_ctx_);
                 }
                 plan = place::plan_placement(small, io);
-                bool all = plan.hot.empty() && !plan.kv_stream && !plan.kv_ram_all && plan.on_ssd.empty();
-                for (int il = 0; il < nl_all && all; ++il) all = plan.kv_gpu[il] && plan.ldev[il] >= 0;
-                for (int i : plan.on_cpu)
-                    if (i < (int)in.tensors.size() && in.tensors[i].name.find("_exps") != std::string::npos) all = false;
+                // (the model's own layers: a draft block that isn't loaded has a place in these lists too)
+                std::string why = !plan.hot.empty() ? "experts split" : plan.kv_stream || plan.kv_ram_all ? "context memory in RAM"
+                                : !plan.on_ssd.empty() ? "weights on the drive" : "";
+                for (int il = 0; il < hp.n_layer && why.empty(); ++il)
+                    if (!plan.kv_gpu[il]) why = "layer " + std::to_string(il) + "'s context memory not on the card";
+                for (int i : plan.on_cpu) {
+                    if (!why.empty() || i >= (int)in.tensors.size() || in.tensors[i].skip) continue;
+                    const std::string& n = in.tensors[i].name;
+                    if (n.find("_exps.weight") != std::string::npos || n.find("attn") != std::string::npos) why = n + " in RAM";
+                }
+                const bool all = why.empty();
+                if (!all) std::fprintf(stderr, "context memory: all of it kept at load (%s with room for %d tokens)\n", why.c_str(), rows);
                 if (all) { planned = true; m->kv_solo_ = rows; m->lend_commit_ = commit; m->lend_gran_ = gr; }
             }
         }
