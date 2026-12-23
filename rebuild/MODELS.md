@@ -66,7 +66,7 @@ the cards, the CPU's share of a model whose whole layers sit in RAM. A reader an
 - **c** Also sent to ggml: attention or context memory off the card, several conversations at
   once, two cards, and anything `engine_make` in `src/model_engine.cpp` refuses.
 - **d** The same code as Qwen4, with Q2_0 experts for its UD-IQ3_XXS.
-- **e** UD-Q8_K_XL on the RTX 5090: `rebuild/results/5090-2026-12-22-nemochonk`.
+- **e** UD-Q8_K_XL on the RTX 5090: `rebuild/results/5090-2026-12-22-nemochonk`; long prompts with its MTP block no longer crash, `5090-2026-12-23-lend-crash`.
 - **f** The step that writes a reply. Matches a reference on small made-up models in an emulator (each folder's README.md under
   `engine/families/`). No long prompts, no experts in RAM, no 8-bit context memory, 16-bit only.
 - **g** Its kernels passed other compilers on Dec 20 (clang with CUDA 12.8's assembler, and a stand-in for AMD's headers). Never

@@ -111,6 +111,8 @@ was slower.
 - The card's shared memory isn't zeroed; the emulator's is. Test with poisoned shared memory. Bound every wait.
 - A kernel that calls into the driver's code (`cp.async.bulk`) makes the driver set aside 3 GB on the 5090.
   `TIERLM_Q4X_MEM_LOG=1` shows it.
+- ggml's recorded graphs keep the scratch addresses they were made with: free that memory and they must go too. A crash seen only "on the old engine"
+  can still hit new-engine replies while a drafter runs on ggml: find the cause, don't file it away.
 - `cudaMemset` runs on the legacy stream and raced uploads on ours: sync at allocation. Past 48 KB of shared memory, set the attribute.
 - ggml pads a tensor whose rows aren't a multiple of 512 wide; code that compares sizes exactly skipped NemoChonk's experts.
 
@@ -127,6 +129,7 @@ was slower.
   made in one run and none in the other. DFlash ignores `TIERLM_DRAFT_N=0`; `TIERLM_SPEC_OFF=1` turns it off in tierlm-logits.
 - Compare replies with the same thinking setting. Thinking text runs at 221 to 261 tok/s, so a reply that is mostly thinking looks like a slow
   build. Check the saved chat for `<think>`, and look at the preview's settings before he tests.
+- A crash that won't come back: copy his exact state first (learned experts and `.vram` file, automatic batch, the same button), then try shortcuts.
 - Greedy or API-only speeds misled us twice. Card memory at 0 MB free makes every number wrong.
 - `/api/load` saves the settings it is given over the user's own: tests use a settings file of their own.
 - Start the preview with `explorer.exe C:\dev\tierlm-preview\start-tierlm-preview.bat`. Started straight from Claude's shell, its window opens but
