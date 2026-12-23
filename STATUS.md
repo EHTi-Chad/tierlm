@@ -19,7 +19,7 @@ process: `HANDOFF.md`. Each model's state: `rebuild/MODELS.md`.
 | NVIDIA and AMD | The engine compiles for every card in scope. The whole AMD app compiles for the RX 9070 family |
 | GGUF and NVFP4 files | Two families reply on the new engine; Flash-Next runs there, not yet proven right |
 | No ggml, and every model better than on the old engine (only a number to beat, then deleted) | **Not met** |
-| Every KV cache option on the new engine (Dec 22) | **Not met:** only `f16`. To do, not started (`HANDOFF.md`, phase 3); when it comes in the order: his call |
+| ALL settings in the panel on the new engine, every KV cache option included (Dec 22) | **Not met:** only `f16` so far, one card, one connection, no CPU only. To do, not started (`HANDOFF.md`, phase 3) |
 
 | Part (where it lives: `HANDOFF.md`, section 1) | State |
 |---|---|
