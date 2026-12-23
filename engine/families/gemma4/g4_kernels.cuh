@@ -71,6 +71,23 @@ __global__ void __launch_bounds__(256) k_g4_args(Step * st, const int32_t * n_to
     }
 }
 
+// (inside Qwen4's engine, g4_recipe.inc) the engine's own step numbers into this family's, and the sliding layers' cell lists as k_g4_args
+// makes them. n, pos: the window's width and each token's position. Grid WMAX, 128 threads.
+__global__ void __launch_bounds__(128) k_g4_begin(Step * st, const int * n, const int * pos, int * sel, int * info, int nswa, int ring) {
+    tlm_pdl_wait();
+    const int c = (int) blockIdx.x, p = pos[c];
+    if (threadIdx.x == 0) {
+        if (c == 0) { st->n = *n < 1 ? 1 : *n > WMAX ? WMAX : *n; st->pos0 = pos[0]; }
+        st->pos[c] = p;
+    }
+    if (nswa > 0) {
+        const int L = p + 1 < nswa ? p + 1 : nswa;
+        for (int i = (int) threadIdx.x; i < L; i += (int) blockDim.x) sel[(size_t) c * nswa + i] = (p - L + 1 + i) % ring;
+        if (threadIdx.x == 0) { info[2 * c] = 1; info[2 * c + 1] = L; }
+    }
+    tlm_pdl_trigger();
+}
+
 // x [c][E] = the token's embedding row * scale, read from the table by token id or copied from host floats (already
 // scaled); xq: the same as 8-bit blocks (or null). Grid (E / 256, kWinMax), 256 threads.
 struct EmbedArgs {
@@ -284,6 +301,7 @@ struct PrepArgs {
     const float * q_norm, * k_norm;
     const float * ff;                   // [n_rot / 2] or null
     uint8_t * k_cache, * v_cache; int64_t k_cell, v_cell; int ring;
+    int kv_type;                        // the context memory's (kcommon.cuh CtxType; 0: 16-bit)
     float * qbuf; int qbuf_stride;
     int n_head, n_kv, hd, n_rot;
     float base, fscale, eps;
@@ -321,9 +339,9 @@ __global__ void __launch_bounds__(512) k_g4_attn_prep(const PrepArgs p) {
     __syncthreads();
     const float kr = rope_ff(sh, t, p.n_rot, pos, p.base, p.fscale, p.ff);
     const float vn = head_norm(vx, t, hd, nullptr, p.eps, scratch);
-    const int64_t hb = kv_row_bytes(KV_F16, hd), cell = (int64_t) (p.pos[c] % p.ring);
-    kv_put32(KV_F16, p.k_cache + cell * p.k_cell + g * hb, t & ~31, kr);
-    kv_put32(KV_F16, p.v_cache + cell * p.v_cell + g * hb, t & ~31, vn);
+    const int64_t hb = kv_row_bytes(p.kv_type, hd), cell = (int64_t) (p.pos[c] % p.ring);
+    kv_put32(p.kv_type, p.k_cache + cell * p.k_cell + g * hb, t & ~31, kr);
+    kv_put32(p.kv_type, p.v_cache + cell * p.v_cell + g * hb, t & ~31, vn);
     tlm_pdl_trigger();
 }
 
@@ -332,7 +350,7 @@ __global__ void __launch_bounds__(512) k_g4_attn_prep(const PrepArgs p) {
 // are written as two 256-wide halves of each head ([2 n_head][kAttSplit][256], m and l repeated), the layout the
 // library's k_attn_comb reads for 2 n_head heads of 256: combining is per number, so the result is the head's.
 // Grid (n_kv, kAttSplit, kWinMax); 256 threads.
-template <int HD>
+template <int HD, int KV = KV_F16>
 __global__ void __launch_bounds__(256) k_g4_attn(const AttArgs p) {
     constexpr int NW = 8, TILE = 32, PER = HD / 32, DT = HD / 256;
     static_assert(HD % 256 == 0 && HD <= 512, "512-wide heads (256: the library's k_attn)");
@@ -348,9 +366,11 @@ __global__ void __launch_bounds__(256) k_g4_attn(const AttArgs p) {
     const int pos = p.pos[c];
     const bool sparse = p.info && p.info[2 * c];
     const int L = sparse ? p.info[2 * c + 1] : pos + 1;
-    const int chunk = (L + kAttSplit - 1) / kAttSplit;
+    const int S = p.split > 0 ? p.split : kAttSplit;
+    int chunk = (L + S - 1) / S;
+    if (p.min_chunk > chunk) chunk = p.min_chunk;
     const int c0 = split * chunk, c1 = L < c0 + chunk ? L : c0 + chunk;
-    const int64_t hb = kv_row_bytes(KV_F16, HD);
+    const int64_t hb = kv_row_bytes(KV, HD);
     for (int i = (int) threadIdx.x; i < G * HD; i += (int) blockDim.x) qs[i] = p.q[(size_t) c * p.q_stride + (size_t) g * G * HD + i];
     if ((int) threadIdx.x < kAttGMax) { mrun[threadIdx.x] = -INFINITY; lrun[threadIdx.x] = 0.0f; }
     float acc[DT][kAttGMax];
@@ -373,7 +393,7 @@ __global__ void __launch_bounds__(256) k_g4_attn(const AttArgs p) {
             const uint8_t * kr = p.k_cache + (int64_t) pidx[tt] * p.k_cell + g * hb;
             float kv[PER];
 #pragma unroll
-            for (int j = 0; j < PER; ++j) kv[j] = kv_get(KV_F16, kr, lane * PER + j);
+            for (int j = 0; j < PER; ++j) kv[j] = kv_get(KV, kr, lane * PER + j);
             for (int h = 0; h < G; ++h) {
                 float d = 0.0f;
 #pragma unroll
@@ -399,23 +419,23 @@ __global__ void __launch_bounds__(256) k_g4_attn(const AttArgs p) {
 #pragma unroll
             for (int h = 0; h < kAttGMax; ++h) if (h < G) acc[j][h] *= alpha[h];
             for (int tt = 0; tt < nt; ++tt) {
-                const float v = kv_get(KV_F16, p.v_cache + (int64_t) pidx[tt] * p.v_cell + g * hb, d);
+                const float v = kv_get(KV, p.v_cache + (int64_t) pidx[tt] * p.v_cell + g * hb, d);
 #pragma unroll
                 for (int h = 0; h < kAttGMax; ++h) if (h < G) acc[j][h] = tlm_fma(sc[tt][h], v, acc[j][h]);
             }
         }
         __syncthreads();
     }
-    const size_t po = (size_t) c * p.n_head * DT * kAttSplit;
+    const size_t po = (size_t) c * p.n_head * DT * S;
 #pragma unroll
     for (int j = 0; j < DT; ++j)
 #pragma unroll
         for (int h = 0; h < kAttGMax; ++h)
-            if (h < G) p.part_o[(po + (size_t) ((g * G + h) * DT + j) * kAttSplit + split) * 256 + threadIdx.x] = acc[j][h];
+            if (h < G) p.part_o[(po + (size_t) ((g * G + h) * DT + j) * S + split) * 256 + threadIdx.x] = acc[j][h];
     if ((int) threadIdx.x < G * DT) {
         const int h = (int) threadIdx.x / DT;
-        p.part_m[po + (size_t) ((g * G + h) * DT + (int) threadIdx.x % DT) * kAttSplit + split] = mrun[h];
-        p.part_l[po + (size_t) ((g * G + h) * DT + (int) threadIdx.x % DT) * kAttSplit + split] = lrun[h];
+        p.part_m[po + (size_t) ((g * G + h) * DT + (int) threadIdx.x % DT) * S + split] = mrun[h];
+        p.part_l[po + (size_t) ((g * G + h) * DT + (int) threadIdx.x % DT) * S + split] = lrun[h];
     }
     tlm_pdl_trigger();
 }
