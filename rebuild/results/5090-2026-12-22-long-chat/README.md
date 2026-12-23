@@ -38,6 +38,18 @@ ggml's graph, were right. Since the engine first ran in the app. Now each step c
 Chat length (18 to 21 tokens: 0.04 s at 21K and 69K); idle pauses of 2 s between steps; 3D pages in a browser on the same card (his two pages: 3 to
 18% of the card, at most 0.02 s a step). My first two explanations were these.
 
+## Long code replies through the API (build `975991bd`, 4 guesses up to 7, cost rule on, 256K, sampling T 1, top-k 20, top-p .95, min-p .05)
+| Prompt | Tokens | tok/s | Words a check | ms a check |
+|---|---|---|---|---|
+| human | 6,000 | 513.4 | 4.5 | 8.72 |
+| castle | 6,000 | 408.9 | 3.2 | 7.84 |
+| python | 6,000 | 513.3 | 4.6 | 8.94 |
+| human again | 6,000 | 500.2 | 4.4 | 8.81 |
+| castle, as long as it can | 20,000 | 422.8 | 3.9 | 9.1 (1.3 guessing, 7.8 checking) |
+
+No slowdown with length: by 2,000 tokens 365 417 437 448 451 449 450 366 407 tok/s.
+
 ## Open
-His code replies need 9.0 to 9.6 ms a check; the floor needs about 7.1 at his 3.3 words a check. Drafter positions after a picture still
+His code replies in the chat page: 9.0 to 9.6 ms a check at 3.3 words, 1.2 to 1.8 more than the API at 3.2. Not length, not 3D pages: the page itself
+is next. The floor needs about 7.1 at 3.3 words. Drafter positions after a picture still
 follow the cells: not looked into.

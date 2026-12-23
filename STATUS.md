@@ -7,7 +7,7 @@ process: `HANDOFF.md`. Each model's state: `rebuild/MODELS.md`.
 
 - Branch `rebuild`, last commit before this file's own `dfbaf452` (Flash-Next). Chad asked for a push at 8 PM: `git status -sb` shows whether it went.
   `build-gate-cu12.9` has the code; the zips and `build-preview-portable` are older.
-- Last build Chad tested: `61e0f985`, in his preview since Dec 22, 8:06 PM (Dec 21's is beside it: `tierlm-server-dec21.exe`).
+- Last build Chad tested: `61e0f985` (Dec 22, 8:12 to 8:33 PM). His preview has `975991bd` since 9:55 PM, not tested by him (`61e0f985` beside it).
 - On GitHub: pre-release `v0.9.13-preview1`, the RTX 50 zip built from `11ef0182` (Qwen4 only). The latest release is 0.9.12.
 - **Built, not sent:** `dist\tierlm-0.9.13-preview2-windows-rtx50.zip` (630 MB, sha256 172424260bc04fc2...), Qwen4 and NemoChonk, for the
   5080 PC. In it Qwen4's IQ1 to IQ3 files still run on the old engine, and Qwen4 has no SSD spill of its own. The zip is on the 5090 PC.
