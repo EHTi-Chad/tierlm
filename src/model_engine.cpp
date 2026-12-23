@@ -754,7 +754,43 @@ bool Model::engine_make() {
         q4x_mtp = tlm::q4x::MtpBlock{};
         const char* qm = std::getenv("TIERLM_Q4X_MTP");
         const Layer* y = mtp_.get();
-        if (y && (qm ? qm[0] != '0' : tlm_v2_drafter_) && y->k_cache && y->v_cache && (int)y->k_cache->type == (int)kv_t_ && !y->head && !y->head_norm &&
+        if (nc && y && (qm ? qm[0] != '0' : tlm_v2_drafter_)) {  // NemoChonk's: one stream, the same attention and latent experts
+            std::string why;
+            auto need = [&](const ggml_tensor* t, const char* what) { if (why.empty() && (!t || !on_card(t))) why = std::string(what) + (t ? " isn't on the card" : " is missing"); return t; };
+            auto M = [&](const ggml_tensor* t, const char* what) { return q4t(need(t, what)); };
+            auto V = [&](const ggml_tensor* t, const char* what) { const float* p = q4f(need(t, what)); if (why.empty() && !p) why = std::string(what) + " isn't 32-bit"; return p; };
+            tlm::q4x::Layer& L = q4x_mtp.layer;
+            tlm::q4x::NcLayer& N = L.nc;
+            L.kind = tlm::q4x::ATTENTION; N.ffn = 'E';
+            q4x_mtp.eh_proj = M(y->eh_proj, "eh_proj"); q4x_mtp.enorm = V(y->enorm, "a norm"); q4x_mtp.hnorm = V(y->hnorm, "a norm");
+            q4x_mtp.head_norm = V(y->head_norm ? y->head_norm : out_norm_, "the last norm");
+            if (y->head) q4x_mtp.own_head = M(y->head, "the head");
+            N.attn_norm = V(y->attn_norm, "a norm"); N.ffn_norm = V(y->ffn_norm, "a norm"); N.exp_norm = V(y->nc_short_norm, "the experts' norm"); N.routed_norm = V(y->routed_norm, "a norm");
+            L.wq = M(y->wq, "q"); L.wk = M(y->wk, "k"); L.wv = M(y->wv, "v"); L.wo = M(y->wo, "attention");
+            L.idx_q = M(y->nc_iq, "the indexer"); L.idx_k = M(y->nc_ik, "the indexer"); N.iw = M(y->nc_iw, "the indexer");
+            N.iqn = V(y->nc_iqn, "the indexer"); N.iqn_b = V(y->nc_iqn_b, "the indexer"); N.ikn = V(y->nc_ikn, "the indexer"); N.ikn_b = V(y->nc_ikn_b, "the indexer");
+            L.router = M(y->router, "the router"); if (y->exp_probs_b) N.bias = V(y->exp_probs_b, "the router's bias");
+            N.lat_down = M(y->lat_down, "the experts' way in"); N.lat_up = M(y->lat_up, "the experts' way out");
+            L.up_s = M(y->up_s, "the shared expert"); L.down_s = M(y->down_s, "the shared expert");
+            if (y->up_xh || y->down_xh) why = "its experts are split between VRAM and RAM";
+            L.up = M(y->up_x, "the experts"); L.down = M(y->down_x, "the experts");
+            if (y->x_scale_up) L.sc_up = V(y->x_scale_up, "the experts' scales");
+            if (y->exp_scale) L.sc_down = V(y->exp_scale, "the experts' scales");
+            need(y->k_cache, "the context memory"); need(y->v_cache, "the context memory");
+            if (why.empty() && (y->mtp_embd || (int)y->k_cache->type != (int)kv_t_)) why = "an embedding or a context memory of its own kind";
+            if (why.empty()) {
+                L.k_cache = y->k_cache->data; L.v_cache = y->v_cache->data; L.k_row = y->k_cache->nb[2]; L.v_row = y->v_cache->nb[2];
+                nc_model.n_ff_shexp = std::max(nc_model.n_ff_shexp, (int)L.up_s.ne1);
+                nc_model.ctx = ctx = std::min(ctx, (int)y->k_cache->ne[2]);
+                const char* qc = std::getenv("TIERLM_Q4X_CHAIN");
+                if (!(qc && qc[0] == '0') && tok_embd_ && on_card(tok_embd_)) { q4x_mtp.embd = q4t(tok_embd_); q4x_mtp.embd_scale = hp.embd_scale > 0 ? hp.embd_scale : 1.0f; }
+                q4x_mtp.on = true;
+            } else {
+                q4x_mtp = tlm::q4x::MtpBlock{};
+                std::fprintf(stderr, "engine: the MTP block stays on ggml's graph (%s)\n", why.c_str());
+            }
+        }
+        if (!nc && y && (qm ? qm[0] != '0' : tlm_v2_drafter_) && y->k_cache && y->v_cache && (int)y->k_cache->type == (int)kv_t_ && !y->head && !y->head_norm &&
             !y->mtp_embd && y->hc_head_norm && y->eh_proj && !y->idx_q && y->router && y->down_x && y->down_s && !y->gate_xh && !y->up_xh &&
             !y->down_xh && !y->gate_up_xh && !y->router_b && !y->exp_probs_b) {
             tlm::q4x::Layer& L = q4x_mtp.layer;
@@ -871,7 +907,7 @@ bool Model::engine_make() {
     tlm_ple_.assign((size_t)std::max(1, m.ple_heads * m.ple_dim), 0.0f);
 #if defined(TIERLM_Q4X_ENGINE)
     if (v2) std::fprintf(stderr, "engine: replies run the ggml-free %s step (TIERLM_ENGINE=2; %d layers on %s%s)\n", nc ? "nemochonk" : "qwen4exp", hp.n_layer, dn,
-                         q4x_dfl.on ? "; the DFlash drafter too" : dfl_ ? "; the DFlash drafter on its ggml graphs, fed the engine's taps" : "");
+                         nc && q4x_mtp.on ? "; its MTP block too" : q4x_dfl.on ? "; the DFlash drafter too" : dfl_ ? "; the DFlash drafter on its ggml graphs, fed the engine's taps" : "");
     else
 #endif
     std::fprintf(stderr, "engine: replies run tierlm's token engine (%d layers on %s)\n", hp.n_layer, dn);
@@ -1278,11 +1314,22 @@ bool Model::engine_mtp(const int32_t* ids, const float* h, int n, int pos0, std:
                        std::vector<float>& logits) {
     // (a catch-up the engine keeps for its next chain goes into the cache first when ggml's MTP graph takes this one)
     auto ggml_takes = [&] { if (tlm_ && tlm_mtp_) tlm_mtp_(tlm_, 0, 0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr); return false; };
+    // NemoChonk: a prompt's rows too, 16 at a time (only the block's context memory is wanted), so nothing of it is left to ggml
+    if (hp_.nemochonk && tlm_on_ && !tlm_ && engine_takes_windows()) engine_make();
+    if (hp_.nemochonk && tlm_on_ && tlm_ && tlm_mtp_ && n > 16 && want == (int)MtpOut::Nothing && !h_out) {
+        for (int i = 0; i < n; ++i) if (is_image_id(ids[i])) return ggml_takes();
+        const int hw = hp_.hidden_width();
+        for (int off = 0; off < n; off += 16)
+            if (!engine_mtp(ids + off, h + (size_t)off * hw, std::min(16, n - off), pos0 + off, nullptr, want, nullptr, logits)) return false;
+        return true;
+    }
     if (!tlm_on_ || !tlm_mtp_ || n < 1 || n > 16) return ggml_takes();
     if (!tlm_ && !(engine_takes_windows() && engine_make())) return false;
     if (!tlm_ || !tlm_mtp_) return false;
     for (int i = 0; i < n; ++i) if (is_image_id(ids[i])) return ggml_takes();
     const Hparams& hp = hp_;
+    if (pos0 + n > max_ctx_) throw std::runtime_error("MTP: past the end of the context");
+    kv_ensure(kv_span(pos0 + n));                                 // (the block's cache grows with the conversation too)
     std::vector<float> e((size_t)n * hp.n_embd);
     engine_embd_rows(ids, n, e.data());
     std::vector<float> ho((size_t)n * hp.hidden_width());

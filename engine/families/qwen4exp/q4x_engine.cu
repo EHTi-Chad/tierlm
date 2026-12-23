@@ -1273,14 +1273,15 @@ public:
     }
 
     // ---- the MTP block over W columns: input, its layer, its own mixer, the head, the last column's pick ----
+    int mh() const { return m.nc ? 1 : HC; }               // the streams the block reads and writes (NemoChonk's has one)
     bool record_mtp(int W) {
         cur = d_mstep;
         copy(d_mstep, h_mstep, sizeof(Step), H2D);
         copy(m_e, hm_e, (size_t) W * E * 4, H2D);
-        copy(m_h, hm_h, (size_t) W * HC * E * 4, H2D);
+        copy(m_h, hm_h, (size_t) W * mh() * E * 4, H2D);
         if (!mtp_body(W, m_pick)) return false;
         copy(hm_pick, m_pick, 8, D2H);
-        copy(hm_hout, m_hout, (size_t) W * HC * E * 4, D2H);
+        copy(hm_hout, m_hout, (size_t) W * mh() * E * 4, D2H);
         return err.empty();
     }
     // k chained guesses of one column each: guess i reads guess i-1's pick (its embedding row gathered here) and the
@@ -1289,7 +1290,7 @@ public:
         cur = d_mstep;
         copy(d_mstep, h_mstep, sizeof(Step), H2D);
         copy(m_e, hm_e, (size_t) E * 4, H2D);
-        copy(m_h, hm_h, (size_t) HC * E * 4, H2D);
+        copy(m_h, hm_h, (size_t) mh() * E * 4, H2D);
         const Mat & te = m.mtp.embd;
         for (int i = 0; i < k; ++i) {
             if (i > 0) {
@@ -1300,7 +1301,7 @@ public:
                 ep.tok = (const int32_t *) (m_pick + 2 * (i - 1)); ep.table = (const uint8_t *) te.data; ep.type = te.type;
                 ep.row_bytes = (int64_t) te.nb1; ep.blk = qtype_info(te.type).blk; ep.bbytes = qtype_info(te.type).bytes;
                 go("k_embed", k_embed, dim3((E + 255) / 256, 1), dim3(256), 0, ep);
-                copy(m_h, m_hout, (size_t) HC * E * 4, D2D);
+                copy(m_h, m_hout, (size_t) mh() * E * 4, D2D);
             }
             if (!mtp_body(1, m_pick + 2 * i, m.mtp.draft_vocab > 0)) return false;
             if (m.mtp.draft_vocab > 0 && m.mtp.draft_vocab_check)      // (tests: the full head's pick beside it)
@@ -1311,6 +1312,7 @@ public:
         return err.empty();
     }
     bool mtp_body(int W, float * pick, bool shortlist = false, bool catchup = false) {
+        if (m.nc) return nc_mtp_body(W, pick, catchup);
         const MtpBlock & B = m.mtp;
         MtpInP ip;
         std::memset(&ip, 0, sizeof ip);
@@ -1372,7 +1374,7 @@ public:
         cur = d_cstep;
         copy(d_cstep, h_cstep, sizeof(Step), H2D);
         copy(m_e, hm_ce, (size_t) W * E * 4, H2D);
-        copy(m_h, hm_ch, (size_t) W * HC * E * 4, H2D);
+        copy(m_h, hm_ch, (size_t) W * mh() * E * 4, H2D);
         return mtp_body(W, m_pick + 2 * WMAX, false, true);
     }
     int mtp_flush() {                                       // the waiting catch-up alone
@@ -1410,7 +1412,7 @@ public:
         for (int c = 0; c < WMAX; ++c) h_mstep->pos[c] = pos0 + c;
         fill_rope(*h_mstep, pos0);
         std::memcpy(hm_e, e, (size_t) E * 4);
-        std::memcpy(hm_h, h_in, (size_t) HC * E * 4);
+        std::memcpy(hm_h, h_in, (size_t) mh() * E * 4);
         // a catch-up waiting (mtp_step with nothing wanted): its rows go into the MTP cache first, in the same graph
         const int pn = mp_n;
         mp_n = 0;
@@ -1463,13 +1465,13 @@ public:
     int mtp_step(int n, int pos0, const float * e, const float * h_in, float * h_out, int32_t * tok, float * prob, float * lg) override {
         if (family || !m.mtp.on) { err = "no MTP block in this engine"; return 1; }
         if (n == 0) return mtp_flush();                     // (the caller's MTP graph is about to read the cache)
-        if (!h_out && !tok && !prob && !lg && !md_rules && mtp_fold && m.mtp.embd.data && n <= WMAX && pos0 >= 0 && pos0 + n <= m.ctx) {
+        if (!h_out && !tok && !prob && !lg && !md_rules && mtp_fold && (m.mtp.embd.data || m.nc) && n <= WMAX && pos0 >= 0 && pos0 + n <= m.ctx) {
             if (mp_n && mtp_flush()) return 1;              // (only the cache's rows wanted: they wait for the next chain)
             h_cstep->n = n; h_cstep->pos0 = pos0; h_cstep->undo = 0; h_cstep->n_keep = n;
             for (int c = 0; c < WMAX; ++c) h_cstep->pos[c] = pos0 + c;
             fill_rope(*h_cstep, pos0);
             std::memcpy(hm_ce, e, (size_t) n * E * 4);
-            std::memcpy(hm_ch, h_in, (size_t) n * HC * E * 4);
+            std::memcpy(hm_ch, h_in, (size_t) n * mh() * E * 4);
             mp_n = n; mp_pos = pos0;
             return 0;
         }
@@ -1479,7 +1481,7 @@ public:
         for (int c = 0; c < WMAX; ++c) h_mstep->pos[c] = pos0 + c;
         fill_rope(*h_mstep, pos0);
         std::memcpy(hm_e, e, (size_t) n * E * 4);
-        std::memcpy(hm_h, h_in, (size_t) n * HC * E * 4);
+        std::memcpy(hm_h, h_in, (size_t) n * mh() * E * 4);
         const int W = n;
         bool rec = true;
         for (const GraphLine & g : glines) if (g.kind == "mtp" && g.width == W) rec = false;
@@ -1525,7 +1527,7 @@ public:
         }
         std::string e2;
         if (!sync_step(e2)) { err = e2; return 1; }
-        if (h_out) std::memcpy(h_out, hm_hout, (size_t) n * HC * E * 4);
+        if (h_out) std::memcpy(h_out, hm_hout, (size_t) n * mh() * E * 4);
         if (tok) std::memcpy(tok, hm_pick, 4);
         if (prob) std::memcpy(prob, hm_pick + 1, 4);
         if (lg) std::memcpy(lg, hm_logit, (size_t) m.n_vocab * 4);
@@ -2340,7 +2342,7 @@ public:
         family = o.scratch != nullptr;            // (family mode: the core's scratch; its stream may be a null handle)
         E = m.n_embd; HC = m.hc; S = m.ssm_state; Hk = m.ssm_k_heads; Hv = m.ssm_v_heads; CD = m.nc ? S * Hv * (1 + m.gdp_updates) + m.gdp_vdim * Hv * m.gdp_updates : 2 * S * Hk + S * Hv;
         nh = m.n_head; nkv = m.n_head_kv; hd = m.head_dim; K_ple = m.ple_heads * m.ple_dim;
-        if (m.nc) { xp_on = hc_read = false; m.mtp.on = false; m.dfl.on = false; }   // (qwen4exp's own kernels and drafters)
+        if (m.nc) { xp_on = hc_read = false; m.dfl.on = false; m.mtp.draft_vocab = 0; }   // (qwen4exp's own kernels and drafter)
         if (m.nc ? !nc_shapes() : !check_shapes()) return false;
         // 16-bit n-gram taps: F32 copies (made below, once the stream exists)
         gdn_index.assign((size_t) m.n_layer, -1);
@@ -2407,6 +2409,7 @@ public:
         else { if (!r_alloc(&arena, need)) return fail("not enough VRAM for the engine's working memory"); own_arena = true; }
         layout((char *) arena);
         if (hcr_ctr) r_zero(hcr_ctr, 8 * kHcrApart * sizeof(unsigned), stream);
+        if (m.nc) { static const float one[4] = {1.0f, 1.0f, 1.0f, 1.0f}; r_copy(nc_one, one, sizeof one, H2D, stream); }
         r_zero(tctk, kTcTk * sizeof(int), stream);     // (the tensor-core tile tickets start at zero; kernels leave them so)
         if (!family) {
             if (!r_alloc_host((void **) &h_step, sizeof(Step)) || !r_alloc_host((void **) &h_embd, (size_t) WMAX * E * 4) ||
@@ -2641,6 +2644,7 @@ public:
         if (m.nc) {
             size_t fw = (size_t) m.n_ff_shexp;
             for (const Layer & L : m.layers) fw = std::max(fw, (size_t) L.nc.up_d.ne1);
+            TAKE(nc_one, float, 4);
             TAKE(ya, float, Wn * E); TAKE(yb, float, Wn * E); TAKE(h2, float, Wn * E); TAKE(h2q, A8g, Wn * E / 32); TAKE(lnq, A8g, Wn * E / 32);
             TAKE(ffu, float, Wn * fw); TAKE(ffq, A8g, Wn * fw / 32); TAKE(lat, float, Wn * m.latent); TAKE(latq, A8g, Wn * m.latent / 32);
             TAKE(moe, float, Wn * m.latent); TAKE(moeq, A8g, Wn * m.latent / 32); TAKE(iwt, float, Wn * m.qsa_heads);

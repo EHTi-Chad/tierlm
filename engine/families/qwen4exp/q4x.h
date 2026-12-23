@@ -96,6 +96,9 @@ struct MtpBlock {                   // Qwen4's MTP draft block (multi-token pred
     Mixer head;                     // its own last mixer (no inject)
     Mat embd;                       // the token embedding on the card, for chained guesses (mtp_chain); unset: no chain
     int draft_vocab = 0;            // > 0: chained guesses read a shortlist of the head's rows (capacity), see short_add
+    // NemoChonk's block (Model::nc): one stream, layer.nc its norms, indexer and latent experts, then this norm and the head
+    const float * head_norm = nullptr;
+    Mat own_head;                   // its own output head; unset: the model's
     bool draft_vocab_check = false; // (tests) also the full head's pick, counted against the shortlist's
     float embd_scale = 1.0f;
 };

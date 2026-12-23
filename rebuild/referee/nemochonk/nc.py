@@ -41,8 +41,8 @@ def run(name,n=400,temp=1,tag=''):
         elif 'text' in j: txt.append(str(j['text']))
         elif 'error' in j or j.get('type')=='error': print('ERROR',str(j)[:300])
     if not last: print(name,'no end'); return
-    c=(last.get('spec') or {}).get('checks') or last['n_gen']
-    print('%-7s %5d tok %6.1f tok/s  %.2f ms a check'%(name,last['n_gen'],last['gen_tps'],1000*last['gen_s']/c),flush=True)
+    sp=last.get('spec') or {}; c=sp.get('checks') or last['n_gen']
+    print('%-7s %5d tok %6.1f tok/s  %.2f ms a check'%(name,last['n_gen'],last['gen_tps'],1000*last['gen_s']/c)+('  %d of %d guesses kept (%.0f%%), %.2f tok a check'%(sp['accepted'],sp['drafted'],100*sp['accepted']/max(1,sp['drafted']),last['n_gen']/c) if sp else ''),flush=True)
     open(WORK+'/last-%s%s.txt'%(name,tag),'w',encoding='utf-8').write(''.join(txt))
 c=sys.argv[1] if len(sys.argv)>1 else ''
 if c=='start': start(sys.argv[2],**dict(x.split('=',1) for x in sys.argv[3:]))

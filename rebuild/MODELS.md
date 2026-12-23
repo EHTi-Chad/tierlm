@@ -17,7 +17,7 @@ The spill columns are ticked for NVIDIA results.
 |---|---|---|---|---|---|---|---|---|---|
 | Qwen4-35B-A3B (`qwen4exp`) | [x] | [x] | [x] a | [x] b | [x] a | [ ] | [x] i | [x] i | loading, memory, prompts of more than 256 new tokens (but not the RAM pool's), making a picture's words, and the cases in c |
 | Qwen3.8 Flash-Next (`qwen4exp`) | [x] d | [x] d | [x] a | [x] l | [x] a | [ ] | [x] l | [ ] l | the same |
-| NemoChonk (`nemochonk`) | [x] | [x] | [x] a | [x] e | [x] a | [ ] | [x] j | [x] j | loading, memory, prompts (but not the RAM pool's), its MTP block, and c |
+| NemoChonk (`nemochonk`) | [x] | [x] | [x] a | [x] e | [x] a | [ ] | [x] j | [x] j | loading, memory, prompts (but not the RAM pool's), and c |
 | Qwen3.5 / 3.6 / 3.8 dense (`qwen35`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything |
 | Qwen3.5 / 3.6 MoE (`qwen35moe`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything |
 | Qwen3-Next, Qwen3-Coder-Next (`qwen3next`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything |
@@ -45,7 +45,8 @@ The spill columns are ticked for NVIDIA results.
 | Images: `qwen3vl_merger` files, for Qwen3.5 / 3.6 / 3.8, Flash-Next and Qwen4 | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything (`src/vision.cpp`). Qwen4's new engine reads the words it makes (`5090-2026-12-22-long-chat`), with all experts on the card or the RAM pool |
 | Guessing: DFlash 2 drafter (Qwen4) | [x] | [x] | [x] a | [x] b | [x] a | [ ] | [x] k | [x] k | loading; its prompt part |
 | Guessing: MTP block, Qwen4 | [x] | [x] | [x] a | [ ] h | [x] a | [ ] | [ ] | [ ] | loading |
-| Guessing: MTP block, the Qwen3.5 types, SenseNova-Loop, NemoChonk | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
+| Guessing: MTP block, NemoChonk | [x] | [x] | [x] a | [x] n | [x] a | [ ] | [ ] n | [ ] n | loading; the block itself when its experts don't fit on the card |
+| Guessing: MTP block, the Qwen3.5 types, SenseNova-Loop | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
 
 The old engine refuses other image files (Gemma's, Nemotron's, Qwen2.5-VL's), Bonsai 2, Phi, GLM-4.5 / 4.6 and MiniMax, so they
 aren't in the scope.
@@ -82,6 +83,8 @@ the cards, the CPU's share of a model whose whole layers sit in RAM. A reader an
   text it can go wrong for a while, as the old engine did. SSD not ticked: Q4_K_M ran from VRAM, RAM and SSD once and scored worse than the old engine there. `rebuild/results/5090-2026-12-22-flash-next`.
 - **m** KV cache types on the new engine: `f16`, `q8_0`, `q5_0`, `q4_0`, `f32` for Qwen4 and NemoChonk (`5090-2026-12-22-kv`); NemoChonk's
   `q5_0` and `f32` not run. Flash-Next has them all, none run.
+- **n** With the Q8_0 draft file: right against an exact calculation, 26% faster on code at 64K, `5090-2026-12-23-nemochonk-mtp`. The model's experts in RAM: yes; the
+  block's own in RAM or on the SSD: falls back to ggml.
 
 RX 5000 cards: ROCm 10 as installed here has no library package for them (`scripts\install-rocm.bat` starts at the RX 6000).
 Our own code compiles for them; ggml's AMD part may not run there. It stops mattering when ggml is gone.

@@ -6,6 +6,7 @@
     float * ya = nullptr, * yb = nullptr, * h2 = nullptr, * ffu = nullptr, * lat = nullptr, * moe = nullptr, * iwt = nullptr;
     A8g * h2q = nullptr, * lnq = nullptr, * ffq = nullptr, * latq = nullptr, * moeq = nullptr;
     GdpCommitLayer * nc_tab = nullptr;
+    float * nc_one = nullptr;                       // ones: the MTP block's stream weights (it has one stream)
 
     void nc_norm(const NcNormJob * j, int nj, int width, float eps, bool ln, int W) {
         NcNormArgs a;
@@ -69,6 +70,16 @@
         return err.empty();
     }
 
+    // the window's keys, values and indexer keys into the layer's context memory
+    NcKvArgs nc_kv(const Layer & L) {
+        NcKvArgs kv;
+        std::memset(&kv, 0, sizeof kv);
+        kv.kk = kk; kv.vv = vv; kv.ik = ik; kv.hd = hd; kv.ID = m.qsa_dim; kv.w = L.nc.ikn; kv.b = L.nc.ikn_b; kv.eps = m.ln_eps;
+        kv.k_cache = (uint8_t *) L.k_cache; kv.v_cache = (uint8_t *) L.v_cache; kv.k_cell = (int64_t) L.k_row; kv.v_cell = (int64_t) L.v_row;
+        kv.pos = cur->pos; kv.n_dev = &cur->n; kv.kv_type = m.kv_type;
+        return kv;
+    }
+
     bool nc_mixer(int li, const Layer & L, int W, bool undo_mode) {
         const NcLayer & N = L.nc;
         if (L.kind == DELTANET) {
@@ -104,11 +115,7 @@
                        {L.idx_k, wseg(L.idx_k, WE_STORE, ik, ID)}, {N.iw, wseg(N.iw, WE_STORE, iwt, IH)}}, hq, E / 32, E, W, "attention in")) return false;
         if (!products({{L.idx_q, wseg(L.idx_q, WE_STORE, iq, IH * ID)}}, lnq, E / 32, E, W, "indexer query")) return false;
         pmark(P_ATT);
-        NcKvArgs kv;
-        std::memset(&kv, 0, sizeof kv);
-        kv.kk = kk; kv.vv = vv; kv.ik = ik; kv.hd = hd; kv.ID = ID; kv.w = N.ikn; kv.b = N.ikn_b; kv.eps = m.ln_eps;
-        kv.k_cache = (uint8_t *) L.k_cache; kv.v_cache = (uint8_t *) L.v_cache; kv.k_cell = (int64_t) L.k_row; kv.v_cell = (int64_t) L.v_row;
-        kv.pos = cur->pos; kv.n_dev = &cur->n; kv.kv_type = m.kv_type;
+        const NcKvArgs kv = nc_kv(L);
         go("k_nc_kv", k_nc_kv, dim3((unsigned) W), dim3(256), 0, kv);
         NcScoreArgs sa;
         std::memset(&sa, 0, sizeof sa);
@@ -164,7 +171,7 @@
 #undef X
             default: return fail(std::string("router weights of type ") + qtype_info(L.router.type).name);
         }
-        if (picks) copy(picks + (size_t) li * WMAX * NU, sel, (size_t) W * NU * 4, D2D);
+        if (picks && li < m.n_layer) copy(picks + (size_t) li * WMAX * NU, sel, (size_t) W * NU * 4, D2D);
         if (!products({{N.lat_down, wseg(N.lat_down, WE_STORE, lat, LW)}}, h2q, E / 32, E, W, "latent in")) return false;
         go("k_nc_act", k_nc_act, dim3((unsigned) ((W * LW / 32 + 3) / 4)), dim3(128), 0, (const float *) lat, LW, LW, latq, LW / 32, 0, 0.0f, (const int *) &cur->n);
         pmark(P_EXPERTS);
@@ -241,6 +248,48 @@
         return err.empty();
     }
 
+    // The MTP block over W columns (q4x_engine.cu, mtp_body): x = eh_proj [rms(embedding) enorm ; rms(h) hnorm], a sparse MQA, then
+    // the latent experts on x and the shared expert after the attention, a norm (which is also what the next guess reads) and the
+    // head. catchup: only the cache's rows (keys, values, indexer keys), which need nothing past the first norm.
+    bool nc_mtp_body(int W, float * pick, bool catchup) {
+        struct One { int & hc; int was; ~One() { hc = was; } } one{HC, HC};
+        HC = 1;                                         // (one stream: X is [c][E] here, its weights nc_one)
+        const MtpBlock & B = m.mtp;
+        const Layer & L = B.layer;
+        const NcLayer & N = L.nc;
+        MtpInP ip;
+        std::memset(&ip, 0, sizeof ip);
+        ip.e = m_e; ip.h = m_h; ip.enorm = B.enorm; ip.hnorm = B.hnorm; ip.enq = m_enq; ip.hnq = m_hnq; ip.E = E; ip.HC = 1; ip.eps = m.rms_eps; ip.st = cur;
+        go("k_mtp_in", k_mtp_in, dim3(2, W), dim3(256), 0, ip);
+        Mat left = B.eh_proj, right = B.eh_proj;        // eh_proj's two halves: the embedding's, the hidden state's
+        left.ne0 = right.ne0 = E;
+        right.data = (const uint8_t *) B.eh_proj.data + row_bytes(B.eh_proj.type, E);
+        if (!products({{left, wseg(left, WE_STORE, m_a, E)}}, m_enq, E / 32, E, W, "MTP input")) return false;
+        if (!products({{right, wseg(right, WE_STORE, X, E)}}, m_hnq, E / 32, E, W, "MTP input")) return false;
+        go("k_add_copies", k_add_copies, dim3((E + 255) / 256, W), dim3(256), 0, X, (const float *) m_a, E, 1, (const Step *) cur);
+        NcNormJob j[2];
+        j[0] = nc_read(nc_one, N.attn_norm, h, hq);
+        j[1] = nc_read(nc_one, N.exp_norm, h2, h2q);
+        nc_norm(j, catchup ? 1 : 2, E, m.rms_eps, false, W);
+        if (catchup) {
+            if (!products({{L.wk, wseg(L.wk, WE_STORE, kk, hd)}, {L.wv, wseg(L.wv, WE_STORE, vv, hd)}, {L.idx_k, wseg(L.idx_k, WE_STORE, ik, m.qsa_dim)}},
+                          hq, E / 32, E, W, "MTP context memory")) return false;
+            go("k_nc_kv", k_nc_kv, dim3((unsigned) W), dim3(256), 0, nc_kv(L));
+            return err.empty();
+        }
+        if (!nc_mixer(m.n_layer, L, W, false)) return false;
+        j[0] = nc_read(nc_one, N.ffn_norm, h, hq);
+        nc_write(ya, nullptr, nc_one, nc_one, nullptr, j, 1, W);
+        if (!nc_experts(m.n_layer, L, W)) return false;
+        j[0] = nc_read(nc_one, B.head_norm, h, hq);
+        nc_write(ya, yb, nc_one, nc_one, nullptr, j, 1, W);
+        copy(m_hout, h, (size_t) W * E * 4, D2D);
+        const Mat & hd_ = B.own_head.data ? B.own_head : m.head;
+        if (!products({{hd_, wseg(hd_, WE_STORE, m_logits, vstride, 1.0f, 0, m.n_vocab)}}, hq, E / 32, E, W, "MTP head")) return false;
+        go("k_pick_last", k_pick_last, dim3(1), dim3(1024), 0, (const float *) m_logits, vstride, m.n_vocab, (int32_t *) pick, pick + 1, (const Step *) cur);
+        return err.empty();
+    }
+
     // every GDP layer's row of the commit table (built once the arena and the states are known)
     bool nc_commit_table() {
         std::vector<GdpCommitLayer> tab;
@@ -304,6 +353,21 @@
             if (L.up_s.ne1 % 256 || L.up_s.ne1 > m.n_ff_shexp) return bad("a shared expert of an unexpected width");
             if (!nc_type_ok(L.up.type) || !nc_type_ok(L.down.type)) return bad(std::string("expert weights of type ") + qtype_info(L.up.type).name + " / " + qtype_info(L.down.type).name + " aren't read by the engine");
             if (L.slot_of) for (int e = 0; e < m.n_expert; ++e) if (L.slot_of[e] >= (int) std::max<int64_t>(L.down.ne2, 0)) return bad("a VRAM slot past the slot array");
+        }
+        if (m.mtp.on) {                                 // the draft block: one attention layer with latent experts, all on the card
+            const MtpBlock & B = m.mtp;
+            const Layer & L = B.layer;
+            const NcLayer & N = L.nc;
+            if (L.kind != ATTENTION || N.ffn != 'E' || L.slot_of || !B.enorm || !B.hnorm || !B.head_norm) return bad("an unexpected draft block");
+            if (!ok(B.eh_proj, 2 * E, E, "MTP eh_proj") || !ok(L.wq, E, nh * hd, "MTP attn_q") || !ok(L.wk, E, hd, "MTP attn_k") || !ok(L.wv, E, hd, "MTP attn_v") ||
+                !ok(L.wo, nh * hd, E, "MTP attn_output") || !ok(L.idx_q, E, (int64_t) m.qsa_heads * m.qsa_dim, "MTP indexer q") || !ok(L.idx_k, E, m.qsa_dim, "MTP indexer k") ||
+                !ok(N.iw, E, m.qsa_heads, "MTP indexer weights") || !ok(L.router, E, m.n_expert, "MTP router") || !ok(N.lat_down, E, m.latent, "MTP latent down") ||
+                !ok(N.lat_up, m.latent, E, "MTP latent up") || !ok(L.up_s, E, L.up_s.ne1, "MTP shared up") || !ok(L.down_s, L.up_s.ne1, E, "MTP shared down")) return false;
+            if (!N.attn_norm || !N.ffn_norm || !N.exp_norm || !N.routed_norm || !N.iqn || !N.iqn_b || !N.ikn || !N.ikn_b || !L.k_cache || !L.v_cache) return bad("a tensor of the draft block is missing");
+            if ((int64_t) L.k_row < kv_row_bytes(m.kv_type, hd + m.qsa_dim) || (int64_t) L.v_row < kv_row_bytes(m.kv_type, hd)) return bad("the draft block's context memory rows");
+            if (L.up_s.ne1 % 256 || L.up_s.ne1 > m.n_ff_shexp || L.up.ne1 != m.n_ff_exp || L.down.ne2 < m.n_expert) return bad("the draft block's experts");
+            if (!nc_type_ok(L.up.type) || !nc_type_ok(L.down.type)) return bad("the draft block's expert weights are of a type the engine doesn't read");
+            if (B.own_head.data && !ok(B.own_head, E, m.n_vocab, "MTP head")) return false;
         }
         return ok(m.head, E, m.n_vocab, "output head");
     }

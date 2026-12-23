@@ -69,6 +69,21 @@ int print_logits(const std::vector<std::vector<float>>& rows, const char* what) 
 }
 }
 
+// one line: the position and the K likeliest next tokens with their log-probabilities, "t id:lp id:lp ..."
+static void print_top(const std::vector<float>& l, size_t t, int K) {
+    float mx = l[0];
+    for (float v : l) mx = std::max(mx, v);
+    double se = 0;
+    for (float v : l) se += std::exp((double)v - mx);
+    const double lse = mx + std::log(se);
+    std::vector<int> ord(l.size());
+    for (size_t i = 0; i < ord.size(); ++i) ord[i] = (int)i;
+    std::partial_sort(ord.begin(), ord.begin() + K, ord.end(), [&](int a, int b) { return l[a] > l[b]; });
+    std::printf("%zu", t);
+    for (int k = 0; k < K; ++k) std::printf(" %d:%.6f", ord[k], l[ord[k]] - lse);
+    std::printf("\n");
+}
+
 int main(int argc, char** argv) {
     const auto t_start = clk::now();
     if (argc < 3) { std::fprintf(stderr, "usage: %s model.gguf [--step] id [id ...]\n", argv[0]); return 1; }
@@ -389,15 +404,35 @@ int main(int argc, char** argv) {
         } else if (mtp || mtp_step) {
             const int n = (int)ids.size(), E = m->hparams().hidden_width();
             std::vector<float> hid;
-            for (int off = 0, k = 0; off < n; off += k) {
+            const char* ld = std::getenv("TIERLM_LOAD_HIDDEN");         // (the block's input from TIERLM_SAVE_HIDDEN's file: the same in every run)
+            for (int off = ld ? n : 0, k = 0; off < n; off += k) {
                 k = std::min(m->batch_at(off), n - off);
                 auto r = m->eval_ex(ids.data() + off, k, nt, 1, true, 1);
                 hid.insert(hid.end(), r.hidden.begin(), r.hidden.end());
             }
             std::vector<float> hprev((size_t)n * E, 0.0f);            // h_{t-1}; zeros at position 0
-            std::copy(hid.begin(), hid.end() - E, hprev.begin() + E);
+            if (ld) {
+                FILE* f = std::fopen(ld, "rb");
+                const size_t got = f ? std::fread(hprev.data(), 4, hprev.size(), f) : 0;
+                if (f) std::fclose(f);
+                if (got != hprev.size()) throw std::runtime_error("TIERLM_LOAD_HIDDEN: not this many tokens' rows");
+            } else std::copy(hid.begin(), hid.end() - E, hprev.begin() + E);
+            if (const char* sv = std::getenv("TIERLM_SAVE_HIDDEN")) {      // the block's input (n rows of E floats), to check it by other means
+                if (FILE* f = std::fopen(sv, "wb")) { std::fwrite(hprev.data(), 4, hprev.size(), f); std::fclose(f); }
+            }
             if (mtp) lg = m->mtp_eval(ids.data(), hprev.data(), n, 0, nt);
-            else for (int t = 0; t < n; ++t) lg = m->mtp_eval(ids.data() + t, hprev.data() + (size_t)t * E, 1, t, nt);
+            else {
+                // TIERLM_STEP_TOP=K, as with --step: the block's K likeliest next tokens after each token
+                const int K = std::getenv("TIERLM_STEP_TOP") ? std::max(1, std::atoi(std::getenv("TIERLM_STEP_TOP"))) : 0;
+                // TIERLM_MTP_FILL=N: the first N tokens go in as a prompt does (only the block's context memory made)
+                const int fill = std::getenv("TIERLM_MTP_FILL") ? std::min(n - 1, std::max(0, std::atoi(std::getenv("TIERLM_MTP_FILL")))) : 0;
+                if (fill) m->mtp_eval(ids.data(), hprev.data(), fill, 0, nt, nullptr, Model::MtpOut::Nothing);
+                for (int t = fill; t < n; ++t) {
+                    lg = m->mtp_eval(ids.data() + t, hprev.data() + (size_t)t * E, 1, t, nt);
+                    if (K) print_top(lg, (size_t)t, K);
+                }
+                if (K) return 0;
+            }
         } else if (rollback) {
             const size_t np = ids.size() - nb - 1;
             m->eval(std::vector<int32_t>(ids.begin(), ids.begin() + np), nt);
@@ -454,17 +489,7 @@ int main(int argc, char** argv) {
                 if (part && t && t % part == 0) m->reset();
                 if (mark) std::fprintf(stderr, "step-pos %zu\n", t);
                 const std::vector<float> l = m->eval({ids[t]}, nt);
-                float mx = l[0];
-                for (float v : l) mx = std::max(mx, v);
-                double se = 0;
-                for (float v : l) se += std::exp((double)v - mx);
-                const double lse = mx + std::log(se);
-                std::vector<int> ord(l.size());
-                for (size_t i = 0; i < ord.size(); ++i) ord[i] = (int)i;
-                std::partial_sort(ord.begin(), ord.begin() + K, ord.end(), [&](int a, int b) { return l[a] > l[b]; });
-                std::printf("%zu", t);
-                for (int k = 0; k < K; ++k) std::printf(" %d:%.6f", ord[k], l[ord[k]] - lse);
-                std::printf("\n");
+                print_top(l, t, K);
                 // TIERLM_SAVE_AT=p1,p2,... TIERLM_SAVE_DIR=folder: the conversation's whole memory (Model::save) after those
                 // positions, parts one after another, their sizes in p<P>.txt (to compare two engines' memories)
                 static const std::string at = std::string(",") + (std::getenv("TIERLM_SAVE_AT") ? std::getenv("TIERLM_SAVE_AT") : "") + ",";
