@@ -52,7 +52,7 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 | Animated voxel castle | 22,126 | 297.9 | 2.6 | 8.7 |
 | **Average of the six** | | **410** | | |
 | Essay (not part of the floor) | 2,253 | 220.9 | 1.3 | 5.9 |
-| Dec 22 evening, `61e0f985`: a short reply after a 68,689-token prompt (not part of the floor); 1,228 new tokens read at 389 tok/s | 483 | 234.2 | 2.0 | 8.5 (worked out) |
+| Dec 22 evening, `61e0f985`, two short replies in long chats (not part of the floor): after 68,689 tokens, 2 guesses, cost rule off, 1,228 new tokens read at 389 tok/s / after 35,087 tokens, 4 guesses, cost rule on, 1,108 read at 694 | 483 / 381 | 234.2 / 282.3 | 2.0 / 2.6 | 8.5 / 9.2 (worked out) |
 
 **Claude's measurements, Dec 22, not confirmed by Chad** (API, nothing drawn, so his chat page reads lower)
 
