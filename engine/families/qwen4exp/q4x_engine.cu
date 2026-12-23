@@ -30,9 +30,11 @@
 #include "../../kernels/gemm_fp4.cuh"
 #include "../../kernels/prefill_attn.cuh"
 #include "../nemochonk/nc_kernels.cuh"
+#include "../nemochonk/nc_prefill.cuh"
 #include "../gptoss/gpo_kernels.cuh"
 #include "../gemma4/g4_kernels.cuh"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -263,6 +265,7 @@ public:
         float * sc_dev = nullptr;                          // [4][cap], or null: a file without scales, or no slots
         int32_t * exp_of = nullptr;                        // gpt-oss: the expert in each slot [cap] on the card (its biases go by expert)
         std::vector<int32_t> exp_host;
+        std::vector<int32_t> so_host;                      // slot_of as the host last gave it (the prompt's plan)
     };
     void ram_experts(Ramx & rx, const int32_t * so) {      // (as ram_scales: copied on the engine's stream; the caller syncs)
         if (!rx.exp_of) return;
@@ -2075,8 +2078,9 @@ public:
         return !a.empty() ? a : pf_refuse(k, pos0 + c0, n_logits);
     }
     int prefill_max() const override { return pf_max > 0 ? pf_max : pf_cap(); }
-    int pf_cap() const { const char * e = std::getenv("TIERLM_Q4X_PREFILL_MAX"); const int v = e ? std::atoi(e) : 512; return v < 48 ? 48 : v > 4096 ? 4096 : v / 16 * 16; }
+    int pf_cap() const { const char * e = std::getenv("TIERLM_Q4X_PREFILL_MAX"); const int v = e ? std::atoi(e) : m.nc ? 2048 : 512; return v < 48 ? 48 : v > 4096 ? 4096 : v / 16 * 16; }
     bool pf_alloc() {
+        if (m.nc) return nc_pf_alloc();
         if (pf_mem) return true;
         const int N = pf_cap(), NU = m.n_expert_used, F = m.n_ff_exp, F2 = m.n_ff_shexp, D = m.qsa_dim > 0 ? m.qsa_dim : 32;
         const int ps = CD + S * Hv, QD = m.qsa_heads * m.qsa_dim > 0 ? m.qsa_heads * m.qsa_dim : 32, NQ = m.n_qsa > 0 ? m.n_qsa * m.qsa_dim : 1;
@@ -2131,6 +2135,8 @@ public:
     bool pf_q8 = false;
     bool pf_fp4 = false;                                // TIERLM_Q4X_PREFILL_FP4=0: NVFP4 experts by gemm.cuh's kernel (gemm_fp4.cuh; NVIDIA sm_90+)
     bool pf_att_r = false;                              // TIERLM_Q4X_PREFILL_ATT=0: attention by threads (k_pf_attn), 1: attn_t.cuh's, else attn_r.cuh's (NVIDIA sm_80+)
+    struct PfGrp { const uint8_t * w; int t0, nt, ord; };   // a run of the experts plan's tiles and the matrices they index (nc_prefill.inc)
+    const PfGrp * pf_grp = nullptr;                     // what a grouped product takes; null: the whole plan
     bool pf_by_id = false;
     int32_t * ptok = nullptr;                           // the prompt's tokens on the card
     A8g * pleqp = nullptr;                              // the n-gram rows of every column
@@ -2165,6 +2171,7 @@ public:
         p.M = rows >= 0 ? rows : (int) w.ne1; p.K = K; p.x = x; p.x_stride = xs; p.in_idx = in_idx; p.y = y; p.y_stride = ys; p.scale = 1.0f;
         p.exp_scale = exp_scale; p.N = N;
         if (grouped) { p.t_exp = mte; p.t_p0 = mtp0; p.t_n = mtn; p.ntiles = mnt; }
+        if (grouped && pf_grp) { p.w = pf_grp->w; p.t_exp += pf_grp->t0; p.t_p0 += pf_grp->t0; p.t_n += pf_grp->t0; p.ntiles += pf_grp->ord; }
 #if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
         if (pf_q8 && w.type == T_Q8_0 && !grouped && gemm_q8_ok(p, parts)) {
             go("k_gemm_q8", k_gemm_q8, dim3((unsigned) ((N + kGq8B - 1) / kGq8B), (unsigned) ((p.M + kGq8B - 1) / kGq8B), (unsigned) parts), dim3(kGq8Threads), gemm_q8_smem(), p, part_stride);
@@ -2178,7 +2185,7 @@ public:
                                                        (int) ((uintptr_t) w.data % 16), pf_q8 ? "on" : "off");
         }
         if (bn == 0) bn = gemm_pick_bn(N, false) == 32 ? 32 : 64;
-        const int nct = grouped ? pf_tiles : (N + bn - 1) / bn;
+        const int nct = grouped && pf_grp ? pf_grp->nt : grouped ? pf_tiles : (N + bn - 1) / bn;
         const dim3 g((unsigned) nct, (unsigned) ((p.M + kGemmBM - 1) / kGemmBM));
         switch (w.type) {
 #define X(T) case T: if (pf_tc()) { if (bn == 32) go("k_gemm<" #T ",32,tc>", k_gemm<T, 32, true>, g, dim3(gemm_threads(32)), gemm_smem_bytes(T), p); \
@@ -2250,6 +2257,7 @@ public:
     // why a prompt can't be read at once here (empty: it can)
     std::string pf_refuse(int n, int pos0, int n_logits) const {
         if (family) return "family mode";
+        if (m.nc) return nc_pf_refuse(n, pos0, n_logits);
         if (m.plain) return "Qwen3.5's layers";
         if (!ramx.empty()) return "experts in RAM";
         if (rope_n) return "positions after a picture";
@@ -2263,10 +2271,9 @@ public:
         }
         return "";
     }
-    bool record_prefill(int n, int pos0, bool want_hid, int n_logits) {
-        const int NU = m.n_expert_used, F = m.n_ff_exp, F2 = m.n_ff_shexp, NE = m.n_expert, nch = (n + 15) / 16;
-        pf_save();
-        pf_owed = nullptr;
+    // a prompt's inputs, and the streams' first values
+    void pf_inputs(int n, int pos0) {
+        const int nch = (n + 15) / 16;
         // inputs: the embedding rows and n-gram rows, the positions, a Step per 16 columns
         for (int k = 0; k < nch; ++k) {
             Step & s = h_pfst[k];
@@ -2292,6 +2299,14 @@ public:
             }
             go("k_embed", k_embed, dim3((E + 255) / 256, 16), dim3(256), 0, ep);
         }
+        pf_base();
+    }
+#include "../nemochonk/nc_prefill.inc"
+    bool record_prefill(int n, int pos0, bool want_hid, int n_logits) {
+        const int NU = m.n_expert_used, F = m.n_ff_exp, F2 = m.n_ff_shexp, NE = m.n_expert, nch = (n + 15) / 16;
+        pf_save();
+        pf_owed = nullptr;
+        pf_inputs(n, pos0);
         const int ntap = (int) o.tap_layers.size();
         pf_mark("embedding");
         for (int li = 0; li < m.n_layer; ++li) {
@@ -2575,7 +2590,7 @@ public:
         wait_commit();
         pf_ms.clear();
         pf_mark(nullptr);
-        if (!record_prefill(n, pos0, out_hid != nullptr, n_logits)) { pf_base(); return 1; }
+        if (!(m.nc ? nc_record_prefill(n, pos0, n_logits) : record_prefill(n, pos0, out_hid != nullptr, n_logits))) { pf_base(); return 1; }
         std::string e2;
         if (!sync_step(e2)) { err = e2; return 1; }
         if (pf_prof) {
@@ -2587,7 +2602,7 @@ public:
         }
         if (out_logits) std::memcpy(out_logits, h_logits, (size_t) n_logits * vstride * 4);
         if (out_idx && m.n_qsa > 0) r_copy(out_idx, idxp, (size_t) n * m.n_qsa * m.qsa_dim * 4, D2H, stream);
-        if (out_hid) r_copy(out_hid, Xp, (size_t) n * HC * E * 4, D2H, stream);
+        if (out_hid) r_copy(out_hid, m.nc ? hp : Xp, (size_t) n * hid_w() * 4, D2H, stream);
         if (out_taps && !o.tap_layers.empty()) r_copy(out_taps, tapsp, (size_t) n * o.tap_layers.size() * E * 4, D2H, stream);
         if (!sync_step(e2)) { err = e2; return 1; }
         return 0;
@@ -2777,7 +2792,7 @@ public:
 #if !defined(TLM_HOST_EMU)
         if (prof_every) { prof_ev.resize(kProfEv); for (auto & e : prof_ev) cudaEventCreate(&e); }   // (made here, not during a capture)
 #endif
-        if (m.nc) { if (n_gdn > 0 && !nc_commit_table()) return false; }
+        if (m.nc) { if ((n_gdn > 0 && !nc_commit_table()) || (o.prompts && !nc_pf_alloc())) return false; }
         else if (!family && n_gdn > 0 && !(std::getenv("TIERLM_Q4X_COMMIT_ALL") && std::getenv("TIERLM_Q4X_COMMIT_ALL")[0] == '0')) {   // (the null read compute-sanitizer caught was r_alloc's zeroing racing the table's upload, fixed in 3b980be; on again after a clean 5090 run, 0.2 ms saved per check; 0: per-layer launches)
             std::vector<GdnCommitLayer> tab;
             for (int li = 0; li < m.n_layer; ++li) {
@@ -2822,6 +2837,7 @@ public:
             void * so = nullptr, * st = nullptr;
             if (!r_alloc(&so, (size_t) NE * 4) || !r_alloc(&st, MBX_ST_INTS * 4)) return fail("not enough VRAM for the RAM experts' state");
             rx.slot_of = (int32_t *) so; rx.st = (int *) st;
+            rx.so_host.assign(L.slot_of, L.slot_of + NE);
             r_copy(rx.slot_of, L.slot_of, (size_t) NE * 4, H2D, stream);
             rx.cap = dense ? 0 : (int) L.down.ne2;
             const float ** const sc[4] = {&L.sc_gu, &L.sc_gate, &L.sc_up, &L.sc_down};
@@ -2879,6 +2895,7 @@ public:
         for (int e = 0; e < m.n_expert; ++e)
             if (so[e] >= ramx[(size_t) i].cap) { err = "set_slot_of: a VRAM slot past the slot array"; return 1; }
         r_copy(ramx[(size_t) i].slot_of, so, (size_t) m.n_expert * 4, H2D, stream);
+        ramx[(size_t) i].so_host.assign(so, so + m.n_expert);
         ram_scales(ramx[(size_t) i], so);
         ram_experts(ramx[(size_t) i], so);
         std::string e2;
@@ -3214,6 +3231,7 @@ public:
         if (cmt_pending && side) cudaStreamSynchronize(side);
         for (auto & g : cmt_graphs) if (g) cudaGraphExecDestroy(g);
         for (auto & e : prof_ev) if (e) cudaEventDestroy(e);
+        nc_pf_free();
         if (ev_fork) cudaEventDestroy(ev_fork);
         if (ev_join) cudaEventDestroy(ev_join);
         if (side) cudaStreamDestroy(side);

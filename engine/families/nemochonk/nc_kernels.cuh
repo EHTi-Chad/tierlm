@@ -12,6 +12,9 @@
 namespace tlm {
 namespace q4x {
 
+// the columns a launch works on: the window's, or (n_dev null: a whole prompt, nc_prefill.inc) every one of the grid
+static __device__ __forceinline__ int nc_cols(const int * n_dev) { return n_dev ? win_n(n_dev) : 0x7fffffff; }
+
 // relu(c tanh(x / c))^2: every feed-forward part's activation
 static __device__ __forceinline__ float nc_act(float x, float c) {
     if (x <= 0.0f) return 0.0f;
@@ -62,7 +65,7 @@ __global__ void __launch_bounds__(256) k_nc_norm(const NcNormArgs p) {
     TLM_SHARED float scratch[32];
     tlm_pdl_wait();
     tlm_pdl_trigger();
-    const int n = win_n(p.n_dev), c = (int) blockIdx.y, tid = (int) threadIdx.x, per = p.E / 256;
+    const int n = nc_cols(p.n_dev), c = (int) blockIdx.y, tid = (int) threadIdx.x, per = p.E / 256;
     if (c >= n) return;
     const NcNormJob & J = p.j[blockIdx.x];
     const float * x = J.x + (int64_t) c * J.xs;
@@ -97,7 +100,7 @@ __global__ void __launch_bounds__(256) k_nc_turn(const NcWriteArgs p) {
     TLM_SHARED float scratch[32];
     tlm_pdl_wait();
     tlm_pdl_trigger();
-    const int n = win_n(p.n_dev), c = (int) blockIdx.x, tid = (int) threadIdx.x, per = p.E / 256;
+    const int n = nc_cols(p.n_dev), c = (int) blockIdx.x, tid = (int) threadIdx.x, per = p.E / 256;
     if (c >= n) return;
     float * X = p.X + (size_t) c * NS * p.E;
     float xv[NS][kNcNormPer], y[kNcNormPer];
@@ -311,7 +314,7 @@ struct NcKvArgs {
 __global__ void __launch_bounds__(256) k_nc_kv(const NcKvArgs p) {
     TLM_SHARED float scratch[32];
     tlm_pdl_wait();
-    const int n = win_n(p.n_dev), c = (int) blockIdx.x, t = (int) threadIdx.x;
+    const int n = nc_cols(p.n_dev), c = (int) blockIdx.x, t = (int) threadIdx.x;
     if (c >= n) return;
     uint8_t * kr = p.k_cache + (int64_t) p.pos[c] * p.k_cell, * vr = p.v_cache + (int64_t) p.pos[c] * p.v_cell;
     if (t < p.hd) {

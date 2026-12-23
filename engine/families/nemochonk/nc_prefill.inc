@@ -1,0 +1,435 @@
+    // NemoChonk's prompt reader (included inside q4x_engine.cu's class Impl, after Qwen4's): n columns, up to pf_max, layer by layer. The layers are
+    // nc_recipe.inc's. Two things are done in another order, with the same results:
+    //   - a layer's router reads the streams as they were at the layer's start, so the picks are made before the mixer. The host then knows which
+    //     experts the piece needs, and their copies from RAM start while the card is busy with the mixer.
+    //   - experts in RAM go to the card a batch at a time, only the picked ones, into a few small buffers taken in turn on a second queue. No room is
+    //     kept for a whole layer's experts, and the experts in VRAM stay where they are.
+    // Attention: all columns at once while they see at most `top` positions; past that the decode kernels (indexer, top-k, sparse attention), 16
+    // columns at a time.
+    static constexpr int kNcPfRing = 3;
+    struct PfBatch { int t0, nt, p0, np; std::vector<std::pair<int, int>> ex; };    // tiles, packed pairs; ex: (expert, place in the buffer), empty: VRAM's
+    int ncp_pairs = 0, ncp_room = 0, ncp_turn = 0;                  // most pairs and experts a batch, the ring's next buffer
+    size_t ncp_ues = 0, ncp_des = 0;                                // bytes an expert's up and down
+    uint8_t * ncp_ring = nullptr;                                   // [kNcPfRing][ncp_room (ues + des)]
+    float * h2p = nullptr, * iwp = nullptr, * latp = nullptr, * moep = nullptr, * ybp = nullptr, * ffp = nullptr;
+    A8g * h2qp = nullptr, * lnqp = nullptr, * latqp = nullptr, * moeqp = nullptr, * ffqp = nullptr;
+    int * h_nsel = nullptr, * h_nplan = nullptr;                    // pinned: the picks; [pos P][inv P][t_exp][t_p0][t_n][ntiles]
+    int ncp_tiles = 0, ncp_ords = 0;
+    std::vector<int32_t> ncp_picks;                                 // [layer][n][topk] of the last piece
+    const int32_t * prefill_picks() const override { return ncp_picks.empty() ? nullptr : ncp_picks.data(); }
+#if !defined(TLM_HOST_EMU)
+    cudaStream_t ncp_copy = nullptr;
+    cudaEvent_t ncp_in[kNcPfRing] = {}, ncp_done[kNcPfRing] = {};
+#endif
+    std::string nc_pf_refuse(int n, int pos0, int n_logits) const {
+        (void) pos0;
+        if (rope_n) return "positions after a picture";
+        if (n_logits > 16 || n_logits > n - (n - 1) / 16 * 16) return "logits of more tokens than the last 16 wanted";
+        if (nh > 64 || 64 % nh) return "query heads that don't divide 64";
+        if (E % 256 || E % 128 || m.latent % 128) return "unexpected widths";
+        for (size_t li = 0; li < m.layers.size(); ++li) {
+            const Layer & L = m.layers[li];
+            if (L.nc.ffn != 'E') continue;
+            if (iq_type(L.up.type) || iq_type(L.down.type)) return "IQ1 to IQ3 or Q2_0 experts";
+            if (ramx_of.size() > li && ramx_of[li] >= 0) {
+                if (!o.ram_expert) return "experts in RAM the engine can't copy itself";
+                if (L.sc_up || L.sc_down) return "experts in RAM with scales";
+            }
+        }
+        return "";
+    }
+    bool nc_pf_alloc() {
+        if (pf_mem) return true;
+        const int N = pf_cap(), NU = m.n_expert_used, F = m.n_ff_exp, LW = m.latent, ps = nc_ps(), QD = m.qsa_heads * m.qsa_dim;
+        int fw = m.n_ff_shexp;                                      // the widest dense part or shared expert
+        for (const Layer & L : m.layers) {
+            if (L.nc.ffn == '-') fw = std::max(fw, (int) L.nc.up_d.ne1);
+            if (L.nc.ffn == 'E') { ncp_ues = std::max(ncp_ues, (size_t) L.up.nb1 * (size_t) L.up.ne1); ncp_des = std::max(ncp_des, (size_t) L.down.nb1 * (size_t) L.down.ne1); }
+        }
+        ncp_ues = (ncp_ues + 255) & ~(size_t) 255; ncp_des = (ncp_des + 255) & ~(size_t) 255;
+        const int P = N * NU;
+        ncp_pairs = std::max(N, 8192);
+        ncp_tiles = P / 32 + 2 * m.n_expert + 16; ncp_ords = m.n_expert + P / ncp_pairs + 4;
+        // TIERLM_Q4X_PREFILL_RING=MB: the buffers' size together (default 384)
+        const char * re = std::getenv("TIERLM_Q4X_PREFILL_RING");
+        const size_t ring = ramx.empty() ? 0 : (size_t) std::max(16, re ? std::atoi(re) : 384) << 20;
+        ncp_room = ramx.empty() ? 0 : std::max(1, (int) (ring / kNcPfRing / (ncp_ues + ncp_des)));
+        size_t off = 0;
+        std::vector<std::pair<void **, size_t>> list;
+#define PT(ptr, T, n) list.push_back({(void **) &ptr, (size_t) (n) * sizeof(T)})
+        PT(Xp, float, (size_t) N * HC * E); PT(hp, float, (size_t) N * E); PT(hqp, A8g, (size_t) N * E / 32); PT(h2p, float, (size_t) N * E); PT(h2qp, A8g, (size_t) N * E / 32);
+        PT(embp, float, (size_t) N * E); PT(yp, float, (size_t) N * E); PT(ybp, float, (size_t) N * E); PT(projp, float, (size_t) N * ps); PT(cvp, float, (size_t) N * CD);
+        PT(op, float, (size_t) N * m.gdp_vdim * Hv); PT(oqp, A8g, (size_t) N * std::max(m.gdp_vdim * Hv, nh * hd) / 32);
+        PT(qgp, float, (size_t) N * nh * hd); PT(kkp, float, (size_t) N * hd); PT(vvp, float, (size_t) N * hd); PT(iqp, float, (size_t) N * QD); PT(ikp, float, (size_t) N * m.qsa_dim);
+        PT(iwp, float, (size_t) N * m.qsa_heads); PT(lnqp, A8g, (size_t) N * E / 32); PT(ffp, float, (size_t) N * fw); PT(ffqp, A8g, (size_t) N * fw / 32);
+        PT(latp, float, (size_t) N * LW); PT(latqp, A8g, (size_t) N * LW / 32); PT(moep, float, (size_t) N * LW); PT(moeqp, A8g, (size_t) N * LW / 32);
+        PT(selp, int, P); PT(wselp, float, P); PT(posp, int, N); PT(ptok, int32_t, N); PT(pfst, Step, N / 16 + 1);
+        PT(mpos, int, P); PT(minv, int, P); PT(mte, int, ncp_tiles); PT(mtp0, int, ncp_tiles); PT(mtn, int, ncp_tiles); PT(mnt, int, ncp_ords);
+        PT(gup, float, (size_t) ncp_pairs * F); PT(actp, A8g, (size_t) ncp_pairs * F / 32); PT(ydp, float, (size_t) P * LW);
+        PT(rlogp, float, (size_t) N * (m.n_expert + 1));
+        if (ncp_room > 0) list.push_back({(void **) &ncp_ring, (size_t) kNcPfRing * ncp_room * (ncp_ues + ncp_des)});
+#undef PT
+        for (auto & e : list) off += (e.second + 255) & ~(size_t) 255;
+        if (!r_alloc(&pf_mem, off)) return fail("not enough VRAM for reading prompts at once (TIERLM_Q4X_PREFILL_MAX smaller?)");
+        off = 0;
+        for (auto & e : list) { *e.first = (char *) pf_mem + off; off += (e.second + 255) & ~(size_t) 255; }
+        if (!r_alloc_host((void **) &h_pfst, sizeof(Step) * (N / 16 + 1)) || !r_alloc_host((void **) &h_pos, (size_t) N * 4) || !r_alloc_host((void **) &h_pf, (size_t) N * E * 4) ||
+            !r_alloc_host((void **) &h_nsel, (size_t) P * 4) || !r_alloc_host((void **) &h_nplan, ((size_t) 2 * P + 3 * ncp_tiles + ncp_ords) * 4)) return fail("couldn't pin host memory for prompts");
+#if !defined(TLM_HOST_EMU)
+        if (ncp_room > 0) {
+            if (cudaStreamCreateWithFlags(&ncp_copy, cudaStreamNonBlocking) != cudaSuccess) return fail("couldn't make a GPU stream");
+            for (int i = 0; i < kNcPfRing; ++i)
+                if (cudaEventCreateWithFlags(&ncp_in[i], cudaEventDisableTiming) != cudaSuccess || cudaEventCreateWithFlags(&ncp_done[i], cudaEventDisableTiming) != cudaSuccess) return fail("couldn't make a GPU event");
+        }
+#endif
+        std::fprintf(stderr, "engine: long prompts: read by the new engine, %d tokens at once, %.2f GB of working memory%s\n", N, off / 1e9, ncp_room > 0 ? " (experts in RAM copied over as picked)" : "");
+        pf_max = N;
+        return true;
+    }
+    void nc_pf_free() {
+#if !defined(TLM_HOST_EMU)
+        for (int i = 0; i < kNcPfRing; ++i) { if (ncp_in[i]) cudaEventDestroy(ncp_in[i]); if (ncp_done[i]) cudaEventDestroy(ncp_done[i]); ncp_in[i] = ncp_done[i] = nullptr; }
+        if (ncp_copy) cudaStreamDestroy(ncp_copy);
+        ncp_copy = nullptr;
+#endif
+        for (int ** p : {&h_nsel, &h_nplan}) { if (*p) r_free_host(*p); *p = nullptr; }
+    }
+
+    // ---- launches over all n columns ----
+    static NcNormJob nc_pf_job(NcNormJob j, float * out, A8g * q, const float * x) { j.x = x; if (j.out) j.out = out; j.q = q; return j; }
+    int nc_pf_reads(int li, NcNormJob * j) {                        // nc_reads on the prompt's columns
+        const int k = nc_reads(li, j);
+        j[0] = nc_pf_job(j[0], hp, hqp, Xp);
+        if (k > 1) j[1] = nc_pf_job(j[1], h2p, h2qp, Xp);
+        return k;
+    }
+    void nc_pf_norm(const NcNormJob * j, int nj, int width, float eps, bool ln, int n) {
+        NcNormArgs a;
+        std::memset(&a, 0, sizeof a);
+        for (int i = 0; i < nj; ++i) a.j[i] = j[i];
+        a.E = width; a.ln = ln ? 1 : 0; a.eps = eps;
+        const dim3 g((unsigned) nj, (unsigned) n);
+        switch (j[0].ns) {
+#define X(NS) case NS: go("k_nc_norm<" #NS ">", k_nc_norm<NS>, g, dim3(256), 0, a); break;
+            X(1) X(2) X(3) X(4)
+#undef X
+            default: fail("NemoChonk: more streams than the kernels take");
+        }
+    }
+    void nc_pf_write(const float * a, const float * b, const float * w, const float * mix, const NcNormJob * j, int nj, int n) {
+        NcWriteArgs p;
+        std::memset(&p, 0, sizeof p);
+        p.X = Xp; p.E = E; p.ya = a; p.yb = b; p.ys = E; p.w = w; p.m = mix; p.nj = nj; p.eps = m.rms_eps;
+        for (int i = 0; i < nj; ++i) p.j[i] = j[i];
+        switch (HC) {
+#define X(NS) case NS: go("k_nc_turn<" #NS ">", k_nc_turn<NS>, dim3((unsigned) n), dim3(256), 0, p); break;
+            X(1) X(2) X(3) X(4)
+#undef X
+            default: fail("NemoChonk: more streams than the kernels take");
+        }
+    }
+    void nc_pf_quant(const float * x, int K, int n, A8g * out) { go("k_pf_quant", k_pf_quant, dim3((unsigned) (((size_t) n * (K / 32) + 7) / 8)), dim3(256), 0, x, K, n, out); }
+    bool nc_pf_ffn(const Mat & up, const Mat & down, const A8g * x, float * out, int n, const char * what) {
+        const int F = (int) up.ne1;
+        if (!gemm_go(up, x, E / 32, E, ffp, F, n, what)) return false;
+        go("k_pf_nc_act", k_pf_nc_act, dim3((unsigned) (((size_t) n * (F / 32) + 7) / 8)), dim3(256), 0, (const float *) ffp, F, n, ffqp, m.relu2_clamp);
+        return gemm_go(down, ffqp, F / 32, F, out, E, n, what);
+    }
+
+    bool nc_pf_mixer(int li, const Layer & L, int n, int pos0) {
+        const NcLayer & N = L.nc;
+        if (L.kind == DELTANET) {
+            const int ps = nc_ps(), Dv = m.gdp_vdim, U = m.gdp_updates;
+            float * bz = projp + CD + Dv * Hv;
+            if (!gemm_go(L.wq, hqp, E / 32, E, projp, ps, n, "GDP q") || !gemm_go(L.wk, hqp, E / 32, E, projp + S * Hv, ps, n, "GDP k") ||
+                !gemm_go(L.wv, hqp, E / 32, E, projp + S * Hv * (1 + U), ps, n, "GDP v") || !gemm_go(L.z, hqp, E / 32, E, projp + CD, ps, n, "GDP gate") ||
+                !gemm_go(L.beta, hqp, E / 32, E, bz, ps, n, "GDP beta") || !gemm_go(L.alpha, hqp, E / 32, E, bz + U * Hv, ps, n, "GDP alpha")) return false;
+            pf_mark("GDP in");
+            go("k_pf_gdn_conv", k_pf_gdn_conv, dim3((unsigned) ((CD + 255) / 256), (unsigned) ((n + 63) / 64)), dim3(256), 0, (const float *) projp, (int64_t) ps, n, CD,
+               m.ssm_conv, L.conv_w, (const float *) L.conv_state, cvp, (int64_t) CD);
+            go("k_pf_gdn_conv_state", k_pf_gdn_conv_state, dim3((unsigned) ((CD + 255) / 256)), dim3(256), 0, L.conv_state, (const float *) projp, (int64_t) ps, n, CD, m.ssm_conv);
+            GdpArgs a = nc_gdp_args(li);
+            a.cv = cvp; a.z = projp + CD; a.beta = bz; a.alpha = bz + U * Hv; a.o = op; a.oq = oqp; a.oq_stride = Dv * Hv / 32; a.cnt = nullptr; a.n_dev = nullptr;
+            go("k_pf_nc_gdp", k_pf_nc_gdp, dim3((unsigned) Hv, (unsigned) (Dv / 32)), dim3(128), 0, a, n);
+            go("k_pf_nc_gdp_out", k_pf_nc_gdp_out, dim3((unsigned) ((n * Hv + 3) / 4)), dim3(128), 0, a, n);
+            pf_mark("GDP");
+            return gemm_go(L.ssm_out, oqp, Dv * Hv / 32, Dv * Hv, yp, E, n, "GDP out");
+        }
+        const int ID = m.qsa_dim, IH = m.qsa_heads, aw = nh * hd;
+        const bool sparse = pos0 + n > top;
+        if (!gemm_go(L.wq, hqp, E / 32, E, qgp, aw, n, "attention q") || !gemm_go(L.wk, hqp, E / 32, E, kkp, hd, n, "attention k") || !gemm_go(L.wv, hqp, E / 32, E, vvp, hd, n, "attention v") ||
+            !gemm_go(L.idx_k, hqp, E / 32, E, ikp, ID, n, "indexer k")) return false;
+        if (sparse) {
+            NcNormJob j;
+            std::memset(&j, 0, sizeof j);
+            j.x = hp; j.xs = E; j.ns = 1; j.w = N.iqn; j.b = N.iqn_b; j.q = lnqp; j.qs = E / 32;
+            nc_pf_norm(&j, 1, E, m.ln_eps, true, n);
+            if (!gemm_go(N.iw, hqp, E / 32, E, iwp, IH, n, "indexer weights") || !gemm_go(L.idx_q, lnqp, E / 32, E, iqp, IH * ID, n, "indexer query")) return false;
+        }
+        pf_mark("attention in");
+        NcKvArgs kv = nc_kv(L);
+        kv.kk = kkp; kv.vv = vvp; kv.ik = ikp; kv.pos = posp; kv.n_dev = nullptr;
+        go("k_nc_kv", k_nc_kv, dim3((unsigned) n), dim3(256), 0, kv);
+        if (!sparse) {
+            PfAttArgs pa;
+            std::memset(&pa, 0, sizeof pa);
+            pa.q = qgp; pa.q_stride = aw; pa.k_cache = kv.k_cache; pa.v_cache = kv.v_cache; pa.k_cell = kv.k_cell; pa.v_cell = kv.v_cell; pa.oq = oqp; pa.oq_stride = aw / 32;
+            pa.n_head = nh; pa.n_kv = 1; pa.N = n; pa.scale = 1.0f / std::sqrt((float) hd); pa.pos = posp;
+            const int QT = kPfAttRows / nh;
+            const dim3 ag((unsigned) ((n + QT - 1) / QT), 1);
+#if defined(TLM_HAS_ATTN_R)
+            if (pf_att_r && (m.kv_type == KV_F16 || m.kv_type == KV_Q8_0) &&
+                (m.kv_type != KV_F16 || ((uintptr_t) pa.k_cache % 16 == 0 && (uintptr_t) pa.v_cache % 16 == 0 && pa.k_cell % 16 == 0 && pa.v_cell % 16 == 0))) {
+                if (hd == 256 && m.kv_type == KV_F16) go("k_attn_r<256,f16>", k_attn_r<256, KV_F16>, ag, dim3(kAttRThreads), attn_r_smem(256), pa);
+                else if (hd == 256) go("k_attn_r<256,q8_0>", k_attn_r<256, KV_Q8_0>, ag, dim3(kAttRThreads), attn_r_smem(256), pa);
+                else if (m.kv_type == KV_F16) go("k_attn_r<128,f16>", k_attn_r<128, KV_F16>, ag, dim3(kAttRThreads), attn_r_smem(128), pa);
+                else go("k_attn_r<128,q8_0>", k_attn_r<128, KV_Q8_0>, ag, dim3(kAttRThreads), attn_r_smem(128), pa);
+            } else
+#endif
+            switch (m.kv_type) {
+#define X(KV, NM) case KV: if (hd == 256) go("k_pf_attn<256," NM ">", k_pf_attn<256, KV>, ag, dim3(256), pf_attn_smem(256), pa); \
+                           else           go("k_pf_attn<128," NM ">", k_pf_attn<128, KV>, ag, dim3(256), pf_attn_smem(128), pa); break;
+                KV_TYPES(X)
+#undef X
+                default: return fail("a context memory of a type the engine doesn't have");
+            }
+        } else
+        for (int k = 0; k * 16 < n; ++k) {
+            const Step * sk = pfst + k;
+            const int W = std::min(16, n - 16 * k);
+            const size_t at0 = (size_t) k * 16;
+            NcScoreArgs sa;
+            std::memset(&sa, 0, sizeof sa);
+            sa.k_cache = kv.k_cache; sa.k_cell = kv.k_cell; sa.hd = hd; sa.ID = ID; sa.IH = IH; sa.iq = iqp + at0 * IH * ID; sa.w = iwp + at0 * IH;
+            sa.scale = 1.0f / std::sqrt((float) ID * IH); sa.score = score; sa.score_stride = ss; sa.top = top; sa.pos = sk->pos; sa.n_dev = &sk->n;
+            switch (m.kv_type) {
+#define X(KV, NM) case KV: go("k_nc_score<" NM ">", k_nc_score<KV>, dim3((unsigned) (2 * sms), (unsigned) W), dim3(256), 0, sa); break;
+                KV_TYPES(X)
+#undef X
+                default: return fail("a context memory of a type the engine doesn't have");
+            }
+            QsaArgs qp;
+            std::memset(&qp, 0, sizeof qp);
+            qp.score = score; qp.score_stride = ss; qp.sel = qsel; qp.sel_stride = top; qp.info = qinfo; qp.R = 1; qp.top = top; qp.pos = sk->pos; qp.n_dev = &sk->n;
+            go("k_qsa_select", k_qsa_select, dim3((unsigned) W), dim3(1024), 0, qp);
+            AttArgs at;
+            std::memset(&at, 0, sizeof at);
+            at.q = qgp + at0 * aw; at.q_stride = aw; at.k_cache = kv.k_cache; at.v_cache = kv.v_cache; at.k_cell = kv.k_cell; at.v_cell = kv.v_cell;
+            at.part_o = part_o; at.part_m = part_m; at.part_l = part_l; at.n_head = nh; at.n_kv = 1; at.scale = 1.0f / std::sqrt((float) hd);
+            at.R = 1; at.pos = sk->pos; at.n_dev = &sk->n; at.split = att_split; at.min_chunk = att_split != kAttSplit ? 64 : 0;
+            at.sel = qsel; at.sel_stride = top; at.info = qinfo;
+            switch (m.kv_type) {
+#define X(KV, NM) case KV: if (hd == 256) go("k_attn<256," NM ">", k_attn<256, KV>, dim3(1, att_split, W), dim3(256), 0, at); \
+                           else           go("k_attn<128," NM ">", k_attn<128, KV>, dim3(1, att_split, W), dim3(256), 0, at); break;
+                KV_TYPES(X)
+#undef X
+            }
+            AttCombArgs cp;
+            std::memset(&cp, 0, sizeof cp);
+            cp.part_o = part_o; cp.part_m = part_m; cp.part_l = part_l; cp.oq = oqp + at0 * (aw / 32); cp.oq_stride = aw / 32; cp.n_head = nh; cp.hd = hd; cp.n_dev = &sk->n; cp.split = att_split;
+            go("k_attn_comb", k_attn_comb, dim3(nh, W), dim3(hd), 0, cp);
+        }
+        pf_mark("attention");
+        return gemm_go(L.wo, oqp, aw / 32, aw, yp, E, n, "attention out");
+    }
+
+    // ---- the experts ----
+    // the picks of all n columns on the card and, the stream waited for, on the host (h_nsel)
+    bool nc_pf_route(const Layer & L, int n) {
+        const int NU = m.n_expert_used, NE = m.n_expert;
+        for (int k = 0; k * 16 < n; ++k) {                          // (decode's router, 16 columns at a time: the same numbers, picks included)
+            const size_t at0 = (size_t) k * 16;
+            RouterArgs ra;
+            std::memset(&ra, 0, sizeof ra);
+            ra.w = (const uint8_t *) L.router.data; ra.row_bytes = (int64_t) L.router.nb1; ra.h = h2p + at0 * E; ra.h_stride = E; ra.hq = h2qp + at0 * (E / 32); ra.hq_stride = E / 32;
+            ra.ne = NE; ra.k = E; ra.topk = NU; ra.mode = RT_SIGMOID; ra.bias = L.nc.bias; ra.renorm = m.expert_renorm ? 1 : 0;
+            ra.wscale = m.expert_scale != 0.0f ? m.expert_scale : 1.0f; ra.logits = rlogp + at0 * (NE + 1); ra.cnt = rcnt; ra.sel = selp + at0 * NU; ra.wsel = wselp + at0 * NU; ra.n_dev = &pfst[k].n;
+            if (L.router.type == T_F32 && router_x_ok<16>(T_F32, ra)) {
+                go("k_router_x<T_F32,16>", k_router_x<T_F32, 16>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra);
+                continue;
+            }
+            switch (L.router.type) {
+#define X(T) case T: go("k_router<" #T ">", k_router<T>, dim3(sms), dim3(128), wgemv_smem(T), ra); break;
+                Q4_TYPES(X) X(T_F32) X(T_F16) X(T_BF16)
+#undef X
+                default: return fail(std::string("router weights of type ") + qtype_info(L.router.type).name);
+            }
+        }
+        copy(h_nsel, selp, (size_t) n * NU * 4, D2H);
+        std::string e2;
+        if (!err.empty()) return false;
+        return r_sync(stream, e2) ? true : fail(e2);
+    }
+    // the plan: pairs packed by expert, VRAM's first, then RAM's in the order they lie there (neighbours copied together); batches of whole tiles.
+    // (h_nplan is free again: the stream was waited for after this layer's picks, so every earlier copy from it is done)
+    bool nc_pf_plan(int li, const Layer & L, int n, int bn, std::vector<PfBatch> & bs) {
+        (void) L;
+        const int NU = m.n_expert_used, NE = m.n_expert, P = n * NU, rxi = ramx_of.empty() ? -1 : ramx_of[(size_t) li];
+        std::vector<int> cnt((size_t) NE, 0), off((size_t) NE, 0), order;
+        for (int i = 0; i < P; ++i) {
+            if (h_nsel[i] < 0 || h_nsel[i] >= NE) return fail("a prompt's expert pick out of range");
+            ++cnt[(size_t) h_nsel[i]];
+        }
+        const int32_t * so = rxi >= 0 ? ramx[(size_t) rxi].so_host.data() : nullptr;
+        std::vector<const uint8_t *> up((size_t) NE, nullptr);
+        for (int e = 0; e < NE; ++e) {
+            if (!cnt[(size_t) e]) continue;
+            order.push_back(e);
+            if (so && so[e] < 0) {
+                const uint8_t * d = nullptr;
+                if (!o.ram_expert(o.ram_expert_user, li, e, &up[(size_t) e], &d) || !up[(size_t) e] || !d) return fail("an expert in RAM isn't where it should be");
+            }
+        }
+        std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return up[(size_t) a] < up[(size_t) b]; });      // (null, VRAM's, first)
+        int * pos = h_nplan, * inv = pos + P, * te = inv + P, * tp = te + ncp_tiles, * tn = tp + ncp_tiles, * nt = tn + ncp_tiles;
+        int at = 0, t = 0;
+        bs.clear();
+        for (int e : order) {
+            const bool ram = up[(size_t) e] != nullptr;
+            off[(size_t) e] = at;
+            // (a RAM expert's tiles all in one batch; VRAM's anywhere)
+            if (ram && (bs.empty() || bs.back().ex.empty() || (int) bs.back().ex.size() >= ncp_room || bs.back().np + cnt[(size_t) e] > ncp_pairs)) bs.push_back({t, 0, at, 0, {}});
+            if (ram) bs.back().ex.push_back({e, (int) bs.back().ex.size()});
+            const int idx = ram ? bs.back().ex.back().second : so ? so[e] : e;
+            for (int c = 0; c < cnt[(size_t) e]; c += bn) {
+                const int w = std::min(bn, cnt[(size_t) e] - c);
+                if (!ram && (bs.empty() || bs.back().np + w > ncp_pairs)) bs.push_back({t, 0, at + c, 0, {}});
+                if (t >= ncp_tiles) return fail("a prompt's experts make more tiles than there is room for");
+                te[t] = idx; tp[t] = at + c - bs.back().p0; tn[t] = w; ++t;
+                bs.back().nt++; bs.back().np += w;
+            }
+            at += cnt[(size_t) e];
+        }
+        if ((int) bs.size() > ncp_ords) return fail("a prompt's experts make more batches than there is room for");
+        for (size_t b = 0; b < bs.size(); ++b) nt[b] = bs[b].nt;
+        for (int i = 0; i < P; ++i) { const int q = off[(size_t) h_nsel[i]]++; pos[q] = i / NU; inv[i] = q; }
+        copy(mpos, pos, (size_t) P * 4, H2D); copy(minv, inv, (size_t) P * 4, H2D); copy(mte, te, (size_t) t * 4, H2D); copy(mtp0, tp, (size_t) t * 4, H2D); copy(mtn, tn, (size_t) t * 4, H2D);
+        copy(mnt, nt, bs.size() * 4, H2D);
+        return err.empty();
+    }
+    // a batch's experts into ring buffer r, on the copy queue, once the last batch that used it is done
+    bool nc_pf_send(int li, const PfBatch & b, int r, size_t ues, size_t des) {
+        uint8_t * to = ncp_ring + (size_t) r * ncp_room * (ncp_ues + ncp_des);
+#if !defined(TLM_HOST_EMU)
+        if (cudaStreamWaitEvent(ncp_copy, ncp_done[r], 0) != cudaSuccess) return fail("the experts' copy queue failed");
+        const cudaStream_t cs = ncp_copy;
+#else
+        const rstream_t cs = stream;
+#endif
+        std::vector<const uint8_t *> u(b.ex.size()), d(b.ex.size());
+        for (size_t i = 0; i < b.ex.size(); ++i) if (!o.ram_expert(o.ram_expert_user, li, b.ex[i].first, &u[i], &d[i])) return fail("an expert in RAM isn't where it should be");
+        auto run = [&](const std::vector<const uint8_t *> & s, uint8_t * base, size_t es) {
+            for (size_t i = 0, j; i < s.size(); i = j) {
+                for (j = i + 1; j < s.size() && s[j] == s[j - 1] + es; ++j) {}
+                r_copy(base + i * es, s[i], (j - i) * es, H2D, cs);
+                pf_sent += (double) ((j - i) * es);
+            }
+        };
+        run(u, to, ues);
+        run(d, to + (size_t) ncp_room * ncp_ues, des);
+#if !defined(TLM_HOST_EMU)
+        if (cudaEventRecord(ncp_in[r], ncp_copy) != cudaSuccess) return fail("the experts' copy queue failed");
+#endif
+        return true;
+    }
+    double pf_sent = 0;
+    bool nc_pf_experts(int li, const Layer & L, int n, int bn, const std::vector<PfBatch> & bs, size_t sent, int first) {
+        const NcLayer & N = L.nc;
+        const int NU = m.n_expert_used, F = m.n_ff_exp, LW = m.latent;
+        const size_t ues = (size_t) L.up.nb2, des = (size_t) L.down.nb2;
+        if (!gemm_go(N.lat_down, h2qp, E / 32, E, latp, LW, n, "latent in")) return false;
+        nc_pf_quant(latp, LW, n, latqp);
+        size_t ri = 0;                                              // RAM batches so far
+        for (size_t k = 0; k < bs.size(); ++k) {
+            const PfBatch & b = bs[k];
+            const bool ram = !b.ex.empty();
+            const int r = ram ? (int) ((first + ri) % kNcPfRing) : 0;
+            const uint8_t * wu = (const uint8_t *) L.up.data, * wd = (const uint8_t *) L.down.data;
+            if (ram) {
+                if (ri >= sent) { if (!nc_pf_send(li, b, r, ues, des)) return false; }
+                wu = ncp_ring + (size_t) r * ncp_room * (ncp_ues + ncp_des); wd = wu + (size_t) ncp_room * ncp_ues;
+#if !defined(TLM_HOST_EMU)
+                if (cudaStreamWaitEvent(stream, ncp_in[r], 0) != cudaSuccess) return fail("the experts' copy queue failed");
+#endif
+            }
+            PfGrp g{wu, b.t0, b.nt, (int) k};
+            pf_grp = &g;
+            const bool a = gemm_go(L.up, latqp, LW / 32, LW, gup, F, b.np, "experts up", ram ? nullptr : L.sc_up, mpos + b.p0, true, bn);
+            if (a) go("k_pf_nc_act", k_pf_nc_act, dim3((unsigned) (((size_t) b.np * (F / 32) + 7) / 8)), dim3(256), 0, (const float *) gup, F, b.np, actp, m.relu2_clamp);
+            g.w = wd;
+            const bool c = a && gemm_go(L.down, actp, F / 32, F, ydp + (size_t) b.p0 * LW, LW, b.np, "experts down", ram ? nullptr : L.sc_down, nullptr, true, bn);
+            pf_grp = nullptr;
+            if (!c) return false;
+            if (ram) {
+#if !defined(TLM_HOST_EMU)
+                if (cudaEventRecord(ncp_done[r], stream) != cudaSuccess) return fail("the experts' copy queue failed");
+#endif
+                ++ri;
+                // the batch that uses this buffer next: its copy can be queued now
+                size_t q = 0;
+                for (const PfBatch & x : bs) { if (x.ex.empty()) continue; if (q++ == ri - 1 + kNcPfRing) { if (sent == q - 1) { if (!nc_pf_send(li, x, r, ues, des)) return false; ++sent; } break; } }
+            }
+        }
+        ncp_turn = (int) ((first + ri) % kNcPfRing);
+        pf_mark("experts");
+        MoeCombArgs cb;
+        std::memset(&cb, 0, sizeof cb);
+        cb.yd = ydp; cb.yd_stride = LW; cb.inv = minv; cb.wsel = wselp; cb.y = moep; cb.y_stride = LW; cb.E = LW; cb.topk = NU;
+        go("k_moe_combine", k_moe_combine, dim3((unsigned) ((LW + 255) / 256), (unsigned) n), dim3(256), 0, cb);
+        NcNormJob j;
+        std::memset(&j, 0, sizeof j);
+        j.x = moep; j.xs = LW; j.ns = 1; j.w = N.routed_norm; j.q = moeqp; j.qs = LW / 32;
+        nc_pf_norm(&j, 1, LW, m.rms_eps, false, n);
+        if (!gemm_go(N.lat_up, moeqp, LW / 32, LW, yp, E, n, "latent out")) return false;
+        if (!nc_pf_ffn(L.up_s, L.down_s, hqp, ybp, n, "shared expert")) return false;
+        pf_mark("shared expert, sum");
+        return err.empty();
+    }
+
+    bool nc_record_prefill(int n, int pos0, int n_logits) {
+        const int NU = m.n_expert_used, nch = (n + 15) / 16;
+        pf_save();
+        pf_sent = 0;
+        pf_inputs(n, pos0);
+        ncp_picks.assign((size_t) m.n_layer * n * NU, -1);
+        NcNormJob j[2];
+        { const int nj = nc_pf_reads(0, j); nc_pf_norm(j, nj, E, m.rms_eps, false, n); }
+        pf_mark("embedding");
+        std::vector<PfBatch> bs;
+        for (int li = 0; li < m.n_layer; ++li) {
+            const Layer & L = m.layers[(size_t) li];
+            const NcLayer & N = L.nc;
+            const bool moe_l = N.ffn == 'E';
+            const int bn = n * NU / m.n_expert >= 48 ? 64 : 32;
+            size_t sent = 0;
+            const int first = ncp_turn;
+            if (moe_l) {
+                if (!nc_pf_route(L, n) || !nc_pf_plan(li, L, n, bn, bs)) return false;
+                std::memcpy(&ncp_picks[(size_t) li * n * NU], h_nsel, (size_t) n * NU * 4);
+                for (const PfBatch & b : bs)                        // the first copies start before the mixer
+                    if (!b.ex.empty() && sent < (size_t) kNcPfRing) { if (!nc_pf_send(li, b, (int) ((first + sent) % kNcPfRing), (size_t) L.up.nb2, (size_t) L.down.nb2)) return false; ++sent; }
+                pf_mark("router, plan");
+            }
+            if (!nc_pf_mixer(li, L, n, pos0)) return false;
+            pf_mark("products out");
+            const int nx = N.ffn ? 1 : nc_pf_reads(li + 1, j);
+            if (N.ffn) j[0] = nc_pf_job(nc_read(N.rf, N.ffn_norm, h, hq), hp, hqp, Xp);
+            nc_pf_write(yp, nullptr, N.wa, N.ma, j, nx, n);
+            pf_mark("streams");
+            if (N.ffn) {
+                if (moe_l ? !nc_pf_experts(li, L, n, bn, bs, sent, first) : !nc_pf_ffn(N.up_d, N.down_d, hqp, yp, n, "dense part")) return false;
+                if (!moe_l) pf_mark("dense part");
+                const int nn = nc_pf_reads(li + 1, j);
+                nc_pf_write(yp, moe_l ? ybp : nullptr, N.wf, N.mf, j, nn, n);
+                pf_mark("streams");
+            }
+            if (!err.empty()) return false;
+        }
+        // the head for the last columns (the last read and norm came with the last layer's write)
+        const int kl = nch - 1, wl = n - 16 * kl;
+        cur = pfst + kl;
+        if (!products({{m.head, wseg(m.head, WE_STORE, logits, vstride, 1.0f, 0, m.n_vocab)}}, hqp + (size_t) kl * 16 * (E / 32), E / 32, E, wl, "output head")) return false;
+        pf_base();
+        copy(h_logits, logits + (size_t) (wl - n_logits) * vstride, (size_t) n_logits * vstride * 4, D2H);
+        return err.empty();
+    }

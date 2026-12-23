@@ -351,7 +351,9 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
                             // gives its VRAM back to experts at once; CUDA notes with no drafter keep their key)
                             (opt.mtp && opt.dflash ? " +dflash" : "") +
                             // (the new engine's memory comes on top of the graph's: its own note)
-                            ([&]{ const char* te = std::getenv("TIERLM_ENGINE"); return te ? !std::strcmp(te, "2") : opt.engine_v2 == 1; }() ? " +v2" : "") + " ";
+                            ([&]{ const char* te = std::getenv("TIERLM_ENGINE"); return te ? !std::strcmp(te, "2") : opt.engine_v2 == 1; }() ? " +v2" : "") +
+                            // (its own prompt reader needs far less than ggml's graph: its own note)
+                            ([&]{ const char* pe = std::getenv("TIERLM_Q4X_PREFILL"); return pe && pe[0] == '1'; }() ? " +pf" : "") + " ";
     // "min <key>": the least a long prompt was seen to need on this card (see check_room): never kept below
     int floor_mb = 0, key_mb = 0;                                  // (key_mb: what a load before this one measured)
     bool warmed = false;                                           // "ok <key>": a full prompt step fitted (see warm, below)
@@ -421,7 +423,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     // prompt graph's: about 530 MB for Qwen4-35B-A3B with its DFlash drafter (RTX 5090, Dec 22). It is made at the first
     // reply, after the load's measurements, so it is counted here.
     auto need_of = [&](const Model& mm) {
-        const int own = mm.tlm_on_ && mm.tlm_v2_ && (mm.hp_.arch == "qwen4exp" || mm.hp_.nemochonk || mm.hp_.qwen35() || mm.hp_.gptoss() || mm.hp_.gemma4) ? 544 : 0;
+        const int own = mm.tlm_on_ && mm.tlm_v2_ && (mm.hp_.arch == "qwen4exp" || mm.hp_.nemochonk || mm.hp_.qwen35() || mm.hp_.gptoss() || mm.hp_.gemma4) ? 544 + (mm.own_prompts_ ? 1500 : 0) : 0;   // (own_prompts_: the prompt reader's memory, made with the engine)
         return (int)(mm.place_.compute_gpu >> 20) + runtime + own;
     };
     // From here on the card's free memory is followed (room_start), so check_room can tell this model's working memory
@@ -3576,7 +3578,12 @@ void Model::LoadState::sec_sched() {
 
     // Reserve compute memory once, for the largest graph we will ever build (a full batch at the end
     // of the context), so it is not re-planned on every token.
-    m->setup_stream();
+    // (the new engine's own prompt reader copies the RAM experts itself: no slots for whole layers, no large graph)
+    {   const char* pe = std::getenv("TIERLM_Q4X_PREFILL");
+        const char* dn = m->gpus_.size() == 1 ? ggml_backend_dev_name(ggml_backend_get_device(m->gpus_[0])) : "";
+        m->own_prompts_ = pe && pe[0] == '1' && m->tlm_on_ && m->tlm_v2_ && hp.nemochonk && cuda_like(dn) && opt.parallel <= 1 && !m->pool_ && m->place_.ssd_weights == 0;
+    }
+    if (!m->own_prompts_) m->setup_stream();
     // Streamed, the RAM experts' pass costs about the same whatever the batch (Flash-Next, RTX 5090, 256K context,
     // 35.8 GB of experts in RAM: 1.0 to 1.15 s for 512 to 1,600 new tokens), and the CPU passes that at about 256
     // tokens (measured over agent sessions, medians: 180 tokens 0.76 s, 230 0.93 s, 290 1.16 s, 385 1.88 s, 480
@@ -3590,6 +3597,7 @@ void Model::LoadState::sec_sched() {
     // Auto prompt batch size: 4,096 when streamed (see setup_stream: the copies then hide behind the work; 2,048
     // was copy-bound, 8,192's working memory pushed experts out of VRAM)
     if (opt.batch <= 0 && !m->stream_.layers.empty()) m->batch_ = std::min(4096, std::max(256, m->max_ctx_));
+    if (opt.batch <= 0 && m->own_prompts_) m->batch_ = std::min(2048, std::max(256, m->max_ctx_));   // (the reader's most at once)
     if (m->swa_R_) m->batch_ = std::min(m->batch_, m->ring_extra_ * 4 / 5);   // (a step never writes more than the rings allow for)
     if (hp.ink) {
         // Inkling 2's attention has a bias for every head, query and key, so it is worked out in the open: a few

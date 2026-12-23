@@ -175,7 +175,7 @@ void Model::stream_send(int turn) {
 // reserved by then, so a wider one is only made where it costs nothing.
 // probe (TIERLM_MEM_PROBE=1, developers): prints what steps of other sizes would need, without reserving them.
 bool Model::reserve_worst(bool probe) {
-    const int n_res = std::min(batch_, max_ctx_);
+    const int n_res = std::min(own_prompts_ ? std::min(batch_, 256) : batch_, max_ctx_);   // (own_prompts_: ggml's graph is the fallback only)
     std::vector<std::pair<int, int>> steps;                        // (tokens, where the cache ends)
     if (probe) {
         for (int end : {16384, 65536, 131072, 262144})
@@ -320,6 +320,7 @@ int Model::kv_stream_batch_cap(int n_kv) const {
 }
 
 int Model::batch_at(int n_past) const {
+    if (own_prompts_) return tlm_on_ ? batch_ : std::min(batch_, 256);
     const int G = batch_gran_;                                     // (256; Inkling 2: 16)
     if (batch_span_ <= 0 || batch_ <= G) return std::min(batch_, kv_stream_batch_cap(kv_span(std::min(max_ctx_, n_past + batch_))));
     const int64_t most = (int64_t)batch_ * batch_span_;            // tokens x span of the largest step

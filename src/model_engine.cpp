@@ -179,6 +179,7 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len);
 tlm::q4x::Model nc_model;                        // (NemoChonk: set by engine_make just before tlm_create_)
 void* nc_create(int dev, const void*, char* err, size_t err_len) { return q4x_open(dev, nc_model, err, err_len); }
 bool q4x_want_picks = false;                     // (experts that follow the conversation: every step's picks come back)
+bool q4x_own_prompts = false;                 // Options::prompts
 int q4x_rope_sec[4] = {0, 0, 0, 0};              // (set by engine_make: the 3-part positions' sections)
 int q4x_kv_type = 0;                             // (set by engine_make: the context memory's type)
 bool q4x_plain = false;                          // (set by engine_make: Qwen3.5's layers, q4x.h Model::plain)
@@ -232,6 +233,7 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len) {
     o.want_hidden = q4x_want_hidden;
     o.tap_layers = q4x_tap_layers;
     o.want_picks = q4x_want_picks;
+    o.prompts = q4x_own_prompts;
     m.mtp = q4x_mtp;
     m.dfl = q4x_dfl;
     m.tok_embd = q4x_tok;
@@ -248,6 +250,21 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len) {
         o.ram_user = b->wk.get();
         o.ram_begin = [](void* u) { ((tlm::cpu::Worker*)u)->begin(); };
         o.ram_end = [](void* u, bool abort) { return ((tlm::cpu::Worker*)u)->end(abort); };
+        // a prompt's experts are copied to the card from where the worker reads them (not with a RAM pool or a drive: those move or load on demand)
+        bool fixed = true;
+        for (const Q4xRamx& r : b->ramx) fixed = fixed && !r.cpu.ahead && !r.cpu.up.at && r.cpu.up.base && r.cpu.down.base;
+        if (fixed) {
+            o.ram_expert_user = b;
+            o.ram_expert = [](void* u, int layer, int e, const uint8_t** up, const uint8_t** down) {
+                for (const Q4xRamx& r : ((Q4xBox*)u)->ramx) {
+                    if (r.layer != layer) continue;
+                    if (e < 0 || e >= (int)r.ram_index.size() || r.ram_index[(size_t)e] < 0) return false;
+                    *up = r.cpu.up.expert(r.ram_index[(size_t)e]); *down = r.cpu.down.expert(r.ram_index[(size_t)e]);
+                    return true;
+                }
+                return false;
+            };
+        }
         for (const Q4xRamx& r : b->ramx) {
             if (r.cpu.ahead) o.ram_wait_ms = 8000.0;                 // (a slow read from the drive is waited for)
             tlm::q4x::Layer& L = m.layers[(size_t)r.layer];
@@ -1191,6 +1208,7 @@ bool Model::engine_make() {
     }
 #endif
 #if defined(TIERLM_Q4X_ENGINE)
+    q4x_own_prompts = v2 && own_prompts_;
     q4x_want_picks = v2 && hp.n_expert > 0 && !q4x_ramx.empty() && !env_off("TIERLM_Q4X_PICKS");
 #endif
     tlm_ = tlm_create_(dev, &m, err, sizeof err);
@@ -1576,6 +1594,15 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
                 tlm_on_ = false;
                 throw std::runtime_error("the token engine's prompt read failed (" + why + "); it is off from now on");
             }
+#if defined(TIERLM_Q4X_ENGINE)
+            if (const int32_t* p = q4x_box && q4x_box == tlm_ && q4x_box->e ? q4x_box->e->prefill_picks() : nullptr) {   // [layer][token][pick] -> [token][layer][pick]
+                const int L = hp.n_layer, K = hp.n_expert_used;
+                const size_t at = prompt_picks_.size();
+                prompt_picks_.resize(at + (size_t)k * L * K);
+                for (int l = 0; l < L; ++l)
+                    for (int t = 0; t < k; ++t) std::memcpy(&prompt_picks_[at + ((size_t)t * L + l) * K], p + ((size_t)l * k + t) * K, sizeof(int32_t) * K);
+            }
+#endif
         }
         tlm_pending_n_ = 0;
         res.logits.assign(lg, lg + (size_t)nl * hp.n_vocab);
