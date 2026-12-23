@@ -50,6 +50,6 @@ Chat length (18 to 21 tokens: 0.04 s at 21K and 69K); idle pauses of 2 s between
 No slowdown with length: by 2,000 tokens 365 417 437 448 451 449 450 366 407 tok/s.
 
 ## Open
-His code replies in the chat page: 9.0 to 9.6 ms a check at 3.3 words, 1.2 to 1.8 more than the API at 3.2. Not length, not 3D pages: the page itself
-is next. The floor needs about 7.1 at 3.3 words. Drafter positions after a picture still
+His code replies in the chat page: 9.0 to 9.6 ms a check at 3.3 words, 1.2 to 1.8 more than the API at 3.2. Not length, not 3D pages, and
+not the page either (`-guess-rule`, measured later). The floor needs about 7.1 at 3.3 words. Drafter positions after a picture still
 follow the cells: not looked into.

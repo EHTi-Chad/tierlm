@@ -206,6 +206,7 @@ private:
     // (20 bands) were kept when tested
     bool cost_mode_ = false;
     double cw_ms_[17] = {}, cw_n_[17] = {};
+    int cw_seen_[17] = {};                 // (checks of each width so far: the first two set it up on the card)
     double cs_w_ = 0, cs_t_ = 0, cs_ww_ = 0, cs_wt_ = 0, cs_n_ = 0;   // all widths: a line through them
     double cal_test_[20] = {}, cal_kept_[20] = {};
     double cg_ms_ = 0; int cg_n_ = 0;   // guessing's time a check (when guessed)

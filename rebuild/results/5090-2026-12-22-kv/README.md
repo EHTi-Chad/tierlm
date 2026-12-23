@@ -20,6 +20,7 @@ The bytes: no layer before 3 reads the cache, so what it stores must be the f32 
 | NemoChonk UD-Q8_K_XL, VRAM and RAM | f16, q8_0, q4_0 | 2.950, 2.946, 2.941 | 0.0021, 0.0039 |
 | Qwen4 UD-Q8_K_XL, 15.3 GB of VRAM, a 12 GB RAM pool, SSD | f16, q8_0 | 2.880, 2.896 | 0.0115 |
 
-Not run: f32 and q5_0 where experts spill, any type but f16 with guessing (DFlash, MTP) or in the chat page, Flash-Next, and long chats.
+Later: `q8_0` with DFlash and two pictures on Qwen4 UD-Q8_K_XL from VRAM, RAM and SSD (`-long-chat`), and with DFlash on UD-IQ3_XXS (`-guess-rule`): right.
+Not run: f32 and q5_0 where experts spill, the other types with guessing, any but f16 in the chat page, Flash-Next, and long chats.
 
 `scripts\check-cards.bat`: NVIDIA sm_75, 86, 89, 120 ok; AMD's 11 targets and the whole app for gfx1201 ok. Compiled only.

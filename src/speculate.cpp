@@ -556,8 +556,15 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
         const double cms = std::chrono::duration<double, std::milli>(t2 - t1).count(), gms = std::chrono::duration<double, std::milli>(t1 - t0).count();
         const int w = std::min(16, k + 1);
         const double keep = 0.95, keepl = 0.99;
-        cw_ms_[w] = cw_n_[w] < 1.0 ? cms : keep * cw_ms_[w] + (1.0 - keep) * cms; cw_n_[w] += 1.0;
-        cs_n_ = cs_n_ * keepl + 1; cs_w_ = cs_w_ * keepl + w; cs_t_ = cs_t_ * keepl + cms; cs_ww_ = cs_ww_ * keepl + (double)w * w; cs_wt_ = cs_wt_ * keepl + w * cms;
+        // A width's first two checks also set it up on the card (its graph is captured: several ms), so they aren't timed. Until
+        // Dec 22 the first one was, and with 0.95 of the weight it stayed: 5 wide 11.4 ms, 6 10.3, 8 13.9, against 7.9 for 7, and
+        // those widths were hardly ever picked again. Then a plain average at first, and a hiccup counts as 1.5 times the usual.
+        static const bool raw = std::getenv("TIERLM_DRAFT_COST_RAW") != nullptr;   // (as before)
+        if (raw || cw_seen_[w]++ >= 2) {
+            const double c = raw || cw_n_[w] < 3.0 ? cms : std::min(cms, 1.5 * cw_ms_[w]), a = raw ? 1.0 - keep : std::max(1.0 - keep, 1.0 / (cw_n_[w] + 1.0));
+            cw_ms_[w] = cw_n_[w] < 1.0 ? c : (1.0 - a) * cw_ms_[w] + a * c; cw_n_[w] += 1.0;
+            cs_n_ = cs_n_ * keepl + 1; cs_w_ = cs_w_ * keepl + w; cs_t_ = cs_t_ * keepl + c; cs_ww_ = cs_ww_ * keepl + (double)w * w; cs_wt_ = cs_wt_ * keepl + w * c;
+        }
         if (guessed) { cg_ms_ = cg_n_ == 0 ? gms : keep * cg_ms_ + (1.0 - keep) * gms; ++cg_n_; }
         if (from_lookup == 0)
             for (int i = 0; i < (int)conf.size() && i < k && i <= m; ++i) {
