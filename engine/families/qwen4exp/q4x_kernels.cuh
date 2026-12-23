@@ -21,6 +21,7 @@ struct Step {
     int undo;       // 1: an undoable check: leave the conversation state alone
     int n_keep;     // commits: tokens kept (in the step: undo ? 0 : n)
     int pos[WMAX];  // pos0 + c
+    int r3[3][WMAX], b3[3][WMAX];   // rotary positions, 3 parts: each token's, and its QSA block's first cell's (Engine::set_rope)
 };
 
 static __device__ __forceinline__ float silu_f(float x) { return x / (1.0f + expf(-x)); }
@@ -61,6 +62,7 @@ __global__ void k_args(Step * st, const int32_t * n_tok, const int64_t * pos0, c
     st->undo = undo ? *undo : 0;
     st->n_keep = n_keep ? *n_keep : (st->undo ? 0 : n);
     for (int c = 0; c < WMAX; ++c) st->pos[c] = st->pos0 + c;
+    for (int j = 0; j < 3; ++j) for (int c = 0; c < WMAX; ++c) { st->r3[j][c] = st->pos0 + c; st->b3[j][c] = st->pos0 + c - 3; }
 }
 
 // ---- the residual stream's copies X [c][HC E]: start as HC copies of the token's embedding row ----
@@ -72,6 +74,7 @@ struct EmbedP {
     float scale;
     int E, HC;
     const Step * st;
+    const float * pic;          // [c][E], pinned host memory: read for a token id below 0
 };
 __global__ void __launch_bounds__(256) k_embed(const EmbedP p) {
     tlm_pdl_wait();
@@ -82,6 +85,7 @@ __global__ void __launch_bounds__(256) k_embed(const EmbedP p) {
     if (i >= p.E) return;
     float v;
     if (p.rows) v = p.rows[(int64_t) c * p.E + i];
+    else if (p.pic && p.tok[c] < 0) v = p.pic[(int64_t) c * p.E + i];   // (a picture's word: its row, from host memory)
     else {
         const uint8_t * row = p.table + (int64_t) p.tok[c] * p.row_bytes;
         v = deq(p.type, row + (int64_t) (i / p.blk) * p.bbytes, i % p.blk) * p.scale;
@@ -242,6 +246,7 @@ __global__ void k_step_next(Step * st) {
     tlm_pdl_trigger();
     st->pos0 += 1;
     st->pos[0] += 1;
+    for (int j = 0; j < 3; ++j) st->r3[j][0] += 1;
 }
 
 // ---- the MTP draft block's input: en = rms(embedding) enorm, hn_k = rms(copy k of the model's stream) hnorm, as 8-bit

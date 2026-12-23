@@ -142,6 +142,7 @@ struct Model {
     int n_vocab = 0;
     int ple_dim = 0, ple_heads = 0, ple_kernel = 0, ple_dil = 0;
     int ctx = 0;                    // positions the caches hold
+    int rope_sec[4] = {0, 0, 0, 0}; // the 3-part positions' sections (interleaved: attn.cuh r3); 0: one part
     int kv_type = 0;                // the caches' type, kcommon.cuh's CtxType: 0 f16, 1 q8_0, 2 f32, 3 q5_0, 4 q4_0
     std::vector<Layer> layers;
     Mixer out;                      // the last mixer (no inject)
@@ -246,6 +247,11 @@ public:
     // hidden / taps: Options::want_hidden / tap_layers outputs ([n][HC E], [n][taps E]), or null
     virtual int step(int n, int pos0, const float * embd, const int32_t * tokens, const float * ple, bool undo, float * logits, float * idx,
                      float * hidden = nullptr, float * taps = nullptr) = 0;
+    // before a step, check or MTP call: its tokens' rotary positions, [n][3] (start, row, column; text: 3 equal), and those of the
+    // first cell of the QSA block each token is in the last place of, [n][3]. Null: the cells (no picture in the conversation: a
+    // picture of r x c words takes r c cells and moves the text after it on by max(r, c)). A token id below 0 in step(): a
+    // picture's word, its row in embd.
+    virtual void set_rope(const int * r3, const int * b3, int n) = 0;
     virtual int accept(int n_keep) = 0;          // after an undo step: keep its first n_keep tokens' state
     // The MTP block over n tokens at positions pos0..: embedding rows [n][E] (host floats), the stream copies it reads
     // [n][HC E]; out: its own copies [n][HC E] (for the next guess) or null, the last token's best guess and its

@@ -71,6 +71,10 @@
     bool engine_dflash_guess(int32_t anchor, int pos, bool sample, std::mt19937* rng, DflashGuess& out);
     bool engine_takes_windows();
     bool engine_takes_prompts();                 // (TIERLM_Q4X_PREFILL=1) prompts of 17+ tokens may go to engine_step
+    bool engine_reads_short(int n, bool image) const;   // (a short text prompt, or a picture, goes to the new engine, in windows of 16)
+    void engine_rope_at(int pos, int n);              // (the rotary positions of the next engine call: past a picture they aren't the cells)
+    const std::vector<std::array<int, 3>>* step_rope_ = nullptr;   // (this step's own, from cell step_rope_pos_ on)
+    int step_rope_pos_ = 0;
     // (TIERLM_ENGINE=2) checks accepted on the card: armed by the Speculator for one check (its settings and lists);
     // engine_window then runs the engine's check (window + accept + the state's advance) and keeps only the report
     int (*tlm_check_)(void*, int, int, const int32_t*, const float*, const float*, const CardCheck*, int32_t*, int*, int*,

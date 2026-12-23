@@ -164,7 +164,7 @@ public:
     rstream_t stream{}, side{};
 #if !defined(TLM_HOST_EMU)
     cudaEvent_t ev_fork = nullptr, ev_join = nullptr;
-    cudaGraphExec_t graphs[2][WMAX + 1] = {};
+    cudaGraphExec_t graphs[3][WMAX + 1] = {};   // a step, an undoable check, a prompt's window (no_head)
     int cc_major = 0;
 #endif
     bool pdl = false;
@@ -883,6 +883,7 @@ public:
             ap.k_cell = (int64_t) L.k_row; ap.v_cell = (int64_t) L.v_row; ap.kv_type = m.kv_type; ap.qbuf = qbuf; ap.qbuf_stride = nh * hd;
             ap.n_head = nh; ap.n_kv = nkv; ap.hd = hd; ap.n_rot = m.n_rot;
             ap.base = m.rope_base; ap.fscale = m.rope_scale; ap.mscale = m.rope_attn_factor; ap.eps = m.rms_eps; ap.pos = pos;
+            ap.r3 = &cur->r3[0][0]; ap.b3 = &cur->b3[0][0]; ap.r3_stride = WMAX; ap.sec1 = m.rope_sec[1]; ap.sec2 = m.rope_sec[2];
             if (L.qsa_ratio) {
                 ap.iq = iq; ap.iq_stride = QH * D; ap.ik = ik; ap.ik_stride = D; ap.iq_norm = L.idx_q_norm; ap.ik_norm = L.idx_k_norm;
                 ap.kc = (uint16_t *) L.kc; ap.iqbuf = iqbuf; ap.iqbuf_stride = QH * D;
@@ -1190,6 +1191,7 @@ public:
         bool pgraph = false;
         h_step->n = n; h_step->pos0 = pos0; h_step->undo = n > 1 ? 1 : 0; h_step->n_keep = n > 1 ? 0 : 1;   // (one token: a plain step)
         for (int c = 0; c < WMAX; ++c) h_step->pos[c] = pos0 + c;
+        fill_rope(*h_step, pos0);
         if (m.tok_embd.data) std::memcpy(h_tok, tokens, (size_t) n * 4);
         else std::memcpy(h_embd, e, (size_t) n * E * 4);
         if (K_ple > 0) std::memcpy(h_ple, pl, (size_t) n * K_ple * 4);
@@ -1387,11 +1389,26 @@ public:
         if (!sync_step(e2)) { err = e2; return 1; }
         return 0;
     }
+    // set_rope: the next call's rotary positions ([n][3] a token, [n][3] its block's first cell); none: the cells
+    int rope_n = 0, rope_r[WMAX][3] = {}, rope_b[WMAX][3] = {};
+    void set_rope(const int * r, const int * b, int n) override {
+        rope_n = r && b && n > 0 ? (n < WMAX ? n : WMAX) : 0;
+        for (int c = 0; c < rope_n; ++c) for (int j = 0; j < 3; ++j) { rope_r[c][j] = r[3 * c + j]; rope_b[c][j] = b[3 * c + j]; }
+    }
+    void fill_rope(Step & s, int pos0) const {
+        int R = 4;
+        for (const Layer & L : m.layers) if (L.qsa_ratio) { R = L.qsa_ratio; break; }
+        for (int c = 0; c < WMAX; ++c) for (int j = 0; j < 3; ++j) {
+            const int k = c < rope_n ? c : rope_n - 1;      // (columns past the window: never read)
+            s.r3[j][c] = rope_n ? rope_r[k][j] : pos0 + c; s.b3[j][c] = rope_n ? rope_b[k][j] : pos0 + c - R + 1;
+        }
+    }
     int mtp_chain(int k, int pos0, const float * e, const float * h_in, int32_t * toks, float * probs) override {
         if (family || !m.mtp.on || !m.mtp.embd.data) { err = "no chained MTP guesses in this engine"; return 1; }
         if (k < 1 || k > WMAX || pos0 < 0 || pos0 + k > m.ctx) { err = "MTP chain out of range"; return 1; }
         h_mstep->n = 1; h_mstep->pos0 = pos0; h_mstep->undo = 0; h_mstep->n_keep = 1;
         for (int c = 0; c < WMAX; ++c) h_mstep->pos[c] = pos0 + c;
+        fill_rope(*h_mstep, pos0);
         std::memcpy(hm_e, e, (size_t) E * 4);
         std::memcpy(hm_h, h_in, (size_t) HC * E * 4);
         // a catch-up waiting (mtp_step with nothing wanted): its rows go into the MTP cache first, in the same graph
@@ -1450,6 +1467,7 @@ public:
             if (mp_n && mtp_flush()) return 1;              // (only the cache's rows wanted: they wait for the next chain)
             h_cstep->n = n; h_cstep->pos0 = pos0; h_cstep->undo = 0; h_cstep->n_keep = n;
             for (int c = 0; c < WMAX; ++c) h_cstep->pos[c] = pos0 + c;
+            fill_rope(*h_cstep, pos0);
             std::memcpy(hm_ce, e, (size_t) n * E * 4);
             std::memcpy(hm_ch, h_in, (size_t) n * HC * E * 4);
             mp_n = n; mp_pos = pos0;
@@ -1459,6 +1477,7 @@ public:
         if (n < 1 || n > WMAX || pos0 < 0 || pos0 + n > m.ctx) { err = "MTP window out of range"; return 1; }
         h_mstep->n = n; h_mstep->pos0 = pos0; h_mstep->undo = 0; h_mstep->n_keep = n;
         for (int c = 0; c < WMAX; ++c) h_mstep->pos[c] = pos0 + c;
+        fill_rope(*h_mstep, pos0);
         std::memcpy(hm_e, e, (size_t) n * E * 4);
         std::memcpy(hm_h, h_in, (size_t) n * HC * E * 4);
         const int W = n;
@@ -2062,6 +2081,7 @@ public:
     std::string pf_refuse(int n, int pos0, int n_logits) const {
         if (family) return "family mode";
         if (!ramx.empty()) return "experts in RAM";
+        if (rope_n) return "positions after a picture";
         if (n_logits > 16 || n_logits > n - (n - 1) / 16 * 16) return "logits of more tokens than the last 16 wanted";
         if (nh % nkv || 64 % (nh / nkv)) return "query heads a key head that don't divide 64";
         if (m.n_qsa > 0 && pos0 + n > m.qsa_budget) return "past QSA's budget (the sparse attention stays on the window path)";
@@ -2254,6 +2274,7 @@ public:
 
     // ---- one window of W columns, every kernel queued on the stream. undo_mode: the DeltaNet step leaves its memory
     // alone and the commits run at the end with Step::n_keep (0 for a check: accept() runs them again with the count) ----
+    bool no_head = false;                       // (a prompt's window whose next words nobody reads: no last mixer, no head)
     bool record_step(int W, const TraceDst * tr, bool undo_mode) {
         cur = d_step;
         const int F = m.n_ff_exp, NU = m.n_expert_used, F2 = m.n_ff_shexp;
@@ -2275,6 +2296,7 @@ public:
             if (m.tok_embd.data) {
                 ep.tok = family ? o.dev_tokens : tok; ep.table = (const uint8_t *) m.tok_embd.data; ep.type = m.tok_embd.type;
                 ep.row_bytes = (int64_t) m.tok_embd.nb1; ep.blk = qtype_info(m.tok_embd.type).blk; ep.bbytes = qtype_info(m.tok_embd.type).bytes;
+                if (!family) ep.pic = h_embd;
             } else ep.rows = embd;
             go("k_embed", k_embed, dim3((E + 255) / 256, W), dim3(256), 0, ep);
         }
@@ -2291,16 +2313,16 @@ public:
             if (o.want_hidden) copy(hid, h, (size_t) W * E * 4, D2D);
         } else {
         if (o.want_hidden) copy(hid, X, (size_t) W * HC * E * 4, D2D);   // (MTP's input: the copies before the last mixer)
-        if (!mixer(m.out, false, W, "last mixer")) return false;
+        if (!no_head && !mixer(m.out, false, W, "last mixer")) return false;
         }
         trace_copy(tr, tp++, h, E, E, W);
         float * lg = family ? o.dev_logits : logits;
         const int ls = family ? o.vocab_stride : vstride;
         pmark(P_HEAD);
-        if (!products({{m.head, wseg(m.head, WE_STORE, lg, ls, 1.0f, 0, m.n_vocab)}}, hq, E / 32, E, W, "output head")) return false;
+        if (!no_head && !products({{m.head, wseg(m.head, WE_STORE, lg, ls, 1.0f, 0, m.n_vocab)}}, hq, E / 32, E, W, "output head")) return false;
         pmark(P_OUT);
         if (!family) {
-            if (!check_mode) copy(h_logits, logits, (size_t) W * vstride * 4, D2H);
+            if (!check_mode && !no_head) copy(h_logits, logits, (size_t) W * vstride * 4, D2H);
             if (o.want_hidden) copy(h_hid, hid, (size_t) W * hid_w() * 4, D2H);
             if (picks && !check_mode) copy(h_picks, picks, (size_t) m.n_layer * WMAX * NU * 4, D2H);
             if (!o.tap_layers.empty()) copy(h_taps, taps, (size_t) W * o.tap_layers.size() * E * 4, D2H);
@@ -2898,9 +2920,20 @@ public:
         bool pgraph = false;
         h_step->n = n; h_step->pos0 = pos0; h_step->undo = undo ? 1 : 0; h_step->n_keep = undo ? 0 : n;
         for (int c = 0; c < WMAX; ++c) h_step->pos[c] = pos0 + c;
-        if (m.tok_embd.data) { if (!tokens) { err = "token ids needed"; return 1; } std::memcpy(h_tok, tokens, (size_t) n * 4); }
+        fill_rope(*h_step, pos0);
+        if (m.tok_embd.data) {
+            if (!tokens) { err = "token ids needed"; return 1; }
+            std::memcpy(h_tok, tokens, (size_t) n * 4);
+            for (int c = 0; c < n; ++c) if (tokens[c] < 0) {        // a picture's word: its row
+                if (!e) { err = "a picture's rows needed"; return 1; }
+                std::memcpy(h_embd + (size_t) c * E, e + (size_t) c * E, (size_t) E * 4);
+            }
+        }
         else { if (!e) { err = "embedding rows needed"; return 1; } std::memcpy(h_embd, e, (size_t) n * E * 4); }
         if (K_ple > 0) { if (!pl) { err = "n-gram rows needed"; return 1; } std::memcpy(h_ple, pl, (size_t) n * K_ple * 4); }
+        const bool nh_ = !out_logits && !undo && !o.trace;
+        struct NoHead { bool & f; ~NoHead() { f = false; } } nh_guard{no_head};
+        no_head = nh_;
         const int W = n;
         RamGuard rg(this);                                  // (split layers: the CPU worker armed for this step)
         wait_commit();
@@ -2930,7 +2963,7 @@ public:
             if (!ok) return 1;
 #else
             if (o.graphs && !prof_uncaptured()) {
-                cudaGraphExec_t & gx = graphs[undo ? 1 : 0][W];
+                cudaGraphExec_t & gx = graphs[nh_ ? 2 : undo ? 1 : 0][W];
                 pgraph = true;
                 if (!gx) {
                     cudaGraph_t g = nullptr;

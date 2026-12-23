@@ -119,6 +119,8 @@ was slower.
 - The accuracy test reads word by word: it can't see a broken prompt or broken guessing. Send a chat prompt past 16 tokens too.
 - One long text can't judge a fragile model: Flash-Next tips into a worse stretch after about 500 words on both engines, depending on the
   VRAM split. Run several splits (`TIERLM_VRAM_MB`) of both engines, and fresh passages (`TIERLM_STEP_RESET=1024`).
+- The word-by-word test and text chats can't see a picture bug: positions after pictures were wrong until Dec 22. Test a chat with pictures whose
+  right answers are known (`long-chat.py`, `PICS=quads`). His chats keep every reply's speed: read them all, not the last line he pastes.
 - Guessing on against off: hold the experts in place (`TIERLM_LIVE_PER_LAYER=0`, `TIERLM_LEND_VRAM=0`) and check the log that guesses were
   made in one run and none in the other. DFlash ignores `TIERLM_DRAFT_N=0`; `TIERLM_SPEC_OFF=1` turns it off in tierlm-logits.
 - Greedy or API-only speeds misled us twice. Card memory at 0 MB free makes every number wrong.

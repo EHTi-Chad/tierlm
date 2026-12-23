@@ -57,7 +57,18 @@ struct AttnPrepArgs {
     // With all components equal this is plain NeoX, bit for bit. The cell written stays pos[c]. q and k heads only (not
     // the QSA indexer).
     const int * mpos; int mpos_stride; int msec[4]; int mrope_inter;
+    // rotary positions of their own (null: pos[], the cells): token c's 3 parts (start, row, column) at r3[j * r3_stride + c], and
+    // at b3 those of the first cell of the QSA block that ends with token c. Pair i takes part 1 when i % 3 == 1 and i < 3 sec1, part
+    // 2 when i % 3 == 2 and i < 3 sec2, else part 0: for text, whose parts are equal, plain NeoX. The indexer's rotations too
+    // (unlike mpos). A picture's words have 3 different parts, and text after one a position that isn't its cell.
+    const int * r3, * b3; int r3_stride, sec1, sec2;
 };
+
+static __device__ __forceinline__ float r3_pos(const AttnPrepArgs & p, const int * r, int c, int t) {
+    const int i = t % (p.n_rot / 2 > 0 ? p.n_rot / 2 : 1);
+    const int j = i % 3 == 1 && i < 3 * p.sec1 ? 1 : i % 3 == 2 && i < 3 * p.sec2 ? 2 : 0;
+    return (float) r[(size_t) j * p.r3_stride + c];
+}
 
 // the position rotation pair i (of n_rot / 2) of token c uses
 static __device__ __forceinline__ float mrope_pos(const AttnPrepArgs & p, int c, int i) {
@@ -85,7 +96,7 @@ __global__ void __launch_bounds__(256) k_attn_prep(const AttnPrepArgs p) {
     const int b = (int) blockIdx.x, c = (int) blockIdx.y, t = (int) threadIdx.x, hd = p.hd;
     if (b < p.n_head + p.n_kv) {
         if (c >= n) return;
-        const float pos = p.mpos ? mrope_pos(p, c, t % (p.n_rot / 2 > 0 ? p.n_rot / 2 : 1)) : (float) p.pos[c];
+        const float pos = p.mpos ? mrope_pos(p, c, t % (p.n_rot / 2 > 0 ? p.n_rot / 2 : 1)) : p.r3 ? r3_pos(p, p.r3, c, t) : (float) p.pos[c];
         if (b < p.n_head) {
             const float x = p.qg[(size_t) c * p.qg_stride + (size_t) b * hd * (p.gated ? 2 : 1) + t];
             sh[t] = head_norm(x, t, hd, p.q_norm, p.eps, scratch);
@@ -119,7 +130,7 @@ __global__ void __launch_bounds__(256) k_attn_prep(const AttnPrepArgs p) {
             const float v = head_norm(x, t, D, p.iq_norm, p.eps, scratch);
             if (t < D) sh[t] = v;
             __syncthreads();
-            if (t < D) p.iqbuf[(size_t) cc * p.iqbuf_stride + (size_t) h * D + t] = rope_neox(sh, t, p.n_rot, (float) p.pos[cc], p.base, 1.0f, 1.0f);
+            if (t < D) p.iqbuf[(size_t) cc * p.iqbuf_stride + (size_t) h * D + t] = rope_neox(sh, t, p.n_rot, p.r3 ? r3_pos(p, p.r3, cc, t) : (float) p.pos[cc], p.base, 1.0f, 1.0f);
             __syncthreads();
         }
     }
@@ -136,7 +147,7 @@ __global__ void __launch_bounds__(256) k_attn_prep(const AttnPrepArgs p) {
         const float v = head_norm(m, t, D, p.ik_norm, p.eps, scratch);
         if (t < D) sh[t] = v;
         __syncthreads();
-        const float r = t < D ? rope_neox(sh, t, p.n_rot, (float) (pc - R + 1), p.base, 1.0f, 1.0f) : 0.0f;
+        const float r = t < D ? rope_neox(sh, t, p.n_rot, p.b3 ? r3_pos(p, p.b3, cc, t) : (float) (pc - R + 1), p.base, 1.0f, 1.0f) : 0.0f;
         __syncthreads();
         if (t < D) p.kc[(size_t) pc * D + t] = f2h_bits(r);
     }
