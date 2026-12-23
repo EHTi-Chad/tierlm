@@ -74,17 +74,14 @@ experts too (it was built for NemoChonk), Flash-Next, then prompts, images, and 
 **ALL SETTINGS in the panel work on the new engine** (Chad, Dec 22), for every model family, on both builds. None may send a model to the
 old engine. The panel's settings are what `loadBody` and `samplingBody` in `web/index.html` send. Go through them one by one: each needs a
 reply on the new engine (the speed line says `engine new`) and right text.
-- Known to fall back, read from `engine_make` in `src/model_engine.cpp`: every KV cache type but `f16`; more than one card; more than one
+- Known to fall back, read from `engine_make` in `src/model_engine.cpp`: more than one card; more than one
   connection; CPU only (an older plan left it out; "all settings" puts it back); anything that puts the context memory or the attention off the
   card (the split by layers, context split).
 - Works through the host, not the card: `top_k` above 1,024.
 - The rest (batch, threads, cores, flash attention, experts used, VRAM limit, RAM to keep free, guessing and lookup, penalties, seed...): some are
   used in every test, but no one has checked them all. **Not checked** until a list with a result for each exists.
 
-**The KV cache options** (Chad, Dec 22): `q8_0`, `q5_0`, `q4_0` and `f32` as well as `f16`; all but `f16` still
-send the model to the old engine. A smaller context memory leaves more VRAM for the model. `q8_0` first: the attention kernels and
-their emulator test have it, `q4x_engine.cu` is fixed to `KV_F16` and `engine_make` refuses the rest. Worked out, not measured, for `q8_0`
-at 256K: 3.0 GB freed on Flash-Next, 2.5 GB on Qwen4. Check accuracy, the RAM and SSD spill, and speed for each.
+**The KV cache options:** done on Dec 22 for Qwen4, Flash-Next and NemoChonk (`rebuild/results/5090-2026-12-22-kv`); each later family needs them too.
 
 **Gate:** every model of both families loads, reads and replies with no ggml call, on both builds, also when it spills to RAM and
 to the SSD.

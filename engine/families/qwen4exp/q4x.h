@@ -62,7 +62,7 @@ struct Layer {
     // gated attention (+ QSA indexer)
     Mat wq, wk, wv, wo;
     const float * q_norm = nullptr, * k_norm = nullptr;
-    void * k_cache = nullptr, * v_cache = nullptr;   // f16 rows, one a position
+    void * k_cache = nullptr, * v_cache = nullptr;   // rows of Model::kv_type, one a position
     size_t k_row = 0, v_row = 0;                     // bytes a position
     Mat idx_q, idx_k;
     const float * idx_q_norm = nullptr, * idx_k_norm = nullptr;
@@ -142,6 +142,7 @@ struct Model {
     int n_vocab = 0;
     int ple_dim = 0, ple_heads = 0, ple_kernel = 0, ple_dil = 0;
     int ctx = 0;                    // positions the caches hold
+    int kv_type = 0;                // the caches' type, kcommon.cuh's CtxType: 0 f16, 1 q8_0, 2 f32, 3 q5_0, 4 q4_0
     std::vector<Layer> layers;
     Mixer out;                      // the last mixer (no inject)
     Mat head;

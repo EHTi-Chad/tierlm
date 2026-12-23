@@ -2083,7 +2083,7 @@ void Model::LoadState::sec_placement() {
         // holds the experts of every layer used last, not all of some layers'; TIERLM_COLD_ALL=0: off, for Qwen4's
         // family alone TIERLM_Q4X_POOL=0. Qwen4's only where its engine can run: ggml's graph would read past the pool)
         auto off = [](const char* k) { const char* e = std::getenv(k); return e && !std::strcmp(e, "0"); };
-        const bool q4 = hp.arch == "qwen4exp" && hp.hc && G == 1 && opt.parallel <= 1 && m->kv_t_ == GGML_TYPE_F16 &&
+        const bool q4 = hp.arch == "qwen4exp" && hp.hc && G == 1 && opt.parallel <= 1 && (m->kv_t_ == GGML_TYPE_F16 || !off("TIERLM_Q4X_KV")) &&
                         cuda_like(ggml_backend_name(m->gpus_[0])) && !off("TIERLM_Q4X_POOL") && !off("TIERLM_Q4X_RAMX");
         pool_ok = m->tlm_on_ && m->tlm_v2_ && (hp.nemochonk || q4) && !off("TIERLM_COLD_ALL");
         in.cold_all = pool_ok;

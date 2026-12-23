@@ -306,6 +306,7 @@ struct NcKvArgs {
     const float * w, * b; float eps;
     uint8_t * k_cache, * v_cache; int64_t k_cell, v_cell;
     const int * pos; const int * n_dev;
+    int kv_type;                                    // kcommon.cuh's CtxType
 };
 __global__ void __launch_bounds__(256) k_nc_kv(const NcKvArgs p) {
     TLM_SHARED float scratch[32];
@@ -314,15 +315,15 @@ __global__ void __launch_bounds__(256) k_nc_kv(const NcKvArgs p) {
     if (c >= n) return;
     uint8_t * kr = p.k_cache + (int64_t) p.pos[c] * p.k_cell, * vr = p.v_cache + (int64_t) p.pos[c] * p.v_cell;
     if (t < p.hd) {
-        kv_put32(KV_F16, kr, t & ~31, p.kk[(size_t) c * p.hd + t]);
-        kv_put32(KV_F16, vr, t & ~31, p.vv[(size_t) c * p.hd + t]);
+        kv_put32(p.kv_type, kr, t & ~31, p.kk[(size_t) c * p.hd + t]);
+        kv_put32(p.kv_type, vr, t & ~31, p.vv[(size_t) c * p.hd + t]);
     }
     float x = t < p.ID ? p.ik[(size_t) c * p.ID + t] : 0.0f;
     const float mean = block_sum(x, scratch) / (float) p.ID;
     x = t < p.ID ? x - mean : 0.0f;
     __syncthreads();
     const float sc = k_rsqrt(block_sum(x * x, scratch) / (float) p.ID + p.eps);
-    if (t < p.ID) kv_put32(KV_F16, kr + 2 * (int64_t) p.hd, t & ~31, x * sc * p.w[t] + p.b[t]);
+    if (t < p.ID) kv_put32(p.kv_type, kr + kv_row_bytes(p.kv_type, p.hd), t & ~31, x * sc * p.w[t] + p.b[t]);
     tlm_pdl_trigger();
 }
 // The indexer's score of every position a token sees: sum over heads of w[h] relu(q[h] . key) x scale. Only past `top`
@@ -334,6 +335,7 @@ struct NcScoreArgs {
     float * score; int score_stride;
     int top; const int * pos; const int * n_dev;
 };
+template <int KV>
 __global__ void __launch_bounds__(256) k_nc_score(const NcScoreArgs p) {
     TLM_SHARED float q[kNcIdxMax], wh[32];
     tlm_pdl_wait();
@@ -347,10 +349,10 @@ __global__ void __launch_bounds__(256) k_nc_score(const NcScoreArgs p) {
     if ((int) threadIdx.x < p.IH) wh[threadIdx.x] = p.w[(size_t) c * p.IH + threadIdx.x];
     __syncthreads();
     for (int r = (int) blockIdx.x * nw + wk; r < nb; r += (int) gridDim.x * nw) {
-        const uint8_t * row = p.k_cache + (int64_t) r * p.k_cell + 2 * (int64_t) p.hd;
+        const uint8_t * row = p.k_cache + (int64_t) r * p.k_cell + kv_row_bytes(KV, p.hd);
         float k[8];
 #pragma unroll
-        for (int i = 0; i < 8; ++i) k[i] = i < per ? kv_get(KV_F16, row, 32 * i + lane) : 0.0f;
+        for (int i = 0; i < 8; ++i) k[i] = i < per ? kv_get(KV, row, 32 * i + lane) : 0.0f;
         float s = 0.0f;
         for (int h = 0; h < p.IH; ++h) {
             float d = 0.0f;

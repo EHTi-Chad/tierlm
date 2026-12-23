@@ -32,8 +32,8 @@ settings.
 
 **The work**
 - Correct output before speed. A build that writes wrong text has no speed.
-- The old engine is a dead end (Dec 22): no fixes on it, and by the end its code is deleted. Its only use is a number to test and then
-  beat: every model must run better on the new engine.
+- NO MORE OLD (Chad, Dec 22 evening): the old engine isn't fixed and isn't run in tests; compare with its saved numbers and beat them.
+  Every model and ALL settings move to the new engine, and every reference to the old one is cut, piece by piece as each moves.
 - Speed floor: 464 tok/s on average (80% of Basalt's 580) writing code, Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090, in his own
   chat-page test. No floor for AMD, other models or other cards: correct, and as fast as we can.
 - Finish one model family before starting the next. Order so far: Qwen4 and NemoChonk, then the rest of `rebuild/MODELS.md`.

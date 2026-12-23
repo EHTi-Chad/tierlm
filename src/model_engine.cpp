@@ -175,9 +175,11 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len);
 tlm::q4x::Model nc_model;                        // (NemoChonk: set by engine_make just before tlm_create_)
 void* nc_create(int dev, const void*, char* err, size_t err_len) { return q4x_open(dev, nc_model, err, err_len); }
 bool q4x_want_picks = false;                     // (experts that follow the conversation: every step's picks come back)
+int q4x_kv_type = 0;                             // (set by engine_make: the context memory's type)
 void* q4x_create(int dev, const void* gm, char* err, size_t err_len) {
     const ggml_tlm_model& g = *(const ggml_tlm_model*)gm;
     tlm::q4x::Model m;
+    m.kv_type = q4x_kv_type;
     m.n_layer = g.n_layer; m.n_embd = g.n_embd; m.hc = g.hc; m.hc_rank = g.hc_rank; m.rms_eps = g.rms_eps; m.hc_prescaled = g.hc_prescaled != 0;
     m.ssm_state = g.ssm_state; m.ssm_k_heads = g.ssm_k_heads; m.ssm_v_heads = g.ssm_v_heads; m.ssm_conv = g.ssm_conv;
     m.dn_sigmoid_gate = g.dn_sigmoid_gate != 0;
@@ -360,6 +362,7 @@ std::string Model::engine_nc_model() {
     tlm::q4x::Model& m = nc_model;
     m = tlm::q4x::Model{};
     m.nc = true;
+    m.kv_type = q4x_kv_type;
     m.n_layer = hp.n_layer; m.n_embd = hp.n_embd; m.hc = hp.nc_streams; m.rms_eps = hp.rms_eps; m.ln_eps = hp.ln_eps; m.relu2_clamp = hp.relu2_clamp;
     m.ssm_state = hp.ssm_state; m.ssm_k_heads = hp.ssm_k_heads; m.ssm_v_heads = hp.ssm_v_heads; m.ssm_conv = hp.ssm_conv;
     m.gdp_updates = hp.gdp_updates; m.gdp_vdim = hp.gdp_vdim; m.latent = hp.latent;
@@ -498,7 +501,14 @@ bool Model::engine_make() {
     const bool ramx_ok = false;
 #endif
     if (hot_only_ || (!live_.empty() && !ramx_ok)) return no("experts in RAM");
+#if defined(TIERLM_Q4X_ENGINE)
+    // the context memory's type as the new engine numbers it (q4x.h Model::kv_type); TIERLM_Q4X_KV=0: 16-bit only
+    q4x_kv_type = kv_t_ == GGML_TYPE_F16 ? 0 : !tlm_v2_ || env_off("TIERLM_Q4X_KV") ? -1 : kv_t_ == GGML_TYPE_Q8_0 ? 1 : kv_t_ == GGML_TYPE_F32 ? 2 :
+                  kv_t_ == GGML_TYPE_Q5_0 ? 3 : kv_t_ == GGML_TYPE_Q4_0 ? 4 : -1;
+    if (q4x_kv_type < 0) return no("a context memory other than 16-bit");
+#else
     if (kv_t_ != GGML_TYPE_F16) return no("a context memory other than 16-bit");
+#endif
     if (kv_stream_ || swa_R_ || n_seq_max() != 1) return no("this context memory layout");
     if (rope_freqs_ || !hp.rope_ff.empty()) return no("scaled rotary positions");
     if (hp.mla || hp.mamba || (hp.nemochonk && !nc) || hp.dsv4 || hp.ink || hp.mhc) return no("this architecture");
@@ -740,7 +750,7 @@ bool Model::engine_make() {
         q4x_mtp = tlm::q4x::MtpBlock{};
         const char* qm = std::getenv("TIERLM_Q4X_MTP");
         const Layer* y = mtp_.get();
-        if (y && (qm ? qm[0] != '0' : tlm_v2_drafter_) && y->k_cache && y->v_cache && y->k_cache->type == GGML_TYPE_F16 && !y->head && !y->head_norm &&
+        if (y && (qm ? qm[0] != '0' : tlm_v2_drafter_) && y->k_cache && y->v_cache && (int)y->k_cache->type == (int)kv_t_ && !y->head && !y->head_norm &&
             !y->mtp_embd && y->hc_head_norm && y->eh_proj && !y->idx_q && y->router && y->down_x && y->down_s && !y->gate_xh && !y->up_xh &&
             !y->down_xh && !y->gate_up_xh && !y->router_b && !y->exp_probs_b) {
             tlm::q4x::Layer& L = q4x_mtp.layer;

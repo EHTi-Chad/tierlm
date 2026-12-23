@@ -108,13 +108,18 @@
         std::memset(&kv, 0, sizeof kv);
         kv.kk = kk; kv.vv = vv; kv.ik = ik; kv.hd = hd; kv.ID = ID; kv.w = N.ikn; kv.b = N.ikn_b; kv.eps = m.ln_eps;
         kv.k_cache = (uint8_t *) L.k_cache; kv.v_cache = (uint8_t *) L.v_cache; kv.k_cell = (int64_t) L.k_row; kv.v_cell = (int64_t) L.v_row;
-        kv.pos = cur->pos; kv.n_dev = &cur->n;
+        kv.pos = cur->pos; kv.n_dev = &cur->n; kv.kv_type = m.kv_type;
         go("k_nc_kv", k_nc_kv, dim3((unsigned) W), dim3(256), 0, kv);
         NcScoreArgs sa;
         std::memset(&sa, 0, sizeof sa);
         sa.k_cache = kv.k_cache; sa.k_cell = kv.k_cell; sa.hd = hd; sa.ID = ID; sa.IH = IH; sa.iq = iq; sa.w = iwt;
         sa.scale = 1.0f / std::sqrt((float) ID * IH); sa.score = score; sa.score_stride = ss; sa.top = top; sa.pos = cur->pos; sa.n_dev = &cur->n;
-        go("k_nc_score", k_nc_score, dim3((unsigned) (2 * sms), (unsigned) W), dim3(256), 0, sa);
+        switch (m.kv_type) {
+#define X(KV, NM) case KV: go("k_nc_score<" NM ">", k_nc_score<KV>, dim3((unsigned) (2 * sms), (unsigned) W), dim3(256), 0, sa); break;
+            KV_TYPES(X)
+#undef X
+            default: return fail("a context memory of a type the engine doesn't have");
+        }
         QsaArgs qp;
         std::memset(&qp, 0, sizeof qp);
         qp.score = score; qp.score_stride = ss; qp.sel = qsel; qp.sel_stride = top; qp.info = qinfo; qp.R = 1; qp.top = top; qp.pos = cur->pos; qp.n_dev = &cur->n;
@@ -125,8 +130,12 @@
         at.part_o = part_o; at.part_m = part_m; at.part_l = part_l; at.n_head = nh; at.n_kv = 1; at.scale = 1.0f / std::sqrt((float) hd);
         at.R = 1; at.pos = cur->pos; at.n_dev = &cur->n; at.split = att_split; at.min_chunk = att_split != kAttSplit ? 64 : 0;
         at.sel = qsel; at.sel_stride = top; at.info = qinfo;
-        if (hd == 256) go("k_attn<256,f16>", k_attn<256, KV_F16>, dim3(1, att_split, W), dim3(256), 0, at);
-        else           go("k_attn<128,f16>", k_attn<128, KV_F16>, dim3(1, att_split, W), dim3(256), 0, at);
+        switch (m.kv_type) {
+#define X(KV, NM) case KV: if (hd == 256) go("k_attn<256," NM ">", k_attn<256, KV>, dim3(1, att_split, W), dim3(256), 0, at); \
+                           else           go("k_attn<128," NM ">", k_attn<128, KV>, dim3(1, att_split, W), dim3(256), 0, at); break;
+            KV_TYPES(X)
+#undef X
+        }
         AttCombArgs cp;
         std::memset(&cp, 0, sizeof cp);
         cp.part_o = part_o; cp.part_m = part_m; cp.part_l = part_l; cp.oq = oq; cp.oq_stride = oq_cols(); cp.n_head = nh; cp.hd = hd; cp.n_dev = &cur->n; cp.split = att_split;
@@ -284,7 +293,7 @@
                 if (!ok(L.wq, E, nh * hd, "attn_q") || !ok(L.wk, E, hd, "attn_k") || !ok(L.wv, E, hd, "attn_v") || !ok(L.wo, nh * hd, E, "attn_output") ||
                     !ok(L.idx_q, E, (int64_t) m.qsa_heads * m.qsa_dim, "indexer q") || !ok(L.idx_k, E, m.qsa_dim, "indexer k") || !ok(N.iw, E, m.qsa_heads, "indexer weights")) return false;
                 if (!N.iqn || !N.iqn_b || !N.ikn || !N.ikn_b || !L.k_cache || !L.v_cache) return bad("an attention tensor is missing");
-                if (L.k_row < (size_t) (hd + m.qsa_dim) * 2 || L.v_row < (size_t) hd * 2) return bad("a context memory row of an unexpected size");
+                if (hd % 32 || m.qsa_dim % 32 || (int64_t) L.k_row < kv_row_bytes(m.kv_type, hd + m.qsa_dim) || (int64_t) L.v_row < kv_row_bytes(m.kv_type, hd)) return bad("a context memory row of an unexpected size");
             }
             if (!N.ffn) continue;
             if (!N.rf || !N.wf || !N.mf || !N.ffn_norm) return bad("a layer's stream weights are missing");

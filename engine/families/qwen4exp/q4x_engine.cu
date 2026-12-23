@@ -119,6 +119,8 @@ static bool r_sync(rstream_t st, std::string & err) {
 #define Q4_TYPES(X) X(T_Q4_0) X(T_Q4_1) X(T_Q5_0) X(T_Q5_1) X(T_Q8_0) X(T_Q2_K) X(T_Q3_K) X(T_Q4_K) X(T_Q5_K) X(T_Q6_K) \
     X(T_IQ4_NL) X(T_IQ4_XS) X(T_MXFP4) X(T_NVFP4)
 #endif
+// The context memory's types (the app's KV cache setting)
+#define KV_TYPES(X) X(KV_F16, "f16") X(KV_Q8_0, "q8_0") X(KV_Q5_0, "q5_0") X(KV_Q4_0, "q4_0") X(KV_F32, "f32")
 static bool nc_type_ok(int t) {
 #define X(T) if (t == T) return true;
     NC_TYPES(X)
@@ -878,7 +880,7 @@ public:
             std::memset(&ap, 0, sizeof ap);
             ap.qg = qg; ap.qg_stride = 2 * nh * hd; ap.gated = 1; ap.kk = kk; ap.kk_stride = nkv * hd; ap.vv = vv; ap.vv_stride = nkv * hd;
             ap.q_norm = L.q_norm; ap.k_norm = L.k_norm; ap.k_cache = (uint8_t *) L.k_cache; ap.v_cache = (uint8_t *) L.v_cache;
-            ap.k_cell = (int64_t) L.k_row; ap.v_cell = (int64_t) L.v_row; ap.kv_type = KV_F16; ap.qbuf = qbuf; ap.qbuf_stride = nh * hd;
+            ap.k_cell = (int64_t) L.k_row; ap.v_cell = (int64_t) L.v_row; ap.kv_type = m.kv_type; ap.qbuf = qbuf; ap.qbuf_stride = nh * hd;
             ap.n_head = nh; ap.n_kv = nkv; ap.hd = hd; ap.n_rot = m.n_rot;
             ap.base = m.rope_base; ap.fscale = m.rope_scale; ap.mscale = m.rope_attn_factor; ap.eps = m.rms_eps; ap.pos = pos;
             if (L.qsa_ratio) {
@@ -907,8 +909,13 @@ public:
                 go("k_qsa_select", k_qsa_select, dim3(W), dim3(1024), 0, qp);
                 at.sel = qsel; at.sel_stride = top; at.info = qinfo;
             }
-            if (hd == 256) go("k_attn<256,f16>", k_attn<256, KV_F16>, dim3(nkv, att_split, W), dim3(256), 0, at);
-            else           go("k_attn<128,f16>", k_attn<128, KV_F16>, dim3(nkv, att_split, W), dim3(256), 0, at);
+            switch (m.kv_type) {
+#define X(KV, NM) case KV: if (hd == 256) go("k_attn<256," NM ">", k_attn<256, KV>, dim3(nkv, att_split, W), dim3(256), 0, at); \
+                           else           go("k_attn<128," NM ">", k_attn<128, KV>, dim3(nkv, att_split, W), dim3(256), 0, at); break;
+                KV_TYPES(X)
+#undef X
+                default: return fail("a context memory of a type the engine doesn't have");
+            }
             AttCombArgs cp;
             std::memset(&cp, 0, sizeof cp);
             cp.part_o = part_o; cp.part_m = part_m; cp.part_l = part_l; cp.qg = qg; cp.qg_stride = 2 * nh * hd;
@@ -2143,7 +2150,7 @@ public:
                 std::memset(&ap, 0, sizeof ap);
                 ap.qg = qgp; ap.qg_stride = 2 * nh * hd; ap.gated = 1; ap.kk = kkp; ap.kk_stride = nkv * hd; ap.vv = vvp; ap.vv_stride = nkv * hd;
                 ap.q_norm = L.q_norm; ap.k_norm = L.k_norm; ap.k_cache = (uint8_t *) L.k_cache; ap.v_cache = (uint8_t *) L.v_cache;
-                ap.k_cell = (int64_t) L.k_row; ap.v_cell = (int64_t) L.v_row; ap.kv_type = KV_F16; ap.qbuf = qbufp; ap.qbuf_stride = nh * hd;
+                ap.k_cell = (int64_t) L.k_row; ap.v_cell = (int64_t) L.v_row; ap.kv_type = m.kv_type; ap.qbuf = qbufp; ap.qbuf_stride = nh * hd;
                 ap.n_head = nh; ap.n_kv = nkv; ap.hd = hd; ap.n_rot = m.n_rot;
                 ap.base = m.rope_base; ap.fscale = m.rope_scale; ap.mscale = m.rope_attn_factor; ap.eps = m.rms_eps; ap.pos = posp;
                 if (L.qsa_ratio) {
@@ -2161,8 +2168,13 @@ public:
                 pa.scale = m.kq_scale > 0 ? m.kq_scale : 1.0f / std::sqrt((float) hd); pa.pos = posp;
                 const int QT = kPfAttRows / (nh / nkv);
                 const dim3 ag((unsigned) ((n + QT - 1) / QT), (unsigned) nkv);
-                if (hd == 256) go("k_pf_attn<256,f16>", k_pf_attn<256, KV_F16>, ag, dim3(256), pf_attn_smem(256), pa);
-                else           go("k_pf_attn<128,f16>", k_pf_attn<128, KV_F16>, ag, dim3(256), pf_attn_smem(128), pa);
+                switch (m.kv_type) {
+#define X(KV, NM) case KV: if (hd == 256) go("k_pf_attn<256," NM ">", k_pf_attn<256, KV>, ag, dim3(256), pf_attn_smem(256), pa); \
+                           else           go("k_pf_attn<128," NM ">", k_pf_attn<128, KV>, ag, dim3(256), pf_attn_smem(128), pa); break;
+                    KV_TYPES(X)
+#undef X
+                    default: return fail("a context memory of a type the engine doesn't have");
+                }
                 if (!gemm_go(L.wo, oqp, nh * hd / 32, nh * hd, yp, E, n, "attention out")) return false;
             }
             go("k_pf_inject", k_pf_inject, dim3((unsigned) ((E + 255) / 256), (unsigned) n), dim3(256), 0, Xp, (const float *) yp, (const float *) injfp, E, HC);
@@ -2730,6 +2742,7 @@ public:
         if (Hk <= 0 || Hv % Hk) return bad("DeltaNet value heads that aren't a multiple of the key heads");
         if (m.ssm_conv < 2 || m.ssm_conv > 8) return bad("an unexpected DeltaNet convolution");
         if (hd != 128 && hd != 256) return bad("attention heads other than 128 or 256 wide");
+        if (m.kv_type < KV_F16 || m.kv_type > KV_Q4_0) return bad("a context memory of a type the engine doesn't have");
         if (nkv <= 0 || nh % nkv || nh / nkv > kAttGMax) return bad("more than 16 query heads a key/value head");
         if (m.n_rot > hd || m.n_rot % 2) return bad("an unexpected rotation width");
         if (m.n_qsa > 0 && (m.qsa_dim % 32 || m.qsa_dim > 256 || m.qsa_dim < m.n_rot || m.qsa_budget <= 0)) return bad("an unexpected QSA indexer");

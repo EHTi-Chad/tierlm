@@ -98,26 +98,60 @@ static __device__ __host__ __forceinline__ uint16_t f2h_bits(float f) {
     return (uint16_t) (s | (q + (rem > 0x1000u || (rem == 0x1000u && (q & 1)))));
 }
 
-// Context memory: a row of `hd` numbers as f16 or as q8_0 blocks (34 bytes: f16 d, 32 int8; ggml's layout)
-enum CtxType : int { KV_F16 = 0, KV_Q8_0 = 1 };   // context memory (not gguf.h's KvType: metadata)
-static __device__ __host__ __forceinline__ int64_t kv_row_bytes(int kv, int hd) { return kv == KV_Q8_0 ? (int64_t) hd / 32 * 34 : (int64_t) hd * 2; }
+// Context memory: a row of `hd` numbers as f16, f32, or blocks of 32 in ggml's layouts: q8_0 (34 bytes: f16 d, 32 int8),
+// q5_0 (22: f16 d, the 32 fifth bits, 16 bytes of two 4-bit codes) and q4_0 (18: f16 d, 16 bytes of two codes)
+enum CtxType : int { KV_F16 = 0, KV_Q8_0 = 1, KV_F32 = 2, KV_Q5_0 = 3, KV_Q4_0 = 4 };   // context memory (not gguf.h's KvType: metadata)
+static __device__ __host__ __forceinline__ int64_t kv_row_bytes(int kv, int hd) {
+    return kv == KV_F16 ? (int64_t) hd * 2 : kv == KV_F32 ? (int64_t) hd * 4 : (int64_t) hd / 32 * (kv == KV_Q8_0 ? 34 : kv == KV_Q5_0 ? 22 : 18);
+}
 static __device__ __forceinline__ float kv_get(int kv, const uint8_t * row, int i) {
     if (kv == KV_F16) return h2f_d(ld16(row + 2 * i));
-    const uint8_t * b = row + (i / 32) * 34;
-    return h2f_d(ld16(b)) * (float) (int8_t) b[2 + i % 32];
+    if (kv == KV_F32) return *(const float *) (row + 4 * (size_t) i);
+    const int l = i % 32;
+    if (kv == KV_Q8_0) {
+        const uint8_t * b = row + (i / 32) * 34;
+        return h2f_d(ld16(b)) * (float) (int8_t) b[2 + l];
+    }
+    if (kv == KV_Q5_0) {
+        const uint8_t * b = row + (i / 32) * 22;
+        const int c = ((b[6 + l % 16] >> (l < 16 ? 0 : 4)) & 15) | (((b[2 + l / 8] >> (l % 8)) & 1) << 4);
+        return h2f_d(ld16(b)) * (float) (c - 16);
+    }
+    const uint8_t * b = row + (i / 32) * 18;
+    return h2f_d(ld16(b)) * (float) (((b[2 + l % 16] >> (l < 16 ? 0 : 4)) & 15) - 8);
 }
-// One warp stores 32 consecutive numbers (lane l: number i0 + l, i0 a multiple of 32) of a row. q8_0: d = max|x| / 127
-// kept as f16, codes round(x / d) with the unrounded d (as ggml's quantize_row_q8_0).
+// One warp stores 32 consecutive numbers (lane l: number i0 + l, i0 a multiple of 32) of a row, rounded as ggml does (and
+// engine/cpu's kv_store). q8_0: d = max|x| / 127 kept as f16, codes round(x / d) with the unrounded d. q5_0 / q4_0: d = the
+// number of largest magnitude, with its sign (the first of equals), / -16 or / -8; codes from 0 up, the middle is 0.
 static __device__ __forceinline__ void kv_put32(int kv, uint8_t * row, int i0, float v) {
     const int lane = tlm_lane() & 31;
     if (kv == KV_F16) {
         *(uint16_t *) (row + 2 * (i0 + lane)) = f2h_bits(v);             // (rows are 2-byte aligned)
         return;
     }
-    uint8_t * b = row + (i0 / 32) * 34;
+    if (kv == KV_F32) { *(float *) (row + 4 * (size_t) (i0 + lane)) = v; return; }
     const float amax = tlm_warp_max<32>(fabsf(v));
-    const float d = amax / 127.0f, id = d != 0.0f ? 1.0f / d : 0.0f;
-    b[2 + lane] = (uint8_t) (int8_t) (int) roundf(v * id);
+    if (kv == KV_Q8_0) {
+        uint8_t * b = row + (i0 / 32) * 34;
+        const float d = amax / 127.0f, id = d != 0.0f ? 1.0f / d : 0.0f;
+        b[2 + lane] = (uint8_t) (int8_t) (int) roundf(v * id);
+        if (lane == 0) *(uint16_t *) b = f2h_bits(d);
+        return;
+    }
+    const int first = 32 - (int) tlm_warp_max<32>(fabsf(v) == amax ? (float) (32 - lane) : 0.0f);
+    const float mx = tlm_shfl(v, first < 32 ? first : 0);
+    const bool q5 = kv == KV_Q5_0;
+    const int top = q5 ? 31 : 15;
+    const float d = mx / (q5 ? -16.0f : -8.0f), id = d != 0.0f ? 1.0f / d : 0.0f;
+    int q = (int) (v * id + (q5 ? 16.5f : 8.5f));
+    if (q > top) q = top;
+    const int hi = tlm_shfl(q, lane < 16 ? lane + 16 : lane);
+    uint8_t * b = row + (i0 / 32) * (q5 ? 22 : 18);
+    if (lane < 16) b[(q5 ? 6 : 2) + lane] = (uint8_t) ((q & 15) | ((hi & 15) << 4));
+    if (q5) {                                                            // the fifth bits: lane 8 j's sum over its 8 lanes is byte j
+        const int bits = tlm_warp_sum<8>(((q >> 4) & 1) << (lane % 8));
+        if (lane % 8 == 0) b[2 + lane / 8] = (uint8_t) bits;
+    }
     if (lane == 0) *(uint16_t *) b = f2h_bits(d);
 }
 
