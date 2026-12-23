@@ -426,7 +426,7 @@ static bool expert_run(Pool& pool, const ExpertLayerCpu& L, int n_tok, int nu, c
                 const ExpertMat& SB = joined ? L.gate_up : M;   // scale: per matrix (joined: one for both)
                 const float sc = SB.scale ? SB.scale[e] : 1.0f;
                 const ExpertMat& BM = joined ? (is_up ? L.up : L.gate) : M;   // biases: given per half
-                const float* b = BM.bias ? BM.bias + (size_t) e * BM.bias_es + (dst0 - (is_up ? ff : 0)) : nullptr;
+                const float* b = BM.bias ? BM.bias_row(e) + (dst0 - (is_up ? ff : 0)) : nullptr;
                 if (sc != 1.0f || b) for (int i = 0; i < nt; ++i) for (int r = 0; r < nrr; ++r) o[i][r] = o[i][r] * sc + (b ? b[r] : 0.0f);
             };
             if (relu2) { pass(L.up, lo, hi - lo, ff + lo, true); continue; }
@@ -467,7 +467,7 @@ static bool expert_run(Pool& pool, const ExpertLayerCpu& L, int n_tok, int nu, c
                 for (int i = 0; i < nt; ++i) { const int pk = s.order[p0 + i]; a[i] = s.pick.row(pk); o[i] = tmp + (size_t) pk * cb; }
                 rows_fn(M.type, M.expert(e) + (size_t) r0 * M.rs, M.rs, nr, ff, a, nt, o);
                 const float sc = M.scale ? M.scale[e] : 1.0f;
-                const float* b = M.bias ? M.bias + (size_t) e * M.bias_es + r0 : nullptr;
+                const float* b = M.bias ? M.bias_row(e) + r0 : nullptr;
                 if (sc != 1.0f || b) for (int i = 0; i < nt; ++i) for (int r = 0; r < nr; ++r) o[i][r] = o[i][r] * sc + (b ? b[r] : 0.0f);
             }
         }

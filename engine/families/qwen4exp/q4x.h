@@ -50,9 +50,18 @@ struct NcLayer {
     Mat iw, up_d, down_d, lat_down, lat_up;
 };
 
+// gpt-oss's layer (engine/families/gptoss): what Layer has no place for. Its norms are mix_attn.norm and mix_ffn.norm.
+struct GpoLayer {
+    bool swa = false;               // attends to the last Model::n_swa positions only
+    int ring = 0;                   // rows of its ring (cell = position mod ring), 0: a row a position
+    const float * bq = nullptr, * bk = nullptr, * bv = nullptr, * bo = nullptr, * sinks = nullptr, * router_b = nullptr;
+    const float * gate_b = nullptr, * up_b = nullptr, * down_b = nullptr;   // on the card, [n_expert][rows], by expert id (split layers too)
+};
+
 struct Layer {
     int kind = DELTANET;
     NcLayer nc;
+    GpoLayer gpo;
     Mixer mix_attn, mix_ffn;
     // Gated DeltaNet
     Mat qkvz, qkv, z, ba, beta, alpha, ssm_out;
@@ -163,6 +172,11 @@ struct Model {
     // part and n_ff_shexp its width; a layer with slot_of set (one entry, -1) has that part in RAM: the CPU worker answers it as expert
     // 0, the only pick, through ram_mailbox(layer). The MTP block: the same kind of layer, then MtpBlock::head_norm.
     bool plain = false;
+    // gpt-oss (gpo, with plain): attention with biases, sinks and sliding windows, YaRN, experts with biases (engine/families/gptoss)
+    bool gpo = false;
+    int n_swa = 0;
+    std::vector<float> rope_ff;     // per-pair divisors of the rotation frequency
+    float swiglu_alpha = 1.702f, swiglu_limit = 7.0f;
     Mat tok_embd;                   // on the card: rows read by the step from token ids (family mode); else rows from the host
     float embd_scale = 1.0f;
 };

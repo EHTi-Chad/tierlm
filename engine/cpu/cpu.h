@@ -138,6 +138,8 @@ struct ExpertMat {
     const float* scale = nullptr;   // host, per expert (NVFP4 files: the product times scale[e]); may be null
     const float* bias = nullptr;    // host, per expert rows (gpt-oss); expert e's at bias + e * bias_es
     size_t bias_es = 0;
+    const int32_t* bias_of = nullptr;   // expert e's bias row is bias_of[e]'s (a RAM part holds some experts, the biases all of them); null: e's
+    const float* bias_row(int e) const { return bias ? bias + (size_t)(bias_of ? bias_of[e] : e) * bias_es : nullptr; }
 };
 
 struct ExpertLayerCpu {

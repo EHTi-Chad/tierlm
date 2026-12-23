@@ -122,6 +122,7 @@ struct Hparams {
     // hyper-connections the hc copies before the last stream mixer (hc x n_embd).
     int hidden_width() const { return hc ? hc * n_embd : n_embd; }
     // Qwen3.5 / 3.6 / 3.8, dense and mixture of experts: the new engine runs them as Qwen4 with one stream and no mixers
+    bool gptoss() const { return arch == "gpt-oss"; }
     bool qwen35() const { return arch == "qwen35" || arch == "qwen35moe"; }
     // ...and its per-layer embedding (PLE) on some layers: each token's hashed 2- and 3-grams look up rows of one
     // big table (ple_dim numbers per row, ngram.heads() rows per token), gated by the streams and smoothed by a

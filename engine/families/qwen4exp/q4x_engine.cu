@@ -25,6 +25,7 @@
 #include "../../kernels/prefill_gdn.cuh"
 #include "../../kernels/prefill_attn.cuh"
 #include "../nemochonk/nc_kernels.cuh"
+#include "../gptoss/gpo_kernels.cuh"
 
 #include <chrono>
 #include <cmath>
@@ -253,7 +254,15 @@ public:
         int cap = 0;                                       // VRAM slots (0: every expert of the layer is in RAM)
         std::vector<float> sc_id[4], sc_slot;              // [n_expert] each; [4][cap], what the card has
         float * sc_dev = nullptr;                          // [4][cap], or null: a file without scales, or no slots
+        int32_t * exp_of = nullptr;                        // gpt-oss: the expert in each slot [cap] on the card (its biases go by expert)
+        std::vector<int32_t> exp_host;
     };
+    void ram_experts(Ramx & rx, const int32_t * so) {      // (as ram_scales: copied on the engine's stream; the caller syncs)
+        if (!rx.exp_of) return;
+        std::fill(rx.exp_host.begin(), rx.exp_host.end(), 0);
+        for (int e = 0; e < m.n_expert; ++e) if (so[e] >= 0 && so[e] < rx.cap) rx.exp_host[(size_t) so[e]] = e;
+        r_copy(rx.exp_of, rx.exp_host.data(), rx.exp_host.size() * 4, H2D, stream);
+    }
     // the scales of the experts now in VRAM, in slot order, to the card (copied on the engine's stream; the caller syncs)
     void ram_scales(Ramx & rx, const int32_t * so) {
         if (!rx.sc_dev) return;
@@ -806,12 +815,14 @@ public:
     }
 
 #include "../nemochonk/nc_recipe.inc"
+#include "../gptoss/gpo_recipe.inc"
 
     // One layer of a window (the model's, or the MTP block's: li = n_layer, an attention layer). kv_only (an attention
     // layer: the MTP block's catch-up): only what the context memory needs, the mixer, the key and value products and
     // their rows into the cache (k_attn_prep's key heads); no queries, attention, experts. The rows are the same bytes.
     bool layer(int li, const Layer & L, int W, const TraceDst * tr, int & tp, bool undo_mode, bool kv_only = false) {
         if (m.nc) return nc_layer(li, L, W, tr, tp, undo_mode);
+        if (m.gpo) return gpo_layer(li, L, W, tr, tp);
         const int F = m.n_ff_exp, NU = m.n_expert_used, F2 = m.n_ff_shexp;
         const int * pos = cur->pos;
         if (L.ple_key.data) {                           // the n-gram embedding
@@ -2342,6 +2353,7 @@ public:
             go("k_embed", k_embed, dim3((E + 255) / 256, W), dim3(256), 0, ep);
         }
         int tp = 0;
+        if (m.gpo && !gpo_begin()) return false;
         for (int li = 0; li < m.n_layer; ++li)
             if (!layer(li, m.layers[li], W, tr, tp, undo_mode)) return false;
         // (family mode: the core's n_keep in device memory. Standalone undo steps always carry n_keep 0 (accept() or the
@@ -2384,7 +2396,8 @@ public:
         nh = m.n_head; nkv = m.n_head_kv; hd = m.head_dim; K_ple = m.ple_heads * m.ple_dim;
         if (m.nc) { xp_on = hc_read = false; m.dfl.on = false; m.mtp.draft_vocab = 0; }   // (qwen4exp's own kernels and drafter)
         if (m.plain) { hc_read = false; if (HC != 1) return fail("more than one stream"); }
-        if (m.nc ? !nc_shapes() : !check_shapes()) return false;
+        if (m.gpo) { xp_on = false; m.dfl.on = false; m.mtp.on = false; }
+        if (m.nc ? !nc_shapes() : m.gpo ? !gpo_shapes() : !check_shapes()) return false;
         // 16-bit n-gram taps: F32 copies (made below, once the stream exists)
         gdn_index.assign((size_t) m.n_layer, -1);
         for (int i = 0; i < m.n_layer; ++i) {
@@ -2547,9 +2560,15 @@ public:
                 for (int k = 0; k < 4; ++k)
                     if (*sc[k]) { rx.sc_id[k].assign(*sc[k], *sc[k] + m.n_expert); *sc[k] = rx.sc_dev + (size_t) k * rx.cap; }
             }
+            if (m.gpo && rx.cap > 0) {
+                void * eo = nullptr;
+                if (!r_alloc(&eo, (size_t) rx.cap * 4)) return fail("not enough VRAM for the RAM experts' state");
+                rx.exp_of = (int32_t *) eo; rx.exp_host.assign((size_t) rx.cap, 0);
+            }
             ramx_of[(size_t) li] = (int) ramx.size();
             ramx.push_back(std::move(rx));
             ram_scales(ramx.back(), L.slot_of);
+            ram_experts(ramx.back(), L.slot_of);
         }
         if (ramx.empty()) return true;
         void * a = nullptr, * b = nullptr, * c = nullptr;
@@ -2584,6 +2603,7 @@ public:
             if (so[e] >= ramx[(size_t) i].cap) { err = "set_slot_of: a VRAM slot past the slot array"; return 1; }
         r_copy(ramx[(size_t) i].slot_of, so, (size_t) m.n_expert * 4, H2D, stream);
         ram_scales(ramx[(size_t) i], so);
+        ram_experts(ramx[(size_t) i], so);
         std::string e2;
         if (!r_sync(stream, e2)) { err = e2; return 1; }
         return 0;
@@ -2700,6 +2720,7 @@ public:
             TAKE(ffu, float, Wn * fw); TAKE(ffq, A8g, Wn * fw / 32); TAKE(lat, float, Wn * m.latent); TAKE(latq, A8g, Wn * m.latent / 32);
             TAKE(moe, float, Wn * m.latent); TAKE(moeq, A8g, Wn * m.latent / 32); TAKE(iwt, float, Wn * m.qsa_heads);
         }
+        if (m.gpo) { TAKE(g_st, gpo::Step, 1); TAKE(g_sel, int, Wn * std::max(1, m.n_swa)); TAKE(g_info, int, Wn * 2); }
         if (o.want_picks && !family) TAKE(picks, int32_t, (size_t) m.n_layer * Wn * m.n_expert_used);
         TAKE(rlog, float, Wn * (m.n_expert + 1)); TAKE(sgraw, float, Wn); TAKE(sel, int, Wn * m.n_expert_used); TAKE(wsel, float, Wn * m.n_expert_used);
         TAKE(actq, A8g, Wn * (m.n_expert_used + 1) * std::max(m.n_ff_exp, m.n_ff_shexp) / 32);   // [c][topk + 1][max(F, Fs) / 32]: the library's layout (shared slot last)
@@ -2926,6 +2947,7 @@ public:
 #endif
             r_free(rx.slot_of); r_free(rx.st);
             if (rx.sc_dev) r_free(rx.sc_dev);
+            if (rx.exp_of) r_free(rx.exp_of);
         }
         for (void * p : {(void *) r_selv, (void *) r_where, (void *) r_ydummy, pf_mem}) if (p) r_free(p);
         if (h_hcr_gave) r_free_host(h_hcr_gave);

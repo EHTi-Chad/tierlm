@@ -155,7 +155,7 @@ Plan plan_placement(const Input& in, const Io& io) {
     std::vector<std::vector<int>> on_dev(G);                 // per GPU
     std::vector<int> ldev(nl_all, -1);                       // per layer: the GPU holding its KV cache, or -1
     const std::vector<float>& usage = in.usage;
-    auto is_bias = [&](int ti) { return ends_with(T[ti].name, ".bias") && T[ti].name.size() > 5; };
+    auto is_bias = [&](int ti) { return ti >= 0 && ends_with(T[ti].name, ".bias") && T[ti].name.size() > 5; };
     const bool use_hot = use_hot_of(in);
     const bool live = use_hot && in.live_wanted;
     p.use_hot = use_hot;
@@ -462,6 +462,7 @@ Plan plan_placement(const Input& in, const Io& io) {
                     continue;
                 }
                 if (n.compare(0, 4, "blk.") != 0 || n.find("tier_") != std::string::npos || !in_file(it) || T[it].bf16_conv) continue;
+                if (is_bias(it < (int)T.size() ? it : -1)) continue;     // (gpt-oss: a few MB, and split layers have VRAM copies the loader fills from them)
                 if (n.size() > 5 && (n.compare(n.size() - 5, 5, ".cold") == 0 || n.compare(n.size() - 4, 4, ".hot") == 0)) continue;
                 const int l = std::atoi(n.c_str() + 4);
                 const bool ex = n.find("_exps") != std::string::npos;

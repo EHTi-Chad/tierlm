@@ -51,6 +51,23 @@ __global__ void __launch_bounds__(128) k_gpo_args(Step * st, const int32_t * n_t
     tlm_pdl_trigger();
 }
 
+// (inside Qwen4's engine, gpo_recipe.inc) the engine's own step numbers into this family's, and the sliding window's cell lists as
+// k_gpo_args makes them. n, pos: the window's width and each token's position. Grid WMAX, 128 threads.
+__global__ void __launch_bounds__(128) k_gpo_begin(Step * st, const int * n, const int * pos, int * sel, int * info, int n_swa, int ring) {
+    tlm_pdl_wait();
+    const int c = (int) blockIdx.x;
+    if (threadIdx.x == 0) {
+        if (c == 0) { st->n = *n < 1 ? 1 : *n > WMAX ? WMAX : *n; st->pos0 = pos[0]; }
+        st->pos[c] = pos[c]; st->one[c] = 1.0f;
+    }
+    if (n_swa > 0) {
+        const int p = pos[c], L = p + 1 < n_swa ? p + 1 : n_swa, lo = p - L + 1;
+        for (int i = (int) threadIdx.x; i < L; i += (int) blockDim.x) sel[(size_t) c * n_swa + i] = cell_of(lo + i, ring);
+        if (threadIdx.x == 0) { info[2 * c] = 1; info[2 * c + 1] = L; }
+    }
+    tlm_pdl_trigger();
+}
+
 // The residual stream X [c][E] starts as the token's embedding row: read here from the table by token id (any format
 // engine/quant.h decodes), or copied from floats the host made.
 struct EmbedArgs {
@@ -231,6 +248,8 @@ struct GuArgs {
     ExpGuArgs a;
     const float * bg, * bu; int64_t b_stride;       // [expert][b_stride] or null
     float alpha, limit;
+    const int32_t * eid;                            // experts split between VRAM and RAM: the expert in each VRAM slot (the biases go by
+                                                    // expert, the weights by slot); null: slot = expert
 };
 template <int T>
 __global__ void __launch_bounds__(256) k_gpo_gate_up(const GuArgs q) {
@@ -247,8 +266,9 @@ __global__ void __launch_bounds__(256) k_gpo_gate_up(const GuArgs q) {
     const uint8_t * gw = p.g + (int64_t) e * p.g_exp_bytes;
     const uint8_t * uw = p.u + (int64_t) e * p.u_exp_bytes;
     const float sg = p.sc_g ? p.sc_g[e] : 1.0f, su = p.sc_u ? p.sc_u[e] : 1.0f;
-    const float * bg = q.bg ? q.bg + (int64_t) e * q.b_stride : nullptr;
-    const float * bu = q.bu ? q.bu + (int64_t) e * q.b_stride : nullptr;
+    const int be = q.eid ? q.eid[e] : e;
+    const float * bg = q.bg ? q.bg + (int64_t) be * q.b_stride : nullptr;
+    const float * bu = q.bu ? q.bu + (int64_t) be * q.b_stride : nullptr;
     int coff[kWinMax];
 #pragma unroll
     for (int c = 0; c < kWinMax; ++c) coff[c] = c < m ? tl[c] * p.x_stride : 0;
@@ -281,6 +301,7 @@ __global__ void __launch_bounds__(256) k_gpo_gate_up(const GuArgs q) {
 struct DownArgs {
     ExpDownArgs a;
     const float * bd; int64_t b_stride;             // [expert][b_stride] or null
+    const int32_t * eid;                            // (as GuArgs')
 };
 template <int T>
 __global__ void __launch_bounds__(128) k_gpo_down(const DownArgs q) {
@@ -298,7 +319,7 @@ __global__ void __launch_bounds__(128) k_gpo_down(const DownArgs q) {
     if (m > 0 && e >= 0) {
         const uint8_t * dw = p.d + (int64_t) e * p.exp_bytes;
         const float sc = p.sc ? p.sc[e] : 1.0f;
-        const float * bd = q.bd ? q.bd + (int64_t) e * q.b_stride : nullptr;
+        const float * bd = q.bd ? q.bd + (int64_t) (q.eid ? q.eid[e] : e) * q.b_stride : nullptr;
         int coff[kWinMax];
 #pragma unroll
         for (int c = 0; c < kWinMax; ++c) coff[c] = c < m ? (tl[c] * (p.topk + 1) + jl[c]) * fb : 0;
