@@ -1,11 +1,11 @@
 # tierlm new engine: status
 
-**As of Dec 22, 2026, 5:43 PM (Toronto), commit `dfbaf452` on `rebuild`.** Rewritten by `/handoff`. Rules, paths and lessons: `CLAUDE.md`. Plan and
+**As of Dec 22, 2026, 8:03 PM (Toronto), commit `dfbaf452` on `rebuild`.** Rewritten by `/handoff`. Rules, paths and lessons: `CLAUDE.md`. Plan and
 process: `HANDOFF.md`. Each model's state: `rebuild/MODELS.md`.
 
 ## State
 
-- Branch `rebuild`, last commit before this file's own `dfbaf452` (Flash-Next). **Not pushed:** it and this file's commit; GitHub has `f418c270`.
+- Branch `rebuild`, last commit before this file's own `dfbaf452` (Flash-Next). Chad asked for a push at 8 PM: `git status -sb` shows whether it went.
   `build-gate-cu12.9` has the code; the zips and `build-preview-portable` are older.
 - Last build Chad tested: `6b9e84b` (Dec 21 evening). His own preview still has that day's build; its server
   wasn't running at 3:22 PM Dec 22, and nothing was on port 8041 after 4 PM either. Why it stopped isn't known; no crash is logged.
