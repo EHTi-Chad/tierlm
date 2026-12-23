@@ -25,6 +25,7 @@
 #include "../../kernels/prefill_gdn.cuh"
 #include "../../kernels/prefill_hc.cuh"
 #include "../../kernels/gemm_q8.cuh"
+#include "../../kernels/attn_t.cuh"
 #include "../../kernels/gemm_fp4.cuh"
 #include "../../kernels/prefill_attn.cuh"
 #include "../nemochonk/nc_kernels.cuh"
@@ -2394,6 +2395,16 @@ public:
                 pa.scale = m.kq_scale > 0 ? m.kq_scale : 1.0f / std::sqrt((float) hd); pa.pos = posp;
                 const int QT = kPfAttRows / (nh / nkv);
                 const dim3 ag((unsigned) ((n + QT - 1) / QT), (unsigned) nkv);
+                // TIERLM_Q4X_PREFILL_ATT=1: attention on the f16 tensor cores (attn_t.cuh; 52 ms of 2,000 tokens against 20 on the 5090, Dec 23)
+                static const bool att_t = std::getenv("TIERLM_Q4X_PREFILL_ATT") && std::getenv("TIERLM_Q4X_PREFILL_ATT")[0] == '1';
+                if (att_t && pf_tc() && nh / nkv <= 16 && (m.kv_type == KV_F16 || m.kv_type == KV_Q8_0) && (hd == 128 || hd == 256)) {
+                    const int rows = hd == 256 ? AttT<256>::ROWS : AttT<128>::ROWS;
+                    const dim3 tg((unsigned) ((n * (nh / nkv) + rows - 1) / rows), (unsigned) nkv);
+                    if (hd == 256 && m.kv_type == KV_F16) go("k_attn_t<256,f16>", k_attn_t<256, KV_F16>, tg, dim3(32 * AttT<256>::NW), 0, pa);
+                    else if (hd == 256) go("k_attn_t<256,q8_0>", k_attn_t<256, KV_Q8_0>, tg, dim3(32 * AttT<256>::NW), 0, pa);
+                    else if (m.kv_type == KV_F16) go("k_attn_t<128,f16>", k_attn_t<128, KV_F16>, tg, dim3(32 * AttT<128>::NW), 0, pa);
+                    else go("k_attn_t<128,q8_0>", k_attn_t<128, KV_Q8_0>, tg, dim3(32 * AttT<128>::NW), 0, pa);
+                } else
                 switch (m.kv_type) {
 #define X(KV, NM) case KV: if (hd == 256) go("k_pf_attn<256," NM ">", k_pf_attn<256, KV>, ag, dim3(256), pf_attn_smem(256), pa); \
                            else           go("k_pf_attn<128," NM ">", k_pf_attn<128, KV>, ag, dim3(256), pf_attn_smem(128), pa); break;
@@ -2427,8 +2438,21 @@ public:
                     go("k_pf_router_sum", k_pf_router_sum, dim3((unsigned) ((rows + 255) / 256), (unsigned) n), dim3(256), 0, (const float *) gp, rk, rows, n, out, stride);
                     return true;
                 };
+#if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
+                // the router on the f16 tensor cores (TIERLM_Q4X_PREFILL_RT=0: threads); its rows as f16 made each time (1 MB)
+                static const bool rt_on = !(std::getenv("TIERLM_Q4X_PREFILL_RT") && std::getenv("TIERLM_Q4X_PREFILL_RT")[0] == '0');
+                const bool rt_t = rt_on && pf_fp4 && L.router.type == T_F32 && L.router.nb1 == (size_t) E * 4 && E % 256 == 0 && (size_t) 8 * NE <= (size_t) HC * E && NE * NU > 0 && NE <= pf_max * NU * F / E;
+                if (rt_t) {
+                    go("k_pf_f16", k_pf_f16, dim3((unsigned) ((E + 255) / 256), (unsigned) n), dim3(256), 0, (const float *) hp, E, h16p);
+                    go("k_pf_f16", k_pf_f16, dim3((unsigned) ((E + 255) / 256), (unsigned) NE), dim3(256), 0, (const float *) L.router.data, E, act16p);
+                    go("k_gemm_h16", k_gemm_h16, dim3((unsigned) ((n + 63) / 64), (unsigned) ((NE + 63) / 64), 4), dim3(256), 0, (const uint16_t *) act16p, (const uint16_t *) h16p, E, NE, n, gp);
+                    go("k_pf_router_sum", k_pf_router_sum, dim3((unsigned) ((NE + 255) / 256), (unsigned) n), dim3(256), 0, (const float *) gp, 4, NE, n, rlogp, NE + 1);
+                } else
+#endif
                 if (!rows_f(L.router, NE, rlogp, NE + 1) && !gemm_go(L.router, hqp, E / 32, E, rlogp, NE + 1, n, "router", nullptr, nullptr, false, 0, 0, NE)) return false;
+                pf_fine("router");
                 if (L.gate_inp_s.data && !rows_f(L.gate_inp_s, 1, sgp, 1) && !gemm_go(L.gate_inp_s, hqp, E / 32, E, sgp, 1, n, "shared gate row", nullptr, nullptr, false, 0, 0, 1)) return false;
+                pf_fine("gate row");
                 go("k_pf_pick", k_pf_pick, dim3((unsigned) ((n + 7) / 8)), dim3(256), 0, ra, n);
             } else
             for (int k = 0; k < nch; ++k) {
@@ -2463,19 +2487,23 @@ public:
             else          go("k_moe_fill<64>", k_moe_fill<64>, dim3((unsigned) NE), dim3(256), 0, (const int *) selp, P, NU, NE, mp);
 #if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
             if (fp4) {                                  // NVFP4: f16 activations, the scales inside the products
-                auto prod = [&](const Mat & w, const uint16_t * x, int K, float * y, int64_t ys, const float * sc, const int * idx) {
+                auto prod = [&](const Mat & w, const uint16_t * x, int K, float * y, int64_t ys, const float * sc, const int * idx, const Mat * w2 = nullptr, const float * sc2 = nullptr, float * y2 = nullptr) {
                     GemmArgs p;
                     std::memset(&p, 0, sizeof p);
                     p.w = (const uint8_t *) w.data; p.row_bytes = (int64_t) w.nb1; p.exp_bytes = (int64_t) w.nb2; p.M = (int) w.ne1; p.K = K; p.in_idx = idx; p.y = y; p.y_stride = ys;
                     p.scale = 1.0f; p.exp_scale = sc; p.N = P; p.t_exp = mte; p.t_p0 = mtp0; p.t_n = mtn; p.ntiles = mnt;
                     if (!gemm_fp4_ok(p)) return fail("NVFP4 experts of an unexpected layout (TIERLM_Q4X_PREFILL_FP4=0)");
-                    go("k_gemm_fp4", k_gemm_fp4, dim3((unsigned) std::min(pf_tiles, (P + 63) / 64 + NE), (unsigned) ((p.M + kGf4M - 1) / kGf4M)), dim3(kGf4Threads), gemm_fp4_smem(), p, x, K);
+                    go("k_gemm_fp4", k_gemm_fp4, dim3((unsigned) std::min(pf_tiles, (P + 63) / 64 + NE), (unsigned) ((p.M + kGf4M - 1) / kGf4M), w2 ? 2u : 1u), dim3(kGf4Threads), gemm_fp4_smem(), p, x, K,
+                       (const uint8_t *) (w2 ? w2->data : nullptr), sc2, y2);
                     return err.empty();
                 };
                 pf_fine("exp plan");
                 go("k_pf_f16", k_pf_f16, dim3((unsigned) ((E + 255) / 256), (unsigned) n), dim3(256), 0, (const float *) hp, E, h16p);
                 pf_fine("exp f16");
-                if (!prod(L.gate, h16p, E, gup, 2 * F, L.sc_gate, mpos) || !prod(L.up, h16p, E, gup + F, 2 * F, L.sc_up, mpos)) return false;
+                if (L.up.nb1 == L.gate.nb1 && L.up.nb2 == L.gate.nb2 && L.up.ne1 == L.gate.ne1 && (uintptr_t) L.up.data % 8 == 0) {
+                    if (!prod(L.gate, h16p, E, gup, 2 * F, L.sc_gate, mpos, &L.up, L.sc_up, gup + F)) return false;
+                }
+                else if (!prod(L.gate, h16p, E, gup, 2 * F, L.sc_gate, mpos) || !prod(L.up, h16p, E, gup + F, 2 * F, L.sc_up, mpos)) return false;
                 pf_fine("exp gate, up");
                 go("k_pf_swiglu_f16", k_pf_swiglu_f16, dim3((unsigned) ((F + 255) / 256), (unsigned) P), dim3(256), 0, (const float *) gup, (int64_t) 2 * F, F, act16p);
                 pf_fine("exp swiglu");

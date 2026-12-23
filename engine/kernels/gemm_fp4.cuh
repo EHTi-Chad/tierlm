@@ -17,8 +17,9 @@ struct __align__(16) Gf4Stage { uint8_t w[kGf4M * kGf4WP]; uint8_t x[kGf4N * kGf
 static inline size_t gemm_fp4_smem() { return kGf4NS * sizeof(Gf4Stage); }
 static inline bool gemm_fp4_ok(const GemmArgs & p) { return p.K % kGf4K == 0 && p.row_bytes == p.K / 64 * 36 && (uintptr_t) p.w % 8 == 0 && p.exp_bytes % 8 == 0 && p.t_exp; }
 
-// p.x is not read: xh [input column][K] f16 at xp_pos, xh_stride numbers apart. Grid (tiles, ceil(M / 128))
-__global__ void TLM_LB1(512) k_gemm_fp4(const GemmArgs p, const uint16_t * xh, int xh_stride) {
+// p.x is not read: xh [input column][K] f16 at xp_pos, xh_stride numbers apart. Grid (tiles, ceil(M / 128), 1, or 2: a second matrix of the same shape
+// beside the first, w2 with its scales sc2, out to y2: gate and up in one launch)
+__global__ void TLM_LB1(512) k_gemm_fp4(const GemmArgs p, const uint16_t * xh, int xh_stride, const uint8_t * w2, const float * sc2, float * y2) {
 #if defined(TLM_HAS_XP) && !defined(TLM_HOST_EMU)
     TLM_DYN_SMEM(uint8_t, raw);
     Gf4Stage * sm = (Gf4Stage *) raw;
@@ -27,7 +28,8 @@ __global__ void TLM_LB1(512) k_gemm_fp4(const GemmArgs p, const uint16_t * xh, i
     if (nt <= 0) return;
     const int tid = (int) threadIdx.x, lane = tlm_lane(), warp = tid / 32, wr = warp / 4, wc = warp % 4, g = lane >> 2, c = lane & 3;
     const int r0 = (int) blockIdx.y * kGf4M, nst = p.K / kGf4K;
-    const uint8_t * wm = p.w + (int64_t) e * p.exp_bytes;
+    const bool two = blockIdx.z == 1;
+    const uint8_t * wm = (two ? w2 : p.w) + (int64_t) e * p.exp_bytes;
     auto issue = [&](int s) {
         Gf4Stage & b = sm[s % kGf4NS];
         for (int i = tid; i < kGf4M * 9; i += kGf4Threads) {
@@ -76,7 +78,9 @@ __global__ void TLM_LB1(512) k_gemm_fp4(const GemmArgs p, const uint16_t * xh, i
         if (s + kGf4NS < nst) issue(s + kGf4NS);
         tlm_cp_async_commit();
     }
-    const float scale = p.exp_scale ? p.scale * p.exp_scale[e] : p.scale;
+    const float * sc = two ? sc2 : p.exp_scale;
+    const float scale = sc ? p.scale * sc[e] : p.scale;
+    float * y = two ? y2 : p.y;
 #pragma unroll
     for (int i = 0; i < 2; ++i)
 #pragma unroll
@@ -84,7 +88,70 @@ __global__ void TLM_LB1(512) k_gemm_fp4(const GemmArgs p, const uint16_t * xh, i
 #pragma unroll
             for (int f = 0; f < 4; ++f) {
                 const int row = r0 + 32 * wr + 16 * i + g + 8 * (f >> 1), t = 16 * wc + 8 * j + 2 * c + (f & 1);
-                if (row < p.M && t < nt) p.y[(size_t) (p0 + t) * p.y_stride + row] = acc[i][j][f] * scale;
+                if (row < p.M && t < nt) y[(size_t) (p0 + t) * p.y_stride + row] = acc[i][j][f] * scale;
+            }
+    tlm_cp_async_wait<0>();
+    tlm_pdl_trigger();
+#endif
+}
+// The same product for a small float matrix, both sides f16 at xp_pos (the router): 64 rows x 64 columns a block, K in gridDim.z pieces, the pieces' sums
+// at out [piece][c][ne]. Grid (ceil(N / 64), ceil(ne / 64), pieces); 256 threads: 8 warps of 32 rows x 16 columns
+__global__ void TLM_LB1(256) k_gemm_h16(const uint16_t * w, const uint16_t * x, int K, int ne, int N, float * out) {
+#if defined(TLM_HAS_XP) && !defined(TLM_HOST_EMU)
+    __align__(16) TLM_SHARED uint8_t ws[2][64 * kGf4XP / 2 + 64 * 8], xs[2][64 * kGf4XP / 2 + 64 * 8];
+    constexpr int KS = 64, PITCH = 2 * KS + 16;                     // 64 numbers a stage, two stages
+    const int tid = (int) threadIdx.x, lane = tlm_lane(), warp = tid / 32, wr = warp / 4, wc = warp % 4, g = lane >> 2, c = lane & 3;
+    const int c0 = (int) blockIdx.x * 64, r0 = (int) blockIdx.y * 64, nst = K / KS / (int) gridDim.z, k0 = (int) blockIdx.z * nst * KS;
+    auto issue = [&](int s) {
+        for (int i = tid; i < 64 * 8; i += 256) {
+            const int r = i / 8, pc = i % 8, row = r0 + r < ne ? r0 + r : ne - 1, col = c0 + r < N ? c0 + r : N - 1;
+            tlm_cp_async16(ws[s & 1] + r * PITCH + 16 * pc, w + (size_t) row * K + k0 + s * KS + 8 * pc);
+            tlm_cp_async16(xs[s & 1] + r * PITCH + 16 * pc, x + (size_t) col * K + k0 + s * KS + 8 * pc);
+        }
+    };
+    tlm_pdl_wait();
+    issue(0);
+    tlm_cp_async_commit();
+    if (nst > 1) issue(1);
+    tlm_cp_async_commit();
+    float acc[2][2][4];
+#pragma unroll
+    for (int i = 0; i < 2; ++i)
+#pragma unroll
+        for (int j = 0; j < 2; ++j) acc[i][j][0] = acc[i][j][1] = acc[i][j][2] = acc[i][j][3] = 0.0f;
+    for (int s = 0; s < nst; ++s) {
+        tlm_cp_async_wait<1>();
+        __syncthreads();
+        uint32_t b[2][8];
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            const uint8_t * xr = xs[s & 1] + (16 * wc + 8 * j + g) * PITCH;
+            xp_act_words<false>(xr, c, 0, b[j]);
+            xp_act_words<false>(xr, c, 4, b[j] + 4);
+        }
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            uint32_t wa[8], wb[8];
+            const uint8_t * a = ws[s & 1] + (32 * wr + 16 * i + g) * PITCH;
+            xp_act_words<false>(a, c, 0, wa); xp_act_words<false>(a, c, 4, wa + 4);
+            xp_act_words<false>(a + 8 * PITCH, c, 0, wb); xp_act_words<false>(a + 8 * PITCH, c, 4, wb + 4);
+#pragma unroll
+            for (int m = 0; m < 4; ++m)
+#pragma unroll
+                for (int j = 0; j < 2; ++j) xp_mma(acc[i][j], wa[2 * m], wb[2 * m], wa[2 * m + 1], wb[2 * m + 1], b[j][2 * m], b[j][2 * m + 1]);
+        }
+        __syncthreads();
+        if (s + 2 < nst) issue(s + 2);
+        tlm_cp_async_commit();
+    }
+#pragma unroll
+    for (int i = 0; i < 2; ++i)
+#pragma unroll
+        for (int j = 0; j < 2; ++j)
+#pragma unroll
+            for (int f = 0; f < 4; ++f) {
+                const int row = r0 + 32 * wr + 16 * i + g + 8 * (f >> 1), col = c0 + 16 * wc + 8 * j + 2 * c + (f & 1);
+                if (row < ne && col < N) out[((size_t) blockIdx.z * N + col) * ne + row] = acc[i][j][f];
             }
     tlm_cp_async_wait<0>();
     tlm_pdl_trigger();
