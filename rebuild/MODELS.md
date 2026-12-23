@@ -59,10 +59,10 @@ the cards, the CPU's share of a model whose whole layers sit in RAM. A reader an
 ## Notes
 
 - **a** The whole engine file, NemoChonk included, for the RTX 20 to 50 and all 11 AMD targets, Dec 22 afternoon
-  (`scripts\check-cards.bat`, `rebuild/results/5090-2026-12-22-qwen4-iq`, again after the SSD change, `-qwen4-ssd`, with Flash-Next, `-flash-next`, and at the end of the day, `-guess-rule`). The whole AMD app: for the RX 9070 family only.
+  (`scripts\check-cards.bat`, `rebuild/results/5090-2026-12-22-qwen4-iq`, again after the SSD change, `-qwen4-ssd`, with Flash-Next, `-flash-next`, and at the end of the day, `-guess-rule`, `-chat-thinking`). The whole AMD app: for the RX 9070 family only.
 - **b** On the RTX 5090, same results folder: NVFP4 (speed, accuracy) and Unsloth's regular UD-Q4_K_XL (accuracy). Unsloth's
   UD-IQ3_XXS and ISTA-DASLab's IQ3_S (speed, accuracy, guessing): `rebuild/results/5090-2026-12-22-qwen4-iq`. IQ1 to IQ3 weights are
-  read in the experts only; in another tensor they still send the file to the old engine.
+  read in the experts only; in another tensor they still send the file to the old engine. NVFP4 in Chad's chat page, thinking on: `-chat-thinking`.
 - **c** Also sent to ggml: attention or context memory off the card, several conversations at
   once, two cards, and anything `engine_make` in `src/model_engine.cpp` refuses.
 - **d** The same code as Qwen4, with Q2_0 experts for its UD-IQ3_XXS.

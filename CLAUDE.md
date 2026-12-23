@@ -125,6 +125,10 @@ was slower.
   differ from start to start, so compare in turns, several starts, the same reply length.
 - Guessing on against off: hold the experts in place (`TIERLM_LIVE_PER_LAYER=0`, `TIERLM_LEND_VRAM=0`) and check the log that guesses were
   made in one run and none in the other. DFlash ignores `TIERLM_DRAFT_N=0`; `TIERLM_SPEC_OFF=1` turns it off in tierlm-logits.
+- Compare replies with the same thinking setting. Thinking text runs at 221 to 261 tok/s, so a reply that is mostly thinking looks like a slow
+  build. Check the saved chat for `<think>`, and look at the preview's settings before he tests.
 - Greedy or API-only speeds misled us twice. Card memory at 0 MB free makes every number wrong.
 - `/api/load` saves the settings it is given over the user's own: tests use a settings file of their own.
+- Start the preview with `explorer.exe C:\dev\tierlm-preview\start-tierlm-preview.bat`. Started straight from Claude's shell, its window opens but
+  the server doesn't run: `NoDefaultCurrentDirectoryInExePath` is set there.
 - An exe that is running can be renamed but not overwritten. MSVC lacks `_cvtsh_ss`. After a merge, look for conflict markers.

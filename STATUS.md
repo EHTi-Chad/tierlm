@@ -1,21 +1,20 @@
 # tierlm new engine: status
 
-**As of Dec 22, 2026, 11:30 PM (Toronto), commit `71e3a34f` on `rebuild`.** Rewritten by `/handoff`. Rules, paths and lessons: `CLAUDE.md`. Plan and
+**As of Dec 22, 2026, 11:50 PM (Toronto), commit `92278166` on `rebuild`.** Rewritten by `/handoff`. Rules, paths and lessons: `CLAUDE.md`. Plan and
 process: `HANDOFF.md`. Each model's state: `rebuild/MODELS.md`.
 
 ## State
 
-- Branch `rebuild`, last commit before this file's own `71e3a34f`. Chad asked for the push: `git status -sb` shows whether it went. `build-gate-cu12.9` has it;
-  the zips and `build-preview-portable` are older.
-- Last build Chad tested: `61e0f985` (Dec 22, 8:12 to 8:33 PM). His preview has `975991bd` since 9:55 PM, not tested by him, and without the guess
-  rule's fix (`61e0f985` and Dec 21's are beside it). Its start file has the guess rule on since 8:20 PM.
+- Branch `rebuild`, last commit before this file's own `92278166`. Pushed up to `85a75d6d`; the later ones wait for Chad's word. `build-gate-cu12.9`
+  has `92278166`; the zips and `build-preview-portable` are older.
+- Last build Chad tested: `71e3a34f` (Dec 22, 11:40 to 11:43 PM). His preview runs it since 11:37 PM, without the thinking fix (`92278166`). Older
+  servers are beside it (`975991bd`, `61e0f985`, Dec 21's). Its start file has the guess rule on.
 - On GitHub: pre-release `v0.9.13-preview1`, the RTX 50 zip built from `11ef0182` (Qwen4 only). The latest release is 0.9.12.
-- **Built, not sent:** `dist\tierlm-0.9.13-preview2-windows-rtx50.zip` (630 MB, sha256 172424260bc04fc2...), Qwen4 and NemoChonk, for the
-  5080 PC. In it Qwen4's IQ1 to IQ3 files still run on the old engine, and Qwen4 has no SSD spill of its own. The zip is on the 5090 PC.
+- **Built, not sent:** `dist\tierlm-0.9.13-preview2-windows-rtx50.zip` (630 MB, sha256 172424260bc04fc2...), Qwen4 and NemoChonk, for the 5080 PC. In it Qwen4's IQ1 to IQ3 files still run on the old engine, and Qwen4 has no SSD spill of its own. The zip is on the 5090 PC.
 
 | What Chad asked for | Where it stands |
 |---|---|
-| The speed floor | **Not met in his test** (below). Through the API usually passed; on his own web page prompt 454 on average |
+| The speed floor | **Not met in his test**: 370 on Dec 22 with thinking on, 410 on Dec 21 (below). Through the API usually passed; on his own web page prompt 454 on average |
 | NVIDIA and AMD | The engine compiles for every card in scope. The whole AMD app compiles for the RX 9070 family |
 | GGUF and NVFP4 files | Two families reply on the new engine; Flash-Next's 84 GB file is steady there, no speed yet |
 | No ggml, and every model better than on the old engine (only a number to beat, then deleted) | **Not met** |
@@ -34,23 +33,25 @@ process: `HANDOFF.md`. Each model's state: `rebuild/MODELS.md`.
 
 **Done on Dec 22**
 - Flash-Next, both files, on the new engine (`dfbaf452`); every KV cache type (`d9a2e9b4`); right word positions after pictures, pictures and
-  short prompts read by the engine (`975991bd`); the guess rule's timings (`71e3a34f`).
+  short prompts read by the engine (`975991bd`); the guess rule's timings (`71e3a34f`); a load or "Find the fastest settings" keeps the thinking setting (`92278166`).
 
 ## Numbers
 
 RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95, min-p .05), unless a row says otherwise.
 
-**Confirmed by Chad** (his chat page, Dec 21, 8:37 to 8:52 PM, Qwen4 NVFP4 with DFlash 2, 256K). These count for the floor.
+**Confirmed by Chad** (his chat page, Qwen4 NVFP4 with DFlash 2, 256K; the first six Dec 21, 8:37 to 8:52 PM). Thinking: its share of the reply's text.
 
 | Reply | Tokens | tok/s | Words a check | ms a check |
 |---|---|---|---|---|
-| C++ `human` class | 9,820 | 494.4 | 4.6 | 9.3 |
-| Voxel castle, second version, on a 22K chat | 10,920 | 453.1 | 4.4 | 9.7 |
-| Voxel castle, first try | 15,252 | 440.9 | 4.1 | 9.3 |
-| C++ `Nico` class | 10,374 | 423.0 | 3.8 | 9.0 |
-| C++ `Nico` class, another run | 17,791 | 352.8 | 3.2 | 9.1 |
-| Animated voxel castle | 22,126 | 297.9 | 2.6 | 8.7 |
-| **Average of the six** | | **410** | | |
+| C++ `human` class, no thinking | 9,820 | 494.4 | 4.6 | 9.3 |
+| Voxel castle, second version, on a 22K chat, 12% thinking | 10,920 | 453.1 | 4.4 | 9.7 |
+| Voxel castle, first try, no thinking | 15,252 | 440.9 | 4.1 | 9.3 |
+| C++ `Nico` class, no thinking | 10,374 | 423.0 | 3.8 | 9.0 |
+| C++ `Nico` class, another run, 58% thinking | 17,791 | 352.8 | 3.2 | 9.1 |
+| Animated voxel castle, 60% thinking | 22,126 | 297.9 | 2.6 | 8.7 |
+| **Average of the six** (the four with little or no thinking: 453) | | **410** | | |
+| **Dec 22, 11:40 PM, `71e3a34f`, thinking Low:** `human`, 15% thinking | 9,983 | 407.9 | 3.8 | 9.4 |
+| `Nico`, 20% / castle, 62% (**average of the three: 370**) (`-chat-thinking`) | 4,450 / 12,191 | 397.6 / 304.3 | 3.6 / 2.4 | 9.0 / 8.0 |
 | Essay (not part of the floor) | 2,253 | 220.9 | 1.3 | 5.9 |
 | Dec 22 evening, `61e0f985`, with thinking and tools (not a floor test): web page job, 2 guesses, rule off, largest replies / all of it | 21,768, 29,536 / 57,991 | 366.5, 344.2 / 337 | 3.3, 3.3 | 9.0, 9.6 |
 | The same evening: voxel job, 4 guesses, rule on, largest reply / all of it | 15,673 / 25,868 | 306.6 / 289 | 2.6 | 8.5 |
@@ -74,60 +75,57 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 | The same at 32K, RAM pool, learned experts (old engine: 42 50 46, essay 39, average 44) | 59 45 49 | 49 with the essay | 43 |
 | That again after the SSD change for Qwen4 | 57 48 44 | 48 with the essay | 44 |
 
-- Accuracy, perplexity new against old: Qwen4 NVFP4 2.808 / 2.818, Unsloth's UD-Q4_K_XL 2.824 / 2.819, UD-IQ3_XXS
-  2.833 / 2.819, IQ3_S 2.866 / 2.874, UD-Q8_K_XL 2.826 / 2.832 and 2.820 with experts from the SSD (4,916 tokens); NemoChonk 3.080 / 3.080 (4,654 tokens). With experts in RAM the same to within 0.015.
-- Flash-Next UD-IQ3_XXS, perplexity on 12 new texts of 1,024 tokens, new engine: 2.560 whole card, 2.569 limited to 22 GB, no worse stretch. On one other text it
-  goes wrong at times, as the old engine did; Q4_K_M there, 3,000 tokens, old / new: 5.796 / 7.436 (`-flash-next`).
+- Accuracy, perplexity new against old: Qwen4 NVFP4 2.808 / 2.818, Unsloth's UD-Q4_K_XL 2.824 / 2.819, UD-IQ3_XXS 2.833 / 2.819, IQ3_S 2.866 / 2.874, UD-Q8_K_XL 2.826 / 2.832 and 2.820 with experts from the SSD (4,916 tokens); NemoChonk 3.080 / 3.080 (4,654 tokens). With experts in RAM the same to within 0.015.
+- Flash-Next UD-IQ3_XXS, perplexity on 12 new texts of 1,024 tokens, new engine: 2.560 whole card, 2.569 limited to 22 GB, no worse stretch. On one other text it goes wrong at times, as the old engine did; Q4_K_M there, 3,000 tokens, old / new: 5.796 / 7.436 (`-flash-next`).
 - KV cache types, Qwen4 UD-IQ3_XXS, perplexity: f32 2.670, f16 2.679, q8_0 2.676, q5_0 2.682, q4_0 2.680; bytes exact (`-kv`).
-- Qwen4 NVFP4, 6,000 tokens of code through the API: 513 409 513 500; 20,000 tokens: 423, no slowdown with length. In a 69K chat a tool step 0.06 s
-  (0.26 before), a screenshot 1.2 s (2.5 to 3.2 in his chats) (`-long-chat`).
+- Qwen4 NVFP4, 6,000 tokens of code through the API: 513 409 513 500; 20,000 tokens: 423, no slowdown with length. In a 69K chat a tool step 0.06 s (0.26 before), a screenshot 1.2 s (2.5 to 3.2 in his chats) (`-long-chat`).
 - Chad's web page prompt, 20 s, six runs each: rule fixed 409 420 483 427 496 488 (454), before 431 438 456 418 421 406 (428) (`-guess-rule`).
 - Qwen4: about 7.3 ms a check at 3.9 guesses; the chat page adds 0.1 to 0.4 ms. The words kept a check move the speed most.
-- Everything else: `rebuild/results/5090-2026-12-22`, `-nemochonk`, `-qwen4b`, `-qwen4-iq` and `-qwen4-ssd`, and the Dec 21 folders.
+- Everything else: `rebuild/results/5090-2026-12-22`, `-chat-thinking`, `-nemochonk`, `-qwen4b`, `-qwen4-iq` and `-qwen4-ssd`, and the Dec 21 folders.
 
 ## In progress
 
-- Nothing is half-written, nothing is running. The settings check has 38 of 41 cases to go. The guess rule's gain is promising, not proven.
-- Chad gave the card for the night of Dec 22 ("not using the card tonight"). A new day: ask first.
+- Nothing is half-written. The settings check has 38 of 41 cases to go. The guess rule's gain is promising, not proven.
+- Chad's preview is open and he is testing in it: thinking off on the same three prompts was suggested, and he wants to try a larger model that isn't NVFP4. Neither had a result at 11:47 PM. Ask before using the card.
 
 ## Next, in this order
 
-1. The speed floor in his chat page: his replies took 9.0 to 9.6 ms a check, mine 7.5 to 8 with the same words. Not explained.
+1. The speed floor in his chat page: first the same prompts with thinking off. Then the time a check: 9.0 to 9.7 ms at 3.2 to 4.6 words in his
+   code replies, 8.2 to 8.4 at 3.9 in mine. Not explained.
 2. All settings on the new engine, then every use of the old engine cut (`HANDOFF.md`, phase 3).
 3. Flash-Next: a chat reply, speed, then faster than the old engine's saved numbers.
 4. With Chad's OK: put preview 2, or a newer one with Qwen4's SSD spill, on the GitHub pre-release page for the 5080 PC.
 5. **His test on the 5080:** NemoChonk UD-Q8_K_XL in `C:\tierlm\models\unsloth\NemoChonk-Nano-95B-A7B-Preview-GGUF`, 64K, 16-bit, guessing
    off, "Keep the busiest experts in VRAM" and "Let the VRAM experts follow the conversation" on. Wanted back: each reply's tok/s and
    the lines with `engine:`, `RAM pool:` and `error`. Preview 1 is in `C:\terilm-913-preview` there (his spelling).
-6. His chat-page test of a current build, for the speed floor.
 
 ## Tried and failed
 
 - Why his chats were slow, wrong guesses of mine, each tested: chat length, 3D pages on the same card, the chat page itself, browser and screen size, build,
-  settings, text written before. Real: pictures and steps of 22+ tokens on the old engine (fixed), mostly thinking text (1.7 to 2.1 words a check).
+  settings, text written before, and on Dec 22 "Find the fastest settings" picking 1 guess (the guess rule ignores it). Real: pictures and steps of 22+ tokens on the old engine (fixed), mostly thinking text (1.7 to 2.1 words a check).
 - Flash-Next's worse stretches: not the 8-bit inputs, one expert or a bad write to the DeltaNet memory; mostly one odd text.
 
 ## Not tested
 
-- **NemoChonk on the real 5080**, in the chat page, with long prompts, images, or a context past 5,000 tokens (its sparse attention is
-  checked to 4,654). Its smaller files (IQ1 to Q4): their kernels compile, none has run.
+- **NemoChonk on the real 5080**, in the chat page, with long prompts, images, or a context past 5,000 tokens (its sparse attention is checked to 4,654). Its smaller files (IQ1 to Q4): their kernels compile, none has run.
 - **Flash-Next:** speed, a chat reply read by a person, prompts, its MTP file, pictures, any KV type but f16, more than 4,916 tokens, the 5080 PC imitated.
 - **Settings:** 38 of the 41 cases. **KV types:** f32 and q5_0 where experts spill, any but f16 in his chat page or a long chat, NemoChonk's q5_0 and f32.
 - **NemoChonk since Dec 22 evening:** accuracy yes (f16, q8_0, q4_0, 2,500 words), a chat or speed no.
 - **Pictures:** real screenshots, more than 3 a chat, his chat page. The drafter's own positions after a picture still follow the cells. Flash-Next, and any split
   without the RAM pool, still read them on the old engine.
-- **Qwen4:** its accuracy past 5,000 tokens. Its UD-IQ4_XS and its MTP guessing on its own: no saved result
-  on the new engine. UD-Q4_K_XL's speed: not timed. IQ1_S experts, and the RAM pool with its NVFP4 or IQ files: not checked.
+- **Qwen4:** its accuracy past 5,000 tokens. Its UD-IQ4_XS and its MTP guessing on its own: no saved result on the new engine. UD-Q4_K_XL's speed: not timed. IQ1_S experts, and the RAM pool with its NVFP4 or IQ files: not checked.
 - **Qwen4's SSD spill** on the real 5080, in the chat page, with long prompts (read 16 tokens at a time, so slow by arithmetic; not timed),
   images, far less free RAM, or an old-engine speed to compare with. New to the model it gave 94 and 129 on code, 103 on the essay.
-- Free card memory: Qwen4 NVFP4 at 256K had 2.7 GB free where it had 7.2 before. Once there are learned experts for a file, its context
-  memory is all taken at load and no longer grows (`!live` in `src/model/load.cpp`): read from the code, not tested apart, not fixed.
+- Free card memory: Qwen4 NVFP4 at 256K had 2.7 GB free where it had 7.2 before. Once there are learned experts for a file, its context memory is all taken at load and no longer grows (`!live` in `src/model/load.cpp`): read from the code, not tested apart, not fixed.
 - **AMD and the RTX 20, 30 and 40:** compiled, nothing has run. No card but the 5090 has run any of the new engine.
 - The Linux half of `DirectFile` (`mapped_file_posix.cpp`): not compiled. The CPU emulator tests (`make test`) need Linux: not run here.
 - A drive read that stalls: a step waits up to 8 seconds, then fails with a message. Windows' own 2-second limit on the graphics driver
   was never hit in our tests.
 - `rebuild/referee/nemochonk/acc.sh`: tidied from a working script, not run since. (`nc.py` was used today and works.)
-- The full `gate.bat` on any Dec 22 build. Speeds in Chad's chat page for anything after Dec 21.
+- The full `gate.bat` on any Dec 22 build. His chat page with thinking off on any build after Dec 21's.
+- The thinking fix (`92278166`) with a real load or a real "Find the fastest settings": only its function was run by itself.
+- `settings-check.py`'s thinking case: `/api/load` saves a thinking choice sent with it but uses the one saved before (read from the code), so
+  that case may test the wrong setting.
 
 ## Open questions for Chad
 
@@ -136,14 +134,14 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 - `CLAUDE.md` still says the old engine catches what the new one can't do while a family moves. Models not moved yet run only there. Keep that line?
 - Processor only, with no graphics card: an older plan left it out, "all settings" puts it back. Wanted?
 - Is "every 3rd frame" in "Screen drawing in a reply" smooth enough?
-- The floor test's five-prompt minimum: right?
+- The floor test: is a five-prompt minimum right, and does it count replies with thinking on?
 
 ## Exact next step
 
-With Chad's go for the card: start the test server (`python rebuild/referee/nemochonk/nc.py start build-gate-cu12.9\tierlm-server.exe TIERLM_DRAFT_COST=1`, `NC_WORK` set
-to `C:/dev/referee/qwen4-data/work-set`) and run `python rebuild/referee/settings-check.py` (41 cases, about 15 minutes, in the background). Every row that says OLD or
-mixed, or has a wrong answer, is the work list: fix them on the new engine one by one, 2 connections first (`engine_make` refuses `n_seq_max() != 1`). Without the
-card: read what several conversations need in `q4x_engine.cu` (a DeltaNet memory, n-gram history and cells for each). Then the 9 ms a check in his chat page:
-put the build with the guess rule's fix in his preview, ask him for one long code reply, and read the speeds saved in his chat.
+Read the speeds saved in his newest chats first (`C:\dev\tierlm-preview\chats\*\chat.json`, `meta` of each reply; no card needed), and note thinking on or off. Then, with
+Chad's go for the card: start the test server (`python rebuild/referee/nemochonk/nc.py start build-gate-cu12.9\tierlm-server.exe TIERLM_DRAFT_COST=1`, `NC_WORK` set to
+`C:/dev/referee/qwen4-data/work-set`) and run `python rebuild/referee/settings-check.py` (41 cases, about 15 minutes, in the background). Every row that says OLD or mixed,
+or has a wrong answer, is the work list: fix them on the new engine one by one, 2 connections first (`engine_make` refuses `n_seq_max() != 1`). Without the card: read
+what several conversations need in `q4x_engine.cu` (a DeltaNet memory, n-gram history and cells for each).
 
-Last session transcript: `.claude/transcripts/2026-12-22_16-16_b0c4238b.txt` (archive, do not read in full; search it only when STATUS.md lacks something)
+Last session transcript: `.claude/transcripts/2026-12-22_23-34_582d4388.txt` (archive, do not read in full; search it only when STATUS.md lacks something)
