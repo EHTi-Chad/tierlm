@@ -1,0 +1,69 @@
+# Learned the hard way
+
+Moved from `CLAUDE.md` on Dec 23, 2026, when it no longer fit there. New lessons go here.
+
+**Experts in RAM and on the SSD** (NemoChonk, the 5080 PC imitated; the old engine averaged 44 tok/s, the RAM pool 49)
+- Every layer's RAM experts left to Windows' file cache: 15 to 51 tok/s, and the PC left with 0.8 GB of RAM.
+- The busiest experts locked in RAM (`ssd_keep`): 38 to 43. What was used last matters more than what is used most.
+- VRAM following the reply without writing the outgoing expert to RAM: 30 to 42; it then came back from the drive.
+- Smarter rules than last-used, on recorded picks: no better (6.1 to 10.7 drive reads a word against 6.3). More room is what
+  helps: 1,000 more experts in RAM, 4.0.
+- Reading an expert in small pieces: 256 KB 3.7 ms, 1 MB 2.2, a part at once 1.9.
+
+**Guessing**
+- NemoChonk's MTP with 2 guesses: no gain on ggml's graph (33 and 44 tok/s), 23% on the new engine at 128K.
+- Drawing DFlash's guesses with the reply's top-p and min-p: about 3% more words a check at best (worked out), not the cause of
+  slow replies.
+- Dropping a guess by that guess's own chance changes the output with sampling. Decide before it is drawn (`TIERLM_DRAFT_COST`).
+  The older adaptive rule still leans that way from the 5th guess on: not measured, not fixed.
+
+**Slower on the 5090, off:** L1 prefetch, split-K tensor cores (`TC_SPLIT`), the first tensor-core experts (`TC_EXPERTS`), the first
+fused mixer (`HC_FUSED`), `HC_DOWN`, staged Q8_0 loads for the step.
+
+**The chat page:** the speed graph isn't what costs time, the screen refresh is. Turning off the browser's graphics acceleration
+was slower.
+
+**Kernels and memory**
+- A new family goes into Qwen4's engine as a recipe (`Model::nc`, `plain`, `gpo`), not as an engine of its own: RAM, SSD, KV types and the check on the card come with it.
+- The card's shared memory isn't zeroed; the emulator's is. Test with poisoned shared memory. Bound every wait.
+- A kernel that calls into the driver's code (`cp.async.bulk`) makes the driver set aside 3 GB on the 5090.
+  `TIERLM_Q4X_MEM_LOG=1` shows it.
+- ggml's recorded graphs keep the scratch addresses they were made with: free that memory and they must go too. A crash seen only "on the old engine"
+  can still hit new-engine replies while a drafter runs on ggml: find the cause, don't file it away.
+- `cudaMemset` runs on the legacy stream and raced uploads on ours: sync at allocation. Past 48 KB of shared memory, set the attribute.
+- ggml pads a tensor whose rows aren't a multiple of 512 wide; code that compares sizes exactly skipped NemoChonk's experts.
+
+**Testing**
+- Engines disagree? Neither is the reference: work the model out exactly (`*_ref.py`). Same input for both, or the difference means nothing.
+- Prompts up to 256 tokens go to the new engine: to compare it with ggml's reader, set `TIERLM_Q4X_SHORT=0`, or it is compared with itself.
+- A test script that reads a fixed folder scores the last model's data: look whether the numbers are new.
+- Test the case where RAM is too small too: only there gpt-oss's bias tables went missing. And don't edit sources while `check-cards` runs.
+- Compare engines from the same learned experts, in the same order, with replies of the same length: 200-word runs misled us on Dec 22.
+- The accuracy test reads word by word: it can't see a broken prompt or broken guessing. Send a chat prompt past 16 tokens too.
+- One long text can't judge a fragile model: Flash-Next tips into a worse stretch after about 500 words on both engines, depending on the
+  VRAM split. Run several splits (`TIERLM_VRAM_MB`) of both engines, and fresh passages (`TIERLM_STEP_RESET=1024`).
+- The word-by-word test and text chats can't see a picture bug: positions after pictures were wrong until Dec 22. Test a chat with pictures whose
+  right answers are known (`long-chat.py`, `PICS=quads`). His chats keep every reply's speed: read them all, not the last line he pastes.
+- A timing learned at run time must leave out the first runs: they include setting the card up. And one start of the server isn't a sample: speeds
+  differ from start to start, so compare in turns, several starts, the same reply length.
+- Guessing on against off: hold the experts in place (`TIERLM_LIVE_PER_LAYER=0`, `TIERLM_LEND_VRAM=0`) and check the log that guesses were
+  made in one run and none in the other. DFlash ignores `TIERLM_DRAFT_N=0`; `TIERLM_SPEC_OFF=1` turns it off in tierlm-logits.
+- Compare replies with the same thinking setting. Thinking text runs at 221 to 261 tok/s, so a reply that is mostly thinking looks like a slow
+  build. Check the saved chat for `<think>`, and look at the preview's settings before he tests.
+- A crash that won't come back: copy his exact state first (learned experts and `.vram` file, automatic batch, the same button), then try shortcuts.
+- Greedy or API-only speeds misled us twice. Card memory at 0 MB free makes every number wrong.
+- `/api/load` saves the settings it is given over the user's own: tests use a settings file of their own.
+- Start the preview with `explorer.exe C:\dev\tierlm-preview\start-tierlm-preview.bat`. Started straight from Claude's shell, its window opens but
+  the server doesn't run: `NoDefaultCurrentDirectoryInExePath` is set there.
+- An exe that is running can be renamed but not overwritten. MSVC lacks `_cvtsh_ss`. After a merge, look for conflict markers.
+
+**Prefill and kernels, Dec 23**
+- Time kernel by kernel before rewriting one: a stage's timer had the n-gram step in it, and four guesses at the slow part were wrong.
+- A time the same to the millisecond as before means the new kernel didn't run. `cudaFuncSetAttribute` can refuse: print its error.
+- A kernel can have 99 KB of shared memory on the 5090, whatever the SM has.
+- A launch with a few rows keeps a few blocks busy: one row of 2,048 numbers took 12 ms of a prompt. Cut K into pieces and add them up.
+- Shared-memory traffic can be a kernel's whole time: give a thread several rows, so what they share is loaded once.
+- Synchronous reads from the card one row at a time cost 15 us each; the card can look its own rows up.
+- A `thread_local` buffer used inside a helper thread's lambda is that thread's own, and empty.
+- One position can't judge a reader's accuracy: 24 lengths in one load (`TIERLM_PROMPT_LENS`, `rebuild/referee/prefill/lens.sh`).
+- A script started from Claude's shell needs its full path: `NoDefaultCurrentDirectoryInExePath` is set. A build that "took 0 seconds" didn't run.

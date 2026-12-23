@@ -14,10 +14,11 @@ prompt again in one load). Scripts: `rebuild/referee/prefill`. Claude's measurem
 | + words looked up on the card, DeltaNet's scan with 4 rows a thread (27 to 15 ms) | 9,287 to 9,331 |
 | + single rows spread over the card, buffers kept | 9,568 to 9,678 |
 | The same without the stage timer | 9988 tok/s 10058 tok/s 10073 tok/s 10048 tok/s 10063 tok/s  |
+| + the router on f16 tiles, gate and up in one launch (`d10d7ed2`): stage timer on / off (the full build) | 9,974 to 10,056 / 10,384 to 10,438 |
 
-Right? 24 prompt lengths (150 to 1,990) against the engine's word-by-word reading: ours mean KL 0.021, median 0.017, worst 0.062, 23 of 24 top words; ggml's 0.036, 0.026, 0.114, 22.
+Right? 24 prompt lengths (150 to 1,990) against the engine's word-by-word reading: ours mean KL 0.021, median 0.017, worst 0.062, 23 of 24 top words (the last build 0.017, 0.013, 0.057, 22); ggml's 0.036, 0.026, 0.114, 22.
 ggml rounds NVFP4 experts' inputs to 4 bits on RTX 50 cards (`ggml_cuda_mmq_get_prec_src1`); ours are 16-bit.
 
-**No gain, each measured:** the mixers in pieces of 512 to 2,048; their inject rows apart; DeltaNet's scan with 8 rows a block (39 ms) or 512 threads; shared-memory rows a number apart in it.
+**No gain, each measured:** the mixers in pieces of 512 to 2,048; their inject rows apart; DeltaNet's scan with 8 rows a block (39 ms) or 512 threads; shared-memory rows a number apart in it; `attn_t.cuh`'s attention (52 ms against 20).
 **A kernel can have 99 KB of shared memory** on this card, not the SM's 228.
-**Left:** past 2,048 tokens (Qwen4's sparse attention) it still goes to ggml, also with experts in RAM, pictures, IQ experts and every other family. AMD: not compiled since these changes.
+**Left:** past 2,048 tokens (Qwen4's sparse attention) it still goes to ggml, also with experts in RAM, pictures, IQ experts and every other family. Compiles for every NVIDIA and AMD card in scope (Dec 23, 3 PM).

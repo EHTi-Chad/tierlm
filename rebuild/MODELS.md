@@ -65,6 +65,8 @@ the cards, the CPU's share of a model whose whole layers sit in RAM. A reader an
 - **b** On the RTX 5090, same results folder: NVFP4 (speed, accuracy) and Unsloth's regular UD-Q4_K_XL (accuracy). Unsloth's
   UD-IQ3_XXS and ISTA-DASLab's IQ3_S (speed, accuracy, guessing): `rebuild/results/5090-2026-12-22-qwen4-iq`. IQ1 to IQ3 weights are
   read in the experts only; in another tensor they still send the file to the old engine. NVFP4 in Chad's chat page, thinking on: `-chat-thinking`.
+  UD-Q4_K_M and NVFP4 on Chad's real RTX 5080, from VRAM and RAM, 178 and 225 tok/s (his test): `rebuild/results/5080-2026-12-23-preview4`. Our own reader for long
+  prompts (NVFP4 on the card, to 2,048 tokens): off by default, `5090-2026-12-23-prefill`.
 - **c** Also sent to ggml: attention or context memory off the card, several conversations at
   once, two cards, and anything `engine_make` in `src/model_engine.cpp` refuses.
 - **d** The same code as Qwen4, with Q2_0 experts for its UD-IQ3_XXS.
