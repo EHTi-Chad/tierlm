@@ -30,4 +30,8 @@ Do a project handoff. Write only what you verified this session; mark anything e
 7. Give me a five-line summary: what changed, the number that matters, what is waiting on me.
 8. Tell me whether it's a good time to start a new session, and why: yes when a piece is finished and committed, no when something
    is half done or still running.
-9. End with exactly this line: Type /clear to start the next session.
+9. Then the confirmation Chad asked for (Dec 23), so he knows he can use /clear. Two lines of their own, each only when it is checked:
+   - `Handoff is done` (the commit exists and `git status` is clean), with the commit
+   - `Push is done` (`git ls-remote` shows the same commit on GitHub). If he hasn't asked for a push: `Push is NOT done: you haven't asked for it`,
+     and ask him. If one failed, say so instead, and leave out line 10.
+10. End with exactly this line: Type /clear to start the next session.
