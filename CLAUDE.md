@@ -75,6 +75,7 @@ fit, the lessons move to `rebuild/LESSONS.md`. A rule is never cut.
 | `C:\dev\tierlm-preview` | his preview (port 8041), its settings and chats |
 | `C:\dev\referee` | test scripts; `update-preview.bat` builds the server, copies it into the preview and restarts it (ask first) |
 | `rebuild\referee\nemochonk`, `C:\dev\referee\nemochonk-data` | NemoChonk's test tools (README there) and recorded data |
+| `rebuild\referee\gptoss_ref.py`, `gemma4_ref.py`, `vs_ref.py` | a whole model worked out exactly on the processor, to judge an engine by; data in `C:\dev\referee\*-data` |
 | `rebuild\referee\qwen4-acc.sh`, `C:\dev\referee\qwen4-data` | Qwen4's accuracy against the old engine, and its data |
 | `G:\Models` | models, `<publisher>\<model>\` |
 | `C:\dev\gh-cli\bin\gh.exe` | GitHub CLI, signed in as him (he can have it signed out) |
@@ -97,7 +98,7 @@ fit, the lessons move to `rebuild/LESSONS.md`. A rule is never cut.
 - Reading an expert in small pieces: 256 KB 3.7 ms, 1 MB 2.2, a part at once 1.9.
 
 **Guessing**
-- NemoChonk's MTP with 2 guesses on ggml's graph: 44 to 49% kept, 33 and 44 tok/s, no gain. On the old engine none either.
+- NemoChonk's MTP with 2 guesses: no gain on ggml's graph (33 and 44 tok/s), 23% on the new engine at 128K.
 - Drawing DFlash's guesses with the reply's top-p and min-p: about 3% more words a check at best (worked out), not the cause of
   slow replies.
 - Dropping a guess by that guess's own chance changes the output with sampling. Decide before it is drawn (`TIERLM_DRAFT_COST`).
@@ -110,6 +111,7 @@ fused mixer (`HC_FUSED`), `HC_DOWN`, staged Q8_0 loads for the step.
 was slower.
 
 **Kernels and memory**
+- A new family goes into Qwen4's engine as a recipe (`Model::nc`, `plain`, `gpo`), not as an engine of its own: RAM, SSD, KV types and the check on the card come with it.
 - The card's shared memory isn't zeroed; the emulator's is. Test with poisoned shared memory. Bound every wait.
 - A kernel that calls into the driver's code (`cp.async.bulk`) makes the driver set aside 3 GB on the 5090.
   `TIERLM_Q4X_MEM_LOG=1` shows it.
@@ -119,6 +121,10 @@ was slower.
 - ggml pads a tensor whose rows aren't a multiple of 512 wide; code that compares sizes exactly skipped NemoChonk's experts.
 
 **Testing**
+- Engines disagree? Neither is the reference: work the model out exactly (`*_ref.py`). Same input for both, or the difference means nothing.
+- Prompts up to 256 tokens go to the new engine: to compare it with ggml's reader, set `TIERLM_Q4X_SHORT=0`, or it is compared with itself.
+- A test script that reads a fixed folder scores the last model's data: look whether the numbers are new.
+- Test the case where RAM is too small too: only there gpt-oss's bias tables went missing. And don't edit sources while `check-cards` runs.
 - Compare engines from the same learned experts, in the same order, with replies of the same length: 200-word runs misled us on Dec 22.
 - The accuracy test reads word by word: it can't see a broken prompt or broken guessing. Send a chat prompt past 16 tokens too.
 - One long text can't judge a fragile model: Flash-Next tips into a worse stretch after about 500 words on both engines, depending on the

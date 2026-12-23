@@ -1,13 +1,12 @@
 # tierlm new engine: status
 
-**As of Dec 23, 2026, 8:15 AM (Toronto), the gpt-oss commit on `rebuild`.** Rules, paths and lessons: `CLAUDE.md`. Plan and
+**As of Dec 23, 2026, 10:30 AM (Toronto), commit `6a5923f0` on `rebuild`.** Rewritten by `/handoff`. Rules, paths and lessons: `CLAUDE.md`. Plan and
 process: `HANDOFF.md`. Each model's state: `rebuild/MODELS.md`.
 
 ## State
 
-- Branch `rebuild`, pushed up to `29260586`, with `third_party/ggml` at `25027816` (its branch `tierlm`, pushed). Not pushed: NemoChonk's MTP block, Qwen3.5 to 3.8, gpt-oss. `build-gate-cu12.9` has it; the zips and `build-preview-portable` are older.
-- Last build Chad tested: `71e3a34f` (Dec 22, 11:40 to 11:52 PM). His preview now runs `4c5b9ef4` (thinking and crash fixes),
-  without the MTP block. Older servers are beside it (`71e3a34f`, `975991bd`, `61e0f985`, Dec 21's). Its start file has the guess rule on.
+- Branch `rebuild`, pushed up to `29260586`, with `third_party/ggml` at `25027816` (its branch `tierlm`, pushed). Not pushed: 5 commits (NemoChonk's MTP block, Qwen3.5 to 3.8, gpt-oss, Gemma 4's unfinished part) and this one. `build-gate-cu12.9` has all but Gemma 4; the zips and `build-preview-portable` are older.
+- Last build Chad tested: `71e3a34f` (Dec 22, 11:40 to 11:52 PM). His preview now runs `4c5b9ef4` (thinking and crash fixes), without the MTP block. Older servers are beside it (`71e3a34f`, `975991bd`, `61e0f985`, Dec 21's). Its start file has the guess rule on.
 - On GitHub: pre-release `v0.9.13-preview1`, the RTX 50 zip built from `11ef0182` (Qwen4 only). The latest release is 0.9.12.
 - **Built, not sent:** `dist\tierlm-0.9.13-preview2-windows-rtx50.zip` (630 MB, sha256 172424260bc04fc2...), Qwen4 and NemoChonk, for the 5080 PC. In it Qwen4's IQ1 to IQ3 files still run on the old engine, and Qwen4 has no SSD spill of its own. The zip is on the 5090 PC.
 
@@ -30,9 +29,8 @@ process: `HANDOFF.md`. Each model's state: `rebuild/MODELS.md`.
 | Prompt reading | Qwen4: up to 256 new tokens and pictures on the engine; longer ones on ggml (our reader is written, off) |
 | App: server, page, settings | Works |
 
-**Done on Dec 22**
-- Flash-Next, both files, on the new engine (`dfbaf452`); every KV cache type (`d9a2e9b4`); right word positions after pictures, pictures and
-  short prompts read by the engine (`975991bd`); the guess rule's timings (`71e3a34f`); a load or "Find the fastest settings" keeps the thinking setting (`92278166`). Dec 23: the crash with NemoChonk's long prompts (`4c5b9ef4`, `5090-2026-12-23-lend-crash`).
+**Done on Dec 22 and 23**
+- Flash-Next, both files, on the new engine (`dfbaf452`); every KV cache type (`d9a2e9b4`); right word positions after pictures, pictures and short prompts read by the engine (`975991bd`); the guess rule's timings (`71e3a34f`); a load or "Find the fastest settings" keeps the thinking setting (`92278166`). Dec 23: the crash with NemoChonk's long prompts (`4c5b9ef4`, `5090-2026-12-23-lend-crash`); its MTP block (`945fbfc8`); Qwen3.6 and Qwen3.8, spills included (`ce89d36b`, `971f7f74`); gpt-oss 20b and 120b (`840fc5f2`).
 
 ## Numbers
 
@@ -55,7 +53,7 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 | Dec 22 evening, `61e0f985`, with thinking and tools (not a floor test): web page job, 2 guesses, rule off, largest replies / all of it | 21,768, 29,536 / 57,991 | 366.5, 344.2 / 337 | 3.3, 3.3 | 9.0, 9.6 |
 | The same evening: voxel job, 4 guesses, rule on, largest reply / all of it | 15,673 / 25,868 | 306.6 / 289 | 2.6 | 8.5 |
 
-**Claude's measurements, Dec 22, not confirmed by Chad** (API, nothing drawn, so his chat page reads lower)
+**Claude's measurements, Dec 22 and 23, not confirmed by Chad** (API, nothing drawn, so his chat page reads lower)
 
 | Model and setup | Code, every run in order | Average | Essay |
 |---|---|---|---|
@@ -89,22 +87,24 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 
 ## In progress
 
-- Nothing is half-written. The settings check has 38 of 41 cases to go. The guess rule's gain is promising, not proven.
-- Qwen3.8 (dense) spills to RAM and the SSD on the new engine; a card too small for its attention and context memory: ggml. NemoChonk's MTP block isn't finished: its own experts in RAM or on the SSD still go to ggml. His preview doesn't have it yet. His tests with thinking off, and with a larger model that isn't NVFP4, have no result.
-- He gave the card on Dec 23 for testing the MTP block. Ask before using it for anything else.
+- **Gemma 4: written, not connected, never built or run.** Its recipe and kernels (`g4_recipe.inc`, `g4_kernels.cuh`), the edits to existing files as a script (`g4_wiring.py`, its dry run passes), and the exact calculation, which gives the right answers on a chat turn. 26B has experts, E4B a big per-word table.
+- **Chad's test tonight:** his preview still runs `4c5b9ef4`. To try NemoChonk's guessing, Qwen3.6, Qwen3.8 or gpt-oss he needs the build in `build-gate-cu12.9` (`840fc5f2`'s code), which means a restart: ask him first.
+- NemoChonk's MTP block isn't finished: its own experts in RAM or on the SSD still go to ggml. Qwen3.8 on a card too small for its attention and context memory: ggml.
+- The settings check has 38 of 41 cases to go. The guess rule's gain is promising, not proven.
+- He lent the card on Dec 23 until he is back; the next session asks before using it.
 
 ## Next, in this order
 
-1. The speed floor in his chat page: first the same prompts with thinking off. Then the time a check: 9.0 to 9.7 ms at 3.2 to 4.6 words in his
-   code replies, 8.2 to 8.4 at 3.9 in mine. Not explained.
+0. Gemma 4 (below), then the rest of `rebuild/MODELS.md`: Chad's order since Dec 23. Every model at 128K, 16-bit: Qwen4's spills, Flash-Next and the 5080 imitation with NemoChonk have no number there yet. gpt-oss with guesses: the old engine published 100 tok/s for 120b with 6.
+1. The speed floor in his chat page: first the same prompts with thinking off. Then the time a check: 9.0 to 9.7 ms at 3.2 to 4.6 words in his code replies, 8.2 to 8.4 at 3.9 in mine. Not explained.
 2. NemoChonk's MTP block when its experts don't fit on the card; why guessing gains nothing at 256K with the automatic batch (64 against 66). All settings on the new engine, then every use of the old engine cut (`HANDOFF.md`, phase 3).
 3. Flash-Next: a chat reply, speed, then faster than the old engine's saved numbers.
 4. With Chad's OK: put preview 2, or a newer one with Qwen4's SSD spill, on the GitHub pre-release page for the 5080 PC.
-5. **His test on the 5080:** NemoChonk UD-Q8_K_XL in `C:\tierlm\models\unsloth\NemoChonk-Nano-95B-A7B-Preview-GGUF`, 64K, 16-bit, guessing
-   off, "Keep the busiest experts in VRAM" and "Let the VRAM experts follow the conversation" on. Wanted back: each reply's tok/s and the lines with `engine:`, `RAM pool:` and `error`. Preview 1 is in `C:\terilm-913-preview` there (his spelling).
+5. **His test on the 5080:** NemoChonk UD-Q8_K_XL in `C:\tierlm\models\unsloth\NemoChonk-Nano-95B-A7B-Preview-GGUF`, 64K, 16-bit, guessing off, "Keep the busiest experts in VRAM" and "Let the VRAM experts follow the conversation" on. Wanted back: each reply's tok/s and the lines with `engine:`, `RAM pool:` and `error`. Preview 1 is in `C:\terilm-913-preview` there (his spelling).
 
 ## Tried and failed
 
+- Dec 23: judging a model by ggml's prompt reader alone (gpt-oss: it was the less exact of the two); copying a dense model's RAM layers to the card each word (5 to 6 tok/s by arithmetic, 8 on the processor, so not built); 4-bit and 5-bit context memory with gpt-oss (bad text on any engine).
 - Why his chats were slow, wrong guesses of mine, each tested: chat length, 3D pages on the same card, the chat page itself, browser and screen size, build, settings, text written before, and on Dec 22 "Find the fastest settings" picking 1 guess (the guess rule ignores it). Real: pictures and steps of 22+ tokens on the old engine (fixed), mostly thinking text (1.7 to 2.1 words a check).
 - Flash-Next's worse stretches: not the 8-bit inputs, one expert or a bad write to the DeltaNet memory; mostly one odd text.
 
@@ -138,10 +138,12 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 
 ## Exact next step
 
-Read the speeds saved in his newest chats first (`C:\dev\tierlm-preview\chats\*\chat.json`, `meta` of each reply; no card needed), and note thinking on or off. Then, with
-Chad's go for the card: start the test server (`python rebuild/referee/nemochonk/nc.py start build-gate-cu12.9\tierlm-server.exe TIERLM_DRAFT_COST=1`, `NC_WORK` set to
-`C:/dev/referee/qwen4-data/work-set`) and run `python rebuild/referee/settings-check.py` (41 cases, about 15 minutes, in the background). Every row that says OLD or mixed,
-or has a wrong answer, is the work list: fix them on the new engine one by one, 2 connections first (`engine_make` refuses `n_seq_max() != 1`). Without the card: read
-what several conversations need in `q4x_engine.cu` (a DeltaNet memory, n-gram history and cells for each).
+Gemma 4, with Chad's go for the card (ask first). Without the card, the first three steps still work.
+1. `python engine/families/gemma4/g4_wiring.py --dry`, then without `--dry`, then delete that file. Build with `rebuild\referee\build-server-logits.bat`.
+2. Check 26B and E4B on a chat turn: `C:/dev/referee/gemma4-data/q.ids` with `26b/q.npy` and `e4b/q.npy` (made by `rebuild/referee/gemma4_ref.py`), compared by `rebuild/referee/vs_ref.py`. Then a longer one made from the model's own reply, past 1,024 tokens so the sliding window is covered.
+3. The same from RAM (`TIERLM_VRAM_MB`, `TIERLM_HOT=1`, `TIERLM_SPLIT=experts`) and with too little RAM (`TIERLM_TEST_PC_RAM_MB=16000,6000`), every KV type.
+4. Speed at 128K, 16-bit, with `nc.py` (`model='"unsloth/..."'`); published, at 64K or less: 26B 178 to 190, with a 12 GB limit 85; E4B 210 to 250.
+5. `check-cards.bat nvidia` and `amd` (about 20 minutes, no source edits meanwhile), a results folder, `MODELS.md`, commit.
+Before that, if Chad has tested: read the speeds in his newest chats (`C:\dev\tierlm-preview\chats\*\chat.json`, `meta` of each reply; no card needed), thinking on or off.
 
 Last session transcript: `.claude/transcripts/2026-12-22_23-34_582d4388.txt` (archive, do not read in full; search it only when STATUS.md lacks something)

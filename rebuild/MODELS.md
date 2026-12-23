@@ -22,7 +22,7 @@ The spill columns are ticked for NVIDIA results.
 | Qwen3.5 / 3.6 MoE (`qwen35moe`) | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [x] o | [x] o | loading, memory, prompts of more than 256 new tokens (but not the RAM pool's), making a picture's words, and c |
 | Qwen3-Next, Qwen3-Coder-Next (`qwen3next`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything |
 | gpt-oss 20b, 120b, HyperNova (`gpt-oss`) | [x] | [x] | [x] p | [x] p | [x] p | [ ] | [x] p | [x] p | loading, memory, prompts of more than 256 new tokens (but not the RAM pool's), and c |
-| Gemma 4 E2B, E4B, 26B, 31B (`gemma4`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything |
+| Gemma 4 E2B, E4B, 26B, 31B (`gemma4`) | [x] q | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything |
 | Gemma 3 (`gemma3`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
 | Llama 2 / 3, Mistral, Mixtral, TinyLlama (`llama`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
 | Qwen2, Qwen2.5 (`qwen2`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
@@ -89,6 +89,7 @@ the cards, the CPU's share of a model whose whole layers sit in RAM. A reader an
 - **o** Qwen3.6-35B-A3B Q4_K_M (all on the card; RAM; SSD, its speed not timed) and Qwen3.8-27B Q6_K with its MTP file (the same three):
   `rebuild/results/5090-2026-12-23-qwen35`. Run inside Qwen4's engine; the separate one in `engine/families/qwen35` isn't used.
 - **p** 20b (accuracy against an exact calculation, speed; card, RAM, SSD) and 120b (speed; card, RAM, SSD): `rebuild/results/5090-2026-12-23-gpt-oss`. HyperNova: not run.
+- **q** A recipe for Qwen4's engine and its wiring (`engine/families/gemma4/g4_wiring.py`), not applied, built or run; the exact calculation to check it: `rebuild/referee/gemma4_ref.py`.
 
 RX 5000 cards: ROCm 10 as installed here has no library package for them (`scripts\install-rocm.bat` starts at the RX 6000).
 Our own code compiles for them; ggml's AMD part may not run there. It stops mattering when ggml is gone.
