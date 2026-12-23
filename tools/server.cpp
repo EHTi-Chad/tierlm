@@ -425,6 +425,15 @@ void write_settings(const std::string& path, const json& j) {
     if (ec) { fs::remove(fs::u8path(path), ec); fs::rename(fs::u8path(tmp), fs::u8path(path), ec); }
 }
 
+// The setup screen's settings are about to replace the ones saved for this model. It doesn't send the choices made in the chat's
+// settings panel (/api/thinking), so those are carried over from what was saved, unless the new settings say otherwise.
+void keep_chat_choices(json& saved, const json& settings, const std::string& id) {
+    if (!settings.contains("models") || !settings["models"].contains(id) || !settings["models"][id].is_object()) return;
+    const json& old = settings["models"][id];
+    for (const char* k : {"thinking", "effort"})
+        if (!saved.contains(k) && old.contains(k)) saved[k] = old[k];
+}
+
 std::string env(const char* k) { const char* v = std::getenv(k); return v ? v : ""; }
 
 // How often each expert of a model has been picked (n_layer x n_expert counts), kept between runs in
@@ -2902,6 +2911,7 @@ int main(int argc, char** argv) {
             json saved = body;
             saved.erase("model");
             std::lock_guard<std::recursive_mutex> sl(settings_mu);
+            keep_chat_choices(saved, settings, id);
             settings["models"][id] = saved;
             settings["last_model"] = id;
             write_settings(a.settings, settings);
@@ -5221,6 +5231,7 @@ int main(int argc, char** argv) {
                                   {"version", TIERLM_VERSION}, {"pc", pc}};
                 if (!profile.empty()) saved["tuned"]["profile"] = profile;
                 std::lock_guard<std::recursive_mutex> sl(settings_mu);
+                keep_chat_choices(saved, settings, id);
                 settings["models"][id] = saved;
                 settings["last_model"] = id;
                 write_settings(a.settings, settings);
