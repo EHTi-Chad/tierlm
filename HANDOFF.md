@@ -75,9 +75,10 @@ experts too (it was built for NemoChonk), Flash-Next, then prompts, images, and 
 old engine. The panel's settings are what `loadBody` and `samplingBody` in `web/index.html` send. Go through them one by one: each needs a
 reply on the new engine (the speed line says `engine new`) and right text.
 - Known to fall back, read from `engine_make` in `src/model_engine.cpp`: more than one card; more than one
-  connection; CPU only (an older plan left it out; "all settings" puts it back); anything that puts the context memory or the attention off the
+  connection (seen on Dec 22); CPU only (an older plan left it out; "all settings" puts it back); anything that puts the context memory or the attention off the
   card (the split by layers, context split).
 - Works through the host, not the card: `top_k` above 1,024.
+- `rebuild/referee/settings-check.py` runs 41 settings, one load each; three done on Dec 22 (2 connections: old engine).
 - The rest (batch, threads, cores, flash attention, experts used, VRAM limit, RAM to keep free, guessing and lookup, penalties, seed...): some are
   used in every test, but no one has checked them all. **Not checked** until a list with a result for each exists.
 

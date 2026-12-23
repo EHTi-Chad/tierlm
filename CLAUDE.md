@@ -121,6 +121,8 @@ was slower.
   VRAM split. Run several splits (`TIERLM_VRAM_MB`) of both engines, and fresh passages (`TIERLM_STEP_RESET=1024`).
 - The word-by-word test and text chats can't see a picture bug: positions after pictures were wrong until Dec 22. Test a chat with pictures whose
   right answers are known (`long-chat.py`, `PICS=quads`). His chats keep every reply's speed: read them all, not the last line he pastes.
+- A timing learned at run time must leave out the first runs: they include setting the card up. And one start of the server isn't a sample: speeds
+  differ from start to start, so compare in turns, several starts, the same reply length.
 - Guessing on against off: hold the experts in place (`TIERLM_LIVE_PER_LAYER=0`, `TIERLM_LEND_VRAM=0`) and check the log that guesses were
   made in one run and none in the other. DFlash ignores `TIERLM_DRAFT_N=0`; `TIERLM_SPEC_OFF=1` turns it off in tierlm-logits.
 - Greedy or API-only speeds misled us twice. Card memory at 0 MB free makes every number wrong.
