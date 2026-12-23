@@ -20,7 +20,7 @@ numbers and the next step: `STATUS.md`. Each model's state, and what still uses 
 | RAM pool: experts that fit neither card nor RAM | `src/ram_pool.*`, `sec_pool` in `src/model/load.cpp` |
 | VRAM experts following the reply, spare VRAM lent to experts | `src/model/live.cpp`, `src/model_lend.cpp` (`TIERLM_Q4X_PICKS=0`: off) |
 | Guessing (DFlash, MTP, prompt lookup) | `q4x_dflash.cuh`, `src/speculate.cpp` |
-| Long prompts read at once (Qwen4, off by default) | `record_prefill` in `q4x_engine.cu`; `gemm_q8.cuh`, `gemm_fp4.cuh`, `prefill_*.cuh`; `TIERLM_Q4X_PREFILL=1` |
+| Long prompts read at once (Qwen4, off by default) | `record_prefill` in `q4x_engine.cu`; `gemm_q8.cuh`, `gemm_fp4.cuh`, `attn_r.cuh`, `prefill_*.cuh`; `TIERLM_Q4X_PREFILL=1` |
 | Other families | `engine/families/` gemma4, gptoss, qwen35 |
 | App: server, page, settings | `tools/server.cpp`, `web/` |
 

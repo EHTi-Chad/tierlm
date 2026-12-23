@@ -78,6 +78,43 @@ __global__ void __launch_bounds__(1024) k_pf_hc_norm(const PfHcArgs p) {
     }
     tlm_pdl_trigger();
 }
+// The same, a block a stream copy: grid (HC, N), 256 threads, E = 256 PER numbers. The kernel above needs a whole SM a token and waits there for its
+// own loads; these are small enough for several to share an SM, so one's wait is another's work. The same operations but for the sum's order.
+template <int PER>
+__global__ void __launch_bounds__(256) k_pf_hc_norm1(const PfHcArgs p) {
+    TLM_SHARED float scratch[8];
+    TLM_SHARED float rs;
+    tlm_pdl_wait();
+    const int k = (int) blockIdx.x, c = (int) blockIdx.y, tid = (int) threadIdx.x, lane = tlm_lane();
+    float * X = p.X + ((size_t) c * p.HC + k) * p.E + tid;
+    float x[PER], ss = 0.0f;
+#pragma unroll
+    for (int j = 0; j < PER; ++j) x[j] = X[j * 256];
+    if (p.add) {
+        const float inj = p.add_inj[(size_t) c * p.HC + k];
+        const float * ad = p.add + (size_t) c * p.E + tid;
+#pragma unroll
+        for (int j = 0; j < PER; ++j) x[j] += ad[j * 256] * inj;
+#pragma unroll
+        for (int j = 0; j < PER; ++j) X[j * 256] = x[j];
+    }
+#pragma unroll
+    for (int j = 0; j < PER; ++j) ss += x[j] * x[j];
+    ss = tlm_warp_sum(ss);
+    if (lane == 0) scratch[tid / TLM_WS] = ss;
+    __syncthreads();
+    if (tid < TLM_WS) {
+        const float v = tlm_warp_sum(lane < 8 ? scratch[lane] : 0.0f);
+        if (lane == 0) { rs = k_rsqrt(v / (float) p.E + p.eps); p.rn[(size_t) c * p.HC + k] = rs; }
+    }
+    __syncthreads();
+    const float r = rs;
+    const float * w = p.w + (size_t) k * p.E + tid;
+    A8g * q = p.xq + (((size_t) c * p.HC + k) * p.E + tid) / 32;
+#pragma unroll
+    for (int j = 0; j < PER; ++j) a8_put(q + j * 8, x[j] * r * w[j * 256]);
+    tlm_pdl_trigger();
+}
 // Grid N; 256 threads (rank up to 256 a pass)
 __global__ void __launch_bounds__(256) k_pf_hc_z(const PfHcArgs p) {
     tlm_pdl_wait();

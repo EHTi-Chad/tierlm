@@ -65,5 +65,8 @@ was slower.
 - Shared-memory traffic can be a kernel's whole time: give a thread several rows, so what they share is loaded once.
 - Synchronous reads from the card one row at a time cost 15 us each; the card can look its own rows up.
 - A `thread_local` buffer used inside a helper thread's lambda is that thread's own, and empty.
+- Hand a product's result to the next product in registers where the tile layouts match (`attn_r.cuh`): 19.9 to 4.1 ms. A block that fills an SM waits on its own loads;
+  several small ones hide each other's waits (the mixers' norm, 13.8 to 7.6 ms).
+- One prompt length can't judge a reader's speed: ours beat ggml's at 2,000 tokens and lost at 500 and 1,000.
 - One position can't judge a reader's accuracy: 24 lengths in one load (`TIERLM_PROMPT_LENS`, `rebuild/referee/prefill/lens.sh`).
 - A script started from Claude's shell needs its full path: `NoDefaultCurrentDirectoryInExePath` is set. A build that "took 0 seconds" didn't run.

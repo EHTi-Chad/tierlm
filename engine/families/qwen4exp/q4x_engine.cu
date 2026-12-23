@@ -26,6 +26,7 @@
 #include "../../kernels/prefill_hc.cuh"
 #include "../../kernels/gemm_q8.cuh"
 #include "../../kernels/attn_t.cuh"
+#include "../../kernels/attn_r.cuh"
 #include "../../kernels/gemm_fp4.cuh"
 #include "../../kernels/prefill_attn.cuh"
 #include "../nemochonk/nc_kernels.cuh"
@@ -2129,6 +2130,7 @@ public:
     // TIERLM_Q4X_PREFILL_Q8=0: Q8_0 products by gemm.cuh's kernel, not the streamed one (gemm_q8.cuh; NVIDIA with int8 tiles of 32)
     bool pf_q8 = false;
     bool pf_fp4 = false;                                // TIERLM_Q4X_PREFILL_FP4=0: NVFP4 experts by gemm.cuh's kernel (gemm_fp4.cuh; NVIDIA sm_90+)
+    bool pf_att_r = false;                              // TIERLM_Q4X_PREFILL_ATT=0: attention by threads (k_pf_attn), 1: attn_t.cuh's, else attn_r.cuh's (NVIDIA sm_80+)
     bool pf_by_id = false;
     int32_t * ptok = nullptr;                           // the prompt's tokens on the card
     A8g * pleqp = nullptr;                              // the n-gram rows of every column
@@ -2225,7 +2227,11 @@ public:
         const int parts = cut ? want : 1;
         const int64_t ps = (int64_t) std::min(pf_sub(), pf_max) * (R + HC);
         a.d_parts = parts; a.part_stride = ps;
-        go("k_pf_hc_norm", k_pf_hc_norm, dim3((unsigned) n), dim3(1024), 0, a);
+        // TIERLM_Q4X_PREFILL_NORM1=0: a whole token's copies in one block, as first written
+        static const bool norm1 = !(std::getenv("TIERLM_Q4X_PREFILL_NORM1") && std::getenv("TIERLM_Q4X_PREFILL_NORM1")[0] == '0');
+        if (norm1 && E == 2048) go("k_pf_hc_norm1<8>", k_pf_hc_norm1<8>, dim3((unsigned) HC, (unsigned) n), dim3(256), 0, a);
+        else if (norm1 && E == 1024) go("k_pf_hc_norm1<4>", k_pf_hc_norm1<4>, dim3((unsigned) HC, (unsigned) n), dim3(256), 0, a);
+        else go("k_pf_hc_norm", k_pf_hc_norm, dim3((unsigned) n), dim3(1024), 0, a);
         pf_fine("mix norm");
         if (!gemm_go(dm, xqp, KH / 32, KH, dnp, R + HC, n, "mixer down", nullptr, nullptr, false, 0, 0, inject && mx.di.data ? R + HC : R, parts, ps)) return false;
         if (inject && !mx.di.data) {
@@ -2405,6 +2411,15 @@ public:
                     else if (m.kv_type == KV_F16) go("k_attn_t<128,f16>", k_attn_t<128, KV_F16>, tg, dim3(32 * AttT<128>::NW), 0, pa);
                     else go("k_attn_t<128,q8_0>", k_attn_t<128, KV_Q8_0>, tg, dim3(32 * AttT<128>::NW), 0, pa);
                 } else
+#if defined(TLM_HAS_ATTN_R)
+                if (pf_att_r && (m.kv_type == KV_F16 || m.kv_type == KV_Q8_0) && (hd == 128 || hd == 256) &&
+                    (m.kv_type != KV_F16 || ((uintptr_t) pa.k_cache % 16 == 0 && (uintptr_t) pa.v_cache % 16 == 0 && pa.k_cell % 16 == 0 && pa.v_cell % 16 == 0))) {
+                    if (hd == 256 && m.kv_type == KV_F16) go("k_attn_r<256,f16>", k_attn_r<256, KV_F16>, ag, dim3(kAttRThreads), attn_r_smem(256), pa);
+                    else if (hd == 256) go("k_attn_r<256,q8_0>", k_attn_r<256, KV_Q8_0>, ag, dim3(kAttRThreads), attn_r_smem(256), pa);
+                    else if (m.kv_type == KV_F16) go("k_attn_r<128,f16>", k_attn_r<128, KV_F16>, ag, dim3(kAttRThreads), attn_r_smem(128), pa);
+                    else go("k_attn_r<128,q8_0>", k_attn_r<128, KV_Q8_0>, ag, dim3(kAttRThreads), attn_r_smem(128), pa);
+                } else
+#endif
                 switch (m.kv_type) {
 #define X(KV, NM) case KV: if (hd == 256) go("k_pf_attn<256," NM ">", k_pf_attn<256, KV>, ag, dim3(256), pf_attn_smem(256), pa); \
                            else           go("k_pf_attn<128," NM ">", k_pf_attn<128, KV>, ag, dim3(256), pf_attn_smem(128), pa); break;
@@ -2689,7 +2704,9 @@ public:
             return false;
         };
         { const char * qe = std::getenv("TIERLM_Q4X_PREFILL_Q8"); pf_q8 = cc_major >= 8 && !(qe && qe[0] == '0') && opt((const void *) k_gemm_q8, gemm_q8_smem());
-          const char * fe = std::getenv("TIERLM_Q4X_PREFILL_FP4"); pf_fp4 = cc_major >= 9 && !(fe && fe[0] == '0') && opt((const void *) k_gemm_fp4, gemm_fp4_smem()); }
+          const char * fe = std::getenv("TIERLM_Q4X_PREFILL_FP4"); pf_fp4 = cc_major >= 9 && !(fe && fe[0] == '0') && opt((const void *) k_gemm_fp4, gemm_fp4_smem());
+          const char * ae = std::getenv("TIERLM_Q4X_PREFILL_ATT"); pf_att_r = cc_major >= 8 && !(ae && (ae[0] == '0' || ae[0] == '1')) &&
+              opt((const void *) k_attn_r<256, KV_F16>, attn_r_smem(256)) && opt((const void *) k_attn_r<256, KV_Q8_0>, attn_r_smem(256)); }
         if (dense2 && (cc_major < 8 || !opt((const void *) k_wq8_tc2<T_Q8_0, true>, wtc2_d2_smem()))) {
             dense2 = false;
             std::fprintf(stderr, "engine: TIERLM_Q4X_DENSE2 isn't for this card: the products run as before\n");

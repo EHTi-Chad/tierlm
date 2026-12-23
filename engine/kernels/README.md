@@ -20,6 +20,7 @@
 | ffn.cuh | (w7) dense gated FFN: `k_ffn_gate_up` (P) / `k_ffn_gate_up_t` (T), SwiGLU or GeGLU, per-token multiplier; the down product is wgemv_epi's `WE_ADD` / `WE_INJECT` |
 | ple.cuh | (w7) the n-gram block (K2, Qwen4's PLE) and its commit, moved from the qwen4exp family |
 | attn_t.cuh | (w7) `k_attn_t`: causal attention on the f16 tensor cores (gpu.h's f16 tile), prompts and dense decode windows |
+| attn_r.cuh | `k_attn_r`: a prompt's attention with queries, weights and outputs in registers (NVIDIA sm_80+) |
 | glue_w7.h | (w7) MatView helpers for the kernels above, mixed-type shared expert, the one-launch commit table |
 | GAPS_DONE.md | (w7) which family kernel each new library kernel replaces |
 | glue.h | X11: `MatView` -> kernel arguments (`mat_ok`, `wgemv_args`, `wseg`, experts / router / mixer weights); `kWinMax == kWidestWindow` |
