@@ -3,7 +3,7 @@
 From the loading code: `kArchs` in `src/model/load.cpp:34` (20 chat model types), `is_encoder_arch` in `src/encoder.cpp:14` (2
 embedding types), `is_vision_file` in `src/vision.cpp:129` (1 kind of image file), `mtp_companion` and `dflash_companion`
 (drafters). Scope: the top of `CLAUDE.md`. What hasn't been run yet, in detail:
-`STATUS.md`, "Not tested". Updated Dec 22, 2026.
+`STATUS.md`, "Not tested". Updated Dec 23, 2026.
 
 **A box is ticked only when a result exists**, and the notes name it. "Compiles" means the real compiler (CUDA 12.9 or ROCm 10), the
 whole engine file, for every card in scope. "Tested" means a real model file on a real card, on the **new** engine.
@@ -18,8 +18,8 @@ The spill columns are ticked for NVIDIA results.
 | Qwen4-35B-A3B (`qwen4exp`) | [x] | [x] | [x] a | [x] b | [x] a | [ ] | [x] i | [x] i | loading, memory, prompts of more than 256 new tokens (but not the RAM pool's), making a picture's words, and the cases in c |
 | Qwen3.8 Flash-Next (`qwen4exp`) | [x] d | [x] d | [x] a | [x] l | [x] a | [ ] | [x] l | [ ] l | the same |
 | NemoChonk (`nemochonk`) | [x] | [x] | [x] a | [x] e | [x] a | [ ] | [x] j | [x] j | loading, memory, prompts (but not the RAM pool's), and c |
-| Qwen3.5 / 3.6 / 3.8 dense (`qwen35`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything |
-| Qwen3.5 / 3.6 MoE (`qwen35moe`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything |
+| Qwen3.5 / 3.6 / 3.8 dense (`qwen35`) | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [ ] o | [ ] o | the whole model when it doesn't fit on the card; loading, memory, prompts of more than 256 new tokens, making a picture's words, and c |
+| Qwen3.5 / 3.6 MoE (`qwen35moe`) | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [x] o | [x] o | loading, memory, prompts of more than 256 new tokens (but not the RAM pool's), making a picture's words, and c |
 | Qwen3-Next, Qwen3-Coder-Next (`qwen3next`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything |
 | gpt-oss 20b, 120b, HyperNova (`gpt-oss`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything |
 | Gemma 4 E2B, E4B, 26B, 31B (`gemma4`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything |
@@ -46,7 +46,8 @@ The spill columns are ticked for NVIDIA results.
 | Guessing: DFlash 2 drafter (Qwen4) | [x] | [x] | [x] a | [x] b | [x] a | [ ] | [x] k | [x] k | loading; its prompt part |
 | Guessing: MTP block, Qwen4 | [x] | [x] | [x] a | [ ] h | [x] a | [ ] | [ ] | [ ] | loading |
 | Guessing: MTP block, NemoChonk | [x] | [x] | [x] a | [x] n | [x] a | [ ] | [ ] n | [ ] n | loading; the block itself when its experts don't fit on the card |
-| Guessing: MTP block, the Qwen3.5 types, SenseNova-Loop | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
+| Guessing: MTP block, the Qwen3.5 types | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [ ] | [ ] | loading; the block itself when it isn't all on the card |
+| Guessing: MTP block, SenseNova-Loop | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
 
 The old engine refuses other image files (Gemma's, Nemotron's, Qwen2.5-VL's), Bonsai 2, Phi, GLM-4.5 / 4.6 and MiniMax, so they
 aren't in the scope.
@@ -85,6 +86,8 @@ the cards, the CPU's share of a model whose whole layers sit in RAM. A reader an
   `q5_0` and `f32` not run. Flash-Next has them all, none run.
 - **n** With the Q8_0 draft file: right against an exact calculation, 26% faster on code at 64K, `5090-2026-12-23-nemochonk-mtp`. The model's experts in RAM: yes; the
   block's own in RAM or on the SSD: falls back to ggml.
+- **o** Qwen3.6-35B-A3B Q4_K_M (all on the card; RAM; SSD, its speed not timed) and Qwen3.8-27B Q6_K with its MTP file (all on the card):
+  `rebuild/results/5090-2026-12-23-qwen35`. Run inside Qwen4's engine; the separate one in `engine/families/qwen35` isn't used.
 
 RX 5000 cards: ROCm 10 as installed here has no library package for them (`scripts\install-rocm.bat` starts at the RX 6000).
 Our own code compiles for them; ggml's AMD part may not run there. It stops mattering when ggml is gone.

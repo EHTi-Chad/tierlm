@@ -177,10 +177,12 @@ void* nc_create(int dev, const void*, char* err, size_t err_len) { return q4x_op
 bool q4x_want_picks = false;                     // (experts that follow the conversation: every step's picks come back)
 int q4x_rope_sec[4] = {0, 0, 0, 0};              // (set by engine_make: the 3-part positions' sections)
 int q4x_kv_type = 0;                             // (set by engine_make: the context memory's type)
+bool q4x_plain = false;                          // (set by engine_make: Qwen3.5's layers, q4x.h Model::plain)
 void* q4x_create(int dev, const void* gm, char* err, size_t err_len) {
     const ggml_tlm_model& g = *(const ggml_tlm_model*)gm;
     tlm::q4x::Model m;
     m.kv_type = q4x_kv_type;
+    m.plain = q4x_plain;
     for (int j = 0; j < 4; ++j) m.rope_sec[j] = q4x_rope_sec[j];
     m.n_layer = g.n_layer; m.n_embd = g.n_embd; m.hc = g.hc; m.hc_rank = g.hc_rank; m.rms_eps = g.rms_eps; m.hc_prescaled = g.hc_prescaled != 0;
     m.ssm_state = g.ssm_state; m.ssm_k_heads = g.ssm_k_heads; m.ssm_v_heads = g.ssm_v_heads; m.ssm_conv = g.ssm_conv;
@@ -345,7 +347,7 @@ void engine_settle() {
 
 std::vector<std::string> new_engine_families() {
 #if defined(TIERLM_Q4X_ENGINE)
-    return {"qwen4exp", "nemochonk"};
+    return {"qwen4exp", "nemochonk", "qwen35", "qwen35moe"};
 #else
     return {};
 #endif
@@ -483,10 +485,12 @@ bool Model::engine_make() {
     };
 #if defined(TIERLM_Q4X_ENGINE)
     const bool nc = tlm_v2_ && hp.nemochonk;       // (NemoChonk: the new engine only, engine/families/nemochonk)
+    const bool q35 = tlm_v2_ && hp.qwen35() && !env_off("TIERLM_Q35");   // (Qwen3.5 / 3.6 / 3.8; TIERLM_Q35=0: ggml's graph)
+    q4x_plain = q35;
 #else
-    const bool nc = false;
+    const bool nc = false, q35 = false;
 #endif
-    if (!nc && (hp.arch != "qwen4exp" || !hp.hc)) return no("only Qwen4-35B-A3B's family and NemoChonk so far");
+    if (!nc && !q35 && (hp.arch != "qwen4exp" || !hp.hc)) return no("only Qwen4-35B-A3B's family, NemoChonk and Qwen3.5 to 3.8 so far");
 #if defined(TIERLM_Q4X_EMU)                      // (tests: the engine's kernels on the host emulator, weights in RAM)
     const bool emu = tlm_v2_;
 #else
@@ -532,7 +536,7 @@ bool Model::engine_make() {
     if (!tlm_create_ || !tlm_step_ || !tlm_err_ || !tlm_free_) return no("this build's GPU engine has no token engine");
 
     ggml_tlm_model m{};
-    m.n_layer = hp.n_layer; m.n_embd = hp.n_embd; m.hc = hp.hc; m.rms_eps = hp.rms_eps;
+    m.n_layer = hp.n_layer; m.n_embd = hp.n_embd; m.hc = q35 ? 1 : hp.hc; m.rms_eps = hp.rms_eps;
     m.hc_prescaled = hc_pre_ ? 1 : 0;
     m.ssm_state = hp.ssm_state; m.ssm_k_heads = hp.ssm_k_heads; m.ssm_v_heads = hp.ssm_v_heads; m.ssm_conv = hp.ssm_conv;
     m.dn_sigmoid_gate = hp.dn_sigmoid_gate ? 1 : 0;
@@ -541,7 +545,7 @@ bool Model::engine_make() {
     m.qsa_heads = hp.qsa_heads; m.qsa_dim = hp.qsa_dim; m.qsa_budget = hp.qsa_budget; m.n_qsa = (int)qsa_.size();
     m.n_expert = hp.n_expert; m.n_expert_used = hp.n_expert_used;
     m.expert_renorm = hp.expert_renorm ? 1 : 0; m.expert_scale = hp.expert_scale;
-    if (!hp.expert_softmax_first) return no("routers that pick before their softmax");
+    if (hp.n_expert > 0 && !hp.expert_softmax_first) return no("routers that pick before their softmax");
 #if defined(TIERLM_Q4X_ENGINE)
     if (nc) {
         if (const std::string why = engine_nc_model(); !why.empty()) return no(why);
@@ -571,8 +575,13 @@ bool Model::engine_make() {
             mx.norm = f32p(need(norm, "a mixer's norm"));
             mx.di = mat(need(di, "a mixer")); mx.down = mat(need(down, "a mixer")); mx.inj = mat(need(inj, "a mixer")); mx.up = mat(need(up, "a mixer"));
         };
+        if (q35) {                               // (no mixers: the layer's two norms in their place)
+            mixer(l.mix_attn, y.attn_norm, nullptr, nullptr, nullptr, nullptr);
+            mixer(l.mix_ffn, y.ffn_norm, nullptr, nullptr, nullptr, nullptr);
+        } else {
         mixer(l.mix_attn, y.hc_a_norm, y.hc_a_di, y.hc_a_down, y.hc_a_inj, y.hc_a_up);
         mixer(l.mix_ffn, y.hc_f_norm, y.hc_f_di, y.hc_f_down, y.hc_f_inj, y.hc_f_up);
+        }
         if (i == 0) m.hc_rank = y.hc_a_up ? (int)y.hc_a_up->ne[0] : 0;
         if (y.recurrent) {
             l.kind = GGML_TLM_DELTANET;
@@ -607,6 +616,12 @@ bool Model::engine_make() {
                 l.qsa_slot = y.qsa;
                 ctx = std::min(ctx, (int)y.qsa_kc->ne[1]);
             }
+        }
+        if (q35 && !y.router && hp.n_expert == 0) {  // a dense model's feed-forward part, in the shared expert's place
+            if (!y.gate || !y.up || !y.down) return no("this feed-forward part");
+            l.gate_s = mat(need(y.gate, "a feed-forward part")); l.up_s = mat(need(y.up, "a feed-forward part")); l.down_s = mat(need(y.down, "a feed-forward part"));
+            m.n_ff_shexp = (int)y.down->ne[0];
+            continue;
         }
         if (!y.router || y.router_b || y.exp_probs_b || y.lat_down || y.routed_norm || y.router_scale) return no("this kind of experts");
         l.router = mat(need(y.router, "the router"));
@@ -726,7 +741,7 @@ bool Model::engine_make() {
         }
     }
     if (!nc) {
-    m.out_norm = f32p(need(out_hc_norm_, "the last mixer"));
+    m.out_norm = f32p(need(q35 ? out_norm_ : out_hc_norm_, "the last mixer"));
     m.out_down = mat(need(out_hc_down_, "the last mixer"));
     m.out_up = mat(need(out_hc_up_, "the last mixer"));
     }
@@ -790,7 +805,7 @@ bool Model::engine_make() {
                 std::fprintf(stderr, "engine: the MTP block stays on ggml's graph (%s)\n", why.c_str());
             }
         }
-        if (!nc && y && (qm ? qm[0] != '0' : tlm_v2_drafter_) && y->k_cache && y->v_cache && (int)y->k_cache->type == (int)kv_t_ && !y->head && !y->head_norm &&
+        if (!nc && !q35 && y && (qm ? qm[0] != '0' : tlm_v2_drafter_) && y->k_cache && y->v_cache && (int)y->k_cache->type == (int)kv_t_ && !y->head && !y->head_norm &&
             !y->mtp_embd && y->hc_head_norm && y->eh_proj && !y->idx_q && y->router && y->down_x && y->down_s && !y->gate_xh && !y->up_xh &&
             !y->down_xh && !y->gate_up_xh && !y->router_b && !y->exp_probs_b) {
             tlm::q4x::Layer& L = q4x_mtp.layer;
@@ -832,6 +847,40 @@ bool Model::engine_make() {
                     q4x_mtp.on = false;
                 }
             ctx = std::min(ctx, (int)y->k_cache->ne[2]);
+        }
+        if (q35 && y && (qm ? qm[0] != '0' : tlm_v2_drafter_)) {   // Qwen3.5's block: the model's kind of layer, then its own norm
+            std::string why;
+            auto need1 = [&](const ggml_tensor* t, const char* what) { if (why.empty() && (!t || (!emu && !on_card(t)))) why = std::string(what) + (t ? " isn't on the card" : " is missing"); return t; };
+            auto M = [&](const ggml_tensor* t, const char* what) { return q4t(need1(t, what)); };
+            auto V = [&](const ggml_tensor* t, const char* what) { const float* p = q4f(need1(t, what)); if (why.empty() && !p) why = std::string(what) + " isn't 32-bit"; return p; };
+            tlm::q4x::Layer& L = q4x_mtp.layer;
+            L.kind = tlm::q4x::ATTENTION;
+            L.mix_attn.norm = V(y->attn_norm, "a norm"); L.mix_ffn.norm = V(y->ffn_norm, "a norm");
+            q4x_mtp.head.norm = V(y->head_norm ? y->head_norm : out_norm_, "the last norm");
+            q4x_mtp.eh_proj = M(y->eh_proj, "eh_proj"); q4x_mtp.enorm = V(y->enorm, "a norm"); q4x_mtp.hnorm = V(y->hnorm, "a norm");
+            L.wq = M(y->wq, "q"); L.wk = M(y->wk, "k"); L.wv = M(y->wv, "v"); L.wo = M(y->wo, "attention");
+            L.q_norm = V(y->q_norm, "a norm"); L.k_norm = V(y->k_norm, "a norm");
+            if (hp.n_expert == 0) { L.gate_s = M(y->gate, "the feed-forward part"); L.up_s = M(y->up, "the feed-forward part"); L.down_s = M(y->down, "the feed-forward part"); }
+            else if (y->gate_xh || y->gate_up_xh || y->up_xh || y->down_xh || y->router_b || y->exp_probs_b) why = "its experts are split between VRAM and RAM";
+            else {
+                L.router = M(y->router, "the router"); L.down = M(y->down_x, "the experts");
+                if (y->gate_up_x) L.gate_up = M(y->gate_up_x, "the experts"); else { L.gate = M(y->gate_x, "the experts"); L.up = M(y->up_x, "the experts"); }
+                L.sc_gu = q4f(y->x_scale_gu); L.sc_gate = q4f(y->x_scale_gate); L.sc_up = q4f(y->x_scale_up); L.sc_down = q4f(y->exp_scale);
+                L.gate_s = M(y->gate_s, "the shared expert"); L.up_s = M(y->up_s, "the shared expert"); L.down_s = M(y->down_s, "the shared expert");
+                if (y->gate_inp_s) L.gate_inp_s = M(y->gate_inp_s, "the shared expert");
+            }
+            need1(y->k_cache, "the context memory"); need1(y->v_cache, "the context memory");
+            if (why.empty() && (y->mtp_embd || y->head || (int)y->k_cache->type != (int)kv_t_)) why = "an embedding, a head or a context memory of its own kind";
+            if (why.empty()) {
+                L.k_cache = y->k_cache->data; L.v_cache = y->v_cache->data; L.k_row = y->k_cache->nb[2]; L.v_row = y->v_cache->nb[2];
+                m.ctx = ctx = std::min(ctx, (int)y->k_cache->ne[2]);
+                const char* qc = std::getenv("TIERLM_Q4X_CHAIN");
+                if (!(qc && qc[0] == '0') && tok_embd_ && (emu || on_card(tok_embd_))) { q4x_mtp.embd = q4t(tok_embd_); q4x_mtp.embd_scale = hp.embd_scale > 0 ? hp.embd_scale : 1.0f; }
+                q4x_mtp.on = true;
+            } else {
+                q4x_mtp = tlm::q4x::MtpBlock{};
+                std::fprintf(stderr, "engine: the MTP block stays on ggml's graph (%s)\n", why.c_str());
+            }
         }
         // the DFlash drafter (TIERLM_Q4X_DFLASH=0: it stays on its ggml graphs): its weights as dflash_runtime leaves
         // them (the large matrices in Q8_0 unless TIERLM_DFLASH_Q8=0), the selector's codebooks copied to the card
@@ -906,8 +955,8 @@ bool Model::engine_make() {
     tlm_embd_.assign((size_t)hp.n_embd, 0.0f);
     tlm_ple_.assign((size_t)std::max(1, m.ple_heads * m.ple_dim), 0.0f);
 #if defined(TIERLM_Q4X_ENGINE)
-    if (v2) std::fprintf(stderr, "engine: replies run the ggml-free %s step (TIERLM_ENGINE=2; %d layers on %s%s)\n", nc ? "nemochonk" : "qwen4exp", hp.n_layer, dn,
-                         nc && q4x_mtp.on ? "; its MTP block too" : q4x_dfl.on ? "; the DFlash drafter too" : dfl_ ? "; the DFlash drafter on its ggml graphs, fed the engine's taps" : "");
+    if (v2) std::fprintf(stderr, "engine: replies run the ggml-free %s step (TIERLM_ENGINE=2; %d layers on %s%s)\n", nc ? "nemochonk" : q35 ? hp.arch.c_str() : "qwen4exp", hp.n_layer, dn,
+                         (nc || q35) && q4x_mtp.on ? "; its MTP block too" : q4x_dfl.on ? "; the DFlash drafter too" : dfl_ ? "; the DFlash drafter on its ggml graphs, fed the engine's taps" : "");
     else
 #endif
     std::fprintf(stderr, "engine: replies run tierlm's token engine (%d layers on %s)\n", hp.n_layer, dn);
@@ -970,7 +1019,7 @@ bool Model::engine_reads_short(int n, bool image) const {
     static const int most = std::getenv("TIERLM_Q4X_SHORT") ? std::atoi(std::getenv("TIERLM_Q4X_SHORT")) : 256;
     // (a picture's words too, any number: ggml's graph chooses where they look back on the CPU. TIERLM_Q4X_PICS=0: ggml's)
     static const bool pics = !env_off("TIERLM_Q4X_PICS");
-    return tlm_v2_ && tlm_on_ && (tlm_ || !tlm_tried_) && hp_.arch == "qwen4exp" && (live_.empty() || pool_) && (image ? pics && hp_.mrope : n <= most);
+    return tlm_v2_ && tlm_on_ && (tlm_ || !tlm_tried_) && (hp_.arch == "qwen4exp" || hp_.qwen35()) && (live_.empty() || pool_) && (image ? pics && hp_.mrope : n <= most);
 #else
     (void)n; (void)image;
     return false;
@@ -1314,9 +1363,10 @@ bool Model::engine_mtp(const int32_t* ids, const float* h, int n, int pos0, std:
                        std::vector<float>& logits) {
     // (a catch-up the engine keeps for its next chain goes into the cache first when ggml's MTP graph takes this one)
     auto ggml_takes = [&] { if (tlm_ && tlm_mtp_) tlm_mtp_(tlm_, 0, 0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr); return false; };
-    // NemoChonk: a prompt's rows too, 16 at a time (only the block's context memory is wanted), so nothing of it is left to ggml
-    if (hp_.nemochonk && tlm_on_ && !tlm_ && engine_takes_windows()) engine_make();
-    if (hp_.nemochonk && tlm_on_ && tlm_ && tlm_mtp_ && n > 16 && want == (int)MtpOut::Nothing && !h_out) {
+    // NemoChonk and Qwen3.5: a prompt's rows too, 16 at a time (only the block's context memory is wanted), so nothing of it is left to ggml
+    const bool own_rows = hp_.nemochonk || hp_.qwen35();
+    if (own_rows && tlm_on_ && !tlm_ && engine_takes_windows()) engine_make();
+    if (own_rows && tlm_on_ && tlm_ && tlm_mtp_ && n > 16 && want == (int)MtpOut::Nothing && !h_out) {
         for (int i = 0; i < n; ++i) if (is_image_id(ids[i])) return ggml_takes();
         const int hw = hp_.hidden_width();
         for (int off = 0; off < n; off += 16)

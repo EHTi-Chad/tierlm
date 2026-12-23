@@ -1,11 +1,11 @@
 # tierlm new engine: status
 
-**As of Dec 23, 2026, 8:15 AM (Toronto), the commit that adds NemoChonk's MTP block on `rebuild`.** Rules, paths and lessons: `CLAUDE.md`. Plan and
+**As of Dec 23, 2026, 8:15 AM (Toronto), `945fbfc8` and the Qwen3.5 to 3.8 commit after it on `rebuild`.** Rules, paths and lessons: `CLAUDE.md`. Plan and
 process: `HANDOFF.md`. Each model's state: `rebuild/MODELS.md`.
 
 ## State
 
-- Branch `rebuild`, pushed up to `29260586`, with `third_party/ggml` at `25027816` (its branch `tierlm`, pushed). NemoChonk's MTP block: committed, not pushed. `build-gate-cu12.9` has it; the zips and `build-preview-portable` are older.
+- Branch `rebuild`, pushed up to `29260586`, with `third_party/ggml` at `25027816` (its branch `tierlm`, pushed). Not pushed: NemoChonk's MTP block, Qwen3.5 to 3.8. `build-gate-cu12.9` has it; the zips and `build-preview-portable` are older.
 - Last build Chad tested: `71e3a34f` (Dec 22, 11:40 to 11:52 PM). His preview now runs `4c5b9ef4` (thinking and crash fixes),
   without the MTP block. Older servers are beside it (`71e3a34f`, `975991bd`, `61e0f985`, Dec 21's). Its start file has the guess rule on.
 - On GitHub: pre-release `v0.9.13-preview1`, the RTX 50 zip built from `11ef0182` (Qwen4 only). The latest release is 0.9.12.
@@ -15,7 +15,7 @@ process: `HANDOFF.md`. Each model's state: `rebuild/MODELS.md`.
 |---|---|
 | The speed floor | **Not met in his test**: 370 on Dec 22 with thinking on, 410 on Dec 21 (below). Through the API usually passed; on his own web page prompt 454 on average |
 | NVIDIA and AMD | The engine compiles for every card in scope. The whole AMD app compiles for the RX 9070 family |
-| GGUF and NVFP4 files | Two families reply on the new engine; Flash-Next's 84 GB file is steady there, no speed yet |
+| GGUF and NVFP4 files | Three families reply on the new engine; Flash-Next's 84 GB file is steady there, no speed yet |
 | No ggml, and every model better than on the old engine (only a number to beat, then deleted) | **Not met** |
 | ALL settings in the panel on the new engine, every KV cache option included (Dec 22) | **Not met.** KV cache types: done. Several cards, several connections, CPU only: old engine. 3 of 41 checked |
 
@@ -25,8 +25,8 @@ process: `HANDOFF.md`. Each model's state: `rebuild/MODELS.md`.
 | Loading and placement | Works, on ggml's buffers |
 | Our own file reader and tensor table | Written, not used by the app yet |
 | Experts in RAM, and VRAM experts following the reply | In the app, on the new engine |
-| RAM pool | In the app, NemoChonk, Qwen4 and Flash-Next |
-| Guessing | DFlash and MTP on the engine for Qwen4, MTP for NemoChonk (its block on the card) |
+| RAM pool | In the app, NemoChonk, Qwen4, Flash-Next and Qwen3.6 |
+| Guessing | DFlash and MTP on the engine for Qwen4, MTP for NemoChonk and Qwen3.8 (its block on the card) |
 | Prompt reading | Qwen4: up to 256 new tokens and pictures on the engine; longer ones on ggml (our reader is written, off) |
 | App: server, page, settings | Works |
 
@@ -75,6 +75,9 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 | That again after the SSD change for Qwen4 | 57 48 44 | 48 with the essay | 44 |
 | **NemoChonk, 64K, its MTP block on the engine, 2 guesses, 700 tokens, Dec 23** (`5090-2026-12-23-nemochonk-mtp`) | 125 126 128 130 126 123 137 130 | **128** | 106 |
 | The same, no guessing | 99 100 106 100 100 99 105 100 | **101** | 95 |
+| **Qwen3.6-35B-A3B Q4_K_M, all on the card, 64K, Dec 23** (`5090-2026-12-23-qwen35`; old engine: 177) | 279 280 280 280 | **280** | 280 |
+| The same, card limited to 15.3 GB, the rest in RAM | 175 195 183 198 | **188** | 198 |
+| **Qwen3.8-27B Q6_K, all on the card, 64K, 3 guesses** (old: about 80). No guessing: 60 | 171 158 175 149 | **163** | 117 |
 | NemoChonk, 256K, whole card and RAM, 2 guesses, "Find the fastest settings" in real use, Dec 23 | 96 | 87 with text | text 80 |
 
 - Accuracy, perplexity new against old: Qwen4 NVFP4 2.808 / 2.818, Unsloth's UD-Q4_K_XL 2.824 / 2.819, UD-IQ3_XXS 2.833 / 2.819, IQ3_S 2.866 / 2.874, UD-Q8_K_XL 2.826 / 2.832 and 2.820 with experts from the SSD (4,916 tokens); NemoChonk 3.080 / 3.080 (4,654 tokens). With experts in RAM the same to within 0.015.
@@ -88,7 +91,7 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 ## In progress
 
 - Nothing is half-written. The settings check has 38 of 41 cases to go. The guess rule's gain is promising, not proven.
-- NemoChonk's MTP block isn't finished: its own experts in RAM or on the SSD still go to ggml. His preview doesn't have it yet. His tests with thinking off, and with a larger model that isn't NVFP4, have no result.
+- Qwen3.8 (dense) that doesn't fit on the card: still ggml, being moved. NemoChonk's MTP block isn't finished: its own experts in RAM or on the SSD still go to ggml. His preview doesn't have it yet. His tests with thinking off, and with a larger model that isn't NVFP4, have no result.
 - He gave the card on Dec 23 for testing the MTP block. Ask before using it for anything else.
 
 ## Next, in this order
@@ -114,20 +117,18 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 - **Flash-Next:** speed, a chat reply read by a person, prompts, its MTP file, pictures, any KV type but f16, more than 4,916 tokens, the 5080 PC imitated.
 - **Settings:** 38 of the 41 cases. **KV types:** f32 and q5_0 where experts spill, any but f16 in his chat page or a long chat, NemoChonk's q5_0 and f32.
 - **NemoChonk since Dec 22 evening:** a reply read by a person; its MTP block in the chat page, with pictures, or with a KV type but f16.
-- **Pictures:** real screenshots, more than 3 a chat, his chat page. The drafter's own positions after a picture still follow the cells. Flash-Next, and any split
-  without the RAM pool, still read them on the old engine.
+- **Pictures:** real screenshots, more than 3 a chat, his chat page. The drafter's own positions after a picture still follow the cells. Flash-Next, and any split without the RAM pool, still read them on the old engine.
 - **Qwen4:** its accuracy past 5,000 tokens. Its UD-IQ4_XS and its MTP guessing on its own: no saved result on the new engine. UD-Q4_K_XL's speed: not timed. IQ1_S experts, and the RAM pool with its NVFP4 or IQ files: not checked.
-- **Qwen4's SSD spill** on the real 5080, in the chat page, with long prompts (read 16 tokens at a time, so slow by arithmetic; not timed),
-  images, far less free RAM, or an old-engine speed to compare with. New to the model it gave 94 and 129 on code, 103 on the essay.
+- **Qwen4's SSD spill** on the real 5080, in the chat page, with long prompts (read 16 tokens at a time, so slow by arithmetic; not timed), images, far less free RAM, or an old-engine speed to compare with. New to the model it gave 94 and 129 on code, 103 on the essay.
 - Free card memory: Qwen4 NVFP4 at 256K had 2.7 GB free where it had 7.2 before. Once there are learned experts for a file, its context memory is all taken at load and no longer grows (`!live` in `src/model/load.cpp`): read from the code, not tested apart, not fixed.
 - **AMD and the RTX 20, 30 and 40:** compiled, nothing has run. No card but the 5090 has run any of the new engine.
 - The Linux half of `DirectFile` (`mapped_file_posix.cpp`): not compiled. The CPU emulator tests (`make test`) need Linux: not run here.
-- A drive read that stalls: a step waits up to 8 seconds, then fails with a message. Windows' own 2-second limit on the graphics driver was never hit in our tests.
+- A drive read that stalls: a step waits 8 seconds, then fails. Windows' own 2-second limit on the graphics driver was never hit in our tests.
 - `rebuild/referee/nemochonk/acc.sh`: tidied from a working script, not run since. (`nc.py` was used today and works.)
+- Qwen3.6 and 3.8: the chat page, pictures, long chats, other files, SSD speed; the rest in the results folder.
 - The full `gate.bat` on any Dec 22 build. His chat page with thinking off on any build after Dec 21's.
 - The thinking fix with the plain Load button (with "Find the fastest settings" it works). The crash fix on AMD, and with DFlash: compiled only.
-- `settings-check.py`'s thinking case: `/api/load` saves a thinking choice sent with it but uses the one saved before (read from the code), so
-  that case may test the wrong setting.
+- `settings-check.py`'s thinking case: `/api/load` saves a thinking choice sent with it but uses the one saved before (read from the code), so that case may test the wrong setting.
 
 ## Open questions for Chad
 

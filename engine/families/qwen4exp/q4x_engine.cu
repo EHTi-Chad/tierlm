@@ -683,6 +683,14 @@ public:
     bool mixer(const Mixer & mx, bool inject, int W, const char * what) {
         const int rank = m.hc_rank;
         const float s = m.hc_prescaled ? 1.0f : 1.0f / HC;
+        if (m.plain) {                                  // one stream: the RMS norm alone, into h and hq (injf holds ones)
+            HcNormArgs pn;
+            std::memset(&pn, 0, sizeof pn);
+            pn.X = X; pn.X_stride = E; pn.w = mx.norm; pn.xn = h; pn.xn_stride = E; pn.xq = hq; pn.xq_stride = E / 32;
+            pn.E = E; pn.HC = 1; pn.eps = m.rms_eps; pn.n_dev = &cur->n;
+            go("k_hc_norm", k_hc_norm, dim3(1, W), dim3(256), 0, pn);
+            return err.empty();
+        }
 #if !defined(TLM_HIP)
         if (hc_read && HC == 4) {
             if (E == 2048 && rank == 256 && hcr_reads<2048, 256>(mx, inject)) return mixer1<2048, 256>(mx, inject, W, s);
@@ -929,6 +937,15 @@ public:
         }
         pmark(P_MIXF);
         if (!mixer(L.mix_ffn, true, W, "feed-forward mixer")) return false;
+        if (m.plain && !L.router.data) {                // a dense model: gate and up, SwiGLU, down
+            pmark(P_SHARED);
+            if (!products({{L.gate_s, wseg(L.gate_s, WE_STORE, shg, F2)}, {L.up_s, wseg(L.up_s, WE_STORE, shu, F2)}}, hq, E / 32, E, W, "feed-forward", 1, nullptr, h, E)) return false;
+            go("k_swiglu_quant", k_swiglu_quant, dim3((unsigned) std::max(8, std::min(2 * sms, W * F2 / 128))), dim3(128), 0, (const float *) shg, (const float *) shu, F2,
+               (const float *) nullptr, shq, (const Step *) cur);
+            if (tr && !products({{L.down_s, wseg(L.down_s, WE_STORE, trace_ptr(tr, tp), E)}}, shq, F2 / 32, F2, W, "trace")) return false;
+            ++tp;
+            return products({{L.down_s, wseg(L.down_s, WE_INJECT, nullptr, 0)}}, shq, F2 / 32, F2, W, "feed-forward down");
+        }
         pmark(P_ROUTER);
         // ---- the experts: router (+ shared gate) and top-k in one launch, grouped gate/up and down ----
         const bool sh_slot = L.down_s.data && L.gate_s.type == L.gate.type && L.up_s.type == L.gate.type && L.down_s.type == L.down.type;
@@ -1331,8 +1348,9 @@ public:
         // once they're written (TIERLM_Q4X_MTP_KV_ONLY=0: the whole layer, as before)
         if (!layer(m.n_layer, B.layer, W, nullptr, tp, false, catchup && mtp_kv_only && B.layer.kind != DELTANET)) return false;
         if (catchup) return err.empty();
-        copy(m_hout, X, (size_t) W * HC * E * 4, D2D);
+        if (!m.plain) copy(m_hout, X, (size_t) W * HC * E * 4, D2D);
         if (!mixer(B.head, false, W, "MTP mixer")) return false;
+        if (m.plain) copy(m_hout, h, (size_t) W * E * 4, D2D);   // (Qwen3.5's: the next guess reads what its norm gives)
         if (shortlist) {                                    // the draft vocabulary: its rows only, ids mapped back on the card
             Mat sh = m.head;
             sh.data = sh_head; sh.ne1 = sh_cap;
@@ -2082,6 +2100,7 @@ public:
     // why a prompt can't be read at once here (empty: it can)
     std::string pf_refuse(int n, int pos0, int n_logits) const {
         if (family) return "family mode";
+        if (m.plain) return "Qwen3.5's layers";
         if (!ramx.empty()) return "experts in RAM";
         if (rope_n) return "positions after a picture";
         if (n_logits > 16 || n_logits > n - (n - 1) / 16 * 16) return "logits of more tokens than the last 16 wanted";
@@ -2314,8 +2333,9 @@ public:
         if (m.nc) {                                     // (the last read and norm came with the last layer; its MTP block reads them)
             if (o.want_hidden) copy(hid, h, (size_t) W * E * 4, D2D);
         } else {
-        if (o.want_hidden) copy(hid, X, (size_t) W * HC * E * 4, D2D);   // (MTP's input: the copies before the last mixer)
-        if (!no_head && !mixer(m.out, false, W, "last mixer")) return false;
+        if (o.want_hidden && !m.plain) copy(hid, X, (size_t) W * HC * E * 4, D2D);   // (MTP's input: the copies before the last mixer)
+        if ((!no_head || (m.plain && o.want_hidden)) && !mixer(m.out, false, W, "last mixer")) return false;
+        if (o.want_hidden && m.plain) copy(hid, h, (size_t) W * E * 4, D2D);          // (Qwen3.5's: after the last norm)
         }
         trace_copy(tr, tp++, h, E, E, W);
         float * lg = family ? o.dev_logits : logits;
@@ -2343,6 +2363,7 @@ public:
         E = m.n_embd; HC = m.hc; S = m.ssm_state; Hk = m.ssm_k_heads; Hv = m.ssm_v_heads; CD = m.nc ? S * Hv * (1 + m.gdp_updates) + m.gdp_vdim * Hv * m.gdp_updates : 2 * S * Hk + S * Hv;
         nh = m.n_head; nkv = m.n_head_kv; hd = m.head_dim; K_ple = m.ple_heads * m.ple_dim;
         if (m.nc) { xp_on = hc_read = false; m.dfl.on = false; m.mtp.draft_vocab = 0; }   // (qwen4exp's own kernels and drafter)
+        if (m.plain) { hc_read = false; if (HC != 1) return fail("more than one stream"); }
         if (m.nc ? !nc_shapes() : !check_shapes()) return false;
         // 16-bit n-gram taps: F32 copies (made below, once the stream exists)
         gdn_index.assign((size_t) m.n_layer, -1);
@@ -2409,6 +2430,7 @@ public:
         else { if (!r_alloc(&arena, need)) return fail("not enough VRAM for the engine's working memory"); own_arena = true; }
         layout((char *) arena);
         if (hcr_ctr) r_zero(hcr_ctr, 8 * kHcrApart * sizeof(unsigned), stream);
+        if (m.plain) { static const std::vector<float> one(WMAX, 1.0f); r_copy(injf, one.data(), one.size() * 4, H2D, stream); }
         if (m.nc) { static const float one[4] = {1.0f, 1.0f, 1.0f, 1.0f}; r_copy(nc_one, one, sizeof one, H2D, stream); }
         r_zero(tctk, kTcTk * sizeof(int), stream);     // (the tensor-core tile tickets start at zero; kernels leave them so)
         if (!family) {
@@ -2763,7 +2785,7 @@ public:
         if (HC < 1 || HC > kHcMax) return bad("more stream copies than the mixer kernel takes");
         if (m.hc_rank > kRankMax || m.n_expert > kExpertsMax || m.n_expert_used > kTopkMax) return bad("mixer rank or experts past the kernels' limits");
         if (E % 256) return bad("a width that isn't a multiple of 256");
-        if (m.hc_rank % 32 || m.hc_rank <= 0 || m.hc_rank > 4096) return bad("a mixer rank that isn't a multiple of 32 (up to 4096)");
+        if (!m.plain && (m.hc_rank % 32 || m.hc_rank <= 0 || m.hc_rank > 4096)) return bad("a mixer rank that isn't a multiple of 32 (up to 4096)");
         if (S != 128) return bad("DeltaNet heads other than 128 wide");
         if (Hk <= 0 || Hv % Hk) return bad("DeltaNet value heads that aren't a multiple of the key heads");
         if (m.ssm_conv < 2 || m.ssm_conv > 8) return bad("an unexpected DeltaNet convolution");
@@ -2772,7 +2794,8 @@ public:
         if (nkv <= 0 || nh % nkv || nh / nkv > kAttGMax) return bad("more than 16 query heads a key/value head");
         if (m.n_rot > hd || m.n_rot % 2) return bad("an unexpected rotation width");
         if (m.n_qsa > 0 && (m.qsa_dim % 32 || m.qsa_dim > 256 || m.qsa_dim < m.n_rot || m.qsa_budget <= 0)) return bad("an unexpected QSA indexer");
-        if (m.n_expert > 1024 || m.n_expert_used > 16 || m.n_expert_used < 1 || m.n_ff_exp % 32 || m.n_ff_shexp % 32 || E % 4) return bad("unexpected expert sizes");
+        const bool dense = m.plain && m.n_expert == 0;
+        if (m.n_expert > 1024 || m.n_expert_used > 16 || (!dense && m.n_expert_used < 1) || (dense && m.n_ff_shexp < 32) || m.n_ff_exp % 32 || m.n_ff_shexp % 32 || E % 4) return bad("unexpected expert sizes");
         if (K_ple > 0 && (K_ple % 32 || (m.ple_kernel - 1) * m.ple_dil > PLE_SL_MAX || m.ple_kernel < 1)) return bad("unexpected n-gram embedding sizes");
         if (m.n_vocab <= 0 || m.head.ne1 < m.n_vocab) return bad("the output head has fewer rows than the vocabulary");
         if (m.tok_embd.data && !(qtype_ok(m.tok_embd.type) || ftype_ok(m.tok_embd.type) || m.tok_embd.type == T_Q8_0)) return bad("an embedding type the engine can't read");
@@ -2786,6 +2809,7 @@ public:
         };
         auto mix_ok = [&](const Mixer & x, bool inject) {
             if (!x.norm) return bad("a mixer's norm is missing");
+            if (m.plain) return true;
             if (x.di.data) { if (!ok(x.di, (int64_t) HC * E, "mixer down/inject")) return false; }
             else if (!ok(x.down, (int64_t) HC * E, "mixer down") || (inject && !ok(x.inj, (int64_t) HC * E, "mixer inject"))) return false;
             return ok(x.up, m.hc_rank, "mixer up", true);
@@ -2802,6 +2826,11 @@ public:
                 if (L.wq.ne1 != 2 * nh * hd) return bad("attention without its output gate");
                 if (!L.q_norm || !L.k_norm || !L.k_cache || !L.v_cache) return bad("an attention tensor is missing");
                 if (L.qsa_ratio && (!ok(L.idx_q, E, "indexer q") || !ok(L.idx_k, E, "indexer k") || !L.idx_q_norm || !L.idx_k_norm || !L.kc)) return false;
+            }
+            if (dense) {
+                if (!ok(L.gate_s, E, "feed-forward gate") || !ok(L.up_s, E, "feed-forward up") || !ok(L.down_s, m.n_ff_shexp, "feed-forward down")) return false;
+                if (L.gate_s.ne1 != m.n_ff_shexp || L.up_s.ne1 != m.n_ff_shexp || L.down_s.ne1 != E) return bad("a feed-forward part of an unexpected width");
+                continue;
             }
             if (!ok(L.router, E, "router")) return false;
             if (L.slot_of) {
@@ -2828,7 +2857,7 @@ public:
             const Layer & L = m.mtp.layer;
             if (L.kind != ATTENTION || L.qsa_ratio || !mix_ok(L.mix_attn, true) || !mix_ok(L.mix_ffn, true) || !mix_ok(m.mtp.head, false)) return bad("this MTP block");
             if (!ok(m.mtp.eh_proj, 2 * E, "MTP eh_proj", true) || !m.mtp.enorm || !m.mtp.hnorm || !L.k_cache || !L.v_cache) return bad("this MTP block");
-            if (!ok(L.wq, E, "MTP attn_q") || !ok(L.wo, hd * nh, "MTP attn_output", true) || !L.down.data || !L.router.data) return bad("this MTP block");
+            if (!ok(L.wq, E, "MTP attn_q") || !ok(L.wo, hd * nh, "MTP attn_output", true) || (dense ? !L.gate_s.data || !L.up_s.data || !L.down_s.data || L.down_s.ne0 != m.n_ff_shexp : !L.down.data || !L.router.data)) return bad("this MTP block");
         }
         return true;
     }

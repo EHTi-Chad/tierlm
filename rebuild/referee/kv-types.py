@@ -1,6 +1,6 @@
 # scores kv-types.sh's runs and checks the stored bytes against the f32 run's numbers (see kv-types.sh)
 import os,math,numpy as np
-os.chdir('C:/dev/referee/qwen4-data/kv')
+os.chdir(os.environ.get('W','C:/dev/referee/qwen4-data/kv'))
 HD,NKV,POS=256,2,301
 def parts(t):
     sz=[int(x) for x in open(t+'/p300.txt')]; b=open(t+'/p300.bin','rb').read(); o=0; P=[]

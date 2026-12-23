@@ -158,6 +158,10 @@ struct Model {
     int gdp_updates = 1, gdp_vdim = 0, latent = 0;
     float ln_eps = 1e-6f, relu2_clamp = 0.0f;
     const float * nc_head_read = nullptr, * nc_out_norm = nullptr;
+    // Qwen3.5 / 3.6 / 3.8 (plain): one stream (hc 1) without mixers. A layer's mix_attn.norm and mix_ffn.norm are its two RMS norms [E],
+    // out.norm the last one, and the hidden state is what comes after it. n_expert 0: dense, gate_s / up_s / down_s the feed-forward
+    // part and n_ff_shexp its width. The MTP block: the same kind of layer, then MtpBlock::head_norm.
+    bool plain = false;
     Mat tok_embd;                   // on the card: rows read by the step from token ids (family mode); else rows from the host
     float embd_scale = 1.0f;
 };
