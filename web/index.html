@@ -1702,7 +1702,7 @@ function tuneSummary(tps, quick, real, what, n, spec, one, prof) {
     if (prof.prompt_tps) more.push(`prompts are read at about ${k(prof.prompt_tps)} tok/s`);
     const notes = [];
     if (more.length) notes.push(more.join("; ").replace(/^./, c => c.toUpperCase()) + ".");
-    if (n > 1) notes.push(`Every setting in the list was measured the same way, ${k(prof.at)} tokens into a chat (a reply of code and one of text, their time shared). The highlighted one was chosen: the fastest, except that another number of CPU threads has to be over 5% faster, twice in a row, to count (closer than that, two measurements can't be told apart, and the number tierlm starts from is the safe choice).`);
+    if (n > 1) notes.push(`Every setting in the list was measured the same way, ${k(prof.at)} tokens into a chat (a reply of code and one of text, their time shared). The highlighted one was chosen: the fastest, except where two are too close to tell apart. Guessing (speculative decoding) has to be at least 3% faster overall, or clearly faster on code; VRAM experts that follow the conversation win a near tie with fixed ones; and another number of CPU threads has to be over 5% faster, twice in a row. So a line a little faster than the highlighted one can lose.`);
     if (!same && spec) notes.push("Code is faster than text because speculative decoding guesses more of it right.");
     const lead = n <= 1 ? `${esc(one || "There was only one way to run this model here")}. ${main.replace(/^./, c => c.toUpperCase())}.`
                         : `Fastest settings${how}: ${main}.`;
@@ -3642,7 +3642,7 @@ function syncEngine() {
   $("enginehelp").textContent = (v2
     ? `New engine: tierlm's own engine, built without ggml, writes ${selModel.name || "this model"}'s replies on ${card}: the same answers, with fewer steps a word. `
     : `Legacy: the engines tierlm has shipped so far write the replies. Choose the new engine to try tierlm's own engine, built without ggml, for this model on ${card}. `) +
-    "It needs the whole model on one NVIDIA or AMD card with a 16-bit context memory; otherwise tierlm uses Legacy by itself. Back to Legacy at any time if replies look wrong or slower.";
+    "It needs one NVIDIA or AMD card with the context memory on it, and one connection. Experts can be in RAM or on the SSD, and every context memory precision works. Where it can't run, tierlm uses Legacy by itself: Copy specs, beside the chat, says engine new when it's on. Back to Legacy at any time if replies look wrong or slower.";
 }
 $("tlmengine").addEventListener("change", syncEngine);
 $("enginesel").addEventListener("change", syncEngine);

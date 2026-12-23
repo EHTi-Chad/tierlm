@@ -20,9 +20,9 @@ The **Engine** setting only shows up when it can do something:
 - the model's family is one the new engine runs. Today that's **Qwen4** (`qwen4exp`, e.g. Qwen4-35B-A3B). More
   families follow, one at a time.
 
-It also needs the **whole model on one NVIDIA or AMD card** with a 16-bit context memory (KV cache `f16`). If the
-model doesn't fit, or another setting rules it out, tierlm quietly uses Legacy for that model and says why in the
-console.
+It also needs **one NVIDIA or AMD card** with the context memory on it, and one connection. Experts can be in RAM or
+on the SSD, and every context memory precision works. If a setting rules it out, tierlm uses Legacy for that model
+and says why in the console.
 
 ## Options for speculative decoding
 
