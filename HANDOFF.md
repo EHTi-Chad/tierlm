@@ -71,6 +71,11 @@ XT, a 7800X3D and 32 GB of RAM; the model is Unsloth's Qwen4 UD-IQ4_XS (32 GB; t
 What still goes to ggml for these two is in `rebuild/MODELS.md`. In order: Qwen4's 1- to 3-bit files, the RAM pool for Qwen4's
 experts too (it was built for NemoChonk), Flash-Next, then prompts, images, and loading and memory through our own core.
 
+**Every KV cache option of the app on the new engine** (Chad, Dec 22): `q8_0`, `q5_0`, `q4_0` and `f32` as well as `f16`; all but `f16` still
+send the model to the old engine. A smaller context memory leaves more VRAM for the model. `q8_0` first: the attention kernels and
+their emulator test have it, `q4x_engine.cu` is fixed to `KV_F16` and `engine_make` refuses the rest. Worked out, not measured, for `q8_0`
+at 256K: 3.0 GB freed on Flash-Next, 2.5 GB on Qwen4. Check accuracy, the RAM and SSD spill, and speed for each.
+
 **Gate:** every model of both families loads, reads and replies with no ggml call, on both builds, also when it spills to RAM and
 to the SSD.
 

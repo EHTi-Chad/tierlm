@@ -7,8 +7,7 @@ process: `HANDOFF.md`. Each model's state: `rebuild/MODELS.md`.
 
 - Branch `rebuild`, last commit before this file's own `dfbaf452` (Flash-Next). Chad asked for a push at 8 PM: `git status -sb` shows whether it went.
   `build-gate-cu12.9` has the code; the zips and `build-preview-portable` are older.
-- Last build Chad tested: `6b9e84b` (Dec 21 evening). His own preview still has that day's build; its server
-  wasn't running at 3:22 PM Dec 22, and nothing was on port 8041 after 4 PM either. Why it stopped isn't known; no crash is logged.
+- Last build Chad tested: `61e0f985`, in his preview since Dec 22, 8:06 PM (Dec 21's is beside it: `tierlm-server-dec21.exe`).
 - On GitHub: pre-release `v0.9.13-preview1`, the RTX 50 zip built from `11ef0182` (Qwen4 only). The latest release is 0.9.12.
 - **Built, not sent:** `dist\tierlm-0.9.13-preview2-windows-rtx50.zip` (630 MB, sha256 172424260bc04fc2...), Qwen4 and NemoChonk, for the
   5080 PC. In it Qwen4's IQ1 to IQ3 files still run on the old engine, and Qwen4 has no SSD spill of its own. The zip is on the 5090 PC.
@@ -19,8 +18,8 @@ process: `HANDOFF.md`. Each model's state: `rebuild/MODELS.md`.
 | The speed floor | **Not met in his test** (below). Through the API it is passed; he hasn't tested that build |
 | NVIDIA and AMD | The engine compiles for every card in scope. The whole AMD app compiles for the RX 9070 family |
 | GGUF and NVFP4 files | Two families reply on the new engine; Flash-Next runs there, not yet proven right |
-| Every model better than on the old engine (Dec 22: that engine is only a number to beat, then deleted) | **Not met** |
-| No ggml | **Not met** |
+| No ggml, and every model better than on the old engine (only a number to beat, then deleted) | **Not met** |
+| Every KV cache option on the new engine (Dec 22) | **Not met:** only `f16`. To do, not started (`HANDOFF.md`, phase 3); when it comes in the order: his call |
 
 | Part (where it lives: `HANDOFF.md`, section 1) | State |
 |---|---|
@@ -53,6 +52,7 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 | Animated voxel castle | 22,126 | 297.9 | 2.6 | 8.7 |
 | **Average of the six** | | **410** | | |
 | Essay (not part of the floor) | 2,253 | 220.9 | 1.3 | 5.9 |
+| Dec 22 evening, `61e0f985`: a short reply after a 68,689-token prompt (not part of the floor); 1,228 new tokens read at 389 tok/s | 483 | 234.2 | 2.0 | 8.5 (worked out) |
 
 **Claude's measurements, Dec 22, not confirmed by Chad** (API, nothing drawn, so his chat page reads lower)
 
