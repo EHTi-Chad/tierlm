@@ -104,7 +104,7 @@ Plan plan_placement(const Input& in, const Io& io) {
         // memories and the context memory fit there, only feed-forward parts go to RAM (else whole layers, as ggml's graph runs them)
         size_t core = kv_need;
         for (const Tensor& t : T) {
-            if (t.skip || t.name == "token_embd.weight") continue;
+            if (t.skip || (t.name == "token_embd.weight" && !tied) || t.name == "per_layer_token_embd.weight") continue;
             const size_t dot = t.name.compare(0, 4, "blk.") == 0 ? t.name.find('.', 4) : std::string::npos;
             const bool ffn = dot != std::string::npos && std::atoi(t.name.c_str() + 4) < in.n_layer &&
                              (t.name.compare(dot + 1, 9, "ffn_gate.") == 0 || t.name.compare(dot + 1, 7, "ffn_up.") == 0 || t.name.compare(dot + 1, 9, "ffn_down.") == 0);

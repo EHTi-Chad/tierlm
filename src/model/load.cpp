@@ -421,7 +421,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     // prompt graph's: about 530 MB for Qwen4-35B-A3B with its DFlash drafter (RTX 5090, Dec 22). It is made at the first
     // reply, after the load's measurements, so it is counted here.
     auto need_of = [&](const Model& mm) {
-        const int own = mm.tlm_on_ && mm.tlm_v2_ && (mm.hp_.arch == "qwen4exp" || mm.hp_.nemochonk || mm.hp_.qwen35() || mm.hp_.gptoss()) ? 544 : 0;
+        const int own = mm.tlm_on_ && mm.tlm_v2_ && (mm.hp_.arch == "qwen4exp" || mm.hp_.nemochonk || mm.hp_.qwen35() || mm.hp_.gptoss() || mm.hp_.gemma4) ? 544 : 0;
         return (int)(mm.place_.compute_gpu >> 20) + runtime + own;
     };
     // From here on the card's free memory is followed (room_start), so check_room can tell this model's working memory
@@ -2083,10 +2083,10 @@ void Model::LoadState::sec_placement() {
         // holds the experts of every layer used last, not all of some layers'; TIERLM_COLD_ALL=0: off, for Qwen4's
         // family alone TIERLM_Q4X_POOL=0. Qwen4's only where its engine can run: ggml's graph would read past the pool)
         auto off = [](const char* k) { const char* e = std::getenv(k); return e && !std::strcmp(e, "0"); };
-        const bool q4 = ((hp.arch == "qwen4exp" && hp.hc) || (hp.arch == "qwen35moe" && !off("TIERLM_Q35")) || (hp.gptoss() && !off("TIERLM_GPO"))) && G == 1 && opt.parallel <= 1 && (m->kv_t_ == GGML_TYPE_F16 || !off("TIERLM_Q4X_KV")) &&
+        const bool q4 = ((hp.arch == "qwen4exp" && hp.hc) || (hp.arch == "qwen35moe" && !off("TIERLM_Q35")) || (hp.gptoss() && !off("TIERLM_GPO")) || (hp.gemma4 && hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && opt.parallel <= 1 && (m->kv_t_ == GGML_TYPE_F16 || !off("TIERLM_Q4X_KV")) &&
                         cuda_like(ggml_backend_name(m->gpus_[0])) && !off("TIERLM_Q4X_POOL") && !off("TIERLM_Q4X_RAMX");
         pool_ok = m->tlm_on_ && m->tlm_v2_ && (hp.nemochonk || q4) && !off("TIERLM_COLD_ALL");
-        in.dense_ffn = m->tlm_on_ && m->tlm_v2_ && hp.arch == "qwen35" && G == 1 && opt.parallel <= 1 && cuda_like(ggml_backend_name(m->gpus_[0])) &&
+        in.dense_ffn = m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen35" || (hp.gemma4 && !hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && opt.parallel <= 1 && cuda_like(ggml_backend_name(m->gpus_[0])) &&
                        !off("TIERLM_Q35") && !off("TIERLM_FFN_RAM");   // (TIERLM_FFN_RAM=0: whole layers in RAM, as before)
         in.cold_all = pool_ok;
         in.cold_when_short = pool_ok && q4;
@@ -2282,7 +2282,7 @@ void Model::LoadState::sec_alloc() {
     std::vector<ggml_tensor*> on_repack;
     ggml_backend_buffer_type_t repack_buft = nullptr;
     // (the new engine's CPU worker reads experts in RAM in the file's layout, never a repacked one)
-    const bool v2_plain = m->tlm_on_ && m->tlm_v2_ && (m->hp_.arch == "qwen4exp" || m->hp_.nemochonk || m->hp_.qwen35() || m->hp_.gptoss());
+    const bool v2_plain = m->tlm_on_ && m->tlm_v2_ && (m->hp_.arch == "qwen4exp" || m->hp_.nemochonk || m->hp_.qwen35() || m->hp_.gptoss() || m->hp_.gemma4);
     if (opt.repack && !std::getenv("TIERLM_NO_REPACK") && !pin_buft && !m->lend_plain_ && !v2_plain) {
         ggml_backend_dev_t cdev = ggml_backend_get_device(m->cpu_);
         auto get_extra = (ggml_backend_dev_get_extra_bufts_t)ggml_backend_reg_get_proc_address(

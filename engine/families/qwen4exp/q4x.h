@@ -58,8 +58,20 @@ struct GpoLayer {
     const float * gate_b = nullptr, * up_b = nullptr, * down_b = nullptr;   // on the card, [n_expert][rows], by expert id (split layers too)
 };
 
+// Gemma 4's layer (engine/families/gemma4): what Layer has no place for. mix_attn.norm and mix_ffn.norm are the norms before its attention and
+// its dense part (gate_s, up_s, down_s; slot_of as for a plain dense model); the experts (26B) router, gate_up ... down with sc_down.
+struct G4Layer {
+    bool swa = false;
+    int hd = 0, n_kv = 0, n_rot = 0, ring = 0;      // this layer's heads; rows of its context memory (cell = position mod ring)
+    int kv_src = -1;                                // >= 0: reads that earlier layer's context memory (k_cache, v_cache are its) and writes none
+    const float * attn_post = nullptr, * ffn_post = nullptr, * router_scale = nullptr, * pre2 = nullptr, * post1 = nullptr, * post2 = nullptr;
+    const float * out_scale = nullptr, * ple_post = nullptr;
+    Mat ple_gate, ple_out;                          // E2B / E4B's per-layer input
+};
+
 struct Layer {
     int kind = DELTANET;
+    G4Layer g4;
     NcLayer nc;
     GpoLayer gpo;
     Mixer mix_attn, mix_ffn;
@@ -177,6 +189,13 @@ struct Model {
     int n_swa = 0;
     std::vector<float> rope_ff;     // per-pair divisors of the rotation frequency
     float swiglu_alpha = 1.702f, swiglu_limit = 7.0f;
+    // Gemma 4 (g4, with plain; engine/families/gemma4). n_head_kv and head_dim: the widest layer's. E2B / E4B: g4_ple the per-layer inputs'
+    // width, ple_heads ple_dim (= g4_ple n_layer) floats a token come with each step (the table stays with the caller)
+    bool g4 = false;
+    int g4_ple = 0;
+    Mat g4_ple_proj;
+    const float * g4_ple_norm = nullptr, * g4_rope_freqs = nullptr;
+    float rope_base_swa = 10000.0f, final_softcap = 0.0f;
     Mat tok_embd;                   // on the card: rows read by the step from token ids (family mode); else rows from the host
     float embd_scale = 1.0f;
 };

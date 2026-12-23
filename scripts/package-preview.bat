@@ -1,5 +1,5 @@
 @echo off
-rem Builds a PREVIEW of tierlm with the new ggml-free Qwen4 engine for another PC, and zips it into dist\.
+rem Builds a PREVIEW of tierlm with the new ggml-free engine for another PC, and zips it into dist\.
 rem     scripts\package-preview.bat 0.9.13-preview1
 rem For GeForce RTX 50-series cards (sm_120) and any x86 processor: a CPU engine for every generation, the C runtime built
 rem in, NVIDIA's CUDA runtime beside it. No settings, chats or models go in. Needs Visual Studio 2022 and CUDA 12.9.
@@ -50,13 +50,15 @@ echo Put your .gguf model file in this folder.> "%OUT%\models\PUT-MODEL-HERE.txt
   echo 1. Unzip this into a folder of its own, not over your normal tierlm.
   echo 2. Double-click start-tierlm-preview.bat. Your browser opens http://127.0.0.1:8041.
   echo 3. Pick your models folder, then load a model the new engine runs:
-  echo      Qwen4-35B-A3B: NVIDIA's NVFP4 file, its DFlash2 folder beside it.
+  echo      Qwen4-35B-A3B: NVIDIA's NVFP4 file with its DFlash2 folder beside it, or Unsloth's GGUF files.
   echo      NemoChonk-Nano-95B-A7B: Unsloth's GGUF files. On a 16 GB card with 32 GB of RAM the 58 GB UD-Q8_K_XL runs from
-  echo      VRAM, RAM and the SSD together. Turn speculative decoding off for it, for now.
+  echo      VRAM, RAM and the SSD together.
+  echo      Qwen3.5, 3.6 and 3.8, gpt-oss 20b and 120b, Gemma 4 ^(26B-A4B, E4B^), Qwen3.8 Flash-Next.
+  echo    A model bigger than the card goes into VRAM first, then RAM, then the SSD.
   echo    Use 16-bit context memory, and tick "Keep the busiest experts in VRAM" and "Let the VRAM experts follow the conversation".
   echo.
-  echo Every other model runs as in tierlm 0.9.12. When the new engine is on, the window says "engine: replies run the
-  echo ggml-free qwen4exp step" for Qwen4, or "nemochonk step" for NemoChonk.
+  echo Tested on an RTX 5090 only so far. When the new engine writes a reply, the window says "engine: replies run the ggml-free
+  echo ... step" with the model's type. Long prompts and pictures, and every other model, still use the engine of tierlm 0.9.12.
 ) > "%OUT%\README-FIRST.txt"
 echo == Zipping ==
 if exist "dist\%NAME%.zip" del "dist\%NAME%.zip"

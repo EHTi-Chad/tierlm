@@ -194,42 +194,101 @@ struct PostArgs {
     A8g * xq;
     int E; float eps;
     const Step * st;
+    // the norms the next part starts with, of the new X in the same launch (nn of them, k_g4_norm3's outputs; 0: none)
+    int nn;
+    const float * nw[3]; float ns[3];
+    float * nxn[3]; A8g * nxq[3];
 };
-static __device__ __forceinline__ float post_val(const PostArgs & p, int c, int i, float ra, float rb) {
-    float y = p.a[(size_t) c * p.a_stride + i] * ra * p.wa[i];
-    if (p.b) y = y + p.b[(size_t) c * p.b_stride + i] * rb * p.wb[i];
-    return y;
-}
-__global__ void __launch_bounds__(256) k_g4_post(const PostArgs p) {
+// (a token's numbers held in registers, each read once: one block of 1024 threads a token; E at most kPostMax * 1024)
+constexpr int kPostMax = 6;
+__global__ void __launch_bounds__(1024) k_g4_post(const PostArgs p) {
     TLM_SHARED float scratch[32];
     tlm_pdl_wait();
-    const int c = (int) blockIdx.x;
+    const int c = (int) blockIdx.x, tid = (int) threadIdx.x, T = (int) blockDim.x;
     if (c >= step_n(p.st)) return;
+    float y[kPostMax], b[kPostMax], x[kPostMax];
+#pragma unroll
+    for (int k = 0; k < kPostMax; ++k) {
+        const int i = k * T + tid;
+        const bool in = i < p.E;
+        y[k] = in ? p.a[(size_t) c * p.a_stride + i] : 0.0f;
+        b[k] = in && p.b ? p.b[(size_t) c * p.b_stride + i] : 0.0f;
+        x[k] = in ? p.X[(size_t) c * p.X_stride + i] : 0.0f;
+    }
     float sa = 0.0f, sb = 0.0f;
-    for (int i = (int) threadIdx.x; i < p.E; i += (int) blockDim.x) {
-        const float a = p.a[(size_t) c * p.a_stride + i];
-        sa = tlm_fma(a, a, sa);
-        if (p.b) { const float b = p.b[(size_t) c * p.b_stride + i]; sb = tlm_fma(b, b, sb); }
+#pragma unroll
+    for (int k = 0; k < kPostMax; ++k) { sa = tlm_fma(y[k], y[k], sa); sb = tlm_fma(b[k], b[k], sb); }
+    const float ra = k_rsqrt(block_sum(sa, scratch) / (float) p.E + p.eps);
+    const float rb = p.b ? k_rsqrt(block_sum(sb, scratch) / (float) p.E + p.eps) : 0.0f;
+    float s2 = 0.0f;
+#pragma unroll
+    for (int k = 0; k < kPostMax; ++k) {
+        const int i = k * T + tid;
+        if (i >= p.E) continue;
+        y[k] = y[k] * ra * p.wa[i];
+        if (p.b) y[k] = y[k] + b[k] * rb * p.wb[i];
+        s2 = tlm_fma(y[k], y[k], s2);
     }
-    sa = block_sum(sa, scratch);
-    if (p.b) sb = block_sum(sb, scratch);
-    const float ra = k_rsqrt(sa / (float) p.E + p.eps), rb = p.b ? k_rsqrt(sb / (float) p.E + p.eps) : 0.0f;
-    float r2 = 1.0f;
-    if (p.w2) {
-        float s2 = 0.0f;
-        for (int i = (int) threadIdx.x; i < p.E; i += (int) blockDim.x) { const float y = post_val(p, c, i, ra, rb); s2 = tlm_fma(y, y, s2); }
-        s2 = block_sum(s2, scratch);
-        r2 = k_rsqrt(s2 / (float) p.E + p.eps);
+    const float r2 = p.w2 ? k_rsqrt(block_sum(s2, scratch) / (float) p.E + p.eps) : 1.0f;
+    const float os = p.oscale ? *p.oscale : 1.0f;
+    float sn = 0.0f;
+#pragma unroll
+    for (int k = 0; k < kPostMax; ++k) {
+        const int i = k * T + tid;
+        if (i >= p.E) continue;
+        if (p.w2) y[k] = y[k] * r2 * p.w2[i];
+        if (p.y) p.y[(size_t) c * p.y_stride + i] = y[k];
+        x[k] = (x[k] + y[k]) * os;
+        p.X[(size_t) c * p.X_stride + i] = x[k];
+        sn = tlm_fma(x[k], x[k], sn);
+        if (p.xq) a8_put(p.xq + (size_t) c * (p.E / 32) + i / 32, x[k]);
     }
-    for (int i = (int) threadIdx.x; i < p.E; i += (int) blockDim.x) {
-        float y = post_val(p, c, i, ra, rb);
-        if (p.w2) y = y * r2 * p.w2[i];
-        if (p.y) p.y[(size_t) c * p.y_stride + i] = y;
-        float * x = p.X + (size_t) c * p.X_stride + i;
-        float v = *x + y;
-        if (p.oscale) v = v * *p.oscale;
-        *x = v;
-        if (p.xq) a8_put(p.xq + (size_t) c * (p.E / 32) + i / 32, v);
+    if (p.nn > 0) {
+        const float r = k_rsqrt(block_sum(sn, scratch) / (float) p.E + p.eps);
+#pragma unroll
+        for (int k = 0; k < kPostMax; ++k) {
+            const int i = k * T + tid;
+            if (i >= p.E) continue;
+            for (int q = 0; q < p.nn; ++q) {
+                const float o = x[k] * r * p.nw[q][i] * p.ns[q];
+                if (p.nxn[q]) p.nxn[q][(size_t) c * p.E + i] = o;
+                if (p.nxq[q]) a8_put(p.nxq[q] + (size_t) c * (p.E / 32) + i / 32, o);
+            }
+        }
+    }
+    tlm_pdl_trigger();
+}
+
+// E2B / E4B's per-layer gate, spread over the card: the gate's rows cut in kGateParts pieces of the input each (32-bit weights [P][E]).
+//   k_g4_ple_gate  part[c][piece][row] = w[row][piece] . X[c][piece]. Grid (P / 32, kGateParts, kWinMax), 256 threads
+//   k_g4_ple_act   out = gelu(the pieces' sum) * pl as 8-bit blocks, as k_g4_gelu_mul_q
+constexpr int kGateParts = 16;
+__global__ void __launch_bounds__(256) k_g4_ple_gate(const float * w, const float * X, int X_stride, int E, int P, float * part, const Step * st) {
+    tlm_pdl_wait();
+    const int c = (int) blockIdx.z, q = (int) blockIdx.y, lane = tlm_lane(), wid = (int) threadIdx.x / TLM_WS, nw = (int) blockDim.x / TLM_WS;
+    if (c >= step_n(st)) return;
+    const int n = E / kGateParts, e0 = q * n;
+    const float * x = X + (size_t) c * X_stride + e0;
+    for (int i = wid; i < 32; i += nw) {
+        const int r = (int) blockIdx.x * 32 + i;
+        const float * wr = w + (size_t) r * E + e0;
+        float s = 0.0f;
+        for (int j = lane; j < n; j += TLM_WS) s = tlm_fma(wr[j], x[j], s);
+        s = tlm_warp_sum(s);
+        if (lane == 0) part[((size_t) c * kGateParts + q) * P + r] = s;
+    }
+    tlm_pdl_trigger();
+}
+__global__ void __launch_bounds__(128) k_g4_ple_act(const float * part, const float * pl, int pl_stride, int P, A8g * out, const Step * st) {
+    tlm_pdl_wait();
+    const int n = step_n(st), per = P / 32;
+    const int lane = tlm_lane(), warp = (int) ((blockIdx.x * blockDim.x + threadIdx.x) / TLM_WS), warps = (int) (gridDim.x * blockDim.x / TLM_WS);
+    for (int i = warp; i < n * per; i += warps) {
+        const int c = i / per, b = i % per;
+        float g = 0.0f;
+#pragma unroll
+        for (int q = 0; q < kGateParts; ++q) g += part[((size_t) c * kGateParts + q) * P + 32 * b + lane];
+        a8_put(out + (int64_t) c * per + b, k_gelu(g) * pl[(int64_t) c * pl_stride + 32 * b + lane]);
     }
     tlm_pdl_trigger();
 }
@@ -257,7 +316,7 @@ __global__ void __launch_bounds__(256) k_g4_exp_gate_up(const ExpGuArgs p) {
     tlm_pdl_wait();
     const int n = win_n(p.n_dev) < p.nmax ? win_n(p.n_dev) : p.nmax;
     int e, m;
-    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl);
+    exp_group(p.sel, p.topk, p.nmax, n, (int) blockIdx.y, e, m, tl, jl, p.plan);
     if (m == 0 || (e < 0 && !p.shg)) return;
     const uint8_t * gw = e < 0 ? p.shg : p.g + (int64_t) e * p.g_exp_bytes;
     const uint8_t * uw = e < 0 ? p.shu : p.u + (int64_t) e * p.u_exp_bytes;

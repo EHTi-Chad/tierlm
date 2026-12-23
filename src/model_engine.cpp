@@ -351,7 +351,7 @@ void engine_settle() {
 
 std::vector<std::string> new_engine_families() {
 #if defined(TIERLM_Q4X_ENGINE)
-    return {"qwen4exp", "nemochonk", "qwen35", "qwen35moe", "gpt-oss"};
+    return {"qwen4exp", "nemochonk", "qwen35", "qwen35moe", "gpt-oss", "gemma4"};
 #else
     return {};
 #endif
@@ -569,7 +569,138 @@ std::string Model::engine_gpo_model() {
     m.ctx = ctx > 0 ? ctx : max_ctx_;
     return bad;
 }
+
+// Gemma 4's weights, caches and settings as the new engine takes them, into nc_model (experts, or a dense model's feed-forward parts, in RAM into
+// q4x_ramx). "": done; else why the engine can't run it.
+std::string Model::engine_g4_model() {
+    const Hparams& hp = hp_;
+    tlm::q4x::Model& m = nc_model;
+    m = tlm::q4x::Model{};
+    m.plain = m.g4 = true;
+    m.kv_type = q4x_kv_type;
+    m.n_layer = hp.n_layer; m.n_embd = hp.n_embd; m.hc = 1; m.rms_eps = hp.rms_eps; m.n_head = hp.n_head;
+    m.rope_base = hp.rope_base; m.rope_base_swa = hp.rope_base_swa; m.rope_scale = hp.rope_scale; m.n_swa = hp.n_swa;
+    m.n_expert = hp.is_moe() ? hp.n_expert : 0; m.n_expert_used = m.n_expert ? hp.n_expert_used : 0;
+    m.final_softcap = hp.final_softcap; m.n_vocab = hp.n_vocab;
+    if (!hp.rope_ff.empty()) return "scaled rotary positions";
+    if (dfl_ || mtp_) return "a drafter for Gemma 4";
+    std::string bad;
+    auto need = [&](const ggml_tensor* t, const char* what) { if (bad.empty() && (!t || !on_card(t))) bad = std::string(what) + (t ? " isn't on the card" : " is missing"); return t; };
+    auto M = [&](const ggml_tensor* t, const char* what) { return q4t(need(t, what)); };
+    auto V = [&](const ggml_tensor* t, const char* what) { const float* p = q4f(need(t, what)); if (bad.empty() && !p) bad = std::string(what) + " isn't 32-bit"; return p; };
+    auto host = [](const ggml_tensor* t) { const ggml_backend_buffer_t b = t->buffer ? t->buffer : t->view_src ? t->view_src->buffer : nullptr; return b && ggml_backend_buffer_is_host(b); };
+    auto em = [](const ggml_tensor* t) { tlm::cpu::ExpertMat x; if (t) { x.base = (const uint8_t*)t->data; x.type = (int)t->type; x.es = t->nb[2]; x.rs = t->nb[1]; } return x; };
+    if (rope_freqs_) m.g4_rope_freqs = V(rope_freqs_, "rope_freqs");
+    if (g4_ple_tok_) {
+        m.g4_ple = hp.g4_ple; m.ple_heads = 1; m.ple_dim = hp.g4_ple * hp.n_layer;
+        m.g4_ple_proj = M(g4_ple_proj_, "the per-layer projection"); m.g4_ple_norm = V(g4_ple_norm_, "the per-layer projection");
+    }
+    int ctx = 0;
+    for (int i = 0; i < hp.n_layer; ++i) {
+        const Layer& y = layers_[i];
+        m.layers.emplace_back();
+        tlm::q4x::Layer& L = m.layers.back();
+        tlm::q4x::G4Layer& G = L.g4;
+        L.kind = tlm::q4x::ATTENTION;
+        if (y.bq || y.sinks || y.idx_k) return "this attention variant";
+        G.swa = y.swa; G.hd = hp.hd_at(i); G.n_kv = hp.kvh_at(i); G.n_rot = hp.rot_at(i); G.kv_src = hp.kv_src(i);
+        m.head_dim = std::max(m.head_dim, G.hd); m.n_head_kv = std::max(m.n_head_kv, G.n_kv);
+        L.mix_attn.norm = V(y.attn_norm, "a norm"); L.mix_ffn.norm = V(y.ffn_norm, "a norm"); G.attn_post = V(y.attn_post_norm, "a norm"); G.ffn_post = V(y.ffn_post_norm, "a norm");
+        L.wq = M(y.wq, "attention"); L.wo = M(y.wo, "attention"); L.q_norm = V(y.q_norm, "attention");
+        if (G.kv_src < 0) { L.wk = M(y.wk, "attention"); if (y.wv) L.wv = M(y.wv, "attention"); L.k_norm = V(y.k_norm, "attention"); }
+        need(y.k_cache, "the context memory"); need(y.v_cache, "the context memory");
+        if (!bad.empty()) return bad;
+        L.k_cache = y.k_cache->data; L.v_cache = y.v_cache->data; L.k_row = y.k_cache->nb[2]; L.v_row = y.v_cache->nb[2];
+        G.ring = ringed(y) ? swa_R_ : (int)y.k_cache->ne[2];
+        if (!ringed(y)) ctx = ctx ? std::min(ctx, G.ring) : G.ring;
+        if (y.out_scale) G.out_scale = V(y.out_scale, "the layer's scale");
+        if (m.g4_ple) { G.ple_gate = M(y.ple_gate, "a per-layer input"); G.ple_out = M(y.ple_proj, "a per-layer input"); G.ple_post = V(y.ple_post, "a per-layer input"); }
+        if (!y.gate || !y.up || !y.down) return "this feed-forward part";
+        m.n_ff_shexp = std::max(m.n_ff_shexp, (int)y.down->ne[0]);
+        if (m.n_expert == 0 && !on_card(y.gate) && !on_card(y.up) && !on_card(y.down)) {   // a dense model's part in RAM (or on the drive): the CPU worker's
+            if (env_off("TIERLM_Q4X_RAMX")) return "feed-forward parts in RAM";
+            for (const ggml_tensor* t : {y.gate, y.up, y.down}) if (!host(t)) return "feed-forward parts not in host memory in the file's layout";
+            Q4xRamx r;
+            r.layer = i;
+            r.slot_of.assign(1, -1); r.ram_index.assign(1, 0);
+            r.cpu.xw = r.cpu.d = hp.n_embd; r.cpu.ff = (int)y.down->ne[0]; r.cpu.act = tlm::cpu::Act::GeGlu;
+            r.cpu.gate = em(y.gate); r.cpu.up = em(y.up); r.cpu.down = em(y.down);
+            if (place_.ssd_weights > 0) {
+                r.file = std::make_shared<SsdPrefetch>();
+                r.file->parts[0] = y.gate; r.file->parts[1] = y.up; r.file->parts[2] = y.down; r.file->n_expert = 1; r.file->layer = i;
+                r.cpu.ahead = read_ahead; r.cpu.ahead_user = r.file.get();
+            }
+            q4x_ramx.push_back(std::move(r));
+            continue;
+        }
+        L.gate_s = M(y.gate, "a feed-forward part"); L.up_s = M(y.up, "a feed-forward part"); L.down_s = M(y.down, "a feed-forward part");
+        if (m.n_expert == 0) continue;
+        if (!y.router || y.router_b || y.exp_probs_b || y.gate_s || y.x_scale_gu || y.x_scale_gate || y.x_scale_up) return "this kind of experts";
+        L.router = M(y.router, "the router"); G.router_scale = V(y.router_scale, "the router");
+        G.pre2 = V(y.ffn_pre_norm2, "a norm"); G.post1 = V(y.ffn_post_norm1, "a norm"); G.post2 = V(y.ffn_post_norm2, "a norm");
+        const bool split = y.gate_xh || y.gate_up_xh;
+        const ggml_tensor* vis[4] = {split ? y.gate_up_xh : y.gate_up_x, split ? y.gate_xh : y.gate_x, split ? y.up_xh : y.up_x, split ? y.down_xh : y.down_x};   // the card's part
+        const ggml_tensor* ram[4] = {split ? y.gate_up_xc : y.gate_up_x, split ? y.gate_xc : y.gate_x, split ? y.up_xc : y.up_x, split ? y.down_xc : y.down_x};   // RAM's
+        for (const ggml_tensor* const* s : {vis, ram}) if (!s[3] || (!s[0] && (!s[1] || !s[2]))) return "this split of the experts";
+        m.n_ff_exp = (int)ram[3]->ne[0];
+        const bool in_ram = split || !on_card(vis[3]);
+        if (!in_ram || split) {
+            if (vis[0]) L.gate_up = M(vis[0], "the experts"); else { L.gate = M(vis[1], "the experts"); L.up = M(vis[2], "the experts"); }
+            L.down = M(vis[3], "the experts");
+        }
+        if (!in_ram) { if (y.exp_scale) L.sc_down = V(y.exp_scale, "the experts' scales"); continue; }
+        if (env_off("TIERLM_Q4X_RAMX")) return "experts in RAM";
+        for (const ggml_tensor* t : ram) if (t && !host(t)) return "experts in RAM not in host memory in the file's layout";
+        Q4xRamx r;
+        r.layer = i;
+        const int NE = hp.n_expert;
+        r.slot_of.assign((size_t)NE, -1); r.ram_index.assign((size_t)NE, -1);
+        if (split) {
+            if (!y.map_hot || !y.map_cold || !y.hot_mask) return "this split of the experts";
+            for (size_t k = 0; k < live_.size(); ++k) if (live_[k].layer == i) r.live = (int)k;
+            std::vector<int32_t> mh((size_t)NE), mc((size_t)NE);
+            std::vector<float> mk((size_t)NE);
+            ggml_backend_tensor_get(y.map_hot, mh.data(), 0, sizeof(int32_t) * NE);
+            ggml_backend_tensor_get(y.map_cold, mc.data(), 0, sizeof(int32_t) * NE);
+            ggml_backend_tensor_get(y.hot_mask, mk.data(), 0, sizeof(float) * NE);
+            for (int e = 0; e < NE; ++e) { if (mk[e] > 0.0f) r.slot_of[e] = mh[e]; else r.ram_index[e] = mc[e]; }
+        } else {                                  // the layer's experts all in RAM: types and strides, no slots
+            L.gate_up = q4t(vis[0]); L.gate = q4t(vis[1]); L.up = q4t(vis[2]); L.down = q4t(vis[3]);
+            L.gate_up.ne2 = L.gate.ne2 = L.up.ne2 = L.down.ne2 = 0;
+            for (int e = 0; e < NE; ++e) r.ram_index[e] = e;
+        }
+        r.cpu.xw = r.cpu.d = hp.n_embd; r.cpu.ff = m.n_ff_exp; r.cpu.act = tlm::cpu::Act::GeGlu;
+        r.cpu.gate_up = em(ram[0]); r.cpu.gate = em(ram[1]); r.cpu.up = em(ram[2]); r.cpu.down = em(ram[3]);
+        if (pool_ && split && y.cold_mapped) {
+            r.pool = std::make_shared<PoolJob>(PoolJob{pool_.get(), i});
+            r.cpu.ahead = pool_ahead; r.cpu.ahead_user = r.pool.get();
+            tlm::cpu::ExpertMat* const to[RamPool::kParts] = {&r.cpu.gate_up, &r.cpu.gate, &r.cpu.up, &r.cpu.down};
+            for (int k = 0; k < RamPool::kParts; ++k) if (to[k]->base) to[k]->at = pool_->at(i, k);
+        } else if (y.ssd) { r.cpu.ahead = read_ahead; r.cpu.ahead_user = &ssd_pf_[(size_t)i]; }
+        if (!r.take_scales({nullptr, nullptr, nullptr, y.exp_scale}, NE)) return "expert scales of an unexpected shape";
+        q4x_ramx.push_back(std::move(r));
+    }
+    m.out.norm = V(out_norm_, "the last norm");
+    m.head = M(output_ ? output_ : tok_embd_, "the output head");
+    m.ctx = ctx > 0 ? ctx : max_ctx_;
+    return bad;
+}
 #endif
+
+void Model::engine_g4_rows(const int32_t* ids, int n, float* out) {
+    const int64_t w = g4_ple_tok_->ne[0];
+    const size_t rb = g4_ple_tok_->nb[1];
+    std::vector<uint8_t> raw(rb);
+    const auto* tt = ggml_get_type_traits(g4_ple_tok_->type);
+    for (int c = 0; c < n; ++c) {
+        if (ids[c] < 0 || ids[c] >= g4_ple_tok_->ne[1]) throw std::runtime_error("token id out of range");
+        ggml_backend_tensor_get(g4_ple_tok_, raw.data(), (size_t)ids[c] * rb, rb);
+        float* o = out + (size_t)c * (size_t)w;
+        if (g4_ple_tok_->type == GGML_TYPE_F32) std::memcpy(o, raw.data(), (size_t)w * 4);
+        else if (tt && tt->to_float) tt->to_float(raw.data(), o, w);
+        else throw std::runtime_error("the per-layer table's type can't be read");
+    }
+}
 
 bool Model::engine_make() {
     if (tlm_) return true;
@@ -591,11 +722,12 @@ bool Model::engine_make() {
     const bool q35 = tlm_v2_ && hp.qwen35() && !env_off("TIERLM_Q35");   // (Qwen3.5 / 3.6 / 3.8; TIERLM_Q35=0: ggml's graph)
     q4x_plain = q35;
     const bool gpo = tlm_v2_ && hp.gptoss() && !env_off("TIERLM_GPO");   // (gpt-oss; TIERLM_GPO=0: ggml's graph)
+    const bool g4 = tlm_v2_ && hp.gemma4 && !env_off("TIERLM_G4");   // (Gemma 4; TIERLM_G4=0: ggml's graph)
 #else
-    const bool nc = false, q35 = false, gpo = false;
+    const bool nc = false, q35 = false, gpo = false, g4 = false;
 #endif
-    const bool own = nc || gpo;                    // (a model of its own, made whole: engine_nc_model, engine_gpo_model)
-    if (!own && !q35 && (hp.arch != "qwen4exp" || !hp.hc)) return no("only Qwen4-35B-A3B's family, NemoChonk, Qwen3.5 to 3.8 and gpt-oss so far");
+    const bool own = nc || gpo || g4;                    // (a model of its own, made whole: engine_nc_model, engine_gpo_model, engine_g4_model)
+    if (!own && !q35 && (hp.arch != "qwen4exp" || !hp.hc)) return no("only Qwen4-35B-A3B's family, NemoChonk, Qwen3.5 to 3.8, gpt-oss and Gemma 4 so far");
 #if defined(TIERLM_Q4X_EMU)                      // (tests: the engine's kernels on the host emulator, weights in RAM)
     const bool emu = tlm_v2_;
 #else
@@ -622,8 +754,8 @@ bool Model::engine_make() {
 #else
     if (kv_t_ != GGML_TYPE_F16) return no("a context memory other than 16-bit");
 #endif
-    if (kv_stream_ || (swa_R_ && !gpo) || n_seq_max() != 1) return no("this context memory layout");
-    if (!gpo && (rope_freqs_ || !hp.rope_ff.empty())) return no("scaled rotary positions");
+    if (kv_stream_ || (swa_R_ && !gpo && !g4) || n_seq_max() != 1) return no("this context memory layout");
+    if (!gpo && !g4 && (rope_freqs_ || !hp.rope_ff.empty())) return no("scaled rotary positions");
     if (hp.mla || hp.mamba || (hp.nemochonk && !nc) || hp.dsv4 || hp.ink || hp.mhc) return no("this architecture");
 #if defined(TIERLM_Q4X_ENGINE)
     const bool v2 = tlm_v2_;
@@ -653,7 +785,7 @@ bool Model::engine_make() {
     if (!gpo && hp.n_expert > 0 && !hp.expert_softmax_first) return no("routers that pick before their softmax");
 #if defined(TIERLM_Q4X_ENGINE)
     if (own) {
-        if (const std::string why = nc ? engine_nc_model() : engine_gpo_model(); !why.empty()) return no(why);
+        if (const std::string why = nc ? engine_nc_model() : g4 ? engine_g4_model() : engine_gpo_model(); !why.empty()) return no(why);
         tlm_create_ = nc_create;
     }
 #endif
@@ -872,7 +1004,7 @@ bool Model::engine_make() {
     m.out_down = mat(need(out_hc_down_, "the last mixer"));
     m.out_up = mat(need(out_hc_up_, "the last mixer"));
     }
-    m.head = mat(need(output_ || !gpo ? output_ : tok_embd_, "the output head"));
+    m.head = mat(need(output_ || !(gpo || g4) ? output_ : tok_embd_, "the output head"));
     if (!where.empty()) return no(where + " isn't on the card");
     m.ctx = ctx;
     m.layers = L.data();
@@ -1082,7 +1214,7 @@ bool Model::engine_make() {
     tlm_embd_.assign((size_t)hp.n_embd, 0.0f);
     tlm_ple_.assign((size_t)std::max(1, m.ple_heads * m.ple_dim), 0.0f);
 #if defined(TIERLM_Q4X_ENGINE)
-    if (v2) std::fprintf(stderr, "engine: replies run the ggml-free %s step (TIERLM_ENGINE=2; %d layers on %s%s)\n", nc ? "nemochonk" : q35 || gpo ? hp.arch.c_str() : "qwen4exp", hp.n_layer, dn,
+    if (v2) std::fprintf(stderr, "engine: replies run the ggml-free %s step (TIERLM_ENGINE=2; %d layers on %s%s)\n", nc ? "nemochonk" : q35 || gpo || g4 ? hp.arch.c_str() : "qwen4exp", hp.n_layer, dn,
                          (nc || q35) && q4x_mtp.on ? "; its MTP block too" : q4x_dfl.on ? "; the DFlash drafter too" : dfl_ ? "; the DFlash drafter on its ggml graphs, fed the engine's taps" : "");
     else
 #endif
@@ -1148,7 +1280,7 @@ bool Model::engine_reads_short(int n, bool image) const {
     static const bool pics = !env_off("TIERLM_Q4X_PICS");
     // (a dense model with parts in RAM: every window of 16 reads them all once more, so ggml's graph takes more than two windows)
     const int lim = hp_.n_expert == 0 && place_.mode == "experts" && place_.cpu_weights + place_.ssd_weights > ram_table_bytes() ? std::min(most, 32) : most;
-    return tlm_v2_ && tlm_on_ && (tlm_ || !tlm_tried_) && (hp_.arch == "qwen4exp" || hp_.qwen35() || hp_.gptoss()) && (live_.empty() || pool_) && (image ? pics && hp_.mrope : n <= lim);
+    return tlm_v2_ && tlm_on_ && (tlm_ || !tlm_tried_) && (hp_.arch == "qwen4exp" || hp_.qwen35() || hp_.gptoss() || hp_.gemma4) && (live_.empty() || pool_) && (image ? pics && hp_.mrope : n <= lim);
 #else
     (void)n; (void)image;
     return false;
@@ -1267,11 +1399,12 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
             if (ple_embd_scale_ != 1.0f) for (int j = 0; j < D; ++j) out[j] *= ple_embd_scale_;
         }
     }
+    if (g4_ple_tok_) { tlm_ple_.resize((size_t)g4_ple_tok_->ne[0]); engine_g4_rows(ids, 1, tlm_ple_.data()); }
     res.logits.resize((size_t)hp.n_vocab);
     const auto t1 = clk::now();
     engine_ramx_sync();
     engine_rope_at(pos, 1);
-    if (tlm_step_(tlm_, tlm_embd_.data(), hp.any_ple() ? tlm_ple_.data() : nullptr, pos, res.logits.data(), tlm_idx_.data()) != 0) {
+    if (tlm_step_(tlm_, tlm_embd_.data(), hp.any_ple() || g4_ple_tok_ ? tlm_ple_.data() : nullptr, pos, res.logits.data(), tlm_idx_.data()) != 0) {
         const std::string why = tlm_err_(tlm_);
         engine_free();
         tlm_on_ = false;                                          // (its caches may be half written: the conversation can't go on)
@@ -1380,6 +1513,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
             }
         }
     }
+    if (g4_ple_tok_) { ple.resize((size_t)n * (size_t)g4_ple_tok_->ne[0]); engine_g4_rows(ids, n, ple.data()); }
     const int nq = std::max(1, (int)qsa_.size() * hp.qsa_dim);
     std::vector<float> idx((size_t)n * nq);
     // the logits land where they're read: a window whose every row is wanted (a check) straight into res.logits; else a
@@ -1434,7 +1568,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         tlm_chk_armed_ = false;
         std::vector<int32_t> prod(16);
         int nk = 0, no_ = 0;
-        if (tlm_check_(tlm_, n, pos, ids, embd.data(), hp.any_ple() ? ple.data() : nullptr, &tlm_chk_,
+        if (tlm_check_(tlm_, n, pos, ids, embd.data(), !ple.empty() ? ple.data() : nullptr, &tlm_chk_,
                        prod.data(), &nk, &no_, idx.data(), want_hidden && !dfl_ ? res.hidden.data() : nullptr,
                        want_taps ? res.taps.data() : nullptr) != 0) {
             const std::string why = tlm_err_(tlm_);
@@ -1446,7 +1580,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         tlm_chk_prod_ = prod; tlm_chk_keep_ = nk; tlm_chk_done_ = true;
         tlm_pending_n_ = n; tlm_pending_committed_ = true;
         res.logits.clear();
-    } else if (tlm_window_(tlm_, n, embd.data(), hp.any_ple() ? ple.data() : nullptr, pos, undo ? 1 : 0, lg, idx.data()) != 0) {
+    } else if (tlm_window_(tlm_, n, embd.data(), !ple.empty() ? ple.data() : nullptr, pos, undo ? 1 : 0, lg, idx.data()) != 0) {
         const std::string why = tlm_err_(tlm_);
         engine_free();
         tlm_on_ = false;

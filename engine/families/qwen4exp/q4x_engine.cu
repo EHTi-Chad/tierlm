@@ -26,6 +26,7 @@
 #include "../../kernels/prefill_attn.cuh"
 #include "../nemochonk/nc_kernels.cuh"
 #include "../gptoss/gpo_kernels.cuh"
+#include "../gemma4/g4_kernels.cuh"
 
 #include <chrono>
 #include <cmath>
@@ -110,7 +111,7 @@ static bool r_sync(rstream_t st, std::string & err) {
 // The weight types the kernels are built for (each kernel template is made once a type and a card: keep the list to
 // what the supported files use; another type refuses at create and the old path runs the model)
 #if defined(TLM_DEV_TYPES)                                       // (developers: a quick build for the files at hand)
-#define Q4_TYPES(X) X(T_Q8_0) X(T_MXFP4) X(T_NVFP4) X(T_Q4_K)
+#define Q4_TYPES(X) X(T_Q8_0) X(T_MXFP4) X(T_NVFP4) X(T_Q4_K) X(T_Q5_1) X(T_Q6_K)
 #define NC_TYPES(X) X(T_MXFP4) X(T_Q8_0)
 #define IQ_TYPES(X)
 #else
@@ -572,7 +573,8 @@ public:
     static int knob_gdn() { static const int v = std::getenv("TIERLM_Q4X_GDN") ? std::atoi(std::getenv("TIERLM_Q4X_GDN")) : 0; return v; }
     bool tc_on() const {
         static const bool on = !(std::getenv("TIERLM_Q4X_TC") && std::getenv("TIERLM_Q4X_TC")[0] == '0');   // (on by default since Dec 21: correct on the 5090 and ~8% faster with DFlash; 0: tier P)
-        if (!on) return false;
+        static const bool asked = std::getenv("TIERLM_Q4X_TC") != nullptr;
+        if (!on || (m.g4 && !asked)) return false;             // (Gemma 4: tier P is 0.6 ms a step faster on the 5090, Dec 23; TIERLM_Q4X_TC=1: the tensor cores)
 #if defined(TLM_HOST_EMU) || defined(TLM_HIP)
         return true;
 #else
@@ -816,6 +818,7 @@ public:
 
 #include "../nemochonk/nc_recipe.inc"
 #include "../gptoss/gpo_recipe.inc"
+#include "../gemma4/g4_recipe.inc"
 
     // One layer of a window (the model's, or the MTP block's: li = n_layer, an attention layer). kv_only (an attention
     // layer: the MTP block's catch-up): only what the context memory needs, the mixer, the key and value products and
@@ -823,6 +826,7 @@ public:
     bool layer(int li, const Layer & L, int W, const TraceDst * tr, int & tp, bool undo_mode, bool kv_only = false) {
         if (m.nc) return nc_layer(li, L, W, tr, tp, undo_mode);
         if (m.gpo) return gpo_layer(li, L, W, tr, tp);
+        if (m.g4) return g4_layer(li, L, W, tr, tp);
         const int F = m.n_ff_exp, NU = m.n_expert_used, F2 = m.n_ff_shexp;
         const int * pos = cur->pos;
         if (L.ple_key.data) {                           // the n-gram embedding
@@ -2354,6 +2358,7 @@ public:
         }
         int tp = 0;
         if (m.gpo && !gpo_begin()) return false;
+        if (m.g4 && !g4_begin(W)) return false;
         for (int li = 0; li < m.n_layer; ++li)
             if (!layer(li, m.layers[li], W, tr, tp, undo_mode)) return false;
         // (family mode: the core's n_keep in device memory. Standalone undo steps always carry n_keep 0 (accept() or the
@@ -2374,6 +2379,7 @@ public:
         const int ls = family ? o.vocab_stride : vstride;
         pmark(P_HEAD);
         if (!no_head && !products({{m.head, wseg(m.head, WE_STORE, lg, ls, 1.0f, 0, m.n_vocab)}}, hq, E / 32, E, W, "output head")) return false;
+        if (m.g4 && !no_head && !g4_softcap(lg, ls, W)) return false;
         pmark(P_OUT);
         if (!family) {
             if (!check_mode && !no_head) copy(h_logits, logits, (size_t) W * vstride * 4, D2H);
@@ -2396,8 +2402,8 @@ public:
         nh = m.n_head; nkv = m.n_head_kv; hd = m.head_dim; K_ple = m.ple_heads * m.ple_dim;
         if (m.nc) { xp_on = hc_read = false; m.dfl.on = false; m.mtp.draft_vocab = 0; }   // (qwen4exp's own kernels and drafter)
         if (m.plain) { hc_read = false; if (HC != 1) return fail("more than one stream"); }
-        if (m.gpo) { xp_on = false; m.dfl.on = false; m.mtp.on = false; }
-        if (m.nc ? !nc_shapes() : m.gpo ? !gpo_shapes() : !check_shapes()) return false;
+        if (m.gpo || m.g4) { xp_on = false; m.dfl.on = false; m.mtp.on = false; }
+        if (m.nc ? !nc_shapes() : m.gpo ? !gpo_shapes() : m.g4 ? !g4_shapes() : !check_shapes()) return false;
         // 16-bit n-gram taps: F32 copies (made below, once the stream exists)
         gdn_index.assign((size_t) m.n_layer, -1);
         for (int i = 0; i < m.n_layer; ++i) {
@@ -2711,7 +2717,8 @@ public:
         const int QD = m.qsa_heads * m.qsa_dim > 0 ? m.qsa_heads * m.qsa_dim : 1;
         TAKE(iq, float, Wn * QD); TAKE(ik, float, Wn * (m.qsa_dim > 0 ? m.qsa_dim : 1)); TAKE(iqbuf, float, Wn * QD);
         TAKE(score, float, Wn * ss); TAKE(qsel, int, Wn * top); TAKE(qinfo, int, Wn * 2);
-        TAKE(part_o, float, Wn * nh * att_split * hd); TAKE(part_m, float, Wn * nh * att_split); TAKE(part_l, float, Wn * nh * att_split);
+        TAKE(part_o, float, Wn * nh * att_split * hd); const size_t halves = m.g4 ? 2 : 1;                // (512-wide heads: two halves)
+        TAKE(part_m, float, Wn * nh * att_split * halves); TAKE(part_l, float, Wn * nh * att_split * halves);
         if (m.nc) {
             size_t fw = (size_t) m.n_ff_shexp;
             for (const Layer & L : m.layers) fw = std::max(fw, (size_t) L.nc.up_d.ne1);
@@ -2719,6 +2726,12 @@ public:
             TAKE(ya, float, Wn * E); TAKE(yb, float, Wn * E); TAKE(h2, float, Wn * E); TAKE(h2q, A8g, Wn * E / 32); TAKE(lnq, A8g, Wn * E / 32);
             TAKE(ffu, float, Wn * fw); TAKE(ffq, A8g, Wn * fw / 32); TAKE(lat, float, Wn * m.latent); TAKE(latq, A8g, Wn * m.latent / 32);
             TAKE(moe, float, Wn * m.latent); TAKE(moeq, A8g, Wn * m.latent / 32); TAKE(iwt, float, Wn * m.qsa_heads);
+        }
+        if (m.g4) {
+            const size_t P = (size_t) std::max(32, m.g4_ple), pl = m.g4_ple > 0 ? P * m.n_layer : 32;
+            TAKE(g4_st, g4::Step, 1); TAKE(g4_sel, int, Wn * std::max(1, m.n_swa)); TAKE(g4_info, int, Wn * 2);
+            TAKE(g4_y1, float, Wn * E); TAKE(g4_y2, float, Wn * E); TAKE(g4_rn, float, Wn * E); TAKE(g4_en, float, Wn * E); TAKE(g4_rq, A8g, Wn * E / 32); TAKE(g4_eq, A8g, Wn * E / 32);
+            TAKE(g4_pq, A8g, Wn * P / 32); TAKE(g4_pg, float, Wn * P); TAKE(g4_pp, float, Wn * P * g4::kGateParts); TAKE(g4_pr, float, Wn * pl); TAKE(g4_pl, float, Wn * pl);
         }
         if (m.gpo) { TAKE(g_st, gpo::Step, 1); TAKE(g_sel, int, Wn * std::max(1, m.n_swa)); TAKE(g_info, int, Wn * 2); }
         if (o.want_picks && !family) TAKE(picks, int32_t, (size_t) m.n_layer * Wn * m.n_expert_used);

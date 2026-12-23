@@ -8,17 +8,37 @@
     bool g4_swa = false;
     float * g4_y1 = nullptr, * g4_y2 = nullptr, * g4_rn = nullptr, * g4_en = nullptr;       // block outputs; the router's and the experts' inputs
     A8g * g4_rq = nullptr, * g4_eq = nullptr, * g4_pq = nullptr;
+    float * g4_pp = nullptr;                        // the per-layer gate's pieces
     float * g4_pr = nullptr, * g4_pl = nullptr, * g4_pg = nullptr;                         // per-layer inputs
 
-    void g4_post(const float * a, const float * wa, const float * b, const float * wb, const float * w2, float * trace, const float * oscale, A8g * xo, int W) {
+    // TIERLM_G4_WIDE=0: a dense part on the card through the experts' kernels, as first written (few, long blocks); TIERLM_G4_FUSE=0: the norms
+    // before a part in launches of their own
+    const bool g4_wide = !(std::getenv("TIERLM_G4_WIDE") && std::getenv("TIERLM_G4_WIDE")[0] == '0');
+    const bool g4_fuse = !(std::getenv("TIERLM_G4_FUSE") && std::getenv("TIERLM_G4_FUSE")[0] == '0');
+    bool g4_normed = false;                         // the layer's first norm came with the launch before it
+    struct G4Next { int n = 0; const float * w[3]; float s[3]; float * xn[3]; A8g * xq[3]; };
+    G4Next g4_next1(const float * w) { G4Next x; x.n = 1; x.w[0] = w; x.s[0] = 1.0f; x.xn[0] = h; x.xq[0] = hq; return x; }
+    G4Next g4_next3(const Layer & L) {              // 26B: the dense part's, the router's and the experts' inputs
+        G4Next x;
+        x.n = 3;
+        x.w[0] = L.mix_ffn.norm; x.s[0] = 1.0f; x.xn[0] = nullptr; x.xq[0] = hq;
+        x.w[1] = L.g4.router_scale; x.s[1] = 1.0f / std::sqrt((float) E); x.xn[1] = g4_rn; x.xq[1] = g4_rq;
+        x.w[2] = L.g4.pre2; x.s[2] = 1.0f; x.xn[2] = g4_en; x.xq[2] = g4_eq;
+        return x;
+    }
+
+    void g4_post(const float * a, const float * wa, const float * b, const float * wb, const float * w2, float * trace, const float * oscale, A8g * xo, int W,
+                 const G4Next * nx = nullptr) {
         g4::PostArgs pa;
         std::memset(&pa, 0, sizeof pa);
         pa.a = a; pa.wa = wa; pa.a_stride = E; pa.b = b; pa.wb = wb; pa.b_stride = E; pa.w2 = w2; pa.y = trace; pa.y_stride = E;
         pa.X = X; pa.X_stride = E; pa.oscale = oscale; pa.xq = xo; pa.E = E; pa.eps = m.rms_eps; pa.st = g4_st;
-        go("k_g4_post", g4::k_g4_post, dim3(W), dim3(256), 0, pa);
+        if (nx) { pa.nn = nx->n; for (int k = 0; k < nx->n; ++k) { pa.nw[k] = nx->w[k]; pa.ns[k] = nx->s[k]; pa.nxn[k] = nx->xn[k]; pa.nxq[k] = nx->xq[k]; } }
+        go("k_g4_post", g4::k_g4_post, dim3(W), dim3(1024), 0, pa);
     }
     // before the first layer: the step's numbers and, E2B / E4B, every layer's own input [c][layer][P]
     bool g4_begin(int W) {
+        g4_normed = false;
         go("k_g4_begin", g4::k_g4_begin, dim3(g4::WMAX), dim3(128), 0, g4_st, (const int *) &cur->n, (const int *) cur->pos, g4_sel, g4_info, g4_swa ? m.n_swa : 0, g4_ring);
         const int P = m.g4_ple, NL = m.n_layer;
         if (P) {
@@ -107,6 +127,12 @@
             return err.empty();
         }
         const int F = (int) L.gate_s.ne1;
+        if (g4_wide) {                                  // rows spread over the whole card
+            if (!products({{L.gate_s, wseg(L.gate_s, WE_STORE, shg, F)}, {L.up_s, wseg(L.up_s, WE_STORE, shu, F)}}, hq, E / 32, E, W, "feed-forward")) return false;
+            go("k_g4_gelu_mul_q", g4::k_g4_gelu_mul_q, dim3((unsigned) std::max(8, std::min(2 * sms, W * F / 128))), dim3(128), 0, (const float *) shg, (const float *) shu, F, F, shq,
+               (const g4::Step *) g4_st);
+            return products({{L.down_s, wseg(L.down_s, WE_STORE, y, E)}}, shq, F / 32, F, W, "feed-forward down");
+        }
         ExpGuArgs ep;
         std::memset(&ep, 0, sizeof ep);
         ep.shg = (const uint8_t *) L.gate_s.data; ep.shu = (const uint8_t *) L.up_s.data; ep.sh_row_bytes = (int64_t) L.gate_s.nb1; ep.sh_sc_g = ep.sh_sc_u = 1.0f;
@@ -154,13 +180,13 @@
             ep.g = (const uint8_t *) gm.data; ep.g_row_bytes = (int64_t) gm.nb1; ep.g_exp_bytes = (int64_t) gm.nb2;
             if (L.gate_up.data) { ep.u = ep.g + (size_t) F * gm.nb1; ep.u_row_bytes = ep.g_row_bytes; ep.u_exp_bytes = ep.g_exp_bytes; }
             else { ep.u = (const uint8_t *) L.up.data; ep.u_row_bytes = (int64_t) L.up.nb1; ep.u_exp_bytes = (int64_t) L.up.nb2; }
-            ep.F = F; ep.K = E; ep.topk = NU; ep.nmax = W; ep.sel = rxi >= 0 ? r_selv : sel; ep.x = g4_eq; ep.x_stride = E / 32; ep.act = actq; ep.n_dev = &cur->n;
+            ep.F = F; ep.K = E; ep.topk = NU; ep.nmax = W; ep.sel = rxi >= 0 ? r_selv : sel; ep.plan = rxi < 0 ? eplan : nullptr; ep.x = g4_eq; ep.x_stride = E / 32; ep.act = actq; ep.n_dev = &cur->n;
             const unsigned slots = (unsigned) (W * NU + 1);
             if (!g4_gate_up(gm.type, ep, F, slots)) return false;
             ExpDownArgs dp;
             std::memset(&dp, 0, sizeof dp);
             dp.d = (const uint8_t *) L.down.data; dp.row_bytes = (int64_t) L.down.nb1; dp.exp_bytes = (int64_t) L.down.nb2; dp.sc = L.sc_down;   // (each expert's own scale)
-            dp.E = E; dp.F = F; dp.topk = NU; dp.nmax = W; dp.sel = ep.sel; dp.wsel = wsel; dp.act = actq; dp.yd = yd; dp.cnt = ecnt; dp.n_dev = &cur->n;
+            dp.E = E; dp.F = F; dp.topk = NU; dp.nmax = W; dp.sel = ep.sel; dp.plan = ep.plan; dp.wsel = wsel; dp.act = actq; dp.yd = yd; dp.cnt = ecnt; dp.n_dev = &cur->n;
             dp.y = rxi >= 0 ? r_ydummy : y; dp.y_stride = E; dp.no_combine = rxi >= 0 ? 1 : 0;
             if (!g4_down(L.down.type, dp, slots)) return false;
         }
@@ -175,12 +201,18 @@
         const G4Layer & G = L.g4;
         const int P = m.g4_ple;
         pmark(P_MIXA);
-        if (!mixer(L.mix_attn, true, W, "attention norm") || !g4_attention(L, W)) return false;
-        g4_post(g4_y1, G.attn_post, nullptr, nullptr, nullptr, trace_ptr(tr, tp++), nullptr, nullptr, W);
+        if (!g4_normed && !mixer(L.mix_attn, true, W, "attention norm")) return false;
+        g4_normed = false;
+        if (!g4_attention(L, W)) return false;
+        pmark(P_MIXF);
+        const G4Next n1 = L.router.data ? g4_next3(L) : g4_next1(L.mix_ffn.norm);
+        const bool more = g4_fuse && li + 1 < m.n_layer;
+        const G4Next n2 = g4_next1(more ? m.layers[(size_t) li + 1].mix_attn.norm : nullptr);
+        g4_post(g4_y1, G.attn_post, nullptr, nullptr, nullptr, trace_ptr(tr, tp++), nullptr, nullptr, W, g4_fuse ? &n1 : nullptr);
         const float * osc = P ? nullptr : G.out_scale;
         A8g * xo = P ? xq : nullptr;                    // (the per-layer input's gate reads the stream itself)
-        pmark(P_MIXF);
         if (L.router.data) {
+            if (!g4_fuse) {
             g4::Norm3Args na;
             std::memset(&na, 0, sizeof na);
             na.X = X; na.X_stride = E; na.E = E; na.eps = m.rms_eps; na.st = g4_st;
@@ -188,24 +220,33 @@
             na.w[1] = G.router_scale; na.s[1] = 1.0f / std::sqrt((float) E); na.xn[1] = g4_rn; na.xq[1] = g4_rq;
             na.w[2] = G.pre2; na.s[2] = 1.0f; na.xn[2] = g4_en; na.xq[2] = g4_eq;
             go("k_g4_norm3", g4::k_g4_norm3, dim3(W), dim3(256), 0, na);
+            }
             pmark(P_ROUTER);
             if (!g4_experts(li, L, g4_y2, W)) return false;
             pmark(P_SHARED);
             if (!g4_mlp(li, L, g4_y1, W)) return false;
-            g4_post(g4_y1, G.post1, g4_y2, G.post2, G.ffn_post, trace_ptr(tr, tp++), osc, xo, W);
+            pmark(P_MIXA);
+            g4_post(g4_y1, G.post1, g4_y2, G.post2, G.ffn_post, trace_ptr(tr, tp++), osc, xo, W, more && !P ? &n2 : nullptr);
         } else {
-            if (!mixer(L.mix_ffn, true, W, "feed-forward norm")) return false;
+            if (!g4_fuse && !mixer(L.mix_ffn, true, W, "feed-forward norm")) return false;
             pmark(P_SHARED);
             if (!g4_mlp(li, L, g4_y1, W)) return false;
-            g4_post(g4_y1, G.ffn_post, nullptr, nullptr, nullptr, trace_ptr(tr, tp++), osc, xo, W);
+            pmark(P_MIXA);
+            g4_post(g4_y1, G.ffn_post, nullptr, nullptr, nullptr, trace_ptr(tr, tp++), osc, xo, W, more && !P ? &n2 : nullptr);
         }
         if (P) {
             pmark(P_PLE);
+            if (g4_wide && G.ple_gate.type == T_F32 && (int64_t) G.ple_gate.nb1 == (int64_t) E * 4 && E % (32 * g4::kGateParts) == 0) {
+                go("k_g4_ple_gate", g4::k_g4_ple_gate, dim3(P / 32, g4::kGateParts, W), dim3(256), 0, (const float *) G.ple_gate.data, (const float *) X, E, E, P, g4_pp, (const g4::Step *) g4_st);
+                go("k_g4_ple_act", g4::k_g4_ple_act, dim3(8), dim3(128), 0, (const float *) g4_pp, (const float *) (g4_pl + (size_t) li * P), m.n_layer * P, P, g4_pq, (const g4::Step *) g4_st);
+            } else {
             if (!products({{G.ple_gate, wseg(G.ple_gate, WE_STORE, g4_pg, P)}}, xq, E / 32, E, W, "per-layer input gate", 1, nullptr, X, E)) return false;
             go("k_g4_gelu_mul_q", g4::k_g4_gelu_mul_q, dim3(8), dim3(128), 0, (const float *) g4_pg, (const float *) (g4_pl + (size_t) li * P), m.n_layer * P, P, g4_pq, (const g4::Step *) g4_st);
+            }
             if (!products({{G.ple_out, wseg(G.ple_out, WE_STORE, g4_y1, E)}}, g4_pq, P / 32, P, W, "per-layer input projection")) return false;
-            g4_post(g4_y1, G.ple_post, nullptr, nullptr, nullptr, nullptr, G.out_scale, nullptr, W);
+            g4_post(g4_y1, G.ple_post, nullptr, nullptr, nullptr, nullptr, G.out_scale, nullptr, W, more ? &n2 : nullptr);
         }
+        g4_normed = more;
         return err.empty();
     }
     bool g4_softcap(float * lg, int stride, int W) {
@@ -216,6 +257,7 @@
     bool g4_shapes() {
         auto bad = [&](const std::string & w) { return fail("Gemma 4: " + w); };
         if (family) return bad("standalone mode only");
+        if (E > g4::kPostMax * 1024) return bad("a wider model than its kernels take");
         if (HC != 1 || E <= 0 || E % 256) return bad("a width that isn't a multiple of 256");
         if (m.kv_type < KV_F16 || m.kv_type > KV_Q4_0) return bad("a context memory of a type the engine doesn't have");
         const bool moe = m.n_expert > 0;
