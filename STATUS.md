@@ -1,20 +1,20 @@
 # tierlm new engine: status
 
-**As of Dec 23, 2026, 10:32 AM (Toronto), commit `1310d5e6` on `rebuild`.** Rewritten by `/handoff`. Rules, paths and lessons: `CLAUDE.md`. Plan and
+**As of Dec 23, 2026, 12:30 PM (Toronto), commit `6e242bf4` on `rebuild`** plus a commit of notes and packaging scripts. Rules, paths and lessons: `CLAUDE.md`. Plan and
 process: `HANDOFF.md`. Each model's state: `rebuild/MODELS.md`.
 
 ## State
 
-- Branch `rebuild`, pushed up to `29260586`, with `third_party/ggml` at `25027816` (its branch `tierlm`, pushed). Not pushed: everything after it, 8 commits with this one (NemoChonk's MTP block, Qwen3.5 to 3.8, gpt-oss, Gemma 4's unfinished part, notes). `build-gate-cu12.9` has all but Gemma 4; the zips and `build-preview-portable` are older.
+- Branch `rebuild`, pushed up to `6e242bf4` (Gemma 4), with `third_party/ggml` at `25027816` (its branch `tierlm`, pushed). Not pushed: the commit after it (preview 4's packaging scripts, this file). `build-gate-cu12.9` has all of it.
 - Last build Chad tested: `71e3a34f` (Dec 22, 11:40 to 11:52 PM). His preview runs `840fc5f2`'s build since Dec 23, 10:29 AM (all of that day's work but Gemma 4). Older servers are beside it (`4c5b9ef4`, `71e3a34f`, `975991bd`, `61e0f985`, Dec 21's). Its start file has the guess rule on.
-- On GitHub: pre-release `v0.9.13-preview1`, the RTX 50 zip built from `11ef0182` (Qwen4 only). The latest release is 0.9.12.
-- **Built, not sent:** `dist\tierlm-0.9.13-preview2-windows-rtx50.zip` (630 MB, sha256 172424260bc04fc2...), Qwen4 and NemoChonk, for the 5080 PC. In it Qwen4's IQ1 to IQ3 files still run on the old engine, and Qwen4 has no SSD spill of its own. The zip is on the 5090 PC.
+- On GitHub, all pre-releases, the latest release is 0.9.12: **preview 4** (`v0.9.13-preview4`, engine code of `6e242bf4`): one zip for RTX 20 to 50 (sha256 59e58e51...) and one for the RX 9070 family (61de00eb...), for testers with a 4060 Ti and a 9070 XT. Preview 3: the same code, RTX 50 only. Preview 1: Qwen4 only.
+- Preview 2 was never sent; preview 3 and 4 replace it. The zips and their unpacked test copies: `dist`, `C:\dev\referee\preview3-test` and `preview4-test`.
 
 | What Chad asked for | Where it stands |
 |---|---|
 | The speed floor | **Not met in his test**: 370 on Dec 22 with thinking on, 410 on Dec 21 (below). Through the API usually passed; on his own web page prompt 454 on average |
 | NVIDIA and AMD | The engine compiles for every card in scope. The whole AMD app compiles for the RX 9070 family |
-| GGUF and NVFP4 files | Four families reply on the new engine; Flash-Next's 84 GB file is steady there, no speed yet |
+| GGUF and NVFP4 files | Seven families reply on the new engine: Qwen4, NemoChonk, Flash-Next (no speed yet), Qwen3.6, Qwen3.8, gpt-oss, Gemma 4 |
 | No ggml, and every model better than on the old engine (only a number to beat, then deleted) | **Not met** |
 | ALL settings in the panel on the new engine, every KV cache option included (Dec 22) | **Not met.** KV cache types: done. Several cards, several connections, CPU only: old engine. 3 of 41 checked |
 
@@ -30,7 +30,7 @@ process: `HANDOFF.md`. Each model's state: `rebuild/MODELS.md`.
 | App: server, page, settings | Works |
 
 **Done on Dec 22 and 23**
-- Flash-Next, both files, on the new engine (`dfbaf452`); every KV cache type (`d9a2e9b4`); right word positions after pictures, pictures and short prompts read by the engine (`975991bd`); the guess rule's timings (`71e3a34f`); a load or "Find the fastest settings" keeps the thinking setting (`92278166`). Dec 23: the crash with NemoChonk's long prompts (`4c5b9ef4`, `5090-2026-12-23-lend-crash`); its MTP block (`945fbfc8`); Qwen3.6 and Qwen3.8, spills included (`ce89d36b`, `971f7f74`); gpt-oss 20b and 120b (`840fc5f2`).
+- Flash-Next, both files, on the new engine (`dfbaf452`); every KV cache type (`d9a2e9b4`); right word positions after pictures, pictures and short prompts read by the engine (`975991bd`); the guess rule's timings (`71e3a34f`); a load or "Find the fastest settings" keeps the thinking setting (`92278166`). Dec 23: the crash with NemoChonk's long prompts (`4c5b9ef4`, `5090-2026-12-23-lend-crash`); its MTP block (`945fbfc8`); Qwen3.6 and Qwen3.8, spills included (`ce89d36b`, `971f7f74`); gpt-oss 20b and 120b (`840fc5f2`). Gemma 4 26B and E4B (`6e242bf4`, `5090-2026-12-23-gemma4`).
 
 ## Numbers
 
@@ -76,6 +76,9 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 | Qwen3.8-27B Q6_K, 3 guesses, all on the card / 15.3 GB and RAM (no guessing: 59 / 6) | 169 148 165 150 / 17 18 | **158** / 18 | 113 / 12 |
 | gpt-oss-20b, all on the card / 120b, card and RAM / 120b, the 5080 PC imitated, SSD | 274 (x4) / 71 88 83 91 / 15 13 14 | **274 / 83 / 14** | 274 / 90 / 17 |
 | NemoChonk, 256K, whole card and RAM, 2 guesses, "Find the fastest settings" in real use, Dec 23 | 96 | 87 with text | text 80 |
+| Gemma 4 26B UD-Q4_K_M, all on the card / 15.3 GB and RAM (old engine: 178 at 64K, 183 to 193 at 4K) | 215 215 216 215 / 175 202 186 191 | **215 / 188** | 217 / 189 |
+| Gemma 4 E4B Q4_K_M, all on the card (old engine: 210 to 250 at 4K); the 113 is a new build's first reply ever | 113 231 231 231 | **231** without the first | 231 |
+| NemoChonk, the 5080 PC imitated (15.3 GB, 23.3 GB RAM free, SSD), no guessing, 250 tokens, from preview 3's zip | 36 39 | 37 with the essay | 37 |
 
 - Accuracy, perplexity new against old: Qwen4 NVFP4 2.808 / 2.818, Unsloth's UD-Q4_K_XL 2.824 / 2.819, UD-IQ3_XXS 2.833 / 2.819, IQ3_S 2.866 / 2.874, UD-Q8_K_XL 2.826 / 2.832 and 2.820 with experts from the SSD (4,916 tokens); NemoChonk 3.080 / 3.080 (4,654 tokens). With experts in RAM the same to within 0.015.
 - Flash-Next UD-IQ3_XXS, perplexity on 12 new texts of 1,024 tokens, new engine: 2.560 whole card, 2.569 limited to 22 GB, no worse stretch. On one other text it goes wrong at times, as the old engine did; Q4_K_M there, 3,000 tokens, old / new: 5.796 / 7.436 (`-flash-next`).
@@ -87,23 +90,23 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 
 ## In progress
 
-- **Gemma 4: written, not connected, never built or run.** Its recipe and kernels (`g4_recipe.inc`, `g4_kernels.cuh`), the edits to existing files as a script (`g4_wiring.py`, its dry run passes), and the exact calculation, which gives the right answers on a chat turn. 26B has experts, E4B a big per-word table.
+- Nothing half done. Gemma 4 is finished but for what "Not tested" lists.
 - **Chad's test tonight:** his preview has the new build (restarted Dec 23, 10:29 AM, not tried with a model there yet).
 - NemoChonk's MTP block isn't finished: its own experts in RAM or on the SSD still go to ggml. Qwen3.8 on a card too small for its attention and context memory: ggml.
 - The settings check has 38 of 41 cases to go. The guess rule's gain is promising, not proven. He lent the card on Dec 23 until he is back; the next session asks before using it.
 
 ## Next, in this order
 
-0. Gemma 4 (below), then the rest of `rebuild/MODELS.md`: Chad's order since Dec 23. Every model at 128K, 16-bit: Qwen4's spills, Flash-Next and the 5080 imitation with NemoChonk have no number there yet. gpt-oss with guesses: the old engine published 100 tok/s for 120b with 6.
+0. The testers' results from preview 4 (5080, 4060 Ti, 9070 XT): a crash or wrong text there comes first. Then the next family in `rebuild/MODELS.md` (Gemma 3): Chad's order since Dec 23. Every model at 128K, 16-bit: Qwen4's spills and Flash-Next have no number there yet. gpt-oss with guesses: the old engine published 100 tok/s for 120b with 6.
 1. The speed floor in his chat page: first the same prompts with thinking off. Then the time a check: 9.0 to 9.7 ms at 3.2 to 4.6 words in his code replies, 8.2 to 8.4 at 3.9 in mine. Not explained.
 2. NemoChonk's MTP block when its experts don't fit on the card; why guessing gains nothing at 256K with the automatic batch (64 against 66). All settings on the new engine, then every use of the old engine cut (`HANDOFF.md`, phase 3).
 3. Flash-Next: a chat reply, speed, then faster than the old engine's saved numbers.
-4. With Chad's OK: put preview 2, or a newer one with Qwen4's SSD spill, on the GitHub pre-release page for the 5080 PC.
-5. **His test on the 5080:** NemoChonk UD-Q8_K_XL in `C:\tierlm\models\unsloth\NemoChonk-Nano-95B-A7B-Preview-GGUF`, 64K, 16-bit, guessing off, "Keep the busiest experts in VRAM" and "Let the VRAM experts follow the conversation" on. Wanted back: each reply's tok/s and the lines with `engine:`, `RAM pool:` and `error`. Preview 1 is in `C:\terilm-913-preview` there (his spelling).
+4. Preview 4's notes on GitHub, once testers' numbers are in.
+5. **His test on the 5080:** NemoChonk UD-Q8_K_XL in `C:\tierlm\models\unsloth\NemoChonk-Nano-95B-A7B-Preview-GGUF`, 128K or 64K, 16-bit, guessing off, "Keep the busiest experts in VRAM" and "Let the VRAM experts follow the conversation" on. Wanted back: each reply's tok/s and the lines with `engine:`, `RAM pool:` and `error`. With preview 3 or 4: the same engine code.
 
 ## Tried and failed
 
-- Dec 23: judging a model by ggml's prompt reader alone (gpt-oss: it was the less exact of the two); copying a dense model's RAM layers to the card each word (5 to 6 tok/s by arithmetic, 8 on the processor, so not built); 4-bit and 5-bit context memory with gpt-oss (bad text on any engine).
+- Dec 23: judging a model by ggml's prompt reader alone (gpt-oss: it was the less exact of the two); copying a dense model's RAM layers to the card each word (5 to 6 tok/s by arithmetic, 8 on the processor, so not built); 4-bit and 5-bit context memory with gpt-oss (bad text on any engine). Gemma 4: joining the norms into the launch before gained nothing until they were spread over 1,024 threads; E4B's wide down matrix in pieces, more blocks a core: no gain; the tensor cores for its Q8_0 matrices: 0.6 ms a step slower.
 - Why his chats were slow, wrong guesses of mine, each tested: chat length, 3D pages on the same card, the chat page itself, browser and screen size, build, settings, text written before, and on Dec 22 "Find the fastest settings" picking 1 guess (the guess rule ignores it). Real: pictures and steps of 22+ tokens on the old engine (fixed), mostly thinking text (1.7 to 2.1 words a check).
 - Flash-Next's worse stretches: not the 8-bit inputs, one expert or a bad write to the DeltaNet memory; mostly one odd text.
 
@@ -117,7 +120,8 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 - **Qwen4:** its accuracy past 5,000 tokens. Its UD-IQ4_XS and its MTP guessing on its own: no saved result on the new engine. UD-Q4_K_XL's speed: not timed. IQ1_S experts, and the RAM pool with its NVFP4 or IQ files: not checked.
 - **Qwen4's SSD spill** on the real 5080, in the chat page, with long prompts (read 16 tokens at a time, so slow by arithmetic; not timed), images, far less free RAM, or an old-engine speed to compare with. New to the model it gave 94 and 129 on code, 103 on the essay.
 - Free card memory: Qwen4 NVFP4 at 256K had 2.7 GB free where it had 7.2 before. Once there are learned experts for a file, its context memory is all taken at load and no longer grows (`!live` in `src/model/load.cpp`): read from the code, not tested apart, not fixed.
-- **AMD and the RTX 20, 30 and 40:** compiled, nothing has run. No card but the 5090 has run any of the new engine.
+- **AMD and the RTX 20, 30 and 40:** compiled, nothing has run. Preview 4's AMD zip was only started here (page opens, no AMD card). NVFP4 on a card before the RTX 50: nothing in the program stops it, only the instructions say no.
+- **Gemma 4:** E2B and 31B (never run), its chat page, long prompts and chats past 1,400 tokens, guessing (prompt lookup), a KV type but f16 where experts spill, SSD speed; low RAM was imitated, with the file maybe still in Windows' memory.
 - The Linux half of `DirectFile` (`mapped_file_posix.cpp`): not compiled. The CPU emulator tests (`make test`) need Linux: not run here.
 - A drive read that stalls: a step waits 8 seconds, then fails. Windows' own 2-second limit on the graphics driver was never hit in our tests.
 - `rebuild/referee/nemochonk/acc.sh`: tidied from a working script, not run since. (`nc.py` was used today and works.)
@@ -129,7 +133,6 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 ## Open questions for Chad
 
 - The 5080 test ("Next", 5) was planned at 64K; his rule since Dec 23 says 128K. Which one there?
-- Preview 2 on the GitHub pre-release page, or a new zip with Qwen4's SSD spill first?
 - The cost rule (`TIERLM_DRAFT_COST=1`, on in the zips): on by default?
 - `CLAUDE.md` still says the old engine catches what the new one can't do while a family moves. Models not moved yet run only there. Keep that line?
 - Processor only, with no graphics card: an older plan left it out, "all settings" puts it back. Wanted?
@@ -138,11 +141,6 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 
 ## Exact next step
 
-Gemma 4. Step 1 needs no card; from step 2 on, ask Chad for it first.
-1. `python engine/families/gemma4/g4_wiring.py --dry`, then without `--dry`, then delete that file. Build with `rebuild\referee\build-server-logits.bat`.
-2. Check 26B and E4B on a chat turn: `C:/dev/referee/gemma4-data/q.ids` with `26b/q.npy` and `e4b/q.npy` (made by `rebuild/referee/gemma4_ref.py`), compared by `rebuild/referee/vs_ref.py`. Then a longer one made from the model's own reply, past 1,024 tokens so the sliding window is covered.
-3. The same from RAM (`TIERLM_VRAM_MB`, `TIERLM_HOT=1`, `TIERLM_SPLIT=experts`) and with too little RAM (`TIERLM_TEST_PC_RAM_MB=16000,6000`), every KV type.
-4. Speed at 128K, 16-bit, with `nc.py` (`model='"unsloth/..."'`); the old engine published: 26B 178 at 64K, 180 to 190 with no context given, 85 with a 12 GB limit at 64K; E4B 210 to 250, no context given.
-5. `check-cards.bat nvidia` and `amd` (about 20 minutes, no source edits meanwhile), a results folder, `MODELS.md`, commit. Before that, if Chad has tested: read the speeds in his newest chats (`C:\dev\tierlm-preview\chats\*\chat.json`, `meta` of each reply; no card needed), thinking on or off.
+If testers' results are in, start with those: any `error` line, wrong text or missing `engine:` line. If not, Gemma 3 (`gemma3`; `gemma-3-12b-it` is in `G:\Models\unsloth\Gemma-3-12b-it`): most of Gemma 4's recipe (`engine/families/gemma4/g4_recipe.inc`) should fit it, without experts and per-layer inputs. Check the differences in `docs/ARCHITECTURE.md`, "Gemma 3 and Gemma 4", write an exact calculation like `gemma4_ref.py`, then follow Gemma 4's path: `gemma4-acc.sh` (card, RAM, low RAM, KV types), `gemma4-prof.sh`, `nc.py` at 128K, `check-cards.bat` for both. Ask Chad before using the card in a new session. If he has tested: read his newest chats (`C:\dev\tierlm-preview\chats\*\chat.json`, `meta` of each reply).
 
-Last session transcript: `.claude/transcripts/2026-12-22_23-34_582d4388.txt` (archive, do not read in full; search it only when STATUS.md lacks something)
+Last session transcript: `.claude/transcripts/2026-12-23_10-33_5833c62e.txt` (archive, do not read in full; search it only when STATUS.md lacks something)

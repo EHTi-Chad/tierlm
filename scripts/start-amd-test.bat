@@ -1,5 +1,5 @@
 @echo off
-rem tierlm AMD TEST: the new ggml-free engine for Qwen4 (qwen4exp) on a Radeon RX 9070-family card, for one test run.
+rem tierlm AMD TEST: the new ggml-free engine on a Radeon RX 9070-family card, for one test run.
 rem Runs on port 8041, so it can't clash with a normal tierlm on 8040. Close this window to stop it.
 rem Everything the window shows is also saved in the logs folder (it names the PC's parts and the model, not the chats).
 setlocal

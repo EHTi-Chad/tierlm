@@ -71,3 +71,8 @@ RTX 5090 limited to 15.3 GB, 128K, 16-bit, sampling on, one start; replies read 
 | **NemoChonk, a 32 GB PC imitated (29 GB of RAM locked, 23.3 free), 8.5 to 9.8 experts a word from the drive** (python, human, essay; nothing else running) | 250 | 36 39 37 |
 
 Not tried from the zip: Flash-Next, a real 5080.
+
+## Preview 4, the all-NVIDIA zip, from its own unpacked folder
+
+The same setup (15.3 GB limit, 128K), 250 tokens, one start, nothing else running but a file check at the start. Python, essay: E4B 207 240; 26B 157 159; gpt-oss-20b 262 274; Qwen4 UD-IQ3_XXS,
+no guessing 129 170; Qwen4 NVFP4, DFlash, 4 guesses 157 126. Short first replies on a fresh start: lower than the tables above. The AMD zip: its page opens; no AMD card here.

@@ -16,5 +16,6 @@ echo  tierlm PREVIEW with the new engine. Your browser opens http://127.0.0.1:80
 echo  README-FIRST.txt lists the models the new engine runs. The window shows "engine: replies run the ggml-free ... step" when it's on.
 echo.
 start "" /b cmd /c "ping -n 4 127.0.0.1 >nul & start http://127.0.0.1:8041"
-tierlm-server.exe --web web --port 8041
+if not exist logs mkdir logs
+tierlm-server.exe --web web --port 8041 --detailed-log --log-file "logs\preview.txt"
 pause
