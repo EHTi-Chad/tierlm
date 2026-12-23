@@ -6,7 +6,7 @@ process: `HANDOFF.md`. Each model's state: `rebuild/MODELS.md`.
 ## State
 
 - Branch `rebuild`, pushed up to `29260586`, with `third_party/ggml` at `25027816` (its branch `tierlm`, pushed). Not pushed: 5 commits (NemoChonk's MTP block, Qwen3.5 to 3.8, gpt-oss, Gemma 4's unfinished part) and this one. `build-gate-cu12.9` has all but Gemma 4; the zips and `build-preview-portable` are older.
-- Last build Chad tested: `71e3a34f` (Dec 22, 11:40 to 11:52 PM). His preview now runs `4c5b9ef4` (thinking and crash fixes), without the MTP block. Older servers are beside it (`71e3a34f`, `975991bd`, `61e0f985`, Dec 21's). Its start file has the guess rule on.
+- Last build Chad tested: `71e3a34f` (Dec 22, 11:40 to 11:52 PM). His preview runs `840fc5f2`'s build since Dec 23, 10:29 AM (all of that day's work but Gemma 4). Older servers are beside it (`4c5b9ef4`, `71e3a34f`, `975991bd`, `61e0f985`, Dec 21's). Its start file has the guess rule on.
 - On GitHub: pre-release `v0.9.13-preview1`, the RTX 50 zip built from `11ef0182` (Qwen4 only). The latest release is 0.9.12.
 - **Built, not sent:** `dist\tierlm-0.9.13-preview2-windows-rtx50.zip` (630 MB, sha256 172424260bc04fc2...), Qwen4 and NemoChonk, for the 5080 PC. In it Qwen4's IQ1 to IQ3 files still run on the old engine, and Qwen4 has no SSD spill of its own. The zip is on the 5090 PC.
 
@@ -88,7 +88,7 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 ## In progress
 
 - **Gemma 4: written, not connected, never built or run.** Its recipe and kernels (`g4_recipe.inc`, `g4_kernels.cuh`), the edits to existing files as a script (`g4_wiring.py`, its dry run passes), and the exact calculation, which gives the right answers on a chat turn. 26B has experts, E4B a big per-word table.
-- **Chad's test tonight:** his preview still runs `4c5b9ef4`. To try NemoChonk's guessing, Qwen3.6, Qwen3.8 or gpt-oss he needs the build in `build-gate-cu12.9` (`840fc5f2`'s code), which means a restart: ask him first.
+- **Chad's test tonight:** his preview has the new build (restarted Dec 23, 10:29 AM, not tried with a model there yet).
 - NemoChonk's MTP block isn't finished: its own experts in RAM or on the SSD still go to ggml. Qwen3.8 on a card too small for its attention and context memory: ggml.
 - The settings check has 38 of 41 cases to go. The guess rule's gain is promising, not proven.
 - He lent the card on Dec 23 until he is back; the next session asks before using it.
