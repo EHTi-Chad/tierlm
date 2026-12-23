@@ -318,6 +318,7 @@ public:
     virtual int prefill(int n, int pos0, const float * embd, const float * ple, int n_logits, float * logits, float * idx, float * hidden,
                         float * taps) = 0;
     virtual int prefill_max() const = 0;
+    const int32_t * prefill_ids = nullptr;      // prefill() with embd null: the tokens, whose rows it reads on the card (Model::tok_embd)
     virtual std::string prefill_refuse(int n, int pos0, int n_logits) const = 0;   // why prefill() wouldn't take it ("" : it would)
     // ---- experts in RAM (Layer::slot_of) ----
     // A split layer's mailbox (host address, tlm/mailbox.h, sized by mailbox.cuh's mbx_size for per-pick answers), for

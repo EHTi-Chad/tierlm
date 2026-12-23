@@ -150,6 +150,84 @@ __global__ void __launch_bounds__(1024) k_ple(const PleP p) {
     }
 }
 
+// The same over a prompt's N columns (k_ple takes 16): the gates (their sums are linear in key, query and value, so one pass makes them all), the
+// convolution, the history.
+struct PfPleP {
+    float * X; const float * key, * val;        // [c][HC E], [c][HC E], [c][E]
+    const float * nk, * nq, * nc, * conv; float * state;
+    float * g, * gt;                            // the normed inputs [c][HC E]; the gates [c][HC]
+    int E, HC, K, DIL, N; float eps;
+};
+// Grid N; 1024 threads (HC E up to 16,384, E a multiple of 32, HC up to 4)
+__global__ void __launch_bounds__(1024) k_pf_ple_gate(const PfPleP p) {
+    TLM_SHARED float part[32][16];
+    TLM_SHARED float gs[4], rg[4];
+    tlm_pdl_wait();
+    const int c = blockIdx.x, tid = threadIdx.x, T = blockDim.x, KH = p.HC * p.E, lane = tlm_lane();
+    const float * key = p.key + (int64_t) c * KH, * x = p.X + (int64_t) c * KH, * val = p.val + (int64_t) c * p.E;
+    float s[16];
+#pragma unroll
+    for (int i = 0; i < 16; ++i) s[i] = 0.0f;
+    for (int i = tid; i < KH; i += T) {
+        const int k = i / p.E;
+        const float a = key[i], b = x[i], v = val[i % p.E], ab = a * p.nk[i] * b * p.nq[i];
+#pragma unroll
+        for (int m = 0; m < 4; ++m) if (m == k) { s[4 * m] += a * a; s[4 * m + 1] += b * b; s[4 * m + 2] += ab; s[4 * m + 3] += v * v; }
+    }
+#pragma unroll
+    for (int i = 0; i < 16; ++i) { const float v = tlm_warp_sum(s[i]); if (lane == 0) part[tid / TLM_WS][i] = v; }
+    __syncthreads();
+    if (tid < TLM_WS) {
+        float t[16];
+#pragma unroll
+        for (int i = 0; i < 16; ++i) t[i] = tlm_warp_sum(lane < T / TLM_WS ? part[lane][i] : 0.0f);
+        if (lane < p.HC) {
+            float q[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+#pragma unroll
+            for (int m = 0; m < 4; ++m) if (m == lane) { q[0] = t[4 * m]; q[1] = t[4 * m + 1]; q[2] = t[4 * m + 2]; q[3] = t[4 * m + 3]; }
+            const float dot = q[2] * k_rsqrt(q[0] / p.E + p.eps) * k_rsqrt(q[1] / p.E + p.eps) / sqrtf((float) p.E);
+            const float r = sqrtf(fmaxf(fabsf(dot), 1e-6f)), gt = sigm_f(dot < 0.0f ? -r : r);
+            gs[lane] = gt; rg[lane] = k_rsqrt(gt * gt * q[3] / p.E + p.eps);
+            p.gt[(int64_t) c * p.HC + lane] = gt;
+        }
+    }
+    __syncthreads();
+    for (int i = tid; i < KH; i += T) p.g[(int64_t) c * KH + i] = val[i % p.E] * gs[i / p.E] * rg[i / p.E] * p.nc[i];
+    tlm_pdl_trigger();
+}
+// Grid (ceil(HC E / 256), ceil(N / 32)); 256 threads
+__global__ void __launch_bounds__(256) k_pf_ple_conv(const PfPleP p) {
+    tlm_pdl_wait();
+    const int KH = p.HC * p.E, ch = blockIdx.x * 256 + threadIdx.x, SL = (p.K - 1) * p.DIL, c1 = blockIdx.y * 32 + 32 < p.N ? blockIdx.y * 32 + 32 : p.N;
+    if (ch < KH) {
+        const int e = ch % p.E, k = ch / p.E;
+        for (int c = blockIdx.y * 32; c < c1; ++c) {
+            float acc = 0.0f;
+            for (int t = 0; t < p.K; ++t) {
+                const int src = c + t * p.DIL - SL;
+                acc += (src < 0 ? p.state[(int64_t) (src + SL) * KH + ch] : p.g[(int64_t) src * KH + ch]) * p.conv[(int64_t) ch * p.K + t];
+            }
+            p.X[(int64_t) c * KH + ch] += p.val[(int64_t) c * p.E + e] * p.gt[(int64_t) c * p.HC + k] + silu_f(acc);
+        }
+    }
+    tlm_pdl_trigger();
+}
+// Grid ceil(HC E / 256); 256 threads
+__global__ void __launch_bounds__(256) k_pf_ple_state(const PfPleP p) {
+    tlm_pdl_wait();
+    const int KH = p.HC * p.E, ch = blockIdx.x * 256 + threadIdx.x, SL = (p.K - 1) * p.DIL;
+    if (ch < KH)
+        for (int r = 0; r < SL; ++r) p.state[(int64_t) r * KH + ch] = p.N + r < SL ? p.state[(int64_t) (p.N + r) * KH + ch] : p.g[(int64_t) (p.N + r - SL) * KH + ch];
+    tlm_pdl_trigger();
+}
+// Rows of floats as 8-bit blocks. Grid ceil(N K / 32 / 8); 256 threads
+__global__ void __launch_bounds__(256) k_pf_quant(const float * x, int K, int N, A8g * out) {
+    tlm_pdl_wait();
+    const int64_t b = (int64_t) blockIdx.x * 8 + threadIdx.x / TLM_WS;
+    if (b < (int64_t) N * (K / 32)) a8_put(out + b, x[b * 32 + tlm_lane()]);
+    tlm_pdl_trigger();
+}
+
 // After a check: the n-gram convolution's history advanced by the n_keep tokens kept (grid: channels / 256)
 __global__ void __launch_bounds__(256) k_plecommit(float * state, const float * g, int C, int SL, const Step * st) {
     tlm_pdl_wait();

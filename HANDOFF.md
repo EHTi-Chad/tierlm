@@ -67,7 +67,10 @@ XT, a 7800X3D and 32 GB of RAM; the model is Unsloth's Qwen4 UD-IQ4_XS (32 GB; t
 
 **Gate:** correct replies on a real AMD card, and a comparison with the old engine on the same card, file and settings.
 
-### Phase 3: ggml out of the Qwen4 and NemoChonk paths
+### Phase 3: ggml out of the finished families
+**Next, before any other model moves (Chad, Dec 23):** Qwen4, NemoChonk, Flash-Next, Qwen3.6, Qwen3.8, gpt-oss and Gemma 4 load, read and reply with no ggml at all,
+in a zip that holds no ggml file. It runs only those families until the others have moved (phase 4).
+
 What still goes to ggml for these two is in `rebuild/MODELS.md`. In order: Qwen4's 1- to 3-bit files, the RAM pool for Qwen4's
 experts too (it was built for NemoChonk), Flash-Next, then prompts, images, and loading and memory through our own core.
 

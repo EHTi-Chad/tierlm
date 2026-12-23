@@ -34,17 +34,21 @@ settings.
 - Correct output before speed. A build that writes wrong text has no speed.
 - NO MORE OLD (Chad, Dec 22 evening): the old engine isn't fixed and isn't run in tests; compare with its saved numbers and beat them.
   Every model and ALL settings move to the new engine, and every reference to the old one is cut, piece by piece as each moves.
+- FASTER THAN GGML at everything (Chad, Dec 23): loading, reading prompts (prefill), writing replies (decoding). Each piece of ours is measured against ggml's
+  speed before it replaces it, and ggml is used for nothing in the end.
 - Speed floor: 464 tok/s on average (80% of Basalt's 580) writing code, Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090, in his own
   chat-page test. No floor for AMD, other models or other cards: correct, and as fast as we can.
 - ALL models are tested at 128K context with 16-bit (f16) context memory (Chad, Dec 23): that is a model's real number, spills included.
   No real work gets done at 32K. A model whose own limit is smaller: at that limit, and say so. The floor test stays at 256K.
-- Finish one model family before starting the next. Order so far: Qwen4 and NemoChonk, then the rest of `rebuild/MODELS.md`.
+- Finish one model family before starting the next. Order (Chad, Dec 23): ggml out of the seven finished families first, then the rest of `rebuild/MODELS.md`.
 - Every change compiles for both NVIDIA and AMD: run `scripts\check-cards.bat nvidia` and `amd` after each one.
 - Work for small cards must not slow the 5090.
 - Testing on AMD cards is parked until he says so.
 - The 5080 PC gets the same 58 GB NemoChonk file (UD-Q8_K_XL), from VRAM, RAM and SSD. Not a smaller file.
 - Model files as they come from Hugging Face. No Vulkan.
 - Techniques from other engines may be learned from; their code is not copied.
+- Be a trailblazer (Chad, Dec 23): where you see a better, faster way than the code you learn from, write that. Time it on the card against the plain way;
+  the winner stays.
 - Each new path gets a switch, so it can be turned off without a rebuild. While a family moves, the old engine still catches what
   the new one can't do.
 - Say what is measured and what is an estimate, with the settings. His own test of a build decides.

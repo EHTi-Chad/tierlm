@@ -474,9 +474,29 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "%s\n", line.c_str());
             }
         } else if (!step) {
+            // TIERLM_PROMPT_LENS=n1,n2,... (tests): the first n1, n2, ... tokens, each read as a prompt in a new conversation; TIERLM_STEP_TOP likeliest next
+            // tokens after each, one line, as --step prints them (position n - 1)
+            if (const char* ls = std::getenv("TIERLM_PROMPT_LENS")) {
+                const int K = std::getenv("TIERLM_STEP_TOP") ? std::max(1, std::atoi(std::getenv("TIERLM_STEP_TOP"))) : 300;
+                std::stringstream ss(ls);
+                for (std::string t; std::getline(ss, t, ',');) {
+                    const size_t k = std::min(ids.size(), (size_t)std::max(1, std::atoi(t.c_str())));
+                    m->reset();
+                    print_top(m->eval(std::vector<int32_t>(ids.begin(), ids.begin() + (std::ptrdiff_t)k), nt), k - 1, K);
+                }
+                return 0;
+            }
             const auto t0 = clk::now();
             lg = m->eval(ids, nt);
             if (timing) std::fprintf(stderr, "time: prompt %zu tokens %.6f s\n", ids.size(), secs(t0, clk::now()));
+            // TIERLM_PROMPT_REPEAT=n (tests): the same prompt n more times, each in a new conversation: the card warmed up
+            for (int k = std::getenv("TIERLM_PROMPT_REPEAT") ? std::atoi(std::getenv("TIERLM_PROMPT_REPEAT")) : 0; k > 0; --k) {
+                m->reset();
+                const auto t1 = clk::now();
+                lg = m->eval(ids, nt);
+                const double s = secs(t1, clk::now());
+                std::fprintf(stderr, "time: again %zu tokens %.6f s, %.0f tok/s\n", ids.size(), s, (double)ids.size() / s);
+            }
         }
         else if (const char* tk = std::getenv("TIERLM_STEP_TOP")) {
             // TIERLM_STEP_TOP=K (tests, with --step): after each token, its position and the K likeliest next tokens with

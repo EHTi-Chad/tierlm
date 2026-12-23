@@ -36,6 +36,7 @@ struct PfGdnArgs {
     float * o; int64_t o_stride;                    // [Hv * S] per token
     float * ctl;                                    // scratch [Hv][chunks][kPfGdnCtl]
     int Hk, Hv, grouped, N, write_state;
+    int unit;                                       // 1: q and k in cv are already normed (k_pf_gdn_unit)
     float eps;
 };
 
@@ -82,7 +83,7 @@ static __device__ __forceinline__ int pf_gdn_kh(const PfGdnArgs & p, int iv) { r
 static __device__ __forceinline__ void pf_gdn_qk(const PfGdnArgs & p, int kh, int c0, int nv, float * qn, float * kn, int pitch, int qp) {
     constexpr int S = kGdnS;
     const int lane = tlm_lane(), wk = (int) threadIdx.x / TLM_WS;
-    for (int t = wk; t < kPfGdnC; t += 4) {
+    for (int t = wk; t < kPfGdnC; t += (int) blockDim.x / TLM_WS) {
         float q[4], k[4], sq = 0.0f, sk = 0.0f;
         const float * cv = p.cv + (size_t) (c0 + (t < nv ? t : 0)) * p.cv_stride;
 #pragma unroll
@@ -92,7 +93,7 @@ static __device__ __forceinline__ void pf_gdn_qk(const PfGdnArgs & p, int kh, in
             sq = tlm_fma(q[i], q[i], sq);
             sk = tlm_fma(k[i], k[i], sk);
         }
-        const float rq = k_rsqrt(tlm_warp_sum(sq) + p.eps), rk = k_rsqrt(tlm_warp_sum(sk) + p.eps);
+        const float rq = p.unit ? 1.0f : k_rsqrt(tlm_warp_sum(sq) + p.eps), rk = p.unit ? 1.0f : k_rsqrt(tlm_warp_sum(sk) + p.eps);
 #pragma unroll
         for (int i = 0; i < 4; ++i) {
             const int n = 4 * lane + i, at = t * pitch + n / 32 * qp + n % 32;
@@ -102,16 +103,34 @@ static __device__ __forceinline__ void pf_gdn_qk(const PfGdnArgs & p, int kh, in
     }
 }
 
+// q and k in cv normed in place, once, for prep and scan (the same numbers pf_gdn_qk makes). Grid ceil(N 2 Hk / 8); 256 threads, a warp a head's row.
+__global__ void __launch_bounds__(256) k_pf_gdn_unit(float * cv, int64_t cv_stride, int Hk, int N, float eps) {
+    constexpr int S = kGdnS;
+    tlm_pdl_wait();
+    const int i = (int) (blockIdx.x * 8 + threadIdx.x / TLM_WS), lane = tlm_lane();
+    if (i < N * 2 * Hk) {
+        float * r = cv + (size_t) (i / (2 * Hk)) * cv_stride + (size_t) (i % (2 * Hk)) * S + 4 * lane;
+        float v[4], s = 0.0f;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) { v[j] = r[j]; s = tlm_fma(v[j], v[j], s); }
+        const float f = k_rsqrt(tlm_warp_sum(s) + eps);
+#pragma unroll
+        for (int j = 0; j < 4; ++j) r[j] = v[j] * f;
+    }
+    tlm_pdl_trigger();
+}
+
 // Grid (Hv, chunks); 128 threads.
 __global__ void __launch_bounds__(128) k_pf_gdn_prep(const PfGdnArgs p) {
     constexpr int S = kGdnS, C = kPfGdnC;
-    TLM_SHARED float qn[C * S], kn[C * S];
+    constexpr int SP = S + 1;                       // (rows a number apart in their banks: 32 lanes read 32 rows at once)
+    TLM_SHARED float qn[C * SP], kn[C * SP];
     TLM_SHARED float lam[C], beta[C], A[C][C + 1], T[C][C + 1];
     tlm_pdl_wait();
     const int iv = (int) blockIdx.x, ch = (int) blockIdx.y, tid = (int) threadIdx.x;
     const int c0 = ch * C, nv = p.N - c0 < C ? p.N - c0 : C;
     float * ctl = p.ctl + ((size_t) iv * gridDim.y + ch) * kPfGdnCtl;
-    pf_gdn_qk(p, pf_gdn_kh(p, iv), c0, nv, qn, kn, S, 32);
+    pf_gdn_qk(p, pf_gdn_kh(p, iv), c0, nv, qn, kn, SP, 32);
     if (tid < C) {
         const float * ba = p.ba + (size_t) (c0 + (tid < nv ? tid : 0)) * p.ba_stride;
         beta[tid] = tid < nv ? k_sigm(ba[iv]) : 0.0f;
@@ -125,7 +144,7 @@ __global__ void __launch_bounds__(128) k_pf_gdn_prep(const PfGdnArgs p) {
         const int t = i / C, s = i % C;
         float kk = 0.0f, qk = 0.0f;
         if (s <= t && t < nv) {
-            for (int n = 0; n < S; ++n) { kk = tlm_fma(kn[t * S + n], kn[s * S + n], kk); qk = tlm_fma(qn[t * S + n], kn[s * S + n], qk); }
+            for (int n = 0; n < S; ++n) { kk = tlm_fma(kn[t * SP + n], kn[s * SP + n], kk); qk = tlm_fma(qn[t * SP + n], kn[s * SP + n], qk); }
             const float gm = k_exp(lam[t] - lam[s]);
             kk *= gm * beta[t];
             qk *= gm;
@@ -152,72 +171,135 @@ __global__ void __launch_bounds__(128) k_pf_gdn_prep(const PfGdnArgs p) {
     tlm_pdl_trigger();
 }
 
-// Grid (Hv, S / 32); 128 threads: thread = value row slice * 32 + tid / 4, quarter tid % 4 of the row's S numbers.
+// Grid (Hv, S / 32); 128 threads: 32 value rows a block; a thread holds 8 of the S numbers of 4 rows, so q and k are read from shared memory once for
+// four rows (a thread a row slice read them 32 times over: that traffic was the kernel's time, 27 ms of 2,000 tokens on the 5090, Dec 23). The
+// 16 slices' sums are added by halving: each step sends half of what is left, and thread qd ends with the sums of tokens qd and qd + 16.
 __global__ void __launch_bounds__(128) k_pf_gdn_scan(const PfGdnArgs p) {
-    constexpr int S = kGdnS, C = kPfGdnC, QP = 36, PITCH = 4 * QP;
-    static_assert(3 * 32 * (C + 1) <= C * PITCH, "R, M0 q and U fit in q's space");
+    constexpr int S = kGdnS, C = kPfGdnC, QP = 34, PITCH = 4 * QP, RB = 32, TR = 16, NN = S / TR, NR = 4;
+    static_assert(C == 32 && S % TR == 0 && 3 * RB * (C + 1) <= C * PITCH, "R, M0 q and U fit in q's space");
     TLM_SHARED float qn[C * PITCH], kn[C * PITCH];
-    TLM_SHARED float tb[C][C], qk[C][C], gam[C], gend[C];
+    TLM_SHARED float tb[C][C + 1], qk[C][C + 1], gam[C], gend[C];
     tlm_pdl_wait();
-    const int iv = (int) blockIdx.x, tid = (int) threadIdx.x, jj = tid >> 2, qd = tid & 3;
-    const int j = (int) blockIdx.y * 32 + jj, kh = pf_gdn_kh(p, iv);
+    const int iv = (int) blockIdx.x, tid = (int) threadIdx.x, jj = tid / TR * NR, qd = tid % TR, at = qd * NN / 32 * QP + qd * NN % 32;
+    const int j = (int) blockIdx.y * RB + jj, kh = pf_gdn_kh(p, iv);
     const int nch = (p.N + C - 1) / C;
-    float * M = p.state + (size_t) iv * S * S + (size_t) j * S + qd * 32;
-    float m[32];
+    float * M = p.state + (size_t) iv * S * S + (size_t) j * S + qd * NN;
+    float m[NR][NN];
 #pragma unroll
-    for (int i = 0; i < 32; ++i) m[i] = M[i];
+    for (int r = 0; r < NR; ++r)
+#pragma unroll
+        for (int i = 0; i < NN; ++i) m[r][i] = M[r * S + i];
     const float qs = k_rsqrt((float) S);
+    float * Rs = qn, * Qs = qn + RB * (C + 1), * Us = qn + 2 * RB * (C + 1);
     for (int ch = 0; ch < nch; ++ch) {
         const int c0 = ch * C, nv = p.N - c0 < C ? p.N - c0 : C;
         __syncthreads();
         pf_gdn_qk(p, kh, c0, nv, qn, kn, PITCH, QP);
         const float * ctl = p.ctl + ((size_t) iv * nch + ch) * kPfGdnCtl;
-        for (int i = tid; i < C * C; i += 128) { tb[i / C][i % C] = ctl[i]; qk[i / C][i % C] = ctl[C * C + i]; }
+        for (int i = tid; i < C * C; i += (int) blockDim.x) { tb[i / C][i % C] = ctl[i]; qk[i / C][i % C] = ctl[C * C + i]; }
         if (tid < C) { gam[tid] = ctl[2 * C * C + tid]; gend[tid] = ctl[2 * C * C + C + tid]; }
+        const float * vr = p.cv + (size_t) c0 * p.cv_stride + (size_t) 2 * p.Hk * S + (size_t) iv * S + j;
+        float v[2][NR];                             // this thread's two tokens' value rows
+#pragma unroll
+        for (int h = 0; h < 2; ++h)
+#pragma unroll
+            for (int r = 0; r < NR; ++r) { const int t = qd + 16 * h; v[h][r] = t < nv ? vr[(size_t) t * p.cv_stride + r] : 0.0f; }
         __syncthreads();
-        const float * vrow = p.cv + (size_t) c0 * p.cv_stride + (size_t) 2 * p.Hk * S + (size_t) iv * S + j;
-        float km[C], qm[C];                         // R_s = v_s - e^{L_s} M0 k_s and M0 q_s for row j (all 4 threads)
+        float a[2][NR], b[2][NR];                   // M0 k and M0 q of the thread's tokens
 #pragma unroll
-        for (int s = 0; s < C; ++s) {
-            const float * kr = kn + s * PITCH + qd * QP, * qr = qn + s * PITCH + qd * QP;
-            float a = 0.0f, b = 0.0f;
+        for (int h = 0; h < 2; ++h) {
+            float za[NR][16], zb[NR][16];
 #pragma unroll
-            for (int i = 0; i < 32; ++i) { a = tlm_fma(m[i], kr[i], a); b = tlm_fma(m[i], qr[i], b); }
-            a += tlm_shfl_xor(a, 1, 4); a += tlm_shfl_xor(a, 2, 4);
-            b += tlm_shfl_xor(b, 1, 4); b += tlm_shfl_xor(b, 2, 4);
-            km[s] = s < nv ? vrow[(size_t) s * p.cv_stride] - gam[s] * a : 0.0f;
-            qm[s] = b;
+            for (int t = 0; t < 16; ++t) {
+                const float * kr = kn + (t + 16 * h) * PITCH + at, * qr = qn + (t + 16 * h) * PITCH + at;
+#pragma unroll
+                for (int r = 0; r < NR; ++r) za[r][t] = zb[r][t] = 0.0f;
+#pragma unroll
+                for (int i = 0; i < NN; ++i) {
+                    const float kv = kr[i], qv = qr[i];
+#pragma unroll
+                    for (int r = 0; r < NR; ++r) { za[r][t] = tlm_fma(m[r][i], kv, za[r][t]); zb[r][t] = tlm_fma(m[r][i], qv, zb[r][t]); }
+                }
+            }
+#pragma unroll
+            for (int r = 0; r < NR; ++r) {
+#pragma unroll
+                for (int o = 8; o > 0; o >>= 1) {
+                    const bool hi = (qd & o) != 0;
+#pragma unroll
+                    for (int i = 0; i < o; ++i) {
+                        const float ka = hi ? za[r][i + o] : za[r][i], sa = hi ? za[r][i] : za[r][i + o];
+                        const float kb = hi ? zb[r][i + o] : zb[r][i], sb = hi ? zb[r][i] : zb[r][i + o];
+                        za[r][i] = ka + tlm_shfl_xor(sa, o, TR);
+                        zb[r][i] = kb + tlm_shfl_xor(sb, o, TR);
+                    }
+                }
+                a[h][r] = za[r][0]; b[h][r] = zb[r][0];
+            }
         }
         __syncthreads();                            // (q is dead: its space holds R, M0 q and U from here)
-        float * Rs = qn, * Qs = qn + 32 * (C + 1), * Us = qn + 64 * (C + 1);
-        if (qd == 0)
 #pragma unroll
-            for (int s = 0; s < C; ++s) { Rs[jj * (C + 1) + s] = km[s]; Qs[jj * (C + 1) + s] = qm[s]; }
-        __syncthreads();
-        for (int t = 8 * qd; t < 8 * qd + 8; ++t) { // U = T diag(beta) R (rows past nv of tb are 0)
-            float v = 0.0f;
-            for (int s = 0; s <= t; ++s) v = tlm_fma(tb[t][s], Rs[jj * (C + 1) + s], v);
-            Us[jj * (C + 1) + t] = v;
+        for (int h = 0; h < 2; ++h) {
+            const int t = qd + 16 * h;
+#pragma unroll
+            for (int r = 0; r < NR; ++r) {
+                Rs[(jj + r) * (C + 1) + t] = t < nv ? v[h][r] - gam[t] * a[h][r] : 0.0f;
+                Qs[(jj + r) * (C + 1) + t] = b[h][r];
+            }
         }
         __syncthreads();
-        for (int t = 8 * qd; t < 8 * qd + 8 && t < nv; ++t) {
-            float v = gam[t] * Qs[jj * (C + 1) + t];
-            for (int s = 0; s <= t; ++s) v = tlm_fma(qk[t][s], Us[jj * (C + 1) + s], v);
-            p.o[(size_t) (c0 + t) * p.o_stride + (size_t) iv * S + j] = v * qs;
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {               // U = T diag(beta) R (rows past nv of tb are 0)
+            const int t = qd + 16 * h;
+            float u[NR] = {0.0f, 0.0f, 0.0f, 0.0f};
+            for (int s = 0; s <= t; ++s) {
+                const float w = tb[t][s];
+#pragma unroll
+                for (int r = 0; r < NR; ++r) u[r] = tlm_fma(w, Rs[(jj + r) * (C + 1) + s], u[r]);
+            }
+#pragma unroll
+            for (int r = 0; r < NR; ++r) Us[(jj + r) * (C + 1) + t] = u[r];
+        }
+        __syncthreads();
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+            const int t = qd + 16 * h;
+            if (t >= nv) continue;
+            float u[NR];
+#pragma unroll
+            for (int r = 0; r < NR; ++r) u[r] = gam[t] * Qs[(jj + r) * (C + 1) + t];
+            for (int s = 0; s <= t; ++s) {
+                const float w = qk[t][s];
+#pragma unroll
+                for (int r = 0; r < NR; ++r) u[r] = tlm_fma(w, Us[(jj + r) * (C + 1) + s], u[r]);
+            }
+#pragma unroll
+            for (int r = 0; r < NR; ++r) p.o[(size_t) (c0 + t) * p.o_stride + (size_t) iv * S + j + r] = u[r] * qs;
         }
         const float gC = gam[nv - 1];
 #pragma unroll
-        for (int i = 0; i < 32; ++i) m[i] *= gC;
-        for (int s = 0; s < nv; ++s) {
-            const float w = gend[s] * Us[jj * (C + 1) + s];
-            const float * kr = kn + s * PITCH + qd * QP;
+        for (int r = 0; r < NR; ++r)
 #pragma unroll
-            for (int i = 0; i < 32; ++i) m[i] = tlm_fma(w, kr[i], m[i]);
+            for (int i = 0; i < NN; ++i) m[r][i] *= gC;
+        for (int s = 0; s < nv; ++s) {
+            const float * kr = kn + s * PITCH + at;
+            const float ge = gend[s];
+            float w[NR];
+#pragma unroll
+            for (int r = 0; r < NR; ++r) w[r] = ge * Us[(jj + r) * (C + 1) + s];
+#pragma unroll
+            for (int i = 0; i < NN; ++i) {
+                const float kv = kr[i];
+#pragma unroll
+                for (int r = 0; r < NR; ++r) m[r][i] = tlm_fma(w[r], kv, m[r][i]);
+            }
         }
     }
     if (p.write_state)
 #pragma unroll
-        for (int i = 0; i < 32; ++i) M[i] = m[i];
+        for (int r = 0; r < NR; ++r)
+#pragma unroll
+            for (int i = 0; i < NN; ++i) M[r * S + i] = m[r][i];
     tlm_pdl_trigger();
 }
 

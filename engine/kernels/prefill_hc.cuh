@@ -1,0 +1,158 @@
+// tierlm engine, kernel library: the stream mixers and the experts' router for a whole prompt piece (N columns at once; hc.cuh and router.cuh
+// take 16). The products between them are gemm.cuh's:
+//
+//   k_pf_hc_norm    xn = X / sqrt(mean(X^2) + eps) * w a copy, as 8-bit blocks (k_hc_norm's maths)
+//   (product)       d [c][rank + HC] = down / inject . xn
+//   k_pf_hc_z       z = silu(s d) as 8-bit blocks; injf[c][k] = 2 sigmoid(s d[rank + k])
+//   (product)       g [c][HC E] = up . z
+//   k_pf_hc_gate    h[c][e] = s sum_k sigmoid(g[c][k E + e]) xn[c][k E + e], as floats and 8-bit blocks
+//   k_pf_pick       a token's experts from its router products (router.cuh's pick), 8 tokens a block
+//
+// Our own code; that a prompt's mixers have to run over all its columns is what reading Basalt's (MIT) showed (rebuild/plan/BASALT_METHODS.md, 8).
+#pragma once
+#include "gemm.cuh"
+#include "hc.cuh"
+#include "router.cuh"
+
+namespace tlm {
+
+struct PfHcArgs {
+    float * X; const float * w;             // [c][HC][E]; [HC * E]
+    float * rn; A8g * xq;                   // [c][HC] the norms' factors, [c][HC * E / 32]
+    const float * add, * add_inj;           // [c][E], [c][HC]: a block output still to be added to X (null: none)
+    const float * d; int d_stride;          // [c][rank + HC], d_parts of them part_stride apart (0 or 1: one), added up in order
+    int d_parts; int64_t part_stride;
+    A8g * zq;                               // [c][rank / 32]
+    const float * g;                        // [c][HC * E]
+    float * h; A8g * hq; float * injf;      // [c][E], [c][E / 32], [c][HC] (or null)
+    int E, HC, rank;
+    float s, eps;
+};
+// Grid N; 1024 threads: a token's HC copies in one block, every number read once and held in registers (up to 16 a thread). With add: the block
+// output before it, X[c][k] += add[c] add_inj[c][k] (k_pf_inject's sum), is taken in on the way, so the streams are read once, not twice.
+// The norm's factor a copy goes to rn; k_pf_hc_gate makes the same normed numbers from X again instead of reading a second copy of them.
+constexpr int kPfHcPer = 16;
+__global__ void __launch_bounds__(1024) k_pf_hc_norm(const PfHcArgs p) {
+    TLM_SHARED float scratch[32][kHcMax];
+    TLM_SHARED float r[kHcMax], inj[kHcMax];
+    tlm_pdl_wait();
+    const int c = (int) blockIdx.x, T = (int) blockDim.x, tid = (int) threadIdx.x, lane = tlm_lane(), KH = p.HC * p.E;
+    float * X = p.X + (size_t) c * KH;
+    float x[kPfHcPer], ss[kHcMax];
+#pragma unroll
+    for (int k = 0; k < kHcMax; ++k) ss[k] = 0.0f;
+    if (p.add) {
+        if (tid < p.HC) inj[tid] = p.add_inj[(size_t) c * p.HC + tid];
+        __syncthreads();
+    }
+#pragma unroll
+    for (int j = 0; j < kPfHcPer; ++j) { const int i = j * T + tid; x[j] = i < KH ? X[i] : 0.0f; }
+    if (p.add)
+#pragma unroll
+        for (int j = 0; j < kPfHcPer; ++j) {
+            const int i = j * T + tid;
+            if (i < KH) { x[j] += p.add[(size_t) c * p.E + i % p.E] * inj[i / p.E]; X[i] = x[j]; }
+        }
+#pragma unroll
+    for (int j = 0; j < kPfHcPer; ++j) {                            // (E a multiple of 32: a warp's 32 numbers are one copy's)
+        const int i = j * T + tid, k = i < KH ? i / p.E : 0;
+        const float q = x[j] * x[j];
+#pragma unroll
+        for (int m = 0; m < kHcMax; ++m) if (m == k) ss[m] += q;
+    }
+#pragma unroll
+    for (int m = 0; m < kHcMax; ++m) { const float v = tlm_warp_sum(ss[m]); if (lane == 0) scratch[tid / TLM_WS][m] = v; }
+    __syncthreads();
+    if (tid < TLM_WS) {
+#pragma unroll
+        for (int m = 0; m < kHcMax; ++m) {
+            const float v = tlm_warp_sum(lane < T / TLM_WS ? scratch[lane][m] : 0.0f);
+            if (lane == 0 && m < p.HC) { r[m] = k_rsqrt(v / (float) p.E + p.eps); p.rn[(size_t) c * p.HC + m] = r[m]; }
+        }
+    }
+    __syncthreads();
+#pragma unroll
+    for (int j = 0; j < kPfHcPer; ++j) {
+        const int i = j * T + tid;
+        if (i < KH) a8_put(p.xq + ((size_t) c * KH + i) / 32, x[j] * r[i / p.E] * p.w[i]);
+    }
+    tlm_pdl_trigger();
+}
+// Grid N; 256 threads (rank up to 256 a pass)
+__global__ void __launch_bounds__(256) k_pf_hc_z(const PfHcArgs p) {
+    tlm_pdl_wait();
+    const int c = (int) blockIdx.x;
+    const float * d = p.d + (size_t) c * p.d_stride;
+    auto sum = [&](int i) { float v = d[i]; for (int q = 1; q < p.d_parts; ++q) v += d[q * p.part_stride + i]; return v; };
+    for (int i = (int) threadIdx.x; i < p.rank; i += (int) blockDim.x) a8_put(p.zq + ((size_t) c * p.rank + i) / 32, k_silu(sum(i) * p.s));
+    if (p.injf && (int) threadIdx.x < p.HC) p.injf[(size_t) c * p.HC + threadIdx.x] = 2.0f * k_sigm(sum(p.rank + (int) threadIdx.x) * p.s);
+    tlm_pdl_trigger();
+}
+// Grid (ceil(E / 256), N); 256 threads
+__global__ void __launch_bounds__(256) k_pf_hc_gate(const PfHcArgs p) {
+    tlm_pdl_wait();
+    const int c = (int) blockIdx.y, e = (int) (blockIdx.x * 256 + threadIdx.x);
+    if (e < p.E) {
+        float v = 0.0f;
+        for (int k = 0; k < p.HC; ++k) {
+            const size_t i = ((size_t) c * p.HC + k) * p.E + e;
+            v = tlm_fma(k_sigm(p.g[i]), p.X[i] * p.rn[(size_t) c * p.HC + k] * p.w[(size_t) k * p.E + e], v);
+        }
+        v *= p.s;
+        p.h[(size_t) c * p.E + e] = v;
+        a8_put(p.hq + ((size_t) c * p.E + e) / 32, v);
+    }
+    tlm_pdl_trigger();
+}
+// The router's products for all columns, float weights against the float input as decode has them, in kPfRtK numbers of K a block: out [piece][c][ne].
+// Grid (ceil(N / 32), ceil(ne / 64), K / kPfRtK); 256 threads, 8 outputs each
+constexpr int kPfRtK = 64;
+template <int T>
+__global__ void __launch_bounds__(256) k_pf_router(const uint8_t * w, int64_t row_bytes, const float * h, int K, int ne, int N, float * out) {
+    TLM_SHARED float ws[64][kPfRtK + 1], xs[32][kPfRtK + 1];
+    tlm_pdl_wait();
+    const int tid = (int) threadIdx.x, c0 = (int) blockIdx.x * 32, r0 = (int) blockIdx.y * 64, k0 = (int) blockIdx.z * kPfRtK;
+    for (int i = tid; i < 64 * kPfRtK; i += 256) { const int r = i / kPfRtK, k = i % kPfRtK; ws[r][k] = r0 + r < ne ? wf<T>(w + (int64_t) (r0 + r) * row_bytes, k0 + k) : 0.0f; }
+    for (int i = tid; i < 32 * kPfRtK; i += 256) { const int c = i / kPfRtK, k = i % kPfRtK; xs[c][k] = c0 + c < N ? h[(size_t) (c0 + c) * K + k0 + k] : 0.0f; }
+    __syncthreads();
+    const int rr = tid % 32, cc = tid / 32;                         // rows rr, rr + 32; columns cc + 8 j
+    float acc[2][4];
+#pragma unroll
+    for (int i = 0; i < 2; ++i)
+#pragma unroll
+        for (int j = 0; j < 4; ++j) acc[i][j] = 0.0f;
+#pragma unroll 4
+    for (int k = 0; k < kPfRtK; ++k) {
+        const float a = ws[rr][k], b = ws[rr + 32][k];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) { const float x = xs[cc + 8 * j][k]; acc[0][j] = tlm_fma(a, x, acc[0][j]); acc[1][j] = tlm_fma(b, x, acc[1][j]); }
+    }
+#pragma unroll
+    for (int i = 0; i < 2; ++i)
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const int r = r0 + rr + 32 * i, c = c0 + cc + 8 * j;
+            if (r < ne && c < N) out[((size_t) blockIdx.z * N + c) * ne + r] = acc[i][j];
+        }
+    tlm_pdl_trigger();
+}
+// logits [c * stride + e] = the pieces' sums. Grid (ceil(ne / 256), N); 256 threads
+__global__ void __launch_bounds__(256) k_pf_router_sum(const float * out, int pieces, int ne, int N, float * logits, int stride) {
+    tlm_pdl_wait();
+    const int e = (int) (blockIdx.x * 256 + threadIdx.x), c = (int) blockIdx.y;
+    if (e < ne) {
+        float s = 0.0f;
+        for (int q = 0; q < pieces; ++q) s += out[((size_t) q * N + c) * ne + e];
+        logits[(size_t) c * stride + e] = s;
+    }
+    tlm_pdl_trigger();
+}
+// Grid ceil(N / 8); 256 threads, a warp a token. p.logits [N][ne + 1]
+__global__ void __launch_bounds__(256) k_pf_pick(const RouterArgs p, int N) {
+    tlm_pdl_wait();
+    const int c = (int) (blockIdx.x * 8 + threadIdx.x / TLM_WS);
+    if (c < N) router_pick(p, c);
+    tlm_pdl_trigger();
+}
+
+} // namespace tlm

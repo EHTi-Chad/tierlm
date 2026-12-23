@@ -317,6 +317,7 @@ int q4x_dfl_guess(void* p, int32_t anchor, int pos, const float* u, int32_t* tok
 int q4x_dfl_last(void* p, float* unary, float* proj) { return ((Q4xBox*)p)->e->dfl_last(unary, proj); }
 int q4x_dfl_take(void* p, int n, int pos0) { return ((Q4xBox*)p)->e->dfl_take_taps(n, pos0); }
 int q4x_prefill(void* p, int n, int pos0, const float* e, const float* pl, int nl, float* lg, float* idx, float* hid, float* taps) {
+    ((Q4xBox*)p)->e->prefill_ids = e ? nullptr : q4x_ids;
     return ((Q4xBox*)p)->e->prefill(n, pos0, e, pl, nl, lg, idx, hid, taps);
 }
 int q4x_prefill_max(void* p) { return ((Q4xBox*)p)->e->prefill_max(); }
@@ -1453,10 +1454,10 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         qsa_upload_blocks();
         tlm_bk_ok_ = true;
     }
-    // embedding rows as floats on the host, unless the engine reads them on the card from the ids (prompts read at once
-    // still take host rows)
+    // embedding rows as floats on the host, unless the engine reads them on the card from the ids
 #if defined(TIERLM_Q4X_ENGINE)
-    const bool embd_card = q4x_tok_on_card && n <= 16;
+    bool embd_card = q4x_tok_on_card;
+    if (n > 16) for (int c = 0; c < n; ++c) embd_card = embd_card && !is_image_id(ids[c]);   // (a prompt with a picture's words: host rows)
     q4x_ids = ids;
 #else
     const bool embd_card = false;
@@ -1468,7 +1469,10 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
 #if defined(TIERLM_Q4X_ENGINE)
     if (pic) q4x_ids = pid.data();
 #endif
-    std::vector<float> embd(embd_card && !pic ? 0 : (size_t)n * E), ple;
+    // (the large buffers are kept between prompts: 26 MB of fresh pages a 2,000-token prompt cost milliseconds; one engine a process)
+    static std::vector<float> ple, idx;                           // (not thread_local: the n-gram rows are read by helper threads)
+    ple.clear();
+    std::vector<float> embd(embd_card && !pic ? 0 : (size_t)n * E);
     const size_t rb = tok_embd_->nb[1];
     std::vector<uint8_t> raw(rb);
     const auto* tt = ggml_get_type_traits(tok_embd_->type);
@@ -1495,27 +1499,35 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         std::vector<int32_t> h(all.begin(), all.begin() + (pos - before));
         h.insert(h.end(), ids - before, ids + n);
         for (int32_t& v : h) if (is_image_id(v)) v = hp.ple_image_tok >= 0 ? hp.ple_image_tok : hp.ngram.eos;   // (as step_done keeps them)
-        ple.assign((size_t)n * NH * D, 0.0f);
+        ple.resize((size_t)n * NH * D);
         std::vector<int32_t> rows((size_t)n * NH);
         for (int c = 0; c < n; ++c) hp.ngram.rows(h.data(), (int64_t)(pos + c), rows.data() + (size_t)c * NH);
         engine_ngram_ahead(rows);
         const size_t pb = ple_embd_->nb[1];
-        std::vector<uint8_t> pr(pb);
         const auto* pt = ggml_get_type_traits(ple_embd_->type);
-        for (int c = 0; c < n; ++c) {
+        if (ple_embd_->type != GGML_TYPE_F32 && !(pt && pt->to_float)) throw std::runtime_error("the n-gram table's type can't be read");
+        auto read_rows = [&](int from, int to) {
+        std::vector<uint8_t> pr(pb);
+        for (int c = from; c < to; ++c) {
             for (int k = 0; k < NH; ++k) {
                 ggml_backend_tensor_get(ple_embd_, pr.data(), (size_t)rows[(size_t)c * NH + k] * pb, pb);
                 float* o = ple.data() + ((size_t)c * NH + k) * D;
                 if (ple_embd_->type == GGML_TYPE_F32) std::memcpy(o, pr.data(), (size_t)D * 4);
-                else if (pt && pt->to_float) pt->to_float(pr.data(), o, D);
-                else throw std::runtime_error("the n-gram table's type can't be read");
+                else pt->to_float(pr.data(), o, D);
                 if (ple_embd_scale_ != 1.0f) for (int j = 0; j < D; ++j) o[j] *= ple_embd_scale_;
             }
         }
+        };
+        // (a long prompt's rows by several threads: they are plain reads of host memory)
+        const int nth = n >= 256 && ple_embd_->buffer && ggml_backend_buffer_is_host(ple_embd_->buffer) ? std::clamp((int)std::thread::hardware_concurrency() / 2, 1, 8) : 1;
+        std::vector<std::thread> more;
+        for (int t = 1; t < nth; ++t) more.emplace_back(read_rows, (int)((int64_t)n * t / nth), (int)((int64_t)n * (t + 1) / nth));
+        read_rows(0, (int)((int64_t)n / nth));
+        for (auto& t : more) t.join();
     }
     if (g4_ple_tok_) { ple.resize((size_t)n * (size_t)g4_ple_tok_->ne[0]); engine_g4_rows(ids, n, ple.data()); }
     const int nq = std::max(1, (int)qsa_.size() * hp.qsa_dim);
-    std::vector<float> idx((size_t)n * nq);
+    idx.resize((size_t)n * nq);
     // the logits land where they're read: a window whose every row is wanted (a check) straight into res.logits; else a
     // buffer kept between windows and the wanted last rows copied (no fresh n x vocab buffer zeroed and copied twice)
     const int nl_w = std::max(1, n_logits);
@@ -1553,7 +1565,10 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
             k = n - c0 <= pm ? n - c0 : n - c0 - pm <= 16 ? (n - c0) / 2 : pm;   // (q4x.h prefill_piece)
             const bool last = c0 + k == n;
             const size_t pw = hp.any_ple() ? ple.size() / (size_t)n : 0;
-            if (tlm_prefill_(tlm_, k, pos + c0, embd.data() + (size_t)c0 * E, hp.any_ple() ? ple.data() + (size_t)c0 * pw : nullptr, last ? nl : 1, lg,
+#if defined(TIERLM_Q4X_ENGINE)
+            q4x_ids = ids + c0;
+#endif
+            if (tlm_prefill_(tlm_, k, pos + c0, embd.empty() ? nullptr : embd.data() + (size_t)c0 * E, hp.any_ple() ? ple.data() + (size_t)c0 * pw : nullptr, last ? nl : 1, lg,
                              idx.data() + (size_t)c0 * nq_, want_hidden && !dfl_ ? res.hidden.data() + (size_t)c0 * hw : nullptr,
                              want_hidden && tw > 0 ? res.taps.data() + (size_t)c0 * tw : nullptr) != 0) {
                 const std::string why = tlm_err_(tlm_);
