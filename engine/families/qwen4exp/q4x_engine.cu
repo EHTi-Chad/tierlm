@@ -267,6 +267,7 @@ public:
     std::vector<Ramx> ramx;
     std::vector<int> ramx_of;           // layer (n_layer + 1 with the MTP block) -> index in ramx or -1
     int * r_selv = nullptr, * r_where = nullptr;   // shared scratch [16][topk]
+    int * r_sel0 = nullptr; float * r_one = nullptr;        // (a dense model's feed-forward parts in RAM: expert 0, weight 1)
     float * r_ydummy = nullptr;         // experts.cuh's own combine goes here for split layers (nobody reads it)
     long long r_timeout = 0;
     struct RamGuard {                   // the worker armed around one step's work
@@ -938,6 +939,25 @@ public:
         pmark(P_MIXF);
         if (!mixer(L.mix_ffn, true, W, "feed-forward mixer")) return false;
         if (m.plain && !L.router.data) {                // a dense model: gate and up, SwiGLU, down
+            const int fxi = li < (int) ramx_of.size() ? ramx_of[(size_t) li] : -1;
+            if (fxi >= 0) {                             // in RAM: the CPU worker's, posted and waited for as a split layer's only pick
+                const Ramx & rx = ramx[(size_t) fxi];
+                MbxPostArgs pa; MbxCombArgs ca;
+                std::memset(&pa, 0, sizeof pa); std::memset(&ca, 0, sizeof ca);
+                pa.sel = r_sel0; pa.wsel = r_one; pa.topk = 1; pa.nmax = W; pa.n_expert = 1; pa.slot_of = rx.slot_of;
+                pa.x = h; pa.x_stride = E; pa.x_dim = E; pa.sel_v = r_selv; pa.where = r_where; pa.st = rx.st; pa.n_dev = &cur->n;
+                mbx_bind_arrays(*(const Mailbox *) rx.host, rx.dev, &pa, &ca);
+                pmark(P_EXPERTS);
+                go("k_mbx_post", k_mbx_post<256>, dim3((unsigned) mbx_post_blocks(W, E)), dim3(256), 0, pa);
+                ca.where = r_where; ca.st = pa.st; ca.timeout = r_timeout; ca.wsel = r_one; ca.yd = yd; ca.E = E; ca.topk = 1; ca.nmax = W; ca.n_dev = &cur->n;
+                float * fy = tr ? trace_ptr(tr, tp) : nullptr;
+                ++tp;
+                if (fy) { ca.y = fy; ca.y_stride = E; }
+                else { ca.X = X; ca.X_stride = (int64_t) HC * E; ca.inj = injf; ca.inj_stride = HC; ca.HC = HC; }
+                go("k_mbx_combine", k_mbx_combine<128>, dim3((unsigned) (E / 32)), dim3(128), 0, ca);
+                if (fy) go("k_add_inject", k_add_inject, dim3((E + 255) / 256, W), dim3(256), 0, X, fy, (const float *) nullptr, (const float *) injf, E, HC, (const Step *) cur);
+                return err.empty();
+            }
             pmark(P_SHARED);
             if (!products({{L.gate_s, wseg(L.gate_s, WE_STORE, shg, F2)}, {L.up_s, wseg(L.up_s, WE_STORE, shu, F2)}}, hq, E / 32, E, W, "feed-forward", 1, nullptr, h, E)) return false;
             go("k_swiglu_quant", k_swiglu_quant, dim3((unsigned) std::max(8, std::min(2 * sms, W * F2 / 128))), dim3(128), 0, (const float *) shg, (const float *) shu, F2,
@@ -2496,7 +2516,8 @@ public:
     // The split layers' mailboxes (mapped), slot_of copies and kernel state, and the shared scratch
     bool ram_build() {
         ramx_of.assign((size_t) m.n_layer + 1, -1);
-        const int NU = m.n_expert_used, XW = m.nc ? m.latent : E;   // (the experts' own width)
+        const bool dense = m.plain && m.n_expert == 0;           // (a dense model's feed-forward part: one expert, always picked)
+        const int NU = dense ? 1 : m.n_expert_used, NE = dense ? 1 : m.n_expert, XW = m.nc ? m.latent : E;   // (the experts' own width)
         for (int li = 0; li < m.n_layer; ++li) {
             Layer & L = m.layers[(size_t) li];
             if (!L.slot_of) continue;
@@ -2509,10 +2530,10 @@ public:
             Mailbox * mb = (Mailbox *) rx.host;
             mb->n_used = NU; mb->x_dim = XW; mb->out_dim = XW; mb->max_tok = WMAX;
             void * so = nullptr, * st = nullptr;
-            if (!r_alloc(&so, (size_t) m.n_expert * 4) || !r_alloc(&st, MBX_ST_INTS * 4)) return fail("not enough VRAM for the RAM experts' state");
+            if (!r_alloc(&so, (size_t) NE * 4) || !r_alloc(&st, MBX_ST_INTS * 4)) return fail("not enough VRAM for the RAM experts' state");
             rx.slot_of = (int32_t *) so; rx.st = (int *) st;
-            r_copy(rx.slot_of, L.slot_of, (size_t) m.n_expert * 4, H2D, stream);
-            rx.cap = (int) L.down.ne2;
+            r_copy(rx.slot_of, L.slot_of, (size_t) NE * 4, H2D, stream);
+            rx.cap = dense ? 0 : (int) L.down.ne2;
             const float ** const sc[4] = {&L.sc_gu, &L.sc_gate, &L.sc_up, &L.sc_down};
             if (rx.cap < 1) L.sc_gu = L.sc_gate = L.sc_up = L.sc_down = nullptr;
             if (L.sc_gu || L.sc_gate || L.sc_up || L.sc_down) {
@@ -2535,6 +2556,14 @@ public:
         if (!r_alloc(&a, (size_t) WMAX * NU * 4) || !r_alloc(&b, (size_t) WMAX * NU * 4) || !r_alloc(&c, (size_t) WMAX * E * 4))
             return fail("not enough VRAM for the RAM experts' scratch");
         r_selv = (int *) a; r_where = (int *) b; r_ydummy = (float *) c;
+        if (dense) {                                        // (the pick's list: expert 0 with weight 1 for every token)
+            void * z = nullptr, * w1 = nullptr;
+            if (!r_alloc(&z, WMAX * 4) || !r_alloc(&w1, WMAX * 4)) return fail("not enough VRAM for the RAM experts' scratch");
+            extra_dev.push_back({z, WMAX * 4}); extra_dev.push_back({w1, WMAX * 4});
+            r_sel0 = (int *) z; r_one = (float *) w1;
+            static const std::vector<float> one(WMAX, 1.0f);
+            r_copy(r_one, one.data(), WMAX * 4, H2D, stream);
+        }
         int khz = 0;
 #if defined(TLM_HIP) && !defined(TLM_HOST_EMU)
         if (hipDeviceGetAttribute(&khz, hipDeviceAttributeWallClockRate, o.device) != hipSuccess) khz = 100000;
@@ -2828,6 +2857,7 @@ public:
                 if (L.qsa_ratio && (!ok(L.idx_q, E, "indexer q") || !ok(L.idx_k, E, "indexer k") || !L.idx_q_norm || !L.idx_k_norm || !L.kc)) return false;
             }
             if (dense) {
+                if (L.slot_of) { if (family) return bad("a feed-forward part in RAM: standalone mode only"); continue; }
                 if (!ok(L.gate_s, E, "feed-forward gate") || !ok(L.up_s, E, "feed-forward up") || !ok(L.down_s, m.n_ff_shexp, "feed-forward down")) return false;
                 if (L.gate_s.ne1 != m.n_ff_shexp || L.up_s.ne1 != m.n_ff_shexp || L.down_s.ne1 != E) return bad("a feed-forward part of an unexpected width");
                 continue;

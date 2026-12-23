@@ -78,6 +78,7 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 | **Qwen3.6-35B-A3B Q4_K_M, all on the card, 64K, Dec 23** (`5090-2026-12-23-qwen35`; old engine: 177) | 279 280 280 280 | **280** | 280 |
 | The same, card limited to 15.3 GB, the rest in RAM | 175 195 183 198 | **188** | 198 |
 | **Qwen3.8-27B Q6_K, all on the card, 64K, 3 guesses** (old: about 80). No guessing: 60 | 171 158 175 149 | **163** | 117 |
+| The same, card limited to 15.3 GB, the rest in RAM, 300 tokens. No guessing: 6 | 17 17 | **17** | 13 |
 | NemoChonk, 256K, whole card and RAM, 2 guesses, "Find the fastest settings" in real use, Dec 23 | 96 | 87 with text | text 80 |
 
 - Accuracy, perplexity new against old: Qwen4 NVFP4 2.808 / 2.818, Unsloth's UD-Q4_K_XL 2.824 / 2.819, UD-IQ3_XXS 2.833 / 2.819, IQ3_S 2.866 / 2.874, UD-Q8_K_XL 2.826 / 2.832 and 2.820 with experts from the SSD (4,916 tokens); NemoChonk 3.080 / 3.080 (4,654 tokens). With experts in RAM the same to within 0.015.
@@ -91,7 +92,7 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 ## In progress
 
 - Nothing is half-written. The settings check has 38 of 41 cases to go. The guess rule's gain is promising, not proven.
-- Qwen3.8 (dense) that doesn't fit on the card: still ggml, being moved. NemoChonk's MTP block isn't finished: its own experts in RAM or on the SSD still go to ggml. His preview doesn't have it yet. His tests with thinking off, and with a larger model that isn't NVFP4, have no result.
+- Qwen3.8 (dense) spills to RAM and the SSD on the new engine; a card too small for its attention and context memory: ggml. NemoChonk's MTP block isn't finished: its own experts in RAM or on the SSD still go to ggml. His preview doesn't have it yet. His tests with thinking off, and with a larger model that isn't NVFP4, have no result.
 - He gave the card on Dec 23 for testing the MTP block. Ask before using it for anything else.
 
 ## Next, in this order
@@ -102,13 +103,11 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 3. Flash-Next: a chat reply, speed, then faster than the old engine's saved numbers.
 4. With Chad's OK: put preview 2, or a newer one with Qwen4's SSD spill, on the GitHub pre-release page for the 5080 PC.
 5. **His test on the 5080:** NemoChonk UD-Q8_K_XL in `C:\tierlm\models\unsloth\NemoChonk-Nano-95B-A7B-Preview-GGUF`, 64K, 16-bit, guessing
-   off, "Keep the busiest experts in VRAM" and "Let the VRAM experts follow the conversation" on. Wanted back: each reply's tok/s and
-   the lines with `engine:`, `RAM pool:` and `error`. Preview 1 is in `C:\terilm-913-preview` there (his spelling).
+   off, "Keep the busiest experts in VRAM" and "Let the VRAM experts follow the conversation" on. Wanted back: each reply's tok/s and the lines with `engine:`, `RAM pool:` and `error`. Preview 1 is in `C:\terilm-913-preview` there (his spelling).
 
 ## Tried and failed
 
-- Why his chats were slow, wrong guesses of mine, each tested: chat length, 3D pages on the same card, the chat page itself, browser and screen size, build,
-  settings, text written before, and on Dec 22 "Find the fastest settings" picking 1 guess (the guess rule ignores it). Real: pictures and steps of 22+ tokens on the old engine (fixed), mostly thinking text (1.7 to 2.1 words a check).
+- Why his chats were slow, wrong guesses of mine, each tested: chat length, 3D pages on the same card, the chat page itself, browser and screen size, build, settings, text written before, and on Dec 22 "Find the fastest settings" picking 1 guess (the guess rule ignores it). Real: pictures and steps of 22+ tokens on the old engine (fixed), mostly thinking text (1.7 to 2.1 words a check).
 - Flash-Next's worse stretches: not the 8-bit inputs, one expert or a bad write to the DeltaNet memory; mostly one odd text.
 
 ## Not tested

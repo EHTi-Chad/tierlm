@@ -24,7 +24,7 @@ def start(exe,**env):
         except Exception: time.sleep(.3)
     raise SystemExit('no server')
 def load(**kw):
-    b=dict(model=M,device='CUDA0',ctx=65536,kv_type='f16',batch=1024,flash_attn=True,speculative=False,dflash=False,draft_max=0,lookup=0,split_mode='auto',hot_experts=True,live_experts=True,lend_vram=True,mailbox=True,bf16_q8=True,engine=True,engine_v2=True,engine_v2_drafter=True,threads=16,thinking=False,temperature=1,top_k=0,top_p=1,min_p=.005,repeat_penalty=1)
+    b=dict(model=M,device='CUDA0',ctx=131072,kv_type='f16',batch=1024,flash_attn=True,speculative=False,dflash=False,draft_max=0,lookup=0,split_mode='auto',hot_experts=True,live_experts=True,lend_vram=True,mailbox=True,bf16_q8=True,engine=True,engine_v2=True,engine_v2_drafter=True,threads=16,thinking=False,temperature=1,top_k=0,top_p=1,min_p=.005,repeat_penalty=1)
     b.update(kw); t0=time.time()
     try: r=post('/api/load',b).read().decode()
     except urllib.error.HTTPError as e: r='HTTP %d '%e.code+e.read().decode()

@@ -118,6 +118,7 @@ bool pool_ahead(void* user, const int* experts, int n) {
 }
 struct Q4xRamx {
     std::shared_ptr<PoolJob> pool;               // (cpu.ahead's)
+    std::shared_ptr<SsdPrefetch> file;           // (cpu.ahead's, a dense model's feed-forward part)
     int layer = -1, live = -1;                   // live: its entry in Model::live_ (homes may move), or -1 (fixed)
     std::vector<int32_t> slot_of, ram_index;     // expert -> VRAM slot or -1; expert -> index in the RAM part or -1
     tlm::cpu::ExpertLayerCpu cpu;                // the RAM part (host memory)
@@ -258,7 +259,7 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len) {
     b->e.reset(e);
     q4x_tok_on_card = m.tok_embd.data != nullptr;
     for (const Q4xRamx& r : b->ramx)
-        if (b->wk->add_experts((tlm::Mailbox*)e->ram_mailbox(r.layer), r.cpu, r.ram_index.data(), m.n_expert, true) < 0) {
+        if (b->wk->add_experts((tlm::Mailbox*)e->ram_mailbox(r.layer), r.cpu, r.ram_index.data(), std::max(1, m.n_expert), true) < 0) {
             if (err && err_len) std::snprintf(err, err_len, "the CPU worker can't read layer %d's experts in RAM (their type)", r.layer);
             delete b; return nullptr;
         }
@@ -619,8 +620,30 @@ bool Model::engine_make() {
         }
         if (q35 && !y.router && hp.n_expert == 0) {  // a dense model's feed-forward part, in the shared expert's place
             if (!y.gate || !y.up || !y.down) return no("this feed-forward part");
-            l.gate_s = mat(need(y.gate, "a feed-forward part")); l.up_s = mat(need(y.up, "a feed-forward part")); l.down_s = mat(need(y.down, "a feed-forward part"));
             m.n_ff_shexp = (int)y.down->ne[0];
+            if (!emu && !on_card(y.gate) && !on_card(y.up) && !on_card(y.down)) {   // in RAM (or on the drive): the CPU worker's, as one expert
+#if defined(TIERLM_Q4X_ENGINE)
+                if (!ramx_ok) return no("feed-forward parts in RAM");
+                for (const ggml_tensor* c : {y.gate, y.up, y.down}) {
+                    const ggml_backend_buffer_t cb = c->buffer ? c->buffer : c->view_src ? c->view_src->buffer : nullptr;
+                    if (!cb || !ggml_backend_buffer_is_host(cb)) return no("feed-forward parts not in host memory in the file's layout");
+                }
+                Q4xRamx r;
+                r.layer = i;
+                r.slot_of.assign(1, -1); r.ram_index.assign(1, 0);
+                auto em = [](const ggml_tensor* t) { tlm::cpu::ExpertMat x; x.base = (const uint8_t*)t->data; x.type = (int)t->type; x.es = t->nb[2]; x.rs = t->nb[1]; return x; };
+                r.cpu.xw = r.cpu.d = hp.n_embd; r.cpu.ff = (int)y.down->ne[0];
+                r.cpu.gate = em(y.gate); r.cpu.up = em(y.up); r.cpu.down = em(y.down);
+                if (place_.ssd_weights > 0) {    // (some of them on the drive: their pages asked for together, before they are read)
+                    r.file = std::make_shared<SsdPrefetch>();
+                    r.file->parts[0] = y.gate; r.file->parts[1] = y.up; r.file->parts[2] = y.down; r.file->n_expert = 1; r.file->layer = i;
+                    r.cpu.ahead = read_ahead; r.cpu.ahead_user = r.file.get();
+                }
+                q4x_ramx.push_back(std::move(r));
+                continue;
+#endif
+            }
+            l.gate_s = mat(need(y.gate, "a feed-forward part")); l.up_s = mat(need(y.up, "a feed-forward part")); l.down_s = mat(need(y.down, "a feed-forward part"));
             continue;
         }
         if (!y.router || y.router_b || y.exp_probs_b || y.lat_down || y.routed_norm || y.router_scale) return no("this kind of experts");
@@ -931,7 +954,7 @@ bool Model::engine_make() {
     }
 #endif
 #if defined(TIERLM_Q4X_ENGINE)
-    q4x_want_picks = v2 && !q4x_ramx.empty() && !env_off("TIERLM_Q4X_PICKS");
+    q4x_want_picks = v2 && hp.n_expert > 0 && !q4x_ramx.empty() && !env_off("TIERLM_Q4X_PICKS");
 #endif
     tlm_ = tlm_create_(dev, &m, err, sizeof err);
 #if defined(TIERLM_Q4X_ENGINE)
@@ -1019,7 +1042,9 @@ bool Model::engine_reads_short(int n, bool image) const {
     static const int most = std::getenv("TIERLM_Q4X_SHORT") ? std::atoi(std::getenv("TIERLM_Q4X_SHORT")) : 256;
     // (a picture's words too, any number: ggml's graph chooses where they look back on the CPU. TIERLM_Q4X_PICS=0: ggml's)
     static const bool pics = !env_off("TIERLM_Q4X_PICS");
-    return tlm_v2_ && tlm_on_ && (tlm_ || !tlm_tried_) && (hp_.arch == "qwen4exp" || hp_.qwen35()) && (live_.empty() || pool_) && (image ? pics && hp_.mrope : n <= most);
+    // (a dense model with parts in RAM: every window of 16 reads them all once more, so ggml's graph takes more than two windows)
+    const int lim = hp_.n_expert == 0 && place_.mode == "experts" && place_.cpu_weights + place_.ssd_weights > ram_table_bytes() ? std::min(most, 32) : most;
+    return tlm_v2_ && tlm_on_ && (tlm_ || !tlm_tried_) && (hp_.arch == "qwen4exp" || hp_.qwen35()) && (live_.empty() || pool_) && (image ? pics && hp_.mrope : n <= lim);
 #else
     (void)n; (void)image;
     return false;

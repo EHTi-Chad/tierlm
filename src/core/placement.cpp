@@ -98,7 +98,20 @@ Plan plan_placement(const Input& in, const Io& io) {
     std::vector<Group> groups;
     // "auto": mixture-of-experts models keep attention (and DeltaNet) on the GPU with the experts in RAM, since
     // the CPU then only reads the few experts each token picks; dense models move whole layers.
-    const bool by_layer = by_layer_of(in);
+    bool by_layer = by_layer_of(in);
+    if (by_layer && in.dense_ffn && G == 1 && in.split_mode == "auto") {
+        // The new engine runs a feed-forward part in RAM on the CPU, everything else on the card: when the attention, the running
+        // memories and the context memory fit there, only feed-forward parts go to RAM (else whole layers, as ggml's graph runs them)
+        size_t core = kv_need;
+        for (const Tensor& t : T) {
+            if (t.skip || t.name == "token_embd.weight") continue;
+            const size_t dot = t.name.compare(0, 4, "blk.") == 0 ? t.name.find('.', 4) : std::string::npos;
+            const bool ffn = dot != std::string::npos && std::atoi(t.name.c_str() + 4) < in.n_layer &&
+                             (t.name.compare(dot + 1, 9, "ffn_gate.") == 0 || t.name.compare(dot + 1, 7, "ffn_up.") == 0 || t.name.compare(dot + 1, 9, "ffn_down.") == 0);
+            if (!ffn) core += t.gpu_bytes;
+        }
+        if (core <= budget) by_layer = false;
+    }
     p.by_layer = by_layer;
     auto find_group = [&](int prio, int layer) -> Group& {
         for (auto& gr : groups) if (gr.prio == prio && gr.layer == layer) return gr;
@@ -123,7 +136,8 @@ Plan plan_placement(const Input& in, const Io& io) {
                 // The draft block's experts go into VRAM before the model's: every guess and every catch-up runs
                 // them, and left in RAM each of those calls went GPU - CPU - GPU. TIERLM_MTP_VRAM=0: after the model's.
                 prio = layer == in.n_layer && in.mtp_vram_first ? 3 : 4;
-            else if (rest.compare(0, 9, "ffn_gate.") == 0 || rest.compare(0, 7, "ffn_up.") == 0 || rest.compare(0, 9, "ffn_down.") == 0) prio = 3;
+            else if (rest.compare(0, 9, "ffn_gate.") == 0 || rest.compare(0, 7, "ffn_up.") == 0 || rest.compare(0, 9, "ffn_down.") == 0)
+                prio = layer == in.n_layer && in.dense_ffn && in.mtp_vram_first ? 2 : 3;   // (a draft block's part: with the attention)
             else own = true;
         } else { prio = 0; own = true; }
         Group& gr = own ? (groups.push_back({prio, layer, {}, 0}), groups.back()) : find_group(prio, layer);
@@ -579,7 +593,7 @@ std::string write_input(const Input& in) {
     o << "vram " << in.vram_budget_mb << ' ' << in.vram_reserve_mb << '\n';
     put_u64s(o, "vram_forced", in.vram_forced);
     o << "split_mode " << in.split_mode << '\n';
-    o << "flags " << (int)in.live_wanted << ' ' << (int)in.embd_vram << ' ' << (int)in.mtp_vram_first << ' ' << (int)in.kv_ram_env << '\n';
+    o << "flags " << (int)in.live_wanted << ' ' << (int)in.embd_vram << ' ' << (int)in.mtp_vram_first << ' ' << (int)in.kv_ram_env << ' ' << (int)in.dense_ffn << '\n';
     o << "kv_split " << in.kv_split_env << ' ' << in.kv_split_opt << ' ' << (int)in.kv_split_card << ' ' << (int)in.link_set << ' ' << in.link_gbs << '\n';
     o << "ram_settings " << in.ram_budget_mb << ' ' << in.ram_keep_mb << ' ' << in.ssd << ' ' << in.ssd_layers_forced << ' '
       << (int)in.ssd_off << ' ' << in.cold_forced << ' ' << (int)in.test_ram_free_set << ' ' << in.test_ram_free_mb << '\n';
@@ -619,7 +633,7 @@ bool read_input(const std::string& text, Input& in, std::string& why) {
         else if (k == "vram") l >> in.vram_budget_mb >> in.vram_reserve_mb;
         else if (k == "vram_forced") u64s(l, in.vram_forced);
         else if (k == "split_mode") l >> in.split_mode;
-        else if (k == "flags") { l >> a >> b >> c >> d; in.live_wanted = a; in.embd_vram = b; in.mtp_vram_first = c; in.kv_ram_env = d; }
+        else if (k == "flags") { l >> a >> b >> c >> d; in.live_wanted = a; in.embd_vram = b; in.mtp_vram_first = c; in.kv_ram_env = d; int e = 0; if (l >> e) in.dense_ffn = e != 0; else l.clear(); }
         else if (k == "kv_split") { l >> in.kv_split_env >> in.kv_split_opt >> a >> b >> in.link_gbs; in.kv_split_card = a; in.link_set = b; }
         else if (k == "ram_settings") { l >> in.ram_budget_mb >> in.ram_keep_mb >> in.ssd >> in.ssd_layers_forced >> a >> in.cold_forced >> b >> in.test_ram_free_mb; in.ssd_off = a; in.test_ram_free_set = b; }
         else if (k == "model") { l >> in.n_layer >> in.n_expert >> in.n_expert_used >> in.nl_all >> in.d4_hash >> a >> b >> c >> d; in.moe = a; in.mamba = b; in.dsv4 = c; in.kv_plain = d; }

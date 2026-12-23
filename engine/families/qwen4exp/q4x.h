@@ -160,7 +160,8 @@ struct Model {
     const float * nc_head_read = nullptr, * nc_out_norm = nullptr;
     // Qwen3.5 / 3.6 / 3.8 (plain): one stream (hc 1) without mixers. A layer's mix_attn.norm and mix_ffn.norm are its two RMS norms [E],
     // out.norm the last one, and the hidden state is what comes after it. n_expert 0: dense, gate_s / up_s / down_s the feed-forward
-    // part and n_ff_shexp its width. The MTP block: the same kind of layer, then MtpBlock::head_norm.
+    // part and n_ff_shexp its width; a layer with slot_of set (one entry, -1) has that part in RAM: the CPU worker answers it as expert
+    // 0, the only pick, through ram_mailbox(layer). The MTP block: the same kind of layer, then MtpBlock::head_norm.
     bool plain = false;
     Mat tok_embd;                   // on the card: rows read by the step from token ids (family mode); else rows from the host
     float embd_scale = 1.0f;

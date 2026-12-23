@@ -36,6 +36,8 @@ settings.
   Every model and ALL settings move to the new engine, and every reference to the old one is cut, piece by piece as each moves.
 - Speed floor: 464 tok/s on average (80% of Basalt's 580) writing code, Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090, in his own
   chat-page test. No floor for AMD, other models or other cards: correct, and as fast as we can.
+- ALL models are tested at 128K context with 16-bit (f16) context memory (Chad, Dec 23): that is a model's real number, spills included.
+  No real work gets done at 32K. A model whose own limit is smaller: at that limit, and say so. The floor test stays at 256K.
 - Finish one model family before starting the next. Order so far: Qwen4 and NemoChonk, then the rest of `rebuild/MODELS.md`.
 - Every change compiles for both NVIDIA and AMD: run `scripts\check-cards.bat nvidia` and `amd` after each one.
 - Work for small cards must not slow the 5090.

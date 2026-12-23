@@ -18,7 +18,7 @@ The spill columns are ticked for NVIDIA results.
 | Qwen4-35B-A3B (`qwen4exp`) | [x] | [x] | [x] a | [x] b | [x] a | [ ] | [x] i | [x] i | loading, memory, prompts of more than 256 new tokens (but not the RAM pool's), making a picture's words, and the cases in c |
 | Qwen3.8 Flash-Next (`qwen4exp`) | [x] d | [x] d | [x] a | [x] l | [x] a | [ ] | [x] l | [ ] l | the same |
 | NemoChonk (`nemochonk`) | [x] | [x] | [x] a | [x] e | [x] a | [ ] | [x] j | [x] j | loading, memory, prompts (but not the RAM pool's), and c |
-| Qwen3.5 / 3.6 / 3.8 dense (`qwen35`) | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [ ] o | [ ] o | the whole model when it doesn't fit on the card; loading, memory, prompts of more than 256 new tokens, making a picture's words, and c |
+| Qwen3.5 / 3.6 / 3.8 dense (`qwen35`) | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [x] o | [x] o | the whole model on a card too small for its attention and context memory; loading, memory, prompts of more than 256 new tokens, making a picture's words, and c |
 | Qwen3.5 / 3.6 MoE (`qwen35moe`) | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [x] o | [x] o | loading, memory, prompts of more than 256 new tokens (but not the RAM pool's), making a picture's words, and c |
 | Qwen3-Next, Qwen3-Coder-Next (`qwen3next`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything |
 | gpt-oss 20b, 120b, HyperNova (`gpt-oss`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything |
@@ -86,7 +86,7 @@ the cards, the CPU's share of a model whose whole layers sit in RAM. A reader an
   `q5_0` and `f32` not run. Flash-Next has them all, none run.
 - **n** With the Q8_0 draft file: right against an exact calculation, 26% faster on code at 64K, `5090-2026-12-23-nemochonk-mtp`. The model's experts in RAM: yes; the
   block's own in RAM or on the SSD: falls back to ggml.
-- **o** Qwen3.6-35B-A3B Q4_K_M (all on the card; RAM; SSD, its speed not timed) and Qwen3.8-27B Q6_K with its MTP file (all on the card):
+- **o** Qwen3.6-35B-A3B Q4_K_M (all on the card; RAM; SSD, its speed not timed) and Qwen3.8-27B Q6_K with its MTP file (the same three):
   `rebuild/results/5090-2026-12-23-qwen35`. Run inside Qwen4's engine; the separate one in `engine/families/qwen35` isn't used.
 
 RX 5000 cards: ROCm 10 as installed here has no library package for them (`scripts\install-rocm.bat` starts at the RX 6000).

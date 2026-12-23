@@ -51,6 +51,7 @@ struct Input {
     bool embd_vram = false;         // TIERLM_EMBD_VRAM
     bool mtp_vram_first = true;     // not TIERLM_MTP_VRAM=0
     bool kv_ram_env = false;        // TIERLM_KV_RAM=1
+    bool dense_ffn = false;         // a dense model on the new engine (split "auto"): when it doesn't fit, only feed-forward parts leave the card
     int kv_split_env = -1;          // TIERLM_KV_SPLIT: -1 unset, 0, 1
     int kv_split_opt = -1;          // LoadOptions::kv_split
     bool kv_split_card = false;     // the first card's engine splits context memory by default

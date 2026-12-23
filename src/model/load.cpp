@@ -2086,6 +2086,8 @@ void Model::LoadState::sec_placement() {
         const bool q4 = ((hp.arch == "qwen4exp" && hp.hc) || (hp.arch == "qwen35moe" && !off("TIERLM_Q35"))) && G == 1 && opt.parallel <= 1 && (m->kv_t_ == GGML_TYPE_F16 || !off("TIERLM_Q4X_KV")) &&
                         cuda_like(ggml_backend_name(m->gpus_[0])) && !off("TIERLM_Q4X_POOL") && !off("TIERLM_Q4X_RAMX");
         pool_ok = m->tlm_on_ && m->tlm_v2_ && (hp.nemochonk || q4) && !off("TIERLM_COLD_ALL");
+        in.dense_ffn = m->tlm_on_ && m->tlm_v2_ && hp.arch == "qwen35" && G == 1 && opt.parallel <= 1 && cuda_like(ggml_backend_name(m->gpus_[0])) &&
+                       !off("TIERLM_Q35") && !off("TIERLM_FFN_RAM");   // (TIERLM_FFN_RAM=0: whole layers in RAM, as before)
         in.cold_all = pool_ok;
         in.cold_when_short = pool_ok && q4;
         if (live && want && G == 1 && cuda_like(ggml_backend_name(m->gpus_[0]))) {

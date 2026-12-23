@@ -31,9 +31,20 @@ about one core meanwhile, so these may read a little low, the RAM row most.
 
 The old engine's numbers are from README.md: other replies, other settings. Guesses kept by Qwen3.8: 71 to 84% on code, 52% on the essay.
 
+## Qwen3.8-27B that doesn't fit on the card
+
+Attention, running memories and context memory stay on the card; the feed-forward parts that don't fit stay in RAM or on the drive, and our processor code works them out
+(each like an expert that every word picks). `TIERLM_FFN_RAM=0`: whole layers in RAM, on ggml's graph, as before. Q6_K, the RTX 5090 limited to 15.3 GB:
+
+- Right: 400 tokens, 34 of 64 parts in RAM, against all on the card: mean KL 0.0006, perplexity 10.873 / 10.882. 3 guesses: the same 150 words as without. Ten parts from
+  the drive (`TIERLM_SSD_LAYERS=10`), 100 tokens: the same as from RAM, digit for digit.
+- 8K context, always the likeliest word: 7.8 tok/s without guessing (150 words), the same as the old way this morning (40 tokens); 16 with 3 guesses.
+- 64K, sampling on, through the API, one start each: 3 guesses 17.2 (python), 16.9 (human), 13.1 (essay); no guessing 5.7 and 5.6. The larger context memory pushes more parts
+  into RAM. The speed is what the RAM can deliver: every word, or every check, reads all those parts once.
+
 ## Not done, not tested
 
-- **A dense model that doesn't fit on the card** (Qwen3.8-27B on a smaller card, or at a long context): its layers in RAM send the whole model to ggml's graph.
+- A card too small for the attention and context memory: whole layers go to RAM, on ggml's graph. Speed with parts on the drive: not timed; the drive's cache may hold them.
 - The MTP block's experts off the card; Qwen3-Next; more than one connection or card: ggml.
 - Prompts of more than 256 tokens without a RAM pool are still read by ggml.
 - The chat page, pictures, long chats, other files of these models (Q3_K_S, UD-Q8_K_L, Q8_0), Qwen3.5, SSD spill's speed. AMD: compiled only.
