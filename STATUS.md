@@ -1,11 +1,11 @@
 # tierlm new engine: status
 
-**As of Dec 23, 2026, 10:30 AM (Toronto), commit `6a5923f0` on `rebuild`.** Rewritten by `/handoff`. Rules, paths and lessons: `CLAUDE.md`. Plan and
+**As of Dec 23, 2026, 10:32 AM (Toronto), commit `1310d5e6` on `rebuild`.** Rewritten by `/handoff`. Rules, paths and lessons: `CLAUDE.md`. Plan and
 process: `HANDOFF.md`. Each model's state: `rebuild/MODELS.md`.
 
 ## State
 
-- Branch `rebuild`, pushed up to `29260586`, with `third_party/ggml` at `25027816` (its branch `tierlm`, pushed). Not pushed: 5 commits (NemoChonk's MTP block, Qwen3.5 to 3.8, gpt-oss, Gemma 4's unfinished part) and this one. `build-gate-cu12.9` has all but Gemma 4; the zips and `build-preview-portable` are older.
+- Branch `rebuild`, pushed up to `29260586`, with `third_party/ggml` at `25027816` (its branch `tierlm`, pushed). Not pushed: everything after it, 8 commits with this one (NemoChonk's MTP block, Qwen3.5 to 3.8, gpt-oss, Gemma 4's unfinished part, notes). `build-gate-cu12.9` has all but Gemma 4; the zips and `build-preview-portable` are older.
 - Last build Chad tested: `71e3a34f` (Dec 22, 11:40 to 11:52 PM). His preview runs `840fc5f2`'s build since Dec 23, 10:29 AM (all of that day's work but Gemma 4). Older servers are beside it (`4c5b9ef4`, `71e3a34f`, `975991bd`, `61e0f985`, Dec 21's). Its start file has the guess rule on.
 - On GitHub: pre-release `v0.9.13-preview1`, the RTX 50 zip built from `11ef0182` (Qwen4 only). The latest release is 0.9.12.
 - **Built, not sent:** `dist\tierlm-0.9.13-preview2-windows-rtx50.zip` (630 MB, sha256 172424260bc04fc2...), Qwen4 and NemoChonk, for the 5080 PC. In it Qwen4's IQ1 to IQ3 files still run on the old engine, and Qwen4 has no SSD spill of its own. The zip is on the 5090 PC.
@@ -90,8 +90,7 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 - **Gemma 4: written, not connected, never built or run.** Its recipe and kernels (`g4_recipe.inc`, `g4_kernels.cuh`), the edits to existing files as a script (`g4_wiring.py`, its dry run passes), and the exact calculation, which gives the right answers on a chat turn. 26B has experts, E4B a big per-word table.
 - **Chad's test tonight:** his preview has the new build (restarted Dec 23, 10:29 AM, not tried with a model there yet).
 - NemoChonk's MTP block isn't finished: its own experts in RAM or on the SSD still go to ggml. Qwen3.8 on a card too small for its attention and context memory: ggml.
-- The settings check has 38 of 41 cases to go. The guess rule's gain is promising, not proven.
-- He lent the card on Dec 23 until he is back; the next session asks before using it.
+- The settings check has 38 of 41 cases to go. The guess rule's gain is promising, not proven. He lent the card on Dec 23 until he is back; the next session asks before using it.
 
 ## Next, in this order
 
@@ -122,13 +121,14 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 - The Linux half of `DirectFile` (`mapped_file_posix.cpp`): not compiled. The CPU emulator tests (`make test`) need Linux: not run here.
 - A drive read that stalls: a step waits 8 seconds, then fails. Windows' own 2-second limit on the graphics driver was never hit in our tests.
 - `rebuild/referee/nemochonk/acc.sh`: tidied from a working script, not run since. (`nc.py` was used today and works.)
-- gpt-oss, Qwen3.6 and 3.8: the chat page, pictures, long chats, other files, SSD speed; the rest in the results folder.
-- The full `gate.bat` on any Dec 22 build. His chat page with thinking off on any build after Dec 21's.
-- The thinking fix with the plain Load button (with "Find the fastest settings" it works). The crash fix on AMD, and with DFlash: compiled only.
+- gpt-oss, Qwen3.6 and 3.8: the chat page, pictures, long chats and prompts, other files, SSD speed (but 120b's), more than one start for any speed; gpt-oss with guesses. 120b's text was read, not worked out exactly.
+- The loader bug with little RAM (gpt-oss, fixed in `840fc5f2`) in the old engine and the released 0.9.12: the code is shared, not confirmed there. The new preview build with a model loaded from its page.
+- The full `gate.bat` on any Dec 22 build. His chat page with thinking off on any build after Dec 21's. The thinking fix with the plain Load button (with "Find the fastest settings" it works). The crash fix on AMD, and with DFlash: compiled only.
 - `settings-check.py`'s thinking case: `/api/load` saves a thinking choice sent with it but uses the one saved before (read from the code), so that case may test the wrong setting.
 
 ## Open questions for Chad
 
+- The 5080 test ("Next", 5) was planned at 64K; his rule since Dec 23 says 128K. Which one there?
 - Preview 2 on the GitHub pre-release page, or a new zip with Qwen4's SSD spill first?
 - The cost rule (`TIERLM_DRAFT_COST=1`, on in the zips): on by default?
 - `CLAUDE.md` still says the old engine catches what the new one can't do while a family moves. Models not moved yet run only there. Keep that line?
@@ -138,12 +138,11 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 
 ## Exact next step
 
-Gemma 4, with Chad's go for the card (ask first). Without the card, the first three steps still work.
+Gemma 4. Step 1 needs no card; from step 2 on, ask Chad for it first.
 1. `python engine/families/gemma4/g4_wiring.py --dry`, then without `--dry`, then delete that file. Build with `rebuild\referee\build-server-logits.bat`.
 2. Check 26B and E4B on a chat turn: `C:/dev/referee/gemma4-data/q.ids` with `26b/q.npy` and `e4b/q.npy` (made by `rebuild/referee/gemma4_ref.py`), compared by `rebuild/referee/vs_ref.py`. Then a longer one made from the model's own reply, past 1,024 tokens so the sliding window is covered.
 3. The same from RAM (`TIERLM_VRAM_MB`, `TIERLM_HOT=1`, `TIERLM_SPLIT=experts`) and with too little RAM (`TIERLM_TEST_PC_RAM_MB=16000,6000`), every KV type.
-4. Speed at 128K, 16-bit, with `nc.py` (`model='"unsloth/..."'`); published, at 64K or less: 26B 178 to 190, with a 12 GB limit 85; E4B 210 to 250.
-5. `check-cards.bat nvidia` and `amd` (about 20 minutes, no source edits meanwhile), a results folder, `MODELS.md`, commit.
-Before that, if Chad has tested: read the speeds in his newest chats (`C:\dev\tierlm-preview\chats\*\chat.json`, `meta` of each reply; no card needed), thinking on or off.
+4. Speed at 128K, 16-bit, with `nc.py` (`model='"unsloth/..."'`); the old engine published: 26B 178 at 64K, 180 to 190 with no context given, 85 with a 12 GB limit at 64K; E4B 210 to 250, no context given.
+5. `check-cards.bat nvidia` and `amd` (about 20 minutes, no source edits meanwhile), a results folder, `MODELS.md`, commit. Before that, if Chad has tested: read the speeds in his newest chats (`C:\dev\tierlm-preview\chats\*\chat.json`, `meta` of each reply; no card needed), thinking on or off.
 
 Last session transcript: `.claude/transcripts/2026-12-22_23-34_582d4388.txt` (archive, do not read in full; search it only when STATUS.md lacks something)
