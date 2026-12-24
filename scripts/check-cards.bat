@@ -42,7 +42,7 @@ set "HP=%HIP_PATH:\=/%"
 set "LB=%LB:\=/%"
 set "ALL=gfx1010;gfx1012;gfx1030;gfx1031;gfx1032;gfx1034;gfx1100;gfx1101;gfx1102;gfx1200;gfx1201"
 call :amdconf build-check-amd "%ALL%" || exit /b 1
-cmake --build build-check-amd --target tlm_qwen4exp || ( echo check-cards: AMD engine FAILED & exit /b 1 )
+cmake --build build-check-amd --target tlm_q4x_check || ( echo check-cards: AMD engine FAILED & exit /b 1 )
 echo check-cards: AMD engine ok ^(%ALL%^)
 call :amdconf build-check-amd-app "gfx1201" || exit /b 1
 cmake --build build-check-amd-app --target tierlm-server || ( echo check-cards: AMD app FAILED & exit /b 1 )

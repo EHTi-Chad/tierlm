@@ -27,9 +27,16 @@
     void* tlm_ = nullptr;
     bool tlm_on_ = true, tlm_tried_ = false, tlm_bk_ok_ = false;   // (bk: the QSA block keys in the GPU's cache are the engine's)
     std::string tlm_why_;                        // why it isn't used (said once)
-    // the new engine reads this model's prompts itself, experts in RAM included (NemoChonk, TIERLM_Q4X_PREFILL=1): ggml's graph is only the
+    // the new engine reads this model's prompts itself, experts in RAM included (NemoChonk, see prompt_switch): ggml's graph is only the
     // fallback, for 256 tokens at a time, so no long prompt's working memory is kept free and the lent experts stay for a prompt
     bool own_prompts_ = false;
+    // Is our own prompt reader switched on for this model? TIERLM_Q4X_PREFILL=1: for every family that has one;
+    // TIERLM_NC_PREFILL=1 or 0: NemoChonk's alone, whatever the other says (Qwen4's is still behind ggml's on short prompts).
+    static bool prompt_switch(bool nemochonk) {
+        const char* n = nemochonk ? std::getenv("TIERLM_NC_PREFILL") : nullptr;
+        const char* e = n && *n ? n : std::getenv("TIERLM_Q4X_PREFILL");
+        return e && e[0] == '1';
+    }
     bool tlm_v2_ = false;                        // the new ggml-free engine (LoadOptions::engine_v2, TIERLM_ENGINE=2)
     bool tlm_v2_drafter_ = true;                 // ...with the guesser on it (LoadOptions::engine_v2_drafter)
     void* (*tlm_create_)(int, const void*, char*, size_t) = nullptr;

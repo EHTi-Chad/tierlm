@@ -779,7 +779,7 @@ bool Model::engine_make() {
     const bool v2 = tlm_v2_;
     if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; tlm_window_ = q4x_window; tlm_accept_ = q4x_accept; tlm_mtp_ = q4x_mtp_step; tlm_check_ = q4x_check; tlm_mtpd_ = q4x_mtp_dist; tlm_mtpk_ = q4x_mtp_chain; tlm_short_add_ = q4x_short_add; tlm_short_stats_ = q4x_short_stats;
               tlm_dfl_ctx_ = q4x_dfl_ctx; tlm_dfl_forget_ = q4x_dfl_forget; tlm_dfl_guess_ = q4x_dfl_guess; tlm_dfl_last_ = q4x_dfl_last; tlm_dfl_take_ = q4x_dfl_take;
-              if (const char* pe = std::getenv("TIERLM_Q4X_PREFILL"); pe && pe[0] == '1') { tlm_prefill_ = q4x_prefill; tlm_prefill_max_ = q4x_prefill_max; tlm_prefill_ok_ = q4x_prefill_ok; } } else
+              if (prompt_switch(hp.nemochonk)) { tlm_prefill_ = q4x_prefill; tlm_prefill_max_ = q4x_prefill_max; tlm_prefill_ok_ = q4x_prefill_ok; } } else
 #endif
     {
     ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(gpus_[0]));
@@ -1254,7 +1254,7 @@ bool Model::engine_takes_windows() {
 bool Model::engine_takes_prompts() {
 #if defined(TIERLM_Q4X_ENGINE)
     if (pool_) return true;                                       // (in windows of 16: see engine_step)
-    return tlm_prefill_ || (tlm_v2_ && !tlm_tried_ && std::getenv("TIERLM_Q4X_PREFILL") && std::getenv("TIERLM_Q4X_PREFILL")[0] == '1');
+    return tlm_prefill_ || (tlm_v2_ && !tlm_tried_ && prompt_switch(hp_.nemochonk));
 #else
     return false;
 #endif
@@ -1354,7 +1354,7 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
     if (tlm_window_ && (n_tok >= 2 || snapshots > 1 || want_hidden || pick_on_card || (image && brief)) && n_tok <= 16 && seq == 0 && cell == pos && (!image || brief) && !groups && n_logits <= n_tok)
         return engine_window(ids, n_tok, pos, snapshots, n_logits, want_hidden, res);
 #if defined(TIERLM_Q4X_ENGINE)
-    if (n_tok > 16 && !tlm_ && !tlm_tried_ && tlm_v2_ && std::getenv("TIERLM_Q4X_PREFILL") && std::getenv("TIERLM_Q4X_PREFILL")[0] == '1') engine_make();
+    if (n_tok > 16 && !tlm_ && !tlm_tried_ && tlm_v2_ && prompt_switch(hp_.nemochonk)) engine_make();
 #endif
     if (tlm_prefill_ && n_tok > 16 && snapshots <= 1 && seq == 0 && cell == pos && !image && !groups && tlm_prefill_ok_(tlm_, n_tok, pos, std::max(1, n_logits)))
         return engine_window(ids, n_tok, pos, 1, n_logits, want_hidden, res);   // (TIERLM_Q4X_PREFILL=1: the prompt at once)

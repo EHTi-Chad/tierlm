@@ -69,8 +69,9 @@ was slower.
   several small ones hide each other's waits (the mixers' norm, 13.8 to 7.6 ms).
 - One prompt length can't judge a reader's speed: ours beat ggml's at 2,000 tokens and lost at 500 and 1,000.
 - One position can't judge a reader's accuracy: 24 lengths in one load (`TIERLM_PROMPT_LENS`, `rebuild/referee/prefill/lens.sh`).
-- A script started from Claude's shell needs its full path: `NoDefaultCurrentDirectoryInExePath` is set. A build that "took 0 seconds" didn't run.
+- A script started from Claude's shell needs its full path: `NoDefaultCurrentDirectoryInExePath` is set (clear it before starting the preview's .bat, or its server isn't found). A build that "took 0 seconds" didn't run.
 - Memory kept "for our reader" can still be ggml's: `TIERLM_RESERVE_LOG=1` names each step that asks for it (4.5 GB of 7.2 was a second fallback step).
-- Look a note up by its whole key: a key that is the start of a longer one read "+pf" as 0, and every load ran twice.
+- Match a note by its whole key and a number after it (`note_is`), when saving too: a key that starts a longer one read it as 0 and deleted it, and loads ran twice.
 - Give the test tool a note file (`TIERLM_VRAM_NOTE`) and time every length in one load: a run went from two loads of 49 s to one.
+- clang compiles a file's AMD cards one after another, `--offload-jobs` or not; nvcc's `--threads` does work side by side. For AMD: separate targets (`tlm_q4x_check`).
 - `git commit --author` alone fails here: the committer needs `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL`. Check `git log` after a commit.

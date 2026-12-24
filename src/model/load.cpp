@@ -325,6 +325,11 @@ std::string mtp_companion(const std::string& model_path) {
 // driver). Too little: loads again with that much kept free, and notes it in opt.vram_note for next time, so it
 // happens once per model and context size.
 static std::string engine_for(const std::string& device);
+// A line of the memory notes is this key's: the whole key ("" / "ok " / "min " and it), then a number. (One key can be the start of a
+// longer one, "... +v2 " of "... +v2 +pf 4897": read as 0, or taken out when the other was saved, the model loaded twice again.)
+static bool note_is(const std::string& line, const std::string& key) {
+    return line.size() > key.size() && line.compare(0, key.size(), key) == 0 && line[key.size()] >= '0' && line[key.size()] <= '9';
+}
 // (0.9.13) A VRAM limit is a hard limit: the GPU's working memory is kept inside it, as on a card of that size.
 // Up to 0.9.12 a limit kept 512 MB free whatever was needed, and the working memory went over it: a 16 GB limit
 // on an RTX 5090 with Qwen4-35B-A3B at 256K used about 18.6 GB (2,823 MB of working memory for 4,096-token
@@ -344,6 +349,16 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     // notes from before it could be raised for good by other programs' VRAM)
     // (0.9.12: other engines than CUDA name themselves in it; CUDA's notes keep the key they had)
     const std::string engine = engine_for(opt.device);
+    const bool is_nc = [&] {                                       // (its prompt reader has its own switch: other models keep their notes)
+        if (prompt_switch(true) == prompt_switch(false)) return false;
+        gguf_init_params ip{ true, nullptr };
+        gguf_context* g = gguf_init_from_file(path.c_str(), ip);
+        if (!g) return false;
+        const int64_t id = gguf_find_key(g, "general.architecture");
+        const bool nc = id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_STRING && !std::strcmp(gguf_get_val_str(g, id), "nemochonk");
+        gguf_free(g);
+        return nc;
+    }();
     const std::string key = "v5 " + std::to_string(opt.max_ctx) + " " + std::to_string(opt.batch) + " " + std::to_string(opt.parallel) + " " +
                             opt.split_mode + (opt.expert_usage.empty() ? "" : "+hot") + (opt.live_hot ? "+live" : "") +
                             (engine.empty() || engine == "CUDA" ? "" : " " + engine) +
@@ -353,18 +368,17 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
                             // (the new engine's memory comes on top of the graph's: its own note)
                             ([&]{ const char* te = std::getenv("TIERLM_ENGINE"); return te ? !std::strcmp(te, "2") : opt.engine_v2 == 1; }() ? " +v2" : "") +
                             // (its own prompt reader needs far less than ggml's graph: its own note)
-                            ([&]{ const char* pe = std::getenv("TIERLM_Q4X_PREFILL"); return pe && pe[0] == '1'; }() ? " +pf" : "") + " ";
+                            (prompt_switch(is_nc) ? " +pf" : "") + " ";
     // "min <key>": the least a long prompt was seen to need on this card (see check_room): never kept below
     int floor_mb = 0, key_mb = 0;                                  // (key_mb: what a load before this one measured)
     bool warmed = false;                                           // "ok <key>": a full prompt step fitted (see warm, below)
     if (!o.vram_note.empty()) {
         std::ifstream f(std::filesystem::u8path(o.vram_note));
-        // (a number must follow: "... +v2 " is also how the longer key "... +v2 +pf 3816" starts, and read as 0 it loaded twice every time)
         for (std::string line; std::getline(f, line); ) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
-            if (opt.vram_reserve_mb <= 0 && line.compare(0, key.size(), key) == 0 && std::atoi(line.c_str() + key.size()) > 0) key_mb = o.vram_reserve_mb = std::atoi(line.c_str() + key.size());
-            if (line.compare(0, 4, "min ") == 0 && line.compare(4, key.size(), key) == 0) floor_mb = std::atoi(line.c_str() + 4 + key.size());
-            if (line.compare(0, 3, "ok ") == 0 && line.compare(3, key.size(), key) == 0) warmed = true;
+            if (opt.vram_reserve_mb <= 0 && note_is(line, key)) key_mb = o.vram_reserve_mb = std::atoi(line.c_str() + key.size());
+            if (note_is(line, "min " + key)) floor_mb = std::atoi(line.c_str() + 4 + key.size());
+            if (note_is(line, "ok " + key)) warmed = true;
         }
         if (opt.vram_reserve_mb <= 0 && floor_mb > o.vram_reserve_mb) o.vram_reserve_mb = floor_mb;
         // (0.9.12) A first load of the busiest experts in VRAM (or of them following the conversation) has no note of
@@ -500,7 +514,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     if (tight && m->stream_.buf) need += (need - used) / 20;
     auto note = [&](int mb) {
         std::vector<std::string> keep;
-        { std::ifstream f(std::filesystem::u8path(o.vram_note)); for (std::string line; std::getline(f, line); ) { if (!line.empty() && line.back() == '\r') line.pop_back(); if (line.compare(0, key.size(), key) != 0 && !line.empty()) keep.push_back(line); } }
+        { std::ifstream f(std::filesystem::u8path(o.vram_note)); for (std::string line; std::getline(f, line); ) { if (!line.empty() && line.back() == '\r') line.pop_back(); if (!note_is(line, key) && !line.empty()) keep.push_back(line); } }
         std::error_code ec;
         std::filesystem::create_directories(std::filesystem::u8path(o.vram_note).parent_path(), ec);
         std::ofstream f(std::filesystem::u8path(o.vram_note), std::ios::trunc);
@@ -629,7 +643,7 @@ void Model::check_room(int n_tok) {
             const std::string mk = "min " + note_key_;
             { std::ifstream f(std::filesystem::u8path(note_path_));
               for (std::string line; std::getline(f, line); ) { if (!line.empty() && line.back() == '\r') line.pop_back();
-                                                                if (!line.empty() && line.compare(0, mk.size(), mk) != 0) keep.push_back(line); } }
+                                                                if (!line.empty() && !note_is(line, mk)) keep.push_back(line); } }
             std::ofstream f(std::filesystem::u8path(note_path_), std::ios::trunc);
             for (const auto& l : keep) f << l << "\n";
             if (now > note_need_mb_ + 32) f << mk << now << "\n";
@@ -670,7 +684,7 @@ void Model::check_room(int n_tok) {
         const std::string mk = "min " + note_key_;
         { std::ifstream f(std::filesystem::u8path(note_path_));
           for (std::string line; std::getline(f, line); ) { if (!line.empty() && line.back() == '\r') line.pop_back();
-                                                            if (!line.empty() && line.compare(0, mk.size(), mk) != 0) keep.push_back(line); } }
+                                                            if (!line.empty() && !note_is(line, mk)) keep.push_back(line); } }
         std::ofstream f(std::filesystem::u8path(note_path_), std::ios::trunc);
         for (const auto& l : keep) f << l << "\n";
         f << mk << mb << "\n";
@@ -3580,9 +3594,8 @@ void Model::LoadState::sec_sched() {
     // Reserve compute memory once, for the largest graph we will ever build (a full batch at the end
     // of the context), so it is not re-planned on every token.
     // (the new engine's own prompt reader copies the RAM experts itself: no slots for whole layers, no large graph)
-    {   const char* pe = std::getenv("TIERLM_Q4X_PREFILL");
-        const char* dn = m->gpus_.size() == 1 ? ggml_backend_dev_name(ggml_backend_get_device(m->gpus_[0])) : "";
-        m->own_prompts_ = pe && pe[0] == '1' && m->tlm_on_ && m->tlm_v2_ && hp.nemochonk && cuda_like(dn) && opt.parallel <= 1 && !m->pool_ && m->place_.ssd_weights == 0;
+    {   const char* dn = m->gpus_.size() == 1 ? ggml_backend_dev_name(ggml_backend_get_device(m->gpus_[0])) : "";
+        m->own_prompts_ = prompt_switch(hp.nemochonk) && m->tlm_on_ && m->tlm_v2_ && hp.nemochonk && cuda_like(dn) && opt.parallel <= 1 && !m->pool_ && m->place_.ssd_weights == 0;
     }
     if (!m->own_prompts_) m->setup_stream();
     // Streamed, the RAM experts' pass costs about the same whatever the batch (Flash-Next, RTX 5090, 256K context,
