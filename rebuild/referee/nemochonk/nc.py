@@ -11,6 +11,9 @@ P={'human':'please create for me a class in c++ called human. I need it to have 
 'castle':'please create for me a HIGHLY detailed, animated voxel scene of a castle with a moat and the surrounding land. Please make it a single HTML / three.js file.',
 'python':'Write a complete Python command line todo app with argparse, a JSON file store, due dates, priorities, search and unit tests. Write out all the code in full.',
 'essay':'write me a 2000 word essay about whales'}
+# long prompts of real text: about 1,800 and 7,000 tokens
+_t=open(REPO+'/HANDOFF.md',encoding='utf-8').read()+open(REPO+'/rebuild/LESSONS.md',encoding='utf-8').read()
+P['long']='Summarise this in five plain sentences:\n\n'+_t[:7500]; P['longer']='List the ten most important points of this:\n\n'+_t[:28000]
 def post(path,b,t=900):
     return urllib.request.urlopen(urllib.request.Request(U+path,json.dumps(b).encode(),{'Content-Type':'application/json'}),timeout=t)
 def start(exe,**env):
@@ -43,6 +46,7 @@ def run(name,n=400,temp=1,tag=''):
     if not last: print(name,'no end'); return
     sp=last.get('spec') or {}; c=sp.get('checks') or last['n_gen']
     print('%-7s %5d tok %6.1f tok/s  %.2f ms a check'%(name,last['n_gen'],last['gen_tps'],1000*last['gen_s']/c)+('  %d of %d guesses kept (%.0f%%), %.2f tok a check'%(sp['accepted'],sp['drafted'],100*sp['accepted']/max(1,sp['drafted']),last['n_gen']/c) if sp else ''),flush=True)
+    print('        prompt',{k:v for k,v in last.items() if 'prompt' in k or 'ttft' in k or k.startswith('pp')},flush=True)
     open(WORK+'/last-%s%s.txt'%(name,tag),'w',encoding='utf-8').write(''.join(txt))
 c=sys.argv[1] if len(sys.argv)>1 else ''
 if c=='start': start(sys.argv[2],**dict(x.split('=',1) for x in sys.argv[3:]))

@@ -181,7 +181,8 @@ bool Model::reserve_worst(bool probe) {
         for (int end : {16384, 65536, 131072, 262144})
             for (int n : {256, 1024, 2048, 4096, 8192})
                 if (end <= max_ctx_ && n <= end) steps.push_back({n, end});
-    } else if (hp_.dsv4 || batch_span_ <= 0 || max_ctx_ <= batch_span_) {
+    } else if (hp_.dsv4 || batch_span_ <= 0 || max_ctx_ <= batch_span_ || own_prompts_) {
+        // (own_prompts_: batch_at never gives ggml more than n_res; a second, wider step here kept 4.5 GB of the card empty)
         steps.push_back({n_res, max_ctx_});
     } else {
         steps.push_back({n_res, std::max(n_res, batch_span_)});

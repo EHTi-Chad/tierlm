@@ -127,6 +127,7 @@ int main(int argc, char** argv) {
         LoadOptions o;
         o.max_ctx = std::max<int>(512, (int)ids.size() + 8);
         if (const char* v = std::getenv("TIERLM_VRAM_MB")) o.vram_budget_mb = std::atoi(v);
+        if (const char* v = std::getenv("TIERLM_VRAM_NOTE")) o.vram_note = v;                 // (a file: the need measured is kept, so the next run loads once)
         if (const char* v = std::getenv("TIERLM_SPLIT")) o.split_mode = v;
         if (const char* v = std::getenv("TIERLM_DEVICE")) o.device = v;      // e.g. cpu, CUDA0, Vulkan0
         if (const char* v = std::getenv("TIERLM_BATCH")) o.batch = std::atoi(v);   // prompt tokens per step (tests: with TIERLM_BATCH_SPAN)
@@ -481,8 +482,20 @@ int main(int argc, char** argv) {
                 std::stringstream ss(ls);
                 for (std::string t; std::getline(ss, t, ',');) {
                     const size_t k = std::min(ids.size(), (size_t)std::max(1, std::atoi(t.c_str())));
+                    const std::vector<int32_t> part(ids.begin(), ids.begin() + (std::ptrdiff_t)k);
+                    // with TIERLM_PROMPT_REPEAT=n: each length timed n times after a first one, instead (all in one load)
+                    if (const char* rp = std::getenv("TIERLM_PROMPT_REPEAT")) {
+                        for (int r = 0; r <= std::max(1, std::atoi(rp)); ++r) {
+                            m->reset();
+                            const auto t1 = clk::now();
+                            m->eval(part, nt);
+                            const double s = secs(t1, clk::now());
+                            std::fprintf(stderr, "time: %s %zu tokens %.6f s, %.0f tok/s\n", r ? "again" : "first", k, s, (double)k / s);
+                        }
+                        continue;
+                    }
                     m->reset();
-                    print_top(m->eval(std::vector<int32_t>(ids.begin(), ids.begin() + (std::ptrdiff_t)k), nt), k - 1, K);
+                    print_top(m->eval(part, nt), k - 1, K);
                 }
                 return 0;
             }

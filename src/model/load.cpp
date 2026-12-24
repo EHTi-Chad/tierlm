@@ -359,9 +359,10 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     bool warmed = false;                                           // "ok <key>": a full prompt step fitted (see warm, below)
     if (!o.vram_note.empty()) {
         std::ifstream f(std::filesystem::u8path(o.vram_note));
+        // (a number must follow: "... +v2 " is also how the longer key "... +v2 +pf 3816" starts, and read as 0 it loaded twice every time)
         for (std::string line; std::getline(f, line); ) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
-            if (opt.vram_reserve_mb <= 0 && line.compare(0, key.size(), key) == 0) key_mb = o.vram_reserve_mb = std::atoi(line.c_str() + key.size());
+            if (opt.vram_reserve_mb <= 0 && line.compare(0, key.size(), key) == 0 && std::atoi(line.c_str() + key.size()) > 0) key_mb = o.vram_reserve_mb = std::atoi(line.c_str() + key.size());
             if (line.compare(0, 4, "min ") == 0 && line.compare(4, key.size(), key) == 0) floor_mb = std::atoi(line.c_str() + 4 + key.size());
             if (line.compare(0, 3, "ok ") == 0 && line.compare(3, key.size(), key) == 0) warmed = true;
         }
