@@ -99,7 +99,19 @@ model spills. The laptop needs a build with its card's code (sm_86): previews 5 
 
 **Gate, for each family:** every box of its row in `rebuild/MODELS.md` ticked, both spill columns included.
 
-### Phase 5: ggml gone, then release
+### Now first: 0.9.13 for NVIDIA (Chad, Dec 24: "NVIDIA first")
+The new engine for the seven finished families, ggml for the rest, as the normal NVIDIA download. **0.9.12 stays up for AMD** and everyone else until the new engine has run
+right on a real AMD card. Phases 3 to 5 go on after it. He says when it's published. In order:
+1. **The program must be fast without the preview's start file.** `scripts\package-windows.bat` doesn't build the new engine (no `TIERLM_Q4X_ENGINE=ON`), and
+   `TIERLM_Q4X_HC_READ`, `EXP2`, `ROUTER2` and `DENSE2` are on only through `start-tierlm-preview.bat`: make them the default on NVIDIA (off on AMD: never run there), and `TIERLM_DRAFT_COST` if
+   Chad agrees. The zip: sm_75, 86, 89, 120, no Vulkan (his rule), so Intel, older NVIDIA cards (the Tesla V100, GTX) and the "lite" zip stay on 0.9.12: say so on the page.
+2. **RTX 20 and 40 code on the 5090:** `rebuild\referee\old-card-test.bat 75` and `89`, each finished family, every reply read (as for RTX 30, `3070-2026-12-23-preview5`).
+3. **Settings:** `rebuild/referee/settings-check.py`, 40 cases, on Qwen4 UD-IQ3_XXS; wrong text or a failed load is a stop. "2 connections" and "processor only" go to ggml: expected.
+4. **Long chats and pictures** in the chat page, each finished family (`long-chat.py`, `PICS=quads`).
+5. Speed against 0.9.12's saved numbers for each family; none slower.
+6. A release candidate zip, tried by Chad on the 5090, the 5080 and the 3070 laptop. His test decides.
+
+### Phase 5: ggml gone, then the next release
 Remove ggml from the build, package both builds, update the docs, and Chad releases. **Each build must hold the code for every card
 in scope** (NVIDIA: sm_75, 86, 89, 120; AMD: the 11 targets in `scripts\check-cards.bat`). The preview zips aren't: each is for one card family.
 

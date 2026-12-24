@@ -102,7 +102,7 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 
 ## Next, in this order
 
-0. Testers' results from preview 4 first, if any is a crash or wrong text. Then **ggml out of the seven finished families** (`HANDOFF.md`, phase 3), prefill first: NemoChonk's into his preview if he says so, Qwen4's past ggml's on shorter prompts too, past 2,048 tokens, with experts in RAM, then the other families; then loading and memory on our own reader. Every model at 128K, 16-bit: Qwen4's spills and Flash-Next have no number there yet.
+0. **0.9.13 for NVIDIA first (Chad, Dec 24): the six steps in `HANDOFF.md`, "Now first"; none done yet, the tests for 2 and 3 are ready to run.** Testers' results, if any is a crash or wrong text, before that. After it **ggml out of the seven finished families** (`HANDOFF.md`, phase 3), prefill first: NemoChonk's into his preview if he says so, Qwen4's past ggml's on shorter prompts too, past 2,048 tokens, with experts in RAM, then the other families; then loading and memory on our own reader. Every model at 128K, 16-bit: Qwen4's spills and Flash-Next have no number there yet.
 1. The speed floor in his chat page: first the same prompts with thinking off. Then the time a check: 9.0 to 9.7 ms at 3.2 to 4.6 words in his code replies, 8.2 to 8.4 at 3.9 in mine. Not explained.
 2. NemoChonk's MTP block when its experts don't fit on the card; why guessing gains nothing at 256K with the automatic batch (64 against 66). All settings on the new engine, then every use of the old engine cut (`HANDOFF.md`, phase 3).
 3. Flash-Next: a chat reply, speed, then faster than the old engine's saved numbers.
@@ -138,13 +138,13 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 ## Open questions for Chad
 
 - A 4-bit mode for NVFP4 experts in prefill, as ggml and Basalt have: he said yes if the answers hold. Which loss is acceptable, once measured?
-- The cost rule (`TIERLM_DRAFT_COST=1`, on in the zips): on by default?
+- The cost rule (`TIERLM_DRAFT_COST=1`, on in the zips): on by default in 0.9.13?
 - `CLAUDE.md` still says the old engine catches what the new one can't do while a family moves. Models not moved yet run only there. Keep that line?
 - Processor only, with no graphics card: an older plan left it out, "all settings" puts it back. Wanted?
 - The floor test: is a five-prompt minimum right, and does it count replies with thinking on?
 
 ## Exact next step
 
-The RTX 3070 laptop is answered (preview 6: Qwen4 right at 30.6 tok/s, card full; the page's VRAM box leaves lent experts out, worth fixing). Then what he found with NemoChonk's reader in his preview (its log: `engine: long prompts: read by the new engine`, `VRAM lent:`); `TIERLM_NC_PREFILL=0` in the start file goes back to ggml's. Wrong text or a crash comes first. If he hasn't tried it, don't wait. Otherwise go on with Qwen4 (`engine/families/qwen4exp/q4x_engine.cu`, `record_prefill`), asking before using the card in a new session. (1) Short prompts: done Dec 24. (2) Experts in RAM: done; next a reply's speed with it on and off, and UD-Q4_K_M. (3) `k_attn_r` with 8-bit context memory. (4) The 4-bit expert products as a switch. (5) Past `qsa_budget`. After each: `warm.sh` at 500, 1,000 and 2,000, then `lens.sh`, never two at once: two models don't fit on the card. Quick builds `C:\dev\referee\gemma4-data\quick.sh`, then the full build `C:\dev\referee\prompt-data\full.bat`. Basalt's code (MIT) to learn from: `C:\dev\referee\basalt-read`.
+**`HANDOFF.md`, "Now first", step 1.** The RTX 3070 laptop is answered (preview 6: Qwen4 right at 30.6 tok/s, card full; the page's VRAM box leaves lent experts out, worth fixing). Then what he found with NemoChonk's reader in his preview (its log: `engine: long prompts: read by the new engine`, `VRAM lent:`); `TIERLM_NC_PREFILL=0` in the start file goes back to ggml's. Wrong text or a crash comes first. If he hasn't tried it, don't wait. Otherwise go on with Qwen4 (`engine/families/qwen4exp/q4x_engine.cu`, `record_prefill`), asking before using the card in a new session. (1) Short prompts: done Dec 24. (2) Experts in RAM: done; next a reply's speed with it on and off, and UD-Q4_K_M. (3) `k_attn_r` with 8-bit context memory. (4) The 4-bit expert products as a switch. (5) Past `qsa_budget`. After each: `warm.sh` at 500, 1,000 and 2,000, then `lens.sh`, never two at once: two models don't fit on the card. Quick builds `C:\dev\referee\gemma4-data\quick.sh`, then the full build `C:\dev\referee\prompt-data\full.bat`. Basalt's code (MIT) to learn from: `C:\dev\referee\basalt-read`.
 
 Last session transcript: `.claude/transcripts/2026-12-23_21-54_8df7a7fb.txt` (archive, do not read in full; search it only when STATUS.md lacks something)
