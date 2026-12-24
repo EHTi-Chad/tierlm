@@ -101,6 +101,17 @@ bool Model::ink_fa() const {
     return hp_.ink && !off && (gpus_.empty() || cuda_like(ggml_backend_name(gpus_[0])));
 }
 
+// About what q4x_engine.cu's pf_alloc takes with experts in RAM, in MB: worked out from its list, a little over (its log says the real size).
+// The same two settings as there: TIERLM_Q4X_PREFILL_MAX (tokens at once, 512) and TIERLM_Q4X_PREFILL_RING (MB for experts on their way, 384).
+int Model::prompt_room_want() const {
+    const char* me = std::getenv("TIERLM_Q4X_PREFILL_MAX");
+    const char* re = std::getenv("TIERLM_Q4X_PREFILL_RING");
+    const int64_t N = std::clamp(me ? std::atoi(me) : 512, 48, 4096), ring = std::max(16, re ? std::atoi(re) : 384);
+    const int64_t E = hp_.n_embd, HC = std::max(1, hp_.hc), NU = hp_.n_expert_used, F = hp_.n_ff_exp, pairs = std::min(N * NU, std::max<int64_t>(N, 8192));
+    // (a token: the streams three times, the picks' outputs, about 16 rows of its own width, a drafter's taps; a pair: gate and up, their product twice)
+    const int64_t bytes = N * E * 4 * (3 * HC + NU + 16 + 8) + pairs * F * 12;
+    return (int)(bytes >> 20) + (int)ring + 64;
+}
 uint64_t Model::ram_table_bytes() const {
     return tok_embd_ && tok_embd_->buffer && ggml_backend_buffer_is_host(tok_embd_->buffer) ? ggml_nbytes(tok_embd_) : 0;
 }
@@ -438,7 +449,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     // prompt graph's: about 530 MB for Qwen4-35B-A3B with its DFlash drafter (RTX 5090, Dec 22). It is made at the first
     // reply, after the load's measurements, so it is counted here.
     auto need_of = [&](const Model& mm) {
-        const int own = mm.tlm_on_ && mm.tlm_v2_ && (mm.hp_.arch == "qwen4exp" || mm.hp_.nemochonk || mm.hp_.qwen35() || mm.hp_.gptoss() || mm.hp_.gemma4) ? 544 + (mm.own_prompts_ ? 1500 : 0) : 0;   // (own_prompts_: the prompt reader's memory, made with the engine)
+        const int own = mm.tlm_on_ && mm.tlm_v2_ && (mm.hp_.arch == "qwen4exp" || mm.hp_.nemochonk || mm.hp_.qwen35() || mm.hp_.gptoss() || mm.hp_.gemma4) ? 544 + (mm.own_prompts_ ? 1500 : mm.prompt_room_mb_) : 0;   // (own_prompts_: the prompt reader's memory, made with the engine)
         return (int)(mm.place_.compute_gpu >> 20) + runtime + own;
     };
     // From here on the card's free memory is followed (room_start), so check_room can tell this model's working memory
@@ -3596,6 +3607,12 @@ void Model::LoadState::sec_sched() {
     // (the new engine's own prompt reader copies the RAM experts itself: no slots for whole layers, no large graph)
     {   const char* dn = m->gpus_.size() == 1 ? ggml_backend_dev_name(ggml_backend_get_device(m->gpus_[0])) : "";
         m->own_prompts_ = prompt_switch(hp.nemochonk) && m->tlm_on_ && m->tlm_v2_ && hp.nemochonk && cuda_like(dn) && opt.parallel <= 1 && !m->pool_ && m->place_.ssd_weights == 0;
+    }
+    // (Qwen4 with experts in RAM: its reader's memory beside ggml's, see prompt_room_mb_)
+    {   const char* dn = m->gpus_.size() == 1 ? ggml_backend_dev_name(ggml_backend_get_device(m->gpus_[0])) : "";
+        const bool off = std::getenv("TIERLM_Q4X_PREFILL_RAM") && std::getenv("TIERLM_Q4X_PREFILL_RAM")[0] == '0';
+        if (!off && prompt_switch(false) && m->tlm_on_ && m->tlm_v2_ && hp.arch == "qwen4exp" && cuda_like(dn) && opt.parallel <= 1 && !m->pool_ &&
+            m->place_.ssd_weights == 0 && m->place_.cpu_weights > m->ram_table_bytes()) m->prompt_room_mb_ = m->prompt_room_want();
     }
     if (!m->own_prompts_) m->setup_stream();
     // Streamed, the RAM experts' pass costs about the same whatever the batch (Flash-Next, RTX 5090, 256K context,

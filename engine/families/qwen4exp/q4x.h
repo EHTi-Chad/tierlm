@@ -227,11 +227,11 @@ struct Options {
     void (*ram_begin)(void * user) = nullptr;
     bool (*ram_end)(void * user, bool abort) = nullptr;
     void * ram_user = nullptr;
-    // where layer's expert e lies in host memory now (its up and down matrices, in the file's layout): a prompt's experts are copied from there.
-    // Null: prompts with experts in RAM are refused
-    bool (*ram_expert)(void * user, int layer, int e, const uint8_t ** up, const uint8_t ** down) = nullptr;
+    // where layer's expert e lies in host memory now, in the file's layout: part [gate_up, gate, up, down], null for those the layer hasn't.
+    // A prompt's experts are copied from there. Null: prompts with experts in RAM are refused
+    bool (*ram_expert)(void * user, int layer, int e, const uint8_t ** part) = nullptr;
     void * ram_expert_user = nullptr;
-    bool prompts = false;           // make the prompt reader's memory with the engine, before anything else fills the card (NemoChonk)
+    bool prompts = false;           // make the prompt reader's memory with the engine, before anything else fills the card (experts in RAM)
     double ram_wait_ms = 2000.0;    // how long a step waits for a split layer's answer before it gives up
 };
 
@@ -322,7 +322,7 @@ public:
     // advances by all n (no undo). 2: this prompt isn't for this path (error() says why; nothing changed).
     virtual int prefill(int n, int pos0, const float * embd, const float * ple, int n_logits, float * logits, float * idx, float * hidden,
                         float * taps) = 0;
-    virtual const int32_t * prefill_picks() const { return nullptr; }   // the last piece's expert picks [layer][n][topk] (NemoChonk), or null
+    virtual const int32_t * prefill_picks() const { return nullptr; }   // the last piece's expert picks [layer][n][topk] (NemoChonk; Qwen4 with experts in RAM), or null
     virtual int prefill_max() const = 0;
     const int32_t * prefill_ids = nullptr;      // prefill() with embd null: the tokens, whose rows it reads on the card (Model::tok_embd)
     virtual std::string prefill_refuse(int n, int pos0, int n_logits) const = 0;   // why prefill() wouldn't take it ("" : it would)

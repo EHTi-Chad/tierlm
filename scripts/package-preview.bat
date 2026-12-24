@@ -66,7 +66,7 @@ echo Put your .gguf model file in this folder.> "%OUT%\models\PUT-MODEL-HERE.txt
   echo    A model bigger than the card goes into VRAM first, then RAM, then the SSD.
   echo    Use 16-bit context memory, and tick "Keep the busiest experts in VRAM" and "Let the VRAM experts follow the conversation".
   echo.
-  echo Tested on an RTX 5090 only so far. If a reply reads wrong or tierlm stops, please send back the file in the logs folder and
+  echo Tested on an RTX 5090 and an RTX 5080 only so far. If a reply reads wrong or tierlm stops, please send back the file in the logs folder and
   echo each reply's tok/s. The log names your PC's parts, folders and the model, not what you write in chats.
   echo.
   echo When the new engine writes a reply, the window says "engine: replies run the ggml-free

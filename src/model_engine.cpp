@@ -252,14 +252,16 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len) {
         o.ram_end = [](void* u, bool abort) { return ((tlm::cpu::Worker*)u)->end(abort); };
         // a prompt's experts are copied to the card from where the worker reads them (not with a RAM pool or a drive: those move or load on demand)
         bool fixed = true;
-        for (const Q4xRamx& r : b->ramx) fixed = fixed && !r.cpu.ahead && !r.cpu.up.at && r.cpu.up.base && r.cpu.down.base;
+        for (const Q4xRamx& r : b->ramx)
+            fixed = fixed && !r.cpu.ahead && !r.cpu.gate_up.at && !r.cpu.gate.at && !r.cpu.up.at && !r.cpu.down.at && (r.cpu.gate_up.base || r.cpu.up.base) && r.cpu.down.base;
         if (fixed) {
             o.ram_expert_user = b;
-            o.ram_expert = [](void* u, int layer, int e, const uint8_t** up, const uint8_t** down) {
+            o.ram_expert = [](void* u, int layer, int e, const uint8_t** part) {
                 for (const Q4xRamx& r : ((Q4xBox*)u)->ramx) {
                     if (r.layer != layer) continue;
                     if (e < 0 || e >= (int)r.ram_index.size() || r.ram_index[(size_t)e] < 0) return false;
-                    *up = r.cpu.up.expert(r.ram_index[(size_t)e]); *down = r.cpu.down.expert(r.ram_index[(size_t)e]);
+                    const tlm::cpu::ExpertMat* const w[4] = {&r.cpu.gate_up, &r.cpu.gate, &r.cpu.up, &r.cpu.down};
+                    for (int k = 0; k < 4; ++k) part[k] = w[k]->base ? w[k]->expert(r.ram_index[(size_t)e]) : nullptr;
                     return true;
                 }
                 return false;
@@ -1208,7 +1210,7 @@ bool Model::engine_make() {
     }
 #endif
 #if defined(TIERLM_Q4X_ENGINE)
-    q4x_own_prompts = v2 && own_prompts_;
+    q4x_own_prompts = v2 && (own_prompts_ || prompt_room_mb_ > 0);
     q4x_want_picks = v2 && hp.n_expert > 0 && !q4x_ramx.empty() && !env_off("TIERLM_Q4X_PICKS");
 #endif
     tlm_ = tlm_create_(dev, &m, err, sizeof err);
@@ -1256,6 +1258,17 @@ bool Model::engine_takes_prompts() {
     if (pool_) return true;                                       // (in windows of 16: see engine_step)
     return tlm_prefill_ || (tlm_v2_ && !tlm_tried_ && prompt_switch(hp_.nemochonk));
 #else
+    return false;
+#endif
+}
+
+// Will the new engine read this prompt at once? (Qwen4 with experts in RAM: the lent VRAM experts then stay where they are. False
+// before the engine is made: nothing is lent yet.)
+bool Model::engine_reads_prompt(int n, int pos, int n_logits) const {
+#if defined(TIERLM_Q4X_ENGINE)
+    return prompt_room_mb_ > 0 && tlm_on_ && tlm_ && tlm_prefill_ && n > 16 && tlm_prefill_ok_(tlm_, n, pos, std::max(1, n_logits));
+#else
+    (void)n; (void)pos; (void)n_logits;
     return false;
 #endif
 }
@@ -1326,6 +1339,7 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
     // (a one-token step whose pick the caller armed for the card: a 1-wide check, only the token comes back)
     const bool pick_on_card = n_tok == 1 && tlm_chk_armed_ && tlm_check_;
     prompt_picks_.clear();
+    prompt_whole_ = false;
     const bool brief = (!pool_ || image) && !groups && engine_reads_short(n_tok, image);
     if (brief && !tlm_window_) engine_make();
     if ((image ? brief : pool_ || brief) && tlm_window_ && n_tok > 16 && snapshots <= 1 && seq == 0 && cell == pos && !groups) {
@@ -1356,8 +1370,10 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
 #if defined(TIERLM_Q4X_ENGINE)
     if (n_tok > 16 && !tlm_ && !tlm_tried_ && tlm_v2_ && prompt_switch(hp_.nemochonk)) engine_make();
 #endif
-    if (tlm_prefill_ && n_tok > 16 && snapshots <= 1 && seq == 0 && cell == pos && !image && !groups && tlm_prefill_ok_(tlm_, n_tok, pos, std::max(1, n_logits)))
-        return engine_window(ids, n_tok, pos, 1, n_logits, want_hidden, res);   // (TIERLM_Q4X_PREFILL=1: the prompt at once)
+    if (tlm_prefill_ && n_tok > 16 && snapshots <= 1 && seq == 0 && cell == pos && !image && !groups && tlm_prefill_ok_(tlm_, n_tok, pos, std::max(1, n_logits))) {   // (TIERLM_Q4X_PREFILL=1: the prompt at once)
+        prompt_whole_ = engine_window(ids, n_tok, pos, 1, n_logits, want_hidden, res);
+        return prompt_whole_;
+    }
     if (n_tok != 1 || seq != 0 || cell != pos || image || snapshots > 1 || want_hidden || n_logits > 1 || groups) {
         // (once per kind: why a word went to ggml's graph instead)
         static std::set<std::string> told;

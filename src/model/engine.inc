@@ -30,6 +30,11 @@
     // the new engine reads this model's prompts itself, experts in RAM included (NemoChonk, see prompt_switch): ggml's graph is only the
     // fallback, for 256 tokens at a time, so no long prompt's working memory is kept free and the lent experts stay for a prompt
     bool own_prompts_ = false;
+    // Qwen4 with experts in RAM and its prompt reader on: the VRAM (MB) kept for the reader's memory, which is made with the engine. ggml's own
+    // room stays: it still reads what the reader refuses (past the sparse attention's budget, pictures). 0: not used
+    int prompt_room_mb_ = 0;
+    int prompt_room_want() const;
+    bool prompt_whole_ = false;                  // the last step was a prompt the engine read at once (its picks: prompt_picks_)
     // Is our own prompt reader switched on for this model? TIERLM_Q4X_PREFILL=1: for every family that has one;
     // TIERLM_NC_PREFILL=1 or 0: NemoChonk's alone, whatever the other says (Qwen4's is still behind ggml's on short prompts).
     static bool prompt_switch(bool nemochonk) {
@@ -84,6 +89,7 @@
     bool engine_dflash_guess(int32_t anchor, int pos, bool sample, std::mt19937* rng, DflashGuess& out);
     bool engine_takes_windows();
     bool engine_takes_prompts();                 // (TIERLM_Q4X_PREFILL=1) prompts of 17+ tokens may go to engine_step
+    bool engine_reads_prompt(int n, int pos, int n_logits) const;   // (Qwen4, experts in RAM) this prompt will be read at once by the engine
     bool engine_reads_short(int n, bool image) const;   // (a short text prompt, or a picture, goes to the new engine, in windows of 16)
     void engine_rope_at(int pos, int n);              // (the rotary positions of the next engine call: past a picture they aren't the cells)
     const std::vector<std::array<int, 3>>* step_rope_ = nullptr;   // (this step's own, from cell step_rope_pos_ on)

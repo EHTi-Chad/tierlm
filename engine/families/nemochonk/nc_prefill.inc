@@ -9,8 +9,9 @@
     static constexpr int kNcPfRing = 3;
     struct PfBatch { int t0, nt, p0, np; std::vector<std::pair<int, int>> ex; };    // tiles, packed pairs; ex: (expert, place in the buffer), empty: VRAM's
     int ncp_pairs = 0, ncp_room = 0, ncp_turn = 0;                  // most pairs and experts a batch, the ring's next buffer
-    size_t ncp_ues = 0, ncp_des = 0;                                // bytes an expert's up and down
-    uint8_t * ncp_ring = nullptr;                                   // [kNcPfRing][ncp_room (ues + des)]
+    // (the buffers and the plan are Qwen4's too: q4x_prefill_ram.inc)
+    size_t ncp_po[4] = {}, ncp_xb = 0;                              // where part k (gate_up, gate, up, down) starts, and the bytes, an expert
+    uint8_t * ncp_ring = nullptr;                                   // [kNcPfRing][ncp_room ncp_xb]: part k of place i at room po[k] + i (its bytes)
     float * h2p = nullptr, * iwp = nullptr, * latp = nullptr, * moep = nullptr, * ybp = nullptr, * ffp = nullptr;
     A8g * h2qp = nullptr, * lnqp = nullptr, * latqp = nullptr, * moeqp = nullptr, * ffqp = nullptr;
     int * h_nsel = nullptr, * h_nplan = nullptr;                    // pinned: the picks; [pos P][inv P][t_exp][t_p0][t_n][ntiles]
@@ -38,22 +39,40 @@
         }
         return "";
     }
+    // the buffers' shape: an expert's parts one after another, and how many experts each buffer holds (0: nothing in RAM)
+    void pf_ring_size() {
+        size_t part[4] = {};
+        for (const Layer & L : m.layers) {
+            const Mat * const w[4] = {&L.gate_up, &L.gate, &L.up, &L.down};
+            for (int k = 0; k < 4; ++k) if (w[k]->type >= 0 && w[k]->nb1 > 0 && w[k]->ne1 > 0) part[k] = std::max(part[k], std::max((size_t) w[k]->nb1 * (size_t) w[k]->ne1, (size_t) w[k]->nb2));
+        }
+        ncp_xb = 0;
+        for (int k = 0; k < 4; ++k) { ncp_po[k] = ncp_xb; ncp_xb += (part[k] + 255) & ~(size_t) 255; }
+        // TIERLM_Q4X_PREFILL_RING=MB: the buffers' size together (default 384)
+        const char * re = std::getenv("TIERLM_Q4X_PREFILL_RING");
+        const size_t ring = (size_t) std::max(16, re ? std::atoi(re) : 384) << 20;
+        ncp_room = ramx.empty() || ncp_xb == 0 ? 0 : std::max(1, (int) (ring / kNcPfRing / ncp_xb));
+    }
+    bool pf_ring_queue() {                                          // the copy queue and its events
+#if !defined(TLM_HOST_EMU)
+        if (ncp_room > 0) {
+            if (cudaStreamCreateWithFlags(&ncp_copy, cudaStreamNonBlocking) != cudaSuccess) return fail("couldn't make a GPU stream");
+            for (int i = 0; i < kNcPfRing; ++i)
+                if (cudaEventCreateWithFlags(&ncp_in[i], cudaEventDisableTiming) != cudaSuccess || cudaEventCreateWithFlags(&ncp_done[i], cudaEventDisableTiming) != cudaSuccess) return fail("couldn't make a GPU event");
+        }
+#endif
+        return true;
+    }
+    const uint8_t * pf_ring_at(int r, int k) const { return ncp_ring + (size_t) r * ncp_room * ncp_xb + (size_t) ncp_room * ncp_po[k]; }
     bool nc_pf_alloc() {
         if (pf_mem) return true;
         const int N = pf_cap(), NU = m.n_expert_used, F = m.n_ff_exp, LW = m.latent, ps = nc_ps(), QD = m.qsa_heads * m.qsa_dim;
         int fw = m.n_ff_shexp;                                      // the widest dense part or shared expert
-        for (const Layer & L : m.layers) {
-            if (L.nc.ffn == '-') fw = std::max(fw, (int) L.nc.up_d.ne1);
-            if (L.nc.ffn == 'E') { ncp_ues = std::max(ncp_ues, (size_t) L.up.nb1 * (size_t) L.up.ne1); ncp_des = std::max(ncp_des, (size_t) L.down.nb1 * (size_t) L.down.ne1); }
-        }
-        ncp_ues = (ncp_ues + 255) & ~(size_t) 255; ncp_des = (ncp_des + 255) & ~(size_t) 255;
+        for (const Layer & L : m.layers) if (L.nc.ffn == '-') fw = std::max(fw, (int) L.nc.up_d.ne1);
         const int P = N * NU;
         ncp_pairs = std::max(N, 8192);
         ncp_tiles = P / 32 + 2 * m.n_expert + 16; ncp_ords = m.n_expert + P / ncp_pairs + 4;
-        // TIERLM_Q4X_PREFILL_RING=MB: the buffers' size together (default 384)
-        const char * re = std::getenv("TIERLM_Q4X_PREFILL_RING");
-        const size_t ring = ramx.empty() ? 0 : (size_t) std::max(16, re ? std::atoi(re) : 384) << 20;
-        ncp_room = ramx.empty() ? 0 : std::max(1, (int) (ring / kNcPfRing / (ncp_ues + ncp_des)));
+        pf_ring_size();
         size_t off = 0;
         std::vector<std::pair<void **, size_t>> list;
 #define PT(ptr, T, n) list.push_back({(void **) &ptr, (size_t) (n) * sizeof(T)})
@@ -67,7 +86,7 @@
         PT(mpos, int, P); PT(minv, int, P); PT(mte, int, ncp_tiles); PT(mtp0, int, ncp_tiles); PT(mtn, int, ncp_tiles); PT(mnt, int, ncp_ords);
         PT(gup, float, (size_t) ncp_pairs * F); PT(actp, A8g, (size_t) ncp_pairs * F / 32); PT(ydp, float, (size_t) P * LW);
         PT(rlogp, float, (size_t) N * (m.n_expert + 1));
-        if (ncp_room > 0) list.push_back({(void **) &ncp_ring, (size_t) kNcPfRing * ncp_room * (ncp_ues + ncp_des)});
+        if (ncp_room > 0) list.push_back({(void **) &ncp_ring, (size_t) kNcPfRing * ncp_room * ncp_xb});
 #undef PT
         for (auto & e : list) off += (e.second + 255) & ~(size_t) 255;
         if (!r_alloc(&pf_mem, off)) return fail("not enough VRAM for reading prompts at once (TIERLM_Q4X_PREFILL_MAX smaller?)");
@@ -75,13 +94,7 @@
         for (auto & e : list) { *e.first = (char *) pf_mem + off; off += (e.second + 255) & ~(size_t) 255; }
         if (!r_alloc_host((void **) &h_pfst, sizeof(Step) * (N / 16 + 1)) || !r_alloc_host((void **) &h_pos, (size_t) N * 4) || !r_alloc_host((void **) &h_pf, (size_t) N * E * 4) ||
             !r_alloc_host((void **) &h_nsel, (size_t) P * 4) || !r_alloc_host((void **) &h_nplan, ((size_t) 2 * P + 3 * ncp_tiles + ncp_ords) * 4)) return fail("couldn't pin host memory for prompts");
-#if !defined(TLM_HOST_EMU)
-        if (ncp_room > 0) {
-            if (cudaStreamCreateWithFlags(&ncp_copy, cudaStreamNonBlocking) != cudaSuccess) return fail("couldn't make a GPU stream");
-            for (int i = 0; i < kNcPfRing; ++i)
-                if (cudaEventCreateWithFlags(&ncp_in[i], cudaEventDisableTiming) != cudaSuccess || cudaEventCreateWithFlags(&ncp_done[i], cudaEventDisableTiming) != cudaSuccess) return fail("couldn't make a GPU event");
-        }
-#endif
+        if (!pf_ring_queue()) return false;
         std::fprintf(stderr, "engine: long prompts: read by the new engine, %d tokens at once, %.2f GB of working memory%s\n", N, off / 1e9, ncp_room > 0 ? " (experts in RAM copied over as picked)" : "");
         pf_max = N;
         return true;
@@ -276,8 +289,10 @@
             if (!cnt[(size_t) e]) continue;
             order.push_back(e);
             if (so && so[e] < 0) {
-                const uint8_t * d = nullptr;
-                if (!o.ram_expert(o.ram_expert_user, li, e, &up[(size_t) e], &d) || !up[(size_t) e] || !d) return fail("an expert in RAM isn't where it should be");
+                const uint8_t * pt[4] = {};
+                if (!o.ram_expert(o.ram_expert_user, li, e, pt) || !pt[3]) return fail("an expert in RAM isn't where it should be");
+                up[(size_t) e] = pt[0] ? pt[0] : pt[1] ? pt[1] : pt[2];         // (its first part: the order they lie in)
+                if (!up[(size_t) e]) return fail("an expert in RAM isn't where it should be");
             }
         }
         std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return up[(size_t) a] < up[(size_t) b]; });      // (null, VRAM's, first)
@@ -308,25 +323,31 @@
         return err.empty();
     }
     // a batch's experts into ring buffer r, on the copy queue, once the last batch that used it is done
-    bool nc_pf_send(int li, const PfBatch & b, int r, size_t ues, size_t des) {
-        uint8_t * to = ncp_ring + (size_t) r * ncp_room * (ncp_ues + ncp_des);
+    bool nc_pf_send(int li, const PfBatch & b, int r) {
+        const Layer & L = m.layers[(size_t) li];
+        const size_t es[4] = {(size_t) L.gate_up.nb2, (size_t) L.gate.nb2, (size_t) L.up.nb2, (size_t) L.down.nb2};
 #if !defined(TLM_HOST_EMU)
         if (cudaStreamWaitEvent(ncp_copy, ncp_done[r], 0) != cudaSuccess) return fail("the experts' copy queue failed");
         const cudaStream_t cs = ncp_copy;
 #else
         const rstream_t cs = stream;
 #endif
-        std::vector<const uint8_t *> u(b.ex.size()), d(b.ex.size());
-        for (size_t i = 0; i < b.ex.size(); ++i) if (!o.ram_expert(o.ram_expert_user, li, b.ex[i].first, &u[i], &d[i])) return fail("an expert in RAM isn't where it should be");
-        auto run = [&](const std::vector<const uint8_t *> & s, uint8_t * base, size_t es) {
-            for (size_t i = 0, j; i < s.size(); i = j) {
-                for (j = i + 1; j < s.size() && s[j] == s[j - 1] + es; ++j) {}
-                r_copy(base + i * es, s[i], (j - i) * es, H2D, cs);
-                pf_sent += (double) ((j - i) * es);
+        std::vector<const uint8_t *> s[4];
+        for (size_t i = 0; i < b.ex.size(); ++i) {
+            const uint8_t * pt[4] = {};
+            if (!o.ram_expert(o.ram_expert_user, li, b.ex[i].first, pt)) return fail("an expert in RAM isn't where it should be");
+            for (int k = 0; k < 4; ++k) if (pt[k]) s[k].push_back(pt[k]);
+        }
+        for (int k = 0; k < 4; ++k) {
+            if (s[k].empty()) continue;
+            if (s[k].size() != b.ex.size() || es[k] == 0) return fail("an expert in RAM isn't where it should be");
+            uint8_t * const base = const_cast<uint8_t *>(pf_ring_at(r, k));
+            for (size_t i = 0, j; i < s[k].size(); i = j) {         // (neighbours in one copy)
+                for (j = i + 1; j < s[k].size() && s[k][j] == s[k][j - 1] + es[k]; ++j) {}
+                r_copy(base + i * es[k], s[k][i], (j - i) * es[k], H2D, cs);
+                pf_sent += (double) ((j - i) * es[k]);
             }
-        };
-        run(u, to, ues);
-        run(d, to + (size_t) ncp_room * ncp_ues, des);
+        }
 #if !defined(TLM_HOST_EMU)
         if (cudaEventRecord(ncp_in[r], ncp_copy) != cudaSuccess) return fail("the experts' copy queue failed");
 #endif
@@ -336,7 +357,6 @@
     bool nc_pf_experts(int li, const Layer & L, int n, int bn, const std::vector<PfBatch> & bs, size_t sent, int first) {
         const NcLayer & N = L.nc;
         const int NU = m.n_expert_used, F = m.n_ff_exp, LW = m.latent;
-        const size_t ues = (size_t) L.up.nb2, des = (size_t) L.down.nb2;
         if (!gemm_go(N.lat_down, h2qp, E / 32, E, latp, LW, n, "latent in")) return false;
         nc_pf_quant(latp, LW, n, latqp);
         size_t ri = 0;                                              // RAM batches so far
@@ -346,8 +366,8 @@
             const int r = ram ? (int) ((first + ri) % kNcPfRing) : 0;
             const uint8_t * wu = (const uint8_t *) L.up.data, * wd = (const uint8_t *) L.down.data;
             if (ram) {
-                if (ri >= sent) { if (!nc_pf_send(li, b, r, ues, des)) return false; }
-                wu = ncp_ring + (size_t) r * ncp_room * (ncp_ues + ncp_des); wd = wu + (size_t) ncp_room * ncp_ues;
+                if (ri >= sent) { if (!nc_pf_send(li, b, r)) return false; }
+                wu = pf_ring_at(r, 2); wd = pf_ring_at(r, 3);
 #if !defined(TLM_HOST_EMU)
                 if (cudaStreamWaitEvent(stream, ncp_in[r], 0) != cudaSuccess) return fail("the experts' copy queue failed");
 #endif
@@ -367,7 +387,7 @@
                 ++ri;
                 // the batch that uses this buffer next: its copy can be queued now
                 size_t q = 0;
-                for (const PfBatch & x : bs) { if (x.ex.empty()) continue; if (q++ == ri - 1 + kNcPfRing) { if (sent == q - 1) { if (!nc_pf_send(li, x, r, ues, des)) return false; ++sent; } break; } }
+                for (const PfBatch & x : bs) { if (x.ex.empty()) continue; if (q++ == ri - 1 + kNcPfRing) { if (sent == q - 1) { if (!nc_pf_send(li, x, r)) return false; ++sent; } break; } }
             }
         }
         ncp_turn = (int) ((first + ri) % kNcPfRing);
@@ -407,7 +427,7 @@
                 if (!nc_pf_route(L, n) || !nc_pf_plan(li, L, n, bn, bs)) return false;
                 std::memcpy(&ncp_picks[(size_t) li * n * NU], h_nsel, (size_t) n * NU * 4);
                 for (const PfBatch & b : bs)                        // the first copies start before the mixer
-                    if (!b.ex.empty() && sent < (size_t) kNcPfRing) { if (!nc_pf_send(li, b, (int) ((first + sent) % kNcPfRing), (size_t) L.up.nb2, (size_t) L.down.nb2)) return false; ++sent; }
+                    if (!b.ex.empty() && sent < (size_t) kNcPfRing) { if (!nc_pf_send(li, b, (int) ((first + sent) % kNcPfRing))) return false; ++sent; }
                 pf_mark("router, plan");
             }
             if (!nc_pf_mixer(li, L, n, pos0)) return false;
