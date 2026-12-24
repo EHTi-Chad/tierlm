@@ -1,9 +1,8 @@
 // gguf_diff: prints a GGUF model's settings and tensor table in one plain text format, so two readers' views can be
-// compared with `diff`. The default reader is the engine's own (engine/core/gguf.*, no ggml). The same format comes
-// from engine/core/tests/gguf_py_dump.py (gguf-py) and, when this tool is built with -DTLM_GGUF_DIFF_GGML against the
-// ggml fork, from ggml's gguf reader (--ggml).
+// compared with `diff`. The default reader is the engine's own (engine/core/gguf.*). The same format comes
+// from engine/core/tests/gguf_py_dump.py (gguf-py).
 //
-// usage: gguf_diff [--ggml] [--one] [--hash-arrays N] [--types] model.gguf
+// usage: gguf_diff [--one] [--hash-arrays N] [--types] model.gguf
 //   --one            only the file named (no split handling)
 //   --hash-arrays N  arrays longer than N print as a count and a hash of their elements (default: all elements)
 //   --types          print the tensor type table and stop
@@ -27,10 +26,6 @@
 #include <string>
 #include <vector>
 
-#ifdef TLM_GGUF_DIFF_GGML
-#include <ggml.h>
-#include <gguf.h>
-#endif
 
 namespace {
 
@@ -169,81 +164,21 @@ int dump_tlm(const std::string& path, bool one, long hash_over) {
     return 0;
 }
 
-#ifdef TLM_GGUF_DIFF_GGML
-// ggml's reader on each file of the model (ggml reads one file at a time). Arrays of arrays are not readable through
-// ggml's API; ggml refuses such files at open.
-int dump_ggml(const std::string& path, bool one, long hash_over) {
-    std::vector<std::string> paths{path};
-    if (!one) {
-        std::unique_ptr<tlm::GgufFile> f;   // only to find the parts' names the same way
-        if (tlm::open_gguf_file(path, f).ok()) paths = f->parts();
-    }
-    struct Opened { gguf_context* g; ggml_context* c; };
-    std::vector<Opened> open;
-    size_t total = 0;
-    for (const auto& p : paths) {
-        ggml_context* c = nullptr;
-        gguf_init_params ip{true, &c};
-        gguf_context* g = gguf_init_from_file(p.c_str(), ip);
-        if (!g) { std::fprintf(stderr, "error: ggml refused %s\n", p.c_str()); return 2; }
-        open.push_back({g, c});
-        total += (size_t)gguf_get_n_tensors(g);
-    }
-    std::printf("model parts=%zu tensors=%zu\n", paths.size(), total);
-    for (size_t p = 0; p < open.size(); ++p) {
-        gguf_context* g = open[p].g;
-        FILE* fp = std::fopen(paths[p].c_str(), "rb");
-        uint64_t size = 0;
-        if (fp) { std::fseek(fp, 0, SEEK_END); size = (uint64_t)std::ftell(fp); std::fclose(fp); }
-        const uint64_t data = gguf_get_data_offset(g);
-        std::printf("part %zu file=%s version=%u alignment=%zu kv=%" PRId64 " tensors=%" PRId64 " data=%" PRIu64
-                    " size=%" PRIu64 "\n", p, quote(base_name(paths[p])).c_str(), (unsigned)gguf_get_version(g),
-                    gguf_get_alignment(g), gguf_get_n_kv(g), gguf_get_n_tensors(g), data, size);
-        for (int64_t k = 0; k < gguf_get_n_kv(g); ++k) {
-            const KvType t = (KvType)gguf_get_kv_type(g, k);
-            std::string val;
-            if (t == KvType::Str) val = "str:" + quote(gguf_get_val_str(g, k));
-            else if (t == KvType::Arr) {
-                const KvType e = (KvType)gguf_get_arr_type(g, k);
-                const size_t n = gguf_get_arr_n(g, k);
-                std::vector<std::string> items;
-                if (e == KvType::Str) for (size_t i = 0; i < n; ++i) items.push_back(quote(gguf_get_arr_str(g, k, i)));
-                else {
-                    const uint8_t* d = (const uint8_t*)gguf_get_arr_data(g, k);
-                    for (size_t i = 0; i < n; ++i) items.push_back(scalar_text(e, d + i * tlm::kv_type_size(e)));
-                }
-                val = array_text(e, items, hash_over);
-            } else val = std::string(tlm::kv_type_name(t)) + ":" + scalar_text(t, (const uint8_t*)gguf_get_val_data(g, k));
-            std::printf("kv %zu %s %s\n", p, quote(gguf_get_key(g, k)).c_str(), val.c_str());
-        }
-        for (int64_t i = 0; i < gguf_get_n_tensors(g); ++i) {
-            const char* name = gguf_get_tensor_name(g, i);
-            const ggml_tensor* t = ggml_get_tensor(open[p].c, name);
-            const uint64_t rel = gguf_get_tensor_offset(g, i);
-            std::printf("%s\n", tensor_line((int)p, name, (int)gguf_get_tensor_type(g, i), ggml_n_dims(t), t->ne,
-                                            data + rel, rel, gguf_get_tensor_size(g, i)).c_str());
-        }
-    }
-    for (auto& o : open) { gguf_free(o.g); ggml_free(o.c); }
-    return 0;
-}
-#endif
 
 int usage() {
-    std::fprintf(stderr, "usage: gguf_diff [--ggml] [--one] [--hash-arrays N] [--types] model.gguf\n");
+    std::fprintf(stderr, "usage: gguf_diff [--one] [--hash-arrays N] [--types] model.gguf\n");
     return 1;
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
-    bool ggml = false, one = false, types = false;
+    bool one = false, types = false;
     long hash_over = -1;
     std::string path;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
-        if (a == "--ggml") ggml = true;
-        else if (a == "--one") one = true;
+        if (a == "--one") one = true;
         else if (a == "--types") types = true;
         else if (a == "--hash-arrays" && i + 1 < argc) hash_over = std::strtol(argv[++i], nullptr, 10);
         else if (!a.empty() && a[0] == '-') return usage();
@@ -258,10 +193,5 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (path.empty()) return usage();
-#ifdef TLM_GGUF_DIFF_GGML
-    if (ggml) return dump_ggml(path, one, hash_over);
-#else
-    if (ggml) { std::fprintf(stderr, "error: built without ggml (-DTLM_GGUF_DIFF_GGML)\n"); return 1; }
-#endif
     return dump_tlm(path, one, hash_over);
 }

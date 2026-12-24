@@ -1,7 +1,7 @@
 // tierlm engine contracts: the relay box, a hand-off between a recorded GPU step and a CPU worker, for the two kinds of
-// CPU work besides RAM experts (Chad, Dec 19: kept, with tierlm's own CPU kernels, no ggml-cpu):
+// CPU work besides RAM experts (Chad, Dec 19: kept, with tierlm's own CPU kernels):
 //   - whole layers in RAM: the card runs up to a run of RAM layers, hands the hidden state over, the CPU runs the run's
-//     layers and hands the hidden state back (today: split mode "layers" on ggml-cpu);
+//     layers and hands the hidden state back (today: split mode "layers");
 //   - attention over context memory in RAM: the card computes q, k, v of an attention layer, the CPU writes k and v into
 //     the RAM cache rows, attends over them and hands the result back (today: TIERLM_KV_RAM=1, model.cpp ~1821).
 // Same protocol as the expert mailbox (mailbox.h), so one pair of post/wait kernels and one way of waiting serve all

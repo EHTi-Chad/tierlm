@@ -2,7 +2,8 @@
 #include "backends.h"
 #include "ggml.h"
 #include "ggml-backend.h"
-#include "gguf.h"
+#include "gguf_read.h"
+#include "gguf_descs.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -17,23 +18,23 @@ namespace tierlm {
 namespace {
 
 struct Keys {
-    gguf_context* g;
+    gg::File* g;
     std::string str(const std::string& k) const {
-        int64_t id = gguf_find_key(g, k.c_str());
-        return id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_STRING ? gguf_get_val_str(g, id) : "";
+        int64_t id = gg::find_key(g, k.c_str());
+        return id >= 0 && gg::kv_type(g, id) == gg::Str ? gg::val_str(g, id) : "";
     }
     double num(const std::string& k, double def) const {
-        int64_t id = gguf_find_key(g, k.c_str());
+        int64_t id = gg::find_key(g, k.c_str());
         if (id < 0) return def;
-        switch (gguf_get_kv_type(g, id)) {
-            case GGUF_TYPE_UINT32: return gguf_get_val_u32(g, id);
-            case GGUF_TYPE_INT32: return gguf_get_val_i32(g, id);
-            case GGUF_TYPE_UINT64: return (double)gguf_get_val_u64(g, id);
-            case GGUF_TYPE_INT64: return (double)gguf_get_val_i64(g, id);
-            case GGUF_TYPE_FLOAT32: return gguf_get_val_f32(g, id);
-            case GGUF_TYPE_UINT16: return gguf_get_val_u16(g, id);
-            case GGUF_TYPE_UINT8: return gguf_get_val_u8(g, id);
-            case GGUF_TYPE_BOOL: return gguf_get_val_bool(g, id) ? 1 : 0;
+        switch (gg::kv_type(g, id)) {
+            case gg::U32: return gg::val_u32(g, id);
+            case gg::I32: return gg::val_i32(g, id);
+            case gg::U64: return (double)gg::val_u64(g, id);
+            case gg::I64: return (double)gg::val_i64(g, id);
+            case gg::F32: return gg::val_f32(g, id);
+            case gg::U16: return gg::val_u16(g, id);
+            case gg::U8: return gg::val_u8(g, id);
+            case gg::Bool: return gg::val_bool(g, id) ? 1 : 0;
             default: return def;
         }
     }
@@ -43,10 +44,10 @@ struct Keys {
         return std::isfinite(v) ? (int)std::max(-1e9, std::min(1e9, v)) : -1;
     }
     bool floats(const std::string& k, float* out, int n) const {
-        int64_t id = gguf_find_key(g, k.c_str());
-        if (id < 0 || gguf_get_kv_type(g, id) != GGUF_TYPE_ARRAY || gguf_get_arr_type(g, id) != GGUF_TYPE_FLOAT32 ||
-            (int)gguf_get_arr_n(g, id) != n) return false;
-        std::memcpy(out, gguf_get_arr_data(g, id), sizeof(float) * n);
+        int64_t id = gg::find_key(g, k.c_str());
+        if (id < 0 || gg::kv_type(g, id) != gg::Arr || gg::arr_type(g, id) != gg::F32 ||
+            (int)gg::arr_len(g, id) != n) return false;
+        std::memcpy(out, gg::arr_data(g, id), sizeof(float) * n);
         return true;
     }
 };
@@ -109,11 +110,11 @@ std::vector<float> resize_bicubic(const std::vector<float>& src, int sw, int sh,
 }
 
 // One tensor of the file as floats (F32, F16 or BF16).
-std::vector<float> read_floats(std::ifstream& f, gguf_context* g, const char* name, ggml_tensor* t) {
-    const int64_t i = gguf_find_tensor(g, name);
+std::vector<float> read_floats(std::ifstream& f, gg::File* g, const char* name, ggml_tensor* t) {
+    const int64_t i = gg::find_tensor(g, name);
     if (i < 0 || !t) throw std::runtime_error(std::string("vision file is missing ") + name);
     std::vector<char> raw(ggml_nbytes(t));
-    f.seekg((std::streamoff)(gguf_get_data_offset(g) + gguf_get_tensor_offset(g, i)));
+    f.seekg((std::streamoff)(gg::data_offset(g) + gg::tensor_offset(g, i)));
     if (!f.read(raw.data(), (std::streamsize)raw.size())) throw std::runtime_error("vision file is cut short");
     const int64_t n = ggml_nelements(t);
     std::vector<float> out(n);
@@ -127,13 +128,12 @@ std::vector<float> read_floats(std::ifstream& f, gguf_context* g, const char* na
 }   // namespace
 
 bool is_vision_file(const std::string& path, std::string* why) {
-    gguf_init_params gp{ /*no_alloc=*/true, nullptr };
-    gguf_context* g = gguf_init_from_file(path.c_str(), gp);
+    gg::File* g = gg::open(path);
     if (!g) { if (why) *why = "not a GGUF file"; return false; }
     Keys k{g};
     const bool clip = k.str("general.architecture") == "clip";
     const std::string p = projector_of(k);
-    gguf_free(g);
+    gg::close(g);
     if (!clip) { if (why) *why = "not a vision (mmproj) file"; return false; }
     if (p != "qwen3vl_merger") { if (why) *why = "vision file of type '" + p + "', not supported yet"; return false; }
     return true;
@@ -149,15 +149,16 @@ Vision::~Vision() {
     if (cpu_) { forget_cpu_backend(cpu_); ggml_backend_free(cpu_); }
     if (wctx_) ggml_free(wctx_);
     if (xctx_) ggml_free(xctx_);
-    if (gguf_) gguf_free(gguf_);
+    if (gguf_) gg::close(gguf_);
 }
 
 std::unique_ptr<Vision> Vision::load(const std::string& path, const std::string& device, size_t keep) {
     std::unique_ptr<Vision> v(new Vision());
-    gguf_init_params gp{ /*no_alloc=*/true, &v->wctx_ };
-    v->gguf_ = gguf_init_from_file(path.c_str(), gp);
-    if (!v->gguf_) throw std::runtime_error("failed to read GGUF: " + path);
-    gguf_context* g = v->gguf_;
+    std::string why;
+    v->gguf_ = gg::open(path, &why);
+    if (!v->gguf_) throw std::runtime_error("failed to read GGUF: " + why);
+    if (!(v->wctx_ = gg::tensor_descs(v->gguf_))) throw std::runtime_error("no memory for the tensor list of " + path);
+    gg::File* g = v->gguf_;
     Keys k{g};
     if (k.str("general.architecture") != "clip") throw std::runtime_error("not a vision (mmproj) file");
     const std::string proj = projector_of(k);
@@ -183,10 +184,10 @@ std::unique_ptr<Vision> Vision::load(const std::string& path, const std::string&
     if (v->n_embd_ <= 0 || v->n_head_ <= 0 || n_block <= 0 || v->n_embd_ % v->n_head_ || v->out_dim_ <= 0 || v->merge_ != 2)
         throw std::runtime_error("vision file with incomplete or unexpected settings");
     if (k.num("clip.vision.is_deepstack_layers", 0) != 0) {
-        const int64_t id = gguf_find_key(g, "clip.vision.is_deepstack_layers");
-        if (id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_ARRAY && gguf_get_arr_type(g, id) == GGUF_TYPE_BOOL) {
-            const bool* d = (const bool*)gguf_get_arr_data(g, id);
-            for (size_t i = 0; i < gguf_get_arr_n(g, id); ++i)
+        const int64_t id = gg::find_key(g, "clip.vision.is_deepstack_layers");
+        if (id >= 0 && gg::kv_type(g, id) == gg::Arr && gg::arr_type(g, id) == gg::Bool) {
+            const bool* d = (const bool*)gg::arr_data(g, id);
+            for (size_t i = 0; i < gg::arr_len(g, id); ++i)
                 if (d[i]) throw std::runtime_error("Qwen3-VL DeepStack vision files are not supported yet");
         }
     }
@@ -306,13 +307,13 @@ std::unique_ptr<Vision> Vision::load(const std::string& path, const std::string&
         v->wbuf_ = ggml_backend_alloc_ctx_tensors(v->wctx_, v->main_);
         if (!v->wbuf_) throw std::runtime_error("not enough memory for the vision model");
         ggml_backend_buffer_set_usage(v->wbuf_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-        const size_t data0 = gguf_get_data_offset(g);
+        const size_t data0 = gg::data_offset(g);
         std::vector<char> buf;
-        for (int64_t i = 0; i < gguf_get_n_tensors(g); ++i) {
-            ggml_tensor* t = ggml_get_tensor(v->wctx_, gguf_get_tensor_name(g, i));
+        for (int64_t i = 0; i < gg::n_tensors(g); ++i) {
+            ggml_tensor* t = ggml_get_tensor(v->wctx_, gg::tensor_name(g, i));
             if (!t) continue;
             buf.resize(ggml_nbytes(t));
-            f.seekg((std::streamoff)(data0 + gguf_get_tensor_offset(g, i)));
+            f.seekg((std::streamoff)(data0 + gg::tensor_offset(g, i)));
             if (!f.read(buf.data(), (std::streamsize)buf.size())) throw std::runtime_error("vision file is cut short");
             ggml_backend_tensor_set(t, buf.data(), 0, buf.size());
         }

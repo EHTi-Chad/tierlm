@@ -1,12 +1,10 @@
 """Hand-made broken GGUF files: each must be refused by gguf_diff with exit code 2 and a message naming the problem.
 
-usage: python corrupt_cases.py <gguf_diff> <scratch dir> [<gguf_diff built with ggml>]
-With the third argument, also prints whether ggml's reader refuses each file (for information; not a pass/fail).
+usage: python corrupt_cases.py <gguf_diff> <scratch dir>
 """
 import os, struct, subprocess, sys
 
 exe, out = sys.argv[1], sys.argv[2]
-ggml = sys.argv[3] if len(sys.argv) > 3 else None
 os.makedirs(out, exist_ok=True)
 
 
@@ -114,12 +112,8 @@ def check(label, path, words):
         good = r.returncode == 0
     else:
         good = r.returncode == 2 and msg.startswith("error: ") and words in msg
-    g = ""
-    if ggml:
-        rg = subprocess.run([ggml, "--ggml", path], capture_output=True, text=True, errors="replace")
-        g = "  [ggml: %s]" % ("accepts" if rg.returncode == 0 else "refuses")
     ok &= good
-    print("%s %-22s rc=%d %s%s" % ("ok  " if good else "FAIL", label, r.returncode, msg[:150], g))
+    print("%s %-22s rc=%d %s" % ("ok  " if good else "FAIL", label, r.returncode, msg[:150]))
 
 
 for name, data, words in CASES:

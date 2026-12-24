@@ -27,20 +27,27 @@
     void* tlm_ = nullptr;
     bool tlm_on_ = true, tlm_tried_ = false, tlm_bk_ok_ = false;   // (bk: the QSA block keys in the GPU's cache are the engine's)
     std::string tlm_why_;                        // why it isn't used (said once)
-    // the new engine reads this model's prompts itself, experts in RAM included (NemoChonk, see prompt_switch): ggml's graph is only the
-    // fallback, for 256 tokens at a time, so no long prompt's working memory is kept free and the lent experts stay for a prompt
+    // the new engine reads every prompt of this model itself (own_prompts_on): at once where it has a reader that takes it
+    // (prompt_switch), else 16 tokens at a time. ggml's graph is only the fallback of an engine that can't be made, for 256 tokens
+    // at a time, so no long prompt's working memory is kept free and the lent experts stay for a prompt
     bool own_prompts_ = false;
     // Qwen4 with experts in RAM and its prompt reader on: the VRAM (MB) kept for the reader's memory, which is made with the engine. ggml's own
     // room stays: it still reads what the reader refuses (past the sparse attention's budget, pictures). 0: not used
     int prompt_room_mb_ = 0;
     int prompt_room_want() const;
     bool prompt_whole_ = false;                  // the last step was a prompt the engine read at once (its picks: prompt_picks_)
-    // Is our own prompt reader switched on for this model? TIERLM_Q4X_PREFILL=1: for every family that has one;
-    // TIERLM_NC_PREFILL=1 or 0: NemoChonk's alone, whatever the other says (Qwen4's is still behind ggml's on short prompts).
+    // No prompt goes to ggml in the moved families (Chad, Dec 24). TIERLM_OWN_PROMPTS=0: as before (long ones to ggml unless a reader takes them).
+    static bool own_prompts_on() {
+        const char* e = std::getenv("TIERLM_OWN_PROMPTS");
+        return !(e && e[0] == '0');
+    }
+    bool own_family() const { return hp_.arch == "qwen4exp" || hp_.nemochonk || hp_.qwen35() || hp_.gptoss() || hp_.gemma4; }
+    // Are the readers that take a prompt at once on for this model? On unless TIERLM_Q4X_PREFILL=0 (every family that has one) or
+    // TIERLM_NC_PREFILL=0 (NemoChonk's alone, whatever the other says); with TIERLM_OWN_PROMPTS=0 only when set to 1, as before.
     static bool prompt_switch(bool nemochonk) {
         const char* n = nemochonk ? std::getenv("TIERLM_NC_PREFILL") : nullptr;
         const char* e = n && *n ? n : std::getenv("TIERLM_Q4X_PREFILL");
-        return e && e[0] == '1';
+        return e && *e ? e[0] == '1' : own_prompts_on();
     }
     bool tlm_v2_ = false;                        // the new ggml-free engine: in this build and on (new_engine_on)
     void* (*tlm_create_)(int, const void*, char*, size_t) = nullptr;

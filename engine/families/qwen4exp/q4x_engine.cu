@@ -2,7 +2,7 @@
 // host emulator of the tests (TLM_HOST_EMU: compiled as C++, kernels run on engine/kernels/kemu.h). The kernels are
 // line m's library (engine/kernels, "Qwen4 step" in its README) plus the few in q4x_kernels.cuh.
 //
-// Structure as the ggml fork's token engine (record() enqueues a whole step; ~15 kernels a DeltaNet layer, ~20 an
+// Structure: record() enqueues a whole step (~15 kernels a DeltaNet layer, ~20 an
 // attention layer), with window widths 1-16: every buffer has 16 columns, every kernel reads n from the Step in device
 // memory, and the grids are sized by the recorded width.
 #include "q4x.h"
@@ -2082,7 +2082,7 @@ public:
         return !a.empty() ? a : pf_refuse(k, pos0 + c0, n_logits);
     }
     int prefill_max() const override { return pf_max > 0 ? pf_max : pf_cap(); }
-    int pf_cap() const { const char * e = std::getenv("TIERLM_Q4X_PREFILL_MAX"); const int v = e ? std::atoi(e) : m.nc ? 2048 : 512; return v < 48 ? 48 : v > 4096 ? 4096 : v / 16 * 16; }
+    int pf_cap() const { const char * e = std::getenv("TIERLM_Q4X_PREFILL_MAX"); const int v = e ? std::atoi(e) : 2048; return v < 48 ? 48 : v > 4096 ? 4096 : v / 16 * 16; }
     bool pf_alloc() {
         if (m.nc) return nc_pf_alloc();
         if (pf_mem) return true;
@@ -2118,6 +2118,13 @@ public:
         if (!r_alloc(&pf_mem, off)) return fail("not enough VRAM for reading prompts at once (TIERLM_Q4X_PREFILL_MAX smaller?)");
         off = 0;
         for (auto & e : list) { *e.first = (char *) pf_mem + off; off += (e.second + 255) & ~(size_t) 255; }
+        std::fprintf(stderr, "engine: long prompts are read %d tokens at once (%.0f MB on the card)\n", N, off / 1e6);
+        if (m.plain) {                                  // (one stream: every block's output is added whole)
+            const std::vector<float> one((size_t) N, 1.0f);
+            std::string e1;
+            r_copy(injfp, one.data(), one.size() * 4, H2D, stream);
+            if (!r_sync(stream, e1)) return fail(e1);
+        }
         if (!r_alloc_host((void **) &h_pfst, sizeof(Step) * (N / 16 + 1)) || !r_alloc_host((void **) &h_pos, (size_t) N * 4) ||
             !r_alloc_host((void **) &h_pf, (size_t) N * (E + (K_ple > 0 ? K_ple : 0)) * 4)) return fail("couldn't pin host memory for prompts");
         if (in_ram) {
@@ -2260,7 +2267,8 @@ public:
     // a stream mixer over all n columns (prefill_hc.cuh). TIERLM_Q4X_PREFILL_WIDE=0: 16 at a time, as first written
     bool pf_wide(const Mixer & mx, bool inject) const {
         static const bool on = !(std::getenv("TIERLM_Q4X_PREFILL_WIDE") && std::getenv("TIERLM_Q4X_PREFILL_WIDE")[0] == '0');
-        return on && !m.plain && HC * E <= kPfHcPer * 1024 && HC <= kHcMax && E % 32 == 0 && m.hc_rank % 32 == 0 && mx.up.data && (mx.di.data || (mx.down.data && (!inject || mx.inj.data)));
+        if (m.plain) return on && HC == 1 && E <= kPfHcPer * 1024;
+        return on && HC * E <= kPfHcPer * 1024 && HC <= kHcMax && E % 32 == 0 && m.hc_rank % 32 == 0 && mx.up.data && (mx.di.data || (mx.down.data && (!inject || mx.inj.data)));
     }
     // TIERLM_Q4X_PREFILL_SUB=n (default 1024): the mixers n columns at a time (512 to 2,048: within 3%, Dec 23)
     int pf_sub() const { static const int v = std::getenv("TIERLM_Q4X_PREFILL_SUB") ? std::max(128, std::atoi(std::getenv("TIERLM_Q4X_PREFILL_SUB")) / 128 * 128) : 1024; return v; }
@@ -2270,7 +2278,21 @@ public:
         if (pf_owed) go("k_pf_inject", k_pf_inject, dim3((unsigned) ((E + 255) / 256), (unsigned) n), dim3(256), 0, Xp, pf_owed, (const float *) injfp, E, HC);
         pf_owed = nullptr;
     }
+    // one stream: the block output before it added, then the RMS norm alone, into hp and hqp (injfp holds ones, see pf_alloc)
+    bool pf_norm(const Mixer & mx, int n) {
+        PfHcArgs a;
+        std::memset(&a, 0, sizeof a);
+        a.X = Xp; a.w = mx.norm; a.rn = xnp; a.xq = hqp; a.h = hp; a.E = E; a.HC = 1; a.eps = m.rms_eps;
+        if (pf_owed) { a.add = pf_owed; a.add_inj = injfp; }
+        if (E == 2048) go("k_pf_hc_norm1<8>", k_pf_hc_norm1<8>, dim3(1, (unsigned) n), dim3(256), 0, a);
+        else if (E == 4096) go("k_pf_hc_norm1<16>", k_pf_hc_norm1<16>, dim3(1, (unsigned) n), dim3(256), 0, a);
+        else go("k_pf_hc_norm", k_pf_hc_norm, dim3((unsigned) n), dim3(1024), 0, a);
+        go("k_pf_norm_f", k_pf_norm_f, dim3((unsigned) ((E + 255) / 256), (unsigned) n), dim3(256), 0, a);
+        pf_owed = nullptr;
+        return err.empty();
+    }
     bool pf_mixer(const Mixer & mx, bool inject, int n) {
+        if (m.plain) return pf_norm(mx, n);
         for (int c0 = 0; c0 < n; c0 += pf_sub())
             if (!pf_mixer_part(mx, inject, c0, std::min(pf_sub(), n - c0))) return false;
         pf_owed = nullptr;
@@ -2316,7 +2338,8 @@ public:
     std::string pf_refuse(int n, int pos0, int n_logits) const {
         if (family) return "family mode";
         if (m.nc) return nc_pf_refuse(n, pos0, n_logits);
-        if (m.plain) return "Qwen3.5's layers";
+        if (m.gpo || m.g4) return "a family whose prompts are read 16 tokens at a time";
+        if (m.plain && !ramx.empty() && m.n_expert == 0) return "feed-forward parts in RAM";
         if (pf_none) return "no room on the card for the prompt reader's memory";
         if (!ramx.empty() && (!pf_ram_on() || !o.ram_expert)) return !pf_ram_on() ? "experts in RAM (TIERLM_Q4X_PREFILL_RAM=0)" : "experts in RAM the engine can't copy itself";
         if (!ramx.empty() && !pf_mem) return "the prompt reader's memory wasn't made with the engine";
@@ -2422,7 +2445,7 @@ public:
                 if (L.ba.data) { if (!gemm_go(L.ba, hqp, E / 32, E, bap, 2 * Hv, n, "DeltaNet beta/alpha")) return false; }
                 else {
                     // (few rows: in 8 pieces of K, or 16 blocks would do all of it)
-                    auto few = [&](const Mat & w) { return pf_q8 && w.type == T_Q8_0 && w.nb1 % 16 == 0 && (uintptr_t) w.data % 16 == 0 && E % (128 * 8) == 0; };
+                    auto few = [&](const Mat & w) { return pf_q8 && w.type == T_Q8_0 && w.nb1 % 16 == 0 && (uintptr_t) w.data % 16 == 0 && E % (128 * 8) == 0 && 16 * Hv <= HC * E; };
                     if (few(L.beta) && few(L.alpha)) {
                         const int64_t ps8 = (int64_t) n * 2 * Hv;
                         if (!gemm_go(L.beta, hqp, E / 32, E, gp, 2 * Hv, n, "DeltaNet beta", nullptr, nullptr, false, 0, 0, Hv, 8, ps8) ||
@@ -2515,6 +2538,17 @@ public:
             pf_mark("products out");
             pf_owed = yp;                               // (added to the streams by the next mixer's norm, or by pf_settle)
             if (!pf_wide(L.mix_ffn, true)) pf_settle(n);
+            if (m.plain && !L.router.data) {            // a dense model: gate and up, SwiGLU, down
+                if (pf_wide(L.mix_ffn, true)) { if (!pf_mixer(L.mix_ffn, true, n)) return false; }
+                else {
+                    for (int k = 0; k < nch; ++k) { pf_chunk(k); if (!mixer(L.mix_ffn, true, 16, "feed-forward norm")) return false; }
+                    pf_base();
+                }
+                if (!pf_shared(L, n)) return false;
+                pf_owed = yshp;
+                pf_mark("feed-forward");
+                continue;
+            }
             // the feed-forward mixer and the router: all columns at once, or 16 at a time
             if (pf_wide(L.mix_ffn, true)) {
                 if (!pf_mixer(L.mix_ffn, true, n)) return false;
@@ -2623,6 +2657,7 @@ public:
             pf_mark("shared expert, sum");
         }
         pf_settle(n);
+        if (m.plain && want_hid && !pf_norm(m.out, n)) return false;   // (every column's last norm, for its MTP block)
         // the last mixer and the head for the last chunk's columns; the drafters' inputs for every column
         const int kl = nch - 1, wl = n - 16 * kl;
         pf_chunk(kl);
@@ -2661,7 +2696,7 @@ public:
         }
         if (out_logits) std::memcpy(out_logits, h_logits, (size_t) n_logits * vstride * 4);
         if (out_idx && m.n_qsa > 0) r_copy(out_idx, idxp, (size_t) n * m.n_qsa * m.qsa_dim * 4, D2H, stream);
-        if (out_hid) r_copy(out_hid, m.nc ? hp : Xp, (size_t) n * hid_w() * 4, D2H, stream);
+        if (out_hid) r_copy(out_hid, m.nc || m.plain ? hp : Xp, (size_t) n * hid_w() * 4, D2H, stream);
         if (out_taps && !o.tap_layers.empty()) r_copy(out_taps, tapsp, (size_t) n * o.tap_layers.size() * E * 4, D2H, stream);
         if (!sync_step(e2)) { err = e2; return 1; }
         return 0;
@@ -2875,8 +2910,8 @@ public:
             if (!r_sync(stream, e3)) return fail(e3);
             gdn_tab = (GdnCommitLayer *) t;
         }
-        if (!m.nc && o.prompts && pf_ram_on() && o.ram_expert && !ramx.empty() && !pf_alloc()) {   // (no room: prompts stay on ggml's graph, replies go on here)
-            std::fprintf(stderr, "engine: long prompts stay on ggml's graph (%s)\n", err.c_str());
+        if (!m.nc && !m.gpo && !m.g4 && o.prompts && (ramx.empty() || (pf_ram_on() && o.ram_expert && m.n_expert > 0)) && !pf_alloc()) {   // (no room: prompts are read 16 tokens at a time)
+            std::fprintf(stderr, "engine: long prompts are read 16 tokens at a time (%s)\n", err.c_str());
             err.clear();
             pf_none = true;
             if (pf_mem) { r_free(pf_mem); pf_mem = nullptr; }
@@ -3197,7 +3232,7 @@ public:
     }
     bool check_shapes() {
         if (m.n_layer == 0 && m.dfl.on) return dfl_shapes();   // (tests: the drafter alone)
-        if (m.dfl.on && !dfl_shapes()) {                     // (the step still runs; the drafter stays on ggml's graph)
+        if (m.dfl.on && !dfl_shapes()) {                     // (the step still runs; no drafter on the engine)
             std::fprintf(stderr, "engine: %s: the drafter isn't run by the engine\n", err.c_str());
             err.clear(); m.dfl.on = false;
         }

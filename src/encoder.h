@@ -16,7 +16,7 @@ struct ggml_backend_sched;
 struct ggml_backend_buffer;
 struct ggml_context;
 struct ggml_tensor;
-struct gguf_context;
+namespace tierlm::gg { class File; }
 
 namespace tierlm {
 
@@ -59,7 +59,7 @@ private:
     ggml_tensor *tok_embd_ = nullptr, *type_embd_ = nullptr, *pos_embd_ = nullptr, *embd_norm_ = nullptr, *embd_norm_b_ = nullptr;
     std::vector<Layer> layers_;
     ggml_context* wctx_ = nullptr;
-    gguf_context* gguf_ = nullptr;
+    gg::File* gguf_ = nullptr;
     ggml_backend* cpu_ = nullptr;
     ggml_backend* main_ = nullptr;
     ggml_backend_buffer* wbuf_ = nullptr;

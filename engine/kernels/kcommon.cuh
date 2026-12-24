@@ -98,7 +98,7 @@ static __device__ __host__ __forceinline__ uint16_t f2h_bits(float f) {
     return (uint16_t) (s | (q + (rem > 0x1000u || (rem == 0x1000u && (q & 1)))));
 }
 
-// Context memory: a row of `hd` numbers as f16, f32, or blocks of 32 in ggml's layouts: q8_0 (34 bytes: f16 d, 32 int8),
+// Context memory: a row of `hd` numbers as f16, f32, or blocks of 32 in the usual layouts: q8_0 (34 bytes: f16 d, 32 int8),
 // q5_0 (22: f16 d, the 32 fifth bits, 16 bytes of two 4-bit codes) and q4_0 (18: f16 d, 16 bytes of two codes)
 enum CtxType : int { KV_F16 = 0, KV_Q8_0 = 1, KV_F32 = 2, KV_Q5_0 = 3, KV_Q4_0 = 4 };   // context memory (not gguf.h's KvType: metadata)
 static __device__ __host__ __forceinline__ int64_t kv_row_bytes(int kv, int hd) {
@@ -120,7 +120,7 @@ static __device__ __forceinline__ float kv_get(int kv, const uint8_t * row, int 
     const uint8_t * b = row + (i / 32) * 18;
     return h2f_d(ld16(b)) * (float) (((b[2 + l % 16] >> (l < 16 ? 0 : 4)) & 15) - 8);
 }
-// One warp stores 32 consecutive numbers (lane l: number i0 + l, i0 a multiple of 32) of a row, rounded as ggml does (and
+// One warp stores 32 consecutive numbers (lane l: number i0 + l, i0 a multiple of 32) of a row, rounded to nearest (and
 // engine/cpu's kv_store). q8_0: d = max|x| / 127 kept as f16, codes round(x / d) with the unrounded d. q5_0 / q4_0: d = the
 // number of largest magnitude, with its sign (the first of equals), / -16 or / -8; codes from 0 up, the middle is 0.
 static __device__ __forceinline__ void kv_put32(int kv, uint8_t * row, int i0, float v) {

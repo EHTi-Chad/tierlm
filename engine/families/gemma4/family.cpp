@@ -12,7 +12,7 @@
 // Not here yet (the old path keeps running such models): weights or caches outside VRAM (the per-layer token table of
 // E2B / E4B is 2.3 / 2.8 GB at Q4: placement may put it in RAM; see README), experts in RAM (ExpertTable slots, mailbox),
 // more than one conversation, YaRN rotary scaling, prompt chunks (record_prompt: prompts go through decode windows),
-// images (mmproj). Plain C++: no GPU names, no ggml.
+// images (mmproj). Plain C++: no GPU names.
 #include "g4.h"
 #include "tlm/family.h"
 #include "core/registry.h"

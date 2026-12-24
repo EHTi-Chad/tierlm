@@ -115,6 +115,13 @@ __global__ void __launch_bounds__(256) k_pf_hc_norm1(const PfHcArgs p) {
     for (int j = 0; j < PER; ++j) a8_put(q + j * 8, x[j] * r * w[j * 256]);
     tlm_pdl_trigger();
 }
+// One stream (Qwen3.5's layers), after k_pf_hc_norm: the normed numbers as floats too, h[c][e] = X[c][e] rn[c] w[e]. Grid (ceil(E / 256), N); 256 threads
+__global__ void __launch_bounds__(256) k_pf_norm_f(const PfHcArgs p) {
+    tlm_pdl_wait();
+    const int c = (int) blockIdx.y, e = (int) (blockIdx.x * 256 + threadIdx.x);
+    if (e < p.E) p.h[(size_t) c * p.E + e] = p.X[(size_t) c * p.E + e] * p.rn[c] * p.w[e];
+    tlm_pdl_trigger();
+}
 // Grid N; 256 threads (rank up to 256 a pass)
 __global__ void __launch_bounds__(256) k_pf_hc_z(const PfHcArgs p) {
     tlm_pdl_wait();

@@ -2,7 +2,8 @@
 #include "backends.h"
 #include "ggml.h"
 #include "ggml-backend.h"
-#include "gguf.h"
+#include "gguf_read.h"
+#include "gguf_descs.h"
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -19,30 +20,31 @@ Encoder::~Encoder() {
     if (main_ && main_ != cpu_) ggml_backend_free(main_);
     if (cpu_) { forget_cpu_backend(cpu_); ggml_backend_free(cpu_); }
     if (wctx_) ggml_free(wctx_);
-    if (gguf_) gguf_free(gguf_);
+    if (gguf_) gg::close(gguf_);
 }
 
 std::unique_ptr<Encoder> Encoder::load(const std::string& path, const std::string& device) {
     std::unique_ptr<Encoder> e(new Encoder());
-    gguf_init_params gp{ /*no_alloc=*/true, &e->wctx_ };
-    e->gguf_ = gguf_init_from_file(path.c_str(), gp);
-    if (!e->gguf_) throw std::runtime_error("failed to read GGUF: " + path);
-    gguf_context* g = e->gguf_;
+    std::string why;
+    e->gguf_ = gg::open(path, &why);
+    if (!e->gguf_) throw std::runtime_error("failed to read GGUF: " + why);
+    if (!(e->wctx_ = gg::tensor_descs(e->gguf_))) throw std::runtime_error("no memory for the tensor list of " + path);
+    gg::File* g = e->gguf_;
     auto sval = [&](const std::string& k) -> std::string {
-        int64_t id = gguf_find_key(g, k.c_str());
-        return id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_STRING ? gguf_get_val_str(g, id) : "";
+        int64_t id = gg::find_key(g, k.c_str());
+        return id >= 0 && gg::kv_type(g, id) == gg::Str ? gg::val_str(g, id) : "";
     };
     auto num = [&](const std::string& k, double def) -> double {
-        int64_t id = gguf_find_key(g, k.c_str());
+        int64_t id = gg::find_key(g, k.c_str());
         if (id < 0) return def;
-        switch (gguf_get_kv_type(g, id)) {
-            case GGUF_TYPE_UINT32: return gguf_get_val_u32(g, id);
-            case GGUF_TYPE_INT32: return gguf_get_val_i32(g, id);
-            case GGUF_TYPE_UINT64: return (double)gguf_get_val_u64(g, id);
-            case GGUF_TYPE_INT64: return (double)gguf_get_val_i64(g, id);
-            case GGUF_TYPE_FLOAT32: return gguf_get_val_f32(g, id);
-            case GGUF_TYPE_UINT16: return gguf_get_val_u16(g, id);
-            case GGUF_TYPE_UINT8: return gguf_get_val_u8(g, id);
+        switch (gg::kv_type(g, id)) {
+            case gg::U32: return gg::val_u32(g, id);
+            case gg::I32: return gg::val_i32(g, id);
+            case gg::U64: return (double)gg::val_u64(g, id);
+            case gg::I64: return (double)gg::val_i64(g, id);
+            case gg::F32: return gg::val_f32(g, id);
+            case gg::U16: return gg::val_u16(g, id);
+            case gg::U8: return gg::val_u8(g, id);
             default: return def;
         }
     };
@@ -143,13 +145,13 @@ std::unique_ptr<Encoder> Encoder::load(const std::string& path, const std::strin
         ggml_backend_buffer_set_usage(e->wbuf_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
         std::ifstream f(path, std::ios::binary);
         if (!f) throw std::runtime_error("cannot open " + path);
-        const size_t base = gguf_get_data_offset(g);
+        const size_t base = gg::data_offset(g);
         std::vector<char> buf;
-        for (int64_t i = 0; i < gguf_get_n_tensors(g); ++i) {
-            ggml_tensor* t = ggml_get_tensor(e->wctx_, gguf_get_tensor_name(g, i));
+        for (int64_t i = 0; i < gg::n_tensors(g); ++i) {
+            ggml_tensor* t = ggml_get_tensor(e->wctx_, gg::tensor_name(g, i));
             if (!t) continue;
             buf.resize(ggml_nbytes(t));
-            f.seekg((std::streamoff)(base + gguf_get_tensor_offset(g, i)));
+            f.seekg((std::streamoff)(base + gg::tensor_offset(g, i)));
             if (!f.read(buf.data(), (std::streamsize)buf.size())) throw std::runtime_error("embedding model file is cut short");
             ggml_backend_tensor_set(t, buf.data(), 0, buf.size());
         }

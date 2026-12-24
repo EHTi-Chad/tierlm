@@ -41,12 +41,12 @@ struct FamilyNeeds {
 };
 
 // One point of the per-layer trace (check L). The printed NAME is "<name>-<layer>" (layer from 0 in file order), or
-// <name> alone when layer is -1, matching the ggml path's TIERLM_TRACE names, so the referee compares the two paths
+// <name> alone when layer is -1, matching the TIERLM_TRACE names, so the referee compares the two paths
 // point by point. Every family lists at least attn_out-L and ffn_out-L for each layer (block outputs before they are
 // added back) and "final" (the hidden state after the final norm). The family writes [width, n_tok] f32 for each
 // point; the core prints the lines and writes the whole vectors (engine/include/tlm/CHECK_LINES.md, "L").
 struct TracePoint {
-    std::string name;                        // "attn_out", "ffn_out", "final", ... as the ggml graph names them; no spaces
+    std::string name;                        // "attn_out", "ffn_out", "final", ... no spaces
     int layer = -1;                          // -1: not a layer's (embedding, "final", logits)
     int width = 0;                           // f32 numbers a row
 };

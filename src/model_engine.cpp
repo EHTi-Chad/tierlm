@@ -10,7 +10,7 @@
 // else runs ggml's graph as before.
 //
 // TIERLM_ENGINE=2 (builds with TIERLM_Q4X_ENGINE, see engine/families/qwen4exp/CMAKE_CHANGES.md): the same steps run
-// the ggml-free port of that engine (engine/families/qwen4exp) instead, through the same four entry points; any other
+// the port of that engine (engine/families/qwen4exp) instead, through the same four entry points; any other
 // value, or a build without it, is unchanged.
 #include <set>
 #include "model.h"
@@ -80,7 +80,7 @@ ggml_tlm_exp exps(const ggml_tensor* t) {
 const float* f32p(const ggml_tensor* t) { return t && t->type == GGML_TYPE_F32 ? (const float*)t->data : nullptr; }
 
 #if defined(TIERLM_Q4X_ENGINE)
-// ---- TIERLM_ENGINE=2: the ggml-free qwen4exp step behind the new engine's entry points ----
+// ---- TIERLM_ENGINE=2: the qwen4exp step behind the new engine's entry points ----
 bool env_off(const char* k) { const char* e = std::getenv(k); return e && e[0] == '0'; }
 tlm::q4x::Mat q4m(const ggml_tlm_mat& a) {
     tlm::q4x::Mat w; w.data = a.data; w.type = a.type; w.ne0 = a.ne0; w.ne1 = a.ne1; w.nb1 = a.nb1; return w;
@@ -344,7 +344,7 @@ void q4x_rope(void* p, const int* r3, const int* b3, int n) { ((Q4xBox*)p)->e->s
 bool q4x_prefill_ok(void* p, int n, int pos0, int nl) {
     const std::string why = ((Q4xBox*)p)->e->prefill_refuse(n, pos0, nl);
     static std::set<std::string> told;
-    if (!why.empty() && told.insert(why).second) std::fprintf(stderr, "engine: a prompt went to ggml's graph (prompt kernels: %s)\n", why.c_str());
+    if (!why.empty() && told.insert(why).second) std::fprintf(stderr, "engine: a prompt isn't read at once (%s)\n", why.c_str());
     return why.empty();
 }
 const char* q4x_error(void* p) { return ((Q4xBox*)p)->e->error().c_str(); }
@@ -1204,7 +1204,7 @@ bool Model::engine_make() {
     }
 #endif
 #if defined(TIERLM_Q4X_ENGINE)
-    q4x_own_prompts = v2 && (own_prompts_ || prompt_room_mb_ > 0);
+    q4x_own_prompts = v2 && ((own_prompts_ && hp.nemochonk && !pool_ && place_.ssd_layers == 0) || prompt_room_mb_ > 0);
     q4x_want_picks = v2 && hp.n_expert > 0 && !q4x_ramx.empty() && !env_off("TIERLM_Q4X_PICKS");
 #endif
     tlm_ = tlm_create_(dev, &m, err, sizeof err);
@@ -1229,7 +1229,7 @@ bool Model::engine_make() {
     tlm_embd_.assign((size_t)hp.n_embd, 0.0f);
     tlm_ple_.assign((size_t)std::max(1, m.ple_heads * m.ple_dim), 0.0f);
 #if defined(TIERLM_Q4X_ENGINE)
-    if (v2) std::fprintf(stderr, "engine: replies run the ggml-free %s step (%d layers on %s%s)\n", nc ? "nemochonk" : q35 || gpo || g4 ? hp.arch.c_str() : "qwen4exp", hp.n_layer, dn,
+    if (v2) std::fprintf(stderr, "engine: replies run the %s step (%d layers on %s%s)\n", nc ? "nemochonk" : q35 || gpo || g4 ? hp.arch.c_str() : "qwen4exp", hp.n_layer, dn,
                          (nc || q35) && q4x_mtp.on ? "; its MTP block too" : q4x_dfl.on ? "; the DFlash drafter too" : dfl_ ? "; the DFlash drafter on its ggml graphs, fed the engine's taps" : "");
 #endif
     return true;
@@ -1247,7 +1247,7 @@ bool Model::engine_takes_windows() {
 
 bool Model::engine_takes_prompts() {
 #if defined(TIERLM_Q4X_ENGINE)
-    if (pool_) return true;                                       // (in windows of 16: see engine_step)
+    if (pool_ || (own_prompts_ && tlm_v2_ && tlm_on_)) return true;   // (whole, or in windows of 16: see engine_step)
     return tlm_prefill_ || (tlm_v2_ && !tlm_tried_ && prompt_switch(hp_.nemochonk));
 #else
     return false;
@@ -1296,7 +1296,7 @@ void Model::engine_rope_at(int pos, int n) {
 
 // A short text prompt (a tool step's 20 to 250 tokens) the new engine reads itself, in windows of 16, with all the experts on the
 // card: ggml's graph sends every look-back key of the chat to the card again (190 MB at 69,000 tokens) and makes a new graph.
-// TIERLM_Q4X_SHORT=n: up to n tokens (0: none; default 256).
+// TIERLM_Q4X_SHORT=n: up to n tokens (0: none; default 256). own_prompts_: any number, wherever its experts are; ggml reads none.
 bool Model::engine_reads_short(int n, bool image) const {
 #if defined(TIERLM_Q4X_ENGINE)
     static const int most = std::getenv("TIERLM_Q4X_SHORT") ? std::atoi(std::getenv("TIERLM_Q4X_SHORT")) : 256;
@@ -1304,6 +1304,7 @@ bool Model::engine_reads_short(int n, bool image) const {
     static const bool pics = !env_off("TIERLM_Q4X_PICS");
     // (a dense model with parts in RAM: every window of 16 reads them all once more, so ggml's graph takes more than two windows)
     const int lim = hp_.n_expert == 0 && place_.mode == "experts" && place_.cpu_weights + place_.ssd_weights > ram_table_bytes() ? std::min(most, 32) : most;
+    if (own_prompts_) return tlm_v2_ && tlm_on_ && (tlm_ || !tlm_tried_) && (!image || (pics && hp_.mrope));
     return tlm_v2_ && tlm_on_ && (tlm_ || !tlm_tried_) && (hp_.arch == "qwen4exp" || hp_.qwen35() || hp_.gptoss() || hp_.gemma4) && (live_.empty() || pool_) && (image ? pics && hp_.mrope : n <= lim);
 #else
     (void)n; (void)image;
@@ -1334,7 +1335,11 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
     prompt_whole_ = false;
     const bool brief = (!pool_ || image) && !groups && engine_reads_short(n_tok, image);
     if (brief && !tlm_window_) engine_make();
-    if ((image ? brief : pool_ || brief) && tlm_window_ && n_tok > 16 && snapshots <= 1 && seq == 0 && cell == pos && !groups) {
+    // (own_prompts_: past the short ones, a prompt the reader takes at once isn't read in windows)
+    static const int short_most = std::getenv("TIERLM_Q4X_SHORT") ? std::atoi(std::getenv("TIERLM_Q4X_SHORT")) : 32;
+    const bool whole = own_prompts_ && !pool_ && !image && !groups && n_tok > std::max(16, short_most) && snapshots <= 1 && seq == 0 && cell == pos &&
+                       tlm_prefill_ && tlm_ && tlm_prefill_ok_(tlm_, n_tok, pos, std::max(1, n_logits));
+    if (!whole && (image ? brief : pool_ || brief) && tlm_window_ && n_tok > 16 && snapshots <= 1 && seq == 0 && cell == pos && !groups) {
         // A prompt of a model with a RAM pool: windows of 16 tokens, each reading only the experts its tokens pick. ggml's
         // graph would read the experts from the file, past the pool. The VRAM experts follow window by window.
         std::vector<float> hid, taps;                             // (a drafter's inputs: MTP's hidden states, DFlash's taps)

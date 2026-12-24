@@ -3,7 +3,7 @@
 // replay per width, accept, reset); v2 adds the device-side check loop (guess_into -> window -> keep_on_device ->
 // accept_on_device, only the KeepReport read back), the trace hook, and the relay protocol with a CPU worker thread
 // running a family's CpuLayers. It proves the headers are usable together; it computes nothing real.
-// Build: see ../check.sh (g++ -std=c++17, no GPU, no ggml).
+// Build: see ../check.sh (g++ -std=c++17, no GPU).
 #include "tlm/core.h"
 #include "tlm/draft.h"
 #include "tlm/family.h"

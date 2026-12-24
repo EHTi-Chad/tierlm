@@ -30,7 +30,7 @@
 #include "speculate.h"
 #include "tokenizer.h"
 #include "fidelity.h"
-#include "gguf.h"
+#include "gguf_read.h"
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -143,17 +143,16 @@ int main(int argc, char** argv) {
         // TIERLM_HOT=1 (tests): the busiest experts in VRAM, as the app's "Keep the busiest experts in VRAM", from a
         // made-up usage (lower-numbered experts busier, a different order in each layer); =live: live hot experts
         if (const char* hv = std::getenv("TIERLM_HOT")) {
-            gguf_init_params gp{ true, nullptr };
-            if (gguf_context* gc = gguf_init_from_file(argv[1], gp)) {
-                const int64_t ai = gguf_find_key(gc, "general.architecture");
-                const std::string arch = ai >= 0 && gguf_get_kv_type(gc, ai) == GGUF_TYPE_STRING ? gguf_get_val_str(gc, ai) : "";
-                auto u = [&](const std::string& k) { const int64_t i = gguf_find_key(gc, k.c_str()); return i >= 0 && gguf_get_kv_type(gc, i) == GGUF_TYPE_UINT32 ? (int)gguf_get_val_u32(gc, i) : 0; };
+            if (tierlm::gg::File* gc = tierlm::gg::open(argv[1])) {
+                const int64_t ai = tierlm::gg::find_key(gc, "general.architecture");
+                const std::string arch = ai >= 0 && tierlm::gg::kv_type(gc, ai) == tierlm::gg::Str ? tierlm::gg::val_str(gc, ai) : "";
+                auto u = [&](const std::string& k) { const int64_t i = tierlm::gg::find_key(gc, k.c_str()); return i >= 0 && tierlm::gg::kv_type(gc, i) == tierlm::gg::U32 ? (int)tierlm::gg::val_u32(gc, i) : 0; };
                 int L = u(arch + ".block_count");
                 const int E = u(arch + ".expert_count");
                 // (Inkling 2's earlier looped layout counts a loop layer once for every pass over it)
                 if (const int passes = u(arch + ".num_loops"); passes > 1) L -= (passes - 1) * (u(arch + ".loop.core_end") - u(arch + ".loop.core_start"));
                 L -= u(arch + ".nextn_predict_layers");       // (an MTP block's layer isn't one of the model's: with it the usage was ignored)
-                gguf_free(gc);
+                tierlm::gg::close(gc);
                 if (L > 0 && E > 0) {
                     o.expert_usage.assign((size_t)L * E, 0.0f);
                     for (int l = 0; l < L; ++l) for (int e = 0; e < E; ++e) o.expert_usage[(size_t)l * E + e] = 1.0f + (float)((e * 7 + l * 3) % E);

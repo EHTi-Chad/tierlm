@@ -1,7 +1,7 @@
 // gpt-oss family (GGUF architecture "gpt-oss": gpt-oss-20b, gpt-oss-120b, HyperNova-60B): the decode step as a recipe
-// of engine/kernels' shared blocks plus the few gpt-oss pieces the library lacks (gpo_kernels.cuh), ggml-free.
+// of engine/kernels' shared blocks plus the few gpt-oss pieces the library lacks (gpo_kernels.cuh).
 //
-// Plain C++ here (no GPU or ggml headers): what a caller hands over (Model: weights, caches and settings as device
+// Plain C++ here (no GPU headers): what a caller hands over (Model: weights, caches and settings as device
 // addresses and GGUF type numbers) and what it gets (Engine). Two callers, as for the qwen35 family:
 //   - the family (family.cpp, tlm::Family "gpt-oss"): the core places everything and captures; Engine only enqueues on
 //     the core's stream into the core's scratch (family mode);

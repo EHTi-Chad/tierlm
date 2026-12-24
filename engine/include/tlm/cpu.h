@@ -1,5 +1,5 @@
 // tierlm engine contracts: CPU work beside the card (Chad, Dec 19). Three kinds, each a worker with its own CPU kernels
-// (engine/cpu, compartment 7: AVX2 / AVX-512 picked at run time, read through engine/quant.h; no ggml-cpu):
+// (engine/cpu, compartment 7: AVX2 / AVX-512 picked at run time, read through engine/quant.h):
 //   1. experts in RAM          - mailbox.h + CpuExpertRecipe (core.h). The family states the maths; the core runs it.
 //   2. attention over context memory in RAM - relay.h (RELAY_ATTN) + CpuAttnRecipe below. The family states the maths;
 //      the core runs it. Plain attention only (GQA, sliding window, sinks, softcap, f16 / q8_0 rows), as today.

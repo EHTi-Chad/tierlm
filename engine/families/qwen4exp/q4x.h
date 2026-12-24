@@ -1,6 +1,6 @@
-// qwen4exp family (Qwen4-35B-A3B, Qwen3.8 Flash-Next): the hand-tuned decode step, ggml-free (compartment 4, N1).
+// qwen4exp family (Qwen4-35B-A3B, Qwen3.8 Flash-Next): the hand-tuned decode step (compartment 4, N1).
 //
-// Plain C++ here (no GPU or ggml headers): what a caller hands over (Model: the weights, caches and settings, as device
+// Plain C++ here (no GPU headers): what a caller hands over (Model: the weights, caches and settings, as device
 // addresses and GGUF type numbers) and what it gets (Engine). Two callers:
 //   - src/model_engine.cpp (TIERLM_ENGINE=2): today's loader placed the weights and caches; Engine owns its working
 //     memory, captures one graph per window width and copies logits back (standalone mode);

@@ -5,8 +5,8 @@
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
 #include "backends.h"
-#include "gguf.h"
 #include "gguf_read.h"
+#include "gguf_descs.h"
 #include <algorithm>
 #include <atomic>
 #include <set>
@@ -102,14 +102,14 @@ bool Model::ink_fa() const {
 }
 
 // About what q4x_engine.cu's pf_alloc takes with experts in RAM, in MB: worked out from its list, a little over (its log says the real size).
-// The same two settings as there: TIERLM_Q4X_PREFILL_MAX (tokens at once, 512) and TIERLM_Q4X_PREFILL_RING (MB for experts on their way, 384).
+// The same two settings as there: TIERLM_Q4X_PREFILL_MAX (tokens at once, 2,048) and TIERLM_Q4X_PREFILL_RING (MB for experts on their way, 384).
 int Model::prompt_room_want() const {
     const char* me = std::getenv("TIERLM_Q4X_PREFILL_MAX");
     const char* re = std::getenv("TIERLM_Q4X_PREFILL_RING");
-    const int64_t N = std::clamp(me ? std::atoi(me) : 512, 48, 4096), ring = std::max(16, re ? std::atoi(re) : 384);
+    const int64_t N = std::clamp(me ? std::atoi(me) : own_prompts_on() ? 2048 : 512, 48, 4096), ring = std::max(16, re ? std::atoi(re) : 384);
     const int64_t E = hp_.n_embd, HC = std::max(1, hp_.hc), NU = hp_.n_expert_used, F = hp_.n_ff_exp, pairs = std::min(N * NU, std::max<int64_t>(N, 8192));
     // (a token: the streams three times, the picks' outputs, about 16 rows of its own width, a drafter's taps; a pair: gate and up, their product twice)
-    const int64_t bytes = N * E * 4 * (3 * HC + NU + 16 + 8) + pairs * F * 12;
+    const int64_t bytes = N * E * 4 * (3 * HC + NU + 16 + 8) + N * 4 * 3 * std::max(0, hp_.is_moe() ? 0 : hp_.n_ff) + pairs * F * 12;
     return (int)(bytes >> 20) + (int)ring + 64;
 }
 uint64_t Model::ram_table_bytes() const {
@@ -264,16 +264,15 @@ std::string dflash_companion(const std::string& model_path) {
 std::string mtp_companion(const std::string& model_path) {
     namespace fs = std::filesystem;
     auto header = [](const std::string& p, std::string& arch, uint32_t& embd, uint32_t& nextn, uint32_t& blocks, bool& has_layer0) {
-        gguf_init_params ip{ true, nullptr };
-        gguf_context* g = gguf_init_from_file(p.c_str(), ip);
+        gg::File* g = gg::open(p);
         if (!g) return false;
-        auto s = [&](const std::string& k) { int64_t id = gguf_find_key(g, k.c_str()); return id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_STRING ? std::string(gguf_get_val_str(g, id)) : std::string(); };
-        auto u = [&](const std::string& k) { int64_t id = gguf_find_key(g, k.c_str()); return id >= 0 && gg::whole_type(gguf_get_kv_type(g, id)) ? (uint32_t)std::max<int64_t>(0, std::min<int64_t>(gg::int_val(g, id), UINT32_MAX)) : 0u; };
+        auto s = [&](const std::string& k) { int64_t id = gg::find_key(g, k.c_str()); return id >= 0 && gg::kv_type(g, id) == gg::Str ? std::string(gg::val_str(g, id)) : std::string(); };
+        auto u = [&](const std::string& k) { int64_t id = gg::find_key(g, k.c_str()); return id >= 0 && gg::whole_type(gg::kv_type(g, id)) ? (uint32_t)std::max<int64_t>(0, std::min<int64_t>(gg::int_val(g, id), UINT32_MAX)) : 0u; };
         arch = s("general.architecture");
         embd = u(arch + ".embedding_length"); nextn = u(arch + ".nextn_predict_layers"); blocks = u(arch + ".block_count");
         has_layer0 = false;                              // any layer-0 tensor (Flash-Next's layers have no attn_norm)
-        for (int64_t k = 0; k < gguf_get_n_tensors(g) && !has_layer0; ++k) has_layer0 = std::strncmp(gguf_get_tensor_name(g, k), "blk.0.", 6) == 0;
-        gguf_free(g);
+        for (int64_t k = 0; k < gg::n_tensors(g) && !has_layer0; ++k) has_layer0 = std::strncmp(gg::tensor_name(g, k), "blk.0.", 6) == 0;
+        gg::close(g);
         return true;
     };
     std::string arch; uint32_t embd = 0, nextn = 0, blocks = 0; bool l0 = false;
@@ -362,12 +361,11 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     const std::string engine = engine_for(opt.device);
     const bool is_nc = [&] {                                       // (its prompt reader has its own switch: other models keep their notes)
         if (prompt_switch(true) == prompt_switch(false)) return false;
-        gguf_init_params ip{ true, nullptr };
-        gguf_context* g = gguf_init_from_file(path.c_str(), ip);
+        gg::File* g = gg::open(path);
         if (!g) return false;
-        const int64_t id = gguf_find_key(g, "general.architecture");
-        const bool nc = id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_STRING && !std::strcmp(gguf_get_val_str(g, id), "nemochonk");
-        gguf_free(g);
+        const int64_t id = gg::find_key(g, "general.architecture");
+        const bool nc = id >= 0 && gg::kv_type(g, id) == gg::Str && !std::strcmp(gg::val_str(g, id), "nemochonk");
+        gg::close(g);
         return nc;
     }();
     const std::string key = "v5 " + std::to_string(opt.max_ctx) + " " + std::to_string(opt.batch) + " " + std::to_string(opt.parallel) + " " +
@@ -379,7 +377,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
                             // (the new engine's memory comes on top of the graph's: its own note)
                             (new_engine_on() ? " +v2" : "") +
                             // (its own prompt reader needs far less than ggml's graph: its own note)
-                            (prompt_switch(is_nc) ? " +pf" : "") + " ";
+                            (own_prompts_on() ? " +own" : prompt_switch(is_nc) ? " +pf" : "") + " ";
     // "min <key>": the least a long prompt was seen to need on this card (see check_room): never kept below
     int floor_mb = 0, key_mb = 0;                                  // (key_mb: what a load before this one measured)
     bool warmed = false;                                           // "ok <key>": a full prompt step fitted (see warm, below)
@@ -449,7 +447,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     // prompt graph's: about 530 MB for Qwen4-35B-A3B with its DFlash drafter (RTX 5090, Dec 22). It is made at the first
     // reply, after the load's measurements, so it is counted here.
     auto need_of = [&](const Model& mm) {
-        const int own = mm.tlm_on_ && mm.tlm_v2_ && (mm.hp_.arch == "qwen4exp" || mm.hp_.nemochonk || mm.hp_.qwen35() || mm.hp_.gptoss() || mm.hp_.gemma4) ? 544 + (mm.own_prompts_ ? 1500 : mm.prompt_room_mb_) : 0;   // (own_prompts_: the prompt reader's memory, made with the engine)
+        const int own = mm.tlm_on_ && mm.tlm_v2_ && (mm.hp_.arch == "qwen4exp" || mm.hp_.nemochonk || mm.hp_.qwen35() || mm.hp_.gptoss() || mm.hp_.gemma4) ? 544 + (mm.own_prompts_ && mm.hp_.nemochonk && !mm.pool_ ? 1500 : mm.prompt_room_mb_) : 0;   // (own_prompts_: the prompt reader's memory, made with the engine)
         return (int)(mm.place_.compute_gpu >> 20) + runtime + own;
     };
     // From here on the card's free memory is followed (room_start), so check_room can tell this model's working memory
@@ -776,8 +774,8 @@ struct Model::LoadState {
     SplitInfo split;
     struct Source { int part; size_t offset; ggml_tensor* t; };
     std::vector<Source> sources;
-    gguf_context* g = nullptr;                                     // part 1: the model's settings
-    std::unique_ptr<gguf_context, void (*)(gguf_context*)> g_owner{nullptr, gguf_free};
+    gg::File* g = nullptr;                                     // part 1: the model's settings
+    std::unique_ptr<gg::File, void (*)(gg::File*)> g_owner{nullptr, gg::close};
     std::set<const ggml_tensor*> bf16_conv;
     void (*bf16_to_q8)(const ggml_tensor* t, const char* src, char* dst) = nullptr;
     std::string arch;
@@ -947,29 +945,30 @@ void Model::LoadState::sec_headers() {
     if (!split.missing.empty())
         throw std::runtime_error("this model has " + std::to_string(split.count) + " parts, but " + split.missing + " is missing");
     {
-        std::vector<gguf_context*> gs;
+        std::vector<gg::File*> gs;
         std::vector<ggml_context*> cs;
-        auto cleanup = [&] { for (auto* x : gs) if (x && x != g) gguf_free(x); for (auto* c : cs) if (c) ggml_free(c); };
+        auto cleanup = [&] { for (auto* x : gs) if (x && x != g) gg::close(x); for (auto* c : cs) if (c) ggml_free(c); };
         size_t n_total = 0;
         for (const auto& p : split.paths) {
             ggml_context* c = nullptr;
-            gguf_init_params params{ /*no_alloc=*/true, /*ctx=*/&c };
-            gguf_context* gi = gguf_init_from_file(p.c_str(), params);
-            if (!gi) { cleanup(); if (g) gguf_free(g); throw std::runtime_error("failed to load GGUF: " + p); }
+            std::string why;
+            gg::File* gi = gg::open(p, &why);
+            if (!gi) { cleanup(); if (g) { gg::close(g); g = nullptr; } throw std::runtime_error("failed to load GGUF: " + why); }
+            c = gg::tensor_descs(gi);
             if (!g) g = gi;
             gs.push_back(gi); cs.push_back(c);
-            n_total += (size_t)gguf_get_n_tensors(gi);
+            n_total += (size_t)gg::n_tensors(gi);
         }
         ggml_init_params wp{ (2 * n_total + 512) * ggml_tensor_overhead(), nullptr, /*no_alloc=*/true };   // + an MTP file or DFlash drafter, hot-expert parts
         m->wctx_ = ggml_init(wp);
         for (size_t pi = 0; pi < gs.size(); ++pi) {
-            const size_t data_off = gguf_get_data_offset(gs[pi]);
-            for (int64_t k = 0; k < gguf_get_n_tensors(gs[pi]); ++k) {
-                const char* name = gguf_get_tensor_name(gs[pi], k);
-                if (ggml_get_tensor(m->wctx_, name)) { cleanup(); gguf_free(g); throw std::runtime_error(std::string("tensor ") + name + " appears in two parts"); }
+            const size_t data_off = gg::data_offset(gs[pi]);
+            for (int64_t k = 0; k < gg::n_tensors(gs[pi]); ++k) {
+                const char* name = gg::tensor_name(gs[pi], k);
+                if (ggml_get_tensor(m->wctx_, name)) { cleanup(); gg::close(g); throw std::runtime_error(std::string("tensor ") + name + " appears in two parts"); }
                 ggml_tensor* t = ggml_dup_tensor(m->wctx_, ggml_get_tensor(cs[pi], name));
                 ggml_set_name(t, name);
-                sources.push_back({(int)pi, data_off + gguf_get_tensor_offset(gs[pi], k), t});
+                sources.push_back({(int)pi, data_off + gg::tensor_offset(gs[pi], k), t});
             }
         }
         cleanup();
@@ -1035,30 +1034,30 @@ void Model::LoadState::sec_headers() {
 // ---- metadata helpers, hyperparameters of every family, MLA/Inkling load-time plans ----
 void Model::LoadState::sec_hparams() {
 
-    auto str = [&](const char* k) -> std::string { int64_t id = gguf_find_key(g, k); return id < 0 ? "" : gg::str_val(g, id); };
+    auto str = [&](const char* k) -> std::string { int64_t id = gg::find_key(g, k); return id < 0 ? "" : gg::str_val(g, id); };
     // A whole number per layer: the key holds a list (Nemotron), or one number for every layer; missing: zeros.
     auto per_layer = [&](const std::string& k, int n) -> std::vector<int> {
         std::vector<int> v((size_t)n, 0);
-        const int64_t id = gguf_find_key(g, k.c_str());
+        const int64_t id = gg::find_key(g, k.c_str());
         if (id < 0) return v;
         if (!gg::is_array(g, id)) { std::fill(v.begin(), v.end(), gg::clamp_int(gg::int_val(g, id))); return v; }
-        const size_t cnt = gguf_get_arr_n(g, id);
+        const size_t cnt = gg::arr_len(g, id);
         for (size_t i = 0; i < (size_t)n && i < cnt; ++i) v[i] = gg::clamp_int(gg::arr_int(g, id, i));
         return v;
     };
     // (a key that holds a list gives its largest entry)
     auto u32 = [&](const std::string& k, bool required) -> int {
-        int64_t id = gguf_find_key(g, k.c_str());
+        int64_t id = gg::find_key(g, k.c_str());
         if (id < 0) { if (required) throw std::runtime_error("missing key " + k); return 0; }
-        if (gguf_get_kv_type(g, id) == GGUF_TYPE_ARRAY) {
+        if (gg::kv_type(g, id) == gg::Arr) {
             int mx = 0;
-            for (int v : per_layer(k, (int)std::min<size_t>(gguf_get_arr_n(g, id), 1 << 16))) mx = std::max(mx, v);
+            for (int v : per_layer(k, (int)std::min<size_t>(gg::arr_len(g, id), 1 << 16))) mx = std::max(mx, v);
             return mx;
         }
         return gg::clamp_int(gg::int_val(g, id));
     };
     auto f32 = [&](const std::string& k, float def) -> float {
-        int64_t id = gguf_find_key(g, k.c_str());
+        int64_t id = gg::find_key(g, k.c_str());
         return id < 0 ? def : (float)gg::num_val(g, id);
     };
 
@@ -1066,8 +1065,8 @@ void Model::LoadState::sec_hparams() {
     if (!arch_supported(arch)) throw std::runtime_error("the " + arch + " architecture is not supported yet");
     // PrismML's Bonsai 2: weights stored rotated (a Hadamard transform, declared under prism.hadamard.*). Without the
     // matching transform on the way in, the model loads and writes gibberish, so it is refused until tierlm has it.
-    for (int64_t i = 0; i < gguf_get_n_kv(g); ++i)
-        if (std::strncmp(gguf_get_key(g, i), "prism.hadamard", 14) == 0) {
+    for (int64_t i = 0; i < gg::n_kv(g); ++i)
+        if (std::strncmp(gg::key(g, i), "prism.hadamard", 14) == 0) {
            
             throw std::runtime_error("Bonsai 2 (ternary weights stored in a rotated form) is not supported yet");
         }
@@ -1141,8 +1140,8 @@ void Model::LoadState::sec_hparams() {
     hp.expert_renorm = arch == "qwen3moe" || arch == "qwen35moe" || arch == "qwen3next" || arch == "qwen4exp" || arch == "llama";   // OLMoE doesn't renormalise
     hp.expert_scale  = f32(arch + ".expert_weights_scale", 0.0f);
     if (arch == "qwen3moe" || arch == "qwen35moe" || arch == "qwen3next" || arch == "qwen4exp" || arch == "flint") {
-        int64_t id = gguf_find_key(g, (arch + ".expert_weights_norm").c_str());
-        if (id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_BOOL) hp.expert_renorm = gguf_get_val_bool(g, id);
+        int64_t id = gg::find_key(g, (arch + ".expert_weights_norm").c_str());
+        if (id >= 0 && gg::kv_type(g, id) == gg::Bool) hp.expert_renorm = gg::val_bool(g, id);
     }
     if (arch == "gpt-oss") {
         // Router: pick the top experts by score, then softmax over just those. Every other layer (the even ones,
@@ -1152,10 +1151,10 @@ void Model::LoadState::sec_hparams() {
         hp.swiglu_oai = true;
         hp.n_swa = u32(arch + ".attention.sliding_window", false);
         hp.swa.assign(hp.n_layer, false);
-        const int64_t pid = gguf_find_key(g, (arch + ".attention.sliding_window_pattern").c_str());
-        if (pid >= 0 && gguf_get_kv_type(g, pid) == GGUF_TYPE_ARRAY && gguf_get_arr_type(g, pid) == GGUF_TYPE_BOOL) {
-            const bool* d = (const bool*)gguf_get_arr_data(g, pid);
-            for (int i = 0; i < hp.n_layer && i < (int)gguf_get_arr_n(g, pid); ++i) hp.swa[i] = d[i];
+        const int64_t pid = gg::find_key(g, (arch + ".attention.sliding_window_pattern").c_str());
+        if (pid >= 0 && gg::kv_type(g, pid) == gg::Arr && gg::arr_type(g, pid) == gg::Bool) {
+            const bool* d = (const bool*)gg::arr_data(g, pid);
+            for (int i = 0; i < hp.n_layer && i < (int)gg::arr_len(g, pid); ++i) hp.swa[i] = d[i];
         } else {
             const int pattern = pid >= 0 ? (int)u32(arch + ".attention.sliding_window_pattern", false) : 2;
             for (int i = 0; i < hp.n_layer; ++i) hp.swa[i] = pattern <= 0 || i % pattern < pattern - 1;
@@ -1174,10 +1173,10 @@ void Model::LoadState::sec_hparams() {
         hp.rope_base_swa = f32(arch + ".rope.freq_base_swa", 10000.0f);
         hp.n_swa = u32(arch + ".attention.sliding_window", false);
         hp.swa.assign(hp.n_layer, false);
-        const int64_t pid = gguf_find_key(g, (arch + ".attention.sliding_window_pattern").c_str());
-        if (pid >= 0 && gguf_get_kv_type(g, pid) == GGUF_TYPE_ARRAY && gguf_get_arr_type(g, pid) == GGUF_TYPE_BOOL) {
-            const bool* d = (const bool*)gguf_get_arr_data(g, pid);
-            for (int i = 0; i < hp.n_layer && i < (int)gguf_get_arr_n(g, pid); ++i) hp.swa[i] = d[i];
+        const int64_t pid = gg::find_key(g, (arch + ".attention.sliding_window_pattern").c_str());
+        if (pid >= 0 && gg::kv_type(g, pid) == gg::Arr && gg::arr_type(g, pid) == gg::Bool) {
+            const bool* d = (const bool*)gg::arr_data(g, pid);
+            for (int i = 0; i < hp.n_layer && i < (int)gg::arr_len(g, pid); ++i) hp.swa[i] = d[i];
         } else {
             const int pattern = pid >= 0 ? (int)u32(arch + ".attention.sliding_window_pattern", false) : 6;
             for (int i = 0; i < hp.n_layer; ++i) hp.swa[i] = pattern > 0 && (i + 1) % pattern != 0;
@@ -1199,17 +1198,17 @@ void Model::LoadState::sec_hparams() {
         hp.n_swa = u32(arch + ".attention.sliding_window", false);
         hp.swa.assign(hp.n_layer, false);
         {
-            const int64_t pid = gguf_find_key(g, (arch + ".attention.sliding_window_pattern").c_str());
-            if (pid >= 0 && gguf_get_kv_type(g, pid) == GGUF_TYPE_ARRAY && gguf_get_arr_type(g, pid) == GGUF_TYPE_BOOL) {
-                const bool* d = (const bool*)gguf_get_arr_data(g, pid);
-                for (int i = 0; i < hp.n_layer && i < (int)gguf_get_arr_n(g, pid); ++i) hp.swa[i] = d[i];
+            const int64_t pid = gg::find_key(g, (arch + ".attention.sliding_window_pattern").c_str());
+            if (pid >= 0 && gg::kv_type(g, pid) == gg::Arr && gg::arr_type(g, pid) == gg::Bool) {
+                const bool* d = (const bool*)gg::arr_data(g, pid);
+                for (int i = 0; i < hp.n_layer && i < (int)gg::arr_len(g, pid); ++i) hp.swa[i] = d[i];
             } else
                 for (int i = 0; i < hp.n_layer; ++i) hp.swa[i] = (i + 1) % 6 != 0 && i != hp.n_layer - 1;   // (Hugging Face's default)
         }
         const int hd_full = (int)u32(arch + ".attention.key_length", true);
-        const int hd_swa = gguf_find_key(g, (arch + ".attention.key_length_swa").c_str()) >= 0 ? (int)u32(arch + ".attention.key_length_swa", false) : hd_full;
-        const int rot_full = gguf_find_key(g, (arch + ".rope.dimension_count").c_str()) >= 0 ? (int)u32(arch + ".rope.dimension_count", false) : hd_full;
-        const int rot_swa = gguf_find_key(g, (arch + ".rope.dimension_count_swa").c_str()) >= 0 ? (int)u32(arch + ".rope.dimension_count_swa", false) : hd_swa;
+        const int hd_swa = gg::find_key(g, (arch + ".attention.key_length_swa").c_str()) >= 0 ? (int)u32(arch + ".attention.key_length_swa", false) : hd_full;
+        const int rot_full = gg::find_key(g, (arch + ".rope.dimension_count").c_str()) >= 0 ? (int)u32(arch + ".rope.dimension_count", false) : hd_full;
+        const int rot_swa = gg::find_key(g, (arch + ".rope.dimension_count_swa").c_str()) >= 0 ? (int)u32(arch + ".rope.dimension_count_swa", false) : hd_swa;
         const std::vector<int> kvh = per_layer(arch + ".attention.head_count_kv", hp.n_layer);
         hp.hd_l.resize(hp.n_layer); hp.kvh_l.resize(hp.n_layer); hp.rot_l.resize(hp.n_layer);
         for (int i = 0; i < hp.n_layer; ++i) {
@@ -1241,7 +1240,7 @@ void Model::LoadState::sec_hparams() {
         // the loop is loop.core_start / loop.core_end / num_loops. The tensors are stored once either way. Here the
         // visits are folded back onto the layers (a pass must repeat its layers' settings), and from then on the two
         // are one. (The mapping as Unsloth's llama.cpp reads that layout: unslothai/llama.cpp #395.)
-        hp.ink_earlier = arch == "inkling2" && gguf_find_key(g, (arch + ".num_loops").c_str()) >= 0;
+        hp.ink_earlier = arch == "inkling2" && gg::find_key(g, (arch + ".num_loops").c_str()) >= 0;
         const int n_visit = hp.n_layer;
         int v_lo = 0, v_hi = 0, v_extra = 0;
         if (hp.ink_earlier) {
@@ -1267,17 +1266,17 @@ void Model::LoadState::sec_hparams() {
             }
             return by_layer;
         };
-        const int64_t pid = gguf_find_key(g, (arch + ".attention.sliding_window_pattern").c_str());
-        if (pid < 0 || gguf_get_kv_type(g, pid) != GGUF_TYPE_ARRAY || gguf_get_arr_type(g, pid) != GGUF_TYPE_BOOL ||
-            (int)gguf_get_arr_n(g, pid) != n_visit) bad("sliding-window pattern");
-        const bool* sw = (const bool*)gguf_get_arr_data(g, pid);
+        const int64_t pid = gg::find_key(g, (arch + ".attention.sliding_window_pattern").c_str());
+        if (pid < 0 || gg::kv_type(g, pid) != gg::Arr || gg::arr_type(g, pid) != gg::Bool ||
+            (int)gg::arr_len(g, pid) != n_visit) bad("sliding-window pattern");
+        const bool* sw = (const bool*)gg::arr_data(g, pid);
         std::vector<int> sw_v((size_t)n_visit);
         for (int i = 0; i < n_visit; ++i) sw_v[i] = sw[i] ? 1 : 0;
         const std::vector<int> sw_l = folded(sw_v);
         hp.swa.assign(hp.n_layer, false);
         for (int i = 0; i < hp.n_layer; ++i) hp.swa[i] = sw_l[i] != 0;
         const int hd_full = (int)u32(arch + ".attention.key_length", true);
-        const int hd_swa = gguf_find_key(g, (arch + ".attention.key_length_swa").c_str()) >= 0 ? (int)u32(arch + ".attention.key_length_swa", false) : hd_full;
+        const int hd_swa = gg::find_key(g, (arch + ".attention.key_length_swa").c_str()) >= 0 ? (int)u32(arch + ".attention.key_length_swa", false) : hd_full;
         const std::vector<int> nh = folded(per_layer(arch + ".attention.head_count", n_visit));
         const std::vector<int> kvh = folded(per_layer(arch + ".attention.head_count_kv", n_visit));
         hp.hd_l.resize(hp.n_layer); hp.kvh_l.resize(hp.n_layer); hp.nh_l.resize(hp.n_layer);
@@ -1312,8 +1311,8 @@ void Model::LoadState::sec_hparams() {
             hp.loop_hi = u32(arch + ".loop.end", true);
             hp.loop_passes = u32(arch + ".loop.count", true);
             hp.ink_loop_rank = u32(arch + ".loop.gate_rank", true);
-            const int64_t vid = gguf_find_key(g, (arch + ".loop.varying").c_str());
-            if (vid >= 0 && gguf_get_kv_type(g, vid) == GGUF_TYPE_BOOL && gguf_get_val_bool(g, vid))
+            const int64_t vid = gg::find_key(g, (arch + ".loop.varying").c_str());
+            if (vid >= 0 && gg::kv_type(g, vid) == gg::Bool && gg::val_bool(g, vid))
                 throw std::runtime_error("Inkling 2 with a varying number of loop passes is not supported yet");
         }
         if (hp.ink_conv < 2 || hp.ink_conv > 64 || hp.ink_rel_dim < 1 || hp.ink_rel_dim > 4096 || hp.ink_rel_extent < 1 ||
@@ -1333,16 +1332,16 @@ void Model::LoadState::sec_hparams() {
         // sliding-window layers (with attention sinks, as gpt-oss) and full-attention layers, and only the sliding
         // ones rotate positions: the full-attention layers use none.
         hp.expert_sigmoid = true;
-        if (gguf_find_key(g, (arch + ".expert_gating_func").c_str()) >= 0 && u32(arch + ".expert_gating_func", false) == 1)
+        if (gg::find_key(g, (arch + ".expert_gating_func").c_str()) >= 0 && u32(arch + ".expert_gating_func", false) == 1)
             hp.expert_sigmoid = false;                                // (1 = softmax)
         hp.n_dense_lead = (int)u32(arch + ".leading_dense_block_count", false);
         hp.n_swa = u32(arch + ".attention.sliding_window", false);
         auto bools = [&](const std::string& key, std::vector<bool>& out) {
-            const int64_t id = gguf_find_key(g, key.c_str());
-            if (id < 0 || gguf_get_kv_type(g, id) != GGUF_TYPE_ARRAY || gguf_get_arr_type(g, id) != GGUF_TYPE_BOOL) return false;
-            const bool* d = (const bool*)gguf_get_arr_data(g, id);
+            const int64_t id = gg::find_key(g, key.c_str());
+            if (id < 0 || gg::kv_type(g, id) != gg::Arr || gg::arr_type(g, id) != gg::Bool) return false;
+            const bool* d = (const bool*)gg::arr_data(g, id);
             out.assign(hp.n_layer, false);
-            for (int i = 0; i < hp.n_layer && i < (int)gguf_get_arr_n(g, id); ++i) out[i] = d[i];
+            for (int i = 0; i < hp.n_layer && i < (int)gg::arr_len(g, id); ++i) out[i] = d[i];
             return true;
         };
         if (!bools(arch + ".attention.sliding_window_pattern", hp.swa)) {   // Hugging Face's default layout
@@ -1404,8 +1403,8 @@ void Model::LoadState::sec_hparams() {
         hp.q_lora  = (int)u32(arch + ".attention.q_lora_rank", false);
         hp.kv_lora = (int)u32(arch + ".attention.kv_lora_rank", true);
         hp.n_rot   = (int)u32(arch + ".rope.dimension_count", true);
-        const int kl = gguf_find_key(g, (arch + ".attention.key_length_mla").c_str()) >= 0 ? (int)u32(arch + ".attention.key_length_mla", false) : (int)u32(arch + ".attention.key_length", false);
-        const int vl = gguf_find_key(g, (arch + ".attention.value_length_mla").c_str()) >= 0 ? (int)u32(arch + ".attention.value_length_mla", false) : (int)u32(arch + ".attention.value_length", false);
+        const int kl = gg::find_key(g, (arch + ".attention.key_length_mla").c_str()) >= 0 ? (int)u32(arch + ".attention.key_length_mla", false) : (int)u32(arch + ".attention.key_length", false);
+        const int vl = gg::find_key(g, (arch + ".attention.value_length_mla").c_str()) >= 0 ? (int)u32(arch + ".attention.value_length_mla", false) : (int)u32(arch + ".attention.value_length", false);
         hp.nope = kl - hp.n_rot; hp.v_dim = vl;
         const int H = hp.n_head, R = hp.kv_lora;
         for (int il = 0; il < hp.n_layer; ++il) {
@@ -1452,10 +1451,10 @@ void Model::LoadState::sec_hparams() {
         hp.rope_attn_factor = 1.0f;
         // experts: the first layers dense; a shared expert; softmax (V2) or sigmoid with a bias for choosing (V3)
         hp.n_dense_lead  = (int)u32(arch + ".leading_dense_block_count", false);
-        hp.expert_sigmoid = gguf_find_key(g, (arch + ".expert_gating_func").c_str()) >= 0 && u32(arch + ".expert_gating_func", false) == 2;
+        hp.expert_sigmoid = gg::find_key(g, (arch + ".expert_gating_func").c_str()) >= 0 && u32(arch + ".expert_gating_func", false) == 2;
         {
-            const int64_t id = gguf_find_key(g, (arch + ".expert_weights_norm").c_str());
-            hp.expert_renorm = id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_BOOL && gguf_get_val_bool(g, id);
+            const int64_t id = gg::find_key(g, (arch + ".expert_weights_norm").c_str());
+            hp.expert_renorm = id >= 0 && gg::kv_type(g, id) == gg::Bool && gg::val_bool(g, id);
         }
         hp.n_group    = (int)u32(arch + ".expert_group_count", false);
         hp.topk_group = (int)u32(arch + ".expert_group_used_count", false);
@@ -1484,18 +1483,18 @@ void Model::LoadState::sec_hparams() {
         hp.d4_ratio = per_layer(arch + ".attention.compress_ratios", hp.n_layer);
         auto floats = [&](const std::string& k, float def) {
             std::vector<float> v((size_t)hp.n_layer, def);
-            const int64_t id = gguf_find_key(g, k.c_str());
-            if (id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_ARRAY && gguf_get_arr_type(g, id) == GGUF_TYPE_FLOAT32) {
-                const float* d = (const float*)gguf_get_arr_data(g, id);
-                for (int i = 0; i < hp.n_layer && i < (int)gguf_get_arr_n(g, id); ++i) v[i] = d[i];
-            } else if (id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_FLOAT32) std::fill(v.begin(), v.end(), gguf_get_val_f32(g, id));
+            const int64_t id = gg::find_key(g, k.c_str());
+            if (id >= 0 && gg::kv_type(g, id) == gg::Arr && gg::arr_type(g, id) == gg::F32) {
+                const float* d = (const float*)gg::arr_data(g, id);
+                for (int i = 0; i < hp.n_layer && i < (int)gg::arr_len(g, id); ++i) v[i] = d[i];
+            } else if (id >= 0 && gg::kv_type(g, id) == gg::F32) std::fill(v.begin(), v.end(), gg::val_f32(g, id));
             return v;
         };
         hp.d4_clamp = floats(arch + ".swiglu_clamp_exp", 0.0f);
         hp.d4_clamp_s = floats(arch + ".swiglu_clamp_shexp", 0.0f);
         {
-            const int64_t id = gguf_find_key(g, (arch + ".expert_weights_norm").c_str());
-            hp.expert_renorm = id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_BOOL && gguf_get_val_bool(g, id);
+            const int64_t id = gg::find_key(g, (arch + ".expert_weights_norm").c_str());
+            hp.expert_renorm = id >= 0 && gg::kv_type(g, id) == gg::Bool && gg::val_bool(g, id);
         }
         hp.expert_softmax_first = true;                           // (the scores below are what's picked and weighted)
         if (u32(arch + ".expert_gating_func", false) != 4) throw std::runtime_error("this DeepSeek V4 file's expert scoring isn't known (expected sqrt-softplus)");
@@ -1521,18 +1520,18 @@ void Model::LoadState::sec_hparams() {
     if (arch == "qwen4exp") {
         hp.hc = (int)u32(arch + ".hyper_connection.count", true);
         hp.ple_layer.assign(hp.n_layer, false);
-        const int64_t pid = gguf_find_key(g, (arch + ".ple.layers").c_str());
+        const int64_t pid = gg::find_key(g, (arch + ".ple.layers").c_str());
         if (pid >= 0 && gg::is_array(g, pid))
-            for (size_t i = 0; i < gguf_get_arr_n(g, pid); ++i) {
+            for (size_t i = 0; i < gg::arr_len(g, pid); ++i) {
                 const int64_t l = gg::arr_int(g, pid, i);
                 if (l >= 0 && l < hp.n_layer) hp.ple_layer[l] = true;
             }
         if (hp.any_ple()) {
             auto u64s = [&](const std::string& k) {
                 std::vector<int64_t> v;
-                const int64_t id = gguf_find_key(g, k.c_str());
+                const int64_t id = gg::find_key(g, k.c_str());
                 if (id < 0 || !gg::is_array(g, id)) return v;
-                for (size_t i = 0; i < gguf_get_arr_n(g, id); ++i) v.push_back(gg::arr_int(g, id, i));
+                for (size_t i = 0; i < gg::arr_len(g, id); ++i) v.push_back(gg::arr_int(g, id, i));
                 return v;
             };
             const int ngram = (int)u32(arch + ".ple.ngram_size", true), hpn = (int)u32(arch + ".ple.heads_per_ngram", true);
@@ -1550,9 +1549,9 @@ void Model::LoadState::sec_hparams() {
         hp.qsa_heads  = (int)u32(arch + ".attention.indexer.head_count", false);
         hp.qsa_dim    = (int)u32(arch + ".attention.indexer.key_length", false);
         hp.qsa_ratio.assign(hp.n_layer, 0);
-        if (const int64_t rid = gguf_find_key(g, (arch + ".attention.compress_ratios").c_str()); rid >= 0 && gg::is_array(g, rid))
-            for (int i = 0; i < hp.n_layer && i < (int)gguf_get_arr_n(g, rid); ++i) hp.qsa_ratio[i] = gg::clamp_int(gg::arr_int(g, rid, i));
-        if (gguf_find_key(g, (arch + ".ple.image_token_id").c_str()) >= 0) hp.ple_image_tok = (int32_t)u32(arch + ".ple.image_token_id", false);
+        if (const int64_t rid = gg::find_key(g, (arch + ".attention.compress_ratios").c_str()); rid >= 0 && gg::is_array(g, rid))
+            for (int i = 0; i < hp.n_layer && i < (int)gg::arr_len(g, rid); ++i) hp.qsa_ratio[i] = gg::clamp_int(gg::arr_int(g, rid, i));
+        if (gg::find_key(g, (arch + ".ple.image_token_id").c_str()) >= 0) hp.ple_image_tok = (int32_t)u32(arch + ".ple.image_token_id", false);
     }
     if (arch == "nemotron_h_moe") {
         // Which block is which isn't written down: a block with no key/value heads and no feed-forward width is a
@@ -1587,8 +1586,8 @@ void Model::LoadState::sec_hparams() {
         hp.expert_sigmoid = true;                                 // each expert scored on its own, chosen with a bias,
         hp.expert_softmax_first = true;                           // (no softmax over the chosen ones)
         hp.expert_relu2 = true;
-        const int64_t id = gguf_find_key(g, (arch + ".expert_weights_norm").c_str());
-        hp.expert_renorm = id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_BOOL && gguf_get_val_bool(g, id);
+        const int64_t id = gg::find_key(g, (arch + ".expert_weights_norm").c_str());
+        hp.expert_renorm = id >= 0 && gg::kv_type(g, id) == gg::Bool && gg::val_bool(g, id);
     }
     if (arch == "nemochonk") {
         // Which block is which isn't written down either: a block with a key/value head is sparse MQA, the rest GDP; a
@@ -1636,10 +1635,10 @@ void Model::LoadState::sec_hparams() {
         hp.expert_sigmoid = true;                                 // each expert scored on its own, chosen with a bias,
         hp.expert_softmax_first = true;                           // (no softmax over the chosen ones)
         hp.expert_relu2 = true;
-        const int64_t id = gguf_find_key(g, (arch + ".expert_weights_norm").c_str());
-        hp.expert_renorm = id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_BOOL && gguf_get_val_bool(g, id);
-        if (const int64_t bs = gguf_find_key(g, (arch + ".router_bias_space").c_str());
-            bs >= 0 && gguf_get_kv_type(g, bs) == GGUF_TYPE_STRING && std::string(gguf_get_val_str(g, bs)) != "score")
+        const int64_t id = gg::find_key(g, (arch + ".expert_weights_norm").c_str());
+        hp.expert_renorm = id >= 0 && gg::kv_type(g, id) == gg::Bool && gg::val_bool(g, id);
+        if (const int64_t bs = gg::find_key(g, (arch + ".router_bias_space").c_str());
+            bs >= 0 && gg::kv_type(g, bs) == gg::Str && std::string(gg::val_str(g, bs)) != "score")
             throw std::runtime_error("NemoChonk routers with their bias on the logits are not supported yet");
     }
     if (arch == "qwen35" || arch == "qwen35moe" || arch == "qwen3next" || arch == "qwen4exp" || arch == "sensenova_loop") {
@@ -1679,8 +1678,8 @@ void Model::LoadState::sec_hparams() {
                 hp.mhc_hi = (int)u32(arch + ".mhc.end", true);
                 hp.mhc_iters = (int)u32(arch + ".mhc.iterations", true);
                 hp.mhc_pre_scale = f32(arch + ".mhc.pre_scale", 1.0f);
-                const int64_t fid = gguf_find_key(g, (arch + ".mhc.fixed_identity").c_str());
-                hp.mhc_fixed = fid >= 0 && gguf_get_kv_type(g, fid) == GGUF_TYPE_BOOL && gguf_get_val_bool(g, fid);
+                const int64_t fid = gg::find_key(g, (arch + ".mhc.fixed_identity").c_str());
+                hp.mhc_fixed = fid >= 0 && gg::kv_type(g, fid) == gg::Bool && gg::val_bool(g, fid);
                 const bool phase = hp.mhc_hi <= hp.loop_lo || (hp.mhc_lo >= hp.loop_lo && hp.mhc_hi <= hp.loop_hi) || hp.mhc_lo >= hp.loop_hi;
                 if (hp.mhc < 2 || hp.mhc > 8 || hp.mhc_lo < 0 || hp.mhc_hi <= hp.mhc_lo || hp.mhc_hi > hp.n_layer || !phase ||
                     hp.mhc_iters < 1 || hp.mhc_iters > 1000 || !std::isfinite(hp.mhc_pre_scale) || hp.mhc_pre_scale <= 0) bad("mHC");
@@ -1700,11 +1699,11 @@ void Model::LoadState::sec_hparams() {
         hp.ssm_k_heads = u32(arch + ".ssm.group_count", true);
         hp.ssm_v_heads = u32(arch + ".ssm.time_step_rank", true);
         hp.recurrent.assign(hp.n_layer, false);
-        const int64_t rid = gguf_find_key(g, (arch + ".attention.recurrent_layers").c_str());
+        const int64_t rid = gg::find_key(g, (arch + ".attention.recurrent_layers").c_str());
         if (rid >= 0 && gg::is_array(g, rid)) {
             for (int i = 0; i < hp.n_layer; ++i) {                  // (by visit: a layer after a loop at its first visit)
                 const int v = i < hp.loop_hi ? i : i + v_extra;
-                if (v < (int)gguf_get_arr_n(g, rid)) hp.recurrent[i] = gg::arr_num(g, rid, v) != 0;
+                if (v < (int)gg::arr_len(g, rid)) hp.recurrent[i] = gg::arr_num(g, rid, v) != 0;
             }
         } else {
             int interval = u32(arch + ".full_attention_interval", false);
@@ -1713,11 +1712,11 @@ void Model::LoadState::sec_hparams() {
         }
         if (hp.ssm_k_heads <= 0 || hp.ssm_v_heads <= 0 || hp.ssm_v_heads % hp.ssm_k_heads != 0) throw std::runtime_error("unexpected linear attention head counts");
         // Qwen3.5 reads images too (with its vision file): 3-part positions, sections from the file.
-        const int64_t sid = gguf_find_key(g, (arch + ".rope.dimension_sections").c_str());
-        if (arch != "qwen3next" && sid >= 0 && gguf_get_kv_type(g, sid) == GGUF_TYPE_ARRAY &&
-            (gguf_get_arr_type(g, sid) == GGUF_TYPE_INT32 || gguf_get_arr_type(g, sid) == GGUF_TYPE_UINT32)) {
-            const int32_t* d = (const int32_t*)gguf_get_arr_data(g, sid);
-            for (int i = 0; i < 4 && i < (int)gguf_get_arr_n(g, sid); ++i) hp.mrope_sections[i] = d[i];
+        const int64_t sid = gg::find_key(g, (arch + ".rope.dimension_sections").c_str());
+        if (arch != "qwen3next" && sid >= 0 && gg::kv_type(g, sid) == gg::Arr &&
+            (gg::arr_type(g, sid) == gg::I32 || gg::arr_type(g, sid) == gg::U32)) {
+            const int32_t* d = (const int32_t*)gg::arr_data(g, sid);
+            for (int i = 0; i < 4 && i < (int)gg::arr_len(g, sid); ++i) hp.mrope_sections[i] = d[i];
             hp.mrope = hp.mrope_sections[0] + hp.mrope_sections[1] + hp.mrope_sections[2] > 0;
         } else if (arch != "qwen3next" && hp.n_rot == 64) {          // files without the key: Qwen3.5's own sizes
             hp.mrope_sections[0] = 11; hp.mrope_sections[1] = 11; hp.mrope_sections[2] = 10;
@@ -1802,13 +1801,13 @@ void Model::LoadState::sec_drafters() {
         if (!mtp_file_on && !comp.empty() && std::filesystem::u8path(comp).parent_path() != std::filesystem::u8path(path).parent_path()) comp.clear();
         if (!comp.empty()) {
             ggml_context* c = nullptr;
-            gguf_init_params ip{ true, &c };
-            gguf_context* gc = gguf_init_from_file(comp.c_str(), ip);
+            gg::File* gc = gg::open(comp);
+            if (gc && !(c = gg::tensor_descs(gc))) { gg::close(gc); gc = nullptr; }
             bool replace_ok = true;                       // (a built-in block: the file's tensors must fit its places)
             if (gc && built_in) {
                 const std::string prefix = "blk." + std::to_string(hp.n_layer) + ".";
-                for (int64_t k = 0; k < gguf_get_n_tensors(gc) && replace_ok; ++k) {
-                    const char* name = gguf_get_tensor_name(gc, k);
+                for (int64_t k = 0; k < gg::n_tensors(gc) && replace_ok; ++k) {
+                    const char* name = gg::tensor_name(gc, k);
                     if (std::string(name).rfind(prefix, 0) != 0) continue;
                     const ggml_tensor* have = ggml_get_tensor(m->wctx_, name);
                     const ggml_tensor* got = ggml_get_tensor(c, name);
@@ -1819,13 +1818,13 @@ void Model::LoadState::sec_drafters() {
             }
             if (gc && replace_ok) {
                 const std::string prefix = "blk." + std::to_string(hp.n_layer) + ".";
-                const size_t data_off = gguf_get_data_offset(gc);
-                for (int64_t k = 0; k < gguf_get_n_tensors(gc); ++k) {
-                    const char* name = gguf_get_tensor_name(gc, k);
+                const size_t data_off = gg::data_offset(gc);
+                for (int64_t k = 0; k < gg::n_tensors(gc); ++k) {
+                    const char* name = gg::tensor_name(gc, k);
                     if (std::string(name).rfind(prefix, 0) != 0) continue;
                     if (ggml_tensor* have = ggml_get_tensor(m->wctx_, name)) {     // (the built-in one: read from the file instead)
                         if (have->type == ggml_get_tensor(c, name)->type) {
-                            for (Source& src : sources) if (src.t == have) { src.part = (int)paths.size(); src.offset = data_off + gguf_get_tensor_offset(gc, k); }
+                            for (Source& src : sources) if (src.t == have) { src.part = (int)paths.size(); src.offset = data_off + gg::tensor_offset(gc, k); }
                             continue;
                         }
                         ggml_format_name(have, "%s.builtin", name);             // (another type: set aside, not loaded)
@@ -1833,12 +1832,12 @@ void Model::LoadState::sec_drafters() {
                     }
                     ggml_tensor* t = ggml_dup_tensor(m->wctx_, ggml_get_tensor(c, name));
                     ggml_set_name(t, name);
-                    sources.push_back({(int)paths.size(), data_off + gguf_get_tensor_offset(gc, k), t});
+                    sources.push_back({(int)paths.size(), data_off + gg::tensor_offset(gc, k), t});
                 }
-                const int64_t id = gguf_find_key(gc, (arch + ".nextn_predict_layers").c_str());
+                const int64_t id = gg::find_key(gc, (arch + ".nextn_predict_layers").c_str());
                 if (id >= 0) hp.n_nextn = gg::clamp_int(gg::int_val(gc, id));
                 paths.push_back(comp);
-                gguf_free(gc);
+                gg::close(gc);
                 if (c) ggml_free(c);
                 std::fprintf(stderr, "speculative decoding: draft block from %s%s\n", comp.c_str(), built_in ? " (instead of the model's own)" : "");
             }
@@ -3608,13 +3607,14 @@ void Model::LoadState::sec_sched() {
     // of the context), so it is not re-planned on every token.
     // (the new engine's own prompt reader copies the RAM experts itself: no slots for whole layers, no large graph)
     {   const char* dn = m->gpus_.size() == 1 ? ggml_backend_dev_name(ggml_backend_get_device(m->gpus_[0])) : "";
-        m->own_prompts_ = prompt_switch(hp.nemochonk) && m->tlm_on_ && m->tlm_v2_ && hp.nemochonk && cuda_like(dn) && opt.parallel <= 1 && !m->pool_ && m->place_.ssd_weights == 0;
+        m->own_prompts_ = m->tlm_on_ && m->tlm_v2_ && cuda_like(dn) && opt.parallel <= 1 &&
+                          (own_prompts_on() ? m->own_family() : prompt_switch(true) && hp.nemochonk && !m->pool_ && m->place_.ssd_weights == 0);
     }
     // (Qwen4 with experts in RAM: its reader's memory beside ggml's, see prompt_room_mb_)
     {   const char* dn = m->gpus_.size() == 1 ? ggml_backend_dev_name(ggml_backend_get_device(m->gpus_[0])) : "";
         const bool off = std::getenv("TIERLM_Q4X_PREFILL_RAM") && std::getenv("TIERLM_Q4X_PREFILL_RAM")[0] == '0';
-        if (!off && prompt_switch(false) && m->tlm_on_ && m->tlm_v2_ && hp.arch == "qwen4exp" && cuda_like(dn) && opt.parallel <= 1 && !m->pool_ &&
-            m->place_.ssd_weights == 0 && m->place_.cpu_weights > m->ram_table_bytes()) m->prompt_room_mb_ = m->prompt_room_want();
+        if (!off && prompt_switch(false) && m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen4exp" || (hp.qwen35() && m->own_prompts_ && (hp.is_moe() || m->place_.cpu_weights <= m->ram_table_bytes()))) && cuda_like(dn) && opt.parallel <= 1 && !m->pool_ &&
+            m->place_.ssd_layers == 0 && (m->own_prompts_ || m->place_.cpu_weights > m->ram_table_bytes())) m->prompt_room_mb_ = m->prompt_room_want();
     }
     if (!m->own_prompts_) m->setup_stream();
     // Streamed, the RAM experts' pass costs about the same whatever the batch (Flash-Next, RTX 5090, 256K context,
@@ -3630,7 +3630,7 @@ void Model::LoadState::sec_sched() {
     // Auto prompt batch size: 4,096 when streamed (see setup_stream: the copies then hide behind the work; 2,048
     // was copy-bound, 8,192's working memory pushed experts out of VRAM)
     if (opt.batch <= 0 && !m->stream_.layers.empty()) m->batch_ = std::min(4096, std::max(256, m->max_ctx_));
-    if (opt.batch <= 0 && m->own_prompts_) m->batch_ = std::min(2048, std::max(256, m->max_ctx_));   // (the reader's most at once)
+    if (opt.batch <= 0 && m->own_prompts_) m->batch_ = std::min(hp.nemochonk || m->prompt_room_mb_ > 0 ? 2048 : 512, std::max(256, m->max_ctx_));   // (the reader's most at once; else what a stop waits for)
     if (m->swa_R_) m->batch_ = std::min(m->batch_, m->ring_extra_ * 4 / 5);   // (a step never writes more than the rings allow for)
     if (hp.ink) {
         // Inkling 2's attention has a bias for every head, query and key, so it is worked out in the open: a few

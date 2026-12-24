@@ -14,7 +14,6 @@
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
 #include "backends.h"
-#include "gguf.h"
 #include "gguf_read.h"
 #include <algorithm>
 #include <atomic>
@@ -409,7 +408,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
                     std::fwrite(&nt, sizeof nt, 1, dump); std::fwrite(v.data(), sizeof(int16_t), v.size(), dump); std::fflush(dump);
                 }
             }
-            if (picks && !live_.empty() && !live_frozen_ && (n_tok <= 16 || own_prompt || prompt_whole_)) adapt_hot(*routing, n_tok);   // (a prompt's windows did it themselves)
+            if (picks && !live_.empty() && !live_frozen_ && (n_tok <= 16 || prompt_whole_)) adapt_hot(*routing, n_tok);   // (a prompt's windows did it themselves)
             auto t5 = clk::now();
             stats_.calls++; stats_.tokens += n_tok;
             stats_.compute_ms += ms(t0, t5);

@@ -148,7 +148,7 @@ __global__ void __launch_bounds__(128) k_nc_act(const float * x, int xs, int k, 
 }
 
 // ---- GDP: Gated DeltaNet with U delta-rule steps a token ----
-// Per head h with the memory M (S x S, transposed as ggml keeps it: M[j S + i]; rows j >= Dv stay zero), per token:
+// Per head h with the memory M (S x S, transposed: M[j S + i]; rows j >= Dv stay zero), per token:
 //   M *= exp(softplus(alpha + dt) A);  for u < U: d = (v_u - M k_u) sigmoid(beta_u);  M += d k_u';  o = M q / sqrt(S)
 // q, k normed to length 1 (x / sqrt(sum x^2 + 1e-6)). Then rms_norm(o silu(z)) w over the head's Dv numbers, as 8-bit blocks.
 // OUT: the window's outputs, tokens in order from the committed memory. WRITE: the memory kept (the commit: no OUT, the

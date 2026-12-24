@@ -1,9 +1,6 @@
 """Compares gguf_diff (the engine's reader) with gguf-py on every .gguf in the given folders.
 
-usage: python compare_all.py [--ggml <gguf_diff built with ggml>] <gguf_diff> <folder> [folder ...]
-With --ggml the reference is ggml's reader instead of gguf-py (a file ggml refuses is counted, not failed: ggml
-refuses arrays of arrays, which gguf-py and the engine's reader read).
-
+usage: python compare_all.py <gguf_diff> <folder> [folder ...]
 Each file is compared on its own (--one); the first part of a split model is also compared as the whole model.
 A file gguf-py can't read (tensor types it doesn't know) is compared with a <name>.expect file beside it instead.
 Prints one line a file and a total; exit 1 on any difference.
@@ -11,11 +8,7 @@ Prints one line a file and a total; exit 1 on any difference.
 import collections, os, re, subprocess, sys
 
 args = sys.argv[1:]
-ggml = None
-if args[0] == "--ggml":
-    ggml = args[1]; args = args[2:]
 exe, folders = args[0], args[1:]
-refused = 0
 here = os.path.dirname(os.path.abspath(__file__))
 py = [sys.executable, "-I", os.path.join(here, "gguf_py_dump.py")]
 
@@ -35,14 +28,7 @@ for f in files:
     for mode in modes:
         rc, a, err = run([exe, *mode, f])
         expect = f[:-5] + ".expect"
-        if ggml:
-            rb, b, berr = run([ggml, "--ggml", *mode, f])
-            src = "ggml"
-            if rb != 0 and rc == 0:
-                refused += 1
-                print("GGML-REFUSES %s: %s" % (os.path.basename(f), berr.strip().splitlines()[0][:150]))
-                continue
-        elif os.path.exists(expect):
+        if os.path.exists(expect):
             b, rb, src = open(expect, encoding="latin-1").read(), 0, "expect"
         else:
             rb, b, berr = run([*py, *mode, f])
@@ -67,8 +53,6 @@ for f in files:
         if mode == ["--one"]:
             n_kv += kv; n_t += len(t)
         print("SAME %-60s kv=%d tensors=%d (%s)" % (label, kv, len(t), src))
-print("reference=%s files=%d comparisons=%d same=%d differ=%d keys=%d tensors=%d%s" % (
-    "ggml" if ggml else "gguf-py", len(files), n_cmp + bad, n_cmp, bad, n_kv, n_t,
-    " ggml-refused=%d" % refused if ggml else ""))
+print("reference=gguf-py files=%d comparisons=%d same=%d differ=%d keys=%d tensors=%d" % (len(files), n_cmp + bad, n_cmp, bad, n_kv, n_t))
 print("tensor types seen: " + " ".join("%s:%d" % kv for kv in sorted(types.items())))
 sys.exit(1 if bad else 0)

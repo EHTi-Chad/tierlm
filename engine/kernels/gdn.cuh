@@ -1,10 +1,10 @@
 // tierlm engine, kernel library tier P: the gated DeltaNet memory for a window of tokens (KERNEL_LIST K5, K6).
-// Reference maths: src/model/build.cpp (Gated DeltaNet layers: ggml_gated_delta_net after the convolution), the token
+// Reference maths: src/model/build.cpp (Gated DeltaNet layers: after the convolution), the token
 // engine's k_dnrec (fused) / k_dngate.
 //
 // Inputs per token c (the convolution already applied by wgemv_epi.cuh's WE_CONV): q, k (Hk heads of S) and v (Hv heads
 // of S) after silu; beta_raw, alpha_raw (Hv each) from the beta/alpha product. Per value head iv (key head kh = iv / (Hv /
-// Hk) when grouped, else iv % Hk), with the memory M (S x S, kept transposed: M[j S + i] = S[i][j], as ggml keeps it):
+// Hk) when grouped, else iv % Hk), with the memory M (S x S, kept transposed: M[j S + i] = S[i][j]):
 //
 //   q, k normed to length 1: x / sqrt(sum x^2 + eps);  beta = sigmoid(beta_raw);  g = exp(softplus(alpha_raw + dt) * A)
 //   M *= g;  delta[j] = (v[j] - M[j] . k) beta;  M[j] += delta[j] k;  o[j] = M[j] . q / sqrt(S)

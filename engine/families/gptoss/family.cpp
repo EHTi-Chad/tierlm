@@ -10,7 +10,7 @@
 // Not here yet (the old path keeps running such files): weights or experts outside VRAM (ExpertTable slots, the
 // mailbox: the CPU recipe would be CpuExpertRecipe::SwiGluOai with the three bias tables), RAM layers, more than one
 // conversation, prompt chunks (record_prompt: prompts go through decode windows), NVFP4 per-expert scales.
-// Plain C++: no GPU names, no ggml.
+// Plain C++: no GPU names.
 #include "gpo.h"
 #include "tlm/family.h"
 #include "core/registry.h"
@@ -96,7 +96,7 @@ public:
         // context memory: f16, or q8_0 with TIERLM_GPO_KV=q8_0 (opt-in until the core passes the user's cache type)
         const char * kvs = std::getenv("TIERLM_GPO_KV");
         h.kv_q8 = kvs && std::strcmp(kvs, "q8_0") == 0 && h.hd % 32 == 0;
-        // sliding layers in rings unless TIERLM_SWA_RING=0 (the ggml path's switch: one row a position instead)
+        // sliding layers in rings unless TIERLM_SWA_RING=0 (one row a position instead)
         const char * rs = std::getenv("TIERLM_SWA_RING");
         const bool rings = !(rs && std::strcmp(rs, "0") == 0);
         out = FamilyNeeds{};

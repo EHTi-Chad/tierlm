@@ -36,7 +36,7 @@ static inline float k_tanh(float x) { return std::tanh(x); }
 #else
 static __device__ __forceinline__ float k_tanh(float x) { return tanhf(x); }
 #endif
-// tanh GELU as ggml writes it (the CUDA path computes it exactly; ggml's CPU path reads a 16-bit table instead)
+// tanh GELU, worked out exactly
 static __device__ __forceinline__ float k_gelu(float x) {
     return 0.5f * x * (1.0f + k_tanh(0.79788456080286535587989211986876f * x * (1.0f + 0.044715f * x * x)));
 }

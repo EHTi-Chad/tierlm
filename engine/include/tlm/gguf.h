@@ -1,4 +1,4 @@
-// tierlm engine contracts: reading a GGUF file without ggml (replaces gguf_init_from_file / gguf_get_* / gguf_split).
+// tierlm engine contracts: reading a GGUF file, split files too.
 //
 // Owner: compartment 2 (loader). Families read metadata only through ModelInfo (core.h), which wraps this.
 // A split model ("-00001-of-00003.gguf") is one GgufIndex over all its parts.
@@ -18,7 +18,7 @@ struct GgufTensorInfo {
     std::string name;
     int n_dims = 0;
     int64_t ne[4] = {1, 1, 1, 1};
-    int type = 0;                   // GGUF type number (tlm::Type); an unknown number is refused at open (as ggml change 5)
+    int type = 0;                   // GGUF type number (tlm::Type); an unknown number is refused at open
     int part = 0;                   // which file of a split model
     uint64_t offset = 0;            // absolute, in that file (data section start + tensor offset)
     uint64_t bytes = 0;

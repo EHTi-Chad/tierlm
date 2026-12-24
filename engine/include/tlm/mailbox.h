@@ -1,5 +1,5 @@
-// tierlm engine contracts: the RAM-expert mailbox, shared by GPU kernels and the CPU worker (today's ggml_moe_mailbox,
-// moved out of ggml). Plain C layout: compiled by nvcc, hipcc and the host compiler alike; no pointers inside, so the
+// tierlm engine contracts: the RAM-expert mailbox, shared by GPU kernels and the CPU worker (the app's
+// too). Plain C layout: compiled by nvcc, hipcc and the host compiler alike; no pointers inside, so the
 // same bytes mean the same thing from either side.
 //
 // Owner: compartment 7 (RAM experts). The family's MoE step (compartments 4, 9) calls the kernel library's post/wait
@@ -31,7 +31,7 @@ struct Mailbox {
     int32_t pad2[11];
 };
 
-// Array offsets from the mailbox's start, each 256-byte aligned (the same as ggml_moe_mailbox_*_off today).
+// Array offsets from the mailbox's start, each 256-byte aligned (the app's offsets).
 static inline size_t mb_align(size_t n) { return (n + 255) & ~(size_t)255; }
 static inline size_t mb_ids_off(int n_used, int max_tok) { (void)n_used; (void)max_tok; return 256; }
 static inline size_t mb_w_off(int n_used, int max_tok) { return 256 + mb_align((size_t)n_used * max_tok * 4); }
@@ -42,6 +42,6 @@ static inline size_t mb_size(int n_used, int max_tok, int x_dim, int out_dim) {
 }
 
 #ifdef __cplusplus
-static_assert(sizeof(Mailbox) <= 256, "the header fits before the arrays (192 bytes, as ggml_moe_mailbox today)");
+static_assert(sizeof(Mailbox) <= 256, "the header fits before the arrays (192 bytes)");
 } // namespace tlm
 #endif

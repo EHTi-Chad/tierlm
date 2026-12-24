@@ -233,7 +233,7 @@ __global__ void __launch_bounds__(128) k_gpo_pick(const PickArgs p) {
 }
 
 // gpt-oss's clamped SwiGLU ("swiglu_oai"): x = min(gate, limit), y = clamp(up, -limit, limit), x sigma(alpha x) (y + 1),
-// written as ggml writes it.
+// written this way.
 static __device__ __forceinline__ float gpo_swiglu(float g, float u, float alpha, float limit) {
     const float x = g < limit ? g : limit;
     const float y = u < -limit ? -limit : u > limit ? limit : u;

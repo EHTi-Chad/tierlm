@@ -1,7 +1,7 @@
 // qwen35 family (Qwen3.5 / 3.6 / 3.8 dense and MoE, Qwen3-Next): the decode step as a recipe of engine/kernels' shared
-// blocks, ggml-free (phase 8).
+// blocks (phase 8).
 //
-// Plain C++ here (no GPU or ggml headers): what a caller hands over (Model: weights, caches and settings as device
+// Plain C++ here (no GPU headers): what a caller hands over (Model: weights, caches and settings as device
 // addresses and GGUF type numbers) and what it gets (Engine). Two callers:
 //   - the family (family.cpp, tlm::Family "qwen35" / "qwen35moe" / "qwen3next"): the core places everything and captures;
 //     Engine only enqueues on the core's stream into the core's scratch (family mode);

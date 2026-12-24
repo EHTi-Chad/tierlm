@@ -86,7 +86,7 @@ inline MatView mat_view(const TensorDesc& t) {
 }
 
 // Check P (placement): one line per tensor saying where it lives, in a fixed format, no addresses and no times, so two
-// runs (or the ggml path and the new engine) give byte-identical text for the same placement. The exact format and
+// runs (or two builds) give byte-identical text for the same placement. The exact format and
 // when it is printed: engine/include/tlm/CHECK_LINES.md, "P". These helpers write it; producers must not hand-roll it.
 inline const char* home_name(Home h) {
     switch (h) { case Home::Vram: return "vram"; case Home::Ram: return "ram"; case Home::Ssd: return "ssd"; case Home::Split: return "split"; }

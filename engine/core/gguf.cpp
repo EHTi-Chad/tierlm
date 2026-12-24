@@ -1,4 +1,4 @@
-// tierlm engine core: the ggml-free GGUF reader. See gguf.h.
+// tierlm engine core: our own GGUF reader. See gguf.h.
 //
 // GGUF layout (little-endian throughout):
 //   "GGUF", u32 version (2 or 3; 1 used 32-bit counts and is refused), u64 tensor count, u64 setting count,
@@ -139,7 +139,7 @@ bool mul_ok(uint64_t a, uint64_t b, uint64_t& out) {
 }
 
 // Parses one file's header from its mapping.
-void parse(const uint8_t* data, uint64_t size, GgufPart& p, std::vector<GgufTensorInfo>& tensors, int part_index) {
+void parse(const uint8_t* data, uint64_t size, GgufPart& p, std::vector<GgufTensorInfo>& tensors, int part_index, bool cut_ok = false) {
     Cursor c(data, size);
     char magic[4];
     c.bytes(magic, 4, "the magic number");
@@ -238,9 +238,11 @@ void parse(const uint8_t* data, uint64_t size, GgufPart& p, std::vector<GgufTens
         if (rel[i] % p.alignment)
             c.fail_at(at_info[i], "tensor " + ti.name + ": offset " + num(rel[i]) + " is not a multiple of the alignment " +
                                       num(p.alignment));
-        if (rel[i] > UINT64_MAX - p.data_offset || p.data_offset + rel[i] > size || bytes > size - (p.data_offset + rel[i]))
+        if (rel[i] > UINT64_MAX - p.data_offset || p.data_offset + rel[i] > size || bytes > size - (p.data_offset + rel[i])) {
+            if (cut_ok && rel[i] <= UINT64_MAX - p.data_offset) { ti.offset = p.data_offset + rel[i]; continue; }   // (only the start of the file was fetched)
             c.fail_at(at_info[i], "tensor " + ti.name + ": its data (" + num(bytes) + " bytes at " + num(rel[i]) +
                                       " into the data section) runs past the end of the file (" + num(size) + " bytes)");
+        }
         ti.offset = p.data_offset + rel[i];
     }
 
@@ -453,13 +455,13 @@ const uint8_t* GgufFile::tensor_data(size_t i) const {
 // ---------------------------------------------------------------- opening
 
 Status read_gguf_part(const std::string& path, GgufPart& p, std::vector<GgufTensorInfo>& tensors, int part_index,
-                      bool keep_map) {
+                      bool keep_map, bool cut_ok) {
     p.path = path;
     std::string why;
     if (!p.map.open(path, why)) return bad(path, why);
     const size_t before = tensors.size();
     try {
-        parse(p.map.data(), p.map.size(), p, tensors, part_index);
+        parse(p.map.data(), p.map.size(), p, tensors, part_index, cut_ok);
     } catch (const BadFile& e) {
         tensors.resize(before);
         p.map.close();

@@ -135,7 +135,7 @@ __global__ void __launch_bounds__(256) k_dfl_conv_norm(const DflConvNormP p) {
     }
 }
 
-// Heads' RMS norm then NeoX rotation at each column's position (ggml's angles: pos theta_scale^i, by repeated products).
+// Heads' RMS norm then NeoX rotation at each column's position (angles: pos theta_scale^i, by repeated products).
 // Heads 0..nq-1 of q (in place), then nk of k: in place, or (ring set: the context's update) as f16 into the ring row
 // pos % R with v's head beside it and the row's position noted. A warp a (head, column): grid (nq + nk, n), 32 threads.
 struct DflRopeP {

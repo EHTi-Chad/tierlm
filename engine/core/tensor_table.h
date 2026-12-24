@@ -1,6 +1,6 @@
-// TensorTable over today's placed tensors (N0, SPLIT_PLAN.md Track N). Until the ggml-free loader (N6) places weights
+// TensorTable over today's placed tensors (N0, SPLIT_PLAN.md Track N). Until our own loader (N6) places weights
 // itself, a new-engine family reads the weights today's loader placed: the src/ side walks its tensors and adds one
-// TensorDesc each, in file order; this table indexes them by name. Plain data only: no ggml here, and nothing kept
+// TensorDesc each, in file order; this table indexes them by name. Plain data only, and nothing kept
 // past the load it was built for (the caller rebuilds it after a reload or a resize, SPLIT_PLAN.md risk 5).
 #pragma once
 #include <cstddef>

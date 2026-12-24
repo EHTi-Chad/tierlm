@@ -4,7 +4,7 @@
 // subset the kernels decode today (in_quant_h is read from it, not kept here); this table is wider: the reader must open every file tierlm runs (rule 1), and a
 // tensor whose type has no kernel yet is the loader's business (fall back), not the reader's.
 //
-// Plain C++17, no ggml, no GPU headers.
+// Plain C++17, no GPU headers.
 #pragma once
 #include <cstdint>
 

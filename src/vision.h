@@ -23,7 +23,7 @@ struct ggml_backend_buffer;
 struct ggml_backend_device;
 struct ggml_context;
 struct ggml_tensor;
-struct gguf_context;
+namespace tierlm::gg { class File; }
 
 namespace tierlm {
 
@@ -92,7 +92,7 @@ private:
     std::vector<Block> blocks_;
     ggml_context* wctx_ = nullptr;               // the file's tensors
     ggml_context* xctx_ = nullptr;               // tensors tierlm makes (the patch weights as one 2D matrix)
-    gguf_context* gguf_ = nullptr;
+    gg::File* gguf_ = nullptr;
     ggml_backend* cpu_ = nullptr;
     ggml_backend* main_ = nullptr;
     ggml_backend_buffer* wbuf_ = nullptr;

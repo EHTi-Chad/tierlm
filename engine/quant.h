@@ -1,4 +1,4 @@
-// tierlm engine: the GGUF weight formats, read by our own code (no ggml).
+// tierlm engine: the GGUF weight formats, read by our own code.
 //
 // Each format is a run of blocks; a block holds 32, 64 or 256 numbers. The GPU kernels take a block a piece at a time:
 // a "unit" is 32 numbers of a block, and every format here has a dot product of one unit with 32 numbers of the

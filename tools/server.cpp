@@ -40,7 +40,7 @@
 #include "tokenizer.h"
 #include "encoder.h"
 #include "vision.h"
-#include "gguf.h"
+#include "gguf_read.h"
 #include "ggml-backend.h"
 #include <list>
 #include <map>
@@ -184,12 +184,11 @@ std::string read_file(const std::string& path) {
 }
 
 std::string gguf_string(const std::string& path, const char* key) {
-    gguf_init_params p{ true, nullptr };
-    gguf_context* g = gguf_init_from_file(path.c_str(), p);
+    tierlm::gg::File* g = tierlm::gg::open(path);
     if (!g) return {};
-    int64_t id = gguf_find_key(g, key);
-    std::string v = id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_STRING ? gguf_get_val_str(g, id) : "";
-    gguf_free(g);
+    int64_t id = tierlm::gg::find_key(g, key);
+    std::string v = id >= 0 && tierlm::gg::kv_type(g, id) == tierlm::gg::Str ? tierlm::gg::val_str(g, id) : "";
+    tierlm::gg::close(g);
     return v;
 }
 
@@ -974,12 +973,11 @@ std::string model_quant(const std::string& path) {
     std::string best;
     for (auto it = std::sregex_iterator(file.begin(), file.end(), q); it != std::sregex_iterator(); ++it) best = (*it)[1];   // the last one
     if (!best.empty()) { for (char& c : best) c = (char)std::toupper((unsigned char)c); return best; }
-    gguf_init_params p{ true, nullptr };
-    gguf_context* g = gguf_init_from_file(path.c_str(), p);
+    tierlm::gg::File* g = tierlm::gg::open(path, nullptr, /*cut_ok=*/true);
     if (!g) return "";
     std::string out;
-    const int64_t id = gguf_find_key(g, "general.file_type");
-    if (id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_UINT32) {
+    const int64_t id = tierlm::gg::find_key(g, "general.file_type");
+    if (id >= 0 && tierlm::gg::kv_type(g, id) == tierlm::gg::U32) {
         // llama.cpp's file type numbers, which GGUF writers use for this key
         static const std::map<uint32_t, const char*> names = {
             {0, "F32"}, {1, "F16"}, {2, "Q4_0"}, {3, "Q4_1"}, {7, "Q8_0"}, {8, "Q5_0"}, {9, "Q5_1"}, {10, "Q2_K"},
@@ -987,10 +985,10 @@ std::string model_quant(const std::string& path) {
             {18, "Q6_K"}, {19, "IQ2_XXS"}, {20, "IQ2_XS"}, {21, "Q2_K_S"}, {22, "IQ3_XS"}, {23, "IQ3_XXS"}, {24, "IQ1_S"},
             {25, "IQ4_NL"}, {26, "IQ3_S"}, {27, "IQ3_M"}, {28, "IQ2_S"}, {29, "IQ2_M"}, {30, "IQ4_XS"}, {31, "IQ1_M"},
             {32, "BF16"}, {36, "TQ1_0"}, {37, "TQ2_0"}, {38, "MXFP4"}};
-        const auto f = names.find(gguf_get_val_u32(g, id));
+        const auto f = names.find(tierlm::gg::val_u32(g, id));
         if (f != names.end()) out = f->second;
     }
-    gguf_free(g);
+    tierlm::gg::close(g);
     return out;
 }
 
@@ -1011,25 +1009,24 @@ json describe_model(const std::string& path, bool header_only = false) {
             return j;
         }
     }
-    gguf_init_params p{ true, nullptr };
-    gguf_context* g = gguf_init_from_file(path.c_str(), p);
+    tierlm::gg::File* g = tierlm::gg::open(path, nullptr, /*cut_ok=*/header_only);
     if (!g) { j["reason"] = "not a readable GGUF file"; return j; }
     auto str = [&](const std::string& k) -> std::string {
-        int64_t id = gguf_find_key(g, k.c_str());
-        return id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_STRING ? gguf_get_val_str(g, id) : "";
+        int64_t id = tierlm::gg::find_key(g, k.c_str());
+        return id >= 0 && tierlm::gg::kv_type(g, id) == tierlm::gg::Str ? tierlm::gg::val_str(g, id) : "";
     };
     // (a key that holds a number per layer, as Nemotron's do: the largest; nonzero: how many layers have one)
     auto u32 = [&](const std::string& k, int64_t* nonzero = nullptr) -> int64_t {
-        int64_t id = gguf_find_key(g, k.c_str());
-        if (id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_ARRAY &&
-            (gguf_get_arr_type(g, id) == GGUF_TYPE_INT32 || gguf_get_arr_type(g, id) == GGUF_TYPE_UINT32)) {
+        int64_t id = tierlm::gg::find_key(g, k.c_str());
+        if (id >= 0 && tierlm::gg::kv_type(g, id) == tierlm::gg::Arr &&
+            (tierlm::gg::arr_type(g, id) == tierlm::gg::I32 || tierlm::gg::arr_type(g, id) == tierlm::gg::U32)) {
             int64_t mx = 0, nz = 0;
-            const int32_t* d = (const int32_t*)gguf_get_arr_data(g, id);
-            for (size_t i = 0; i < gguf_get_arr_n(g, id); ++i) { mx = std::max<int64_t>(mx, d[i]); nz += d[i] != 0; }
+            const int32_t* d = (const int32_t*)tierlm::gg::arr_data(g, id);
+            for (size_t i = 0; i < tierlm::gg::arr_len(g, id); ++i) { mx = std::max<int64_t>(mx, d[i]); nz += d[i] != 0; }
             if (nonzero) *nonzero = nz;
             return mx;
         }
-        return id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_UINT32 ? (int64_t)gguf_get_val_u32(g, id) : 0;
+        return id >= 0 && tierlm::gg::kv_type(g, id) == tierlm::gg::U32 ? (int64_t)tierlm::gg::val_u32(g, id) : 0;
     };
     const std::string arch = str("general.architecture");
     j["arch"] = arch;
@@ -1055,11 +1052,11 @@ json describe_model(const std::string& path, bool header_only = false) {
     {
         json rec = json::object();
         auto num = [&](const char* k, const char* name) {
-            const int64_t id = gguf_find_key(g, k);
+            const int64_t id = tierlm::gg::find_key(g, k);
             if (id < 0) return;
-            const auto t = gguf_get_kv_type(g, id);
-            double v = t == GGUF_TYPE_FLOAT32 ? gguf_get_val_f32(g, id) : t == GGUF_TYPE_FLOAT64 ? gguf_get_val_f64(g, id)
-                     : t == GGUF_TYPE_INT32 ? gguf_get_val_i32(g, id) : t == GGUF_TYPE_UINT32 ? gguf_get_val_u32(g, id) : NAN;
+            const auto t = tierlm::gg::kv_type(g, id);
+            double v = t == tierlm::gg::F32 ? tierlm::gg::val_f32(g, id) : t == tierlm::gg::F64 ? tierlm::gg::val_f64(g, id)
+                     : t == tierlm::gg::I32 ? tierlm::gg::val_i32(g, id) : t == tierlm::gg::U32 ? tierlm::gg::val_u32(g, id) : NAN;
             if (std::isfinite(v)) rec[name] = std::round(v * 1000.0) / 1000.0;
         };
         num("general.sampling.temp", "temperature");
@@ -1079,12 +1076,12 @@ json describe_model(const std::string& path, bool header_only = false) {
     const bool mtp_arch = arch == "qwen35" || arch == "qwen35moe" || arch == "qwen3next" || arch == "qwen4exp" || arch == "sensenova_loop" ||
                           arch == "nemochonk";
     bool has_layer0 = false;                             // any layer-0 tensor (Flash-Next's layers have no attn_norm)
-    for (int64_t k = 0; k < gguf_get_n_tensors(g) && !has_layer0; ++k) has_layer0 = std::strncmp(gguf_get_tensor_name(g, k), "blk.0.", 6) == 0;
+    for (int64_t k = 0; k < tierlm::gg::n_tensors(g) && !has_layer0; ++k) has_layer0 = std::strncmp(tierlm::gg::tensor_name(g, k), "blk.0.", 6) == 0;
     const bool draft_only = u32(arch + ".nextn_predict_layers") > 0 && !has_layer0;
     if (draft_only) {
         j["kind"] = "draft";
         j["reason"] = "Draft add-on (MTP) that speeds up its model with speculative decoding; not a model on its own";
-        gguf_free(g);
+        tierlm::gg::close(g);
         return j;
     }
     if (mtp_arch) {                                       // (a separate file is used over a built-in block: Model::load)
@@ -1121,19 +1118,19 @@ json describe_model(const std::string& path, bool header_only = false) {
                        arch == "inkling2" || arch == "inkling2_loop")) {
         auto per_layer = [&](const std::string& k, int64_t dflt) {
             std::vector<int64_t> v((size_t)layers, dflt);
-            const int64_t id = gguf_find_key(g, k.c_str());
-            if (id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_ARRAY &&
-                (gguf_get_arr_type(g, id) == GGUF_TYPE_INT32 || gguf_get_arr_type(g, id) == GGUF_TYPE_UINT32)) {
-                const int32_t* d = (const int32_t*)gguf_get_arr_data(g, id);
-                for (size_t i = 0; i < v.size() && i < gguf_get_arr_n(g, id); ++i) v[i] = d[i] > 0 ? d[i] : dflt;
-            } else if (id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_UINT32) v.assign(v.size(), (int64_t)gguf_get_val_u32(g, id));
+            const int64_t id = tierlm::gg::find_key(g, k.c_str());
+            if (id >= 0 && tierlm::gg::kv_type(g, id) == tierlm::gg::Arr &&
+                (tierlm::gg::arr_type(g, id) == tierlm::gg::I32 || tierlm::gg::arr_type(g, id) == tierlm::gg::U32)) {
+                const int32_t* d = (const int32_t*)tierlm::gg::arr_data(g, id);
+                for (size_t i = 0; i < v.size() && i < tierlm::gg::arr_len(g, id); ++i) v[i] = d[i] > 0 ? d[i] : dflt;
+            } else if (id >= 0 && tierlm::gg::kv_type(g, id) == tierlm::gg::U32) v.assign(v.size(), (int64_t)tierlm::gg::val_u32(g, id));
             return v;
         };
         std::vector<bool> swa((size_t)layers, false);
-        const int64_t pid = gguf_find_key(g, (arch + ".attention.sliding_window_pattern").c_str());
-        if (pid >= 0 && gguf_get_kv_type(g, pid) == GGUF_TYPE_ARRAY && gguf_get_arr_type(g, pid) == GGUF_TYPE_BOOL) {
-            const bool* d = (const bool*)gguf_get_arr_data(g, pid);
-            for (size_t i = 0; i < swa.size() && i < gguf_get_arr_n(g, pid); ++i) swa[i] = d[i];
+        const int64_t pid = tierlm::gg::find_key(g, (arch + ".attention.sliding_window_pattern").c_str());
+        if (pid >= 0 && tierlm::gg::kv_type(g, pid) == tierlm::gg::Arr && tierlm::gg::arr_type(g, pid) == tierlm::gg::Bool) {
+            const bool* d = (const bool*)tierlm::gg::arr_data(g, pid);
+            for (size_t i = 0; i < swa.size() && i < tierlm::gg::arr_len(g, pid); ++i) swa[i] = d[i];
         } else {
             const int64_t pat = pid >= 0 ? u32(arch + ".attention.sliding_window_pattern") : (arch == "gpt-oss" ? 2 : 6);
             for (int64_t i = 0; i < layers; ++i)
@@ -1158,12 +1155,12 @@ json describe_model(const std::string& path, bool header_only = false) {
     if (arch == "deepseek2" && layers)                    // latent attention: one compressed vector per token per layer
         j["kv_bytes_per_token"] = kv_layers * (u32(arch + ".attention.kv_lora_rank") + u32(arch + ".rope.dimension_count")) * 2;
     if (arch == "deepseek4") {                            // compressed: a 512-wide entry per 4 or 128 tokens per layer
-        const int64_t id = gguf_find_key(g, "deepseek4.attention.compress_ratios");
+        const int64_t id = tierlm::gg::find_key(g, "deepseek4.attention.compress_ratios");
         const int64_t hd = head_dim ? head_dim : 512, ik = u32(arch + ".attention.indexer.key_length");
         double per = 0;
-        if (id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_ARRAY && gguf_get_arr_type(g, id) == GGUF_TYPE_INT32)
-            for (size_t i = 0; i < gguf_get_arr_n(g, id) && (int64_t)i < layers; ++i) {
-                const int r = ((const int32_t*)gguf_get_arr_data(g, id))[i];
+        if (id >= 0 && tierlm::gg::kv_type(g, id) == tierlm::gg::Arr && tierlm::gg::arr_type(g, id) == tierlm::gg::I32)
+            for (size_t i = 0; i < tierlm::gg::arr_len(g, id) && (int64_t)i < layers; ++i) {
+                const int r = ((const int32_t*)tierlm::gg::arr_data(g, id))[i];
                 if (r > 0) per += 2.0 * (hd + (r == 4 ? ik : 0)) / r;
             }
         j["kv_bytes_per_token"] = (int64_t)std::ceil(per);
@@ -1175,14 +1172,14 @@ json describe_model(const std::string& path, bool header_only = false) {
         j["dims"] = embd;
         if (tk == "bert") { j["embedding"] = true; j["reason"] = "Embedding model: load it next to a chat model (side menu, Model info, Embedding model)"; }
         else j["reason"] = "embedding model with the " + (tk.empty() ? std::string("unknown") : tk) + " tokenizer, not supported yet";
-        gguf_free(g);
+        tierlm::gg::close(g);
         return j;
     }
     // PrismML's Bonsai 2 (ternary weights): an architecture and weight types tierlm knows, but the weights are stored
     // rotated (a Hadamard transform, declared under prism.hadamard.*), and running them without the matching
     // transform gives gibberish. Refused until tierlm applies it.
     bool rotated = false;
-    for (int64_t i = 0; i < gguf_get_n_kv(g) && !rotated; ++i) rotated = std::strncmp(gguf_get_key(g, i), "prism.hadamard", 14) == 0;
+    for (int64_t i = 0; i < tierlm::gg::n_kv(g) && !rotated; ++i) rotated = std::strncmp(tierlm::gg::key(g, i), "prism.hadamard", 14) == 0;
     if (rotated) j["reason"] = "Bonsai 2 (ternary weights stored in a rotated form) is not supported yet";
     else if (arch_supported(arch) && (tk == "gpt2" || tk == "llama" || tk == "gemma4")) j["supported"] = true;
     else if (arch_supported(arch)) j["reason"] = "the " + (tk.empty() ? std::string("unknown") : tk) + " tokenizer is not supported yet";
@@ -1196,7 +1193,7 @@ json describe_model(const std::string& path, bool header_only = false) {
     // (whether it can be used depends on the load: experts split between VRAM and RAM; see Speculator::self_draft).
     if (j.value("experts", 0) > 0 && !j.value("mtp", false) && arch != "nemotron_h_moe" && arch != "qwen4exp") j["self_draft"] = true;
     if (j.value("looped", false) && !j.value("mtp", false)) j["self_draft"] = true;   // (or with one pass of its loop)
-    gguf_free(g);
+    tierlm::gg::close(g);
     return j;
 }
 
@@ -1239,11 +1236,10 @@ fs::path vision_file_for(const std::string& model_path, int n_embd, const std::s
                 if (what.empty() ? !close_by : common < 6) continue;         // another model's, or can't tell
             }
             if (!is_vision_file(f.path().u8string())) continue;
-            gguf_init_params gp{ true, nullptr };
-            if (gguf_context* g = gguf_init_from_file(f.path().u8string().c_str(), gp)) {
-                const int64_t id = gguf_find_key(g, "clip.vision.projection_dim");
-                const int64_t dim = id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_UINT32 ? (int64_t)gguf_get_val_u32(g, id) : 0;
-                gguf_free(g);
+            if (tierlm::gg::File* g = tierlm::gg::open(f.path().u8string())) {
+                const int64_t id = tierlm::gg::find_key(g, "clip.vision.projection_dim");
+                const int64_t dim = id >= 0 && tierlm::gg::kv_type(g, id) == tierlm::gg::U32 ? (int64_t)tierlm::gg::val_u32(g, id) : 0;
+                tierlm::gg::close(g);
                 if (n_embd > 0 && dim > 0 && dim != n_embd) continue;      // another model's eyes
             }
             const int prec = name.find("f16") != std::string::npos ? 3 : name.find("f32") != std::string::npos ? 2 : name.find("q8") != std::string::npos ? 1 : 0;
@@ -6733,10 +6729,9 @@ int main(int argc, char** argv) {
                 const std::string head = hf_get(hf_base + "/" + id + "/resolve/main/" + path_enc(first), &rc2, range);
                 if (rc2 != 0 || head.size() < 16 || head.compare(0, 4, "GGUF") != 0) break;
                 { std::ofstream o(tmp, std::ios::binary); o.write(head.data(), (std::streamsize)head.size()); }
-                gguf_init_params ip{ true, nullptr };
-                gguf_context* g = gguf_init_from_file(tmp.u8string().c_str(), ip);
+                tierlm::gg::File* g = tierlm::gg::open(tmp.u8string(), nullptr, /*cut_ok=*/true);
                 if (!g) continue;                                 // the header is longer: read more
-                gguf_free(g);
+                tierlm::gg::close(g);
                 json d = describe_model(tmp.u8string(), true);
                 // a header with no architecture says nothing either way: the repo isn't marked as unsupported for it
                 if (d.value("arch", std::string()).empty()) break;

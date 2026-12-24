@@ -9,7 +9,7 @@
 //
 // Not here yet (the old path keeps running such models): experts outside VRAM (ExpertTable slots, the mailbox), RAM
 // layers, more than one conversation, scaled rotary positions, prompt chunks (record_prompt: prompts go through decode
-// windows), a device-side drafter. Plain C++: no GPU names, no ggml.
+// windows), a device-side drafter. Plain C++: no GPU names.
 #include "q4x.h"
 #include "tlm/family.h"
 #include "core/registry.h"

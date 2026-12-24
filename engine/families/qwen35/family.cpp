@@ -12,7 +12,7 @@
 // mailbox), RAM layers, more than one conversation, scaled rotary positions, image positions (M-RoPE sections: text
 // positions rotate as plain NeoX, which is what M-RoPE gives when its three parts are equal), prompt chunks
 // (record_prompt: prompts go through decode windows), older Qwen3-Next files with q/k/v/z in one interleaved tensor
-// (ssm_in), the MTP draft block (drafter()). Plain C++: no GPU names, no ggml.
+// (ssm_in), the MTP draft block (drafter()). Plain C++: no GPU names.
 #include "q35.h"
 #include "tlm/family.h"
 #include "core/registry.h"

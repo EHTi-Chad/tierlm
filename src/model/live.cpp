@@ -14,7 +14,6 @@
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
 #include "backends.h"
-#include "gguf.h"
 #include "gguf_read.h"
 #include <algorithm>
 #include <atomic>

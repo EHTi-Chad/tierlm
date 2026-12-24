@@ -6,12 +6,12 @@
 //   - context memory in RAM: attention of a few query tokens over f16 / q8_0 / q5_0 / q4_0 / f32 keys and values, GQA, full, causal,
 //     sliding window (plain or ring), sinks, softcap.
 //
-// No ggml. One binary for every x86-64 CPU: the row products and attention are compiled several times (scalar,
+// One binary for every x86-64 CPU: the row products and attention are compiled several times (scalar,
 // AVX2+FMA+F16C, AVX2 + AVX-VNNI, AVX-512 F/BW/VL/DQ, AVX-512 + VNNI) and picked at run time (cpu_level()).
 // Weights stay in the file's layout: no repack is needed (a CPU repack can slot in later as its own type numbers).
 //
 // Numbers: block weight types are multiplied with the input quantized to 8 bits, 32 numbers a block, one float scale
-// a block (finer than ggml's 256-number Q8_K, so the error is no larger); the integer products are exact and
+// a block (finer than blocks of 256, so the error is no larger); the integer products are exact and
 // summed in float. F32 / F16 / BF16 weights take the float input as it is.
 #pragma once
 #include <atomic>

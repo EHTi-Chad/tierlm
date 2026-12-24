@@ -1,5 +1,5 @@
 // tierlm engine contracts: the result of a call that can fail.
-// Draft (Agent B, compartment 1). Plain C++17, no GPU headers, no ggml.
+// Draft (Agent B, compartment 1). Plain C++17, no GPU headers.
 #pragma once
 #include <string>
 #include <utility>

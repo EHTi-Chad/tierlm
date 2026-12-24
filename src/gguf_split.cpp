@@ -1,5 +1,5 @@
 #include "gguf_split.h"
-#include "gguf.h"
+#include "gguf_read.h"
 #include <cstdio>
 #include <filesystem>
 #include <regex>
@@ -18,19 +18,18 @@ bool gguf_is_later_part(const std::string& filename) {
 SplitInfo gguf_split_info(const std::string& path) {
     SplitInfo s;
     s.paths.push_back(path);
-    gguf_init_params p{ /*no_alloc=*/true, /*ctx=*/nullptr };
-    gguf_context* g = gguf_init_from_file(path.c_str(), p);
+    gg::File* g = gg::open(path);
     if (!g) throw std::runtime_error("failed to read GGUF: " + path);
-    const int64_t id = gguf_find_key(g, "split.count");
+    const int64_t id = gg::find_key(g, "split.count");
     if (id >= 0) {
-        switch (gguf_get_kv_type(g, id)) {
-            case GGUF_TYPE_UINT16: s.count = gguf_get_val_u16(g, id); break;
-            case GGUF_TYPE_UINT32: s.count = (int)gguf_get_val_u32(g, id); break;
-            case GGUF_TYPE_INT32:  s.count = gguf_get_val_i32(g, id); break;
+        switch (gg::kv_type(g, id)) {
+            case gg::U16: s.count = gg::val_u16(g, id); break;
+            case gg::U32: s.count = (int)gg::val_u32(g, id); break;
+            case gg::I32:  s.count = gg::val_i32(g, id); break;
             default: break;
         }
     }
-    gguf_free(g);
+    gg::close(g);
     if (s.count <= 1) { s.count = 1; return s; }
 
     const fs::path first = fs::u8path(path);

@@ -1,14 +1,14 @@
 // gemma4 family (Gemma 4 E2B / E4B with per-layer inputs, 26B-A4B MoE, 31B dense): the decode step as a recipe of
-// engine/kernels' shared blocks plus the few kernels the library has no shared version of (g4_kernels.cuh), ggml-free.
+// engine/kernels' shared blocks plus the few kernels the library has no shared version of (g4_kernels.cuh).
 //
-// Plain C++ here (no GPU or ggml headers): what a caller hands over (Model: weights, caches and settings as device
+// Plain C++ here (no GPU headers): what a caller hands over (Model: weights, caches and settings as device
 // addresses and GGUF type numbers) and what it gets (Engine). Two callers, as for the qwen35 family:
 //   - the family (family.cpp, tlm::Family "gemma4"): the core places everything and captures; Engine only enqueues on the
 //     core's stream into the core's scratch (family mode);
 //   - src/model_engine.cpp with TIERLM_ENGINE=2 (g4_hook.patch, README.md): today's loader placed the weights and caches;
 //     Engine owns its working memory, captures one graph per window width, copies logits back (standalone mode).
 //
-// What the step does per token (the ggml path's build.cpp / attn.cpp attn_gemma4, in the same order):
+// What the step does per token (in this order):
 //   x = embedding row * sqrt(E); E2B/E4B: per-layer inputs pl[layer] = (rms(proj(x) / sqrt(E)) * w + table row * sqrt(P)) / sqrt(2)
 //   per layer: h = rms(x) * attn_norm; q, k, v products (k as v on full layers without attn_v; no k/v where the layer reads
 //     an earlier layer's cache); q, k normed per head with weights, v normed without; NeoX rotation (sliding layers: own

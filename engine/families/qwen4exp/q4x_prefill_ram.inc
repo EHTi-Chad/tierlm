@@ -1,10 +1,10 @@
     // Qwen4's prompt reader with experts in RAM (included inside q4x_engine.cu's class Impl, after nc_prefill.inc, whose plan, buffers and copy queue
     // it uses). Its router reads the streams after the attention mixer, so the picks are known only just before the experts: the first copies run
     // beside the shared expert and the experts in VRAM, later ones beside the batch before. A joined gate/up or the two apart, NVFP4's scales too.
-    // TIERLM_Q4X_PREFILL_RAM=0: such prompts are refused, as before (ggml's graph reads them).
+    // TIERLM_Q4X_PREFILL_RAM=0: such prompts are refused, and read 16 tokens at a time.
     static bool pf_ram_on() { static const bool on = !(std::getenv("TIERLM_Q4X_PREFILL_RAM") && std::getenv("TIERLM_Q4X_PREFILL_RAM")[0] == '0'); return on; }
     int pf_pairs = 0;                                   // most (token, pick) pairs the expert products take at once
-    bool pf_none = false;                               // no room for the reader's memory when the engine was made: ggml reads the prompts
+    bool pf_none = false;                               // no room for the reader's memory when the engine was made: prompts are read 16 tokens at a time
     float * xscp = nullptr, * h_xsc = nullptr;          // [4][n_expert]: the scales of a layer's RAM experts, in the plan's order (gate_up, gate, up, down)
 
     // the shared expert over all n columns, into yshp

@@ -1,4 +1,4 @@
-// tierlm engine core: the ggml-free GGUF reader (S10). Implements the contract tlm::GgufIndex
+// tierlm engine core: our own GGUF reader (S10). Implements the contract tlm::GgufIndex
 // (rebuild/contracts/include/tlm/gguf.h) and adds what the loader (N6) and gguf_diff need on top: every value as
 // stored (all 13 value types, arrays of arrays), each part's own settings, the data section of each part, and the
 // tensor bytes through a read-only file mapping (no copy; the OS reads pages when touched).
@@ -6,7 +6,7 @@
 // Every length, count and offset in the file is checked against the file's size before it is used; a damaged or
 // hostile file gives Code::BadFile with the file, the byte position and what was wrong, never a crash.
 //
-// Plain C++17. No ggml, no GPU headers. OS calls only through src/platform/file_map.h.
+// Plain C++17, no GPU headers. OS calls only through src/platform/file_map.h.
 #pragma once
 #include <cstdint>
 #include <memory>
@@ -107,9 +107,10 @@ private:
 Status open_gguf_file(const std::string& path, std::unique_ptr<GgufFile>& out, const GgufOpenOptions& opt = {});
 
 // Reads one file only (no split handling): what open_gguf_file does per part. Tensor records go to `tensors`
-// (part = `part_index`, offsets absolute in this file). For tests and tools.
+// (part = `part_index`, offsets absolute in this file). cut_ok: the file may end before its weights do (only its start
+// was fetched); its header must still be whole.
 Status read_gguf_part(const std::string& path, GgufPart& out, std::vector<GgufTensorInfo>& tensors,
-                      int part_index = 0, bool keep_map = true);
+                      int part_index = 0, bool keep_map = true, bool cut_ok = false);
 
 // Parses a header already in memory (`size` bytes at `data`; `name` only labels errors). No file is opened and
 // out.map stays empty. For fuzzing and the corruption tests.
