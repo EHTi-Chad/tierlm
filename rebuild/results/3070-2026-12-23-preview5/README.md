@@ -36,7 +36,7 @@ Not run: the RTX 20 and 40 builds.
 These speeds are the 5090's with older code, not an RTX 30 card's. Not run with this code: these three limited to 8 GB, and NemoChonk with the RAM pool or its experts on the SSD.
 NemoChonk won't be run on the laptop: Chad has no room for it there.
 
-**Preview 6** (`dist`, sha256 a6f43e46..., not on GitHub): in its PTX no such load comes before the wait on sm_86, 89 or 120 (the old sm_86: 3, 15 and 3 of them at 1, 8 and 16 columns).
+**Preview 6** (`dist`, sha256 a6f43e46..., on GitHub since Dec 24): in its PTX no such load comes before the wait on sm_86, 89 or 120 (the old sm_86: 3, 15 and 3 of them at 1, 8 and 16 columns).
 Its Qwen4 reply here is right, card limited to 7.7 GB. Its start file logs lent memory (`TIERLM_LEND_LOG=1`).
 
 **Chad's second test on the laptop, preview 5, Dec 24: the first right text from the new engine on a real RTX 30 card.** Qwen3.6-35B-A3B MXFP4_MOE (22.4 GB of weights: VRAM 5.1, RAM 17.3 GB, no SSD),
