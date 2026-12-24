@@ -96,7 +96,8 @@ public:
     // k + 1), where a check's time for each width is measured as replies go (widths not seen yet: a line through
     // those that were) and each guess's chance of being kept is its sureness as kept lately (guesses of like
     // sureness, given all before them were kept). Guesses all come at once here (DFlash, the engine's chained MTP),
-    // so the cut costs nothing; elsewhere the plain adaptive rule applies. Greedy output never changes with it: only
+    // so the cut costs nothing; an MTP block with sampling makes them one at a time, each decided before it is made and
+    // again before it is drawn (cost_more; off unless TIERLM_DRAFT_COST_MTP=1); on ggml's graphs the plain adaptive rule applies there. Greedy output never changes with it: only
     // which guesses are checked.
     void set_cost_mode(bool on) { if (cost_forced() < 0) cost_mode_ = on; }   // (the environment wins)
     static int cost_forced();       // TIERLM_DRAFT_COST: 0 off, 1 on, -1 not set
@@ -211,11 +212,12 @@ private:
     double cs_w_ = 0, cs_t_ = 0, cs_ww_ = 0, cs_wt_ = 0, cs_n_ = 0;   // all widths: a line through them
     double cal_test_[20] = {}, cal_kept_[20] = {};
     double cg_ms_ = 0; int cg_n_ = 0;   // guessing's time a check (when guessed)
+    double mg_ms_ = 0, mc_ms_ = 0; long mg_n_ = 0, mg_seen_ = 0, mc_n_ = 0;   // an MTP block: one guess's time, and bringing it up to date after a check
     long cost_hist_[17] = {}; long cost_checks_ = 0;
     double cost_check_ms(int w) const;
     double cost_keep_p(float sure) const;
     int cost_pick(const std::vector<float>& conf, double guess_ms) const;
-    bool cost_more(int have, int most, double e, double chain, double p, double guess_ms) const;
+    bool cost_more(int have, int most, double e, double chain, double p, double guess_ms, double next_ms = 0.0, double each_ms = 0.0) const;
     std::FILE* trace_ = nullptr;       // TIERLM_SPEC_TRACE
     std::vector<float> trace_q_;       // this check's guesses: how sure the draft block was of each
 };

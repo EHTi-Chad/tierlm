@@ -56,13 +56,14 @@ int Speculator::cost_pick(const std::vector<float>& conf, double guess_ms) const
 // sure. Nothing here may depend on the guess itself: a rule that looks at the drawn guess and then leaves it out makes
 // the word at that place come from the model's draw only when an unlikely word was guessed, and the reply leans to the
 // likelier words (Dec 22: cost_pick did, with sampling). Decided before the draw, the words' chances are the model's.
-bool Speculator::cost_more(int have, int most, double e, double chain, double p, double guess_ms) const {
+// next_ms, each_ms: guesses made one at a time (an MTP block): what the next one still costs to make, and each after it.
+bool Speculator::cost_more(int have, int most, double e, double chain, double p, double guess_ms, double next_ms, double each_ms) const {
     const double now = guess_ms + cost_check_ms(have + 1);
     if (cost_check_ms(1) <= 0.0 || now <= 0.0) return true;
     const double rate = e / now;
     for (int n = have + 1; n <= most; ++n) {
         chain *= p; e += chain;
-        const double t = guess_ms + cost_check_ms(n + 1);
+        const double t = guess_ms + next_ms + each_ms * (n - have - 1) + cost_check_ms(n + 1);
         if (t > 0.0 && e / t > rate) return true;
     }
     return false;
@@ -219,6 +220,7 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
     const int n_few = n_draft_;
     const bool cost = cost_mode_ && (m_.has_mtp() || m_.has_dflash()) && !draft_src_ && n_draft_ > 0;
     bool guessed = false;                             // (set_cost_mode: this check's guessing is timed)
+    bool mtp_ahead = false;                           // (the guess rule decides an MTP block's guesses, with sampling)
     // (cost mode: a DFlash block's guesses all come at once, so all of them are offered to the cut; an MTP block's
     //  count is the adaptive rule's, the cut then applies to the engine's chained guesses)
     const int n_max = std::max(0, std::min((adapt && ad_n_ >= 8) || (cost && m_.has_dflash()) ? n_many : n_draft_, room));
@@ -348,8 +350,18 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
         std::vector<float> ch_p;
         const bool chained = !self_used && !dist_ && lim > 1 && m_.engine_mtp_chain(tok, h.data(), P, lim, ch_tok, ch_p);
         guessed = lim > 0;
+        // The guess rule with an MTP block and sampling (Dec 24; greedy guesses come in one graph and are cut by cost_pick
+        // below). Its guesses are made one at a time, so it is asked twice a place, both times before the place's guess is
+        // drawn: is another guess worth making (taken to be as sure as the last), and, its chances known, worth checking?
+        // Replies of the new engine only: a check of another width costs ggml's graph a new layout.
+        // Off until it is tested: TIERLM_DRAFT_COST_MTP=1 turns it on (with it off, sampling keeps the adaptive rule, as before).
+        static const bool mtp_rule_on = [] { const char* e = std::getenv("TIERLM_DRAFT_COST_MTP"); return e && *e && *e != '0'; }();
+        mtp_ahead = mtp_rule_on && cost && dist_ && card_on && !self_used;
+        const double mk_ms = mg_n_ > 0 ? mg_ms_ : 0.0, fix_ms = mc_n_ > 0 ? mc_ms_ : 0.0;
+        double a_e = 1.0, a_chain = 1.0, a_p = 0.0;
         for (int i = 0; i < lim; ++i) {
-            if (!(cost && chained) && early_stop && adapt && ad_n_ >= 8 && n_max == n_many && n_many > n_few && i == n_few && chance * trust < bar) break;
+            if (mtp_ahead) { if (i > 0 && !cost_more(i, lim, a_e, a_chain, a_p, fix_ms + mk_ms * i, mk_ms, mk_ms)) break; }
+            else if (!(cost && chained) && early_stop && adapt && ad_n_ >= 8 && n_max == n_many && n_many > n_few && i == n_few && chance * trust < bar) break;
             // (greedy guesses from the draft block: only its best token and how sure it is come back, see MtpOut)
             const bool pick_only = !self_used && !dist_;
             Model::MtpPick pk;
@@ -376,6 +388,10 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
                                               : m_.mtp_eval(&tok, h.data(), 1, P + i, n_threads, &hn,
                                                             pick_only ? Model::MtpOut::Pick : Model::MtpOut::Logits, &pk);
             if (parts) part_draft += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - dt0).count();
+            if (mtp_ahead && mg_seen_++ >= 2) {               // (the first two set the block up on the card)
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - dt0).count();
+                mg_ms_ = mg_n_ == 0 ? ms : 0.98 * mg_ms_ + 0.02 * std::min(ms, 3.0 * mg_ms_); ++mg_n_;
+            }
             int32_t d;
             float sure = 1.0f;                        // the draft block's probability for its best token
             if (pick_only) {
@@ -392,7 +408,11 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
                 for (const auto& e : q) qmax = std::max(qmax, e.second);
                 if (p_min_ > 0.0f && qmax < p_min_) break;
                 sure = qmax;
-                if (adapt && i >= n_few && chance * trust * sure < bar * 0.5) break;   // (hopeless: see below)
+                if (mtp_ahead) {
+                    a_p = cost_keep_p(sure);
+                    if (!cost_more(i, lim, a_e, a_chain, a_p, fix_ms + mk_ms * (i + 1), 0.0, mk_ms)) break;
+                    a_chain *= a_p; a_e += a_chain;
+                } else if (adapt && i >= n_few && chance * trust * sure < bar * 0.5) break;   // (hopeless: see below)
                 d = draw(q);
                 qs.push_back(std::move(q));
             } else {
@@ -420,7 +440,7 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
             drafts.resize((size_t)kk); conf.resize((size_t)kk);
             if (dist_) qs.resize((size_t)kk);
             if (trace_) trace_q_.resize((size_t)kk);
-        } else cut_to_few(drafts, conf, qs, n_many, n_few, n_max, adapt, trust, bar, stop);
+        } else if (!mtp_ahead) cut_to_few(drafts, conf, qs, n_many, n_few, n_max, adapt, trust, bar, stop);
     }
     // With the draft block's guesses, lookup only extends them: when lookup's guess starts with all of the draft
     // block's, two independent guessers agree and the longer guess is worth checking; when they differ, the draft block (usually the better
@@ -570,6 +590,8 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
             cw_ms_[w] = cw_n_[w] < 1.0 ? c : (1.0 - a) * cw_ms_[w] + a * c; cw_n_[w] += 1.0;
             cs_n_ = cs_n_ * keepl + 1; cs_w_ = cs_w_ * keepl + w; cs_t_ = cs_t_ * keepl + c; cs_ww_ = cs_ww_ * keepl + (double)w * w; cs_wt_ = cs_wt_ * keepl + w * c;
         }
+        if (mtp_ahead) { const double ct = std::chrono::duration<double, std::milli>(t3 - t2).count();   // (the block brought up to date: part of every check)
+            mc_ms_ = mc_n_ == 0 ? ct : keep * mc_ms_ + (1.0 - keep) * std::min(ct, 3.0 * mc_ms_); ++mc_n_; }
         if (guessed) { cg_ms_ = cg_n_ == 0 ? gms : keep * cg_ms_ + (1.0 - keep) * gms; ++cg_n_; }
         if (from_lookup == 0)
             for (int i = 0; i < (int)conf.size() && i < k && i <= m; ++i) {
@@ -579,7 +601,7 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
         ++cost_hist_[w]; ++cost_checks_;
         static const bool log = std::getenv("TIERLM_DRAFT_COST_LOG") != nullptr;   // (developers) every 256 checks
         if (log && cost_checks_ % 256 == 0) {
-            std::fprintf(stderr, "draft cost: guessing %.3f ms; check ms by width:", cg_ms_);
+            std::fprintf(stderr, "draft cost: guessing %.3f ms (one MTP guess %.3f, its catching up %.3f); check ms by width:", cg_ms_, mg_ms_, mc_ms_);
             for (int i = 1; i <= 16; ++i) if (cw_n_[i] > 0) std::fprintf(stderr, " %d:%.2f", i, cw_ms_[i]);
             std::fprintf(stderr, "; widths picked:");
             for (int i = 1; i <= 16; ++i) if (cost_hist_[i]) std::fprintf(stderr, " %d:%ld", i, cost_hist_[i]);
@@ -666,9 +688,11 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
     // RTX 4060. TIERLM_MTP_REST=0: never rests (as before).
     static const bool mtp_rest_on = !(std::getenv("TIERLM_MTP_REST") && !std::strcmp(std::getenv("TIERLM_MTP_REST"), "0"));
     if (adapt && mtp_rest_on && m_.has_mtp() && !m_.has_dflash() && !draft_src_) {
-        if (k == 0 && mtp_resting_) mtp_plain_s_ = mtp_plain_s_ > 0 ? 0.8 * mtp_plain_s_ + 0.2 * dt : dt;
-        if (k == 0) mtp_resting_ = true;
-        if (k > 0 && from_lookup == 0) {
+        // (a check whose guesses the rule all left out paid for making them: it counts as a check with guesses, not a plain step)
+        const bool none_kept = k == 0 && mtp_ahead;
+        if (k == 0 && !none_kept && mtp_resting_) mtp_plain_s_ = mtp_plain_s_ > 0 ? 0.8 * mtp_plain_s_ + 0.2 * dt : dt;
+        if (k == 0 && !none_kept) mtp_resting_ = true;
+        if ((k > 0 || none_kept) && from_lookup == 0) {
             mtp_resting_ = false;
             mtp_round_s_ += dt; mtp_round_tok_ += m + 1;
             if (++mtp_round_n_ >= 8) {

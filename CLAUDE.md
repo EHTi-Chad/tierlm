@@ -59,7 +59,7 @@ settings.
   works and plays on. Every new session waits for his go before its first use. Always ask before restarting the preview.
 - Push, publish and release only when he says so. The repo is public: nothing private in it.
 - Commits are authored `ehti-chad <chad@ehti.ca>`, plain messages, no session links.
-- Main branch: `rebuild` on https://github.com/EHTi-Chad/tierlm. Leave `main` alone.
+- One branch only (Chad, Dec 24): `rebuild` on https://github.com/EHTi-Chad/tierlm. Unfinished work goes on it switched off, not on a branch of its own. Leave `main` alone.
 
 **Automatic** (`.claude/settings.json`, scripts in `.claude/hooks`): a new session or `/clear` starts with `STATUS.md` in the context.
 When a session ends or is compacted, it is saved as text in `.claude/transcripts/`: private, never committed, for searching only.
@@ -68,6 +68,15 @@ When a session ends or is compacted, it is saved as text in `.claude/transcripts
 whether it's a good time for a new session. Each fact lives in one file: a rule here, a lesson in `rebuild/LESSONS.md`, the plan or process in
 `HANDOFF.md`, today's state in `STATUS.md`, a model's state in `rebuild/MODELS.md`. This file stays under 150 lines; if it won't
 fit, the lessons move to `rebuild/LESSONS.md`. A rule is never cut.
+
+## Where things are on the 5080 PC (the development PC since Dec 24, Chad)
+
+| Path | What |
+|---|---|
+| `C:\dev\tierlm-rebuild` | this repo; `C:\dev\CLAUDE.md` loads this file and `STATUS.md` for a session started in `C:\dev` |
+| `build-release` in it | the release build, every NVIDIA card |
+| `C:\dev\referee` | `quick.bat` builds the server only, into `full`; `build.bat VERSION` the zip; `commit.sh` commits as Chad; test output |
+| `C:\tierlm\models` | models: read only |
 
 ## Where things are on the 5090 PC
 
