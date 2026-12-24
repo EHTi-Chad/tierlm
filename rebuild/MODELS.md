@@ -3,7 +3,7 @@
 From the loading code: `kArchs` in `src/model/load.cpp:34` (20 chat model types), `is_encoder_arch` in `src/encoder.cpp:14` (2
 embedding types), `is_vision_file` in `src/vision.cpp:129` (1 kind of image file), `mtp_companion` and `dflash_companion`
 (drafters). Scope: the top of `CLAUDE.md`. What hasn't been run yet, in detail:
-`STATUS.md`, "Not tested". Updated Dec 23, 2026.
+`STATUS.md`, "Not tested". Updated Dec 24, 2026.
 
 **A box is ticked only when a result exists**, and the notes name it. "Compiles" means the real compiler (CUDA 12.9 or ROCm 10), the
 whole engine file, for every card in scope. "Tested" means a real model file on a real card, on the **new** engine.
@@ -15,14 +15,14 @@ The spill columns are ticked for NVIDIA results.
 
 | Family (name in the file) | Written | In the app | Compiles, NVIDIA | Tested, NVIDIA | Compiles, AMD | Tested, AMD | spills to RAM, tested | spills to SSD, tested | Still ggml |
 |---|---|---|---|---|---|---|---|---|---|
-| Qwen4-35B-A3B (`qwen4exp`) | [x] | [x] | [x] a | [x] b | [x] a | [ ] | [x] i | [x] i | loading, memory, prompts of more than 256 new tokens (but not the RAM pool's), making a picture's words, and the cases in c |
+| Qwen4-35B-A3B (`qwen4exp`) | [x] | [x] | [x] a | [x] b | [x] a | [ ] | [x] i | [x] i | loading, memory, making a picture's words, and the cases in c (r) |
 | Qwen3.8 Flash-Next (`qwen4exp`) | [x] d | [x] d | [x] a | [x] l | [x] a | [ ] | [x] l | [ ] l | the same |
-| NemoChonk (`nemochonk`) | [x] | [x] | [x] a | [x] e | [x] a | [ ] | [x] j | [x] j | loading, memory, prompts (but not the RAM pool's; ours is off by default, e), and c |
-| Qwen3.5 / 3.6 / 3.8 dense (`qwen35`) | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [x] o | [x] o | the whole model on a card too small for its attention and context memory; loading, memory, prompts of more than 256 new tokens, making a picture's words, and c |
-| Qwen3.5 / 3.6 MoE (`qwen35moe`) | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [x] o | [x] o | loading, memory, prompts of more than 256 new tokens (but not the RAM pool's), making a picture's words, and c |
+| NemoChonk (`nemochonk`) | [x] | [x] | [x] a | [x] e | [x] a | [ ] | [x] j | [x] j | loading, memory, and c (r) |
+| Qwen3.5 / 3.6 / 3.8 dense (`qwen35`) | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [x] o | [x] o | the whole model on a card too small for its attention and context memory; loading, memory, making a picture's words, and c (r) |
+| Qwen3.5 / 3.6 MoE (`qwen35moe`) | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [x] o | [x] o | loading, memory, making a picture's words, and c (r) |
 | Qwen3-Next, Qwen3-Coder-Next (`qwen3next`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything |
-| gpt-oss 20b, 120b, HyperNova (`gpt-oss`) | [x] | [x] | [x] p | [x] p | [x] p | [ ] | [x] p | [x] p | loading, memory, prompts of more than 256 new tokens (but not the RAM pool's), and c |
-| Gemma 4 E2B, E4B, 26B, 31B (`gemma4`) | [x] | [x] | [x] q | [x] q | [x] q | [ ] | [x] q | [x] q | loading, memory, prompts of more than 256 new tokens (but not the RAM pool's), and c |
+| gpt-oss 20b, 120b, HyperNova (`gpt-oss`) | [x] | [x] | [x] p | [x] p | [x] p | [ ] | [x] p | [x] p | loading, memory, and c (r) |
+| Gemma 4 E2B, E4B, 26B, 31B (`gemma4`) | [x] | [x] | [x] q | [x] q | [x] q | [ ] | [x] q | [x] q | loading, memory, and c (r) |
 | Gemma 3 (`gemma3`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
 | Llama 2 / 3, Mistral, Mixtral, TinyLlama (`llama`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
 | Qwen2, Qwen2.5 (`qwen2`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
@@ -54,9 +54,9 @@ aren't in the scope.
 
 ## Shared by all of them, still ggml
 
-Reading the file (`gguf_*`), the tokenizer's file reading, placing weights in VRAM and RAM, the context memory's buffers, finding
-the cards, the CPU's share of a model whose whole layers sit in RAM. A reader and a tensor table of our own exist in
-`engine/core`, not connected to the app. `rebuild/contracts/GGML_DEPENDENCIES.md` lists every call.
+Placing weights in VRAM and RAM, the context memory's buffers, finding
+the cards, the CPU's share of a model whose whole layers sit in RAM. Reading the file is ours since Dec 24.
+Our own memory code (`engine/core/backend_gpu.cu`) and tensor table exist, not connected to the app. `rebuild/contracts/GGML_DEPENDENCIES.md` lists every call.
 
 ## Notes
 
@@ -94,6 +94,8 @@ the cards, the CPU's share of a model whose whole layers sit in RAM. A reader an
 - **p** 20b (accuracy against an exact calculation, speed; card, RAM, SSD) and 120b (speed; card, RAM, SSD): `rebuild/results/5090-2026-12-23-gpt-oss`. HyperNova: not run.
 - **q** 26B-A4B UD-Q4_K_M and E4B Q4_K_M (accuracy against an exact calculation; card, RAM, too little RAM; speed on the card, 26B's from RAM too): `rebuild/results/5090-2026-12-23-gemma4`.
   E2B and 31B: the same code, never run. The separate engine in `engine/families/gemma4` isn't used.
+- **r** Since Dec 24 every prompt goes to our engine (`TIERLM_OWN_PROMPTS=0`: as before). At once: Qwen4, Qwen3.6, Qwen3.8, NemoChonk. 16 tokens at a time: gpt-oss, Gemma 4, pictures, and any model with a
+  RAM pool. Run that way on the real 5080: Qwen4 UD-Q4_K_M and NVFP4, Qwen3.6-35B-A3B Q6_K, Qwen3.8-9B-Distill Q8_0, NemoChonk UD-Q8_K_XL, answers right: `rebuild/results/5080-2026-12-24-no-ggml`. The engine with this compiles for the RTX 20 to 50 (Dec 24, evening); not compiled for AMD since. The other files and families: not run since.
 
 RX 5000 cards: ROCm 10 as installed here has no library package for them (`scripts\install-rocm.bat` starts at the RX 6000).
 Our own code compiles for them; ggml's AMD part may not run there. It stops mattering when ggml is gone.

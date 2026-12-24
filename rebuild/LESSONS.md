@@ -81,3 +81,6 @@ was slower.
 - `git commit --author` alone fails here: the committer needs `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL`. Check `git log` after a commit.
 - A stage that costs the same at 250 tokens as at 1,000 has too few blocks for the card: cut K into pieces. And look which kernel a short prompt really gets: the fast one had a lower limit.
 - 24 prompt lengths can't tell a mean KL of 0.014 from 0.017: use 50 (`LENS=`, the reference has every position).
+- Time ggml at its best prompt step (`batch=2048` and `4096`), not the automatic one: on the 5080 PC that is 256 tokens, five times slower. And check the log for who really read the prompt: under 256 tokens a step our engine takes it (`TIERLM_Q4X_SHORT=0`: not).
+- Two engines never give byte-identical chances: if they do, the same one ran twice.
+- Test a prompt reader with guessing on too: a drafter changes the memory plan, and with it which reader runs.

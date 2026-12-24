@@ -50,3 +50,8 @@ Memory, copies, queues, and mapped memory that grows, shrinks and is lent in pie
 | NemoChonk UD-Q8_K_XL, VRAM, RAM and SSD, f16 (16 tokens at a time: its reader doesn't take a RAM pool yet) | 117 (336 tokens) | 243 (2,082 tokens) | not run |
 
 8-bit context memory costs about a quarter to a half of the speed (f16: 1,900, 2,800 and 3,400). ggml wasn't timed on these three.
+
+## With guessing on (one start each, second read; all answers right)
+- Qwen3.8-9B with its MTP block: 178 tokens 1620, 1,127 tokens 3197, 3,447 tokens 3268 (without guessing 5,666 at 1,127).
+- Qwen4 UD-Q4_K_M with DFlash: 189 tokens 231, 1,138 tokens 451, 3,458 tokens 670. **Our fast reader was off:** the load chose a RAM pool, which it doesn't take, so prompts were read 16 tokens at a time. That is slower than
+  ggml's best without guessing (about 1,085 at 1,138 tokens); ggml with DFlash wasn't timed. To fix next.
