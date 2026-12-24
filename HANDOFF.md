@@ -102,9 +102,9 @@ model spills. The laptop needs a build with its card's code (sm_86): previews 5 
 ### Now first: 0.9.13 for NVIDIA (Chad, Dec 24: "NVIDIA first")
 The new engine for the seven finished families, ggml for the rest, as the normal NVIDIA download. **0.9.12 stays up for AMD** and everyone else until the new engine has run
 right on a real AMD card. Phases 3 to 5 go on after it. He says when it's published. In order:
-1. **The program must be fast without the preview's start file.** Written Dec 24, **not built or run yet**: `scripts\package-windows.bat` builds the new engine, and
-   `TIERLM_Q4X_HC_READ`, `EXP2`, `ROUTER2` and `DENSE2` are on by default on NVIDIA (`=0`: off; off on AMD: never run there). To do: both `check-cards`, the full build, the same text and speed with no
-   switch set as with the preview's, then the README's and `GETTING_STARTED.md`'s download parts. The zip: sm_75, 86, 89, 120, no Vulkan (his rule), so Intel, older NVIDIA cards (the Tesla V100, GTX) and the "lite" zip stay on 0.9.12: say so on the page.
+1. **The program must be fast without the preview's start file.** **Done Dec 24 on the 5080 PC, but for `check-cards.bat amd`** (`5080-2026-12-24-step1`): `scripts\package-windows.bat` builds the new engine, and
+   `TIERLM_Q4X_HC_READ`, `EXP2`, `ROUTER2` and `DENSE2` are on by default on NVIDIA (`=0`: off; off on AMD: never run there). The same text and speed with no
+   switch set as with the preview's; the README's and `GETTING_STARTED.md`'s download parts are written. The zip: sm_75, 86, 89, 120, no Vulkan (his rule), so Intel, older NVIDIA cards (the Tesla V100, GTX) and the "lite" zip stay on 0.9.12: say so on the page.
    **Guessing picks what's best for each card, model and text by itself (Chad, Dec 24):** the guess rule, `TIERLM_DRAFT_COST`, is on by default (`=0`: off, `=1`: on, either way
    not timed), so no start file sets it. "Find the fastest settings" times it on and off (on, off, off, on), on code and on text, and saves the faster one (a tie, within 2%: on) for that model on that PC
    as `draft_cost` in the model's settings; the page sends it back with each load (`docs/API.md`).

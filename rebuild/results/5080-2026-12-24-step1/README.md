@@ -32,3 +32,9 @@ No difference on this PC with this file. The first version saved "off" for that 
 (code 150.5 150.2, text 106.5 106.6), off 124.7 (150.3 150.1, 106.5 106.6): saved "on". **They are the same because the rule does nothing here:** with an MTP block it only acts on greedy replies
 (`cost && chained` in `src/speculate.cpp`); with sampling the older adaptive rule and the rests decide. With DFlash it acts on both. In real use: code 148.1, text 106.2.
 Unsloth's Qwen3.5-9B Q8_0 has no draft block: 81.2, guessing off, nothing saved about the rule.
+
+**NVIDIA's NVFP4 file (43 GB), the full release build, 128K, f16, 800 tokens, one start each, read by Claude: right.** The pipelined experts (`EXP2`) ran.
+| Switches | C++ `human` | Python | Essay |
+|---|---|---|---|
+| None set | 184.6 | 245.2 | 129.1 |
+| All four `=0` | 176.5 | 195.3 | 115.5 |

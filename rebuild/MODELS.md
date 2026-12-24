@@ -79,7 +79,7 @@ the cards, the CPU's share of a model whose whole layers sit in RAM. A reader an
 - **h** Runs in the app; the saved results are DFlash's.
 - **i** RAM: NVFP4 (speed, accuracy) and UD-Q4_K_XL (accuracy) with the RTX 5090 limited to 15.3 GB, results `5090-2026-12-22-qwen4b`;
   UD-IQ3_XXS and IQ3_S (speed, accuracy) the same way, `5090-2026-12-22-qwen4-iq`. SSD: UD-Q8_K_XL (speed, accuracy),
-  the 5080 PC imitated, `5090-2026-12-22-qwen4-ssd`.
+  the 5080 PC imitated, `5090-2026-12-22-qwen4-ssd`. The real 5080, VRAM and RAM: UD-Q4_K_M and NVFP4, `5080-2026-12-24-step1`.
 - **j** The 5080 PC imitated on the 5090 (15.3 GB card limit, 23 GB of RAM free, the rest from the SSD), and the full 5090 with RAM:
   `rebuild/results/5090-2026-12-22-nemochonk`.
 - **k** With the model's experts in RAM (`5090-2026-12-22-qwen4b`, `-qwen4-iq`) and on the SSD (`-qwen4-ssd`); the drafter itself stays on the card.
@@ -90,7 +90,7 @@ the cards, the CPU's share of a model whose whole layers sit in RAM. A reader an
 - **n** With the Q8_0 draft file: right against an exact calculation, 26% faster on code at 64K, `5090-2026-12-23-nemochonk-mtp`. The model's experts in RAM: yes; the
   block's own in RAM or on the SSD: falls back to ggml.
 - **o** Qwen3.6-35B-A3B Q4_K_M (all on the card; RAM; SSD, its speed not timed) and Qwen3.8-27B Q6_K with its MTP file (the same three):
-  `rebuild/results/5090-2026-12-23-qwen35`. Run inside Qwen4's engine; the separate one in `engine/families/qwen35` isn't used.
+  `rebuild/results/5090-2026-12-23-qwen35`. Qwen3.8-9B-Distill Q8_0 with its MTP block, all on the real 5080: speed only, `5080-2026-12-24-step1`. Run inside Qwen4's engine; the separate one in `engine/families/qwen35` isn't used.
 - **p** 20b (accuracy against an exact calculation, speed; card, RAM, SSD) and 120b (speed; card, RAM, SSD): `rebuild/results/5090-2026-12-23-gpt-oss`. HyperNova: not run.
 - **q** 26B-A4B UD-Q4_K_M and E4B Q4_K_M (accuracy against an exact calculation; card, RAM, too little RAM; speed on the card, 26B's from RAM too): `rebuild/results/5090-2026-12-23-gemma4`.
   E2B and 31B: the same code, never run. The separate engine in `engine/families/gemma4` isn't used.
