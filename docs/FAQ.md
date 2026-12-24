@@ -279,11 +279,10 @@ models up to about 30 GB, with 64 GB about 60 GB. Mixture-of-experts models (nam
 with most of the model in RAM; ordinary dense models slow down a lot.
 
 **Which download do I need?**
-Both run on every PC; tierlm picks the fastest engine it has when it starts. `tierlm-<version>-windows.zip`
-(about 760 MB) includes NVIDIA's **CUDA** engine, the fastest option on GeForce RTX 20/30/40/50 cards and the
-Tesla V100 (and other NVIDIA cards from the V100 on): get it if you have one. `tierlm-<version>-windows-lite.zip` (about 20 MB) has only the **Vulkan** engine, which runs on
-Intel Arc, AMD Radeon and NVIDIA cards (slower than CUDA on NVIDIA). Without a GPU, either uses the CPU. With the
-full download on a PC without an NVIDIA card, the black window may say CUDA found no device; that's expected.
+An NVIDIA GeForce RTX 20, 30, 40 or 50 card: the newest version, `tierlm-<version>-windows.zip`. Any other card, for now
+[0.9.12](https://github.com/EHTi-Chad/tierlm/releases/tag/v0.9.12): its `windows-rocm.zip` for newer AMD Radeon cards, its `windows-lite.zip`
+(about 20 MB) for Intel Arc and other AMD cards, and its `windows.zip` for older NVIDIA cards such as the GTX series and the
+Tesla V100. From 0.9.13 on, the NVIDIA download has no Vulkan engine, so on a PC without an RTX card it runs on the CPU only.
 
 **Can other apps use tierlm, like they use LM Studio or Ollama?**
 Yes: tierlm has an OpenAI-compatible API at `http://127.0.0.1:8040/v1`. Open WebUI, Continue, LibreChat and
@@ -348,11 +347,10 @@ start-tierlm-console.bat. From a command line: `tierlm-server --detailed-log --l
 Open a command prompt in the tierlm folder and run `start-tierlm.bat` from there, so you can read the error
 message.
 
-**"Running on Vulkan instead of CUDA" on an NVIDIA card**
-The full download's CUDA engine has code for NVIDIA cards from the Tesla V100 (Volta) on. An older card, such as a
-GTX 10-series, Tesla P40 or P100 (Pascal), can't run it, so tierlm uses that card through Vulkan instead, which works
-but is slower. The setup screen and **tierlm-devices.exe** say when this happens. In a PC with both kinds of card,
-the newer ones still use CUDA. (To choose the CUDA cards yourself, set `CUDA_VISIBLE_DEVICES`; tierlm then leaves
+**My older NVIDIA card isn't used**
+Since 0.9.13 the NVIDIA download has code for GeForce RTX 20-series cards and newer. An older card (GTX, Tesla V100, P40, P100) isn't
+used, and tierlm runs on the CPU. Use [0.9.12](https://github.com/EHTi-Chad/tierlm/releases/tag/v0.9.12) for it.
+(To choose the CUDA cards yourself, set `CUDA_VISIBLE_DEVICES`; tierlm then leaves
 the choice to you.)
 
 ## Still stuck?

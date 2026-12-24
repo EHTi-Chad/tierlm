@@ -6,11 +6,6 @@ cd /d "%~dp0"
 rem The port: change 8041 here, or give it when starting:  start-tierlm-preview.bat 1234
 set "PORT=8041"
 if not "%~1"=="" set "PORT=%~1"
-set "TIERLM_Q4X_HC_READ=1"
-set "TIERLM_Q4X_EXP2=1"
-set "TIERLM_Q4X_ROUTER2=1"
-set "TIERLM_Q4X_DENSE2=1"
-set "TIERLM_Q4X_Q8S=0"
 rem (the number of guesses a check picked by what each costs on this card; =0 or leave it out: as before)
 set "TIERLM_DRAFT_COST=1"
 rem (the log says how the card's spare memory is lent to experts)

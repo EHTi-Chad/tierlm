@@ -159,7 +159,7 @@ sudo apt install -y build-essential cmake git ninja-build
 sudo apt install -y libvulkan-dev glslc
 ```
 
-For CUDA, install the CUDA toolkit for your GPU. RTX 50-series (Blackwell, SM120) needs **CUDA 12.8 or newer**. The release build (`scripts\package-windows.bat`) also covers the Tesla V100 (Volta, SM70), which CUDA 13 can't build for, so releases are built with **CUDA 12.8 or 12.9**.
+For CUDA, install the CUDA toolkit for your GPU. RTX 50-series (Blackwell, SM120) needs **CUDA 12.8 or newer**. The release build (`scripts\package-windows.bat`) covers the RTX 20 to 50 series, with the new engine (`-DTIERLM_Q4X_ENGINE=ON`), and is built and tested with **CUDA 12.8 or 12.9**.
 
 ### Build
 

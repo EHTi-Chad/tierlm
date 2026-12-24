@@ -229,10 +229,10 @@ public:
     int * eplan = nullptr;                 // (wave 8) the router's expert plan (router.cuh)
     float * tcws = nullptr; int * tctk = nullptr;   // (wave 8) tensor-core split-K sums and tile tickets (wtc.cuh v2)
     static constexpr size_t kTcWs = (size_t) 1 << 20, kTcTk = 4096;
-    // TIERLM_Q4X_EXP2=1: NVFP4 experts on the f16 tensor cores through a producer / consumer pipeline (engine/kernels/
-    // wexp_pipe.cuh), the shared expert's work in the same two launches. NVIDIA cards with sm_90+ (else as without it); off
-    // until timed on the card. xp_h: gate/up's output, f16 [c][topk + 1][max(F, Fs)]; xp_cnt: down's counters [E / 16].
-    bool xp_on = std::getenv("TIERLM_Q4X_EXP2") && std::getenv("TIERLM_Q4X_EXP2")[0] == '1';
+    // TIERLM_Q4X_EXP2 (on; =0: off): NVFP4 experts on the f16 tensor cores through a producer / consumer pipeline (engine/kernels/
+    // wexp_pipe.cuh), the shared expert's work in the same two launches. NVIDIA cards with sm_90+ (else as without it).
+    // xp_h: gate/up's output, f16 [c][topk + 1][max(F, Fs)]; xp_cnt: down's counters [E / 16].
+    bool xp_on = env_on("TIERLM_Q4X_EXP2");
     bool xp_told = false;
     uint16_t * xp_h = nullptr; int * xp_cnt = nullptr;
     int xp_fit_gu = 8, xp_fit_dn = 16;      // blocks that fit the card at once
@@ -528,19 +528,24 @@ public:
     // (k_hc_down: TIERLM_Q4X_HC_DOWN=1; off by default: every block of a copy re-rounds the whole window to 8 bits, work that
     // grows with the width: neutral at 1 token, 1.66 ms slower at 8 on the 5090, Dec 21)
     bool hc_down_on = std::getenv("TIERLM_Q4X_HC_DOWN") && std::getenv("TIERLM_Q4X_HC_DOWN")[0] == '1';
-    // Two switches, both off until timed on the card, each on its own or together (NVIDIA only):
-    //   TIERLM_Q4X_HC_READ=1  the mixers as one launch (k_hc_read, q4x_hcread.cuh) instead of three
-    //   TIERLM_Q4X_DENSE2=1   the Q8_0 products' D2 build where TIERLM_Q4X_TC has them on the tensor cores (wtc.cuh:
+    // On since 0.9.13 on NVIDIA cards (Dec 24; the previews' start file had them on), =0 turns one off; never on for AMD:
+    //   TIERLM_Q4X_HC_READ    the mixers as one launch (k_hc_read, q4x_hcread.cuh) instead of three
+    //   TIERLM_Q4X_DENSE2     the Q8_0 products' D2 build where TIERLM_Q4X_TC has them on the tensor cores (wtc.cuh:
     //                         k_wq8_tc2's bits), and products on tier P let the next kernel in at their start, not their end
     static bool env_on(const char * name) {
 #if defined(TLM_HIP)
         (void) name;
         return false;                       // (NVIDIA's tile product)
+#elif defined(TLM_HOST_EMU)
+        return env_asked(name);             // (the emulator's tests turn each on themselves)
 #else
         const char * e = std::getenv(name);
-        return e && e[0] == '1';
+        return !e || e[0] != '0';
 #endif
     }
+    static bool env_asked(const char * name) { const char * e = std::getenv(name); return e && e[0] == '1'; }
+    // k_router_x: the same, but AMD can ask for it (TIERLM_Q4X_ROUTER2=1): it has never run there
+    static bool router2_on() { static const bool on = env_on("TIERLM_Q4X_ROUTER2") || env_asked("TIERLM_Q4X_ROUTER2"); return on; }
     bool dense2 = env_on("TIERLM_Q4X_DENSE2"), hc_read = env_on("TIERLM_Q4X_HC_READ");   // (build(): off where the card can't)
     float * hcr_part = nullptr, * hcr_ssq = nullptr;
     unsigned * hcr_ctr = nullptr;           // two sets of k_hc_read's counters, taken in turn: a mixer may start while the one before ends
@@ -1003,9 +1008,8 @@ public:
         const int rxi = li < (int) ramx_of.size() ? ramx_of[(size_t) li] : -1;
         const bool use_plan = rxi < 0 && !(std::getenv("TIERLM_Q4X_PLAN") && std::getenv("TIERLM_Q4X_PLAN")[0] == '0');
         if (use_plan) ra.plan = eplan;      // (wave 8) groups listed once by the router; TIERLM_Q4X_PLAN=0: each block scans
-        // (a block a row pair, weights fetched before the wait: router.cuh k_router_x; TIERLM_Q4X_ROUTER2=1, to time)
-        static const bool router2 = std::getenv("TIERLM_Q4X_ROUTER2") && std::getenv("TIERLM_Q4X_ROUTER2")[0] == '1';
-        if (router2 && router_x_ok(L.router.type, ra)) switch (L.router.type) {
+        // (a block a row pair, weights fetched before the wait: router.cuh k_router_x; TIERLM_Q4X_ROUTER2=0: k_router)
+        if (router2_on() && router_x_ok(L.router.type, ra)) switch (L.router.type) {
             case T_F32: go("k_router_x<T_F32>", k_router_x<T_F32>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra); break;
             case T_F16: go("k_router_x<T_F16>", k_router_x<T_F16>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra); break;
             default:    go("k_router_x<T_BF16>", k_router_x<T_BF16>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra); break;
@@ -1067,7 +1071,7 @@ public:
             xd.e = dshape; xd.e.E = E; xd.e.Fs = xg.e.Fs; xd.e.topk = NU; xd.e.nmax = W; xd.e.plan = eplan;
             if (mx) { xd.e.shd = (const uint8_t *) L.down_s.data; xd.e.sh_row_bytes = (int64_t) L.down_s.nb1; }
             xp = xp_ok(gm.type, L.down.type, xg, xd);
-            if (!xp && !xp_told) { xp_told = true; std::fprintf(stderr, "experts: TIERLM_Q4X_EXP2: this file's experts don't fit the pipelined kernels; the usual ones run\n"); }
+            if (!xp && !xp_told && env_asked("TIERLM_Q4X_EXP2")) { xp_told = true; std::fprintf(stderr, "experts: TIERLM_Q4X_EXP2: this file's experts don't fit the pipelined kernels; the usual ones run\n"); }
         }
         // (a layer with no expert in VRAM and its shared expert apart: nothing for the card's expert kernels)
         const bool no_vram = rxi >= 0 && ramx[(size_t) rxi].cap < 1 && !sh_slot;
@@ -2782,12 +2786,12 @@ public:
               opt((const void *) k_attn_r<256, KV_F16>, attn_r_smem(256)) && opt((const void *) k_attn_r<256, KV_Q8_0>, attn_r_smem(256)); }
         if (dense2 && (cc_major < 8 || !opt((const void *) k_wq8_tc2<T_Q8_0, true>, wtc2_d2_smem()))) {
             dense2 = false;
-            std::fprintf(stderr, "engine: TIERLM_Q4X_DENSE2 isn't for this card: the products run as before\n");
+            if (env_asked("TIERLM_Q4X_DENSE2")) std::fprintf(stderr, "engine: TIERLM_Q4X_DENSE2 isn't for this card: the products run as before\n");
         }
         if (hc_read && (cc_major < 8 || !opt((const void *) k_hc_read<2048, 256, 1>, hcr_smem<2048, 256>(1)) ||
                         !opt((const void *) k_hc_read<2048, 256, 8>, hcr_smem<2048, 256>(8)) || !opt((const void *) k_hc_read<2048, 256, 16>, hcr_smem<2048, 256>(16)))) {
             hc_read = false;
-            std::fprintf(stderr, "engine: TIERLM_Q4X_HC_READ isn't for this card: the mixers run as before\n");
+            if (env_asked("TIERLM_Q4X_HC_READ")) std::fprintf(stderr, "engine: TIERLM_Q4X_HC_READ isn't for this card: the mixers run as before\n");
         }
         if (xp_on) {                                    // (gate/up keeps 80 KB of stages: past the 48 KB a kernel gets unasked)
             int a = 0, b = 0;
@@ -2798,7 +2802,7 @@ public:
                 cudaOccupancyMaxActiveBlocksPerMultiprocessor(&b, (const void *) k_xp_down, kXpThreads, xp_down_smem()) == cudaSuccess && a > 0 && b > 0;
             if (!ok) { (void) cudaGetLastError(); xp_on = false; }
             xp_fit_gu = a * sms; xp_fit_dn = b * sms;
-            std::fprintf(stderr, ok ? "experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; %d and %d blocks fit the card)\n"
+            if (ok || env_asked("TIERLM_Q4X_EXP2")) std::fprintf(stderr, ok ? "experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; %d and %d blocks fit the card)\n"
                                     : "experts: TIERLM_Q4X_EXP2 needs a card with compute capability 9.0 or later; the usual kernels run\n", xp_fit_gu, xp_fit_dn);
         }
 #else

@@ -154,8 +154,7 @@
         ra.logits = rlog; ra.cnt = rcnt; ra.sel = sel; ra.wsel = wsel; ra.n_dev = &cur->n;
         const int rxi = li < (int) ramx_of.size() ? ramx_of[(size_t) li] : -1;
         if (rxi < 0) ra.plan = eplan;
-        static const bool router2 = std::getenv("TIERLM_Q4X_ROUTER2") && std::getenv("TIERLM_Q4X_ROUTER2")[0] == '1';
-        if (router2 && L.router.type == T_F32 && router_x_ok(T_F32, ra)) go("k_router_x<T_F32>", k_router_x<T_F32>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra);
+        if (router2_on() && L.router.type == T_F32 && router_x_ok(T_F32, ra)) go("k_router_x<T_F32>", k_router_x<T_F32>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra);
         else switch (L.router.type) {
 #define X(T) case T: go("k_router<" #T ">", k_router<T>, dim3(sms), dim3(128), wgemv_smem(T), ra); break;
             Q4_TYPES(X) X(T_F32) X(T_F16) X(T_BF16)

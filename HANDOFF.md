@@ -102,14 +102,19 @@ model spills. The laptop needs a build with its card's code (sm_86): previews 5 
 ### Now first: 0.9.13 for NVIDIA (Chad, Dec 24: "NVIDIA first")
 The new engine for the seven finished families, ggml for the rest, as the normal NVIDIA download. **0.9.12 stays up for AMD** and everyone else until the new engine has run
 right on a real AMD card. Phases 3 to 5 go on after it. He says when it's published. In order:
-1. **The program must be fast without the preview's start file.** `scripts\package-windows.bat` doesn't build the new engine (no `TIERLM_Q4X_ENGINE=ON`), and
-   `TIERLM_Q4X_HC_READ`, `EXP2`, `ROUTER2` and `DENSE2` are on only through `start-tierlm-preview.bat`: make them the default on NVIDIA (off on AMD: never run there), and `TIERLM_DRAFT_COST` if
-   Chad agrees. The zip: sm_75, 86, 89, 120, no Vulkan (his rule), so Intel, older NVIDIA cards (the Tesla V100, GTX) and the "lite" zip stay on 0.9.12: say so on the page.
+1. **The program must be fast without the preview's start file.** Written Dec 24, **not built or run yet**: `scripts\package-windows.bat` builds the new engine, and
+   `TIERLM_Q4X_HC_READ`, `EXP2`, `ROUTER2` and `DENSE2` are on by default on NVIDIA (`=0`: off; off on AMD: never run there). To do: both `check-cards`, the full build, the same text and speed with no
+   switch set as with the preview's, then the README's and `GETTING_STARTED.md`'s download parts. `TIERLM_DRAFT_COST` only if Chad agrees. The zip: sm_75, 86, 89, 120, no Vulkan (his rule), so Intel, older NVIDIA cards (the Tesla V100, GTX) and the "lite" zip stay on 0.9.12: say so on the page.
 2. **RTX 20 and 40 code on the 5090:** `rebuild\referee\old-card-test.bat 75` and `89`, each finished family, every reply read (as for RTX 30, `3070-2026-12-23-preview5`).
 3. **Settings:** `rebuild/referee/settings-check.py`, 40 cases, on Qwen4 UD-IQ3_XXS; wrong text or a failed load is a stop. "2 connections" and "processor only" go to ggml: expected.
 4. **Long chats and pictures** in the chat page, each finished family (`long-chat.py`, `PICS=quads`).
 5. Speed against 0.9.12's saved numbers for each family; none slower.
 6. A release candidate zip, tried by Chad on the 5090, the 5080 and the 3070 laptop. His test decides.
+
+**On the 5080 PC (Chad, Dec 24: he uses the 5090 PC himself all day, so the work goes on there):** a new session, in a clone at `C:\dev\tierlm-rebuild` (branch `rebuild`, with the submodule). Never touch
+`C:\tierlm`: it's the copy he uses, but its models may be read (`C:\tierlm\models`). First check what's there: Git, Visual Studio 2022 with C++, CUDA 12.9, Python, room on the disk; ask before installing.
+There first: step 1's build and text, 2, 3, and spills to RAM and SSD (16 GB card, 31 GB of RAM). Not there: anything all on a 32 GB card, the floor test, speeds to compare with the 5090's. The test
+data in `C:\dev\referee` and the 5090's build folders aren't in the repo. Paths in the scripts (`G:\Models`, `C:\dev\referee`) are the 5090 PC's. One PC at a time commits; pull before starting.
 
 ### Phase 5: ggml gone, then the next release
 Remove ggml from the build, package both builds, update the docs, and Chad releases. **Each build must hold the code for every card

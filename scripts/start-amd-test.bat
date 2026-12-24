@@ -18,8 +18,8 @@ choice /c 12 /n /t 30 /d 1 /m " Press 1 or 2 (1 starts by itself in 30 seconds):
 set "PICK=%errorlevel%"
 set "TIERLM_DRAFT_COST=1"
 set "TIERLM_Q4X_MEM_LOG=1"
-rem (the switches start-tierlm-preview.bat sets for NVIDIA, HC_READ, EXP2, ROUTER2 and DENSE2, stay off here: three of
-rem  them need NVIDIA hardware, and the router one has never run on an AMD card)
+rem (HC_READ, EXP2, ROUTER2 and DENSE2 are on by default for NVIDIA only: three of them need its hardware, and the router
+rem  one has never run on an AMD card)
 set "LOG=logs\amd-test-1-new-engine.txt"
 if "%PICK%"=="2" set "TIERLM_Q4X_TC=0"
 if "%PICK%"=="2" set "LOG=logs\amd-test-2-plain-maths.txt"

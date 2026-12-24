@@ -1,11 +1,12 @@
 @echo off
 rem Builds a portable Windows release of tierlm and zips it into dist\.
 rem Run from a Visual Studio Developer Command Prompt, in the project folder, with the CUDA toolkit (12.8 or 12.9:
-rem RTX 50-series needs 12.8+, the Tesla V100 needs 12.x) and the Vulkan SDK installed:
-rem     scripts\package-windows.bat 0.4.0
-rem One download for every PC: it contains both GPU engines and picks one at start-up. NVIDIA GeForce RTX cards
-rem use CUDA (fastest on NVIDIA); Intel Arc, AMD Radeon and older NVIDIA cards use Vulkan; with no GPU, the CPU.
+rem RTX 50-series needs 12.8+):
+rem     scripts\package-windows.bat 0.9.13
+rem For NVIDIA GeForce RTX 20, 30, 40 and 50 cards, since 0.9.13: the new ggml-free engine for the families it runs, ggml's
+rem CUDA engine for the rest, and the CPU on a PC without one. No Vulkan: AMD, Intel and older NVIDIA cards stay on 0.9.12.
 rem NVIDIA's CUDA runtime DLLs are bundled, so users install nothing but their normal graphics driver.
+rem The two below still need the Vulkan SDK, and are not released from this branch for now:
 rem     scripts\package-windows.bat 0.4.0 lite      tierlm-0.4.0-windows-lite.zip: Vulkan only, about 20 MB. Runs on
 rem                                                Intel, AMD and NVIDIA GPUs (slower than CUDA on NVIDIA). Needs no CUDA toolkit to build.
 rem     scripts\package-windows.bat 0.4.0 rocm      tierlm-0.4.0-windows-rocm.zip: AMD's ROCm engine (Radeon RX 6000, 7000
@@ -35,10 +36,10 @@ set "OMP=ON"
 if /i "%TIERLM_OPENMP%"=="OFF" set "OMP=OFF"
 if /i not "%VER%"=="dev" set "OMP=ON"
 echo CPU threads: OpenMP %OMP%
-rem CUDA architectures for the full build. Volta (the V100) needs CUDA 12.8 or 12.9: CUDA 13 can't build for it, so a
-rem release stops here rather than ship without it. A developer build (version "dev") on CUDA 13 leaves the V100 out.
+rem CUDA architectures for the full build: the cards in scope. Releases are built and tested with CUDA 12.8 or 12.9 and stop
+rem here with another; a developer build (version "dev") may use CUDA 13.
 rem (Worked out here, outside the bracketed block below: batch reads a whole block before running any of it.)
-set "ARCHS=70;75;86;89;120"
+set "ARCHS=75;86;89;120"
 rem A test build may name fewer (TIERLM_CUDA_ARCHS, e.g. "86;89;120"): quicker to build, for the cards it's tried on
 if defined TIERLM_CUDA_ARCHS if /i "%VER:~-3%"=="dev" set "ARCHS=%TIERLM_CUDA_ARCHS%"
 if /i not "%FLAVOR%"=="full" goto archs_done
@@ -53,11 +54,10 @@ if defined VSCMD_VER for /f "tokens=1 delims=." %%v in ("%VSCMD_VER%") do if %%v
 goto archs_done
 :archs_cuda13
 if /i not "%VER%"=="dev" goto archs_wrong
-echo NOTE: CUDA 13 found: this developer build leaves out the Tesla V100 ^(releases need CUDA 12.8 or 12.9^).
-set "ARCHS=75;86;89;120"
+echo NOTE: CUDA 13 found: fine for this developer build ^(releases need CUDA 12.8 or 12.9^).
 goto archs_done
 :archs_wrong
-echo The release build needs CUDA 12.8 or 12.9 ^(CUDA 13 dropped the Tesla V100^). Found:
+echo The release build needs CUDA 12.8 or 12.9 ^(what it is tested with^). Found:
 nvcc --version | findstr /c:"release"
 echo Point CUDA_PATH and PATH at CUDA 12.9, or install it next to the current one.
 exit /b 1
@@ -66,9 +66,9 @@ exit /b 1
 if /i "%FLAVOR%"=="full" (
   set "NAME=tierlm-%VER%-windows"
   set "BDIR=build-release"
-  echo == Building ^(portable: a CPU engine for every x86 generation, static runtime, CUDA for Tesla V100 and RTX 20/30/40/50 + Vulkan^) ==
-  rem CUDA architectures: 70 = Tesla V100 / Titan V (Volta), 75 = RTX 20, 86 = RTX 30, 89 = RTX 40, 120 = RTX 50
-  cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DTIERLM_CUDA=ON -DTIERLM_VULKAN=ON -DTIERLM_PORTABLE=ON "-DCMAKE_CUDA_ARCHITECTURES=%ARCHS%" -DTIERLM_OPENMP=%OMP% -DTIERLM_VERSION=%VER% || exit /b 1
+  echo == Building ^(portable: a CPU engine for every x86 generation, static runtime, the new engine and CUDA for RTX 20/30/40/50^) ==
+  rem CUDA architectures: 75 = RTX 20, 86 = RTX 30, 89 = RTX 40, 120 = RTX 50
+  cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DTIERLM_CUDA=ON -DTIERLM_VULKAN=OFF -DTIERLM_Q4X_ENGINE=ON -DTIERLM_Q4X_DEV_TYPES=OFF -DTIERLM_PORTABLE=ON "-DCMAKE_CUDA_ARCHITECTURES=%ARCHS%" -DTIERLM_OPENMP=%OMP% -DTIERLM_VERSION=%VER% || exit /b 1
 ) else if /i "%FLAVOR%"=="lite" (
   set "NAME=tierlm-%VER%-windows-lite"
   set "BDIR=build-release-vulkan"
@@ -99,7 +99,7 @@ if exist "%OUT%" (
 if exist "%OUT%" rmdir /s /q "%OUT%"
 mkdir "%OUT%\web" "%OUT%\web\vendor" "%OUT%\web\fonts" "%OUT%\models" "%OUT%\licenses" || exit /b 1
 for %%t in (server run bench devices inspect plan kv embed) do copy /y "%BDIR%\tierlm-%%t.exe" "%OUT%\" >nul || exit /b 1
-rem ggml's engines: one CPU engine per x86 generation (tierlm loads the best one this PC supports), plus CUDA and Vulkan
+rem ggml's engines: one CPU engine per x86 generation (tierlm loads the best one this PC supports), plus CUDA
 copy /y "%BDIR%\ggml*.dll" "%OUT%\" >nul || ( echo The ggml engine files ^(ggml*.dll^) are missing from %BDIR%. & exit /b 1 )
 if not exist "%OUT%\ggml-cpu-x64.dll" ( echo The CPU engines are missing: is TIERLM_PORTABLE on? & exit /b 1 )
 copy /y web\index.html "%OUT%\web\" >nul
