@@ -95,7 +95,7 @@ gemma4, gpt-oss and qwen35 first, then the rest of `rebuild/MODELS.md`, **embedd
 moves only when it is at least as accurate and as fast as on the old engine.
 
 **Test PCs:** the 5090 PC, the 5080 PC, and the RTX 3070 laptop (8 GB, a Ryzen 9 5900HX and 32 GB of RAM), where nearly every
-model spills. The laptop needs a build with its card's code (sm_86): the preview zips are for the RTX 50 only.
+model spills. The laptop needs a build with its card's code (sm_86): previews 5 and 6 have it. NemoChonk isn't tested there: no room for the file.
 
 **Gate, for each family:** every box of its row in `rebuild/MODELS.md` ticked, both spill columns included.
 

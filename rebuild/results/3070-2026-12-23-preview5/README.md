@@ -21,7 +21,20 @@ For preview 5: `set "TIERLM_Q4X_HC_READ=0"` in its start file. Not tested: the f
 
 **Other models' RTX 30 code on the 5090, Dec 24** (`rebuild/referee/zip-chat.py`, a short and a 1,600-token prompt, no guessing, 32K; replies read by Claude, all right): Gemma 4 E4B Q4_K_M,
 gpt-oss-20b (card only), Qwen3.6-35B-A3B Q4_K_M, Gemma 4 26B UD-Q4_K_M (card limited to 7.7 GB), Qwen4 UD-IQ3_XXS set up like the laptop (AVX2, SSD, 128K, q8_0, DFlash; the short prompt).
-Not run: NemoChonk, Qwen3.8, Flash-Next, the RTX 20 and 40 builds.
+Not run: the RTX 20 and 40 builds.
+
+**The last three, Dec 24 morning** (the same RTX 30 build, 128K, f16, no VRAM limit, a 30-token and a 1,550 to 1,680-token prompt; replies read by Claude, all right):
+
+| Model | Setup | Reply, short / long prompt (tok/s, on the 5090, one run each) |
+|---|---|---|
+| Qwen3.8-27B Q6_K | all on the card, 3 guesses | 141 / 98 |
+| NemoChonk UD-Q8_K_XL | VRAM and RAM, 2 guesses, ggml reading prompts; 250 tokens, thinking only | 82 / 82 |
+| the same | our prompt reader, no guessing; 250 tokens, thinking only | 100 / 90 |
+| the same | our prompt reader, 2 guesses; 1,500 and 805 tokens, with answers | 136 / 123 |
+| Flash-Next UD-IQ3_XXS | VRAM and RAM, its n-gram table on the SSD, no guessing | 39 / 43 |
+
+These speeds are the 5090's with older code, not an RTX 30 card's. Not run with this code: these three limited to 8 GB, and NemoChonk with the RAM pool or its experts on the SSD.
+NemoChonk won't be run on the laptop: Chad has no room for it there.
 
 **Preview 6** (`dist`, sha256 a6f43e46..., not on GitHub): in its PTX no such load comes before the wait on sm_86, 89 or 120 (the old sm_86: 3, 15 and 3 of them at 1, 8 and 16 columns).
 Its Qwen4 reply here is right, card limited to 7.7 GB. Its start file logs lent memory (`TIERLM_LEND_LOG=1`).
