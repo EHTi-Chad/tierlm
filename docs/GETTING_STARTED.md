@@ -17,8 +17,7 @@ OLMoE) but not yet everything on Hugging Face. See [Supported models](#supported
   models that fit in the GPU run with less RAM.
 - **Disk space** for the models you download (1 to 60 GB each) plus about 1 GB for tierlm.
 - **Optional: a GPU** for much faster replies: NVIDIA GeForce, Intel Arc (including the built-in Arc graphics in
-  Core Ultra laptops) or AMD Radeon. tierlm picks the fastest engine it has by itself: CUDA on NVIDIA RTX cards
-  (in the full download), Vulkan on the rest. Without a GPU, tierlm runs on the CPU, which is slower but works.
+  Core Ultra laptops) or AMD Radeon. Which download has your card's engine is in step 1. Without a GPU, tierlm runs on the CPU, which is slower but works.
 - Keep your **graphics driver up to date**; Vulkan support comes with it.
 
 On Linux, or to build it yourself, see [BUILD.md](BUILD.md).
@@ -26,13 +25,15 @@ On Linux, or to build it yourself, see [BUILD.md](BUILD.md).
 ## Step 1: Download tierlm
 
 1. Go to the [Releases page](https://github.com/EHTi-Chad/tierlm/releases).
-2. Download one of the three zips:
-   - **`tierlm-<version>-windows.zip`** (about 765 MB): everything for NVIDIA, including NVIDIA's CUDA engine, the
-     fastest option on NVIDIA GeForce RTX cards. Get this one if you have an NVIDIA RTX card.
-   - **`tierlm-<version>-windows-rocm.zip`** (about 1 GB, beta): with AMD's ROCm engine, the fastest option on AMD
-     Radeon RX 6000, 7000 and 9000 cards and Ryzen AI Max. Get this one if you have one of those.
-   - **`tierlm-<version>-windows-lite.zip`** (about 20 MB): the same app with only the Vulkan engine, for Intel Arc,
-     older AMD cards, or no graphics card. It also runs on NVIDIA and AMD cards, just slower.
+2. Pick the download for your graphics card:
+   - **NVIDIA GeForce RTX 20, 30, 40 or 50:** `tierlm-<version>-windows.zip` of the newest release. Since 0.9.13 it has
+     tierlm's own new engine for the models it runs, and ggml's CUDA engine for the rest.
+   - **AMD Radeon RX 6000, 7000 or 9000, or Ryzen AI Max:** `tierlm-0.9.12-windows-rocm.zip` (about 1 GB, beta) from
+     [release 0.9.12](https://github.com/EHTi-Chad/tierlm/releases/tag/v0.9.12), with AMD's ROCm engine.
+   - **Intel Arc, an older AMD card, an older NVIDIA card (GTX, Tesla V100), or no graphics card:**
+     `tierlm-0.9.12-windows-lite.zip` (about 20 MB) from the same 0.9.12 page, with the Vulkan engine.
+
+   0.9.13 is for NVIDIA RTX cards only: AMD follows once the new engine has run right on a real AMD card.
 3. Right-click the zip, choose **Extract All...**, and extract it somewhere simple, such as `C:\tierlm`.
 
 ## Step 2: Download the model

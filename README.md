@@ -1164,16 +1164,16 @@ model is in RAM.
 
 **Steps**
 
-1. From [Releases](https://github.com/EHTi-Chad/tierlm/releases), download one of the three zips and extract it:
-   - **`tierlm-<version>-windows.zip`** (about 765 MB): everything for NVIDIA, including NVIDIA's CUDA engine, the
-     fastest option on NVIDIA GeForce RTX cards. Works on every PC. Get this one if you have an NVIDIA RTX card.
-   - **`tierlm-<version>-windows-rocm.zip`** (about 1 GB, beta): with AMD's ROCm engine, the fastest option on AMD
-     Radeon RX 6000, 7000 and 9000 cards and Ryzen AI Max. Get this one if you have one of those.
-   - **`tierlm-<version>-windows-lite.zip`** (about 20 MB): the same app with only the Vulkan engine. Runs on Intel
-     Arc, AMD Radeon and NVIDIA cards (slower than CUDA or ROCm), or on the CPU.
+1. From [Releases](https://github.com/EHTi-Chad/tierlm/releases), download the zip for your graphics card and extract it:
+   - **NVIDIA GeForce RTX 20, 30, 40 or 50:** `tierlm-<version>-windows.zip` of the newest release. Since 0.9.13 it has
+     tierlm's own new engine for the models it runs, and ggml's CUDA engine for the rest.
+   - **AMD Radeon RX 6000, 7000 or 9000, or Ryzen AI Max:** `tierlm-0.9.12-windows-rocm.zip` (about 1 GB, beta) from
+     [release 0.9.12](https://github.com/EHTi-Chad/tierlm/releases/tag/v0.9.12), with AMD's ROCm engine.
+   - **Intel Arc, an older AMD card, an older NVIDIA card (GTX, Tesla V100), or no graphics card:**
+     `tierlm-0.9.12-windows-lite.zip` (about 20 MB) from the same 0.9.12 page, with the Vulkan engine.
 
-   tierlm finds your graphics card and picks the fastest engine it has by itself. Nothing else to install: your
-   normal graphics driver is enough.
+   0.9.13 is for NVIDIA RTX cards only: AMD follows once the new engine has run right on a real AMD card.
+   Nothing else to install: your normal graphics driver is enough.
 2. Get a model. tierlm uses **GGUF** files, the same ones LM Studio uses; if you already have LM Studio models,
    tierlm can use that folder directly. To download one, pick a size for your computer:
    - Bigger than your GPU, the real test: [`Qwen3-30B-A3B` Q3_K_M](https://huggingface.co/bartowski/Qwen_Qwen3-30B-A3B-GGUF/tree/main)
