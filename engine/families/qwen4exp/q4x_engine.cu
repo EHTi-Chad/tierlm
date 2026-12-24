@@ -2085,11 +2085,11 @@ public:
         const int N = pf_cap(), NU = m.n_expert_used, F = m.n_ff_exp, F2 = m.n_ff_shexp, D = m.qsa_dim > 0 ? m.qsa_dim : 32;
         const int ps = CD + S * Hv, QD = m.qsa_heads * m.qsa_dim > 0 ? m.qsa_heads * m.qsa_dim : 32, NQ = m.n_qsa > 0 ? m.n_qsa * m.qsa_dim : 1;
         const int oqw = (S * Hv > nh * hd ? S * Hv : nh * hd) / 32, ntap = (int) o.tap_layers.size();
-        pf_tiles = (N * NU + 31) / 32 + m.n_expert;
+        pf_tiles = (N * NU + 15) / 16 + m.n_expert;        // (tiles of 16 columns: the most there can be)
         // (experts in RAM: the products run a batch at a time, so their working memory is smaller)
         const bool in_ram = !ramx.empty();
         pf_pairs = in_ram ? std::min(N * NU, std::max(N, 8192)) : N * NU;
-        if (in_ram) { ncp_pairs = pf_pairs; ncp_tiles = N * NU / 32 + 2 * m.n_expert + 16; ncp_ords = m.n_expert + N * NU / ncp_pairs + 4; pf_ring_size(); }
+        if (in_ram) { ncp_pairs = pf_pairs; ncp_tiles = N * NU / 16 + 2 * m.n_expert + 16; ncp_ords = m.n_expert + N * NU / ncp_pairs + 4; pf_ring_size(); }
         const int nti = std::max(pf_tiles, ncp_tiles);
         size_t off = 0;
         std::vector<std::pair<void **, size_t>> list;
@@ -2197,7 +2197,7 @@ public:
                                                        (int) ((uintptr_t) w.data % 16), pf_q8 ? "on" : "off");
         }
         if (bn == 0) bn = gemm_pick_bn(N, false) == 32 ? 32 : 64;
-        const int nct = grouped && pf_grp ? pf_grp->nt : grouped ? pf_tiles : (N + bn - 1) / bn;
+        const int nct = grouped && pf_grp ? pf_grp->nt : grouped ? std::min(pf_tiles, (N + bn - 1) / bn + m.n_expert) : (N + bn - 1) / bn;
         const dim3 g((unsigned) nct, (unsigned) ((p.M + kGemmBM - 1) / kGemmBM));
         switch (w.type) {
 #define X(T) case T: if (pf_tc()) { if (bn == 32) go("k_gemm<" #T ",32,tc>", k_gemm<T, 32, true>, g, dim3(gemm_threads(32)), gemm_smem_bytes(T), p); \
@@ -2213,6 +2213,46 @@ public:
         }
         return err.empty();
     }
+    // A dense product cut in pieces of K when its blocks would leave most of the card idle (a short prompt: 32 blocks for 170 SMs), the pieces
+    // added up after. The pieces lie in gp: only where nothing in it is still needed. TIERLM_Q4X_PREFILL_CUT=0: whole rows, as first written
+    bool gemm_cut(const Mat & w, const A8g * x, int xs, int K, float * y, int64_t ys, int N, const char * what) {
+        static const bool on = !(std::getenv("TIERLM_Q4X_PREFILL_CUT") && std::getenv("TIERLM_Q4X_PREFILL_CUT")[0] == '0');
+#if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
+        const int M = (int) w.ne1, blocks = ((N + kGq8B - 1) / kGq8B) * ((M + kGq8B - 1) / kGq8B);
+        int q = 1;
+        if (on && pf_q8 && w.type == T_Q8_0 && w.nb1 % 16 == 0 && (uintptr_t) w.data % 16 == 0)
+            while (q < 8 && blocks * q * 2 <= sms + sms / 4 && K % (128 * q * 2) == 0 && (size_t) N * M * q * 2 <= (size_t) pf_max * HC * E) q *= 2;
+        if (q > 1) {
+            if (!gemm_go(w, x, xs, K, gp, M, N, what, nullptr, nullptr, false, 0, 0, -1, q, (int64_t) N * M)) return false;
+            go("k_pf_router_sum", k_pf_router_sum, dim3((unsigned) ((M + 255) / 256), (unsigned) N), dim3(256), 0, (const float *) gp, q, M, N, y, (int) ys);
+            return err.empty();
+        }
+#endif
+        (void) on;
+        return gemm_go(w, x, xs, K, y, ys, N, what);
+    }
+    // float rows against the float input, in pieces of K over the whole card (one row alone, the shared gate, kept 32 blocks busy: 12 ms). false: not for it
+    bool pf_rows_f(const Mat & w, int rows, float * out, int stride, int n) {
+        const int rk = E / kPfRtK;
+        if ((w.type != T_F32 && w.type != T_F16 && w.type != T_BF16) || E % kPfRtK || (size_t) rk * rows > (size_t) HC * E) return false;
+        const dim3 rg((unsigned) ((n + 31) / 32), (unsigned) ((rows + 63) / 64), (unsigned) rk);
+        const uint8_t * rw = (const uint8_t *) w.data;
+        const int64_t rb = (int64_t) w.nb1;
+        if (w.type == T_F32) go("k_pf_router<F32>", k_pf_router<T_F32>, rg, dim3(256), 0, rw, rb, (const float *) hp, E, rows, n, gp);
+        else if (w.type == T_F16) go("k_pf_router<F16>", k_pf_router<T_F16>, rg, dim3(256), 0, rw, rb, (const float *) hp, E, rows, n, gp);
+        else go("k_pf_router<BF16>", k_pf_router<T_BF16>, rg, dim3(256), 0, rw, rb, (const float *) hp, E, rows, n, gp);
+        go("k_pf_router_sum", k_pf_router_sum, dim3((unsigned) ((rows + 255) / 256), (unsigned) n), dim3(256), 0, (const float *) gp, rk, rows, n, out, stride);
+        return true;
+    }
+#if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
+    // NVFP4 experts on the f16 tensor cores: nt tiles of bn columns; w2: a second matrix beside the first
+    void fp4_go(int bn, int nt, const GemmArgs & p, const uint16_t * x, int K, const uint8_t * w2, const float * sc2, float * y2) {
+        const dim3 g((unsigned) nt, (unsigned) ((p.M + kGf4M - 1) / kGf4M), w2 ? 2u : 1u);
+        if (bn == 64)      go("k_gemm_fp4<64>", k_gemm_fp4<64>, g, dim3(512), gemm_fp4_smem<64>(), p, x, K, w2, sc2, y2);
+        else if (bn == 32) go("k_gemm_fp4<32>", k_gemm_fp4<32>, g, dim3(256), gemm_fp4_smem<32>(), p, x, K, w2, sc2, y2);
+        else               go("k_gemm_fp4<16>", k_gemm_fp4<16>, g, dim3(128), gemm_fp4_smem<16>(), p, x, K, w2, sc2, y2);
+    }
+#endif
     // a stream mixer over all n columns (prefill_hc.cuh). TIERLM_Q4X_PREFILL_WIDE=0: 16 at a time, as first written
     bool pf_wide(const Mixer & mx, bool inject) const {
         static const bool on = !(std::getenv("TIERLM_Q4X_PREFILL_WIDE") && std::getenv("TIERLM_Q4X_PREFILL_WIDE")[0] == '0');
@@ -2241,10 +2281,12 @@ public:
         a.E = E; a.HC = HC; a.rank = R; a.s = m.hc_prescaled ? 1.0f : 1.0f / HC; a.eps = m.rms_eps;
         auto fits = [&](const Mat & w) { return w.type == T_Q8_0 && w.nb1 % 16 == 0 && (uintptr_t) w.data % 16 == 0; };
         const Mat & dm = mx.di.data ? mx.di : mx.down;
-        const int want = pf_sub() <= 512 ? 16 : pf_sub() <= 1024 ? 8 : 4;
+        // (more pieces for fewer columns, so the blocks fill the card; they lie n columns apart, so dnp's room is the same)
+        static const bool more = !(std::getenv("TIERLM_Q4X_PREFILL_CUT") && std::getenv("TIERLM_Q4X_PREFILL_CUT")[0] == '0');
+        const int want = more && n <= 256 ? 32 : more && n <= 512 ? 16 : pf_sub() <= 512 ? 16 : pf_sub() <= 1024 ? 8 : 4;
         const bool cut = pf_q8 && fits(dm) && KH % (128 * want) == 0;
         const int parts = cut ? want : 1;
-        const int64_t ps = (int64_t) std::min(pf_sub(), pf_max) * (R + HC);
+        const int64_t ps = (int64_t) n * (R + HC);
         a.d_parts = parts; a.part_stride = ps;
         // TIERLM_Q4X_PREFILL_NORM1=0: a whole token's copies in one block, as first written
         static const bool norm1 = !(std::getenv("TIERLM_Q4X_PREFILL_NORM1") && std::getenv("TIERLM_Q4X_PREFILL_NORM1")[0] == '0');
@@ -2368,10 +2410,10 @@ public:
                     go("k_pf_rows", k_pf_rows, dim3((unsigned) ((E + 255) / 256), (unsigned) n), dim3(256), 0, tapsp + (size_t) j * E, (int64_t) ntap * E, (const float *) hp, (int64_t) E, E);
             if (L.kind == DELTANET) {
                 const int ps = CD + S * Hv;
-                if (L.qkvz.data) { if (!gemm_go(L.qkvz, hqp, E / 32, E, projp, ps, n, "DeltaNet in")) return false; }
+                if (L.qkvz.data) { if (!gemm_cut(L.qkvz, hqp, E / 32, E, projp, ps, n, "DeltaNet in")) return false; }
                 else {
-                    if (!gemm_go(L.qkv, hqp, E / 32, E, projp, ps, n, "DeltaNet in")) return false;
-                    if (!gemm_go(L.z, hqp, E / 32, E, projp + CD, ps, n, "DeltaNet gate")) return false;
+                    if (!gemm_cut(L.qkv, hqp, E / 32, E, projp, ps, n, "DeltaNet in")) return false;
+                    if (!gemm_cut(L.z, hqp, E / 32, E, projp + CD, ps, n, "DeltaNet gate")) return false;
                 }
                 if (L.ba.data) { if (!gemm_go(L.ba, hqp, E / 32, E, bap, 2 * Hv, n, "DeltaNet beta/alpha")) return false; }
                 else {
@@ -2405,12 +2447,15 @@ public:
                 go("k_pf_gdn_norm", k_pf_gdn_norm, dim3((unsigned) Hv, (unsigned) n), dim3(128), 0, (const float *) op, (int64_t) S * Hv, (const float *) (projp + CD), (int64_t) ps,
                    L.ssm_norm, oqp, (int64_t) S * Hv / 32, m.dn_sigmoid_gate ? 1 : 0, m.rms_eps);
                 pf_mark("DeltaNet");
-                if (!gemm_go(L.ssm_out, oqp, S * Hv / 32, S * Hv, yp, E, n, "DeltaNet out")) return false;
+                if (!gemm_cut(L.ssm_out, oqp, S * Hv / 32, S * Hv, yp, E, n, "DeltaNet out")) return false;
             } else {
                 const int D = m.qsa_dim, QH = m.qsa_heads;
-                if (!gemm_go(L.wq, hqp, E / 32, E, qgp, 2 * nh * hd, n, "attention q") || !gemm_go(L.wk, hqp, E / 32, E, kkp, nkv * hd, n, "attention k") ||
-                    !gemm_go(L.wv, hqp, E / 32, E, vvp, nkv * hd, n, "attention v")) return false;
-                if (L.qsa_ratio && (!gemm_go(L.idx_q, hqp, E / 32, E, iqp, QH * D, n, "indexer q") || !gemm_go(L.idx_k, hqp, E / 32, E, ikp, D, n, "indexer k"))) return false;
+                if (!gemm_cut(L.wq, hqp, E / 32, E, qgp, 2 * nh * hd, n, "attention q") || !gemm_cut(L.wk, hqp, E / 32, E, kkp, nkv * hd, n, "attention k") ||
+                    !gemm_cut(L.wv, hqp, E / 32, E, vvp, nkv * hd, n, "attention v")) return false;
+                pf_fine("q, k, v");
+                static const bool ix_f = !(std::getenv("TIERLM_Q4X_PREFILL_IXF") && std::getenv("TIERLM_Q4X_PREFILL_IXF")[0] == '0');   // (=0: gemm.cuh's)
+                if (L.qsa_ratio && ((!(ix_f && pf_rows_f(L.idx_q, QH * D, iqp, QH * D, n)) && !gemm_go(L.idx_q, hqp, E / 32, E, iqp, QH * D, n, "indexer q")) ||
+                                    (!(ix_f && pf_rows_f(L.idx_k, D, ikp, D, n)) && !gemm_go(L.idx_k, hqp, E / 32, E, ikp, D, n, "indexer k")))) return false;
                 pf_mark("attention in");
                 AttnPrepArgs ap;
                 std::memset(&ap, 0, sizeof ap);
@@ -2461,7 +2506,7 @@ public:
                     default: return fail("a context memory of a type the engine doesn't have");
                 }
                 pf_mark("attention");
-                if (!gemm_go(L.wo, oqp, nh * hd / 32, nh * hd, yp, E, n, "attention out")) return false;
+                if (!gemm_cut(L.wo, oqp, nh * hd / 32, nh * hd, yp, E, n, "attention out")) return false;
             }
             pf_mark("products out");
             pf_owed = yp;                               // (added to the streams by the next mixer's norm, or by pf_settle)
@@ -2473,19 +2518,7 @@ public:
                 std::memset(&ra, 0, sizeof ra);
                 ra.ne = NE; ra.k = E; ra.topk = NU; ra.mode = RT_SOFTMAX; ra.renorm = m.expert_renorm ? 1 : 0; ra.wscale = m.expert_scale != 0.0f ? m.expert_scale : 1.0f;
                 ra.logits = rlogp; ra.sel = selp; ra.wsel = wselp;
-                // float rows against the float input, in pieces of K over the whole card (one row alone, the shared gate, kept 32 blocks busy: 12 ms)
-                auto rows_f = [&](const Mat & w, int rows, float * out, int stride) {
-                    const int rk = E / kPfRtK;
-                    if ((w.type != T_F32 && w.type != T_F16 && w.type != T_BF16) || E % kPfRtK || (size_t) rk * rows > (size_t) HC * E) return false;
-                    const dim3 rg((unsigned) ((n + 31) / 32), (unsigned) ((rows + 63) / 64), (unsigned) rk);
-                    const uint8_t * rw = (const uint8_t *) w.data;
-                    const int64_t rb = (int64_t) w.nb1;
-                    if (w.type == T_F32) go("k_pf_router<F32>", k_pf_router<T_F32>, rg, dim3(256), 0, rw, rb, (const float *) hp, E, rows, n, gp);
-                    else if (w.type == T_F16) go("k_pf_router<F16>", k_pf_router<T_F16>, rg, dim3(256), 0, rw, rb, (const float *) hp, E, rows, n, gp);
-                    else go("k_pf_router<BF16>", k_pf_router<T_BF16>, rg, dim3(256), 0, rw, rb, (const float *) hp, E, rows, n, gp);
-                    go("k_pf_router_sum", k_pf_router_sum, dim3((unsigned) ((rows + 255) / 256), (unsigned) n), dim3(256), 0, (const float *) gp, rk, rows, n, out, stride);
-                    return true;
-                };
+                auto rows_f = [&](const Mat & w, int rows, float * out, int stride) { return pf_rows_f(w, rows, out, stride, n); };
 #if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
                 // the router on the f16 tensor cores (TIERLM_Q4X_PREFILL_RT=0: threads); its rows as f16 made each time (1 MB)
                 static const bool rt_on = !(std::getenv("TIERLM_Q4X_PREFILL_RT") && std::getenv("TIERLM_Q4X_PREFILL_RT")[0] == '0');
@@ -2523,18 +2556,22 @@ public:
             pf_base();
             pf_mark("mixers and router");
             // the experts, grouped by expert over every (token, pick); the shared expert over every token
-            const int P = n * NU, bn = P / (NE > 0 ? NE : 1) >= 48 ? 64 : 32;
+            const int P = n * NU, per = P / (NE > 0 ? NE : 1);
 #if defined(TLM_HIP) || defined(TLM_HOST_EMU)
             const bool fp4 = false;
 #else
-            const bool fp4 = pf_fp4 && bn == 64 && L.gate_up.nb1 == 0 && !L.gate_up.data && L.gate.type == T_NVFP4 && L.up.type == T_NVFP4 && L.down.type == T_NVFP4 && E % kGf4K == 0 && F % kGf4K == 0;
+            const bool fp4 = pf_fp4 && L.gate_up.nb1 == 0 && !L.gate_up.data && L.gate.type == T_NVFP4 && L.up.type == T_NVFP4 && L.down.type == T_NVFP4 && E % kGf4K == 0 && F % kGf4K == 0;
 #endif
+            // columns a tile: NVFP4 32 (the fastest from 250 to 2,000 tokens, Dec 24), else by the tokens an average expert has. TIERLM_Q4X_PREFILL_BN=16, 32 or 64 (tests, NVFP4): that many
+            static const int bn_env = std::getenv("TIERLM_Q4X_PREFILL_BN") ? std::atoi(std::getenv("TIERLM_Q4X_PREFILL_BN")) : 0;
+            const int bn = fp4 && (bn_env == 16 || bn_env == 32 || bn_env == 64) ? bn_env : !fp4 && per >= 48 ? 64 : 32;
             if (in_ram) {
                 if (!pf_experts_ram(li, L, n, bn, fp4)) return false;
             } else {
             MoePlan mp{mcnt, mpos, minv, mte, mtp0, mtn, mnt};
             go("k_moe_count", k_moe_count, dim3((unsigned) NE), dim3(256), 0, (const int *) selp, P, mcnt);
-            if (bn == 32) go("k_moe_fill<32>", k_moe_fill<32>, dim3((unsigned) NE), dim3(256), 0, (const int *) selp, P, NU, NE, mp);
+            if (bn == 16) go("k_moe_fill<16>", k_moe_fill<16>, dim3((unsigned) NE), dim3(256), 0, (const int *) selp, P, NU, NE, mp);
+            else if (bn == 32) go("k_moe_fill<32>", k_moe_fill<32>, dim3((unsigned) NE), dim3(256), 0, (const int *) selp, P, NU, NE, mp);
             else          go("k_moe_fill<64>", k_moe_fill<64>, dim3((unsigned) NE), dim3(256), 0, (const int *) selp, P, NU, NE, mp);
 #if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
             if (fp4) {                                  // NVFP4: f16 activations, the scales inside the products
@@ -2544,8 +2581,7 @@ public:
                     p.w = (const uint8_t *) w.data; p.row_bytes = (int64_t) w.nb1; p.exp_bytes = (int64_t) w.nb2; p.M = (int) w.ne1; p.K = K; p.in_idx = idx; p.y = y; p.y_stride = ys;
                     p.scale = 1.0f; p.exp_scale = sc; p.N = P; p.t_exp = mte; p.t_p0 = mtp0; p.t_n = mtn; p.ntiles = mnt;
                     if (!gemm_fp4_ok(p)) return fail("NVFP4 experts of an unexpected layout (TIERLM_Q4X_PREFILL_FP4=0)");
-                    go("k_gemm_fp4", k_gemm_fp4, dim3((unsigned) std::min(pf_tiles, (P + 63) / 64 + NE), (unsigned) ((p.M + kGf4M - 1) / kGf4M), w2 ? 2u : 1u), dim3(kGf4Threads), gemm_fp4_smem(), p, x, K,
-                       (const uint8_t *) (w2 ? w2->data : nullptr), sc2, y2);
+                    fp4_go(bn, std::min(pf_tiles, (P + bn - 1) / bn + NE), p, x, K, (const uint8_t *) (w2 ? w2->data : nullptr), sc2, y2);
                     return err.empty();
                 };
                 pf_fine("exp plan");
@@ -2740,7 +2776,8 @@ public:
             return false;
         };
         { const char * qe = std::getenv("TIERLM_Q4X_PREFILL_Q8"); pf_q8 = cc_major >= 8 && !(qe && qe[0] == '0') && opt((const void *) k_gemm_q8, gemm_q8_smem());
-          const char * fe = std::getenv("TIERLM_Q4X_PREFILL_FP4"); pf_fp4 = cc_major >= 9 && !(fe && fe[0] == '0') && opt((const void *) k_gemm_fp4, gemm_fp4_smem());
+          const char * fe = std::getenv("TIERLM_Q4X_PREFILL_FP4"); pf_fp4 = cc_major >= 9 && !(fe && fe[0] == '0') && opt((const void *) k_gemm_fp4<64>, gemm_fp4_smem<64>()) &&
+              opt((const void *) k_gemm_fp4<32>, gemm_fp4_smem<32>()) && opt((const void *) k_gemm_fp4<16>, gemm_fp4_smem<16>());
           const char * ae = std::getenv("TIERLM_Q4X_PREFILL_ATT"); pf_att_r = cc_major >= 8 && !(ae && (ae[0] == '0' || ae[0] == '1')) &&
               opt((const void *) k_attn_r<256, KV_F16>, attn_r_smem(256)) && opt((const void *) k_attn_r<256, KV_Q8_0>, attn_r_smem(256)); }
         if (dense2 && (cc_major < 8 || !opt((const void *) k_wq8_tc2<T_Q8_0, true>, wtc2_d2_smem()))) {

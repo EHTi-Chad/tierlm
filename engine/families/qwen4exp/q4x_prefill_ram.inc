@@ -11,9 +11,9 @@
     bool pf_shared(const Layer & L, int n) {
         const int F2 = m.n_ff_shexp;
         if (!L.down_s.data) return true;
-        if (!gemm_go(L.gate_s, hqp, E / 32, E, shgup, 2 * F2, n, "shared gate") || !gemm_go(L.up_s, hqp, E / 32, E, shgup + F2, 2 * F2, n, "shared up")) return false;
+        if (!gemm_cut(L.gate_s, hqp, E / 32, E, shgup, 2 * F2, n, "shared gate") || !gemm_cut(L.up_s, hqp, E / 32, E, shgup + F2, 2 * F2, n, "shared up")) return false;
         go("k_moe_swiglu", k_moe_swiglu, dim3((unsigned) ((F2 / 32 + 7) / 8), (unsigned) n), dim3(256), 0, (const float *) shgup, (int64_t) 2 * F2, F2, shactp, (int64_t) F2 / 32);
-        return gemm_go(L.down_s, shactp, F2 / 32, F2, yshp, E, n, "shared down");
+        return gemm_cut(L.down_s, shactp, F2 / 32, F2, yshp, E, n, "shared down");
     }
     // the experts of layer li into ydp at packed positions (minv: where each pair is), and the shared expert. bn: columns a tile; fp4: NVFP4 on the
     // f16 tensor cores. The picks are in selp
@@ -75,8 +75,7 @@
                     p.w = at[q]; p.row_bytes = (int64_t) w[q]->nb1; p.exp_bytes = (int64_t) w[q]->nb2; p.M = (int) w[q]->ne1; p.K = K; p.in_idx = in; p.y = y; p.y_stride = ys;
                     p.scale = 1.0f; p.exp_scale = sc[q]; p.N = b.np; p.t_exp = mte + b.t0; p.t_p0 = mtp0 + b.t0; p.t_n = mtn + b.t0; p.ntiles = mnt + k;
                     if (!gemm_fp4_ok(p)) return fail("NVFP4 experts of an unexpected layout (TIERLM_Q4X_PREFILL_FP4=0)");
-                    go("k_gemm_fp4", k_gemm_fp4, dim3((unsigned) b.nt, (unsigned) ((p.M + kGf4M - 1) / kGf4M), q2 >= 0 ? 2u : 1u), dim3(kGf4Threads), gemm_fp4_smem(), p, x, K,
-                       q2 >= 0 ? at[q2] : (const uint8_t *) nullptr, q2 >= 0 ? sc[q2] : (const float *) nullptr, y2);
+                    fp4_go(bn, b.nt, p, x, K, q2 >= 0 ? at[q2] : (const uint8_t *) nullptr, q2 >= 0 ? sc[q2] : (const float *) nullptr, y2);
                     return err.empty();
                 };
                 const bool both = L.up.nb1 == L.gate.nb1 && L.up.nb2 == L.gate.nb2 && L.up.ne1 == L.gate.ne1 && (uintptr_t) at[2] % 8 == 0;

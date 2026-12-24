@@ -4,58 +4,65 @@
 //
 // A weight is E2M1 x its UE4M3 scale as f16, exact, made in registers (wexp_pipe.cuh's decode); activations are f16 in the same pairing
 // (xp_pos), so the scales are inside the products: one product chain an output, no work after each dot. gemm.cuh's kernel makes two half-empty
-// int8 products a 32 numbers and scales each. A block: 128 rows x 64 columns, 16 warps (32 x 16 each), three stages of 128 numbers of K, two of
-// them loading while one is multiplied.
+// int8 products a 32 numbers and scales each. A block: 128 rows x BN columns (64, 32 or 16), a warp 32 x 16, NS stages of 128
+// numbers of K, all but one of them loading while one is multiplied. Narrow blocks for short prompts: an expert then has about 16 tokens, and a
+// 64-wide block would be mostly empty. A warp whose columns are all empty only keeps step.
 #pragma once
 #include "gemm.cuh"
 #include "wexp_pipe.cuh"
 
 namespace tlm {
 
-constexpr int kGf4M = 128, kGf4N = 64, kGf4K = 128, kGf4WP = 80, kGf4XP = 2 * kGf4K + 16, kGf4NS = 3, kGf4Threads = 512;
-struct __align__(16) Gf4Stage { uint8_t w[kGf4M * kGf4WP]; uint8_t x[kGf4N * kGf4XP]; };
-static inline size_t gemm_fp4_smem() { return kGf4NS * sizeof(Gf4Stage); }
+constexpr int kGf4M = 128, kGf4K = 128, kGf4WP = 80, kGf4XP = 2 * kGf4K + 16;
+template <int BN> struct __align__(16) Gf4Stage { uint8_t w[kGf4M * kGf4WP]; uint8_t x[BN * kGf4XP]; };
+template <int BN> constexpr int gf4_ns() { return BN == 64 ? 3 : 2; }
+template <int BN> static inline size_t gemm_fp4_smem() { return gf4_ns<BN>() * sizeof(Gf4Stage<BN>); }
 static inline bool gemm_fp4_ok(const GemmArgs & p) { return p.K % kGf4K == 0 && p.row_bytes == p.K / 64 * 36 && (uintptr_t) p.w % 8 == 0 && p.exp_bytes % 8 == 0 && p.t_exp; }
 
 // p.x is not read: xh [input column][K] f16 at xp_pos, xh_stride numbers apart. Grid (tiles, ceil(M / 128), 1, or 2: a second matrix of the same shape
 // beside the first, w2 with its scales sc2, out to y2: gate and up in one launch)
-__global__ void TLM_LB1(512) k_gemm_fp4(const GemmArgs p, const uint16_t * xh, int xh_stride, const uint8_t * w2, const float * sc2, float * y2) {
+template <int BN>
+__global__ void TLM_LB1(BN * 8) k_gemm_fp4(const GemmArgs p, const uint16_t * xh, int xh_stride, const uint8_t * w2, const float * sc2, float * y2) {
 #if defined(TLM_HAS_XP) && !defined(TLM_HOST_EMU)
     TLM_DYN_SMEM(uint8_t, raw);
-    Gf4Stage * sm = (Gf4Stage *) raw;
+    constexpr int NS = gf4_ns<BN>(), NT = BN * 8;
+    typedef Gf4Stage<BN> Stage;
+    Stage * sm = (Stage *) raw;
     int e, p0, nt;
-    gemm_tile(p, kGf4N, e, p0, nt);
+    gemm_tile(p, BN, e, p0, nt);
     if (nt <= 0) return;
-    const int tid = (int) threadIdx.x, lane = tlm_lane(), warp = tid / 32, wr = warp / 4, wc = warp % 4, g = lane >> 2, c = lane & 3;
+    const int tid = (int) threadIdx.x, lane = tlm_lane(), warp = tid / 32, wr = warp / (BN / 16), wc = warp % (BN / 16), g = lane >> 2, c = lane & 3;
     const int r0 = (int) blockIdx.y * kGf4M, nst = p.K / kGf4K;
-    const bool two = blockIdx.z == 1;
+    const bool two = blockIdx.z == 1, work = 16 * wc < nt;
     const uint8_t * wm = (two ? w2 : p.w) + (int64_t) e * p.exp_bytes;
     auto issue = [&](int s) {
-        Gf4Stage & b = sm[s % kGf4NS];
-        for (int i = tid; i < kGf4M * 9; i += kGf4Threads) {
+        Stage & b = sm[s % NS];
+        for (int i = tid; i < kGf4M * 9; i += NT) {
             const int r = i / 9, pc = i % 9, row = r0 + r < p.M ? r0 + r : p.M - 1;
             const uint8_t * src = wm + (int64_t) row * p.row_bytes + (int64_t) s * 72 + 8 * pc;
             asm volatile("cp.async.ca.shared.global [%0], [%1], 8;" :: "r"((unsigned) __cvta_generic_to_shared(b.w + r * kGf4WP + 8 * pc)), "l"(src) : "memory");
         }
-        for (int i = tid; i < kGf4N * 16; i += kGf4Threads) {
-            const int t = i / 16, pc = i % 16, j = p0 + (t < nt ? t : nt - 1);
+        for (int i = tid; i < BN * 16; i += NT) {
+            const int t = i / 16, pc = i % 16, j = p0 + t;
+            if (t >= nt) break;                         // (empty columns: never written out)
             tlm_cp_async16(b.x + t * kGf4XP + 16 * pc, xh + (size_t) (p.in_idx ? p.in_idx[j] : j) * xh_stride + (size_t) s * kGf4K + 8 * pc);
         }
     };
     tlm_pdl_wait();
 #pragma unroll
-    for (int s = 0; s < kGf4NS; ++s) { if (s < nst) issue(s); tlm_cp_async_commit(); }
+    for (int s = 0; s < NS; ++s) { if (s < nst) issue(s); tlm_cp_async_commit(); }
     float acc[2][2][4];
 #pragma unroll
     for (int i = 0; i < 2; ++i)
 #pragma unroll
         for (int j = 0; j < 2; ++j) acc[i][j][0] = acc[i][j][1] = acc[i][j][2] = acc[i][j][3] = 0.0f;
     for (int s = 0; s < nst; ++s) {
-        const Gf4Stage & b = sm[s % kGf4NS];
-        tlm_cp_async_wait<kGf4NS - 1>();
+        const Stage & b = sm[s % NS];
+        tlm_cp_async_wait<NS - 1>();
         __syncthreads();
 #pragma unroll
         for (int u = 0; u < kGf4K / 64; ++u) {
+            if (!work) continue;
             uint32_t x[2][8];
 #pragma unroll
             for (int j = 0; j < 2; ++j) {
@@ -75,7 +82,7 @@ __global__ void TLM_LB1(512) k_gemm_fp4(const GemmArgs p, const uint16_t * xh, i
             }
         }
         __syncthreads();
-        if (s + kGf4NS < nst) issue(s + kGf4NS);
+        if (s + NS < nst) issue(s + NS);
         tlm_cp_async_commit();
     }
     const float * sc = two ? sc2 : p.exp_scale;

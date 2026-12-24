@@ -77,3 +77,5 @@ was slower.
 - Give the test tool a note file (`TIERLM_VRAM_NOTE`) and time every length in one load: a run went from two loads of 49 s to one.
 - clang compiles a file's AMD cards one after another, `--offload-jobs` or not; nvcc's `--threads` does work side by side. For AMD: separate targets (`tlm_q4x_check`).
 - `git commit --author` alone fails here: the committer needs `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL`. Check `git log` after a commit.
+- A stage that costs the same at 250 tokens as at 1,000 has too few blocks for the card: cut K into pieces. And look which kernel a short prompt really gets: the fast one had a lower limit.
+- 24 prompt lengths can't tell a mean KL of 0.014 from 0.017: use 50 (`LENS=`, the reference has every position).
