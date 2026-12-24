@@ -1,0 +1,20 @@
+# Preview 5 on Chad's RTX 3070 laptop: nonsense text, found and fixed, Dec 23 and 24, 2026
+
+RTX 3070 Laptop 8 GB, Ryzen 9 5900HX, 31 GB RAM, Qwen4 UD-IQ3_XXS from VRAM, RAM and SSD (3.4 / 14.0 / 11.5 GB), 128K, q8_0, DFlash 3 guesses. **His test: nonsense, 1,771 tokens at
+23.6 tok/s (not a speed: the text is wrong), 0 guesses kept.** The card showed 5.25 of 8 GB used: not explained yet.
+
+**Cause:** the one-launch stream mixer (`k_hc_read`, `TIERLM_Q4X_HC_READ=1`, on in the start files). Its loads of what other blocks wrote (`hcr_ldcg`, `hcr_ldcg4`) were `asm` without
+`volatile` and `"memory"`, so the compiler could move them before the wait. In the sm_86 code of the 8-column build it did (seen in the PTX: loads at the kernel's start, the wait 1,400 lines later).
+Qwen4 and Flash-Next only. The RTX 20 doesn't use this kernel; the RTX 40 build was not looked at. On the RTX 50 the text was always right.
+
+**Found on the 5090** with a build that holds sm_86 code only (`rebuild/referee/old-card-test.bat`) and `TIERLM_Q4X_TEST_CC=8`; Claude read the replies (Qwen4 UD-IQ3_XXS, all on the card, 32K, f16):
+
+| Run | Text |
+|---|---|
+| Preview 5 with AVX2 forced, 7.7 GB card, 18 GB RAM free, SSD, 128K, q8_0, DFlash (RTX 50 card code) | right |
+| RTX 30 card code | nonsense, the same kind |
+| the same, as an RTX 20 / HC_READ off | right / right |
+| the same, DENSE2, TC or ROUTER2 off / no recorded graphs | nonsense |
+| RTX 30 card code with the fix, DFlash 3 (196 of 316 guesses kept) | right, a 1,690-token prompt too |
+
+For preview 5: `set "TIERLM_Q4X_HC_READ=0"` in its start file. Not tested: the fix on the laptop itself, other models' RTX 30 code.

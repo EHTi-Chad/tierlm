@@ -2719,6 +2719,8 @@ public:
             cudaEventCreateWithFlags(&ev_join, cudaEventDisableTiming) != cudaSuccess) return fail("couldn't make a GPU stream");
 #if !defined(TLM_HIP)
         cudaDeviceGetAttribute(&cc_major, cudaDevAttrComputeCapabilityMajor, o.device);
+        // (tests: an older card's choices on this one, in a build for that card's code alone, which the driver compiles for this card: TIERLM_Q4X_TEST_CC=8)
+        if (const char * te = std::getenv("TIERLM_Q4X_TEST_CC"); te && std::atoi(te) >= 7) { cc_major = std::min(cc_major, std::atoi(te)); std::fprintf(stderr, "engine: a test: kernels chosen as for compute capability %d\n", cc_major); }
         pdl = o.pdl && cc_major >= 9;
 #endif
         // the grids' block counts follow the card's SMs / CUs (CUDA and HIP alike)

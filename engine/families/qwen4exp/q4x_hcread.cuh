@@ -98,15 +98,16 @@ static inline unsigned hcr_acq(const unsigned * p) {
 static inline void hcr_add_rel(unsigned * p) { atomicAdd(p, 1u); }
 #else
 typedef float4 hcr_f4;
-// loads past L1: written by other blocks of this launch
+// loads past L1: written by other blocks of this launch. "volatile" and "memory": without them the compiler takes the result to depend on the
+// address alone and may move the load up past the wait for those blocks (it did in the RTX 30 build: nonsense text on Chad's 3070, Dec 24)
 static __device__ __forceinline__ hcr_f4 hcr_ldcg4(const float * p) {
     hcr_f4 v;
-    asm("ld.global.cg.v4.f32 {%0,%1,%2,%3}, [%4];" : "=f"(v.x), "=f"(v.y), "=f"(v.z), "=f"(v.w) : "l"(p));
+    asm volatile("ld.global.cg.v4.f32 {%0,%1,%2,%3}, [%4];" : "=f"(v.x), "=f"(v.y), "=f"(v.z), "=f"(v.w) : "l"(p) : "memory");
     return v;
 }
 static __device__ __forceinline__ float hcr_ldcg(const float * p) {
     float v;
-    asm("ld.global.cg.f32 %0, [%1];" : "=f"(v) : "l"(p));
+    asm volatile("ld.global.cg.f32 %0, [%1];" : "=f"(v) : "l"(p) : "memory");
     return v;
 }
 static __device__ __forceinline__ unsigned hcr_acq(const unsigned * p) {

@@ -26,6 +26,8 @@ was slower.
 **Kernels and memory**
 - A new family goes into Qwen4's engine as a recipe (`Model::nc`, `plain`, `gpo`), not as an engine of its own: RAM, SSD, KV types and the check on the card come with it.
 - The card's shared memory isn't zeroed; the emulator's is. Test with poisoned shared memory. Bound every wait.
+- `asm` that loads memory needs `volatile` and `"memory"`: without them the compiler may move the load up past a wait. Right on the RTX 50, nonsense on Chad's RTX 3070.
+- An older card's code runs on the 5090: a build with that card's code only (`rebuild/referee/old-card-test.bat`), started with `TIERLM_Q4X_TEST_CC=8`. Compiling isn't enough: do this before a preview.
 - A kernel that calls into the driver's code (`cp.async.bulk`) makes the driver set aside 3 GB on the 5090.
   `TIERLM_Q4X_MEM_LOG=1` shows it.
 - ggml's recorded graphs keep the scratch addresses they were made with: free that memory and they must go too. A crash seen only "on the old engine"
