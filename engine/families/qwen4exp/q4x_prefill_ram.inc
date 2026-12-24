@@ -62,6 +62,7 @@
                 sc[q] = in_ram ? (rx->sc_id[q].empty() ? nullptr : xscp + (size_t) q * NE + x0[k]) : cs[q];
             }
 #if !defined(TLM_HOST_EMU)
+            if (in_ram && !pf_sent_to(r)) return false;
             if (in_ram && cudaStreamWaitEvent(stream, ncp_in[r], 0) != cudaSuccess) return fail("the experts' copy queue failed");
 #endif
             const int * const idx = mpos + b.p0;

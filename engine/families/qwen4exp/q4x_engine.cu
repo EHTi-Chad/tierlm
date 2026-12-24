@@ -42,8 +42,12 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <condition_variable>
+#include <deque>
 #include <memory>
+#include <mutex>
 #include <set>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -53,6 +57,7 @@
 #define cudaFuncSetAttribute hipFuncSetAttribute
 #define cudaFuncAttributeMaxDynamicSharedMemorySize hipFuncAttributeMaxDynamicSharedMemorySize
 #define cudaEventElapsedTime hipEventElapsedTime
+#define cudaEventSynchronize hipEventSynchronize
 #endif
 #include <chrono>
 
@@ -2341,7 +2346,7 @@ public:
         if (m.gpo || m.g4) return "a family whose prompts are read 16 tokens at a time";
         if (m.plain && !ramx.empty() && m.n_expert == 0) return "feed-forward parts in RAM";
         if (pf_none) return "no room on the card for the prompt reader's memory";
-        if (!ramx.empty() && (!pf_ram_on() || !o.ram_expert)) return !pf_ram_on() ? "experts in RAM (TIERLM_Q4X_PREFILL_RAM=0)" : "experts in RAM the engine can't copy itself";
+        if (!ramx.empty() && (!pf_ram_on() || (!o.ram_expert && !o.ram_fetch))) return !pf_ram_on() ? "experts in RAM (TIERLM_Q4X_PREFILL_RAM=0)" : "experts in RAM the engine can't copy itself";
         if (!ramx.empty() && !pf_mem) return "the prompt reader's memory wasn't made with the engine";
         if (rope_n) return "positions after a picture";
         if (n_logits > 16 || n_logits > n - (n - 1) / 16 * 16) return "logits of more tokens than the last 16 wanted";
@@ -2725,7 +2730,7 @@ public:
         wait_commit();
         pf_ms.clear();
         pf_mark(nullptr);
-        if (!(m.nc ? nc_record_prefill(n, pos0, n_logits) : record_prefill(n, pos0, out_hid != nullptr, n_logits))) { pf_base(); return 1; }
+        if (!(m.nc ? nc_record_prefill(n, pos0, n_logits) : record_prefill(n, pos0, out_hid != nullptr, n_logits)) || !pf_sends_done()) { pf_sends_done(); pf_base(); return 1; }
         std::string e2;
         if (!sync_step(e2)) { err = e2; return 1; }
         if (pf_prof) {
@@ -2931,7 +2936,15 @@ public:
 #if !defined(TLM_HOST_EMU)
         if (prof_every) { prof_ev.resize(kProfEv); for (auto & e : prof_ev) cudaEventCreate(&e); }   // (made here, not during a capture)
 #endif
-        if (m.nc) { if ((n_gdn > 0 && !nc_commit_table()) || (o.prompts && !nc_pf_alloc())) return false; }
+        if (m.nc) { if (n_gdn > 0 && !nc_commit_table()) return false;
+            if (o.prompts && !nc_pf_alloc()) {
+                if (!o.ram_fetch) return false;
+                std::fprintf(stderr, "engine: long prompts are read 16 tokens at a time (%s)\n", err.c_str());   // (a RAM pool's PC: little RAM to pin)
+                err.clear();
+                pf_none = true;
+                nc_pf_free();
+                if (pf_mem) { r_free(pf_mem); pf_mem = nullptr; }
+            } }
         else if (!family && n_gdn > 0 && !(std::getenv("TIERLM_Q4X_COMMIT_ALL") && std::getenv("TIERLM_Q4X_COMMIT_ALL")[0] == '0')) {   // (the null read compute-sanitizer caught was r_alloc's zeroing racing the table's upload, fixed in 3b980be; on again after a clean 5090 run, 0.2 ms saved per check; 0: per-layer launches)
             std::vector<GdnCommitLayer> tab;
             for (int li = 0; li < m.n_layer; ++li) {
@@ -2952,7 +2965,7 @@ public:
             if (!r_sync(stream, e3)) return fail(e3);
             gdn_tab = (GdnCommitLayer *) t;
         }
-        if (!m.nc && !m.gpo && !m.g4 && o.prompts && (ramx.empty() || (pf_ram_on() && o.ram_expert && m.n_expert > 0)) && !pf_alloc()) {   // (no room: prompts are read 16 tokens at a time)
+        if (!m.nc && !m.gpo && !m.g4 && o.prompts && (ramx.empty() || (pf_ram_on() && (o.ram_expert || o.ram_fetch) && m.n_expert > 0)) && !pf_alloc()) {   // (no room: prompts are read 16 tokens at a time)
             std::fprintf(stderr, "engine: long prompts are read 16 tokens at a time (%s)\n", err.c_str());
             err.clear();
             pf_none = true;

@@ -8,9 +8,9 @@ set "PORT=8041"
 if not "%~1"=="" set "PORT=%~1"
 rem (the log says how the card's spare memory is lent to experts)
 set "TIERLM_LEND_LOG=1"
-rem Long prompts by the new engine too (off: the old engine reads them). To try it, take away "rem" on the next line: it keeps
-rem about 0.6 GB more of the card for Qwen4 when some of its experts are in RAM, so replies can be a little slower.
-rem set "TIERLM_Q4X_PREFILL=1"
+rem Prompts are read by the new engine, models that spill to RAM and the SSD included. To go back for those to reading 16 tokens at
+rem a time, take away "rem" on the next line.
+rem set "TIERLM_POOL_PREFILL=0"
 echo.
 echo  tierlm PREVIEW with the new engine. Your browser opens http://127.0.0.1:%PORT% in a few seconds.
 echo  README-FIRST.txt lists the models the new engine runs. The window shows "engine: replies run the ggml-free ... step" when it's on.

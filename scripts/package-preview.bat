@@ -70,7 +70,8 @@ echo Put your .gguf model file in this folder.> "%OUT%\models\PUT-MODEL-HERE.txt
   echo each reply's tok/s. The log names your PC's parts, folders and the model, not what you write in chats.
   echo.
   echo When the new engine writes a reply, the window says "engine: replies run the ggml-free
-  echo ... step" with the model's type. Long prompts and pictures, and every other model, still use the engine of tierlm 0.9.12.
+  echo ... step" with the model's type. It reads those models' prompts too. Making a picture's words, and every other model, still use
+  echo the engine of tierlm 0.9.12.
 ) > "%OUT%\README-FIRST.txt"
 echo == Zipping ==
 if exist "dist\%NAME%.zip" del "dist\%NAME%.zip"

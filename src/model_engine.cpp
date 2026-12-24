@@ -267,6 +267,25 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len) {
                 return false;
             };
         }
+        // a RAM pool: its experts move, so they are copied out, from the pool or the drive, a batch at a time
+        bool pooled = !env_off("TIERLM_POOL_PREFILL");
+        for (const Q4xRamx& r : b->ramx) pooled = pooled && r.pool;
+        if (pooled) {
+            o.ram_expert_user = b;
+            o.ram_fetch_bytes = b->ramx[0].pool->pool->slot_bytes();
+            o.ram_here = [](void* u, int layer, int e) {
+                for (const Q4xRamx& r : ((Q4xBox*)u)->ramx) if (r.layer == layer) return r.pool->pool->has(layer, e);
+                return false;
+            };
+            o.ram_fetch = [](void* u, int layer, const int* experts, int n, uint8_t* dst, const uint8_t* (*part)[4]) {
+                for (const Q4xRamx& r : ((Q4xBox*)u)->ramx) {
+                    if (r.layer != layer) continue;
+                    try { r.pool->pool->fetch(layer, experts, n, (char*)dst, part); return true; }
+                    catch (const std::exception& e) { std::fprintf(stderr, "RAM pool: %s\n", e.what()); return false; }
+                }
+                return false;
+            };
+        }
         for (const Q4xRamx& r : b->ramx) {
             if (r.cpu.ahead) o.ram_wait_ms = 8000.0;                 // (a slow read from the drive is waited for)
             tlm::q4x::Layer& L = m.layers[(size_t)r.layer];
@@ -1204,7 +1223,7 @@ bool Model::engine_make() {
     }
 #endif
 #if defined(TIERLM_Q4X_ENGINE)
-    q4x_own_prompts = v2 && ((own_prompts_ && hp.nemochonk && !pool_ && place_.ssd_layers == 0) || prompt_room_mb_ > 0);
+    q4x_own_prompts = v2 && ((own_prompts_ && hp.nemochonk && !pool_blocks_reader() && (pool_ || place_.ssd_layers == 0)) || prompt_room_mb_ > 0);
     q4x_want_picks = v2 && hp.n_expert > 0 && !q4x_ramx.empty() && !env_off("TIERLM_Q4X_PICKS");
 #endif
     tlm_ = tlm_create_(dev, &m, err, sizeof err);
@@ -1337,7 +1356,7 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
     if (brief && !tlm_window_) engine_make();
     // (own_prompts_: past the short ones, a prompt the reader takes at once isn't read in windows)
     static const int short_most = std::getenv("TIERLM_Q4X_SHORT") ? std::atoi(std::getenv("TIERLM_Q4X_SHORT")) : 32;
-    const bool whole = own_prompts_ && !pool_ && !image && !groups && n_tok > std::max(16, short_most) && snapshots <= 1 && seq == 0 && cell == pos &&
+    const bool whole = own_prompts_ && !pool_blocks_reader() && !image && !groups && n_tok > std::max(16, short_most) && snapshots <= 1 && seq == 0 && cell == pos &&
                        tlm_prefill_ && tlm_ && tlm_prefill_ok_(tlm_, n_tok, pos, std::max(1, n_logits));
     if (!whole && (image ? brief : pool_ || brief) && tlm_window_ && n_tok > 16 && snapshots <= 1 && seq == 0 && cell == pos && !groups) {
         // A prompt of a model with a RAM pool: windows of 16 tokens, each reading only the experts its tokens pick. ggml's

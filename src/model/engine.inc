@@ -41,6 +41,13 @@
         const char* e = std::getenv("TIERLM_OWN_PROMPTS");
         return !(e && e[0] == '0');
     }
+    // A model with a RAM pool: its prompts read at once too, the experts copied from the pool or the drive (RamPool::fetch).
+    // TIERLM_POOL_PREFILL=0: 16 tokens at a time, as before Dec 24's evening
+    static bool pool_prefill_on() {
+        const char* e = std::getenv("TIERLM_POOL_PREFILL");
+        return !(e && e[0] == '0');
+    }
+    bool pool_blocks_reader() const { return pool_ && !pool_prefill_on(); }
     bool own_family() const { return hp_.arch == "qwen4exp" || hp_.nemochonk || hp_.qwen35() || hp_.gptoss() || hp_.gemma4; }
     // Are the readers that take a prompt at once on for this model? On unless TIERLM_Q4X_PREFILL=0 (every family that has one) or
     // TIERLM_NC_PREFILL=0 (NemoChonk's alone, whatever the other says); with TIERLM_OWN_PROMPTS=0 only when set to 1, as before.

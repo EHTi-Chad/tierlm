@@ -26,7 +26,7 @@ public:
     struct Stats { long long picks = 0, reads = 0; double read_ms = 0; size_t bytes = 0; int slots = 0, held = 0, experts = 0; };
     static constexpr int kParts = 4;
 
-    RamPool() = default;
+    RamPool();
     ~RamPool();
     RamPool(const RamPool&) = delete;
     RamPool& operator=(const RamPool&) = delete;
@@ -38,6 +38,12 @@ public:
 
     // The worker: these experts of a layer (each once) are in RAM when it returns; they count as used now
     void acquire(int layer, const int* experts, int n);
+    // A prompt's experts (many, each once), copied to dst (page aligned, slot_bytes() an expert) from the pool where it has
+    // them, else straight from the drive. Called layer by layer, a prompt's piece after the other. An expert just read stays in the pool only in the
+    // place of one this piece can't need any more (a layer already passed, not picked there) or the piece before didn't pick: with
+    // plain last-used, a prompt that picks more than the pool holds would push out exactly what its next piece needs. part[i][k]: where part k of experts[i] is in dst, null for none
+    void fetch(int layer, const int* experts, int n, char* dst, const uint8_t* (*part)[kParts]);
+    size_t slot_bytes() const { return slot_bytes_; }
     // where expert e's rows of a part are: at(layer, part)[e], null when it isn't in the pool. Good until the next acquire
     const uint8_t* const* at(int layer, int part) const;
     bool has(int layer, int e) const;
@@ -52,6 +58,7 @@ private:
     void unlink(int it);
     void to_front(int it);
     void to_back(int it);
+    int spare(int layer);                                                // an expert a prompt at this layer can do without, or -1
     int take_slot();                                                     // a free slot, else the one unused longest
     void read(const std::vector<std::pair<int, int>>& what);             // (item, slot): from the file
     std::vector<Layer> layers_;
@@ -59,10 +66,14 @@ private:
     std::vector<int> layer_of_;                                          // item -> layers_ index
     std::vector<int> slot_of_, prev_, next_;                             // item -> slot or -1; the use order, newest first
     std::vector<int> free_;
+    std::vector<int> round_of_;                                          // item -> the prompt piece that picked it last
+    int round_ = 2, last_layer_ = -1;                                    // the piece now, and the layer it is at
     int head_ = -1, tail_ = -1, held_ = 0, slots_ = 0;
     size_t slot_bytes_ = 0, kept_ = 0, size_ = 0;
     char* mem_ = nullptr;
     std::vector<std::unique_ptr<DirectFile>> files_;
+    struct Crew;                                                         // the threads fetch copies with, made at its first use
+    std::unique_ptr<Crew> crew_;
     Stats st_;
 };
 

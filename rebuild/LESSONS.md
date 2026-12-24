@@ -84,3 +84,7 @@ was slower.
 - Time ggml at its best prompt step (`batch=2048` and `4096`), not the automatic one: on the 5080 PC that is 256 tokens, five times slower. And check the log for who really read the prompt: under 256 tokens a step our engine takes it (`TIERLM_Q4X_SHORT=0`: not).
 - Two engines never give byte-identical chances: if they do, the same one ran twice.
 - Test a prompt reader with guessing on too: a drafter changes the memory plan, and with it which reader runs.
+- Copy experts to the card through small pinned buffers (4 of 16 MB) that stay in the processor's cache, not a whole batch at a time: 14 to about 22 GB/s on the 5080 PC.
+- One model at a time on the 5080 PC (31 GB of RAM): two filled it and locked it up. A script that waits for another must watch its process, not a line in its output: an old copy of the line matched.
+- Two starts of the server learn different experts for the card: copy one folder of learned experts for every start before comparing speeds.
+- `tierlm-logits` makes a RAM pool only with `TIERLM_HOT=live`; without it the test runs another path. Look for `RAM pool:` in its log.
