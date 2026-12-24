@@ -38,3 +38,8 @@ NemoChonk won't be run on the laptop: Chad has no room for it there.
 
 **Preview 6** (`dist`, sha256 a6f43e46..., not on GitHub): in its PTX no such load comes before the wait on sm_86, 89 or 120 (the old sm_86: 3, 15 and 3 of them at 1, 8 and 16 columns).
 Its Qwen4 reply here is right, card limited to 7.7 GB. Its start file logs lent memory (`TIERLM_LEND_LOG=1`).
+
+**Chad's second test on the laptop, preview 5, Dec 24: the first right text from the new engine on a real RTX 30 card.** Qwen3.6-35B-A3B MXFP4_MOE (22.4 GB of weights: VRAM 5.1, RAM 17.3 GB, no SSD),
+64K context, q8_0, 8 threads, experts following, MTP 2 guesses (adaptive up to 8) and prompt lookup 4. A C++ class, 4,696 tokens after a 39-token prompt: **49.6 tok/s**, highest 68.7; 4.3 tokens a check, 93% of
+guesses kept; VRAM experts did 48% of the expert work. The page showed 8.19 of 8.59 GB of the card used, so the low VRAM use seen with Qwen4 (128K, SSD) isn't on every model. The end of the reply was seen (screenshot), not all of it.
+The old engine's published 44.0 tok/s there was another file (UD-Q3_K_XL, 17 GB) and other prompts (0.8.7), so not a like-for-like comparison. This model doesn't use the mixer that had the bug.
