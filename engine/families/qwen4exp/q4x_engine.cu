@@ -2346,7 +2346,8 @@ public:
         if (rope_n) return "positions after a picture";
         if (n_logits > 16 || n_logits > n - (n - 1) / 16 * 16) return "logits of more tokens than the last 16 wanted";
         if (nh % nkv || 64 % (nh / nkv)) return "query heads a key head that don't divide 64";
-        if (m.n_qsa > 0 && pos0 + n > m.qsa_budget) return "past QSA's budget (the sparse attention stays on the window path)";
+        static const bool sparse_on = !(std::getenv("TIERLM_Q4X_PREFILL_SPARSE") && std::getenv("TIERLM_Q4X_PREFILL_SPARSE")[0] == '0');   // (=0: past the budget, 16 tokens at a time)
+        if (m.n_qsa > 0 && pos0 + n > m.qsa_budget && !sparse_on) return "past QSA's budget (TIERLM_Q4X_PREFILL_SPARSE=0)";
         for (const Layer & L : m.layers) {
             if (L.kind == DELTANET && !L.qkvz.data && !L.qkv.data) return "DeltaNet without its projections";
             if (L.sc_gu && !L.gate_up.data) return "joined scales on split experts";
@@ -2383,6 +2384,44 @@ public:
             go("k_embed", k_embed, dim3((E + 255) / 256, 16), dim3(256), 0, ep);
         }
         pf_base();
+    }
+    // Attention past QSA's budget: the reply step's own kernels (block scores, the best blocks, attention over them), 16 columns at a time over the
+    // prompt's queries. Every column's keys and block keys are in the cache by now; a column looks only at blocks that end at or before it.
+    bool pf_sparse(const Layer & L, int n, const AttnPrepArgs & ap) {
+        const int D = m.qsa_dim, QH = m.qsa_heads, aw = nh * hd;
+        go("k_pf_qsa_q", k_pf_qsa_q, dim3((unsigned) QH, (unsigned) n), dim3(hd), 0, ap);
+        for (int k = 0; k * 16 < n; ++k) {
+            const Step * sk = pfst + k;
+            const int W = std::min(16, n - 16 * k);
+            const size_t at0 = (size_t) k * 16;
+            QsaArgs qp;
+            std::memset(&qp, 0, sizeof qp);
+            qp.kc = (const uint16_t *) L.kc; qp.iq = iqbufp + at0 * QH * D; qp.iq_stride = QH * D; qp.score = score; qp.score_stride = ss;
+            qp.sel = qsel; qp.sel_stride = top; qp.info = qinfo; qp.heads = QH; qp.D = D; qp.R = L.qsa_ratio; qp.top = m.qsa_budget / L.qsa_ratio;
+            qp.pos = sk->pos; qp.n_dev = &sk->n;
+            go("k_qsa_score", k_qsa_score, dim3(2 * sms), dim3(256), qsa_score_smem(QH, D), qp);
+            go("k_qsa_select", k_qsa_select, dim3((unsigned) W), dim3(1024), 0, qp);
+            AttArgs at;
+            std::memset(&at, 0, sizeof at);
+            at.q = qbufp + at0 * aw; at.q_stride = aw; at.k_cache = ap.k_cache; at.v_cache = ap.v_cache; at.k_cell = ap.k_cell; at.v_cell = ap.v_cell;
+            at.part_o = part_o; at.part_m = part_m; at.part_l = part_l; at.n_head = nh; at.n_kv = nkv;
+            at.scale = m.kq_scale > 0 ? m.kq_scale : 1.0f / std::sqrt((float) hd); at.R = L.qsa_ratio; at.pos = sk->pos; at.n_dev = &sk->n;
+            at.split = att_split; at.min_chunk = att_split != kAttSplit ? 64 : 0;
+            at.sel = qsel; at.sel_stride = top; at.info = qinfo;
+            switch (m.kv_type) {
+#define X(KV, NM) case KV: if (hd == 256) go("k_attn<256," NM ">", k_attn<256, KV>, dim3(nkv, att_split, W), dim3(256), 0, at); \
+                           else           go("k_attn<128," NM ">", k_attn<128, KV>, dim3(nkv, att_split, W), dim3(256), 0, at); break;
+                KV_TYPES(X)
+#undef X
+                default: return fail("a context memory of a type the engine doesn't have");
+            }
+            AttCombArgs cp;
+            std::memset(&cp, 0, sizeof cp);
+            cp.part_o = part_o; cp.part_m = part_m; cp.part_l = part_l; cp.qg = qgp + at0 * 2 * aw; cp.qg_stride = 2 * aw;
+            cp.oq = oqp + at0 * (aw / 32); cp.oq_stride = aw / 32; cp.n_head = nh; cp.hd = hd; cp.n_dev = &sk->n; cp.split = att_split;
+            go("k_attn_comb", k_attn_comb, dim3(nh, W), dim3(hd), 0, cp);
+        }
+        return err.empty();
     }
 #include "../nemochonk/nc_prefill.inc"
 #include "q4x_prefill_ram.inc"
@@ -2499,6 +2538,8 @@ public:
                 }
                 go("k_pf_attn_prep", k_pf_attn_prep, dim3((unsigned) (nh + nkv + (L.qsa_ratio ? 1 : 0)), (unsigned) n), dim3(hd), 0, ap);
                 if (L.qsa_ratio) go("k_pf_qsa_bkeys", k_pf_qsa_bkeys, dim3((unsigned) n), dim3(hd), 0, ap);
+                if (L.qsa_ratio && pos0 + n > m.qsa_budget) { if (!pf_sparse(L, n, ap)) return false; }
+                else {
                 PfAttArgs pa;
                 std::memset(&pa, 0, sizeof pa);
                 pa.q = qbufp; pa.q_stride = nh * hd; pa.k_cache = ap.k_cache; pa.v_cache = ap.v_cache; pa.k_cell = ap.k_cell; pa.v_cell = ap.v_cell;
@@ -2531,6 +2572,7 @@ public:
                     KV_TYPES(X)
 #undef X
                     default: return fail("a context memory of a type the engine doesn't have");
+                }
                 }
                 pf_mark("attention");
                 if (!gemm_cut(L.wo, oqp, nh * hd / 32, nh * hd, yp, E, n, "attention out")) return false;

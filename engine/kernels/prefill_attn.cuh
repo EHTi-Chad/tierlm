@@ -51,6 +51,18 @@ __global__ void __launch_bounds__(256) k_pf_attn_prep(const AttnPrepArgs p) {
     }
     tlm_pdl_trigger();
 }
+// The indexer's query heads, normed and rotated -> iqbuf (needed past QSA's budget only, for k_qsa_score). Grid (heads, n); hd threads (>= qsa_dim)
+__global__ void __launch_bounds__(256) k_pf_qsa_q(const AttnPrepArgs p) {
+    TLM_SHARED float sh[512];
+    TLM_SHARED float scratch[32];
+    tlm_pdl_wait();
+    const int h = (int) blockIdx.x, c = (int) blockIdx.y, t = (int) threadIdx.x, D = p.qsa_dim;
+    const float v = head_norm(t < D ? p.iq[(size_t) c * p.iq_stride + (size_t) h * D + t] : 0.0f, t, D, p.iq_norm, p.eps, scratch);
+    if (t < D) sh[t] = v;
+    __syncthreads();
+    if (t < D) p.iqbuf[(size_t) c * p.iqbuf_stride + (size_t) h * D + t] = rope_neox(sh, t, p.n_rot, (float) p.pos[c], p.base, 1.0f, 1.0f);
+    tlm_pdl_trigger();
+}
 
 // Grid N (blocks for tokens that do not end a block leave at once); hd threads (>= qsa_dim, a multiple of 32).
 __global__ void __launch_bounds__(256) k_pf_qsa_bkeys(const AttnPrepArgs p) {

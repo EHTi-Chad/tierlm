@@ -1,5 +1,5 @@
 # lens.py step.txt lens.txt [more.txt ...]: prompts of many lengths against the word-by-word reading at the same positions
-import sys,math,numpy as np
+import sys,math,statistics as np
 def rd(f): return {int(l.split()[0]):{int(a):float(b) for a,b in (x.split(':') for x in l.split()[1:])} for l in open(f) if l[:1].isdigit() and ':' in l}
 S=rd(sys.argv[1])
 for f in sys.argv[2:]:
