@@ -15,7 +15,7 @@ numbers and the next step: `STATUS.md`. Each model's state, and what still uses 
 | Our own file reader and tensor table | `engine/core/` |
 | Kernels, shared by the families | `engine/kernels/` |
 | Qwen4 step, and the engine's frame (graphs, checks, sampling on the card, experts in RAM) | `engine/families/qwen4exp/` |
-| NemoChonk step | `engine/families/nemochonk/`: `nc_kernels.cuh`, `nc_recipe.inc` (included in `q4x_engine.cu`); `engine_nc_model` in `src/model_engine.cpp` |
+| NemoChonk step | `engine/families/nemochonk/`: `nc_kernels.cuh`, `nc_recipe.inc`, prompts `nc_prefill.cuh`, `nc_prefill.inc` (included in `q4x_engine.cu`); `engine_nc_model` in `src/model_engine.cpp` |
 | Experts in RAM: CPU worker and mailbox | `engine/cpu/`, `engine/kernels/mailbox.cuh` |
 | RAM pool: experts that fit neither card nor RAM | `src/ram_pool.*`, `sec_pool` in `src/model/load.cpp` |
 | VRAM experts following the reply, spare VRAM lent to experts | `src/model/live.cpp`, `src/model_lend.cpp` (`TIERLM_Q4X_PICKS=0`: off) |

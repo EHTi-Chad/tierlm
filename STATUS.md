@@ -1,12 +1,12 @@
 # tierlm new engine: status
 
-**As of Dec 23, 2026, 5:00 PM (Toronto), the handoff's own commit on `rebuild`** (code and handoff in one). Rules and paths: `CLAUDE.md`. Lessons: `rebuild/LESSONS.md`. Plan and
+**As of Dec 23, 2026, 8:50 PM (Toronto), code of `2d46b34a` on `rebuild`.** Rules and paths: `CLAUDE.md`. Lessons: `rebuild/LESSONS.md`. Plan and
 process: `HANDOFF.md`. Each model's state: `rebuild/MODELS.md`.
 
 ## State
 
-- Branch `rebuild`, pushed up to `28cc4ef8`; this handoff's commit is not pushed. `third_party/ggml` at `25027816`. `build-gate-cu12.9` is the full build of this commit; it compiles for every card in scope (`check-cards.bat` nvidia and amd, Dec 23, 4:20 PM).
-- Last build Chad tested: **preview 4 on his real 5080** (Dec 23, below), 0.9.12 there to compare. On the 5090: `71e3a34f` (Dec 22, 11:40 PM); his preview there runs `840fc5f2`'s build since Dec 23, 10:29 AM. Its start file has the guess rule on.
+- Branch `rebuild`, pushed up to `c77cd690`; after it, not pushed: `4dc81a1f` (settings page texts), `9c92bfad` and `2d46b34a` (NemoChonk's prompt reader) and this handoff. `third_party/ggml` at `25027816`. `build-gate-cu12.9` is the full build of `2d46b34a`; it compiles for every card in scope (`check-cards.bat` nvidia and amd, Dec 23, evening).
+- Last build Chad tested: **preview 4 on his real 5080** (Dec 23, below), 0.9.12 there to compare. On the 5090: `71e3a34f` (Dec 22, 11:40 PM); his preview there runs `c77cd690`'s code since Dec 23, afternoon, both prompt readers off, and he ran NemoChonk in it (below). Its start file has the guess rule on. Not in it: the new settings page texts and NemoChonk's reader. The old one is beside it, `tierlm-server-840fc5f2.exe`.
 - On GitHub, all pre-releases, the latest release is 0.9.12: **preview 4** (`v0.9.13-preview4`, engine code of `6e242bf4`): one zip for RTX 20 to 50 (sha256 59e58e51...) and one for the RX 9070 family (61de00eb...), for testers with a 4060 Ti and a 9070 XT. Preview 3: the same code, RTX 50 only. Preview 1: Qwen4 only.
 
 | What Chad asked for | Where it stands |
@@ -25,7 +25,7 @@ process: `HANDOFF.md`. Each model's state: `rebuild/MODELS.md`.
 | Experts in RAM, and VRAM experts following the reply | In the app, on the new engine |
 | RAM pool | In the app, NemoChonk, Qwen4, Flash-Next, Qwen3.6 and gpt-oss |
 | Guessing | DFlash and MTP on the engine for Qwen4, MTP for NemoChonk and Qwen3.8 (its block on the card) |
-| Prompt reading | Up to 256 new tokens and pictures on the engine; longer ones on ggml. **Our own long-prompt reader for Qwen4 works to 2,048 tokens, off by default**: past ggml's at 2,000 tokens (11,800 tok/s against 11,350), behind it at 500 and 1,000 |
+| Prompt reading | Up to 256 new tokens and pictures on the engine; longer ones on ggml by default. **Ours, off by default (`TIERLM_Q4X_PREFILL=1`): NemoChonk's, any length, experts in VRAM and RAM, past ggml's at 500, 1,000 and 2,000 tokens; Qwen4's, to 2,048 tokens, all on the card, past ggml's at 2,000, behind at 500 and 1,000** |
 | App: server, page, settings | Works |
 
 **Done on Dec 22 and 23**
@@ -51,6 +51,8 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 | Essay (not part of the floor) | 2,253 | 220.9 | 1.3 | 5.9 |
 | Dec 22 evening, `61e0f985`, with thinking and tools (not a floor test): web page job, 2 guesses, rule off, largest replies / all of it | 21,768, 29,536 / 57,991 | 366.5, 344.2 / 337 | 3.3, 3.3 | 9.0, 9.6 |
 | The same evening: voxel job, 4 guesses, rule on, largest reply / all of it | 15,673 / 25,868 | 306.6 / 289 | 2.6 | 8.5 |
+
+**Confirmed by Chad, NemoChonk UD-Q8_K_XL**, his preview on the 5090, Dec 23 (`c77cd690`'s code, ggml reading prompts), 256K, **q8_0**, "Find the fastest settings": experts following, no guessing 77.0 (chosen), 2 guesses 79.3, fixed busiest 65, neither 57; in real use code 84.1, text 80.0, both 82.0; start of a chat 100.1. A chat reply of 3,626 tokens: 68.2, slower from about 1,800 tokens on, not explained.
 
 **Confirmed by Chad on his RTX 5080** (Ryzen 7 9800X3D, 31 GB RAM), 128K, **q8_0** context memory, experts in VRAM and RAM, the same C++ `human` prompt (`5080-2026-12-23-preview4`):
 
@@ -81,24 +83,24 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 | NemoChonk, the 5080 PC imitated (15.3 GB, 23.3 GB RAM free, SSD), no guessing, 250 tokens, from preview 3's zip | 36 39 | 37 with the essay | 37 |
 
 - **Prefill, 5090, Qwen4 NVFP4, 128K, 2,000 tokens, warmed up:** ggml 10,219 11,327 11,504 11,524; ours 10,426 10,438 10,384 10,418 (that morning 2,825 to 2,826; `5090-2026-12-23-prefill`). **Afternoon, new attention and mixer norm, in turns, three starts (`-prefill-2`):** ours 11,783 11,795 11,798 11,793 / 11,619 11,667 11,819 11,797 / 11,712 11,799 11,863 11,836; ggml 9,089 10,500 10,622 10,570 / 9,506 11,274 11,353 11,356 / 9,436 11,320 11,318 11,506. One start each: 1,000 tokens 8,998 8,986 9,020 9,057 against 8,548 10,290 10,701 10,867; 500 tokens 5,555 6,548 6,578 6,641 against 5,804 8,684 8,467 8,745; 2,000 with 8-bit context memory 10,219 10,298 10,273 10,283 against 9,660 11,264 11,485 11,513. Over 24 lengths, difference from word-by-word reading: ours 0.014 (8-bit 0.015), ggml 0.036.
+- **Prefill, 5090, NemoChonk UD-Q8_K_XL, VRAM and RAM, 128K, f16, full build, one start each (`5090-2026-12-23-nemochonk-prefill`):** ours 500 tokens 765 1128 1122 1126 1130, 1,000 1692 1689 1691 1679 1686, 2,000 2444 2442 2416 2409 2411; ggml 241 346 355 356 353 / 1316 1368 1400 1407 1395 / 2227 2213 2234 2239 2240. Against word by word: ours 0.0019 (8-bit 0.0022; 2,060 to 4,590 tokens 0.0007), ggml 0.0194. **Chat API, 256K, q8_0, no guessing, 300-token replies, after prompts of 67 / 2,191 / 5,623 / 49 tokens:** ours 93.9 94.2 98.5 99.8 tok/s, ggml's reader 73.6 76.9 76.1 97.0; the two long prompts read in 0.93 and 2.18 s against 1.94 and 3.20. Card 31.6 of 32.6 GB used in both; ours no longer empties it for a prompt.
 - The full build of `d10d7ed2`, one start, 1,024 tokens: Qwen4 NVFP4 at 128K, DFlash 4: 480 507 411, essay 257. Gemma 4 E4B, 600 tokens: 234 235.
 - Accuracy, perplexity new against old: Qwen4 NVFP4 2.808 / 2.818, Unsloth's UD-Q4_K_XL 2.824 / 2.819, UD-IQ3_XXS 2.833 / 2.819, IQ3_S 2.866 / 2.874, UD-Q8_K_XL 2.826 / 2.832 and 2.820 with experts from the SSD (4,916 tokens); NemoChonk 3.080 / 3.080 (4,654 tokens). With experts in RAM the same to within 0.015.
 - Flash-Next UD-IQ3_XXS, perplexity on 12 new texts of 1,024 tokens, new engine: 2.560 whole card, 2.569 limited to 22 GB, no worse stretch. On one other text it goes wrong at times, as the old engine did; Q4_K_M there, 3,000 tokens, old / new: 5.796 / 7.436 (`-flash-next`).
 - KV cache types, Qwen4 UD-IQ3_XXS, perplexity: f32 2.670, f16 2.679, q8_0 2.676, q5_0 2.682, q4_0 2.680; bytes exact (`-kv`).
-- Qwen4 NVFP4, 6,000 tokens of code through the API: 513 409 513 500; 20,000 tokens: 423, no slowdown with length. In a 69K chat a tool step 0.06 s (0.26 before), a screenshot 1.2 s (2.5 to 3.2 in his chats) (`-long-chat`).
-- Qwen4: about 7.3 ms a check at 3.9 guesses; the chat page adds 0.1 to 0.4 ms. The words kept a check move the speed most.
+- Qwen4 NVFP4, 6,000 tokens of code through the API: 513 409 513 500; 20,000 tokens: 423, no slowdown with length. In a 69K chat a tool step 0.06 s (0.26 before), a screenshot 1.2 s (2.5 to 3.2 in his chats) (`-long-chat`). Qwen4: about 7.3 ms a check at 3.9 guesses; the chat page adds 0.1 to 0.4 ms. The words kept a check move the speed most.
 - Everything else, older runs of the same models included: `rebuild/results/5090-2026-12-22`, `-chat-thinking`, `-nemochonk`, `-qwen4b`, `-qwen4-iq` and `-qwen4-ssd`, and the Dec 21 folders.
 
 ## In progress
 
-- **Our prompt reader, off by default** (`TIERLM_Q4X_PREFILL=1 TIERLM_Q4X_PREFILL_MAX=2048`; stage times: `TIERLM_Q4X_PREFILL_PROF=1` or `2`). Left: its fixed cost, about 45 to 50 ms a prompt against ggml's 20 (worked out from three lengths), which loses at 500 and 1,000 tokens; 8-bit context memory (22 ms slower than 16-bit); prompts past 2,048 tokens (Qwen4's sparse attention); experts in RAM (his 5080); pictures; IQ experts; the other six families.
+- **NemoChonk's prompt reader** (`engine/families/nemochonk/nc_prefill.inc`): done, off by default, waiting for Chad's try in his preview. Left: the RAM pool and SSD (his 5080), which still read 16 tokens at a time; 3.8 GB (128K) to 4.9 GB (256K) is still kept at load and lent to experts, 1.1 GB of it at 128K for ggml's fallback; most of its time is experts (500 of 856 ms at 2,000 tokens).
+- **Qwen4's, off by default** (`TIERLM_Q4X_PREFILL=1 TIERLM_Q4X_PREFILL_MAX=2048`; stage times: `TIERLM_Q4X_PREFILL_PROF=1` or `2`). Left: its fixed cost, about 45 to 50 ms a prompt against ggml's 20 (worked out from three lengths); 8-bit context memory (22 ms slower than 16-bit); past 2,048 tokens; experts in RAM (his 5080); pictures; IQ experts; the other five families.
 - Chad is retesting the 5080 at 256K, 16-bit, and the NVFP4 file a second time (learned experts). No results yet. A 4060 Ti and a 9070 XT tester have preview 4: nothing back yet.
-- NemoChonk's MTP block isn't finished: its own experts in RAM or on the SSD still go to ggml. Qwen3.8 on a card too small for its attention and context memory: ggml.
-- The settings check has 38 of 41 cases to go. The guess rule's gain is promising, not proven. He lent the card on Dec 23 until he is back; the next session asks before using it.
+- NemoChonk's MTP block isn't finished: its own experts in RAM or on the SSD still go to ggml. Qwen3.8 on a card too small for its attention and context memory: ggml. The settings check has 38 of 41 cases to go. The guess rule's gain is promising, not proven. He freed the card on Dec 23, 8 PM; the next session asks before using it.
 
 ## Next, in this order
 
-0. Testers' results from preview 4 first, if any is a crash or wrong text. Then **ggml out of the seven finished families** (`HANDOFF.md`, phase 3), prefill first: past ggml's speed on shorter prompts too, past 2,048 tokens, with experts in RAM, then the other families; then loading and memory on our own reader. Every model at 128K, 16-bit: Qwen4's spills and Flash-Next have no number there yet.
+0. Testers' results from preview 4 first, if any is a crash or wrong text. Then **ggml out of the seven finished families** (`HANDOFF.md`, phase 3), prefill first: NemoChonk's into his preview if he says so, Qwen4's past ggml's on shorter prompts too, past 2,048 tokens, with experts in RAM, then the other families; then loading and memory on our own reader. Every model at 128K, 16-bit: Qwen4's spills and Flash-Next have no number there yet.
 1. The speed floor in his chat page: first the same prompts with thinking off. Then the time a check: 9.0 to 9.7 ms at 3.2 to 4.6 words in his code replies, 8.2 to 8.4 at 3.9 in mine. Not explained.
 2. NemoChonk's MTP block when its experts don't fit on the card; why guessing gains nothing at 256K with the automatic batch (64 against 66). All settings on the new engine, then every use of the old engine cut (`HANDOFF.md`, phase 3).
 3. Flash-Next: a chat reply, speed, then faster than the old engine's saved numbers.
@@ -108,9 +110,9 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 ## Tried and failed
 
 - **Prefill, each measured (`5090-2026-12-23-prefill`):** the mixers in pieces of 512 to 2,048 columns, their inject rows apart (no gain); DeltaNet's scan with more, smaller blocks (39 ms against 27) or more threads; spacing its rows by bank; `attn_t.cuh`'s attention (52 ms against 20). My guesses at the slow part were wrong four times: the kernel-by-kernel timer found it.
+- Dec 23 evening: 8-bit context memory to free room for NemoChonk's experts: about 1 GB at 256K, little for a 58 GB model. The first cut of its reader still kept 7.2 GB free: a second ggml step was reserved.
 - Dec 23: judging a model by ggml's prompt reader alone (gpt-oss: it was the less exact of the two); copying a dense model's RAM layers to the card each word (5 to 6 tok/s by arithmetic, 8 on the processor, so not built); 4-bit and 5-bit context memory with gpt-oss (bad text on any engine). Gemma 4: joining the norms into the launch before gained nothing until they were spread over 1,024 threads; E4B's wide down matrix in pieces, more blocks a core: no gain; the tensor cores for its Q8_0 matrices: 0.6 ms a step slower.
-- Why his chats were slow, wrong guesses of mine, each tested: chat length, 3D pages on the same card, the chat page itself, browser and screen size, build, settings, text written before, and on Dec 22 "Find the fastest settings" picking 1 guess (the guess rule ignores it). Real: pictures and steps of 22+ tokens on the old engine (fixed), mostly thinking text (1.7 to 2.1 words a check).
-- Flash-Next's worse stretches: not the 8-bit inputs, one expert or a bad write to the DeltaNet memory; mostly one odd text.
+- Why his chats were slow, wrong guesses of mine, each tested: chat length, 3D pages on the same card, the chat page itself, browser and screen size, build, settings, text written before, and on Dec 22 "Find the fastest settings" picking 1 guess (the guess rule ignores it). Real: pictures and steps of 22+ tokens on the old engine (fixed), mostly thinking text (1.7 to 2.1 words a check). Flash-Next's worse stretches: not the 8-bit inputs, one expert or a bad write to the DeltaNet memory; mostly one odd text.
 
 ## Not tested
 
@@ -124,12 +126,10 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 - Free card memory: Qwen4 NVFP4 at 256K had 2.7 GB free where it had 7.2 before. Once there are learned experts for a file, its context memory is all taken at load and no longer grows (`!live` in `src/model/load.cpp`): read from the code, not tested apart, not fixed.
 - **AMD and the RTX 20, 30 and 40:** compiled, nothing has run. Preview 4's AMD zip was only started here (page opens, no AMD card). NVFP4 on a card before the RTX 50: nothing in the program stops it, only the instructions say no.
 - **Gemma 4:** E2B and 31B (never run), its chat page, long prompts and chats past 1,400 tokens, guessing (prompt lookup), a KV type but f16 where experts spill, SSD speed; low RAM was imitated, with the file maybe still in Windows' memory.
-- **The prompt reader:** a chat with it on, any file but NVFP4, any KV type but f16 and q8_0, `attn_r.cuh` with 128-wide heads, the drafter's inputs from it, small cards' memory for it. It has only been compiled for AMD, and its kernels need int8 tiles (sm_80) or sm_90 for the fast paths. Emulator tests: one grid changed, not run.
-- The Linux half of `DirectFile` (`mapped_file_posix.cpp`): not compiled. The CPU emulator tests (`make test`) need Linux: not run here.
-- A drive read that stalls: a step waits 8 seconds, then fails. Windows' own 2-second limit on the graphics driver was never hit in our tests.
-- `rebuild/referee/nemochonk/acc.sh`: tidied from a working script, not run since. (`nc.py` was used today and works.)
-- gpt-oss, Qwen3.6 and 3.8: the chat page, pictures, long chats and prompts, other files, SSD speed (but 120b's), more than one start for any speed; gpt-oss with guesses. 120b's text was read, not worked out exactly.
-- The loader bug with little RAM (gpt-oss, fixed in `840fc5f2`) in the old engine and the released 0.9.12: the code is shared, not confirmed there. The new preview build with a model loaded from its page.
+- **NemoChonk's prompt reader:** Chad's chat page; a second start for any speed; guessing (MTP) with it; pictures; prompts past 5,623 tokens; a long chat going on; KV types but f16 and q8_0; its other files; small cards; whether his mid-reply slowdown goes away; the settings page's new texts in a browser.
+- **Qwen4's prompt reader:** a chat with it on, any file but NVFP4, any KV type but f16 and q8_0, `attn_r.cuh` with 128-wide heads, the drafter's inputs from it, small cards' memory for it. It has only been compiled for AMD, and its kernels need int8 tiles (sm_80) or sm_90 for the fast paths. Emulator tests: one grid changed, not run.
+- The Linux half of `DirectFile` (`mapped_file_posix.cpp`): not compiled. The CPU emulator tests (`make test`) need Linux: not run here. A drive read that stalls: a step waits 8 seconds, then fails. Windows' own 2-second limit on the graphics driver was never hit in our tests. `rebuild/referee/nemochonk/acc.sh`: tidied from a working script, not run since. (`nc.py` was used today and works.)
+- gpt-oss, Qwen3.6 and 3.8: the chat page, pictures, long chats and prompts, other files, SSD speed (but 120b's), more than one start for any speed; gpt-oss with guesses. 120b's text was read, not worked out exactly. The loader bug with little RAM (gpt-oss, fixed in `840fc5f2`) in the old engine and the released 0.9.12: the code is shared, not confirmed there. The new preview build with a model loaded from its page.
 - The full `gate.bat` on any Dec 22 build. His chat page with thinking off on any build after Dec 21's. The thinking fix with the plain Load button (with "Find the fastest settings" it works). The crash fix on AMD, and with DFlash: compiled only.
 - `settings-check.py`'s thinking case: `/api/load` saves a thinking choice sent with it but uses the one saved before (read from the code), so that case may test the wrong setting.
 
@@ -143,6 +143,6 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 
 ## Exact next step
 
-Prefill for Qwen4 (`engine/families/qwen4exp/q4x_engine.cu`, `record_prefill`). Ask Chad before using the card in a new session. (1) The fixed cost on short prompts: run `warm.sh TAG "500" TIERLM_Q4X_PREFILL=1 TIERLM_Q4X_PREFILL_MAX=2048 TIERLM_Q4X_PREFILL_PROF=2` (`rebuild/referee/prefill`) and compare each stage with the 2,000-token list in `5090-2026-12-23-prefill-2`: a stage that doesn't shrink with the prompt is the one to rewrite (experts with few tokens each and DeltaNet's scan are guesses, not measured). (2) `k_attn_r` with 8-bit context memory: async copies of the q8_0 rows, turned into f16 from shared memory. (3) The 4-bit expert products as a switch (experts are 42 of 161 ms at 2,000 tokens). (4) Past `qsa_budget`: the sparse attention for many columns, reading `k_attn`'s pick lists. After each: `warm.sh` at 500, 1,000 and 2,000, then `lens.sh`, never two at once: two models don't fit on the card. Data in `C:\dev\referee\prompt-data`; quick builds `C:\dev\referee\gemma4-data\quick.sh`, then the full build. Basalt's code (MIT) to learn from: `C:\dev\referee\basalt-read`.
+If Chad has said yes to NemoChonk's reader in his preview: `C:\dev\referee\update-preview.bat` (ask before the restart), with `TIERLM_Q4X_PREFILL=1` in its start file; the same line turns on Qwen4's reader for prompts of up to 512 tokens, slower there than ggml's, so first give NemoChonk's a switch of its own or make it the default for NemoChonk only. Otherwise go on with Qwen4 (`engine/families/qwen4exp/q4x_engine.cu`, `record_prefill`), asking before using the card in a new session. (1) Short prompts: `warm.sh TAG "500" TIERLM_Q4X_PREFILL=1 TIERLM_Q4X_PREFILL_MAX=2048 TIERLM_Q4X_PREFILL_PROF=2` (`rebuild/referee/prefill`), each stage against the 2,000-token list in `5090-2026-12-23-prefill-2`: one that doesn't shrink with the prompt is the one to rewrite. (2) Experts in RAM, from NemoChonk's `nc_pf_plan` and `nc_pf_send`. (3) `k_attn_r` with 8-bit context memory. (4) The 4-bit expert products as a switch. (5) Past `qsa_budget`. After each: `warm.sh` at 500, 1,000 and 2,000, then `lens.sh`, never two at once: two models don't fit on the card. Quick builds `C:\dev\referee\gemma4-data\quick.sh`, then the full build `C:\dev\referee\prompt-data\full.bat`. Basalt's code (MIT) to learn from: `C:\dev\referee\basalt-read`.
 
 Last session transcript: `.claude/transcripts/2026-12-23_15-18_daa5daac.txt` (archive, do not read in full; search it only when STATUS.md lacks something)

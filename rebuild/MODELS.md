@@ -17,7 +17,7 @@ The spill columns are ticked for NVIDIA results.
 |---|---|---|---|---|---|---|---|---|---|
 | Qwen4-35B-A3B (`qwen4exp`) | [x] | [x] | [x] a | [x] b | [x] a | [ ] | [x] i | [x] i | loading, memory, prompts of more than 256 new tokens (but not the RAM pool's), making a picture's words, and the cases in c |
 | Qwen3.8 Flash-Next (`qwen4exp`) | [x] d | [x] d | [x] a | [x] l | [x] a | [ ] | [x] l | [ ] l | the same |
-| NemoChonk (`nemochonk`) | [x] | [x] | [x] a | [x] e | [x] a | [ ] | [x] j | [x] j | loading, memory, prompts (but not the RAM pool's), and c |
+| NemoChonk (`nemochonk`) | [x] | [x] | [x] a | [x] e | [x] a | [ ] | [x] j | [x] j | loading, memory, prompts (but not the RAM pool's; ours is off by default, e), and c |
 | Qwen3.5 / 3.6 / 3.8 dense (`qwen35`) | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [x] o | [x] o | the whole model on a card too small for its attention and context memory; loading, memory, prompts of more than 256 new tokens, making a picture's words, and c |
 | Qwen3.5 / 3.6 MoE (`qwen35moe`) | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [x] o | [x] o | loading, memory, prompts of more than 256 new tokens (but not the RAM pool's), making a picture's words, and c |
 | Qwen3-Next, Qwen3-Coder-Next (`qwen3next`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything |
@@ -71,6 +71,7 @@ the cards, the CPU's share of a model whose whole layers sit in RAM. A reader an
   once, two cards, and anything `engine_make` in `src/model_engine.cpp` refuses.
 - **d** The same code as Qwen4, with Q2_0 experts for its UD-IQ3_XXS.
 - **e** UD-Q8_K_XL on the RTX 5090: `rebuild/results/5090-2026-12-22-nemochonk`; long prompts with its MTP block no longer crash, `5090-2026-12-23-lend-crash`.
+  Its own prompt reader, experts in VRAM and RAM (accuracy, speed, chat API; f16 and q8_0): off by default, `5090-2026-12-23-nemochonk-prefill`. With the RAM pool or the SSD: not yet.
 - **f** The step that writes a reply. Matches a reference on small made-up models in an emulator (each folder's README.md under
   `engine/families/`). No long prompts, no experts in RAM, no 8-bit context memory, 16-bit only.
 - **g** Its kernels passed other compilers on Dec 20 (clang with CUDA 12.8's assembler, and a stand-in for AMD's headers). Never

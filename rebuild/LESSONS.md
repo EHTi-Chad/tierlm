@@ -70,3 +70,7 @@ was slower.
 - One prompt length can't judge a reader's speed: ours beat ggml's at 2,000 tokens and lost at 500 and 1,000.
 - One position can't judge a reader's accuracy: 24 lengths in one load (`TIERLM_PROMPT_LENS`, `rebuild/referee/prefill/lens.sh`).
 - A script started from Claude's shell needs its full path: `NoDefaultCurrentDirectoryInExePath` is set. A build that "took 0 seconds" didn't run.
+- Memory kept "for our reader" can still be ggml's: `TIERLM_RESERVE_LOG=1` names each step that asks for it (4.5 GB of 7.2 was a second fallback step).
+- Look a note up by its whole key: a key that is the start of a longer one read "+pf" as 0, and every load ran twice.
+- Give the test tool a note file (`TIERLM_VRAM_NOTE`) and time every length in one load: a run went from two loads of 49 s to one.
+- `git commit --author` alone fails here: the committer needs `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL`. Check `git log` after a commit.
