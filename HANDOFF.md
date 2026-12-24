@@ -75,7 +75,7 @@ What still goes to ggml for these two is in `rebuild/MODELS.md`. In order: Qwen4
 experts too (it was built for NemoChonk), Flash-Next, then prompts, images, and loading and memory through our own core.
 
 **ALL SETTINGS in the panel work on the new engine** (Chad, Dec 22), for every model family, on both builds. None may send a model to the
-old engine. The panel's settings are what `loadBody` and `samplingBody` in `web/index.html` send. Go through them one by one: each needs a
+old engine. The Engine choice itself is gone (Dec 24). The panel's settings are what `loadBody` and `samplingBody` in `web/index.html` send. Go through them one by one: each needs a
 reply on the new engine (the speed line says `engine new`) and right text.
 - Known to fall back, read from `engine_make` in `src/model_engine.cpp`: more than one card; more than one
   connection (seen on Dec 22); CPU only (an older plan left it out; "all settings" puts it back); anything that puts the context memory or the attention off the

@@ -13,11 +13,9 @@ echo  tierlm AMD TEST
 echo.
 echo    1  The new engine (start with this one)
 echo    2  The new engine without the card's matrix units: only if 1 wrote nonsense or stopped
-echo    3  The old engine, to compare: only if 2 went wrong too
 echo.
-choice /c 123 /n /t 30 /d 1 /m " Press 1, 2 or 3 (1 starts by itself in 30 seconds): "
+choice /c 12 /n /t 30 /d 1 /m " Press 1 or 2 (1 starts by itself in 30 seconds): "
 set "PICK=%errorlevel%"
-set "TIERLM_ENGINE=2"
 set "TIERLM_DRAFT_COST=1"
 set "TIERLM_Q4X_MEM_LOG=1"
 rem (the switches start-tierlm-preview.bat sets for NVIDIA, HC_READ, EXP2, ROUTER2 and DENSE2, stay off here: three of
@@ -25,8 +23,6 @@ rem  them need NVIDIA hardware, and the router one has never run on an AMD card)
 set "LOG=logs\amd-test-1-new-engine.txt"
 if "%PICK%"=="2" set "TIERLM_Q4X_TC=0"
 if "%PICK%"=="2" set "LOG=logs\amd-test-2-plain-maths.txt"
-if "%PICK%"=="3" set "TIERLM_ENGINE=0"
-if "%PICK%"=="3" set "LOG=logs\amd-test-3-old-engine.txt"
 if not exist logs mkdir logs
 echo.
 echo  Your browser opens http://127.0.0.1:%PORT% in a few seconds. Keep this window open during the test.

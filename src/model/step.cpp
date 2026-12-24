@@ -129,7 +129,7 @@ void Model::accept(int n_keep) {
             const std::string why = tlm_err_(tlm_);
             engine_free();
             tlm_on_ = false;
-            throw std::runtime_error("the token engine's accept failed (" + why + "); it is off from now on");
+            throw std::runtime_error("the new engine's accept failed (" + why + "); it is off from now on");
         }
         if (d > 0) { n_past_ -= d; free_cells_from(0, n_past_); }
         return;

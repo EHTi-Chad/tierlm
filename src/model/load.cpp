@@ -377,7 +377,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
                             // gives its VRAM back to experts at once; CUDA notes with no drafter keep their key)
                             (opt.mtp && opt.dflash ? " +dflash" : "") +
                             // (the new engine's memory comes on top of the graph's: its own note)
-                            ([&]{ const char* te = std::getenv("TIERLM_ENGINE"); return te ? !std::strcmp(te, "2") : opt.engine_v2 == 1; }() ? " +v2" : "") +
+                            (new_engine_on() ? " +v2" : "") +
                             // (its own prompt reader needs far less than ggml's graph: its own note)
                             (prompt_switch(is_nc) ? " +pf" : "") + " ";
     // "min <key>": the least a long prompt was seen to need on this card (see check_room): never kept below
@@ -2103,10 +2103,7 @@ void Model::LoadState::sec_placement() {
     {
         const char* le = std::getenv("TIERLM_LEND_VRAM");
         const bool want = le ? std::strcmp(le, "0") != 0 : opt.lend_vram;
-        const char* te = std::getenv("TIERLM_ENGINE");          // (engine, see LoadOptions::engine)
-        m->tlm_v2_ = te ? std::strcmp(te, "2") == 0 : opt.engine_v2 == 1;   // (the new engine, see LoadOptions::engine_v2)
-        m->tlm_on_ = te ? std::strcmp(te, "0") != 0 : (opt.engine || m->tlm_v2_);
-        m->tlm_v2_drafter_ = opt.engine_v2_drafter;
+        m->tlm_v2_ = m->tlm_on_ = new_engine_on();              // (the new engine, whenever this build has it)
         // (the new engine reads any expert from the file into a RAM pool: with too little RAM for a split model, its RAM then
         // holds the experts of every layer used last, not all of some layers'; TIERLM_COLD_ALL=0: off, for Qwen4's
         // family alone TIERLM_Q4X_POOL=0. Qwen4's only where its engine can run: ggml's graph would read past the pool)
@@ -2309,8 +2306,13 @@ void Model::LoadState::sec_alloc() {
     // repacked (all of it on the CPU), 2,149 pinned in the file's layout; replies 41 tok/s against 39-40.
     std::vector<ggml_tensor*> on_repack;
     ggml_backend_buffer_type_t repack_buft = nullptr;
-    // (the new engine's CPU worker reads experts in RAM in the file's layout, never a repacked one)
-    const bool v2_plain = m->tlm_on_ && m->tlm_v2_ && (m->hp_.arch == "qwen4exp" || m->hp_.nemochonk || m->hp_.qwen35() || m->hp_.gptoss() || m->hp_.gemma4);
+    // (the new engine's CPU worker reads experts in RAM in the file's layout, never a repacked one; a model all on the CPU is ggml's still)
+#if defined(TIERLM_Q4X_EMU)
+    const bool emu_build = true;
+#else
+    const bool emu_build = false;
+#endif
+    const bool v2_plain = m->tlm_on_ && m->tlm_v2_ && (!m->gpus_.empty() || emu_build) && (m->hp_.arch == "qwen4exp" || m->hp_.nemochonk || m->hp_.qwen35() || m->hp_.gptoss() || m->hp_.gemma4);
     if (opt.repack && !std::getenv("TIERLM_NO_REPACK") && !pin_buft && !m->lend_plain_ && !v2_plain) {
         ggml_backend_dev_t cdev = ggml_backend_get_device(m->cpu_);
         auto get_extra = (ggml_backend_dev_get_extra_bufts_t)ggml_backend_reg_get_proc_address(

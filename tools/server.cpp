@@ -722,9 +722,8 @@ struct Engine {
     std::unique_ptr<Speculator> spec;   // speculative decoding with the model's MTP draft block, when turned on
     int draft_max = 0;                  // most tokens the draft block guesses per check (0: 2 for MoE models, 3 for dense)
     float draft_p_min = 0.0f;           // stop guessing once the draft block is less sure than this (0: always guess draft_max)
-    // (0.9.14) The page's "Engine" settings for this load (see load_options): the new ggml-free engine, its guesser on
-    // it, and guesses checked on the card. All off/legacy unless asked for.
-    bool v2 = false, v2_drafter = true, dev_accept = false;
+    // Has this build the new ggml-free engine (it then writes the replies wherever it can), and are guesses checked on the card?
+    bool v2 = false, dev_accept = false;
     // Prompt lookup (guesses copied from earlier in the conversation): most tokens guessed per check; -1 chooses
     // for the model and how it's placed, 0 turns it off. `look` does it alone when the draft block is off.
     int lookup = -1;
@@ -2359,18 +2358,11 @@ int main(int argc, char** argv) {
         o.mailbox = body.value("mailbox", true);         // (0.9.13) the MoE mailbox (see LoadOptions::mailbox)
         o.lend_vram = body.value("lend_vram", true);     // (0.9.13) VRAM lent to experts (see LoadOptions::lend_vram)
         o.bf16_q8 = body.value("bf16_q8", true);         // (engine) BF16 product weights read as Q8_0 (see LoadOptions::bf16_q8)
-        o.engine = body.value("engine", true);           // (engine) replies by tierlm's token engine (see LoadOptions::engine)
-        // (0.9.14) The page's "Engine" setting, for builds with the new ggml-free engine (engine_families()): "engine_v2"
-        // true runs it for this model (TIERLM_ENGINE=2 for this load); false or missing: the legacy engines. With it,
-        // "engine_v2_drafter" (default true) runs the guesser on it too and "engine_v2_accept" (default false) checks
-        // greedy guesses on the card. TIERLM_ENGINE, TIERLM_Q4X_MTP / _DFLASH and TIERLM_Q4X_ACCEPT win over them.
-        eng.v2 = body.value("engine_v2", false) && !engine_families().empty();
-        eng.v2_drafter = body.value("engine_v2_drafter", true);
+        // The new ggml-free engine writes the replies in every build that has it: no setting. ("engine", "engine_v2" and
+        // "engine_v2_drafter" of older pages, scripts and saved settings are ignored.) "engine_v2_accept" (default false):
+        // see TIERLM_Q4X_CARD_SAMPLING.
+        eng.v2 = !engine_families().empty();
         eng.dev_accept = eng.v2 && body.value("engine_v2_accept", false);
-#if defined(TIERLM_ENGINE_SETTING)
-        o.engine_v2 = eng.v2 ? 1 : 0;
-        o.engine_v2_drafter = eng.v2_drafter;
-#endif
         // the page's "Split context memory" setting (every model), then what Find the fastest settings measured for this one
         {
             const std::string cs = body.value("context_split", std::string());
@@ -2614,7 +2606,7 @@ int main(int argc, char** argv) {
         // (0.9.14) The engine settings and which engine writes replies, in builds with the new engine (others: unchanged)
         if (!engine_families().empty()) {
             j["new_engine_families"] = engine_families();
-            j["engine_v2"] = eng.v2; j["engine_v2_drafter"] = eng.v2_drafter; j["engine_v2_accept"] = eng.dev_accept;
+            j["engine_v2"] = eng.v2; j["engine_v2_accept"] = eng.dev_accept;
 #if defined(TIERLM_ENGINE_SETTING)
             j["engine_running"] = eng.model->engine_running();
 #endif

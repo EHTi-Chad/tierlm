@@ -105,8 +105,7 @@ public:
     enum class MtpOut { Logits, Pick, Nothing };
     struct MtpPick { int32_t tok = -1; float p = 0.0f; };
     bool has_mtp() const { return mtp_ != nullptr; }
-    // Which engine writes replies' words: "new" (the ggml-free engine, LoadOptions::engine_v2), "token" (tierlm's
-    // token engine), "graph" (ggml's graph), or "" while undecided (the first reply decides).
+    // Which engine writes replies' words: "new" (the ggml-free engine), "graph" (ggml's graph), or "" while undecided (the first reply decides).
     const char* engine_running() const;
     // ---- a DFlash 2 drafter (see dflash.h), loaded with LoadOptions::dflash ----
     // Every GPU in use runs CUDA, or there is none (speculate.cpp: guessing that loses is remembered longer elsewhere)

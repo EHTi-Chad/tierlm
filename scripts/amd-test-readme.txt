@@ -18,7 +18,6 @@ THE TEST (first A, then the same with B)
      a) Write a complete Python command line todo app with argparse, a JSON file store, due dates and unit tests.
      b) Write me a 1000 word essay about whales.
 5. If the text was nonsense or tierlm stopped: close the window, start again, press 2, and repeat step 4.
-   If that went wrong too, once more with 3.
 
 PLEASE SEND BACK
 1. Do the replies read correctly? Yes or no for each. If not, copy a few lines of the text.

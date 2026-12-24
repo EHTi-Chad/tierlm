@@ -1,4 +1,4 @@
-// tierlm's token engine for replies' words (see LoadOptions::engine and third_party/ggml/src/ggml-cuda/tlm-engine.cu).
+// The new ggml-free engine behind Model: replies' words, checks of guesses and prompts (engine/families).
 //
 // The engine runs a whole one-token step of the models it knows (Qwen4-35B-A3B's family first) written for that model,
 // on one NVIDIA or AMD card, from the weights and caches tierlm already loaded: nothing is copied, the KV cache, the
@@ -80,7 +80,7 @@ ggml_tlm_exp exps(const ggml_tensor* t) {
 const float* f32p(const ggml_tensor* t) { return t && t->type == GGML_TYPE_F32 ? (const float*)t->data : nullptr; }
 
 #if defined(TIERLM_Q4X_ENGINE)
-// ---- TIERLM_ENGINE=2: the ggml-free qwen4exp step behind the token engine's entry points ----
+// ---- TIERLM_ENGINE=2: the ggml-free qwen4exp step behind the new engine's entry points ----
 bool env_off(const char* k) { const char* e = std::getenv(k); return e && e[0] == '0'; }
 tlm::q4x::Mat q4m(const ggml_tlm_mat& a) {
     tlm::q4x::Mat w; w.data = a.data; w.type = a.type; w.ne0 = a.ne0; w.ne1 = a.ne1; w.nb1 = a.nb1; return w;
@@ -377,8 +377,13 @@ std::vector<std::string> new_engine_families() {
 #endif
 }
 
+bool new_engine_on() {
+    const char* e = std::getenv("TIERLM_ENGINE");
+    return !(e && !std::strcmp(e, "0")) && !new_engine_families().empty();
+}
+
 const char* Model::engine_running() const {
-    if (tlm_) return tlm_v2_ ? "new" : "token";
+    if (tlm_) return "new";
     return tlm_tried_ || !tlm_on_ ? "graph" : "";
 }
 
@@ -726,17 +731,13 @@ bool Model::engine_make() {
     if (tlm_) return true;
     if (tlm_tried_) return false;
     tlm_tried_ = true;
-#if !defined(TIERLM_Q4X_ENGINE)
-    if (tlm_v2_)                                 // (said, not silent: a referee run read it)
-        std::fprintf(stderr, "engine: TIERLM_ENGINE=2, but this build has no qwen4exp step (configure with -DTIERLM_CUDA=ON -DTIERLM_Q4X_ENGINE=ON): "
-                             "tierlm's token engine (or ggml's graph) runs instead\n");
-#endif
     const Hparams& hp = hp_;
     auto no = [&](const std::string& why) {
         tlm_why_ = why;
         std::fprintf(stderr, "engine: not used for this model (%s): replies run ggml's graph\n", why.c_str());
         return false;
     };
+    if (!tlm_v2_) return no("this build has no new engine, or TIERLM_ENGINE=0");
 #if defined(TIERLM_Q4X_ENGINE)
     const bool nc = tlm_v2_ && hp.nemochonk;       // (NemoChonk: the new engine only, engine/families/nemochonk)
     const bool q35 = tlm_v2_ && hp.qwen35() && !env_off("TIERLM_Q35");   // (Qwen3.5 / 3.6 / 3.8; TIERLM_Q35=0: ggml's graph)
@@ -754,7 +755,7 @@ bool Model::engine_make() {
     const bool emu = false;
 #endif
     if (!emu) {
-    if (gpus_.size() != 1) return no("more than one GPU");
+    if (gpus_.size() != 1) return no(gpus_.empty() ? "no graphics card in use" : "more than one GPU");
     const char* bn = ggml_backend_name(gpus_[0]);
     if (!cuda_like(bn)) return no(std::string("not a CUDA or ROCm card (") + bn + ")");
     }
@@ -781,16 +782,9 @@ bool Model::engine_make() {
     const bool v2 = tlm_v2_;
     if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; tlm_window_ = q4x_window; tlm_accept_ = q4x_accept; tlm_mtp_ = q4x_mtp_step; tlm_check_ = q4x_check; tlm_mtpd_ = q4x_mtp_dist; tlm_mtpk_ = q4x_mtp_chain; tlm_short_add_ = q4x_short_add; tlm_short_stats_ = q4x_short_stats;
               tlm_dfl_ctx_ = q4x_dfl_ctx; tlm_dfl_forget_ = q4x_dfl_forget; tlm_dfl_guess_ = q4x_dfl_guess; tlm_dfl_last_ = q4x_dfl_last; tlm_dfl_take_ = q4x_dfl_take;
-              if (prompt_switch(hp.nemochonk)) { tlm_prefill_ = q4x_prefill; tlm_prefill_max_ = q4x_prefill_max; tlm_prefill_ok_ = q4x_prefill_ok; } } else
+              if (prompt_switch(hp.nemochonk)) { tlm_prefill_ = q4x_prefill; tlm_prefill_max_ = q4x_prefill_max; tlm_prefill_ok_ = q4x_prefill_ok; } }
 #endif
-    {
-    ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(gpus_[0]));
-    tlm_create_ = (void* (*)(int, const void*, char*, size_t))ggml_backend_reg_get_proc_address(reg, "ggml_tlm_create");
-    tlm_step_ = (int (*)(void*, const float*, const float*, int, float*, float*))ggml_backend_reg_get_proc_address(reg, "ggml_tlm_step");
-    tlm_err_ = (const char* (*)(void*))ggml_backend_reg_get_proc_address(reg, "ggml_tlm_error");
-    tlm_free_ = (void (*)(void*))ggml_backend_reg_get_proc_address(reg, "ggml_tlm_free");
-    }
-    if (!tlm_create_ || !tlm_step_ || !tlm_err_ || !tlm_free_) return no("this build's GPU engine has no token engine");
+    if (!tlm_create_ || !tlm_step_ || !tlm_err_ || !tlm_free_) return no("this build has no new engine");
 
     ggml_tlm_model m{};
     m.n_layer = hp.n_layer; m.n_embd = hp.n_embd; m.hc = q35 ? 1 : hp.hc; m.rms_eps = hp.rms_eps;
@@ -1048,7 +1042,7 @@ bool Model::engine_make() {
         q4x_mtp = tlm::q4x::MtpBlock{};
         const char* qm = std::getenv("TIERLM_Q4X_MTP");
         const Layer* y = mtp_.get();
-        if (nc && y && (qm ? qm[0] != '0' : tlm_v2_drafter_)) {  // NemoChonk's: one stream, the same attention and latent experts
+        if (nc && y && (!qm || qm[0] != '0')) {  // NemoChonk's: one stream, the same attention and latent experts
             std::string why;
             auto need = [&](const ggml_tensor* t, const char* what) { if (why.empty() && (!t || !on_card(t))) why = std::string(what) + (t ? " isn't on the card" : " is missing"); return t; };
             auto M = [&](const ggml_tensor* t, const char* what) { return q4t(need(t, what)); };
@@ -1084,7 +1078,7 @@ bool Model::engine_make() {
                 std::fprintf(stderr, "engine: the MTP block stays on ggml's graph (%s)\n", why.c_str());
             }
         }
-        if (!nc && !q35 && y && (qm ? qm[0] != '0' : tlm_v2_drafter_) && y->k_cache && y->v_cache && (int)y->k_cache->type == (int)kv_t_ && !y->head && !y->head_norm &&
+        if (!nc && !q35 && y && (!qm || qm[0] != '0') && y->k_cache && y->v_cache && (int)y->k_cache->type == (int)kv_t_ && !y->head && !y->head_norm &&
             !y->mtp_embd && y->hc_head_norm && y->eh_proj && !y->idx_q && y->router && y->down_x && y->down_s && !y->gate_xh && !y->up_xh &&
             !y->down_xh && !y->gate_up_xh && !y->router_b && !y->exp_probs_b) {
             tlm::q4x::Layer& L = q4x_mtp.layer;
@@ -1127,7 +1121,7 @@ bool Model::engine_make() {
                 }
             ctx = std::min(ctx, (int)y->k_cache->ne[2]);
         }
-        if (q35 && y && (qm ? qm[0] != '0' : tlm_v2_drafter_)) {   // Qwen3.5's block: the model's kind of layer, then its own norm
+        if (q35 && y && (!qm || qm[0] != '0')) {   // Qwen3.5's block: the model's kind of layer, then its own norm
             std::string why;
             auto need1 = [&](const ggml_tensor* t, const char* what) { if (why.empty() && (!t || (!emu && !on_card(t)))) why = std::string(what) + (t ? " isn't on the card" : " is missing"); return t; };
             auto M = [&](const ggml_tensor* t, const char* what) { return q4t(need1(t, what)); };
@@ -1176,7 +1170,7 @@ bool Model::engine_make() {
             q4x_tok = q4t(tok_embd_);
         q4x_dfl = tlm::q4x::Drafter{};
         const char* qd = std::getenv("TIERLM_Q4X_DFLASH");
-        if (dfl_ && (qd ? qd[0] != '0' : tlm_v2_drafter_)) {
+        if (dfl_ && (!qd || qd[0] != '0')) {
             dflash_runtime();
             const Dflash& D = *dfl_;
             const DflashConfig& cf = D.cf;
@@ -1235,11 +1229,9 @@ bool Model::engine_make() {
     tlm_embd_.assign((size_t)hp.n_embd, 0.0f);
     tlm_ple_.assign((size_t)std::max(1, m.ple_heads * m.ple_dim), 0.0f);
 #if defined(TIERLM_Q4X_ENGINE)
-    if (v2) std::fprintf(stderr, "engine: replies run the ggml-free %s step (TIERLM_ENGINE=2; %d layers on %s%s)\n", nc ? "nemochonk" : q35 || gpo || g4 ? hp.arch.c_str() : "qwen4exp", hp.n_layer, dn,
+    if (v2) std::fprintf(stderr, "engine: replies run the ggml-free %s step (%d layers on %s%s)\n", nc ? "nemochonk" : q35 || gpo || g4 ? hp.arch.c_str() : "qwen4exp", hp.n_layer, dn,
                          (nc || q35) && q4x_mtp.on ? "; its MTP block too" : q4x_dfl.on ? "; the DFlash drafter too" : dfl_ ? "; the DFlash drafter on its ggml graphs, fed the engine's taps" : "");
-    else
 #endif
-    std::fprintf(stderr, "engine: replies run tierlm's token engine (%d layers on %s)\n", hp.n_layer, dn);
     return true;
 }
 
@@ -1443,7 +1435,7 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
         const std::string why = tlm_err_(tlm_);
         engine_free();
         tlm_on_ = false;                                          // (its caches may be half written: the conversation can't go on)
-        throw std::runtime_error("the token engine failed (" + why + "); it is off from now on");
+        throw std::runtime_error("the new engine failed (" + why + "); it is off from now on");
     }
     const auto t2 = clk::now();
     // QSA: this word's raw indexer keys, kept on the host as ggml's steps keep them (see the end of step)
@@ -1608,7 +1600,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
                 const std::string why = tlm_err_(tlm_);
                 engine_free();
                 tlm_on_ = false;
-                throw std::runtime_error("the token engine's prompt read failed (" + why + "); it is off from now on");
+                throw std::runtime_error("the new engine's prompt read failed (" + why + "); it is off from now on");
             }
 #if defined(TIERLM_Q4X_ENGINE)
             if (const int32_t* p = q4x_box && q4x_box == tlm_ && q4x_box->e ? q4x_box->e->prefill_picks() : nullptr) {   // [layer][token][pick] -> [token][layer][pick]
@@ -1632,7 +1624,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
             const std::string why = tlm_err_(tlm_);
             engine_free();
             tlm_on_ = false;
-            throw std::runtime_error("the token engine's check failed (" + why + "); it is off from now on");
+            throw std::runtime_error("the new engine's check failed (" + why + "); it is off from now on");
         }
         prod.resize((size_t)no_);
         tlm_chk_prod_ = prod; tlm_chk_keep_ = nk; tlm_chk_done_ = true;
@@ -1642,7 +1634,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         const std::string why = tlm_err_(tlm_);
         engine_free();
         tlm_on_ = false;
-        throw std::runtime_error("the token engine failed (" + why + "); it is off from now on");
+        throw std::runtime_error("the new engine failed (" + why + "); it is off from now on");
     }
     else {
         tlm_pending_n_ = undo ? n : 0;
@@ -1715,7 +1707,7 @@ bool Model::engine_mtp(const int32_t* ids, const float* h, int n, int pos0, std:
         const std::string why = tlm_err_(tlm_);
         engine_free();
         tlm_on_ = false;
-        throw std::runtime_error("the token engine's MTP step failed (" + why + "); it is off from now on");
+        throw std::runtime_error("the new engine's MTP step failed (" + why + "); it is off from now on");
     }
     if (h_out) *h_out = std::move(ho);
     if (want == (int)MtpOut::Pick && pick) { ((MtpPick*)pick)->tok = tok; ((MtpPick*)pick)->p = p; }
@@ -1766,7 +1758,7 @@ bool Model::engine_mtp_dist(int32_t id, const float* h, int pos0, const CardChec
         const std::string why = tlm_err_(tlm_);
         engine_free();
         tlm_on_ = false;
-        throw std::runtime_error("the token engine's MTP step failed (" + why + "); it is off from now on");
+        throw std::runtime_error("the new engine's MTP step failed (" + why + "); it is off from now on");
     }
     return true;
 #else
@@ -1797,7 +1789,7 @@ bool Model::engine_mtp_chain(int32_t x, const float* h, int pos0, int k, std::ve
         const std::string why = tlm_err_(tlm_);
         engine_free();
         tlm_on_ = false;
-        throw std::runtime_error("the token engine's chained guesses failed (" + why + "); it is off from now on");
+        throw std::runtime_error("the new engine's chained guesses failed (" + why + "); it is off from now on");
     }
     if (std::getenv("TIERLM_Q4X_GUESS_LOG")) {                    // (tests: the chained guesses, to compare runs)
         std::fprintf(stderr, "guesses at %d:", pos0);
@@ -1844,7 +1836,7 @@ void Model::engine_ramx_sync() {
         }
         r.ram_scales();
         if (q4x_box->e->set_slot_of(r.layer, r.slot_of.data()) != 0)
-            throw std::runtime_error("the token engine couldn't follow the experts' moves (" + q4x_box->e->error() + ")");
+            throw std::runtime_error("the new engine couldn't follow the experts' moves (" + q4x_box->e->error() + ")");
     }
 #endif
 }
@@ -1858,7 +1850,7 @@ bool Model::engine_dflash_context(const float* taps, int n_tok, int pos0) {
         const std::string why = tlm_err_(tlm_);
         engine_free();
         tlm_on_ = false;
-        throw std::runtime_error("the token engine's drafter context failed (" + why + "); it is off from now on");
+        throw std::runtime_error("the new engine's drafter context failed (" + why + "); it is off from now on");
     }
     return true;
 }
@@ -1877,7 +1869,7 @@ bool Model::engine_dflash_take(int n, int pos0) {
         const std::string why = tlm_err_(tlm_);
         engine_free();
         tlm_on_ = false;
-        throw std::runtime_error("the token engine's drafter context failed (" + why + "); it is off from now on");
+        throw std::runtime_error("the new engine's drafter context failed (" + why + "); it is off from now on");
     }
     ++tlm_dfl_card_;
     return true;
@@ -1925,7 +1917,7 @@ bool Model::engine_dflash_guess(int32_t anchor, int pos, bool sample, std::mt199
         const std::string why = tlm_err_(tlm_);
         engine_free();
         tlm_on_ = false;
-        throw std::runtime_error("the token engine's drafter failed (" + why + "); it is off from now on");
+        throw std::runtime_error("the new engine's drafter failed (" + why + "); it is off from now on");
     }
     if (sample)
         for (int e = 0; e < S; ++e) {

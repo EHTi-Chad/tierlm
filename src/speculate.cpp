@@ -99,7 +99,7 @@ std::vector<float> Speculator::prompt(const std::vector<int32_t>& toks, int n_th
         const int k = std::min(m_.batch_at(off), end - off);       // (fewer at a time far into a long context)
         std::vector<int32_t> part;
         const bool need_taps = dfl && off + k > end - dwin;
-        // (the hidden states only for a draft block that reads them: without one the step can be the token engine's)
+        // (the hidden states only for a draft block that reads them: without one the step can be the new engine's)
         Model::EvalOut r = m_.eval_ex(toks.data() + off, k, n_threads, 1, (!dfl && m_.has_mtp()) || need_taps, 1, routing ? &part : nullptr);
         if (need_taps && r.taps.size() == (size_t)k * TW) {
             const int from = std::max(off, end - dwin);

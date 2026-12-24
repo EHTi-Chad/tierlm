@@ -23,7 +23,7 @@
     int n_threads_last_ = 0;                                       // (for the profile)
     void profile_step(int n_tok, double prep_ms, double compute_ms, double out_ms, double build_ms = 0, double alloc_ms = 0);
     bool hc_pre_ = false;                        // the stream mixers' norm weights hold their 1/HC (see load; hc_read)
-    // (engine, see LoadOptions::engine and model_engine.cpp) the token engine for replies' one-token steps
+    // (engine, see model_engine.cpp) the new engine's handle, for replies' one-token steps
     void* tlm_ = nullptr;
     bool tlm_on_ = true, tlm_tried_ = false, tlm_bk_ok_ = false;   // (bk: the QSA block keys in the GPU's cache are the engine's)
     std::string tlm_why_;                        // why it isn't used (said once)
@@ -42,8 +42,7 @@
         const char* e = n && *n ? n : std::getenv("TIERLM_Q4X_PREFILL");
         return e && e[0] == '1';
     }
-    bool tlm_v2_ = false;                        // the new ggml-free engine (LoadOptions::engine_v2, TIERLM_ENGINE=2)
-    bool tlm_v2_drafter_ = true;                 // ...with the guesser on it (LoadOptions::engine_v2_drafter)
+    bool tlm_v2_ = false;                        // the new ggml-free engine: in this build and on (new_engine_on)
     void* (*tlm_create_)(int, const void*, char*, size_t) = nullptr;
     int (*tlm_step_)(void*, const float*, const float*, int, float*, float*) = nullptr;
     const char* (*tlm_err_)(void*) = nullptr;

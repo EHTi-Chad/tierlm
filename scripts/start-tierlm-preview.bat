@@ -6,7 +6,6 @@ cd /d "%~dp0"
 rem The port: change 8041 here, or give it when starting:  start-tierlm-preview.bat 1234
 set "PORT=8041"
 if not "%~1"=="" set "PORT=%~1"
-set "TIERLM_ENGINE=2"
 set "TIERLM_Q4X_HC_READ=1"
 set "TIERLM_Q4X_EXP2=1"
 set "TIERLM_Q4X_ROUTER2=1"

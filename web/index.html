@@ -969,21 +969,6 @@ window.FIT = (() => {
             <div class="help">Goes with letting the VRAM experts follow the conversation, on an NVIDIA card. Reading a long prompt needs a lot of working memory that sits empty while replies are written: on a 16 GB card, more than the experts in VRAM had. While a reply is written that memory holds copies of the busiest experts in RAM, which go again (at no cost: RAM keeps them) when the next long prompt comes. The first few seconds of a reply after a long prompt run at the old speed while the copies go over. Turn it off to keep that memory empty, as before.</div>
           </div>
           <div>
-            <label class="chk"><input type="checkbox" id="tlmengine" checked> tierlm's own engine for replies</label>
-            <div class="help">Writes each word of a reply with tierlm's own token engine, made for the model, instead of the general one it shares with other programs: a few dozen GPU steps a layer instead of hundreds. For the models it knows (Qwen4-35B-A3B first) when the whole model is on one NVIDIA or AMD card; other models and settings use the general engine as before. Turn it off to use the general engine for everything.</div>
-          </div>
-          <div id="enginerow" hidden>
-            <label for="enginesel">Engine</label>
-            <select id="enginesel" title="Legacy: the engines tierlm has always used. New engine: tierlm's own engine, written without ggml, for this model's family. Answers are the same; pick Legacy again if anything goes wrong."><option value="legacy">Legacy</option><option value="v2">New engine (ggml-free)</option></select>
-            <div class="help" id="enginehelp">Which engine writes the replies.</div>
-            <div id="v2opts" hidden>
-              <label class="chk" title="Speculative decoding's draft model (DFlash 2 or the MTP layer) runs on the new engine too. Off: it runs on the legacy engine while the new engine checks its guesses."><input type="checkbox" id="v2drafter" checked> Run the draft model on the new engine</label>
-              <div class="help">For speculative decoding: the small model that guesses the next words runs on the new engine too, with no hand-over between engines. Turn it off to run the draft model the legacy way.</div>
-              <label class="chk" title="On-device verification: the graphics card checks the guesses and keeps the ones the model agrees with, so only the kept words come back to the CPU. Used when replies pick the most likely word (temperature 0)."><input type="checkbox" id="v2accept"> Check guesses on the graphics card (on-device verification)</label>
-              <div class="help">For speculative decoding with temperature 0: the card decides which guesses to keep instead of sending every word's scores back to the CPU first. Off: the CPU decides, as before.</div>
-            </div>
-          </div>
-          <div>
             <label class="chk"><input type="checkbox" id="bf16q8" checked> Read 16-bit weights as 8-bit</label>
             <div class="help">For models whose attention, shared expert and output weights are stored in 16 bits (BF16), like NVIDIA's NVFP4 Qwen4: those weights are turned into 8-bit (Q8_0, as most GGUFs ship them) while the model loads. Each word reads half as many bytes for them and they take half the memory, so more of the model fits in VRAM. Answers can differ very slightly from the 16-bit weights. Models without 16-bit weights aren't affected. Turn it off to keep them in 16 bits.</div>
           </div>
@@ -3578,12 +3563,6 @@ function applySaved() {
   $("mailbox").checked = s.mailbox !== false;     // (0.9.13) on unless turned off
   $("lendvram").checked = s.lend_vram !== false;  // (0.9.13) on unless turned off
   $("bf16q8").checked = s.bf16_q8 !== false;      // (engine) on unless turned off
-  $("tlmengine").checked = s.engine !== false;    // (engine) on unless turned off
-  // (0.9.14) the new ggml-free engine: Legacy unless chosen for this model; its guessing options as saved
-  $("enginesel").value = s.engine_v2 === true ? "v2" : "legacy";
-  $("v2drafter").checked = s.engine_v2_drafter !== false;
-  $("v2accept").checked = s.engine_v2_accept === true;
-  syncEngine();
   // which layout Find the fastest settings measured faster (split context memory or whole layers), for the same
   // context length and precision only
   ctxSplitSaved = s.context_split ? { v: s.context_split, ctx: s.ctx, kv: s.kv_type } : null;
@@ -3620,32 +3599,6 @@ function applySaved() {
   setSpecHelp(s);
   setNoteLine();
 }
-// The load body's engine fields: sent only where the setting is shown (other builds and models: as before)
-function engineBody() {
-  if (!newEngineOk() || !$("tlmengine").checked) return {};
-  return { engine_v2: $("enginesel").value === "v2", engine_v2_drafter: $("v2drafter").checked, engine_v2_accept: $("v2accept").checked };
-}
-// (0.9.14) The "Engine" setting: only in builds with the new ggml-free engine (/api/models' new_engine_families), for a
-// model of a family it runs, while tierlm's own engine is on. Its guessing options only with the new engine chosen and
-// a draft model to guess with.
-function newEngineOk() {
-  const fams = (md && md.new_engine_families) || [];
-  return !!(selModel && fams.includes(selModel.arch));
-}
-function syncEngine() {
-  const ok = newEngineOk() && $("tlmengine").checked;
-  $("enginerow").hidden = !ok;
-  const v2 = ok && $("enginesel").value === "v2";
-  $("v2opts").hidden = !(v2 && selModel && (selModel.mtp || selModel.dflash));
-  if (!ok) return;
-  const gpu = (devices || []).find(d => d.type !== "cpu"), card = gpu ? gpu.description : "your graphics card";
-  $("enginehelp").textContent = (v2
-    ? `New engine: tierlm's own engine, built without ggml, writes ${selModel.name || "this model"}'s replies on ${card}: the same answers, with fewer steps a word. `
-    : `Legacy: the engines tierlm has shipped so far write the replies. Choose the new engine to try tierlm's own engine, built without ggml, for this model on ${card}. `) +
-    "It needs one NVIDIA or AMD card with the context memory on it, and one connection. Experts can be in RAM or on the SSD, and every context memory precision works. Where it can't run, tierlm uses Legacy by itself: Copy specs, beside the chat, says engine new when it's on. Back to Legacy at any time if replies look wrong or slower.";
-}
-$("tlmengine").addEventListener("change", syncEngine);
-$("enginesel").addEventListener("change", syncEngine);
 // (0.9.12) The guess count greys out while guessing is off: a tester set 4 and saw no guesses, guessing having been
 // switched off by Find the fastest settings
 function syncSpecN() { $("specn").disabled = $("specon").disabled || !$("specon").checked; $("specsrc").disabled = $("specn").disabled; }
@@ -4371,7 +4324,7 @@ function loadBody(p) {
                  flash_attn: $("fa").checked, kv_type: $("kvsel").value, batch: +$("batchsel").value,
                  cpu_cores: fastCores ? $("fastsel").value : "all", speculative: $("specon").checked && !$("specon").disabled, draft_max: +$("specn").value, dflash: !!(selModel.dflash && $("specsrc").value === "dflash"), lookup: +$("llook").value,
                  experts_used: selModel.experts && exp !== selModel.experts_used ? exp : 0, seed: +$("seed").value,
-                 force_cpu: $("forcecpu").checked, vram_limit_mb: Math.round(+$("vramlim").value * 1e9 / 1048576), ram_keep_mb: Math.round(+$("ramkeep").value * 1e9 / 1048576), split_mode: $("splitsel").value, settings_v: 2, multi_gpu: $("allgpus").checked, connections: +$("connsel").value || 1, min_tps: +$("mintps").value || 5, hot_experts: $("hotexp").checked || $("liveexp").checked, live_experts: $("liveexp").checked, mailbox: $("mailbox").checked, lend_vram: $("lendvram").checked, bf16_q8: $("bf16q8").checked, engine: $("tlmengine").checked, ...engineBody(), top_k: +$("topk").value, top_p: +$("topp").value, min_p: +$("minp").value, repeat_penalty: +$("rpen").value, presence_penalty: +$("ppen").value, temperature: +$("temp").value };
+                 force_cpu: $("forcecpu").checked, vram_limit_mb: Math.round(+$("vramlim").value * 1e9 / 1048576), ram_keep_mb: Math.round(+$("ramkeep").value * 1e9 / 1048576), split_mode: $("splitsel").value, settings_v: 2, multi_gpu: $("allgpus").checked, connections: +$("connsel").value || 1, min_tps: +$("mintps").value || 5, hot_experts: $("hotexp").checked || $("liveexp").checked, live_experts: $("liveexp").checked, mailbox: $("mailbox").checked, lend_vram: $("lendvram").checked, bf16_q8: $("bf16q8").checked, top_k: +$("topk").value, top_p: +$("topp").value, min_p: +$("minp").value, repeat_penalty: +$("rpen").value, presence_penalty: +$("ppen").value, temperature: +$("temp").value };
   if ($("forcecpu").checked) body.device = "cpu";
   if (ctxSplitSaved && ctxSplitSaved.ctx === body.ctx && ctxSplitSaved.kv === body.kv_type && body.split_mode !== "experts")
     body.context_split = ctxSplitSaved.v;
@@ -5798,15 +5751,13 @@ function specsData({ pc, inf }) {
   if (lastPrefill) d.prefill = `${Math.round(lastPrefill.tps).toLocaleString()} tok/s (${lastPrefill.n_new.toLocaleString()} new tokens of a ${lastPrefill.n_prompt.toLocaleString()}-token prompt)`;
   return d;
 }
-// (0.9.14) Which engine wrote the replies, so posted numbers say what produced them. Servers without the new engine
-// (or before 0.9.14) say nothing about it: the legacy engines.
+// Which engine wrote the replies, so posted numbers say what produced them: the new one, or the old one (ggml) for a model or
+// a setup the new one doesn't run yet.
 function engineOf(inf) {
   const run = inf.engine_running;
-  const legacy = run === "graph" ? "legacy (ggml graph)" : run === "token" ? "legacy (token engine)" : "legacy";
-  if (!inf.engine_v2) return inf.engine_running === undefined ? "legacy" : legacy;
-  if (run === "graph" || run === "token") return legacy + ", new engine chosen but not used for this model";
+  if (!inf.engine_v2 || run === "graph") return "old (ggml)" + (inf.engine_v2 ? ", the new engine doesn't run this model or setup yet" : "");
   const g = [];
-  if (inf.speculative && (inf.dflash || inf.mtp_loaded)) g.push((inf.dflash ? "DFlash 2" : "MTP") + (inf.engine_v2_drafter === false ? " on the legacy engine" : " on it"));
+  if (inf.speculative && (inf.dflash || inf.mtp_loaded)) g.push((inf.dflash ? "DFlash 2" : "MTP") + " on it");
   if (inf.speculative && inf.engine_v2_accept) g.push("guesses checked on the card");
   return "new (ggml-free)" + (run ? "" : ", not run yet") + (g.length ? ", " + g.join(", ") : "");
 }

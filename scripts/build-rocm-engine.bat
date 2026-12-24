@@ -1,6 +1,6 @@
 @echo off
 rem ==================================================================================================================
-rem  tierlm for AMD on Windows with the new ggml-free Qwen4 step (TIERLM_ENGINE=2 at run time): one build tree, with
+rem  tierlm for AMD on Windows with the new ggml-free Qwen4 step (always on; TIERLM_ENGINE=0 at run time: off): one build tree, with
 rem  ggml's AMD engine built in (not the separate ggml-hip.dll of the release zip) and engine\families\qwen4exp built
 rem  as HIP for RDNA1 to RDNA4 (RX 5000 to 9000, the list ALL below). For testing on an AMD
 rem  card; releases are still made by scripts\package-windows.bat VERSION rocm.
@@ -13,9 +13,8 @@ rem    AMD's HIP SDK for Windows (its installer sets HIP_PATH, e.g. C:\Program F
 rem      SDK new enough to know gfx1200/gfx1201.
 rem    ROCm 10 from AMD's Python packages (scripts\install-rocm.bat; set TIERLM_ROCM=C:\rocm-sdk), as the release uses.
 rem      TIERLM_ROCM wins when both are set.
-rem  Also needs cmake 3.24+ and ninja on PATH. Output: build-rocm-engine\tierlm-server.exe etc. Run with
-rem      set TIERLM_ENGINE=2
-rem  (unset, 0 or 1: the old engine, unchanged). Then rebuild\referee\gate.bat's candidates or tierlm-run as usual.
+rem  Also needs cmake 3.24+ and ninja on PATH. Output: build-rocm-engine\tierlm-server.exe etc.
+rem  Then rebuild\referee\gate.bat's candidates or tierlm-run as usual.
 rem ==================================================================================================================
 setlocal EnableDelayedExpansion
 cd /d "%~dp0.."
@@ -83,5 +82,5 @@ if defined TIERLM_ROCM (
   echo rocBLAS / hipBLAS come from the HIP SDK: keep "%HIP_PATH%\bin" on PATH when running.
 )
 "%BDIR%\tierlm-devices.exe"
-echo Done: %BDIR%\tierlm-server.exe. The new step: set TIERLM_ENGINE=2
+echo Done: %BDIR%\tierlm-server.exe
 exit /b 0

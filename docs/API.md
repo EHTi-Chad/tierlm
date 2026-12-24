@@ -462,9 +462,7 @@ requests from the same computer. Elsewhere it returns HTTP 501.
 | `live_experts` | `true`: as `hot_experts`, then while the model runs, experts the conversation keeps using move into VRAM in place of ones it stopped using (uses more RAM: the VRAM experts stay in RAM too). Works before anything is learned. Default `false`; `/api/autotune` measures it as a fourth split mode |
 | `split_mode` | When the model doesn't fit in VRAM: `auto` (default: `experts` for MoE models, `layers` for the rest), `layers` (whole layers in VRAM, the first ones in RAM) or `experts` (attention and context in VRAM, experts in RAM) |
 | `vram_limit_mb` | Use at most this much VRAM; 0 (default) uses what's free |
-| `engine_v2` | (builds with the new engine, since 0.9.14) `true`: replies by the new ggml-free engine, for a model whose family is in `new_engine_families` (`/api/models`). Default `false`: the legacy engines. The `TIERLM_ENGINE` environment variable wins over it. See [NEW_ENGINE.md](NEW_ENGINE.md) |
-| `engine_v2_drafter` | With `engine_v2`: the draft model (DFlash 2 or the MTP layer) runs on the new engine too. Default `true`; `false` runs it the legacy way |
-| `engine_v2_accept` | With `engine_v2` and `TIERLM_Q4X_CARD_SAMPLING=0`: greedy guesses are checked on the graphics card. Default `false`. Without that variable every reply's words are picked and its guesses checked on the card, whatever this says |
+| `engine_v2_accept` | With `TIERLM_Q4X_CARD_SAMPLING=0`, on the new engine: greedy guesses are checked on the graphics card. Default `false`. Without that variable every reply's words are picked and its guesses checked on the card, whatever this says. (`engine`, `engine_v2` and `engine_v2_drafter` of older versions are ignored: replies always run on the [new engine](NEW_ENGINE.md) where it can) |
 
 Any loaded model is freed first. The settings are saved for this model. Returns
 `{"ok": true, "device": "...", "load_s": 3.2}`, or an `error` with HTTP 400/500.
