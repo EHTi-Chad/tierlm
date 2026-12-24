@@ -6,8 +6,6 @@ cd /d "%~dp0"
 rem The port: change 8041 here, or give it when starting:  start-tierlm-preview.bat 1234
 set "PORT=8041"
 if not "%~1"=="" set "PORT=%~1"
-rem (the number of guesses a check picked by what each costs on this card; =0 or leave it out: as before)
-set "TIERLM_DRAFT_COST=1"
 rem (the log says how the card's spare memory is lent to experts)
 set "TIERLM_LEND_LOG=1"
 rem Long prompts by the new engine too (off: the old engine reads them). To try it, take away "rem" on the next line: it keeps

@@ -91,14 +91,15 @@ public:
     // read from RAM) the count stays as set. Off (the default): always n_draft guesses. tierlm-server turns it on
     // for draft blocks (up to 8; TIERLM_DRAFT_ADAPT=0 turns it off).
     void set_adaptive(bool on, int most = 8) { adapt_ = on; adapt_most_ = std::max(1, most); }
-    // Width by measured cost (TIERLM_DRAFT_COST=1, or this; off by default until timed on the card): each check's
+    // Width by measured cost (on since 0.9.13, Chad's choice; this or TIERLM_DRAFT_COST=0 turns it off): each check's
     // guesses are cut to the count k that gives the most expected tokens per millisecond, E(k) / (guessing + check of
     // k + 1), where a check's time for each width is measured as replies go (widths not seen yet: a line through
     // those that were) and each guess's chance of being kept is its sureness as kept lately (guesses of like
     // sureness, given all before them were kept). Guesses all come at once here (DFlash, the engine's chained MTP),
     // so the cut costs nothing; elsewhere the plain adaptive rule applies. Greedy output never changes with it: only
     // which guesses are checked.
-    void set_cost_mode(bool on) { cost_mode_ = on; }
+    void set_cost_mode(bool on) { if (cost_forced() < 0) cost_mode_ = on; }   // (the environment wins)
+    static int cost_forced();       // TIERLM_DRAFT_COST: 0 off, 1 on, -1 not set
     bool cost_mode() const { return cost_mode_; }
     bool adaptive() const { return adapt_; }
     int adaptive_most() const { return adapt_most_; }
@@ -204,7 +205,7 @@ private:
     double ad_pred_ = 0, ad_kept_ = 0; // of the guesses that were put to the test: the sureness they came with, and how many were kept
     // set_cost_mode: a check's time by width (running averages, per model) and how often guesses of each sureness
     // (20 bands) were kept when tested
-    bool cost_mode_ = false;
+    bool cost_mode_ = true;
     double cw_ms_[17] = {}, cw_n_[17] = {};
     int cw_seen_[17] = {};                 // (checks of each width so far: the first two set it up on the card)
     double cs_w_ = 0, cs_t_ = 0, cs_ww_ = 0, cs_wt_ = 0, cs_n_ = 0;   // all widths: a line through them

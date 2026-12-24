@@ -14,7 +14,12 @@ namespace tierlm {
 Speculator::Speculator(Model& m, int n_draft, float p_min) : m_(m), n_draft_(std::max(0, n_draft)), p_min_(p_min) {
     // TIERLM_SPEC_TRACE=file (developers): a line per check (appended; every speculator of the process writes there)
     if (const char* e = std::getenv("TIERLM_SPEC_TRACE"); e && *e) trace_ = std::fopen(e, "a");
-    if (const char* e = std::getenv("TIERLM_DRAFT_COST")) cost_mode_ = e[0] == '1';
+    if (const int f = cost_forced(); f >= 0) cost_mode_ = f == 1;
+}
+
+int Speculator::cost_forced() {
+    const char* e = std::getenv("TIERLM_DRAFT_COST");
+    return !e || !*e ? -1 : e[0] != '0' ? 1 : 0;
 }
 
 // (set_cost_mode) a check of width w: its measured time once seen twice, else the line through every check timed

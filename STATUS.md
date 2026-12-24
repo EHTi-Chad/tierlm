@@ -138,7 +138,6 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 ## Open questions for Chad
 
 - A 4-bit mode for NVFP4 experts in prefill, as ggml and Basalt have: he said yes if the answers hold. Which loss is acceptable, once measured?
-- The cost rule (`TIERLM_DRAFT_COST=1`, on in the zips): on by default in 0.9.13?
 - `CLAUDE.md` still says the old engine catches what the new one can't do while a family moves. Models not moved yet run only there. Keep that line?
 - Processor only, with no graphics card: an older plan left it out, "all settings" puts it back. Wanted?
 - The floor test: is a five-prompt minimum right, and does it count replies with thinking on?

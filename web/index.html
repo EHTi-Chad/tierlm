@@ -1687,7 +1687,7 @@ function tuneSummary(tps, quick, real, what, n, spec, one, prof) {
     if (prof.prompt_tps) more.push(`prompts are read at about ${k(prof.prompt_tps)} tok/s`);
     const notes = [];
     if (more.length) notes.push(more.join("; ").replace(/^./, c => c.toUpperCase()) + ".");
-    if (n > 1) notes.push(`Every setting in the list was measured the same way, ${k(prof.at)} tokens into a chat (a reply of code and one of text, their time shared). The highlighted one was chosen: the fastest, except where two are too close to tell apart. Guessing (speculative decoding) has to be at least 3% faster overall, or clearly faster on code; VRAM experts that follow the conversation win a near tie with fixed ones; and another number of CPU threads has to be over 5% faster, twice in a row. So a line a little faster than the highlighted one can lose.`);
+    if (n > 1) notes.push(`Every setting in the list was measured the same way, ${k(prof.at)} tokens into a chat (a reply of code and one of text, their time shared). The highlighted one was chosen: the fastest, except where two are too close to tell apart. Guessing (speculative decoding) has to be at least 3% faster overall, or clearly faster on code; VRAM experts that follow the conversation win a near tie with fixed ones; the guess rule (how many words to guess, picked by what each costs here) is timed on and off and stays on unless off is over 2% faster; and another number of CPU threads has to be over 5% faster, twice in a row. So a line a little faster than the highlighted one can lose.`);
     if (!same && spec) notes.push("Code is faster than text because speculative decoding guesses more of it right.");
     const lead = n <= 1 ? `${esc(one || "There was only one way to run this model here")}. ${main.replace(/^./, c => c.toUpperCase())}.`
                         : `Fastest settings${how}: ${main}.`;
@@ -3563,6 +3563,8 @@ function applySaved() {
   $("mailbox").checked = s.mailbox !== false;     // (0.9.13) on unless turned off
   $("lendvram").checked = s.lend_vram !== false;  // (0.9.13) on unless turned off
   $("bf16q8").checked = s.bf16_q8 !== false;      // (engine) on unless turned off
+  // the guess rule, on or off, as Find the fastest settings timed it for this model with this drafter (unset: on)
+  draftCostSaved = typeof s.draft_cost === "boolean" ? { v: s.draft_cost, dflash: !!s.dflash } : null;
   // which layout Find the fastest settings measured faster (split context memory or whole layers), for the same
   // context length and precision only
   ctxSplitSaved = s.context_split ? { v: s.context_split, ctx: s.ctx, kv: s.kv_type } : null;
@@ -4328,6 +4330,7 @@ function loadBody(p) {
   if ($("forcecpu").checked) body.device = "cpu";
   if (ctxSplitSaved && ctxSplitSaved.ctx === body.ctx && ctxSplitSaved.kv === body.kv_type && body.split_mode !== "experts")
     body.context_split = ctxSplitSaved.v;
+  if (draftCostSaved && draftCostSaved.dflash === body.dflash) body.draft_cost = draftCostSaved.v;
   const rec = recSampling(selModel);
   if (rec) body.sampling_from = samplingDiffers(rec) ? "own" : "model";
   return body;
@@ -4383,7 +4386,7 @@ $("tunebtn").onclick = async () => {
     else if (st.split_mode === "experts" && !(selModel && selModel.experts > 0)) parts.push("GPU + RAM, attention in VRAM, feed-forward layers split");
     else if (st.split_mode === "experts") parts.push(st.live_experts ? "GPU + RAM, experts in RAM, VRAM experts following the conversation" : st.hot_experts ? "GPU + RAM, experts in RAM, busiest experts in VRAM" : "GPU + RAM, experts in RAM"); else if (st.split_mode === "layers") parts.push("GPU + RAM, split by whole layers");
     if (!fin.all_on_gpu) parts.push(st.threads + " CPU threads");
-    parts.push(st.speculative ? "speculative decoding, " + st.draft_max + (st.draft_max === 1 ? " guess" : " guesses") + " per check" : "no speculative decoding");
+    parts.push(st.speculative ? "speculative decoding, " + st.draft_max + (st.draft_max === 1 ? " guess" : " guesses") + " per check" + (st.draft_cost === false ? ", guess rule off" : "") : "no speculative decoding");
     const win = fin.real_use ? fin.quick_tps : fin.tps;              // (the winner among the compared settings)
     const tr = tuneRows(list, rows);                                  // (laid out again: the real-use line goes below)
     for (const li of tr.lis) if (Math.abs(+li.dataset.tps - win) < 0.05) { li.classList.add("best"); break; }
@@ -5909,6 +5912,7 @@ function showIdle() {
   $("idlehelp").dataset.base ??= $("idlehelp").textContent;
   $("idlehelp").textContent = $("idlehelp").dataset.base + (info.idle_fixed ? " Set by --idle-eject on the command line." : "");
 }
+let draftCostSaved = null;                   // (the same)
 let ctxSplitSaved = null;                    // (see where saved settings are applied)
 function showKvSplit() {
   if (!info) return;

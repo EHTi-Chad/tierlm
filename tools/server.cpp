@@ -724,6 +724,7 @@ struct Engine {
     float draft_p_min = 0.0f;           // stop guessing once the draft block is less sure than this (0: always guess draft_max)
     // Has this build the new ggml-free engine (it then writes the replies wherever it can), and are guesses checked on the card?
     bool v2 = false, dev_accept = false;
+    bool draft_cost = true;              // guesses a check picked by what each costs (Speculator::set_cost_mode)
     // Prompt lookup (guesses copied from earlier in the conversation): most tokens guessed per check; -1 chooses
     // for the model and how it's placed, 0 turns it off. `look` does it alone when the draft block is off.
     int lookup = -1;
@@ -867,6 +868,7 @@ struct Engine {
         if (!model || d <= 0) return nullptr;
         auto sp = std::make_unique<Speculator>(*model, d, draft_p_min);
         sp->set_device_accept(dev_accept);   // (the new engine's "check guesses on the card"; off: the host's accept, as before)
+        sp->set_cost_mode(draft_cost);
         // With a draft block: d guesses a check, or up to 8 when the block is sure of that many and they pay for what
         // they add to the check (Speculator::set_adaptive). TIERLM_DRAFT_ADAPT=N: up to N (0: always d). Measured on
         // an RTX 5090 (0.9.5), Qwen3.8 Flash-Next UD-IQ3_XXS at 256K, 500-token code replies, 4 a load: always 3
@@ -2363,6 +2365,9 @@ int main(int argc, char** argv) {
         // see TIERLM_Q4X_CARD_SAMPLING.
         eng.v2 = !engine_families().empty();
         eng.dev_accept = eng.v2 && body.value("engine_v2_accept", false);
+        // How many guesses a check has: by what each costs on this PC (the default), or the older rule where Find the
+        // fastest settings measured that one faster for this model (saved with its settings). TIERLM_DRAFT_COST wins.
+        eng.draft_cost = body.value("draft_cost", true);
         // the page's "Split context memory" setting (every model), then what Find the fastest settings measured for this one
         {
             const std::string cs = body.value("context_split", std::string());
@@ -2535,6 +2540,7 @@ int main(int argc, char** argv) {
             {"think_level", !eng.qwen4 ? std::string() : !eng.thinking ? std::string("off") : eng.effort == "low" ? std::string("low") : eng.effort == "xhigh" ? std::string("xhigh") : std::string("high")},
             {"vision_device", eng.vision ? eng.vision->device_name() : std::string()}, {"image_tokens", eng.image_tokens_for(0)},
             {"speculative", eng.spec != nullptr}, {"draft_max", eng.draft_max}, {"lookup", eng.lookup_len()}, {"lookup_setting", eng.lookup}, {"has_draft_block", hp.n_nextn > 0},
+            {"draft_cost", eng.spec && (eng.model->has_mtp() || eng.model->has_dflash()) && eng.spec->cost_mode()},   // (the guess rule)
             {"draft_adapt", eng.spec && eng.spec->adaptive() ? (eng.model->has_dflash() ? std::min(eng.spec->adaptive_most(), eng.model->dflash_config()->block - 1) : eng.spec->adaptive_most()) : 0},   // (guesses a check go up to this when they pay)
             {"fast_cores", [&] { std::string w; return fast_cores_on() && !fast_cpus(&w).empty() && eng.threads <= (int)fast_cpus().size() ? w : std::string(); }()}, {"mtp_loaded", eng.model->has_mtp()}, {"dflash", eng.model->dflash_path()}, {"self_draft", !eng.model->has_mtp() && !eng.model->has_dflash() && eng.can_guess()}, {"looped", eng.model->hparams().looped()}, {"ffn_vram", eng.model->placement().ffn_vram},
             {"hot_experts", eng.model->placement().hot_experts}, {"hot_share", eng.hot_share}, {"hot", eng.model->placement().hot},
@@ -4506,7 +4512,8 @@ int main(int argc, char** argv) {
         // both kinds, their time shared (what settings are compared by, and the one number shown)
         double tps() const { return code_ms > 0 ? 1000.0 / (text_ms > 0 ? (code_ms + text_ms) / 2 : code_ms) : 0; }
     };
-    auto measure_profile = [&](int n, int draft, double floor, int deep_tokens, bool full, bool far_too = false) -> Prof {
+    // (ends false: with `full`, the two ends of a chat are left out: settings compared over both requests of each kind)
+    auto measure_profile = [&](int n, int draft, double floor, int deep_tokens, bool full, bool far_too = false, bool ends = true) -> Prof {
         static const char* code_q = "Write a complete C++ program for a small library system: classes for books, members and loans, "
                                     "functions to add, search, lend and return books, and a text menu in main. Comment the code.";
         static const char* text_q = "Explain in detail how a web page gets to your screen after you type its address: finding the server, "
@@ -4630,7 +4637,7 @@ int main(int argc, char** argv) {
                     span(chat_of(before, text_q2), ms, at);
                     if (ms > 0 && p.text_ms > 0) { p.text_ms = (p.text_ms + ms) / 2; p.text_at = (p.text_at + at) / 2; }
                 }
-                if (full && p.code_at > 900) {
+                if (full && ends && p.code_at > 900) {
                     n = std::max(48, n * 2 / 3);                     // (the two ends of a chat: shorter)
                     span(chat_of(0, code_q), p.start_ms, p.start_at);
                     // far in: four times the length, where reading it takes a few seconds and the context has room
@@ -4746,6 +4753,7 @@ int main(int argc, char** argv) {
                 if (want_conn > 1) { if (base.max_ctx > 0) base.max_ctx /= want_conn; base.parallel = 1; }
                 meas_sp = sampling_of(body);                 // measured with the chat's own sampling settings
                 base.mtp = has_mtp;                          // the draft layer stays loaded so guesses can be tried
+                eng.draft_cost = true;                       // (guess counts are compared with the guess rule on; it is timed on and off in 3b)
 
                 json results = json::array();
                 auto record = [&](const std::string& label, json setting, double tps) {
@@ -4859,6 +4867,8 @@ int main(int argc, char** argv) {
                 const bool try_guess = has_mtp && (eng.model->has_mtp() || eng.model->has_dflash());
                 double best = 0;
                 double plain_code = 0;                        // (no split: the code half's speed without guessing)
+                int guess_d = 0;                              // the fastest guess count measured with the layout that won, chosen or not (3b)
+                double guess_tps = 0;
                 int draft = 0;
                 if (split) {
                     // (hot experts: MoE models)
@@ -4996,6 +5006,7 @@ int main(int argc, char** argv) {
                         }
                     }
                     mode = win->mode; mode_text = win->label; draft = win->draft; best = win->tps;
+                    for (const Cand& c : cands) if (c.mode == mode && c.draft > 0 && c.tps > guess_tps) { guess_tps = c.tps; guess_d = c.draft; }
                     eng.model->set_live_frozen(false);
                     if (loaded_mode != mode) {
                         if (!status("Loading the faster split again")) throw std::runtime_error("cancelled");
@@ -5064,6 +5075,7 @@ int main(int argc, char** argv) {
                         if (!record(mode_text + (cpu_work ? ", " + threads_text(eng.threads) : "") + ", speculative decoding " +
                                     std::to_string(d) + (d == 1 ? " guess" : " guesses"), {{"draft_max", d}}, t))
                             throw std::runtime_error("cancelled");
+                        if (t > guess_tps) { guess_tps = t; guess_d = d; }
                         if (t > best) { best = t; draft = d; best_code = pd.code_ms > 0 ? 1000.0 / pd.code_ms : 0; }
                         else if (draft == 0 && pd.code_ms > 0 && 1000.0 / pd.code_ms > plain_code * 1.05 && t > plain * 0.93) {
                             draft = d; best = t; best_code = 1000.0 / pd.code_ms;   // clearly faster on code: guessing earns it there
@@ -5071,6 +5083,57 @@ int main(int argc, char** argv) {
                     }
                     if (draft > 0 && best < plain * 1.03 && best_code < plain_code * 1.03) draft = 0;    // not worth it for a sliver (code decides, as above)
                     if (draft == 0) best = plain;
+                }
+
+                // ---- 3b. the guess rule: a check's number of guesses by what each costs, or the older rule (Chad, Dec 24: on,
+                // timed on and off, on code and on text, the faster one saved for this model on this PC) ----
+                // In turns, on, off, off, on, two requests of each kind and longer replies than above: speeds move by 10%
+                // from reply to reply, and the rule starts each run knowing nothing of this card's times. Also when guessing
+                // lost with the rule on: it may win with it off, and then all three are timed the same way.
+                bool cost_timed = false, cost_on = true;
+                json cost_note;
+                const int cost_d = draft > 0 ? draft : guess_d;
+                if (cost_d > 0 && (eng.model->has_mtp() || eng.model->has_dflash()) && Speculator::cost_forced() < 0) {
+                    const int n_rule = std::max(96, std::min(768, (int)std::lround(std::max(best, guess_tps) * 6)));
+                    double code[2] = {0, 0}, prose[2] = {0, 0};      // ms per token, both runs added ([1]: the rule on)
+                    int runs[2] = {0, 0};
+                    for (const int on : {1, 0, 0, 1}) {
+                        if (!status(std::string("Measuring the guess rule ") + (on ? "on" : "off") + ", code and text"))
+                            throw std::runtime_error("cancelled");
+                        eng.draft_cost = on == 1;
+                        const Prof pr = measure_profile(n_rule, cost_d, 0, deep, true, false, false);
+                        if (pr.code_ms <= 0 || pr.text_ms <= 0) continue;
+                        std::fprintf(stderr, "autotune: guess rule %s: code %.1f, text %.1f tok/s\n", on ? "on" : "off", 1000.0 / pr.code_ms, 1000.0 / pr.text_ms);
+                        code[on] += pr.code_ms; prose[on] += pr.text_ms; ++runs[on];
+                    }
+                    eng.draft_cost = true;
+                    if (runs[0] > 0 && runs[1] > 0) {
+                        cost_timed = true;
+                        double both[2], code_tps[2];
+                        for (const int on : {1, 0}) {
+                            const double c = code[on] / runs[on], t = prose[on] / runs[on];
+                            both[on] = 2000.0 / (c + t); code_tps[on] = 1000.0 / c;
+                            const std::string head = mode_text + (cpu_now ? ", " + threads_text(eng.threads) : "") + ", speculative decoding " +
+                                                     std::to_string(cost_d) + (cost_d == 1 ? " guess" : " guesses");
+                            char tail[128];
+                            std::snprintf(tail, sizeof tail, ", guess rule %s (code %.1f, text %.1f), timed twice", on ? "on" : "off", 1000.0 / c, 1000.0 / t);
+                            cost_note[on ? "on" : "off"] = {{"code_tps", std::round(10000.0 / c) / 10}, {"text_tps", std::round(10000.0 / t) / 10}};
+                            if (!record(head + tail, {{"draft_max", cost_d}, {"draft_cost", on == 1}}, both[on])) throw std::runtime_error("cancelled");
+                        }
+                        // (a tie keeps it on: an RTX 5080, Qwen4 UD-Q4_K_M: 147.7 on, 148.1 off, while two runs of the same
+                        // setting were up to 4% apart)
+                        cost_on = both[0] <= both[1] * 1.02;
+                        const int w = cost_on ? 1 : 0;
+                        if (draft > 0) best = both[w];
+                        else if (!cost_on) {                          // (rule off, guessing may earn its place after all: by the same bars)
+                            if (!status("Measuring without guessing again")) throw std::runtime_error("cancelled");
+                            const Prof p0 = measure_profile(n_rule, 0, 0, deep, true, false, false);
+                            const double t0_ = std_tps(p0), c0 = p0.code_ms > 0 ? 1000.0 / p0.code_ms : 0;
+                            if (t0_ > 0 && (both[0] >= t0_ * 1.03 || (code_tps[0] > c0 * 1.05 && both[0] > t0_ * 0.93))) { draft = cost_d; best = both[0]; }
+                        }
+                        eng.draft_cost = cost_on;
+                        std::fprintf(stderr, "autotune: guess rule: %s (%.1f tok/s, %.1f the other way; off only when over 2%% faster)\n", cost_on ? "on" : "off", both[w], both[1 - w]);
+                    }
                 }
 
                 // ---- 4. connections (asked for more than one): how fast each reply is with 1, 2, 4... at once ----
@@ -5210,6 +5273,7 @@ int main(int argc, char** argv) {
                 saved["threads"] = threads;
                 saved["speculative"] = draft > 0;
                 if (draft > 0) saved["draft_max"] = draft;
+                if (cost_timed) saved["draft_cost"] = cost_on;                 // (not timed, e.g. TIERLM_DRAFT_COST set: on, or as saved before)
                 saved["settings_v"] = 2;
                 if (want_conn > 1) { saved["connections"] = conns; saved["min_tps"] = floor_tps; }
                 // when, with which tierlm and on what hardware: shown with the results next time this model is picked
@@ -5222,6 +5286,7 @@ int main(int argc, char** argv) {
                                   {"real_use", real > 0}, {"results", results}, {"when", when},
                                   {"version", TIERLM_VERSION}, {"pc", pc}};
                 if (!profile.empty()) saved["tuned"]["profile"] = profile;
+                if (cost_timed) saved["tuned"]["guess_rule"] = cost_note;
                 std::lock_guard<std::recursive_mutex> sl(settings_mu);
                 keep_chat_choices(saved, settings, id);
                 settings["models"][id] = saved;
@@ -5235,6 +5300,7 @@ int main(int argc, char** argv) {
                 // than the last ones tried. Cancelled: nothing stays loaded (a split that was only being tried isn't
                 // what the user chose; Load and start chatting loads the model with the saved settings).
                 eng.threads = std::max(1, body.value("threads", a.threads));
+                eng.draft_cost = body.value("draft_cost", true);
                 if (std::string(e.what()) == "cancelled" || !sink.is_writable()) {
                     eng.save_usage(true);
                     eng.batch.finish();

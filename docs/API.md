@@ -456,6 +456,7 @@ requests from the same computer. Elsewhere it returns HTTP 501.
 | `seed` | -1 for random sampling; any other number makes replies repeatable |
 | `speculative` | `true` loads the model's MTP draft layer and uses speculative decoding (when the file, or an `mtp-*.gguf` next to it, has one: `"mtp": true` in `/api/models`) |
 | `draft_max` | Most tokens the draft layer guesses per check, 1 to 8 (default: 2 for MoE models, 3 for dense) |
+| `draft_cost` | The guess rule: how many guesses each check has is picked by what they cost on this PC and how often they are right. Default `true`; `/api/autotune` times it on and off, on code and on text, and saves the faster (within 2%: `true`). The variable `TIERLM_DRAFT_COST` (`0` or `1`) wins over it |
 | `lookup` | Prompt lookup: most tokens guessed per check from earlier in the conversation, 1 to 16; `0` off; `-1` (default) chooses: 8 with the whole model in VRAM, 6 for hybrid models, 4 for MoE models with experts in RAM |
 | `device` | `auto` (default) or `gpu`: the best GPU, plus other GPUs of the same kind as further VRAM tiers; `cpu`; or one device by its `id` |
 | `hot_experts` | `true`: with experts in RAM, put this model's most-used experts in VRAM, from what tierlm has learned about it. Default `false`: whether it is faster depends on the PC, and `/api/autotune` saves `true` only where it measured fastest |
@@ -478,7 +479,8 @@ server-sent events: `{"type":"status","text":"Measuring experts in RAM"}` while 
 `{"type":"result","label":"GPU + RAM, experts in RAM, 6 CPU threads, no speculative decoding","tps":17.0}` for each measurement (the label lists every setting it was measured with), then
 `{"type":"done","tps":22.3,"settings":{...},"results":[...]}` with the settings it saved for the model (`split_mode`,
 `threads`, `speculative`, `draft_max`, `hot_experts`, `live_experts`, and `context_split` `"on"` or `"off"` where the
-split context memory was measured against whole layers), or `{"type":"error","message":"..."}`. The model stays loaded with the winner.
+split context memory was measured against whole layers, and `draft_cost` where guessing was measured with the guess
+rule on and off), or `{"type":"error","message":"..."}`. The model stays loaded with the winner.
 `done` also has `profile` (0.9.8, saved in the model's `tuned` too): the winner's speeds across a chat, all measured:
 `code_tps` and `text_tps` at `at` tokens into a chat, `start_tps` (code at the start of a chat), `far_tps` at `far_at`
 tokens (only where prompts are read at 1,300 tok/s or more), `prompt_tps`, and the ms per token and chat lengths

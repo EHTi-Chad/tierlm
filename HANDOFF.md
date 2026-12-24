@@ -104,7 +104,10 @@ The new engine for the seven finished families, ggml for the rest, as the normal
 right on a real AMD card. Phases 3 to 5 go on after it. He says when it's published. In order:
 1. **The program must be fast without the preview's start file.** Written Dec 24, **not built or run yet**: `scripts\package-windows.bat` builds the new engine, and
    `TIERLM_Q4X_HC_READ`, `EXP2`, `ROUTER2` and `DENSE2` are on by default on NVIDIA (`=0`: off; off on AMD: never run there). To do: both `check-cards`, the full build, the same text and speed with no
-   switch set as with the preview's, then the README's and `GETTING_STARTED.md`'s download parts. `TIERLM_DRAFT_COST` only if Chad agrees. The zip: sm_75, 86, 89, 120, no Vulkan (his rule), so Intel, older NVIDIA cards (the Tesla V100, GTX) and the "lite" zip stay on 0.9.12: say so on the page.
+   switch set as with the preview's, then the README's and `GETTING_STARTED.md`'s download parts. The zip: sm_75, 86, 89, 120, no Vulkan (his rule), so Intel, older NVIDIA cards (the Tesla V100, GTX) and the "lite" zip stay on 0.9.12: say so on the page.
+   **Guessing picks what's best for each card, model and text by itself (Chad, Dec 24):** the guess rule, `TIERLM_DRAFT_COST`, is on by default (`=0`: off, `=1`: on, either way
+   not timed), so no start file sets it. "Find the fastest settings" times it on and off (on, off, off, on), on code and on text, and saves the faster one (a tie, within 2%: on) for that model on that PC
+   as `draft_cost` in the model's settings; the page sends it back with each load (`docs/API.md`).
 2. **RTX 20 and 40 code on the 5090:** `rebuild\referee\old-card-test.bat 75` and `89`, each finished family, every reply read (as for RTX 30, `3070-2026-12-23-preview5`).
 3. **Settings:** `rebuild/referee/settings-check.py`, 40 cases, on Qwen4 UD-IQ3_XXS; wrong text or a failed load is a stop. "2 connections" and "processor only" go to ggml: expected.
 4. **Long chats and pictures** in the chat page, each finished family (`long-chat.py`, `PICS=quads`).

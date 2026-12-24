@@ -14,8 +14,10 @@ Moved from `CLAUDE.md` on Dec 23, 2026, when it no longer fit there. New lessons
 - NemoChonk's MTP with 2 guesses: no gain on ggml's graph (33 and 44 tok/s), 23% on the new engine at 128K.
 - Drawing DFlash's guesses with the reply's top-p and min-p: about 3% more words a check at best (worked out), not the cause of
   slow replies.
-- Dropping a guess by that guess's own chance changes the output with sampling. Decide before it is drawn (`TIERLM_DRAFT_COST`).
+- Dropping a guess by that guess's own chance changes the output with sampling. Decide before it is drawn (`TIERLM_DRAFT_COST`, on by default since Dec 24; `=0`: off).
   The older adaptive rule still leans that way from the 5th guess on: not measured, not fixed.
+- The guess rule acts with DFlash, and with an MTP block only on greedy replies: with sampling, on and off run the same code there (Dec 24, not a bug in the timing).
+- Greedy texts compare word for word only with the same experts on the card: hold them and give each start the same learned experts (`ab.py --hold`).
 
 **Slower on the 5090, off:** L1 prefetch, split-K tensor cores (`TC_SPLIT`), the first tensor-core experts (`TC_EXPERTS`), the first
 fused mixer (`HC_FUSED`), `HC_DOWN`, staged Q8_0 loads for the step.
