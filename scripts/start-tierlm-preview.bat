@@ -14,6 +14,8 @@ set "TIERLM_Q4X_DENSE2=1"
 set "TIERLM_Q4X_Q8S=0"
 rem (the number of guesses a check picked by what each costs on this card; =0 or leave it out: as before)
 set "TIERLM_DRAFT_COST=1"
+rem (the log says how the card's spare memory is lent to experts)
+set "TIERLM_LEND_LOG=1"
 rem Long prompts by the new engine too (off: the old engine reads them). To try it, take away "rem" on the next line: it keeps
 rem about 0.6 GB more of the card for Qwen4 when some of its experts are in RAM, so replies can be a little slower.
 rem set "TIERLM_Q4X_PREFILL=1"

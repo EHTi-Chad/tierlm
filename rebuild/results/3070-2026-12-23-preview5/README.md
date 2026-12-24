@@ -17,4 +17,11 @@ Qwen4 and Flash-Next only. The RTX 20 doesn't use this kernel; the RTX 40 build 
 | the same, DENSE2, TC or ROUTER2 off / no recorded graphs | nonsense |
 | RTX 30 card code with the fix, DFlash 3 (196 of 316 guesses kept) | right, a 1,690-token prompt too |
 
-For preview 5: `set "TIERLM_Q4X_HC_READ=0"` in its start file. Not tested: the fix on the laptop itself, other models' RTX 30 code.
+For preview 5: `set "TIERLM_Q4X_HC_READ=0"` in its start file. Not tested: the fix on the laptop itself.
+
+**Other models' RTX 30 code on the 5090, Dec 24** (`rebuild/referee/zip-chat.py`, a short and a 1,600-token prompt, no guessing, 32K; replies read by Claude, all right): Gemma 4 E4B Q4_K_M,
+gpt-oss-20b (card only), Qwen3.6-35B-A3B Q4_K_M, Gemma 4 26B UD-Q4_K_M (card limited to 7.7 GB), Qwen4 UD-IQ3_XXS set up like the laptop (AVX2, SSD, 128K, q8_0, DFlash; the short prompt).
+Not run: NemoChonk, Qwen3.8, Flash-Next, the RTX 20 and 40 builds.
+
+**Preview 6** (`dist`, sha256 a6f43e46..., not on GitHub): in its PTX no such load comes before the wait on sm_86, 89 or 120 (the old sm_86: 3, 15 and 3 of them at 1, 8 and 16 columns).
+Its Qwen4 reply here is right, card limited to 7.7 GB. Its start file logs lent memory (`TIERLM_LEND_LOG=1`).
