@@ -1,5 +1,5 @@
 // The link between RAM and a GPU, measured (0.9.7): how fast data goes to the card and back over PCIe (or
-// whatever joins them), the way tierlm moves it. Works through ggml, so on CUDA and Vulkan alike.
+// whatever joins them), the way tierlm moves it.
 #pragma once
 #include <string>
 

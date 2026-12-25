@@ -85,8 +85,8 @@ struct Hparams {
     int n_swa = 0;                    // sliding-window attention: these layers see only the last n_swa tokens
     std::vector<bool> swa;            // per layer: uses the window
     bool is_swa(int il) const { return n_swa > 0 && il < (int)swa.size() && swa[il]; }
-    // YaRN context extension, computed as Hugging Face does: per-dimension frequency factors (ggml divides each
-    // rotation frequency by its factor) and the scale of cos/sin. Empty: no YaRN.
+    // YaRN context extension, computed as Hugging Face does: per-dimension frequency factors (each rotation
+    // frequency is divided by its factor) and the scale of cos/sin. Empty: no YaRN.
     std::vector<float> rope_ff;
     // Qwen3.5: positions in 3 parts (image/time, row, column), interleaved over the rotated dimensions in these
     // sizes (pairs of dimensions). Text has all three equal, which is plain RoPE; images differ (see add_image).

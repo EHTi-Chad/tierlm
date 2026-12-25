@@ -278,7 +278,7 @@ Example (values depend on the model and machine):
   "name": "OLMoE 1B 7B 0924 Instruct", "arch": "olmoe",
   "layers": 16, "experts": 64, "experts_used": 8, "vocab": 50304,
   "ctx": 4096, "n_past": 0,
-  "device": "Vulkan0 (Intel(R) Arc(TM) 140V GPU (16GB))", "on_gpu": true, "threads": 4,
+  "device": "CUDA0 (NVIDIA GeForce RTX 5080)", "on_gpu": true, "threads": 4,
   "weights_bytes": 4209221632, "kv_bytes": 536870912,
   "device_free": 12884901888, "device_total": 19219415040,
   "kv_type": "f16", "flash_attn": true, "batch": 256, "experts_default": 8, "seed": -1,
@@ -343,7 +343,7 @@ context memory is the reference itself: `{"exact": true, "kv_type": "f16"}`. Fro
 
 ### GET /api/linktest, POST /api/linktest
 
-`POST` measures the link between RAM and the GPU in use (or the first GPU when no model is loaded), through ggml, in a
+`POST` measures the link between RAM and the GPU in use (or the first GPU when no model is loaded), in a
 few seconds; replies wait while it runs. `GET` returns the last result as below (`last` is `null` before the first); `POST` returns the new result itself, without `last`.
 
 ```json
@@ -360,7 +360,7 @@ why.
 
 ```json
 {"devices": [
-   {"id": "Vulkan0", "description": "Intel(R) Arc(TM) 140V GPU (16GB)", "type": "igpu", "backend": "Vulkan",
+   {"id": "CUDA0", "description": "NVIDIA GeForce RTX 5080", "type": "gpu", "backend": "CUDA",
     "free": 17179869184, "total": 19219415040},
    {"id": "CPU", "description": "Intel(R) Core(TM) Ultra 7 258V", "type": "cpu", "backend": "CPU",
     "free": 11811160064, "total": 33822867456}],
@@ -379,7 +379,7 @@ What the page's **Copy specs** buttons add to `/api/info`: the details people as
  "model_file": "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf", "model_bytes": 22100000000, "quant": "UD-Q4_K_XL"}
 ```
 
-A card that shows up through both CUDA and Vulkan is listed once, as CUDA. `cuda_runtime` is the CUDA version
+`cuda_runtime` is the CUDA version
 tierlm's CUDA engine runs on, `cuda_driver` the newest the installed driver supports; both are empty without an
 NVIDIA card, and anything that can't be read is an empty string. `quant` comes from the file name when it names one
 (the more exact name, such as `UD-Q4_K_XL`), else from the GGUF's `general.file_type`. The `model_*` and `quant`
@@ -536,7 +536,7 @@ the engine is busy.
 
 The engine's recent log lines (what the black window shows), after line number `N` (-1 for all that are kept):
 `{"lines": [{"n": 12, "text": "reply: 212 tokens at 22.3 tok/s (end)", "v": false}], "next": 13}`. `v` marks lines
-from ggml and the graphics drivers (the console's Verbose view).
+from the graphics drivers (the console's Verbose view).
 
 ### GET /api/activity
 

@@ -1,5 +1,5 @@
 @echo off
-rem Builds a PREVIEW of tierlm with the new ggml-free Qwen4 engine for an AMD tester's Windows PC, and zips it into dist\.
+rem Builds a PREVIEW of tierlm with the engine for an AMD tester's Windows PC, and zips it into dist\.
 rem     scripts\package-preview-amd.bat 0.9.13-preview1
 rem The AMD half of scripts\package-preview.bat: run both from the same commit, with the same version. For the Radeon
 rem RX 9070 XT, 9070 and 9070 GRE (gfx1201) and any x86 processor. One double-click file (START-AMD-TEST.bat) and
@@ -39,23 +39,19 @@ set "PATH=%LB%;%HIP_PATH%\bin;%PATH%"
 set "HP=%HIP_PATH:\=/%"
 set "LB=%LB:\=/%"
 set "BDIR=build-preview-amd"
-cmake -S . -B %BDIR% -G Ninja -DCMAKE_BUILD_TYPE=Release -DTIERLM_PORTABLE=ON -DTIERLM_CUDA=OFF -DTIERLM_VULKAN=OFF -DGGML_HIP=ON -DTIERLM_Q4X_ENGINE=ON ^
-  -DTIERLM_OPENMP=OFF -DTIERLM_VERSION=%VER% "-DTIERLM_Q4X_HIP_ARCHS=%TIERLM_ROCM_TARGETS%" "-DAMDGPU_TARGETS=%TIERLM_ROCM_TARGETS%" ^
+cmake -S . -B %BDIR% -G Ninja -DCMAKE_BUILD_TYPE=Release -DTIERLM_PORTABLE=ON -DTIERLM_CUDA=OFF -DTIERLM_HIP=ON ^
+  -DTIERLM_VERSION=%VER% "-DTIERLM_Q4X_HIP_ARCHS=%TIERLM_ROCM_TARGETS%" "-DAMDGPU_TARGETS=%TIERLM_ROCM_TARGETS%" ^
   "-DGPU_TARGETS=%TIERLM_ROCM_TARGETS%" "-DCMAKE_HIP_ARCHITECTURES=%TIERLM_ROCM_TARGETS%" "-DCMAKE_PREFIX_PATH=%HP%" "-DHIP_PATH=%HP%" ^
   "-DCMAKE_C_COMPILER=%LB%/clang.exe" "-DCMAKE_CXX_COMPILER=%LB%/clang++.exe" "-DCMAKE_HIP_COMPILER=%LB%/clang++.exe" ^
-  -DCMAKE_C_FLAGS=-Wno-error=incompatible-pointer-types -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF || exit /b 1
+  || exit /b 1
 cmake --build %BDIR% --target tierlm-server tierlm-run tierlm-devices || exit /b 1
 
 rem ---- the package ----
 mkdir "%OUT%\web\vendor" "%OUT%\web\fonts" "%OUT%\models" "%OUT%\licenses" || exit /b 1
 for %%t in (server run devices) do copy /y "%BDIR%\tierlm-%%t.exe" "%OUT%\" >nul || exit /b 1
-copy /y "%BDIR%\ggml*.dll" "%OUT%\" >nul || exit /b 1
-rem our processor engine, one file for every x86-64 CPU; ggml's, if an older build left any, stay out
-del /q "%OUT%\ggml-cpu*.dll" 2>nul
+rem the processor's part, one file for every x86-64 CPU
 copy /y "%BDIR%\tierlm-cpu.dll" "%OUT%\" >nul || ( echo The CPU engine ^(tierlm-cpu.dll^) is missing. & exit /b 1 )
-if not exist "%OUT%\ggml-hip.dll" ( echo ggml's AMD engine is missing. & exit /b 1 )
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\collect-rocm.ps1 -Rocm "%TIERLM_ROCM%" -Out "%OUT%" || exit /b 1
-rem (its note is about the release's zip, with Vulkan)
 del "%OUT%\README-ROCM.txt"
 rem AMD's runtime files need Microsoft's C++ runtime, which a PC may not have: Visual Studio's redistributable copies
 set "CRT="
@@ -68,7 +64,6 @@ copy /y web\fonts\*.woff2 "%OUT%\web\fonts\" >nul || exit /b 1
 copy /y web\fonts\OFL.txt "%OUT%\licenses\fonts-OFL.txt" >nul
 copy /y LICENSE "%OUT%\licenses\tierlm-LICENSE.txt" >nul
 copy /y THIRD_PARTY_NOTICES.md "%OUT%\licenses\" >nul
-copy /y third_party\ggml\LICENSE "%OUT%\licenses\ggml-LICENSE.txt" >nul
 copy /y third_party\httplib\LICENSE "%OUT%\licenses\cpp-httplib-LICENSE.txt" >nul
 copy /y third_party\json\LICENSE.MIT "%OUT%\licenses\nlohmann-json-LICENSE.txt" >nul
 copy /y web\vendor\katex-LICENSE.txt "%OUT%\licenses\katex-LICENSE.txt" >nul

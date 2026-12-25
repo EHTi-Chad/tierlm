@@ -1,9 +1,6 @@
 #include "tmem.h"
 #include <atomic>
 #include "backends.h"
-#include "card_dev.h"
-#include "cpu_engine.h"
-#include "ggml-backend.h"
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
@@ -16,6 +13,8 @@
 #include <vector>
 #ifdef _MSC_VER
 #include <intrin.h>
+#elif defined(__x86_64__)
+#include <cpuid.h>
 #endif
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -26,146 +25,18 @@
 #else
 #include <dlfcn.h>
 #endif
-#if defined(_WIN32) && defined(GGML_BACKEND_DL)
-#include <algorithm>
-#include <filesystem>
-#include <string>
-#include <vector>
-#include <intrin.h>
-#include <immintrin.h>
-#define WIN32_LEAN_AND_MEAN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
-
 namespace tierlm {
 
-namespace { bool g_cuda_none = false; }   // NVIDIA cards found, none the CUDA engine can run (see hide_unsupported_cuda)
-
 namespace { std::atomic<bool> g_detailed{false}; }
-namespace {
-bool own_cpu() {                                         // TIERLM_OWN_CPU=0: ggml's, where its files are
-    const char* e = std::getenv("TIERLM_OWN_CPU");
-    return !(e && std::strcmp(e, "0") == 0);
-}
-}
 void set_detailed_log(bool on) { g_detailed = on; }
 bool detailed_log() { return g_detailed; }
-
-// ggml's log, minus one line per weight tensor when repacking (hundreds for a big model) and its debug lines,
-// unless a detailed log was asked for (start-tierlm-with-log.bat, --detailed-log).
-static void log_filter(ggml_log_level level, const char* text, void*) {
-    if (!g_detailed && std::strncmp(text, "repack: repack tensor", 21) == 0) return;
-    if (!g_detailed && level == GGML_LOG_LEVEL_DEBUG) return;
-    std::fputs(text, stderr);
-}
-
-#if defined(_WIN32) && defined(GGML_BACKEND_DL)
-// Windows release builds carry one CPU engine per x86 generation (ggml-cpu-<name>.dll). ggml picks one by loading
-// every file and asking each for a score, so Windows (Smart App Control) checks, and may block, engines tierlm will
-// never use. Instead tierlm reads the CPU's features itself and loads only the engine ggml would pick: the highest
-// score among those the CPU can run, the first in name order on a tie. The scores are what each engine reports in
-// an MSVC build (see ggml_backend_cpu_x86_score and ggml-cpu/CMakeLists.txt: MSVC defines only some feature macros).
-// An engine is only chosen if the CPU really has every instruction set it was built with, which is stricter than
-// ggml (on MSVC it doesn't check AVX512-VBMI), and the OS must save the AVX / AVX-512 registers.
-namespace {
-struct CpuFeats { bool sse42 = 0, avx = 0, f16c = 0, fma = 0, avx2 = 0, bmi2 = 0, avx_vnni = 0, avx512 = 0, vbmi = 0, vnni512 = 0, bf16 = 0, amx = 0; };
-CpuFeats cpu_feats() {
-    CpuFeats f;
-    int r[4];
-    __cpuid(r, 0);
-    const int max_leaf = r[0];
-    __cpuid(r, 1);
-    const bool osxsave = r[2] & (1 << 27);
-    const unsigned long long xcr0 = osxsave ? _xgetbv(0) : 0;
-    const bool os_avx = (xcr0 & 0x6) == 0x6, os_avx512 = os_avx && (xcr0 & 0xE0) == 0xE0, os_amx = (xcr0 & 0x60000) == 0x60000;
-    f.sse42 = r[2] & (1 << 20);
-    f.avx = os_avx && (r[2] & (1 << 28));
-    f.f16c = f.avx && (r[2] & (1 << 29));
-    f.fma = f.avx && (r[2] & (1 << 12));
-    if (max_leaf >= 7) {
-        __cpuidex(r, 7, 0);
-        const int b = r[1], c = r[2], d = r[3];
-        f.avx2 = f.avx && (b & (1 << 5));
-        f.bmi2 = b & (1 << 8);
-        f.avx512 = os_avx512 && (b & (1 << 16)) && (b & (1 << 17)) && (b & (1 << 28)) && (b & (1 << 30)) && (b & (1u << 31));
-        f.vbmi = f.avx512 && (c & (1 << 1));
-        f.vnni512 = f.avx512 && (c & (1 << 11));
-        f.amx = os_amx && (d & (1 << 24)) && (d & (1 << 25));
-        __cpuidex(r, 7, 1);
-        f.avx_vnni = f.avx2 && (r[0] & (1 << 4));
-        f.bf16 = f.avx512 && (r[0] & (1 << 5));
-    }
-    return f;
-}
-// The CPU engine file to load, best first (the next ones are fallbacks if a file is missing or won't load).
-std::vector<std::string> cpu_engine_order() {
-    const CpuFeats c = cpu_feats();
-    struct V { const char* name; int score; bool ok; };
-    const bool hsw = c.fma && c.f16c && c.bmi2 && c.avx2;
-    const V vs[] = {                                           // name order, as ggml finds them in the folder
-        {"alderlake",      108,  hsw && c.avx_vnni},
-        {"cannonlake",     137,  c.avx512 && c.bmi2 && c.vbmi},
-        {"cascadelake",    1161, c.avx512 && c.bmi2 && c.vnni512},
-        {"cooperlake",     1673, c.avx512 && c.bmi2 && c.vnni512 && c.bf16},
-        {"haswell",        44,   hsw},
-        {"icelake",        1161, c.avx512 && c.bmi2 && c.vbmi && c.vnni512},
-        {"ivybridge",      17,   c.avx && c.f16c},
-        {"piledriver",     17,   c.avx && c.f16c && c.fma},
-        {"sandybridge",    17,   c.avx},
-        {"sapphirerapids", 3721, c.avx512 && c.bmi2 && c.vbmi && c.vnni512 && c.bf16 && c.amx},
-        {"skylakex",       137,  c.avx512 && c.bmi2},
-        {"sse42",          5,    c.sse42},
-        {"x64",            1,    true},
-        {"zen4",           1673, c.avx512 && c.bmi2 && c.vbmi && c.vnni512 && c.bf16},
-    };
-    std::vector<V> ok;
-    for (const V& v : vs) if (v.ok) ok.push_back(v);
-    std::stable_sort(ok.begin(), ok.end(), [](const V& a, const V& b) { return a.score > b.score; });
-    std::vector<std::string> out;
-    for (const V& v : ok) out.push_back(v.name);
-    return out;
-}
-std::filesystem::path exe_dir() {
-    wchar_t buf[32768];
-    const DWORD n = GetModuleFileNameW(nullptr, buf, 32768);
-    return std::filesystem::path(std::wstring(buf, n)).parent_path();
-}
-bool g_by_ggml = false;                                          // ggml loaded an engine file itself: its own list of devices has more than ours
-// Loads only the engines tierlm uses; false if it couldn't (then ggml's own search runs instead).
-bool load_backends_selectively() {
-    const std::filesystem::path dir = exe_dir();
-    const std::string d = dir.string();                          // ggml takes a narrow path: only for plain ones
-    for (char ch : d) if ((unsigned char)ch >= 0x80) return false;
-    bool cpu = own_cpu();
-    for (const std::string& name : cpu ? std::vector<std::string>() : cpu_engine_order()) {
-        const std::filesystem::path f = dir / ("ggml-cpu-" + name + ".dll");
-        if (std::filesystem::exists(f) && ggml_backend_load(f.string().c_str())) { cpu = g_by_ggml = true; break; }
-    }
-    if (!cpu) {                                                  // a build with one plain CPU engine
-        const std::filesystem::path f = dir / "ggml-cpu.dll";
-        if (!std::filesystem::exists(f) || !ggml_backend_load(f.string().c_str())) return false;
-        g_by_ggml = true;
-    }
-    for (const char* gpu : {"cuda", "vulkan", "hip", "sycl", "opencl", "rpc", "blas"}) {
-        if (g_cuda_none && std::strcmp(gpu, "cuda") == 0) continue;   // no card it can run (see above)
-        if (std::strcmp(gpu, "cuda") == 0 && card_reg()) { tmem::dev_add(card_reg()); continue; }   // our own code (card_dev.cpp); ggml's file when a graph needs it
-        const std::filesystem::path f = dir / (std::string("ggml-") + gpu + ".dll");
-        if (std::filesystem::exists(f)) { ggml_backend_load(f.string().c_str()); g_by_ggml = true; }
-    }
-    return true;
-}
-} // namespace
-#endif
 
 // ---- NVIDIA cards the CUDA engine can't run ----
 // A CUDA engine holds compiled code for the generations it was built for ("compute capabilities": 7.0 = Tesla V100,
 // 7.5 = RTX 20, 8.6 = RTX 30, 8.9 = RTX 40, 12.0 = RTX 50). On a card it has no code for, the first GPU step fails
 // and the program stops. So before the CUDA engine starts, tierlm asks NVIDIA's management library (NVML, installed
 // with the driver; asking it doesn't start CUDA) which generation each card is, and lists only the covered ones in
-// CUDA_VISIBLE_DEVICES. The others then appear only through Vulkan, and tierlm uses them there.
+// CUDA_VISIBLE_DEVICES. The others are left out, and tierlm says so.
 // Not done when CUDA_VISIBLE_DEVICES is already set (the user chose), or with TIERLM_CUDA_CHECK=0.
 namespace {
 std::vector<SkippedGpu> g_skipped;
@@ -184,7 +55,7 @@ std::vector<Arch> built_archs() {
         if (i == 0) continue;
         a.cc = std::atoi(e.substr(0, i).c_str());
         std::string rest = e.substr(i);
-        // ggml turns 12X into 12Xa (code for exactly that generation: its 4-bit tensor-core instructions)
+        // our builds compile 12X as 12Xa (code for exactly that generation: its 4-bit tensor-core instructions)
         if (a.cc >= 120 && a.cc < 130 && (rest.empty() || rest[0] == '-')) rest = "a" + rest;
         if (!rest.empty() && (rest[0] == 'a' || rest[0] == 'f')) { a.exact = rest[0] == 'a'; rest = rest.substr(1); }
         if (rest.empty()) a.real = a.virt = true;               // no suffix: compiled code and portable code
@@ -278,9 +149,8 @@ void hide_unsupported_cuda() {
     for (const std::string& k : keep) { if (!list.empty()) list += ','; list += k; }
     set_env("CUDA_VISIBLE_DEVICES", list.empty() ? std::string("-1") : list);   // -1: no cards for CUDA
     g_skipped = skip;
-    g_cuda_none = keep.empty();
     for (const SkippedGpu& g : skip)
-        std::fprintf(stderr, "tierlm: %s (compute capability %d.%d) isn't covered by this build's CUDA engine (%s): it runs through Vulkan instead\n",
+        std::fprintf(stderr, "tierlm: %s (compute capability %d.%d) isn't covered by this build's CUDA engine (%s): it can't be used\n",
                      g.name.c_str(), g.major, g.minor, cuda_built_for().c_str());
 }
 } // namespace
@@ -302,50 +172,8 @@ std::string cuda_built_for() {
 
 void load_backends() {
     static std::once_flag once;
-    std::call_once(once, [] {
-        ggml_log_set(log_filter, nullptr);
-        hide_unsupported_cuda();                                // before the CUDA engine starts
-        if (own_cpu()) tmem::dev_add(tierlm_cpu_reg());  // our processor engine (cpu_engine.cpp)
-#ifdef GGML_BACKEND_DL
-#ifdef _WIN32
-        const bool only_ours = load_backends_selectively() && !g_by_ggml;
-        if (only_ours) return;
-        if (!g_by_ggml)
-#endif
-            ggml_backend_load_all();                            // the best CPU engine, then any GPU engines that load
-#endif
-        tmem::dev_add_theirs();
-    });
+    std::call_once(once, hide_unsupported_cuda);                 // before CUDA starts
 }
-
-static ggml_backend_dev_t cpu_dev() {
-    load_backends();
-    ggml_backend_dev_t d = tmem::dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
-    if (!d) throw std::runtime_error("no CPU engine found: tierlm-cpu.dll must be next to tierlm's programs");
-    return d;
-}
-
-ggml_backend* cpu_backend_init() { return tmem::dev_start(cpu_dev(), nullptr); }
-
-ggml_backend_buffer_type* cpu_buffer_type() { return tmem::dev_kind(cpu_dev()); }
-
-// CPU threads. A model split between GPU and RAM runs dozens of small CPU steps per word (one per layer), with the
-// GPU working in between. Built with OpenMP (the default), each step wakes OpenMP's threads. Built without it
-// (TIERLM_OPENMP=OFF), each CPU backend gets its own ggml thread pool here, whose threads keep checking for work
-// for a while after each step (TIERLM_CPU_POLL, 0-100, default 50: how long they spin before sleeping), so the next
-// step starts without waking them. Without a pool ggml would start new threads for every step.
-namespace {
-struct CpuPool { ggml_threadpool* tp = nullptr; int n = 0; bool pinned = false; };
-std::map<ggml_backend*, CpuPool>& cpu_pools() { static std::map<ggml_backend*, CpuPool> m; return m; }
-std::mutex& cpu_pools_mu() { static std::mutex m; return m; }
-bool cpu_has_openmp(ggml_backend_reg_t reg) {
-    auto fn = (ggml_backend_get_features_t)tmem::maker_function(reg, "ggml_backend_get_features");
-    if (!fn) return true;
-    for (const ggml_backend_feature* f = fn(reg); f && f->name; ++f)
-        if (std::strcmp(f->name, "OPENMP") == 0) return std::strcmp(f->value, "1") == 0;
-    return false;
-}
-} // namespace
 
 std::vector<int> fast_cpus(std::string* what) {
     static std::once_flag once;
@@ -410,92 +238,43 @@ std::atomic<bool>& fast_flag() {
 void set_fast_cores(bool on) { fast_flag() = on; }
 bool fast_cores_on() { return fast_flag(); }
 
-void set_n_threads(ggml_backend* backend, int n_threads, bool may_pin) {
-    ggml_backend_dev_t dev = tmem::queue_device(backend);
-    ggml_backend_reg_t reg = dev ? tmem::dev_maker(dev) : nullptr;
-    if (!reg) return;
-    auto fn = (ggml_backend_set_n_threads_t)tmem::maker_function(reg, "ggml_backend_set_n_threads");
-    if (fn && !tmem::maker_function(reg, "tierlm_cpu_set_threads")) fn(backend, n_threads);
-    if (tmem::dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) return;
-    // ours: its own threads, each kept to one fast core where that is asked for (0.9.11's "fast cores first")
-    using own_set_t = void (*)(ggml_backend_t, int, const int*, int);
-    if (auto own_set = (own_set_t)tmem::maker_function(reg, "tierlm_cpu_set_threads")) {
-        const std::vector<int> c = fast_cores_on() && may_pin ? fast_cpus() : std::vector<int>();
-        const bool keep = !c.empty() && n_threads <= (int)c.size();
-        own_set(backend, n_threads, keep ? c.data() : nullptr, keep ? n_threads : 0);
-        return;
-    }
-    static const bool openmp = cpu_has_openmp(reg);
-    // (fast cores first: a pool whose threads each keep to one fast core; with OpenMP too, which uses the pool's
-    // placement for its own threads)
-    const std::vector<int> fc = fast_cores_on() ? fast_cpus() : std::vector<int>();
-    const bool pin = may_pin && !fc.empty() && n_threads >= 1 && n_threads <= (int)fc.size();
-    // (may_pin false where other pools are pinned: a pool whose threads may run on any core, set so each time, as an
-    // OpenMP thread can come back from a pinned team still kept to its core)
-    const bool unpin = !may_pin && !fc.empty() && n_threads > 1;
-    if (((openmp && !pin) || n_threads < 1) && !unpin) {
-        if (openmp) {                                                 // (no longer pinned: ggml's own threads again)
-            std::lock_guard<std::mutex> lk(cpu_pools_mu());
-            auto it = cpu_pools().find(backend);
-            if (it != cpu_pools().end() && it->second.tp) {
-                auto tp_set0 = (void (*)(ggml_backend_t, ggml_threadpool*))tmem::maker_function(reg, "ggml_backend_cpu_set_threadpool");
-                auto tp_free0 = (void (*)(ggml_threadpool*))tmem::maker_function(reg, "ggml_threadpool_free");
-                if (tp_set0 && tp_free0) { tp_set0(backend, nullptr); tp_free0(it->second.tp); }
-                cpu_pools().erase(it);
-            }
-        }
-        return;
-    }
-    using tp_new_t = ggml_threadpool* (*)(ggml_threadpool_params*);
-    using tp_free_t = void (*)(ggml_threadpool*);
-    using tp_set_t = void (*)(ggml_backend_t, ggml_threadpool*);
-    auto tp_new = (tp_new_t)tmem::maker_function(reg, "ggml_threadpool_new");
-    auto tp_free = (tp_free_t)tmem::maker_function(reg, "ggml_threadpool_free");
-    auto tp_set = (tp_set_t)tmem::maker_function(reg, "ggml_backend_cpu_set_threadpool");
-    if (!tp_new || !tp_free || !tp_set) return;
-    std::lock_guard<std::mutex> lk(cpu_pools_mu());
-    CpuPool& p = cpu_pools()[backend];
-    if (p.tp && p.n == n_threads && p.pinned == pin) return;
-    static const int poll = [] { const char* e = std::getenv("TIERLM_CPU_POLL"); return e ? std::clamp(std::atoi(e), 0, 100) : 50; }();
-    ggml_threadpool_params tpp = ggml_threadpool_params_default(n_threads);
-    tpp.poll = (uint32_t)poll;
-    if (pin) {
-        for (int c : fc) if (c >= 0 && c < GGML_MAX_N_THREADS) tpp.cpumask[c] = true;
-        tpp.strict_cpu = true;
-    } else if (unpin) {
-        const int nc = std::min<int>(GGML_MAX_N_THREADS, (int)std::max(1u, std::thread::hardware_concurrency()));
-        for (int c = 0; c < nc; ++c) tpp.cpumask[c] = true;
-        tpp.strict_cpu = false;
-    }
-    ggml_threadpool* tp = tp_new(&tpp);
-    if (!tp) return;
-    tp_set(backend, tp);
-    if (p.tp) tp_free(p.tp);
-    p.tp = tp; p.n = n_threads; p.pinned = pin;
-}
-
-void forget_cpu_backend(ggml_backend* backend) {              // before the backend is freed: its pool goes too
-    std::lock_guard<std::mutex> lk(cpu_pools_mu());
-    auto it = cpu_pools().find(backend);
-    if (it == cpu_pools().end()) return;
-    ggml_backend_dev_t dev = tmem::queue_device(backend);
-    ggml_backend_reg_t reg = dev ? tmem::dev_maker(dev) : nullptr;
-    auto tp_free = reg ? (void (*)(ggml_threadpool*))tmem::maker_function(reg, "ggml_threadpool_free") : nullptr;
-    if (tp_free && it->second.tp) tp_free(it->second.tp);
-    cpu_pools().erase(it);
-}
-
-std::string cpu_features() {
-    ggml_backend_reg_t reg = tmem::dev_maker(cpu_dev());
-    auto fn = (ggml_backend_get_features_t)tmem::maker_function(reg, "ggml_backend_get_features");
+std::string cpu_features() {                                 // what the processor has that our code for it uses
     std::string out;
-    if (!fn) return out;
-    for (const ggml_backend_feature* f = fn(reg); f && f->name; ++f) {
-        // Instruction sets the engine was built for and uses ("1"), skipping version strings and the like.
-        if (std::strcmp(f->value, "1") != 0) continue;
-        if (!out.empty()) out += ' ';
-        out += f->name;
+#if defined(_M_X64) || defined(__x86_64__)
+    int r[4] = {0, 0, 0, 0};
+    auto ask = [&](int leaf, int sub) {
+#ifdef _MSC_VER
+        __cpuidex(r, leaf, sub);
+#else
+        unsigned a = 0, b = 0, c = 0, d = 0;
+        __cpuid_count((unsigned)leaf, (unsigned)sub, a, b, c, d);
+        r[0] = (int)a; r[1] = (int)b; r[2] = (int)c; r[3] = (int)d;
+#endif
+    };
+    auto add = [&](bool have, const char* name) { if (have) { if (!out.empty()) out += ' '; out += name; } };
+    auto bit = [&](int reg, int n) { return (((unsigned)r[reg] >> n) & 1u) != 0; };
+    ask(0, 0);
+    const int leaves = r[0];
+    ask(1, 0);
+    unsigned long long saved = 0;                                // the registers the system keeps for a program
+    if (bit(2, 27)) {
+#ifdef _MSC_VER
+        saved = _xgetbv(0);
+#else
+        unsigned lo = 0, hi = 0;
+        __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+        saved = ((unsigned long long)hi << 32) | lo;
+#endif
     }
+    const bool y = (saved & 0x6) == 0x6, z = y && (saved & 0xE0) == 0xE0;
+    add(bit(2, 20), "SSE4.2"); add(y && bit(2, 28), "AVX"); add(y && bit(2, 12), "FMA"); add(y && bit(2, 29), "F16C");
+    if (leaves >= 7) {
+        ask(7, 0);
+        const int more = r[0];
+        add(y && bit(1, 5), "AVX2"); add(z && bit(1, 16), "AVX512"); add(z && bit(2, 11), "AVX512_VNNI");
+        if (more >= 1) { ask(7, 1); add(y && bit(0, 4), "AVX_VNNI"); add(z && bit(0, 5), "AVX512_BF16"); }
+    }
+#endif
     return out;
 }
 
@@ -616,28 +395,6 @@ SystemSpecs system_specs() {
         }
     }
     return s;
-}
-
-bool add_rpc_server(const char* endpoints) {
-    load_backends();
-    ggml_backend_reg_t reg = ggml_backend_reg_by_name("RPC");
-    if (!reg) return false;
-    using add_fn = ggml_backend_reg_t (*)(const char*);
-    auto fn = (add_fn)tmem::maker_function(reg, "ggml_backend_rpc_add_server");
-    if (!fn) return false;
-    const std::string all = endpoints;                     // host:port[,host:port...]: one stand-in GPU each
-    for (size_t q = 0; q < all.size(); ) {
-        size_t comma = all.find(',', q);
-        if (comma == std::string::npos) comma = all.size();
-        const std::string ep = all.substr(q, comma - q);
-        q = comma + 1;
-        if (ep.empty()) continue;
-        ggml_backend_reg_t r = fn(ep.c_str());
-        if (!r) return false;
-        ggml_backend_register(r);
-        tmem::dev_add_theirs();
-    }
-    return true;
 }
 
 std::recursive_mutex& device_mutex() { static std::recursive_mutex m; return m; }

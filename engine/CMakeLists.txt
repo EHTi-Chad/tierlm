@@ -7,8 +7,7 @@
 #   engine/cpu               CPU kernels (AVX2 / AVX-512 picked at run time)     #include "cpu/cpu.h"
 #   engine/kernels           device code (headers; its host tests are registered below)
 #
-# No ggml anywhere in this target. ggml appears only as a test oracle in engine/core's own standalone build
-# (TLM_GGML_DIR), never here. The folders' own CMake/Make files stay for standalone work.
+# The folders' own CMake/Make files stay for standalone work.
 find_package(Threads REQUIRED)
 
 add_library(tlm_engine STATIC

@@ -9,7 +9,7 @@
 //       so an image can be cut in the middle). With the model's MTP draft block: "mtp" its prediction after the
 //       last id, run over every place at once, "mtp-step" one place at a time, "mtp-N" N at a time; "gen" the 24
 //       tokens the model writes next (greedy; out.f32: their ids), "gen-spec" the same guessing ahead.
-// Environment: TIERLM_DEVICE (cpu, CUDA0, ...) as for the other tools; TIERLM_VISION_EXACT=1 plain attention.
+// Environment: TIERLM_DEVICE (CUDA0, ...) as for the other tools.
 #include "model.h"
 #include "speculate.h"
 #include "vision.h"
@@ -42,13 +42,11 @@ int main(int argc, char** argv) {
     if (argc < 4) { std::fprintf(stderr, "usage: %s mmproj.gguf image.png out.f32 [max_tokens]  (see the source for more)\n", argv[0]); return 1; }
     try {
         load_backends();
-        if (const char* ep = std::getenv("TIERLM_RPC"))           // tests: a stand-in GPU (ggml's RPC backend)
-            if (!add_rpc_server(ep)) throw std::runtime_error("TIERLM_RPC needs a build with -DGGML_RPC=ON");
         const char* dev = std::getenv("TIERLM_DEVICE");
         const int threads = std::max(1u, std::thread::hardware_concurrency() / 2);
         const std::string mode = argv[2];
         if (mode == "--patches") {
-            auto v = Vision::load(argv[1], dev ? dev : "cpu");
+            auto v = Vision::load(argv[1], dev ? dev : "auto");
             const auto bytes = read_file(argv[3]);
             const auto p = v->prepare(decode_image(bytes.data(), bytes.size()), argc > 5 ? std::atoi(argv[5]) : 0);
             write_floats(argv[4], p.patches);
@@ -57,7 +55,7 @@ int main(int argc, char** argv) {
         }
         if (mode == "--chat") {
             if (argc < 8) throw std::runtime_error("--chat needs model.gguf image.png out.f32 MODE ids");
-            auto v = Vision::load(argv[1], dev ? dev : "cpu");
+            auto v = Vision::load(argv[1], dev ? dev : "auto");
             LoadOptions o;
             if (dev) o.device = dev;
             o.max_ctx = 2048;
@@ -72,7 +70,7 @@ int main(int argc, char** argv) {
                 if (b == std::string::npos) b = list.size();
                 const auto bytes = read_file(list.substr(a, b - a).c_str());
                 const auto p = v->prepare(decode_image(bytes.data(), bytes.size()));
-                const std::vector<float> words = v->encode(p, threads);
+                const std::vector<float> words = v->encode(p);
                 const int rows = p.gh / v->merge(), ncol = p.gw / v->merge();
                 imgs.push_back({m->add_image(0x1234 + (uint64_t)imgs.size(), words, rows, ncol), p.tokens(), rows, ncol});
                 a = b + 1;
@@ -133,19 +131,19 @@ int main(int argc, char** argv) {
             std::printf("%zu tokens, %zu image(s), the first %d image words (%dx%d)\n", ids.size(), imgs.size(), imgs[0].n, imgs[0].rows, imgs[0].cols);
             return 0;
         }
-        auto v = Vision::load(argv[1], dev ? dev : "cpu");
+        auto v = Vision::load(argv[1], dev ? dev : "auto");
         const auto bytes = read_file(argv[2]);
         const auto p = v->prepare(decode_image(bytes.data(), bytes.size()), argc > 4 ? std::atoi(argv[4]) : 0);
         if (const char* r = std::getenv("TIERLM_VISION_TIMES"))          // (that many reads first, each timed)
             for (int k = std::atoi(r); k > 0; --k) {
                 const auto t0 = std::chrono::steady_clock::now();
-                v->encode(p, threads);
+                v->encode(p);
                 std::fprintf(stderr, "read in %.1f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
             }
-        const std::vector<float> words = v->encode(p, threads);
+        const std::vector<float> words = v->encode(p);
         write_floats(argv[3], words);
         std::printf("%d %d %d\n", p.gh / v->merge(), p.gw / v->merge(), v->out_dim());
-        std::fprintf(stderr, "vision on %s%s\n", v->device_name().c_str(), v->gpu_helps() ? (v->last_helped() ? " (the GPU helped)" : " (no room on the GPU)") : "");
+        std::fprintf(stderr, "vision on %s\n", v->device_name().c_str());
         return 0;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "error: %s\n", e.what());

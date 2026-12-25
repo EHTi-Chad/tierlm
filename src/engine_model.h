@@ -1,0 +1,63 @@
+// What the loader hands the engine (model_engine.cpp): where each weight and each memory of a model lies, layer by layer. Nothing is owned here.
+#pragma once
+#include <cstddef>
+#include <cstdint>
+
+namespace tierlm { namespace em {
+
+struct mat { const void* data; int type; int64_t ne0, ne1; size_t nb1; };                    // ne1 rows of ne0 numbers, nb1 bytes apart
+struct exp { const void* data; int type; int64_t ne0, ne1, ne2; size_t nb1, nb2; };          // ne2 experts' matrices, nb2 bytes apart
+
+enum { DELTANET = 0, ATTENTION = 1 };
+
+// The stream mixer before a block: down and inject as one matrix (di) or two, then up.
+struct mixer { const float* norm; mat di, down, inj, up; };
+
+struct layer {
+    int kind;                                    // DELTANET or ATTENTION
+    mixer mix_attn, mix_ffn;
+    // Gated DeltaNet: q, k, v and the gate z as one matrix or two; beta and alpha as one or two; its memories, written in place
+    mat qkvz, ba, ssm_out, qkv, z, beta, alpha;
+    const float *conv_w, *dt, *a, *ssm_norm;
+    float *conv_state, *ssm_state;
+    // gated attention, its context memory (row p at p * k_row bytes), and the sparse attention's indexer (kc: its keys, one row a position)
+    mat wq, wk, wv, wo;
+    const float *q_norm, *k_norm;
+    void *k_cache, *v_cache;
+    size_t k_row, v_row;
+    mat idx_q, idx_k;
+    const float *idx_q_norm, *idx_k_norm;
+    void* kc;
+    int qsa_ratio, qsa_slot;                     // ratio 0: no indexer; slot: its place among the step's keys
+    // experts (gate and up as one matrix or two; sc_*: each expert's scale, may be null) and the shared expert
+    mat router;
+    exp gate_up, gate, up, down;
+    const float *sc_gu, *sc_gate, *sc_up, *sc_down;
+    mat gate_s, up_s, down_s, gate_inp_s;
+    // the per-layer n-gram embedding (ple_key.data null: none here)
+    mat ple_key, ple_value;
+    const float *ple_norm_key, *ple_norm_query, *ple_norm_conv, *ple_conv;
+    float* ple_state;
+    const void* ple_conv_raw;                    // (the convolution when it isn't in 32-bit floats)
+    int ple_conv_type;
+};
+
+struct model {
+    int n_layer, n_embd, hc, hc_rank;
+    int hc_prescaled;                            // the mixers' norms already hold 1 / hc
+    float rms_eps;
+    int ssm_state, ssm_k_heads, ssm_v_heads, ssm_conv, dn_sigmoid_gate;
+    int n_head, n_head_kv, head_dim, n_rot;
+    float rope_base, rope_scale, rope_attn_factor, kq_scale;
+    int qsa_heads, qsa_dim, qsa_budget, n_qsa;
+    int ctx;                                     // positions the context memory holds
+    int n_expert, n_expert_used, n_ff_exp, n_ff_shexp, expert_renorm;
+    float expert_scale;
+    int ple_dim, ple_heads, ple_kernel, ple_dil;
+    const layer* layers;
+    const float* out_norm;
+    mat out_down, out_up, head;
+    int n_vocab;
+};
+
+} } // namespace tierlm::em

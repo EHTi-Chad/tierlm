@@ -1,7 +1,7 @@
 // How much of a graphics card's memory this program itself holds (0.9.8), so the VRAM other programs take can be
-// told from the model's own (Model::check_room). ggml's engines only report the card's free memory, which every
+// told from the model's own (Model::check_room). The cards' drivers only report the free memory, which every
 // program on the PC moves. On Windows the system keeps the count per program and per card (what Task Manager shows
-// as a program's dedicated GPU memory), read here through DXGI; it covers what the CUDA and Vulkan engines allocate.
+// as a program's dedicated GPU memory), read here through DXGI; it covers all of it.
 // Elsewhere it isn't known (-1), and check_room goes by the card's free memory alone, as before.
 #include "backends.h"
 #include <map>

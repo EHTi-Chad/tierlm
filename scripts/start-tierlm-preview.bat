@@ -1,5 +1,5 @@
 @echo off
-rem tierlm PREVIEW: the new ggml-free engine for the models listed in README-FIRST.txt. Other models run as in tierlm today.
+rem tierlm PREVIEW: tierlm's own engine, for the models listed in README-FIRST.txt.
 rem Runs on port 8041 unless you change it below, so it can't clash with your normal tierlm on 8040. Close this window to stop it.
 setlocal
 cd /d "%~dp0"
@@ -14,7 +14,7 @@ rem (long prompts faster, replies slower). 0 instead of 1: 16 at a time for ever
 rem set "TIERLM_POOL_PREFILL=1"
 echo.
 echo  tierlm PREVIEW with the new engine. Your browser opens http://127.0.0.1:%PORT% in a few seconds.
-echo  README-FIRST.txt lists the models the new engine runs. The window shows "engine: replies run the ggml-free ... step" when it's on.
+echo  README-FIRST.txt lists the models the new engine runs. 
 echo.
 start "" /b cmd /c "ping -n 4 127.0.0.1 >nul & start http://127.0.0.1:%PORT%"
 if not exist logs mkdir logs

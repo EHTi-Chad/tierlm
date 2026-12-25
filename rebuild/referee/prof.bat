@@ -1,5 +1,5 @@
 @echo off
-rem Speed profile of the new ggml-free Qwen4 step on this PC. Builds C:\dev\tierlm-rebuild as it is
+rem Speed profile of the engine on this PC. Builds C:\dev\tierlm-rebuild as it is
 rem (its branch and files are left alone; TIERLM_Q4X_ENGINE on), refreshes the preview in C:\dev\tierlm-preview, then runs three timed runs on NVIDIA's NVFP4
 rem file and writes every table to C:\dev\referee\results\prof-<date>-<time>\. Never touches C:\tierlm.
 rem Close other programs that use the graphics card first. Takes about 10-20 minutes.

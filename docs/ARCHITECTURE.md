@@ -1,5 +1,9 @@
 # How tierlm works
 
+> **This page describes versions up to 0.9.12**, whose math ran on the ggml library. ggml has since been removed: loading,
+> prompts, replies, pictures and embeddings are all tierlm's own code (`src/`, `engine/`). What the program is now is in
+> [NEW_ENGINE.md](NEW_ENGINE.md). The sections on placement, tiers, guessing and the server still hold in outline.
+
 ## The idea
 
 Large language models normally have to fit in GPU memory (VRAM) to run fast. **Mixture-of-experts (MoE)**
@@ -737,7 +741,7 @@ used to hold whole expert layers. Now it holds the **most-used experts of any la
    lookup tables) and get weight 0 in the part that doesn't hold them, so the sum is the same as unsplit. A pick
    that lives in the other part has to point somewhere:
    - **On the CPU** (the RAM part, a few tokens at a time) it gets id -1, which the CPU skips (a small change to
-     ggml, see [GGML_CHANGES.md](GGML_CHANGES.md)), so the CPU computes only the experts that are in RAM.
+     ggml, see [GGML_CHANGES.md](https://github.com/EHTi-Chad/tierlm/blob/v0.9.12/docs/GGML_CHANGES.md)), so the CPU computes only the experts that are in RAM.
    - **On a GPU** (the VRAM part, and the RAM part for prompts, which ggml hands to the GPU from 32 tokens) GPU
      kernels need valid ids, and CUDA's also need each token's ids to be different. So such picks go to distinct
      experts of that part that the token didn't pick, with weight 0 (a small CPU op, `distinct_ids`). Each part
@@ -1095,7 +1099,7 @@ pointers stay the same. tierlm turns it on and keeps its graphs steady: the KV c
 steps of 256 positions (above), and one-token steps, several-token steps and the MTP draft head are built in separate
 memory so each keeps its own recording. Without it, a laptop RTX 3070 spent about 22 ms per token mostly launching
 small jobs; with it, Qwen3.6-35B-A3B with experts in RAM went from 21.7 to 33.3 tok/s, with the same results.
-Details: [GGML_CHANGES.md](GGML_CHANGES.md).
+Details: [GGML_CHANGES.md](https://github.com/EHTi-Chad/tierlm/blob/v0.9.12/docs/GGML_CHANGES.md).
 
 ## Auto-tune
 
@@ -1132,7 +1136,7 @@ part of that gap was the chat reading each layer's experts back from the GPU sep
 With plain experts in RAM there is little to overlap: in each layer the CPU's experts need the GPU's attention and
 router, and the GPU's next layer needs the experts' result. With hot experts, a split layer's VRAM experts (and the
 shared expert) run on the GPU while the CPU computes the RAM experts: the graph puts the GPU's work first, and our
-change to ggml's scheduler (Change 3 in [GGML_CHANGES.md](GGML_CHANGES.md)) lets the CPU start without waiting for
+change to ggml's scheduler (Change 3 in [GGML_CHANGES.md](https://github.com/EHTi-Chad/tierlm/blob/v0.9.12/docs/GGML_CHANGES.md)) lets the CPU start without waiting for
 the GPU to finish and batches the copies between them. Measured: +22-44% on an RTX 3070 laptop with Qwen3.6-35B-A3B,
 +12% on an RTX 5080 with hot experts, about the same on an RTX 5090 (its GPU work is already short).
 `TIERLM_OVERLAP=0` turns it off.

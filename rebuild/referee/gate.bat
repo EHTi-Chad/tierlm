@@ -13,7 +13,6 @@ rem  REFEREE_HOME  the referee's own folder: this file, candidates.txt, the save
 rem  SRC           the code to build (its own folder: never C:\tierlm). Built as it is: its branch, commit and files are
 rem                left alone, so get new code with git first. Only when it is missing is it cloned, from REPO
 rem  REPO          where a missing SRC is cloned from (its rebuild branch)
-rem  MAIN_CLONE    your usual clone: its copy of ggml is borrowed for the submodule (no download if it has the commit)
 rem  CUDA_VER      the CUDA toolkit to build with: 12.8 (PLAN, Chad's decision). 12.9 works too (the releases until now)
 rem  CUDA_ARCHS    GPU generations to build for: 120 = RTX 50 (this PC). 75;86;89;120 = every target card, slower build
 rem  PY            Python (the tests' environment has numpy and gguf, needed for the kernel parity fixtures)
@@ -22,7 +21,7 @@ set "SRC=C:\dev\tierlm-rebuild"
 set "REPO=https://github.com/EHTi-Chad/tierlm.git"
 set "MAIN_CLONE=C:\dev\tierlm"
 set "CUDA_VER=12.8"
-rem  ON: build the new ggml-free Qwen4 step (TIERLM_ENGINE=2 candidates). If it fails to build, the run goes on without it.
+rem  ON: build the engine (TIERLM_ENGINE=2 candidates). If it fails to build, the run goes on without it.
 set "Q4X=ON"
 set "CUDA_ROOT=C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v%CUDA_VER%"
 rem  If the chosen toolkit is missing but 12.9 is installed, build with 12.9 and say so in the log.
@@ -143,13 +142,6 @@ set "DIRTY="
 for /f "delims=" %%s in ('git -C "%SRC%" status --porcelain --untracked-files^=no') do set "DIRTY=1"
 if defined DIRTY call :say NOTE: it has uncommitted changes. They are built and tested too, and the results say so.
 :src_sub
-git -C "%SRC%" submodule init >>"%LOG%" 2>&1
-if exist "%MAIN_CLONE%\.git\modules\third_party\ggml" git -C "%SRC%" config submodule.third_party/ggml.url "%MAIN_CLONE%/.git/modules/third_party/ggml"
-git -C "%SRC%" -c protocol.file.allow=always submodule update >>"%LOG%" 2>&1 && goto src_done
-call :say The ggml commit is not in %MAIN_CLONE%: fetching it from GitHub
-git -C "%SRC%" config submodule.third_party/ggml.url https://github.com/EHTi-Chad/ggml.git
-if exist "%SRC%\.git\modules\third_party\ggml" git --git-dir="%SRC%\.git\modules\third_party\ggml" remote set-url origin https://github.com/EHTi-Chad/ggml.git >>"%LOG%" 2>&1
-git -C "%SRC%" submodule update >>"%LOG%" 2>&1 || goto sub_fail
 :src_done
 git -C "%SRC%" log -1 --oneline
 git -C "%SRC%" log -1 --oneline >>"%LOG%" 2>&1
@@ -240,7 +232,7 @@ set "RC=1" & goto end
 call :say STOP: could not clone the rebuild branch from %REPO%. See %LOG%.
 set "RC=1" & goto end
 :sub_fail
-call :say STOP: could not check out third_party\ggml. See %LOG%.
+call :say STOP: could not get the code. See %LOG%.
 set "RC=1" & goto end
 :no_vs
 call :say STOP: Visual Studio 2022 with C++ was not found (CUDA 12 needs 2022, not 2026).

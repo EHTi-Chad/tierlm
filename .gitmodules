@@ -1,4 +1,0 @@
-[submodule "third_party/ggml"]
-	path = third_party/ggml
-	url = https://github.com/EHTi-Chad/ggml.git
-	branch = tierlm

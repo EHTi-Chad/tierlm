@@ -142,14 +142,8 @@ std::vector<float> Speculator::prompt(const std::vector<int32_t>& toks, int n_th
     h_pos_ = end - 1;
     mtp_valid_ = end;
     dfl_next_ = dfl ? end : -1;
-    // (each reply starts guessing; 0.9.12: but how long it rests after a losing round carries over from the replies
-    // before, as within one reply, and comes back down after a round that wins. On Vulkan, where a check costs nearly
-    // as much per token as plain steps (an RTX 5090 on Vulkan, Qwen4: 23 ms for a check of 3 against 17.5 for one
-    // token), short replies each began with a fresh 32-step rest and spent half their tokens guessing at a loss:
-    // the benchmark's 160-token answers ran 18% slower with DFlash than without. Where guessing wins, nothing changes.)
-    // (CUDA keeps starting each reply's rests at 32 steps, as measured best there.)
-    if (m_.cuda_or_cpu()) dfl_rest_len_ = 32;
-    else dfl_rest_len_ = std::min(dfl_rest_len_, 128);
+    // (each reply starts guessing, its rests after a losing round at 32 steps)
+    dfl_rest_len_ = 32;
     dfl_pend_.clear(); dfl_rest_ = 0; dfl_round_n_ = 0; dfl_round_s_ = dfl_round_tok_ = 0; dfl_resting_ = false;
     mtp_pend_drop(); mtp_rest_ = 0; mtp_round_n_ = 0; mtp_round_s_ = mtp_round_tok_ = 0; mtp_resting_ = false; mtp_rest_len_ = 32;
     hist_ = toks;
@@ -360,7 +354,6 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
         // The guess rule with an MTP block and sampling (Dec 24; greedy guesses come in one graph and are cut by cost_pick
         // below). Its guesses are made one at a time, so it is asked twice a place, both times before the place's guess is
         // drawn: is another guess worth making (taken to be as sure as the last), and, its chances known, worth checking?
-        // Replies of the new engine only: a check of another width costs ggml's graph a new layout.
         // Off until it is tested: TIERLM_DRAFT_COST_MTP=1 turns it on (with it off, sampling keeps the adaptive rule, as before).
         static const bool mtp_rule_on = [] { const char* e = std::getenv("TIERLM_DRAFT_COST_MTP"); return e && *e && *e != '0'; }();
         mtp_ahead = mtp_rule_on && cost && dist_ && card_on && !self_used;

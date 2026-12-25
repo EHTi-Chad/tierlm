@@ -1,6 +1,6 @@
 #pragma once
 #include <chrono>
-#include "moe_worker.h"
+#include "tmem.h"
 #include "mapped_file.h"
 #include "ssd_keep.h"
 #include "tensor_tab.h"
@@ -19,34 +19,12 @@
 #include <mutex>
 #include <vector>
 
-struct ggml_context;
-struct ggml_tensor;
-struct ggml_cgraph;
-struct ggml_backend;
-struct ggml_backend_buffer;
-struct ggml_backend_buffer_type;
-struct ggml_backend_sched;
-struct ggml_backend_event;
-
 namespace tierlm {
 
 // (TIERLM_ENGINE=2) wait for the new engine's queued state commit (src/model_engine.cpp); a no-op without it
 void engine_settle();
 
-// The architectures tierlm can run. Most modern models are variations on one transformer design; these
-// switches describe the variations, so one graph builder covers them all.
-//   llama     Llama 2/3, Mistral, Mixtral (MoE), and most Llama-style models
-//   qwen2     Qwen2 / Qwen2.5: Llama-style, with biases on Q/K/V
-//   qwen3     Qwen3 dense: per-head QK-norm, head size not tied to the model width
-//   qwen3moe  Qwen3 MoE (e.g. Qwen3-30B-A3B)
-//   olmoe     OLMoE: QK-norm over the full width, expert weights not renormalised
-//   qwen3next Qwen3-Next / Qwen3-Coder-Next (80B-A3B): the hybrid's predecessor, with differently stored weights
-//   qwen35moe Qwen3.5 / 3.6 MoE (e.g. Qwen3.6-35B-A3B): the same hybrid, with experts plus a shared expert
-//   qwen35    Qwen3.5 / 3.6 / 3.8 dense: a hybrid. Three of every four layers use Gated DeltaNet linear
-//             attention (a fixed-size running memory instead of a KV cache); the rest use gated full
-//             attention with partial RoPE.
-//   gpt-oss   OpenAI gpt-oss (20B, 120B, and derivatives): MoE with biases everywhere, attention sinks, every
-//             other layer attending to the last 128 tokens only, YaRN positions, clamped SwiGLU experts.
+// The model types tierlm's engine runs (kArchs in src/model/load.cpp). Any other file is refused with a clear message.
 bool arch_supported(const std::string& arch);
 // A separate MTP draft file ("mtp-*.gguf") in the same folder that matches this model, or "".
 std::string mtp_companion(const std::string& model_path);
@@ -62,14 +40,13 @@ std::vector<std::string> supported_archs();
 namespace tierlm {
 
 // The SSD tier's read-ahead for one layer: its expert tensors on the drive (see prefetch_experts in model.cpp).
-struct SsdPrefetch { const ggml_tensor* parts[4] = {}; long long n_expert = 0; int layer = -1; SsdKeep* keep = nullptr; };
+struct SsdPrefetch { const Tensor* parts[4] = {}; long long n_expert = 0; int layer = -1; SsdKeep* keep = nullptr; };
 
-// Forward pass through ggml's backend API, so it runs on any ggml device (CPU, Vulkan, CUDA, ...).
-// All weights and the KV cache live on one device for now; the tier loader will later spread them out.
+// A loaded model: its weights in VRAM, RAM and on the SSD, its context memory, and the engine that runs it (model_engine.cpp).
 class Model {
 public:
-    // device: "auto" (the biggest dedicated GPU, else an integrated one, else the CPU), "cpu", "gpu",
-    // or a specific ggml device name such as "Vulkan0" or "CUDA0".
+    // device: "auto" (the biggest dedicated GPU, else an integrated one), "gpu",
+    // or a card's name such as "CUDA0".
     static std::unique_ptr<Model> load(const std::string& path, const LoadOptions& opt);   // throws on failure
     static std::unique_ptr<Model> load_once(const std::string& path, const LoadOptions& opt);
     static std::unique_ptr<Model> load(const std::string& path, int max_ctx = 0, const std::string& device = "auto") {
@@ -105,13 +82,11 @@ public:
     // TIERLM_MTP_GPU_PICK=0: Pick reads the whole row and works it out here, as before 0.9.8.2.
     enum class MtpOut { Logits, Pick, Nothing };
     struct MtpPick { int32_t tok = -1; float p = 0.0f; };
-    bool has_mtp() const { return mtp_ != nullptr; }
-    // Which engine writes replies' words: "new" (the ggml-free engine), "graph" (ggml's graph), or "" while undecided (the first reply decides).
+    bool has_mtp() const { return mtp_ != nullptr && !mtp_off_; }
+    // Which engine writes replies' words: "new" (tierlm's engine), "off" (it stopped, or can't take the model), or "" while undecided (the first reply decides).
     const char* engine_running() const;
     // ---- a DFlash 2 drafter (see dflash.h), loaded with LoadOptions::dflash ----
-    // Every GPU in use runs CUDA, or there is none (speculate.cpp: guessing that loses is remembered longer elsewhere)
-    bool cuda_or_cpu() const { return strided_views_ok(); }
-    bool has_dflash() const { return dfl_ != nullptr; }
+    bool has_dflash() const { return dfl_ != nullptr && !dfl_off_; }
     const DflashConfig* dflash_config() const;
     const std::string& dflash_path() const;
     int dflash_tap_width() const;                 // the numbers per token in EvalOut::taps
@@ -259,7 +234,7 @@ public:
     const std::string& kv_split_why() const { return kv_split_why_; }
     bool kv_stream() const { return kv_stream_; }
     uint64_t kv_streamed_bytes() const { return kv_streamed_bytes_; }   // (those keys and values, in bytes)
-    uint64_t kv_staging_bytes() const;            // the card's space a step copies them into: two pieces of the largest layer   // context memory in RAM streamed to the card (split context memory)   // the split context memory's choice, in plain words
+    uint64_t kv_staging_bytes() const { return 0; }
     const EvalStats& stats() const { return stats_; }
     void reset_stats() { stats_ = EvalStats(); }
     uint64_t kv_bytes() const { return kv_bytes_; }
@@ -273,7 +248,6 @@ public:
     bool flash_attn() const { return flash_attn_ && !hp_.ink; }   // (Inkling 2's attention has a bias per head and pair: worked out in the open)
     // Inkling 2 writing a reply (0.9.7): flash attention with its bias by distance as a mask per head, on CUDA and the
     // CPU (prompts still work it out in the open). What Model info and Copy specs say, from the same test ink_layers uses.
-    bool ink_fa() const;
     const char* kv_type() const;      // "f16", "f32", "q8_0", "q5_0" or "q4_0"
     int batch() const { return batch_; }
     // (0.9.13) the card's free memory beyond a VRAM limit at the load (0: no limit): VRAM that isn't this model's
@@ -286,13 +260,8 @@ public:
     // The most tokens a check of guesses can have (the token before them and the guesses) without taking more
     // working memory than is kept free: at least 5; up to 9 where a prompt batch's memory is larger anyway.
     int check_width() const { return check_width_; }
-    // The most prompt tokens to read in one step that starts at position n_past. Attention's working memory goes
-    // with (tokens in the step) x (the cache span they attend over): the mask alone is 2 bytes for each pair, 2.1 GB
-    // for 4,096 tokens at 262,144. Kept free on the GPU for the worst step, that memory held no weights: Flash-Next
-    // on an RTX 5090 had 5,786 experts in VRAM at a 256K context against 8,930 at 64K, and replies checked their
-    // guesses in 105 ms instead of 44 whatever the conversation's real length. So past batch_span_ positions (65,536)
-    // a step takes fewer tokens, the product staying the same: the worst step is then the same at any context length.
-    int batch_at(int n_past) const;
+    // The most prompt tokens to read in one step that starts at position n_past.
+    int batch_at(int n_past) const { (void)n_past; return batch_; }
     int experts_default() const { return n_expert_used_file_; }   // active experts the model was trained with
 
     // ---- several conversations at once ----
@@ -343,7 +312,6 @@ private:
     // QSA (Flash-Next's sparse attention): each indexed layer's raw indexer keys, per conversation, by position
     // (qsa_dim numbers each), and that layer's norm weights; kept in RAM, read by the mask-making op.
 public:
-    struct QsaCall { const Model* m; int i; };
     struct QsaLayer { int layer = -1, ratio = 0; std::vector<float> qn, kn; std::vector<std::vector<float>> keys;
                       std::vector<std::vector<float>> blocks; };   // per conversation: finished blocks' keys, normed and rotated
     struct QsaBatch {                           // the step being computed: each token's conversation, position, rotation
@@ -351,7 +319,6 @@ public:
     };
     const QsaLayer& qsa_layer(int i) const { return qsa_[i]; }
     void qsa_block_key(const QsaLayer& Q, const float* const* raw, const std::array<int, 3>& pos, float* out) const;
-    void qsa_mask(const QsaLayer& Q, const ggml_tensor* mask, const ggml_tensor* q, const ggml_tensor* k, ggml_tensor* dst, int ith, int nth) const;
 private:
 #include "model/qsa.inc"
 #include "model/homes.inc"

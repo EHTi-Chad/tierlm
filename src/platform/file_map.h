@@ -1,4 +1,4 @@
-// src/platform/file_map.h: the one OS service the ggml-free GGUF reader (engine/core/gguf*) needs, a whole file mapped
+// src/platform/file_map.h: the one OS service the GGUF reader (engine/core/gguf*) needs, a whole file mapped
 // read-only. OS code lives only in src/platform/ (PLAN.md fence); engine/ calls it from here (S9: was
 // engine/core/os_map.h). Halves: file_map_posix.cpp (Linux), file_map_win.cpp (Windows, not compiled in the sandbox).
 #pragma once

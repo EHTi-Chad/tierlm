@@ -43,7 +43,6 @@
 #include <random>
 #include <thread>
 #include <chrono>
-#include "ggml-backend.h"
 #include "backends.h"
 
 using namespace tierlm;
@@ -119,17 +118,15 @@ int main(int argc, char** argv) {
                 return 0;
             }
         }
-        // Test hooks: TIERLM_RPC=host:port adds an RPC device (seen as a GPU); TIERLM_VRAM_MB limits the VRAM
+        // Test hook: TIERLM_VRAM_MB limits the VRAM
         // the tier loader may use, forcing a model to be split between the device and RAM.
         load_backends();
-        if (const char* ep = std::getenv("TIERLM_RPC"))
-            if (!add_rpc_server(ep)) throw std::runtime_error("TIERLM_RPC needs a build with -DGGML_RPC=ON");
         LoadOptions o;
         o.max_ctx = std::max<int>(512, (int)ids.size() + 8);
         if (const char* v = std::getenv("TIERLM_VRAM_MB")) o.vram_budget_mb = std::atoi(v);
         if (const char* v = std::getenv("TIERLM_VRAM_NOTE")) o.vram_note = v;                 // (a file: the need measured is kept, so the next run loads once)
         if (const char* v = std::getenv("TIERLM_SPLIT")) o.split_mode = v;
-        if (const char* v = std::getenv("TIERLM_DEVICE")) o.device = v;      // e.g. cpu, CUDA0, Vulkan0
+        if (const char* v = std::getenv("TIERLM_DEVICE")) o.device = v;      // e.g. CUDA0
         if (const char* v = std::getenv("TIERLM_BATCH")) o.batch = std::atoi(v);   // prompt tokens per step (tests: with TIERLM_BATCH_SPAN)
         o.mtp = mtp || mtp_step || (gen_spec && !std::getenv("TIERLM_DRAFT_SCRIPT") && !std::getenv("TIERLM_NO_MTP"));   // (TIERLM_NO_MTP: guessing with the model itself)
         o.dflash = gen_spec;                                               // (a DFlash drafter: TIERLM_DFLASH=folder, or one beside the model)
@@ -195,8 +192,8 @@ int main(int argc, char** argv) {
             const auto& p = m->placement();
             std::fprintf(stderr, "home weights: vram %llu ram %llu pinned %llu ssd %llu bytes, mode %s\n", (unsigned long long)p.gpu_weights,
                          (unsigned long long)p.cpu_weights, (unsigned long long)p.pinned_weights, (unsigned long long)p.ssd_weights, p.mode.c_str());
-            std::fprintf(stderr, "home layers: %d, attention in vram %d, ffn in vram %d, kv in vram %d, ssd %d, cold-mapped %d, repacked %d\n",
-                         p.layers, p.attn_gpu, p.ffn_gpu, p.kv_gpu_layers, p.ssd_layers, p.cold_mapped_layers, p.repacked);
+            std::fprintf(stderr, "home layers: %d, attention in vram %d, ffn in vram %d, kv in vram %d, ssd %d, cold-mapped %d\n",
+                         p.layers, p.attn_gpu, p.ffn_gpu, p.kv_gpu_layers, p.ssd_layers, p.cold_mapped_layers);
             for (size_t l = 0; l < p.ffn_vram.size(); ++l) {
                 const size_t hot = l < p.hot.size() ? p.hot[l].size() : 0;
                 std::fprintf(stderr, "home layer %zu: ffn %s, hot experts %zu\n", l, p.ffn_vram[l] ? "vram" : hot ? "split" : "ram", hot);

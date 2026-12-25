@@ -12,9 +12,6 @@
 #include "bf16_q8.h"
 #include "model.h"
 #include "gguf_split.h"
-#include "ggml.h"
-#include "ggml-alloc.h"
-#include "ggml-backend.h"
 #include "backends.h"
 #include "card_mem.h"
 #include "gguf_read.h"
@@ -39,7 +36,36 @@
 
 namespace tierlm {
 
-// The graph of a speculative check, kept until accept() knows how many of its tokens to keep.
+// sparse attention: a block's key from its positions' raw indexer keys (their mean, normed, turned to its first position)
+static void qsa_rotate(const Hparams& hp, float* v, const std::array<int, 3>& pos) {
+    const int P = hp.n_rot, half = P / 2;                    // NeoX halves of the first n_rot numbers, 3-part positions
+    for (int i = 0; i < half; ++i) {
+        int which = 0;                                       // Hugging Face's recomposition_frequencies (T, then H, W)
+        if (hp.mrope) {
+            if (i % 3 == 1 && i < 3 * hp.mrope_sections[1]) which = 1;
+            else if (i % 3 == 2 && i < 3 * hp.mrope_sections[2]) which = 2;
+        }
+        const double th = pos[which] * std::pow((double)hp.rope_base, -2.0 * i / P);
+        const float cs = (float)std::cos(th), sn = (float)std::sin(th), x0 = v[i], x1 = v[i + half];
+        v[i] = x0 * cs - x1 * sn;
+        v[i + half] = x1 * cs + x0 * sn;
+    }
+}
+static void qsa_rms(const Hparams& hp, float* v, const std::vector<float>& w) {
+    const int D = hp.qsa_dim;
+    double ss = 0; for (int i = 0; i < D; ++i) ss += (double)v[i] * v[i];
+    const float r = (float)(1.0 / std::sqrt(ss / D + hp.rms_eps));
+    for (int i = 0; i < D; ++i) v[i] = v[i] * r * w[i];
+}
+void Model::qsa_block_key(const QsaLayer& Q, const float* const* raw, const std::array<int, 3>& pos, float* out) const {
+    const int D = hp_.qsa_dim;
+    for (int i = 0; i < D; ++i) out[i] = 0.0f;
+    for (int j = 0; j < Q.ratio; ++j) for (int i = 0; i < D; ++i) out[i] += raw[j][i];
+    for (int i = 0; i < D; ++i) out[i] /= Q.ratio;
+    qsa_rms(hp_, out, Q.kn);
+    qsa_rotate(hp_, out, pos);
+}
+
 // The KV cache (and the hybrid models' fixed-size running memories) at `ctx` positions, for n_seq conversations:
 // each layer's part on the device that computes the layer (layer_dev_), one buffer per device. Cleared to zero.
 void Model::make_kv(int ctx, int n_seq) {
@@ -50,34 +76,34 @@ void Model::make_kv(int ctx, int n_seq) {
     for (auto* b : draft_buf_) tmem::place_free(b);
     draft_buf_.clear(); draft_tab_.reset(); draft_keep_.clear(); draft_pass_.clear();
     const int nl_all = hp.n_layer + (mtp_ ? 1 : 0), G = (int)gpus_.size(), hd = hp.head_dim;
-    const ggml_type kv_type = (ggml_type)kv_t_;
+    const NumType kv_type = (NumType)kv_t_;
     kv_tab_ = std::make_unique<TensorTab>();
     kv_tab_->room((size_t)(hp.dsv4 ? 8 : 5) * (nl_all + loop_slots_.size()) * n_seq);
-    auto mk = [&](ggml_type t, int64_t a, int64_t b, int64_t c = 1) { return kv_tab_->add("kv." + std::to_string(kv_tab_->size()), t, a, b, c); };
-    std::vector<std::vector<ggml_tensor*>> kv_t(G + 1);              // per GPU, then RAM
+    auto mk = [&](NumType t, int64_t a, int64_t b, int64_t c = 1) { return kv_tab_->add("kv." + std::to_string(kv_tab_->size()), t, a, b, c); };
+    std::vector<std::vector<Tensor*>> kv_t(G + 1);              // per GPU, then RAM
     for (int i = 0; i < nl_all; ++i) {
         auto& L = i < hp.n_layer ? layers_[i] : *mtp_;
         auto& dst = kv_t[layer_dev_[i] >= 0 ? layer_dev_[i] : G];
         if (L.ple_key) {                                              // Flash-Next: the PLE convolution's last inputs
             L.ple_states.clear();
             for (int s = 0; s < n_seq; ++s) {
-                L.ple_states.push_back(mk(GGML_TYPE_F32, (int64_t)hp.hc * hp.n_embd, hp.ple_state_len()));
+                L.ple_states.push_back(mk(NT_F32, (int64_t)hp.hc * hp.n_embd, hp.ple_state_len()));
                 dst.push_back(L.ple_states.back());
             }
         }
         if (hp.ink) {                                                 // Inkling 2: the convolutions' last inputs
             L.ink_states.clear();
             for (int s = 0; s < n_seq; ++s) {
-                L.ink_states.push_back(mk(GGML_TYPE_F32, hp.ink_conv - 1, hp.ink_conv_ch(i)));
+                L.ink_states.push_back(mk(NT_F32, hp.ink_conv - 1, hp.ink_conv_ch(i)));
                 dst.push_back(L.ink_states.back());
             }
         }
         if (L.recurrent) {                                            // DeltaNet: fixed-size state, always f32
             L.conv_states.clear(); L.ssm_states.clear();
             for (int s = 0; s < n_seq; ++s) {                         // one running memory per conversation
-                L.conv_states.push_back(mk(GGML_TYPE_F32, hp.ssm_conv - 1, hp.ssm_conv_dim()));
-                L.ssm_states.push_back(hp.mamba ? mk(GGML_TYPE_F32, hp.m_state, hp.m_inner / hp.m_heads, hp.m_heads)
-                                                : mk(GGML_TYPE_F32, hp.ssm_state, hp.ssm_state, hp.ssm_v_heads));
+                L.conv_states.push_back(mk(NT_F32, hp.ssm_conv - 1, hp.ssm_conv_dim()));
+                L.ssm_states.push_back(hp.mamba ? mk(NT_F32, hp.m_state, hp.m_inner / hp.m_heads, hp.m_heads)
+                                                : mk(NT_F32, hp.ssm_state, hp.ssm_state, hp.ssm_v_heads));
                 dst.push_back(L.conv_states.back());
                 dst.push_back(L.ssm_states.back());
             }
@@ -88,20 +114,20 @@ void Model::make_kv(int ctx, int n_seq) {
         if (L.kind == Hparams::kFfn) continue;                       // Nemotron's expert blocks keep nothing
         if (hp.dsv4) {                                               // DeepSeek V4: rings and compressed entries
             const int ratio = hp.d4_ratio_at(i), ID = hp.d4_id;
-            const ggml_type et = kv_type == GGML_TYPE_F32 ? GGML_TYPE_F32 : GGML_TYPE_F16;   // (entries: f16 unless exact)
-            L.d4_win = mk(GGML_TYPE_F32, hd, d4_ring(hp.d4_win));
+            const NumType et = kv_type == NT_F32 ? NT_F32 : NT_F16;   // (entries: f16 unless exact)
+            L.d4_win = mk(NT_F32, hd, d4_ring(hp.d4_win));
             dst.push_back(L.d4_win);
             if (ratio) {
                 const int64_t ne = ctx / ratio + 1, wid = (ratio == 4 ? 2 : 1) * (int64_t)hd, rr = d4_ring(ratio == 4 ? 8 : ratio);
                 L.d4_ce = mk(et, hd, ne);
-                L.d4_c_rkv = mk(GGML_TYPE_F32, wid, rr);
-                L.d4_c_rgate = mk(GGML_TYPE_F32, wid, rr);
-                for (ggml_tensor* t : {L.d4_ce, L.d4_c_rkv, L.d4_c_rgate}) dst.push_back(t);
+                L.d4_c_rkv = mk(NT_F32, wid, rr);
+                L.d4_c_rgate = mk(NT_F32, wid, rr);
+                for (Tensor* t : {L.d4_ce, L.d4_c_rkv, L.d4_c_rgate}) dst.push_back(t);
                 if (ratio == 4) {
                     L.d4_ie = mk(et, ID, ne);
-                    L.d4_i_rkv = mk(GGML_TYPE_F32, 2 * ID, rr);
-                    L.d4_i_rgate = mk(GGML_TYPE_F32, 2 * ID, rr);
-                    for (ggml_tensor* t : {L.d4_ie, L.d4_i_rkv, L.d4_i_rgate}) dst.push_back(t);
+                    L.d4_i_rkv = mk(NT_F32, 2 * ID, rr);
+                    L.d4_i_rgate = mk(NT_F32, 2 * ID, rr);
+                    for (Tensor* t : {L.d4_ie, L.d4_i_rkv, L.d4_i_rgate}) dst.push_back(t);
                 }
             }
             continue;
@@ -116,7 +142,7 @@ void Model::make_kv(int ctx, int n_seq) {
         L.v_cache = mk(kv_type, lhd, lkv, rows);
         kvd.push_back(L.v_cache);
         if (L.idx_k) {                                               // QSA: the indexer's raw keys, for the GPU's masks
-            L.qsa_kc = mk(GGML_TYPE_F16, hp.qsa_dim, ctx);
+            L.qsa_kc = mk(NT_F16, hp.qsa_dim, ctx);
             dst.push_back(L.qsa_kc);
         }
     }
@@ -126,8 +152,8 @@ void Model::make_kv(int ctx, int n_seq) {
         if (S.recurrent) {                                             // (SenseNova-Loop: DeltaNet's running memory)
             S.conv_states.clear(); S.ssm_states.clear();
             for (int s = 0; s < n_seq; ++s) {
-                S.conv_states.push_back(mk(GGML_TYPE_F32, hp.ssm_conv - 1, hp.ssm_conv_dim()));
-                S.ssm_states.push_back(mk(GGML_TYPE_F32, hp.ssm_state, hp.ssm_state, hp.ssm_v_heads));
+                S.conv_states.push_back(mk(NT_F32, hp.ssm_conv - 1, hp.ssm_conv_dim()));
+                S.ssm_states.push_back(mk(NT_F32, hp.ssm_state, hp.ssm_state, hp.ssm_v_heads));
                 dst.push_back(S.conv_states.back());
                 dst.push_back(S.ssm_states.back());
             }
@@ -137,7 +163,7 @@ void Model::make_kv(int ctx, int n_seq) {
         }
         S.ink_states.clear();
         for (int s = 0; hp.ink && s < n_seq; ++s) {
-            S.ink_states.push_back(mk(GGML_TYPE_F32, hp.ink_conv - 1, hp.ink_conv_ch(i)));
+            S.ink_states.push_back(mk(NT_F32, hp.ink_conv - 1, hp.ink_conv_ch(i)));
             dst.push_back(S.ink_states.back());
         }
         const int64_t rows = ringed(S) ? (int64_t)swa_R_ * n_seq : ctx;
@@ -156,11 +182,11 @@ void Model::make_kv(int ctx, int n_seq) {
                       !(std::getenv("TIERLM_KV_GROW") && !std::strcmp(std::getenv("TIERLM_KV_GROW"), "0"));
     if (grow) {
         const CardMem cm = card_mem(gpus_[0]);                        // (the same code as lend_commit_: the switch is read once a run)
-        std::vector<ggml_tensor*> rest;
-        for (ggml_tensor* t : kv_t[0]) {
+        std::vector<Tensor*> rest;
+        for (Tensor* t : kv_t[0]) {
             const int last = t->ne[2] > 1 ? 2 : 1;                   // (keys, values: [hd, heads, rows]; indexer keys: [dim, rows])
-            const bool rows_ctx = t->ne[last] == ctx && (last == 2 || t->ne[2] == 1) && t->ne[3] == 1 && ggml_is_contiguous(t);
-            ggml_backend_buffer_t b = rows_ctx && cm.alloc ? cm.alloc(cm.dev, tmem::bytes(t)) : nullptr;
+            const bool rows_ctx = t->ne[last] == ctx && (last == 2 || t->ne[2] == 1) && t->ne[3] == 1 && tmem::packed_rows(t);
+            Mem* b = rows_ctx && cm.alloc ? cm.alloc(cm.dev, tmem::bytes(t)) : nullptr;
             if (!b) { rest.push_back(t); continue; }
             t->buffer = b;
             t->data = tmem::place_base(b);
@@ -174,7 +200,7 @@ void Model::make_kv(int ctx, int n_seq) {
     for (int tier = 0; tier <= G; ++tier) {
         auto& ts = kv_t[tier];
         if (ts.empty()) continue;
-        ggml_backend_buffer* b = card_alloc_n(kv_bufts_[tier], ts.data(), (int)ts.size(), G == 1);
+        Mem* b = tmem::place_all(kv_bufts_[tier], ts.data(), (int)ts.size());
         if (!b) throw std::runtime_error("not enough memory for the KV cache (try a smaller context)");
         tmem::place_clear(b, 0);
         kv_bytes_ += tmem::place_size(b);
@@ -208,7 +234,7 @@ void Model::kv_ensure(int rows) {
     if (need) {
         auto room = [&]() -> long long {
             size_t fr = 0, tot = 0;
-            card_room(tmem::queue_device(gpus_[0]), &fr, &tot);
+            tmem::dev_memory(tmem::queue_device(gpus_[0]), &fr, &tot);
             return (long long)fr - ((long long)limit_hide_mb_ << 20) - (long long)lend_margin_;
         };
         if ((long long)need > room() && lent_experts() > 0) lend_drop();
@@ -229,7 +255,7 @@ void Model::kv_ensure(int rows) {
     // moving this model's memory off the card)
     if (kv_solo_ > 0 && need && want_rows > kv_solo_ && !kv_tight_told_) {
         size_t fr = 0, tot = 0;
-        card_room(tmem::queue_device(gpus_[0]), &fr, &tot);
+        tmem::dev_memory(tmem::queue_device(gpus_[0]), &fr, &tot);
         if (tot && fr < ((size_t)384 << 20)) {
             kv_tight_told_ = true;
             std::fprintf(stderr, "context memory: this conversation reached %lld tokens and the card is nearly full (%zu MB free): longer than "
@@ -306,8 +332,6 @@ void Model::resize_ctx(int new_ctx) {
     if (old_region ? ctx_in_use() > new_region * n_seq_max() || new_region < 64 : hi_ > new_ctx)
         throw std::runtime_error("the conversations in the cache use " + std::to_string(ctx_in_use()) + " tokens, more than " +
                                  std::to_string(new_ctx) + ": start a new chat first, or choose a longer context");
-    release_pending();
-    drop_plans();                                               // (the kept graphs point at the cache that is about to be freed)
     const Hparams& hp = hp_;
     const int nl_all = hp.n_layer + (mtp_ ? 1 : 0), n_seq = n_seq_max();
     // 1. what to keep, in RAM
@@ -319,7 +343,7 @@ void Model::resize_ctx(int new_ctx) {
     std::vector<Run> runs;
     if (old_region) { for (int s = 0; s < n_seq; ++s) if (seq_past(s) > 0) runs.push_back({s * old_region, s * new_region, seq_past(s)}); }
     else if (hi_ > 0) runs.push_back({0, 0, hi_});
-    auto get_rows = [&](ggml_tensor* t) {
+    auto get_rows = [&](Tensor* t) {
         const size_t row = t->nb[2];
         size_t n = 0, at = 0;
         for (const Run& r : runs) n += (size_t)r.n * row;
@@ -327,18 +351,18 @@ void Model::resize_ctx(int new_ctx) {
         for (const Run& r : runs) { tmem::read(t, d.data() + at, (size_t)r.from * row, (size_t)r.n * row); at += (size_t)r.n * row; }
         return d;
     };
-    auto put_rows = [&](ggml_tensor* t, const std::vector<uint8_t>& d, bool moved) {
+    auto put_rows = [&](Tensor* t, const std::vector<uint8_t>& d, bool moved) {
         const size_t row = t->nb[2];
         size_t at = 0;
         for (const Run& r : runs) { tmem::write(t, d.data() + at, (size_t)(moved ? r.to : r.from) * row, (size_t)r.n * row); at += (size_t)r.n * row; }
     };
-    auto get = [](ggml_tensor* t, size_t bytes) { std::vector<uint8_t> d(bytes); if (bytes) tmem::read(t, d.data(), 0, bytes); return d; };
+    auto get = [](Tensor* t, size_t bytes) { std::vector<uint8_t> d(bytes); if (bytes) tmem::read(t, d.data(), 0, bytes); return d; };
     for (int i = 0; i < n_all; ++i) {
         auto& L = i < hp.n_layer ? layers_[i] : i < nl_all ? *mtp_ : loop_slots_[i - nl_all];
-        for (ggml_tensor* t : L.ple_states) kept[i].ple.push_back(get(t, tmem::bytes(t)));
-        for (ggml_tensor* t : L.ink_states) kept[i].ink.push_back(get(t, tmem::bytes(t)));
+        for (Tensor* t : L.ple_states) kept[i].ple.push_back(get(t, tmem::bytes(t)));
+        for (Tensor* t : L.ink_states) kept[i].ink.push_back(get(t, tmem::bytes(t)));
         if (L.d4_win) {                                           // DeepSeek V4: rings whole, entries up to hi_
-            for (ggml_tensor* t : {L.d4_win, L.d4_c_rkv, L.d4_c_rgate, L.d4_i_rkv, L.d4_i_rgate, L.d4_ce, L.d4_ie})
+            for (Tensor* t : {L.d4_win, L.d4_c_rkv, L.d4_c_rgate, L.d4_i_rkv, L.d4_i_rgate, L.d4_ce, L.d4_ie})
                 kept[i].conv.push_back(t ? get(t, std::min(tmem::bytes(t), t == L.d4_ce || t == L.d4_ie ?
                                                            (size_t)(hi_ / hp.d4_ratio_at(i) + 1) * t->nb[1] : tmem::bytes(t))) : std::vector<uint8_t>());
         } else if (L.recurrent) {
@@ -375,7 +399,7 @@ void Model::resize_ctx(int new_ctx) {
             tmem::write(L.ink_states[s], kept[i].ink[s].data(), 0, kept[i].ink[s].size());
         if (L.d4_win) {
             size_t j = 0;
-            for (ggml_tensor* t : {L.d4_win, L.d4_c_rkv, L.d4_c_rgate, L.d4_i_rkv, L.d4_i_rgate, L.d4_ce, L.d4_ie}) {
+            for (Tensor* t : {L.d4_win, L.d4_c_rkv, L.d4_c_rgate, L.d4_i_rkv, L.d4_i_rgate, L.d4_ce, L.d4_ie}) {
                 const auto& d = kept[i].conv[j++];
                 if (t && !d.empty()) tmem::write(t, d.data(), 0, std::min(d.size(), tmem::bytes(t)));
             }
@@ -411,9 +435,6 @@ void Model::resize_ctx(int new_ctx) {
             }
     }
     // 5. compute memory for the largest graph at the new size
-    drop_reuse();
-    if (sched_) ggml_backend_sched_reset(sched_);                // (none: loaded without one, see own_load_)
-    if (sched_ && !reserve_worst()) throw std::runtime_error("failed to reserve compute memory for the new context");
     qsa_upload();                                                 // (the new cache starts empty)
 }
 
@@ -421,13 +442,11 @@ void Model::remake_kv(int new_ctx, const std::string& type) {
     engine_settle();                                              // (the new engine's queued commit first)
     std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());
     if (new_ctx < 256) throw std::runtime_error("the context must be at least 256 tokens");
-    const int want = type == "f32" ? GGML_TYPE_F32 : type == "q8_0" ? GGML_TYPE_Q8_0 : type == "q5_0" ? GGML_TYPE_Q5_0 :
-                     type == "q4_0" ? GGML_TYPE_Q4_0 : type == "f16" ? GGML_TYPE_F16 : -1;
+    const int want = type == "f32" ? NT_F32 : type == "q8_0" ? NT_Q8_0 : type == "q5_0" ? NT_Q5_0 :
+                     type == "q4_0" ? NT_Q4_0 : type == "f16" ? NT_F16 : -1;
     if (want < 0) throw std::runtime_error("unknown context memory type: " + type);
-    if (tmem::type_packed((ggml_type)want) && (!flash_attn_ || hp_.head_dim % 32 != 0))
+    if (tmem::type_packed((NumType)want) && (!flash_attn_ || hp_.head_dim % 32 != 0))
         throw std::runtime_error("a " + type + " context memory needs flash attention and whole 32-value heads");
-    release_pending();
-    drop_plans();                                               // (the kept graphs point at the cache that is about to be freed)
     for (int s = 0; s < (int)seq_cells_.size(); ++s) free_cells_from(s, 0);
     n_past_ = 0;
     ckpts_.clear();
@@ -445,7 +464,7 @@ void Model::remake_kv(int new_ctx, const std::string& type) {
         kv_ensure(hi_);
         new_ctx = old_ctx;
     }
-    kv_f32_ = kv_t_ == GGML_TYPE_F32;
+    kv_f32_ = kv_t_ == NT_F32;
     cell_seq_.assign(new_ctx, -1);                                    // (all free: make_kv cleared the cache)
     cell_pos_.assign(new_ctx, -1);
     n_free_ = new_ctx;
@@ -453,9 +472,6 @@ void Model::remake_kv(int new_ctx, const std::string& type) {
     if (seq_region_) seq_region_ = new_ctx / n_seq / 64 * 64;
     free_lo_ = 0;
     hi_ = 0;
-    drop_reuse();
-    if (sched_) ggml_backend_sched_reset(sched_);
-    if (sched_ && !reserve_worst()) throw std::runtime_error("failed to reserve compute memory for the context memory");
     qsa_upload();
     if (!err.empty()) throw std::runtime_error("the context memory stays as it was: " + err);
 }
@@ -493,9 +509,9 @@ void Model::qsa_upload_blocks() {
         std::vector<float> rows(k.begin(), k.begin() + n * D);
         const int64_t nb = std::min<int64_t>((int64_t)bl.size() / D, n / Q.ratio);
         for (int64_t b = 0; b < nb; ++b) std::copy_n(bl.data() + b * D, D, rows.data() + (b * Q.ratio + Q.ratio - 1) * D);
-        std::vector<ggml_fp16_t> h((size_t)(n * D));
+        std::vector<uint16_t> h((size_t)(n * D));
         halves_of(rows.data(), h.data(), n * D);
-        tmem::write(L.qsa_kc, h.data(), s * (size_t)seq_region_ * L.qsa_kc->nb[1], h.size() * sizeof(ggml_fp16_t));
+        tmem::write(L.qsa_kc, h.data(), s * (size_t)seq_region_ * L.qsa_kc->nb[1], h.size() * sizeof(uint16_t));
         }
     }
 }
@@ -511,9 +527,9 @@ void Model::qsa_upload() {
         const std::vector<float>& k = qsa_[L.qsa].keys[s];
         const int64_t D = L.qsa_kc->ne[0], n = std::min<int64_t>((int64_t)k.size() / D, seq_region_ > 0 ? seq_region_ : L.qsa_kc->ne[1]);
         if (n <= 0) continue;
-        std::vector<ggml_fp16_t> h((size_t)(n * D));
+        std::vector<uint16_t> h((size_t)(n * D));
         halves_of(k.data(), h.data(), n * D);
-        tmem::write(L.qsa_kc, h.data(), s * (size_t)seq_region_ * L.qsa_kc->nb[1], h.size() * sizeof(ggml_fp16_t));
+        tmem::write(L.qsa_kc, h.data(), s * (size_t)seq_region_ * L.qsa_kc->nb[1], h.size() * sizeof(uint16_t));
         }
     }
 }

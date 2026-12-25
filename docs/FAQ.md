@@ -3,9 +3,8 @@
 ## Using tierlm
 
 **Do I need a GPU?**
-No. tierlm runs on the CPU too; it's just slower. With a GPU that supports Vulkan (Intel Arc, AMD Radeon,
-NVIDIA GeForce), replies are typically 1.5 to 2 times faster. The pill at the top-left of the page shows which
-device is in use.
+Yes, since ggml was removed: an NVIDIA GeForce RTX 20 to 50 card. Version
+[0.9.12](https://github.com/EHTi-Chad/tierlm/releases/tag/v0.9.12) still runs without one, and on Intel and AMD cards.
 
 **Can I run a model bigger than my VRAM and RAM together?**
 Yes, with the SSD tier: the parts used least stay on a drive and are read as they're needed (see
@@ -100,7 +99,7 @@ Qwen3.6-35B-A3B; **Find the fastest settings** measures it too.
 It uses **CUDA graphs**: each token's GPU work is recorded once and then replayed with a single launch, instead of
 thousands of small launches. On a laptop RTX 3070, Qwen3.6-35B-A3B with experts in RAM went from 21.7 to 33.3
 tokens/second, with exactly the same answers. Intel and AMD cards (Vulkan) and the CPU aren't affected.
-[GGML_CHANGES.md](GGML_CHANGES.md) explains what it took.
+[GGML_CHANGES.md](https://github.com/EHTi-Chad/tierlm/blob/v0.9.12/docs/GGML_CHANGES.md) explains what it took.
 
 **Can I use a different model?**
 Yes, for the common families: Llama (2, 3.x), Mistral and Mixtral, Qwen2/2.5, Qwen3 and Qwen3 MoE, the Qwen3.5 /
@@ -282,7 +281,7 @@ with most of the model in RAM; ordinary dense models slow down a lot.
 An NVIDIA GeForce RTX 20, 30, 40 or 50 card: the newest version, `tierlm-<version>-windows.zip`. Any other card, for now
 [0.9.12](https://github.com/EHTi-Chad/tierlm/releases/tag/v0.9.12): its `windows-rocm.zip` for newer AMD Radeon cards, its `windows-lite.zip`
 (about 20 MB) for Intel Arc and other AMD cards, and its `windows.zip` for older NVIDIA cards such as the GTX series and the
-Tesla V100. From 0.9.13 on, the NVIDIA download has no Vulkan engine, so on a PC without an RTX card it runs on the CPU only.
+Tesla V100. From 0.9.13 on, tierlm needs an RTX card.
 
 **Can other apps use tierlm, like they use LM Studio or Ollama?**
 Yes: tierlm has an OpenAI-compatible API at `http://127.0.0.1:8040/v1`. Open WebUI, Continue, LibreChat and
@@ -305,22 +304,8 @@ Another program is already using the port. Start tierlm on a different one, for 
 reach tierlm and not something else listening on the same port.
 
 **My GPU isn't listed on the setup screen (or it says `device: CPU`)**
-If the setup screen shows a yellow box about `VK_ICD_FILENAMES` or `VK_DRIVER_FILES`, follow it (details
-below). Otherwise, run `tierlm-devices.exe` from a command prompt in the tierlm folder. It lists the GPUs tierlm can see and,
-if Vulkan fails to start, the reason.
-
-- Update your graphics driver from Intel, AMD or NVIDIA.
-- If it reports **"Found no drivers"** or **ERROR_INCOMPATIBLE_DRIVER** even though your driver is current,
-  check for leftover settings that point Vulkan at an old driver: open a command prompt and run
-  `set | findstr /i VK_`. If `VK_ICD_FILENAMES` or `VK_DRIVER_FILES` appear, remove them:
-
-  ```bat
-  reg delete HKCU\Environment /v VK_ICD_FILENAMES /f
-  reg delete HKCU\Environment /v VK_DRIVER_FILES /f
-  ```
-
-  Then sign out of Windows and back in. (A tell-tale sign: Vulkan works when run as administrator but not as
-  your normal account.)
+Run `tierlm-devices.exe` from a command prompt in the tierlm folder: it lists the cards tierlm can use. Only NVIDIA GeForce RTX 20 to
+50 cards are supported. Update your graphics driver if yours is one of those and is missing.
 
 **The first reply on a GPU takes several seconds**
 The graphics driver compiles its GPU programs the first time and caches them. Later replies, and later runs,

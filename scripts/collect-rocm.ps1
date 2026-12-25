@@ -32,6 +32,6 @@ foreach ($b in Get-ChildItem (Join-Path $Out "start-tierlm*.bat")) {
   }
 }
 "tierlm with AMD's ROCm engine. Radeon RX 6000, 7000 and 9000 cards and Ryzen AI Max use it (shown as ROCm0 on the`r`n" +
-"setup screen); every other GPU uses Vulkan. Run start-tierlm.bat: it adds the rocm folder to PATH. For the console`r`n" +
+"setup screen); no other card is used. Run start-tierlm.bat: it adds the rocm folder to PATH. For the console`r`n" +
 "without it, first: set PATH=<this folder>\rocm\bin;%PATH%`r`nAMD's ROCm needs a recent Adrenalin driver." |
   Out-File -Encoding ascii (Join-Path $Out "README-ROCM.txt")

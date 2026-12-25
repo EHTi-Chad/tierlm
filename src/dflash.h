@@ -1,4 +1,5 @@
 #pragma once
+#include "tmem.h"
 // DFlash 2 block drafters (0.9.11): a small model of its own that guesses a whole block of tokens in one pass.
 //
 // How it works (RadixArk's Qwen4-35B-A3B-Dflash2, the SGLang "DFlash2DraftModel" format):
@@ -16,7 +17,6 @@
 //    the drafter's context.
 // Everything here is tierlm's own code, written from the published format (config.json and the tensors' names and
 // shapes) and the description in the DFlash paper (arXiv 2602.06036).
-#include "ggml.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -39,25 +39,15 @@ struct SafeTensor { std::string name, dtype; std::vector<int64_t> shape; uint64_
 std::vector<SafeTensor> read_safetensors_header(const std::string& path);
 
 struct DflashLayer {
-    ggml_tensor *in_norm = nullptr, *post_norm = nullptr;
-    ggml_tensor *wq = nullptr, *wk = nullptr, *wv = nullptr, *wo = nullptr, *q_norm = nullptr, *k_norm = nullptr;
-    ggml_tensor *gate = nullptr, *up = nullptr, *down = nullptr;
-    ggml_tensor *aconv_base = nullptr, *aconv_proj = nullptr, *mconv_base = nullptr, *mconv_proj = nullptr;
-    ggml_tensor *k_ring = nullptr, *v_ring = nullptr;   // [head_dim * n_kv, window] f16: the context's keys and values
+    Tensor *in_norm = nullptr, *post_norm = nullptr;
+    Tensor *wq = nullptr, *wk = nullptr, *wv = nullptr, *wo = nullptr, *q_norm = nullptr, *k_norm = nullptr;
+    Tensor *gate = nullptr, *up = nullptr, *down = nullptr;
+    Tensor *aconv_base = nullptr, *aconv_proj = nullptr, *mconv_base = nullptr, *mconv_proj = nullptr;
 };
 struct DflashWeights {
-    ggml_tensor *fc = nullptr, *hidden_norm = nullptr, *norm = nullptr, *sel_proj = nullptr;
+    Tensor *fc = nullptr, *hidden_norm = nullptr, *norm = nullptr, *sel_proj = nullptr;
     std::vector<DflashLayer> layers;
 };
-
-// The context's keys and values for n new tokens: taps [n_taps * hidden, n] (the target's), pos [n] I32 (positions),
-// cells [n] I64 (ring rows). Adds the writes to gf.
-void dflash_ctx_nodes(ggml_context* c, ggml_cgraph* gf, const DflashWeights& w, const DflashConfig& cf,
-                      ggml_tensor* taps, ggml_tensor* pos, ggml_tensor* cells);
-// The block: emb [hidden, block] (the token chosen, then mask tokens), pos [block] I32, mask [window + block, block]
-// F16 (0 = seen, -inf = not), giving the block's final hidden states [hidden, block].
-ggml_tensor* dflash_block_nodes(ggml_context* c, const DflashWeights& w, const DflashConfig& cf,
-                                ggml_tensor* emb, ggml_tensor* pos, ggml_tensor* mask);
 
 // The candidate selector's tables (on the CPU, BF16 rows straight from the file): [vocab, rank] each.
 struct DflashSelector {

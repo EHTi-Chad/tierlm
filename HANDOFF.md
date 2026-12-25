@@ -2,7 +2,7 @@
 
 The plan, how the engine works, how speed is measured, who does what, how a change gets from idea to release, the builds and git.
 Plan and process only. Rules, paths, build commands and lessons: `CLAUDE.md` (read it first). Where the work stands today, the
-numbers and the next step: `STATUS.md`. Each model's state, and what still uses ggml: `rebuild/MODELS.md`.
+numbers and the next step: `STATUS.md`. Each model's state: `rebuild/MODELS.md`.
 
 ---
 
@@ -11,7 +11,7 @@ numbers and the next step: `STATUS.md`. Each model's state, and what still uses 
 | Part | Where |
 |---|---|
 | Referee: accuracy and speed gates | `rebuild/referee/`, `C:\dev\referee` |
-| Loading and placement (VRAM, RAM, SSD) | `src/model/`, `src/core/placement.*`; `rebuild/contracts/GGML_DEPENDENCIES.md` lists each ggml call to replace |
+| Loading and placement (VRAM, RAM, SSD) | `src/model/`, `src/core/placement.*`; types in `src/tmem.*`, the weights the engine takes in `src/engine_model.h` |
 | Our own file reader and tensor table | `engine/core/` |
 | Kernels, shared by the families | `engine/kernels/` |
 | Qwen4 step, and the engine's frame (graphs, checks, sampling on the card, experts in RAM) | `engine/families/qwen4exp/` |
@@ -70,11 +70,7 @@ XT, a 7800X3D and 32 GB of RAM; the model is Unsloth's Qwen4 UD-IQ4_XS (32 GB; t
 **Gate:** correct replies on a real AMD card, and a comparison with the old engine on the same card, file and settings.
 
 ### Phase 3: ggml out of the finished families
-**Next, before any other model moves (Chad, Dec 23):** Qwen4, NemoChonk, Flash-Next, Qwen3.6, Qwen3.8, gpt-oss and Gemma 4 load, read and reply with no ggml at all,
-in a zip that holds no ggml file. It runs only those families until the others have moved (phase 4).
-
-What still goes to ggml for these two is in `rebuild/MODELS.md`. In order: Qwen4's 1- to 3-bit files, the RAM pool for Qwen4's
-experts too (it was built for NemoChonk), Flash-Next, then prompts, images, and loading and memory through our own core.
+**ggml was removed from the whole app on Dec 25 (Chad: "Cut GGML now").** Left: each family loaded and read again without it.
 
 **ALL SETTINGS in the panel work on the new engine** (Chad, Dec 22), for every model family, on both builds. None may send a model to the
 old engine. The Engine choice itself is gone (Dec 24). The panel's settings are what `loadBody` and `samplingBody` in `web/index.html` send. Go through them one by one: each needs a
@@ -89,7 +85,7 @@ reply on the new engine (the speed line says `engine new`) and right text.
 
 **The KV cache options:** done on Dec 22 for Qwen4, Flash-Next and NemoChonk (`rebuild/results/5090-2026-12-22-kv`); each later family needs them too.
 
-**Gate:** every model of both families loads, reads and replies with no ggml call, on both builds, also when it spills to RAM and
+**Gate:** every model of these families loads, reads and replies, on both builds, also when it spills to RAM and
 to the SSD.
 
 ### Phase 4: the other models
@@ -102,7 +98,7 @@ model spills. The laptop needs a build with its card's code (sm_86): previews 5 
 **Gate, for each family:** every box of its row in `rebuild/MODELS.md` ticked, both spill columns included.
 
 ### Now first: 0.9.13 for NVIDIA (Chad, Dec 24: "NVIDIA first")
-The new engine for the seven finished families, ggml for the rest, as the normal NVIDIA download. **0.9.12 stays up for AMD** and everyone else until the new engine has run
+Our engine and the seven finished families, as the normal NVIDIA download (other models: 0.9.12). **0.9.12 stays up for AMD** and everyone else until the new engine has run
 right on a real AMD card. Phases 3 to 5 go on after it. He says when it's published. In order:
 1. **The program must be fast without the preview's start file.** **Done Dec 24 on the 5080 PC, but for `check-cards.bat amd`** (`5080-2026-12-24-step1`): `scripts\package-windows.bat` builds the new engine, and
    `TIERLM_Q4X_HC_READ`, `EXP2`, `ROUTER2` and `DENSE2` are on by default on NVIDIA (`=0`: off; off on AMD: never run there). The same text and speed with no
@@ -111,18 +107,18 @@ right on a real AMD card. Phases 3 to 5 go on after it. He says when it's publis
    not timed), so no start file sets it. "Find the fastest settings" times it on and off (on, off, off, on), on code and on text, and saves the faster one (a tie, within 2%: on) for that model on that PC
    as `draft_cost` in the model's settings; the page sends it back with each load (`docs/API.md`).
 2. **RTX 20 and 40 code on the 5090:** `rebuild\referee\old-card-test.bat 75` and `89`, each finished family, every reply read (as for RTX 30, `3070-2026-12-23-preview5`).
-3. **Settings:** `rebuild/referee/settings-check.py`, 40 cases, on Qwen4 UD-IQ3_XXS; wrong text or a failed load is a stop. "2 connections" and "processor only" go to ggml: expected.
+3. **Settings:** `rebuild/referee/settings-check.py`, 40 cases, on Qwen4 UD-IQ3_XXS; wrong text or a failed load is a stop. "Processor only" is refused: expected.
 4. **Long chats and pictures** in the chat page, each finished family (`long-chat.py`, `PICS=quads`).
 5. Speed against 0.9.12's saved numbers for each family; none slower.
 6. A release candidate zip, tried by Chad on the 5090, the 5080 and the 3070 laptop. His test decides.
 
-**On the 5080 PC (Chad, Dec 24: he uses the 5090 PC himself all day, so the work goes on there):** a new session, in a clone at `C:\dev\tierlm-rebuild` (branch `rebuild`, with the submodule). Never touch
+**On the 5080 PC (Chad, Dec 24: he uses the 5090 PC himself all day, so the work goes on there):** a new session, in a clone at `C:\dev\tierlm-rebuild` (branch `rebuild`). Never touch
 `C:\tierlm`: it's the copy he uses, but its models may be read (`C:\tierlm\models`). First check what's there: Git, Visual Studio 2022 with C++, CUDA 12.9, Python, room on the disk; ask before installing.
 There first: step 1's build and text, 2, 3, and spills to RAM and SSD (16 GB card, 31 GB of RAM). Not there: anything all on a 32 GB card, the floor test, speeds to compare with the 5090's. The test
 data in `C:\dev\referee` and the 5090's build folders aren't in the repo. Paths in the scripts (`G:\Models`, `C:\dev\referee`) are the 5090 PC's. One PC at a time commits; pull before starting.
 
-### Phase 5: ggml gone, then the next release
-Remove ggml from the build, package both builds, update the docs, and Chad releases. **Each build must hold the code for every card
+### Phase 5: the next release
+Package both builds, update the docs, and Chad releases. **Each build must hold the code for every card
 in scope** (NVIDIA: sm_75, 86, 89, 120; AMD: the 11 targets in `scripts\check-cards.bat`). The preview zips aren't: each is for one card family.
 
 ---
@@ -195,11 +191,9 @@ have failed, or the next step cannot be undone.
 | Reads real NVFP4 files | **RTX 50 only:** one NVFP4 file, output read by a person | none: not on AMD |
 | Spills to RAM and to the SSD | a model bigger than the card, and one bigger than VRAM and RAM together | the same |
 | Speed | section 3; the floor applies to its model | recorded, no floor |
-| No ggml | see below | the same |
 | Final | Chad's test | an AMD tester's run |
 
-**No-ggml check.** Two parts: nothing under `engine/` includes a ggml header, and for each family, a log line shows which engine
-read the prompt and wrote the reply. The final form is a build that links without ggml. `rebuild/referee/fences/fences.py` checks
+**No-ggml check.** The source is no longer there, so any use of it stops the build. `rebuild/referee/fences/fences.py` checks
 three other boundaries (model names, OS calls, CUDA/HIP names in shared code). It reports many hits, so it is a count to bring
 down, not a pass.
 

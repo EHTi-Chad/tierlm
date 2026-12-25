@@ -1,5 +1,5 @@
 // src/core/placement.cpp: see placement.h. The decisions and their comments are load_once's (src/model/load.cpp up to
-// d1ed5db), moved here unchanged in substance: ggml tensors became indices into Input::tensors, the hardware queries
+// d1ed5db), moved here unchanged in substance: tensors became indices into Input::tensors, the hardware queries
 // and switches became Input fields, fprintf(stderr) became io.say.
 #include "core/placement.h"
 
@@ -100,8 +100,8 @@ Plan plan_placement(const Input& in, const Io& io) {
     // the CPU then only reads the few experts each token picks; dense models move whole layers.
     bool by_layer = by_layer_of(in);
     if (by_layer && in.dense_ffn && G == 1 && in.split_mode == "auto") {
-        // The new engine runs a feed-forward part in RAM on the CPU, everything else on the card: when the attention, the running
-        // memories and the context memory fit there, only feed-forward parts go to RAM (else whole layers, as ggml's graph runs them)
+        // The engine runs a feed-forward part in RAM on the CPU, everything else on the card: when the attention, the running
+        // memories and the context memory fit there, only feed-forward parts go to RAM (else whole layers)
         size_t core = kv_need;
         for (const Tensor& t : T) {
             if (t.skip || (t.name == "token_embd.weight" && !tied) || t.name == "per_layer_token_embd.weight") continue;

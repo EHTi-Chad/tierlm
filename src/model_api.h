@@ -13,7 +13,7 @@ struct LoadOptions {
     // Conversations the model can hold and compute at once (eval_seqs). They share the max_ctx cache positions,
     // each taking what it needs; DeltaNet layers keep one small running memory per conversation.
     int parallel = 1;
-    std::string device = "auto";     // "auto", "cpu", "gpu", or a ggml device name ("Vulkan0", "CUDA0")
+    std::string device = "auto";     // "auto", "cpu", "gpu", or a card's name ("CUDA0", "ROCm0")
     int flash_attn = -1;             // 1 on, 0 off, -1 default (on, unless TIERLM_NO_FA is set)
     int kv_f32 = -1;                 // 1 f32 cache, 0 f16, -1 default (f16, unless TIERLM_KV_F32 is set)
     std::string kv_type;             // "f16", "f32", "q8_0", "q5_0" or "q4_0"; overrides kv_f32 when set
@@ -34,14 +34,10 @@ struct LoadOptions {
     //              Qwen3.6-35B-A3B went from 9.9 to 17 tok/s.
     //   "auto"     "experts" for mixture-of-experts models, "layers" for the rest (the default).
     std::string split_mode = "auto";
-    bool repack = true;              // store CPU-side weights in ggml's faster repacked layout where it has one
     bool mtp = false;                // also load the MTP draft block, for speculative decoding (if the file has one)
     // With mtp: a DFlash 2 drafter beside the model (dflash_companion) is used instead of the MTP block (0.9.11).
     // TIERLM_DFLASH=folder: that one; TIERLM_DFLASH=0: never.
     bool dflash = false;
-    // With device "auto" or "gpu": also use the other GPUs of the same kind (several NVIDIA cards with CUDA, say)
-    // as further VRAM tiers, filled after the first one and before system RAM.
-    bool multi_gpu = true;
     std::function<void(float)> progress;   // called while the weights are read, with the share done (0..1)
     // Hot experts: how often each expert has been picked, n_layer x n_expert (from earlier use of this model). With
     // experts in RAM, the most-used experts of each layer then go in VRAM ahead of whole expert layers, so most
@@ -52,16 +48,10 @@ struct LoadOptions {
     // RAM between steps, a few per step). Needs expert_usage. The RAM part keeps a copy of every expert (more RAM:
     // the VRAM experts are in both), so any expert can come or go without reading the file again.
     bool live_hot = false;
-    // (0.9.13) The MoE mailbox (see moe_worker.h): a token's expert layers in one GPU pass, the experts in RAM on a CPU
-    // worker. On by default (one CUDA or ROCm GPU); false, or TIERLM_MAILBOX=0: the earlier way (the page's setting).
-    bool mailbox = true;
     // (0.9.13) VRAM lent to experts (see Model::lend_): with the VRAM experts following the conversation on one NVIDIA
     // card, the VRAM a long prompt's steps need (their working memory) holds more experts while replies are written,
     // given back for the next long prompt. false, or TIERLM_LEND_VRAM=0: not done (the page's setting).
     bool lend_vram = true;
-    // Replies run on the new ggml-free engine (engine/families/<family>) in builds that have it, for the families it runs
-    // (new_engine_families()): no setting. ggml's graph writes them only where that engine can't yet (engine_make says why
-    // in the log). TIERLM_ENGINE=0 (developers): off. The guesser too; TIERLM_Q4X_MTP=0 / TIERLM_Q4X_DFLASH=0: on ggml's graphs.
     // (engine) BF16 weights of the plain matrix products (attention, the shared expert, hyper-connections, the
     // output head) turned into Q8_0 as they are read: half the bytes a word reads and half their memory, at 8 bits'
     // accuracy (what Q8_0 GGUFs ship). NVIDIA's NVFP4 Qwen4 file keeps them all in BF16 (about 5 GB a word read).
@@ -101,7 +91,6 @@ struct Placement {
     int layers = 0;
     int attn_gpu = 0;                            // layers whose attention weights are in VRAM
     int ffn_gpu = 0;                             // layers whose feed-forward / experts are in VRAM
-    int repacked = 0;                            // CPU-side weight tensors stored in the repacked layout
     struct Gpu { std::string name; uint64_t weights = 0, kv = 0; int layers = 0; };
     std::vector<Gpu> gpus;                       // per GPU (more than one with several cards): what it holds
     std::vector<bool> ffn_vram;                  // per layer: its feed-forward part (the experts, in MoE models) is in VRAM
@@ -127,11 +116,8 @@ struct Placement {
     bool split() const { return gpu_weights > 0 && cpu_weights > 0 && !all_on_gpu(); }
 };
 
-// The model families (GGUF general.architecture) this build's new ggml-free engine runs; empty: none (a build
-// without it). Programs test TIERLM_ENGINE_SETTING to know Model::engine_running exists.
+// The model families (GGUF general.architecture) tierlm's engine runs. Programs test TIERLM_ENGINE_SETTING to know Model::engine_running exists.
 std::vector<std::string> new_engine_families();
-// Has this build the new engine, and is it on? (TIERLM_ENGINE=0, for developers: off)
-bool new_engine_on();
 #define TIERLM_ENGINE_SETTING 1
 
 } // namespace tierlm

@@ -18,7 +18,6 @@ set -u
 #  REFEREE_HOME  the referee's own folder: this file, the bundle, candidates.txt, the saved reference, the results
 #  BUNDLE        the rebuild branch as one file (made by make-bundle.sh); without it, SRC is used as it is
 #  SRC           where the rebuild branch is checked out and built (its own folder, never your usual clone)
-#  MAIN_CLONE    your usual clone, if any: its copy of ggml is borrowed for the submodule (no download if it has it)
 #  CUDA_HOME     the CUDA toolkit: 12.8 (PLAN); 12.9 is used if 12.8 is missing. CUDA_ARCHS: 75 = RTX 20 (this PC)
 #  ROCM_PATH     the ROCm install. HIP_ARCHS: the card's gfx name (rocminfo shows it); empty = asked from rocminfo
 #  PY            Python (numpy + gguf for the kernel parity fixtures; torch etc. for the family tests)
@@ -31,7 +30,7 @@ set -u
 : "${CUDA_ARCHS:=75}"
 : "${ROCM_PATH:=/opt/rocm}"
 : "${HIP_ARCHS:=}"
-#  Q4X           ON: build the new ggml-free Qwen4 step (the TIERLM_ENGINE=2 candidates). CUDA, and ROCm for RDNA3/RDNA4
+#  Q4X           ON: build the engine (the TIERLM_ENGINE=2 candidates). CUDA, and ROCm for RDNA3/RDNA4
 #                (gfx1100-1102, gfx1200/1201). If it fails to build, the run goes on without it, as gate.bat does.
 : "${Q4X:=ON}"
 : "${PY:=python3}"
@@ -107,13 +106,6 @@ elif [ -d "$SRC/.git" ]; then
 else
     stop "no bundle at $BUNDLE and no checkout in $SRC (README, 'Getting the code onto the PC')."
 fi
-git -C "$SRC" submodule init >>"$LOG" 2>&1
-[ -d "$MAIN_CLONE/.git/modules/third_party/ggml" ] && git -C "$SRC" config submodule.third_party/ggml.url "$MAIN_CLONE/.git/modules/third_party/ggml"
-if ! git -C "$SRC" submodule update >>"$LOG" 2>&1; then
-    say "The ggml commit is not in $MAIN_CLONE: fetching it from GitHub"
-    git -C "$SRC/third_party/ggml" fetch https://github.com/EHTi-Chad/ggml.git >>"$LOG" 2>&1
-    git -C "$SRC" submodule update >>"$LOG" 2>&1 || stop "could not check out third_party/ggml (see $LOG)."
-fi
 say "Source: $(git -C "$SRC" log -1 --oneline)"
 
 # ---- the toolkit ----
@@ -136,7 +128,7 @@ else
     export PATH="$ROCM_PATH/bin:$PATH"
     say "ROCm: $(cat "$ROCM_PATH/.info/version" 2>/dev/null || echo '?') at $ROCM_PATH, targets $HIP_ARCHS"
     BUILD_DIR="$SRC/build-gate-rocm"
-    GPU_FLAGS=(-DGGML_HIP=ON "-DAMDGPU_TARGETS=$HIP_ARCHS" "-DGPU_TARGETS=$HIP_ARCHS" "-DCMAKE_HIP_ARCHITECTURES=$HIP_ARCHS"
+    GPU_FLAGS=(-DTIERLM_HIP=ON "-DCMAKE_HIP_ARCHITECTURES=$HIP_ARCHS"
                "-DCMAKE_PREFIX_PATH=$ROCM_PATH" "-DCMAKE_HIP_COMPILER=$ROCM_PATH/lib/llvm/bin/clang++")
     # the new step only for the card's own RDNA3/RDNA4 target (a faster build); another card: built without it
     Q4X_ARCHS=$(echo "$HIP_ARCHS" | tr ';' '\n' | grep -x -E 'gfx110[012]|gfx120[01]' | paste -sd';' -)

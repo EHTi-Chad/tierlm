@@ -1,5 +1,5 @@
 @echo off
-rem Does the new engine compile for every card in scope? No graphics card is used, nothing is packaged.
+rem Does the engine compile for every card in scope? No graphics card is used, nothing is packaged.
 rem     scripts\check-cards.bat nvidia     CUDA 12.9: RTX 20, 30, 40, 50 (sm_75, 86, 89, 120), the engine library
 rem     scripts\check-cards.bat amd        ROCm: RX 5000 to 9000 (11 targets), the engine library, then the whole server
 rem                                        for the RX 9070 family (the only one whose library package is installed)
@@ -22,7 +22,7 @@ echo usage: scripts\check-cards.bat nvidia ^| amd & exit /b 1
 set "CUDA_ROOT=%ProgramFiles%\NVIDIA GPU Computing Toolkit\CUDA\v12.9"
 if not exist "%CUDA_ROOT%\bin\nvcc.exe" ( echo CUDA 12.9 not found. & exit /b 1 )
 set "PATH=%CUDA_ROOT%\bin;%PATH%"
-cmake -S . -B build-check-nvidia -G Ninja -DCMAKE_BUILD_TYPE=Release -DTIERLM_CUDA=ON -DTIERLM_VULKAN=OFF -DTIERLM_Q4X_ENGINE=ON "-DCMAKE_CUDA_ARCHITECTURES=75;86;89;120" || exit /b 1
+cmake -S . -B build-check-nvidia -G Ninja -DCMAKE_BUILD_TYPE=Release -DTIERLM_CUDA=ON "-DCMAKE_CUDA_ARCHITECTURES=75;86;89;120" || exit /b 1
 cmake --build build-check-nvidia --target tlm_qwen4exp || ( echo check-cards: NVIDIA FAILED & exit /b 1 )
 echo check-cards: NVIDIA ok ^(sm_75, 86, 89, 120^)
 exit /b 0
@@ -50,8 +50,8 @@ echo check-cards: AMD app ok ^(gfx1201^)
 exit /b 0
 
 :amdconf
-cmake -S . -B %1 -G Ninja -DCMAKE_BUILD_TYPE=Release -DTIERLM_PORTABLE=ON -DTIERLM_CUDA=OFF -DTIERLM_VULKAN=OFF -DGGML_HIP=ON -DTIERLM_Q4X_ENGINE=ON ^
-  -DTIERLM_OPENMP=OFF "-DTIERLM_Q4X_HIP_ARCHS=%~2" -DAMDGPU_TARGETS=gfx1201 -DGPU_TARGETS=gfx1201 -DCMAKE_HIP_ARCHITECTURES=gfx1201 ^
+cmake -S . -B %1 -G Ninja -DCMAKE_BUILD_TYPE=Release -DTIERLM_PORTABLE=ON -DTIERLM_CUDA=OFF -DTIERLM_HIP=ON ^
+  "-DTIERLM_Q4X_HIP_ARCHS=%~2" -DAMDGPU_TARGETS=gfx1201 -DGPU_TARGETS=gfx1201 -DCMAKE_HIP_ARCHITECTURES=gfx1201 ^
   "-DCMAKE_PREFIX_PATH=%HP%" "-DHIP_PATH=%HP%" "-DCMAKE_C_COMPILER=%LB%/clang.exe" "-DCMAKE_CXX_COMPILER=%LB%/clang++.exe" "-DCMAKE_HIP_COMPILER=%LB%/clang++.exe" ^
-  -DCMAKE_C_FLAGS=-Wno-error=incompatible-pointer-types -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF
+ 
 exit /b %ERRORLEVEL%

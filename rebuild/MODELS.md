@@ -1,4 +1,8 @@
-# Every model the old engine loads, and where it stands on the new one
+# Every model, and where it stands on our engine
+
+**ggml was removed on Dec 25, 2026 (evening).** A row ticked "In the app" runs on our engine; every other row is **not supported in this
+version** until its support is written. What a note calls "still ggml" is now a gap: the load is refused with a message. Every tick is from a
+build before the removal; none has been run since.
 
 From the loading code: `kArchs` in `src/model/load.cpp:34` (20 chat model types), `is_encoder_arch` in `src/encoder.cpp:14` (2
 embedding types), `is_vision_file` in `src/vision.cpp:129` (1 kind of image file), `mtp_companion` and `dflash_companion`
@@ -13,52 +17,44 @@ The spill columns are ticked for NVIDIA results.
 
 ## Chat models
 
-| Family (name in the file) | Written | In the app | Compiles, NVIDIA | Tested, NVIDIA | Compiles, AMD | Tested, AMD | spills to RAM, tested | spills to SSD, tested | Still ggml |
+| Family (name in the file) | Written | In the app | Compiles, NVIDIA | Tested, NVIDIA | Compiles, AMD | Tested, AMD | spills to RAM, tested | spills to SSD, tested | Not working yet |
 |---|---|---|---|---|---|---|---|---|---|
-| Qwen4-35B-A3B (`qwen4exp`) | [x] | [x] | [x] a | [x] b | [x] a | [ ] | [x] i | [x] i | loading and memory behind ggml's interface, and the cases in c (r) |
+| Qwen4-35B-A3B (`qwen4exp`) | [x] | [x] | [x] a | [x] b | [x] a | [ ] | [x] i | [x] i | the cases in c (r) |
 | Qwen3.8 Flash-Next (`qwen4exp`) | [x] d | [x] d | [x] a | [x] l | [x] a | [ ] | [x] l | [ ] l | the same |
-| NemoChonk (`nemochonk`) | [x] | [x] | [x] a | [x] e | [x] a | [ ] | [x] j | [x] j | loading, memory, and c (r) |
-| Qwen3.5 / 3.6 / 3.8 dense (`qwen35`) | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [x] o | [x] o | the whole model on a card too small for its attention and context memory; loading and memory behind ggml's interface, and c (r) |
-| Qwen3.5 / 3.6 MoE (`qwen35moe`) | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [x] o | [x] o | loading and memory behind ggml's interface, and c (r) |
-| Qwen3-Next, Qwen3-Coder-Next (`qwen3next`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything |
-| gpt-oss 20b, 120b, HyperNova (`gpt-oss`) | [x] | [x] | [x] p | [x] p | [x] p | [ ] | [x] p | [x] p | loading, memory, and c (r) |
-| Gemma 4 E2B, E4B, 26B, 31B (`gemma4`) | [x] | [x] | [x] q | [x] q | [x] q | [ ] | [x] q | [x] q | loading, memory, and c (r) |
-| Gemma 3 (`gemma3`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
-| Llama 2 / 3, Mistral, Mixtral, TinyLlama (`llama`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
-| Qwen2, Qwen2.5 (`qwen2`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
-| Qwen3 (`qwen3`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
-| Qwen3 MoE (`qwen3moe`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
-| OLMoE (`olmoe`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
-| DeepSeek V2 / V3 / R1, Kimi K2, Moonlight, GLM-4.7-Flash (`deepseek2`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
-| DeepSeek V4 Flash (`deepseek4`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
-| Nemotron 3.5 (`nemotron_h_moe`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
-| Inkling 2 (`inkling2`, `inkling2_loop`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
-| SenseNova-Loop (`sensenova_loop`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
-| Flint (`flint`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
+| NemoChonk (`nemochonk`) | [x] | [x] | [x] a | [x] e | [x] a | [ ] | [x] j | [x] j | c (r) |
+| Qwen3.5 / 3.6 / 3.8 dense (`qwen35`) | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [x] o | [x] o | the whole model on a card too small for its attention and context memory; c (r) |
+| Qwen3.5 / 3.6 MoE (`qwen35moe`) | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [x] o | [x] o | c (r) |
+| Qwen3-Next, Qwen3-Coder-Next (`qwen3next`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything: not supported |
+| gpt-oss 20b, 120b, HyperNova (`gpt-oss`) | [x] | [x] | [x] p | [x] p | [x] p | [ ] | [x] p | [x] p | c (r) |
+| Gemma 4 E2B, E4B, 26B, 31B (`gemma4`) | [x] | [x] | [x] q | [x] q | [x] q | [ ] | [x] q | [x] q | c (r) |
+| Gemma 3 (`gemma3`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
+| Llama 2 / 3, Mistral, Mixtral, TinyLlama (`llama`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
+| Qwen2, Qwen2.5 (`qwen2`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
+| Qwen3 (`qwen3`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
+| Qwen3 MoE (`qwen3moe`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
+| OLMoE (`olmoe`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
+| DeepSeek V2 / V3 / R1, Kimi K2, Moonlight, GLM-4.7-Flash (`deepseek2`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
+| DeepSeek V4 Flash (`deepseek4`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
+| Nemotron 3.5 (`nemotron_h_moe`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
+| Inkling 2 (`inkling2`, `inkling2_loop`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
+| SenseNova-Loop (`sensenova_loop`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
+| Flint (`flint`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
 
 ## Embedding models, images and guessing
 
-| Part | Written | In the app | Compiles, NVIDIA | Tested, NVIDIA | Compiles, AMD | Tested, AMD | spills to RAM, tested | spills to SSD, tested | Still ggml |
+| Part | Written | In the app | Compiles, NVIDIA | Tested, NVIDIA | Compiles, AMD | Tested, AMD | spills to RAM, tested | spills to SSD, tested | Not working yet |
 |---|---|---|---|---|---|---|---|---|---|
 | Embedding: BERT style, bge, MiniLM, e5 (`bert`) | [x] | [x] | [x] | [ ] | [ ] | [ ] | [ ] | [ ] | AMD; the card and the processor are ours since Dec 25, never run with a BERT file |
 | Embedding: nomic-embed-text (`nomic-bert`) | [x] | [x] | [x] | [x] | [ ] | [ ] | [ ] | [ ] | AMD; the card (`5080-2026-12-25-own-buf`) and the processor (`5080-2026-12-25-joint-prompts`) are ours since Dec 25 |
 | Images: `qwen3vl_merger` files, for Qwen3.5 / 3.6 / 3.8, Flash-Next and Qwen4 | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | **ours on one NVIDIA card since Dec 25** (`5080-2026-12-25-own-pics`: Qwen3.5-9B and Qwen4 run); ggml: AMD, no card, a card with no room. Qwen4's new engine reads the words it makes (`5090-2026-12-22-long-chat`), with all experts on the card or the RAM pool |
-| Guessing: DFlash 2 drafter (Qwen4) | [x] | [x] | [x] a | [x] b | [x] a | [ ] | [x] k | [x] k | loading; its prompt part |
-| Guessing: MTP block, Qwen4 | [x] | [x] | [x] a | [ ] h | [x] a | [ ] | [ ] | [ ] | loading |
-| Guessing: MTP block, NemoChonk | [x] | [x] | [x] a | [x] n | [x] a | [ ] | [ ] n | [ ] n | loading; the block itself when its experts don't fit on the card |
-| Guessing: MTP block, the Qwen3.5 types | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [ ] | [ ] | loading; the block itself when it isn't all on the card |
-| Guessing: MTP block, SenseNova-Loop | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything |
+| Guessing: DFlash 2 drafter (Qwen4) | [x] | [x] | [x] a | [x] b | [x] a | [ ] | [x] k | [x] k | |
+| Guessing: MTP block, Qwen4 | [x] | [x] | [x] a | [ ] h | [x] a | [ ] | [ ] | [ ] | |
+| Guessing: MTP block, NemoChonk | [x] | [x] | [x] a | [x] n | [x] a | [ ] | [ ] n | [ ] n | the block itself when its experts don't fit on the card |
+| Guessing: MTP block, the Qwen3.5 types | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [ ] | [ ] | the block itself when it isn't all on the card |
+| Guessing: MTP block, SenseNova-Loop | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
 
 The old engine refuses other image files (Gemma's, Nemotron's, Qwen2.5-VL's), Bonsai 2, Phi, GLM-4.5 / 4.6 and MiniMax, so they
 aren't in the scope.
-
-## Shared by all of them, still ggml
-
-Handing out the graphs of what hasn't moved. **Memory types, sizes, placing tensors, the list of devices and unpacking rows are ours since Dec 25** (`src/tmem.cpp`, `5080-2026-12-25-own-buf`;
-ggml's shapes stay for the unmoved models). **Finding and starting the card is ours since Dec 25** (`src/card_dev.cpp`, `5080-2026-12-25-own-dev`: one NVIDIA card, Windows, zip builds; ggml's card file only loads for a graph of its own). Reading the file is ours since Dec 24. **The processor's work is ours since Dec 25** (`tierlm-cpu.dll`, `5080-2026-12-25-own-cpu`): every model's share in RAM, pictures and embeddings on the processor.
-Our own memory code (`engine/core/backend_gpu.cu`) gives the card's memory on one NVIDIA card since Dec 24, and pinned RAM there too; several cards and AMD are still ggml's. The list of a model's tensors is ours too since Dec 24, before midnight (`src/tensor_tab.h`, `5080-2026-12-24-own-table`; its entries keep ggml's shape for the unmoved models); the context memory's entries, the DFlash drafter's 8-bit matrices and the question how much card memory is free since Dec 25 (`5080-2026-12-25-own-kv`); the engine's own table (`engine/core/tensor_table.h`) isn't connected.
-Since Dec 25 a model our engine takes whole loads without ggml's scheduler, graphs and working memory (`Model::own_load_`, `5080-2026-12-25-no-sched`; `TIERLM_OWN_SCHED=0`: as before). A scheduler is made later only when a
-step needs it: a picture's words through an MTP block, or anything the engine refuses. NemoChonk's MTP block with its experts split still gets one at load. `rebuild/contracts/GGML_DEPENDENCIES.md` lists every call.
 
 ## Notes
 

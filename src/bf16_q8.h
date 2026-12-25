@@ -1,6 +1,6 @@
 // Number formats by our own code: 16-bit floats (half: F16, and BF16) to and from 32-bit, and BF16 to Q8_0.
-// A BF16 matrix's rows as Q8_0 blocks (32 numbers: their scale as a half float, then 32 bytes), as the loader reads them: the same bytes as ggml's
-// ggml_quantize_chunk, four numbers at a time on any x86-64. TIERLM_OWN_Q8=0: ggml's; =2: ours, every matrix compared with ggml's (says how many differ).
+// A BF16 matrix's rows as Q8_0 blocks (32 numbers: their scale as a half float, then 32 bytes), as the loader reads them,
+// four numbers at a time on any x86-64.
 #pragma once
 #include <cmath>
 #include <cstdint>

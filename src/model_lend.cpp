@@ -3,7 +3,6 @@
 #include "model.h"
 #include "backends.h"
 #include "card_mem.h"
-#include "ggml-backend.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -77,19 +76,17 @@ void Model::lend_drop() {
 
 // Up to max_experts more copies of the busiest experts in RAM, while the card has room beyond lend_margin_ (and a VRAM
 // limit's). Their bytes are queued on the card's queue, so the step about to run sees them; the maps are written
-// after. Called once a step's graph is allocated, so its working memory is already taken from what's free.
+// after. Called after a step, so its working memory is already taken from what's free.
 void Model::lend_fill(int max_experts) {
     if (!lend_buf_ || lend_full_ || gpus_.empty() || max_experts <= 0) return;
-    ggml_backend_t gpu = gpus_[0];
+    Queue* gpu = gpus_[0];
     size_t fr = 0, tot = 0;
-    card_room(tmem::queue_device(gpu), &fr, &tot);
+    tmem::dev_memory(tmem::queue_device(gpu), &fr, &tot);
     long long room = (long long)fr - ((long long)limit_hide_mb_ << 20) - (long long)lend_margin_;
     if (room <= 0) {
         lend_full_ = true;
         static const bool log = std::getenv("TIERLM_LEND_LOG") != nullptr;
-        if (log) std::fprintf(stderr, "VRAM lent: full at %lld MB free (margin %zu MB); main compute buffers %zu MB\n",
-                              (long long)(fr >> 20) - limit_hide_mb_, lend_margin_ >> 20,
-                              sched_ ? ggml_backend_sched_get_buffer_size(sched_, gpu) >> 20 : (size_t)0);
+        if (log) std::fprintf(stderr, "VRAM lent: full at %lld MB free (margin %zu MB)\n", (long long)(fr >> 20) - limit_hide_mb_, lend_margin_ >> 20);
         return;
     }
     const int E = hp_.n_expert;
@@ -166,73 +163,24 @@ void Model::lend_fill(int max_experts) {
     }
 }
 
-// Before a step is built: a long prompt's step gives the lent copies back (its working memory needs the room); the
-// first reply step after one gives back the long steps' working memory (the scheduler's buffers, the GPU engine's
-// scratch), which the lent copies then take.
+// Before a step that needs much working memory: the lent copies are given back; the first small step after one lends again.
 void Model::lend_before_step(int n_tok) {
     if (!lend_buf_) return;
     if (n_tok > lend_keep_tok_) {
         if (lent_experts() > 0) lend_drop();
-        if (!stream_park_.empty() && !stream_unpark())
-            std::fprintf(stderr, "VRAM lent: the stream's VRAM slots couldn't be made again: this prompt goes without them\n");
         lend_after_prompt_ = true;
-        return;
-    }
-    if (lend_after_prompt_) {
+    } else if (lend_after_prompt_) {
         lend_after_prompt_ = false;
-        static const bool log = std::getenv("TIERLM_LEND_LOG") != nullptr;
-        auto free_mb = [&]() -> long long {
-            size_t fr = 0, tot = 0;
-            if (!gpus_.empty()) card_room(tmem::queue_device(gpus_[0]), &fr, &tot);
-            return (long long)(fr >> 20) - limit_hide_mb_;
-        };
-        const long long f0 = log ? free_mb() : 0;
-        const size_t sb = sched_ && !gpus_.empty() ? ggml_backend_sched_get_buffer_size(sched_, gpus_[0]) : 0;
-        drop_plans();                                            // (graphs placed in the buffers about to go)
-        if (sched_) ggml_backend_sched_release_buffers(sched_);
-        const long long f1 = log ? free_mb() : 0;
-        if (lend_trim_ && !gpus_.empty()) lend_trim_(gpus_[0]);
-        stream_park();
-        const long long f2 = log ? free_mb() : 0;
-        if (log) std::fprintf(stderr, "VRAM lent: after a long prompt, %lld MB free; %lld after its compute buffers (%zu MB) went, %lld "
-                                      "after the engine's scratch and the stream's slots (%zu MB)\n", f0, f1, sb >> 20, f2,
-                              stream_park_size_ >> 20);
         lend_full_ = false;
     }
 }
 
-// After a reply step's graph is allocated (its working memory taken): lend a few more, a step at a time, so the
+// After a reply step: lend a few more, a step at a time, so the
 // copies ride along with the reply instead of holding up its first token.
 void Model::lend_after_alloc(int n_tok) {
     if (!lend_buf_ || n_tok > lend_keep_tok_ || lend_full_) return;
     static const int per_step = [] { const char* e = std::getenv("TIERLM_LEND_STEP"); return e ? std::max(1, std::atoi(e)) : 48; }();
     lend_fill(per_step);
-}
-
-// The stream's slots (setup_stream) given back: the buffer freed, each slot tensor's place in it kept.
-void Model::stream_park() {
-    if (!stream_.buf || !stream_.ctx) return;
-    if (stream_.copy) tmem::queue_wait(stream_.copy);
-    const char* base = (const char*)tmem::place_base(stream_.buf);
-    stream_park_.clear();
-    for (ggml_tensor* t = ggml_get_first_tensor(stream_.ctx); t; t = ggml_get_next_tensor(stream_.ctx, t))
-        if (t->buffer == stream_.buf) stream_park_.push_back({t, (size_t)((const char*)t->data - base)});
-    stream_park_size_ = tmem::place_size(stream_.buf);
-    tmem::place_free(stream_.buf);
-    stream_.buf = nullptr;
-    for (auto& [t, off] : stream_park_) { t->buffer = nullptr; t->data = nullptr; }
-}
-
-// ... and made again before a long prompt: a new buffer, each tensor at its old place in it
-bool Model::stream_unpark() {
-    if (stream_park_.empty() || gpus_.empty()) return false;
-    ggml_backend_buffer_t b = tmem::kind_alloc(tmem::queue_kind(gpus_[0]), stream_park_size_);
-    if (!b) return false;
-    char* base = (char*)tmem::place_base(b);
-    for (auto& [t, off] : stream_park_) { t->buffer = b; t->data = base + off; }
-    stream_.buf = b;
-    stream_park_.clear();
-    return true;
 }
 
 }  // namespace tierlm

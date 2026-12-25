@@ -1,8 +1,6 @@
 #include "tmem.h"
 #include "linktest.h"
 #include "backends.h"
-#include "ggml.h"
-#include "ggml-backend.h"
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -16,13 +14,12 @@ LinkTest link_test(const std::string& want) {
     const auto t_start = clk::now();
     LinkTest r;
     load_backends();
-    // The GPU whose name is in `want` ("CUDA0 (NVIDIA GeForce RTX 5090)" names CUDA0, not the Vulkan view of the
-    // same card), else whose description is, else the first GPU
-    ggml_backend_dev_t dev = nullptr, by_desc = nullptr, first = nullptr;
+    // The GPU whose name is in `want` ("CUDA0 (NVIDIA GeForce RTX 5090)" names CUDA0), else whose description is, else the first GPU
+    Device *dev = nullptr, *by_desc = nullptr, *first = nullptr;
     for (size_t i = 0; i < tmem::dev_count(); ++i) {
-        ggml_backend_dev_t d = tmem::dev_get(i);
+        Device* d = tmem::dev_get(i);
         const auto ty = tmem::dev_type(d);
-        if (ty != GGML_BACKEND_DEVICE_TYPE_GPU && ty != GGML_BACKEND_DEVICE_TYPE_IGPU) continue;
+        if (ty != DevType::Gpu && ty != DevType::Igpu) continue;
         const std::string name = tmem::dev_name(d), desc = tmem::dev_about(d);
         if (!first) first = d;
         if (!want.empty() && want.find(name) != std::string::npos) { dev = d; break; }
@@ -31,22 +28,21 @@ LinkTest link_test(const std::string& want) {
     if (!dev) dev = by_desc ? by_desc : first;
     if (!dev) { r.error = "no GPU found"; return r; }
     r.device = std::string(tmem::dev_name(dev)) + " (" + tmem::dev_about(dev) + ")";
-    ggml_backend_t be = tmem::dev_start(dev, nullptr);
+    Queue* be = tmem::dev_start(dev);
     if (!be) { r.error = "couldn't start the GPU"; return r; }
 
-    ggml_backend_buffer_t dbuf = nullptr;
+    Mem* dbuf = nullptr;
     for (size_t mb : {512, 256, 128, 64}) {                 // (as much as the card has free)
         dbuf = tmem::kind_alloc(tmem::dev_kind(dev), mb << 20);
         if (dbuf) { r.big = mb << 20; break; }
     }
     if (!dbuf) { tmem::queue_free(be); r.error = "not enough free memory on the card (64 MB)"; return r; }
-    ggml_init_params ip{ggml_tensor_overhead() * 2, nullptr, true};
-    ggml_context* ctx = ggml_init(ip);
-    ggml_tensor* t = ggml_new_tensor_1d(ctx, GGML_TYPE_I8, (int64_t)r.big);
+    TensorBag bag;
+    Tensor* t = bag.make(NT_I8, {(int64_t)r.big});
     tmem::put(dbuf, t, tmem::place_base(dbuf));
 
-    ggml_backend_buffer_type_t hbt = tmem::dev_host_kind(dev);
-    ggml_backend_buffer_t hbuf = hbt ? tmem::kind_alloc(hbt, r.big) : nullptr;
+    tmem::Kind hbt = tmem::dev_host_kind(dev);
+    Mem* hbuf = hbt ? tmem::kind_alloc(hbt, r.big) : nullptr;
     char* pin = hbuf ? (char*)tmem::place_base(hbuf) : nullptr;
     r.pinned = pin != nullptr;
     std::vector<char> plain(r.big, 1);
@@ -74,7 +70,6 @@ LinkTest link_test(const std::string& want) {
     r.to_card_plain = gb / best(3, [&] { tmem::write(t, plain.data(), 0, r.big); });
 
     if (hbuf) tmem::place_free(hbuf);
-    ggml_free(ctx);
     tmem::place_free(dbuf);
     tmem::queue_free(be);
     r.ok = true;

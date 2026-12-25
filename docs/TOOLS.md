@@ -62,7 +62,7 @@ tierlm-server.exe C:\models\Qwen3.6-35B-A3B-UD-Q3_K_XL.gguf --ctx 32768 --expert
   file. `--models` on the command line overrides the saved folder.
 - It warns on the page if `VK_ICD_FILENAMES` or `VK_DRIVER_FILES` is set, since these can hide the GPU.
 - **With a model**, it loads that model straight away with the settings given (see above) and opens the chat.
-- `-d <device>` takes a name from `tierlm-devices`, such as `Vulkan0` or `CUDA0`. `auto` picks the dedicated
+- `-d <device>` takes a name from `tierlm-devices`, such as `CUDA0`. `auto` picks the dedicated
   GPU with the most memory, then an integrated GPU, then the CPU.
 - Open `http://127.0.0.1:<port>` in a browser. Run it from the tierlm folder, or pass `--web <folder>` to
   point at the folder holding `index.html`. The page is re-read on every load, so you can edit
@@ -108,7 +108,7 @@ the setup screen shows the planned split before loading, and the dashboard shows
 | `layers` (default) | The last layers that fit, whole, with their part of the KV cache, plus the output layer | 1 | Almost always, especially on Windows |
 | `experts` | Attention, router and KV cache of every layer, then expert layers while they fit | 2 per layer in RAM | Very long conversations, where attention dominates |
 
-In `layers` mode, every operation of a RAM layer is pinned to the CPU. Otherwise ggml would send small
+In `layers` mode, every operation of a RAM layer is pinned to the CPU. Otherwise the card would take small
 weight-free operations (norms, attention over the cache) to the GPU and back, which cost more than they saved.
 
 Measured on a laptop RTX 3070 (8 GB) with a Ryzen 9 5900HX and Qwen3-30B-A3B Q3_K_M (14.7 GB), 100 tokens:
@@ -136,10 +136,8 @@ per-conversation speed printed.
 
 ## tierlm-devices
 
-Lists the backends compiled into this build, the devices ggml can use (with free memory), the version and the
-build type. If a GPU is missing, it prints the error from the GPU backend, which `tierlm-run` cannot show. It
-also warns if `VK_ICD_FILENAMES` or `VK_DRIVER_FILES` is set (and whether the file it names exists), since a
-stale one can hide the GPU or crash Vulkan while it starts.
+Lists the devices it can use (with free memory), the version and the
+build type. If the card is missing, it says why.
 
 ## tierlm-inspect
 
@@ -151,7 +149,7 @@ tierlm-inspect model.gguf [--tensors | --all]
 
 Works on split models too (give it part 1). Shows the architecture, layer and expert counts, total size, size and share by role (experts, attention,
 embedding, ...), and the per-layer size range. `--tensors` lists every tensor. `--all` prints every setting in the
-file and every tensor with its type and shape (`[ne0, ne1, ne2, ne3]`, ggml's order): what to send when a new kind of
+file and every tensor with its type and shape (`[ne0, ne1, ne2, ne3]`): what to send when a new kind of
 model doesn't load.
 
 ## tierlm-plan
@@ -230,7 +228,6 @@ See [BUILD.md](BUILD.md#running-the-tests).
 | `TIERLM_SSD_KEEP=1` | SSD tier, testing: a keep set that locks the busiest experts on the drive in RAM (off by default in 0.9.12; without it the operating system alone decides which experts read from the drive stay in RAM) |
 | `TIERLM_SSD_KEEP_MB=N` | SSD tier: keep at most N MB of the busiest experts on the drive locked in RAM (default: RAM free beyond a quarter of RAM, at most 4 GB, kept free) |
 | `TIERLM_SSD_LOG=1` | SSD tier: every 2 seconds, how much has been asked for ahead from the drive so far |
-| `TIERLM_CUDA_CHECK=0` | Don't check which NVIDIA cards the CUDA engine covers (normally a card it has no code for is hidden from CUDA and used through Vulkan instead; not done either when `CUDA_VISIBLE_DEVICES` is set) |
 | `TIERLM_TRACE=1` | Debugging: prints a summary (size, sum, RMS, first numbers) of each layer's main results as they're computed, to compare a model step by step with a reference |
 | `TIERLM_THREADS=N` | CPU threads for `tierlm-logits` and `tierlm-bench` |
 | `TIERLM_PROFILE=1` | Timing: `tierlm-run` prints a per-token breakdown and the number of graph splits; every tool and the server also print, every 64 reply steps, each device's input-copy and work time per step (`profile:` lines). Each split is waited for while it's on, so everything runs a little slower |
@@ -247,26 +244,22 @@ See [BUILD.md](BUILD.md#running-the-tests).
 | `TIERLM_COLD_MAPPED=n` | Tests: read the RAM part of the n least-used split expert layers straight from the model file instead of RAM (`0`: never). By default only when the weights can't fit in RAM at all (more than the PC's RAM less 3 GB): held in RAM they run much faster (Flash-Next on a 64 GB PC: about 50 tok/s, against 31 read from the file) |
 | `TIERLM_BATCH_LOG=1` | Server, Connections above one: every 2 seconds, how many replies shared each model step, the compute time per step and the share of the time spent computing (`batcher:` lines). Close to the number of replies running means they share steps as they should |
 | `TIERLM_DUMP_SCHED=1` | Debugging: prints each point where the work switches between CPU and GPU |
-| `TIERLM_CPU_OPS=MUL_MAT,...` | Debugging: runs the listed ggml operation types on the CPU, to find which GPU kernel differs |
 | `TIERLM_DEVICE=cpu` | `tierlm-logits` (tests): device to load the model on |
 | `TIERLM_KV_TYPE=q8_0` | KV cache precision for the tools and tests: `f16`, `q8_0`, `q5_0`, `q4_0` or `f32` |
 | `TIERLM_FIDELITY=0` | turns off the fidelity check (Model info's **Check accuracy**, `/api/fidelity`) |
 | `TIERLM_NO_REPACK=1` | Keep RAM weights in the file's layout instead of rearranging them for the CPU (since 0.9.1 they always are when they're pinned, so the GPU can take over their work for long prompts) |
 | `TIERLM_INK_PLAIN=1` | Developers: Inkling 2's graph as first written (more, smaller GPU steps for the same values), to compare with the lean one |
 | `TIERLM_EMBD_VRAM=1` | Developers: the token table in VRAM when it fits (it is looked up by row, so it stays in RAM otherwise), to measure what its place costs |
-| `TIERLM_RPC=host:port[,host:port]` | Tests: add `tierlm-rpc-server` instances as stand-in GPUs (needs a build with `-DGGML_RPC=ON`) |
 | `TIERLM_VRAM_MB=N` / `TIERLM_VRAM_BYTES=n[,n...]` | Tests: VRAM budget for `tierlm-logits`, in MiB, or in bytes per GPU |
 | `TIERLM_SPLIT=layers\|experts` | Tests: split mode for `tierlm-logits` |
 | `TIERLM_LOAD_TRACE=1` | at load, where the time went: reading the file, splitting experts between VRAM and RAM, copying the rest |
 | `TIERLM_SHOW_PROMPT=1` | tierlm-server: write each prompt to the window as the model reads it (chat format, tools, thinking), to compare with a model's own template |
-| `TIERLM_MAMBA_UNROLL=N` | Nemotron: write the Mamba recurrence out as ordinary operations for batches of up to N tokens, in place of ggml's scan (default: only for checks of guesses on GPUs other than CUDA, whose scan keeps no undo points; 0: never) |
 | `TIERLM_EXPERT_USAGE=seed` | Tests: made-up expert usage counts, so models load with hot experts (some layers whole, some split) |
 | `TIERLM_HC_ONE_MM=0` | Qwen4: each stream mixer's two products as two, not one (0.9.9 joined them) |
 | `TIERLM_NORM_FUSED=0` | Qwen4: the stream mixers' norm with a reshape between its steps, as before 0.9.9 (without one, the GPU runs them as one kernel) |
 | `TIERLM_ROUTING_FUSED=0` | Mixture-of-experts models: the router's steps where they fall and its weights' sum unclamped, as before 0.9.9 (0.9.9 puts them one after another, so the GPU runs them as one kernel) |
 | `TIERLM_ROUTING_ALWAYS=1` | `tierlm-server`: record which experts each word used even when every expert is on the card (0.9.9 records them only when they're needed, for experts split between VRAM and RAM) |
 | `TIERLM_G4_KEEP_H=0` | Gemma 4 26B: don't keep the MLP's input for the whole step at one token (0.9.9 keeps it, so the GPU runs gate, up and GeGLU as one kernel) |
-| `TIERLM_CUDA_ROUTER_WIDE=0` | CUDA: the router as one kernel only for the expert counts ggml has it for (powers of 2, 288, 576); 0.9.9 takes any count up to 576 (Nemotron's 240 to 496) |
 | `TIERLM_CUDA_ROUTER_VIEWS=0` | CUDA: gpt-oss's router as separate kernels again (0.9.9 lets it run as one when its scores are read through a reshape) |
 | `TIERLM_CUDA_SIGMOID_SCALE=0` | CUDA: a sigmoid and the scale after it as two kernels (0.9.9 runs them as one) |
 | `TIERLM_CUDA_MIX_GATES=0` | CUDA: Qwen4's stream-mixer gates (a product, its scale, a silu and a sigmoid with its scale) as separate kernels for one token (0.9.10 runs them as one) |
@@ -295,17 +288,14 @@ See [BUILD.md](BUILD.md#running-the-tests).
 | `TIERLM_QSA_CPU=1` | Flash-Next: make the sparse attention's masks on the CPU, as before 0.9.1, instead of on the GPU (to compare; the GPU's are the same choice from 16-bit copies of the indexer's keys) |
 | `TIERLM_STREAM=0` / `=1` | Long prompts with experts split between VRAM and RAM: the RAM experts are copied into two VRAM slots on a second GPU queue, the next layer's while this one computes (an NVIDIA card of 24 GB or more, or a looped model such as Inkling 2 on a smaller card when the two slots are an eighth of it at most; RAM weights pinned). `0`: never (the scheduler copies them before each layer, as before 0.9.1); `1`: on smaller cards too. `TIERLM_STREAM_DEBUG=1` prints each step of setting it up |
 | `TIERLM_PROFILE_PROMPT=1` | One line per prompt batch of more than 64 tokens: its size and position, and the time to build, place, fill and compute it (`prompt batch:` lines) |
-| `TIERLM_COLD_OFFLOAD_MIN=n` | Experts split between VRAM and RAM: the prompt batch size from which the GPU does the RAM experts' work too, copying them over for the batch (default 512 on a 24 GB card or more, 128 otherwise; 256 for layers whose RAM experts are streamed, since 0.9.4; ggml's rule, and tierlm's before 0.8.7, is 32) |
 | `TIERLM_LIVE_MARGIN=1.3` | Live hot experts: how much more an expert in RAM must be wanted than one in VRAM to replace it (times its score, + 0.5) |
 | `TIERLM_LIVE_SYNC=1` | Live hot experts: wait for each copy instead of queuing them all on the GPU (for comparison) |
 | `TIERLM_INK_FA=0` | Inkling 2 writing: attention worked out in the open, as before 0.9.7, instead of flash attention with its bias by distance as a mask per head (CUDA and the CPU) |
-| `TIERLM_CPU_FA_GROUPED=0` | CPU attention while writing over a quantized cache (q8_0 and below): ggml's own paths instead of tierlm's, which turns each block of the cache into numbers once for all the heads that share it (0.9.8; ggml change 8) |
 | `TIERLM_KV_SPLIT=0` / `=1` | Split context memory (0.9.8). When a model's layers all fit on the card but not with their keys and values, every layer stays on the card and only the keys and values that don't fit wait in pinned RAM, copied to the card each step. On by default for NVIDIA cards when what spills is small (at most 1.5 GB and 30% of the keys and values), or for any spill when tierlm measures a fast link to the card at load (20 GB/s or more); `0` turns it off, `1` uses it whenever it applies, on any card |
 | `TIERLM_KV_CHUNK=n` | Split context memory: attention over the context memory streamed from RAM works through it in pieces of n cache rows (default up to 32,768, fewer for long prompt steps), so the card copies one piece at a time into a small staging area. `0`: one piece (the whole context at once, as before). Set on any model, every layer uses pieces: a test of their sums against whole attention |
 | `TIERLM_LINK_GBS=x` | Test (0.9.8): use x GB/s as the speed of the link to the card instead of measuring it, for the split context memory's choice |
 | `TIERLM_KV_STREAM=1` | Test (0.9.8): keys and values kept in RAM are copied to the card each step and attended to there, instead of on the CPU |
 | `TIERLM_KV_RAM=1` | Test (0.9.8): every attention layer's keys and values in RAM, the weights on the card; each word's attention over them runs on the CPU. One GPU, plain attention layers |
-| `TIERLM_INTEL_KV_QUANT=1` | Intel graphics through Vulkan: allow an 8-bit (or smaller) context memory. Without it those cards keep 16-bit, since 8-bit gave garbage replies on an Arc 140V (0.9.8) |
 | `TIERLM_INK_EMPTY_THINK=0` | Inkling 2 with thinking off: no empty thinking block at the start of the model's turn, as before 0.9.7 (it sometimes reasoned in the answer) |
 | `TIERLM_LEND=0` | Models split by whole layers: a RAM layer's prompt work stays on the CPU, as before 0.9.7, instead of going to the GPU for prompt batches of 128 tokens or more (512 on a 24 GB card) with the RAM layers pinned, or in ordinary memory when there isn't RAM to pin them (copied more slowly, and then kept in the file's layout, not repacked) (Qwen3.8-27B Q6_K with 34 of 64 layers in RAM: 75 tok/s that way, 1,421 lent) |
 | `TIERLM_LIVE_PIN=0` | Live hot experts: stage the incoming experts in ordinary memory, one at a time, as before 0.9.7, instead of in pinned memory in batches copied by several threads (RTX 5090, Flash-Next: about 15 GB/s both ways before, 18 now) |
@@ -324,8 +314,6 @@ See [BUILD.md](BUILD.md#running-the-tests).
 | `TIERLM_NO_MTP=1` | `tierlm-logits --gen-spec` (tests): don't load the draft block, so the model guesses with itself |
 | `TIERLM_LOOP_DRAFT=N` | A looped model guessing with itself: run N passes of its loop for a guess (default 1) |
 | `TIERLM_LOOP_DRAFT_HOT=0` | A looped model guessing with itself, experts split between VRAM and RAM: guess with all its experts, not only those in VRAM |
-| `TIERLM_QSA_SPARSE=0` | Flash-Next past its attention budget: give the GPU's attention the whole cache behind the mask, as before 0.9.4, instead of telling it how much a query can see (ggml then gathers just those keys and values; by default for steps of up to 4 tokens and from 24, where that is faster). `1`: tell it at every size |
-| `TIERLM_HC_FUSED=0` | Flash-Next's stream mixers with plain ops, as before 0.9.4, instead of ggml's two fused ones (the same numbers; for comparing) |
 | `TIERLM_SPEC_TRACE=file` | A line per check of guesses, appended: place, guesses, kept, how many came from prompt lookup, ms guessing / checking / catching up, the check's own parts (building its graph and placing it, both 0 when it ran as it was; setting its inputs, computing, reading the results), then how sure the draft block was of each guess |
 | `TIERLM_SPEC_PARTS=1` | Every 64 checks of guesses, what guessing took: the draft block's steps, prompt lookup (and how long the conversation it searched was), the rest; and the check itself |
 | `TIERLM_DRAFT_EARLY_STOP=0` | Speculation: past the set number of guesses, the next guess is made and then found not worth checking, as before 0.9.10 (0.9.10 doesn't make it when the many guesses can't pay) |
@@ -341,7 +329,5 @@ See [BUILD.md](BUILD.md#running-the-tests).
 | `TIERLM_SAMPLE_RUNS=8000` | `tierlm-logits --gen` / `--gen-spec`: draw that many separate replies (with `TIERLM_SAMPLE_TEMP`, `TIERLM_SAMPLE_TOPK`), one per line, for the speculative-sampling test |
 | `TIERLM_LIVE_EAGER=1` | Tests: live hot experts swap at every chance (no margin), to exercise swapping |
 | `TIERLM_TEST_FRACS="0.4 0.6"` | `tests/tiny_models.py`: the VRAM sizes (fractions of the model) for split tests |
-| `GGML_VK_VISIBLE_DEVICES=0` | Choose which Vulkan GPU(s) ggml uses |
-| `VK_LOADER_DEBUG=error,warn` | Make the Vulkan loader explain driver problems |
 
 On Windows `cmd`, set and clear them like this: `set TIERLM_NO_FA=1` then `set TIERLM_NO_FA=`.

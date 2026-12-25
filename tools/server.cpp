@@ -40,10 +40,8 @@
 #include "gguf_split.h"
 #include "tokenizer.h"
 #include "encoder.h"
-#include "ggml_calls.h"
 #include "vision.h"
 #include "gguf_read.h"
-#include "ggml-backend.h"
 #include <list>
 #include <map>
 #include <set>
@@ -157,7 +155,7 @@ const char* kUsage =
     "                        the fastest settings found); flags given here still win\n"
     "  -c, --ctx N           context length in tokens, per connection (4096)\n"
     "  -t, --threads N       CPU threads\n"
-    "  -d, --device NAME     auto, cpu, gpu, or a device from tierlm-devices (CUDA0, Vulkan0)\n"
+    "  -d, --device NAME     auto, cpu, gpu, or a device from tierlm-devices (CUDA0, ROCm0)\n"
     "  --experts MODE        where a MoE model's experts go when it doesn't fit in VRAM:\n"
     "                          auto      tierlm decides\n"
     "                          layers    whole layers in VRAM, the rest in RAM\n"
@@ -488,37 +486,14 @@ std::vector<std::string> known_model_folders() {
 // Problems worth telling the user about before they wonder why their GPU is missing.
 json hardware_warnings(bool have_gpu) {
     json w = json::array();
-    for (const char* var : { "VK_ICD_FILENAMES", "VK_DRIVER_FILES" }) {
-        const std::string v = env(var);
-        if (v.empty()) continue;
-        bool missing = false;
-#ifdef _WIN32
-        const char sep = ';';
-#else
-        const char sep = ':';
-#endif
-        std::stringstream ss(v);
-        for (std::string part; std::getline(ss, part, sep);) {
-            std::error_code ec;
-            if (!part.empty() && !fs::exists(fs::u8path(part), ec)) missing = true;
-        }
-        w.push_back({{"code", "vk_env"}, {"variable", var}, {"value", v}, {"missing", missing},
-                     {"message", std::string(var) + " is set" + (missing ? " and points at a driver file that no longer exists" : "") +
-                                 ". This forces Vulkan to use one specific driver and is usually left over from an old driver install. "
-                                 "It can hide your GPU." }});
-    }
     for (const auto& g : skipped_cuda_gpus())
         w.push_back({{"code", "cuda_skip"}, {"gpu", g.name}, {"cc", std::to_string(g.major) + "." + std::to_string(g.minor)},
                      {"message", g.name + " is a generation (compute capability " + std::to_string(g.major) + "." + std::to_string(g.minor) +
                                  ") that this tierlm's CUDA engine doesn't cover (it covers " + cuda_built_for() +
-                                 " and newer), so it runs through Vulkan instead. It works, just more slowly than CUDA would."}});
-#ifdef GGML_USE_VULKAN
+                                 " and newer), so it isn't used."}});
     if (!have_gpu)
-        w.push_back({{"code", "no_gpu"}, {"message", "No GPU was found, so the CPU will be used. If this computer has a GPU, update its driver; "
+        w.push_back({{"code", "no_gpu"}, {"message", "No graphics card was found that this version of tierlm can use. If this computer has one, update its driver; "
                                                      "tierlm-devices.exe shows more detail."}});
-#else
-    (void)have_gpu;
-#endif
     return w;
 }
 
@@ -745,7 +720,7 @@ struct Engine {
     std::unique_ptr<Speculator> spec;   // speculative decoding with the model's MTP draft block, when turned on
     int draft_max = 0;                  // most tokens the draft block guesses per check (0: 2 for MoE models, 3 for dense)
     float draft_p_min = 0.0f;           // stop guessing once the draft block is less sure than this (0: always guess draft_max)
-    // Has this build the new ggml-free engine (it then writes the replies wherever it can), and are guesses checked on the card?
+    // The engine writes the replies (always); are guesses checked on the card?
     bool v2 = false, dev_accept = false;
     bool draft_cost = true;              // guesses a check picked by what each costs (Speculator::set_cost_mode)
     // Prompt lookup (guesses copied from earlier in the conversation): most tokens guessed per check; -1 chooses
@@ -784,15 +759,14 @@ struct Engine {
     std::unique_ptr<Vision> vision;     // the model's eyes (Qwen3.5 / 3.6 with an mmproj file next to it)
     std::string vision_file;
     // Most image words per image (bigger images are scaled down; reading time grows faster than this). The page's
-    // "Image detail" sends 512, 1024 or 2048 with each request; 0 (automatic): 2048 when a GPU reads images,
-    // 1024 when only the CPU does.
+    // "Image detail" sends 512, 1024 or 2048 with each request; 0 (automatic): 2048.
     int image_tokens_for(int asked) const {
         if (asked > 0) return std::max(64, std::min(asked, 16384));
-        return vision && (vision->on_gpu() || vision->gpu_helps()) ? 2048 : 1024;
+        return 2048;
     }
     // The image words of an image: (find or encode, then register with the model) its first id and size.
     struct Pic { int32_t first = 0; int n = 0; };
-    Pic image(const std::string& bytes, int n_threads, int asked_tokens) {
+    Pic image(const std::string& bytes, int, int asked_tokens) {
         const int image_tokens = image_tokens_for(asked_tokens);
         if (!vision) throw std::runtime_error("this model can't read images: load Qwen3.5 / 3.6 with its mmproj (vision) file in the same folder (or a shared one: see the FAQ)");
         const uint64_t key = fnv1a(bytes, (uint64_t)image_tokens * 1000003ULL);
@@ -802,11 +776,10 @@ struct Engine {
         if (const int32_t f = model->find_image(key); f >= 0) return {f, n};
         const auto t0 = std::chrono::steady_clock::now();
         const Vision::Prepared p = vision->prepare(decode_image((const uint8_t*)bytes.data(), bytes.size()), image_tokens);
-        std::vector<float> words = vision->encode(p, n_threads);
+        std::vector<float> words = vision->encode(p);
         const int32_t first = model->add_image(key, std::move(words), p.gh / vision->merge(), p.gw / vision->merge());
-        std::fprintf(stderr, "image: %dx%d -> %dx%d, %d image words, read in %.2f s%s\n", w, h, p.width, p.height, p.tokens(),
-                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
-                     vision->gpu_helps() ? (vision->last_helped() ? (vision->own_code() ? " (on the card)" : " (CPU + GPU)") : " (CPU: no room on the GPU)") : "");
+        std::fprintf(stderr, "image: %dx%d -> %dx%d, %d image words, read in %.2f s\n", w, h, p.width, p.height, p.tokens(),
+                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
         return {first, p.tokens()};
     }
     Tokenizer tok;
@@ -847,7 +820,7 @@ struct Engine {
     // Room for saved conversations: up to 4 GB, and never more than a quarter of the RAM that is free now.
     size_t saved_budget() const {
         size_t budget = (size_t)4 << 30;
-        if (ggml_backend_dev_t cpu = tmem::dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) {
+        if (Device* cpu = tmem::dev_by_type(DevType::Cpu)) {
             size_t free = 0, total = 0;
             tmem::dev_memory(cpu, &free, &total);
             if (free > 0) budget = std::min(budget, free / 4 + saved_bytes());
@@ -1548,7 +1521,7 @@ std::string lan_address() {
     return ip;
 }
 
-// Everything tierlm and ggml print (the black window's text) is also kept for the page's console: stderr is
+// Everything tierlm prints (the black window's text) is also kept for the page's console: stderr is
 // redirected into a pipe, and a thread copies each line to the real stderr and into a ring of recent lines.
 // Every line gets the local time it was printed (HH:MM:SS), in the black window and on the page.
 std::string clock_now() {
@@ -1638,7 +1611,7 @@ void capture_stderr() {
     if (_pipe(fds, 1 << 16, _O_BINARY) != 0) return;
     const int orig = _dup(2);
     if (orig < 0 || _dup2(fds[1], 2) != 0) return;
-    // Engines loaded later (the ggml DLLs, each with its own C runtime) pick up the pipe as their stderr too.
+    // Libraries loaded later (each with its own C runtime) pick up the pipe as their stderr too.
     SetStdHandle(STD_ERROR_HANDLE, (HANDLE)_get_osfhandle(fds[1]));
     auto rd = [](int fd, char* b, unsigned n) { return _read(fd, b, n); };
     auto wr = [](int fd, const char* b, unsigned n) { return _write(fd, b, n); };
@@ -1698,9 +1671,9 @@ void capture_stderr() {
     }).detach();
 }
 
-// Lines from ggml and the GPU drivers, shown in the console's Verbose view only.
+// Lines from the GPU drivers, shown in the console's Verbose view only.
 bool verbose_line(const std::string& t) {
-    static const char* pre[] = {"ggml_", "load_backend", "register_", "ggml-", "  Device", "found ", "Device ", "repack", "vk", "llama_"};
+    static const char* pre[] = {"  Device", "found ", "Device "};
     for (const char* p : pre) if (t.compare(0, std::strlen(p), p) == 0) return true;
     return false;
 }
@@ -1712,15 +1685,15 @@ bool verbose_line(const std::string& t) {
 static std::string this_pc() {
     std::string pc;
     for (size_t d = 0; d < tmem::dev_count(); ++d) {
-        ggml_backend_dev_t dv = tmem::dev_get(d);
-        if (tmem::dev_type(dv) != GGML_BACKEND_DEVICE_TYPE_GPU) continue;
+        Device* dv = tmem::dev_get(d);
+        if (tmem::dev_type(dv) != DevType::Gpu) continue;
         const std::string nm = tmem::dev_about(dv);
-        if (pc.find(nm) != std::string::npos) continue;      // (the same card through CUDA and Vulkan)
+        if (pc.find(nm) != std::string::npos) continue;
         if (!pc.empty()) pc += " + ";
         pc += nm;
     }
     size_t fr = 0, tot = 0;
-    if (ggml_backend_dev_t cd = tmem::dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) tmem::dev_memory(cd, &fr, &tot);
+    if (Device* cd = tmem::dev_by_type(DevType::Cpu)) tmem::dev_memory(cd, &fr, &tot);
     if (!pc.empty()) pc += ", ";
     pc += std::to_string((tot + (512ull << 20)) >> 30) + " GB RAM";
     return pc;
@@ -1729,30 +1702,22 @@ static std::string this_pc() {
 // Events to a streaming page, written by a thread of their own (0.9.11): push() never waits for the page, and what
 // piled up goes out in one write. A failed write ends it: push() then says false, as sink.write did.
 // The graphics stack, for the summary line (0.9.11): "CUDA 12.9, driver 591.44" (the toolkit tierlm's CUDA engine
-// was built with, and NVIDIA's driver, read through NVML, which comes with it) and "Vulkan 1.4.321" (the Vulkan loader's
-// version). Empty parts are left out; nothing is loaded that isn't there already.
-static std::string load_sym_lib_version(bool cuda) {
+// was built with, and NVIDIA's driver, read through NVML, which comes with it). Empty parts are left out; nothing is loaded that isn't there already.
+static std::string nvidia_driver_version() {
 #ifdef _WIN32
-    HMODULE h = LoadLibraryA(cuda ? "nvml.dll" : "vulkan-1.dll");
+    HMODULE h = LoadLibraryA("nvml.dll");
     auto sym = [&](const char* n) { return h ? (void*)GetProcAddress(h, n) : nullptr; };
 #else
-    void* h = dlopen(cuda ? "libnvidia-ml.so.1" : "libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+    void* h = dlopen("libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL);
     auto sym = [&](const char* n) { return h ? dlsym(h, n) : nullptr; };
 #endif
     std::string out;
     if (!h) return out;
-    if (cuda) {
-        auto init = (int (*)())sym("nvmlInit_v2");
-        auto ver = (int (*)(char*, unsigned))sym("nvmlSystemGetDriverVersion");
-        auto shut = (int (*)())sym("nvmlShutdown");
-        char b[96] = {};
-        if (init && ver && init() == 0) { if (ver(b, sizeof(b)) == 0) out = b; if (shut) shut(); }
-    } else {
-        auto ver = (int (*)(uint32_t*))sym("vkEnumerateInstanceVersion");
-        uint32_t v = 0;
-        if (ver && ver(&v) == 0 && v)
-            out = std::to_string(v >> 22 & 0x7f) + "." + std::to_string(v >> 12 & 0x3ff) + "." + std::to_string(v & 0xfff);
-    }
+    auto init = (int (*)())sym("nvmlInit_v2");
+    auto ver = (int (*)(char*, unsigned))sym("nvmlSystemGetDriverVersion");
+    auto shut = (int (*)())sym("nvmlShutdown");
+    char b[96] = {};
+    if (init && ver && init() == 0) { if (ver(b, sizeof(b)) == 0) out = b; if (shut) shut(); }
     return out;
 }
 static std::string gpu_api_text(const std::string& backend) {
@@ -1762,20 +1727,16 @@ static std::string gpu_api_text(const std::string& backend) {
 #ifdef TIERLM_CUDA_TOOLKIT
             s += std::string(" ") + TIERLM_CUDA_TOOLKIT;
 #endif
-            const std::string d = load_sym_lib_version(true);
+            const std::string d = nvidia_driver_version();
             if (!d.empty()) s += ", driver " + d;
             return s;
         }();
         return t;
     }
-    if (backend == "Vulkan") {
-        static const std::string t = [] { const std::string v = load_sym_lib_version(false); return v.empty() ? std::string("Vulkan") : "Vulkan " + v; }();
-        return t;
-    }
     return backend;
 }
 
-// (0.9.14) The model families the new ggml-free engine runs in this build (src/model_api.h); empty: it has none.
+// The model families the engine runs (src/model_api.h).
 std::vector<std::string> engine_families() {
 #if defined(TIERLM_ENGINE_SETTING)
     static const std::vector<std::string> f = new_engine_families();
@@ -1903,7 +1864,6 @@ struct TokenBatch {
 };
 
 int main(int argc, char** argv) {
-    ggml_calls_start();                                          // (developers: TIERLM_GGML_CALLS=1)
     Args a;                              // (read before the window's lines are captured, so --help and mistakes show)
     for (int i = 1; i < argc; ++i) {
         std::string k = argv[i];
@@ -1978,11 +1938,6 @@ int main(int argc, char** argv) {
     }
     // When tierlm stops on an error, say so last, in the window and the log file (the engines' checks, a C++
     // error nobody caught, a crash).
-    ggml_set_abort_callback([](const char* msg) {
-        std::fprintf(stderr, "%s\n", msg);
-        last_words("an engine check failed (the line above). Please send us this window's last lines" +
-                   std::string(g_logf_path.empty() ? "" : ", or the log file") + ".");
-    });
     std::set_terminate([] {
         std::string why = "an error nobody caught";
         if (auto ep = std::current_exception()) {
@@ -2004,9 +1959,7 @@ int main(int argc, char** argv) {
     for (int sig : {SIGSEGV, SIGBUS, SIGFPE, SIGILL})
         std::signal(sig, [](int sg) { last_words("a crash (signal " + std::to_string(sg) + ")"); std::signal(sg, SIG_DFL); std::raise(sg); });
 #endif
-    load_backends();                     // in release builds: the best CPU engine for this PC, and the GPU engines
-    // Testing hook: TIERLM_RPC=host:port adds a tierlm-rpc-server as a stand-in GPU.
-    if (const char* ep = std::getenv("TIERLM_RPC")) add_rpc_server(ep);
+    load_backends();
     Engine eng;
     eng.threads = a.threads;
     std::shared_timed_mutex mu;                 // one load or generation at a time
@@ -2126,9 +2079,9 @@ int main(int argc, char** argv) {
                      sp.os.c_str(), sp.cpu.c_str(), cpu_features().c_str(), sp.nvidia_driver.empty() ? "-" : sp.nvidia_driver.c_str(),
                      sp.cuda_driver.empty() ? "-" : sp.cuda_driver.c_str(), sp.cuda_runtime.empty() ? "-" : sp.cuda_runtime.c_str());
         for (size_t i = 0; i < tmem::dev_count(); ++i) {
-            ggml_backend_dev_t d = tmem::dev_get(i);
+            Device* d = tmem::dev_get(i);
             size_t fr = 0, tot = 0;
-            tierlm::card_room(d, &fr, &tot);
+            tmem::dev_memory(d, &fr, &tot);
             std::fprintf(stderr, "  device %s (%s): %.1f GB, %.1f GB free\n", tmem::dev_name(d), tmem::dev_about(d), tot / 1e9, fr / 1e9);
         }
     }
@@ -2235,17 +2188,8 @@ int main(int argc, char** argv) {
                 try {
                     // with the chat model's own GPU (on it, or helping), never another chip
                     const auto& gp = eng.model->placement().gpus;
-                    const std::string where = opt.device == "cpu" || !eng.model->on_gpu() ? "cpu"
-                                            : gp.empty() ? std::string("auto") : "auto:" + gp[0].name;
-                    // (never in the room the chat model keeps free for its working memory: right after a load most
-                    // of it still shows as free, as the GPU takes it when long prompts come. With the image reader in
-                    // it, Windows lent the card RAM for those, or a kernel couldn't load at all: "shared object
-                    // initialization failed", Flash-Next on an RTX 5090. So it goes on the card only when there is
-                    // room for it beyond all of that: a model wholly in VRAM with VRAM to spare.)
-                    // (0.9.13: with a VRAM limit, the card's memory beyond it isn't there either: it went on the card
-                    // in that memory, over the limit, as no image reader would on a card that size)
-                    const size_t kept = (size_t)(std::max(0, eng.model->placement().vram_reserve_mb - eng.model->engine_mb()) + eng.model->limit_hide_mb()) << 20;
-                    eng.vision = Vision::load(vf.u8string(), where, kept);
+                    const std::string where = gp.empty() ? std::string("auto") : "auto:" + gp[0].name;
+                    eng.vision = Vision::load(vf.u8string(), where);
                     eng.vision_file = vf.filename().u8string();
                     std::fprintf(stderr, "vision: %s on %s (%.0f MB)\n", eng.vision_file.c_str(), eng.vision->device_name().c_str(),
                                  eng.vision->weight_bytes() / 1048576.0);
@@ -2254,7 +2198,6 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        ggml_calls_report("the load");
         eng.chat = detect_chat(eng.tok);
         think_kept.clear(); think_kept_told = false;             // (another model: its replies' thinking is its own)
         eng.tool_fmt = agent::detect_tool_fmt(eng.tok.chat_template());
@@ -2377,12 +2320,10 @@ int main(int argc, char** argv) {
         o.split_mode = body.value("split_mode", std::string("auto"));
         o.mtp = body.value("speculative", false);      // load the MTP draft block for speculative decoding
         o.dflash = body.value("dflash", true);         // ...or a DFlash 2 drafter beside the model, when there is one (0.9.11)
-        o.multi_gpu = body.value("multi_gpu", true);
         o.live_hot = body.value("live_experts", false);  // VRAM experts follow the conversation (see LoadOptions::live_hot)
-        o.mailbox = body.value("mailbox", true);         // (0.9.13) the MoE mailbox (see LoadOptions::mailbox)
         o.lend_vram = body.value("lend_vram", true);     // (0.9.13) VRAM lent to experts (see LoadOptions::lend_vram)
         o.bf16_q8 = body.value("bf16_q8", true);         // (engine) BF16 product weights read as Q8_0 (see LoadOptions::bf16_q8)
-        // The new ggml-free engine writes the replies in every build that has it: no setting. ("engine", "engine_v2" and
+        // The engine writes every reply: no setting. ("engine", "engine_v2" and
         // "engine_v2_drafter" of older pages, scripts and saved settings are ignored.) "engine_v2_accept" (default false):
         // see TIERLM_Q4X_CARD_SAMPLING.
         eng.v2 = !engine_families().empty();
@@ -2527,7 +2468,7 @@ int main(int argc, char** argv) {
             {"device_type", eng.model->integrated_gpu() ? "igpu" : eng.model->on_gpu() ? "gpu" : "cpu"},
             {"weights_bytes", eng.model->weights_bytes()}, {"kv_bytes", eng.model->kv_bytes()},
             {"device_free", free}, {"device_total", total},
-            {"kv_type", eng.model->kv_type()}, {"flash_attn", eng.model->flash_attn()}, {"flash_attn_writing", eng.model->ink_fa()}, {"load_s", eng.load_s},
+            {"kv_type", eng.model->kv_type()}, {"flash_attn", eng.model->flash_attn()}, {"flash_attn_writing", eng.model->flash_attn()}, {"load_s", eng.load_s},
             {"batch", eng.model->batch()}, {"experts_default", eng.model->experts_default()}, {"seed", eng.seed},
             {"vram_weights", eng.model->placement().gpu_weights}, {"ram_weights", eng.model->placement().cpu_weights}, {"ram_table", eng.model->ram_table_bytes()},
             {"kv_on_gpu", eng.model->placement().kv_on_gpu}, {"all_on_gpu", eng.model->placement().all_on_gpu()}, {"attn_gpu", eng.model->placement().attn_gpu},
@@ -2587,7 +2528,7 @@ int main(int argc, char** argv) {
             {"ram_short", eng.model->placement().ram_short()},
             {"prompt_cache", [&] { const pcache::Usage u = pcache::tidy(eng.pc_dir);
                                    return json{{"files", u.files}, {"bytes", u.bytes}, {"limit_bytes", eng.pc_limit}, {"min_tokens", eng.pc_min}}; }()},
-            {"ram_free", [&] { size_t f = 0, t = 0; if (auto d = tmem::dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) tmem::dev_memory(d, &f, &t); return f; }()},
+            {"ram_free", [&] { size_t f = 0, t = 0; if (auto d = tmem::dev_by_type(DevType::Cpu)) tmem::dev_memory(d, &f, &t); return f; }()},
             {"tuned_tps", [&] {
                 std::error_code ec;
                 const std::string id = model_key(eng.path);
@@ -2648,28 +2589,20 @@ int main(int argc, char** argv) {
         json list = json::array();
         bool have_gpu = false;
         for (size_t i = 0; i < tmem::dev_count(); ++i) {
-            ggml_backend_dev_t d = tmem::dev_get(i);
+            Device* d = tmem::dev_get(i);
             size_t free = 0, total = 0;
-            tierlm::card_room(d, &free, &total);
+            tmem::dev_memory(d, &free, &total);
             const char* type = "other";
             switch (tmem::dev_type(d)) {
-                case GGML_BACKEND_DEVICE_TYPE_CPU:  type = "cpu"; break;
-                case GGML_BACKEND_DEVICE_TYPE_GPU:  type = "gpu"; break;
-                case GGML_BACKEND_DEVICE_TYPE_IGPU: type = "igpu"; break;
+                case DevType::Cpu:  type = "cpu"; break;
+                case DevType::Gpu:  type = "gpu"; break;
+                case DevType::Igpu: type = "igpu"; break;
                 default: break;
             }
             if (std::strcmp(type, "gpu") == 0 || std::strcmp(type, "igpu") == 0) have_gpu = true;
-            ggml_backend_reg_t reg = tmem::dev_maker(d);
             list.push_back({{"id", tmem::dev_name(d)}, {"description", tmem::dev_about(d)},
-                            {"type", type}, {"backend", reg ? tmem::maker_name(reg) : ""},
+                            {"type", type}, {"backend", std::string(tmem::dev_maker(d))},
                             {"free", free}, {"total", total}});
-        }
-        // One NVIDIA card shows up as both CUDA0 and Vulkan0: mark the Vulkan entry as the same GPU, so the
-        // page shows the card once (CUDA is the faster route on NVIDIA).
-        for (auto& d : list) {
-            if (d["backend"] != "Vulkan") continue;
-            for (const auto& c : list)
-                if ((c["backend"] == "CUDA" || c["backend"] == "ROCm") && c["description"] == d["description"]) d["same_gpu_as"] = c["id"];
         }
         json j = {{"devices", list}, {"threads", a.threads}, {"hw_threads", (int)std::thread::hardware_concurrency()},
                   {"cpu_features", cpu_features()}, {"fast_cores", [] { std::string w; fast_cpus(&w); return w; }()},
@@ -2684,19 +2617,18 @@ int main(int argc, char** argv) {
         json gpus = json::array();
         size_t ram_total = 0;
         for (size_t i = 0; i < tmem::dev_count(); ++i) {
-            ggml_backend_dev_t d = tmem::dev_get(i);
+            Device* d = tmem::dev_get(i);
             size_t free = 0, total = 0;
-            tierlm::card_room(d, &free, &total);
+            tmem::dev_memory(d, &free, &total);
             const auto t = tmem::dev_type(d);
-            if (t == GGML_BACKEND_DEVICE_TYPE_CPU) { ram_total = total; continue; }
-            if (t != GGML_BACKEND_DEVICE_TYPE_GPU && t != GGML_BACKEND_DEVICE_TYPE_IGPU) continue;
-            ggml_backend_reg_t reg = tmem::dev_maker(d);
-            const std::string backend = reg ? tmem::maker_name(reg) : "", desc = tmem::dev_about(d);
-            bool dup = false;                                   // one NVIDIA card is both CUDA0 and Vulkan0: list it once
+            if (t == DevType::Cpu) { ram_total = total; continue; }
+            if (t != DevType::Gpu && t != DevType::Igpu) continue;
+            const std::string backend = std::string(tmem::dev_maker(d)), desc = tmem::dev_about(d);
+            bool dup = false;
             for (auto& g : gpus)
                 if (g["name"] == desc) { dup = true; if (backend == "CUDA" || backend == "ROCm") { g["id"] = tmem::dev_name(d); g["backend"] = backend; g["api"] = gpu_api_text(backend); } }
             if (!dup) gpus.push_back({{"id", tmem::dev_name(d)}, {"name", desc}, {"backend", backend}, {"api", gpu_api_text(backend)},
-                                      {"vram", total}, {"integrated", t == GGML_BACKEND_DEVICE_TYPE_IGPU}});
+                                      {"vram", total}, {"integrated", t == DevType::Igpu}});
         }
         json j = {{"version", TIERLM_VERSION}, {"os", s.os}, {"cpu", s.cpu}, {"hw_threads", (int)std::thread::hardware_concurrency()},
                   {"cpu_features", cpu_features()}, {"ram_total", ram_total}, {"gpus", gpus},
@@ -3077,7 +3009,7 @@ int main(int argc, char** argv) {
         const long long d = ((long long)want - cur) * conns;          // positions added (or dropped), all connections
         size_t vfree = 0, vtotal = 0, rfree = 0, rtotal = 0;
         eng.model->device_memory(vfree, vtotal);
-        if (auto c = tmem::dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) tmem::dev_memory(c, &rfree, &rtotal);
+        if (auto c = tmem::dev_by_type(DevType::Cpu)) tmem::dev_memory(c, &rfree, &rtotal);
         const long long dv = d * (long long)vram_tok, dr = d * (long long)ram_tok;
         const long long spare_v = 512ll << 20, spare_r = 2048ll << 20; // (room the GPU driver and Windows keep using)
         const bool fits_v = dv <= 0 || !eng.model->on_gpu() || dv + spare_v <= (long long)vfree;
@@ -3643,9 +3575,6 @@ int main(int argc, char** argv) {
         if (par && seq == 0) for (Speculator* s : {eng.spec.get(), eng.look.get()}) if (s) s->forget_after((int)common);
 
         std::vector<int32_t> suffix(toks.begin() + common, toks.end()), routing;
-        // A long prompt needs all the GPU's working memory: the image reader's GPU helper, kept between images (it
-        // takes ~3 s to start), lets it go first (Flash-Next, RTX 5090: a 35K prompt at 1,130 tok/s with it, 2,130 without)
-        if (eng.vision && suffix.size() >= 8192) eng.vision->release_gpu();
         auto p0 = Clock::now();
         std::vector<float> lg;
         // (speculation: one conversation at a time, on conversation 0. With several connections, while this reply
@@ -3667,7 +3596,7 @@ int main(int argc, char** argv) {
             cached = head;
             suffix.assign(toks.begin() + common, toks.end());
             size_t free_ram = 0, total_ram = 0;
-            if (ggml_backend_dev_t cpu = tmem::dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) tmem::dev_memory(cpu, &free_ram, &total_ram);
+            if (Device* cpu = tmem::dev_by_type(DevType::Cpu)) tmem::dev_memory(cpu, &free_ram, &total_ram);
             const size_t need = (size_t)(model->kv_bytes_per_token() * opening) + ((size_t)256 << 20);   // about what the copy takes
             unsigned long long dfree = 0, dtot = 0;
             std::error_code dec;
@@ -4419,7 +4348,6 @@ int main(int argc, char** argv) {
                                 picks.push_back(std::vector<int32_t>(routing.begin() + (size_t)l * K, routing.begin() + (size_t)(l + 1) * K));
                         return send({{"type", "token"}, {"text", delta}, {"tps", tps}, {"n_past", tl_past}, {"routing", picks}});
                     }, tools);
-                ggml_calls_report("the reply");
                 json done = {{"type", "done"}, {"n_gen", g.n_gen}, {"gen_s", g.gen_s},
                              {"gen_tps", g.n_gen / std::max(g.gen_s, 1e-9)}, {"stop", g.stop}, {"n_past", tl_past},
                              // (for the details under the reply)
@@ -4834,7 +4762,7 @@ int main(int argc, char** argv) {
                     o.live_hot = m == "live";
                     // split context memory: "stream" loads with it, and "layers" without it once both are measured
                     if (o.kv_split != 0) o.kv_split = m == "stream" ? 1 : m == "layers" && stream_tried ? 2 : -1;
-                    if (one) o.multi_gpu = false;
+                    (void)one;
                     eng.draft_max = 0;
                     load(file.u8string(), o, t0, seed, hot);
                     loaded_mode = mm;
@@ -4903,7 +4831,7 @@ int main(int argc, char** argv) {
                     const bool can_hot = moe && !hp_.mamba;                 // (not yet for Nemotron: uneven expert counts)
                     const size_t n_gpus = eng.model->placement().gpus.size();
                     std::string gpu0 = n_gpus ? eng.model->placement().gpus[0].name : std::string();   // "CUDA0"...
-                    if (ggml_backend_dev_t d = n_gpus ? tmem::dev_by_name(gpu0.c_str()) : nullptr)
+                    if (Device* d = n_gpus ? tmem::dev_by_name(gpu0.c_str()) : nullptr)
                         gpu0 = tmem::dev_about(d);                                        // ...as people know it
                     // Each split is loaded once (a big model takes a minute or more to load) and measured without
                     // guessing and with it, since guessing changes which split wins: a check of several guessed words

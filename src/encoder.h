@@ -11,11 +11,6 @@
 #include <string>
 #include <vector>
 
-struct ggml_backend;
-struct ggml_backend_sched;
-struct ggml_backend_buffer;
-struct ggml_context;
-struct ggml_tensor;
 namespace tierlm::gg { class File; }
 namespace tlm { class Embedder; }
 
@@ -26,8 +21,8 @@ bool is_encoder_arch(const std::string& arch);
 class Encoder {
 public:
     enum class Pooling { None = 0, Mean = 1, Cls = 2, Last = 3 };
-    // device: "auto" (a GPU if it has room for the model with plenty to spare, else the CPU), "cpu" or a ggml
-    // device name. Throws on failure.
+    // device: "auto" (a GPU if it has room for the model with plenty to spare, else the CPU), "cpu" or a
+    // card's name. Throws on failure.
     static std::unique_ptr<Encoder> load(const std::string& path, const std::string& device = "auto");
     ~Encoder();
 
@@ -41,33 +36,29 @@ public:
     int max_tokens() const { return n_ctx_; }
     Pooling pooling() const { return pooling_; }
     size_t weight_bytes() const { return weight_bytes_; }
-    bool on_gpu() const { return own_ ? !own_cpu_ : main_ != cpu_; }
+    bool on_gpu() const { return !own_cpu_; }
 
 private:
     Encoder();
-    bool own_open(int card, const std::string& path);        // on the card by our own kernels; false: ggml's graph then
+    bool own_open(int card, const std::string& path);        // on the card; false: the card can't take it, the processor then
     bool own_open_cpu(const std::string& path, bool exact);  // the same on the processor
     std::vector<float> pooled(const std::vector<float>& hid, int n) const;
     struct Layer {
-        ggml_tensor *qkv = nullptr, *qkv_b = nullptr, *q = nullptr, *q_b = nullptr, *k = nullptr, *k_b = nullptr,
+        Tensor *qkv = nullptr, *qkv_b = nullptr, *q = nullptr, *q_b = nullptr, *k = nullptr, *k_b = nullptr,
                     *v = nullptr, *v_b = nullptr, *o = nullptr, *o_b = nullptr;
-        ggml_tensor *attn_norm = nullptr, *attn_norm_b = nullptr;       // after attention (post-norm)
-        ggml_tensor *up = nullptr, *up_b = nullptr, *gate = nullptr, *down = nullptr, *down_b = nullptr;
-        ggml_tensor *out_norm = nullptr, *out_norm_b = nullptr;         // after the feed-forward block
+        Tensor *attn_norm = nullptr, *attn_norm_b = nullptr;       // after attention (post-norm)
+        Tensor *up = nullptr, *up_b = nullptr, *gate = nullptr, *down = nullptr, *down_b = nullptr;
+        Tensor *out_norm = nullptr, *out_norm_b = nullptr;         // after the feed-forward block
     };
     std::string arch_, device_name_;
     int n_embd_ = 0, n_head_ = 0, n_layer_ = 0, n_ctx_ = 512;
     float eps_ = 1e-12f, rope_base_ = 10000.0f;
     bool rope_ = false;                       // nomic-bert: rotary positions; bert: learned position embeddings
     Pooling pooling_ = Pooling::Mean;
-    ggml_tensor *tok_embd_ = nullptr, *type_embd_ = nullptr, *pos_embd_ = nullptr, *embd_norm_ = nullptr, *embd_norm_b_ = nullptr;
+    Tensor *tok_embd_ = nullptr, *type_embd_ = nullptr, *pos_embd_ = nullptr, *embd_norm_ = nullptr, *embd_norm_b_ = nullptr;
     std::vector<Layer> layers_;
     TensorTab wt_;
     gg::File* gguf_ = nullptr;
-    ggml_backend* cpu_ = nullptr;
-    ggml_backend* main_ = nullptr;
-    ggml_backend_buffer* wbuf_ = nullptr;
-    ggml_backend_sched* sched_ = nullptr;
     size_t weight_bytes_ = 0;
     std::unique_ptr<tlm::Embedder> own_;      // the blocks on the card (engine/core/embed_gpu.inc); the tables below stay in RAM
     bool own_cpu_ = false;                    // own_ runs on the processor (engine/cpu/embed_cpu.cpp)

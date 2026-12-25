@@ -2,9 +2,6 @@
 #include "tmem.h"
 #include "model.h"
 #include "gguf_split.h"
-#include "ggml.h"
-#include "ggml-alloc.h"
-#include "ggml-backend.h"
 #include "backends.h"
 #include "card_mem.h"
 #include "gguf_read.h"
@@ -34,7 +31,7 @@
 
 namespace tierlm {
 
-static const char* kArchs[] = { "llama", "qwen2", "qwen3", "qwen3moe", "olmoe", "qwen35", "qwen35moe", "qwen3next", "gpt-oss", "flint", "deepseek2", "qwen4exp", "nemotron_h_moe", "deepseek4", "gemma3", "gemma4", "inkling2", "inkling2_loop", "sensenova_loop", "nemochonk" };
+static const char* kArchs[] = { "qwen4exp", "nemochonk", "qwen35", "qwen35moe", "gpt-oss", "gemma4" };
 bool arch_supported(const std::string& arch) {
     for (const char* a : kArchs) if (arch == a) return true;
     return false;
@@ -46,32 +43,31 @@ std::vector<std::string> supported_archs() { return std::vector<std::string>(std
 // The speed of the link from pinned RAM to the card, in GB/s (0 if it can't be measured): 64 MB copied a few times,
 // the best kept. About 30 ms. Decides how much context memory the split layout may stream (src/core/placement.cpp,
 // kFastLinkGBs).
-static double link_gbs_measure(ggml_backend_t gpu);
+static double link_gbs_measure(Queue* gpu);
 // (the fastest seen for each card while tierlm runs: a load after another must choose the same, and a busy moment
 // can only read low)
-static double link_gbs(ggml_backend_t gpu) {
+static double link_gbs(Queue* gpu) {
     static std::mutex mu;
-    static std::vector<std::pair<ggml_backend_dev_t, double>> seen;
-    ggml_backend_dev_t dev = tmem::queue_device(gpu);
+    static std::vector<std::pair<Device*, double>> seen;
+    Device* dev = tmem::queue_device(gpu);
     const double now = link_gbs_measure(gpu);
     std::lock_guard<std::mutex> lk(mu);
     for (auto& p : seen) if (p.first == dev) { p.second = std::max(p.second, now); return p.second; }
     seen.push_back({dev, now});
     return now;
 }
-static double link_gbs_measure(ggml_backend_t gpu) {
-    ggml_backend_dev_t dev = tmem::queue_device(gpu);
-    ggml_backend_buffer_type_t hb = dev ? tmem::dev_host_kind(dev) : nullptr;
+static double link_gbs_measure(Queue* gpu) {
+    Device* dev = tmem::queue_device(gpu);
+    tmem::Kind hb = dev ? tmem::dev_host_kind(dev) : nullptr;
     if (!hb) return 0;
     const size_t n = (size_t)64 << 20;
-    ggml_backend_buffer_t h = pin_alloc(hb, n);
-    ggml_backend_buffer_t g = h ? tmem::kind_alloc(tmem::queue_kind(gpu), n + 4096) : nullptr;
+    Mem* h = tmem::kind_alloc(hb, n);
+    Mem* g = h ? tmem::kind_alloc(tmem::queue_kind(gpu), n + 4096) : nullptr;
     double best = 0;
     if (h && g) {
-        ggml_init_params ip = { ggml_tensor_overhead() + 64, nullptr, true };
-        ggml_context* c = ggml_init(ip);
-        ggml_tensor* t = ggml_new_tensor_1d(c, GGML_TYPE_I8, (int64_t)n);
-        if (tmem::put(g, t, tmem::place_base(g)) == GGML_STATUS_SUCCESS) {
+        TensorBag bag;
+        Tensor* t = bag.make(NT_I8, {(int64_t)n});
+        if (tmem::put(g, t, tmem::place_base(g))) {
             void* src = tmem::place_base(h);
             std::memset(src, 1, n);
             // An idle card runs its link slower to save power and speeds it up under load, which takes a moment: copies
@@ -91,17 +87,10 @@ static double link_gbs_measure(ggml_backend_t gpu) {
                 if ((total > 0.4 && since_up > 0.3) || total > 2.0) break;
             }
         }
-        ggml_free(c);
     }
     if (g) tmem::place_free(g);
     if (h) tmem::place_free(h);
     return best;
-}
-
-bool Model::ink_fa() const {
-    // (CUDA's and the CPU's kernels read a mask per head; others may not, and would hand it to the CPU)
-    static const bool off = std::getenv("TIERLM_INK_FA") && !std::strcmp(std::getenv("TIERLM_INK_FA"), "0");
-    return hp_.ink && !off && (gpus_.empty() || cuda_like(tmem::queue_name(gpus_[0])));
 }
 
 // About what q4x_engine.cu's pf_alloc takes with experts in RAM, in MB: worked out from its list, a little over (its log says the real size).
@@ -109,7 +98,7 @@ bool Model::ink_fa() const {
 int Model::prompt_room_want() const {
     const char* me = std::getenv("TIERLM_Q4X_PREFILL_MAX");
     const char* re = std::getenv("TIERLM_Q4X_PREFILL_RING");
-    const int64_t N = std::clamp(me ? std::atoi(me) : own_prompts_on() ? 2048 : 512, 48, 4096), ring = std::max(16, re ? std::atoi(re) : 384);
+    const int64_t N = std::clamp(me ? std::atoi(me) : 2048, 48, 4096), ring = std::max(16, re ? std::atoi(re) : 384);
     const int64_t E = hp_.n_embd, HC = std::max(1, hp_.hc), NU = hp_.n_expert_used, F = hp_.n_ff_exp, pairs = std::min(N * NU, std::max<int64_t>(N, 8192));
     // (a token: the streams three times, the picks' outputs, about 16 rows of its own width, a drafter's taps; a pair: gate and up, their product twice)
     const int64_t bytes = N * E * 4 * (3 * HC + NU + 16 + 8) + N * 4 * 3 * std::max(0, hp_.is_moe() ? 0 : hp_.n_ff) + pairs * F * 12;
@@ -120,110 +109,17 @@ uint64_t Model::ram_table_bytes() const {
 }
 
 Model::~Model() {
-    release_pending();
-    mb_worker_.reset();                                         // (before the mailboxes it reads)
     pool_.reset();
     ssd_keep_.reset();                                          // (its locked pages are in maps_)
-    if (stream_.copy) tmem::queue_wait(stream_.copy);
-    for (auto* e : stream_.ev) if (e) ggml_backend_event_free(e);
-    if (stream_.buf) tmem::place_free(stream_.buf);
-    if (stream_.zeros) tmem::place_free(stream_.zeros);
-    if (swap_pin_) tmem::place_free(swap_pin_);
-    if (out_pin_) tmem::place_free(out_pin_);
-    if (stream_.ctx) ggml_free(stream_.ctx);
-    if (stream_.copy) tmem::queue_free(stream_.copy);
-    if (dfl_) {
-        if (dfl_->sched) ggml_backend_sched_free(dfl_->sched);
-        if (dfl_->sched_ctx) ggml_backend_sched_free(dfl_->sched_ctx);
-        if (dfl_->sched_ctx8) ggml_backend_sched_free(dfl_->sched_ctx8);
-        if (dfl_->q8_buf) tmem::place_free(dfl_->q8_buf);
-        if (dfl_->ctx_ctx8) ggml_free(dfl_->ctx_ctx8);
-        if (dfl_->ctx_blk) ggml_free(dfl_->ctx_blk);
-        if (dfl_->ctx_ctx) ggml_free(dfl_->ctx_ctx);
-        if (dfl_->ring_buf) tmem::place_free(dfl_->ring_buf);
-    }
+    engine_free();                                              // (before the memory it reads goes)
+    tmem::place_free(swap_pin_);
     for (auto* b : draft_buf_) tmem::place_free(b);
-    drop_plans();
-    if (check_.sched) ggml_backend_sched_free(check_.sched);
-    if (mtp1_.sched) ggml_backend_sched_free(mtp1_.sched);
-    if (mtpk_.sched) ggml_backend_sched_free(mtpk_.sched);
-    if (sched_) ggml_backend_sched_free(sched_);
     free_kv();
-    for (auto* b : wbufs_) if (b) tmem::place_free(b);
-    engine_free();                                               // (engine: before the memory it reads goes)
-    if (lend_buf_) tmem::place_free(lend_buf_);        // (0.9.13: the lent region, see lend_)
+    for (auto* b : wbufs_) tmem::place_free(b);
+    tmem::place_free(lend_buf_);                                // (the lent region, see lend_)
     release_kept_ram(kept_ram_);
-    if (pack_views_) ggml_free(pack_views_);
-    reuse_.moe_jobs.reset(); check_.g.moe_jobs.reset();
-    for (void* p : mb_mem_) { if (mb_free_) mb_free_(p); else ::operator delete(p, std::align_val_t(256)); }
-    if (mb_cpu_) { forget_cpu_backend(mb_cpu_); tmem::queue_free(mb_cpu_); }
-    for (auto* b : gpus_) if (b && b != cpu_) tmem::queue_free(b);
-    if (cpu_) { forget_cpu_backend(cpu_); tmem::queue_free(cpu_); }
-}
-
-// (0.9.13) The MoE mailbox (see moe_worker.h and Model::mb_on_): a mailbox for each layer whose experts it can take.
-// For now on with TIERLM_MAILBOX=1 (one CUDA or ROCm GPU); TIERLM_MAILBOX_TEST=1 (CPU only, tests): every MoE layer's
-// experts go through the worker.
-void Model::mb_setup(const LoadOptions& opt) {
-    const char* on = std::getenv("TIERLM_MAILBOX");
-    const char* te = std::getenv("TIERLM_MAILBOX_TEST");
-    mb_test_ = te && std::atoi(te) > 0 && main_ == cpu_;
-    const bool asked = on && std::atoi(on) > 0;                // (asked for: says why not, where it can't be used)
-    mb_on_ = mb_test_ || (on ? asked : opt.mailbox);
-    if (main_ == cpu_ && !mb_test_) mb_on_ = false;            // (no GPU: nothing to post from)
-    if (!mb_on_) return;
-    if (const char* e = std::getenv("TIERLM_MAILBOX_MAX_TOK")) mb_max_tok_ = std::clamp(std::atoi(e), 1, 64);
-    const Hparams& hp = hp_;
-    if (!mb_test_) {
-        ggml_backend_dev_t dev = gpus_.size() == 1 ? tmem::queue_device(gpus_[0]) : nullptr;
-        ggml_backend_reg_t reg = dev && cuda_like(tmem::queue_name(gpus_[0])) ? tmem::dev_maker(dev) : nullptr;
-        if (reg) {
-            mb_alloc_ = (void* (*)(size_t))tmem::maker_function(reg, "ggml_backend_moe_mailbox_alloc");
-            mb_free_ = (void (*)(void*))tmem::maker_function(reg, "ggml_backend_moe_mailbox_free");
-        }
-        if (!mb_alloc_ || !mb_free_) {
-            if (asked) std::fprintf(stderr, "mailbox: not available here (one CUDA or ROCm GPU only)\n");
-            mb_on_ = false; mb_alloc_ = nullptr; mb_free_ = nullptr;
-            return;
-        }
-    }
-    // Not (yet) for: the experts' biases (gpt-oss), their scales (NVFP4 files), Inkling 2's capped experts and loop
-    int n = 0;
-    for (Layer& L : layers_) {
-        const bool split = L.map_hot_g && L.hot_mask_g && L.down_xc && L.down_xh;
-        // a layer whose experts are all in RAM ("experts in RAM"), its attention on the card; and every MoE layer in tests
-        const bool whole = L.down_x && !L.map_hot && L.down_x->buffer &&
-                           (mb_test_ || (tmem::place_is_host(L.down_x->buffer) && main_ != cpu_));
-        if (!split && !whole) continue;
-        if (L.gate_xb || L.up_xb || L.down_xb || L.x_scale_gu || L.x_scale_gate || L.x_scale_up || hp.situ_beta > 0 || hp.ink ||
-            hp.looped() || (hp.dsv4 && hp.d4_clamp[L.index] > 0))
-            continue;
-        const ggml_tensor* in_t = split ? (L.gate_up_xc ? L.gate_up_xc : L.up_xc) : (L.gate_up_x ? L.gate_up_x : L.up_x);
-        const ggml_tensor* dn_t = split ? L.down_xc : L.down_x;
-        if (!in_t || !dn_t) continue;
-        const int nu = hp.n_used_at(L.index), xd = (int)in_t->ne[0], od = (int)dn_t->ne[1];
-        const size_t sz = ggml_moe_mailbox_size(nu, mb_max_tok_, xd, od);
-        void* p = mb_alloc_ ? mb_alloc_(sz) : ::operator new(sz, std::align_val_t(256));
-        if (!p) continue;
-        if (!mb_alloc_) std::memset(p, 0, sz);
-        auto* mb = (ggml_moe_mailbox*)p;
-        mb->n_used = nu; mb->x_dim = xd; mb->out_dim = od; mb->max_tok = mb_max_tok_;
-        mb_mem_.push_back(p);
-        L.mb = mb;
-        ++n;
-    }
-    if (!n) { mb_on_ = false; return; }
-    mb_cpu_ = cpu_backend_init();
-    mb_worker_ = std::make_unique<MoeWorker>(mb_cpu_);
-    {   // the fused path's functions, from the worker's CPU engine (see MoeFused)
-        ggml_backend_reg_t creg = tmem::dev_maker(tmem::queue_device(mb_cpu_));
-        mb_fns_.traits = (const ggml_type_traits_cpu* (*)(ggml_type))tmem::maker_function(creg, "ggml_backend_cpu_type_traits");
-        mb_fns_.swiglu = (void (*)(int, float*, const float*, const float*))tmem::maker_function(creg, "ggml_backend_cpu_vec_swiglu_f32");
-        if (const char* e = std::getenv("TIERLM_MOE_FUSED")) mb_fused_ = std::strcmp(e, "0") != 0;
-        if (!mb_fns_.traits || !mb_fns_.swiglu) mb_fused_ = false;
-    }
-    std::fprintf(stderr, "mailbox: %d expert layers through the CPU worker (steps of up to %d tokens)%s%s\n", n, mb_max_tok_,
-                 mb_fused_ ? ", fused" : "", mb_test_ ? " (test: all experts)" : "");
+    for (auto* b : gpus_) if (b != cpu_) tmem::queue_free(b);
+    tmem::queue_free(cpu_);
 }
 
 // A DFlash drafter for this model (0.9.11): a folder holding config.json (with a "dflash_config") and
@@ -347,6 +243,7 @@ static bool limit_like_card() {
     static const bool on = !(std::getenv("TIERLM_LIKE_CARD") && std::strcmp(std::getenv("TIERLM_LIKE_CARD"), "0") == 0);
     return on;
 }
+static const char* const kNoRoom = "the graphics card has no room for the engine's working memory";
 std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& opt) {
     LoadOptions o = opt;
     // (per context, batch, connections and placement kind: the hot-expert split needs more than whole layers)
@@ -364,22 +261,23 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
         gg::close(g);
         return a;
     }();
-    const bool is_nc = file_arch == "nemochonk" && prompt_switch(true) != prompt_switch(false);   // (its prompt reader has its own switch: other models keep their notes)
-    // (loaded without ggml's working memory: less is needed, so its own note; the other models keep theirs. See own_sched_on)
-    bool no_sched = false;
-    for (const char* a : {"qwen4exp", "nemochonk", "qwen35", "qwen35moe", "gpt-oss", "gemma4"}) no_sched = no_sched || file_arch == a;
-    no_sched = no_sched && new_engine_on() && own_prompts_on() && own_sched_on() && Model::own_conns(file_arch, opt.parallel) && engine == "CUDA";
+    if (!file_arch.empty() && !arch_supported(file_arch))
+        throw std::runtime_error("models of type '" + file_arch + "' are not supported yet (this version runs Qwen3.5 to Qwen4, NemoChonk, gpt-oss and Gemma 4)");
+    if (o.parallel > 1 && !Model::own_conns(file_arch, o.parallel)) {
+        std::fprintf(stderr, "connections: models of type %s take one at a time so far\n", file_arch.c_str());
+        o.parallel = 1;
+    }
     const std::string old_key = "v5 " + std::to_string(opt.max_ctx) + " " + std::to_string(opt.batch) + " " + std::to_string(opt.parallel) + " " +
                             opt.split_mode + (opt.expert_usage.empty() ? "" : "+hot") + (opt.live_hot ? "+live" : "") +
                             (engine.empty() || engine == "CUDA" ? "" : " " + engine) +
                             // (0.9.12: with a DFlash drafter, its working memory: its own note, so turning it off
                             // gives its VRAM back to experts at once; CUDA notes with no drafter keep their key)
                             (opt.mtp && opt.dflash ? " +dflash" : "") +
-                            // (the new engine's memory comes on top of the graph's: its own note)
-                            (new_engine_on() ? " +v2" : "") +
-                            // (its own prompt reader needs far less than ggml's graph: its own note)
-                            (own_prompts_on() ? " +own" : prompt_switch(is_nc) ? " +pf" : "") + " ";
-    const std::string key = no_sched ? old_key + "+ns " : old_key;
+                            // (names from when notes were kept for two engines)
+                            " +v2" +
+                            // (its own prompt reader: its own note)
+                            " +own ";
+    const std::string key = old_key + "+ns ";
     bool seeded = false;                                           // (only the note from before that: a start, so there is one load, not two)
     // "min <key>": the least a long prompt was seen to need on this card (see check_room): never kept below
     int floor_mb = 0, key_mb = 0;                                  // (key_mb: what a load before this one measured)
@@ -392,7 +290,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
             if (note_is(line, "min " + key)) floor_mb = std::atoi(line.c_str() + 4 + key.size());
             if (note_is(line, "ok " + key)) warmed = true;
         }
-        if (no_sched && opt.vram_reserve_mb <= 0 && key_mb == 0) {
+        if (opt.vram_reserve_mb <= 0 && key_mb == 0) {
             std::ifstream g(std::filesystem::u8path(o.vram_note));
             for (std::string line; std::getline(g, line); ) if (note_is(line, old_key)) { o.vram_reserve_mb = std::atoi(line.c_str() + old_key.size()); seeded = true; }
         }
@@ -434,7 +332,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     for (int attempt = 0;; ++attempt) {
         try { m = load_once(path, o); break; }
         catch (const std::runtime_error& e) {
-            if (attempt >= 2 || std::strcmp(e.what(), "failed to reserve compute memory") != 0 || (opt.vram_budget_mb > 0 && !limit_like_card())) throw;
+            if (attempt >= 2 || std::strncmp(e.what(), kNoRoom, std::strlen(kNoRoom)) != 0 || (opt.vram_budget_mb > 0 && !limit_like_card())) throw;
             const int was = o.vram_reserve_mb > 0 ? o.vram_reserve_mb : 512;
             o.vram_reserve_mb = was * 2;
             std::fprintf(stderr, "VRAM: the GPU's working memory didn't fit with %d MB kept free; loading again with %d MB kept\n",
@@ -446,21 +344,21 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     // of it scratch) never touched shared memory over a 1,500-token reply, with 1 GB of the card still free, and fit
     // 2,865 VRAM experts instead of 2,459 with 936 MB kept (40.0 against 38.7 tok/s). 640 on a 20 GB+ card, as before.
     size_t vram_total = 0;
-    if (!m->gpus_.empty()) { size_t fr = 0; card_room(tmem::queue_device(m->gpus_[0]), &fr, &vram_total); }
+    if (!m->gpus_.empty()) { size_t fr = 0; tmem::dev_memory(tmem::queue_device(m->gpus_[0]), &fr, &vram_total); }
     if (opt.vram_budget_mb > 0) vram_total = std::min(vram_total, (size_t)opt.vram_budget_mb << 20);   // (a limit: sized as that card)
     const int runtime = [&]{ const char* e = std::getenv("TIERLM_VRAM_SCRATCH_MB");
                              return e ? std::atoi(e) : std::clamp((int)(vram_total >> 20) / 32, 192, 640); }();
-    // The new engine's own memory (its arena, the drafter's tables, its kernels and recorded graphs) stays beside the
+    // The engine's own memory (its arena, the drafter's tables, its kernels and recorded graphs) stays beside the
     // prompt graph's: about 530 MB for Qwen4-35B-A3B with its DFlash drafter (RTX 5090, Dec 22). It is made at the first
     // reply, after the load's measurements, so it is counted here.
     auto need_of = [&](const Model& mm) {
-        const int own = mm.tlm_on_ && mm.tlm_v2_ && (mm.hp_.arch == "qwen4exp" || mm.hp_.nemochonk || mm.hp_.qwen35() || mm.hp_.gptoss() || mm.hp_.gemma4) ? 544 + (mm.own_prompts_ && mm.hp_.nemochonk && !mm.pool_blocks_reader() ? 1500 : mm.prompt_room_mb_) : 0;   // (own_prompts_: the prompt reader's memory, made with the engine)
+        const int own = mm.tlm_on_ && mm.tlm_v2_ && (mm.hp_.arch == "qwen4exp" || mm.hp_.nemochonk || mm.hp_.qwen35() || mm.hp_.gptoss() || mm.hp_.gemma4) ? 544 + (mm.hp_.nemochonk && !mm.pool_blocks_reader() ? 1500 : mm.prompt_room_mb_) : 0;   // (own_prompts_: the prompt reader's memory, made with the engine)
         // Several connections: what the engine took, its prompt reader included, and room for its recorded steps, not the estimate (2,144 MB for
         // Qwen3.8-9B where it took 944: with 4 connections a feed-forward part went to RAM for nothing). Smaller: the reader isn't there, the estimate
         if (mm.seq_region_ > 0 && mm.engine_mb_ > 544) return (int)(mm.place_.compute_gpu >> 20) + runtime + mm.engine_mb_ + 256;
         return (int)(mm.place_.compute_gpu >> 20) + runtime + std::max(own, mm.engine_mb_);   // (engine_mb_: what it really took, when it is made at load)
     };
-    auto measured = [](const Model& mm) { return mm.place_.compute_gpu > 0 || mm.own_load_; };
+    auto measured = [](const Model& mm) { return mm.engine_mb_ > 0; };
     // From here on the card's free memory is followed (room_start), so check_room can tell this model's working memory
     // from other programs' VRAM, and bring a "min" note that asks for too much back down.
     auto follow = [&](Model& mm) {
@@ -476,12 +374,6 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     auto warm = [&, warmed, seeded](std::unique_ptr<Model> mm) -> std::unique_ptr<Model> {
         static const bool off = (std::getenv("TIERLM_WARM") && !std::strcmp(std::getenv("TIERLM_WARM"), "0")) ||
                                 (std::getenv("TIERLM_ROOM_CHECK") && !std::strcmp(std::getenv("TIERLM_ROOM_CHECK"), "0"));
-        // (0.9.11) a DFlash 2 drafter's GPU parts (its Q8_0 weights, its context and working memory) now, at load,
-        // not at its first guess: the free memory measured from here on then includes them
-        if (mm->dfl_ && !mm->own_load_) {                              // (own_load_: the engine has them)
-            try { mm->dflash_runtime(); }
-            catch (const std::exception& e) { std::fprintf(stderr, "speculative decoding: the DFlash 2 drafter couldn't be set up (%s)\n", e.what()); }
-        }
         follow(*mm);
         // (with a "min" note and no "ok" yet, the step also checks the note: see check_room)
         if (off || warmed || seeded || o.vram_note.empty() || opt.vram_reserve_mb > 0 || (opt.vram_budget_mb > 0 && !limit_like_card()) ||
@@ -529,9 +421,6 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     // (a VRAM limit: as a card of that size, see limit_like_card)
     const bool like_card = limit_like_card();
     const bool tight = measured(*m) && need > used + 64 && (opt.vram_budget_mb <= 0 || like_card) && !std::getenv("TIERLM_VRAM_BYTES");
-    // Keeping more free leaves fewer experts in VRAM, so each layer has more in RAM, and the two slots long prompts
-    // stream them through (setup_stream) grow with the biggest layer's: about a 24th of what's given up (48 layers).
-    if (tight && m->stream_.buf) need += (need - used) / 20;
     auto note = [&](int mb) {
         std::vector<std::string> keep;
         { std::ifstream f(std::filesystem::u8path(o.vram_note)); for (std::string line; std::getline(f, line); ) { if (!line.empty() && line.back() == '\r') line.pop_back(); if (!note_is(line, key) && !line.empty()) keep.push_back(line); } }
@@ -574,10 +463,10 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
 bool Model::room_others(int& others_mb) const {
     others_mb = 0;
     if (gpus_.empty()) return false;
-    ggml_backend_dev_t dev = tmem::queue_device(gpus_[0]);
+    Device* dev = tmem::queue_device(gpus_[0]);
     const long long own = process_vram_bytes(tmem::dev_about(dev));
     size_t fr = 0, tot = 0;
-    card_room(dev, &fr, &tot);
+    tmem::dev_memory(dev, &fr, &tot);
     if (own < 0 || tot == 0) return false;
     others_mb = (int)(((long long)tot - (long long)fr - own) / (1 << 20));
     return true;
@@ -590,7 +479,7 @@ void Model::room_start(int need_mb, bool lower_ok) {
     static const bool off = std::getenv("TIERLM_ROOM_CHECK") && !std::strcmp(std::getenv("TIERLM_ROOM_CHECK"), "0");
     if (off || gpus_.empty() || integrated_gpu()) return;
     size_t fr = 0, tot = 0;
-    card_room(tmem::queue_device(gpus_[0]), &fr, &tot);
+    tmem::dev_memory(tmem::queue_device(gpus_[0]), &fr, &tot);
     if (tot == 0) return;
     fr = (size_t)std::max<long long>(0, (long long)fr - ((long long)limit_hide_mb_ << 20) - (long long)kv_spoken());   // (a VRAM limit: see limit_hide_mb_; context memory not mapped yet: kv_grow_)
     // free now = what the placement couldn't fill + what's kept free - the compute buffers already taken from it
@@ -609,7 +498,7 @@ void Model::check_room(int n_tok) {
     static const bool off = std::getenv("TIERLM_ROOM_CHECK") && !std::strcmp(std::getenv("TIERLM_ROOM_CHECK"), "0");
     if (off || integrated_gpu()) { room_done_ = true; return; }
     size_t fr = 0, tot = 0;
-    card_room(tmem::queue_device(gpus_[0]), &fr, &tot);
+    tmem::dev_memory(tmem::queue_device(gpus_[0]), &fr, &tot);
     if (tot == 0) { room_done_ = true; return; }
     const int real_free_mb = std::max(0, (int)(fr >> 20) - limit_hide_mb_ - (int)(kv_spoken() >> 20));   // (a VRAM limit: the card as ending there; the context memory not mapped yet is spoken for, see kv_grow_)
     if (limit_mb_ > 0) tot = std::min(tot, (size_t)limit_mb_ << 20);
@@ -696,8 +585,7 @@ void Model::check_room(int n_tok) {
         }
         return;
     }
-    const int scratch = std::clamp((int)(tot >> 20) / 32, 192, 640);
-    const int most = own_load_ ? std::max(note_need_mb_, place_.vram_reserve_mb) + 2048 : (int)(place_.compute_gpu >> 20) + scratch + 2048;
+    const int most = std::max(note_need_mb_, place_.vram_reserve_mb) + 2048;
     auto note_min = [&](int mb) {
         if (note_path_.empty()) return;
         std::vector<std::string> keep;
@@ -734,40 +622,27 @@ void Model::check_room(int n_tok) {
     note_min(want);
 }
 
-// The GPU "auto" loads on: a dedicated GPU (the one with the most memory), then an integrated one. The same NVIDIA
-// card can appear twice (CUDA and Vulkan); CUDA wins when the memory is about equal. (Backends loaded first.)
-static ggml_backend_dev_t auto_gpu() {
-    ggml_backend_dev_t dev = nullptr;
+// The card "auto" loads on: the dedicated one with the most memory, else one that shares the PC's.
+static Device* auto_gpu() {
+    Device* dev = nullptr;
     size_t best = 0;
-    auto is_cuda = [](ggml_backend_dev_t d) {
-        ggml_backend_reg_t r = tmem::dev_maker(d);
-        return r && cuda_like(tmem::maker_name(r));
-    };
-    const size_t slack = (size_t)512 << 20;
-    for (enum ggml_backend_dev_type want : { GGML_BACKEND_DEVICE_TYPE_GPU, GGML_BACKEND_DEVICE_TYPE_IGPU }) {
+    for (DevType want : { DevType::Gpu, DevType::Igpu }) {
         for (size_t i = 0; i < tmem::dev_count(); ++i) {
-            ggml_backend_dev_t d = tmem::dev_get(i);
+            Device* d = tmem::dev_get(i);
             if (tmem::dev_type(d) != want) continue;
             size_t free = 0, total = 0;
-            card_room(d, &free, &total);
-            const bool better = !dev || total > best + slack ||
-                                (total + slack >= best && is_cuda(d) && !is_cuda(dev));
-            if (better) { dev = d; best = total; }
+            tmem::dev_memory(d, &free, &total);
+            if (!dev || total > best) { dev = d; best = total; }
         }
         if (dev) break;
     }
     return dev;
 }
-// The GPU engine a load will use ("CUDA", "Vulkan", ... or "" for the CPU), for the VRAM note's key: what one engine
-// needs beyond the weights isn't what another does (on an RTX 5090, Qwen4 at 256K: CUDA 3,016 MB, Vulkan 1,602), and a
-// note from one was read by the other.
+// Whose card a load will use ("CUDA", "ROCm", or "": none), for the VRAM note's key.
 static std::string engine_for(const std::string& device) {
     load_backends();
-    ggml_backend_dev_t d = device == "cpu" ? nullptr : (device == "auto" || device == "gpu") ? auto_gpu() : tmem::dev_by_name(device.c_str());
-    if (!d || tmem::dev_type(d) == GGML_BACKEND_DEVICE_TYPE_CPU) return "";
-    ggml_backend_reg_t r = tmem::dev_maker(d);
-    std::string n = r ? tmem::maker_name(r) : "";
-    return n.substr(0, n.find('['));
+    Device* d = device == "cpu" ? nullptr : (device == "auto" || device == "gpu") ? auto_gpu() : tmem::dev_by_name(device.c_str());
+    return !d || tmem::dev_type(d) == DevType::Cpu ? "" : tmem::dev_maker(d);
 }
 
 // S2 (rebuild/contracts/SPLIT_PLAN.md): load_once's state, shared by its sections (one member function each). The
@@ -783,18 +658,18 @@ struct Model::LoadState {
     const std::string& device;
     const int max_ctx;
     SplitInfo split;
-    struct Source { int part; size_t offset; ggml_tensor* t; };
+    struct Source { int part; size_t offset; Tensor* t; };
     std::vector<Source> sources;
     gg::File* g = nullptr;                                     // part 1: the model's settings
     std::unique_ptr<gg::File, void (*)(gg::File*)> g_owner{nullptr, gg::close};
-    std::set<const ggml_tensor*> bf16_conv;
-    void (*bf16_to_q8)(const ggml_tensor* t, const char* src, char* dst) = nullptr;
+    std::set<const Tensor*> bf16_conv;
+    void (*bf16_to_q8)(const Tensor* t, const char* src, char* dst) = nullptr;
     std::string arch;
     Hparams& hp;
-    struct MlaDerive { int layer; ggml_tensor *kv = nullptr, *k = nullptr, *v = nullptr; bool k_t = false, v_t = false; ggml_tensor *kb = nullptr, *vb = nullptr; };
+    struct MlaDerive { int layer; Tensor *kv = nullptr, *k = nullptr, *v = nullptr; bool k_t = false, v_t = false; Tensor *kb = nullptr, *vb = nullptr; };
     std::vector<MlaDerive> mla_derive;
-    std::set<const ggml_tensor*> skip_load;                        // in the file but not loaded (rearranged instead)
-    struct InkPack { ggml_tensor* t; std::vector<ggml_tensor*> parts; };
+    std::set<const Tensor*> skip_load;                        // in the file but not loaded (rearranged instead)
+    struct InkPack { Tensor* t; std::vector<Tensor*> parts; };
     std::vector<InkPack> ink_packs;
     std::vector<std::string> paths;
     bool opt_mtp = false;
@@ -805,20 +680,20 @@ struct Model::LoadState {
     bool kv_ram_all = false;
     std::function<size_t(int)> kv_part;
     int G = 0;
-    ggml_backend_buffer_type_t cpu_buft = nullptr;
-    std::vector<ggml_backend_buffer_type_t> bufts;
-    std::vector<ggml_tensor*> on_cpu;
+    tmem::Kind cpu_buft = nullptr;
+    std::vector<tmem::Kind> bufts;
+    std::vector<Tensor*> on_cpu;
     std::vector<bool> kv_gpu;
-    std::vector<std::vector<ggml_tensor*>> on_dev;       // per GPU
+    std::vector<std::vector<Tensor*>> on_dev;       // per GPU
     // Hot experts (experts in RAM, one GPU, with usage counts from earlier use): once the attention, router and KV
     // cache are placed, the VRAM left goes to the most-used individual experts rather than to whole expert layers.
     // A layer whose chosen experts are only some of its experts is split in two (see Layer::map_hot).
-    struct HotSplit { ggml_tensor *orig, *hot, *cold; };
+    struct HotSplit { Tensor *orig, *hot, *cold; };
     // (bias: the experts' biases, gpt-oss. They are small, so they aren't split: the file's tensor stays in RAM for
     // the RAM part and a whole copy goes into VRAM for the VRAM part, both looked up with the router's own ids.)
-    struct HotLayer { std::vector<int> ids; std::vector<HotSplit> parts; std::vector<std::pair<ggml_tensor*, ggml_tensor*>> bias;
-                      ggml_tensor *map_hot = nullptr, *map_cold = nullptr, *mask = nullptr;
-                      ggml_tensor *map_hot_g = nullptr, *hot_bias_g = nullptr, *hot_mask_g = nullptr;
+    struct HotLayer { std::vector<int> ids; std::vector<HotSplit> parts; std::vector<std::pair<Tensor*, Tensor*>> bias;
+                      Tensor *map_hot = nullptr, *map_cold = nullptr, *mask = nullptr;
+                      Tensor *map_hot_g = nullptr, *hot_bias_g = nullptr, *hot_mask_g = nullptr;
                       bool cold_mapped = false; };
     std::map<int, HotLayer> hot_layers;
     int E = 0;
@@ -827,15 +702,15 @@ struct Model::LoadState {
     bool use_hot = false;
     bool live = false;
     size_t lend_gran = 0;
-    ggml_backend_buffer_t (*lend_alloc)(int, size_t) = nullptr;
-    int lend_dev = 0;
-    struct LendTh { int layer; ggml_tensor* hot; };
+    Mem* (*lend_alloc)(Device*, size_t) = nullptr;
+    Device* lend_dev = nullptr;
+    struct LendTh { int layer; Tensor* hot; };
     std::vector<LendTh> lend_th;                                   // the VRAM parts laid out in the lent region
-    std::map<const ggml_tensor*, LendPart> lend_info;              // ... and where (bind_layer)
+    std::map<const Tensor*, LendPart> lend_info;              // ... and where (bind_layer)
     std::vector<std::vector<int>> hot_ids;
-    std::vector<ggml_tensor*> on_ssd;
-    std::vector<ggml_tensor*> cold_inplace;                 // split layers' RAM parts read from the model file (RAM short)
-    std::set<const ggml_tensor*> ssd_set;
+    std::vector<Tensor*> on_ssd;
+    std::vector<Tensor*> cold_inplace;                 // split layers' RAM parts read from the model file (RAM short)
+    std::set<const Tensor*> ssd_set;
     size_t copy_total = 0;                                   // bytes copied to the drive now (progress)
     std::vector<std::ifstream> files;
     int n_seq = 0;
@@ -848,14 +723,14 @@ struct Model::LoadState {
     void sec_placement();  // tier loader: KV precision, rings, per-layer memory, budgets, groups, hot experts, split KV, GPUs
     void sec_ssd();        // the SSD tier: what goes to the drive
     void sec_alloc();      // buffers: VRAM, pinned RAM, CPU repack, SSD files, cold experts mapped in place
-    void sec_pool();       // the new engine's RAM pool (ram_pool.h)
-    bool pool_ok = false;  // ... may be used: the new engine, a family that reads its experts through it
+    void sec_pool();       // the engine's RAM pool (ram_pool.h)
+    bool pool_ok = false;  // ... may be used: the engine, a family that reads its experts through it
     void sec_read();       // read every tensor from the file(s) into place
     void sec_rearrange();  // MLA rearrangement
     void sec_bind();       // bind global tensors and every layer; MTP block; loops
     void sec_kv();         // the KV cache
     void sec_sched();      // graph size, flash attention, streaming, batch sizes
-    void sec_reserve();    // DFlash weights; the new engine, or ggml's scheduler, its compute memory and draft plans
+    void sec_reserve();    // DFlash weights; the engine made
     void sec_homes();      // check P: where every weight lives (TIERLM_SHOW_HOMES; printed by load)
 };
 
@@ -882,66 +757,20 @@ std::unique_ptr<Model> Model::load_once(const std::string& path, const LoadOptio
 void Model::LoadState::sec_devices() {
     m->batch_ = opt.batch > 0 ? std::min(opt.batch, 8192) : 256;
 
-    // ---- pick the device ----
+    // ---- pick the card ----
     load_backends();
-    m->cpu_ = cpu_backend_init();
-    if (!m->cpu_) throw std::runtime_error("failed to start the CPU backend");
-    m->main_ = m->cpu_;
-    if (device != "cpu") {
-        ggml_backend_dev_t dev = nullptr;
-        if (device == "auto" || device == "gpu") {
-            dev = auto_gpu();
-        } else {
-            dev = tmem::dev_by_name(device.c_str());   // a specific device, e.g. "Vulkan0" or "CUDA0"
-            if (!dev) throw std::runtime_error("unknown device '" + device + "' (tierlm-devices lists them)");
-            if (tmem::dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) dev = nullptr;
-        }
-        if (dev) {
-            m->dev_ = dev;
-            m->main_ = tmem::dev_start(dev, nullptr);
-            if (!m->main_) throw std::runtime_error(std::string("failed to start ") + tmem::dev_name(dev));
-            m->gpus_.push_back(m->main_);
-            m->device_name_ = std::string(tmem::dev_name(dev)) + " (" + tmem::dev_about(dev) + ")";
-            // More GPUs of the same kind (the same engine: CUDA, Vulkan...) become further VRAM tiers. Only the
-            // same engine, so one card that shows up under both CUDA and Vulkan isn't counted twice.
-            if (opt.multi_gpu && (device == "auto" || device == "gpu")) {
-                auto family = [](ggml_backend_dev_t d) {
-                    ggml_backend_reg_t r = tmem::dev_maker(d);
-                    std::string n = r ? tmem::maker_name(r) : "";
-                    return n.substr(0, n.find('['));             // RPC registries are named RPC[host:port]
-                };
-                for (size_t i = 0; i < tmem::dev_count(); ++i) {
-                    ggml_backend_dev_t d = tmem::dev_get(i);
-                    if (d == dev || tmem::dev_type(d) != GGML_BACKEND_DEVICE_TYPE_GPU || family(d) != family(dev)) continue;
-                    ggml_backend* b = tmem::dev_start(d, nullptr);
-                    if (!b) { std::fprintf(stderr, "note: could not start %s; not using it\n", tmem::dev_name(d)); continue; }
-                    m->gpus_.push_back(b);
-                    m->device_name_ += std::string(" + ") + tmem::dev_name(d) + " (" + tmem::dev_about(d) + ")";
-                }
-            }
-        } else if (device == "gpu") {
-            throw std::runtime_error("no GPU backend in this build (or no GPU found)");
-        }
-    }
-    if (m->main_ == m->cpu_) {
-        m->device_name_ = "CPU";
-        m->dev_ = tmem::dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
-    }
-    // Experts split between VRAM and RAM: the batch size from which the GPU does the RAM experts' work too (they are
-    // copied over for the batch, every batch). ggml's own rule is 32 tokens. Measured on the RTX 5090 + Ryzen 9
-    // 9950X3D with Flash-Next (28 GB of experts in RAM, the VRAM experts serving 45-80% of the picks), prompt
-    // tokens/s with the CPU doing them against the GPU, batches of up to 1,024: 39 tokens 133-156 against 22-28,
-    // 121 tokens 120-141 against 70, 285 tokens 367 against 182, 505 tokens 347-498 against 307, 772 tokens 305
-    // against 386, 1,031 tokens 484 against 490. With the usual batches of 256, a 1,031-token prompt: 323-490 against
-    // 154-168. So from 512 tokens on a 24 GB card or more (reached only with a bigger batch size set); elsewhere
-    // (not measured yet) from 128, below which a copy of every RAM expert can't pay. TIERLM_COLD_OFFLOAD_MIN: another size.
-    if (const char* e = std::getenv("TIERLM_COLD_OFFLOAD_MIN")) m->cold_offload_min_ = std::max(1, std::atoi(e));
-    else if (m->main_ != m->cpu_) {
-        size_t vfree = 0, vtotal = 0;
-        m->device_memory(vfree, vtotal);
-        m->cold_offload_min_ = vtotal >= ((size_t)23 << 30) && !m->integrated_gpu() ? 512 : 128;
-    }
-
+    m->cpu_ = tmem::dev_start(tmem::dev_by_type(DevType::Cpu));
+    if (!m->cpu_) throw std::runtime_error("failed to start the processor's part");
+    if (device == "cpu") throw std::runtime_error("running a model on the processor alone is not supported yet: choose a graphics card");
+    Device* dev = device == "auto" || device == "gpu" ? auto_gpu() : tmem::dev_by_name(device.c_str());
+    if (!dev && device != "auto" && device != "gpu") throw std::runtime_error("unknown device '" + device + "' (tierlm-devices lists them)");
+    if (!dev || tmem::dev_type(dev) == DevType::Cpu)
+        throw std::runtime_error("no graphics card found that this version of tierlm can use (NVIDIA RTX 20 or newer, or AMD RX 5000 or newer, with its own build)");
+    m->dev_ = dev;
+    m->main_ = tmem::dev_start(dev);
+    if (!m->main_) throw std::runtime_error(std::string("failed to start ") + tmem::dev_name(dev));
+    m->gpus_.push_back(m->main_);
+    m->device_name_ = std::string(tmem::dev_name(dev)) + " (" + tmem::dev_about(dev) + ")";
 }
 
 // ---- read the GGUF headers of every part; bf16_q8 setup ----
@@ -969,7 +798,7 @@ void Model::LoadState::sec_headers() {
             for (int64_t k = 0; k < gg::n_tensors(gs[pi]); ++k) {
                 const char* name = gg::tensor_name(gs[pi], k);
                 if (m->wt_.find(name)) { cleanup(); gg::close(g); throw std::runtime_error(std::string("tensor ") + name + " appears in two parts"); }
-                ggml_tensor* t = nullptr;
+                Tensor* t = nullptr;
                 try { t = m->wt_.add_file(gs[pi], k); }
                 catch (...) { cleanup(); gg::close(g); g = nullptr; throw; }
                 sources.push_back({(int)pi, data_off + gg::tensor_offset(gs[pi], k), t});
@@ -994,8 +823,8 @@ void Model::LoadState::sec_headers() {
                                        "nextn.eh_proj", "nextn.hc_head_down", "nextn.hc_head_up" };
         size_t saved = 0;
         if (want) for (const Source& s : sources) {
-            ggml_tensor* t = s.t;
-            if (t->type != GGML_TYPE_BF16 || t->ne[2] != 1 || t->ne[3] != 1 || t->ne[1] < 2 || t->ne[0] % 32 != 0) continue;
+            Tensor* t = s.t;
+            if (t->type != NT_BF16 || t->ne[2] != 1 || t->ne[3] != 1 || t->ne[1] < 2 || t->ne[0] % 32 != 0) continue;
             const std::string n = tmem::name(t);
             bool ok = n == "output.weight" || n == "output_hc_down.weight" || n == "output_hc_up.weight";
             if (!ok && n.compare(0, 4, "blk.") == 0) {
@@ -1007,10 +836,10 @@ void Model::LoadState::sec_headers() {
             }
             if (!ok) continue;
             const size_t before = tmem::bytes(t);
-            t->type = GGML_TYPE_Q8_0;
-            t->nb[0] = tmem::type_bytes(GGML_TYPE_Q8_0);
-            t->nb[1] = tmem::row_bytes(GGML_TYPE_Q8_0, t->ne[0]);
-            for (int d = 2; d < GGML_MAX_DIMS; ++d) t->nb[d] = t->nb[d - 1] * t->ne[d - 1];
+            t->type = NT_Q8_0;
+            t->nb[0] = tmem::type_bytes(NT_Q8_0);
+            t->nb[1] = tmem::row_bytes(NT_Q8_0, t->ne[0]);
+            for (int d = 2; d < 4; ++d) t->nb[d] = t->nb[d - 1] * t->ne[d - 1];
             saved += before - tmem::bytes(t);
             bf16_conv.insert(t);
         }
@@ -1018,32 +847,15 @@ void Model::LoadState::sec_headers() {
             std::fprintf(stderr, "weights: %zu BF16 matrices read as Q8_0 (%.2f GB less to read each word; bf16_q8)\n", bf16_conv.size(), saved / 1e9);
     }
     // a converted tensor's file bytes (BF16) into dst as Q8_0, rows spread over a few threads
-    bf16_to_q8 = [](const ggml_tensor* t, const char* src, char* dst) {
+    bf16_to_q8 = [](const Tensor* t, const char* src, char* dst) {
         const int64_t n0 = t->ne[0], n1 = t->ne[1];
         const int nt = (int)std::max<int64_t>(1, std::min<int64_t>(8, n1 / 64));
-        static const int own_q8 = [] { const char* e = std::getenv("TIERLM_OWN_Q8"); return e ? std::atoi(e) : 1; }();
-        std::atomic<bool> differ{false};
         std::vector<std::thread> th;
-        for (int w = 0; w < nt; ++w) th.emplace_back([=, &differ] {
+        for (int w = 0; w < nt; ++w) th.emplace_back([=] {
             const int64_t r0 = n1 * w / nt, r1 = n1 * (w + 1) / nt;
-            const size_t row = (size_t)n0 / 32 * 34;
-            if (own_q8 != 0) bf16_rows_to_q8((const uint16_t*)src + (size_t)r0 * n0, (r1 - r0) * n0, (uint8_t*)dst + (size_t)r0 * row);
-            if (own_q8 == 1) return;
-            std::vector<float> f((size_t)n0 * 64);
-            std::vector<uint8_t> theirs(own_q8 == 2 ? 64 * row : 0);
-            for (int64_t r = r0; r < r1; r += 64) {
-                const int64_t nr = std::min<int64_t>(64, r1 - r);
-                ggml_bf16_to_fp32_row((const ggml_bf16_t*)(src + (size_t)r * n0 * 2), f.data(), nr * n0);
-                ggml_quantize_chunk(GGML_TYPE_Q8_0, f.data(), own_q8 == 2 ? (char*)theirs.data() : dst + (size_t)r * row, 0, nr, n0, nullptr);
-                if (own_q8 == 2 && std::memcmp(theirs.data(), dst + (size_t)r * row, (size_t)nr * row)) differ = true;
-            }
+            bf16_rows_to_q8((const uint16_t*)src + (size_t)r0 * n0, (r1 - r0) * n0, (uint8_t*)dst + (size_t)r0 * ((size_t)n0 / 32 * 34));
         });
         for (auto& x : th) x.join();
-        if (own_q8 == 2) {
-            static int same = 0, other = 0;
-            (differ ? other : same)++;
-            if (differ || (same + other) % 16 == 0) std::fprintf(stderr, "BF16 to Q8_0: %d matrices as ggml makes them, %d not\n", same, other);
-        }
     };
 }
 
@@ -1124,9 +936,9 @@ void Model::LoadState::sec_hparams() {
         else if (type == "yarn" && factor > 1.0f) {
             // YaRN, exactly as Hugging Face computes it (transformers' _compute_yarn_parameters): each rotation
             // frequency is blended between its original value and value / factor along a ramp between two
-            // "correction" dimensions; cos and sin are scaled by 0.1 ln(factor) + 1. ggml's own YaRN rounds the
+            // "correction" dimensions; cos and sin are scaled by 0.1 ln(factor) + 1. Others round the
             // ramp's ends to whole dimensions; gpt-oss is trained without that rounding ("truncate": false), so the
-            // frequencies are computed here and given to ggml as per-dimension factors instead.
+            // frequencies are computed here, as per-dimension factors.
             const int dim = hp.n_rot > 0 ? hp.n_rot : (hp.head_dim > 0 ? hp.head_dim : hp.n_embd / hp.n_head);
             const double base = hp.rope_base, orig = u32(arch + ".rope.scaling.original_context_length", false);
             const double beta_fast = f32(arch + ".rope.scaling.yarn_beta_fast", 32.0f), beta_slow = f32(arch + ".rope.scaling.yarn_beta_slow", 1.0f);
@@ -1379,21 +1191,21 @@ void Model::LoadState::sec_hparams() {
     if (hp.ink && std::getenv("TIERLM_INK_PLAIN") == nullptr && std::getenv("TIERLM_INK_NOPACK") == nullptr) {
         auto get = [&](const std::string& n) { return m->wt_.find(n); };
         // parts: each [ne0, rows] (or [ne0]); slices > 1: a 3-d pack of that many equal slices
-        auto pack = [&](const std::string& name, const std::vector<ggml_tensor*>& parts, int64_t slices) {
+        auto pack = [&](const std::string& name, const std::vector<Tensor*>& parts, int64_t slices) {
             int64_t rows = 0;
-            for (ggml_tensor* t : parts) {
+            for (Tensor* t : parts) {
                 if (!t || t->type != parts[0]->type || t->ne[0] != parts[0]->ne[0] || t->ne[2] != 1 || t->ne[3] != 1 || skip_load.count(t)) return;
                 rows += t->ne[1];
             }
             if (rows % slices) return;
-            ggml_tensor* t = slices > 1 ? m->wt_.add(name, parts[0]->type, parts[0]->ne[0], rows / slices, slices)
+            Tensor* t = slices > 1 ? m->wt_.add(name, parts[0]->type, parts[0]->ne[0], rows / slices, slices)
                                         : m->wt_.add(name, parts[0]->type, parts[0]->ne[0], rows);
-            for (ggml_tensor* p : parts) skip_load.insert(p);
+            for (Tensor* p : parts) skip_load.insert(p);
             ink_packs.push_back({t, parts});
         };
         for (int i = 0; i < hp.n_layer; ++i) {
             const std::string b = "blk." + std::to_string(i) + ".";
-            std::vector<ggml_tensor*> qx = {get(b + "attn_q.weight"), get(b + "attn_rel.weight"), get(b + "attn_gate.weight")};
+            std::vector<Tensor*> qx = {get(b + "attn_q.weight"), get(b + "attn_rel.weight"), get(b + "attn_gate.weight")};
             if (hp.swa[i]) { qx.push_back(get(b + "attn_k.weight")); qx.push_back(get(b + "attn_v.weight")); }
             pack(b + "attn_qx.tierlm", qx, 1);
             if (!hp.swa[i]) pack(b + "attn_qkv_norm.tierlm", {get(b + "attn_q_inp_norm.weight"), get(b + "attn_k_inp_norm.weight"),
@@ -1401,7 +1213,7 @@ void Model::LoadState::sec_hparams() {
             if (hp.loop_passes > 1 && i >= hp.loop_lo && i < hp.loop_hi) {
                 const char* site[4] = {"q", "k", "v", "ffn"};
                 const char* site_e[4] = {"attn", "k", "v", "mlp"};
-                std::vector<ggml_tensor*> down, gf;
+                std::vector<Tensor*> down, gf;
                 for (int k = 0; k < 4; ++k) {
                     const std::string p = hp.ink_earlier ? b + "loop_" + site_e[k] + "_" : b + "loop_" + site[k] + "_ctrl_";
                     down.push_back(get(p + "down.weight"));
@@ -1445,7 +1257,7 @@ void Model::LoadState::sec_hparams() {
                 d.k = d.v = nullptr;
             } else throw std::runtime_error("missing attn_kv_b (or attn_k_b and attn_v_b) in " + b);
             // rearranged copies, kept in f32 when the file is f32 (the tests) and f16 otherwise
-            const ggml_type src_t = (d.kv ? d.kv : d.k)->type, ty = src_t == GGML_TYPE_F32 ? GGML_TYPE_F32 : GGML_TYPE_F16;
+            const NumType src_t = (d.kv ? d.kv : d.k)->type, ty = src_t == NT_F32 ? NT_F32 : NT_F16;
             if (d.kv || d.k_t) d.kb = m->wt_.add(b + "attn_k_b.tierlm", ty, hp.nope, R, H);
             if (d.kv || d.v_t) d.vb = m->wt_.add(b + "attn_v_b.tierlm", ty, R, hp.v_dim, H);
             if (d.kv) skip_load.insert(d.kv);
@@ -1582,7 +1394,7 @@ void Model::LoadState::sec_hparams() {
             if (kvh[i] > 0) { hp.block[i] = Hparams::kAttn; if (kvh[i] != hp.n_head_kv) throw std::runtime_error("attention blocks with different head counts are not supported yet"); }
             else if (ff[i] == 0) { hp.block[i] = Hparams::kMamba; hp.recurrent[i] = true; }
             else {
-                const ggml_tensor* r = m->wt_.find("blk." + std::to_string(i) + ".ffn_gate_inp.weight");
+                const Tensor* r = m->wt_.find("blk." + std::to_string(i) + ".ffn_gate_inp.weight");
                 if (!r) throw std::runtime_error("Nemotron blocks without experts are not supported yet");
                 hp.n_expert_l[i] = (int)r->ne[1];
                 if (hp.n_expert_used_l[i] <= 0 || hp.n_expert_used_l[i] > hp.n_expert_l[i]) throw std::runtime_error("unexpected experts-per-token count");
@@ -1640,7 +1452,7 @@ void Model::LoadState::sec_hparams() {
             if (kvh[i]) hp.hd_l[i] = hp.head_dim + hp.nc_id;     // (a cache row: the key, then the indexer's key)
             hp.nc_ffn[i] = ff[i] > 0 ? '-' : fe[i] > 0 ? 'E' : 0;
             if (hp.recurrent[i] && hp.gdp_updates == 1) {         // updates a token: from the first GDP block's keys
-                const ggml_tensor* k = m->wt_.find("blk." + std::to_string(i) + ".attn_k.weight");
+                const Tensor* k = m->wt_.find("blk." + std::to_string(i) + ".attn_k.weight");
                 const int64_t per = (int64_t)hp.ssm_k_heads * hp.ssm_state;
                 if (!k || k->ne[1] % per) throw std::runtime_error("NemoChonk: unexpected GDP key projection");
                 hp.gdp_updates = (int)(k->ne[1] / per);
@@ -1660,7 +1472,7 @@ void Model::LoadState::sec_hparams() {
         hp.hybrid = true;
         hp.gated_attn = true;
         // Qwen3-Next (Qwen3-Coder-Next) files keep the linear-attention value heads grouped by key head, as
-        // Hugging Face stores them; Qwen3.5's converter reorders them so ggml can broadcast the key heads.
+        // Hugging Face stores them; Qwen3.5's converter reorders them.
         hp.v_grouped = arch == "qwen3next";
         // Qwen3.8 Flash-Next gates DeltaNet's output with sigmoid(z), where Qwen3.5 uses silu(z). The file doesn't say:
         // it is the released model's output_gate_type ("sigmoid"; Hugging Face's code defaults to silu when unset).
@@ -1700,8 +1512,8 @@ void Model::LoadState::sec_hparams() {
                     hp.mhc_iters < 1 || hp.mhc_iters > 1000 || !std::isfinite(hp.mhc_pre_scale) || hp.mhc_pre_scale <= 0) bad("mHC");
             }
             // the layers after the loop, and the MTP block: from their first visit's number to their own
-            std::vector<std::pair<ggml_tensor*, std::string>> moved;
-            for (ggml_tensor* t : m->wt_) {
+            std::vector<std::pair<Tensor*, std::string>> moved;
+            for (Tensor* t : m->wt_) {
                 int v = -1, off = 0;
                 if (std::sscanf(t->name, "blk.%d.%n", &v, &off) != 1 || off <= 0) continue;
                 if (v >= hp.loop_hi && v < hp.loop_hi + v_extra) bad("a later pass of the loop has tensors of its own");
@@ -1770,7 +1582,7 @@ void Model::LoadState::sec_drafters() {
                 const DflashConfig& cf = dfl->cf;
                 auto refuse = [&](bool bad, const std::string& what) { if (bad) throw std::runtime_error(what); };
                 refuse(cf.hidden != hp.n_embd, "its width (" + std::to_string(cf.hidden) + ") isn't this model's (" + std::to_string(hp.n_embd) + ")");
-                const ggml_tensor* te = m->wt_.find("token_embd.weight");
+                const Tensor* te = m->wt_.find("token_embd.weight");
                 const int64_t n_vocab = te ? te->ne[1] : 0;
                 refuse(n_vocab == 0, "this model has no token table");
                 refuse(cf.vocab != 0 && cf.vocab != n_vocab, "its vocabulary (" + std::to_string(cf.vocab) + " words) isn't this model's (" + std::to_string(n_vocab) + ")");
@@ -1789,13 +1601,13 @@ void Model::LoadState::sec_drafters() {
                                "its selector table " + t.name + " has another shape or type");
                         continue;
                     }
-                    const ggml_type ty = t.dtype == "BF16" ? GGML_TYPE_BF16 : t.dtype == "F16" ? GGML_TYPE_F16 : GGML_TYPE_F32;
+                    const NumType ty = t.dtype == "BF16" ? NT_BF16 : t.dtype == "F16" ? NT_F16 : NT_F32;
                     int64_t ne[4] = {1, 1, 1, 1};
                     refuse(t.shape.empty() || t.shape.size() > 4, "tensor " + t.name + " has " + std::to_string(t.shape.size()) + " dimensions");
                     for (size_t k = 0; k < t.shape.size(); ++k) ne[k] = t.shape[t.shape.size() - 1 - k];
-                    const bool q8 = read_q8 && ty == GGML_TYPE_BF16 && t.shape.size() == 2 && ne[0] % 32 == 0 &&
+                    const bool q8 = read_q8 && ty == NT_BF16 && t.shape.size() == 2 && ne[0] % 32 == 0 &&
                                     (t.name == "fc.weight" || ends(t.name, "_proj.weight") || ends(t.name, "_projection.weight"));
-                    ggml_tensor* x = m->wt_.add("dflash." + t.name, q8 ? GGML_TYPE_Q8_0 : ty, (int)t.shape.size(), ne);
+                    Tensor* x = m->wt_.add("dflash." + t.name, q8 ? NT_Q8_0 : ty, (int)t.shape.size(), ne);
                     if (q8) { bf16_conv.insert(x); ++n_q8; q8_saved += (size_t)(ne[0] * ne[1]) * 2; }
                     sources.push_back({(int)paths.size(), (size_t)t.offset, x});
                     ++n_found;
@@ -1808,7 +1620,7 @@ void Model::LoadState::sec_drafters() {
                 if (n_q8) std::fprintf(stderr, "speculative decoding: its %zu large matrices are read as Q8_0 (%.2f GB of BF16 not kept on the card)\n", n_q8, q8_saved / 1e9);
             } catch (const std::exception& e) {
                 std::fprintf(stderr, "speculative decoding: the DFlash drafter in %s isn't used: %s\n", dir.c_str(), e.what());
-                for (ggml_tensor* t : m->wt_)
+                for (Tensor* t : m->wt_)
                     if (std::strncmp(tmem::name(t), "dflash.", 7) == 0) skip_load.insert(t);
                 sources.erase(std::remove_if(sources.begin(), sources.end(), [&](const Source& src) { return skip_load.count(src.t) && std::strncmp(tmem::name(src.t), "dflash.", 7) == 0; }), sources.end());
                 m->dfl_.reset();
@@ -1833,7 +1645,7 @@ void Model::LoadState::sec_drafters() {
                 for (int64_t k = 0; k < gg::n_tensors(gc) && replace_ok; ++k) {
                     const char* name = gg::tensor_name(gc, k);
                     if (std::string(name).rfind(prefix, 0) != 0) continue;
-                    const ggml_tensor* have = m->wt_.find(name);
+                    const Tensor* have = m->wt_.find(name);
                     replace_ok = have && std::equal(have->ne, have->ne + 4, gg::tensor_ne(gc, k));
                 }
                 if (!replace_ok)
@@ -1845,7 +1657,7 @@ void Model::LoadState::sec_drafters() {
                 for (int64_t k = 0; k < gg::n_tensors(gc); ++k) {
                     const char* name = gg::tensor_name(gc, k);
                     if (std::string(name).rfind(prefix, 0) != 0) continue;
-                    if (ggml_tensor* have = m->wt_.find(name)) {     // (the built-in one: read from the file instead)
+                    if (Tensor* have = m->wt_.find(name)) {     // (the built-in one: read from the file instead)
                         if ((int)have->type == gg::tensor_type(gc, k)) {
                             for (Source& src : sources) if (src.t == have) { src.part = (int)paths.size(); src.offset = data_off + gg::tensor_offset(gc, k); }
                             continue;
@@ -1853,7 +1665,7 @@ void Model::LoadState::sec_drafters() {
                         m->wt_.rename(have, std::string(name) + ".builtin");             // (another type: set aside, not loaded)
                         skip_load.insert(have);
                     }
-                    ggml_tensor* t = m->wt_.add_file(gc, k);
+                    Tensor* t = m->wt_.add_file(gc, k);
                     sources.push_back({(int)paths.size(), data_off + gg::tensor_offset(gc, k), t});
                 }
                 const int64_t id = gg::find_key(gc, (arch + ".nextn_predict_layers").c_str());
@@ -1873,9 +1685,9 @@ void Model::LoadState::sec_drafters() {
         for (int v : hp.kvh_l) if (v < 0 || v > (1 << 14)) bad("head count");
         if (hp.n_swa < 0) bad("sliding window");
         // The settings against the weights' own shapes, where every architecture agrees on them: a mismatch would
-        // otherwise stop the program at an assertion inside ggml while the graph is built.
+        // otherwise read past a weight's end.
         auto tensor = [&](const std::string& n) { return m->wt_.find(n); };
-        if (const ggml_tensor* te = tensor("token_embd.weight"); te && te->ne[0] != hp.n_embd) bad("width (against token_embd)");
+        if (const Tensor* te = tensor("token_embd.weight"); te && te->ne[0] != hp.n_embd) bad("width (against token_embd)");
         for (int i = 0; i < hp.n_layer; ++i) {
             const std::string b = "blk." + std::to_string(i) + ".";
             const int hd = hp.nemochonk ? hp.head_dim : hp.hd_at(i), rot = hp.rot_at(i);   // (NemoChonk: hd_at is a cache row)
@@ -1883,13 +1695,13 @@ void Model::LoadState::sec_drafters() {
             if (rot > hd && !hp.mla && !hp.nemochonk) bad("rotated size larger than the head");
             if (rot % 2) bad("rotated size must be even");
             if (hp.gemma4 && hp.kv_from > 0 && i >= hp.kv_from && hp.kv_src(i) < 0) bad("layers sharing a cache with no earlier layer of their kind");
-            if (const ggml_tensor* q = tensor(b + "attn_q.weight")) {
+            if (const Tensor* q = tensor(b + "attn_q.weight")) {
                 if (q->ne[0] != hp.n_embd) bad("width (against attn_q)");
                 if (!hp.mla && (q->ne[1] % hd || (q->ne[1] / hd != hp.nh_at(i) && q->ne[1] / hd != 2 * hp.nh_at(i)))) bad("head count or size (against attn_q)");
             }
-            if (const ggml_tensor* k = tensor(b + "attn_k.weight"); k && !hp.mla && k->ne[1] != (int64_t)hp.kvh_at(i) * hd)
+            if (const Tensor* k = tensor(b + "attn_k.weight"); k && !hp.mla && k->ne[1] != (int64_t)hp.kvh_at(i) * hd)
                 bad("key heads or size (against attn_k)");
-            if (const ggml_tensor* r = tensor(b + "ffn_gate_inp.weight"); r && hp.n_expert > 0 && hp.n_expert_l.empty() && r->ne[1] != hp.n_expert)
+            if (const Tensor* r = tensor(b + "ffn_gate_inp.weight"); r && hp.n_expert > 0 && hp.n_expert_l.empty() && r->ne[1] != hp.n_expert)
                 bad("expert count (against ffn_gate_inp)");
         }
     }
@@ -1919,27 +1731,13 @@ void Model::LoadState::sec_placement() {
             if (const char* e = std::getenv("TIERLM_KV_TYPE")) want = e;
             else want = (opt.kv_f32 >= 0 ? opt.kv_f32 == 1 : std::getenv("TIERLM_KV_F32") != nullptr) ? "f32" : "f16";
         }
-        m->kv_t_ = want == "f32" ? GGML_TYPE_F32 : want == "q8_0" ? GGML_TYPE_Q8_0 : want == "q5_0" ? GGML_TYPE_Q5_0 :
-                   want == "q4_0" ? GGML_TYPE_Q4_0 : GGML_TYPE_F16;
-        // Intel graphics through Vulkan: an 8-bit (or smaller) cache gave garbage (OLMoE 1B-7B on an Arc 140V, 0.9.7:
-        // "IP_ADDRESS" over and over; 16-bit was right), so those cards keep a 16-bit cache. TIERLM_INTEL_KV_QUANT=1:
-        // allowed anyway (to check a newer driver).
-        if (tmem::type_packed((ggml_type)m->kv_t_) && !std::getenv("TIERLM_INTEL_KV_QUANT"))
-            for (ggml_backend_t gb : m->gpus_) {
-                ggml_backend_dev_t gd = tmem::queue_device(gb);
-                const std::string dn = tmem::dev_name(gd), ds = tmem::dev_about(gd);
-                if (dn.compare(0, 6, "Vulkan") == 0 && ds.find("Intel") != std::string::npos) {
-                    std::fprintf(stderr, "note: Intel graphics (%s): a 16-bit context memory instead of %s, which gives wrong "
-                                         "words with this driver\n", ds.c_str(), want.c_str());
-                    m->kv_t_ = GGML_TYPE_F16;
-                    break;
-                }
-            }
-        if (tmem::type_packed((ggml_type)m->kv_t_) && hp.head_dim % 32 != 0) {
+        m->kv_t_ = want == "f32" ? NT_F32 : want == "q8_0" ? NT_Q8_0 : want == "q5_0" ? NT_Q5_0 :
+                   want == "q4_0" ? NT_Q4_0 : NT_F16;
+        if (tmem::type_packed((NumType)m->kv_t_) && hp.head_dim % 32 != 0) {
             std::fprintf(stderr, "note: this model's head size (%d) can't use a %s cache; using f16\n", hp.head_dim, want.c_str());
-            m->kv_t_ = GGML_TYPE_F16;
+            m->kv_t_ = NT_F16;
         }
-        m->kv_f32_ = m->kv_t_ == GGML_TYPE_F32;
+        m->kv_f32_ = m->kv_t_ == NT_F32;
     }
     // Sliding-window layers: rings instead of the whole context (see swa_R_), when that's smaller
     {
@@ -1964,7 +1762,7 @@ void Model::LoadState::sec_placement() {
         if (hp.block_kind(il) == Hparams::kFfn) return 0;          // Nemotron's expert blocks keep nothing
         if (hp.dsv4 && il < hp.n_layer) {                           // DeepSeek V4: see make_kv
             const int r = hp.d4_ratio_at(il);
-            const size_t es = m->kv_t_ == GGML_TYPE_F32 ? 4 : 2, hd = hp.head_dim, id = hp.d4_id;
+            const size_t es = m->kv_t_ == NT_F32 ? 4 : 2, hd = hp.head_dim, id = hp.d4_id;
             size_t b = hd * 4 * (size_t)m->d4_ring(hp.d4_win);
             if (r) {
                 const size_t ne = (size_t)m->max_ctx_ / r + 1, rr = m->d4_ring(r == 4 ? 8 : r);
@@ -1978,7 +1776,7 @@ void Model::LoadState::sec_placement() {
         const bool qsa = hp.qsa_budget > 0 && il < (int)hp.qsa_ratio.size() && hp.qsa_ratio[il] > 0;
         const int64_t width = il < hp.n_layer ? (int64_t)hp.hd_at(il) * hp.kvh_at(il) : (int64_t)hp.head_dim * hp.n_head_kv;
         const size_t rows = ring_il(il) ? (size_t)m->swa_R_ * std::max(1, opt.parallel) : (size_t)m->max_ctx_;
-        size_t b = (size_t)(hp.mla ? 1 : 2) * tmem::row_bytes((ggml_type)m->kv_t_, width) * rows +
+        size_t b = (size_t)(hp.mla ? 1 : 2) * tmem::row_bytes((NumType)m->kv_t_, width) * rows +
                    (qsa ? (size_t)hp.qsa_dim * 2 * (size_t)m->max_ctx_ : 0);
         if (hp.ink && il < hp.n_layer)                              // Inkling 2: the convolutions' inputs
             b += (size_t)(hp.ink_conv - 1) * hp.ink_conv_ch(il) * 4 * (size_t)std::max(1, opt.parallel);
@@ -2008,21 +1806,21 @@ void Model::LoadState::sec_placement() {
         if (il < hp.n_layer && hp.kv_src(il) >= 0) return 0;
         const int64_t width = il < hp.n_layer ? (int64_t)hp.hd_at(il) * hp.kvh_at(il) : (int64_t)hp.head_dim * hp.n_head_kv;
         const size_t rows = ring_il(il) ? (size_t)m->swa_R_ * std::max(1, opt.parallel) : (size_t)m->max_ctx_;
-        size_t b = 2 * tmem::row_bytes((ggml_type)m->kv_t_, width) * rows;
+        size_t b = 2 * tmem::row_bytes((NumType)m->kv_t_, width) * rows;
         if (hp.looped() && il >= hp.loop_lo && il < hp.loop_hi) b *= (size_t)hp.loop_passes;
         return b;
     };
     // ---- the placement itself: a pure function of what is gathered here (src/core/placement.*, S3) ----
     G = (int)m->gpus_.size();                            // GPUs in use (0: CPU only)
-    ggml_backend_buffer_type_t gpu_buft = G ? tmem::queue_kind(m->main_) : nullptr;
-    cpu_buft = cpu_buffer_type();
-    bufts = std::vector<ggml_backend_buffer_type_t>(G);
+    tmem::Kind gpu_buft = G ? tmem::queue_kind(m->main_) : nullptr;
+    cpu_buft = tmem::ram();
+    bufts = std::vector<tmem::Kind>(G);
     place::Input in;
     // hardware: each card's memory (integrated graphics borrow theirs from RAM, see place::plan_placement)
     for (int d = 0; d < G; ++d) {
         bufts[d] = tmem::queue_kind(m->gpus_[d]);
         size_t free = 0, total = 0;
-        card_room(tmem::queue_device(m->gpus_[d]), &free, &total);
+        tmem::dev_memory(tmem::queue_device(m->gpus_[d]), &free, &total);
         if (d == 0 && std::getenv("TIERLM_ROOM_LOG")) {           // (what the placement goes by, beside what Windows says)
             long long bud = -1;
             const long long own = process_vram_bytes(tmem::dev_about(tmem::queue_device(m->gpus_[0])), &bud);
@@ -2032,7 +1830,7 @@ void Model::LoadState::sec_placement() {
         }
         place::Gpu gi;
         gi.free = free; gi.total = total;
-        gi.igpu = tmem::dev_type(tmem::queue_device(m->gpus_[d])) == GGML_BACKEND_DEVICE_TYPE_IGPU;
+        gi.igpu = tmem::dev_type(tmem::queue_device(m->gpus_[d])) == DevType::Igpu;
         in.gpus.push_back(gi);
         if (d == 0) {                                             // (the room checks read the card as ending at the limit)
             m->limit_mb_ = opt.vram_budget_mb > 0 && limit_like_card() ? opt.vram_budget_mb : 0;
@@ -2041,7 +1839,7 @@ void Model::LoadState::sec_placement() {
     }
     {
         size_t free_ram = 0, total_ram = 0;
-        if (ggml_backend_dev_t cd = tmem::dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) card_room(cd, &free_ram, &total_ram);
+        if (Device* cd = tmem::dev_by_type(DevType::Cpu)) tmem::dev_memory(cd, &free_ram, &total_ram);
         // (tests: placed as a PC with this much RAM and this much of it free, in MB: "31700,24000")
         if (const char* e = std::getenv("TIERLM_TEST_PC_RAM_MB")) {
             total_ram = (size_t)std::atoll(e) << 20;
@@ -2096,14 +1894,14 @@ void Model::LoadState::sec_placement() {
         for (auto& u : usage_env) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; u = (float)(x % 1000) * (x % 3 == 0 ? 0.0f : 1.0f); }
     }
     in.usage = usage;
-    std::vector<ggml_tensor*> ts;                                  // place::Input::tensors, in the weight context's order
+    std::vector<Tensor*> ts;                                  // place::Input::tensors, in the weight context's order
     {
-        std::map<const ggml_tensor*, const Source*> src_of;
+        std::map<const Tensor*, const Source*> src_of;
         for (const Source& s : sources) src_of[s.t] = &s;
-        for (ggml_tensor* t : m->wt_) {
+        for (Tensor* t : m->wt_) {
             place::Tensor pt;
             pt.name = tmem::name(t);
-            if (gpu_buft) pt.gpu_bytes = GGML_PAD(tmem::kind_bytes(gpu_buft, t), tmem::kind_align(gpu_buft));
+            if (gpu_buft) pt.gpu_bytes = tmem::pad(tmem::kind_bytes(gpu_buft, t), tmem::kind_align(gpu_buft));
             pt.cpu_bytes = tmem::kind_bytes(cpu_buft, t);
             pt.nbytes = tmem::bytes(t);
             pt.ne2 = t->ne[2];
@@ -2123,12 +1921,12 @@ void Model::LoadState::sec_placement() {
     {
         const char* le = std::getenv("TIERLM_LEND_VRAM");
         const bool want = le ? std::strcmp(le, "0") != 0 : opt.lend_vram;
-        m->tlm_v2_ = m->tlm_on_ = new_engine_on();              // (the new engine, whenever this build has it)
-        // (the new engine reads any expert from the file into a RAM pool: with too little RAM for a split model, its RAM then
+        m->tlm_v2_ = m->tlm_on_ = true;
+        // (the engine reads any expert from the file into a RAM pool: with too little RAM for a split model, its RAM then
         // holds the experts of every layer used last, not all of some layers'; TIERLM_COLD_ALL=0: off, for Qwen4's
-        // family alone TIERLM_Q4X_POOL=0. Qwen4's only where its engine can run: ggml's graph would read past the pool)
+        // family alone TIERLM_Q4X_POOL=0.)
         auto off = [](const char* k) { const char* e = std::getenv(k); return e && !std::strcmp(e, "0"); };
-        const bool q4 = ((hp.arch == "qwen4exp" && hp.hc) || (hp.arch == "qwen35moe" && !off("TIERLM_Q35")) || (hp.gptoss() && !off("TIERLM_GPO")) || (hp.gemma4 && hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && (m->kv_t_ == GGML_TYPE_F16 || !off("TIERLM_Q4X_KV")) &&
+        const bool q4 = ((hp.arch == "qwen4exp" && hp.hc) || (hp.arch == "qwen35moe" && !off("TIERLM_Q35")) || (hp.gptoss() && !off("TIERLM_GPO")) || (hp.gemma4 && hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && (m->kv_t_ == NT_F16 || !off("TIERLM_Q4X_KV")) &&
                         cuda_like(tmem::queue_name(m->gpus_[0])) && !off("TIERLM_Q4X_POOL") && !off("TIERLM_Q4X_RAMX");
         pool_ok = m->tlm_on_ && m->tlm_v2_ && (hp.nemochonk || q4) && !off("TIERLM_COLD_ALL");
         in.dense_ffn = m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen35" || (hp.gemma4 && !hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && cuda_like(tmem::queue_name(m->gpus_[0])) &&
@@ -2140,9 +1938,6 @@ void Model::LoadState::sec_placement() {
             lend_alloc = cm.alloc; lend_dev = cm.dev; lend_gran = cm.granule;
             m->lend_commit_ = cm.commit;
             m->lend_decommit_ = cm.decommit;
-            if (ggml_backend_reg_t reg = tmem::dev_maker(tmem::queue_device(m->gpus_[0])))
-                m->lend_trim_ = (void (*)(ggml_backend_t))tmem::maker_function(reg, "ggml_backend_cuda_trim_pools");
-            if (lend_gran) std::fprintf(stderr, "mapped card memory: %s\n", cm.own ? "our own code" : "ggml's code");
             if (!lend_gran) std::fprintf(stderr, "VRAM lent to experts: not available on this card's engine (no virtual memory management)\n");
         }
     }
@@ -2166,7 +1961,6 @@ void Model::LoadState::sec_placement() {
             m->swa_R_ == 0 && m->max_ctx_ > rows && cuda_like(tmem::queue_name(m->gpus_[0]))) {
             const CardMem cm = card_mem(m->gpus_[0]);
             const size_t gr = cm.granule;
-            if (gr) std::fprintf(stderr, "mapped card memory: %s\n", cm.own ? "our own code" : "ggml's code");
             if (!gr) std::fprintf(stderr, "context memory: all of it kept at load (this card's engine has no virtual memory management)\n");
             if (gr) {
                 place::Input small = in;
@@ -2204,14 +1998,14 @@ void Model::LoadState::sec_placement() {
     ts.resize(plan.items.size(), nullptr);
     for (size_t i = in.tensors.size(); i < plan.items.size(); ++i) {
         const place::Item& x = plan.items[i];
-        ggml_tensor* src = x.of >= 0 ? ts[x.of] : nullptr;
-        ggml_tensor* t = nullptr;
+        Tensor* src = x.of >= 0 ? ts[x.of] : nullptr;
+        Tensor* t = nullptr;
         switch (x.kind) {
             case place::kBiasCopy: t = m->wt_.add(x.name, src->type, 4, src->ne); break;
             case place::kHot: case place::kCold: t = m->wt_.add(x.name, src->type, src->ne[0], src->ne[1], x.experts); break;
-            case place::kMapHot: case place::kMapCold: case place::kMapHotG: t = m->wt_.add(x.name, GGML_TYPE_I32, 1, E); break;
-            case place::kMask: case place::kHotMaskG: t = m->wt_.add(x.name, GGML_TYPE_F32, 1, E); break;
-            case place::kHotBiasG: t = m->wt_.add(x.name, GGML_TYPE_F32, E, 1); break;
+            case place::kMapHot: case place::kMapCold: case place::kMapHotG: t = m->wt_.add(x.name, NT_I32, 1, E); break;
+            case place::kMask: case place::kHotMaskG: t = m->wt_.add(x.name, NT_F32, 1, E); break;
+            case place::kHotBiasG: t = m->wt_.add(x.name, NT_F32, E, 1); break;
             default: throw std::runtime_error("placement: unknown item");
         }
         ts[i] = t;
@@ -2229,10 +2023,10 @@ void Model::LoadState::sec_placement() {
         hl.map_hot_g = ts[h.map_hot_g]; hl.hot_bias_g = ts[h.hot_bias_g]; hl.hot_mask_g = ts[h.hot_mask_g];
         hl.cold_mapped = h.cold_mapped;
     }
-    on_dev = std::vector<std::vector<ggml_tensor*>>(G);
+    on_dev = std::vector<std::vector<Tensor*>>(G);
     for (int d = 0; d < G; ++d)
         for (int i : plan.on_dev[d]) {
-            ggml_tensor* t = ts[i];
+            Tensor* t = ts[i];
             if (plan.items[i].kind == place::kHot && lend_gran && tmem::kind_bytes(gpu_buft, t) <= tmem::bytes(t) + 4096)   // (a little more: see LendPart::pad)
                 lend_th.push_back({plan.items[i].layer, t});
             else on_dev[d].push_back(t);
@@ -2268,101 +2062,21 @@ void Model::LoadState::sec_ssd() {
 
 // ---- buffers: VRAM, pinned RAM, CPU repack, SSD files, cold experts mapped in place ----
 void Model::LoadState::sec_alloc() {
-    auto alloc = [&](ggml_backend_buffer_type_t buft, std::vector<ggml_tensor*>& ts, uint64_t& bytes) {
+    auto alloc = [&](tmem::Kind buft, std::vector<Tensor*>& ts, uint64_t& bytes) {
         if (ts.empty()) return;
-        ggml_backend_buffer* b = card_alloc_n(buft, ts.data(), (int)ts.size(), G == 1);
+        Mem* b = tmem::place_all(buft, ts.data(), (int)ts.size());
         if (!b) throw std::runtime_error(std::string("not enough memory for the weights in ") + tmem::kind_name(buft));
-        tmem::place_usage(b, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
         bytes += tmem::place_size(b);
         m->wbufs_.push_back(b);
     };
-    // Weights the CPU computes with are stored in ggml's repacked layout where it has one (Q4_0, Q4_K, IQ4_NL, and
-    // Q2_K with AVX-512, on x86): blocks of several rows interleaved, which its matrix kernels read faster. Only for
-    // weights used in matrix multiplies (not the embedding table, which is looked up by row). TIERLM_NO_REPACK=1 or
-    // LoadOptions::repack = false keeps the plain layout.
-    // The weights in RAM in pinned (page-locked) memory, from the first GPU's engine when that's CUDA: the GPU
-    // copies them over at full PCIe speed for a long prompt (ggml's op offload) and for the live VRAM experts.
-    // From ordinary memory the driver goes through a staging copy: about 10 GB/s on the RTX 5090 (a 2,048-token
-    // batch of Flash-Next spent 3 s copying its 28 GB of RAM experts). Only with room to spare (pinned memory can't
-    // be paged out: Windows needs what's left), and ggml falls back to ordinary memory if pinning fails.
-    // TIERLM_PIN_WEIGHTS=0: never, =1: whenever there's a CUDA GPU.
-    // a dedicated (not integrated) GPU on Vulkan: AMD's and Intel's cards, NVIDIA's when chosen as Vulkan
-    const bool vk_gpu = G > 0 && std::strncmp(tmem::dev_name(tmem::queue_device(m->gpus_[0])), "Vulkan", 6) == 0 &&
-                        !m->integrated_gpu();
-    ggml_backend_buffer_type_t pin_buft = nullptr;
+    // The weights in RAM in pinned (page-locked) memory, so experts go to the card at full PCIe speed. Only with room to spare: pinned memory
+    // can't be paged out, and Windows needs what's left. (kind_alloc falls back to ordinary memory.) TIERLM_PIN_WEIGHTS=0: never, =1: always.
+    tmem::Kind pin_buft = nullptr;
     {
         const char* e = std::getenv("TIERLM_PIN_WEIGHTS");
-        ggml_backend_dev_t gd = G > 0 ? tmem::queue_device(m->gpus_[0]) : nullptr;
-        const bool cuda = gd && cuda_like(tmem::dev_name(gd));
-        // (0.9.12) Vulkan's pinned host memory too, on a dedicated card, so the card takes the RAM experts' prompt
-        // work there as well: an RTX 5090 on Vulkan, capped like a 16 GB card, Qwen4 IQ3_XXS at 256K, 512-token
-        // batches: 2,900 tok/s against 1,786 unpinned, replies the same (68). Not with 2,048-token batches there:
-        // their working memory took 4 expert layers off the card and replies fell to 60 (see the batch, below).
-        const bool vk = gd && std::strncmp(tmem::dev_name(gd), "Vulkan", 6) == 0;
+        Device* gd = tmem::queue_device(m->gpus_[0]);
         const bool room = m->place_.ram_free >= m->place_.ram_need + ((uint64_t)8 << 30);
-        const bool want = e ? std::strcmp(e, "0") != 0 && (cuda || (vk && !m->integrated_gpu() && !on_cpu.empty()))
-                            : (cuda || vk) && room && !on_cpu.empty() && !m->integrated_gpu();
-        if (want) pin_buft = tmem::dev_host_kind(gd);
-        // Too little RAM to pin them (the RTX 5080 PC with 31 GB, Qwen3.8-27B Q8_0: 15.9 GB of layers in RAM), a layer
-        // split still lends its RAM layers' prompt work to the card (pin_cpu_layers): the copies come from ordinary
-        // memory, at the driver's staging speed instead of PCIe's, but a prompt read on the CPU was 20 tok/s. So the
-        // weights stay in the file's layout here too (the card can't read a repacked tensor). TIERLM_LEND=0: as before.
-        const char* le = std::getenv("TIERLM_LEND");
-        m->lend_plain_ = !want && cuda && G == 1 && !m->integrated_gpu() && !on_cpu.empty() &&
-                         m->place_.mode == "layers" && !(le && !std::strcmp(le, "0"));
-    }
-    // ... and then not repacked for the CPU (below): the GPU can't read a repacked tensor, so it can't take over the
-    // RAM weights' work for a prompt. gpt-oss-120b on the RTX 5090 (38 GB of experts in RAM), a 32K prompt: 240 tok/s
-    // repacked (all of it on the CPU), 2,149 pinned in the file's layout; replies 41 tok/s against 39-40.
-    std::vector<ggml_tensor*> on_repack;
-    ggml_backend_buffer_type_t repack_buft = nullptr;
-    // (the new engine's CPU worker reads experts in RAM in the file's layout, never a repacked one; a model all on the CPU is ggml's still)
-#if defined(TIERLM_Q4X_EMU)
-    const bool emu_build = true;
-#else
-    const bool emu_build = false;
-#endif
-    const bool v2_plain = m->tlm_on_ && m->tlm_v2_ && (!m->gpus_.empty() || emu_build) && (m->hp_.arch == "qwen4exp" || m->hp_.nemochonk || m->hp_.qwen35() || m->hp_.gptoss() || m->hp_.gemma4);
-    if (opt.repack && !std::getenv("TIERLM_NO_REPACK") && !pin_buft && !m->lend_plain_ && !v2_plain) {
-        ggml_backend_dev_t cdev = tmem::queue_device(m->cpu_);
-        auto get_extra = (ggml_backend_dev_get_extra_bufts_t)tmem::maker_function(
-            tmem::dev_maker(cdev), "ggml_backend_dev_get_extra_bufts");
-        for (ggml_backend_buffer_type_t* p = get_extra ? get_extra(cdev) : nullptr; p && *p; ++p)
-            if (std::string(tmem::kind_name(*p)).find("REPACK") != std::string::npos) repack_buft = *p;
-        ggml_backend_buffer_t probe = repack_buft ? tmem::kind_alloc(repack_buft, 0) : nullptr;
-        if (probe) {
-            ggml_init_params tp{ 16 * ggml_tensor_overhead(), nullptr, /*no_alloc=*/true };
-            ggml_context* tc = ggml_init(tp);
-            std::vector<ggml_tensor*> keep;
-            for (ggml_tensor* t : on_cpu) {
-                const std::string n = tmem::name(t);
-                const bool matmul = ggml_n_dims(t) >= 2 && t->ne[1] > 1 && n.find("embd") == std::string::npos &&
-                                    n.find("embed") == std::string::npos && n.find("norm") == std::string::npos &&
-                                    n.find("conv1d") == std::string::npos && n.find("tier_") == std::string::npos &&
-                                    // live hot experts copy experts out of the RAM part into VRAM, which needs the
-                                    // file's layout (a repacked tensor can't be read back)
-                                    !(live && n.size() > 5 && n.compare(n.size() - 5, 5, ".cold") == 0);
-                bool ok = false;
-                if (matmul) {                             // would the CPU engine run a multiply with it repacked?
-                    ggml_reset(tc);
-                    ggml_tensor* w = ggml_dup_tensor(tc, t);
-                    w->buffer = probe;
-                    ggml_tensor* op;
-                    if (t->ne[2] > 1) {                   // experts
-                        ggml_tensor* x = ggml_new_tensor_3d(tc, GGML_TYPE_F32, t->ne[0], 1, 8);
-                        ggml_tensor* ids = ggml_new_tensor_2d(tc, GGML_TYPE_I32, 1, 8);
-                        op = ggml_mul_mat_id(tc, w, x, ids);
-                    } else {
-                        op = ggml_mul_mat(tc, w, ggml_new_tensor_2d(tc, GGML_TYPE_F32, t->ne[0], 8));
-                    }
-                    ok = ggml_backend_dev_supports_op(cdev, op);
-                }
-                (ok ? on_repack : keep).push_back(t);
-            }
-            on_cpu.swap(keep);
-            ggml_free(tc);
-            tmem::place_free(probe);
-        }
+        if (e ? std::strcmp(e, "0") != 0 : room && !on_cpu.empty() && !m->integrated_gpu()) pin_buft = tmem::dev_host_kind(gd);
     }
     {
         m->place_.gpus.resize(G);
@@ -2379,19 +2093,18 @@ void Model::LoadState::sec_alloc() {
             const size_t g = lend_gran;
             auto up = [g](size_t x) { return (x + g - 1) / g * g; };
             size_t va = 0;
-            const ggml_backend_buffer_type_t lend_buft = tmem::queue_kind(m->gpus_[0]);
+            const tmem::Kind lend_buft = tmem::queue_kind(m->gpus_[0]);
             for (const LendTh& lt : lend_th) {
                 const size_t per = lt.hot->nb[2], own = tmem::bytes(lt.hot), cap = (size_t)(E - (lt.hot->ne[2] - 1)) * per;
                 va += up(own + cap + tmem::kind_bytes(lend_buft, lt.hot) - own) + g;
             }
             m->lend_buf_ = lend_alloc(lend_dev, va);
             if (!m->lend_buf_) throw std::runtime_error("not enough memory for the weights in CUDA (the lent region's address range)");
-            tmem::place_usage(m->lend_buf_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
             char* base = (char*)tmem::place_base(m->lend_buf_);
             m->lend_t_.room(lend_th.size() + 8);
             size_t cursor = 0, mapped = 0;
             for (const LendTh& lt : lend_th) {
-                ggml_tensor* th = lt.hot;
+                Tensor* th = lt.hot;
                 const int H = (int)th->ne[2] - 1;
                 const size_t per = th->nb[2], own = tmem::bytes(th), cap = (size_t)(E - H) * per, pad = tmem::kind_bytes(lend_buft, th) - own;
                 const size_t perm_end = up(cursor + own + pad);
@@ -2400,7 +2113,7 @@ void Model::LoadState::sec_alloc() {
                 mapped += perm_end - cursor;
                 th->buffer = m->lend_buf_;
                 th->data = base + cursor;
-                ggml_tensor* v = m->lend_t_.add((std::string(tmem::name(th)) + ".lend").substr(0, GGML_MAX_NAME - 1), th->type, th->ne[0], th->ne[1], th->ne[2] + (E - H));
+                Tensor* v = m->lend_t_.add((std::string(tmem::name(th)) + ".lend").substr(0, kMaxTensorName - 1), th->type, th->ne[0], th->ne[1], th->ne[2] + (E - H));
                 v->buffer = m->lend_buf_;
                 v->data = th->data;
                 LendPart lp2;
@@ -2421,37 +2134,25 @@ void Model::LoadState::sec_alloc() {
                 std::strcmp(tmem::place_name(m->wbufs_.back()), tmem::kind_name(pin_buft)) != 0 ? 0 : m->place_.cpu_weights - before;
             std::fprintf(stderr, "RAM: %.1f GB of weights %s\n", (m->place_.cpu_weights - before) / 1e9,
                          m->place_.pinned_weights ? "pinned" : "in ordinary memory (pinning failed)");
-            if (!m->place_.pinned_weights && m->place_.mode == "layers" && G == 1 && !vk_gpu) m->lend_plain_ = !std::getenv("TIERLM_LEND") || std::strcmp(std::getenv("TIERLM_LEND"), "0") != 0;
             on_cpu.clear();
-            // Prompt batch size "auto" (0): 2,048 when the RAM weights are pinned, so a long prompt goes in batches big
-            // enough for the GPU to take over their work (from cold_offload_min_ tokens); 256 otherwise.
-            if (opt.batch <= 0 && m->place_.pinned_weights > 0 && !hp.ink) m->batch_ = std::min(vk_gpu ? 512 : 2048, std::max(256, max_ctx));   // (Inkling 2: see batch_span_)
         }
-        // (0.9.12) On a dedicated Vulkan card, prompts go in batches of 512 rather than 256 either way: the same
-        // working memory there and the same replies, prompts read 80% faster (1,786 tok/s against 980, as above)
-        if (opt.batch <= 0 && vk_gpu && !hp.ink) m->batch_ = std::max(m->batch_, std::min(512, std::max(256, max_ctx)));
         alloc(cpu_buft, on_cpu, m->place_.cpu_weights);
-        // (lend_plain_, above: the same prompt batches as pinned weights, so the RAM layers are copied over fewer times)
-        if (m->lend_plain_ && opt.batch <= 0 && !hp.ink) m->batch_ = std::min(2048, std::max(256, max_ctx));
-        if (!on_repack.empty()) alloc(repack_buft, on_repack, m->place_.cpu_weights);
     }
-    m->place_.repacked = (int)on_repack.size();
     // The SSD tier's weights: mapped from the model's own file where it is (ssd_dir empty), or from tierlm's copy of
     // just those weights in ssd_dir (written now if it isn't there or doesn't match this model).
-    ssd_set = std::set<const ggml_tensor*>(on_ssd.begin(), on_ssd.end());
+    ssd_set = std::set<const Tensor*>(on_ssd.begin(), on_ssd.end());
     if (!on_ssd.empty()) {
-        std::map<const ggml_tensor*, const Source*> src_of;
+        std::map<const Tensor*, const Source*> src_of;
         for (const Source& s : sources) src_of[s.t] = &s;
         std::string ssd_dir = opt.ssd_dir;
         if (const char* e = std::getenv("TIERLM_SSD_DIR"); e && ssd_dir.empty()) ssd_dir = e;   // tests
         bool in_place = ssd_dir.empty();
-        for (ggml_tensor* t : on_ssd) if (src_of.at(t)->offset % 32 != 0) in_place = false;   // ggml needs aligned data
-        auto map_into = [&](const std::string& file, const std::vector<std::pair<ggml_tensor*, size_t>>& at) {
+        for (Tensor* t : on_ssd) if (src_of.at(t)->offset % 32 != 0) in_place = false;   // (the kernels read aligned data)
+        auto map_into = [&](const std::string& file, const std::vector<std::pair<Tensor*, size_t>>& at) {
             auto mf = std::make_unique<MappedFile>();
             mf->open(file);
-            ggml_backend_buffer_t b = tmem::place_over((void*)mf->data(), mf->size());
+            Mem* b = tmem::place_over((void*)mf->data(), mf->size());
             if (!b) throw std::runtime_error("cannot use " + file + " for the SSD tier");
-            tmem::place_usage(b, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
             for (auto [t, off] : at) {
                 if (off + tmem::bytes(t) > mf->size()) throw std::runtime_error(file + " is shorter than expected");
                 tmem::put(b, t, (char*)mf->data() + off);
@@ -2463,8 +2164,8 @@ void Model::LoadState::sec_alloc() {
         };
         {
             if (in_place) {
-                std::map<int, std::vector<std::pair<ggml_tensor*, size_t>>> by_part;
-                for (ggml_tensor* t : on_ssd) by_part[src_of.at(t)->part].push_back({t, src_of.at(t)->offset});
+                std::map<int, std::vector<std::pair<Tensor*, size_t>>> by_part;
+                for (Tensor* t : on_ssd) by_part[src_of.at(t)->part].push_back({t, src_of.at(t)->offset});
                 for (auto& [part, at] : by_part) map_into(paths.at(part), at);
             } else {
                 // The copies: a text header naming each tensor, then the tensors, each at a 4 KB boundary. Tables looked
@@ -2475,23 +2176,23 @@ void Model::LoadState::sec_alloc() {
                 const std::string stem = std::filesystem::u8path(path).stem().u8string();
                 unsigned long long model_bytes = 0;
                 for (const auto& pp : paths) { std::error_code ec; model_bytes += std::filesystem::file_size(std::filesystem::u8path(pp), ec); }
-                std::vector<ggml_tensor*> tables, layers;
-                for (ggml_tensor* t : on_ssd) (std::string(tmem::name(t)) == "per_layer_token_embd.weight" ? tables : layers).push_back(t);
+                std::vector<Tensor*> tables, layers;
+                for (Tensor* t : on_ssd) (std::string(tmem::name(t)) == "per_layer_token_embd.weight" ? tables : layers).push_back(t);
                 size_t want_all = 0;
-                for (ggml_tensor* t : on_ssd) want_all += tmem::bytes(t);
+                for (Tensor* t : on_ssd) want_all += tmem::bytes(t);
                 bool wrote = false;
-                auto use_copy = [&](const std::vector<ggml_tensor*>& ts, bool is_tables) {
+                auto use_copy = [&](const std::vector<Tensor*>& ts, bool is_tables) {
                     std::string head = "tierlm-ssd 1\nmodel " + std::filesystem::u8path(path).filename().u8string() + " " + std::to_string(model_bytes) + "\n";
-                    for (ggml_tensor* t : ts) head += std::string(tmem::name(t)) + " " + std::to_string(tmem::bytes(t)) + "\n";
+                    for (Tensor* t : ts) head += std::string(tmem::name(t)) + " " + std::to_string(tmem::bytes(t)) + "\n";
                     head += "end\n";
                     uint64_t hsh = 1469598103934665603ull;                     // FNV-1a of the header: which tensors
                     for (unsigned char ch : head) { hsh ^= ch; hsh *= 1099511628211ull; }
                     char tag[24];
                     std::snprintf(tag, sizeof tag, "%08llx", (unsigned long long)(hsh & 0xffffffffull));
                     const std::string file = (std::filesystem::u8path(dir) / (stem + (is_tables ? ".tables" : std::string(".") + tag) + ".tierlm-ssd")).u8string();
-                    std::vector<std::pair<ggml_tensor*, size_t>> at;
-                    size_t off = GGML_PAD(head.size(), 4096);
-                    for (ggml_tensor* t : ts) { at.push_back({t, off}); off = GGML_PAD(off + tmem::bytes(t), 4096); }
+                    std::vector<std::pair<Tensor*, size_t>> at;
+                    size_t off = tmem::pad(head.size(), 4096);
+                    for (Tensor* t : ts) { at.push_back({t, off}); off = tmem::pad(off + tmem::bytes(t), 4096); }
                     const size_t want_size = off;
                     bool ok = false;
                     {
@@ -2568,12 +2269,12 @@ void Model::LoadState::sec_alloc() {
     m->weights_bytes_ = m->place_.gpu_weights + m->place_.cpu_weights + m->place_.ssd_weights;
     m->place_.layers = hp.n_layer;
     if (G) {
-        std::set<const ggml_tensor*> vram;
+        std::set<const Tensor*> vram;
         for (const auto& v : on_dev) vram.insert(v.begin(), v.end());
         // per layer: every one of its weights is in VRAM (for layers without the named part: Nemotron-H's layers each
         // hold one of Mamba, attention or experts, so most have no attention norm and no experts)
         std::vector<char> layer_all(hp.n_layer, 1);
-        for (ggml_tensor* t : m->wt_) {
+        for (Tensor* t : m->wt_) {
             int l = -1;
             if (skip_load.count(t)) continue;                                // (not loaded: packed or rearranged)
             if (std::sscanf(tmem::name(t), "blk.%d.", &l) == 1 && l >= 0 && l < hp.n_layer && !vram.count(t)) layer_all[l] = 0;
@@ -2582,7 +2283,7 @@ void Model::LoadState::sec_alloc() {
             const std::string b = "blk." + std::to_string(i) + ".";
             auto has = [&](const char* n) { return m->wt_.find(b + n) != nullptr; };
             auto in_vram = [&](const char* n) {
-                ggml_tensor* t = m->wt_.find(b + n);
+                Tensor* t = m->wt_.find(b + n);
                 return t && vram.count(t) > 0;
             };
             m->place_.attn_gpu += (has("attn_norm.weight") || has("hc_attn_norm.weight"))
@@ -2603,17 +2304,16 @@ void Model::LoadState::sec_alloc() {
     }
 
     if (!cold_inplace.empty()) {                            // (see "RAM: ..." above) mapped from the model's own file
-        std::map<const ggml_tensor*, const Source*> src_of;
+        std::map<const Tensor*, const Source*> src_of;
         for (const Source& s : sources) src_of[s.t] = &s;
-        std::map<int, std::vector<std::pair<ggml_tensor*, size_t>>> by_part;
-        for (ggml_tensor* t : cold_inplace) by_part[src_of.at(t)->part].push_back({t, src_of.at(t)->offset});
+        std::map<int, std::vector<std::pair<Tensor*, size_t>>> by_part;
+        for (Tensor* t : cold_inplace) by_part[src_of.at(t)->part].push_back({t, src_of.at(t)->offset});
         {
             for (auto& [part, at] : by_part) {
                 auto mf = std::make_unique<MappedFile>();
                 mf->open(paths.at(part));
-                ggml_backend_buffer_t b = tmem::place_over((void*)mf->data(), mf->size());
+                Mem* b = tmem::place_over((void*)mf->data(), mf->size());
                 if (!b) throw std::runtime_error("cannot map " + paths.at(part));
-                tmem::place_usage(b, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
                 for (auto [t, off] : at) {
                     if (off + tmem::bytes(t) > mf->size()) throw std::runtime_error(paths.at(part) + " is shorter than expected");
                     tmem::put(b, t, (char*)mf->data() + off);
@@ -2625,7 +2325,7 @@ void Model::LoadState::sec_alloc() {
     }
 }
 
-// ---- the new engine's RAM pool over the split layers whose RAM part is the model's file (ram_pool.h) ----
+// ---- the engine's RAM pool over the split layers whose RAM part is the model's file (ram_pool.h) ----
 void Model::LoadState::sec_pool() {
     const Hparams& hp = m->hp_;
     const int E = hp.n_expert;
@@ -2635,7 +2335,7 @@ void Model::LoadState::sec_pool() {
         if (!ll.mapped) return;
         const Layer& y = m->layers_[(size_t)ll.layer];
         RamPool::Part parts[RamPool::kParts];
-        const ggml_tensor* const t[RamPool::kParts] = {y.gate_up_xc, y.gate_xc, y.up_xc, y.down_xc};
+        const Tensor* const t[RamPool::kParts] = {y.gate_up_xc, y.gate_xc, y.up_xc, y.down_xc};
         for (int k = 0; k < RamPool::kParts; ++k) {
             if (!t[k]) continue;
             for (const auto& mf : m->maps_)
@@ -2670,7 +2370,7 @@ void Model::LoadState::sec_pool() {
     pool->prompts_at_once = pp && *pp ? pp[0] != '0' : (double)s.held >= 0.9 * (double)first.size();
     if (!pool->prompts_at_once) std::fprintf(stderr, "RAM pool: prompts are read 16 tokens at a time (%s)\n", pp && *pp ? "TIERLM_POOL_PREFILL=0" : "many experts are on the drive, and replies are faster this way; TIERLM_POOL_PREFILL=1: at once");
     m->pool_ = std::move(pool);
-    m->lend_after_prompt_ = true;                                    // (ggml's graphs won't run: the first step gives their working memory to experts)
+    m->lend_after_prompt_ = true;                                    
 }
 
 // ---- read every tensor from the file(s) into place ----
@@ -2686,8 +2386,8 @@ void Model::LoadState::sec_read() {
     // kept for good (static, in 0.8.8) they held up to one expert tensor's size of RAM (about 0.8 GB for Flash-Next
     // Q4_K_M) that the model's own RAM part then lacked.
     std::vector<char> hb, cb;
-    std::map<const ggml_tensor*, std::pair<const HotLayer*, const HotSplit*>> split_of;
-    std::map<const ggml_tensor*, ggml_tensor*> bias_copy;
+    std::map<const Tensor*, std::pair<const HotLayer*, const HotSplit*>> split_of;
+    std::map<const Tensor*, Tensor*> bias_copy;
     for (const auto& [l, hl] : hot_layers) {
         for (const HotSplit& sp : hl.parts) split_of[sp.orig] = {&hl, &sp};
         for (const auto& [orig, vram] : hl.bias) bias_copy[orig] = vram;
@@ -2778,12 +2478,12 @@ void Model::LoadState::sec_read() {
         set_s += since(t_set);
     }
     if (!ink_packs.empty()) {                                          // the packs: their parts' bytes one after the other
-        std::map<const ggml_tensor*, const Source*> src_of;
+        std::map<const Tensor*, const Source*> src_of;
         for (const Source& s : sources) src_of[s.t] = &s;
         for (const InkPack& pk : ink_packs) {
             if (!pk.t->buffer) throw std::runtime_error(std::string(tmem::name(pk.t)) + " was not placed");
             size_t at = 0;
-            for (ggml_tensor* p : pk.parts) {
+            for (Tensor* p : pk.parts) {
                 const Source* sr = src_of.at(p);
                 const size_t n = tmem::bytes(p);
                 const bool conv = bf16_conv.count(p) != 0;
@@ -2809,9 +2509,9 @@ void Model::LoadState::sec_rearrange() {
     // MLA: the per-head key/value expansion rearranged into the layout attention uses (see mla_derive above): read
     // from the file, turned into numbers (whatever the file's type), reordered, and stored.
     if (!mla_derive.empty()) {
-        std::map<const ggml_tensor*, const Source*> src_of;
+        std::map<const Tensor*, const Source*> src_of;
         for (const Source& s : sources) src_of[s.t] = &s;
-        auto read_f32 = [&](const ggml_tensor* t) {
+        auto read_f32 = [&](const Tensor* t) {
             const Source* sr = src_of.at(t);
             std::vector<char> raw(tmem::bytes(t));
             auto& f = files[sr->part];
@@ -2821,9 +2521,9 @@ void Model::LoadState::sec_rearrange() {
             if (!tmem::unpack(t->type, raw.data(), out.data(), (int64_t)out.size())) throw std::runtime_error(std::string("can't read ") + tmem::name(t) + " (" + tmem::type_name(t->type) + ")");
             return out;
         };
-        auto store = [&](ggml_tensor* dst, const std::vector<float>& v) {
-            if (dst->type == GGML_TYPE_F32) { tmem::write(dst, v.data(), 0, v.size() * 4); return; }
-            std::vector<ggml_fp16_t> h(v.size());
+        auto store = [&](Tensor* dst, const std::vector<float>& v) {
+            if (dst->type == NT_F32) { tmem::write(dst, v.data(), 0, v.size() * 4); return; }
+            std::vector<uint16_t> h(v.size());
             halves_of(v.data(), h.data(), (int64_t)v.size());
             tmem::write(dst, h.data(), 0, h.size() * 2);
         };
@@ -2864,8 +2564,8 @@ void Model::LoadState::sec_rearrange() {
 void Model::LoadState::sec_bind() {
     g_owner.reset(); g = nullptr;                                 // (the settings are all read)
 
-    auto T = [&](const std::string& name, bool required = true) -> ggml_tensor* {
-        ggml_tensor* t = m->wt_.find(name);
+    auto T = [&](const std::string& name, bool required = true) -> Tensor* {
+        Tensor* t = m->wt_.find(name);
         if (!t && required) throw std::runtime_error("missing tensor " + name);
         return t;
     };
@@ -2880,8 +2580,8 @@ void Model::LoadState::sec_bind() {
             m->ple_embd_ = T("per_layer_token_embd.weight");
             // Files as their makers quantized them (NVIDIA's NVFP4 ones) hold the table in 8-bit floats (FP8 E4M3) with
             // one scale for the whole table beside it: a row's numbers are times that scale.
-            if (ggml_tensor* sc = T("per_layer_token_embd.scale", false)) {
-                if (sc->type != GGML_TYPE_F32 || tmem::count(sc) != 1 || !sc->buffer)
+            if (Tensor* sc = T("per_layer_token_embd.scale", false)) {
+                if (sc->type != NT_F32 || tmem::count(sc) != 1 || !sc->buffer)
                     throw std::runtime_error("unexpected shape of per_layer_token_embd.scale");
                 tmem::read(sc, &m->ple_embd_scale_, 0, sizeof(float));
             }
@@ -2896,8 +2596,8 @@ void Model::LoadState::sec_bind() {
         if (hp.ink_earlier) {                                         // the loop layers' message queries: see ink_layers
             m->ink_res_q_ = T("loop_res_query.weight");
             m->ink_kv_q_ = T("loop_kv_res_query.weight");
-            for (ggml_tensor* t : {m->ink_res_q_, m->ink_kv_q_})
-                if (t->ne[0] != hp.n_embd || t->ne[1] != 2 * hp.loop_n() || t->type != GGML_TYPE_F32)
+            for (Tensor* t : {m->ink_res_q_, m->ink_kv_q_})
+                if (t->ne[0] != hp.n_embd || t->ne[1] != 2 * hp.loop_n() || t->type != NT_F32)
                     throw std::runtime_error("unexpected shape of the loop's message queries");
         }
     }
@@ -2924,7 +2624,7 @@ void Model::LoadState::sec_bind() {
         for (const HotSplit& sp : it->second.parts) lent_all = lent_all && lend_info.count(sp.hot);
         for (const HotSplit& sp : it->second.parts) {
             const std::string nm = tmem::name(sp.orig);
-            ggml_tensor* vh = lent_all ? lend_info.at(sp.hot).view : sp.hot;
+            Tensor* vh = lent_all ? lend_info.at(sp.hot).view : sp.hot;
             if (nm.find("ffn_gate_up_exps.weight") != std::string::npos) { L.gate_up_xh = vh; L.gate_up_xc = sp.cold; }
             else if (nm.find("ffn_gate_exps.weight") != std::string::npos) { L.gate_xh = vh; L.gate_xc = sp.cold; }
             else if (nm.find("ffn_up_exps.weight") != std::string::npos) { L.up_xh = vh; L.up_xc = sp.cold; }
@@ -2939,7 +2639,7 @@ void Model::LoadState::sec_bind() {
         L.map_hot = it->second.map_hot; L.map_cold = it->second.map_cold; L.hot_mask = it->second.mask;
         L.map_hot_g = it->second.map_hot_g; L.hot_bias_g = it->second.hot_bias_g; L.hot_mask_g = it->second.hot_mask_g;
         L.cold_mapped = it->second.cold_mapped;
-        // (a RAM part read from the file: only with the new engine's keep set, see cold_all; ggml's graph as before)
+        // (a RAM part read from the file: only with the engine's keep set, see cold_all)
         const bool follow_file = it->second.cold_mapped && pool_ok;
         if (live && (!it->second.cold_mapped || follow_file)) {       // the starting set; adapt_hot moves experts from here
             LiveLayer ll;
@@ -2987,10 +2687,10 @@ void Model::LoadState::sec_bind() {
             // the hc inject rows after them; the graph multiplies by each part, row ranges of the one tensor)
             for (const char* site : {"attn", "ffn"}) {
                 const bool at = site[0] == 'a';
-                ggml_tensor*& di = at ? L.hc_a_di : L.hc_f_di;
+                Tensor*& di = at ? L.hc_a_di : L.hc_f_di;
                 di = T(b + "hc_" + site + "_down_inject.weight", false);
                 if (di) {
-                    ggml_tensor* up = at ? L.hc_a_up : L.hc_f_up;
+                    Tensor* up = at ? L.hc_a_up : L.hc_f_up;
                     if (di->ne[0] != (int64_t)hp.hc * hp.n_embd || di->ne[1] != up->ne[0] + hp.hc)
                         throw std::runtime_error("layer " + std::to_string(i) + "'s hc_" + site + "_down_inject isn't as expected");
                 } else {
@@ -3045,8 +2745,8 @@ void Model::LoadState::sec_bind() {
             L.x_scale_gate = T(b + "ffn_gate_exps.scale", false);
             L.x_scale_up = T(b + "ffn_up_exps.scale", false);
             if (!L.exp_scale) L.exp_scale = T(b + "ffn_down_exps.scale", false);
-            for (ggml_tensor* sc : {L.x_scale_gu, L.x_scale_gate, L.x_scale_up, L.exp_scale})
-                if (sc && (tmem::count(sc) != hp.n_expert || sc->type != GGML_TYPE_F32))
+            for (Tensor* sc : {L.x_scale_gu, L.x_scale_gate, L.x_scale_up, L.exp_scale})
+                if (sc && (tmem::count(sc) != hp.n_expert || sc->type != NT_F32))
                     throw std::runtime_error("unexpected shape of an expert scale in " + b);
         };
         if (hp.ink) {                                                 // Inkling 2 (see Hparams::ink, Layer::ink_*)
@@ -3055,7 +2755,7 @@ void Model::LoadState::sec_bind() {
             const int H = hp.n_embd, nh = hp.nh_at(i), kvh = hp.kvh_at(i), hd = hp.hd_at(i), K = hp.ink_conv;
             const int ext = L.swa ? hp.n_swa : hp.ink_rel_extent;
             auto shaped = [&](const std::string& n, std::initializer_list<int64_t> ne) {
-                ggml_tensor* t = T(n);
+                Tensor* t = T(n);
                 int d = 0;
                 for (int64_t e : ne) if (t->ne[d++] != e) throw std::runtime_error("unexpected shape of " + n);
                 return t;
@@ -3109,13 +2809,13 @@ void Model::LoadState::sec_bind() {
         if (hp.nemochonk) {                                           // NemoChonk (see Hparams::nemochonk)
             L.rope = false;
             auto read3 = [&](const std::string& n) {                    // a stream weight: f32, one per stream
-                ggml_tensor* t = T(b + n);
-                if (t->type != GGML_TYPE_F32 || tmem::count(t) != hp.nc_streams) throw std::runtime_error(b + n + " isn't as expected");
+                Tensor* t = T(b + n);
+                if (t->type != NT_F32 || tmem::count(t) != hp.nc_streams) throw std::runtime_error(b + n + " isn't as expected");
                 return t;
             };
             auto mix = [&](const std::string& n) {                      // a retention: diagonal (the graph uses the diagonal)
-                ggml_tensor* t = T(b + n);
-                if (t->type != GGML_TYPE_F32 || t->ne[0] != hp.nc_streams || t->ne[1] != hp.nc_streams) throw std::runtime_error(b + n + " isn't as expected");
+                Tensor* t = T(b + n);
+                if (t->type != NT_F32 || t->ne[0] != hp.nc_streams || t->ne[1] != hp.nc_streams) throw std::runtime_error(b + n + " isn't as expected");
                 return t;
             };
             const bool draft = i >= hp.n_layer;                         // the MTP block: one stream, so no stream weights
@@ -3185,7 +2885,7 @@ void Model::LoadState::sec_bind() {
             for (auto [w, bias, site] : {std::make_tuple(&L.mhc_a_w, &L.mhc_a_b, "attn"), std::make_tuple(&L.mhc_f_w, &L.mhc_f_b, "ffn")}) {
                 *w = T(b + "hc_" + site + "_fn.weight");
                 *bias = T(b + "hc_" + site + "_fn.bias");
-                if ((*w)->type != GGML_TYPE_F32 || (*bias)->type != GGML_TYPE_F32 || (*w)->ne[0] != (int64_t)hp.mhc * hp.n_embd ||
+                if ((*w)->type != NT_F32 || (*bias)->type != NT_F32 || (*w)->ne[0] != (int64_t)hp.mhc * hp.n_embd ||
                     (*w)->ne[1] != n_route || tmem::count(*bias) != n_route)
                     throw std::runtime_error("SenseNova-Loop: layer " + std::to_string(i) + "'s mHC router isn't as expected");
             }
@@ -3303,9 +3003,9 @@ void Model::LoadState::sec_bind() {
         return L;
     };
     m->ssd_pf_.assign(hp.n_layer, SsdPrefetch{});
-    auto host_f32 = [](ggml_tensor* t) {                            // a small F32 tensor's numbers
+    auto host_f32 = [](Tensor* t) {                            // a small F32 tensor's numbers
         std::vector<float> v((size_t)tmem::count(t));
-        if (t->type != GGML_TYPE_F32) throw std::runtime_error(std::string(tmem::name(t)) + " should be F32");
+        if (t->type != NT_F32) throw std::runtime_error(std::string(tmem::name(t)) + " should be F32");
         tmem::read(t, v.data(), 0, v.size() * 4);
         return v;
     };
@@ -3317,10 +3017,10 @@ void Model::LoadState::sec_bind() {
     auto ink_fold = [&](const Layer& L) {
         if (!hp.ink || std::getenv("TIERLM_INK_PLAIN")) return;
         const float sq = std::sqrt((float)(hp.ink_conv + 1));
-        const std::pair<ggml_tensor*, float> convs[4] = {
+        const std::pair<Tensor*, float> convs[4] = {
             {L.ink_kconv, L.ink_kconvp ? 1.0f : sq}, {L.ink_vconv, 1.0f}, {L.ink_aconv, sq}, {L.ink_fconv, sq}};
         for (auto [t, div] : convs) {
-            if (!t || !t->buffer || t->type != GGML_TYPE_F32 || ssd_set.count(t) || m->ink_fold_id_.count(t)) continue;
+            if (!t || !t->buffer || t->type != NT_F32 || ssd_set.count(t) || m->ink_fold_id_.count(t)) continue;
             std::vector<float> w((size_t)tmem::count(t));               // [K, channels]: the newest tap last
             tmem::read(t, w.data(), 0, w.size() * 4);
             const int64_t K = t->ne[0], C = tmem::count(t) / K;
@@ -3333,45 +3033,8 @@ void Model::LoadState::sec_bind() {
             if (div != 1.0f) m->ink_fold_sc_.insert(t);
         }
     };
-    // The packed tensors' parts as views of their packs (see ink_packs): the graph takes either
-    if (!ink_packs.empty()) {
-        ggml_init_params ip{ ggml_tensor_overhead() * 16 * (size_t)hp.n_layer + 1024, nullptr, true };
-        m->pack_views_ = ggml_init(ip);
-    }
-    auto bind_packs = [&](Layer& L, int i) {
-        if (!m->pack_views_) return;
-        const std::string b = "blk." + std::to_string(i) + ".";
-        auto view = [&](ggml_tensor* pk, int64_t ne0, int64_t ne1, size_t off) {
-            ggml_tensor* v = ne1 > 0 ? ggml_view_2d(m->pack_views_, pk, ne0, ne1, pk->nb[1], off) : ggml_view_1d(m->pack_views_, pk, ne0, off);
-            if (tmem::put_view(v) != GGML_STATUS_SUCCESS) throw std::runtime_error("can't view a packed weight");
-            return v;
-        };
-        if ((L.ink_qx = m->wt_.find(b + "attn_qx.tierlm"))) {
-            size_t at = 0;
-            for (ggml_tensor** w : {&L.wq, &L.ink_rel, &L.ink_gate, &L.wk, &L.wv}) {
-                if ((w == &L.wk || w == &L.wv) && !L.swa) break;
-                *w = view(L.ink_qx, (*w)->ne[0], (*w)->ne[1], at);
-                at += (size_t)(*w)->ne[1] * L.ink_qx->nb[1];
-            }
-        }
-        if ((L.ink_qkvn = m->wt_.find(b + "attn_qkv_norm.tierlm"))) {
-            L.ink_qn = view(L.ink_qkvn, hp.n_embd, 0, 0);
-            L.ink_kn = view(L.ink_qkvn, hp.n_embd, 0, L.ink_qkvn->nb[1]);
-            L.ink_vn = view(L.ink_qkvn, hp.n_embd, 0, 2 * L.ink_qkvn->nb[1]);
-        }
-        if ((L.ink_down4 = m->wt_.find(b + "loop_down.tierlm")))
-            for (int k = 0; k < 4; ++k) L.ink_down[k] = view(L.ink_down4, L.ink_down4->ne[0], L.ink_down4->ne[1], (size_t)k * L.ink_down4->nb[2]);
-        if ((L.ink_gf4 = m->wt_.find(b + "loop_gain_forget.tierlm"))) {
-            const int64_t H = L.ink_gf4->ne[1] / 2;
-            for (int k = 0; k < 4; ++k) {
-                L.ink_gain[k] = view(L.ink_gf4, L.ink_gf4->ne[0], H, (size_t)k * L.ink_gf4->nb[2]);
-                L.ink_forget[k] = view(L.ink_gf4, L.ink_gf4->ne[0], H, (size_t)k * L.ink_gf4->nb[2] + (size_t)H * L.ink_gf4->nb[1]);
-            }
-        }
-    };
     for (int i = 0; i < hp.n_layer; ++i) {
         Layer L = bind_layer(i); bind_hot(L, i);
-        bind_packs(L, i);
         ink_fold(L);
         if (L.down_x && ssd_set.count(L.down_x)) {
             SsdPrefetch& pf = m->ssd_pf_[i];
@@ -3390,7 +3053,6 @@ void Model::LoadState::sec_bind() {
             m->qsa_.push_back(std::move(Q));
         }
         m->layers_.push_back(L);
-        if (L.qsa >= 0) m->qsa_calls_.push_back({m.get(), L.qsa});
     }
     // The SSD tier's keep set (ssd_keep.h): the busiest of the experts on the drive locked in RAM, up to what's free
     // beyond a margin (a quarter of RAM, at most 4 GB) and at most what's on the drive.
@@ -3401,7 +3063,7 @@ void Model::LoadState::sec_bind() {
         for (SsdPrefetch& pf : m->ssd_pf_) {
             if (pf.layer < 0) continue;
             std::vector<SsdKeep::Part> parts;
-            for (const ggml_tensor* x : pf.parts) if (x) parts.push_back({(const char*)x->data, x->nb[2]});
+            for (const Tensor* x : pf.parts) if (x) parts.push_back({(const char*)x->data, x->nb[2]});
             keep->add_layer(pf.layer, (int)pf.n_expert, parts);
             for (const auto& p : parts) on_drive += p.stride * (size_t)pf.n_expert;
         }
@@ -3444,53 +3106,6 @@ void Model::LoadState::sec_bind() {
         }
         m->mtp_ = std::make_unique<Layer>(L);
     }
-    // (0.9.12) Stream mixers on Vulkan (and any GPU engine but CUDA): each mixer's norm weights are divided by HC
-    // once here, so the products after the norm come out already divided and their scales by 1/HC are left out
-    // (hc_read, pre). HC is 4 (Qwen4-35B-A3B), so the results are the same bit for bit. CUDA keeps the layout its
-    // fused kernel reads. All or none: only weights in GPU memory, stored as F32; TIERLM_HC_PRESCALE=0: never.
-    if (hp.hc > 0 && !m->gpus_.empty() && !m->strided_views_ok() &&
-        !(std::getenv("TIERLM_HC_PRESCALE") && !std::strcmp(std::getenv("TIERLM_HC_PRESCALE"), "0"))) {
-        std::vector<ggml_tensor*> ws;
-        auto add = [&](ggml_tensor* t) { if (t) ws.push_back(t); };
-        for (Layer& L : m->layers_) { add(L.hc_a_norm); add(L.hc_f_norm); }
-        if (m->mtp_) { add(m->mtp_->hc_a_norm); add(m->mtp_->hc_f_norm); add(m->mtp_->hc_head_norm); }
-        add(m->out_hc_norm_);
-        bool ok = !ws.empty();
-        for (ggml_tensor* t : ws)
-            ok = ok && t->type == GGML_TYPE_F32 && t->buffer && !tmem::place_is_host(t->buffer) && !ssd_set.count(t);
-        if (ok) {
-            std::set<ggml_tensor*> done;
-            for (ggml_tensor* t : ws) {
-                if (!done.insert(t).second) continue;
-                std::vector<float> w((size_t)tmem::count(t));
-                tmem::read(t, w.data(), 0, w.size() * 4);
-                for (float& v : w) v /= (float)hp.hc;
-                tmem::write(t, w.data(), 0, w.size() * 4);
-            }
-            m->hc_pre_ = true;
-        }
-    }
-    // (0.9.12) The shared expert's gate and up weights, on a GPU engine other than CUDA: when the file puts them one
-    // after the other and they landed so in the same buffer (Qwen3.5 to Qwen4's do), a header over both, so one
-    // product makes both (40 fewer GPU steps a token for Qwen4-35B-A3B on Vulkan). Nothing is copied: no more memory.
-    // TIERLM_JOIN_SHEXP=0: never. CUDA has its own gate/up fusion.
-    if (!m->gpus_.empty() && !m->strided_views_ok() &&
-        !(std::getenv("TIERLM_JOIN_SHEXP") && !std::strcmp(std::getenv("TIERLM_JOIN_SHEXP"), "0"))) {
-        int joined = 0;
-        for (Layer& L : m->layers_) {
-            ggml_tensor *g = L.gate_s, *u = L.up_s;
-            if (!g || !u || !g->buffer || g->buffer != u->buffer || tmem::place_is_host(g->buffer) || g->type != u->type ||
-                g->ne[0] != u->ne[0] || g->ne[1] != u->ne[1] || g->ne[2] != 1 || u->ne[2] != 1 ||
-                !ggml_is_contiguous(g) || !ggml_is_contiguous(u) || (char*)u->data != (char*)g->data + tmem::bytes(g)) continue;
-            if (!joined) m->join_t_.room(m->layers_.size() + 4);
-            ggml_tensor* j = m->join_t_.add((std::string(tmem::name(g)) + "+up").substr(0, GGML_MAX_NAME - 1), g->type, g->ne[0], 2 * g->ne[1]);
-            j->buffer = g->buffer;
-            j->data = g->data;
-            L.gate_up_sj = j;
-            ++joined;
-        }
-        if (joined && std::getenv("TIERLM_PROFILE")) std::fprintf(stderr, "shared experts: gate and up as one tensor in %d layers\n", joined);
-    }
     if (hp.looped()) {
         // A looped model: the later passes' caches (see Model::loop_slots_). Each slot repeats a loop layer: the same
         // kind (sliding or full, attention or DeltaNet) and device; only its cache and running memories are its own.
@@ -3522,7 +3137,7 @@ void Model::LoadState::sec_kv() {
         bool any = false;
         for (bool b : m->kv_ram_) any |= b;
         if ((m->kv_stream_ || (e && !std::strcmp(e, "1"))) && any && G == 1)
-            if (ggml_backend_buffer_type_t hb = tmem::dev_host_kind(tmem::queue_device(m->gpus_[0]))) {
+            if (tmem::Kind hb = tmem::dev_host_kind(tmem::queue_device(m->gpus_[0]))) {
                 m->kv_bufts_.back() = hb;
                 if (!m->kv_stream_) std::fprintf(stderr, "context memory: streamed to the card for each step (TIERLM_KV_STREAM=1)\n");
                 m->kv_stream_ = true;
@@ -3539,76 +3154,28 @@ void Model::LoadState::sec_kv() {
     m->n_free_ = m->max_ctx_;
 }
 
-// ---- ggml's scheduler: runs each op on the device, falling back to the CPU where needed ----
-ggml_backend_sched* Model::new_sched() const {
-    std::vector<ggml_backend_t> backends(gpus_.begin(), gpus_.end());
-    backends.push_back(cpu_);
-    // With weights split between VRAM and RAM, let the scheduler copy RAM weights to the GPU for big
-    // batches (reading a long prompt), where that beats computing them on the CPU.
-    const bool offload = main_ != cpu_ && (place_.cpu_weights > 0 || !place_.kv_on_gpu);
-    // The CPU's working memory in pinned (page-locked) host memory from the first GPU's engine, when that's CUDA:
-    // the GPU-to-CPU and CPU-to-GPU copies of each split layer's numbers (two per layer per word) then skip
-    // the driver's staging copy. TIERLM_PINNED=0 uses plain memory, =1 pinned with any GPU engine that offers it.
-    std::vector<ggml_backend_buffer_type_t> bufts;
-    for (ggml_backend_t b : backends) bufts.push_back(tmem::queue_kind(b));
-    {
-        const char* e = std::getenv("TIERLM_PINNED");
-        ggml_backend_dev_t gd = gpus_.empty() ? nullptr : tmem::queue_device(gpus_[0]);
-        const bool cuda = gd && cuda_like(tmem::dev_name(gd));
-        const bool want = e ? std::strcmp(e, "0") != 0 : cuda;
-        ggml_backend_buffer_type_t host = gd && want ? tmem::dev_host_kind(gd) : nullptr;
-        if (host && ggml_backend_supports_buft(cpu_, host)) bufts.back() = host;
-    }
-    ggml_backend_sched* s = ggml_backend_sched_new(backends.data(), bufts.data(), (int)backends.size(), graph_size_, false, offload);
-    if (s) ggml_backend_sched_set_overlap(s, overlap_ && !(std::getenv("TIERLM_OVERLAP") && !std::strcmp(std::getenv("TIERLM_OVERLAP"), "2")));
-    return s;
-}
-
-// A step the new engine refused, in a model loaded without a scheduler: one now, its memory taken as the steps ask for it.
-void Model::sched_make() {
-    if (sched_) return;
-    std::fprintf(stderr, "engine: a step needs ggml's graph after all: its scheduler is made now\n");
-    sched_ = new_sched();
-    if (!sched_) throw std::runtime_error("failed to create the scheduler");
-}
-
-// The new engine at load, not at the first reply: only once it is made is it known whether it takes the draft block and the drafter too.
+// The engine, made at load: only then is it known whether it takes the model, and what it needs of the card.
 bool Model::engine_at_load() {
     std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());
-    auto free_mb = [&] { size_t fr = 0, tot = 0; card_room(tmem::queue_device(gpus_[0]), &fr, &tot); return (long long)(fr >> 20); };
+    auto free_mb = [&] { size_t fr = 0, tot = 0; tmem::dev_memory(tmem::queue_device(gpus_[0]), &fr, &tot); return (long long)(fr >> 20); };
     const long long before = free_mb();
     bool made = false;
-    sched_wait_ = true;
     try { made = engine_make(); }
-    catch (const std::exception& e) { std::fprintf(stderr, "engine: couldn't be made at load (%s)\n", e.what()); }
-    sched_wait_ = false;
+    catch (const std::exception& e) { tlm_why_ = e.what(); }
     engine_mb_ = made ? (int)std::max(0LL, before - free_mb()) : 0;
     if (!made) { tlm_on_ = false; return false; }
-    return (!mtp_ || tlm_mtp_) && (!dfl_ || tlm_dfl_guess_);
+    return true;
 }
 
-// ---- graph size, flash attention, streaming, batch sizes ----
+// ---- RAM weights kept in RAM, lending, batch sizes ----
 void Model::LoadState::sec_sched() {
-    // Several conversations in one step: a DeltaNet layer runs once per conversation, so the graph has more nodes.
-    if (hp.hybrid && n_seq > 1) m->graph_size_ = 16384 + n_seq * hp.n_layer * 48;
-    if (hp.ink) m->graph_size_ = 32768 + (hp.n_layer + (int)m->loop_slots_.size()) * (256 + n_seq * 64);   // (Inkling 2: many small ops a layer)
-    // Split context memory: a streamed layer's attention in up to kKvPiecesMax pieces, about 32 nodes each
-    if (m->kv_chunk_any()) {
-        const int streamed = hp.n_layer;                           // (every attention layer may go in pieces)
-        m->graph_size_ += streamed * kKvPiecesMax * 40;
-    }
-
-    // Fused flash attention reads the cache once, with no copies. TIERLM_NO_FA=1 uses the plain version.
-    m->flash_attn_ = opt.flash_attn >= 0 ? opt.flash_attn == 1 : std::getenv("TIERLM_NO_FA") == nullptr;
-    if (tmem::type_packed((ggml_type)m->kv_t_)) m->flash_attn_ = true;               // only flash attention reads a quantized cache
-
     // The weights in system RAM stay there (see keep_in_ram): not the SSD tier's or other file-mapped parts.
     {
         std::vector<std::pair<const void*, size_t>> ranges;
-        for (ggml_backend_buffer_t b : m->wbufs_) {
+        for (Mem* b : m->wbufs_) {
             if (!b) continue;
-            ggml_backend_dev_t d = tmem::kind_device(tmem::place_kind(b));
-            if (!d || tmem::dev_type(d) != GGML_BACKEND_DEVICE_TYPE_CPU) continue;
+            Device* d = tmem::kind_device(tmem::place_kind(b));
+            if (!d || tmem::dev_type(d) != DevType::Cpu) continue;
             const char* base = (const char*)tmem::place_base(b);
             const size_t n = tmem::place_size(b);
             bool mapped = false;
@@ -3617,65 +3184,21 @@ void Model::LoadState::sec_sched() {
         }
         m->kept_ram_ = keep_in_ram(ranges);
     }
-    // Layer split: pin each layer's ops to its device (RAM layers to the CPU; with several GPUs, each layer to its
-    // GPU too, so ops without weights don't wander to another card).
-    m->pin_layers_ = m->main_ != m->cpu_ && m->place_.mode == "layers" && (m->place_.kv_gpu_layers < hp.n_layer || G > 1);
-    // CPU and GPU at once on split expert layers (TIERLM_OVERLAP=0: one after the other, as before)
-    // (TIERLM_OVERLAP=2, for tests: the same graph, but each step still waits for the one before)
-    { const char* e = std::getenv("TIERLM_OVERLAP"); m->overlap_ = !(e && !std::strcmp(e, "0")); }
     if (const char* e = std::getenv("TIERLM_COLD_SKIP")) m->cold_skip_ = std::max(0.0f, (float)std::atof(e));
-    m->mb_setup(opt);
     if (m->lend_buf_) {                                          // (0.9.13: see lend_)
         if (const char* e = std::getenv("TIERLM_LEND_MARGIN_MB")) m->lend_margin_ = (size_t)std::max(0, std::atoi(e)) << 20;
         if (const char* e = std::getenv("TIERLM_LEND_KEEP_TOK")) m->lend_keep_tok_ = std::max(1, std::atoi(e));
         m->lend_after_prompt_ = true;                            // (the load reserved a long prompt's working memory)
         std::fprintf(stderr, "VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)\n");
     }
-    m->graph_mem_size_ = ggml_tensor_overhead() * m->graph_size_ + ggml_graph_overhead_custom(m->graph_size_, false);
-
-    // Reserve compute memory once, for the largest graph we will ever build (a full batch at the end
-    // of the context), so it is not re-planned on every token.
-    // (the new engine's own prompt reader copies the RAM experts itself: no slots for whole layers, no large graph)
-    {   const char* dn = m->gpus_.size() == 1 ? tmem::dev_name(tmem::queue_device(m->gpus_[0])) : "";
-        m->own_prompts_ = m->tlm_on_ && m->tlm_v2_ && cuda_like(dn) && Model::own_conns(hp.arch, opt.parallel) &&
-                          (own_prompts_on() ? m->own_family() : prompt_switch(true) && hp.nemochonk && !m->pool_ && m->place_.ssd_weights == 0);
-    }
-    // (Qwen4 with experts in RAM: its reader's memory beside ggml's, see prompt_room_mb_)
+    // (Qwen4 with experts in RAM: its prompt reader's memory, see prompt_room_mb_)
     {   const char* dn = m->gpus_.size() == 1 ? tmem::dev_name(tmem::queue_device(m->gpus_[0])) : "";
         const bool off = std::getenv("TIERLM_Q4X_PREFILL_RAM") && std::getenv("TIERLM_Q4X_PREFILL_RAM")[0] == '0';
-        if (!off && prompt_switch(false) && m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen4exp" || (hp.qwen35() && m->own_prompts_ && (hp.is_moe() || m->place_.cpu_weights <= m->ram_table_bytes()))) && cuda_like(dn) && Model::own_conns(hp.arch, opt.parallel) && !m->pool_blocks_reader() &&
-            (m->pool_ || m->place_.ssd_layers == 0) && (m->own_prompts_ || m->place_.cpu_weights > m->ram_table_bytes())) m->prompt_room_mb_ = m->prompt_room_want();
+        if (!off && prompt_switch(false) && m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen4exp" || (hp.qwen35() && (hp.is_moe() || m->place_.cpu_weights <= m->ram_table_bytes()))) && cuda_like(dn) && Model::own_conns(hp.arch, opt.parallel) && !m->pool_blocks_reader() &&
+            (m->pool_ || m->place_.ssd_layers == 0)) m->prompt_room_mb_ = m->prompt_room_want();
     }
-    if (!m->own_prompts_) m->setup_stream();
-    // Streamed, the RAM experts' pass costs about the same whatever the batch (Flash-Next, RTX 5090, 256K context,
-    // 35.8 GB of experts in RAM: 1.0 to 1.15 s for 512 to 1,600 new tokens), and the CPU passes that at about 256
-    // tokens (measured over agent sessions, medians: 180 tokens 0.76 s, 230 0.93 s, 290 1.16 s, 385 1.88 s, 480
-    // 1.69 s). So streamed batches start at 256 tokens instead of 512 (TIERLM_COLD_OFFLOAD_MIN: at that size).
-    // (only the layers that are streamed: a layer whose RAM experts are copied the old way keeps its own size)
-    m->stream_min_ = std::getenv("TIERLM_COLD_OFFLOAD_MIN") ? m->cold_offload_min_ : std::min(m->cold_offload_min_, 256);
-    // A looped model's prompt steps are small (Inkling 2: 128 tokens at 32K, see batch_span_ below), and without the
-    // stream its loop's RAM experts are the CPU's on every pass: about 11 ms a token with 8 GB of them in RAM (RTX
-    // 5090, 4 threads), against about 0.3 s a step to stream them. So it streams from 64 tokens.
-    if (hp.looped() && !std::getenv("TIERLM_COLD_OFFLOAD_MIN")) m->stream_min_ = std::min(m->stream_min_, 64);
-    // Auto prompt batch size: 4,096 when streamed (see setup_stream: the copies then hide behind the work; 2,048
-    // was copy-bound, 8,192's working memory pushed experts out of VRAM)
-    if (opt.batch <= 0 && !m->stream_.layers.empty()) m->batch_ = std::min(4096, std::max(256, m->max_ctx_));
-    if (opt.batch <= 0 && m->own_prompts_) m->batch_ = std::min(hp.nemochonk || m->prompt_room_mb_ > 0 ? 2048 : 512, std::max(256, m->max_ctx_));   // (the reader's most at once; else what a stop waits for)
+    if (opt.batch <= 0) m->batch_ = std::min(hp.nemochonk || m->prompt_room_mb_ > 0 ? 2048 : 512, std::max(256, m->max_ctx_));   // (the reader's most at once; else what a stop waits for)
     if (m->swa_R_) m->batch_ = std::min(m->batch_, m->ring_extra_ * 4 / 5);   // (a step never writes more than the rings allow for)
-    if (hp.ink) {
-        // Inkling 2's attention has a bias for every head, query and key, so it is worked out in the open: a few
-        // tensors of heads x new tokens x cache, 4 bytes each. Mini (24 heads) at 32K with 2,048 new tokens: 6.4 GB a
-        // tensor, 20 GB of working memory, which pushed 14 GB of the weights out of an RTX 5090's VRAM. So a prompt
-        // step is 256 tokens at most and gets smaller with the cache, in 16s: tokens x cache stays under 256 x 16,384
-        // for 24 heads (about 1.3 GB of working memory), 128 tokens a step at 32K, 16 at 256K.
-        int nh = 1;
-        for (int i = 0; i < hp.n_layer; ++i) nh = std::max(nh, hp.nh_at(i));
-        if (opt.batch <= 0) m->batch_ = std::min(m->batch_, 256);
-        m->batch_gran_ = 16;
-        m->batch_span_ = std::clamp(16384 * 24 / nh / 256 * 256, 1024, 65536);
-    }
-    if (const char* e = std::getenv("TIERLM_BATCH_SPAN")) m->batch_span_ = std::max(0, std::atoi(e));
-    if (m->hp_.dsv4) m->batch_span_ = 0;                             // (DeepSeek V4's attention has its own memory pattern)
 }
 
 // ---- DFlash weights, compute memory reserve, draft plans ----
@@ -3684,11 +3207,11 @@ void Model::LoadState::sec_reserve() {
         Dflash& D = *m->dfl_;
         const DflashConfig& cf = D.cf;
         auto T = [&](const std::string& n) {
-            ggml_tensor* t = m->wt_.find("dflash." + n);
+            Tensor* t = m->wt_.find("dflash." + n);
             if (!t) throw std::runtime_error("the DFlash drafter in " + D.dir + " has no tensor " + n);
             return t;
         };
-        auto want = [&](ggml_tensor* t, int64_t a0, int64_t a1, int64_t a2 = 1) {
+        auto want = [&](Tensor* t, int64_t a0, int64_t a1, int64_t a2 = 1) {
             if (t->ne[0] != a0 || t->ne[1] != a1 || t->ne[2] != a2)
                 throw std::runtime_error(std::string("the DFlash drafter's ") + tmem::name(t) + " has another shape than its config.json says");
             return t;
@@ -3728,69 +3251,18 @@ void Model::LoadState::sec_reserve() {
         D.sel.rank = cf.sel_rank; D.sel.k = cf.sel_k;
         D.tap_slot.assign(hp.n_layer, -1);
         for (size_t j = 0; j < cf.taps.size(); ++j) D.tap_slot[cf.taps[j] + 1] = (int)j;
-        D.ring_pos.assign(cf.window, -1);
     }
-    // The new engine takes the whole model: no scheduler, no graph, no working memory of ggml's (see own_sched_on).
-    if (m->own_prompts_ && Model::own_sched_on() && m->engine_at_load()) {
-        m->own_load_ = true;
-        // (as ggml's room gave: 5 tokens, a DFlash drafter's whole block. Wider is slower: 9 with Qwen3.8-9B's MTP block, RTX 5080: an essay
-        // at 90 tok/s, not 126. TIERLM_PLAN_WIDTH: another)
-        const char* we = std::getenv("TIERLM_PLAN_WIDTH");
-        m->check_width_ = std::min(we ? std::clamp(std::atoi(we), 2, 16) : m->dfl_ ? std::min(9, std::max(5, m->dfl_->cf.block)) : 5, m->max_ctx_);
-        std::fprintf(stderr, "engine: loaded without ggml's scheduler or working memory (the engine took %d MB of the card)\n", m->engine_mb_);
-        return;
+    if (!m->engine_at_load()) {
+        const std::string why = m->tlm_why_.empty() ? "no reason given" : m->tlm_why_;
+        for (const char* w : {"memory for", "out of memory", "no room", "not enough"})
+            if (why.find(w) != std::string::npos) throw std::runtime_error(std::string(kNoRoom) + " (" + why + ")");
+        throw std::runtime_error("tierlm's engine can't run this model with these settings yet: " + why);
     }
-    m->sched_ = m->new_sched();
-    if (!m->sched_) throw std::runtime_error("failed to create the scheduler");
-    const bool plans_on = (m->mtp_ || m->dfl_) && m->flash_attn_ && !(std::getenv("TIERLM_PLANS") && !std::strcmp(std::getenv("TIERLM_PLANS"), "0")) &&
-                          !std::getenv("TIERLM_DUMP_SCHED");
-    if (plans_on) m->check_main_ = true;
-    if (!m->reserve_worst()) throw std::runtime_error("failed to reserve compute memory");
-    if (std::getenv("TIERLM_MEM_PROBE")) { m->reserve_worst(true); m->reserve_worst(); }   // (measuring undoes the reservation)
-    if (!m->gpus_.empty()) m->place_.compute_gpu = ggml_backend_sched_get_buffer_size(m->sched_, m->gpus_[0]) + m->stream_.bytes;
-    if (std::getenv("TIERLM_PROFILE") && !m->gpus_.empty())
-        std::fprintf(stderr, "profile: working memory for the largest batch: %.0f MB of VRAM (a check of up to %d tokens fits in it)\n",
-                     m->place_.compute_gpu / 1048576.0, m->check_width_);
-    // A draft block: the check's graph stays placed on the main scheduler (reserve_worst above made room for it), and
-    // the block's own steps (one token for each guess; a few when it catches up) get small schedulers of their own
-    // (see Plan). Counted with the compute memory, so the VRAM kept free covers them.
-    if (plans_on && m->mtp_) {
-        auto make = [&](Plan& p, int w) {
-            p.sched = m->new_sched();
-            if (!p.sched) return;
-            p.mem.resize(m->graph_mem_size_);
-            w = std::min(w, m->max_ctx_);
-            Graph g = m->build_mtp(w, m->max_ctx_ - w, &p.mem);
-            const bool fits = ggml_backend_sched_reserve(p.sched, g.gf);
-            if (std::getenv("TIERLM_MEM_PROBE")) {                // the graph's biggest results
-                std::vector<std::pair<size_t, int>> big;
-                for (int i = 0; i < ggml_graph_n_nodes(g.gf); ++i) {
-                    ggml_tensor* t = ggml_graph_node(g.gf, i);
-                    if (t->view_src || t->op == GGML_OP_NONE) continue;
-                    big.push_back({tmem::bytes(t), i});
-                }
-                std::sort(big.rbegin(), big.rend());
-                for (size_t k = 0; k < big.size() && k < 10; ++k) {
-                    ggml_tensor* t = ggml_graph_node(g.gf, big[k].second);
-                    std::fprintf(stderr, "probe: draft block, %d tokens: node %d %s %s %.1f MB [%lld x %lld x %lld x %lld]\n", w, big[k].second, ggml_op_desc(t),
-                                 tmem::type_name(t->type), big[k].first / 1048576.0, (long long)t->ne[0], (long long)t->ne[1], (long long)t->ne[2], (long long)t->ne[3]);
-                }
-            }
-            ggml_free(g.ctx);
-            if (!fits) { ggml_backend_sched_free(p.sched); p.sched = nullptr; p.mem = {}; return; }   // (as before)
-            if (!m->gpus_.empty()) m->place_.compute_gpu += ggml_backend_sched_get_buffer_size(p.sched, m->gpus_[0]);
-            if (std::getenv("TIERLM_PROFILE") && !m->gpus_.empty())
-                std::fprintf(stderr, "profile: the draft block's %s working memory: %.0f MB of VRAM\n", w == 1 ? "one-token step's" : "catching-up step's",
-                             ggml_backend_sched_get_buffer_size(p.sched, m->gpus_[0]) / 1048576.0);
-        };
-        make(m->mtp1_, 1);
-        // A quantized cache: the GPU's attention reads it as it is for one or two tokens only; for more it first
-        // makes f16 copies of the whole cache's keys and values (Flash-Next at 256K: 518 MB for this plan alone). So
-        // there the catching-up goes two tokens at a time (see mtp_eval).
-        m->mtpk_w_ = tmem::type_packed((ggml_type)m->kv_t_) ? 2 : 9;
-        if (const char* e = std::getenv("TIERLM_MTP_STEP")) m->mtpk_w_ = std::clamp(std::atoi(e), 1, 9);   // (tests)
-        make(m->mtpk_, m->mtpk_w_);
-    }
+    // The most tokens a check of guesses has: 5, a DFlash drafter's whole block. Wider is slower: 9 with Qwen3.8-9B's MTP block, RTX 5080: an
+    // essay at 90 tok/s, not 126. TIERLM_PLAN_WIDTH: another
+    const char* we = std::getenv("TIERLM_PLAN_WIDTH");
+    m->check_width_ = std::min(we ? std::clamp(std::atoi(we), 2, 16) : m->dfl_ ? std::min(9, std::max(5, m->dfl_->cf.block)) : 5, m->max_ctx_);
+    std::fprintf(stderr, "engine: ready (it took %d MB of the card)\n", m->engine_mb_);
 }
 
 // ---- check P (engine/include/tlm/CHECK_LINES.md, "P"): one line per weight saying where it lives ----
@@ -3801,17 +3273,17 @@ void Model::LoadState::sec_reserve() {
 // tensor, which is one "split" line under its file name with "home experts" lines (bytes: both parts together).
 void Model::LoadState::sec_homes() {
     if (!std::getenv("TIERLM_SHOW_HOMES")) return;
-    std::map<const ggml_tensor*, std::pair<const HotLayer*, const HotSplit*>> split;
-    std::set<const ggml_tensor*> parts;
+    std::map<const Tensor*, std::pair<const HotLayer*, const HotSplit*>> split;
+    std::set<const Tensor*> parts;
     for (const auto& [l, hl] : hot_layers)
         for (const HotSplit& sp : hl.parts) {
             split[sp.orig] = {&hl, &sp};
             parts.insert(sp.hot);
             if (sp.cold != sp.orig) parts.insert(sp.cold);
         }
-    auto bytes_of = [](const ggml_tensor* t) { return t->buffer ? tmem::place_bytes(t->buffer, const_cast<ggml_tensor*>(t)) : tmem::bytes(t); };
+    auto bytes_of = [](const Tensor* t) { return t->buffer ? tmem::place_bytes(t->buffer, const_cast<Tensor*>(t)) : tmem::bytes(t); };
     std::string out;
-    for (ggml_tensor* t : m->wt_) {
+    for (Tensor* t : m->wt_) {
         if (parts.count(t)) continue;
         tlm::TensorDesc d;
         d.name = tmem::name(t);
@@ -3841,7 +3313,7 @@ void Model::LoadState::sec_homes() {
         }
         if (!t->buffer) continue;                                   // not loaded (rearranged, packed or a pack's part)
         d.bytes = bytes_of(t);
-        ggml_backend_buffer_type_t bt = tmem::place_kind(t->buffer);
+        tmem::Kind bt = tmem::place_kind(t->buffer);
         int dev = -1;
         for (int k = 0; k < G && dev < 0; ++k) if (bt == bufts[k]) dev = k;
         if (m->lend_buf_ && t->buffer == m->lend_buf_) dev = 0;
@@ -3849,8 +3321,7 @@ void Model::LoadState::sec_homes() {
         else if (dev >= 0) { d.home = tlm::Home::Vram; d.device = dev; }
         else {
             d.home = tlm::Home::Ram;
-            if (std::string(tmem::kind_name(bt)).find("REPACK") != std::string::npos) d.layout = tlm::Layout::CpuRepack;
-            else if (bt != cpu_buft && tmem::kind_is_host(bt)) d.pinned = true;
+            if (bt != cpu_buft && tmem::kind_is_host(bt)) d.pinned = true;
         }
         out += tlm::placement_line(d) + "\n";
     }

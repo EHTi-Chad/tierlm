@@ -27,7 +27,6 @@ int main(int argc, char** argv) {
         else if (a == "-d" && i + 1 < argc) device = argv[++i];
         else if (a == "-t" && i + 1 < argc) threads = std::atoi(argv[++i]);
         else if (a == "-r" && i + 1 < argc) repeat = std::atoi(argv[++i]);
-        else if (a == "--rpc" && i + 1 < argc) { if (!add_rpc_server(argv[++i])) { std::fprintf(stderr, "error: RPC isn't built in\n"); return 1; } }
         else text = a;
     }
     try {

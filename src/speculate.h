@@ -97,7 +97,7 @@ public:
     // those that were) and each guess's chance of being kept is its sureness as kept lately (guesses of like
     // sureness, given all before them were kept). Guesses all come at once here (DFlash, the engine's chained MTP),
     // so the cut costs nothing; an MTP block with sampling makes them one at a time, each decided before it is made and
-    // again before it is drawn (cost_more; off unless TIERLM_DRAFT_COST_MTP=1); on ggml's graphs the plain adaptive rule applies there. Greedy output never changes with it: only
+    // again before it is drawn (cost_more; off unless TIERLM_DRAFT_COST_MTP=1). Greedy output never changes with it: only
     // which guesses are checked.
     void set_cost_mode(bool on) { if (cost_forced() < 0) cost_mode_ = on; }   // (the environment wins)
     static int cost_forced();       // TIERLM_DRAFT_COST: 0 off, 1 on, -1 not set

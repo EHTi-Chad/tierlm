@@ -18,18 +18,9 @@
 #include <string>
 #include <vector>
 
-struct ggml_backend;
-struct ggml_backend_sched;
-struct ggml_backend_buffer;
-struct ggml_backend_device;
-struct ggml_context;
-struct ggml_tensor;
 namespace tierlm::gg { class File; }
 
 namespace tierlm {
-
-// The card's number if our own kernels work there, else -1; sw: the switch that turns them off (vision.cpp).
-int own_kernels_card(ggml_backend_device* dev, const char* sw);
 
 // A decoded image: 8-bit RGB, rows top to bottom.
 struct Image {
@@ -48,10 +39,9 @@ bool is_vision_file(const std::string& path, std::string* why = nullptr);
 
 class Vision {
 public:
-    // device: "auto" (a GPU with room to spare, else the CPU), "cpu" or a ggml device name. Throws on failure.
-    // keep: VRAM on that GPU that isn't its to take (the chat model's room for working memory beyond its compute
-    // buffers, which only shows as free until long prompts need it).
-    static std::unique_ptr<Vision> load(const std::string& path, const std::string& device = "auto", size_t keep = 0);
+    // device: "auto" (the best graphics card), "auto:CUDA0" (the chat model's) or a card's name. The weights lie in pinned RAM as half floats and are
+    // copied to the card block by block while a picture is read: no VRAM is held between pictures. Throws on failure.
+    static std::unique_ptr<Vision> load(const std::string& path, const std::string& device = "auto");
     ~Vision();
 
     // An image made ready for encode(): resized and cut into patches. max_tokens limits the image words it
@@ -66,7 +56,7 @@ public:
     // The image words a width x height image becomes (what prepare() would give), without the image.
     int tokens_for(int width, int height, int max_tokens = 0) const;
     // The image words: tokens() vectors of out_dim() numbers each.
-    std::vector<float> encode(const Prepared& p, int n_threads);
+    std::vector<float> encode(const Prepared& p);
 
     int out_dim() const { return out_dim_; }
     int merge() const { return merge_; }
@@ -75,44 +65,29 @@ public:
     int max_tokens() const { return max_tokens_; }
     const std::string& device_name() const { return device_name_; }
     size_t weight_bytes() const { return weight_bytes_; }
-    bool on_gpu() const { return main_ != cpu_; }
-    void release_gpu();                            // the GPU helper's backend and its memory, until the next image
-    bool gpu_helps() const { return help_dev_ != nullptr || own_dev_ >= 0; }   // weights in RAM, a GPU doing the heavy work
-    bool own_code() const { return own_dev_ >= 0; }        // that work by our own kernels, all of it on the card
-    bool last_helped() const { return last_helped_; }      // the last image: did it (or was there no room)
 
 private:
     Vision() = default;
     void resized(int w, int h, int max_tokens, int& rw, int& rh) const;   // Qwen's smart resize
     struct Block {
-        ggml_tensor *ln1 = nullptr, *ln1_b = nullptr, *qkv = nullptr, *qkv_b = nullptr, *out = nullptr, *out_b = nullptr;
-        ggml_tensor *ln2 = nullptr, *ln2_b = nullptr, *up = nullptr, *up_b = nullptr, *down = nullptr, *down_b = nullptr;
+        Tensor *ln1 = nullptr, *ln1_b = nullptr, *qkv = nullptr, *qkv_b = nullptr, *out = nullptr, *out_b = nullptr;
+        Tensor *ln2 = nullptr, *ln2_b = nullptr, *up = nullptr, *up_b = nullptr, *down = nullptr, *down_b = nullptr;
     };
     std::string device_name_;
     int n_embd_ = 0, n_head_ = 0, n_ff_ = 0, patch_ = 16, merge_ = 2, out_dim_ = 0, pos_side_ = 0;
     int min_tokens_ = 4, max_tokens_ = 4096;
     float eps_ = 1e-6f, rope_base_ = 10000.0f, mean_[3] = {0.5f, 0.5f, 0.5f}, std_[3] = {0.5f, 0.5f, 0.5f};
-    ggml_tensor *patch_w_ = nullptr, *patch_b_ = nullptr, *pos_ = nullptr, *post_ln_ = nullptr, *post_ln_b_ = nullptr;
-    ggml_tensor *mm0_ = nullptr, *mm0_b_ = nullptr, *mm2_ = nullptr, *mm2_b_ = nullptr;
+    Tensor *patch_b_ = nullptr, *pos_ = nullptr, *post_ln_ = nullptr, *post_ln_b_ = nullptr;
+    Tensor *mm0_ = nullptr, *mm0_b_ = nullptr, *mm2_ = nullptr, *mm2_b_ = nullptr;
     std::vector<Block> blocks_;
     TensorTab wt_;                               // the file's tensors
-    TensorTab xt_;                               // tensors tierlm makes (the patch weights as one 2D matrix)
     gg::File* gguf_ = nullptr;
-    ggml_backend* cpu_ = nullptr;
-    ggml_backend* main_ = nullptr;
-    ggml_backend_buffer* wbuf_ = nullptr;
-    ggml_backend_buffer* xbuf_ = nullptr;
-    ggml_backend_sched* sched_ = nullptr;
-    ggml_backend_device* help_dev_ = nullptr;     // weights in RAM: a GPU that still does the heavy work
-    ggml_backend* help_ = nullptr;               // (its backend and scheduler only while an image is read)
-    ggml_backend_sched* sched_help_ = nullptr;
-    bool last_helped_ = false;
-    int own_dev_ = -1;                           // our own code reads the pictures on this card (-1: ggml's graphs)
-    ggml_backend_device* own_card_ = nullptr;
-    std::vector<uint16_t> patch_h_;              // patch_w_ as half floats
-    std::vector<ggml_tensor*> matrices() const;
+    Mem* wbuf_ = nullptr;
+    Device* card_ = nullptr;                     // the card that reads the pictures
+    std::vector<uint16_t> patch_h_;              // the patch weights as one matrix of half floats
+    std::vector<Tensor*> matrices() const;
     bool own_shapes() const;
-    bool encode_own(const Prepared& p, const int32_t* rows, const int32_t* cols, const int32_t* idx, const float* tap, float* out);
+    void encode_own(const Prepared& p, const int32_t* rows, const int32_t* cols, const int32_t* idx, const float* tap, float* out);
     size_t weight_bytes_ = 0;
 };
 

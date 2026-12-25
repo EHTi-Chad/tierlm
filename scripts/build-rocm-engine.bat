@@ -1,9 +1,8 @@
 @echo off
 rem ==================================================================================================================
-rem  tierlm for AMD on Windows with the new ggml-free Qwen4 step (always on; TIERLM_ENGINE=0 at run time: off): one build tree, with
-rem  ggml's AMD engine built in (not the separate ggml-hip.dll of the release zip) and engine\families\qwen4exp built
+rem  tierlm for AMD on Windows: the engine (engine\families) built
 rem  as HIP for RDNA1 to RDNA4 (RX 5000 to 9000, the list ALL below). For testing on an AMD
-rem  card; releases are still made by scripts\package-windows.bat VERSION rocm.
+rem  card; test zips are made by scripts\package-preview-amd.bat.
 rem
 rem    scripts\build-rocm-engine.bat                 every RDNA3/RDNA4 target
 rem    scripts\build-rocm-engine.bat gfx1101         one card's (faster): rocminfo / hipInfo shows its gfx name
@@ -20,7 +19,7 @@ setlocal EnableDelayedExpansion
 cd /d "%~dp0.."
 set "ALL=gfx1010;gfx1012;gfx1030;gfx1031;gfx1032;gfx1034;gfx1100;gfx1101;gfx1102;gfx1200;gfx1201"
 set "TARGETS=%~1"
-rem (none named: RX 7000 and 9000, as before; name an RX 5000 or 6000 card's to build for it, ggml's part for it is untried here)
+rem (none named: RX 7000 and 9000, as before; name an RX 5000 or 6000 card's to build for it)
 if "%TARGETS%"=="" set "TARGETS=gfx1100;gfx1101;gfx1102;gfx1200;gfx1201"
 set "BDIR=build-rocm-engine"
 
@@ -50,27 +49,22 @@ where ninja >nul 2>nul || ( echo ninja is not on PATH. & exit /b 1 )
 set "HIP_PLATFORM=amd"
 set "PATH=%LLVM_BIN%;%HIP_PATH%\bin;%PATH%"
 
-rem ---- the new step's targets: the RDNA1 to RDNA4 ones asked for (another card still gets ggml's AMD engine) ----
+rem ---- the new step's targets: the RDNA1 to RDNA4 ones asked for ----
 set "Q4X_ARCHS="
 for %%a in (%TARGETS:;= %) do for %%b in (%ALL:;= %) do if /i "%%a"=="%%b" (
   if defined Q4X_ARCHS ( set "Q4X_ARCHS=!Q4X_ARCHS!;%%a" ) else ( set "Q4X_ARCHS=%%a" )
 )
-set "Q4X=ON"
-if not defined Q4X_ARCHS (
-  echo The new Qwen4 step covers %ALL% only: building %TARGETS% without it.
-  set "Q4X=OFF"
-  set "Q4X_ARCHS=%ALL%"
-)
-echo == tierlm for AMD (%KIND%: %HIP_PATH%), targets %TARGETS%, new Qwen4 step %Q4X% (%Q4X_ARCHS%) ==
+if not defined Q4X_ARCHS ( echo tierlm runs on %ALL% only, not %TARGETS%. & exit /b 1 )
+echo == tierlm for AMD (%KIND%: %HIP_PATH%), targets %TARGETS% ==
 
-rem CMake wants forward slashes. OpenMP is off: ROCm's clang on Windows ships no OpenMP runtime (ggml's own threads).
+rem CMake wants forward slashes.
 set "HP=%HIP_PATH:\=/%"
 set "LB=%LLVM_BIN:\=/%"
-cmake -S . -B "%BDIR%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_HIP=ON "-DTIERLM_Q4X_ENGINE=%Q4X%" ^
+cmake -S . -B "%BDIR%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DTIERLM_HIP=ON ^
   "-DTIERLM_Q4X_HIP_ARCHS=%Q4X_ARCHS%" "-DAMDGPU_TARGETS=%TARGETS%" "-DGPU_TARGETS=%TARGETS%" "-DCMAKE_HIP_ARCHITECTURES=%TARGETS%" ^
   "-DCMAKE_PREFIX_PATH=%HP%" "-DHIP_PATH=%HP%" "-DCMAKE_C_COMPILER=%LB%/clang.exe" "-DCMAKE_CXX_COMPILER=%LB%/clang++.exe" ^
-  "-DCMAKE_HIP_COMPILER=%LB%/clang++.exe" -DCMAKE_C_FLAGS=-Wno-error=incompatible-pointer-types -DTIERLM_OPENMP=OFF ^
-  -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF || exit /b 1
+  "-DCMAKE_HIP_COMPILER=%LB%/clang++.exe" ^
+  || exit /b 1
 cmake --build "%BDIR%" --target tierlm-server tierlm-run tierlm-logits tierlm-bench tierlm-devices || exit /b 1
 
 rem ---- AMD's runtime: the HIP SDK's comes with the Adrenalin driver; the Python packages' is copied next to the

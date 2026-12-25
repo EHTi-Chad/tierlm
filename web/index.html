@@ -3303,7 +3303,7 @@ function bestGpu() {
 }
 function cpuDev() { return devices.find(d => d.type === "cpu") || null; }
 // The GPUs tierlm fills, in order: the best one, then other cards of the same kind (same engine: several NVIDIA
-// cards with CUDA, say), as the engine does. A card listed twice (CUDA and Vulkan) counts once.
+// cards with CUDA, say), as the engine does.
 function gpuGroup(first) {
   if (!first || first.type !== "gpu") return first ? [first] : [];
   const fam = d => String(d.backend || "").split("[")[0];
@@ -3429,9 +3429,7 @@ async function loadSetup() {
   $("loadmsg").textContent = ""; $("loadmsg").className = "";
   try {
     const [dv, m] = await Promise.all([api("/api/devices").then(r => r.json()), api("/api/models").then(r => r.json()), loadDrives()]);
-    // The same NVIDIA card can be reachable through CUDA and Vulkan: show it once, as its CUDA device.
-    devices = dv.devices.filter(d => !d.same_gpu_as);
-    for (const d of devices) d.alsoVulkan = dv.devices.some(x => x.same_gpu_as === d.id);
+    devices = dv.devices;
     warnings = dv.warnings || []; hwThreads = dv.hw_threads || 8; defThreads = dv.threads || 4;
     cpuFeatures = dv.cpu_features || "";
     fastCores = dv.fast_cores || "";
@@ -3688,13 +3686,8 @@ function renderWarnings() {
   const w = $("warnings"); w.innerHTML = "";
   for (const x of warnings) {
     const d = document.createElement("div"); d.className = "warnbox";
-    if (x.code === "vk_env") {
-      d.innerHTML = `<b>Your GPU may be hidden by an old driver setting</b><span class="m"></span>
-        <pre></pre><div style="margin-top:6px">Then sign out of Windows and back in, and restart tierlm.</div>`;
-      d.querySelector(".m").textContent = x.message + " Value: " + x.value + ". To remove it, run this in a command prompt:";
-      d.querySelector("pre").textContent = `reg delete HKCU\\Environment /v ${x.variable} /f`;
-    } else if (x.code === "cuda_skip") {
-      d.innerHTML = `<b>Running on Vulkan instead of CUDA</b><span class="m"></span>`; d.querySelector(".m").textContent = x.message;
+    if (x.code === "cuda_skip") {
+      d.innerHTML = `<b>This card is not used</b><span class="m"></span>`; d.querySelector(".m").textContent = x.message;
     } else {
       d.innerHTML = `<b>No GPU found</b><span class="m"></span>`; d.querySelector(".m").textContent = x.message;
     }
@@ -3720,7 +3713,6 @@ function renderSetup() {
     add(typeLabel[d.type] || d.type);
     if (p.dev && (d.id === p.dev.id || (p.gpus || []).some(x => x.dev === d))) add("Will be used", "good");
     if (d.type === "igpu") add("Shares system RAM", "warn");
-    if (d.alsoVulkan) add("CUDA (Vulkan also available)");
     if (d.type === "cpu" && cpuFeatures) {                      // the CPU engine tierlm picked for this processor
       const f = " " + cpuFeatures + " ";
       add(f.includes(" AMX_INT8 ") ? "Uses AMX + AVX-512" : f.includes(" AVX512 ") ? "Uses AVX-512" : f.includes(" AVX_VNNI ") ? "Uses AVX-VNNI"
@@ -5754,15 +5746,12 @@ function specsData({ pc, inf }) {
   if (lastPrefill) d.prefill = `${Math.round(lastPrefill.tps).toLocaleString()} tok/s (${lastPrefill.n_new.toLocaleString()} new tokens of a ${lastPrefill.n_prompt.toLocaleString()}-token prompt)`;
   return d;
 }
-// Which engine wrote the replies, so posted numbers say what produced them: the new one, or the old one (ggml) for a model or
-// a setup the new one doesn't run yet.
+// What the engine ran with, so posted numbers say what produced them.
 function engineOf(inf) {
-  const run = inf.engine_running;
-  if (!inf.engine_v2 || run === "graph") return "old (ggml)" + (inf.engine_v2 ? ", the new engine doesn't run this model or setup yet" : "");
   const g = [];
   if (inf.speculative && (inf.dflash || inf.mtp_loaded)) g.push((inf.dflash ? "DFlash 2" : "MTP") + " on it");
   if (inf.speculative && inf.engine_v2_accept) g.push("guesses checked on the card");
-  return "new (ggml-free)" + (run ? "" : ", not run yet") + (g.length ? ", " + g.join(", ") : "");
+  return "tierlm's own" + (g.length ? ", " + g.join(", ") : "");
 }
 function specsLine(sp) {
   const d = specsData(sp), p = d.placement, speed = lastBench || lastReply;

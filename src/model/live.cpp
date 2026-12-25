@@ -12,9 +12,6 @@
 #include "model.h"
 #include "card_mem.h"
 #include "gguf_split.h"
-#include "ggml.h"
-#include "ggml-alloc.h"
-#include "ggml-backend.h"
 #include "backends.h"
 #include "gguf_read.h"
 #include <algorithm>
@@ -123,7 +120,7 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
     // The copies go on the GPU's queue without waiting for each (one wait at the end): the incoming expert's bytes are
     // staged first, since its RAM slot receives the outgoing one. (TIERLM_LIVE_SYNC=1: wait for each copy, as before.)
     static const bool sync_each = std::getenv("TIERLM_LIVE_SYNC") != nullptr;
-    ggml_backend* gpu = sync_each || gpus_.empty() ? nullptr : gpus_[0];
+    Queue* gpu = sync_each || gpus_.empty() ? nullptr : gpus_[0];
     swap_buf_.clear();
     map_stage_.clear();
     if (gpu && map_stage_.capacity() < 4096) map_stage_.reserve(4096);
@@ -135,8 +132,8 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
     static const bool pin_off = std::getenv("TIERLM_LIVE_PIN") && !std::strcmp(std::getenv("TIERLM_LIVE_PIN"), "0");
     if (gpu && !pin_off && swap_pin_cap_ < stage) {
         if (swap_pin_) { tmem::queue_wait(gpu); tmem::place_free(swap_pin_); swap_pin_ = nullptr; swap_pin_cap_ = 0; }
-        ggml_backend_buffer_type_t host = tmem::dev_host_kind(tmem::queue_device(gpu));
-        if (host) swap_pin_ = pin_alloc(host, stage);
+        tmem::Kind host = tmem::dev_host_kind(tmem::queue_device(gpu));
+        if (host) swap_pin_ = tmem::kind_alloc(host, stage);
         if (swap_pin_) swap_pin_cap_ = stage;
     }
     char* const pin = gpu && swap_pin_ ? (char*)tmem::place_base(swap_pin_) : nullptr;
@@ -146,7 +143,7 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
     // thread copying each piece as it was decided was most of a move's time: about 0.25 ms an expert on an RTX 5090
     // (16-17 GB/s both ways, on a link that takes 57.9 one way). A batch goes out when the staging memory is full, or
     // when a move would read a RAM slot an earlier move of the batch writes (its expert isn't there yet).
-    struct Job { const ggml_tensor* hot; char* ram; size_t at, per, off; bool back; };   // (back: the outgoing expert's bytes go to that RAM slot)
+    struct Job { const Tensor* hot; char* ram; size_t at, per, off; bool back; };   // (back: the outgoing expert's bytes go to that RAM slot)
     std::vector<Job> jobs;
     std::set<const char*> pending;                       // RAM slots the queued batch writes
     bool queued = false;                                 // a batch is on the card's queue, reading the staging memory
@@ -167,8 +164,8 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
             for (auto& x : th) x.join();
         }
         for (const Job& j : jobs) {
-            if (j.back) tmem::read_async(gpu, (ggml_tensor*)j.hot, j.ram, j.at, j.per);   // out: VRAM slot -> its RAM slot
-            tmem::write_async(gpu, (ggml_tensor*)j.hot, pin + j.off, j.at, j.per);   // in: staged -> VRAM slot
+            if (j.back) tmem::read_async(gpu, (Tensor*)j.hot, j.ram, j.at, j.per);   // out: VRAM slot -> its RAM slot
+            tmem::write_async(gpu, (Tensor*)j.hot, pin + j.off, j.at, j.per);   // in: staged -> VRAM slot
         }
         jobs.clear(); pending.clear(); pin_used = 0; queued = true;
     };

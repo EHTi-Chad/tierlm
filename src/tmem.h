@@ -1,85 +1,138 @@
-// Where a tensor lives and how big it is, by our own code: sizes and number types, memory in RAM and on a card, reading and writing a tensor, and
-// what a device says of itself. The things keep the shapes ggml gives them (ggml_tensor, ggml_backend_buffer...), because the graphs of the models
-// not moved yet read them; none of ggml's code runs here. TIERLM_OWN_BUF=0: ggml's functions; =2: ours, every size and type compared with ggml's.
+// Where a tensor lives and how big it is, by tierlm's own code: number types and sizes, memory in RAM and on a card, reading and writing a
+// tensor, the devices of this PC and their queues. The card itself is reached through tlm/backend.h (one interface for NVIDIA and AMD).
 #pragma once
-#include "ggml-backend.h"
+#include "tlm/backend.h"
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <initializer_list>
+#include <string>
+#include <utility>
+#include <vector>
 
-struct ggml_backend_buffer_i;
+namespace tierlm {
 
-namespace tierlm::tmem {
+// The GGUF file format's numbers for a tensor's number type; a file's other types are used by their number (tmem::type_name says which).
+enum NumType : int {
+    NT_F32 = 0, NT_F16 = 1, NT_Q4_0 = 2, NT_Q5_0 = 6, NT_Q8_0 = 8, NT_I8 = 24, NT_I16 = 25, NT_I32 = 26, NT_I64 = 27, NT_F64 = 28,
+    NT_BF16 = 30, NT_NVFP4 = 40, NT_COUNT = 64,
+};
+constexpr size_t kMaxTensorName = 128;           // the longest name a tensor may have, its ending zero included
 
-typedef ggml_backend_buffer_type_t Kind;                                 // a kind of memory: RAM, pinned RAM, a card's
-typedef ggml_backend_buffer_t Place;                                     // a piece of it
+struct Mem;
+// A tensor: its numbers' type, its size in up to four directions (ne: how many, nb: bytes from one to the next), and where it lies.
+struct Tensor {
+    NumType type = NT_F32;
+    int64_t ne[4] = {1, 1, 1, 1};
+    size_t nb[4] = {0, 0, 0, 0};
+    void* data = nullptr;
+    Mem* buffer = nullptr;                       // the memory it lies in
+    Tensor* view_src = nullptr;                  // a view: a part of that tensor, view_offs bytes in
+    size_t view_offs = 0;
+    char name[kMaxTensorName] = {};
+};
+
+// A device: the processor, or a graphics card.
+enum class DevType { Cpu, Gpu, Igpu };           // (Igpu: shares the PC's RAM)
+struct Device;
+// A kind of memory: plain RAM, RAM that is somebody else's (a mapped file), a card's own, or RAM pinned for a card.
+enum class MemOf { Ram, Over, Card, Pinned };
+struct MemKind { MemOf of = MemOf::Ram; const char* name = ""; size_t align = 32; Device* dev = nullptr; };
+struct Device {
+    DevType type = DevType::Cpu;
+    std::string name, about, maker;              // "CUDA0", "NVIDIA GeForce RTX 5080", "CUDA"
+    tlm::Backend* card = nullptr;                // (a card's)
+    int index = 0;
+    tlm::StreamH copies;                         // the queue its memory's reads and writes go through
+    MemKind mem, pinned;
+};
+// A piece of memory. grows: address space whose memory is mapped piece by piece (see card_mem.h)
+struct Mem { const MemKind* kind = nullptr; void* base = nullptr; size_t size = 0; bool grows = false; tlm::Region region; };
+// A queue of copies on a device (the processor's does nothing).
+struct Queue { Device* dev = nullptr; tlm::StreamH q; std::atomic<bool> busy{false}; };
+
+// Tensors that belong together, kept until this goes; no memory of their own.
+class TensorBag {
+public:
+    Tensor* make(NumType t, std::initializer_list<int64_t> ne);
+    Tensor* view(Tensor* of, std::initializer_list<int64_t> ne, size_t nb1, size_t off);   // nb1: bytes from row to row (0: packed)
+private:
+    std::deque<Tensor> all_;
+};
+
+namespace tmem {
+
+typedef const MemKind* Kind;
+typedef Mem* Place;
 
 // number types and sizes
-int64_t type_block(ggml_type t);                                         // numbers a block
-size_t type_bytes(ggml_type t);                                          // bytes a block
-bool type_packed(ggml_type t);                                           // a block format
-const char* type_name(ggml_type t);
-size_t row_bytes(ggml_type t, int64_t n);
-size_t bytes(const ggml_tensor* t);
-int64_t count(const ggml_tensor* t);
-const char* name(const ggml_tensor* t);
-bool unpack(ggml_type t, const void* from, float* to, int64_t n);           // n numbers of a row (whole blocks) as floats; false: a type that can't be read
+int64_t type_block(NumType t);                                           // numbers a block
+size_t type_bytes(NumType t);                                            // bytes a block
+bool type_packed(NumType t);                                             // a block format
+const char* type_name(NumType t);
+size_t row_bytes(NumType t, int64_t n);
+size_t bytes(const Tensor* t);
+int64_t count(const Tensor* t);
+int dims(const Tensor* t);                                               // up to the last direction longer than 1
+bool packed_rows(const Tensor* t);                                       // no gaps between its rows
+const char* name(const Tensor* t);
+inline size_t pad(size_t n, size_t to) { return (n + to - 1) / to * to; }
+void shape(Tensor& t, NumType type, int n_dims, const int64_t* ne);      // sets type, ne and nb
+bool unpack(NumType t, const void* from, float* to, int64_t n);          // n numbers of a row (whole blocks) as floats; false: a type that can't be read
 
 // kinds
 Kind ram();
 const char* kind_name(Kind k);
 size_t kind_align(Kind k);
-size_t kind_bytes(Kind k, const ggml_tensor* t);                         // what t takes there, padding included
+size_t kind_bytes(Kind k, const Tensor* t);                              // what t takes there, padding included
 bool kind_is_host(Kind k);                                               // the processor reads it directly
-ggml_backend_dev_t kind_device(Kind k);
-Place kind_alloc(Kind k, size_t n);                                      // nullptr: no room
+Device* kind_device(Kind k);
+Place kind_alloc(Kind k, size_t n);                                      // nullptr: no room (pinned: plain RAM when there is no more to pin)
 
 // places
-Place place_make(Kind k, const ggml_backend_buffer_i& how, void* context, size_t n);
-Place place_over(void* p, size_t n);                                     // RAM that is there already (a mapped file); not freed
+Place place_over(void* p, size_t n);                                     // RAM that is already there
 void place_free(Place p);
 void* place_base(Place p);
 size_t place_size(Place p);
 Kind place_kind(Place p);
-bool place_is_host(Place p);
+bool place_is_host(const Mem* p);
 const char* place_name(Place p);
-size_t place_bytes(Place p, const ggml_tensor* t);
-void place_usage(Place p, ggml_backend_buffer_usage u);
-void place_clear(Place p, uint8_t v);
-Place place_all(Kind k, ggml_tensor** ts, int n);                        // the tensors one after another in one new piece; nullptr: no room, or nothing to place
-void fill_place(Place p, ggml_tensor** ts, int n);                       // the same in a piece that is there (stops the program if they don't fit)
+size_t place_bytes(Place p, const Tensor* t);
+void place_clear(Place p, uint8_t v);                                    // (a card's: to zero only)
+void fill_place(Place p, Tensor** ts, int n);                            // the tensors one after another in p
+Place place_all(Kind k, Tensor** ts, int n);                             // one piece for them all; nullptr: no room, or nothing to place
 
 // a tensor's numbers
-ggml_status put(Place p, ggml_tensor* t, void* at);
-ggml_status put_view(ggml_tensor* t);
-void write(ggml_tensor* t, const void* from, size_t off, size_t n);
-void read(const ggml_tensor* t, void* to, size_t off, size_t n);
-void fill(ggml_tensor* t, uint8_t v, size_t off, size_t n);
-void write_async(ggml_backend_t b, ggml_tensor* t, const void* from, size_t off, size_t n);
-void read_async(ggml_backend_t b, const ggml_tensor* t, void* to, size_t off, size_t n);
+bool put(Place p, Tensor* t, void* at);
+bool put_view(Tensor* t);
+void write(Tensor* t, const void* from, size_t off, size_t n);
+void read(const Tensor* t, void* to, size_t off, size_t n);
+void fill(Tensor* t, uint8_t v, size_t off, size_t n);
+void write_async(Queue* b, Tensor* t, const void* from, size_t off, size_t n);
+void read_async(Queue* b, const Tensor* t, void* to, size_t off, size_t n);
+void copy_all(const std::vector<std::pair<const Tensor*, Tensor*>>& cp);   // all done when this returns
 
-// the list of devices: ours, then whatever ggml found by itself (Vulkan, several cards, one-program builds)
-void dev_add(ggml_backend_reg_t maker);
-void dev_add_theirs();                                                   // what ggml's own list has and ours hasn't
+// the devices of this PC: the graphics cards, then the processor
 size_t dev_count();
-ggml_backend_dev_t dev_get(size_t i);
-ggml_backend_dev_t dev_by_name(const char* name);                        // capitals don't matter; nullptr: none
-ggml_backend_dev_t dev_by_type(enum ggml_backend_dev_type t);            // the first of that type
+Device* dev_get(size_t i);
+Device* dev_by_name(const char* name);
+Device* dev_by_type(DevType t);
+const char* dev_name(const Device* d);
+const char* dev_about(const Device* d);
+const char* dev_maker(const Device* d);                                  // "CUDA", "ROCm" or "CPU"
+void dev_memory(Device* d, size_t* free, size_t* total);
+DevType dev_type(const Device* d);
+Kind dev_kind(Device* d);
+Kind dev_host_kind(Device* d);                                           // pinned RAM; nullptr: the processor has none
 
-// devices, and their queues
-const char* dev_name(ggml_backend_dev_t d);
-const char* dev_about(ggml_backend_dev_t d);
-void dev_memory(ggml_backend_dev_t d, size_t* free, size_t* total);
-enum ggml_backend_dev_type dev_type(ggml_backend_dev_t d);
-Kind dev_kind(ggml_backend_dev_t d);
-Kind dev_host_kind(ggml_backend_dev_t d);
-ggml_backend_t dev_start(ggml_backend_dev_t d, const char* params);
-ggml_backend_reg_t dev_maker(ggml_backend_dev_t d);
-const char* maker_name(ggml_backend_reg_t r);
-void* maker_function(ggml_backend_reg_t r, const char* name);
-const char* queue_name(ggml_backend_t b);
-ggml_backend_dev_t queue_device(ggml_backend_t b);
-Kind queue_kind(ggml_backend_t b);
-void queue_wait(ggml_backend_t b);
-void queue_free(ggml_backend_t b);
+// queues
+Queue* dev_start(Device* d);
+const char* queue_name(const Queue* b);
+Device* queue_device(const Queue* b);
+Kind queue_kind(const Queue* b);
+void queue_wait(Queue* b);
+void queue_free(Queue* b);
 
-} // namespace tierlm::tmem
+} // namespace tmem
+} // namespace tierlm

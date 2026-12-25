@@ -4,14 +4,13 @@
 models run as fast as your PC allows, and your RAM, not your GPU, sets how big you can go.**
 
 **Not a fork of llama.cpp or Strata.** tierlm is written from scratch in C++ by **Claude** (Anthropic's AI), with **Chad Jameson (EHTi)** directing
-the project, making the design calls, and testing and debugging it on real hardware. It uses
-[ggml](https://github.com/ggml-org/ggml)'s math kernels, with a few small changes that are all listed and explained
-in [docs/GGML_CHANGES.md](docs/GGML_CHANGES.md); the tokenizers, model graphs, KV cache, memory planner, vision
-encoder, server and web page are all tierlm's own. It does not use llama.cpp.
+the project, making the design calls, and testing and debugging it on real hardware. Everything from opening
+the model file to the last word of a reply is tierlm's own code: the file reader, the memory planner, the GPU and processor
+kernels, the tokenizers, the vision encoder, the server and the web page. It uses neither llama.cpp nor ggml.
 
-It runs **Llama 2/3, Mistral, Mixtral, Qwen2/2.5, Qwen3, Qwen3 MoE, Qwen3.5/3.6/3.8 dense and MoE, Qwen3-Next,
-gpt-oss, Gemma 3 and Gemma 4, DeepSeek V2/V3/V4 and Kimi K2 (early), Inkling 2 (early), SenseNova-Loop, NVIDIA Nemotron 3.5 and OLMoE** on the CPU, on any GPU with Vulkan (Intel, AMD, NVIDIA), or on NVIDIA with CUDA, on **Windows**
-(unzip and run) and **Linux** (build from source). A web page lets you pick a model and chat; an OpenAI-compatible API
+It runs **Qwen4-35B-A3B, Qwen3.8 Flash-Next, NemoChonk, Qwen3.5 / 3.6 / 3.8 (dense and mixture-of-experts), gpt-oss and Gemma 4** from GGUF files on one NVIDIA card (GeForce RTX 20 to
+50) on **Windows** (unzip and run). Models are added one family at a time; version 0.9.12 still runs the older ones (Llama,
+Qwen2, Qwen3, DeepSeek and others). A web page lets you pick a model and chat; an OpenAI-compatible API
 serves your other apps, also with no page or browser at all: start it from the console.
 
 ### Looped models, on the PC you already have
@@ -63,7 +62,7 @@ Thinking off, measured on finished replies of up to 500 tokens of C++. Next for 
 - **NVIDIA's own 4-bit files of Qwen4 load**: `nvidia-Qwen4-35B.NVFP4.gguf` (46.0 GB), the GGUF of NVIDIA's
   Qwen4-35B-A3B-NVFP4. Its experts are in NVFP4 with a scale for each expert, and its n-gram table is in 8-bit
   floats (FP8 E4M3) with one scale for the whole table, a type tierlm's ggml didn't read before (ggml's own commit
-  for it, [docs/GGML_CHANGES.md](docs/GGML_CHANGES.md)). Everything else in the file is 16-bit, so less of it fits
+  for it, [docs/GGML_CHANGES.md](https://github.com/EHTi-Chad/tierlm/blob/v0.9.12/docs/GGML_CHANGES.md)). Everything else in the file is 16-bit, so less of it fits
   on a card than of a Q4 file: it is the file for staying closest to the original model. RTX 5080 16 GB (CUDA 12.9),
   Ryzen 7 9800X3D, 31 GB RAM, Windows; 128K, 8-bit context memory, experts in RAM with the VRAM experts following
   the conversation (VRAM 10.9 GB, RAM 13.6 GB, the 20.5 GB n-gram table read from the SSD), MTP guessing 3
@@ -129,7 +128,7 @@ in VRAM, experts in RAM following the conversation, 128K, 8-bit context memory),
 15,720-token reply (0.9.11 on the same PC: 111.1 tok/s over a 21,013-token reply at 256K).
 
 Engine (ggml) changes: a HIP fix so the AMD engine builds with ROCm, and fewer Vulkan dispatches
-([docs/GGML_CHANGES.md](docs/GGML_CHANGES.md)).
+([docs/GGML_CHANGES.md](https://github.com/EHTi-Chad/tierlm/blob/v0.9.12/docs/GGML_CHANGES.md)).
 
 Thank you to **d0gZpAw** and **eck0** for their tireless testing on their own hardware: this release, and its
 ROCm build above all, was checked on their PCs.
@@ -222,7 +221,7 @@ Engine (ggml) changes: none.
 
   With the same draft block, both versions write the same replies and keep the same guesses. Every change has its
   own off switch ([docs/TOOLS.md](docs/TOOLS.md)); the ggml one is change 14 in
-  [docs/GGML_CHANGES.md](docs/GGML_CHANGES.md).
+  [docs/GGML_CHANGES.md](https://github.com/EHTi-Chad/tierlm/blob/v0.9.12/docs/GGML_CHANGES.md).
 - **Fixes**: speculative decoding with an image in the chat no longer stops with an error, and a reply from another
   app finishing no longer sets the page's context meter to 0.
 
@@ -263,7 +262,7 @@ The workspace is now a full agent loop, the kind cloud coding agents run, on you
   800 tokens of code: **200 to 209 tok/s** (0.9.8.2: 172 to 179), with its MTP guesser **230 to 236 tok/s** (214 to
   221). Other mixture-of-experts families gained 2 to 15% in the same side-by-side test at 8K context (Qwen3.6-35B-A3B,
   Gemma 4 26B-A4B, Nemotron 3.5 Bolt, Moonlight, gpt-oss-20b, Inkling 2, SenseNova-Loop); dense models are unchanged.
-  The ggml changes are 11 to 13 in [docs/GGML_CHANGES.md](docs/GGML_CHANGES.md).
+  The ggml changes are 11 to 13 in [docs/GGML_CHANGES.md](https://github.com/EHTi-Chad/tierlm/blob/v0.9.12/docs/GGML_CHANGES.md).
 - **A resizable message box.** It grows with what you type, and its grip makes it taller.
 
 Every new feature has its own switch to turn it off ([docs/TOOLS.md](docs/TOOLS.md)).
@@ -279,7 +278,7 @@ Every new feature has its own switch to turn it off ([docs/TOOLS.md](docs/TOOLS.
 - **Long conversations with an 8-bit context memory are faster** (the default on small cards). Qwen4's sparse
   attention reads about 2,000 positions a step, but the GPU first converted the whole cache to 16-bit; now only the
   rows it reads. RTX 5080 16 GB, experts in RAM, 256K context: 43.6 → 48.7 tok/s after a 144,751-token prompt; the
-  longer the conversation, the more it saves. Details: [docs/GGML_CHANGES.md](docs/GGML_CHANGES.md), change 10.
+  longer the conversation, the more it saves. Details: [docs/GGML_CHANGES.md](https://github.com/EHTi-Chad/tierlm/blob/v0.9.12/docs/GGML_CHANGES.md), change 10.
 - **The preview runs pages' scripts.** A Three.js scene, a game or an animated site showed black or still: pages were
   only drawn. Now their scripts run, walled off from tierlm (no access to the page, its storage or its API) and able to
   load only public code libraries (jsDelivr, unpkg, cdnjs and the like). **Run page scripts** in the preview's header
@@ -370,7 +369,7 @@ Every new feature has its own switch to turn it off ([docs/TOOLS.md](docs/TOOLS.
   own: when they fill the card, tierlm says so and nothing is remembered. A remembered value that keeps more
   free than a full prompt step uses comes back down by itself, including values 0.9.7 saved.
 - **Faster attention on the CPU** for layers whose context memory is in RAM (ggml change 8, in
-  [docs/GGML_CHANGES.md](docs/GGML_CHANGES.md)): a check over a 44,000-token chat went from 104 to 65 ms.
+  [docs/GGML_CHANGES.md](https://github.com/EHTi-Chad/tierlm/blob/v0.9.12/docs/GGML_CHANGES.md)): a check over a 44,000-token chat went from 104 to 65 ms.
 - **Intel graphics through Vulkan keep a 16-bit context memory.** An 8-bit one gave garbage replies on an Intel Arc
   140V.
 - **Several people at once on a 16 GB card.** RTX 5080 (Ryzen 7 9800X3D, 32 GB RAM), Qwen3.6-35B-A3B Q6_K (28.5
@@ -394,7 +393,7 @@ Every new feature has its own switch to turn it off ([docs/TOOLS.md](docs/TOOLS.
   about 2 minutes; replies unchanged (8.0 to 9.1 tok/s, every word reads 16 GB from RAM). Qwen3.8-27B Q6_K on an RTX
   5090 held to 12 GB (34 of 64 layers in RAM), 1,739 tokens: **75 to 1,421 tok/s**.
 - **Inkling 2 writes with flash attention**, its bias by distance given to it as a mask per head (a small change to
-  ggml's CUDA kernel, [docs/GGML_CHANGES.md](docs/GGML_CHANGES.md) change 7). Inkling 2 Mini UD-Q8_K_XL all in VRAM
+  ggml's CUDA kernel, [docs/GGML_CHANGES.md](https://github.com/EHTi-Chad/tierlm/blob/v0.9.12/docs/GGML_CHANGES.md) change 7). Inkling 2 Mini UD-Q8_K_XL all in VRAM
   on an RTX 5090, after a 2,800-token prompt: **48.7-50.5 to 76.2-77.2 tok/s**. After a 108,613-token prompt
   (128K context) it writes at 51.0 tok/s and still answers questions about the start, middle and end of it
   correctly. Reading a prompt that long takes 5.6 minutes (321 tok/s): flash attention for Inkling's prompts is next.
@@ -473,7 +472,7 @@ of context, with images), replayed turn for turn with each reply as long as the 
   hyper-connections, from its official GGUF files (Q4_K_M to BF16) with their built-in MTP guesser; numbers above.
   Checked against a NumPy version of SenseNova's own Hugging Face code (`tests/tiny_sensenova.py`). To mix its two
   streams on the GPU, ggml's stream mixer now takes 2 streams as well as DeepSeek V4's 4
-  ([docs/GGML_CHANGES.md](docs/GGML_CHANGES.md), change 6).
+  ([docs/GGML_CHANGES.md](https://github.com/EHTi-Chad/tierlm/blob/v0.9.12/docs/GGML_CHANGES.md), change 6).
 - **Inkling 2 Mini faster**: 22% on an RTX 5090 (66.0 to 80.4 tok/s, all in VRAM) and 13% on an 8 GB RTX 3070
   Laptop (14.5 to 16.4 tok/s), the same files and settings, from fewer, larger GPU steps (about 6,700 down to 4,600
   a word), its loop layers' experts counted on every pass when learning which are busiest (the busiest in VRAM did
@@ -664,7 +663,7 @@ submitted without checking it first).
     and three overflows with absurd context sizes.
   - Get models checks file names more strictly (no `..`, no Windows device names such as `CON` or `NUL`).
   - ggml's GGUF reader now checks a file's type numbers before using them (change 5 in
-    [docs/GGML_CHANGES.md](docs/GGML_CHANGES.md)).
+    [docs/GGML_CHANGES.md](https://github.com/EHTi-Chad/tierlm/blob/v0.9.12/docs/GGML_CHANGES.md)).
   - A model whose layers are all sliding-window (or none are) no longer stops while it runs.
   - The security checks (82: path escapes, cross-site requests, DNS rebinding, remote settings, the API key) all
     pass; the test suite passes under the sanitizers.
@@ -1165,14 +1164,13 @@ model is in RAM.
 **Steps**
 
 1. From [Releases](https://github.com/EHTi-Chad/tierlm/releases), download the zip for your graphics card and extract it:
-   - **NVIDIA GeForce RTX 20, 30, 40 or 50:** `tierlm-<version>-windows.zip` of the newest release. Since 0.9.13 it has
-     tierlm's own new engine for the models it runs, and ggml's CUDA engine for the rest.
+   - **NVIDIA GeForce RTX 20, 30, 40 or 50:** `tierlm-<version>-windows.zip` of the newest release.
    - **AMD Radeon RX 6000, 7000 or 9000, or Ryzen AI Max:** `tierlm-0.9.12-windows-rocm.zip` (about 1 GB, beta) from
      [release 0.9.12](https://github.com/EHTi-Chad/tierlm/releases/tag/v0.9.12), with AMD's ROCm engine.
    - **Intel Arc, an older AMD card, an older NVIDIA card (GTX, Tesla V100), or no graphics card:**
      `tierlm-0.9.12-windows-lite.zip` (about 20 MB) from the same 0.9.12 page, with the Vulkan engine.
 
-   0.9.13 is for NVIDIA RTX cards only: AMD follows once the new engine has run right on a real AMD card.
+   0.9.13 is for NVIDIA RTX cards only: AMD follows once the engine has run right on a real AMD card.
    Nothing else to install: your normal graphics driver is enough.
 2. Get a model. tierlm uses **GGUF** files, the same ones LM Studio uses; if you already have LM Studio models,
    tierlm can use that folder directly. To download one, pick a size for your computer:
@@ -1190,6 +1188,9 @@ Step-by-step guide: **[docs/GETTING_STARTED.md](docs/GETTING_STARTED.md)** or th
 to send one in, start tierlm with `start-tierlm-with-log.bat` and attach the newest file from the `logs` folder
 
 ### Supported models
+
+**In this version:** **Qwen4-35B-A3B, Qwen3.8 Flash-Next, NemoChonk, Qwen3.5 / 3.6 / 3.8 (dense and mixture-of-experts), gpt-oss and Gemma 4**, and embedding models
+(BERT-style and Nomic). The table below is what 0.9.12 and earlier were tested with; its other families run there only.
 
 | Family | Tested on real weights |
 |---|---|
@@ -1228,16 +1229,16 @@ of your files are supported. Full list: [docs/GETTING_STARTED.md](docs/GETTING_S
 Full instructions, including Linux/WSL and common pitfalls, are in [docs/BUILD.md](docs/BUILD.md).
 
 ```bat
-git clone --recurse-submodules https://github.com/EHTi-Chad/tierlm.git C:\dev\tierlm
+git clone https://github.com/EHTi-Chad/tierlm.git C:\dev\tierlm
 cd /d C:\dev\tierlm
-cmake -S . -B build -G Ninja -DTIERLM_VULKAN=ON -DTIERLM_CUDA=ON
+cmake -S . -B build -G Ninja -DTIERLM_CUDA=ON
 cmake --build build
 build\tierlm-devices.exe
 build\tierlm-server.exe --models C:\models --port 8040
 ```
 
-Then open http://127.0.0.1:8040. Run these from a Visual Studio Developer Command Prompt with the Vulkan SDK
-installed (and the CUDA Toolkit for `-DTIERLM_CUDA=ON`; leave it out for a Vulkan-only build).
+Then open http://127.0.0.1:8040. Run these from a Visual Studio Developer Command Prompt with the CUDA Toolkit
+12.9 installed.
 
 ## Build from source (Linux)
 
@@ -1246,10 +1247,9 @@ Ubuntu or Debian:
 
 ```bash
 sudo apt install -y build-essential cmake git ninja-build
-sudo apt install -y libvulkan-dev glslc                  # for Vulkan (Intel, AMD, NVIDIA)
-git clone --recurse-submodules https://github.com/EHTi-Chad/tierlm.git ~/tierlm
+git clone https://github.com/EHTi-Chad/tierlm.git ~/tierlm
 cd ~/tierlm
-cmake -S . -B build -G Ninja -DTIERLM_VULKAN=ON         # or -DTIERLM_CUDA=ON with the CUDA toolkit installed
+cmake -S . -B build -G Ninja -DTIERLM_CUDA=ON           # with the CUDA toolkit installed
 cmake --build build
 ./build/tierlm-server --models ~/models --port 8040
 ```
@@ -1257,7 +1257,7 @@ cmake --build build
 Then open http://127.0.0.1:8040. Or start a model straight from the command line, for your own front end, a script
 or a systemd service:
 `./build/tierlm-server ~/models/model.gguf --ctx 32768 --experts follow --no-web` (every option:
-[docs/CONSOLE.md](docs/CONSOLE.md#straight-from-the-command-line-windows-or-linux)). Details, CUDA versions and WSL notes: [docs/BUILD.md](docs/BUILD.md#linux-and-wsl-cpu-vulkan-or-cuda).
+[docs/CONSOLE.md](docs/CONSOLE.md#straight-from-the-command-line-windows-or-linux)). Details, CUDA versions and WSL notes: [docs/BUILD.md](docs/BUILD.md#linux-and-wsl).
 
 ## Tools
 
@@ -1271,7 +1271,6 @@ or a systemd service:
 | `tierlm-plan` | Dry-run the VRAM/RAM/SSD placement plan for a memory budget |
 | `tierlm-kv` | Dump a GGUF file's metadata |
 | `tierlm-embed`, `tierlm-vision` | An embedding from an embedding model; image words from a vision (`mmproj`) file |
-| `tierlm-attn-check` | For developers: ggml's sparse attention against the masked one on this build's GPU (after changing the ggml pin) |
 | `tierlm-tok-test`, `tierlm-logits` | Test harnesses used by `tests/` |
 
 Details and options: [docs/TOOLS.md](docs/TOOLS.md).
@@ -1289,8 +1288,7 @@ Details and options: [docs/TOOLS.md](docs/TOOLS.md).
 - [docs/TOOLS.md](docs/TOOLS.md): every tool and option, environment variables, tests
 - [docs/API.md](docs/API.md): the server's HTTP API and event stream
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how tierlm works, and design decisions
-- [docs/GGML_CHANGES.md](docs/GGML_CHANGES.md): every change tierlm makes to ggml, why, and what we learned about
-  ggml (CUDA graphs, expert ids on CUDA), with a patch file for other projects
+- [docs/NEW_ENGINE.md](docs/NEW_ENGINE.md): tierlm's own engine, and what it runs
 
 ## Roadmap
 
@@ -1319,7 +1317,7 @@ Details and options: [docs/TOOLS.md](docs/TOOLS.md).
 - [x] Hot experts: per-model expert usage learned from use, the busiest experts kept in VRAM
 - [x] CUDA graphs: each token's GPU work replayed with one launch (about 50% faster generation than 0.4.0 on a laptop RTX 3070)
 - [x] Find the fastest settings measured like a real chat (your sampling settings, longer replies)
-- [ ] CPU and GPU working on the same layer at once (the VRAM and RAM experts of a layer in parallel; needs changes to ggml's scheduler)
+- [ ] CPU and GPU working on the same layer at once (the VRAM and RAM experts of a layer in parallel)
 - [x] Speculative decoding with the built-in MTP draft layer; 8-bit and 4-bit KV cache
 - [x] Prompt-lookup guessing (free guesses for code and edits, every model)
 - [ ] Activation sparsity for dense models
@@ -1350,6 +1348,6 @@ Details and options: [docs/TOOLS.md](docs/TOOLS.md).
 - Testing: a big thank-you to **d0gZpAw** and **eck0** for their tireless testing on their own hardware. Their runs,
   reports and patience shaped tierlm, and made its first ROCm build for AMD cards possible.
 - tierlm is released under the [MIT License](LICENSE). Copyright (c) 2026 Chad Jameson (EHTi).
-- Third-party components (ggml, cpp-httplib, nlohmann/json, KaTeX, stb_image) keep their own licences; see
+- Third-party components (cpp-httplib, nlohmann/json, KaTeX, stb_image) keep their own licences; see
   [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - Model weights are not included and have their own licences.

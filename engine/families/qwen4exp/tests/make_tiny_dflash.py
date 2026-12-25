@@ -1,6 +1,6 @@
 """A random DFlash 2 drafter for make_tiny.py's model (E 256, vocabulary 300, 8 layers): config.json and
 model.safetensors (BF16, written without torch) in OUT, for TIERLM_DFLASH=OUT. Its guesses are random: the end-to-end
-runs (e2e_tierlm.sh) check that guessing with it gives the reply without guesses, on the engine and on ggml's graphs.
+runs check that guessing with it gives the reply without guesses.
 usage: python make_tiny_dflash.py OUT [window]"""
 import json, os, struct, sys
 import numpy as np

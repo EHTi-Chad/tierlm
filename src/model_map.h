@@ -12,7 +12,7 @@ struct TensorInfo {
     std::string name;
     int layer = -1;              // -1 = not inside a transformer block
     Role role = Role::Other;
-    std::string type;            // ggml type name, e.g. q4_K
+    std::string type;            // number type, e.g. q4_K
     uint64_t bytes = 0;
     uint64_t offset = 0;         // absolute byte offset in its file
     int part = 0;                // which file of a split model (0 = the first)

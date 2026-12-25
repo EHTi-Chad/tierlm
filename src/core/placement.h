@@ -3,7 +3,7 @@
 // In: the hardware (cards' free memory, RAM, what the OS can still promise), the settings (LoadOptions and the
 // TIERLM_* test switches, read by the caller) and the weights (name and sizes of every tensor, in the weight context's
 // order). Out: where every weight goes (each card, RAM, the drive), which experts of which layers go to VRAM, where each
-// layer's context memory lives. No ggml, no OS calls, no environment, no allocation of model memory: the loader
+// layer's context memory lives. No OS calls, no environment, no allocation of model memory: the loader
 // (src/model/load.cpp, sec_placement / sec_ssd) gathers the input and carries the plan out. The decisions are the ones
 // load_once made inline up to d1ed5db, in the same order, with the same messages.
 //
@@ -27,7 +27,7 @@ struct Tensor {
     std::string name;
     uint64_t gpu_bytes = 0;         // its size in the first card's memory, padded to that memory's alignment (no card: 0)
     uint64_t cpu_bytes = 0;         // its size in ordinary RAM (the CPU buffer type's)
-    uint64_t nbytes = 0;            // its bytes as laid out (ggml_nbytes)
+    uint64_t nbytes = 0;            // its bytes as laid out
     int64_t ne2 = 1;                // matrices in it (experts)
     uint64_t nb2 = 0;               // bytes a matrix
     bool skip = false;              // in the file but not loaded (rearranged or packed at load instead)
