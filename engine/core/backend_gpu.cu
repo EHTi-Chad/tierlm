@@ -144,7 +144,7 @@ public:
         if (s.ok()) s = bad(cudaGetDeviceProperties(&p, dev), "asking the card what it is");
         if (!s.ok()) return s;
         i.index = dev; i.name = p.name; i.sms = p.multiProcessorCount; i.l2_bytes = (size_t) std::max(0, p.l2CacheSize);
-        i.warp = TLM_WS;
+        i.warp = TLM_WS; i.integrated = p.integrated != 0;
 #if defined(TLM_HIP)
         i.vendor = Vendor::Amd;
         for (const char * c = std::strstr(p.gcnArchName, "gfx"); c && *(c += (i.arch ? 1 : 3)) >= '0' && *c <= '9';) i.arch = i.arch * 10 + (*c - '0');

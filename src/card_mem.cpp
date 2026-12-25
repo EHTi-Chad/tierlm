@@ -82,7 +82,7 @@ bool want_own(tlm::Vendor v) {
 void p_free(ggml_backend_buffer_t buf) { Range* r = &of(buf); r->b->free(tlm::MemKind::Device, r->r.base); delete r; }
 // (a quantized matrix's last row is padded to a multiple of 512 numbers: the padding zeroed, or it could hold NaNs)
 ggml_status p_init(ggml_backend_buffer_t buf, ggml_tensor* t) {
-    if (t->view_src || !ggml_is_quantized(t->type)) return GGML_STATUS_SUCCESS;
+    if (t->view_src || !ggml_is_quantized(t->type) || buf->usage == GGML_BACKEND_BUFFER_USAGE_COMPUTE) return GGML_STATUS_SUCCESS;
     const size_t n = ggml_nbytes(t), full = ggml_backend_buft_get_alloc_size(buf->buft, t);
     if (full > n) { Range& r = of(buf); must(r.b->zero(r.q, (char*)t->data + n, full - n)); must(r.b->sync(r.q)); }
     return GGML_STATUS_SUCCESS;
@@ -171,6 +171,15 @@ ggml_backend_buffer_t pin_alloc(ggml_backend_buffer_type_t host, size_t bytes) {
     if (ggml_backend_buffer_t b = pin_own(host, bytes)) return b;
 #endif
     return ggml_backend_buft_alloc_buffer(host, bytes);                  // (ordinary RAM when Windows gives no pinned memory)
+}
+ggml_backend_buffer_t card_alloc_raw(ggml_backend_buffer_type_t buft, size_t bytes) {
+#if defined(TIERLM_Q4X_ENGINE)
+    ggml_backend_buffer_t b = plain_alloc(buft, bytes);
+    return b ? b : pin_own(buft, bytes);
+#else
+    (void)buft; (void)bytes;
+    return nullptr;
+#endif
 }
 ggml_backend_buffer_t card_alloc_ctx(ggml_context* ctx, ggml_backend_buffer_type_t buft, bool one_card) {
     std::vector<ggml_tensor*> ts;

@@ -35,6 +35,7 @@ struct DeviceInfo {
     Tier best_tier = Tier::P;       // T: mma.sync on every NVIDIA target or WMMA (RDNA3/4). Turing (sm_75) has FP16
                                     // m16n8k8 and int8 m8n8k16 (and int4 m8n8k32); sm_80+ adds BF16, m16n8k16 FP16
                                     // and int8 m16n8k32. B: sm_120 only
+    bool integrated = false;        // shares the PC's RAM
     bool vmm = false;               // virtual memory reserve/map (growing context memory, lent experts)
     bool host_mapped_poll = false;  // a kernel may spin on pinned host memory (the RAM-expert mailbox)
     bool pdl = false;               // programmatic dependent launch (sm_90+)

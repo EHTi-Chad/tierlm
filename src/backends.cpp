@@ -1,5 +1,6 @@
 #include <atomic>
 #include "backends.h"
+#include "card_dev.h"
 #include "cpu_engine.h"
 #include "ggml-backend.h"
 #include <cstdio>
@@ -147,6 +148,7 @@ bool load_backends_selectively() {
     }
     for (const char* gpu : {"cuda", "vulkan", "hip", "sycl", "opencl", "rpc", "blas"}) {
         if (g_cuda_none && std::strcmp(gpu, "cuda") == 0) continue;   // no card it can run (see above)
+        if (std::strcmp(gpu, "cuda") == 0 && card_reg()) { ggml_backend_register(card_reg()); continue; }   // our own code (card_dev.cpp); ggml's file when a graph needs it
         const std::filesystem::path f = dir / (std::string("ggml-") + gpu + ".dll");
         if (std::filesystem::exists(f)) ggml_backend_load(f.string().c_str());
     }
