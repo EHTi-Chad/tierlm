@@ -339,6 +339,11 @@ public:
     // advances by all n (no undo). 2: this prompt isn't for this path (error() says why; nothing changed).
     virtual int prefill(int n, int pos0, const float * embd, const float * ple, int n_logits, float * logits, float * idx, float * hidden,
                         float * taps) = 0;
+    // The same for several conversations in one pass (Model::n_seq > 1): segs, one a conversation, their tokens one after another in embd (or
+    // prefill_ids) and ple, 17 or more in all, 16 conversations at most. logits: each segment's last token's, [nseg][n_vocab].
+    struct PrefillSeg { int seq, n, pos0; };
+    virtual int prefill_shared(const PrefillSeg * segs, int nseg, const float * embd, const float * ple, float * logits, float * idx) = 0;
+    virtual std::string prefill_shared_refuse(const PrefillSeg * segs, int nseg) const = 0;
     virtual const int32_t * prefill_picks() const { return nullptr; }   // the last piece's expert picks [layer][n][topk] (NemoChonk; Qwen4 with experts in RAM), or null
     virtual int prefill_max() const = 0;
     // Work of the caller's that fits while the card is busy (both may be unset). while_guessing: called once dfl_guess's graph is on its way,

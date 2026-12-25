@@ -41,11 +41,12 @@ public:
     int max_tokens() const { return n_ctx_; }
     Pooling pooling() const { return pooling_; }
     size_t weight_bytes() const { return weight_bytes_; }
-    bool on_gpu() const { return own_ || main_ != cpu_; }
+    bool on_gpu() const { return own_ ? !own_cpu_ : main_ != cpu_; }
 
 private:
     Encoder();
     bool own_open(int card, const std::string& path);        // on the card by our own kernels; false: ggml's graph then
+    bool own_open_cpu(const std::string& path, bool exact);  // the same on the processor
     std::vector<float> pooled(const std::vector<float>& hid, int n) const;
     struct Layer {
         ggml_tensor *qkv = nullptr, *qkv_b = nullptr, *q = nullptr, *q_b = nullptr, *k = nullptr, *k_b = nullptr,
@@ -69,6 +70,8 @@ private:
     ggml_backend_sched* sched_ = nullptr;
     size_t weight_bytes_ = 0;
     std::unique_ptr<tlm::Embedder> own_;      // the blocks on the card (engine/core/embed_gpu.inc); the tables below stay in RAM
+    bool own_cpu_ = false;                    // own_ runs on the processor (engine/cpu/embed_cpu.cpp)
+    int rows_type_ = 0;                       // that table's type, when own_cpu_
     std::vector<uint8_t> rows_raw_;           // the token table as in the file, for own_
     std::vector<float> type_row_, pos_rows_;
 };

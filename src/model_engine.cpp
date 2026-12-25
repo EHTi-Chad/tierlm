@@ -1894,8 +1894,29 @@ bool Model::engine_shared(const int32_t* ids, int n_tok, const std::vector<SeqGr
         cols.clear();
     };
     static const int short_most = std::getenv("TIERLM_Q4X_SHORT") ? std::atoi(std::getenv("TIERLM_Q4X_SHORT")) : 32;
+    // All of it in one pass (TIERLM_Q4X_JOINT=0: each prompt alone or in windows): the experts are fetched once for every conversation's tokens.
+    // TIERLM_Q4X_JOINT=n: from n tokens on (17 at least)
+    static const int joint_min = std::getenv("TIERLM_Q4X_JOINT") ? std::atoi(std::getenv("TIERLM_Q4X_JOINT")) : 17;
+    bool joint = joint_min > 0 && n_tok >= std::max(17, joint_min) && groups.size() > 1 && groups.size() <= 16 && tlm_prefill_ && own_prompts_ && !pool_blocks_reader();
+    for (int i = 0; joint && i < n_tok; ++i) joint = !pic[i] && plain(i);
+    if (joint) {
+        std::vector<tlm::q4x::Engine::PrefillSeg> segs;
+        int a = 0;
+        for (const SeqGroup& g : groups) { segs.push_back({g.seq, g.n, pos[a]}); a += g.n; }
+        e->set_rope(nullptr, nullptr, 0);
+        joint = e->prefill_shared_refuse(segs.data(), (int)segs.size()).empty();
+        if (joint) {
+            e->prefill_ids = embd.empty() ? id.data() : nullptr;
+            check(e->prefill_shared(segs.data(), (int)segs.size(), embd.empty() ? nullptr : embd.data(), W ? ple.data() : nullptr, res.logits.data(), idx.data()));
+            std::vector<int> col((size_t)n_tok);
+            for (int i = 0; i < n_tok; ++i) col[i] = i;
+            take_picks(e->prefill_picks(), n_tok, col.data(), n_tok);
+            static bool told = false;
+            if (!told) { told = true; std::fprintf(stderr, "engine: several conversations' prompts are read in one pass\n"); }
+        }
+    }
     t = 0;
-    for (size_t g = 0; g < groups.size(); ++g) {
+    for (size_t g = 0; g < groups.size() && !joint; ++g) {
         const int n = groups[g].n, a = t;
         t += n;
         bool whole = tlm_prefill_ && own_prompts_ && !pool_blocks_reader() && n > std::max(16, short_most);

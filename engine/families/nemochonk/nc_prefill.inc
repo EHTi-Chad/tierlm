@@ -274,12 +274,15 @@
                 !gemm_go(L.wv, hqp, E / 32, E, projp + S * Hv * (1 + U), ps, n, "GDP v") || !gemm_go(L.z, hqp, E / 32, E, projp + CD, ps, n, "GDP gate") ||
                 !gemm_go(L.beta, hqp, E / 32, E, bz, ps, n, "GDP beta") || !gemm_go(L.alpha, hqp, E / 32, E, bz + U * Hv, ps, n, "GDP alpha")) return false;
             pf_mark("GDP in");
-            go("k_pf_gdn_conv", k_pf_gdn_conv, dim3((unsigned) ((CD + 255) / 256), (unsigned) ((n + 63) / 64)), dim3(256), 0, (const float *) projp, (int64_t) ps, n, CD,
-               m.ssm_conv, L.conv_w, (const float *) L.conv_state, cvp, (int64_t) CD);
-            go("k_pf_gdn_conv_state", k_pf_gdn_conv_state, dim3((unsigned) ((CD + 255) / 256)), dim3(256), 0, L.conv_state, (const float *) projp, (int64_t) ps, n, CD, m.ssm_conv);
+            pf_conv(li, ps);
             GdpArgs a = nc_gdp_args(li);
             a.cv = cvp; a.z = projp + CD; a.beta = bz; a.alpha = bz + U * Hv; a.o = op; a.oq = oqp; a.oq_stride = Dv * Hv / 32; a.cnt = nullptr; a.n_dev = nullptr;
-            go("k_pf_nc_gdp", k_pf_nc_gdp, dim3((unsigned) Hv, (unsigned) (Dv / 32)), dim3(128), 0, a, n);
+            for (const PfSegAt & g : pfs) {
+                const SegLayer on(*this, li, g.seq);
+                GdpArgs s = a;
+                s.state = L.ssm_state; s.cv += (size_t) g.c0 * CD; s.beta += (size_t) g.c0 * ps; s.alpha += (size_t) g.c0 * ps; s.o += (size_t) g.c0 * a.o_stride;
+                go("k_pf_nc_gdp", k_pf_nc_gdp, dim3((unsigned) Hv, (unsigned) (Dv / 32)), dim3(128), 0, s, g.n);
+            }
             go("k_pf_nc_gdp_out", k_pf_nc_gdp_out, dim3((unsigned) ((n * Hv + 3) / 4)), dim3(128), 0, a, n);
             pf_mark("GDP");
             return gemm_go(L.ssm_out, oqp, Dv * Hv / 32, Dv * Hv, yp, E, n, "GDP out");
@@ -296,14 +299,18 @@
             if (!gemm_go(N.iw, hqp, E / 32, E, iwp, IH, n, "indexer weights") || !gemm_go(L.idx_q, lnqp, E / 32, E, iqp, IH * ID, n, "indexer query")) return false;
         }
         pf_mark("attention in");
+        for (const PfSegAt & g : pfs) {                             // each conversation's own context memory (several: never sparse)
+        const SegLayer on(*this, li, g.seq);
+        const int n = g.n;
+        const size_t c0 = (size_t) g.c0;
         NcKvArgs kv = nc_kv(L);
-        kv.kk = kkp; kv.vv = vvp; kv.ik = ikp; kv.pos = posp; kv.n_dev = nullptr;
+        kv.kk = kkp + c0 * hd; kv.vv = vvp + c0 * hd; kv.ik = ikp + c0 * ID; kv.pos = posp + c0; kv.n_dev = nullptr;
         go("k_nc_kv", k_nc_kv, dim3((unsigned) n), dim3(256), 0, kv);
         if (!sparse) {
             PfAttArgs pa;
             std::memset(&pa, 0, sizeof pa);
-            pa.q = qgp; pa.q_stride = aw; pa.k_cache = kv.k_cache; pa.v_cache = kv.v_cache; pa.k_cell = kv.k_cell; pa.v_cell = kv.v_cell; pa.oq = oqp; pa.oq_stride = aw / 32;
-            pa.n_head = nh; pa.n_kv = 1; pa.N = n; pa.scale = 1.0f / std::sqrt((float) hd); pa.pos = posp;
+            pa.q = qgp + c0 * aw; pa.q_stride = aw; pa.k_cache = kv.k_cache; pa.v_cache = kv.v_cache; pa.k_cell = kv.k_cell; pa.v_cell = kv.v_cell; pa.oq = oqp + c0 * (aw / 32); pa.oq_stride = aw / 32;
+            pa.n_head = nh; pa.n_kv = 1; pa.N = n; pa.scale = 1.0f / std::sqrt((float) hd); pa.pos = posp + c0;
             const int QT = kPfAttRows / nh;
             const dim3 ag((unsigned) ((n + QT - 1) / QT), 1);
 #if defined(TLM_HAS_ATTN_R)
@@ -357,6 +364,7 @@
             std::memset(&cp, 0, sizeof cp);
             cp.part_o = part_o; cp.part_m = part_m; cp.part_l = part_l; cp.oq = oqp + at0 * (aw / 32); cp.oq_stride = aw / 32; cp.n_head = nh; cp.hd = hd; cp.n_dev = &sk->n; cp.split = att_split;
             go("k_attn_comb", k_attn_comb, dim3(nh, W), dim3(hd), 0, cp);
+        }
         }
         pf_mark("attention");
         return gemm_go(L.wo, oqp, aw / 32, aw, yp, E, n, "attention out");
@@ -576,7 +584,10 @@
             if (!err.empty()) return false;
         }
         // the head for the last columns (the last read and norm came with the last layer's write)
-        const int kl = nch - 1, wl = n - 16 * kl;
+        const bool many = pfs.size() > 1;                           // (each conversation's last column, brought to the front)
+        if (many) for (size_t i = 0; i < pfs.size(); ++i) pf_front(hqp, (size_t) E / 32, i);
+        const int kl = many ? 0 : nch - 1, wl = many ? (int) pfs.size() : n - 16 * kl;
+        if (many) n_logits = wl;
         cur = pfst + kl;
         if (!products({{m.head, wseg(m.head, WE_STORE, logits, vstride, 1.0f, 0, m.n_vocab)}}, hqp + (size_t) kl * 16 * (E / 32), E / 32, E, wl, "output head")) return false;
         pf_base();

@@ -2588,7 +2588,7 @@ public:
             s.n = w; s.pos0 = pos0 + 16 * k; s.undo = 0; s.n_keep = w;
             for (int c = 0; c < WMAX; ++c) s.pos[c] = s.pos0 + (c < w ? c : w - 1);
         }
-        for (int c = 0; c < n; ++c) h_pos[c] = pos0 + c;
+        for (const PfSegAt & g : pfs) for (int c = 0; c < g.n; ++c) h_pos[g.c0 + c] = g.pos0 + c;
         copy(pfst, h_pfst, sizeof(Step) * nch, H2D);
         copy(posp, h_pos, (size_t) n * 4, H2D);
         if (pf_by_id) copy(ptok, h_pf, (size_t) n * 4, H2D);
@@ -2646,6 +2646,32 @@ public:
         }
         return err.empty();
     }
+    // ---- the conversations of a prompt pass, one after another in its columns (one, but for prefill_shared) ----
+    struct PfSegAt { int seq, c0, n, pos0; };
+    std::vector<PfSegAt> pfs, pf_segs;
+    struct SegLayer {                               // a layer's memories at a conversation's, for the launches made while it lives
+        Impl & e; int li, s;
+        SegLayer(Impl & e_, int li_, int s_) : e(e_), li(li_), s(s_) { if (s) e.layer_shift(e.m.layers[(size_t) li], s); }
+        ~SegLayer() { if (s) e.layer_shift(e.m.layers[(size_t) li], -s); }
+        SegLayer(const SegLayer &) = delete;
+        SegLayer & operator=(const SegLayer &) = delete;
+    };
+    // the convolution before a linear-attention memory, and its state after it: projp [n][ps] -> cvp [n][CD]
+    void pf_conv(int li, int ps) {
+        const Layer & L = m.layers[(size_t) li];
+        for (const PfSegAt & g : pfs) {
+            const SegLayer on(*this, li, g.seq);
+            const float * const raw = projp + (size_t) g.c0 * ps;
+            go("k_pf_gdn_conv", k_pf_gdn_conv, dim3((unsigned) ((CD + 255) / 256), (unsigned) ((g.n + 63) / 64)), dim3(256), 0, raw, (int64_t) ps, g.n, CD,
+               m.ssm_conv, L.conv_w, (const float *) L.conv_state, cvp + (size_t) g.c0 * CD, (int64_t) CD);
+            go("k_pf_gdn_conv_state", k_pf_gdn_conv_state, dim3((unsigned) ((CD + 255) / 256)), dim3(256), 0, L.conv_state, raw, (int64_t) ps, g.n, CD, m.ssm_conv);
+        }
+    }
+    // segment i's last column of x moved to column i (in order: column i is never a later segment's last one)
+    template <class T> void pf_front(T * x, size_t width, size_t i) {
+        const size_t last = (size_t) pfs[i].c0 + pfs[i].n - 1;
+        if (last != i) copy(x + i * width, x + last * width, width * sizeof(T), D2D);
+    }
 #include "../nemochonk/nc_prefill.inc"
 #include "q4x_prefill_ram.inc"
     bool record_prefill(int n, int pos0, bool want_hid, int n_logits) {
@@ -2672,8 +2698,13 @@ public:
                 q.X = Xp; q.key = gp; q.val = yp; q.nk = L.ple_norm_key; q.nq = L.ple_norm_query; q.nc = L.ple_norm_conv; q.conv = L.ple_conv; q.state = L.ple_state;
                 q.g = xnp; q.gt = dnp; q.E = E; q.HC = HC; q.K = m.ple_kernel; q.DIL = m.ple_dil; q.N = n; q.eps = m.rms_eps;
                 go("k_pf_ple_gate", k_pf_ple_gate, dim3((unsigned) n), dim3(1024), 0, q);
-                go("k_pf_ple_conv", k_pf_ple_conv, dim3((unsigned) ((KH + 255) / 256), (unsigned) ((n + 31) / 32)), dim3(256), 0, q);
-                go("k_pf_ple_state", k_pf_ple_state, dim3((unsigned) ((KH + 255) / 256)), dim3(256), 0, q);
+                for (const PfSegAt & g : pfs) {
+                    const SegLayer on(*this, li, g.seq);
+                    PfPleP s = q;
+                    s.X += (size_t) g.c0 * KH; s.val += (size_t) g.c0 * E; s.g += (size_t) g.c0 * KH; s.gt += (size_t) g.c0 * HC; s.state = L.ple_state; s.N = g.n;
+                    go("k_pf_ple_conv", k_pf_ple_conv, dim3((unsigned) ((KH + 255) / 256), (unsigned) ((g.n + 31) / 32)), dim3(256), 0, s);
+                    go("k_pf_ple_state", k_pf_ple_state, dim3((unsigned) ((KH + 255) / 256)), dim3(256), 0, s);
+                }
             }
             for (int k = 0; k < nch; ++k) {
                 pf_chunk(k);
@@ -2719,19 +2750,22 @@ public:
                     }
                 }
                 pf_mark("DeltaNet in");
-                go("k_pf_gdn_conv", k_pf_gdn_conv, dim3((unsigned) ((CD + 255) / 256), (unsigned) ((n + 63) / 64)), dim3(256), 0, (const float *) projp, (int64_t) ps, n, CD,
-                   m.ssm_conv, L.conv_w, (const float *) L.conv_state, cvp, (int64_t) CD);
-                go("k_pf_gdn_conv_state", k_pf_gdn_conv_state, dim3((unsigned) ((CD + 255) / 256)), dim3(256), 0, L.conv_state, (const float *) projp, (int64_t) ps, n, CD, m.ssm_conv);
+                pf_conv(li, ps);
                 pf_fine("gdn conv");
                 PfGdnArgs ga;
                 std::memset(&ga, 0, sizeof ga);
-                ga.state = L.ssm_state; ga.cv = cvp; ga.cv_stride = CD; ga.ba = bap; ga.ba_stride = 2 * Hv; ga.dt = L.dt; ga.A = L.a; ga.o = op; ga.o_stride = S * Hv;
+                ga.cv = cvp; ga.cv_stride = CD; ga.ba = bap; ga.ba_stride = 2 * Hv; ga.dt = L.dt; ga.A = L.a; ga.o = op; ga.o_stride = S * Hv;
                 ga.ctl = ctlp; ga.Hk = Hk; ga.Hv = Hv; ga.grouped = 0; ga.N = n; ga.write_state = 1; ga.eps = m.rms_eps;
                 go("k_pf_gdn_unit", k_pf_gdn_unit, dim3((unsigned) ((n * 2 * Hk + 7) / 8)), dim3(256), 0, cvp, (int64_t) CD, Hk, n, m.rms_eps);
                 ga.unit = 1;
-                go("k_pf_gdn_prep", k_pf_gdn_prep, dim3((unsigned) Hv, (unsigned) pf_gdn_chunks(n)), dim3(128), 0, ga);
-                pf_fine("gdn prep");
-                go("k_pf_gdn_scan", k_pf_gdn_scan, dim3((unsigned) Hv, (unsigned) (S / 32)), dim3(128), 0, ga);
+                for (const PfSegAt & g : pfs) {
+                    const SegLayer on(*this, li, g.seq);
+                    PfGdnArgs s = ga;
+                    s.state = L.ssm_state; s.cv += (size_t) g.c0 * CD; s.ba += (size_t) g.c0 * 2 * Hv; s.o += (size_t) g.c0 * S * Hv; s.N = g.n;
+                    go("k_pf_gdn_prep", k_pf_gdn_prep, dim3((unsigned) Hv, (unsigned) pf_gdn_chunks(g.n)), dim3(128), 0, s);
+                    pf_fine("gdn prep");
+                    go("k_pf_gdn_scan", k_pf_gdn_scan, dim3((unsigned) Hv, (unsigned) (S / 32)), dim3(128), 0, s);
+                }
                 pf_fine("gdn scan");
                 go("k_pf_gdn_norm", k_pf_gdn_norm, dim3((unsigned) Hv, (unsigned) n), dim3(128), 0, (const float *) op, (int64_t) S * Hv, (const float *) (projp + CD), (int64_t) ps,
                    L.ssm_norm, oqp, (int64_t) S * Hv / 32, m.dn_sigmoid_gate ? 1 : 0, m.rms_eps);
@@ -2746,17 +2780,21 @@ public:
                 if (L.qsa_ratio && ((!(ix_f && pf_rows_f(L.idx_q, QH * D, iqp, QH * D, n)) && !gemm_go(L.idx_q, hqp, E / 32, E, iqp, QH * D, n, "indexer q")) ||
                                     (!(ix_f && pf_rows_f(L.idx_k, D, ikp, D, n)) && !gemm_go(L.idx_k, hqp, E / 32, E, ikp, D, n, "indexer k")))) return false;
                 pf_mark("attention in");
+                for (const PfSegAt & g : pfs) {             // each conversation's own context memory
+                const SegLayer on(*this, li, g.seq);
+                const int n = g.n, pos0 = g.pos0;
+                const size_t c0 = (size_t) g.c0;
                 AttnPrepArgs ap;
                 std::memset(&ap, 0, sizeof ap);
-                ap.qg = qgp; ap.qg_stride = 2 * nh * hd; ap.gated = 1; ap.kk = kkp; ap.kk_stride = nkv * hd; ap.vv = vvp; ap.vv_stride = nkv * hd;
+                ap.qg = qgp + c0 * 2 * nh * hd; ap.qg_stride = 2 * nh * hd; ap.gated = 1; ap.kk = kkp + c0 * nkv * hd; ap.kk_stride = nkv * hd; ap.vv = vvp + c0 * nkv * hd; ap.vv_stride = nkv * hd;
                 ap.q_norm = L.q_norm; ap.k_norm = L.k_norm; ap.k_cache = (uint8_t *) L.k_cache; ap.v_cache = (uint8_t *) L.v_cache;
-                ap.k_cell = (int64_t) L.k_row; ap.v_cell = (int64_t) L.v_row; ap.kv_type = m.kv_type; ap.qbuf = qbufp; ap.qbuf_stride = nh * hd;
+                ap.k_cell = (int64_t) L.k_row; ap.v_cell = (int64_t) L.v_row; ap.kv_type = m.kv_type; ap.qbuf = qbufp + c0 * nh * hd; ap.qbuf_stride = nh * hd;
                 ap.n_head = nh; ap.n_kv = nkv; ap.hd = hd; ap.n_rot = m.n_rot;
-                ap.base = m.rope_base; ap.fscale = m.rope_scale; ap.mscale = m.rope_attn_factor; ap.eps = m.rms_eps; ap.pos = posp;
+                ap.base = m.rope_base; ap.fscale = m.rope_scale; ap.mscale = m.rope_attn_factor; ap.eps = m.rms_eps; ap.pos = posp + c0;
                 if (L.qsa_ratio) {
-                    ap.iq = iqp; ap.iq_stride = QH * D; ap.ik = ikp; ap.ik_stride = D; ap.iq_norm = L.idx_q_norm; ap.ik_norm = L.idx_k_norm;
-                    ap.kc = (uint16_t *) L.kc; ap.iqbuf = iqbufp; ap.iqbuf_stride = QH * D;
-                    ap.ik_out = idxp + (size_t) (L.qsa_slot > 0 ? L.qsa_slot : 0) * D; ap.ik_out_stride = m.n_qsa * D;
+                    ap.iq = iqp + c0 * QH * D; ap.iq_stride = QH * D; ap.ik = ikp + c0 * D; ap.ik_stride = D; ap.iq_norm = L.idx_q_norm; ap.ik_norm = L.idx_k_norm;
+                    ap.kc = (uint16_t *) L.kc; ap.iqbuf = iqbufp + c0 * QH * D; ap.iqbuf_stride = QH * D;
+                    ap.ik_out = idxp + (c0 * m.n_qsa + (size_t) (L.qsa_slot > 0 ? L.qsa_slot : 0)) * D; ap.ik_out_stride = m.n_qsa * D;
                     ap.qsa_heads = QH; ap.qsa_dim = D; ap.ratio = L.qsa_ratio;
                 }
                 go("k_pf_attn_prep", k_pf_attn_prep, dim3((unsigned) (nh + nkv + (L.qsa_ratio ? 1 : 0)), (unsigned) n), dim3(hd), 0, ap);
@@ -2765,9 +2803,9 @@ public:
                 else {
                 PfAttArgs pa;
                 std::memset(&pa, 0, sizeof pa);
-                pa.q = qbufp; pa.q_stride = nh * hd; pa.k_cache = ap.k_cache; pa.v_cache = ap.v_cache; pa.k_cell = ap.k_cell; pa.v_cell = ap.v_cell;
-                pa.qg = qgp; pa.qg_stride = 2 * nh * hd; pa.oq = oqp; pa.oq_stride = nh * hd / 32; pa.n_head = nh; pa.n_kv = nkv; pa.N = n;
-                pa.scale = m.kq_scale > 0 ? m.kq_scale : 1.0f / std::sqrt((float) hd); pa.pos = posp;
+                pa.q = qbufp + c0 * nh * hd; pa.q_stride = nh * hd; pa.k_cache = ap.k_cache; pa.v_cache = ap.v_cache; pa.k_cell = ap.k_cell; pa.v_cell = ap.v_cell;
+                pa.qg = qgp + c0 * 2 * nh * hd; pa.qg_stride = 2 * nh * hd; pa.oq = oqp + c0 * (nh * hd / 32); pa.oq_stride = nh * hd / 32; pa.n_head = nh; pa.n_kv = nkv; pa.N = n;
+                pa.scale = m.kq_scale > 0 ? m.kq_scale : 1.0f / std::sqrt((float) hd); pa.pos = posp + c0;
                 const int QT = kPfAttRows / (nh / nkv);
                 const dim3 ag((unsigned) ((n + QT - 1) / QT), (unsigned) nkv);
                 // TIERLM_Q4X_PREFILL_ATT=1: attention on the f16 tensor cores (attn_t.cuh; 52 ms of 2,000 tokens against 20 on the 5090, Dec 23)
@@ -2795,6 +2833,7 @@ public:
                     KV_TYPES(X)
 #undef X
                     default: return fail("a context memory of a type the engine doesn't have");
+                }
                 }
                 }
                 pf_mark("attention");
@@ -2924,7 +2963,10 @@ public:
         pf_settle(n);
         if (m.plain && want_hid && !pf_norm(m.out, n)) return false;   // (every column's last norm, for its MTP block)
         // the last mixer and the head for the last chunk's columns; the drafters' inputs for every column
-        const int kl = nch - 1, wl = n - 16 * kl;
+        const bool many = pfs.size() > 1;           // (each conversation's last column, brought to the front)
+        if (many) for (size_t i = 0; i < pfs.size(); ++i) pf_front(Xp, (size_t) HC * E, i);
+        const int kl = many ? 0 : nch - 1, wl = many ? (int) pfs.size() : n - 16 * kl;
+        if (many) n_logits = wl;
         pf_chunk(kl);
         if (!mixer(m.out, false, wl, "last mixer")) return false;
         if (!products({{m.head, wseg(m.head, WE_STORE, logits, vstride, 1.0f, 0, m.n_vocab)}}, hq, E / 32, E, wl, "output head")) return false;
@@ -2937,10 +2979,10 @@ public:
     void set_prefill_seq(int s) override { pf_seq = s > 0 && s < m.n_seq ? s : 0; }
     // the layers' memories moved to the s-th conversation after (before, s < 0) the one they are at. For kernels launched now, never for a
     // graph: a graph keeps the addresses it was recorded with
-    void seq_shift(int s) {
-        if (!s) return;
+    void seq_shift(int s) { if (s) for (Layer & L : m.layers) layer_shift(L, s); }
+    void layer_shift(Layer & L, int s) {
         const int64_t rows = (int64_t) s * m.seq_ctx;
-        for (Layer & L : m.layers) {
+        {
             if (L.conv_state) L.conv_state += s * L.conv_next;
             if (L.ssm_state) L.ssm_state += s * L.ssm_next;
             if (L.ple_state) L.ple_state += s * L.ple_next;
@@ -2949,7 +2991,33 @@ public:
             if (L.kc) L.kc = (uint8_t *) L.kc + rows * m.qsa_dim * 2;
         }
     }
+    std::string prefill_shared_refuse(const PrefillSeg * segs, int nseg) const override {
+        if (nseg < 1 || nseg > WMAX || m.n_seq < 2) return "not several conversations";
+        int n = 0;
+        std::vector<char> used((size_t) m.n_seq, 0);
+        for (int i = 0; i < nseg; ++i) {
+            const PrefillSeg & g = segs[i];
+            if (g.seq < 0 || g.seq >= m.n_seq || used[(size_t) g.seq] || g.n < 1 || g.pos0 < 0 || g.pos0 + g.n > m.seq_ctx) return "conversations out of range";
+            used[(size_t) g.seq] = 1;
+            n += g.n;
+            if (nseg > 1 && m.n_qsa > 0 && g.pos0 + g.n > m.qsa_budget) return "a conversation past the sparse attention's budget";
+        }
+        if (n <= 16 || n > prefill_max()) return "too few or too many tokens";
+        if (nseg > 1 && !m.nc) for (const Layer & L : m.layers) if (L.ple_key.data && !(pf_wide(L.mix_attn, true) && HC <= 4 && K_ple % 32 == 0)) return "n-gram rows 16 columns at a time";
+        return pf_refuse(n, segs[0].pos0, 1);
+    }
+    int prefill_shared(const PrefillSeg * segs, int nseg, const float * e, const float * pl, float * out_logits, float * out_idx) override {
+        const std::string why = prefill_shared_refuse(segs, nseg);
+        if (!why.empty()) { err = "prefill: " + why; return 2; }
+        pf_segs.clear();
+        int n = 0;
+        for (int i = 0; i < nseg; ++i) { pf_segs.push_back({segs[i].seq, n, segs[i].n, segs[i].pos0}); n += segs[i].n; }
+        struct Done { Impl & e; ~Done() { e.pf_segs.clear(); } } done{*this};
+        pf_seq = 0;
+        return prefill(n, segs[0].pos0, e, pl, 1, out_logits, out_idx, nullptr, nullptr);
+    }
     int prefill(int n, int pos0, const float * e, const float * pl, int n_logits, float * out_logits, float * out_idx, float * out_hid, float * out_taps) override {
+        if (pf_segs.empty()) pfs.assign(1, PfSegAt{0, 0, n, pos0}); else pfs = pf_segs;    // (one conversation: its memories are moved to by seq_shift)
         if (n <= 16 || n_logits < 1) { err = "prefill: 17 tokens at least, and some logits"; return 1; }
         if (pending_undo) { err = "a check wasn't accepted before the prompt"; return 1; }
         if (!pf_alloc()) return 1;
@@ -2977,7 +3045,8 @@ public:
             std::fprintf(stderr, "%s total %.2f ms\n", l.c_str(), sum);
             if (pf_sent > 0) std::fprintf(stderr, "[prefill] %.2f GB of experts copied from RAM\n", pf_sent / 1e9);
         }
-        if (out_logits) std::memcpy(out_logits, h_logits, (size_t) n_logits * vstride * 4);
+        if (out_logits && pfs.size() > 1) for (size_t i = 0; i < pfs.size(); ++i) std::memcpy(out_logits + i * m.n_vocab, h_logits + i * vstride, (size_t) m.n_vocab * 4);
+        else if (out_logits) std::memcpy(out_logits, h_logits, (size_t) n_logits * vstride * 4);
         if (out_idx && m.n_qsa > 0) r_copy(out_idx, idxp, (size_t) n * m.n_qsa * m.qsa_dim * 4, D2H, stream);
         if (out_hid) r_copy(out_hid, m.nc || m.plain ? hp : Xp, (size_t) n * hid_w() * 4, D2H, stream);
         if (out_taps && !o.tap_layers.empty()) r_copy(out_taps, tapsp, (size_t) n * o.tap_layers.size() * E * 4, D2H, stream);
