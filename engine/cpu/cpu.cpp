@@ -378,8 +378,8 @@ void act_apply(Act a, float clamp, float alpha, float beta, int n, const float* 
 }
 
 static bool expert_run(Pool& pool, const ExpertLayerCpu& L, int n_tok, int nu, const float* x, const int32_t* ids,
-                       const float* w, float* out, ExpertScratch& s, bool per_pick) {
-    const int np = n_tok * nu, ff = L.ff, d = L.d;
+                       const float* w, float* out, ExpertScratch& s, bool per_pick, const int32_t* tok = nullptr, int n_pairs = 0) {
+    const int np = tok ? n_pairs : n_tok * nu, ff = L.ff, d = L.d;     // (tok: pick i is token tok[i]'s, packed)
     const bool relu2 = L.act == Act::Relu2, joined = L.gate_up.base != nullptr;
     const Kernels& K = kernels(cpu_level());
     const auto rows_fn = per_pick ? K.rows_same : K.rows;
@@ -400,7 +400,8 @@ static bool expert_run(Pool& pool, const ExpertLayerCpu& L, int n_tok, int nu, c
     if (ng == 0) { if (!per_pick) std::memset(out, 0, sizeof(float) * (size_t) d * n_tok); return true; }
     if (L.ahead && !L.ahead(L.ahead_user, s.group_expert.data(), ng)) return false;
     s.xin.resize(n_tok, L.xw);
-    for (int t = 0; t < n_tok; ++t) s.xin.quantize(t, x + (size_t) t * L.xw);
+    if (n_tok <= 16) for (int t = 0; t < n_tok; ++t) s.xin.quantize(t, x + (size_t) t * L.xw);
+    else pool.run((n_tok + 7) / 8, [&](int g, int) { for (int t = g * 8; t < std::min(n_tok, g * 8 + 8); ++t) s.xin.quantize(t, x + (size_t) t * L.xw); });
     if (s.gu.size() < (size_t) np * 2 * ff) s.gu.resize((size_t) np * 2 * ff);
     if (s.act.size() < (size_t) np * ff) s.act.resize((size_t) np * ff);
 
@@ -419,7 +420,7 @@ static bool expert_run(Pool& pool, const ExpertLayerCpu& L, int n_tok, int nu, c
             auto pass = [&](const ExpertMat& M, int mrow0, int nrr, int dst0, bool is_up) {
                 for (int i = 0; i < nt; ++i) {
                     const int pk = s.order[p0 + i];
-                    a[i] = s.xin.row(pk / nu);
+                    a[i] = s.xin.row(tok ? tok[pk] : pk / nu);
                     o[i] = s.gu.data() + (size_t) pk * 2 * ff + dst0;
                 }
                 rows_fn(M.type, M.expert(e) + (size_t) mrow0 * M.rs, M.rs, nrr, L.xw, a, nt, o);
@@ -502,6 +503,11 @@ bool expert_block(Pool& pool, const ExpertLayerCpu& L, int n_tok, int nu, const 
 bool expert_picks(Pool& pool, const ExpertLayerCpu& L, int n_tok, int nu, const float* x, const int32_t* ids,
                   float* out, ExpertScratch& s) {
     return expert_run(pool, L, n_tok, nu, x, ids, nullptr, out, s, true);
+}
+
+bool expert_pairs(Pool& pool, const ExpertLayerCpu& L, int n_tok, const float* x, int np, const int32_t* ids, const int32_t* tok,
+                  float* out, ExpertScratch& s) {
+    return expert_run(pool, L, n_tok, 1, x, ids, nullptr, out, s, true, tok, np);
 }
 
 bool mailbox_job(Pool& pool, Mailbox* mb, const ExpertLayerCpu& L, const int32_t* ram_index, ExpertScratch& s,

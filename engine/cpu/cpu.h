@@ -178,6 +178,10 @@ bool expert_block(Pool& pool, const ExpertLayerCpu& L, int n_tok, int nu, const 
 bool expert_picks(Pool& pool, const ExpertLayerCpu& L, int n_tok, int nu, const float* x, const int32_t* ids,
                   float* out, ExpertScratch& s);
 
+// Packed pairs: out[i * d + r] = expert(ids[i])(x_tok[i])[r], i < np. For a prompt's experts that few of its tokens picked.
+bool expert_pairs(Pool& pool, const ExpertLayerCpu& L, int n_tok, const float* x, int np, const int32_t* ids, const int32_t* tok,
+                  float* out, ExpertScratch& s);
+
 // The mailbox job of one layer (contracts/include/tlm/mailbox.h): reads n_tok, ids, w, x; maps each id through
 // ram_index (expert id -> index into L's tensors, or -1: not in RAM; null: identity); writes out. Does not touch
 // `done` (the worker publishes it after its release fence).

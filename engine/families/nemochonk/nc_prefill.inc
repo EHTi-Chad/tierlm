@@ -88,7 +88,8 @@
         void clear() { std::lock_guard<std::mutex> g(mu); err.clear(); }
         void end() { { std::lock_guard<std::mutex> g(mu); stop = true; cv.notify_all(); } if (th.joinable()) th.join(); stop = false; }
         ~Sends() { end(); }
-    } sends;
+    } sends, pf_cpu;                                                // (pf_cpu: a prompt's experts on the processor, q4x_prefill_ram.inc)
+    std::vector<char> pf_on_cpu;                                    // [n_expert]: this layer's experts the processor works out; empty: none
     size_t send_no[kNcPfRing] = {};                                 // the job that fills buffer r
     uint8_t * h_fetch = nullptr, * h_ring = nullptr;                // pinned: [kNcPfRing][ncp_room][ram_fetch_bytes], h_ring at a page's start
     static constexpr int kHot = 4;                                  // small buffers for experts in RAM: [kHot][hot_n][ram_fetch_bytes]
@@ -421,13 +422,15 @@
                 if (!up[(size_t) e]) return fail("an expert in RAM isn't where it should be");
             }
         }
-        std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return up[(size_t) a] < up[(size_t) b]; });      // (null, VRAM's, first)
+        auto on_cpu = [&](int e) { return !pf_on_cpu.empty() && pf_on_cpu[(size_t) e] != 0; };
+        std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return on_cpu(a) != on_cpu(b) ? on_cpu(b) : up[(size_t) a] < up[(size_t) b]; });      // (null, VRAM's, first; the processor's last)
         int * pos = h_nplan, * inv = pos + P, * te = inv + P, * tp = te + ncp_tiles, * tn = tp + ncp_tiles, * nt = tn + ncp_tiles;
         int at = 0, t = 0;
         bs.clear();
         for (int e : order) {
             const bool ram = up[(size_t) e] != nullptr;
             off[(size_t) e] = at;
+            if (on_cpu(e)) { at += cnt[(size_t) e]; continue; }
             // (a RAM expert's tiles all in one batch; VRAM's anywhere)
             if (ram && (bs.empty() || bs.back().ex.empty() || (int) bs.back().ex.size() >= ncp_room || bs.back().np + cnt[(size_t) e] > ncp_pairs)) bs.push_back({t, 0, at, 0, {}});
             if (ram) bs.back().ex.push_back({e, (int) bs.back().ex.size()});
@@ -444,7 +447,9 @@
         if ((int) bs.size() > ncp_ords) return fail("a prompt's experts make more batches than there is room for");
         for (size_t b = 0; b < bs.size(); ++b) nt[b] = bs[b].nt;
         for (int i = 0; i < P; ++i) { const int q = off[(size_t) h_nsel[i]]++; pos[q] = i / NU; inv[i] = q; }
-        copy(mpos, pos, (size_t) P * 4, H2D); copy(minv, inv, (size_t) P * 4, H2D); copy(mte, te, (size_t) t * 4, H2D); copy(mtp0, tp, (size_t) t * 4, H2D); copy(mtn, tn, (size_t) t * 4, H2D);
+        copy(mpos, pos, (size_t) P * 4, H2D); copy(minv, inv, (size_t) P * 4, H2D);
+        if (t == 0) return err.empty();                             // (all of it the processor's)
+        copy(mte, te, (size_t) t * 4, H2D); copy(mtp0, tp, (size_t) t * 4, H2D); copy(mtn, tn, (size_t) t * 4, H2D);
         copy(mnt, nt, bs.size() * 4, H2D);
         return err.empty();
     }

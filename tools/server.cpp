@@ -575,11 +575,21 @@ std::string pick_folder_windows(const std::string& start, bool& cancelled) {
 struct Batcher {
     std::mutex m;
     std::condition_variable cv, done_cv;
-    struct Req { int seq; std::vector<int32_t> ids; bool want_routing; std::vector<float> logits; std::vector<int32_t> routing; bool done = false; std::string err; };
+    struct Req { int seq; std::vector<int32_t> ids; bool want_routing; std::vector<float> logits; std::vector<int32_t> routing; bool done = false; std::string err; bool first = false; };   // first: a prompt's start
     std::vector<Req*> pending;
     std::vector<std::vector<float>> spare;   // word scores the replies are done with, for the next steps'
     void give(std::vector<float>&& v) { std::lock_guard<std::mutex> lk(m); if (spare.size() < 64) spare.push_back(std::move(v)); }
     int active = 0;                      // replies running now (each asks for one step at a time)
+    int coming = 0;                      // requests whose prompt is being made: they ask soon
+    // While nobody is writing yet, a prompt waits this many ms for others sent with it, and up to 30 for one already being made, so they are read in
+    // one step (the first would start alone and the second wait for it). TIERLM_GATHER_MS=5: on (off by default: barely tested)
+    const int gather_ms = env("TIERLM_GATHER_MS").empty() ? 0 : std::max(0, std::atoi(env("TIERLM_GATHER_MS").c_str()));
+    struct Coming {
+        Batcher* b = nullptr;
+        explicit Coming(Batcher* b_) : b(b_) { if (b) { std::lock_guard<std::mutex> lk(b->m); ++b->coming; } }
+        void here() { if (b) { --b->coming; b = nullptr; } }          // (with b->m held)
+        ~Coming() { if (!b) return; { std::lock_guard<std::mutex> lk(b->m); --b->coming; } b->cv.notify_all(); }
+    };
     // Held around every model step the batcher runs, and by a reply that has the model to itself and guesses
     // ahead (its steps call the model directly, on conversation 0, and must not interleave with shared steps)
     std::mutex run;
@@ -608,6 +618,7 @@ struct Batcher {
         for (size_t at = 0; at < ids.size();) {
             const size_t n = std::min<size_t>(256, ids.size() - at);
             Req r{seq, std::vector<int32_t>(ids.begin() + at, ids.begin() + at + n), routing != nullptr};
+            r.first = at == 0 && ids.size() > 1;
             {
                 std::unique_lock<std::mutex> lk(m);
                 pending.push_back(&r);
@@ -641,6 +652,12 @@ struct Batcher {
                 const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(30);
                 while ((int)pending.size() < active && !stop)
                     if (cv.wait_until(lk, until) == std::cv_status::timeout) break;
+                auto starting = [&] { return !stop && (int)pending.size() >= active && std::all_of(pending.begin(), pending.end(), [](const Req* r) { return r->first; }); };
+                if (gather_ms > 0 && starting()) {
+                    const auto t0 = std::chrono::steady_clock::now(), soon = t0 + std::chrono::milliseconds(gather_ms), late = t0 + std::chrono::milliseconds(30);
+                    while (!stop && std::chrono::steady_clock::now() < (coming > 0 || (int)pending.size() < active ? late : soon))
+                        cv.wait_until(lk, coming > 0 || (int)pending.size() < active ? late : soon);
+                }
                 batch.swap(pending);
                 old.swap(spare);
             }
@@ -3389,6 +3406,7 @@ int main(int argc, char** argv) {
 
         json msgs = messages;
         const std::vector<std::string> pics = take_pictures(msgs);
+        Batcher::Coming coming(eng.slots.empty() || !pics.empty() ? nullptr : &eng.batch);    // (a picture takes long to read: not waited for)
         if (!pics.empty() && harm) throw std::runtime_error("this model can't read images");
         tierlm_msgs::literal_specials(msgs, eng.specials, Tokenizer::kLiteral);   // (a message's text is text)
         // (the message a reply to this request will follow: what it is recognised by when it comes back)
@@ -3480,6 +3498,7 @@ int main(int argc, char** argv) {
             slot_guard.s = seq;
             std::lock_guard<std::mutex> lb(eng.batch.m);
             ++eng.batch.active;
+            coming.here();
         }
         auto& cached = par ? eng.slots[seq].cached : eng.cached;
         auto& rng = par ? eng.slots[seq].rng : eng.rng;

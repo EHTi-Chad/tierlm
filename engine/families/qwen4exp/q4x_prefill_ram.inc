@@ -7,6 +7,44 @@
     bool pf_none = false;                               // no room for the reader's memory when the engine was made: prompts are read 16 tokens at a time
     float * xscp = nullptr, * h_xsc = nullptr;          // [4][n_expert]: the scales of a layer's RAM experts, in the plan's order (gate_up, gate, up, down)
 
+    // Experts in RAM that few tokens picked are worked out on the processor, beside the card's work: copying a whole expert over for one token takes
+    // longer than reading it where it lies. Each layer's are shared out so both sides should end together, the most picked ones to the card first.
+    // Off by default, never run yet. TIERLM_Q4X_PREFILL_CPU=n: on, the processor takes only those of at most n tokens. TIERLM_Q4X_PREFILL_BUS: GB/s of a copy
+    static constexpr int kPfCpuPairs = 4096;            // most pairs a layer
+    float * h_cx = nullptr, * h_cy = nullptr;           // pinned: the experts' inputs [n][E], the processor's results [kPfCpuPairs][E]
+    double pf_cpu_rate = 40e6, pf_cpu_ms = 0, pf_cpu_wait = 0, pf_cpu_bytes = 0;   // bytes a ms, learned; the last prompt's sums
+    std::vector<int32_t> pfc_e, pfc_t;                  // the pairs, in the plan's order
+    static int pf_cpu_most() { static const int v = std::getenv("TIERLM_Q4X_PREFILL_CPU") ? std::atoi(std::getenv("TIERLM_Q4X_PREFILL_CPU")) : 0; return v; }
+    bool pf_cpu_on() const { return h_cx && o.ram_pairs && (o.ram_expert || (o.ram_fetch && o.ram_here && o.ram_used)) && pf_cpu_most() > 0; }
+    static double pf_cpu_work(double bytes, int cnt) { return bytes * (1.0 + 0.25 * (cnt - 1)); }     // (a token more of an expert already read costs less)
+    // which of layer li's picked experts go to the processor (pf_on_cpu); their pairs
+    int pf_cpu_share(int li, const Layer & L, int n, double & work) {
+        static const double bus = 1e6 * (std::getenv("TIERLM_Q4X_PREFILL_BUS") ? std::max(1.0, std::atof(std::getenv("TIERLM_Q4X_PREFILL_BUS"))) : 14.0);
+        const int NE = m.n_expert, P = n * m.n_expert_used;
+        pf_on_cpu.assign((size_t) NE, 0);
+        work = 0;
+        const int32_t * so = ramx[(size_t) ramx_of[(size_t) li]].so_host.data();
+        std::vector<int> cnt((size_t) NE, 0), ex;
+        for (int i = 0; i < P; ++i) if (h_nsel[i] >= 0 && h_nsel[i] < NE) ++cnt[(size_t) h_nsel[i]];
+        const double bytes = (double) L.gate_up.nb2 * (L.gate_up.nb1 > 0) + (double) L.gate.nb2 * (L.gate_up.nb1 == 0) + (double) L.up.nb2 * (L.gate_up.nb1 == 0) + (double) L.down.nb2;
+        int pairs = 0;
+        double card = 0;                                // ms of copying (an expert on the drive always goes to the card)
+        for (int e = 0; e < NE; ++e) if (cnt[(size_t) e] && so[e] < 0) {
+            if (o.ram_fetch && !o.ram_here(o.ram_expert_user, li, e)) { card += bytes / bus; continue; }
+            ex.push_back(e); pairs += cnt[(size_t) e]; work += pf_cpu_work(bytes, cnt[(size_t) e]); }
+        std::stable_sort(ex.begin(), ex.end(), [&](int a, int b) { return cnt[(size_t) a] > cnt[(size_t) b]; });
+        size_t k = 0;
+        for (; k < ex.size(); ++k) {
+            const int c = cnt[(size_t) ex[k]];
+            const double left = work - pf_cpu_work(bytes, c);
+            card += bytes / bus;
+            if (c <= pf_cpu_most() && pairs <= kPfCpuPairs && std::max(card, left / pf_cpu_rate) >= work / pf_cpu_rate) break;
+            work = left; pairs -= c;
+        }
+        if (o.ram_fetch && k < ex.size()) o.ram_used(o.ram_expert_user, li, ex.data() + k, (int) (ex.size() - k));
+        for (; k < ex.size(); ++k) { pf_on_cpu[(size_t) ex[k]] = 1; pf_cpu_bytes += bytes; }
+        return pairs;
+    }
     // the shared expert over all n columns, into yshp
     bool pf_shared(const Layer & L, int n) {
         const int F2 = m.n_ff_shexp;
@@ -19,13 +57,31 @@
     // f16 tensor cores. The picks are in selp
     bool pf_experts_ram(int li, const Layer & L, int n, int bn, bool fp4) {
         const int NU = m.n_expert_used, NE = m.n_expert, F = m.n_ff_exp, rxi = ramx_of[(size_t) li];
+        const bool cpu = rxi >= 0 && pf_cpu_on();
         copy(h_nsel, selp, (size_t) n * NU * 4, D2H);
+        if (cpu) copy(h_cx, hp, (size_t) n * E * 4, D2H);
         std::string e2;
         if (!err.empty()) return false;
         if (!r_sync(stream, e2)) return fail(e2);       // (so every earlier copy from h_nplan and h_xsc is done too)
         std::memcpy(&ncp_picks[(size_t) li * n * NU], h_nsel, (size_t) n * NU * 4);
         std::vector<PfBatch> bs;
+        double work = 0;
+        const int cpairs = cpu ? pf_cpu_share(li, L, n, work) : 0, cp0 = n * NU - cpairs;
+        struct CpuJob { Impl & e; size_t no = 0; ~CpuJob() { if (no) e.pf_cpu.wait(no); e.pf_on_cpu.clear(); } } job{*this};      // (never left running)
         if (!nc_pf_plan(li, L, n, bn, bs)) return false;
+        if (cpairs > 0) {
+            const int * const pos = h_nplan, * const inv = pos + n * NU;
+            pfc_e.resize((size_t) cpairs); pfc_t.resize((size_t) cpairs);
+            for (int i = 0; i < n * NU; ++i) if (inv[i] >= cp0) { pfc_e[(size_t) (inv[i] - cp0)] = h_nsel[i]; pfc_t[(size_t) (inv[i] - cp0)] = i / NU; }
+            job.no = pf_cpu.push([this, li, n, cpairs, work]() -> std::string {
+                const double t0 = now_ms();
+                if (!o.ram_pairs(o.ram_expert_user, li, n, h_cx, cpairs, pfc_e.data(), pfc_t.data(), h_cy)) return "the processor couldn't work out a prompt's experts";
+                const double t = now_ms() - t0;
+                pf_cpu_ms += t;
+                if (t > 0) pf_cpu_rate = std::min(400e6, std::max(4e6, 0.9 * pf_cpu_rate + 0.1 * work / t));
+                return "";
+            });
+        }
         std::vector<int> ram, x0(bs.size(), 0);         // the RAM batches; each one's first expert in xscp's order
         int nx = 0;
         const Ramx * const rx = rxi >= 0 ? &ramx[(size_t) rxi] : nullptr;
@@ -113,6 +169,13 @@
             }
         }
         ncp_turn = ring(ri);
+        if (job.no) {                                   // the processor's results, after the card's work is queued
+            const double t0 = now_ms();
+            const std::string e = pf_cpu.wait(job.no);
+            pf_cpu_wait += now_ms() - t0;
+            if (!e.empty()) { pf_cpu.clear(); return fail(e); }
+            copy(ydp + (size_t) cp0 * E, h_cy, (size_t) cpairs * E * 4, H2D);
+        }
         (void) fp4;
         return err.empty();
     }

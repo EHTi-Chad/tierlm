@@ -43,6 +43,9 @@ public:
     // place of one this piece can't need any more (a layer already passed, not picked there) or the piece before didn't pick: with
     // plain last-used, a prompt that picks more than the pool holds would push out exactly what its next piece needs. part[i][k]: where part k of experts[i] is in dst, null for none
     void fetch(int layer, const int* experts, int n, char* dst, const uint8_t* (*part)[kParts]);
+    // experts of a prompt's piece that are in the pool and are worked out where they lie, not fetched: they count as used now. Call it before the layer's
+    // fetches. Until the next layer's first fetch none of them moves (spare never gives up one of the layer being read), so another thread may read them
+    void used(int layer, const int* experts, int n);
     size_t slot_bytes() const { return slot_bytes_; }
     bool prompts_at_once = false;                                        // a prompt's experts are taken with fetch (set by the loader, sec_pool)
     // where expert e's rows of a part are: at(layer, part)[e], null when it isn't in the pool. Good until the next acquire

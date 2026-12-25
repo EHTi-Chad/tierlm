@@ -276,6 +276,14 @@ void RamPool::fetch(int layer, const int* experts, int n, char* dst, const uint8
     }
 }
 
+void RamPool::used(int layer, const int* experts, int n) {
+    const Layer& L = layers_[(size_t)of_[(size_t)layer]];
+    if (layer < last_layer_) ++round_;                                   // (as fetch)
+    last_layer_ = layer;
+    for (int i = 0; i < n; ++i) { round_of_[(size_t)(L.first + experts[i])] = round_; to_front(L.first + experts[i]); }
+    st_.picks += n;
+}
+
 const uint8_t* const* RamPool::at(int layer, int part) const { const auto& a = layers_[(size_t)of_[(size_t)layer]].at[part]; return a.empty() ? nullptr : a.data(); }
 bool RamPool::has(int layer, int e) const { return layer >= 0 && layer < (int)of_.size() && of_[(size_t)layer] >= 0 && slot_of_[(size_t)item(layer, e)] >= 0; }
 

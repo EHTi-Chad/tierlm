@@ -235,11 +235,15 @@ struct Options {
     // A prompt's experts are copied from there. Null: prompts with experts in RAM are refused
     bool (*ram_expert)(void * user, int layer, int e, const uint8_t ** part) = nullptr;
     void * ram_expert_user = nullptr;
+    // works out np (expert, token) pairs of a layer on the processor, for experts ram_expert finds or ram_here says are in RAM: x [n_tok][E], out [np][E], unweighted. Called from
+    // a helper thread of the engine's while a prompt is read, one call at a time. Null: every picked expert in RAM is copied to the card
+    bool (*ram_pairs)(void * user, int layer, int n_tok, const float * x, int np, const int32_t * expert, const int32_t * tok, float * out) = nullptr;
     // experts that move in host memory or lie on a drive (a RAM pool), instead of ram_expert: copies n experts of a layer to dst (page aligned,
     // ram_fetch_bytes an expert), part[i][k] as above, inside dst. Called from the engine's own thread while a prompt is read
     bool (*ram_fetch)(void * user, int layer, const int * experts, int n, uint8_t * dst, const uint8_t * (*part)[4]) = nullptr;
     size_t ram_fetch_bytes = 0;
     bool (*ram_here)(void * user, int layer, int e) = nullptr;   // is it in RAM now (else on the drive)? Null: not known
+    void (*ram_used)(void * user, int layer, const int * experts, int n) = nullptr;   // a RAM pool: these are read by ram_pairs, not fetched. Before the layer's first ram_fetch
     bool prompts = false;           // make the prompt reader's memory with the engine, before anything else fills the card (experts in RAM)
     double ram_wait_ms = 2000.0;    // how long a step waits for a split layer's answer before it gives up
 };

@@ -155,6 +155,8 @@ struct Q4xBox {
     std::unique_ptr<tlm::q4x::Engine> e;
     std::string err;
     std::vector<Q4xRamx> ramx;
+    tlm::cpu::ExpertScratch pairs;               // (a prompt's experts on the processor: Options::ram_pairs)
+    std::vector<int32_t> pair_ids;
 };
 std::vector<Q4xRamx> q4x_ramx;                   // (set by engine_make just before tlm_create_; moved into the box)
 Q4xBox* q4x_box = nullptr;                       // the engine made last (one model, one engine)
@@ -294,6 +296,19 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len) {
                 return false;
             };
         }
+        const auto pairs = [](void* u, int layer, int n_tok, const float* x, int np, const int32_t* expert, const int32_t* tok, float* out) {
+            auto& bx = *(Q4xBox*)u;
+            for (const Q4xRamx& r : bx.ramx) {
+                if (r.layer != layer) continue;
+                bx.pair_ids.resize((size_t)np);
+                for (int i = 0; i < np; ++i) if ((bx.pair_ids[(size_t)i] = r.ram_index[(size_t)expert[i]]) < 0) return false;
+                tlm::cpu::ExpertLayerCpu L = r.cpu;
+                L.ahead = nullptr;                               // (all in RAM already, and a pool belongs to the thread that fetches)
+                return tlm::cpu::expert_pairs(bx.wk->pool(), L, n_tok, x, np, bx.pair_ids.data(), tok, out, bx.pairs);
+            }
+            return false;
+        };
+        if (fixed) o.ram_pairs = pairs;
         // a RAM pool: its experts move, so they are copied out, from the pool or the drive, a batch at a time
         bool pooled = true;
         for (const Q4xRamx& r : b->ramx) pooled = pooled && r.pool && r.pool->pool->prompts_at_once;
@@ -303,6 +318,10 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len) {
             o.ram_here = [](void* u, int layer, int e) {
                 for (const Q4xRamx& r : ((Q4xBox*)u)->ramx) if (r.layer == layer) return r.pool->pool->has(layer, e);
                 return false;
+            };
+            o.ram_pairs = pairs;
+            o.ram_used = [](void* u, int layer, const int* experts, int n) {
+                for (const Q4xRamx& r : ((Q4xBox*)u)->ramx) if (r.layer == layer) { r.pool->pool->used(layer, experts, n); return; }
             };
             o.ram_fetch = [](void* u, int layer, const int* experts, int n, uint8_t* dst, const uint8_t* (*part)[4]) {
                 for (const Q4xRamx& r : ((Q4xBox*)u)->ramx) {

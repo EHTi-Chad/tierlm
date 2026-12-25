@@ -2353,6 +2353,10 @@ public:
         if (in_ram) {
             if (!r_alloc_host((void **) &h_nsel, (size_t) N * NU * 4) || !r_alloc_host((void **) &h_nplan, ((size_t) 2 * N * NU + 3 * ncp_tiles + ncp_ords) * 4) ||
                 !r_alloc_host((void **) &h_xsc, (size_t) 4 * m.n_expert * 4)) return fail("couldn't pin host memory for prompts");
+            if (o.ram_pairs && pf_cpu_most() > 0 && (!r_alloc_host((void **) &h_cx, (size_t) N * E * 4) || !r_alloc_host((void **) &h_cy, (size_t) kPfCpuPairs * E * 4))) {
+                if (h_cx) r_free_host(h_cx);            // (without them every picked expert is copied to the card)
+                h_cx = h_cy = nullptr;
+            }
             if (!pf_ring_queue()) return false;
             std::fprintf(stderr, "engine: long prompts: read by the new engine, %d tokens at once, %.2f GB of working memory (experts in RAM copied over as picked, %d at a time)\n", N, off / 1e9, ncp_room);
         }
@@ -2679,6 +2683,7 @@ public:
         pf_save();
         pf_owed = nullptr;
         pf_sent = 0;
+        pf_cpu_ms = pf_cpu_wait = pf_cpu_bytes = 0;
         const bool in_ram = !ramx.empty();          // (some layers' experts in RAM: q4x_prefill_ram.inc)
         if (in_ram) ncp_picks.assign((size_t) m.n_layer * n * NU, -1); else ncp_picks.clear();
         pf_inputs(n, pos0);
@@ -3044,6 +3049,7 @@ public:
             for (auto & q : pf_ms) { char b[80]; std::snprintf(b, sizeof b, " %s %.2f,", q.first.c_str(), q.second); l += b; sum += q.second; }
             std::fprintf(stderr, "%s total %.2f ms\n", l.c_str(), sum);
             if (pf_sent > 0) std::fprintf(stderr, "[prefill] %.2f GB of experts copied from RAM\n", pf_sent / 1e9);
+            if (pf_cpu_bytes > 0) std::fprintf(stderr, "[prefill] %.2f GB of experts worked out on the processor in %.1f ms (waited for %.1f), %.0f GB/s\n", pf_cpu_bytes / 1e9, pf_cpu_ms, pf_cpu_wait, pf_cpu_rate / 1e6);
         }
         if (out_logits && pfs.size() > 1) for (size_t i = 0; i < pfs.size(); ++i) std::memcpy(out_logits + i * m.n_vocab, h_logits + i * vstride, (size_t) m.n_vocab * 4);
         else if (out_logits) std::memcpy(out_logits, h_logits, (size_t) n_logits * vstride * 4);
@@ -3728,7 +3734,7 @@ public:
         for (void * p : {(void *) r_selv, (void *) r_where, (void *) r_ydummy, pf_mem}) if (p) r_free(p);
         if (h_hcr_gave) r_free_host(h_hcr_gave);
         if (h_ple_ready) r_free_host(h_ple_ready);
-        for (void * p : {(void *) h_pfst, (void *) h_pos, (void *) h_pf, (void *) h_xsc}) if (p) r_free_host(p);
+        for (void * p : {(void *) h_pfst, (void *) h_pos, (void *) h_pf, (void *) h_xsc, (void *) h_cx, (void *) h_cy}) if (p) r_free_host(p);
         for (void * p : {(void *) h_din, (void *) h_dinc, (void *) h_dtaps, (void *) h_dout, (void *) h_demb, (void *) h_cstep, (void *) hm_ce, (void *) hm_ch, (void *) h_cmt}) if (p) r_free_host(p);
         if (h_sh) r_free_host(h_sh);
         for (void * p : {(void *) h_step, (void *) h_embd, (void *) h_tok, (void *) h_ple, (void *) h_logits, (void *) h_idx, (void *) h_hid, (void *) h_taps,
