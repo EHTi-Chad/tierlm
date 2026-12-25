@@ -235,7 +235,7 @@ std::unique_ptr<Vision> Vision::load(const std::string& path, const std::string&
         mode = "auto";
     }
     const size_t need = v->weight_bytes_ + ((size_t)1536 << 20);              // weights + working memory for a page
-    auto room = [&](ggml_backend_dev_t d) { size_t free = 0, total = 0; ggml_backend_dev_memory(d, &free, &total); return free; };
+    auto room = [&](ggml_backend_dev_t d) { size_t free = 0, total = 0; card_room(d, &free, &total); return free; };
     // Without a chat-model GPU: the best discrete GPU; built-in graphics only when there is no discrete one.
     auto best_gpu = [&](bool need_room) -> ggml_backend_dev_t {
         bool any_discrete = false;

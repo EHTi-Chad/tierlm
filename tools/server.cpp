@@ -87,6 +87,7 @@
 #include <vector>
 
 #include "backends.h"
+#include "card_mem.h"
 #include <deque>
 #include <csignal>
 #include <exception>
@@ -2103,7 +2104,7 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
             ggml_backend_dev_t d = ggml_backend_dev_get(i);
             size_t fr = 0, tot = 0;
-            ggml_backend_dev_memory(d, &fr, &tot);
+            tierlm::card_room(d, &fr, &tot);
             std::fprintf(stderr, "  device %s (%s): %.1f GB, %.1f GB free\n", ggml_backend_dev_name(d), ggml_backend_dev_description(d), tot / 1e9, fr / 1e9);
         }
     }
@@ -2624,7 +2625,7 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
             ggml_backend_dev_t d = ggml_backend_dev_get(i);
             size_t free = 0, total = 0;
-            ggml_backend_dev_memory(d, &free, &total);
+            tierlm::card_room(d, &free, &total);
             const char* type = "other";
             switch (ggml_backend_dev_type(d)) {
                 case GGML_BACKEND_DEVICE_TYPE_CPU:  type = "cpu"; break;
@@ -2660,7 +2661,7 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
             ggml_backend_dev_t d = ggml_backend_dev_get(i);
             size_t free = 0, total = 0;
-            ggml_backend_dev_memory(d, &free, &total);
+            tierlm::card_room(d, &free, &total);
             const auto t = ggml_backend_dev_type(d);
             if (t == GGML_BACKEND_DEVICE_TYPE_CPU) { ram_total = total; continue; }
             if (t != GGML_BACKEND_DEVICE_TYPE_GPU && t != GGML_BACKEND_DEVICE_TYPE_IGPU) continue;

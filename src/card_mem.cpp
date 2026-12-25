@@ -178,6 +178,43 @@ ggml_backend_buffer_t card_alloc_ctx(ggml_context* ctx, ggml_backend_buffer_type
     return card_alloc_n(buft, ts.data(), (int)ts.size(), one_card);
 }
 
+bool card_copy_many(const std::vector<std::pair<const ggml_tensor*, ggml_tensor*>>& cp) {
+#if defined(TIERLM_Q4X_ENGINE)
+    Range* first = nullptr;
+    for (const auto& [src, dst] : cp)
+        for (const ggml_tensor* t : {src, (const ggml_tensor*)dst}) {
+            ggml_backend_buffer_t b = t->view_src ? t->view_src->buffer : t->buffer;
+            if (!b || (b->iface.free_buffer != p_free && b->iface.free_buffer != r_free)) return false;
+            if (!first) first = &of(b);
+            else if (of(b).b != first->b) return false;
+        }
+    if (!first) return cp.empty();
+    for (const auto& [src, dst] : cp) must(first->b->copy(first->q, dst->data, src->data, ggml_nbytes(src)));
+    must(first->b->sync(first->q));
+    return true;
+#else
+    (void)cp;
+    return false;
+#endif
+}
+
+void card_room(ggml_backend_dev_t dev, size_t* free, size_t* total) {
+    *free = *total = 0;
+    if (!dev) return;
+#if defined(TIERLM_Q4X_ENGINE) && defined(_WIN32)                          // (Linux: cards that share the PC's RAM are counted by ggml's code)
+    static const bool off = std::getenv("TIERLM_OWN_ROOM") && !std::strcmp(std::getenv("TIERLM_OWN_ROOM"), "0");
+    const int n = off || ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU ? -1 : card_of(ggml_backend_dev_buffer_type(dev));
+    tlm::Backend* b = nullptr;
+    tlm::StreamH q;
+    if (n >= 0 && open_card(n, &b, &q) && want_own(b->info().vendor)) {
+        static std::mutex mu;                                            // (the server asks too, while a reply is written)
+        std::lock_guard<std::mutex> l(mu);
+        if (b->refresh().ok()) { *free = b->info().vram_free; *total = b->info().vram_total; return; }
+    }
+#endif
+    ggml_backend_dev_memory(dev, free, total);
+}
+
 bool one_gpu() {
     int n = 0;
     for (size_t i = 0; i < ggml_backend_dev_count(); ++i) n += ggml_backend_dev_type(ggml_backend_dev_get(i)) == GGML_BACKEND_DEVICE_TYPE_GPU;

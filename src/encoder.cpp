@@ -110,7 +110,7 @@ std::unique_ptr<Encoder> Encoder::load(const std::string& path, const std::strin
     ggml_backend_dev_t pref = nullptr;
     if (device.rfind("auto:", 0) == 0) { pref = ggml_backend_dev_by_name(device.substr(5).c_str()); mode = "auto"; }
     const size_t need = e->weight_bytes_ + e->weight_bytes_ / 2 + ((size_t)768 << 20);   // weights + working memory
-    auto room = [&](ggml_backend_dev_t d) { size_t free = 0, total = 0; ggml_backend_dev_memory(d, &free, &total); return free; };
+    auto room = [&](ggml_backend_dev_t d) { size_t free = 0, total = 0; card_room(d, &free, &total); return free; };
     if (mode == "auto" || mode == "gpu") {
         if (pref) dev = room(pref) >= need ? pref : nullptr;
         else {

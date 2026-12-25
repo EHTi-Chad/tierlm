@@ -14,6 +14,7 @@
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
 #include "backends.h"
+#include "card_mem.h"
 #include "gguf_read.h"
 #include <algorithm>
 #include <atomic>
@@ -50,7 +51,7 @@ void Model::setup_stream() {
     if (!cuda_like(ggml_backend_dev_name(dev))) return;
     size_t dev_total = 0;
     {   size_t fr = 0;
-        ggml_backend_dev_memory(dev, &fr, &dev_total);
+        card_room(dev, &fr, &dev_total);
     }
     ggml_backend_buffer_type_t host = ggml_backend_dev_host_buffer_type(dev);
     if (!host) return;

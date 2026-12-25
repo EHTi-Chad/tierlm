@@ -1,6 +1,7 @@
 // (0.9.13) VRAM lent to experts: see Model::lend_ in model.h.
 #include "model.h"
 #include "backends.h"
+#include "card_mem.h"
 #include "ggml-backend.h"
 #include <algorithm>
 #include <cstdio>
@@ -80,7 +81,7 @@ void Model::lend_fill(int max_experts) {
     if (!lend_buf_ || lend_full_ || gpus_.empty() || max_experts <= 0) return;
     ggml_backend_t gpu = gpus_[0];
     size_t fr = 0, tot = 0;
-    ggml_backend_dev_memory(ggml_backend_get_device(gpu), &fr, &tot);
+    card_room(ggml_backend_get_device(gpu), &fr, &tot);
     long long room = (long long)fr - ((long long)limit_hide_mb_ << 20) - (long long)lend_margin_;
     if (room <= 0) {
         lend_full_ = true;
@@ -181,7 +182,7 @@ void Model::lend_before_step(int n_tok) {
         static const bool log = std::getenv("TIERLM_LEND_LOG") != nullptr;
         auto free_mb = [&]() -> long long {
             size_t fr = 0, tot = 0;
-            if (!gpus_.empty()) ggml_backend_dev_memory(ggml_backend_get_device(gpus_[0]), &fr, &tot);
+            if (!gpus_.empty()) card_room(ggml_backend_get_device(gpus_[0]), &fr, &tot);
             return (long long)(fr >> 20) - limit_hide_mb_;
         };
         const long long f0 = log ? free_mb() : 0;

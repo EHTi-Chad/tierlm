@@ -1,0 +1,33 @@
+new, turn 1: loaded in 60 s
+   python    600 tok  171.1 tok/s, 21.38 ms a check, 3.66 words a check
+   essay     600 tok  114.3 tok/s, 13.13 ms a check, 1.50 words a check
+   human     600 tok  174.5 tok/s, 19.76 ms a check, 3.45 words a check
+      11:04:35  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: AVX2 FMA F16C AVX512 AVX512_VNNI | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: 12.9)
+      11:05:33  experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 84 and 168 blocks fit the card)
+      11:05:33  engine: long prompts are read 2048 tokens at once (1381 MB on the card)
+      11:05:33  engine: long prompts: read by the new engine, 2048 tokens at once, 1.38 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+      11:05:33  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      11:05:33  engine: loaded without ggml's scheduler or working memory (the engine took 1738 MB of the card)
+      11:05:36  hot experts: 3357 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 74% of the expert work so far
+old, turn 1: loaded in 60 s
+   python    600 tok  157.1 tok/s, 21.10 ms a check, 3.31 words a check
+   essay     600 tok  112.2 tok/s, 13.07 ms a check, 1.47 words a check
+   human     600 tok  175.6 tok/s, 19.53 ms a check, 3.43 words a check
+      11:05:50  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: AVX2 FMA F16C AVX512 AVX512_VNNI | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: 12.9)
+      11:06:47  experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 84 and 168 blocks fit the card)
+      11:06:48  engine: long prompts are read 2048 tokens at once (1381 MB on the card)
+      11:06:48  engine: long prompts: read by the new engine, 2048 tokens at once, 1.38 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+      11:06:48  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      11:06:48  engine: loaded without ggml's scheduler or working memory (the engine took 2010 MB of the card)
+      11:06:50  hot experts: 3231 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 73% of the expert work so far
+
+averages, every run in brackets
+  essay   new         114.3  (114.3)
+  essay   old         112.2  (112.2)
+  human   new         174.5  (174.5)
+  human   old         175.6  (175.6)
+  python  new         171.1  (171.1)
+  python  old         157.1  (157.1)
+  python  DIFFERS from the first run, from character: new-1: same, old-1: 195
+  essay   DIFFERS from the first run, from character: new-1: same, old-1: 171
+  human   DIFFERS from the first run, from character: new-1: same, old-1: 125

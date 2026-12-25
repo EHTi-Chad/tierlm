@@ -10,7 +10,7 @@
         std::unique_ptr<MappedFile> map;          // the file, for the selector's tables
         std::vector<int> ring_pos;                // per ring row: its position, or -1
         std::vector<int> tap_slot;                // per model layer: which tap its attention input is (-1: none)
-        ggml_context* ring_ctx = nullptr;
+        std::unique_ptr<TensorTab> ring_tab;
         ggml_backend_buffer* ring_buf = nullptr;
         ggml_backend_sched *sched = nullptr, *sched_ctx = nullptr;
         std::vector<uint8_t> mem_blk, mem_ctx;
@@ -21,7 +21,9 @@
         // (0.9.11) a smaller update for a check's few kept tokens: 64 rows for 3 cost 0.65 ms on an RTX 5090
         // (0.9.11) the drafter's large matrices in Q8_0, made from its BF16 ones on first use: BF16 products of a few
         // rows were slow on CUDA (its 10240 x 2048 projection: 0.25 ms for 8 rows). TIERLM_DFLASH_Q8=0: BF16 as read.
-        ggml_context* q8_ctx = nullptr;
+        // Since Dec 25 the loader turns them into Q8_0 as it reads the file, and nothing is made here: the BF16 ones used to stay on the
+        // card beside these (about 0.5 GB). TIERLM_OWN_DRAFT_Q8=0: as before.
+        std::unique_ptr<TensorTab> q8_tab;
         ggml_backend_buffer* q8_buf = nullptr;
         ggml_backend_sched* sched_ctx8 = nullptr;
         ggml_context* ctx_ctx8 = nullptr;

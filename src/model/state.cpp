@@ -16,6 +16,7 @@
 #include "backends.h"
 #include "gguf_read.h"
 #include <algorithm>
+#include "card_mem.h"
 #include <atomic>
 #include <set>
 #include <functional>
@@ -546,16 +547,12 @@ bool Model::draft_mark() {
         // passes write)
         std::map<ggml_backend_buffer_type_t, std::vector<std::pair<ggml_tensor*, ggml_tensor*>>> by;
         std::map<ggml_backend_buffer_type_t, std::vector<int>> pass_of;
-        std::map<ggml_backend_buffer_type_t, ggml_context*> ctxs;
-        const size_t n_t = 2 * (layers_.size() + loop_slots_.size()) * (size_t)std::max<size_t>(1, n_seq_max());
+        draft_tab_ = std::make_unique<TensorTab>();
+        draft_tab_->room(2 * (layers_.size() + loop_slots_.size()) * (size_t)std::max<size_t>(1, n_seq_max()));
         auto keep = [&](ggml_tensor* t, int pass) {
             if (!t || !t->buffer) return;
             ggml_backend_buffer_type_t bt = ggml_backend_buffer_get_type(t->buffer);
-            if (!ctxs.count(bt)) {
-                ggml_init_params ip{ ggml_tensor_overhead() * n_t + 1024, nullptr, true };
-                ctxs[bt] = ggml_init(ip);
-            }
-            by[bt].push_back({t, ggml_dup_tensor(ctxs[bt], t)});
+            by[bt].push_back({t, draft_tab_->add("keep." + std::to_string(draft_tab_->size()), t->type, 4, t->ne)});
             pass_of[bt].push_back(pass);
         };
         for (const Layer& L : layers_) {
@@ -567,11 +564,17 @@ bool Model::draft_mark() {
             for (ggml_tensor* t : loop_slots_[i].ink_states) keep(t, pass);
             keep(loop_slots_[i].ssm_state_t, pass); keep(loop_slots_[i].conv_state, pass);
         }
-        for (auto& [bt, ctx] : ctxs) {
-            ggml_backend_buffer_t b = ggml_backend_alloc_ctx_tensors_from_buft(ctx, bt);
-            if (!b) { for (auto& [b2, c2] : ctxs) ggml_free(c2); for (auto bb : draft_buf_) ggml_backend_buffer_free(bb); draft_buf_.clear(); return false; }
-            draft_buf_.push_back(b); draft_ctx_.push_back(ctx);
-            for (auto& pr : by[bt]) draft_keep_.push_back(pr);
+        for (auto& [bt, prs] : by) {
+            std::vector<ggml_tensor*> to;
+            for (auto& pr : prs) to.push_back(pr.second);
+            ggml_backend_buffer_t b = card_alloc_n(bt, to.data(), (int)to.size(), gpus_.size() == 1);
+            if (!b) {
+                for (auto bb : draft_buf_) ggml_backend_buffer_free(bb);
+                draft_buf_.clear(); draft_keep_.clear(); draft_pass_.clear(); draft_tab_.reset();
+                return false;
+            }
+            draft_buf_.push_back(b);
+            for (auto& pr : prs) draft_keep_.push_back(pr);
             for (int p : pass_of[bt]) draft_pass_.push_back(p);
         }
     }
@@ -619,7 +622,7 @@ bool Model::integrated_gpu() const {
 
 void Model::device_memory(size_t& free, size_t& total) const {
     free = total = 0;
-    if (dev_) ggml_backend_dev_memory((ggml_backend_dev_t)dev_, &free, &total);
+    if (dev_) card_room((ggml_backend_dev_t)dev_, &free, &total);
 }
 
 } // namespace tierlm

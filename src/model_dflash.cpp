@@ -32,15 +32,15 @@ void Model::dflash_runtime(bool graphs) {
     if (D.sched) return;
     const DflashConfig& cf = D.cf;
     const int64_t KD = (int64_t)cf.n_kv * cf.head_dim, B = cf.block, H = cf.hidden;
-    // the large matrices in Q8_0 (see Dflash::q8_ctx)
+    // the large matrices in Q8_0 (see Dflash::q8_tab; read as Q8_0 by the loader since Dec 25: nothing to do then)
     static const bool q8 = !(std::getenv("TIERLM_DFLASH_Q8") && !std::strcmp(std::getenv("TIERLM_DFLASH_Q8"), "0"));
     if (q8 && D.w.fc && D.w.fc->type == GGML_TYPE_BF16 && D.w.fc->buffer) {
         std::vector<ggml_tensor**> mats = {&D.w.fc, &D.w.sel_proj};
         for (DflashLayer& L : D.w.layers)
             for (ggml_tensor** t : {&L.wq, &L.wk, &L.wv, &L.wo, &L.gate, &L.up, &L.down, &L.aconv_proj, &L.mconv_proj}) mats.push_back(t);
         mats.erase(std::remove_if(mats.begin(), mats.end(), [](ggml_tensor** t) { return (*t)->type != GGML_TYPE_BF16 || (*t)->ne[0] % 32 != 0; }), mats.end());
-        ggml_init_params qp{ ggml_tensor_overhead() * (mats.size() + 1), nullptr, true };
-        D.q8_ctx = ggml_init(qp);
+        D.q8_tab = std::make_unique<TensorTab>();
+        D.q8_tab->room(mats.size());
         // TIERLM_DFLASH_NVFP4=1 (to measure): the layers' large matrices (q, k, v, o, gate, up, down) in NVFP4 instead,
         // about half Q8_0's bytes a guess; the rest stay Q8_0
         static const bool nv = std::getenv("TIERLM_DFLASH_NVFP4") && std::getenv("TIERLM_DFLASH_NVFP4")[0] == '1';
@@ -54,11 +54,9 @@ void Model::dflash_runtime(bool graphs) {
         std::vector<ggml_tensor*> qs;
         for (size_t mi = 0; mi < mats.size(); ++mi) {
             ggml_tensor** t = mats[mi];
-            ggml_tensor* q = ggml_new_tensor_2d(D.q8_ctx, tys[mi], (*t)->ne[0], (*t)->ne[1]);
-            ggml_set_name(q, ggml_get_name(*t));
-            qs.push_back(q);
+            qs.push_back(D.q8_tab->add(ggml_get_name(*t), tys[mi], (*t)->ne[0], (*t)->ne[1]));
         }
-        D.q8_buf = card_alloc_ctx(D.q8_ctx, ggml_backend_buffer_get_type(D.w.fc->buffer), gpus_.size() == 1);
+        D.q8_buf = card_alloc_n(ggml_backend_buffer_get_type(D.w.fc->buffer), qs.data(), (int)qs.size(), gpus_.size() == 1);
         if (!D.q8_buf) throw std::runtime_error("DFlash: no memory for the drafter's Q8_0 weights");
         std::vector<ggml_bf16_t> raw;
         std::vector<float> f;
@@ -76,13 +74,13 @@ void Model::dflash_runtime(bool graphs) {
     }
     if (!graphs) return;                         // (the new engine has a ring of its own and needs no graph)
     // the ring: per layer, keys and values of the last `window` positions (F16), on the card with the weights
-    ggml_init_params rp{ ggml_tensor_overhead() * (2 * cf.n_layer + 4), nullptr, true };
-    D.ring_ctx = ggml_init(rp);
+    D.ring_tab = std::make_unique<TensorTab>();
+    D.ring_tab->room(2 * D.w.layers.size());
     for (DflashLayer& L : D.w.layers) {
-        L.k_ring = ggml_new_tensor_2d(D.ring_ctx, GGML_TYPE_F16, KD, cf.window);
-        L.v_ring = ggml_new_tensor_2d(D.ring_ctx, GGML_TYPE_F16, KD, cf.window);
+        L.k_ring = D.ring_tab->add("ring." + std::to_string(D.ring_tab->size()), GGML_TYPE_F16, KD, cf.window);
+        L.v_ring = D.ring_tab->add("ring." + std::to_string(D.ring_tab->size()), GGML_TYPE_F16, KD, cf.window);
     }
-    D.ring_buf = card_alloc_ctx(D.ring_ctx, ggml_backend_get_default_buffer_type(main_), gpus_.size() == 1);
+    D.ring_buf = card_alloc_n(ggml_backend_get_default_buffer_type(main_), D.ring_tab->data(), (int)D.ring_tab->size(), gpus_.size() == 1);
     if (!D.ring_buf) throw std::runtime_error("DFlash: no memory for the drafter's context");
     ggml_backend_buffer_clear(D.ring_buf, 0);
     std::fill(D.ring_pos.begin(), D.ring_pos.end(), -1);

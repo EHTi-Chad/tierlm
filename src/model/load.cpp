@@ -8,6 +8,7 @@
 #include "card_mem.h"
 #include "gguf_read.h"
 #include "tensor_tab.h"
+#include "bf16_q8.h"
 #include <algorithm>
 #include <atomic>
 #include <set>
@@ -135,15 +136,12 @@ Model::~Model() {
         if (dfl_->sched_ctx) ggml_backend_sched_free(dfl_->sched_ctx);
         if (dfl_->sched_ctx8) ggml_backend_sched_free(dfl_->sched_ctx8);
         if (dfl_->q8_buf) ggml_backend_buffer_free(dfl_->q8_buf);
-        if (dfl_->q8_ctx) ggml_free(dfl_->q8_ctx);
         if (dfl_->ctx_ctx8) ggml_free(dfl_->ctx_ctx8);
         if (dfl_->ctx_blk) ggml_free(dfl_->ctx_blk);
         if (dfl_->ctx_ctx) ggml_free(dfl_->ctx_ctx);
         if (dfl_->ring_buf) ggml_backend_buffer_free(dfl_->ring_buf);
-        if (dfl_->ring_ctx) ggml_free(dfl_->ring_ctx);
     }
     for (auto* b : draft_buf_) ggml_backend_buffer_free(b);
-    for (ggml_context* c : draft_ctx_) ggml_free(c);
     drop_plans();
     if (check_.sched) ggml_backend_sched_free(check_.sched);
     if (mtp1_.sched) ggml_backend_sched_free(mtp1_.sched);
@@ -447,7 +445,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     // of it scratch) never touched shared memory over a 1,500-token reply, with 1 GB of the card still free, and fit
     // 2,865 VRAM experts instead of 2,459 with 936 MB kept (40.0 against 38.7 tok/s). 640 on a 20 GB+ card, as before.
     size_t vram_total = 0;
-    if (!m->gpus_.empty()) { size_t fr = 0; ggml_backend_dev_memory(ggml_backend_get_device(m->gpus_[0]), &fr, &vram_total); }
+    if (!m->gpus_.empty()) { size_t fr = 0; card_room(ggml_backend_get_device(m->gpus_[0]), &fr, &vram_total); }
     if (opt.vram_budget_mb > 0) vram_total = std::min(vram_total, (size_t)opt.vram_budget_mb << 20);   // (a limit: sized as that card)
     const int runtime = [&]{ const char* e = std::getenv("TIERLM_VRAM_SCRATCH_MB");
                              return e ? std::atoi(e) : std::clamp((int)(vram_total >> 20) / 32, 192, 640); }();
@@ -575,7 +573,7 @@ bool Model::room_others(int& others_mb) const {
     ggml_backend_dev_t dev = ggml_backend_get_device(gpus_[0]);
     const long long own = process_vram_bytes(ggml_backend_dev_description(dev));
     size_t fr = 0, tot = 0;
-    ggml_backend_dev_memory(dev, &fr, &tot);
+    card_room(dev, &fr, &tot);
     if (own < 0 || tot == 0) return false;
     others_mb = (int)(((long long)tot - (long long)fr - own) / (1 << 20));
     return true;
@@ -588,7 +586,7 @@ void Model::room_start(int need_mb, bool lower_ok) {
     static const bool off = std::getenv("TIERLM_ROOM_CHECK") && !std::strcmp(std::getenv("TIERLM_ROOM_CHECK"), "0");
     if (off || gpus_.empty() || integrated_gpu()) return;
     size_t fr = 0, tot = 0;
-    ggml_backend_dev_memory(ggml_backend_get_device(gpus_[0]), &fr, &tot);
+    card_room(ggml_backend_get_device(gpus_[0]), &fr, &tot);
     if (tot == 0) return;
     fr = (size_t)std::max<long long>(0, (long long)fr - ((long long)limit_hide_mb_ << 20) - (long long)kv_spoken());   // (a VRAM limit: see limit_hide_mb_; context memory not mapped yet: kv_grow_)
     // free now = what the placement couldn't fill + what's kept free - the compute buffers already taken from it
@@ -607,7 +605,7 @@ void Model::check_room(int n_tok) {
     static const bool off = std::getenv("TIERLM_ROOM_CHECK") && !std::strcmp(std::getenv("TIERLM_ROOM_CHECK"), "0");
     if (off || integrated_gpu()) { room_done_ = true; return; }
     size_t fr = 0, tot = 0;
-    ggml_backend_dev_memory(ggml_backend_get_device(gpus_[0]), &fr, &tot);
+    card_room(ggml_backend_get_device(gpus_[0]), &fr, &tot);
     if (tot == 0) { room_done_ = true; return; }
     const int real_free_mb = std::max(0, (int)(fr >> 20) - limit_hide_mb_ - (int)(kv_spoken() >> 20));   // (a VRAM limit: the card as ending there; the context memory not mapped yet is spoken for, see kv_grow_)
     if (limit_mb_ > 0) tot = std::min(tot, (size_t)limit_mb_ << 20);
@@ -747,7 +745,7 @@ static ggml_backend_dev_t auto_gpu() {
             ggml_backend_dev_t d = ggml_backend_dev_get(i);
             if (ggml_backend_dev_type(d) != want) continue;
             size_t free = 0, total = 0;
-            ggml_backend_dev_memory(d, &free, &total);
+            card_room(d, &free, &total);
             const bool better = !dev || total > best + slack ||
                                 (total + slack >= best && is_cuda(d) && !is_cuda(dev));
             if (better) { dev = d; best = total; }
@@ -1019,17 +1017,29 @@ void Model::LoadState::sec_headers() {
     bf16_to_q8 = [](const ggml_tensor* t, const char* src, char* dst) {
         const int64_t n0 = t->ne[0], n1 = t->ne[1];
         const int nt = (int)std::max<int64_t>(1, std::min<int64_t>(8, n1 / 64));
+        static const int own_q8 = [] { const char* e = std::getenv("TIERLM_OWN_Q8"); return e ? std::atoi(e) : 1; }();
+        std::atomic<bool> differ{false};
         std::vector<std::thread> th;
-        for (int w = 0; w < nt; ++w) th.emplace_back([=] {
-            std::vector<float> f((size_t)n0 * 64);
+        for (int w = 0; w < nt; ++w) th.emplace_back([=, &differ] {
             const int64_t r0 = n1 * w / nt, r1 = n1 * (w + 1) / nt;
+            const size_t row = (size_t)n0 / 32 * 34;
+            if (own_q8 != 0) bf16_rows_to_q8((const uint16_t*)src + (size_t)r0 * n0, (r1 - r0) * n0, (uint8_t*)dst + (size_t)r0 * row);
+            if (own_q8 == 1) return;
+            std::vector<float> f((size_t)n0 * 64);
+            std::vector<uint8_t> theirs(own_q8 == 2 ? 64 * row : 0);
             for (int64_t r = r0; r < r1; r += 64) {
                 const int64_t nr = std::min<int64_t>(64, r1 - r);
                 ggml_bf16_to_fp32_row((const ggml_bf16_t*)(src + (size_t)r * n0 * 2), f.data(), nr * n0);
-                ggml_quantize_chunk(GGML_TYPE_Q8_0, f.data(), dst + (size_t)r * ggml_row_size(GGML_TYPE_Q8_0, n0), 0, nr, n0, nullptr);
+                ggml_quantize_chunk(GGML_TYPE_Q8_0, f.data(), own_q8 == 2 ? (char*)theirs.data() : dst + (size_t)r * row, 0, nr, n0, nullptr);
+                if (own_q8 == 2 && std::memcmp(theirs.data(), dst + (size_t)r * row, (size_t)nr * row)) differ = true;
             }
         });
         for (auto& x : th) x.join();
+        if (own_q8 == 2) {
+            static int same = 0, other = 0;
+            (differ ? other : same)++;
+            if (differ || (same + other) % 16 == 0) std::fprintf(stderr, "BF16 to Q8_0: %d matrices as ggml makes them, %d not\n", same, other);
+        }
     };
 }
 
@@ -1764,7 +1774,11 @@ void Model::LoadState::sec_drafters() {
                 refuse(cf.mask_id >= n_vocab, "its mask token isn't in this model's vocabulary");
                 refuse(hp.looped() || hp.mhc_hi > hp.mhc_lo, "this model's layers repeat or mix streams in a way the drafter wasn't made for");
                 const std::vector<SafeTensor> ts = read_safetensors_header(st_path);
-                size_t n_found = 0;
+                size_t n_found = 0, n_q8 = 0, q8_saved = 0;
+                // its large matrices in Q8_0 from here on, turned as they are read (see Dflash::q8_tab)
+                auto env_is = [](const char* k, char c) { const char* e = std::getenv(k); return e && e[0] == c; };
+                const bool read_q8 = !env_is("TIERLM_OWN_DRAFT_Q8", '0') && !env_is("TIERLM_DFLASH_Q8", '0') && !env_is("TIERLM_DFLASH_NVFP4", '1');
+                auto ends = [](const std::string& s, const char* e) { const size_t n = std::strlen(e); return s.size() >= n && !s.compare(s.size() - n, n, e); };
                 for (const SafeTensor& t : ts) {
                     if (t.name == "candidate_selector.predecessor_codebook" || t.name == "candidate_selector.successor_codebook") {
                         refuse(t.dtype != "BF16" || t.shape.size() != 2 || t.shape[0] != n_vocab || t.shape[1] != cf.sel_rank,
@@ -1775,7 +1789,10 @@ void Model::LoadState::sec_drafters() {
                     int64_t ne[4] = {1, 1, 1, 1};
                     refuse(t.shape.empty() || t.shape.size() > 4, "tensor " + t.name + " has " + std::to_string(t.shape.size()) + " dimensions");
                     for (size_t k = 0; k < t.shape.size(); ++k) ne[k] = t.shape[t.shape.size() - 1 - k];
-                    ggml_tensor* x = m->wt_.add("dflash." + t.name, ty, (int)t.shape.size(), ne);
+                    const bool q8 = read_q8 && ty == GGML_TYPE_BF16 && t.shape.size() == 2 && ne[0] % 32 == 0 &&
+                                    (t.name == "fc.weight" || ends(t.name, "_proj.weight") || ends(t.name, "_projection.weight"));
+                    ggml_tensor* x = m->wt_.add("dflash." + t.name, q8 ? GGML_TYPE_Q8_0 : ty, (int)t.shape.size(), ne);
+                    if (q8) { bf16_conv.insert(x); ++n_q8; q8_saved += (size_t)(ne[0] * ne[1]) * 2; }
                     sources.push_back({(int)paths.size(), (size_t)t.offset, x});
                     ++n_found;
                 }
@@ -1784,6 +1801,7 @@ void Model::LoadState::sec_drafters() {
                 m->dfl_ = std::move(dfl);
                 use_dflash = true;
                 std::fprintf(stderr, "speculative decoding: DFlash 2 drafter from %s (instead of the MTP draft block)\n", dir.c_str());
+                if (n_q8) std::fprintf(stderr, "speculative decoding: its %zu large matrices are read as Q8_0 (%.2f GB of BF16 not kept on the card)\n", n_q8, q8_saved / 1e9);
             } catch (const std::exception& e) {
                 std::fprintf(stderr, "speculative decoding: the DFlash drafter in %s isn't used: %s\n", dir.c_str(), e.what());
                 for (ggml_tensor* t : m->wt_)
@@ -2000,7 +2018,7 @@ void Model::LoadState::sec_placement() {
     for (int d = 0; d < G; ++d) {
         bufts[d] = ggml_backend_get_default_buffer_type(m->gpus_[d]);
         size_t free = 0, total = 0;
-        ggml_backend_dev_memory(ggml_backend_get_device(m->gpus_[d]), &free, &total);
+        card_room(ggml_backend_get_device(m->gpus_[d]), &free, &total);
         if (d == 0 && std::getenv("TIERLM_ROOM_LOG")) {           // (what the placement goes by, beside what Windows says)
             long long bud = -1;
             const long long own = process_vram_bytes(ggml_backend_dev_description(ggml_backend_get_device(m->gpus_[0])), &bud);
@@ -2019,7 +2037,7 @@ void Model::LoadState::sec_placement() {
     }
     {
         size_t free_ram = 0, total_ram = 0;
-        if (ggml_backend_dev_t cd = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) ggml_backend_dev_memory(cd, &free_ram, &total_ram);
+        if (ggml_backend_dev_t cd = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) card_room(cd, &free_ram, &total_ram);
         // (tests: placed as a PC with this much RAM and this much of it free, in MB: "31700,24000")
         if (const char* e = std::getenv("TIERLM_TEST_PC_RAM_MB")) {
             total_ram = (size_t)std::atoll(e) << 20;
@@ -2747,9 +2765,9 @@ void Model::LoadState::sec_read() {
         read_s += since(t_read);
         const auto t_set = lclock::now();
         if (conv) {
-            std::vector<char> q(n);
-            bf16_to_q8(s.t, chunk.data(), q.data());
-            std::memcpy(chunk.data(), q.data(), n);
+            if (hb.size() < n) hb.resize(n);
+            bf16_to_q8(s.t, chunk.data(), hb.data());
+            chunk.swap(hb);
         }
         ggml_backend_tensor_set(s.t, chunk.data(), 0, n);
         if (auto bc = bias_copy.find(s.t); bc != bias_copy.end()) ggml_backend_tensor_set(bc->second, chunk.data(), 0, n);
@@ -3558,7 +3576,7 @@ void Model::sched_make() {
 // The new engine at load, not at the first reply: only once it is made is it known whether it takes the draft block and the drafter too.
 bool Model::engine_at_load() {
     std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());
-    auto free_mb = [&] { size_t fr = 0, tot = 0; ggml_backend_dev_memory(ggml_backend_get_device(gpus_[0]), &fr, &tot); return (long long)(fr >> 20); };
+    auto free_mb = [&] { size_t fr = 0, tot = 0; card_room(ggml_backend_get_device(gpus_[0]), &fr, &tot); return (long long)(fr >> 20); };
     const long long before = free_mb();
     bool made = false;
     sched_wait_ = true;

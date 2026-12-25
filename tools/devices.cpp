@@ -1,6 +1,7 @@
 // tierlm-devices: lists the compute devices this build can use, and explains why a GPU backend is missing.
 #include "ggml-backend.h"
 #include "backends.h"
+#include "card_mem.h"
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -80,7 +81,7 @@ int main() {
     for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
         ggml_backend_dev_t d = ggml_backend_dev_get(i);
         size_t free = 0, total = 0;
-        ggml_backend_dev_memory(d, &free, &total);
+        tierlm::card_room(d, &free, &total);
         const char* type = "?";
         switch (ggml_backend_dev_type(d)) {
             case GGML_BACKEND_DEVICE_TYPE_CPU:  type = "CPU"; break;

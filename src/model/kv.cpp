@@ -46,12 +46,12 @@ void Model::make_kv(int ctx, int n_seq) {
     const Hparams& hp = hp_;
     // (guessing ahead's copies of the running memories: made again for the new ones, see draft_mark)
     for (auto* b : draft_buf_) ggml_backend_buffer_free(b);
-    for (ggml_context* dc : draft_ctx_) ggml_free(dc);
-    draft_buf_.clear(); draft_ctx_.clear(); draft_keep_.clear(); draft_pass_.clear();
+    draft_buf_.clear(); draft_tab_.reset(); draft_keep_.clear(); draft_pass_.clear();
     const int nl_all = hp.n_layer + (mtp_ ? 1 : 0), G = (int)gpus_.size(), hd = hp.head_dim;
     const ggml_type kv_type = (ggml_type)kv_t_;
-    ggml_init_params kp{ (size_t)(hp.dsv4 ? 8 : 3) * (nl_all + loop_slots_.size()) * n_seq * ggml_tensor_overhead() + 1024, nullptr, /*no_alloc=*/true };
-    kvctx_ = ggml_init(kp);
+    kv_tab_ = std::make_unique<TensorTab>();
+    kv_tab_->room((size_t)(hp.dsv4 ? 8 : 5) * (nl_all + loop_slots_.size()) * n_seq);
+    auto mk = [&](ggml_type t, int64_t a, int64_t b, int64_t c = 1) { return kv_tab_->add("kv." + std::to_string(kv_tab_->size()), t, a, b, c); };
     std::vector<std::vector<ggml_tensor*>> kv_t(G + 1);              // per GPU, then RAM
     for (int i = 0; i < nl_all; ++i) {
         auto& L = i < hp.n_layer ? layers_[i] : *mtp_;
@@ -59,23 +59,23 @@ void Model::make_kv(int ctx, int n_seq) {
         if (L.ple_key) {                                              // Flash-Next: the PLE convolution's last inputs
             L.ple_states.clear();
             for (int s = 0; s < n_seq; ++s) {
-                L.ple_states.push_back(ggml_new_tensor_2d(kvctx_, GGML_TYPE_F32, (int64_t)hp.hc * hp.n_embd, hp.ple_state_len()));
+                L.ple_states.push_back(mk(GGML_TYPE_F32, (int64_t)hp.hc * hp.n_embd, hp.ple_state_len()));
                 dst.push_back(L.ple_states.back());
             }
         }
         if (hp.ink) {                                                 // Inkling 2: the convolutions' last inputs
             L.ink_states.clear();
             for (int s = 0; s < n_seq; ++s) {
-                L.ink_states.push_back(ggml_new_tensor_2d(kvctx_, GGML_TYPE_F32, hp.ink_conv - 1, hp.ink_conv_ch(i)));
+                L.ink_states.push_back(mk(GGML_TYPE_F32, hp.ink_conv - 1, hp.ink_conv_ch(i)));
                 dst.push_back(L.ink_states.back());
             }
         }
         if (L.recurrent) {                                            // DeltaNet: fixed-size state, always f32
             L.conv_states.clear(); L.ssm_states.clear();
             for (int s = 0; s < n_seq; ++s) {                         // one running memory per conversation
-                L.conv_states.push_back(ggml_new_tensor_2d(kvctx_, GGML_TYPE_F32, hp.ssm_conv - 1, hp.ssm_conv_dim()));
-                L.ssm_states.push_back(hp.mamba ? ggml_new_tensor_3d(kvctx_, GGML_TYPE_F32, hp.m_state, hp.m_inner / hp.m_heads, hp.m_heads)
-                                                : ggml_new_tensor_3d(kvctx_, GGML_TYPE_F32, hp.ssm_state, hp.ssm_state, hp.ssm_v_heads));
+                L.conv_states.push_back(mk(GGML_TYPE_F32, hp.ssm_conv - 1, hp.ssm_conv_dim()));
+                L.ssm_states.push_back(hp.mamba ? mk(GGML_TYPE_F32, hp.m_state, hp.m_inner / hp.m_heads, hp.m_heads)
+                                                : mk(GGML_TYPE_F32, hp.ssm_state, hp.ssm_state, hp.ssm_v_heads));
                 dst.push_back(L.conv_states.back());
                 dst.push_back(L.ssm_states.back());
             }
@@ -87,18 +87,18 @@ void Model::make_kv(int ctx, int n_seq) {
         if (hp.dsv4) {                                               // DeepSeek V4: rings and compressed entries
             const int ratio = hp.d4_ratio_at(i), ID = hp.d4_id;
             const ggml_type et = kv_type == GGML_TYPE_F32 ? GGML_TYPE_F32 : GGML_TYPE_F16;   // (entries: f16 unless exact)
-            L.d4_win = ggml_new_tensor_2d(kvctx_, GGML_TYPE_F32, hd, d4_ring(hp.d4_win));
+            L.d4_win = mk(GGML_TYPE_F32, hd, d4_ring(hp.d4_win));
             dst.push_back(L.d4_win);
             if (ratio) {
                 const int64_t ne = ctx / ratio + 1, wid = (ratio == 4 ? 2 : 1) * (int64_t)hd, rr = d4_ring(ratio == 4 ? 8 : ratio);
-                L.d4_ce = ggml_new_tensor_2d(kvctx_, et, hd, ne);
-                L.d4_c_rkv = ggml_new_tensor_2d(kvctx_, GGML_TYPE_F32, wid, rr);
-                L.d4_c_rgate = ggml_new_tensor_2d(kvctx_, GGML_TYPE_F32, wid, rr);
+                L.d4_ce = mk(et, hd, ne);
+                L.d4_c_rkv = mk(GGML_TYPE_F32, wid, rr);
+                L.d4_c_rgate = mk(GGML_TYPE_F32, wid, rr);
                 for (ggml_tensor* t : {L.d4_ce, L.d4_c_rkv, L.d4_c_rgate}) dst.push_back(t);
                 if (ratio == 4) {
-                    L.d4_ie = ggml_new_tensor_2d(kvctx_, et, ID, ne);
-                    L.d4_i_rkv = ggml_new_tensor_2d(kvctx_, GGML_TYPE_F32, 2 * ID, rr);
-                    L.d4_i_rgate = ggml_new_tensor_2d(kvctx_, GGML_TYPE_F32, 2 * ID, rr);
+                    L.d4_ie = mk(et, ID, ne);
+                    L.d4_i_rkv = mk(GGML_TYPE_F32, 2 * ID, rr);
+                    L.d4_i_rgate = mk(GGML_TYPE_F32, 2 * ID, rr);
                     for (ggml_tensor* t : {L.d4_ie, L.d4_i_rkv, L.d4_i_rgate}) dst.push_back(t);
                 }
             }
@@ -108,13 +108,13 @@ void Model::make_kv(int ctx, int n_seq) {
         const int lhd = i < hp.n_layer ? hp.hd_at(i) : hp.nemochonk ? hd + hp.nc_id : hd, lkv = i < hp.n_layer ? hp.kvh_at(i) : hp.n_head_kv;
         const int64_t rows = ringed(L) ? (int64_t)swa_R_ * n_seq : ctx;   // (sliding-window layers: their rings)
         auto& kvd = i < (int)kv_ram_.size() && kv_ram_[i] ? kv_t[G] : dst;   // (TIERLM_KV_RAM: keys and values in RAM)
-        L.k_cache = ggml_new_tensor_3d(kvctx_, kv_type, lhd, lkv, rows);
+        L.k_cache = mk(kv_type, lhd, lkv, rows);
         kvd.push_back(L.k_cache);
         if (hp.mla) { L.v_cache = nullptr; continue; }               // MLA: the values are part of the one cache
-        L.v_cache = ggml_new_tensor_3d(kvctx_, kv_type, lhd, lkv, rows);
+        L.v_cache = mk(kv_type, lhd, lkv, rows);
         kvd.push_back(L.v_cache);
         if (L.idx_k) {                                               // QSA: the indexer's raw keys, for the GPU's masks
-            L.qsa_kc = ggml_new_tensor_2d(kvctx_, GGML_TYPE_F16, hp.qsa_dim, ctx);
+            L.qsa_kc = mk(GGML_TYPE_F16, hp.qsa_dim, ctx);
             dst.push_back(L.qsa_kc);
         }
     }
@@ -124,8 +124,8 @@ void Model::make_kv(int ctx, int n_seq) {
         if (S.recurrent) {                                             // (SenseNova-Loop: DeltaNet's running memory)
             S.conv_states.clear(); S.ssm_states.clear();
             for (int s = 0; s < n_seq; ++s) {
-                S.conv_states.push_back(ggml_new_tensor_2d(kvctx_, GGML_TYPE_F32, hp.ssm_conv - 1, hp.ssm_conv_dim()));
-                S.ssm_states.push_back(ggml_new_tensor_3d(kvctx_, GGML_TYPE_F32, hp.ssm_state, hp.ssm_state, hp.ssm_v_heads));
+                S.conv_states.push_back(mk(GGML_TYPE_F32, hp.ssm_conv - 1, hp.ssm_conv_dim()));
+                S.ssm_states.push_back(mk(GGML_TYPE_F32, hp.ssm_state, hp.ssm_state, hp.ssm_v_heads));
                 dst.push_back(S.conv_states.back());
                 dst.push_back(S.ssm_states.back());
             }
@@ -135,12 +135,12 @@ void Model::make_kv(int ctx, int n_seq) {
         }
         S.ink_states.clear();
         for (int s = 0; hp.ink && s < n_seq; ++s) {
-            S.ink_states.push_back(ggml_new_tensor_2d(kvctx_, GGML_TYPE_F32, hp.ink_conv - 1, hp.ink_conv_ch(i)));
+            S.ink_states.push_back(mk(GGML_TYPE_F32, hp.ink_conv - 1, hp.ink_conv_ch(i)));
             dst.push_back(S.ink_states.back());
         }
         const int64_t rows = ringed(S) ? (int64_t)swa_R_ * n_seq : ctx;
-        S.k_cache = ggml_new_tensor_3d(kvctx_, kv_type, hp.hd_at(i), hp.kvh_at(i), rows);
-        S.v_cache = ggml_new_tensor_3d(kvctx_, kv_type, hp.hd_at(i), hp.kvh_at(i), rows);
+        S.k_cache = mk(kv_type, hp.hd_at(i), hp.kvh_at(i), rows);
+        S.v_cache = mk(kv_type, hp.hd_at(i), hp.kvh_at(i), rows);
         auto& kvd = i < (int)kv_ram_.size() && kv_ram_[i] ? kv_t[G] : dst;
         kvd.push_back(S.k_cache);
         kvd.push_back(S.v_cache);
@@ -206,7 +206,7 @@ void Model::kv_ensure(int rows) {
     if (need) {
         auto room = [&]() -> long long {
             size_t fr = 0, tot = 0;
-            ggml_backend_dev_memory(ggml_backend_get_device(gpus_[0]), &fr, &tot);
+            card_room(ggml_backend_get_device(gpus_[0]), &fr, &tot);
             return (long long)fr - ((long long)limit_hide_mb_ << 20) - (long long)lend_margin_;
         };
         if ((long long)need > room() && lent_experts() > 0) lend_drop();
@@ -227,7 +227,7 @@ void Model::kv_ensure(int rows) {
     // moving this model's memory off the card)
     if (kv_solo_ > 0 && need && want_rows > kv_solo_ && !kv_tight_told_) {
         size_t fr = 0, tot = 0;
-        ggml_backend_dev_memory(ggml_backend_get_device(gpus_[0]), &fr, &tot);
+        card_room(ggml_backend_get_device(gpus_[0]), &fr, &tot);
         if (tot && fr < ((size_t)384 << 20)) {
             kv_tight_told_ = true;
             std::fprintf(stderr, "context memory: this conversation reached %lld tokens and the card is nearly full (%zu MB free): longer than "
@@ -287,8 +287,7 @@ void Model::free_kv() {
     engine_settle();                                              // (the new engine's queued commit first)
     for (auto* b : kvbufs_) if (b) ggml_backend_buffer_free(b);
     kvbufs_.clear();
-    if (kvctx_) ggml_free(kvctx_);
-    kvctx_ = nullptr;
+    kv_tab_.reset();
 }
 
 // Live context length (see the header): what's in the cache goes to RAM, the cache is made again at the new size

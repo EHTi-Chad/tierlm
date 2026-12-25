@@ -8,7 +8,7 @@
     ggml_context* pack_views_ = nullptr;
     TensorTab lend_t_;                           // (0.9.13) the views over lend_buf_ (LendPart::view)
     TensorTab join_t_;                           // headers over neighbouring tensors joined at load (Layer::gate_up_sj)         // views of tensors packed at load (Inkling 2), as the file's tensors
-    ggml_context* kvctx_ = nullptr;              // KV cache tensor descriptors
+    std::unique_ptr<TensorTab> kv_tab_;          // the context memory's entries (made with it: see make_kv)
     std::vector<ggml_backend_buffer*> wbufs_;    // weight memory: one buffer in VRAM, one in system RAM
     std::vector<SsdPrefetch> ssd_pf_;            // per layer (sized at load, so Layer::ssd pointers stay valid)
     std::vector<std::unique_ptr<MappedFile>> maps_;   // the SSD tier's files (outlive wbufs_, freed in ~Model)

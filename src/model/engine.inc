@@ -16,7 +16,7 @@
     std::vector<std::pair<ggml_tensor*, ggml_tensor*>> draft_keep_; // (a running memory, its copy)
     std::vector<int> draft_pass_;                                  // (the loop pass each belongs to: 0 outside a loop)
     int draft_passes_ = 1;                                         // draft_mark: the passes the guesses run
-    std::vector<ggml_context*> draft_ctx_;
+    std::unique_ptr<TensorTab> draft_tab_;                         // (the copies' entries)
     std::vector<struct ggml_backend_buffer*> draft_buf_;
     float cold_skip_ = 0.0f;                                       // TIERLM_COLD_SKIP (see the split expert layers)
     std::vector<Snapshot> ckpts_;                                  // (see checkpoint) in order of position

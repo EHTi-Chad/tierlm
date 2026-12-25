@@ -15,6 +15,7 @@
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
 #include "backends.h"
+#include "card_mem.h"
 #include "gguf_read.h"
 #include <algorithm>
 #include <atomic>
@@ -106,6 +107,10 @@ void Model::copy_many(const std::vector<std::pair<const ggml_tensor*, ggml_tenso
             if (ggml_backend_get_device(g) == d) return cuda_like(ggml_backend_name(g)) ? g : nullptr;
         return nullptr;
     };
+    if (!each && gpus_.size() == 1) {                              // (what ggml's graph still has queued on the card comes first)
+        ggml_backend_synchronize(gpus_[0]);
+        if (card_copy_many(cp)) return;
+    }
     std::vector<ggml_backend_t> used;
     for (const auto& [src, dst] : cp) {
         ggml_backend_t b = each ? nullptr : cuda_of(src);

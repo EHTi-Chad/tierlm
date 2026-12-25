@@ -4,6 +4,8 @@
 #pragma once
 #include "ggml-backend.h"
 #include <cstddef>
+#include <utility>
+#include <vector>
 
 namespace tierlm {
 
@@ -25,6 +27,11 @@ ggml_backend_buffer_t card_alloc_ctx(ggml_context* ctx, ggml_backend_buffer_type
 // Pinned (page-locked) RAM, which a card copies from at the link's speed: host is the card's pinned type. card_alloc_n takes that type too (weights and
 // context memory in RAM). Ours on NVIDIA; where Windows gives none, ordinary RAM, as before. TIERLM_OWN_PIN=0: ggml's for this alone.
 ggml_backend_buffer_t pin_alloc(ggml_backend_buffer_type_t host, size_t bytes);
+// Copies between tensors in our own memory of one card, queued together and waited for once. false: some aren't, nothing copied.
+bool card_copy_many(const std::vector<std::pair<const ggml_tensor*, ggml_tensor*>>& cp);
+// A card's free and total memory, asked by our own code on NVIDIA (Windows), else by ggml's; any other device: ggml's. 0, 0: it couldn't be asked.
+// TIERLM_OWN_ROOM=0: ggml's.
+void card_room(ggml_backend_dev_t dev, size_t* free, size_t* total);
 bool one_gpu();                                                          // the PC has one card (pictures: another card may help the one they are on)
 
 } // namespace tierlm
