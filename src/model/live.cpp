@@ -9,6 +9,7 @@
 #include <windows.h>
 #endif
 #include "model.h"
+#include "card_mem.h"
 #include "gguf_split.h"
 #include "ggml.h"
 #include "ggml-alloc.h"
@@ -134,7 +135,7 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
     if (gpu && !pin_off && swap_pin_cap_ < stage) {
         if (swap_pin_) { ggml_backend_synchronize(gpu); ggml_backend_buffer_free(swap_pin_); swap_pin_ = nullptr; swap_pin_cap_ = 0; }
         ggml_backend_buffer_type_t host = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(gpu));
-        if (host) swap_pin_ = ggml_backend_buft_alloc_buffer(host, stage);
+        if (host) swap_pin_ = pin_alloc(host, stage);
         if (swap_pin_) swap_pin_cap_ = stage;
     }
     char* const pin = gpu && swap_pin_ ? (char*)ggml_backend_buffer_get_base(swap_pin_) : nullptr;

@@ -94,10 +94,11 @@ void p_clear(ggml_backend_buffer_t buf, uint8_t v) {
 }
 const ggml_backend_buffer_i kPlain = { p_free, r_base, p_init, r_memset, r_set, r_get, nullptr, nullptr, r_cpy, p_clear, nullptr };
 
-// The number of the card whose own memory buft is, or -1 (RAM, pinned RAM, Vulkan, made-up cards)
-int card_of(ggml_backend_buffer_type_t buft) {
+// The number of the card whose own memory buft is (pinned: whose page-locked RAM), or -1 (ordinary RAM, Vulkan, made-up cards)
+int card_of(ggml_backend_buffer_type_t buft, bool pinned = false) {
     ggml_backend_dev_t dev = buft ? ggml_backend_buft_get_device(buft) : nullptr;
-    if (!dev || ggml_backend_buft_is_host(buft) || ggml_backend_dev_buffer_type(dev) != buft || ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU) return -1;
+    if (!dev || ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU || ggml_backend_buft_is_host(buft) != pinned) return -1;
+    if ((pinned ? ggml_backend_dev_host_buffer_type(dev) : ggml_backend_dev_buffer_type(dev)) != buft) return -1;
     if (std::getenv("GGML_CUDA_DEVICES") || std::getenv("GGML_CUDA_ENABLE_UNIFIED_MEMORY")) return -1;
     const char* dn = ggml_backend_dev_name(dev);
     for (const char* p : {"CUDA", "ROCm"}) if (!std::strncmp(dn, p, 4) && dn[4] >= '0' && dn[4] <= '9') return std::atoi(dn + 4);
@@ -114,6 +115,31 @@ ggml_backend_buffer_t plain_alloc(ggml_backend_buffer_type_t buft, size_t bytes)
     return ggml_backend_buffer_init(buft, kPlain, r, bytes);
 }
 
+// ---- pinned (page-locked) RAM: the processor reads and writes it as any RAM, the card copies from it at the link's speed ----
+void h_free(ggml_backend_buffer_t buf) { Range* r = &of(buf); r->b->free(tlm::MemKind::Pinned, r->r.base); delete r; }
+void h_memset(ggml_backend_buffer_t, ggml_tensor* t, uint8_t v, size_t off, size_t n) { std::memset((char*)t->data + off, v, n); }
+void h_set(ggml_backend_buffer_t, ggml_tensor* t, const void* d, size_t off, size_t n) { std::memcpy((char*)t->data + off, d, n); }
+void h_get(ggml_backend_buffer_t, const ggml_tensor* t, void* d, size_t off, size_t n) { std::memcpy(d, (const char*)t->data + off, n); }
+bool h_cpy(ggml_backend_buffer_t, const ggml_tensor* src, ggml_tensor* dst) {
+    if (!ggml_backend_buffer_is_host(src->buffer)) return false;         // (from a card: its own buffer copies it out)
+    std::memcpy(dst->data, src->data, ggml_nbytes(src));
+    return true;
+}
+void h_clear(ggml_backend_buffer_t buf, uint8_t v) { std::memset(of(buf).r.base, v, of(buf).r.reserved); }
+const ggml_backend_buffer_i kPinned = { h_free, r_base, nullptr, h_memset, h_set, h_get, nullptr, nullptr, h_cpy, h_clear, nullptr };
+
+ggml_backend_buffer_t pin_own(ggml_backend_buffer_type_t buft, size_t bytes) {
+    static const bool off = (std::getenv("TIERLM_OWN_PIN") && !std::strcmp(std::getenv("TIERLM_OWN_PIN"), "0")) || std::getenv("GGML_CUDA_NO_PINNED");
+    const int dev = off || !bytes ? -1 : card_of(buft, true);
+    if (dev < 0) return nullptr;
+    Range* r = new Range;
+    if (!open_card(dev, &r->b, &r->q) || !want_own(r->b->info().vendor) || !r->b->alloc(tlm::MemKind::Pinned, bytes, &r->r.base).ok()) { delete r; return nullptr; }
+    r->r.reserved = r->r.mapped = bytes;
+    static bool told = false;
+    if (!told) { told = true; std::fprintf(stderr, "pinned RAM: our own code\n"); }
+    return ggml_backend_buffer_init(buft, kPinned, r, bytes);
+}
+
 } // namespace
 #endif
 
@@ -122,7 +148,9 @@ ggml_backend_buffer_t card_alloc_n(ggml_backend_buffer_type_t buft, ggml_tensor*
     const size_t al = ggml_backend_buft_get_alignment(buft);
     size_t need = 0;
     for (int i = 0; i < n; ++i) if (!ts[i]->data && !ts[i]->view_src) need += GGML_PAD(ggml_backend_buft_get_alloc_size(buft, ts[i]), al);
-    if (ggml_backend_buffer_t b = one_card ? plain_alloc(buft, need) : nullptr) {
+    ggml_backend_buffer_t b = one_card ? plain_alloc(buft, need) : nullptr;
+    if (!b && one_card) b = pin_own(buft, need);                         // (buft is one or the other)
+    if (b) {
         ggml_tallocr ta = ggml_tallocr_new(b);
         bool ok = true;
         for (int i = 0; i < n && ok; ++i) {
@@ -131,12 +159,18 @@ ggml_backend_buffer_t card_alloc_n(ggml_backend_buffer_type_t buft, ggml_tensor*
             else if (t->view_src && !t->buffer) ok = ggml_backend_view_init(t) == GGML_STATUS_SUCCESS;
         }
         if (ok) return b;
-        GGML_ABORT("the card's memory: a tensor didn't fit where it was counted");
+        GGML_ABORT("our memory: a tensor didn't fit where it was counted");
     }
 #else
     (void)one_card;
 #endif
     return ggml_backend_buft_alloc_buffer_n(buft, ts, n);
+}
+ggml_backend_buffer_t pin_alloc(ggml_backend_buffer_type_t host, size_t bytes) {
+#if defined(TIERLM_Q4X_ENGINE)
+    if (ggml_backend_buffer_t b = pin_own(host, bytes)) return b;
+#endif
+    return ggml_backend_buft_alloc_buffer(host, bytes);                  // (ordinary RAM when Windows gives no pinned memory)
 }
 ggml_backend_buffer_t card_alloc_ctx(ggml_context* ctx, ggml_backend_buffer_type_t buft, bool one_card) {
     std::vector<ggml_tensor*> ts;

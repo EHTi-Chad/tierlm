@@ -9,6 +9,7 @@
 #include <windows.h>
 #endif
 #include "model.h"
+#include "card_mem.h"
 #include "gguf_split.h"
 #include "ggml.h"
 #include "ggml-alloc.h"
@@ -155,7 +156,7 @@ void Model::read_out(const ggml_tensor* t, std::vector<float>& v, size_t n) {
         if (ggml_backend_dev_t dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(b))) hb = ggml_backend_dev_host_buffer_type(dev);
         if (hb && (!out_pin_ || ggml_backend_buffer_get_size(out_pin_) < bytes || ggml_backend_buffer_get_type(out_pin_) != hb)) {
             if (out_pin_) ggml_backend_buffer_free(out_pin_);
-            out_pin_ = ggml_backend_buft_alloc_buffer(hb, std::max(bytes, (size_t)hp_.n_vocab * sizeof(float)));
+            out_pin_ = pin_alloc(hb, std::max(bytes, (size_t)hp_.n_vocab * sizeof(float)));
         }
         if (hb && out_pin_) {
             const float* p = (const float*)ggml_backend_buffer_get_base(out_pin_);

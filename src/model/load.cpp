@@ -62,7 +62,7 @@ static double link_gbs_measure(ggml_backend_t gpu) {
     ggml_backend_buffer_type_t hb = dev ? ggml_backend_dev_host_buffer_type(dev) : nullptr;
     if (!hb) return 0;
     const size_t n = (size_t)64 << 20;
-    ggml_backend_buffer_t h = ggml_backend_buft_alloc_buffer(hb, n);
+    ggml_backend_buffer_t h = pin_alloc(hb, n);
     ggml_backend_buffer_t g = h ? ggml_backend_buft_alloc_buffer(ggml_backend_get_default_buffer_type(gpu), n + 4096) : nullptr;
     double best = 0;
     if (h && g) {

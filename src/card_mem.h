@@ -22,6 +22,9 @@ CardMem card_mem(ggml_backend_t gpu);
 // between cards only from its own buffers). nullptr: no room. TIERLM_OWN_VRAM=0: ggml's for these alone; TIERLM_OWN_MEM=0: for everything.
 ggml_backend_buffer_t card_alloc_n(ggml_backend_buffer_type_t buft, ggml_tensor** ts, int n, bool one_card = true);
 ggml_backend_buffer_t card_alloc_ctx(ggml_context* ctx, ggml_backend_buffer_type_t buft, bool one_card = true);   // every tensor of ctx
+// Pinned (page-locked) RAM, which a card copies from at the link's speed: host is the card's pinned type. card_alloc_n takes that type too (weights and
+// context memory in RAM). Ours on NVIDIA; where Windows gives none, ordinary RAM, as before. TIERLM_OWN_PIN=0: ggml's for this alone.
+ggml_backend_buffer_t pin_alloc(ggml_backend_buffer_type_t host, size_t bytes);
 bool one_gpu();                                                          // the PC has one card (pictures: another card may help the one they are on)
 
 } // namespace tierlm

@@ -56,7 +56,7 @@ aren't in the scope.
 
 Placing weights in VRAM and RAM, the context memory's buffers, finding
 the cards, the CPU's share of a model whose whole layers sit in RAM. Reading the file is ours since Dec 24.
-Our own memory code (`engine/core/backend_gpu.cu`) gives the card's memory on one NVIDIA card since Dec 24; pinned RAM, several cards and AMD are still ggml's. Our tensor table exists, not connected to the app. `rebuild/contracts/GGML_DEPENDENCIES.md` lists every call.
+Our own memory code (`engine/core/backend_gpu.cu`) gives the card's memory on one NVIDIA card since Dec 24, and pinned RAM there too; several cards and AMD are still ggml's. Our tensor table exists, not connected to the app. `rebuild/contracts/GGML_DEPENDENCIES.md` lists every call.
 
 ## Notes
 
@@ -95,7 +95,7 @@ Our own memory code (`engine/core/backend_gpu.cu`) gives the card's memory on on
 - **q** 26B-A4B UD-Q4_K_M and E4B Q4_K_M (accuracy against an exact calculation; card, RAM, too little RAM; speed on the card, 26B's from RAM too): `rebuild/results/5090-2026-12-23-gemma4`.
   E2B and 31B: the same code, never run. The separate engine in `engine/families/gemma4` isn't used.
 - Since Dec 24, night: lent experts and growing context memory use our own card memory on NVIDIA (run on the 5080 with Qwen4 UD-Q4_K_M, NemoChonk UD-Q8_K_XL, Qwen3.8-9B: `rebuild/results/5080-2026-12-24-own-memory`); the ordinary card memory
-  too since later that night (Qwen4 UD-Q4_K_M, Qwen3.8-9B, pictures with Qwen3.5-9B: `5080-2026-12-24-own-vram`; NemoChonk UD-Q8_K_XL: the same speed as with ggml's). Sampled MTP guesses run as one job (`5080-2026-12-24-mtp-drawn`): exact with Qwen3.8-9B, and with Qwen4 UD-Q4_K_M's MTP block, experts in RAM (one 300-token reply), and with NemoChonk UD-Q8_K_XL (three 600-token replies). Qwen4's checks start before their n-gram rows are read (`5080-2026-12-24-gaps`; Flash-Next shares the code, not run). NemoChonk with MTP, 60,808-token prompt and 42,860-token reply on Chad's 5090 (preview 7): 93.5 tok/s, in `STATUS.md`.
+  too since later that night (Qwen4 UD-Q4_K_M, Qwen3.8-9B, pictures with Qwen3.5-9B: `5080-2026-12-24-own-vram`; NemoChonk UD-Q8_K_XL: the same speed as with ggml's), and pinned RAM (`5080-2026-12-24-own-pin`: the same files and Qwen3.8-9B with layers in RAM). Sampled MTP guesses run as one job (`5080-2026-12-24-mtp-drawn`): exact with Qwen3.8-9B, and with Qwen4 UD-Q4_K_M's MTP block, experts in RAM (one 300-token reply), and with NemoChonk UD-Q8_K_XL (three 600-token replies). Qwen4's checks start before their n-gram rows are read (`5080-2026-12-24-gaps`; Flash-Next shares the code, not run). NemoChonk with MTP, 60,808-token prompt and 42,860-token reply on Chad's 5090 (preview 7): 93.5 tok/s, in `STATUS.md`.
 - **r** Since Dec 24 every prompt goes to our engine (`TIERLM_OWN_PROMPTS=0`: as before). At once: Qwen4, Qwen3.6, Qwen3.8, NemoChonk. With a RAM pool too when it holds 90% of the experts outside VRAM (Qwen4 UD-Q4_K_M; NemoChonk UD-Q8_K_XL on the 5080 PC: 16 at a time, its replies are faster so); both ways tested, answers right, exactness not checked,
   `rebuild/results/5080-2026-12-24-ram-pool`. 16 tokens at a time: gpt-oss, Gemma 4, pictures. Run that way on the real 5080: Qwen4 UD-Q4_K_M and NVFP4, Qwen3.6-35B-A3B Q6_K, Qwen3.8-9B-Distill Q8_0, NemoChonk UD-Q8_K_XL, answers right: `rebuild/results/5080-2026-12-24-no-ggml`. The engine with this compiles for the RTX 20 to 50 (Dec 24, evening); not compiled for AMD since. The other files and families: not run since.
 
