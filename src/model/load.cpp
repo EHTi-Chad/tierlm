@@ -5,6 +5,7 @@
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
 #include "backends.h"
+#include "card_mem.h"
 #include "gguf_read.h"
 #include "gguf_descs.h"
 #include <algorithm>
@@ -2115,18 +2116,13 @@ void Model::LoadState::sec_placement() {
         in.cold_all = pool_ok;
         in.cold_when_short = pool_ok && q4;
         if (live && want && G == 1 && cuda_like(ggml_backend_name(m->gpus_[0]))) {
-            ggml_backend_dev_t dev = ggml_backend_get_device(m->gpus_[0]);
-            ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
-            auto gran = (size_t (*)(int))ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_vmm_granularity");
-            lend_alloc = (ggml_backend_buffer_t (*)(int, size_t))ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_vmm_buffer_alloc");
-            m->lend_commit_ = (bool (*)(ggml_backend_buffer_t, size_t, size_t))ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_vmm_commit");
-            m->lend_decommit_ = (size_t (*)(ggml_backend_buffer_t, size_t, size_t))ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_vmm_decommit");
-            m->lend_trim_ = (void (*)(ggml_backend_t))ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_trim_pools");
-            const char* dn = ggml_backend_dev_name(dev);              // ("CUDA0": the engine's own device number)
-            const char* digits = dn + std::strlen(dn);
-            while (digits > dn && digits[-1] >= '0' && digits[-1] <= '9') --digits;
-            lend_dev = *digits ? std::atoi(digits) : 0;
-            if (gran && lend_alloc && m->lend_commit_ && m->lend_decommit_) lend_gran = gran(lend_dev);
+            const CardMem cm = card_mem(m->gpus_[0]);
+            lend_alloc = cm.alloc; lend_dev = cm.dev; lend_gran = cm.granule;
+            m->lend_commit_ = cm.commit;
+            m->lend_decommit_ = cm.decommit;
+            if (ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(m->gpus_[0])))
+                m->lend_trim_ = (void (*)(ggml_backend_t))ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_trim_pools");
+            if (lend_gran) std::fprintf(stderr, "mapped card memory: %s\n", cm.own ? "our own code" : "ggml's code");
             if (!lend_gran) std::fprintf(stderr, "VRAM lent to experts: not available on this card's engine (no virtual memory management)\n");
         }
     }
@@ -2148,13 +2144,9 @@ void Model::LoadState::sec_placement() {
         const int rows = se ? std::max(8192, std::atoi(se)) : 65536;
         if (!live && !lend_gran && opt.lend_vram && !(ge && !std::strcmp(ge, "0")) && G == 1 && !hp.mla && !hp.ink && opt.parallel <= 1 && !hp.dsv4 &&
             m->swa_R_ == 0 && m->max_ctx_ > rows && cuda_like(ggml_backend_name(m->gpus_[0]))) {
-            ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(m->gpus_[0]));
-            auto gran = (size_t (*)(int))ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_vmm_granularity");
-            auto commit = (bool (*)(ggml_backend_buffer_t, size_t, size_t))ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_vmm_commit");
-            const char* dn = ggml_backend_dev_name(ggml_backend_get_device(m->gpus_[0]));
-            const char* digits = dn + std::strlen(dn);
-            while (digits > dn && digits[-1] >= '0' && digits[-1] <= '9') --digits;
-            const size_t gr = gran && commit ? gran(*digits ? std::atoi(digits) : 0) : 0;
+            const CardMem cm = card_mem(m->gpus_[0]);
+            const size_t gr = cm.granule;
+            if (gr) std::fprintf(stderr, "mapped card memory: %s\n", cm.own ? "our own code" : "ggml's code");
             if (!gr) std::fprintf(stderr, "context memory: all of it kept at load (this card's engine has no virtual memory management)\n");
             if (gr) {
                 place::Input small = in;
@@ -2176,7 +2168,7 @@ void Model::LoadState::sec_placement() {
                 }
                 const bool all = why.empty();
                 if (!all) std::fprintf(stderr, "context memory: all of it kept at load (%s with room for %d tokens)\n", why.c_str(), rows);
-                if (all) { planned = true; m->kv_solo_ = rows; m->lend_commit_ = commit; m->lend_gran_ = gr; }
+                if (all) { planned = true; m->kv_solo_ = rows; m->lend_commit_ = cm.commit; m->lend_gran_ = gr; }
             }
         }
     }

@@ -14,6 +14,7 @@
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
 #include "backends.h"
+#include "card_mem.h"
 #include "gguf_read.h"
 #include <algorithm>
 #include <atomic>
@@ -152,19 +153,12 @@ void Model::make_kv(int ctx, int n_seq) {
     const bool grow = (lend_buf_ || kv_solo_ > 0) && lend_commit_ && G == 1 && n_seq == 1 && !kv_stream_ &&
                       !(std::getenv("TIERLM_KV_GROW") && !std::strcmp(std::getenv("TIERLM_KV_GROW"), "0"));
     if (grow) {
-        auto alloc_fn = (ggml_backend_buffer_t (*)(int, size_t))nullptr;
-        ggml_backend_dev_t dev = ggml_backend_get_device(gpus_[0]);
-        if (ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev))
-            alloc_fn = (ggml_backend_buffer_t (*)(int, size_t))ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_vmm_buffer_alloc");
-        const char* dn = ggml_backend_dev_name(dev);
-        const char* digits = dn + std::strlen(dn);
-        while (digits > dn && digits[-1] >= '0' && digits[-1] <= '9') --digits;
-        const int devno = *digits ? std::atoi(digits) : 0;
+        const CardMem cm = card_mem(gpus_[0]);                        // (the same code as lend_commit_: the switch is read once a run)
         std::vector<ggml_tensor*> rest;
         for (ggml_tensor* t : kv_t[0]) {
             const int last = t->ne[2] > 1 ? 2 : 1;                   // (keys, values: [hd, heads, rows]; indexer keys: [dim, rows])
             const bool rows_ctx = t->ne[last] == ctx && (last == 2 || t->ne[2] == 1) && t->ne[3] == 1 && ggml_is_contiguous(t);
-            ggml_backend_buffer_t b = rows_ctx && alloc_fn ? alloc_fn(devno, ggml_nbytes(t)) : nullptr;
+            ggml_backend_buffer_t b = rows_ctx && cm.alloc ? cm.alloc(cm.dev, ggml_nbytes(t)) : nullptr;
             if (!b) { rest.push_back(t); continue; }
             t->buffer = b;
             t->data = ggml_backend_buffer_get_base(b);
