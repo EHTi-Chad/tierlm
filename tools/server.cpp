@@ -2032,6 +2032,9 @@ int main(int argc, char** argv) {
     std::function<bool()> load_abort;    // set while Find the fastest settings runs: true once it was cancelled, which
                                          // stops a load part-way (the load throws "cancelled")
     std::atomic<float> load_progress{0.0f};
+    // Signs of life for the page while it waits (Find the fastest settings): words written since the start, and the
+    // length of the prompt being read now (0: none). Counted where the work is done, so they stand still if it does.
+    std::atomic<long long> work_words{0}, work_reading{0};
 
     // tierlm's own models folder: "models" next to it (or --models). Downloads always go there, and its models are
     // always listed (ids "@tierlm/<path>"), whichever folder is chosen for browsing (LM Studio's, say).
@@ -3646,6 +3649,9 @@ int main(int argc, char** argv) {
                 stops_at.push_back(split);
             }
         }
+        struct Reading { std::atomic<long long>& n; ~Reading() { n = 0; } };
+        auto reading = std::make_unique<Reading>(Reading{work_reading});
+        work_reading = (long long)(toks.size() - common);
         if (split > common) {
             std::vector<int32_t> part;
             size_t at = common;
@@ -3669,6 +3675,7 @@ int main(int argc, char** argv) {
             if (!par && hp.hybrid && common == 0) { model->checkpoint(); if (spx) spx->mark(); }
         }
         r.prompt_s = since(p0);
+        reading.reset();
         common -= opened;                                         // (the opening read above was read, not reused)
         std::fprintf(stderr, "chat: %zu prompt tokens, %zu reused from the cache, %zu read at %.0f tok/s\n", toks.size(), (size_t)common,
                      toks.size() - common, (toks.size() - common) / std::max(r.prompt_s, 1e-9));
@@ -3690,6 +3697,7 @@ int main(int argc, char** argv) {
         int quiet = 0;                                            // tokens in a row that showed nothing
         auto emit = [&](const std::string& visible, size_t upto) {
             tl_gen = (int)out.size();
+            ++work_words;
             // Nothing new to show: every 8th such token the listener is still asked (with no text), so Stop and a
             // closed connection end a reply that writes only what isn't shown (it went on for minutes otherwise)
             tl_past = npast();                                    // (also while nothing shows: thinking, a tool call. The
@@ -4786,6 +4794,7 @@ int main(int argc, char** argv) {
                         for (int i = 0; i < 48 && eng.model->n_past() + 2 < eng.model->max_ctx(); ++i) {
                             const int32_t x = best_token(lg.data());
                             lg = eng.model->eval({x}, eng.threads, &routing);
+                            ++work_words;
                             eng.add_usage(routing, K_);
                         }
                     }
@@ -5437,7 +5446,8 @@ int main(int argc, char** argv) {
 
     // ---------------- Loading progress and the console (no lock: they answer while a model loads) ----------------
     svr.Get("/api/progress", [&](const httplib::Request&, httplib::Response& res) {
-        res.set_content(dump({{"loading", loading.load()}, {"progress", load_progress.load()}}), "application/json; charset=utf-8");
+        res.set_content(dump({{"loading", loading.load()}, {"progress", load_progress.load()},
+                              {"words", work_words.load()}, {"reading", work_reading.load()}}), "application/json; charset=utf-8");
     });
     // The replies being written and just written, from every app and page (the page's Speed card and Activity view)
     svr.Get("/api/activity", [&](const httplib::Request&, httplib::Response& res) {

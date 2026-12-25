@@ -655,6 +655,15 @@ window.FIT = (() => {
   #tunebox { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); font-size: 13px; }
   #tunebox .tunehead { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
   #tunestat { color: var(--muted); }
+  #tunelive { display: flex; gap: 12px; align-items: center; margin-top: 10px; }
+  #tunelive[hidden] { display: none; }
+  #tunelive .spin { flex: none; width: 20px; height: 20px; border-radius: 50%; border: 3px solid var(--line); border-top-color: var(--accent); animation: tunespin 1s linear infinite; }
+  #tunelive.quiet .spin { animation-play-state: paused; border-top-color: var(--muted); }
+  #tunestep { font-weight: 600; }
+  #tunework, #tunetime { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  #tunetime { margin-left: auto; text-align: right; white-space: nowrap; }
+  @keyframes tunespin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { #tunelive .spin { animation-duration: 4s; } }
   #tunelist { margin: 8px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 2px; }
   #tunelist li b { font-variant-numeric: tabular-nums; }
   #tunelist li.best { color: var(--accent); font-weight: 600; }
@@ -1011,6 +1020,11 @@ window.FIT = (() => {
       </div>
       <div id="tunebox" hidden>
         <div class="tunehead"><b id="tunetitle">Finding the fastest settings</b> <span id="tunestat"></span></div>
+        <div id="tunelive" hidden>
+          <span class="spin" aria-hidden="true"></span>
+          <div><div id="tunestep" role="status"></div><div id="tunework"></div></div>
+          <div id="tunetime"></div>
+        </div>
         <ol id="tunelist"></ol>
         <div id="tunedone" hidden></div>
       </div>
@@ -4341,6 +4355,48 @@ function loadBody(p) {
   if (rec) body.sampling_from = samplingDiffers(rec) ? "own" : "model";
   return body;
 }
+// What Find the fastest settings is doing now: the step, how long it has taken, and what is really moving, read from
+// tierlm (part loaded, words read and written, lines in its console). The circle turns only while something moves:
+// with nothing new for a minute it stops and the text says so, since an animation of the page's own proves nothing.
+const tuneLive = (() => {
+  let timer = null, t0 = 0, ts = 0, moved = 0, last = "", words0 = null, logAt = -1, answered = 0, run = 0, part = 0, again = false;
+  const clock = ms => { const s = Math.floor(ms / 1000); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+  async function tick(my) {
+    let j = null;
+    try {
+      const o = { signal: AbortSignal.timeout(4000) };
+      j = await (await fetch("/api/progress", o)).json();
+      j.log = (await (await fetch("/api/log?after=" + logAt, o)).json()).next; logAt = j.log - 1;
+    } catch (e) { j = null; }
+    if (my !== run) return;
+    const now = Date.now();
+    let work = "";
+    if (j) {
+      answered = now;
+      if (words0 === null) words0 = j.words;
+      const key = [j.loading, j.progress, j.words, j.log].join();
+      if (key !== last) { last = key; moved = now; }
+      // (a first load measures the memory the model needs and may load once more to use the card better: the bar starts over)
+      if (j.loading) { if (j.progress < part - 0.3) again = true; part = j.progress; }
+      work = j.loading ? (j.progress >= 0.995 ? "Loaded, getting ready" : Math.round(100 * j.progress) + "% loaded") + (again ? " · second pass: the first one measured the memory it needs" : "")
+           : j.reading > 0 ? `Reading a ${j.reading.toLocaleString()}-token test chat` : "Writing test replies";
+      if (j.words > words0) work += ` · ${(j.words - words0).toLocaleString()} test words written so far`;
+    }
+    const still = now - moved, gone = now - answered;
+    const quiet = still > 60000 || gone > 15000;
+    $("tunelive").classList.toggle("quiet", quiet);
+    $("tunework").textContent = gone > 15000 ? `tierlm hasn't answered for ${clock(gone)}. Check its black console window.`
+      : quiet ? `${work} · nothing new for ${clock(still)}. A big model can go quiet this long while it reads from the SSD.` : work;
+    $("tunetime").innerHTML = `this step ${clock(now - ts)}<br>total ${clock(now - t0)}`;
+    timer = setTimeout(() => tick(my), 1000);
+  }
+  return {
+    start(text) { clearTimeout(timer); t0 = ts = moved = answered = Date.now(); last = ""; words0 = null; logAt = -1; part = 0; again = false;
+                  $("tunestep").textContent = text; $("tunework").textContent = ""; $("tunelive").hidden = false; tick(++run); },
+    step(text) { ts = Date.now(); part = 0; again = false; $("tunestep").textContent = text; },
+    stop() { ++run; clearTimeout(timer); $("tunelive").hidden = true; },
+  };
+})();
 // Auto-tune: the server loads the model, measures the settings that affect speed (split mode, CPU threads,
 // speculative decoding) and keeps the fastest; results stream in as they're measured.
 $("tunebtn").onclick = async () => {
@@ -4352,7 +4408,8 @@ $("tunebtn").onclick = async () => {
   $("tunedin").hidden = true;
   msg.className = ""; msg.textContent = "";
   $("tunebox").hidden = false; $("tunetitle").textContent = "Finding the fastest settings"; list.innerHTML = ""; list.hidden = false; done.hidden = true; done.innerHTML = "";
-  $("tunestat").textContent = "Loading " + selModel.file + "… about a minute, longer for big models.";
+  $("tunestat").textContent = "Takes a few minutes, longer for big models. You can leave this running.";
+  tuneLive.start("Loading " + (selModel.name || selModel.file));
   const rows = [];
   watchProgress(true);
   // Cancel: the request is dropped; tierlm notices before its next step (a load under way finishes first).
@@ -4374,7 +4431,7 @@ $("tunebtn").onclick = async () => {
         const line = buf.slice(0, i); buf = buf.slice(i + 2);
         if (!line.startsWith("data:")) continue;
         const ev = JSON.parse(line.slice(5));
-        if (ev.type === "status") $("tunestat").textContent = ev.text + "…";
+        if (ev.type === "status") tuneLive.step(ev.text);
         else if (ev.type === "result") {
           const li = document.createElement("li");
           li.innerHTML = `${esc(ev.label)}: <b>${ev.tps.toFixed(1)}</b> tok/s`;
@@ -4396,7 +4453,7 @@ $("tunebtn").onclick = async () => {
     const win = fin.real_use ? fin.quick_tps : fin.tps;              // (the winner among the compared settings)
     const tr = tuneRows(list, rows);                                  // (laid out again: the real-use line goes below)
     for (const li of tr.lis) if (Math.abs(+li.dataset.tps - win) < 0.05) { li.classList.add("best"); break; }
-    $("tunestat").textContent = ""; $("tunetitle").textContent = "Fastest settings for this PC"; watchProgress(false);
+    tuneLive.stop(); $("tunestat").textContent = ""; $("tunetitle").textContent = "Fastest settings for this PC"; watchProgress(false);
     done.hidden = false;
     done.innerHTML = tuneSummary(fin.tps, fin.quick_tps, fin.real_use, parts.join(", "), tr.n, !!st.speculative, tr.one, fin.profile) + `<div class="help" style="margin-top:4px">Saved for this model.</div>`;
     const go = document.createElement("button"); go.className = "primary"; go.textContent = "Start chatting";
@@ -4414,7 +4471,7 @@ $("tunebtn").onclick = async () => {
     md.saved = md.saved || {}; md.saved[selModel.id] = st;
     applySaved(); renderSetup();
   } catch (e) {
-    $("tunestat").textContent = ""; watchProgress(false);
+    tuneLive.stop(); $("tunestat").textContent = ""; watchProgress(false);
     if (cancelled) {
       $("tunebox").hidden = true;
       msg.className = ""; msg.textContent = "Cancelled: nothing was saved, and no model is loaded now. Load and start chatting loads it with your settings.";

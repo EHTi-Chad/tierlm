@@ -52,6 +52,7 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 | `Nico`, 20% / castle, 62% (**average of the three: 370**) (`-chat-thinking`) | 4,450 / 12,191 | 397.6 / 304.3 | 3.6 / 2.4 | 9.0 / 8.0 |
 | **Dec 23, 9:28 PM, this build, q8_0** (the rows above: f16), DFlash 4 to 7, lookup 6: C++ `human`, 20 properties; our AMD compile at low priority beside it; one reply, so not the floor test | 6,512 | **465.1** (fastest moment 984.6) | 4.7 | 10.0 |
 | **Dec 24, preview 7, q8_0**, DFlash 4 to 7, lookup 6: C++ `human`, 20 properties, 84% of guesses kept; one reply, so not the floor test | 5,905 | **459.5** (fastest moment 963.9) | 4.5 | 9.8 (worked out) |
+| **Dec 25, preview 8 (no ggml), first run on a 5090: UD-Q4_K_XL, not NVFP4**, q8_0, DFlash 4 to 7, lookup 6: C++ `human`, 20 properties, 82% of guesses kept; one reply, so not the floor test | 7,844 | **429.9** (fastest moment 829.0) | 5.2 | 12.1 (worked out) |
 | Essay (not part of the floor) / Dec 23, this build, q8_0, whales, the compile perhaps beside it | 2,253 / 3,685 | 220.9 / 216.7 | 1.3 / 1.5 | 5.9 / - |
 | Dec 22 evening, `61e0f985`, with thinking and tools (not a floor test): web page job, 2 guesses, rule off, largest replies / all of it | 21,768, 29,536 / 57,991 | 366.5, 344.2 / 337 | 3.3, 3.3 | 9.0, 9.6 |
 | The same evening: voxel job, 4 guesses, rule on, largest reply / all of it | 15,673 / 25,868 | 306.6 / 289 | 2.6 | 8.5 |
