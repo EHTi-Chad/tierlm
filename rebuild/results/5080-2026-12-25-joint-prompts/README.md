@@ -34,6 +34,29 @@ The openings of one pass's replies read (Qwen3.6 round 2, Qwen4 both rounds): co
 Qwen3.6's VRAM experts did only 12 to 33% of a reply's expert work (ggml's 11 to 34%), so its learned experts didn't suit these prompts: more RAM work than in real use, on both sides.
 Likely cause, not timed: experts that few tokens picked are copied to the card whole. Next: work those out on the processor.
 
+### Where the time goes, 3:58 to 4:14 PM: fetching experts, and prompts that miss each other
+`rebuild/referee/conns.py`, the same program and settings, 2 connections, 100 tokens, three starts a model: plain, `TIERLM_Q4X_PREFILL_PROF=1` and `=2` (it waits for the card after each stage).
+First word, plain, round 1 / 2: Qwen3.6 0.52 to 0.54 / 0.41 s, Qwen4 0.45 to 0.47 / 0.29. Passes with `=1` but the last two (`=2`), ms:
+
+| Pass | Total | Expert plan and first copies | Experts (waits for later copies too) | All the rest | Copied from RAM |
+|---|---|---|---|---|---|
+| Qwen3.6, 52 tokens (both prompts) | 484 | 398 (82%) | 56 | 30 | 6.07 GB |
+| Qwen3.6, 33 tokens (one prompt, and one word of the other) | 310 | 242 (78%) | 42 | 26 | 5.10 GB |
+| Qwen4, 74 tokens (both) | 277 | 202 (73%) | 45 | 30 | 3.59 GB |
+| Qwen4, 44 tokens (one, and one word of the other) | 262 | 191 (73%) | 39 | 31 | 3.18 GB |
+| Qwen4, 43 tokens (one alone) | 237 | 167 (70%) | 38 | 32 | 3.11 GB |
+| Qwen4, 32 tokens (one, and one word of the other) | 200 | 134 (67%) | 32 | 34 | 2.54 GB |
+
+1. **Fetching and working out experts is 83 to 94% of a pass**; everything else is 26 to 34 ms. 49 to 155 MB copied a token, about 13 to 18 GB/s over the two expert stages. The first stage also holds
+   the wait for the picks and the plan made on the processor: not timed apart from the copies.
+2. **The two prompts often aren't read together.** The first to arrive starts alone (Qwen4 31 tokens in windows of 16: about 150 ms; Qwen3.6 20 tokens: about 120 ms) and the second waits, then is read in a
+   pass of its own. Seen in Qwen4's round 1 (both timed starts) and round 2 (one of two), Qwen3.6's round 2 (`=1`; `=2` has the same 33-token pass). So Qwen4's round 1 is slower than its round 2 by
+   chance of arrival, which explains the "not explained" above for 2 connections; 4 connections not looked at.
+3. Qwen3.6's 17 to 18 GB in RAM could not be pinned in any of today's starts ("pinning failed"); Qwen4's 13 GB has no such line. No slower for it here: 13.4 and 18.0 GB/s against 13.8 to 15.3.
+
+Next: few-token experts on the processor (1), and a short wait or a joint start for prompts that arrive together (2). Neither tried. Output: `conns-timing.out`, `conns-timing-q4.out`, logs `jt0`, `jt1`, `jt2` in
+`C:\dev\referee\conns-q36` and `conns-q4`.
+
 Exactness, 9B, 4 conversations in mixed steps against each alone (`conns-exact.sh`), KL: 120 tokens, ours 0.00063 0.00002 0.00413 0.00179, ggml 0.00061 0.00002 0.00554 0.00145;
 300 tokens, ours 0.00338 0.00004 0.00127 0.00124, ggml 0.00195 0.00003 0.00118 0.00094. The 9B's replies beside each other: three the same as alone, the fourth parts after 139 of 424
 characters (before, with windows, all four were the same). Qwen4's four openings read: right.
