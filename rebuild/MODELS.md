@@ -1,8 +1,9 @@
 # Every model, and where it stands on our engine
 
 **ggml was removed on Dec 25, 2026 (evening).** A row ticked "In the app" runs on our engine; every other row is **not supported in this
-version** until its support is written. What a note calls "still ggml" is now a gap: the load is refused with a message. Every tick is from a
-build before the removal; none has been run since.
+version** until its support is written. What a note calls "still ggml" is now a gap: the load is refused with a message. Ticks are from builds before
+the removal. Run since, a few short right replies each on the RTX 5080 (`5080-2026-12-25-no-ggml-at-all`): Qwen4 (UD-Q4_K_M; NVFP4 with DFlash), NemoChonk
+UD-Q8_K_XL (RAM and SSD), Qwen3.5-9B with a picture, Qwen3.8-9B. AMD has not been compiled since.
 
 From the loading code: `kArchs` in `src/model/load.cpp:34` (20 chat model types), `is_encoder_arch` in `src/encoder.cpp:14` (2
 embedding types), `is_vision_file` in `src/vision.cpp:129` (1 kind of image file), `mtp_companion` and `dflash_companion`
@@ -46,7 +47,7 @@ The spill columns are ticked for NVIDIA results.
 |---|---|---|---|---|---|---|---|---|---|
 | Embedding: BERT style, bge, MiniLM, e5 (`bert`) | [x] | [x] | [x] | [ ] | [ ] | [ ] | [ ] | [ ] | AMD; the card and the processor are ours since Dec 25, never run with a BERT file |
 | Embedding: nomic-embed-text (`nomic-bert`) | [x] | [x] | [x] | [x] | [ ] | [ ] | [ ] | [ ] | AMD; the card (`5080-2026-12-25-own-buf`) and the processor (`5080-2026-12-25-joint-prompts`) are ours since Dec 25 |
-| Images: `qwen3vl_merger` files, for Qwen3.5 / 3.6 / 3.8, Flash-Next and Qwen4 | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | **ours on one NVIDIA card since Dec 25** (`5080-2026-12-25-own-pics`: Qwen3.5-9B and Qwen4 run); ggml: AMD, no card, a card with no room. Qwen4's new engine reads the words it makes (`5090-2026-12-22-long-chat`), with all experts on the card or the RAM pool |
+| Images: `qwen3vl_merger` files, for Qwen3.5 / 3.6 / 3.8, Flash-Next and Qwen4 | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | **ours on one NVIDIA card since Dec 25** (`5080-2026-12-25-own-pics`: Qwen3.5-9B and Qwen4 run); Not working: AMD, no card, a card with no room. Qwen4's new engine reads the words it makes (`5090-2026-12-22-long-chat`), with all experts on the card or the RAM pool |
 | Guessing: DFlash 2 drafter (Qwen4) | [x] | [x] | [x] a | [x] b | [x] a | [ ] | [x] k | [x] k | |
 | Guessing: MTP block, Qwen4 | [x] | [x] | [x] a | [ ] h | [x] a | [ ] | [ ] | [ ] | |
 | Guessing: MTP block, NemoChonk | [x] | [x] | [x] a | [x] n | [x] a | [ ] | [ ] n | [ ] n | the block itself when its experts don't fit on the card |
@@ -65,8 +66,7 @@ aren't in the scope.
   read in the experts only; in another tensor they still send the file to the old engine. NVFP4 in Chad's chat page, thinking on: `-chat-thinking`.
   UD-Q4_K_M and NVFP4 on Chad's real RTX 5080, from VRAM and RAM, 178 and 225 tok/s (his test): `rebuild/results/5080-2026-12-23-preview4`. Our own reader for long
   prompts (NVFP4 on the card, to 2,048 tokens): off by default, `5090-2026-12-23-prefill` and `-prefill-2`; with experts in RAM too, `-prefill-ram`.
-- **c** Also sent to ggml: attention or context memory off the card, several conversations at
-  once, two cards, and anything `engine_make` in `src/model_engine.cpp` refuses.
+- **c** Refused with a message: attention or context memory off the card, two cards, several conversations at once with gpt-oss and Gemma 4 (one at a time), and anything `engine_make` in `src/model_engine.cpp` refuses.
 - **d** The same code as Qwen4, with Q2_0 experts for its UD-IQ3_XXS.
 - **e** UD-Q8_K_XL on the RTX 5090: `rebuild/results/5090-2026-12-22-nemochonk`; long prompts with its MTP block no longer crash, `5090-2026-12-23-lend-crash`.
   Its own prompt reader, experts in VRAM and RAM (accuracy, speed, chat API; f16 and q8_0): off by default, `5090-2026-12-23-nemochonk-prefill` (on by default since Dec 24, see r).
