@@ -13,12 +13,26 @@ First word in seconds, 32K each with 4 connections, 64K with 2, f16, temperature
 | | ggml's graph | ours before | `SHORT=16` | one pass |
 |---|---|---|---|---|
 | Qwen4 UD-Q4_K_M, 4 | 0.36 to 0.44 / 0.82 | 1.08 to 1.12 / 0.92 | 0.87 to 0.90 / 0.84 | **0.78 to 0.82 / 0.43** |
-| Qwen4, 2 | 0.26 / 0.19 to 0.22 | 0.47 / 0.36 | 0.62 to 0.65 / 0.53 | not run |
-| Qwen3.6 Q6_K, 4 | 0.36 to 0.45 / 0.31 | 0.62 to 0.67 / 0.58 to 0.62 | 1.42 / 1.35 | not run |
-| Qwen3.6, 2 | 0.25 / 0.22 to 0.26 | 0.33 / 0.29 to 0.32 | 0.72 / 0.56 | not run |
+| Qwen4, 2 | 0.26 / 0.19 to 0.22 | 0.47 / 0.36 | 0.62 to 0.65 / 0.53 | see below |
+| Qwen3.6 Q6_K, 4 | 0.36 to 0.45 / 0.31 | 0.62 to 0.67 / 0.58 to 0.62 | 1.42 / 1.35 | see below |
+| Qwen3.6, 2 | 0.25 / 0.22 to 0.26 | 0.33 / 0.29 to 0.32 | 0.72 / 0.56 | see below |
 
 (ggml and "ours before": `5080-2026-12-25-own-conns`.) Round 1 is still about twice ggml's: not explained. Together, 4 connections, one pass: Qwen4 156.0 / 161.1 tok/s (100-token replies),
 Qwen3.8-9B Q8_0 317.7, first word 0.08 to 0.09 s (one round).
+
+### The rest of the table, 3:11 to 3:27 PM: one pass doesn't beat ggml's first word
+Same program and settings, 100-token replies, one start each, ggml's graph run again beside it (`rebuild/referee/conns-joint.sh`, output `conns-joint.out`). Round 1 / round 2:
+
+| | First word, one pass | First word, ggml | All together, one pass, tok/s | All together, ggml |
+|---|---|---|---|---|
+| Qwen3.6 Q6_K, 4 | 0.78 / 0.58 | 0.36 to 0.45 / 0.29 | 86.9 / 87.0 | 78.8 / 80.4 |
+| Qwen3.6, 2 | 0.54 / 0.41 | 0.26 to 0.31 / 0.22 to 0.25 | 74.2 / 74.9 | 70.6 / 72.2 |
+| Qwen4 UD-Q4_K_M, 2 | 0.41 to 0.43 / 0.31 to 0.33 | 0.24 to 0.30 / 0.18 to 0.22 | 139.9 / 148.5 | 120.7 / 121.2 |
+
+Against ours before (windows of 16): Qwen3.6 with 2 got worse (0.33 / 0.29 to 0.32), with 4 no better (0.62 to 0.67 / 0.58 to 0.62); Qwen4 with 2 a little better (0.47 / 0.36).
+The openings of one pass's replies read (Qwen3.6 round 2, Qwen4 both rounds): coherent, cut at 100 tokens; one wrong fact in Qwen3.6's whale essay ("microscopic pygmy sperm whale"), which ggml's graph writes too.
+Qwen3.6's VRAM experts did only 12 to 33% of a reply's expert work (ggml's 11 to 34%), so its learned experts didn't suit these prompts: more RAM work than in real use, on both sides.
+Likely cause, not timed: experts that few tokens picked are copied to the card whole. Next: work those out on the processor.
 
 Exactness, 9B, 4 conversations in mixed steps against each alone (`conns-exact.sh`), KL: 120 tokens, ours 0.00063 0.00002 0.00413 0.00179, ggml 0.00061 0.00002 0.00554 0.00145;
 300 tokens, ours 0.00338 0.00004 0.00127 0.00124, ggml 0.00195 0.00003 0.00118 0.00094. The 9B's replies beside each other: three the same as alone, the fourth parts after 139 of 424
