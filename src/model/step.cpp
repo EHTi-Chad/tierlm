@@ -380,7 +380,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
     const bool own_prompt = tlm_on_ && !any_image && !groups && n_tok > 16 &&
                             (own_prompts_ || (snapshots <= 1 && tok_seq[0] == 0 && cells[0] == tok_pos[0] && engine_reads_prompt(n_tok, tok_pos[0], n_logits)));   // (the new engine reads it: the lent experts stay)
     gap_tick("step: cells, positions, sparse attention");
-    lend_before_step((pool_ && tlm_on_) || own_prompt ? std::min(n_tok, 16) : n_tok);                                     // (0.9.13: see lend_)
+    lend_before_step((pool_ && tlm_on_) || own_prompt || (groups && seq_region_ && tlm_on_) ? std::min(n_tok, 16) : n_tok);                                     // (0.9.13: see lend_)
     kv_ensure(n_kv);                                             // (0.9.13: the span this step reads, see kv_grow_)
     stream_on_ = !plan && !groups && stream_ready(n_tok);
 #ifdef TIERLM_NEW_ENGINE
@@ -401,7 +401,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
     if (tlm_on_ && (n_tok == 1 || (n_tok <= 16 && engine_takes_windows()) || (n_tok > 16 && (engine_takes_prompts() || (!groups && engine_reads_short(n_tok, any_image)))))) {   // (engine) a reply's word (or a window) by the token engine
         EvalOut res;
         struct RopeOf { Model& m; ~RopeOf() { m.step_rope_ = nullptr; } } rope_of{*this};
-        step_rope_ = groups ? nullptr : &rope; step_rope_pos_ = tok_pos[0];
+        step_rope_ = &rope; step_rope_pos_ = tok_pos[0];
         gap_tick("step: lending, context memory");
         if (engine_step(ids, n_tok, tok_pos[0], cells[0], tok_seq[0], any_image, snapshots, want_hidden, n_logits, groups, res)) {
             gap_tick("step: keeping keys");
@@ -419,7 +419,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
                     std::fwrite(&nt, sizeof nt, 1, dump); std::fwrite(v.data(), sizeof(int16_t), v.size(), dump); std::fflush(dump);
                 }
             }
-            if (picks && !live_.empty() && !live_frozen_ && (n_tok <= 16 || prompt_whole_)) adapt_hot(*routing, n_tok);   // (a prompt's windows did it themselves)
+            if (picks && !live_.empty() && !live_frozen_ && (n_tok <= 16 || prompt_whole_ || groups)) adapt_hot(*routing, n_tok);   // (a prompt's windows did it themselves)
             auto t5 = clk::now();
             stats_.calls++; stats_.tokens += n_tok;
             stats_.compute_ms += ms(t0, t5);
@@ -430,7 +430,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
         }
     }
     engine_settle();                                              // (the new engine's queued commit before ggml's graph)
-    if (own_prompt) lend_before_step(n_tok);                     // (refused after all: ggml's graph needs the room)
+    if (own_prompt || (groups && seq_region_)) lend_before_step(n_tok);                     // (refused after all: ggml's graph needs the room)
     tlm_bk_ok_ = false;                                          // (engine: this step's keys reach the GPU's cache raw)
     const ReuseKey key{n_kv, routing != nullptr, n_logits, qsa_long_, want_hidden, n_tok, snapshots, hot_only_, qsa_gpu_, n_kv_swa, loop_draft_};
     const bool reuse = plan ? check_.g.ctx && key == check_.key : cacheable && reuse_.ctx && key == reuse_key_;

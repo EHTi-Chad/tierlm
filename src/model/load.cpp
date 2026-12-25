@@ -368,7 +368,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     // (loaded without ggml's working memory: less is needed, so its own note; the other models keep theirs. See own_sched_on)
     bool no_sched = false;
     for (const char* a : {"qwen4exp", "nemochonk", "qwen35", "qwen35moe", "gpt-oss", "gemma4"}) no_sched = no_sched || file_arch == a;
-    no_sched = no_sched && new_engine_on() && own_prompts_on() && own_sched_on() && opt.parallel <= 1 && engine == "CUDA";
+    no_sched = no_sched && new_engine_on() && own_prompts_on() && own_sched_on() && Model::own_conns(file_arch, opt.parallel) && engine == "CUDA";
     const std::string old_key = "v5 " + std::to_string(opt.max_ctx) + " " + std::to_string(opt.batch) + " " + std::to_string(opt.parallel) + " " +
                             opt.split_mode + (opt.expert_usage.empty() ? "" : "+hot") + (opt.live_hot ? "+live" : "") +
                             (engine.empty() || engine == "CUDA" ? "" : " " + engine) +
@@ -2125,10 +2125,10 @@ void Model::LoadState::sec_placement() {
         // holds the experts of every layer used last, not all of some layers'; TIERLM_COLD_ALL=0: off, for Qwen4's
         // family alone TIERLM_Q4X_POOL=0. Qwen4's only where its engine can run: ggml's graph would read past the pool)
         auto off = [](const char* k) { const char* e = std::getenv(k); return e && !std::strcmp(e, "0"); };
-        const bool q4 = ((hp.arch == "qwen4exp" && hp.hc) || (hp.arch == "qwen35moe" && !off("TIERLM_Q35")) || (hp.gptoss() && !off("TIERLM_GPO")) || (hp.gemma4 && hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && opt.parallel <= 1 && (m->kv_t_ == GGML_TYPE_F16 || !off("TIERLM_Q4X_KV")) &&
+        const bool q4 = ((hp.arch == "qwen4exp" && hp.hc) || (hp.arch == "qwen35moe" && !off("TIERLM_Q35")) || (hp.gptoss() && !off("TIERLM_GPO")) || (hp.gemma4 && hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && (m->kv_t_ == GGML_TYPE_F16 || !off("TIERLM_Q4X_KV")) &&
                         cuda_like(tmem::queue_name(m->gpus_[0])) && !off("TIERLM_Q4X_POOL") && !off("TIERLM_Q4X_RAMX");
         pool_ok = m->tlm_on_ && m->tlm_v2_ && (hp.nemochonk || q4) && !off("TIERLM_COLD_ALL");
-        in.dense_ffn = m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen35" || (hp.gemma4 && !hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && opt.parallel <= 1 && cuda_like(tmem::queue_name(m->gpus_[0])) &&
+        in.dense_ffn = m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen35" || (hp.gemma4 && !hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && cuda_like(tmem::queue_name(m->gpus_[0])) &&
                        !off("TIERLM_Q35") && !off("TIERLM_FFN_RAM");   // (TIERLM_FFN_RAM=0: whole layers in RAM, as before)
         in.cold_all = pool_ok;
         in.cold_when_short = pool_ok && q4;
@@ -3634,13 +3634,13 @@ void Model::LoadState::sec_sched() {
     // of the context), so it is not re-planned on every token.
     // (the new engine's own prompt reader copies the RAM experts itself: no slots for whole layers, no large graph)
     {   const char* dn = m->gpus_.size() == 1 ? tmem::dev_name(tmem::queue_device(m->gpus_[0])) : "";
-        m->own_prompts_ = m->tlm_on_ && m->tlm_v2_ && cuda_like(dn) && opt.parallel <= 1 &&
+        m->own_prompts_ = m->tlm_on_ && m->tlm_v2_ && cuda_like(dn) && Model::own_conns(hp.arch, opt.parallel) &&
                           (own_prompts_on() ? m->own_family() : prompt_switch(true) && hp.nemochonk && !m->pool_ && m->place_.ssd_weights == 0);
     }
     // (Qwen4 with experts in RAM: its reader's memory beside ggml's, see prompt_room_mb_)
     {   const char* dn = m->gpus_.size() == 1 ? tmem::dev_name(tmem::queue_device(m->gpus_[0])) : "";
         const bool off = std::getenv("TIERLM_Q4X_PREFILL_RAM") && std::getenv("TIERLM_Q4X_PREFILL_RAM")[0] == '0';
-        if (!off && prompt_switch(false) && m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen4exp" || (hp.qwen35() && m->own_prompts_ && (hp.is_moe() || m->place_.cpu_weights <= m->ram_table_bytes()))) && cuda_like(dn) && opt.parallel <= 1 && !m->pool_blocks_reader() &&
+        if (!off && prompt_switch(false) && m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen4exp" || (hp.qwen35() && m->own_prompts_ && (hp.is_moe() || m->place_.cpu_weights <= m->ram_table_bytes()))) && cuda_like(dn) && Model::own_conns(hp.arch, opt.parallel) && !m->pool_blocks_reader() &&
             (m->pool_ || m->place_.ssd_layers == 0) && (m->own_prompts_ || m->place_.cpu_weights > m->ram_table_bytes())) m->prompt_room_mb_ = m->prompt_room_want();
     }
     if (!m->own_prompts_) m->setup_stream();

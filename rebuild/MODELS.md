@@ -103,3 +103,5 @@ step needs it: a picture's words through an MTP block, or anything the engine re
 
 RX 5000 cards: ROCm 10 as installed here has no library package for them (`scripts\install-rocm.bat` starts at the RX 6000).
 Our own code compiles for them; ggml's AMD part may not run there. It stops mattering when ggml is gone.
+
+- **Several connections (Dec 25):** Qwen3.5 to 3.8, Qwen4 and NemoChonk have code for them on the new engine, switched off (`TIERLM_OWN_CONNS=1`: on), run only with Qwen3.8-9B and 2 connections: right text, 6% slower than ggml. Off, several connections still use ggml's graph for every model; gpt-oss, Gemma 4 and the rest have no code for it yet. `rebuild/results/5080-2026-12-25-own-conns`.

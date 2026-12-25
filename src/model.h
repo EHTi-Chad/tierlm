@@ -241,7 +241,10 @@ public:
     // reference type, then with the loaded one, then puts the loaded size and type back. Throws if it doesn't fit
     // (the old size and type are then made again). Not while a step runs (the caller holds the engine's lock).
     void remake_kv(int new_ctx, const std::string& type);
-    int ctx_in_use() const { return hi_; }
+    // the context the conversations in the cache need: what resize_ctx can't go below
+    int ctx_in_use() const;
+    // the tokens each conversation may hold
+    int seq_ctx() const { return seq_region_ > 0 ? seq_region_ : max_ctx_ / std::max(1, n_seq_max()); }
     // The SSD tier's keep set (ssd_keep.h): picks, how many found their expert kept in RAM, bytes kept and the budget
     // (the RAM pool's use since the last call: false when the model has none)
     bool pool_stats(RamPool::Stats& s) { if (!pool_) return false; s = pool_->take_stats(); return true; }

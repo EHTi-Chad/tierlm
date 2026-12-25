@@ -10,6 +10,9 @@
     // conversation's positions are its cells, as before.
     std::vector<int> cell_seq_, cell_pos_;
     std::vector<std::vector<int>> seq_cells_;
+    // Several conversations on the new engine: each has this many cells of its own, conversation s's position p in cell s seq_region_ + p.
+    // 0: cells handed out lowest first, to whoever asks (one conversation, or ggml's graph)
+    int seq_region_ = 0;
     // (Qwen3.5) per conversation: each position's 3-part position, and the next text position
     std::vector<std::vector<std::array<int, 3>>> seq_rope_;
     std::vector<int> seq_next_;

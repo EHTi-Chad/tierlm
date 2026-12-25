@@ -2189,7 +2189,7 @@ int main(int argc, char** argv) {
         if (o.parallel > 1) {            // several connections: each gets its share of the cache
             eng.slots.resize(o.parallel);
             eng.free_slots = o.parallel;
-            eng.ctx_per = eng.model->max_ctx() / o.parallel;
+            eng.ctx_per = eng.model->seq_ctx();
             eng.batch.start(eng.model.get(), &eng.threads);
             std::fprintf(stderr, "connections: %d at once, %d tokens of context each\n", o.parallel, eng.ctx_per);
         }
@@ -3131,7 +3131,7 @@ int main(int argc, char** argv) {
         const auto t0 = std::chrono::steady_clock::now();
         try { eng.model->resize_ctx(want * conns); }
         catch (const std::exception& e) { return oai_error(res, 409, e.what()); }
-        if (!eng.slots.empty()) eng.ctx_per = want;
+        if (!eng.slots.empty()) eng.ctx_per = std::min(want, eng.model->seq_ctx());
         // (kept for next time with the other load settings of this model)
         std::error_code ec;
         const std::string id = model_key(eng.path);                  // (as loaded_id below)

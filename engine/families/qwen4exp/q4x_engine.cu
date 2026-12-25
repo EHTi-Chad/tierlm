@@ -184,7 +184,7 @@ public:
     rstream_t stream{}, side{};
 #if !defined(TLM_HOST_EMU)
     cudaEvent_t ev_fork = nullptr, ev_join = nullptr;
-    cudaGraphExec_t graphs[3][WMAX + 1] = {};   // a step, an undoable check, a prompt's window (no_head)
+    cudaGraphExec_t graphs[5][WMAX + 1] = {};   // a step, an undoable check, a prompt's window (no_head); several conversations' step, their window without the head
     int cc_major = 0;
 #endif
     bool pdl = false;
@@ -218,6 +218,9 @@ public:
     std::vector<int32_t> sh_host; std::vector<uint8_t> sh_in;    // the shortlist's ids, membership by id
     long st_in = 0, st_same = 0, st_out = 0;
     float * hm_e = nullptr, * hm_h = nullptr, * hm_hout = nullptr, * hm_logit = nullptr, * hm_pick = nullptr;              // pinned
+    ShCols * d_sh = nullptr, * h_sh = nullptr;   // (Model::n_seq > 1) the columns of a step several conversations share
+    const ShCols * shc = nullptr;          // d_sh while such a step is recorded, else null
+    const int * sh_base() const { return shc ? shc->base : nullptr; }
     Step * cur = nullptr;                  // the Step the kernels being recorded read (d_step or d_mstep)
     // the accept step (check): sampler scratch, the job's inputs, the report.
     // One block of inputs a check, copied to the card at the start of its graph: the sampler's job (settings, sizes and
@@ -636,7 +639,7 @@ public:
         return s;
     }
     struct Prod { Mat w; WSeg s; };
-    struct ConvCfg { const float * cw; const float * cst; float * cout; };
+    struct ConvCfg { const float * cw; const float * cst; float * cout; int64_t next = 0; };
     // Matrices reading one 8-bit input (column stride xs blocks): grouped by type, up to 4 a launch
     // xf: the same input as floats (stride xfs), for the matrices kept as floats (TIERLM_Q4X_FLOAT_IN=0: the 8-bit input, as before)
     const bool float_in = !(std::getenv("TIERLM_Q4X_FLOAT_IN") && std::getenv("TIERLM_Q4X_FLOAT_IN")[0] == '0');
@@ -649,7 +652,7 @@ public:
             std::memset(&p, 0, sizeof p);
             p.k = k; p.parts = qtype_ok(t) ? parts : 1; p.x = x; p.x_stride = xs; p.n_dev = &cur->n;
             p.X = X; p.X_stride = (int64_t) HC * E; p.E = E; p.HC = HC; p.inj = injf; p.inj_stride = HC;
-            if (cv) { p.conv_w = cv->cw; p.conv_state = cv->cst; p.cout = cv->cout; p.cout_stride = CD; p.cd = CD; p.kc = m.ssm_conv; }
+            if (cv) { p.conv_w = cv->cw; p.conv_state = cv->cst; p.cout = cv->cout; p.cout_stride = CD; p.cd = CD; p.kc = m.ssm_conv; p.sh = shc; p.sh_stride = cv->next; }
             if (float_in && ftype_ok(t)) { p.xf = xf; p.xf_stride = xfs; }
             std::vector<Prod> rest;
             for (auto & e : list) { if (e.w.type == t && p.nseg < 4) p.s[p.nseg++] = e.s; else rest.push_back(e); }
@@ -834,7 +837,7 @@ public:
         std::memset(&a, 0, sizeof a);
         a.state = L.ssm_state; a.cv = dcv[g]; a.cv_stride = CD; a.ba = bab[g]; a.ba_stride = 2 * Hv; a.dt = L.dt; a.A = L.a;
         a.o = dno; a.o_stride = S * Hv; a.z = proj[g] + CD; a.z_stride = CD + S * Hv; a.norm_w = L.ssm_norm; a.oq = oq; a.oq_stride = oq_cols();
-        a.cnt = dncnt; a.sig_gate = m.dn_sigmoid_gate ? 1 : 0; a.Hk = Hk; a.Hv = Hv; a.grouped = 0; a.eps = m.rms_eps; a.n_dev = &cur->n; a.gdn_v = knob_gdn();
+        a.cnt = dncnt; a.sig_gate = m.dn_sigmoid_gate ? 1 : 0; a.Hk = Hk; a.Hv = Hv; a.grouped = 0; a.eps = m.rms_eps; a.n_dev = &cur->n; a.gdn_v = knob_gdn(); a.sh = shc; a.sh_stride = L.ssm_next;
         return a;
     }
     // the conversation state advanced by Step::n_keep tokens: DeltaNet memories and convolution inputs, n-gram history
@@ -886,8 +889,9 @@ public:
             std::memset(&pp, 0, sizeof pp);
             pp.X = X; pp.key = pkey; pp.val = pval; pp.nk = L.ple_norm_key; pp.nq = L.ple_norm_query; pp.nc = L.ple_norm_conv;
             pp.conv = L.ple_conv; pp.state = L.ple_state; pp.g = pg; pp.E = E; pp.HC = HC; pp.K = m.ple_kernel; pp.DIL = m.ple_dil;
-            pp.eps = m.rms_eps; pp.st = cur;
-            go("k_ple", k_ple, dim3(HC), dim3(1024), 0, pp);
+            pp.eps = m.rms_eps; pp.st = cur; pp.sh = shc; pp.sh_stride = L.ple_next;
+            if (shc) go("k_ple<1>", k_ple<true>, dim3(HC), dim3(1024), 0, pp);
+            else go("k_ple", k_ple<false>, dim3(HC), dim3(1024), 0, pp);
         }
         pmark(P_MIXA);
         if (!mixer(L.mix_attn, true, W, "attention mixer")) return false;
@@ -901,7 +905,7 @@ public:
             else { l.push_back({L.qkv, wseg(L.qkv, WE_CONV, proj[g], ps)}); l.push_back({L.z, wseg(L.z, WE_STORE, proj[g] + CD, ps)}); }
             if (L.ba.data) l.push_back({L.ba, wseg(L.ba, WE_STORE, bab[g], 2 * Hv)});
             else { l.push_back({L.beta, wseg(L.beta, WE_STORE, bab[g], 2 * Hv)}); l.push_back({L.alpha, wseg(L.alpha, WE_STORE, bab[g] + Hv, 2 * Hv)}); }
-            const ConvCfg cc{L.conv_w, L.conv_state, dcv[g]};
+            const ConvCfg cc{L.conv_w, L.conv_state, dcv[g], L.conv_next};
             pmark(P_GDN_IN);
             bool same_t = gdn_ctr != nullptr && !tr && l.size() <= 4 && L.ssm_out.type == T_Q8_0;
             for (auto & e : l) same_t = same_t && e.w.type == T_Q8_0;
@@ -911,7 +915,7 @@ public:
                 WgemvEpiArgs & pi = ga.pin;
                 pi.k = E; pi.parts = 1; pi.x = hq; pi.x_stride = E / 32; pi.n_dev = &cur->n;
                 pi.X = X; pi.X_stride = (int64_t) HC * E; pi.E = E; pi.HC = HC; pi.inj = injf; pi.inj_stride = HC;
-                pi.conv_w = cc.cw; pi.conv_state = cc.cst; pi.cout = cc.cout; pi.cout_stride = CD; pi.cd = CD; pi.kc = m.ssm_conv;
+                pi.conv_w = cc.cw; pi.conv_state = cc.cst; pi.cout = cc.cout; pi.cout_stride = CD; pi.cd = CD; pi.kc = m.ssm_conv; pi.sh = shc; pi.sh_stride = cc.next;
                 for (auto & e : l) pi.s[pi.nseg++] = e.s;
                 ga.g = gdn_args(li); ga.write = undo_mode ? 0 : 1;
                 ga.conv_state = L.conv_state; ga.raw = proj[g]; ga.raw_stride = ps; ga.cd = CD; ga.kc = m.ssm_conv; ga.acc_dev = &cur->n;
@@ -921,13 +925,18 @@ public:
                 po.s[po.nseg++] = wseg(L.ssm_out, WE_INJECT, nullptr, 0);
                 ga.n1 = (wepi_items(pi) + 3) / 4; ga.n3 = (wepi_items(po) + 3) / 4; ga.ctr = gdn_ctr;
                 const int items = ga.n1 + Hv * 4 + (undo_mode ? 0 : (CD + 127) / 128) + ga.n3;
-                go("k_gdn_mid<Q8_0,Q8_0>", k_gdn_mid<T_Q8_0, T_Q8_0>, dim3((unsigned) std::max(1, std::min(4 * sms, items))), dim3(128), 0, ga);
+                if (shc) go("k_gdn_mid<Q8_0,Q8_0,1>", k_gdn_mid<T_Q8_0, T_Q8_0, true>, dim3((unsigned) std::max(1, std::min(4 * sms, items))), dim3(128), 0, ga);
+                else go("k_gdn_mid<Q8_0,Q8_0>", k_gdn_mid<T_Q8_0, T_Q8_0>, dim3((unsigned) std::max(1, std::min(4 * sms, items))), dim3(128), 0, ga);
                 ++tp;                                   // (the trace point this layer would have written: traced steps never fuse)
             } else {
             if (!products(l, hq, E / 32, E, W, "DeltaNet in", 1, &cc, h, E)) return false;
             pmark(P_GDN);
             const GdnArgs ga = gdn_args(li);
-            if (undo_mode) go("k_gdn<1,0>", k_gdn<true, false>, dim3(Hv, 4), dim3(128), 0, ga);
+            if (shc) {
+                go("k_gdn_sh", k_gdn_sh, dim3(Hv, 4), dim3(128), 0, ga);
+                go("k_gdn_conv_commit_sh", k_gdn_conv_commit_sh, dim3((CD + 255) / 256), dim3(256), 0, L.conv_state, shc, L.conv_next, (const float *) proj[g], ps, CD,
+                   m.ssm_conv, (const int *) &cur->n);
+            } else if (undo_mode) go("k_gdn<1,0>", k_gdn<true, false>, dim3(Hv, 4), dim3(128), 0, ga);
             else {
                 go("k_gdn<1,1>", k_gdn<true, true>, dim3(Hv, 4), dim3(128), 0, ga);
                 go("k_gdn_conv_commit", k_gdn_conv_commit, dim3((CD + 255) / 256), dim3(256), 0, L.conv_state, (const float *) proj[g], ps, CD,
@@ -962,7 +971,7 @@ public:
                 ap.ik_out = idxk + (size_t) (L.qsa_slot > 0 ? L.qsa_slot : 0) * D; ap.ik_out_stride = m.n_qsa * D;
                 ap.qsa_heads = QH; ap.qsa_dim = D; ap.ratio = L.qsa_ratio;
             }
-            ap.n_dev = &cur->n;
+            ap.n_dev = &cur->n; ap.base_c = sh_base();
             if (kv_only) ap.n_head = 0;                 // (block b is then key head b: no query heads)
             go("k_attn_prep", k_attn_prep, dim3(ap.n_head + nkv + (L.qsa_ratio ? 1 : 0), W), dim3(hd), 0, ap);
             if (kv_only) return err.empty();
@@ -970,14 +979,14 @@ public:
             std::memset(&at, 0, sizeof at);
             at.q = qbuf; at.q_stride = nh * hd; at.k_cache = ap.k_cache; at.v_cache = ap.v_cache; at.k_cell = ap.k_cell; at.v_cell = ap.v_cell;
             at.part_o = part_o; at.part_m = part_m; at.part_l = part_l; at.n_head = nh; at.n_kv = nkv;
-            at.scale = m.kq_scale > 0 ? m.kq_scale : 1.0f / std::sqrt((float) hd); at.R = L.qsa_ratio ? L.qsa_ratio : 1; at.pos = pos; at.n_dev = &cur->n;
+            at.scale = m.kq_scale > 0 ? m.kq_scale : 1.0f / std::sqrt((float) hd); at.R = L.qsa_ratio ? L.qsa_ratio : 1; at.pos = pos; at.n_dev = &cur->n; at.base_c = sh_base();
             at.split = att_split; at.min_chunk = att_split != kAttSplit ? 64 : 0;   // (parts of 64+ cells, up to att_split of them)
             if (L.qsa_ratio) {
                 QsaArgs qp;
                 std::memset(&qp, 0, sizeof qp);
                 qp.kc = (const uint16_t *) L.kc; qp.iq = iqbuf; qp.iq_stride = QH * D; qp.score = score; qp.score_stride = ss;
                 qp.sel = qsel; qp.sel_stride = top; qp.info = qinfo; qp.heads = QH; qp.D = D; qp.R = L.qsa_ratio; qp.top = m.qsa_budget / L.qsa_ratio;
-                qp.pos = pos; qp.n_dev = &cur->n;
+                qp.pos = pos; qp.n_dev = &cur->n; qp.base_c = sh_base();
                 go("k_qsa_score", k_qsa_score, dim3(2 * sms), dim3(256), qsa_score_smem(QH, D), qp);
                 go("k_qsa_select", k_qsa_select, dim3(W), dim3(1024), 0, qp);
                 at.sel = qsel; at.sel_stride = top; at.info = qinfo;
@@ -2674,7 +2683,7 @@ public:
                     pp.X = X; pp.key = pkey; pp.val = pval; pp.nk = L.ple_norm_key; pp.nq = L.ple_norm_query; pp.nc = L.ple_norm_conv;
                     pp.conv = L.ple_conv; pp.state = L.ple_state; pp.g = pg; pp.E = E; pp.HC = HC; pp.K = m.ple_kernel; pp.DIL = m.ple_dil;
                     pp.eps = m.rms_eps; pp.st = cur;
-                    go("k_ple", k_ple, dim3(HC), dim3(1024), 0, pp);
+                    go("k_ple", k_ple<false>, dim3(HC), dim3(1024), 0, pp);
                 }
                 if (!pf_wide(L.mix_attn, true) && !mixer(L.mix_attn, true, 16, "attention mixer")) return false;
             }
@@ -2921,11 +2930,27 @@ public:
         (void) want_hid;
         return err.empty();
     }
+    int pf_seq = 0;                             // set_prefill_seq
+    void set_prefill_seq(int s) override { pf_seq = s > 0 && s < m.n_seq ? s : 0; }
+    // the layers' memories moved to the s-th conversation after (before, s < 0) the one they are at. For kernels launched now, never for a
+    // graph: a graph keeps the addresses it was recorded with
+    void seq_shift(int s) {
+        if (!s) return;
+        const int64_t rows = (int64_t) s * m.seq_ctx;
+        for (Layer & L : m.layers) {
+            if (L.conv_state) L.conv_state += s * L.conv_next;
+            if (L.ssm_state) L.ssm_state += s * L.ssm_next;
+            if (L.ple_state) L.ple_state += s * L.ple_next;
+            if (L.k_cache) L.k_cache = (uint8_t *) L.k_cache + rows * (int64_t) L.k_row;
+            if (L.v_cache) L.v_cache = (uint8_t *) L.v_cache + rows * (int64_t) L.v_row;
+            if (L.kc) L.kc = (uint8_t *) L.kc + rows * m.qsa_dim * 2;
+        }
+    }
     int prefill(int n, int pos0, const float * e, const float * pl, int n_logits, float * out_logits, float * out_idx, float * out_hid, float * out_taps) override {
         if (n <= 16 || n_logits < 1) { err = "prefill: 17 tokens at least, and some logits"; return 1; }
         if (pending_undo) { err = "a check wasn't accepted before the prompt"; return 1; }
         if (!pf_alloc()) return 1;
-        if (n > pf_max || pos0 < 0 || pos0 + n > m.ctx) { err = "prefill: out of range"; return 2; }
+        if (n > pf_max || pos0 < 0 || pos0 + n > (m.n_seq > 1 ? m.seq_ctx : m.ctx)) { err = "prefill: out of range"; return 2; }
         const std::string why = pf_refuse(n, pos0, n_logits);
         if (!why.empty()) { err = "prefill: " + why; return 2; }
         pf_by_id = !e;
@@ -2936,6 +2961,8 @@ public:
         wait_commit();
         pf_ms.clear();
         pf_mark(nullptr);
+        struct SeqAt { Impl & e; int s; ~SeqAt() { e.seq_shift(-s); e.pf_seq = 0; } } seq_at{*this, pf_seq};
+        seq_shift(pf_seq);
         if (!(m.nc ? nc_record_prefill(n, pos0, n_logits) : record_prefill(n, pos0, out_hid != nullptr, n_logits)) || !pf_sends_done()) { pf_sends_done(); pf_base(); return 1; }
         std::string e2;
         if (!sync_step(e2)) { err = e2; return 1; }
@@ -2964,6 +2991,7 @@ public:
         pmark(P_IN);
         if (!family) {
             copy(d_step, h_step, sizeof(Step), H2D);
+            if (shc) copy(d_sh, h_sh, sizeof(ShCols), H2D);
             if (m.tok_embd.data) copy(tok, h_tok, (size_t) W * 4, H2D);
             else copy(embd, h_embd, (size_t) W * E * 4, H2D);
             if (K_ple > 0 && !(check_mode && takes_late_ple())) copy(ple_in, h_ple, (size_t) W * K_ple * 4, H2D);
@@ -3111,6 +3139,7 @@ public:
         if (m.nc) { static const float one[4] = {1.0f, 1.0f, 1.0f, 1.0f}; r_copy(nc_one, one, sizeof one, H2D, stream); }
         r_zero(tctk, kTcTk * sizeof(int), stream);     // (the tensor-core tile tickets start at zero; kernels leave them so)
         if (!family) {
+            if (m.n_seq > 1 && !r_alloc_host((void **) &h_sh, sizeof(ShCols))) return fail("not enough memory for the step's buffers");
             if (!r_alloc_host((void **) &h_step, sizeof(Step)) || !r_alloc_host((void **) &h_embd, (size_t) WMAX * E * 4) ||
                 !r_alloc_host((void **) &h_tok, WMAX * 4) || !r_alloc_host((void **) &h_ple, (size_t) WMAX * (K_ple > 0 ? K_ple : 1) * 4) ||
                 !r_alloc_host((void **) &h_logits, (size_t) WMAX * vstride * 4) ||
@@ -3316,6 +3345,7 @@ public:
         const size_t Wn = WMAX;
         TAKE(d_step, Step, 1);
         if (!family) TAKE(d_cmt, Step, 1);
+        if (!family && m.n_seq > 1) TAKE(d_sh, ShCols, 1);
         if (m.mtp.on) {
             TAKE(d_mstep, Step, 1); TAKE(d_cstep, Step, 1); TAKE(m_e, float, Wn * E); TAKE(m_h, float, Wn * HC * E); TAKE(m_a, float, Wn * E);
             TAKE(m_hout, float, Wn * HC * E); TAKE(m_logits, float, Wn * vstride); TAKE(m_pick, float, 2 * Wn + 4);
@@ -3628,6 +3658,7 @@ public:
         if (h_ple_ready) r_free_host(h_ple_ready);
         for (void * p : {(void *) h_pfst, (void *) h_pos, (void *) h_pf, (void *) h_xsc}) if (p) r_free_host(p);
         for (void * p : {(void *) h_din, (void *) h_dinc, (void *) h_dtaps, (void *) h_dout, (void *) h_demb, (void *) h_cstep, (void *) hm_ce, (void *) hm_ch, (void *) h_cmt}) if (p) r_free_host(p);
+        if (h_sh) r_free_host(h_sh);
         for (void * p : {(void *) h_step, (void *) h_embd, (void *) h_tok, (void *) h_ple, (void *) h_logits, (void *) h_idx, (void *) h_hid, (void *) h_taps,
                           (void *) hc_out, (void *) hc_in, (void *) hc_q, (void *) hc_row, (void *) h_picks, (void *) h_mstep, (void *) hm_e, (void *) hm_h, (void *) hm_hout, (void *) hm_logit, (void *) hm_pick, (void *) hch_in, (void *) hch_row}) if (p) r_free_host(p);
     }
@@ -3669,8 +3700,40 @@ public:
         }
     }
 
+    int shd_n = 0, sh_seq[WMAX] = {}, sh_pos[WMAX] = {};      // set_shared: the next step's
+    void set_shared(const int * seq, const int * pos, int n) override {
+        shd_n = seq && pos && n > 0 && n <= WMAX ? n : 0;
+        for (int c = 0; c < shd_n; ++c) { sh_seq[c] = seq[c]; sh_pos[c] = pos[c]; }
+    }
+    // the shared step's columns; false: they aren't as set_shared wants them
+    bool fill_shared(int n) {
+        if (shd_n != n || m.n_seq < 2 || !h_sh) { err = "a shared step without its conversations"; return false; }
+        const int R = m.n_qsa > 0 ? qsa_R() : 1;
+        bool used[256] = {};
+        for (int c = 0; c < n; ) {
+            const int s = sh_seq[c];
+            if (s < 0 || s >= m.n_seq || s >= 256 || used[s]) { err = "a shared step's conversations aren't in order"; return false; }
+            used[s] = true;
+            int e = c;
+            while (e < n && sh_seq[e] == s) {
+                if (sh_pos[e] < 0 || sh_pos[e] >= m.seq_ctx || sh_pos[e] != sh_pos[c] + e - c) { err = "a position past its conversation's context"; return false; }
+                ++e;
+            }
+            for (int j = c; j < e; ++j) { h_sh->seq[j] = s; h_sh->start[j] = c; h_sh->end[j] = e; h_sh->base[j] = s * m.seq_ctx; h_step->pos[j] = sh_pos[j]; }
+            c = e;
+        }
+        for (int c = n; c < WMAX; ++c) { h_sh->seq[c] = 0; h_sh->start[c] = c; h_sh->end[c] = c + 1; h_sh->base[c] = 0; h_step->pos[c] = 0; }
+        if (!rope_n)
+            for (int j = 0; j < 3; ++j) for (int c = 0; c < WMAX; ++c) { h_step->r3[j][c] = h_step->pos[c]; h_step->b3[j][c] = h_step->pos[c] - R + 1; }
+        return true;
+    }
+    int qsa_R() const { for (const Layer & L : m.layers) if (L.qsa_ratio) return L.qsa_ratio; return 1; }
+
     int step(int n, int pos0, const float * e, const int32_t * tokens, const float * pl, bool undo, float * out_logits, float * out_idx,
              float * out_hid, float * out_taps) override {
+        const bool sh_ = shd_n > 0;
+        struct Shared { Impl & e; ~Shared() { e.shd_n = 0; e.shc = nullptr; } } sh_guard{*this};
+        if (sh_) { if (undo) { err = "a check of several conversations"; return 1; } pos0 = 0; }
         if (family) { err = "step() is the standalone call"; return 1; }
         if (n < 1 || n > WMAX) { err = "window of " + std::to_string(n) + " tokens"; return 1; }
         if (pos0 < 0 || pos0 + n > m.ctx) { err = "position " + std::to_string(pos0 + n - 1) + " is past the context"; return 1; }
@@ -3681,6 +3744,7 @@ public:
         h_step->n = n; h_step->pos0 = pos0; h_step->undo = undo ? 1 : 0; h_step->n_keep = undo ? 0 : n;
         for (int c = 0; c < WMAX; ++c) h_step->pos[c] = pos0 + c;
         fill_rope(*h_step, pos0);
+        if (sh_) { if (!fill_shared(n)) return 1; shc = d_sh; }
         if (m.tok_embd.data) {
             if (!tokens) { err = "token ids needed"; return 1; }
             std::memcpy(h_tok, tokens, (size_t) n * 4);
@@ -3723,7 +3787,7 @@ public:
             if (!ok) return 1;
 #else
             if (o.graphs && !prof_uncaptured()) {
-                cudaGraphExec_t & gx = graphs[nh_ ? 2 : undo ? 1 : 0][W];
+                cudaGraphExec_t & gx = graphs[sh_ ? (nh_ ? 4 : 3) : nh_ ? 2 : undo ? 1 : 0][W];
                 pgraph = true;
                 if (!gx) {
                     cudaGraph_t g = nullptr;

@@ -81,6 +81,7 @@ struct Layer {
     const float * conv_w = nullptr, * dt = nullptr, * a = nullptr, * ssm_norm = nullptr;
     float * conv_state = nullptr;   // [conv_dim][kc - 1], oldest first
     float * ssm_state = nullptr;    // [Hv][S][S], transposed per head
+    int64_t conv_next = 0, ssm_next = 0, ple_next = 0;   // several conversations (Model::n_seq): floats from one's state to the next one's
     // gated attention (+ QSA indexer)
     Mat wq, wk, wv, wo;
     const float * q_norm = nullptr, * k_norm = nullptr;
@@ -167,6 +168,8 @@ struct Model {
     int n_vocab = 0;
     int ple_dim = 0, ple_heads = 0, ple_kernel = 0, ple_dil = 0;
     int ctx = 0;                    // positions the caches hold
+    int n_seq = 1, seq_ctx = 0;     // conversations, and the rows of the caches each has: conversation s's position p is row s seq_ctx + p
+                                    // (a multiple of the QSA block). Checks, MTP and DFlash work on conversation 0 only
     int rope_sec[4] = {0, 0, 0, 0}; // the 3-part positions' sections (interleaved: attn.cuh r3); 0: one part
     int kv_type = 0;                // the caches' type, kcommon.cuh's CtxType: 0 f16, 1 q8_0, 2 f32, 3 q5_0, 4 q4_0
     std::vector<Layer> layers;
@@ -307,6 +310,11 @@ public:
     // picture of r x c words takes r c cells and moves the text after it on by max(r, c)). A token id below 0 in step(): a
     // picture's word, its row in embd.
     virtual void set_rope(const int * r3, const int * b3, int n) = 0;
+    // before a step() without undo: its tokens' conversations and positions (Model::n_seq > 1), a conversation's tokens together and in
+    // order. step()'s pos0 is then ignored; set_rope, if the positions aren't the rotary ones, as always. For that one step.
+    virtual void set_shared(const int * seq, const int * pos, int n) = 0;
+    // before a prefill(): which conversation reads it (0 unless set). For that one call.
+    virtual void set_prefill_seq(int s) = 0;
     virtual int accept(int n_keep) = 0;          // after an undo step: keep its first n_keep tokens' state
     // The MTP block over n tokens at positions pos0..: embedding rows [n][E] (host floats), the stream copies it reads
     // [n][HC E]; out: its own copies [n][HC E] (for the next guess) or null, the last token's best guess and its

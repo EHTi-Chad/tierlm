@@ -125,7 +125,9 @@ struct PleP {
     int E, HC, K, DIL;
     float eps;
     const Step * st;
+    const ShCols * sh; int64_t sh_stride;       // several conversations in the window (SH): their columns, the numbers between their states
 };
+template <bool SH = false>
 __global__ void __launch_bounds__(1024) k_ple(const PleP p) {
     tlm_pdl_wait();
     tlm_pdl_trigger();
@@ -154,17 +156,21 @@ __global__ void __launch_bounds__(1024) k_ple(const PleP p) {
     for (int e = threadIdx.x; e < p.E; e += blockDim.x) {
         const int64_t ch = off + e;
         float seq[PLE_SL_MAX + WMAX];
-        for (int r = 0; r < SL; ++r) seq[r] = p.state[(int64_t) r * C + ch];
-        for (int c = 0; c < n; ++c) {
+        for (int g0 = 0, g1 = n; g0 < n; g0 = g1) {     // (a conversation at a time; without SH there is one)
+        float * state = p.state;
+        if (SH) { g1 = p.sh->end[g0] > g0 ? p.sh->end[g0] : g0 + 1; state += p.sh->seq[g0] * p.sh_stride; }
+        for (int r = 0; r < SL; ++r) seq[r] = state[(int64_t) r * C + ch];
+        for (int c = g0; c < g1; ++c) {
             const float gv = p.val[(int64_t) c * p.E + e] * gts[c];
             const float gvn = gv * rgs[c] * p.nc[ch];
-            seq[SL + c] = gvn;
+            seq[SL + c - g0] = gvn;
             p.g[c * C + ch] = gvn;
             float acc = 0.0f;
-            for (int t = 0; t < p.K; ++t) acc += seq[c + t * p.DIL] * p.conv[ch * p.K + t];
+            for (int t = 0; t < p.K; ++t) acc += seq[c - g0 + t * p.DIL] * p.conv[ch * p.K + t];
             p.X[c * C + ch] += gv + silu_f(acc);
         }
-        if (!p.st->undo) for (int r = 0; r < SL; ++r) p.state[(int64_t) r * C + ch] = seq[n + r];
+        if (!p.st->undo) for (int r = 0; r < SL; ++r) state[(int64_t) r * C + ch] = seq[g1 - g0 + r];
+        }
     }
 }
 

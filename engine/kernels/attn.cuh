@@ -62,7 +62,9 @@ struct AttnPrepArgs {
     // 2 when i % 3 == 2 and i < 3 sec2, else part 0: for text, whose parts are equal, plain NeoX. The indexer's rotations too
     // (unlike mpos). A picture's words have 3 different parts, and text after one a position that isn't its cell.
     const int * r3, * b3; int r3_stride, sec1, sec2;
+    const int * base_c;                             // several conversations: each token's first cell (its cell: base_c[c] + pos[c]); null: 0
 };
+static __device__ __forceinline__ int cell0(const int * base_c, int c) { return base_c ? base_c[c] : 0; }
 
 static __device__ __forceinline__ float r3_pos(const AttnPrepArgs & p, const int * r, int c, int t) {
     const int i = t % (p.n_rot / 2 > 0 ? p.n_rot / 2 : 1);
@@ -110,8 +112,8 @@ __global__ void __launch_bounds__(256) k_attn_prep(const AttnPrepArgs p) {
         __syncthreads();
         const float kr = rope_neox(sh, t, p.n_rot, pos, p.base, p.fscale, p.mscale);
         const int64_t hb = kv_row_bytes(p.kv_type, hd);
-        uint8_t * krow = p.k_cache + (int64_t) p.pos[c] * p.k_cell + g * hb;
-        uint8_t * vrow = p.v_cache + (int64_t) p.pos[c] * p.v_cell + g * hb;
+        uint8_t * krow = p.k_cache + (int64_t) (cell0(p.base_c, c) + p.pos[c]) * p.k_cell + g * hb;
+        uint8_t * vrow = p.v_cache + (int64_t) (cell0(p.base_c, c) + p.pos[c]) * p.v_cell + g * hb;
         kv_put32(p.kv_type, krow, t & ~31, kr);
         kv_put32(p.kv_type, vrow, t & ~31, p.vv[(size_t) c * p.vv_stride + (size_t) g * hd + t]);
         return;
@@ -122,7 +124,7 @@ __global__ void __launch_bounds__(256) k_attn_prep(const AttnPrepArgs p) {
     for (int cc = 0; cc < n; ++cc) {
         if (t < D) {
             const float raw = p.ik[(size_t) cc * p.ik_stride + t];
-            p.kc[(size_t) p.pos[cc] * D + t] = f2h_bits(raw);
+            p.kc[(size_t) (cell0(p.base_c, cc) + p.pos[cc]) * D + t] = f2h_bits(raw);
             if (p.ik_out) p.ik_out[(size_t) cc * p.ik_out_stride + t] = raw;
         }
         for (int h = 0; h < p.qsa_heads; ++h) {
@@ -137,11 +139,11 @@ __global__ void __launch_bounds__(256) k_attn_prep(const AttnPrepArgs p) {
     __threadfence();
     __syncthreads();
     for (int cc = 0; cc < n; ++cc) {                    // block keys, after every raw key of the window is in
-        const int pc = p.pos[cc];
+        const int pc = p.pos[cc], pw = cell0(p.base_c, cc) + pc;
         if ((pc + 1) % R != 0) continue;
         float m = 0.0f;
         if (t < D) {
-            for (int j = 0; j < R; ++j) m += h2f_d(((const volatile uint16_t *) p.kc)[(size_t) (pc - R + 1 + j) * D + t]);
+            for (int j = 0; j < R; ++j) m += h2f_d(((const volatile uint16_t *) p.kc)[(size_t) (pw - R + 1 + j) * D + t]);
             m /= (float) R;
         }
         const float v = head_norm(m, t, D, p.ik_norm, p.eps, scratch);
@@ -149,7 +151,7 @@ __global__ void __launch_bounds__(256) k_attn_prep(const AttnPrepArgs p) {
         __syncthreads();
         const float r = t < D ? rope_neox(sh, t, p.n_rot, p.b3 ? r3_pos(p, p.b3, cc, t) : (float) (pc - R + 1), p.base, 1.0f, 1.0f) : 0.0f;
         __syncthreads();
-        if (t < D) p.kc[(size_t) pc * D + t] = f2h_bits(r);
+        if (t < D) p.kc[(size_t) pw * D + t] = f2h_bits(r);
     }
     tlm_pdl_trigger();
 }
@@ -163,6 +165,7 @@ struct QsaArgs {
     int heads, D, R, top;
     const int * pos;
     const int * n_dev;
+    const int * base_c;                             // (AttnPrepArgs::base_c)
 };
 
 // Grid: any (e.g. 2-4 blocks an SM); 256 threads; dynamic shared memory kWinMax * heads * D floats.
@@ -181,13 +184,20 @@ __global__ void __launch_bounds__(256) k_qsa_score(const QsaArgs p) {
     const int warps = (int) gridDim.x * ((int) blockDim.x / TLM_WS);
     const float inv = k_rsqrt((float) p.D);
     for (int b = (int) blockIdx.x * ((int) blockDim.x / TLM_WS) + (int) threadIdx.x / TLM_WS; b < nbmax; b += warps) {
-        const uint16_t * k = p.kc + (size_t) (b * p.R + p.R - 1) * p.D;
+        int bs = cell0(p.base_c, 0);
+        const uint16_t * k = p.kc + (size_t) (bs + b * p.R + p.R - 1) * p.D;
         float kv[8];
 #pragma unroll
         for (int j = 0; j < 8; ++j) kv[j] = j < per ? h2f_d(k[lane * per + j]) : 0.0f;
         for (int c = 0; c < n; ++c) {
             const int nb = (p.pos[c] + 1) / p.R;
             if (nb <= p.top || b >= nb) continue;                       // (the same for every lane)
+            if (p.base_c && p.base_c[c] != bs) {                        // (another conversation's keys)
+                bs = p.base_c[c];
+                k = p.kc + (size_t) (bs + b * p.R + p.R - 1) * p.D;
+#pragma unroll
+                for (int j = 0; j < 8; ++j) kv[j] = j < per ? h2f_d(k[lane * per + j]) : 0.0f;
+            }
             float s = 0.0f;
             for (int h = 0; h < p.heads; ++h) {
                 float d = 0.0f;
@@ -312,6 +322,7 @@ struct AttArgs {
     // (the part buffers' stride), each at least `min_chunk` cells, so a long span fills the card and a short one isn't cut
     // into slivers. Depends only on the token's span, never on the window.
     int split, min_chunk;
+    const int * base_c;                             // (AttnPrepArgs::base_c)
 };
 
 // Grid (n_kv, split or kAttSplit, kWinMax); 256 threads (HD <= 256).
@@ -329,6 +340,8 @@ __global__ void __launch_bounds__(256) k_attn(const AttArgs p) {
     if (c >= n) return;
     const int G = p.n_head / p.n_kv;
     const int pos = p.pos[c];
+    const int64_t bs = cell0(p.base_c, c);
+    const uint8_t * k_cache = p.k_cache + bs * p.k_cell, * v_cache = p.v_cache + bs * p.v_cell;
     const bool sparse = p.info && p.info[2 * c];
     const int L = sparse ? p.info[2 * c + 1] : pos + 1;
     const int S = p.split > 0 ? p.split : kAttSplit;
@@ -353,7 +366,7 @@ __global__ void __launch_bounds__(256) k_attn(const AttArgs p) {
         }
         __syncthreads();
         for (int tt = wk; tt < nt; tt += NW) {
-            const uint8_t * kr = p.k_cache + (int64_t) pidx[tt] * p.k_cell + g * hb;
+            const uint8_t * kr = k_cache + (int64_t) pidx[tt] * p.k_cell + g * hb;
             float kv[PER];
 #pragma unroll
             for (int j = 0; j < PER; ++j) kv[j] = kv_get(KV, kr, lane * PER + j);
@@ -381,7 +394,7 @@ __global__ void __launch_bounds__(256) k_attn(const AttArgs p) {
 #pragma unroll
             for (int h = 0; h < kAttGMax; ++h) if (h < G) acc[h] *= alpha[h];
             for (int tt = 0; tt < nt; ++tt) {
-                const float v = kv_get(KV, p.v_cache + (int64_t) pidx[tt] * p.v_cell + g * hb, d);
+                const float v = kv_get(KV, v_cache + (int64_t) pidx[tt] * p.v_cell + g * hb, d);
 #pragma unroll
                 for (int h = 0; h < kAttGMax; ++h) if (h < G) acc[h] = tlm_fma(sc[tt][h], v, acc[h]);
             }

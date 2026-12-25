@@ -46,6 +46,7 @@ struct GdnArgs {
     // (wave 8) which body runs: 0 (callers that zero the struct): by width, the pre-computed inputs (v2) from a window of
     // kGdnV2From tokens on, the token-by-token body (v1) below it; 1: always v1; 2: always v2. Both give the same bits.
     int gdn_v;
+    const ShCols * sh; int64_t sh_stride;           // several conversations in the window (k_gdn_sh): their columns, the numbers between their memories
 };
 constexpr int kGdnV2From = 4;
 
@@ -73,7 +74,8 @@ static __device__ __forceinline__ int gdn_alpha_at(const GdnArgs & p, int iv) {
 struct GdnStage { float q[kWinMax][kGdnS], k[kWinMax][kGdnS], v[kWinMax][32], bt[kWinMax], eg[kWinMax]; };
 static __device__ __forceinline__ GdnStage & gdn_stage() { TLM_SHARED GdnStage st; return st; }
 
-template <bool OUT, bool WRITE>
+// SH: the window holds several conversations' tokens; each one's columns run on its own memory, kept at its last one
+template <bool OUT, bool WRITE, bool SH = false>
 static __device__ __forceinline__ void gdn_run_v2(const GdnArgs & p, int iv, int by, int gy) {
     constexpr int S = kGdnS, RW = 8;
     TLM_SHARED int last;
@@ -86,6 +88,7 @@ static __device__ __forceinline__ void gdn_run_v2(const GdnArgs & p, int iv, int
     const int j0 = by * 32 + wk * RW;
     float * M = p.state + (size_t) iv * S * S;
     float m[RW][4];                                 // (its own memory: read before the dependency wait)
+    if (!SH)
 #pragma unroll
     for (int r = 0; r < RW; ++r)
 #pragma unroll
@@ -120,6 +123,13 @@ static __device__ __forceinline__ void gdn_run_v2(const GdnArgs & p, int iv, int
     __syncthreads();
     for (int c = 0; c < n; ++c) {
         float q[4], k[4];
+        if (SH && p.sh->start[c] == c) {
+            const float * Mc = M + p.sh->seq[c] * p.sh_stride;
+#pragma unroll
+            for (int r = 0; r < RW; ++r)
+#pragma unroll
+                for (int i = 0; i < 4; ++i) m[r][i] = Mc[(size_t) (j0 + r) * S + 4 * lane + i];
+        }
 #pragma unroll
         for (int i = 0; i < 4; ++i) { q[i] = qn_s[c][4 * lane + i]; k[i] = kn_s[c][4 * lane + i]; }
         const float bt = bt_s[c], eg = eg_s[c];
@@ -137,8 +147,15 @@ static __device__ __forceinline__ void gdn_run_v2(const GdnArgs & p, int iv, int
                 if (lane == 0) p.o[(size_t) c * p.o_stride + (size_t) iv * S + j0 + r] = y * qs;
             }
         }
+        if (SH && WRITE && p.sh->end[c] == c + 1) {
+            float * Mc = M + p.sh->seq[c] * p.sh_stride;
+#pragma unroll
+            for (int r = 0; r < RW; ++r)
+#pragma unroll
+                for (int i = 0; i < 4; ++i) Mc[(size_t) (j0 + r) * S + 4 * lane + i] = m[r][i];
+        }
     }
-    if (WRITE)
+    if (WRITE && !SH)
 #pragma unroll
         for (int r = 0; r < RW; ++r)
 #pragma unroll
@@ -303,6 +320,12 @@ static __device__ __forceinline__ void gdn_run(const GdnArgs & p, int iv, int by
 template <bool OUT, bool WRITE>
 __global__ void __launch_bounds__(128) k_gdn(const GdnArgs p) {
     gdn_run<OUT, WRITE>(p, (int) blockIdx.x, (int) blockIdx.y, (int) gridDim.y);
+    tlm_pdl_trigger();
+}
+
+// A window of several conversations (plain steps: every token kept). Grid (Hv, 4); 128 threads.
+__global__ void __launch_bounds__(128) k_gdn_sh(const GdnArgs p) {
+    gdn_run_v2<true, true, true>(p, (int) blockIdx.x, (int) blockIdx.y, (int) gridDim.y);
     tlm_pdl_trigger();
 }
 

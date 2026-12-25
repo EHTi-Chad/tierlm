@@ -64,6 +64,8 @@ struct WgemvEpiArgs {
     // blocks). Flash-Next's UD-IQ3_XXS keeps DeltaNet's alpha and beta and the mixers' inject weights in F32, and the old engine
     // gives those exact inputs. It did not cure that file's worse stretches (rebuild/results/5090-2026-12-22-flash-next).
     const float * xf; int xf_stride;
+    // WE_CONV, several conversations in the window: their columns, and the numbers between their conv_states (null: one conversation)
+    const ShCols * sh; int64_t sh_stride;
 };
 
 // Lane `lane`'s sums of a float row for the n columns, float input: units (32 numbers) lane, lane + 32, ... in order
@@ -92,10 +94,13 @@ static __device__ __forceinline__ void we_store(const WgemvEpiArgs & p, const WS
     if (s.epi == WE_CONV && cr < p.cd) {                // (r is the warp's: every lane takes this branch or none)
         // tap j of token c reads the window's token c - (kc - 1) + j, or before the window the state
         const float * cw = p.conv_w + (size_t) cr * p.kc;
+        const float * cs = p.conv_state;
+        int lo = 0;                                     // (its conversation's first column)
+        if (p.sh && c < n) { lo = p.sh->start[c]; cs += p.sh->seq[c] * p.sh_stride; }
         for (int j = 0; j < p.kc; ++j) {
             const int src = c - (p.kc - 1) + j;
             const float xs = tlm_shfl(x, src < 0 ? 0 : src);
-            const float in = src >= 0 ? xs : p.conv_state[(size_t) cr * (p.kc - 1) + (p.kc - 1 + src)];
+            const float in = src >= lo ? xs : cs[(size_t) cr * (p.kc - 1) + (p.kc - 1 + src - lo)];
             cv = tlm_fma(in, cw[j], cv);
         }
     }
@@ -254,6 +259,21 @@ __global__ void __launch_bounds__(256) k_gdn_conv_commit(float * conv_state, con
     const int a = *acc_dev < 0 ? 0 : *acc_dev > kWinMax ? kWinMax : *acc_dev;
     const int r = (int) (blockIdx.x * blockDim.x + threadIdx.x);
     if (r < cd && a > 0) gdn_conv_commit_row(conv_state, raw, raw_stride, kc, a, r);
+    tlm_pdl_trigger();
+}
+// the same for a window of several conversations, all of it kept: each one's state over its own columns
+static __device__ __forceinline__ void gdn_conv_commit_row_sh(float * conv_state, const ShCols * sh, int64_t stride, const float * raw, int raw_stride, int kc, int n, int r) {
+    for (int c = 0; c < n; ) {
+        const int e = sh->end[c];
+        gdn_conv_commit_row(conv_state + sh->seq[c] * stride, raw + (size_t) c * raw_stride, raw_stride, kc, e - c, r);
+        c = e > c ? e : c + 1;
+    }
+}
+__global__ void __launch_bounds__(256) k_gdn_conv_commit_sh(float * conv_state, const ShCols * sh, int64_t stride, const float * raw, int raw_stride, int cd, int kc,
+                                                            const int * n_dev) {
+    tlm_pdl_wait();
+    const int n = win_n(n_dev), r = (int) (blockIdx.x * blockDim.x + threadIdx.x);
+    if (r < cd) gdn_conv_commit_row_sh(conv_state, sh, stride, raw, raw_stride, kc, n, r);
     tlm_pdl_trigger();
 }
 

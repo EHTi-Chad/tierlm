@@ -52,6 +52,13 @@
         const char* e = std::getenv("TIERLM_OWN_SCHED");
         return !(e && e[0] == '0');
     }
+    // Several conversations (connections) on the new engine: Qwen3.5 to 3.8, Qwen4 and NemoChonk; the others' go to ggml's graph.
+    // Off (all of them go to ggml's graph, as before) until it is tested: TIERLM_OWN_CONNS=1 turns it on
+    static bool own_conns(const std::string& arch, int parallel) {
+        const char* e = std::getenv("TIERLM_OWN_CONNS");
+        return parallel <= 1 || (e && e[0] == '1' && parallel <= 64 && (arch == "qwen4exp" || arch == "nemochonk" || arch == "qwen35" || arch == "qwen35moe"));
+    }
+    bool engine_shared(const int32_t* ids, int n_tok, const std::vector<SeqGroup>& groups, EvalOut& res);   // a step of several conversations
     bool own_load_ = false;                      // this load made no scheduler
     bool sched_wait_ = false;                    // (while the engine is made at load: the drafter's ggml graphs aren't wanted yet)
     int engine_mb_ = 0;                          // what the engine took of the card when it was made at load, MB

@@ -162,7 +162,8 @@ struct GdnMidArgs {
     unsigned * ctr;             // [6]: queue, P1 done, P2 done, blocks out, gave up (0 before and after)
 };
 
-template <int TI, int TO>
+// SH: a window of several conversations (write is 1)
+template <int TI, int TO, bool SH = false>
 __global__ void __launch_bounds__(128) k_gdn_mid(const GdnMidArgs p) {
     static_assert(GridOf<TI>::v < 0 && GridOf<TO>::v < 0, "the fused DeltaNet middle reads formats without code books");
     TLM_SHARED int s_item;
@@ -187,12 +188,14 @@ __global__ void __launch_bounds__(128) k_gdn_mid(const GdnMidArgs p) {
             hcf_wait(p.ctr + 1, (unsigned) p.n1, p.ctr + 4);
             const int j = it - p.n1;
             if (j < ng) {
-                if (p.write) gdn_run<true, true>(p.g, j / 4, j % 4, 4);
+                if (SH) gdn_run_v2<true, true, true>(p.g, j / 4, j % 4, 4);
+                else if (p.write) gdn_run<true, true>(p.g, j / 4, j % 4, 4);
                 else gdn_run<true, false>(p.g, j / 4, j % 4, 4);
             } else {
                 const int a = *p.acc_dev < 0 ? 0 : *p.acc_dev > kWinMax ? kWinMax : *p.acc_dev;
                 const int r = (j - ng) * (int) blockDim.x + (int) threadIdx.x;
-                if (r < p.cd && a > 0) gdn_conv_commit_row(p.conv_state, p.raw, p.raw_stride, p.kc, a, r);
+                if (SH) { if (r < p.cd) gdn_conv_commit_row_sh(p.conv_state, p.pin.sh, p.pin.sh_stride, p.raw, p.raw_stride, p.kc, n, r); }
+                else if (r < p.cd && a > 0) gdn_conv_commit_row(p.conv_state, p.raw, p.raw_stride, p.kc, a, r);
             }
             hcf_done(p.ctr + 2);
         } else {

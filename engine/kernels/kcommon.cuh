@@ -331,6 +331,15 @@ static __device__ __forceinline__ Tabs tabs_setup(uint32_t * smem) {
     return t;
 }
 
+// A window that holds several conversations' tokens (Engine::set_shared): what each column needs to know. A conversation's columns lie
+// together, in order. Null everywhere else: one conversation, whose window starts at column 0 and whose memories come first.
+struct ShCols {
+    int seq[kWinMax];           // its conversation: its running memories lie seq x stride after the first one's
+    int start[kWinMax];         // its conversation's first column, and one past its last
+    int end[kWinMax];
+    int base[kWinMax];          // its conversation's first row in the context memory (cell = base + position)
+};
+
 // DeltaNet's convolution state: row r of the convolution state advanced by a (1..kWinMax) accepted tokens
 static __device__ __forceinline__ void gdn_conv_commit_row(float * conv_state, const float * raw, int raw_stride, int kc, int a, int r) {
     // new state[j] = [state, raw 0..a-1][a + j]; in place, ascending j (a source is never left of its target)

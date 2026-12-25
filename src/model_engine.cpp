@@ -201,6 +201,9 @@ void* nc_create(int dev, const void*, char* err, size_t err_len) { return q4x_op
 bool q4x_want_picks = false;                     // (experts that follow the conversation: every step's picks come back)
 bool q4x_own_prompts = false;                 // Options::prompts
 int q4x_rope_sec[4] = {0, 0, 0, 0};              // (set by engine_make: the 3-part positions' sections)
+// (set by engine_make) several conversations: how many, the rows each has, and from one's memories to the next one's, in floats, a layer
+struct Q4xSeqs { int n = 1, ctx = 0; std::vector<std::array<int64_t, 3>> next; };
+Q4xSeqs q4x_seqs;
 int q4x_kv_type = 0;                             // (set by engine_make: the context memory's type)
 bool q4x_plain = false;                          // (set by engine_make: Qwen3.5's layers, q4x.h Model::plain)
 void* q4x_create(int dev, const void* gm, char* err, size_t err_len) {
@@ -256,6 +259,10 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len) {
     o.prompts = q4x_own_prompts;
     m.mtp = q4x_mtp;
     m.dfl = q4x_dfl;
+    m.n_seq = q4x_seqs.n; m.seq_ctx = q4x_seqs.ctx;
+    for (size_t i = 0; i < q4x_seqs.next.size() && i < m.layers.size(); ++i) {
+        m.layers[i].conv_next = q4x_seqs.next[i][0]; m.layers[i].ssm_next = q4x_seqs.next[i][1]; m.layers[i].ple_next = q4x_seqs.next[i][2];
+    }
     m.tok_embd = q4x_tok;
     m.embd_scale = q4x_tok_scale;
     auto* b = new Q4xBox();
@@ -812,7 +819,29 @@ bool Model::engine_make() {
 #else
     if (kv_t_ != GGML_TYPE_F16) return no("a context memory other than 16-bit");
 #endif
-    if (kv_stream_ || (swa_R_ && !gpo && !g4) || n_seq_max() != 1) return no("this context memory layout");
+    if (kv_stream_ || (swa_R_ && !gpo && !g4)) return no("this context memory layout");
+    const int n_seq = n_seq_max(), region = n_seq > 1 ? (seq_region_ ? seq_region_ : max_ctx_ / n_seq / 64 * 64) : 0;
+    if (n_seq > 1 && (!own_conns(hp.arch, n_seq) || !tlm_v2_)) return no("several connections");
+    if (n_seq > 1 && region < 64) return no("several connections with so little context each");
+    if (n_seq > 1 && !seq_region_ && hi_ > 0) return no("several connections, conversations begun on ggml's graph");
+#if defined(TIERLM_Q4X_ENGINE)
+    q4x_seqs = Q4xSeqs{};
+    if (n_seq > 1) {
+        q4x_seqs.n = n_seq; q4x_seqs.ctx = region;
+        for (const QsaLayer& Q : qsa_) if (Q.ratio < 1 || region % Q.ratio) return no("several connections with these attention blocks");
+        bool even = true;
+        auto next = [&](const std::vector<ggml_tensor*>& t) -> int64_t {   // (the same way from each conversation's to the next one's)
+            if (t.empty()) return 0;
+            if ((int)t.size() != n_seq) { even = false; return 0; }
+            const int64_t d = (const char*)t[1]->data - (const char*)t[0]->data;
+            for (int s = 1; s < n_seq; ++s) even = even && t[s]->data && (const char*)t[s]->data - (const char*)t[s - 1]->data == d && on_card(t[s]);
+            even = even && d % 4 == 0;
+            return d / 4;
+        };
+        for (int i = 0; i < hp.n_layer; ++i) q4x_seqs.next.push_back({next(layers_[i].conv_states), next(layers_[i].ssm_states), next(layers_[i].ple_states)});
+        if (!even) return no("several connections, their memories not laid out evenly");
+    }
+#endif
     if (!gpo && !g4 && (rope_freqs_ || !hp.rope_ff.empty())) return no("scaled rotary positions");
     if (hp.mla || hp.mamba || (hp.nemochonk && !nc) || hp.dsv4 || hp.ink || hp.mhc) return no("this architecture");
 #if defined(TIERLM_Q4X_ENGINE)
@@ -1262,6 +1291,7 @@ bool Model::engine_make() {
     }
 #endif
     if (!tlm_) return no(err);
+    if (n_seq > 1) { seq_region_ = region; std::fprintf(stderr, "engine: %d conversations at once, %d tokens each\n", n_seq, region); }
     tlm_idx_.assign((size_t)std::max(1, m.n_qsa * m.qsa_dim), 0.0f);
     tlm_embd_.assign((size_t)hp.n_embd, 0.0f);
     tlm_ple_.assign((size_t)std::max(1, m.ple_heads * m.ple_dim), 0.0f);
@@ -1394,6 +1424,7 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
 #if defined(TIERLM_Q4X_ENGINE)
     if (tlm_v2_ && !tlm_tried_ && !engine_make()) { tlm_on_ = false; return false; }
 #endif
+    if (groups && seq_region_ && engine_make()) return engine_shared(ids, n_tok, *(const std::vector<SeqGroup>*)groups, res);
     // (a one-token step whose pick the caller armed for the card: a 1-wide check, only the token comes back)
     const bool pick_on_card = n_tok == 1 && tlm_chk_armed_ && tlm_check_;
     prompt_picks_.clear();
@@ -1725,6 +1756,181 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
     return true;
 }
 
+// A step of several conversations (Connections above 1): each group's tokens go on from its conversation's end. A long piece is read at
+// once, by that conversation alone; the rest share windows of up to 16 tokens, so the weights are read once for all of them.
+// res.logits: each group's last token's, in order.
+bool Model::engine_shared(const int32_t* ids, int n_tok, const std::vector<SeqGroup>& groups, EvalOut& res) {
+#if defined(TIERLM_Q4X_ENGINE)
+    if (!tlm_ || !q4x_box || q4x_box != tlm_ || !q4x_box->e || !step_rope_ || (int)step_rope_->size() != n_tok) return false;
+    const Hparams& hp = hp_;
+    tlm::q4x::Engine* const e = q4x_box->e.get();
+    const int E = hp.n_embd, V = hp.n_vocab, D = hp.qsa_dim, nq = std::max(1, (int)qsa_.size() * D);
+    const int NH = hp.any_ple() ? hp.ngram.heads() : 0, W = NH * hp.ple_dim, R = qsa_.empty() ? 1 : std::max(1, qsa_[0].ratio);
+    const int L = hp.n_layer, K = hp.n_expert_used;
+    tlm_taps_keep_ = false; tlm_taps_n_ = 0; tlm_taps_pos_ = -1; tlm_pending_n_ = 0;
+    prompt_picks_.clear(); prompt_whole_ = false;
+    auto check = [&](int rc) {
+        if (!rc) return;
+        const std::string why = e->error();
+        engine_free();
+        tlm_on_ = false;                                          // (its caches may be half written: the conversations can't go on)
+        throw std::runtime_error("the new engine failed (" + why + "); it is off from now on");
+    };
+    // each token's conversation, position and first token of its group
+    std::vector<int> seq((size_t)n_tok), pos((size_t)n_tok), first((size_t)n_tok);
+    int t = 0;
+    for (const SeqGroup& g : groups) {
+        const int p0 = seq_past(g.seq) - g.n;                     // (its cells are taken already)
+        if (p0 == 0) {                                            // a conversation's start: its running memories from zero
+            engine_settle();
+            for (const Layer& y : layers_)
+                for (const auto* v : {&y.conv_states, &y.ssm_states, &y.ple_states})
+                    if (g.seq < (int)v->size() && (*v)[g.seq]) tmem::fill((*v)[g.seq], 0, 0, tmem::bytes((*v)[g.seq]));
+        }
+        for (int i = 0; i < g.n; ++i, ++t) { seq[t] = g.seq; pos[t] = p0 + i; first[t] = t - i; }
+    }
+    if (!qsa_.empty() && !tlm_bk_ok_) {
+        if (!qsa_kc_ok_) qsa_upload();
+        qsa_upload_blocks();
+        tlm_bk_ok_ = true;
+    }
+    // the words: read on the card from their ids, or their rows from the host (a picture's always)
+    const bool card = q4x_tok_on_card;
+    std::vector<int32_t> id(ids, ids + n_tok);
+    std::vector<float> embd;
+    std::vector<char> pic((size_t)n_tok, 0);
+    bool any_pic = false;
+    for (int i = 0; i < n_tok; ++i) { pic[i] = is_image_id(ids[i]); any_pic = any_pic || pic[i]; if (!pic[i] && (id[i] < 0 || id[i] >= tok_embd_->ne[1])) throw std::runtime_error("token id out of range"); }
+    if (!card || any_pic) {
+        embd.assign((size_t)n_tok * E, 0.0f);
+        for (int i = 0; i < n_tok; ++i) {
+            float* o = embd.data() + (size_t)i * E;
+            if (!pic[i]) { if (!card) engine_embd_rows(ids + i, 1, o); continue; }
+            const ImageRec* im = image_of(ids[i]);
+            if (!im) throw std::runtime_error("an image this conversation refers to is no longer known; send it again");
+            std::copy_n(im->words.data() + (size_t)(ids[i] - im->first) * E, E, o);
+            id[i] = -1;
+        }
+    }
+    std::vector<float> ple;
+    if (NH) {                                                     // the n-gram rows, each token's own conversation behind it
+        std::vector<int32_t> rows((size_t)n_tok * NH);
+        for (int a = 0; a < n_tok; ) {
+            int b = a;
+            while (b < n_tok && first[b] == a) ++b;
+            const auto& all = seq_tok_[seq[a]];
+            if ((int)all.size() < pos[a]) throw std::runtime_error("the n-gram history is out of step with the conversation");
+            const int lo = std::max(0, pos[a] - std::max(64, hp.ngram.ngram));
+            std::vector<int32_t> h(all.begin() + lo, all.begin() + pos[a]);
+            h.insert(h.end(), ids + a, ids + b);
+            for (int32_t& v : h) if (is_image_id(v)) v = hp.ple_image_tok >= 0 ? hp.ple_image_tok : hp.ngram.eos;
+            for (int c = a; c < b; ++c) hp.ngram.rows(h.data(), (int64_t)(pos[c] - lo), rows.data() + (size_t)c * NH);
+            a = b;
+        }
+        ple.resize((size_t)n_tok * W);
+        engine_ngram_ahead(rows);
+        engine_ngram_read(rows.data(), n_tok * NH, ple.data());
+    }
+    // the rotary positions, and those of the first token of the block each token ends (as engine_rope_at)
+    const auto& rope = *step_rope_;
+    auto back = [&](int i) -> std::array<int, 3> {
+        const int q = std::max(0, pos[i] - R + 1), j = i - (pos[i] - q);
+        return j >= first[i] ? rope[j] : seq_rope_[seq[i]][(size_t)q];
+    };
+    auto plain = [&](int i) {
+        const auto b = back(i);
+        for (int j = 0; j < 3; ++j) if (rope[i][j] != pos[i] || (pos[i] >= R - 1 && b[j] != pos[i] - R + 1)) return false;
+        return true;
+    };
+    engine_ramx_sync();
+    std::vector<float> idx((size_t)n_tok * nq), lg;
+    res.logits.resize(groups.size() * (size_t)V);
+    std::vector<int32_t> picks;
+    bool have_picks = true;
+    auto take_picks = [&](const int32_t* p, int stride, const int* col, int n) {   // [layer][stride][pick] -> [token][layer][pick]
+        if (!p || !K) { have_picks = false; return; }
+        if (picks.empty()) picks.assign((size_t)n_tok * L * K, -1);
+        for (int l = 0; l < L; ++l) {
+            if (!layers_[l].router) continue;
+            for (int c = 0; c < n; ++c) std::memcpy(&picks[((size_t)col[c] * L + l) * K], p + ((size_t)l * stride + c) * K, sizeof(int32_t) * K);
+        }
+    };
+    // a window of tokens `cols`, in conversation order
+    std::vector<int> cols;
+    std::vector<int> last_of((size_t)n_tok, -1);                  // the group whose last token this is
+    { int at = 0; for (size_t g = 0; g < groups.size(); ++g) { at += groups[g].n; last_of[(size_t)at - 1] = (int)g; } }
+    auto flush = [&] {
+        if (cols.empty()) return;
+        const int n = (int)cols.size();
+        int sq[16], ps[16], r3[16][3], b3[16][3];
+        int32_t tk[16];
+        std::vector<float> em(embd.empty() ? 0 : (size_t)n * E), pl((size_t)n * W), ix((size_t)n * nq);
+        bool want = false, flat = true;
+        for (int c = 0; c < n; ++c) {
+            const int i = cols[c];
+            sq[c] = seq[i]; ps[c] = pos[i]; tk[c] = id[i];
+            const auto b = back(i);
+            for (int j = 0; j < 3; ++j) { r3[c][j] = rope[i][j]; b3[c][j] = b[j]; }
+            flat = flat && plain(i);
+            want = want || last_of[i] >= 0;
+            if (!embd.empty()) std::copy_n(embd.data() + (size_t)i * E, E, em.data() + (size_t)c * E);
+            if (W) std::copy_n(ple.data() + (size_t)i * W, W, pl.data() + (size_t)c * W);
+        }
+        if (want) lg.resize((size_t)n * V);
+        e->set_rope(flat ? nullptr : &r3[0][0], flat ? nullptr : &b3[0][0], n);
+        e->set_shared(sq, ps, n);
+        check(e->step(n, 0, em.empty() ? nullptr : em.data(), card ? tk : nullptr, W ? pl.data() : nullptr, false, want ? lg.data() : nullptr, ix.data()));
+        take_picks(e->last_picks(), 16, cols.data(), n);
+        for (int c = 0; c < n; ++c) {
+            std::copy_n(ix.data() + (size_t)c * nq, nq, idx.data() + (size_t)cols[c] * nq);
+            if (const int g = last_of[cols[c]]; g >= 0) std::copy_n(lg.data() + (size_t)c * V, V, res.logits.data() + (size_t)g * V);
+        }
+        cols.clear();
+    };
+    static const int short_most = std::getenv("TIERLM_Q4X_SHORT") ? std::atoi(std::getenv("TIERLM_Q4X_SHORT")) : 32;
+    t = 0;
+    for (size_t g = 0; g < groups.size(); ++g) {
+        const int n = groups[g].n, a = t;
+        t += n;
+        bool whole = tlm_prefill_ && own_prompts_ && !pool_blocks_reader() && n > std::max(16, short_most);
+        for (int i = a; whole && i < a + n; ++i) whole = !pic[i] && plain(i);
+        if (whole) { e->set_rope(nullptr, nullptr, 0); whole = tlm_prefill_ok_(tlm_, n, pos[a], 1); }
+        if (!whole) {
+            for (int i = a; i < a + n; ++i) { cols.push_back(i); if (cols.size() == 16) flush(); }
+            continue;
+        }
+        const int pm = tlm_prefill_max_(tlm_);
+        for (int c0 = 0, k = 0; c0 < n; c0 += k) {
+            k = tlm::q4x::prefill_piece(n - c0, pm);
+            e->set_prefill_seq(groups[g].seq);
+            e->prefill_ids = embd.empty() ? id.data() + a + c0 : nullptr;
+            check(e->prefill(k, pos[a] + c0, embd.empty() ? nullptr : embd.data() + (size_t)(a + c0) * E, W ? ple.data() + (size_t)(a + c0) * W : nullptr, 1,
+                             res.logits.data() + g * (size_t)V, idx.data() + (size_t)(a + c0) * nq, nullptr, nullptr));
+            std::vector<int> col((size_t)k);
+            for (int i = 0; i < k; ++i) col[i] = a + c0 + i;
+            take_picks(e->prefill_picks(), k, col.data(), k);
+        }
+    }
+    flush();
+    if (have_picks && !picks.empty()) prompt_picks_ = std::move(picks);
+    // QSA: the tokens' raw indexer keys, kept on the host as the other steps keep them
+    for (size_t qi = 0; qi < qsa_.size(); ++qi)
+        for (int i = 0; i < n_tok; ++i) {
+            auto& v = qsa_[qi].keys[seq[i]];
+            if (i == first[i]) {
+                v.resize((size_t)pos[i] * D);
+                auto& bl = qsa_[qi].blocks[seq[i]];
+                if (bl.size() > (size_t)(pos[i] / qsa_[qi].ratio) * D) bl.resize((size_t)(pos[i] / qsa_[qi].ratio) * D);
+            }
+            v.insert(v.end(), idx.begin() + (size_t)i * nq + qi * D, idx.begin() + (size_t)i * nq + (qi + 1) * D);
+        }
+    return true;
+#else
+    (void)ids; (void)n_tok; (void)groups; (void)res;
+    return false;
+#endif
+}
+
 // The tokens' embedding rows as floats (host), as the engine's steps take them
 void Model::engine_embd_rows(const int32_t* ids, int n, float* out) {
     const Hparams& hp = hp_;
@@ -1899,6 +2105,7 @@ bool Model::engine_mtp_chain(int32_t x, const float* h, int pos0, int k, std::ve
 
 bool Model::engine_picks(int n_tok, std::vector<int32_t>& routing) {
 #if defined(TIERLM_Q4X_ENGINE)
+    if (prompt_picks_.size() == (size_t)n_tok * hp_.n_layer * hp_.n_expert_used && !prompt_picks_.empty()) { routing = prompt_picks_; return true; }
     if (n_tok > 16 && prompt_picks_.size() == (size_t)n_tok * hp_.n_layer * hp_.n_expert_used) { routing = prompt_picks_; return true; }
     const int32_t* p = q4x_box && q4x_box == tlm_ && q4x_box->e && n_tok <= 16 ? q4x_box->e->last_picks() : nullptr;
     if (!p) return false;

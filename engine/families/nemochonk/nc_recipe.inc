@@ -63,6 +63,7 @@
         a.state = L.ssm_state; a.cv = dcv[g]; a.cv_stride = CD; a.z = proj[g] + CD; a.beta = a.z + Dv * Hv; a.alpha = a.beta + U * Hv; a.raw_stride = raw;
         a.dt = L.dt; a.A = L.a; a.w = L.ssm_norm; a.o = dno; a.o_stride = Dv * Hv; a.oq = oq; a.oq_stride = oq_cols(); a.cnt = dncnt;
         a.H = Hv; a.U = U; a.Dv = Dv; a.eps = m.rms_eps; a.n_dev = &cur->n;
+        a.sh = shc; a.sh_stride = L.ssm_next;
         return a;
     }
     bool nc_commits() {
@@ -76,7 +77,7 @@
         std::memset(&kv, 0, sizeof kv);
         kv.kk = kk; kv.vv = vv; kv.ik = ik; kv.hd = hd; kv.ID = m.qsa_dim; kv.w = L.nc.ikn; kv.b = L.nc.ikn_b; kv.eps = m.ln_eps;
         kv.k_cache = (uint8_t *) L.k_cache; kv.v_cache = (uint8_t *) L.v_cache; kv.k_cell = (int64_t) L.k_row; kv.v_cell = (int64_t) L.v_row;
-        kv.pos = cur->pos; kv.n_dev = &cur->n; kv.kv_type = m.kv_type;
+        kv.pos = cur->pos; kv.n_dev = &cur->n; kv.kv_type = m.kv_type; kv.base_c = sh_base();
         return kv;
     }
 
@@ -87,7 +88,7 @@
             float * raw = proj[g];
             auto conv = [&](const Mat & w, int at) { WSeg s = wseg(w, WE_CONV, raw + at, ps); s.conv0 = at; return Prod{w, s}; };
             float * bz = raw + CD + Dv * Hv;
-            const ConvCfg cc{L.conv_w, L.conv_state, dcv[g]};
+            const ConvCfg cc{L.conv_w, L.conv_state, dcv[g], L.conv_next};
             pmark(P_GDN_IN);
             if (!products({conv(L.wq, 0), conv(L.wk, S * Hv), conv(L.wv, S * Hv * (1 + U)), {L.z, wseg(L.z, WE_STORE, raw + CD, ps)},
                            {L.beta, wseg(L.beta, WE_STORE, bz, ps)}, {L.alpha, wseg(L.alpha, WE_STORE, bz + U * Hv, ps)}},
@@ -95,7 +96,10 @@
             pmark(P_GDN);
             const GdpArgs a = nc_gdp_args(li);
             const dim3 gr((unsigned) Hv, (unsigned) (Dv / 32));
-            if (undo_mode) go("k_nc_gdp<1,0>", k_nc_gdp<true, false>, gr, dim3(128), 0, a);
+            if (shc) {
+                go("k_nc_gdp_sh", k_nc_gdp_sh, gr, dim3(128), 0, a);
+                go("k_gdn_conv_commit_sh", k_gdn_conv_commit_sh, dim3((CD + 255) / 256), dim3(256), 0, L.conv_state, shc, L.conv_next, (const float *) raw, ps, CD, m.ssm_conv, (const int *) &cur->n);
+            } else if (undo_mode) go("k_nc_gdp<1,0>", k_nc_gdp<true, false>, gr, dim3(128), 0, a);
             else {
                 go("k_nc_gdp<1,1>", k_nc_gdp<true, true>, gr, dim3(128), 0, a);
                 go("k_gdn_conv_commit", k_gdn_conv_commit, dim3((CD + 255) / 256), dim3(256), 0, L.conv_state, (const float *) raw, ps, CD, m.ssm_conv, (const int *) &cur->n);
@@ -120,7 +124,7 @@
         NcScoreArgs sa;
         std::memset(&sa, 0, sizeof sa);
         sa.k_cache = kv.k_cache; sa.k_cell = kv.k_cell; sa.hd = hd; sa.ID = ID; sa.IH = IH; sa.iq = iq; sa.w = iwt;
-        sa.scale = 1.0f / std::sqrt((float) ID * IH); sa.score = score; sa.score_stride = ss; sa.top = top; sa.pos = cur->pos; sa.n_dev = &cur->n;
+        sa.scale = 1.0f / std::sqrt((float) ID * IH); sa.score = score; sa.score_stride = ss; sa.top = top; sa.pos = cur->pos; sa.n_dev = &cur->n; sa.base_c = sh_base();
         switch (m.kv_type) {
 #define X(KV, NM) case KV: go("k_nc_score<" NM ">", k_nc_score<KV>, dim3((unsigned) (2 * sms), (unsigned) W), dim3(256), 0, sa); break;
             KV_TYPES(X)
@@ -136,7 +140,7 @@
         at.q = qg; at.q_stride = nh * hd; at.k_cache = kv.k_cache; at.v_cache = kv.v_cache; at.k_cell = kv.k_cell; at.v_cell = kv.v_cell;
         at.part_o = part_o; at.part_m = part_m; at.part_l = part_l; at.n_head = nh; at.n_kv = 1; at.scale = 1.0f / std::sqrt((float) hd);
         at.R = 1; at.pos = cur->pos; at.n_dev = &cur->n; at.split = att_split; at.min_chunk = att_split != kAttSplit ? 64 : 0;
-        at.sel = qsel; at.sel_stride = top; at.info = qinfo;
+        at.sel = qsel; at.sel_stride = top; at.info = qinfo; at.base_c = sh_base();
         switch (m.kv_type) {
 #define X(KV, NM) case KV: if (hd == 256) go("k_attn<256," NM ">", k_attn<256, KV>, dim3(1, att_split, W), dim3(256), 0, at); \
                            else           go("k_attn<128," NM ">", k_attn<128, KV>, dim3(1, att_split, W), dim3(256), 0, at); break;

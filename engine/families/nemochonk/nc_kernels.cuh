@@ -166,10 +166,11 @@ struct GdpArgs {
     int H, U, Dv;
     float eps;
     const int * n_dev;
+    const ShCols * sh; int64_t sh_stride;           // several conversations in the window (SH): their columns, the numbers between their memories
 };
 struct GdpStage { float q[kWinMax][kNcS], k[kWinMax][kNcU][kNcS], v[kWinMax][kNcU][32], bt[kWinMax][kNcU], eg[kWinMax]; };
 
-template <bool OUT, bool WRITE>
+template <bool OUT, bool WRITE, bool SH = false>
 static __device__ __forceinline__ void gdp_run(const GdpArgs & p, int h, int by) {
     constexpr int S = kNcS, RW = 8;
     TLM_SHARED GdpStage st;
@@ -178,6 +179,7 @@ static __device__ __forceinline__ void gdp_run(const GdpArgs & p, int h, int by)
     const int j0 = by * 32 + wk * RW;
     float * M = p.state + (size_t) h * S * S;
     float m[RW][4];
+    if (!SH)
 #pragma unroll
     for (int r = 0; r < RW; ++r)
 #pragma unroll
@@ -210,6 +212,13 @@ static __device__ __forceinline__ void gdp_run(const GdpArgs & p, int h, int by)
     __syncthreads();
     for (int c = 0; c < n; ++c) {
         const float eg = st.eg[c];
+        if (SH && p.sh->start[c] == c) {
+            const float * Mc = M + p.sh->seq[c] * p.sh_stride;
+#pragma unroll
+            for (int r = 0; r < RW; ++r)
+#pragma unroll
+                for (int i = 0; i < 4; ++i) m[r][i] = Mc[(size_t) (j0 + r) * S + 4 * lane + i];
+        }
 #pragma unroll
         for (int r = 0; r < RW; ++r)
 #pragma unroll
@@ -242,8 +251,15 @@ static __device__ __forceinline__ void gdp_run(const GdpArgs & p, int h, int by)
                 if (lane == 0) p.o[(size_t) c * p.o_stride + (size_t) h * p.Dv + j0 + r] = y * qs;
             }
         }
+        if (SH && WRITE && p.sh->end[c] == c + 1) {
+            float * Mc = M + p.sh->seq[c] * p.sh_stride;
+#pragma unroll
+            for (int r = 0; r < RW; ++r)
+#pragma unroll
+                for (int i = 0; i < 4; ++i) Mc[(size_t) (j0 + r) * S + 4 * lane + i] = m[r][i];
+        }
     }
-    if (WRITE)
+    if (WRITE && !SH)
 #pragma unroll
         for (int r = 0; r < RW; ++r)
 #pragma unroll
@@ -286,6 +302,10 @@ __global__ void TLM_LB1(128) k_nc_gdp(const GdpArgs p) {                       /
     gdp_run<OUT, WRITE>(p, (int) blockIdx.x, (int) blockIdx.y);
     tlm_pdl_trigger();
 }
+__global__ void TLM_LB1(128) k_nc_gdp_sh(const GdpArgs p) {                    // a window of several conversations, all of it kept
+    gdp_run<true, true, true>(p, (int) blockIdx.x, (int) blockIdx.y);
+    tlm_pdl_trigger();
+}
 // Every GDP layer's memory and convolution inputs advanced by the kept tokens, in one launch. Grid (H, Dv / 32 + 1, layers).
 struct GdpCommitLayer { GdpArgs g; float * conv_state; const float * raw; int cd, kc; };
 __global__ void TLM_LB1(128) k_nc_commit(const GdpCommitLayer * layers) {
@@ -310,13 +330,15 @@ struct NcKvArgs {
     uint8_t * k_cache, * v_cache; int64_t k_cell, v_cell;
     const int * pos; const int * n_dev;
     int kv_type;                                    // kcommon.cuh's CtxType
+    const int * base_c;                             // several conversations: each token's first cell (null: 0)
 };
 __global__ void __launch_bounds__(256) k_nc_kv(const NcKvArgs p) {
     TLM_SHARED float scratch[32];
     tlm_pdl_wait();
     const int n = nc_cols(p.n_dev), c = (int) blockIdx.x, t = (int) threadIdx.x;
     if (c >= n) return;
-    uint8_t * kr = p.k_cache + (int64_t) p.pos[c] * p.k_cell, * vr = p.v_cache + (int64_t) p.pos[c] * p.v_cell;
+    const int64_t cell = cell0(p.base_c, c) + p.pos[c];
+    uint8_t * kr = p.k_cache + cell * p.k_cell, * vr = p.v_cache + cell * p.v_cell;
     if (t < p.hd) {
         kv_put32(p.kv_type, kr, t & ~31, p.kk[(size_t) c * p.hd + t]);
         kv_put32(p.kv_type, vr, t & ~31, p.vv[(size_t) c * p.hd + t]);
@@ -337,6 +359,7 @@ struct NcScoreArgs {
     const float * iq; const float * w; float scale; // [IH ID], [IH] a token
     float * score; int score_stride;
     int top; const int * pos; const int * n_dev;
+    const int * base_c;                             // (NcKvArgs::base_c)
 };
 template <int KV>
 __global__ void __launch_bounds__(256) k_nc_score(const NcScoreArgs p) {
@@ -348,11 +371,12 @@ __global__ void __launch_bounds__(256) k_nc_score(const NcScoreArgs p) {
     const int nb = p.pos[c] + 1, lane = tlm_lane(), wk = (int) threadIdx.x / TLM_WS, nw = (int) blockDim.x / TLM_WS;
     if (nb <= p.top) return;
     const int Q = p.IH * p.ID, per = p.ID / 32;
+    const uint8_t * k_cache = p.k_cache + (int64_t) cell0(p.base_c, c) * p.k_cell;
     for (int i = (int) threadIdx.x; i < Q; i += (int) blockDim.x) q[i] = p.iq[(size_t) c * Q + i];
     if ((int) threadIdx.x < p.IH) wh[threadIdx.x] = p.w[(size_t) c * p.IH + threadIdx.x];
     __syncthreads();
     for (int r = (int) blockIdx.x * nw + wk; r < nb; r += (int) gridDim.x * nw) {
-        const uint8_t * row = p.k_cache + (int64_t) r * p.k_cell + kv_row_bytes(KV, p.hd);
+        const uint8_t * row = k_cache + (int64_t) r * p.k_cell + kv_row_bytes(KV, p.hd);
         float k[8];
 #pragma unroll
         for (int i = 0; i < 8; ++i) k[i] = i < per ? kv_get(KV, row, 32 * i + lane) : 0.0f;

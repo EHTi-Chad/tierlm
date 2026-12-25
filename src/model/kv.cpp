@@ -301,8 +301,10 @@ void Model::resize_ctx(int new_ctx) {
     std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());
     if (new_ctx == max_ctx_) return;
     if (new_ctx < 256) throw std::runtime_error("the context must be at least 256 tokens");
-    if (hi_ > new_ctx)
-        throw std::runtime_error("the conversations in the cache use " + std::to_string(hi_) + " tokens, more than " +
+    // (several conversations on the new engine: each one's cells move to where its part of the new cache starts)
+    const int old_region = seq_region_, new_region = old_region ? new_ctx / n_seq_max() / 64 * 64 : 0;
+    if (old_region ? ctx_in_use() > new_region * n_seq_max() || new_region < 64 : hi_ > new_ctx)
+        throw std::runtime_error("the conversations in the cache use " + std::to_string(ctx_in_use()) + " tokens, more than " +
                                  std::to_string(new_ctx) + ": start a new chat first, or choose a longer context");
     release_pending();
     drop_plans();                                               // (the kept graphs point at the cache that is about to be freed)
@@ -312,6 +314,24 @@ void Model::resize_ctx(int new_ctx) {
     struct Kept { std::vector<uint8_t> k, v; std::vector<std::vector<uint8_t>> conv, ssm, ple, ink; };
     const int n_all = nl_all + (int)loop_slots_.size();          // (Inkling 2: the loop's later passes after the rest)
     std::vector<Kept> kept(n_all);
+    // the rows in use, one conversation's after another's (or cells 0 to hi_), and back to where they belong
+    struct Run { int from, to, n; };
+    std::vector<Run> runs;
+    if (old_region) { for (int s = 0; s < n_seq; ++s) if (seq_past(s) > 0) runs.push_back({s * old_region, s * new_region, seq_past(s)}); }
+    else if (hi_ > 0) runs.push_back({0, 0, hi_});
+    auto get_rows = [&](ggml_tensor* t) {
+        const size_t row = t->nb[2];
+        size_t n = 0, at = 0;
+        for (const Run& r : runs) n += (size_t)r.n * row;
+        std::vector<uint8_t> d(n);
+        for (const Run& r : runs) { tmem::read(t, d.data() + at, (size_t)r.from * row, (size_t)r.n * row); at += (size_t)r.n * row; }
+        return d;
+    };
+    auto put_rows = [&](ggml_tensor* t, const std::vector<uint8_t>& d, bool moved) {
+        const size_t row = t->nb[2];
+        size_t at = 0;
+        for (const Run& r : runs) { tmem::write(t, d.data() + at, (size_t)(moved ? r.to : r.from) * row, (size_t)r.n * row); at += (size_t)r.n * row; }
+    };
     auto get = [](ggml_tensor* t, size_t bytes) { std::vector<uint8_t> d(bytes); if (bytes) tmem::read(t, d.data(), 0, bytes); return d; };
     for (int i = 0; i < n_all; ++i) {
         auto& L = i < hp.n_layer ? layers_[i] : i < nl_all ? *mtp_ : loop_slots_[i - nl_all];
@@ -330,8 +350,8 @@ void Model::resize_ctx(int new_ctx) {
             kept[i].k = get(L.k_cache, tmem::bytes(L.k_cache));
             if (L.v_cache) kept[i].v = get(L.v_cache, tmem::bytes(L.v_cache));
         } else if (L.k_cache) {
-            kept[i].k = get(L.k_cache, (size_t)hi_ * L.k_cache->nb[2]);
-            if (L.v_cache) kept[i].v = get(L.v_cache, (size_t)hi_ * L.v_cache->nb[2]);
+            kept[i].k = get_rows(L.k_cache);
+            if (L.v_cache) kept[i].v = get_rows(L.v_cache);
         }
     }
     // 2. the cache again, at the new size (or the old one if that doesn't fit)
@@ -364,6 +384,9 @@ void Model::resize_ctx(int new_ctx) {
                 tmem::write(L.conv_states[s], kept[i].conv[s].data(), 0, kept[i].conv[s].size());
                 tmem::write(L.ssm_states[s], kept[i].ssm[s].data(), 0, kept[i].ssm[s].size());
             }
+        } else if (L.k_cache && !ringed(L)) {
+            if (!kept[i].k.empty()) put_rows(L.k_cache, kept[i].k, err.empty());
+            if (!kept[i].v.empty()) put_rows(L.v_cache, kept[i].v, err.empty());
         } else if (L.k_cache) {
             if (!kept[i].k.empty()) tmem::write(L.k_cache, kept[i].k.data(), 0, kept[i].k.size());
             if (!kept[i].v.empty()) tmem::write(L.v_cache, kept[i].v.data(), 0, kept[i].v.size());
@@ -376,6 +399,17 @@ void Model::resize_ctx(int new_ctx) {
     n_free_ += new_ctx - max_ctx_;
     max_ctx_ = new_ctx;
     free_lo_ = std::min(free_lo_, max_ctx_);
+    if (old_region) {
+        seq_region_ = new_region;
+        cell_seq_.assign(new_ctx, -1); cell_pos_.assign(new_ctx, -1);
+        hi_ = 0; free_lo_ = 0;
+        for (int s = 0; s < n_seq; ++s)
+            for (int p = 0; p < seq_past(s); ++p) {
+                const int c = s * new_region + p;
+                seq_cells_[s][p] = c; cell_seq_[c] = s; cell_pos_[c] = p;
+                hi_ = std::max(hi_, c + 1);
+            }
+    }
     // 5. compute memory for the largest graph at the new size
     drop_reuse();
     if (sched_) ggml_backend_sched_reset(sched_);                // (none: loaded without one, see own_load_)
@@ -416,6 +450,7 @@ void Model::remake_kv(int new_ctx, const std::string& type) {
     cell_pos_.assign(new_ctx, -1);
     n_free_ = new_ctx;
     max_ctx_ = new_ctx;
+    if (seq_region_) seq_region_ = new_ctx / n_seq / 64 * 64;
     free_lo_ = 0;
     hi_ = 0;
     drop_reuse();
@@ -449,17 +484,19 @@ void Model::qsa_upload_blocks() {
     for (const Layer& L : layers_) {
         if (!L.qsa_kc || L.qsa < 0) continue;
         const QsaLayer& Q = qsa_[L.qsa];
-        static const std::vector<float> none;
-        const std::vector<float>& k = Q.keys.empty() ? none : Q.keys[0];
-        const std::vector<float>& bl = Q.blocks.empty() ? none : Q.blocks[0];
-        const int64_t D = L.qsa_kc->ne[0], n = std::min<int64_t>((int64_t)k.size() / D, L.qsa_kc->ne[1]);
+        // (conversation 0's; every one's when each has cells of its own)
+        for (size_t s = 0; s < Q.keys.size() && s < Q.blocks.size() && (s == 0 || seq_region_ > 0); ++s) {
+        const std::vector<float>& k = Q.keys[s];
+        const std::vector<float>& bl = Q.blocks[s];
+        const int64_t D = L.qsa_kc->ne[0], n = std::min<int64_t>((int64_t)k.size() / D, seq_region_ > 0 ? seq_region_ : L.qsa_kc->ne[1]);
         if (n <= 0) continue;
         std::vector<float> rows(k.begin(), k.begin() + n * D);
         const int64_t nb = std::min<int64_t>((int64_t)bl.size() / D, n / Q.ratio);
         for (int64_t b = 0; b < nb; ++b) std::copy_n(bl.data() + b * D, D, rows.data() + (b * Q.ratio + Q.ratio - 1) * D);
         std::vector<ggml_fp16_t> h((size_t)(n * D));
         halves_of(rows.data(), h.data(), n * D);
-        tmem::write(L.qsa_kc, h.data(), 0, h.size() * sizeof(ggml_fp16_t));
+        tmem::write(L.qsa_kc, h.data(), s * (size_t)seq_region_ * L.qsa_kc->nb[1], h.size() * sizeof(ggml_fp16_t));
+        }
     }
 }
 
@@ -470,13 +507,14 @@ void Model::qsa_upload() {
     qsa_bk_ok_ = false;                                           // (the blocks' keys: sent before the next step that needs them)
     for (const Layer& L : layers_) {
         if (!L.qsa_kc || L.qsa < 0) continue;
-        static const std::vector<float> none;          // (one branch a temporary would make the ?: copy keys[0])
-        const std::vector<float>& k = qsa_[L.qsa].keys.empty() ? none : qsa_[L.qsa].keys[0];
-        const int64_t D = L.qsa_kc->ne[0], n = std::min<int64_t>((int64_t)k.size() / D, L.qsa_kc->ne[1]);
+        for (size_t s = 0; s < qsa_[L.qsa].keys.size() && (s == 0 || seq_region_ > 0); ++s) {
+        const std::vector<float>& k = qsa_[L.qsa].keys[s];
+        const int64_t D = L.qsa_kc->ne[0], n = std::min<int64_t>((int64_t)k.size() / D, seq_region_ > 0 ? seq_region_ : L.qsa_kc->ne[1]);
         if (n <= 0) continue;
         std::vector<ggml_fp16_t> h((size_t)(n * D));
         halves_of(k.data(), h.data(), n * D);
-        tmem::write(L.qsa_kc, h.data(), 0, h.size() * sizeof(ggml_fp16_t));
+        tmem::write(L.qsa_kc, h.data(), s * (size_t)seq_region_ * L.qsa_kc->nb[1], h.size() * sizeof(ggml_fp16_t));
+        }
     }
 }
 

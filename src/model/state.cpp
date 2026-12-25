@@ -102,6 +102,17 @@ std::vector<int> Model::alloc_cells(int s, int n) {
     std::vector<int> got;
     got.reserve(n);
     auto& mine = seq_cells_[s];
+    if (seq_region_ > 0) {                                        // (its own cells, in order)
+        if ((int)mine.size() + n > seq_region_) throw std::runtime_error("context full (" + std::to_string(seq_region_) + " tokens for each conversation)");
+        for (int i = 0; i < n; ++i) {
+            const int p = (int)mine.size(), c = s * seq_region_ + p;
+            cell_seq_[c] = s; cell_pos_[c] = p;
+            mine.push_back(c); got.push_back(c);
+            hi_ = std::max(hi_, c + 1);
+        }
+        n_free_ -= n;
+        return got;
+    }
     for (int c = free_lo_; (int)got.size() < n; ++c) {
         if (c >= (int)cell_seq_.size()) throw std::runtime_error("context cells out of step (no free cell found)");
         if (cell_seq_[c] >= 0) continue;
@@ -185,6 +196,13 @@ int32_t Model::add_image(uint64_t key, std::vector<float> words, int rows, int c
 }
 
 int Model::cells_end() const { return hi_; }
+
+int Model::ctx_in_use() const {
+    if (!seq_region_) return hi_;
+    size_t most = 0;
+    for (const auto& c : seq_cells_) most = std::max(most, c.size());
+    return (int)most * n_seq_max();
+}
 
 void Model::clear_state(int s) {
     engine_settle();                                              // (the new engine's queued commit first)
