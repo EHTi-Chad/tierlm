@@ -16,3 +16,6 @@ model itself (`state.cpp`), pinned RAM, and the tensor table. The buffers are st
 - These Qwen4 speeds are low because no learned experts were in place (VRAM experts did 31% of the work; 70% in `5080-2026-12-24-gaps`): a slip in the test, the same for both.
 - Pictures, Qwen3.5-9B Q8_0 with its F32 picture file (`rebuild/referee/picture.py`): two pictures of four coloured quarters, all eight colours right, with ours and with ggml's.
 - The first load of the day's build took 28 s: the file had left Windows' memory (NemoChonk ran before it).
+- Qwen4 again with learned experts in place (the same folder for both), tonight's program / the evening's before both of tonight's changes, one start: code 154.5 / 154.3, essay 99.5 / 100.8, load 59 / 59 s, the same text.
+
+Not tested: NemoChonk with it, the chat page, the 5090, AMD, several cards, an embedding model, other KV types.
