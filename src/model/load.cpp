@@ -455,6 +455,9 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     // reply, after the load's measurements, so it is counted here.
     auto need_of = [&](const Model& mm) {
         const int own = mm.tlm_on_ && mm.tlm_v2_ && (mm.hp_.arch == "qwen4exp" || mm.hp_.nemochonk || mm.hp_.qwen35() || mm.hp_.gptoss() || mm.hp_.gemma4) ? 544 + (mm.own_prompts_ && mm.hp_.nemochonk && !mm.pool_blocks_reader() ? 1500 : mm.prompt_room_mb_) : 0;   // (own_prompts_: the prompt reader's memory, made with the engine)
+        // Several connections: what the engine took, its prompt reader included, and room for its recorded steps, not the estimate (2,144 MB for
+        // Qwen3.8-9B where it took 944: with 4 connections a feed-forward part went to RAM for nothing). Smaller: the reader isn't there, the estimate
+        if (mm.seq_region_ > 0 && mm.engine_mb_ > 544) return (int)(mm.place_.compute_gpu >> 20) + runtime + mm.engine_mb_ + 256;
         return (int)(mm.place_.compute_gpu >> 20) + runtime + std::max(own, mm.engine_mb_);   // (engine_mb_: what it really took, when it is made at load)
     };
     auto measured = [](const Model& mm) { return mm.place_.compute_gpu > 0 || mm.own_load_; };

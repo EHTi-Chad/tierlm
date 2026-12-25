@@ -315,7 +315,9 @@ public:
     int32_t add_image(uint64_t key, std::vector<float> words, int rows, int cols);
     int32_t find_image(uint64_t key);            // its first id, or -1
     bool has_positions3() const { return hp_.mrope; }
-    std::vector<std::vector<float>> eval_seqs(const std::vector<SeqInput>& in, int n_threads, std::vector<int32_t>* routing = nullptr);
+    // (spare: vectors the caller is done with, used again for the scores: a new one of 1 MB costs about 0.1 ms)
+    std::vector<std::vector<float>> eval_seqs(const std::vector<SeqInput>& in, int n_threads, std::vector<int32_t>* routing = nullptr,
+                                              std::vector<std::vector<float>>* spare = nullptr);
     int n_seq_max() const { return (int)seq_cells_.size(); }
     int seq_past(int s) const { return (int)seq_cells_[s].size(); }
     void seq_reset(int s);                        // forget conversation s (s = 0: like reset())

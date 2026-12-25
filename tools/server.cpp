@@ -577,6 +577,8 @@ struct Batcher {
     std::condition_variable cv, done_cv;
     struct Req { int seq; std::vector<int32_t> ids; bool want_routing; std::vector<float> logits; std::vector<int32_t> routing; bool done = false; std::string err; };
     std::vector<Req*> pending;
+    std::vector<std::vector<float>> spare;   // word scores the replies are done with, for the next steps'
+    void give(std::vector<float>&& v) { std::lock_guard<std::mutex> lk(m); if (spare.size() < 64) spare.push_back(std::move(v)); }
     int active = 0;                      // replies running now (each asks for one step at a time)
     // Held around every model step the batcher runs, and by a reply that has the model to itself and guesses
     // ahead (its steps call the model directly, on conversation 0, and must not interleave with shared steps)
@@ -622,6 +624,7 @@ struct Batcher {
     void loop() {
         for (;;) {
             std::vector<Req*> batch;
+            std::vector<std::vector<float>> old;
             {
                 std::unique_lock<std::mutex> lk(m);
                 cv.wait(lk, [&] { return stop || !pending.empty(); });
@@ -639,6 +642,7 @@ struct Batcher {
                 while ((int)pending.size() < active && !stop)
                     if (cv.wait_until(lk, until) == std::cv_status::timeout) break;
                 batch.swap(pending);
+                old.swap(spare);
             }
             // Always in conversation order: a step then looks the same as the last one when the same replies are
             // running, so the GPU can replay it (CUDA graphs need identical steps; with the order flipping between
@@ -654,7 +658,7 @@ struct Batcher {
             const bool routes = n_tok <= model->batch() &&
                 std::any_of(batch.begin(), batch.end(), [](const Req* r) { return r->want_routing; });
             const auto c0 = std::chrono::steady_clock::now();
-            try { std::lock_guard<std::mutex> rl(run); out = model->eval_seqs(in, *threads, routes ? &routing : nullptr); }
+            try { std::lock_guard<std::mutex> rl(run); out = model->eval_seqs(in, *threads, routes ? &routing : nullptr, &old); }
             catch (const std::exception& e) { err = e.what(); }
             if (log) {                           // TIERLM_BATCH_LOG=1: how well the steps are shared, every 2 s
                 const auto now = std::chrono::steady_clock::now();
@@ -3910,6 +3914,7 @@ int main(int argc, char** argv) {
                 const int32_t id = sample(unend(lg.data(), lg.size()), lg.size(), sp, recent_with({}), rng);
                 if (is_end(id)) { r.stop = "end"; break; }
                 if (npast() + 1 >= ctx_lim) { r.stop = "context"; break; }
+                if (par) eng.batch.give(std::move(lg));
                 lg = evalm({id}, rtw);                                    // also tells us which experts it used
                 if (rtw) eng.add_usage(routing, K);
                 cached.push_back(id);

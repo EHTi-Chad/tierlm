@@ -171,7 +171,8 @@ Model::EvalOut Model::eval_ex(const int32_t* ids, int n_tok, int n_threads, int 
     return step(ids, n_tok, n_threads, n_logits, want_hidden, snapshots, routing, nullptr);
 }
 
-std::vector<std::vector<float>> Model::eval_seqs(const std::vector<SeqInput>& in, int n_threads, std::vector<int32_t>* routing) {
+std::vector<std::vector<float>> Model::eval_seqs(const std::vector<SeqInput>& in, int n_threads, std::vector<int32_t>* routing,
+                                                 std::vector<std::vector<float>>* spare) {
     std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());
     release_pending();
     std::vector<std::vector<float>> out(in.size());
@@ -205,8 +206,11 @@ std::vector<std::vector<float>> Model::eval_seqs(const std::vector<SeqInput>& in
         if (routing) routing->insert(routing->end(), part.begin(), part.end());
         const size_t V = (size_t)hp_.n_vocab;
         for (size_t k = 0; k < which.size(); ++k)
-            if (done[which[k]] == in[which[k]].ids.size())
+            if (done[which[k]] == in[which[k]].ids.size()) {
+                if (spare && !spare->empty()) { out[which[k]] = std::move(spare->back()); spare->pop_back(); }
                 out[which[k]].assign(r.logits.begin() + k * V, r.logits.begin() + (k + 1) * V);
+            }
+        if (seq_region_) seq_lg_ = std::move(r.logits);            // (for the next step, see engine_shared)
     }
     return out;
 }

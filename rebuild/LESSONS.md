@@ -113,3 +113,8 @@ was slower.
 - AMD's ways can be run on an NVIDIA card behind a macro: it checks the logic, not the compile.
 - Count before cutting: `TIERLM_GGML_CALLS=1` lists every call into ggml in a load and a reply. A search of the source also lists calls that never run.
 - Look for kernels that already fit before writing new ones: an embedding model is the picture transformer with one axis of positions. It took three small additions.
+
+**Several connections, Dec 25**
+- A kernel chosen on one card with one model isn't the winner everywhere: the tensor cores won with Qwen4 on the 5090 and lost 14% with a dense 9B on the 5080. Time both for each kind of model.
+- The stage timer's sum the same, the step still longer: look around the step. Fresh 1 MB buffers every step cost 0.7 to 0.9 ms (Windows hands out new pages); keep them.
+- A stage that shouldn't be there ("experts" in a dense model) means the placement changed: compare the logs' `loaded` lines before the kernels.

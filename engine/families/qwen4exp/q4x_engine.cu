@@ -626,6 +626,9 @@ public:
 #if defined(TLM_HOST_EMU) || defined(TLM_HIP)
         return true;
 #else
+        // A dense model on cards below the 5090 (170 units): tier P. Qwen3.8-9B Q8_0 on an RTX 5080 (84), Dec 25: a word 11.33 ms against 12.90,
+        // two conversations 170 tok/s against 152. The 5090 isn't measured with one, so it keeps the tensor cores (TIERLM_Q4X_TC=1, 0: asked for)
+        if (!asked && m.plain && !m.layers.empty() && !m.layers[0].router.data && sms < 128) return false;
         return cc_major >= 8;
 #endif
     }

@@ -1843,7 +1843,9 @@ bool Model::engine_shared(const int32_t* ids, int n_tok, const std::vector<SeqGr
         return true;
     };
     engine_ramx_sync();
-    std::vector<float> idx((size_t)n_tok * nq), lg;
+    std::vector<float> idx((size_t)n_tok * nq);
+    std::vector<float>& lg = seq_rows_;
+    res.logits = std::move(seq_lg_);                              // (eval_seqs gives it back)
     res.logits.resize(groups.size() * (size_t)V);
     std::vector<int32_t> picks;
     bool have_picks = true;
@@ -1876,14 +1878,18 @@ bool Model::engine_shared(const int32_t* ids, int n_tok, const std::vector<SeqGr
             if (!embd.empty()) std::copy_n(embd.data() + (size_t)i * E, E, em.data() + (size_t)c * E);
             if (W) std::copy_n(ple.data() + (size_t)i * W, W, pl.data() + (size_t)c * W);
         }
-        if (want) lg.resize((size_t)n * V);
+        // a word a conversation, the usual step: every column's scores are wanted, in the groups' order, so they go straight there
+        bool direct = n == (int)groups.size();
+        for (int c = 0; direct && c < n; ++c) direct = last_of[cols[c]] == c;
+        if (want && !direct && lg.size() < (size_t)n * V) lg.resize((size_t)n * V);
+        float* const to = !want ? nullptr : direct ? res.logits.data() : lg.data();
         e->set_rope(flat ? nullptr : &r3[0][0], flat ? nullptr : &b3[0][0], n);
         e->set_shared(sq, ps, n);
-        check(e->step(n, 0, em.empty() ? nullptr : em.data(), card ? tk : nullptr, W ? pl.data() : nullptr, false, want ? lg.data() : nullptr, ix.data()));
+        check(e->step(n, 0, em.empty() ? nullptr : em.data(), card ? tk : nullptr, W ? pl.data() : nullptr, false, to, ix.data()));
         take_picks(e->last_picks(), 16, cols.data(), n);
         for (int c = 0; c < n; ++c) {
             std::copy_n(ix.data() + (size_t)c * nq, nq, idx.data() + (size_t)cols[c] * nq);
-            if (const int g = last_of[cols[c]]; g >= 0) std::copy_n(lg.data() + (size_t)c * V, V, res.logits.data() + (size_t)g * V);
+            if (const int g = last_of[cols[c]]; g >= 0 && !direct) std::copy_n(lg.data() + (size_t)c * V, V, res.logits.data() + (size_t)g * V);
         }
         cols.clear();
     };
