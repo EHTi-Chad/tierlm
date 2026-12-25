@@ -15,11 +15,11 @@ The spill columns are ticked for NVIDIA results.
 
 | Family (name in the file) | Written | In the app | Compiles, NVIDIA | Tested, NVIDIA | Compiles, AMD | Tested, AMD | spills to RAM, tested | spills to SSD, tested | Still ggml |
 |---|---|---|---|---|---|---|---|---|---|
-| Qwen4-35B-A3B (`qwen4exp`) | [x] | [x] | [x] a | [x] b | [x] a | [ ] | [x] i | [x] i | loading, memory, making a picture's words, and the cases in c (r) |
+| Qwen4-35B-A3B (`qwen4exp`) | [x] | [x] | [x] a | [x] b | [x] a | [ ] | [x] i | [x] i | loading and memory behind ggml's interface, and the cases in c (r) |
 | Qwen3.8 Flash-Next (`qwen4exp`) | [x] d | [x] d | [x] a | [x] l | [x] a | [ ] | [x] l | [ ] l | the same |
 | NemoChonk (`nemochonk`) | [x] | [x] | [x] a | [x] e | [x] a | [ ] | [x] j | [x] j | loading, memory, and c (r) |
-| Qwen3.5 / 3.6 / 3.8 dense (`qwen35`) | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [x] o | [x] o | the whole model on a card too small for its attention and context memory; loading, memory, making a picture's words, and c (r) |
-| Qwen3.5 / 3.6 MoE (`qwen35moe`) | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [x] o | [x] o | loading, memory, making a picture's words, and c (r) |
+| Qwen3.5 / 3.6 / 3.8 dense (`qwen35`) | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [x] o | [x] o | the whole model on a card too small for its attention and context memory; loading and memory behind ggml's interface, and c (r) |
+| Qwen3.5 / 3.6 MoE (`qwen35moe`) | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [x] o | [x] o | loading and memory behind ggml's interface, and c (r) |
 | Qwen3-Next, Qwen3-Coder-Next (`qwen3next`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything |
 | gpt-oss 20b, 120b, HyperNova (`gpt-oss`) | [x] | [x] | [x] p | [x] p | [x] p | [ ] | [x] p | [x] p | loading, memory, and c (r) |
 | Gemma 4 E2B, E4B, 26B, 31B (`gemma4`) | [x] | [x] | [x] q | [x] q | [x] q | [ ] | [x] q | [x] q | loading, memory, and c (r) |
@@ -42,7 +42,7 @@ The spill columns are ticked for NVIDIA results.
 |---|---|---|---|---|---|---|---|---|---|
 | Embedding: BERT style, bge, MiniLM, e5 (`bert`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything (`src/encoder.cpp`) |
 | Embedding: nomic-embed-text (`nomic-bert`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything (`src/encoder.cpp`) |
-| Images: `qwen3vl_merger` files, for Qwen3.5 / 3.6 / 3.8, Flash-Next and Qwen4 | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything (`src/vision.cpp`). Qwen4's new engine reads the words it makes (`5090-2026-12-22-long-chat`), with all experts on the card or the RAM pool |
+| Images: `qwen3vl_merger` files, for Qwen3.5 / 3.6 / 3.8, Flash-Next and Qwen4 | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | **ours on one NVIDIA card since Dec 25** (`5080-2026-12-25-own-pics`: Qwen3.5-9B and Qwen4 run); ggml: AMD, no card, a card with no room. Qwen4's new engine reads the words it makes (`5090-2026-12-22-long-chat`), with all experts on the card or the RAM pool |
 | Guessing: DFlash 2 drafter (Qwen4) | [x] | [x] | [x] a | [x] b | [x] a | [ ] | [x] k | [x] k | loading; its prompt part |
 | Guessing: MTP block, Qwen4 | [x] | [x] | [x] a | [ ] h | [x] a | [ ] | [ ] | [ ] | loading |
 | Guessing: MTP block, NemoChonk | [x] | [x] | [x] a | [x] n | [x] a | [ ] | [ ] n | [ ] n | loading; the block itself when its experts don't fit on the card |
@@ -55,7 +55,7 @@ aren't in the scope.
 ## Shared by all of them, still ggml
 
 Placing weights in VRAM and RAM, the context memory's buffers, finding
-the cards, handing out the graphs of what hasn't moved. Reading the file is ours since Dec 24. **The processor's work is ours since Dec 25** (`tierlm-cpu.dll`, `5080-2026-12-25-own-cpu`): every model's share in RAM, pictures and embeddings on the processor.
+the cards, handing out the graphs of what hasn't moved. **Finding and starting the card is ours since Dec 25** (`src/card_dev.cpp`, `5080-2026-12-25-own-dev`: one NVIDIA card, Windows, zip builds; ggml's card file only loads for a graph of its own). Reading the file is ours since Dec 24. **The processor's work is ours since Dec 25** (`tierlm-cpu.dll`, `5080-2026-12-25-own-cpu`): every model's share in RAM, pictures and embeddings on the processor.
 Our own memory code (`engine/core/backend_gpu.cu`) gives the card's memory on one NVIDIA card since Dec 24, and pinned RAM there too; several cards and AMD are still ggml's. The list of a model's tensors is ours too since Dec 24, before midnight (`src/tensor_tab.h`, `5080-2026-12-24-own-table`; its entries keep ggml's shape for the unmoved models); the context memory's entries, the DFlash drafter's 8-bit matrices and the question how much card memory is free since Dec 25 (`5080-2026-12-25-own-kv`); the engine's own table (`engine/core/tensor_table.h`) isn't connected.
 Since Dec 25 a model our engine takes whole loads without ggml's scheduler, graphs and working memory (`Model::own_load_`, `5080-2026-12-25-no-sched`; `TIERLM_OWN_SCHED=0`: as before). A scheduler is made later only when a
 step needs it: a picture's words through an MTP block, or anything the engine refuses. NemoChonk's MTP block with its experts split still gets one at load. `rebuild/contracts/GGML_DEPENDENCIES.md` lists every call.

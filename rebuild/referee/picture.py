@@ -1,5 +1,6 @@
 # picture.py EXE MODEL [NAME=VALUE ...]: loads a model, shows it a picture of four coloured quarters twice, prints what it says. The right
 # answers: red, green, blue, yellow; then white, purple, orange, black. Switches after the model go to the server, settings in small letters (dflash=false) to the load. Port 8047; uses the graphics card.
+# PICTURE=file.png and ASK="a question": that picture and question after the coloured ones (to read by hand).
 # Example: python picture.py C:/dev/referee/full/tierlm-server-own.exe C:/tierlm/models/unsloth/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q8_0.gguf TIERLM_OWN_VRAM=0
 import sys,os,json,time,zlib,struct,base64,subprocess,urllib.request
 REPO=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); U='http://127.0.0.1:8047'; W=os.environ.get('AB_WORK','C:/dev/referee/ab')
@@ -17,10 +18,11 @@ try:
         try: urllib.request.urlopen(U+'/api/info',timeout=2); break
         except Exception: time.sleep(.3)
     post('/api/load',dict(model=sys.argv[2],device='auto',ctx=32768,kv_type='f16',batch=0,flash_attn=True,threads=8,thinking=False)|{k:json.loads(v) for k,v in A if not k.isupper()}).read()
-    for q in Q:
+    X=os.environ.get('PICTURE'); C='Four colours, one a quarter: top left, top right, bottom left, bottom right. Name them in that order, colours only.'
+    for q,ask,n in [(png(q),C,60) for q in Q]+([('data:image/png;base64,'+base64.b64encode(open(X,'rb').read()).decode(),os.environ.get('ASK','What does this picture show? Read its text.'),400)] if X else []):
         s=''
-        for l in post('/api/chat',dict(messages=[{'role':'user','content':'Four colours, one a quarter: top left, top right, bottom left, bottom right. Name them in that order, colours only.','images':[png(q)]}],
-                temperature=0,max_tokens=60,workspace=False,commands=False,screenshots=False,repeat_penalty=1,merge_tokens=True)):
+        for l in post('/api/chat',dict(messages=[{'role':'user','content':ask,'images':[q]}],
+                temperature=0,max_tokens=n,workspace=False,commands=False,screenshots=False,repeat_penalty=1,merge_tokens=True)):
             if not l.startswith(b'data: {'): continue
             j=json.loads(l[6:]); s+=''.join(map(str,j.get('texts',[])))+(str(j.get('text','')) if j.get('type')=='token' else '')
             if j.get('type')=='error': s+=' ERROR '+str(j)[:300]

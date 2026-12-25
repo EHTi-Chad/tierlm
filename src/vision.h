@@ -74,7 +74,8 @@ public:
     size_t weight_bytes() const { return weight_bytes_; }
     bool on_gpu() const { return main_ != cpu_; }
     void release_gpu();                            // the GPU helper's backend and its memory, until the next image
-    bool gpu_helps() const { return help_dev_ != nullptr; }   // weights in RAM, a GPU doing the heavy work
+    bool gpu_helps() const { return help_dev_ != nullptr || own_dev_ >= 0; }   // weights in RAM, a GPU doing the heavy work
+    bool own_code() const { return own_dev_ >= 0; }        // that work by our own kernels, all of it on the card
     bool last_helped() const { return last_helped_; }      // the last image: did it (or was there no room)
 
 private:
@@ -103,6 +104,12 @@ private:
     ggml_backend* help_ = nullptr;               // (its backend and scheduler only while an image is read)
     ggml_backend_sched* sched_help_ = nullptr;
     bool last_helped_ = false;
+    int own_dev_ = -1;                           // our own code reads the pictures on this card (-1: ggml's graphs)
+    ggml_backend_device* own_card_ = nullptr;
+    std::vector<uint16_t> patch_h_;              // patch_w_ as half floats
+    std::vector<ggml_tensor*> matrices() const;
+    bool own_shapes() const;
+    bool encode_own(const Prepared& p, const int32_t* rows, const int32_t* cols, const int32_t* idx, const float* tap, float* out);
     size_t weight_bytes_ = 0;
 };
 

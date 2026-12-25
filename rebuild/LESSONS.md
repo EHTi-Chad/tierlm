@@ -104,3 +104,10 @@ was slower.
 - A new engine needs the fork's own habits too: search ggml's code for `tierlm` (a negative expert number means zeros; ours stopped the server). And look at a new check's numbers: the first one for it tested nothing.
 - One thread first, then eight: with eight, a small product mostly times how the work is split and the threads are woken.
 - `tierlm-vision` runs on the processor unless `TIERLM_DEVICE` says otherwise: a "card" reference equal to our own to the last bit was our own.
+
+**The card and pictures, Dec 25**
+- Compare replies of the same length: 400 tokens after a long prompt read 20 tok/s, 800 read 28, same program (the start costs the same).
+- An attention kernel waited for keys and values read from all over, not for its arithmetic: laid out in tiles per head and fetched ahead, 344 to 199 ms. Moving its scores into registers gave 6%.
+- A new `.cu` file that includes `kcommon.cuh` gets a second `k_quant_a8`: rename it there. Changing `engine/gpu.h` recompiles the engine (3 minutes): put a small name in the new file instead.
+- Over 48 KB of shared memory a block must be asked for (`cudaFuncSetAttribute`), else "invalid argument".
+- AMD's ways can be run on an NVIDIA card behind a macro: it checks the logic, not the compile.

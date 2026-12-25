@@ -783,7 +783,7 @@ struct Engine {
         const int32_t first = model->add_image(key, std::move(words), p.gh / vision->merge(), p.gw / vision->merge());
         std::fprintf(stderr, "image: %dx%d -> %dx%d, %d image words, read in %.2f s%s\n", w, h, p.width, p.height, p.tokens(),
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
-                     vision->gpu_helps() ? (vision->last_helped() ? " (CPU + GPU)" : " (CPU: no room on the GPU)") : "");
+                     vision->gpu_helps() ? (vision->last_helped() ? (vision->own_code() ? " (on the card)" : " (CPU + GPU)") : " (CPU: no room on the GPU)") : "");
         return {first, p.tokens()};
     }
     Tokenizer tok;

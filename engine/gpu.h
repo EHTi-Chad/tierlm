@@ -79,6 +79,7 @@ typedef uint16_t tlm_bf16;
 #define cudaEventElapsedTime        hipEventElapsedTime
 #define cudaErrorNotReady           hipErrorNotReady
 #define cudaErrorInvalidValue       hipErrorInvalidValue
+#define cudaErrorMemoryAllocation   hipErrorOutOfMemory
 #define cudaGraphInstantiate        hipGraphInstantiate
 #define cudaGraphLaunch             hipGraphLaunch
 #define cudaGraphDestroy            hipGraphDestroy

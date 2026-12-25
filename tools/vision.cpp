@@ -15,6 +15,7 @@
 #include "vision.h"
 #include "backends.h"
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -135,6 +136,12 @@ int main(int argc, char** argv) {
         auto v = Vision::load(argv[1], dev ? dev : "cpu");
         const auto bytes = read_file(argv[2]);
         const auto p = v->prepare(decode_image(bytes.data(), bytes.size()), argc > 4 ? std::atoi(argv[4]) : 0);
+        if (const char* r = std::getenv("TIERLM_VISION_TIMES"))          // (that many reads first, each timed)
+            for (int k = std::atoi(r); k > 0; --k) {
+                const auto t0 = std::chrono::steady_clock::now();
+                v->encode(p, threads);
+                std::fprintf(stderr, "read in %.1f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            }
         const std::vector<float> words = v->encode(p, threads);
         write_floats(argv[3], words);
         std::printf("%d %d %d\n", p.gh / v->merge(), p.gw / v->merge(), v->out_dim());

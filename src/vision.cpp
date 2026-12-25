@@ -13,6 +13,11 @@
 #include <fstream>
 #include <mutex>
 #include <stdexcept>
+#include <thread>
+#if defined(TIERLM_Q4X_ENGINE)
+#include "tlm/backend.h"
+#include "tlm/vision.h"
+#endif
 
 namespace tierlm {
 
@@ -124,6 +129,34 @@ std::vector<float> read_floats(std::ifstream& f, gg::File* g, const char* name, 
     else if (t->type == GGML_TYPE_BF16) for (int64_t k = 0; k < n; ++k) out[k] = float_of_bf16(((const uint16_t*)raw.data())[k]);
     else throw std::runtime_error(std::string("vision file: unexpected type for ") + name);
     return out;
+}
+
+// Many floats to half floats, on several threads (a vision file has 440 million).
+void many_halves(const float* x, uint16_t* o, int64_t n) {
+    const int64_t k = std::max(1u, std::min(8u, std::thread::hardware_concurrency())), step = n / k + 1;
+    std::vector<std::thread> ts;
+    for (int64_t a = step; a < n; a += step) ts.emplace_back([=] { halves_of(x + a, o + a, std::min(step, n - a)); });
+    halves_of(x, o, std::min(step, n));
+    for (auto& t : ts) t.join();
+}
+
+// The card's number if our own code reads pictures there (engine/core/vision_gpu.cu), else -1. TIERLM_OWN_PICS=0: ggml's graphs; =1: ours on AMD
+// too (never run there, so off by default).
+int own_card(ggml_backend_dev_t dev) {
+#if defined(TIERLM_Q4X_ENGINE)
+    const char* e = std::getenv("TIERLM_OWN_PICS");
+    if (!dev || (e && !std::strcmp(e, "0")) || std::getenv("TIERLM_VISION_EXACT") || std::getenv("TIERLM_VISION_NO_HELP")) return -1;
+    if (ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU || std::getenv("GGML_CUDA_DEVICES")) return -1;
+    const char* dn = ggml_backend_dev_name(dev);
+    if ((std::strncmp(dn, "CUDA", 4) && std::strncmp(dn, "ROCm", 4)) || dn[4] < '0' || dn[4] > '9') return -1;
+    const int n = std::atoi(dn + 4);
+    tlm::Backend* b = nullptr;
+    if (!tlm::open_backend(n, &b).ok() || (!e && b->info().vendor != tlm::Vendor::Nvidia)) return -1;
+    return n;
+#else
+    (void)dev;
+    return -1;
+#endif
 }
 
 }   // namespace
@@ -259,7 +292,19 @@ std::unique_ptr<Vision> Vision::load(const std::string& path, const std::string&
         if (!dev) throw std::runtime_error("unknown device '" + mode + "'");
         if (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) dev = nullptr;
     }
-    if (dev) {
+    // Our own code: the weights in page-locked RAM as half floats, copied to the card block by block while a picture is read. No VRAM is held between pictures.
+    ggml_backend_dev_t odev = mode == "cpu" ? nullptr : dev ? dev : pref ? pref : best_gpu(false);
+    if (v->own_shapes()) v->own_dev_ = own_card(odev);
+    if (v->own_dev_ >= 0) {
+        v->own_card_ = odev;
+        v->weight_bytes_ = 0;
+        for (ggml_tensor* t : v->matrices()) {
+            t->type = GGML_TYPE_F16;
+            t->nb[0] = 2; t->nb[1] = 2 * t->ne[0]; t->nb[2] = t->nb[3] = t->nb[1] * t->ne[1];
+        }
+        for (ggml_tensor* t : v->wt_) v->weight_bytes_ += ggml_nbytes(t);
+        v->device_name_ = std::string(ggml_backend_dev_name(odev)) + " (" + ggml_backend_dev_description(odev) + "), our own code, the weights in RAM";
+    } else if (dev) {
         v->main_ = ggml_backend_dev_init(dev, nullptr);
         if (!v->main_) throw std::runtime_error(std::string("failed to start ") + ggml_backend_dev_name(dev));
         v->device_name_ = std::string(ggml_backend_dev_name(dev)) + " (" + ggml_backend_dev_description(dev) + ")";
@@ -268,7 +313,7 @@ std::unique_ptr<Vision> Vision::load(const std::string& path, const std::string&
     // still does the heavy work, the weights copied over op by op (ggml's offload of big batches). An image is
     // thousands of patches, so that is far faster than the CPU (seconds instead of a minute). Without room even for
     // that, the CPU does it all (encode() falls back by itself).
-    if (!dev && mode == "auto" && !std::getenv("TIERLM_VISION_NO_HELP")) {
+    if (v->own_dev_ < 0 && !dev && mode == "auto" && !std::getenv("TIERLM_VISION_NO_HELP")) {
         ggml_backend_dev_t h = pref ? pref : best_gpu(false);
         ggml_backend_t probe = h ? ggml_backend_dev_init(h, nullptr) : nullptr;
         if (probe) {
@@ -299,9 +344,12 @@ std::unique_ptr<Vision> Vision::load(const std::string& path, const std::string&
         if (!v->xbuf_) throw std::runtime_error("not enough memory for the vision model");
         ggml_backend_buffer_set_usage(v->xbuf_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);   // (so a helping GPU may take it)
         ggml_backend_tensor_set(v->patch_w_, pw.data(), 0, sizeof(float) * pw.size());
+        if (v->own_dev_ >= 0) { v->patch_h_.resize(pw.size()); many_halves(pw.data(), v->patch_h_.data(), (int64_t)pw.size()); }
 
         // everything else straight from the file (the two patch halves too: small, and not used)
-        v->wbuf_ = card_alloc_n(ggml_backend_get_default_buffer_type(v->main_), v->wt_.data(), (int)v->wt_.size(), one_gpu());
+        ggml_backend_buffer_type_t wt = v->own_dev_ >= 0 ? ggml_backend_dev_host_buffer_type(v->own_card_) : nullptr;
+        if (wt) v->wbuf_ = card_alloc_n(wt, v->wt_.data(), (int)v->wt_.size(), one_gpu());
+        if (!v->wbuf_) v->wbuf_ = card_alloc_n(ggml_backend_get_default_buffer_type(v->main_), v->wt_.data(), (int)v->wt_.size(), one_gpu());
         if (!v->wbuf_) throw std::runtime_error("not enough memory for the vision model");
         ggml_backend_buffer_set_usage(v->wbuf_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
         const size_t data0 = gg::data_offset(g);
@@ -309,18 +357,93 @@ std::unique_ptr<Vision> Vision::load(const std::string& path, const std::string&
         for (int64_t i = 0; i < gg::n_tensors(g); ++i) {
             ggml_tensor* t = v->wt_.find(gg::tensor_name(g, i));
             if (!t) continue;
+            if (v->own_dev_ >= 0 && t->type == GGML_TYPE_F16) {           // (the file's own type may be another)
+                const ggml_type ft = (ggml_type)gg::tensor_type(g, i);
+                ggml_tensor as = *t;
+                as.type = ft; as.nb[0] = ggml_type_size(ft); as.nb[1] = as.nb[0] * as.ne[0]; as.nb[2] = as.nb[3] = as.nb[1] * as.ne[1];
+                const std::vector<float> x = read_floats(f, g, gg::tensor_name(g, i), &as);
+                many_halves(x.data(), (uint16_t*)t->data, (int64_t)x.size());
+                continue;
+            }
             buf.resize(ggml_nbytes(t));
             f.seekg((std::streamoff)(data0 + gg::tensor_offset(g, i)));
             if (!f.read(buf.data(), (std::streamsize)buf.size())) throw std::runtime_error("vision file is cut short");
             ggml_backend_tensor_set(t, buf.data(), 0, buf.size());
         }
     }
+    if (v->own_dev_ >= 0) return v;                                       // (the processor's scheduler: only if the card ever has no room)
     std::vector<ggml_backend_t> backends;
     if (v->main_ != v->cpu_) backends.push_back(v->main_);
     backends.push_back(v->cpu_);
     v->sched_ = ggml_backend_sched_new(backends.data(), nullptr, (int)backends.size(), 16384, false, true);
     if (!v->sched_) throw std::runtime_error("failed to create the scheduler");
     return v;
+}
+
+// The matrices our own code multiplies with.
+std::vector<ggml_tensor*> Vision::matrices() const {
+    std::vector<ggml_tensor*> m = { mm0_, mm2_ };
+    for (const Block& b : blocks_) m.insert(m.end(), { b.qkv, b.out, b.up, b.down });
+    return m;
+}
+
+#if defined(TIERLM_Q4X_ENGINE)
+static tlm::VisModel vis_model(int E, int H, int F, int in, int out, int merge) {
+    tlm::VisModel m;
+    m.E = E; m.H = H; m.FF = F; m.in = in; m.out = out; m.merge = merge;
+    m.blocks.resize(1);
+    return m;
+}
+#endif
+
+bool Vision::own_shapes() const {
+#if defined(TIERLM_Q4X_ENGINE)
+    if (!tlm::vision_fits(vis_model(n_embd_, n_head_, n_ff_, 3 * patch_ * patch_, out_dim_, merge_))) return false;
+    const int64_t E = n_embd_, F = n_ff_, EM = E * merge_ * merge_;
+    auto mat = [](const ggml_tensor* t, int64_t k, int64_t m) {
+        return (t->type == GGML_TYPE_F32 || t->type == GGML_TYPE_F16 || t->type == GGML_TYPE_BF16) && t->ne[0] == k && t->ne[1] == m && ggml_nelements(t) == k * m;
+    };
+    auto vec = [](const ggml_tensor* t, int64_t n) { return !t || (t->type == GGML_TYPE_F32 && ggml_nelements(t) == n); };
+    bool ok = pos_->type == GGML_TYPE_F32 && vec(patch_b_, E) && vec(post_ln_, E) && vec(post_ln_b_, E) && mat(mm0_, EM, EM) && vec(mm0_b_, EM) &&
+              mat(mm2_, EM, out_dim_) && vec(mm2_b_, out_dim_);
+    for (const Block& b : blocks_)
+        ok = ok && vec(b.ln1, E) && vec(b.ln1_b, E) && mat(b.qkv, E, 3 * E) && vec(b.qkv_b, 3 * E) && mat(b.out, E, E) && vec(b.out_b, E) && vec(b.ln2, E) && vec(b.ln2_b, E) &&
+             mat(b.up, E, F) && vec(b.up_b, F) && mat(b.down, F, E) && vec(b.down_b, E);
+    return ok;
+#else
+    return false;
+#endif
+}
+
+// The picture on the card by our own code; false: the card has no room for it now, or it failed (said in the log).
+bool Vision::encode_own(const Prepared& p, const int32_t* rows, const int32_t* cols, const int32_t* idx, const float* tap, float* out) {
+#if defined(TIERLM_Q4X_ENGINE)
+    tlm::VisModel m = vis_model(n_embd_, n_head_, n_ff_, 3 * patch_ * patch_, out_dim_, merge_);
+    auto H = [](const ggml_tensor* t) { return (const uint16_t*)t->data; };
+    auto F = [](const ggml_tensor* t) { return t ? (const float*)t->data : nullptr; };
+    m.positions = pos_side_ * pos_side_; m.eps = eps_; m.rope_base = rope_base_;
+    m.patch = patch_h_.data(); m.patch_b = F(patch_b_); m.pos = F(pos_);
+    m.post = F(post_ln_); m.post_b = F(post_ln_b_);
+    m.mm0 = H(mm0_); m.mm0_b = F(mm0_b_); m.mm2 = H(mm2_); m.mm2_b = F(mm2_b_);
+    m.blocks.clear();
+    for (const Block& b : blocks_)
+        m.blocks.push_back({ H(b.qkv), H(b.out), H(b.up), H(b.down), F(b.ln1), F(b.ln1_b), F(b.qkv_b), F(b.out_b), F(b.ln2), F(b.ln2_b), F(b.up_b), F(b.down_b) });
+    tlm::VisPicture q;
+    q.N = p.gh * p.gw; q.patches = p.patches.data(); q.rows = rows; q.cols = cols; q.tap_idx = idx; q.tap_w = tap;
+    const size_t need = tlm::vision_need(m, q.N);
+    size_t free = 0, total = 0;
+    card_room(own_card_, &free, &total);
+    if (free < need + ((size_t)32 << 20)) {                                // (Windows would move other memory of the card out to RAM for it)
+        std::fprintf(stderr, "vision: this image needs %zu MB on the card, %zu MB is free: the processor reads it\n", need >> 20, free >> 20);
+        return false;
+    }
+    const tlm::Status s = tlm::vision_read(own_dev_, m, q, out);
+    if (!s.ok()) std::fprintf(stderr, "vision: the card couldn't read this image (%s): the processor reads it\n", s.why.c_str());
+    return s.ok();
+#else
+    (void)p; (void)rows; (void)cols; (void)idx; (void)tap; (void)out;
+    return false;
+#endif
 }
 
 void Vision::release_gpu() {
@@ -417,6 +540,12 @@ std::vector<float> Vision::encode(const Prepared& p, int n_threads) {
             const float w[4] = { wr0 * wc0, wr0 * wc1, wr1 * wc0, wr1 * wc1 };
             for (int k = 0; k < 4; ++k) { pidx[(size_t)k * N + n] = id[k]; pw[(size_t)k * N + n] = w[k]; }
         }
+    }
+    if (own_dev_ >= 0) {
+        std::vector<float> words((size_t)out_dim_ * (N / (M * M)));
+        std::lock_guard<std::recursive_mutex> lk(device_mutex());
+        last_helped_ = encode_own(p, rows.data(), cols.data(), pidx.data(), pw.data(), words.data());
+        if (last_helped_) return words;
     }
     // 2D rotary positions: [rows][columns][0][0], as ggml's vision rope reads them.
     std::vector<int32_t> rpos(4 * (size_t)N, 0);
