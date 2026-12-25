@@ -286,6 +286,9 @@ struct CheckReport {
 // How a prompt of `rest` tokens is read in pieces of at most `max` (prefill_max()): every piece 17 tokens or more
 inline int prefill_piece(int rest, int max) { return rest <= max ? rest : rest - max <= 16 ? rest / 2 : max; }
 
+// Where the card can read this host memory itself (pinned and mapped), or null. For tables that stay in RAM.
+const void * card_reads(const void * host);
+
 class Engine {
 public:
     static Engine * create(const Model & m, const Options & o, std::string & err);
@@ -382,6 +385,12 @@ public:
     // logits (src/sampler.h's distribution(), to the bit; r.recent: every recent token, newest first), worked out on
     // the card, so no logits row comes back.
     virtual int mtp_dist(int pos0, const float * e, const float * h, float * h_out, const CheckRules & r, DraftList & dist) = 0;
+
+    // k guesses in one graph, each drawn on the card from the probabilities r's sampler picks with (as mtp_dist's), the next one
+    // reading it there. No penalties (their list would change from guess to guess): 1 with them. raw: the generator's next 2k
+    // outputs; guess i takes 2i and 2i + 1, as draw_weighted would. out: toks[k], a list a guess, the last guess's copies h_out.
+    virtual int mtp_chain_dist(int k, int pos0, const float * e, const float * h, float * h_out, const CheckRules & r, const uint32_t * raw,
+                               int32_t * toks, std::vector<DraftList> & dist) = 0;
 
     // ---- family mode ----
     virtual int record(int width, const TraceDst * trace) = 0;    // one window on Options::stream

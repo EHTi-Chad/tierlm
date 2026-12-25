@@ -752,6 +752,17 @@ static __device__ void smp_resolve_body(const SmpJob & j, SmpResolveSh & sh) {
     if (SMP_TID == 0) j.rng->next = sh.mt.next;
 }
 
+// One finished row's token drawn as draw_weighted(distribution()) does: guess i of a chain, with generator outputs 2i and 2i + 1
+// (j.draws). pick: the token, and its chance as a float. One block.
+static __device__ void smp_draw_body(const SmpJob & j, int i, int32_t * pick, SmpResolveSh & sh) {
+    SMP_PFOR(t, 2) sh.mt.word[t] = j.draws[2 * i + t];
+    if (SMP_TID == 0) sh.mt.next = kSmpRaw;
+    SMP_SYNC();
+    const SmpRow & row = j.row[0];
+    const int q = smp_draw_weighted(row.p, row.n, sh.mt, sh.dr);
+    if (SMP_TID == 0) { pick[0] = row.id[q]; *(float *) (pick + 1) = row.p[q]; }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Host side: what a job needs, and running it
 
@@ -792,6 +803,10 @@ static inline void smp_run_emu(const SmpJob & j) {
     smp_rows_emu(j);
     smp_resolve_body(j, s3[0]);
 }
+static inline void smp_draw_emu(const SmpJob & j, int i, int32_t * pick) {
+    static std::vector<SmpResolveSh> s3(1);
+    smp_draw_body(j, i, pick, s3[0]);
+}
 static inline void smp_seed_emu(SmpMt * m, uint32_t seed) { smp_mt_seed(*m, seed); }
 #else
 static __global__ void __launch_bounds__(kSmpThreads) k_smp_select(const SmpJob j) {
@@ -827,6 +842,12 @@ static __global__ void __launch_bounds__(kSmpThreads) k_smp_resolve_at(const Smp
     tlm_pdl_wait();
     const SmpJob j = *jp;
     smp_resolve_body(j, sh);
+}
+static __global__ void __launch_bounds__(kSmpThreads) k_smp_draw_at(const SmpJob * jp, int i, int32_t * pick) {
+    __shared__ SmpResolveSh sh;
+    tlm_pdl_wait();
+    const SmpJob j = *jp;
+    smp_draw_body(j, i, pick, sh);
 }
 static __global__ void k_smp_seed(SmpMt * m, uint32_t seed) {
     tlm_pdl_wait();

@@ -366,6 +366,12 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
         mtp_ahead = mtp_rule_on && cost && dist_ && card_on && !self_used;
         const double mk_ms = mg_n_ > 0 ? mg_ms_ : 0.0, fix_ms = mc_n_ > 0 ? mc_ms_ : 0.0;
         double a_e = 1.0, a_chain = 1.0, a_p = 0.0;
+        // Sampling without penalties: the set number of guesses drawn on the card in one graph, then (adaptive) the rest in another,
+        // so a chain that stops early costs no more than before. The same numbers as one at a time: two of the generator's outputs a guess.
+        std::vector<int32_t> dr_tok;
+        std::vector<std::vector<std::pair<int32_t, float>>> dr_q;
+        int dr_from = 0;
+        bool dr_on = dist_ && card_on && !self_used && !mtp_ahead && rng_;
         for (int i = 0; i < lim; ++i) {
             if (mtp_ahead) { if (i > 0 && !cost_more(i, lim, a_e, a_chain, a_p, fix_ms + mk_ms * i, mk_ms, mk_ms)) break; }
             else if (!(cost && chained) && early_stop && adapt && ad_n_ >= 8 && n_max == n_many && n_many > n_few && i == n_few && chance * trust < bar) break;
@@ -376,8 +382,40 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
             if (chained) { pk.tok = ch_tok[(size_t)i]; pk.p = ch_p[(size_t)i]; }
             // (card sampling: the block's distribution is worked out on the card, its row of logits stays there)
             std::vector<std::pair<int32_t, float>> card_q;
-            bool q_done = false;
-            if (dist_ && card_on && !self_used) {
+            bool q_done = false, drawn = false;
+            if (dr_on && i >= dr_from + (int)dr_tok.size()) {
+                const int kk = i == 0 && adapt && lim > n_few ? n_few : lim - i;
+                CardRules cr;
+                dr_on = card_(x, drafts, cr);
+                if (dr_on) {
+                    Model::CardCheck cc;
+                    cc.s = cr.s; cc.rng = card_rng_;
+                    std::mt19937 g = *rng_;
+                    std::vector<uint32_t> raw((size_t)kk * 2);
+                    for (uint32_t& u : raw) u = (uint32_t)g();
+                    dr_on = m_.engine_mtp_chain_dist(tok, h.data(), P + i, kk, cc, raw.data(), hn, dr_tok, dr_q);
+                    dr_from = i;
+                    // (tests) TIERLM_Q4X_DRAWN_CHECK=2: the same guesses one at a time after it, their lists compared
+                    static const bool lists = std::getenv("TIERLM_Q4X_DRAWN_CHECK") && std::getenv("TIERLM_Q4X_DRAWN_CHECK")[0] == '2';
+                    if (lists && dr_on) {
+                        static long n = 0, other = 0; static double worst = 0, sum = 0;
+                        std::vector<float> h1 = h, h2;
+                        int32_t t = tok;
+                        for (int j = 0; j < kk; ++j) {
+                            std::vector<std::pair<int32_t, float>> q1;
+                            if (!m_.engine_mtp_dist(t, h1.data(), P + i + j, cc, h2, q1)) break;
+                            double off = 0;
+                            for (const auto& e : q1) off = std::max(off, (double)std::fabs(e.second - prob_of(dr_q[(size_t)j], e.first)));
+                            ++n; other += q1.size() != dr_q[(size_t)j].size(); worst = std::max(worst, off); sum += off;
+                            t = dr_tok[(size_t)j]; h1.swap(h2);
+                            if (n % 32 == 0) std::fprintf(stderr, "drawn guesses' lists: %ld, %ld of another length, chances off by %.6f at most, %.6f on average\n", n, other, worst, sum / n);
+                        }
+                    }
+                }
+                if (!dr_on) dr_tok.clear();
+            }
+            if (dr_on) { card_q = std::move(dr_q[(size_t)(i - dr_from)]); q_done = drawn = true; }
+            else if (dist_ && card_on && !self_used) {
                 CardRules cr;
                 if (card_(x, drafts, cr)) {
                     Model::CardCheck cc;
@@ -420,7 +458,18 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
                     if (!cost_more(i, lim, a_e, a_chain, a_p, fix_ms + mk_ms * (i + 1), 0.0, mk_ms)) break;
                     a_chain *= a_p; a_e += a_chain;
                 } else if (adapt && i >= n_few && chance * trust * sure < bar * 0.5) break;   // (hopeless: see below)
-                d = draw(q);
+                if (drawn) {
+                    d = dr_tok[(size_t)(i - dr_from)];
+                    // (tests) TIERLM_Q4X_DRAWN_CHECK=1: the host draws it too, from the same list with the same numbers
+                    static const bool twice = std::getenv("TIERLM_Q4X_DRAWN_CHECK") != nullptr;
+                    if (twice) {
+                        static long n = 0, bad = 0;
+                        std::mt19937 g = *rng_;
+                        ++n; bad += draw_weighted(q, g) != d;
+                        if (n % 32 == 0) std::fprintf(stderr, "drawn guesses: %ld, %ld not as the host draws them\n", n, bad);
+                    }
+                    rng_->discard(2);
+                } else d = draw(q);
                 qs.push_back(std::move(q));
             } else {
                 d = (int32_t)vec_argmax(lg.data(), lg.size());   // (as std::max_element, several times faster)
@@ -439,7 +488,7 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
             drafts.push_back(d);
             if (stop(d)) break;
             tok = d;
-            if (!chained) h.swap(hn);
+            if (!chained && (!drawn || i + 1 == dr_from + (int)dr_tok.size())) h.swap(hn);
         }
         if (marked) { m_.draft_rewind(); self_cut(m_, false); }      // back to x's place (the check writes it all again)
         if (cost && chained) {

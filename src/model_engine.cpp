@@ -175,6 +175,24 @@ tlm::q4x::Mat q4t(const ggml_tensor* t) {
     w.data = t->data; w.type = (int)t->type; w.ne0 = t->ne[0]; w.ne1 = t->ne[1]; w.ne2 = t->ne[2]; w.nb1 = t->nb[1]; w.nb2 = t->nb[2];
     return w;
 }
+// The word table for chained MTP guesses: on the card, or in pinned RAM the card reads a row of at a time (TIERLM_Q4X_WORDS_RAM=0: not).
+bool mtp_words(const ggml_tensor* t, tlm::q4x::Mat& out, bool emu) {
+    if (!t) return false;
+    if (emu || on_card(t)) { out = q4t(t); return true; }
+    static const bool off = std::getenv("TIERLM_Q4X_WORDS_RAM") && std::getenv("TIERLM_Q4X_WORDS_RAM")[0] == '0';
+    bool type_ok = false;
+    for (int k : {0, 1, 30, 2, 3, 6, 7, 8, 10, 11, 12, 13, 14, 20, 23, 39, 40}) type_ok = type_ok || (int)t->type == k;
+    const uint8_t* a = (const uint8_t*)t->data;
+    const void* d = off || !type_ok || !a ? nullptr : tlm::q4x::card_reads(a);
+    // (its last byte too, at the same distance: the whole table is mapped)
+    const size_t last = ggml_nbytes(t) - 1;
+    if (d && tlm::q4x::card_reads(a + last) != (const uint8_t*)d + last) d = nullptr;
+    if (!off) std::fprintf(stderr, d ? "engine: MTP guesses read the word table in RAM from the card\n" : "engine: the word table is in RAM and the card can't read it: MTP guesses go one at a time\n");
+    if (!d) return false;
+    out = q4t(t);
+    out.data = (decltype(out.data))d;
+    return true;
+}
 const float* q4f(const ggml_tensor* t) { return t && t->type == GGML_TYPE_F32 ? (const float*)t->data : nullptr; }
 void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len);
 tlm::q4x::Model nc_model;                        // (NemoChonk: set by engine_make just before tlm_create_)
@@ -1092,7 +1110,7 @@ bool Model::engine_make() {
                 nc_model.n_ff_shexp = std::max(nc_model.n_ff_shexp, (int)L.up_s.ne1);
                 nc_model.ctx = ctx = std::min(ctx, (int)y->k_cache->ne[2]);
                 const char* qc = std::getenv("TIERLM_Q4X_CHAIN");
-                if (!(qc && qc[0] == '0') && tok_embd_ && on_card(tok_embd_)) { q4x_mtp.embd = q4t(tok_embd_); q4x_mtp.embd_scale = hp.embd_scale > 0 ? hp.embd_scale : 1.0f; }
+                if (!(qc && qc[0] == '0') && mtp_words(tok_embd_, q4x_mtp.embd, emu)) { q4x_mtp.embd_scale = hp.embd_scale > 0 ? hp.embd_scale : 1.0f; }
                 q4x_mtp.on = true;
             } else {
                 q4x_mtp = tlm::q4x::MtpBlock{};
@@ -1119,7 +1137,7 @@ bool Model::engine_make() {
             q4x_mtp.on = q4x_mtp.enorm && q4x_mtp.hnorm && L.q_norm && L.k_norm;
             // chained guesses read the embedding on the card (TIERLM_Q4X_CHAIN=0: a guess at a time)
             const char* qc = std::getenv("TIERLM_Q4X_CHAIN");
-            if (!(qc && qc[0] == '0') && tok_embd_ && (emu || on_card(tok_embd_))) { q4x_mtp.embd = q4t(tok_embd_); q4x_mtp.embd_scale = hp.embd_scale > 0 ? hp.embd_scale : 1.0f; }
+            if (!(qc && qc[0] == '0') && mtp_words(tok_embd_, q4x_mtp.embd, emu)) { q4x_mtp.embd_scale = hp.embd_scale > 0 ? hp.embd_scale : 1.0f; }
             // the draft vocabulary (TIERLM_Q4X_DRAFT_VOCAB=rows, off by default): the chained guesses read these head rows only
             if (const char* dv = std::getenv("TIERLM_Q4X_DRAFT_VOCAB"); dv && std::atoi(dv) > 0 && q4x_mtp.embd.data)
                 q4x_mtp.draft_vocab = std::min(std::atoi(dv), hp.n_vocab);
@@ -1169,7 +1187,7 @@ bool Model::engine_make() {
                 L.k_cache = y->k_cache->data; L.v_cache = y->v_cache->data; L.k_row = y->k_cache->nb[2]; L.v_row = y->v_cache->nb[2];
                 m.ctx = ctx = std::min(ctx, (int)y->k_cache->ne[2]);
                 const char* qc = std::getenv("TIERLM_Q4X_CHAIN");
-                if (!(qc && qc[0] == '0') && tok_embd_ && (emu || on_card(tok_embd_))) { q4x_mtp.embd = q4t(tok_embd_); q4x_mtp.embd_scale = hp.embd_scale > 0 ? hp.embd_scale : 1.0f; }
+                if (!(qc && qc[0] == '0') && mtp_words(tok_embd_, q4x_mtp.embd, emu)) { q4x_mtp.embd_scale = hp.embd_scale > 0 ? hp.embd_scale : 1.0f; }
                 q4x_mtp.on = true;
             } else {
                 q4x_mtp = tlm::q4x::MtpBlock{};
@@ -1832,6 +1850,34 @@ bool Model::engine_mtp_dist(int32_t id, const float* h, int pos0, const CardChec
     return true;
 #else
     (void)id; (void)h; (void)pos0; (void)c; (void)h_out; (void)q;
+    return false;
+#endif
+}
+
+// The next guesses drawn on the card in one graph, with the generator's next numbers (raw: 2 a guess); false: one at a time
+bool Model::engine_mtp_chain_dist(int32_t x, const float* h, int pos0, int k, const CardCheck& c, const uint32_t* raw, std::vector<float>& h_out,
+                                  std::vector<int32_t>& toks, std::vector<Weights>& q) {
+#if defined(TIERLM_Q4X_ENGINE)
+    static const bool off = std::getenv("TIERLM_Q4X_CHAIN_DRAWN") && std::getenv("TIERLM_Q4X_CHAIN_DRAWN")[0] == '0';
+    if (off || !tlm_on_ || k < 1 || k > 16 || is_image_id(x) || !(c.s.temperature > 0.0f) || c.s.repeat_penalty != 1.0f || c.s.presence_penalty != 0.0f ||
+        c.s.frequency_penalty != 0.0f || pos0 + k > max_ctx_ || tlm::q4x::check_refuse(q4x_rules(c))) return false;
+    if (!tlm_ && !(engine_takes_windows() && engine_make())) return false;
+    if (!tlm_ || !tlm_mtpk_ || !q4x_box || q4x_box != tlm_) return false;
+    kv_ensure(kv_span(pos0 + k));
+    std::vector<float> e((size_t)hp_.n_embd);
+    engine_embd_rows(&x, 1, e.data());
+    toks.assign((size_t)k, -1);
+    h_out.resize((size_t)hp_.hidden_width());
+    engine_rope_at(pos0, 16);
+    if (q4x_box->e->mtp_chain_dist(k, pos0, e.data(), h, h_out.data(), q4x_rules(c), raw, toks.data(), q) != 0) {
+        const std::string why = tlm_err_(tlm_);
+        engine_free();
+        tlm_on_ = false;
+        throw std::runtime_error("the new engine's drawn guesses failed (" + why + "); it is off from now on");
+    }
+    return true;
+#else
+    (void)x; (void)h; (void)pos0; (void)k; (void)c; (void)raw; (void)h_out; (void)toks; (void)q;
     return false;
 #endif
 }

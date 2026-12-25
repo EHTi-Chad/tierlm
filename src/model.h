@@ -138,6 +138,10 @@ public:
     // (TIERLM_ENGINE=2) k greedy guesses of the MTP block in one graph from token x at pos0 and the copies h it reads:
     // false if the engine can't (then mtp_eval a guess at a time). TIERLM_Q4X_CHAIN=0: never.
     bool engine_mtp_chain(int32_t x, const float* h, int pos0, int k, std::vector<int32_t>& toks, std::vector<float>& probs);
+    // The same with sampling, no penalties: each guess drawn on the card with two of the generator's next outputs (raw [2 k]), its list
+    // in q; h_out: the last guess's copies. TIERLM_Q4X_CHAIN_DRAWN=0: never.
+    bool engine_mtp_chain_dist(int32_t x, const float* h, int pos0, int k, const CardCheck& c, const uint32_t* raw, std::vector<float>& h_out,
+                               std::vector<int32_t>& toks, std::vector<Weights>& q);
     // (TIERLM_ENGINE=2) one step of the MTP block whose guess will be drawn: distribution() of its logits under c's
     // settings (c.recent: every recent token, x's and the guesses' included), worked out on the card. false: not taken
     // (mtp_eval gives the logits).

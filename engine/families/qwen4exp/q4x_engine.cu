@@ -234,6 +234,9 @@ public:
     struct CheckOut { SmpKeepReport rep; int32_t drawn; };
     uint8_t * smp_scr = nullptr; CheckIn * c_in = nullptr, * hc_in = nullptr; SmpDraftCand * c_q = nullptr, * hc_q = nullptr;
     CheckOut * c_out = nullptr, * hc_out = nullptr;
+    // (mtp_chain_dist) a job a guess, each with its own row, and the numbers they are drawn with
+    struct ChainIn { SmpJob job[WMAX]; uint32_t draws[2 * WMAX]; };
+    ChainIn * ch_in = nullptr, * hch_in = nullptr; SmpRow * hch_row = nullptr;
     bool check_mode = false;
     int * rcnt = nullptr, * ecnt = nullptr;
     int * eplan = nullptr;                 // (wave 8) the router's expert plan (router.cuh)
@@ -1396,11 +1399,12 @@ public:
     }
     // k chained guesses of one column each: guess i reads guess i-1's pick (its embedding row gathered here) and the
     // block's own copies; picks to m_pick[2i], m_pick[2i + 1]
-    bool record_mtp_chain(int k) {
+    bool record_mtp_chain(int k, bool drawn = false) {
         cur = d_mstep;
         copy(d_mstep, h_mstep, sizeof(Step), H2D);
         copy(m_e, hm_e, (size_t) E * 4, H2D);
         copy(m_h, hm_h, (size_t) mh() * E * 4, H2D);
+        if (drawn) copy(ch_in, hch_in, sizeof(ChainIn), H2D);
         const Mat & te = m.mtp.embd;
         for (int i = 0; i < k; ++i) {
             if (i > 0) {
@@ -1413,11 +1417,30 @@ public:
                 go("k_embed", k_embed, dim3((E + 255) / 256, 1), dim3(256), 0, ep);
                 copy(m_h, m_hout, (size_t) mh() * E * 4, D2D);
             }
+            if (drawn) {                                    // its row's list, then the guess drawn from it
+                if (!mtp_body(1, m_pick + 2 * i)) return false;
+                const SmpJob * dj = &ch_in->job[i];
+                int32_t * pk = (int32_t *) (m_pick + 2 * i);
+#if defined(TLM_HOST_EMU)
+                smp_rows_emu(*dj);
+                smp_draw_emu(*dj, i, pk);
+#else
+                go("k_smp_select", k_smp_select_at, dim3((unsigned) hch_in->job[i].n_chunks), dim3(kSmpThreads), 0, dj);
+                go("k_smp_finish", k_smp_finish_at, dim3(1), dim3(kSmpThreads), 0, dj);
+                go("k_smp_draw", k_smp_draw_at, dim3(1), dim3(kSmpThreads), 0, dj, i, pk);
+#endif
+                continue;
+            }
             if (!mtp_body(1, m_pick + 2 * i, m.mtp.draft_vocab > 0)) return false;
             if (m.mtp.draft_vocab > 0 && m.mtp.draft_vocab_check)      // (tests: the full head's pick beside it)
                 go("k_pick_last", k_pick_last, dim3(1), dim3(1024), 0, (const float *) m_logits, vstride, m.n_vocab, (int32_t *) (sh_full + 2 * i), sh_full + 2 * i + 1, (const Step *) cur);
         }
         copy(hm_pick, m_pick, (size_t) 2 * k * 4, D2H);
+        if (drawn) {
+            copy(hch_row, hch_in->job[0].row, (size_t) k * sizeof(SmpRow), D2H);
+            copy(hm_hout, m_hout, (size_t) mh() * E * 4, D2H);
+            return err.empty();
+        }
         if (m.mtp.draft_vocab > 0 && m.mtp.draft_vocab_check) copy(hm_pick + 2 * WMAX, sh_full, (size_t) 2 * k * 4, D2H);
         return err.empty();
     }
@@ -1468,6 +1491,7 @@ public:
     bool mtp_kv_only = !(std::getenv("TIERLM_Q4X_MTP_KV_ONLY") && std::getenv("TIERLM_Q4X_MTP_KV_ONLY")[0] == '0');
 #if !defined(TLM_HOST_EMU)
     cudaGraphExec_t kcgraphs[WMAX + 1][WMAX + 1] = {}, cugraphs[WMAX + 1] = {};
+    cudaGraphExec_t ksgraphs[WMAX + 1][WMAX + 1] = {};       // (drawn guesses: [guesses][rows caught up first])
 #endif
 #if defined(TLM_HOST_EMU)
     // (tests: Q4X_MTP_KV_HASH=1 prints a hash of the MTP block's context memory, cells 0..n-1, after each chain)
@@ -1515,6 +1539,48 @@ public:
             const int k = c < rope_n ? c : rope_n - 1;      // (columns past the window: never read)
             s.r3[j][c] = rope_n ? rope_r[k][j] : pos0 + c; s.b3[j][c] = rope_n ? rope_b[k][j] : pos0 + c - R + 1;
         }
+    }
+    int mtp_chain_dist(int k, int pos0, const float * e, const float * h_in, float * h_out, const CheckRules & r, const uint32_t * raw,
+                       int32_t * toks, std::vector<DraftList> & dist) override {
+        if (family || !m.mtp.on || !m.mtp.embd.data || !ch_in) { err = "no chained MTP guesses in this engine"; return 1; }
+        if (k < 1 || k > WMAX || pos0 < 0 || pos0 + k > m.ctx) { err = "MTP chain out of range"; return 1; }
+        if (!(r.temperature > 0.0f) || r.repeat_penalty != 1.0f || r.presence_penalty != 0.0f || r.frequency_penalty != 0.0f) { err = "drawn guesses in one graph: these settings"; return 1; }
+        size_t off_row = 0;
+        smp_scratch_bytes(kSmpRows, m.n_vocab, &off_row);
+        for (int i = 0; i < k; ++i) {
+            SmpJob & j = hch_in->job[i];
+            if (!smp_job(j, m_logits, 1, r, kSmpPick, c_in, hc_in)) { err = "these settings can't be sampled on the card"; return 1; }
+            j.row = (SmpRow *) (smp_scr + off_row) + i;
+            j.draws = ch_in->draws; j.n_draws = 2 * WMAX;
+        }
+        std::memcpy(hch_in->draws, raw, (size_t) 2 * k * 4);
+        h_mstep->n = 1; h_mstep->pos0 = pos0; h_mstep->undo = 0; h_mstep->n_keep = 1;
+        for (int c = 0; c < WMAX; ++c) h_mstep->pos[c] = pos0 + c;
+        fill_rope(*h_mstep, pos0);
+        std::memcpy(hm_e, e, (size_t) E * 4);
+        std::memcpy(hm_h, h_in, (size_t) mh() * E * 4);
+        const int pn = mp_n;                                // (a catch-up waiting goes first, in the same graph, as in mtp_chain)
+        mp_n = 0;
+#if !defined(TLM_HOST_EMU)
+        void * slot = (void *) &ksgraphs[k][pn];
+#else
+        void * slot = nullptr;
+#endif
+        gap_mark(0);
+        if (!run_rec(slot, pn ? "drawn+catchup" : "drawn", k * 100 + pn, [&] { return (!pn || record_catchup(pn)) && record_mtp_chain(k, true); })) return 1;
+        gap_mark(1);
+        std::string e2;
+        if (!sync_step(e2)) { err = e2; return 1; }
+        dist.resize((size_t) k);
+        for (int i = 0; i < k; ++i) {
+            std::memcpy(&toks[i], hm_pick + 2 * i, 4);
+            const SmpRow & row = hch_row[i];
+            if (row.n < 1 || row.n > kSmpKeep || toks[i] < 0 || toks[i] >= m.n_vocab) { err = "a drawn guess came back wrong"; return 1; }
+            dist[(size_t) i].resize((size_t) row.n);
+            for (int t = 0; t < row.n; ++t) dist[(size_t) i][(size_t) t] = {row.id[t], row.p[t]};
+        }
+        if (h_out) std::memcpy(h_out, hm_hout, (size_t) mh() * E * 4);
+        return 0;
     }
     int mtp_chain(int k, int pos0, const float * e, const float * h_in, int32_t * toks, float * probs) override {
         if (family || !m.mtp.on || !m.mtp.embd.data) { err = "no chained MTP guesses in this engine"; return 1; }
@@ -3054,6 +3120,7 @@ public:
                 !r_alloc_host((void **) &hm_ce, (size_t) WMAX * E * 4) || !r_alloc_host((void **) &hm_ch, (size_t) WMAX * HC * E * 4) || !r_alloc_host((void **) &hm_e, (size_t) WMAX * E * 4) ||
                 !r_alloc_host((void **) &hm_h, (size_t) WMAX * HC * E * 4) || !r_alloc_host((void **) &hm_hout, (size_t) WMAX * HC * E * 4) ||
                 !r_alloc_host((void **) &hm_logit, (size_t) vstride * 4) || !r_alloc_host((void **) &hm_pick, (4 * WMAX + 8) * 4) ||
+                !r_alloc_host((void **) &hch_in, sizeof(ChainIn)) || !r_alloc_host((void **) &hch_row, sizeof(SmpRow) * WMAX) ||
                 (o.want_picks && !r_alloc_host((void **) &h_picks, (size_t) m.n_layer * WMAX * m.n_expert_used * 4)) ||
                 !r_alloc_host((void **) &h_hid, (size_t) WMAX * HC * E * 4) ||
                 !r_alloc_host((void **) &h_taps, (size_t) WMAX * (o.tap_layers.size() + 1) * E * 4) ||
@@ -3252,6 +3319,7 @@ public:
         if (m.mtp.on) {
             TAKE(d_mstep, Step, 1); TAKE(d_cstep, Step, 1); TAKE(m_e, float, Wn * E); TAKE(m_h, float, Wn * HC * E); TAKE(m_a, float, Wn * E);
             TAKE(m_hout, float, Wn * HC * E); TAKE(m_logits, float, Wn * vstride); TAKE(m_pick, float, 2 * Wn + 4);
+            if (!family) TAKE(ch_in, ChainIn, 1);
             TAKE(m_enq, A8g, Wn * E / 32); TAKE(m_hnq, A8g, Wn * HC * E / 32);
             if (m.mtp.draft_vocab > 0) TAKE(sh_full, float, 2 * Wn + 4);
         }
@@ -3528,6 +3596,7 @@ public:
         for (auto & g : dagraphs) if (g) cudaGraphExecDestroy(g);
         for (auto & gg : dpgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & ev : dprof_ev) if (ev) cudaEventDestroy(ev);
+        for (auto & gg : ksgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & gg : kcgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & g : cugraphs) if (g) cudaGraphExecDestroy(g);
         for (auto & g : agraphs) if (g) cudaGraphExecDestroy(g);
@@ -3560,7 +3629,7 @@ public:
         for (void * p : {(void *) h_pfst, (void *) h_pos, (void *) h_pf, (void *) h_xsc}) if (p) r_free_host(p);
         for (void * p : {(void *) h_din, (void *) h_dinc, (void *) h_dtaps, (void *) h_dout, (void *) h_demb, (void *) h_cstep, (void *) hm_ce, (void *) hm_ch, (void *) h_cmt}) if (p) r_free_host(p);
         for (void * p : {(void *) h_step, (void *) h_embd, (void *) h_tok, (void *) h_ple, (void *) h_logits, (void *) h_idx, (void *) h_hid, (void *) h_taps,
-                          (void *) hc_out, (void *) hc_in, (void *) hc_q, (void *) hc_row, (void *) h_picks, (void *) h_mstep, (void *) hm_e, (void *) hm_h, (void *) hm_hout, (void *) hm_logit, (void *) hm_pick}) if (p) r_free_host(p);
+                          (void *) hc_out, (void *) hc_in, (void *) hc_q, (void *) hc_row, (void *) h_picks, (void *) h_mstep, (void *) hm_e, (void *) hm_h, (void *) hm_hout, (void *) hm_logit, (void *) hm_pick, (void *) hch_in, (void *) hch_row}) if (p) r_free_host(p);
     }
 
     // ---- standalone steps ----
@@ -3774,6 +3843,18 @@ public:
     std::vector<GraphLine> graph_lines() const override { return glines; }
 };
 
+const void * card_reads(const void * host) {
+#if defined(TLM_HOST_EMU)
+    return host;
+#elif defined(TLM_HIP) || defined(TLM_HIP_SHIM)
+    (void) host;                                            // (AMD: not tried yet)
+    return nullptr;
+#else
+    cudaPointerAttributes a;
+    if (!host || cudaPointerGetAttributes(&a, host) != cudaSuccess) { (void) cudaGetLastError(); return nullptr; }
+    return a.type == cudaMemoryTypeHost ? a.devicePointer : nullptr;
+#endif
+}
 Engine * Engine::create(const Model & m, const Options & o, std::string & err) {
     auto * e = new Impl();
     if (!e->build(m, o)) { err = e->err; delete e; return nullptr; }
