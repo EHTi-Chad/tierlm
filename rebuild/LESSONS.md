@@ -87,4 +87,5 @@ was slower.
 - Copy experts to the card through small pinned buffers (4 of 16 MB) that stay in the processor's cache, not a whole batch at a time: 14 to about 22 GB/s on the 5080 PC.
 - One model at a time on the 5080 PC (31 GB of RAM): two filled it and locked it up. A script that waits for another must watch its process, not a line in its output: an old copy of the line matched.
 - Two starts of the server learn different experts for the card: copy one folder of learned experts for every start before comparing speeds.
+- A faster prompt reader can make replies slower: its memory and its experts push the reply's out. Time an 800-token reply after a long prompt too (`rebuild/referee/long-reply.py`).
 - `tierlm-logits` makes a RAM pool only with `TIERLM_HOT=live`; without it the test runs another path. Look for `RAM pool:` in its log.

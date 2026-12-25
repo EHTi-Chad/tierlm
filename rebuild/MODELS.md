@@ -94,7 +94,7 @@ Our own memory code (`engine/core/backend_gpu.cu`) and tensor table exist, not c
 - **p** 20b (accuracy against an exact calculation, speed; card, RAM, SSD) and 120b (speed; card, RAM, SSD): `rebuild/results/5090-2026-12-23-gpt-oss`. HyperNova: not run.
 - **q** 26B-A4B UD-Q4_K_M and E4B Q4_K_M (accuracy against an exact calculation; card, RAM, too little RAM; speed on the card, 26B's from RAM too): `rebuild/results/5090-2026-12-23-gemma4`.
   E2B and 31B: the same code, never run. The separate engine in `engine/families/gemma4` isn't used.
-- **r** Since Dec 24 every prompt goes to our engine (`TIERLM_OWN_PROMPTS=0`: as before). At once: Qwen4, Qwen3.6, Qwen3.8, NemoChonk. With a RAM pool too since that evening: Qwen4 UD-Q4_K_M and NemoChonk UD-Q8_K_XL (SSD included), answers right, exactness not checked,
+- **r** Since Dec 24 every prompt goes to our engine (`TIERLM_OWN_PROMPTS=0`: as before). At once: Qwen4, Qwen3.6, Qwen3.8, NemoChonk. With a RAM pool too when it holds 90% of the experts outside VRAM (Qwen4 UD-Q4_K_M; NemoChonk UD-Q8_K_XL on the 5080 PC: 16 at a time, its replies are faster so); both ways tested, answers right, exactness not checked,
   `rebuild/results/5080-2026-12-24-ram-pool`. 16 tokens at a time: gpt-oss, Gemma 4, pictures. Run that way on the real 5080: Qwen4 UD-Q4_K_M and NVFP4, Qwen3.6-35B-A3B Q6_K, Qwen3.8-9B-Distill Q8_0, NemoChonk UD-Q8_K_XL, answers right: `rebuild/results/5080-2026-12-24-no-ggml`. The engine with this compiles for the RTX 20 to 50 (Dec 24, evening); not compiled for AMD since. The other files and families: not run since.
 
 RX 5000 cards: ROCm 10 as installed here has no library package for them (`scripts\install-rocm.bat` starts at the RX 6000).
