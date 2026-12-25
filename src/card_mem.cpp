@@ -1,6 +1,7 @@
 // See card_mem.h. While ggml's graphs still read some of these tensors, a range is handed out as a ggml buffer of the card's own type; the
 // memory under it, its copies and its release are ours.
 #include "card_mem.h"
+#include "ggml-alloc.h"
 #include "ggml-backend-impl.h"
 #include <cstdio>
 #include <cstdlib>
@@ -77,8 +78,77 @@ bool want_own(tlm::Vendor v) {
     return v == tlm::Vendor::Nvidia;
 }
 
+// ---- ordinary memory: all of it there from the start ----
+void p_free(ggml_backend_buffer_t buf) { Range* r = &of(buf); r->b->free(tlm::MemKind::Device, r->r.base); delete r; }
+// (a quantized matrix's last row is padded to a multiple of 512 numbers: the padding zeroed, or it could hold NaNs)
+ggml_status p_init(ggml_backend_buffer_t buf, ggml_tensor* t) {
+    if (t->view_src || !ggml_is_quantized(t->type)) return GGML_STATUS_SUCCESS;
+    const size_t n = ggml_nbytes(t), full = ggml_backend_buft_get_alloc_size(buf->buft, t);
+    if (full > n) { Range& r = of(buf); must(r.b->zero(r.q, (char*)t->data + n, full - n)); must(r.b->sync(r.q)); }
+    return GGML_STATUS_SUCCESS;
+}
+void p_clear(ggml_backend_buffer_t buf, uint8_t v) {
+    Range& r = of(buf);
+    if (v != 0) GGML_ABORT("the card's memory is only ever cleared to zero");
+    must(r.b->zero(r.q, r.r.base, r.r.reserved)); must(r.b->sync(r.q));
+}
+const ggml_backend_buffer_i kPlain = { p_free, r_base, p_init, r_memset, r_set, r_get, nullptr, nullptr, r_cpy, p_clear, nullptr };
+
+// The number of the card whose own memory buft is, or -1 (RAM, pinned RAM, Vulkan, made-up cards)
+int card_of(ggml_backend_buffer_type_t buft) {
+    ggml_backend_dev_t dev = buft ? ggml_backend_buft_get_device(buft) : nullptr;
+    if (!dev || ggml_backend_buft_is_host(buft) || ggml_backend_dev_buffer_type(dev) != buft || ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU) return -1;
+    if (std::getenv("GGML_CUDA_DEVICES") || std::getenv("GGML_CUDA_ENABLE_UNIFIED_MEMORY")) return -1;
+    const char* dn = ggml_backend_dev_name(dev);
+    for (const char* p : {"CUDA", "ROCm"}) if (!std::strncmp(dn, p, 4) && dn[4] >= '0' && dn[4] <= '9') return std::atoi(dn + 4);
+    return -1;
+}
+ggml_backend_buffer_t plain_alloc(ggml_backend_buffer_type_t buft, size_t bytes) {
+    static const bool off = std::getenv("TIERLM_OWN_VRAM") && !std::strcmp(std::getenv("TIERLM_OWN_VRAM"), "0");
+    const int dev = off || !bytes ? -1 : card_of(buft);
+    Range* r = new Range;
+    if (dev < 0 || !open_card(dev, &r->b, &r->q) || !want_own(r->b->info().vendor) || !r->b->alloc(tlm::MemKind::Device, bytes, &r->r.base).ok()) { delete r; return nullptr; }
+    r->r.reserved = r->r.mapped = bytes;
+    static bool told = false;
+    if (!told) { told = true; std::fprintf(stderr, "card memory for weights and context: our own code\n"); }
+    return ggml_backend_buffer_init(buft, kPlain, r, bytes);
+}
+
 } // namespace
 #endif
+
+ggml_backend_buffer_t card_alloc_n(ggml_backend_buffer_type_t buft, ggml_tensor** ts, int n, bool one_card) {
+#if defined(TIERLM_Q4X_ENGINE)
+    const size_t al = ggml_backend_buft_get_alignment(buft);
+    size_t need = 0;
+    for (int i = 0; i < n; ++i) if (!ts[i]->data && !ts[i]->view_src) need += GGML_PAD(ggml_backend_buft_get_alloc_size(buft, ts[i]), al);
+    if (ggml_backend_buffer_t b = one_card ? plain_alloc(buft, need) : nullptr) {
+        ggml_tallocr ta = ggml_tallocr_new(b);
+        bool ok = true;
+        for (int i = 0; i < n && ok; ++i) {
+            ggml_tensor* t = ts[i];
+            if (!t->data && !t->view_src) ok = ggml_tallocr_alloc(&ta, t) == GGML_STATUS_SUCCESS;
+            else if (t->view_src && !t->buffer) ok = ggml_backend_view_init(t) == GGML_STATUS_SUCCESS;
+        }
+        if (ok) return b;
+        GGML_ABORT("the card's memory: a tensor didn't fit where it was counted");
+    }
+#else
+    (void)one_card;
+#endif
+    return ggml_backend_buft_alloc_buffer_n(buft, ts, n);
+}
+ggml_backend_buffer_t card_alloc_ctx(ggml_context* ctx, ggml_backend_buffer_type_t buft, bool one_card) {
+    std::vector<ggml_tensor*> ts;
+    for (ggml_tensor* t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t)) ts.push_back(t);
+    return card_alloc_n(buft, ts.data(), (int)ts.size(), one_card);
+}
+
+bool one_gpu() {
+    int n = 0;
+    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) n += ggml_backend_dev_type(ggml_backend_dev_get(i)) == GGML_BACKEND_DEVICE_TYPE_GPU;
+    return n == 1;
+}
 
 CardMem card_mem(ggml_backend_t gpu) {
     CardMem m;

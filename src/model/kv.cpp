@@ -172,7 +172,7 @@ void Model::make_kv(int ctx, int n_seq) {
     for (int tier = 0; tier <= G; ++tier) {
         auto& ts = kv_t[tier];
         if (ts.empty()) continue;
-        ggml_backend_buffer* b = ggml_backend_buft_alloc_buffer_n(kv_bufts_[tier], ts.data(), (int)ts.size());
+        ggml_backend_buffer* b = card_alloc_n(kv_bufts_[tier], ts.data(), (int)ts.size(), G == 1);
         if (!b) throw std::runtime_error("not enough memory for the KV cache (try a smaller context)");
         ggml_backend_buffer_clear(b, 0);
         kv_bytes_ += ggml_backend_buffer_get_size(b);

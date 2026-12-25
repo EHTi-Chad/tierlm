@@ -2251,7 +2251,7 @@ void Model::LoadState::sec_ssd() {
 void Model::LoadState::sec_alloc() {
     auto alloc = [&](ggml_backend_buffer_type_t buft, std::vector<ggml_tensor*>& ts, uint64_t& bytes) {
         if (ts.empty()) return;
-        ggml_backend_buffer* b = ggml_backend_buft_alloc_buffer_n(buft, ts.data(), (int)ts.size());
+        ggml_backend_buffer* b = card_alloc_n(buft, ts.data(), (int)ts.size(), G == 1);
         if (!b) throw std::runtime_error(std::string("not enough memory for the weights in ") + ggml_backend_buft_name(buft));
         ggml_backend_buffer_set_usage(b, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
         bytes += ggml_backend_buffer_get_size(b);

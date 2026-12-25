@@ -1,3 +1,4 @@
+#include "card_mem.h"
 #include "encoder.h"
 #include "backends.h"
 #include "ggml.h"
@@ -140,7 +141,7 @@ std::unique_ptr<Encoder> Encoder::load(const std::string& path, const std::strin
     // ---- the weights, read straight into their buffer ----
     {
         std::lock_guard<std::recursive_mutex> lk(device_mutex());
-        e->wbuf_ = ggml_backend_alloc_ctx_tensors(e->wctx_, e->main_);
+        e->wbuf_ = card_alloc_ctx(e->wctx_, ggml_backend_get_default_buffer_type(e->main_));
         if (!e->wbuf_) throw std::runtime_error("not enough memory for the embedding model");
         ggml_backend_buffer_set_usage(e->wbuf_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
         std::ifstream f(path, std::ios::binary);

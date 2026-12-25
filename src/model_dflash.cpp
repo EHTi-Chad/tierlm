@@ -1,4 +1,5 @@
 // The DFlash 2 drafter's runtime (see dflash.h): its context ring, its two graphs, and its guesses.
+#include "card_mem.h"
 #include "model.h"
 #include "backends.h"
 #include "ggml-backend.h"
@@ -57,7 +58,7 @@ void Model::dflash_runtime() {
             ggml_set_name(q, ggml_get_name(*t));
             qs.push_back(q);
         }
-        D.q8_buf = ggml_backend_alloc_ctx_tensors_from_buft(D.q8_ctx, ggml_backend_buffer_get_type(D.w.fc->buffer));
+        D.q8_buf = card_alloc_ctx(D.q8_ctx, ggml_backend_buffer_get_type(D.w.fc->buffer), gpus_.size() == 1);
         if (!D.q8_buf) throw std::runtime_error("DFlash: no memory for the drafter's Q8_0 weights");
         std::vector<ggml_bf16_t> raw;
         std::vector<float> f;
@@ -80,7 +81,7 @@ void Model::dflash_runtime() {
         L.k_ring = ggml_new_tensor_2d(D.ring_ctx, GGML_TYPE_F16, KD, cf.window);
         L.v_ring = ggml_new_tensor_2d(D.ring_ctx, GGML_TYPE_F16, KD, cf.window);
     }
-    D.ring_buf = ggml_backend_alloc_ctx_tensors(D.ring_ctx, main_);
+    D.ring_buf = card_alloc_ctx(D.ring_ctx, ggml_backend_get_default_buffer_type(main_), gpus_.size() == 1);
     if (!D.ring_buf) throw std::runtime_error("DFlash: no memory for the drafter's context");
     ggml_backend_buffer_clear(D.ring_buf, 0);
     std::fill(D.ring_pos.begin(), D.ring_pos.end(), -1);

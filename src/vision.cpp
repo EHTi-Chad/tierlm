@@ -1,3 +1,4 @@
+#include "card_mem.h"
 #include "vision.h"
 #include "backends.h"
 #include "ggml.h"
@@ -298,13 +299,13 @@ std::unique_ptr<Vision> Vision::load(const std::string& path, const std::string&
         v->xctx_ = ggml_init(xp);
         v->patch_w_ = ggml_new_tensor_2d(v->xctx_, GGML_TYPE_F32, pin, v->n_embd_);
         ggml_set_name(v->patch_w_, "v.patch_embd.sum");
-        v->xbuf_ = ggml_backend_alloc_ctx_tensors(v->xctx_, v->main_);
+        v->xbuf_ = card_alloc_ctx(v->xctx_, ggml_backend_get_default_buffer_type(v->main_), one_gpu());
         if (!v->xbuf_) throw std::runtime_error("not enough memory for the vision model");
         ggml_backend_buffer_set_usage(v->xbuf_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);   // (so a helping GPU may take it)
         ggml_backend_tensor_set(v->patch_w_, pw.data(), 0, sizeof(float) * pw.size());
 
         // everything else straight from the file (the two patch halves too: small, and not used)
-        v->wbuf_ = ggml_backend_alloc_ctx_tensors(v->wctx_, v->main_);
+        v->wbuf_ = card_alloc_ctx(v->wctx_, ggml_backend_get_default_buffer_type(v->main_), one_gpu());
         if (!v->wbuf_) throw std::runtime_error("not enough memory for the vision model");
         ggml_backend_buffer_set_usage(v->wbuf_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
         const size_t data0 = gg::data_offset(g);

@@ -17,4 +17,11 @@ struct CardMem {
 };
 CardMem card_mem(ggml_backend_t gpu);
 
+// The card's ordinary memory (weights, context memory that doesn't grow, drafters, pictures): the tensors placed in one buffer of type buft. Ours
+// when buft is a card's own memory and the build and the switches say so, else ggml's. one_card: the model uses a single card (ggml copies
+// between cards only from its own buffers). nullptr: no room. TIERLM_OWN_VRAM=0: ggml's for these alone; TIERLM_OWN_MEM=0: for everything.
+ggml_backend_buffer_t card_alloc_n(ggml_backend_buffer_type_t buft, ggml_tensor** ts, int n, bool one_card = true);
+ggml_backend_buffer_t card_alloc_ctx(ggml_context* ctx, ggml_backend_buffer_type_t buft, bool one_card = true);   // every tensor of ctx
+bool one_gpu();                                                          // the PC has one card (pictures: another card may help the one they are on)
+
 } // namespace tierlm
