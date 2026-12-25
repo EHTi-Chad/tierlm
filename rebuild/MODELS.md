@@ -55,7 +55,7 @@ aren't in the scope.
 ## Shared by all of them, still ggml
 
 Placing weights in VRAM and RAM, the context memory's buffers, finding
-the cards, the CPU's share of a model whose whole layers sit in RAM. Reading the file is ours since Dec 24.
+the cards, handing out the graphs of what hasn't moved. Reading the file is ours since Dec 24. **The processor's work is ours since Dec 25** (`tierlm-cpu.dll`, `5080-2026-12-25-own-cpu`): every model's share in RAM, pictures and embeddings on the processor.
 Our own memory code (`engine/core/backend_gpu.cu`) gives the card's memory on one NVIDIA card since Dec 24, and pinned RAM there too; several cards and AMD are still ggml's. The list of a model's tensors is ours too since Dec 24, before midnight (`src/tensor_tab.h`, `5080-2026-12-24-own-table`; its entries keep ggml's shape for the unmoved models); the engine's own table (`engine/core/tensor_table.h`) isn't connected.
 Since Dec 25 a model our engine takes whole loads without ggml's scheduler, graphs and working memory (`Model::own_load_`, `5080-2026-12-25-no-sched`; `TIERLM_OWN_SCHED=0`: as before). A scheduler is made later only when a
 step needs it: a picture's words through an MTP block, or anything the engine refuses. NemoChonk's MTP block with its experts split still gets one at load. `rebuild/contracts/GGML_DEPENDENCIES.md` lists every call.

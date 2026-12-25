@@ -20,16 +20,18 @@ endif()
 # Device backends (ggml). CPU is always built.
 option(TIERLM_CUDA   "Build the CUDA backend (NVIDIA)"          OFF)
 option(TIERLM_VULKAN "Build the Vulkan backend (Intel/AMD/NVIDIA)" OFF)
-# Portable builds (for releases) run on every 64-bit Intel or AMD CPU: ggml's engines become separate files, with one
-# CPU engine per x86 generation (plain x86-64, SSE4.2, AVX, AVX2, AVX-VNNI, AVX-512, Zen 4, AMX...), and the best one
-# this computer supports is loaded when tierlm starts. A GPU engine that can't load (CUDA without an NVIDIA driver)
+# The processor engine is ours, one file for every 64-bit Intel or AMD CPU (tierlm-cpu, src/cpu_engine.cpp): it picks its
+# code for the CPU when it starts. ggml's own CPU engines are built only to compare with (TIERLM_GGML_CPU=ON).
+option(TIERLM_GGML_CPU "Also build ggml's CPU engines, to compare with (tierlm-cpu-check, TIERLM_OWN_CPU=0)" OFF)
+set(GGML_CPU ${TIERLM_GGML_CPU} CACHE BOOL "" FORCE)
+# Portable builds (for releases): the card engines become separate files too. A GPU engine that can't load (CUDA without an NVIDIA driver)
 # is skipped. On Windows the C runtime is built in, so no Visual C++ redistributable is needed.
 # Other builds are one program each, tuned for the build machine's CPU.
 option(TIERLM_PORTABLE "Build binaries for distribution (all CPU generations, engines as separate files)" OFF)
 if(TIERLM_PORTABLE)
   set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
   set(GGML_BACKEND_DL ON CACHE BOOL "" FORCE)
-  set(GGML_CPU_ALL_VARIANTS ON CACHE BOOL "" FORCE)
+  set(GGML_CPU_ALL_VARIANTS ${TIERLM_GGML_CPU} CACHE BOOL "" FORCE)
   set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
   set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 else()
@@ -197,12 +199,25 @@ if(TARGET tlm_qwen4exp)
   target_link_libraries(tlm_backend_test PRIVATE tlm_qwen4exp)
 endif()
 
-# With the new step: the CPU worker that answers its RAM experts (engine/cpu: AVX2 / AVX-512 kernels picked at run time;
-# C++20 for std::atomic wait/notify), for models whose experts don't all fit on the card.
-if(TARGET tlm_qwen4exp)
+# tierlm's processor engine, one library for every x86-64 processor (tierlm-cpu.dll): the kernels (engine/cpu: plain,
+# AVX2, AVX-512, picked at run time; C++20 for std::atomic wait/notify), the worker that answers the card's RAM experts,
+# and the "CPU" device the older graphs use (src/cpu_engine.cpp).
+if(TRUE)
   find_package(Threads REQUIRED)
-  add_library(tlm_q4x_cpu STATIC engine/cpu/cpu.cpp engine/cpu/worker.cpp engine/cpu/kern_scalar.cpp)
-  target_include_directories(tlm_q4x_cpu PUBLIC engine engine/include)
+  # (its own file in portable builds; in one-program builds it is linked in, so there is one copy of ggml's base code)
+  if(BUILD_SHARED_LIBS)
+    set(TLM_CPU_KIND SHARED)
+  else()
+    set(TLM_CPU_KIND STATIC)
+  endif()
+  add_library(tlm_q4x_cpu ${TLM_CPU_KIND} engine/cpu/cpu.cpp engine/cpu/worker.cpp engine/cpu/kern_scalar.cpp src/cpu_engine.cpp)
+  set_target_properties(tlm_q4x_cpu PROPERTIES OUTPUT_NAME tierlm-cpu PREFIX "" WINDOWS_EXPORT_ALL_SYMBOLS ON)
+  target_compile_definitions(tlm_q4x_cpu PRIVATE TIERLM_CPU_BUILD=1)
+  if(NOT BUILD_SHARED_LIBS)
+    target_compile_definitions(tlm_q4x_cpu PUBLIC TIERLM_CPU_STATIC=1)
+  endif()
+  target_include_directories(tlm_q4x_cpu PUBLIC engine engine/include PRIVATE src third_party/ggml/src)
+  target_link_libraries(tlm_q4x_cpu PRIVATE ggml-base)
   set_target_properties(tlm_q4x_cpu PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
   target_link_libraries(tlm_q4x_cpu PUBLIC Threads::Threads)
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
@@ -213,9 +228,9 @@ if(TARGET tlm_qwen4exp)
       set_source_files_properties(engine/cpu/kern_avx512.cpp engine/cpu/kern_avx512vnni.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
     else()
       set_source_files_properties(engine/cpu/kern_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
-      set_source_files_properties(engine/cpu/kern_avx2vnni.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c;-mavxvnni")
-      set_source_files_properties(engine/cpu/kern_avx512.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c;-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq")
-      set_source_files_properties(engine/cpu/kern_avx512vnni.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c;-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni")
+      set_source_files_properties(engine/cpu/kern_avx2vnni.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c;-mbmi2;-mavxvnni")
+      set_source_files_properties(engine/cpu/kern_avx512.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c;-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mbmi2")
+      set_source_files_properties(engine/cpu/kern_avx512vnni.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c;-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mbmi2;-mavx512vnni")
     endif()
   endif()
   target_link_libraries(tierlm_core PRIVATE tlm_q4x_cpu)
@@ -231,6 +246,11 @@ if(TIERLM_NEW_ENGINE)
   target_link_libraries(tierlm_core PRIVATE tlm_engine)
   target_compile_definitions(tierlm_core PRIVATE TIERLM_NEW_ENGINE=1)
 endif()
+
+# Every operation on our processor engine and on ggml's, results and time side by side.
+add_executable(tierlm-cpu-check EXCLUDE_FROM_ALL tools/cpu_check.cpp)
+target_link_libraries(tierlm-cpu-check PRIVATE tlm_q4x_cpu ggml)
+target_include_directories(tierlm-cpu-check PRIVATE src)
 
 foreach(tool inspect plan tok_test logits run bench embed vision)
   string(REPLACE "_" "-" name ${tool})

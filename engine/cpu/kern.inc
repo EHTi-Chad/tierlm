@@ -11,10 +11,11 @@
 // engine/quant.h's inline functions, has internal linkage (an unnamed namespace), and it uses no std:: templates
 // with code of their own, so the linker can never hand an AVX-512 copy of a shared inline function to scalar code.
 #include "cpu.h"
+#include <cstdlib>
 #include <cstdint>
 #include <cstring>
 #include <cmath>
-#if !defined(TLM_K_SCALAR)
+#if !defined(TLM_K_SCALAR) || defined(__SSE2__) || defined(_M_X64)
 #include <immintrin.h>
 #endif
 namespace TLM_KQ { namespace {
@@ -32,6 +33,11 @@ namespace cpu {
 namespace TLM_KNS {
 namespace {
 using namespace TLM_KQ::tlm;
+#if defined(__x86_64__) || defined(_M_X64)
+// (quant.h's put a number together a byte at a time, and MSVC leaves it so: one load here)
+static inline uint16_t rd16(const uint8_t* p) { uint16_t v; memcpy(&v, p, 2); return v; }
+static inline uint32_t rd32(const uint8_t* p) { uint32_t v; memcpy(&v, p, 4); return v; }
+#endif
 template <class X> static inline X mx(X a, X b) { return a > b ? a : b; }
 template <class X> static inline X mnn(X a, X b) { return a < b ? a : b; }
 
@@ -710,7 +716,9 @@ static bool k_type_ok(int type) {
     }
 }
 
+#include "skern.inc"
 static void k_rows(int type, const uint8_t* w, size_t rs, int nrows, int n, const ActRow* a, int ntok, float* const* out) {
+    if (sup_any(type, w, rs, nrows, n, a, ntok, out)) return;
     switch (ntok) {
         case 1: rows_t<1>(type, w, rs, nrows, n, a, out); break;
         case 2: rows_t<2>(type, w, rs, nrows, n, a, out); break;
@@ -720,6 +728,7 @@ static void k_rows(int type, const uint8_t* w, size_t rs, int nrows, int n, cons
 }
 
 static void k_rows_same(int type, const uint8_t* w, size_t rs, int nrows, int n, const ActRow* a, int ntok, float* const* out) {
+    if (sup_any(type, w, rs, nrows, n, a, ntok, out)) return;
     switch (ntok) {
         case 1: rows_t<1, CoreSame>(type, w, rs, nrows, n, a, out); break;
         case 2: rows_t<2, CoreSame>(type, w, rs, nrows, n, a, out); break;
@@ -925,10 +934,12 @@ static void k_attn_tile(const AttnTile& tl) {
     }
 }
 
+#include "fkern.inc"
+
 } // namespace
 
 const Kernels& table() {
-    static const Kernels k = {k_rows, k_type_ok, k_attn_tile, k_rows_same};
+    static const Kernels k = {k_rows, k_type_ok, k_attn_tile, k_rows_same, &g_fk};
     return k;
 }
 

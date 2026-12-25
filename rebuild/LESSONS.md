@@ -95,3 +95,12 @@ was slower.
 - Memory that goes can take a setting with it: ggml's reserved room also set how many guesses a check may have (`check_width`). Same text, 90 tok/s instead of 126, until it was set apart. Compare the guesses a check, not only the text.
 - A path that never runs says nothing: the one-job guesses were refused for a model whose word table sits in RAM. Print once, at load, which path a model gets.
 - A check that prints every 256 cases proves nothing in a short run: print small counts too.
+
+**Processor kernels, Dec 25**
+- Judge two engines' products by each one's error against the exact answer, never by their difference: 53 "wrong" ones were ggml's rounding, ours was nearer.
+- MSVC keeps an array of vectors in memory (half the speed): give each sum its own named variable. It doesn't join byte-by-byte loads either: use a `memcpy` load.
+- An unknown `TLM_CPU_LEVEL` name silently means plain code (`avx2-vnni`, not `avx2vnni`): use the numbers 0 to 4.
+- `pdep`/`pext` are very slow on Zen 1 and 2: only at the levels with VNNI or AVX-512.
+- A new engine needs the fork's own habits too: search ggml's code for `tierlm` (a negative expert number means zeros; ours stopped the server). And look at a new check's numbers: the first one for it tested nothing.
+- One thread first, then eight: with eight, a small product mostly times how the work is split and the threads are woken.
+- `tierlm-vision` runs on the processor unless `TIERLM_DEVICE` says otherwise: a "card" reference equal to our own to the last bit was our own.

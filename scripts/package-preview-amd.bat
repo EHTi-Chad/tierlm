@@ -50,7 +50,9 @@ rem ---- the package ----
 mkdir "%OUT%\web\vendor" "%OUT%\web\fonts" "%OUT%\models" "%OUT%\licenses" || exit /b 1
 for %%t in (server run devices) do copy /y "%BDIR%\tierlm-%%t.exe" "%OUT%\" >nul || exit /b 1
 copy /y "%BDIR%\ggml*.dll" "%OUT%\" >nul || exit /b 1
-if not exist "%OUT%\ggml-cpu-x64.dll" ( echo The CPU engines are missing. & exit /b 1 )
+rem our processor engine, one file for every x86-64 CPU; ggml's, if an older build left any, stay out
+del /q "%OUT%\ggml-cpu*.dll" 2>nul
+copy /y "%BDIR%\tierlm-cpu.dll" "%OUT%\" >nul || ( echo The CPU engine ^(tierlm-cpu.dll^) is missing. & exit /b 1 )
 if not exist "%OUT%\ggml-hip.dll" ( echo ggml's AMD engine is missing. & exit /b 1 )
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\collect-rocm.ps1 -Rocm "%TIERLM_ROCM%" -Out "%OUT%" || exit /b 1
 rem (its note is about the release's zip, with Vulkan)

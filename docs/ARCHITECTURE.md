@@ -574,11 +574,9 @@ leaves VRAM for more of the model's layers. Quantized caches are read by flash a
 
 ## Using the CPU fully
 
-**One CPU engine per generation.** Release builds ship ggml's engines as separate files: a CPU engine for each x86
-generation (plain x86-64, SSE4.2, AVX, AVX2, AVX-VNNI, AVX-512, Zen 4, AMX) plus CUDA and Vulkan. When tierlm starts
-(`src/backends.cpp`), ggml scores each CPU engine against the processor and loads the best one; a GPU engine whose
-driver isn't installed simply doesn't load. So a 2010 PC runs the plain build and a Ryzen 9000 runs the Zen 4 build
-with AVX-512, from the same download. The hardware card shows which instruction set is in use.
+**One CPU engine for every processor.** tierlm's own, `tierlm-cpu.dll` (`src/cpu_engine.cpp`, kernels in `engine/cpu`), holds code for
+plain x86-64, AVX2, AVX-VNNI, AVX-512 and AVX-512 VNNI and picks the best one this PC has when it starts. ggml's CPU engines are built only to
+compare with (`-DTIERLM_GGML_CPU=ON`). A card engine whose driver isn't installed simply doesn't load.
 
 **Repacked weights.** Weights the CPU computes with are stored in ggml's repacked layout where one exists (Q4_0,
 Q4_K, IQ4_NL, and Q2_K with AVX-512, on x86): several rows interleaved so its matrix kernels read whole blocks at

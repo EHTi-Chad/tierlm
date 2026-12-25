@@ -1,5 +1,6 @@
 #include <atomic>
 #include "backends.h"
+#include "cpu_engine.h"
 #include "ggml-backend.h"
 #include <cstdio>
 #include <cstring>
@@ -42,6 +43,12 @@ namespace tierlm {
 namespace { bool g_cuda_none = false; }   // NVIDIA cards found, none the CUDA engine can run (see hide_unsupported_cuda)
 
 namespace { std::atomic<bool> g_detailed{false}; }
+namespace {
+bool own_cpu() {                                         // TIERLM_OWN_CPU=0: ggml's, where its files are
+    const char* e = std::getenv("TIERLM_OWN_CPU");
+    return !(e && std::strcmp(e, "0") == 0);
+}
+}
 void set_detailed_log(bool on) { g_detailed = on; }
 bool detailed_log() { return g_detailed; }
 
@@ -129,8 +136,8 @@ bool load_backends_selectively() {
     const std::filesystem::path dir = exe_dir();
     const std::string d = dir.string();                          // ggml takes a narrow path: only for plain ones
     for (char ch : d) if ((unsigned char)ch >= 0x80) return false;
-    bool cpu = false;
-    for (const std::string& name : cpu_engine_order()) {
+    bool cpu = own_cpu();
+    for (const std::string& name : cpu ? std::vector<std::string>() : cpu_engine_order()) {
         const std::filesystem::path f = dir / ("ggml-cpu-" + name + ".dll");
         if (std::filesystem::exists(f) && ggml_backend_load(f.string().c_str())) { cpu = true; break; }
     }
@@ -293,6 +300,7 @@ void load_backends() {
     std::call_once(once, [] {
         ggml_log_set(log_filter, nullptr);
         hide_unsupported_cuda();                                // before the CUDA engine starts
+        if (own_cpu()) ggml_backend_register(tierlm_cpu_reg());  // our processor engine (cpu_engine.cpp)
 #ifdef GGML_BACKEND_DL
 #ifdef _WIN32
         if (!load_backends_selectively())
@@ -305,7 +313,7 @@ void load_backends() {
 static ggml_backend_dev_t cpu_dev() {
     load_backends();
     ggml_backend_dev_t d = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
-    if (!d) throw std::runtime_error("no CPU engine found: the ggml-cpu-*.dll files must be next to tierlm's programs");
+    if (!d) throw std::runtime_error("no CPU engine found: tierlm-cpu.dll must be next to tierlm's programs");
     return d;
 }
 
@@ -399,8 +407,16 @@ void set_n_threads(ggml_backend* backend, int n_threads, bool may_pin) {
     ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
     if (!reg) return;
     auto fn = (ggml_backend_set_n_threads_t)ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads");
-    if (fn) fn(backend, n_threads);
+    if (fn && !ggml_backend_reg_get_proc_address(reg, "tierlm_cpu_set_threads")) fn(backend, n_threads);
     if (ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) return;
+    // ours: its own threads, each kept to one fast core where that is asked for (0.9.11's "fast cores first")
+    using own_set_t = void (*)(ggml_backend_t, int, const int*, int);
+    if (auto own_set = (own_set_t)ggml_backend_reg_get_proc_address(reg, "tierlm_cpu_set_threads")) {
+        const std::vector<int> c = fast_cores_on() && may_pin ? fast_cpus() : std::vector<int>();
+        const bool keep = !c.empty() && n_threads <= (int)c.size();
+        own_set(backend, n_threads, keep ? c.data() : nullptr, keep ? n_threads : 0);
+        return;
+    }
     static const bool openmp = cpu_has_openmp(reg);
     // (fast cores first: a pool whose threads each keep to one fast core; with OpenMP too, which uses the pool's
     // placement for its own threads)

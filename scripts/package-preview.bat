@@ -36,7 +36,9 @@ if exist "%OUT%" ( echo %OUT% is already there: move or delete it first ^(it may
 mkdir "%OUT%\web\vendor" "%OUT%\web\fonts" "%OUT%\models" "%OUT%\licenses" || exit /b 1
 for %%t in (server run devices) do copy /y "%BDIR%\tierlm-%%t.exe" "%OUT%\" >nul || exit /b 1
 copy /y "%BDIR%\ggml*.dll" "%OUT%\" >nul || exit /b 1
-if not exist "%OUT%\ggml-cpu-x64.dll" ( echo The CPU engines are missing. & exit /b 1 )
+rem our processor engine, one file for every x86-64 CPU; ggml's, if an older build left any, stay out
+del /q "%OUT%\ggml-cpu*.dll" 2>nul
+copy /y "%BDIR%\tierlm-cpu.dll" "%OUT%\" >nul || ( echo The CPU engine ^(tierlm-cpu.dll^) is missing. & exit /b 1 )
 for %%f in ("%CUDA_ROOT%\bin\cudart64_*.dll" "%CUDA_ROOT%\bin\cublas64_*.dll" "%CUDA_ROOT%\bin\cublasLt64_*.dll") do copy /y "%%~f" "%OUT%\" >nul || exit /b 1
 for %%f in (index.html bench.html bench-data.js) do copy /y "web\%%f" "%OUT%\web\" >nul || exit /b 1
 copy /y web\vendor\katex.min.js "%OUT%\web\vendor\" >nul || exit /b 1

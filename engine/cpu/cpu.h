@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <vector>
+#include <type_traits>
 
 namespace tlm {
 struct Mailbox;
@@ -41,6 +42,7 @@ struct ActRow {
     // derived, so the kernels load instead of build: (row-independent, made once per input)
     const float* d8 = nullptr;      // n/32 * 8: each block's d, 8 times (one 256-bit load per unit)
     const float* ds16 = nullptr;    // n/16: d * sum of each 16 codes (formats with a minimum per 16 numbers)
+    const uint8_t* qu = nullptr;    // n: the codes + 128 (the panel product only)
 };
 
 // Owns the storage of a few input rows (reused; grows only).
@@ -86,13 +88,13 @@ public:
     // fn(ctx, task, thread) for task in [0, n_tasks); returns when all are done.
     void run(int n_tasks, void (*fn)(void* ctx, int task, int thread), void* ctx);
     template <class F> void run(int n_tasks, F&& f) {
-        run(n_tasks, [](void* c, int task, int th) { (*(F*)c)(task, th); }, (void*)&f);
+        run(n_tasks, [](void* c, int task, int th) { (*(std::remove_reference_t<F>*)c)(task, th); }, (void*)&f);
     }
     // fn(ctx, thread) once on every thread at the same time (the caller is thread 0): code that splits work by its
     // thread index and meets at a Barrier (a family's CpuLayers::run). Never call run / run_each from inside.
     void run_each(void (*fn)(void* ctx, int thread), void* ctx);
     template <class F> void run_each(F&& f) {
-        run_each([](void* c, int th) { (*(F*)c)(th); }, (void*)&f);
+        run_each([](void* c, int th) { (*(std::remove_reference_t<F>*)c)(th); }, (void*)&f);
     }
     struct Impl;
 private:
@@ -253,6 +255,59 @@ struct CodeTabs {
 };
 const CodeTabs& code_tabs();
 
+// Kernels on floats, and the panel product (fkern.inc). In and out may be the same row in all but the products.
+enum { B_ADD, B_SUB, B_MUL, B_DIV };
+enum { N_LAYER, N_RMS, N_L2 };
+enum { U_ABS, U_SGN, U_NEG, U_STEP, U_TANH, U_RELU, U_SIGMOID, U_GELU, U_GELU_ERF, U_GELU_QUICK, U_SILU, U_EXP, U_SQR, U_SQRT,
+       U_CLAMP, U_LOG, U_SOFTPLUS };
+enum { G_REGLU, G_GEGLU, G_GEGLU_ERF, G_GEGLU_QUICK, G_SWIGLU, G_SWIGLU_OAI };
+struct FloatKernels {
+    void (*bin)(int op, int n, float* o, const float* a, const float* b, bool one);   // one: b is a single number
+    void (*affine)(int n, float* o, const float* x, float s, float b);                // s x + b
+    void (*mad)(int n, float* y, const float* x, float s);                            // y += s x
+    float (*dot)(int n, const float* a, const float* b);
+    double (*sum)(int n, const float* x);
+    void (*norm)(int kind, int n, float* o, const float* x, float eps);
+    void (*softmax)(int n, float* o, const float* x, float extra);                    // extra: one more logit in the sum, or -inf
+    void (*unary)(int op, int n, float* o, const float* x, float p0, float p1);
+    void (*glu)(int op, int n, float* o, const float* g, const float* u, float alpha, float limit);
+    bool (*to_f32)(int type, const uint8_t* p, int n, float* o);                      // false: not a type it reads
+    void (*to_f16)(int n, const float* x, uint16_t* o);
+    void (*quant_act)(const float* x, int n, int8_t* q, uint8_t* qu, float* d, float* ds, int16_t* s16);
+    float (*max)(int n, const float* x);
+    // attention: rows padded with zeros to n16, a multiple of 16
+    void (*dots)(const float* q, const float* k, size_t stride, int nb, int n16, float* o);
+    void (*accum)(float* acc, const float* w, const float* v, size_t stride, int nb, int n16);
+    float (*expsum)(int n, float* w, float m);                                        // w = e^(w - m), its sum returned
+    // o[t][r] = row r of a (floats, `as` numbers apart) . b[t]
+    void (*fmat)(const float* a, size_t as, int nrows, int n, const float* const* b, int nt, float* const* o);
+    // the panel product: rows()'s numbers for many inputs at once, `panel` rows at a time (0: this level has none).
+    // nrows: a multiple of panel; the inputs' qu, q, d, ds, ds16 are read; buf: panel_bytes(n) bytes, the thread's own
+    // u, v turned by cos, sin: u' = u c - v s, v' = u s + v c
+    void (*rot)(int n, float* u, float* v, const float* c, const float* s);
+    // one row m of a DeltaNet memory, one position: m *= g (gv: a number each, or null), then m += (v - m . k) beta k;
+    // returns m . q
+    float (*delta)(int n, float* m, const float* gv, float g, const float* k, const float* q, float v, float beta);
+    // one row of a Mamba-2 state: o = s a + b x; returns o . c
+    float (*ssm)(int n, float* o, const float* s, const float* b, const float* c, const float* av, float a, float x);   // av: an a for each number, or null
+    void (*row_dots)(int type, const uint8_t* w, int n, const float* const* x, int nt, float* o);   // one row of F32, F16 or BF16 . 1 to 4 inputs
+    // the scores of nq queries (qs numbers apart) for 32 positions laid side by side ([hk][32], made by turn32): o + 32 i
+    void (*turn32)(const float* k, size_t stride, int nb, int hk, float* o);
+    void (*scores32)(const float* q, size_t qs, int nq, const float* t, int hk, float* o);
+    void (*to_q8)(int n, const float* x, uint8_t* o);                                 // a row as Q8_0
+    int panel;
+    size_t (*panel_bytes)(int n);
+    void (*panel_rows)(int type, const uint8_t* w, size_t rs, int nrows, int n, const ActRow* a, int nt, float* const* o, uint8_t* buf);
+};
+
+// An input of n numbers (a multiple of 32) made ready in p, act_bytes(n) bytes: a's pointers go into it (a.x stays x).
+inline size_t act_bytes(int n) { return (size_t) n * 2 + (size_t) n / 32 * 52; }
+inline void view_act(int n, const uint8_t* p, ActRow& a) {
+    const size_t nb = (size_t) n / 32;
+    a.q = (const int8_t*) p; a.qu = p + n;
+    a.d = (const float*) (p + 2 * (size_t) n); a.ds = a.d + nb; a.ds16 = a.ds + nb; a.d8 = a.ds16 + 2 * nb; a.s16 = (const int16_t*) (a.d8 + 8 * nb);
+}
+
 struct Kernels {
     void (*rows)(int type, const uint8_t* w, size_t rs, int nrows, int n, const ActRow* a, int ntok, float* const* out);
     bool (*type_ok)(int type);
@@ -260,6 +315,7 @@ struct Kernels {
     // rows with each token's sums independent of ntok (the AVX-512 levels' 2-unit core changes the order from 2 tokens
     // on): what expert_picks uses, so a token's numbers are the same whatever window or expert group it is in
     void (*rows_same)(int type, const uint8_t* w, size_t rs, int nrows, int n, const ActRow* a, int ntok, float* const* out);
+    const FloatKernels* f;
 };
 const Kernels& kernels(int level);
 

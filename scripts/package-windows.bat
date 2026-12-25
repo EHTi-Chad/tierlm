@@ -101,7 +101,9 @@ mkdir "%OUT%\web" "%OUT%\web\vendor" "%OUT%\web\fonts" "%OUT%\models" "%OUT%\lic
 for %%t in (server run bench devices inspect plan kv embed) do copy /y "%BDIR%\tierlm-%%t.exe" "%OUT%\" >nul || exit /b 1
 rem ggml's engines: one CPU engine per x86 generation (tierlm loads the best one this PC supports), plus CUDA
 copy /y "%BDIR%\ggml*.dll" "%OUT%\" >nul || ( echo The ggml engine files ^(ggml*.dll^) are missing from %BDIR%. & exit /b 1 )
-if not exist "%OUT%\ggml-cpu-x64.dll" ( echo The CPU engines are missing: is TIERLM_PORTABLE on? & exit /b 1 )
+rem our processor engine, one file for every x86-64 CPU; ggml's, if an older build left any, stay out
+del /q "%OUT%\ggml-cpu*.dll" 2>nul
+copy /y "%BDIR%\tierlm-cpu.dll" "%OUT%\" >nul || ( echo The CPU engine ^(tierlm-cpu.dll^) is missing. & exit /b 1 )
 copy /y web\index.html "%OUT%\web\" >nul
 copy /y web\bench.html "%OUT%\web\" >nul || exit /b 1
 copy /y web\bench-data.js "%OUT%\web\" >nul || exit /b 1

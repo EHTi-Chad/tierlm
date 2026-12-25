@@ -18,7 +18,7 @@ context memory precision works.
 Until each piece has moved, tierlm uses ggml by itself for:
 
 - every other model;
-- several connections, two cards, CPU only, or a context memory that doesn't fit on the card;
+- several connections, two cards, CPU only (the processor's work itself is ours, ggml hands it out), or a context memory that doesn't fit on the card;
 - loading the model, making a picture's words, and long prompts (over 256 new tokens) unless our own prompt reader is switched on.
 
 The console says why when a model's replies can't run on the new engine.
