@@ -31,7 +31,7 @@
         double guess_ms = 0, ctx_ms = 0; int guesses = 0;   // (TIERLM_PROFILE)
     };
     std::unique_ptr<Dflash> dfl_;
-    void dflash_runtime();                        // the ring and the graphs, on first use
+    void dflash_runtime(bool graphs = true);      // the ring and the graphs, on first use; false: only the weights as the new engine reads them
     // A check's graph is built in memory of its own size's: built again (after a prompt step, or a check of another
     // size, took the scheduler) its tensors are where they were, and the GPU engine, which keeps a recorded run of each
     // graph it has seen twice (by its first tensor and what it holds), runs the recording again instead of warming up

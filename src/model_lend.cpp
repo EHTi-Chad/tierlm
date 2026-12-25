@@ -87,7 +87,7 @@ void Model::lend_fill(int max_experts) {
         static const bool log = std::getenv("TIERLM_LEND_LOG") != nullptr;
         if (log) std::fprintf(stderr, "VRAM lent: full at %lld MB free (margin %zu MB); main compute buffers %zu MB\n",
                               (long long)(fr >> 20) - limit_hide_mb_, lend_margin_ >> 20,
-                              ggml_backend_sched_get_buffer_size(sched_, gpu) >> 20);
+                              sched_ ? ggml_backend_sched_get_buffer_size(sched_, gpu) >> 20 : (size_t)0);
         return;
     }
     const int E = hp_.n_expert;
@@ -185,9 +185,9 @@ void Model::lend_before_step(int n_tok) {
             return (long long)(fr >> 20) - limit_hide_mb_;
         };
         const long long f0 = log ? free_mb() : 0;
-        const size_t sb = !gpus_.empty() ? ggml_backend_sched_get_buffer_size(sched_, gpus_[0]) : 0;
+        const size_t sb = sched_ && !gpus_.empty() ? ggml_backend_sched_get_buffer_size(sched_, gpus_[0]) : 0;
         drop_plans();                                            // (graphs placed in the buffers about to go)
-        ggml_backend_sched_release_buffers(sched_);
+        if (sched_) ggml_backend_sched_release_buffers(sched_);
         const long long f1 = log ? free_mb() : 0;
         if (lend_trim_ && !gpus_.empty()) lend_trim_(gpus_[0]);
         stream_park();

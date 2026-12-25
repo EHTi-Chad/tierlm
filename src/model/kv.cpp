@@ -377,8 +377,8 @@ void Model::resize_ctx(int new_ctx) {
     free_lo_ = std::min(free_lo_, max_ctx_);
     // 5. compute memory for the largest graph at the new size
     drop_reuse();
-    ggml_backend_sched_reset(sched_);
-    if (!reserve_worst()) throw std::runtime_error("failed to reserve compute memory for the new context");
+    if (sched_) ggml_backend_sched_reset(sched_);                // (none: loaded without one, see own_load_)
+    if (sched_ && !reserve_worst()) throw std::runtime_error("failed to reserve compute memory for the new context");
     qsa_upload();                                                 // (the new cache starts empty)
 }
 
@@ -418,8 +418,8 @@ void Model::remake_kv(int new_ctx, const std::string& type) {
     free_lo_ = 0;
     hi_ = 0;
     drop_reuse();
-    ggml_backend_sched_reset(sched_);
-    if (!reserve_worst()) throw std::runtime_error("failed to reserve compute memory for the context memory");
+    if (sched_) ggml_backend_sched_reset(sched_);
+    if (sched_ && !reserve_worst()) throw std::runtime_error("failed to reserve compute memory for the context memory");
     qsa_upload();
     if (!err.empty()) throw std::runtime_error("the context memory stays as it was: " + err);
 }

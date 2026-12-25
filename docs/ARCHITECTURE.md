@@ -611,6 +611,10 @@ limited by RAM speed either way. The embedding table, looked up by row rather th
   compute buffers) never used shared memory over a 1,500-token reply (the process's shared GPU memory stayed at
   98 MB, the card still had 1 GB free) and fit 2,865 VRAM experts instead of 2,459 with 936 MB kept: 40.0 against
   38.7 tok/s.
+  Since 0.9.13 the families on the new engine load without ggml's scheduler and its compute buffers (`Model::own_load_`): the
+  engine is made at load, and what it takes of the card is what's counted. If a step needs ggml's graph after all, the
+  scheduler is made then. The amount kept has its own line in the `.vram` file (`+ns`); the first load after the update starts
+  from the older line. `TIERLM_OWN_SCHED=0`: as before.
   The compute buffers aren't all a GPU engine takes, though: CUDA's own memory pool, cuBLAS and the graphs it keeps
   grow as steps run, most of all in long prompts read in big steps (0.9.6). Qwen3.8 Flash-Next at a 256K context,
   read 4,096 tokens a step on an RTX 5090, measured 5.1 to 5.3 GB and needed about 6.0: with 5.1 kept, the first

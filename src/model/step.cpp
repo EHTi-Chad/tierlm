@@ -428,6 +428,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
     tlm_bk_ok_ = false;                                          // (engine: this step's keys reach the GPU's cache raw)
     const ReuseKey key{n_kv, routing != nullptr, n_logits, qsa_long_, want_hidden, n_tok, snapshots, hot_only_, qsa_gpu_, n_kv_swa, loop_draft_};
     const bool reuse = plan ? check_.g.ctx && key == check_.key : cacheable && reuse_.ctx && key == reuse_key_;
+    if (!sched_) sched_make();                                   // (loaded without one: see own_load_)
     ggml_backend_sched* const sc = sched_;
     Graph built;
     if (!reuse) {

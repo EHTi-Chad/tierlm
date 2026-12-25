@@ -275,6 +275,7 @@ public:
     int batch() const { return batch_; }
     // (0.9.13) the card's free memory beyond a VRAM limit at the load (0: no limit): VRAM that isn't this model's
     int limit_hide_mb() const { return limit_hide_mb_; }
+    int engine_mb() const { return engine_mb_; }   // of the room kept free, what the new engine took already at load, MB
     // (0.9.13) experts in VRAM lent by a long prompt's memory now (see lend_), and their bytes
     int lent_experts() const;
     size_t lent_bytes() const;

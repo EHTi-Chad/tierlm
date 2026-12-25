@@ -154,6 +154,7 @@ std::vector<float> Model::mtp_eval(const int32_t* ids, const float* h, int n_tok
     std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());   // another loaded model waits for this step
     if (pos0 + n_tok > max_ctx_) throw std::runtime_error("MTP: past the end of the context");
     release_pending();
+    if (!sched_) sched_make();                                   // (loaded without one: see own_load_)
     const Hparams& hp = hp_;
     // One token (each guess, and catching up after a check that kept none): the kept plan, run again (see Plan).
     // A few tokens (catching up after a check): a second plan, so the main scheduler keeps the check's graph placed.

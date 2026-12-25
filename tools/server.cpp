@@ -2219,7 +2219,7 @@ int main(int argc, char** argv) {
                     // room for it beyond all of that: a model wholly in VRAM with VRAM to spare.)
                     // (0.9.13: with a VRAM limit, the card's memory beyond it isn't there either: it went on the card
                     // in that memory, over the limit, as no image reader would on a card that size)
-                    const size_t kept = (size_t)(std::max(0, eng.model->placement().vram_reserve_mb) + eng.model->limit_hide_mb()) << 20;
+                    const size_t kept = (size_t)(std::max(0, eng.model->placement().vram_reserve_mb - eng.model->engine_mb()) + eng.model->limit_hide_mb()) << 20;
                     eng.vision = Vision::load(vf.u8string(), where, kept);
                     eng.vision_file = vf.filename().u8string();
                     std::fprintf(stderr, "vision: %s on %s (%.0f MB)\n", eng.vision_file.c_str(), eng.vision->device_name().c_str(),

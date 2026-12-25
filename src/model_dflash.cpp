@@ -27,7 +27,7 @@ void Model::dflash_forget(int from) {
     for (int& p : dfl_->ring_pos) if (p >= from) p = -1;
 }
 
-void Model::dflash_runtime() {
+void Model::dflash_runtime(bool graphs) {
     Dflash& D = *dfl_;
     if (D.sched) return;
     const DflashConfig& cf = D.cf;
@@ -74,6 +74,7 @@ void Model::dflash_runtime() {
             *mats[i] = qs[i];
         }
     }
+    if (!graphs) return;                         // (the new engine has a ring of its own and needs no graph)
     // the ring: per layer, keys and values of the last `window` positions (F16), on the card with the weights
     ggml_init_params rp{ ggml_tensor_overhead() * (2 * cf.n_layer + 4), nullptr, true };
     D.ring_ctx = ggml_init(rp);

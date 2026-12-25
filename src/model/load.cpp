@@ -357,16 +357,20 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     // notes from before it could be raised for good by other programs' VRAM)
     // (0.9.12: other engines than CUDA name themselves in it; CUDA's notes keep the key they had)
     const std::string engine = engine_for(opt.device);
-    const bool is_nc = [&] {                                       // (its prompt reader has its own switch: other models keep their notes)
-        if (prompt_switch(true) == prompt_switch(false)) return false;
+    const std::string file_arch = [&]() -> std::string {
         gg::File* g = gg::open(path);
-        if (!g) return false;
+        if (!g) return "";
         const int64_t id = gg::find_key(g, "general.architecture");
-        const bool nc = id >= 0 && gg::kv_type(g, id) == gg::Str && !std::strcmp(gg::val_str(g, id), "nemochonk");
+        const std::string a = id >= 0 && gg::kv_type(g, id) == gg::Str ? gg::val_str(g, id) : "";
         gg::close(g);
-        return nc;
+        return a;
     }();
-    const std::string key = "v5 " + std::to_string(opt.max_ctx) + " " + std::to_string(opt.batch) + " " + std::to_string(opt.parallel) + " " +
+    const bool is_nc = file_arch == "nemochonk" && prompt_switch(true) != prompt_switch(false);   // (its prompt reader has its own switch: other models keep their notes)
+    // (loaded without ggml's working memory: less is needed, so its own note; the other models keep theirs. See own_sched_on)
+    bool no_sched = false;
+    for (const char* a : {"qwen4exp", "nemochonk", "qwen35", "qwen35moe", "gpt-oss", "gemma4"}) no_sched = no_sched || file_arch == a;
+    no_sched = no_sched && new_engine_on() && own_prompts_on() && own_sched_on() && opt.parallel <= 1 && engine == "CUDA";
+    const std::string old_key = "v5 " + std::to_string(opt.max_ctx) + " " + std::to_string(opt.batch) + " " + std::to_string(opt.parallel) + " " +
                             opt.split_mode + (opt.expert_usage.empty() ? "" : "+hot") + (opt.live_hot ? "+live" : "") +
                             (engine.empty() || engine == "CUDA" ? "" : " " + engine) +
                             // (0.9.12: with a DFlash drafter, its working memory: its own note, so turning it off
@@ -376,6 +380,8 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
                             (new_engine_on() ? " +v2" : "") +
                             // (its own prompt reader needs far less than ggml's graph: its own note)
                             (own_prompts_on() ? " +own" : prompt_switch(is_nc) ? " +pf" : "") + " ";
+    const std::string key = no_sched ? old_key + "+ns " : old_key;
+    bool seeded = false;                                           // (only the note from before that: a start, so there is one load, not two)
     // "min <key>": the least a long prompt was seen to need on this card (see check_room): never kept below
     int floor_mb = 0, key_mb = 0;                                  // (key_mb: what a load before this one measured)
     bool warmed = false;                                           // "ok <key>": a full prompt step fitted (see warm, below)
@@ -386,6 +392,10 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
             if (opt.vram_reserve_mb <= 0 && note_is(line, key)) key_mb = o.vram_reserve_mb = std::atoi(line.c_str() + key.size());
             if (note_is(line, "min " + key)) floor_mb = std::atoi(line.c_str() + 4 + key.size());
             if (note_is(line, "ok " + key)) warmed = true;
+        }
+        if (no_sched && opt.vram_reserve_mb <= 0 && key_mb == 0) {
+            std::ifstream g(std::filesystem::u8path(o.vram_note));
+            for (std::string line; std::getline(g, line); ) if (note_is(line, old_key)) { o.vram_reserve_mb = std::atoi(line.c_str() + old_key.size()); seeded = true; }
         }
         if (opt.vram_reserve_mb <= 0 && floor_mb > o.vram_reserve_mb) o.vram_reserve_mb = floor_mb;
         // (0.9.12) A first load of the busiest experts in VRAM (or of them following the conversation) has no note of
@@ -446,8 +456,9 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     // reply, after the load's measurements, so it is counted here.
     auto need_of = [&](const Model& mm) {
         const int own = mm.tlm_on_ && mm.tlm_v2_ && (mm.hp_.arch == "qwen4exp" || mm.hp_.nemochonk || mm.hp_.qwen35() || mm.hp_.gptoss() || mm.hp_.gemma4) ? 544 + (mm.own_prompts_ && mm.hp_.nemochonk && !mm.pool_blocks_reader() ? 1500 : mm.prompt_room_mb_) : 0;   // (own_prompts_: the prompt reader's memory, made with the engine)
-        return (int)(mm.place_.compute_gpu >> 20) + runtime + own;
+        return (int)(mm.place_.compute_gpu >> 20) + runtime + std::max(own, mm.engine_mb_);   // (engine_mb_: what it really took, when it is made at load)
     };
+    auto measured = [](const Model& mm) { return mm.place_.compute_gpu > 0 || mm.own_load_; };
     // From here on the card's free memory is followed (room_start), so check_room can tell this model's working memory
     // from other programs' VRAM, and bring a "min" note that asks for too much back down.
     auto follow = [&](Model& mm) {
@@ -460,22 +471,22 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     // it). Short: loaded again with what check_room asks for, and tried once more. Noted either way ("ok <key>" or
     // check_room's "min <key>"), so later loads skip it. The conversation is forgotten again; the VRAM experts
     // don't follow it. TIERLM_WARM=0: not done.
-    auto warm = [&, warmed](std::unique_ptr<Model> mm) -> std::unique_ptr<Model> {
+    auto warm = [&, warmed, seeded](std::unique_ptr<Model> mm) -> std::unique_ptr<Model> {
         static const bool off = (std::getenv("TIERLM_WARM") && !std::strcmp(std::getenv("TIERLM_WARM"), "0")) ||
                                 (std::getenv("TIERLM_ROOM_CHECK") && !std::strcmp(std::getenv("TIERLM_ROOM_CHECK"), "0"));
         // (0.9.11) a DFlash 2 drafter's GPU parts (its Q8_0 weights, its context and working memory) now, at load,
         // not at its first guess: the free memory measured from here on then includes them
-        if (mm->dfl_) {
+        if (mm->dfl_ && !mm->own_load_) {                              // (own_load_: the engine has them)
             try { mm->dflash_runtime(); }
             catch (const std::exception& e) { std::fprintf(stderr, "speculative decoding: the DFlash 2 drafter couldn't be set up (%s)\n", e.what()); }
         }
         follow(*mm);
         // (with a "min" note and no "ok" yet, the step also checks the note: see check_room)
-        if (off || warmed || o.vram_note.empty() || opt.vram_reserve_mb > 0 || (opt.vram_budget_mb > 0 && !limit_like_card()) ||
+        if (off || warmed || seeded || o.vram_note.empty() || opt.vram_reserve_mb > 0 || (opt.vram_budget_mb > 0 && !limit_like_card()) ||
             std::getenv("TIERLM_VRAM_BYTES")) return mm;
         for (int round = 0; round < 2; ++round) {
             Model& M = *mm;
-            if (M.gpus_.empty() || M.integrated_gpu() || M.place_.compute_gpu == 0 || M.hp_.dsv4 ||
+            if (M.gpus_.empty() || M.integrated_gpu() || !measured(M) || M.hp_.dsv4 ||
                 !cuda_like(ggml_backend_name(M.gpus_[0]))) return mm;
             const int n = std::min(M.batch_, M.max_ctx_ / 2);
             if (n < 256) return mm;
@@ -515,7 +526,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     int need = std::max(need_of(*m), opt.vram_reserve_mb <= 0 ? floor_mb : 0);
     // (a VRAM limit: as a card of that size, see limit_like_card)
     const bool like_card = limit_like_card();
-    const bool tight = m->place_.compute_gpu > 0 && need > used + 64 && (opt.vram_budget_mb <= 0 || like_card) && !std::getenv("TIERLM_VRAM_BYTES");
+    const bool tight = measured(*m) && need > used + 64 && (opt.vram_budget_mb <= 0 || like_card) && !std::getenv("TIERLM_VRAM_BYTES");
     // Keeping more free leaves fewer experts in VRAM, so each layer has more in RAM, and the two slots long prompts
     // stream them through (setup_stream) grow with the biggest layer's: about a 24th of what's given up (48 layers).
     if (tight && m->stream_.buf) need += (need - used) / 20;
@@ -530,7 +541,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     };
     // remember it: the most seen (no reload back and forth), unless far more was noted than is needed now (a newer
     // tierlm that needs less: the next load keeps less free)
-    if (!o.vram_note.empty() && m->place_.compute_gpu > 0 && (need > o.vram_reserve_mb || (opt.vram_reserve_mb <= 0 && need + 256 < o.vram_reserve_mb)))
+    if (!o.vram_note.empty() && measured(*m) && (seeded || need > o.vram_reserve_mb || (opt.vram_reserve_mb <= 0 && need + 256 < o.vram_reserve_mb)))
         note(need);
     m->note_path_ = o.vram_note; m->note_key_ = key;
     // check P (TIERLM_SHOW_HOMES): the final load's weights, one line each (see LoadState::sec_homes)
@@ -542,7 +553,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     o.vram_reserve_mb = need;
     m = load_once(path, o);
     // (what it needs with that much kept, if still more: for next time)
-    if (!o.vram_note.empty() && m->place_.compute_gpu > 0 && need_of(*m) > need + 64) note(need_of(*m));
+    if (!o.vram_note.empty() && measured(*m) && need_of(*m) > need + 64) note(need_of(*m));
     m->note_path_ = o.vram_note; m->note_key_ = key;
     return homes(warm(std::move(m)));
 }
@@ -581,7 +592,7 @@ void Model::room_start(int need_mb, bool lower_ok) {
     if (tot == 0) return;
     fr = (size_t)std::max<long long>(0, (long long)fr - ((long long)limit_hide_mb_ << 20) - (long long)kv_spoken());   // (a VRAM limit: see limit_hide_mb_; context memory not mapped yet: kv_grow_)
     // free now = what the placement couldn't fill + what's kept free - the compute buffers already taken from it
-    room_unfilled_mb_ = std::max(0, (int)(fr >> 20) - (place_.vram_reserve_mb - (int)(place_.compute_gpu >> 20)));
+    room_unfilled_mb_ = std::max(0, (int)(fr >> 20) - (place_.vram_reserve_mb - (int)(place_.compute_gpu >> 20) - engine_mb_));   // (the engine too, when it was made at load)
     room_own_ok_ = room_others(room_others0_mb_);
     if (room_own_ok_ && std::getenv("TIERLM_ROOM_LOG")) {
         long long bud = -1;
@@ -684,7 +695,7 @@ void Model::check_room(int n_tok) {
         return;
     }
     const int scratch = std::clamp((int)(tot >> 20) / 32, 192, 640);
-    const int most = (int)(place_.compute_gpu >> 20) + scratch + 2048;
+    const int most = own_load_ ? std::max(note_need_mb_, place_.vram_reserve_mb) + 2048 : (int)(place_.compute_gpu >> 20) + scratch + 2048;
     auto note_min = [&](int mb) {
         if (note_path_.empty()) return;
         std::vector<std::string> keep;
@@ -826,10 +837,6 @@ struct Model::LoadState {
     size_t copy_total = 0;                                   // bytes copied to the drive now (progress)
     std::vector<std::ifstream> files;
     int n_seq = 0;
-    std::vector<ggml_backend_t> backends;
-    int n_backends = 0;
-    bool offload = false;
-    std::vector<ggml_backend_buffer_type_t> sched_bufts;
     place::Plan plan;                            // S3: what sec_placement decided (src/core/placement.h)
 
     void sec_devices();    // pick the device(s), CPU backend, cold-offload threshold
@@ -845,8 +852,8 @@ struct Model::LoadState {
     void sec_rearrange();  // MLA rearrangement
     void sec_bind();       // bind global tensors and every layer; MTP block; loops
     void sec_kv();         // the KV cache
-    void sec_sched();      // graph size, flash attention, scheduler, streaming, batch sizes
-    void sec_reserve();    // DFlash weights, compute memory reserve, draft plans
+    void sec_sched();      // graph size, flash attention, streaming, batch sizes
+    void sec_reserve();    // DFlash weights; the new engine, or ggml's scheduler, its compute memory and draft plans
     void sec_homes();      // check P: where every weight lives (TIERLM_SHOW_HOMES; printed by load)
 };
 
@@ -3515,7 +3522,55 @@ void Model::LoadState::sec_kv() {
     m->n_free_ = m->max_ctx_;
 }
 
-// ---- graph size, flash attention, scheduler, streaming, batch sizes ----
+// ---- ggml's scheduler: runs each op on the device, falling back to the CPU where needed ----
+ggml_backend_sched* Model::new_sched() const {
+    std::vector<ggml_backend_t> backends(gpus_.begin(), gpus_.end());
+    backends.push_back(cpu_);
+    // With weights split between VRAM and RAM, let the scheduler copy RAM weights to the GPU for big
+    // batches (reading a long prompt), where that beats computing them on the CPU.
+    const bool offload = main_ != cpu_ && (place_.cpu_weights > 0 || !place_.kv_on_gpu);
+    // The CPU's working memory in pinned (page-locked) host memory from the first GPU's engine, when that's CUDA:
+    // the GPU-to-CPU and CPU-to-GPU copies of each split layer's numbers (two per layer per word) then skip
+    // the driver's staging copy. TIERLM_PINNED=0 uses plain memory, =1 pinned with any GPU engine that offers it.
+    std::vector<ggml_backend_buffer_type_t> bufts;
+    for (ggml_backend_t b : backends) bufts.push_back(ggml_backend_get_default_buffer_type(b));
+    {
+        const char* e = std::getenv("TIERLM_PINNED");
+        ggml_backend_dev_t gd = gpus_.empty() ? nullptr : ggml_backend_get_device(gpus_[0]);
+        const bool cuda = gd && cuda_like(ggml_backend_dev_name(gd));
+        const bool want = e ? std::strcmp(e, "0") != 0 : cuda;
+        ggml_backend_buffer_type_t host = gd && want ? ggml_backend_dev_host_buffer_type(gd) : nullptr;
+        if (host && ggml_backend_supports_buft(cpu_, host)) bufts.back() = host;
+    }
+    ggml_backend_sched* s = ggml_backend_sched_new(backends.data(), bufts.data(), (int)backends.size(), graph_size_, false, offload);
+    if (s) ggml_backend_sched_set_overlap(s, overlap_ && !(std::getenv("TIERLM_OVERLAP") && !std::strcmp(std::getenv("TIERLM_OVERLAP"), "2")));
+    return s;
+}
+
+// A step the new engine refused, in a model loaded without a scheduler: one now, its memory taken as the steps ask for it.
+void Model::sched_make() {
+    if (sched_) return;
+    std::fprintf(stderr, "engine: a step needs ggml's graph after all: its scheduler is made now\n");
+    sched_ = new_sched();
+    if (!sched_) throw std::runtime_error("failed to create the scheduler");
+}
+
+// The new engine at load, not at the first reply: only once it is made is it known whether it takes the draft block and the drafter too.
+bool Model::engine_at_load() {
+    std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());
+    auto free_mb = [&] { size_t fr = 0, tot = 0; ggml_backend_dev_memory(ggml_backend_get_device(gpus_[0]), &fr, &tot); return (long long)(fr >> 20); };
+    const long long before = free_mb();
+    bool made = false;
+    sched_wait_ = true;
+    try { made = engine_make(); }
+    catch (const std::exception& e) { std::fprintf(stderr, "engine: couldn't be made at load (%s)\n", e.what()); }
+    sched_wait_ = false;
+    engine_mb_ = made ? (int)std::max(0LL, before - free_mb()) : 0;
+    if (!made) { tlm_on_ = false; return false; }
+    return (!mtp_ || tlm_mtp_) && (!dfl_ || tlm_dfl_guess_);
+}
+
+// ---- graph size, flash attention, streaming, batch sizes ----
 void Model::LoadState::sec_sched() {
     // Several conversations in one step: a DeltaNet layer runs once per conversation, so the graph has more nodes.
     if (hp.hybrid && n_seq > 1) m->graph_size_ = 16384 + n_seq * hp.n_layer * 48;
@@ -3530,10 +3585,6 @@ void Model::LoadState::sec_sched() {
     m->flash_attn_ = opt.flash_attn >= 0 ? opt.flash_attn == 1 : std::getenv("TIERLM_NO_FA") == nullptr;
     if (ggml_is_quantized((ggml_type)m->kv_t_)) m->flash_attn_ = true;               // only flash attention reads a quantized cache
 
-    // ---- scheduler: runs each op on the device, falling back to the CPU where needed ----
-    backends = std::vector<ggml_backend_t>(m->gpus_.begin(), m->gpus_.end());
-    backends.push_back(m->cpu_);
-    n_backends = (int)backends.size();
     // The weights in system RAM stay there (see keep_in_ram): not the SSD tier's or other file-mapped parts.
     {
         std::vector<std::pair<const void*, size_t>> ranges;
@@ -3549,26 +3600,9 @@ void Model::LoadState::sec_sched() {
         }
         m->kept_ram_ = keep_in_ram(ranges);
     }
-    // With weights split between VRAM and RAM, let the scheduler copy RAM weights to the GPU for big
-    // batches (reading a long prompt), where that beats computing them on the CPU.
-    offload = m->main_ != m->cpu_ && (m->place_.cpu_weights > 0 || !m->place_.kv_on_gpu);
     // Layer split: pin each layer's ops to its device (RAM layers to the CPU; with several GPUs, each layer to its
     // GPU too, so ops without weights don't wander to another card).
     m->pin_layers_ = m->main_ != m->cpu_ && m->place_.mode == "layers" && (m->place_.kv_gpu_layers < hp.n_layer || G > 1);
-    // The CPU's working memory in pinned (page-locked) host memory from the first GPU's engine, when that's CUDA:
-    // the GPU-to-CPU and CPU-to-GPU copies of each split layer's numbers (two per layer per word) then skip
-    // the driver's staging copy. TIERLM_PINNED=0 uses plain memory, =1 pinned with any GPU engine that offers it.
-    for (ggml_backend_t b : backends) sched_bufts.push_back(ggml_backend_get_default_buffer_type(b));
-    {
-        const char* e = std::getenv("TIERLM_PINNED");
-        ggml_backend_dev_t gd = G > 0 ? ggml_backend_get_device(m->gpus_[0]) : nullptr;
-        const bool cuda = gd && cuda_like(ggml_backend_dev_name(gd));
-        const bool want = e ? std::strcmp(e, "0") != 0 : cuda;
-        ggml_backend_buffer_type_t host = gd && want ? ggml_backend_dev_host_buffer_type(gd) : nullptr;
-        if (host && ggml_backend_supports_buft(m->cpu_, host)) sched_bufts.back() = host;
-    }
-    m->sched_ = ggml_backend_sched_new(backends.data(), sched_bufts.data(), n_backends, m->graph_size_, false, offload);
-    if (!m->sched_) throw std::runtime_error("failed to create the scheduler");
     // CPU and GPU at once on split expert layers (TIERLM_OVERLAP=0: one after the other, as before)
     // (TIERLM_OVERLAP=2, for tests: the same graph, but each step still waits for the one before)
     { const char* e = std::getenv("TIERLM_OVERLAP"); m->overlap_ = !(e && !std::strcmp(e, "0")); }
@@ -3580,7 +3614,6 @@ void Model::LoadState::sec_sched() {
         m->lend_after_prompt_ = true;                            // (the load reserved a long prompt's working memory)
         std::fprintf(stderr, "VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)\n");
     }
-    ggml_backend_sched_set_overlap(m->sched_, m->overlap_ && !(std::getenv("TIERLM_OVERLAP") && !std::strcmp(std::getenv("TIERLM_OVERLAP"), "2")));
     m->graph_mem_size_ = ggml_tensor_overhead() * m->graph_size_ + ggml_graph_overhead_custom(m->graph_size_, false);
 
     // Reserve compute memory once, for the largest graph we will ever build (a full batch at the end
@@ -3680,6 +3713,18 @@ void Model::LoadState::sec_reserve() {
         for (size_t j = 0; j < cf.taps.size(); ++j) D.tap_slot[cf.taps[j] + 1] = (int)j;
         D.ring_pos.assign(cf.window, -1);
     }
+    // The new engine takes the whole model: no scheduler, no graph, no working memory of ggml's (see own_sched_on).
+    if (m->own_prompts_ && Model::own_sched_on() && m->engine_at_load()) {
+        m->own_load_ = true;
+        // (as ggml's room gave: 5 tokens, a DFlash drafter's whole block. Wider is slower: 9 with Qwen3.8-9B's MTP block, RTX 5080: an essay
+        // at 90 tok/s, not 126. TIERLM_PLAN_WIDTH: another)
+        const char* we = std::getenv("TIERLM_PLAN_WIDTH");
+        m->check_width_ = std::min(we ? std::clamp(std::atoi(we), 2, 16) : m->dfl_ ? std::min(9, std::max(5, m->dfl_->cf.block)) : 5, m->max_ctx_);
+        std::fprintf(stderr, "engine: loaded without ggml's scheduler or working memory (the engine took %d MB of the card)\n", m->engine_mb_);
+        return;
+    }
+    m->sched_ = m->new_sched();
+    if (!m->sched_) throw std::runtime_error("failed to create the scheduler");
     const bool plans_on = (m->mtp_ || m->dfl_) && m->flash_attn_ && !(std::getenv("TIERLM_PLANS") && !std::strcmp(std::getenv("TIERLM_PLANS"), "0")) &&
                           !std::getenv("TIERLM_DUMP_SCHED");
     if (plans_on) m->check_main_ = true;
@@ -3694,9 +3739,8 @@ void Model::LoadState::sec_reserve() {
     // (see Plan). Counted with the compute memory, so the VRAM kept free covers them.
     if (plans_on && m->mtp_) {
         auto make = [&](Plan& p, int w) {
-            p.sched = ggml_backend_sched_new(backends.data(), sched_bufts.data(), n_backends, m->graph_size_, false, offload);
+            p.sched = m->new_sched();
             if (!p.sched) return;
-            ggml_backend_sched_set_overlap(p.sched, m->overlap_ && !(std::getenv("TIERLM_OVERLAP") && !std::strcmp(std::getenv("TIERLM_OVERLAP"), "2")));
             p.mem.resize(m->graph_mem_size_);
             w = std::min(w, m->max_ctx_);
             Graph g = m->build_mtp(w, m->max_ctx_ - w, &p.mem);

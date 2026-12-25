@@ -45,6 +45,19 @@
     // holds nearly all of them. With many left on the drive the reader's memory costs replies more than prompts gain (sec_pool in load.cpp).
     // TIERLM_POOL_PREFILL=0: always 16 tokens at a time; =1: always at once
     bool pool_blocks_reader() const { return pool_ && !pool_->prompts_at_once; }
+    // Loading without ggml's scheduler and its working memory: the engine is made at load, and when it takes the whole model (its draft block or
+    // drafter too) ggml gets none (own_load_). A step it refuses later makes a scheduler then (sched_make), its memory as that step needs it.
+    // TIERLM_OWN_SCHED=0: as before (made at load, with room for the largest step).
+    static bool own_sched_on() {
+        const char* e = std::getenv("TIERLM_OWN_SCHED");
+        return !(e && e[0] == '0');
+    }
+    bool own_load_ = false;                      // this load made no scheduler
+    bool sched_wait_ = false;                    // (while the engine is made at load: the drafter's ggml graphs aren't wanted yet)
+    int engine_mb_ = 0;                          // what the engine took of the card when it was made at load, MB
+    bool engine_at_load();                       // makes it; true: it takes everything
+    ggml_backend_sched* new_sched() const;       // a scheduler over this model's devices
+    void sched_make();                           // sched_, for a step the engine refused
     bool own_family() const { return hp_.arch == "qwen4exp" || hp_.nemochonk || hp_.qwen35() || hp_.gptoss() || hp_.gemma4; }
     // Are the readers that take a prompt at once on for this model? On unless TIERLM_Q4X_PREFILL=0 (every family that has one) or
     // TIERLM_NC_PREFILL=0 (NemoChonk's alone, whatever the other says); with TIERLM_OWN_PROMPTS=0 only when set to 1, as before.

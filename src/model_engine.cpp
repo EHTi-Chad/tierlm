@@ -1210,7 +1210,7 @@ bool Model::engine_make() {
         q4x_dfl = tlm::q4x::Drafter{};
         const char* qd = std::getenv("TIERLM_Q4X_DFLASH");
         if (dfl_ && (!qd || qd[0] != '0')) {
-            dflash_runtime();
+            dflash_runtime(!sched_wait_ && !own_load_);
             const Dflash& D = *dfl_;
             const DflashConfig& cf = D.cf;
             tlm::q4x::Drafter& d = q4x_dfl;

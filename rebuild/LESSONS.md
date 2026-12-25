@@ -92,5 +92,6 @@ was slower.
 - Before cutting time, split it: `TIERLM_Q4X_GAPS=1` showed 0.5 of 0.65 idle ms was one table read, which reading the code hadn't. Count how often a new path really runs (the early guess ran 0 times at first, and the speed didn't show it).
 - A kernel that waits for the host must give up before 2 seconds (Windows resets the card), and only inside a captured graph: launched one by one, the queue can fill before the host gets to write.
 - Pinned RAM the driver has registered can be read by a kernel directly (`card_reads`): a table of 1.1 GB stays in RAM when only a few rows a step are needed.
+- Memory that goes can take a setting with it: ggml's reserved room also set how many guesses a check may have (`check_width`). Same text, 90 tok/s instead of 126, until it was set apart. Compare the guesses a check, not only the text.
 - A path that never runs says nothing: the one-job guesses were refused for a model whose word table sits in RAM. Print once, at load, which path a model gets.
 - A check that prints every 256 cases proves nothing in a short run: print small counts too.
