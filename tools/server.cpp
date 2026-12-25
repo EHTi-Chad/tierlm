@@ -4654,6 +4654,8 @@ int main(int argc, char** argv) {
         while ((int)toks.size() < n) toks.insert(toks.end(), one.begin(), one.end());
         toks.resize(n);
         const auto t = Clock::now();
+        work_reading = n;
+        struct Reading { std::atomic<long long>& n; ~Reading() { n = 0; } } reading{work_reading};
         eng.model->eval(toks, eng.threads);
         const double tps = n / std::max(since(t), 1e-9);
         eng.model->reset();
@@ -5447,7 +5449,7 @@ int main(int argc, char** argv) {
     // ---------------- Loading progress and the console (no lock: they answer while a model loads) ----------------
     svr.Get("/api/progress", [&](const httplib::Request&, httplib::Response& res) {
         res.set_content(dump({{"loading", loading.load()}, {"progress", load_progress.load()},
-                              {"words", work_words.load()}, {"reading", work_reading.load()}}), "application/json; charset=utf-8");
+                              {"words", work_words.load()}, {"read", g_tokens_read.load()}, {"reading", work_reading.load()}}), "application/json; charset=utf-8");
     });
     // The replies being written and just written, from every app and page (the page's Speed card and Activity view)
     svr.Get("/api/activity", [&](const httplib::Request&, httplib::Response& res) {

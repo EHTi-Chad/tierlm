@@ -1562,6 +1562,7 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
 // before: ids[-before .. -1] are the step's earlier tokens (a prompt read window by window: not in seq_tok_ until it is done).
 bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int n_logits, bool want_hidden, EvalOut& res, int before) {
     if (!engine_make() || !tlm_window_) return false;
+    struct Count { int n; ~Count() { if (n > 1) g_tokens_read += n; } } count{n};
     const Hparams& hp = hp_;
     if (pos == 0) engine_settle();                                // (a queued commit lands before the states are zeroed)
     if (pos == 0)                                                 // a conversation's start: its running states from zero

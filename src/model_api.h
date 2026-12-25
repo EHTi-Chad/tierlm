@@ -1,11 +1,16 @@
 // src/model_api.h: the load options and reports the tools use (S1, rebuild/contracts/SPLIT_PLAN.md). Included by model.h.
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
 
 namespace tierlm {
+
+// Tokens the engine has worked through in steps of several (prompts, checks), since the program started: only a sign
+// of life for whoever shows progress (a memory check after a load reads thousands of them and says nothing else).
+inline std::atomic<long long> g_tokens_read{0};
 
 // Load-time options. -1 / 0 mean "use the default".
 struct LoadOptions {

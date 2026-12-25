@@ -53,6 +53,7 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 | **Dec 23, 9:28 PM, this build, q8_0** (the rows above: f16), DFlash 4 to 7, lookup 6: C++ `human`, 20 properties; our AMD compile at low priority beside it; one reply, so not the floor test | 6,512 | **465.1** (fastest moment 984.6) | 4.7 | 10.0 |
 | **Dec 24, preview 7, q8_0**, DFlash 4 to 7, lookup 6: C++ `human`, 20 properties, 84% of guesses kept; one reply, so not the floor test | 5,905 | **459.5** (fastest moment 963.9) | 4.5 | 9.8 (worked out) |
 | **Dec 25, preview 8 (no ggml), first run on a 5090: UD-Q4_K_XL, not NVFP4**, q8_0, DFlash 4 to 7, lookup 6: C++ `human`, 20 properties, 82% of guesses kept; one reply, so not the floor test | 7,844 | **429.9** (fastest moment 829.0) | 5.2 | 12.1 (worked out) |
+| **Dec 25, preview 8, NVFP4**, q8_0, DFlash 4 to 7, lookup 6: C++ `human`, 20 properties, 77% of guesses kept; one reply, so not the floor test | 12,186 | **439.7** (fastest moment 990.7) | 4.5 | 10.2 (worked out) |
 | Essay (not part of the floor) / Dec 23, this build, q8_0, whales, the compile perhaps beside it | 2,253 / 3,685 | 220.9 / 216.7 | 1.3 / 1.5 | 5.9 / - |
 | Dec 22 evening, `61e0f985`, with thinking and tools (not a floor test): web page job, 2 guesses, rule off, largest replies / all of it | 21,768, 29,536 / 57,991 | 366.5, 344.2 / 337 | 3.3, 3.3 | 9.0, 9.6 |
 | The same evening: voxel job, 4 guesses, rule on, largest reply / all of it | 15,673 / 25,868 | 306.6 / 289 | 2.6 | 8.5 |
@@ -111,6 +112,8 @@ RTX 5090, 16-bit context memory, sampling on (temperature 1, top-k 20, top-p .95
 - **The guess rule for MTP models with normal sampling:** tested, **stays off** (`TIERLM_DRAFT_COST_MTP=1`: on): faster with Qwen3.8-9B, slower with NemoChonk from the SSD, where no guessing is fastest. It could be on for models all on the card: not done.
 - **The readers, left:** gpt-oss, Gemma 4 and pictures at once; the 9B's feed-forward products (182 of 305 ms at 2,048 tokens, `k_gemm_q8`), behind ggml from 350 tokens on; 8-bit context memory (a quarter to a half slower on the 5080); feed-forward parts in RAM; IQ experts. Stage times: `TIERLM_Q4X_PREFILL_PROF=2`. Chad is retesting the 5080 at 256K, 16-bit, and the NVFP4 file a second time (learned experts). No results yet. A 4060 Ti and a 9070 XT tester have preview 4: nothing back yet.
 - NemoChonk's MTP block isn't finished: its own experts in RAM or on the SSD still go to ggml. Qwen3.8 on a card too small for its attention and context memory: ggml. The settings check has 38 of 41 cases to go. The guess rule's gain is promising, not proven. He freed the card on Dec 23, 8 PM; the next session asks before using it.
+
+- **To look into:** on Chad's 5090 with preview 8 both Qwen4 files are all in VRAM, yet the page shows 11.5 GB (UD-Q4_K_XL) and 20.5 GB (NVFP4) of experts pinned in RAM too: are those copies needed when nothing spills? Not looked at.
 
 ## Next, in this order
 0. **Chad's test of preview 8**, then the rest of the models without ggml and the AMD compile check on the 5090 PC. Then **0.9.13 for NVIDIA** (`HANDOFF.md`, "Now first"), its steps 2 to 6.
