@@ -29,5 +29,10 @@ Catching up went from 1.8 to 1.9 ms to 0.0 of its own; guessing, catching up now
 - **NemoChonk UD-Q8_K_XL, 2 guesses, 300 tokens: not proven.** It made only 74 guesses and the check then printed every 256 (now every 32), so no count was seen. The reply read was right, no error.
 - `check-cards.bat nvidia`: ok (sm_75, 86, 89, 120).
 
+- **NemoChonk again, later the same night, commit `cc6db4c`'s program: exact.** 2 guesses, 128K, f16, temperature 1, three replies of 600 tokens: 928 lists, the same length, chances off by
+  0.000000 at most; 672 draws, none different. All three replies read: they make sense, all of it the model's thinking (600 tokens ended before an answer). Speed with the check on and no
+  learned experts for this setup, so not its real speed: Python 17.3, C++ 19.8, essay 18.9 tok/s; 1.46, 1.14 and 1.09 words a check. Load 418 s: it loaded twice, because it needed 2.2 GB
+  kept free on the card and not 0.5 (remembered after the first time, says its log).
+
 ## Not tested
-The 5090, the chat page, AMD (not compiled; the RAM word table is off there), a speed for Qwen4 or NemoChonk with this, Qwen3.6 and 3.8's larger files, a KV type but f16, guesses with penalties on (unchanged code).
+The 5090, the chat page, AMD (not compiled; the RAM word table is off there), a speed for Qwen4 or NemoChonk with this (NemoChonk: only with the check on), Qwen3.6 and 3.8's larger files, a KV type but f16, guesses with penalties on (unchanged code).

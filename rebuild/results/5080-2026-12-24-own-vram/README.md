@@ -18,4 +18,18 @@ model itself (`state.cpp`), pinned RAM, and the tensor table. The buffers are st
 - The first load of the day's build took 28 s: the file had left Windows' memory (NemoChonk ran before it).
 - Qwen4 again with learned experts in place (the same folder for both), tonight's program / the evening's before both of tonight's changes, one start: code 154.5 / 154.3, essay 99.5 / 100.8, load 59 / 59 s, the same text.
 
-Not tested: NemoChonk with it, the chat page, the 5090, AMD, several cards, an embedding model, other KV types.
+## NemoChonk UD-Q8_K_XL with it (later the same night, commit `cc6db4c`'s program)
+128K, f16, temperature 0, no guessing, experts in VRAM, a 22 GB RAM pool and the SSD, the same learned experts at every start, 800-token replies, two starts each in turns
+(ours, ggml's, ggml's, ours), `rebuild/referee/long-reply.py`, ours against `TIERLM_OWN_VRAM=0`:
+
+| | Ours | ggml's |
+|---|---|---|
+| Reply after an 8,296-token prompt, tok/s | 27.3 28.2 | 27.0 28.0 |
+| Reply after a 33-token prompt, tok/s | 52.9 52.2 | 50.9 52.2 |
+| The long prompt, s | 36.5 36.0 | 35.8 35.7 |
+| Load, s | 174 175 | 174 174 |
+
+The same speed: the differences are as large as those between two starts of one setting. The texts differ from start to start with either setting (the VRAM experts follow the
+reply), so the text was not compared word for word. Both replies of the first start with ours were read (the long one in part): they make sense, all of it the model's thinking.
+
+Not tested: the chat page, the 5090, AMD, several cards, an embedding model, other KV types.
