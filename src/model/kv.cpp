@@ -8,6 +8,7 @@
 #endif
 #include <windows.h>
 #endif
+#include "bf16_q8.h"
 #include "model.h"
 #include "gguf_split.h"
 #include "ggml.h"
@@ -456,7 +457,7 @@ void Model::qsa_upload_blocks() {
         const int64_t nb = std::min<int64_t>((int64_t)bl.size() / D, n / Q.ratio);
         for (int64_t b = 0; b < nb; ++b) std::copy_n(bl.data() + b * D, D, rows.data() + (b * Q.ratio + Q.ratio - 1) * D);
         std::vector<ggml_fp16_t> h((size_t)(n * D));
-        ggml_fp32_to_fp16_row(rows.data(), h.data(), n * D);
+        halves_of(rows.data(), h.data(), n * D);
         ggml_backend_tensor_set(L.qsa_kc, h.data(), 0, h.size() * sizeof(ggml_fp16_t));
     }
 }
@@ -473,7 +474,7 @@ void Model::qsa_upload() {
         const int64_t D = L.qsa_kc->ne[0], n = std::min<int64_t>((int64_t)k.size() / D, L.qsa_kc->ne[1]);
         if (n <= 0) continue;
         std::vector<ggml_fp16_t> h((size_t)(n * D));
-        ggml_fp32_to_fp16_row(k.data(), h.data(), n * D);
+        halves_of(k.data(), h.data(), n * D);
         ggml_backend_tensor_set(L.qsa_kc, h.data(), 0, h.size() * sizeof(ggml_fp16_t));
     }
 }

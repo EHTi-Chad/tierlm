@@ -8,6 +8,7 @@
 #endif
 #include <windows.h>
 #endif
+#include "bf16_q8.h"
 #include "model.h"
 #include "gguf_split.h"
 #include "ggml.h"
@@ -214,7 +215,7 @@ std::vector<ggml_tensor*> Model::loop_states_of(int s) const {
 // n_swa of those). Cells of other conversations, free cells and the padding past the last used cell: -inf.
 void Model::fill_masks(Graph& g, int n_kv, const std::vector<int>& tok_seq, const std::vector<int>& tok_pos) {
     const int n_tok = (int)tok_seq.size();
-    const ggml_fp16_t zero = ggml_fp32_to_fp16(0.0f), ninf = ggml_fp32_to_fp16(-INFINITY);
+    const ggml_fp16_t zero = half_of(0.0f), ninf = half_of(-INFINITY);
     std::vector<ggml_fp16_t> mask((size_t)n_kv * n_tok, ninf);
     const int end = std::min(n_kv, hi_);
     // Usually a conversation's cells are its positions (cell q holds position q: one conversation, never cut in the
@@ -241,7 +242,7 @@ void Model::fill_masks(Graph& g, int n_kv, const std::vector<int>& tok_seq, cons
     if (!g.mask_pieces.empty() && g.mask_piece_rows > 0) {
         // (finite, so a piece of the cache where a token sees nothing still has a sum: about e^-30000 of the others,
         // which is 0 in every float; with -inf its softmax would be 0/0)
-        const ggml_fp16_t fin = ggml_fp32_to_fp16(-30000.0f);
+        const ggml_fp16_t fin = half_of(-30000.0f);
         std::vector<ggml_fp16_t> mf;
         for (size_t k = 0; k < g.mask_pieces.size(); ++k) {
             ggml_tensor* mp = g.mask_pieces[k];

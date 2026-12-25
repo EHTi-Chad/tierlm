@@ -1,4 +1,5 @@
 // The DFlash 2 drafter's runtime (see dflash.h): its context ring, its two graphs, and its guesses.
+#include "bf16_q8.h"
 #include "card_mem.h"
 #include "model.h"
 #include "backends.h"
@@ -203,7 +204,7 @@ Model::DflashGuess Model::dflash_guess(int32_t anchor, int pos, int n_threads, b
     ids[0] = anchor;
     for (int i = 0; i < B; ++i) ps[i] = pos + i;
     // what each place sees: the context before the block, within the window, and the block up to itself
-    const ggml_fp16_t zero = ggml_fp32_to_fp16(0.0f), ninf = ggml_fp32_to_fp16(-INFINITY);
+    const ggml_fp16_t zero = half_of(0.0f), ninf = half_of(-INFINITY);
     std::vector<ggml_fp16_t> mask((size_t)(R + B) * B, ninf);
     for (int t = 0; t < B; ++t) {
         ggml_fp16_t* row = mask.data() + (size_t)t * (R + B);

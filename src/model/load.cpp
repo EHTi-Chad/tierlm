@@ -2825,7 +2825,7 @@ void Model::LoadState::sec_rearrange() {
         auto store = [&](ggml_tensor* dst, const std::vector<float>& v) {
             if (dst->type == GGML_TYPE_F32) { ggml_backend_tensor_set(dst, v.data(), 0, v.size() * 4); return; }
             std::vector<ggml_fp16_t> h(v.size());
-            ggml_fp32_to_fp16_row(v.data(), h.data(), (int64_t)v.size());
+            halves_of(v.data(), h.data(), (int64_t)v.size());
             ggml_backend_tensor_set(dst, h.data(), 0, h.size() * 2);
         };
         const int H = hp.n_head, R = hp.kv_lora, N = hp.nope, Vd = hp.v_dim;

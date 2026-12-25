@@ -1,3 +1,4 @@
+#include "bf16_q8.h"
 #include "card_mem.h"
 #include "vision.h"
 #include "backends.h"
@@ -119,8 +120,8 @@ std::vector<float> read_floats(std::ifstream& f, gg::File* g, const char* name, 
     const int64_t n = ggml_nelements(t);
     std::vector<float> out(n);
     if (t->type == GGML_TYPE_F32) std::memcpy(out.data(), raw.data(), sizeof(float) * n);
-    else if (t->type == GGML_TYPE_F16) for (int64_t k = 0; k < n; ++k) out[k] = ggml_fp16_to_fp32(((const ggml_fp16_t*)raw.data())[k]);
-    else if (t->type == GGML_TYPE_BF16) for (int64_t k = 0; k < n; ++k) out[k] = ggml_bf16_to_fp32(((const ggml_bf16_t*)raw.data())[k]);
+    else if (t->type == GGML_TYPE_F16) for (int64_t k = 0; k < n; ++k) out[k] = float_of_half(((const uint16_t*)raw.data())[k]);
+    else if (t->type == GGML_TYPE_BF16) for (int64_t k = 0; k < n; ++k) out[k] = float_of_bf16(((const uint16_t*)raw.data())[k]);
     else throw std::runtime_error(std::string("vision file: unexpected type for ") + name);
     return out;
 }

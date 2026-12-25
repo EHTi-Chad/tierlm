@@ -8,6 +8,7 @@
 #endif
 #include <windows.h>
 #endif
+#include "bf16_q8.h"
 #include "model.h"
 #include "gguf_split.h"
 #include "ggml.h"
@@ -230,7 +231,7 @@ std::vector<float> Model::mtp_eval(const int32_t* ids, const float* h, int n_tok
     kv_ensure(kv_span(pos0 + n_tok));                              // (0.9.13: the draft block's cache grows too, see kv_grow_)
     if (g.mask) {
         const int n_kv = kv_span(pos0 + n_tok);                    // padded columns are future: -inf
-        const ggml_fp16_t zero = ggml_fp32_to_fp16(0.0f), ninf = ggml_fp32_to_fp16(-INFINITY);
+        const ggml_fp16_t zero = half_of(0.0f), ninf = half_of(-INFINITY);
         std::vector<ggml_fp16_t> mask((size_t)n_kv * n_tok);
         for (int t = 0; t < n_tok; ++t) {                         // (row t: columns up to pos0 + t seen, the rest not)
             ggml_fp16_t* row = mask.data() + (size_t)t * n_kv;

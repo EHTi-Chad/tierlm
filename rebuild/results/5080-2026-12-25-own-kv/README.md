@@ -9,8 +9,10 @@ RTX 5080 (16 GB), Ryzen 7 9800X3D, 31 GB RAM, models on a SATA SSD. Claude's mea
 - BF16 to Q8_0 (drafter, and the model's own BF16 matrices) by our code, `src/bf16_q8.h`. `TIERLM_OWN_Q8=0`: ggml's; `=2`: ours, each matrix compared.
 - The card's free memory is asked by our code (Windows, NVIDIA) in the loader, replies, pictures, embeddings, server page and device list. `TIERLM_OWN_ROOM=0`: ggml's.
 - Copies between our own card memory are queued together and waited for once (`card_copy_many`).
+- Later that morning: 32-bit floats to and from F16 and BF16 in the model and picture code by our code too (`src/bf16_q8.h`; no switch, as the results are exactly the same).
 
 ## Is it the same?
+- F16 conversions, every value there is (`rebuild/referee/half-check.cpp`): 4,294,967,296 floats and 65,536 halves, none different. Qwen3.8-9B's text as before, pictures right.
 - Entries against ggml's (`TIERLM_OWN_TABLE=2`): none different, over 3,328 in Qwen4's two loads, over 768 with Qwen3.8-9B. BF16 to Q8_0 (`=2`): over 80 matrices, none different.
 - The same text: Qwen3.8-9B (entries, memory query), Qwen4 with our entries against ggml's (both with `TIERLM_OWN_DRAFT_Q8=0`). With the drafter's change Qwen4's texts differ: more experts are on the card, and
   one on the processor rounds differently.

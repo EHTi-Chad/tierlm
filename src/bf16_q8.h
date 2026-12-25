@@ -1,3 +1,4 @@
+// Number formats by our own code: 16-bit floats (half: F16, and BF16) to and from 32-bit, and BF16 to Q8_0.
 // A BF16 matrix's rows as Q8_0 blocks (32 numbers: their scale as a half float, then 32 bytes), as the loader reads them: the same bytes as ggml's
 // ggml_quantize_chunk, four numbers at a time on any x86-64. TIERLM_OWN_Q8=0: ggml's; =2: ours, every matrix compared with ggml's (says how many differ).
 #pragma once
@@ -23,6 +24,17 @@ inline uint16_t half_of(float f) {                                       // to n
     if (rest > 0x1000 || (rest == 0x1000 && (h & 1))) ++h;
     return (uint16_t)(sign | h);
 }
+
+inline void halves_of(const float* x, uint16_t* o, int64_t n) { for (int64_t i = 0; i < n; ++i) o[i] = half_of(x[i]); }
+inline float float_of_half(uint16_t h) {
+    const uint32_t sign = (uint32_t)(h & 0x8000) << 16, e = (h >> 10) & 31, m = h & 0x3ff;
+    if (e == 0) return (sign ? -1.0f : 1.0f) * (float)m * (1.0f / 16777216.0f);          // (steps of 2^-24)
+    const uint32_t b = sign | (e == 31 ? 0x7f800000 | (m ? 0x400000 : 0) : (e + 112) << 23) | m << 13;
+    float f;
+    std::memcpy(&f, &b, 4);
+    return f;
+}
+inline float float_of_bf16(uint16_t h) { const uint32_t b = (uint32_t)h << 16; float f; std::memcpy(&f, &b, 4); return f; }
 
 inline void bf16_rows_to_q8(const uint16_t* src, int64_t n, uint8_t* dst) {   // n: a multiple of 32
     for (int64_t i = 0; i < n; i += 32, src += 32, dst += 34) {

@@ -8,6 +8,7 @@
 #endif
 #include <windows.h>
 #endif
+#include "bf16_q8.h"
 #include "model.h"
 #include "gguf_split.h"
 #include "ggml.h"
@@ -140,7 +141,7 @@ void Model::qsa_mask(const QsaLayer& Q, const ggml_tensor* mask, const ggml_tens
     const Hparams& hp = hp_;
     const int n_kv = (int)mask->ne[0], n_tok = (int)mask->ne[1], D = hp.qsa_dim, NH = hp.qsa_heads, R = Q.ratio;
     const int top = hp.qsa_budget / R;
-    const ggml_fp16_t ninf = ggml_fp32_to_fp16(-INFINITY);
+    const ggml_fp16_t ninf = half_of(-INFINITY);
     const QsaBatch& B = qsa_batch_;
     std::vector<float> key(D), qh((size_t)NH * D), score;
     std::vector<int> order;
