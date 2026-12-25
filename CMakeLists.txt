@@ -68,7 +68,7 @@ if(MSVC)
   link_libraries(delayimp)
 endif()
 
-add_library(tierlm_core STATIC src/model_map.cpp src/planner.cpp src/tokenizer.cpp src/model/load.cpp src/model/state.cpp src/model/attn.cpp src/model/ffn.cpp src/model/build.cpp src/model/dsv4.cpp src/model/ink.cpp src/model/mtp.cpp src/model/stream.cpp src/model/kv.cpp src/model/step.cpp src/model/live.cpp src/core/placement.cpp src/platform/mapped_file_posix.cpp src/platform/mapped_file_win.cpp src/gguf_split.cpp src/gguf_read.cpp src/speculate.cpp src/sampler.cpp src/backends.cpp src/encoder.cpp src/vision.cpp src/image.cpp src/linktest.cpp src/gpumem.cpp src/dflash.cpp src/model_dflash.cpp src/model_lend.cpp src/card_mem.cpp src/model_engine.cpp src/ssd_keep.cpp src/ram_pool.cpp)
+add_library(tierlm_core STATIC src/model_map.cpp src/planner.cpp src/tokenizer.cpp src/model/load.cpp src/model/state.cpp src/model/attn.cpp src/model/ffn.cpp src/model/build.cpp src/model/dsv4.cpp src/model/ink.cpp src/model/mtp.cpp src/model/stream.cpp src/model/kv.cpp src/model/step.cpp src/model/live.cpp src/core/placement.cpp src/platform/mapped_file_posix.cpp src/platform/mapped_file_win.cpp src/gguf_split.cpp src/gguf_read.cpp src/speculate.cpp src/sampler.cpp src/backends.cpp src/encoder.cpp src/vision.cpp src/image.cpp src/linktest.cpp src/gpumem.cpp src/dflash.cpp src/model_dflash.cpp src/model_lend.cpp src/card_mem.cpp src/tensor_tab.cpp src/model_engine.cpp src/ssd_keep.cpp src/ram_pool.cpp)
 target_include_directories(tierlm_core PUBLIC src)
 if(NOT TIERLM_NEW_ENGINE)   # (tierlm's own GGUF reader, src/gguf_read.cpp's; tlm_engine has it too)
   target_sources(tierlm_core PRIVATE engine/core/gguf.cpp engine/core/gguf_types.cpp src/platform/file_map_posix.cpp src/platform/file_map_win.cpp)

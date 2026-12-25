@@ -4,7 +4,6 @@
 #include "ggml.h"
 #include "ggml-backend.h"
 #include "gguf_read.h"
-#include "gguf_descs.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -148,8 +147,6 @@ Vision::~Vision() {
     if (xbuf_) ggml_backend_buffer_free(xbuf_);
     if (main_ && main_ != cpu_) ggml_backend_free(main_);
     if (cpu_) { forget_cpu_backend(cpu_); ggml_backend_free(cpu_); }
-    if (wctx_) ggml_free(wctx_);
-    if (xctx_) ggml_free(xctx_);
     if (gguf_) gg::close(gguf_);
 }
 
@@ -158,7 +155,7 @@ std::unique_ptr<Vision> Vision::load(const std::string& path, const std::string&
     std::string why;
     v->gguf_ = gg::open(path, &why);
     if (!v->gguf_) throw std::runtime_error("failed to read GGUF: " + why);
-    if (!(v->wctx_ = gg::tensor_descs(v->gguf_))) throw std::runtime_error("no memory for the tensor list of " + path);
+    v->wt_.add_all(v->gguf_);
     gg::File* g = v->gguf_;
     Keys k{g};
     if (k.str("general.architecture") != "clip") throw std::runtime_error("not a vision (mmproj) file");
@@ -194,7 +191,7 @@ std::unique_ptr<Vision> Vision::load(const std::string& path, const std::string&
     }
 
     auto T = [&](const std::string& name, bool need) -> ggml_tensor* {
-        ggml_tensor* t = ggml_get_tensor(v->wctx_, name.c_str());
+        ggml_tensor* t = v->wt_.find(name.c_str());
         if (!t && need) throw std::runtime_error("vision file is missing " + name);
         return t;
     };
@@ -219,7 +216,7 @@ std::unique_ptr<Vision> Vision::load(const std::string& path, const std::string&
         B.down = T(b + "ffn_down.weight", true); B.down_b = T(b + "ffn_down.bias", false);
         v->blocks_.push_back(B);
     }
-    for (ggml_tensor* t = ggml_get_first_tensor(v->wctx_); t; t = ggml_get_next_tensor(v->wctx_, t)) v->weight_bytes_ += ggml_nbytes(t);
+    for (ggml_tensor* t : v->wt_) v->weight_bytes_ += ggml_nbytes(t);
 
     // ---- the device: a GPU with room to spare, else the CPU ----
     load_backends();
@@ -295,23 +292,21 @@ std::unique_ptr<Vision> Vision::load(const std::string& path, const std::string&
         }
         const int pin = 3 * v->patch_ * v->patch_;
         if ((int64_t)pw.size() != (int64_t)pin * v->n_embd_) throw std::runtime_error("vision file: unexpected patch weights");
-        ggml_init_params xp{ ggml_tensor_overhead() * 4, nullptr, true };
-        v->xctx_ = ggml_init(xp);
-        v->patch_w_ = ggml_new_tensor_2d(v->xctx_, GGML_TYPE_F32, pin, v->n_embd_);
-        ggml_set_name(v->patch_w_, "v.patch_embd.sum");
-        v->xbuf_ = card_alloc_ctx(v->xctx_, ggml_backend_get_default_buffer_type(v->main_), one_gpu());
+        v->xt_.room(4);
+        v->patch_w_ = v->xt_.add("v.patch_embd.sum", GGML_TYPE_F32, pin, v->n_embd_);
+        v->xbuf_ = card_alloc_n(ggml_backend_get_default_buffer_type(v->main_), v->xt_.data(), (int)v->xt_.size(), one_gpu());
         if (!v->xbuf_) throw std::runtime_error("not enough memory for the vision model");
         ggml_backend_buffer_set_usage(v->xbuf_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);   // (so a helping GPU may take it)
         ggml_backend_tensor_set(v->patch_w_, pw.data(), 0, sizeof(float) * pw.size());
 
         // everything else straight from the file (the two patch halves too: small, and not used)
-        v->wbuf_ = card_alloc_ctx(v->wctx_, ggml_backend_get_default_buffer_type(v->main_), one_gpu());
+        v->wbuf_ = card_alloc_n(ggml_backend_get_default_buffer_type(v->main_), v->wt_.data(), (int)v->wt_.size(), one_gpu());
         if (!v->wbuf_) throw std::runtime_error("not enough memory for the vision model");
         ggml_backend_buffer_set_usage(v->wbuf_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
         const size_t data0 = gg::data_offset(g);
         std::vector<char> buf;
         for (int64_t i = 0; i < gg::n_tensors(g); ++i) {
-            ggml_tensor* t = ggml_get_tensor(v->wctx_, gg::tensor_name(g, i));
+            ggml_tensor* t = v->wt_.find(gg::tensor_name(g, i));
             if (!t) continue;
             buf.resize(ggml_nbytes(t));
             f.seekg((std::streamoff)(data0 + gg::tensor_offset(g, i)));

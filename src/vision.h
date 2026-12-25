@@ -12,6 +12,7 @@
 //   4. transformer blocks (LayerNorm, attention over the whole image with 2D rotary positions, GELU MLP);
 //   5. merge: LayerNorm, then each 2x2 block of patches becomes one vector and an MLP maps it to the chat model's
 //      width.
+#include "tensor_tab.h"
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -90,8 +91,8 @@ private:
     ggml_tensor *patch_w_ = nullptr, *patch_b_ = nullptr, *pos_ = nullptr, *post_ln_ = nullptr, *post_ln_b_ = nullptr;
     ggml_tensor *mm0_ = nullptr, *mm0_b_ = nullptr, *mm2_ = nullptr, *mm2_b_ = nullptr;
     std::vector<Block> blocks_;
-    ggml_context* wctx_ = nullptr;               // the file's tensors
-    ggml_context* xctx_ = nullptr;               // tensors tierlm makes (the patch weights as one 2D matrix)
+    TensorTab wt_;                               // the file's tensors
+    TensorTab xt_;                               // tensors tierlm makes (the patch weights as one 2D matrix)
     gg::File* gguf_ = nullptr;
     ggml_backend* cpu_ = nullptr;
     ggml_backend* main_ = nullptr;

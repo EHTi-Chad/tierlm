@@ -1,5 +1,5 @@
     // src/model/drafting.inc (inside class Model, S1): the DFlash drafter; step output, check widths, drafting modes (owner 6; read_out/plans 1)
-    // A DFlash drafter: its weights (in wctx_, "dflash." + the file's names), the selector's tables (read from the
+    // A DFlash drafter: its weights (in wt_, "dflash." + the file's names), the selector's tables (read from the
     // file where it lies), the context ring, and two graphs of its own: the block (always block tokens) and the
     // context's update (up to block tokens at a time, padded), each on a scheduler of its own.
     struct Dflash {

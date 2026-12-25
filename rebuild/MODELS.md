@@ -56,7 +56,7 @@ aren't in the scope.
 
 Placing weights in VRAM and RAM, the context memory's buffers, finding
 the cards, the CPU's share of a model whose whole layers sit in RAM. Reading the file is ours since Dec 24.
-Our own memory code (`engine/core/backend_gpu.cu`) gives the card's memory on one NVIDIA card since Dec 24, and pinned RAM there too; several cards and AMD are still ggml's. Our tensor table exists, not connected to the app. `rebuild/contracts/GGML_DEPENDENCIES.md` lists every call.
+Our own memory code (`engine/core/backend_gpu.cu`) gives the card's memory on one NVIDIA card since Dec 24, and pinned RAM there too; several cards and AMD are still ggml's. The list of a model's tensors is ours too since Dec 24, before midnight (`src/tensor_tab.h`, `5080-2026-12-24-own-table`; its entries keep ggml's shape for the unmoved models); the engine's own table (`engine/core/tensor_table.h`) isn't connected. `rebuild/contracts/GGML_DEPENDENCIES.md` lists every call.
 
 ## Notes
 

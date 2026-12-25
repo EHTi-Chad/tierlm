@@ -58,7 +58,7 @@ private:
     Pooling pooling_ = Pooling::Mean;
     ggml_tensor *tok_embd_ = nullptr, *type_embd_ = nullptr, *pos_embd_ = nullptr, *embd_norm_ = nullptr, *embd_norm_b_ = nullptr;
     std::vector<Layer> layers_;
-    ggml_context* wctx_ = nullptr;
+    TensorTab wt_;
     gg::File* gguf_ = nullptr;
     ggml_backend* cpu_ = nullptr;
     ggml_backend* main_ = nullptr;

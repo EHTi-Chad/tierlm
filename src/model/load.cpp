@@ -7,7 +7,7 @@
 #include "backends.h"
 #include "card_mem.h"
 #include "gguf_read.h"
-#include "gguf_descs.h"
+#include "tensor_tab.h"
 #include <algorithm>
 #include <atomic>
 #include <set>
@@ -153,11 +153,8 @@ Model::~Model() {
     for (auto* b : wbufs_) if (b) ggml_backend_buffer_free(b);
     engine_free();                                               // (engine: before the memory it reads goes)
     if (lend_buf_) ggml_backend_buffer_free(lend_buf_);        // (0.9.13: the lent region, see lend_)
-    if (lend_ctx_) ggml_free(lend_ctx_);
     release_kept_ram(kept_ram_);
     if (pack_views_) ggml_free(pack_views_);
-    if (join_ctx_) ggml_free(join_ctx_);
-    if (wctx_) ggml_free(wctx_);
     reuse_.moe_jobs.reset(); check_.g.moe_jobs.reset();
     for (void* p : mb_mem_) { if (mb_free_) mb_free_(p); else ::operator delete(p, std::align_val_t(256)); }
     if (mb_cpu_) { forget_cpu_backend(mb_cpu_); ggml_backend_free(mb_cpu_); }
@@ -947,28 +944,25 @@ void Model::LoadState::sec_headers() {
         throw std::runtime_error("this model has " + std::to_string(split.count) + " parts, but " + split.missing + " is missing");
     {
         std::vector<gg::File*> gs;
-        std::vector<ggml_context*> cs;
-        auto cleanup = [&] { for (auto* x : gs) if (x && x != g) gg::close(x); for (auto* c : cs) if (c) ggml_free(c); };
+        auto cleanup = [&] { for (auto* x : gs) if (x && x != g) gg::close(x); };
         size_t n_total = 0;
         for (const auto& p : split.paths) {
-            ggml_context* c = nullptr;
             std::string why;
             gg::File* gi = gg::open(p, &why);
             if (!gi) { cleanup(); if (g) { gg::close(g); g = nullptr; } throw std::runtime_error("failed to load GGUF: " + why); }
-            c = gg::tensor_descs(gi);
             if (!g) g = gi;
-            gs.push_back(gi); cs.push_back(c);
+            gs.push_back(gi);
             n_total += (size_t)gg::n_tensors(gi);
         }
-        ggml_init_params wp{ (2 * n_total + 512) * ggml_tensor_overhead(), nullptr, /*no_alloc=*/true };   // + an MTP file or DFlash drafter, hot-expert parts
-        m->wctx_ = ggml_init(wp);
+        m->wt_.room(2 * n_total + 512);                          // + an MTP file or DFlash drafter, hot-expert parts
         for (size_t pi = 0; pi < gs.size(); ++pi) {
             const size_t data_off = gg::data_offset(gs[pi]);
             for (int64_t k = 0; k < gg::n_tensors(gs[pi]); ++k) {
                 const char* name = gg::tensor_name(gs[pi], k);
-                if (ggml_get_tensor(m->wctx_, name)) { cleanup(); gg::close(g); throw std::runtime_error(std::string("tensor ") + name + " appears in two parts"); }
-                ggml_tensor* t = ggml_dup_tensor(m->wctx_, ggml_get_tensor(cs[pi], name));
-                ggml_set_name(t, name);
+                if (m->wt_.find(name)) { cleanup(); gg::close(g); throw std::runtime_error(std::string("tensor ") + name + " appears in two parts"); }
+                ggml_tensor* t = nullptr;
+                try { t = m->wt_.add_file(gs[pi], k); }
+                catch (...) { cleanup(); gg::close(g); g = nullptr; throw; }
                 sources.push_back({(int)pi, data_off + gg::tensor_offset(gs[pi], k), t});
             }
         }
@@ -1362,7 +1356,7 @@ void Model::LoadState::sec_hparams() {
     // type and row length; their bytes one after the other, as in the file. The parts aren't loaded: from then on they
     // are views of the pack (bound below), so nothing is stored twice.
     if (hp.ink && std::getenv("TIERLM_INK_PLAIN") == nullptr && std::getenv("TIERLM_INK_NOPACK") == nullptr) {
-        auto get = [&](const std::string& n) { return ggml_get_tensor(m->wctx_, n.c_str()); };
+        auto get = [&](const std::string& n) { return m->wt_.find(n); };
         // parts: each [ne0, rows] (or [ne0]); slices > 1: a 3-d pack of that many equal slices
         auto pack = [&](const std::string& name, const std::vector<ggml_tensor*>& parts, int64_t slices) {
             int64_t rows = 0;
@@ -1371,9 +1365,8 @@ void Model::LoadState::sec_hparams() {
                 rows += t->ne[1];
             }
             if (rows % slices) return;
-            ggml_tensor* t = slices > 1 ? ggml_new_tensor_3d(m->wctx_, parts[0]->type, parts[0]->ne[0], rows / slices, slices)
-                                        : ggml_new_tensor_2d(m->wctx_, parts[0]->type, parts[0]->ne[0], rows);
-            ggml_set_name(t, name.c_str());
+            ggml_tensor* t = slices > 1 ? m->wt_.add(name, parts[0]->type, parts[0]->ne[0], rows / slices, slices)
+                                        : m->wt_.add(name, parts[0]->type, parts[0]->ne[0], rows);
             for (ggml_tensor* p : parts) skip_load.insert(p);
             ink_packs.push_back({t, parts});
         };
@@ -1411,9 +1404,9 @@ void Model::LoadState::sec_hparams() {
         for (int il = 0; il < hp.n_layer; ++il) {
             const std::string b = "blk." + std::to_string(il) + ".";
             MlaDerive d; d.layer = il;
-            d.kv = ggml_get_tensor(m->wctx_, (b + "attn_kv_b.weight").c_str());
-            d.k  = ggml_get_tensor(m->wctx_, (b + "attn_k_b.weight").c_str());
-            d.v  = ggml_get_tensor(m->wctx_, (b + "attn_v_b.weight").c_str());
+            d.kv = m->wt_.find(b + "attn_kv_b.weight");
+            d.k  = m->wt_.find(b + "attn_k_b.weight");
+            d.v  = m->wt_.find(b + "attn_v_b.weight");
             if (d.k && d.v) {
                 const int64_t kn = ggml_nelements(d.k), vn = ggml_nelements(d.v);
                 if (kn % ((int64_t)H * R) || vn % ((int64_t)H * R)) throw std::runtime_error("unexpected attn_k_b/attn_v_b sizes in " + b);
@@ -1432,8 +1425,8 @@ void Model::LoadState::sec_hparams() {
             } else throw std::runtime_error("missing attn_kv_b (or attn_k_b and attn_v_b) in " + b);
             // rearranged copies, kept in f32 when the file is f32 (the tests) and f16 otherwise
             const ggml_type src_t = (d.kv ? d.kv : d.k)->type, ty = src_t == GGML_TYPE_F32 ? GGML_TYPE_F32 : GGML_TYPE_F16;
-            if (d.kv || d.k_t) { d.kb = ggml_new_tensor_3d(m->wctx_, ty, hp.nope, R, H); ggml_set_name(d.kb, (b + "attn_k_b.tierlm").c_str()); }
-            if (d.kv || d.v_t) { d.vb = ggml_new_tensor_3d(m->wctx_, ty, R, hp.v_dim, H); ggml_set_name(d.vb, (b + "attn_v_b.tierlm").c_str()); }
+            if (d.kv || d.k_t) d.kb = m->wt_.add(b + "attn_k_b.tierlm", ty, hp.nope, R, H);
+            if (d.kv || d.v_t) d.vb = m->wt_.add(b + "attn_v_b.tierlm", ty, R, hp.v_dim, H);
             if (d.kv) skip_load.insert(d.kv);
             if (d.k_t) skip_load.insert(d.k);
             if (d.v_t) skip_load.insert(d.v);
@@ -1568,7 +1561,7 @@ void Model::LoadState::sec_hparams() {
             if (kvh[i] > 0) { hp.block[i] = Hparams::kAttn; if (kvh[i] != hp.n_head_kv) throw std::runtime_error("attention blocks with different head counts are not supported yet"); }
             else if (ff[i] == 0) { hp.block[i] = Hparams::kMamba; hp.recurrent[i] = true; }
             else {
-                const ggml_tensor* r = ggml_get_tensor(m->wctx_, ("blk." + std::to_string(i) + ".ffn_gate_inp.weight").c_str());
+                const ggml_tensor* r = m->wt_.find("blk." + std::to_string(i) + ".ffn_gate_inp.weight");
                 if (!r) throw std::runtime_error("Nemotron blocks without experts are not supported yet");
                 hp.n_expert_l[i] = (int)r->ne[1];
                 if (hp.n_expert_used_l[i] <= 0 || hp.n_expert_used_l[i] > hp.n_expert_l[i]) throw std::runtime_error("unexpected experts-per-token count");
@@ -1626,7 +1619,7 @@ void Model::LoadState::sec_hparams() {
             if (kvh[i]) hp.hd_l[i] = hp.head_dim + hp.nc_id;     // (a cache row: the key, then the indexer's key)
             hp.nc_ffn[i] = ff[i] > 0 ? '-' : fe[i] > 0 ? 'E' : 0;
             if (hp.recurrent[i] && hp.gdp_updates == 1) {         // updates a token: from the first GDP block's keys
-                const ggml_tensor* k = ggml_get_tensor(m->wctx_, ("blk." + std::to_string(i) + ".attn_k.weight").c_str());
+                const ggml_tensor* k = m->wt_.find("blk." + std::to_string(i) + ".attn_k.weight");
                 const int64_t per = (int64_t)hp.ssm_k_heads * hp.ssm_state;
                 if (!k || k->ne[1] % per) throw std::runtime_error("NemoChonk: unexpected GDP key projection");
                 hp.gdp_updates = (int)(k->ne[1] / per);
@@ -1687,13 +1680,13 @@ void Model::LoadState::sec_hparams() {
             }
             // the layers after the loop, and the MTP block: from their first visit's number to their own
             std::vector<std::pair<ggml_tensor*, std::string>> moved;
-            for (ggml_tensor* t = ggml_get_first_tensor(m->wctx_); t; t = ggml_get_next_tensor(m->wctx_, t)) {
+            for (ggml_tensor* t : m->wt_) {
                 int v = -1, off = 0;
                 if (std::sscanf(t->name, "blk.%d.%n", &v, &off) != 1 || off <= 0) continue;
                 if (v >= hp.loop_hi && v < hp.loop_hi + v_extra) bad("a later pass of the loop has tensors of its own");
                 if (v >= hp.loop_hi + v_extra) moved.push_back({t, "blk." + std::to_string(v - v_extra) + "." + std::string(t->name + off)});
             }
-            for (auto& [t, name] : moved) ggml_set_name(t, name.c_str());
+            for (auto& [t, name] : moved) m->wt_.rename(t, name);
         }
         hp.ssm_conv    = u32(arch + ".ssm.conv_kernel", true);
         hp.ssm_state   = u32(arch + ".ssm.state_size", true);
@@ -1756,7 +1749,7 @@ void Model::LoadState::sec_drafters() {
                 const DflashConfig& cf = dfl->cf;
                 auto refuse = [&](bool bad, const std::string& what) { if (bad) throw std::runtime_error(what); };
                 refuse(cf.hidden != hp.n_embd, "its width (" + std::to_string(cf.hidden) + ") isn't this model's (" + std::to_string(hp.n_embd) + ")");
-                const ggml_tensor* te = ggml_get_tensor(m->wctx_, "token_embd.weight");
+                const ggml_tensor* te = m->wt_.find("token_embd.weight");
                 const int64_t n_vocab = te ? te->ne[1] : 0;
                 refuse(n_vocab == 0, "this model has no token table");
                 refuse(cf.vocab != 0 && cf.vocab != n_vocab, "its vocabulary (" + std::to_string(cf.vocab) + " words) isn't this model's (" + std::to_string(n_vocab) + ")");
@@ -1775,8 +1768,7 @@ void Model::LoadState::sec_drafters() {
                     int64_t ne[4] = {1, 1, 1, 1};
                     refuse(t.shape.empty() || t.shape.size() > 4, "tensor " + t.name + " has " + std::to_string(t.shape.size()) + " dimensions");
                     for (size_t k = 0; k < t.shape.size(); ++k) ne[k] = t.shape[t.shape.size() - 1 - k];
-                    ggml_tensor* x = ggml_new_tensor(m->wctx_, ty, (int)t.shape.size(), ne);
-                    ggml_set_name(x, ("dflash." + t.name).c_str());
+                    ggml_tensor* x = m->wt_.add("dflash." + t.name, ty, (int)t.shape.size(), ne);
                     sources.push_back({(int)paths.size(), (size_t)t.offset, x});
                     ++n_found;
                 }
@@ -1787,7 +1779,7 @@ void Model::LoadState::sec_drafters() {
                 std::fprintf(stderr, "speculative decoding: DFlash 2 drafter from %s (instead of the MTP draft block)\n", dir.c_str());
             } catch (const std::exception& e) {
                 std::fprintf(stderr, "speculative decoding: the DFlash drafter in %s isn't used: %s\n", dir.c_str(), e.what());
-                for (ggml_tensor* t = ggml_get_first_tensor(m->wctx_); t; t = ggml_get_next_tensor(m->wctx_, t))
+                for (ggml_tensor* t : m->wt_)
                     if (std::strncmp(ggml_get_name(t), "dflash.", 7) == 0) skip_load.insert(t);
                 sources.erase(std::remove_if(sources.begin(), sources.end(), [&](const Source& src) { return skip_load.count(src.t) && std::strncmp(ggml_get_name(src.t), "dflash.", 7) == 0; }), sources.end());
                 m->dfl_.reset();
@@ -1796,23 +1788,24 @@ void Model::LoadState::sec_drafters() {
     }
     opt_mtp = opt.mtp && !use_dflash;
     static const bool mtp_file_on = !(std::getenv("TIERLM_MTP_FILE") && !std::strcmp(std::getenv("TIERLM_MTP_FILE"), "0"));
-    const bool built_in = ggml_get_tensor(m->wctx_, ("blk." + std::to_string(hp.n_layer) + ".nextn.eh_proj.weight").c_str()) != nullptr;
+    const bool built_in = m->wt_.find("blk." + std::to_string(hp.n_layer) + ".nextn.eh_proj.weight") != nullptr;
     if (opt_mtp && (!built_in || mtp_file_on)) {
         std::string comp = mtp_companion(path);
         if (!mtp_file_on && !comp.empty() && std::filesystem::u8path(comp).parent_path() != std::filesystem::u8path(path).parent_path()) comp.clear();
         if (!comp.empty()) {
-            ggml_context* c = nullptr;
             gg::File* gc = gg::open(comp);
-            if (gc && !(c = gg::tensor_descs(gc))) { gg::close(gc); gc = nullptr; }
+            if (gc) {                                     // (one entry that can't be right: no draft block from it, the model still loads)
+                try { TensorTab all; all.add_all(gc); }
+                catch (const std::exception& e) { std::fprintf(stderr, "speculative decoding: %s isn't used: %s\n", comp.c_str(), e.what()); gg::close(gc); gc = nullptr; }
+            }
             bool replace_ok = true;                       // (a built-in block: the file's tensors must fit its places)
             if (gc && built_in) {
                 const std::string prefix = "blk." + std::to_string(hp.n_layer) + ".";
                 for (int64_t k = 0; k < gg::n_tensors(gc) && replace_ok; ++k) {
                     const char* name = gg::tensor_name(gc, k);
                     if (std::string(name).rfind(prefix, 0) != 0) continue;
-                    const ggml_tensor* have = ggml_get_tensor(m->wctx_, name);
-                    const ggml_tensor* got = ggml_get_tensor(c, name);
-                    replace_ok = have && got && ggml_are_same_shape(have, got);
+                    const ggml_tensor* have = m->wt_.find(name);
+                    replace_ok = have && std::equal(have->ne, have->ne + 4, gg::tensor_ne(gc, k));
                 }
                 if (!replace_ok)
                     std::fprintf(stderr, "speculative decoding: %s doesn't match this model's own draft block (its shapes), so the built-in one is used\n", comp.c_str());
@@ -1823,23 +1816,21 @@ void Model::LoadState::sec_drafters() {
                 for (int64_t k = 0; k < gg::n_tensors(gc); ++k) {
                     const char* name = gg::tensor_name(gc, k);
                     if (std::string(name).rfind(prefix, 0) != 0) continue;
-                    if (ggml_tensor* have = ggml_get_tensor(m->wctx_, name)) {     // (the built-in one: read from the file instead)
-                        if (have->type == ggml_get_tensor(c, name)->type) {
+                    if (ggml_tensor* have = m->wt_.find(name)) {     // (the built-in one: read from the file instead)
+                        if ((int)have->type == gg::tensor_type(gc, k)) {
                             for (Source& src : sources) if (src.t == have) { src.part = (int)paths.size(); src.offset = data_off + gg::tensor_offset(gc, k); }
                             continue;
                         }
-                        ggml_format_name(have, "%s.builtin", name);             // (another type: set aside, not loaded)
+                        m->wt_.rename(have, std::string(name) + ".builtin");             // (another type: set aside, not loaded)
                         skip_load.insert(have);
                     }
-                    ggml_tensor* t = ggml_dup_tensor(m->wctx_, ggml_get_tensor(c, name));
-                    ggml_set_name(t, name);
+                    ggml_tensor* t = m->wt_.add_file(gc, k);
                     sources.push_back({(int)paths.size(), data_off + gg::tensor_offset(gc, k), t});
                 }
                 const int64_t id = gg::find_key(gc, (arch + ".nextn_predict_layers").c_str());
                 if (id >= 0) hp.n_nextn = gg::clamp_int(gg::int_val(gc, id));
                 paths.push_back(comp);
                 gg::close(gc);
-                if (c) ggml_free(c);
                 std::fprintf(stderr, "speculative decoding: draft block from %s%s\n", comp.c_str(), built_in ? " (instead of the model's own)" : "");
             }
         }
@@ -1854,7 +1845,7 @@ void Model::LoadState::sec_drafters() {
         if (hp.n_swa < 0) bad("sliding window");
         // The settings against the weights' own shapes, where every architecture agrees on them: a mismatch would
         // otherwise stop the program at an assertion inside ggml while the graph is built.
-        auto tensor = [&](const std::string& n) { return ggml_get_tensor(m->wctx_, n.c_str()); };
+        auto tensor = [&](const std::string& n) { return m->wt_.find(n); };
         if (const ggml_tensor* te = tensor("token_embd.weight"); te && te->ne[0] != hp.n_embd) bad("width (against token_embd)");
         for (int i = 0; i < hp.n_layer; ++i) {
             const std::string b = "blk." + std::to_string(i) + ".";
@@ -1879,7 +1870,7 @@ void Model::LoadState::sec_drafters() {
 void Model::LoadState::sec_placement() {
     // Layers to load: the model's, plus the MTP draft block (stored as layer n_layer) when speculating.
     want_mtp = opt_mtp && hp.n_nextn > 0 &&
-                          ggml_get_tensor(m->wctx_, ("blk." + std::to_string(hp.n_layer) + ".nextn.eh_proj.weight").c_str());
+                          m->wt_.find("blk." + std::to_string(hp.n_layer) + ".nextn.eh_proj.weight");
     nl_all = hp.n_layer + (want_mtp ? 1 : 0);
     if (opt.experts_used > 0 && hp.n_expert > 0) hp.n_expert_used = std::min(opt.experts_used, hp.n_expert);
 
@@ -2080,7 +2071,7 @@ void Model::LoadState::sec_placement() {
     {
         std::map<const ggml_tensor*, const Source*> src_of;
         for (const Source& s : sources) src_of[s.t] = &s;
-        for (ggml_tensor* t = ggml_get_first_tensor(m->wctx_); t; t = ggml_get_next_tensor(m->wctx_, t)) {
+        for (ggml_tensor* t : m->wt_) {
             place::Tensor pt;
             pt.name = ggml_get_name(t);
             if (gpu_buft) pt.gpu_bytes = GGML_PAD(ggml_backend_buft_get_alloc_size(gpu_buft, t), ggml_backend_buft_get_alignment(gpu_buft));
@@ -2097,7 +2088,7 @@ void Model::LoadState::sec_placement() {
             ts.push_back(t);
         }
     }
-    hp.expert_bias = ggml_get_tensor(m->wctx_, "blk.0.ffn_down_exps.bias") != nullptr;
+    hp.expert_bias = m->wt_.find("blk.0.ffn_down_exps.bias") != nullptr;
     live = place::live_experts(in);
     // (0.9.13) VRAM lent to experts (see Model::lend_): live layers on one CUDA card with virtual memory management
     {
@@ -2187,14 +2178,13 @@ void Model::LoadState::sec_placement() {
         ggml_tensor* src = x.of >= 0 ? ts[x.of] : nullptr;
         ggml_tensor* t = nullptr;
         switch (x.kind) {
-            case place::kBiasCopy: t = ggml_dup_tensor(m->wctx_, src); break;
-            case place::kHot: case place::kCold: t = ggml_new_tensor_3d(m->wctx_, src->type, src->ne[0], src->ne[1], x.experts); break;
-            case place::kMapHot: case place::kMapCold: case place::kMapHotG: t = ggml_new_tensor_2d(m->wctx_, GGML_TYPE_I32, 1, E); break;
-            case place::kMask: case place::kHotMaskG: t = ggml_new_tensor_2d(m->wctx_, GGML_TYPE_F32, 1, E); break;
-            case place::kHotBiasG: t = ggml_new_tensor_2d(m->wctx_, GGML_TYPE_F32, E, 1); break;
+            case place::kBiasCopy: t = m->wt_.add(x.name, src->type, 4, src->ne); break;
+            case place::kHot: case place::kCold: t = m->wt_.add(x.name, src->type, src->ne[0], src->ne[1], x.experts); break;
+            case place::kMapHot: case place::kMapCold: case place::kMapHotG: t = m->wt_.add(x.name, GGML_TYPE_I32, 1, E); break;
+            case place::kMask: case place::kHotMaskG: t = m->wt_.add(x.name, GGML_TYPE_F32, 1, E); break;
+            case place::kHotBiasG: t = m->wt_.add(x.name, GGML_TYPE_F32, E, 1); break;
             default: throw std::runtime_error("placement: unknown item");
         }
-        ggml_set_name(t, x.name.c_str());
         ts[i] = t;
         // (the plan counted the RAM these take as the CPU buffer type does: check it)
         if (x.kind != place::kHot && x.kind != place::kBiasCopy && ggml_backend_buft_get_alloc_size(cpu_buft, t) != x.cpu_bytes)
@@ -2369,8 +2359,7 @@ void Model::LoadState::sec_alloc() {
             if (!m->lend_buf_) throw std::runtime_error("not enough memory for the weights in CUDA (the lent region's address range)");
             ggml_backend_buffer_set_usage(m->lend_buf_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
             char* base = (char*)ggml_backend_buffer_get_base(m->lend_buf_);
-            ggml_init_params lp{ (lend_th.size() + 8) * ggml_tensor_overhead(), nullptr, /*no_alloc=*/true };
-            m->lend_ctx_ = ggml_init(lp);
+            m->lend_t_.room(lend_th.size() + 8);
             size_t cursor = 0, mapped = 0;
             for (const LendTh& lt : lend_th) {
                 ggml_tensor* th = lt.hot;
@@ -2382,8 +2371,7 @@ void Model::LoadState::sec_alloc() {
                 mapped += perm_end - cursor;
                 th->buffer = m->lend_buf_;
                 th->data = base + cursor;
-                ggml_tensor* v = ggml_new_tensor_3d(m->lend_ctx_, th->type, th->ne[0], th->ne[1], th->ne[2] + (E - H));
-                ggml_set_name(v, (std::string(ggml_get_name(th)) + ".lend").c_str());
+                ggml_tensor* v = m->lend_t_.add((std::string(ggml_get_name(th)) + ".lend").substr(0, GGML_MAX_NAME - 1), th->type, th->ne[0], th->ne[1], th->ne[2] + (E - H));
                 v->buffer = m->lend_buf_;
                 v->data = th->data;
                 LendPart lp2;
@@ -2556,16 +2544,16 @@ void Model::LoadState::sec_alloc() {
         // per layer: every one of its weights is in VRAM (for layers without the named part: Nemotron-H's layers each
         // hold one of Mamba, attention or experts, so most have no attention norm and no experts)
         std::vector<char> layer_all(hp.n_layer, 1);
-        for (ggml_tensor* t = ggml_get_first_tensor(m->wctx_); t; t = ggml_get_next_tensor(m->wctx_, t)) {
+        for (ggml_tensor* t : m->wt_) {
             int l = -1;
             if (skip_load.count(t)) continue;                                // (not loaded: packed or rearranged)
             if (std::sscanf(ggml_get_name(t), "blk.%d.", &l) == 1 && l >= 0 && l < hp.n_layer && !vram.count(t)) layer_all[l] = 0;
         }
         for (int i = 0; i < hp.n_layer; ++i) {
             const std::string b = "blk." + std::to_string(i) + ".";
-            auto has = [&](const char* n) { return ggml_get_tensor(m->wctx_, (b + n).c_str()) != nullptr; };
+            auto has = [&](const char* n) { return m->wt_.find(b + n) != nullptr; };
             auto in_vram = [&](const char* n) {
-                ggml_tensor* t = ggml_get_tensor(m->wctx_, (b + n).c_str());
+                ggml_tensor* t = m->wt_.find(b + n);
                 return t && vram.count(t) > 0;
             };
             m->place_.attn_gpu += (has("attn_norm.weight") || has("hc_attn_norm.weight"))
@@ -2853,7 +2841,7 @@ void Model::LoadState::sec_bind() {
     g_owner.reset(); g = nullptr;                                 // (the settings are all read)
 
     auto T = [&](const std::string& name, bool required = true) -> ggml_tensor* {
-        ggml_tensor* t = ggml_get_tensor(m->wctx_, name.c_str());
+        ggml_tensor* t = m->wt_.find(name);
         if (!t && required) throw std::runtime_error("missing tensor " + name);
         return t;
     };
@@ -3217,9 +3205,9 @@ void Model::LoadState::sec_bind() {
             } else L.wq = T(b + "attn_q.weight");
             L.wkv_a     = T(b + "attn_kv_a_mqa.weight");
             L.kv_a_norm = T(b + "attn_kv_a_norm.weight");
-            L.wk_b = ggml_get_tensor(m->wctx_, (b + "attn_k_b.tierlm").c_str());
+            L.wk_b = m->wt_.find(b + "attn_k_b.tierlm");
             if (!L.wk_b) L.wk_b = T(b + "attn_k_b.weight");
-            L.wv_b = ggml_get_tensor(m->wctx_, (b + "attn_v_b.tierlm").c_str());
+            L.wv_b = m->wt_.find(b + "attn_v_b.tierlm");
             if (!L.wv_b) L.wv_b = T(b + "attn_v_b.weight");
             L.wo = T(b + "attn_output.weight");
         } else {
@@ -3334,7 +3322,7 @@ void Model::LoadState::sec_bind() {
             if (ggml_backend_view_init(v) != GGML_STATUS_SUCCESS) throw std::runtime_error("can't view a packed weight");
             return v;
         };
-        if ((L.ink_qx = ggml_get_tensor(m->wctx_, (b + "attn_qx.tierlm").c_str()))) {
+        if ((L.ink_qx = m->wt_.find(b + "attn_qx.tierlm"))) {
             size_t at = 0;
             for (ggml_tensor** w : {&L.wq, &L.ink_rel, &L.ink_gate, &L.wk, &L.wv}) {
                 if ((w == &L.wk || w == &L.wv) && !L.swa) break;
@@ -3342,14 +3330,14 @@ void Model::LoadState::sec_bind() {
                 at += (size_t)(*w)->ne[1] * L.ink_qx->nb[1];
             }
         }
-        if ((L.ink_qkvn = ggml_get_tensor(m->wctx_, (b + "attn_qkv_norm.tierlm").c_str()))) {
+        if ((L.ink_qkvn = m->wt_.find(b + "attn_qkv_norm.tierlm"))) {
             L.ink_qn = view(L.ink_qkvn, hp.n_embd, 0, 0);
             L.ink_kn = view(L.ink_qkvn, hp.n_embd, 0, L.ink_qkvn->nb[1]);
             L.ink_vn = view(L.ink_qkvn, hp.n_embd, 0, 2 * L.ink_qkvn->nb[1]);
         }
-        if ((L.ink_down4 = ggml_get_tensor(m->wctx_, (b + "loop_down.tierlm").c_str())))
+        if ((L.ink_down4 = m->wt_.find(b + "loop_down.tierlm")))
             for (int k = 0; k < 4; ++k) L.ink_down[k] = view(L.ink_down4, L.ink_down4->ne[0], L.ink_down4->ne[1], (size_t)k * L.ink_down4->nb[2]);
-        if ((L.ink_gf4 = ggml_get_tensor(m->wctx_, (b + "loop_gain_forget.tierlm").c_str()))) {
+        if ((L.ink_gf4 = m->wt_.find(b + "loop_gain_forget.tierlm"))) {
             const int64_t H = L.ink_gf4->ne[1] / 2;
             for (int k = 0; k < 4; ++k) {
                 L.ink_gain[k] = view(L.ink_gf4, L.ink_gf4->ne[0], H, (size_t)k * L.ink_gf4->nb[2]);
@@ -3470,15 +3458,10 @@ void Model::LoadState::sec_bind() {
             if (!g || !u || !g->buffer || g->buffer != u->buffer || ggml_backend_buffer_is_host(g->buffer) || g->type != u->type ||
                 g->ne[0] != u->ne[0] || g->ne[1] != u->ne[1] || g->ne[2] != 1 || u->ne[2] != 1 ||
                 !ggml_is_contiguous(g) || !ggml_is_contiguous(u) || (char*)u->data != (char*)g->data + ggml_nbytes(g)) continue;
-            if (!m->join_ctx_) {
-                ggml_init_params ip{ ggml_tensor_overhead() * (size_t)(m->layers_.size() + 4), nullptr, true };
-                m->join_ctx_ = ggml_init(ip);
-                if (!m->join_ctx_) break;
-            }
-            ggml_tensor* j = ggml_new_tensor_2d(m->join_ctx_, g->type, g->ne[0], 2 * g->ne[1]);
+            if (!joined) m->join_t_.room(m->layers_.size() + 4);
+            ggml_tensor* j = m->join_t_.add((std::string(ggml_get_name(g)) + "+up").substr(0, GGML_MAX_NAME - 1), g->type, g->ne[0], 2 * g->ne[1]);
             j->buffer = g->buffer;
             j->data = g->data;
-            ggml_format_name(j, "%s+up", ggml_get_name(g));
             L.gate_up_sj = j;
             ++joined;
         }
@@ -3651,7 +3634,7 @@ void Model::LoadState::sec_reserve() {
         Dflash& D = *m->dfl_;
         const DflashConfig& cf = D.cf;
         auto T = [&](const std::string& n) {
-            ggml_tensor* t = ggml_get_tensor(m->wctx_, ("dflash." + n).c_str());
+            ggml_tensor* t = m->wt_.find("dflash." + n);
             if (!t) throw std::runtime_error("the DFlash drafter in " + D.dir + " has no tensor " + n);
             return t;
         };
@@ -3767,7 +3750,7 @@ void Model::LoadState::sec_homes() {
         }
     auto bytes_of = [](const ggml_tensor* t) { return t->buffer ? ggml_backend_buffer_get_alloc_size(t->buffer, const_cast<ggml_tensor*>(t)) : ggml_nbytes(t); };
     std::string out;
-    for (ggml_tensor* t = ggml_get_first_tensor(m->wctx_); t; t = ggml_get_next_tensor(m->wctx_, t)) {
+    for (ggml_tensor* t : m->wt_) {
         if (parts.count(t)) continue;
         tlm::TensorDesc d;
         d.name = ggml_get_name(t);

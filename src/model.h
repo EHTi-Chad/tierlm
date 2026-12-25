@@ -3,6 +3,7 @@
 #include "moe_worker.h"
 #include "mapped_file.h"
 #include "ssd_keep.h"
+#include "tensor_tab.h"
 #include "ram_pool.h"
 #include "dflash.h"
 #include "ngram.h"

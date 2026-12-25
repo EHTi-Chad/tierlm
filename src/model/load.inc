@@ -4,10 +4,10 @@
     std::vector<ggml_backend*> gpus_;            // every GPU in use, main_ first
     ggml_backend* cpu_ = nullptr;                // fallback for ops the device can't run
     ggml_backend_sched* sched_ = nullptr;
-    ggml_context* wctx_ = nullptr;               // weight tensor descriptors
+    TensorTab wt_;                               // the weights' list (tensor_tab.h)
     ggml_context* pack_views_ = nullptr;
-    ggml_context* lend_ctx_ = nullptr;           // (0.9.13) the views over lend_buf_ (LendPart::view)
-    ggml_context* join_ctx_ = nullptr;           // headers over neighbouring tensors joined at load (Layer::gate_up_sj)         // views of tensors packed at load (Inkling 2), as the file's tensors
+    TensorTab lend_t_;                           // (0.9.13) the views over lend_buf_ (LendPart::view)
+    TensorTab join_t_;                           // headers over neighbouring tensors joined at load (Layer::gate_up_sj)         // views of tensors packed at load (Inkling 2), as the file's tensors
     ggml_context* kvctx_ = nullptr;              // KV cache tensor descriptors
     std::vector<ggml_backend_buffer*> wbufs_;    // weight memory: one buffer in VRAM, one in system RAM
     std::vector<SsdPrefetch> ssd_pf_;            // per layer (sized at load, so Layer::ssd pointers stay valid)

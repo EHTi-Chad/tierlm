@@ -4,7 +4,6 @@
 #include "ggml.h"
 #include "ggml-backend.h"
 #include "gguf_read.h"
-#include "gguf_descs.h"
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -20,7 +19,6 @@ Encoder::~Encoder() {
     if (wbuf_) ggml_backend_buffer_free(wbuf_);
     if (main_ && main_ != cpu_) ggml_backend_free(main_);
     if (cpu_) { forget_cpu_backend(cpu_); ggml_backend_free(cpu_); }
-    if (wctx_) ggml_free(wctx_);
     if (gguf_) gg::close(gguf_);
 }
 
@@ -29,7 +27,7 @@ std::unique_ptr<Encoder> Encoder::load(const std::string& path, const std::strin
     std::string why;
     e->gguf_ = gg::open(path, &why);
     if (!e->gguf_) throw std::runtime_error("failed to read GGUF: " + why);
-    if (!(e->wctx_ = gg::tensor_descs(e->gguf_))) throw std::runtime_error("no memory for the tensor list of " + path);
+    e->wt_.add_all(e->gguf_);
     gg::File* g = e->gguf_;
     auto sval = [&](const std::string& k) -> std::string {
         int64_t id = gg::find_key(g, k.c_str());
@@ -69,7 +67,7 @@ std::unique_ptr<Encoder> Encoder::load(const std::string& path, const std::strin
         throw std::runtime_error("embedding model with incomplete settings");
 
     auto T = [&](const std::string& name, bool need) -> ggml_tensor* {
-        ggml_tensor* t = ggml_get_tensor(e->wctx_, name.c_str());
+        ggml_tensor* t = e->wt_.find(name.c_str());
         if (!t && need) throw std::runtime_error("embedding model is missing " + name);
         return t;
     };
@@ -97,7 +95,7 @@ std::unique_ptr<Encoder> Encoder::load(const std::string& path, const std::strin
         L.out_norm = T(b + "layer_output_norm.weight", true); L.out_norm_b = T(b + "layer_output_norm.bias", false);
         e->layers_.push_back(L);
     }
-    for (ggml_tensor* t = ggml_get_first_tensor(e->wctx_); t; t = ggml_get_next_tensor(e->wctx_, t)) e->weight_bytes_ += ggml_nbytes(t);
+    for (ggml_tensor* t : e->wt_) e->weight_bytes_ += ggml_nbytes(t);
 
     // ---- the device: a GPU when the whole model fits with plenty to spare (a chat model may be using most of
     // the VRAM), else the CPU ----
@@ -141,7 +139,7 @@ std::unique_ptr<Encoder> Encoder::load(const std::string& path, const std::strin
     // ---- the weights, read straight into their buffer ----
     {
         std::lock_guard<std::recursive_mutex> lk(device_mutex());
-        e->wbuf_ = card_alloc_ctx(e->wctx_, ggml_backend_get_default_buffer_type(e->main_));
+        e->wbuf_ = card_alloc_n(ggml_backend_get_default_buffer_type(e->main_), e->wt_.data(), (int)e->wt_.size());
         if (!e->wbuf_) throw std::runtime_error("not enough memory for the embedding model");
         ggml_backend_buffer_set_usage(e->wbuf_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
         std::ifstream f(path, std::ios::binary);
@@ -149,7 +147,7 @@ std::unique_ptr<Encoder> Encoder::load(const std::string& path, const std::strin
         const size_t base = gg::data_offset(g);
         std::vector<char> buf;
         for (int64_t i = 0; i < gg::n_tensors(g); ++i) {
-            ggml_tensor* t = ggml_get_tensor(e->wctx_, gg::tensor_name(g, i));
+            ggml_tensor* t = e->wt_.find(gg::tensor_name(g, i));
             if (!t) continue;
             buf.resize(ggml_nbytes(t));
             f.seekg((std::streamoff)(base + gg::tensor_offset(g, i)));

@@ -49,10 +49,9 @@ static bool new_engine_wanted() {
 }
 // The TensorTable adapter's input: today's placed weights, one TensorDesc each, in the order the loader made them.
 // Homes at the tensor level only (a buffer the CPU can read: RAM; another buffer: the card; none: not placed).
-static void placed_tensors(ggml_context* w, tlm::PlacedTensorTable& out) {
+static void placed_tensors(const TensorTab& w, tlm::PlacedTensorTable& out) {
     out.clear();
-    if (!w) return;
-    for (ggml_tensor* t = ggml_get_first_tensor(w); t; t = ggml_get_next_tensor(w, t)) {
+    for (ggml_tensor* t : w) {
         tlm::TensorDesc d;
         d.name = ggml_get_name(t);
         d.n_dims = ggml_n_dims(t);
@@ -387,7 +386,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
         if (!told) {
             told = true;
             tlm::PlacedTensorTable placed;
-            placed_tensors(wctx_, placed);
+            placed_tensors(wt_, placed);
             std::fprintf(stderr, "engine: a new-engine family is registered for %s (%zu tensors placed), but its core is not "
                                  "built yet: today's path runs\n", hp.arch.c_str(), placed.count());
         }
