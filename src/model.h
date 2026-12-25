@@ -155,6 +155,8 @@ public:
     // only clears the request). False: not taken, the host's taps path as before.
     bool engine_dflash_keep_taps();
     bool engine_dflash_take(int n, int pos0);
+    // the guess for after `anchor` at pos started now, not waited for: dflash_guess with the same arguments then finds it made
+    void engine_dflash_ahead(int32_t anchor, int pos, bool sample, std::mt19937* rng);
     std::vector<float> mtp_eval(const int32_t* ids, const float* h, int n_tok, int pos0, int n_threads,
                                 std::vector<float>* h_out = nullptr, MtpOut out = MtpOut::Logits, MtpPick* pick = nullptr);
     // Keep only the first n tokens. Hybrid models can't rewind their running memory, so for them anything

@@ -89,3 +89,5 @@ was slower.
 - Two starts of the server learn different experts for the card: copy one folder of learned experts for every start before comparing speeds.
 - A faster prompt reader can make replies slower: its memory and its experts push the reply's out. Time an 800-token reply after a long prompt too (`rebuild/referee/long-reply.py`).
 - `tierlm-logits` makes a RAM pool only with `TIERLM_HOT=live`; without it the test runs another path. Look for `RAM pool:` in its log.
+- Before cutting time, split it: `TIERLM_Q4X_GAPS=1` showed 0.5 of 0.65 idle ms was one table read, which reading the code hadn't. Count how often a new path really runs (the early guess ran 0 times at first, and the speed didn't show it).
+- A kernel that waits for the host must give up before 2 seconds (Windows resets the card), and only inside a captured graph: launched one by one, the queue can fill before the host gets to write.

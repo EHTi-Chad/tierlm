@@ -42,6 +42,7 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <memory>
@@ -58,6 +59,7 @@
 #define cudaFuncAttributeMaxDynamicSharedMemorySize hipFuncAttributeMaxDynamicSharedMemorySize
 #define cudaEventElapsedTime hipEventElapsedTime
 #define cudaEventSynchronize hipEventSynchronize
+#define cudaStreamQuery hipStreamQuery
 #endif
 #include <chrono>
 
@@ -84,6 +86,7 @@ static bool r_alloc_mapped(void ** host, void ** dev, size_t n) { if (!r_alloc(h
 static void r_copy(void * d, const void * s, size_t n, CopyKind, rstream_t) { std::memcpy(d, s, n); }
 static void r_zero(void * d, size_t n, rstream_t) { std::memset(d, 0, n); }
 static bool r_sync(rstream_t, std::string &) { return true; }
+static void r_kick(rstream_t) {}
 #else
 typedef cudaStream_t rstream_t;
 enum CopyKind { H2D, D2H, D2D };
@@ -114,6 +117,8 @@ static void r_copy(void * d, const void * s, size_t n, CopyKind k, rstream_t st)
     cudaMemcpyAsync(d, s, n, k == H2D ? cudaMemcpyHostToDevice : k == D2H ? cudaMemcpyDeviceToHost : cudaMemcpyDeviceToDevice, st);
 }
 static void r_zero(void * d, size_t n, rstream_t st) { cudaMemsetAsync(d, 0, n, st); }
+// what is queued starts now (Windows' driver may hold launches back until something waits for them)
+static void r_kick(rstream_t st) { if (cudaStreamQuery(st) != cudaSuccess) (void) cudaGetLastError(); }
 static bool r_sync(rstream_t st, std::string & err) {
     const cudaError_t e = cudaStreamSynchronize(st);
     if (e != cudaSuccess) { err = std::string("the step failed: ") + cudaGetErrorString(e); return false; }
@@ -555,10 +560,28 @@ public:
     float * hcr_part = nullptr, * hcr_ssq = nullptr;
     unsigned * hcr_ctr = nullptr;           // two sets of k_hc_read's counters, taken in turn: a mixer may start while the one before ends
     int hcr_turn = 0;
+    // the n-gram rows read while a check's first layers run (Engine::late_ple; TIERLM_Q4X_LATE_PLE=0: before its launch, as before; not run on AMD yet)
+#if defined(TLM_HOST_EMU) || defined(TLM_HIP)
+    const bool ple_late = false;
+#else
+    const bool ple_late = !(std::getenv("TIERLM_Q4X_LATE_PLE") && std::getenv("TIERLM_Q4X_LATE_PLE")[0] == '0');
+#endif
+    int * h_ple_ready = nullptr;            // host memory [2]: the rows are in; a wait for them passed its bound
+    bool takes_late_ple() const override { return ple_late && h_ple_ready && ple_layer >= 0 && K_ple > 0 && o.graphs && !prof_uncaptured(); }
+    void ple_ready(int v) {                 // (the rows' writes land before it)
+#if !defined(TLM_HOST_EMU)
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        *(volatile int *) h_ple_ready = v;
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+#else
+        (void) v;
+#endif
+    }
     int * h_hcr_gave = nullptr;             // host memory: a wait inside a mixer passed its bound
     // the stream's end, and whether every mixer in it got what it waited for
     bool sync_step(std::string & e2) {
         if (!r_sync(stream, e2)) return false;
+        if (h_ple_ready && ((volatile int *) h_ple_ready)[1]) { e2 = "a check waited too long for its n-gram rows (TIERLM_Q4X_LATE_PLE=0 reads them first, as before)"; return false; }
         if (h_hcr_gave && *(volatile int *) h_hcr_gave) { e2 = "a mixer's wait for its first half ran out (TIERLM_Q4X_HC_READ=0 runs the mixers as before)"; return false; }
         return true;
     }
@@ -850,6 +873,9 @@ public:
         const int * pos = cur->pos;
         if (L.ple_key.data) {                           // the n-gram embedding
             pmark(P_PLE);
+#if !defined(TLM_HOST_EMU) && !defined(TLM_HIP)
+            if (check_mode && takes_late_ple()) go("k_ple_late", k_ple_late, dim3((unsigned) W), dim3(256), 0, (const float *) h_ple, ple_in, K_ple, (const int *) h_ple_ready, h_ple_ready + 1);
+#endif
             go("k_quant", k_quant, dim3(8), dim3(128), 0, (const float *) ple_in, K_ple, K_ple, pleq, K_ple / 32, (const Step *) cur);
             if (!products({{L.ple_key, wseg(L.ple_key, WE_STORE, pkey, HC * E)}, {L.ple_value, wseg(L.ple_value, WE_STORE, pval, E)}},
                           pleq, K_ple / 32, K_ple, W, "PLE")) return false;
@@ -1251,6 +1277,7 @@ public:
     }
     int check(int n, int pos0, const int32_t * tokens, const float * e, const float * pl, const CheckRules & r, CheckReport & rep,
               float * out_idx, float * out_hid, float * out_taps) override {
+        gap_host(3);
         if (family) { err = "check() is the standalone call"; return 1; }
         if (n < 1 || n > WMAX || pos0 < 0 || pos0 + n > m.ctx) { err = "check window out of range"; return 1; }
         if (pending_undo) { err = "a check wasn't accepted before the next step"; return 1; }
@@ -1264,7 +1291,9 @@ public:
         fill_rope(*h_step, pos0);
         if (m.tok_embd.data) std::memcpy(h_tok, tokens, (size_t) n * 4);
         else std::memcpy(h_embd, e, (size_t) n * E * 4);
-        if (K_ple > 0) std::memcpy(h_ple, pl, (size_t) n * K_ple * 4);
+        const bool late = K_ple > 0 && !pl && late_ple && takes_late_ple();
+        if (K_ple > 0 && !late) { if (!pl) { err = "n-gram rows needed"; return 1; } std::memcpy(h_ple, pl, (size_t) n * K_ple * 4); }
+        if (h_ple_ready) ple_ready(late ? 0 : 1);
         CheckIn & in = *hc_in;
         SmpJob & j = in.job;
         if (!smp_job(j, logits, n, r, r.ratio ? kSmpRatio : kSmpMatch, c_in, hc_in)) { err = "the accept step can't take these settings on the card"; return 1; }
@@ -1318,7 +1347,16 @@ public:
                 mem_note("a graph captured, tokens wide:", W);
                 cudaGraphDestroy(g);
             }
+            gap_mark(2); gap_host(4);
             if (cudaGraphLaunch(gx, stream) != cudaSuccess) { (void) cudaGetLastError(); err = "graph launch failed"; return 1; }
+            gap_host(5); gap_mark(3);
+            if (late) {
+                r_kick(stream);
+                bool ok = false;
+                try { ok = late_ple(h_ple); } catch (...) {}
+                ple_ready(1);                               // (either way: the card isn't left waiting)
+                if (!ok) { std::string e3; (void) r_sync(stream, e3); err = "the n-gram rows couldn't be read"; return 1; }
+            }
         } else {
             prof_begin(false);
             const bool ok = record_check(W, big_q);
@@ -1329,6 +1367,8 @@ public:
         std::string e2;
         if (!sync_step(e2)) { err = e2; return 1; }
         if (!rg.finish()) { err = "the RAM experts' worker didn't answer this check"; return 1; }
+        gap_host(6);
+        if (o.graphs) gap_take(W);
         const double pt2 = prof_every ? now_ms() : 0.0;
         const SmpKeepReport & hr = hc_out->rep;
         rep.n_keep = hr.n_keep; rep.n_out = hr.n_out; rep.stop = hr.stop != 0;
@@ -1659,6 +1699,53 @@ public:
         cudaEventRecord(dprof_ev[i], stream);
     }
 #endif
+    // TIERLM_Q4X_GAPS=1: every 64 checks, how long the card worked on guesses and checks and how long it had neither (events around the
+    // graphs, none inside, so they run as without it)
+    const bool gaps_on = std::getenv("TIERLM_Q4X_GAPS") && std::getenv("TIERLM_Q4X_GAPS")[0] == '1';
+#if defined(TLM_HOST_EMU)
+    long gap_ahead = 0;
+    void gap_mark(int) {}
+    void gap_host(int) {}
+    void gap_take(int) {}
+#else
+    cudaEvent_t gap_ev[2][4] = {};                         // [this round, the last][guess starts, ends, check starts, ends]
+    int gap_r = 0, gap_w = 0; bool gap_g = false, gap_last = false;
+    double gap_ms[4] = {}; long gap_n = 0;                  // last check -> guess, guess, guess -> check, check
+    // the host's side of the same round: when it began the guess's launch, had it launched, had its results, entered check(), began the
+    // check's launch, had it launched, had its results
+    double gap_h[7] = {}, gap_hs[7] = {}, gap_h_last = 0; long gap_ahead = 0;
+    void gap_host(int i) { if (gaps_on) gap_h[i] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+    void gap_mark(int i) {
+        if (!gaps_on) return;
+        cudaEvent_t & e = gap_ev[gap_r][i];
+        if (!e && cudaEventCreate(&e) != cudaSuccess) { (void) cudaGetLastError(); e = nullptr; return; }
+        cudaEventRecord(e, stream);
+        if (i == 1) gap_g = true;
+    }
+    void gap_take(int W) {                                  // (after a check's wait)
+        if (!gaps_on) return;
+        auto d = [&](cudaEvent_t a, cudaEvent_t b) { float f = 0; if (!a || !b || cudaEventElapsedTime(&f, a, b) != cudaSuccess) { (void) cudaGetLastError(); return 0.0; } return (double) f; };
+        if (gap_g && gap_last) {
+            if (gap_n > 0) {
+                const double f[7] = {gap_h[0] - gap_h_last, gap_h[1] - gap_h[0], gap_h[2] - gap_h[1], gap_h[3] - gap_h[2], gap_h[4] - gap_h[3], gap_h[5] - gap_h[4], gap_h[6] - gap_h[5]};
+                for (int i = 0; i < 7; ++i) gap_hs[i] += f[i];
+                gap_ms[0] += d(gap_ev[1 - gap_r][3], gap_ev[gap_r][0]); gap_ms[1] += d(gap_ev[gap_r][0], gap_ev[gap_r][1]);
+                gap_ms[2] += d(gap_ev[gap_r][1], gap_ev[gap_r][2]); gap_ms[3] += d(gap_ev[gap_r][2], gap_ev[gap_r][3]); gap_w += W;
+            }
+            if (++gap_n == 65) {
+                std::fprintf(stderr, "[q4x gaps] 64 checks, %.1f tokens wide: check to guess %.3f ms, guess %.3f, guess to check %.3f, check %.3f; together %.3f\n", gap_w / 64.0,
+                             gap_ms[0] / 64, gap_ms[1] / 64, gap_ms[2] / 64, gap_ms[3] / 64, (gap_ms[0] + gap_ms[1] + gap_ms[2] + gap_ms[3]) / 64);
+                std::fprintf(stderr, "[q4x gaps]   host: check done to guess launch %.3f, launching %.3f, waiting %.3f, to check() %.3f, inside it to its launch %.3f, launching %.3f, waiting %.3f; %ld guesses found made\n",
+                             gap_hs[0] / 64, gap_hs[1] / 64, gap_hs[2] / 64, gap_hs[3] / 64, gap_hs[4] / 64, gap_hs[5] / 64, gap_hs[6] / 64, gap_ahead);
+                for (double & x : gap_ms) x = 0;
+                for (double & x : gap_hs) x = 0;
+                gap_ahead = 0;
+                gap_n = 0; gap_w = 0;
+            }
+        }
+        gap_last = true; gap_g = false; gap_r = 1 - gap_r; gap_h_last = gap_h[6];
+    }
+#endif
     void dprof_add(int rows, double wall) {
         for (int i = 1; i < 6 && (dprof_mode == 1 || dprof_mode == 3); ++i) {
 #if defined(TLM_HOST_EMU)
@@ -1885,6 +1972,7 @@ public:
     int dfl_context(const float * taps, int n, int pos0) override {
         if (!m.dfl.on || family) { err = "no DFlash drafter in this engine"; return 1; }
         if (n <= 0) return 0;
+        if (dfl_drop_ahead()) return 1;
         if (pend_dev && pend_n > 0 && dfl_flush(pend_n)) return 1;     // (rows from the card first: they come before these)
         const int skip = n > m.dfl.window ? n - m.dfl.window : 0;      // (only the last window rows can be seen)
         taps += (size_t) skip * TW; pos0 += skip; n -= skip;
@@ -1901,6 +1989,7 @@ public:
         if (!m.dfl.on || family) { err = "no DFlash drafter in this engine"; return 1; }
         if (o.tap_layers.empty() || !taps) { err = "this engine keeps no taps"; return 1; }
         if (n <= 0) return 0;
+        if (dfl_drop_ahead()) return 1;
         if (n > WMAX) { err = "more taps than a step has"; return 1; }
         int off = 0;
         if (n > dfl_cap) { off = n - dfl_cap; n = dfl_cap; pos0 += off; }   // (window < 16: earlier rows' ring rows are rewritten by later ones)
@@ -1924,11 +2013,65 @@ public:
 #endif
             if (!run_rec(slot, "dflash-context-now", k, [&] { cur = &d_din->sc; copy(d_din, h_dinc, sizeof(DflIn), H2D); return dfl_ctx_part(k); })) return 1;
             dfl_pop(k);
+            r_kick(stream);
         }
         return 0;
     }
+    // a guess started ahead: what it was made for; its results are good until the next guess or change of the context
+    struct Ahead { bool on = false; int32_t anchor = -1; int pos = -1; bool sample = false; float u[WMAX] = {}; } ahead;
+    int dfl_drop_ahead() {                                  // (its inputs and results are about to be written again: it ends first)
+        if (!ahead.on) return 0;
+        ahead.on = false;
+        std::string e2;
+        if (!r_sync(stream, e2)) { err = e2; return 1; }
+        return 0;
+    }
+    int dfl_guess_ahead(int32_t anchor, int pos, const float * uniforms, const float * rows) override {
+        const Drafter & d = m.dfl;
+        if (!d.on || family || dprof_mode || pend_n > 0 || (!d.embd.data && (!rows || !dfl_mask_rows)) || anchor < 0 || anchor >= m.n_vocab || pos < 0 || !o.graphs) return 1;
+        if (dfl_drop_ahead()) return 1;
+        if (!d.embd.data) std::memcpy(h_demb, rows, (size_t) E * 4);
+        dfl_stage(0);
+        dfl_fill(anchor, pos, uniforms);
+        if (!dfl_launch(0)) return 1;
+        r_kick(stream);
+        ahead.on = true; ahead.anchor = anchor; ahead.pos = pos; ahead.sample = uniforms != nullptr;
+        for (int c = 0; c < WMAX; ++c) ahead.u[c] = h_din->u[c];
+        return 0;
+    }
+    void dfl_fill(int32_t anchor, int pos, const float * uniforms) {
+        const Drafter & d = m.dfl;
+        const int B = d.block, S1 = B - 1;
+        Step & sb = h_din->sb;
+        sb.n = B; sb.pos0 = pos; sb.undo = 0; sb.n_keep = B;
+        for (int c = 0; c < WMAX; ++c) sb.pos[c] = pos + c;
+        Step & ss = h_din->ss;
+        ss = sb; ss.n = S1; ss.n_keep = S1;
+        for (int c = 0; c < WMAX; ++c) h_din->ids[c] = c == 0 ? anchor : d.mask_id;
+        h_din->sample = uniforms ? 1 : 0;
+        for (int c = 0; c < WMAX; ++c) h_din->u[c] = uniforms && c < S1 ? uniforms[c] : 0.0f;
+    }
+    bool dfl_launch(int w) {                                // (w: context rows folded in first)
+#if !defined(TLM_HOST_EMU)
+        void * slot = dprof ? nullptr : &dgraphs[pend_dev ? 1 : 0][w];   // (timing the parts: straight on the stream, no graph)
+#else
+        void * slot = nullptr;
+#endif
+        gap_mark(0); gap_host(0);
+        const bool ok = run_rec(slot, pend_dev && w > 0 ? "dflash-dev" : "dflash", w, [&] {
+                cur = &d_din->sb;
+                dprof_mark(0);
+                copy(d_din, h_din, sizeof(DflIn), H2D);
+                if (w > 0 && !dfl_ctx_part(w)) return false;
+                if (w == 0) { dprof_mark(1); dprof_mark(2); }
+                return dfl_block_part();
+            });
+        gap_host(1); gap_mark(1);
+        return ok;
+    }
     int dfl_forget(int from) override {
         if (!m.dfl.on || family) { err = "no DFlash drafter in this engine"; return 1; }
+        if (dfl_drop_ahead()) return 1;
         if (pend_n > 0 && from < pend_pos + pend_n) {
             const int keep = from > pend_pos ? from - pend_pos : 0;
             if (!pend_dev) pend.resize((size_t) keep * TW);
@@ -1946,7 +2089,10 @@ public:
         const Drafter & d = m.dfl;
         const int B = d.block, S1 = B - 1, K = d.sel_k;
         if (anchor < 0 || anchor >= m.n_vocab || pos < 0) { err = "a guess out of range"; return 1; }
-        if (!d.embd.data) {                          // (rows from the host: the anchor's each guess, the mask's once)
+        bool same = ahead.on && ahead.anchor == anchor && ahead.pos == pos && ahead.sample == (uniforms != nullptr) && pend_n == 0;
+        for (int c = 0; same && uniforms && c < S1; ++c) same = ahead.u[c] == uniforms[c];
+        if (ahead.on && !same && dfl_drop_ahead()) return 1;   // (before its anchor's row is written over)
+        if (!d.embd.data && !same) {                 // (rows from the host: the anchor's each guess, the mask's once)
             if (!rows) { err = "the guess's embedding rows are needed"; return 1; }
             std::memcpy(h_demb, rows, (size_t) E * 4);
             if (!dfl_mask_rows) {
@@ -1954,22 +2100,17 @@ public:
                 dfl_mask_rows = true;
             }
         }
+        if (ahead.on) {
+            if (while_guessing) while_guessing();
+            if (dfl_drop_ahead()) return 1;                 // (the wait for it)
+            gap_host(2); ++gap_ahead;
+            dfl_read(toks, sure, cand, q);
+            return 0;
+        }
         while (pend_n > dfl_cap) if (dfl_flush(dfl_cap)) return 1;
         const int w = pend_n;
         dfl_stage(w);
-        Step & sb = h_din->sb;
-        sb.n = B; sb.pos0 = pos; sb.undo = 0; sb.n_keep = B;
-        for (int c = 0; c < WMAX; ++c) sb.pos[c] = pos + c;
-        Step & ss = h_din->ss;
-        ss = sb; ss.n = S1; ss.n_keep = S1;
-        for (int c = 0; c < WMAX; ++c) h_din->ids[c] = c == 0 ? anchor : d.mask_id;
-        h_din->sample = uniforms ? 1 : 0;
-        for (int c = 0; c < WMAX; ++c) h_din->u[c] = uniforms && c < S1 ? uniforms[c] : 0.0f;
-#if !defined(TLM_HOST_EMU)
-        void * slot = dprof ? nullptr : &dgraphs[pend_dev ? 1 : 0][w];   // (timing the parts: straight on the stream, no graph)
-#else
-        void * slot = nullptr;
-#endif
+        dfl_fill(anchor, pos, uniforms);
         const auto wall0 = std::chrono::steady_clock::now();
         dprof_live = dprof;
 #if !defined(TLM_HOST_EMU)
@@ -1989,14 +2130,8 @@ public:
             dprof_live = false;
         } else
 #endif
-        if (!run_rec(slot, pend_dev && w > 0 ? "dflash-dev" : "dflash", w, [&] {
-                cur = &d_din->sb;
-                dprof_mark(0);
-                copy(d_din, h_din, sizeof(DflIn), H2D);
-                if (w > 0 && !dfl_ctx_part(w)) return false;
-                if (w == 0) { dprof_mark(1); dprof_mark(2); }
-                return dfl_block_part();
-            })) { dprof_live = false; return 1; }
+        if (!dfl_launch(w)) { dprof_live = false; return 1; }
+        if (while_guessing) { r_kick(stream); while_guessing(); }
         dprof_live = false;
 #if !defined(TLM_HOST_EMU)
         if (dprof_mode == 2) { dprof_live = true; dprof_mark(5); dprof_live = false; }
@@ -2012,13 +2147,18 @@ public:
 #endif
         if (dprof_mode) dprof_add(w, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - wall0).count());
         if (w > 0) dfl_pop(w);
+        gap_host(2);
+        dfl_read(toks, sure, cand, q);
+        return 0;
+    }
+    void dfl_read(int32_t * toks, float * sure, int32_t * cand, float * q) const {
+        const int S1 = m.dfl.block - 1, K = m.dfl.sel_k;
         for (int e = 0; e < S1; ++e) {
             if (toks) std::memcpy(&toks[e], h_dout + e, 4);
             if (sure) sure[e] = h_dout[WMAX + e];
         }
         if (cand) std::memcpy(cand, h_dout + 2 * WMAX, (size_t) S1 * K * 4);
         if (q) std::memcpy(q, h_dout + 2 * WMAX + WMAX * DFL_KMAX, (size_t) S1 * K * 4);
-        return 0;
     }
     // (tests) the candidates' logits and the selector's projections of the last guess: [block - 1][sel_k], [block - 1][rank]
     int dfl_last(float * unary, float * proj) override {
@@ -2760,7 +2900,7 @@ public:
             copy(d_step, h_step, sizeof(Step), H2D);
             if (m.tok_embd.data) copy(tok, h_tok, (size_t) W * 4, H2D);
             else copy(embd, h_embd, (size_t) W * E * 4, H2D);
-            if (K_ple > 0) copy(ple_in, h_ple, (size_t) W * K_ple * 4, H2D);
+            if (K_ple > 0 && !(check_mode && takes_late_ple())) copy(ple_in, h_ple, (size_t) W * K_ple * 4, H2D);
         } else {
             go("k_args", k_args, dim3(1), dim3(1), 0, cur, o.dev_n_tok, o.dev_pos0, o.dev_undo, (const int32_t *) nullptr, (const int32_t *) nullptr);
             if (K_ple > 0) copy(ple_in, o.dev_ple_rows, (size_t) W * K_ple * 4, D2D);
@@ -2891,6 +3031,8 @@ public:
         xp_on = false;
 #endif
 #endif
+        if (!family && ple_late && ple_layer >= 0 && !r_alloc_host((void **) &h_ple_ready, 2 * sizeof(int))) return fail("couldn't pin host memory for the engine");
+        if (h_ple_ready) h_ple_ready[0] = 1, h_ple_ready[1] = 0;
         if (hc_read && !r_alloc_host((void **) &h_hcr_gave, sizeof(int))) return fail("couldn't pin host memory for the engine");
         // the arena: sizes first, then pointers
         const size_t need = layout(nullptr);
@@ -3375,6 +3517,8 @@ public:
 
     ~Impl() override {
 #if !defined(TLM_HOST_EMU)
+        (void) dfl_drop_ahead();
+        for (auto & gg : gap_ev) for (auto & e : gg) if (e) cudaEventDestroy(e);
         for (auto & gg : graphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & g : mgraphs) if (g) cudaGraphExecDestroy(g);
         for (auto & g : kgraphs) if (g) cudaGraphExecDestroy(g);
@@ -3412,6 +3556,7 @@ public:
         }
         for (void * p : {(void *) r_selv, (void *) r_where, (void *) r_ydummy, pf_mem}) if (p) r_free(p);
         if (h_hcr_gave) r_free_host(h_hcr_gave);
+        if (h_ple_ready) r_free_host(h_ple_ready);
         for (void * p : {(void *) h_pfst, (void *) h_pos, (void *) h_pf, (void *) h_xsc}) if (p) r_free_host(p);
         for (void * p : {(void *) h_din, (void *) h_dinc, (void *) h_dtaps, (void *) h_dout, (void *) h_demb, (void *) h_cstep, (void *) hm_ce, (void *) hm_ch, (void *) h_cmt}) if (p) r_free_host(p);
         for (void * p : {(void *) h_step, (void *) h_embd, (void *) h_tok, (void *) h_ple, (void *) h_logits, (void *) h_idx, (void *) h_hid, (void *) h_taps,

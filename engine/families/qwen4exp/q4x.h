@@ -11,6 +11,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <random>
 #include <string>
 #include <utility>
@@ -329,6 +330,13 @@ public:
                         float * taps) = 0;
     virtual const int32_t * prefill_picks() const { return nullptr; }   // the last piece's expert picks [layer][n][topk] (NemoChonk; Qwen4 with experts in RAM), or null
     virtual int prefill_max() const = 0;
+    // Work of the caller's that fits while the card is busy (both may be unset). while_guessing: called once dfl_guess's graph is on its way,
+    // before the wait for it. late_ple: check() with pl null launches first and then has this fill the n-gram rows ([n][ple_heads ple_dim],
+    // pinned host memory); the card reaches the layer that reads them later, and waits there if they aren't in yet. false: they can't
+    // be read. takes_late_ple(): whether this engine's checks can.
+    std::function<void()> while_guessing;
+    std::function<bool(float *)> late_ple;
+    virtual bool takes_late_ple() const { return false; }
     const int32_t * prefill_ids = nullptr;      // prefill() with embd null: the tokens, whose rows it reads on the card (Model::tok_embd)
     virtual std::string prefill_refuse(int n, int pos0, int n_logits) const = 0;   // why prefill() wouldn't take it ("" : it would)
     // ---- experts in RAM (Layer::slot_of) ----
@@ -356,6 +364,9 @@ public:
     // floats), needed when Drafter::embd is unset.
     virtual int dfl_guess(int32_t anchor, int pos, const float * uniforms, int32_t * toks, float * sure, int32_t * cand, float * q,
                           const float * rows = nullptr) = 0;
+    // The same guess started now, without waiting for it: the card makes it while the host still hands out the last check's words. A
+    // dfl_guess with the same anchor, place and uniforms then only waits and reads it; any other call drops it. 1: not started (no error).
+    virtual int dfl_guess_ahead(int32_t, int, const float *, const float * = nullptr) { return 1; }   // (the last: rows, as dfl_guess)
     // (tests) the block from these embedding rows [block][E] instead of token ids (pending context rows written first):
     // its final hidden state [block][E], and every layer's ring keys [layers][window][kv head_dim] (as floats)
     virtual int dfl_debug(const float * emb, int pos, float * hidden, float * ring_k) = 0;

@@ -84,6 +84,14 @@
     int (*tlm_dfl_guess_)(void*, int32_t, int, const float*, int32_t*, float*, int32_t*, float*) = nullptr;
     int (*tlm_dfl_last_)(void*, float*, float*) = nullptr;
     int (*tlm_dfl_take_)(void*, int, int) = nullptr;
+    int (*tlm_dfl_ahead_)(void*, int32_t, int, const float*) = nullptr;
+    struct DflAhead { bool on = false, sample = false; int32_t anchor = -1; int pos = -1; std::mt19937* rng = nullptr; std::mt19937 before, after; std::vector<float> u; };
+    DflAhead dfl_ah_;                            // the guess started ahead (engine_dflash_ahead)
+    bool dflash_offer(int32_t anchor);
+    std::vector<int32_t> ngram_first_ids_;       // the n-gram rows read while the card guessed (engine_ngram_first)
+    std::vector<float> ngram_first_;
+    void engine_ngram_read(const int32_t* ids, int n, float* out) const;
+    void engine_ngram_first(int32_t anchor, int pos);
     bool tlm_taps_keep_ = false;                 // the next step's taps stay on the card for the drafter (not copied out)
     int tlm_taps_n_ = 0, tlm_taps_pos_ = -1;     // the last step's taps on the card: rows, first position
     long tlm_dfl_card_ = 0;                      // (TIERLM_Q4X_DFLASH_CHECK) context updates taken from the card's taps

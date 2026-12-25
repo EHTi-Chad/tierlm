@@ -13,6 +13,7 @@
 // the port of that engine (engine/families/qwen4exp) instead, through the same four entry points; any other
 // value, or a build without it, is unchanged.
 #include <set>
+#include "gap_clock.h"
 #include "model.h"
 #include "ggml-tlm.h"
 #if defined(TIERLM_Q4X_ENGINE)
@@ -50,7 +51,7 @@ void Model::engine_free() {
         std::fprintf(stderr, "DFlash on the engine: %ld of %ld walks gave the host walk's tokens and probabilities\n", tlm_dfl_walk_same_, tlm_dfl_walks_);
     if (tlm_ && tlm_free_) tlm_free_(tlm_);
     tlm_ = nullptr;
-    tlm_dfl_ctx_ = nullptr; tlm_dfl_forget_ = nullptr; tlm_dfl_guess_ = nullptr; tlm_dfl_last_ = nullptr; tlm_dfl_walks_ = tlm_dfl_walk_same_ = 0;
+    tlm_dfl_ctx_ = nullptr; tlm_dfl_forget_ = nullptr; tlm_dfl_guess_ = nullptr; tlm_dfl_ahead_ = nullptr; dfl_ah_.on = false; tlm_dfl_last_ = nullptr; tlm_dfl_walks_ = tlm_dfl_walk_same_ = 0;
     tlm_dfl_take_ = nullptr; tlm_taps_keep_ = false; tlm_taps_n_ = 0; tlm_taps_pos_ = -1; tlm_dfl_card_ = 0;
     tlm_prefill_ = nullptr; tlm_prefill_max_ = nullptr; tlm_prefill_ok_ = nullptr;
     tlm_tried_ = false;
@@ -352,6 +353,7 @@ int q4x_dfl_forget(void* p, int from) { return ((Q4xBox*)p)->e->dfl_forget(from)
 int q4x_dfl_guess(void* p, int32_t anchor, int pos, const float* u, int32_t* toks, float* sure, int32_t* cand, float* q) {
     return ((Q4xBox*)p)->e->dfl_guess(anchor, pos, u, toks, sure, cand, q, q4x_dfl_rows);
 }
+int q4x_dfl_ahead(void* p, int32_t anchor, int pos, const float* u) { return ((Q4xBox*)p)->e->dfl_guess_ahead(anchor, pos, u, q4x_dfl_rows); }
 int q4x_dfl_last(void* p, float* unary, float* proj) { return ((Q4xBox*)p)->e->dfl_last(unary, proj); }
 int q4x_dfl_take(void* p, int n, int pos0) { return ((Q4xBox*)p)->e->dfl_take_taps(n, pos0); }
 int q4x_prefill(void* p, int n, int pos0, const float* e, const float* pl, int nl, float* lg, float* idx, float* hid, float* taps) {
@@ -800,7 +802,7 @@ bool Model::engine_make() {
 #if defined(TIERLM_Q4X_ENGINE)
     const bool v2 = tlm_v2_;
     if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; tlm_window_ = q4x_window; tlm_accept_ = q4x_accept; tlm_mtp_ = q4x_mtp_step; tlm_check_ = q4x_check; tlm_mtpd_ = q4x_mtp_dist; tlm_mtpk_ = q4x_mtp_chain; tlm_short_add_ = q4x_short_add; tlm_short_stats_ = q4x_short_stats;
-              tlm_dfl_ctx_ = q4x_dfl_ctx; tlm_dfl_forget_ = q4x_dfl_forget; tlm_dfl_guess_ = q4x_dfl_guess; tlm_dfl_last_ = q4x_dfl_last; tlm_dfl_take_ = q4x_dfl_take;
+              tlm_dfl_ctx_ = q4x_dfl_ctx; tlm_dfl_forget_ = q4x_dfl_forget; tlm_dfl_guess_ = q4x_dfl_guess; tlm_dfl_ahead_ = q4x_dfl_ahead; tlm_dfl_last_ = q4x_dfl_last; tlm_dfl_take_ = q4x_dfl_take;
               if (prompt_switch(hp.nemochonk)) { tlm_prefill_ = q4x_prefill; tlm_prefill_max_ = q4x_prefill_max; tlm_prefill_ok_ = q4x_prefill_ok; } }
 #endif
     if (!tlm_create_ || !tlm_step_ || !tlm_err_ || !tlm_free_) return no("this build has no new engine");
@@ -1234,7 +1236,7 @@ bool Model::engine_make() {
         std::fprintf(stderr, "engine: the DFlash drafter stays on its ggml graphs (%s)\n", tlm_err_(tlm_));
         q4x_dfl.on = false;
     }
-    if (v2 && !q4x_dfl.on) { tlm_dfl_ctx_ = nullptr; tlm_dfl_forget_ = nullptr; tlm_dfl_guess_ = nullptr; tlm_dfl_last_ = nullptr; tlm_dfl_take_ = nullptr; }
+    if (v2 && !q4x_dfl.on) { tlm_dfl_ctx_ = nullptr; tlm_dfl_forget_ = nullptr; tlm_dfl_guess_ = nullptr; tlm_dfl_ahead_ = nullptr; dfl_ah_.on = false; tlm_dfl_last_ = nullptr; tlm_dfl_take_ = nullptr; }
     const int dv_cap = std::max(q4x_mtp.on ? q4x_mtp.draft_vocab : 0, q4x_dfl.on ? q4x_dfl.draft_vocab : 0);
     if (v2 && tlm_ && dv_cap > 0) {                               // the shortlist's start: the lowest ids (in byte-level BPE
         std::vector<int32_t> first((size_t)(dv_cap * 3 / 4));     //  vocabularies, the earliest merges: the most common)
@@ -1333,6 +1335,37 @@ bool Model::engine_reads_short(int n, bool image) const {
 
 // The n-gram table on the drive: every row this step reads asked for together, not one page fault after another (as
 // ggml's steps do, src/model/step.cpp)
+// n rows of the n-gram table as floats
+void Model::engine_ngram_read(const int32_t* ids, int n, float* out) const {
+    const size_t pb = ple_embd_->nb[1];
+    const int D = hp_.ple_dim;
+    const auto* pt = ggml_get_type_traits(ple_embd_->type);
+    if (ple_embd_->type != GGML_TYPE_F32 && !(pt && pt->to_float)) throw std::runtime_error("the n-gram table's type can't be read");
+    const char* host = ple_embd_->buffer && ggml_backend_buffer_is_host(ple_embd_->buffer) ? (const char*)ple_embd_->data : nullptr;
+    std::vector<uint8_t> raw(host ? 0 : pb);
+    for (int k = 0; k < n; ++k, out += D) {
+        const void* row = host ? (const void*)(host + (size_t)ids[k] * pb) : raw.data();
+        if (!host) ggml_backend_tensor_get(ple_embd_, raw.data(), (size_t)ids[k] * pb, pb);
+        if (ple_embd_->type == GGML_TYPE_F32) std::memcpy(out, row, (size_t)D * 4);
+        else pt->to_float(row, out, D);
+        if (ple_embd_scale_ != 1.0f) for (int j = 0; j < D; ++j) out[j] *= ple_embd_scale_;
+    }
+}
+// The rows of the word a guess starts from, which the next check needs whatever is guessed: read while the card guesses
+void Model::engine_ngram_first(int32_t anchor, int pos) {
+    if (!hp_.any_ple() || seq_tok_.empty() || (int)seq_tok_[0].size() < pos) return;
+    const int NH = hp_.ngram.heads(), lo = std::max(0, pos - std::max(64, hp_.ngram.ngram));
+    std::vector<int32_t> h(seq_tok_[0].begin() + lo, seq_tok_[0].begin() + pos);
+    h.push_back(anchor);
+    for (int32_t& v : h) if (is_image_id(v)) v = hp_.ple_image_tok >= 0 ? hp_.ple_image_tok : hp_.ngram.eos;
+    std::vector<int32_t> ids((size_t)NH);
+    hp_.ngram.rows(h.data(), (int64_t)(pos - lo), ids.data());
+    ngram_first_ids_.clear();
+    ngram_first_.resize((size_t)NH * hp_.ple_dim);
+    engine_ngram_ahead(ids);
+    engine_ngram_read(ids.data(), NH, ngram_first_.data());
+    ngram_first_ids_ = std::move(ids);
+}
 void Model::engine_ngram_ahead(const std::vector<int32_t>& rows) {
     static const bool off = std::getenv("TIERLM_NO_NGRAM_PREFETCH") != nullptr;
     if (off || !place_.ssd_ngram || !ple_embd_->buffer || !ggml_backend_buffer_is_host(ple_embd_->buffer)) return;
@@ -1520,6 +1553,8 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
     if (pic) q4x_ids = pid.data();
 #endif
     // (the large buffers are kept between prompts: 26 MB of fresh pages a 2,000-token prompt cost milliseconds; one engine a process)
+    static std::vector<int32_t> ngram_ids;
+    bool late_rows = false;
     static std::vector<float> ple, idx;                           // (not thread_local: the n-gram rows are read by helper threads)
     ple.clear();
     std::vector<float> embd(embd_card && !pic ? 0 : (size_t)n * E);
@@ -1542,39 +1577,34 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         else throw std::runtime_error("the embedding's type can't be read");
         if (hp.embd_scale > 0) for (int j = 0; j < E; ++j) o[j] *= hp.embd_scale;
     }
+    gap_tick("window: word rows");
     if (hp.any_ple()) {
         const int NH = hp.ngram.heads(), D = hp.ple_dim;
         const auto& all = seq_tok_[0];
         if ((int)all.size() < pos - before) throw std::runtime_error("the n-gram history is out of step with the conversation");
-        std::vector<int32_t> h(all.begin(), all.begin() + (pos - before));
+        const int lo = std::max(0, pos - before - std::max(64, hp.ngram.ngram));   // (a row looks back over an n-gram, not the whole conversation)
+        std::vector<int32_t> h(all.begin() + lo, all.begin() + (pos - before));
         h.insert(h.end(), ids - before, ids + n);
         for (int32_t& v : h) if (is_image_id(v)) v = hp.ple_image_tok >= 0 ? hp.ple_image_tok : hp.ngram.eos;   // (as step_done keeps them)
-        ple.resize((size_t)n * NH * D);
-        std::vector<int32_t> rows((size_t)n * NH);
-        for (int c = 0; c < n; ++c) hp.ngram.rows(h.data(), (int64_t)(pos + c), rows.data() + (size_t)c * NH);
-        engine_ngram_ahead(rows);
-        const size_t pb = ple_embd_->nb[1];
-        const auto* pt = ggml_get_type_traits(ple_embd_->type);
-        if (ple_embd_->type != GGML_TYPE_F32 && !(pt && pt->to_float)) throw std::runtime_error("the n-gram table's type can't be read");
-        auto read_rows = [&](int from, int to) {
-        std::vector<uint8_t> pr(pb);
-        for (int c = from; c < to; ++c) {
-            for (int k = 0; k < NH; ++k) {
-                ggml_backend_tensor_get(ple_embd_, pr.data(), (size_t)rows[(size_t)c * NH + k] * pb, pb);
-                float* o = ple.data() + ((size_t)c * NH + k) * D;
-                if (ple_embd_->type == GGML_TYPE_F32) std::memcpy(o, pr.data(), (size_t)D * 4);
-                else pt->to_float(pr.data(), o, D);
-                if (ple_embd_scale_ != 1.0f) for (int j = 0; j < D; ++j) o[j] *= ple_embd_scale_;
-            }
+        ngram_ids.resize((size_t)n * NH);
+        for (int c = 0; c < n; ++c) hp.ngram.rows(h.data(), (int64_t)(pos - lo + c), ngram_ids.data() + (size_t)c * NH);
+#if defined(TIERLM_Q4X_ENGINE)
+        // (a check picked on the card starts first; its rows are read while its first layers run: Engine::late_ple)
+        late_rows = tlm_chk_armed_ && (snapshots > 1 || n == 1) && n <= 16 && tlm_check_ && q4x_box && q4x_box == tlm_ && q4x_box->e && q4x_box->e->takes_late_ple();
+#endif
+        if (!late_rows) {
+            ple.resize((size_t)n * NH * D);
+            engine_ngram_ahead(ngram_ids);
+            // (a long prompt's rows by several threads: they are plain reads of host memory)
+            const int nth = n >= 256 && ple_embd_->buffer && ggml_backend_buffer_is_host(ple_embd_->buffer) ? std::clamp((int)std::thread::hardware_concurrency() / 2, 1, 8) : 1;
+            auto part = [&](int from, int to) { engine_ngram_read(ngram_ids.data() + (size_t)from * NH, (to - from) * NH, ple.data() + (size_t)from * NH * D); };
+            std::vector<std::thread> more;
+            for (int t = 1; t < nth; ++t) more.emplace_back(part, (int)((int64_t)n * t / nth), (int)((int64_t)n * (t + 1) / nth));
+            part(0, (int)((int64_t)n / nth));
+            for (auto& t : more) t.join();
         }
-        };
-        // (a long prompt's rows by several threads: they are plain reads of host memory)
-        const int nth = n >= 256 && ple_embd_->buffer && ggml_backend_buffer_is_host(ple_embd_->buffer) ? std::clamp((int)std::thread::hardware_concurrency() / 2, 1, 8) : 1;
-        std::vector<std::thread> more;
-        for (int t = 1; t < nth; ++t) more.emplace_back(read_rows, (int)((int64_t)n * t / nth), (int)((int64_t)n * (t + 1) / nth));
-        read_rows(0, (int)((int64_t)n / nth));
-        for (auto& t : more) t.join();
     }
+    gap_tick("window: n-gram rows");
     if (g4_ple_tok_) { ple.resize((size_t)n * (size_t)g4_ple_tok_->ne[0]); engine_g4_rows(ids, n, ple.data()); }
     const int nq = std::max(1, (int)qsa_.size() * hp.qsa_dim);
     idx.resize((size_t)n * nq);
@@ -1606,7 +1636,9 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
     q4x_hidden_out = want_hidden && !dfl_ ? res.hidden.data() : nullptr;
     q4x_taps_out = want_taps ? res.taps.data() : nullptr;
 #endif
+    gap_tick("window: buffers");
     engine_ramx_sync();
+    gap_tick("window: moved experts");
     engine_rope_at(pos, n);
     if (n > 16) {                                                 // a prompt read at once, in pieces of prefill_max() tokens
         const int pm = tlm_prefill_max_(tlm_), nq_ = std::max(1, (int)qsa_.size() * hp.qsa_dim), nl = std::max(1, n_logits);
@@ -1642,6 +1674,18 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         tlm_chk_armed_ = false;
         std::vector<int32_t> prod(16);
         int nk = 0, no_ = 0;
+#if defined(TIERLM_Q4X_ENGINE)
+        struct Late { ~Late() { if (q4x_box && q4x_box->e) q4x_box->e->late_ple = nullptr; } } late_guard;
+        if (late_rows) q4x_box->e->late_ple = [&](float* out) {
+            const int NH = hp.ngram.heads();
+            const bool first = ngram_first_ids_.size() == (size_t)NH && std::equal(ngram_first_ids_.begin(), ngram_first_ids_.end(), ngram_ids.begin());   // (read while the card guessed)
+            const int from = first ? NH : 0, left = n * NH - from;
+            if (first) std::copy(ngram_first_.begin(), ngram_first_.end(), out);
+            if (left > 0) { engine_ngram_ahead({ngram_ids.begin() + from, ngram_ids.end()}); engine_ngram_read(ngram_ids.data() + from, left, out + (size_t)from * hp.ple_dim); }
+            return true;
+        };
+#endif
+        gap_tick("window: the rest");
         if (tlm_check_(tlm_, n, pos, ids, embd.data(), !ple.empty() ? ple.data() : nullptr, &tlm_chk_,
                        prod.data(), &nk, &no_, idx.data(), want_hidden && !dfl_ ? res.hidden.data() : nullptr,
                        want_taps ? res.taps.data() : nullptr) != 0) {
@@ -1650,6 +1694,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
             tlm_on_ = false;
             throw std::runtime_error("the new engine's check failed (" + why + "); it is off from now on");
         }
+        gap_tick("CHECK");
         prod.resize((size_t)no_);
         tlm_chk_prod_ = prod; tlm_chk_keep_ = nk; tlm_chk_done_ = true;
         tlm_pending_n_ = n; tlm_pending_committed_ = true;
@@ -1902,24 +1947,50 @@ bool Model::engine_dflash_forget(int from) {
     if (!tlm_ || !tlm_dfl_forget_) return false;
     return tlm_dfl_forget_(tlm_, from) == 0;
 }
+// The next guess started while the last check's words are still being handed out (TIERLM_Q4X_AHEAD=0: off). Its random numbers are drawn
+// now, in the order they would be drawn then; a guess that isn't wanted after all gives them back.
+void Model::engine_dflash_ahead(int32_t anchor, int pos, bool sample, std::mt19937* rng) {
+    static const bool off = std::getenv("TIERLM_Q4X_AHEAD") && std::getenv("TIERLM_Q4X_AHEAD")[0] == '0';
+    if (off || !dfl_ || !tlm_ || !tlm_on_ || !tlm_dfl_ahead_ || is_image_id(anchor) || !dflash_offer(anchor)) return;
+    const int S = dfl_->cf.block - 1;
+    DflAhead& a = dfl_ah_;
+    a.on = false; a.anchor = anchor; a.pos = pos; a.sample = sample && rng; a.rng = rng;
+    a.u.assign((size_t)S, 0.0f);
+    if (a.sample) { a.before = *rng; std::uniform_real_distribution<float> ud(0.0f, 1.0f); for (float& x : a.u) x = ud(*rng); a.after = *rng; }
+#if defined(TIERLM_Q4X_ENGINE)
+    std::vector<float> row;
+    if (!q4x_dfl.embd.data) { row.resize((size_t)hp_.n_embd); engine_embd_rows(&anchor, 1, row.data()); }   // (its table isn't on the card)
+    q4x_dfl_rows = row.empty() ? nullptr : row.data();
+    struct Rows { ~Rows() { q4x_dfl_rows = nullptr; } } rows_guard;
+#endif
+    if (tlm_dfl_ahead_(tlm_, anchor, pos, a.sample ? a.u.data() : nullptr) == 0) a.on = true;
+    else if (a.sample) *rng = a.before;
+}
+// conversation tokens (and the guess's anchor) join the draft vocabulary; false: the engine couldn't take them
+bool Model::dflash_offer(int32_t anchor) {
+    if (!tlm_short_add_ || seq_tok_.empty()) return true;
+    const auto& all = seq_tok_[0];
+    if (tlm_short_seen_ > all.size()) tlm_short_seen_ = 0;
+    std::vector<int32_t> fresh(all.begin() + (ptrdiff_t)tlm_short_seen_, all.end());
+    fresh.push_back(anchor);
+    tlm_short_seen_ = all.size();
+    return tlm_short_add_(tlm_, fresh.data(), (int)fresh.size()) == 0;
+}
 bool Model::engine_dflash_guess(int32_t anchor, int pos, bool sample, std::mt19937* rng, DflashGuess& out) {
     if (!tlm_ || !tlm_on_ || !tlm_dfl_guess_ || is_image_id(anchor)) return false;
     const DflashConfig& cf = dfl_->cf;
     const int S = cf.block - 1, K = cf.sel_k;
-    if (tlm_short_add_ && !seq_tok_.empty()) {                    // conversation tokens join the draft vocabulary
-        const auto& all = seq_tok_[0];
-        if (tlm_short_seen_ > all.size()) tlm_short_seen_ = 0;
-        std::vector<int32_t> fresh(all.begin() + (ptrdiff_t)tlm_short_seen_, all.end());
-        fresh.push_back(anchor);
-        tlm_short_seen_ = all.size();
-        if (tlm_short_add_(tlm_, fresh.data(), (int)fresh.size()) != 0) return false;
-    }
+    const bool made = dfl_ah_.on && dfl_ah_.anchor == anchor && dfl_ah_.pos == pos && dfl_ah_.sample == (sample && rng) && (!dfl_ah_.sample || dfl_ah_.rng == rng);
+    if (dfl_ah_.on && !made && dfl_ah_.sample && rng == dfl_ah_.rng && *rng == dfl_ah_.after) *rng = dfl_ah_.before;
+    dfl_ah_.on = false;
+    if (!made && !dflash_offer(anchor)) return false;
     std::vector<float> u(S, 0.0f), q((size_t)S * K), rows;
-    if (sample && rng) { std::uniform_real_distribution<float> ud(0.0f, 1.0f); for (float& x : u) x = ud(*rng); }   // (as the host's draws)
+    if (made) u = dfl_ah_.u;
+    else if (sample && rng) { std::uniform_real_distribution<float> ud(0.0f, 1.0f); for (float& x : u) x = ud(*rng); }   // (as the host's draws)
     // the anchor's and the mask's embedding rows, only for an engine that doesn't read the table on the card (each
     // row was a read from VRAM waiting on ggml's stream, every guess, for nothing when the table is on the card)
 #if defined(TIERLM_Q4X_ENGINE)
-    const bool need_rows = !q4x_dfl.embd.data;
+    const bool need_rows = !q4x_dfl.embd.data && !made;
 #else
     const bool need_rows = true;
 #endif
@@ -1932,6 +2003,8 @@ bool Model::engine_dflash_guess(int32_t anchor, int pos, bool sample, std::mt199
     out.toks.assign((size_t)S, -1); out.sure.assign((size_t)S, 0.0f); out.q.clear();
 #if defined(TIERLM_Q4X_ENGINE)
     q4x_dfl_rows = need_rows ? rows.data() : nullptr;
+    struct Busy { ~Busy() { if (q4x_box && q4x_box->e) q4x_box->e->while_guessing = nullptr; } } busy;
+    if (q4x_box && q4x_box == tlm_ && q4x_box->e && q4x_box->e->takes_late_ple()) q4x_box->e->while_guessing = [&] { engine_ngram_first(anchor, pos); };
 #endif
     const int rc = tlm_dfl_guess_(tlm_, anchor, pos, sample && rng ? u.data() : nullptr, out.toks.data(), out.sure.data(), cand.data(), q.data());
 #if defined(TIERLM_Q4X_ENGINE)

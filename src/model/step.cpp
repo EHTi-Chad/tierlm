@@ -8,6 +8,7 @@
 #endif
 #include <windows.h>
 #endif
+#include "../gap_clock.h"
 #include "model.h"
 #include "gguf_split.h"
 #include "ggml.h"
@@ -349,7 +350,9 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
             if (ok && !seq_cells_.empty()) {
                 const auto& sc = seq_cells_[0];
                 const size_t n = std::min(sc.size(), (size_t)tok_pos[0]);
-                for (size_t q = 0; q < n; ++q) if (sc[q] != (int)q) { ok = false; break; }
+                int off = 0;                                     // (no early way out: the compiler does 8 or 16 at a time)
+                for (int q = 0; q < (int)n; ++q) off |= sc[(size_t)q] ^ q;
+                ok = off == 0;
             }
             qsa_gpu_ = ok;
             if (ok && !qsa_bk_ok_) { qsa_upload_blocks(); qsa_bk_ok_ = true; }   // (the whole blocks so far; this step adds its own)
@@ -371,6 +374,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
     const bool plan = reuse_on && check_main_ && snapshots > 1 && !groups && !any_image && !hp.dsv4;
     const bool own_prompt = tlm_on_ && !any_image && !groups && n_tok > 16 &&
                             (own_prompts_ || (snapshots <= 1 && tok_seq[0] == 0 && cells[0] == tok_pos[0] && engine_reads_prompt(n_tok, tok_pos[0], n_logits)));   // (the new engine reads it: the lent experts stay)
+    gap_tick("step: cells, positions, sparse attention");
     lend_before_step((pool_ && tlm_on_) || own_prompt ? std::min(n_tok, 16) : n_tok);                                     // (0.9.13: see lend_)
     kv_ensure(n_kv);                                             // (0.9.13: the span this step reads, see kv_grow_)
     stream_on_ = !plan && !groups && stream_ready(n_tok);
@@ -393,7 +397,9 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
         EvalOut res;
         struct RopeOf { Model& m; ~RopeOf() { m.step_rope_ = nullptr; } } rope_of{*this};
         step_rope_ = groups ? nullptr : &rope; step_rope_pos_ = tok_pos[0];
+        gap_tick("step: lending, context memory");
         if (engine_step(ids, n_tok, tok_pos[0], cells[0], tok_seq[0], any_image, snapshots, want_hidden, n_logits, groups, res)) {
+            gap_tick("step: keeping keys");
             stream_on_ = false;
             // (the experts it picked, when some are in RAM: the VRAM ones then follow the conversation, and the busiest are
             // learned, as with ggml's graph; else none)

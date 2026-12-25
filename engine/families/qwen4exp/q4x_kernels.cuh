@@ -40,6 +40,24 @@ static __device__ __forceinline__ float bsum(float v, float * scratch) {
 }
 
 // n columns of k floats into 8-bit blocks (column c at x + c xs; out + c os). One warp a block of 32; grid-stride.
+#if !defined(TLM_HOST_EMU) && !defined(TLM_HIP)
+// The n-gram rows a check was launched without: each block waits until the host says they are in (*ready, host memory), then copies its
+// column's K floats from there. Bounded as the mixers' waits: past the bound *gave_up is set and the step fails with a message.
+__global__ void __launch_bounds__(256) k_ple_late(const float * src, float * dst, int K, const int * ready, int * gave_up) {
+    tlm_pdl_wait();
+    if (threadIdx.x == 0) {
+        const long long t0 = clock64();
+        while (*(const volatile int *) ready == 0)
+            if (clock64() - t0 > 2500000000LL) { *(volatile int *) gave_up = 1; break; }      // (about a second)
+        __threadfence_system();
+    }
+    __syncthreads();
+    const float * s = src + (size_t) blockIdx.x * K;
+    float * d = dst + (size_t) blockIdx.x * K;
+    for (int i = threadIdx.x; i < K; i += 256) d[i] = s[i];
+}
+#endif
+
 __global__ void __launch_bounds__(128) k_quant(const float * x, int xs, int k, A8g * out, int os, const Step * st) {
     tlm_pdl_wait();
     tlm_pdl_trigger();

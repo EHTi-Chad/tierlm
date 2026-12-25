@@ -1,3 +1,4 @@
+#include "gap_clock.h"
 #include "speculate.h"
 #include "sampler.h"
 #include "vec_scan.h"
@@ -164,15 +165,18 @@ std::vector<int32_t> Speculator::lookup_guesses(const std::vector<int32_t>& ctx,
     const int N = (int)ctx.size();
     if (n <= 0 || N < lookup_min_ + 1) return out;
     const int longest = std::min(lookup_min_ + 3, N - 1);
-    for (int len = longest; len >= lookup_min_ && out.empty(); --len) {
-        const int32_t* tail = ctx.data() + N - len;
-        // Candidate starts i: ctx[i, i+len) == tail, with at least one token after it, searched from the end.
-        for (int i = N - len - 1; i >= 0; --i) {
-            if (ctx[i] != tail[0] || !std::equal(tail, tail + len, ctx.data() + i)) continue;
-            for (int j = i + len; j < N && (int)out.size() < n && !Model::is_image_id(ctx[j]); ++j) out.push_back(ctx[j]);   // (never an image's words)
-            break;
-        }
+    // The longest stretch that ends as the conversation does and stands earlier in it too, the last such one: one pass from the end
+    // (a pass a length before: the whole conversation four times over when nothing matched).
+    int best = 0, at = -1;                                         // its length, and where what follows it starts
+    const int32_t last = ctx[N - 1];
+    for (int e = N - 2; e >= lookup_min_ - 1 && best < longest; --e) {
+        if (ctx[e] != last || Model::is_image_id(ctx[e + 1])) continue;   // (never an image's words)
+        int l = 1;
+        const int most = std::min(longest, e + 1);
+        while (l < most && ctx[e - l] == ctx[N - 1 - l]) ++l;
+        if (l >= lookup_min_ && l > best) { best = l; at = e + 1; }
     }
+    for (int j = at; at >= 0 && j < N && (int)out.size() < n && !Model::is_image_id(ctx[j]); ++j) out.push_back(ctx[j]);
     return out;
 }
 
@@ -206,6 +210,7 @@ void Speculator::dfl_flush(int n_threads) {
 
 std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& sample, const std::function<bool(int32_t)>& stop,
                                       std::vector<int32_t>* routing) {
+    gap_round();
     const int P = m_.n_past(), E = m_.hparams().hidden_width(), V = m_.hparams().n_vocab;
     const int room = m_.max_ctx() - P - 1;            // positions left after x
     // (adaptive: see set_adaptive; a guess needs room in the check the model's working memory holds)
@@ -297,7 +302,9 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
         else if (n_dfl > 0 && dfl_next_ == P) {
             const auto dt0 = std::chrono::steady_clock::now();
             dfl_flush(n_threads);
+            gap_tick("lookup and choices");
             Model::DflashGuess gs = m_.dflash_guess(x, P, n_threads, dist_ != nullptr, rng_);
+            gap_tick("GUESS");
             guessed = true;
             if (parts) part_draft += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - dt0).count();
             const bool ahead = cost && dist_ && gs.q.size() >= gs.toks.size();   // (sampling: each place decided before its guess is looked at)
@@ -484,8 +491,10 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
     // (TIERLM_ENGINE=2, the drafter on the engine, its update due right after this check: the check's taps stay on the
     // card and go into the drafter's context from there, without their trip to the host and back; the same rows)
     const bool dfl_card = m_.has_dflash() && dfl_next_ == P && dfl_rest_ == 0 && dfl_pend_.empty() && m_.engine_dflash_keep_taps();
+    gap_tick("choosing guesses, rules");
     Model::EvalOut out = m_.eval_ex(batch.data(), k + 1, n_threads, k + 1, want_h, k > 0 ? k + 1 : 1, routing);
 
+    gap_tick("step done");
     // ---- 3. keep the guesses the model agrees with, plus the model's own next token ----
     // (src/sampler.h's accept step, the one reference a device accept step matches: speculative sampling when the
     // draft's probabilities are known (dist_), else the model's own pick against each guess)
@@ -520,6 +529,7 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
     m_.accept(1 + m);                                 // x and the m accepted guesses stay; the rest are undone
     if (routing && !routing->empty()) routing->resize(routing->size() / (size_t)(k + 1) * (size_t)(1 + m));
 
+    gap_tick("accept");
     const auto t2 = sclk::now();
     const EvalStats st1 = m_.stats();
     if (parts) {
@@ -553,6 +563,7 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
             dfl_next_ = P + m + 1;
         } else { dfl_next_ = -1; dfl_pend_.clear(); }   // (out of step: no guesses until the next prompt)
     }
+    gap_tick("drafter context");
     bool mtp_now = true;
     if (m_.has_mtp()) {
         std::vector<float> hrows((size_t)(m + 1) * E);
@@ -709,6 +720,11 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
         }
     }
     if (!hist_.empty() || P == 0) { hist_.push_back(x); hist_.insert(hist_.end(), accepted.begin(), accepted.end()); }
+    // The next guess starts now: the card makes it while the caller hands these words out and looks for the next lookup match
+    if (m_.has_dflash() && !draft_src_ && n_draft_ > 0 && dfl_rest_ == 0 && dfl_next_ == P + m + 1 && dfl_pend_.empty() && !produced.empty() && (int)produced.size() == m + 1 &&
+        m_.max_ctx() - (P + m + 1) - 1 > 0 && std::none_of(produced.begin(), produced.end(), stop))
+        gap_tick("counting"),
+        m_.engine_dflash_ahead(produced.back(), P + m + 1, dist_ != nullptr, rng_);
     return produced;
 }
 
