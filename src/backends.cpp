@@ -1,3 +1,4 @@
+#include "tmem.h"
 #include <atomic>
 #include "backends.h"
 #include "card_dev.h"
@@ -132,6 +133,7 @@ std::filesystem::path exe_dir() {
     const DWORD n = GetModuleFileNameW(nullptr, buf, 32768);
     return std::filesystem::path(std::wstring(buf, n)).parent_path();
 }
+bool g_by_ggml = false;                                          // ggml loaded an engine file itself: its own list of devices has more than ours
 // Loads only the engines tierlm uses; false if it couldn't (then ggml's own search runs instead).
 bool load_backends_selectively() {
     const std::filesystem::path dir = exe_dir();
@@ -140,17 +142,18 @@ bool load_backends_selectively() {
     bool cpu = own_cpu();
     for (const std::string& name : cpu ? std::vector<std::string>() : cpu_engine_order()) {
         const std::filesystem::path f = dir / ("ggml-cpu-" + name + ".dll");
-        if (std::filesystem::exists(f) && ggml_backend_load(f.string().c_str())) { cpu = true; break; }
+        if (std::filesystem::exists(f) && ggml_backend_load(f.string().c_str())) { cpu = g_by_ggml = true; break; }
     }
     if (!cpu) {                                                  // a build with one plain CPU engine
         const std::filesystem::path f = dir / "ggml-cpu.dll";
         if (!std::filesystem::exists(f) || !ggml_backend_load(f.string().c_str())) return false;
+        g_by_ggml = true;
     }
     for (const char* gpu : {"cuda", "vulkan", "hip", "sycl", "opencl", "rpc", "blas"}) {
         if (g_cuda_none && std::strcmp(gpu, "cuda") == 0) continue;   // no card it can run (see above)
-        if (std::strcmp(gpu, "cuda") == 0 && card_reg()) { ggml_backend_register(card_reg()); continue; }   // our own code (card_dev.cpp); ggml's file when a graph needs it
+        if (std::strcmp(gpu, "cuda") == 0 && card_reg()) { tmem::dev_add(card_reg()); continue; }   // our own code (card_dev.cpp); ggml's file when a graph needs it
         const std::filesystem::path f = dir / (std::string("ggml-") + gpu + ".dll");
-        if (std::filesystem::exists(f)) ggml_backend_load(f.string().c_str());
+        if (std::filesystem::exists(f)) { ggml_backend_load(f.string().c_str()); g_by_ggml = true; }
     }
     return true;
 }
@@ -302,26 +305,29 @@ void load_backends() {
     std::call_once(once, [] {
         ggml_log_set(log_filter, nullptr);
         hide_unsupported_cuda();                                // before the CUDA engine starts
-        if (own_cpu()) ggml_backend_register(tierlm_cpu_reg());  // our processor engine (cpu_engine.cpp)
+        if (own_cpu()) tmem::dev_add(tierlm_cpu_reg());  // our processor engine (cpu_engine.cpp)
 #ifdef GGML_BACKEND_DL
 #ifdef _WIN32
-        if (!load_backends_selectively())
+        const bool only_ours = load_backends_selectively() && !g_by_ggml;
+        if (only_ours) return;
+        if (!g_by_ggml)
 #endif
             ggml_backend_load_all();                            // the best CPU engine, then any GPU engines that load
 #endif
+        tmem::dev_add_theirs();
     });
 }
 
 static ggml_backend_dev_t cpu_dev() {
     load_backends();
-    ggml_backend_dev_t d = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+    ggml_backend_dev_t d = tmem::dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
     if (!d) throw std::runtime_error("no CPU engine found: tierlm-cpu.dll must be next to tierlm's programs");
     return d;
 }
 
-ggml_backend* cpu_backend_init() { return ggml_backend_dev_init(cpu_dev(), nullptr); }
+ggml_backend* cpu_backend_init() { return tmem::dev_start(cpu_dev(), nullptr); }
 
-ggml_backend_buffer_type* cpu_buffer_type() { return ggml_backend_dev_buffer_type(cpu_dev()); }
+ggml_backend_buffer_type* cpu_buffer_type() { return tmem::dev_kind(cpu_dev()); }
 
 // CPU threads. A model split between GPU and RAM runs dozens of small CPU steps per word (one per layer), with the
 // GPU working in between. Built with OpenMP (the default), each step wakes OpenMP's threads. Built without it
@@ -333,7 +339,7 @@ struct CpuPool { ggml_threadpool* tp = nullptr; int n = 0; bool pinned = false; 
 std::map<ggml_backend*, CpuPool>& cpu_pools() { static std::map<ggml_backend*, CpuPool> m; return m; }
 std::mutex& cpu_pools_mu() { static std::mutex m; return m; }
 bool cpu_has_openmp(ggml_backend_reg_t reg) {
-    auto fn = (ggml_backend_get_features_t)ggml_backend_reg_get_proc_address(reg, "ggml_backend_get_features");
+    auto fn = (ggml_backend_get_features_t)tmem::maker_function(reg, "ggml_backend_get_features");
     if (!fn) return true;
     for (const ggml_backend_feature* f = fn(reg); f && f->name; ++f)
         if (std::strcmp(f->name, "OPENMP") == 0) return std::strcmp(f->value, "1") == 0;
@@ -405,15 +411,15 @@ void set_fast_cores(bool on) { fast_flag() = on; }
 bool fast_cores_on() { return fast_flag(); }
 
 void set_n_threads(ggml_backend* backend, int n_threads, bool may_pin) {
-    ggml_backend_dev_t dev = ggml_backend_get_device(backend);
-    ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+    ggml_backend_dev_t dev = tmem::queue_device(backend);
+    ggml_backend_reg_t reg = dev ? tmem::dev_maker(dev) : nullptr;
     if (!reg) return;
-    auto fn = (ggml_backend_set_n_threads_t)ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads");
-    if (fn && !ggml_backend_reg_get_proc_address(reg, "tierlm_cpu_set_threads")) fn(backend, n_threads);
-    if (ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) return;
+    auto fn = (ggml_backend_set_n_threads_t)tmem::maker_function(reg, "ggml_backend_set_n_threads");
+    if (fn && !tmem::maker_function(reg, "tierlm_cpu_set_threads")) fn(backend, n_threads);
+    if (tmem::dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) return;
     // ours: its own threads, each kept to one fast core where that is asked for (0.9.11's "fast cores first")
     using own_set_t = void (*)(ggml_backend_t, int, const int*, int);
-    if (auto own_set = (own_set_t)ggml_backend_reg_get_proc_address(reg, "tierlm_cpu_set_threads")) {
+    if (auto own_set = (own_set_t)tmem::maker_function(reg, "tierlm_cpu_set_threads")) {
         const std::vector<int> c = fast_cores_on() && may_pin ? fast_cpus() : std::vector<int>();
         const bool keep = !c.empty() && n_threads <= (int)c.size();
         own_set(backend, n_threads, keep ? c.data() : nullptr, keep ? n_threads : 0);
@@ -432,8 +438,8 @@ void set_n_threads(ggml_backend* backend, int n_threads, bool may_pin) {
             std::lock_guard<std::mutex> lk(cpu_pools_mu());
             auto it = cpu_pools().find(backend);
             if (it != cpu_pools().end() && it->second.tp) {
-                auto tp_set0 = (void (*)(ggml_backend_t, ggml_threadpool*))ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_set_threadpool");
-                auto tp_free0 = (void (*)(ggml_threadpool*))ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_free");
+                auto tp_set0 = (void (*)(ggml_backend_t, ggml_threadpool*))tmem::maker_function(reg, "ggml_backend_cpu_set_threadpool");
+                auto tp_free0 = (void (*)(ggml_threadpool*))tmem::maker_function(reg, "ggml_threadpool_free");
                 if (tp_set0 && tp_free0) { tp_set0(backend, nullptr); tp_free0(it->second.tp); }
                 cpu_pools().erase(it);
             }
@@ -443,9 +449,9 @@ void set_n_threads(ggml_backend* backend, int n_threads, bool may_pin) {
     using tp_new_t = ggml_threadpool* (*)(ggml_threadpool_params*);
     using tp_free_t = void (*)(ggml_threadpool*);
     using tp_set_t = void (*)(ggml_backend_t, ggml_threadpool*);
-    auto tp_new = (tp_new_t)ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_new");
-    auto tp_free = (tp_free_t)ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_free");
-    auto tp_set = (tp_set_t)ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_set_threadpool");
+    auto tp_new = (tp_new_t)tmem::maker_function(reg, "ggml_threadpool_new");
+    auto tp_free = (tp_free_t)tmem::maker_function(reg, "ggml_threadpool_free");
+    auto tp_set = (tp_set_t)tmem::maker_function(reg, "ggml_backend_cpu_set_threadpool");
     if (!tp_new || !tp_free || !tp_set) return;
     std::lock_guard<std::mutex> lk(cpu_pools_mu());
     CpuPool& p = cpu_pools()[backend];
@@ -472,16 +478,16 @@ void forget_cpu_backend(ggml_backend* backend) {              // before the back
     std::lock_guard<std::mutex> lk(cpu_pools_mu());
     auto it = cpu_pools().find(backend);
     if (it == cpu_pools().end()) return;
-    ggml_backend_dev_t dev = ggml_backend_get_device(backend);
-    ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
-    auto tp_free = reg ? (void (*)(ggml_threadpool*))ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_free") : nullptr;
+    ggml_backend_dev_t dev = tmem::queue_device(backend);
+    ggml_backend_reg_t reg = dev ? tmem::dev_maker(dev) : nullptr;
+    auto tp_free = reg ? (void (*)(ggml_threadpool*))tmem::maker_function(reg, "ggml_threadpool_free") : nullptr;
     if (tp_free && it->second.tp) tp_free(it->second.tp);
     cpu_pools().erase(it);
 }
 
 std::string cpu_features() {
-    ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(cpu_dev());
-    auto fn = (ggml_backend_get_features_t)ggml_backend_reg_get_proc_address(reg, "ggml_backend_get_features");
+    ggml_backend_reg_t reg = tmem::dev_maker(cpu_dev());
+    auto fn = (ggml_backend_get_features_t)tmem::maker_function(reg, "ggml_backend_get_features");
     std::string out;
     if (!fn) return out;
     for (const ggml_backend_feature* f = fn(reg); f && f->name; ++f) {
@@ -617,7 +623,7 @@ bool add_rpc_server(const char* endpoints) {
     ggml_backend_reg_t reg = ggml_backend_reg_by_name("RPC");
     if (!reg) return false;
     using add_fn = ggml_backend_reg_t (*)(const char*);
-    auto fn = (add_fn)ggml_backend_reg_get_proc_address(reg, "ggml_backend_rpc_add_server");
+    auto fn = (add_fn)tmem::maker_function(reg, "ggml_backend_rpc_add_server");
     if (!fn) return false;
     const std::string all = endpoints;                     // host:port[,host:port...]: one stand-in GPU each
     for (size_t q = 0; q < all.size(); ) {
@@ -629,6 +635,7 @@ bool add_rpc_server(const char* endpoints) {
         ggml_backend_reg_t r = fn(ep.c_str());
         if (!r) return false;
         ggml_backend_register(r);
+        tmem::dev_add_theirs();
     }
     return true;
 }

@@ -6,6 +6,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include "tmem.h"
 #include <windows.h>
 #endif
 #include "../gap_clock.h"
@@ -54,12 +55,12 @@ static void placed_tensors(const TensorTab& w, tlm::PlacedTensorTable& out) {
     out.clear();
     for (ggml_tensor* t : w) {
         tlm::TensorDesc d;
-        d.name = ggml_get_name(t);
+        d.name = tmem::name(t);
         d.n_dims = ggml_n_dims(t);
         for (int i = 0; i < 4; ++i) { d.ne[i] = t->ne[i]; d.nb[i] = t->nb[i]; }
         d.file_type = d.type = (tlm::Type)t->type;              // ggml's type numbers are the GGUF file's
-        d.bytes = ggml_nbytes(t);
-        if (t->buffer && ggml_backend_buffer_is_host(t->buffer)) { d.home = tlm::Home::Ram; d.host = t->data; }
+        d.bytes = tmem::bytes(t);
+        if (t->buffer && tmem::place_is_host(t->buffer)) { d.home = tlm::Home::Ram; d.host = t->data; }
         else if (t->buffer) { d.home = tlm::Home::Vram; d.device = 0; d.dev = t->data; }
         else d.home = tlm::Home::Ssd;
         (void)out.add(std::move(d));
@@ -101,14 +102,14 @@ void Model::copy_many(const std::vector<std::pair<const ggml_tensor*, ggml_tenso
     static const bool each = std::getenv("TIERLM_COPY_SYNC") && std::strcmp(std::getenv("TIERLM_COPY_SYNC"), "0") != 0;
     auto cuda_of = [&](const ggml_tensor* t) -> ggml_backend_t {   // the CUDA backend whose memory holds t, if any
         ggml_backend_buffer_t b = t->view_src ? t->view_src->buffer : t->buffer;
-        if (!b || ggml_backend_buffer_is_host(b)) return nullptr;
-        ggml_backend_dev_t d = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(b));
+        if (!b || tmem::place_is_host(b)) return nullptr;
+        ggml_backend_dev_t d = tmem::kind_device(tmem::place_kind(b));
         for (ggml_backend_t g : gpus_)
-            if (ggml_backend_get_device(g) == d) return cuda_like(ggml_backend_name(g)) ? g : nullptr;
+            if (tmem::queue_device(g) == d) return cuda_like(tmem::queue_name(g)) ? g : nullptr;
         return nullptr;
     };
     if (!each && gpus_.size() == 1) {                              // (what ggml's graph still has queued on the card comes first)
-        ggml_backend_synchronize(gpus_[0]);
+        tmem::queue_wait(gpus_[0]);
         if (card_copy_many(cp)) return;
     }
     std::vector<ggml_backend_t> used;
@@ -119,7 +120,7 @@ void Model::copy_many(const std::vector<std::pair<const ggml_tensor*, ggml_tenso
             if (std::find(used.begin(), used.end(), b) == used.end()) used.push_back(b);
         } else ggml_backend_tensor_copy(src, dst);
     }
-    for (ggml_backend_t b : used) ggml_backend_synchronize(b);
+    for (ggml_backend_t b : used) tmem::queue_wait(b);
 }
 
 void Model::accept(int n_keep) {
@@ -516,10 +517,10 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
             for (int s = 0; s < GGML_MAX_SRC && t->src[s]; ++s) {
                 ggml_tensor* x = t->src[s];
                 ggml_backend_buffer* buf = x->view_src ? x->view_src->buffer : x->buffer;
-                srcs += std::string(" [") + ggml_op_desc(x) + (buf ? std::string(" in ") + ggml_backend_buffer_name(buf) : "") + "]";
+                srcs += std::string(" [") + ggml_op_desc(x) + (buf ? std::string(" in ") + tmem::place_name(buf) : "") + "]";
             }
             std::fprintf(stderr, "switch at node %4d (layer ~%d): %-14s -> %-8s inputs:%s\n", i, layer, ggml_op_desc(t),
-                         b ? ggml_backend_name(b) : "?", srcs.c_str());
+                         b ? tmem::queue_name(b) : "?", srcs.c_str());
         }
         std::fprintf(stderr, "splits %d\n", ggml_backend_sched_get_n_splits(sc));
         // TIERLM_DUMP_SCHED=2: also every step of layers 1-4 (op, where it runs, shape), and the step count per device
@@ -531,7 +532,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
                 if (t->op == GGML_OP_FLASH_ATTN_EXT || (t->op == GGML_OP_SOFT_MAX && !flash_attn_)) ++layer;
                 ggml_backend_t b = ggml_backend_sched_get_tensor_backend(sc, t);
                 const bool view = t->op == GGML_OP_VIEW || t->op == GGML_OP_RESHAPE || t->op == GGML_OP_PERMUTE || t->op == GGML_OP_TRANSPOSE || t->op == GGML_OP_NONE;
-                const std::string dev = b ? ggml_backend_name(b) : "?";
+                const std::string dev = b ? tmem::queue_name(b) : "?";
                 if (!view) { per_dev[dev]++; per_op[ggml_op_desc(t)]++; }
                 if (i < 400)
                     std::fprintf(stderr, "node %4d %-8s %-16s %-28s %lld x %lld x %lld%s\n", i, dev.c_str(), ggml_op_desc(t), t->name,
@@ -556,10 +557,10 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
             std::copy_n(im->words.data() + (size_t)(ids[t] - im->first) * hp.n_embd, hp.n_embd, words.data() + (size_t)t * hp.n_embd);
             tid[t] = 0; keep[t] = 0.0f;
         }
-        ggml_backend_tensor_set(g.inp, tid.data(), 0, sizeof(int32_t) * n_tok);
-        ggml_backend_tensor_set(g.keep, keep.data(), 0, sizeof(float) * n_tok);
-        ggml_backend_tensor_set(g.img, words.data(), 0, sizeof(float) * words.size());
-    } else ggml_backend_tensor_set(g.inp, ids, 0, sizeof(int32_t) * n_tok);
+        tmem::write(g.inp, tid.data(), 0, sizeof(int32_t) * n_tok);
+        tmem::write(g.keep, keep.data(), 0, sizeof(float) * n_tok);
+        tmem::write(g.img, words.data(), 0, sizeof(float) * words.size());
+    } else tmem::write(g.inp, ids, 0, sizeof(int32_t) * n_tok);
     {
         std::vector<int32_t> pos(g.mrope ? 4 * (size_t)n_tok : n_tok, 0);
         for (int t = 0; t < n_tok; ++t) {
@@ -567,10 +568,10 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
             if (g.mrope) { pos[n_tok + t] = rope[t][1]; pos[2 * n_tok + t] = rope[t][2]; }
         }
         // (Nemotron rotates no positions: nothing reads them, so the graph gave them no memory)
-        if (g.pos->buffer) ggml_backend_tensor_set(g.pos, pos.data(), 0, sizeof(int32_t) * pos.size());
+        if (g.pos->buffer) tmem::write(g.pos, pos.data(), 0, sizeof(int32_t) * pos.size());
     }
-    if (g.cells->buffer) ggml_backend_tensor_set(g.cells, cells.data(), 0, sizeof(int32_t) * n_tok);
-    if (g.cells_swa && g.cells_swa->buffer) ggml_backend_tensor_set(g.cells_swa, swa_cells.data(), 0, sizeof(int32_t) * n_tok);
+    if (g.cells->buffer) tmem::write(g.cells, cells.data(), 0, sizeof(int32_t) * n_tok);
+    if (g.cells_swa && g.cells_swa->buffer) tmem::write(g.cells_swa, swa_cells.data(), 0, sizeof(int32_t) * n_tok);
     if (g.qsa_clast) {                                            // QSA on the GPU: the blocks this step touches, tokens' whole blocks
         // The blocks this step touches (the last one again where it touches fewer than the graph has places for): their
         // tokens' rows in the raw keys, the row each one's key is kept in (its last token's), their first tokens' positions.
@@ -590,12 +591,12 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
         }
         std::vector<float> nb(n_tok);
         for (int t = 0; t < n_tok; ++t) nb[t] = (float)((tok_pos[t] + 1) / R);
-        if (g.qsa_crow->buffer) ggml_backend_tensor_set(g.qsa_crow, crow.data(), 0, sizeof(int32_t) * crow.size());
-        if (g.qsa_clast->buffer) ggml_backend_tensor_set(g.qsa_clast, clast.data(), 0, sizeof(int32_t) * nc);
-        if (g.qsa_cpos->buffer) ggml_backend_tensor_set(g.qsa_cpos, cpos.data(), 0, sizeof(int32_t) * nc);
-        if (g.qsa_nb->buffer) ggml_backend_tensor_set(g.qsa_nb, nb.data(), 0, sizeof(float) * n_tok);
+        if (g.qsa_crow->buffer) tmem::write(g.qsa_crow, crow.data(), 0, sizeof(int32_t) * crow.size());
+        if (g.qsa_clast->buffer) tmem::write(g.qsa_clast, clast.data(), 0, sizeof(int32_t) * nc);
+        if (g.qsa_cpos->buffer) tmem::write(g.qsa_cpos, cpos.data(), 0, sizeof(int32_t) * nc);
+        if (g.qsa_nb->buffer) tmem::write(g.qsa_nb, nb.data(), 0, sizeof(float) * n_tok);
     }
-    if (g.zero_id && g.zero_id->buffer) { const int32_t z = 0; ggml_backend_tensor_set(g.zero_id, &z, 0, sizeof z); }
+    if (g.zero_id && g.zero_id->buffer) { const int32_t z = 0; tmem::write(g.zero_id, &z, 0, sizeof z); }
     if (g.ngram) {                                                 // Flash-Next: each token's n-gram rows
         const int NH = hp.ngram.heads(), back = std::max(1, hp.ngram.ngram) - 1;
         std::vector<int32_t> rows((size_t)NH * n_tok);
@@ -619,11 +620,11 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
             const int p = tok_pos[t], lo = std::max(0, p - back);
             hp.ngram.rows(tl.h.data() + (lo - tl.first), (int64_t)(p - lo), rows.data() + (size_t)t * NH);
         }
-        ggml_backend_tensor_set(g.ngram, rows.data(), 0, sizeof(int32_t) * rows.size());
+        tmem::write(g.ngram, rows.data(), 0, sizeof(int32_t) * rows.size());
         // The table on the SSD tier: ask the drive for every row this step reads, all at once, before the graph
         // gathers them one page fault after another (16 random reads a token; Flash-Next IQ3_XXS on a 5090 ran
         // 40% slower until the rows it uses were in the file cache).
-        if (place_.ssd_ngram && ple_embd_->buffer && ggml_backend_buffer_is_host(ple_embd_->buffer) && !std::getenv("TIERLM_NO_NGRAM_PREFETCH")) {
+        if (place_.ssd_ngram && ple_embd_->buffer && tmem::place_is_host(ple_embd_->buffer) && !std::getenv("TIERLM_NO_NGRAM_PREFETCH")) {
             std::vector<std::pair<const void*, size_t>> r;
             r.reserve(rows.size());
             for (int32_t id : rows) r.push_back({(const char*)ple_embd_->data + (size_t)id * ple_embd_->nb[1], ple_embd_->nb[1]});
@@ -635,11 +636,11 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
         std::vector<int32_t> idx;
         int t = 0;
         for (const SeqGroup& gr : *groups) { t += gr.n; idx.push_back(t - 1); }
-        ggml_backend_tensor_set(g.out_idx, idx.data(), 0, sizeof(int32_t) * idx.size());
+        tmem::write(g.out_idx, idx.data(), 0, sizeof(int32_t) * idx.size());
     }
-    if (g.rope_ff) ggml_backend_tensor_set(g.rope_ff, hp.rope_ff.data(), 0, sizeof(float) * hp.rope_ff.size());
-    for (auto& [t, v] : g.in_i32) if (t->buffer) ggml_backend_tensor_set(t, v.data(), 0, sizeof(int32_t) * v.size());
-    for (auto& [t, v] : g.in_f32) if (t->buffer) ggml_backend_tensor_set(t, v.data(), 0, sizeof(float) * v.size());
+    if (g.rope_ff) tmem::write(g.rope_ff, hp.rope_ff.data(), 0, sizeof(float) * hp.rope_ff.size());
+    for (auto& [t, v] : g.in_i32) if (t->buffer) tmem::write(t, v.data(), 0, sizeof(int32_t) * v.size());
+    for (auto& [t, v] : g.in_f32) if (t->buffer) tmem::write(t, v.data(), 0, sizeof(float) * v.size());
     set_n_threads(cpu_, n_threads);
     n_threads_last_ = n_threads;
     auto t3 = clk::now();
@@ -648,13 +649,13 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
     static const bool trace = std::getenv("TIERLM_TRACE") != nullptr;
     if (trace) {
         ggml_backend_sched_set_eval_callback(sc, [](ggml_tensor* t, bool ask, void*) -> bool {
-            const char* n = ggml_get_name(t);
+            const char* n = tmem::name(t);
             const bool mine = std::strncmp(n, "tr:", 3) == 0 && !std::strchr(n, ' ');   // (not the views made from it)
             if (ask) return mine;
             if (!mine || t->type != GGML_TYPE_F32) return true;
-            const int64_t ne = ggml_nelements(t);
+            const int64_t ne = tmem::count(t);
             std::vector<float> v((size_t)ne);
-            if (ggml_is_contiguous(t)) ggml_backend_tensor_get(t, v.data(), 0, ggml_nbytes(t));
+            if (ggml_is_contiguous(t)) tmem::read(t, v.data(), 0, tmem::bytes(t));
             else return true;
             double s = 0, ss = 0;
             for (float f : v) { s += f; ss += (double)f * f; }
@@ -694,10 +695,10 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
             auto* st = (OpProf*)ud;
             const auto now = clk::now();
             ggml_backend_t b = ggml_backend_sched_get_tensor_backend(st->sc, t);
-            std::string key = std::string(b ? ggml_backend_name(b) : "?") + " " + ggml_op_desc(t);
+            std::string key = std::string(b ? tmem::queue_name(b) : "?") + " " + ggml_op_desc(t);
             static const bool names = std::getenv("TIERLM_OPPROF_NAMES") != nullptr;   // (by tensor name, layer numbers taken out)
             if (names) { std::string nm; for (const char* c = t->name; *c; ++c) if (!(*c >= '0' && *c <= '9')) nm += *c; key += " [" + nm + "]"; }
-            if (t->op == GGML_OP_MUL_MAT_ID || t->op == GGML_OP_MUL_MAT) key += std::string(" ") + ggml_type_name(t->src[0]->type);
+            if (t->op == GGML_OP_MUL_MAT_ID || t->op == GGML_OP_MUL_MAT) key += std::string(" ") + tmem::type_name(t->src[0]->type);
             (*st->acc)[key] += std::chrono::duration<double, std::milli>(now - st->last).count();
             (*st->n)[key]++;
             static int seq = std::getenv("TIERLM_OPPROF_SEQ") ? std::atoi(std::getenv("TIERLM_OPPROF_SEQ")) : 0;   // (the first N ops, in order)
@@ -756,7 +757,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
     }
     if (streaming) {
         ggml_backend_sched_set_eval_callback(sc, nullptr, nullptr);
-        ggml_backend_synchronize(stream_.copy);
+        tmem::queue_wait(stream_.copy);
         movement_.stream_steps++;
         movement_.stream_bytes += stream_sent_;
         movement_.stream_ms += std::chrono::duration<double, std::milli>(clk::now() - t_stream).count();
@@ -803,8 +804,8 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
         routing->assign((size_t)n_tok * L * K, -1);
         extra_picks_.clear();
         if (g.routing) {                                                  // laid out [moe layer][token][pick]
-            std::vector<int32_t> buf((size_t)ggml_nelements(g.routing));
-            ggml_backend_tensor_get(g.routing, buf.data(), 0, sizeof(int32_t) * buf.size());
+            std::vector<int32_t> buf((size_t)tmem::count(g.routing));
+            tmem::read(g.routing, buf.data(), 0, sizeof(int32_t) * buf.size());
             size_t at = 0;
             std::vector<uint8_t> seen((size_t)std::max(L, 1), 0);
             for (int r = 0; r < R; ++r) {
@@ -862,7 +863,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
     for (auto [qi, kr] : g.qsa_k) {                                // QSA: this step's indexer keys, kept by position
         const int D = hp.qsa_dim;
         std::vector<float> k((size_t)D * n_tok);
-        ggml_backend_tensor_get(kr, k.data(), 0, k.size() * sizeof(float));
+        tmem::read(kr, k.data(), 0, k.size() * sizeof(float));
         for (int t = 0; t < n_tok; ++t) {
             auto& v = qsa_[qi].keys[tok_seq[t]];
             v.resize((size_t)tok_pos[t] * D);

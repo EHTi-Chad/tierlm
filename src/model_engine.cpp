@@ -12,6 +12,7 @@
 // TIERLM_ENGINE=2 (builds with TIERLM_Q4X_ENGINE, see engine/families/qwen4exp/CMAKE_CHANGES.md): the same steps run
 // the port of that engine (engine/families/qwen4exp) instead, through the same four entry points; any other
 // value, or a build without it, is unchanged.
+#include "tmem.h"
 #include <set>
 #include "gap_clock.h"
 #include "model.h"
@@ -64,7 +65,7 @@ namespace {
 bool on_card(const ggml_tensor* t) {
     if (!t) return false;
     ggml_backend_buffer_t b = t->buffer ? t->buffer : t->view_src ? t->view_src->buffer : nullptr;
-    return b && !ggml_backend_buffer_is_host(b);
+    return b && !tmem::place_is_host(b);
 }
 ggml_tlm_mat mat(const ggml_tensor* t) {
     ggml_tlm_mat m{};
@@ -139,9 +140,9 @@ struct Q4xRamx {
         tlm::cpu::ExpertMat* const to[4] = {&cpu.gate_up, &cpu.gate, &cpu.up, &cpu.down};
         for (int k = 0; k < 4; ++k) {
             if (!t[k]) continue;
-            if (t[k]->type != GGML_TYPE_F32 || ggml_nelements(t[k]) != n_expert) return false;
+            if (t[k]->type != GGML_TYPE_F32 || tmem::count(t[k]) != n_expert) return false;
             sc[k].resize((size_t)n_expert); ram_sc[k].assign((size_t)n_expert, 1.0f);
-            ggml_backend_tensor_get(const_cast<ggml_tensor*>(t[k]), sc[k].data(), 0, sizeof(float) * (size_t)n_expert);
+            tmem::read(const_cast<ggml_tensor*>(t[k]), sc[k].data(), 0, sizeof(float) * (size_t)n_expert);
             to[k]->scale = ram_sc[k].data();
         }
         ram_scales();
@@ -185,7 +186,7 @@ bool mtp_words(const ggml_tensor* t, tlm::q4x::Mat& out, bool emu) {
     const uint8_t* a = (const uint8_t*)t->data;
     const void* d = off || !type_ok || !a ? nullptr : tlm::q4x::card_reads(a);
     // (its last byte too, at the same distance: the whole table is mapped)
-    const size_t last = ggml_nbytes(t) - 1;
+    const size_t last = tmem::bytes(t) - 1;
     if (d && tlm::q4x::card_reads(a + last) != (const uint8_t*)d + last) d = nullptr;
     if (!off) std::fprintf(stderr, d ? "engine: MTP guesses read the word table in RAM from the card\n" : "engine: the word table is in RAM and the card can't read it: MTP guesses go one at a time\n");
     if (!d) return false;
@@ -497,7 +498,7 @@ std::string Model::engine_nc_model() {
         if (env_off("TIERLM_Q4X_RAMX")) return "experts in RAM";
         for (const ggml_tensor* c : {ru, rd}) {
             const ggml_backend_buffer_t cb = c->buffer ? c->buffer : c->view_src ? c->view_src->buffer : nullptr;
-            if (!cb || !ggml_backend_buffer_is_host(cb)) return "experts in RAM not in host memory in the file's layout";
+            if (!cb || !tmem::place_is_host(cb)) return "experts in RAM not in host memory in the file's layout";
         }
         Q4xRamx r;
         r.layer = i;
@@ -509,9 +510,9 @@ std::string Model::engine_nc_model() {
             for (size_t k = 0; k < live_.size(); ++k) if (live_[k].layer == i) r.live = (int)k;
             std::vector<int32_t> mh((size_t)NE), mc((size_t)NE);
             std::vector<float> mk((size_t)NE);
-            ggml_backend_tensor_get(y.map_hot, mh.data(), 0, sizeof(int32_t) * NE);
-            ggml_backend_tensor_get(y.map_cold, mc.data(), 0, sizeof(int32_t) * NE);
-            ggml_backend_tensor_get(y.hot_mask, mk.data(), 0, sizeof(float) * NE);
+            tmem::read(y.map_hot, mh.data(), 0, sizeof(int32_t) * NE);
+            tmem::read(y.map_cold, mc.data(), 0, sizeof(int32_t) * NE);
+            tmem::read(y.hot_mask, mk.data(), 0, sizeof(float) * NE);
             for (int e = 0; e < NE; ++e) { if (mk[e] > 0.0f) r.slot_of[e] = mh[e]; else r.ram_index[e] = mc[e]; }
         } else {                                  // the layer's experts all in RAM: types and strides, no slots
             L.up = q4t(vu); L.down = q4t(vd); L.up.ne2 = L.down.ne2 = 0;
@@ -591,7 +592,7 @@ std::string Model::engine_gpo_model() {
         const ggml_tensor* bh[3] = {y.gate_xb, y.up_xb, y.down_xb};                               // the biases in RAM, all the experts'
         for (const ggml_tensor* t : {ram[0], ram[1], ram[2], ram[3], bh[0], bh[1], bh[2]}) {
             const ggml_backend_buffer_t cb = t ? (t->buffer ? t->buffer : t->view_src ? t->view_src->buffer : nullptr) : nullptr;
-            if (t && (!cb || !ggml_backend_buffer_is_host(cb))) return "experts in RAM not in host memory in the file's layout";
+            if (t && (!cb || !tmem::place_is_host(cb))) return "experts in RAM not in host memory in the file's layout";
         }
         for (const ggml_tensor* t : bh) if (t && t->type != GGML_TYPE_F32) return "biases that aren't 32-bit";
         Q4xRamx r;
@@ -603,9 +604,9 @@ std::string Model::engine_gpo_model() {
             for (size_t k = 0; k < live_.size(); ++k) if (live_[k].layer == i) r.live = (int)k;
             std::vector<int32_t> mh((size_t)NE), mc((size_t)NE);
             std::vector<float> mk((size_t)NE);
-            ggml_backend_tensor_get(y.map_hot, mh.data(), 0, sizeof(int32_t) * NE);
-            ggml_backend_tensor_get(y.map_cold, mc.data(), 0, sizeof(int32_t) * NE);
-            ggml_backend_tensor_get(y.hot_mask, mk.data(), 0, sizeof(float) * NE);
+            tmem::read(y.map_hot, mh.data(), 0, sizeof(int32_t) * NE);
+            tmem::read(y.map_cold, mc.data(), 0, sizeof(int32_t) * NE);
+            tmem::read(y.hot_mask, mk.data(), 0, sizeof(float) * NE);
             for (int e = 0; e < NE; ++e) { if (mk[e] > 0.0f) r.slot_of[e] = mh[e]; else r.ram_index[e] = mc[e]; }
         } else {                                  // the layer's experts all in RAM: types and strides, no slots
             L.gate_up = q4t(vis[0]); L.gate = q4t(vis[1]); L.up = q4t(vis[2]); L.down = q4t(vis[3]);
@@ -652,7 +653,7 @@ std::string Model::engine_g4_model() {
     auto need = [&](const ggml_tensor* t, const char* what) { if (bad.empty() && (!t || !on_card(t))) bad = std::string(what) + (t ? " isn't on the card" : " is missing"); return t; };
     auto M = [&](const ggml_tensor* t, const char* what) { return q4t(need(t, what)); };
     auto V = [&](const ggml_tensor* t, const char* what) { const float* p = q4f(need(t, what)); if (bad.empty() && !p) bad = std::string(what) + " isn't 32-bit"; return p; };
-    auto host = [](const ggml_tensor* t) { const ggml_backend_buffer_t b = t->buffer ? t->buffer : t->view_src ? t->view_src->buffer : nullptr; return b && ggml_backend_buffer_is_host(b); };
+    auto host = [](const ggml_tensor* t) { const ggml_backend_buffer_t b = t->buffer ? t->buffer : t->view_src ? t->view_src->buffer : nullptr; return b && tmem::place_is_host(b); };
     auto em = [](const ggml_tensor* t) { tlm::cpu::ExpertMat x; if (t) { x.base = (const uint8_t*)t->data; x.type = (int)t->type; x.es = t->nb[2]; x.rs = t->nb[1]; } return x; };
     if (rope_freqs_) m.g4_rope_freqs = V(rope_freqs_, "rope_freqs");
     if (g4_ple_tok_) {
@@ -724,9 +725,9 @@ std::string Model::engine_g4_model() {
             for (size_t k = 0; k < live_.size(); ++k) if (live_[k].layer == i) r.live = (int)k;
             std::vector<int32_t> mh((size_t)NE), mc((size_t)NE);
             std::vector<float> mk((size_t)NE);
-            ggml_backend_tensor_get(y.map_hot, mh.data(), 0, sizeof(int32_t) * NE);
-            ggml_backend_tensor_get(y.map_cold, mc.data(), 0, sizeof(int32_t) * NE);
-            ggml_backend_tensor_get(y.hot_mask, mk.data(), 0, sizeof(float) * NE);
+            tmem::read(y.map_hot, mh.data(), 0, sizeof(int32_t) * NE);
+            tmem::read(y.map_cold, mc.data(), 0, sizeof(int32_t) * NE);
+            tmem::read(y.hot_mask, mk.data(), 0, sizeof(float) * NE);
             for (int e = 0; e < NE; ++e) { if (mk[e] > 0.0f) r.slot_of[e] = mh[e]; else r.ram_index[e] = mc[e]; }
         } else {                                  // the layer's experts all in RAM: types and strides, no slots
             L.gate_up = q4t(vis[0]); L.gate = q4t(vis[1]); L.up = q4t(vis[2]); L.down = q4t(vis[3]);
@@ -755,14 +756,11 @@ void Model::engine_g4_rows(const int32_t* ids, int n, float* out) {
     const int64_t w = g4_ple_tok_->ne[0];
     const size_t rb = g4_ple_tok_->nb[1];
     std::vector<uint8_t> raw(rb);
-    const auto* tt = ggml_get_type_traits(g4_ple_tok_->type);
     for (int c = 0; c < n; ++c) {
         if (ids[c] < 0 || ids[c] >= g4_ple_tok_->ne[1]) throw std::runtime_error("token id out of range");
-        ggml_backend_tensor_get(g4_ple_tok_, raw.data(), (size_t)ids[c] * rb, rb);
+        tmem::read(g4_ple_tok_, raw.data(), (size_t)ids[c] * rb, rb);
         float* o = out + (size_t)c * (size_t)w;
-        if (g4_ple_tok_->type == GGML_TYPE_F32) std::memcpy(o, raw.data(), (size_t)w * 4);
-        else if (tt && tt->to_float) tt->to_float(raw.data(), o, w);
-        else throw std::runtime_error("the per-layer table's type can't be read");
+        if (!tmem::unpack(g4_ple_tok_->type, raw.data(), o, w)) throw std::runtime_error("the per-layer table's type can't be read");
     }
 }
 
@@ -795,7 +793,7 @@ bool Model::engine_make() {
 #endif
     if (!emu) {
     if (gpus_.size() != 1) return no(gpus_.empty() ? "no graphics card in use" : "more than one GPU");
-    const char* bn = ggml_backend_name(gpus_[0]);
+    const char* bn = tmem::queue_name(gpus_[0]);
     if (!cuda_like(bn)) return no(std::string("not a CUDA or ROCm card (") + bn + ")");
     }
 #if defined(TIERLM_Q4X_ENGINE)
@@ -915,7 +913,7 @@ bool Model::engine_make() {
                 if (!ramx_ok) return no("feed-forward parts in RAM");
                 for (const ggml_tensor* c : {y.gate, y.up, y.down}) {
                     const ggml_backend_buffer_t cb = c->buffer ? c->buffer : c->view_src ? c->view_src->buffer : nullptr;
-                    if (!cb || !ggml_backend_buffer_is_host(cb)) return no("feed-forward parts not in host memory in the file's layout");
+                    if (!cb || !tmem::place_is_host(cb)) return no("feed-forward parts not in host memory in the file's layout");
                 }
                 Q4xRamx r;
                 r.layer = i;
@@ -947,7 +945,7 @@ bool Model::engine_make() {
                 return no("this split of the experts");
             for (const ggml_tensor* c : {y.gate_up_xc, y.gate_xc, y.up_xc, y.down_xc}) {
                 const ggml_backend_buffer_t cb = c ? (c->buffer ? c->buffer : c->view_src ? c->view_src->buffer : nullptr) : nullptr;
-                if (c && !emu && (!cb || !ggml_backend_buffer_is_host(cb))) return no("experts in RAM not in host memory");
+                if (c && !emu && (!cb || !tmem::place_is_host(cb))) return no("experts in RAM not in host memory");
             }
             l.gate_up = exps(need(y.gate_up_xh, "the experts")); l.gate = exps(need(y.gate_xh, "the experts")); l.up = exps(need(y.up_xh, "the experts"));
             l.down = exps(need(y.down_xh, "the experts"));
@@ -957,9 +955,9 @@ bool Model::engine_make() {
             const int NE = hp.n_expert;
             std::vector<int32_t> mh((size_t)NE), mc((size_t)NE);
             std::vector<float> mk((size_t)NE);
-            ggml_backend_tensor_get(y.map_hot, mh.data(), 0, sizeof(int32_t) * NE);
-            ggml_backend_tensor_get(y.map_cold, mc.data(), 0, sizeof(int32_t) * NE);
-            ggml_backend_tensor_get(y.hot_mask, mk.data(), 0, sizeof(float) * NE);
+            tmem::read(y.map_hot, mh.data(), 0, sizeof(int32_t) * NE);
+            tmem::read(y.map_cold, mc.data(), 0, sizeof(int32_t) * NE);
+            tmem::read(y.hot_mask, mk.data(), 0, sizeof(float) * NE);
             r.slot_of.assign((size_t)NE, -1); r.ram_index.assign((size_t)NE, -1);
             for (int e = 0; e < NE; ++e) { if (mk[e] > 0.0f) r.slot_of[e] = mh[e]; else r.ram_index[e] = mc[e]; }
             auto em = [](const ggml_tensor* t) { tlm::cpu::ExpertMat x; if (t) { x.base = (const uint8_t*)t->data; x.type = (int)t->type; x.es = t->nb[2]; x.rs = t->nb[1]; } return x; };
@@ -982,7 +980,7 @@ bool Model::engine_make() {
             if (!y.down_x || (!y.gate_up_x && !y.up_x)) return no("this kind of experts");
             for (const ggml_tensor* c : {y.gate_up_x, y.gate_up_x ? nullptr : y.gate_x, y.gate_up_x ? nullptr : y.up_x, y.down_x}) {
                 const ggml_backend_buffer_t cb = c ? (c->buffer ? c->buffer : c->view_src ? c->view_src->buffer : nullptr) : nullptr;
-                if (c && (!cb || !ggml_backend_buffer_is_host(cb))) return no("experts in RAM not in host memory in the file's layout");
+                if (c && (!cb || !tmem::place_is_host(cb))) return no("experts in RAM not in host memory in the file's layout");
             }
             auto shape = [](const ggml_tensor* t) { ggml_tlm_exp x = exps(t); x.ne2 = 0; return x; };   // (types and strides; no slot, so never read on the card)
             l.gate_up = shape(y.gate_up_x); l.gate = shape(y.gate_up_x ? nullptr : y.gate_x); l.up = shape(y.gate_up_x ? nullptr : y.up_x); l.down = shape(y.down_x);
@@ -1062,11 +1060,11 @@ bool Model::engine_make() {
     m.ctx = ctx;
     m.layers = L.data();
     char err[512] = {};
-    const char* dn = emu ? "the host emulator" : ggml_backend_dev_name(ggml_backend_get_device(gpus_[0]));
+    const char* dn = emu ? "the host emulator" : tmem::dev_name(tmem::queue_device(gpus_[0]));
     const char* digits = dn + std::strlen(dn);
     while (digits > dn && digits[-1] >= '0' && digits[-1] <= '9') --digits;
     const int dev = *digits ? std::atoi(digits) : 0;
-    if (!emu) ggml_backend_synchronize(gpus_[0]);
+    if (!emu) tmem::queue_wait(gpus_[0]);
 #if defined(TIERLM_Q4X_ENGINE)
     if (v2) {                                    // the drafters' inputs: MTP reads the copies, DFlash its tapped layers
         q4x_want_hidden = !dfl_;                 // (a DFlash drafter replaces the MTP block: nothing reads the hidden states)
@@ -1155,7 +1153,7 @@ bool Model::engine_make() {
             for (const ggml_tensor* t : {y->eh_proj, y->hc_a_up, y->hc_f_up, y->hc_head_up, y->wo, y->down_s, y->down_x, y->gate_x, y->up_x,
                                          y->gate_up_x})
                 if (q4x_mtp.on && !blk_t(t)) {
-                    std::fprintf(stderr, "engine: the MTP block stays on ggml's graph (%s is %s)\n", ggml_get_name(t), ggml_type_name(t->type));
+                    std::fprintf(stderr, "engine: the MTP block stays on ggml's graph (%s is %s)\n", tmem::name(t), tmem::type_name(t->type));
                     q4x_mtp.on = false;
                 }
             ctx = std::min(ctx, (int)y->k_cache->ne[2]);
@@ -1214,7 +1212,7 @@ bool Model::engine_make() {
             const Dflash& D = *dfl_;
             const DflashConfig& cf = D.cf;
             tlm::q4x::Drafter& d = q4x_dfl;
-            auto vec = [](const ggml_tensor* t) { tlm::q4x::DflVec v; if (t) { v.data = t->data; v.type = (int)t->type; v.n = ggml_nelements(t); } return v; };
+            auto vec = [](const ggml_tensor* t) { tlm::q4x::DflVec v; if (t) { v.data = t->data; v.type = (int)t->type; v.n = tmem::count(t); } return v; };
             d.n_taps = (int)cf.taps.size(); d.n_head = cf.n_head; d.n_kv = cf.n_kv; d.head_dim = cf.head_dim; d.ffn = cf.ffn; d.block = cf.block;
             d.window = cf.window; d.conv_taps = cf.conv_taps; d.conv_group = cf.conv_group; d.sel_rank = cf.sel_rank; d.sel_k = cf.sel_k;
             d.mask_id = cf.mask_id; d.eps = cf.eps; d.rope_theta = cf.rope_theta;
@@ -1357,15 +1355,12 @@ bool Model::engine_reads_short(int n, bool image) const {
 void Model::engine_ngram_read(const int32_t* ids, int n, float* out) const {
     const size_t pb = ple_embd_->nb[1];
     const int D = hp_.ple_dim;
-    const auto* pt = ggml_get_type_traits(ple_embd_->type);
-    if (ple_embd_->type != GGML_TYPE_F32 && !(pt && pt->to_float)) throw std::runtime_error("the n-gram table's type can't be read");
-    const char* host = ple_embd_->buffer && ggml_backend_buffer_is_host(ple_embd_->buffer) ? (const char*)ple_embd_->data : nullptr;
+    const char* host = ple_embd_->buffer && tmem::place_is_host(ple_embd_->buffer) ? (const char*)ple_embd_->data : nullptr;
     std::vector<uint8_t> raw(host ? 0 : pb);
     for (int k = 0; k < n; ++k, out += D) {
         const void* row = host ? (const void*)(host + (size_t)ids[k] * pb) : raw.data();
-        if (!host) ggml_backend_tensor_get(ple_embd_, raw.data(), (size_t)ids[k] * pb, pb);
-        if (ple_embd_->type == GGML_TYPE_F32) std::memcpy(out, row, (size_t)D * 4);
-        else pt->to_float(row, out, D);
+        if (!host) tmem::read(ple_embd_, raw.data(), (size_t)ids[k] * pb, pb);
+        if (!tmem::unpack(ple_embd_->type, row, out, D)) throw std::runtime_error("the n-gram table's type can't be read");
         if (ple_embd_scale_ != 1.0f) for (int j = 0; j < D; ++j) out[j] *= ple_embd_scale_;
     }
 }
@@ -1386,7 +1381,7 @@ void Model::engine_ngram_first(int32_t anchor, int pos) {
 }
 void Model::engine_ngram_ahead(const std::vector<int32_t>& rows) {
     static const bool off = std::getenv("TIERLM_NO_NGRAM_PREFETCH") != nullptr;
-    if (off || !place_.ssd_ngram || !ple_embd_->buffer || !ggml_backend_buffer_is_host(ple_embd_->buffer)) return;
+    if (off || !place_.ssd_ngram || !ple_embd_->buffer || !tmem::place_is_host(ple_embd_->buffer)) return;
     std::vector<std::pair<const void*, size_t>> r;
     r.reserve(rows.size());
     for (int32_t id : rows) r.push_back({(const char*)ple_embd_->data + (size_t)id * ple_embd_->nb[1], ple_embd_->nb[1]});
@@ -1472,11 +1467,8 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
     if (!embd_card) {
         const size_t rb = tok_embd_->nb[1];
         std::vector<uint8_t> raw(rb);
-        ggml_backend_tensor_get(tok_embd_, raw.data(), (size_t)id * rb, rb);
-        const auto* tt = ggml_get_type_traits(tok_embd_->type);
-        if (tok_embd_->type == GGML_TYPE_F32) std::memcpy(tlm_embd_.data(), raw.data(), (size_t)hp.n_embd * 4);
-        else if (tt && tt->to_float) tt->to_float(raw.data(), tlm_embd_.data(), hp.n_embd);
-        else throw std::runtime_error("the embedding's type can't be read");
+        tmem::read(tok_embd_, raw.data(), (size_t)id * rb, rb);
+        if (!tmem::unpack(tok_embd_->type, raw.data(), tlm_embd_.data(), hp.n_embd)) throw std::runtime_error("the embedding's type can't be read");
         if (hp.embd_scale > 0) for (float& v : tlm_embd_) v *= hp.embd_scale;
     }
     if (hp.any_ple()) {
@@ -1491,13 +1483,10 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
         const size_t rb = ple_embd_->nb[1];
         engine_ngram_ahead(rows);
         std::vector<uint8_t> raw(rb);
-        const auto* tt = ggml_get_type_traits(ple_embd_->type);
         for (int k = 0; k < NH; ++k) {
-            ggml_backend_tensor_get(ple_embd_, raw.data(), (size_t)rows[(size_t)k] * rb, rb);
+            tmem::read(ple_embd_, raw.data(), (size_t)rows[(size_t)k] * rb, rb);
             float* out = tlm_ple_.data() + (size_t)k * D;
-            if (ple_embd_->type == GGML_TYPE_F32) std::memcpy(out, raw.data(), (size_t)D * 4);
-            else if (tt && tt->to_float) tt->to_float(raw.data(), out, D);
-            else throw std::runtime_error("the n-gram table's type can't be read");
+            if (!tmem::unpack(ple_embd_->type, raw.data(), out, D)) throw std::runtime_error("the n-gram table's type can't be read");
             if (ple_embd_scale_ != 1.0f) for (int j = 0; j < D; ++j) out[j] *= ple_embd_scale_;
         }
     }
@@ -1548,7 +1537,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         for (const Layer& y : layers_)                            // (ggml's graph starts them so; the engine reads them)
             for (ggml_tensor* t : {y.conv_states.empty() ? nullptr : y.conv_states[0], y.ssm_states.empty() ? nullptr : y.ssm_states[0],
                                    y.ple_states.empty() ? nullptr : y.ple_states[0]})
-                if (t) ggml_backend_tensor_memset(t, 0, 0, ggml_nbytes(t));
+                if (t) tmem::fill(t, 0, 0, tmem::bytes(t));
     const int E = hp.n_embd;
     if (!qsa_.empty() && !tlm_bk_ok_) {
         if (!qsa_kc_ok_) qsa_upload();
@@ -1578,7 +1567,6 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
     std::vector<float> embd(embd_card && !pic ? 0 : (size_t)n * E);
     const size_t rb = tok_embd_->nb[1];
     std::vector<uint8_t> raw(rb);
-    const auto* tt = ggml_get_type_traits(tok_embd_->type);
     for (int c = 0; c < n; ++c) {
         if (is_image_id(ids[c])) {
             const ImageRec* im = image_of(ids[c]);
@@ -1588,11 +1576,9 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         }
         if (ids[c] < 0 || ids[c] >= tok_embd_->ne[1]) throw std::runtime_error("token id out of range");
         if (embd_card) continue;
-        ggml_backend_tensor_get(tok_embd_, raw.data(), (size_t)ids[c] * rb, rb);
+        tmem::read(tok_embd_, raw.data(), (size_t)ids[c] * rb, rb);
         float* o = embd.data() + (size_t)c * E;
-        if (tok_embd_->type == GGML_TYPE_F32) std::memcpy(o, raw.data(), (size_t)E * 4);
-        else if (tt && tt->to_float) tt->to_float(raw.data(), o, E);
-        else throw std::runtime_error("the embedding's type can't be read");
+        if (!tmem::unpack(tok_embd_->type, raw.data(), o, E)) throw std::runtime_error("the embedding's type can't be read");
         if (hp.embd_scale > 0) for (int j = 0; j < E; ++j) o[j] *= hp.embd_scale;
     }
     gap_tick("window: word rows");
@@ -1614,7 +1600,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
             ple.resize((size_t)n * NH * D);
             engine_ngram_ahead(ngram_ids);
             // (a long prompt's rows by several threads: they are plain reads of host memory)
-            const int nth = n >= 256 && ple_embd_->buffer && ggml_backend_buffer_is_host(ple_embd_->buffer) ? std::clamp((int)std::thread::hardware_concurrency() / 2, 1, 8) : 1;
+            const int nth = n >= 256 && ple_embd_->buffer && tmem::place_is_host(ple_embd_->buffer) ? std::clamp((int)std::thread::hardware_concurrency() / 2, 1, 8) : 1;
             auto part = [&](int from, int to) { engine_ngram_read(ngram_ids.data() + (size_t)from * NH, (to - from) * NH, ple.data() + (size_t)from * NH * D); };
             std::vector<std::thread> more;
             for (int t = 1; t < nth; ++t) more.emplace_back(part, (int)((int64_t)n * t / nth), (int)((int64_t)n * (t + 1) / nth));
@@ -1745,14 +1731,11 @@ void Model::engine_embd_rows(const int32_t* ids, int n, float* out) {
     const int E = hp.n_embd;
     const size_t rb = tok_embd_->nb[1];
     std::vector<uint8_t> raw(rb);
-    const auto* tt = ggml_get_type_traits(tok_embd_->type);
     for (int c = 0; c < n; ++c) {
         if (ids[c] < 0 || ids[c] >= tok_embd_->ne[1]) throw std::runtime_error("token id out of range");
-        ggml_backend_tensor_get(tok_embd_, raw.data(), (size_t)ids[c] * rb, rb);
+        tmem::read(tok_embd_, raw.data(), (size_t)ids[c] * rb, rb);
         float* o = out + (size_t)c * E;
-        if (tok_embd_->type == GGML_TYPE_F32) std::memcpy(o, raw.data(), (size_t)E * 4);
-        else if (tt && tt->to_float) tt->to_float(raw.data(), o, E);
-        else throw std::runtime_error("the embedding's type can't be read");
+        if (!tmem::unpack(tok_embd_->type, raw.data(), o, E)) throw std::runtime_error("the embedding's type can't be read");
         if (hp.embd_scale > 0) for (int j = 0; j < E; ++j) o[j] *= hp.embd_scale;
     }
 }
@@ -1944,7 +1927,7 @@ void Model::engine_ramx_sync() {
         bool same = ll.slot_of.size() == r.slot_of.size();
         for (size_t e = 0; same && e < r.slot_of.size(); ++e) same = ll.slot_of[e] == r.slot_of[e];
         if (same) continue;
-        if (!synced && !gpus_.empty()) { ggml_backend_synchronize(gpus_[0]); synced = true; }
+        if (!synced && !gpus_.empty()) { tmem::queue_wait(gpus_[0]); synced = true; }
         for (size_t e = 0; e < r.slot_of.size(); ++e) {
             r.slot_of[e] = ll.slot_of[e];
             r.ram_index[e] = ll.slot_of[e] >= 0 ? -1 : ll.cold_of[e];

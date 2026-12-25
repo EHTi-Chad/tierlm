@@ -33,12 +33,14 @@
 //   POST /v1/messages          Anthropic's Messages API (Claude Code): the same chat, in its format (api_compat.h)
 //   POST /v1/responses         OpenAI's Responses API (Codex): the same chat, in its format
 //   POST /v1/embeddings        embeddings from the embedding model loaded next to the chat model (/api/embed)
+#include "tmem.h"
 #include "model.h"
 #include "speculate.h"
 #include "sampler.h"
 #include "gguf_split.h"
 #include "tokenizer.h"
 #include "encoder.h"
+#include "ggml_calls.h"
 #include "vision.h"
 #include "gguf_read.h"
 #include "ggml-backend.h"
@@ -824,9 +826,9 @@ struct Engine {
     // Room for saved conversations: up to 4 GB, and never more than a quarter of the RAM that is free now.
     size_t saved_budget() const {
         size_t budget = (size_t)4 << 30;
-        if (ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) {
+        if (ggml_backend_dev_t cpu = tmem::dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) {
             size_t free = 0, total = 0;
-            ggml_backend_dev_memory(cpu, &free, &total);
+            tmem::dev_memory(cpu, &free, &total);
             if (free > 0) budget = std::min(budget, free / 4 + saved_bytes());
         }
         return budget;
@@ -1688,16 +1690,16 @@ bool verbose_line(const std::string& t) {
 // compares it with this PC's, to say when the saved settings may no longer be the fastest.
 static std::string this_pc() {
     std::string pc;
-    for (size_t d = 0; d < ggml_backend_dev_count(); ++d) {
-        ggml_backend_dev_t dv = ggml_backend_dev_get(d);
-        if (ggml_backend_dev_type(dv) != GGML_BACKEND_DEVICE_TYPE_GPU) continue;
-        const std::string nm = ggml_backend_dev_description(dv);
+    for (size_t d = 0; d < tmem::dev_count(); ++d) {
+        ggml_backend_dev_t dv = tmem::dev_get(d);
+        if (tmem::dev_type(dv) != GGML_BACKEND_DEVICE_TYPE_GPU) continue;
+        const std::string nm = tmem::dev_about(dv);
         if (pc.find(nm) != std::string::npos) continue;      // (the same card through CUDA and Vulkan)
         if (!pc.empty()) pc += " + ";
         pc += nm;
     }
     size_t fr = 0, tot = 0;
-    if (ggml_backend_dev_t cd = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) ggml_backend_dev_memory(cd, &fr, &tot);
+    if (ggml_backend_dev_t cd = tmem::dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) tmem::dev_memory(cd, &fr, &tot);
     if (!pc.empty()) pc += ", ";
     pc += std::to_string((tot + (512ull << 20)) >> 30) + " GB RAM";
     return pc;
@@ -1880,6 +1882,7 @@ struct TokenBatch {
 };
 
 int main(int argc, char** argv) {
+    ggml_calls_start();                                          // (developers: TIERLM_GGML_CALLS=1)
     Args a;                              // (read before the window's lines are captured, so --help and mistakes show)
     for (int i = 1; i < argc; ++i) {
         std::string k = argv[i];
@@ -2101,11 +2104,11 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "this PC: %s | %s | CPU engine: %s | NVIDIA driver %s, CUDA %s (tierlm's: %s)\n",
                      sp.os.c_str(), sp.cpu.c_str(), cpu_features().c_str(), sp.nvidia_driver.empty() ? "-" : sp.nvidia_driver.c_str(),
                      sp.cuda_driver.empty() ? "-" : sp.cuda_driver.c_str(), sp.cuda_runtime.empty() ? "-" : sp.cuda_runtime.c_str());
-        for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
-            ggml_backend_dev_t d = ggml_backend_dev_get(i);
+        for (size_t i = 0; i < tmem::dev_count(); ++i) {
+            ggml_backend_dev_t d = tmem::dev_get(i);
             size_t fr = 0, tot = 0;
             tierlm::card_room(d, &fr, &tot);
-            std::fprintf(stderr, "  device %s (%s): %.1f GB, %.1f GB free\n", ggml_backend_dev_name(d), ggml_backend_dev_description(d), tot / 1e9, fr / 1e9);
+            std::fprintf(stderr, "  device %s (%s): %.1f GB, %.1f GB free\n", tmem::dev_name(d), tmem::dev_about(d), tot / 1e9, fr / 1e9);
         }
     }
     // A model file's id: its path inside the chosen folder, or "@tierlm/" + its path inside tierlm's own folder.
@@ -2230,6 +2233,7 @@ int main(int argc, char** argv) {
                 }
             }
         }
+        ggml_calls_report("the load");
         eng.chat = detect_chat(eng.tok);
         think_kept.clear(); think_kept_told = false;             // (another model: its replies' thinking is its own)
         eng.tool_fmt = agent::detect_tool_fmt(eng.tok.chat_template());
@@ -2562,7 +2566,7 @@ int main(int argc, char** argv) {
             {"ram_short", eng.model->placement().ram_short()},
             {"prompt_cache", [&] { const pcache::Usage u = pcache::tidy(eng.pc_dir);
                                    return json{{"files", u.files}, {"bytes", u.bytes}, {"limit_bytes", eng.pc_limit}, {"min_tokens", eng.pc_min}}; }()},
-            {"ram_free", [&] { size_t f = 0, t = 0; if (auto d = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) ggml_backend_dev_memory(d, &f, &t); return f; }()},
+            {"ram_free", [&] { size_t f = 0, t = 0; if (auto d = tmem::dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) tmem::dev_memory(d, &f, &t); return f; }()},
             {"tuned_tps", [&] {
                 std::error_code ec;
                 const std::string id = model_key(eng.path);
@@ -2622,21 +2626,21 @@ int main(int argc, char** argv) {
     svr.Get("/api/devices", [&](const httplib::Request&, httplib::Response& res) {
         json list = json::array();
         bool have_gpu = false;
-        for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
-            ggml_backend_dev_t d = ggml_backend_dev_get(i);
+        for (size_t i = 0; i < tmem::dev_count(); ++i) {
+            ggml_backend_dev_t d = tmem::dev_get(i);
             size_t free = 0, total = 0;
             tierlm::card_room(d, &free, &total);
             const char* type = "other";
-            switch (ggml_backend_dev_type(d)) {
+            switch (tmem::dev_type(d)) {
                 case GGML_BACKEND_DEVICE_TYPE_CPU:  type = "cpu"; break;
                 case GGML_BACKEND_DEVICE_TYPE_GPU:  type = "gpu"; break;
                 case GGML_BACKEND_DEVICE_TYPE_IGPU: type = "igpu"; break;
                 default: break;
             }
             if (std::strcmp(type, "gpu") == 0 || std::strcmp(type, "igpu") == 0) have_gpu = true;
-            ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
-            list.push_back({{"id", ggml_backend_dev_name(d)}, {"description", ggml_backend_dev_description(d)},
-                            {"type", type}, {"backend", reg ? ggml_backend_reg_name(reg) : ""},
+            ggml_backend_reg_t reg = tmem::dev_maker(d);
+            list.push_back({{"id", tmem::dev_name(d)}, {"description", tmem::dev_about(d)},
+                            {"type", type}, {"backend", reg ? tmem::maker_name(reg) : ""},
                             {"free", free}, {"total", total}});
         }
         // One NVIDIA card shows up as both CUDA0 and Vulkan0: mark the Vulkan entry as the same GPU, so the
@@ -2658,19 +2662,19 @@ int main(int argc, char** argv) {
         const SystemSpecs s = system_specs();
         json gpus = json::array();
         size_t ram_total = 0;
-        for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
-            ggml_backend_dev_t d = ggml_backend_dev_get(i);
+        for (size_t i = 0; i < tmem::dev_count(); ++i) {
+            ggml_backend_dev_t d = tmem::dev_get(i);
             size_t free = 0, total = 0;
             tierlm::card_room(d, &free, &total);
-            const auto t = ggml_backend_dev_type(d);
+            const auto t = tmem::dev_type(d);
             if (t == GGML_BACKEND_DEVICE_TYPE_CPU) { ram_total = total; continue; }
             if (t != GGML_BACKEND_DEVICE_TYPE_GPU && t != GGML_BACKEND_DEVICE_TYPE_IGPU) continue;
-            ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
-            const std::string backend = reg ? ggml_backend_reg_name(reg) : "", desc = ggml_backend_dev_description(d);
+            ggml_backend_reg_t reg = tmem::dev_maker(d);
+            const std::string backend = reg ? tmem::maker_name(reg) : "", desc = tmem::dev_about(d);
             bool dup = false;                                   // one NVIDIA card is both CUDA0 and Vulkan0: list it once
             for (auto& g : gpus)
-                if (g["name"] == desc) { dup = true; if (backend == "CUDA" || backend == "ROCm") { g["id"] = ggml_backend_dev_name(d); g["backend"] = backend; g["api"] = gpu_api_text(backend); } }
-            if (!dup) gpus.push_back({{"id", ggml_backend_dev_name(d)}, {"name", desc}, {"backend", backend}, {"api", gpu_api_text(backend)},
+                if (g["name"] == desc) { dup = true; if (backend == "CUDA" || backend == "ROCm") { g["id"] = tmem::dev_name(d); g["backend"] = backend; g["api"] = gpu_api_text(backend); } }
+            if (!dup) gpus.push_back({{"id", tmem::dev_name(d)}, {"name", desc}, {"backend", backend}, {"api", gpu_api_text(backend)},
                                       {"vram", total}, {"integrated", t == GGML_BACKEND_DEVICE_TYPE_IGPU}});
         }
         json j = {{"version", TIERLM_VERSION}, {"os", s.os}, {"cpu", s.cpu}, {"hw_threads", (int)std::thread::hardware_concurrency()},
@@ -3052,7 +3056,7 @@ int main(int argc, char** argv) {
         const long long d = ((long long)want - cur) * conns;          // positions added (or dropped), all connections
         size_t vfree = 0, vtotal = 0, rfree = 0, rtotal = 0;
         eng.model->device_memory(vfree, vtotal);
-        if (auto c = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) ggml_backend_dev_memory(c, &rfree, &rtotal);
+        if (auto c = tmem::dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) tmem::dev_memory(c, &rfree, &rtotal);
         const long long dv = d * (long long)vram_tok, dr = d * (long long)ram_tok;
         const long long spare_v = 512ll << 20, spare_r = 2048ll << 20; // (room the GPU driver and Windows keep using)
         const bool fits_v = dv <= 0 || !eng.model->on_gpu() || dv + spare_v <= (long long)vfree;
@@ -3640,7 +3644,7 @@ int main(int argc, char** argv) {
             cached = head;
             suffix.assign(toks.begin() + common, toks.end());
             size_t free_ram = 0, total_ram = 0;
-            if (ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) ggml_backend_dev_memory(cpu, &free_ram, &total_ram);
+            if (ggml_backend_dev_t cpu = tmem::dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) tmem::dev_memory(cpu, &free_ram, &total_ram);
             const size_t need = (size_t)(model->kv_bytes_per_token() * opening) + ((size_t)256 << 20);   // about what the copy takes
             unsigned long long dfree = 0, dtot = 0;
             std::error_code dec;
@@ -4391,6 +4395,7 @@ int main(int argc, char** argv) {
                                 picks.push_back(std::vector<int32_t>(routing.begin() + (size_t)l * K, routing.begin() + (size_t)(l + 1) * K));
                         return send({{"type", "token"}, {"text", delta}, {"tps", tps}, {"n_past", tl_past}, {"routing", picks}});
                     }, tools);
+                ggml_calls_report("the reply");
                 json done = {{"type", "done"}, {"n_gen", g.n_gen}, {"gen_s", g.gen_s},
                              {"gen_tps", g.n_gen / std::max(g.gen_s, 1e-9)}, {"stop", g.stop}, {"n_past", tl_past},
                              // (for the details under the reply)
@@ -4874,8 +4879,8 @@ int main(int argc, char** argv) {
                     const bool can_hot = moe && !hp_.mamba;                 // (not yet for Nemotron: uneven expert counts)
                     const size_t n_gpus = eng.model->placement().gpus.size();
                     std::string gpu0 = n_gpus ? eng.model->placement().gpus[0].name : std::string();   // "CUDA0"...
-                    if (ggml_backend_dev_t d = n_gpus ? ggml_backend_dev_by_name(gpu0.c_str()) : nullptr)
-                        gpu0 = ggml_backend_dev_description(d);                                        // ...as people know it
+                    if (ggml_backend_dev_t d = n_gpus ? tmem::dev_by_name(gpu0.c_str()) : nullptr)
+                        gpu0 = tmem::dev_about(d);                                        // ...as people know it
                     // Each split is loaded once (a big model takes a minute or more to load) and measured without
                     // guessing and with it, since guessing changes which split wins: a check of several guessed words
                     // costs about one read per distinct expert, cheap with most experts in VRAM and not with them in

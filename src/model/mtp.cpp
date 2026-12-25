@@ -6,6 +6,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include "tmem.h"
 #include <windows.h>
 #endif
 #include "bf16_q8.h"
@@ -210,8 +211,8 @@ std::vector<float> Model::mtp_eval(const int32_t* ids, const float* h, int n_tok
             if (g.mrope) { pos[n_tok + i] = r[1]; pos[2 * n_tok + i] = r[2]; }
         }
         // (an input no step reads has no memory: NemoChonk's draft block uses no positions)
-        if (g.cells->buffer) ggml_backend_tensor_set(g.cells, cells.data(), 0, sizeof(int32_t) * n_tok);
-        if (g.pos->buffer) ggml_backend_tensor_set(g.pos, pos.data(), 0, sizeof(int32_t) * pos.size());
+        if (g.cells->buffer) tmem::write(g.cells, cells.data(), 0, sizeof(int32_t) * n_tok);
+        if (g.pos->buffer) tmem::write(g.pos, pos.data(), 0, sizeof(int32_t) * pos.size());
     }
     if (g.img) {                                                  // images: their words replace the embeddings
         std::vector<int32_t> tid(ids, ids + n_tok);
@@ -223,11 +224,11 @@ std::vector<float> Model::mtp_eval(const int32_t* ids, const float* h, int n_tok
             std::copy_n(im->words.data() + (size_t)(ids[t] - im->first) * hp.n_embd, hp.n_embd, words.data() + (size_t)t * hp.n_embd);
             tid[t] = 0; keep[t] = 0.0f;
         }
-        ggml_backend_tensor_set(g.inp, tid.data(), 0, sizeof(int32_t) * n_tok);
-        ggml_backend_tensor_set(g.keep, keep.data(), 0, sizeof(float) * n_tok);
-        ggml_backend_tensor_set(g.img, words.data(), 0, sizeof(float) * words.size());
-    } else ggml_backend_tensor_set(g.inp, ids, 0, sizeof(int32_t) * n_tok);
-    ggml_backend_tensor_set(g.h_in, h, 0, sizeof(float) * (size_t)hp.hidden_width() * n_tok);
+        tmem::write(g.inp, tid.data(), 0, sizeof(int32_t) * n_tok);
+        tmem::write(g.keep, keep.data(), 0, sizeof(float) * n_tok);
+        tmem::write(g.img, words.data(), 0, sizeof(float) * words.size());
+    } else tmem::write(g.inp, ids, 0, sizeof(int32_t) * n_tok);
+    tmem::write(g.h_in, h, 0, sizeof(float) * (size_t)hp.hidden_width() * n_tok);
     kv_ensure(kv_span(pos0 + n_tok));                              // (0.9.13: the draft block's cache grows too, see kv_grow_)
     if (g.mask) {
         const int n_kv = kv_span(pos0 + n_tok);                    // padded columns are future: -inf
@@ -239,7 +240,7 @@ std::vector<float> Model::mtp_eval(const int32_t* ids, const float* h, int n_tok
             std::fill(row, row + seen, zero);
             std::fill(row + seen, row + n_kv, ninf);
         }
-        ggml_backend_tensor_set(g.mask, mask.data(), 0, sizeof(ggml_fp16_t) * mask.size());
+        tmem::write(g.mask, mask.data(), 0, sizeof(ggml_fp16_t) * mask.size());
     }
     set_n_threads(cpu_, n_threads);
     const auto p1 = pclk::now();
@@ -251,8 +252,8 @@ std::vector<float> Model::mtp_eval(const int32_t* ids, const float* h, int n_tok
     const auto p2 = pclk::now();
     std::vector<float> out;
     if (want == MtpOut::Pick && pick && g.top && g.top_p) {       // the best token and its probability: 8 bytes
-        ggml_backend_tensor_get(g.top, &pick->tok, 0, sizeof(int32_t));
-        ggml_backend_tensor_get(g.top_p, &pick->p, 0, sizeof(float));
+        tmem::read(g.top, &pick->tok, 0, sizeof(int32_t));
+        tmem::read(g.top_p, &pick->p, 0, sizeof(float));
     } else if (want != MtpOut::Nothing) {
         read_out(g.logits, out, hp.n_vocab);
         if (want == MtpOut::Pick && pick) {                       // (TIERLM_MTP_GPU_PICK=0: worked out here)
@@ -267,7 +268,7 @@ std::vector<float> Model::mtp_eval(const int32_t* ids, const float* h, int n_tok
     }
     if (h_out) {
         h_out->resize((size_t)hp.hidden_width() * n_tok);
-        ggml_backend_tensor_get(g.hidden, h_out->data(), 0, sizeof(float) * h_out->size());
+        tmem::read(g.hidden, h_out->data(), 0, sizeof(float) * h_out->size());
     }
     if (std::getenv("TIERLM_PROFILE") && n_tok == 1) {           // every 64 one-token steps: where their time went
         auto& q = prof_mtp_;

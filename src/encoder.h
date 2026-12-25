@@ -17,6 +17,7 @@ struct ggml_backend_buffer;
 struct ggml_context;
 struct ggml_tensor;
 namespace tierlm::gg { class File; }
+namespace tlm { class Embedder; }
 
 namespace tierlm {
 
@@ -40,10 +41,12 @@ public:
     int max_tokens() const { return n_ctx_; }
     Pooling pooling() const { return pooling_; }
     size_t weight_bytes() const { return weight_bytes_; }
-    bool on_gpu() const { return main_ != cpu_; }
+    bool on_gpu() const { return own_ || main_ != cpu_; }
 
 private:
-    Encoder() = default;
+    Encoder();
+    bool own_open(int card, const std::string& path);        // on the card by our own kernels; false: ggml's graph then
+    std::vector<float> pooled(const std::vector<float>& hid, int n) const;
     struct Layer {
         ggml_tensor *qkv = nullptr, *qkv_b = nullptr, *q = nullptr, *q_b = nullptr, *k = nullptr, *k_b = nullptr,
                     *v = nullptr, *v_b = nullptr, *o = nullptr, *o_b = nullptr;
@@ -65,6 +68,9 @@ private:
     ggml_backend_buffer* wbuf_ = nullptr;
     ggml_backend_sched* sched_ = nullptr;
     size_t weight_bytes_ = 0;
+    std::unique_ptr<tlm::Embedder> own_;      // the blocks on the card (engine/core/embed_gpu.inc); the tables below stay in RAM
+    std::vector<uint8_t> rows_raw_;           // the token table as in the file, for own_
+    std::vector<float> type_row_, pos_rows_;
 };
 
 }

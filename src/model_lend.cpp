@@ -1,4 +1,5 @@
 // (0.9.13) VRAM lent to experts: see Model::lend_ in model.h.
+#include "tmem.h"
 #include "model.h"
 #include "backends.h"
 #include "card_mem.h"
@@ -39,12 +40,12 @@ void Model::lend_maps(size_t k) {
         mk[e] = vram ? 1.0f : 0.0f;
         hb[e] = vram ? 0.0f : -1e9f;
     }
-    ggml_backend_tensor_set(ll.map_hot, mh.data(), 0, sizeof(int32_t) * E);
-    ggml_backend_tensor_set(ll.map_cold, mc.data(), 0, sizeof(int32_t) * E);
-    ggml_backend_tensor_set(ll.mask, mk.data(), 0, sizeof(float) * E);
-    if (ll.map_hot_g) ggml_backend_tensor_set(ll.map_hot_g, mh.data(), 0, sizeof(int32_t) * E);
-    if (ll.hot_bias_g) ggml_backend_tensor_set(ll.hot_bias_g, hb.data(), 0, sizeof(float) * E);
-    if (ll.hot_mask_g) ggml_backend_tensor_set(ll.hot_mask_g, mk.data(), 0, sizeof(float) * E);
+    tmem::write(ll.map_hot, mh.data(), 0, sizeof(int32_t) * E);
+    tmem::write(ll.map_cold, mc.data(), 0, sizeof(int32_t) * E);
+    tmem::write(ll.mask, mk.data(), 0, sizeof(float) * E);
+    if (ll.map_hot_g) tmem::write(ll.map_hot_g, mh.data(), 0, sizeof(int32_t) * E);
+    if (ll.hot_bias_g) tmem::write(ll.hot_bias_g, hb.data(), 0, sizeof(float) * E);
+    if (ll.hot_mask_g) tmem::write(ll.hot_mask_g, mk.data(), 0, sizeof(float) * E);
 }
 
 // Every lent copy given back: the maps first (their experts are in RAM again), then the memory, once nothing queued
@@ -61,7 +62,7 @@ void Model::lend_drop() {
         lend_maps(k);
         any = true;
     }
-    if (!gpus_.empty()) ggml_backend_synchronize(gpus_[0]);
+    if (!gpus_.empty()) tmem::queue_wait(gpus_[0]);
     size_t freed = 0;
     for (LendLayer& dl : lend_)
         for (LendPart& p : dl.parts)
@@ -81,7 +82,7 @@ void Model::lend_fill(int max_experts) {
     if (!lend_buf_ || lend_full_ || gpus_.empty() || max_experts <= 0) return;
     ggml_backend_t gpu = gpus_[0];
     size_t fr = 0, tot = 0;
-    card_room(ggml_backend_get_device(gpu), &fr, &tot);
+    card_room(tmem::queue_device(gpu), &fr, &tot);
     long long room = (long long)fr - ((long long)limit_hide_mb_ << 20) - (long long)lend_margin_;
     if (room <= 0) {
         lend_full_ = true;
@@ -147,9 +148,9 @@ void Model::lend_fill(int max_experts) {
             const LendPart& p = dl.parts[q];
             const uint8_t* in_pool = pool_ && pool_->has(ll.layer, c.e) ? pool_->at(ll.layer, pool_part(ll.layer, ll.parts[q].cold))[c.e] : nullptr;
             const char* src = in_pool ? (const char*)in_pool : (const char*)ll.parts[q].cold->data + (size_t)ll.cold_of[c.e] * p.per;
-            ggml_backend_tensor_set_async(gpu, p.view, src, (size_t)(ll.H + 1 + j) * p.per, p.per);
+            tmem::write_async(gpu, p.view, src, (size_t)(ll.H + 1 + j) * p.per, p.per);
         }
-        if (pool_ && pool_->has(ll.layer, c.e)) { ggml_backend_synchronize(gpu); pool_->drop(ll.layer, c.e); }   // (its bytes have been read: the place is free)
+        if (pool_ && pool_->has(ll.layer, c.e)) { tmem::queue_wait(gpu); pool_->drop(ll.layer, c.e); }   // (its bytes have been read: the place is free)
         dl.expert.push_back(c.e);
         ll.slot_of[c.e] = ll.H + 1 + (int)j;
         touched[c.k] = 1;
@@ -182,7 +183,7 @@ void Model::lend_before_step(int n_tok) {
         static const bool log = std::getenv("TIERLM_LEND_LOG") != nullptr;
         auto free_mb = [&]() -> long long {
             size_t fr = 0, tot = 0;
-            if (!gpus_.empty()) card_room(ggml_backend_get_device(gpus_[0]), &fr, &tot);
+            if (!gpus_.empty()) card_room(tmem::queue_device(gpus_[0]), &fr, &tot);
             return (long long)(fr >> 20) - limit_hide_mb_;
         };
         const long long f0 = log ? free_mb() : 0;
@@ -211,13 +212,13 @@ void Model::lend_after_alloc(int n_tok) {
 // The stream's slots (setup_stream) given back: the buffer freed, each slot tensor's place in it kept.
 void Model::stream_park() {
     if (!stream_.buf || !stream_.ctx) return;
-    if (stream_.copy) ggml_backend_synchronize(stream_.copy);
-    const char* base = (const char*)ggml_backend_buffer_get_base(stream_.buf);
+    if (stream_.copy) tmem::queue_wait(stream_.copy);
+    const char* base = (const char*)tmem::place_base(stream_.buf);
     stream_park_.clear();
     for (ggml_tensor* t = ggml_get_first_tensor(stream_.ctx); t; t = ggml_get_next_tensor(stream_.ctx, t))
         if (t->buffer == stream_.buf) stream_park_.push_back({t, (size_t)((const char*)t->data - base)});
-    stream_park_size_ = ggml_backend_buffer_get_size(stream_.buf);
-    ggml_backend_buffer_free(stream_.buf);
+    stream_park_size_ = tmem::place_size(stream_.buf);
+    tmem::place_free(stream_.buf);
     stream_.buf = nullptr;
     for (auto& [t, off] : stream_park_) { t->buffer = nullptr; t->data = nullptr; }
 }
@@ -225,9 +226,9 @@ void Model::stream_park() {
 // ... and made again before a long prompt: a new buffer, each tensor at its old place in it
 bool Model::stream_unpark() {
     if (stream_park_.empty() || gpus_.empty()) return false;
-    ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer(ggml_backend_get_default_buffer_type(gpus_[0]), stream_park_size_);
+    ggml_backend_buffer_t b = tmem::kind_alloc(tmem::queue_kind(gpus_[0]), stream_park_size_);
     if (!b) return false;
-    char* base = (char*)ggml_backend_buffer_get_base(b);
+    char* base = (char*)tmem::place_base(b);
     for (auto& [t, off] : stream_park_) { t->buffer = b; t->data = base + off; }
     stream_.buf = b;
     stream_park_.clear();

@@ -6,6 +6,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include "tmem.h"
 #include <windows.h>
 #endif
 #include "model.h"
@@ -47,22 +48,22 @@ namespace tierlm {
 void Model::setup_stream() {
     if (const char* e = std::getenv("TIERLM_STREAM"); e && !std::strcmp(e, "0")) return;
     if (gpus_.size() != 1 || main_ == cpu_) return;
-    ggml_backend_dev_t dev = ggml_backend_get_device(gpus_[0]);
-    if (!cuda_like(ggml_backend_dev_name(dev))) return;
+    ggml_backend_dev_t dev = tmem::queue_device(gpus_[0]);
+    if (!cuda_like(tmem::dev_name(dev))) return;
     size_t dev_total = 0;
     {   size_t fr = 0;
         card_room(dev, &fr, &dev_total);
     }
-    ggml_backend_buffer_type_t host = ggml_backend_dev_host_buffer_type(dev);
+    ggml_backend_buffer_type_t host = tmem::dev_host_kind(dev);
     if (!host) return;
-    ggml_backend_buffer_type_t vbuft = ggml_backend_get_default_buffer_type(gpus_[0]);
-    auto bytes_of = [&](const ggml_tensor* t) -> size_t { return t ? GGML_PAD(ggml_backend_buft_get_alloc_size(vbuft, t), 256) : 0; };   // (CUDA pads quantized rows)
+    ggml_backend_buffer_type_t vbuft = tmem::queue_kind(gpus_[0]);
+    auto bytes_of = [&](const ggml_tensor* t) -> size_t { return t ? GGML_PAD(tmem::kind_bytes(vbuft, t), 256) : 0; };   // (CUDA pads quantized rows)
     std::vector<int> ls;
     size_t per = 0;
     for (int i = 0; i < (int)layers_.size(); ++i) {
         const Layer& L = layers_[i];
         if (!L.map_hot || L.cold_mapped || !L.down_xc || !L.down_xc->buffer) continue;
-        if (ggml_backend_buffer_get_type(L.down_xc->buffer) != host) continue;   // (not pinned)
+        if (tmem::place_kind(L.down_xc->buffer) != host) continue;   // (not pinned)
         ls.push_back(i);
         per = std::max(per, bytes_of(L.gate_up_xc) + bytes_of(L.gate_xc) + bytes_of(L.up_xc) + bytes_of(L.down_xc));
     }
@@ -91,21 +92,21 @@ void Model::setup_stream() {
     static const bool dbg = std::getenv("TIERLM_STREAM_DEBUG") != nullptr;
     if (dbg) std::fprintf(stderr, "stream: %zu layers, %zu bytes a slot\n", ls.size(), per);
     Stream& S = stream_;
-    S.copy = ggml_backend_dev_init(dev, nullptr);
+    S.copy = tmem::dev_start(dev, nullptr);
     S.ev[0] = S.copy ? ggml_backend_event_new(dev) : nullptr;
     S.ev[1] = S.copy ? ggml_backend_event_new(dev) : nullptr;
-    S.buf = S.ev[0] && S.ev[1] ? ggml_backend_buft_alloc_buffer(vbuft, 2 * per) : nullptr;
+    S.buf = S.ev[0] && S.ev[1] ? tmem::kind_alloc(vbuft, 2 * per) : nullptr;
     if (!S.buf) {
         std::fprintf(stderr, "note: long prompts: no second GPU queue or no room for its two slots (%.0f MB); copied as before\n", 2.0 * per / 1048576.0);
         for (auto*& e : S.ev) { if (e) ggml_backend_event_free(e); e = nullptr; }
-        if (S.copy) ggml_backend_free(S.copy);
+        if (S.copy) tmem::queue_free(S.copy);
         S.copy = nullptr;
         return;
     }
     if (dbg) std::fprintf(stderr, "stream: queue, events and slots made\n");
     ggml_init_params ip{ 8 * visits.size() * ggml_tensor_overhead() + 1024, nullptr, /*no_alloc=*/true };
     S.ctx = ggml_init(ip);
-    char* base = (char*)ggml_backend_buffer_get_base(S.buf);
+    char* base = (char*)tmem::place_base(S.buf);
     size_t zero_need = 0;
     for (int i : ls) layers_[i].stream_turn = 0;                     // (streamed: see visits for when)
     for (size_t k = 0; k < visits.size(); ++k) {
@@ -115,14 +116,14 @@ void Model::setup_stream() {
         auto slot = [&](const ggml_tensor* src) -> ggml_tensor* {
             if (!src) return nullptr;
             ggml_tensor* t = ggml_dup_tensor(S.ctx, src);
-            ggml_backend_tensor_alloc(S.buf, t, base + off);
+            tmem::put(S.buf, t, base + off);
             // CUDA pads a quantized tensor whose rows aren't a multiple of 512 wide and its matrix kernels read the
             // padding expecting zeros; the two layers sharing a slot lay out differently, so one's padding can hold
             // the other's weights (read as NaN scales: the reply came out as "!!!!"). Zeroed after each copy.
-            const size_t pad = ggml_backend_buft_get_alloc_size(vbuft, src) - ggml_nbytes(src);
+            const size_t pad = tmem::kind_bytes(vbuft, src) - tmem::bytes(src);
             if (pad > 0) {
                 ggml_tensor* p = ggml_new_tensor_1d(S.ctx, GGML_TYPE_I8, (int64_t)pad);
-                ggml_backend_tensor_alloc(S.buf, p, (char*)t->data + ggml_nbytes(src));
+                tmem::put(S.buf, p, (char*)t->data + tmem::bytes(src));
                 S.pads.back().push_back(p);
                 zero_need = std::max(zero_need, pad);
             }
@@ -133,9 +134,9 @@ void Model::setup_stream() {
         if (dbg && (k == 0 || k + 1 == visits.size())) std::fprintf(stderr, "stream: turn %zu (layer %d)'s slot tensors made\n", k, visits[k]);
     }
     if (zero_need) {
-        S.zeros = ggml_backend_buft_alloc_buffer(host, zero_need);
+        S.zeros = tmem::kind_alloc(host, zero_need);
         if (!S.zeros) { std::fprintf(stderr, "note: long prompts: no pinned memory for the slots' padding; copied as before\n"); return; }
-        ggml_backend_buffer_clear(S.zeros, 0);
+        tmem::place_clear(S.zeros, 0);
     }
     S.layers = ls;
     S.visits = visits;
@@ -160,9 +161,9 @@ void Model::stream_send(int turn) {
     const std::pair<ggml_tensor*, ggml_tensor*> parts[4] = { {sl[0], L.gate_up_xc}, {sl[1], L.gate_xc},
                                                              {sl[2], L.up_xc}, {sl[3], L.down_xc} };
     for (auto [dst, src] : parts)
-        if (dst && src) { ggml_backend_tensor_set_async(stream_.copy, dst, src->data, 0, ggml_nbytes(src)); stream_sent_ += (double)ggml_nbytes(src); }
-    const void* z = stream_.zeros ? ggml_backend_buffer_get_base(stream_.zeros) : nullptr;
-    for (ggml_tensor* p : stream_.pads[turn]) if (z) ggml_backend_tensor_set_async(stream_.copy, p, z, 0, ggml_nbytes(p));
+        if (dst && src) { tmem::write_async(stream_.copy, dst, src->data, 0, tmem::bytes(src)); stream_sent_ += (double)tmem::bytes(src); }
+    const void* z = stream_.zeros ? tmem::place_base(stream_.zeros) : nullptr;
+    for (ggml_tensor* p : stream_.pads[turn]) if (z) tmem::write_async(stream_.copy, p, z, 0, tmem::bytes(p));
     ggml_backend_event_record(stream_.ev[turn % 2], stream_.copy);
 }
 
@@ -257,7 +258,7 @@ bool Model::reserve_worst(bool probe) {
             ggml_backend_sched_reset(sched_);
             for (int i = 0; i < nb; ++i)
                 std::fprintf(stderr, "reserve: %d tokens ending at %d: %s wants %.0f MB (%d graph nodes, %d parts)\n", n, end,
-                             ggml_backend_name(ggml_backend_sched_get_backend(sched_, i)), sizes[i] / 1048576.0, ggml_graph_n_nodes(g.gf), n_splits);
+                             tmem::queue_name(ggml_backend_sched_get_backend(sched_, i)), sizes[i] / 1048576.0, ggml_graph_n_nodes(g.gf), n_splits);
             ggml_free(g.ctx);
         }
     bool ok = true;
@@ -301,7 +302,7 @@ int Model::kv_chunk_rows(int n_tok, int n_kv) const {
         for (const Layer& L : layers_)
             if (L.k_cache && L.v_cache) {
                 row = std::max<uint64_t>(row, L.k_cache->nb[2] + L.v_cache->nb[2]);
-                quant = quant || ggml_is_quantized(L.k_cache->type);
+                quant = quant || tmem::type_packed(L.k_cache->type);
             }
         if ((uint64_t)n_kv * row * (quant ? 3 : 1) <= kKvWholeMax) return 0;
     }

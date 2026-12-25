@@ -6,6 +6,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include "tmem.h"
 #include <windows.h>
 #endif
 #include "bf16_q8.h"
@@ -46,7 +47,7 @@ void Model::make_kv(int ctx, int n_seq) {
     engine_free();                                                // (engine: it holds the caches' places; made again when needed)
     const Hparams& hp = hp_;
     // (guessing ahead's copies of the running memories: made again for the new ones, see draft_mark)
-    for (auto* b : draft_buf_) ggml_backend_buffer_free(b);
+    for (auto* b : draft_buf_) tmem::place_free(b);
     draft_buf_.clear(); draft_tab_.reset(); draft_keep_.clear(); draft_pass_.clear();
     const int nl_all = hp.n_layer + (mtp_ ? 1 : 0), G = (int)gpus_.size(), hd = hp.head_dim;
     const ggml_type kv_type = (ggml_type)kv_t_;
@@ -159,14 +160,14 @@ void Model::make_kv(int ctx, int n_seq) {
         for (ggml_tensor* t : kv_t[0]) {
             const int last = t->ne[2] > 1 ? 2 : 1;                   // (keys, values: [hd, heads, rows]; indexer keys: [dim, rows])
             const bool rows_ctx = t->ne[last] == ctx && (last == 2 || t->ne[2] == 1) && t->ne[3] == 1 && ggml_is_contiguous(t);
-            ggml_backend_buffer_t b = rows_ctx && cm.alloc ? cm.alloc(cm.dev, ggml_nbytes(t)) : nullptr;
+            ggml_backend_buffer_t b = rows_ctx && cm.alloc ? cm.alloc(cm.dev, tmem::bytes(t)) : nullptr;
             if (!b) { rest.push_back(t); continue; }
             t->buffer = b;
-            t->data = ggml_backend_buffer_get_base(b);
+            t->data = tmem::place_base(b);
             kv_grow_.push_back({t, b, t->nb[last], t->ne[last], 0});
             kvbufs_.push_back(b);
-            place_.gpus[0].kv += ggml_backend_buffer_get_size(b);
-            kv_bytes_ += ggml_backend_buffer_get_size(b);
+            place_.gpus[0].kv += tmem::place_size(b);
+            kv_bytes_ += tmem::place_size(b);
         }
         kv_t[0] = rest;
     }
@@ -175,9 +176,9 @@ void Model::make_kv(int ctx, int n_seq) {
         if (ts.empty()) continue;
         ggml_backend_buffer* b = card_alloc_n(kv_bufts_[tier], ts.data(), (int)ts.size(), G == 1);
         if (!b) throw std::runtime_error("not enough memory for the KV cache (try a smaller context)");
-        ggml_backend_buffer_clear(b, 0);
-        kv_bytes_ += ggml_backend_buffer_get_size(b);
-        if (tier < G) place_.gpus[tier].kv += ggml_backend_buffer_get_size(b);
+        tmem::place_clear(b, 0);
+        kv_bytes_ += tmem::place_size(b);
+        if (tier < G) place_.gpus[tier].kv += tmem::place_size(b);
         kvbufs_.push_back(b);
     }
     for (int i = 0; i < hp.n_layer; ++i)                              // Gemma 4: the layers sharing an earlier one's cache
@@ -185,7 +186,7 @@ void Model::make_kv(int ctx, int n_seq) {
     if (!kv_grow_.empty()) {
         kv_ensure(std::min(ctx, 8192));
         size_t full = 0;
-        for (const KvGrow& k : kv_grow_) full += ggml_nbytes(k.t);
+        for (const KvGrow& k : kv_grow_) full += tmem::bytes(k.t);
         std::fprintf(stderr, "context memory: grows with the conversation (%zu tensors, %.2f GB at the full %d tokens, %.2f GB mapped now)\n",
                      kv_grow_.size(), full / 1e9, ctx, (full - kv_unmapped()) / 1e9);
     }
@@ -201,18 +202,18 @@ void Model::kv_ensure(int rows) {
     auto up = [g](size_t x) { return (x + g - 1) / g * g; };
     size_t need = 0;
     for (const KvGrow& k : kv_grow_) {
-        const size_t to = std::min(up((size_t)std::min<int64_t>(want_rows, k.rows) * k.row), ggml_backend_buffer_get_size(k.buf));
+        const size_t to = std::min(up((size_t)std::min<int64_t>(want_rows, k.rows) * k.row), tmem::place_size(k.buf));
         if (to > k.mapped) need += to - k.mapped;
     }
     if (need) {
         auto room = [&]() -> long long {
             size_t fr = 0, tot = 0;
-            card_room(ggml_backend_get_device(gpus_[0]), &fr, &tot);
+            card_room(tmem::queue_device(gpus_[0]), &fr, &tot);
             return (long long)fr - ((long long)limit_hide_mb_ << 20) - (long long)lend_margin_;
         };
         if ((long long)need > room() && lent_experts() > 0) lend_drop();
         for (KvGrow& k : kv_grow_) {
-            const size_t to = std::min(up((size_t)std::min<int64_t>(want_rows, k.rows) * k.row), ggml_backend_buffer_get_size(k.buf));
+            const size_t to = std::min(up((size_t)std::min<int64_t>(want_rows, k.rows) * k.row), tmem::place_size(k.buf));
             if (to <= k.mapped) continue;
             if (!lend_commit_(k.buf, k.mapped, to - k.mapped)) {
                 if (lent_experts() > 0) { lend_drop(); if (lend_commit_(k.buf, k.mapped, to - k.mapped)) goto mapped; }
@@ -220,7 +221,7 @@ void Model::kv_ensure(int rows) {
                                          std::to_string(kv_rows_) + " tokens): start a new chat, or load the model with a smaller prompt batch");
             }
         mapped:
-            ggml_backend_tensor_memset(k.t, 0, k.mapped, std::min(to, ggml_nbytes(k.t)) - k.mapped);
+            tmem::fill(k.t, 0, k.mapped, std::min(to, tmem::bytes(k.t)) - k.mapped);
             k.mapped = to;
         }
     }
@@ -228,7 +229,7 @@ void Model::kv_ensure(int rows) {
     // moving this model's memory off the card)
     if (kv_solo_ > 0 && need && want_rows > kv_solo_ && !kv_tight_told_) {
         size_t fr = 0, tot = 0;
-        card_room(ggml_backend_get_device(gpus_[0]), &fr, &tot);
+        card_room(tmem::queue_device(gpus_[0]), &fr, &tot);
         if (tot && fr < ((size_t)384 << 20)) {
             kv_tight_told_ = true;
             std::fprintf(stderr, "context memory: this conversation reached %lld tokens and the card is nearly full (%zu MB free): longer than "
@@ -241,7 +242,7 @@ void Model::kv_ensure(int rows) {
 
 size_t Model::kv_unmapped() const {
     size_t u = 0;
-    for (const KvGrow& k : kv_grow_) u += ggml_backend_buffer_get_size(k.buf) - k.mapped;
+    for (const KvGrow& k : kv_grow_) u += tmem::place_size(k.buf) - k.mapped;
     return u;
 }
 
@@ -286,7 +287,7 @@ size_t Model::kv_bytes_per_token(size_t* in_vram) const {
 
 void Model::free_kv() {
     engine_settle();                                              // (the new engine's queued commit first)
-    for (auto* b : kvbufs_) if (b) ggml_backend_buffer_free(b);
+    for (auto* b : kvbufs_) if (b) tmem::place_free(b);
     kvbufs_.clear();
     kv_tab_.reset();
 }
@@ -311,23 +312,23 @@ void Model::resize_ctx(int new_ctx) {
     struct Kept { std::vector<uint8_t> k, v; std::vector<std::vector<uint8_t>> conv, ssm, ple, ink; };
     const int n_all = nl_all + (int)loop_slots_.size();          // (Inkling 2: the loop's later passes after the rest)
     std::vector<Kept> kept(n_all);
-    auto get = [](ggml_tensor* t, size_t bytes) { std::vector<uint8_t> d(bytes); if (bytes) ggml_backend_tensor_get(t, d.data(), 0, bytes); return d; };
+    auto get = [](ggml_tensor* t, size_t bytes) { std::vector<uint8_t> d(bytes); if (bytes) tmem::read(t, d.data(), 0, bytes); return d; };
     for (int i = 0; i < n_all; ++i) {
         auto& L = i < hp.n_layer ? layers_[i] : i < nl_all ? *mtp_ : loop_slots_[i - nl_all];
-        for (ggml_tensor* t : L.ple_states) kept[i].ple.push_back(get(t, ggml_nbytes(t)));
-        for (ggml_tensor* t : L.ink_states) kept[i].ink.push_back(get(t, ggml_nbytes(t)));
+        for (ggml_tensor* t : L.ple_states) kept[i].ple.push_back(get(t, tmem::bytes(t)));
+        for (ggml_tensor* t : L.ink_states) kept[i].ink.push_back(get(t, tmem::bytes(t)));
         if (L.d4_win) {                                           // DeepSeek V4: rings whole, entries up to hi_
             for (ggml_tensor* t : {L.d4_win, L.d4_c_rkv, L.d4_c_rgate, L.d4_i_rkv, L.d4_i_rgate, L.d4_ce, L.d4_ie})
-                kept[i].conv.push_back(t ? get(t, std::min(ggml_nbytes(t), t == L.d4_ce || t == L.d4_ie ?
-                                                           (size_t)(hi_ / hp.d4_ratio_at(i) + 1) * t->nb[1] : ggml_nbytes(t))) : std::vector<uint8_t>());
+                kept[i].conv.push_back(t ? get(t, std::min(tmem::bytes(t), t == L.d4_ce || t == L.d4_ie ?
+                                                           (size_t)(hi_ / hp.d4_ratio_at(i) + 1) * t->nb[1] : tmem::bytes(t))) : std::vector<uint8_t>());
         } else if (L.recurrent) {
             for (int s = 0; s < n_seq; ++s) {
-                kept[i].conv.push_back(get(L.conv_states[s], ggml_nbytes(L.conv_states[s])));
-                kept[i].ssm.push_back(get(L.ssm_states[s], ggml_nbytes(L.ssm_states[s])));
+                kept[i].conv.push_back(get(L.conv_states[s], tmem::bytes(L.conv_states[s])));
+                kept[i].ssm.push_back(get(L.ssm_states[s], tmem::bytes(L.ssm_states[s])));
             }
         } else if (L.k_cache && ringed(L)) {                       // rings: whole (their size doesn't change)
-            kept[i].k = get(L.k_cache, ggml_nbytes(L.k_cache));
-            if (L.v_cache) kept[i].v = get(L.v_cache, ggml_nbytes(L.v_cache));
+            kept[i].k = get(L.k_cache, tmem::bytes(L.k_cache));
+            if (L.v_cache) kept[i].v = get(L.v_cache, tmem::bytes(L.v_cache));
         } else if (L.k_cache) {
             kept[i].k = get(L.k_cache, (size_t)hi_ * L.k_cache->nb[2]);
             if (L.v_cache) kept[i].v = get(L.v_cache, (size_t)hi_ * L.v_cache->nb[2]);
@@ -349,23 +350,23 @@ void Model::resize_ctx(int new_ctx) {
     for (int i = 0; i < n_all; ++i) {
         auto& L = i < hp.n_layer ? layers_[i] : i < nl_all ? *mtp_ : loop_slots_[i - nl_all];
         for (size_t s = 0; s < L.ple_states.size() && s < kept[i].ple.size(); ++s)
-            ggml_backend_tensor_set(L.ple_states[s], kept[i].ple[s].data(), 0, kept[i].ple[s].size());
+            tmem::write(L.ple_states[s], kept[i].ple[s].data(), 0, kept[i].ple[s].size());
         for (size_t s = 0; s < L.ink_states.size() && s < kept[i].ink.size(); ++s)
-            ggml_backend_tensor_set(L.ink_states[s], kept[i].ink[s].data(), 0, kept[i].ink[s].size());
+            tmem::write(L.ink_states[s], kept[i].ink[s].data(), 0, kept[i].ink[s].size());
         if (L.d4_win) {
             size_t j = 0;
             for (ggml_tensor* t : {L.d4_win, L.d4_c_rkv, L.d4_c_rgate, L.d4_i_rkv, L.d4_i_rgate, L.d4_ce, L.d4_ie}) {
                 const auto& d = kept[i].conv[j++];
-                if (t && !d.empty()) ggml_backend_tensor_set(t, d.data(), 0, std::min(d.size(), ggml_nbytes(t)));
+                if (t && !d.empty()) tmem::write(t, d.data(), 0, std::min(d.size(), tmem::bytes(t)));
             }
         } else if (L.recurrent) {
             for (int s = 0; s < n_seq; ++s) {
-                ggml_backend_tensor_set(L.conv_states[s], kept[i].conv[s].data(), 0, kept[i].conv[s].size());
-                ggml_backend_tensor_set(L.ssm_states[s], kept[i].ssm[s].data(), 0, kept[i].ssm[s].size());
+                tmem::write(L.conv_states[s], kept[i].conv[s].data(), 0, kept[i].conv[s].size());
+                tmem::write(L.ssm_states[s], kept[i].ssm[s].data(), 0, kept[i].ssm[s].size());
             }
         } else if (L.k_cache) {
-            if (!kept[i].k.empty()) ggml_backend_tensor_set(L.k_cache, kept[i].k.data(), 0, kept[i].k.size());
-            if (!kept[i].v.empty()) ggml_backend_tensor_set(L.v_cache, kept[i].v.data(), 0, kept[i].v.size());
+            if (!kept[i].k.empty()) tmem::write(L.k_cache, kept[i].k.data(), 0, kept[i].k.size());
+            if (!kept[i].v.empty()) tmem::write(L.v_cache, kept[i].v.data(), 0, kept[i].v.size());
         }
     }
     if (!err.empty()) throw std::runtime_error("the context stays at " + std::to_string(old_ctx) + " tokens: " + err);
@@ -389,7 +390,7 @@ void Model::remake_kv(int new_ctx, const std::string& type) {
     const int want = type == "f32" ? GGML_TYPE_F32 : type == "q8_0" ? GGML_TYPE_Q8_0 : type == "q5_0" ? GGML_TYPE_Q5_0 :
                      type == "q4_0" ? GGML_TYPE_Q4_0 : type == "f16" ? GGML_TYPE_F16 : -1;
     if (want < 0) throw std::runtime_error("unknown context memory type: " + type);
-    if (ggml_is_quantized((ggml_type)want) && (!flash_attn_ || hp_.head_dim % 32 != 0))
+    if (tmem::type_packed((ggml_type)want) && (!flash_attn_ || hp_.head_dim % 32 != 0))
         throw std::runtime_error("a " + type + " context memory needs flash attention and whole 32-value heads");
     release_pending();
     drop_plans();                                               // (the kept graphs point at the cache that is about to be freed)
@@ -458,7 +459,7 @@ void Model::qsa_upload_blocks() {
         for (int64_t b = 0; b < nb; ++b) std::copy_n(bl.data() + b * D, D, rows.data() + (b * Q.ratio + Q.ratio - 1) * D);
         std::vector<ggml_fp16_t> h((size_t)(n * D));
         halves_of(rows.data(), h.data(), n * D);
-        ggml_backend_tensor_set(L.qsa_kc, h.data(), 0, h.size() * sizeof(ggml_fp16_t));
+        tmem::write(L.qsa_kc, h.data(), 0, h.size() * sizeof(ggml_fp16_t));
     }
 }
 
@@ -475,7 +476,7 @@ void Model::qsa_upload() {
         if (n <= 0) continue;
         std::vector<ggml_fp16_t> h((size_t)(n * D));
         halves_of(k.data(), h.data(), n * D);
-        ggml_backend_tensor_set(L.qsa_kc, h.data(), 0, h.size() * sizeof(ggml_fp16_t));
+        tmem::write(L.qsa_kc, h.data(), 0, h.size() * sizeof(ggml_fp16_t));
     }
 }
 

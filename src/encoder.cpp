@@ -1,24 +1,37 @@
+#include "tmem.h"
 #include "card_mem.h"
 #include "encoder.h"
 #include "backends.h"
 #include "ggml.h"
 #include "ggml-backend.h"
 #include "gguf_read.h"
+#include "vision.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <mutex>
 #include <stdexcept>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+#if defined(TIERLM_Q4X_ENGINE)
+#include "cpu/cpu.h"
+#include "tlm/embed.h"
+#else
+namespace tlm { class Embedder {}; }
+#endif
 
 namespace tierlm {
 
 bool is_encoder_arch(const std::string& arch) { return arch == "bert" || arch == "nomic-bert"; }
 
+Encoder::Encoder() = default;
 Encoder::~Encoder() {
     if (sched_) ggml_backend_sched_free(sched_);
-    if (wbuf_) ggml_backend_buffer_free(wbuf_);
-    if (main_ && main_ != cpu_) ggml_backend_free(main_);
-    if (cpu_) { forget_cpu_backend(cpu_); ggml_backend_free(cpu_); }
+    if (wbuf_) tmem::place_free(wbuf_);
+    if (main_ && main_ != cpu_) tmem::queue_free(main_);
+    if (cpu_) { forget_cpu_backend(cpu_); tmem::queue_free(cpu_); }
     if (gguf_) gg::close(gguf_);
 }
 
@@ -27,8 +40,13 @@ std::unique_ptr<Encoder> Encoder::load(const std::string& path, const std::strin
     std::string why;
     e->gguf_ = gg::open(path, &why);
     if (!e->gguf_) throw std::runtime_error("failed to read GGUF: " + why);
-    e->wt_.add_all(e->gguf_);
     gg::File* g = e->gguf_;
+    // TIERLM_EMBED_EXACT=1 (developers): every matrix as 32-bit floats, on the processor: what the others are measured against
+    const bool exact = std::getenv("TIERLM_EMBED_EXACT") != nullptr;
+    if (exact) {
+        e->wt_.room((size_t)gg::n_tensors(g));
+        for (int64_t i = 0; i < gg::n_tensors(g); ++i) e->wt_.add(gg::tensor_name(g, i), GGML_TYPE_F32, gg::tensor_dims(g, i), gg::tensor_ne(g, i));
+    } else e->wt_.add_all(g);
     auto sval = [&](const std::string& k) -> std::string {
         int64_t id = gg::find_key(g, k.c_str());
         return id >= 0 && gg::kv_type(g, id) == gg::Str ? gg::val_str(g, id) : "";
@@ -95,7 +113,7 @@ std::unique_ptr<Encoder> Encoder::load(const std::string& path, const std::strin
         L.out_norm = T(b + "layer_output_norm.weight", true); L.out_norm_b = T(b + "layer_output_norm.bias", false);
         e->layers_.push_back(L);
     }
-    for (ggml_tensor* t : e->wt_) e->weight_bytes_ += ggml_nbytes(t);
+    for (ggml_tensor* t : e->wt_) e->weight_bytes_ += tmem::bytes(t);
 
     // ---- the device: a GPU when the whole model fits with plenty to spare (a chat model may be using most of
     // the VRAM), else the CPU ----
@@ -108,40 +126,48 @@ std::unique_ptr<Encoder> Encoder::load(const std::string& path, const std::strin
     // the CPU, never on another, slower chip (such as a laptop's built-in graphics next to its real GPU).
     std::string mode = device;
     ggml_backend_dev_t pref = nullptr;
-    if (device.rfind("auto:", 0) == 0) { pref = ggml_backend_dev_by_name(device.substr(5).c_str()); mode = "auto"; }
+    if (device.rfind("auto:", 0) == 0) { pref = tmem::dev_by_name(device.substr(5).c_str()); mode = "auto"; }
     const size_t need = e->weight_bytes_ + e->weight_bytes_ / 2 + ((size_t)768 << 20);   // weights + working memory
     auto room = [&](ggml_backend_dev_t d) { size_t free = 0, total = 0; card_room(d, &free, &total); return free; };
     if (mode == "auto" || mode == "gpu") {
         if (pref) dev = room(pref) >= need ? pref : nullptr;
         else {
             bool any_discrete = false;
-            for (size_t i = 0; i < ggml_backend_dev_count(); ++i) any_discrete |= ggml_backend_dev_type(ggml_backend_dev_get(i)) == GGML_BACKEND_DEVICE_TYPE_GPU;
+            for (size_t i = 0; i < tmem::dev_count(); ++i) any_discrete |= tmem::dev_type(tmem::dev_get(i)) == GGML_BACKEND_DEVICE_TYPE_GPU;
             size_t best = 0;
-            for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
-                ggml_backend_dev_t d = ggml_backend_dev_get(i);
-                const auto t = ggml_backend_dev_type(d);
+            for (size_t i = 0; i < tmem::dev_count(); ++i) {
+                ggml_backend_dev_t d = tmem::dev_get(i);
+                const auto t = tmem::dev_type(d);
                 if (t != GGML_BACKEND_DEVICE_TYPE_GPU && !(t == GGML_BACKEND_DEVICE_TYPE_IGPU && !any_discrete)) continue;
                 const size_t f = room(d);
                 if (f >= need && f > best) { dev = d; best = f; }
             }
         }
     } else if (mode != "cpu") {
-        dev = ggml_backend_dev_by_name(mode.c_str());
+        dev = tmem::dev_by_name(mode.c_str());
         if (!dev) throw std::runtime_error("unknown device '" + mode + "'");
-        if (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) dev = nullptr;
+        if (tmem::dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) dev = nullptr;
+    }
+    // ---- on the card, by our own kernels (TIERLM_OWN_EMBED=0: ggml's graph) ----
+    if (dev && !exact) {
+        const int card = own_kernels_card(dev, "TIERLM_OWN_EMBED");
+        if (card >= 0 && e->own_open(card, path)) {
+            e->device_name_ = std::string(tmem::dev_name(dev)) + " (" + tmem::dev_about(dev) + ")";
+            return e;
+        }
     }
     if (dev) {
-        e->main_ = ggml_backend_dev_init(dev, nullptr);
-        if (!e->main_) throw std::runtime_error(std::string("failed to start ") + ggml_backend_dev_name(dev));
-        e->device_name_ = std::string(ggml_backend_dev_name(dev)) + " (" + ggml_backend_dev_description(dev) + ")";
+        e->main_ = tmem::dev_start(dev, nullptr);
+        if (!e->main_) throw std::runtime_error(std::string("failed to start ") + tmem::dev_name(dev));
+        e->device_name_ = std::string(tmem::dev_name(dev)) + " (" + tmem::dev_about(dev) + ")";
     } else e->device_name_ = "CPU";
 
     // ---- the weights, read straight into their buffer ----
     {
         std::lock_guard<std::recursive_mutex> lk(device_mutex());
-        e->wbuf_ = card_alloc_n(ggml_backend_get_default_buffer_type(e->main_), e->wt_.data(), (int)e->wt_.size());
+        e->wbuf_ = card_alloc_n(tmem::queue_kind(e->main_), e->wt_.data(), (int)e->wt_.size());
         if (!e->wbuf_) throw std::runtime_error("not enough memory for the embedding model");
-        ggml_backend_buffer_set_usage(e->wbuf_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        tmem::place_usage(e->wbuf_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
         std::ifstream f(path, std::ios::binary);
         if (!f) throw std::runtime_error("cannot open " + path);
         const size_t base = gg::data_offset(g);
@@ -149,10 +175,17 @@ std::unique_ptr<Encoder> Encoder::load(const std::string& path, const std::strin
         for (int64_t i = 0; i < gg::n_tensors(g); ++i) {
             ggml_tensor* t = e->wt_.find(gg::tensor_name(g, i));
             if (!t) continue;
-            buf.resize(ggml_nbytes(t));
+            const ggml_type ft = (ggml_type)gg::tensor_type(g, i);
+            buf.resize(tmem::row_bytes(ft, tmem::count(t)));
             f.seekg((std::streamoff)(base + gg::tensor_offset(g, i)));
             if (!f.read(buf.data(), (std::streamsize)buf.size())) throw std::runtime_error("embedding model file is cut short");
-            ggml_backend_tensor_set(t, buf.data(), 0, buf.size());
+            if (ft != t->type) {                                               // (exact)
+                std::vector<float> v((size_t)tmem::count(t));
+                if (!tmem::unpack(ft, buf.data(), v.data(), tmem::count(t))) throw std::runtime_error("embedding model with a type that can't be read");
+                tmem::write(t, v.data(), 0, v.size() * 4);
+                continue;
+            }
+            tmem::write(t, buf.data(), 0, buf.size());
         }
     }
     std::vector<ggml_backend_t> backends;
@@ -163,10 +196,108 @@ std::unique_ptr<Encoder> Encoder::load(const std::string& path, const std::strin
     return e;
 }
 
+// The blocks on the card as 16-bit floats (whatever the file holds), the token table in RAM as it is.
+bool Encoder::own_open(int card, const std::string& path) {
+#if defined(TIERLM_Q4X_ENGINE)
+    const int64_t E = n_embd_, F = layers_[0].up->ne[1];
+    auto mat = [](const ggml_tensor* t, int64_t k, int64_t m) { return t && t->ne[0] == k && t->ne[1] == m && tmem::count(t) == k * m; };
+    auto vec = [](const ggml_tensor* t, int64_t n) { return !t || tmem::count(t) == n; };
+    tlm::EmbModel m;
+    m.E = (int)E; m.H = n_head_; m.FF = (int)F; m.eps = eps_; m.rope_base = rope_ ? rope_base_ : 0.0f;
+    bool ok = tok_embd_->ne[0] == E && vec(embd_norm_, E) && vec(embd_norm_b_, E) && (!pos_embd_ || (pos_embd_->ne[0] == E && pos_embd_->ne[1] >= n_ctx_)) && (!type_embd_ || type_embd_->ne[0] == E);
+    for (const Layer& L : layers_)
+        ok = ok && (L.qkv ? mat(L.qkv, E, 3 * E) && vec(L.qkv_b, 3 * E) : mat(L.q, E, E) && mat(L.k, E, E) && mat(L.v, E, E) && vec(L.q_b, E) && vec(L.k_b, E) && vec(L.v_b, E)) && mat(L.o, E, E) &&
+             vec(L.o_b, E) && vec(L.attn_norm, E) && vec(L.attn_norm_b, E) && mat(L.up, E, F) && vec(L.up_b, F) && (!L.gate || mat(L.gate, E, F)) && mat(L.down, F, E) && vec(L.down_b, E) &&
+             vec(L.out_norm, E) && vec(L.out_norm_b, E);
+    if (!ok) return false;
+    std::ifstream f(path, std::ios::binary);
+    if (!f) throw std::runtime_error("cannot open " + path);
+    std::vector<uint8_t> raw;
+    auto bytes_of = [&](const ggml_tensor* t) {
+        const int64_t i = gg::find_tensor(gguf_, t->name);            // (wt_ was made from this file: it is there)
+        raw.resize(tmem::bytes(t));
+        f.seekg((std::streamoff)(gg::data_offset(gguf_) + gg::tensor_offset(gguf_, i)));
+        if (!f.read((char*)raw.data(), (std::streamsize)raw.size())) throw std::runtime_error("embedding model file is cut short");
+    };
+    auto floats = [&](const ggml_tensor* t, int64_t n) {                      // its first n numbers
+        bytes_of(t);
+        std::vector<float> v((size_t)n);
+        if (!tmem::unpack(t->type, raw.data(), v.data(), n)) throw std::runtime_error(std::string("can't read ") + t->name);
+        return v;
+    };
+    std::vector<std::vector<uint16_t>> hs;                                    // (the inner arrays stay put when the outer one grows)
+    std::vector<std::vector<float>> fs;
+    auto H = [&](std::initializer_list<const ggml_tensor*> ts) -> const uint16_t* {
+        std::vector<uint16_t> all;
+        for (const ggml_tensor* t : ts) {
+            if (!t) return nullptr;
+            const size_t n = (size_t)tmem::count(t), at = all.size();
+            all.resize(at + n);
+            if (t->type == GGML_TYPE_F16) { bytes_of(t); std::memcpy(all.data() + at, raw.data(), n * 2); }
+            else { const std::vector<float> v = floats(t, (int64_t)n); for (size_t i = 0; i < n; ++i) all[at + i] = tlm::cpu::f32_to_f16(v[i]); }
+        }
+        hs.push_back(std::move(all));
+        return hs.back().data();
+    };
+    auto V = [&](std::initializer_list<const ggml_tensor*> ts) -> const float* {
+        std::vector<float> all;
+        for (const ggml_tensor* t : ts) {
+            if (!t) return nullptr;
+            const std::vector<float> v = floats(t, tmem::count(t));
+            all.insert(all.end(), v.begin(), v.end());
+        }
+        fs.push_back(std::move(all));
+        return fs.back().data();
+    };
+    m.ln = V({embd_norm_}); m.ln_b = V({embd_norm_b_});
+    for (const Layer& L : layers_) {
+        tlm::EmbBlock b = {};
+        if (L.qkv) { b.qkv = H({L.qkv}); b.qkv_b = V({L.qkv_b}); }
+        else { b.qkv = H({L.q, L.k, L.v}); b.qkv_b = V({L.q_b, L.k_b, L.v_b}); }
+        b.out = H({L.o}); b.out_b = V({L.o_b});
+        b.up = H({L.up}); b.up_b = V({L.up_b}); b.gate = H({L.gate}); b.down = H({L.down}); b.down_b = V({L.down_b});
+        b.ln1 = V({L.attn_norm}); b.ln1_b = V({L.attn_norm_b}); b.ln2 = V({L.out_norm}); b.ln2_b = V({L.out_norm_b});
+        m.blocks.push_back(b);
+    }
+    tlm::Status s;
+    {
+        std::lock_guard<std::recursive_mutex> lk(device_mutex());
+        s = tlm::embed_open(card, m, n_ctx_, own_);
+    }
+    if (!s.ok()) { std::fprintf(stderr, "embeddings: our own kernels can't take this model (%s): ggml's graph\n", s.why.c_str()); return false; }
+    if (type_embd_) type_row_ = floats(type_embd_, E);                        // every token is sentence A (type 0)
+    if (pos_embd_) pos_rows_ = floats(pos_embd_, E * n_ctx_);
+    bytes_of(tok_embd_);
+    rows_raw_ = std::move(raw);
+    std::fprintf(stderr, "embeddings: read on the card by our own code, %.0f MB there\n", (double)tlm::embed_need(m, n_ctx_) / 1048576.0);
+    return true;
+#else
+    (void)card; (void)path;
+    return false;
+#endif
+}
+
 std::vector<float> Encoder::embed(const std::vector<int32_t>& ids_in, int n_threads) {
     if (ids_in.empty()) throw std::runtime_error("nothing to embed");
     std::vector<int32_t> ids(ids_in.begin(), ids_in.begin() + std::min<size_t>(ids_in.size(), (size_t)n_ctx_));
     const int n = (int)ids.size(), E = n_embd_, H = n_head_, hd = E / H;
+#if defined(TIERLM_Q4X_ENGINE)
+    if (own_) {
+        std::vector<float> x((size_t)E * n), out((size_t)E * n);
+        const size_t rb = tmem::row_bytes(tok_embd_->type, E);
+        for (int i = 0; i < n; ++i) {
+            if (ids[(size_t)i] < 0 || ids[(size_t)i] >= tok_embd_->ne[1]) throw std::runtime_error("token id out of range");
+            float* o = x.data() + (size_t)i * E;
+            tmem::unpack(tok_embd_->type, rows_raw_.data() + (size_t)ids[(size_t)i] * rb, o, E);
+            if (!type_row_.empty()) for (int k = 0; k < E; ++k) o[k] += type_row_[(size_t)k];
+            if (!pos_rows_.empty()) for (int k = 0; k < E; ++k) o[k] += pos_rows_[(size_t)i * E + k];
+        }
+        std::lock_guard<std::recursive_mutex> lk(device_mutex());
+        const tlm::Status s = own_->run(x.data(), n, out.data());
+        if (!s.ok()) throw std::runtime_error("embedding failed: " + s.why);
+        return pooled(out, n);
+    }
+#endif
     const size_t GS = 8192;
     ggml_init_params ip{ ggml_tensor_overhead() * GS + ggml_graph_overhead_custom(GS, false), nullptr, true };
     ggml_context* c = ggml_init(ip);
@@ -227,13 +358,18 @@ std::vector<float> Encoder::embed(const std::vector<int32_t>& ids_in, int n_thre
         if (!ggml_backend_sched_alloc_graph(sched_, gf)) { ggml_free(c); throw std::runtime_error("not enough memory to embed this text"); }
         std::vector<int32_t> p(n);
         for (int i = 0; i < n; ++i) p[i] = i;
-        ggml_backend_tensor_set(inp, ids.data(), 0, sizeof(int32_t) * n);
-        ggml_backend_tensor_set(pos, p.data(), 0, sizeof(int32_t) * n);
+        tmem::write(inp, ids.data(), 0, sizeof(int32_t) * n);
+        tmem::write(pos, p.data(), 0, sizeof(int32_t) * n);
         set_n_threads(cpu_, n_threads);
         if (ggml_backend_sched_graph_compute(sched_, gf) != GGML_STATUS_SUCCESS) { ggml_free(c); throw std::runtime_error("embedding failed"); }
-        ggml_backend_tensor_get(x, hid.data(), 0, sizeof(float) * hid.size());
+        tmem::read(x, hid.data(), 0, sizeof(float) * hid.size());
     }
     ggml_free(c);
+    return pooled(hid, n);
+}
+
+std::vector<float> Encoder::pooled(const std::vector<float>& hid, int n) const {
+    const int E = n_embd_;
     std::vector<float> out(E, 0.0f);
     if (pooling_ == Pooling::Cls) std::copy(hid.begin(), hid.begin() + E, out.begin());
     else if (pooling_ == Pooling::Last) std::copy(hid.end() - E, hid.end(), out.begin());

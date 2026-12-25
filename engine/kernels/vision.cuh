@@ -45,7 +45,7 @@ static __device__ __forceinline__ float vt_get(const VtC & c, int i) { return c.
 static __device__ __forceinline__ void vt_set(VtC & c, int i, float v) { c.r[i] = v; }
 #endif
 
-enum VisOut { VIS_F16 = 0, VIS_F32 = 1, VIS_ADD = 2, VIS_GELU_TANH = 3, VIS_GELU_ERF = 4 };   // VIS_ADD: into y as f32
+enum VisOut { VIS_F16 = 0, VIS_F32 = 1, VIS_ADD = 2, VIS_GELU_TANH = 3, VIS_GELU_ERF = 4, VIS_TIMES_SILU = 5 };   // VIS_ADD: into y as f32; VIS_TIMES_SILU: y (f16) times it
 struct VisGemm {
     const uint16_t * w; const float * b;            // [M][K]; [M] or null
     const uint16_t * x; void * y;                   // [N][K]; [N][M]
@@ -103,6 +103,7 @@ __global__ void __launch_bounds__(128) k_vis_gemm(const VisGemm p) {
             if (p.out == VIS_F32) { ((float *) p.y)[at] = v; continue; }
             if (p.out == VIS_GELU_TANH) v = 0.5f * v * (1.0f + tanhf(0.7978845608028654f * (v + 0.044715f * v * v * v)));
             else if (p.out == VIS_GELU_ERF) v = 0.5f * v * (1.0f + erff(v * 0.70710678118654752f));
+            else if (p.out == VIS_TIMES_SILU) v = h2f_d(((const uint16_t *) p.y)[at]) * v / (1.0f + expf(-v));
             ((uint16_t *) p.y)[at] = f2h_bits(v);
         }
 }
@@ -115,8 +116,8 @@ __global__ void __launch_bounds__(256) k_vis_half(const float * x, uint16_t * y,
     }
 }
 
-// Grid N; 128 threads.
-__global__ void __launch_bounds__(128) k_vis_norm(const float * x, const float * w, const float * b, float eps, uint16_t * y, int E) {
+// Grid N; 128 threads. back: also there, as floats (null: not; may be x)
+__global__ void __launch_bounds__(128) k_vis_norm(const float * x, const float * w, const float * b, float eps, uint16_t * y, int E, float * back) {
     TLM_SHARED float part[4];
     const int t = (int) threadIdx.x, wid = t / TLM_WS;
     const float * r = x + (size_t) blockIdx.x * E;
@@ -134,7 +135,11 @@ __global__ void __launch_bounds__(128) k_vis_norm(const float * x, const float *
     s = 0.0f;
     for (int i = t; i < E; i += 128) { const float d = r[i] - mean; s += d * d; }
     const float inv = 1.0f / sqrtf(total(s) / (float) E + eps);
-    for (int i = t; i < E; i += 128) y[(size_t) blockIdx.x * E + i] = f2h_bits((r[i] - mean) * inv * w[i] + (b ? b[i] : 0.0f));
+    for (int i = t; i < E; i += 128) {
+        const float v = (r[i] - mean) * inv * w[i] + (b ? b[i] : 0.0f);
+        y[(size_t) blockIdx.x * E + i] = f2h_bits(v);
+        if (back) back[(size_t) blockIdx.x * E + i] = v;
+    }
 }
 
 // x[n] += sum of 4 taps. idx, tap: [4][N]. Grid N; 128 threads.
@@ -173,7 +178,7 @@ template <int HDP> struct __align__(16) VisSmem {
 static inline size_t vis_kv_halves(int N, int H, int hdp) { return (size_t) H * ((N + kVisKT - 1) / kVisKT) * 2 * kVisKT * hdp; }
 
 // qkv [N][3][H][hd], f16; grid (N, 3: q, k, v); 128 threads. q is turned in place, k turned and v copied into kv. Pair j of a head: numbers j and j + hd / 2;
-// its angle: (row, or past hd / 4 the column) x base^(-(j % (hd / 4)) / (hd / 4)).
+// its angle: (row, or past hd / 4 the column) x base^(-(j % (hd / 4)) / (hd / 4)). cols null (a text): row x base^(-j / (hd / 2)); rows null: not turned.
 __global__ void __launch_bounds__(128) k_vis_rope(uint16_t * qkv, uint16_t * kv, const int * rows, const int * cols, int H, int hd, int hdp, float base) {
     const int n = (int) blockIdx.x, what = (int) blockIdx.y, half = hd / 2, quarter = hd / 4;
     uint16_t * r = qkv + ((size_t) n * 3 + what) * H * hd;
@@ -184,7 +189,8 @@ __global__ void __launch_bounds__(128) k_vis_rope(uint16_t * qkv, uint16_t * kv,
         uint16_t * a = r + h * hd + j, * b = a + half;
         uint16_t * t = kv + ((size_t) h * tiles + n / kVisKT) * tile;
         if (what == 2) { t += kVisKT * hdp + m; t[(size_t) j * kVisKT] = *a; t[(size_t) (j + half) * kVisKT] = *b; continue; }
-        const float th = (float) (j < quarter ? rows[n] : cols[n]) * powf(base, -(float) (j % quarter) / (float) quarter);
+        const float th = !rows ? 0.0f : !cols ? (float) rows[n] * powf(base, -(float) j / (float) half)
+                                              : (float) (j < quarter ? rows[n] : cols[n]) * powf(base, -(float) (j % quarter) / (float) quarter);
         const float c = cosf(th), s = sinf(th), u = h2f_d(*a), v = h2f_d(*b);
         if (what == 1) { a = t + m * hdp + j; b = a + half; }
         *a = f2h_bits(u * c - v * s);

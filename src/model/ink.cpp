@@ -6,6 +6,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include "tmem.h"
 #include <windows.h>
 #endif
 #include "model.h"
@@ -276,7 +277,7 @@ ggml_tensor* Model::ink_layers(ggml_context* c, Graph& g, ggml_tensor* x, int n_
         // values turned back into numbers first, as the transposed copy below can't be made of blocks. Until 0.9.5
         // Inkling 2 took a 16-bit cache whatever was asked: 1.1 GB at 32K, which on an 8 GB card was four layers'
         // attention left in RAM.
-        if (ggml_is_quantized(vall->type)) vall = ggml_cast(c, vall, GGML_TYPE_F32);
+        if (tmem::type_packed(vall->type)) vall = ggml_cast(c, vall, GGML_TYPE_F32);
         o = ggml_mul_mat(c, ggml_cont(c, ggml_permute(c, vall, 1, 2, 0, 3)), kq);                    // [hd, n_tok, nh]
         o = ggml_reshape_2d(c, ggml_cont(c, ggml_permute(c, o, 0, 2, 1, 3)), (int64_t)hd * nh, n_tok);
         }

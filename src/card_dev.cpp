@@ -1,4 +1,5 @@
 // See card_dev.h. ggml's names and tables are filled in here so that its scheduler can still use the card for the models that aren't moved.
+#include "tmem.h"
 #include "card_dev.h"
 #include "card_mem.h"
 #include "ggml-backend-impl.h"
@@ -147,9 +148,9 @@ ggml_backend_t d_init(ggml_backend_dev_t dev, const char*) {
 // ---- its memory types; the memory itself is card_mem.cpp's ----
 size_t vram_size(ggml_backend_buffer_type_t, const ggml_tensor* t) {
     if (t->op == GGML_OP_FLASH_ATTN_EXT)                                 // (its scratch room is part of its output: ggml's kernels know how much)
-        if (ggml_backend_dev_t d = theirs("the size of an attention step")) return ggml_backend_buft_get_alloc_size(d->iface.get_buffer_type(d), t);
-    size_t n = ggml_nbytes(t);                                           // (rows of 4-bit and other packed numbers: whole blocks of 512, as the kernels read them)
-    if (ggml_is_quantized(t->type) && t->ne[0] % 512) n += ggml_row_size(t->type, 512 - t->ne[0] % 512);
+        if (ggml_backend_dev_t d = theirs("the size of an attention step")) return tmem::kind_bytes(d->iface.get_buffer_type(d), t);
+    size_t n = tmem::bytes(t);                                           // (rows of 4-bit and other packed numbers: whole blocks of 512, as the kernels read them)
+    if (tmem::type_packed(t->type) && t->ne[0] % 512) n += tmem::row_bytes(t->type, 512 - t->ne[0] % 512);
     return n;
 }
 
@@ -222,9 +223,9 @@ bool set_up() {
     g_pinned.iface.get_name = [](ggml_backend_buffer_type_t) { return "CUDA_Host"; };
     g_pinned.iface.alloc_buffer = [](ggml_backend_buffer_type_t b, size_t n) {
         ggml_backend_buffer_t r = card_alloc_raw(b, n);
-        return r ? r : ggml_backend_buft_alloc_buffer(ggml_backend_cpu_buffer_type(), n);   // (ordinary RAM when Windows gives no pinned memory)
+        return r ? r : tmem::kind_alloc(tmem::ram(), n);   // (ordinary RAM when Windows gives no pinned memory)
     };
-    g_pinned.iface.get_alignment = ggml_backend_cpu_buffer_type()->iface.get_alignment;
+    g_pinned.iface.get_alignment = tmem::ram()->iface.get_alignment;
     g_pinned.iface.is_host = [](ggml_backend_buffer_type_t) { return true; };
     g_pinned.device = &g_dev;
 

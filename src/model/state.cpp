@@ -6,6 +6,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include "tmem.h"
 #include <windows.h>
 #endif
 #include "bf16_q8.h"
@@ -192,12 +193,12 @@ void Model::clear_state(int s) {
         for (ggml_tensor* t : {L.recurrent ? L.conv_states[s] : nullptr, L.recurrent ? L.ssm_states[s] : nullptr,
                                s < (int)L.ple_states.size() ? L.ple_states[s] : nullptr})
             if (t) {
-                zeros.assign(ggml_nbytes(t), 0);
-                ggml_backend_tensor_set(t, zeros.data(), 0, zeros.size());
+                zeros.assign(tmem::bytes(t), 0);
+                tmem::write(t, zeros.data(), 0, zeros.size());
             }
     for (ggml_tensor* t : loop_states_of(s)) {                     // Inkling 2's convolutions' inputs, a loop's later passes
-        zeros.assign(ggml_nbytes(t), 0);
-        ggml_backend_tensor_set(t, zeros.data(), 0, zeros.size());
+        zeros.assign(tmem::bytes(t), 0);
+        tmem::write(t, zeros.data(), 0, zeros.size());
     }
 }
 
@@ -238,7 +239,7 @@ void Model::fill_masks(Graph& g, int n_kv, const std::vector<int>& tok_seq, cons
         for (int q = run; q <= p && q < (int)mine.size(); ++q) if (mine[q] < end) row[mine[q]] = zero;
     }
     // (a mask no layer uses, as with a model whose layers are all sliding-window or none are, gets no memory: skipped)
-    if (g.mask && g.mask->buffer) ggml_backend_tensor_set(g.mask, mask.data(), 0, sizeof(ggml_fp16_t) * mask.size());
+    if (g.mask && g.mask->buffer) tmem::write(g.mask, mask.data(), 0, sizeof(ggml_fp16_t) * mask.size());
     if (!g.mask_pieces.empty() && g.mask_piece_rows > 0) {
         // (finite, so a piece of the cache where a token sees nothing still has a sum: about e^-30000 of the others,
         // which is 0 in every float; with -inf its softmax would be 0/0)
@@ -254,7 +255,7 @@ void Model::fill_masks(Graph& g, int n_kv, const std::vector<int>& tok_seq, cons
                 ggml_fp16_t* dst = mf.data() + (size_t)t * rows;
                 for (int r = 0; r < rows; ++r) dst[r] = src[r] == ninf ? fin : src[r];
             }
-            ggml_backend_tensor_set(mp, mf.data(), 0, sizeof(ggml_fp16_t) * mf.size());
+            tmem::write(mp, mf.data(), 0, sizeof(ggml_fp16_t) * mf.size());
         }
     }
     if (g.mask_swa && g.mask_swa->buffer && swa_R_) {            // rings: each token's window, by slot
@@ -268,14 +269,14 @@ void Model::fill_masks(Graph& g, int n_kv, const std::vector<int>& tok_seq, cons
                 if (slot < W) row[slot] = zero;
             }
         }
-        ggml_backend_tensor_set(g.mask_swa, m.data(), 0, sizeof(ggml_fp16_t) * m.size());
+        tmem::write(g.mask_swa, m.data(), 0, sizeof(ggml_fp16_t) * m.size());
     } else if (g.mask_swa && g.mask_swa->buffer) {
         for (int t = 0; t < n_tok; ++t) {
             ggml_fp16_t* row = mask.data() + (size_t)t * n_kv;
             const auto& mine = seq_cells_[tok_seq[t]];
             for (int q = 0; q <= tok_pos[t] - hp_.n_swa && q < (int)mine.size(); ++q) if (mine[q] < end) row[mine[q]] = ninf;
         }
-        ggml_backend_tensor_set(g.mask_swa, mask.data(), 0, sizeof(ggml_fp16_t) * mask.size());
+        tmem::write(g.mask_swa, mask.data(), 0, sizeof(ggml_fp16_t) * mask.size());
     }
     if (hp_.ink) fill_ink_inputs(g, n_kv, tok_seq, tok_pos);
 }
@@ -289,7 +290,7 @@ void Model::fill_ink_inputs(Graph& g, int n_kv, const std::vector<int>& tok_seq,
         std::vector<float> tau(n_tok);
         for (int t = 0; t < n_tok; ++t)
             tau[t] = 1.0f + hp_.ink_log_alpha * std::log(std::max(1.0f, (float)(tok_pos[t] + 1) / (float)hp_.ink_log_floor));
-        ggml_backend_tensor_set(g.ink_tau, tau.data(), 0, sizeof(float) * tau.size());
+        tmem::write(g.ink_tau, tau.data(), 0, sizeof(float) * tau.size());
     }
     const int end = std::min(n_kv, hi_);
     auto by_cells = [&](ggml_tensor* dst, int ext) {              // by cache cell (each conversation's own list)
@@ -302,7 +303,7 @@ void Model::fill_ink_inputs(Graph& g, int n_kv, const std::vector<int>& tok_seq,
             for (int q = std::max(0, p - ext + 1); q <= p && q < (int)mine.size(); ++q)
                 if (mine[q] < end && mine[q] < W) row[mine[q]] = p - q;
         }
-        ggml_backend_tensor_set(dst, idx.data(), 0, sizeof(int32_t) * idx.size());
+        tmem::write(dst, idx.data(), 0, sizeof(int32_t) * idx.size());
     };
     if (g.ink_rel && g.ink_rel->buffer) by_cells(g.ink_rel, hp_.ink_rel_extent);
     if (g.ink_rel_swa && g.ink_rel_swa->buffer) {
@@ -318,7 +319,7 @@ void Model::fill_ink_inputs(Graph& g, int n_kv, const std::vector<int>& tok_seq,
                     if (slot < W) row[slot] = p - q;
                 }
             }
-            ggml_backend_tensor_set(g.ink_rel_swa, idx.data(), 0, sizeof(int32_t) * idx.size());
+            tmem::write(g.ink_rel_swa, idx.data(), 0, sizeof(int32_t) * idx.size());
         }
     }
 }
@@ -357,9 +358,9 @@ void Model::checkpoint() {
     Snapshot ck;
     ck.n_past = n_past_;
     auto grab = [&](ggml_tensor* t) {
-        ck.parts.emplace_back(ggml_nbytes(t));
-        ggml_backend_tensor_get(t, ck.parts.back().data(), 0, ggml_nbytes(t));
-        ck.bytes += ggml_nbytes(t);
+        ck.parts.emplace_back(tmem::bytes(t));
+        tmem::read(t, ck.parts.back().data(), 0, tmem::bytes(t));
+        ck.bytes += tmem::bytes(t);
     };
     for (const auto& L : layers_) {
         if (L.conv_state) { grab(L.conv_state); grab(L.ssm_state_t); }
@@ -400,7 +401,7 @@ void Model::truncate(int n) {
         free_cells_from(0, n_past_);
         rope_truncate(0, n_past_);
         size_t i = 0;
-        auto put = [&](ggml_tensor* t) { const auto& p = ck.parts.at(i++); ggml_backend_tensor_set(t, p.data(), 0, p.size()); };
+        auto put = [&](ggml_tensor* t) { const auto& p = ck.parts.at(i++); tmem::write(t, p.data(), 0, p.size()); };
         for (const auto& L : layers_) {
             if (L.conv_state) { put(L.conv_state); put(L.ssm_state_t); }
             if (!L.ple_states.empty()) put(L.ple_states[0]);
@@ -440,29 +441,29 @@ Model::Snapshot Model::save() const {
     const std::vector<std::pair<int, int>> by_pos(n_past_ ? 1 : 0, {0, n_past_});
     auto grab = [&](ggml_tensor* t, size_t n) {
         s.parts.emplace_back(n);
-        if (n) ggml_backend_tensor_get(t, s.parts.back().data(), 0, n);
+        if (n) tmem::read(t, s.parts.back().data(), 0, n);
         s.bytes += n;
     };
     auto grab_rows = [&](ggml_tensor* t, const std::vector<std::pair<int, int>>& rs) {
         const size_t row = t->nb[2];
         s.parts.emplace_back((size_t)n_past_ * row);
         size_t off = 0;
-        for (auto [c, n] : rs) { ggml_backend_tensor_get(t, s.parts.back().data() + off, (size_t)c * row, (size_t)n * row); off += (size_t)n * row; }
+        for (auto [c, n] : rs) { tmem::read(t, s.parts.back().data() + off, (size_t)c * row, (size_t)n * row); off += (size_t)n * row; }
         s.bytes += s.parts.back().size();
     };
     auto layer = [&](const Layer& L, bool mtp) {
-        if (L.conv_state) { grab(L.conv_state, ggml_nbytes(L.conv_state)); grab(L.ssm_state_t, ggml_nbytes(L.ssm_state_t)); }
-        if (!L.ple_states.empty()) grab(L.ple_states[0], ggml_nbytes(L.ple_states[0]));
-        if (!L.ink_states.empty()) grab(L.ink_states[0], ggml_nbytes(L.ink_states[0]));
+        if (L.conv_state) { grab(L.conv_state, tmem::bytes(L.conv_state)); grab(L.ssm_state_t, tmem::bytes(L.ssm_state_t)); }
+        if (!L.ple_states.empty()) grab(L.ple_states[0], tmem::bytes(L.ple_states[0]));
+        if (!L.ink_states.empty()) grab(L.ink_states[0], tmem::bytes(L.ink_states[0]));
         if (L.k_cache && !mtp && hp_.kv_src(L.index) < 0 && ringed(L)) {   // rings: conversation 0's part whole
             grab(L.k_cache, (size_t)swa_R_ * L.k_cache->nb[2]);
             if (L.v_cache) grab(L.v_cache, (size_t)swa_R_ * L.v_cache->nb[2]);
         } else if (L.k_cache && (mtp || hp_.kv_src(L.index) < 0)) { grab_rows(L.k_cache, mtp ? by_pos : runs); if (L.v_cache) grab_rows(L.v_cache, mtp ? by_pos : runs); }
         if (L.d4_win) {                                           // DeepSeek V4: its rings whole, the entries made so far
             const int m = hp_.d4_ratio_at(L.index);
-            grab(L.d4_win, ggml_nbytes(L.d4_win));
-            for (ggml_tensor* t : {L.d4_c_rkv, L.d4_c_rgate, L.d4_i_rkv, L.d4_i_rgate}) if (t) grab(t, ggml_nbytes(t));
-            for (ggml_tensor* t : {L.d4_ce, L.d4_ie}) if (t) grab(t, std::min(ggml_nbytes(t), (size_t)(n_past_ / m) * t->nb[1]));
+            grab(L.d4_win, tmem::bytes(L.d4_win));
+            for (ggml_tensor* t : {L.d4_c_rkv, L.d4_c_rgate, L.d4_i_rkv, L.d4_i_rgate}) if (t) grab(t, tmem::bytes(t));
+            for (ggml_tensor* t : {L.d4_ce, L.d4_ie}) if (t) grab(t, std::min(tmem::bytes(t), (size_t)(n_past_ / m) * t->nb[1]));
         }
     };
     for (const auto& L : layers_) layer(L, false);
@@ -502,16 +503,16 @@ void Model::restore(const Snapshot& s) {
     auto next = [&](ggml_tensor* t) -> const std::vector<uint8_t>& {
         if (i >= s.parts.size()) throw std::runtime_error("saved conversation doesn't match this model");
         const auto& p = s.parts[i++];
-        if (p.size() > ggml_nbytes(t)) throw std::runtime_error("saved conversation doesn't match this model");
+        if (p.size() > tmem::bytes(t)) throw std::runtime_error("saved conversation doesn't match this model");
         return p;
     };
-    auto put = [&](ggml_tensor* t) { const auto& p = next(t); if (!p.empty()) ggml_backend_tensor_set(t, p.data(), 0, p.size()); };
+    auto put = [&](ggml_tensor* t) { const auto& p = next(t); if (!p.empty()) tmem::write(t, p.data(), 0, p.size()); };
     auto put_rows = [&](ggml_tensor* t, const std::vector<std::pair<int, int>>& rs) {
         const auto& p = next(t);
         const size_t row = t->nb[2];
         if (p.size() != (size_t)s.n_past * row) throw std::runtime_error("saved conversation doesn't match this model");
         size_t off = 0;
-        for (auto [c, n] : rs) { ggml_backend_tensor_set(t, p.data() + off, (size_t)c * row, (size_t)n * row); off += (size_t)n * row; }
+        for (auto [c, n] : rs) { tmem::write(t, p.data() + off, (size_t)c * row, (size_t)n * row); off += (size_t)n * row; }
     };
     auto layer = [&](const Layer& L, bool mtp) {
         if (L.conv_state) { put(L.conv_state); put(L.ssm_state_t); }
@@ -530,7 +531,7 @@ void Model::restore(const Snapshot& s) {
     if (i != s.parts.size()) throw std::runtime_error("saved conversation doesn't match this model");
 }
 
-const char* Model::kv_type() const { return ggml_type_name((ggml_type)kv_t_); }
+const char* Model::kv_type() const { return tmem::type_name((ggml_type)kv_t_); }
 
 bool Model::draft_ok() const {
     if (!qsa_.empty() || hp_.mamba) return false;                  // (Flash-Next's indexer keys, Mamba: not yet)
@@ -552,7 +553,7 @@ bool Model::draft_mark() {
         draft_tab_->room(2 * (layers_.size() + loop_slots_.size()) * (size_t)std::max<size_t>(1, n_seq_max()));
         auto keep = [&](ggml_tensor* t, int pass) {
             if (!t || !t->buffer) return;
-            ggml_backend_buffer_type_t bt = ggml_backend_buffer_get_type(t->buffer);
+            ggml_backend_buffer_type_t bt = tmem::place_kind(t->buffer);
             by[bt].push_back({t, draft_tab_->add("keep." + std::to_string(draft_tab_->size()), t->type, 4, t->ne)});
             pass_of[bt].push_back(pass);
         };
@@ -570,7 +571,7 @@ bool Model::draft_mark() {
             for (auto& pr : prs) to.push_back(pr.second);
             ggml_backend_buffer_t b = card_alloc_n(bt, to.data(), (int)to.size(), gpus_.size() == 1);
             if (!b) {
-                for (auto bb : draft_buf_) ggml_backend_buffer_free(bb);
+                for (auto bb : draft_buf_) tmem::place_free(bb);
                 draft_buf_.clear(); draft_keep_.clear(); draft_pass_.clear(); draft_tab_.reset();
                 return false;
             }
@@ -618,7 +619,7 @@ bool Model::has_split_experts() const {
 }
 
 bool Model::integrated_gpu() const {
-    return dev_ && ggml_backend_dev_type((ggml_backend_dev_t)dev_) == GGML_BACKEND_DEVICE_TYPE_IGPU;
+    return dev_ && tmem::dev_type((ggml_backend_dev_t)dev_) == GGML_BACKEND_DEVICE_TYPE_IGPU;
 }
 
 void Model::device_memory(size_t& free, size_t& total) const {

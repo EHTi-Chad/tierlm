@@ -6,6 +6,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include "tmem.h"
 #include <windows.h>
 #endif
 #include "model.h"
@@ -78,7 +79,7 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
     // is one contiguous slice to copy. Anything else is never read back (a repacked buffer can't be).
     for (const LiveLayer& ll : live_)
         for (const LivePart& p : ll.parts)
-            if (!ggml_backend_buffer_is_host(p.cold->buffer)) return;
+            if (!tmem::place_is_host(p.cold->buffer)) return;
     const float decay = std::pow(0.97f, (float)n_tok);
     for (LiveLayer& ll : live_) {
         for (float& s : ll.score) s *= decay;
@@ -133,12 +134,12 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
     // 5090, tierlm-linktest). Held at its largest from then on: 128 MB at most. TIERLM_LIVE_PIN=0: ordinary memory.
     static const bool pin_off = std::getenv("TIERLM_LIVE_PIN") && !std::strcmp(std::getenv("TIERLM_LIVE_PIN"), "0");
     if (gpu && !pin_off && swap_pin_cap_ < stage) {
-        if (swap_pin_) { ggml_backend_synchronize(gpu); ggml_backend_buffer_free(swap_pin_); swap_pin_ = nullptr; swap_pin_cap_ = 0; }
-        ggml_backend_buffer_type_t host = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(gpu));
+        if (swap_pin_) { tmem::queue_wait(gpu); tmem::place_free(swap_pin_); swap_pin_ = nullptr; swap_pin_cap_ = 0; }
+        ggml_backend_buffer_type_t host = tmem::dev_host_kind(tmem::queue_device(gpu));
         if (host) swap_pin_ = pin_alloc(host, stage);
         if (swap_pin_) swap_pin_cap_ = stage;
     }
-    char* const pin = gpu && swap_pin_ ? (char*)ggml_backend_buffer_get_base(swap_pin_) : nullptr;
+    char* const pin = gpu && swap_pin_ ? (char*)tmem::place_base(swap_pin_) : nullptr;
     size_t pin_used = 0;
     // With pinned staging the copies go in batches (0.9.7): the moves are decided first, then the incoming experts'
     // bytes are copied into the staging memory by several threads at once, then all the transfers are queued. One
@@ -151,7 +152,7 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
     bool queued = false;                                 // a batch is on the card's queue, reading the staging memory
     auto flush = [&]() {
         if (jobs.empty()) return;
-        if (queued) ggml_backend_synchronize(gpu);       // (the staging memory is read by the batch before)
+        if (queued) tmem::queue_wait(gpu);       // (the staging memory is read by the batch before)
         size_t total = 0;
         for (const Job& j : jobs) total += j.per;
         const int nt = (int)std::clamp<size_t>(total >> 22, 1, (size_t)std::clamp((int)std::thread::hardware_concurrency() / 2, 1, 8));
@@ -166,8 +167,8 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
             for (auto& x : th) x.join();
         }
         for (const Job& j : jobs) {
-            if (j.back) ggml_backend_tensor_get_async(gpu, (ggml_tensor*)j.hot, j.ram, j.at, j.per);   // out: VRAM slot -> its RAM slot
-            ggml_backend_tensor_set_async(gpu, (ggml_tensor*)j.hot, pin + j.off, j.at, j.per);   // in: staged -> VRAM slot
+            if (j.back) tmem::read_async(gpu, (ggml_tensor*)j.hot, j.ram, j.at, j.per);   // out: VRAM slot -> its RAM slot
+            tmem::write_async(gpu, (ggml_tensor*)j.hot, pin + j.off, j.at, j.per);   // in: staged -> VRAM slot
         }
         jobs.clear(); pending.clear(); pin_used = 0; queued = true;
     };
@@ -198,7 +199,7 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
                 const size_t per = p.hot->nb[2];
                 char* ram = pool ? (char*)pool->at(ll.layer, pool_part(ll.layer, p.cold))[in] : (char*)p.cold->data + (size_t)cs * per;
                 const bool back = pool || !ll.mapped;
-                const bool on_card = gpu && p.hot->buffer && ggml_backend_buffer_get_type(p.hot->buffer) == ggml_backend_get_default_buffer_type(gpu);
+                const bool on_card = gpu && p.hot->buffer && tmem::place_kind(p.hot->buffer) == tmem::queue_kind(gpu);
                 if (on_card && pin && per <= swap_pin_cap_) {
                     if (pin_used + per > swap_pin_cap_ || pending.count(ram)) flush();
                     jobs.push_back({p.hot, ram, (size_t)slot * per, per, pin_used, back});
@@ -206,60 +207,60 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
                     pin_used += per;
                 } else if (on_card) {
                     flush();
-                    if (queued) { ggml_backend_synchronize(gpu); queued = false; }   // (it may write this RAM slot)
-                    if (swap_buf_.size() + per > swap_buf_.capacity()) { ggml_backend_synchronize(gpu); swap_buf_.clear(); }
+                    if (queued) { tmem::queue_wait(gpu); queued = false; }   // (it may write this RAM slot)
+                    if (swap_buf_.size() + per > swap_buf_.capacity()) { tmem::queue_wait(gpu); swap_buf_.clear(); }
                     const size_t off = swap_buf_.size();
                     swap_buf_.insert(swap_buf_.end(), ram, ram + per);          // (capacity reserved: never moves)
-                    if (back) ggml_backend_tensor_get_async(gpu, p.hot, ram, (size_t)slot * per, per);
-                    ggml_backend_tensor_set_async(gpu, p.hot, swap_buf_.data() + off, (size_t)slot * per, per);
+                    if (back) tmem::read_async(gpu, p.hot, ram, (size_t)slot * per, per);
+                    tmem::write_async(gpu, p.hot, swap_buf_.data() + off, (size_t)slot * per, per);
                 } else {
                     swap_buf_.assign(ram, ram + per);
-                    if (back) ggml_backend_tensor_get(p.hot, ram, (size_t)slot * per, per);
-                    ggml_backend_tensor_set(p.hot, swap_buf_.data(), (size_t)slot * per, per);
+                    if (back) tmem::read(p.hot, ram, (size_t)slot * per, per);
+                    tmem::write(p.hot, swap_buf_.data(), (size_t)slot * per, per);
                 }
             }
             if (pool) pool->trade(ll.layer, in, out);
             const int32_t h_in = slot, h_out = ll.H, c_in = ll.mapped ? E : E - ll.H, c_out = ll.mapped ? out : cs;
             const float m_in = 1.0f, m_out = 0.0f;
-            ggml_backend_tensor_set(ll.map_hot, &h_in, sizeof(int32_t) * in, sizeof(int32_t));
-            ggml_backend_tensor_set(ll.map_hot, &h_out, sizeof(int32_t) * out, sizeof(int32_t));
-            ggml_backend_tensor_set(ll.map_cold, &c_in, sizeof(int32_t) * in, sizeof(int32_t));
-            ggml_backend_tensor_set(ll.map_cold, &c_out, sizeof(int32_t) * out, sizeof(int32_t));
-            ggml_backend_tensor_set(ll.mask, &m_in, sizeof(float) * in, sizeof(float));
-            ggml_backend_tensor_set(ll.mask, &m_out, sizeof(float) * out, sizeof(float));
+            tmem::write(ll.map_hot, &h_in, sizeof(int32_t) * in, sizeof(int32_t));
+            tmem::write(ll.map_hot, &h_out, sizeof(int32_t) * out, sizeof(int32_t));
+            tmem::write(ll.map_cold, &c_in, sizeof(int32_t) * in, sizeof(int32_t));
+            tmem::write(ll.map_cold, &c_out, sizeof(int32_t) * out, sizeof(int32_t));
+            tmem::write(ll.mask, &m_in, sizeof(float) * in, sizeof(float));
+            tmem::write(ll.mask, &m_out, sizeof(float) * out, sizeof(float));
             if (ll.map_hot_g) {
                 const float b_in = 0.0f, b_out = -1e9f;
                 // The VRAM copies of the maps: on the GPU's queue with the experts' bytes (each write waited for
                 // on its own was four round trips to the card a move; a reply moves one or two a token). Their new
                 // entries are staged where they stay put until the wait at the end.
                 const bool queue = gpu && ll.map_hot_g->buffer && ll.hot_bias_g->buffer &&
-                                   ggml_backend_buffer_get_type(ll.map_hot_g->buffer) == ggml_backend_get_default_buffer_type(gpu) &&
-                                   ggml_backend_buffer_get_type(ll.hot_bias_g->buffer) == ggml_backend_get_default_buffer_type(gpu) &&
+                                   tmem::place_kind(ll.map_hot_g->buffer) == tmem::queue_kind(gpu) &&
+                                   tmem::place_kind(ll.hot_bias_g->buffer) == tmem::queue_kind(gpu) &&
                                    (!ll.hot_mask_g || (ll.hot_mask_g->buffer &&
-                                    ggml_backend_buffer_get_type(ll.hot_mask_g->buffer) == ggml_backend_get_default_buffer_type(gpu)));
+                                    tmem::place_kind(ll.hot_mask_g->buffer) == tmem::queue_kind(gpu)));
                 if (queue) {
-                    if (map_stage_.size() + 6 > map_stage_.capacity()) { ggml_backend_synchronize(gpu); map_stage_.clear(); }
+                    if (map_stage_.size() + 6 > map_stage_.capacity()) { tmem::queue_wait(gpu); map_stage_.clear(); }
                     uint32_t v[6];
                     std::memcpy(&v[0], &h_in, 4); std::memcpy(&v[1], &h_out, 4); std::memcpy(&v[2], &b_in, 4); std::memcpy(&v[3], &b_out, 4);
                     std::memcpy(&v[4], &m_in, 4); std::memcpy(&v[5], &m_out, 4);
                     const size_t at = map_stage_.size();
                     map_stage_.insert(map_stage_.end(), v, v + 6);                // (capacity reserved: never moves)
-                    ggml_backend_tensor_set_async(gpu, ll.map_hot_g, &map_stage_[at], sizeof(int32_t) * in, sizeof(int32_t));
-                    ggml_backend_tensor_set_async(gpu, ll.map_hot_g, &map_stage_[at + 1], sizeof(int32_t) * out, sizeof(int32_t));
-                    ggml_backend_tensor_set_async(gpu, ll.hot_bias_g, &map_stage_[at + 2], sizeof(float) * in, sizeof(float));
-                    ggml_backend_tensor_set_async(gpu, ll.hot_bias_g, &map_stage_[at + 3], sizeof(float) * out, sizeof(float));
+                    tmem::write_async(gpu, ll.map_hot_g, &map_stage_[at], sizeof(int32_t) * in, sizeof(int32_t));
+                    tmem::write_async(gpu, ll.map_hot_g, &map_stage_[at + 1], sizeof(int32_t) * out, sizeof(int32_t));
+                    tmem::write_async(gpu, ll.hot_bias_g, &map_stage_[at + 2], sizeof(float) * in, sizeof(float));
+                    tmem::write_async(gpu, ll.hot_bias_g, &map_stage_[at + 3], sizeof(float) * out, sizeof(float));
                     if (ll.hot_mask_g) {
-                        ggml_backend_tensor_set_async(gpu, ll.hot_mask_g, &map_stage_[at + 4], sizeof(float) * in, sizeof(float));
-                        ggml_backend_tensor_set_async(gpu, ll.hot_mask_g, &map_stage_[at + 5], sizeof(float) * out, sizeof(float));
+                        tmem::write_async(gpu, ll.hot_mask_g, &map_stage_[at + 4], sizeof(float) * in, sizeof(float));
+                        tmem::write_async(gpu, ll.hot_mask_g, &map_stage_[at + 5], sizeof(float) * out, sizeof(float));
                     }
                 } else {
-                    ggml_backend_tensor_set(ll.map_hot_g, &h_in, sizeof(int32_t) * in, sizeof(int32_t));
-                    ggml_backend_tensor_set(ll.map_hot_g, &h_out, sizeof(int32_t) * out, sizeof(int32_t));
-                    ggml_backend_tensor_set(ll.hot_bias_g, &b_in, sizeof(float) * in, sizeof(float));
-                    ggml_backend_tensor_set(ll.hot_bias_g, &b_out, sizeof(float) * out, sizeof(float));
+                    tmem::write(ll.map_hot_g, &h_in, sizeof(int32_t) * in, sizeof(int32_t));
+                    tmem::write(ll.map_hot_g, &h_out, sizeof(int32_t) * out, sizeof(int32_t));
+                    tmem::write(ll.hot_bias_g, &b_in, sizeof(float) * in, sizeof(float));
+                    tmem::write(ll.hot_bias_g, &b_out, sizeof(float) * out, sizeof(float));
                     if (ll.hot_mask_g) {
-                        ggml_backend_tensor_set(ll.hot_mask_g, &m_in, sizeof(float) * in, sizeof(float));
-                        ggml_backend_tensor_set(ll.hot_mask_g, &m_out, sizeof(float) * out, sizeof(float));
+                        tmem::write(ll.hot_mask_g, &m_in, sizeof(float) * in, sizeof(float));
+                        tmem::write(ll.hot_mask_g, &m_out, sizeof(float) * out, sizeof(float));
                     }
                 }
             }
@@ -280,7 +281,7 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
     }
     }
     if (gpu) flush();
-    if (any && gpu) ggml_backend_synchronize(gpu);                // the outgoing experts are in RAM before the CPU's next step
+    if (any && gpu) tmem::queue_wait(gpu);                // the outgoing experts are in RAM before the CPU's next step
     const auto t1 = std::chrono::steady_clock::now();
     if (any) {
         const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();

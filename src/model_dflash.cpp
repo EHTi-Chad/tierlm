@@ -1,4 +1,5 @@
 // The DFlash 2 drafter's runtime (see dflash.h): its context ring, its two graphs, and its guesses.
+#include "tmem.h"
 #include "bf16_q8.h"
 #include "card_mem.h"
 #include "model.h"
@@ -55,9 +56,9 @@ void Model::dflash_runtime(bool graphs) {
         std::vector<ggml_tensor*> qs;
         for (size_t mi = 0; mi < mats.size(); ++mi) {
             ggml_tensor** t = mats[mi];
-            qs.push_back(D.q8_tab->add(ggml_get_name(*t), tys[mi], (*t)->ne[0], (*t)->ne[1]));
+            qs.push_back(D.q8_tab->add(tmem::name(*t), tys[mi], (*t)->ne[0], (*t)->ne[1]));
         }
-        D.q8_buf = card_alloc_n(ggml_backend_buffer_get_type(D.w.fc->buffer), qs.data(), (int)qs.size(), gpus_.size() == 1);
+        D.q8_buf = card_alloc_n(tmem::place_kind(D.w.fc->buffer), qs.data(), (int)qs.size(), gpus_.size() == 1);
         if (!D.q8_buf) throw std::runtime_error("DFlash: no memory for the drafter's Q8_0 weights");
         std::vector<ggml_bf16_t> raw;
         std::vector<float> f;
@@ -65,11 +66,11 @@ void Model::dflash_runtime(bool graphs) {
         for (size_t i = 0; i < mats.size(); ++i) {
             ggml_tensor* t = *mats[i];
             const int64_t n0 = t->ne[0], n1 = t->ne[1];
-            raw.resize((size_t)n0 * n1); f.resize((size_t)n0 * n1); qd.resize(ggml_nbytes(qs[i]));
-            ggml_backend_tensor_get(t, raw.data(), 0, ggml_nbytes(t));
+            raw.resize((size_t)n0 * n1); f.resize((size_t)n0 * n1); qd.resize(tmem::bytes(qs[i]));
+            tmem::read(t, raw.data(), 0, tmem::bytes(t));
             ggml_bf16_to_fp32_row(raw.data(), f.data(), n0 * n1);
             ggml_quantize_chunk(tys[i], f.data(), qd.data(), 0, n1, n0, nullptr);
-            ggml_backend_tensor_set(qs[i], qd.data(), 0, qd.size());
+            tmem::write(qs[i], qd.data(), 0, qd.size());
             *mats[i] = qs[i];
         }
     }
@@ -81,9 +82,9 @@ void Model::dflash_runtime(bool graphs) {
         L.k_ring = D.ring_tab->add("ring." + std::to_string(D.ring_tab->size()), GGML_TYPE_F16, KD, cf.window);
         L.v_ring = D.ring_tab->add("ring." + std::to_string(D.ring_tab->size()), GGML_TYPE_F16, KD, cf.window);
     }
-    D.ring_buf = card_alloc_n(ggml_backend_get_default_buffer_type(main_), D.ring_tab->data(), (int)D.ring_tab->size(), gpus_.size() == 1);
+    D.ring_buf = card_alloc_n(tmem::queue_kind(main_), D.ring_tab->data(), (int)D.ring_tab->size(), gpus_.size() == 1);
     if (!D.ring_buf) throw std::runtime_error("DFlash: no memory for the drafter's context");
-    ggml_backend_buffer_clear(D.ring_buf, 0);
+    tmem::place_clear(D.ring_buf, 0);
     std::fill(D.ring_pos.begin(), D.ring_pos.end(), -1);
     std::vector<ggml_backend*> backends(gpus_.begin(), gpus_.end());
     if (std::find(backends.begin(), backends.end(), cpu_) == backends.end()) backends.push_back(cpu_);
@@ -171,9 +172,9 @@ void Model::dflash_context(const float* taps, int n_tok, int pos0, int n_threads
             pos[i] = p;
             cells[i] = p % cf.window;
         }
-        ggml_backend_tensor_set(ct, rows.data(), 0, rows.size() * sizeof(float));
-        ggml_backend_tensor_set(cp, pos.data(), 0, pos.size() * sizeof(int32_t));
-        ggml_backend_tensor_set(cc, cells.data(), 0, cells.size() * sizeof(int64_t));
+        tmem::write(ct, rows.data(), 0, rows.size() * sizeof(float));
+        tmem::write(cp, pos.data(), 0, pos.size() * sizeof(int32_t));
+        tmem::write(cc, cells.data(), 0, cells.size() * sizeof(int64_t));
         if (ggml_backend_sched_graph_compute(sc, gf) != GGML_STATUS_SUCCESS) throw std::runtime_error("DFlash: the context update failed");
         for (int i = 0; i < k; ++i) D.ring_pos[(pos0 + off + i) % cf.window] = pos0 + off + i;
     }
@@ -215,16 +216,16 @@ Model::DflashGuess Model::dflash_guess(int32_t anchor, int pos, int n_threads, b
         }
         for (int j = 0; j <= t; ++j) row[R + j] = zero;
     }
-    ggml_backend_tensor_set(D.b_ids, ids.data(), 0, ids.size() * sizeof(int32_t));
-    ggml_backend_tensor_set(D.b_pos, ps.data(), 0, ps.size() * sizeof(int32_t));
-    ggml_backend_tensor_set(D.b_mask, mask.data(), 0, mask.size() * sizeof(ggml_fp16_t));
+    tmem::write(D.b_ids, ids.data(), 0, ids.size() * sizeof(int32_t));
+    tmem::write(D.b_pos, ps.data(), 0, ps.size() * sizeof(int32_t));
+    tmem::write(D.b_mask, mask.data(), 0, mask.size() * sizeof(ggml_fp16_t));
     set_n_threads(cpu_, n_threads);
     if (ggml_backend_sched_graph_compute(D.sched, D.gf_blk) != GGML_STATUS_SUCCESS) throw std::runtime_error("DFlash: the drafter's step failed");
     std::vector<int32_t> top((size_t)K * S);
     std::vector<float> val((size_t)K * S), proj((size_t)cf.sel_rank * S);
-    ggml_backend_tensor_get(D.b_top, top.data(), 0, top.size() * sizeof(int32_t));
-    ggml_backend_tensor_get(D.b_val, val.data(), 0, val.size() * sizeof(float));
-    ggml_backend_tensor_get(D.b_proj, proj.data(), 0, proj.size() * sizeof(float));
+    tmem::read(D.b_top, top.data(), 0, top.size() * sizeof(int32_t));
+    tmem::read(D.b_val, val.data(), 0, val.size() * sizeof(float));
+    tmem::read(D.b_proj, proj.data(), 0, proj.size() * sizeof(float));
     std::vector<float> u(S, 0.0f), q;
     std::vector<int> chosen;
     if (sample && rng) { std::uniform_real_distribution<float> ud(0.0f, 1.0f); for (float& x : u) x = ud(*rng); }

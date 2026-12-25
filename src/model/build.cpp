@@ -6,6 +6,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include "tmem.h"
 #include <windows.h>
 #endif
 #include "model.h"
@@ -110,7 +111,7 @@ static bool joined_one_mm() {
     return one;
 }
 bool Model::strided_views_ok() const {
-    for (ggml_backend* b : gpus_) if (!cuda_like(ggml_backend_name(b))) return false;
+    for (ggml_backend* b : gpus_) if (!cuda_like(tmem::queue_name(b))) return false;
     return true;
 }
 // The gates' nodes are put in the graph in one run, product, scale, the sigmoid and its scale, then the silu, which
@@ -151,22 +152,22 @@ void Model::read_out(const ggml_tensor* t, std::vector<float>& v, size_t n) {
     static const bool pinned = !(std::getenv("TIERLM_PINNED_OUT") && !std::strcmp(std::getenv("TIERLM_PINNED_OUT"), "0"));
     const size_t bytes = n * sizeof(float);
     ggml_backend_buffer_t b = t->buffer ? t->buffer : t->view_src ? t->view_src->buffer : nullptr;
-    if (pinned && b && !ggml_backend_buffer_is_host(b) && bytes <= ((size_t)16 << 20)) {   // (replies' steps; not prompt batches)
+    if (pinned && b && !tmem::place_is_host(b) && bytes <= ((size_t)16 << 20)) {   // (replies' steps; not prompt batches)
         ggml_backend_buffer_type_t hb = nullptr;
-        if (ggml_backend_dev_t dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(b))) hb = ggml_backend_dev_host_buffer_type(dev);
-        if (hb && (!out_pin_ || ggml_backend_buffer_get_size(out_pin_) < bytes || ggml_backend_buffer_get_type(out_pin_) != hb)) {
-            if (out_pin_) ggml_backend_buffer_free(out_pin_);
+        if (ggml_backend_dev_t dev = tmem::kind_device(tmem::place_kind(b))) hb = tmem::dev_host_kind(dev);
+        if (hb && (!out_pin_ || tmem::place_size(out_pin_) < bytes || tmem::place_kind(out_pin_) != hb)) {
+            if (out_pin_) tmem::place_free(out_pin_);
             out_pin_ = pin_alloc(hb, std::max(bytes, (size_t)hp_.n_vocab * sizeof(float)));
         }
         if (hb && out_pin_) {
-            const float* p = (const float*)ggml_backend_buffer_get_base(out_pin_);
-            ggml_backend_tensor_get(t, (void*)p, 0, bytes);
+            const float* p = (const float*)tmem::place_base(out_pin_);
+            tmem::read(t, (void*)p, 0, bytes);
             v.assign(p, p + n);
             return;
         }
     }
     v.resize(n);
-    ggml_backend_tensor_get(t, v.data(), 0, bytes);
+    tmem::read(t, v.data(), 0, bytes);
 }
 
 void Model::profile_step(int n_tok, double prep_ms, double compute_ms, double out_ms, double build_ms, double alloc_ms) {
@@ -176,7 +177,7 @@ void Model::profile_step(int n_tok, double prep_ms, double compute_ms, double ou
         if (n_tok > 64) {
             std::fprintf(stderr, "profile: %d-token batch:", n_tok);
             for (int b = 0; b < ggml_backend_sched_get_n_backends(sched_) && b < 16; ++b)
-                if (splits[b]) std::fprintf(stderr, " %s copies %.0f ms, work %.0f ms (%lld splits);", ggml_backend_name(ggml_backend_sched_get_backend(sched_, b)),
+                if (splits[b]) std::fprintf(stderr, " %s copies %.0f ms, work %.0f ms (%lld splits);", tmem::queue_name(ggml_backend_sched_get_backend(sched_, b)),
                                             copy[b] / 1000, work[b] / 1000, (long long)splits[b]);
             std::fprintf(stderr, "\n");
         }
@@ -198,7 +199,7 @@ void Model::profile_step(int n_tok, double prep_ms, double compute_ms, double ou
     for (size_t i = 0; i < bs.size() && i < 16; ++i)
         if (splits[i]) {
             std::fprintf(stderr, "profile:   %-10s %5.1f splits, %6.1f inputs: copy in %6.2f ms, work %6.2f ms per graph\n",
-                         ggml_backend_name(bs[i]), splits[i] / n, inputs[i] / n, copy[i] / 1000.0 / n, work[i] / 1000.0 / n);
+                         tmem::queue_name(bs[i]), splits[i] / n, inputs[i] / n, copy[i] / 1000.0 / n, work[i] / 1000.0 / n);
             accounted += (copy[i] + work[i]) / 1000.0 / n;
         }
     // what's left of the compute time: starting each split, waiting for it, switching devices
@@ -591,7 +592,7 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
                 static const int unroll_env = [] { const char* e = std::getenv("TIERLM_MAMBA_UNROLL"); return e ? std::atoi(e) : -1; }();
                 const int dev = li < (int)layer_dev_.size() ? layer_dev_[li] : -1;
                 const bool cuda_dev = dev >= 0 && dev < (int)gpus_.size() &&
-                                      cuda_like(ggml_backend_dev_name(ggml_backend_get_device(gpus_[dev])));
+                                      cuda_like(tmem::dev_name(tmem::queue_device(gpus_[dev])));
                 const bool unroll = unroll_env >= 0 ? n <= unroll_env : snapshots > 1 && dev >= 0 && !cuda_dev;
                 if (unroll) {
                     const int R = MH / MG;
@@ -607,8 +608,8 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
                     std::vector<ggml_tensor*> states;
                     for (int t = 0; t < n; ++t) {
                         auto col = [&](ggml_tensor* a, int64_t d0, int64_t d1, int64_t d2) {             // token t of [.., .., n]
-                            const size_t per = (size_t)(ggml_nelements(a) / n) * ggml_element_size(a);
-                            return ggml_reshape_3d(c, ggml_view_1d(c, a, ggml_nelements(a) / n, (size_t)t * per), d0, d1, d2);
+                            const size_t per = (size_t)(tmem::count(a) / n) * ggml_element_size(a);
+                            return ggml_reshape_3d(c, ggml_view_1d(c, a, tmem::count(a) / n, (size_t)t * per), d0, d1, d2);
                         };
                         ggml_tensor* outer = ggml_mul(c, ggml_repeat_4d(c, col(Bh, DS, 1, MH), DS, HDM, MH, 1), col(xdt, 1, HDM, MH));
                         S = ggml_add(c, ggml_mul(c, S, col(dA, 1, 1, MH)), outer);
@@ -844,10 +845,10 @@ Model::Graph Model::build(int n_tok, int n_kv_end, bool want_routing, int n_logi
         // (Nemotron: blocks pick different numbers of experts, so the lists are joined end to end instead)
         bool even = true;
         for (ggml_tensor* o : g.orders) even &= o->ne[0] == g.orders[0]->ne[0];
-        ggml_tensor* r = even ? g.orders[0] : ggml_reshape_1d(c, g.orders[0], ggml_nelements(g.orders[0]));
+        ggml_tensor* r = even ? g.orders[0] : ggml_reshape_1d(c, g.orders[0], tmem::count(g.orders[0]));
         for (size_t l = 1; l < g.orders.size(); ++l)
             r = even ? ggml_concat(c, r, g.orders[l], 1)                                       // [n_used, n_tok * L]
-                     : ggml_concat(c, r, ggml_reshape_1d(c, g.orders[l], ggml_nelements(g.orders[l])), 0);
+                     : ggml_concat(c, r, ggml_reshape_1d(c, g.orders[l], tmem::count(g.orders[l])), 0);
         ggml_set_output(r);
         ggml_build_forward_expand(g.gf, r);
         g.routing = r;

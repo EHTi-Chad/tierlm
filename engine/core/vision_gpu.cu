@@ -106,7 +106,7 @@ Status vision_read(int device, const VisModel & m, const VisPicture & p, float *
         const VisGemm g = {w, bias, in, o, rows, K, n, how};
         return tlm_launch(k_vis_gemm, dim3(parts(n, 64), parts(rows, 64)), dim3(128), 0, r.work, false, 0, g);
     };
-    auto norm = [&](const float * w, const float * bias) { return tlm_launch(k_vis_norm, dim3(N), dim3(128), 0, r.work, false, 0, (const float *) x, w, bias, m.eps, a, E); };
+    auto norm = [&](const float * w, const float * bias) { return tlm_launch(k_vis_norm, dim3(N), dim3(128), 0, r.work, false, 0, (const float *) x, w, bias, m.eps, a, E, (float *) nullptr); };
     // step i's weights into place i % 2, once the step before last is through with it
     auto bring = [&](size_t i) -> cudaError_t {
         const int k = (int) (i & 1);
@@ -193,3 +193,5 @@ Status vision_read(int device, const VisModel & m, const VisPicture & p, float *
 }
 
 } // namespace tlm
+
+#include "embed_gpu.inc"

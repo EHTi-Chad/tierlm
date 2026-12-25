@@ -28,6 +28,9 @@ namespace tierlm::gg { class File; }
 
 namespace tierlm {
 
+// The card's number if our own kernels work there, else -1; sw: the switch that turns them off (vision.cpp).
+int own_kernels_card(ggml_backend_device* dev, const char* sw);
+
 // A decoded image: 8-bit RGB, rows top to bottom.
 struct Image {
     int width = 0, height = 0;

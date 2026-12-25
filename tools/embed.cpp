@@ -1,10 +1,11 @@
 // tierlm-embed: the embedding of a text (or of given token ids) from an embedding model, for tests and scripts.
 //   tierlm-embed model.gguf "some text"          prints the token ids, then the embedding (pooled, not normalised)
 //   tierlm-embed model.gguf --ids 101,2023,102   embeds exactly these ids
-//   options: -d cpu|auto|<device>   -t <threads>   --rpc host:port (testing: a tierlm-rpc-server as a stand-in GPU)
+//   options: -d cpu|auto|<device>   -t <threads>   -r <times>: embeds it so often and prints the ms each took   --rpc host:port (testing: a tierlm-rpc-server as a stand-in GPU)
 #include "encoder.h"
 #include "tokenizer.h"
 #include "backends.h"
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <sstream>
@@ -19,12 +20,13 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::string path = argv[1], text, ids_arg, device = "cpu";
-    int threads = (int)std::max(1u, std::thread::hardware_concurrency() / 2);
+    int repeat = 0, threads = (int)std::max(1u, std::thread::hardware_concurrency() / 2);
     for (int i = 2; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--ids" && i + 1 < argc) ids_arg = argv[++i];
         else if (a == "-d" && i + 1 < argc) device = argv[++i];
         else if (a == "-t" && i + 1 < argc) threads = std::atoi(argv[++i]);
+        else if (a == "-r" && i + 1 < argc) repeat = std::atoi(argv[++i]);
         else if (a == "--rpc" && i + 1 < argc) { if (!add_rpc_server(argv[++i])) { std::fprintf(stderr, "error: RPC isn't built in\n"); return 1; } }
         else text = a;
     }
@@ -39,6 +41,16 @@ int main(int argc, char** argv) {
             if (tok.cls() >= 0) ids.push_back(tok.cls());
             for (int32_t t : tok.encode(text)) ids.push_back(t);
             if (tok.sep() >= 0) ids.push_back(tok.sep());
+        }
+        if (repeat > 0) {
+            std::printf("%d tokens, ms:", (int)ids.size());
+            for (int i = 0; i < repeat; ++i) {
+                const auto t0 = std::chrono::steady_clock::now();
+                enc->embed(ids, threads);
+                std::printf(" %.2f", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            }
+            std::printf("\n");
+            return 0;
         }
         std::printf("tokens:");
         for (int32_t t : ids) std::printf(" %d", t);

@@ -7,6 +7,7 @@
 // through the step's jobs in order: waits for the GPU's post, works out which picks are its own (the layer's RAM map),
 // computes them (or writes zeros when every pick is in VRAM), puts the sum in the mailbox and says done.
 #pragma once
+#include "tmem.h"
 #include "ggml.h"
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
@@ -62,7 +63,7 @@ static void moe_fused_a(ggml_tensor* dst, int ith, int nth, void* ud) {
     thread_local std::vector<char> qx;
     const ggml_type tq = f.fn.traits(f.gu ? f.t_gu : f.t_g)->vec_dot_type;
     const ggml_type tq2 = f.fn.traits(f.gu ? f.t_gu : f.t_u)->vec_dot_type;
-    const size_t rs = ggml_row_size(tq, f.xw), rs2 = ggml_row_size(tq2, f.xw);
+    const size_t rs = tmem::row_bytes(tq, f.xw), rs2 = tmem::row_bytes(tq2, f.xw);
     qx.resize((rs + rs2) * n_tok);
     for (int t = 0; t < n_tok; ++t) {
         const float* xr = (const float*)((const char*)x->data + (size_t)t * x->nb[2]);
@@ -102,7 +103,7 @@ static void moe_fused_b(ggml_tensor* dst, int ith, int nth, void* ud) {
     const int32_t* id = (const int32_t*)ids->data;
     const auto* tr = f.fn.traits(f.t_dn);
     const ggml_type tq = tr->vec_dot_type;
-    const size_t rs = ggml_row_size(tq, f.ff);
+    const size_t rs = tmem::row_bytes(tq, f.ff);
     // each thread its own SwiGLU of every pick (whole rows, as ggml's swiglu does) and its conversion: a few KB
     thread_local std::vector<float> act;
     thread_local std::vector<char> qa;

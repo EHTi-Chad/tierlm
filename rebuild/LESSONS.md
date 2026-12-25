@@ -111,3 +111,5 @@ was slower.
 - A new `.cu` file that includes `kcommon.cuh` gets a second `k_quant_a8`: rename it there. Changing `engine/gpu.h` recompiles the engine (3 minutes): put a small name in the new file instead.
 - Over 48 KB of shared memory a block must be asked for (`cudaFuncSetAttribute`), else "invalid argument".
 - AMD's ways can be run on an NVIDIA card behind a macro: it checks the logic, not the compile.
+- Count before cutting: `TIERLM_GGML_CALLS=1` lists every call into ggml in a load and a reply. A search of the source also lists calls that never run.
+- Look for kernels that already fit before writing new ones: an embedding model is the picture transformer with one axis of positions. It took three small additions.

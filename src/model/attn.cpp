@@ -6,6 +6,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include "tmem.h"
 #include <windows.h>
 #endif
 #include "bf16_q8.h"
@@ -329,7 +330,7 @@ ggml_tensor* Model::attn_nc(ggml_context* c, Graph& g, const Layer& L, ggml_tens
     if (n_kv > hp.nc_topk) {
         // the scores [n_kv, n_tok], the causal mask added (a position it can't see is never picked while one it can
         // see is left), the best nc_topk kept: 0 in the mask, the rest of what it could see -inf
-        ggml_tensor* ikall = ggml_view_2d(c, L.k_cache, ID, n_kv, knb, ggml_row_size(L.k_cache->type, hd));
+        ggml_tensor* ikall = ggml_view_2d(c, L.k_cache, ID, n_kv, knb, tmem::row_bytes(L.k_cache->type, hd));
         ggml_tensor* iq = ggml_mul_mat(c, L.nc_iq, layer_norm(h, L.nc_iqn, L.nc_iqn_b));              // [ID IH, n]
         ggml_tensor* sc = ggml_relu(c, ggml_mul_mat(c, ikall, ggml_reshape_2d(c, iq, ID, (int64_t)IH * n_tok)));   // [n_kv, IH n]
         ggml_tensor* sp = ggml_cont(c, ggml_permute(c, ggml_reshape_3d(c, sc, n_kv, IH, n_tok), 1, 0, 2, 3)); // [IH, n_kv, n]

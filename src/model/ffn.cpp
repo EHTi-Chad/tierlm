@@ -6,6 +6,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include "tmem.h"
 #include <windows.h>
 #endif
 #include "model.h"
@@ -99,7 +100,7 @@ static std::atomic<unsigned long long> g_ssd_ahead{0};   // bytes asked for ahea
 static void prefetch_experts(ggml_tensor* dst, const ggml_tensor* a, int ith, int nth, void* userdata) {
     (void)nth;
     if (ith != 0) return;
-    std::memcpy(dst->data, a->data, ggml_nbytes(a));
+    std::memcpy(dst->data, a->data, tmem::bytes(a));
     if (std::getenv("TIERLM_SSD_PREFETCH") && std::string(std::getenv("TIERLM_SSD_PREFETCH")) == "0") return;
     const auto* pf = (const SsdPrefetch*)userdata;
     const int64_t n_expert = pf->n_expert;
@@ -364,8 +365,8 @@ ggml_tensor* Model::ffn_block(ggml_context* c, Graph& g, const Layer& L, ggml_te
             // the fused path (see MoeFused) where it applies: plain SwiGLU experts, weights in the file's layout in RAM
             auto plain = [&](const ggml_tensor* t) {
                 if (!t) return true;
-                if (!t->buffer || !ggml_backend_buffer_is_host(t->buffer) || !ggml_is_contiguous(t)) return false;
-                const std::string bn = ggml_backend_buffer_name(t->buffer);
+                if (!t->buffer || !tmem::place_is_host(t->buffer) || !ggml_is_contiguous(t)) return false;
+                const std::string bn = tmem::place_name(t->buffer);
                 if (bn.find("REPACK") != std::string::npos || bn.find("AMX") != std::string::npos) return false;
                 const ggml_type_traits_cpu* tr = mb_fns_.traits ? mb_fns_.traits(t->type) : nullptr;
                 return tr && tr->vec_dot;
@@ -402,7 +403,7 @@ ggml_tensor* Model::ffn_block(ggml_context* c, Graph& g, const Layer& L, ggml_te
             ggml_set_output(out);
             j.gf = ggml_new_graph_custom(j.ctx, 512, false);
             ggml_build_forward_expand(j.gf, out);
-            j.galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(mb_cpu_));
+            j.galloc = ggml_gallocr_new(tmem::queue_kind(mb_cpu_));
             if (!j.galloc || !ggml_gallocr_alloc_graph(j.galloc, j.gf)) {
                 if (j.galloc) ggml_gallocr_free(j.galloc);
                 ggml_free(j.ctx);
@@ -489,7 +490,7 @@ ggml_tensor* Model::ffn_block(ggml_context* c, Graph& g, const Layer& L, ggml_te
             ggml_tensor* u_c  = streamed ? (*sl)[2] : L.up_xc;
             ggml_tensor* d_c  = streamed ? (*sl)[3] : L.down_xc;
             if (cold_gpu && !streamed)                                   // (handed over by the scheduler: counted for Data movement)
-                for (ggml_tensor* t : {gu_c, g_c, u_c, d_c}) if (t) g.lent_bytes += (double)ggml_nbytes(t);
+                for (ggml_tensor* t : {gu_c, g_c, u_c, d_c}) if (t) g.lent_bytes += (double)tmem::bytes(t);
             ggml_tensor* ids_c  = remap(L.map_cold, L.down_xc, cold_gpu);
             ggml_tensor* ids_h  = remap(L.map_hot, L.down_xh, true);
             if (cold_skip_ > 0.0f && !cold_gpu) {
@@ -585,7 +586,7 @@ ggml_tensor* Model::ffn_block(ggml_context* c, Graph& g, const Layer& L, ggml_te
             // as split layers (cold_offload_min_) they stay on the CPU, or a short message pays for the copy:
             // gpt-oss-120b (38 GB of experts in RAM) took 0.7 s for a 34-token message.
             const ggml_tensor* wx = L.down_x;
-            const bool in_ram = wx && wx->buffer && ggml_backend_buffer_is_host(wx->buffer) && main_ != cpu_;
+            const bool in_ram = wx && wx->buffer && tmem::place_is_host(wx->buffer) && main_ != cpu_;
             if (in_ram && n_tok > 1 && (n_tok < cold_offload_min_ || in_loop)) {
                 std::set<ggml_tensor*> seen;
                 std::function<void(ggml_tensor*)> pin = [&](ggml_tensor* t) {
