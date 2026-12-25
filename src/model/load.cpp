@@ -31,7 +31,7 @@
 
 namespace tierlm {
 
-static const char* kArchs[] = { "qwen4exp", "nemochonk", "qwen35", "qwen35moe", "gpt-oss", "gemma4" };
+static const char* kArchs[] = { "qwen4exp", "nemochonk", "qwen35", "qwen35moe", "gpt-oss", "gemma4", "llama", "qwen2", "qwen3" };
 bool arch_supported(const std::string& arch) {
     for (const char* a : kArchs) if (arch == a) return true;
     return false;
@@ -262,7 +262,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
         return a;
     }();
     if (!file_arch.empty() && !arch_supported(file_arch))
-        throw std::runtime_error("models of type '" + file_arch + "' are not supported yet (this version runs Qwen3.5 to Qwen4, NemoChonk, gpt-oss and Gemma 4)");
+        throw std::runtime_error("models of type '" + file_arch + "' are not supported yet (this version runs Llama, Mistral, Qwen2 to Qwen4, NemoChonk, gpt-oss and Gemma 4)");
     if (o.parallel > 1 && !Model::own_conns(file_arch, o.parallel)) {
         std::fprintf(stderr, "connections: models of type %s take one at a time so far\n", file_arch.c_str());
         o.parallel = 1;
@@ -352,7 +352,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     // prompt graph's: about 530 MB for Qwen4-35B-A3B with its DFlash drafter (RTX 5090, Dec 22). It is made at the first
     // reply, after the load's measurements, so it is counted here.
     auto need_of = [&](const Model& mm) {
-        const int own = mm.tlm_on_ && mm.tlm_v2_ && (mm.hp_.arch == "qwen4exp" || mm.hp_.nemochonk || mm.hp_.qwen35() || mm.hp_.gptoss() || mm.hp_.gemma4) ? 544 + (mm.hp_.nemochonk && !mm.pool_blocks_reader() ? 1500 : mm.prompt_room_mb_) : 0;   // (own_prompts_: the prompt reader's memory, made with the engine)
+        const int own = mm.tlm_on_ && mm.tlm_v2_ && (mm.hp_.arch == "qwen4exp" || mm.hp_.nemochonk || mm.hp_.one_stream() || mm.hp_.gptoss() || mm.hp_.gemma4) ? 544 + (mm.hp_.nemochonk && !mm.pool_blocks_reader() ? 1500 : mm.prompt_room_mb_) : 0;   // (own_prompts_: the prompt reader's memory, made with the engine)
         // Several connections: what the engine took, its prompt reader included, and room for its recorded steps, not the estimate (2,144 MB for
         // Qwen3.8-9B where it took 944: with 4 connections a feed-forward part went to RAM for nothing). Smaller: the reader isn't there, the estimate
         if (mm.seq_region_ > 0 && mm.engine_mb_ > 544) return (int)(mm.place_.compute_gpu >> 20) + runtime + mm.engine_mb_ + 256;
@@ -1929,7 +1929,7 @@ void Model::LoadState::sec_placement() {
         const bool q4 = ((hp.arch == "qwen4exp" && hp.hc) || (hp.arch == "qwen35moe" && !off("TIERLM_Q35")) || (hp.gptoss() && !off("TIERLM_GPO")) || (hp.gemma4 && hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && (m->kv_t_ == NT_F16 || !off("TIERLM_Q4X_KV")) &&
                         cuda_like(tmem::queue_name(m->gpus_[0])) && !off("TIERLM_Q4X_POOL") && !off("TIERLM_Q4X_RAMX");
         pool_ok = m->tlm_on_ && m->tlm_v2_ && (hp.nemochonk || q4) && !off("TIERLM_COLD_ALL");
-        in.dense_ffn = m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen35" || (hp.gemma4 && !hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && cuda_like(tmem::queue_name(m->gpus_[0])) &&
+        in.dense_ffn = m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen35" || hp.plain_tf() || (hp.gemma4 && !hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && cuda_like(tmem::queue_name(m->gpus_[0])) &&
                        !off("TIERLM_Q35") && !off("TIERLM_FFN_RAM");   // (TIERLM_FFN_RAM=0: whole layers in RAM, as before)
         in.cold_all = pool_ok;
         in.cold_when_short = pool_ok && q4;
@@ -3194,7 +3194,7 @@ void Model::LoadState::sec_sched() {
     // (Qwen4 with experts in RAM: its prompt reader's memory, see prompt_room_mb_)
     {   const char* dn = m->gpus_.size() == 1 ? tmem::dev_name(tmem::queue_device(m->gpus_[0])) : "";
         const bool off = std::getenv("TIERLM_Q4X_PREFILL_RAM") && std::getenv("TIERLM_Q4X_PREFILL_RAM")[0] == '0';
-        if (!off && prompt_switch(false) && m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen4exp" || (hp.qwen35() && (hp.is_moe() || m->place_.cpu_weights <= m->ram_table_bytes()))) && cuda_like(dn) && Model::own_conns(hp.arch, opt.parallel) && !m->pool_blocks_reader() &&
+        if (!off && prompt_switch(false) && m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen4exp" || (hp.one_stream() && (hp.is_moe() || m->place_.cpu_weights <= m->ram_table_bytes()))) && cuda_like(dn) && Model::own_conns(hp.arch, opt.parallel) && !m->pool_blocks_reader() &&
             (m->pool_ || m->place_.ssd_layers == 0)) m->prompt_room_mb_ = m->prompt_room_want();
     }
     if (opt.batch <= 0) m->batch_ = std::min(hp.nemochonk || m->prompt_room_mb_ > 0 ? 2048 : 512, std::max(256, m->max_ctx_));   // (the reader's most at once; else what a stop waits for)

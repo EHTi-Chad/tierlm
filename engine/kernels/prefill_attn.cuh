@@ -32,18 +32,18 @@ __global__ void __launch_bounds__(256) k_pf_attn_prep(const AttnPrepArgs p) {
     const float pos = (float) p.pos[c];
     if (b < p.n_head) {
         const float x = p.qg[(size_t) c * p.qg_stride + (size_t) b * hd * (p.gated ? 2 : 1) + t];
-        sh[t] = head_norm(x, t, hd, p.q_norm, p.eps, scratch);
+        sh[t] = head_in(x, t, hd, p.bq ? p.bq + b * hd : nullptr, p.q_norm, p.q_norm || p.gated, p.eps, scratch);
         __syncthreads();
-        p.qbuf[(size_t) c * p.qbuf_stride + (size_t) b * hd + t] = rope_neox(sh, t, p.n_rot, pos, p.base, p.fscale, p.mscale);
+        p.qbuf[(size_t) c * p.qbuf_stride + (size_t) b * hd + t] = rope_any(p, sh, t, pos);
     } else if (b < p.n_head + p.n_kv) {
         const int g = b - p.n_head;
         const float x = p.kk[(size_t) c * p.kk_stride + (size_t) g * hd + t];
-        sh[t] = head_norm(x, t, hd, p.k_norm, p.eps, scratch);
+        sh[t] = head_in(x, t, hd, p.bk ? p.bk + g * hd : nullptr, p.k_norm, p.k_norm || p.gated, p.eps, scratch);
         __syncthreads();
-        const float kr = rope_neox(sh, t, p.n_rot, pos, p.base, p.fscale, p.mscale);
+        const float kr = rope_any(p, sh, t, pos);
         const int64_t hb = kv_row_bytes(p.kv_type, hd);
         kv_put32(p.kv_type, p.k_cache + (int64_t) p.pos[c] * p.k_cell + g * hb, t & ~31, kr);
-        kv_put32(p.kv_type, p.v_cache + (int64_t) p.pos[c] * p.v_cell + g * hb, t & ~31, p.vv[(size_t) c * p.vv_stride + (size_t) g * hd + t]);
+        kv_put32(p.kv_type, p.v_cache + (int64_t) p.pos[c] * p.v_cell + g * hb, t & ~31, p.vv[(size_t) c * p.vv_stride + (size_t) g * hd + t] + (p.bv ? p.bv[g * hd + t] : 0.0f));
     } else if (p.iq && t < p.qsa_dim) {
         const float raw = p.ik[(size_t) c * p.ik_stride + t];
         p.kc[(size_t) p.pos[c] * p.qsa_dim + t] = f2h_bits(raw);
@@ -101,11 +101,12 @@ constexpr int kPfAttRows = 64, kPfAttKT = 32;
 
 static inline size_t pf_attn_smem(int hd) { return (size_t) kPfAttKT * 4 * (hd / 4 + 4) * sizeof(float); }
 
-// Grid (ceil(N / (64 / G)), n_kv); 256 threads; dynamic shared memory pf_attn_smem(HD). G = n_head / n_kv divides 64.
+// Grid (ceil(N / (64 / G)), n_kv); 256 threads; dynamic shared memory pf_attn_smem(HD). G = n_head / n_kv, up to 64 (one that doesn't divide 64, as Llama's 3:
+// the last 64 % G rows stay empty). HD 64: a thread has 16 numbers, two threads an 8-bit block.
 template <int HD, int KV>
 __global__ void __launch_bounds__(256) k_pf_attn(const PfAttArgs p) {
     constexpr int Q4 = HD / 4, QP = Q4 + 4, PITCH = 4 * QP, KT = kPfAttKT;
-    static_assert(HD % 128 == 0 && HD <= 256, "HD: 128 or 256");
+    static_assert(HD == 64 || HD == 128 || HD == 256, "HD: 64, 128 or 256");
     TLM_DYN_SMEM(float, kv);
     tlm_pdl_wait();
     const int G = p.n_head / p.n_kv, QT = kPfAttRows / G;
@@ -113,7 +114,7 @@ __global__ void __launch_bounds__(256) k_pf_attn(const PfAttArgs p) {
     const int tid = (int) threadIdx.x, row = tid >> 2, qd = tid & 3;
     const int clast = (c0 + QT < p.N ? c0 + QT : p.N) - 1;
     const int tc = c0 + row / G, h = g * G + row % G;
-    const bool valid = tc < p.N;
+    const bool valid = tc < p.N && row < QT * G;
     const int pos = p.pos[valid ? tc : clast];
     const int nkeys = p.pos[clast] + 1;
     const int64_t hb = kv_row_bytes(KV, HD);
@@ -172,6 +173,18 @@ __global__ void __launch_bounds__(256) k_pf_attn(const PfAttArgs p) {
             o[i] *= inv;
             if (p.qg) o[i] *= k_sigm(p.qg[(size_t) tc * p.qg_stride + (size_t) h * 2 * HD + HD + qd * Q4 + i]);
             if (p.o) p.o[(size_t) tc * p.o_stride + d0 + i] = o[i];
+        }
+        if constexpr (Q4 == 16) {                   // (two threads a block: the same rounding)
+            float amax = 0.0f;
+#pragma unroll
+            for (int i = 0; i < Q4; ++i) amax = k_fmax(amax, fabsf(o[i]));
+            amax = k_fmax(amax, tlm_shfl_xor(amax, 1, 4));
+            const float d = amax / 127.0f;
+            A8g * r = p.oq + (size_t) tc * p.oq_stride + d0 / 32;
+            int s = 0;
+#pragma unroll
+            for (int i = 0; i < Q4; ++i) { const int qq = amax == 0.0f ? 0 : (int) roundf(o[i] / d); r->q[(qd & 1) * 16 + i] = (int8_t) qq; s += qq; }
+            if (qd & 1) r->s1 = d * (float) s; else { r->d = d; r->s0 = d * (float) s; r->pad = 0.0f; }
         }
 #pragma unroll
         for (int b = 0; b < Q4 / 32; ++b) {         // 8-bit blocks: wdot.cuh a8_quant's rounding, one thread a block

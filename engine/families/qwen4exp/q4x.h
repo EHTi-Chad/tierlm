@@ -85,6 +85,7 @@ struct Layer {
     // gated attention (+ QSA indexer)
     Mat wq, wk, wv, wo;
     const float * q_norm = nullptr, * k_norm = nullptr;
+    const float * bq = nullptr, * bk = nullptr, * bv = nullptr;   // biases on q, k and v (Qwen2)
     void * k_cache = nullptr, * v_cache = nullptr;   // rows of Model::kv_type, one a position
     size_t k_row = 0, v_row = 0;                     // bytes a position
     Mat idx_q, idx_k;
@@ -188,6 +189,10 @@ struct Model {
     // part and n_ff_shexp its width; a layer with slot_of set (one entry, -1) has that part in RAM: the CPU worker answers it as expert
     // 0, the only pick, through ram_mailbox(layer). The MTP block: the same kind of layer, then MtpBlock::head_norm.
     bool plain = false;
+    // Llama, Mistral, Qwen2, Qwen3 (plain, every layer attention): wq's rows without output gates (nh hd of them, not twice that), q_norm and k_norm
+    // null where the model has none; rope_pairs: Llama's rotation of numbers next to each other; rope_ff_dev: each pair's frequency divisor, on the card
+    bool rope_pairs = false;
+    const float * rope_ff_dev = nullptr;
     // gpt-oss (gpo, with plain): attention with biases, sinks and sliding windows, YaRN, experts with biases (engine/families/gptoss)
     bool gpo = false;
     int n_swa = 0;

@@ -119,3 +119,5 @@ was slower.
 - The stage timer's sum the same, the step still longer: look around the step. Fresh 1 MB buffers every step cost 0.7 to 0.9 ms (Windows hands out new pages); keep them.
 - A stage that shouldn't be there ("experts" in a dense model) means the placement changed: compare the logs' `loaded` lines before the kernels.
 - Short prompts with experts in RAM: the experts fetched are the cost, not the tokens. Read all the waiting prompts in one pass, never one by one.
+- Native 4-bit products need `--generate-code=arch=compute_120a,code=sm_120a`: `-arch=sm_120a` quietly compiles for sm_120.
+- A kernel twice as fast on its own can change little: the 4-bit inputs' preparation and the experts copied from RAM took most of the stage. Time the whole prompt before believing the kernel's own test.

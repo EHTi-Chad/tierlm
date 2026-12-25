@@ -1,0 +1,50 @@
+C:/dev/models/Qwen3-4B-Q8_0.gguf: loaded in 2 s
+--- 'What is 17 times 23? Reply with the number only.'
+'391'
+   [3 tokens, 44.6 tok/s; prompt 28 tokens, 351 tok/s]
+--- 'Name the capitals of Canada, Japan and Kenya, one a line.'
+'Ottawa (Canada), Tokyo (Japan), Nairobi (Kenya).'
+   [15 tokens, 47.9 tok/s; prompt 26 tokens, 403 tok/s]
+--- 'Now the same three countries with their continents.'
+'Ottawa \u2013 Canada \u2013 North America  
+Tokyo \u2013 Japan \u2013 Asia  
+Nairobi \u2013 Kenya \u2013 Africa'
+   [22 tokens, 48.1 tok/s; prompt 64 tokens, 992 tok/s]
+--- 'Write a Python function that returns the n-th Fibonacci number, with a'
+"Here's a Python function that returns the **n-th Fibonacci number** using recursion, along with a short example:
+
+```python
+def fibonacci(n):
+    if n <= 0:
+        return 0
+    elif n == 1:
+        return 1
+    else:
+        return fibonacci(n - 1) + fibonacci(n - 2)
+
+# Example usage:
+print(fibonacci(10))  # Output: 55
+```
+
+### Explanation:
+- The Fibonacci sequence starts with `0, 1, 1, 2, 3, 5, 8, ...`.
+- The function returns the **n-th** number in this sequence.
+- For `n = 10`, the result is `55`.
+
+### Note:
+This recursive implementation is simple but not efficient for large values of `n` (due to repeated calculations). For better performance, consider using memoization or an iterative approach."
+   [193 tokens, 48.0 tok/s; prompt 29 tokens, 422 tok/s]
+--- 'Write a short essay about how whales sleep.'
+'Whales are among the most fascinating marine mammals, and their unique adaptations to life in the ocean include their method of sleeping. Unlike humans, who can sleep with one eye open and the other closed, whales have developed a specialized way to rest while still maintaining the ability to surface for air.
+
+One of the most remarkable aspects of whale sleep is that they do not sleep in the traditional sense. Instead, they engage in a process called "drowsy swimming," where they slow their breathing and reduce their activity levels. During this state, whales remain partially alert, allowing them to detect potential dangers such as predators or changes in water temperature. This partial awareness ensures their survival in an environment where threats are ever-present.
+
+Whales also use a technique known as "unihemispheric sleep," where only one hemisphere of the brain is in a deep sleep state while the other remains active. This allows them to continue breathing and navigating through the water without fully losing consciousness. For example, when a whale is resting, it may keep one eye open and the other closed, while the opposite hemisphere of the brain sleeps. This adaptation is crucial for their survival, as they must still surface to breathe and avoid drowning.
+
+In addition to unihemispheric sleep, some species of whales, such as sperm whales, have been observed sleeping in groups. These groups may take turns resting, ensuring that all members remain alert and can respond to any threats. This cooperative behavior further enhances their chances of survival in the vast and often unpredictable ocean environment.
+
+In summary, whales have evolved unique ways to sleep that allow them to rest while still maintaining the ability to breathe and stay aware of their surroundings. Their unihemispheric sleep and drowsy swimming techniques are essential adaptations that help them thrive in the deep sea. These fascinating behaviors highlight the incredible diversity of life in the ocean and the remarkable ways in which animals have adapted to their environments.'
+   [385 tokens, 47.9 tok/s; prompt 21 tokens, 501 tok/s]
+   log: 18:44:39  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA
+   log: 18:44:41  engine: replies run the qwen3 step (36 layers on CUDA0)
+   log: 18:44:41  engine: ready (it took 44 MB of the card)

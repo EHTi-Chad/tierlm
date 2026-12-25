@@ -1,0 +1,91 @@
+// Llama / Mistral, Qwen2 and Qwen3 (dense) worked out in plain full-precision maths on the processor, no graphics card and none of the engine's code:
+// is the engine right?   plain_ref MODEL.gguf ids.txt engine.txt [engine2.txt ...]
+// engine.txt: `tierlm-logits MODEL --step IDS` or TIERLM_PROMPT_LENS, with TIERLM_STEP_TOP=100. Weights: F32, F16, BF16, Q8_0.
+// Q8IN=1: every product's input rounded to 8 bits a block of 32, as the engine does. Build: plain_ref.bat
+#include <windows.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+using V = std::vector<float>;
+struct T { std::vector<uint64_t> d; uint32_t t; uint64_t o; };
+static const uint8_t * mm; static uint64_t base; static std::map<std::string, T> TT; static std::map<std::string, double> K; static std::string arch, scaling;
+static float half(uint16_t h) { const int e = h >> 10 & 31, m = h & 1023; const float s = h & 0x8000 ? -1.f : 1.f; return s * (e == 0 ? std::ldexp((float) m, -24) : e == 31 ? INFINITY : std::ldexp((float) (m + 1024), e - 25)); }
+static void open(const char * p) {
+    HANDLE f = CreateFileA(p, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0), m = CreateFileMappingA(f, 0, PAGE_READONLY, 0, 0, 0);
+    mm = (const uint8_t *) MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0); if (!mm) { std::printf("can't open %s\n", p); std::exit(1); }
+    uint64_t a = 4; auto u32 = [&] { uint32_t v; std::memcpy(&v, mm + a, 4); a += 4; return v; }; auto u64 = [&] { uint64_t v; std::memcpy(&v, mm + a, 8); a += 8; return v; };
+    auto str = [&] { const uint64_t n = u64(); std::string s((const char *) mm + a, n); a += n; return s; };
+    static const int sz[13] = {1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8};
+    u32(); const uint64_t nt = u64(), nk = u64();
+    for (uint64_t i = 0; i < nk; ++i) { const std::string k = str(); const uint32_t t = u32();
+        if (t == 8) { const std::string s = str(); if (k == "general.architecture") arch = s; if (k.find("rope.scaling.type") != k.npos) scaling = s; }
+        else if (t == 9) { const uint32_t e = u32(); const uint64_t n = u64(); if (e == 8) for (uint64_t j = 0; j < n; ++j) str(); else a += n * sz[e]; }
+        else { double v = 0; const uint8_t * q = mm + a; if (t == 4) { uint32_t x; std::memcpy(&x, q, 4); v = x; } else if (t == 5) { int32_t x; std::memcpy(&x, q, 4); v = x; } else if (t == 6) { float x; std::memcpy(&x, q, 4); v = x; }
+               else if (t == 10 || t == 11) { int64_t x; std::memcpy(&x, q, 8); v = (double) x; } else if (t == 12) std::memcpy(&v, q, 8); else v = *q; K[k] = v; a += sz[t]; } }
+    for (uint64_t i = 0; i < nt; ++i) { const std::string n = str(); T x; const uint32_t nd = u32(); for (uint32_t j = 0; j < nd; ++j) x.d.push_back(u64()); x.t = u32(); x.o = u64(); TT[n] = x; }
+    const uint64_t al = K.count("general.alignment") ? (uint64_t) K["general.alignment"] : 32; base = (a + al - 1) / al * al;
+}
+static bool has(const std::string & n) { return TT.count(n) > 0; }
+static void row(const T & t, uint64_t r, float * out) {
+    const uint64_t k = t.d[0]; const uint8_t * p = mm + base + t.o;
+    if (t.t == 0) std::memcpy(out, p + r * k * 4, k * 4);
+    else if (t.t == 1 || t.t == 30) for (uint64_t i = 0; i < k; ++i) { uint16_t h; std::memcpy(&h, p + (r * k + i) * 2, 2); if (t.t == 1) out[i] = half(h); else { const uint32_t b = (uint32_t) h << 16; std::memcpy(out + i, &b, 4); } }
+    else if (t.t == 8) for (uint64_t b = 0; b < k / 32; ++b) { const uint8_t * q = p + (r * (k / 32) + b) * 34; uint16_t h; std::memcpy(&h, q, 2); const float d = half(h); for (int i = 0; i < 32; ++i) out[32 * b + i] = d * (int8_t) q[2 + i]; }
+    else { std::printf("weight type %u isn't read here\n", t.t); std::exit(1); }
+}
+static V vec(const std::string & n) { V v(TT.at(n).d[0]); row(TT.at(n), 0, v.data()); return v; }
+template <class F> static void par(int64_t n, F f) { const int w = (int) std::max(2u, std::thread::hardware_concurrency() / 2); std::vector<std::thread> t; for (int i = 0; i < w; ++i) t.emplace_back([=] { for (int64_t j = n * i / w; j < n * (i + 1) / w; ++j) f(j); }); for (auto & x : t) x.join(); }
+static bool q8in = false; static int N;
+static void rq(V & x) { if (q8in) for (size_t b = 0; b + 32 <= x.size(); b += 32) { float m = 0; for (int i = 0; i < 32; ++i) m = std::max(m, std::fabs(x[b + i])); const float d = m / 127; if (d > 0) for (int i = 0; i < 32; ++i) x[b + i] = std::round(x[b + i] / d) * d; } }
+static V mul(const std::string & n, const V & x) {                                // x: N rows of the matrix's width -> N rows of its height
+    const T & t = TT.at(n); const int64_t k = t.d[0], r = t.d[1]; V y((size_t) N * r);
+    par(r, [&](int64_t i) { thread_local V w; w.resize(k); row(t, i, w.data()); for (int c = 0; c < N; ++c) { const float * p = &x[(size_t) c * k]; float s[16] = {}; for (int64_t j = 0; j + 16 <= k; j += 16) for (int l = 0; l < 16; ++l) s[l] += w[j + l] * p[j + l]; double z = 0; for (float l : s) z += l; y[(size_t) c * r + i] = (float) z; } });
+    return y;
+}
+static float eps;
+static void rms(V & x, int64_t k, const V * w) { for (size_t r = 0; r < x.size(); r += k) { double s = 0; for (int64_t i = 0; i < k; ++i) s += (double) x[r + i] * x[r + i]; const float f = (float) (1 / std::sqrt(s / k + eps)); for (int64_t i = 0; i < k; ++i) x[r + i] *= f * (w ? (*w)[i] : 1); } }
+int main(int argc, char ** argv) {
+    if (argc < 4) return 1;
+    open(argv[1]); q8in = std::getenv("Q8IN") != nullptr; const std::string A = arch + "."; auto kv = [&](const char * k, double d) { return K.count(A + k) ? K[A + k] : d; };
+    std::vector<int> ids; { std::ifstream f(argv[2]); for (int t; f >> t;) ids.push_back(t); } N = (int) ids.size();
+    const int L = (int) kv("block_count", 0), E = (int) kv("embedding_length", 0), H = (int) kv("attention.head_count", 0), G = (int) kv("attention.head_count_kv", H), D = (int) kv("attention.key_length", E / H), nr = (int) kv("rope.dimension_count", D);
+    eps = (float) kv("attention.layer_norm_rms_epsilon", 1e-6); const double rb = kv("rope.freq_base", 10000), fs = scaling == "linear" ? 1 / kv("rope.scaling.factor", 1) : 1; V ff(nr / 2, 1.f); if (has("rope_freqs.weight")) ff = vec("rope_freqs.weight");
+    std::printf("%s: %d layers, width %d, heads %d / %d x %d, rope_freqs %d, biases %d, q and k norms %d, tied head %d\n", arch.c_str(), L, E, H, G, D, has("rope_freqs.weight"), has("blk.0.attn_q.bias"), has("blk.0.attn_q_norm.weight"), !has("output.weight"));
+    auto rot = [&](V & x) { par(N, [&](int64_t c) { for (int h = 0; h < (int) (x.size() / N / D); ++h) { float * p = &x[(size_t) c * (x.size() / N) + h * D];
+        for (int i = 0; i < nr / 2; ++i) { const double th = c * fs * std::pow(rb, -2.0 * i / nr) / ff[i]; float & a = arch == "llama" ? p[2 * i] : p[i], & b = arch == "llama" ? p[2 * i + 1] : p[i + nr / 2]; const double u = a, v = b; a = (float) (u * std::cos(th) - v * std::sin(th)); b = (float) (u * std::sin(th) + v * std::cos(th)); } } }); };
+    V x((size_t) N * E); for (int c = 0; c < N; ++c) row(TT.at("token_embd.weight"), ids[c], &x[(size_t) c * E]);
+    for (int l = 0; l < L; ++l) {
+        const std::string B = "blk." + std::to_string(l) + "."; V n = vec(B + "attn_norm.weight"), h = x; rms(h, E, &n); rq(h);
+        V q = mul(B + "attn_q.weight", h), k = mul(B + "attn_k.weight", h), v = mul(B + "attn_v.weight", h);
+        auto bias = [&](V & y, const char * s) { if (!has(B + s)) return; const V b = vec(B + s); for (size_t i = 0; i < y.size(); ++i) y[i] += b[i % b.size()]; };
+        bias(q, "attn_q.bias"); bias(k, "attn_k.bias"); bias(v, "attn_v.bias");
+        if (has(B + "attn_q_norm.weight")) { const V a = vec(B + "attn_q_norm.weight"), b = vec(B + "attn_k_norm.weight"); rms(q, D, &a); rms(k, D, &b); }
+        rot(q); rot(k); V o((size_t) N * H * D);
+        par(N, [&](int64_t c) { std::vector<double> s(c + 1); for (int a = 0; a < H; ++a) { const int g = a * G / H; double m = -1e300; const float * p = &q[((size_t) c * H + a) * D];
+            for (int64_t j = 0; j <= c; ++j) { double z = 0; for (int i = 0; i < D; ++i) z += (double) p[i] * k[((size_t) j * G + g) * D + i]; s[j] = z / std::sqrt((double) D); m = std::max(m, s[j]); }
+            double t = 0; for (double & z : s) { z = std::exp(z - m); t += z; } std::vector<double> y(D); for (int64_t j = 0; j <= c; ++j) for (int i = 0; i < D; ++i) y[i] += s[j] / t * v[((size_t) j * G + g) * D + i]; for (int i = 0; i < D; ++i) o[((size_t) c * H + a) * D + i] = (float) y[i]; } });
+        rq(o); V y = mul(B + "attn_output.weight", o); for (size_t i = 0; i < x.size(); ++i) x[i] += y[i];
+        n = vec(B + "ffn_norm.weight"); h = x; rms(h, E, &n); rq(h); V g = mul(B + "ffn_gate.weight", h), u = mul(B + "ffn_up.weight", h); for (size_t i = 0; i < g.size(); ++i) g[i] = g[i] / (1 + std::exp(-g[i])) * u[i];
+        rq(g); y = mul(B + "ffn_down.weight", g); for (size_t i = 0; i < x.size(); ++i) x[i] += y[i];
+    }
+    V n = vec("output_norm.weight"); rms(x, E, &n); rq(x); V lg = mul(has("output.weight") ? "output.weight" : "token_embd.weight", x); const size_t W = lg.size() / N; double nll = 0;
+    for (int c = 0; c < N; ++c) { float * p = &lg[c * W]; const float m = *std::max_element(p, p + W); double s = 0; for (size_t i = 0; i < W; ++i) s += std::exp((double) p[i] - m); for (size_t i = 0; i < W; ++i) p[i] = (float) (p[i] - m - std::log(s)); if (c + 1 < N) nll -= p[ids[c + 1]]; }
+    std::printf("exact: perplexity %.3f over %d tokens\n", std::exp(nll / (N - 1)), N);
+    for (int f = 3; f < argc; ++f) {
+        std::ifstream in(argv[f]); double kl = 0, worst = 0; int cnt = 0, top = 0, at = 0;
+        for (std::string line; std::getline(in, line);) { std::stringstream ss(line); int c; if (!(ss >> c) || c >= N) continue; std::map<int, double> P; std::pair<double, int> b{-1e9, -1}; double lo = 0; for (std::string w; ss >> w;) { const size_t j = w.find(':'); const int i = std::stoi(w); const double z = std::stod(w.substr(j + 1)); P[i] = z; b = std::max(b, {z, i}); lo = std::min(lo, z); }
+            if (P.size() < 2) continue;
+            const float * p = &lg[c * W]; std::vector<int> o(W); for (size_t i = 0; i < W; ++i) o[i] = (int) i; std::partial_sort(o.begin(), o.begin() + 50, o.end(), [&](int i, int j) { return p[i] > p[j]; });
+            double z = 0; for (int i = 0; i < 50; ++i) z += std::exp((double) p[o[i]]) * (p[o[i]] - (P.count(o[i]) ? P[o[i]] : lo - 1)); kl += z; if (z > worst) { worst = z; at = c; } ++cnt; top += o[0] == b.second; }
+        std::printf("%-14s %d positions: mean KL %.5f, worst %.4f (at %d), same first word %.1f%%\n", argv[f], cnt, kl / std::max(cnt, 1), worst, at, 100.0 * top / std::max(cnt, 1));
+    }
+}

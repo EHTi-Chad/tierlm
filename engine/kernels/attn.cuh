@@ -63,11 +63,16 @@ struct AttnPrepArgs {
     // (unlike mpos). A picture's words have 3 different parts, and text after one a position that isn't its cell.
     const int * r3, * b3; int r3_stride, sec1, sec2;
     const int * base_c;                             // several conversations: each token's first cell (its cell: base_c[c] + pos[c]); null: 0
+    // the plain transformers (Llama, Qwen2, Qwen3): biases on q, k and v [heads * hd] (null: none); pairs: Llama's rotation of numbers next to each
+    // other (2 i, 2 i + 1), not NeoX's halves; ff: each pair's frequency divided by ff[i] (Llama 3.1's rope_freqs; null: none)
+    const float * bq, * bk, * bv;
+    int pairs;
+    const float * ff;
 };
 static __device__ __forceinline__ int cell0(const int * base_c, int c) { return base_c ? base_c[c] : 0; }
 
 static __device__ __forceinline__ float r3_pos(const AttnPrepArgs & p, const int * r, int c, int t) {
-    const int i = t % (p.n_rot / 2 > 0 ? p.n_rot / 2 : 1);
+    const int i = t % (p.n_rot / 2 > 0 ? p.n_rot / 2 : 1);      // (Llama's pairs have one part: whatever i)
     const int j = i % 3 == 1 && i < 3 * p.sec1 ? 1 : i % 3 == 2 && i < 3 * p.sec2 ? 2 : 0;
     return (float) r[(size_t) j * p.r3_stride + c];
 }
@@ -88,6 +93,21 @@ static __device__ __forceinline__ float head_norm(float x, int t, int len, const
     return t < len ? x * k_rsqrt(ss / (float) len + eps) * (w ? w[t] : 1.0f) : 0.0f;
 }
 
+// a query or key head's rotation, whichever the model has
+static __device__ __forceinline__ float rope_any(const AttnPrepArgs & p, const float * sh, int t, float pos) {
+    if (!p.pairs && !p.ff) return rope_neox(sh, t, p.n_rot, pos, p.base, p.fscale, p.mscale);
+    if (t >= p.n_rot) return sh[t];
+    const int half = p.n_rot / 2, i = p.pairs ? t >> 1 : t % half, a = p.pairs ? t & ~1 : i, b = p.pairs ? t | 1 : i + half;
+    const float theta = p.fscale * pos * k_pow(p.base, -2.0f * (float) i / (float) p.n_rot) / (p.ff ? p.ff[i] : 1.0f);
+    const float cs = k_cos(theta) * p.mscale, sn = k_sin(theta) * p.mscale;
+    return t == a ? sh[a] * cs - sh[b] * sn : sh[a] * sn + sh[b] * cs;
+}
+// a query or key head's number ready to rotate: with its bias, and normed if the model norms it
+static __device__ __forceinline__ float head_in(float x, int t, int hd, const float * b, const float * w, bool norm, float eps, float * scratch) {
+    if (b) x += b[t];
+    return norm ? head_norm(x, t, hd, w, eps, scratch) : x;
+}
+
 // Grid (n_head + n_kv + (indexer ? 1 : 0), kWinMax); hd threads (a multiple of 32, >= qsa_dim).
 __global__ void __launch_bounds__(256) k_attn_prep(const AttnPrepArgs p) {
     TLM_SHARED float sh[512];
@@ -101,21 +121,21 @@ __global__ void __launch_bounds__(256) k_attn_prep(const AttnPrepArgs p) {
         const float pos = p.mpos ? mrope_pos(p, c, t % (p.n_rot / 2 > 0 ? p.n_rot / 2 : 1)) : p.r3 ? r3_pos(p, p.r3, c, t) : (float) p.pos[c];
         if (b < p.n_head) {
             const float x = p.qg[(size_t) c * p.qg_stride + (size_t) b * hd * (p.gated ? 2 : 1) + t];
-            sh[t] = head_norm(x, t, hd, p.q_norm, p.eps, scratch);
+            sh[t] = head_in(x, t, hd, p.bq ? p.bq + b * hd : nullptr, p.q_norm, p.q_norm || p.gated, p.eps, scratch);
             __syncthreads();
-            p.qbuf[(size_t) c * p.qbuf_stride + (size_t) b * hd + t] = rope_neox(sh, t, p.n_rot, pos, p.base, p.fscale, p.mscale);
+            p.qbuf[(size_t) c * p.qbuf_stride + (size_t) b * hd + t] = rope_any(p, sh, t, pos);
             return;
         }
         const int g = b - p.n_head;
         const float x = p.kk[(size_t) c * p.kk_stride + (size_t) g * hd + t];
-        sh[t] = head_norm(x, t, hd, p.k_norm, p.eps, scratch);
+        sh[t] = head_in(x, t, hd, p.bk ? p.bk + g * hd : nullptr, p.k_norm, p.k_norm || p.gated, p.eps, scratch);
         __syncthreads();
-        const float kr = rope_neox(sh, t, p.n_rot, pos, p.base, p.fscale, p.mscale);
+        const float kr = rope_any(p, sh, t, pos);
         const int64_t hb = kv_row_bytes(p.kv_type, hd);
         uint8_t * krow = p.k_cache + (int64_t) (cell0(p.base_c, c) + p.pos[c]) * p.k_cell + g * hb;
         uint8_t * vrow = p.v_cache + (int64_t) (cell0(p.base_c, c) + p.pos[c]) * p.v_cell + g * hb;
         kv_put32(p.kv_type, krow, t & ~31, kr);
-        kv_put32(p.kv_type, vrow, t & ~31, p.vv[(size_t) c * p.vv_stride + (size_t) g * hd + t]);
+        kv_put32(p.kv_type, vrow, t & ~31, p.vv[(size_t) c * p.vv_stride + (size_t) g * hd + t] + (p.bv ? p.bv[g * hd + t] : 0.0f));
         return;
     }
     // the indexer: one block (y = 0) for all the window's tokens, in order

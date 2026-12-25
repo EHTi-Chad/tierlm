@@ -1,0 +1,99 @@
+C:/dev/models/Llama-3.2-3B-Instruct-Q8_0.gguf: loaded in 5 s
+--- 'What is 17 times 23? Reply with the number only.'
+'391'
+   [1 tokens, 35.8 tok/s; prompt 24 tokens, 313 tok/s]
+--- 'Name the capitals of Canada, Japan and Kenya, one a line.'
+'Here are the capitals on one line:
+
+Ottawa, Tokyo, Nairobi'
+   [15 tokens, 38.9 tok/s; prompt 24 tokens, 341 tok/s]
+--- 'Now the same three countries with their continents.'
+'Here are the countries with their respective continents:
+
+Canada - North America
+Japan - Asia
+Kenya - Africa'
+   [22 tokens, 39.1 tok/s; prompt 58 tokens, 825 tok/s]
+--- 'Write a Python function that returns the n-th Fibonacci number, with a'
+'**Fibonacci Function**
+=======================
+
+The following is a Python function that calculates the n-th Fibonacci number using recursion.
+
+```python
+def fibonacci(n):
+    """
+    Returns the n-th Fibonacci number.
+
+    Args:
+        n (int): The position of the Fibonacci number to calculate.
+
+    Returns:
+        int: The n-th Fibonacci number.
+    """
+    if n <= 0:
+        return 0
+    elif n == 1:
+        return 1
+    else:
+        return fibonacci(n-1) + fibonacci(n-2)
+```
+
+**Example Usage**
+-----------------
+
+```python
+print(fibonacci(10))  # Output: 55
+```
+
+However, please note that this recursive implementation has an exponential time complexity due to the repeated calculations involved. For larger values of `n`, a more efficient approach would be to use dynamic programming or memoization.
+
+**Optimized Version**
+---------------------
+
+Here\'s an optimized version using memoization:
+
+```python
+def fibonacci(n, memo={}):
+    """
+    Returns the n-th Fibonacci number with memoization.
+
+    Args:
+        n (int): The position of the Fibonacci number to calculate.
+        memo (dict, optional): A dictionary to store previously calculated values. Defaults to {}.
+
+    Returns:
+        int: The n-th Fibonacci number.
+    """
+    if n <= 0:
+        return 0
+    elif n == 1:
+        return 1
+    elif n not in memo:
+        memo[n] = fibonacci(n-1, memo) + fibonacci(n-2, memo)
+    return memo[n]
+```
+
+This optimized version has a linear time complexity and is suitable for larger values of `n`.'
+   [346 tokens, 38.9 tok/s; prompt 27 tokens, 363 tok/s]
+--- 'Write a short essay about how whales sleep.'
+'Whales, like all mammals, require rest to function properly. However, their unique physiology and aquatic environment present some challenges when it comes to sleeping. Unlike humans, who can fall asleep quickly and remain unconscious for extended periods, whales have evolved complex strategies to conserve energy while still getting the rest they need.
+
+One of the most fascinating ways that whales sleep is through a process called unihemispheric slow-wave sleep (USWS). This means that one half of the brain is in a state of deep sleep, while the other half remains awake and alert to the surroundings. This allows the whale to rest while still being able to quickly respond to potential threats or changes in its environment.
+
+During USWS, the sleeping whale will often swim slowly and quietly, with only one side of the body sinking below the surface of the water. The brain waves associated with deep sleep are present on one half of the brain, but not the other, allowing the whale to remain semi-conscious and responsive to its surroundings. This unique adaptation allows whales to rest while still being able to quickly respond to predators or other threats.
+
+Another way that whales sleep is through a process called "logging." When a whale logs, it will swim slowly to the surface of the water and then settle into a horizontal position, with only half of its body submerged. The whale\'s blowhole will be exposed above the water, allowing it to breathe while still resting. This behavior allows the whale to rest while still being able to quickly respond to changes in its environment.
+
+Whales also have a unique way of sleeping that is specific to their social structure. In some species, such as humpback whales, individuals will sleep together in close proximity, often with their heads and bodies touching. This behavior is thought to be an adaptation for social bonding and communication, allowing the whales to rest while still being able to interact with each other.
+
+In conclusion, whales have evolved complex strategies to conserve energy while still getting the rest they need. Through unihemispheric slow-wave sleep, logging, and social sleeping behaviors, whales are able to rest while still being responsive to their environment. These unique adaptations allow whales to thrive in their aquatic environment, where predators and competition for food can be intense.'
+   [448 tokens, 38.8 tok/s; prompt 19 tokens, 474 tok/s]
+   log: 18:45:49  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA
+   log: 18:45:51  engine: replies run the llama step (28 layers on CUDA0)
+   log: 18:45:51  engine: ready (it took 32 MB of the card)
+   log: 18:45:51  VRAM: this model needs 736 MB free for the GPU's working memory and 512 MB was kept; loading again with 736 MB kept, so replies don't slow down when VRAM runs out (once: it's remem
+   log: 18:45:51  engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+   log: 18:45:53  engine: replies run the llama step (28 layers on CUDA0)
+   log: 18:45:53  engine: ready (it took 30 MB of the card)
+   log: 18:45:53  engine: a prompt isn't read at once (feed-forward parts in RAM)

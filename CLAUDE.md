@@ -39,7 +39,7 @@ settings.
   chat-page test. No floor for AMD, other models or other cards: correct, and as fast as we can.
 - ALL models are tested at 128K context with 16-bit (f16) context memory (Chad, Dec 23): that is a model's real number, spills included.
   No real work gets done at 32K. A model whose own limit is smaller: at that limit, and say so. The floor test stays at 256K.
-- Finish one model family before starting the next. Next: the models Chad brings.
+- Finish one model family before starting the next. **Strategy (Chad, Dec 25, evening):** move every model family the old engine supported to our engine, no ggml at all, **NVIDIA first**; AMD after. Models he brings come in between.
 - Every change compiles for both NVIDIA and AMD: run `scripts\check-cards.bat nvidia` and `amd` after each one.
 - Work for small cards must not slow the 5090.
 - Testing on AMD cards is parked until he says so.
@@ -74,6 +74,8 @@ fit, the lessons move to `rebuild/LESSONS.md`. A rule is never cut.
 | `C:\dev\tierlm-rebuild` | this repo; `C:\dev\CLAUDE.md` loads this file and `STATUS.md` for a session started in `C:\dev` |
 | `build-release` in it | the release build, every NVIDIA card |
 | `C:\dev\referee` | `quick.bat` builds the server only, into `full`; `build.bat VERSION` the zip; `commit.sh` commits as Chad; test output |
+| `build-dev`, `C:\dev\referee\dev.bat TARGETS` | the quick build: RTX 50 only, few weight types; never zip it |
+| `C:\dev\models` | small test models (Chad's OK before each download) |
 | `C:\tierlm\models` | models: read only |
 
 ## Where things are on the 5090 PC

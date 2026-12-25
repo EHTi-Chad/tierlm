@@ -1,0 +1,36 @@
+graphics card: NVIDIA GeForce RTX 5080 (CUDA0)
+weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+RAM: 6.9 GB of weights pinned
+SSD tier: the n-gram table + 0 layers, 20.5 GB, read as needed from C:/tierlm/models/nvidia/Qwen4-35B-A3B-NVFP4/nvidia-Qwen4-35B.NVFP4.gguf
+experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 84 and 168 blocks fit the card)
+engine: long prompts are read 2048 tokens at once (1311 MB on the card)
+engine: long prompts: read by the new engine, 2048 tokens at once, 1.31 GB of working memory (experts in RAM copied over as picked, 75 at a time)
+engine: replies run the qwen4exp step (40 layers on CUDA0)
+engine: ready (it took 635 MB of the card)
+VRAM: this model needs 2252 MB free for the GPU's working memory and 512 MB was kept; loading again with 2252 MB kept, so replies don't slow down when VRAM runs out (once: it's remembered)
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+RAM: 8.7 GB of weights pinned
+SSD tier: the n-gram table + 0 layers, 20.5 GB, read as needed from C:/tierlm/models/nvidia/Qwen4-35B-A3B-NVFP4/nvidia-Qwen4-35B.NVFP4.gguf
+experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 84 and 168 blocks fit the card)
+engine: long prompts are read 2048 tokens at once (1311 MB on the card)
+engine: long prompts: read by the new engine, 2048 tokens at once, 1.31 GB of working memory (experts in RAM copied over as picked, 75 at a time)
+engine: replies run the qwen4exp step (40 layers on CUDA0)
+engine: ready (it took 1334 MB of the card)
+context: 8192 tokens
+[prefill] n-gram key: type BF16, row 4096 bytes, address % 16 = 0, streamed kernel on
+[prefill] n-gram value: type BF16, row 4096 bytes, address % 16 = 0, streamed kernel on
+[prefill] indexer q: type BF16, row 4096 bytes, address % 16 = 0, streamed kernel on
+[prefill] 2048 tokens: embedding 2.41, mix norm 16.06, mix down 20.26, mix z 2.96, mix up 13.34, mix gate 17.81, mixers 0.01, DeltaNet in 39.48, gdn conv 6.56, gdn prep 14.63, gdn scan 28.80, DeltaNet 4.10, products out 19.77, router 4.24, gate row 4.83, mixers and router 1.56, expert plan 14.10, shared expert 10.35, experts 161.19, shared expert, sum 7.59, n-gram 7.09, q, k, v 9.64, attention in 7.35, attention 11.24, head 1.28, total 426.65 ms
+[prefill] 6.15 GB of experts copied from RAM
+time: first 2048 tokens 0.735537 s, 2784 tok/s
+[prefill] 2048 tokens: embedding 1.59, mix norm 16.58, mix down 20.52, mix z 3.56, mix up 13.66, mix gate 18.03, mixers 0.01, DeltaNet in 39.64, gdn conv 7.09, gdn prep 14.57, gdn scan 28.81, DeltaNet 4.16, products out 19.93, router 4.44, gate row 5.13, mixers and router 0.99, expert plan 14.06, shared expert 10.39, experts 160.99, shared expert, sum 7.78, n-gram 6.77, q, k, v 9.73, attention in 7.20, attention 11.16, head 1.21, total 428.02 ms
+[prefill] 6.15 GB of experts copied from RAM
+time: again 2048 tokens 0.446461 s, 4587 tok/s
+[prefill] 2048 tokens: embedding 1.63, mix norm 16.16, mix down 20.20, mix z 3.55, mix up 13.61, mix gate 18.08, mixers 0.05, DeltaNet in 39.77, gdn conv 6.99, gdn prep 14.56, gdn scan 28.79, DeltaNet 4.35, products out 20.00, router 4.63, gate row 5.21, mixers and router 0.99, expert plan 14.03, shared expert 10.46, experts 161.28, shared expert, sum 7.71, n-gram 6.80, q, k, v 9.76, attention in 7.25, attention 11.16, head 1.18, total 428.19 ms
+[prefill] 6.15 GB of experts copied from RAM
+time: again 2048 tokens 0.445476 s, 4597 tok/s
+[prefill] 2048 tokens: embedding 1.59, mix norm 15.62, mix down 19.98, mix z 2.81, mix up 13.33, mix gate 17.72, mixers 0.01, DeltaNet in 39.31, gdn conv 6.57, gdn prep 14.48, gdn scan 28.48, DeltaNet 4.08, products out 19.77, router 4.09, gate row 4.77, mixers and router 0.93, expert plan 11.78, shared expert 10.27, experts 163.18, shared expert, sum 7.33, n-gram 6.78, q, k, v 9.61, attention in 7.11, attention 11.12, head 1.12, total 421.83 ms
+[prefill] 6.15 GB of experts copied from RAM
+time: again 2048 tokens 0.438688 s, 4668 tok/s
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled

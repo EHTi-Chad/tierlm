@@ -37,7 +37,7 @@ static __device__ __forceinline__ float ar_lo(uint32_t u) { return h2f_d((uint16
 static __device__ __forceinline__ float ar_hi(uint32_t u) { return h2f_d((uint16_t) (u >> 16)); }
 #endif
 
-// Grid (ceil(N / (64 / G)), n_kv); 128 threads; dynamic shared memory attn_r_smem(HD). G = n_head / n_kv divides 64.
+// Grid (ceil(N / (64 / G)), n_kv); 128 threads; dynamic shared memory attn_r_smem(HD). G = n_head / n_kv (one that doesn't divide 64: the last 64 % G rows stay empty).
 template <int HD, int KV>
 __global__ void TLM_LB1(128) k_attn_r(const PfAttArgs p) {
 #if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
@@ -78,7 +78,7 @@ __global__ void TLM_LB1(128) k_attn_r(const PfAttArgs p) {
 #pragma unroll
     for (int r = 0; r < 2; ++r) {
         const int row = 16 * warp + g + 8 * r;
-        tc[r] = c0 + row / G; hh[r] = kvh * G + row % G; ok[r] = tc[r] < p.N;
+        tc[r] = c0 + row / G; hh[r] = kvh * G + row % G; ok[r] = tc[r] < p.N && row < QT * G;
         pos[r] = p.pos[ok[r] ? tc[r] : clast];
         const float * qr = p.q + (size_t) (ok[r] ? tc[r] : clast) * p.q_stride + (size_t) hh[r] * HD + 8 * c;
 #pragma unroll

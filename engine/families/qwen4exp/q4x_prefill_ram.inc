@@ -102,7 +102,7 @@
         if (!pf_shared(L, n)) return false;             // (while the first copies are on their way)
         pf_mark("shared expert");
 #if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
-        if (fp4) go("k_pf_f16", k_pf_f16, dim3((unsigned) ((E + 255) / 256), (unsigned) n), dim3(256), 0, (const float *) hp, E, h16p);
+        if (fp4) fp4_in((const float *) hp, E, n, h16p);
 #endif
         size_t ri = 0;                                  // RAM batches so far
         for (size_t k = 0; k < bs.size(); ++k) {
@@ -132,13 +132,13 @@
                     p.w = at[q]; p.row_bytes = (int64_t) w[q]->nb1; p.exp_bytes = (int64_t) w[q]->nb2; p.M = (int) w[q]->ne1; p.K = K; p.in_idx = in; p.y = y; p.y_stride = ys;
                     p.scale = 1.0f; p.exp_scale = sc[q]; p.N = b.np; p.t_exp = mte + b.t0; p.t_p0 = mtp0 + b.t0; p.t_n = mtn + b.t0; p.ntiles = mnt + k;
                     if (!gemm_fp4_ok(p)) return fail("NVFP4 experts of an unexpected layout (TIERLM_Q4X_PREFILL_FP4=0)");
-                    fp4_go(bn, b.nt, p, x, K, q2 >= 0 ? at[q2] : (const uint8_t *) nullptr, q2 >= 0 ? sc[q2] : (const float *) nullptr, y2);
+                    fp4_go(bn, b.nt, p, x, K, q2 >= 0 ? at[q2] : (const uint8_t *) nullptr, q2 >= 0 ? sc[q2] : (const float *) nullptr, y2, q == 3);
                     return err.empty();
                 };
                 const bool both = L.up.nb1 == L.gate.nb1 && L.up.nb2 == L.gate.nb2 && L.up.ne1 == L.gate.ne1 && (uintptr_t) at[2] % 8 == 0;
                 if (both ? !prod(1, h16p, E, gup, 2 * F, idx, 2, gup + F)
                          : !prod(1, h16p, E, gup, 2 * F, idx, -1, nullptr) || !prod(2, h16p, E, gup + F, 2 * F, idx, -1, nullptr)) return false;
-                go("k_pf_swiglu_f16", k_pf_swiglu_f16, dim3((unsigned) ((F + 255) / 256), (unsigned) b.np), dim3(256), 0, (const float *) gup, (int64_t) 2 * F, F, act16p);
+                fp4_mid((const float *) gup, F, b.np, act16p);
                 if (!prod(3, act16p, F, yd, E, nullptr, -1, nullptr)) return false;
             } else
 #endif

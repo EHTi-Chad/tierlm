@@ -23,6 +23,7 @@ struct layer {
     // gated attention, its context memory (row p at p * k_row bytes), and the sparse attention's indexer (kc: its keys, one row a position)
     mat wq, wk, wv, wo;
     const float *q_norm, *k_norm;
+    const float *bq, *bk, *bv;                   // biases on q, k and v (Qwen2; null: none)
     void *k_cache, *v_cache;
     size_t k_row, v_row;
     mat idx_q, idx_k;
@@ -49,6 +50,8 @@ struct model {
     int ssm_state, ssm_k_heads, ssm_v_heads, ssm_conv, dn_sigmoid_gate;
     int n_head, n_head_kv, head_dim, n_rot;
     float rope_base, rope_scale, rope_attn_factor, kq_scale;
+    int rope_pairs;                              // Llama's rotation: numbers next to each other, not halves
+    const float* rope_ff;                        // each pair's frequency divisor, on the card (null: none)
     int qsa_heads, qsa_dim, qsa_budget, n_qsa;
     int ctx;                                     // positions the context memory holds
     int n_expert, n_expert_used, n_ff_exp, n_ff_shexp, expert_renorm;

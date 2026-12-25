@@ -204,6 +204,7 @@ void* q4x_create(int dev, const void* gm, char* err, size_t err_len) {
     tlm::q4x::Model m;
     m.kv_type = q4x_kv_type;
     m.plain = q4x_plain;
+    m.rope_pairs = g.rope_pairs != 0; m.rope_ff_dev = g.rope_ff;
     for (int j = 0; j < 4; ++j) m.rope_sec[j] = q4x_rope_sec[j];
     m.n_layer = g.n_layer; m.n_embd = g.n_embd; m.hc = g.hc; m.hc_rank = g.hc_rank; m.rms_eps = g.rms_eps; m.hc_prescaled = g.hc_prescaled != 0;
     m.ssm_state = g.ssm_state; m.ssm_k_heads = g.ssm_k_heads; m.ssm_v_heads = g.ssm_v_heads; m.ssm_conv = g.ssm_conv;
@@ -227,6 +228,7 @@ void* q4x_create(int dev, const void* gm, char* err, size_t err_len) {
         L.ssm_out = q4m(a.ssm_out);
         L.conv_w = a.conv_w; L.dt = a.dt; L.a = a.a; L.ssm_norm = a.ssm_norm; L.conv_state = a.conv_state; L.ssm_state = a.ssm_state;
         L.wq = q4m(a.wq); L.wk = q4m(a.wk); L.wv = q4m(a.wv); L.wo = q4m(a.wo); L.q_norm = a.q_norm; L.k_norm = a.k_norm;
+        L.bq = a.bq; L.bk = a.bk; L.bv = a.bv;
         L.k_cache = a.k_cache; L.v_cache = a.v_cache; L.k_row = a.k_row; L.v_row = a.v_row;
         L.idx_q = q4m(a.idx_q); L.idx_k = q4m(a.idx_k); L.idx_q_norm = a.idx_q_norm; L.idx_k_norm = a.idx_k_norm; L.kc = a.kc;
         L.qsa_ratio = a.qsa_ratio; L.qsa_slot = a.qsa_slot;
@@ -428,7 +430,7 @@ void engine_settle() {
 
 std::vector<std::string> new_engine_families() {
 #if defined(TIERLM_Q4X_ENGINE)
-    return {"qwen4exp", "nemochonk", "qwen35", "qwen35moe", "gpt-oss", "gemma4"};
+    return {"qwen4exp", "nemochonk", "qwen35", "qwen35moe", "gpt-oss", "gemma4", "llama", "qwen2", "qwen3"};
 #else
     return {};
 #endif
@@ -794,15 +796,16 @@ bool Model::engine_make() {
     if (!tlm_v2_) return no("this build has no engine");
 #if defined(TIERLM_Q4X_ENGINE)
     const bool nc = tlm_v2_ && hp.nemochonk;       // (NemoChonk: the engine only, engine/families/nemochonk)
-    const bool q35 = tlm_v2_ && hp.qwen35();   // (Qwen3.5 / 3.6 / 3.8)
+    const bool ptf = tlm_v2_ && hp.plain_tf(); // (Llama, Mistral, Qwen2, Qwen3: the same step, every layer attention without a gate)
+    const bool q35 = tlm_v2_ && hp.one_stream();   // (Qwen3.5 / 3.6 / 3.8, and those)
     q4x_plain = q35;
     const bool gpo = tlm_v2_ && hp.gptoss();   // (gpt-oss)
     const bool g4 = tlm_v2_ && hp.gemma4;   // (Gemma 4)
 #else
-    const bool nc = false, q35 = false, gpo = false, g4 = false;
+    const bool nc = false, q35 = false, ptf = false, gpo = false, g4 = false;
 #endif
     const bool own = nc || gpo || g4;                    // (a model of its own, made whole: engine_nc_model, engine_gpo_model, engine_g4_model)
-    if (!own && !q35 && (hp.arch != "qwen4exp" || !hp.hc)) return no("only Qwen4-35B-A3B's family, NemoChonk, Qwen3.5 to 3.8, gpt-oss and Gemma 4 so far");
+    if (!own && !q35 && (hp.arch != "qwen4exp" || !hp.hc)) return no("only Qwen4-35B-A3B's family, NemoChonk, Qwen3.5 to 3.8, gpt-oss, Gemma 4, Llama, Qwen2 and Qwen3 so far");
 #if defined(TIERLM_Q4X_EMU)                      // (tests: the engine's kernels on the host emulator, weights in RAM)
     const bool emu = tlm_v2_;
 #else
@@ -852,7 +855,7 @@ bool Model::engine_make() {
         if (!even) return no("several connections, their memories not laid out evenly");
     }
 #endif
-    if (!gpo && !g4 && (rope_freqs_ || !hp.rope_ff.empty())) return no("scaled rotary positions");
+    if (!gpo && !g4 && ((rope_freqs_ && !ptf) || !hp.rope_ff.empty())) return no("scaled rotary positions");
     if (hp.mla || hp.mamba || (hp.nemochonk && !nc) || hp.dsv4 || hp.ink || hp.mhc) return no("this architecture");
 #if defined(TIERLM_Q4X_ENGINE)
     const bool v2 = tlm_v2_;
@@ -867,6 +870,7 @@ bool Model::engine_make() {
     m.hc_prescaled = hc_pre_ ? 1 : 0;
     m.ssm_state = hp.ssm_state; m.ssm_k_heads = hp.ssm_k_heads; m.ssm_v_heads = hp.ssm_v_heads; m.ssm_conv = hp.ssm_conv;
     m.dn_sigmoid_gate = hp.dn_sigmoid_gate ? 1 : 0;
+    if (ptf) { m.ssm_state = 128; m.ssm_k_heads = m.ssm_v_heads = 1; m.ssm_conv = 4; }   // (no DeltaNet layer: sizes its checks take, nothing uses them)
     m.n_head = hp.n_head; m.n_head_kv = hp.n_head_kv; m.head_dim = hp.head_dim; m.n_rot = hp.n_rot;
     m.rope_base = hp.rope_base; m.rope_scale = hp.rope_scale; m.rope_attn_factor = hp.rope_attn_factor; m.kq_scale = hp.kq_scale;
     m.qsa_heads = hp.qsa_heads; m.qsa_dim = hp.qsa_dim; m.qsa_budget = hp.qsa_budget; m.n_qsa = (int)qsa_.size();
@@ -927,7 +931,9 @@ bool Model::engine_make() {
             if (y.ssm_conv_b || y.ssm_in || y.ssm_ba) return no("this DeltaNet variant");
         } else {
             l.kind = em::ATTENTION;
-            if (!hp.gated_attn || y.bq || y.attn_post_norm || y.sinks) return no("this attention variant");
+            if ((!hp.gated_attn && !ptf) || (y.bq && !ptf) || y.bo || y.attn_post_norm || y.sinks) return no("this attention variant");
+            if (ptf) { l.bq = f32p(need(y.bq, "attention")); l.bk = f32p(need(y.bk, "attention")); l.bv = f32p(need(y.bv, "attention"));
+                       if ((y.bq && !l.bq) || (y.bk && !l.bk) || (y.bv && !l.bv)) return no("attention biases that aren't 32-bit"); }
             l.wq = mat_of(need(y.wq, "attention")); l.wk = mat_of(need(y.wk, "attention")); l.wv = mat_of(need(y.wv, "attention")); l.wo = mat_of(need(y.wo, "attention"));
             l.q_norm = f32p(need(y.q_norm, "attention")); l.k_norm = f32p(need(y.k_norm, "attention"));
             if (!y.k_cache || !y.v_cache || (!emu && !on_card(y.k_cache)) || (!emu && !on_card(y.v_cache))) return no("context memory not on the card");
@@ -1094,7 +1100,11 @@ bool Model::engine_make() {
     m.out_down = mat_of(need(out_hc_down_, "the last mixer"));
     m.out_up = mat_of(need(out_hc_up_, "the last mixer"));
     }
-    m.head = mat_of(need(output_ || !(gpo || g4) ? output_ : tok_embd_, "the output head"));
+    if (ptf) {
+        m.rope_pairs = hp.rope_neox ? 0 : 1; m.rope_ff = f32p(need(rope_freqs_, "rope_freqs"));
+        if (rope_freqs_ && (!m.rope_ff || rope_freqs_->ne[0] != hp.n_rot / 2)) return no("these rotary factors");
+    }
+    m.head = mat_of(need(output_ || !(gpo || g4 || ptf) ? output_ : tok_embd_, "the output head"));
     if (!where.empty()) return no(where + " isn't on the card");
     m.ctx = ctx;
     m.layers = L.data();
