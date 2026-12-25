@@ -18,5 +18,5 @@ echo  README-FIRST.txt lists the models the new engine runs.
 echo.
 start "" /b cmd /c "ping -n 4 127.0.0.1 >nul & start http://127.0.0.1:%PORT%"
 if not exist logs mkdir logs
-tierlm-server.exe --web web --port %PORT% --detailed-log --log-file "logs\preview.txt"
+"%~dp0tierlm-server.exe" --web web --port %PORT% --detailed-log --log-file "logs\preview.txt"
 pause

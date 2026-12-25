@@ -327,7 +327,7 @@ each word needs them: in a mixture-of-experts model, the experts the router rare
 few it picks, and Windows keeps the recently read ones in spare RAM, so busy experts are read once). It happens by
 itself: the setup screen's bars show an **SSD** part, and **Model info** shows how much of the model is on the drive.
 
-**SSD tier: where the part that doesn't fit in RAM goes** (setup screen, Settings) picks the drive. Pick your fastest
+**SSD: which drive holds the part that doesn't fit** (setup screen, under the first settings; shown only when the model is bigger than your free VRAM and RAM together) picks the drive. Pick your fastest
 one, an NVMe SSD if you have one: tierlm copies just those parts there once (to a `tierlm-ssd` folder on it) and
 reads them from the copy from then on. **The model's own drive** reads them straight from the model file instead.
 

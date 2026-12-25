@@ -637,6 +637,10 @@ window.FIT = (() => {
   @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .tag.warn { color: #e8b25a; } }
   :root[data-theme="dark"] .tag.warn { color: #e8b25a; }
   .settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px 24px; }
+  .ssdrow[hidden] { display: none !important; }
+  #setup .ssdrow { grid-template-columns: minmax(0, 340px) minmax(0, 1fr); align-items: center; margin-top: 16px; padding: 12px 14px; border: 1px solid var(--accent); border-radius: 10px; }
+  .ssdrow .help { margin-top: 0; }
+  @media (max-width: 700px) { #setup .ssdrow { grid-template-columns: 1fr; } }
   .settings label { display: block; font-weight: 600; font-size: 13px; margin-bottom: 4px; }
   .settings .help { font-size: 12px; color: var(--muted); margin-top: 3px; }
   .settings select { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
@@ -890,6 +894,13 @@ window.FIT = (() => {
             <div class="help" id="fasthelp"></div></div>
         </div>
       </div>
+      <div class="ssdrow settings" id="ssdrow" hidden>
+        <div>
+          <label for="ssdsel">SSD: which drive holds the part that doesn't fit</label>
+          <select id="ssdsel"><option value="">The model's own drive (read where the file is)</option></select>
+        </div>
+        <div class="help" id="ssdhelp"></div>
+      </div>
       <details id="adv">
         <summary>Advanced</summary>
         <div class="settings">
@@ -931,11 +942,6 @@ window.FIT = (() => {
             <label for="mintps">Slowest speed per reply (tok/s)</label>
             <input id="mintps" type="number" min="1" max="100" step="1" value="5">
             <div class="help">What Find the fastest settings keeps every reply above when it recommends a number of connections.</div>
-          </div>
-          <div>
-            <label for="ssdsel">SSD tier: where the part that doesn't fit in RAM goes</label>
-            <select id="ssdsel"><option value="">The model's own drive (read where the file is)</option></select>
-            <div class="help">For models bigger than your VRAM and RAM together. The parts used least (the rarely picked experts of a mixture-of-experts model) stay on the drive and are read as each word needs them, with recently read parts kept in spare RAM. Pick your fastest drive, an NVMe SSD if you have one: tierlm copies just those parts there once (the bar below shows how much). Much slower than RAM, but any size of model runs.</div>
           </div>
           <div>
             <label for="connsel">Connections (replies written at once)</label>
@@ -3699,6 +3705,14 @@ function renderSetup() {
   const ctx = ctxValue() || defCtx;
   const p = plan();
   $("allgpusrow").hidden = !(p.gpu && gpuGroup(p.gpu).length > 1);
+  // the drive to spill to: asked for only when the model is bigger than the VRAM and RAM it can have
+  $("ssdrow").hidden = !(selModel && p.ssd > 0);
+  if (selModel && p.ssd > 0) {
+    const dr = ssdDrive();
+    $("ssdhelp").innerHTML = `This model is <b>${fmtGB(p.ssd)}</b> too big for your free VRAM and RAM together, so that part is read from a drive while it writes. ` +
+      `<b>Pick your fastest one, an NVMe SSD if you have it:</b> its speed decides how fast replies are. Choosing a drive other than the model's own copies that part there once.` +
+      (dr && p.ssd > dr.free ? ` <b>That drive has only ${fmtGB(dr.free)} free.</b>` : "");
+  }
   // hardware (read-only)
   const dl = $("devlist"); dl.innerHTML = "";
   const order = [...devices].sort((a, b) => ({ gpu: 0, igpu: 1, cpu: 2 }[a.type] ?? 3) - ({ gpu: 0, igpu: 1, cpu: 2 }[b.type] ?? 3));
