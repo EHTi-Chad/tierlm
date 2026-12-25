@@ -16,7 +16,7 @@ if /i "%~2"=="all" (
   set "TIERLM_CUDA_ARCHS=75;86;89;120"
   set "CARDS=nvidia"
   set "CARDTEXT=GeForce RTX 20, 30, 40 and 50-series cards"
-  set "BDIR=build-preview-nvidia"
+  set "BDIR=build-release"
 )
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 set "VSDIR="

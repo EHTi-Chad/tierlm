@@ -21,7 +21,7 @@ engine: our own CUDA/HIP kernels. This file holds what stays true: rules, paths,
 
 1. **`STATUS.md`**: where the work stands, the latest numbers, what isn't tested, the exact next step.
 2. **`HANDOFF.md`**: the plan and its phases, how it all works, how speed is measured, who does what, gates, builds, git.
-3. **`rebuild/MODELS.md`**: every model the old engine loads, where it stands on the new one, and what still uses ggml.
+3. **`rebuild/MODELS.md`**: every model, and where it stands on our engine.
 
 Every timing: `rebuild/results/`. Older design notes: `rebuild/plan/`; the files above win.
 
@@ -32,15 +32,14 @@ settings.
 
 **The work**
 - Correct output before speed. A build that writes wrong text has no speed.
-- NO MORE OLD (Chad, Dec 22 evening): the old engine isn't fixed and isn't run in tests; compare with its saved numbers and beat them.
-  Every model and ALL settings move to the new engine, and every reference to the old one is cut, piece by piece as each moves.
-- FASTER THAN GGML at everything (Chad, Dec 23): loading, reading prompts (prefill), writing replies (decoding). Each piece of ours is measured against ggml's
-  speed before it replaces it, and ggml is used for nothing in the end.
+- NO GGML (Chad, Dec 25): tierlm is a custom, standalone engine, all our own code from start to finish. A new model he brings gets its support
+  written in our engine, loads and runs like any other, and nothing ever calls ggml. It was removed on Dec 25; it never comes back, not as a fallback, not in
+  tests. Nothing is measured against it: our speed is compared with our own earlier numbers. ALL settings in the panel must work on it.
 - Speed floor: 464 tok/s on average (80% of Basalt's 580) writing code, Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090, in his own
   chat-page test. No floor for AMD, other models or other cards: correct, and as fast as we can.
 - ALL models are tested at 128K context with 16-bit (f16) context memory (Chad, Dec 23): that is a model's real number, spills included.
   No real work gets done at 32K. A model whose own limit is smaller: at that limit, and say so. The floor test stays at 256K.
-- Finish one model family before starting the next. Order (Chad, Dec 23): ggml out of the seven finished families first, then the rest of `rebuild/MODELS.md`.
+- Finish one model family before starting the next. Next: the models Chad brings.
 - Every change compiles for both NVIDIA and AMD: run `scripts\check-cards.bat nvidia` and `amd` after each one.
 - Work for small cards must not slow the 5090.
 - Testing on AMD cards is parked until he says so.
@@ -49,8 +48,7 @@ settings.
 - Techniques from other engines may be learned from; their code is not copied.
 - Be a trailblazer (Chad, Dec 23): where you see a better, faster way than the code you learn from, write that. Time it on the card against the plain way;
   the winner stays.
-- Each new path gets a switch, so it can be turned off without a rebuild. While a family moves, the old engine still catches what
-  the new one can't do.
+- Each new path gets a switch, so it can be turned off without a rebuild.
 - Say what is measured and what is an estimate, with the settings. His own test of a build decides.
 
 **His PC, git and GitHub**
@@ -89,7 +87,7 @@ fit, the lessons move to `rebuild/LESSONS.md`. A rule is never cut.
 | `C:\dev\referee` | test scripts; `update-preview.bat` builds the server, copies it into the preview and restarts it (ask first) |
 | `rebuild\referee\nemochonk`, `C:\dev\referee\nemochonk-data` | NemoChonk's test tools (README there) and recorded data |
 | `rebuild\referee\gptoss_ref.py`, `gemma4_ref.py`, `vs_ref.py` | a whole model worked out exactly on the processor, to judge an engine by; data in `C:\dev\referee\*-data` |
-| `rebuild\referee\qwen4-acc.sh`, `C:\dev\referee\qwen4-data` | Qwen4's accuracy against the old engine, and its data |
+| `rebuild\referee\qwen4-acc.sh`, `C:\dev\referee\qwen4-data` | Qwen4's accuracy test and its data |
 | `G:\Models` | models, `<publisher>\<model>\` |
 | `C:\dev\gh-cli\bin\gh.exe` | GitHub CLI, signed in as him (he can have it signed out) |
 
