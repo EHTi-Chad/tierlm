@@ -44,6 +44,7 @@ public:
     // plain last-used, a prompt that picks more than the pool holds would push out exactly what its next piece needs. part[i][k]: where part k of experts[i] is in dst, null for none
     void fetch(int layer, const int* experts, int n, char* dst, const uint8_t* (*part)[kParts]);
     size_t slot_bytes() const { return slot_bytes_; }
+    bool prompts_at_once = false;                                        // a prompt's experts are taken with fetch (set by the loader, sec_pool)
     // where expert e's rows of a part are: at(layer, part)[e], null when it isn't in the pool. Good until the next acquire
     const uint8_t* const* at(int layer, int part) const;
     bool has(int layer, int e) const;

@@ -2655,6 +2655,11 @@ void Model::LoadState::sec_pool() {
     const RamPool::Stats s = pool->take_stats();
     std::fprintf(stderr, "RAM pool: %d of the %d experts outside VRAM in %.1f GB of RAM, the ones used last; the rest read from the drive when picked (filled in %.1f s)\n",
                  s.held, (int)first.size(), s.bytes / 1e9, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    // Prompts read at once, or 16 tokens at a time? NemoChonk UD-Q8_K_XL on the 5080 PC, 53% of these experts in the pool: a prompt of 8,300 tokens
+    // took 26 s against 35, but the replies after it ran at 20 tok/s against 28, and 40 against 51 with no long prompt (Dec 24)
+    const char* const pp = std::getenv("TIERLM_POOL_PREFILL");
+    pool->prompts_at_once = pp && *pp ? pp[0] != '0' : (double)s.held >= 0.9 * (double)first.size();
+    if (!pool->prompts_at_once) std::fprintf(stderr, "RAM pool: prompts are read 16 tokens at a time (%s)\n", pp && *pp ? "TIERLM_POOL_PREFILL=0" : "many experts are on the drive, and replies are faster this way; TIERLM_POOL_PREFILL=1: at once");
     m->pool_ = std::move(pool);
     m->lend_after_prompt_ = true;                                    // (ggml's graphs won't run: the first step gives their working memory to experts)
 }

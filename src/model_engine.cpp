@@ -268,8 +268,8 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len) {
             };
         }
         // a RAM pool: its experts move, so they are copied out, from the pool or the drive, a batch at a time
-        bool pooled = !env_off("TIERLM_POOL_PREFILL");
-        for (const Q4xRamx& r : b->ramx) pooled = pooled && r.pool;
+        bool pooled = true;
+        for (const Q4xRamx& r : b->ramx) pooled = pooled && r.pool && r.pool->pool->prompts_at_once;
         if (pooled) {
             o.ram_expert_user = b;
             o.ram_fetch_bytes = b->ramx[0].pool->pool->slot_bytes();

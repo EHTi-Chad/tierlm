@@ -38,3 +38,21 @@ The small buffers, two starts each from the same learned experts (with `TIERLM_Q
 ## Not done
 Exactness against word by word: two tries, neither tested the pool (the first was stopped; the second ran without a pool, because `tierlm-logits` needs `TIERLM_HOT=live` for one). Reply speed. AMD: not compiled.
 The committed code was built for sm_75, 86, 89 and 120 (`build-release`); `check-cards.bat nvidia` was not run on it.
+
+## Later that evening: exactness, a second look at the speeds, and the 90% rule
+- **Exactness, Qwen4 UD-Q4_K_M, 14 prompt lengths of 500 to 8,000 tokens, a 14.7 GB pool (6,343 of 6,663 experts, the rest from the drive):** byte for byte what our reader gives without a pool; mean KL
+  against word by word 0.0289 (ggml 0.0305). With `TIERLM_HOT=live`; the log says `RAM pool:` and "2048 tokens at once".
+- **Qwen4's prompts, DFlash on, the committed code, two starts with nothing beside it:** 225 tokens 140 / 705, 146 / 747; 1,138 tokens 1787 / 2004, 1967 / 2164; 9,939 tokens 1015 / 2275, 1045 / 2369. All answers right.
+- **Replies of 800 tokens (`rebuild/referee/long-reply.py`, temperature 0), at once against 16 at a time (`TIERLM_POOL_PREFILL=0`), in turns, two starts each:**
+
+| | Prompt | Reply after it | Reply, short prompt | Load |
+|---|---|---|---|---|
+| NemoChonk UD-Q8_K_XL, no guessing, 8,296 tokens, at once | 26.0 25.5 s | 19.7 20.7 tok/s | 39.5 40.3 | 353 357 s |
+| The same, 16 at a time | 35.4 35.1 s | 28.8 28.0 | 51.3 50.3 | 176 175 s |
+| Qwen4 UD-Q4_K_M, DFlash, 9,336 tokens, at once | 8.4 8.2 s | 82.6 81.0 | 131.8 126.2 | 85 67 s |
+| The same, 16 at a time | 16.5 13.1 s | 88.9 105.9 | 122.6 133.7 | 69 70 s |
+
+- **So the reader is used only when the pool holds 90% of the experts outside VRAM** (`sec_pool` in `src/model/load.cpp`; NemoChonk here: about 53%). `TIERLM_POOL_PREFILL=1`: always, `=0`: never.
+  With the rule and no switch, NemoChonk, one start: 35.8 s, 27.1, 52.1, load 175 s. The 90% is a judgement between these two cases, not measured in between.
+- **The older cards' code on this 5080** (`old-card-test.bat` 75, 86, 89; `TIERLM_Q4X_TEST_CC` 7, 8, 8), before preview 7: Qwen4 UD-Q4_K_M, Qwen3.6-35B-A3B Q6_K and Qwen3.8-9B Q8_0, prompts of about
+  215 and 2,870 tokens, all 18 answers right. Short answers only; NemoChonk not run. Tokens a second there: not those cards' speeds.
