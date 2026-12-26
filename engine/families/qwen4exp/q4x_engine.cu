@@ -1497,6 +1497,7 @@ public:
     }
     bool mtp_body(int W, float * pick, bool shortlist = false, bool catchup = false) {
         if (m.nc) return nc_mtp_body(W, pick, catchup);
+        if (m.nm) return nm_mtp_body(W, pick, catchup);
         const MtpBlock & B = m.mtp;
         MtpInP ip;
         std::memset(&ip, 0, sizeof ip);
@@ -3282,7 +3283,7 @@ public:
         if (m.plain) { hc_read = false; if (HC != 1) return fail("more than one stream"); }
         if (m.gpo || m.g4) { xp_on = false; m.dfl.on = false; m.mtp.on = false; }
         if (m.d4) { hc_read = false; m.dfl.on = false; m.mtp.on = false; }
-        if (m.nm) { xp_on = hc_read = false; m.dfl.on = false; m.mtp.on = false; }
+        if (m.nm) { xp_on = hc_read = false; m.dfl.on = false; m.mtp.draft_vocab = 0; }
         if (m.nc ? !nc_shapes() : m.gpo ? !gpo_shapes() : m.g4 ? !g4_shapes() : m.d4 ? !d4_shapes() : m.nm ? !nm_shapes() : !check_shapes()) return false;
         // 16-bit n-gram taps: F32 copies (made below, once the stream exists)
         gdn_index.assign((size_t) m.n_layer, -1);

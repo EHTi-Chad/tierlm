@@ -174,7 +174,7 @@ int main(int argc, char ** argv) {
         rq(h); V g = mul(B + "ffn_gate.weight", h), u = mul(B + "ffn_up.weight", h); for (size_t i = 0; i < g.size(); ++i) g[i] = act(g[i]) * u[i];
         rq(g); y = mul(B + "ffn_down.weight", g); if (g3) { n = vec(B + "post_ffw_norm.weight"); rms(y, E, &n); } for (size_t i = 0; i < x.size(); ++i) x[i] += y[i];
     }
-    V n = vec("output_norm.weight"); rms(x, E, &n); rq(x); V lg = !keep.empty() ? keep : mul(has("output.weight") ? "output.weight" : "token_embd.weight", x); if (ex && keep.empty()) if (FILE * f = std::fopen(ex, "wb")) { std::fwrite(lg.data(), 4, lg.size(), f); std::fclose(f); } const size_t W = lg.size() / N; double nll = 0;
+    V n = vec(nm && std::getenv("MTP_HIDDEN") ? "blk." + std::to_string(L - 1) + ".nextn.shared_head_norm.weight" : "output_norm.weight"); rms(x, E, &n); rq(x); V lg = !keep.empty() ? keep : mul(has("output.weight") ? "output.weight" : "token_embd.weight", x); if (ex && keep.empty()) if (FILE * f = std::fopen(ex, "wb")) { std::fwrite(lg.data(), 4, lg.size(), f); std::fclose(f); } const size_t W = lg.size() / N; double nll = 0;
     for (int c = 0; c < N; ++c) { float * p = &lg[c * W]; const float m = *std::max_element(p, p + W); double s = 0; for (size_t i = 0; i < W; ++i) s += std::exp((double) p[i] - m); for (size_t i = 0; i < W; ++i) p[i] = (float) (p[i] - m - std::log(s)); if (c + 1 < N) nll -= p[ids[c + 1]]; }
     std::printf("exact: perplexity %.3f over %d tokens\n", std::exp(nll / (N - 1)), N);
     for (int f = 3; f < argc; ++f) {

@@ -13,7 +13,10 @@
         return a;
     }
     void nm_turn(int li, float * x, const float * a, const float * b, float * sum, float * ho, A8g * hqo, int W, const int * n_dev) {
-        const NmTurnArgs p{x, a, b, li + 1 < m.n_layer ? m.layers[(size_t) li + 1].nc.attn_norm : m.nc_out_norm, sum, ho, hqo, E, m.rms_eps, n_dev};
+        nm_turn(li + 1 < m.n_layer ? m.layers[(size_t) li + 1].nc.attn_norm : m.nc_out_norm, x, a, b, sum, ho, hqo, W, n_dev);
+    }
+    void nm_turn(const float * norm, float * x, const float * a, const float * b, float * sum, float * ho, A8g * hqo, int W, const int * n_dev) {
+        const NmTurnArgs p{x, a, b, norm, sum, ho, hqo, E, m.rms_eps, n_dev};
         go("k_nm_turn", k_nm_turn, dim3((unsigned) W), dim3(1024), 0, p);
     }
     bool nm_mamba(int li, const Layer & L, int W, bool undo_mode) {
@@ -30,15 +33,18 @@
         pmark(P_GDN_OUT);
         return products({{L.ssm_out, wseg(L.ssm_out, WE_STORE, ya, E, L.nc.out_scale)}}, oq, oq_cols(), DI, W, "Mamba out");
     }
-    bool nm_attention(const Layer & L, int W) {
+    // kv_only: the keys and values into the context memory, nothing more (the draft block catching up)
+    bool nm_attention(const Layer & L, int W, bool kv_only = false) {
         pmark(P_ATT_IN);
-        if (!products({{L.wq, wseg(L.wq, WE_STORE, qg, nh * hd)}, {L.wk, wseg(L.wk, WE_STORE, kk, nkv * hd)}, {L.wv, wseg(L.wv, WE_STORE, vv, nkv * hd)}}, hq, E / 32, E, W, "attention in")) return false;
+        if (kv_only) { if (!products({{L.wk, wseg(L.wk, WE_STORE, kk, nkv * hd)}, {L.wv, wseg(L.wv, WE_STORE, vv, nkv * hd)}}, hq, E / 32, E, W, "attention in")) return false; }
+        else if (!products({{L.wq, wseg(L.wq, WE_STORE, qg, nh * hd)}, {L.wk, wseg(L.wk, WE_STORE, kk, nkv * hd)}, {L.wv, wseg(L.wv, WE_STORE, vv, nkv * hd)}}, hq, E / 32, E, W, "attention in")) return false;
         pmark(P_ATT);
         AttnPrepArgs ap;                                // (only the rows into the context memory: the queries are used as they are)
         std::memset(&ap, 0, sizeof ap);
         ap.kk = kk; ap.kk_stride = nkv * hd; ap.vv = vv; ap.vv_stride = nkv * hd; ap.k_cache = (uint8_t *) L.k_cache; ap.v_cache = (uint8_t *) L.v_cache;
         ap.k_cell = (int64_t) L.k_row; ap.v_cell = (int64_t) L.v_row; ap.kv_type = m.kv_type; ap.n_kv = nkv; ap.hd = hd; ap.base = 10000.0f; ap.eps = m.rms_eps; ap.pos = cur->pos; ap.n_dev = &cur->n;
         go("k_attn_prep", k_attn_prep, dim3((unsigned) nkv, (unsigned) W), dim3(hd), 0, ap);
+        if (kv_only) return err.empty();
         AttArgs at;
         std::memset(&at, 0, sizeof at);
         at.q = qg; at.q_stride = nh * hd; at.k_cache = ap.k_cache; at.v_cache = ap.v_cache; at.k_cell = ap.k_cell; at.v_cell = ap.v_cell; at.part_o = part_o; at.part_m = part_m; at.part_l = part_l;
@@ -66,6 +72,37 @@
         if (E == 4096) nm_turn(li, X, ya, ex ? yb : nullptr, trace_ptr(tr, tp), h, hq, W, &cur->n);
         else { j[0] = nm_read(li + 1); nc_write(ya, ex ? yb : nullptr, nc_one, nc_one, trace_ptr(tr, tp), j, 1, W); }
         tp += 2;
+        return err.empty();
+    }
+    // Super's draft block over W columns (mtp_body in q4x_engine.cu): x = eh_proj [rms(embedding) enorm ; rms(h) hnorm], attention behind attn_norm added to it, the latent
+    // and shared experts behind ffn_norm added to that, then a norm (which the next guess reads too) and the model's head. catchup: the context memory's rows only.
+    bool nm_mtp_body(int W, float * pick, bool catchup) {
+        const MtpBlock & B = m.mtp;
+        const Layer & L = B.layer;
+        MtpInP ip;
+        std::memset(&ip, 0, sizeof ip);
+        ip.e = m_e; ip.h = m_h; ip.enorm = B.enorm; ip.hnorm = B.hnorm; ip.enq = m_enq; ip.hnq = m_hnq; ip.E = E; ip.HC = 1; ip.eps = m.rms_eps; ip.st = cur;
+        go("k_mtp_in", k_mtp_in, dim3(2, W), dim3(256), 0, ip);
+        Mat left = B.eh_proj, right = B.eh_proj;
+        left.ne0 = right.ne0 = E;
+        right.data = (const uint8_t *) B.eh_proj.data + row_bytes(B.eh_proj.type, E);
+        if (!products({{left, wseg(left, WE_STORE, m_a, E)}}, m_enq, E / 32, E, W, "MTP input") || !products({{right, wseg(right, WE_STORE, X, E)}}, m_hnq, E / 32, E, W, "MTP input")) return false;
+        go("k_add_copies", k_add_copies, dim3((E + 255) / 256, W), dim3(256), 0, X, (const float *) m_a, E, 1, (const Step *) cur);
+        NcNormJob j[1] = {nc_read(nc_one, L.nc.attn_norm, h, hq)};
+        nc_norm(j, 1, E, m.rms_eps, false, W);
+        if (!nm_attention(L, W, catchup)) return false;
+        if (catchup) return err.empty();
+        auto turn = [&](const float * b, const float * norm) {
+            if (E == 4096) nm_turn(norm, X, ya, b, nullptr, h, hq, W, &cur->n);
+            else { j[0] = nc_read(nc_one, norm, h, hq); nc_write(ya, b, nc_one, nc_one, nullptr, j, 1, W); }
+        };
+        turn(nullptr, L.nc.ffn_norm);
+        if (!nc_experts(m.n_layer, L, W)) return false;
+        turn(yb, B.head_norm);
+        copy(m_hout, h, (size_t) W * E * 4, D2D);
+        const Mat & hd_ = B.own_head.data ? B.own_head : m.head;
+        if (!products({{hd_, wseg(hd_, WE_STORE, m_logits, vstride, 1.0f, 0, m.n_vocab)}}, hq, E / 32, E, W, "MTP head")) return false;
+        go("k_pick_last", k_pick_last, dim3(1), dim3(1024), 0, (const float *) m_logits, vstride, m.n_vocab, (int32_t *) pick, pick + 1, (const Step *) cur);
         return err.empty();
     }
     bool nm_commits() {
@@ -103,6 +140,15 @@
         if (!m.nc_out_norm || !m.head.data || m.head.ne0 != E || m.head.ne1 < m.n_vocab || !(qtype_ok(m.head.type) || ftype_ok(m.head.type))) return bad("the output norm or head isn't as expected");
         if (m.tok_embd.data && !(qtype_ok(m.tok_embd.type) || ftype_ok(m.tok_embd.type))) return bad("an embedding type the engine can't read");
         const int DI = S * Hv;
+        if (m.mtp.on) {                                 // Super's draft block: all of it on the card
+            const MtpBlock & B = m.mtp;
+            const Layer & L = B.layer;
+            const NcLayer & N = L.nc;
+            if (!is(B.eh_proj, 2 * E, E) || !B.enorm || !B.hnorm || !B.head_norm || (B.own_head.data && !is(B.own_head, E, m.n_vocab)) || L.slot_of || !N.attn_norm || !N.ffn_norm || !is(L.wq, E, nh * hd) || !is(L.wk, E, nkv * hd) ||
+                !is(L.wv, E, nkv * hd) || !is(L.wo, nh * hd, E) || !L.k_cache || !L.v_cache || !is(L.router, E, N.ne) || L.router.type != T_F32 || !is(N.lat_down, E, m.latent) || !is(N.lat_up, m.latent, E) || !is(L.up_s, E, L.up_s.ne1) ||
+                !is(L.down_s, L.up_s.ne1, E) || L.up_s.ne1 % 32 || L.up_s.ne1 > m.n_ff_shexp || N.ne < 1 || N.ne > m.n_expert || N.ff < 32 || N.ff % 32 || N.ff > m.n_ff_exp || !nc_type_ok(L.up.type) || !nc_type_ok(L.down.type) ||
+                N.ff % blk_of(L.down.type) || L.up.ne0 != m.latent || L.up.ne1 != N.ff || L.down.ne1 != m.latent || L.up.ne2 < N.ne || L.down.ne2 < N.ne) return bad("a draft block of an unexpected shape");
+        }
         for (const Layer & L : m.layers) {
             const NcLayer & N = L.nc;
             if (!N.attn_norm) return bad("a norm is missing");

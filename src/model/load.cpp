@@ -1760,8 +1760,8 @@ void Model::LoadState::sec_placement() {
     // Layers to load: the model's, plus the MTP draft block (stored as layer n_layer) when speculating.
     want_mtp = opt_mtp && hp.n_nextn > 0 &&
                           m->wt_.find("blk." + std::to_string(hp.n_layer) + ".nextn.eh_proj.weight");
-    if (want_mtp && hp.mamba) {                                    // (Nemotron 3.5 Super's: not written for the engine yet)
-        std::fprintf(stderr, "speculative decoding: this model's own draft block isn't used yet; prompt lookup is\n");
+    if (const char* e = std::getenv("TIERLM_NM_MTP"); want_mtp && hp.mamba && e && !std::strcmp(e, "0")) {   // (Nemotron 3.5 Super's)
+        std::fprintf(stderr, "speculative decoding: this model's own draft block is off (TIERLM_NM_MTP=0); prompt lookup is used\n");
         want_mtp = false;
     }
     nl_all = hp.n_layer + (want_mtp ? 1 : 0);
@@ -2965,6 +2965,16 @@ void Model::LoadState::sec_bind() {
         if (hp.mamba) {                                               // Nemotron: one of three kinds of block
             L.kind = hp.block_kind(i);
             L.rope = false;
+            if (i >= hp.n_layer) {                                    // Super's draft block: attention, then experts, a norm before each
+                L.wq = T(b + "attn_q.weight"); L.wk = T(b + "attn_k.weight"); L.wv = T(b + "attn_v.weight"); L.wo = T(b + "attn_output.weight");
+                L.ffn_norm = T(b + "post_attention_norm.weight");
+                L.router = T(b + "ffn_gate_inp.weight"); L.exp_probs_b = T(b + "exp_probs_b.bias", false);
+                L.lat_down = T(b + "ffn_latent_down.weight"); L.lat_up = T(b + "ffn_latent_up.weight");
+                L.up_x = T(b + "ffn_up_exps.weight"); L.down_x = T(b + "ffn_down_exps.weight");
+                expert_scales(L, b);
+                L.up_s = T(b + "ffn_up_shexp.weight"); L.down_s = T(b + "ffn_down_shexp.weight");
+                return L;
+            }
             if (L.kind == Hparams::kMamba) {
                 L.ssm_in = T(b + "ssm_in.weight");          L.ssm_in_s = T(b + "ssm_in.scale", false);
                 L.ssm_conv1d = T(b + "ssm_conv1d.weight");  L.ssm_conv_b = T(b + "ssm_conv1d.bias", false);

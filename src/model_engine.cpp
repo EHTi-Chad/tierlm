@@ -717,7 +717,7 @@ std::string Model::engine_nm_model() {
     m.n_head = hp.n_head; m.n_head_kv = hp.n_head_kv; m.head_dim = hp.head_dim;
     m.n_expert = hp.n_expert; m.n_expert_used = hp.n_expert_used; m.expert_renorm = hp.expert_renorm; m.expert_scale = hp.expert_scale != 0.0f ? hp.expert_scale : 1.0f;
     m.n_vocab = hp.n_vocab;
-    if (dfl_ || mtp_) return "a drafter for Nemotron";
+    if (dfl_) return "a DFlash drafter for Nemotron";
     std::string bad;
     auto need = [&](const Tensor* t, const char* what) { if (bad.empty() && (!t || !on_card(t))) bad = std::string(what) + (t ? " isn't on the card" : " is missing"); return t; };
     auto M = [&](const Tensor* t, const char* what) { return q4t(need(t, what)); };
@@ -1398,7 +1398,7 @@ bool Model::engine_make() {
         q4x_mtp = tlm::q4x::MtpBlock{};
         const char* qm = std::getenv("TIERLM_Q4X_MTP");
         const Layer* y = mtp_.get();
-        if (nc && y && (!qm || qm[0] != '0')) {  // NemoChonk's: one stream, the same attention and latent experts
+        if ((nc || nm) && y && (!qm || qm[0] != '0')) {  // NemoChonk's: one stream, the same attention and latent experts. Nemotron 3.5 Super's: plain attention, then latent experts
             std::string why;
             auto need = [&](const Tensor* t, const char* what) { if (why.empty() && (!t || !on_card(t))) why = std::string(what) + (t ? " isn't on the card" : " is missing"); return t; };
             auto M = [&](const Tensor* t, const char* what) { return q4t(need(t, what)); };
@@ -1409,10 +1409,13 @@ bool Model::engine_make() {
             q4x_mtp.eh_proj = M(y->eh_proj, "eh_proj"); q4x_mtp.enorm = V(y->enorm, "a norm"); q4x_mtp.hnorm = V(y->hnorm, "a norm");
             q4x_mtp.head_norm = V(y->head_norm ? y->head_norm : out_norm_, "the last norm");
             if (y->head) q4x_mtp.own_head = M(y->head, "the head");
-            N.attn_norm = V(y->attn_norm, "a norm"); N.ffn_norm = V(y->ffn_norm, "a norm"); N.exp_norm = V(y->nc_short_norm, "the experts' norm"); N.routed_norm = V(y->routed_norm, "a norm");
+            N.attn_norm = V(y->attn_norm, "a norm"); N.ffn_norm = V(y->ffn_norm, "a norm");
+            if (nc) { N.exp_norm = V(y->nc_short_norm, "the experts' norm"); N.routed_norm = V(y->routed_norm, "a norm"); }
             L.wq = M(y->wq, "q"); L.wk = M(y->wk, "k"); L.wv = M(y->wv, "v"); L.wo = M(y->wo, "attention");
-            L.idx_q = M(y->nc_iq, "the indexer"); L.idx_k = M(y->nc_ik, "the indexer"); N.iw = M(y->nc_iw, "the indexer");
-            N.iqn = V(y->nc_iqn, "the indexer"); N.iqn_b = V(y->nc_iqn_b, "the indexer"); N.ikn = V(y->nc_ikn, "the indexer"); N.ikn_b = V(y->nc_ikn_b, "the indexer");
+            if (nc) {
+                L.idx_q = M(y->nc_iq, "the indexer"); L.idx_k = M(y->nc_ik, "the indexer"); N.iw = M(y->nc_iw, "the indexer");
+                N.iqn = V(y->nc_iqn, "the indexer"); N.iqn_b = V(y->nc_iqn_b, "the indexer"); N.ikn = V(y->nc_ikn, "the indexer"); N.ikn_b = V(y->nc_ikn_b, "the indexer");
+            }
             L.router = M(y->router, "the router"); if (y->exp_probs_b) N.bias = V(y->exp_probs_b, "the router's bias");
             N.lat_down = M(y->lat_down, "the experts' way in"); N.lat_up = M(y->lat_up, "the experts' way out");
             L.up_s = M(y->up_s, "the shared expert"); L.down_s = M(y->down_s, "the shared expert");
@@ -1425,6 +1428,8 @@ bool Model::engine_make() {
             if (why.empty()) {
                 L.k_cache = y->k_cache->data; L.v_cache = y->v_cache->data; L.k_row = y->k_cache->nb[2]; L.v_row = y->v_cache->nb[2];
                 nc_model.n_ff_shexp = std::max(nc_model.n_ff_shexp, (int)L.up_s.ne1);
+                N.ff = (int)y->down_x->ne[0]; N.ne = (int)y->down_x->ne[2];
+                if (nm) nc_model.n_ff_exp = std::max(nc_model.n_ff_exp, N.ff);
                 nc_model.ctx = ctx = std::min(ctx, (int)y->k_cache->ne[2]);
                 const char* qc = std::getenv("TIERLM_Q4X_CHAIN");
                 if (!(qc && qc[0] == '0') && mtp_words(tok_embd_, q4x_mtp.embd, emu)) { q4x_mtp.embd_scale = hp.embd_scale > 0 ? hp.embd_scale : 1.0f; }
@@ -1590,7 +1595,7 @@ bool Model::engine_make() {
     tlm_ple_.assign((size_t)std::max(1, m.ple_heads * m.ple_dim), 0.0f);
 #if defined(TIERLM_Q4X_ENGINE)
     if (v2) std::fprintf(stderr, "engine: replies run the %s step (%d layers on %s%s)\n", nc ? "nemochonk" : q35 || gpo || g4 || d4 || nm ? hp.arch.c_str() : "qwen4exp", hp.n_layer, dn,
-                         (nc || q35) && q4x_mtp.on ? "; its MTP block too" : q4x_dfl.on ? "; the DFlash drafter too" : dfl_ ? "; without its DFlash drafter" : "");
+                         (nc || q35 || nm) && q4x_mtp.on ? "; its MTP block too" : q4x_dfl.on ? "; the DFlash drafter too" : dfl_ ? "; without its DFlash drafter" : "");
 #endif
     return true;
 }

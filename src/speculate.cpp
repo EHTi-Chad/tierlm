@@ -355,7 +355,9 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
         // below). Its guesses are made one at a time, so it is asked twice a place, both times before the place's guess is
         // drawn: is another guess worth making (taken to be as sure as the last), and, its chances known, worth checking?
         // Off until it is tested: TIERLM_DRAFT_COST_MTP=1 turns it on (with it off, sampling keeps the adaptive rule, as before).
-        static const bool mtp_rule_on = [] { const char* e = std::getenv("TIERLM_DRAFT_COST_MTP"); return e && *e && *e != '0'; }();
+        // (On by default for Nemotron 3.5 Super, whose experts in RAM make every word of a check dear: 5090-2026-12-26-nemotron-guesses; =0: off.)
+        static const int mtp_rule = [] { const char* e = std::getenv("TIERLM_DRAFT_COST_MTP"); return e && *e ? (*e != '0' ? 1 : 0) : -1; }();
+        const bool mtp_rule_on = mtp_rule < 0 ? m_.hparams().mamba : mtp_rule == 1;
         mtp_ahead = mtp_rule_on && cost && dist_ && card_on && !self_used;
         const double mk_ms = mg_n_ > 0 ? mg_ms_ : 0.0, fix_ms = mc_n_ > 0 ? mc_ms_ : 0.0;
         double a_e = 1.0, a_chain = 1.0, a_p = 0.0;
