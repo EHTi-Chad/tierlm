@@ -34,8 +34,7 @@ static std::string fmt(const char* f, ...) {
 static bool by_layer_of(const Input& in) { return in.split_mode == "auto" ? !in.moe : in.split_mode != "experts"; }
 
 static bool use_hot_of(const Input& in) {
-    // (Not yet for Nemotron, whose blocks have different numbers of experts: whole expert layers there.)
-    return (int)in.gpus.size() == 1 && !by_layer_of(in) && in.moe && !in.mamba && in.usage.size() == (size_t)in.n_layer * in.n_expert;
+    return (int)in.gpus.size() == 1 && !by_layer_of(in) && in.moe && in.usage.size() == (size_t)in.n_layer * in.n_expert;
 }
 
 bool live_experts(const Input& in) { return use_hot_of(in) && in.live_wanted; }
@@ -204,13 +203,13 @@ Plan plan_placement(const Input& in, const Io& io) {
                 size_t bias = 0;                                         // (their VRAM copies are whole: taken off the budget first)
                 for (int ti : gr.t)
                     if (is_bias(ti)) bias += T[ti].gpu_bytes;
-                per[gr.layer] = (gr.bytes - bias) / E + 1;
+                per[gr.layer] = (gr.bytes - bias) / in.experts_at(gr.layer) + 1;
                 budget -= std::min(budget, bias);
             }
         struct Cand { float u; int l, e; };
         std::vector<Cand> cs;
         for (int l = 0; l < in.n_layer; ++l)
-            for (int e = 0; e < E; ++e)
+            for (int e = 0; e < in.experts_at(l); ++e)
                 if (per[l] && usage[(size_t)l * E + e] > 0 && !(in.dsv4 && l < in.d4_hash))   // (V4's table-routed layers: whole)
                     cs.push_back({usage[(size_t)l * E + e], l, e});
         std::stable_sort(cs.begin(), cs.end(), [](const Cand& a, const Cand& b) { return a.u > b.u; });
@@ -226,7 +225,7 @@ Plan plan_placement(const Input& in, const Io& io) {
         for (const Cand& c : cs) take(c.l, c.e);
         // VRAM still free: the never-used experts too, layer by layer (whole layers need no split)
         for (int l = 0; l < in.n_layer; ++l)
-            for (int e = 0; e < E && per[l]; ++e)
+            for (int e = 0; e < in.experts_at(l) && per[l]; ++e)
                 if (!taken[l][e]) take(l, e);
         // Both parts of a split layer need at least n_used experts (the zero expert included), so each token's
         // picks can be made distinct there. Too few in VRAM: the layer stays in RAM; too few left in RAM: the
@@ -234,12 +233,13 @@ Plan plan_placement(const Input& in, const Io& io) {
         const int need_part = std::max(1, in.n_expert_used);
         for (int l = 0; l < in.n_layer; ++l) {
             int H = (int)hot_ids[l].size();
+            const int E = in.experts_at(l);
             if (H == 0 || H == E) continue;
             if (H + 1 < need_part) { budget += per[l] * (H + 1); hot_ids[l].clear(); continue; }
             while (E - H + 1 < need_part) { hot_ids[l].pop_back(); budget += per[l]; --H; }
         }
         for (int l = 0; l < in.n_layer; ++l) {
-            if ((int)hot_ids[l].size() == E) budget += per[l];        // complete layer: no zero expert needed
+            if ((int)hot_ids[l].size() == in.experts_at(l)) budget += per[l];        // complete layer: no zero expert needed
             std::sort(hot_ids[l].begin(), hot_ids[l].end());
         }
     };
@@ -319,7 +319,7 @@ Plan plan_placement(const Input& in, const Io& io) {
                     choose_hot();
                     hot_decided = true;
                 }
-                const int H = (int)hot_ids[gr.layer].size();
+                const int H = (int)hot_ids[gr.layer].size(), E = in.experts_at(gr.layer);
                 if (H == E || H == 0) { for (int ti : gr.t) (H ? on_gpu : on_cpu).push_back(ti); continue; }
                 HotLayer hl;
                 hl.layer = gr.layer;
@@ -344,7 +344,7 @@ Plan plan_placement(const Input& in, const Io& io) {
                     hl.parts.push_back({ti, th, tc});
                 }
                 const std::string b = "blk." + std::to_string(gr.layer) + ".tier_";
-                const uint64_t mb = (uint64_t)E * 4;                         // [1, E] of I32 or F32
+                const uint64_t mb = (uint64_t)in.n_expert * 4;                         // [1, E] of I32 or F32
                 hl.map_hot = made(kMapHot, -1, gr.layer, 0, b + "map_hot", mb);
                 hl.map_cold = made(kMapCold, -1, gr.layer, 0, b + "map_cold", mb);
                 hl.mask = made(kMask, -1, gr.layer, 0, b + "mask", mb);

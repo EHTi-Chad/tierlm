@@ -192,6 +192,13 @@ __global__ void __launch_bounds__(256) k_pf_router_sum(const float * out, int pi
     tlm_pdl_trigger();
 }
 // Grid ceil(N / 8); 256 threads, a warp a token. p.logits [N][ne + 1]
+// the same for up to kTopkWide picks
+__global__ void __launch_bounds__(256) k_pf_pick_wide(const RouterArgs p, int N) {
+    tlm_pdl_wait();
+    const int c = (int) blockIdx.x * 8 + (int) threadIdx.x / TLM_WS;
+    if (c < N) router_pick<false, kTopkWide>(p, c);
+    tlm_pdl_trigger();
+}
 __global__ void __launch_bounds__(256) k_pf_pick(const RouterArgs p, int N) {
     tlm_pdl_wait();
     const int c = (int) (blockIdx.x * 8 + threadIdx.x / TLM_WS);

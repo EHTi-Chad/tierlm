@@ -18,6 +18,7 @@
     // Qwen4 with experts in RAM and its prompt reader on: the VRAM (MB) kept for the reader's memory, which is made with the engine. 0: not used
     int prompt_room_mb_ = 0;
     int prompt_room_want() const;
+    bool experts_all_on_card() const { for (const Layer& y : layers_) if (y.up_xh || (y.up_x && y.up_x->buffer && tmem::place_is_host(y.up_x->buffer))) return false; return true; }
     // a dense model with feed-forward parts in RAM or on the drive: its prompts stream them over the bus (q4x_prefill_dense.inc), so many tokens at once
     bool dense_in_ram() const { return hp_.dense_reader() && place_.cpu_weights + place_.ssd_weights > ram_table_bytes() && place_.ffn_gpu < hp_.n_layer; }
     int dense_piece() const;
@@ -54,6 +55,8 @@
     std::string engine_nc_model();
     std::string engine_gpo_model();
     std::string engine_d4_model();
+    std::string engine_nm_model();
+    std::string engine_latent_experts(int i, void* layer, int NE);   // (layer: the engine's, tlm::q4x::Layer)
     std::string engine_g4_model();
     void engine_g4_rows(const int32_t* ids, int n, float* out);   // Gemma 4 E2B / E4B: the tokens' rows of the per-layer table               // (NemoChonk's weights for the engine; "": done, else why not)
     void engine_free();

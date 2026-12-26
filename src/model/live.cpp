@@ -217,7 +217,7 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
                 }
             }
             if (pool) pool->trade(ll.layer, in, out);
-            const int32_t h_in = slot, h_out = ll.H, c_in = ll.mapped ? E : E - ll.H, c_out = ll.mapped ? out : cs;
+            const int32_t h_in = slot, h_out = ll.H, c_in = ll.mapped ? E : hp.n_expert_at(ll.layer) - ll.H, c_out = ll.mapped ? out : cs;
             const float m_in = 1.0f, m_out = 0.0f;
             tmem::write(ll.map_hot, &h_in, sizeof(int32_t) * in, sizeof(int32_t));
             tmem::write(ll.map_hot, &h_out, sizeof(int32_t) * out, sizeof(int32_t));

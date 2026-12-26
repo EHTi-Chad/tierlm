@@ -1,6 +1,6 @@
-// DeepSeek V4 (v4_ref.inc), DeepSeek V2 / V3 (and Kimi K2, Moonlight, GLM-4.7-Flash), Llama / Mistral, Qwen2, Qwen3 (dense), Gemma 3, Qwen3 MoE, OLMoE, Mixtral, and Qwen3-Next and Qwen3.5 to 3.8 with experts worked out in plain full-precision maths on the processor, no graphics card and none of the engine's code:
+// Nemotron 3.5 (nm_ref.inc), DeepSeek V4 (v4_ref.inc), DeepSeek V2 / V3 (and Kimi K2, Moonlight, GLM-4.7-Flash), Llama / Mistral, Qwen2, Qwen3 (dense), Gemma 3, Qwen3 MoE, OLMoE, Mixtral, and Qwen3-Next and Qwen3.5 to 3.8 with experts worked out in plain full-precision maths on the processor, no graphics card and none of the engine's code:
 // is the engine right?   plain_ref MODEL.gguf ids.txt engine.txt [engine2.txt ...]
-// engine.txt: `tierlm-logits MODEL --step IDS` or TIERLM_PROMPT_LENS, with TIERLM_STEP_TOP=100. Weights: F32, F16, BF16, Q8_0, Q4_K, Q5_K, Q6_K, MXFP4, NVFP4, IQ1 to IQ3. A model in parts: its first file.
+// engine.txt: `tierlm-logits MODEL --step IDS` or TIERLM_PROMPT_LENS, with TIERLM_STEP_TOP=100. Weights: F32, F16, BF16, Q8_0, Q4_K, Q5_K, Q6_K, MXFP4, NVFP4, IQ4_NL, IQ1 to IQ3. A model in parts: its first file.
 // EXACT=file: the exact answer is saved there, or read from it if it is there (one file per model and ids), so more engine runs cost seconds.
 // Q8IN=1: every product's input rounded to 8 bits a block of 32, as the engine does. Build: plain_ref.bat
 #include <windows.h>
@@ -64,6 +64,9 @@ static void row(const T & t, uint64_t r, float * out) {
     else if (t.t == 40) for (uint64_t b = 0; b < k / 64; ++b) {                   // NVFP4: 4 scales in 8-bit floats, 64 numbers of 0, .5, 1, 1.5, 2, 3, 4, 6 and a sign (an expert's own scale: mul)
         static const float kv[8] = {0, .5f, 1, 1.5f, 2, 3, 4, 6}; const uint8_t * q = p + (r * (k / 64) + b) * 36;
         for (int i = 0; i < 64; ++i) { const uint8_t c = q[i / 16], v = q[4 + i / 16 * 8 + i % 8] >> (i % 16 / 8 * 4) & 15; const int e = c >> 3 & 15, m = c & 7; const float d = e ? std::ldexp(1 + m / 8.f, e - 7) : std::ldexp((float) m, -9); out[64 * b + i] = (v & 8 ? -d : d) * kv[v & 7]; } }
+    else if (t.t == 20) for (uint64_t b = 0; b < k / 32; ++b) {                   // IQ4_NL: a scale, then 32 numbers of a table of 16
+        static const float nl[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113}; const uint8_t * q = p + (r * (k / 32) + b) * 18; uint16_t h; std::memcpy(&h, q, 2); const float d = half(h);
+        for (int i = 0; i < 32; ++i) out[32 * b + i] = d * nl[q[2 + i % 16] >> (i / 16 * 4) & 15]; }
     else if ((t.t >= 16 && t.t <= 19) || t.t == 21 || t.t == 22 || t.t == 29) { const uint64_t bb = tlm::qtype_info((int) t.t).bytes; for (uint64_t b = 0; b < k / 256; ++b) for (int i = 0; i < 256; ++i) out[256 * b + i] = tlm::deq((int) t.t, p + (r * (k / 256) + b) * bb, i); }   // IQ1 to IQ3
     else { std::printf("weight type %u isn't read here\n", t.t); std::exit(1); }
 }
@@ -80,12 +83,13 @@ static V mul(const std::string & n, const V & x, int64_t e = 0) {               
 static float eps;
 static void rms(V & x, int64_t k, const V * w) { for (size_t r = 0; r < x.size(); r += k) { double s = 0; for (int64_t i = 0; i < k; ++i) s += (double) x[r + i] * x[r + i]; const float f = (float) (1 / std::sqrt(s / k + eps)); for (int64_t i = 0; i < k; ++i) x[r + i] *= f * (w ? (*w)[i] : 1); } }
 #include "v4_ref.inc"
+#include "nm_ref.inc"
 int main(int argc, char ** argv) {
     if (argc < 3) return 1;
     open(argv[1]); q8in = std::getenv("Q8IN") != nullptr; const std::string A = arch + "."; auto kv = [&](const char * k, double d) { return K.count(A + k) ? K[A + k] : d; };
     std::vector<int> ids; { std::ifstream f(argv[2]); for (int t; f >> t;) ids.push_back(t); } N = (int) ids.size();
     const int L = (int) kv("block_count", 0), E = (int) kv("embedding_length", 0), H = (int) kv("attention.head_count", 0), G = (int) kv("attention.head_count_kv", H), D = (int) kv("attention.key_length", E / H), nr = (int) kv("rope.dimension_count", D);
-    eps = (float) kv("attention.layer_norm_rms_epsilon", 1e-6); const double rb = kv("rope.freq_base", 10000), fs = scaling == "linear" ? 1 / kv("rope.scaling.factor", 1) : 1; V ff(nr / 2, 1.f); if (has("rope_freqs.weight")) ff = vec("rope_freqs.weight");
+    eps = (float) kv("attention.layer_norm_rms_epsilon", kv("attention.layer_norm_epsilon", 1e-6)); const double rb = kv("rope.freq_base", 10000), fs = scaling == "linear" ? 1 / kv("rope.scaling.factor", 1) : 1; V ff(nr / 2, 1.f); if (has("rope_freqs.weight")) ff = vec("rope_freqs.weight");
     std::printf("%s: %d layers, width %d, heads %d / %d x %d, rope_freqs %d, biases %d, q and k norms %d, tied head %d\n", arch.c_str(), L, E, H, G, D, has("rope_freqs.weight"), has("blk.0.attn_q.bias"), has("blk.0.attn_q_norm.weight"), !has("output.weight"));
     // Qwen3-Next, Qwen3.5 to 3.8: 3 layers in 4 are gated DeltaNet, attention has an output gate, and a shared expert with a gate of its own is added to the routed ones
     const int HK = (int) kv("ssm.group_count", 0), HV = (int) kv("ssm.time_step_rank", 0), S = (int) kv("ssm.state_size", 0), KC = (int) kv("ssm.conv_kernel", 0); const bool nx = arch == "qwen3next"; auto silu = [](float z) { return z / (1 + std::exp(-z)); };
@@ -101,7 +105,7 @@ int main(int argc, char ** argv) {
         for (int i = 0; i < nr / 2; ++i) { const double e = 1 - std::clamp((i - lo) / std::max(hi - lo, 0.001), 0.0, 1.0); yf[i] = (float) (1 / ((1 - e) / F + e)); } }
     V x((size_t) N * E); for (int c = 0; c < N; ++c) row(TT.at("token_embd.weight"), ids[c], &x[(size_t) c * E]); if (g3) for (float & v : x) v *= std::sqrt((float) E);
     const char * ex = std::getenv("EXACT"); V keep; if (FILE * f = ex ? std::fopen(ex, "rb") : nullptr) { _fseeki64(f, 0, SEEK_END); keep.resize(_ftelli64(f) / 4); _fseeki64(f, 0, SEEK_SET); if (std::fread(keep.data(), 4, keep.size(), f) != keep.size() || keep.empty() || keep.size() % N) { std::printf("%s is no answer for these ids\n", ex); return 1; } std::fclose(f); }
-    const bool v4 = arch == "deepseek4"; if (v4 && keep.empty()) x = v4_hidden(ids);
+    const bool nm = arch == "nemotron_h_moe", v4 = arch == "deepseek4" || nm; if (v4 && keep.empty()) x = nm ? nm_hidden(ids) : v4_hidden(ids);   // (v4: a model of its own file)
     for (int l = 0; l < (keep.empty() && !v4 ? L : 0); ++l) {
         const std::string B = "blk." + std::to_string(l) + "."; sw = SW > 0 && pat > 0 && (l + 1) % pat != 0; V n = vec(B + "attn_norm.weight"), h = x; rms(h, E, &n); rq(h); V y;
         if (has(B + "ssm_out.weight")) {

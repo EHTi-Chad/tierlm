@@ -465,7 +465,7 @@ void engine_settle() {
 
 std::vector<std::string> new_engine_families() {
 #if defined(TIERLM_Q4X_ENGINE)
-    return {"qwen4exp", "nemochonk", "qwen35", "qwen35moe", "qwen3next", "gpt-oss", "gemma4", "gemma3", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe", "deepseek2"};
+    return {"qwen4exp", "nemochonk", "qwen35", "qwen35moe", "qwen3next", "gpt-oss", "gemma4", "gemma3", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe", "deepseek2", "deepseek4", "nemotron_h_moe"};
 #else
     return {};
 #endif
@@ -483,6 +483,65 @@ const char* Model::engine_running() const {
 
 // Makes the engine for this model, or says (once) why it can't be used. True: made.
 #if defined(TIERLM_Q4X_ENGINE)
+// Layer i's latent experts (NemoChonk, Nemotron: up, squared relu, down in a narrower width), NE of them, for the engine: on the card, or
+// split with RAM (into q4x_ramx). "": done; else why not.
+std::string Model::engine_latent_experts(int i, void* layer, int NE) {
+    const Hparams& hp = hp_;
+    tlm::q4x::Model& m = nc_model;
+    tlm::q4x::Layer& L = *(tlm::q4x::Layer*)layer;
+    const Layer& y = layers_[i];
+    std::string bad;
+    auto need = [&](const Tensor* t, const char* what) { if (bad.empty() && (!t || !on_card(t))) bad = std::string(what) + (t ? " isn't on the card" : " is missing"); return t; };
+    auto M = [&](const Tensor* t, const char* what) { return q4t(need(t, what)); };
+    auto V = [&](const Tensor* t, const char* what) { const float* p = q4f(need(t, what)); if (bad.empty() && !p) bad = std::string(what) + " isn't 32-bit"; return p; };
+    const bool split = y.up_xh != nullptr;
+    const Tensor *vu = split ? y.up_xh : y.up_x, *vd = split ? y.down_xh : y.down_x;      // (the card's part)
+    const Tensor *ru = split ? y.up_xc : y.up_x, *rd = split ? y.down_xc : y.down_x;      // (RAM's)
+    if (!vu || !vd || !ru || !rd) return "this kind of experts";
+    m.n_ff_exp = std::max(m.n_ff_exp, (int)rd->ne[0]); L.nc.ff = (int)rd->ne[0]; L.nc.ne = NE;
+    const bool in_ram = split || !on_card(vu);
+    if (!in_ram) {
+        L.up = M(vu, "the experts"); L.down = M(vd, "the experts");
+        if (y.x_scale_up) L.sc_up = V(y.x_scale_up, "the experts' scales");
+        if (y.exp_scale) L.sc_down = V(y.exp_scale, "the experts' scales");
+        return bad;
+    }
+    if (env_off("TIERLM_Q4X_RAMX")) return "experts in RAM";
+    for (const Tensor* c : {ru, rd}) {
+        const Mem* cb = c->buffer ? c->buffer : c->view_src ? c->view_src->buffer : nullptr;
+        if (!cb || !tmem::place_is_host(cb)) return "experts in RAM not in host memory in the file's layout";
+    }
+    Q4xRamx r;
+    r.layer = i;
+    r.slot_of.assign((size_t)hp.n_expert, -1); r.ram_index.assign((size_t)hp.n_expert, -1);   // (the engine's lists are as long for every block)
+    if (split) {
+        if (!y.map_hot || !y.map_cold || !y.hot_mask) return "this split of the experts";
+        L.up = M(vu, "the experts"); L.down = M(vd, "the experts");
+        for (size_t k = 0; k < live_.size(); ++k) if (live_[k].layer == i) r.live = (int)k;
+        std::vector<int32_t> mh((size_t)NE), mc((size_t)NE);
+        std::vector<float> mk((size_t)NE);
+        tmem::read(y.map_hot, mh.data(), 0, sizeof(int32_t) * NE);
+        tmem::read(y.map_cold, mc.data(), 0, sizeof(int32_t) * NE);
+        tmem::read(y.hot_mask, mk.data(), 0, sizeof(float) * NE);
+        for (int e = 0; e < NE; ++e) { if (mk[e] > 0.0f) r.slot_of[e] = mh[e]; else r.ram_index[e] = mc[e]; }
+    } else {                                  // the layer's experts all in RAM: types and strides, no slots
+        L.up = q4t(vu); L.down = q4t(vd); L.up.ne2 = L.down.ne2 = 0;
+        for (int e = 0; e < NE; ++e) r.ram_index[e] = e;
+    }
+    auto em = [](const Tensor* t) { tlm::cpu::ExpertMat x; x.base = (const uint8_t*)t->data; x.type = (int)t->type; x.es = t->nb[2]; x.rs = t->nb[1]; return x; };
+    r.cpu.xw = r.cpu.d = hp.latent; r.cpu.ff = (int)rd->ne[0];
+    r.cpu.up = em(ru); r.cpu.down = em(rd);
+    r.cpu.act = tlm::cpu::Act::Relu2; r.cpu.clamp = hp.relu2_clamp;
+    if (pool_ && split && y.cold_mapped) {
+        r.pool = std::make_shared<PoolJob>(PoolJob{pool_.get(), i});
+        r.cpu.ahead = pool_ahead; r.cpu.ahead_user = r.pool.get();
+        r.cpu.up.at = pool_->at(i, 2); r.cpu.down.at = pool_->at(i, 3);
+    } else if (y.ssd) { r.cpu.ahead = read_ahead; r.cpu.ahead_user = &ssd_pf_[(size_t)i]; }
+    if (!r.take_scales({nullptr, nullptr, y.x_scale_up, y.exp_scale}, NE)) return "expert scales of an unexpected shape";
+    q4x_ramx.push_back(std::move(r));
+    return bad;
+}
+
 // NemoChonk's weights, caches and settings as the engine takes them, into nc_model (experts in RAM into q4x_ramx).
 // "": done; else why the engine can't run it.
 std::string Model::engine_nc_model() {
@@ -537,52 +596,7 @@ std::string Model::engine_nc_model() {
         if (y.exp_probs_b) N.bias = V(y.exp_probs_b, "the router's bias");
         L.up_s = M(y.up_s, "the shared expert"); L.down_s = M(y.down_s, "the shared expert");
         m.n_ff_shexp = std::max(m.n_ff_shexp, (int)L.up_s.ne1);
-        const bool split = y.up_xh != nullptr;
-        const Tensor *vu = split ? y.up_xh : y.up_x, *vd = split ? y.down_xh : y.down_x;      // (the card's part)
-        const Tensor *ru = split ? y.up_xc : y.up_x, *rd = split ? y.down_xc : y.down_x;      // (RAM's)
-        if (!vu || !vd || !ru || !rd) return "this kind of experts";
-        m.n_ff_exp = (int)rd->ne[0];
-        const bool in_ram = split || !on_card(vu);
-        if (!in_ram) {
-            L.up = M(vu, "the experts"); L.down = M(vd, "the experts");
-            if (y.x_scale_up) L.sc_up = V(y.x_scale_up, "the experts' scales");
-            if (y.exp_scale) L.sc_down = V(y.exp_scale, "the experts' scales");
-            continue;
-        }
-        if (env_off("TIERLM_Q4X_RAMX")) return "experts in RAM";
-        for (const Tensor* c : {ru, rd}) {
-            const Mem* cb = c->buffer ? c->buffer : c->view_src ? c->view_src->buffer : nullptr;
-            if (!cb || !tmem::place_is_host(cb)) return "experts in RAM not in host memory in the file's layout";
-        }
-        Q4xRamx r;
-        r.layer = i;
-        const int NE = hp.n_expert;
-        r.slot_of.assign((size_t)NE, -1); r.ram_index.assign((size_t)NE, -1);
-        if (split) {
-            if (!y.map_hot || !y.map_cold || !y.hot_mask) return "this split of the experts";
-            L.up = M(vu, "the experts"); L.down = M(vd, "the experts");
-            for (size_t k = 0; k < live_.size(); ++k) if (live_[k].layer == i) r.live = (int)k;
-            std::vector<int32_t> mh((size_t)NE), mc((size_t)NE);
-            std::vector<float> mk((size_t)NE);
-            tmem::read(y.map_hot, mh.data(), 0, sizeof(int32_t) * NE);
-            tmem::read(y.map_cold, mc.data(), 0, sizeof(int32_t) * NE);
-            tmem::read(y.hot_mask, mk.data(), 0, sizeof(float) * NE);
-            for (int e = 0; e < NE; ++e) { if (mk[e] > 0.0f) r.slot_of[e] = mh[e]; else r.ram_index[e] = mc[e]; }
-        } else {                                  // the layer's experts all in RAM: types and strides, no slots
-            L.up = q4t(vu); L.down = q4t(vd); L.up.ne2 = L.down.ne2 = 0;
-            for (int e = 0; e < NE; ++e) r.ram_index[e] = e;
-        }
-        auto em = [](const Tensor* t) { tlm::cpu::ExpertMat x; x.base = (const uint8_t*)t->data; x.type = (int)t->type; x.es = t->nb[2]; x.rs = t->nb[1]; return x; };
-        r.cpu.xw = r.cpu.d = hp.latent; r.cpu.ff = (int)rd->ne[0];
-        r.cpu.up = em(ru); r.cpu.down = em(rd);
-        r.cpu.act = tlm::cpu::Act::Relu2; r.cpu.clamp = hp.relu2_clamp;
-        if (pool_ && split && y.cold_mapped) {
-            r.pool = std::make_shared<PoolJob>(PoolJob{pool_.get(), i});
-            r.cpu.ahead = pool_ahead; r.cpu.ahead_user = r.pool.get();
-            r.cpu.up.at = pool_->at(i, 2); r.cpu.down.at = pool_->at(i, 3);
-        } else if (y.ssd) { r.cpu.ahead = read_ahead; r.cpu.ahead_user = &ssd_pf_[(size_t)i]; }
-        if (!r.take_scales({nullptr, nullptr, y.x_scale_up, y.exp_scale}, NE)) return "expert scales of an unexpected shape";
-        q4x_ramx.push_back(std::move(r));
+        if (const std::string why = engine_latent_experts(i, &L, hp.n_expert); !why.empty()) return bad.empty() ? why : bad;
     }
     m.nc_head_read = V(nc_head_read_, "the last read"); m.nc_out_norm = V(out_norm_, "the output norm");
     m.head = M(output_, "the output head");
@@ -686,6 +700,71 @@ std::string Model::engine_gpo_model() {
     m.out.norm = V(out_norm_, "the last norm");
     m.head = M(output_ ? output_ : tok_embd_, "the output head");
     m.ctx = ctx > 0 ? ctx : max_ctx_;
+    return bad;
+}
+
+// Nemotron 3.5's weights, memories and settings as the engine takes them, into nc_model (experts in RAM into q4x_ramx).
+// "": done; else why the engine can't run it.
+std::string Model::engine_nm_model() {
+    const Hparams& hp = hp_;
+    tlm::q4x::Model& m = nc_model;
+    m = tlm::q4x::Model{};
+    m.nm = true;
+    m.kv_type = q4x_kv_type;
+    m.n_layer = hp.n_layer; m.n_embd = hp.n_embd; m.hc = 1; m.rms_eps = hp.rms_eps;
+    m.ssm_state = hp.m_inner / hp.m_heads; m.ssm_k_heads = 1; m.ssm_v_heads = hp.m_heads; m.ssm_conv = hp.ssm_conv; m.nm_state = hp.m_state; m.nm_groups = hp.m_groups;
+    m.latent = hp.latent;
+    m.n_head = hp.n_head; m.n_head_kv = hp.n_head_kv; m.head_dim = hp.head_dim;
+    m.n_expert = hp.n_expert; m.n_expert_used = hp.n_expert_used; m.expert_renorm = hp.expert_renorm; m.expert_scale = hp.expert_scale != 0.0f ? hp.expert_scale : 1.0f;
+    m.n_vocab = hp.n_vocab;
+    if (dfl_ || mtp_) return "a drafter for Nemotron";
+    std::string bad;
+    auto need = [&](const Tensor* t, const char* what) { if (bad.empty() && (!t || !on_card(t))) bad = std::string(what) + (t ? " isn't on the card" : " is missing"); return t; };
+    auto M = [&](const Tensor* t, const char* what) { return q4t(need(t, what)); };
+    auto V = [&](const Tensor* t, const char* what) { const float* p = q4f(need(t, what)); if (bad.empty() && !p) bad = std::string(what) + " isn't 32-bit"; return p; };
+    auto one = [&](const Tensor* t) {             // (an NVFP4 file's scale on a whole product)
+        float v = 1.0f;
+        if (t && t->type == NT_F32 && tmem::count(t) == 1) tmem::read(const_cast<Tensor*>(t), &v, 0, sizeof v);
+        else if (t && bad.empty()) bad = "a Mamba product's scale of an unexpected shape";
+        return v;
+    };
+    int ctx = 0;
+    for (int i = 0; i < hp.n_layer; ++i) {
+        const Layer& y = layers_[i];
+        m.layers.emplace_back();
+        tlm::q4x::Layer& L = m.layers.back();
+        tlm::q4x::NcLayer& N = L.nc;
+        const char* const mb = "a Mamba block";
+        N.attn_norm = V(y.attn_norm, "a norm");
+        L.kind = tlm::q4x::ATTENTION;
+        if (hp.block_kind(i) == Hparams::kMamba) {
+            L.kind = tlm::q4x::DELTANET;
+            L.qkvz = M(y.ssm_in, mb); L.ssm_out = M(y.ssm_out, mb); N.in_scale = one(y.ssm_in_s); N.out_scale = one(y.ssm_out_s);
+            L.conv_w = V(y.ssm_conv1d, mb); if (y.ssm_conv_b) N.conv_b = V(y.ssm_conv_b, mb);
+            L.dt = V(y.ssm_dt, mb); L.a = V(y.ssm_a, mb); N.ssm_d = V(y.ssm_d, mb); L.ssm_norm = V(y.ssm_norm, mb);
+            if (y.conv_states.empty() || y.ssm_states.empty()) return "the Mamba blocks' memories are missing";
+            L.conv_state = const_cast<float*>(V(y.conv_states[0], "a Mamba memory")); L.ssm_state = const_cast<float*>(V(y.ssm_states[0], "a Mamba memory"));
+        } else if (hp.block_kind(i) == Hparams::kAttn) {
+            if (y.bo) return "attention with a bias";
+            L.wq = M(y.wq, "attention"); L.wk = M(y.wk, "attention"); L.wv = M(y.wv, "attention"); L.wo = M(y.wo, "attention");
+            need(y.k_cache, "the context memory"); need(y.v_cache, "the context memory");
+            if (!bad.empty()) return bad;
+            L.k_cache = y.k_cache->data; L.v_cache = y.v_cache->data; L.k_row = y.k_cache->nb[2]; L.v_row = y.v_cache->nb[2];
+            ctx = ctx ? std::min(ctx, (int)y.k_cache->ne[2]) : (int)y.k_cache->ne[2];
+        } else {
+            N.ffn = 'E';
+            if (hp.n_used_at(i) != hp.n_expert_used) return "blocks that use different numbers of experts a word";
+            N.lat_down = M(y.lat_down, "the experts' way in"); N.lat_up = M(y.lat_up, "the experts' way out"); L.router = M(y.router, "the router");
+            if (y.exp_probs_b) N.bias = V(y.exp_probs_b, "the router's bias");
+            L.up_s = M(y.up_s, "the shared expert"); L.down_s = M(y.down_s, "the shared expert");
+            m.n_ff_shexp = std::max(m.n_ff_shexp, (int)L.up_s.ne1);
+            if (const std::string why = engine_latent_experts(i, &L, hp.n_expert_at(i)); !why.empty()) return bad.empty() ? why : bad;
+        }
+        if (!bad.empty()) return bad;
+    }
+    m.nc_out_norm = V(out_norm_, "the output norm");
+    m.head = M(output_ ? output_ : tok_embd_, "the output head");
+    m.ctx = ctx;
     return bad;
 }
 
@@ -956,12 +1035,13 @@ bool Model::engine_make() {
     const bool gpo = tlm_v2_ && hp.gptoss();   // (gpt-oss)
     const bool g4 = tlm_v2_ && hp.gemma;    // (Gemma 4, and Gemma 3 in the same step)
     const bool d4 = tlm_v2_ && hp.dsv4;     // (DeepSeek V4)
+    const bool nm = tlm_v2_ && hp.mamba;    // (Nemotron 3.5)
     q4x_need_ids = d4;
 #else
-    const bool nc = false, q35 = false, ptf = false, gpo = false, g4 = false, d4 = false;
+    const bool nc = false, q35 = false, ptf = false, gpo = false, g4 = false, d4 = false, nm = false;
 #endif
-    const bool own = nc || gpo || g4 || d4;                  // (a model of its own, made whole: engine_nc_model, engine_gpo_model, engine_g4_model)
-    if (!own && !q35 && (hp.arch != "qwen4exp" || !hp.hc)) return no("only Qwen4-35B-A3B's family, NemoChonk, Qwen3.5 to 3.8, Qwen3-Next, gpt-oss, Gemma 3 and 4, Llama, Mixtral, Qwen2, Qwen3, OLMoE and DeepSeek V2, V3 and V4 so far");
+    const bool own = nc || gpo || g4 || d4 || nm;                  // (a model of its own, made whole: engine_nc_model, engine_gpo_model, engine_g4_model)
+    if (!own && !q35 && (hp.arch != "qwen4exp" || !hp.hc)) return no("only Qwen4-35B-A3B's family, NemoChonk, Qwen3.5 to 3.8, Qwen3-Next, gpt-oss, Gemma 3 and 4, Llama, Mixtral, Qwen2, Qwen3, OLMoE, DeepSeek V2, V3 and V4 and Nemotron 3.5 so far");
 #if defined(TIERLM_Q4X_EMU)                      // (tests: the engine's kernels on the host emulator, weights in RAM)
     const bool emu = tlm_v2_;
 #else
@@ -1012,7 +1092,7 @@ bool Model::engine_make() {
     }
 #endif
     if (!gpo && !g4 && !d4 && ((rope_freqs_ && !ptf) || (!hp.rope_ff.empty() && !hp.deepseek()))) return no("scaled rotary positions");
-    if ((hp.mla && !hp.deepseek()) || hp.mamba || (hp.nemochonk && !nc) || (hp.dsv4 && !d4) || hp.ink || hp.mhc) return no("this architecture");
+    if ((hp.mla && !hp.deepseek()) || (hp.mamba && !nm) || (hp.nemochonk && !nc) || (hp.dsv4 && !d4) || hp.ink || hp.mhc) return no("this architecture");
 #if defined(TIERLM_Q4X_ENGINE)
     const bool v2 = tlm_v2_;
     if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; tlm_window_ = q4x_window; tlm_accept_ = q4x_accept; tlm_mtp_ = q4x_mtp_step; tlm_check_ = q4x_check; tlm_mtpd_ = q4x_mtp_dist; tlm_mtpk_ = q4x_mtp_chain; tlm_short_add_ = q4x_short_add; tlm_short_stats_ = q4x_short_stats;
@@ -1035,7 +1115,7 @@ bool Model::engine_make() {
     if (!gpo && hp.n_expert > 0 && !hp.expert_softmax_first) return no("routers that pick before their softmax");
 #if defined(TIERLM_Q4X_ENGINE)
     if (own) {
-        if (const std::string why = nc ? engine_nc_model() : g4 ? engine_g4_model() : d4 ? engine_d4_model() : engine_gpo_model(); !why.empty()) return no(why);
+        if (const std::string why = nc ? engine_nc_model() : g4 ? engine_g4_model() : d4 ? engine_d4_model() : nm ? engine_nm_model() : engine_gpo_model(); !why.empty()) return no(why);
         tlm_create_ = nc_create;
     }
 #endif
@@ -1509,7 +1589,7 @@ bool Model::engine_make() {
     tlm_embd_.assign((size_t)hp.n_embd, 0.0f);
     tlm_ple_.assign((size_t)std::max(1, m.ple_heads * m.ple_dim), 0.0f);
 #if defined(TIERLM_Q4X_ENGINE)
-    if (v2) std::fprintf(stderr, "engine: replies run the %s step (%d layers on %s%s)\n", nc ? "nemochonk" : q35 || gpo || g4 || d4 ? hp.arch.c_str() : "qwen4exp", hp.n_layer, dn,
+    if (v2) std::fprintf(stderr, "engine: replies run the %s step (%d layers on %s%s)\n", nc ? "nemochonk" : q35 || gpo || g4 || d4 || nm ? hp.arch.c_str() : "qwen4exp", hp.n_layer, dn,
                          (nc || q35) && q4x_mtp.on ? "; its MTP block too" : q4x_dfl.on ? "; the DFlash drafter too" : dfl_ ? "; without its DFlash drafter" : "");
 #endif
     return true;

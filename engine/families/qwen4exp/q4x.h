@@ -50,6 +50,10 @@ struct NcLayer {
     const float * iqn = nullptr, * iqn_b = nullptr, * ikn = nullptr, * ikn_b = nullptr;   // the indexer's LayerNorms
     const float * bias = nullptr;                                    // added to the experts' scores for the choice, or null
     Mat iw, up_d, down_d, lat_down, lat_up;
+    // Nemotron 3.5 (Model::nm): a block's own number of experts and their width; its Mamba-2 mixer's (rows in Layer::qkvz, wo's place ssm_out)
+    int ne = 0, ff = 0;
+    const float * conv_b = nullptr, * ssm_d = nullptr;
+    float in_scale = 1.0f, out_scale = 1.0f;                         // (NVFP4 files: a scale on each product)
 };
 
 // gpt-oss's layer (engine/families/gptoss): what Layer has no place for. Its norms are mix_attn.norm and mix_ffn.norm.
@@ -237,6 +241,10 @@ struct Model {
     // DeepSeek V4 (d4; engine/families/deepseek4): hc = 4 streams, one key/value head, n_swa the window, qsa_heads x qsa_dim the indexer and qsa_budget
     // the entries it keeps, rope_base the window-only layers' and rope_base_swa (with rope_ff) the compressed layers', q_lora; no `plain`
     bool d4 = false;
+    // Nemotron 3.5 (nm; engine/families/nemotron): one stream; a layer is one block: DELTANET a Mamba-2 mixer (ssm_state its heads' width, ssm_v_heads their number, nm_state
+    // the numbers a channel keeps, nm_groups), ATTENTION without positions, or NcLayer::ffn 'E' latent experts. nc_out_norm the last norm
+    bool nm = false;
+    int nm_state = 0, nm_groups = 0;
     int d4_og = 0, d4_ol = 0, d4_hc_iters = 20;     // the output's groups, and what each comes down to
     float d4_hc_eps = 1e-6f;
     // Gemma 4 (g4, with plain; engine/families/gemma4). n_head_kv and head_dim: the widest layer's. E2B / E4B: g4_ple the per-layer inputs'

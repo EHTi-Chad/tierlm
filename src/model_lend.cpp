@@ -35,7 +35,7 @@ void Model::lend_maps(size_t k) {
         const int s = ll.slot_of[e];
         const bool vram = s >= 0;
         mh[e] = vram ? s : ll.H;                                  // (H: the zero expert)
-        mc[e] = vram ? (ll.mapped ? E : E - ll.H) : ll.cold_of[e];   // (E - H: the RAM part's zero expert; the file has none: E, skipped)
+        mc[e] = vram || ll.cold_of[e] < 0 ? (ll.mapped ? E : hp_.n_expert_at(ll.layer) - ll.H) : ll.cold_of[e];   // (E - H: the RAM part's zero expert; the file has none: E, skipped)
         mk[e] = vram ? 1.0f : 0.0f;
         hb[e] = vram ? 0.0f : -1e9f;
     }

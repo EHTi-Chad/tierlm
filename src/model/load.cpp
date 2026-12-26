@@ -31,12 +31,13 @@
 
 namespace tierlm {
 
-static const char* kArchs[] = { "qwen4exp", "nemochonk", "qwen35", "qwen35moe", "qwen3next", "gpt-oss", "gemma4", "gemma3", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe", "deepseek2", "deepseek4" };
+static const char* kArchs[] = { "qwen4exp", "nemochonk", "qwen35", "qwen35moe", "qwen3next", "gpt-oss", "gemma4", "gemma3", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe", "deepseek2", "deepseek4", "nemotron_h_moe" };
 bool arch_supported(const std::string& arch) {
     if (arch == "qwen3next") { const char* e = std::getenv("TIERLM_Q3N"); if (e && e[0] == '0') return false; }   // (TIERLM_Q3N=0: off)
     if (arch == "gemma3") { const char* e = std::getenv("TIERLM_G3"); if (e && e[0] == '0') return false; }   // (TIERLM_G3=0: off)
     if (arch == "deepseek2") { const char* e = std::getenv("TIERLM_DS"); if (e && e[0] == '0') return false; }   // (TIERLM_DS=0: off)
     if (arch == "deepseek4") { const char* e = std::getenv("TIERLM_D4"); if (e && e[0] == '0') return false; }   // (TIERLM_D4=0: off)
+    if (arch == "nemotron_h_moe") { const char* e = std::getenv("TIERLM_NM"); if (e && e[0] == '0') return false; }   // (TIERLM_NM=0: off)
     for (const char* a : kArchs) if (arch == a) return true;
     return false;
 }
@@ -119,6 +120,14 @@ int Model::prompt_room_want() const {
         const char* rm = std::getenv("TIERLM_Q4X_PREFILL_RING");
         const int64_t N = std::clamp(me ? std::atoi(me) : 2048, 48, 4096), E = hp_.n_embd, NU = hp_.n_expert_used, F = hp_.n_ff_exp;
         return (int)((N * E * 4 * (std::max(1, hp_.hc) + 4 + NU + 6) + std::min(N * NU, std::max<int64_t>(N, 8192)) * F * 10 + N * F * 10) >> 20) + std::max(16, rm ? std::atoi(rm) : 384) + 64;
+    }
+    if (hp_.mamba) {                               // (its list in nc_pf_alloc: a mixer's buffers or the experts', whichever is more)
+        const char* rm = std::getenv("TIERLM_Q4X_PREFILL_RING");
+        const int64_t N = std::clamp(me ? std::atoi(me) : 2048, 48, 4096), E = hp_.n_embd, NU = hp_.n_expert_used, Q = (int64_t)hp_.n_head * hp_.head_dim, DI = hp_.m_inner, CD = hp_.ssm_conv_dim();
+        int64_t F = 0, Fs = 0;
+        for (const Layer& y : layers_) { if (y.down_x) F = std::max(F, y.down_x->ne[0]); if (y.down_xh) F = std::max(F, y.down_xh->ne[0]); if (y.down_s) Fs = std::max(Fs, y.down_s->ne[0]); }
+        const int64_t mix = N * ((2 * CD + 2 * DI + hp_.m_heads + Q + 2 * hp_.n_head_kv * hp_.head_dim) * 4 + std::max(DI, Q) * 3 / 2), ex = N * (E * 8 + Fs * 6 + hp_.latent * 11 + (hp_.n_expert + 1) * 4 + NU * hp_.latent * 4 + NU * 16) + std::max<int64_t>(N, 8192) * F * 6;
+        return (int)((N * (E * 18 + 64) + std::max(mix, ex)) >> 20) + (experts_all_on_card() ? 0 : std::max(16, rm ? std::atoi(rm) : 384)) + 32;
     }
     const char* re = std::getenv("TIERLM_Q4X_PREFILL_RING");
     const int64_t N = std::clamp(me ? std::atoi(me) : 2048, 48, 4096), ring = std::max(16, re ? std::atoi(re) : 384);
@@ -288,7 +297,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
         return a;
     }();
     if (!file_arch.empty() && !arch_supported(file_arch))
-        throw std::runtime_error("models of type '" + file_arch + "' are not supported yet (this version runs Llama, Mistral, Qwen2 to Qwen4, NemoChonk, OLMoE, DeepSeek V2 to V4, gpt-oss, Gemma 3 and Gemma 4)");
+        throw std::runtime_error("models of type '" + file_arch + "' are not supported yet (this version runs Llama, Mistral, Qwen2 to Qwen4, NemoChonk, OLMoE, DeepSeek V2 to V4, Nemotron 3.5, gpt-oss, Gemma 3 and Gemma 4)");
     if (o.parallel > 1 && !Model::own_conns(file_arch, o.parallel)) {
         std::fprintf(stderr, "connections: models of type %s take one at a time so far\n", file_arch.c_str());
         o.parallel = 1;
@@ -378,7 +387,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     // prompt graph's: about 530 MB for Qwen4-35B-A3B with its DFlash drafter (RTX 5090, Dec 22). It is made at the first
     // reply, after the load's measurements, so it is counted here.
     auto need_of = [&](const Model& mm) {
-        int own = mm.tlm_on_ && mm.tlm_v2_ && (mm.hp_.arch == "qwen4exp" || mm.hp_.nemochonk || mm.hp_.one_stream() || mm.hp_.gptoss() || mm.hp_.gemma) ? (mm.hp_.plain_tf() || mm.hp_.gemma3() ? 96 : 544) + (mm.hp_.nemochonk && !mm.pool_blocks_reader() ? 1500 : mm.prompt_room_mb_) : mm.hp_.dsv4 && mm.prompt_room_mb_ > 0 ? 160 + mm.prompt_room_mb_ : 0;
+        int own = mm.tlm_on_ && mm.tlm_v2_ && (mm.hp_.arch == "qwen4exp" || mm.hp_.nemochonk || mm.hp_.one_stream() || mm.hp_.gptoss() || mm.hp_.gemma || mm.hp_.mamba) ? (mm.hp_.plain_tf() || mm.hp_.gemma3() ? 96 : 544) + (mm.hp_.nemochonk && !mm.pool_blocks_reader() ? 1500 : mm.prompt_room_mb_) : mm.hp_.dsv4 && mm.prompt_room_mb_ > 0 ? 160 + mm.prompt_room_mb_ : 0;
         // A dense model whose engine was made at load: what it really took, and a little for what the first steps record. The estimate was 0.5 to 1 GB
         // over, whole feed-forward parts in RAM for nothing (Qwen3 4B at 40K on a 16 GB card: 48 tok/s with it, 152 without)
         // (not on a card that is full now: part of the engine then went to Windows' shared memory, and the card lost less than it needs)
@@ -1420,6 +1429,9 @@ void Model::LoadState::sec_hparams() {
         // Which block is which isn't written down: a block with no key/value heads and no feed-forward width is a
         // Mamba-2 mixer, one with heads is attention, the rest are experts.
         hp.mamba = hp.hybrid = true;
+        hp.n_nextn  = u32(arch + ".nextn_predict_layers", false);   // (the draft block, after the model's own: never run as one of them)
+        hp.n_layer -= hp.n_nextn;
+        if (hp.n_layer < 1) throw std::runtime_error("unexpected layer count");
         const std::vector<int> kvh = per_layer(arch + ".attention.head_count_kv", hp.n_layer);
         const std::vector<int> ff = per_layer(arch + ".feed_forward_length", hp.n_layer);
         hp.n_expert_used_l = per_layer(arch + ".expert_used_count", hp.n_layer);
@@ -1748,6 +1760,10 @@ void Model::LoadState::sec_placement() {
     // Layers to load: the model's, plus the MTP draft block (stored as layer n_layer) when speculating.
     want_mtp = opt_mtp && hp.n_nextn > 0 &&
                           m->wt_.find("blk." + std::to_string(hp.n_layer) + ".nextn.eh_proj.weight");
+    if (want_mtp && hp.mamba) {                                    // (Nemotron 3.5 Super's: not written for the engine yet)
+        std::fprintf(stderr, "speculative decoding: this model's own draft block isn't used yet; prompt lookup is\n");
+        want_mtp = false;
+    }
     nl_all = hp.n_layer + (want_mtp ? 1 : 0);
     if (opt.experts_used > 0 && hp.n_expert > 0) hp.n_expert_used = std::min(opt.experts_used, hp.n_expert);
 
@@ -1919,7 +1935,7 @@ void Model::LoadState::sec_placement() {
     // the model: sizes of every weight and of each layer's context memory
     E = hp.n_expert;
     in.n_layer = hp.n_layer; in.n_expert = hp.n_expert; in.n_expert_used = hp.n_expert_used; in.nl_all = nl_all;
-    in.d4_hash = hp.d4_hash; in.moe = hp.is_moe(); in.mamba = hp.mamba; in.dsv4 = hp.dsv4; in.kv_plain = kv_plain;
+    in.d4_hash = hp.d4_hash; in.moe = hp.is_moe(); in.mamba = hp.mamba; in.n_expert_l = hp.n_expert_l; in.dsv4 = hp.dsv4; in.kv_plain = kv_plain;
     {
         const bool was = kv_ram_all;
         kv_ram_all = true;                                         // (kv_part: the keys and values, were they in RAM)
@@ -1964,7 +1980,7 @@ void Model::LoadState::sec_placement() {
         // holds the experts of every layer used last, not all of some layers'; TIERLM_COLD_ALL=0: off, for Qwen4's
         // family alone TIERLM_Q4X_POOL=0.)
         auto off = [](const char* k) { const char* e = std::getenv(k); return e && !std::strcmp(e, "0"); };
-        const bool q4 = ((hp.arch == "qwen4exp" && hp.hc) || ((hp.arch == "qwen35moe" || hp.arch == "qwen3next") && !off("TIERLM_Q35")) || hp.plain_moe() || (hp.deepseek() && !off("TIERLM_DS")) || hp.dsv4 || (hp.gptoss() && !off("TIERLM_GPO")) || (hp.gemma4 && hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && (m->kv_t_ == NT_F16 || !off("TIERLM_Q4X_KV")) &&
+        const bool q4 = ((hp.arch == "qwen4exp" && hp.hc) || ((hp.arch == "qwen35moe" || hp.arch == "qwen3next") && !off("TIERLM_Q35")) || hp.plain_moe() || (hp.deepseek() && !off("TIERLM_DS")) || hp.dsv4 || hp.mamba || (hp.gptoss() && !off("TIERLM_GPO")) || (hp.gemma4 && hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && (m->kv_t_ == NT_F16 || !off("TIERLM_Q4X_KV")) &&
                         cuda_like(tmem::queue_name(m->gpus_[0])) && !off("TIERLM_Q4X_POOL") && !off("TIERLM_Q4X_RAMX");
         pool_ok = m->tlm_on_ && m->tlm_v2_ && (hp.nemochonk || q4) && !off("TIERLM_COLD_ALL");
         in.dense_ffn = m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen35" || hp.plain_tf() || (hp.gemma && !hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && cuda_like(tmem::queue_name(m->gpus_[0])) &&
@@ -2394,7 +2410,7 @@ void Model::LoadState::sec_pool() {
             if (parts[k].file < 0) return;                         // (not from a file: as before)
         }
         pool->add_layer(ll.layer, E, parts);
-        for (int e = 0; e < E; ++e) if (ll.slot_of[(size_t)e] < 0) first.push_back({ll.layer, e});
+        for (int e = 0; e < hp.n_expert_at(ll.layer); ++e) if (ll.slot_of[(size_t)e] < 0) first.push_back({ll.layer, e});
     }
     // DeepSeek V4's prompt reader takes every layer's experts from here: those of the layers left whole on the drive too (replies read them as before)
     if (const char* v4p = std::getenv("TIERLM_D4_PREFILL"); hp.dsv4 && v4p && v4p[0] == '1')
@@ -2466,13 +2482,13 @@ void Model::LoadState::sec_read() {
         for (const HotSplit& sp : hl.parts) split_of[sp.orig] = {&hl, &sp};
         for (const auto& [orig, vram] : hl.bias) bias_copy[orig] = vram;
         // Each expert's place in the VRAM part and the RAM part; picks that live in the other part go to the zero expert.
-        const int H = (int)hl.ids.size();
-        std::vector<int32_t> mh(E, H), mc(E, E - H);
+        const int H = (int)hl.ids.size(), El = hp.n_expert_at(l);      // (the lists are E long; a block with fewer experts leaves the rest unused)
+        std::vector<int32_t> mh(E, H), mc(E, El - H);
         std::vector<float> mk(E, 0.0f);
         int ci = 0;
         std::vector<char> is_hot(E, 0);
         for (int k = 0; k < H; ++k) { mh[hl.ids[k]] = k; mk[hl.ids[k]] = 1.0f; is_hot[hl.ids[k]] = 1; }
-        for (int e = 0; e < E; ++e) if (!is_hot[e]) mc[e] = ci++;
+        for (int e = 0; e < El; ++e) if (!is_hot[e]) mc[e] = ci++;
         // read from the file: every expert at its own index, and no zero expert (E: none, see skip_zero_ids)
         if (hl.cold_mapped) for (int e = 0; e < E; ++e) mc[e] = is_hot[e] ? E : e;
         tmem::write(hl.map_hot, mh.data(), 0, tmem::bytes(hl.map_hot));
@@ -2517,7 +2533,7 @@ void Model::LoadState::sec_read() {
             tmem::write(sp.hot, hb.data(), 0, hn);
             if (!hl.cold_mapped) {                                             // (mapped: the file is it)
                 size_t ci = 0;
-                for (int e = 0; e < E; ++e)
+                for (int e = 0; e < (int)s.t->ne[2] && e < E; ++e)
                     if (!is_hot[e]) std::memcpy(cb.data() + ci++ * per, chunk.data() + (size_t)e * per, per);
                 if (cn > ci * per) std::memset(cb.data() + ci * per, 0, cn - ci * per);
                 tmem::write(sp.cold, cb.data(), 0, cn);
@@ -2739,7 +2755,7 @@ void Model::LoadState::sec_bind() {
             ll.cold_of.assign((size_t)std::max(E, 0), -1);
             ll.in_slot = it->second.ids;
             for (int k = 0; k < ll.H; ++k) ll.slot_of[ll.in_slot[k]] = k;
-            for (int e = 0, ci = 0; e < E; ++e) if (ll.slot_of[e] < 0) ll.cold_of[e] = ll.mapped ? e : ci++;   // (as load lays the RAM part out; the file: its own place)
+            for (int e = 0, ci = 0; e < hp.n_expert_at(i); ++e) if (ll.slot_of[e] < 0) ll.cold_of[e] = ll.mapped ? e : ci++;   // (as load lays the RAM part out; the file: its own place)
             // Learned use as the starting score, scaled so the busiest expert counts as a few recent picks: the
             // conversation takes over within a few dozen tokens.
             float mx = 0;
@@ -2753,7 +2769,7 @@ void Model::LoadState::sec_bind() {
             LendLayer dl;
             dl.live = (int)m->live_.size();
             if (lent_all && m->lend_buf_) {
-                dl.cap = E;
+                dl.cap = hp.n_expert_at(i);
                 for (const HotSplit& sp : it->second.parts) {
                     const LendPart& p = lend_info.at(sp.hot);
                     dl.parts.push_back(p);
@@ -3290,7 +3306,8 @@ void Model::LoadState::sec_sched() {
     {   const char* dn = m->gpus_.size() == 1 ? tmem::dev_name(tmem::queue_device(m->gpus_[0])) : "";
         const bool off = std::getenv("TIERLM_Q4X_PREFILL_RAM") && std::getenv("TIERLM_Q4X_PREFILL_RAM")[0] == '0';
         const char* const v4p = std::getenv("TIERLM_D4_PREFILL");   // (DeepSeek V4's reader: on with =1)
-        if (!off && prompt_switch(false) && m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen4exp" || (hp.dsv4 && v4p && v4p[0] == '1') || ((hp.one_stream() || hp.gemma3()) && (hp.is_moe() || m->dense_in_ram() || m->place_.cpu_weights <= m->ram_table_bytes()))) && cuda_like(dn) && Model::own_conns(hp.arch, opt.parallel) && !m->pool_blocks_reader() &&
+        const bool nmp = std::getenv("TIERLM_NM_PREFILL") && std::getenv("TIERLM_NM_PREFILL")[0] == '0';   // (Nemotron's: off with =0)
+        if (!off && prompt_switch(false) && m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen4exp" || (hp.mamba && !nmp) || (hp.dsv4 && v4p && v4p[0] == '1') || ((hp.one_stream() || hp.gemma3()) && (hp.is_moe() || m->dense_in_ram() || m->place_.cpu_weights <= m->ram_table_bytes()))) && cuda_like(dn) && Model::own_conns(hp.arch, opt.parallel) && !m->pool_blocks_reader() &&
             (m->pool_ || m->place_.ssd_layers == 0 || m->dense_in_ram())) m->prompt_room_mb_ = m->prompt_room_want();
     }
     if (opt.batch <= 0) m->batch_ = std::min(m->prompt_room_mb_ > 0 && m->dense_in_ram() ? std::max(2048, m->dense_piece()) : hp.nemochonk || m->prompt_room_mb_ > 0 ? 2048 : 512, std::max(256, m->max_ctx_));   // (the reader's most at once; else what a stop waits for)

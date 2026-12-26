@@ -38,6 +38,7 @@
 #include "../gptoss/gpo_kernels.cuh"
 #include "../gemma4/g4_kernels.cuh"
 #include "../deepseek4/d4_kernels.cuh"
+#include "../nemotron/nm_kernels.cuh"
 
 #include <algorithm>
 #include <chrono>
@@ -133,7 +134,11 @@ static bool r_sync(rstream_t st, std::string & err) {
 
 // The weight types the kernels are built for (each kernel template is made once a type and a card: keep the list to
 // what the supported files use; another type refuses at create and the old path runs the model)
-#if defined(TLM_DEV_TYPES)                                       // (developers: a quick build for the files at hand)
+#if defined(TLM_DEV_NM)                                          // (developers: the same, for Nemotron 3.5's two files alone)
+#define Q4_TYPES(X) X(T_Q8_0) X(T_NVFP4) X(T_Q4_K) X(T_Q6_K) X(T_IQ4_NL)
+#define IQ_TYPES(X) X(T_IQ2_XXS)
+#define NC_TYPES(X) X(T_Q4_K) X(T_IQ4_NL) IQ_TYPES(X)
+#elif defined(TLM_DEV_TYPES)                                     // (developers: a quick build for the files at hand)
 #define Q4_TYPES(X) X(T_Q8_0) X(T_MXFP4) X(T_NVFP4) X(T_Q4_K) X(T_Q5_1) X(T_Q6_K)
 #define NC_TYPES(X) X(T_MXFP4) X(T_Q8_0)
 #define IQ_TYPES(X)
@@ -145,7 +150,11 @@ static bool r_sync(rstream_t st, std::string & err) {
     X(T_IQ4_NL) X(T_IQ4_XS) X(T_MXFP4) X(T_NVFP4)
 #endif
 // The context memory's types (the app's KV cache setting)
+#if defined(TLM_DEV_NM)
+#define KV_TYPES(X) X(KV_F16, "f16") X(KV_Q8_0, "q8_0")
+#else
 #define KV_TYPES(X) X(KV_F16, "f16") X(KV_Q8_0, "q8_0") X(KV_Q5_0, "q5_0") X(KV_Q4_0, "q4_0") X(KV_F32, "f32")
+#endif
 static bool nc_type_ok(int t) {
 #define X(T) if (t == T) return true;
     NC_TYPES(X)
@@ -705,6 +714,9 @@ public:
                      else go("k_wgemv_epi<" #T ">", k_wgemv_epi<T>, dim3(blocks), dim3(128), wgemv_smem(T), p); break;
                 Q4_TYPES(X)
 #undef X
+#define X(T) case T: go("k_wgemv_epi<" #T ">", k_wgemv_epi<T>, dim3(blocks), dim3(128), wgemv_smem(T), p); break;
+                IQ_TYPES(X)                             // (Nemotron 3.5 Bolt's shared experts)
+#undef X
                 case T_F32: go("k_wgemv_epi<T_F32>", k_wgemv_epi<T_F32>, dim3(blocks), dim3(128), 0, p); break;
                 case T_F16: go("k_wgemv_epi<T_F16>", k_wgemv_epi<T_F16>, dim3(blocks), dim3(128), 0, p); break;
                 case T_BF16: go("k_wgemv_epi<T_BF16>", k_wgemv_epi<T_BF16>, dim3(blocks), dim3(128), 0, p); break;
@@ -852,6 +864,7 @@ public:
     // the conversation state advanced by Step::n_keep tokens: DeltaNet memories and convolution inputs, n-gram history
     bool commits(int W, bool ple = true) {
         if (m.nc) { cur = d_step; return nc_commits(); }
+        if (m.nm) { cur = d_step; return nm_commits(); }
         // ple false: in a window's own graph, where k_ple already advanced it
         cur = gdn_tab ? d_cmt : d_step;
         if (gdn_tab) {                       // standalone: every DeltaNet layer's replay and convolution advance in one launch
@@ -878,6 +891,7 @@ public:
 #include "../gemma4/g4_recipe.inc"
 #include "../deepseek/ds_recipe.inc"
 #include "../deepseek4/d4_recipe.inc"
+#include "../nemotron/nm_recipe.inc"
 
     int gate_of(const Layer & L) const { return L.wq.ne1 == 2 * (int64_t) nh * hd ? 1 : 0; }   // (attention with an output gate: q's rows hold both)
     void prep_plain(AttnPrepArgs & ap, const Layer & L) const { ap.bq = L.bq; ap.bk = L.bk; ap.bv = L.bv; ap.pairs = m.rope_pairs ? 1 : 0; ap.ff = m.rope_ff_dev; ap.whole = m.norm_whole ? 1 : 0; }
@@ -886,6 +900,7 @@ public:
     // their rows into the cache (k_attn_prep's key heads); no queries, attention, experts. The rows are the same bytes.
     bool layer(int li, const Layer & L, int W, const TraceDst * tr, int & tp, bool undo_mode, bool kv_only = false) {
         if (m.nc) return nc_layer(li, L, W, tr, tp, undo_mode);
+        if (m.nm) return nm_layer(li, L, W, tr, tp, undo_mode);
         if (m.gpo) return gpo_layer(li, L, W, tr, tp);
         if (m.g4) return g4_layer(li, L, W, tr, tp);
         const int F = m.n_ff_exp, NU = m.n_expert_used, F2 = m.plain && !L.router.data && L.down_s.data ? (int) L.down_s.ne0 : m.n_ff_shexp;   // (a dense layer's own width)
@@ -2333,7 +2348,7 @@ public:
     int prefill_max() const override { return pf_max > 0 ? pf_max : pf_cap(); }
     int pf_cap() const { const char * e = std::getenv("TIERLM_Q4X_PREFILL_MAX"); const int v = e ? std::atoi(e) : o.prefill_most > 0 ? o.prefill_most : 2048; return v < 48 ? 48 : v > 4096 ? 4096 : v / 16 * 16; }
     bool pf_alloc() {
-        if (m.nc) return nc_pf_alloc();
+        if (m.nc || m.nm) return nc_pf_alloc();
         if (pf_mem) return true;
         const int N = pf_cap(), NU = m.n_expert_used, F = m.n_ff_exp, F2 = ff_w(), D = m.qsa_dim > 0 ? m.qsa_dim : 32;
         const int ps = CD + S * Hv, QD = m.qsa_heads * m.qsa_dim > 0 ? m.qsa_heads * m.qsa_dim : 32, NQ = m.n_qsa > 0 ? m.n_qsa * m.qsa_dim : 1;
@@ -2461,13 +2476,14 @@ public:
         }
         pf_t0 = t;
     }
+    float gemm_scale = 1.0f;                            // on every product until set back (Nemotron's NVFP4 Mamba matrices have one each)
     bool gemm_go(const Mat & w, const A8g * x, int xs, int K, float * y, int64_t ys, int N, const char * what, const float * exp_scale = nullptr,
                  const int * in_idx = nullptr, bool grouped = false, int bn = 0, int64_t row0 = 0, int rows = -1,
                  int parts = 1, int64_t part_stride = 0) {
         GemmArgs p;
         std::memset(&p, 0, sizeof p);
         p.w = (const uint8_t *) w.data + row0 * (int64_t) w.nb1; p.row_bytes = (int64_t) w.nb1; p.exp_bytes = (int64_t) w.nb2;
-        p.M = rows >= 0 ? rows : (int) w.ne1; p.K = K; p.x = x; p.x_stride = xs; p.in_idx = in_idx; p.y = y; p.y_stride = ys; p.scale = 1.0f;
+        p.M = rows >= 0 ? rows : (int) w.ne1; p.K = K; p.x = x; p.x_stride = xs; p.in_idx = in_idx; p.y = y; p.y_stride = ys; p.scale = gemm_scale;
         p.exp_scale = exp_scale; p.N = N;
         if (grouped) { p.t_exp = mte; p.t_p0 = mtp0; p.t_n = mtn; p.ntiles = mnt; }
         if (grouped && pf_grp) { p.w = pf_grp->w; p.t_exp += pf_grp->t0; p.t_p0 += pf_grp->t0; p.t_n += pf_grp->t0; p.ntiles += pf_grp->ord; }
@@ -2644,6 +2660,7 @@ public:
         if (family) return "family mode";
         if (m.nc) return nc_pf_refuse(n, pos0, n_logits);
         if (m.d4) return d4_pf_refuse(n, n_logits);
+        if (m.nm) return nm_pf_refuse(n, n_logits);
         if (m.gpo) return "a family whose prompts are read 16 tokens at a time";
         if (m.g4) { const std::string why = g4_pf_refuse(); if (!why.empty()) return why; if (!pf_wide(m.out, false)) return "a wider stream than the reader takes"; }
         if (dn_model() && !pf_ram_on()) return "feed-forward parts in RAM (TIERLM_Q4X_PREFILL_RAM=0)";
@@ -2758,6 +2775,7 @@ public:
         if (last != i) copy(x + i * width, x + last * width, width * sizeof(T), D2D);
     }
 #include "../nemochonk/nc_prefill.inc"
+#include "../nemotron/nm_prefill.inc"
 #include "q4x_prefill_ram.inc"
 #include "q4x_prefill_dense.inc"
 #include "../deepseek4/d4_prefill.inc"
@@ -3158,7 +3176,7 @@ public:
         pf_mark(nullptr);
         struct SeqAt { Impl & e; int s; ~SeqAt() { e.seq_shift(-s); e.pf_seq = 0; } } seq_at{*this, pf_seq};
         seq_shift(pf_seq);
-        if (!(m.nc ? nc_record_prefill(n, pos0, n_logits) : m.d4 ? d4_record_prefill(n, pos0, n_logits) : record_prefill(n, pos0, out_hid != nullptr, n_logits)) || !pf_sends_done()) { if (!dn.empty()) dn_finish(false); pf_sends_done(); pf_base(); return 1; }
+        if (!(m.nc ? nc_record_prefill(n, pos0, n_logits) : m.nm ? nm_record_prefill(n, pos0, n_logits) : m.d4 ? d4_record_prefill(n, pos0, n_logits) : record_prefill(n, pos0, out_hid != nullptr, n_logits)) || !pf_sends_done()) { if (!dn.empty()) dn_finish(false); pf_sends_done(); pf_base(); return 1; }
         std::string e2;
         if (!dn.empty() && !dn_finish(true)) return 1;
         if (!sync_step(e2)) { err = e2; return 1; }
@@ -3175,7 +3193,7 @@ public:
         if (out_logits && pfs.size() > 1) for (size_t i = 0; i < pfs.size(); ++i) std::memcpy(out_logits + i * m.n_vocab, h_logits + i * vstride, (size_t) m.n_vocab * 4);
         else if (out_logits) std::memcpy(out_logits, h_logits, (size_t) n_logits * vstride * 4);
         if (out_idx && m.n_qsa > 0) r_copy(out_idx, idxp, (size_t) n * m.n_qsa * m.qsa_dim * 4, D2H, stream);
-        if (out_hid) r_copy(out_hid, m.nc || m.plain ? hp : Xp, (size_t) n * hid_w() * 4, D2H, stream);
+        if (out_hid) r_copy(out_hid, m.nc || m.nm || m.plain ? hp : Xp, (size_t) n * hid_w() * 4, D2H, stream);
         if (out_taps && !o.tap_layers.empty()) r_copy(out_taps, tapsp, (size_t) n * o.tap_layers.size() * E * 4, D2H, stream);
         if (!sync_step(e2)) { err = e2; return 1; }
         return 0;
@@ -3224,7 +3242,7 @@ public:
         if (undo_mode && family && !commits(W, false)) return false;
         // ---- the last mixer and the head ----
         pmark(P_MIXO);
-        if (m.nc) {                                     // (the last read and norm came with the last layer; its MTP block reads them)
+        if (m.nc || m.nm) {                             // (the last read and norm came with the last layer; its MTP block reads them)
             if (o.want_hidden) copy(hid, h, (size_t) W * E * 4, D2D);
         } else {
         if (o.want_hidden && !m.plain) copy(hid, X, (size_t) W * HC * E * 4, D2D);   // (MTP's input: the copies before the last mixer)
@@ -3258,13 +3276,14 @@ public:
 #if !defined(TLM_HOST_EMU)
         for (Layer & L : m.layers) L.kv_host = L.k_cache && card_reads(L.k_cache) != nullptr;
 #endif
-        E = m.n_embd; HC = m.hc; S = m.ssm_state; Hk = m.ssm_k_heads; Hv = m.ssm_v_heads; CD = m.nc ? S * Hv * (1 + m.gdp_updates) + m.gdp_vdim * Hv * m.gdp_updates : 2 * S * Hk + S * Hv;
+        E = m.n_embd; HC = m.hc; S = m.ssm_state; Hk = m.ssm_k_heads; Hv = m.ssm_v_heads; CD = m.nc ? S * Hv * (1 + m.gdp_updates) + m.gdp_vdim * Hv * m.gdp_updates : m.nm ? S * Hv + 2 * m.nm_groups * m.nm_state : 2 * S * Hk + S * Hv;
         nh = m.n_head; nkv = m.n_head_kv; hd = m.head_dim; K_ple = m.ple_heads * m.ple_dim;
         if (m.nc) { xp_on = hc_read = false; m.dfl.on = false; m.mtp.draft_vocab = 0; }   // (qwen4exp's own kernels and drafter)
         if (m.plain) { hc_read = false; if (HC != 1) return fail("more than one stream"); }
         if (m.gpo || m.g4) { xp_on = false; m.dfl.on = false; m.mtp.on = false; }
         if (m.d4) { hc_read = false; m.dfl.on = false; m.mtp.on = false; }
-        if (m.nc ? !nc_shapes() : m.gpo ? !gpo_shapes() : m.g4 ? !g4_shapes() : m.d4 ? !d4_shapes() : !check_shapes()) return false;
+        if (m.nm) { xp_on = hc_read = false; m.dfl.on = false; m.mtp.on = false; }
+        if (m.nc ? !nc_shapes() : m.gpo ? !gpo_shapes() : m.g4 ? !g4_shapes() : m.d4 ? !d4_shapes() : m.nm ? !nm_shapes() : !check_shapes()) return false;
         // 16-bit n-gram taps: F32 copies (made below, once the stream exists)
         gdn_index.assign((size_t) m.n_layer, -1);
         for (int i = 0; i < m.n_layer; ++i) {
@@ -3357,7 +3376,7 @@ public:
         layout((char *) arena);
         if (hcr_ctr) r_zero(hcr_ctr, 8 * kHcrApart * sizeof(unsigned), stream);
         if (m.plain) { static const std::vector<float> one(WMAX, 1.0f); r_copy(injf, one.data(), one.size() * 4, H2D, stream); }
-        if (m.nc) { static const float one[4] = {1.0f, 1.0f, 1.0f, 1.0f}; r_copy(nc_one, one, sizeof one, H2D, stream); }
+        if (m.nc || m.nm) { static const float one[4] = {1.0f, 1.0f, 1.0f, 1.0f}; r_copy(nc_one, one, sizeof one, H2D, stream); }
         r_zero(tctk, kTcTk * sizeof(int), stream);     // (the tensor-core tile tickets start at zero; kernels leave them so)
         if (!family) {
             if (m.n_seq > 1 && !r_alloc_host((void **) &h_sh, sizeof(ShCols))) return fail("not enough memory for the step's buffers");
@@ -3404,6 +3423,16 @@ public:
                 nc_pf_free();
                 if (pf_mem) { r_free(pf_mem); pf_mem = nullptr; }
             } }
+        else if (m.nm) {
+            if (n_gdn > 0 && !nm_commit_table()) return false;
+            if (o.prompts && nm_pf_on() && !nc_pf_alloc()) {        // (no room: 16 tokens at a time)
+                std::fprintf(stderr, "engine: long prompts are read 16 tokens at a time (%s)\n", err.c_str());
+                err.clear();
+                pf_none = true;
+                nc_pf_free();
+                if (pf_mem) { r_free(pf_mem); pf_mem = nullptr; }
+            }
+        }
         else if (!family && n_gdn > 0 && !(std::getenv("TIERLM_Q4X_COMMIT_ALL") && std::getenv("TIERLM_Q4X_COMMIT_ALL")[0] == '0')) {   // (the null read compute-sanitizer caught was r_alloc's zeroing racing the table's upload, fixed in 3b980be; on again after a clean 5090 run, 0.2 ms saved per check; 0: per-layer launches)
             std::vector<GdnCommitLayer> tab;
             for (int li = 0; li < m.n_layer; ++li) {
@@ -3435,7 +3464,7 @@ public:
             if (!r_sync(stream, e3)) return fail(e3);
             mla_ff = (float *) t;
         }
-        if (!m.nc && !m.gpo && (!m.d4 || d4_pf_on()) && (!m.g4 || g4_pf_refuse().empty()) && o.prompts && (ramx.empty() || (pf_ram_on() && (o.ram_expert || o.ram_fetch) && m.n_expert > 0) || (pf_ram_on() && dn_model())) && !pf_alloc()) {   // (no room: prompts are read 16 tokens at a time)
+        if (!m.nc && !m.nm && !m.gpo && (!m.d4 || d4_pf_on()) && (!m.g4 || g4_pf_refuse().empty()) && o.prompts && (ramx.empty() || (pf_ram_on() && (o.ram_expert || o.ram_fetch) && m.n_expert > 0) || (pf_ram_on() && dn_model())) && !pf_alloc()) {   // (no room: prompts are read 16 tokens at a time)
             std::fprintf(stderr, "engine: long prompts are read 16 tokens at a time (%s)\n", err.c_str());
             err.clear();
             pf_none = true;
@@ -3451,7 +3480,7 @@ public:
     bool ram_build() {
         ramx_of.assign((size_t) m.n_layer + 1, -1);
         const bool dense = m.plain && m.n_expert == 0;           // (a dense model's feed-forward part: one expert, always picked)
-        const int NU = dense ? 1 : m.n_expert_used, NE = dense ? 1 : m.n_expert, XW = m.nc ? m.latent : E;   // (the experts' own width)
+        const int NU = dense ? 1 : m.n_expert_used, NE = dense ? 1 : m.n_expert, XW = m.nc || m.nm ? m.latent : E;   // (the experts' own width)
         for (int li = 0; li < m.n_layer; ++li) {
             Layer & L = m.layers[(size_t) li];
             if (!L.slot_of) continue;
@@ -3640,7 +3669,7 @@ public:
         if (m.mla) { TAKE(mla_qa, float, Wn * std::max(32, m.q_lora)); TAKE(mla_qaq, A8g, Wn * std::max(32, m.q_lora) / 32); TAKE(mla_o, float, Wn * nh * kMlaR); }
         TAKE(part_o, float, Wn * nh * (m.mla ? mla_split() * kMlaR : att_split * hd)); const size_t halves = m.g4 ? 2 : 1;                // (512-wide heads: two halves)
         TAKE(part_m, float, Wn * nh * att_split * halves); TAKE(part_l, float, Wn * nh * att_split * halves);
-        if (m.nc) {
+        if (m.nc || m.nm) {
             size_t fw = (size_t) m.n_ff_shexp;
             for (const Layer & L : m.layers) fw = std::max(fw, (size_t) L.nc.up_d.ne1);
             TAKE(nc_one, float, 4);

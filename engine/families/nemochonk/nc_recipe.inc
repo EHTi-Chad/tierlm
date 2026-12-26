@@ -155,19 +155,23 @@
         return products({{L.wo, wseg(L.wo, WE_STORE, ya, E)}}, oq, oq_cols(), nh * hd, W, "attention out");
     }
 
-    // the latent experts on h2 (the layer's start), the shared expert on h: ya (routed), yb (shared)
+    // the latent experts on h2 (the layer's start; Nemotron: on h too), the shared expert on h: ya (routed), yb (shared)
     bool nc_experts(int li, const Layer & L, int W) {
         const NcLayer & N = L.nc;
-        const int F = m.n_ff_exp, NU = m.n_expert_used, LW = m.latent;
+        const int F = N.ff > 0 ? N.ff : m.n_ff_exp, NE = N.ne > 0 ? N.ne : m.n_expert;   // (Nemotron: each block its own)
+        const float * const rh = m.nm ? h : h2;
+        const A8g * const rq = m.nm ? hq : h2q;
+        const int NU = m.n_expert_used, LW = m.latent;
         pmark(P_ROUTER);
         RouterArgs ra;
         std::memset(&ra, 0, sizeof ra);
-        ra.w = (const uint8_t *) L.router.data; ra.row_bytes = (int64_t) L.router.nb1; ra.h = h2; ra.h_stride = E; ra.hq = h2q; ra.hq_stride = E / 32;
-        ra.ne = m.n_expert; ra.k = E; ra.topk = NU; ra.mode = RT_SIGMOID; ra.bias = N.bias; ra.renorm = m.expert_renorm ? 1 : 0;
+        ra.w = (const uint8_t *) L.router.data; ra.row_bytes = (int64_t) L.router.nb1; ra.h = rh; ra.h_stride = E; ra.hq = rq; ra.hq_stride = E / 32;
+        ra.ne = NE; ra.k = E; ra.topk = NU; ra.mode = RT_SIGMOID; ra.bias = N.bias; ra.renorm = m.expert_renorm ? 1 : 0;
         ra.wscale = m.expert_scale != 0.0f ? m.expert_scale : 1.0f; ra.logits = rlog; ra.cnt = rcnt; ra.sel = sel; ra.wsel = wsel; ra.n_dev = &cur->n;
         const int rxi = li < (int) ramx_of.size() ? ramx_of[(size_t) li] : -1;
         if (rxi < 0) ra.plan = eplan;
-        if (L.router.type == T_F32 && router_x_ok<16>(T_F32, ra))      // (a block a row pair: the loads of a row together)
+        if (NU > kTopkMax) go("k_router_x<T_F32,16,0,24>", k_router_x<T_F32, 16, false, kTopkWide>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra);   // (Nemotron Super; its shapes were checked)
+        else if (L.router.type == T_F32 && router_x_ok<16>(T_F32, ra))      // (a block a row pair: the loads of a row together)
             go("k_router_x<T_F32,16>", k_router_x<T_F32, 16>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra);
         else switch (L.router.type) {
 #define X(T) case T: go("k_router<" #T ">", k_router<T>, dim3(sms), dim3(128), wgemv_smem(T), ra); break;
@@ -176,14 +180,14 @@
             default: return fail(std::string("router weights of type ") + qtype_info(L.router.type).name);
         }
         if (picks && li < m.n_layer) copy(picks + (size_t) li * WMAX * NU, sel, (size_t) W * NU * 4, D2D);
-        if (!products({{N.lat_down, wseg(N.lat_down, WE_STORE, lat, LW)}}, h2q, E / 32, E, W, "latent in")) return false;
+        if (!products({{N.lat_down, wseg(N.lat_down, WE_STORE, lat, LW)}}, rq, E / 32, E, W, "latent in")) return false;
         go("k_nc_act", k_nc_act, dim3((unsigned) ((W * LW / 32 + 3) / 4)), dim3(128), 0, (const float *) lat, LW, LW, latq, LW / 32, 0, 0.0f, (const int *) &cur->n);
         pmark(P_EXPERTS);
         MbxPostArgs pa; MbxCombArgs ca;
         std::memset(&pa, 0, sizeof pa); std::memset(&ca, 0, sizeof ca);
         if (rxi >= 0) {
             const Ramx & rx = ramx[(size_t) rxi];
-            pa.sel = sel; pa.wsel = wsel; pa.topk = NU; pa.nmax = W; pa.n_expert = m.n_expert; pa.slot_of = rx.slot_of;
+            pa.sel = sel; pa.wsel = wsel; pa.topk = NU; pa.nmax = W; pa.n_expert = NE; pa.slot_of = rx.slot_of;
             pa.x = lat; pa.x_stride = LW; pa.x_dim = LW; pa.sel_v = r_selv; pa.where = r_where; pa.st = rx.st; pa.n_dev = &cur->n;
             mbx_bind_arrays(*(const Mailbox *) rx.host, rx.dev, &pa, &ca);
             go("k_mbx_post", k_mbx_post<256>, dim3((unsigned) mbx_post_blocks(W, LW)), dim3(256), 0, pa);
@@ -222,6 +226,10 @@
             ca.where = r_where; ca.st = pa.st; ca.timeout = r_timeout; ca.wsel = wsel; ca.yd = yd; ca.E = LW; ca.topk = NU; ca.nmax = W; ca.n_dev = &cur->n;
             ca.y = moe; ca.y_stride = LW;
             go("k_mbx_combine", k_mbx_combine<128>, dim3((unsigned) (LW / 32)), dim3(128), 0, ca);
+        }
+        if (!N.routed_norm) {
+            go("k_nc_act", k_nc_act, dim3((unsigned) ((W * LW / 32 + 3) / 4)), dim3(128), 0, (const float *) moe, LW, LW, moeq, LW / 32, 0, 0.0f, (const int *) &cur->n);
+            return products({{N.lat_up, wseg(N.lat_up, WE_STORE, ya, E)}}, moeq, LW / 32, LW, W, "latent out");
         }
         NcNormJob j;
         std::memset(&j, 0, sizeof j);

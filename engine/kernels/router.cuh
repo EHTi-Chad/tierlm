@@ -21,6 +21,7 @@ namespace tlm {
 enum RouterMode : int { RT_SOFTMAX = 0, RT_SIGMOID = 1, RT_SQRT_SOFTPLUS = 2 };
 constexpr int kExpertsMax = 512;                // experts a router kernel takes (16 a lane)
 constexpr int kTopkMax = 16;
+constexpr int kTopkWide = 24;                 // the most of the builds made for more picks a token (TK; Nemotron 3.5 Super: 22)
 
 struct RouterArgs {
     const uint8_t * w; int64_t row_bytes;       // [ne rows][k]
@@ -76,7 +77,7 @@ static __device__ __forceinline__ void router_row_f(const RouterArgs & p, const 
 
 // The picks of one token, by one warp: each lane holds experts lane, lane + 32, ...
 // V4: the kernel's own build for DeepSeek V4 (RT_SQRT_SOFTPLUS, the table). In every model's kernel that code cost OLMoE 3 to 4% of its speed (Dec 26)
-template <bool V4 = false>
+template <bool V4 = false, int TK = kTopkMax>
 static __device__ __forceinline__ void router_pick(const RouterArgs & p, int c) {
     const int lane = tlm_lane();
     const volatile float * lg = p.logits + (size_t) c * (p.ne + 1);    // (written by other blocks)
@@ -103,10 +104,10 @@ static __device__ __forceinline__ void router_pick(const RouterArgs & p, int c) 
             key[i] = e < p.ne ? v[i] + (p.bias ? p.bias[e] : 0.0f) : -INFINITY;
         }
     }
-    float wv[kTopkMax];
-    int at[kTopkMax];
+    float wv[TK];
+    int at[TK];
 #pragma unroll
-    for (int j = 0; j < kTopkMax; ++j) {
+    for (int j = 0; j < TK; ++j) {
         wv[j] = 0.0f; at[j] = 0;
         if constexpr (V4)
             if (j < p.topk && p.table) {
@@ -137,10 +138,10 @@ static __device__ __forceinline__ void router_pick(const RouterArgs & p, int c) 
     if (lane == 0) {
         float sum = 0.0f;
 #pragma unroll
-        for (int j = 0; j < kTopkMax; ++j) if (j < p.topk) sum += wv[j];
+        for (int j = 0; j < TK; ++j) if (j < p.topk) sum += wv[j];
         const float div = p.renorm ? k_fmax(sum, 6.103515625e-5f) : 1.0f;
 #pragma unroll
-        for (int j = 0; j < kTopkMax; ++j) {
+        for (int j = 0; j < TK; ++j) {
             if (j < p.topk) {
                 p.sel[(size_t) c * p.topk + j] = at[j];
                 p.wsel[(size_t) c * p.topk + j] = wv[j] / div * p.wscale;
@@ -153,8 +154,9 @@ static __device__ __forceinline__ void router_pick(const RouterArgs & p, int c) 
 
 // The expert plan (p.plan), by the whole last block after the picks are written. Slot i = (token i / topk, pick i % topk);
 // a slot is its expert's group head if no earlier slot names the same expert (picks < -1: run elsewhere, no group).
+template <int TK = kTopkMax>
 static __device__ __forceinline__ void router_plan(const int * sel, int topk, int n, int * plan) {
-    TLM_SHARED int s_sel[kWinMax * kTopkMax], s_head[kWinMax * kTopkMax];
+    TLM_SHARED int s_sel[kWinMax * TK], s_head[kWinMax * TK];
     const int N = n * topk;
     for (int i = (int) threadIdx.x; i < N; i += (int) blockDim.x) s_sel[i] = ((const volatile int *) sel)[i];
     __syncthreads();
@@ -264,7 +266,7 @@ static __device__ __forceinline__ void router_x_cols(const RouterArgs & p, const
     }
 }
 
-template <int T, int PER = kRxPer, bool V4 = false>                                   // (PER: numbers a thread holds at most, 256 PER a row)
+template <int T, int PER = kRxPer, bool V4 = false, int TK = kTopkMax>                                   // (PER: numbers a thread holds at most, 256 PER a row)
 __global__ void TLM_LB1(256) k_router_x(const RouterArgs p) {
     TLM_SHARED float part[kRxRows][32][kRxWarps];
     TLM_SHARED int last;
@@ -311,10 +313,10 @@ __global__ void TLM_LB1(256) k_router_x(const RouterArgs p) {
     tlm_pdl_trigger();                  // (the experts' blocks may take their places now; they wait for this grid's end)
     if (last) {
         __threadfence();
-        for (int c = warp; c < n; c += kRxWarps) router_pick<V4>(p, c);
+        for (int c = warp; c < n; c += kRxWarps) router_pick<V4, TK>(p, c);
         if (p.plan) {
             __syncthreads();
-            router_plan(p.sel, p.topk, n, p.plan);
+            router_plan<TK>(p.sel, p.topk, n, p.plan);
         }
     }
 }

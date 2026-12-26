@@ -179,7 +179,7 @@
     const uint8_t * pf_ring_at(int r, int k) const { return ncp_ring + (size_t) r * ncp_room * ncp_xb + (size_t) ncp_room * ncp_po[k]; }
     bool nc_pf_alloc() {
         if (pf_mem) return true;
-        const int N = pf_cap(), NU = m.n_expert_used, F = m.n_ff_exp, LW = m.latent, ps = nc_ps(), QD = m.qsa_heads * m.qsa_dim;
+        const int N = pf_cap(), NU = m.n_expert_used, F = m.n_ff_exp, LW = m.latent, ps = m.nm ? CD + S * Hv + Hv : nc_ps(), QD = m.qsa_heads * m.qsa_dim, ow = m.nm ? S * Hv : m.gdp_vdim * Hv;
         int fw = m.n_ff_shexp;                                      // the widest dense part or shared expert
         for (const Layer & L : m.layers) if (L.nc.ffn == '-') fw = std::max(fw, (int) L.nc.up_d.ne1);
         const int P = N * NU;
@@ -188,23 +188,47 @@
         pf_ring_size();
         size_t off = 0;
         std::vector<std::pair<void **, size_t>> list;
+        // (Nemotron: a block is a mixer or experts, never both, so the two's own buffers, from mix_at and from ex_at on, share one place)
+        size_t mix_at = 0, ex_at = 0, end_at = 0;
 #define PT(ptr, T, n) list.push_back({(void **) &ptr, (size_t) (n) * sizeof(T)})
+        if (m.nm) {
+            PT(Xp, float, (size_t) N * E); PT(hp, float, (size_t) N * E); PT(hqp, A8g, (size_t) N * E / 32); PT(embp, float, (size_t) N * E); PT(yp, float, (size_t) N * E);
+            PT(posp, int, N); PT(ptok, int32_t, N); PT(pfst, Step, N / 16 + 1);
+            mix_at = list.size();
+            PT(projp, float, (size_t) N * ps); PT(cvp, float, (size_t) N * CD); PT(op, float, (size_t) N * ow); PT(oqp, A8g, (size_t) N * std::max(ow, nh * hd) / 32);
+            PT(qgp, float, (size_t) N * nh * hd); PT(kkp, float, (size_t) N * nkv * hd); PT(vvp, float, (size_t) N * nkv * hd);
+            ex_at = list.size();
+            PT(gp, float, (size_t) N * E); PT(ybp, float, (size_t) N * E); PT(ffp, float, (size_t) N * fw); PT(ffqp, A8g, (size_t) N * fw / 32);
+        } else {
         PT(Xp, float, (size_t) N * HC * E); PT(hp, float, (size_t) N * E); PT(hqp, A8g, (size_t) N * E / 32); PT(h2p, float, (size_t) N * E); PT(h2qp, A8g, (size_t) N * E / 32);
         PT(embp, float, (size_t) N * E); PT(yp, float, (size_t) N * E); PT(ybp, float, (size_t) N * E); PT(projp, float, (size_t) N * ps); PT(cvp, float, (size_t) N * CD);
-        PT(op, float, (size_t) N * m.gdp_vdim * Hv); PT(oqp, A8g, (size_t) N * std::max(m.gdp_vdim * Hv, nh * hd) / 32);
+        PT(op, float, (size_t) N * ow); PT(oqp, A8g, (size_t) N * std::max(m.gdp_vdim * Hv, nh * hd) / 32);
         PT(qgp, float, (size_t) N * nh * hd); PT(kkp, float, (size_t) N * hd); PT(vvp, float, (size_t) N * hd); PT(iqp, float, (size_t) N * QD); PT(ikp, float, (size_t) N * m.qsa_dim);
         PT(iwp, float, (size_t) N * m.qsa_heads); PT(lnqp, A8g, (size_t) N * E / 32); PT(ffp, float, (size_t) N * fw); PT(ffqp, A8g, (size_t) N * fw / 32);
+        PT(posp, int, N); PT(ptok, int32_t, N); PT(pfst, Step, N / 16 + 1);
+        }
         PT(latp, float, (size_t) N * LW); PT(latqp, A8g, (size_t) N * LW / 32); PT(moep, float, (size_t) N * LW); PT(moeqp, A8g, (size_t) N * LW / 32);
-        PT(selp, int, P); PT(wselp, float, P); PT(posp, int, N); PT(ptok, int32_t, N); PT(pfst, Step, N / 16 + 1);
+        PT(selp, int, P); PT(wselp, float, P);
         PT(mpos, int, P); PT(minv, int, P); PT(mte, int, ncp_tiles); PT(mtp0, int, ncp_tiles); PT(mtn, int, ncp_tiles); PT(mnt, int, ncp_ords);
         PT(gup, float, (size_t) ncp_pairs * F); PT(actp, A8g, (size_t) ncp_pairs * F / 32); PT(ydp, float, (size_t) P * LW);
         PT(rlogp, float, (size_t) N * (m.n_expert + 1));
+        end_at = list.size();
         if (ncp_room > 0) list.push_back({(void **) &ncp_ring, (size_t) kNcPfRing * ncp_room * ncp_xb});
 #undef PT
-        for (auto & e : list) off += (e.second + 255) & ~(size_t) 255;
+        auto place = [&](bool set) {
+            size_t at = 0, mix_end = 0, share = 0;
+            for (size_t i = 0; i < list.size(); ++i) {
+                if (m.nm && i == mix_at) share = at;
+                if (m.nm && i == ex_at) { mix_end = at; at = share; }
+                if (m.nm && i == end_at) at = std::max(at, mix_end);
+                if (set) *list[i].first = (char *) pf_mem + at;
+                at += (list[i].second + 255) & ~(size_t) 255;
+            }
+            return std::max(at, mix_end);
+        };
+        off = place(false);
         if (!r_alloc(&pf_mem, off)) return fail("not enough VRAM for reading prompts at once (TIERLM_Q4X_PREFILL_MAX smaller?)");
-        off = 0;
-        for (auto & e : list) { *e.first = (char *) pf_mem + off; off += (e.second + 255) & ~(size_t) 255; }
+        place(true);
         if (!r_alloc_host((void **) &h_pfst, sizeof(Step) * (N / 16 + 1)) || !r_alloc_host((void **) &h_pos, (size_t) N * 4) || !r_alloc_host((void **) &h_pf, (size_t) N * E * 4) ||
             !r_alloc_host((void **) &h_nsel, (size_t) P * 4) || !r_alloc_host((void **) &h_nplan, ((size_t) 2 * P + 3 * ncp_tiles + ncp_ords) * 4)) return fail("couldn't pin host memory for prompts");
         if (!pf_ring_queue()) return false;
@@ -374,12 +398,27 @@
     // ---- the experts ----
     // the picks of all n columns on the card and, the stream waited for, on the host (h_nsel)
     bool nc_pf_route(const Layer & L, int n) {
-        const int NU = m.n_expert_used, NE = m.n_expert;
-        for (int k = 0; k * 16 < n; ++k) {                          // (decode's router, 16 columns at a time: the same numbers, picks included)
+        const int NU = m.n_expert_used, NE = L.nc.ne > 0 ? L.nc.ne : m.n_expert;
+        const float * const rh = m.nm ? hp : h2p;                   // (Nemotron: the block's one norm)
+        const A8g * const rq = m.nm ? hqp : h2qp;
+        // Nemotron: every column's scores in one launch, in pieces of a row over the whole card, then the picks (TIERLM_NM_ROUTER_ALL=0: decode's, as below)
+        static const bool all = !(std::getenv("TIERLM_NM_ROUTER_ALL") && std::getenv("TIERLM_NM_ROUTER_ALL")[0] == '0');
+        const bool once = m.nm && (all || NU > kTopkMax) && nm_pf_router(L, NE, n);
+        if (m.nm && !once && NU > kTopkMax) return fail("Nemotron: a router the prompt kernels don't read");
+        if (once) {
+            RouterArgs ra;
+            std::memset(&ra, 0, sizeof ra);
+            ra.ne = NE; ra.k = E; ra.topk = NU; ra.mode = RT_SIGMOID; ra.bias = L.nc.bias; ra.renorm = m.expert_renorm ? 1 : 0;
+            ra.wscale = m.expert_scale != 0.0f ? m.expert_scale : 1.0f; ra.logits = rlogp; ra.sel = selp; ra.wsel = wselp;
+            const dim3 g((unsigned) ((n + 7) / 8));
+            if (NU > kTopkMax) go("k_pf_pick_wide", k_pf_pick_wide, g, dim3(256), 0, ra, n);
+            else go("k_pf_pick", k_pf_pick, g, dim3(256), 0, ra, n);
+        }
+        for (int k = 0; k * 16 < n && !once; ++k) {                 // (decode's router, 16 columns at a time: the same numbers, picks included)
             const size_t at0 = (size_t) k * 16;
             RouterArgs ra;
             std::memset(&ra, 0, sizeof ra);
-            ra.w = (const uint8_t *) L.router.data; ra.row_bytes = (int64_t) L.router.nb1; ra.h = h2p + at0 * E; ra.h_stride = E; ra.hq = h2qp + at0 * (E / 32); ra.hq_stride = E / 32;
+            ra.w = (const uint8_t *) L.router.data; ra.row_bytes = (int64_t) L.router.nb1; ra.h = rh + at0 * E; ra.h_stride = E; ra.hq = rq + at0 * (E / 32); ra.hq_stride = E / 32;
             ra.ne = NE; ra.k = E; ra.topk = NU; ra.mode = RT_SIGMOID; ra.bias = L.nc.bias; ra.renorm = m.expert_renorm ? 1 : 0;
             ra.wscale = m.expert_scale != 0.0f ? m.expert_scale : 1.0f; ra.logits = rlogp + at0 * (NE + 1); ra.cnt = rcnt; ra.sel = selp + at0 * NU; ra.wsel = wselp + at0 * NU; ra.n_dev = &pfst[k].n;
             if (L.router.type == T_F32 && router_x_ok<16>(T_F32, ra)) {
@@ -401,8 +440,7 @@
     // the plan: pairs packed by expert, VRAM's first, then RAM's in the order they lie there (neighbours copied together); batches of whole tiles.
     // (h_nplan is free again: the stream was waited for after this layer's picks, so every earlier copy from it is done)
     bool nc_pf_plan(int li, const Layer & L, int n, int bn, std::vector<PfBatch> & bs) {
-        (void) L;
-        const int NU = m.n_expert_used, NE = m.n_expert, P = n * NU, rxi = ramx_of.empty() ? -1 : ramx_of[(size_t) li];
+        const int NU = m.n_expert_used, NE = L.nc.ne > 0 ? L.nc.ne : m.n_expert, P = n * NU, rxi = ramx_of.empty() ? -1 : ramx_of[(size_t) li];
         std::vector<int> cnt((size_t) NE, 0), off((size_t) NE, 0), order;
         for (int i = 0; i < P; ++i) {
             if (h_nsel[i] < 0 || h_nsel[i] >= NE) return fail("a prompt's expert pick out of range");
@@ -498,8 +536,10 @@
     double pf_sent = 0;
     bool nc_pf_experts(int li, const Layer & L, int n, int bn, const std::vector<PfBatch> & bs, size_t sent, int first) {
         const NcLayer & N = L.nc;
-        const int NU = m.n_expert_used, F = m.n_ff_exp, LW = m.latent;
-        if (!gemm_go(N.lat_down, h2qp, E / 32, E, latp, LW, n, "latent in")) return false;
+        const int NU = m.n_expert_used, F = N.ff > 0 ? N.ff : m.n_ff_exp, LW = m.latent;
+        // (Nemotron: nothing else for the card while the first experts are on their way)
+        if (m.nm && !nc_pf_ffn(L.up_s, L.down_s, hqp, ybp, n, "shared expert")) return false;
+        if (!gemm_go(N.lat_down, m.nm ? hqp : h2qp, E / 32, E, latp, LW, n, "latent in")) return false;
         nc_pf_quant(latp, LW, n, latqp);
         size_t ri = 0;                                              // RAM batches so far
         for (size_t k = 0; k < bs.size(); ++k) {
@@ -539,6 +579,12 @@
         std::memset(&cb, 0, sizeof cb);
         cb.yd = ydp; cb.yd_stride = LW; cb.inv = minv; cb.wsel = wselp; cb.y = moep; cb.y_stride = LW; cb.E = LW; cb.topk = NU;
         go("k_moe_combine", k_moe_combine, dim3((unsigned) ((LW + 255) / 256), (unsigned) n), dim3(256), 0, cb);
+        if (m.nm) {
+            nc_pf_quant(moep, LW, n, moeqp);
+            if (!gemm_go(N.lat_up, moeqp, LW / 32, LW, yp, E, n, "latent out")) return false;
+            pf_mark("sum, latent out");
+            return err.empty();
+        }
         NcNormJob j;
         std::memset(&j, 0, sizeof j);
         j.x = moep; j.xs = LW; j.ns = 1; j.w = N.routed_norm; j.q = moeqp; j.qs = LW / 32;

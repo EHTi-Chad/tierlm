@@ -4840,7 +4840,7 @@ int main(int argc, char** argv) {
                     // (hot experts: MoE models)
                     const auto& hp_ = eng.model->hparams();
                     const bool moe = hp_.is_moe();
-                    const bool can_hot = moe && !hp_.mamba;                 // (not yet for Nemotron: uneven expert counts)
+                    const bool can_hot = moe;
                     const size_t n_gpus = eng.model->placement().gpus.size();
                     std::string gpu0 = n_gpus ? eng.model->placement().gpus[0].name : std::string();   // "CUDA0"...
                     if (Device* d = n_gpus ? tmem::dev_by_name(gpu0.c_str()) : nullptr)
