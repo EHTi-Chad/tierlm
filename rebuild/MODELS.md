@@ -36,7 +36,7 @@ The spill columns are ticked for NVIDIA results.
 | OLMoE (`olmoe`) | [x] | [x] | [x] t | [x] t | [x] y | [ ] | [x] t | [ ] | the same |
 | DeepSeek V2 / V3 / R1, Kimi K2, Moonlight, GLM-4.7-Flash (`deepseek2`) | [x] | [x] | [x] w | [x] w | [x] y | [ ] | [x] w | [x] w | several connections; experts chosen by groups (the first V2, 236B); guessing not run (w) |
 | DeepSeek V4 Flash (`deepseek4`) | [x] | [x] | [x] x | [x] x | [x] y | [ ] | [x] x | [x] x | several connections; guessing, its MTP block; its reader of whole prompts is off by default (`TIERLM_D4_PREFILL=1`) |
-| Nemotron 3.5 (`nemotron_h_moe`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
+| Nemotron 3.5 Bolt, Super (`nemotron_h_moe`) | [x] | [x] | [x] z | [x] z | [x] z | [ ] | [x] z | [x] z | several connections; Super's MTP block; pictures |
 | Inkling 2 (`inkling2`, `inkling2_loop`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
 | SenseNova-Loop (`sensenova_loop`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
 | Flint (`flint`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
@@ -104,6 +104,7 @@ aren't in the scope.
 - **x** `rebuild/results/5080-2026-12-26-deepseek4`: only made-up files in V4 Flash's shape, right against the exact answer from VRAM, RAM (experts following too), a RAM pool and the SSD. **The real V4 Flash UD-IQ3_XXS (103 GB)** on the 5090 PC, from VRAM, RAM and SSD: right against the exact answer, `5090-2026-12-26-deepseek4-real`. Its prompts up to 2,048 tokens at once, with 3 layers whole on the SSD: `5090-2026-12-26-deepseek4-prompts`.
 
 - **y** Compiled at `88749641` on Dec 26 (`scripts\check-cards.bat amd`, 5090 PC): the engine file these families run in for all 11 AMD targets, and the whole app for the RX 9070 family. Nothing run on an AMD card.
+- **z** `rebuild/results/5090-2026-12-26-nemotron`: Bolt 74B (22 GB) on the card and from RAM, Super 120B Q4_K_M (70 GB) from VRAM, RAM and SSD, right against the exact answer; both timed at 128K. Compiled for RTX 20 to 50, the engine for all 11 AMD targets and the app for the RX 9070 family. Bolt from the SSD: not run.
 
 RX 5000 cards: ROCm 10 as installed here has no library package for them (`scripts\install-rocm.bat` starts at the RX 6000).
 Our own code compiles for them; ggml's AMD part may not run there. It stops mattering when ggml is gone.

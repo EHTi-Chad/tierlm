@@ -146,3 +146,5 @@ was slower.
 - A prompt of random words from a short list uses few experts: V4 read such lists at 72 to 141 tok/s and real text at 14 to 18. Time prompts on real text.
 - A new path that is refused falls back quietly, and its times look like small gains: make the test look for the new path's own line in the log and stop without it. A made-up file that fits the card has no layers whole on the SSD: the real one had 3, and they alone kept the reader off.
 - `start /wait` on a .bat leaves its window open and never returns: call the .bat with `cmd /c`.
+- A small distance from the exact answer can hide a whole extra layer (Nemotron Super's draft block run as the 89th: 0.0053, and 0.0038 without). Check the log's layer count against the file and the reference.
+- "Same text" from a guess test counts only with guesses made and thrown away: read its `drafted` and `accepted`. `TIERLM_DRAFT_SCRIPT` takes the ids with commas, not a file.
