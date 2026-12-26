@@ -410,9 +410,11 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
                 !cuda_like(tmem::queue_name(M.gpus_[0]))) return mm;
             const int n = std::min(M.batch_, M.max_ctx_ / 2);
             if (n < 256) return mm;
-            std::vector<int32_t> ids((size_t)n);
+            // (a RAM pool whose prompts are read 16 at a time: three such steps use the same memory, and a whole batch from the drive took 220 s)
+            const int nw = M.pool_blocks_reader() ? 48 : n;
+            std::vector<int32_t> ids((size_t)nw);
             const int nv = std::max(2, std::min(M.hp_.n_vocab_real > 0 ? M.hp_.n_vocab_real : M.hp_.n_vocab, 30000));
-            for (int i = 0; i < n; ++i) ids[(size_t)i] = 1 + (int32_t)(((int64_t)i * 7919) % (nv - 1));
+            for (int i = 0; i < nw; ++i) ids[(size_t)i] = 1 + (int32_t)(((int64_t)i * 7919) % (nv - 1));
             const bool frozen = M.live_frozen_;
             M.live_frozen_ = true;
             M.room_warm_ = true;

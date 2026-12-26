@@ -1,7 +1,7 @@
 # DeepSeek V2 / V3 on our engine (Dec 26, 2026, morning, RTX 5080 PC)
 
 Claude's measurements, not confirmed by Chad. RTX 5080, Ryzen 7 9800X3D, 31 GB RAM. Greedy, no guessing, 16-bit context memory unless a row says otherwise.
-**No real DeepSeek file has been run: no speed is known.** The test files are random numbers (`rebuild/referee/make_deepseek.cpp`, 13 seconds to remake): 5 layers, 64 experts, with the sizes of
+**A real file since 9:02 AM: GLM-4.7-Flash Q4_K_M, at the end.** The other test files are random numbers (`rebuild/referee/make_deepseek.cpp`, 13 seconds to remake): 5 layers, 64 experts, with the sizes of
 
 - **Lite** (DeepSeek-V2-Lite): 16 heads, q in one product, experts chosen by a softmax, YaRN;
 - **V3**: 128 heads, a sigmoid and a bias, 3 dense first layers, YaRN, the heads' key and value matrices apart (`attn_k_b`, `attn_v_b`);
@@ -46,3 +46,28 @@ DeepSeek's is twice as wide; Qwen's never was. Fixed for every family (`Fs` in `
 ## What it refuses
 
 A card that can't hold everything but the experts and the context memory (attention, dense first layers, head); experts chosen by groups (the first DeepSeek-V2, 236B); packed rows of another size than 512 + 64; several connections.
+
+## The real GLM-4.7-Flash Q4_K_M (unsloth, 18.3 GB, checksum the same as Hugging Face's), 9:02 to 9:31 AM
+
+Against the exact answer: word by word / whole prompts (mean KL). "Same first word": the likeliest next word is the same.
+
+| | Tokens | KL | Same first word |
+|---|---|---|---|
+| Experts in VRAM and RAM | 300 / 15 lengths | 0.0036 / 0.0004 | 98% / 100% |
+| 6 GB of RAM free (made believe), a 3.1 GB RAM pool, the rest on the SSD, experts following, 128K | 80 / 3 lengths | 0.0022 / 0.0008 | 96% / 100% |
+| 11 GB of RAM free (made believe); no pool was made | 80 / 3 lengths | 0.0041 / 0.0013 | 96% / 100% |
+
+Speed through the server, 128K, f16, sampling on (temperature 1, top-k 20, top-p .95, min-p .05), no guessing, one start each, replies one after the other:
+
+| | Replies, tok/s | Prompts, tok/s (tokens) | Load |
+|---|---|---|---|
+| Automatic setting, VRAM and RAM | 48.0 48.1 (800 tokens each) | 2,983 (2,041), 2,231 (12,041) | 76 s, the first one |
+| "Keep the busiest experts in VRAM" and "Let the VRAM experts follow" on | **96.7 106.8** (800 each) | 2,740 (941), 2,098 (12,041), 1,575 (28,041) | 91 s, the first one |
+| The same, 6 GB of RAM free (made believe), 3.1 GB pool, the rest on the SSD | 18.2 70.3 (250 each, the same question) | 261 (941; 16 at a time) | 54 s |
+
+- The hidden number was found in every prompt with following on. On the automatic setting the 12,041-token answer was cut at 30 tokens, while still thinking.
+- The first SSD load took 254 s: the trial prompt after a first load was a whole batch, read from the drive 16 tokens at a time (220 s). It is 48 tokens now when a pool reads prompts that way (`warm` in `src/model/load.cpp`).
+- That first SSD run also lost its connection at the second reply. The test's own 280 s limit had run out by then, which is the likely reason (worked out from the times, not proven); the repeat was fine.
+- The SSD rows are kind: the file was probably still in Windows' memory.
+- Thinking: one answer's text held "</think>" with the words before it. How the chat page shows this model's thinking hasn't been looked at.
+- Qwen3.6-35B-A3B Q6_K checked again after the shared expert launch changed: 0.0047 word by word (150 tokens), 0.0035 over 5 prompts. Qwen4's recheck was stopped (Chad asked for the handoff).
