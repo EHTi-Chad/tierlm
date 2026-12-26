@@ -449,7 +449,19 @@ Plan plan_placement(const Input& in, const Io& io) {
         }
         const int forced = in.ssd_layers_forced;
         const int force_cold = in.cold_forced;   // tests
-        const bool want = in.ssd != 0 && !in.ssd_off && (forced > 0 || force_cold > 0 || (in.ssd == 1 && ram_budget && ram_need > ram_budget) ||
+        // A table looked up by row (the n-gram table) can fit the budget and still leave the PC too little RAM to work in: on
+        // a 31 GB PC with 28 GB free, Qwen4 UD-Q4_K_M's table left 0.04 GB at the worst moment of the load, and replies ran at
+        // 34 to 58 tok/s against about 90 with the table on the drive, where its few rows a step cost little. So it goes to
+        // the drive when that leaves the room the loader wants for pinning the experts (kPinRoom), and RAM doesn't otherwise.
+        // (TIERLM_TABLE_PIN=0: as before)
+        size_t table_budget = ram_budget;
+        if (in.table_pin && forced < 0 && free_ram && !p.hot.empty() && !in.gpus.empty() && !in.gpus[0].igpu) {
+            const size_t room = (size_t)kPinRoom + ((size_t)1 << 30);   // (1 GB: as p.ram_need below)
+            size_t table = 0;
+            for (int it : on_cpu) if (p.items[it].name == "per_layer_token_embd.weight" && in_file(it)) table += p.items[it].cpu_bytes;
+            if (table && ram_need + room > free_ram && ram_need - table + room <= free_ram) table_budget = std::min(ram_budget, free_ram - room);
+        }
+        const bool want = in.ssd != 0 && !in.ssd_off && (table_budget < ram_budget || forced > 0 || force_cold > 0 || (in.ssd == 1 && ram_budget && ram_need > ram_budget) ||
                                            (in.ssd < 0 && ram_budget && ram_need > ram_budget));
         if (want) {
             // Groups that can go: per layer, its expert tensors (MoE), else all of its weights; in the file's layout.
@@ -496,7 +508,7 @@ Plan plan_placement(const Input& in, const Io& io) {
                 const size_t keep = std::max((size_t)6 << 30, (size_t)(total_ram * 0.12));
                 size_t relaxed = total_ram >= ((size_t)48 << 30) && total_ram > keep ? total_ram - keep : 0;
                 if (in.commit_known && in.commit_avail > ((uint64_t)4 << 30)) relaxed = std::min(relaxed, (size_t)(in.commit_avail - ((uint64_t)4 << 30)));
-                if (forced >= 0 ? taken >= forced : ram_need <= (c.layer < 0 ? ram_budget : std::max(ram_budget, relaxed))) break;
+                if (forced >= 0 ? taken >= forced : ram_need <= (c.layer < 0 ? table_budget : std::max(ram_budget, relaxed))) break;
                 for (int it : c.t) { moved.insert(it); on_ssd.push_back(it); ram_need -= std::min(ram_need, (size_t)p.items[it].cpu_bytes); }
                 if (c.layer >= 0) ssd_layer_set.insert(c.layer); else p.ssd_ngram = true;
                 ++taken;
@@ -596,7 +608,7 @@ std::string write_input(const Input& in) {
     o << "vram " << in.vram_budget_mb << ' ' << in.vram_reserve_mb << '\n';
     put_u64s(o, "vram_forced", in.vram_forced);
     o << "split_mode " << in.split_mode << '\n';
-    o << "flags " << (int)in.live_wanted << ' ' << (int)in.embd_vram << ' ' << (int)in.mtp_vram_first << ' ' << (int)in.kv_ram_env << ' ' << (int)in.dense_ffn << '\n';
+    o << "flags " << (int)in.live_wanted << ' ' << (int)in.embd_vram << ' ' << (int)in.mtp_vram_first << ' ' << (int)in.kv_ram_env << ' ' << (int)in.dense_ffn << ' ' << (int)in.table_pin << '\n';
     o << "kv_split " << in.kv_split_env << ' ' << in.kv_split_opt << ' ' << (int)in.kv_split_card << ' ' << (int)in.link_set << ' ' << in.link_gbs << '\n';
     o << "ram_settings " << in.ram_budget_mb << ' ' << in.ram_keep_mb << ' ' << in.ssd << ' ' << in.ssd_layers_forced << ' '
       << (int)in.ssd_off << ' ' << in.cold_forced << ' ' << (int)in.test_ram_free_set << ' ' << in.test_ram_free_mb << '\n';
@@ -636,7 +648,7 @@ bool read_input(const std::string& text, Input& in, std::string& why) {
         else if (k == "vram") l >> in.vram_budget_mb >> in.vram_reserve_mb;
         else if (k == "vram_forced") u64s(l, in.vram_forced);
         else if (k == "split_mode") l >> in.split_mode;
-        else if (k == "flags") { l >> a >> b >> c >> d; in.live_wanted = a; in.embd_vram = b; in.mtp_vram_first = c; in.kv_ram_env = d; int e = 0; if (l >> e) in.dense_ffn = e != 0; else l.clear(); }
+        else if (k == "flags") { l >> a >> b >> c >> d; in.live_wanted = a; in.embd_vram = b; in.mtp_vram_first = c; in.kv_ram_env = d; int e = 0; if (l >> e) in.dense_ffn = e != 0; if (l >> e) in.table_pin = e != 0; l.clear(); }
         else if (k == "kv_split") { l >> in.kv_split_env >> in.kv_split_opt >> a >> b >> in.link_gbs; in.kv_split_card = a; in.link_set = b; }
         else if (k == "ram_settings") { l >> in.ram_budget_mb >> in.ram_keep_mb >> in.ssd >> in.ssd_layers_forced >> a >> in.cold_forced >> b >> in.test_ram_free_mb; in.ssd_off = a; in.test_ram_free_set = b; }
         else if (k == "model") { l >> in.n_layer >> in.n_expert >> in.n_expert_used >> in.nl_all >> in.d4_hash >> a >> b >> c >> d; in.moe = a; in.mamba = b; in.dsv4 = c; in.kv_plain = d; }

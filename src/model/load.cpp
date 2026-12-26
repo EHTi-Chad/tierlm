@@ -1879,6 +1879,7 @@ void Model::LoadState::sec_placement() {
     in.split_mode = opt.split_mode;
     in.live_wanted = opt.live_hot || std::getenv("TIERLM_LIVE_EXPERTS");
     in.embd_vram = std::getenv("TIERLM_EMBD_VRAM") != nullptr;
+    { const char* e = std::getenv("TIERLM_TABLE_PIN"); in.table_pin = !(e && !std::strcmp(e, "0")) && !std::getenv("TIERLM_PIN_WEIGHTS"); }
     in.mtp_vram_first = !(std::getenv("TIERLM_MTP_VRAM") && !std::strcmp(std::getenv("TIERLM_MTP_VRAM"), "0"));
     { const char* e = std::getenv("TIERLM_KV_RAM"); in.kv_ram_env = e && !std::strcmp(e, "1"); }
     in.kv_split_env = kv_split_env;
@@ -2089,7 +2090,7 @@ void Model::LoadState::sec_alloc() {
     {
         const char* e = std::getenv("TIERLM_PIN_WEIGHTS");
         Device* gd = tmem::queue_device(m->gpus_[0]);
-        const bool room = m->place_.ram_free >= m->place_.ram_need + ((uint64_t)8 << 30);
+        const bool room = m->place_.ram_free >= m->place_.ram_need + place::kPinRoom;
         if (e ? std::strcmp(e, "0") != 0 : room && !on_cpu.empty() && !m->integrated_gpu()) pin_buft = tmem::dev_host_kind(gd);
     }
     {

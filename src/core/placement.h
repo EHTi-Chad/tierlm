@@ -17,6 +17,10 @@
 
 namespace tierlm::place {
 
+// RAM that must stay free, beside what the plan needs, for the weights in RAM to be pinned (page-locked): pinned memory
+// can't be paged out, and Windows needs what's left. Unpinned, experts go to the card more slowly.
+constexpr uint64_t kPinRoom = (uint64_t)8 << 30;
+
 struct Gpu {
     uint64_t free = 0, total = 0;   // the card's memory as its engine reports it, before the load
     bool igpu = false;              // integrated graphics (memory borrowed from RAM)
@@ -49,6 +53,7 @@ struct Input {
     std::string split_mode = "auto";
     bool live_wanted = false;       // live_hot or TIERLM_LIVE_EXPERTS
     bool embd_vram = false;         // TIERLM_EMBD_VRAM
+    bool table_pin = true;          // a table looked up by row goes to the drive when the experts in RAM can only then be pinned (TIERLM_TABLE_PIN=0: not)
     bool mtp_vram_first = true;     // not TIERLM_MTP_VRAM=0
     bool kv_ram_env = false;        // TIERLM_KV_RAM=1
     bool dense_ffn = false;         // a dense model on the new engine (split "auto"): when it doesn't fit, only feed-forward parts leave the card
