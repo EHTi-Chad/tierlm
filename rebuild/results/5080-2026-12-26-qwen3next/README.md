@@ -1,7 +1,7 @@
 # Qwen3-Next on our engine (Dec 26, 2026, night, RTX 5080 PC)
 
 Claude's measurements, not confirmed by Chad. RTX 5080, Ryzen 7 9800X3D, 31 GB RAM. 16-bit context memory, greedy, no guessing. **No real Qwen3-Next file has been
-run: none is on this PC.** The test files were made here by `rebuild/referee/to_qwen3next.cpp`, from Qwen3.6-35B-A3B Q6_K, which has the same maths and sizes:
+run in this first part; the real one is below.** The test files (deleted since, remade in minutes) were made here by `rebuild/referee/to_qwen3next.cpp`, from Qwen3.6-35B-A3B Q6_K, which has the same maths and sizes:
 
 - **Full:** all 40 layers, 28.6 GB, DeltaNet stored as Qwen3-Next stores it. It must answer as Qwen3.6 does, and does: exact perplexity 26.576 against 26.735
   over 300 tokens (`ssm_out` had to become Q8_0, so not to the last digit).
@@ -41,6 +41,28 @@ Four conversations at once (512 experts), each against itself alone: 0.015, 0.01
 
 This is Qwen3.6's size (35B). The real 80B is bigger, so slower here: its speed isn't known.
 
+## The real file: Qwen3-Coder-Next Q4_K_M (Unsloth, 48.5 GB, checksum as on Hugging Face), 1:20 to 2:05 AM
+
+Bigger than this PC's VRAM and RAM together (16 + 31 GB), so it runs from VRAM, RAM and SSD. The newer layout; Q4_K, Q5_K, Q6_K and MXFP4 weights. The full build
+(`build-release`, every weight type), since the quick one leaves out Q5_K. Exact perplexity 38.819 over 300 tokens.
+
+| Against the exact answer | Word by word, 300 tokens | Prompts, 15 lengths |
+|---|---|---|
+| RAM pool (11,993 to 12,437 of 18,014 experts outside VRAM, about 25 GB), the rest on the SSD | 0.0036, 95.7% | 0.0030, 100% |
+| No pool, 11 layers on the SSD | 0.0040, 97.0% | not run |
+
+Speed at 128K, 16-bit context memory, no guessing. The 800-token replies with sampling on (temperature 1, top-k 20, top-p .95, min-p .05), one after the other in one start:
+
+| | First 800-token reply | Second | Prompts, tok/s (tokens) | Load |
+|---|---|---|---|---|
+| "Keep the busiest experts in VRAM" and "Let the VRAM experts follow" on | 32.8 | 49.4 | 291 (912), 141 (2,046), 491 (12,046) | 337 s the first time (two loads), then 153 s |
+| Automatic setting | 12.4 | 23.2 | 61 (2,046), 130 (12,046) | 180 s |
+
+The first two replies of all with following on, 200 tokens, greedy, nothing learned yet: 15.6 and 23.0. The hidden code was found in all four long prompts. One C++ reply
+was looked at (start and end): sensible. Prompts are read 16 tokens at a time here, because many experts are on the drive.
+
+One word-by-word run first hit the test's own limit of 270 s, still loading; repeated with more time, it is the row above.
+
 ## Compiled
 `check-cards.bat nvidia`: RTX 20 to 50. AMD: not compiled (no ROCm on this PC).
 
@@ -48,5 +70,5 @@ This is Qwen3.6's size (35B). The real 80B is bigger, so slower here: its speed 
 Two "SSD" runs used none: `TIERLM_TEST_PC_RAM_MB` alone doesn't limit the RAM pool (it held every expert), and `TIERLM_RAM_POOL_MB` alone made no pool. Both together do.
 
 ## Not tested
-A real file of any kind (its names, settings and chat format included); its weight types but Q6_K and Q8_0; guessing and MTP; sampling; the chat page in a browser; a KV type
-but f16; a cold SSD (Windows may have held parts of the file); a second start for any speed; long prompts past 38,054 tokens; the build with all weight types; AMD.
+The real file with `TIERLM_POOL_PREFILL=1`, or with several connections; Qwen3-Next-80B-A3B-Instruct and Thinking; a real file in the older layout; other weight types; guessing and MTP; tool calls; the chat page in a browser; a KV type
+but f16; a cold SSD (Windows may have held parts of the file); a second start for any speed; long prompts past 38,054 tokens; AMD.

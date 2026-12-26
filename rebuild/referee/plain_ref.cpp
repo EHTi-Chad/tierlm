@@ -1,6 +1,6 @@
 // Llama / Mistral, Qwen2, Qwen3 (dense), Gemma 3, Qwen3 MoE, OLMoE, Mixtral, and Qwen3-Next and Qwen3.5 to 3.8 with experts worked out in plain full-precision maths on the processor, no graphics card and none of the engine's code:
 // is the engine right?   plain_ref MODEL.gguf ids.txt engine.txt [engine2.txt ...]
-// engine.txt: `tierlm-logits MODEL --step IDS` or TIERLM_PROMPT_LENS, with TIERLM_STEP_TOP=100. Weights: F32, F16, BF16, Q8_0, Q4_K, Q6_K, NVFP4.
+// engine.txt: `tierlm-logits MODEL --step IDS` or TIERLM_PROMPT_LENS, with TIERLM_STEP_TOP=100. Weights: F32, F16, BF16, Q8_0, Q4_K, Q5_K, Q6_K, MXFP4, NVFP4.
 // EXACT=file: the exact answer is saved there, or read from it if it is there (one file per model and ids), so more engine runs cost seconds.
 // Q8IN=1: every product's input rounded to 8 bits a block of 32, as the engine does. Build: plain_ref.bat
 #include <windows.h>
@@ -45,6 +45,13 @@ static void row(const T & t, uint64_t r, float * out) {
         const uint8_t * q = p + (r * (k / 256) + b) * 144, * s = q + 4, * w = q + 16; uint16_t a, c; std::memcpy(&a, q, 2); std::memcpy(&c, q + 2, 2); const float d = half(a), dm = half(c);
         for (int j = 0; j < 8; ++j) { const int ls = j < 4 ? s[j] & 63 : (s[j + 4] & 15) | (s[j - 4] >> 6 << 4), lm = j < 4 ? s[j + 4] & 63 : (s[j + 4] >> 4) | (s[j] >> 6 << 4);
             for (int i = 0; i < 32; ++i) { const uint8_t v = w[j / 2 * 32 + i]; out[256 * b + 32 * j + i] = d * ls * (j & 1 ? v >> 4 : v & 15) - dm * lm; } } }
+    else if (t.t == 13) for (uint64_t b = 0; b < k / 256; ++b) {                  // Q5_K: Q4_K's scales, the fifth bits apart
+        const uint8_t * q = p + (r * (k / 256) + b) * 176, * s = q + 4, * h = q + 16, * w = q + 48; uint16_t a, c; std::memcpy(&a, q, 2); std::memcpy(&c, q + 2, 2); const float d = half(a), dm = half(c);
+        for (int j = 0; j < 8; ++j) { const int ls = j < 4 ? s[j] & 63 : (s[j + 4] & 15) | (s[j - 4] >> 6 << 4), lm = j < 4 ? s[j + 4] & 63 : (s[j + 4] >> 4) | (s[j] >> 6 << 4);
+            for (int i = 0; i < 32; ++i) { const uint8_t v = w[j / 2 * 32 + i]; out[256 * b + 32 * j + i] = d * ls * ((j & 1 ? v >> 4 : v & 15) + (h[i] >> j & 1) * 16) - dm * lm; } } }
+    else if (t.t == 39) for (uint64_t b = 0; b < k / 32; ++b) {                   // MXFP4: a power of 2 for 32 numbers of 0, 1, 2, 3, 4, 6, 8, 12 (halves) and a sign
+        static const float kv[8] = {0, 1, 2, 3, 4, 6, 8, 12}; const uint8_t * q = p + (r * (k / 32) + b) * 17; const float d = std::ldexp(1.f, (int) q[0] - 128);
+        for (int i = 0; i < 32; ++i) { const uint8_t v = q[1 + i % 16] >> (i / 16 * 4) & 15; out[32 * b + i] = (v & 8 ? -d : d) * kv[v & 7]; } }
     else if (t.t == 14) for (uint64_t b = 0; b < k / 256; ++b) {                  // Q6_K: low 4 bits, high 2 bits, 16 scales, one scale of those
         const uint8_t * q = p + (r * (k / 256) + b) * 210; uint16_t a; std::memcpy(&a, q + 208, 2); const float d = half(a);
         for (int i = 0; i < 256; ++i) { const int g = i / 128, o = i % 128, l = o % 32, z = o / 32; const int lo = q[g * 64 + (z % 2) * 32 + l] >> (z / 2 * 4) & 15, hi = q[128 + g * 32 + l] >> (2 * z) & 3; out[256 * b + i] = d * (int8_t) q[192 + i / 16] * ((lo | hi << 4) - 32); } }
