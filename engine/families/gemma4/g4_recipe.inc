@@ -248,6 +248,48 @@
         g4_normed = more;
         return err.empty();
     }
+    // ---- a prompt read at once (q4x_engine.cu's record_prefill), Gemma 3 only so far (TIERLM_G3_PREFILL=0: 16 tokens at a time) ----
+    // A sliding layer's memory is a ring with little more room than its window. So a piece of a prompt works on a straight copy: the window before
+    // it, then its own cells; attention starts at the window's first cell; the last cells go back to the ring. One such buffer for all the layers.
+    uint8_t * g4_wk = nullptr, * g4_wv = nullptr;
+    bool g4_ringed(const Layer & L) const { return L.g4.swa && L.g4.ring < m.ctx; }
+    size_t g4_wbytes(bool k) const {                // a cell of the widest sliding layer that has a ring (0: none has)
+        size_t b = 0;
+        for (const Layer & L : m.layers) if (g4_ringed(L)) b = std::max(b, (size_t) (k ? L.k_row : L.v_row));
+        return b;
+    }
+    std::string g4_pf_refuse() const {
+        static const bool on = !(std::getenv("TIERLM_G3_PREFILL") && std::getenv("TIERLM_G3_PREFILL")[0] == '0');
+        if (!m.g4_v_raw || m.n_expert > 0 || m.g4_ple || m.g4_rope_freqs || m.final_softcap > 0.0f) return "Gemma 4's prompts are read 16 tokens at a time";
+        if (!on) return "TIERLM_G3_PREFILL=0";
+        if (m.n_seq > 1) return "several conversations";
+        for (const Layer & L : m.layers) {
+            const G4Layer & G = L.g4;
+            if (G.hd != hd || G.n_kv != nkv || G.kv_src >= 0 || G.out_scale || !L.wv.data || (G.swa && G.ring < m.ctx && G.ring < m.n_swa)) return "layers of different shapes";
+        }
+        return "";
+    }
+    // [a, a + n) positions between the ring and the straight copy (whose cell 0 is position `base`)
+    void g4_ring_copy(const Layer & L, int a, int n, int base, bool back) {
+        const int R = L.g4.ring;
+        for (int q = a; q < a + n;) {
+            const int r = q % R, k = std::min(a + n - q, R - r);
+            for (int v = 0; v < 2; ++v) {
+                const size_t b = (size_t) (v ? L.v_row : L.k_row);
+                uint8_t * const ring = (uint8_t *) (v ? L.v_cache : L.k_cache) + (size_t) r * b, * const flat = (v ? g4_wv : g4_wk) + (size_t) (q - base) * b;
+                copy(back ? ring : flat, back ? flat : ring, (size_t) k * b, D2D);
+            }
+            q += k;
+        }
+    }
+    // a block's output normed and added to the stream, and the next part's norm of the sum, in one launch
+    void g4_pf_post(const float * y, const float * w, const float * next, int n) {
+        g4::PostArgs pa;
+        std::memset(&pa, 0, sizeof pa);
+        pa.a = y; pa.wa = w; pa.a_stride = E; pa.X = Xp; pa.X_stride = E; pa.E = E; pa.eps = m.rms_eps; pa.n = n;
+        if (next) { pa.nn = 1; pa.nw[0] = next; pa.ns[0] = 1.0f; pa.nxn[0] = hp; pa.nxq[0] = hqp; }
+        go("k_g4_post", g4::k_g4_post, dim3((unsigned) n), dim3(1024), 0, pa);
+    }
     bool g4_softcap(float * lg, int stride, int W) {
         if (m.final_softcap > 0.0f)
             go("k_g4_softcap", g4::k_g4_softcap, dim3(m.n_vocab / 256 + 1, W), dim3(256), 0, lg, stride, m.n_vocab, m.final_softcap, (const g4::Step *) g4_st);

@@ -88,6 +88,7 @@ struct Layer {
     const float * bq = nullptr, * bk = nullptr, * bv = nullptr;   // biases on q, k and v (Qwen2)
     void * k_cache = nullptr, * v_cache = nullptr;   // rows of Model::kv_type, one a position
     size_t k_row = 0, v_row = 0;                     // bytes a position
+    bool kv_host = false;                            // (set by the engine) they lie in page-locked RAM
     Mat idx_q, idx_k;
     const float * idx_q_norm = nullptr, * idx_k_norm = nullptr;
     void * kc = nullptr;            // indexer keys, f16 [ctx][qsa_dim]

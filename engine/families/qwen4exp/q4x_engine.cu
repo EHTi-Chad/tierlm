@@ -2290,6 +2290,8 @@ public:
     // DeltaNet and attention run over all n columns at once (engine/kernels gemm.cuh, prefill_moe/gdn/attn.cuh); the
     // per-column pieces the decode kernels already do (mixers, router, n-gram embedding) run 16 columns at a time on the
     // same buffers rebased to the chunk. Not captured (one prompt, one shape); the state advances by all n columns. ----
+    const int kKvSlice = std::getenv("TIERLM_KV_SLICE") ? std::max(64, std::atoi(std::getenv("TIERLM_KV_SLICE")) / 64 * 64) : 4096;   // cells
+    uint8_t * kvx_k = nullptr, * kvx_v = nullptr; float * kvx_carry = nullptr;
     int pf_max = 0;
     void * pf_mem = nullptr;
     float * Xp = nullptr, * hp = nullptr, * injfp = nullptr, * embp = nullptr, * plep = nullptr, * yp = nullptr, * projp = nullptr, * bap = nullptr,
@@ -2345,6 +2347,10 @@ public:
         PT(yshp, float, (size_t) N * E); PT(tapsp, float, (size_t) N * (ntap > 0 ? ntap : 1) * E); PT(pfst, Step, N / 16 + 1);
         PT(xnp, float, (size_t) N * HC * E); PT(xqp, A8g, (size_t) N * HC * E / 32); PT(dnp, float, (size_t) std::max(N * 4, 8192) * (m.hc_rank + HC)); PT(zqp, A8g, (size_t) N * std::max(32, m.hc_rank) / 32);
         PT(gp, float, (size_t) N * HC * E); PT(ptok, int32_t, N); PT(pleqp, A8g, (size_t) N * std::max(32, K_ple) / 32); PT(h16p, uint16_t, (size_t) N * E); PT(act16p, uint16_t, (size_t) pf_pairs * F); PT(rlogp, float, (size_t) N * (m.n_expert + 1));
+        size_t hk = 0, hv = 0;                          // (keys and values in RAM: a slice of them, and the rows' running sums)
+        for (const Layer & L : m.layers) if (L.kv_host) { hk = std::max(hk, L.k_row); hv = std::max(hv, L.v_row); }
+        if (hk) { take((void **) &kvx_k, kKvSlice * hk); take((void **) &kvx_v, kKvSlice * hv); PT(kvx_carry, float, (size_t) N * nh * (hd + 2)); }
+        if (m.g4 && g4_wbytes(true)) { take((void **) &g4_wk, (size_t) (m.n_swa + N) * g4_wbytes(true)); take((void **) &g4_wv, (size_t) (m.n_swa + N) * g4_wbytes(false)); }
         if (dense_ram) take((void **) &dn_ring, (size_t) dn_n * dn_bytes);
         if (in_ram) { PT(xscp, float, (size_t) 4 * m.n_expert); take((void **) &ncp_ring, (size_t) kNcPfRing * ncp_room * ncp_xb); }
 #undef PT
@@ -2612,7 +2618,8 @@ public:
     std::string pf_refuse(int n, int pos0, int n_logits) const {
         if (family) return "family mode";
         if (m.nc) return nc_pf_refuse(n, pos0, n_logits);
-        if (m.gpo || m.g4) return "a family whose prompts are read 16 tokens at a time";
+        if (m.gpo) return "a family whose prompts are read 16 tokens at a time";
+        if (m.g4) { const std::string why = g4_pf_refuse(); if (!why.empty()) return why; if (!pf_wide(m.out, false)) return "a wider stream than the reader takes"; }
         if (dn_model() && !pf_ram_on()) return "feed-forward parts in RAM (TIERLM_Q4X_PREFILL_RAM=0)";
         if (pf_none) return "no room on the card for the prompt reader's memory";
         if (!ramx.empty() && !dn_model() && (!pf_ram_on() || (!o.ram_expert && !o.ram_fetch))) return !pf_ram_on() ? "experts in RAM (TIERLM_Q4X_PREFILL_RAM=0)" : "experts in RAM the engine can't copy itself";
@@ -2778,7 +2785,7 @@ public:
             }
             pf_base();
             if (L.ple_key.data) pf_mark("n-gram");
-            if (pf_wide(L.mix_attn, true) && !pf_mixer(L.mix_attn, true, n)) return false;
+            if (pf_wide(L.mix_attn, true) && !(m.g4 && li > 0) && !pf_mixer(L.mix_attn, true, n)) return false;   // (Gemma: with the launch before it)
             pf_mark("mixers");
             for (int j = 0; j < ntap; ++j)
                 if (o.tap_layers[(size_t) j] == li)
@@ -2847,6 +2854,14 @@ public:
                 ap.k_cell = (int64_t) L.k_row; ap.v_cell = (int64_t) L.v_row; ap.kv_type = m.kv_type; ap.qbuf = qbufp + c0 * nh * hd; ap.qbuf_stride = nh * hd;
                 ap.n_head = nh; ap.n_kv = nkv; ap.hd = hd; ap.n_rot = m.n_rot;
                 ap.base = m.rope_base; ap.fscale = m.rope_scale; ap.mscale = m.rope_attn_factor; ap.eps = m.rms_eps; ap.pos = posp + c0;
+                const bool slide = m.g4 && L.g4.swa, flat = slide && g4_ringed(L);
+                const int g4_b = flat ? std::max(0, pos0 - m.n_swa + 1) : 0;        // (the straight copy's first position)
+                if (slide) { ap.base = m.rope_base_swa; ap.fscale = 1.0f; }
+                if (m.g4) ap.n_rot = L.g4.n_rot;
+                if (flat) {
+                    g4_ring_copy(L, g4_b, pos0 - g4_b, g4_b, false);
+                    ap.k_cache = g4_wk - (int64_t) g4_b * ap.k_cell; ap.v_cache = g4_wv - (int64_t) g4_b * ap.v_cell;
+                }
                 if (L.qsa_ratio) {
                     ap.iq = iqp + c0 * QH * D; ap.iq_stride = QH * D; ap.ik = ikp + c0 * D; ap.ik_stride = D; ap.iq_norm = L.idx_q_norm; ap.ik_norm = L.idx_k_norm;
                     ap.kc = (uint16_t *) L.kc; ap.iqbuf = iqbufp + c0 * QH * D; ap.iqbuf_stride = QH * D;
@@ -2862,11 +2877,22 @@ public:
                 pa.q = qbufp + c0 * nh * hd; pa.q_stride = nh * hd; pa.k_cache = ap.k_cache; pa.v_cache = ap.v_cache; pa.k_cell = ap.k_cell; pa.v_cell = ap.v_cell;
                 pa.qg = gated ? qgp + c0 * qs : nullptr; pa.qg_stride = qs; pa.oq = oqp + c0 * (nh * hd / 32); pa.oq_stride = nh * hd / 32; pa.n_head = nh; pa.n_kv = nkv; pa.N = n;
                 pa.scale = m.kq_scale > 0 ? m.kq_scale : 1.0f / std::sqrt((float) hd); pa.pos = posp + c0;
+                pa.win = slide ? m.n_swa : 0;
                 const int QT = kPfAttRows / (nh / nkv);
                 const dim3 ag((unsigned) ((n + QT - 1) / QT), (unsigned) nkv);
+                // keys and values in RAM: a slice of cells at a time on the card, each copied once (read from there, every block would fetch them again)
+                const int cells = pos0 + n, cut = L.kv_host && kvx_k && kvx_carry ? kKvSlice : cells;
+                for (int lo = 0; lo < cells; lo += cut) {
+                if (cut < cells || (L.kv_host && kvx_k)) {
+                    const int hi = std::min(cells, lo + cut);
+                    copy(kvx_k, (const uint8_t *) L.k_cache + (size_t) lo * L.k_row, (size_t) (hi - lo) * L.k_row, H2D);
+                    copy(kvx_v, (const uint8_t *) L.v_cache + (size_t) lo * L.v_row, (size_t) (hi - lo) * L.v_row, H2D);
+                    pa.k_cache = kvx_k - (int64_t) lo * pa.k_cell; pa.v_cache = kvx_v - (int64_t) lo * pa.v_cell;
+                    pa.lo = lo; pa.hi = hi; pa.more = hi < cells ? 1 : 0; pa.carry = kvx_carry;
+                }
                 // TIERLM_Q4X_PREFILL_ATT=1: attention on the f16 tensor cores (attn_t.cuh; 52 ms of 2,000 tokens against 20 on the 5090, Dec 23)
                 static const bool att_t = std::getenv("TIERLM_Q4X_PREFILL_ATT") && std::getenv("TIERLM_Q4X_PREFILL_ATT")[0] == '1';
-                if (att_t && pf_tc() && nh / nkv <= 16 && (m.kv_type == KV_F16 || m.kv_type == KV_Q8_0) && (hd == 128 || hd == 256)) {
+                if (att_t && !pa.win && !L.kv_host && pf_tc() && nh / nkv <= 16 && (m.kv_type == KV_F16 || m.kv_type == KV_Q8_0) && (hd == 128 || hd == 256)) {
                     const int rows = hd == 256 ? AttT<256>::ROWS : AttT<128>::ROWS;
                     const dim3 tg((unsigned) ((n * (nh / nkv) + rows - 1) / rows), (unsigned) nkv);
                     if (hd == 256 && m.kv_type == KV_F16) go("k_attn_t<256,f16>", k_attn_t<256, KV_F16>, tg, dim3(32 * AttT<256>::NW), 0, pa);
@@ -2893,10 +2919,21 @@ public:
                 }
                 }
                 }
+                if (flat) { const int back = std::min(n, L.g4.ring); g4_ring_copy(L, pos0 + n - back, back, g4_b, true); }
+                }
                 pf_mark("attention");
                 if (!gemm_cut(L.wo, oqp, nh * hd / 32, nh * hd, yp, E, n, "attention out")) return false;
             }
             pf_mark("products out");
+            if (m.g4) {                                 // Gemma: a norm after each part too
+                g4_pf_post(yp, L.g4.attn_post, L.mix_ffn.norm, n);
+                pf_mark("norms");
+                if (dense_ram && dn_k < (int) dn.size() && dn[(size_t) dn_k].li == li ? !dn_run(li, n) : !pf_shared(L, n)) return false;
+                pf_mark("feed-forward");
+                g4_pf_post(yshp, L.g4.ffn_post, li + 1 < m.n_layer ? m.layers[(size_t) li + 1].mix_attn.norm : nullptr, n);
+                pf_mark("norms");
+                continue;
+            }
             pf_owed = yp;                               // (added to the streams by the next mixer's norm, or by pf_settle)
             if (!pf_wide(L.mix_ffn, true)) pf_settle(n);
             if (m.plain && !L.router.data) {            // a dense model: gate and up, SwiGLU, down
@@ -3185,6 +3222,9 @@ public:
     bool build(const Model & mm, const Options & oo) {
         m = mm; o = oo;
         family = o.scratch != nullptr;            // (family mode: the core's scratch; its stream may be a null handle)
+#if !defined(TLM_HOST_EMU)
+        for (Layer & L : m.layers) L.kv_host = L.k_cache && card_reads(L.k_cache) != nullptr;
+#endif
         E = m.n_embd; HC = m.hc; S = m.ssm_state; Hk = m.ssm_k_heads; Hv = m.ssm_v_heads; CD = m.nc ? S * Hv * (1 + m.gdp_updates) + m.gdp_vdim * Hv * m.gdp_updates : 2 * S * Hk + S * Hv;
         nh = m.n_head; nkv = m.n_head_kv; hd = m.head_dim; K_ple = m.ple_heads * m.ple_dim;
         if (m.nc) { xp_on = hc_read = false; m.dfl.on = false; m.mtp.draft_vocab = 0; }   // (qwen4exp's own kernels and drafter)
@@ -3345,7 +3385,7 @@ public:
             if (!r_sync(stream, e3)) return fail(e3);
             gdn_tab = (GdnCommitLayer *) t;
         }
-        if (!m.nc && !m.gpo && !m.g4 && o.prompts && (ramx.empty() || (pf_ram_on() && (o.ram_expert || o.ram_fetch) && m.n_expert > 0) || (pf_ram_on() && dn_model())) && !pf_alloc()) {   // (no room: prompts are read 16 tokens at a time)
+        if (!m.nc && !m.gpo && (!m.g4 || g4_pf_refuse().empty()) && o.prompts && (ramx.empty() || (pf_ram_on() && (o.ram_expert || o.ram_fetch) && m.n_expert > 0) || (pf_ram_on() && dn_model())) && !pf_alloc()) {   // (no room: prompts are read 16 tokens at a time)
             std::fprintf(stderr, "engine: long prompts are read 16 tokens at a time (%s)\n", err.c_str());
             err.clear();
             pf_none = true;

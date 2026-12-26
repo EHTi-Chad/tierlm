@@ -198,14 +198,27 @@ struct PostArgs {
     int nn;
     const float * nw[3]; float ns[3];
     float * nxn[3]; A8g * nxq[3];
+    int n;                      // tokens, for a prompt read at once (0: the step's)
 };
+// A prompt's feed-forward parts: gelu(gate) * up as 8-bit blocks (k_moe_swiglu's layout: [n][gate F, up F]). Grid (ceil(F / 256), n), 256 threads
+__global__ void __launch_bounds__(256) k_pf_geglu(const float * gu, int64_t gu_stride, int F, A8g * act, int64_t act_stride) {
+    tlm_pdl_wait();
+    const int j = (int) blockIdx.y, b = (int) blockIdx.x * 8 + (int) threadIdx.x / TLM_WS;
+    if (b < F / 32) {
+        const float * r = gu + (size_t) j * gu_stride;
+        const int f = 32 * b + tlm_lane();
+        a8_put(act + (size_t) j * act_stride + b, k_gelu(r[f]) * r[F + f]);
+    }
+    tlm_pdl_trigger();
+}
+
 // (a token's numbers held in registers, each read once: one block of 1024 threads a token; E at most kPostMax * 1024)
 constexpr int kPostMax = 6;
 __global__ void __launch_bounds__(1024) k_g4_post(const PostArgs p) {
     TLM_SHARED float scratch[32];
     tlm_pdl_wait();
     const int c = (int) blockIdx.x, tid = (int) threadIdx.x, T = (int) blockDim.x;
-    if (c >= step_n(p.st)) return;
+    if (c >= (p.n > 0 ? p.n : step_n(p.st))) return;
     float y[kPostMax], b[kPostMax], x[kPostMax];
 #pragma unroll
     for (int k = 0; k < kPostMax; ++k) {

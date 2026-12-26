@@ -56,6 +56,7 @@ struct Input {
     bool table_pin = true;          // a table looked up by row goes to the drive when the experts in RAM can only then be pinned (TIERLM_TABLE_PIN=0: not)
     bool mtp_vram_first = true;     // not TIERLM_MTP_VRAM=0
     bool kv_ram_env = false;        // TIERLM_KV_RAM=1
+    int kv_layers_ram = 0;          // -1: as many as let more feed-forward parts into VRAM, n: that many at least, 0: none; with dense_ffn: whole layers' keys and values may go to RAM when the card can't hold them all (TIERLM_KV_LAYERS_RAM=0: not)
     bool dense_ffn = false;         // a dense model on the new engine (split "auto"): when it doesn't fit, only feed-forward parts leave the card
     int kv_split_env = -1;          // TIERLM_KV_SPLIT: -1 unset, 0, 1
     int kv_split_opt = -1;          // LoadOptions::kv_split

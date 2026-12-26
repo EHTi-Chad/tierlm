@@ -19,7 +19,7 @@
     int prompt_room_mb_ = 0;
     int prompt_room_want() const;
     // a dense model with feed-forward parts in RAM or on the drive: its prompts stream them over the bus (q4x_prefill_dense.inc), so many tokens at once
-    bool dense_in_ram() const { return hp_.one_stream() && !hp_.is_moe() && place_.cpu_weights + place_.ssd_weights > ram_table_bytes() && place_.ffn_gpu < hp_.n_layer; }
+    bool dense_in_ram() const { return hp_.dense_reader() && place_.cpu_weights + place_.ssd_weights > ram_table_bytes() && place_.ffn_gpu < hp_.n_layer; }
     int dense_piece() const;
     bool prompt_whole_ = false;                  // the last step was a prompt the engine read at once (its picks: prompt_picks_)
     // A model with a RAM pool: its prompts read at once too, the experts copied from the pool or the drive (RamPool::fetch), when the pool

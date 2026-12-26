@@ -95,7 +95,17 @@ struct PfAttArgs {
     int n_head, n_kv, N;
     float scale;
     const int * pos;                                // [N], ascending
+    int win;                                        // a token sees its last `win` cells only (0: all; Gemma's sliding layers)
+    // keys and values that come a slice of cells at a time (they lie in RAM): this launch sees cells [lo, hi) only (hi 0: all) and takes the rows'
+    // running sums from the slice before it, or hands them on: [N][n_head][hd + 2], the output's numbers, then the largest score and the sum
+    int lo, hi, more;                               // more: not the last slice, nothing is written but carry
+    float * carry;
 };
+// the first cell a block reads (its first token's), and how far back a token sees
+static __device__ __forceinline__ int pf_att_first(const PfAttArgs & p, int c0) { const int f = p.win > 0 ? p.pos[c0] - p.win + 1 : 0; return f > p.lo ? f : p.lo; }
+static __device__ __forceinline__ int pf_att_end(const PfAttArgs & p, int clast) { const int e = p.pos[clast] + 1; return p.hi > 0 && p.hi < e ? p.hi : e; }
+static __device__ __forceinline__ float * pf_att_carry(const PfAttArgs & p, int c, int h, int hd) { return p.carry + ((size_t) c * p.n_head + h) * (hd + 2); }
+static __device__ __forceinline__ unsigned pf_att_span(const PfAttArgs & p) { return p.win > 0 ? (unsigned) p.win : 0x7fffffffu; }
 
 constexpr int kPfAttRows = 64, kPfAttKT = 32;
 
@@ -116,13 +126,20 @@ __global__ void __launch_bounds__(256) k_pf_attn(const PfAttArgs p) {
     const int tc = c0 + row / G, h = g * G + row % G;
     const bool valid = tc < p.N && row < QT * G;
     const int pos = p.pos[valid ? tc : clast];
-    const int nkeys = p.pos[clast] + 1;
+    const int nkeys = pf_att_end(p, clast), first = pf_att_first(p, c0);
+    const unsigned span = pf_att_span(p);
     const int64_t hb = kv_row_bytes(KV, HD);
     float q[Q4], o[Q4];
 #pragma unroll
     for (int i = 0; i < Q4; ++i) { q[i] = valid ? p.q[(size_t) tc * p.q_stride + (size_t) h * HD + qd * Q4 + i] : 0.0f; o[i] = 0.0f; }
-    float m = -INFINITY, l = 0.0f;
-    for (int t0 = 0; t0 < nkeys; t0 += KT) {
+    float m = -1e30f, l = 0.0f;                     // (finite: a window may begin after a row's first tile)
+    if (p.carry && p.lo > 0 && valid) {
+        const float * r = pf_att_carry(p, tc, h, HD);
+#pragma unroll
+        for (int i = 0; i < Q4; ++i) o[i] = r[qd * Q4 + i];
+        m = r[HD]; l = r[HD + 1];
+    }
+    for (int t0 = first; t0 < nkeys; t0 += KT) {
         const int nt = KT < nkeys - t0 ? KT : nkeys - t0;
         __syncthreads();
         for (int i = tid; i < nt * HD; i += 256) {
@@ -140,10 +157,10 @@ __global__ void __launch_bounds__(256) k_pf_attn(const PfAttArgs p) {
             for (int i = 0; i < Q4; ++i) d = tlm_fma(q[i], kr[i], d);
             d += tlm_shfl_xor(d, 1, 4);
             d += tlm_shfl_xor(d, 2, 4);
-            s[k] = (k < nt && t0 + k <= pos) ? d * p.scale : -INFINITY;
+            s[k] = (k < nt && (unsigned) (pos - t0 - k) < span) ? d * p.scale : -INFINITY;
             mx = k_fmax(mx, s[k]);
         }
-        const float a = k_exp(m - mx);              // (mx is finite: cell 0 is in every row's span)
+        const float a = k_exp(m - mx);              // (mx is finite: m is)
         l *= a;
 #pragma unroll
         for (int k = 0; k < KT; ++k) { s[k] = k_exp(s[k] - mx); l += s[k]; }
@@ -165,7 +182,14 @@ __global__ void __launch_bounds__(256) k_pf_attn(const PfAttArgs p) {
             }
         }
     }
-    if (valid) {
+    if (p.more) {
+        if (valid) {
+            float * r = pf_att_carry(p, tc, h, HD);
+#pragma unroll
+            for (int i = 0; i < Q4; ++i) r[qd * Q4 + i] = o[i];
+            if (qd == 0) { r[HD] = m; r[HD + 1] = l; }
+        }
+    } else if (valid) {
         const float inv = l > 0.0f ? 1.0f / l : 0.0f;
         const size_t d0 = (size_t) h * HD + (size_t) qd * Q4;
 #pragma unroll

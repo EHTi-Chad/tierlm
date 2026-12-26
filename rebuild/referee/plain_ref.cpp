@@ -1,6 +1,7 @@
 // Llama / Mistral, Qwen2, Qwen3 (dense), Gemma 3, Qwen3 MoE, OLMoE and Mixtral worked out in plain full-precision maths on the processor, no graphics card and none of the engine's code:
 // is the engine right?   plain_ref MODEL.gguf ids.txt engine.txt [engine2.txt ...]
 // engine.txt: `tierlm-logits MODEL --step IDS` or TIERLM_PROMPT_LENS, with TIERLM_STEP_TOP=100. Weights: F32, F16, BF16, Q8_0, Q4_K, Q6_K, NVFP4.
+// EXACT=file: the exact answer is saved there, or read from it if it is there (one file per model and ids), so more engine runs cost seconds.
 // Q8IN=1: every product's input rounded to 8 bits a block of 32, as the engine does. Build: plain_ref.bat
 #include <windows.h>
 #include <algorithm>
@@ -65,7 +66,7 @@ static V mul(const std::string & n, const V & x, int64_t e = 0) {               
 static float eps;
 static void rms(V & x, int64_t k, const V * w) { for (size_t r = 0; r < x.size(); r += k) { double s = 0; for (int64_t i = 0; i < k; ++i) s += (double) x[r + i] * x[r + i]; const float f = (float) (1 / std::sqrt(s / k + eps)); for (int64_t i = 0; i < k; ++i) x[r + i] *= f * (w ? (*w)[i] : 1); } }
 int main(int argc, char ** argv) {
-    if (argc < 4) return 1;
+    if (argc < 3) return 1;
     open(argv[1]); q8in = std::getenv("Q8IN") != nullptr; const std::string A = arch + "."; auto kv = [&](const char * k, double d) { return K.count(A + k) ? K[A + k] : d; };
     std::vector<int> ids; { std::ifstream f(argv[2]); for (int t; f >> t;) ids.push_back(t); } N = (int) ids.size();
     const int L = (int) kv("block_count", 0), E = (int) kv("embedding_length", 0), H = (int) kv("attention.head_count", 0), G = (int) kv("attention.head_count_kv", H), D = (int) kv("attention.key_length", E / H), nr = (int) kv("rope.dimension_count", D);
@@ -77,7 +78,8 @@ int main(int argc, char ** argv) {
     auto rot = [&](V & x) { par(N, [&](int64_t c) { for (int h = 0; h < (int) (x.size() / N / D); ++h) { float * p = &x[(size_t) c * (x.size() / N) + h * D];
         for (int i = 0; i < nr / 2; ++i) { const double th = c * (sw ? 1 : fs) * std::pow(sw ? sb : rb, -2.0 * i / nr) / ff[i]; float & a = arch == "llama" ? p[2 * i] : p[i], & b = arch == "llama" ? p[2 * i + 1] : p[i + nr / 2]; const double u = a, v = b; a = (float) (u * std::cos(th) - v * std::sin(th)); b = (float) (u * std::sin(th) + v * std::cos(th)); } } }); };
     V x((size_t) N * E); for (int c = 0; c < N; ++c) row(TT.at("token_embd.weight"), ids[c], &x[(size_t) c * E]); if (g3) for (float & v : x) v *= std::sqrt((float) E);
-    for (int l = 0; l < L; ++l) {
+    const char * ex = std::getenv("EXACT"); V keep; if (FILE * f = ex ? std::fopen(ex, "rb") : nullptr) { _fseeki64(f, 0, SEEK_END); keep.resize(_ftelli64(f) / 4); _fseeki64(f, 0, SEEK_SET); if (std::fread(keep.data(), 4, keep.size(), f) != keep.size() || keep.empty() || keep.size() % N) { std::printf("%s is no answer for these ids\n", ex); return 1; } std::fclose(f); }
+    for (int l = 0; l < (keep.empty() ? L : 0); ++l) {
         const std::string B = "blk." + std::to_string(l) + "."; sw = SW > 0 && pat > 0 && (l + 1) % pat != 0; V n = vec(B + "attn_norm.weight"), h = x; rms(h, E, &n); rq(h);
         V q = mul(B + "attn_q.weight", h), k = mul(B + "attn_k.weight", h), v = mul(B + "attn_v.weight", h);
         auto bias = [&](V & y, const char * s) { if (!has(B + s)) return; const V b = vec(B + s); for (size_t i = 0; i < y.size(); ++i) y[i] += b[i % b.size()]; };
@@ -103,7 +105,7 @@ int main(int argc, char ** argv) {
         rq(h); V g = mul(B + "ffn_gate.weight", h), u = mul(B + "ffn_up.weight", h); for (size_t i = 0; i < g.size(); ++i) g[i] = act(g[i]) * u[i];
         rq(g); y = mul(B + "ffn_down.weight", g); if (g3) { n = vec(B + "post_ffw_norm.weight"); rms(y, E, &n); } for (size_t i = 0; i < x.size(); ++i) x[i] += y[i];
     }
-    V n = vec("output_norm.weight"); rms(x, E, &n); rq(x); V lg = mul(has("output.weight") ? "output.weight" : "token_embd.weight", x); const size_t W = lg.size() / N; double nll = 0;
+    V n = vec("output_norm.weight"); rms(x, E, &n); rq(x); V lg = !keep.empty() ? keep : mul(has("output.weight") ? "output.weight" : "token_embd.weight", x); if (ex && keep.empty()) if (FILE * f = std::fopen(ex, "wb")) { std::fwrite(lg.data(), 4, lg.size(), f); std::fclose(f); } const size_t W = lg.size() / N; double nll = 0;
     for (int c = 0; c < N; ++c) { float * p = &lg[c * W]; const float m = *std::max_element(p, p + W); double s = 0; for (size_t i = 0; i < W; ++i) s += std::exp((double) p[i] - m); for (size_t i = 0; i < W; ++i) p[i] = (float) (p[i] - m - std::log(s)); if (c + 1 < N) nll -= p[ids[c + 1]]; }
     std::printf("exact: perplexity %.3f over %d tokens\n", std::exp(nll / (N - 1)), N);
     for (int f = 3; f < argc; ++f) {

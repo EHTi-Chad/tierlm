@@ -48,26 +48,27 @@ __global__ void TLM_LB1(128) k_attn_r(const PfAttArgs p) {
     const int kvh = (int) blockIdx.y, c0 = (int) (gridDim.x - 1 - blockIdx.x) * QT;
     const int tid = (int) threadIdx.x, lane = tlm_lane(), warp = tid / 32, g = lane >> 2, c = lane & 3;
     const int clast = (c0 + QT < p.N ? c0 + QT : p.N) - 1;
-    const int nkeys = p.pos[clast] + 1, nst = (nkeys + KT - 1) / KT;
+    const int nkeys = pf_att_end(p, clast), first = pf_att_first(p, c0), nst = nkeys > first ? (nkeys - first + KT - 1) / KT : 0;
+    const unsigned span = pf_att_span(p);
     const int64_t hb = kv_row_bytes(KV, HD);
     auto issue = [&](int s) {
         uint8_t * b = sm + (size_t) (s & 1) * 2 * KT * PITCH;
         if constexpr (KV == KV_F16) {
             for (int i = tid; i < KT * (HD / 8); i += kAttRThreads) {
-                const int k = i / (HD / 8), pc = i % (HD / 8), cell = s * KT + k < nkeys ? s * KT + k : nkeys - 1;
+                const int k = i / (HD / 8), pc = i % (HD / 8), cell = first + s * KT + k < nkeys ? first + s * KT + k : nkeys - 1;
                 tlm_cp_async16(b + k * PITCH + 16 * pc, p.k_cache + (int64_t) cell * p.k_cell + kvh * hb + 16 * pc);
                 tlm_cp_async16(b + (KT + k) * PITCH + 16 * pc, p.v_cache + (int64_t) cell * p.v_cell + kvh * hb + 16 * pc);
             }
         } else {
             for (int i = tid; i < KT * HD; i += kAttRThreads) {
-                const int k = i / HD, d = i % HD, cell = s * KT + k < nkeys ? s * KT + k : nkeys - 1;
+                const int k = i / HD, d = i % HD, cell = first + s * KT + k < nkeys ? first + s * KT + k : nkeys - 1;
                 *(uint16_t *) (b + k * PITCH + 2 * d) = (uint16_t) f2h_bits(kv_get(KV, p.k_cache + (int64_t) cell * p.k_cell + kvh * hb, d));
                 *(uint16_t *) (b + (KT + k) * PITCH + 2 * d) = (uint16_t) f2h_bits(kv_get(KV, p.v_cache + (int64_t) cell * p.v_cell + kvh * hb, d));
             }
         }
     };
     tlm_pdl_wait();
-    issue(0);
+    if (nst > 0) issue(0);
     tlm_cp_async_commit();
     if (nst > 1) issue(1);
     tlm_cp_async_commit();
@@ -86,9 +87,17 @@ __global__ void TLM_LB1(128) k_attn_r(const PfAttArgs p) {
 #pragma unroll
             for (int w = 0; w < 4; ++w) q[u][w >> 1][2 * (w & 1) + r] = ar_pack(qr[32 * u + 2 * w], qr[32 * u + 2 * w + 1]);
     }
-    float o[NJ][4], m[2] = {-INFINITY, -INFINITY}, l[2] = {0.0f, 0.0f};
+    float o[NJ][4], m[2] = {-1e30f, -1e30f}, l[2] = {0.0f, 0.0f};
 #pragma unroll
     for (int j = 0; j < NJ; ++j) o[j][0] = o[j][1] = o[j][2] = o[j][3] = 0.0f;
+    if (p.carry && p.lo > 0)
+#pragma unroll
+        for (int r = 0; r < 2; ++r) if (ok[r]) {
+            const float * y = pf_att_carry(p, tc[r], hh[r], HD);
+#pragma unroll
+            for (int j = 0; j < NJ; ++j) { o[j][2 * r] = y[8 * j + 2 * c]; o[j][2 * r + 1] = y[8 * j + 2 * c + 1]; }
+            m[r] = y[HD]; l[r] = y[HD + 1];
+        }
     for (int st = 0; st < nst; ++st) {
         tlm_cp_async_wait<1>();
         __syncthreads();
@@ -114,11 +123,11 @@ __global__ void TLM_LB1(128) k_attn_r(const PfAttArgs p) {
 #pragma unroll
                 for (int e = 0; e < 2; ++e) {
                     float & x = s[n][2 * r + e];
-                    x = st * KT + 8 * n + 2 * c + e <= pos[r] ? x * p.scale : -INFINITY;
+                    x = (unsigned) (pos[r] - first - st * KT - 8 * n - 2 * c - e) < span ? x * p.scale : -INFINITY;
                     mx = k_fmax(mx, x);
                 }
             mx = k_fmax(mx, tlm_shfl_xor(mx, 1, 4));
-            mx = k_fmax(mx, tlm_shfl_xor(mx, 2, 4));            // (finite: cell 0 is in every row's span)
+            mx = k_fmax(mx, tlm_shfl_xor(mx, 2, 4));            // (finite: m is)
             float sum = 0.0f;
 #pragma unroll
             for (int n = 0; n < NB; ++n) {
@@ -149,6 +158,17 @@ __global__ void TLM_LB1(128) k_attn_r(const PfAttArgs p) {
         tlm_cp_async_commit();
     }
     tlm_cp_async_wait<0>();
+    if (p.more) {
+#pragma unroll
+        for (int r = 0; r < 2; ++r) if (ok[r]) {
+            float * y = pf_att_carry(p, tc[r], hh[r], HD);
+#pragma unroll
+            for (int j = 0; j < NJ; ++j) { y[8 * j + 2 * c] = o[j][2 * r]; y[8 * j + 2 * c + 1] = o[j][2 * r + 1]; }
+            if (c == 0) { y[HD] = m[r]; y[HD + 1] = l[r]; }
+        }
+        tlm_pdl_trigger();
+        return;
+    }
     // out: / the sum, x sigmoid(gate); a block of 32 numbers is 8 of each of the quad's lanes
 #pragma unroll
     for (int r = 0; r < 2; ++r) {

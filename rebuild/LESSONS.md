@@ -129,3 +129,7 @@ was slower.
 - Weights that fit in RAM can still be too much: watch Windows' free memory during a load (it fell to 0.04 GB). And check that a fix's test really takes the new path: replay the recorded load with the old rule.
 - Memory lent out in whole pieces must be a whole number of them: room for 7.6 parts held 7, and the wasted 0.6 cost a dense model a layer on the card (10 to 20% of a reply).
 - Two different tests that agree to the last digit ran the same thing: `TIERLM_PROMPT_LENS` is ignored with `--step`. And a change to the attention's first kernel goes in both copies, `k_attn_prep` and the prompt reader's `k_pf_attn_prep`.
+- An exact answer that takes minutes is saved once (`plain_ref`, `EXACT=file`): every later check takes seconds.
+- A load that worked may not have fitted: Windows gives memory from its shared part when the card is full, without an error. An engine that "took" far less than it asked for is the sign; don't size the next load by it.
+- What goes to RAM is chosen by the bytes a word reads, not by size: a feed-forward part is read whole, a context memory only as far as the chat has filled it (Gemma 3 27B: 13.7 tok/s against 4.5). But a prompt reads each cell many times: copy it to the card in slices first (907 tok/s against 306).
+- A comparison's switch may do nothing when everything fits: look for the line it prints before believing two equal numbers.

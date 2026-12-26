@@ -50,7 +50,8 @@
         const int F2 = m.n_ff_shexp;
         if (!L.down_s.data) return true;
         if (!gemm_cut(L.gate_s, hqp, E / 32, E, shgup, 2 * F2, n, "shared gate") || !gemm_cut(L.up_s, hqp, E / 32, E, shgup + F2, 2 * F2, n, "shared up")) return false;
-        go("k_moe_swiglu", k_moe_swiglu, dim3((unsigned) ((F2 / 32 + 7) / 8), (unsigned) n), dim3(256), 0, (const float *) shgup, (int64_t) 2 * F2, F2, shactp, (int64_t) F2 / 32);
+        if (m.g4) go("k_pf_geglu", g4::k_pf_geglu, dim3((unsigned) ((F2 / 32 + 7) / 8), (unsigned) n), dim3(256), 0, (const float *) shgup, (int64_t) 2 * F2, F2, shactp, (int64_t) F2 / 32);
+        else go("k_moe_swiglu", k_moe_swiglu, dim3((unsigned) ((F2 / 32 + 7) / 8), (unsigned) n), dim3(256), 0, (const float *) shgup, (int64_t) 2 * F2, F2, shactp, (int64_t) F2 / 32);
         return gemm_cut(L.down_s, shactp, F2 / 32, F2, yshp, E, n, "shared down");
     }
     // the experts of layer li into ydp at packed positions (minv: where each pair is), and the shared expert. bn: columns a tile; fp4: NVFP4 on the

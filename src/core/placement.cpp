@@ -60,7 +60,8 @@ Plan plan_placement(const Input& in, const Io& io) {
     for (const Tensor& t : T) if (t.name == "output.weight") { tied = false; break; }
 
     bool kv_ram_all = in.kv_ram_env && in.kv_plain;
-    auto kv_part = [&](int il) -> size_t { return kv_ram_all ? in.kv_bytes[il] : 0; };
+    std::vector<bool> kv_out(nl_all, false);                     // (a dense model on the engine: layers whose keys and values wait in RAM, see below)
+    auto kv_part = [&](int il) -> size_t { return kv_ram_all || kv_out[il] ? in.kv_bytes[il] : 0; };
     auto layer_mem = [&](int il) -> size_t { return in.layer_mem[il]; };
     auto card_mem = [&](int il) -> size_t { return layer_mem(il) - kv_part(il); };   // what a layer's memory asks of VRAM
     const int kv_split_env = in.kv_split_env;
@@ -102,13 +103,29 @@ Plan plan_placement(const Input& in, const Io& io) {
     if (by_layer && in.dense_ffn && G == 1 && in.split_mode == "auto") {
         // The engine runs a feed-forward part in RAM on the CPU, everything else on the card: when the attention, the running
         // memories and the context memory fit there, only feed-forward parts go to RAM (else whole layers)
-        size_t core = kv_need;
+        size_t core = kv_need, parts = 0;
         for (const Tensor& t : T) {
             if (t.skip || (t.name == "token_embd.weight" && !tied) || t.name == "per_layer_token_embd.weight") continue;
             const size_t dot = t.name.compare(0, 4, "blk.") == 0 ? t.name.find('.', 4) : std::string::npos;
             const bool ffn = dot != std::string::npos && std::atoi(t.name.c_str() + 4) < in.n_layer &&
                              (t.name.compare(dot + 1, 9, "ffn_gate.") == 0 || t.name.compare(dot + 1, 7, "ffn_up.") == 0 || t.name.compare(dot + 1, 9, "ffn_down.") == 0);
-            if (!ffn) core += t.gpu_bytes;
+            (ffn ? parts : core) += t.gpu_bytes;
+        }
+        // Not even that fits: the keys and values of as few layers as needed go to page-locked RAM, where the card's own kernels read and write them
+        // over the bus (a word reads what the chat has filled, not the whole length). The full-length layers only: a sliding window's is small.
+        // By default also while feed-forward parts would be left in RAM: a word reads all of a part's bytes, but only the filled share of a context
+        // memory. Gemma 3 27B at 128K on a 16 GB card: 14 words a second against 4.5 (Dec 25). In a long chat it falls, to 8 at 28,000 tokens; from there on past about 88,000 the other way would win (worked out)
+        if (core + parts > budget && in.kv_layers_ram != 0 && in.kv_plain && !kv_ram_all && in.n_layer > 0) {
+            const size_t big = *std::max_element(in.kv_bytes.begin(), in.kv_bytes.begin() + in.n_layer);
+            int n_out = 0;
+            const size_t ram = in.ram_free > ((size_t)4 << 30) ? in.ram_free - ((size_t)4 << 30) : 0;     // (page-locked: never more than there is)
+            for (int il = 0; il < in.n_layer && big > 0; ++il)
+                if (in.kv_bytes[il] == big && (core > budget || (in.kv_layers_ram > 0 ? n_out < in.kv_layers_ram : core + parts > budget && (n_out + 1) * big <= ram))) { kv_out[il] = true; core -= big; ++n_out; }
+            if (core > budget) std::fill(kv_out.begin(), kv_out.end(), false);
+            else if (n_out) {
+                kv_need -= n_out * big; kv_ram_bytes += n_out * big;
+                io.say(fmt("context memory: %d layers' keys and values in RAM, read by the card from there (%.2f GB); the rest on the card (%.2f GB)\n", n_out, n_out * big / 1e9, kv_need / 1e9));
+            }
         }
         if (core <= budget) by_layer = false;
     }
@@ -380,6 +397,7 @@ Plan plan_placement(const Input& in, const Io& io) {
     for (bool k : kv_gpu) p.kv_gpu_layers += k;
     p.kv_on_gpu = gpu_buft && p.kv_gpu_layers == nl_all;
     p.kv_ram.assign(nl_all, false);
+    for (int il = 0; il < nl_all; ++il) if (kv_out[il]) { p.kv_ram[il] = true; p.kv_on_gpu = false; }
     if (kv_ram_all) {
         for (int il = 0; il < nl_all; ++il) p.kv_ram[il] = kv_part(il) > 0;
         p.kv_on_gpu = false;
@@ -608,7 +626,7 @@ std::string write_input(const Input& in) {
     o << "vram " << in.vram_budget_mb << ' ' << in.vram_reserve_mb << '\n';
     put_u64s(o, "vram_forced", in.vram_forced);
     o << "split_mode " << in.split_mode << '\n';
-    o << "flags " << (int)in.live_wanted << ' ' << (int)in.embd_vram << ' ' << (int)in.mtp_vram_first << ' ' << (int)in.kv_ram_env << ' ' << (int)in.dense_ffn << ' ' << (int)in.table_pin << '\n';
+    o << "flags " << (int)in.live_wanted << ' ' << (int)in.embd_vram << ' ' << (int)in.mtp_vram_first << ' ' << (int)in.kv_ram_env << ' ' << (int)in.dense_ffn << ' ' << (int)in.table_pin << ' ' << in.kv_layers_ram << '\n';
     o << "kv_split " << in.kv_split_env << ' ' << in.kv_split_opt << ' ' << (int)in.kv_split_card << ' ' << (int)in.link_set << ' ' << in.link_gbs << '\n';
     o << "ram_settings " << in.ram_budget_mb << ' ' << in.ram_keep_mb << ' ' << in.ssd << ' ' << in.ssd_layers_forced << ' '
       << (int)in.ssd_off << ' ' << in.cold_forced << ' ' << (int)in.test_ram_free_set << ' ' << in.test_ram_free_mb << '\n';
@@ -648,7 +666,7 @@ bool read_input(const std::string& text, Input& in, std::string& why) {
         else if (k == "vram") l >> in.vram_budget_mb >> in.vram_reserve_mb;
         else if (k == "vram_forced") u64s(l, in.vram_forced);
         else if (k == "split_mode") l >> in.split_mode;
-        else if (k == "flags") { l >> a >> b >> c >> d; in.live_wanted = a; in.embd_vram = b; in.mtp_vram_first = c; in.kv_ram_env = d; int e = 0; if (l >> e) in.dense_ffn = e != 0; if (l >> e) in.table_pin = e != 0; l.clear(); }
+        else if (k == "flags") { l >> a >> b >> c >> d; in.live_wanted = a; in.embd_vram = b; in.mtp_vram_first = c; in.kv_ram_env = d; int e = 0; if (l >> e) in.dense_ffn = e != 0; if (l >> e) in.table_pin = e != 0; if (l >> e) in.kv_layers_ram = e; l.clear(); }
         else if (k == "kv_split") { l >> in.kv_split_env >> in.kv_split_opt >> a >> b >> in.link_gbs; in.kv_split_card = a; in.link_set = b; }
         else if (k == "ram_settings") { l >> in.ram_budget_mb >> in.ram_keep_mb >> in.ssd >> in.ssd_layers_forced >> a >> in.cold_forced >> b >> in.test_ram_free_mb; in.ssd_off = a; in.test_ram_free_set = b; }
         else if (k == "model") { l >> in.n_layer >> in.n_expert >> in.n_expert_used >> in.nl_all >> in.d4_hash >> a >> b >> c >> d; in.moe = a; in.mamba = b; in.dsv4 = c; in.kv_plain = d; }

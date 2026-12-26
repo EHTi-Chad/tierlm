@@ -195,6 +195,13 @@ bool mtp_words(const Tensor* t, tlm::q4x::Mat& out, bool emu) {
     out.data = (decltype(out.data))d;
     return true;
 }
+// A layer's keys and values where the kernels can read and write them: on the card, or whole in page-locked RAM it reaches at the same address
+// (a dense model whose context memory doesn't all fit: place::Input::kv_layers_ram)
+bool cache_ok(const Tensor* t) {
+    if (!t || on_card(t)) return t != nullptr;
+    const uint8_t* a = (const uint8_t*)t->data;
+    return a && tlm::q4x::card_reads(a) == a && tlm::q4x::card_reads(a + tmem::bytes(t) - 1) == a + tmem::bytes(t) - 1;
+}
 const float* q4f(const Tensor* t) { return t && t->type == NT_F32 ? (const float*)t->data : nullptr; }
 void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len);
 tlm::q4x::Model nc_model;                        // (NemoChonk: set by engine_make just before tlm_create_)
@@ -716,7 +723,7 @@ std::string Model::engine_g4_model() {
         L.mix_attn.norm = V(y.attn_norm, "a norm"); L.mix_ffn.norm = V(y.ffn_norm, "a norm"); G.attn_post = V(y.attn_post_norm, "a norm"); G.ffn_post = V(y.ffn_post_norm, "a norm");
         L.wq = M(y.wq, "attention"); L.wo = M(y.wo, "attention"); L.q_norm = V(y.q_norm, "attention");
         if (G.kv_src < 0) { L.wk = M(y.wk, "attention"); if (y.wv) L.wv = M(y.wv, "attention"); L.k_norm = V(y.k_norm, "attention"); }
-        need(y.k_cache, "the context memory"); need(y.v_cache, "the context memory");
+        if (bad.empty() && (!cache_ok(y.k_cache) || !cache_ok(y.v_cache) || (ringed(y) && !on_card(y.k_cache)))) bad = "the context memory isn't where the card can use it";
         if (!bad.empty()) return bad;
         L.k_cache = y.k_cache->data; L.v_cache = y.v_cache->data; L.k_row = y.k_cache->nb[2]; L.v_row = y.v_cache->nb[2];
         G.ring = ringed(y) ? swa_R_ : (int)y.k_cache->ne[2];
@@ -962,7 +969,7 @@ bool Model::engine_make() {
                        if ((y.bq && !l.bq) || (y.bk && !l.bk) || (y.bv && !l.bv)) return no("attention biases that aren't 32-bit"); }
             l.wq = mat_of(need(y.wq, "attention")); l.wk = mat_of(need(y.wk, "attention")); l.wv = mat_of(need(y.wv, "attention")); l.wo = mat_of(need(y.wo, "attention"));
             l.q_norm = f32p(need(y.q_norm, "attention")); l.k_norm = f32p(need(y.k_norm, "attention"));
-            if (!y.k_cache || !y.v_cache || (!emu && !on_card(y.k_cache)) || (!emu && !on_card(y.v_cache))) return no("context memory not on the card");
+            if (!y.k_cache || !y.v_cache || (!emu && !(hp.dense_reader() ? cache_ok(y.k_cache) && cache_ok(y.v_cache) : on_card(y.k_cache) && on_card(y.v_cache)))) return no("context memory not on the card");
             l.k_cache = y.k_cache->data; l.v_cache = y.v_cache->data;
             l.k_row = y.k_cache->nb[2]; l.v_row = y.v_cache->nb[2];
             ctx = ctx ? std::min(ctx, (int)y.k_cache->ne[2]) : (int)y.k_cache->ne[2];
