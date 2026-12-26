@@ -50,6 +50,7 @@ struct model {
     int ssm_state, ssm_k_heads, ssm_v_heads, ssm_conv, dn_sigmoid_gate;
     int n_head, n_head_kv, head_dim, n_rot;
     float rope_base, rope_scale, rope_attn_factor, kq_scale;
+    int norm_whole;                              // q_norm and k_norm over all of a token's heads together (OLMoE), not each head
     int rope_pairs;                              // Llama's rotation: numbers next to each other, not halves
     const float* rope_ff;                        // each pair's frequency divisor, on the card (null: none)
     int qsa_heads, qsa_dim, qsa_budget, n_qsa;

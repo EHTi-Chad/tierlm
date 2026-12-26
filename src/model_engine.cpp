@@ -213,7 +213,7 @@ void* q4x_create(int dev, const void* gm, char* err, size_t err_len) {
     tlm::q4x::Model m;
     m.kv_type = q4x_kv_type;
     m.plain = q4x_plain;
-    m.rope_pairs = g.rope_pairs != 0; m.rope_ff_dev = g.rope_ff;
+    m.norm_whole = g.norm_whole != 0; m.rope_pairs = g.rope_pairs != 0; m.rope_ff_dev = g.rope_ff;
     for (int j = 0; j < 4; ++j) m.rope_sec[j] = q4x_rope_sec[j];
     m.n_layer = g.n_layer; m.n_embd = g.n_embd; m.hc = g.hc; m.hc_rank = g.hc_rank; m.rms_eps = g.rms_eps; m.hc_prescaled = g.hc_prescaled != 0;
     m.ssm_state = g.ssm_state; m.ssm_k_heads = g.ssm_k_heads; m.ssm_v_heads = g.ssm_v_heads; m.ssm_conv = g.ssm_conv;
@@ -452,7 +452,7 @@ void engine_settle() {
 
 std::vector<std::string> new_engine_families() {
 #if defined(TIERLM_Q4X_ENGINE)
-    return {"qwen4exp", "nemochonk", "qwen35", "qwen35moe", "gpt-oss", "gemma4", "llama", "qwen2", "qwen3"};
+    return {"qwen4exp", "nemochonk", "qwen35", "qwen35moe", "gpt-oss", "gemma4", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe"};
 #else
     return {};
 #endif
@@ -818,7 +818,7 @@ bool Model::engine_make() {
     if (!tlm_v2_) return no("this build has no engine");
 #if defined(TIERLM_Q4X_ENGINE)
     const bool nc = tlm_v2_ && hp.nemochonk;       // (NemoChonk: the engine only, engine/families/nemochonk)
-    const bool ptf = tlm_v2_ && hp.plain_tf(); // (Llama, Mistral, Qwen2, Qwen3: the same step, every layer attention without a gate)
+    const bool ptf = tlm_v2_ && (hp.plain_tf() || hp.plain_moe()); // (Llama, Mistral, Qwen2, Qwen3, and Qwen3 MoE, OLMoE, Mixtral: the same step, every layer attention without a gate)
     const bool q35 = tlm_v2_ && hp.one_stream();   // (Qwen3.5 / 3.6 / 3.8, and those)
     q4x_plain = q35;
     const bool gpo = tlm_v2_ && hp.gptoss();   // (gpt-oss)
@@ -827,7 +827,7 @@ bool Model::engine_make() {
     const bool nc = false, q35 = false, ptf = false, gpo = false, g4 = false;
 #endif
     const bool own = nc || gpo || g4;                    // (a model of its own, made whole: engine_nc_model, engine_gpo_model, engine_g4_model)
-    if (!own && !q35 && (hp.arch != "qwen4exp" || !hp.hc)) return no("only Qwen4-35B-A3B's family, NemoChonk, Qwen3.5 to 3.8, gpt-oss, Gemma 4, Llama, Qwen2 and Qwen3 so far");
+    if (!own && !q35 && (hp.arch != "qwen4exp" || !hp.hc)) return no("only Qwen4-35B-A3B's family, NemoChonk, Qwen3.5 to 3.8, gpt-oss, Gemma 4, Llama, Mixtral, Qwen2, Qwen3 and OLMoE so far");
 #if defined(TIERLM_Q4X_EMU)                      // (tests: the engine's kernels on the host emulator, weights in RAM)
     const bool emu = tlm_v2_;
 #else
@@ -1108,10 +1108,10 @@ bool Model::engine_make() {
             l.sc_down = f32p(need(y.exp_scale, "the experts' scales"));
         }
         if (y.gate_xb || y.up_xb || y.down_xb) return no("experts with biases");
-        if (!y.gate_s || !y.up_s || !y.down_s) return no("experts without a shared expert");
+        if ((y.gate_s || y.up_s || y.down_s || !ptf) && (!y.gate_s || !y.up_s || !y.down_s)) return no("experts without a shared expert");
         l.gate_s = mat_of(need(y.gate_s, "the shared expert")); l.up_s = mat_of(need(y.up_s, "the shared expert"));
         l.down_s = mat_of(need(y.down_s, "the shared expert")); l.gate_inp_s = mat_of(need(y.gate_inp_s, "the shared expert"));
-        if (i == 0) { m.n_ff_exp = (int)(y.down_x ? y.down_x->ne[0] : y.down_xh ? y.down_xh->ne[0] : 0); m.n_ff_shexp = (int)y.down_s->ne[0]; }
+        if (i == 0) { m.n_ff_exp = (int)(y.down_x ? y.down_x->ne[0] : y.down_xh ? y.down_xh->ne[0] : 0); m.n_ff_shexp = y.down_s ? (int)y.down_s->ne[0] : 0; }
         if (y.ple_key) {
             if (y.ple_states.empty() || !y.ple_states[0] || (!emu && !on_card(y.ple_states[0])) || y.ple_states[0]->type != NT_F32)
                 return no("the n-gram memory not on the card");
@@ -1130,6 +1130,7 @@ bool Model::engine_make() {
     m.out_up = mat_of(need(out_hc_up_, "the last mixer"));
     }
     if (ptf) {
+        m.norm_whole = hp.qk_norm == Hparams::kFull ? 1 : 0;
         m.rope_pairs = hp.rope_neox ? 0 : 1; m.rope_ff = f32p(need(rope_freqs_, "rope_freqs"));
         if (rope_freqs_ && (!m.rope_ff || rope_freqs_->ne[0] != hp.n_rot / 2)) return no("these rotary factors");
     }

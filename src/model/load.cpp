@@ -31,7 +31,7 @@
 
 namespace tierlm {
 
-static const char* kArchs[] = { "qwen4exp", "nemochonk", "qwen35", "qwen35moe", "gpt-oss", "gemma4", "llama", "qwen2", "qwen3" };
+static const char* kArchs[] = { "qwen4exp", "nemochonk", "qwen35", "qwen35moe", "gpt-oss", "gemma4", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe" };
 bool arch_supported(const std::string& arch) {
     for (const char* a : kArchs) if (arch == a) return true;
     return false;
@@ -1944,7 +1944,7 @@ void Model::LoadState::sec_placement() {
         // holds the experts of every layer used last, not all of some layers'; TIERLM_COLD_ALL=0: off, for Qwen4's
         // family alone TIERLM_Q4X_POOL=0.)
         auto off = [](const char* k) { const char* e = std::getenv(k); return e && !std::strcmp(e, "0"); };
-        const bool q4 = ((hp.arch == "qwen4exp" && hp.hc) || (hp.arch == "qwen35moe" && !off("TIERLM_Q35")) || (hp.gptoss() && !off("TIERLM_GPO")) || (hp.gemma4 && hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && (m->kv_t_ == NT_F16 || !off("TIERLM_Q4X_KV")) &&
+        const bool q4 = ((hp.arch == "qwen4exp" && hp.hc) || (hp.arch == "qwen35moe" && !off("TIERLM_Q35")) || hp.plain_moe() || (hp.gptoss() && !off("TIERLM_GPO")) || (hp.gemma4 && hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && (m->kv_t_ == NT_F16 || !off("TIERLM_Q4X_KV")) &&
                         cuda_like(tmem::queue_name(m->gpus_[0])) && !off("TIERLM_Q4X_POOL") && !off("TIERLM_Q4X_RAMX");
         pool_ok = m->tlm_on_ && m->tlm_v2_ && (hp.nemochonk || q4) && !off("TIERLM_COLD_ALL");
         in.dense_ffn = m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen35" || hp.plain_tf() || (hp.gemma4 && !hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && cuda_like(tmem::queue_name(m->gpus_[0])) &&

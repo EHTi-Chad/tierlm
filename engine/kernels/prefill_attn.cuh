@@ -32,13 +32,13 @@ __global__ void __launch_bounds__(256) k_pf_attn_prep(const AttnPrepArgs p) {
     const float pos = (float) p.pos[c];
     if (b < p.n_head) {
         const float x = p.qg[(size_t) c * p.qg_stride + (size_t) b * hd * (p.gated ? 2 : 1) + t];
-        sh[t] = head_in(x, t, hd, p.bq ? p.bq + b * hd : nullptr, p.q_norm, p.q_norm || p.gated, p.eps, scratch);
+        sh[t] = p.whole ? row_in(p.qg + (size_t) c * p.qg_stride, b, t, p.n_head, hd, p.bq, p.q_norm, p.eps, scratch) : head_in(x, t, hd, p.bq ? p.bq + b * hd : nullptr, p.q_norm, p.q_norm || p.gated, p.eps, scratch);
         __syncthreads();
         p.qbuf[(size_t) c * p.qbuf_stride + (size_t) b * hd + t] = rope_any(p, sh, t, pos);
     } else if (b < p.n_head + p.n_kv) {
         const int g = b - p.n_head;
         const float x = p.kk[(size_t) c * p.kk_stride + (size_t) g * hd + t];
-        sh[t] = head_in(x, t, hd, p.bk ? p.bk + g * hd : nullptr, p.k_norm, p.k_norm || p.gated, p.eps, scratch);
+        sh[t] = p.whole ? row_in(p.kk + (size_t) c * p.kk_stride, g, t, p.n_kv, hd, p.bk, p.k_norm, p.eps, scratch) : head_in(x, t, hd, p.bk ? p.bk + g * hd : nullptr, p.k_norm, p.k_norm || p.gated, p.eps, scratch);
         __syncthreads();
         const float kr = rope_any(p, sh, t, pos);
         const int64_t hb = kv_row_bytes(p.kv_type, hd);

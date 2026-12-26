@@ -875,7 +875,7 @@ public:
 #include "../gemma4/g4_recipe.inc"
 
     int gate_of(const Layer & L) const { return L.wq.ne1 == 2 * (int64_t) nh * hd ? 1 : 0; }   // (attention with an output gate: q's rows hold both)
-    void prep_plain(AttnPrepArgs & ap, const Layer & L) const { ap.bq = L.bq; ap.bk = L.bk; ap.bv = L.bv; ap.pairs = m.rope_pairs ? 1 : 0; ap.ff = m.rope_ff_dev; }
+    void prep_plain(AttnPrepArgs & ap, const Layer & L) const { ap.bq = L.bq; ap.bk = L.bk; ap.bv = L.bv; ap.pairs = m.rope_pairs ? 1 : 0; ap.ff = m.rope_ff_dev; ap.whole = m.norm_whole ? 1 : 0; }
     // One layer of a window (the model's, or the MTP block's: li = n_layer, an attention layer). kv_only (an attention
     // layer: the MTP block's catch-up): only what the context memory needs, the mixer, the key and value products and
     // their rows into the cache (k_attn_prep's key heads); no queries, attention, experts. The rows are the same bytes.
@@ -3610,7 +3610,7 @@ public:
                                   &L.router, &L.gate_up, &L.gate, &L.up, &L.down, &L.gate_s, &L.up_s, &L.down_s, &L.gate_inp_s, &L.ple_key, &L.ple_value}) mat(*w);
             vec(L.conv_w, (size_t) CD * m.ssm_conv); vec(L.dt, Hv); vec(L.a, Hv); vec(L.ssm_norm, S);
             vec(L.conv_state, (size_t) CD * (m.ssm_conv - 1)); vec(L.ssm_state, (size_t) Hv * S * S);
-            vec(L.q_norm, hd); vec(L.k_norm, hd); if (L.bq) vec(L.bq, (size_t) nh * hd); if (L.bk) vec(L.bk, (size_t) nkv * hd); if (L.bv) vec(L.bv, (size_t) nkv * hd);
+            vec(L.q_norm, (size_t) (m.norm_whole ? nh : 1) * hd); vec(L.k_norm, (size_t) (m.norm_whole ? nkv : 1) * hd); if (L.bq) vec(L.bq, (size_t) nh * hd); if (L.bk) vec(L.bk, (size_t) nkv * hd); if (L.bv) vec(L.bv, (size_t) nkv * hd);
             add_range(L.k_cache, L.k_row * (size_t) m.ctx); add_range(L.v_cache, L.v_row * (size_t) m.ctx);
             vec(L.idx_q_norm, m.qsa_dim); vec(L.idx_k_norm, m.qsa_dim); add_range(L.kc, (size_t) m.ctx * m.qsa_dim * 2);
             if (!L.slot_of) { vec(L.sc_gu, m.n_expert); vec(L.sc_gate, m.n_expert); vec(L.sc_up, m.n_expert); vec(L.sc_down, m.n_expert); }
@@ -3738,7 +3738,8 @@ public:
             if (!gx.data || !L.down.data) return bad("the experts are missing");
             if (!ex_type_ok(gx.type) || !ex_type_ok(L.down.type) || (!L.gate_up.data && (!L.up.data || L.up.type != L.gate.type)))
                 return bad("expert weights of a type the engine doesn't read");
-            if (!ok(L.gate_s, E, "shared gate") || !ok(L.up_s, E, "shared up") || !ok(L.down_s, m.n_ff_shexp, "shared down", true)) return false;
+            const bool no_shared = m.plain && !L.gate_s.data && !L.up_s.data && !L.down_s.data;      // (Qwen3 MoE, OLMoE)
+            if (!no_shared && (!ok(L.gate_s, E, "shared gate") || !ok(L.up_s, E, "shared up") || !ok(L.down_s, m.n_ff_shexp, "shared down", true))) return false;
             if (L.gate_inp_s.data && !ok(L.gate_inp_s, E, "shared expert gate")) return false;
             if (L.gate_inp_s.data && L.gate_inp_s.type != L.router.type) return bad("the shared expert's gate isn't the router's type");
             if (L.down_s.data && L.gate_s.type != L.up_s.type) return bad("shared gate and up of different types");

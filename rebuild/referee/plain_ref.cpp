@@ -1,6 +1,6 @@
-// Llama / Mistral, Qwen2 and Qwen3 (dense) worked out in plain full-precision maths on the processor, no graphics card and none of the engine's code:
+// Llama / Mistral, Qwen2, Qwen3 (dense), Qwen3 MoE, OLMoE and Mixtral worked out in plain full-precision maths on the processor, no graphics card and none of the engine's code:
 // is the engine right?   plain_ref MODEL.gguf ids.txt engine.txt [engine2.txt ...]
-// engine.txt: `tierlm-logits MODEL --step IDS` or TIERLM_PROMPT_LENS, with TIERLM_STEP_TOP=100. Weights: F32, F16, BF16, Q8_0.
+// engine.txt: `tierlm-logits MODEL --step IDS` or TIERLM_PROMPT_LENS, with TIERLM_STEP_TOP=100. Weights: F32, F16, BF16, Q8_0, Q4_K, Q6_K, NVFP4.
 // Q8IN=1: every product's input rounded to 8 bits a block of 32, as the engine does. Build: plain_ref.bat
 #include <windows.h>
 #include <algorithm>
@@ -40,15 +40,26 @@ static void row(const T & t, uint64_t r, float * out) {
     if (t.t == 0) std::memcpy(out, p + r * k * 4, k * 4);
     else if (t.t == 1 || t.t == 30) for (uint64_t i = 0; i < k; ++i) { uint16_t h; std::memcpy(&h, p + (r * k + i) * 2, 2); if (t.t == 1) out[i] = half(h); else { const uint32_t b = (uint32_t) h << 16; std::memcpy(out + i, &b, 4); } }
     else if (t.t == 8) for (uint64_t b = 0; b < k / 32; ++b) { const uint8_t * q = p + (r * (k / 32) + b) * 34; uint16_t h; std::memcpy(&h, q, 2); const float d = half(h); for (int i = 0; i < 32; ++i) out[32 * b + i] = d * (int8_t) q[2 + i]; }
+    else if (t.t == 12) for (uint64_t b = 0; b < k / 256; ++b) {                  // Q4_K: 8 blocks of 32, 6-bit scales and minimums, then 4-bit numbers
+        const uint8_t * q = p + (r * (k / 256) + b) * 144, * s = q + 4, * w = q + 16; uint16_t a, c; std::memcpy(&a, q, 2); std::memcpy(&c, q + 2, 2); const float d = half(a), dm = half(c);
+        for (int j = 0; j < 8; ++j) { const int ls = j < 4 ? s[j] & 63 : (s[j + 4] & 15) | (s[j - 4] >> 6 << 4), lm = j < 4 ? s[j + 4] & 63 : (s[j + 4] >> 4) | (s[j] >> 6 << 4);
+            for (int i = 0; i < 32; ++i) { const uint8_t v = w[j / 2 * 32 + i]; out[256 * b + 32 * j + i] = d * ls * (j & 1 ? v >> 4 : v & 15) - dm * lm; } } }
+    else if (t.t == 14) for (uint64_t b = 0; b < k / 256; ++b) {                  // Q6_K: low 4 bits, high 2 bits, 16 scales, one scale of those
+        const uint8_t * q = p + (r * (k / 256) + b) * 210; uint16_t a; std::memcpy(&a, q + 208, 2); const float d = half(a);
+        for (int i = 0; i < 256; ++i) { const int g = i / 128, o = i % 128, l = o % 32, z = o / 32; const int lo = q[g * 64 + (z % 2) * 32 + l] >> (z / 2 * 4) & 15, hi = q[128 + g * 32 + l] >> (2 * z) & 3; out[256 * b + i] = d * (int8_t) q[192 + i / 16] * ((lo | hi << 4) - 32); } }
+    else if (t.t == 40) for (uint64_t b = 0; b < k / 64; ++b) {                   // NVFP4: 4 scales in 8-bit floats, 64 numbers of 0, .5, 1, 1.5, 2, 3, 4, 6 and a sign (an expert's own scale: mul)
+        static const float kv[8] = {0, .5f, 1, 1.5f, 2, 3, 4, 6}; const uint8_t * q = p + (r * (k / 64) + b) * 36;
+        for (int i = 0; i < 64; ++i) { const uint8_t c = q[i / 16], v = q[4 + i / 16 * 8 + i % 8] >> (i % 16 / 8 * 4) & 15; const int e = c >> 3 & 15, m = c & 7; const float d = e ? std::ldexp(1 + m / 8.f, e - 7) : std::ldexp((float) m, -9); out[64 * b + i] = (v & 8 ? -d : d) * kv[v & 7]; } }
     else { std::printf("weight type %u isn't read here\n", t.t); std::exit(1); }
 }
 static V vec(const std::string & n) { V v(TT.at(n).d[0]); row(TT.at(n), 0, v.data()); return v; }
 template <class F> static void par(int64_t n, F f) { const int w = (int) std::max(2u, std::thread::hardware_concurrency() / 2); std::vector<std::thread> t; for (int i = 0; i < w; ++i) t.emplace_back([=] { for (int64_t j = n * i / w; j < n * (i + 1) / w; ++j) f(j); }); for (auto & x : t) x.join(); }
 static bool q8in = false; static int N;
 static void rq(V & x) { if (q8in) for (size_t b = 0; b + 32 <= x.size(); b += 32) { float m = 0; for (int i = 0; i < 32; ++i) m = std::max(m, std::fabs(x[b + i])); const float d = m / 127; if (d > 0) for (int i = 0; i < 32; ++i) x[b + i] = std::round(x[b + i] / d) * d; } }
-static V mul(const std::string & n, const V & x) {                                // x: N rows of the matrix's width -> N rows of its height
-    const T & t = TT.at(n); const int64_t k = t.d[0], r = t.d[1]; V y((size_t) N * r);
-    par(r, [&](int64_t i) { thread_local V w; w.resize(k); row(t, i, w.data()); for (int c = 0; c < N; ++c) { const float * p = &x[(size_t) c * k]; float s[16] = {}; for (int64_t j = 0; j + 16 <= k; j += 16) for (int l = 0; l < 16; ++l) s[l] += w[j + l] * p[j + l]; double z = 0; for (float l : s) z += l; y[(size_t) c * r + i] = (float) z; } });
+static V mul(const std::string & n, const V & x, int64_t e = 0) {                 // x: rows of the matrix's width -> as many of its height; e: which expert's
+    const T & t = TT.at(n); const int64_t k = t.d[0], r = t.d[1]; const int N = (int) (x.size() / k); V y((size_t) N * r); const std::string sn = n.substr(0, n.size() - 6) + "scale"; float sc = 1; if (has(sn)) sc = vec(sn)[(size_t) e];
+    par(r, [&](int64_t i) { thread_local V w; w.resize(k); row(t, e * r + i, w.data()); for (int c = 0; c < N; ++c) { const float * p = &x[(size_t) c * k]; float s[16] = {}; for (int64_t j = 0; j + 16 <= k; j += 16) for (int l = 0; l < 16; ++l) s[l] += w[j + l] * p[j + l]; double z = 0; for (float l : s) z += l; y[(size_t) c * r + i] = (float) z; } });
+    if (sc != 1) for (float & v : y) v *= sc;
     return y;
 }
 static float eps;
@@ -68,13 +79,25 @@ int main(int argc, char ** argv) {
         V q = mul(B + "attn_q.weight", h), k = mul(B + "attn_k.weight", h), v = mul(B + "attn_v.weight", h);
         auto bias = [&](V & y, const char * s) { if (!has(B + s)) return; const V b = vec(B + s); for (size_t i = 0; i < y.size(); ++i) y[i] += b[i % b.size()]; };
         bias(q, "attn_q.bias"); bias(k, "attn_k.bias"); bias(v, "attn_v.bias");
-        if (has(B + "attn_q_norm.weight")) { const V a = vec(B + "attn_q_norm.weight"), b = vec(B + "attn_k_norm.weight"); rms(q, D, &a); rms(k, D, &b); }
+        if (has(B + "attn_q_norm.weight")) { const V a = vec(B + "attn_q_norm.weight"), b = vec(B + "attn_k_norm.weight"); rms(q, a.size(), &a); rms(k, b.size(), &b); }
         rot(q); rot(k); V o((size_t) N * H * D);
         par(N, [&](int64_t c) { std::vector<double> s(c + 1); for (int a = 0; a < H; ++a) { const int g = a * G / H; double m = -1e300; const float * p = &q[((size_t) c * H + a) * D];
             for (int64_t j = 0; j <= c; ++j) { double z = 0; for (int i = 0; i < D; ++i) z += (double) p[i] * k[((size_t) j * G + g) * D + i]; s[j] = z / std::sqrt((double) D); m = std::max(m, s[j]); }
             double t = 0; for (double & z : s) { z = std::exp(z - m); t += z; } std::vector<double> y(D); for (int64_t j = 0; j <= c; ++j) for (int i = 0; i < D; ++i) y[i] += s[j] / t * v[((size_t) j * G + g) * D + i]; for (int i = 0; i < D; ++i) o[((size_t) c * H + a) * D + i] = (float) y[i]; } });
         rq(o); V y = mul(B + "attn_output.weight", o); for (size_t i = 0; i < x.size(); ++i) x[i] += y[i];
-        n = vec(B + "ffn_norm.weight"); h = x; rms(h, E, &n); rq(h); V g = mul(B + "ffn_gate.weight", h), u = mul(B + "ffn_up.weight", h); for (size_t i = 0; i < g.size(); ++i) g[i] = g[i] / (1 + std::exp(-g[i])) * u[i];
+        n = vec(B + "ffn_norm.weight"); h = x; rms(h, E, &n);
+        if (has(B + "ffn_gate_inp.weight")) {                                     // the likeliest NU experts of a softmax over all, their chances made to add up to 1 (OLMoE: not)
+            const int NU = (int) kv("expert_used_count", 0), NE = (int) kv("expert_count", 0); const bool renorm = arch != "olmoe";
+            V lg = mul(B + "ffn_gate_inp.weight", h); std::vector<std::vector<std::pair<int, float>>> who(NE); rq(h);
+            for (int c = 0; c < N; ++c) { const float * p = &lg[(size_t) c * NE]; const float m = *std::max_element(p, p + NE); double s = 0, t = 0; for (int e = 0; e < NE; ++e) s += std::exp((double) p[e] - m);
+                std::vector<int> o(NE); for (int e = 0; e < NE; ++e) o[e] = e; std::partial_sort(o.begin(), o.begin() + NU, o.end(), [&](int i, int j) { return p[i] > p[j]; });
+                for (int i = 0; i < NU; ++i) t += std::exp((double) p[o[i]] - m) / s; for (int i = 0; i < NU; ++i) who[o[i]].push_back({c, (float) (std::exp((double) p[o[i]] - m) / s / (renorm ? t : 1))}); }
+            for (int e = 0; e < NE; ++e) { if (who[e].empty()) continue; V in; for (auto & w : who[e]) in.insert(in.end(), &h[(size_t) w.first * E], &h[(size_t) w.first * E] + E);
+                V g = mul(B + "ffn_gate_exps.weight", in, e), u = mul(B + "ffn_up_exps.weight", in, e); for (size_t i = 0; i < g.size(); ++i) g[i] = g[i] / (1 + std::exp(-g[i])) * u[i];
+                rq(g); const V y = mul(B + "ffn_down_exps.weight", g, e); for (size_t j = 0; j < who[e].size(); ++j) for (int i = 0; i < E; ++i) x[(size_t) who[e][j].first * E + i] += who[e][j].second * y[j * E + i]; }
+            continue;
+        }
+        rq(h); V g = mul(B + "ffn_gate.weight", h), u = mul(B + "ffn_up.weight", h); for (size_t i = 0; i < g.size(); ++i) g[i] = g[i] / (1 + std::exp(-g[i])) * u[i];
         rq(g); y = mul(B + "ffn_down.weight", g); for (size_t i = 0; i < x.size(); ++i) x[i] += y[i];
     }
     V n = vec("output_norm.weight"); rms(x, E, &n); rq(x); V lg = mul(has("output.weight") ? "output.weight" : "token_embd.weight", x); const size_t W = lg.size() / N; double nll = 0;

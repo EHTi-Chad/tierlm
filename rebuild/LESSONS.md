@@ -128,3 +128,4 @@ was slower.
 - Two builds are compared only when their `loaded` lines agree: Qwen4 looked 40% slower because its n-gram table had gone to RAM, on both builds.
 - Weights that fit in RAM can still be too much: watch Windows' free memory during a load (it fell to 0.04 GB). And check that a fix's test really takes the new path: replay the recorded load with the old rule.
 - Memory lent out in whole pieces must be a whole number of them: room for 7.6 parts held 7, and the wasted 0.6 cost a dense model a layer on the card (10 to 20% of a reply).
+- Two different tests that agree to the last digit ran the same thing: `TIERLM_PROMPT_LENS` is ignored with `--step`. And a change to the attention's first kernel goes in both copies, `k_attn_prep` and the prompt reader's `k_pf_attn_prep`.

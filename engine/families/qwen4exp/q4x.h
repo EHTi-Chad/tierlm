@@ -196,6 +196,7 @@ struct Model {
     // Llama, Mistral, Qwen2, Qwen3 (plain, every layer attention): wq's rows without output gates (nh hd of them, not twice that), q_norm and k_norm
     // null where the model has none; rope_pairs: Llama's rotation of numbers next to each other; rope_ff_dev: each pair's frequency divisor, on the card
     bool rope_pairs = false;
+    bool norm_whole = false;        // OLMoE: q_norm [nh hd] and k_norm [nkv hd], over all of a token's heads together
     const float * rope_ff_dev = nullptr;
     // gpt-oss (gpo, with plain): attention with biases, sinks and sliding windows, YaRN, experts with biases (engine/families/gptoss)
     bool gpo = false;

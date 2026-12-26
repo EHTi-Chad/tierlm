@@ -68,6 +68,7 @@ struct AttnPrepArgs {
     const float * bq, * bk, * bv;
     int pairs;
     const float * ff;
+    int whole;                                      // q_norm and k_norm over the token's whole row of heads (OLMoE), not head by head
 };
 static __device__ __forceinline__ int cell0(const int * base_c, int c) { return base_c ? base_c[c] : 0; }
 
@@ -108,6 +109,18 @@ static __device__ __forceinline__ float head_in(float x, int t, int hd, const fl
     return norm ? head_norm(x, t, hd, w, eps, scratch) : x;
 }
 
+// the same for a norm over all n heads of a token's row (OLMoE): every head's block adds the row up for itself (the row lies in the card's cache),
+// so it needs no launch of its own
+static __device__ __forceinline__ float row_in(const float * row, int h, int t, int n, int hd, const float * b, const float * w, float eps, float * scratch) {
+    const int len = n * hd, nt = (int) blockDim.x;
+    float s = 0.0f;
+    for (int i = t; i < len; i += nt) { const float x = row[i] + (b ? b[i] : 0.0f); s += x * x; }
+    const float f = k_rsqrt(block_sum(s, scratch) / (float) len + eps);
+    if (t >= hd) return 0.0f;
+    const int i = h * hd + t;
+    return (row[i] + (b ? b[i] : 0.0f)) * f * (w ? w[i] : 1.0f);
+}
+
 // Grid (n_head + n_kv + (indexer ? 1 : 0), kWinMax); hd threads (a multiple of 32, >= qsa_dim).
 __global__ void __launch_bounds__(256) k_attn_prep(const AttnPrepArgs p) {
     TLM_SHARED float sh[512];
@@ -121,14 +134,16 @@ __global__ void __launch_bounds__(256) k_attn_prep(const AttnPrepArgs p) {
         const float pos = p.mpos ? mrope_pos(p, c, t % (p.n_rot / 2 > 0 ? p.n_rot / 2 : 1)) : p.r3 ? r3_pos(p, p.r3, c, t) : (float) p.pos[c];
         if (b < p.n_head) {
             const float x = p.qg[(size_t) c * p.qg_stride + (size_t) b * hd * (p.gated ? 2 : 1) + t];
-            sh[t] = head_in(x, t, hd, p.bq ? p.bq + b * hd : nullptr, p.q_norm, p.q_norm || p.gated, p.eps, scratch);
+            sh[t] = p.whole ? row_in(p.qg + (size_t) c * p.qg_stride, b, t, p.n_head, hd, p.bq, p.q_norm, p.eps, scratch)
+                            : head_in(x, t, hd, p.bq ? p.bq + b * hd : nullptr, p.q_norm, p.q_norm || p.gated, p.eps, scratch);
             __syncthreads();
             p.qbuf[(size_t) c * p.qbuf_stride + (size_t) b * hd + t] = rope_any(p, sh, t, pos);
             return;
         }
         const int g = b - p.n_head;
         const float x = p.kk[(size_t) c * p.kk_stride + (size_t) g * hd + t];
-        sh[t] = head_in(x, t, hd, p.bk ? p.bk + g * hd : nullptr, p.k_norm, p.k_norm || p.gated, p.eps, scratch);
+        sh[t] = p.whole ? row_in(p.kk + (size_t) c * p.kk_stride, g, t, p.n_kv, hd, p.bk, p.k_norm, p.eps, scratch)
+                        : head_in(x, t, hd, p.bk ? p.bk + g * hd : nullptr, p.k_norm, p.k_norm || p.gated, p.eps, scratch);
         __syncthreads();
         const float kr = rope_any(p, sh, t, pos);
         const int64_t hb = kv_row_bytes(p.kv_type, hd);

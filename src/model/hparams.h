@@ -125,7 +125,9 @@ struct Hparams {
     bool gptoss() const { return arch == "gpt-oss"; }
     bool qwen35() const { return arch == "qwen35" || arch == "qwen35moe"; }
     bool plain_tf() const { return (arch == "llama" || arch == "qwen2" || arch == "qwen3") && n_expert == 0; }   // every layer attention and a dense part
-    bool one_stream() const { return qwen35() || plain_tf(); }   // (the engine's step without stream mixers: q4x.h Model::plain)
+    // Qwen3 MoE, OLMoE, Mixtral: the same attention, and routed experts without a shared one
+    bool plain_moe() const { return (arch == "llama" || arch == "qwen3moe" || arch == "olmoe") && n_expert > 0; }
+    bool one_stream() const { return qwen35() || plain_tf() || plain_moe(); }   // (the engine's step without stream mixers: q4x.h Model::plain)
     // ...and its per-layer embedding (PLE) on some layers: each token's hashed 2- and 3-grams look up rows of one
     // big table (ple_dim numbers per row, ngram.heads() rows per token), gated by the streams and smoothed by a
     // dilated causal convolution (ple_kernel taps, ngram_size apart).
