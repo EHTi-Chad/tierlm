@@ -31,10 +31,11 @@
 
 namespace tierlm {
 
-static const char* kArchs[] = { "qwen4exp", "nemochonk", "qwen35", "qwen35moe", "qwen3next", "gpt-oss", "gemma4", "gemma3", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe" };
+static const char* kArchs[] = { "qwen4exp", "nemochonk", "qwen35", "qwen35moe", "qwen3next", "gpt-oss", "gemma4", "gemma3", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe", "deepseek2" };
 bool arch_supported(const std::string& arch) {
     if (arch == "qwen3next") { const char* e = std::getenv("TIERLM_Q3N"); if (e && e[0] == '0') return false; }   // (TIERLM_Q3N=0: off)
     if (arch == "gemma3") { const char* e = std::getenv("TIERLM_G3"); if (e && e[0] == '0') return false; }   // (TIERLM_G3=0: off)
+    if (arch == "deepseek2") { const char* e = std::getenv("TIERLM_DS"); if (e && e[0] == '0') return false; }   // (TIERLM_DS=0: off)
     for (const char* a : kArchs) if (arch == a) return true;
     return false;
 }
@@ -118,7 +119,10 @@ int Model::prompt_room_want() const {
     const int64_t E = hp_.n_embd, HC = std::max(1, hp_.hc), NU = hp_.n_expert_used, F = hp_.n_ff_exp, pairs = std::min(N * NU, std::max<int64_t>(N, 8192));
     // (a token: the streams three times, the picks' outputs, about 16 rows of its own width, a drafter's taps; a pair: gate and up, their product twice)
     const int64_t bytes = N * E * 4 * (3 * HC + NU + 16 + 8) + N * 4 * 3 * std::max(0, hp_.is_moe() ? 0 : hp_.n_ff) + pairs * F * 12;
-    return (int)(bytes >> 20) + (int)ring + 64;
+    int64_t lat = 0;                            // latent attention: q twice, and 32,768 rows of queries and sums at a time (ds_recipe.inc)
+    if (hp_.mla) { const int64_t H = std::max(1, hp_.n_head), sub = std::min<int64_t>(N, std::max<int64_t>(16, 32768 / H / 16 * 16));
+                   lat = N * (H * (hp_.nope + hp_.n_rot) * 4 + hp_.q_lora * 6 + hp_.head_dim * 4 + H * hp_.v_dim * 2 + (int64_t)hp_.n_ff * 10) + sub * H * (hp_.head_dim + hp_.kv_lora) * 4; }
+    return (int)((bytes + lat) >> 20) + (int)ring + 64;
 }
 uint64_t Model::ram_table_bytes() const {
     return tok_embd_ && tok_embd_->buffer && tmem::place_is_host(tok_embd_->buffer) ? tmem::bytes(tok_embd_) : 0;
@@ -278,7 +282,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
         return a;
     }();
     if (!file_arch.empty() && !arch_supported(file_arch))
-        throw std::runtime_error("models of type '" + file_arch + "' are not supported yet (this version runs Llama, Mistral, Qwen2 to Qwen4, NemoChonk, OLMoE, gpt-oss and Gemma 4)");
+        throw std::runtime_error("models of type '" + file_arch + "' are not supported yet (this version runs Llama, Mistral, Qwen2 to Qwen4, NemoChonk, OLMoE, DeepSeek V2 and V3, gpt-oss, Gemma 3 and Gemma 4)");
     if (o.parallel > 1 && !Model::own_conns(file_arch, o.parallel)) {
         std::fprintf(stderr, "connections: models of type %s take one at a time so far\n", file_arch.c_str());
         o.parallel = 1;
@@ -688,7 +692,7 @@ struct Model::LoadState {
     void (*bf16_to_q8)(const Tensor* t, const char* src, char* dst) = nullptr;
     std::string arch;
     Hparams& hp;
-    struct MlaDerive { int layer; Tensor *kv = nullptr, *k = nullptr, *v = nullptr; bool k_t = false, v_t = false; Tensor *kb = nullptr, *vb = nullptr; };
+    struct MlaDerive { int layer; Tensor *kv = nullptr, *k = nullptr, *v = nullptr; bool k_t = false, v_t = false, k_c = false, v_c = false; Tensor *kb = nullptr, *vb = nullptr; };
     std::vector<MlaDerive> mla_derive;
     std::set<const Tensor*> skip_load;                        // in the file but not loaded (rearranged instead)
     struct InkPack { Tensor* t; std::vector<Tensor*> parts; };
@@ -1268,8 +1272,10 @@ void Model::LoadState::sec_hparams() {
                 hp.nope = (int)(kn / ((int64_t)H * R)); hp.v_dim = (int)(vn / ((int64_t)H * R));
                 d.k_t = d.k->ne[0] != hp.nope;                     // stored with kv_lora first: rearrange
                 d.v_t = d.v->ne[0] != R;
+                auto packed = [](const Tensor* t) { return t->type != NT_F16 && t->type != NT_F32; };
+                d.k_c = !d.k_t && packed(d.k); d.v_c = !d.v_t && packed(d.v);   // (the engine takes these two as 16-bit numbers)
                 if (d.kv) skip_load.insert(d.kv);                  // (both kinds in one file: the split ones are used)
-                if (!d.k_t && !d.v_t) continue;                    // used as they are
+                if (!d.k_t && !d.v_t && !d.k_c && !d.v_c) continue;                    // used as they are
             } else if (d.kv) {
                 if (d.kv->ne[0] != R || d.kv->ne[1] % H) throw std::runtime_error("unexpected attn_kv_b shape in " + b);
                 if (hp.nope <= 0 || hp.v_dim <= 0 || d.kv->ne[1] / H != hp.nope + hp.v_dim) {   // trust the tensor over the keys
@@ -1280,11 +1286,11 @@ void Model::LoadState::sec_hparams() {
             } else throw std::runtime_error("missing attn_kv_b (or attn_k_b and attn_v_b) in " + b);
             // rearranged copies, kept in f32 when the file is f32 (the tests) and f16 otherwise
             const NumType src_t = (d.kv ? d.kv : d.k)->type, ty = src_t == NT_F32 ? NT_F32 : NT_F16;
-            if (d.kv || d.k_t) d.kb = m->wt_.add(b + "attn_k_b.tierlm", ty, hp.nope, R, H);
-            if (d.kv || d.v_t) d.vb = m->wt_.add(b + "attn_v_b.tierlm", ty, R, hp.v_dim, H);
+            if (d.kv || d.k_t || d.k_c) d.kb = m->wt_.add(b + "attn_k_b.tierlm", ty, hp.nope, R, H);
+            if (d.kv || d.v_t || d.v_c) d.vb = m->wt_.add(b + "attn_v_b.tierlm", ty, R, hp.v_dim, H);
             if (d.kv) skip_load.insert(d.kv);
-            if (d.k_t) skip_load.insert(d.k);
-            if (d.v_t) skip_load.insert(d.v);
+            if (d.k_t || d.k_c) skip_load.insert(d.k);
+            if (d.v_t || d.v_c) skip_load.insert(d.v);
             mla_derive.push_back(d);
         }
         hp.head_dim  = R + hp.n_rot;                               // the cache: one compressed vector per token...
@@ -1828,7 +1834,7 @@ void Model::LoadState::sec_placement() {
         if (il < hp.n_layer && hp.kv_src(il) >= 0) return 0;
         const int64_t width = il < hp.n_layer ? (int64_t)hp.hd_at(il) * hp.kvh_at(il) : (int64_t)hp.head_dim * hp.n_head_kv;
         const size_t rows = ring_il(il) ? (size_t)m->swa_R_ * std::max(1, opt.parallel) : (size_t)m->max_ctx_;
-        size_t b = 2 * tmem::row_bytes((NumType)m->kv_t_, width) * rows;
+        size_t b = (size_t)(hp.mla ? 1 : 2) * tmem::row_bytes((NumType)m->kv_t_, width) * rows;
         if (hp.looped() && il >= hp.loop_lo && il < hp.loop_hi) b *= (size_t)hp.loop_passes;
         return b;
     };
@@ -1950,11 +1956,12 @@ void Model::LoadState::sec_placement() {
         // holds the experts of every layer used last, not all of some layers'; TIERLM_COLD_ALL=0: off, for Qwen4's
         // family alone TIERLM_Q4X_POOL=0.)
         auto off = [](const char* k) { const char* e = std::getenv(k); return e && !std::strcmp(e, "0"); };
-        const bool q4 = ((hp.arch == "qwen4exp" && hp.hc) || ((hp.arch == "qwen35moe" || hp.arch == "qwen3next") && !off("TIERLM_Q35")) || hp.plain_moe() || (hp.gptoss() && !off("TIERLM_GPO")) || (hp.gemma4 && hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && (m->kv_t_ == NT_F16 || !off("TIERLM_Q4X_KV")) &&
+        const bool q4 = ((hp.arch == "qwen4exp" && hp.hc) || ((hp.arch == "qwen35moe" || hp.arch == "qwen3next") && !off("TIERLM_Q35")) || hp.plain_moe() || (hp.deepseek() && !off("TIERLM_DS")) || (hp.gptoss() && !off("TIERLM_GPO")) || (hp.gemma4 && hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && (m->kv_t_ == NT_F16 || !off("TIERLM_Q4X_KV")) &&
                         cuda_like(tmem::queue_name(m->gpus_[0])) && !off("TIERLM_Q4X_POOL") && !off("TIERLM_Q4X_RAMX");
         pool_ok = m->tlm_on_ && m->tlm_v2_ && (hp.nemochonk || q4) && !off("TIERLM_COLD_ALL");
         in.dense_ffn = m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen35" || hp.plain_tf() || (hp.gemma && !hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && cuda_like(tmem::queue_name(m->gpus_[0])) &&
                        !off("TIERLM_Q35") && !off("TIERLM_FFN_RAM");   // (TIERLM_FFN_RAM=0: whole layers in RAM, as before)
+        in.kv_row = hp.deepseek() && m->tlm_on_ && m->tlm_v2_ && opt.parallel <= 1;
         in.cold_all = pool_ok;
         in.cold_when_short = pool_ok && q4;
         if (live && want && G == 1 && cuda_like(tmem::queue_name(m->gpus_[0]))) {
@@ -1981,7 +1988,7 @@ void Model::LoadState::sec_placement() {
         const char* ge = std::getenv("TIERLM_KV_GROW");
         const char* se = std::getenv("TIERLM_KV_GROW_ROWS");
         const int rows = se ? std::max(8192, std::atoi(se)) : 65536;
-        if (!live && !lend_gran && opt.lend_vram && !(ge && !std::strcmp(ge, "0")) && G == 1 && !hp.mla && !hp.ink && opt.parallel <= 1 && !hp.dsv4 &&
+        if (!live && !lend_gran && opt.lend_vram && !(ge && !std::strcmp(ge, "0")) && G == 1 && (!hp.mla || hp.deepseek()) && !hp.ink && opt.parallel <= 1 && !hp.dsv4 &&
             m->swa_R_ == 0 && m->max_ctx_ > rows && cuda_like(tmem::queue_name(m->gpus_[0]))) {
             const CardMem cm = card_mem(m->gpus_[0]);
             const size_t gr = cm.granule;
@@ -2592,13 +2599,15 @@ void Model::LoadState::sec_rearrange() {
                         for (int h = 0; h < H; ++h) for (int v = 0; v < Vd; ++v)
                             std::memcpy(&vb[((size_t)h * Vd + v) * R], &a[((size_t)h * (N + Vd) + N + v) * R], sizeof(float) * R); }
                 } else {
-                    if (d.kb) {                                  // stored [R, N, H]: per head, N rows of R
+                    if (d.kb && d.k_c) kb = read_f32(d.k);
+                    if (d.vb && d.v_c) vb = read_f32(d.v);
+                    if (d.kb && d.k_t) {                         // stored [R, N, H]: per head, N rows of R
                         const std::vector<float> a = read_f32(d.k);
                         kb.resize(a.size());
                         for (int h = 0; h < H; ++h) for (int n = 0; n < N; ++n) for (int r = 0; r < R; ++r)
                             kb[((size_t)h * R + r) * N + n] = a[((size_t)h * N + n) * R + r];
                     }
-                    if (d.vb) {                                  // stored [Vd, R, H]: per head, R rows of Vd
+                    if (d.vb && d.v_t) {                         // stored [Vd, R, H]: per head, R rows of Vd
                         const std::vector<float> a = read_f32(d.v);
                         vb.resize(a.size());
                         for (int h = 0; h < H; ++h) for (int r = 0; r < R; ++r) for (int v = 0; v < Vd; ++v)

@@ -129,6 +129,21 @@ Plan plan_placement(const Input& in, const Io& io) {
         }
         if (core <= budget) by_layer = false;
     }
+    if (!by_layer && in.kv_row && in.kv_layers_ram != 0 && G == 1 && in.split_mode == "auto") {
+        // Experts beside latent attention (DeepSeek): everything but the experts has to be on the card. When it isn't all going to fit, the context
+        // memory of as few layers as needed waits in page-locked RAM: a word reads what the chat has filled over the bus, a prompt copies it over once
+        size_t core = kv_need;
+        for (const Tensor& t : T)
+            if (!t.skip && (t.name != "token_embd.weight" || tied) && t.name.find("_exps") == std::string::npos) core += t.gpu_bytes;
+        const size_t ram = in.ram_free > ((size_t)4 << 30) ? in.ram_free - ((size_t)4 << 30) : 0;     // (page-locked: never more than there is)
+        int n_out = 0; size_t out = 0;
+        for (int il = 0; il < in.n_layer; ++il)
+            if (in.kv_bytes[il] > 0 && out + in.kv_bytes[il] <= ram && (core > budget || n_out < in.kv_layers_ram)) { kv_out[il] = true; core -= in.kv_bytes[il]; out += in.kv_bytes[il]; ++n_out; }
+        if (n_out) {
+            kv_need -= out; kv_ram_bytes += out;
+            io.say(fmt("context memory: %d of %d layers' in RAM, read by the card from there (%.2f GB); the rest on the card (%.2f GB)\n", n_out, in.n_layer, out / 1e9, kv_need / 1e9));
+        }
+    }
     p.by_layer = by_layer;
     auto find_group = [&](int prio, int layer) -> Group& {
         for (auto& gr : groups) if (gr.prio == prio && gr.layer == layer) return gr;
@@ -626,7 +641,7 @@ std::string write_input(const Input& in) {
     o << "vram " << in.vram_budget_mb << ' ' << in.vram_reserve_mb << '\n';
     put_u64s(o, "vram_forced", in.vram_forced);
     o << "split_mode " << in.split_mode << '\n';
-    o << "flags " << (int)in.live_wanted << ' ' << (int)in.embd_vram << ' ' << (int)in.mtp_vram_first << ' ' << (int)in.kv_ram_env << ' ' << (int)in.dense_ffn << ' ' << (int)in.table_pin << ' ' << in.kv_layers_ram << '\n';
+    o << "flags " << (int)in.live_wanted << ' ' << (int)in.embd_vram << ' ' << (int)in.mtp_vram_first << ' ' << (int)in.kv_ram_env << ' ' << (int)in.dense_ffn << ' ' << (int)in.table_pin << ' ' << in.kv_layers_ram << ' ' << (int)in.kv_row << '\n';
     o << "kv_split " << in.kv_split_env << ' ' << in.kv_split_opt << ' ' << (int)in.kv_split_card << ' ' << (int)in.link_set << ' ' << in.link_gbs << '\n';
     o << "ram_settings " << in.ram_budget_mb << ' ' << in.ram_keep_mb << ' ' << in.ssd << ' ' << in.ssd_layers_forced << ' '
       << (int)in.ssd_off << ' ' << in.cold_forced << ' ' << (int)in.test_ram_free_set << ' ' << in.test_ram_free_mb << '\n';
@@ -666,7 +681,7 @@ bool read_input(const std::string& text, Input& in, std::string& why) {
         else if (k == "vram") l >> in.vram_budget_mb >> in.vram_reserve_mb;
         else if (k == "vram_forced") u64s(l, in.vram_forced);
         else if (k == "split_mode") l >> in.split_mode;
-        else if (k == "flags") { l >> a >> b >> c >> d; in.live_wanted = a; in.embd_vram = b; in.mtp_vram_first = c; in.kv_ram_env = d; int e = 0; if (l >> e) in.dense_ffn = e != 0; if (l >> e) in.table_pin = e != 0; if (l >> e) in.kv_layers_ram = e; l.clear(); }
+        else if (k == "flags") { l >> a >> b >> c >> d; in.live_wanted = a; in.embd_vram = b; in.mtp_vram_first = c; in.kv_ram_env = d; int e = 0; if (l >> e) in.dense_ffn = e != 0; if (l >> e) in.table_pin = e != 0; if (l >> e) in.kv_layers_ram = e; if (l >> e) in.kv_row = e != 0; l.clear(); }
         else if (k == "kv_split") { l >> in.kv_split_env >> in.kv_split_opt >> a >> b >> in.link_gbs; in.kv_split_card = a; in.link_set = b; }
         else if (k == "ram_settings") { l >> in.ram_budget_mb >> in.ram_keep_mb >> in.ssd >> in.ssd_layers_forced >> a >> in.cold_forced >> b >> in.test_ram_free_mb; in.ssd_off = a; in.test_ram_free_set = b; }
         else if (k == "model") { l >> in.n_layer >> in.n_expert >> in.n_expert_used >> in.nl_all >> in.d4_hash >> a >> b >> c >> d; in.moe = a; in.mamba = b; in.dsv4 = c; in.kv_plain = d; }

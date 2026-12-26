@@ -209,6 +209,7 @@ void* nc_create(int dev, const void*, char* err, size_t err_len) { return q4x_op
 bool q4x_want_picks = false;                     // (experts that follow the conversation: every step's picks come back)
 bool q4x_own_prompts = false;                 // Options::prompts
 int q4x_prefill_most = 0;                    // tokens a prompt is read at once (0: the engine's own)
+std::vector<float> q4x_rope_ff;                  // (set by engine_make: DeepSeek's rotation divisors, YaRN)
 int q4x_rope_sec[4] = {0, 0, 0, 0};              // (set by engine_make: the 3-part positions' sections)
 // (set by engine_make) several conversations: how many, the rows each has, and from one's memories to the next one's, in floats, a layer
 struct Q4xSeqs { int n = 1, ctx = 0; std::vector<std::array<int64_t, 3>> next; };
@@ -230,6 +231,8 @@ void* q4x_create(int dev, const void* gm, char* err, size_t err_len) {
     m.qsa_heads = g.qsa_heads; m.qsa_dim = g.qsa_dim; m.qsa_budget = g.qsa_budget; m.n_qsa = g.n_qsa; m.ctx = g.ctx;
     m.n_expert = g.n_expert; m.n_expert_used = g.n_expert_used; m.n_ff_exp = g.n_ff_exp; m.n_ff_shexp = g.n_ff_shexp;
     m.expert_renorm = g.expert_renorm != 0; m.expert_scale = g.expert_scale != 0.0f ? g.expert_scale : 1.0f;
+    m.mla = g.mla != 0; m.q_lora = g.q_lora; m.kv_lora = g.kv_lora; m.nope = g.nope; m.v_dim = g.v_dim; m.n_ff_lead = g.n_ff_lead; m.router_sigmoid = g.router_sigmoid != 0;
+    if (m.mla) m.rope_ff = q4x_rope_ff;
     m.ple_dim = g.ple_dim; m.ple_heads = g.ple_heads; m.ple_kernel = g.ple_kernel; m.ple_dil = g.ple_dil;
     m.n_vocab = g.n_vocab;
     m.out.norm = g.out_norm; m.out.down = q4m(g.out_down); m.out.up = q4m(g.out_up);
@@ -245,6 +248,7 @@ void* q4x_create(int dev, const void* gm, char* err, size_t err_len) {
         L.conv_w = a.conv_w; L.dt = a.dt; L.a = a.a; L.ssm_norm = a.ssm_norm; L.conv_state = a.conv_state; L.ssm_state = a.ssm_state;
         L.wq = q4m(a.wq); L.wk = q4m(a.wk); L.wv = q4m(a.wv); L.wo = q4m(a.wo); L.q_norm = a.q_norm; L.k_norm = a.k_norm;
         L.bq = a.bq; L.bk = a.bk; L.bv = a.bv;
+        L.mla.wq_a = q4m(a.wq_a); L.mla.wkv_a = q4m(a.wkv_a); L.mla.kb = q4m(a.kb); L.mla.vb = q4m(a.vb); L.mla.q_a_norm = a.q_a_norm; L.mla.kv_a_norm = a.kv_a_norm; L.router_bias = a.router_bias;
         L.k_cache = a.k_cache; L.v_cache = a.v_cache; L.k_row = a.k_row; L.v_row = a.v_row;
         L.idx_q = q4m(a.idx_q); L.idx_k = q4m(a.idx_k); L.idx_q_norm = a.idx_q_norm; L.idx_k_norm = a.idx_k_norm; L.kc = a.kc;
         L.qsa_ratio = a.qsa_ratio; L.qsa_slot = a.qsa_slot;
@@ -459,7 +463,7 @@ void engine_settle() {
 
 std::vector<std::string> new_engine_families() {
 #if defined(TIERLM_Q4X_ENGINE)
-    return {"qwen4exp", "nemochonk", "qwen35", "qwen35moe", "qwen3next", "gpt-oss", "gemma4", "gemma3", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe"};
+    return {"qwen4exp", "nemochonk", "qwen35", "qwen35moe", "qwen3next", "gpt-oss", "gemma4", "gemma3", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe", "deepseek2"};
 #else
     return {};
 #endif
@@ -827,7 +831,7 @@ bool Model::engine_make() {
     if (!tlm_v2_) return no("this build has no engine");
 #if defined(TIERLM_Q4X_ENGINE)
     const bool nc = tlm_v2_ && hp.nemochonk;       // (NemoChonk: the engine only, engine/families/nemochonk)
-    const bool ptf = tlm_v2_ && (hp.plain_tf() || hp.plain_moe()); // (Llama, Mistral, Qwen2, Qwen3, and Qwen3 MoE, OLMoE, Mixtral: the same step, every layer attention without a gate)
+    const bool ptf = tlm_v2_ && (hp.plain_tf() || hp.plain_moe() || hp.deepseek()); // (Llama, Mistral, Qwen2, Qwen3, and Qwen3 MoE, OLMoE, Mixtral: the same step, every layer attention without a gate)
     const bool q35 = tlm_v2_ && hp.one_stream();   // (Qwen3.5 / 3.6 / 3.8, and those)
     q4x_plain = q35;
     const bool gpo = tlm_v2_ && hp.gptoss();   // (gpt-oss)
@@ -836,7 +840,7 @@ bool Model::engine_make() {
     const bool nc = false, q35 = false, ptf = false, gpo = false, g4 = false;
 #endif
     const bool own = nc || gpo || g4;                    // (a model of its own, made whole: engine_nc_model, engine_gpo_model, engine_g4_model)
-    if (!own && !q35 && (hp.arch != "qwen4exp" || !hp.hc)) return no("only Qwen4-35B-A3B's family, NemoChonk, Qwen3.5 to 3.8, Qwen3-Next, gpt-oss, Gemma 3 and 4, Llama, Mixtral, Qwen2, Qwen3 and OLMoE so far");
+    if (!own && !q35 && (hp.arch != "qwen4exp" || !hp.hc)) return no("only Qwen4-35B-A3B's family, NemoChonk, Qwen3.5 to 3.8, Qwen3-Next, gpt-oss, Gemma 3 and 4, Llama, Mixtral, Qwen2, Qwen3, OLMoE and DeepSeek V2 and V3 so far");
 #if defined(TIERLM_Q4X_EMU)                      // (tests: the engine's kernels on the host emulator, weights in RAM)
     const bool emu = tlm_v2_;
 #else
@@ -886,8 +890,8 @@ bool Model::engine_make() {
         if (!even) return no("several connections, their memories not laid out evenly");
     }
 #endif
-    if (!gpo && !g4 && ((rope_freqs_ && !ptf) || !hp.rope_ff.empty())) return no("scaled rotary positions");
-    if (hp.mla || hp.mamba || (hp.nemochonk && !nc) || hp.dsv4 || hp.ink || hp.mhc) return no("this architecture");
+    if (!gpo && !g4 && ((rope_freqs_ && !ptf) || (!hp.rope_ff.empty() && !hp.deepseek()))) return no("scaled rotary positions");
+    if ((hp.mla && !hp.deepseek()) || hp.mamba || (hp.nemochonk && !nc) || hp.dsv4 || hp.ink || hp.mhc) return no("this architecture");
 #if defined(TIERLM_Q4X_ENGINE)
     const bool v2 = tlm_v2_;
     if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; tlm_window_ = q4x_window; tlm_accept_ = q4x_accept; tlm_mtp_ = q4x_mtp_step; tlm_check_ = q4x_check; tlm_mtpd_ = q4x_mtp_dist; tlm_mtpk_ = q4x_mtp_chain; tlm_short_add_ = q4x_short_add; tlm_short_stats_ = q4x_short_stats;
@@ -914,6 +918,13 @@ bool Model::engine_make() {
         tlm_create_ = nc_create;
     }
 #endif
+    if (hp.deepseek()) {
+        if (hp.n_group > 1) return no("experts chosen by groups");
+        m.mla = 1; m.q_lora = hp.q_lora; m.kv_lora = hp.kv_lora; m.nope = hp.nope; m.v_dim = hp.v_dim; m.router_sigmoid = hp.expert_sigmoid ? 1 : 0;
+#if defined(TIERLM_Q4X_ENGINE)
+        q4x_rope_ff = hp.rope_ff;
+#endif
+    } else if (hp.expert_sigmoid && !own) return no("routers with a sigmoid");
     m.n_vocab = hp.n_vocab;
     if (hp.any_ple()) {
         if (!ple_embd_) return no("the n-gram table is missing");
@@ -963,6 +974,14 @@ bool Model::engine_make() {
             if (!cs || !ss || cs->type != NT_F32 || ss->type != NT_F32 || (!emu && !on_card(cs)) || (!emu && !on_card(ss))) return no("DeltaNet memories not on the card");
             l.conv_state = (float*)cs->data; l.ssm_state = (float*)ss->data;
             if (y.ssm_conv_b) return no("this DeltaNet variant");
+        } else if (hp.deepseek()) {              // latent attention: one row a token for all the heads
+            l.kind = em::ATTENTION;
+            l.wq_a = mat_of(need(y.wq_a, "attention")); l.wq = mat_of(need(hp.q_lora ? y.wq_b : y.wq, "attention")); l.wkv_a = mat_of(need(y.wkv_a, "attention")); l.wo = mat_of(need(y.wo, "attention"));
+            l.kb = exps(need(y.wk_b, "attention")); l.vb = exps(need(y.wv_b, "attention"));
+            l.q_a_norm = f32p(need(y.q_a_norm, "attention")); l.kv_a_norm = f32p(need(y.kv_a_norm, "attention"));
+            if (!y.k_cache || (!emu && !cache_ok(y.k_cache))) return no("context memory not on the card");
+            l.k_cache = y.k_cache->data; l.k_row = y.k_cache->nb[2];
+            ctx = ctx ? std::min(ctx, (int)y.k_cache->ne[2]) : (int)y.k_cache->ne[2];
         } else {
             l.kind = em::ATTENTION;
             if ((!hp.gated_attn && !ptf) || (y.bq && !ptf) || y.bo || y.attn_post_norm || y.sinks) return no("this attention variant");
@@ -1017,7 +1036,17 @@ bool Model::engine_make() {
             l.gate_s = mat_of(need(y.gate, "a feed-forward part")); l.up_s = mat_of(need(y.up, "a feed-forward part")); l.down_s = mat_of(need(y.down, "a feed-forward part"));
             continue;
         }
-        if (!y.router || y.router_b || y.exp_probs_b || y.lat_down || y.routed_norm || y.router_scale) return no("this kind of experts");
+        if (hp.deepseek() && !y.router) {        // its first layers: a dense part, on the card
+            if (!y.gate || !y.up || !y.down) return no("this feed-forward part");
+            m.n_ff_lead = std::max(m.n_ff_lead, (int)y.down->ne[0]);
+            l.gate_s = mat_of(need(y.gate, "a feed-forward part")); l.up_s = mat_of(need(y.up, "a feed-forward part")); l.down_s = mat_of(need(y.down, "a feed-forward part"));
+            continue;
+        }
+        if (y.exp_probs_b && hp.deepseek()) {
+            l.router_bias = f32p(need(y.exp_probs_b, "the router's bias"));
+            if (!l.router_bias) return no("a router bias that isn't 32-bit");
+        }
+        if (!y.router || y.router_b || (y.exp_probs_b && !hp.deepseek()) || y.lat_down || y.routed_norm || y.router_scale) return no("this kind of experts");
         l.router = mat_of(need(y.router, "the router"));
         // a layer whose experts are all in RAM (whole layers of experts, or none of its experts chosen for VRAM)
         const Tensor* const gx = y.gate_up_x ? y.gate_up_x : y.gate_x;
@@ -1121,7 +1150,7 @@ bool Model::engine_make() {
         if ((y.gate_s || y.up_s || y.down_s || !ptf) && (!y.gate_s || !y.up_s || !y.down_s)) return no("experts without a shared expert");
         l.gate_s = mat_of(need(y.gate_s, "the shared expert")); l.up_s = mat_of(need(y.up_s, "the shared expert"));
         l.down_s = mat_of(need(y.down_s, "the shared expert")); l.gate_inp_s = mat_of(need(y.gate_inp_s, "the shared expert"));
-        if (i == 0) { m.n_ff_exp = (int)(y.down_x ? y.down_x->ne[0] : y.down_xh ? y.down_xh->ne[0] : 0); m.n_ff_shexp = y.down_s ? (int)y.down_s->ne[0] : 0; }
+        if (m.n_ff_exp == 0) { m.n_ff_exp = (int)(y.down_x ? y.down_x->ne[0] : y.down_xh ? y.down_xh->ne[0] : 0); m.n_ff_shexp = y.down_s ? (int)y.down_s->ne[0] : 0; }
         if (y.ple_key) {
             if (y.ple_states.empty() || !y.ple_states[0] || (!emu && !on_card(y.ple_states[0])) || y.ple_states[0]->type != NT_F32)
                 return no("the n-gram memory not on the card");

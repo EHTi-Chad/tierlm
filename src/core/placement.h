@@ -74,6 +74,7 @@ struct Input {
     // ---- model ----
     int n_layer = 0, n_expert = 0, n_expert_used = 0, nl_all = 0, d4_hash = 0;
     bool moe = false, mamba = false, dsv4 = false;
+    bool kv_row = false;            // latent attention on the engine: whole layers' context memory may go to RAM when the card can't hold it beside everything but the experts
     bool kv_plain = false;          // one card, plain attention layers: context memory may live in RAM
     std::vector<uint64_t> layer_mem;   // per layer (nl_all): its context memory
     std::vector<uint64_t> kv_bytes;    // per layer: the keys and values in it, if they were in RAM

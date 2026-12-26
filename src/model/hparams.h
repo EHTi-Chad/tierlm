@@ -127,7 +127,8 @@ struct Hparams {
     bool plain_tf() const { return (arch == "llama" || arch == "qwen2" || arch == "qwen3") && n_expert == 0; }   // every layer attention and a dense part
     // Qwen3 MoE, OLMoE, Mixtral: the same attention, and routed experts without a shared one
     bool plain_moe() const { return (arch == "llama" || arch == "qwen3moe" || arch == "olmoe") && n_expert > 0; }
-    bool one_stream() const { return qwen35() || plain_tf() || plain_moe(); }   // (the engine's step without stream mixers: q4x.h Model::plain)
+    bool deepseek() const { return arch == "deepseek2" && mla && n_expert > 0; }   // DeepSeek V2 / V3, Kimi K2, Moonlight, GLM-4.7-Flash
+    bool one_stream() const { return qwen35() || plain_tf() || plain_moe() || deepseek(); }   // (the engine's step without stream mixers: q4x.h Model::plain)
     bool gemma3() const { return gemma && !gemma4 && n_expert == 0; }
     bool dense_reader() const { return (one_stream() && !is_moe()) || gemma3(); }   // (dense families whose prompts the engine reads at once)
     // ...and its per-layer embedding (PLE) on some layers: each token's hashed 2- and 3-grams look up rows of one

@@ -1,4 +1,4 @@
-// Llama / Mistral, Qwen2, Qwen3 (dense), Gemma 3, Qwen3 MoE, OLMoE, Mixtral, and Qwen3-Next and Qwen3.5 to 3.8 with experts worked out in plain full-precision maths on the processor, no graphics card and none of the engine's code:
+// DeepSeek V2 / V3 (and Kimi K2, Moonlight, GLM-4.7-Flash), Llama / Mistral, Qwen2, Qwen3 (dense), Gemma 3, Qwen3 MoE, OLMoE, Mixtral, and Qwen3-Next and Qwen3.5 to 3.8 with experts worked out in plain full-precision maths on the processor, no graphics card and none of the engine's code:
 // is the engine right?   plain_ref MODEL.gguf ids.txt engine.txt [engine2.txt ...]
 // engine.txt: `tierlm-logits MODEL --step IDS` or TIERLM_PROMPT_LENS, with TIERLM_STEP_TOP=100. Weights: F32, F16, BF16, Q8_0, Q4_K, Q5_K, Q6_K, MXFP4, NVFP4.
 // EXACT=file: the exact answer is saved there, or read from it if it is there (one file per model and ids), so more engine runs cost seconds.
@@ -86,6 +86,11 @@ int main(int argc, char ** argv) {
     const double as = g3 && L == 62 ? std::sqrt((double) E / H) : std::sqrt((double) D); bool sw = false; auto act = [&](float z) { return g3 ? 0.5f * z * (1 + std::tanh(0.7978845608f * (z + 0.044715f * z * z * z))) : z / (1 + std::exp(-z)); };
     auto rot = [&](V & x) { par(N, [&](int64_t c) { for (int h = 0; h < (int) (x.size() / N / D); ++h) { float * p = &x[(size_t) c * (x.size() / N) + h * D];
         for (int i = 0; i < nr / 2; ++i) { const double th = c * (sw ? 1 : fs) * std::pow(sw ? sb : rb, -2.0 * i / nr) / ff[i]; float & a = arch == "llama" ? p[2 * i] : p[i], & b = arch == "llama" ? p[2 * i + 1] : p[i + nr / 2]; const double u = a, v = b; a = (float) (u * std::cos(th) - v * std::sin(th)); b = (float) (u * std::sin(th) + v * std::cos(th)); } } }); };
+    // DeepSeek with YaRN (Hugging Face's _compute_yarn_parameters): each frequency between its own and its own / factor, and the scores times ym squared
+    const bool ds = arch == "deepseek2"; V yf(nr / 2, 1.f); double ym = 1; if (ds && scaling == "yarn" && kv("rope.scaling.factor", 1) > 1) {
+        const double F = kv("rope.scaling.factor", 1), og = kv("rope.scaling.original_context_length", 0); auto cr = [&](double r) { return nr * std::log(og / (r * 2 * 3.14159265358979323846)) / (2 * std::log(rb)); };
+        const double lo = std::max(0.0, std::floor(cr(kv("rope.scaling.yarn_beta_fast", 32)))), hi = std::min(nr - 1.0, std::ceil(cr(kv("rope.scaling.yarn_beta_slow", 1)))); ym = 1 + kv("rope.scaling.yarn_log_multiplier", 0.1) * std::log(F);
+        for (int i = 0; i < nr / 2; ++i) { const double e = 1 - std::clamp((i - lo) / std::max(hi - lo, 0.001), 0.0, 1.0); yf[i] = (float) (1 / ((1 - e) / F + e)); } }
     V x((size_t) N * E); for (int c = 0; c < N; ++c) row(TT.at("token_embd.weight"), ids[c], &x[(size_t) c * E]); if (g3) for (float & v : x) v *= std::sqrt((float) E);
     const char * ex = std::getenv("EXACT"); V keep; if (FILE * f = ex ? std::fopen(ex, "rb") : nullptr) { _fseeki64(f, 0, SEEK_END); keep.resize(_ftelli64(f) / 4); _fseeki64(f, 0, SEEK_SET); if (std::fread(keep.data(), 4, keep.size(), f) != keep.size() || keep.empty() || keep.size() % N) { std::printf("%s is no answer for these ids\n", ex); return 1; } std::fclose(f); }
     for (int l = 0; l < (keep.empty() ? L : 0); ++l) {
@@ -106,6 +111,22 @@ int main(int argc, char ** argv) {
                     for (int j = 0; j < S; ++j) { double * m = &M[(size_t) j * S], d = 0, t = 0; for (int i = 0; i < S; ++i) { m[i] *= g; d += m[i] * k[i]; } d = b * (x[(2 * HK + v) * S + j] - d); for (int i = 0; i < S; ++i) { m[i] += d * k[i]; t += m[i] * q[i]; } t /= std::sqrt((double) S); ss += t * t; u[j] = (float) t; }
                     const float f = (float) (1 / std::sqrt(ss / S + eps)); for (int j = 0; j < S; ++j) u[j] *= f * nw[j] * silu(z[((size_t) c * HV + v) * S + j]); } });
             rq(o); y = mul(B + "ssm_out.weight", o); for (size_t i = 0; i < x.size(); ++i) x[i] += y[i];
+        } else if (has(B + "attn_kv_a_mqa.weight")) {
+            // DeepSeek: q and [k | v] through narrow products with a norm between; a head's key is [NP numbers unpacked | nr rotated ones all heads share]. Written as the paper has it:
+            // every head's keys and values unpacked (the engine never does that)
+            const int R = (int) kv("attention.kv_lora_rank", 0), QL = (int) kv("attention.q_lora_rank", 0); const V kn = vec(B + "attn_kv_a_norm.weight"); V q;
+            if (has(B + "attn_q_a.weight")) { q = mul(B + "attn_q_a.weight", h); const V qn = vec(B + "attn_q_a_norm.weight"); rms(q, QL, &qn); rq(q); q = mul(B + "attn_q_b.weight", q); } else q = mul(B + "attn_q.weight", h);
+            const V a = mul(B + "attn_kv_a_mqa.weight", h); V c0((size_t) N * R), kr((size_t) N * nr); for (int c = 0; c < N; ++c) { std::copy_n(&a[(size_t) c * (R + nr)], R, &c0[(size_t) c * R]); std::copy_n(&a[(size_t) c * (R + nr) + R], nr, &kr[(size_t) c * nr]); }
+            rms(c0, R, &kn); const int QW = (int) (q.size() / N / H), NP = QW - nr; int VD = 0; V kk, vv; auto turn = [&](float * p, int c) { for (int i = 0; i < nr / 2; ++i) { const double th = c * fs * std::pow(rb, -2.0 * i / nr) / yf[i], u = p[2 * i], v = p[2 * i + 1]; p[2 * i] = (float) (u * std::cos(th) - v * std::sin(th)); p[2 * i + 1] = (float) (u * std::sin(th) + v * std::cos(th)); } };
+            if (has(B + "attn_kv_b.weight") && !has(B + "attn_k_b.weight")) { const V b = mul(B + "attn_kv_b.weight", c0); const int W = (int) (b.size() / N / H); VD = W - NP; kk.resize((size_t) N * H * NP); vv.resize((size_t) N * H * VD);
+                for (size_t i = 0; i < (size_t) N * H; ++i) { std::copy_n(&b[i * W], NP, &kk[i * NP]); std::copy_n(&b[i * W + NP], VD, &vv[i * VD]); } }
+            else { const T & tk = TT.at(B + "attn_k_b.weight"), & tv = TT.at(B + "attn_v_b.weight"); if ((int) tk.d[0] != NP || (int) tv.d[0] != R) { std::printf("k_b and v_b in an order not read here\n"); return 1; } VD = (int) tv.d[1]; kk.assign((size_t) N * H * NP, 0); vv.resize((size_t) N * H * VD);
+                par(H, [&](int64_t z) { V w(std::max(NP, R)); for (int r = 0; r < R; ++r) { row(tk, z * R + r, w.data()); for (int c = 0; c < N; ++c) for (int i = 0; i < NP; ++i) kk[((size_t) c * H + z) * NP + i] += w[i] * c0[(size_t) c * R + r]; }
+                    for (int r = 0; r < VD; ++r) { row(tv, z * VD + r, w.data()); for (int c = 0; c < N; ++c) { double t = 0; for (int i = 0; i < R; ++i) t += (double) w[i] * c0[(size_t) c * R + i]; vv[((size_t) c * H + z) * VD + r] = (float) t; } } }); }
+            for (int c = 0; c < N; ++c) { turn(&kr[(size_t) c * nr], c); for (int z = 0; z < H; ++z) turn(&q[((size_t) c * H + z) * QW + NP], c); }
+            V o((size_t) N * H * VD); par(N, [&](int64_t c) { std::vector<double> s(c + 1); for (int z = 0; z < H; ++z) { const float * p = &q[((size_t) c * H + z) * QW]; double m = -1e300; for (int64_t j = 0; j <= c; ++j) { double t = 0; const float * k = &kk[((size_t) j * H + z) * NP], * r = &kr[(size_t) j * nr]; for (int i = 0; i < NP; ++i) t += (double) p[i] * k[i]; for (int i = 0; i < nr; ++i) t += (double) p[NP + i] * r[i]; s[j] = t * ym * ym / std::sqrt((double) QW); m = std::max(m, s[j]); }
+                double t = 0; for (double & x : s) { x = std::exp(x - m); t += x; } std::vector<double> y(VD); for (int64_t j = 0; j <= c; ++j) for (int i = 0; i < VD; ++i) y[i] += s[j] / t * vv[((size_t) j * H + z) * VD + i]; for (int i = 0; i < VD; ++i) o[((size_t) c * H + z) * VD + i] = (float) y[i]; } });
+            rq(o); y = mul(B + "attn_output.weight", o); for (size_t i = 0; i < x.size(); ++i) x[i] += y[i];
         } else {
         V q = mul(B + "attn_q.weight", h), k = mul(B + "attn_k.weight", h), v = mul(B + "attn_v.weight", h);
         auto bias = [&](V & y, const char * s) { if (!has(B + s)) return; const V b = vec(B + s); for (size_t i = 0; i < y.size(); ++i) y[i] += b[i % b.size()]; };
@@ -121,14 +142,16 @@ int main(int argc, char ** argv) {
         }
         n = vec(B + (HK ? "post_attention_norm.weight" : "ffn_norm.weight")); h = x; rms(h, E, &n);
         if (has(B + "ffn_gate_inp.weight")) {                                     // the likeliest NU experts of a softmax over all, their chances made to add up to 1 (OLMoE: not)
-            const int NU = (int) kv("expert_used_count", 0), NE = (int) kv("expert_count", 0); const bool renorm = arch != "olmoe";
+            const int NU = (int) kv("expert_used_count", 0), NE = (int) kv("expert_count", 0); const bool sig = ds && kv("expert_gating_func", 0) == 2, renorm = ds ? kv("expert_weights_norm", 0) != 0 : arch != "olmoe"; const double ws = ds ? kv("expert_weights_scale", 1) : 1; V eb(NE, 0.f); if (sig && has(B + "exp_probs_b.bias")) eb = vec(B + "exp_probs_b.bias"); else if (sig && has(B + "exp_probs_b.weight")) eb = vec(B + "exp_probs_b.weight");
             const V h0 = h; auto mul2 = [&](const std::string & s, const V & a) { const V w = vec(s); V r(N); for (int c = 0; c < N; ++c) { double t = 0; for (int i = 0; i < E; ++i) t += (double) w[i] * a[(size_t) c * E + i]; r[c] = (float) t; } return r; };
             V lg = mul(B + "ffn_gate_inp.weight", h); std::vector<std::vector<std::pair<int, float>>> who(NE); rq(h);
-            for (int c = 0; c < N; ++c) { const float * p = &lg[(size_t) c * NE]; const float m = *std::max_element(p, p + NE); double s = 0, t = 0; for (int e = 0; e < NE; ++e) s += std::exp((double) p[e] - m);
+            if (ds) for (int c = 0; c < N; ++c) { const float * p = &lg[(size_t) c * NE]; std::vector<double> pr(NE); double s = 0, t = 0; const float m = *std::max_element(p, p + NE); for (int e = 0; e < NE; ++e) s += pr[e] = sig ? 1 / (1 + std::exp(-(double) p[e])) : std::exp((double) p[e] - m); if (!sig) for (double & z : pr) z /= s;
+                std::vector<int> o(NE); for (int e = 0; e < NE; ++e) o[e] = e; std::partial_sort(o.begin(), o.begin() + NU, o.end(), [&](int i, int j) { return pr[i] + eb[i] > pr[j] + eb[j]; }); for (int i = 0; i < NU; ++i) t += pr[o[i]]; for (int i = 0; i < NU; ++i) who[o[i]].push_back({c, (float) (pr[o[i]] / (renorm ? t : 1) * ws)}); }
+            else for (int c = 0; c < N; ++c) { const float * p = &lg[(size_t) c * NE]; const float m = *std::max_element(p, p + NE); double s = 0, t = 0; for (int e = 0; e < NE; ++e) s += std::exp((double) p[e] - m);
                 std::vector<int> o(NE); for (int e = 0; e < NE; ++e) o[e] = e; std::partial_sort(o.begin(), o.begin() + NU, o.end(), [&](int i, int j) { return p[i] > p[j]; });
                 for (int i = 0; i < NU; ++i) t += std::exp((double) p[o[i]] - m) / s; for (int i = 0; i < NU; ++i) who[o[i]].push_back({c, (float) (std::exp((double) p[o[i]] - m) / s / (renorm ? t : 1))}); }
             for (int e = 0; e < NE; ++e) { if (e == 0 && has(B + "ffn_gate_shexp.weight")) {
-                    const V sg = mul2(B + "ffn_gate_inp_shexp.weight", h0); V g = mul(B + "ffn_gate_shexp.weight", h), u = mul(B + "ffn_up_shexp.weight", h); for (size_t i = 0; i < g.size(); ++i) g[i] = silu(g[i]) * u[i];
+                    const V sg = ds ? V(N, 1e30f) : mul2(B + "ffn_gate_inp_shexp.weight", h0); V g = mul(B + "ffn_gate_shexp.weight", h), u = mul(B + "ffn_up_shexp.weight", h); for (size_t i = 0; i < g.size(); ++i) g[i] = silu(g[i]) * u[i];
                     rq(g); const V y = mul(B + "ffn_down_shexp.weight", g); for (int c = 0; c < N; ++c) for (int i = 0; i < E; ++i) x[(size_t) c * E + i] += y[(size_t) c * E + i] / (1 + std::exp(-sg[c])); }
                 if (who[e].empty()) continue; V in; for (auto & w : who[e]) in.insert(in.end(), &h[(size_t) w.first * E], &h[(size_t) w.first * E] + E);
                 V g = mul(B + "ffn_gate_exps.weight", in, e), u = mul(B + "ffn_up_exps.weight", in, e); for (size_t i = 0; i < g.size(); ++i) g[i] = g[i] / (1 + std::exp(-g[i])) * u[i];

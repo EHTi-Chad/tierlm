@@ -47,7 +47,7 @@
     }
     // the shared expert over all n columns, into yshp
     bool pf_shared(const Layer & L, int n) {
-        const int F2 = m.n_ff_shexp;
+        const int F2 = m.mla && L.down_s.data ? (int) L.down_s.ne0 : m.n_ff_shexp;      // (a dense first layer's own width)
         if (!L.down_s.data) return true;
         if (!gemm_cut(L.gate_s, hqp, E / 32, E, shgup, 2 * F2, n, "shared gate") || !gemm_cut(L.up_s, hqp, E / 32, E, shgup + F2, 2 * F2, n, "shared up")) return false;
         if (m.g4) go("k_pf_geglu", g4::k_pf_geglu, dim3((unsigned) ((F2 / 32 + 7) / 8), (unsigned) n), dim3(256), 0, (const float *) shgup, (int64_t) 2 * F2, F2, shactp, (int64_t) F2 / 32);

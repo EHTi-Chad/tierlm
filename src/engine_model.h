@@ -24,6 +24,12 @@ struct layer {
     mat wq, wk, wv, wo;
     const float *q_norm, *k_norm;
     const float *bq, *bk, *bv;                   // biases on q, k and v (Qwen2; null: none)
+    // latent attention (model::mla): q's first product and its norm (none: wq reads the layer's input), the packed row's product and norm, and
+    // each head's way in and out of the packed row (16-bit or 32-bit)
+    mat wq_a, wkv_a;
+    exp kb, vb;
+    const float *q_a_norm, *kv_a_norm;
+    const float* router_bias;                    // DeepSeek V3: added to the experts' chances when choosing
     void *k_cache, *v_cache;
     size_t k_row, v_row;
     mat idx_q, idx_k;
@@ -57,6 +63,8 @@ struct model {
     int qsa_heads, qsa_dim, qsa_budget, n_qsa;
     int ctx;                                     // positions the context memory holds
     int n_expert, n_expert_used, n_ff_exp, n_ff_shexp, expert_renorm;
+    int mla, q_lora, kv_lora, nope, v_dim;       // DeepSeek's latent attention
+    int n_ff_lead, router_sigmoid;               // the dense first layers' width; experts' chances each on its own
     float expert_scale;
     int ple_dim, ple_heads, ple_kernel, ple_dil;
     const layer* layers;

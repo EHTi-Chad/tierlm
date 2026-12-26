@@ -70,8 +70,18 @@ struct G4Layer {
     Mat ple_gate, ple_out;                          // E2B / E4B's per-layer input
 };
 
+// Latent attention (Model::mla; engine/families/deepseek, engine/kernels/mla.cuh): what Layer has no place for. Layer::wq is q's product (from the
+// layer's input, or from wq_a's normed output), wo the last one; k_cache holds one row a token for every head.
+struct MlaLayer {
+    Mat wq_a, wkv_a;                                // [E -> q_lora] (none: q in one product), [E -> kv_lora + n_rot]
+    Mat kb, vb;                                     // F16 or F32: [head][kv_lora rows][nope], [head][v_dim rows][kv_lora]
+    const float * q_a_norm = nullptr, * kv_a_norm = nullptr;
+};
+
 struct Layer {
     int kind = DELTANET;
+    MlaLayer mla;
+    const float * router_bias = nullptr;            // Model::router_sigmoid: added to the chances when choosing [n_expert]
     G4Layer g4;
     NcLayer nc;
     GpoLayer gpo;
@@ -205,6 +215,11 @@ struct Model {
     int n_swa = 0;
     std::vector<float> rope_ff;     // per-pair divisors of the rotation frequency
     float swiglu_alpha = 1.702f, swiglu_limit = 7.0f;
+    // DeepSeek V2 / V3 and their kin (mla, with plain): latent attention, head_dim = kv_lora + n_rot and n_head_kv 1; the first layers dense (no router;
+    // gate_s / up_s / down_s of n_ff_lead), the rest experts beside a shared expert without a gate. rope_ff as for gpt-oss
+    bool mla = false;
+    int q_lora = 0, kv_lora = 0, nope = 0, v_dim = 0, n_ff_lead = 0;
+    bool router_sigmoid = false;    // V3: each expert's chance on its own (sigmoid), chosen by chance + router_bias
     // Gemma 4 (g4, with plain; engine/families/gemma4). n_head_kv and head_dim: the widest layer's. E2B / E4B: g4_ple the per-layer inputs'
     // width, ple_heads ple_dim (= g4_ple n_layer) floats a token come with each step (the table stays with the caller)
     bool g4 = false;

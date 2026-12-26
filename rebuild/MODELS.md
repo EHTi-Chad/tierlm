@@ -34,7 +34,7 @@ The spill columns are ticked for NVIDIA results.
 | Qwen3 (`qwen3`) | [x] | [x] | [x] s | [x] s | [ ] | [ ] | [x] s | [x] s | as Llama |
 | Qwen3 MoE (`qwen3moe`) | [x] | [x] | [x] t | [x] t | [ ] | [ ] | [x] t | [x] t | several connections; context memory that doesn't fit on the card |
 | OLMoE (`olmoe`) | [x] | [x] | [x] t | [x] t | [ ] | [ ] | [x] t | [ ] | the same |
-| DeepSeek V2 / V3 / R1, Kimi K2, Moonlight, GLM-4.7-Flash (`deepseek2`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
+| DeepSeek V2 / V3 / R1, Kimi K2, Moonlight, GLM-4.7-Flash (`deepseek2`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | written, with VRAM, RAM and SSD; right against the exact answer with made-up files only (`5080-2026-12-26-deepseek`), so nothing is ticked; no real file run. Refused: several connections, experts chosen by groups (the first V2, 236B) |
 | DeepSeek V4 Flash (`deepseek4`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
 | Nemotron 3.5 (`nemotron_h_moe`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
 | Inkling 2 (`inkling2`, `inkling2_loop`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |

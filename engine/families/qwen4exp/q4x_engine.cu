@@ -27,6 +27,7 @@
 #include "../../kernels/gemm_q8.cuh"
 #include "../../kernels/attn_t.cuh"
 #include "../../kernels/attn_r.cuh"
+#include "../../kernels/mla.cuh"
 #include "../../kernels/gemm_fp4.cuh"
 #if defined(TLM_NV4)
 #include "../../kernels/gemm_nv4.h"
@@ -873,6 +874,7 @@ public:
 #include "../nemochonk/nc_recipe.inc"
 #include "../gptoss/gpo_recipe.inc"
 #include "../gemma4/g4_recipe.inc"
+#include "../deepseek/ds_recipe.inc"
 
     int gate_of(const Layer & L) const { return L.wq.ne1 == 2 * (int64_t) nh * hd ? 1 : 0; }   // (attention with an output gate: q's rows hold both)
     void prep_plain(AttnPrepArgs & ap, const Layer & L) const { ap.bq = L.bq; ap.bk = L.bk; ap.bv = L.bv; ap.pairs = m.rope_pairs ? 1 : 0; ap.ff = m.rope_ff_dev; ap.whole = m.norm_whole ? 1 : 0; }
@@ -883,7 +885,7 @@ public:
         if (m.nc) return nc_layer(li, L, W, tr, tp, undo_mode);
         if (m.gpo) return gpo_layer(li, L, W, tr, tp);
         if (m.g4) return g4_layer(li, L, W, tr, tp);
-        const int F = m.n_ff_exp, NU = m.n_expert_used, F2 = m.n_ff_shexp;
+        const int F = m.n_ff_exp, NU = m.n_expert_used, F2 = m.plain && !L.router.data && L.down_s.data ? (int) L.down_s.ne0 : m.n_ff_shexp;   // (a dense layer's own width)
         const int * pos = cur->pos;
         if (L.ple_key.data) {                           // the n-gram embedding
             pmark(P_PLE);
@@ -955,6 +957,8 @@ public:
             ++tp;
             if (!products({{L.ssm_out, wseg(L.ssm_out, WE_INJECT, nullptr, 0)}}, oq, oq_cols(), S * Hv, W, "DeltaNet out")) return false;
             }
+        } else if (m.mla) {
+            if (!mla_layer(L, W, tr, tp)) return false;
         } else {
             const int D = m.qsa_dim, QH = m.qsa_heads, gated = gate_of(L), qs = (1 + gated) * nh * hd;
             std::vector<Prod> l;
@@ -1056,7 +1060,7 @@ public:
         ra.w = (const uint8_t *) L.router.data; ra.row_bytes = (int64_t) L.router.nb1;
         if (L.gate_inp_s.data) { ra.wg = (const uint8_t *) L.gate_inp_s.data; ra.wg_row_bytes = (int64_t) L.gate_inp_s.nb1; ra.sg = sgraw; }
         ra.h = h; ra.h_stride = E; ra.hq = hq; ra.hq_stride = E / 32; ra.ne = m.n_expert; ra.k = E; ra.topk = NU;
-        ra.mode = RT_SOFTMAX; ra.renorm = m.expert_renorm ? 1 : 0; ra.wscale = m.expert_scale != 0.0f ? m.expert_scale : 1.0f;
+        ra.mode = m.router_sigmoid ? RT_SIGMOID : RT_SOFTMAX; ra.bias = L.router_bias; ra.renorm = m.expert_renorm ? 1 : 0; ra.wscale = m.expert_scale != 0.0f ? m.expert_scale : 1.0f;
         ra.logits = rlog; ra.cnt = rcnt; ra.sel = sel; ra.wsel = wsel; ra.n_dev = &cur->n;
         const int rxi = li < (int) ramx_of.size() ? ramx_of[(size_t) li] : -1;
         const bool use_plan = rxi < 0 && !(std::getenv("TIERLM_Q4X_PLAN") && std::getenv("TIERLM_Q4X_PLAN")[0] == '0');
@@ -1097,7 +1101,7 @@ public:
         auto mx_t = [](int t) { return t == T_NVFP4 || t == T_MXFP4 || t == T_Q4_K || t == T_Q5_K || t == T_Q3_K || t == T_Q2_K || t == T_IQ4_XS || iq_type(t); };
         const bool mx = shared_mx && !sh_slot && L.down_s.data && rxi < 0 && L.gate_s.type == T_Q8_0 && L.up_s.type == T_Q8_0 &&
                         L.down_s.type == T_Q8_0 && L.up_s.nb1 == L.gate_s.nb1 && mx_t(gm.type) && mx_t(L.down.type);
-        const int Fs = mx && F2 != F ? F2 : 0, fbw = Fs ? (F > F2 ? F : F2) / 32 : 0;
+        const int Fs = (mx || sh_slot) && F2 != F ? F2 : 0, fbw = Fs ? (F > F2 ? F : F2) / 32 : 0;
         if (sh_slot || mx) { ep.shg = (const uint8_t *) L.gate_s.data; ep.shu = (const uint8_t *) L.up_s.data; ep.sh_row_bytes = (int64_t) L.gate_s.nb1; ep.sh_sc_g = ep.sh_sc_u = 1.0f; }
         ep.F = F; ep.K = E; ep.topk = NU; ep.nmax = W; ep.sel = rxi >= 0 ? r_selv : sel; ep.x = hq; ep.x_stride = E / 32; ep.act = actq; ep.n_dev = &cur->n; ep.plan = use_plan ? eplan : nullptr;
         ep.Fs = Fs; ep.act_stride = fbw;
@@ -1142,9 +1146,9 @@ public:
             }
         } else
         switch (gm.type) {
-#define X(T) case T: if constexpr (XcOk<T>::v) if (xtc) { go("k_exp_gu_tc<" #T ">", k_exp_gu_tc<T>, dim3(F / 32, W * NU + 1), dim3(128), wexp_gu_smem<T>(), ep); break; } \
-                 if (tt) go("k_exp_gate_up_t<" #T ">", k_exp_gate_up_t<T>, dim3(F / 32, W * NU + 1), dim3(128), wgemv_smem(T), ep); \
-                 else go("k_exp_gate_up<" #T ">", k_exp_gate_up<T>, dim3(F / 32, W * NU + 1), dim3(256), wgemv_smem(T), ep); break;
+#define X(T) case T: if constexpr (XcOk<T>::v) if (xtc) { go("k_exp_gu_tc<" #T ">", k_exp_gu_tc<T>, dim3((Fs > F ? Fs : F) / 32, W * NU + 1), dim3(128), wexp_gu_smem<T>(), ep); break; } \
+                 if (tt) go("k_exp_gate_up_t<" #T ">", k_exp_gate_up_t<T>, dim3((Fs > F ? Fs : F) / 32, W * NU + 1), dim3(128), wgemv_smem(T), ep); \
+                 else go("k_exp_gate_up<" #T ">", k_exp_gate_up<T>, dim3((Fs > F ? Fs : F) / 32, W * NU + 1), dim3(256), wgemv_smem(T), ep); break;
             Q4_TYPES(X) IQ_TYPES(X)
 #undef X
             default: return fail(std::string("expert weights of type ") + qtype_info(gm.type).name);
@@ -2319,9 +2323,9 @@ public:
     bool pf_alloc() {
         if (m.nc) return nc_pf_alloc();
         if (pf_mem) return true;
-        const int N = pf_cap(), NU = m.n_expert_used, F = m.n_ff_exp, F2 = m.n_ff_shexp, D = m.qsa_dim > 0 ? m.qsa_dim : 32;
+        const int N = pf_cap(), NU = m.n_expert_used, F = m.n_ff_exp, F2 = ff_w(), D = m.qsa_dim > 0 ? m.qsa_dim : 32;
         const int ps = CD + S * Hv, QD = m.qsa_heads * m.qsa_dim > 0 ? m.qsa_heads * m.qsa_dim : 32, NQ = m.n_qsa > 0 ? m.n_qsa * m.qsa_dim : 1;
-        const int oqw = (S * Hv > nh * hd ? S * Hv : nh * hd) / 32, ntap = (int) o.tap_layers.size();
+        const int oqw = m.mla ? nh * m.v_dim / 32 : (S * Hv > nh * hd ? S * Hv : nh * hd) / 32, ntap = (int) o.tap_layers.size();
         pf_tiles = (N * NU + 15) / 16 + m.n_expert;        // (tiles of 16 columns: the most there can be)
         // (experts in RAM: the products run a batch at a time, so their working memory is smaller)
         const bool dense_ram = dn_model(), in_ram = !ramx.empty() && !dense_ram;
@@ -2338,7 +2342,13 @@ public:
         PT(embp, float, (size_t) N * E); PT(plep, float, (size_t) N * (K_ple > 0 ? K_ple : 32)); PT(yp, float, (size_t) N * E);
         PT(projp, float, (size_t) N * ps); PT(bap, float, (size_t) N * 2 * Hv); PT(cvp, float, (size_t) N * CD); PT(op, float, (size_t) N * S * Hv);
         PT(ctlp, float, (size_t) (Hv > 0 ? Hv : 1) * ((N + kPfGdnC - 1) / kPfGdnC) * kPfGdnCtl); PT(oqp, A8g, (size_t) N * oqw);
+        if (m.mla) {
+            const int sub = mla_sub(N), ql = std::max(32, m.q_lora);
+            PT(qgp, float, (size_t) N * nh * mla_qw()); PT(kkp, float, (size_t) N * hd); PT(qbufp, float, (size_t) sub * nh * hd); PT(mla_op, float, (size_t) sub * nh * kMlaR);
+            PT(mla_qap, float, (size_t) N * ql); PT(mla_qaqp, A8g, (size_t) N * ql / 32);
+        } else {
         PT(qgp, float, (size_t) N * 2 * nh * hd); PT(kkp, float, (size_t) N * nkv * hd); PT(vvp, float, (size_t) N * nkv * hd); PT(qbufp, float, (size_t) N * nh * hd);
+        }
         PT(iqp, float, (size_t) N * QD); PT(ikp, float, (size_t) N * D); PT(iqbufp, float, (size_t) N * QD); PT(idxp, float, (size_t) N * NQ);
         PT(selp, int, (size_t) N * NU); PT(wselp, float, (size_t) N * NU); PT(sgp, float, N); PT(posp, int, N);
         PT(mcnt, int, m.n_expert); PT(mpos, int, (size_t) N * NU); PT(minv, int, (size_t) N * NU); PT(mte, int, nti); PT(mtp0, int, nti);
@@ -2349,7 +2359,8 @@ public:
         PT(gp, float, (size_t) N * HC * E); PT(ptok, int32_t, N); PT(pleqp, A8g, (size_t) N * std::max(32, K_ple) / 32); PT(h16p, uint16_t, (size_t) N * E); PT(act16p, uint16_t, (size_t) pf_pairs * F); PT(rlogp, float, (size_t) N * (m.n_expert + 1));
         size_t hk = 0, hv = 0;                          // (keys and values in RAM: a slice of them, and the rows' running sums)
         for (const Layer & L : m.layers) if (L.kv_host) { hk = std::max(hk, L.k_row); hv = std::max(hv, L.v_row); }
-        if (hk) { take((void **) &kvx_k, kKvSlice * hk); take((void **) &kvx_v, kKvSlice * hv); PT(kvx_carry, float, (size_t) N * nh * (hd + 2)); }
+        if (hk && m.mla) take((void **) &kvx_k, (size_t) m.ctx * hk);     // (a layer's whole context memory at a time)
+        else if (hk) { take((void **) &kvx_k, kKvSlice * hk); take((void **) &kvx_v, kKvSlice * hv); PT(kvx_carry, float, (size_t) N * nh * (hd + 2)); }
         if (m.g4 && g4_wbytes(true)) { take((void **) &g4_wk, (size_t) (m.n_swa + N) * g4_wbytes(true)); take((void **) &g4_wv, (size_t) (m.n_swa + N) * g4_wbytes(false)); }
         if (dense_ram) take((void **) &dn_ring, (size_t) dn_n * dn_bytes);
         if (in_ram) { PT(xscp, float, (size_t) 4 * m.n_expert); take((void **) &ncp_ring, (size_t) kNcPfRing * ncp_room * ncp_xb); }
@@ -2626,7 +2637,7 @@ public:
         if (!ramx.empty() && !pf_mem) return "the prompt reader's memory wasn't made with the engine";
         if (rope_n) return "positions after a picture";
         if (n_logits > 16 || n_logits > n - (n - 1) / 16 * 16) return "logits of more tokens than the last 16 wanted";
-        if (nh % nkv || nh / nkv > 64) return "more than 64 query heads a key head";
+        if (!m.mla && (nh % nkv || nh / nkv > 64)) return "more than 64 query heads a key head";
         static const bool sparse_on = !(std::getenv("TIERLM_Q4X_PREFILL_SPARSE") && std::getenv("TIERLM_Q4X_PREFILL_SPARSE")[0] == '0');   // (=0: past the budget, 16 tokens at a time)
         if (m.n_qsa > 0 && pos0 + n > m.qsa_budget && !sparse_on) return "past QSA's budget (TIERLM_Q4X_PREFILL_SPARSE=0)";
         for (const Layer & L : m.layers) {
@@ -2833,6 +2844,8 @@ public:
                    L.ssm_norm, oqp, (int64_t) S * Hv / 32, m.dn_sigmoid_gate ? 1 : 0, m.rms_eps);
                 pf_mark("DeltaNet");
                 if (!gemm_cut(L.ssm_out, oqp, S * Hv / 32, S * Hv, yp, E, n, "DeltaNet out")) return false;
+            } else if (m.mla) {
+                if (!mla_pf(L, n, pos0)) return false;
             } else {
                 const int D = m.qsa_dim, QH = m.qsa_heads, gated = gate_of(L), qs = (1 + gated) * nh * hd;
                 if (!gemm_cut(L.wq, hqp, E / 32, E, qgp, qs, n, "attention q") || !gemm_cut(L.wk, hqp, E / 32, E, kkp, nkv * hd, n, "attention k") ||
@@ -2952,7 +2965,7 @@ public:
                 if (!pf_mixer(L.mix_ffn, true, n)) return false;
                 RouterArgs ra;
                 std::memset(&ra, 0, sizeof ra);
-                ra.ne = NE; ra.k = E; ra.topk = NU; ra.mode = RT_SOFTMAX; ra.renorm = m.expert_renorm ? 1 : 0; ra.wscale = m.expert_scale != 0.0f ? m.expert_scale : 1.0f;
+                ra.ne = NE; ra.k = E; ra.topk = NU; ra.mode = m.router_sigmoid ? RT_SIGMOID : RT_SOFTMAX; ra.bias = L.router_bias; ra.renorm = m.expert_renorm ? 1 : 0; ra.wscale = m.expert_scale != 0.0f ? m.expert_scale : 1.0f;
                 ra.logits = rlogp; ra.sel = selp; ra.wsel = wselp;
                 auto rows_f = [&](const Mat & w, int rows, float * out, int stride) { return pf_rows_f(w, rows, out, stride, n); };
 #if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
@@ -2980,7 +2993,7 @@ public:
                 ra.w = (const uint8_t *) L.router.data; ra.row_bytes = (int64_t) L.router.nb1;
                 if (L.gate_inp_s.data) { ra.wg = (const uint8_t *) L.gate_inp_s.data; ra.wg_row_bytes = (int64_t) L.gate_inp_s.nb1; ra.sg = sgraw; }
                 ra.h = h; ra.h_stride = E; ra.hq = hq; ra.hq_stride = E / 32; ra.ne = NE; ra.k = E; ra.topk = NU;
-                ra.mode = RT_SOFTMAX; ra.renorm = m.expert_renorm ? 1 : 0; ra.wscale = m.expert_scale != 0.0f ? m.expert_scale : 1.0f;
+                ra.mode = m.router_sigmoid ? RT_SIGMOID : RT_SOFTMAX; ra.bias = L.router_bias; ra.renorm = m.expert_renorm ? 1 : 0; ra.wscale = m.expert_scale != 0.0f ? m.expert_scale : 1.0f;
                 ra.logits = rlog; ra.cnt = rcnt; ra.sel = sel; ra.wsel = wsel; ra.n_dev = &cur->n;
                 switch (L.router.type) {
 #define X(T) case T: go("k_router<" #T ">", k_router<T>, dim3(sms), dim3(128), wgemv_smem(T), ra); break;
@@ -3281,7 +3294,12 @@ public:
           }
 #endif
           const char * ae = std::getenv("TIERLM_Q4X_PREFILL_ATT"); pf_att_r = cc_major >= 8 && !(ae && (ae[0] == '0' || ae[0] == '1')) &&
-              opt((const void *) k_attn_r<256, KV_F16>, attn_r_smem(256)) && opt((const void *) k_attn_r<256, KV_Q8_0>, attn_r_smem(256)); }
+              opt((const void *) k_attn_r<256, KV_F16>, attn_r_smem(256)) && opt((const void *) k_attn_r<256, KV_Q8_0>, attn_r_smem(256));
+#if defined(TLM_HAS_MLA_R)
+          mla_r = m.mla && cc_major >= 8 && !(ae && ae[0] == '0') && opt((const void *) k_mla_attn_r<KV_F16>, mla_r_smem()) && opt((const void *) k_mla_attn_r<KV_Q8_0>, mla_r_smem()) &&
+              opt((const void *) k_mla_attn_r<KV_Q5_0>, mla_r_smem()) && opt((const void *) k_mla_attn_r<KV_Q4_0>, mla_r_smem());
+#endif
+        }
         if (dense2 && (cc_major < 8 || !opt((const void *) k_wq8_tc2<T_Q8_0, true>, wtc2_d2_smem()))) {
             dense2 = false;
             if (env_asked("TIERLM_Q4X_DENSE2")) std::fprintf(stderr, "engine: TIERLM_Q4X_DENSE2 isn't for this card: the products run as before\n");
@@ -3384,6 +3402,17 @@ public:
             std::string e3;
             if (!r_sync(stream, e3)) return fail(e3);
             gdn_tab = (GdnCommitLayer *) t;
+        }
+        if (m.mla && !m.rope_ff.empty()) {
+            void * t = nullptr;
+            const size_t fb = m.rope_ff.size() * sizeof(float);
+            if ((int) m.rope_ff.size() != m.n_rot / 2) return fail("rotation divisors of an unexpected count");
+            if (!r_alloc(&t, fb)) return fail("not enough VRAM for the rotation's divisors");
+            extra_dev.push_back({t, fb});
+            r_copy(t, m.rope_ff.data(), fb, H2D, stream);
+            std::string e3;
+            if (!r_sync(stream, e3)) return fail(e3);
+            mla_ff = (float *) t;
         }
         if (!m.nc && !m.gpo && (!m.g4 || g4_pf_refuse().empty()) && o.prompts && (ramx.empty() || (pf_ram_on() && (o.ram_expert || o.ram_fetch) && m.n_expert > 0) || (pf_ram_on() && dn_model())) && !pf_alloc()) {   // (no room: prompts are read 16 tokens at a time)
             std::fprintf(stderr, "engine: long prompts are read 16 tokens at a time (%s)\n", err.c_str());
@@ -3587,7 +3616,8 @@ public:
         const int QD = m.qsa_heads * m.qsa_dim > 0 ? m.qsa_heads * m.qsa_dim : 1;
         TAKE(iq, float, Wn * QD); TAKE(ik, float, Wn * (m.qsa_dim > 0 ? m.qsa_dim : 1)); TAKE(iqbuf, float, Wn * QD);
         TAKE(score, float, Wn * ss); TAKE(qsel, int, Wn * top); TAKE(qinfo, int, Wn * 2);
-        TAKE(part_o, float, Wn * nh * att_split * hd); const size_t halves = m.g4 ? 2 : 1;                // (512-wide heads: two halves)
+        if (m.mla) { TAKE(mla_qa, float, Wn * std::max(32, m.q_lora)); TAKE(mla_qaq, A8g, Wn * std::max(32, m.q_lora) / 32); TAKE(mla_o, float, Wn * nh * kMlaR); }
+        TAKE(part_o, float, Wn * nh * (m.mla ? mla_split() * kMlaR : att_split * hd)); const size_t halves = m.g4 ? 2 : 1;                // (512-wide heads: two halves)
         TAKE(part_m, float, Wn * nh * att_split * halves); TAKE(part_l, float, Wn * nh * att_split * halves);
         if (m.nc) {
             size_t fw = (size_t) m.n_ff_shexp;
@@ -3607,7 +3637,7 @@ public:
         if (o.want_picks && !family) TAKE(picks, int32_t, (size_t) m.n_layer * Wn * m.n_expert_used);
         TAKE(rlog, float, Wn * (m.n_expert + 1)); TAKE(sgraw, float, Wn); TAKE(sel, int, Wn * m.n_expert_used); TAKE(wsel, float, Wn * m.n_expert_used);
         TAKE(actq, A8g, Wn * (m.n_expert_used + 1) * std::max(m.n_ff_exp, m.n_ff_shexp) / 32);   // [c][topk + 1][max(F, Fs) / 32]: the library's layout (shared slot last)
-        TAKE(shg, float, Wn * m.n_ff_shexp); TAKE(shu, float, Wn * m.n_ff_shexp); TAKE(ysh, float, Wn * E);
+        TAKE(shg, float, Wn * ff_w()); TAKE(shu, float, Wn * ff_w()); TAKE(ysh, float, Wn * E);
         const int K = K_ple > 0 ? K_ple : 32;
         TAKE(ple_in, float, Wn * K); TAKE(pleq, A8g, Wn * K / 32); TAKE(pkey, float, Wn * HC * E); TAKE(pval, float, Wn * E); TAKE(pg, float, Wn * HC * E);
         TAKE(embd, float, Wn * E); TAKE(tok, int32_t, Wn);
@@ -3627,7 +3657,7 @@ public:
         if (std::getenv("TIERLM_Q4X_GDN_MID") && std::getenv("TIERLM_Q4X_GDN_MID")[0] == '1') TAKE(gdn_ctr, unsigned, 8);   // (off by default:
         // neutral on the 5090, and its in-product doesn't use the staged Q8_0 rows of k_wgemv_q8s)
         if (xp_on) { TAKE(xp_h, uint16_t, Wn * (m.n_expert_used + 1) * std::max(m.n_ff_exp, m.n_ff_shexp)); TAKE(xp_cnt, int, E / 16 > 0 ? E / 16 : 1); }
-        TAKE(yd, float, Wn * (m.n_expert_used + 1) * E); TAKE(yex, float, Wn * E); TAKE(shq, A8g, Wn * (m.n_ff_shexp > 0 ? m.n_ff_shexp : 32) / 32);
+        TAKE(yd, float, Wn * (m.n_expert_used + 1) * E); TAKE(yex, float, Wn * E); TAKE(shq, A8g, Wn * (ff_w() > 0 ? ff_w() : 32) / 32);
 #undef TAKE
         return off;
     }
@@ -3647,7 +3677,8 @@ public:
         auto reg_layer = [&](const Layer & L) {
             mix(L.mix_attn); mix(L.mix_ffn);
             for (const Mat * w : {&L.qkvz, &L.qkv, &L.z, &L.ba, &L.beta, &L.alpha, &L.ssm_out, &L.wq, &L.wk, &L.wv, &L.wo, &L.idx_q, &L.idx_k,
-                                  &L.router, &L.gate_up, &L.gate, &L.up, &L.down, &L.gate_s, &L.up_s, &L.down_s, &L.gate_inp_s, &L.ple_key, &L.ple_value}) mat(*w);
+                                  &L.router, &L.gate_up, &L.gate, &L.up, &L.down, &L.gate_s, &L.up_s, &L.down_s, &L.gate_inp_s, &L.ple_key, &L.ple_value, &L.mla.wq_a, &L.mla.wkv_a}) mat(*w);
+            if (m.mla) { add_range(L.mla.kb.data, L.mla.kb.nb2 * (size_t) nh); add_range(L.mla.vb.data, L.mla.vb.nb2 * (size_t) nh); vec(L.mla.q_a_norm, m.q_lora); vec(L.mla.kv_a_norm, m.kv_lora); vec(L.router_bias, m.n_expert); }
             vec(L.conv_w, (size_t) CD * m.ssm_conv); vec(L.dt, Hv); vec(L.a, Hv); vec(L.ssm_norm, S);
             vec(L.conv_state, (size_t) CD * (m.ssm_conv - 1)); vec(L.ssm_state, (size_t) Hv * S * S);
             vec(L.q_norm, (size_t) (m.norm_whole ? nh : 1) * hd); vec(L.k_norm, (size_t) (m.norm_whole ? nkv : 1) * hd); if (L.bq) vec(L.bq, (size_t) nh * hd); if (L.bk) vec(L.bk, (size_t) nkv * hd); if (L.bv) vec(L.bv, (size_t) nkv * hd);
@@ -3722,13 +3753,14 @@ public:
         if (S != 128) return bad("DeltaNet heads other than 128 wide");
         if (Hk <= 0 || Hv % Hk) return bad("DeltaNet value heads that aren't a multiple of the key heads");
         if (m.ssm_conv < 2 || m.ssm_conv > 8) return bad("an unexpected DeltaNet convolution");
-        if (hd != 128 && hd != 256 && !(hd == 64 && m.plain)) return bad("attention heads other than 64, 128 or 256 wide");
+        if (m.mla ? !mla_shapes() : false) return false;
+        if (!m.mla && hd != 128 && hd != 256 && !(hd == 64 && m.plain)) return bad("attention heads other than 64, 128 or 256 wide");
         if (m.kv_type < KV_F16 || m.kv_type > KV_Q4_0) return bad("a context memory of a type the engine doesn't have");
-        if (nkv <= 0 || nh % nkv || nh / nkv > kAttGMax) return bad("more than 16 query heads a key/value head");
+        if (nkv <= 0 || nh % nkv || (!m.mla && nh / nkv > kAttGMax)) return bad("more than 16 query heads a key/value head");
         if (m.n_rot > hd || m.n_rot % 2) return bad("an unexpected rotation width");
         if (m.n_qsa > 0 && (m.qsa_dim % 32 || m.qsa_dim > 256 || m.qsa_dim < m.n_rot || m.qsa_budget <= 0)) return bad("an unexpected QSA indexer");
         const bool dense = m.plain && m.n_expert == 0;
-        if (m.n_expert > 1024 || m.n_expert_used > 16 || (!dense && m.n_expert_used < 1) || (dense && m.n_ff_shexp < 32) || m.n_ff_exp % 32 || m.n_ff_shexp % 32 || E % 4) return bad("unexpected expert sizes");
+        if (m.n_expert > 1024 || m.n_expert_used > 16 || (!dense && m.n_expert_used < 1) || (dense && m.n_ff_shexp < 32) || m.n_ff_exp % 32 || m.n_ff_shexp % 32 || m.n_ff_lead % 32 || E % 4) return bad("unexpected expert sizes");
         if (K_ple > 0 && (K_ple % 32 || (m.ple_kernel - 1) * m.ple_dil > PLE_SL_MAX || m.ple_kernel < 1)) return bad("unexpected n-gram embedding sizes");
         if (m.n_vocab <= 0 || m.head.ne1 < m.n_vocab) return bad("the output head has fewer rows than the vocabulary");
         if (m.tok_embd.data && !(qtype_ok(m.tok_embd.type) || ftype_ok(m.tok_embd.type) || m.tok_embd.type == T_Q8_0)) return bad("an embedding type the engine can't read");
@@ -3755,16 +3787,17 @@ public:
                 if (m.v_grouped && (!L.ba.data || L.ba.ne1 != 2 * Hv)) return bad("beta and alpha that aren't stored per key head");
                 if (!ok(L.ssm_out, S * Hv, "DeltaNet out", true)) return false;
                 if (!L.conv_w || !L.dt || !L.a || !L.ssm_norm || !L.conv_state || !L.ssm_state) return bad("a DeltaNet tensor is missing");
-            } else {
+            } else if (!m.mla) {                        // (latent attention: mla_shapes)
                 if (!ok(L.wq, E, "attn_q") || !ok(L.wk, E, "attn_k") || !ok(L.wv, E, "attn_v") || !ok(L.wo, hd * nh, "attn_output", true)) return false;
                 if (L.wq.ne1 != 2 * nh * hd && !(m.plain && L.wq.ne1 == nh * hd)) return bad("attention without its output gate");
                 if ((gate_of(L) && (!L.q_norm || !L.k_norm)) || !L.k_cache || !L.v_cache) return bad("an attention tensor is missing");
                 if (L.qsa_ratio && (!ok(L.idx_q, E, "indexer q") || !ok(L.idx_k, E, "indexer k") || !L.idx_q_norm || !L.idx_k_norm || !L.kc)) return false;
             }
-            if (dense) {
+            if (dense || (m.mla && !L.router.data)) {
+                const int fw = dense ? m.n_ff_shexp : m.n_ff_lead;
                 if (L.slot_of) { if (family) return bad("a feed-forward part in RAM: standalone mode only"); continue; }
-                if (!ok(L.gate_s, E, "feed-forward gate") || !ok(L.up_s, E, "feed-forward up") || !ok(L.down_s, m.n_ff_shexp, "feed-forward down")) return false;
-                if (L.gate_s.ne1 != m.n_ff_shexp || L.up_s.ne1 != m.n_ff_shexp || L.down_s.ne1 != E) return bad("a feed-forward part of an unexpected width");
+                if (!ok(L.gate_s, E, "feed-forward gate") || !ok(L.up_s, E, "feed-forward up") || !ok(L.down_s, fw, "feed-forward down")) return false;
+                if (L.gate_s.ne1 != fw || L.up_s.ne1 != fw || L.down_s.ne1 != E) return bad("a feed-forward part of an unexpected width");
                 continue;
             }
             if (!ok(L.router, E, "router")) return false;

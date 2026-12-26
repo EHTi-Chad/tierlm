@@ -134,4 +134,6 @@ was slower.
 - What goes to RAM is chosen by the bytes a word reads, not by size: a feed-forward part is read whole, a context memory only as far as the chat has filled it (Gemma 3 27B: 13.7 tok/s against 4.5). But a prompt reads each cell many times: copy it to the card in slices first (907 tok/s against 306).
 - No file of a new model at hand: rewrite one of its nearest relative in its layout (`to_qwen3next.cpp`). It must answer as the relative does, so the reference is tested too.
 - To force the SSD with a RAM pool, set both `TIERLM_TEST_PC_RAM_MB` and `TIERLM_RAM_POOL_MB`: with one of them every expert was still in RAM. Read the `RAM pool:` line.
+- No relative at hand either: random numbers in the model's shape (`make_deepseek.cpp`) test the arithmetic in minutes. Judge them against the exact answer with rounded inputs (`Q8IN=1`), not against 0: random experts tie, and rounding alone gave 0.025.
+- A shared expert may be wider than a routed one. Prompts right and word by word wrong at the first token: look at what only the step does.
 - A comparison's switch may do nothing when everything fits: look for the line it prints before believing two equal numbers.
