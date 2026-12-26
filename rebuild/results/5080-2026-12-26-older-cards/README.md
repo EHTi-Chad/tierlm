@@ -6,7 +6,7 @@ Claude's measurements, not confirmed by Chad. RTX 5080, Ryzen 7 9800X3D. No olde
 
 A tester with an RTX 4060 Ti and a Ryzen 7 5800XT (AVX2, no AVX-512) got only "Press any key to continue": no message, no server lines. Preview 7 ran on that PC.
 In preview 8's `tierlm-cpu.dll`, functions that run while the DLL loads hold AVX-512 instructions: two `static const __m512i` of `engine/cpu/skern.inc`, and `Tabs` of `kern.inc`, worked out once a processor level in
-that level's own instructions. Read from the file's start-up table and its machine code. **Not reproduced: no such processor here, and not yet confirmed by the tester** (exit code -1073741795 would).
+that level's own instructions. Read from the file's start-up table and its machine code. **Not reproduced: no such processor here, and not yet confirmed by the tester. Preview 9 has the fix.** (exit code -1073741795 would).
 
 Fixed: plain arrays, and one table worked out in `cpu.cpp`. `rebuild/referee/cpu_start_check.py`: preview 8 has 8 start-up functions with AVX, the new build none. Both packaging scripts run it and stop if it fails; the start file
 shows the exit code when tierlm stops by itself. The processor's own tests (`parity`, `worker_test`) pass at every level after it.
@@ -30,5 +30,7 @@ Qwen3-30B-A3B up to 0.006, Qwen4 UD-Q4_K_M up to 0.027 (its experts move, so wha
 
 Qwen4 UD-Q4_K_M in five short chats, RTX 40 code and AVX2, whole card: right. The release build at AVX2: right.
 A first run without `TIERLM_Q4X_TEST_CC` gave two wrong answers of five: the engine picked RTX 50 kernels a program for the RTX 40 doesn't have. No real PC does that.
+
+On the RTX 40 code only V4, Gemma 3 4B and Qwen4 were run (its answers for V4 and Gemma equal the RTX 30 ones to the digits shown, all on the card).
 
 Not run on the older code: NemoChonk, Qwen3-Coder-Next, Gemma 3 1B and 27B, gpt-oss, Gemma 4, Flash-Next, several connections, pictures, guessing, chats past 1,400 tokens.
