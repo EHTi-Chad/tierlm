@@ -68,7 +68,7 @@ whether it's a good time for a new session. Each fact lives in one file: a rule 
 `HANDOFF.md`, today's state in `STATUS.md`, a model's state in `rebuild/MODELS.md`. This file stays under 150 lines; if it won't
 fit, the lessons move to `rebuild/LESSONS.md`. A rule is never cut.
 
-## Where things are on the 5090 PC (the development PC again since Dec 26, Chad)
+## Where things are on the 5090 PC (the development PC on Dec 26, until the evening)
 
 | Path | What |
 |---|---|
@@ -83,7 +83,7 @@ fit, the lessons move to `rebuild/LESSONS.md`. A rule is never cut.
 | `G:\Models` | models, `<publisher>\<model>\` |
 | `C:\dev\gh-cli\bin\gh.exe` | GitHub CLI, signed in as him (he can have it signed out) |
 
-## Where things are on the 5080 PC (the development PC from Dec 24 to 26)
+## Where things are on the 5080 PC (the development PC again since Dec 26, evening, Chad)
 
 These paths are that PC's only. Its scripts are kept in `rebuild\referee\pc5080` (README there); its test models and exact answers are only there.
 
