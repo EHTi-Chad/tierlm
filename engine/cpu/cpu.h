@@ -258,6 +258,11 @@ struct CodeTabs {
     int8_t tq1[5][256];                            // TQ1_0: trit n of a base-3 byte, -1..1
 };
 const CodeTabs& code_tabs();
+struct ByteTabs {                                       // every byte's number in the 8-bit float formats
+    float ue4m3h[256], e8m0h[256], e4m3[256];
+    uint16_t iq4p[256], fp4p[256];                      // a byte -> its two 4-bit codes looked up (low code in the low byte)
+};
+const ByteTabs& byte_tabs();
 
 // Kernels on floats, and the panel product (fkern.inc). In and out may be the same row in all but the products.
 enum { B_ADD, B_SUB, B_MUL, B_DIV };

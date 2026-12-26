@@ -30,6 +30,8 @@ if not exist "%CUDA_ROOT%\bin\nvcc.exe" ( echo CUDA 12.9 not found. & exit /b 1 
 set "PATH=%CUDA_ROOT%\bin;%PATH%"
 cmake -S . -B %BDIR% -G Ninja -DCMAKE_BUILD_TYPE=Release -DTIERLM_CUDA=ON -DTIERLM_PORTABLE=ON "-DCMAKE_CUDA_ARCHITECTURES=%TIERLM_CUDA_ARCHS%" -DTIERLM_VERSION=%VER% || exit /b 1
 cmake --build %BDIR% || exit /b 1
+rem (preview 8 stopped at once on every PC without AVX-512: nothing newer than plain x86-64 may run while the program loads)
+python rebuild\referee\cpu_start_check.py "%BDIR%\tierlm-cpu.dll" "%BDIR%\tierlm-server.exe" || ( echo The start-up check failed, or Python is missing: no zip. & exit /b 1 )
 set "NAME=tierlm-%VER%-windows-%CARDS%"
 set "OUT=dist\%NAME%"
 if exist "%OUT%" ( echo %OUT% is already there: move or delete it first ^(it may hold settings, chats or models^). & exit /b 1 )
@@ -61,6 +63,7 @@ echo Put your .gguf model file in this folder.> "%OUT%\models\PUT-MODEL-HERE.txt
   echo      NemoChonk-Nano-95B-A7B: Unsloth's GGUF files. On a 16 GB card with 32 GB of RAM the 58 GB UD-Q8_K_XL runs from
   echo      VRAM, RAM and the SSD together.
   echo      Qwen3.5, 3.6 and 3.8, gpt-oss 20b and 120b, Gemma 4 ^(26B-A4B, E4B^), Qwen3.8 Flash-Next.
+  echo      New: Llama 3 and Mistral, Qwen2.5, Qwen3 ^(with and without experts^), Qwen3-Coder-Next, OLMoE, Gemma 3, GLM-4.7-Flash.
   echo    A model bigger than the card goes into VRAM first, then RAM, then the SSD.
   echo    Use 16-bit context memory, and tick "Keep the busiest experts in VRAM" and "Let the VRAM experts follow the conversation".
   echo.

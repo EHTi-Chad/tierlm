@@ -37,6 +37,7 @@
 #include "../nemochonk/nc_prefill.cuh"
 #include "../gptoss/gpo_kernels.cuh"
 #include "../gemma4/g4_kernels.cuh"
+#include "../deepseek4/d4_kernels.cuh"
 
 #include <algorithm>
 #include <chrono>
@@ -750,6 +751,7 @@ public:
     bool mixer(const Mixer & mx, bool inject, int W, const char * what) {
         const int rank = m.hc_rank;
         const float s = m.hc_prescaled ? 1.0f : 1.0f / HC;
+        if (m.d4) return d4_mixer(mx, inject, W);
         if (m.plain) {                                  // one stream: the RMS norm alone, into h and hq (injf holds ones)
             HcNormArgs pn;
             std::memset(&pn, 0, sizeof pn);
@@ -875,6 +877,7 @@ public:
 #include "../gptoss/gpo_recipe.inc"
 #include "../gemma4/g4_recipe.inc"
 #include "../deepseek/ds_recipe.inc"
+#include "../deepseek4/d4_recipe.inc"
 
     int gate_of(const Layer & L) const { return L.wq.ne1 == 2 * (int64_t) nh * hd ? 1 : 0; }   // (attention with an output gate: q's rows hold both)
     void prep_plain(AttnPrepArgs & ap, const Layer & L) const { ap.bq = L.bq; ap.bk = L.bk; ap.bv = L.bv; ap.pairs = m.rope_pairs ? 1 : 0; ap.ff = m.rope_ff_dev; ap.whole = m.norm_whole ? 1 : 0; }
@@ -959,6 +962,8 @@ public:
             }
         } else if (m.mla) {
             if (!mla_layer(L, W, tr, tp)) return false;
+        } else if (m.d4) {
+            if (!d4_attention(L, W, tr, tp)) return false;
         } else {
             const int D = m.qsa_dim, QH = m.qsa_heads, gated = gate_of(L), qs = (1 + gated) * nh * hd;
             std::vector<Prod> l;
@@ -1047,7 +1052,7 @@ public:
             pmark(P_SHARED);
             if (!products({{L.gate_s, wseg(L.gate_s, WE_STORE, shg, F2)}, {L.up_s, wseg(L.up_s, WE_STORE, shu, F2)}}, hq, E / 32, E, W, "feed-forward", 1, nullptr, h, E)) return false;
             go("k_swiglu_quant", k_swiglu_quant, dim3((unsigned) std::max(8, std::min(2 * sms, W * F2 / 128))), dim3(128), 0, (const float *) shg, (const float *) shu, F2,
-               (const float *) nullptr, shq, (const Step *) cur);
+               (const float *) nullptr, shq, 0.0f, (const Step *) cur);
             if (tr && !products({{L.down_s, wseg(L.down_s, WE_STORE, trace_ptr(tr, tp), E)}}, shq, F2 / 32, F2, W, "trace")) return false;
             ++tp;
             return products({{L.down_s, wseg(L.down_s, WE_INJECT, nullptr, 0)}}, shq, F2 / 32, F2, W, "feed-forward down");
@@ -1061,12 +1066,19 @@ public:
         if (L.gate_inp_s.data) { ra.wg = (const uint8_t *) L.gate_inp_s.data; ra.wg_row_bytes = (int64_t) L.gate_inp_s.nb1; ra.sg = sgraw; }
         ra.h = h; ra.h_stride = E; ra.hq = hq; ra.hq_stride = E / 32; ra.ne = m.n_expert; ra.k = E; ra.topk = NU;
         ra.mode = m.router_sigmoid ? RT_SIGMOID : RT_SOFTMAX; ra.bias = L.router_bias; ra.renorm = m.expert_renorm ? 1 : 0; ra.wscale = m.expert_scale != 0.0f ? m.expert_scale : 1.0f;
+        if (m.d4) { ra.mode = RT_SQRT_SOFTPLUS; ra.table = L.d4.table; ra.tok = tok; }
         ra.logits = rlog; ra.cnt = rcnt; ra.sel = sel; ra.wsel = wsel; ra.n_dev = &cur->n;
         const int rxi = li < (int) ramx_of.size() ? ramx_of[(size_t) li] : -1;
         const bool use_plan = rxi < 0 && !(std::getenv("TIERLM_Q4X_PLAN") && std::getenv("TIERLM_Q4X_PLAN")[0] == '0');
         if (use_plan) ra.plan = eplan;      // (wave 8) groups listed once by the router; TIERLM_Q4X_PLAN=0: each block scans
         // (a block a row pair, weights fetched before the wait: router.cuh k_router_x; TIERLM_Q4X_ROUTER2=0: k_router)
-        if (router2_on() && router_x_ok(L.router.type, ra)) switch (L.router.type) {
+        if (m.d4) {                                     // (its own build of it: router_pick)
+            const dim3 g((unsigned) router_x_blocks(ra));
+            if (L.router.type == T_F32) go("k_router_x<T_F32,16,V4>", k_router_x<T_F32, 16, true>, g, dim3(kRxThreads), 0, ra);
+            else if (L.router.type == T_F16) go("k_router_x<T_F16,16,V4>", k_router_x<T_F16, 16, true>, g, dim3(kRxThreads), 0, ra);
+            else go("k_router_x<T_BF16,16,V4>", k_router_x<T_BF16, 16, true>, g, dim3(kRxThreads), 0, ra);
+        }
+        else if (router2_on() && router_x_ok(L.router.type, ra)) switch (L.router.type) {
             case T_F32: go("k_router_x<T_F32>", k_router_x<T_F32>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra); break;
             case T_F16: go("k_router_x<T_F16>", k_router_x<T_F16>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra); break;
             default:    go("k_router_x<T_BF16>", k_router_x<T_BF16>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra); break;
@@ -1104,7 +1116,7 @@ public:
         const int Fs = (mx || sh_slot) && F2 != F ? F2 : 0, fbw = Fs ? (F > F2 ? F : F2) / 32 : 0;
         if (sh_slot || mx) { ep.shg = (const uint8_t *) L.gate_s.data; ep.shu = (const uint8_t *) L.up_s.data; ep.sh_row_bytes = (int64_t) L.gate_s.nb1; ep.sh_sc_g = ep.sh_sc_u = 1.0f; }
         ep.F = F; ep.K = E; ep.topk = NU; ep.nmax = W; ep.sel = rxi >= 0 ? r_selv : sel; ep.x = hq; ep.x_stride = E / 32; ep.act = actq; ep.n_dev = &cur->n; ep.plan = use_plan ? eplan : nullptr;
-        ep.Fs = Fs; ep.act_stride = fbw;
+        ep.Fs = Fs; ep.act_stride = fbw; ep.clamp = L.d4.clamp; ep.clamp_s = L.d4.clamp_s;
         // (wave 8) the experts on the int8 tensor cores, weights streamed (engine/kernels/wexp_tc.cuh), every width
         ExpDownArgs dshape;
         std::memset(&dshape, 0, sizeof dshape);
@@ -1157,7 +1169,7 @@ public:
             pmark(P_SHARED);
             if (!products({{L.gate_s, wseg(L.gate_s, WE_STORE, shg, F2)}, {L.up_s, wseg(L.up_s, WE_STORE, shu, F2)}}, hq, E / 32, E, W, "shared expert")) return false;
             go("k_swiglu_quant", k_swiglu_quant, dim3(8), dim3(128), 0, (const float *) shg, (const float *) shu, F2,
-               (const float *) (L.gate_inp_s.data ? sgraw : nullptr), shq, (const Step *) cur);
+               (const float *) (L.gate_inp_s.data ? sgraw : nullptr), shq, L.d4.clamp_s, (const Step *) cur);
             if (!products({{L.down_s, wseg(L.down_s, WE_STORE, ysh, E)}}, shq, F2 / 32, F2, W, "shared expert down")) return false;
             pmark(P_EXPERTS);
         }
@@ -1317,7 +1329,7 @@ public:
         for (int c = 0; c < WMAX; ++c) h_step->pos[c] = pos0 + c;
         fill_rope(*h_step, pos0);
         if (m.tok_embd.data) std::memcpy(h_tok, tokens, (size_t) n * 4);
-        else std::memcpy(h_embd, e, (size_t) n * E * 4);
+        else { std::memcpy(h_embd, e, (size_t) n * E * 4); if (m.d4) std::memcpy(h_tok, tokens, (size_t) n * 4); }
         const bool late = K_ple > 0 && !pl && late_ple && takes_late_ple();
         if (K_ple > 0 && !late) { if (!pl) { err = "n-gram rows needed"; return 1; } std::memcpy(h_ple, pl, (size_t) n * K_ple * 4); }
         if (h_ple_ready) ple_ready(late ? 0 : 1);
@@ -1994,7 +2006,7 @@ public:
             if (!products({{L.mconv_proj, wseg(L.mconv_proj, WE_STORE, bcm, CR)}}, bxq, E / 32, E, B, "drafter MLP convolution")) return false;
             dfl_conv_go(bx, bcm, F.mbase, 0, bx2, bx2q);
             if (!products({{L.gate, wseg(L.gate, WE_STORE, bg, d.ffn)}, {L.up, wseg(L.up, WE_STORE, bu, d.ffn)}}, bx2q, E / 32, E, B, "drafter MLP")) return false;
-            go("k_swiglu_quant", k_swiglu_quant, dim3(qblocks(B, d.ffn)), dim3(128), 0, (const float *) bg, (const float *) bu, d.ffn, (const float *) nullptr, bmq, sb);
+            go("k_swiglu_quant", k_swiglu_quant, dim3(qblocks(B, d.ffn)), dim3(128), 0, (const float *) bg, (const float *) bu, d.ffn, (const float *) nullptr, bmq, 0.0f, sb);
             if (!products({{L.down, wseg(L.down, WE_STORE, btmp, E)}}, bmq, d.ffn / 32, d.ffn, B, "drafter down")) return false;
             if (dfl_fuse) dfl_conv_norm_go(btmp, bcm, F.mbase, bhid, bres, l + 1 < d.layers.size() ? dflf[l + 1].in_norm : dfl_norm, bx, bxq);
             else dfl_conv_go(btmp, bcm, F.mbase, 1, bhid, nullptr);
@@ -2629,7 +2641,7 @@ public:
     std::string pf_refuse(int n, int pos0, int n_logits) const {
         if (family) return "family mode";
         if (m.nc) return nc_pf_refuse(n, pos0, n_logits);
-        if (m.gpo) return "a family whose prompts are read 16 tokens at a time";
+        if (m.gpo || m.d4) return "a family whose prompts are read 16 tokens at a time";
         if (m.g4) { const std::string why = g4_pf_refuse(); if (!why.empty()) return why; if (!pf_wide(m.out, false)) return "a wider stream than the reader takes"; }
         if (dn_model() && !pf_ram_on()) return "feed-forward parts in RAM (TIERLM_Q4X_PREFILL_RAM=0)";
         if (pf_none) return "no room on the card for the prompt reader's memory";
@@ -3175,7 +3187,10 @@ public:
             copy(d_step, h_step, sizeof(Step), H2D);
             if (shc) copy(d_sh, h_sh, sizeof(ShCols), H2D);
             if (m.tok_embd.data) copy(tok, h_tok, (size_t) W * 4, H2D);
-            else copy(embd, h_embd, (size_t) W * E * 4, H2D);
+            else {
+                copy(embd, h_embd, (size_t) W * E * 4, H2D);
+                if (m.d4) copy(tok, h_tok, (size_t) W * 4, H2D);        // (its first layers' experts go by the token)
+            }
             if (K_ple > 0 && !(check_mode && takes_late_ple())) copy(ple_in, h_ple, (size_t) W * K_ple * 4, H2D);
         } else {
             go("k_args", k_args, dim3(1), dim3(1), 0, cur, o.dev_n_tok, o.dev_pos0, o.dev_undo, (const int32_t *) nullptr, (const int32_t *) nullptr);
@@ -3243,7 +3258,8 @@ public:
         if (m.nc) { xp_on = hc_read = false; m.dfl.on = false; m.mtp.draft_vocab = 0; }   // (qwen4exp's own kernels and drafter)
         if (m.plain) { hc_read = false; if (HC != 1) return fail("more than one stream"); }
         if (m.gpo || m.g4) { xp_on = false; m.dfl.on = false; m.mtp.on = false; }
-        if (m.nc ? !nc_shapes() : m.gpo ? !gpo_shapes() : m.g4 ? !g4_shapes() : !check_shapes()) return false;
+        if (m.d4) { hc_read = false; m.dfl.on = false; m.mtp.on = false; }
+        if (m.nc ? !nc_shapes() : m.gpo ? !gpo_shapes() : m.g4 ? !g4_shapes() : m.d4 ? !d4_shapes() : !check_shapes()) return false;
         // 16-bit n-gram taps: F32 copies (made below, once the stream exists)
         gdn_index.assign((size_t) m.n_layer, -1);
         for (int i = 0; i < m.n_layer; ++i) {
@@ -3414,7 +3430,7 @@ public:
             if (!r_sync(stream, e3)) return fail(e3);
             mla_ff = (float *) t;
         }
-        if (!m.nc && !m.gpo && (!m.g4 || g4_pf_refuse().empty()) && o.prompts && (ramx.empty() || (pf_ram_on() && (o.ram_expert || o.ram_fetch) && m.n_expert > 0) || (pf_ram_on() && dn_model())) && !pf_alloc()) {   // (no room: prompts are read 16 tokens at a time)
+        if (!m.nc && !m.gpo && !m.d4 && (!m.g4 || g4_pf_refuse().empty()) && o.prompts && (ramx.empty() || (pf_ram_on() && (o.ram_expert || o.ram_fetch) && m.n_expert > 0) || (pf_ram_on() && dn_model())) && !pf_alloc()) {   // (no room: prompts are read 16 tokens at a time)
             std::fprintf(stderr, "engine: long prompts are read 16 tokens at a time (%s)\n", err.c_str());
             err.clear();
             pf_none = true;
@@ -3632,6 +3648,12 @@ public:
             TAKE(g4_st, g4::Step, 1); TAKE(g4_sel, int, Wn * std::max(1, m.n_swa)); TAKE(g4_info, int, Wn * 2);
             TAKE(g4_y1, float, Wn * E); TAKE(g4_y2, float, Wn * E); TAKE(g4_rn, float, Wn * E); TAKE(g4_en, float, Wn * E); TAKE(g4_rq, A8g, Wn * E / 32); TAKE(g4_eq, A8g, Wn * E / 32);
             TAKE(g4_pq, A8g, Wn * P / 32); TAKE(g4_pg, float, Wn * P); TAKE(g4_pp, float, Wn * P * g4::kGateParts); TAKE(g4_pr, float, Wn * pl); TAKE(g4_pl, float, Wn * pl);
+        }
+        if (m.d4) {
+            const size_t ql = (size_t) m.q_lora, ol = (size_t) m.d4_og * m.d4_ol, id = (size_t) std::max(1, m.qsa_dim);
+            TAKE(d4_part, float, Wn * (HC * E / d4::kSlice) * (d4::kRows + 1)); TAKE(d4_qa, float, Wn * ql); TAKE(d4_qaq, A8g, Wn * ql / 32); TAKE(d4_iqr, float, Wn * QD);
+            TAKE(d4_raw[0], float, Wn * 2 * hd); TAKE(d4_raw[1], float, Wn * 2 * hd); TAKE(d4_raw[2], float, Wn * 2 * id); TAKE(d4_raw[3], float, Wn * 2 * id);
+            TAKE(d4_iw, float, Wn * std::max(1, m.qsa_heads)); TAKE(d4_oa, float, Wn * ol); TAKE(d4_oaq, A8g, Wn * ol / 32);
         }
         if (m.gpo) { TAKE(g_st, gpo::Step, 1); TAKE(g_sel, int, Wn * std::max(1, m.n_swa)); TAKE(g_info, int, Wn * 2); }
         if (o.want_picks && !family) TAKE(picks, int32_t, (size_t) m.n_layer * Wn * m.n_expert_used);
@@ -3973,7 +3995,11 @@ public:
                 std::memcpy(h_embd + (size_t) c * E, e + (size_t) c * E, (size_t) E * 4);
             }
         }
-        else { if (!e) { err = "embedding rows needed"; return 1; } std::memcpy(h_embd, e, (size_t) n * E * 4); }
+        else {
+            if (!e || (m.d4 && !tokens)) { err = "embedding rows needed"; return 1; }
+            std::memcpy(h_embd, e, (size_t) n * E * 4);
+            if (m.d4) std::memcpy(h_tok, tokens, (size_t) n * 4);
+        }
         if (K_ple > 0) { if (!pl) { err = "n-gram rows needed"; return 1; } std::memcpy(h_ple, pl, (size_t) n * K_ple * 4); }
         const bool nh_ = !out_logits && !undo && !o.trace;
         struct NoHead { bool & f; ~NoHead() { f = false; } } nh_guard{no_head};

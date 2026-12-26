@@ -19,4 +19,6 @@ echo.
 start "" /b cmd /c "ping -n 4 127.0.0.1 >nul & start http://127.0.0.1:%PORT%"
 if not exist logs mkdir logs
 "%~dp0tierlm-server.exe" --web web --port %PORT% --detailed-log --log-file "logs\preview.txt"
+set "CODE=%ERRORLEVEL%"
+if not "%CODE%"=="0" echo.& echo  tierlm stopped by itself, code %CODE%. Please send this number and the file in the logs folder back.
 pause

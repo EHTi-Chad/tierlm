@@ -33,6 +33,7 @@ struct Mixer {                      // a stream mixer (hyper-connections read)
     Mat di;                         // down and inject in one tensor (rank + HC rows), or ...
     Mat down, inj;                  // ... apart
     Mat up;                         // [rank -> HC E]
+    const float * hc_base = nullptr, * hc_scale = nullptr;   // DeepSeek V4's (down: its one matrix, norm: the block's own norm [E])
 };
 
 enum Kind : int { DELTANET = 0, ATTENTION = 1 };
@@ -78,9 +79,22 @@ struct MlaLayer {
     const float * q_a_norm = nullptr, * kv_a_norm = nullptr;
 };
 
+// DeepSeek V4's layer (engine/families/deepseek4): what Layer has no place for. Layer::wq is q's second matrix, wo the output's.
+struct D4Layer {
+    int ratio = 0;                                  // tokens an entry packs: 0 none, 4 (picked by the indexer), 128 (all of them)
+    int ring = 0, rr = 0;                           // rows of win and of keep (a token's row = its position mod rows)
+    Mat q_a, kv, o_a, c_kv, c_gate, c_ape, i_q_b, i_proj, ic_kv, ic_gate, ic_ape;
+    const float * q_a_norm = nullptr, * kv_norm = nullptr, * sinks = nullptr, * c_norm = nullptr, * ic_norm = nullptr;
+    float * win = nullptr, * keep[4] = {};          // the last tokens' rows; the compressors' inputs (kv, gate, the indexer's kv, gate)
+    uint8_t * ce = nullptr, * ie = nullptr;         // the entries, f16 (f32 with a 32-bit context memory)
+    const int32_t * table = nullptr;                // the first layers: each token id's experts [vocab][n_expert_used]
+    float clamp = 0.0f, clamp_s = 0.0f;             // the limit on the experts' and the shared expert's SwiGLU inputs (0: none)
+};
+
 struct Layer {
     int kind = DELTANET;
     MlaLayer mla;
+    D4Layer d4;
     const float * router_bias = nullptr;            // Model::router_sigmoid: added to the chances when choosing [n_expert]
     G4Layer g4;
     NcLayer nc;
@@ -220,6 +234,11 @@ struct Model {
     bool mla = false;
     int q_lora = 0, kv_lora = 0, nope = 0, v_dim = 0, n_ff_lead = 0;
     bool router_sigmoid = false;    // V3: each expert's chance on its own (sigmoid), chosen by chance + router_bias
+    // DeepSeek V4 (d4; engine/families/deepseek4): hc = 4 streams, one key/value head, n_swa the window, qsa_heads x qsa_dim the indexer and qsa_budget
+    // the entries it keeps, rope_base the window-only layers' and rope_base_swa (with rope_ff) the compressed layers', q_lora; no `plain`
+    bool d4 = false;
+    int d4_og = 0, d4_ol = 0, d4_hc_iters = 20;     // the output's groups, and what each comes down to
+    float d4_hc_eps = 1e-6f;
     // Gemma 4 (g4, with plain; engine/families/gemma4). n_head_kv and head_dim: the widest layer's. E2B / E4B: g4_ple the per-layer inputs'
     // width, ple_heads ple_dim (= g4_ple n_layer) floats a token come with each step (the table stays with the caller)
     bool g4 = false;

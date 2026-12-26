@@ -47,6 +47,11 @@ static __device__ __forceinline__ float k_fmax(float a, float b) { return fmaxf(
 static __device__ __forceinline__ float k_rsqrt(float x) { return 1.0f / k_sqrt(x); }    // (same on every side)
 static __device__ __forceinline__ float k_sigm(float x) { return 1.0f / (1.0f + k_exp(-x)); }
 static __device__ __forceinline__ float k_silu(float x) { return x / (1.0f + k_exp(-x)); }
+// SwiGLU; c > 0 (DeepSeek V4): its two inputs held to a limit first
+static __device__ __forceinline__ float k_swiglu(float g, float u, float c) {
+    if (c > 0.0f) { g = g < c ? g : c; u = u < -c ? -c : u > c ? c : u; }
+    return k_silu(g) * u;
+}
 static __device__ __forceinline__ float k_softplus(float x) { return x > 20.0f ? x : k_log1p(k_exp(x)); }
 
 // the window width from device memory, clamped to 1..kWinMax

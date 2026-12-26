@@ -31,11 +31,12 @@
 
 namespace tierlm {
 
-static const char* kArchs[] = { "qwen4exp", "nemochonk", "qwen35", "qwen35moe", "qwen3next", "gpt-oss", "gemma4", "gemma3", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe", "deepseek2" };
+static const char* kArchs[] = { "qwen4exp", "nemochonk", "qwen35", "qwen35moe", "qwen3next", "gpt-oss", "gemma4", "gemma3", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe", "deepseek2", "deepseek4" };
 bool arch_supported(const std::string& arch) {
     if (arch == "qwen3next") { const char* e = std::getenv("TIERLM_Q3N"); if (e && e[0] == '0') return false; }   // (TIERLM_Q3N=0: off)
     if (arch == "gemma3") { const char* e = std::getenv("TIERLM_G3"); if (e && e[0] == '0') return false; }   // (TIERLM_G3=0: off)
     if (arch == "deepseek2") { const char* e = std::getenv("TIERLM_DS"); if (e && e[0] == '0') return false; }   // (TIERLM_DS=0: off)
+    if (arch == "deepseek4") { const char* e = std::getenv("TIERLM_D4"); if (e && e[0] == '0') return false; }   // (TIERLM_D4=0: off)
     for (const char* a : kArchs) if (arch == a) return true;
     return false;
 }
@@ -282,7 +283,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
         return a;
     }();
     if (!file_arch.empty() && !arch_supported(file_arch))
-        throw std::runtime_error("models of type '" + file_arch + "' are not supported yet (this version runs Llama, Mistral, Qwen2 to Qwen4, NemoChonk, OLMoE, DeepSeek V2 and V3, gpt-oss, Gemma 3 and Gemma 4)");
+        throw std::runtime_error("models of type '" + file_arch + "' are not supported yet (this version runs Llama, Mistral, Qwen2 to Qwen4, NemoChonk, OLMoE, DeepSeek V2 to V4, gpt-oss, Gemma 3 and Gemma 4)");
     if (o.parallel > 1 && !Model::own_conns(file_arch, o.parallel)) {
         std::fprintf(stderr, "connections: models of type %s take one at a time so far\n", file_arch.c_str());
         o.parallel = 1;
@@ -1958,7 +1959,7 @@ void Model::LoadState::sec_placement() {
         // holds the experts of every layer used last, not all of some layers'; TIERLM_COLD_ALL=0: off, for Qwen4's
         // family alone TIERLM_Q4X_POOL=0.)
         auto off = [](const char* k) { const char* e = std::getenv(k); return e && !std::strcmp(e, "0"); };
-        const bool q4 = ((hp.arch == "qwen4exp" && hp.hc) || ((hp.arch == "qwen35moe" || hp.arch == "qwen3next") && !off("TIERLM_Q35")) || hp.plain_moe() || (hp.deepseek() && !off("TIERLM_DS")) || (hp.gptoss() && !off("TIERLM_GPO")) || (hp.gemma4 && hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && (m->kv_t_ == NT_F16 || !off("TIERLM_Q4X_KV")) &&
+        const bool q4 = ((hp.arch == "qwen4exp" && hp.hc) || ((hp.arch == "qwen35moe" || hp.arch == "qwen3next") && !off("TIERLM_Q35")) || hp.plain_moe() || (hp.deepseek() && !off("TIERLM_DS")) || hp.dsv4 || (hp.gptoss() && !off("TIERLM_GPO")) || (hp.gemma4 && hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && (m->kv_t_ == NT_F16 || !off("TIERLM_Q4X_KV")) &&
                         cuda_like(tmem::queue_name(m->gpus_[0])) && !off("TIERLM_Q4X_POOL") && !off("TIERLM_Q4X_RAMX");
         pool_ok = m->tlm_on_ && m->tlm_v2_ && (hp.nemochonk || q4) && !off("TIERLM_COLD_ALL");
         in.dense_ffn = m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen35" || hp.plain_tf() || (hp.gemma && !hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && cuda_like(tmem::queue_name(m->gpus_[0])) &&

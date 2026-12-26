@@ -1,4 +1,4 @@
-// DeepSeek V2 / V3 (and Kimi K2, Moonlight, GLM-4.7-Flash), Llama / Mistral, Qwen2, Qwen3 (dense), Gemma 3, Qwen3 MoE, OLMoE, Mixtral, and Qwen3-Next and Qwen3.5 to 3.8 with experts worked out in plain full-precision maths on the processor, no graphics card and none of the engine's code:
+// DeepSeek V4 (v4_ref.inc), DeepSeek V2 / V3 (and Kimi K2, Moonlight, GLM-4.7-Flash), Llama / Mistral, Qwen2, Qwen3 (dense), Gemma 3, Qwen3 MoE, OLMoE, Mixtral, and Qwen3-Next and Qwen3.5 to 3.8 with experts worked out in plain full-precision maths on the processor, no graphics card and none of the engine's code:
 // is the engine right?   plain_ref MODEL.gguf ids.txt engine.txt [engine2.txt ...]
 // engine.txt: `tierlm-logits MODEL --step IDS` or TIERLM_PROMPT_LENS, with TIERLM_STEP_TOP=100. Weights: F32, F16, BF16, Q8_0, Q4_K, Q5_K, Q6_K, MXFP4, NVFP4.
 // EXACT=file: the exact answer is saved there, or read from it if it is there (one file per model and ids), so more engine runs cost seconds.
@@ -18,7 +18,7 @@
 #include <vector>
 using V = std::vector<float>;
 struct T { std::vector<uint64_t> d; uint32_t t; uint64_t o; };
-static const uint8_t * mm; static uint64_t base; static std::map<std::string, T> TT; static std::map<std::string, double> K; static std::string arch, scaling;
+static const uint8_t * mm; static uint64_t base; static std::map<std::string, T> TT; static std::map<std::string, double> K; static std::map<std::string, std::vector<double>> KA; static std::string arch, scaling;
 static float half(uint16_t h) { const int e = h >> 10 & 31, m = h & 1023; const float s = h & 0x8000 ? -1.f : 1.f; return s * (e == 0 ? std::ldexp((float) m, -24) : e == 31 ? INFINITY : std::ldexp((float) (m + 1024), e - 25)); }
 static void open(const char * p) {
     HANDLE f = CreateFileA(p, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0), m = CreateFileMappingA(f, 0, PAGE_READONLY, 0, 0, 0);
@@ -29,7 +29,7 @@ static void open(const char * p) {
     u32(); const uint64_t nt = u64(), nk = u64();
     for (uint64_t i = 0; i < nk; ++i) { const std::string k = str(); const uint32_t t = u32();
         if (t == 8) { const std::string s = str(); if (k == "general.architecture") arch = s; if (k.find("rope.scaling.type") != k.npos) scaling = s; }
-        else if (t == 9) { const uint32_t e = u32(); const uint64_t n = u64(); if (e == 8) for (uint64_t j = 0; j < n; ++j) str(); else a += n * sz[e]; }
+        else if (t == 9) { const uint32_t e = u32(); const uint64_t n = u64(); if (e == 8) for (uint64_t j = 0; j < n; ++j) str(); else { if (n < 4096 && e >= 4 && e <= 6) for (uint64_t j = 0; j < n; ++j) { int32_t x; float y; std::memcpy(&x, mm + a + 4 * j, 4); std::memcpy(&y, mm + a + 4 * j, 4); KA[k].push_back(e == 6 ? (double) y : (double) x); } a += n * sz[e]; } }
         else { double v = 0; const uint8_t * q = mm + a; if (t == 4) { uint32_t x; std::memcpy(&x, q, 4); v = x; } else if (t == 5) { int32_t x; std::memcpy(&x, q, 4); v = x; } else if (t == 6) { float x; std::memcpy(&x, q, 4); v = x; }
                else if (t == 10 || t == 11) { int64_t x; std::memcpy(&x, q, 8); v = (double) x; } else if (t == 12) std::memcpy(&v, q, 8); else v = *q; K[k] = v; a += sz[t]; } }
     for (uint64_t i = 0; i < nt; ++i) { const std::string n = str(); T x; const uint32_t nd = u32(); for (uint32_t j = 0; j < nd; ++j) x.d.push_back(u64()); x.t = u32(); x.o = u64(); TT[n] = x; }
@@ -72,6 +72,7 @@ static V mul(const std::string & n, const V & x, int64_t e = 0) {               
 }
 static float eps;
 static void rms(V & x, int64_t k, const V * w) { for (size_t r = 0; r < x.size(); r += k) { double s = 0; for (int64_t i = 0; i < k; ++i) s += (double) x[r + i] * x[r + i]; const float f = (float) (1 / std::sqrt(s / k + eps)); for (int64_t i = 0; i < k; ++i) x[r + i] *= f * (w ? (*w)[i] : 1); } }
+#include "v4_ref.inc"
 int main(int argc, char ** argv) {
     if (argc < 3) return 1;
     open(argv[1]); q8in = std::getenv("Q8IN") != nullptr; const std::string A = arch + "."; auto kv = [&](const char * k, double d) { return K.count(A + k) ? K[A + k] : d; };
@@ -93,7 +94,8 @@ int main(int argc, char ** argv) {
         for (int i = 0; i < nr / 2; ++i) { const double e = 1 - std::clamp((i - lo) / std::max(hi - lo, 0.001), 0.0, 1.0); yf[i] = (float) (1 / ((1 - e) / F + e)); } }
     V x((size_t) N * E); for (int c = 0; c < N; ++c) row(TT.at("token_embd.weight"), ids[c], &x[(size_t) c * E]); if (g3) for (float & v : x) v *= std::sqrt((float) E);
     const char * ex = std::getenv("EXACT"); V keep; if (FILE * f = ex ? std::fopen(ex, "rb") : nullptr) { _fseeki64(f, 0, SEEK_END); keep.resize(_ftelli64(f) / 4); _fseeki64(f, 0, SEEK_SET); if (std::fread(keep.data(), 4, keep.size(), f) != keep.size() || keep.empty() || keep.size() % N) { std::printf("%s is no answer for these ids\n", ex); return 1; } std::fclose(f); }
-    for (int l = 0; l < (keep.empty() ? L : 0); ++l) {
+    const bool v4 = arch == "deepseek4"; if (v4 && keep.empty()) x = v4_hidden(ids);
+    for (int l = 0; l < (keep.empty() && !v4 ? L : 0); ++l) {
         const std::string B = "blk." + std::to_string(l) + "."; sw = SW > 0 && pat > 0 && (l + 1) % pat != 0; V n = vec(B + "attn_norm.weight"), h = x; rms(h, E, &n); rq(h); V y;
         if (has(B + "ssm_out.weight")) {
             const int CD = (2 * HK + HV) * S, R = HV / HK; V p, z; if (!has(B + "ssm_in.weight")) { p = mul(B + "attn_qkv.weight", h); z = mul(B + "attn_gate.weight", h); }

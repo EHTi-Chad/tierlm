@@ -41,19 +41,8 @@ static inline uint32_t rd32(const uint8_t* p) { uint32_t v; memcpy(&v, p, 4); re
 template <class X> static inline X mx(X a, X b) { return a > b ? a : b; }
 template <class X> static inline X mnn(X a, X b) { return a < b ? a : b; }
 
-struct Tabs {
-    float ue4m3h[256], e8m0h[256], e4m3[256];
-    uint16_t iq4p[256], fp4p[256];                      // a byte -> its two 4-bit codes looked up (low code in the low byte)
-    Tabs() {
-        for (int i = 0; i < 256; ++i) { ue4m3h[i] = ue4m3_half((uint8_t) i); e8m0h[i] = e8m0_half((uint8_t) i); e4m3[i] = f8e4m3((uint8_t) i); }
-        for (int i = 0; i < 256; ++i) {
-            iq4p[i] = (uint16_t) ((uint8_t) k_iq4nl_h[i & 15] | (uint8_t) k_iq4nl_h[i >> 4] << 8);
-            fp4p[i] = (uint16_t) ((uint8_t) k_fp4_h[i & 15] | (uint8_t) k_fp4_h[i >> 4] << 8);
-        }
-    }
-};
-static const Tabs g_tabs;                               // (built at load time; no guard check per call)
-static inline const Tabs& tabs() { return g_tabs; }
+static const ByteTabs& g_tabs = byte_tabs();            // (worked out in cpu.cpp, in plain code: this file's own instructions may not run while the program loads)
+static inline const ByteTabs& tabs() { return g_tabs; }
 
 #if defined(TLM_K_SCALAR)
 static inline float hf(uint16_t h) { return h2f(h); }

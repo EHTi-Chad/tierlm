@@ -7,6 +7,8 @@
 //     RT_SOFTMAX  (qwen): p = softmax(logits); the top k of p; weights p, divided by their sum if renorm (at least
 //                 2^-14, as the token engine), times wscale
 //     RT_SIGMOID  (deepseek-style): p = sigmoid(logits); picked by p + bias[e]; weights p (renormed / scaled as above)
+//     RT_SQRT_SOFTPLUS (DeepSeek V4): p = sqrt(log(1 + e^logit)), else as RT_SIGMOID
+//   With a table the experts are the token's own (table[id][j]), in its order, their weights from the logits all the same.
 //   Ties go to the lower expert id. sel[c][j], wsel[c][j] for j < k, in pick order (largest first).
 //
 // Weights: float types (F32 / F16 / BF16, as files keep routers) dotted with the float input h (exact products in a fixed
@@ -16,7 +18,7 @@
 
 namespace tlm {
 
-enum RouterMode : int { RT_SOFTMAX = 0, RT_SIGMOID = 1 };
+enum RouterMode : int { RT_SOFTMAX = 0, RT_SIGMOID = 1, RT_SQRT_SOFTPLUS = 2 };
 constexpr int kExpertsMax = 512;                // experts a router kernel takes (16 a lane)
 constexpr int kTopkMax = 16;
 
@@ -38,6 +40,7 @@ struct RouterArgs {
     // (experts.cuh's exp_group order: groups by their first (token, pick) slot, members in slot order), at plan:
     // [0] the group count, then group g at 1 + g * kPlanInts: expert, m, tokens [16], picks [16]
     int * plan;
+    const int * table, * tok;                   // or null: each token id's experts [ids][topk], the window's token ids
 };
 constexpr int kPlanInts = 2 + 2 * kWinMax;
 static inline size_t router_plan_ints(int topk) { return 1 + (size_t) kWinMax * topk * kPlanInts; }
@@ -72,6 +75,8 @@ static __device__ __forceinline__ void router_row_f(const RouterArgs & p, const 
 }
 
 // The picks of one token, by one warp: each lane holds experts lane, lane + 32, ...
+// V4: the kernel's own build for DeepSeek V4 (RT_SQRT_SOFTPLUS, the table). In every model's kernel that code cost OLMoE 3 to 4% of its speed (Dec 26)
+template <bool V4 = false>
 static __device__ __forceinline__ void router_pick(const RouterArgs & p, int c) {
     const int lane = tlm_lane();
     const volatile float * lg = p.logits + (size_t) c * (p.ne + 1);    // (written by other blocks)
@@ -93,7 +98,8 @@ static __device__ __forceinline__ void router_pick(const RouterArgs & p, int c) 
 #pragma unroll
         for (int i = 0; i < PER; ++i) {
             const int e = 32 * i + lane;
-            v[i] = e < p.ne ? k_sigm(lg[e]) : 0.0f;
+            if constexpr (V4) v[i] = e < p.ne ? k_sqrt(k_softplus(lg[e])) : 0.0f;
+            else v[i] = e < p.ne ? k_sigm(lg[e]) : 0.0f;
             key[i] = e < p.ne ? v[i] + (p.bias ? p.bias[e] : 0.0f) : -INFINITY;
         }
     }
@@ -102,6 +108,15 @@ static __device__ __forceinline__ void router_pick(const RouterArgs & p, int c) 
 #pragma unroll
     for (int j = 0; j < kTopkMax; ++j) {
         wv[j] = 0.0f; at[j] = 0;
+        if constexpr (V4)
+            if (j < p.topk && p.table) {
+                const int e = p.table[(size_t) p.tok[c] * p.topk + j];
+                float x = 0.0f;
+#pragma unroll
+                for (int i = 0; i < PER; ++i) if (i == e / 32) x = v[i];
+                wv[j] = tlm_shfl(x, e % 32); at[j] = e;
+                continue;
+            }
         if (j < p.topk) {                                                  // (the same for every lane)
             float best = -INFINITY, bw = 0.0f;
             int bi = 0x7fffffff;
@@ -249,7 +264,7 @@ static __device__ __forceinline__ void router_x_cols(const RouterArgs & p, const
     }
 }
 
-template <int T, int PER = kRxPer>                                   // (PER: numbers a thread holds at most, 256 PER a row)
+template <int T, int PER = kRxPer, bool V4 = false>                                   // (PER: numbers a thread holds at most, 256 PER a row)
 __global__ void TLM_LB1(256) k_router_x(const RouterArgs p) {
     TLM_SHARED float part[kRxRows][32][kRxWarps];
     TLM_SHARED int last;
@@ -296,7 +311,7 @@ __global__ void TLM_LB1(256) k_router_x(const RouterArgs p) {
     tlm_pdl_trigger();                  // (the experts' blocks may take their places now; they wait for this grid's end)
     if (last) {
         __threadfence();
-        for (int c = warp; c < n; c += kRxWarps) router_pick(p, c);
+        for (int c = warp; c < n; c += kRxWarps) router_pick<V4>(p, c);
         if (p.plan) {
             __syncthreads();
             router_plan(p.sel, p.topk, n, p.plan);

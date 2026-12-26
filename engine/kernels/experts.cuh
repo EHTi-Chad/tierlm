@@ -39,6 +39,7 @@ struct ExpGuArgs {
     // least max(F, Fs) / 32), and grid x = max(F, Fs) / 32. Its own weight type: k_exp_gate_up_mx<T, TS>.
     int Fs, act_stride;
     const int * plan;                                       // (wave 8) router.cuh's expert plan for these picks, or null
+    float clamp, clamp_s;                                   // DeepSeek V4: the limit on SwiGLU's inputs (0: none), the shared expert's
 };
 
 struct ExpDownArgs {
@@ -194,7 +195,7 @@ static __device__ __forceinline__ void exp_gu_body(const ExpGuArgs & p, int e, i
             wreduce<TLM_WS>(acc, m);
             uv = lane_pick(acc, lane);
         }
-        if (lane < m) as[lane][fl] = k_silu(gv * sg) * (uv * su);
+        if (lane < m) as[lane][fl] = k_swiglu(gv * sg, uv * su, e < 0 ? p.clamp_s : p.clamp);
     }
     __syncthreads();
     const int fb = exp_act_fb(p.F, p.act_stride);
@@ -320,7 +321,7 @@ static __device__ __forceinline__ void exp_gu_body_t(const ExpGuArgs & p, int e,
     const float su = e < 0 ? p.sh_sc_u : p.sc_u ? p.sc_u[e] : 1.0f;
     const int fb = exp_act_fb(p.F, p.act_stride);
     for (int c = wid; c < m; c += 4)
-        a8_put(p.act + ((size_t) tl[c] * (p.topk + 1) + jl[c]) * fb + blockIdx.x, k_silu(gs[c][lane] * sg) * (us[c][lane] * su));
+        a8_put(p.act + ((size_t) tl[c] * (p.topk + 1) + jl[c]) * fb + blockIdx.x, k_swiglu(gs[c][lane] * sg, us[c][lane] * su, e < 0 ? p.clamp_s : p.clamp));
 }
 // down: 64 threads, warp 0 / 1: rows 0-15 / 16-31 of the block's 32.
 template <int T>

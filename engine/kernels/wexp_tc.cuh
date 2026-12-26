@@ -202,7 +202,7 @@ static __device__ __forceinline__ void xc_gu_routed(const ExpGuArgs & p, int e, 
     const float su = e < 0 ? p.sh_sc_u : p.sc_u ? p.sc_u[e] : 1.0f;
     const int fb = exp_act_fb(p.F, p.act_stride);
     for (int c = wid; c < m; c += 4)
-        a8_put(p.act + ((size_t) tl[c] * (p.topk + 1) + jl[c]) * fb + blockIdx.x, k_silu(gs[c][lane] * sg) * (us[c][lane] * su));
+        a8_put(p.act + ((size_t) tl[c] * (p.topk + 1) + jl[c]) * fb + blockIdx.x, k_swiglu(gs[c][lane] * sg, us[c][lane] * su, e < 0 ? p.clamp_s : p.clamp));
 }
 // the down block of a group (rows r0 .. r0 + 31); warp w: ring rows 16 (w & 1) .. + 15 over units [4 (w >> 1), + 4) of
 // each chunk, the two K halves added in that order

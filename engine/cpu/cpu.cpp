@@ -111,6 +111,18 @@ const Kernels& kernels(int level) {
     return k_scalar::table();
 }
 
+const ByteTabs& byte_tabs() {
+    static const ByteTabs* t = [] {
+        ByteTabs* b = new ByteTabs();
+        for (int i = 0; i < 256; ++i) {
+            b->ue4m3h[i] = ue4m3_half((uint8_t) i); b->e8m0h[i] = e8m0_half((uint8_t) i); b->e4m3[i] = f8e4m3((uint8_t) i);
+            b->iq4p[i] = (uint16_t) ((uint8_t) k_iq4nl_h[i & 15] | (uint8_t) k_iq4nl_h[i >> 4] << 8);
+            b->fp4p[i] = (uint16_t) ((uint8_t) k_fp4_h[i & 15] | (uint8_t) k_fp4_h[i >> 4] << 8);
+        }
+        return b;
+    }();
+    return *t;
+}
 const CodeTabs& code_tabs() {
     static const CodeTabs* t = [] {
         CodeTabs* c = new CodeTabs();

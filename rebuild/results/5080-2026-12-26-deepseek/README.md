@@ -69,5 +69,5 @@ Speed through the server, 128K, f16, sampling on (temperature 1, top-k 20, top-p
 - The first SSD load took 254 s: the trial prompt after a first load was a whole batch, read from the drive 16 tokens at a time (220 s). It is 48 tokens now when a pool reads prompts that way (`warm` in `src/model/load.cpp`).
 - That first SSD run also lost its connection at the second reply. The test's own 280 s limit had run out by then, which is the likely reason (worked out from the times, not proven); the repeat was fine.
 - The SSD rows are kind: the file was probably still in Windows' memory.
-- Thinking: one answer's text held "</think>" with the words before it. How the chat page shows this model's thinking hasn't been looked at.
-- Qwen3.6-35B-A3B Q6_K checked again after the shared expert launch changed: 0.0047 word by word (150 tokens), 0.0035 over 5 prompts. Qwen4's recheck was stopped (Chad asked for the handoff).
+- Thinking (checked later that morning): right. One `<think>` at the start through the API; the chat page shows "Thinking..." while it runs, folds it when done, and the answer has no stray marks (405 tokens, 109.1 tok/s, sampling on). The "</think>" seen first was my test script cutting the text.
+- Qwen3.6-35B-A3B Q6_K checked again after the shared expert launch changed: 0.0047 word by word (150 tokens), 0.0035 over 5 prompts. Qwen4, both files, checked later that morning: right (`5080-2026-12-26-deepseek4`).

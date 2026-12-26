@@ -36,8 +36,12 @@ struct Sup {                                            // one unpacked block
 };
 #if defined(TLM_K_512)
 // folded sums: place 4 L + j holds group 4 j + L
-static const __m512i g_ord16 = _mm512_setr_epi32(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15);
-static const __m512i g_ord8 = _mm512_setr_epi32(0, 2, 4, 6, 0, 2, 4, 6, 1, 3, 5, 7, 1, 3, 5, 7);
+// Plain numbers, loaded where they are used. As __m512i constants Visual C++ filled them in with AVX-512 while the program was still loading, before
+// anything looks at the processor: preview 8 stopped at once, without a word, on every PC without AVX-512 (Dec 26). rebuild/referee/cpu_start_check.py looks for it.
+alignas(64) static const int32_t kOrd16[16] = {0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15};
+alignas(64) static const int32_t kOrd8[16] = {0, 2, 4, 6, 0, 2, 4, 6, 1, 3, 5, 7, 1, 3, 5, 7};
+static inline __m512i g_ord16() { return _mm512_load_si512(kOrd16); }
+static inline __m512i g_ord8() { return _mm512_load_si512(kOrd8); }
 static inline SI sdot(SI u, SI s) {
 #if defined(TLM_K_AVX512VNNI)
     return _mm512_dpbusd_epi32(_mm512_setzero_si512(), u, s);
@@ -45,8 +49,8 @@ static inline SI sdot(SI u, SI s) {
     return _mm512_madd_epi16(_mm512_maddubs_epi16(u, s), _mm512_set1_epi16(1));
 #endif
 }
-static inline void sup8(Sup& b, __m256 s) { b.s[0] = _mm512_permutexvar_ps(g_ord8, _mm512_castps256_ps512(s)); }
-static inline void sup16(Sup& b, __m256 lo, __m256 hi) { b.s[0] = _mm512_permutexvar_ps(g_ord16, _mm512_insertf32x8(_mm512_castps256_ps512(lo), hi, 1)); }
+static inline void sup8(Sup& b, __m256 s) { b.s[0] = _mm512_permutexvar_ps(g_ord8(), _mm512_castps256_ps512(s)); }
+static inline void sup16(Sup& b, __m256 lo, __m256 hi) { b.s[0] = _mm512_permutexvar_ps(g_ord16(), _mm512_insertf32x8(_mm512_castps256_ps512(lo), hi, 1)); }
 static inline SI two(__m256i a, __m256i b) { return _mm512_inserti64x4(_mm512_castsi256_si512(a), b, 1); }
 #else
 // folded sums, vector v: place 4 L + j holds group 8 v + 2 j + L
@@ -451,7 +455,7 @@ template <int MM, bool SG> static inline void sup_one(const Sup& s, const ActRow
     const SI d2 = sdotx<SG>(s.c[2], _mm512_loadu_si512(q + 128)), d3 = sdotx<SG>(s.c[3], _mm512_loadu_si512(q + 192));
     const SI e = _mm512_add_epi32(_mm512_unpacklo_epi32(d0, d1), _mm512_unpackhi_epi32(d0, d1)), h = _mm512_add_epi32(_mm512_unpacklo_epi32(d2, d3), _mm512_unpackhi_epi32(d2, d3));
     const SI k = _mm512_add_epi32(_mm512_unpacklo_epi64(e, h), _mm512_unpackhi_epi64(e, h));
-    const SV in = _mm512_permutexvar_ps(g_ord8, _mm512_castps256_ps512(_mm256_loadu_ps(a.d + i * 8)));
+    const SV in = _mm512_permutexvar_ps(g_ord8(), _mm512_castps256_ps512(_mm256_loadu_ps(a.d + i * 8)));
     f0 = _mm512_fmadd_ps(_mm512_cvtepi32_ps(k), _mm512_mul_ps(s.s[0], in), f0);
 #else
 template <int V2, bool SG> static inline void sup_half(const Sup& s, const int8_t* p, __m256 dd, SV& f) {

@@ -595,7 +595,7 @@ static __device__ __forceinline__ void xp_store(const XpGuArgs & p, const XpWalk
     const int at = xp_pos(blk * (kind == XP_SH_Q8 ? 16 : 32) + 8 * w + g);
 #pragma unroll
     for (int i = 0; i < 2; ++i)
-        if (2 * c + i < m) p.h[(size_t) row[i] * p.h_stride + at] = (uint16_t) xp_pack(k_silu(d[i] * sg) * (d[2 + i] * su), 0.0f);
+        if (2 * c + i < m) p.h[(size_t) row[i] * p.h_stride + at] = (uint16_t) xp_pack(k_swiglu(d[i] * sg, d[2 + i] * su, kind != XP_ROUTED ? p.e.clamp_s : p.e.clamp), 0.0f);
 }
 static __device__ __forceinline__ void xp_store(const XpDownArgs & p, const XpWalk & wk, int kind, int e, int m, int need, const int * row, int blk, int w, const float * d) {
     const int g = tlm_lane() >> 2, c = tlm_lane() & 3;

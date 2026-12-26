@@ -41,6 +41,8 @@ echo == Building ^(portable: any x86 processor, static runtime, RTX 20/30/40/50^
 rem CUDA architectures: 75 = RTX 20, 86 = RTX 30, 89 = RTX 40, 120 = RTX 50
 cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DTIERLM_CUDA=ON -DTIERLM_Q4X_DEV_TYPES=OFF -DTIERLM_PORTABLE=ON "-DCMAKE_CUDA_ARCHITECTURES=%ARCHS%" -DTIERLM_VERSION=%VER% || exit /b 1
 cmake --build %BDIR% || exit /b 1
+rem nothing newer than plain x86-64 may run while the program loads (preview 8 stopped at once on PCs without AVX-512)
+python rebuild\referee\cpu_start_check.py "%BDIR%\tierlm-cpu.dll" "%BDIR%\tierlm-server.exe" || ( echo The start-up check failed, or Python is missing: no zip. & exit /b 1 )
 
 echo == Collecting files ==
 set "OUT=dist\%NAME%"

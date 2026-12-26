@@ -268,7 +268,7 @@ __global__ void __launch_bounds__(256) k_plecommit(float * state, const float * 
 // A shared expert whose weights aren't the routed experts' type (the library's 9th expert slot reads one type):
 // silu(gate) x up x sigmoid(its gate) as 8-bit blocks, for its down product's WE_INJECT. (The gate's sigmoid is folded
 // in before the rounding: an 8-bit block is scale-free, so this equals scaling the product afterwards.)
-__global__ void __launch_bounds__(128) k_swiglu_quant(const float * g, const float * u, int F, const float * sg, A8g * out, const Step * st) {
+__global__ void __launch_bounds__(128) k_swiglu_quant(const float * g, const float * u, int F, const float * sg, A8g * out, float clamp, const Step * st) {
     tlm_pdl_wait();
     tlm_pdl_trigger();
     const int n = step_n(st), per = F / 32;
@@ -276,7 +276,7 @@ __global__ void __launch_bounds__(128) k_swiglu_quant(const float * g, const flo
     for (int i = warp; i < n * per; i += warps) {
         const int c = i / per, b = i % per;
         const int64_t at = (int64_t) c * F + 32 * b + lane;
-        a8_put(out + (int64_t) c * per + b, silu_f(g[at]) * u[at] * (sg ? sigm_f(sg[c]) : 1.0f));
+        a8_put(out + (int64_t) c * per + b, k_swiglu(g[at], u[at], clamp) * (sg ? sigm_f(sg[c]) : 1.0f));
     }
 }
 // (traced steps) a block output y [c][E] added to every copy: X[c][k] += y inj[c][k]

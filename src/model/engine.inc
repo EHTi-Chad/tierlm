@@ -53,6 +53,7 @@
     bool engine_picks(int n_tok, std::vector<int32_t>& routing);   // the engine's last step's expert picks, as a graph's routing is laid out
     std::string engine_nc_model();
     std::string engine_gpo_model();
+    std::string engine_d4_model();
     std::string engine_g4_model();
     void engine_g4_rows(const int32_t* ids, int n, float* out);   // Gemma 4 E2B / E4B: the tokens' rows of the per-layer table               // (NemoChonk's weights for the engine; "": done, else why not)
     void engine_free();
