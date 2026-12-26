@@ -68,18 +68,7 @@ whether it's a good time for a new session. Each fact lives in one file: a rule 
 `HANDOFF.md`, today's state in `STATUS.md`, a model's state in `rebuild/MODELS.md`. This file stays under 150 lines; if it won't
 fit, the lessons move to `rebuild/LESSONS.md`. A rule is never cut.
 
-## Where things are on the 5080 PC (the development PC since Dec 24, Chad)
-
-| Path | What |
-|---|---|
-| `C:\dev\tierlm-rebuild` | this repo; `C:\dev\CLAUDE.md` loads this file and `STATUS.md` for a session started in `C:\dev` |
-| `build-release` in it | the release build, every NVIDIA card |
-| `C:\dev\referee` | `quick.bat` builds the server only, into `full`; `build.bat VERSION` the zip; `commit.sh` commits as Chad; test output |
-| `build-dev`, `C:\dev\referee\dev.bat TARGETS` | the quick build: RTX 50 only, few weight types; never zip it |
-| `C:\dev\models` | small test models (Chad's OK before each download) |
-| `C:\tierlm\models` | models: read only |
-
-## Where things are on the 5090 PC
+## Where things are on the 5090 PC (the development PC again since Dec 26, Chad)
 
 | Path | What |
 |---|---|
@@ -93,6 +82,19 @@ fit, the lessons move to `rebuild/LESSONS.md`. A rule is never cut.
 | `rebuild\referee\qwen4-acc.sh`, `C:\dev\referee\qwen4-data` | Qwen4's accuracy test and its data |
 | `G:\Models` | models, `<publisher>\<model>\` |
 | `C:\dev\gh-cli\bin\gh.exe` | GitHub CLI, signed in as him (he can have it signed out) |
+
+## Where things are on the 5080 PC (the development PC from Dec 24 to 26)
+
+These paths are that PC's only. Its scripts are kept in `rebuild\referee\pc5080` (README there); its test models and exact answers are only there.
+
+| Path | What |
+|---|---|
+| `C:\dev\tierlm-rebuild` | this repo; `C:\dev\CLAUDE.md` loads this file and `STATUS.md` for a session started in `C:\dev` |
+| `build-release` in it | the release build, every NVIDIA card |
+| `C:\dev\referee` | `quick.bat` builds the server only, into `full`; `build.bat VERSION` the zip; `commit.sh` commits as Chad; test output |
+| `build-dev`, `C:\dev\referee\dev.bat TARGETS` | the quick build: RTX 50 only, few weight types; never zip it |
+| `C:\dev\models` | small test models (Chad's OK before each download) |
+| `C:\tierlm\models` | models: read only |
 
 ## Build
 
