@@ -2352,23 +2352,24 @@ public:
         PT(injfp, float, (size_t) N * HC);              // (first: it keeps its values, dn_lend's parts lie behind it)
         PT(Xp, float, (size_t) N * HC * E); PT(hp, float, (size_t) N * E); PT(hqp, A8g, (size_t) N * E / 32);
         PT(embp, float, (size_t) N * E); PT(plep, float, (size_t) N * (K_ple > 0 ? K_ple : 32)); PT(yp, float, (size_t) N * E);
+        const size_t w1 = m.d4 ? 0 : 1;                 // (V4: its streams and attention run in the step's own memory)
         PT(projp, float, (size_t) N * ps); PT(bap, float, (size_t) N * 2 * Hv); PT(cvp, float, (size_t) N * CD); PT(op, float, (size_t) N * S * Hv);
-        PT(ctlp, float, (size_t) (Hv > 0 ? Hv : 1) * ((N + kPfGdnC - 1) / kPfGdnC) * kPfGdnCtl); PT(oqp, A8g, (size_t) N * oqw);
+        PT(ctlp, float, (size_t) (Hv > 0 ? Hv : 1) * ((N + kPfGdnC - 1) / kPfGdnC) * kPfGdnCtl); PT(oqp, A8g, (size_t) N * oqw * w1);
         if (m.mla) {
             const int sub = mla_sub(N), ql = std::max(32, m.q_lora);
             PT(qgp, float, (size_t) N * nh * mla_qw()); PT(kkp, float, (size_t) N * hd); PT(qbufp, float, (size_t) sub * nh * hd); PT(mla_op, float, (size_t) sub * nh * kMlaR);
             PT(mla_qap, float, (size_t) N * ql); PT(mla_qaqp, A8g, (size_t) N * ql / 32);
-        } else {
+        } else if (!m.d4) {
         PT(qgp, float, (size_t) N * 2 * nh * hd); PT(kkp, float, (size_t) N * nkv * hd); PT(vvp, float, (size_t) N * nkv * hd); PT(qbufp, float, (size_t) N * nh * hd);
         }
-        PT(iqp, float, (size_t) N * QD); PT(ikp, float, (size_t) N * D); PT(iqbufp, float, (size_t) N * QD); PT(idxp, float, (size_t) N * NQ);
+        PT(iqp, float, (size_t) N * QD * w1); PT(ikp, float, (size_t) N * D * w1); PT(iqbufp, float, (size_t) N * QD * w1); PT(idxp, float, (size_t) N * NQ);
         PT(selp, int, (size_t) N * NU); PT(wselp, float, (size_t) N * NU); PT(sgp, float, N); PT(posp, int, N);
         PT(mcnt, int, m.n_expert); PT(mpos, int, (size_t) N * NU); PT(minv, int, (size_t) N * NU); PT(mte, int, nti); PT(mtp0, int, nti);
         PT(mtn, int, nti); PT(mnt, int, std::max(4, ncp_ords)); PT(gup, float, (size_t) pf_pairs * 2 * F); PT(actp, A8g, (size_t) pf_pairs * F / 32);
         PT(ydp, float, (size_t) N * NU * E); PT(shgup, float, (size_t) N * 2 * (F2 > 0 ? F2 : 32)); PT(shactp, A8g, (size_t) N * (F2 > 0 ? F2 : 32) / 32);
         PT(yshp, float, (size_t) N * E); PT(tapsp, float, (size_t) N * (ntap > 0 ? ntap : 1) * E); PT(pfst, Step, N / 16 + 1);
-        PT(xnp, float, (size_t) N * HC * E); PT(xqp, A8g, (size_t) N * HC * E / 32); PT(dnp, float, (size_t) std::max(N * 4, 8192) * (m.hc_rank + HC)); PT(zqp, A8g, (size_t) N * std::max(32, m.hc_rank) / 32);
-        PT(gp, float, (size_t) N * HC * E); PT(ptok, int32_t, N); PT(pleqp, A8g, (size_t) N * std::max(32, K_ple) / 32); PT(h16p, uint16_t, (size_t) N * E); PT(act16p, uint16_t, (size_t) pf_pairs * F); PT(rlogp, float, (size_t) N * (m.n_expert + 1));
+        PT(xnp, float, (size_t) N * HC * E * w1); PT(xqp, A8g, (size_t) N * HC * E / 32 * w1); PT(dnp, float, (size_t) std::max(N * 4, 8192) * (m.hc_rank + HC) * w1); PT(zqp, A8g, (size_t) N * std::max(32, m.hc_rank) / 32);
+        PT(gp, float, (size_t) N * HC * E * w1); PT(ptok, int32_t, N); PT(pleqp, A8g, (size_t) N * std::max(32, K_ple) / 32); PT(h16p, uint16_t, (size_t) N * E * w1); PT(act16p, uint16_t, (size_t) pf_pairs * F * w1); PT(rlogp, float, (size_t) N * (m.n_expert + 1));
         size_t hk = 0, hv = 0;                          // (keys and values in RAM: a slice of them, and the rows' running sums)
         for (const Layer & L : m.layers) if (L.kv_host) { hk = std::max(hk, L.k_row); hv = std::max(hv, L.v_row); }
         if (hk && m.mla) take((void **) &kvx_k, (size_t) m.ctx * hk);     // (a layer's whole context memory at a time)
@@ -2391,6 +2392,7 @@ public:
         }
         if (!r_alloc_host((void **) &h_pfst, sizeof(Step) * (N / 16 + 1)) || !r_alloc_host((void **) &h_pos, (size_t) N * 4) ||
             !r_alloc_host((void **) &h_pf, (size_t) N * (E + (K_ple > 0 ? K_ple : 0)) * 4)) return fail("couldn't pin host memory for prompts");
+        if (m.d4 && !r_alloc_host((void **) &h_d4tok, (size_t) N * 4)) return fail("couldn't pin host memory for prompts");
         if (dense_ram) {
             if (!dn_open()) return false;
             dn_lend((uint8_t *) Xp, off - (size_t) ((uint8_t *) Xp - (uint8_t *) pf_mem));
@@ -2489,7 +2491,7 @@ public:
                                       else go("k_gemm<" #T ",64,tc>", k_gemm<T, 64, true>, g, dim3(gemm_threads(64)), gemm_smem_bytes(T), p); break; } \
                      if (bn == 32) go("k_gemm<" #T ",32>", k_gemm<T, 32, false>, g, dim3(gemm_threads(32)), gemm_smem_bytes(T), p); \
                      else go("k_gemm<" #T ",64>", k_gemm<T, 64, false>, g, dim3(gemm_threads(64)), gemm_smem_bytes(T), p); break;
-            Q4_TYPES(X)
+            Q4_TYPES(X) IQ_TYPES(X)
 #undef X
             case T_F32: if (bn == 32) go("k_gemm_f<F32,32>", k_gemm_f<T_F32, 32>, g, dim3(kGemmThreads), 0, p); else go("k_gemm_f<F32,64>", k_gemm_f<T_F32, 64>, g, dim3(kGemmThreads), 0, p); break;
             case T_F16: if (bn == 32) go("k_gemm_f<F16,32>", k_gemm_f<T_F16, 32>, g, dim3(kGemmThreads), 0, p); else go("k_gemm_f<F16,64>", k_gemm_f<T_F16, 64>, g, dim3(kGemmThreads), 0, p); break;
@@ -2505,7 +2507,7 @@ public:
 #if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
         const int M = (int) w.ne1, blocks = ((N + kGq8B - 1) / kGq8B) * ((M + kGq8B - 1) / kGq8B);
         int q = 1;
-        if (on && pf_q8 && w.type == T_Q8_0 && w.nb1 % 16 == 0 && (uintptr_t) w.data % 16 == 0)
+        if (on && pf_q8 && !m.d4 && w.type == T_Q8_0 && w.nb1 % 16 == 0 && (uintptr_t) w.data % 16 == 0)
             while (q < 8 && blocks * q * 2 <= sms + sms / 4 && K % (128 * q * 2) == 0 && (size_t) N * M * q * 2 <= (size_t) pf_max * HC * E) q *= 2;
         if (q > 1) {
             if (!gemm_go(w, x, xs, K, gp, M, N, what, nullptr, nullptr, false, 0, 0, -1, q, (int64_t) N * M)) return false;
@@ -2641,7 +2643,8 @@ public:
     std::string pf_refuse(int n, int pos0, int n_logits) const {
         if (family) return "family mode";
         if (m.nc) return nc_pf_refuse(n, pos0, n_logits);
-        if (m.gpo || m.d4) return "a family whose prompts are read 16 tokens at a time";
+        if (m.d4) return d4_pf_refuse(n, n_logits);
+        if (m.gpo) return "a family whose prompts are read 16 tokens at a time";
         if (m.g4) { const std::string why = g4_pf_refuse(); if (!why.empty()) return why; if (!pf_wide(m.out, false)) return "a wider stream than the reader takes"; }
         if (dn_model() && !pf_ram_on()) return "feed-forward parts in RAM (TIERLM_Q4X_PREFILL_RAM=0)";
         if (pf_none) return "no room on the card for the prompt reader's memory";
@@ -2757,6 +2760,7 @@ public:
 #include "../nemochonk/nc_prefill.inc"
 #include "q4x_prefill_ram.inc"
 #include "q4x_prefill_dense.inc"
+#include "../deepseek4/d4_prefill.inc"
     bool record_prefill(int n, int pos0, bool want_hid, int n_logits) {
         const int NU = m.n_expert_used, F = m.n_ff_exp, NE = m.n_expert, nch = (n + 15) / 16;
         pf_save();
@@ -3147,13 +3151,14 @@ public:
         if (e) std::memcpy(h_pf, e, (size_t) n * E * 4);
         else if (prefill_ids && m.tok_embd.data) std::memcpy(h_pf, prefill_ids, (size_t) n * 4);
         else { err = "prefill: no embedding rows and no tokens to read them for"; return 1; }
+        if (m.d4) { if (!prefill_ids) { err = "prefill: DeepSeek V4 needs the tokens"; return 1; } std::memcpy(h_d4tok, prefill_ids, (size_t) n * 4); }
         if (K_ple > 0) { if (!pl) { err = "n-gram rows needed"; return 1; } std::memcpy(h_pf + (size_t) n * E, pl, (size_t) n * K_ple * 4); }
         wait_commit();
         pf_ms.clear();
         pf_mark(nullptr);
         struct SeqAt { Impl & e; int s; ~SeqAt() { e.seq_shift(-s); e.pf_seq = 0; } } seq_at{*this, pf_seq};
         seq_shift(pf_seq);
-        if (!(m.nc ? nc_record_prefill(n, pos0, n_logits) : record_prefill(n, pos0, out_hid != nullptr, n_logits)) || !pf_sends_done()) { if (!dn.empty()) dn_finish(false); pf_sends_done(); pf_base(); return 1; }
+        if (!(m.nc ? nc_record_prefill(n, pos0, n_logits) : m.d4 ? d4_record_prefill(n, pos0, n_logits) : record_prefill(n, pos0, out_hid != nullptr, n_logits)) || !pf_sends_done()) { if (!dn.empty()) dn_finish(false); pf_sends_done(); pf_base(); return 1; }
         std::string e2;
         if (!dn.empty() && !dn_finish(true)) return 1;
         if (!sync_step(e2)) { err = e2; return 1; }
@@ -3430,7 +3435,7 @@ public:
             if (!r_sync(stream, e3)) return fail(e3);
             mla_ff = (float *) t;
         }
-        if (!m.nc && !m.gpo && !m.d4 && (!m.g4 || g4_pf_refuse().empty()) && o.prompts && (ramx.empty() || (pf_ram_on() && (o.ram_expert || o.ram_fetch) && m.n_expert > 0) || (pf_ram_on() && dn_model())) && !pf_alloc()) {   // (no room: prompts are read 16 tokens at a time)
+        if (!m.nc && !m.gpo && (!m.d4 || d4_pf_on()) && (!m.g4 || g4_pf_refuse().empty()) && o.prompts && (ramx.empty() || (pf_ram_on() && (o.ram_expert || o.ram_fetch) && m.n_expert > 0) || (pf_ram_on() && dn_model())) && !pf_alloc()) {   // (no room: prompts are read 16 tokens at a time)
             std::fprintf(stderr, "engine: long prompts are read 16 tokens at a time (%s)\n", err.c_str());
             err.clear();
             pf_none = true;
@@ -3897,7 +3902,7 @@ public:
         for (void * p : {(void *) r_selv, (void *) r_where, (void *) r_ydummy, pf_mem}) if (p) r_free(p);
         if (h_hcr_gave) r_free_host(h_hcr_gave);
         if (h_ple_ready) r_free_host(h_ple_ready);
-        for (void * p : {(void *) h_pfst, (void *) h_pos, (void *) h_pf, (void *) h_xsc, (void *) h_cx, (void *) h_cy}) if (p) r_free_host(p);
+        for (void * p : {(void *) h_pfst, (void *) h_pos, (void *) h_pf, (void *) h_xsc, (void *) h_cx, (void *) h_cy, (void *) h_d4tok}) if (p) r_free_host(p);
         for (void * p : {(void *) h_din, (void *) h_dinc, (void *) h_dtaps, (void *) h_dout, (void *) h_demb, (void *) h_cstep, (void *) hm_ce, (void *) hm_ch, (void *) h_cmt}) if (p) r_free_host(p);
         if (h_sh) r_free_host(h_sh);
         for (void * p : {(void *) h_step, (void *) h_embd, (void *) h_tok, (void *) h_ple, (void *) h_logits, (void *) h_idx, (void *) h_hid, (void *) h_taps,

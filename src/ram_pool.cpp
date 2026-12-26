@@ -72,10 +72,11 @@ int RamPool::add_file(const std::string& path) {
     return (int)files_.size() - 1;
 }
 
-void RamPool::add_layer(int layer, int n_expert, const Part (&parts)[kParts]) {
+void RamPool::add_layer(int layer, int n_expert, const Part (&parts)[kParts], bool passing) {
     if ((int)of_.size() <= layer) of_.resize((size_t)layer + 1, -1);
     of_[(size_t)layer] = (int)layers_.size();
     Layer L;
+    L.passing = passing;
     L.index = layer; L.n = n_expert; L.first = (int)slot_of_.size();
     size_t need = 0;
     for (int k = 0; k < kParts; ++k) {
@@ -253,7 +254,7 @@ void RamPool::fetch(int layer, const int* experts, int n, char* dst, const uint8
     st_.picks += n; st_.reads += missed;
     if (bad) std::rethrow_exception(bad);
     // the ones just read stay where there is a place: a free one (an expert went to the card), or a spare expert's
-    for (int i = 0; i < n && missed > 0; ++i) {
+    for (int i = 0; i < n && missed > 0 && !L.passing; ++i) {
         const int it = L.first + experts[i];
         if (slot_of_[(size_t)it] >= 0) continue;
         if (free_.empty()) {

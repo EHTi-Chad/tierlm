@@ -32,7 +32,9 @@ public:
     RamPool& operator=(const RamPool&) = delete;
 
     int add_file(const std::string& path);                               // -> Part::file; throws if it can't be opened
-    void add_layer(int layer, int n_expert, const Part (&parts)[kParts]);   // before start
+    // before start. passing: a layer whose experts replies read by another way: fetch takes them from the drive and none stays here
+    void add_layer(int layer, int n_expert, const Part (&parts)[kParts], bool passing = false);
+    bool knows(int layer) const { return layer >= 0 && layer < (int)of_.size() && of_[(size_t)layer] >= 0; }
     // Takes up to `budget` bytes and reads the experts named in `first` (layer, expert), in that order, until it is full.
     bool start(size_t budget, const std::vector<std::pair<int, int>>& first);
 
@@ -57,7 +59,7 @@ public:
     Stats take_stats();
 
 private:
-    struct Layer { int index = -1, n = 0, first = 0; Part parts[kParts]; std::vector<const uint8_t*> at[kParts]; };
+    struct Layer { int index = -1, n = 0, first = 0; bool passing = false; Part parts[kParts]; std::vector<const uint8_t*> at[kParts]; };
     int item(int layer, int e) const { return layers_[(size_t)of_[(size_t)layer]].first + e; }
     void unlink(int it);
     void to_front(int it);

@@ -156,6 +156,7 @@ struct Q4xBox {
     std::vector<Q4xRamx> ramx;
     tlm::cpu::ExpertScratch pairs;               // (a prompt's experts on the processor: Options::ram_pairs)
     std::vector<int32_t> pair_ids;
+    RamPool* pool = nullptr;                     // the model's RAM pool (the split layers' ramx point to it too)
 };
 std::vector<Q4xRamx> q4x_ramx;                   // (set by engine_make just before tlm_create_; moved into the box)
 Q4xBox* q4x_box = nullptr;                       // the engine made last (one model, one engine)
@@ -325,26 +326,26 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len) {
         };
         if (fixed) o.ram_pairs = pairs;
         // a RAM pool: its experts move, so they are copied out, from the pool or the drive, a batch at a time
-        bool pooled = true;
-        for (const Q4xRamx& r : b->ramx) pooled = pooled && r.pool && r.pool->pool->prompts_at_once;
+        for (const Q4xRamx& r : b->ramx) if (r.pool && !b->pool) b->pool = r.pool->pool;
+        bool pooled = b->pool && b->pool->prompts_at_once;
+        for (const Q4xRamx& r : b->ramx) pooled = pooled && (r.pool || b->pool->knows(r.layer));     // (knows: a layer whole on the drive, read through it)
         if (pooled) {
             o.ram_expert_user = b;
-            o.ram_fetch_bytes = b->ramx[0].pool->pool->slot_bytes();
+            o.ram_fetch_bytes = b->pool->slot_bytes();
             o.ram_here = [](void* u, int layer, int e) {
-                for (const Q4xRamx& r : ((Q4xBox*)u)->ramx) if (r.layer == layer) return r.pool->pool->has(layer, e);
-                return false;
+                return ((Q4xBox*)u)->pool->has(layer, e);
             };
             o.ram_pairs = pairs;
             o.ram_used = [](void* u, int layer, const int* experts, int n) {
-                for (const Q4xRamx& r : ((Q4xBox*)u)->ramx) if (r.layer == layer) { r.pool->pool->used(layer, experts, n); return; }
+                if (((Q4xBox*)u)->pool->knows(layer)) ((Q4xBox*)u)->pool->used(layer, experts, n);
             };
             o.ram_fetch = [](void* u, int layer, const int* experts, int n, uint8_t* dst, const uint8_t* (*part)[4]) {
-                for (const Q4xRamx& r : ((Q4xBox*)u)->ramx) {
-                    if (r.layer != layer) continue;
-                    try { r.pool->pool->fetch(layer, experts, n, (char*)dst, part); return true; }
+                {
+                    RamPool* const pool = ((Q4xBox*)u)->pool;
+                    if (!pool->knows(layer)) return false;
+                    try { pool->fetch(layer, experts, n, (char*)dst, part); return true; }
                     catch (const std::exception& e) { std::fprintf(stderr, "RAM pool: %s\n", e.what()); return false; }
                 }
-                return false;
             };
         }
         for (const Q4xRamx& r : b->ramx) {
@@ -429,7 +430,7 @@ int q4x_dfl_ahead(void* p, int32_t anchor, int pos, const float* u) { return ((Q
 int q4x_dfl_last(void* p, float* unary, float* proj) { return ((Q4xBox*)p)->e->dfl_last(unary, proj); }
 int q4x_dfl_take(void* p, int n, int pos0) { return ((Q4xBox*)p)->e->dfl_take_taps(n, pos0); }
 int q4x_prefill(void* p, int n, int pos0, const float* e, const float* pl, int nl, float* lg, float* idx, float* hid, float* taps) {
-    ((Q4xBox*)p)->e->prefill_ids = e ? nullptr : q4x_ids;
+    ((Q4xBox*)p)->e->prefill_ids = e && !q4x_need_ids ? nullptr : q4x_ids;
     return ((Q4xBox*)p)->e->prefill(n, pos0, e, pl, nl, lg, idx, hid, taps);
 }
 int q4x_prefill_max(void* p) { return ((Q4xBox*)p)->e->prefill_max(); }

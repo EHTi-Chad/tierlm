@@ -51,6 +51,7 @@
         if (!L.down_s.data) return true;
         if (!gemm_cut(L.gate_s, hqp, E / 32, E, shgup, 2 * F2, n, "shared gate") || !gemm_cut(L.up_s, hqp, E / 32, E, shgup + F2, 2 * F2, n, "shared up")) return false;
         if (m.g4) go("k_pf_geglu", g4::k_pf_geglu, dim3((unsigned) ((F2 / 32 + 7) / 8), (unsigned) n), dim3(256), 0, (const float *) shgup, (int64_t) 2 * F2, F2, shactp, (int64_t) F2 / 32);
+        else if (m.d4) d4_swiglu(shgup, F2, shactp, n, L.d4.clamp_s);
         else go("k_moe_swiglu", k_moe_swiglu, dim3((unsigned) ((F2 / 32 + 7) / 8), (unsigned) n), dim3(256), 0, (const float *) shgup, (int64_t) 2 * F2, F2, shactp, (int64_t) F2 / 32);
         return gemm_cut(L.down_s, shactp, F2 / 32, F2, yshp, E, n, "shared down");
     }
@@ -156,7 +157,8 @@
                     g.w = at[2];
                     if (!gemm_go(L.up, hqp, E / 32, E, gup + F, 2 * F, b.np, "experts up", sc[2], idx, true, bn)) return false;
                 }
-                go("k_moe_swiglu", k_moe_swiglu, dim3((unsigned) ((F / 32 + 7) / 8), (unsigned) b.np), dim3(256), 0, (const float *) gup, (int64_t) 2 * F, F, actp, (int64_t) F / 32);
+                if (m.d4) d4_swiglu(gup, F, actp, b.np, L.d4.clamp);
+                else go("k_moe_swiglu", k_moe_swiglu, dim3((unsigned) ((F / 32 + 7) / 8), (unsigned) b.np), dim3(256), 0, (const float *) gup, (int64_t) 2 * F, F, actp, (int64_t) F / 32);
                 g.w = at[3];
                 if (!gemm_go(L.down, actp, F / 32, F, yd, E, b.np, "experts down", sc[3], nullptr, true, bn)) return false;
             }

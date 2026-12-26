@@ -38,6 +38,18 @@ static __device__ __forceinline__ float turn(const Rope & r, int t, float pos, f
     return t & 1 ? o * sn + v * cs : v * cs - o * sn;
 }
 
+// a prompt's experts: prefill_moe.cuh's k_moe_swiglu with the two inputs held to a limit. Grid (ceil(F / 256), rows); 256 threads, a warp a block of 32
+__global__ void __launch_bounds__(256) k_d4_pf_swiglu(const float * gu, int64_t gu_stride, int F, A8g * act, int64_t act_stride, float lim) {
+    tlm_pdl_wait();
+    const int j = (int) blockIdx.y, b = (int) blockIdx.x * 8 + (int) threadIdx.x / TLM_WS;
+    if (b < F / 32) {
+        const float * r = gu + (size_t) j * gu_stride;
+        const int f = 32 * b + tlm_lane();
+        a8_put(act + (size_t) j * act_stride + b, k_swiglu(r[f], r[F + f], lim));
+    }
+    tlm_pdl_trigger();
+}
+
 struct HcArgs {
     float * X; int64_t X_stride; int E;                    // [c][4][E]
     Tab fn; int rows;                                      // 24, or 4 (the last mixer)

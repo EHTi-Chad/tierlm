@@ -115,6 +115,11 @@ int Model::prompt_room_want() const {
         return (int)(room >> 20) + 24;
     }
     const char* me = std::getenv("TIERLM_Q4X_PREFILL_MAX");
+    if (hp_.dsv4) {                                // (its list in pf_alloc: the streams once, the picks' outputs, the shared expert; a pair: gate and up, their product)
+        const char* rm = std::getenv("TIERLM_Q4X_PREFILL_RING");
+        const int64_t N = std::clamp(me ? std::atoi(me) : 2048, 48, 4096), E = hp_.n_embd, NU = hp_.n_expert_used, F = hp_.n_ff_exp;
+        return (int)((N * E * 4 * (std::max(1, hp_.hc) + 4 + NU + 6) + std::min(N * NU, std::max<int64_t>(N, 8192)) * F * 10 + N * F * 10) >> 20) + std::max(16, rm ? std::atoi(rm) : 384) + 64;
+    }
     const char* re = std::getenv("TIERLM_Q4X_PREFILL_RING");
     const int64_t N = std::clamp(me ? std::atoi(me) : 2048, 48, 4096), ring = std::max(16, re ? std::atoi(re) : 384);
     const int64_t E = hp_.n_embd, HC = std::max(1, hp_.hc), NU = hp_.n_expert_used, F = hp_.n_ff_exp, pairs = std::min(N * NU, std::max<int64_t>(N, 8192));
@@ -373,7 +378,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     // prompt graph's: about 530 MB for Qwen4-35B-A3B with its DFlash drafter (RTX 5090, Dec 22). It is made at the first
     // reply, after the load's measurements, so it is counted here.
     auto need_of = [&](const Model& mm) {
-        int own = mm.tlm_on_ && mm.tlm_v2_ && (mm.hp_.arch == "qwen4exp" || mm.hp_.nemochonk || mm.hp_.one_stream() || mm.hp_.gptoss() || mm.hp_.gemma) ? (mm.hp_.plain_tf() || mm.hp_.gemma3() ? 96 : 544) + (mm.hp_.nemochonk && !mm.pool_blocks_reader() ? 1500 : mm.prompt_room_mb_) : 0;
+        int own = mm.tlm_on_ && mm.tlm_v2_ && (mm.hp_.arch == "qwen4exp" || mm.hp_.nemochonk || mm.hp_.one_stream() || mm.hp_.gptoss() || mm.hp_.gemma) ? (mm.hp_.plain_tf() || mm.hp_.gemma3() ? 96 : 544) + (mm.hp_.nemochonk && !mm.pool_blocks_reader() ? 1500 : mm.prompt_room_mb_) : mm.hp_.dsv4 && mm.prompt_room_mb_ > 0 ? 160 + mm.prompt_room_mb_ : 0;
         // A dense model whose engine was made at load: what it really took, and a little for what the first steps record. The estimate was 0.5 to 1 GB
         // over, whole feed-forward parts in RAM for nothing (Qwen3 4B at 40K on a 16 GB card: 48 tok/s with it, 152 without)
         // (not on a card that is full now: part of the engine then went to Windows' shared memory, and the card lost less than it needs)
@@ -2391,6 +2396,25 @@ void Model::LoadState::sec_pool() {
         pool->add_layer(ll.layer, E, parts);
         for (int e = 0; e < E; ++e) if (ll.slot_of[(size_t)e] < 0) first.push_back({ll.layer, e});
     }
+    // DeepSeek V4's prompt reader takes every layer's experts from here: those of the layers left whole on the drive too (replies read them as before)
+    if (const char* v4p = std::getenv("TIERLM_D4_PREFILL"); hp.dsv4 && v4p && v4p[0] == '1')
+        for (int i = 0; i < hp.n_layer; ++i) {
+            const Layer& y = m->layers_[(size_t)i];
+            if (!y.ssd || pool->knows(i)) continue;
+            RamPool::Part parts[RamPool::kParts];
+            const Tensor* const t[RamPool::kParts] = {y.gate_up_x, y.gate_x, y.up_x, y.down_x};
+            bool all = t[3] != nullptr;
+            for (int k = 0; k < RamPool::kParts; ++k) {
+                if (!t[k]) continue;
+                for (const auto& mf : m->maps_)
+                    if ((const char*)t[k]->data >= mf->data() && (const char*)t[k]->data < mf->data() + mf->size()) {
+                        parts[k].mapped = (const char*)t[k]->data; parts[k].stride = t[k]->nb[2];
+                        parts[k].file = pool->add_file(mf->path()); parts[k].off = (uint64_t)((const char*)t[k]->data - mf->data());
+                    }
+                all = all && parts[k].file >= 0;
+            }
+            if (all) pool->add_layer(i, E, parts, true);
+        }
     // the busiest first, by what earlier use taught (none yet: some of every layer)
     const std::vector<float>& u = opt.expert_usage;
     auto use = [&](const std::pair<int, int>& x) { const size_t i = (size_t)x.first * E + x.second; return i < u.size() ? u[i] : 0.0f; };
@@ -2416,7 +2440,8 @@ void Model::LoadState::sec_pool() {
     // Prompts read at once, or 16 tokens at a time? NemoChonk UD-Q8_K_XL on the 5080 PC, 53% of these experts in the pool: a prompt of 8,300 tokens
     // took 26 s against 35, but the replies after it ran at 20 tok/s against 28, and 40 against 51 with no long prompt (Dec 24)
     const char* const pp = std::getenv("TIERLM_POOL_PREFILL");
-    pool->prompts_at_once = pp && *pp ? pp[0] != '0' : (double)s.held >= 0.9 * (double)first.size();
+    const char* const v4p = std::getenv("TIERLM_D4_PREFILL");             // (DeepSeek V4: its own switch says so. 1,407 tokens in 29 s against 73, replies 2 to 15% slower)
+    pool->prompts_at_once = pp && *pp ? pp[0] != '0' : (hp.dsv4 && v4p && v4p[0] == '1') || (double)s.held >= 0.9 * (double)first.size();
     if (!pool->prompts_at_once) std::fprintf(stderr, "RAM pool: prompts are read 16 tokens at a time (%s)\n", pp && *pp ? "TIERLM_POOL_PREFILL=0" : "many experts are on the drive, and replies are faster this way; TIERLM_POOL_PREFILL=1: at once");
     m->pool_ = std::move(pool);
     m->lend_after_prompt_ = true;                                    
@@ -3264,7 +3289,8 @@ void Model::LoadState::sec_sched() {
     // (Qwen4 with experts in RAM: its prompt reader's memory, see prompt_room_mb_)
     {   const char* dn = m->gpus_.size() == 1 ? tmem::dev_name(tmem::queue_device(m->gpus_[0])) : "";
         const bool off = std::getenv("TIERLM_Q4X_PREFILL_RAM") && std::getenv("TIERLM_Q4X_PREFILL_RAM")[0] == '0';
-        if (!off && prompt_switch(false) && m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen4exp" || ((hp.one_stream() || hp.gemma3()) && (hp.is_moe() || m->dense_in_ram() || m->place_.cpu_weights <= m->ram_table_bytes()))) && cuda_like(dn) && Model::own_conns(hp.arch, opt.parallel) && !m->pool_blocks_reader() &&
+        const char* const v4p = std::getenv("TIERLM_D4_PREFILL");   // (DeepSeek V4's reader: on with =1)
+        if (!off && prompt_switch(false) && m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen4exp" || (hp.dsv4 && v4p && v4p[0] == '1') || ((hp.one_stream() || hp.gemma3()) && (hp.is_moe() || m->dense_in_ram() || m->place_.cpu_weights <= m->ram_table_bytes()))) && cuda_like(dn) && Model::own_conns(hp.arch, opt.parallel) && !m->pool_blocks_reader() &&
             (m->pool_ || m->place_.ssd_layers == 0 || m->dense_in_ram())) m->prompt_room_mb_ = m->prompt_room_want();
     }
     if (opt.batch <= 0) m->batch_ = std::min(m->prompt_room_mb_ > 0 && m->dense_in_ram() ? std::max(2048, m->dense_piece()) : hp.nemochonk || m->prompt_room_mb_ > 0 ? 2048 : 512, std::max(256, m->max_ctx_));   // (the reader's most at once; else what a stop waits for)
