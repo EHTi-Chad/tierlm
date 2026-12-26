@@ -28,7 +28,7 @@
     bool pool_blocks_reader() const { return pool_ && !pool_->prompts_at_once; }
     // Several conversations (connections) on the new engine: Qwen3.5 to 3.8, Qwen4 and NemoChonk; the others take one at a time.
     static bool own_conns(const std::string& arch, int parallel) {
-        return parallel <= 1 || (parallel <= 64 && (arch == "qwen4exp" || arch == "nemochonk" || arch == "qwen35" || arch == "qwen35moe"));
+        return parallel <= 1 || (parallel <= 64 && (arch == "qwen4exp" || arch == "nemochonk" || arch == "qwen35" || arch == "qwen35moe" || arch == "qwen3next"));
     }
     bool engine_shared(const int32_t* ids, int n_tok, const std::vector<SeqGroup>& groups, EvalOut& res);   // a step of several conversations
     int engine_mb_ = 0;                          // what the engine took of the card when it was made at load, MB

@@ -8,7 +8,7 @@ UD-Q8_K_XL (RAM and SSD), Qwen3.5-9B with a picture, Qwen3.8-9B. AMD has not bee
 From the loading code: `kArchs` in `src/model/load.cpp:34` (20 chat model types), `is_encoder_arch` in `src/encoder.cpp:14` (2
 embedding types), `is_vision_file` in `src/vision.cpp:129` (1 kind of image file), `mtp_companion` and `dflash_companion`
 (drafters). Scope: the top of `CLAUDE.md`. What hasn't been run yet, in detail:
-`STATUS.md`, "Not tested". Updated Dec 25, 2026.
+`STATUS.md`, "Not tested". Updated Dec 26, 2026.
 
 **A box is ticked only when a result exists**, and the notes name it. "Compiles" means the real compiler (CUDA 12.9 or ROCm 10), the
 whole engine file, for every card in scope. "Tested" means a real model file on a real card, on the **new** engine.
@@ -25,7 +25,7 @@ The spill columns are ticked for NVIDIA results.
 | NemoChonk (`nemochonk`) | [x] | [x] | [x] a | [x] e | [x] a | [ ] | [x] j | [x] j | c (r) |
 | Qwen3.5 / 3.6 / 3.8 dense (`qwen35`) | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [x] o | [x] o | the whole model on a card too small for its attention and context memory; c (r) |
 | Qwen3.5 / 3.6 MoE (`qwen35moe`) | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [x] o | [x] o | c (r) |
-| Qwen3-Next, Qwen3-Coder-Next (`qwen3next`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything: not supported |
+| Qwen3-Next, Qwen3-Coder-Next (`qwen3next`) | [x] | [x] | [x] v | [ ] v | [ ] g | [ ] | [ ] v | [ ] v | no real file run yet: only test files made from Qwen3.6 (v) |
 | gpt-oss 20b, 120b, HyperNova (`gpt-oss`) | [x] | [x] | [x] p | [x] p | [x] p | [ ] | [x] p | [x] p | c (r) |
 | Gemma 4 E2B, E4B, 26B, 31B (`gemma4`) | [x] | [x] | [x] q | [x] q | [x] q | [ ] | [x] q | [x] q | c (r) |
 | Gemma 3 (`gemma3`) | [x] | [x] | [x] u | [x] u | [ ] | [ ] | [x] u | [x] u | several connections; pictures |
@@ -99,6 +99,7 @@ aren't in the scope.
 - **s** `rebuild/results/5080-2026-12-25-plain`: Llama 3.2 1B and 3B, Qwen2.5 3B, Qwen3 4B, all Q8_0, against the exact answer and in short chats; spill to RAM with the last three. Flash-Next Q4_K_M in Chad's chat page on the 5090 (preview 8, 256K, q8_0, MTP): 48.6 tok/s, in `STATUS.md`. **RAM and SSD spill, long prompts, Dec 25, 8:30 PM: `5080-2026-12-25-dense-spill`** (the same files but the 1B; Qwen3.8-9B with layers in RAM too).
 - **t** `rebuild/results/5080-2026-12-25-moe`: Qwen3-30B-A3B and OLMoE-0125, both Q4_K_M, against the exact answer; OLMoE also with its experts as NVFP4 (a test file made here).
 - **u** `rebuild/results/5080-2026-12-25-gemma3`: 1B and 4B Q8_0, 27B Q4_K_M, against the exact answer; card, RAM and SSD; the 27B at 128K. There too: a dense model's context memory that doesn't fit on the card, in RAM (Gemma 3, Qwen3 4B, Qwen3.8-9B run; Llama and Qwen2 take the same path; NVIDIA only).
+- **v** `rebuild/results/5080-2026-12-26-qwen3next`: Qwen3.6-35B-A3B rewritten in Qwen3-Next's layout (all of it, and 8 layers with 512 experts, 10 used), right against the exact answer from VRAM, RAM and SSD, both ways its files store DeltaNet. "Tested" waits for a real file.
 
 RX 5000 cards: ROCm 10 as installed here has no library package for them (`scripts\install-rocm.bat` starts at the RX 6000).
 Our own code compiles for them; ggml's AMD part may not run there. It stops mattering when ggml is gone.

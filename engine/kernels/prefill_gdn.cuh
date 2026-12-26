@@ -38,6 +38,7 @@ struct PfGdnArgs {
     int Hk, Hv, grouped, N, write_state;
     int unit;                                       // 1: q and k in cv are already normed (k_pf_gdn_unit)
     float eps;
+    int ba_khead;                                   // 1: ba holds beta and alpha per key head (gdn.cuh's gdn_beta_at)
 };
 
 // Convolution: cout[c][r] = silu(sum_j w[r][j] in(c - (kc - 1) + j)), in(s) = raw[s][r] or, before the prompt, the state.
@@ -133,8 +134,8 @@ __global__ void __launch_bounds__(128) k_pf_gdn_prep(const PfGdnArgs p) {
     pf_gdn_qk(p, pf_gdn_kh(p, iv), c0, nv, qn, kn, SP, 32);
     if (tid < C) {
         const float * ba = p.ba + (size_t) (c0 + (tid < nv ? tid : 0)) * p.ba_stride;
-        beta[tid] = tid < nv ? k_sigm(ba[iv]) : 0.0f;
-        lam[tid] = tid < nv ? k_softplus(ba[p.Hv + iv] + p.dt[iv]) * p.A[iv] : 0.0f;
+        beta[tid] = tid < nv ? k_sigm(ba[gdn_beta_at(p, iv)]) : 0.0f;
+        lam[tid] = tid < nv ? k_softplus(ba[gdn_alpha_at(p, iv)] + p.dt[iv]) * p.A[iv] : 0.0f;
     }
     __syncthreads();
     if (tid == 0) for (int t = 1; t < C; ++t) lam[t] += lam[t - 1];          // cumulative, in token order

@@ -224,7 +224,7 @@ void* q4x_create(int dev, const void* gm, char* err, size_t err_len) {
     for (int j = 0; j < 4; ++j) m.rope_sec[j] = q4x_rope_sec[j];
     m.n_layer = g.n_layer; m.n_embd = g.n_embd; m.hc = g.hc; m.hc_rank = g.hc_rank; m.rms_eps = g.rms_eps; m.hc_prescaled = g.hc_prescaled != 0;
     m.ssm_state = g.ssm_state; m.ssm_k_heads = g.ssm_k_heads; m.ssm_v_heads = g.ssm_v_heads; m.ssm_conv = g.ssm_conv;
-    m.dn_sigmoid_gate = g.dn_sigmoid_gate != 0;
+    m.dn_sigmoid_gate = g.dn_sigmoid_gate != 0; m.v_grouped = g.v_grouped != 0;
     m.n_head = g.n_head; m.n_head_kv = g.n_head_kv; m.head_dim = g.head_dim; m.n_rot = g.n_rot;
     m.rope_base = g.rope_base; m.rope_scale = g.rope_scale; m.rope_attn_factor = g.rope_attn_factor; m.kq_scale = g.kq_scale;
     m.qsa_heads = g.qsa_heads; m.qsa_dim = g.qsa_dim; m.qsa_budget = g.qsa_budget; m.n_qsa = g.n_qsa; m.ctx = g.ctx;
@@ -459,7 +459,7 @@ void engine_settle() {
 
 std::vector<std::string> new_engine_families() {
 #if defined(TIERLM_Q4X_ENGINE)
-    return {"qwen4exp", "nemochonk", "qwen35", "qwen35moe", "gpt-oss", "gemma4", "gemma3", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe"};
+    return {"qwen4exp", "nemochonk", "qwen35", "qwen35moe", "qwen3next", "gpt-oss", "gemma4", "gemma3", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe"};
 #else
     return {};
 #endif
@@ -836,7 +836,7 @@ bool Model::engine_make() {
     const bool nc = false, q35 = false, ptf = false, gpo = false, g4 = false;
 #endif
     const bool own = nc || gpo || g4;                    // (a model of its own, made whole: engine_nc_model, engine_gpo_model, engine_g4_model)
-    if (!own && !q35 && (hp.arch != "qwen4exp" || !hp.hc)) return no("only Qwen4-35B-A3B's family, NemoChonk, Qwen3.5 to 3.8, gpt-oss, Gemma 3 and 4, Llama, Mixtral, Qwen2, Qwen3 and OLMoE so far");
+    if (!own && !q35 && (hp.arch != "qwen4exp" || !hp.hc)) return no("only Qwen4-35B-A3B's family, NemoChonk, Qwen3.5 to 3.8, Qwen3-Next, gpt-oss, Gemma 3 and 4, Llama, Mixtral, Qwen2, Qwen3 and OLMoE so far");
 #if defined(TIERLM_Q4X_EMU)                      // (tests: the engine's kernels on the host emulator, weights in RAM)
     const bool emu = tlm_v2_;
 #else
@@ -900,7 +900,7 @@ bool Model::engine_make() {
     m.n_layer = hp.n_layer; m.n_embd = hp.n_embd; m.hc = q35 ? 1 : hp.hc; m.rms_eps = hp.rms_eps;
     m.hc_prescaled = hc_pre_ ? 1 : 0;
     m.ssm_state = hp.ssm_state; m.ssm_k_heads = hp.ssm_k_heads; m.ssm_v_heads = hp.ssm_v_heads; m.ssm_conv = hp.ssm_conv;
-    m.dn_sigmoid_gate = hp.dn_sigmoid_gate ? 1 : 0;
+    m.dn_sigmoid_gate = hp.dn_sigmoid_gate ? 1 : 0; m.v_grouped = hp.v_grouped ? 1 : 0;
     if (ptf) { m.ssm_state = 128; m.ssm_k_heads = m.ssm_v_heads = 1; m.ssm_conv = 4; }   // (no DeltaNet layer: sizes its checks take, nothing uses them)
     m.n_head = hp.n_head; m.n_head_kv = hp.n_head_kv; m.head_dim = hp.head_dim; m.n_rot = hp.n_rot;
     m.rope_base = hp.rope_base; m.rope_scale = hp.rope_scale; m.rope_attn_factor = hp.rope_attn_factor; m.kq_scale = hp.kq_scale;
@@ -950,18 +950,19 @@ bool Model::engine_make() {
         if (y.recurrent) {
             l.kind = em::DELTANET;
             if (!y.wqkv_z && (!y.wqkv || !y.wgate)) return no("DeltaNet layers without their projections");
-            if (!y.ssm_beta_alpha && (!y.ssm_beta || !y.ssm_alpha)) return no("DeltaNet layers without beta and alpha");
+            Tensor* const ba = hp.v_grouped ? y.ssm_ba : y.ssm_beta_alpha;   // (Qwen3-Next's: per key head)
+            if (!ba && (!y.ssm_beta || !y.ssm_alpha)) return no("DeltaNet layers without beta and alpha");
             if (y.ssm_beta && y.ssm_beta->ne[1] != hp.ssm_v_heads) return no("DeltaNet with several updates a token");
             l.qkv = mat_of(need(y.wqkv_z ? nullptr : y.wqkv, "DeltaNet")); l.z = mat_of(need(y.wqkv_z ? nullptr : y.wgate, "DeltaNet"));
-            l.beta = mat_of(need(y.ssm_beta_alpha ? nullptr : y.ssm_beta, "DeltaNet")); l.alpha = mat_of(need(y.ssm_beta_alpha ? nullptr : y.ssm_alpha, "DeltaNet"));
+            l.beta = mat_of(need(ba ? nullptr : y.ssm_beta, "DeltaNet")); l.alpha = mat_of(need(ba ? nullptr : y.ssm_alpha, "DeltaNet"));
             if (y.conv_states.empty() || y.ssm_states.empty()) return no("DeltaNet memories missing");
-            l.qkvz = mat_of(need(y.wqkv_z, "DeltaNet")); l.ba = mat_of(need(y.ssm_beta_alpha, "DeltaNet")); l.ssm_out = mat_of(need(y.ssm_out, "DeltaNet"));
+            l.qkvz = mat_of(need(y.wqkv_z, "DeltaNet")); l.ba = mat_of(need(ba, "DeltaNet")); l.ssm_out = mat_of(need(y.ssm_out, "DeltaNet"));
             l.conv_w = f32p(need(y.ssm_conv1d, "DeltaNet")); l.dt = f32p(need(y.ssm_dt, "DeltaNet")); l.a = f32p(need(y.ssm_a, "DeltaNet"));
             l.ssm_norm = f32p(need(y.ssm_norm, "DeltaNet"));
             Tensor *cs = y.conv_states[0], *ss = y.ssm_states[0];
             if (!cs || !ss || cs->type != NT_F32 || ss->type != NT_F32 || (!emu && !on_card(cs)) || (!emu && !on_card(ss))) return no("DeltaNet memories not on the card");
             l.conv_state = (float*)cs->data; l.ssm_state = (float*)ss->data;
-            if (y.ssm_conv_b || y.ssm_in || y.ssm_ba) return no("this DeltaNet variant");
+            if (y.ssm_conv_b) return no("this DeltaNet variant");
         } else {
             l.kind = em::ATTENTION;
             if ((!hp.gated_attn && !ptf) || (y.bq && !ptf) || y.bo || y.attn_post_norm || y.sinks) return no("this attention variant");

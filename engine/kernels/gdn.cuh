@@ -51,12 +51,13 @@ struct GdnArgs {
 constexpr int kGdnV2From = 4;
 
 // where value head iv's beta and alpha sit in a token's ba row
-static __device__ __forceinline__ int gdn_beta_at(const GdnArgs & p, int iv) {
+// (P: GdnArgs, or a prompt's PfGdnArgs)
+template <class P> static __device__ __forceinline__ int gdn_beta_at(const P & p, int iv) {
     if (!p.ba_khead) return iv;
     const int R = p.Hv / p.Hk;
     return (iv / R) * 2 * R + iv % R;
 }
-static __device__ __forceinline__ int gdn_alpha_at(const GdnArgs & p, int iv) {
+template <class P> static __device__ __forceinline__ int gdn_alpha_at(const P & p, int iv) {
     if (!p.ba_khead) return p.Hv + iv;
     const int R = p.Hv / p.Hk;
     return (iv / R) * 2 * R + R + iv % R;

@@ -123,7 +123,7 @@ struct Hparams {
     int hidden_width() const { return hc ? hc * n_embd : n_embd; }
     // Qwen3.5 / 3.6 / 3.8, dense and mixture of experts: the new engine runs them as Qwen4 with one stream and no mixers
     bool gptoss() const { return arch == "gpt-oss"; }
-    bool qwen35() const { return arch == "qwen35" || arch == "qwen35moe"; }
+    bool qwen35() const { return arch == "qwen35" || arch == "qwen35moe" || arch == "qwen3next"; }   // (Qwen3-Next: the same, its DeltaNet heads in another order, v_grouped)
     bool plain_tf() const { return (arch == "llama" || arch == "qwen2" || arch == "qwen3") && n_expert == 0; }   // every layer attention and a dense part
     // Qwen3 MoE, OLMoE, Mixtral: the same attention, and routed experts without a shared one
     bool plain_moe() const { return (arch == "llama" || arch == "qwen3moe" || arch == "olmoe") && n_expert > 0; }

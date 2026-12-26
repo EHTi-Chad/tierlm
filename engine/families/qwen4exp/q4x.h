@@ -165,6 +165,7 @@ struct Model {
     bool hc_prescaled = false;      // the mixers' norm weights hold the 1/HC already
     int ssm_state = 0, ssm_k_heads = 0, ssm_v_heads = 0, ssm_conv = 0;
     bool dn_sigmoid_gate = true;
+    bool v_grouped = false;         // Qwen3-Next: value heads grouped by key head (else tiled), and ba per key head: [R betas | R alphas] each
     int n_head = 0, n_head_kv = 0, head_dim = 0, n_rot = 0;
     float rope_base = 10000.0f, rope_scale = 1.0f, rope_attn_factor = 1.0f, kq_scale = 0.0f;
     int qsa_heads = 0, qsa_dim = 0, qsa_budget = 0, n_qsa = 0;

@@ -48,6 +48,7 @@ struct model {
     int hc_prescaled;                            // the mixers' norms already hold 1 / hc
     float rms_eps;
     int ssm_state, ssm_k_heads, ssm_v_heads, ssm_conv, dn_sigmoid_gate;
+    int v_grouped;                               // Qwen3-Next: value heads grouped by key head, beta and alpha (ba) per key head
     int n_head, n_head_kv, head_dim, n_rot;
     float rope_base, rope_scale, rope_attn_factor, kq_scale;
     int norm_whole;                              // q_norm and k_norm over all of a token's heads together (OLMoE), not each head

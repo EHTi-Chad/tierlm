@@ -843,7 +843,7 @@ public:
         std::memset(&a, 0, sizeof a);
         a.state = L.ssm_state; a.cv = dcv[g]; a.cv_stride = CD; a.ba = bab[g]; a.ba_stride = 2 * Hv; a.dt = L.dt; a.A = L.a;
         a.o = dno; a.o_stride = S * Hv; a.z = proj[g] + CD; a.z_stride = CD + S * Hv; a.norm_w = L.ssm_norm; a.oq = oq; a.oq_stride = oq_cols();
-        a.cnt = dncnt; a.sig_gate = m.dn_sigmoid_gate ? 1 : 0; a.Hk = Hk; a.Hv = Hv; a.grouped = 0; a.eps = m.rms_eps; a.n_dev = &cur->n; a.gdn_v = knob_gdn(); a.sh = shc; a.sh_stride = L.ssm_next;
+        a.cnt = dncnt; a.sig_gate = m.dn_sigmoid_gate ? 1 : 0; a.Hk = Hk; a.Hv = Hv; a.grouped = a.ba_khead = m.v_grouped ? 1 : 0; a.eps = m.rms_eps; a.n_dev = &cur->n; a.gdn_v = knob_gdn(); a.sh = shc; a.sh_stride = L.ssm_next;
         return a;
     }
     // the conversation state advanced by Step::n_keep tokens: DeltaNet memories and convolution inputs, n-gram history
@@ -2817,7 +2817,7 @@ public:
                 PfGdnArgs ga;
                 std::memset(&ga, 0, sizeof ga);
                 ga.cv = cvp; ga.cv_stride = CD; ga.ba = bap; ga.ba_stride = 2 * Hv; ga.dt = L.dt; ga.A = L.a; ga.o = op; ga.o_stride = S * Hv;
-                ga.ctl = ctlp; ga.Hk = Hk; ga.Hv = Hv; ga.grouped = 0; ga.N = n; ga.write_state = 1; ga.eps = m.rms_eps;
+                ga.ctl = ctlp; ga.Hk = Hk; ga.Hv = Hv; ga.grouped = ga.ba_khead = m.v_grouped ? 1 : 0; ga.N = n; ga.write_state = 1; ga.eps = m.rms_eps;
                 go("k_pf_gdn_unit", k_pf_gdn_unit, dim3((unsigned) ((n * 2 * Hk + 7) / 8)), dim3(256), 0, cvp, (int64_t) CD, Hk, n, m.rms_eps);
                 ga.unit = 1;
                 for (const PfSegAt & g : pfs) {
@@ -3752,6 +3752,7 @@ public:
             if (L.kind == DELTANET) {
                 if (L.qkvz.data ? !ok(L.qkvz, E, "DeltaNet qkvz") : (!ok(L.qkv, E, "DeltaNet qkv") || !ok(L.z, E, "DeltaNet gate"))) return false;
                 if (L.ba.data ? !ok(L.ba, E, "DeltaNet beta/alpha") : (!ok(L.beta, E, "DeltaNet beta") || !ok(L.alpha, E, "DeltaNet alpha"))) return false;
+                if (m.v_grouped && (!L.ba.data || L.ba.ne1 != 2 * Hv)) return bad("beta and alpha that aren't stored per key head");
                 if (!ok(L.ssm_out, S * Hv, "DeltaNet out", true)) return false;
                 if (!L.conv_w || !L.dt || !L.a || !L.ssm_norm || !L.conv_state || !L.ssm_state) return bad("a DeltaNet tensor is missing");
             } else {

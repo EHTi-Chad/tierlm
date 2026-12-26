@@ -31,8 +31,9 @@
 
 namespace tierlm {
 
-static const char* kArchs[] = { "qwen4exp", "nemochonk", "qwen35", "qwen35moe", "gpt-oss", "gemma4", "gemma3", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe" };
+static const char* kArchs[] = { "qwen4exp", "nemochonk", "qwen35", "qwen35moe", "qwen3next", "gpt-oss", "gemma4", "gemma3", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe" };
 bool arch_supported(const std::string& arch) {
+    if (arch == "qwen3next") { const char* e = std::getenv("TIERLM_Q3N"); if (e && e[0] == '0') return false; }   // (TIERLM_Q3N=0: off)
     if (arch == "gemma3") { const char* e = std::getenv("TIERLM_G3"); if (e && e[0] == '0') return false; }   // (TIERLM_G3=0: off)
     for (const char* a : kArchs) if (arch == a) return true;
     return false;
@@ -835,7 +836,7 @@ void Model::LoadState::sec_headers() {
         const char* e = std::getenv("TIERLM_BF16_Q8");
         const bool want = e ? std::strcmp(e, "0") != 0 : opt.bf16_q8;
         static const char* roles[] = { "attn_q", "attn_k", "attn_v", "attn_output", "attn_qkv", "attn_gate", "attn_qkv_gate",
-                                       "ssm_out", "ssm_beta_alpha", "ssm_in", "ffn_gate_shexp", "ffn_up_shexp", "ffn_down_shexp",
+                                       "ssm_out", "ssm_beta_alpha", "ssm_ba", "ssm_in", "ffn_gate_shexp", "ffn_up_shexp", "ffn_down_shexp",
                                        "ffn_gate", "ffn_up", "ffn_down", "hc_attn_down_inject", "hc_ffn_down_inject", "hc_attn_up",
                                        "hc_ffn_up", "output_hc_down", "output_hc_up",
                                        // (files that keep them apart: the mixers' down and inject, DeltaNet's beta and alpha)
@@ -1949,7 +1950,7 @@ void Model::LoadState::sec_placement() {
         // holds the experts of every layer used last, not all of some layers'; TIERLM_COLD_ALL=0: off, for Qwen4's
         // family alone TIERLM_Q4X_POOL=0.)
         auto off = [](const char* k) { const char* e = std::getenv(k); return e && !std::strcmp(e, "0"); };
-        const bool q4 = ((hp.arch == "qwen4exp" && hp.hc) || (hp.arch == "qwen35moe" && !off("TIERLM_Q35")) || hp.plain_moe() || (hp.gptoss() && !off("TIERLM_GPO")) || (hp.gemma4 && hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && (m->kv_t_ == NT_F16 || !off("TIERLM_Q4X_KV")) &&
+        const bool q4 = ((hp.arch == "qwen4exp" && hp.hc) || ((hp.arch == "qwen35moe" || hp.arch == "qwen3next") && !off("TIERLM_Q35")) || hp.plain_moe() || (hp.gptoss() && !off("TIERLM_GPO")) || (hp.gemma4 && hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && (m->kv_t_ == NT_F16 || !off("TIERLM_Q4X_KV")) &&
                         cuda_like(tmem::queue_name(m->gpus_[0])) && !off("TIERLM_Q4X_POOL") && !off("TIERLM_Q4X_RAMX");
         pool_ok = m->tlm_on_ && m->tlm_v2_ && (hp.nemochonk || q4) && !off("TIERLM_COLD_ALL");
         in.dense_ffn = m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen35" || hp.plain_tf() || (hp.gemma && !hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && cuda_like(tmem::queue_name(m->gpus_[0])) &&
@@ -2511,6 +2512,19 @@ void Model::LoadState::sec_read() {
             bf16_to_q8(s.t, chunk.data(), hb.data());
             chunk.swap(hb);
         }
+        // an older Qwen3-Next file: q, k, v and the gate come key head by key head; put as [q | k | v | gate], as newer files' attn_qkv_gate
+        if (hp.v_grouped && hp.ssm_state > 0 && std::strstr(tmem::name(s.t), ".ssm_in.weight")) {
+            const size_t rb = s.t->nb[1], S = (size_t)hp.ssm_state, Hk = (size_t)hp.ssm_k_heads, R = (size_t)hp.ssm_v_heads / Hk, per = 2 * S + 2 * R * S;
+            if (hb.size() < n) hb.resize(n);
+            for (size_t h = 0; h < Hk; ++h) {
+                const char* const src = chunk.data() + h * per * rb;
+                std::memcpy(hb.data() + h * S * rb, src, S * rb);
+                std::memcpy(hb.data() + (Hk + h) * S * rb, src + S * rb, S * rb);
+                std::memcpy(hb.data() + (2 * Hk + h * R) * S * rb, src + 2 * S * rb, R * S * rb);
+                std::memcpy(hb.data() + (2 * Hk + (Hk + h) * R) * S * rb, src + (2 + R) * S * rb, R * S * rb);
+            }
+            chunk.swap(hb);
+        }
         tmem::write(s.t, chunk.data(), 0, n);
         if (auto bc = bias_copy.find(s.t); bc != bias_copy.end()) tmem::write(bc->second, chunk.data(), 0, n);
         set_s += since(t_set);
@@ -2932,7 +2946,11 @@ void Model::LoadState::sec_bind() {
             if (hp.v_grouped) {                                       // Qwen3-Next
                 L.wqkv = T(b + "attn_qkv.weight", false);
                 if (L.wqkv) L.wgate = T(b + "attn_gate.weight");
-                else L.ssm_in = T(b + "ssm_in.weight");               // older files: q, k, v, z interleaved per key head
+                else {                                                // older files: q, k, v, z interleaved per key head (put in order as they are read, sec_read)
+                    L.wqkv_z = T(b + "ssm_in.weight");
+                    if (L.wqkv_z->ne[1] != (int64_t)hp.ssm_conv_dim() + (int64_t)hp.ssm_state * hp.ssm_v_heads)
+                        throw std::runtime_error("layer " + std::to_string(i) + "'s ssm_in isn't as expected");
+                }
                 L.ssm_ba = T(b + "ssm_ba.weight");                    // beta and alpha, interleaved per key head
             } else {
                 // (newer conversions keep q, k, v and the gate in one tensor, beta and alpha in another: the graph
