@@ -3,7 +3,7 @@
 **ggml was removed on Dec 25, 2026 (evening).** A row ticked "In the app" runs on our engine; every other row is **not supported in this
 version** until its support is written. What a note calls "still ggml" is now a gap: the load is refused with a message. Ticks are from builds before
 the removal. Run since, a few short right replies each on the RTX 5080 (`5080-2026-12-25-no-ggml-at-all`): Qwen4 (UD-Q4_K_M; NVFP4 with DFlash), NemoChonk
-UD-Q8_K_XL (RAM and SSD), Qwen3.5-9B with a picture, Qwen3.8-9B. AMD has not been compiled since.
+UD-Q8_K_XL (RAM and SSD), Qwen3.5-9B with a picture, Qwen3.8-9B. For AMD the whole engine compiled again on Dec 26 (11 targets; the app for the RX 9070 family); the AMD boxes below are not updated for it yet.
 
 From the loading code: `kArchs` in `src/model/load.cpp:34` (20 chat model types), `is_encoder_arch` in `src/encoder.cpp:14` (2
 embedding types), `is_vision_file` in `src/vision.cpp:129` (1 kind of image file), `mtp_companion` and `dflash_companion`

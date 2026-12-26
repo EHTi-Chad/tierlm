@@ -18,6 +18,7 @@
 #define cudaDeviceProp hipDeviceProp_t
 #define cudaStreamCreateWithPriority hipStreamCreateWithPriority
 #define cudaEventSynchronize hipEventSynchronize
+#define cudaGraphInstantiateWithFlags hipGraphInstantiateWithFlags
 #else
 #include <cuda.h>
 #if defined(_WIN32)
@@ -288,7 +289,7 @@ public:
         if (!r.ok()) return r;
         const Status mine = launches();
         r = bad(cudaStreamEndCapture((cudaStream_t) s.p, &g), "ending a recording");
-        if (mine.ok() && r.ok()) r = bad(cudaGraphInstantiate((cudaGraphExec_t *) &out.p, g, 0), "making a recording ready");
+        if (mine.ok() && r.ok()) r = bad(cudaGraphInstantiateWithFlags((cudaGraphExec_t *) &out.p, g, 0), "making a recording ready");
         if (g) (void) cudaGraphDestroy(g);
         return mine.ok() ? r : mine;
     }
