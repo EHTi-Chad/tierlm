@@ -123,3 +123,6 @@ was slower.
 - A kernel twice as fast on its own can change little: the 4-bit inputs' preparation and the experts copied from RAM took most of the stage. Time the whole prompt before believing the kernel's own test.
 - Too little RAM is tested with `TIERLM_TEST_PC_RAM_MB=total,free`; `TIERLM_TEST_RAM_FREE_MB` changes only the warning. Try a plan without loading: `TIERLM_PLACEMENT_RECORD`, then `placement_replay` with other numbers in the file.
 - A 0 that means "not known" must never also be a result: a RAM budget of 0 turned the SSD tier off exactly when it was needed.
+- Working memory used only for prompts can hold layers for replies in between: copying them back takes hundredths of a second, and without it a prompt reader costs replies more than it gives.
+- Kept-free memory: use what the engine really took once it is known. An estimate added on top cost a dense model whole layers.
+- Two builds are compared only when their `loaded` lines agree: Qwen4 looked 40% slower because its n-gram table had gone to RAM, on both builds.

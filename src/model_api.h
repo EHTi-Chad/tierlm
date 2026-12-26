@@ -97,6 +97,7 @@ struct Placement {
     int expert_layers = 0;                       // layers that have experts (NemoChonk: 28 of 40)
     int attn_gpu = 0;                            // layers whose attention weights are in VRAM
     int ffn_gpu = 0;                             // layers whose feed-forward / experts are in VRAM
+    int ffn_lent = 0;                            // and dense ones of RAM or the drive that replies run on the card, from the prompt reader's memory
     struct Gpu { std::string name; uint64_t weights = 0, kv = 0; int layers = 0; };
     std::vector<Gpu> gpus;                       // per GPU (more than one with several cards): what it holds
     std::vector<bool> ffn_vram;                  // per layer: its feed-forward part (the experts, in MoE models) is in VRAM

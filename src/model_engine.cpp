@@ -99,7 +99,14 @@ bool read_ahead(void* user, const int* experts, int n) {
         if ((size_t)experts[i] < kept.size() && kept[(size_t)experts[i]]) continue;
         for (const Tensor* t : pf.parts) if (t) v.push_back({(const char*)t->data + (size_t)experts[i] * t->nb[2], t->nb[2]});
     }
+    if (pf.n_expert != 1) { MappedFile::prefetch_many(v); return true; }
+    if (pf.skip > 0) { --pf.skip; return true; }
+    size_t bytes = 0;
+    for (const auto& x : v) bytes += x.second;
+    const auto t0 = std::chrono::steady_clock::now();
     MappedFile::prefetch_many(v);
+    const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    if (s * 25e9 < (double)bytes) pf.skip = 15;     // (faster than any drive: it was all there)
     return true;
 }
 // a model with a RAM pool: the picks are in it when this returns
@@ -118,6 +125,7 @@ struct Q4xRamx {
     // NVFP4 files: each expert's scale (gate_up, gate, up, down), by expert id and, for the worker, by index in the RAM
     // part (cpu.*.scale point into ram_sc: sized once, rewritten when experts move)
     std::vector<float> sc[4], ram_sc[4];
+    bool pinned = false;                         // a dense model's part: in page-locked RAM
     std::vector<int32_t> ram_id;                 // gpt-oss: index in the RAM part -> expert id (its biases go by expert; sized once)
     void ram_scales() {
         for (size_t e = 0; e < ram_index.size() && !ram_id.empty(); ++e)
@@ -193,6 +201,7 @@ tlm::q4x::Model nc_model;                        // (NemoChonk: set by engine_ma
 void* nc_create(int dev, const void*, char* err, size_t err_len) { return q4x_open(dev, nc_model, err, err_len); }
 bool q4x_want_picks = false;                     // (experts that follow the conversation: every step's picks come back)
 bool q4x_own_prompts = false;                 // Options::prompts
+int q4x_prefill_most = 0;                    // tokens a prompt is read at once (0: the engine's own)
 int q4x_rope_sec[4] = {0, 0, 0, 0};              // (set by engine_make: the 3-part positions' sections)
 // (set by engine_make) several conversations: how many, the rows each has, and from one's memories to the next one's, in floats, a layer
 struct Q4xSeqs { int n = 1, ctx = 0; std::vector<std::array<int64_t, 3>> next; };
@@ -252,6 +261,7 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len) {
     o.tap_layers = q4x_tap_layers;
     o.want_picks = q4x_want_picks;
     o.prompts = q4x_own_prompts;
+    o.prefill_most = q4x_prefill_most;
     m.mtp = q4x_mtp;
     m.dfl = q4x_dfl;
     m.n_seq = q4x_seqs.n; m.seq_ctx = q4x_seqs.ctx;
@@ -329,6 +339,18 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len) {
             if (r.cpu.ahead) o.ram_wait_ms = 8000.0;                 // (a slow read from the drive is waited for)
             tlm::q4x::Layer& L = m.layers[(size_t)r.layer];
             L.slot_of = r.slot_of.data();
+            if (m.n_expert == 0 && m.plain) {                        // a dense part: prompts copy it over (q4x_prefill_dense.inc)
+                auto mat = [](const tlm::cpu::ExpertMat& x, int64_t k, int64_t rows) { tlm::q4x::Mat w; w.data = x.base; w.type = x.type; w.ne0 = k; w.ne1 = rows; w.nb1 = x.rs; w.nb2 = x.es; return w; };
+                L.ram_gate = mat(r.cpu.gate, m.n_embd, r.cpu.ff); L.ram_up = mat(r.cpu.up, m.n_embd, r.cpu.ff); L.ram_down = mat(r.cpu.down, r.cpu.ff, m.n_embd);
+                L.ram_pinned = r.pinned;
+                if (r.file) {
+                    o.ram_dense_user = b;
+                    o.ram_dense_ahead = [](void* u, int layer) {
+                        static const int one = 0;
+                        for (const Q4xRamx& x : ((Q4xBox*)u)->ramx) if (x.layer == layer && x.file) read_ahead(x.file.get(), &one, 1);
+                    };
+                }
+            }
             auto by_id = [&](int k) { return r.sc[k].empty() ? nullptr : r.sc[k].data(); };   // (split: the scales by expert id, see q4x.h)
             L.sc_gu = by_id(0); L.sc_gate = by_id(1); L.sc_up = by_id(2); L.sc_down = by_id(3);
         }
@@ -899,6 +921,8 @@ bool Model::engine_make() {
         if (t && !emu && !on_card(t) && where.empty()) where = what;
         return t;
     };
+    const tmem::Kind pin_kind = gpus_.empty() ? nullptr : tmem::dev_host_kind(tmem::queue_device(gpus_[0]));   // (page-locked RAM)
+    const char* const pin_name = pin_kind ? tmem::kind_name(pin_kind) : nullptr;
     for (int i = 0; i < hp.n_layer && !own; ++i) {
         const Layer& y = layers_[i];
         em::layer& l = L[(size_t)i];
@@ -966,7 +990,12 @@ bool Model::engine_make() {
                 auto em = [](const Tensor* t) { tlm::cpu::ExpertMat x; x.base = (const uint8_t*)t->data; x.type = (int)t->type; x.es = t->nb[2]; x.rs = t->nb[1]; return x; };
                 r.cpu.xw = r.cpu.d = hp.n_embd; r.cpu.ff = (int)y.down->ne[0];
                 r.cpu.gate = em(y.gate); r.cpu.up = em(y.up); r.cpu.down = em(y.down);
-                if (place_.ssd_weights > 0) {    // (some of them on the drive: their pages asked for together, before they are read)
+                r.pinned = pin_name;
+                for (const Tensor* c : {y.gate, y.up, y.down}) {
+                    const Mem* cb = c->buffer ? c->buffer : c->view_src->buffer;
+                    r.pinned = r.pinned && !std::strcmp(tmem::place_name(const_cast<Mem*>(cb)), pin_name);
+                }
+                if (place_.ssd_weights > 0 && !r.pinned) {    // (some of them on the drive: their pages asked for together, before they are read)
                     r.file = std::make_shared<SsdPrefetch>();
                     r.file->parts[0] = y.gate; r.file->parts[1] = y.up; r.file->parts[2] = y.down; r.file->n_expert = 1; r.file->layer = i;
                     r.cpu.ahead = read_ahead; r.cpu.ahead_user = r.file.get();
@@ -1290,10 +1319,12 @@ bool Model::engine_make() {
 #endif
 #if defined(TIERLM_Q4X_ENGINE)
     q4x_own_prompts = v2 && ((hp.nemochonk && !pool_blocks_reader() && (pool_ || place_.ssd_layers == 0)) || prompt_room_mb_ > 0);
+    q4x_prefill_most = dense_in_ram() ? dense_piece() : 0;
     q4x_want_picks = v2 && hp.n_expert > 0 && !q4x_ramx.empty() && !env_off("TIERLM_Q4X_PICKS");
 #endif
     tlm_ = tlm_create_(dev, &m, err, sizeof err);
 #if defined(TIERLM_Q4X_ENGINE)
+    place_.ffn_lent = v2 && tlm_ && dense_in_ram() ? ((Q4xBox*)tlm_)->e->ram_lent() : 0;
     if (v2 && !q4x_mtp.on) { tlm_mtp_ = nullptr; tlm_mtpd_ = nullptr; }   // (no MTP block)
     mtp_off_ = mtp_ && !q4x_mtp.on;
     if (v2 && (!q4x_mtp.on || !q4x_mtp.embd.data)) tlm_mtpk_ = nullptr;

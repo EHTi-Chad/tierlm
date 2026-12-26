@@ -2261,7 +2261,7 @@ int main(int argc, char** argv) {
         else if (eng.model->on_gpu() && pl.cpu_weights + pl.pool_bytes > 0) {
             char b[160];
             std::snprintf(b, sizeof b, ", %.1f GB in RAM (%d of %d layers' attention and %d of %d %s in VRAM)", (pl.cpu_weights + pl.pool_bytes) / 1e9,
-                          pl.attn_gpu, pl.layers, pl.ffn_gpu, pl.layers, eng.model->hparams().is_moe() ? "layers' experts" : "feed-forwards");
+                          pl.attn_gpu, pl.layers, pl.ffn_gpu + pl.ffn_lent, pl.layers, eng.model->hparams().is_moe() ? "layers' experts" : "feed-forwards");
             where = b;
         }
         std::fprintf(stderr, "loaded %s (%s, %s chat format) on %s%s in %.1fs\n", path.c_str(), eng.model->arch().c_str(),
@@ -2475,7 +2475,7 @@ int main(int argc, char** argv) {
             {"batch", eng.model->batch()}, {"experts_default", eng.model->experts_default()}, {"seed", eng.seed},
             {"vram_weights", eng.model->placement().gpu_weights}, {"ram_weights", eng.model->placement().cpu_weights + eng.model->placement().pool_bytes}, {"ram_table", eng.model->ram_table_bytes()},
             {"expert_layers", eng.model->placement().expert_layers}, {"kv_on_gpu", eng.model->placement().kv_on_gpu}, {"all_on_gpu", eng.model->placement().all_on_gpu()}, {"attn_gpu", eng.model->placement().attn_gpu},
-            {"ffn_gpu", eng.model->placement().ffn_gpu}, {"kv_gpu_layers", eng.model->placement().kv_gpu_layers},
+            {"ffn_gpu", eng.model->placement().ffn_gpu + eng.model->placement().ffn_lent}, {"kv_gpu_layers", eng.model->placement().kv_gpu_layers},
             {"kv_stream", eng.model->kv_stream()}, {"kv_streamed_bytes", eng.model->kv_streamed_bytes()},
             {"kv_staging_bytes", eng.model->kv_staging_bytes()},
             {"split_mode", eng.model->placement().mode},

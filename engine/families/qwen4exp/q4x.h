@@ -102,6 +102,10 @@ struct Layer {
     // then host arrays by expert id [n_expert], read at create only: the engine keeps its own copy on the card in slot
     // order and set_slot_of moves it along with the experts.
     const int32_t * slot_of = nullptr;
+    // a dense model's feed-forward part in RAM or on the drive (slot_of set, gate_s / up_s / down_s empty): where it lies in host memory, in the
+    // file's layout, for prompts (q4x_prefill_dense.inc). ram_pinned: page-locked, so the card can copy from there itself
+    Mat ram_gate, ram_up, ram_down;
+    bool ram_pinned = false;
     // n-gram embedding (PLE)
     Mat ple_key, ple_value;
     const float * ple_norm_key = nullptr, * ple_norm_query = nullptr, * ple_norm_conv = nullptr;
@@ -249,6 +253,10 @@ struct Options {
     size_t ram_fetch_bytes = 0;
     bool (*ram_here)(void * user, int layer, int e) = nullptr;   // is it in RAM now (else on the drive)? Null: not known
     void (*ram_used)(void * user, int layer, const int * experts, int n) = nullptr;   // a RAM pool: these are read by ram_pairs, not fetched. Before the layer's first ram_fetch
+    // a dense model's feed-forward parts on a drive: the whole of layer's is asked for at once, before a prompt copies it. May be null
+    void (*ram_dense_ahead)(void * user, int layer) = nullptr;
+    void * ram_dense_user = nullptr;
+    int prefill_most = 0;           // tokens a prompt is read at once (0: 2,048); TIERLM_Q4X_PREFILL_MAX wins
     bool prompts = false;           // make the prompt reader's memory with the engine, before anything else fills the card (experts in RAM)
     double ram_wait_ms = 2000.0;    // how long a step waits for a split layer's answer before it gives up
 };
@@ -354,6 +362,7 @@ public:
     virtual int prefill_shared(const PrefillSeg * segs, int nseg, const float * embd, const float * ple, float * logits, float * idx) = 0;
     virtual std::string prefill_shared_refuse(const PrefillSeg * segs, int nseg) const = 0;
     virtual const int32_t * prefill_picks() const { return nullptr; }   // the last piece's expert picks [layer][n][topk] (NemoChonk; Qwen4 with experts in RAM), or null
+    virtual int ram_lent() const { return 0; }     // feed-forward parts of RAM or the drive replies run on the card, from the prompt reader's memory
     virtual int prefill_max() const = 0;
     // Work of the caller's that fits while the card is busy (both may be unset). while_guessing: called once dfl_guess's graph is on its way,
     // before the wait for it. late_ple: check() with pl null launches first and then has this fill the n-gram rows ([n][ple_heads ple_dim],

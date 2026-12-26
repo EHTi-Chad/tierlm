@@ -40,7 +40,10 @@ std::vector<std::string> supported_archs();
 namespace tierlm {
 
 // The SSD tier's read-ahead for one layer: its expert tensors on the drive (see prefetch_experts in model.cpp).
-struct SsdPrefetch { const Tensor* parts[4] = {}; long long n_expert = 0; int layer = -1; SsdKeep* keep = nullptr; };
+struct SsdPrefetch {
+    // a dense model's part, whole for every word: while Windows still has it in memory, asking costs more than it gives (1 to 2 ms for 80 MB), so
+    // after an ask that came back at once the next 15 are left out
+    mutable int skip = 0; const Tensor* parts[4] = {}; long long n_expert = 0; int layer = -1; SsdKeep* keep = nullptr; };
 
 // A loaded model: its weights in VRAM, RAM and on the SSD, its context memory, and the engine that runs it (model_engine.cpp).
 class Model {

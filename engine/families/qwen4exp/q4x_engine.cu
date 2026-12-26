@@ -1306,6 +1306,7 @@ public:
         if (const char * why = check_refuse(r)) { err = std::string("the accept step on the card: ") + why; return 1; }
         if (!r.flags.empty() && (int) r.flags.size() != n) { err = "a check's flags: one a token"; return 1; }
         if (r.ratio && n > 1 && (!r.q || (int) r.q->size() < n - 1)) { err = "ratio accept without the draft's probabilities (q: one list a guess)"; return 1; }
+        if (!dn_back()) return 1;
         const double pt0 = prof_every ? now_ms() : 0.0;
         bool pgraph = false;
         h_step->n = n; h_step->pos0 = pos0; h_step->undo = n > 1 ? 1 : 0; h_step->n_keep = n > 1 ? 0 : 1;   // (one token: a plain step)
@@ -2312,7 +2313,7 @@ public:
         return !a.empty() ? a : pf_refuse(k, pos0 + c0, n_logits);
     }
     int prefill_max() const override { return pf_max > 0 ? pf_max : pf_cap(); }
-    int pf_cap() const { const char * e = std::getenv("TIERLM_Q4X_PREFILL_MAX"); const int v = e ? std::atoi(e) : 2048; return v < 48 ? 48 : v > 4096 ? 4096 : v / 16 * 16; }
+    int pf_cap() const { const char * e = std::getenv("TIERLM_Q4X_PREFILL_MAX"); const int v = e ? std::atoi(e) : o.prefill_most > 0 ? o.prefill_most : 2048; return v < 48 ? 48 : v > 4096 ? 4096 : v / 16 * 16; }
     bool pf_alloc() {
         if (m.nc) return nc_pf_alloc();
         if (pf_mem) return true;
@@ -2321,7 +2322,8 @@ public:
         const int oqw = (S * Hv > nh * hd ? S * Hv : nh * hd) / 32, ntap = (int) o.tap_layers.size();
         pf_tiles = (N * NU + 15) / 16 + m.n_expert;        // (tiles of 16 columns: the most there can be)
         // (experts in RAM: the products run a batch at a time, so their working memory is smaller)
-        const bool in_ram = !ramx.empty();
+        const bool dense_ram = dn_model(), in_ram = !ramx.empty() && !dense_ram;
+        if (dense_ram && !dn_plan()) return fail("feed-forward parts in RAM the engine can't copy itself");
         pf_pairs = in_ram ? std::min(N * NU, std::max(N, 8192)) : N * NU;
         if (in_ram) { ncp_pairs = pf_pairs; ncp_tiles = N * NU / 16 + 2 * m.n_expert + 16; ncp_ords = m.n_expert + N * NU / ncp_pairs + 4; pf_ring_size(); }
         const int nti = std::max(pf_tiles, ncp_tiles);
@@ -2329,7 +2331,8 @@ public:
         std::vector<std::pair<void **, size_t>> list;
         auto take = [&](void ** p, size_t bytes) { list.push_back({p, bytes}); };
 #define PT(ptr, T, n) take((void **) &ptr, (size_t) (n) * sizeof(T))
-        PT(Xp, float, (size_t) N * HC * E); PT(hp, float, (size_t) N * E); PT(hqp, A8g, (size_t) N * E / 32); PT(injfp, float, (size_t) N * HC);
+        PT(injfp, float, (size_t) N * HC);              // (first: it keeps its values, dn_lend's parts lie behind it)
+        PT(Xp, float, (size_t) N * HC * E); PT(hp, float, (size_t) N * E); PT(hqp, A8g, (size_t) N * E / 32);
         PT(embp, float, (size_t) N * E); PT(plep, float, (size_t) N * (K_ple > 0 ? K_ple : 32)); PT(yp, float, (size_t) N * E);
         PT(projp, float, (size_t) N * ps); PT(bap, float, (size_t) N * 2 * Hv); PT(cvp, float, (size_t) N * CD); PT(op, float, (size_t) N * S * Hv);
         PT(ctlp, float, (size_t) (Hv > 0 ? Hv : 1) * ((N + kPfGdnC - 1) / kPfGdnC) * kPfGdnCtl); PT(oqp, A8g, (size_t) N * oqw);
@@ -2342,6 +2345,7 @@ public:
         PT(yshp, float, (size_t) N * E); PT(tapsp, float, (size_t) N * (ntap > 0 ? ntap : 1) * E); PT(pfst, Step, N / 16 + 1);
         PT(xnp, float, (size_t) N * HC * E); PT(xqp, A8g, (size_t) N * HC * E / 32); PT(dnp, float, (size_t) std::max(N * 4, 8192) * (m.hc_rank + HC)); PT(zqp, A8g, (size_t) N * std::max(32, m.hc_rank) / 32);
         PT(gp, float, (size_t) N * HC * E); PT(ptok, int32_t, N); PT(pleqp, A8g, (size_t) N * std::max(32, K_ple) / 32); PT(h16p, uint16_t, (size_t) N * E); PT(act16p, uint16_t, (size_t) pf_pairs * F); PT(rlogp, float, (size_t) N * (m.n_expert + 1));
+        if (dense_ram) take((void **) &dn_ring, (size_t) dn_n * dn_bytes);
         if (in_ram) { PT(xscp, float, (size_t) 4 * m.n_expert); take((void **) &ncp_ring, (size_t) kNcPfRing * ncp_room * ncp_xb); }
 #undef PT
         for (auto & e : list) off += (e.second + 255) & ~(size_t) 255;
@@ -2357,6 +2361,12 @@ public:
         }
         if (!r_alloc_host((void **) &h_pfst, sizeof(Step) * (N / 16 + 1)) || !r_alloc_host((void **) &h_pos, (size_t) N * 4) ||
             !r_alloc_host((void **) &h_pf, (size_t) N * (E + (K_ple > 0 ? K_ple : 0)) * 4)) return fail("couldn't pin host memory for prompts");
+        if (dense_ram) {
+            if (!dn_open()) return false;
+            dn_lend((uint8_t *) Xp, off - (size_t) ((uint8_t *) Xp - (uint8_t *) pf_mem));
+            if (!dn_guest.empty()) std::fprintf(stderr, "engine: between prompts that memory holds %d of them, so replies run them on the card\n", (int) dn_guest.size());
+            std::fprintf(stderr, "engine: long prompts: %d feed-forward parts outside VRAM are copied over layer by layer, %.0f MB each, %d buffers\n", (int) dn.size(), dn_bytes / 1e6, dn_n);
+        }
         if (in_ram) {
             if (!r_alloc_host((void **) &h_nsel, (size_t) N * NU * 4) || !r_alloc_host((void **) &h_nplan, ((size_t) 2 * N * NU + 3 * ncp_tiles + ncp_ords) * 4) ||
                 !r_alloc_host((void **) &h_xsc, (size_t) 4 * m.n_expert * 4)) return fail("couldn't pin host memory for prompts");
@@ -2602,9 +2612,9 @@ public:
         if (family) return "family mode";
         if (m.nc) return nc_pf_refuse(n, pos0, n_logits);
         if (m.gpo || m.g4) return "a family whose prompts are read 16 tokens at a time";
-        if (m.plain && !ramx.empty() && m.n_expert == 0) return "feed-forward parts in RAM";
+        if (dn_model() && !pf_ram_on()) return "feed-forward parts in RAM (TIERLM_Q4X_PREFILL_RAM=0)";
         if (pf_none) return "no room on the card for the prompt reader's memory";
-        if (!ramx.empty() && (!pf_ram_on() || (!o.ram_expert && !o.ram_fetch))) return !pf_ram_on() ? "experts in RAM (TIERLM_Q4X_PREFILL_RAM=0)" : "experts in RAM the engine can't copy itself";
+        if (!ramx.empty() && !dn_model() && (!pf_ram_on() || (!o.ram_expert && !o.ram_fetch))) return !pf_ram_on() ? "experts in RAM (TIERLM_Q4X_PREFILL_RAM=0)" : "experts in RAM the engine can't copy itself";
         if (!ramx.empty() && !pf_mem) return "the prompt reader's memory wasn't made with the engine";
         if (rope_n) return "positions after a picture";
         if (n_logits > 16 || n_logits > n - (n - 1) / 16 * 16) return "logits of more tokens than the last 16 wanted";
@@ -2715,14 +2725,16 @@ public:
     }
 #include "../nemochonk/nc_prefill.inc"
 #include "q4x_prefill_ram.inc"
+#include "q4x_prefill_dense.inc"
     bool record_prefill(int n, int pos0, bool want_hid, int n_logits) {
         const int NU = m.n_expert_used, F = m.n_ff_exp, NE = m.n_expert, nch = (n + 15) / 16;
         pf_save();
         pf_owed = nullptr;
         pf_sent = 0;
         pf_cpu_ms = pf_cpu_wait = pf_cpu_bytes = 0;
-        const bool in_ram = !ramx.empty();          // (some layers' experts in RAM: q4x_prefill_ram.inc)
+        const bool dense_ram = dn_model(), in_ram = !ramx.empty() && !dense_ram;          // (some layers' experts in RAM: q4x_prefill_ram.inc)
         if (in_ram) ncp_picks.assign((size_t) m.n_layer * n * NU, -1); else ncp_picks.clear();
+        if (dense_ram && !dn_begin()) return false;
         pf_inputs(n, pos0);
         const int ntap = (int) o.tap_layers.size();
         pf_mark("embedding");
@@ -2892,7 +2904,7 @@ public:
                     for (int k = 0; k < nch; ++k) { pf_chunk(k); if (!mixer(L.mix_ffn, true, 16, "feed-forward norm")) return false; }
                     pf_base();
                 }
-                if (!pf_shared(L, n)) return false;
+                if (dense_ram && dn_k < (int) dn.size() && dn[(size_t) dn_k].li == li ? !dn_run(li, n) : !pf_shared(L, n)) return false;
                 pf_owed = yshp;
                 pf_mark("feed-forward");
                 continue;
@@ -3078,10 +3090,12 @@ public:
         pf_mark(nullptr);
         struct SeqAt { Impl & e; int s; ~SeqAt() { e.seq_shift(-s); e.pf_seq = 0; } } seq_at{*this, pf_seq};
         seq_shift(pf_seq);
-        if (!(m.nc ? nc_record_prefill(n, pos0, n_logits) : record_prefill(n, pos0, out_hid != nullptr, n_logits)) || !pf_sends_done()) { pf_sends_done(); pf_base(); return 1; }
+        if (!(m.nc ? nc_record_prefill(n, pos0, n_logits) : record_prefill(n, pos0, out_hid != nullptr, n_logits)) || !pf_sends_done()) { if (!dn.empty()) dn_finish(false); pf_sends_done(); pf_base(); return 1; }
         std::string e2;
+        if (!dn.empty() && !dn_finish(true)) return 1;
         if (!sync_step(e2)) { err = e2; return 1; }
         if (pf_prof) {
+            if (dn_sent > 0) std::fprintf(stderr, "[prefill] %.2f GB of feed-forward parts copied over\n", dn_sent / 1e9);
             pf_mark("head");
             std::string l = "[prefill] " + std::to_string(n) + " tokens:";
             double sum = 0;
@@ -3330,10 +3344,11 @@ public:
             if (!r_sync(stream, e3)) return fail(e3);
             gdn_tab = (GdnCommitLayer *) t;
         }
-        if (!m.nc && !m.gpo && !m.g4 && o.prompts && (ramx.empty() || (pf_ram_on() && (o.ram_expert || o.ram_fetch) && m.n_expert > 0)) && !pf_alloc()) {   // (no room: prompts are read 16 tokens at a time)
+        if (!m.nc && !m.gpo && !m.g4 && o.prompts && (ramx.empty() || (pf_ram_on() && (o.ram_expert || o.ram_fetch) && m.n_expert > 0) || (pf_ram_on() && dn_model())) && !pf_alloc()) {   // (no room: prompts are read 16 tokens at a time)
             std::fprintf(stderr, "engine: long prompts are read 16 tokens at a time (%s)\n", err.c_str());
             err.clear();
             pf_none = true;
+            dn_free();
             if (pf_mem) { r_free(pf_mem); pf_mem = nullptr; }
         }
         register_ranges(need);
@@ -3410,8 +3425,8 @@ public:
         return err.empty();
     }
     void * ram_mailbox(int layer) override {
-        const int i = layer >= 0 && layer < (int) ramx_of.size() ? ramx_of[(size_t) layer] : -1;
-        return i >= 0 ? ramx[(size_t) i].host : nullptr;
+        for (Ramx & rx : ramx) if (rx.layer == layer) return rx.host;     // (also a part that replies run on the card: dn_lend)
+        return nullptr;
     }
     int set_slot_of(int layer, const int32_t * so) override {
         const int i = layer >= 0 && layer < (int) ramx_of.size() ? ramx_of[(size_t) layer] : -1;
@@ -3761,6 +3776,7 @@ public:
         for (auto & g : cmt_graphs) if (g) cudaGraphExecDestroy(g);
         for (auto & e : prof_ev) if (e) cudaEventDestroy(e);
         nc_pf_free();
+        dn_free();
         if (ev_fork) cudaEventDestroy(ev_fork);
         if (ev_join) cudaEventDestroy(ev_join);
         if (side) cudaStreamDestroy(side);
@@ -3865,6 +3881,7 @@ public:
         if (n < 1 || n > WMAX) { err = "window of " + std::to_string(n) + " tokens"; return 1; }
         if (pos0 < 0 || pos0 + n > m.ctx) { err = "position " + std::to_string(pos0 + n - 1) + " is past the context"; return 1; }
         if (pending_undo) { err = "a check wasn't accepted before the next step"; return 1; }
+        if (!dn_back()) return 1;
         const double pt0 = prof_every ? now_ms() : 0.0;
         const int pk = undo ? PK_WINDOW : PK_DECODE;
         bool pgraph = false;

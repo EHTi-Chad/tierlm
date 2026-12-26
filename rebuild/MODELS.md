@@ -29,9 +29,9 @@ The spill columns are ticked for NVIDIA results.
 | gpt-oss 20b, 120b, HyperNova (`gpt-oss`) | [x] | [x] | [x] p | [x] p | [x] p | [ ] | [x] p | [x] p | c (r) |
 | Gemma 4 E2B, E4B, 26B, 31B (`gemma4`) | [x] | [x] | [x] q | [x] q | [x] q | [ ] | [x] q | [x] q | c (r) |
 | Gemma 3 (`gemma3`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
-| Llama 2 / 3, Mistral, Mixtral, TinyLlama (`llama`) | [x] | [x] | [x] s | [x] s | [ ] | [ ] | [x] s | [ ] | Mixtral (experts); several connections; context memory that doesn't fit on the card; YaRN |
-| Qwen2, Qwen2.5 (`qwen2`) | [x] | [x] | [x] s | [x] s | [ ] | [ ] | [x] s | [ ] | the same, and widths not a multiple of 256 (the 0.5B) |
-| Qwen3 (`qwen3`) | [x] | [x] | [x] s | [x] s | [ ] | [ ] | [x] s | [ ] | as Llama |
+| Llama 2 / 3, Mistral, Mixtral, TinyLlama (`llama`) | [x] | [x] | [x] s | [x] s | [ ] | [ ] | [x] s | [x] s | Mixtral (experts); several connections; context memory that doesn't fit on the card; YaRN |
+| Qwen2, Qwen2.5 (`qwen2`) | [x] | [x] | [x] s | [x] s | [ ] | [ ] | [x] s | [x] s | the same, and widths not a multiple of 256 (the 0.5B) |
+| Qwen3 (`qwen3`) | [x] | [x] | [x] s | [x] s | [ ] | [ ] | [x] s | [x] s | as Llama |
 | Qwen3 MoE (`qwen3moe`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
 | OLMoE (`olmoe`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
 | DeepSeek V2 / V3 / R1, Kimi K2, Moonlight, GLM-4.7-Flash (`deepseek2`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
@@ -96,7 +96,7 @@ aren't in the scope.
   too since later that night (Qwen4 UD-Q4_K_M, Qwen3.8-9B, pictures with Qwen3.5-9B: `5080-2026-12-24-own-vram`; NemoChonk UD-Q8_K_XL: the same speed as with ggml's), and pinned RAM (`5080-2026-12-24-own-pin`: the same files and Qwen3.8-9B with layers in RAM). Sampled MTP guesses run as one job (`5080-2026-12-24-mtp-drawn`): exact with Qwen3.8-9B, and with Qwen4 UD-Q4_K_M's MTP block, experts in RAM (one 300-token reply), and with NemoChonk UD-Q8_K_XL (three 600-token replies). Qwen4's checks start before their n-gram rows are read (`5080-2026-12-24-gaps`; Flash-Next shares the code, not run). NemoChonk with MTP, 60,808-token prompt and 42,860-token reply on Chad's 5090 (preview 7): 93.5 tok/s, in `STATUS.md`.
 - **r** Since Dec 24 every prompt goes to our engine (`TIERLM_OWN_PROMPTS=0`: as before). At once: Qwen4, Qwen3.6, Qwen3.8, NemoChonk. With a RAM pool too when it holds 90% of the experts outside VRAM (Qwen4 UD-Q4_K_M; NemoChonk UD-Q8_K_XL on the 5080 PC: 16 at a time, its replies are faster so); both ways tested, answers right, exactness not checked,
   `rebuild/results/5080-2026-12-24-ram-pool`. 16 tokens at a time: gpt-oss, Gemma 4, pictures. Run that way on the real 5080: Qwen4 UD-Q4_K_M and NVFP4, Qwen3.6-35B-A3B Q6_K, Qwen3.8-9B-Distill Q8_0, NemoChonk UD-Q8_K_XL, answers right: `rebuild/results/5080-2026-12-24-no-ggml`. The engine with this compiles for the RTX 20 to 50 (Dec 24, evening); not compiled for AMD since. The other files and families: not run since.
-- **s** `rebuild/results/5080-2026-12-25-plain`: Llama 3.2 1B and 3B, Qwen2.5 3B, Qwen3 4B, all Q8_0, against the exact answer and in short chats; spill to RAM with the last three. Flash-Next Q4_K_M in Chad's chat page on the 5090 (preview 8, 256K, q8_0, MTP): 48.6 tok/s, in `STATUS.md`.
+- **s** `rebuild/results/5080-2026-12-25-plain`: Llama 3.2 1B and 3B, Qwen2.5 3B, Qwen3 4B, all Q8_0, against the exact answer and in short chats; spill to RAM with the last three. Flash-Next Q4_K_M in Chad's chat page on the 5090 (preview 8, 256K, q8_0, MTP): 48.6 tok/s, in `STATUS.md`. **RAM and SSD spill, long prompts, Dec 25, 8:30 PM: `5080-2026-12-25-dense-spill`** (the same files but the 1B; Qwen3.8-9B with layers in RAM too).
 
 RX 5000 cards: ROCm 10 as installed here has no library package for them (`scripts\install-rocm.bat` starts at the RX 6000).
 Our own code compiles for them; ggml's AMD part may not run there. It stops mattering when ggml is gone.
