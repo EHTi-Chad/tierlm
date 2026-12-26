@@ -35,7 +35,7 @@ The spill columns are ticked for NVIDIA results.
 | Qwen3 MoE (`qwen3moe`) | [x] | [x] | [x] t | [x] t | [ ] | [ ] | [x] t | [x] t | several connections; context memory that doesn't fit on the card |
 | OLMoE (`olmoe`) | [x] | [x] | [x] t | [x] t | [ ] | [ ] | [x] t | [ ] | the same |
 | DeepSeek V2 / V3 / R1, Kimi K2, Moonlight, GLM-4.7-Flash (`deepseek2`) | [x] | [x] | [x] w | [x] w | [ ] g | [ ] | [x] w | [x] w | several connections; experts chosen by groups (the first V2, 236B); guessing not run (w) |
-| DeepSeek V4 Flash (`deepseek4`) | [x] | [x] | [x] x | [ ] x | [ ] | [ ] | [ ] x | [ ] x | no real file run yet (x); prompts at once (16 tokens at a time now); several connections; guessing, its MTP block |
+| DeepSeek V4 Flash (`deepseek4`) | [x] | [x] | [x] x | [x] x | [ ] | [ ] | [x] x | [x] x | prompts at once (16 tokens at a time now); several connections; guessing, its MTP block |
 | Nemotron 3.5 (`nemotron_h_moe`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
 | Inkling 2 (`inkling2`, `inkling2_loop`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
 | SenseNova-Loop (`sensenova_loop`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
@@ -101,7 +101,7 @@ aren't in the scope.
 - **u** `rebuild/results/5080-2026-12-25-gemma3`: 1B and 4B Q8_0, 27B Q4_K_M, against the exact answer; card, RAM and SSD; the 27B at 128K. There too: a dense model's context memory that doesn't fit on the card, in RAM (Gemma 3, Qwen3 4B, Qwen3.8-9B run; Llama and Qwen2 take the same path; NVIDIA only).
 - **v** `rebuild/results/5080-2026-12-26-qwen3next`: Qwen3.6-35B-A3B rewritten in Qwen3-Next's layout (all of it, and 8 layers with 512 experts, 10 used), right against the exact answer from VRAM, RAM and SSD, both ways its files store DeltaNet. **The real Qwen3-Coder-Next Q4_K_M (48.5 GB) too**, from VRAM, RAM and SSD on the 5080 PC.
 - **w** `rebuild/results/5080-2026-12-26-deepseek`: the real GLM-4.7-Flash Q4_K_M (18.3 GB) on the 5080 PC, right against the exact answer from VRAM, RAM and SSD. The other files of this row only as made-up ones in the shapes of V2-Lite and V3.
-- **x** `rebuild/results/5080-2026-12-26-deepseek4`: only made-up files in V4 Flash's shape, right against the exact answer from VRAM, RAM (experts following too), a RAM pool and the SSD. The boxes wait for a real file.
+- **x** `rebuild/results/5080-2026-12-26-deepseek4`: only made-up files in V4 Flash's shape, right against the exact answer from VRAM, RAM (experts following too), a RAM pool and the SSD. **The real V4 Flash UD-IQ3_XXS (103 GB)** on the 5090 PC, from VRAM, RAM and SSD: right against the exact answer, `5090-2026-12-26-deepseek4-real`.
 
 RX 5000 cards: ROCm 10 as installed here has no library package for them (`scripts\install-rocm.bat` starts at the RX 6000).
 Our own code compiles for them; ggml's AMD part may not run there. It stops mattering when ggml is gone.

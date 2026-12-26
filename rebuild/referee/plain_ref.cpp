@@ -1,6 +1,6 @@
 // DeepSeek V4 (v4_ref.inc), DeepSeek V2 / V3 (and Kimi K2, Moonlight, GLM-4.7-Flash), Llama / Mistral, Qwen2, Qwen3 (dense), Gemma 3, Qwen3 MoE, OLMoE, Mixtral, and Qwen3-Next and Qwen3.5 to 3.8 with experts worked out in plain full-precision maths on the processor, no graphics card and none of the engine's code:
 // is the engine right?   plain_ref MODEL.gguf ids.txt engine.txt [engine2.txt ...]
-// engine.txt: `tierlm-logits MODEL --step IDS` or TIERLM_PROMPT_LENS, with TIERLM_STEP_TOP=100. Weights: F32, F16, BF16, Q8_0, Q4_K, Q5_K, Q6_K, MXFP4, NVFP4.
+// engine.txt: `tierlm-logits MODEL --step IDS` or TIERLM_PROMPT_LENS, with TIERLM_STEP_TOP=100. Weights: F32, F16, BF16, Q8_0, Q4_K, Q5_K, Q6_K, MXFP4, NVFP4, IQ1 to IQ3. A model in parts: its first file.
 // EXACT=file: the exact answer is saved there, or read from it if it is there (one file per model and ids), so more engine runs cost seconds.
 // Q8IN=1: every product's input rounded to 8 bits a block of 32, as the engine does. Build: plain_ref.bat
 #include <windows.h>
@@ -16,13 +16,14 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "../../engine/quant.h"      // (only its reading of the IQ1 to IQ3 formats)
 using V = std::vector<float>;
-struct T { std::vector<uint64_t> d; uint32_t t; uint64_t o; };
+struct T { std::vector<uint64_t> d; uint32_t t; uint64_t o; const uint8_t * b; };       // b: where its file's weights start
 static const uint8_t * mm; static uint64_t base; static std::map<std::string, T> TT; static std::map<std::string, double> K; static std::map<std::string, std::vector<double>> KA; static std::string arch, scaling;
 static float half(uint16_t h) { const int e = h >> 10 & 31, m = h & 1023; const float s = h & 0x8000 ? -1.f : 1.f; return s * (e == 0 ? std::ldexp((float) m, -24) : e == 31 ? INFINITY : std::ldexp((float) (m + 1024), e - 25)); }
-static void open(const char * p) {
+static void open_part(const char * p) {
     HANDLE f = CreateFileA(p, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0), m = CreateFileMappingA(f, 0, PAGE_READONLY, 0, 0, 0);
-    mm = (const uint8_t *) MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0); if (!mm) { std::printf("can't open %s\n", p); std::exit(1); }
+    mm = m ? (const uint8_t *) MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0) : nullptr; if (!mm) { std::printf("can't open %s\n", p); std::exit(1); }
     uint64_t a = 4; auto u32 = [&] { uint32_t v; std::memcpy(&v, mm + a, 4); a += 4; return v; }; auto u64 = [&] { uint64_t v; std::memcpy(&v, mm + a, 8); a += 8; return v; };
     auto str = [&] { const uint64_t n = u64(); std::string s((const char *) mm + a, n); a += n; return s; };
     static const int sz[13] = {1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8};
@@ -32,12 +33,17 @@ static void open(const char * p) {
         else if (t == 9) { const uint32_t e = u32(); const uint64_t n = u64(); if (e == 8) for (uint64_t j = 0; j < n; ++j) str(); else { if (n < 4096 && e >= 4 && e <= 6) for (uint64_t j = 0; j < n; ++j) { int32_t x; float y; std::memcpy(&x, mm + a + 4 * j, 4); std::memcpy(&y, mm + a + 4 * j, 4); KA[k].push_back(e == 6 ? (double) y : (double) x); } a += n * sz[e]; } }
         else { double v = 0; const uint8_t * q = mm + a; if (t == 4) { uint32_t x; std::memcpy(&x, q, 4); v = x; } else if (t == 5) { int32_t x; std::memcpy(&x, q, 4); v = x; } else if (t == 6) { float x; std::memcpy(&x, q, 4); v = x; }
                else if (t == 10 || t == 11) { int64_t x; std::memcpy(&x, q, 8); v = (double) x; } else if (t == 12) std::memcpy(&v, q, 8); else v = *q; K[k] = v; a += sz[t]; } }
-    for (uint64_t i = 0; i < nt; ++i) { const std::string n = str(); T x; const uint32_t nd = u32(); for (uint32_t j = 0; j < nd; ++j) x.d.push_back(u64()); x.t = u32(); x.o = u64(); TT[n] = x; }
-    const uint64_t al = K.count("general.alignment") ? (uint64_t) K["general.alignment"] : 32; base = (a + al - 1) / al * al;
+    std::vector<std::string> mine;
+    for (uint64_t i = 0; i < nt; ++i) { const std::string n = str(); mine.push_back(n); T x; const uint32_t nd = u32(); for (uint32_t j = 0; j < nd; ++j) x.d.push_back(u64()); x.t = u32(); x.o = u64(); TT[n] = x; }
+    const uint64_t al = K.count("general.alignment") ? (uint64_t) K["general.alignment"] : 32; base = (a + al - 1) / al * al; for (const std::string & n : mine) TT[n].b = mm + base;
+}
+static void open(const char * p) {                          // a model in parts (-00001-of-00004): the first one's name
+    open_part(p); const int n = K.count("split.count") ? (int) K["split.count"] : 1; std::string s = p; const size_t at = s.rfind("-00001-of-"); if (n > 1 && at == s.npos) { std::printf("give the first part of %d\n", n); std::exit(1); }
+    for (int i = 2; i <= n; ++i) { char b[8]; std::snprintf(b, sizeof b, "%05d", i); s.replace(at + 1, 5, b); open_part(s.c_str()); }
 }
 static bool has(const std::string & n) { return TT.count(n) > 0; }
 static void row(const T & t, uint64_t r, float * out) {
-    const uint64_t k = t.d[0]; const uint8_t * p = mm + base + t.o;
+    const uint64_t k = t.d[0]; const uint8_t * p = t.b + t.o;
     if (t.t == 0) std::memcpy(out, p + r * k * 4, k * 4);
     else if (t.t == 1 || t.t == 30) for (uint64_t i = 0; i < k; ++i) { uint16_t h; std::memcpy(&h, p + (r * k + i) * 2, 2); if (t.t == 1) out[i] = half(h); else { const uint32_t b = (uint32_t) h << 16; std::memcpy(out + i, &b, 4); } }
     else if (t.t == 8) for (uint64_t b = 0; b < k / 32; ++b) { const uint8_t * q = p + (r * (k / 32) + b) * 34; uint16_t h; std::memcpy(&h, q, 2); const float d = half(h); for (int i = 0; i < 32; ++i) out[32 * b + i] = d * (int8_t) q[2 + i]; }
@@ -58,6 +64,7 @@ static void row(const T & t, uint64_t r, float * out) {
     else if (t.t == 40) for (uint64_t b = 0; b < k / 64; ++b) {                   // NVFP4: 4 scales in 8-bit floats, 64 numbers of 0, .5, 1, 1.5, 2, 3, 4, 6 and a sign (an expert's own scale: mul)
         static const float kv[8] = {0, .5f, 1, 1.5f, 2, 3, 4, 6}; const uint8_t * q = p + (r * (k / 64) + b) * 36;
         for (int i = 0; i < 64; ++i) { const uint8_t c = q[i / 16], v = q[4 + i / 16 * 8 + i % 8] >> (i % 16 / 8 * 4) & 15; const int e = c >> 3 & 15, m = c & 7; const float d = e ? std::ldexp(1 + m / 8.f, e - 7) : std::ldexp((float) m, -9); out[64 * b + i] = (v & 8 ? -d : d) * kv[v & 7]; } }
+    else if ((t.t >= 16 && t.t <= 19) || t.t == 21 || t.t == 22 || t.t == 29) { const uint64_t bb = tlm::qtype_info((int) t.t).bytes; for (uint64_t b = 0; b < k / 256; ++b) for (int i = 0; i < 256; ++i) out[256 * b + i] = tlm::deq((int) t.t, p + (r * (k / 256) + b) * bb, i); }   // IQ1 to IQ3
     else { std::printf("weight type %u isn't read here\n", t.t); std::exit(1); }
 }
 static V vec(const std::string & n) { V v(TT.at(n).d[0]); row(TT.at(n), 0, v.data()); return v; }

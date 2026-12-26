@@ -142,3 +142,4 @@ was slower.
 - A RAM pool needs 512 places, so a small test file needs `TIERLM_RAM_POOL_MB` of 512 experts or more, with `TIERLM_HOT=live` and `TIERLM_COLD_MAPPED=N`.
 - A shared expert may be wider than a routed one. Prompts right and word by word wrong at the first token: look at what only the step does.
 - A comparison's switch may do nothing when everything fits: look for the line it prints before believing two equal numbers.
+- A made-up file has one weight type; a real one mixes them (V4 Flash: IQ2_S, IQ3_XXS, IQ3_S and MXFP4 experts). A family's own type check must be the shared one (`ex_type_ok` for experts), or the first real file is refused. And give a test's answer room: 40 tokens cut a right one off.

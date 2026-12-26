@@ -86,6 +86,7 @@
     bool d4_shapes() {
         auto bad = [&](const std::string & w) { return fail("DeepSeek V4: " + w); };
         auto is = [&](const Mat & w, int64_t k, int64_t r) { return w.data && w.ne0 == k && w.ne1 >= r && (qtype_ok(w.type) || ftype_ok(w.type)) && (ftype_ok(w.type) || k % blk_of(w.type) == 0); };
+        auto ex = [&](const Mat & w, int64_t k, int64_t r) { return w.data && w.ne0 == k && w.ne1 >= r && ex_type_ok(w.type) && k % blk_of(w.type) == 0; };   // (experts: IQ1 to IQ3 too)
         auto mix = [&](const Mixer & x, int rows) { return x.norm && x.down.data && x.down.ne0 == (int64_t) HC * E && x.down.ne1 >= rows && x.hc_base && x.hc_scale; };
         if (family) return bad("standalone mode only");
         if (HC != d4::kHC || E % 256 || E > 4096 || nkv != 1 || hd != d4::kHD || m.n_rot != d4::kRot || nh < d4::kG || nh % d4::kG) return bad("heads or streams of an unexpected size");
@@ -108,7 +109,7 @@
                 if (L.down.ne2 < 1) continue;               // (none of them in VRAM)
             }
             const Mat & gx = L.gate_up.data ? L.gate_up : L.gate;
-            if (!is(gx, E, L.gate_up.data ? 2 * m.n_ff_exp : m.n_ff_exp) || !is(L.down, m.n_ff_exp, E) || (!L.gate_up.data && (!is(L.up, E, m.n_ff_exp) || L.up.type != L.gate.type))) return bad("experts of an unexpected shape");
+            if (!ex(gx, E, L.gate_up.data ? 2 * m.n_ff_exp : m.n_ff_exp) || !ex(L.down, m.n_ff_exp, E) || (!L.gate_up.data && (!ex(L.up, E, m.n_ff_exp) || L.up.type != L.gate.type))) return bad("experts of an unexpected shape or type");
         }
         for (int k = 0; k < 2; ++k)
             for (int i = 0; i < d4::kRot / 2; ++i) {
