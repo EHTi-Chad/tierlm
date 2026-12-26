@@ -444,6 +444,8 @@ Plan plan_placement(const Input& in, const Io& io) {
                     ram_budget = commit_left;
                 }
             }
+            // (0 means "not known" below: with nothing to spare, the SSD tier was off and everything went into RAM that wasn't there)
+            if (!ram_budget) ram_budget = 1;
         }
         const int forced = in.ssd_layers_forced;
         const int force_cold = in.cold_forced;   // tests

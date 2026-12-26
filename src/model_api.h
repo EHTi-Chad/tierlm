@@ -94,6 +94,7 @@ struct Placement {
     int kv_gpu_layers = 0;                       // layers whose KV cache is in VRAM
     std::string mode;                            // split mode used
     int layers = 0;
+    int expert_layers = 0;                       // layers that have experts (NemoChonk: 28 of 40)
     int attn_gpu = 0;                            // layers whose attention weights are in VRAM
     int ffn_gpu = 0;                             // layers whose feed-forward / experts are in VRAM
     struct Gpu { std::string name; uint64_t weights = 0, kv = 0; int layers = 0; };
@@ -106,6 +107,12 @@ struct Placement {
     int ssd_layers = 0;                          // layers with weights there (expert layers, in MoE models)
     bool ssd_ngram = false;                      // Flash-Next's n-gram table is there
     std::string ssd_file;                        // the file they're read from
+    // Split layers whose experts outside VRAM stay in the model's file (cold_mapped_layers), as they were at load. Only for showing: they are
+    // not in cpu_weights or ssd_weights, which decide things.
+    uint64_t file_weights = 0;                   // bytes of those experts
+    uint64_t pool_bytes = 0;                     // the RAM pool that holds the ones used last (0: none)
+    uint64_t file_rest = 0;                      // bytes of the ones the pool had no room for: read from the drive when picked
+    int file_experts = 0, file_rest_experts = 0; // how many of each
     int cold_mapped_layers = 0;                  // split layers whose RAM experts are read from the model file as used
     // The weights held in RAM (plus 1 GB to work in) against the RAM that was free when loading. ram_need more than
     // ram_free: other programs hold RAM this model counts on, Windows will page, and replies run several times slower

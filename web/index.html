@@ -1578,15 +1578,16 @@ $("embsel").onchange = async () => {
     if (!r.ok) addMsg("error", "⚠ Embedding model: " + (j.error || r.statusText));
   } finally { sel.disabled = false; await loadEmbed(); }
 };
+const allExperts = () => (info && info.expert_layers > 0 ? info.expert_layers : L) * E;   // (some models have layers without experts)
 function renderHot() {   // the hot-expert note and the map's VRAM rings (again after each reply with live experts)
   const moe = E > 0;
   hotSets = (info.hot || []).map(a => new Set(a));
   const hn = $("hotnote"), learned = info.learned_tokens || 0;
   if (moe && info.hot_experts > 0) {
     hn.hidden = false;
-    hn.innerHTML = `<b>${info.hot_experts.toLocaleString()} of ${(L * E).toLocaleString()} experts</b> are in VRAM: ` +
+    hn.innerHTML = `<b>${info.hot_experts.toLocaleString()} of ${allExperts().toLocaleString()} experts</b> are in VRAM: ` +
       (learned > 0 ? `the ones this model has used most, learned from about ${learned.toLocaleString()} words so far` : "an even share of each layer to start with") +
-      (info.hot_share > 0 ? `; they did ${Math.round(info.hot_share * 100)}% of the expert work` : "") +
+      (info.hot_share > 0 ? `; they did ${Math.round(info.hot_share * 100)}% of the expert work in ${learned > 0 ? "those words" : "earlier use"}` : "") +
       `. They're ringed on the expert map. It keeps learning as you chat; the next load uses what it learned.` +
       (info.live_experts ? (info.live && info.live.picks > 0
         ? ` They follow the conversation: ${Math.round(100 * info.live.hits / info.live.picks)}% of picks served from VRAM so far, ${info.live.swaps.toLocaleString()} moved in.`
@@ -1747,7 +1748,7 @@ function renderMove() {
   const rows = [];
   const what = info.experts > 0 ? "Experts in RAM" : "Weights in RAM";   // (a dense model: whole layers)
   if (m.ram_weights > 0)
-    rows.push([what, GB(m.ram_weights) + (m.ram_pinned > 0 ? ", pinned" :
+    rows.push([what, GB(m.ram_weights) + (m.ram_pinned > m.ram_weights / 2 ? ", pinned" :
       ", not pinned (slower copies)")]);
   else rows.push([what, "none: the whole model is on the card"]);
   if (info.live_experts) {
@@ -1875,6 +1876,7 @@ async function loadInfo() {
   // RAM's weights beyond the word table (0.9.7): the table is always in RAM by choice, a word reads one row of it,
   // and it isn't computed with; counted as the model's, the tiles said "0 of 24 expert layers, computed by the CPU".
   const table = info.ram_table || 0, vw = info.vram_weights || 0, rw = Math.max(0, (info.ram_weights || 0) - table);
+  const sx = info.ssd_experts || 0;                       // experts neither VRAM nor RAM had room for: read from the model's file when picked
   const what = n => E ? n + " of " + L + " expert layers" : n + " of " + L + " feed-forward layers";
   if (info.on_gpu) {
     const kvv = info.kv_stream ? Math.max(0, kv - (info.kv_streamed_bytes || 0)) : kv * (info.kv_gpu_layers || 0) / L, kvr = kv - kvv;
@@ -1890,7 +1892,7 @@ async function loadInfo() {
     $("t-ram").textContent = fmtGB(rw + table + kvr);
     $("t-ram-sub").textContent = info.kv_stream ? "context memory, copied to the card as each word is written" + (table > 0 ? ", and the word table" : "")
       : rw <= 0 ? (table > 0 ? "the word table: a word reads one row of it" : "spill-over tier (not needed)")
-      : hotN > 0 && !layersMode ? "the other " + (L * E - hotN).toLocaleString() + " experts" + (kvr > 0 ? " + KV cache" : "") + ", computed by the CPU"
+      : hotN > 0 && !layersMode ? (sx > 0 ? (allExperts() - hotN - sx).toLocaleString() + " of the other " + (allExperts() - hotN).toLocaleString() + " experts, the ones used last" : "the other " + (allExperts() - hotN).toLocaleString() + " experts") + (kvr > 0 ? " + KV cache" : "") + ", computed by the CPU"
       : (layersMode ? (L - info.ffn_gpu) + " of " + L + " layers" + (kvr > 0 ? " + their KV cache" : "") : what(L - info.ffn_gpu) + (kvr > 0 ? " + KV cache" : "")) + ", computed by the CPU";
   } else {
     $("t-vram").textContent = "0 GB"; $("t-vram-sub").textContent = "no GPU in use";
@@ -1907,6 +1909,7 @@ async function loadInfo() {
   $("t-ssd").textContent = fmtGB(sw);
   $("t-ssd-sub").textContent = sw <= 0 ? "not needed" : (info.ssd_ngram ? "the n-gram table" + (info.ssd_layers ? " + " : "") : "") +
     (info.ssd_layers ? info.ssd_layers + " of " + L + (E ? " expert layers" : " layers") : "") +
+    (sx > 0 ? (info.ssd_ngram || info.ssd_layers ? " + " : "") + sx.toLocaleString() + " experts" : "") +
     ", read from the drive as they're used" + (info.ssd_file ? " (" + info.ssd_file + ")" : "") +
     // (0.9.12) the busiest of them locked in RAM by tierlm (ssd_keep.h)
     (info.ssd_keep && info.ssd_keep.kept_bytes > 0 ? `; the busiest ${fmtGB(info.ssd_keep.kept_bytes)} kept in RAM` +
@@ -5750,7 +5753,7 @@ function placementOf(inf) {
   else if (inf.split_mode === "experts") {
     const fullLayers = (inf.ffn_vram || []).filter(Boolean).length;
     const ex = inf.hot_experts > 0
-      ? `the ${inf.hot_experts.toLocaleString()} busiest of ${(inf.layers * inf.experts).toLocaleString()} experts${inf.live_experts ? ", following the conversation" : ""}`
+      ? `the ${inf.hot_experts.toLocaleString()} busiest of ${((inf.expert_layers || inf.layers) * inf.experts).toLocaleString()} experts${inf.live_experts ? ", following the conversation" : ""}`
       : fullLayers > 0 ? `experts of ${fullLayers}/${inf.layers} layers` : "";
     vin = ["attention", kv, ex].filter(Boolean).join(" + ");
     rin = inf.hot_experts > 0 || fullLayers > 0 ? "the rest of the experts" : "experts";
@@ -5765,7 +5768,7 @@ function placementOf(inf) {
     rin = `${inf.layers - inf.ffn_gpu}/${inf.layers} layers`;
     short = `${inf.layers - inf.ffn_gpu} of ${inf.layers} layers in RAM`;
   }
-  const ssd = inf.ssd_weights > 0 ? `${gbs(inf.ssd_weights)} (${inf.ssd_layers} ${moe ? "expert " : ""}layers${inf.ssd_file ? ", " + inf.ssd_file : ""})` : "";
+  const ssd = inf.ssd_weights > 0 ? `${gbs(inf.ssd_weights)} (${[inf.ssd_ngram ? "the n-gram table" : "", inf.ssd_layers > 0 ? inf.ssd_layers + (moe ? " expert" : "") + " layers" : "", inf.ssd_experts > 0 ? inf.ssd_experts.toLocaleString() + " experts" : ""].filter(Boolean).join(" + ")}${inf.ssd_file ? ", " + inf.ssd_file : ""})` : "";
   return { short: short + (inf.ssd_weights > 0 ? " + SSD" : ""), vram: `${gbs(inf.vram_weights || 0)} (${vin})`, ram: inf.ram_weights > 0 ? `${gbs(inf.ram_weights)} (${rin})` : "", ssd };
 }
 // The GPUs the model is loaded on: not every GPU the PC has (an RX 9070 XT user's line listed the processor's own

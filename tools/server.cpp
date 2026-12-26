@@ -2258,9 +2258,9 @@ int main(int argc, char** argv) {
         const Placement& pl = eng.model->placement();
         std::string where;                      // how much is in RAM: it decides the speed, and it can change with the context
         if (pl.all_on_gpu()) where = ", all on the GPU";
-        else if (eng.model->on_gpu() && pl.cpu_weights > 0) {
+        else if (eng.model->on_gpu() && pl.cpu_weights + pl.pool_bytes > 0) {
             char b[160];
-            std::snprintf(b, sizeof b, ", %.1f GB in RAM (%d of %d layers' attention and %d of %d %s in VRAM)", pl.cpu_weights / 1e9,
+            std::snprintf(b, sizeof b, ", %.1f GB in RAM (%d of %d layers' attention and %d of %d %s in VRAM)", (pl.cpu_weights + pl.pool_bytes) / 1e9,
                           pl.attn_gpu, pl.layers, pl.ffn_gpu, pl.layers, eng.model->hparams().is_moe() ? "layers' experts" : "feed-forwards");
             where = b;
         }
@@ -2473,8 +2473,8 @@ int main(int argc, char** argv) {
             {"device_free", free}, {"device_total", total},
             {"kv_type", eng.model->kv_type()}, {"flash_attn", eng.model->flash_attn()}, {"flash_attn_writing", eng.model->flash_attn()}, {"load_s", eng.load_s},
             {"batch", eng.model->batch()}, {"experts_default", eng.model->experts_default()}, {"seed", eng.seed},
-            {"vram_weights", eng.model->placement().gpu_weights}, {"ram_weights", eng.model->placement().cpu_weights}, {"ram_table", eng.model->ram_table_bytes()},
-            {"kv_on_gpu", eng.model->placement().kv_on_gpu}, {"all_on_gpu", eng.model->placement().all_on_gpu()}, {"attn_gpu", eng.model->placement().attn_gpu},
+            {"vram_weights", eng.model->placement().gpu_weights}, {"ram_weights", eng.model->placement().cpu_weights + eng.model->placement().pool_bytes}, {"ram_table", eng.model->ram_table_bytes()},
+            {"expert_layers", eng.model->placement().expert_layers}, {"kv_on_gpu", eng.model->placement().kv_on_gpu}, {"all_on_gpu", eng.model->placement().all_on_gpu()}, {"attn_gpu", eng.model->placement().attn_gpu},
             {"ffn_gpu", eng.model->placement().ffn_gpu}, {"kv_gpu_layers", eng.model->placement().kv_gpu_layers},
             {"kv_stream", eng.model->kv_stream()}, {"kv_streamed_bytes", eng.model->kv_streamed_bytes()},
             {"kv_staging_bytes", eng.model->kv_staging_bytes()},
@@ -2511,7 +2511,7 @@ int main(int argc, char** argv) {
             {"fast_cores", [&] { std::string w; return fast_cores_on() && !fast_cpus(&w).empty() && eng.threads <= (int)fast_cpus().size() ? w : std::string(); }()}, {"mtp_loaded", eng.model->has_mtp()}, {"dflash", eng.model->dflash_path()}, {"self_draft", !eng.model->has_mtp() && !eng.model->has_dflash() && eng.can_guess()}, {"looped", eng.model->hparams().looped()}, {"ffn_vram", eng.model->placement().ffn_vram},
             {"hot_experts", eng.model->placement().hot_experts}, {"hot_share", eng.hot_share}, {"hot", eng.model->placement().hot},
             {"live_experts", eng.model->live_hot()},
-            {"ssd_weights", eng.model->placement().ssd_weights}, {"ssd_layers", eng.model->placement().ssd_layers}, {"ssd_ngram", eng.model->placement().ssd_ngram},
+            {"ssd_weights", eng.model->placement().ssd_weights + eng.model->placement().file_rest}, {"ssd_experts", eng.model->placement().file_rest_experts}, {"ssd_layers", eng.model->placement().ssd_layers}, {"ssd_ngram", eng.model->placement().ssd_ngram},
             {"ssd_file", eng.model->placement().ssd_file},
             {"live", [&] { const auto& s = eng.model->live_stats();
                            return json{{"picks", s.picks}, {"hits", s.hits}, {"swaps", s.swaps}, {"swap_ms", std::round(s.swap_ms)}}; }()},
@@ -2520,11 +2520,12 @@ int main(int argc, char** argv) {
                                return json{{"moves", m.moves}, {"move_bytes", m.move_bytes}, {"move_ms", std::round(m.move_ms)},
                                            {"stream_steps", m.stream_steps}, {"stream_bytes", m.stream_bytes}, {"stream_ms", std::round(m.stream_ms)},
                                            // (the word table left out: it's always in RAM, and a word reads one row)
-                                           {"ram_weights", pl.cpu_weights - std::min<uint64_t>(pl.cpu_weights, eng.model->ram_table_bytes())},
+                                           {"ram_weights", pl.pool_bytes + pl.cpu_weights - std::min<uint64_t>(pl.cpu_weights, eng.model->ram_table_bytes())},
                                            {"ram_pinned", pl.pinned_weights - std::min<uint64_t>(pl.pinned_weights, eng.model->ram_table_bytes())},
                                            {"last", {{"moves", eng.last_moves}, {"bytes", eng.last_move_bytes}, {"ms", std::round(eng.last_move_ms)},
                                                      {"vram_pct", eng.last_vram_pct}}}}; }()},
-            {"learned_tokens", [&] { double t = 0; for (float v : eng.usage) t += v; return hp.n_layer * hp.n_expert_used > 0 ? (long long)(t / (hp.n_layer * hp.n_expert_used)) : 0LL; }()},
+            {"learned_tokens", [&] { double t = 0; for (float v : eng.usage) t += v; const int xl = eng.model->placement().expert_layers > 0 ? eng.model->placement().expert_layers : hp.n_layer;
+                                   return xl * hp.n_expert_used > 0 ? (long long)(t / (xl * hp.n_expert_used)) : 0LL; }()},
             {"version", TIERLM_VERSION},
             // For "slower than expected" hints: system RAM now, and what Find the fastest settings measured here.
             {"ram_need_at_load", eng.model->placement().ram_need}, {"ram_free_at_load", eng.model->placement().ram_free},

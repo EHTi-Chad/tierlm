@@ -121,3 +121,5 @@ was slower.
 - Short prompts with experts in RAM: the experts fetched are the cost, not the tokens. Read all the waiting prompts in one pass, never one by one.
 - Native 4-bit products need `--generate-code=arch=compute_120a,code=sm_120a`: `-arch=sm_120a` quietly compiles for sm_120.
 - A kernel twice as fast on its own can change little: the 4-bit inputs' preparation and the experts copied from RAM took most of the stage. Time the whole prompt before believing the kernel's own test.
+- Too little RAM is tested with `TIERLM_TEST_PC_RAM_MB=total,free`; `TIERLM_TEST_RAM_FREE_MB` changes only the warning. Try a plan without loading: `TIERLM_PLACEMENT_RECORD`, then `placement_replay` with other numbers in the file.
+- A 0 that means "not known" must never also be a result: a RAM budget of 0 turned the SSD tier off exactly when it was needed.

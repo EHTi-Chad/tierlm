@@ -47,7 +47,8 @@ settings.
 - Model files as they come from Hugging Face. No Vulkan.
 - Techniques from other engines may be learned from; their code is not copied.
 - Be a trailblazer (Chad, Dec 23): where you see a better, faster way than the code you learn from, write that. Time it on the card against the plain way;
-  the winner stays.
+  the winner stays. A new model too (Chad, Dec 25): "don't copy their way... Do the fast way now." ggml is no yardstick, for speed or for method:
+  the fast way is written first, and timed against our own plain way.
 - Each new path gets a switch, so it can be turned off without a rebuild.
 - Say what is measured and what is an estimate, with the settings. His own test of a build decides.
 

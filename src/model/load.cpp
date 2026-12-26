@@ -2266,7 +2266,15 @@ void Model::LoadState::sec_alloc() {
         std::fprintf(stderr, "SSD tier: %s%d layers, %.1f GB, read as needed from %s\n", m->place_.ssd_ngram ? "the n-gram table + " : "", m->place_.ssd_layers,
                      m->place_.ssd_weights / 1e9, m->place_.ssd_file.c_str());
     }
-    m->weights_bytes_ = m->place_.gpu_weights + m->place_.cpu_weights + m->place_.ssd_weights;
+    for (const auto& [l, hl] : hot_layers) {                 // (the file's tensor holds every expert: the ones in VRAM are counted there)
+        if (!hl.cold_mapped) continue;
+        const int out = E - (int)hl.ids.size();
+        for (const HotSplit& sp : hl.parts) m->place_.file_weights += (uint64_t)sp.cold->nb[2] * out;
+        m->place_.file_experts += out;
+    }
+    m->place_.file_rest = m->place_.file_weights;            // (less what the RAM pool takes: sec_pool)
+    m->place_.file_rest_experts = m->place_.file_experts;
+    m->weights_bytes_ = m->place_.gpu_weights + m->place_.cpu_weights + m->place_.ssd_weights + m->place_.file_weights;
     m->place_.layers = hp.n_layer;
     if (G) {
         std::set<const Tensor*> vram;
@@ -2292,6 +2300,7 @@ void Model::LoadState::sec_alloc() {
             const char* fn = hp.n_expert > 0 ? "ffn_down_exps.weight" : "ffn_up.weight";
             const bool f = has(fn) ? in_vram(fn) : (bool)layer_all[i];
             m->place_.ffn_gpu += f;
+            m->place_.expert_layers += hp.n_expert > 0 && has(fn);
             m->place_.ffn_vram.push_back(f);
         }
         if (use_hot) {
@@ -2364,6 +2373,12 @@ void Model::LoadState::sec_pool() {
     const RamPool::Stats s = pool->take_stats();
     std::fprintf(stderr, "RAM pool: %d of the %d experts outside VRAM in %.1f GB of RAM, the ones used last; the rest read from the drive when picked (filled in %.1f s)\n",
                  s.held, (int)first.size(), s.bytes / 1e9, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    {
+        Placement& pl = m->place_;
+        pl.pool_bytes = s.bytes;
+        pl.file_rest_experts = std::max(0, pl.file_experts - s.held);
+        pl.file_rest = pl.file_experts > 0 ? (uint64_t)((double)pl.file_weights * pl.file_rest_experts / pl.file_experts) : 0;
+    }
     // Prompts read at once, or 16 tokens at a time? NemoChonk UD-Q8_K_XL on the 5080 PC, 53% of these experts in the pool: a prompt of 8,300 tokens
     // took 26 s against 35, but the replies after it ran at 20 tok/s against 28, and 40 against 51 with no long prompt (Dec 24)
     const char* const pp = std::getenv("TIERLM_POOL_PREFILL");
