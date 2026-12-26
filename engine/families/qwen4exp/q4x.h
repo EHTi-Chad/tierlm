@@ -207,6 +207,7 @@ struct Model {
     // width, ple_heads ple_dim (= g4_ple n_layer) floats a token come with each step (the table stays with the caller)
     bool g4 = false;
     int g4_ple = 0;
+    bool g4_v_raw = false;          // Gemma 3: the values aren't normed (and kq_scale isn't 1)
     Mat g4_ple_proj;
     const float * g4_ple_norm = nullptr, * g4_rope_freqs = nullptr;
     float rope_base_swa = 10000.0f, final_softcap = 0.0f;

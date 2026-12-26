@@ -33,6 +33,7 @@ namespace tierlm {
 
 static const char* kArchs[] = { "qwen4exp", "nemochonk", "qwen35", "qwen35moe", "gpt-oss", "gemma4", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe" };
 bool arch_supported(const std::string& arch) {
+    if (arch == "gemma3") { const char* e = std::getenv("TIERLM_G3"); return e && e[0] == '1'; }   // (written, no file run yet: off until it is)
     for (const char* a : kArchs) if (arch == a) return true;
     return false;
 }
@@ -276,7 +277,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
         return a;
     }();
     if (!file_arch.empty() && !arch_supported(file_arch))
-        throw std::runtime_error("models of type '" + file_arch + "' are not supported yet (this version runs Llama, Mistral, Qwen2 to Qwen4, NemoChonk, gpt-oss and Gemma 4)");
+        throw std::runtime_error("models of type '" + file_arch + "' are not supported yet (this version runs Llama, Mistral, Qwen2 to Qwen4, NemoChonk, OLMoE, gpt-oss and Gemma 4)");
     if (o.parallel > 1 && !Model::own_conns(file_arch, o.parallel)) {
         std::fprintf(stderr, "connections: models of type %s take one at a time so far\n", file_arch.c_str());
         o.parallel = 1;
@@ -366,7 +367,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     // prompt graph's: about 530 MB for Qwen4-35B-A3B with its DFlash drafter (RTX 5090, Dec 22). It is made at the first
     // reply, after the load's measurements, so it is counted here.
     auto need_of = [&](const Model& mm) {
-        int own = mm.tlm_on_ && mm.tlm_v2_ && (mm.hp_.arch == "qwen4exp" || mm.hp_.nemochonk || mm.hp_.one_stream() || mm.hp_.gptoss() || mm.hp_.gemma4) ? (mm.hp_.plain_tf() ? 96 : 544) + (mm.hp_.nemochonk && !mm.pool_blocks_reader() ? 1500 : mm.prompt_room_mb_) : 0;
+        int own = mm.tlm_on_ && mm.tlm_v2_ && (mm.hp_.arch == "qwen4exp" || mm.hp_.nemochonk || mm.hp_.one_stream() || mm.hp_.gptoss() || mm.hp_.gemma) ? (mm.hp_.plain_tf() ? 96 : 544) + (mm.hp_.nemochonk && !mm.pool_blocks_reader() ? 1500 : mm.prompt_room_mb_) : 0;
         // A dense model whose engine was made at load: what it really took, and a little for what the first steps record. The estimate was 0.5 to 1 GB
         // over, whole feed-forward parts in RAM for nothing (Qwen3 4B at 40K on a 16 GB card: 48 tok/s with it, 152 without)
         if (mm.hp_.one_stream() && !mm.hp_.is_moe() && mm.engine_mb_ > 0 && mm.seq_region_ <= 0) own = std::min(own, mm.engine_mb_ + 128);   // (own_prompts_: the prompt reader's memory, made with the engine)
@@ -1947,7 +1948,7 @@ void Model::LoadState::sec_placement() {
         const bool q4 = ((hp.arch == "qwen4exp" && hp.hc) || (hp.arch == "qwen35moe" && !off("TIERLM_Q35")) || hp.plain_moe() || (hp.gptoss() && !off("TIERLM_GPO")) || (hp.gemma4 && hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && (m->kv_t_ == NT_F16 || !off("TIERLM_Q4X_KV")) &&
                         cuda_like(tmem::queue_name(m->gpus_[0])) && !off("TIERLM_Q4X_POOL") && !off("TIERLM_Q4X_RAMX");
         pool_ok = m->tlm_on_ && m->tlm_v2_ && (hp.nemochonk || q4) && !off("TIERLM_COLD_ALL");
-        in.dense_ffn = m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen35" || hp.plain_tf() || (hp.gemma4 && !hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && cuda_like(tmem::queue_name(m->gpus_[0])) &&
+        in.dense_ffn = m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen35" || hp.plain_tf() || (hp.gemma && !hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && cuda_like(tmem::queue_name(m->gpus_[0])) &&
                        !off("TIERLM_Q35") && !off("TIERLM_FFN_RAM");   // (TIERLM_FFN_RAM=0: whole layers in RAM, as before)
         in.cold_all = pool_ok;
         in.cold_when_short = pool_ok && q4;

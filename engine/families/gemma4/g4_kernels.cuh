@@ -366,6 +366,7 @@ struct PrepArgs {
     float base, fscale, eps;
     const int * pos;
     const int * n_dev;
+    int v_raw;                          // Gemma 3: values into the cache as they are, not normed
 };
 static __device__ __forceinline__ float rope_ff(const float * sh, int t, int n_rot, float pos, float base, float fscale, const float * ff) {
     if (t >= n_rot) return sh[t];
@@ -397,7 +398,7 @@ __global__ void __launch_bounds__(512) k_g4_attn_prep(const PrepArgs p) {
     sh[t] = head_norm(x, t, hd, p.k_norm, p.eps, scratch);
     __syncthreads();
     const float kr = rope_ff(sh, t, p.n_rot, pos, p.base, p.fscale, p.ff);
-    const float vn = head_norm(vx, t, hd, nullptr, p.eps, scratch);
+    const float vn = p.v_raw ? vx : head_norm(vx, t, hd, nullptr, p.eps, scratch);
     const int64_t hb = kv_row_bytes(p.kv_type, hd), cell = (int64_t) (p.pos[c] % p.ring);
     kv_put32(p.kv_type, p.k_cache + cell * p.k_cell + g * hb, t & ~31, kr);
     kv_put32(p.kv_type, p.v_cache + cell * p.v_cell + g * hb, t & ~31, vn);

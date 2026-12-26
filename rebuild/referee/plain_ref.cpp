@@ -1,4 +1,4 @@
-// Llama / Mistral, Qwen2, Qwen3 (dense), Qwen3 MoE, OLMoE and Mixtral worked out in plain full-precision maths on the processor, no graphics card and none of the engine's code:
+// Llama / Mistral, Qwen2, Qwen3 (dense), Gemma 3, Qwen3 MoE, OLMoE and Mixtral worked out in plain full-precision maths on the processor, no graphics card and none of the engine's code:
 // is the engine right?   plain_ref MODEL.gguf ids.txt engine.txt [engine2.txt ...]
 // engine.txt: `tierlm-logits MODEL --step IDS` or TIERLM_PROMPT_LENS, with TIERLM_STEP_TOP=100. Weights: F32, F16, BF16, Q8_0, Q4_K, Q6_K, NVFP4.
 // Q8IN=1: every product's input rounded to 8 bits a block of 32, as the engine does. Build: plain_ref.bat
@@ -71,20 +71,23 @@ int main(int argc, char ** argv) {
     const int L = (int) kv("block_count", 0), E = (int) kv("embedding_length", 0), H = (int) kv("attention.head_count", 0), G = (int) kv("attention.head_count_kv", H), D = (int) kv("attention.key_length", E / H), nr = (int) kv("rope.dimension_count", D);
     eps = (float) kv("attention.layer_norm_rms_epsilon", 1e-6); const double rb = kv("rope.freq_base", 10000), fs = scaling == "linear" ? 1 / kv("rope.scaling.factor", 1) : 1; V ff(nr / 2, 1.f); if (has("rope_freqs.weight")) ff = vec("rope_freqs.weight");
     std::printf("%s: %d layers, width %d, heads %d / %d x %d, rope_freqs %d, biases %d, q and k norms %d, tied head %d\n", arch.c_str(), L, E, H, G, D, has("rope_freqs.weight"), has("blk.0.attn_q.bias"), has("blk.0.attn_q_norm.weight"), !has("output.weight"));
+    // Gemma 3: the embedding times sqrt(E), a norm after each part too, GELU, and 5 layers in 6 that see the last SW tokens only, with their own rotation base
+    const bool g3 = arch == "gemma3"; const int SW = g3 ? (int) kv("attention.sliding_window", 0) : 0, pat = (int) kv("attention.sliding_window_pattern", 6); const double sb = kv("rope.freq_base_swa", 10000);
+    const double as = g3 && L == 62 ? std::sqrt((double) E / H) : std::sqrt((double) D); bool sw = false; auto act = [&](float z) { return g3 ? 0.5f * z * (1 + std::tanh(0.7978845608f * (z + 0.044715f * z * z * z))) : z / (1 + std::exp(-z)); };
     auto rot = [&](V & x) { par(N, [&](int64_t c) { for (int h = 0; h < (int) (x.size() / N / D); ++h) { float * p = &x[(size_t) c * (x.size() / N) + h * D];
-        for (int i = 0; i < nr / 2; ++i) { const double th = c * fs * std::pow(rb, -2.0 * i / nr) / ff[i]; float & a = arch == "llama" ? p[2 * i] : p[i], & b = arch == "llama" ? p[2 * i + 1] : p[i + nr / 2]; const double u = a, v = b; a = (float) (u * std::cos(th) - v * std::sin(th)); b = (float) (u * std::sin(th) + v * std::cos(th)); } } }); };
-    V x((size_t) N * E); for (int c = 0; c < N; ++c) row(TT.at("token_embd.weight"), ids[c], &x[(size_t) c * E]);
+        for (int i = 0; i < nr / 2; ++i) { const double th = c * (sw ? 1 : fs) * std::pow(sw ? sb : rb, -2.0 * i / nr) / ff[i]; float & a = arch == "llama" ? p[2 * i] : p[i], & b = arch == "llama" ? p[2 * i + 1] : p[i + nr / 2]; const double u = a, v = b; a = (float) (u * std::cos(th) - v * std::sin(th)); b = (float) (u * std::sin(th) + v * std::cos(th)); } } }); };
+    V x((size_t) N * E); for (int c = 0; c < N; ++c) row(TT.at("token_embd.weight"), ids[c], &x[(size_t) c * E]); if (g3) for (float & v : x) v *= std::sqrt((float) E);
     for (int l = 0; l < L; ++l) {
-        const std::string B = "blk." + std::to_string(l) + "."; V n = vec(B + "attn_norm.weight"), h = x; rms(h, E, &n); rq(h);
+        const std::string B = "blk." + std::to_string(l) + "."; sw = SW > 0 && pat > 0 && (l + 1) % pat != 0; V n = vec(B + "attn_norm.weight"), h = x; rms(h, E, &n); rq(h);
         V q = mul(B + "attn_q.weight", h), k = mul(B + "attn_k.weight", h), v = mul(B + "attn_v.weight", h);
         auto bias = [&](V & y, const char * s) { if (!has(B + s)) return; const V b = vec(B + s); for (size_t i = 0; i < y.size(); ++i) y[i] += b[i % b.size()]; };
         bias(q, "attn_q.bias"); bias(k, "attn_k.bias"); bias(v, "attn_v.bias");
         if (has(B + "attn_q_norm.weight")) { const V a = vec(B + "attn_q_norm.weight"), b = vec(B + "attn_k_norm.weight"); rms(q, a.size(), &a); rms(k, b.size(), &b); }
         rot(q); rot(k); V o((size_t) N * H * D);
         par(N, [&](int64_t c) { std::vector<double> s(c + 1); for (int a = 0; a < H; ++a) { const int g = a * G / H; double m = -1e300; const float * p = &q[((size_t) c * H + a) * D];
-            for (int64_t j = 0; j <= c; ++j) { double z = 0; for (int i = 0; i < D; ++i) z += (double) p[i] * k[((size_t) j * G + g) * D + i]; s[j] = z / std::sqrt((double) D); m = std::max(m, s[j]); }
+            const int64_t j0 = sw ? std::max<int64_t>(0, c - SW + 1) : 0; for (int64_t j = 0; j < j0; ++j) s[j] = -1e300; for (int64_t j = j0; j <= c; ++j) { double z = 0; for (int i = 0; i < D; ++i) z += (double) p[i] * k[((size_t) j * G + g) * D + i]; s[j] = z / as; m = std::max(m, s[j]); }
             double t = 0; for (double & z : s) { z = std::exp(z - m); t += z; } std::vector<double> y(D); for (int64_t j = 0; j <= c; ++j) for (int i = 0; i < D; ++i) y[i] += s[j] / t * v[((size_t) j * G + g) * D + i]; for (int i = 0; i < D; ++i) o[((size_t) c * H + a) * D + i] = (float) y[i]; } });
-        rq(o); V y = mul(B + "attn_output.weight", o); for (size_t i = 0; i < x.size(); ++i) x[i] += y[i];
+        rq(o); V y = mul(B + "attn_output.weight", o); if (g3) { n = vec(B + "post_attention_norm.weight"); rms(y, E, &n); } for (size_t i = 0; i < x.size(); ++i) x[i] += y[i];
         n = vec(B + "ffn_norm.weight"); h = x; rms(h, E, &n);
         if (has(B + "ffn_gate_inp.weight")) {                                     // the likeliest NU experts of a softmax over all, their chances made to add up to 1 (OLMoE: not)
             const int NU = (int) kv("expert_used_count", 0), NE = (int) kv("expert_count", 0); const bool renorm = arch != "olmoe";
@@ -97,8 +100,8 @@ int main(int argc, char ** argv) {
                 rq(g); const V y = mul(B + "ffn_down_exps.weight", g, e); for (size_t j = 0; j < who[e].size(); ++j) for (int i = 0; i < E; ++i) x[(size_t) who[e][j].first * E + i] += who[e][j].second * y[j * E + i]; }
             continue;
         }
-        rq(h); V g = mul(B + "ffn_gate.weight", h), u = mul(B + "ffn_up.weight", h); for (size_t i = 0; i < g.size(); ++i) g[i] = g[i] / (1 + std::exp(-g[i])) * u[i];
-        rq(g); y = mul(B + "ffn_down.weight", g); for (size_t i = 0; i < x.size(); ++i) x[i] += y[i];
+        rq(h); V g = mul(B + "ffn_gate.weight", h), u = mul(B + "ffn_up.weight", h); for (size_t i = 0; i < g.size(); ++i) g[i] = act(g[i]) * u[i];
+        rq(g); y = mul(B + "ffn_down.weight", g); if (g3) { n = vec(B + "post_ffw_norm.weight"); rms(y, E, &n); } for (size_t i = 0; i < x.size(); ++i) x[i] += y[i];
     }
     V n = vec("output_norm.weight"); rms(x, E, &n); rq(x); V lg = mul(has("output.weight") ? "output.weight" : "token_embd.weight", x); const size_t W = lg.size() / N; double nll = 0;
     for (int c = 0; c < N; ++c) { float * p = &lg[c * W]; const float m = *std::max_element(p, p + W); double s = 0; for (size_t i = 0; i < W; ++i) s += std::exp((double) p[i] - m); for (size_t i = 0; i < W; ++i) p[i] = (float) (p[i] - m - std::log(s)); if (c + 1 < N) nll -= p[ids[c + 1]]; }

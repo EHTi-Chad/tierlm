@@ -1,4 +1,4 @@
-    // Gemma 4 inside Qwen4's engine (q4x_engine.cu includes this in its Impl class; Model::g4 with Model::plain): one stream with a norm
+    // Gemma 4 (and Gemma 3: no norm on the values, its own attention scale) inside Qwen4's engine (q4x_engine.cu includes this in its Impl class; Model::g4 with Model::plain): one stream with a norm
     // before and after each part, sliding-window and full layers with their own head sizes, GeGLU, E2B / E4B's per-layer inputs, 26B's dense
     // part beside its experts. Experts (and a dense model's feed-forward parts) from VRAM or answered by the CPU worker. The kernels:
     // g4_kernels.cuh. No running state, so a check has nothing to undo.
@@ -68,12 +68,12 @@
         ap.q_norm = L.q_norm; ap.k_norm = L.k_norm; ap.ff = G.swa ? nullptr : m.g4_rope_freqs;
         ap.k_cache = (uint8_t *) L.k_cache; ap.v_cache = (uint8_t *) L.v_cache; ap.k_cell = (int64_t) L.k_row; ap.v_cell = (int64_t) L.v_row;
         ap.ring = G.ring; ap.kv_type = m.kv_type; ap.qbuf = qbuf; ap.qbuf_stride = qs; ap.n_head = nh; ap.n_kv = kv; ap.hd = hw; ap.n_rot = G.n_rot;
-        ap.base = G.swa ? m.rope_base_swa : m.rope_base; ap.fscale = G.swa ? 1.0f : m.rope_scale; ap.eps = m.rms_eps; ap.pos = cur->pos; ap.n_dev = &cur->n;
+        ap.base = G.swa ? m.rope_base_swa : m.rope_base; ap.fscale = G.swa ? 1.0f : m.rope_scale; ap.eps = m.rms_eps; ap.pos = cur->pos; ap.n_dev = &cur->n; ap.v_raw = m.g4_v_raw ? 1 : 0;
         go("k_g4_attn_prep", g4::k_g4_attn_prep, dim3(nh + (own ? kv : 0), W), dim3(hw), 0, ap);
         AttArgs at;
         std::memset(&at, 0, sizeof at);
         at.q = qbuf; at.q_stride = qs; at.k_cache = ap.k_cache; at.v_cache = ap.v_cache; at.k_cell = ap.k_cell; at.v_cell = ap.v_cell;
-        at.part_o = part_o; at.part_m = part_m; at.part_l = part_l; at.n_head = nh; at.n_kv = kv; at.scale = 1.0f; at.R = 1; at.pos = cur->pos; at.n_dev = &cur->n;
+        at.part_o = part_o; at.part_m = part_m; at.part_l = part_l; at.n_head = nh; at.n_kv = kv; at.scale = m.kq_scale > 0 ? m.kq_scale : 1.0f; at.R = 1; at.pos = cur->pos; at.n_dev = &cur->n;
         at.split = att_split; at.min_chunk = att_split != kAttSplit ? 64 : 0;
         if (G.swa) { at.sel = g4_sel; at.sel_stride = m.n_swa; at.info = g4_info; }
         switch (m.kv_type) {
@@ -257,7 +257,7 @@
         auto bad = [&](const std::string & w) { return fail("Gemma 4: " + w); };
         if (family) return bad("standalone mode only");
         if (E > g4::kPostMax * 1024) return bad("a wider model than its kernels take");
-        if (HC != 1 || E <= 0 || E % 256) return bad("a width that isn't a multiple of 256");
+        if (HC != 1 || E <= 0 || E % 128) return bad("a width that isn't a multiple of 128");
         if (m.kv_type < KV_F16 || m.kv_type > KV_Q4_0) return bad("a context memory of a type the engine doesn't have");
         const bool moe = m.n_expert > 0;
         if (moe && (m.n_expert > kExpertsMax || m.n_expert_used < 1 || m.n_expert_used > kTopkMax || m.n_ff_exp <= 0 || m.n_ff_exp % 32)) return bad("unexpected expert sizes");

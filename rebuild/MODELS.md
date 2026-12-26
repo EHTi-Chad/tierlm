@@ -28,7 +28,7 @@ The spill columns are ticked for NVIDIA results.
 | Qwen3-Next, Qwen3-Coder-Next (`qwen3next`) | [x] f | [ ] | [ ] g | [ ] | [ ] g | [ ] | [ ] | [ ] | everything: not supported |
 | gpt-oss 20b, 120b, HyperNova (`gpt-oss`) | [x] | [x] | [x] p | [x] p | [x] p | [ ] | [x] p | [x] p | c (r) |
 | Gemma 4 E2B, E4B, 26B, 31B (`gemma4`) | [x] | [x] | [x] q | [x] q | [x] q | [ ] | [x] q | [x] q | c (r) |
-| Gemma 3 (`gemma3`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
+| Gemma 3 (`gemma3`) | [x] | [ ] | [x] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: written Dec 25, never run, switched off (`TIERLM_G3=1`: on) |
 | Llama 2 / 3, Mistral, Mixtral, TinyLlama (`llama`) | [x] | [x] | [x] s | [x] s | [ ] | [ ] | [x] s | [x] s | Mixtral (experts: takes the new path of t, never run); several connections; context memory that doesn't fit on the card; YaRN |
 | Qwen2, Qwen2.5 (`qwen2`) | [x] | [x] | [x] s | [x] s | [ ] | [ ] | [x] s | [x] s | the same, and widths not a multiple of 256 (the 0.5B) |
 | Qwen3 (`qwen3`) | [x] | [x] | [x] s | [x] s | [ ] | [ ] | [x] s | [x] s | as Llama |

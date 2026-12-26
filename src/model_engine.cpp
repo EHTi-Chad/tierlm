@@ -452,7 +452,7 @@ void engine_settle() {
 
 std::vector<std::string> new_engine_families() {
 #if defined(TIERLM_Q4X_ENGINE)
-    return {"qwen4exp", "nemochonk", "qwen35", "qwen35moe", "gpt-oss", "gemma4", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe"};
+    return {"qwen4exp", "nemochonk", "qwen35", "qwen35moe", "gpt-oss", "gemma4", "gemma3", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe"};
 #else
     return {};
 #endif
@@ -676,13 +676,15 @@ std::string Model::engine_gpo_model() {
     return bad;
 }
 
-// Gemma 4's weights, caches and settings as the engine takes them, into nc_model (experts, or a dense model's feed-forward parts, in RAM into
+// Gemma 4's (and Gemma 3's) weights, caches and settings as the engine takes them, into nc_model (experts, or a dense model's feed-forward parts, in RAM into
 // q4x_ramx). "": done; else why the engine can't run it.
 std::string Model::engine_g4_model() {
     const Hparams& hp = hp_;
     tlm::q4x::Model& m = nc_model;
     m = tlm::q4x::Model{};
     m.plain = m.g4 = true;
+    m.g4_v_raw = !hp.gemma4; m.kq_scale = hp.kq_scale;      // (Gemma 3: values as they come, the scores times 1 / sqrt(head size))
+    if (hp.attn_softcap > 0) return "capped attention scores";
     m.kv_type = q4x_kv_type;
     m.n_layer = hp.n_layer; m.n_embd = hp.n_embd; m.hc = 1; m.rms_eps = hp.rms_eps; m.n_head = hp.n_head;
     m.rope_base = hp.rope_base; m.rope_base_swa = hp.rope_base_swa; m.rope_scale = hp.rope_scale; m.n_swa = hp.n_swa;
@@ -822,12 +824,12 @@ bool Model::engine_make() {
     const bool q35 = tlm_v2_ && hp.one_stream();   // (Qwen3.5 / 3.6 / 3.8, and those)
     q4x_plain = q35;
     const bool gpo = tlm_v2_ && hp.gptoss();   // (gpt-oss)
-    const bool g4 = tlm_v2_ && hp.gemma4;   // (Gemma 4)
+    const bool g4 = tlm_v2_ && hp.gemma;    // (Gemma 4, and Gemma 3 in the same step)
 #else
     const bool nc = false, q35 = false, ptf = false, gpo = false, g4 = false;
 #endif
     const bool own = nc || gpo || g4;                    // (a model of its own, made whole: engine_nc_model, engine_gpo_model, engine_g4_model)
-    if (!own && !q35 && (hp.arch != "qwen4exp" || !hp.hc)) return no("only Qwen4-35B-A3B's family, NemoChonk, Qwen3.5 to 3.8, gpt-oss, Gemma 4, Llama, Mixtral, Qwen2, Qwen3 and OLMoE so far");
+    if (!own && !q35 && (hp.arch != "qwen4exp" || !hp.hc)) return no("only Qwen4-35B-A3B's family, NemoChonk, Qwen3.5 to 3.8, gpt-oss, Gemma 3 and 4, Llama, Mixtral, Qwen2, Qwen3 and OLMoE so far");
 #if defined(TIERLM_Q4X_EMU)                      // (tests: the engine's kernels on the host emulator, weights in RAM)
     const bool emu = tlm_v2_;
 #else
