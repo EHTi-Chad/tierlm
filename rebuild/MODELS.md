@@ -3,7 +3,7 @@
 **ggml was removed on Dec 25, 2026 (evening).** A row ticked "In the app" runs on our engine; every other row is **not supported in this
 version** until its support is written. What a note calls "still ggml" is now a gap: the load is refused with a message. Ticks are from builds before
 the removal. Run since, a few short right replies each on the RTX 5080 (`5080-2026-12-25-no-ggml-at-all`): Qwen4 (UD-Q4_K_M; NVFP4 with DFlash), NemoChonk
-UD-Q8_K_XL (RAM and SSD), Qwen3.5-9B with a picture, Qwen3.8-9B. For AMD the whole engine compiled again on Dec 26 (11 targets; the app for the RX 9070 family); the AMD boxes below are not updated for it yet.
+UD-Q8_K_XL (RAM and SSD), Qwen3.5-9B with a picture, Qwen3.8-9B. For AMD the whole engine compiled again on Dec 26 (note y).
 
 From the loading code: `kArchs` in `src/model/load.cpp:34` (20 chat model types), `is_encoder_arch` in `src/encoder.cpp:14` (2
 embedding types), `is_vision_file` in `src/vision.cpp:129` (1 kind of image file), `mtp_companion` and `dflash_companion`
@@ -25,17 +25,17 @@ The spill columns are ticked for NVIDIA results.
 | NemoChonk (`nemochonk`) | [x] | [x] | [x] a | [x] e | [x] a | [ ] | [x] j | [x] j | c (r) |
 | Qwen3.5 / 3.6 / 3.8 dense (`qwen35`) | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [x] o | [x] o | the whole model on a card too small for its attention and context memory; c (r) |
 | Qwen3.5 / 3.6 MoE (`qwen35moe`) | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [x] o | [x] o | c (r) |
-| Qwen3-Next, Qwen3-Coder-Next (`qwen3next`) | [x] | [x] | [x] v | [x] v | [ ] g | [ ] | [x] v | [x] v | guessing not run (v) |
+| Qwen3-Next, Qwen3-Coder-Next (`qwen3next`) | [x] | [x] | [x] v | [x] v | [x] y | [ ] | [x] v | [x] v | guessing not run (v) |
 | gpt-oss 20b, 120b, HyperNova (`gpt-oss`) | [x] | [x] | [x] p | [x] p | [x] p | [ ] | [x] p | [x] p | c (r) |
 | Gemma 4 E2B, E4B, 26B, 31B (`gemma4`) | [x] | [x] | [x] q | [x] q | [x] q | [ ] | [x] q | [x] q | c (r) |
-| Gemma 3 (`gemma3`) | [x] | [x] | [x] u | [x] u | [ ] | [ ] | [x] u | [x] u | several connections; pictures |
-| Llama 2 / 3, Mistral, Mixtral, TinyLlama (`llama`) | [x] | [x] | [x] s | [x] s | [ ] | [ ] | [x] s | [x] s | Mixtral (experts: takes the new path of t, never run); several connections; YaRN |
-| Qwen2, Qwen2.5 (`qwen2`) | [x] | [x] | [x] s | [x] s | [ ] | [ ] | [x] s | [x] s | the same, and widths not a multiple of 256 (the 0.5B) |
-| Qwen3 (`qwen3`) | [x] | [x] | [x] s | [x] s | [ ] | [ ] | [x] s | [x] s | as Llama |
-| Qwen3 MoE (`qwen3moe`) | [x] | [x] | [x] t | [x] t | [ ] | [ ] | [x] t | [x] t | several connections; context memory that doesn't fit on the card |
-| OLMoE (`olmoe`) | [x] | [x] | [x] t | [x] t | [ ] | [ ] | [x] t | [ ] | the same |
-| DeepSeek V2 / V3 / R1, Kimi K2, Moonlight, GLM-4.7-Flash (`deepseek2`) | [x] | [x] | [x] w | [x] w | [ ] g | [ ] | [x] w | [x] w | several connections; experts chosen by groups (the first V2, 236B); guessing not run (w) |
-| DeepSeek V4 Flash (`deepseek4`) | [x] | [x] | [x] x | [x] x | [ ] | [ ] | [x] x | [x] x | prompts at once (16 tokens at a time now); several connections; guessing, its MTP block |
+| Gemma 3 (`gemma3`) | [x] | [x] | [x] u | [x] u | [x] y | [ ] | [x] u | [x] u | several connections; pictures |
+| Llama 2 / 3, Mistral, Mixtral, TinyLlama (`llama`) | [x] | [x] | [x] s | [x] s | [x] y | [ ] | [x] s | [x] s | Mixtral (experts: takes the new path of t, never run); several connections; YaRN |
+| Qwen2, Qwen2.5 (`qwen2`) | [x] | [x] | [x] s | [x] s | [x] y | [ ] | [x] s | [x] s | the same, and widths not a multiple of 256 (the 0.5B) |
+| Qwen3 (`qwen3`) | [x] | [x] | [x] s | [x] s | [x] y | [ ] | [x] s | [x] s | as Llama |
+| Qwen3 MoE (`qwen3moe`) | [x] | [x] | [x] t | [x] t | [x] y | [ ] | [x] t | [x] t | several connections; context memory that doesn't fit on the card |
+| OLMoE (`olmoe`) | [x] | [x] | [x] t | [x] t | [x] y | [ ] | [x] t | [ ] | the same |
+| DeepSeek V2 / V3 / R1, Kimi K2, Moonlight, GLM-4.7-Flash (`deepseek2`) | [x] | [x] | [x] w | [x] w | [x] y | [ ] | [x] w | [x] w | several connections; experts chosen by groups (the first V2, 236B); guessing not run (w) |
+| DeepSeek V4 Flash (`deepseek4`) | [x] | [x] | [x] x | [x] x | [x] y | [ ] | [x] x | [x] x | several connections; guessing, its MTP block; its reader of whole prompts is off by default (`TIERLM_D4_PREFILL=1`) |
 | Nemotron 3.5 (`nemotron_h_moe`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
 | Inkling 2 (`inkling2`, `inkling2_loop`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
 | SenseNova-Loop (`sensenova_loop`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
@@ -101,7 +101,9 @@ aren't in the scope.
 - **u** `rebuild/results/5080-2026-12-25-gemma3`: 1B and 4B Q8_0, 27B Q4_K_M, against the exact answer; card, RAM and SSD; the 27B at 128K. There too: a dense model's context memory that doesn't fit on the card, in RAM (Gemma 3, Qwen3 4B, Qwen3.8-9B run; Llama and Qwen2 take the same path; NVIDIA only).
 - **v** `rebuild/results/5080-2026-12-26-qwen3next`: Qwen3.6-35B-A3B rewritten in Qwen3-Next's layout (all of it, and 8 layers with 512 experts, 10 used), right against the exact answer from VRAM, RAM and SSD, both ways its files store DeltaNet. **The real Qwen3-Coder-Next Q4_K_M (48.5 GB) too**, from VRAM, RAM and SSD on the 5080 PC.
 - **w** `rebuild/results/5080-2026-12-26-deepseek`: the real GLM-4.7-Flash Q4_K_M (18.3 GB) on the 5080 PC, right against the exact answer from VRAM, RAM and SSD. The other files of this row only as made-up ones in the shapes of V2-Lite and V3.
-- **x** `rebuild/results/5080-2026-12-26-deepseek4`: only made-up files in V4 Flash's shape, right against the exact answer from VRAM, RAM (experts following too), a RAM pool and the SSD. **The real V4 Flash UD-IQ3_XXS (103 GB)** on the 5090 PC, from VRAM, RAM and SSD: right against the exact answer, `5090-2026-12-26-deepseek4-real`.
+- **x** `rebuild/results/5080-2026-12-26-deepseek4`: only made-up files in V4 Flash's shape, right against the exact answer from VRAM, RAM (experts following too), a RAM pool and the SSD. **The real V4 Flash UD-IQ3_XXS (103 GB)** on the 5090 PC, from VRAM, RAM and SSD: right against the exact answer, `5090-2026-12-26-deepseek4-real`. Its prompts up to 2,048 tokens at once, with 3 layers whole on the SSD: `5090-2026-12-26-deepseek4-prompts`.
+
+- **y** Compiled at `88749641` on Dec 26 (`scripts\check-cards.bat amd`, 5090 PC): the engine file these families run in for all 11 AMD targets, and the whole app for the RX 9070 family. Nothing run on an AMD card.
 
 RX 5000 cards: ROCm 10 as installed here has no library package for them (`scripts\install-rocm.bat` starts at the RX 6000).
 Our own code compiles for them; ggml's AMD part may not run there. It stops mattering when ggml is gone.

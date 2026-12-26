@@ -143,3 +143,6 @@ was slower.
 - A shared expert may be wider than a routed one. Prompts right and word by word wrong at the first token: look at what only the step does.
 - A comparison's switch may do nothing when everything fits: look for the line it prints before believing two equal numbers.
 - A made-up file has one weight type; a real one mixes them (V4 Flash: IQ2_S, IQ3_XXS, IQ3_S and MXFP4 experts). A family's own type check must be the shared one (`ex_type_ok` for experts), or the first real file is refused. And give a test's answer room: 40 tokens cut a right one off.
+- A prompt of random words from a short list uses few experts: V4 read such lists at 72 to 141 tok/s and real text at 14 to 18. Time prompts on real text.
+- A new path that is refused falls back quietly, and its times look like small gains: make the test look for the new path's own line in the log and stop without it. A made-up file that fits the card has no layers whole on the SSD: the real one had 3, and they alone kept the reader off.
+- `start /wait` on a .bat leaves its window open and never returns: call the .bat with `cmd /c`.

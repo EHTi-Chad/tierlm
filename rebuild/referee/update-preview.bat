@@ -21,7 +21,7 @@ if not defined VSDIR goto fail
 set "VSCMD_SKIP_SENDTELEMETRY=1"
 call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" >nul 2>&1
 set "PATH=%CUDA_ROOT%\bin;%PATH%"
-powershell -NoProfile -Command "Get-Process tierlm-server -ErrorAction SilentlyContinue | Where-Object { $_.Path -like 'C:\dev\*' } | Stop-Process -Force" >> "%LOG%" 2>&1
+powershell -NoProfile -Command "Get-Process tierlm-server -ErrorAction SilentlyContinue | Where-Object { $_.Path -like 'C:\dev\*' } | ForEach-Object { Stop-Process -Id $_.Id -Force; Wait-Process -Id $_.Id -Timeout 30 -ErrorAction SilentlyContinue }; Start-Sleep 1" >> "%LOG%" 2>&1
 echo Building...
 cmake --build "%BDIR%" --target tierlm-server >> "%LOG%" 2>&1 || goto fail
 copy /y "%BDIR%\tierlm-server.exe" "%OUT%\tierlm-server.exe" >> "%LOG%" 2>&1 || goto fail

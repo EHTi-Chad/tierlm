@@ -112,7 +112,7 @@ right on a real AMD card. Phases 3 to 5 go on after it. He says when it's publis
 5. Speed against 0.9.12's saved numbers for each family; none slower.
 6. A release candidate zip, tried by Chad on the 5090, the 5080 and the 3070 laptop. His test decides.
 
-**On the 5080 PC (Chad, Dec 24: he uses the 5090 PC himself all day, so the work goes on there):** a new session, in a clone at `C:\dev\tierlm-rebuild` (branch `rebuild`). Never touch
+**The 5090 PC is the development PC again since Dec 26 (Chad).** On the 5080 PC, where the work was from Dec 24 to 26: a new session, in a clone at `C:\dev\tierlm-rebuild` (branch `rebuild`). Never touch
 `C:\tierlm`: it's the copy he uses, but its models may be read (`C:\tierlm\models`). First check what's there: Git, Visual Studio 2022 with C++, CUDA 12.9, Python, room on the disk; ask before installing.
 There first: step 1's build and text, 2, 3, and spills to RAM and SSD (16 GB card, 31 GB of RAM). Not there: anything all on a 32 GB card, the floor test, speeds to compare with the 5090's. The test
 data in `C:\dev\referee` and the 5090's build folders aren't in the repo. Paths in the scripts (`G:\Models`, `C:\dev\referee`) are the 5090 PC's. One PC at a time commits; pull before starting.
