@@ -63,6 +63,7 @@ struct Hparams {
     int loop_n() const { return loop_hi - loop_lo; }
     bool looped() const { return loop_passes > 1 && loop_hi > loop_lo; }
     // The convolutions' saved inputs per layer: keys, values (head width x key/value heads each), both outputs
+    static constexpr int kInkRing = 20;        // positions kept of the convolutions' inputs (engine/families/inkling: kInkRing)
     int ink_conv_ch(int il) const { return 2 * hd_at(il) * kvh_at(il) + 2 * n_embd; }
     int hd_at(int il) const { return il >= 0 && il < (int)hd_l.size() && hd_l[il] ? hd_l[il] : head_dim; }
     int kvh_at(int il) const { return il >= 0 && il < (int)kvh_l.size() && kvh_l[il] ? kvh_l[il] : n_head_kv; }

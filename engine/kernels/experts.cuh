@@ -158,8 +158,8 @@ static __device__ __forceinline__ void exp_down_finish(const ExpDownArgs & p, in
 }
 
 // The body of a gate/up block for the group (e, m): its 32 rows' a for every pair into `as`, then 8-bit blocks.
-// 256 threads: 8 warps, 4 rows (gate and up) each, of the block's 32.
-template <int T>
+// 256 threads: 8 warps, 4 rows (gate and up) each, of the block's 32. SOFT: Inkling 2's activation, clamp and clamp_s its limits.
+template <int T, bool SOFT = false>
 static __device__ __forceinline__ void exp_gu_body(const ExpGuArgs & p, int e, int m, const int * tl, const int * jl, const Tabs & t,
                                                    float (*as)[32]) {
     const uint8_t * gw = e < 0 ? p.shg : p.g + (int64_t) e * p.g_exp_bytes;
@@ -195,7 +195,7 @@ static __device__ __forceinline__ void exp_gu_body(const ExpGuArgs & p, int e, i
             wreduce<TLM_WS>(acc, m);
             uv = lane_pick(acc, lane);
         }
-        if (lane < m) as[lane][fl] = k_swiglu(gv * sg, uv * su, e < 0 ? p.clamp_s : p.clamp);
+        if (lane < m) as[lane][fl] = SOFT ? k_swiglu_soft(gv * sg, uv * su, p.clamp, p.clamp_s) : k_swiglu(gv * sg, uv * su, e < 0 ? p.clamp_s : p.clamp);
     }
     __syncthreads();
     const int fb = exp_act_fb(p.F, p.act_stride);

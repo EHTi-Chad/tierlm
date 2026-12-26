@@ -95,8 +95,20 @@ struct D4Layer {
     float clamp = 0.0f, clamp_s = 0.0f;             // the limit on the experts' and the shared expert's SwiGLU inputs (0: none)
 };
 
+// Inkling 2's layer (engine/families/inkling): what Layer has no place for. Layer::k_row, v_row; its norms and queries are all F32.
+struct InkLayer {
+    bool full = false;              // attends to every token before, with inputs of their own for q, k and v; else to the last Model::n_swa
+    int ring = 0;                   // rows of a sliding layer's context memory (cell = position mod ring), 0: a row a position
+    const float * norm[3] = {}, * ffn_norm = nullptr, * ares = nullptr, * fres = nullptr, * msgq = nullptr;   // q, k, v's norms; the queries over the depth ([3][E] or [E]); the loop's four
+    const float * qclip = nullptr, * relclip = nullptr, * relb = nullptr, * kconv = nullptr, * vconv = nullptr, * aconv = nullptr, * fconv = nullptr;
+    Mat gate, rel, sink, kcp, vcp, down[4], gain[4], forget[4];
+    std::vector<void *> kc, vc;     // each pass's context memory
+    std::vector<float *> st;        // and its convolutions' last inputs [kInkRing][k, v, attention out, experts out]
+};
+
 struct Layer {
     int kind = DELTANET;
+    InkLayer ink;
     MlaLayer mla;
     D4Layer d4;
     const float * router_bias = nullptr;            // Model::router_sigmoid: added to the chances when choosing [n_expert]
@@ -245,6 +257,11 @@ struct Model {
     // the numbers a channel keeps, nm_groups), ATTENTION without positions, or NcLayer::ffn 'E' latent experts. nc_out_norm the last norm
     bool nm = false;
     int nm_state = 0, nm_groups = 0;
+    // Inkling 2 (ink; engine/families/inkling): one stream in blocks of ink_block layers, read over the depth; layers ink_lo .. ink_hi - 1 run ink_passes times
+    bool ink = false;
+    int ink_lo = 0, ink_hi = 0, ink_passes = 1, ink_block = 1, ink_conv = 0, ink_rd = 0, ink_ext = 0;
+    float ink_qk = 0.0f, ink_rclip = 0.0f, ink_floor = 1.0f, ink_alpha = 0.0f, situ_b = 0.0f, situ_lb = 0.0f;
+    const float * ink_tok_norm = nullptr, * ink_out_q = nullptr;
     int d4_og = 0, d4_ol = 0, d4_hc_iters = 20;     // the output's groups, and what each comes down to
     float d4_hc_eps = 1e-6f;
     // Gemma 4 (g4, with plain; engine/families/gemma4). n_head_kv and head_dim: the widest layer's. E2B / E4B: g4_ple the per-layer inputs'

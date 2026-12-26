@@ -387,7 +387,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     // prompt graph's: about 530 MB for Qwen4-35B-A3B with its DFlash drafter (RTX 5090, Dec 22). It is made at the first
     // reply, after the load's measurements, so it is counted here.
     auto need_of = [&](const Model& mm) {
-        int own = mm.tlm_on_ && mm.tlm_v2_ && (mm.hp_.arch == "qwen4exp" || mm.hp_.nemochonk || mm.hp_.one_stream() || mm.hp_.gptoss() || mm.hp_.gemma || mm.hp_.mamba) ? (mm.hp_.plain_tf() || mm.hp_.gemma3() ? 96 : 544) + (mm.hp_.nemochonk && !mm.pool_blocks_reader() ? 1500 : mm.prompt_room_mb_) : mm.hp_.dsv4 && mm.prompt_room_mb_ > 0 ? 160 + mm.prompt_room_mb_ : 0;
+        int own = mm.tlm_on_ && mm.tlm_v2_ && (mm.hp_.arch == "qwen4exp" || mm.hp_.nemochonk || mm.hp_.one_stream() || mm.hp_.gptoss() || mm.hp_.gemma || mm.hp_.mamba || mm.hp_.ink) ? (mm.hp_.plain_tf() || mm.hp_.gemma3() ? 96 : 544) + (mm.hp_.nemochonk && !mm.pool_blocks_reader() ? 1500 : mm.prompt_room_mb_) : mm.hp_.dsv4 && mm.prompt_room_mb_ > 0 ? 160 + mm.prompt_room_mb_ : 0;
         // A dense model whose engine was made at load: what it really took, and a little for what the first steps record. The estimate was 0.5 to 1 GB
         // over, whole feed-forward parts in RAM for nothing (Qwen3 4B at 40K on a 16 GB card: 48 tok/s with it, 152 without)
         // (not on a card that is full now: part of the engine then went to Windows' shared memory, and the card lost less than it needs)
@@ -712,8 +712,6 @@ struct Model::LoadState {
     struct MlaDerive { int layer; Tensor *kv = nullptr, *k = nullptr, *v = nullptr; bool k_t = false, v_t = false, k_c = false, v_c = false; Tensor *kb = nullptr, *vb = nullptr; };
     std::vector<MlaDerive> mla_derive;
     std::set<const Tensor*> skip_load;                        // in the file but not loaded (rearranged instead)
-    struct InkPack { Tensor* t; std::vector<Tensor*> parts; };
-    std::vector<InkPack> ink_packs;
     std::vector<std::string> paths;
     bool opt_mtp = false;
     bool want_mtp = false;
@@ -1227,46 +1225,6 @@ void Model::LoadState::sec_hparams() {
     // n_head*(nope+v_dim)], as Hugging Face has it), or attn_k_b and attn_v_b, either already in the layout used here
     // or transposed. Sizes come from the tensors themselves, which can't disagree with the data; whatever isn't in
     // the layout used here is rearranged once at load (mla_derive below).
-    // Inkling 2 (lean): weights that read the same input, or that are applied together, packed into one tensor at load,
-    // so one GPU step does what several did (a token is thousands of small steps: see ink_layers). Only parts of one
-    // type and row length; their bytes one after the other, as in the file. The parts aren't loaded: from then on they
-    // are views of the pack (bound below), so nothing is stored twice.
-    if (hp.ink && std::getenv("TIERLM_INK_PLAIN") == nullptr && std::getenv("TIERLM_INK_NOPACK") == nullptr) {
-        auto get = [&](const std::string& n) { return m->wt_.find(n); };
-        // parts: each [ne0, rows] (or [ne0]); slices > 1: a 3-d pack of that many equal slices
-        auto pack = [&](const std::string& name, const std::vector<Tensor*>& parts, int64_t slices) {
-            int64_t rows = 0;
-            for (Tensor* t : parts) {
-                if (!t || t->type != parts[0]->type || t->ne[0] != parts[0]->ne[0] || t->ne[2] != 1 || t->ne[3] != 1 || skip_load.count(t)) return;
-                rows += t->ne[1];
-            }
-            if (rows % slices) return;
-            Tensor* t = slices > 1 ? m->wt_.add(name, parts[0]->type, parts[0]->ne[0], rows / slices, slices)
-                                        : m->wt_.add(name, parts[0]->type, parts[0]->ne[0], rows);
-            for (Tensor* p : parts) skip_load.insert(p);
-            ink_packs.push_back({t, parts});
-        };
-        for (int i = 0; i < hp.n_layer; ++i) {
-            const std::string b = "blk." + std::to_string(i) + ".";
-            std::vector<Tensor*> qx = {get(b + "attn_q.weight"), get(b + "attn_rel.weight"), get(b + "attn_gate.weight")};
-            if (hp.swa[i]) { qx.push_back(get(b + "attn_k.weight")); qx.push_back(get(b + "attn_v.weight")); }
-            pack(b + "attn_qx.tierlm", qx, 1);
-            if (!hp.swa[i]) pack(b + "attn_qkv_norm.tierlm", {get(b + "attn_q_inp_norm.weight"), get(b + "attn_k_inp_norm.weight"),
-                                                               get(b + "attn_v_inp_norm.weight")}, 1);
-            if (hp.loop_passes > 1 && i >= hp.loop_lo && i < hp.loop_hi) {
-                const char* site[4] = {"q", "k", "v", "ffn"};
-                const char* site_e[4] = {"attn", "k", "v", "mlp"};
-                std::vector<Tensor*> down, gf;
-                for (int k = 0; k < 4; ++k) {
-                    const std::string p = hp.ink_earlier ? b + "loop_" + site_e[k] + "_" : b + "loop_" + site[k] + "_ctrl_";
-                    down.push_back(get(p + "down.weight"));
-                    gf.push_back(get(p + "gain.weight")); gf.push_back(get(p + "forget.weight"));
-                }
-                pack(b + "loop_down.tierlm", down, 4);
-                pack(b + "loop_gain_forget.tierlm", gf, 4);
-            }
-        }
-    }
     if (arch == "deepseek2") {
         hp.mla = true;
         hp.rope_neox = false;                                     // rotated in adjacent pairs (Hugging Face's "interleave")
@@ -1831,7 +1789,7 @@ void Model::LoadState::sec_placement() {
         size_t b = (size_t)(hp.mla ? 1 : 2) * tmem::row_bytes((NumType)m->kv_t_, width) * rows +
                    (qsa ? (size_t)hp.qsa_dim * 2 * (size_t)m->max_ctx_ : 0);
         if (hp.ink && il < hp.n_layer)                              // Inkling 2: the convolutions' inputs
-            b += (size_t)(hp.ink_conv - 1) * hp.ink_conv_ch(il) * 4 * (size_t)std::max(1, opt.parallel);
+            b += (size_t)Hparams::kInkRing * hp.ink_conv_ch(il) * 4 * (size_t)std::max(1, opt.parallel);
         if (hp.looped() && il >= hp.loop_lo && il < hp.loop_hi) b *= (size_t)hp.loop_passes;   // loop layers: once a pass
         return b;
     };
@@ -1980,7 +1938,7 @@ void Model::LoadState::sec_placement() {
         // holds the experts of every layer used last, not all of some layers'; TIERLM_COLD_ALL=0: off, for Qwen4's
         // family alone TIERLM_Q4X_POOL=0.)
         auto off = [](const char* k) { const char* e = std::getenv(k); return e && !std::strcmp(e, "0"); };
-        const bool q4 = ((hp.arch == "qwen4exp" && hp.hc) || ((hp.arch == "qwen35moe" || hp.arch == "qwen3next") && !off("TIERLM_Q35")) || hp.plain_moe() || (hp.deepseek() && !off("TIERLM_DS")) || hp.dsv4 || hp.mamba || (hp.gptoss() && !off("TIERLM_GPO")) || (hp.gemma4 && hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && (m->kv_t_ == NT_F16 || !off("TIERLM_Q4X_KV")) &&
+        const bool q4 = ((hp.arch == "qwen4exp" && hp.hc) || ((hp.arch == "qwen35moe" || hp.arch == "qwen3next") && !off("TIERLM_Q35")) || hp.plain_moe() || (hp.deepseek() && !off("TIERLM_DS")) || hp.dsv4 || hp.mamba || (hp.ink && std::getenv("TIERLM_INK") && std::getenv("TIERLM_INK")[0] == '1') || (hp.gptoss() && !off("TIERLM_GPO")) || (hp.gemma4 && hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && (m->kv_t_ == NT_F16 || !off("TIERLM_Q4X_KV")) &&
                         cuda_like(tmem::queue_name(m->gpus_[0])) && !off("TIERLM_Q4X_POOL") && !off("TIERLM_Q4X_RAMX");
         pool_ok = m->tlm_on_ && m->tlm_v2_ && (hp.nemochonk || q4) && !off("TIERLM_COLD_ALL");
         in.dense_ffn = m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen35" || hp.plain_tf() || (hp.gemma && !hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && cuda_like(tmem::queue_name(m->gpus_[0])) &&
@@ -2580,27 +2538,6 @@ void Model::LoadState::sec_read() {
         if (auto bc = bias_copy.find(s.t); bc != bias_copy.end()) tmem::write(bc->second, chunk.data(), 0, n);
         set_s += since(t_set);
     }
-    if (!ink_packs.empty()) {                                          // the packs: their parts' bytes one after the other
-        std::map<const Tensor*, const Source*> src_of;
-        for (const Source& s : sources) src_of[s.t] = &s;
-        for (const InkPack& pk : ink_packs) {
-            if (!pk.t->buffer) throw std::runtime_error(std::string(tmem::name(pk.t)) + " was not placed");
-            size_t at = 0;
-            for (Tensor* p : pk.parts) {
-                const Source* sr = src_of.at(p);
-                const size_t n = tmem::bytes(p);
-                const bool conv = bf16_conv.count(p) != 0;
-                const size_t nf = conv ? (size_t)tmem::count(p) * 2 : n;
-                chunk.resize(nf);
-                auto& f = files[sr->part];
-                f.seekg((std::streamoff)sr->offset);
-                if (!f.read(chunk.data(), (std::streamsize)nf)) throw std::runtime_error("short read on " + paths[sr->part]);
-                if (conv) { std::vector<char> q(n); bf16_to_q8(p, chunk.data(), q.data()); std::memcpy(chunk.data(), q.data(), n); }
-                tmem::write(pk.t, chunk.data(), at, n);
-                at += n;
-            }
-        }
-    }
     std::vector<char>().swap(hb); std::vector<char>().swap(cb); std::vector<char>().swap(chunk);   // (their RAM back now)
     if (std::getenv("TIERLM_LOAD_TRACE"))
         std::fprintf(stderr, "load: reading the file %.1f s, splitting experts between VRAM and RAM %.1f s, copying the rest %.1f s\n",
@@ -3128,33 +3065,8 @@ void Model::LoadState::sec_bind() {
         tmem::read(t, v.data(), 0, v.size() * 4);
         return v;
     };
-    // Inkling 2 (lean): each short convolution's output is (x + conv(x)) / sqrt(n) with x its newest input. Adding 1 to
-    // the newest tap's weights gives x + conv(x) from the convolution itself, and dividing all of them by sqrt(n) the
-    // division too: two fewer GPU steps for each (four a layer, 48 layers a token). Not the division where per-token
-    // taps are added before it (the keys of full-attention layers: there only the 1), nor for the values (normed next:
-    // the division is folded there already); and not weights stored other than as F32 or read from the drive as used.
-    auto ink_fold = [&](const Layer& L) {
-        if (!hp.ink || std::getenv("TIERLM_INK_PLAIN")) return;
-        const float sq = std::sqrt((float)(hp.ink_conv + 1));
-        const std::pair<Tensor*, float> convs[4] = {
-            {L.ink_kconv, L.ink_kconvp ? 1.0f : sq}, {L.ink_vconv, 1.0f}, {L.ink_aconv, sq}, {L.ink_fconv, sq}};
-        for (auto [t, div] : convs) {
-            if (!t || !t->buffer || t->type != NT_F32 || ssd_set.count(t) || m->ink_fold_id_.count(t)) continue;
-            std::vector<float> w((size_t)tmem::count(t));               // [K, channels]: the newest tap last
-            tmem::read(t, w.data(), 0, w.size() * 4);
-            const int64_t K = t->ne[0], C = tmem::count(t) / K;
-            for (int64_t ch = 0; ch < C; ++ch) {
-                w[ch * K + K - 1] += 1.0f;
-                if (div != 1.0f) for (int64_t k = 0; k < K; ++k) w[ch * K + k] /= div;
-            }
-            tmem::write(t, w.data(), 0, w.size() * 4);
-            m->ink_fold_id_.insert(t);
-            if (div != 1.0f) m->ink_fold_sc_.insert(t);
-        }
-    };
     for (int i = 0; i < hp.n_layer; ++i) {
         Layer L = bind_layer(i); bind_hot(L, i);
-        ink_fold(L);
         if (L.down_x && ssd_set.count(L.down_x)) {
             SsdPrefetch& pf = m->ssd_pf_[i];
             pf.parts[0] = L.gate_up_x; pf.parts[1] = L.gate_x; pf.parts[2] = L.up_x; pf.parts[3] = L.down_x;

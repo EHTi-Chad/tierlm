@@ -37,7 +37,7 @@ The spill columns are ticked for NVIDIA results.
 | DeepSeek V2 / V3 / R1, Kimi K2, Moonlight, GLM-4.7-Flash (`deepseek2`) | [x] | [x] | [x] w | [x] w | [x] y | [ ] | [x] w | [x] w | several connections; experts chosen by groups (the first V2, 236B); guessing not run (w) |
 | DeepSeek V4 Flash (`deepseek4`) | [x] | [x] | [x] x | [x] x | [x] y | [ ] | [x] x | [x] x | several connections; guessing, its MTP block; its reader of whole prompts is off by default (`TIERLM_D4_PREFILL=1`) |
 | Nemotron 3.5 Bolt, Super (`nemotron_h_moe`) | [x] | [x] | [x] z | [x] z | [x] z | [ ] | [x] z | [x] z | several connections; pictures |
-| Inkling 2 (`inkling2`, `inkling2_loop`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
+| Inkling 2 (`inkling2`, `inkling2_loop`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: its engine code is written, never run, off (`TIERLM_INK=1`: on); exact answer done (`5080-2026-12-26-inkling2`) |
 | SenseNova-Loop (`sensenova_loop`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
 | Flint (`flint`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
 

@@ -21,6 +21,8 @@ namespace tlm {
 #define TLM_DYN_SMEM(T, name) T * name = (T *) ::tlm_emu::dyn_smem()
 static inline float k_exp(float x) { return std::exp(x); }
 static inline float k_log1p(float x) { return std::log1p(x); }
+static inline float k_log(float x) { return std::log(x); }
+static inline float k_tanh(float x) { return std::tanh(x); }
 static inline float k_sqrt(float x) { return std::sqrt(x); }
 static inline float k_cos(float x) { return std::cos(x); }
 static inline float k_sin(float x) { return std::sin(x); }
@@ -31,6 +33,8 @@ static inline float k_fmax(float a, float b) { return std::fmax(a, b); }
 #define TLM_DYN_SMEM(T, name) extern __shared__ int4 tlm_dsm[]; T * name = (T *) tlm_dsm
 static __device__ __forceinline__ float k_exp(float x) { return expf(x); }
 static __device__ __forceinline__ float k_log1p(float x) { return log1pf(x); }
+static __device__ __forceinline__ float k_log(float x) { return logf(x); }
+static __device__ __forceinline__ float k_tanh(float x) { return tanhf(x); }
 static __device__ __forceinline__ float k_sqrt(float x) { return sqrtf(x); }
 static __device__ __forceinline__ float k_cos(float x) { return cosf(x); }
 static __device__ __forceinline__ float k_sin(float x) { return sinf(x); }
@@ -52,6 +56,8 @@ static __device__ __forceinline__ float k_swiglu(float g, float u, float c) {
     if (c > 0.0f) { g = g < c ? g : c; u = u < -c ? -c : u > c ? c : u; }
     return k_silu(g) * u;
 }
+// Inkling 2's: both inputs held softly to a limit, the sigmoid of the gate as it was
+static __device__ __forceinline__ float k_swiglu_soft(float g, float u, float a, float b) { return a * k_tanh(g / a) * k_sigm(g) * b * k_tanh(u / b); }
 static __device__ __forceinline__ float k_softplus(float x) { return x > 20.0f ? x : k_log1p(k_exp(x)); }
 
 // the window width from device memory, clamped to 1..kWinMax

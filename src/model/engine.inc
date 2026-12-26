@@ -56,6 +56,7 @@
     std::string engine_gpo_model();
     std::string engine_d4_model();
     std::string engine_nm_model();
+    std::string engine_ink_model();
     std::string engine_latent_experts(int i, void* layer, int NE);   // (layer: the engine's, tlm::q4x::Layer)
     std::string engine_g4_model();
     void engine_g4_rows(const int32_t* ids, int n, float* out);   // Gemma 4 E2B / E4B: the tokens' rows of the per-layer table               // (NemoChonk's weights for the engine; "": done, else why not)

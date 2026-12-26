@@ -94,12 +94,7 @@
         // (the down matrix's is exp_scale)
         Tensor *x_scale_gu = nullptr, *x_scale_gate = nullptr, *x_scale_up = nullptr;
         Tensor *ink_down[4] = {}, *ink_gain[4] = {}, *ink_forget[4] = {};
-        // (packed at load, see Model::load_once: the tensors above are then views of these)
-        Tensor *ink_qx = nullptr;           // attn_q, attn_rel, attn_gate (and for sliding-window layers attn_k, attn_v) as one
-        Tensor *ink_qkvn = nullptr;         // the query's, key's and value's input norms [H, 3] (full-attention layers)
-        Tensor *ink_down4 = nullptr;        // the four loop gates' down projections [2H, rank, 4]
-        Tensor *ink_gf4 = nullptr;          // their gain and forget projections, each gate's one after the other [rank, 2H, 4]
-        std::vector<Tensor*> ink_states;    // per conversation: the convolutions' last inputs [conv - 1, channels]
+        std::vector<Tensor*> ink_states;    // per conversation: the convolutions' last inputs [channels, kInkRing], by position
         Tensor *ssm_state_t = nullptr;      // [S, S, H_v]: the running memory
         std::vector<Tensor*> conv_states, ssm_states;   // per conversation ([0]: conv_state, ssm_state_t)
         // DeepSeek V4: the stream mixers (fn, base, scale; [0] before attention, [1] before the experts), attention

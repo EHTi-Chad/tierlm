@@ -94,7 +94,7 @@ void Model::make_kv(int ctx, int n_seq) {
         if (hp.ink) {                                                 // Inkling 2: the convolutions' last inputs
             L.ink_states.clear();
             for (int s = 0; s < n_seq; ++s) {
-                L.ink_states.push_back(mk(NT_F32, hp.ink_conv - 1, hp.ink_conv_ch(i)));
+                L.ink_states.push_back(mk(NT_F32, hp.ink_conv_ch(i), Hparams::kInkRing));
                 dst.push_back(L.ink_states.back());
             }
         }
@@ -163,7 +163,7 @@ void Model::make_kv(int ctx, int n_seq) {
         }
         S.ink_states.clear();
         for (int s = 0; hp.ink && s < n_seq; ++s) {
-            S.ink_states.push_back(mk(NT_F32, hp.ink_conv - 1, hp.ink_conv_ch(i)));
+            S.ink_states.push_back(mk(NT_F32, hp.ink_conv_ch(i), Hparams::kInkRing));
             dst.push_back(S.ink_states.back());
         }
         const int64_t rows = ringed(S) ? (int64_t)swa_R_ * n_seq : ctx;

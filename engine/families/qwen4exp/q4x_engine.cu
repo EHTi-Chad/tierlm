@@ -39,6 +39,7 @@
 #include "../gemma4/g4_kernels.cuh"
 #include "../deepseek4/d4_kernels.cuh"
 #include "../nemotron/nm_kernels.cuh"
+#include "../inkling/ink_kernels.cuh"
 
 #include <algorithm>
 #include <chrono>
@@ -892,6 +893,7 @@ public:
 #include "../deepseek/ds_recipe.inc"
 #include "../deepseek4/d4_recipe.inc"
 #include "../nemotron/nm_recipe.inc"
+#include "../inkling/ink_recipe.inc"
 
     int gate_of(const Layer & L) const { return L.wq.ne1 == 2 * (int64_t) nh * hd ? 1 : 0; }   // (attention with an output gate: q's rows hold both)
     void prep_plain(AttnPrepArgs & ap, const Layer & L) const { ap.bq = L.bq; ap.bk = L.bk; ap.bv = L.bv; ap.pairs = m.rope_pairs ? 1 : 0; ap.ff = m.rope_ff_dev; ap.whole = m.norm_whole ? 1 : 0; }
@@ -1270,7 +1272,7 @@ public:
         pmark(P_OUT);
         copy(hc_out, c_out, sizeof(CheckOut), D2H);
         if (o.want_hidden) copy(h_hid, hid, (size_t) W * hid_w() * 4, D2H);
-        if (picks) copy(h_picks, picks, (size_t) m.n_layer * WMAX * m.n_expert_used * 4, D2H);
+        if (picks) copy(h_picks, picks, (size_t) pick_rows() * WMAX * m.n_expert_used * 4, D2H);
         if (!o.tap_layers.empty()) copy(h_taps, taps, (size_t) W * o.tap_layers.size() * E * 4, D2H);
         if (m.n_qsa > 0) copy(h_idx, idxk, (size_t) W * m.n_qsa * m.qsa_dim * 4, D2H);
         return err.empty();
@@ -2662,7 +2664,7 @@ public:
         if (m.nc) return nc_pf_refuse(n, pos0, n_logits);
         if (m.d4) return d4_pf_refuse(n, n_logits);
         if (m.nm) return nm_pf_refuse(n, n_logits);
-        if (m.gpo) return "a family whose prompts are read 16 tokens at a time";
+        if (m.gpo || m.ink) return "a family whose prompts are read 16 tokens at a time";
         if (m.g4) { const std::string why = g4_pf_refuse(); if (!why.empty()) return why; if (!pf_wide(m.out, false)) return "a wider stream than the reader takes"; }
         if (dn_model() && !pf_ram_on()) return "feed-forward parts in RAM (TIERLM_Q4X_PREFILL_RAM=0)";
         if (pf_none) return "no room on the card for the prompt reader's memory";
@@ -3235,7 +3237,8 @@ public:
         int tp = 0;
         if (m.gpo && !gpo_begin()) return false;
         if (m.g4 && !g4_begin(W)) return false;
-        for (int li = 0; li < m.n_layer; ++li)
+        if (m.ink) { if (!ink_body(W)) return false; }
+        else for (int li = 0; li < m.n_layer; ++li)
             if (!layer(li, m.layers[li], W, tr, tp, undo_mode)) return false;
         // (family mode: the core's n_keep in device memory. Standalone undo steps always carry n_keep 0 (accept() or the
         // check's own accept step advances the state), so the replay here would read and rewrite every DeltaNet memory
@@ -3243,7 +3246,8 @@ public:
         if (undo_mode && family && !commits(W, false)) return false;
         // ---- the last mixer and the head ----
         pmark(P_MIXO);
-        if (m.nc || m.nm) {                             // (the last read and norm came with the last layer; its MTP block reads them)
+        if (m.ink) {}                                   // (its last part ends with them)
+        else if (m.nc || m.nm) {                        // (the last read and norm came with the last layer; its MTP block reads them)
             if (o.want_hidden) copy(hid, h, (size_t) W * E * 4, D2D);
         } else {
         if (o.want_hidden && !m.plain) copy(hid, X, (size_t) W * HC * E * 4, D2D);   // (MTP's input: the copies before the last mixer)
@@ -3256,11 +3260,12 @@ public:
         pmark(P_HEAD);
         if (!no_head && !products({{m.head, wseg(m.head, WE_STORE, lg, ls, 1.0f, 0, m.n_vocab)}}, hq, E / 32, E, W, "output head")) return false;
         if (m.g4 && !no_head && !g4_softcap(lg, ls, W)) return false;
+        if (m.ink && !no_head && m.final_softcap > 0.0f) go("k_ink_cap", k_ink_cap, dim3(m.n_vocab / 256 + 1, W), dim3(256), 0, lg, ls, m.n_vocab, m.final_softcap, (const int *) &cur->n);
         pmark(P_OUT);
         if (!family) {
             if (!check_mode && !no_head) copy(h_logits, logits, (size_t) W * vstride * 4, D2H);
             if (o.want_hidden) copy(h_hid, hid, (size_t) W * hid_w() * 4, D2H);
-            if (picks && !check_mode) copy(h_picks, picks, (size_t) m.n_layer * WMAX * NU * 4, D2H);
+            if (picks && !check_mode) copy(h_picks, picks, (size_t) pick_rows() * WMAX * NU * 4, D2H);
             if (!o.tap_layers.empty()) copy(h_taps, taps, (size_t) W * o.tap_layers.size() * E * 4, D2H);
             if (m.n_qsa > 0) copy(h_idx, idxk, (size_t) W * m.n_qsa * m.qsa_dim * 4, D2H);
         }
@@ -3284,7 +3289,8 @@ public:
         if (m.gpo || m.g4) { xp_on = false; m.dfl.on = false; m.mtp.on = false; }
         if (m.d4) { hc_read = false; m.dfl.on = false; m.mtp.on = false; }
         if (m.nm) { xp_on = hc_read = false; m.dfl.on = false; m.mtp.draft_vocab = 0; }
-        if (m.nc ? !nc_shapes() : m.gpo ? !gpo_shapes() : m.g4 ? !g4_shapes() : m.d4 ? !d4_shapes() : m.nm ? !nm_shapes() : !check_shapes()) return false;
+        if (m.ink) { xp_on = hc_read = false; m.dfl.on = false; m.mtp.on = false; o.want_hidden = o.trace = false; o.tap_layers.clear(); }
+        if (m.nc ? !nc_shapes() : m.gpo ? !gpo_shapes() : m.g4 ? !g4_shapes() : m.d4 ? !d4_shapes() : m.nm ? !nm_shapes() : m.ink ? !ink_shapes() : !check_shapes()) return false;
         // 16-bit n-gram taps: F32 copies (made below, once the stream exists)
         gdn_index.assign((size_t) m.n_layer, -1);
         for (int i = 0; i < m.n_layer; ++i) {
@@ -3391,7 +3397,7 @@ public:
                 !r_alloc_host((void **) &hm_h, (size_t) WMAX * HC * E * 4) || !r_alloc_host((void **) &hm_hout, (size_t) WMAX * HC * E * 4) ||
                 !r_alloc_host((void **) &hm_logit, (size_t) vstride * 4) || !r_alloc_host((void **) &hm_pick, (4 * WMAX + 8) * 4) ||
                 !r_alloc_host((void **) &hch_in, sizeof(ChainIn)) || !r_alloc_host((void **) &hch_row, sizeof(SmpRow) * WMAX) ||
-                (o.want_picks && !r_alloc_host((void **) &h_picks, (size_t) m.n_layer * WMAX * m.n_expert_used * 4)) ||
+                (o.want_picks && !r_alloc_host((void **) &h_picks, (size_t) pick_rows() * WMAX * m.n_expert_used * 4)) ||
                 !r_alloc_host((void **) &h_hid, (size_t) WMAX * HC * E * 4) ||
                 !r_alloc_host((void **) &h_taps, (size_t) WMAX * (o.tap_layers.size() + 1) * E * 4) ||
                 !r_alloc_host((void **) &h_idx, (size_t) WMAX * (m.n_qsa > 0 ? m.n_qsa * m.qsa_dim : 1) * 4)) return fail("couldn't pin host memory for the engine");
@@ -3465,7 +3471,7 @@ public:
             if (!r_sync(stream, e3)) return fail(e3);
             mla_ff = (float *) t;
         }
-        if (!m.nc && !m.nm && !m.gpo && (!m.d4 || d4_pf_on()) && (!m.g4 || g4_pf_refuse().empty()) && o.prompts && (ramx.empty() || (pf_ram_on() && (o.ram_expert || o.ram_fetch) && m.n_expert > 0) || (pf_ram_on() && dn_model())) && !pf_alloc()) {   // (no room: prompts are read 16 tokens at a time)
+        if (!m.nc && !m.nm && !m.gpo && !m.ink && (!m.d4 || d4_pf_on()) && (!m.g4 || g4_pf_refuse().empty()) && o.prompts && (ramx.empty() || (pf_ram_on() && (o.ram_expert || o.ram_fetch) && m.n_expert > 0) || (pf_ram_on() && dn_model())) && !pf_alloc()) {   // (no room: prompts are read 16 tokens at a time)
             std::fprintf(stderr, "engine: long prompts are read 16 tokens at a time (%s)\n", err.c_str());
             err.clear();
             pf_none = true;
@@ -3690,8 +3696,15 @@ public:
             TAKE(d4_raw[0], float, Wn * 2 * hd); TAKE(d4_raw[1], float, Wn * 2 * hd); TAKE(d4_raw[2], float, Wn * 2 * id); TAKE(d4_raw[3], float, Wn * 2 * id);
             TAKE(d4_iw, float, Wn * std::max(1, m.qsa_heads)); TAKE(d4_oa, float, Wn * ol); TAKE(d4_oaq, A8g, Wn * ol / 32);
         }
+        if (m.ink) {
+            ink_b.assign(ink_bufs(), nullptr);
+            for (float *& b : ink_b) TAKE(b, float, Wn * E);
+            for (int j = 0; j < 3; ++j) { TAKE(ink_h[j], float, Wn * E); TAKE(ink_hq[j], A8g, Wn * E / 32); TAKE(ink_c[j], float, Wn * E); TAKE(ink_g[j], float, Wn * E); TAKE(ink_ci[j], float, Wn); }
+            for (int j = 0; j < 4; ++j) { TAKE(ink_m[j], float, Wn * E); TAKE(ink_mi[j], float, Wn); }
+            TAKE(ink_raw, float, Wn * ink_rs()); TAKE(ink_bias, float, Wn * nh * std::max(m.ink_ext, m.n_swa)); TAKE(ink_d, float, Wn * 3 * kInkRank); TAKE(ink_y, float, Wn * E);
+        }
         if (m.gpo) { TAKE(g_st, gpo::Step, 1); TAKE(g_sel, int, Wn * std::max(1, m.n_swa)); TAKE(g_info, int, Wn * 2); }
-        if (o.want_picks && !family) TAKE(picks, int32_t, (size_t) m.n_layer * Wn * m.n_expert_used);
+        if (o.want_picks && !family) TAKE(picks, int32_t, (size_t) pick_rows() * Wn * m.n_expert_used);
         TAKE(rlog, float, Wn * (m.n_expert + 1)); TAKE(sgraw, float, Wn); TAKE(sel, int, Wn * m.n_expert_used); TAKE(wsel, float, Wn * m.n_expert_used);
         TAKE(actq, A8g, Wn * (m.n_expert_used + 1) * std::max(m.n_ff_exp, m.n_ff_shexp) / 32);   // [c][topk + 1][max(F, Fs) / 32]: the library's layout (shared slot last)
         TAKE(shg, float, Wn * ff_w()); TAKE(shu, float, Wn * ff_w()); TAKE(ysh, float, Wn * E);
