@@ -2349,6 +2349,7 @@ public:
         if (in_ram) { PT(xscp, float, (size_t) 4 * m.n_expert); take((void **) &ncp_ring, (size_t) kNcPfRing * ncp_room * ncp_xb); }
 #undef PT
         for (auto & e : list) off += (e.second + 255) & ~(size_t) 255;
+        if (dense_ram) { const size_t more = dn_even(off - ((list[0].second + 255) & ~(size_t) 255)); if (more) { list.push_back({&dn_pad, more}); off += more; } }
         if (!r_alloc(&pf_mem, off)) return fail("not enough VRAM for reading prompts at once (TIERLM_Q4X_PREFILL_MAX smaller?)");
         off = 0;
         for (auto & e : list) { *e.first = (char *) pf_mem + off; off += (e.second + 255) & ~(size_t) 255; }

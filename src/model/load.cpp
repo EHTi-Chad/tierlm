@@ -105,7 +105,10 @@ int Model::prompt_room_want() const {
         const int64_t E = hp_.n_embd, F = hp_.n_ff, Q = (int64_t)hp_.n_head * hp_.head_dim, K = (int64_t)hp_.n_head_kv * hp_.head_dim;
         size_t part = 0;                        // the widest feed-forward part: two of them are on their way at once
         if (dense_in_ram()) for (const Layer& y : layers_) if (y.gate && y.up && y.down) part = std::max(part, tmem::bytes(y.gate) + tmem::bytes(y.up) + tmem::bytes(y.down));
-        return (int)((N * (40 * E + 14 * Q + 9 * K + 10 * F + 512) + 2 * (int64_t)part) >> 20) + 24;
+        int64_t room = N * (40 * E + 14 * Q + 9 * K + 10 * F + 512) + 2 * (int64_t)part;
+        const char* ee = std::getenv("TIERLM_Q4X_PREFILL_LEND_EVEN");
+        if (part && !(ee && ee[0] == '0')) room = (room + (int64_t)part - 1) / (int64_t)part * (int64_t)part;   // (whole parts: dn_even)
+        return (int)(room >> 20) + 24;
     }
     const char* me = std::getenv("TIERLM_Q4X_PREFILL_MAX");
     const char* re = std::getenv("TIERLM_Q4X_PREFILL_RING");

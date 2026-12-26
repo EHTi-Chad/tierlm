@@ -127,3 +127,4 @@ was slower.
 - Kept-free memory: use what the engine really took once it is known. An estimate added on top cost a dense model whole layers.
 - Two builds are compared only when their `loaded` lines agree: Qwen4 looked 40% slower because its n-gram table had gone to RAM, on both builds.
 - Weights that fit in RAM can still be too much: watch Windows' free memory during a load (it fell to 0.04 GB). And check that a fix's test really takes the new path: replay the recorded load with the old rule.
+- Memory lent out in whole pieces must be a whole number of them: room for 7.6 parts held 7, and the wasted 0.6 cost a dense model a layer on the card (10 to 20% of a reply).

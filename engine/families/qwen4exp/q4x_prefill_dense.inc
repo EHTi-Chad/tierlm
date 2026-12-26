@@ -17,6 +17,7 @@
     double dn_sent = 0;
     Sends dn_jobs;
     std::vector<std::pair<int, uint8_t *>> dn_guest;    // (of dn, where it lies in the reader's memory between prompts)
+    void * dn_pad = nullptr;                            // (see dn_even)
     bool dn_gone = false;                               // a prompt wrote over them
 #if !defined(TLM_HOST_EMU)
     cudaStream_t dn_copy = nullptr;
@@ -66,6 +67,14 @@
 #endif
         if (h_dn) r_free_host(h_dn);
         h_dn = nullptr;
+    }
+    // What to add to the `room` bytes dn_lend gets, so that it holds whole parts: 7.6 of them hold 7, and what the 0.6 takes is a part less in
+    // VRAM (Qwen3.8-9B with MTP: 28 of 32 on the card, 29 without the reader). Made whole, the parts on the card are as many as fit beside the rest of the
+    // engine. Whatever the number of parts, as in dn_plan. TIERLM_Q4X_PREFILL_LEND_EVEN=0: not done
+    size_t dn_even(size_t room) const {
+        const char * e = std::getenv("TIERLM_Q4X_PREFILL_LEND"), * v = std::getenv("TIERLM_Q4X_PREFILL_LEND_EVEN");
+        if ((e && e[0] == '0') || (v && v[0] == '0') || !dn_bytes || room % dn_bytes == 0) return 0;
+        return dn_bytes - room % dn_bytes;
     }
     // the parts replies run on the card from [from, from + room) of the reader's memory. Before any step is recorded: their layers are then the card's
     void dn_lend(uint8_t * from, size_t room) {
