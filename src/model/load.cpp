@@ -154,6 +154,7 @@ Model::~Model() {
     pool_.reset();
     ssd_keep_.reset();                                          // (its locked pages are in maps_)
     engine_free();                                              // (before the memory it reads goes)
+    tmem::place_free(prompt_mem_);
     tmem::place_free(swap_pin_);
     for (auto* b : draft_buf_) tmem::place_free(b);
     free_kv();
@@ -301,7 +302,7 @@ static int apps_mb(size_t vram_total) {
 // memory, 1.3 GB of an 8 GB card with Qwen4 UD-IQ3_XXS, is then left to experts.
 static bool reader_refuses(const TensorTab& wt, const Hparams& hp) {
     if (hp.dsv4 || hp.mamba || hp.ink || hp.nemochonk) return false;
-    if (const char* e = std::getenv("TIERLM_Q4X_PREFILL_IQ"); e && e[0] == '1') return false;   // (the reader takes them: pf_iq_on)
+    if (const char* e = std::getenv("TIERLM_Q4X_PREFILL_IQ"); !(e && e[0] == '0')) return false;   // (the reader takes them: pf_iq_on)
     for (const Tensor* t : wt) {
         if (!std::strstr(tmem::name(t), "_exps.")) continue;
         std::string n = tmem::type_name(t->type);
@@ -419,7 +420,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     // prompt graph's: about 530 MB for Qwen4-35B-A3B with its DFlash drafter (RTX 5090, Dec 22). It is made at the first
     // reply, after the load's measurements, so it is counted here.
     auto need_of = [&](const Model& mm) {
-        int own = mm.tlm_on_ && mm.tlm_v2_ && (mm.hp_.arch == "qwen4exp" || mm.hp_.nemochonk || mm.hp_.one_stream() || mm.hp_.gptoss() || mm.hp_.gemma || mm.hp_.mamba || mm.hp_.ink) ? (mm.hp_.plain_tf() || mm.hp_.gemma3() ? 96 : 544) + (mm.hp_.nemochonk && !mm.pool_blocks_reader() ? 1500 : mm.prompt_room_mb_) : mm.hp_.dsv4 && mm.prompt_room_mb_ > 0 ? 160 + mm.prompt_room_mb_ : 0;
+        int own = mm.tlm_on_ && mm.tlm_v2_ && (mm.hp_.arch == "qwen4exp" || mm.hp_.nemochonk || mm.hp_.one_stream() || mm.hp_.gptoss() || mm.hp_.gemma || mm.hp_.mamba || mm.hp_.ink) ? (mm.hp_.plain_tf() || mm.hp_.gemma3() ? 96 : 544) + (mm.hp_.nemochonk && !mm.pool_blocks_reader() ? 1500 : mm.prompt_room_kept()) : mm.hp_.dsv4 && mm.prompt_room_mb_ > 0 ? 160 + mm.prompt_room_mb_ : 0;
         // A dense model whose engine was made at load: what it really took, and a little for what the first steps record. The estimate was 0.5 to 1 GB
         // over, whole feed-forward parts in RAM for nothing (Qwen3 4B at 40K on a 16 GB card: 48 tok/s with it, 152 without)
         // (not on a card that is full now: part of the engine then went to Windows' shared memory, and the card lost less than it needs)
@@ -431,7 +432,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
         // Several connections: what the engine took, its prompt reader included, and room for its recorded steps, not the estimate (2,144 MB for
         // Qwen3.8-9B where it took 944: with 4 connections a feed-forward part went to RAM for nothing). Smaller: the reader isn't there, the estimate
         if (mm.seq_region_ > 0 && mm.engine_mb_ > 544) return (int)(mm.place_.compute_gpu >> 20) + runtime + mm.engine_mb_ + 256;
-        return (int)(mm.place_.compute_gpu >> 20) + runtime + std::max(own, mm.engine_mb_);   // (engine_mb_: what it really took, when it is made at load)
+        return (int)(mm.place_.compute_gpu >> 20) + runtime + std::max(own, mm.engine_mb_) + mm.prompt_kept_mb_;   // (engine_mb_: what it really took, when it is made at load)
     };
     auto measured = [](const Model& mm) { return mm.engine_mb_ > 0; };
     // From here on the card's free memory is followed (room_start), so check_room can tell this model's working memory
@@ -589,7 +590,7 @@ void Model::check_room(int n_tok) {
     size_t fr = 0, tot = 0;
     tmem::dev_memory(tmem::queue_device(gpus_[0]), &fr, &tot);
     if (tot == 0) { room_done_ = true; return; }
-    size_t lent = 0;                                               // (lent experts give their memory back when it's needed: free, as far as this goes)
+    size_t lent = prompt_mapped_;                                  // (the prompt reader's too, see prompt_lend_) (lent experts give their memory back when it's needed: free, as far as this goes)
     for (const LendLayer& dl : lend_) for (const LendPart& p : dl.parts) lent += p.mapped - p.perm;
     const int real_free_mb = std::max(0, (int)((fr + lent) >> 20) - limit_hide_mb_ - (int)(kv_spoken() >> 20));   // (a VRAM limit: the card as ending there; the context memory not mapped yet is spoken for, see kv_grow_)
     if (limit_mb_ > 0) tot = std::min(tot, (size_t)limit_mb_ << 20);
@@ -1919,20 +1920,35 @@ void Model::LoadState::sec_placement() {
     }
     in.vram_budget_mb = opt.vram_budget_mb;
     in.vram_reserve_mb = opt.vram_reserve_mb;
-    if (in.vram_reserve_mb <= 0 && room_scan() && G == 1 && cuda_like(tmem::queue_name(m->gpus_[0]))) {   // a first load: the engine's need worked out, so one load does
+    // the prompt reader's memory lent to experts between prompts: one CUDA card, one conversation, VRAM experts that follow it (see prompt_lend_)
+    int reader_mb = 0;                                             // (what the reserve below holds for the reader, or would)
+    {
+        const char* pl = std::getenv("TIERLM_PROMPT_LEND"), * ge = std::getenv("TIERLM_KV_GROW"), * le = std::getenv("TIERLM_LEND_VRAM");
+        m->prompt_lend_ = !(pl && pl[0] == '0') && !(ge && ge[0] == '0') && (opt.live_hot || std::getenv("TIERLM_LIVE_EXPERTS")) && (le ? le[0] != '0' : opt.lend_vram) && G == 1 && opt.parallel <= 1 && hp.is_moe() && !hp.nemochonk && !hp.mamba && !hp.dsv4 && !hp.ink &&
+                          !hp.sensenova && !hp.gptoss() && !hp.gemma && cuda_like(tmem::queue_name(m->gpus_[0])) && card_mem(m->gpus_[0]).granule > 0;
+    }
+    int fit_most = 0;                                              // (tokens at once on a small card)
+    int auto_mb = 0;                                               // (the reserve worked out below, also when a load before this one noted its own)
+    if (room_scan() && G == 1 && cuda_like(tmem::queue_name(m->gpus_[0]))) {   // a first load: the engine's need worked out, so one load does
         size_t total = in.gpus[0].total;
         if (opt.vram_budget_mb > 0) total = std::min(total, (size_t)opt.vram_budget_mb << 20);
-        // TIERLM_Q4X_PREFILL_FIT=1 (off until measured): fewer tokens at once on a small card, so the reader takes less of it (Chad, Dec 27).
-        // The two steps are a start, not a result: 256, 512, 1,024 and 2,048 are to be timed (TIERLM_Q4X_PREFILL_MAX)
-        if (const char* fit = std::getenv("TIERLM_Q4X_PREFILL_FIT"); fit && fit[0] == '1' && hp.is_moe() && !hp.nemochonk && !hp.dsv4 && !hp.mamba && !hp.ink)
-            m->prompt_most_ = total <= (size_t)9 << 30 ? 512 : total <= (size_t)13 << 30 ? 1024 : 0;
+        // Fewer tokens at once on a small card whose reader keeps its memory for good, so it takes less of the card (Chad, Dec 27; TIERLM_Q4X_PREFILL_FIT=0:
+        // always 2,048). Lent between prompts it costs replies nothing, so there it stays at 2,048 (5080-2026-12-27-iq3-prompts)
+        const char* const fit = std::getenv("TIERLM_Q4X_PREFILL_FIT");
+        if (!(fit && fit[0] == '0') && hp.is_moe() && !hp.nemochonk && !hp.dsv4 && !hp.mamba && !hp.ink)
+            fit_most = total <= (size_t)9 << 30 ? 512 : total <= (size_t)13 << 30 ? 1024 : 0;
+        if (!m->prompt_lend_) m->prompt_most_ = fit_most;
         const char* const v4 = std::getenv("TIERLM_D4_PREFILL");
         const char* const ramp = std::getenv("TIERLM_Q4X_PREFILL_RAM");
         const bool reader = hp.is_moe() && !hp.gptoss() && !hp.gemma && !(hp.dsv4 && !(v4 && v4[0] == '1')) && !(ramp && ramp[0] == '0') && !reader_refuses(m->wt_, hp);
+        reader_mb = reader ? m->prompt_room_want() + 128 : 0;
         const int drafter = m->wt_.find("dflash.fc.weight") ? 320 : 0;   // (its tables: the engine took 410 MB with one, Qwen4 UD-IQ3_XXS)
-        in.vram_reserve_mb = apps_mb(total) + 96 + 96 + drafter + (hp.nemochonk ? 1500 : reader ? m->prompt_room_want() + 128 : hp.dense_reader() ? m->prompt_room_want() : 0);
+        auto_mb = apps_mb(total) + 96 + 96 + drafter + (hp.nemochonk ? 1500 : reader ? (m->prompt_lend_ ? 0 : reader_mb) : hp.dense_reader() ? m->prompt_room_want() : 0);
+        if (in.vram_reserve_mb <= 0) {
+        in.vram_reserve_mb = auto_mb;
         std::fprintf(stderr, "VRAM: %zu of %zu MB free now; keeping %d MB: %d for other programs, the rest for the engine\n", in.gpus[0].free >> 20, in.gpus[0].total >> 20,
                      in.vram_reserve_mb, apps_mb(total));
+        }
     }
     // Our engine has one way to split each kind of model: experts, or a dense model's feed-forward parts, in RAM, all else on the
     // card. Whole layers on the processor and context memory copied over each step were the old engine's ("layers" of older
@@ -2023,6 +2039,7 @@ void Model::LoadState::sec_placement() {
         }
     }
     in.lend_gran = lend_gran;
+    if (m->prompt_lend_ && !lend_gran) { m->prompt_lend_ = false; if (opt.vram_reserve_mb <= 0) in.vram_reserve_mb += reader_mb; auto_mb += reader_mb; }
     // plan
     double link_measured = -1;
     std::vector<std::string> said;
@@ -2068,6 +2085,46 @@ void Model::LoadState::sec_placement() {
         }
     }
     if (!planned) plan = place::plan_placement(in, io);
+    if (!planned && reader_mb > 0) {
+        // Lent between prompts: room for the reader is kept at load where it fits, and lent experts use it meanwhile. Where it doesn't (8 GB, 128K, f16), less
+        // is kept, down to none: a prompt then takes it from what the conversation's context memory hasn't reached yet
+        place::Io quiet = io;
+        quiet.say = [](const std::string&) {};
+        quiet.measure_link = [&] { return link_measured > 0 ? link_measured : io.measure_link(); };
+        if (m->prompt_lend_) {
+            int kept = -1;
+            bool fits = false;
+            for (int q = 4; q >= 0 && kept < 0; --q) {
+                place::Input t = in;
+                t.vram_reserve_mb = auto_mb + reader_mb * q / 4;
+                const place::Plan p = place::plan_placement(t, quiet);
+                bool split = false, ram = false, on = true;
+                for (const place::Item& x : p.items) split = split || x.kind == place::kHot;
+                for (int i : p.on_cpu) ram = ram || p.items[i].name.find("_exps.") != std::string::npos;
+                for (int il = 0; il < hp.n_layer; ++il) on = on && p.kv_gpu[il];
+                if (!split && !ram) { fits = true; break; }                         // (it all fits: nothing to lend to)
+                if (split && on) kept = reader_mb * q / 4;
+            }
+            if (kept < 0) {
+                m->prompt_lend_ = false;
+                if (!fits && fit_most) { m->prompt_most_ = fit_most; reader_mb = m->prompt_room_want() + 128; }
+                auto_mb += reader_mb;
+            }
+            else { m->prompt_kept_mb_ = kept; auto_mb += kept; }
+            if (opt.vram_reserve_mb <= 0) { in.vram_reserve_mb = auto_mb; plan = place::plan_placement(in, io); }
+        }
+        // room kept for the reader that puts the model's own memories off the card (8 GB, 128K, f16: the load was refused): without the reader
+        auto off = [&](const place::Plan& p) { for (int il = 0; il < hp.n_layer; ++il) if (!p.kv_gpu[il]) return true; return false; };
+        if (!m->prompt_lend_) {
+            place::Input with = in, less = in;                     // (with a noted reserve: judged by the one worked out, so every load decides the same)
+            with.vram_reserve_mb = auto_mb; less.vram_reserve_mb = auto_mb - reader_mb;
+            if (off(opt.vram_reserve_mb > 0 ? place::plan_placement(with, quiet) : plan) && !off(place::plan_placement(less, quiet))) {
+                if (opt.vram_reserve_mb <= 0) { in = less; plan = place::plan_placement(in, io); }
+                m->prompt_none_ = true;
+                std::fprintf(stderr, "engine: prompts are read 16 tokens at a time (this card has no room to read them at once with this much context)\n");
+            }
+        }
+    }
     if (record) {                                                  // recorded inputs (rebuild/loader/tests/placement_replay)
         std::ofstream f(std::filesystem::u8path(record), std::ios::app);
         f.precision(17);                                           // (the replay plans with this link speed: all its digits)
@@ -3304,7 +3361,7 @@ void Model::LoadState::sec_sched() {
         const char* const v4p = std::getenv("TIERLM_D4_PREFILL");   // (DeepSeek V4's reader: on with =1)
         const bool nmp = std::getenv("TIERLM_NM_PREFILL") && std::getenv("TIERLM_NM_PREFILL")[0] == '0';   // (Nemotron's: off with =0)
         const bool inkp = std::getenv("TIERLM_INK_PREFILL") && std::getenv("TIERLM_INK_PREFILL")[0] == '0';   // (Inkling 2's: the same)
-        if (!off && !(room_scan() && reader_refuses(m->wt_, hp)) && prompt_switch(false) && m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen4exp" || (hp.mamba && !nmp) || (hp.ink && !inkp) || (hp.dsv4 && v4p && v4p[0] == '1') || ((hp.one_stream() || hp.gemma3()) && (hp.is_moe() || m->dense_in_ram() || m->place_.cpu_weights <= m->ram_table_bytes()))) && cuda_like(dn) && Model::own_conns(hp.arch, opt.parallel) && !m->pool_blocks_reader() &&
+        if (!off && !m->prompt_none_ && !(room_scan() && reader_refuses(m->wt_, hp)) && prompt_switch(false) && m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen4exp" || (hp.mamba && !nmp) || (hp.ink && !inkp) || (hp.dsv4 && v4p && v4p[0] == '1') || ((hp.one_stream() || hp.gemma3()) && (hp.is_moe() || m->dense_in_ram() || m->place_.cpu_weights <= m->ram_table_bytes()))) && cuda_like(dn) && Model::own_conns(hp.arch, opt.parallel) && !m->pool_blocks_reader() &&
             (m->pool_ || m->place_.ssd_layers == 0 || m->dense_in_ram())) m->prompt_room_mb_ = m->prompt_room_want();
     }
     if (opt.batch <= 0) m->batch_ = std::min(m->prompt_room_mb_ > 0 && m->dense_in_ram() ? std::max(2048, m->dense_piece()) : hp.nemochonk || m->prompt_room_mb_ > 0 ? 2048 : 512, std::max(256, m->max_ctx_));   // (the reader's most at once; else what a stop waits for)

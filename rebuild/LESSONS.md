@@ -158,3 +158,5 @@ was slower.
 - A run with a setting proves that setting only when the log shows it was used (`TLM_CPU_LEVEL=avx2` with experts following: the processor worker had nothing to do).
 - A tensor's steps come from `tmem::shape`, never by hand: with the last two set equal, a 4-part tensor's size was a third of the real one (the F16 picture file, `3070-2026-12-27-picture-crash`). A read past the end works most times, so tests passed.
 - A crash address in a log: link the same objects again with `/map`; the low 16 bits don't move, and only the few instructions there that touch memory can be it.
+- Memory used only for prompts isn't kept for good on a small card: an address range, memory behind it while a prompt is read, experts in it between (8 GB, f16: a refused load became 12 times as fast a prompt, replies unchanged). Try each reader at 128K f16 on the smallest card before it is switched on: q4_0 hid that.
+- A build that ends "cannot open file ...exe" leaves the old program, and a test after it proves nothing: stop at a failed build, and never build while a test still runs.

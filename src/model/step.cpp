@@ -213,7 +213,9 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
     gap_tick("step: cells, positions, sparse attention");
     if (!tlm_on_) throw std::runtime_error("this model's engine stopped after an error; load the model again");
     lend_before_step(std::min(n_tok, 16));                        // (a prompt is read by the engine: the lent experts stay)
+    if (n_tok <= 16 || seq_region_ > 0) prompt_mem_step(1);
     kv_ensure(n_kv);                                             // (0.9.13: the span this step reads, see kv_grow_)
+    if (n_tok > 16 && !any_image && !groups && snapshots <= 1) prompt_mem_step(n_tok);   // (the prompt reader's memory, see prompt_lend_)
     {
         EvalOut res;
         struct RopeOf { Model& m; ~RopeOf() { m.step_rope_ = nullptr; } } rope_of{*this};

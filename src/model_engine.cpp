@@ -218,6 +218,8 @@ tlm::q4x::Model nc_model;                        // (NemoChonk: set by engine_ma
 void* nc_create(int dev, const void*, char* err, size_t err_len) { return q4x_open(dev, nc_model, err, err_len); }
 bool q4x_want_picks = false;                     // (experts that follow the conversation: every step's picks come back)
 bool q4x_own_prompts = false;                 // Options::prompts
+void* (*q4x_prompt_range)(void*, size_t) = nullptr;   // Options::prompt_range
+void* q4x_prompt_range_user = nullptr;
 int q4x_prefill_most = 0;                    // tokens a prompt is read at once (0: the engine's own)
 std::vector<float> q4x_rope_ff;                  // (set by engine_make: DeepSeek's rotation divisors, YaRN)
 int q4x_rope_sec[4] = {0, 0, 0, 0};              // (set by engine_make: the 3-part positions' sections)
@@ -285,6 +287,7 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len) {
     o.want_picks = q4x_want_picks;
     o.prompts = q4x_own_prompts;
     o.prefill_most = q4x_prefill_most;
+    o.prompt_range = q4x_prompt_range; o.prompt_range_user = q4x_prompt_range_user;
     m.mtp = q4x_mtp;
     m.dfl = q4x_dfl;
     m.n_seq = q4x_seqs.n; m.seq_ctx = q4x_seqs.ctx;
@@ -1715,6 +1718,8 @@ bool Model::engine_make() {
 #if defined(TIERLM_Q4X_ENGINE)
     q4x_own_prompts = v2 && ((hp.nemochonk && !pool_blocks_reader() && (pool_ || place_.ssd_layers == 0)) || prompt_room_mb_ > 0);
     q4x_prefill_most = dense_in_ram() ? dense_piece() : prompt_most_;
+    q4x_prompt_range = prompt_lend_ && lend_buf_ ? +[](void* u, size_t n) { return ((Model*)u)->prompt_range(n); } : nullptr;
+    q4x_prompt_range_user = this;
     q4x_want_picks = v2 && hp.n_expert > 0 && !q4x_ramx.empty() && !env_off("TIERLM_Q4X_PICKS");
 #endif
     tlm_ = tlm_create_(dev, &m, err, sizeof err);
@@ -1771,7 +1776,7 @@ bool Model::engine_takes_prompts() {
 // before the engine is made: nothing is lent yet.)
 bool Model::engine_reads_prompt(int n, int pos, int n_logits) const {
 #if defined(TIERLM_Q4X_ENGINE)
-    return prompt_room_mb_ > 0 && tlm_on_ && tlm_ && tlm_prefill_ && n > 16 && tlm_prefill_ok_(tlm_, n, pos, std::max(1, n_logits));
+    return prompt_room_mb_ > 0 && tlm_on_ && tlm_ && tlm_prefill_ && n > (prompt_mem_ && !prompt_mapped_ ? prompt_lend_min_ : 16) && tlm_prefill_ok_(tlm_, n, pos, std::max(1, n_logits));
 #else
     (void)n; (void)pos; (void)n_logits;
     return false;
@@ -1884,7 +1889,7 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
     // (past the short ones, a prompt the reader takes at once isn't read in windows)
     static const int short_most = std::getenv("TIERLM_Q4X_SHORT") ? std::atoi(std::getenv("TIERLM_Q4X_SHORT")) : 32;
     const bool whole = !pool_blocks_reader() && !image && !groups && n_tok > std::max(16, short_most) && snapshots <= 1 && seq == 0 && cell == pos &&
-                       tlm_prefill_ && tlm_ && tlm_prefill_ok_(tlm_, n_tok, pos, std::max(1, n_logits));
+                       tlm_prefill_ && tlm_ && prompt_mem_ready() && tlm_prefill_ok_(tlm_, n_tok, pos, std::max(1, n_logits));
     if (!whole && (image ? brief : pool_ || brief) && tlm_window_ && n_tok > 16 && snapshots <= 1 && seq == 0 && cell == pos && !groups) {
         // A prompt of a model with a RAM pool: windows of 16 tokens, each reading only the experts its tokens pick. The VRAM experts follow window by window.
         std::vector<int32_t> seen, later;                         // (kept apart until the end: engine_picks gives a whole prompt's back when prompt_picks_ has the step's length)
@@ -1915,7 +1920,7 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
 #if defined(TIERLM_Q4X_ENGINE)
     if (n_tok > 16 && !tlm_ && !tlm_tried_ && tlm_v2_ && prompt_switch(hp_.nemochonk)) engine_make();
 #endif
-    if (tlm_prefill_ && n_tok > 16 && snapshots <= 1 && seq == 0 && cell == pos && !image && !groups && tlm_prefill_ok_(tlm_, n_tok, pos, std::max(1, n_logits))) {   // (TIERLM_Q4X_PREFILL=1: the prompt at once)
+    if (tlm_prefill_ && n_tok > 16 && snapshots <= 1 && seq == 0 && cell == pos && !image && !groups && prompt_mem_ready() && tlm_prefill_ok_(tlm_, n_tok, pos, std::max(1, n_logits))) {   // (TIERLM_Q4X_PREFILL=1: the prompt at once)
         prompt_whole_ = engine_window(ids, n_tok, pos, 1, n_logits, want_hidden, res);
         return prompt_whole_;
     }

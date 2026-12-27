@@ -332,6 +332,10 @@ struct Options {
     // a dense model's feed-forward parts on a drive: the whole of layer's is asked for at once, before a prompt copies it. May be null
     void (*ram_dense_ahead)(void * user, int layer) = nullptr;
     void * ram_dense_user = nullptr;
+    // Where the prompt reader's memory comes from, when the caller lends it (experts in RAM): an address range of so many bytes, with memory behind it only
+    // while the caller says so (before every prefill, until its next call after one). Null: the engine's own, kept for good
+    void * (*prompt_range)(void * user, size_t bytes) = nullptr;
+    void * prompt_range_user = nullptr;
     int prefill_most = 0;           // tokens a prompt is read at once (0: 2,048); TIERLM_Q4X_PREFILL_MAX wins
     bool prompts = false;           // make the prompt reader's memory with the engine, before anything else fills the card (experts in RAM)
     double ram_wait_ms = 2000.0;    // how long a step waits for a split layer's answer before it gives up

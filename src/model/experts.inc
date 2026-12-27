@@ -68,6 +68,7 @@
     bool kv_tight_told_ = false;
     size_t kv_spoken() const;
     void lend_drop();
+    void lend_trim(long long bytes);              // at least so many bytes of them given back, the last lent first
     void lend_fill(int max_experts);
     void lend_before_step(int n_tok);
     void lend_after_alloc(int n_tok);

@@ -19,6 +19,19 @@
     int prompt_room_mb_ = 0;
     int prompt_most_ = 0;                        // tokens a prompt is read at once (0: 2,048), smaller on a small card: TIERLM_Q4X_PREFILL_FIT
     int prompt_room_want() const;
+    // The prompt reader's memory lent to experts between prompts (Chad's 3070 laptop, Dec 27; TIERLM_PROMPT_LEND=0: off): an address range the engine
+    // knows, memory behind it only while a prompt is read. It comes from what lent experts hold (the last ones lent go), and they come back
+    // with the reply, so it costs replies little. No room (a small card, a conversation that fills its context memory): that prompt 16 tokens at a time.
+    bool prompt_lend_ = false, prompt_none_ = false;   // (none: no room for it at all, decided at load)
+    Mem* prompt_mem_ = nullptr;
+    int prompt_kept_mb_ = 0;                     // room the load kept for it (lent experts have it between prompts)
+    size_t prompt_mapped_ = 0;                   // its bytes while mapped
+    int prompt_lend_min_ = 64;                   // prompts longer than this take it
+    int prompt_room_kept() const { return prompt_lend_ ? 0 : prompt_room_mb_; }
+    void* prompt_range(size_t bytes);            // (the engine asks when it is made)
+    void prompt_mem_step(int n_tok);             // before a step: mapped for a prompt, given back for a reply
+    void prompt_mem_give();
+    bool prompt_mem_ready() const { return !prompt_mem_ || prompt_mapped_ > 0; }
     bool experts_all_on_card() const { for (const Layer& y : layers_) if (y.up_xh || (y.up_x && y.up_x->buffer && tmem::place_is_host(y.up_x->buffer))) return false; return true; }
     // a dense model with feed-forward parts in RAM or on the drive: its prompts stream them over the bus (q4x_prefill_dense.inc), so many tokens at once
     bool dense_in_ram() const { return hp_.dense_reader() && place_.cpu_weights + place_.ssd_weights > ram_table_bytes() && place_.ffn_gpu < hp_.n_layer; }

@@ -74,6 +74,79 @@ void Model::lend_drop() {
     if (log && (any || freed)) std::fprintf(stderr, "VRAM lent: given back for a long prompt (%.2f GB unmapped)\n", freed / 1e9);
 }
 
+// Part of the lent copies given back: every layer's last ones, the least busy when they were lent, the same share of each.
+void Model::lend_trim(long long bytes) {
+    if (!lend_buf_) return;
+    size_t freed = 0;
+    while ((long long)freed < bytes && lent_experts() > 0) {
+        const double share = std::min(1.0, 1.05 * (double)(bytes - (long long)freed) / (double)std::max<size_t>(1, lent_bytes()));
+        for (size_t k = 0; k < lend_.size() && k < live_.size(); ++k) {
+            LendLayer& dl = lend_[k];
+            if (dl.expert.empty()) continue;
+            const size_t go = std::min(dl.expert.size(), (size_t)(share * dl.expert.size()) + 1);
+            for (size_t i = 0; i < go; ++i) { live_[k].slot_of[dl.expert.back()] = -1; dl.expert.pop_back(); }
+            lend_maps(k);
+        }
+        if (!gpus_.empty()) tmem::queue_wait(gpus_[0]);
+        const size_t g = lend_gran_;
+        for (LendLayer& dl : lend_)
+            for (LendPart& p : dl.parts) {
+                const size_t keep = std::max(p.perm, dl.expert.empty() ? (size_t)0 : dl.expert.size() * p.per + p.pad);
+                const size_t from = (p.at + keep + g - 1) / g * g - p.at;    // (whole pieces only, what its last expert reaches into stays)
+                if (p.mapped <= from) continue;
+                const size_t f = lend_decommit_(lend_buf_, p.at + from, p.mapped - from);
+                p.mapped -= f;
+                freed += f;
+            }
+    }
+    lend_full_ = false;
+}
+
+// ---- the prompt reader's memory (see prompt_lend_ in engine.inc) ----
+void* Model::prompt_range(size_t bytes) {
+    if (!prompt_lend_ || !lend_buf_ || gpus_.empty()) return nullptr;
+    prompt_mem_give();
+    tmem::place_free(prompt_mem_);
+    prompt_mem_ = nullptr;
+    const CardMem cm = card_mem(gpus_[0]);
+    if (!cm.alloc) return nullptr;
+    prompt_mem_ = cm.alloc(cm.dev, bytes);
+    return prompt_mem_ ? tmem::place_base(prompt_mem_) : nullptr;
+}
+
+void Model::prompt_mem_give() {
+    if (!prompt_mapped_) return;
+    if (!gpus_.empty()) tmem::queue_wait(gpus_[0]);           // (the engine waited for its own work at the prompt's end)
+    lend_decommit_(prompt_mem_, 0, tmem::place_size(prompt_mem_));
+    prompt_mapped_ = 0;
+    lend_full_ = false;
+}
+
+void Model::prompt_mem_step(int n_tok) {
+    if (!prompt_mem_) return;
+    if (n_tok <= 16) { prompt_mem_give(); return; }
+    if (prompt_mapped_ || n_tok <= prompt_lend_min_) return;
+    const size_t need = tmem::place_size(prompt_mem_);
+    auto room = [&]() -> long long {
+        size_t fr = 0, tot = 0;
+        tmem::dev_memory(tmem::queue_device(gpus_[0]), &fr, &tot);
+        return (long long)fr - ((long long)limit_hide_mb_ << 20) - (long long)lend_margin_;
+    };
+    static const bool log = std::getenv("TIERLM_LEND_LOG") != nullptr;
+    const int had = lent_experts();
+    long long r = room();
+    long long back = 0;                                       // (what the lent experts could give: too little, and they stay)
+    for (const LendLayer& dl : lend_) for (const LendPart& p : dl.parts) back += (long long)(p.mapped - p.perm);
+    if (r < (long long)need && r + back >= (long long)need) { lend_trim((long long)need - r); r = room(); }
+    if (r >= (long long)need && lend_commit_(prompt_mem_, 0, need)) prompt_mapped_ = need;
+    static bool told = false;
+    if (!prompt_mapped_ && !told) {
+        told = true;
+        std::fprintf(stderr, "engine: a prompt is read 16 tokens at a time (its working memory needs %zu MB, the card has %lld)\n", need >> 20, std::max(0LL, r >> 20));
+    }
+    if (log) std::fprintf(stderr, "VRAM lent: the prompt reader %s %zu MB, %d of %d lent experts given back for it\n", prompt_mapped_ ? "has" : "didn't get", need >> 20, had - lent_experts(), had);
+}
+
 // Up to max_experts more copies of the busiest experts in RAM, while the card has room beyond lend_margin_ (and a VRAM
 // limit's). Their bytes are queued on the card's queue, so the step about to run sees them; the maps are written
 // after. Called after a step, so its working memory is already taken from what's free.

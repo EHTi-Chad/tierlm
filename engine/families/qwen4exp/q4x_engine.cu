@@ -2337,6 +2337,8 @@ public:
     uint8_t * kvx_k = nullptr, * kvx_v = nullptr; float * kvx_carry = nullptr;
     int pf_max = 0;
     void * pf_mem = nullptr;
+    bool pf_lent = false;                               // (pf_mem is the caller's: Options::prompt_range)
+    void pf_drop() { if (pf_mem && !pf_lent) r_free(pf_mem); pf_mem = nullptr; pf_lent = false; }
     float * Xp = nullptr, * hp = nullptr, * injfp = nullptr, * embp = nullptr, * plep = nullptr, * yp = nullptr, * projp = nullptr, * bap = nullptr,
           * cvp = nullptr, * op = nullptr, * ctlp = nullptr, * qgp = nullptr, * kkp = nullptr, * vvp = nullptr, * qbufp = nullptr, * iqp = nullptr,
           * ikp = nullptr, * iqbufp = nullptr, * idxp = nullptr, * wselp = nullptr, * sgp = nullptr, * gup = nullptr, * ydp = nullptr,
@@ -2359,6 +2361,13 @@ public:
     }
     int prefill_max() const override { return pf_max > 0 ? pf_max : pf_cap(); }
     int pf_cap() const { const char * e = std::getenv("TIERLM_Q4X_PREFILL_MAX"); const int v = e ? std::atoi(e) : o.prefill_most > 0 ? o.prefill_most : 2048; return v < 48 ? 48 : v > 4096 ? 4096 : v / 16 * 16; }
+    bool pf_ones(int N) {                               // (one stream: every block's output is added whole)
+        if (!m.plain) return true;
+        const std::vector<float> one((size_t) N, 1.0f);
+        std::string e1;
+        r_copy(injfp, one.data(), one.size() * 4, H2D, stream);
+        return r_sync(stream, e1) || fail(e1);
+    }
     bool pf_alloc() {
         if (m.nc || m.nm) return nc_pf_alloc();
         if (pf_mem) return true;
@@ -2409,16 +2418,12 @@ public:
 #undef PT
         for (auto & e : list) off += (e.second + 255) & ~(size_t) 255;
         if (dense_ram) { const size_t more = dn_even(off - ((list[0].second + 255) & ~(size_t) 255)); if (more) { list.push_back({&dn_pad, more}); off += more; } }
-        if (!r_alloc(&pf_mem, off)) return fail("not enough VRAM for reading prompts at once (TIERLM_Q4X_PREFILL_MAX smaller?)");
+        if (o.prompt_range && in_ram && !m.d4 && !m.ink) { pf_mem = o.prompt_range(o.prompt_range_user, off); pf_lent = pf_mem != nullptr; }
+        if (!pf_mem && !r_alloc(&pf_mem, off)) return fail("not enough VRAM for reading prompts at once (TIERLM_Q4X_PREFILL_MAX smaller?)");
         off = 0;
         for (auto & e : list) { *e.first = (char *) pf_mem + off; off += (e.second + 255) & ~(size_t) 255; }
-        std::fprintf(stderr, "engine: long prompts are read %d tokens at once (%.0f MB on the card)\n", N, off / 1e6);
-        if (m.plain) {                                  // (one stream: every block's output is added whole)
-            const std::vector<float> one((size_t) N, 1.0f);
-            std::string e1;
-            r_copy(injfp, one.data(), one.size() * 4, H2D, stream);
-            if (!r_sync(stream, e1)) return fail(e1);
-        }
+        std::fprintf(stderr, "engine: long prompts are read %d tokens at once (%.0f MB on the card%s)\n", N, off / 1e6, pf_lent ? ", between prompts lent to experts" : "");
+        if (!pf_lent && !pf_ones(N)) return false;
         if (!r_alloc_host((void **) &h_pfst, sizeof(Step) * (N / 16 + 1)) || !r_alloc_host((void **) &h_pos, (size_t) N * 4) ||
             !r_alloc_host((void **) &h_pf, (size_t) N * (E + (K_ple > 0 ? K_ple : 0)) * 4)) return fail("couldn't pin host memory for prompts");
         if (m.d4 && !r_alloc_host((void **) &h_d4tok, (size_t) N * 4)) return fail("couldn't pin host memory for prompts");
@@ -2670,9 +2675,9 @@ public:
         return err.empty();
     }
     // why a prompt can't be read at once here (empty: it can)
-    // TIERLM_Q4X_PREFILL_IQ=1: prompts of a file with IQ1 to IQ3 or Q2_0 experts at once too (gemm_go has the types: DeepSeek V4 reads them so since
-    // Dec 26). Off until its answers are checked for these families; load.cpp's reader_refuses reads the same switch
-    static bool pf_iq_on() { static const bool on = std::getenv("TIERLM_Q4X_PREFILL_IQ") && std::getenv("TIERLM_Q4X_PREFILL_IQ")[0] == '1'; return on; }
+    // Prompts of a file with IQ1 to IQ3 or Q2_0 experts at once too, since Dec 27 (checked with Qwen4 UD-IQ3_XXS: 5080-2026-12-27-iq3-prompts).
+    // TIERLM_Q4X_PREFILL_IQ=0: 16 at a time; load.cpp's reader_refuses reads the same switch
+    static bool pf_iq_on() { static const bool on = !(std::getenv("TIERLM_Q4X_PREFILL_IQ") && std::getenv("TIERLM_Q4X_PREFILL_IQ")[0] == '0'); return on; }
     std::string pf_refuse(int n, int pos0, int n_logits) const {
         if (family) return "family mode";
         if (m.nc) return nc_pf_refuse(n, pos0, n_logits);
@@ -3185,6 +3190,7 @@ public:
         if (n > pf_max || pos0 < 0 || pos0 + n > (m.n_seq > 1 ? m.seq_ctx : m.ctx)) { err = "prefill: out of range"; return 2; }
         const std::string why = pf_refuse(n, pos0, n_logits);
         if (!why.empty()) { err = "prefill: " + why; return 2; }
+        if (pf_lent && !pf_ones(n)) return 1;           // (lent memory comes back with other numbers in it)
         pf_by_id = !e;
         if (e) std::memcpy(h_pf, e, (size_t) n * E * 4);
         else if (prefill_ids && m.tok_embd.data) std::memcpy(h_pf, prefill_ids, (size_t) n * 4);
@@ -3493,7 +3499,7 @@ public:
             err.clear();
             pf_none = true;
             dn_free();
-            if (pf_mem) { r_free(pf_mem); pf_mem = nullptr; }
+            pf_drop();
         }
         register_ranges(need);
         std::string e2;
@@ -3962,7 +3968,8 @@ public:
             if (rx.sc_dev) r_free(rx.sc_dev);
             if (rx.exp_of) r_free(rx.exp_of);
         }
-        for (void * p : {(void *) r_selv, (void *) r_where, (void *) r_ydummy, pf_mem}) if (p) r_free(p);
+        for (void * p : {(void *) r_selv, (void *) r_where, (void *) r_ydummy}) if (p) r_free(p);
+        pf_drop();
         if (h_hcr_gave) r_free_host(h_hcr_gave);
         if (h_ple_ready) r_free_host(h_ple_ready);
         for (void * p : {(void *) h_pfst, (void *) h_pos, (void *) h_pf, (void *) h_xsc, (void *) h_cx, (void *) h_cy, (void *) h_d4tok}) if (p) r_free_host(p);

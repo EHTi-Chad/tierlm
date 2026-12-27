@@ -1,3 +1,5 @@
+**Done on Dec 27, afternoon, but for AMD's compile check: `rebuild/results/5080-2026-12-27-iq3-prompts`. Below: the handover as it was; the switches are now on by default.**
+
 # Handover to the 5080 PC: IQ3 files read prompts slowly (Chad, Dec 27, 2026: "Fix it now")
 
 **Why:** Qwen4 UD-IQ3_XXS on his RTX 3070 laptop reads prompts at 40 to 60 tok/s. Our prompt reader refuses IQ1 to IQ3 and Q2_0 experts; until Dec 25 ggml then read

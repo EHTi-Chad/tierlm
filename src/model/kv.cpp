@@ -238,6 +238,7 @@ void Model::kv_ensure(int rows) {
             return (long long)fr - ((long long)limit_hide_mb_ << 20) - (long long)lend_margin_;
         };
         if ((long long)need > room() && lent_experts() > 0) lend_drop();
+        if ((long long)need > room()) prompt_mem_give();         // (a long prompt going on: its reader asks again after this)
         for (KvGrow& k : kv_grow_) {
             const size_t to = std::min(up((size_t)std::min<int64_t>(want_rows, k.rows) * k.row), tmem::place_size(k.buf));
             if (to <= k.mapped) continue;
