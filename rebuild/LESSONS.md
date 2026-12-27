@@ -156,3 +156,5 @@ was slower.
 - A script that waits for a process by name must not have that name in its own launch line: it waits for itself.
 - Git Bash's `sed -i` takes the Windows line endings out of a .bat: check with `file` afterwards. A start file gives the program's full path (`%~dp0`): some consoles don't look in the current folder.
 - A run with a setting proves that setting only when the log shows it was used (`TLM_CPU_LEVEL=avx2` with experts following: the processor worker had nothing to do).
+- A tensor's steps come from `tmem::shape`, never by hand: with the last two set equal, a 4-part tensor's size was a third of the real one (the F16 picture file, `3070-2026-12-27-picture-crash`). A read past the end works most times, so tests passed.
+- A crash address in a log: link the same objects again with `/map`; the low 16 bits don't move, and only the few instructions there that touch memory can be it.
