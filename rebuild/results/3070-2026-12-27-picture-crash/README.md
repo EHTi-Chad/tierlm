@@ -24,3 +24,12 @@ The 40-token runs before them: 17.2, 16.9, 15.8, 14.7. Prompts of 812 and 821 to
 it seems no experts fitted in VRAM. Not looked into further.
 
 **The new zip:** `tierlm-0.9.13-test2-windows.zip`, 274,069,945 bytes, sha256 5cf09b04191916da5a4e87a0e605d720d5106e99fe2993e471bc348c29ce6553; the start-up check passed. Not run anywhere yet.
+
+## Later the same day: it runs with the picture file off (confirmed by Chad)
+
+The page says 0.9.13 and "Reads images: no"; the test2 zip was blocked, so this is the first zip. The page's line: Qwen4-35B-A3B UD-IQ3_XXS, experts in RAM, VRAM experts following, SSD (VRAM 4.0 / RAM 13.2 / SSD 11.5 GB), 131,072 tokens,
+**q4_0**, 12 threads, DFlash 2 with 3 guesses (up to 7), prompt lookup 4, temperature 1, thinking off. A C++ class with 20 properties, 9,909 tokens after a 51-token prompt: **52.8 tok/s**, fastest moment 87.6, 4.3 words a check,
+87% of guesses kept (lookup 50 of 115), 53% of the expert work in VRAM (921 experts there, 17,418 moved in). The prompt: 59 tok/s. One reply; not f16, so not the model's real number by the project's rule.
+
+**The test2 zip was blocked by Defender on the laptop, twice:** `Trojan:Script/Wacatac.B!ml` (`!ml`: machine learning). On the 5090 PC Defender finds nothing in it or its folder (definitions 1.467.197.0 and 1.467.199.0),
+and GitHub's copy has the checksum of the one built. The programs aren't signed. Not yet reported to Microsoft.
