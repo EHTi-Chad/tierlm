@@ -426,7 +426,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
         if (!mm.gpus_.empty()) tmem::dev_memory(tmem::queue_device(mm.gpus_[0]), &left, &all);
         if (mm.hp_.dense_reader() && mm.engine_mb_ > 0 && mm.seq_region_ <= 0 && left >= (size_t)256 << 20) own = std::min(own, mm.engine_mb_ + 128);   // (own_prompts_: the prompt reader's memory, made with the engine)
         // The same for the others: what it took, and what the first steps record or a drafter adds
-        else if (room_scan() && mm.engine_mb_ > 0 && mm.seq_region_ <= 0 && left >= (size_t)256 << 20) own = std::min(own, mm.engine_mb_ + 256);
+        else if (room_scan() && mm.engine_mb_ > 0 && mm.seq_region_ <= 0 && left >= (size_t)256 << 20) own = std::min(own, mm.engine_mb_ + 128);
         // Several connections: what the engine took, its prompt reader included, and room for its recorded steps, not the estimate (2,144 MB for
         // Qwen3.8-9B where it took 944: with 4 connections a feed-forward part went to RAM for nothing). Smaller: the reader isn't there, the estimate
         if (mm.seq_region_ > 0 && mm.engine_mb_ > 544) return (int)(mm.place_.compute_gpu >> 20) + runtime + mm.engine_mb_ + 256;
@@ -502,7 +502,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
         size_t fr = 0, all = 0;
         tmem::dev_memory(tmem::queue_device(m->gpus_[0]), &fr, &all);
         const int left = std::max(0, (int)(fr >> 20) - m->limit_hide_mb_ - (int)(m->kv_spoken() >> 20));
-        const int want = runtime + (m->hp_.dense_reader() ? 128 : 256);   // (other programs', and what the first steps still take)
+        const int want = runtime + 96;                             // (other programs', and what the first steps still take: 30 MB seen, Qwen4 with a drafter)
         std::fprintf(stderr, "VRAM: %d MB of the card free after the load (%d MB are left for other programs, %d for the first replies)\n", left, runtime, want - runtime);
         if (tight && left >= 64) {                                 // (under that part of it may be in Windows' shared memory: the estimate)
             tight = want - left > 128;
@@ -588,7 +588,9 @@ void Model::check_room(int n_tok) {
     size_t fr = 0, tot = 0;
     tmem::dev_memory(tmem::queue_device(gpus_[0]), &fr, &tot);
     if (tot == 0) { room_done_ = true; return; }
-    const int real_free_mb = std::max(0, (int)(fr >> 20) - limit_hide_mb_ - (int)(kv_spoken() >> 20));   // (a VRAM limit: the card as ending there; the context memory not mapped yet is spoken for, see kv_grow_)
+    size_t lent = 0;                                               // (lent experts give their memory back when it's needed: free, as far as this goes)
+    for (const LendLayer& dl : lend_) for (const LendPart& p : dl.parts) lent += p.mapped - p.perm;
+    const int real_free_mb = std::max(0, (int)((fr + lent) >> 20) - limit_hide_mb_ - (int)(kv_spoken() >> 20));   // (a VRAM limit: the card as ending there; the context memory not mapped yet is spoken for, see kv_grow_)
     if (limit_mb_ > 0) tot = std::min(tot, (size_t)limit_mb_ << 20);
     // Other programs' VRAM isn't this model's working memory. What they took since the load (a browser's video, a game
     // started later, a second tierlm) is counted back in, so a card they filled is never noted as this model needing
@@ -1922,7 +1924,8 @@ void Model::LoadState::sec_placement() {
         const char* const v4 = std::getenv("TIERLM_D4_PREFILL");
         const char* const ramp = std::getenv("TIERLM_Q4X_PREFILL_RAM");
         const bool reader = hp.is_moe() && !hp.gptoss() && !hp.gemma && !(hp.dsv4 && !(v4 && v4[0] == '1')) && !(ramp && ramp[0] == '0') && !reader_refuses(m->wt_, hp);
-        in.vram_reserve_mb = apps_mb(total) + 256 + (hp.nemochonk ? 1500 : reader ? m->prompt_room_want() + 128 : hp.dense_reader() ? m->prompt_room_want() : 0);
+        const int drafter = m->wt_.find("dflash.fc.weight") ? 320 : 0;   // (its tables: the engine took 410 MB with one, Qwen4 UD-IQ3_XXS)
+        in.vram_reserve_mb = apps_mb(total) + 96 + 96 + drafter + (hp.nemochonk ? 1500 : reader ? m->prompt_room_want() + 128 : hp.dense_reader() ? m->prompt_room_want() : 0);
         std::fprintf(stderr, "VRAM: %zu of %zu MB free now; keeping %d MB: %d for other programs, the rest for the engine\n", in.gpus[0].free >> 20, in.gpus[0].total >> 20,
                      in.vram_reserve_mb, apps_mb(total));
     }

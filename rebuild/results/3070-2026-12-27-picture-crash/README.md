@@ -3,11 +3,11 @@
 RTX 3070 Laptop 8 GB, Ryzen 9 5900HX, 33.7 GB RAM, driver 617.42. Qwen4-35B-A3B UD-IQ3_XXS with its MTP file, 131,072 tokens, "Find the fastest settings". From the log Chad sent; the context memory's type isn't in it.
 
 **The crash:** 0xC0000005 at ...2260, 46 s after "engine: ready" in the first load with the busiest experts in VRAM. The zip's program was linked again with a symbol map (same code but for 6 bytes): of the
-addresses that end so, three read memory, and one is the half-float loop of `read_floats` in `src/vision.cpp`. `mmproj-F16.gguf` is read at that point of a load. Not reproduced: the place is worked out.
+addresses that end so, three read memory, and one is the half-float loop of `read_floats` in `src/vision.cpp`. `mmproj-F16.gguf` is read at that point of a load. Reproduced later that day on the 5090, at the same address (`5090-2026-12-27-small-card`).
 
 **Cause (`86bb1b72`, so preview 9 has it too):** the steps of a 4-part tensor were set by hand, the last two equal. Measured on Qwen3.8-27B's `mmproj-F16.gguf`, processor only: the two patch weights
 [16 16 3 1152] need 1,769,472 bytes, 590,848 were set aside; the other 110 F16 tensors right. What lies past the end decides whether it crashes: the same file loaded at 9:48. A BF16 file doesn't take this path.
-**Fix (`e61c8b61`):** `tmem::shape`; all 112 right. A wrong size is an error message now. Not run on a card.
+**Fix (`e61c8b61`):** `tmem::shape`; all 112 right. A wrong size is an error message now. Run on the 5090: right on 3 of 3 starts.
 
 **Speeds in the log** (experts in RAM, 8 threads, 800 tokens into a chat, 160-token replies; tok/s, the two long runs, then the tuner's figure):
 
