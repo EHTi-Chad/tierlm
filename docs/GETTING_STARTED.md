@@ -466,7 +466,8 @@ The OLMoE file used in this guide is the safe choice to start with.
 
 ## Options
 
-`start-tierlm.bat` uses port 8040. To use another port, run it from a command prompt as
+`start-tierlm.bat` uses port 8040. To use another port every time, right-click the file, choose **Edit**, change the
+`set "PORT=8040"` line under SETTINGS and save. For one start only, run it from a command prompt as
 `start-tierlm.bat 8050`.
 
 `start-tierlm-with-log.bat` starts tierlm the same way, with more detail in its window and everything the window
