@@ -154,3 +154,5 @@ was slower.
 - The same model can come in two file layouts under the same file name (Inkling 2: Unsloth's of November and the later one). Test the file on each PC, not only the model.
 - An exact answer belongs to one list of ids: name the pair in the result, or a right model reads as wrong (Gemma 4 26B: 0.38, with the right pair 0.02).
 - A script that waits for a process by name must not have that name in its own launch line: it waits for itself.
+- Git Bash's `sed -i` takes the Windows line endings out of a .bat: check with `file` afterwards. A start file gives the program's full path (`%~dp0`): some consoles don't look in the current folder.
+- A run with a setting proves that setting only when the log shows it was used (`TLM_CPU_LEVEL=avx2` with experts following: the processor worker had nothing to do).
