@@ -18,6 +18,9 @@ Moved from `CLAUDE.md` on Dec 23, 2026, when it no longer fit there. New lessons
   The older adaptive rule still leans that way from the 5th guess on: not measured, not fixed.
 - The guess rule acts with DFlash, and with an MTP block only on greedy replies: with sampling, on and off run the same code there (Dec 24, not a bug in the timing).
 - Greedy texts compare word for word only with the same experts on the card: hold them and give each start the same learned experts (`ab.py --hold`).
+- With experts moving, a greedy text doesn't even repeat itself: the number of guesses is decided from measured times. `TIERLM_DRAFT_COST=0`, `TIERLM_DRAFT_ADAPT=0`, lookup 0 and fixed moves
+  (`TIERLM_LIVE_MB=8`, `TIERLM_LIVE_SHARE=1000`, `TIERLM_LEND_VRAM=0`) take the clock out; then two builds or switches compare word for word, and at the same text a 1% gain shows in two starts.
+- A test "with a RAM pool" counts only if its log has a `RAM pool:` line.
 
 **Slower on the 5090, off:** L1 prefetch, split-K tensor cores (`TC_SPLIT`), the first tensor-core experts (`TC_EXPERTS`), the first
 fused mixer (`HC_FUSED`), `HC_DOWN`, staged Q8_0 loads for the step.

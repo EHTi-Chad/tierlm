@@ -37,7 +37,7 @@ namespace tierlm {
 
 // (experts.inc: only with the DFlash drafter on the engine, whose guess has room for them; one conversation)
 bool Model::moves_wait(int n_tok) const {
-    static const bool on = std::getenv("TIERLM_LIVE_BESIDE") && std::getenv("TIERLM_LIVE_BESIDE")[0] == '1';
+    static const bool on = !(std::getenv("TIERLM_LIVE_BESIDE") && std::getenv("TIERLM_LIVE_BESIDE")[0] == '0');
     return on && n_tok <= 16 && dfl_ && tlm_ && tlm_on_ && tlm_dfl_guess_ && seq_region_ <= 0;
 }
 void Model::moves_now() {

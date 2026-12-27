@@ -6,6 +6,7 @@
 # --hold: the VRAM experts stay in place (TIERLM_LIVE_PER_LAYER=0, TIERLM_LEND_VRAM=0) and every start gets the same learned experts (a copy put back),
 #   so greedy texts can be compared word for word. Set vram_limit_mb too: free VRAM moves from start to start, and an expert on the processor rounds differently.
 # A set may name another program: --set test4=EXE=C:/path/tierlm-server.exe[,TIERLM_X=0] (two builds in turns, from the same learned experts).
+# A value with a comma in it: ; between the switches instead (--set "a=TIERLM_TEST_PC_RAM_MB=16000,12000;TIERLM_X=1").
 # --seed: every start gets the same learned experts, and they move as usual (for timing the moves).
 # --same: with --temp 0, says whether each prompt's text is the same in every set.
 import argparse,json,os,shutil,subprocess,sys,time,urllib.error,urllib.request
@@ -56,7 +57,7 @@ def one(name,env,turn):
         p.terminate(); p.wait(); log.close()
     for l in open(lp,encoding='utf-8',errors='replace'):
         if any(w in l for w in ('engine:','experts: ','RAM pool:','VRAM lent')) and turn==1: print('      '+l.strip()[:230])
-S=[(x.split('=',1)[0],dict(y.split('=',1) for y in x.split('=',1)[1].split(','))) if '=' in x else (x,{}) for x in (o.sets or ['none'])]
+S=[(x.split('=',1)[0],dict(y.split('=',1) for y in x.split('=',1)[1].split(';' if ';' in x else ','))) if '=' in x else (x,{}) for x in (o.sets or ['none'])]
 for t in range(1,o.turns+1):
     for name,env in (S if t%2 else S[::-1]): one(name,env,t)                                    # (in turns, the order swapped each time)
 print('\naverages, every run in brackets'); 

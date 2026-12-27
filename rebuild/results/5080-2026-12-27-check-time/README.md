@@ -30,7 +30,7 @@ The same text in all six runs of each. The router's new build costs Qwen4 0.2 to
 ## What was found: the card idle 1.0 to 1.3 ms after each check
 `TIERLM_Q4X_GAPS=1` alone: "check to guess" 1.23 to 1.35 ms, on the host "step done" 1.07 to 1.12 (Dec 24, experts held: 0.24). That is `adapt_hot`: it trades experts between VRAM and RAM and waits for the copies.
 
-**`TIERLM_LIVE_BESIDE=1` (off by default):** the trades are made while the card works on the drafter's next guess, which reads no expert (`Model::moves_now`, `src/model/live.cpp`), at the latest before the next step.
+**`TIERLM_LIVE_BESIDE` (on by default since that night; `=0`: as before):** the trades are made while the card works on the drafter's next guess, which reads no expert (`Model::moves_now`, `src/model/live.cpp`), at the latest before the next step.
 DFlash and experts in RAM only, one conversation: nothing changes where all experts are in VRAM. Idle after a check: 0.21 ms against 1.04 to 1.10; the guess as before (1.53 against 1.52).
 
 Speed, 800 tokens, the same learned experts at each start, experts following, starts in turns, new / old:
@@ -42,7 +42,18 @@ Speed, 800 tokens, the same learned experts at each start, experts following, st
 | NVFP4, sampling on, C++ `human` | 245.7 180.8 221.6 (216.0) | 210.5 212.3 188.5 (203.8) |
 | Essay | 151.6 155.4 149.9 (152.3) | 136.8 120.1 136.2 (131.0) |
 
-The texts differ from run to run, and with them the words kept a check, so these averages say too much. At equal words a check (`equal.py`): UD-Q4_K_M 0.29 ms less (standard error 0.31: not shown), NVFP4 0.94 ms less (0.13), of 16 to 17.
+The texts differ from run to run, and with them the words kept a check, so these averages say too much. At equal words a check (`equal.py`): UD-Q4_K_M 0.29 ms less (standard error 0.31: not shown), NVFP4 0.94## Settled that night: the same text, so on by default
+With a fixed amount moved each check (`TIERLM_LIVE_MB=8`, `TIERLM_LIVE_SHARE=1000`, `TIERLM_LEND_VRAM=0`) the greedy texts had differed, new against old. **The old way differs from itself too** (from characters 725, 140 and 157):
+how many guesses a check gets is decided from measured times (the guess rule, the adaptive count, the rests of lookup and drafter). With the clock out of it (`TIERLM_DRAFT_COST=0`, `TIERLM_DRAFT_ADAPT=0`, lookup 0 as well),
+greedy, VRAM limited to 14.5 GB, Python, C++ and essay: **old, new and old again write the same text**, 400 tokens each; and new against old in every start below.
 
-**Not settled:** with a fixed amount moved each check (`TIERLM_LIVE_MB=8`, `TIERLM_LIVE_SHARE=1000`, `TIERLM_LEND_VRAM=0`), meant to give both ways the same moves and so the same text, the greedy texts still differ (from characters
-1146, 127 and 141; one start each). The old way wasn't run twice, so whether it repeats itself isn't known. Three replies of the new way were read in part (their starts and ends): right. No error in the four logs of UD-Q4_K_M's runs.
+ms a check at the same text, new / old, starts in turns, 400 tokens:
+| | Python | C++ `human` | Essay |
+|---|---|---|---|
+| UD-Q4_K_M, first program (`=1`), one start / old before and after it | 27.67 / 28.11 27.99 | 27.22 / 27.72 27.66 | 30.00 / 30.46 30.43 |
+| UD-Q4_K_M, the default | 26.88 26.85 / 27.51 27.47 | 28.64 27.56 / 28.17 28.05 | 29.79 29.72 / 30.24 30.19 |
+| NVFP4, the default | 26.36 26.25 / 26.58 26.80 | 22.30 22.18 / 22.62 22.80 | 28.19 27.84 / 28.43 28.41 |
+| UD-Q4_K_M, RAM pool of 8.4 GB, 10 to 16 experts a word from the SSD, one start, 200 tokens | 143.03 / 143.67 | 135.17 / 135.81 | 110.65 / 111.49 |
+
+About 0.4 ms less, 1.5%; one start of C++ was slower (28.64), not explained. These checks are wide (every guess the block makes), so the tok/s are lower than in real use and are no model's speed.
+`on-pool` and `on-pool2` in `runs.txt` made no RAM pool, whatever their name says: a pool needs `TIERLM_TEST_PC_RAM_MB=16000,12000` beside `TIERLM_RAM_POOL_MB` (`on-pool3`). `check-cards.bat nvidia` passed (no card code changed).

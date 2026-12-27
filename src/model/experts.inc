@@ -78,7 +78,7 @@
     void adapt_hot(const std::vector<int32_t>& routing, int n_tok);
     // The moves after a check, made while the card works on the drafter's next guess (it reads no expert), not while it waits for them:
     // about 1.1 ms a check on an RTX 5080. The picks wait here until then, or until the next step at the latest.
-    // TIERLM_LIVE_BESIDE=1: on. Off until the gain in whole replies is shown (rebuild/results/5080-2026-12-27-check-time).
+    // TIERLM_LIVE_BESIDE=0: right after the check, as before. The same text either way (rebuild/results/5080-2026-12-27-check-time).
     std::vector<int32_t> moves_routing_;
     int moves_tok_ = 0;                          // (0: none wait)
     bool moves_wait(int n_tok) const;
