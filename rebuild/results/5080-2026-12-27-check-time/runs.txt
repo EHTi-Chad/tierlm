@@ -1,0 +1,177 @@
+##### base
+=== DFlash 4, lookup 6
+new, turn 1: loaded in 60 s
+   python    800 tok  156.4 tok/s, 24.25 ms a check, 3.79 words a check
+   essay     800 tok  113.0 tok/s, 16.09 ms a check, 1.82 words a check
+test4, turn 1: loaded in 60 s
+   python    800 tok  156.2 tok/s, 24.27 ms a check, 3.79 words a check
+   essay     800 tok  113.7 tok/s, 16.17 ms a check, 1.84 words a check
+test4, turn 2: loaded in 60 s
+   python    800 tok  156.9 tok/s, 24.16 ms a check, 3.79 words a check
+   essay     800 tok  113.6 tok/s, 16.05 ms a check, 1.82 words a check
+new, turn 2: loaded in 60 s
+   python    800 tok  156.3 tok/s, 24.03 ms a check, 3.76 words a check
+   essay     800 tok  114.4 tok/s, 15.78 ms a check, 1.81 words a check
+new, turn 3: loaded in 60 s
+   python    800 tok  156.4 tok/s, 24.01 ms a check, 3.76 words a check
+   essay     800 tok  114.2 tok/s, 16.22 ms a check, 1.85 words a check
+test4, turn 3: loaded in 60 s
+   python    800 tok  156.9 tok/s, 23.83 ms a check, 3.74 words a check
+   essay     800 tok  115.3 tok/s, 16.21 ms a check, 1.87 words a check
+
+averages, every run in brackets
+  essay   new         113.9  (113.0 114.4 114.2)
+  essay   test4       114.2  (113.7 113.6 115.3)
+  python  new         156.4  (156.4 156.3 156.4)
+  python  test4       156.7  (156.2 156.9 156.9)
+  python  the same text in all 6 runs
+  essay   the same text in all 6 runs
+=== no guesses
+new, turn 1: loaded in 59 s
+   python    800 tok   97.5 tok/s, 10.26 ms a check, 1.00 words a check
+   essay     800 tok   92.8 tok/s, 10.78 ms a check, 1.00 words a check
+test4, turn 1: loaded in 58 s
+   python    800 tok   98.7 tok/s, 10.13 ms a check, 1.00 words a check
+   essay     800 tok   92.7 tok/s, 10.79 ms a check, 1.00 words a check
+test4, turn 2: loaded in 58 s
+   python    800 tok   98.7 tok/s, 10.13 ms a check, 1.00 words a check
+   essay     800 tok   93.1 tok/s, 10.75 ms a check, 1.00 words a check
+new, turn 2: loaded in 58 s
+   python    800 tok   98.5 tok/s, 10.15 ms a check, 1.00 words a check
+   essay     800 tok   92.6 tok/s, 10.80 ms a check, 1.00 words a check
+new, turn 3: loaded in 58 s
+   python    800 tok   98.4 tok/s, 10.16 ms a check, 1.00 words a check
+   essay     800 tok   92.6 tok/s, 10.80 ms a check, 1.00 words a check
+test4, turn 3: loaded in 58 s
+   python    800 tok   98.4 tok/s, 10.17 ms a check, 1.00 words a check
+   essay     800 tok   92.8 tok/s, 10.78 ms a check, 1.00 words a check
+
+averages, every run in brackets
+  essay   new          92.6  (92.8 92.6 92.6)
+  essay   test4        92.9  (92.7 93.1 92.8)
+  python  new          98.1  (97.5 98.5 98.4)
+  python  test4        98.6  (98.7 98.7 98.4)
+  python  the same text in all 6 runs
+  essay   the same text in all 6 runs
+##### stages-q4
+prof, turn 1: loaded in 59 s
+   human     500 tok  136.1 tok/s, 22.97 ms a check, 3.12 words a check
+   essay     500 tok  102.0 tok/s, 17.51 ms a check, 1.79 words a check
+
+averages, every run in brackets
+  essay   prof        102.0  (102.0)
+  human   prof        136.1  (136.1)
+##### stages-nvfp4
+prof, turn 1: loaded in 62 s
+   human     500 tok  116.5 tok/s, 23.21 ms a check, 2.70 words a check
+   essay     500 tok   92.9 tok/s, 17.31 ms a check, 1.61 words a check
+
+averages, every run in brackets
+  essay   prof         92.9  (92.9)
+  human   prof        116.5  (116.5)
+##### gap-check
+new, turn 1: loaded in 59 s
+   python    500 tok  170.4 tok/s, 21.90 ms a check, 3.73 words a check
+   essay     500 tok  127.2 tok/s, 14.84 ms a check, 1.89 words a check
+old, turn 1: loaded in 59 s
+   python    500 tok  179.2 tok/s, 21.63 ms a check, 3.88 words a check
+   essay     500 tok  121.9 tok/s, 14.05 ms a check, 1.71 words a check
+
+averages, every run in brackets
+  essay   new         127.2  (127.2)
+  essay   old         121.9  (121.9)
+  python  new         170.4  (170.4)
+  python  old         179.2  (179.2)
+  python  DIFFERS from the first run, from character: new-1: same, old-1: 324
+  essay   DIFFERS from the first run, from character: new-1: same, old-1: 141
+##### q4-speed
+new, turn 1: loaded in 59 s
+   python    800 tok  211.5 tok/s, 21.01 ms a check, 4.44 words a check
+   human     800 tok  173.4 tok/s, 15.17 ms a check, 2.63 words a check
+   essay     800 tok  152.3 tok/s, 11.99 ms a check, 1.83 words a check
+old, turn 1: loaded in 59 s
+   python    800 tok  210.8 tok/s, 19.77 ms a check, 4.17 words a check
+   human     800 tok  175.0 tok/s, 16.63 ms a check, 2.91 words a check
+   essay     800 tok  138.8 tok/s, 13.53 ms a check, 1.88 words a check
+old, turn 2: loaded in 59 s
+   python    800 tok  202.5 tok/s, 18.54 ms a check, 3.76 words a check
+   human     800 tok  186.6 tok/s, 15.65 ms a check, 2.92 words a check
+   essay     800 tok  145.2 tok/s, 13.22 ms a check, 1.92 words a check
+new, turn 2: loaded in 60 s
+   python    800 tok  194.2 tok/s, 20.81 ms a check, 4.04 words a check
+   human     800 tok  254.1 tok/s, 16.57 ms a check, 4.21 words a check
+   essay     800 tok  150.5 tok/s, 12.72 ms a check, 1.91 words a check
+new, turn 3: loaded in 59 s
+   python    800 tok  197.3 tok/s, 21.12 ms a check, 4.17 words a check
+   human     800 tok  210.9 tok/s, 15.81 ms a check, 3.33 words a check
+   essay     800 tok  153.0 tok/s, 12.66 ms a check, 1.94 words a check
+old, turn 3: loaded in 59 s
+   python    800 tok  200.4 tok/s, 20.47 ms a check, 4.10 words a check
+   human     800 tok  181.1 tok/s, 16.18 ms a check, 2.93 words a check
+   essay     800 tok  134.5 tok/s, 13.28 ms a check, 1.79 words a check
+old, turn 4: loaded in 59 s
+   python    800 tok  187.4 tok/s, 21.67 ms a check, 4.06 words a check
+   human     800 tok  220.8 tok/s, 17.42 ms a check, 3.85 words a check
+   essay     800 tok  143.1 tok/s, 12.97 ms a check, 1.86 words a check
+new, turn 4: loaded in 59 s
+   python    800 tok  214.7 tok/s, 22.58 ms a check, 4.85 words a check
+   human     800 tok  252.7 tok/s, 18.40 ms a check, 4.65 words a check
+   essay     800 tok  152.7 tok/s, 13.17 ms a check, 2.01 words a check
+
+averages, every run in brackets
+  essay   new         152.1  (152.3 150.5 153.0 152.7)
+  essay   old         140.4  (138.8 145.2 134.5 143.1)
+  human   new         222.8  (173.4 254.1 210.9 252.7)
+  human   old         190.9  (175.0 186.6 181.1 220.8)
+  python  new         204.4  (211.5 194.2 197.3 214.7)
+  python  old         200.3  (210.8 202.5 200.4 187.4)
+  python  DIFFERS from the first run, from character: new-1: same, old-1: 728, old-2: 41, new-2: 728, new-3: 284, old-3: 728, old-4: 728, new-4: 728
+  human   DIFFERS from the first run, from character: new-1: same, old-1: 140, old-2: 123, new-2: 44, new-3: 44, old-3: 44, old-4: 515, new-4: 44
+  essay   DIFFERS from the first run, from character: new-1: same, old-1: 59, old-2: 141, new-2: 137, new-3: 166, old-3: 146, old-4: 141, new-4: 141
+##### nvfp4-speed
+new, turn 1: loaded in 61 s
+   human     800 tok  245.7 tok/s, 18.82 ms a check, 4.62 words a check
+   essay     800 tok  151.6 tok/s, 12.24 ms a check, 1.86 words a check
+old, turn 1: loaded in 61 s
+   human     800 tok  210.5 tok/s, 19.00 ms a check, 4.00 words a check
+   essay     800 tok  136.8 tok/s, 12.88 ms a check, 1.76 words a check
+old, turn 2: loaded in 61 s
+   human     800 tok  212.3 tok/s, 19.32 ms a check, 4.10 words a check
+   essay     800 tok  120.1 tok/s, 13.16 ms a check, 1.58 words a check
+new, turn 2: loaded in 63 s
+   human     800 tok  180.8 tok/s, 17.91 ms a check, 3.24 words a check
+   essay     800 tok  155.4 tok/s, 11.92 ms a check, 1.85 words a check
+new, turn 3: loaded in 61 s
+   human     800 tok  221.6 tok/s, 18.51 ms a check, 4.10 words a check
+   essay     800 tok  149.9 tok/s, 11.83 ms a check, 1.77 words a check
+old, turn 3: loaded in 61 s
+   human     800 tok  188.5 tok/s, 19.38 ms a check, 3.65 words a check
+   essay     800 tok  136.2 tok/s, 12.80 ms a check, 1.74 words a check
+
+averages, every run in brackets
+  essay   new         152.3  (151.6 155.4 149.9)
+  essay   old         131.0  (136.8 120.1 136.2)
+  human   new         216.0  (245.7 180.8 221.6)
+  human   old         203.8  (210.5 212.3 188.5)
+  human   DIFFERS from the first run, from character: new-1: same, old-1: 22, old-2: 0, new-2: 20, new-3: 0, old-3: 0
+  essay   DIFFERS from the first run, from character: new-1: same, old-1: 28, old-2: 28, new-2: 28, new-3: 28, old-3: 39
+##### fixed-moves
+new, turn 1: loaded in 59 s
+   python    800 tok  185.7 tok/s, 20.91 ms a check, 3.88 words a check
+   human     800 tok  174.7 tok/s, 19.74 ms a check, 3.45 words a check
+   essay     800 tok  113.0 tok/s, 14.81 ms a check, 1.67 words a check
+old, turn 1: loaded in 59 s
+   python    800 tok  180.5 tok/s, 21.51 ms a check, 3.88 words a check
+   human     800 tok  196.7 tok/s, 22.23 ms a check, 4.37 words a check
+   essay     800 tok  105.3 tok/s, 17.34 ms a check, 1.83 words a check
+
+averages, every run in brackets
+  essay   new         113.0  (113.0)
+  essay   old         105.3  (105.3)
+  human   new         174.7  (174.7)
+  human   old         196.7  (196.7)
+  python  new         185.7  (185.7)
+  python  old         180.5  (180.5)
+  python  DIFFERS from the first run, from character: new-1: same, old-1: 1146
+  human   DIFFERS from the first run, from character: new-1: same, old-1: 127
+  essay   DIFFERS from the first run, from character: new-1: same, old-1: 141

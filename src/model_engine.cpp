@@ -2745,7 +2745,10 @@ bool Model::engine_dflash_guess(int32_t anchor, int pos, bool sample, std::mt199
 #if defined(TIERLM_Q4X_ENGINE)
     q4x_dfl_rows = need_rows ? rows.data() : nullptr;
     struct Busy { ~Busy() { if (q4x_box && q4x_box->e) q4x_box->e->while_guessing = nullptr; } } busy;
-    if (q4x_box && q4x_box == tlm_ && q4x_box->e && q4x_box->e->takes_late_ple()) q4x_box->e->while_guessing = [&] { engine_ngram_first(anchor, pos); };
+    if (q4x_box && q4x_box == tlm_ && q4x_box->e) {
+        const bool rows_first = q4x_box->e->takes_late_ple();
+        if (rows_first || moves_tok_) q4x_box->e->while_guessing = [&, rows_first] { if (rows_first) engine_ngram_first(anchor, pos); moves_now(); };
+    }
 #endif
     const int rc = tlm_dfl_guess_(tlm_, anchor, pos, sample && rng ? u.data() : nullptr, out.toks.data(), out.sure.data(), cand.data(), q.data());
 #if defined(TIERLM_Q4X_ENGINE)

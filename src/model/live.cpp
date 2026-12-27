@@ -35,6 +35,20 @@
 
 namespace tierlm {
 
+// (experts.inc: only with the DFlash drafter on the engine, whose guess has room for them; one conversation)
+bool Model::moves_wait(int n_tok) const {
+    static const bool on = std::getenv("TIERLM_LIVE_BESIDE") && std::getenv("TIERLM_LIVE_BESIDE")[0] == '1';
+    return on && n_tok <= 16 && dfl_ && tlm_ && tlm_on_ && tlm_dfl_guess_ && seq_region_ <= 0;
+}
+void Model::moves_now() {
+    if (!moves_tok_) return;
+    std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());   // (a guess isn't made under it)
+    const int n = moves_tok_;
+    moves_tok_ = 0;
+    adapt_hot(moves_routing_, n);
+    lend_after_alloc(n);
+}
+
 // Live hot experts: after each step, count which experts the router picked in each split layer, and move the most
 // wanted ones that sit in RAM into VRAM in place of the least wanted ones there. Scores fade by 3% a token, so a
 // conversation's current topic counts most; a newcomer must beat the expert it replaces clearly (x1.3 + 0.5),

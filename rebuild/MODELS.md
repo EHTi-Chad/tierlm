@@ -81,7 +81,7 @@ aren't in the scope.
   the 5080 PC imitated, `5090-2026-12-22-qwen4-ssd`. The real 5080, VRAM and RAM: UD-Q4_K_M and NVFP4, `5080-2026-12-24-step1`.
 - **j** The 5080 PC imitated on the 5090 (15.3 GB card limit, 23 GB of RAM free, the rest from the SSD), and the full 5090 with RAM:
   `rebuild/results/5090-2026-12-22-nemochonk`.
-- **k** With the model's experts in RAM (`5090-2026-12-22-qwen4b`, `-qwen4-iq`) and on the SSD (`-qwen4-ssd`); the drafter itself stays on the card.
+- **k** With the model's experts in RAM (`5090-2026-12-22-qwen4b`, `-qwen4-iq`) and on the SSD (`-qwen4-ssd`); the drafter itself stays on the card. Experts can move while the next guess is made since Dec 27, off by default (`TIERLM_LIVE_BESIDE=1`; `5080-2026-12-27-check-time`).
 - **l** Both files wrote right short answers and two long replies in the server on Dec 27, with the n-gram table and (Q4_K_M) experts on the SSD (`5090-2026-12-27-every-model`). Before that accuracy only. UD-IQ3_XXS from VRAM and RAM: steady on 12 texts of 1,024 tokens, with two VRAM limits; on one other
   text it can go wrong for a while, as the old engine did. SSD not ticked: Q4_K_M ran from VRAM, RAM and SSD once and scored worse than the old engine there. `rebuild/results/5090-2026-12-22-flash-next`.
 - **m** KV cache types on the new engine: `f16`, `q8_0`, `q5_0`, `q4_0`, `f32` for Qwen4 and NemoChonk (`5090-2026-12-22-kv`); NemoChonk's

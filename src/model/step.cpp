@@ -148,6 +148,7 @@ void Model::step_done(const int32_t* ids, int n_tok, const std::vector<int>& tok
 
 Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_logits, bool want_hidden, int snapshots,
                            std::vector<int32_t>* routing, const std::vector<SeqGroup>* groups) {
+    moves_now();                                                  // (moves no guess had room for)
     if (groups && groups->size() == 1 && n_seq_max() == 1) groups = nullptr;   // (one conversation, however it was asked for)
     const Hparams& hp = hp_;
     using clk = std::chrono::steady_clock;
@@ -237,13 +238,16 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
                     std::fwrite(&nt, sizeof nt, 1, dump); std::fwrite(v.data(), sizeof(int16_t), v.size(), dump); std::fflush(dump);
                 }
             }
-            if (picks && !live_.empty() && !live_frozen_ && (n_tok <= 16 || prompt_whole_ || groups)) adapt_hot(*routing, n_tok);   // (a prompt's windows did it themselves)
+            const bool follow = picks && !live_.empty() && !live_frozen_ && (n_tok <= 16 || prompt_whole_ || groups);
+            const bool wait = follow && !groups && moves_wait(n_tok);          // (made while the next guess runs: moves_now)
+            if (wait) { moves_routing_ = *routing; moves_tok_ = n_tok; }
+            else if (follow) adapt_hot(*routing, n_tok);   // (a prompt's windows did it themselves)
             auto t5 = clk::now();
             stats_.calls++; stats_.tokens += n_tok;
             stats_.compute_ms += ms(t0, t5);
             undo_guard.on = false;
             if (n_tok >= 256 || room_warm_) check_room(n_tok);   // (is the card nearly full? without a caller from Dec 25 to 27)
-            lend_after_alloc(n_tok);                             // (experts in RAM: a few more into the VRAM left; the next step's maps follow)
+            if (!wait) lend_after_alloc(n_tok);                             // (experts in RAM: a few more into the VRAM left; the next step's maps follow)
             step_done(ids, n_tok, tok_seq, tok_pos, rope);
             return res;
         }

@@ -5,6 +5,8 @@
 # A server of its own on port 8047, never the user's. Uses the graphics card: one test at a time.
 # --hold: the VRAM experts stay in place (TIERLM_LIVE_PER_LAYER=0, TIERLM_LEND_VRAM=0) and every start gets the same learned experts (a copy put back),
 #   so greedy texts can be compared word for word. Set vram_limit_mb too: free VRAM moves from start to start, and an expert on the processor rounds differently.
+# A set may name another program: --set test4=EXE=C:/path/tierlm-server.exe[,TIERLM_X=0] (two builds in turns, from the same learned experts).
+# --seed: every start gets the same learned experts, and they move as usual (for timing the moves).
 # --same: with --temp 0, says whether each prompt's text is the same in every set.
 import argparse,json,os,shutil,subprocess,sys,time,urllib.error,urllib.request
 REPO=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); U='http://127.0.0.1:8047'
@@ -18,17 +20,17 @@ P={'human':'please create for me a class in c++ called human. I need it to have 
 P['long']='Summarise this in five plain sentences:\n\n'+open(REPO+'/README.md',encoding='utf-8').read()[:7500]
 a=argparse.ArgumentParser(); a.add_argument('exe'); a.add_argument('model'); a.add_argument('kv',nargs='*'); a.add_argument('--set',action='append',default=[],dest='sets')
 a.add_argument('--turns',type=int,default=1); a.add_argument('--prompts',default='python,human,essay'); a.add_argument('--n',type=int,default=600); a.add_argument('--temp',type=float,default=1.0)
-a.add_argument('--hold',action='store_true'); a.add_argument('--same',action='store_true'); a.add_argument('--tag',default=''); o=a.parse_args()
+a.add_argument('--hold',action='store_true'); a.add_argument('--seed',action='store_true'); a.add_argument('--same',action='store_true'); a.add_argument('--tag',default=''); o=a.parse_args()
 def post(path,b,t=1800): return urllib.request.urlopen(urllib.request.Request(U+path,json.dumps(b).encode(),{'Content-Type':'application/json'}),timeout=t)
 os.makedirs(WORK,exist_ok=True); texts={}; speeds={}
 USE,KEPT=WORK+'/tierlm-usage',WORK+'/tierlm-usage-start'
-if o.hold and os.path.isdir(USE): shutil.rmtree(KEPT,ignore_errors=True); shutil.copytree(USE,KEPT)
+if (o.hold or o.seed) and os.path.isdir(USE): shutil.rmtree(KEPT,ignore_errors=True); shutil.copytree(USE,KEPT)
 def one(name,env,turn):
     e={k:v for k,v in os.environ.items() if not k.startswith('TIERLM_')}; e.update(env)       # (only the switches named)
     if o.hold: e.update(TIERLM_LIVE_PER_LAYER='0',TIERLM_LEND_VRAM='0')
-    if o.hold and os.path.isdir(KEPT): shutil.rmtree(USE,ignore_errors=True); shutil.copytree(KEPT,USE)
+    if (o.hold or o.seed) and os.path.isdir(KEPT): shutil.rmtree(USE,ignore_errors=True); shutil.copytree(KEPT,USE)
     lp='%s/%s%s-%d.log'%(WORK,o.tag,name,turn); log=open(lp,'w')
-    p=subprocess.Popen([o.exe,'--web',REPO+'/web','--host','127.0.0.1','--port','8047','--settings',WORK+'/settings.json','--models',MODELS,'--detailed-log'],cwd=WORK,env=e,stdout=log,stderr=log,creationflags=0x08000000)
+    p=subprocess.Popen([env.get('EXE',o.exe),'--web',REPO+'/web','--host','127.0.0.1','--port','8047','--settings',WORK+'/settings.json','--models',MODELS,'--detailed-log'],cwd=WORK,env=e,stdout=log,stderr=log,creationflags=0x08000000)
     try:
         for _ in range(200):
             if p.poll() is not None: raise SystemExit('the server stopped: '+lp)

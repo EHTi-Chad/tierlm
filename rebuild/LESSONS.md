@@ -162,3 +162,5 @@ was slower.
 - A build that ends "cannot open file ...exe" leaves the old program, and a test after it proves nothing: stop at a failed build, and never build while a test still runs.
 - Judge prompts from the SSD with real text: numbered lines pick few experts and read ten times as fast (NemoChonk: 117 to 243 tok/s against 10 to 20).
 - A test that turns guessing on for a model without a drafter times something the page doesn't do by default: run it without guesses too.
+- A stage timer inside a graph can make its own delay: a check's launch went from 0.07 to 1.85 ms and the n-gram step grew with it. Check a surprising stage with the light timer (`TIERLM_Q4X_GAPS=1`) before working on it.
+- Two ways that write different texts keep different numbers of words a check: compare the ms at equal words (`equal.py` in `5080-2026-12-27-check-time`), not the average tok/s (17% there, mostly luck). And a "same text" test needs the old way against itself first.
