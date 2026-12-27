@@ -121,6 +121,7 @@ std::vector<float> read_floats(std::ifstream& f, gg::File* g, const char* name, 
     f.seekg((std::streamoff)(gg::data_offset(g) + gg::tensor_offset(g, i)));
     if (!f.read(raw.data(), (std::streamsize)raw.size())) throw std::runtime_error("vision file is cut short");
     const int64_t n = tmem::count(t);
+    if (raw.size() < (size_t)n * tmem::type_bytes(t->type)) throw std::runtime_error(std::string("vision file: the wrong size for ") + name);
     std::vector<float> out(n);
     if (t->type == NT_F32) std::memcpy(out.data(), raw.data(), sizeof(float) * n);
     else if (t->type == NT_F16) for (int64_t k = 0; k < n; ++k) out[k] = float_of_half(((const uint16_t*)raw.data())[k]);
@@ -278,7 +279,7 @@ std::unique_ptr<Vision> Vision::load(const std::string& path, const std::string&
             if (t->type == NT_F16) {           // (the file's own type may be another)
                 const NumType ft = (NumType)gg::tensor_type(g, i);
                 Tensor as = *t;
-                as.type = ft; as.nb[0] = tmem::type_bytes(ft); as.nb[1] = as.nb[0] * as.ne[0]; as.nb[2] = as.nb[3] = as.nb[1] * as.ne[1];
+                tmem::shape(as, ft, 4, t->ne);   // (all four steps: with the last two set equal, an F16 file's patch weights, the one 4-part tensor, were read past their end)
                 const std::vector<float> x = read_floats(f, g, gg::tensor_name(g, i), &as);
                 many_halves(x.data(), (uint16_t*)t->data, (int64_t)x.size());
                 continue;
