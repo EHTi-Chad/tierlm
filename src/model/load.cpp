@@ -433,7 +433,8 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
             const int n = std::min(M.batch_, M.max_ctx_ / 2);
             if (n < 256) return mm;
             // (a RAM pool whose prompts are read 16 at a time: three such steps use the same memory, and a whole batch from the drive took 220 s)
-            const int nw = M.pool_blocks_reader() ? 48 : n;
+            // (the same for a file whose prompts the reader refuses, IQ3 experts in Qwen4: 2,048 tokens took 50 s on an RTX 3070 laptop)
+            const int nw = M.pool_blocks_reader() || (M.prompt_room_mb_ > 0 && !M.engine_reads_prompt(n, 0, 1)) ? 48 : n;
             std::vector<int32_t> ids((size_t)nw);
             const int nv = std::max(2, std::min(M.hp_.n_vocab_real > 0 ? M.hp_.n_vocab_real : M.hp_.n_vocab, 30000));
             for (int i = 0; i < nw; ++i) ids[(size_t)i] = 1 + (int32_t)(((int64_t)i * 7919) % (nv - 1));

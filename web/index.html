@@ -1690,9 +1690,13 @@ $("fidbtn").onclick = async () => {
 // that's the number saved and shown. Results saved by earlier versions have only the short questions'.
 // n: how many settings were compared (the numbered list; the real-use measurement isn't one of them); spec: the
 // winner guesses ahead (speculative decoding); one: the words for the only way to run it, when n is 1.
-function tuneSummary(tps, quick, real, what, n, spec, one, prof) {
+function tuneSummary(tps, quick, real, what, n, spec, one, prof, approx) {
   const how = what ? ` with ${esc(what)}` : "";
   const f = v => (+v).toFixed(1);
+  // 0.9.13: the quick way (short replies in a new chat): good for choosing settings, not a benchmark
+  if (approx) return `<span>${n <= 1 ? esc(one || "There was only one way to run this model here") + ". About" : `Fastest settings${how}: about`} <b>${Math.round(+tps) || f(tps)} tok/s</b>.</span>` +
+    `<div class="help" style="margin-top:4px"><b>This speed is approximate.</b> It comes from short replies at the start of a chat, enough to choose the settings. Don't use it as a test result: ` +
+    `real replies can be faster (long code) or slower (long chats). For a real number, look at the speed under a reply of your own.</div>`;
   // 0.9.8: speeds by kind of reply and by how long the chat is (code and text at the start of a chat, code again after
   // a long conversation), so a reply in the chat has a number of its own kind to be held against.
   if (prof && prof.code_tps) {
@@ -1727,7 +1731,7 @@ function tuneSummary(tps, quick, real, what, n, spec, one, prof) {
 // The list of compared settings (numbered; the real-use measurement goes in the summary instead) and, when only one
 // setting could be tried, why: the summary says it and the list is left out.
 function tuneRows(list, results) {
-  const rows = (results || []).filter(r => !/^In real use/.test(r.label || ""));
+  const rows = (results || []).filter(r => !/^(In real use|Approximate speed)/.test(r.label || ""));
   list.innerHTML = "";
   list.hidden = rows.length <= 1;
   const lis = rows.map(r => { const li = document.createElement("li"); li.innerHTML = `${esc(r.label || "")}: <b>${(+r.tps || 0).toFixed(1)}</b> tok/s`; li.dataset.tps = r.tps; list.appendChild(li); return li; });
@@ -3492,7 +3496,7 @@ function showSavedTune() {
   // in from it), so there's no need to measure again.
   const day = t.when ? new Date(t.when.replace(" ", "T")).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "";
   tin.hidden = false;
-  tin.innerHTML = `✓ <b>Load and start chatting</b> uses the fastest settings found for this model${day ? " on " + esc(day) : ""} (${(+t.tps).toFixed(1)} tok/s ${t.real_use ? "in real use" : "on its test questions"}): they're the settings above. Changing a setting above uses yours instead.`;
+  tin.innerHTML = `✓ <b>Load and start chatting</b> uses the fastest settings found for this model${day ? " on " + esc(day) : ""} (${t.approx ? `about ${Math.round(+t.tps) || (+t.tps).toFixed(1)} tok/s, approximate` : `${(+t.tps).toFixed(1)} tok/s ${t.real_use ? "in real use" : "on its test questions"}`}): they're the settings above. Changing a setting above uses yours instead.`;
   // Measured on other hardware, or with another tierlm: still used, but they may no longer be the fastest
   const otherPc = t.pc && md.pc && t.pc !== md.pc, otherVer = t.version && md.version && t.version !== md.version;
   if (otherPc || otherVer) {
@@ -3505,11 +3509,11 @@ function showSavedTune() {
                 t.version ? "tierlm " + t.version : "", t.pc || ""].filter(Boolean);
   $("tunestat").textContent = bits.join(" · ");
   const tr = tuneRows(list, t.results);
-  const win = t.real_use ? (+t.quick_tps || 0) : t.tps;               // (the winner among the compared settings)
+  const win = t.real_use || t.approx ? (+t.quick_tps || 0) : t.tps;               // (the winner among the compared settings)
   for (const li of tr.lis) if (Math.abs(+li.dataset.tps - win) < 0.05) { li.classList.add("best"); break; }
   done.hidden = false;
   const ss = md.saved[selModel.id];
-  done.innerHTML = tuneSummary(t.tps, t.quick_tps, t.real_use, "", tr.n, !!(ss && ss.speculative), tr.one, t.profile) +
+  done.innerHTML = tuneSummary(t.tps, t.quick_tps, t.real_use, "", tr.n, !!(ss && ss.speculative), tr.one, t.profile, t.approx) +
     `<div class="help" style="margin-top:4px">In use for this model every time it loads, so there's no need to run it again. Run it again after a tierlm update, a change to the PC (graphics card, RAM) or a much different context length.</div>`;
 }
 // The sampling a model's file recommends (its makers' values), filled out with tierlm's for the rest: no repetition
@@ -4414,7 +4418,7 @@ $("tunebtn").onclick = async () => {
   $("tunedin").hidden = true;
   msg.className = ""; msg.textContent = "";
   $("tunebox").hidden = false; $("tunetitle").textContent = "Finding the fastest settings"; list.innerHTML = ""; list.hidden = false; done.hidden = true; done.innerHTML = "";
-  $("tunestat").textContent = "Takes a few minutes, longer for big models. You can leave this running.";
+  $("tunestat").textContent = "Usually 3 to 5 minutes, loading included; longer when the model loads slowly. The speeds shown are approximate.";
   tuneLive.start("Loading " + (selModel.name || selModel.file));
   const rows = [];
   watchProgress(true);
@@ -4455,12 +4459,12 @@ $("tunebtn").onclick = async () => {
     else parts.push(st.live_experts ? "GPU + RAM, experts in RAM, VRAM experts following the conversation" : st.hot_experts ? "GPU + RAM, experts in RAM, busiest experts in VRAM" : "GPU + RAM, experts in RAM");
     if (!fin.all_on_gpu) parts.push(st.threads + " CPU threads");
     parts.push(st.speculative ? "speculative decoding, " + st.draft_max + (st.draft_max === 1 ? " guess" : " guesses") + " per check" + (st.draft_cost === false ? ", guess rule off" : "") : "no speculative decoding");
-    const win = fin.real_use ? fin.quick_tps : fin.tps;              // (the winner among the compared settings)
+    const win = fin.real_use || fin.approx ? fin.quick_tps : fin.tps;              // (the winner among the compared settings)
     const tr = tuneRows(list, rows);                                  // (laid out again: the real-use line goes below)
     for (const li of tr.lis) if (Math.abs(+li.dataset.tps - win) < 0.05) { li.classList.add("best"); break; }
     tuneLive.stop(); $("tunestat").textContent = ""; $("tunetitle").textContent = "Fastest settings for this PC"; watchProgress(false);
     done.hidden = false;
-    done.innerHTML = tuneSummary(fin.tps, fin.quick_tps, fin.real_use, parts.join(", "), tr.n, !!st.speculative, tr.one, fin.profile) + `<div class="help" style="margin-top:4px">Saved for this model.</div>`;
+    done.innerHTML = tuneSummary(fin.tps, fin.quick_tps, fin.real_use, parts.join(", "), tr.n, !!st.speculative, tr.one, fin.profile, fin.approx) + `<div class="help" style="margin-top:4px">Saved for this model.</div>`;
     const go = document.createElement("button"); go.className = "primary"; go.textContent = "Start chatting";
     go.onclick = async () => { resetConversation(); await loadInfo(); updateHits(); noteRamShort(); };
     done.appendChild(go);

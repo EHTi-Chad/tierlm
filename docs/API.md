@@ -486,6 +486,10 @@ rule on and off), or `{"type":"error","message":"..."}`. The model stays loaded 
 tokens (only where prompts are read at 1,300 tok/s or more), `prompt_tps`, and the ms per token and chat lengths
 behind them (`code_ms`, `text_ms`, `code_at`, `start_ms`, `start_at`, `far_ms`, `far_at_exact`).
 
+Since 0.9.13 this is quick: short requests in a new chat, about 3 s a reply, one layout for a mixture-of-experts model that
+doesn't fit the card (VRAM experts following the conversation), the guess rule not timed, no `profile`; `done` and the saved
+`tuned` have `approx: true`, and `tuned_tps` is 0 then. `"thorough": true` in the body measures everything as described above.
+
 ### POST /api/bench
 
 Measures the loaded model with its current settings: reads a 512-token prompt, then answers two questions exactly

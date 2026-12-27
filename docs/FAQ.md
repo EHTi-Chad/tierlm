@@ -55,13 +55,11 @@ yourself.
 It loads the model and measures, on your PC, the settings that only change speed: how to split a model that doesn't
 fit in VRAM, how many CPU threads to use, and speculative decoding with 1 to 4 guesses per check. It keeps the fastest
 and saves it for that model. Answers are the same whichever settings win; only the speed differs. On a laptop RTX
-3070 it takes Qwen3.6-35B-A3B from 13 tokens/second (whole layers) to about 35. It measures the way a chat runs,
-with your sampling settings, about 2,000 tokens into a chat (since 0.9.8): a reply of code and one of plain text,
-about 4 seconds each. Its result gives both speeds, because with speculative decoding code is written faster than
-text, and the speed at the start of a chat and (on a fast card) 8,000 tokens in, because every model writes slower
-the longer the chat is. With the VRAM experts
-following the conversation, each question is answered once before it's timed (since 0.8.9), because those experts
-move in during a topic's first reply and the later replies are the faster ones.
+3070 it takes Qwen3.6-35B-A3B from 13 tokens/second (whole layers) to about 35. Since 0.9.13 it is quick: usually 3 to 5
+minutes, loading included (longer when the model loads slowly). Each setting writes short replies in a new chat, one of
+code and one of plain text, with your sampling settings. That is enough to choose the settings, but **the speeds it shows
+are approximate**: long code can be faster and long chats slower. Don't use them as test results; the speed under a reply
+of your own is the real one.
 
 **Do I have to run "Find the fastest settings" every time?**
 No, once per model is enough. It saves the winner for that model in `tierlm-settings.json`, and every later **Load

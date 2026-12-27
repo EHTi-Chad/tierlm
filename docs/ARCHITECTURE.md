@@ -1103,6 +1103,9 @@ Details: [GGML_CHANGES.md](https://github.com/EHTi-Chad/tierlm/blob/v0.9.12/docs
 
 ## Auto-tune
 
+Since 0.9.13 the quick way is the default (see the comment above `/api/autotune` in server.cpp): short replies in a new chat,
+one layout, a few guess and thread counts, the winner once more. What follows is the thorough way (`TIERLM_TUNE_FULL=1`).
+
 `/api/autotune` measures what only changes speed, one setting at a time in the order that matters most: the split
 mode (a reload each), then CPU threads, then speculative decoding with 1 to 4 guesses. Since 0.5.1 each measurement
 runs exactly what a chat runs: the chat's own reply code, in the model's chat format, with the chat's sampling

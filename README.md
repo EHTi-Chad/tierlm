@@ -46,6 +46,7 @@ Thinking off, measured on finished replies of up to 500 tokens of C++. Next for 
 - **Nineteen model families on it:** Qwen4-35B-A3B, Qwen3.8 Flash-Next, NemoChonk, Qwen3.5 / 3.6 / 3.8 (dense and mixture-of-experts),
   Qwen3-Next and Qwen3-Coder-Next, Qwen3 and Qwen3 MoE, Qwen2 / 2.5, Llama 2 / 3 and Mistral, OLMoE, Gemma 3 and 4, gpt-oss, DeepSeek V2 / V3
   (GLM-4.7-Flash, Kimi K2 and Moonlight share its layout), DeepSeek V4 Flash, Nemotron 3.5, Inkling 2 and SenseNova-Loop.
+- **Find the fastest settings is much quicker:** usually 3 to 5 minutes, loading included. Its speeds are approximate, for choosing settings.
 - **Long prompts are read up to 2,048 tokens at once** in most families, also with experts in RAM: Qwen4-35B-A3B UD-Q4_K_M at about
   3,200 tok/s on an RTX 5080 (16 GB, 128K context, 16-bit).
 - **NVFP4 files** have their own fast path on RTX 50 cards.
