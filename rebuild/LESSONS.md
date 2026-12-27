@@ -115,7 +115,8 @@ was slower.
 - Look for kernels that already fit before writing new ones: an embedding model is the picture transformer with one axis of positions. It took three small additions.
 
 **Several connections, Dec 25**
-- A kernel chosen on one card with one model isn't the winner everywhere: the tensor cores won with Qwen4 on the 5090 and lost 14% with a dense 9B on the 5080. Time both for each kind of model.
+- A kernel chosen on one card with one model isn't the winner everywhere: the tensor cores won with Qwen4 on the 5090 and lost 14% with a dense 9B on the 5080, and 5 to 9% a word with dense models on the 5090 too (Dec 27). Time both for each kind of model.
+- `block_count` counts a draft block too: take off `nextn_predict_layers`. The exact-answer program forgot it twice (Nemotron, Qwen3.8-27B) and a right engine scored 0.10. When both kernels are off by the same, suspect the test.
 - The stage timer's sum the same, the step still longer: look around the step. Fresh 1 MB buffers every step cost 0.7 to 0.9 ms (Windows hands out new pages); keep them.
 - A stage that shouldn't be there ("experts" in a dense model) means the placement changed: compare the logs' `loaded` lines before the kernels.
 - Short prompts with experts in RAM: the experts fetched are the cost, not the tokens. Read all the waiting prompts in one pass, never one by one.

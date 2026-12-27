@@ -111,7 +111,7 @@ int main(int argc, char ** argv) {
     V x((size_t) N * E); for (int c = 0; c < N; ++c) row(TT.at("token_embd.weight"), ids[c], &x[(size_t) c * E]); if (g3) for (float & v : x) v *= std::sqrt((float) E);
     const char * ex = std::getenv("EXACT"); V keep; if (FILE * f = ex ? std::fopen(ex, "rb") : nullptr) { _fseeki64(f, 0, SEEK_END); keep.resize(_ftelli64(f) / 4); _fseeki64(f, 0, SEEK_SET); if (std::fread(keep.data(), 4, keep.size(), f) != keep.size() || keep.empty() || keep.size() % N) { std::printf("%s is no answer for these ids\n", ex); return 1; } std::fclose(f); }
     const bool nm = arch == "nemotron_h_moe", ink = arch.rfind("inkling2", 0) == 0, sn = arch == "sensenova_loop", v4 = arch == "deepseek4" || nm || ink || sn; if (v4 && keep.empty()) x = sn ? sn_hidden(ids) : ink ? ink_hidden(ids) : nm ? nm_hidden(ids) : v4_hidden(ids);   // (v4: a model of its own file)
-    for (int l = 0; l < (keep.empty() && !v4 ? L : 0); ++l) {
+    for (int l = 0; l < (keep.empty() && !v4 ? L - (int) kv("nextn_predict_layers", 0) : 0); ++l) {   // (block_count counts the draft block, which is no layer of the model)
         const std::string B = "blk." + std::to_string(l) + "."; sw = SW > 0 && pat > 0 && (l + 1) % pat != 0; V n = vec(B + "attn_norm.weight"), h = x; rms(h, E, &n); rq(h); V y;
         if (has(B + "ssm_out.weight")) {
             const int CD = (2 * HK + HV) * S, R = HV / HK; V p, z; if (!has(B + "ssm_in.weight")) { p = mul(B + "attn_qkv.weight", h); z = mul(B + "attn_gate.weight", h); }
