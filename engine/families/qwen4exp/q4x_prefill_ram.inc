@@ -3,6 +3,7 @@
     // beside the shared expert and the experts in VRAM, later ones beside the batch before. A joined gate/up or the two apart, NVFP4's scales too.
     // TIERLM_Q4X_PREFILL_RAM=0: such prompts are refused, and read 16 tokens at a time.
     static bool pf_ram_on() { static const bool on = !(std::getenv("TIERLM_Q4X_PREFILL_RAM") && std::getenv("TIERLM_Q4X_PREFILL_RAM")[0] == '0'); return on; }
+    bool ink_again = false;                             // (Inkling 2: a later pass over the same layer; its first pass gave the picks)
     int pf_pairs = 0;                                   // most (token, pick) pairs the expert products take at once
     bool pf_none = false;                               // no room for the reader's memory when the engine was made: prompts are read 16 tokens at a time
     float * xscp = nullptr, * h_xsc = nullptr;          // [4][n_expert]: the scales of a layer's RAM experts, in the plan's order (gate_up, gate, up, down)
@@ -65,7 +66,7 @@
         std::string e2;
         if (!err.empty()) return false;
         if (!r_sync(stream, e2)) return fail(e2);       // (so every earlier copy from h_nplan and h_xsc is done too)
-        std::memcpy(&ncp_picks[(size_t) li * n * NU], h_nsel, (size_t) n * NU * 4);
+        if (!ink_again) std::memcpy(&ncp_picks[(size_t) li * n * NU], h_nsel, (size_t) n * NU * 4);
         std::vector<PfBatch> bs;
         double work = 0;
         const int cpairs = cpu ? pf_cpu_share(li, L, n, work) : 0, cp0 = n * NU - cpairs;
@@ -138,9 +139,10 @@
                     return err.empty();
                 };
                 const bool both = L.up.nb1 == L.gate.nb1 && L.up.nb2 == L.gate.nb2 && L.up.ne1 == L.gate.ne1 && (uintptr_t) at[2] % 8 == 0;
-                if (both ? !prod(1, h16p, E, gup, 2 * F, idx, 2, gup + F)
+                if (L.gate_up.nb1 > 0) { if (!prod(0, h16p, E, gup, 2 * F, idx, -1, nullptr)) return false; }
+                else if (both ? !prod(1, h16p, E, gup, 2 * F, idx, 2, gup + F)
                          : !prod(1, h16p, E, gup, 2 * F, idx, -1, nullptr) || !prod(2, h16p, E, gup + F, 2 * F, idx, -1, nullptr)) return false;
-                fp4_mid((const float *) gup, F, b.np, act16p);
+                if (m.ink) ink_pf_act(gup, F, b.np, nullptr, act16p); else fp4_mid((const float *) gup, F, b.np, act16p);
                 if (!prod(3, act16p, F, yd, E, nullptr, -1, nullptr)) return false;
             } else
 #endif
@@ -157,7 +159,8 @@
                     g.w = at[2];
                     if (!gemm_go(L.up, hqp, E / 32, E, gup + F, 2 * F, b.np, "experts up", sc[2], idx, true, bn)) return false;
                 }
-                if (m.d4) d4_swiglu(gup, F, actp, b.np, L.d4.clamp);
+                if (m.ink) ink_pf_act(gup, F, b.np, actp, nullptr);
+                else if (m.d4) d4_swiglu(gup, F, actp, b.np, L.d4.clamp);
                 else go("k_moe_swiglu", k_moe_swiglu, dim3((unsigned) ((F / 32 + 7) / 8), (unsigned) b.np), dim3(256), 0, (const float *) gup, (int64_t) 2 * F, F, actp, (int64_t) F / 32);
                 g.w = at[3];
                 if (!gemm_go(L.down, actp, F / 32, F, yd, E, b.np, "experts down", sc[3], nullptr, true, bn)) return false;

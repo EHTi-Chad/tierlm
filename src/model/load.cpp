@@ -122,6 +122,11 @@ int Model::prompt_room_want() const {
         const int64_t N = std::clamp(me ? std::atoi(me) : 2048, 48, 4096), E = hp_.n_embd, NU = hp_.n_expert_used, F = hp_.n_ff_exp;
         return (int)((N * E * 4 * (std::max(1, hp_.hc) + 4 + NU + 6) + std::min(N * NU, std::max<int64_t>(N, 8192)) * F * 10 + N * F * 10) >> 20) + std::max(16, rm ? std::atoi(rm) : 384) + 64;
     }
+    if (hp_.ink) {                                 // (pf_alloc's list and ink_pf_list's: the stream's buffers, the picks' outputs; a piece of 512 tokens; a pair)
+        const char* rm = std::getenv("TIERLM_Q4X_PREFILL_RING"), * pc = std::getenv("TIERLM_INK_PIECE");
+        const int64_t N = std::clamp(me ? std::atoi(me) : 2048, 48, 4096), S = std::min<int64_t>(N, std::max(32, pc ? std::atoi(pc) : 512)), E = hp_.n_embd, NU = hp_.n_expert_used, H = hp_.n_head;
+        return (int)((N * E * 4 * (6 + 7 + NU) + S * (E * 4 * 18 + H * 1024 * 4 + H * hp_.head_dim * 24) + std::min(N * NU, std::max<int64_t>(N, 8192)) * hp_.n_ff_exp * 12) >> 20) + std::max(16, rm ? std::atoi(rm) : 384) + 64;
+    }
     if (hp_.mamba) {                               // (its list in nc_pf_alloc: a mixer's buffers or the experts', whichever is more)
         const char* rm = std::getenv("TIERLM_Q4X_PREFILL_RING");
         const int64_t N = std::clamp(me ? std::atoi(me) : 2048, 48, 4096), E = hp_.n_embd, NU = hp_.n_expert_used, Q = (int64_t)hp_.n_head * hp_.head_dim, DI = hp_.m_inner, CD = hp_.ssm_conv_dim();
@@ -3230,7 +3235,8 @@ void Model::LoadState::sec_sched() {
         const bool off = std::getenv("TIERLM_Q4X_PREFILL_RAM") && std::getenv("TIERLM_Q4X_PREFILL_RAM")[0] == '0';
         const char* const v4p = std::getenv("TIERLM_D4_PREFILL");   // (DeepSeek V4's reader: on with =1)
         const bool nmp = std::getenv("TIERLM_NM_PREFILL") && std::getenv("TIERLM_NM_PREFILL")[0] == '0';   // (Nemotron's: off with =0)
-        if (!off && prompt_switch(false) && m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen4exp" || (hp.mamba && !nmp) || (hp.dsv4 && v4p && v4p[0] == '1') || ((hp.one_stream() || hp.gemma3()) && (hp.is_moe() || m->dense_in_ram() || m->place_.cpu_weights <= m->ram_table_bytes()))) && cuda_like(dn) && Model::own_conns(hp.arch, opt.parallel) && !m->pool_blocks_reader() &&
+        const bool inkp = std::getenv("TIERLM_INK_PREFILL") && std::getenv("TIERLM_INK_PREFILL")[0] == '0';   // (Inkling 2's: the same)
+        if (!off && prompt_switch(false) && m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen4exp" || (hp.mamba && !nmp) || (hp.ink && !inkp) || (hp.dsv4 && v4p && v4p[0] == '1') || ((hp.one_stream() || hp.gemma3()) && (hp.is_moe() || m->dense_in_ram() || m->place_.cpu_weights <= m->ram_table_bytes()))) && cuda_like(dn) && Model::own_conns(hp.arch, opt.parallel) && !m->pool_blocks_reader() &&
             (m->pool_ || m->place_.ssd_layers == 0 || m->dense_in_ram())) m->prompt_room_mb_ = m->prompt_room_want();
     }
     if (opt.batch <= 0) m->batch_ = std::min(m->prompt_room_mb_ > 0 && m->dense_in_ram() ? std::max(2048, m->dense_piece()) : hp.nemochonk || m->prompt_room_mb_ > 0 ? 2048 : 512, std::max(256, m->max_ctx_));   // (the reader's most at once; else what a stop waits for)

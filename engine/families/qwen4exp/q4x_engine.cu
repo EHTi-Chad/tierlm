@@ -139,6 +139,10 @@ static bool r_sync(rstream_t st, std::string & err) {
 #define Q4_TYPES(X) X(T_Q8_0) X(T_NVFP4) X(T_Q4_K) X(T_Q6_K) X(T_IQ4_NL)
 #define IQ_TYPES(X) X(T_IQ2_XXS)
 #define NC_TYPES(X) X(T_Q4_K) X(T_IQ4_NL) IQ_TYPES(X)
+#elif defined(TLM_DEV_INK)                                       // (developers: the same, for Inkling 2's file alone)
+#define Q4_TYPES(X) X(T_Q8_0) X(T_NVFP4)
+#define NC_TYPES(X) X(T_Q8_0)
+#define IQ_TYPES(X)
 #elif defined(TLM_DEV_TYPES)                                     // (developers: a quick build for the files at hand)
 #define Q4_TYPES(X) X(T_Q8_0) X(T_MXFP4) X(T_NVFP4) X(T_Q4_K) X(T_Q5_1) X(T_Q6_K)
 #define NC_TYPES(X) X(T_MXFP4) X(T_Q8_0)
@@ -151,7 +155,7 @@ static bool r_sync(rstream_t st, std::string & err) {
     X(T_IQ4_NL) X(T_IQ4_XS) X(T_MXFP4) X(T_NVFP4)
 #endif
 // The context memory's types (the app's KV cache setting)
-#if defined(TLM_DEV_NM)
+#if defined(TLM_DEV_NM) || defined(TLM_DEV_INK)
 #define KV_TYPES(X) X(KV_F16, "f16") X(KV_Q8_0, "q8_0")
 #else
 #define KV_TYPES(X) X(KV_F16, "f16") X(KV_Q8_0, "q8_0") X(KV_Q5_0, "q5_0") X(KV_Q4_0, "q4_0") X(KV_F32, "f32")
@@ -2358,7 +2362,7 @@ public:
         const int oqw = m.mla ? nh * m.v_dim / 32 : (S * Hv > nh * hd ? S * Hv : nh * hd) / 32, ntap = (int) o.tap_layers.size();
         pf_tiles = (N * NU + 15) / 16 + m.n_expert;        // (tiles of 16 columns: the most there can be)
         // (experts in RAM: the products run a batch at a time, so their working memory is smaller)
-        const bool dense_ram = dn_model(), in_ram = !ramx.empty() && !dense_ram;
+        const bool dense_ram = dn_model(), in_ram = (!ramx.empty() || m.ink) && !dense_ram;   // (Inkling 2: the same path for experts in VRAM)
         if (dense_ram && !dn_plan()) return fail("feed-forward parts in RAM the engine can't copy itself");
         pf_pairs = in_ram ? std::min(N * NU, std::max(N, 8192)) : N * NU;
         if (in_ram) { ncp_pairs = pf_pairs; ncp_tiles = N * NU / 16 + 2 * m.n_expert + 16; ncp_ords = m.n_expert + N * NU / ncp_pairs + 4; pf_ring_size(); }
@@ -2370,14 +2374,14 @@ public:
         PT(injfp, float, (size_t) N * HC);              // (first: it keeps its values, dn_lend's parts lie behind it)
         PT(Xp, float, (size_t) N * HC * E); PT(hp, float, (size_t) N * E); PT(hqp, A8g, (size_t) N * E / 32);
         PT(embp, float, (size_t) N * E); PT(plep, float, (size_t) N * (K_ple > 0 ? K_ple : 32)); PT(yp, float, (size_t) N * E);
-        const size_t w1 = m.d4 ? 0 : 1;                 // (V4: its streams and attention run in the step's own memory)
+        const size_t w1 = m.d4 || m.ink ? 0 : 1, w2 = m.d4 ? 0 : 1;     // (V4, Inkling 2: its streams and attention run in the step's own memory)
         PT(projp, float, (size_t) N * ps); PT(bap, float, (size_t) N * 2 * Hv); PT(cvp, float, (size_t) N * CD); PT(op, float, (size_t) N * S * Hv);
         PT(ctlp, float, (size_t) (Hv > 0 ? Hv : 1) * ((N + kPfGdnC - 1) / kPfGdnC) * kPfGdnCtl); PT(oqp, A8g, (size_t) N * oqw * w1);
         if (m.mla) {
             const int sub = mla_sub(N), ql = std::max(32, m.q_lora);
             PT(qgp, float, (size_t) N * nh * mla_qw()); PT(kkp, float, (size_t) N * hd); PT(qbufp, float, (size_t) sub * nh * hd); PT(mla_op, float, (size_t) sub * nh * kMlaR);
             PT(mla_qap, float, (size_t) N * ql); PT(mla_qaqp, A8g, (size_t) N * ql / 32);
-        } else if (!m.d4) {
+        } else if (!m.d4 && !m.ink) {
         PT(qgp, float, (size_t) N * 2 * nh * hd); PT(kkp, float, (size_t) N * nkv * hd); PT(vvp, float, (size_t) N * nkv * hd); PT(qbufp, float, (size_t) N * nh * hd);
         }
         PT(iqp, float, (size_t) N * QD * w1); PT(ikp, float, (size_t) N * D * w1); PT(iqbufp, float, (size_t) N * QD * w1); PT(idxp, float, (size_t) N * NQ);
@@ -2387,7 +2391,8 @@ public:
         PT(ydp, float, (size_t) N * NU * E); PT(shgup, float, (size_t) N * 2 * (F2 > 0 ? F2 : 32)); PT(shactp, A8g, (size_t) N * (F2 > 0 ? F2 : 32) / 32);
         PT(yshp, float, (size_t) N * E); PT(tapsp, float, (size_t) N * (ntap > 0 ? ntap : 1) * E); PT(pfst, Step, N / 16 + 1);
         PT(xnp, float, (size_t) N * HC * E * w1); PT(xqp, A8g, (size_t) N * HC * E / 32 * w1); PT(dnp, float, (size_t) std::max(N * 4, 8192) * (m.hc_rank + HC) * w1); PT(zqp, A8g, (size_t) N * std::max(32, m.hc_rank) / 32);
-        PT(gp, float, (size_t) N * HC * E * w1); PT(ptok, int32_t, N); PT(pleqp, A8g, (size_t) N * std::max(32, K_ple) / 32); PT(h16p, uint16_t, (size_t) N * E * w1); PT(act16p, uint16_t, (size_t) pf_pairs * F * w1); PT(rlogp, float, (size_t) N * (m.n_expert + 1));
+        PT(gp, float, (size_t) N * HC * E * w2); PT(ptok, int32_t, N); PT(pleqp, A8g, (size_t) N * std::max(32, K_ple) / 32); PT(h16p, uint16_t, (size_t) N * E * w2); PT(act16p, uint16_t, (size_t) pf_pairs * F * w2); PT(rlogp, float, (size_t) N * (m.n_expert + 1));
+        if (m.ink) ink_pf_list(N, [&](void ** p, size_t bytes) { take(p, bytes); });
         size_t hk = 0, hv = 0;                          // (keys and values in RAM: a slice of them, and the rows' running sums)
         for (const Layer & L : m.layers) if (L.kv_host) { hk = std::max(hk, L.k_row); hv = std::max(hv, L.v_row); }
         if (hk && m.mla) take((void **) &kvx_k, (size_t) m.ctx * hk);     // (a layer's whole context memory at a time)
@@ -2664,7 +2669,8 @@ public:
         if (m.nc) return nc_pf_refuse(n, pos0, n_logits);
         if (m.d4) return d4_pf_refuse(n, n_logits);
         if (m.nm) return nm_pf_refuse(n, n_logits);
-        if (m.gpo || m.ink) return "a family whose prompts are read 16 tokens at a time";
+        if (m.ink) return ink_pf_refuse(n, n_logits);
+        if (m.gpo) return "a family whose prompts are read 16 tokens at a time";
         if (m.g4) { const std::string why = g4_pf_refuse(); if (!why.empty()) return why; if (!pf_wide(m.out, false)) return "a wider stream than the reader takes"; }
         if (dn_model() && !pf_ram_on()) return "feed-forward parts in RAM (TIERLM_Q4X_PREFILL_RAM=0)";
         if (pf_none) return "no room on the card for the prompt reader's memory";
@@ -2782,6 +2788,7 @@ public:
 #include "q4x_prefill_ram.inc"
 #include "q4x_prefill_dense.inc"
 #include "../deepseek4/d4_prefill.inc"
+#include "../inkling/ink_prefill.inc"
     bool record_prefill(int n, int pos0, bool want_hid, int n_logits) {
         const int NU = m.n_expert_used, F = m.n_ff_exp, NE = m.n_expert, nch = (n + 15) / 16;
         pf_save();
@@ -3179,7 +3186,7 @@ public:
         pf_mark(nullptr);
         struct SeqAt { Impl & e; int s; ~SeqAt() { e.seq_shift(-s); e.pf_seq = 0; } } seq_at{*this, pf_seq};
         seq_shift(pf_seq);
-        if (!(m.nc ? nc_record_prefill(n, pos0, n_logits) : m.nm ? nm_record_prefill(n, pos0, n_logits) : m.d4 ? d4_record_prefill(n, pos0, n_logits) : record_prefill(n, pos0, out_hid != nullptr, n_logits)) || !pf_sends_done()) { if (!dn.empty()) dn_finish(false); pf_sends_done(); pf_base(); return 1; }
+        if (!(m.nc ? nc_record_prefill(n, pos0, n_logits) : m.nm ? nm_record_prefill(n, pos0, n_logits) : m.d4 ? d4_record_prefill(n, pos0, n_logits) : m.ink ? ink_record_prefill(n, pos0, n_logits) : record_prefill(n, pos0, out_hid != nullptr, n_logits)) || !pf_sends_done()) { if (!dn.empty()) dn_finish(false); pf_sends_done(); pf_base(); return 1; }
         std::string e2;
         if (!dn.empty() && !dn_finish(true)) return 1;
         if (!sync_step(e2)) { err = e2; return 1; }
@@ -3471,7 +3478,7 @@ public:
             if (!r_sync(stream, e3)) return fail(e3);
             mla_ff = (float *) t;
         }
-        if (!m.nc && !m.nm && !m.gpo && !m.ink && (!m.d4 || d4_pf_on()) && (!m.g4 || g4_pf_refuse().empty()) && o.prompts && (ramx.empty() || (pf_ram_on() && (o.ram_expert || o.ram_fetch) && m.n_expert > 0) || (pf_ram_on() && dn_model())) && !pf_alloc()) {   // (no room: prompts are read 16 tokens at a time)
+        if (!m.nc && !m.nm && !m.gpo && (!m.ink || ink_pf_on()) && (!m.d4 || d4_pf_on()) && (!m.g4 || g4_pf_refuse().empty()) && o.prompts && (ramx.empty() || (pf_ram_on() && (o.ram_expert || o.ram_fetch) && m.n_expert > 0) || (pf_ram_on() && dn_model())) && !pf_alloc()) {   // (no room: prompts are read 16 tokens at a time)
             std::fprintf(stderr, "engine: long prompts are read 16 tokens at a time (%s)\n", err.c_str());
             err.clear();
             pf_none = true;

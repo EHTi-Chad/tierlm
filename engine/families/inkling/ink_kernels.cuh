@@ -15,11 +15,15 @@
 #pragma once
 #include "../../kernels/kcommon.cuh"
 #include "../../kernels/experts.cuh"
+#include "../../kernels/prefill_attn.cuh"
 
 namespace tlm {
 
 constexpr int kInkVec = 8, kInkQ = 4, kInkPer = 4;         // vectors a mix takes, queries a launch, numbers a thread
 constexpr int kInkRing = 20;                               // a window (16) and the taps before it (3 or 4)
+
+// Columns of a launch: n (a prompt's piece, ink_prefill.inc) or the window's
+static __device__ __forceinline__ int ink_cols(int n, const int * n_dev) { return n > 0 ? n : win_n(n_dev); }
 
 // Sums over the block of n values a thread; every thread reads them from out[] afterwards. Threads a multiple of 32, at least 64
 template <int M>
@@ -34,6 +38,8 @@ static __device__ __forceinline__ void block_sums(const float * v, int n, float 
 struct InkTurnArgs {
     const float * y;                            // the part's raw output [c][E], or null: only the mix, of x as it is
     const float * conv; float * ring; int ring_stride, K;   // its convolution [E][K], oldest tap first; its last inputs [kInkRing][ring_stride]
+    const float * ring_in;                      // where they are read: ring itself, or a copy (a piece longer than the ring would overwrite rows still to be read)
+    int n;                                      // columns (0: n_dev's)
     const float * x; float * out;               // the stream it is added to (null: a block of layers starts its own), and where the sum goes (null: nowhere)
     int nb, nq;                                 // earlier blocks; queries (0: no mix)
     const float * b[kInkVec];
@@ -48,8 +54,8 @@ __global__ void __launch_bounds__(1024) k_ink_turn(const InkTurnArgs p) {
     TLM_SHARED float part[32][M], sum[M], f[kInkQ][kInkVec];
     tlm_pdl_wait();
     tlm_pdl_trigger();
-    const int c = (int) blockIdx.x, tid = (int) threadIdx.x, nt = (int) blockDim.x, per = p.E / nt;
-    if (c >= win_n(p.n_dev)) return;
+    const int c = (int) blockIdx.x, tid = (int) threadIdx.x, nt = (int) blockDim.x, per = p.E / nt, n = ink_cols(p.n, p.n_dev);
+    if (c >= n) return;
     const size_t row = (size_t) c * p.E;
     float cur[kInkPer];
     const float cs = p.y ? k_rsqrt((float) (p.K + 1)) : 1.0f;
@@ -63,10 +69,10 @@ __global__ void __launch_bounds__(1024) k_ink_turn(const InkTurnArgs p) {
         const float y = p.y[row + j];
         float s = y;
         for (int l = 0; l < p.K && l <= pos; ++l) {
-            const float v = l <= c ? p.y[row - (size_t) l * p.E + j] : p.ring[(size_t) ((pos - l) % kInkRing) * p.ring_stride + j];
+            const float v = l <= c ? p.y[row - (size_t) l * p.E + j] : p.ring_in[(size_t) ((pos - l) % kInkRing) * p.ring_stride + j];
             s = tlm_fma(v, p.conv[(size_t) j * p.K + p.K - 1 - l], s);
         }
-        p.ring[(size_t) (pos % kInkRing) * p.ring_stride + j] = y;
+        if (c >= n - kInkRing) p.ring[(size_t) (pos % kInkRing) * p.ring_stride + j] = y;
         cur[i] = s * cs + (p.x ? p.x[row + j] : 0.0f);
         if (p.out) p.out[row + j] = cur[i];
     }
@@ -131,13 +137,13 @@ __global__ void __launch_bounds__(1024) k_ink_turn(const InkTurnArgs p) {
 }
 
 // h = rms(x) w, as floats and in 8 bits (hq null: floats only). Grid (sites, W); threads as k_ink_turn's
-struct InkNormArgs { const float * x[3], * w[3]; float * h[3]; A8g * hq[3]; int E; float eps; const int * n_dev; };
+struct InkNormArgs { const float * x[3], * w[3]; float * h[3]; A8g * hq[3]; int E; float eps; const int * n_dev; int n; };
 __global__ void __launch_bounds__(1024) k_ink_norm(const InkNormArgs p) {
     TLM_SHARED float scratch[32];
     tlm_pdl_wait();
     tlm_pdl_trigger();
     const int s = (int) blockIdx.x, c = (int) blockIdx.y, tid = (int) threadIdx.x, nt = (int) blockDim.x, per = p.E / nt;
-    if (c >= win_n(p.n_dev)) return;
+    if (c >= ink_cols(p.n, p.n_dev)) return;
     const size_t row = (size_t) c * p.E;
     float x[kInkPer], ss = 0.0f;
 #pragma unroll
@@ -161,17 +167,18 @@ struct InkGateArgs {
     float * out[3];
     int E;
     const int * n_dev;
+    int n;
 };
-// 64 numbers of [rms(cur); rms(msg)] a site and token. Grid (sites, rank / 2); 256 threads: two rows a block
+// 64 numbers of [rms(cur); rms(msg)] a site and token. Grid (sites, rank / 2, columns / 16); 256 threads: two rows a block
 template <int T>
 __global__ void __launch_bounds__(256) k_ink_down(const InkGateArgs p) {
     TLM_SHARED float part[32][2], sum[2];
     tlm_pdl_wait();
     tlm_pdl_trigger();
-    const int s = (int) blockIdx.x, r = (int) blockIdx.y * 2, tid = (int) threadIdx.x, n = win_n(p.n_dev);
+    const int s = (int) blockIdx.x, r = (int) blockIdx.y * 2, tid = (int) threadIdx.x, nn = ink_cols(p.n, p.n_dev), c0 = (int) blockIdx.z * 16, n = nn < c0 + 16 ? nn : c0 + 16;
     const int64_t rb = (int64_t) 2 * p.E * (T == T_F32 ? 4 : 2);
     const uint8_t * w0 = p.down[s] + r * rb, * w1 = w0 + rb;
-    for (int c = 0; c < n; ++c) {
+    for (int c = c0; c < n; ++c) {
         float a[2] = {0.0f, 0.0f}, b[2] = {0.0f, 0.0f};
         const float * x = p.cur[s] + (size_t) c * p.E, * m = p.msg[s] + (size_t) c * p.E;
         for (int i = tid; i < p.E; i += 256) {
@@ -192,7 +199,7 @@ __global__ void __launch_bounds__(256) k_ink_gate(const InkGateArgs p) {
     tlm_pdl_wait();
     tlm_pdl_trigger();
     const int s = (int) blockIdx.x, c = (int) blockIdx.z, tid = (int) threadIdx.x, i = (int) blockIdx.y * 256 + tid;
-    if (c >= win_n(p.n_dev)) return;
+    if (c >= ink_cols(p.n, p.n_dev)) return;
     if (tid < kInkRank) d[tid] = p.d[((size_t) c * 3 + s) * kInkRank + tid];
     __syncthreads();
     const int64_t rb = (int64_t) kInkRank * (T == T_F32 ? 4 : 2);
@@ -208,9 +215,11 @@ struct InkPrepArgs {
     const float * q, * rel, * k, * v, * dk, * dv; int stride;      // raw products, all [c][stride]; dk, dv: the token's own taps [n_kv][K], or null
     const float * qclip, * relclip, * table;                       // [n_head][hd], [n_head][rd], [ext][rd]
     const float * kconv, * vconv;                                  // [n_kv hd][K], oldest tap first
-    float * ring; int ring_stride, K;                              // the last inputs: k's channels, then v's
+    float * ring; const float * ring_in; int ring_stride, K;       // the last inputs: k's channels, then v's (ring_in: as InkTurnArgs')
+    int n;
     uint8_t * k_cache, * v_cache; int64_t k_cell, v_cell; int kv_type, kv_ring;
     float * qbuf, * bias;                                          // [c][n_head][hd], [c][n_head][ext]
+    float * rel_out;                                               // a piece: the clipped relative states [c][n_head][rd] instead of bias (k_ink_pf_bias)
     int n_head, n_kv, hd, rd, ext;
     float qk_clip, rel_clip, eps;
     const int * pos, * n_dev;
@@ -220,8 +229,8 @@ __global__ void __launch_bounds__(256) k_ink_prep(const InkPrepArgs p) {
     TLM_SHARED float scratch[32], rs[32];
     tlm_pdl_wait();
     tlm_pdl_trigger();
-    const int b = (int) blockIdx.x, c = (int) blockIdx.y, t = (int) threadIdx.x, hd = p.hd;
-    if (c >= win_n(p.n_dev)) return;
+    const int b = (int) blockIdx.x, c = (int) blockIdx.y, t = (int) threadIdx.x, hd = p.hd, n = ink_cols(p.n, p.n_dev);
+    if (c >= n) return;
     const int pos = p.pos[c];
     const size_t row = (size_t) c * p.stride;
     if (b < p.n_head) {
@@ -232,6 +241,7 @@ __global__ void __launch_bounds__(256) k_ink_prep(const InkPrepArgs p) {
         const float r = t < p.rd ? p.rel[row + (size_t) b * p.rd + t] * p.relclip[b * p.rd + t] : 0.0f;
         const float m = k_sqrt(block_sum(r * r, scratch)) + 1e-6f;
         if (t < p.rd) rs[t] = m > p.rel_clip ? r * (p.rel_clip / m) : r;
+        if (p.rel_out) { if (t < p.rd) p.rel_out[((size_t) c * p.n_head + b) * p.rd + t] = rs[t]; return; }
         __syncthreads();
         float * o = p.bias + ((size_t) c * p.n_head + b) * p.ext;
         for (int d = t; d < p.ext && d <= pos; d += hd) {
@@ -249,10 +259,10 @@ __global__ void __launch_bounds__(256) k_ink_prep(const InkPrepArgs p) {
     const float x = src[row + ch];
     float s = x;
     for (int l = 0; l < p.K && l <= pos; ++l) {
-        const float y = l <= c ? src[row - (size_t) l * p.stride + ch] : p.ring[(size_t) ((pos - l) % kInkRing) * p.ring_stride + rc];
+        const float y = l <= c ? src[row - (size_t) l * p.stride + ch] : p.ring_in[(size_t) ((pos - l) % kInkRing) * p.ring_stride + rc];
         s = tlm_fma(y, w[p.K - 1 - l] + (dyn ? dyn[row + (size_t) g * p.K + l] : 0.0f), s);
     }
-    p.ring[(size_t) (pos % kInkRing) * p.ring_stride + rc] = x;
+    if (c >= n - kInkRing) p.ring[(size_t) (pos % kInkRing) * p.ring_stride + rc] = x;
     s *= k_rsqrt((float) ((dyn ? 2 : 1) * p.K + 1));
     const float ss = block_sum(s * s, scratch);
     const int64_t hb = kv_row_bytes(p.kv_type, hd);
@@ -393,6 +403,183 @@ __global__ void __launch_bounds__(256) k_ink_cap(float * lg, int stride, int n, 
     if (c >= win_n(n_dev) || i >= n) return;
     float * p = lg + (size_t) c * stride + i;
     *p = cap * k_tanh(*p / cap);
+}
+
+// ---- a prompt's piece ----
+
+// every head's score for every distance, a distance's row of the table read once for all heads. Grid (ceil(ext / 256), n); 256 threads
+constexpr int kInkBiasH = 32, kInkBiasR = 32;               // most heads, most numbers a relative state
+__global__ void __launch_bounds__(256) k_ink_pf_bias(const float * rel, const float * table, float * bias, int nh, int rd, int ext, const int * pos) {
+    TLM_SHARED float rs[kInkBiasH][kInkBiasR];
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int c = (int) blockIdx.y, tid = (int) threadIdx.x, d = (int) blockIdx.x * 256 + tid;
+    if ((int) blockIdx.x * 256 > pos[c]) return;
+    for (int i = tid; i < nh * rd; i += 256) rs[i / rd][i % rd] = rel[(size_t) c * nh * rd + i];
+    __syncthreads();
+    if (d >= ext || d > pos[c]) return;
+    float w[kInkBiasR];
+#pragma unroll
+    for (int i = 0; i < kInkBiasR; ++i) w[i] = i < rd ? table[(size_t) d * rd + i] : 0.0f;
+    for (int h = 0; h < nh; ++h) {
+        float s = 0.0f;
+#pragma unroll
+        for (int i = 0; i < kInkBiasR; ++i) if (i < rd) s = tlm_fma(rs[h][i], w[i], s);
+        bias[((size_t) c * nh + h) * ext + d] = s;
+    }
+}
+
+struct InkPfAttArgs {
+    const float * q, * bias; int ext;                       // k_ink_prep's: [c][n_head][hd], [c][n_head][ext]
+    const uint8_t * k_cache, * v_cache; int64_t k_cell, v_cell;
+    const float * sink, * gate; int stride;                 // as InkCombArgs'
+    A8g * oq; int oq_stride;
+    int n_head, n_kv, n, window, kv_ring;
+    float scale, floor_, alpha;
+    const int * pos;                                        // ascending
+};
+// k_ink_attn and k_ink_comb for a piece: a block is 64 / G tokens x the G query heads of a key head, so a tile of keys is read once for all of them
+// (as prefill_attn.cuh's k_pf_attn: 4 threads a row, the sums in registers). The sink is the running softmax's first score, with a value of zeros.
+// Grid (ceil(n / (64 / G)), n_kv); 256 threads; shared memory pf_attn_smem(HD)
+template <int HD, int KV>
+__global__ void __launch_bounds__(256) k_ink_pf_attn(const InkPfAttArgs p) {
+    constexpr int Q4 = HD / 4, QP = Q4 + 4, PITCH = 4 * QP, KT = kPfAttKT;
+    TLM_DYN_SMEM(float, kv);
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int G = p.n_head / p.n_kv, QT = kPfAttRows / G, g = (int) blockIdx.y, c0 = (int) blockIdx.x * QT;
+    const int tid = (int) threadIdx.x, row = tid >> 2, qd = tid & 3, clast = (c0 + QT < p.n ? c0 + QT : p.n) - 1;
+    const int tc = c0 + row / G, h = g * G + row % G;
+    const bool valid = tc < p.n && row < QT * G;
+    const int c = valid ? tc : clast, pos = p.pos[c], nkeys = p.pos[clast] + 1;
+    const int first = p.window > 0 && p.pos[c0] >= p.window ? p.pos[c0] - p.window + 1 : 0;
+    const unsigned span = p.window > 0 ? (unsigned) p.window : 0x7fffffffu;
+    const int64_t hb = kv_row_bytes(KV, HD);
+    const float * bias = p.bias + ((size_t) c * p.n_head + h) * p.ext;
+    float tau = 1.0f;
+    if (p.alpha > 0.0f && (float) (pos + 1) > p.floor_) tau += p.alpha * k_log((float) (pos + 1) / p.floor_);
+    const float ds = tau * p.scale;
+    float q[Q4], o[Q4];
+#pragma unroll
+    for (int i = 0; i < Q4; ++i) { q[i] = p.q[((size_t) c * p.n_head + h) * HD + qd * Q4 + i]; o[i] = 0.0f; }
+    float m = p.sink[(size_t) c * p.stride + h], l = 1.0f;
+    auto load = [&](const uint8_t * at, int64_t cell, int t0, int nt) {
+        for (int i = tid; i < nt * HD; i += 256) {
+            const int k = i / HD, d = i % HD, j = t0 + k;
+            kv[k * PITCH + (d / Q4) * QP + d % Q4] = kv_get(KV, at + (int64_t) (p.kv_ring > 0 ? j % p.kv_ring : j) * cell + g * hb, d);
+        }
+    };
+    for (int t0 = first; t0 < nkeys; t0 += KT) {
+        const int nt = KT < nkeys - t0 ? KT : nkeys - t0;
+        __syncthreads();
+        load(p.k_cache, p.k_cell, t0, nt);
+        __syncthreads();
+        float s[KT], mx = m;
+#pragma unroll
+        for (int k = 0; k < KT; ++k) {
+            const float * kr = kv + k * PITCH + qd * QP;
+            float d = 0.0f;
+#pragma unroll
+            for (int i = 0; i < Q4; ++i) d = tlm_fma(q[i], kr[i], d);
+            d += tlm_shfl_xor(d, 1, 4);
+            d += tlm_shfl_xor(d, 2, 4);
+            const int dist = pos - t0 - k;
+            const bool seen = k < nt && (unsigned) dist < span;
+            s[k] = seen ? d * ds + (dist < p.ext ? tau * bias[dist] : 0.0f) : -INFINITY;
+            mx = k_fmax(mx, s[k]);
+        }
+        const float a = k_exp(m - mx);
+        l *= a;
+#pragma unroll
+        for (int k = 0; k < KT; ++k) { s[k] = k_exp(s[k] - mx); l += s[k]; }
+        m = mx;
+#pragma unroll
+        for (int i = 0; i < Q4; ++i) o[i] *= a;
+        __syncthreads();
+        load(p.v_cache, p.v_cell, t0, nt);
+        __syncthreads();
+#pragma unroll
+        for (int k = 0; k < KT; ++k) {
+            if (k >= nt) continue;
+            const float * vr = kv + k * PITCH + qd * QP;
+#pragma unroll
+            for (int i = 0; i < Q4; ++i) o[i] = tlm_fma(s[k], vr[i], o[i]);
+        }
+    }
+    if (!valid) return;
+    const float inv = 1.0f / l;
+    const size_t d0 = (size_t) h * HD + (size_t) qd * Q4;
+    const float * gt = p.gate + (size_t) c * p.stride + d0;
+    static_assert(Q4 == 32, "a thread's share is one 8-bit block");
+    float amax = 0.0f;
+#pragma unroll
+    for (int i = 0; i < Q4; ++i) { o[i] *= inv * k_sigm(gt[i]); amax = k_fmax(amax, fabsf(o[i])); }
+    const float d = amax / 127.0f;
+    A8g r;
+    int s0 = 0, s1 = 0;
+#pragma unroll
+    for (int i = 0; i < 32; ++i) {
+        const int qq = amax == 0.0f ? 0 : (int) roundf(o[i] / d);
+        r.q[i] = (int8_t) qq;
+        if (i < 16) s0 += qq; else s1 += qq;
+    }
+    r.d = d; r.s0 = d * (float) s0; r.s1 = d * (float) s1; r.pad = 0.0f;
+    p.oq[(size_t) c * p.oq_stride + d0 / 32] = r;
+}
+
+// The gates of a piece. k_ink_down and k_ink_gate read their matrices again for every few columns; here k_pf_router (prefill_hc.cuh) makes the
+// 64 numbers' products in pieces of K, a: of cur, b: of msg, both [piece][n][rank], and these two finish: d [n][rank], then 16 columns a block.
+// Grid (1, n); 64 threads
+__global__ void __launch_bounds__(64) k_ink_pf_down_sum(const float * a, const float * b, int pieces, int n, const float * ic, const float * im, float * d) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int c = (int) blockIdx.y, r = (int) threadIdx.x;
+    float x = 0.0f, y = 0.0f;
+    for (int q = 0; q < pieces; ++q) { const size_t i = ((size_t) q * n + c) * kInkRank + r; x += a[i]; y += b[i]; }
+    d[(size_t) c * kInkRank + r] = x * ic[c] + y * im[c];
+}
+// out = cur - tanh(forget d) cur + tanh(gain d) msg. Grid (E / 256, ceil(n / 16)); 256 threads: a channel a thread
+template <int T>
+__global__ void __launch_bounds__(256) k_ink_pf_gate(const uint8_t * gain, const uint8_t * forget, const float * dn, const float * cur, const float * msg, float * out, int E, int n) {
+    TLM_SHARED float d[kInkRank][16];
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int tid = (int) threadIdx.x, i = (int) blockIdx.x * 256 + tid, c0 = (int) blockIdx.y * 16, nc = n - c0 < 16 ? n - c0 : 16;
+    for (int j = tid; j < 16 * kInkRank; j += 256) { const int c = j / kInkRank, k = j % kInkRank; d[k][c] = c < nc ? dn[(size_t) (c0 + c) * kInkRank + k] : 0.0f; }
+    __syncthreads();
+    const int64_t rb = (int64_t) kInkRank * (T == T_F32 ? 4 : 2);
+    const uint8_t * gw = gain + i * rb, * fw = forget + i * rb;
+    float g[16], f[16];
+#pragma unroll
+    for (int c = 0; c < 16; ++c) g[c] = f[c] = 0.0f;
+    for (int k = 0; k < kInkRank; ++k) {
+        const float a = wf<T>(gw, k), b = wf<T>(fw, k);
+#pragma unroll
+        for (int c = 0; c < 16; ++c) { const float x = d[k][c]; g[c] = tlm_fma(a, x, g[c]); f[c] = tlm_fma(b, x, f[c]); }
+    }
+#pragma unroll
+    for (int c = 0; c < 16; ++c) {
+        if (c >= nc) continue;
+        const size_t at = (size_t) (c0 + c) * E + i;
+        const float x = cur[at];
+        out[at] = x - k_tanh(f[c]) * x + k_tanh(g[c]) * msg[at];
+    }
+}
+
+// the experts' activation over packed rows gu = [gate F | up F], into 8 bits (act) or, for k_gemm_fp4, f16 in its order (act16). a, b: the two soft
+// limits. Grid (ceil(F / 256), rows); 256 threads
+__global__ void __launch_bounds__(256) k_ink_pf_act(const float * gu, int F, float a, float b, A8g * act, uint16_t * act16) {
+    tlm_pdl_wait();
+    const int f = (int) (blockIdx.x * 256 + threadIdx.x);
+    const size_t j = blockIdx.y;
+    const bool in = f < F;
+    const float * r = gu + j * 2 * F;
+    const float y = in ? k_swiglu_soft(r[f], r[F + f], a, b) : 0.0f;
+#if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
+    if (in && act16) act16[j * F + xp_pos(f)] = (uint16_t) f2h_bits(y);
+#endif
+    if ((f & ~31) < F && act) a8_put(act + (j * F + (f & ~31)) / 32, y);
+    tlm_pdl_trigger();
 }
 
 } // namespace tlm

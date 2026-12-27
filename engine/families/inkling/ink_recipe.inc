@@ -6,6 +6,15 @@
     float * ink_h[3] = {}, * ink_c[3] = {}, * ink_g[3] = {}, * ink_m[4] = {}, * ink_ci[3] = {}, * ink_mi[4] = {};
     A8g * ink_hq[3] = {};
     float * ink_raw = nullptr, * ink_bias = nullptr, * ink_d = nullptr, * ink_y = nullptr;
+    // a prompt's piece (ink_prefill.inc): its columns (0: a reply's window), their positions, and a copy of the rings to read from
+    int ink_n = 0;
+    const int * ink_pos = nullptr;
+    float * ink_rin = nullptr;
+    const float * ink_ring_in(float * ring, int cols) {         // (cols: the channels a launch reads)
+        if (!ink_n) return ring;
+        copy(ink_rin, ring, ((size_t) (kInkRing - 1) * ink_ch() + cols) * 4, D2D);
+        return ink_rin;
+    }
     int ink_ch() const { return 2 * nkv * hd + 2 * E; }         // a visit's convolution inputs: k, v, attention out, experts out
     int ink_rs() const { return 2 * nh * hd + nh * m.ink_rd + nh + 2 * nkv * hd + 2 * nkv * m.ink_conv; }
     unsigned ink_nt() const { return E % 1024 == 0 ? 1024u : 768u; }
@@ -21,7 +30,8 @@
         a.y = o_.y; a.conv = o_.conv; a.ring = o_.ring; a.ring_stride = ink_ch(); a.K = m.ink_conv; a.x = x; a.out = out; a.nb = (int) bl.size(); a.nq = (int) mx.size();
         for (size_t i = 0; i < bl.size(); ++i) a.b[i] = bl[i];
         for (size_t i = 0; i < mx.size(); ++i) { a.q[i] = mx[i].q; a.w[i] = mx[i].w; a.h[i] = mx[i].h; a.hq[i] = mx[i].hq; a.inv[i] = mx[i].inv; }
-        a.E = E; a.eps = m.rms_eps; a.pos = cur->pos; a.n_dev = &cur->n;
+        a.E = E; a.eps = m.rms_eps; a.pos = ink_n ? ink_pos : cur->pos; a.n_dev = &cur->n; a.n = ink_n;
+        if (o_.y) a.ring_in = ink_ring_in(o_.ring, E);
         go("k_ink_turn", k_ink_turn, dim3((unsigned) W), dim3(ink_nt()), 0, a);
         return err.empty();
     }
@@ -30,7 +40,7 @@
         InkNormArgs a;
         std::memset(&a, 0, sizeof a);
         for (size_t i = 0; i < s.size(); ++i) { a.x[i] = s[i].x; a.w[i] = s[i].w; a.h[i] = s[i].h; a.hq[i] = s[i].hq; }
-        a.E = E; a.eps = m.rms_eps; a.n_dev = &cur->n;
+        a.E = E; a.eps = m.rms_eps; a.n_dev = &cur->n; a.n = ink_n;
         go("k_ink_norm", k_ink_norm, dim3((unsigned) s.size(), (unsigned) W), dim3(ink_nt()), 0, a);
     }
     // gates first .. first + n - 1 (q, k, v, experts) of a later pass: ink_c[one ? 0 : i] with the messages into ink_g[i]
@@ -42,8 +52,8 @@
             a.down[i] = (const uint8_t *) I.down[s].data; a.gain[i] = (const uint8_t *) I.gain[s].data; a.forget[i] = (const uint8_t *) I.forget[s].data;
             a.cur[i] = ink_c[c]; a.ic[i] = ink_ci[c]; a.msg[i] = ink_m[s]; a.im[i] = ink_mi[s]; a.out[i] = ink_g[i];
         }
-        a.d = ink_d; a.E = E; a.n_dev = &cur->n;
-        const dim3 g1((unsigned) n, kInkRank / 2), g2((unsigned) n, (unsigned) (E / 256), (unsigned) W);
+        a.d = ink_d; a.E = E; a.n_dev = &cur->n; a.n = ink_n;
+        const dim3 g1((unsigned) n, kInkRank / 2, (unsigned) ((W + 15) / 16)), g2((unsigned) n, (unsigned) (E / 256), (unsigned) W);
         switch (I.down[0].type) {
 #define X(T) case T: go("k_ink_down<" #T ">", k_ink_down<T>, g1, dim3(256), 0, a); go("k_ink_gate<" #T ">", k_ink_gate<T>, g2, dim3(256), 0, a); break;
             X(T_BF16) X(T_F16) X(T_F32)
@@ -68,7 +78,7 @@
         InkPrepArgs p;
         std::memset(&p, 0, sizeof p);
         p.q = q; p.rel = rel; p.k = k; p.v = v; p.dk = I.full ? dk : nullptr; p.dv = I.full ? dv : nullptr; p.stride = rs; p.qclip = I.qclip; p.relclip = I.relclip; p.table = I.relb;
-        p.kconv = I.kconv; p.vconv = I.vconv; p.ring = I.st[(size_t) pass]; p.ring_stride = ink_ch(); p.K = K;
+        p.kconv = I.kconv; p.vconv = I.vconv; p.ring = I.st[(size_t) pass]; p.ring_in = p.ring; p.ring_stride = ink_ch(); p.K = K;
         p.k_cache = (uint8_t *) I.kc[(size_t) pass]; p.v_cache = (uint8_t *) I.vc[(size_t) pass]; p.k_cell = (int64_t) L.k_row; p.v_cell = (int64_t) L.v_row; p.kv_type = m.kv_type; p.kv_ring = I.ring;
         p.qbuf = qbuf; p.bias = ink_bias; p.n_head = nh; p.n_kv = nkv; p.hd = hd; p.rd = m.ink_rd; p.ext = I.full ? m.ink_ext : m.n_swa;
         p.qk_clip = m.ink_qk; p.rel_clip = m.ink_rclip; p.eps = m.rms_eps; p.pos = cur->pos; p.n_dev = &cur->n;
