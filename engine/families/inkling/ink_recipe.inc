@@ -200,7 +200,7 @@
             y = InkOut{};
             if (later) {
                 std::vector<InkMix> mx;
-                for (int j = 0; j < 4; ++j) mx.push_back({I.msgq + (size_t) j * E, nullptr, ink_m[j], nullptr, ink_mi[j]});
+                for (int j = 0; j < 4; ++j) mx.push_back({I.msgq[j], nullptr, ink_m[j], nullptr, ink_mi[j]});
                 if (!ink_turn(InkOut{}, last, nullptr, bank, mx, W) || !ink_gates(I, 0, 3, !I.full, W)) return false;
                 ink_norm({{ink_g[0], I.norm[0], ink_h[0], ink_hq[0]}, {ink_g[1], I.norm[1], ink_h[1], ink_hq[1]}, {ink_g[2], I.norm[2], ink_h[2], ink_hq[2]}}, W);
             }
@@ -262,7 +262,7 @@
             if (!I.qclip || !I.relclip || !I.relb || !I.kconv || !I.vconv || !I.aconv || !I.fconv || !I.fres || !I.ffn_norm || (li && !I.ares)) return bad("a small tensor is missing");
             for (int j = 0; j < 3; ++j) if (!I.norm[j]) return bad("a norm is missing");
             if (passes > 1) {
-                if (!I.msgq) return bad("the loop's queries are missing");
+                if (!I.msgq[0] || !I.msgq[1] || !I.msgq[2] || !I.msgq[3]) return bad("the loop's queries are missing");
                 for (int j = 0; j < 4; ++j) {
                     const int t = I.down[j].type;
                     if (t != I.down[0].type || I.gain[j].type != t || I.forget[j].type != t || !ftype_ok(t) || I.down[j].ne0 != 2 * E || I.down[j].ne1 != kInkRank || I.gain[j].ne0 != kInkRank ||

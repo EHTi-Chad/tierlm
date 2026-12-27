@@ -246,7 +246,7 @@
                 pf_fine("mix 1");
                 if (later) {
                     std::vector<InkMix> mx;
-                    for (int j = 0; j < 4; ++j) mx.push_back({I.msgq + (size_t) j * E, nullptr, ink_m[j], nullptr, ink_mi[j]});
+                    for (int j = 0; j < 4; ++j) mx.push_back({I.msgq[j], nullptr, ink_m[j], nullptr, ink_mi[j]});
                     if (!ink_turn(InkOut{}, at(ch.last, c0), nullptr, rows(ch.bank, c0), mx, w)) return false;
                     pf_fine("messages");
                     if (!ink_pf_gates(I, 0, 3, !I.full, w)) return false;

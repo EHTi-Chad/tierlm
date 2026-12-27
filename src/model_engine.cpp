@@ -728,7 +728,6 @@ std::string Model::engine_ink_model() {
     m.ink_qk = hp.ink_qk_clip; m.ink_rclip = hp.ink_rel_clip; m.ink_floor = (float)hp.ink_log_floor; m.ink_alpha = hp.ink_log_alpha; m.situ_b = hp.situ_beta; m.situ_lb = hp.situ_lbeta;
     m.final_softcap = hp.final_softcap; m.n_vocab = hp.n_vocab;
     if (dfl_ || mtp_) return "a drafter for Inkling 2";
-    if (hp.ink_earlier) return "the earlier layout of Inkling 2's files";
     std::string bad;
     auto need = [&](const Tensor* t, const char* what) { if (bad.empty() && (!t || !on_card(t))) bad = std::string(what) + (t ? " isn't on the card" : " is missing"); return t; };
     auto M = [&](const Tensor* t, const char* what) { return q4t(need(t, what)); };
@@ -754,7 +753,12 @@ std::string Model::engine_ink_model() {
         I.fres = V(y.ink_fres, "a query over the depth"); I.ffn_norm = V(y.ffn_norm, "a norm");
         const int passes = m.ink_passes > 1 && i >= m.ink_lo && i < m.ink_hi ? m.ink_passes : 1;
         if (passes > 1) {
-            I.msgq = V(y.ink_msgq, lp);
+            // the queries of its four messages (q, k, v, experts): the layer's own tensor, or (the earlier layout) rows of two tensors of the whole model
+            const int64_t E = hp.n_embd, at = 2 * (int64_t)(i - m.ink_lo);
+            if (hp.ink_earlier) {
+                const float *r = V(ink_res_q_, lp), *kv = V(ink_kv_q_, lp);
+                if (r && kv) { I.msgq[0] = r + at * E; I.msgq[1] = kv + at * E; I.msgq[2] = kv + (at + 1) * E; I.msgq[3] = r + (at + 1) * E; }
+            } else if (const float* q = V(y.ink_msgq, lp)) for (int k = 0; k < 4; ++k) I.msgq[k] = q + k * E;
             for (int k = 0; k < 4; ++k) { I.down[k] = M(y.ink_down[k], lp); I.gain[k] = M(y.ink_gain[k], lp); I.forget[k] = M(y.ink_forget[k], lp); }
         }
         if (!y.swa || !ringed(y)) ctx = ctx ? std::min(ctx, (int)y.k_cache->ne[2]) : (int)y.k_cache->ne[2];

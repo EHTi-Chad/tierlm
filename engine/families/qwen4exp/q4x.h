@@ -99,7 +99,7 @@ struct D4Layer {
 struct InkLayer {
     bool full = false;              // attends to every token before, with inputs of their own for q, k and v; else to the last Model::n_swa
     int ring = 0;                   // rows of a sliding layer's context memory (cell = position mod ring), 0: a row a position
-    const float * norm[3] = {}, * ffn_norm = nullptr, * ares = nullptr, * fres = nullptr, * msgq = nullptr;   // q, k, v's norms; the queries over the depth ([3][E] or [E]); the loop's four
+    const float * norm[3] = {}, * ffn_norm = nullptr, * ares = nullptr, * fres = nullptr, * msgq[4] = {};   // q, k, v's norms; the queries over the depth ([3][E] or [E]); the loop's four
     const float * qclip = nullptr, * relclip = nullptr, * relb = nullptr, * kconv = nullptr, * vconv = nullptr, * aconv = nullptr, * fconv = nullptr;
     Mat gate, rel, sink, kcp, vcp, down[4], gain[4], forget[4];
     std::vector<void *> kc, vc;     // each pass's context memory
