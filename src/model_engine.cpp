@@ -2631,6 +2631,7 @@ bool Model::engine_picks(int n_tok, std::vector<int32_t>& routing) {
 void Model::engine_ramx_sync() {
 #if defined(TIERLM_Q4X_ENGINE)
     if (!q4x_box || q4x_box != tlm_ || q4x_box->ramx.empty()) return;
+    if (q4x_box->e) q4x_box->e->hot_only = hot_only_;
     bool synced = false;
     for (Q4xRamx& r : q4x_box->ramx) {
         if (r.live < 0 || r.live >= (int)live_.size()) continue;

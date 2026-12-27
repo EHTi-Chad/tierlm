@@ -109,7 +109,7 @@ The setup screen shows:
    **model**, its **context** (the KV cache, which grows with the context length you choose), the engine's
    **working memory**, what **other programs** already use, and what's left **free**. If the model doesn't all
    fit, a **System RAM** bar shows the part that goes there. If other programs are using a lot of VRAM (another
-   tierlm window, LM Studio, a game), tierlm says so: close them and click **Rescan**. Integrated
+   tierlm window, a game), tierlm says so: close them and click **Rescan**. Integrated
    graphics, such as Intel Arc in a laptop, are labelled **Shares system RAM**: they work well, but use the
    computer's normal memory.
 2. **GGUF models**: the `.gguf` files in your models folder and its subfolders. Supported ones can be

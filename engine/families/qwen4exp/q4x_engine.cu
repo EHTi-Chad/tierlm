@@ -581,6 +581,8 @@ public:
     }
     static bool env_asked(const char * name) { const char * e = std::getenv(name); return e && e[0] == '1'; }
     // k_router_x: the same, but AMD can ask for it (TIERLM_Q4X_ROUTER2=1): it has never run there
+    // guesses by the model itself pick among the experts in VRAM (TIERLM_Q4X_HOT_GUESS=0: among all, as until Dec 27)
+    static bool hot_on() { static const bool on = !(std::getenv("TIERLM_Q4X_HOT_GUESS") && std::getenv("TIERLM_Q4X_HOT_GUESS")[0] == '0'); return on; }
     static bool router2_on() { static const bool on = env_on("TIERLM_Q4X_ROUTER2") || env_asked("TIERLM_Q4X_ROUTER2"); return on; }
     bool dense2 = env_on("TIERLM_Q4X_DENSE2"), hc_read = env_on("TIERLM_Q4X_HC_READ");   // (build(): off where the card can't)
     float * hcr_part = nullptr, * hcr_ssq = nullptr;
@@ -1096,6 +1098,8 @@ public:
         ra.logits = rlog; ra.cnt = rcnt; ra.sel = sel; ra.wsel = wsel; ra.n_dev = &cur->n;
         const int rxi = li < (int) ramx_of.size() ? ramx_of[(size_t) li] : -1;
         const bool use_plan = rxi < 0 && !(std::getenv("TIERLM_Q4X_PLAN") && std::getenv("TIERLM_Q4X_PLAN")[0] == '0');
+        const bool hot_b = rxi >= 0 && !m.d4 && hot_on();
+        if (hot_b) { ra.slot_of = ramx[(size_t) rxi].slot_of; ra.hot = &cur->hot; }
         if (use_plan) ra.plan = eplan;      // (wave 8) groups listed once by the router; TIERLM_Q4X_PLAN=0: each block scans
         // (a block a row pair, weights fetched before the wait: router.cuh k_router_x; TIERLM_Q4X_ROUTER2=0: k_router)
         if (m.d4) {                                     // (its own build of it: router_pick)
@@ -1103,6 +1107,11 @@ public:
             if (L.router.type == T_F32) go("k_router_x<T_F32,16,V4>", k_router_x<T_F32, 16, true>, g, dim3(kRxThreads), 0, ra);
             else if (L.router.type == T_F16) go("k_router_x<T_F16,16,V4>", k_router_x<T_F16, 16, true>, g, dim3(kRxThreads), 0, ra);
             else go("k_router_x<T_BF16,16,V4>", k_router_x<T_BF16, 16, true>, g, dim3(kRxThreads), 0, ra);
+        }
+        else if (hot_b && router2_on() && router_x_ok(L.router.type, ra)) switch (L.router.type) {
+            case T_F32: go("k_router_x<T_F32,HOT>", k_router_x<T_F32, kRxPer, false, kTopkMax, true>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra); break;
+            case T_F16: go("k_router_x<T_F16,HOT>", k_router_x<T_F16, kRxPer, false, kTopkMax, true>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra); break;
+            default:    go("k_router_x<T_BF16,HOT>", k_router_x<T_BF16, kRxPer, false, kTopkMax, true>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra); break;
         }
         else if (router2_on() && router_x_ok(L.router.type, ra)) switch (L.router.type) {
             case T_F32: go("k_router_x<T_F32>", k_router_x<T_F32>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra); break;
@@ -1354,6 +1363,7 @@ public:
         h_step->n = n; h_step->pos0 = pos0; h_step->undo = n > 1 ? 1 : 0; h_step->n_keep = n > 1 ? 0 : 1;   // (one token: a plain step)
         for (int c = 0; c < WMAX; ++c) h_step->pos[c] = pos0 + c;
         fill_rope(*h_step, pos0);
+        h_step->hot = hot_only ? 1 : 0;
         if (m.tok_embd.data) std::memcpy(h_tok, tokens, (size_t) n * 4);
         else { std::memcpy(h_embd, e, (size_t) n * E * 4); if (m.d4) std::memcpy(h_tok, tokens, (size_t) n * 4); }
         const bool late = K_ple > 0 && !pl && late_ple && takes_late_ple();
@@ -4061,6 +4071,7 @@ public:
         h_step->n = n; h_step->pos0 = pos0; h_step->undo = undo ? 1 : 0; h_step->n_keep = undo ? 0 : n;
         for (int c = 0; c < WMAX; ++c) h_step->pos[c] = pos0 + c;
         fill_rope(*h_step, pos0);
+        h_step->hot = hot_only ? 1 : 0;
         if (sh_) { if (!fill_shared(n)) return 1; shc = d_sh; }
         if (m.tok_embd.data) {
             if (!tokens) { err = "token ids needed"; return 1; }

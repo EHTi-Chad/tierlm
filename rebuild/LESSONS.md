@@ -160,3 +160,5 @@ was slower.
 - A crash address in a log: link the same objects again with `/map`; the low 16 bits don't move, and only the few instructions there that touch memory can be it.
 - Memory used only for prompts isn't kept for good on a small card: an address range, memory behind it while a prompt is read, experts in it between (8 GB, f16: a refused load became 12 times as fast a prompt, replies unchanged). Try each reader at 128K f16 on the smallest card before it is switched on: q4_0 hid that.
 - A build that ends "cannot open file ...exe" leaves the old program, and a test after it proves nothing: stop at a failed build, and never build while a test still runs.
+- Judge prompts from the SSD with real text: numbered lines pick few experts and read ten times as fast (NemoChonk: 117 to 243 tok/s against 10 to 20).
+- A test that turns guessing on for a model without a drafter times something the page doesn't do by default: run it without guesses too.

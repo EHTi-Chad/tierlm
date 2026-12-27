@@ -451,6 +451,8 @@ public:
     // be read. takes_late_ple(): whether this engine's checks can.
     std::function<void()> while_guessing;
     std::function<bool(float *)> late_ple;
+    // the next steps are guesses by the model itself: split layers pick among their experts in VRAM only (nothing asked of RAM or the drive)
+    bool hot_only = false;
     virtual bool takes_late_ple() const { return false; }
     const int32_t * prefill_ids = nullptr;      // prefill() with embd null: the tokens, whose rows it reads on the card (Model::tok_embd)
     virtual std::string prefill_refuse(int n, int pos0, int n_logits) const = 0;   // why prefill() wouldn't take it ("" : it would)

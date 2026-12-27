@@ -42,6 +42,7 @@ struct RouterArgs {
     // [0] the group count, then group g at 1 + g * kPlanInts: expert, m, tokens [16], picks [16]
     int * plan;
     const int * table, * tok;                   // or null: each token id's experts [ids][topk], the window's token ids
+    const int32_t * slot_of; const int * hot;   // the HOT build: experts with slot_of < 0 (not in VRAM) aren't picked while *hot (a guess by the model itself)
 };
 constexpr int kPlanInts = 2 + 2 * kWinMax;
 static inline size_t router_plan_ints(int topk) { return 1 + (size_t) kWinMax * topk * kPlanInts; }
@@ -77,7 +78,8 @@ static __device__ __forceinline__ void router_row_f(const RouterArgs & p, const 
 
 // The picks of one token, by one warp: each lane holds experts lane, lane + 32, ...
 // V4: the kernel's own build for DeepSeek V4 (RT_SQRT_SOFTPLUS, the table). In every model's kernel that code cost OLMoE 3 to 4% of its speed (Dec 26)
-template <bool V4 = false, int TK = kTopkMax>
+// HOT: for layers split between VRAM and RAM, a build of its own for the same reason
+template <bool V4 = false, int TK = kTopkMax, bool HOT = false>
 static __device__ __forceinline__ void router_pick(const RouterArgs & p, int c) {
     const int lane = tlm_lane();
     const volatile float * lg = p.logits + (size_t) c * (p.ne + 1);    // (written by other blocks)
@@ -102,6 +104,16 @@ static __device__ __forceinline__ void router_pick(const RouterArgs & p, int c) 
             if constexpr (V4) v[i] = e < p.ne ? k_sqrt(k_softplus(lg[e])) : 0.0f;
             else v[i] = e < p.ne ? k_sigm(lg[e]) : 0.0f;
             key[i] = e < p.ne ? v[i] + (p.bias ? p.bias[e] : 0.0f) : -INFINITY;
+        }
+    }
+    if constexpr (HOT) {
+        if (p.hot && *(const volatile int *) p.hot) {
+            float in = 0.0f;
+#pragma unroll
+            for (int i = 0; i < PER; ++i) { const int e = 32 * i + lane; if (e < p.ne && p.slot_of[e] >= 0) in += 1.0f; }
+            if (tlm_warp_sum(in) >= (float) p.topk)                        // (too few in VRAM: all of them, as in a plain step)
+#pragma unroll
+                for (int i = 0; i < PER; ++i) { const int e = 32 * i + lane; if (e < p.ne && p.slot_of[e] < 0) key[i] = -INFINITY; }
         }
     }
     float wv[TK];
@@ -266,7 +278,7 @@ static __device__ __forceinline__ void router_x_cols(const RouterArgs & p, const
     }
 }
 
-template <int T, int PER = kRxPer, bool V4 = false, int TK = kTopkMax>                                   // (PER: numbers a thread holds at most, 256 PER a row)
+template <int T, int PER = kRxPer, bool V4 = false, int TK = kTopkMax, bool HOT = false>                                   // (PER: numbers a thread holds at most, 256 PER a row)
 __global__ void TLM_LB1(256) k_router_x(const RouterArgs p) {
     TLM_SHARED float part[kRxRows][32][kRxWarps];
     TLM_SHARED int last;
@@ -313,7 +325,7 @@ __global__ void TLM_LB1(256) k_router_x(const RouterArgs p) {
     tlm_pdl_trigger();                  // (the experts' blocks may take their places now; they wait for this grid's end)
     if (last) {
         __threadfence();
-        for (int c = warp; c < n; c += kRxWarps) router_pick<V4, TK>(p, c);
+        for (int c = warp; c < n; c += kRxWarps) router_pick<V4, TK, HOT>(p, c);
         if (p.plan) {
             __syncthreads();
             router_plan<TK>(p.sel, p.topk, n, p.plan);

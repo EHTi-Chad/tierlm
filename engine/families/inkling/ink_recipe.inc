@@ -111,6 +111,10 @@
         ra.mode = RT_SIGMOID; ra.bias = L.router_bias; ra.renorm = 1; ra.wscale = m.expert_scale; ra.logits = rlog; ra.cnt = rcnt; ra.sel = sel; ra.wsel = wsel; ra.n_dev = &cur->n;
         const int rxi = li < (int) ramx_of.size() ? ramx_of[(size_t) li] : -1;
         if (rxi < 0) ra.plan = eplan;
+        if (rxi >= 0 && hot_on()) {                     // (guesses by the model itself: Engine::hot_only)
+            ra.slot_of = ramx[(size_t) rxi].slot_of; ra.hot = &cur->hot;
+            go("k_router_x<T_F32,16,HOT>", k_router_x<T_F32, 16, false, kTopkMax, true>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra);
+        } else
         go("k_router_x<T_F32,16>", k_router_x<T_F32, 16>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra);
         const int row = pass == 0 ? li : m.n_layer + (pass - 1) * (m.ink_hi - m.ink_lo) + li - m.ink_lo;
         if (picks) copy(picks + (size_t) row * WMAX * NU, sel, (size_t) W * NU * 4, D2D);

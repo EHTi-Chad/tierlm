@@ -147,7 +147,8 @@ int Model::prompt_room_want() const {
     return (int)((bytes + lat) >> 20) + (int)ring + 64;
 }
 uint64_t Model::ram_table_bytes() const {
-    return tok_embd_ && tok_embd_->buffer && tmem::place_is_host(tok_embd_->buffer) ? tmem::bytes(tok_embd_) : 0;
+    const auto host = [](const Tensor* t) -> uint64_t { return t && t->buffer && tmem::place_is_host(t->buffer) ? tmem::bytes(t) : 0; };
+    return host(tok_embd_) + (place_.ssd_ngram ? 0 : host(ple_embd_));      // (the n-gram table too: rows looked up, never computed with)
 }
 
 Model::~Model() {
@@ -2539,9 +2540,11 @@ void Model::LoadState::sec_pool() {
     }
     // Prompts read at once, or 16 tokens at a time? NemoChonk UD-Q8_K_XL on the 5080 PC, 53% of these experts in the pool: a prompt of 8,300 tokens
     // took 26 s against 35, but the replies after it ran at 20 tok/s against 28, and 40 against 51 with no long prompt (Dec 24)
+    // Dec 27: those prompts were numbered lines, which pick few experts; real text reads at 11 to 20 tok/s that way, 1,252 tokens at once 2.8 times as fast.
+    // The replies' loss is the reader's memory: where experts have it between prompts (prompt_lend_), Qwen3-Coder-Next's replies lose nothing, so at once
     const char* const pp = std::getenv("TIERLM_POOL_PREFILL");
     const char* const v4p = std::getenv("TIERLM_D4_PREFILL");             // (DeepSeek V4: its own switch says so. 1,407 tokens in 29 s against 73, replies 2 to 15% slower)
-    pool->prompts_at_once = pp && *pp ? pp[0] != '0' : (hp.dsv4 && v4p && v4p[0] == '1') || (double)s.held >= 0.9 * (double)first.size();
+    pool->prompts_at_once = pp && *pp ? pp[0] != '0' : (hp.dsv4 && v4p && v4p[0] == '1') || m->prompt_lend_ || (double)s.held >= 0.9 * (double)first.size();
     if (!pool->prompts_at_once) std::fprintf(stderr, "RAM pool: prompts are read 16 tokens at a time (%s)\n", pp && *pp ? "TIERLM_POOL_PREFILL=0" : "many experts are on the drive, and replies are faster this way; TIERLM_POOL_PREFILL=1: at once");
     m->pool_ = std::move(pool);
     m->lend_after_prompt_ = true;                                    

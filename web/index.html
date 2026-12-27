@@ -1823,7 +1823,13 @@ async function loadInfo() {
     else setSampling({ temperature: 0.7, top_k: 40, top_p: 0.9, min_p: 0.05, repeat_penalty: 1.1, presence_penalty: 0, ...sv });
   }
   showRec();
-  if (info.path !== specsPath) { specsPath = info.path; lastBench = lastReply = lastPrefill = null; }   // speeds from another model don't carry over
+  if (info.path !== specsPath) {
+    if (specsPath) {                                                  // (another model was here: its numbers leave the Speed box too)
+      tpsShown = null; tpsTarget = 0; $("tps").firstChild.nodeValue = "–";
+      for (const k of ["rtps", "ptps", "lastreply", "reused"]) $(k).textContent = "–";
+    }
+    specsPath = info.path; lastBench = lastReply = lastPrefill = null;
+  }   // speeds from another model don't carry over
   L = info.layers; E = info.experts || 0; K = info.experts_used || 0;
   counts = new Float64Array(L * E); flash = new Float64Array(L * E);
   $("slots").max = Math.max(1, E); $("slots").value = Math.max(1, Math.round(E / 4));
@@ -1896,8 +1902,8 @@ async function loadInfo() {
       : layersMode ? info.ffn_gpu + " of " + L + " layers + their KV cache"
       : "attention " + info.attn_gpu + "/" + L + ", " + what(info.ffn_gpu) + (info.kv_on_gpu ? " + KV cache" : "");
     $("t-ram").textContent = fmtGB(rw + table + kvr);
-    $("t-ram-sub").textContent = info.kv_stream ? "context memory, copied to the card as each word is written" + (table > 0 ? ", and the word table" : "")
-      : rw <= 0 ? (table > 0 ? "the word table: a word reads one row of it" : "spill-over tier (not needed)")
+    $("t-ram-sub").textContent = info.kv_stream ? "context memory, copied to the card as each word is written" + (table > 0 ? ", and the look-up tables" : "")
+      : rw <= 0 ? (table > 0 ? "look-up tables: a word reads a few rows of them" : "spill-over tier (not needed)")
       : hotN > 0 && !layersMode ? (sx > 0 ? (allExperts() - hotN - sx).toLocaleString() + " of the other " + (allExperts() - hotN).toLocaleString() + " experts, the ones used last" : "the other " + (allExperts() - hotN).toLocaleString() + " experts") + (kvr > 0 ? " + KV cache" : "") + ", computed by the CPU"
       : (layersMode ? (L - info.ffn_gpu) + " of " + L + " layers" + (kvr > 0 ? " + their KV cache" : "") : what(L - info.ffn_gpu) + (kvr > 0 ? " + KV cache" : "")) + ", computed by the CPU";
   } else {
@@ -3787,7 +3793,7 @@ function renderSetup() {
     }
     const otherG = p.gpu ? other(p.gpu) : 0;
     if (p.why === "split" && otherG > 1.5 * 1073741824)
-      html += `<div class="memnote">Other programs are using <b>${fmtGB(otherG)}</b> of VRAM (another tierlm window, LM Studio, a game?). Closing them gives tierlm more room; then click <b>Rescan</b>.</div>`;
+      html += `<div class="memnote">Other programs are using <b>${fmtGB(otherG)}</b> of VRAM (another tierlm window, a game?). Closing them gives tierlm more room; then click <b>Rescan</b>.</div>`;
     pl.innerHTML = html;
     const ram = p.wr + p.kvr;
     const onWhat = (p.gpus || []).length > 1 ? `your ${p.gpus.length} GPUs (${p.gpus.map(x => x.dev.description).join(" + ")})` : p.dev.description;

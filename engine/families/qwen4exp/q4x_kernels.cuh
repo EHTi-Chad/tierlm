@@ -22,6 +22,7 @@ struct Step {
     int n_keep;     // commits: tokens kept (in the step: undo ? 0 : n)
     int pos[WMAX];  // pos0 + c
     int r3[3][WMAX], b3[3][WMAX];   // rotary positions, 3 parts: each token's, and its QSA block's first cell's (Engine::set_rope)
+    int hot;        // 1: a guess by the model itself, with the experts in VRAM only (Engine::hot_only)
 };
 
 static __device__ __forceinline__ float silu_f(float x) { return x / (1.0f + expf(-x)); }
