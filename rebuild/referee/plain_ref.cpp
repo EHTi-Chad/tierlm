@@ -1,4 +1,4 @@
-// Inkling 2 (ink_ref.inc), Nemotron 3.5 (nm_ref.inc), DeepSeek V4 (v4_ref.inc), DeepSeek V2 / V3 (and Kimi K2, Moonlight, GLM-4.7-Flash), Llama / Mistral, Qwen2, Qwen3 (dense), Gemma 3, Qwen3 MoE, OLMoE, Mixtral, and Qwen3-Next and Qwen3.5 to 3.8 with experts worked out in plain full-precision maths on the processor, no graphics card and none of the engine's code:
+// SenseNova-Loop (sn_ref.inc), Inkling 2 (ink_ref.inc), Nemotron 3.5 (nm_ref.inc), DeepSeek V4 (v4_ref.inc), DeepSeek V2 / V3 (and Kimi K2, Moonlight, GLM-4.7-Flash), Llama / Mistral, Qwen2, Qwen3 (dense), Gemma 3, Qwen3 MoE, OLMoE, Mixtral, and Qwen3-Next and Qwen3.5 to 3.8 with experts worked out in plain full-precision maths on the processor, no graphics card and none of the engine's code:
 // is the engine right?   plain_ref MODEL.gguf ids.txt engine.txt [engine2.txt ...]
 // engine.txt: `tierlm-logits MODEL --step IDS` or TIERLM_PROMPT_LENS, with TIERLM_STEP_TOP=100. Weights: F32, F16, BF16, Q8_0, Q4_K, Q5_K, Q6_K, MXFP4, NVFP4, IQ4_NL, IQ1 to IQ3. A model in parts: its first file.
 // EXACT=file: the exact answer is saved there, or read from it if it is there (one file per model and ids), so more engine runs cost seconds.
@@ -85,6 +85,7 @@ static void rms(V & x, int64_t k, const V * w) { for (size_t r = 0; r < x.size()
 #include "v4_ref.inc"
 #include "nm_ref.inc"
 #include "ink_ref.inc"
+#include "sn_ref.inc"
 int main(int argc, char ** argv) {
     if (argc < 3) return 1;
     open(argv[1]); q8in = std::getenv("Q8IN") != nullptr; const std::string A = arch + "."; auto kv = [&](const char * k, double d) { return K.count(A + k) ? K[A + k] : d; };
@@ -106,7 +107,7 @@ int main(int argc, char ** argv) {
         for (int i = 0; i < nr / 2; ++i) { const double e = 1 - std::clamp((i - lo) / std::max(hi - lo, 0.001), 0.0, 1.0); yf[i] = (float) (1 / ((1 - e) / F + e)); } }
     V x((size_t) N * E); for (int c = 0; c < N; ++c) row(TT.at("token_embd.weight"), ids[c], &x[(size_t) c * E]); if (g3) for (float & v : x) v *= std::sqrt((float) E);
     const char * ex = std::getenv("EXACT"); V keep; if (FILE * f = ex ? std::fopen(ex, "rb") : nullptr) { _fseeki64(f, 0, SEEK_END); keep.resize(_ftelli64(f) / 4); _fseeki64(f, 0, SEEK_SET); if (std::fread(keep.data(), 4, keep.size(), f) != keep.size() || keep.empty() || keep.size() % N) { std::printf("%s is no answer for these ids\n", ex); return 1; } std::fclose(f); }
-    const bool nm = arch == "nemotron_h_moe", ink = arch.rfind("inkling2", 0) == 0, v4 = arch == "deepseek4" || nm || ink; if (v4 && keep.empty()) x = ink ? ink_hidden(ids) : nm ? nm_hidden(ids) : v4_hidden(ids);   // (v4: a model of its own file)
+    const bool nm = arch == "nemotron_h_moe", ink = arch.rfind("inkling2", 0) == 0, sn = arch == "sensenova_loop", v4 = arch == "deepseek4" || nm || ink || sn; if (v4 && keep.empty()) x = sn ? sn_hidden(ids) : ink ? ink_hidden(ids) : nm ? nm_hidden(ids) : v4_hidden(ids);   // (v4: a model of its own file)
     for (int l = 0; l < (keep.empty() && !v4 ? L : 0); ++l) {
         const std::string B = "blk." + std::to_string(l) + "."; sw = SW > 0 && pat > 0 && (l + 1) % pat != 0; V n = vec(B + "attn_norm.weight"), h = x; rms(h, E, &n); rq(h); V y;
         if (has(B + "ssm_out.weight")) {
@@ -175,7 +176,7 @@ int main(int argc, char ** argv) {
         rq(h); V g = mul(B + "ffn_gate.weight", h), u = mul(B + "ffn_up.weight", h); for (size_t i = 0; i < g.size(); ++i) g[i] = act(g[i]) * u[i];
         rq(g); y = mul(B + "ffn_down.weight", g); if (g3) { n = vec(B + "post_ffw_norm.weight"); rms(y, E, &n); } for (size_t i = 0; i < x.size(); ++i) x[i] += y[i];
     }
-    V n = vec(nm && std::getenv("MTP_HIDDEN") ? "blk." + std::to_string(L - 1) + ".nextn.shared_head_norm.weight" : "output_norm.weight"); rms(x, E, &n); rq(x); V lg = !keep.empty() ? keep : mul(has("output.weight") ? "output.weight" : "token_embd.weight", x); if (ink && keep.empty()) { const size_t a = lg.size() / N, b = (size_t) kv("vocab_size_unpadded", (double) a); const float cap = (float) kv("final_logit_softcapping", 0); V z; for (int c = 0; c < N; ++c) for (size_t i = 0; i < b; ++i) { const float v = lg[c * a + i]; z.push_back(cap > 0 ? cap * std::tanh(v / cap) : v); } lg = z; }
+    V n = vec((nm || sn) && std::getenv("MTP_HIDDEN") ? "blk." + std::to_string(L - 1) + ".nextn.shared_head_norm.weight" : "output_norm.weight"); rms(x, E, &n); rq(x); V lg = !keep.empty() ? keep : mul(has("output.weight") ? "output.weight" : "token_embd.weight", x); if (ink && keep.empty()) { const size_t a = lg.size() / N, b = (size_t) kv("vocab_size_unpadded", (double) a); const float cap = (float) kv("final_logit_softcapping", 0); V z; for (int c = 0; c < N; ++c) for (size_t i = 0; i < b; ++i) { const float v = lg[c * a + i]; z.push_back(cap > 0 ? cap * std::tanh(v / cap) : v); } lg = z; }
     if (ex && keep.empty()) if (FILE * f = std::fopen(ex, "wb")) { std::fwrite(lg.data(), 4, lg.size(), f); std::fclose(f); } const size_t W = lg.size() / N; double nll = 0;
     for (int c = 0; c < N; ++c) { float * p = &lg[c * W]; const float m = *std::max_element(p, p + W); double s = 0; for (size_t i = 0; i < W; ++i) s += std::exp((double) p[i] - m); for (size_t i = 0; i < W; ++i) p[i] = (float) (p[i] - m - std::log(s)); if (c + 1 < N) nll -= p[ids[c + 1]]; }
     std::printf("exact: perplexity %.3f over %d tokens\n", std::exp(nll / (N - 1)), N);

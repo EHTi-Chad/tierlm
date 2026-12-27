@@ -47,6 +47,9 @@ struct layer {
     float* ple_state;
     const void* ple_conv_raw;                    // (the convolution when it isn't in 32-bit floats)
     int ple_conv_type;
+    // SenseNova-Loop: the stream routers before attention and the feed-forward part (null: one stream), and where the streams begin and end
+    const float *sn_aw, *sn_ab, *sn_fw, *sn_fb;
+    int sn_enter, sn_leave;
 };
 
 struct model {
@@ -71,6 +74,8 @@ struct model {
     const float* out_norm;
     mat out_down, out_up, head;
     int n_vocab;
+    int sn, sn_iters, sn_fixed;                  // SenseNova-Loop: 2 streams in some layers, which come one a visit
+    float sn_pre;
 };
 
 } } // namespace tierlm::em

@@ -106,8 +106,16 @@ struct InkLayer {
     std::vector<float *> st;        // and its convolutions' last inputs [kInkRing][k, v, attention out, experts out]
 };
 
+// SenseNova-Loop's layer (engine/families/sensenova): its two stream routers ([rows][2 E], [rows]; null: a layer on one stream), and where the one stream
+// becomes two (enter) and the two one again (leave)
+struct SnLayer {
+    const float * aw = nullptr, * ab = nullptr, * fw = nullptr, * fb = nullptr;
+    bool enter = false, leave = false;
+};
+
 struct Layer {
     int kind = DELTANET;
+    SnLayer sn;
     InkLayer ink;
     MlaLayer mla;
     D4Layer d4;
@@ -240,6 +248,11 @@ struct Model {
     bool rope_pairs = false;
     bool norm_whole = false;        // OLMoE: q_norm [nh hd] and k_norm [nkv hd], over all of a token's heads together
     const float * rope_ff_dev = nullptr;
+    // SenseNova-Loop (sn, with plain; engine/families/sensenova): a layer a visit (the same weights, memories of its own); Layer::sn's on 2 streams.
+    // sn_iters times the mixing matrix is normalised (sn_fixed: the streams are never mixed), sn_pre on the block's input
+    bool sn = false, sn_fixed = false;
+    int sn_iters = 0;
+    float sn_pre = 1.0f;
     // gpt-oss (gpo, with plain): attention with biases, sinks and sliding windows, YaRN, experts with biases (engine/families/gptoss)
     bool gpo = false;
     int n_swa = 0;

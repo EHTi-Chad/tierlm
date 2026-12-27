@@ -9,13 +9,11 @@ the model file to the last word of a reply is tierlm's own code: the file reader
 kernels, the tokenizers, the vision encoder, the server and the web page. It uses neither llama.cpp nor ggml.
 
 It runs **Qwen4-35B-A3B, Qwen3.8 Flash-Next, NemoChonk, Qwen3.5 / 3.6 / 3.8, Qwen3-Next, Qwen3 (with and without experts), Qwen2 / 2.5, Llama 2 / 3, Mistral, OLMoE,
-Gemma 3 and 4, gpt-oss, DeepSeek V2 / V3 / V4 Flash, GLM-4.7-Flash, Nemotron 3.5 and Inkling 2** from GGUF files on one NVIDIA card (GeForce RTX 20 to
-50) on **Windows** (unzip and run). SenseNova-Loop and Flint are not in this version; 0.9.12 still runs them. A web page lets you pick a model and chat; an OpenAI-compatible API
+Gemma 3 and 4, gpt-oss, DeepSeek V2 / V3 / V4 Flash, GLM-4.7-Flash, Nemotron 3.5, Inkling 2 and SenseNova-Loop** from GGUF files on one NVIDIA card (GeForce RTX 20 to
+50) on **Windows** (unzip and run). Flint is not in this version; 0.9.12 still runs it. A web page lets you pick a model and chat; an OpenAI-compatible API
 serves your other apps, also with no page or browser at all: start it from the console.
 
 ### Looped models, on the PC you already have
-
-*SenseNova-Loop runs in version 0.9.12; 0.9.13 runs Inkling 2, the other looped model.*
 
 A looped model runs some of its layers more than once for every word: more thinking from the same weights. tierlm
 runs the loop as a setting of the model, each pass with its own context memory, checked against each model's own
@@ -45,9 +43,9 @@ Thinking off, measured on finished replies of up to 500 tokens of C++. Next for 
 
 - **Everything is tierlm's own code now.** ggml, the library versions up to 0.9.12 used for their math, is gone. Our own CUDA kernels
   read prompts and write replies, and a model bigger than the card still runs from VRAM, then RAM, then the SSD.
-- **Eighteen model families on it:** Qwen4-35B-A3B, Qwen3.8 Flash-Next, NemoChonk, Qwen3.5 / 3.6 / 3.8 (dense and mixture-of-experts),
+- **Nineteen model families on it:** Qwen4-35B-A3B, Qwen3.8 Flash-Next, NemoChonk, Qwen3.5 / 3.6 / 3.8 (dense and mixture-of-experts),
   Qwen3-Next and Qwen3-Coder-Next, Qwen3 and Qwen3 MoE, Qwen2 / 2.5, Llama 2 / 3 and Mistral, OLMoE, Gemma 3 and 4, gpt-oss, DeepSeek V2 / V3
-  (GLM-4.7-Flash, Kimi K2 and Moonlight share its layout), DeepSeek V4 Flash, Nemotron 3.5 and Inkling 2.
+  (GLM-4.7-Flash, Kimi K2 and Moonlight share its layout), DeepSeek V4 Flash, Nemotron 3.5, Inkling 2 and SenseNova-Loop.
 - **Long prompts are read up to 2,048 tokens at once** in most families, also with experts in RAM: Qwen4-35B-A3B UD-Q4_K_M at about
   3,200 tok/s on an RTX 5080 (16 GB, 128K context, 16-bit).
 - **NVFP4 files** have their own fast path on RTX 50 cards.
@@ -55,7 +53,7 @@ Thinking off, measured on finished replies of up to 500 tokens of C++. Next for 
 - **Settings:** the CPU thread count and "Fast cores first" work with the new engine. Settings the engine now decides by itself (flash attention, one GPU pass, how
   to split) are off the page.
 - **NVIDIA GeForce RTX 20 to 50 only, one card.** Not in this version: AMD and Intel cards, PCs with no graphics card, several cards for one model,
-  SenseNova-Loop and Flint. Version 0.9.12 stays up for those.
+  Flint. Version 0.9.12 stays up for those.
 
 ### New in 0.9.12: the first ROCm build for AMD cards, a model tree, a phone layout, an accuracy check
 
@@ -1208,8 +1206,8 @@ to send one in, start tierlm with `start-tierlm-with-log.bat` and attach the new
 ### Supported models
 
 **In this version:** **Qwen4-35B-A3B, Qwen3.8 Flash-Next, NemoChonk, Qwen3.5 / 3.6 / 3.8, Qwen3-Next, Qwen3 (with and without experts), Qwen2 / 2.5, Llama 2 / 3, Mistral, OLMoE,
-Gemma 3 and 4, gpt-oss, DeepSeek V2 / V3 / V4 Flash, GLM-4.7-Flash, Nemotron 3.5 and Inkling 2**, and embedding models
-(BERT-style and Nomic). The table below is what 0.9.12 and earlier were tested with; SenseNova-Loop and Flint run there only.
+Gemma 3 and 4, gpt-oss, DeepSeek V2 / V3 / V4 Flash, GLM-4.7-Flash, Nemotron 3.5, Inkling 2 and SenseNova-Loop**, and embedding models
+(BERT-style and Nomic). The table below is what 0.9.12 and earlier were tested with; Flint runs there only.
 
 | Family | Tested on real weights |
 |---|---|

@@ -182,7 +182,7 @@ Plan plan_placement(const Input& in, const Io& io) {
     // output layer (also in VRAM) follows straight on.
     std::stable_sort(groups.begin(), groups.end(), [&](const Group& a, const Group& b) {
         if (a.prio != b.prio) return a.prio < b.prio;
-        if (a.prio == 4 && in.visits(a.layer) != in.visits(b.layer)) return in.visits(a.layer) > in.visits(b.layer);   // (experts a word needs several times first)
+        if ((a.prio == 4 || (a.prio == 3 && in.dense_ffn)) && in.visits(a.layer) != in.visits(b.layer)) return in.visits(a.layer) > in.visits(b.layer);   // (experts a word needs several times first)
         return a.prio == 2 ? a.layer > b.layer : a.layer < b.layer;
     });
     std::vector<int> on_gpu, on_cpu;

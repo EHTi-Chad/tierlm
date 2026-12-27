@@ -83,15 +83,21 @@
         if (e && e[0] == '0') return;
         std::vector<int> order;
         for (int pass = 0; pass < 2; ++pass) for (int k = 0; k < (int) dn.size(); ++k) if (dn[(size_t) k].pinned == (pass == 1)) order.push_back(k);
+        // (SenseNova-Loop: a layer a word runs twice is here twice, with the same weights. It goes first, and is copied once)
+        auto runs = [&](int k) { int c = 0; for (const DnPart & x : dn) c += x.w[0].data == dn[(size_t) k].w[0].data; return c; };
+        if (m.sn) std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return runs(a) > runs(b); });
         size_t at = 0;
         for (int k : order) {
             const DnPart & d = dn[(size_t) k];
             const size_t need = d.at[2] + ((d.n[2] + 255) & ~(size_t) 255);
-            if (at + need > room) continue;
+            const uint8_t * there = nullptr;
+            for (const auto & g : dn_guest) if (dn[(size_t) g.first].w[0].data == d.w[0].data) there = g.second;
+            if (!there && at + need > room) continue;
             Layer & L = m.layers[(size_t) d.li];
             Mat * const w[3] = {&L.gate_s, &L.up_s, &L.down_s};
-            for (int q = 0; q < 3; ++q) { *w[q] = d.w[q]; w[q]->data = from + at + d.at[q]; }
+            for (int q = 0; q < 3; ++q) { *w[q] = d.w[q]; w[q]->data = (there ? there : from + at) + d.at[q]; }
             ramx_of[(size_t) d.li] = -1;                // (its mailbox stays, never written to)
+            if (there) continue;
             dn_guest.push_back({k, from + at});
             at += need;
         }

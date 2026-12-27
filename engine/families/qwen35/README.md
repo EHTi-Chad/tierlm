@@ -166,4 +166,4 @@ model's head.
   (library prefill kernels exist), M-RoPE image positions, Qwen3-Next `ssm_in` files.
 - Qwen3-Next's `ssm_ba` runs as 2 x Hk row segments (8 small launches a layer at Hk = 16): a load-time repack would make
   it one (KERNELS_NEEDED.md item 7).
-- sensenova_loop (qwen35 + loop + mHC) is not registered here.
+- sensenova_loop (qwen35 + loop + mHC): engine/families/sensenova, in the shared step (q4x).

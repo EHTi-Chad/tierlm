@@ -31,7 +31,7 @@
 
 namespace tierlm {
 
-static const char* kArchs[] = { "qwen4exp", "nemochonk", "qwen35", "qwen35moe", "qwen3next", "gpt-oss", "gemma4", "gemma3", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe", "deepseek2", "deepseek4", "nemotron_h_moe", "inkling2", "inkling2_loop" };
+static const char* kArchs[] = { "qwen4exp", "nemochonk", "qwen35", "qwen35moe", "qwen3next", "gpt-oss", "gemma4", "gemma3", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe", "deepseek2", "deepseek4", "nemotron_h_moe", "inkling2", "inkling2_loop", "sensenova_loop" };
 bool arch_supported(const std::string& arch) {
     if (arch == "qwen3next") { const char* e = std::getenv("TIERLM_Q3N"); if (e && e[0] == '0') return false; }   // (TIERLM_Q3N=0: off)
     if (arch == "gemma3") { const char* e = std::getenv("TIERLM_G3"); if (e && e[0] == '0') return false; }   // (TIERLM_G3=0: off)
@@ -39,6 +39,7 @@ bool arch_supported(const std::string& arch) {
     if (arch == "deepseek4") { const char* e = std::getenv("TIERLM_D4"); if (e && e[0] == '0') return false; }   // (TIERLM_D4=0: off)
     if (arch == "nemotron_h_moe") { const char* e = std::getenv("TIERLM_NM"); if (e && e[0] == '0') return false; }   // (TIERLM_NM=0: off)
     if (arch == "inkling2" || arch == "inkling2_loop") { const char* e = std::getenv("TIERLM_INK"); if (e && e[0] == '0') return false; }   // (TIERLM_INK=0: off)
+    if (arch == "sensenova_loop") { const char* e = std::getenv("TIERLM_SN"); if (e && e[0] == '0') return false; }   // (TIERLM_SN=0: off)
     for (const char* a : kArchs) if (arch == a) return true;
     return false;
 }
@@ -139,7 +140,7 @@ int Model::prompt_room_want() const {
     const int64_t N = std::clamp(me ? std::atoi(me) : 2048, 48, 4096), ring = std::max(16, re ? std::atoi(re) : 384);
     const int64_t E = hp_.n_embd, HC = std::max(1, hp_.hc), NU = hp_.n_expert_used, F = hp_.n_ff_exp, pairs = std::min(N * NU, std::max<int64_t>(N, 8192));
     // (a token: the streams three times, the picks' outputs, about 16 rows of its own width, a drafter's taps; a pair: gate and up, their product twice)
-    const int64_t bytes = N * E * 4 * (3 * HC + NU + 16 + 8) + N * 4 * 3 * std::max(0, hp_.is_moe() ? 0 : hp_.n_ff) + pairs * F * 12;
+    const int64_t bytes = N * E * 4 * (3 * HC + hp_.mhc + NU + 16 + 8) + N * 4 * 3 * std::max(0, hp_.is_moe() ? 0 : hp_.n_ff) + pairs * F * 12;
     int64_t lat = 0;                            // latent attention: q twice, and 32,768 rows of queries and sums at a time (ds_recipe.inc)
     if (hp_.mla) { const int64_t H = std::max(1, hp_.n_head), sub = std::min<int64_t>(N, std::max<int64_t>(16, 32768 / H / 16 * 16));
                    lat = N * (H * (hp_.nope + hp_.n_rot) * 4 + hp_.q_lora * 6 + hp_.head_dim * 4 + H * hp_.v_dim * 2 + (int64_t)hp_.n_ff * 10) + sub * H * (hp_.head_dim + hp_.kv_lora) * 4; }
@@ -303,7 +304,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
         return a;
     }();
     if (!file_arch.empty() && !arch_supported(file_arch))
-        throw std::runtime_error("models of type '" + file_arch + "' are not supported yet (this version runs Llama, Mistral, Qwen2 to Qwen4, NemoChonk, OLMoE, DeepSeek V2 to V4, Nemotron 3.5, Inkling 2, gpt-oss, Gemma 3 and Gemma 4)");
+        throw std::runtime_error("models of type '" + file_arch + "' are not supported yet (this version runs Llama, Mistral, Qwen2 to Qwen4, NemoChonk, OLMoE, DeepSeek V2 to V4, Nemotron 3.5, Inkling 2, SenseNova-Loop, gpt-oss, Gemma 3 and Gemma 4)");
     if (o.parallel > 1 && !Model::own_conns(file_arch, o.parallel)) {
         std::fprintf(stderr, "connections: models of type %s take one at a time so far\n", file_arch.c_str());
         o.parallel = 1;
@@ -1952,7 +1953,7 @@ void Model::LoadState::sec_placement() {
         const bool q4 = ((hp.arch == "qwen4exp" && hp.hc) || ((hp.arch == "qwen35moe" || hp.arch == "qwen3next") && !off("TIERLM_Q35")) || hp.plain_moe() || (hp.deepseek() && !off("TIERLM_DS")) || hp.dsv4 || hp.mamba || (hp.ink && !off("TIERLM_INK")) || (hp.gptoss() && !off("TIERLM_GPO")) || (hp.gemma4 && hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && (m->kv_t_ == NT_F16 || !off("TIERLM_Q4X_KV")) &&
                         cuda_like(tmem::queue_name(m->gpus_[0])) && !off("TIERLM_Q4X_POOL") && !off("TIERLM_Q4X_RAMX");
         pool_ok = m->tlm_on_ && m->tlm_v2_ && (hp.nemochonk || q4) && !off("TIERLM_COLD_ALL");
-        in.dense_ffn = m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen35" || hp.plain_tf() || (hp.gemma && !hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && cuda_like(tmem::queue_name(m->gpus_[0])) &&
+        in.dense_ffn = m->tlm_on_ && m->tlm_v2_ && (hp.arch == "qwen35" || hp.sensenova || hp.plain_tf() || (hp.gemma && !hp.is_moe() && !off("TIERLM_G4"))) && G == 1 && Model::own_conns(hp.arch, opt.parallel) && cuda_like(tmem::queue_name(m->gpus_[0])) &&
                        !off("TIERLM_Q35") && !off("TIERLM_FFN_RAM");   // (TIERLM_FFN_RAM=0: whole layers in RAM, as before)
         in.kv_row = hp.deepseek() && m->tlm_on_ && m->tlm_v2_ && opt.parallel <= 1;
         in.cold_all = pool_ok;

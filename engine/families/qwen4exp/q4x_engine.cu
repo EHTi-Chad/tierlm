@@ -40,6 +40,7 @@
 #include "../deepseek4/d4_kernels.cuh"
 #include "../nemotron/nm_kernels.cuh"
 #include "../inkling/ink_kernels.cuh"
+#include "../sensenova/sn_kernels.cuh"
 
 #include <algorithm>
 #include <chrono>
@@ -898,6 +899,7 @@ public:
 #include "../deepseek4/d4_recipe.inc"
 #include "../nemotron/nm_recipe.inc"
 #include "../inkling/ink_recipe.inc"
+#include "../sensenova/sn_recipe.inc"
 
     int gate_of(const Layer & L) const { return L.wq.ne1 == 2 * (int64_t) nh * hd ? 1 : 0; }   // (attention with an output gate: q's rows hold both)
     void prep_plain(AttnPrepArgs & ap, const Layer & L) const { ap.bq = L.bq; ap.bk = L.bk; ap.bv = L.bv; ap.pairs = m.rope_pairs ? 1 : 0; ap.ff = m.rope_ff_dev; ap.whole = m.norm_whole ? 1 : 0; }
@@ -928,7 +930,9 @@ public:
             else go("k_ple", k_ple<false>, dim3(HC), dim3(1024), 0, pp);
         }
         pmark(P_MIXA);
-        if (!mixer(L.mix_attn, true, W, "attention mixer")) return false;
+        const bool two = m.sn && L.sn.aw;
+        const SnStreams streams(*this, two);            // (SenseNova-Loop: X, injf and HC are the two streams' from here on)
+        if (!(two ? sn_mixer(L, false, W) : mixer(L.mix_attn, true, W, "attention mixer"))) return false;
         for (size_t j = 0; j < o.tap_layers.size(); ++j)       // a DFlash tap: this layer's attention input
             if (o.tap_layers[j] == li)
                 for (int c = 0; c < W; ++c) copy(taps + ((size_t) c * o.tap_layers.size() + j) * E, h + (size_t) c * E, (size_t) E * 4, D2D);
@@ -1049,7 +1053,7 @@ public:
             if (!products({{L.wo, wseg(L.wo, WE_INJECT, nullptr, 0)}}, oq, oq_cols(), nh * hd, W, "attention out")) return false;
         }
         pmark(P_MIXF);
-        if (!mixer(L.mix_ffn, true, W, "feed-forward mixer")) return false;
+        if (!(two ? sn_mixer(L, true, W) : mixer(L.mix_ffn, true, W, "feed-forward mixer"))) return false;
         if (m.plain && !L.router.data) {                // a dense model: gate and up, SwiGLU, down
             const int fxi = li < (int) ramx_of.size() ? ramx_of[(size_t) li] : -1;
             if (fxi >= 0) {                             // in RAM: the CPU worker's, posted and waited for as a split layer's only pick
@@ -2392,6 +2396,7 @@ public:
         PT(yshp, float, (size_t) N * E); PT(tapsp, float, (size_t) N * (ntap > 0 ? ntap : 1) * E); PT(pfst, Step, N / 16 + 1);
         PT(xnp, float, (size_t) N * HC * E * w1); PT(xqp, A8g, (size_t) N * HC * E / 32 * w1); PT(dnp, float, (size_t) std::max(N * 4, 8192) * (m.hc_rank + HC) * w1); PT(zqp, A8g, (size_t) N * std::max(32, m.hc_rank) / 32);
         PT(gp, float, (size_t) N * HC * E * w2); PT(ptok, int32_t, N); PT(pleqp, A8g, (size_t) N * std::max(32, K_ple) / 32); PT(h16p, uint16_t, (size_t) N * E * w2); PT(act16p, uint16_t, (size_t) pf_pairs * F * w2); PT(rlogp, float, (size_t) N * (m.n_expert + 1));
+        if (m.sn) { PT(X2p, float, (size_t) N * sn::kMS * E); PT(injf2p, float, (size_t) N * sn::kMS); }
         if (m.ink) ink_pf_list(N, [&](void ** p, size_t bytes) { take(p, bytes); });
         size_t hk = 0, hv = 0;                          // (keys and values in RAM: a slice of them, and the rows' running sums)
         for (const Layer & L : m.layers) if (L.kv_host) { hk = std::max(hk, L.k_row); hv = std::max(hv, L.v_row); }
@@ -2596,7 +2601,7 @@ public:
     // a stream mixer over all n columns (prefill_hc.cuh). TIERLM_Q4X_PREFILL_WIDE=0: 16 at a time, as first written
     bool pf_wide(const Mixer & mx, bool inject) const {
         static const bool on = !(std::getenv("TIERLM_Q4X_PREFILL_WIDE") && std::getenv("TIERLM_Q4X_PREFILL_WIDE")[0] == '0');
-        if (m.plain) return on && HC == 1 && E <= kPfHcPer * 1024;
+        if (m.plain) return (on || m.sn) && HC == 1 && E <= kPfHcPer * 1024;
         return on && HC * E <= kPfHcPer * 1024 && HC <= kHcMax && E % 32 == 0 && m.hc_rank % 32 == 0 && mx.up.data && (mx.di.data || (mx.down.data && (!inject || mx.inj.data)));
     }
     // TIERLM_Q4X_PREFILL_SUB=n (default 1024): the mixers n columns at a time (512 to 2,048: within 3%, Dec 23)
@@ -2840,7 +2845,7 @@ public:
             }
             pf_base();
             if (L.ple_key.data) pf_mark("n-gram");
-            if (pf_wide(L.mix_attn, true) && !(m.g4 && li > 0) && !pf_mixer(L.mix_attn, true, n)) return false;   // (Gemma: with the launch before it)
+            if (pf_wide(L.mix_attn, true) && !(m.g4 && li > 0) && !(m.sn && L.sn.aw ? sn_pf_mixer(L, false, n) : pf_mixer(L.mix_attn, true, n))) return false;   // (Gemma: with the launch before it)
             pf_mark("mixers");
             for (int j = 0; j < ntap; ++j)
                 if (o.tap_layers[(size_t) j] == li)
@@ -2994,13 +2999,14 @@ public:
             pf_owed = yp;                               // (added to the streams by the next mixer's norm, or by pf_settle)
             if (!pf_wide(L.mix_ffn, true)) pf_settle(n);
             if (m.plain && !L.router.data) {            // a dense model: gate and up, SwiGLU, down
-                if (pf_wide(L.mix_ffn, true)) { if (!pf_mixer(L.mix_ffn, true, n)) return false; }
+                if (pf_wide(L.mix_ffn, true)) { if (!(m.sn && L.sn.aw ? sn_pf_mixer(L, true, n) : pf_mixer(L.mix_ffn, true, n))) return false; }
                 else {
                     for (int k = 0; k < nch; ++k) { pf_chunk(k); if (!mixer(L.mix_ffn, true, 16, "feed-forward norm")) return false; }
                     pf_base();
                 }
                 if (dense_ram && dn_k < (int) dn.size() && dn[(size_t) dn_k].li == li ? !dn_run(li, n) : !pf_shared(L, n)) return false;
                 pf_owed = yshp;
+                if (L.sn.leave) sn_pf_leave(n);
                 pf_mark("feed-forward");
                 continue;
             }
@@ -3246,7 +3252,7 @@ public:
         if (m.g4 && !g4_begin(W)) return false;
         if (m.ink) { if (!ink_body(W)) return false; }
         else for (int li = 0; li < m.n_layer; ++li)
-            if (!layer(li, m.layers[li], W, tr, tp, undo_mode)) return false;
+            { if (!layer(li, m.layers[li], W, tr, tp, undo_mode)) return false; if (m.layers[li].sn.leave) sn_leave(W); }
         // (family mode: the core's n_keep in device memory. Standalone undo steps always carry n_keep 0 (accept() or the
         // check's own accept step advances the state), so the replay here would read and rewrite every DeltaNet memory
         // unchanged: skipped)
@@ -3297,7 +3303,7 @@ public:
         if (m.d4) { hc_read = false; m.dfl.on = false; m.mtp.on = false; }
         if (m.nm) { xp_on = hc_read = false; m.dfl.on = false; m.mtp.draft_vocab = 0; }
         if (m.ink) { xp_on = hc_read = false; m.dfl.on = false; m.mtp.on = false; o.want_hidden = o.trace = false; o.tap_layers.clear(); }
-        if (m.nc ? !nc_shapes() : m.gpo ? !gpo_shapes() : m.g4 ? !g4_shapes() : m.d4 ? !d4_shapes() : m.nm ? !nm_shapes() : m.ink ? !ink_shapes() : !check_shapes()) return false;
+        if (m.nc ? !nc_shapes() : m.gpo ? !gpo_shapes() : m.g4 ? !g4_shapes() : m.d4 ? !d4_shapes() : m.nm ? !nm_shapes() : m.ink ? !ink_shapes() : !check_shapes() || !sn_shapes()) return false;
         // 16-bit n-gram taps: F32 copies (made below, once the stream exists)
         gdn_index.assign((size_t) m.n_layer, -1);
         for (int i = 0; i < m.n_layer; ++i) {
@@ -3467,7 +3473,7 @@ public:
             if (!r_sync(stream, e3)) return fail(e3);
             gdn_tab = (GdnCommitLayer *) t;
         }
-        if (m.mla && !m.rope_ff.empty()) {
+        if ((m.mla || (m.plain && !m.gpo && !m.g4)) && !m.rope_ff.empty()) {
             void * t = nullptr;
             const size_t fb = m.rope_ff.size() * sizeof(float);
             if ((int) m.rope_ff.size() != m.n_rot / 2) return fail("rotation divisors of an unexpected count");
@@ -3476,7 +3482,7 @@ public:
             r_copy(t, m.rope_ff.data(), fb, H2D, stream);
             std::string e3;
             if (!r_sync(stream, e3)) return fail(e3);
-            mla_ff = (float *) t;
+            if (m.mla) mla_ff = (float *) t; else m.rope_ff_dev = (float *) t;
         }
         if (!m.nc && !m.nm && !m.gpo && (!m.ink || ink_pf_on()) && (!m.d4 || d4_pf_on()) && (!m.g4 || g4_pf_refuse().empty()) && o.prompts && (ramx.empty() || (pf_ram_on() && (o.ram_expert || o.ram_fetch) && m.n_expert > 0) || (pf_ram_on() && dn_model())) && !pf_alloc()) {   // (no room: prompts are read 16 tokens at a time)
             std::fprintf(stderr, "engine: long prompts are read 16 tokens at a time (%s)\n", err.c_str());
@@ -3667,6 +3673,7 @@ public:
             TAKE(dout, float, (size_t) 2 * WMAX + 2 * WMAX * DFL_KMAX);
             dtoks = (int32_t *) dout; dsure = dout + WMAX; dids = (int32_t *) (dout + 2 * WMAX); dqp = dout + 2 * WMAX + WMAX * DFL_KMAX;
         }
+        if (m.sn) { TAKE(X2, float, Wn * sn::kMS * E); TAKE(injf2, float, Wn * sn::kMS); TAKE(sn_part, float, Wn * (sn::kMS * E / sn::kSlice) * (sn::kRows + 1)); }
         TAKE(X, float, Wn * HC * E); TAKE(xn, float, Wn * HC * E); TAKE(xq, A8g, Wn * HC * E / 32);
         TAKE(sd, float, Wn * HC * m.hc_rank); TAKE(inj, float, Wn * HC * HC); TAKE(injf, float, Wn * HC);
         TAKE(h, float, Wn * E); TAKE(hq, A8g, Wn * E / 32);
@@ -3753,6 +3760,8 @@ public:
         auto mix = [&](const Mixer & x) { vec(x.norm, (size_t) HC * E); mat(x.di); mat(x.down); mat(x.inj); mat(x.up); };
         auto reg_layer = [&](const Layer & L) {
             mix(L.mix_attn); mix(L.mix_ffn);
+            for (const float * w : {L.sn.aw, L.sn.fw}) vec(w, (size_t) sn::kRows * 2 * E);
+            for (const float * b : {L.sn.ab, L.sn.fb}) vec(b, sn::kRows);
             for (const Mat * w : {&L.qkvz, &L.qkv, &L.z, &L.ba, &L.beta, &L.alpha, &L.ssm_out, &L.wq, &L.wk, &L.wv, &L.wo, &L.idx_q, &L.idx_k,
                                   &L.router, &L.gate_up, &L.gate, &L.up, &L.down, &L.gate_s, &L.up_s, &L.down_s, &L.gate_inp_s, &L.ple_key, &L.ple_value, &L.mla.wq_a, &L.mla.wkv_a}) mat(*w);
             if (m.mla) { add_range(L.mla.kb.data, L.mla.kb.nb2 * (size_t) nh); add_range(L.mla.vb.data, L.mla.vb.nb2 * (size_t) nh); vec(L.mla.q_a_norm, m.q_lora); vec(L.mla.kv_a_norm, m.kv_lora); vec(L.router_bias, m.n_expert); }

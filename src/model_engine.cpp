@@ -242,7 +242,8 @@ void* q4x_create(int dev, const void* gm, char* err, size_t err_len) {
     m.n_expert = g.n_expert; m.n_expert_used = g.n_expert_used; m.n_ff_exp = g.n_ff_exp; m.n_ff_shexp = g.n_ff_shexp;
     m.expert_renorm = g.expert_renorm != 0; m.expert_scale = g.expert_scale != 0.0f ? g.expert_scale : 1.0f;
     m.mla = g.mla != 0; m.q_lora = g.q_lora; m.kv_lora = g.kv_lora; m.nope = g.nope; m.v_dim = g.v_dim; m.n_ff_lead = g.n_ff_lead; m.router_sigmoid = g.router_sigmoid != 0;
-    if (m.mla) m.rope_ff = q4x_rope_ff;
+    m.rope_ff = q4x_rope_ff;
+    m.sn = g.sn != 0; m.sn_iters = g.sn_iters; m.sn_fixed = g.sn_fixed != 0; m.sn_pre = g.sn_pre;
     m.ple_dim = g.ple_dim; m.ple_heads = g.ple_heads; m.ple_kernel = g.ple_kernel; m.ple_dil = g.ple_dil;
     m.n_vocab = g.n_vocab;
     m.out.norm = g.out_norm; m.out.down = q4m(g.out_down); m.out.up = q4m(g.out_up);
@@ -253,6 +254,7 @@ void* q4x_create(int dev, const void* gm, char* err, size_t err_len) {
         tlm::q4x::Layer& L = m.layers[(size_t)i];
         L.kind = a.kind == em::DELTANET ? tlm::q4x::DELTANET : tlm::q4x::ATTENTION;
         L.mix_attn = q4mix(a.mix_attn); L.mix_ffn = q4mix(a.mix_ffn);
+        L.sn.aw = a.sn_aw; L.sn.ab = a.sn_ab; L.sn.fw = a.sn_fw; L.sn.fb = a.sn_fb; L.sn.enter = a.sn_enter != 0; L.sn.leave = a.sn_leave != 0;
         L.qkvz = q4m(a.qkvz); L.qkv = q4m(a.qkv); L.z = q4m(a.z); L.ba = q4m(a.ba); L.beta = q4m(a.beta); L.alpha = q4m(a.alpha);
         L.ssm_out = q4m(a.ssm_out);
         L.conv_w = a.conv_w; L.dt = a.dt; L.a = a.a; L.ssm_norm = a.ssm_norm; L.conv_state = a.conv_state; L.ssm_state = a.ssm_state;
@@ -473,7 +475,7 @@ void engine_settle() {
 
 std::vector<std::string> new_engine_families() {
 #if defined(TIERLM_Q4X_ENGINE)
-    return {"qwen4exp", "nemochonk", "qwen35", "qwen35moe", "qwen3next", "gpt-oss", "gemma4", "gemma3", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe", "deepseek2", "deepseek4", "nemotron_h_moe", "inkling2", "inkling2_loop"};
+    return {"qwen4exp", "nemochonk", "qwen35", "qwen35moe", "qwen3next", "gpt-oss", "gemma4", "gemma3", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe", "deepseek2", "deepseek4", "nemotron_h_moe", "inkling2", "inkling2_loop", "sensenova_loop"};
 #else
     return {};
 #endif
@@ -1165,7 +1167,7 @@ bool Model::engine_make() {
     const bool nc = false, q35 = false, ptf = false, gpo = false, g4 = false, d4 = false, nm = false, ink = false;
 #endif
     const bool own = nc || gpo || g4 || d4 || nm || ink;                  // (a model of its own, made whole: engine_nc_model, engine_gpo_model, engine_g4_model)
-    if (!own && !q35 && (hp.arch != "qwen4exp" || !hp.hc)) return no("only Qwen4-35B-A3B's family, NemoChonk, Qwen3.5 to 3.8, Qwen3-Next, gpt-oss, Gemma 3 and 4, Llama, Mixtral, Qwen2, Qwen3, OLMoE, DeepSeek V2, V3 and V4, Nemotron 3.5 and Inkling 2 so far");
+    if (!own && !q35 && (hp.arch != "qwen4exp" || !hp.hc)) return no("only Qwen4-35B-A3B's family, NemoChonk, Qwen3.5 to 3.8, Qwen3-Next, gpt-oss, Gemma 3 and 4, Llama, Mixtral, Qwen2, Qwen3, OLMoE, DeepSeek V2, V3 and V4, Nemotron 3.5, Inkling 2 and SenseNova-Loop so far");
 #if defined(TIERLM_Q4X_EMU)                      // (tests: the engine's kernels on the host emulator, weights in RAM)
     const bool emu = tlm_v2_;
 #else
@@ -1197,8 +1199,19 @@ bool Model::engine_make() {
     if (n_seq > 1 && (!own_conns(hp.arch, n_seq) || !tlm_v2_)) return no("several connections");
     if (n_seq > 1 && region < 64) return no("several connections with so little context each");
     if (n_seq > 1 && !seq_region_ && hi_ > 0) return no("several connections, after conversations have begun");
+    // the layers in the order a word runs them, (layer, pass). SenseNova-Loop: the engine takes every visit as a layer, the weights shared, the memories
+    // each pass's own (Inkling 2 hands its passes over itself)
+    std::vector<std::pair<int, int>> run;
+    for (int i = 0; i < hp.n_layer; ++i) {
+        if (hp.sensenova && hp.looped() && i == hp.loop_lo)
+            for (int p = 0; p < hp.loop_passes; ++p) for (int k = hp.loop_lo; k < hp.loop_hi; ++k) run.push_back({k, p});
+        if (!(hp.sensenova && hp.looped() && i >= hp.loop_lo && i < hp.loop_hi)) run.push_back({i, 0});
+    }
+    const int n_run = (int)run.size();
 #if defined(TIERLM_Q4X_ENGINE)
     q4x_seqs = Q4xSeqs{};
+    q4x_rope_ff.clear();
+    if (hp.sensenova) q4x_rope_ff = hp.rope_ff;
     if (n_seq > 1) {
         q4x_seqs.n = n_seq; q4x_seqs.ctx = region;
         for (const QsaLayer& Q : qsa_) if (Q.ratio < 1 || region % Q.ratio) return no("several connections with these attention blocks");
@@ -1211,12 +1224,12 @@ bool Model::engine_make() {
             even = even && d % 4 == 0;
             return d / 4;
         };
-        for (int i = 0; i < hp.n_layer; ++i) q4x_seqs.next.push_back({next(layers_[i].conv_states), next(layers_[i].ssm_states), next(layers_[i].ple_states)});
+        for (int v = 0; v < n_run; ++v) { const Layer& y = loop_slot(run[v].first, run[v].second); q4x_seqs.next.push_back({next(y.conv_states), next(y.ssm_states), next(y.ple_states)}); }
         if (!even) return no("several connections, their memories not laid out evenly");
     }
 #endif
-    if (!gpo && !g4 && !d4 && ((rope_freqs_ && !ptf) || (!hp.rope_ff.empty() && !hp.deepseek()))) return no("scaled rotary positions");
-    if ((hp.mla && !hp.deepseek()) || (hp.mamba && !nm) || (hp.nemochonk && !nc) || (hp.dsv4 && !d4) || (hp.ink && !ink) || hp.mhc) return no("this architecture");
+    if (!gpo && !g4 && !d4 && ((rope_freqs_ && !ptf) || (!hp.rope_ff.empty() && !hp.deepseek() && !hp.sensenova))) return no("scaled rotary positions");
+    if ((hp.mla && !hp.deepseek()) || (hp.mamba && !nm) || (hp.nemochonk && !nc) || (hp.dsv4 && !d4) || (hp.ink && !ink) || (hp.mhc && (!hp.sensenova || hp.mhc != 2)) || (hp.looped() && !ink && !hp.sensenova)) return no("this architecture");
 #if defined(TIERLM_Q4X_ENGINE)
     const bool v2 = tlm_v2_;
     if (v2) { tlm_create_ = q4x_create; tlm_step_ = q4x_step; tlm_err_ = q4x_error; tlm_free_ = q4x_free; tlm_window_ = q4x_window; tlm_accept_ = q4x_accept; tlm_mtp_ = q4x_mtp_step; tlm_check_ = q4x_check; tlm_mtpd_ = q4x_mtp_dist; tlm_mtpk_ = q4x_mtp_chain; tlm_short_add_ = q4x_short_add; tlm_short_stats_ = q4x_short_stats;
@@ -1226,7 +1239,8 @@ bool Model::engine_make() {
     if (!tlm_create_ || !tlm_step_ || !tlm_err_ || !tlm_free_) return no("this build has no new engine");
 
     em::model m{};
-    m.n_layer = hp.n_layer; m.n_embd = hp.n_embd; m.hc = q35 ? 1 : hp.hc; m.rms_eps = hp.rms_eps;
+    m.sn = hp.sensenova && hp.mhc ? 1 : 0; m.sn_iters = hp.mhc_iters; m.sn_fixed = hp.mhc_fixed ? 1 : 0; m.sn_pre = hp.mhc_pre_scale;
+    m.n_layer = n_run; m.n_embd = hp.n_embd; m.hc = q35 ? 1 : hp.hc; m.rms_eps = hp.rms_eps;
     m.hc_prescaled = hc_pre_ ? 1 : 0;
     m.ssm_state = hp.ssm_state; m.ssm_k_heads = hp.ssm_k_heads; m.ssm_v_heads = hp.ssm_v_heads; m.ssm_conv = hp.ssm_conv;
     m.dn_sigmoid_gate = hp.dn_sigmoid_gate ? 1 : 0; m.v_grouped = hp.v_grouped ? 1 : 0;
@@ -1255,7 +1269,7 @@ bool Model::engine_make() {
         if (!ple_embd_) return no("the n-gram table is missing");
         m.ple_dim = hp.ple_dim; m.ple_heads = hp.ngram.heads(); m.ple_kernel = hp.ple_kernel; m.ple_dil = hp.ngram.ngram;
     }
-    std::vector<em::layer> L((size_t)hp.n_layer);
+    std::vector<em::layer> L((size_t)n_run);
     int ctx = 0;
 #if defined(TIERLM_Q4X_ENGINE)
     if (own) ctx = nc_model.ctx;
@@ -1268,9 +1282,16 @@ bool Model::engine_make() {
     };
     const tmem::Kind pin_kind = gpus_.empty() ? nullptr : tmem::dev_host_kind(tmem::queue_device(gpus_[0]));   // (page-locked RAM)
     const char* const pin_name = pin_kind ? tmem::kind_name(pin_kind) : nullptr;
-    for (int i = 0; i < hp.n_layer && !own; ++i) {
-        const Layer& y = layers_[i];
-        em::layer& l = L[(size_t)i];
+    for (int v = 0; v < n_run && !own; ++v) {
+        const int i = run[v].first;
+        const Layer& y = run[v].second ? loop_slot(i, run[v].second) : layers_[i];
+        em::layer& l = L[(size_t)v];
+        if (m.sn && i >= hp.mhc_lo && i < hp.mhc_hi) {
+            l.sn_aw = f32p(need(y.mhc_a_w, "a stream router")); l.sn_ab = f32p(need(y.mhc_a_b, "a stream router"));
+            l.sn_fw = f32p(need(y.mhc_f_w, "a stream router")); l.sn_fb = f32p(need(y.mhc_f_b, "a stream router"));
+            if (!l.sn_aw || !l.sn_ab || !l.sn_fw || !l.sn_fb) return no("stream routers that aren't 32-bit");
+            l.sn_enter = i == hp.mhc_lo; l.sn_leave = i == hp.mhc_hi - 1;
+        }
         auto mixer = [&](em::mixer& mx, Tensor* norm, Tensor* di, Tensor* down, Tensor* inj, Tensor* up) {
             mx.norm = f32p(need(norm, "a mixer's norm"));
             mx.di = mat_of(need(di, "a mixer")); mx.down = mat_of(need(down, "a mixer")); mx.inj = mat_of(need(inj, "a mixer")); mx.up = mat_of(need(up, "a mixer"));
@@ -1339,7 +1360,7 @@ bool Model::engine_make() {
                     if (!cb || !tmem::place_is_host(cb)) return no("feed-forward parts not in host memory in the file's layout");
                 }
                 Q4xRamx r;
-                r.layer = i;
+                r.layer = v;
                 r.slot_of.assign(1, -1); r.ram_index.assign(1, 0);
                 auto em = [](const Tensor* t) { tlm::cpu::ExpertMat x; x.base = (const uint8_t*)t->data; x.type = (int)t->type; x.es = t->nb[2]; x.rs = t->nb[1]; return x; };
                 r.cpu.xw = r.cpu.d = hp.n_embd; r.cpu.ff = (int)y.down->ne[0];
@@ -1994,6 +2015,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
             for (Tensor* t : {y.conv_states.empty() ? nullptr : y.conv_states[0], y.ssm_states.empty() ? nullptr : y.ssm_states[0],
                                    y.ple_states.empty() ? nullptr : y.ple_states[0]})
                 if (t) tmem::fill(t, 0, 0, tmem::bytes(t));
+    if (pos == 0 && hp.sensenova) for (Tensor* t : loop_states_of(0)) tmem::fill(t, 0, 0, tmem::bytes(t));   // (and the later passes' own)
     const int E = hp.n_embd;
     if (!qsa_.empty() && !tlm_bk_ok_) {
         if (!qsa_kc_ok_) qsa_upload();
@@ -2219,6 +2241,7 @@ bool Model::engine_shared(const int32_t* ids, int n_tok, const std::vector<SeqGr
             for (const Layer& y : layers_)
                 for (const auto* v : {&y.conv_states, &y.ssm_states, &y.ple_states})
                     if (g.seq < (int)v->size() && (*v)[g.seq]) tmem::fill((*v)[g.seq], 0, 0, tmem::bytes((*v)[g.seq]));
+            if (hp_.sensenova) for (Tensor* t : loop_states_of(g.seq)) tmem::fill(t, 0, 0, tmem::bytes(t));
         }
         for (int i = 0; i < g.n; ++i, ++t) { seq[t] = g.seq; pos[t] = p0 + i; first[t] = t - i; }
     }
