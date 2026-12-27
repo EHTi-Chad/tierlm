@@ -603,7 +603,10 @@ limited by RAM speed either way. The embedding table, looked up by row rather th
 - **Routing capture.** When asked, each layer's expert ranking (`argsort` of router probabilities) is marked
   as an output and read back after the step. This is what feeds the dashboard's expert map, and it will feed
   the hot-expert cache.
-- **VRAM kept free.** On Windows a GPU that runs out of memory quietly borrows system RAM through the driver, and
+- **VRAM kept free.** Since 0.9.13: the card's free memory is read at the load, what the engine will take is worked out and
+  kept, and 512 MB more (640 on 20 GB and up) are left for other programs (`room_scan` in load.cpp; `TIERLM_APPS_MB`). It is
+  read again after the load; only a card left clearly shorter is loaded once more. What follows is how it came to be.
+  On Windows a GPU that runs out of memory quietly borrows system RAM through the driver, and
   the work on it gets about 20 times slower (Qwen3.8 Flash-Next fell to 1.2-1.7 tok/s on an RTX 5090). So the
   loader keeps VRAM free for the GPU's working memory: after loading, it reads how big the scheduler's compute
   buffers really are, adds scratch for the GPU engine and the driver (1/32 of the card, 192 to 640 MB:
