@@ -36,6 +36,8 @@ std::vector<int> fast_cpus(std::string* what = nullptr);
 // threads or more (more threads than fast cores: not kept). TIERLM_CPU_CORES=fast: on from the start.
 void set_fast_cores(bool on);
 bool fast_cores_on();
+// The calling thread, number `i` of `n`, onto its fast core where that's chosen and there are enough of them (else it's left alone).
+void keep_on_fast_core(int i, int n);
 
 // The instruction sets of this processor that tierlm uses, e.g. "AVX2 FMA F16C" or "AVX512 AVX512_VNNI ...".
 std::string cpu_features();

@@ -13,6 +13,7 @@
 #include "families/qwen4exp/q4x.h"
 #include "cpu/cpu.h"
 #include "cpu/worker.h"
+#include "backends.h"
 #include "tlm/mailbox.h"
 #include "platform/mapped_file.h"
 #include <thread>
@@ -150,6 +151,7 @@ struct Q4xRamx {
     std::vector<std::vector<uint8_t>> own;       // (tests: slot arrays made here)
 };
 struct Q4xBox {
+    int wk_threads = 0;                          // (the worker's, for keep_on_fast_core; before wk: its threads read it)
     std::unique_ptr<tlm::cpu::Worker> wk;        // (before e: destroyed after the engine that posts to it)
     std::unique_ptr<tlm::q4x::Engine> e;
     std::string err;
@@ -159,6 +161,12 @@ struct Q4xBox {
     RamPool* pool = nullptr;                     // the model's RAM pool (the split layers' ramx point to it too)
 };
 std::vector<Q4xRamx> q4x_ramx;                   // (set by engine_make just before tlm_create_; moved into the box)
+// The processor's threads for the part in RAM: the panel's "CPU threads" (0: not said, the physical cores), one of them
+// left for the card's own. TIERLM_Q4X_RAM_THREADS: that many, whatever the panel says
+int ram_threads(int panel) {
+    static const int fixed = [] { const char* e = std::getenv("TIERLM_Q4X_RAM_THREADS"); return e ? std::atoi(e) : 0; }();
+    return fixed > 0 ? fixed : std::max(1, (panel > 0 ? panel : (int)std::thread::hardware_concurrency() / 2) - 1);
+}
 Q4xBox* q4x_box = nullptr;                       // the engine made last (one model, one engine)
 // (set by engine_make just before tlm_create_: the drafter inputs the engine writes every step, and the MTP block)
 bool q4x_want_hidden = false;
@@ -288,9 +296,9 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len) {
     q4x_ramx.clear();
     if (!b->ramx.empty()) {                      // experts in RAM: the CPU worker, armed around each step
         tlm::cpu::Worker::Options wo;
-        const char* te = std::getenv("TIERLM_Q4X_RAM_THREADS");
-        const int hw = (int)std::thread::hardware_concurrency();
-        wo.threads = te && std::atoi(te) > 0 ? std::atoi(te) : std::max(1, hw / 2 - 1);   // (physical cores, one left for the card's thread)
+        wo.threads = b->wk_threads = ram_threads(0);
+        wo.init = [](int i, void* u) { keep_on_fast_core(i, ((Q4xBox*)u)->wk_threads); };
+        wo.init_user = b;
         b->wk.reset(new tlm::cpu::Worker(wo));
         o.ram_user = b->wk.get();
         o.ram_begin = [](void* u) { ((tlm::cpu::Worker*)u)->begin(); };
@@ -1826,6 +1834,16 @@ void Model::engine_ngram_ahead(const std::vector<int32_t>& rows) {
 }
 
 // One reply word by the engine. False: not taken, nothing changed; tlm_why_ says why.
+void Model::engine_threads(int n) {
+#if defined(TIERLM_Q4X_ENGINE)
+    if (n <= 0 || !tlm_) return;
+    Q4xBox* b = (Q4xBox*)tlm_;
+    if (b->wk && ram_threads(n) != b->wk->threads()) { b->wk_threads = ram_threads(n); b->wk->set_threads(b->wk_threads); }
+#else
+    (void)n;
+#endif
+}
+
 bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int seq, bool image, int snapshots, bool want_hidden,
                         int n_logits, const void* groups, EvalOut& res) {
 #if defined(TIERLM_Q4X_ENGINE)

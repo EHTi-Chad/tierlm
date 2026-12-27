@@ -79,6 +79,7 @@ public:
     // RAM layers [box->layer_lo, box->layer_hi) of the family's CpuLayers (width() numbers a row, in and out).
     int add_layers(RelayBox* box, CpuLayers* layers);
     void clear();
+    void set_threads(int n);            // from the next step on (between steps only): the panel's thread count, or one being measured
     int threads() const { return pool_->threads(); }
     Pool& pool() { return *pool_; }
 

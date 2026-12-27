@@ -236,6 +236,7 @@ public:
     const Placement& placement() const { return place_; }
     const std::string& kv_split_why() const { return kv_split_why_; }
     bool kv_stream() const { return kv_stream_; }
+    int kv_layers_out() const { return kv_layers_out_; }   // layers whose context memory waits in RAM, read there by the card
     uint64_t kv_streamed_bytes() const { return kv_streamed_bytes_; }   // (those keys and values, in bytes)
     uint64_t kv_staging_bytes() const { return 0; }
     const EvalStats& stats() const { return stats_; }
@@ -290,6 +291,7 @@ public:
     // (spare: vectors the caller is done with, used again for the scores: a new one of 1 MB costs about 0.1 ms)
     std::vector<std::vector<float>> eval_seqs(const std::vector<SeqInput>& in, int n_threads, std::vector<int32_t>* routing = nullptr,
                                               std::vector<std::vector<float>>* spare = nullptr);
+    static bool takes_connections(const std::string& arch) { return own_conns(arch, 2); }   // the others write one reply at a time
     int n_seq_max() const { return (int)seq_cells_.size(); }
     int seq_past(int s) const { return (int)seq_cells_[s].size(); }
     void seq_reset(int s);                        // forget conversation s (s = 0: like reset())

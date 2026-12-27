@@ -16,8 +16,8 @@ OLMoE) but not yet everything on Hugging Face. See [Supported models](#supported
   an SSD and reads them as needed, more slowly ([the SSD tier](#models-bigger-than-your-ram-the-ssd-tier)). Small
   models that fit in the GPU run with less RAM.
 - **Disk space** for the models you download (1 to 60 GB each) plus about 1 GB for tierlm.
-- **Optional: a GPU** for much faster replies: NVIDIA GeForce, Intel Arc (including the built-in Arc graphics in
-  Core Ultra laptops) or AMD Radeon. Which download has your card's engine is in step 1. Without a GPU, tierlm runs on the CPU, which is slower but works.
+- **A graphics card:** an NVIDIA GeForce RTX 20, 30, 40 or 50 card with its current driver. Version 0.9.13 needs one;
+  other cards, and PCs with none, run version 0.9.12. Which download is yours is in step 1.
 - Keep your **graphics driver up to date**.
 
 On Linux, or to build it yourself, see [BUILD.md](BUILD.md).
@@ -131,9 +131,9 @@ The setup screen shows:
    come from the experts in VRAM (see the [FAQ](FAQ.md)). With a DFlash 2 drafter next to the model (0.9.11),
    **Guesses from** chooses the drafter or the MTP draft layer: the drafter, at 4 guesses a check, is fastest when
    the model fits in VRAM (Qwen4-35B-A3B on an RTX 5090: about 350 tok/s on code, against about 280 with the draft
-   layer); with experts in RAM each extra guess costs more, so try both. **Advanced** has more: flash attention, prompt batch size,
-   active experts per token, a seed for repeatable replies, how to split a model that doesn't fit in VRAM,
-   **Keep the busiest experts in VRAM** (off by default; see the [FAQ](FAQ.md)), a **VRAM limit**, and **Force CPU**.
+   layer); with experts in RAM each extra guess costs more, so try both. **Advanced** has more: prompt batch size,
+   active experts per token, a seed for repeatable replies,
+   **Keep the busiest experts in VRAM** (off by default; see the [FAQ](FAQ.md)), and a **VRAM limit**.
    Or click **Find the fastest settings** and let tierlm measure what's fastest on your PC.
 
 Click **Load and start chatting**. A bar shows the loading progress; big models take a minute or so, and the

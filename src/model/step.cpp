@@ -219,6 +219,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
         struct RopeOf { Model& m; ~RopeOf() { m.step_rope_ = nullptr; } } rope_of{*this};
         step_rope_ = &rope; step_rope_pos_ = tok_pos[0];
         gap_tick("step: lending, context memory");
+        engine_threads(n_threads);
         if (engine_step(ids, n_tok, tok_pos[0], cells[0], tok_seq[0], any_image, snapshots, want_hidden, n_logits, groups, res)) {
             gap_tick("step: keeping keys");
             // (the experts it picked, when some are in RAM: the VRAM ones then follow the conversation, and the busiest are

@@ -8,12 +8,14 @@ the project, making the design calls, and testing and debugging it on real hardw
 the model file to the last word of a reply is tierlm's own code: the file reader, the memory planner, the GPU and processor
 kernels, the tokenizers, the vision encoder, the server and the web page. It uses neither llama.cpp nor ggml.
 
-It runs **Qwen4-35B-A3B, Qwen3.8 Flash-Next, NemoChonk, Qwen3.5 / 3.6 / 3.8 (dense and mixture-of-experts), gpt-oss and Gemma 4** from GGUF files on one NVIDIA card (GeForce RTX 20 to
-50) on **Windows** (unzip and run). Models are added one family at a time; version 0.9.12 still runs the older ones (Llama,
-Qwen2, Qwen3, DeepSeek and others). A web page lets you pick a model and chat; an OpenAI-compatible API
+It runs **Qwen4-35B-A3B, Qwen3.8 Flash-Next, NemoChonk, Qwen3.5 / 3.6 / 3.8, Qwen3-Next, Qwen3 (with and without experts), Qwen2 / 2.5, Llama 2 / 3, Mistral, OLMoE,
+Gemma 3 and 4, gpt-oss, DeepSeek V2 / V3 / V4 Flash, GLM-4.7-Flash, Nemotron 3.5 and Inkling 2** from GGUF files on one NVIDIA card (GeForce RTX 20 to
+50) on **Windows** (unzip and run). SenseNova-Loop and Flint are not in this version; 0.9.12 still runs them. A web page lets you pick a model and chat; an OpenAI-compatible API
 serves your other apps, also with no page or browser at all: start it from the console.
 
 ### Looped models, on the PC you already have
+
+*SenseNova-Loop runs in version 0.9.12; 0.9.13 runs Inkling 2, the other looped model.*
 
 A looped model runs some of its layers more than once for every word: more thinking from the same weights. tierlm
 runs the loop as a setting of the model, each pass with its own context memory, checked against each model's own
@@ -38,6 +40,22 @@ experts. tierlm runs Unsloth's files and llama.cpp's layout (`inkling2_loop`), w
 | the same laptop, Linux (KDE neon) | UD-IQ3_XXS (11.7 GB) | 3.7 GB VRAM + 8.1 GB RAM, VRAM experts following the conversation, 32K context | 13.4 tok/s (0.9.4) |
 
 Thinking off, measured on finished replies of up to 500 tokens of C++. Next for both: reading images.
+
+### New in 0.9.13: tierlm's own engine, start to finish
+
+- **Everything is tierlm's own code now.** ggml, the library versions up to 0.9.12 used for their math, is gone. Our own CUDA kernels
+  read prompts and write replies, and a model bigger than the card still runs from VRAM, then RAM, then the SSD.
+- **Eighteen model families on it:** Qwen4-35B-A3B, Qwen3.8 Flash-Next, NemoChonk, Qwen3.5 / 3.6 / 3.8 (dense and mixture-of-experts),
+  Qwen3-Next and Qwen3-Coder-Next, Qwen3 and Qwen3 MoE, Qwen2 / 2.5, Llama 2 / 3 and Mistral, OLMoE, Gemma 3 and 4, gpt-oss, DeepSeek V2 / V3
+  (GLM-4.7-Flash, Kimi K2 and Moonlight share its layout), DeepSeek V4 Flash, Nemotron 3.5 and Inkling 2.
+- **Long prompts are read up to 2,048 tokens at once** in most families, also with experts in RAM: Qwen4-35B-A3B UD-Q4_K_M at about
+  3,200 tok/s on an RTX 5080 (16 GB, 128K context, 16-bit).
+- **NVFP4 files** have their own fast path on RTX 50 cards.
+- **Fixed since preview 8**, which stopped at once on processors without AVX-512 (Ryzen 5000 and older, Intel 12th to 14th generation).
+- **Settings:** the CPU thread count and "Fast cores first" work with the new engine. Settings the engine now decides by itself (flash attention, one GPU pass, how
+  to split) are off the page.
+- **NVIDIA GeForce RTX 20 to 50 only, one card.** Not in this version: AMD and Intel cards, PCs with no graphics card, several cards for one model,
+  SenseNova-Loop and Flint. Version 0.9.12 stays up for those.
 
 ### New in 0.9.12: the first ROCm build for AMD cards, a model tree, a phone layout, an accuracy check
 
@@ -850,7 +868,7 @@ fastest memory**, and that is what tierlm is built around (the tiering idea was 
 | Memory | What tierlm puts there | Why |
 |---|---|---|
 | **VRAM** (GPU) | Attention, the router and the context (KV cache) of every layer, then as many experts or layers as fit | Used for every word, and the GPU reads its memory fastest |
-| **System RAM** (CPU) | The rest: experts of an MoE model, or whole layers of a dense one | Needed less often; the CPU works on them with the best instructions it has (AVX2, AVX-512) |
+| **System RAM** (CPU) | The rest: experts of an MoE model, or part of a dense one's feed-forward layers | Needed less often; the CPU works on them with the best instructions it has (AVX2, AVX-512) |
 | **SSD** (NVMe) | Rarely used experts and lookup tables, read as each word needs them | For models bigger than VRAM and RAM together: Qwen3.8 Flash-Next (120 GB) runs at 37 tok/s on a 32 GB GPU with 64 GB of RAM |
 
 It makes a large difference: the 17 GB Qwen3.6-35B-A3B on an 8 GB laptop GPU runs at 13 tok/s split by whole layers,
@@ -897,7 +915,7 @@ decoding helps most.
 
 - **Tier loader**: a model that doesn't fit in VRAM is split automatically. Mixture-of-experts models keep attention,
   the router and the context in VRAM and put the experts in RAM, so the CPU reads only the few experts each word
-  picks; dense models are split by whole layers, each RAM layer kept wholly on the CPU so a token changes device once.
+  picks; dense models keep attention in VRAM and put part of their feed-forward layers in RAM.
 - **Hot experts**: tierlm learns which experts each model actually uses as you chat and can keep exactly those in
   VRAM; optionally they **follow the conversation**, a few swapped in per word.
 - **Speculative decoding**: the model's own draft layer (MTP, in Qwen3.5 / 3.6 / 3.8, Qwen3-Next and Qwen3.8 Flash-Next) guesses ahead
@@ -1146,8 +1164,8 @@ model in system RAM, automatically. On a laptop RTX 3070 with 8 GB, the 14.7 GB 
   to the size of GPU memory and RAM together, less about 8 GB for Windows and your other apps, run entirely from
   memory, which is fastest (the table below). Bigger ones run too, with the parts used least read from an SSD as
   needed, more slowly (the SSD tier: a 120 GB model on 32 GB of VRAM and 64 GB of RAM).
-- **A GPU** (optional, but much faster): an NVIDIA GeForce RTX card, Intel Arc or AMD Radeon. Without one,
-  tierlm runs on the CPU.
+- **A graphics card:** an NVIDIA GeForce RTX 20, 30, 40 or 50 card with its current driver. Version 0.9.13 needs one;
+  other cards, and PCs with none, run version 0.9.12.
 
 | GPU memory | RAM | Biggest model all in memory, roughly |
 |---|---|---|
@@ -1189,8 +1207,9 @@ to send one in, start tierlm with `start-tierlm-with-log.bat` and attach the new
 
 ### Supported models
 
-**In this version:** **Qwen4-35B-A3B, Qwen3.8 Flash-Next, NemoChonk, Qwen3.5 / 3.6 / 3.8 (dense and mixture-of-experts), gpt-oss and Gemma 4**, and embedding models
-(BERT-style and Nomic). The table below is what 0.9.12 and earlier were tested with; its other families run there only.
+**In this version:** **Qwen4-35B-A3B, Qwen3.8 Flash-Next, NemoChonk, Qwen3.5 / 3.6 / 3.8, Qwen3-Next, Qwen3 (with and without experts), Qwen2 / 2.5, Llama 2 / 3, Mistral, OLMoE,
+Gemma 3 and 4, gpt-oss, DeepSeek V2 / V3 / V4 Flash, GLM-4.7-Flash, Nemotron 3.5 and Inkling 2**, and embedding models
+(BERT-style and Nomic). The table below is what 0.9.12 and earlier were tested with; SenseNova-Loop and Flint run there only.
 
 | Family | Tested on real weights |
 |---|---|

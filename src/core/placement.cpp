@@ -119,9 +119,11 @@ Plan plan_placement(const Input& in, const Io& io) {
             int n_out = 0;
             const size_t ram = in.ram_free > ((size_t)4 << 30) ? in.ram_free - ((size_t)4 << 30) : 0;     // (page-locked: never more than there is)
             for (int il = 0; il < in.n_layer && big > 0; ++il)
-                if (in.kv_bytes[il] == big && (core > budget || (in.kv_layers_ram > 0 ? n_out < in.kv_layers_ram : core + parts > budget && (n_out + 1) * big <= ram))) { kv_out[il] = true; core -= big; ++n_out; }
+                if (in.kv_bytes[il] == big && (core > budget || (in.kv_layers_ram > 0 ? n_out < in.kv_layers_ram : in.kv_layers_ram == -1 && core + parts > budget && (n_out + 1) * big <= ram))) { kv_out[il] = true; core -= big; ++n_out; }
             if (core > budget) std::fill(kv_out.begin(), kv_out.end(), false);
             else if (n_out) {
+                p.kv_layers_out = n_out;
+                p.kv_split_why = fmt("In use: %d layers' context memory is in RAM (%.1f GB), and the card reads it from there.", n_out, n_out * big / 1e9); p.why_set = true;
                 kv_need -= n_out * big; kv_ram_bytes += n_out * big;
                 io.say(fmt("context memory: %d layers' keys and values in RAM, read by the card from there (%.2f GB); the rest on the card (%.2f GB)\n", n_out, n_out * big / 1e9, kv_need / 1e9));
             }
@@ -139,6 +141,7 @@ Plan plan_placement(const Input& in, const Io& io) {
         for (int il = 0; il < in.n_layer; ++il)
             if (in.kv_bytes[il] > 0 && out + in.kv_bytes[il] <= ram && (core > budget || n_out < in.kv_layers_ram)) { kv_out[il] = true; core -= in.kv_bytes[il]; out += in.kv_bytes[il]; ++n_out; }
         if (n_out) {
+            p.kv_layers_out = n_out;
             kv_need -= out; kv_ram_bytes += out;
             io.say(fmt("context memory: %d of %d layers' in RAM, read by the card from there (%.2f GB); the rest on the card (%.2f GB)\n", n_out, in.n_layer, out / 1e9, kv_need / 1e9));
         }

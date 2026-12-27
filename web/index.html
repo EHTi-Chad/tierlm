@@ -898,7 +898,7 @@ window.FIT = (() => {
         <div>
           <label for="thr">CPU threads: <span id="thrv"></span></label>
           <input id="thr" type="range" min="1" max="8" step="1">
-          <div class="help">Used for any work that runs on the CPU. On laptops, fewer threads is often faster.</div>
+          <div class="help">For the part of a model that is in RAM. One of them looks after the graphics card. On laptops, fewer threads is often faster.</div>
           <div id="fastrow" hidden style="margin-top:6px"><select id="fastsel" title="Which cores the CPU threads use"><option value="all">Any cores (Windows decides)</option><option value="fast">Fast cores first</option></select>
             <div class="help" id="fasthelp"></div></div>
         </div>
@@ -910,17 +910,18 @@ window.FIT = (() => {
         </div>
         <div class="help" id="ssdhelp"></div>
       </div>
+      <!-- hidden rows below: settings of versions before 0.9.13. The engine does each one the best way by itself, or (Force CPU, several graphics cards) can't yet -->
       <details id="adv">
         <summary>Advanced</summary>
         <div class="settings">
-          <div>
+          <div hidden>
             <label class="chk"><input type="checkbox" id="fa" checked> Flash attention</label>
             <div class="help" id="fahelp">Faster attention that reads the context once. Turn off only to compare or troubleshoot.</div>
           </div>
           <div>
             <label for="batchsel">Prompt batch size</label>
             <select id="batchsel"><option value="0" selected>Auto</option><option>64</option><option>128</option><option>256</option><option>512</option><option>1024</option><option>2048</option><option>4096</option></select>
-            <div class="help">Tokens read at once when processing a prompt. Auto: 4096 or 2048 when part of the model is in RAM on an NVIDIA card (the card then does that part's work for long prompts), 256 otherwise. Bigger can be faster for long prompts but needs more VRAM to work in.</div>
+            <div class="help">Tokens read at once when processing a prompt. Auto is right for nearly everyone: up to 2048 at once.</div>
           </div>
           <div>
             <label for="experts">Active experts per token: <span id="expv"></span></label>
@@ -956,9 +957,10 @@ window.FIT = (() => {
             <label for="connsel">Connections (replies written at once)</label>
             <select id="connsel"><option value="1">1: one reply at a time (fastest for one person)</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="6">6</option><option value="8">8</option><option value="12">12</option><option value="16">16</option></select>
             <div class="help">For several people or apps using one tierlm. Each connection gets its own context of the length chosen above (the purple part of the bars grows with each), and the replies are written together, so the total speed goes up while each reply gets slower. Speculative decoding works while one reply is writing, and is off while several are. <b>Find the fastest settings</b> measures 1, 2, 4… at once and recommends the most that keeps every reply at or above the speed below. More requests than connections wait in line.</div>
+            <div id="connone" class="help" hidden>This kind of model writes one reply at a time for now: more requests wait their turn.</div>
             <div id="connrec" class="help" hidden></div>
           </div>
-          <div>
+          <div hidden>
             <label for="splitsel">When the model doesn't fit in VRAM</label>
             <select id="splitsel"><option value="auto">Automatic (recommended)</option><option value="layers">Split by whole layers</option><option value="experts">Attention in VRAM, experts in RAM</option></select>
             <div class="help">Automatic uses experts in RAM for mixture-of-experts models and whole layers for the rest. Experts in RAM: the GPU does all the attention and the CPU only the few experts each word picks, much faster for MoE models (Qwen3.6-35B-A3B on an RTX 3070 laptop: 33 against 13 tok/s). Whole layers: the GPU and CPU hand over once per word; best for dense models.</div>
@@ -975,7 +977,7 @@ window.FIT = (() => {
             <label class="chk"><input type="checkbox" id="liveexp"> Let the VRAM experts follow the conversation</label>
             <div class="help">Goes with the setting above: while you chat, experts the conversation keeps using move into VRAM in place of ones it stopped using (a few per word, copied from RAM). Helps when a chat is about something different from what the model learned, such as code after a lot of plain text. Uses more RAM: the experts in VRAM are kept in RAM as well. Works even before tierlm has learned anything about the model.</div>
           </div>
-          <div>
+          <div hidden>
             <label class="chk"><input type="checkbox" id="mailbox" checked> One GPU pass per word for experts in RAM</label>
             <div class="help">Mixture-of-experts models with experts in RAM: the GPU sends each layer's experts that live in RAM to a CPU worker and carries on with its own work, picking up the answer in the same pass, instead of handing every layer over to the CPU and back. Much faster replies (Qwen4-35B-A3B on an RTX 5090 capped like a 16 GB card, 256K context: about 140 against 76 tok/s), the same answers. One NVIDIA or AMD (ROCm) card. Turn it off to go back to the earlier way if replies stop or slow down on your PC.</div>
           </div>
@@ -997,7 +999,7 @@ window.FIT = (() => {
             <input id="ramkeep" type="number" value="0" min="0" step="0.5">
             <div class="help">0 keeps 3 GB or 12% of RAM free, whichever is more, for programs you open after loading. Raise it if you open big programs while a model runs; what's open when it loads is already left alone.</div>
           </div>
-          <div>
+          <div hidden>
             <label class="chk"><input type="checkbox" id="forcecpu"> Force CPU</label>
             <div class="help">Ignore the GPU and run everything on the CPU. Useful for troubleshooting.</div>
           </div>
@@ -1309,11 +1311,11 @@ window.FIT = (() => {
           and RAM are free for other programs. The next message, from here or an app, loads it again with the same settings first.</div>
         <div class="lrow2 hostonly">
           <label for="kvsplitsel">Split context memory</label>
-          <select id="kvsplitsel"><option value="auto">Automatic</option><option value="off">Off (as in 0.9.7)</option></select>
+          <select id="kvsplitsel"><option value="auto">Automatic</option><option value="off">Off</option></select>
         </div>
         <div class="help hostonly" id="kvsplithelp">When a model only just misses your card, tierlm can keep every layer on the card and hold
-          part of the context memory in RAM, copied to the card as it's needed. Automatic uses this only where it's faster on this PC.
-          Off always moves whole layers to the CPU instead, as 0.9.7 did. Applies to every model, from its next load.</div>
+          part of the context memory in RAM, and the card reads it from there. Automatic uses this only where it's faster on this PC.
+          Off keeps context memory on the card wherever it fits, and part of the model runs on the CPU instead. Applies to every model, from its next load.</div>
         <div class="help hostonly" id="kvsplitnow" hidden></div>
         <label class="lrow" for="sysprompt">System prompt</label>
         <textarea id="sysprompt" rows="3" placeholder="Optional: instructions the model follows in every reply"></textarea>
@@ -1746,7 +1748,7 @@ function renderMove() {
   const GB = b => b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : Math.round(b / 1048576).toLocaleString() + " MB";
   const rate = (b, ms) => ms > 0 ? (b / 1e9 / (ms / 1000)).toFixed(1) + " GB/s" : "–";
   const rows = [];
-  const what = info.experts > 0 ? "Experts in RAM" : "Weights in RAM";   // (a dense model: whole layers)
+  const what = info.experts > 0 ? "Experts in RAM" : "Weights in RAM";
   if (m.ram_weights > 0)
     rows.push([what, GB(m.ram_weights) + (m.ram_pinned > m.ram_weights / 2 ? ", pinned" :
       ", not pinned (slower copies)")]);
@@ -1825,7 +1827,7 @@ async function loadInfo() {
   $("mapcard").hidden = !moe; $("hitcard").hidden = !moe; $("densenote").hidden = moe;
   const dn = moe ? "" : `${info.name} is a dense model: every word uses all of its ${L} layers, so there are no experts to map. ` +
     (info.kv_stream ? `All of its layers are on the card; ${fmtGB(info.kv_streamed_bytes || 0)} of its context memory waits in RAM and is copied to the card as each word is written (split context memory).`
-                    : "When it doesn't fit in VRAM, tierlm splits it by whole layers between VRAM and RAM.");
+                    : "When it doesn't fit in VRAM, tierlm keeps attention there and part of the feed-forward layers in RAM.");
   $("densenote").textContent = dn;
   renderKvHint();
   renderFid();
@@ -3283,8 +3285,8 @@ const WORK = 768 * 1048576;
 // KV cache size relative to 16-bit: q8_0 stores 32 values in 34 bytes, q5_0 in 22, q4_0 in 18.
 const KV_FACTOR = { f16: 1, f32: 2, q8_0: 34 / 64, q5_0: 22 / 64, q4_0: 18 / 64 };
 // The split mode tierlm will use: Automatic means experts in RAM for mixture-of-experts models (the CPU then only
-// reads the few experts each token picks), whole layers for the rest.
-function splitMode() { const v = $("splitsel").value; return v !== "auto" ? v : (selModel && selModel.experts ? "experts" : "layers"); }
+// reads the few experts each token picks), feed-forward parts for the rest.
+function splitMode() { return "experts"; }                    // everything but experts (a dense model: its feed-forward parts) on the card first
 // Why a long request failed, in words: when the connection itself broke ("network error", "Failed to fetch"),
 // check whether tierlm is still running. If it isn't, it stopped during the request: its console window says why.
 async function whyFailed(e) {
@@ -3400,22 +3402,21 @@ function plan() {
   const held = heldNow(gpu);
   const ramFree = cpu ? cpu.free + held.ram : 0;
   const base = { W, KV, gpu, cpu, held, ramFree };
-  if ($("forcecpu").checked || !gpu)
-    return withSsd({ ...base, dev: cpu, wv: 0, kvv: 0, wr: W, kvr: KV, why: $("forcecpu").checked ? "forced" : "nogpu" });
+  if (!gpu)
+    return withSsd({ ...base, dev: cpu, wv: 0, kvv: 0, wr: W, kvr: KV, why: "nogpu" });
   const lim = +$("vramlim").value > 0 ? +$("vramlim").value * 1e9 : Infinity;
-  const group = $("allgpus").checked ? gpuGroup(gpu) : [gpu];
+  const group = [gpu];                                          // (one card for now)
   const rooms = group.map((g, i) => Math.max(0, Math.min(g.free + (i === 0 ? held.vram : 0), lim) - WORK));
   const room = rooms.reduce((t, r) => t + r, 0);
   let wv, kvv;
   // split context memory (0.9.8): a dense model on an NVIDIA card whose layers fit but not with all their context memory
   // keeps every layer on the card and the rest of the context in RAM (what the engine chooses unless the link to the card
   // is slow; Find the fastest settings measures both)
-  const streamOk = selModel && !(selModel.experts > 0) && String(gpu.backend || "").startsWith("CUDA") && group.length === 1 && splitMode() !== "experts" &&
+  const streamOk = selModel && !(selModel.experts > 0) && String(gpu.backend || "").startsWith("CUDA") && group.length === 1 &&
                    (!info || info.kv_split !== "off");
   if (W + KV <= room) { wv = W; kvv = KV; }
-  else if (streamOk && W + stagingBytes(KV, ctx) <= room) {
-    // the context memory in RAM goes through a small staging area on the card, a piece (32K tokens) at a time
-    const stg = stagingBytes(KV, ctx);
+  else if (streamOk && W <= room) {
+    const stg = 0;                                              // (the card reads it from RAM where it lies)
     wv = W; kvv = room - W - stg;
     return withSsd({ ...base, dev: gpu, gpus: [{ dev: gpu, wv, kvv, stg }], wv, kvv, stg, wr: 0, kvr: KV - kvv, room, why: "stream" });
   }
@@ -3575,11 +3576,10 @@ function applySaved() {
     if (s.temperature != null) $("temp").value = s.temperature;
     for (const id of ["topk", "topp", "minp", "rpen", "ppen", "temp"]) $(id).oninput();
   }
-  $("forcecpu").checked = !!s.force_cpu;
+  $("forcecpu").checked = false;
   $("vramlim").value = s.vram_limit_mb ? +(s.vram_limit_mb * 1048576 / 1e9).toFixed(1) : 0;   // (kept in MiB, shown in GB)
   $("ramkeep").value = s.ram_keep_mb ? +(s.ram_keep_mb * 1048576 / 1e9).toFixed(1) : 0;
-  // Settings saved before "Automatic" existed (no settings_v) had whole layers as the default: treat as Automatic.
-  $("splitsel").value = (s.settings_v >= 2 || s.split_mode === "experts") && s.split_mode ? s.split_mode : "auto";
+  $("splitsel").value = "auto";
   $("hotexp").checked = s.hot_experts === true;   // opt-in: Find the fastest settings turns it on where it wins
   $("mailbox").checked = s.mailbox !== false;     // (0.9.13) on unless turned off
   $("lendvram").checked = s.lend_vram !== false;  // (0.9.13) on unless turned off
@@ -3589,8 +3589,10 @@ function applySaved() {
   // which layout Find the fastest settings measured faster (split context memory or whole layers), for the same
   // context length and precision only
   ctxSplitSaved = s.context_split ? { v: s.context_split, ctx: s.ctx, kv: s.kv_type } : null;
-  $("allgpus").checked = s.multi_gpu !== false;
-  $("connsel").value = String(s.connections || 1);
+  $("allgpus").checked = false;
+  const one = !!(selModel && selModel.one_at_a_time);
+  $("connsel").disabled = one; $("connone").hidden = !one;
+  $("connsel").value = one ? "1" : String(s.connections || 1);
   if (!$("connsel").value) $("connsel").value = "1";
   $("mintps").value = s.min_tps || 5;
   // What Find the fastest settings measured for connections, if it did.
@@ -3721,7 +3723,6 @@ function tagger(el) { return (t, c) => { const s = document.createElement("span"
 function renderSetup() {
   const ctx = ctxValue() || defCtx;
   const p = plan();
-  $("allgpusrow").hidden = !(p.gpu && gpuGroup(p.gpu).length > 1);
   // the drive to spill to: asked for only when the model is bigger than the VRAM and RAM it can have
   $("ssdrow").hidden = !(selModel && p.ssd > 0);
   if (selModel && p.ssd > 0) {
@@ -3793,11 +3794,10 @@ function renderSetup() {
                          " Expect speed between all-GPU and CPU-only." +
                          ssdNote(p),
                   stream: `Every layer fits on ${onWhat}, but not all of its context: tierlm keeps every layer on the card and ` +
-                          `${fmtGB(p.kvr)} of the context memory in RAM, copied to the card as each word is written (split context memory). ` +
-                          "Short chats run at full speed; long ones slow a little as the copy grows. If the link to your card is too slow for that, " +
-                          "it moves some whole layers to the CPU instead; Find the fastest settings measures both.",
+                          `${fmtGB(p.kvr)} of the context memory in RAM, where the card reads it for each word (split context memory). ` +
+                          "Short chats run at full speed; long ones slow down as the chat grows. Find the fastest settings measures this against running part of the model on the CPU instead.",
                   forced: "Force CPU is on, so everything runs on the CPU, in system RAM." + ssdNote(p),
-                  nogpu: "No GPU found, so everything runs on the CPU, in system RAM." + ssdNote(p) }[p.why];
+                  nogpu: "No graphics card this version can use was found. tierlm 0.9.13 needs an NVIDIA RTX card (RTX 20 series or newer) and its current driver; version 0.9.12 runs on other cards and on the processor alone." }[p.why];
     pl.querySelector(".lbl").textContent = "Where this model will go: " + msg;
   }
   // models
@@ -4350,7 +4350,6 @@ function loadBody(p) {
                  cpu_cores: fastCores ? $("fastsel").value : "all", speculative: $("specon").checked && !$("specon").disabled, draft_max: +$("specn").value, dflash: !!(selModel.dflash && $("specsrc").value === "dflash"), lookup: +$("llook").value,
                  experts_used: selModel.experts && exp !== selModel.experts_used ? exp : 0, seed: +$("seed").value,
                  force_cpu: $("forcecpu").checked, vram_limit_mb: Math.round(+$("vramlim").value * 1e9 / 1048576), ram_keep_mb: Math.round(+$("ramkeep").value * 1e9 / 1048576), split_mode: $("splitsel").value, settings_v: 2, multi_gpu: $("allgpus").checked, connections: +$("connsel").value || 1, min_tps: +$("mintps").value || 5, hot_experts: $("hotexp").checked || $("liveexp").checked, live_experts: $("liveexp").checked, mailbox: $("mailbox").checked, lend_vram: $("lendvram").checked, bf16_q8: $("bf16q8").checked, top_k: +$("topk").value, top_p: +$("topp").value, min_p: +$("minp").value, repeat_penalty: +$("rpen").value, presence_penalty: +$("ppen").value, temperature: +$("temp").value };
-  if ($("forcecpu").checked) body.device = "cpu";
   if (ctxSplitSaved && ctxSplitSaved.ctx === body.ctx && ctxSplitSaved.kv === body.kv_type && body.split_mode !== "experts")
     body.context_split = ctxSplitSaved.v;
   if (draftCostSaved && draftCostSaved.dflash === body.dflash) body.draft_cost = draftCostSaved.v;
@@ -4450,11 +4449,10 @@ $("tunebtn").onclick = async () => {
     if (!fin) throw new Error("the measurement stopped early");
     const st = fin.settings;
     const parts = [];
-    if (st.multi_gpu === false) parts.push("only the first graphics card");
     if ((st.connections || 1) > 1) parts.push(st.connections + " connections");
     if (fin.all_on_gpu) parts.push("all on the GPU");
-    else if (st.split_mode === "experts" && !(selModel && selModel.experts > 0)) parts.push("GPU + RAM, attention in VRAM, feed-forward layers split");
-    else if (st.split_mode === "experts") parts.push(st.live_experts ? "GPU + RAM, experts in RAM, VRAM experts following the conversation" : st.hot_experts ? "GPU + RAM, experts in RAM, busiest experts in VRAM" : "GPU + RAM, experts in RAM"); else if (st.split_mode === "layers") parts.push("GPU + RAM, split by whole layers");
+    else if (!(selModel && selModel.experts > 0)) parts.push(st.context_split === "on" ? "GPU + RAM, part of the context memory in RAM, read from there by the GPU" : "GPU + RAM, attention in VRAM, feed-forward layers split");
+    else parts.push(st.live_experts ? "GPU + RAM, experts in RAM, VRAM experts following the conversation" : st.hot_experts ? "GPU + RAM, experts in RAM, busiest experts in VRAM" : "GPU + RAM, experts in RAM");
     if (!fin.all_on_gpu) parts.push(st.threads + " CPU threads");
     parts.push(st.speculative ? "speculative decoding, " + st.draft_max + (st.draft_max === 1 ? " guess" : " guesses") + " per check" + (st.draft_cost === false ? ", guess rule off" : "") : "no speculative decoding");
     const win = fin.real_use ? fin.quick_tps : fin.tps;              // (the winner among the compared settings)

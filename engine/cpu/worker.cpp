@@ -70,6 +70,15 @@ Worker::~Worker() {
     pool_.reset();
 }
 
+void Worker::set_threads(int n) {
+    n = std::max(1, n);
+    if (n == o_.threads || (cmd_.load() & 1)) return;       // (armed: the lead may be using the pool)
+    o_.threads = n;
+    pool_.reset();
+    pool_.reset(new Pool(n, o_.init, o_.init_user));
+    for (auto& j : jobs_) if (j->layers) j->st.resize(n);
+}
+
 static Worker::Job* new_job(std::vector<std::unique_ptr<Worker::Job>>& v) { v.emplace_back(new Worker::Job()); return v.back().get(); }
 
 int Worker::add_experts(Mailbox* mb, const ExpertLayerCpu& L, const int32_t* ram_index, int n_expert, bool per_pick) {

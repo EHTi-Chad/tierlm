@@ -1812,8 +1812,7 @@ void Model::LoadState::sec_placement() {
     // By default only on NVIDIA (CUDA) and only when what spills is small (measured faster on an RTX 5090 at up to
     // 1.14 GB streamed; streaming all of it was slower than today's layout in long chats). TIERLM_KV_SPLIT=1 uses it
     // whenever it applies (any card, any amount), TIERLM_KV_SPLIT=0 never.
-    const int kv_split_env = [] { const char* e = std::getenv("TIERLM_KV_SPLIT"); return !e ? -1 : !std::strcmp(e, "1") ? 1 : 0; }();
-    const bool kv_split_cuda = !m->gpus_.empty() && cuda_like(tmem::queue_name(m->gpus_[0]));
+    const bool kv_split_cuda = false;                          // (the old engine's: see in.split_mode below)
     // The page's setting "Split context memory" (opt.kv_split): Off keeps the layout of 0.9.7 whatever is measured.
     // Find the fastest settings measures both layouts and loads the winner with opt.kv_split 1 (on, whatever the link
     // measures now) or 2 (off: whole layers measured faster on this PC). (Decided in place::plan_placement.)
@@ -1878,14 +1877,18 @@ void Model::LoadState::sec_placement() {
     }
     in.vram_budget_mb = opt.vram_budget_mb;
     in.vram_reserve_mb = opt.vram_reserve_mb;
-    in.split_mode = opt.split_mode;
+    // Our engine has one way to split each kind of model: experts, or a dense model's feed-forward parts, in RAM, all else on the
+    // card. Whole layers on the processor and context memory copied over each step were the old engine's ("layers" of older
+    // pages and saved settings: automatic).
+    in.split_mode = "auto";
     in.live_wanted = opt.live_hot || std::getenv("TIERLM_LIVE_EXPERTS");
     in.embd_vram = std::getenv("TIERLM_EMBD_VRAM") != nullptr;
     { const char* e = std::getenv("TIERLM_TABLE_PIN"); in.table_pin = !(e && !std::strcmp(e, "0")) && !std::getenv("TIERLM_PIN_WEIGHTS"); }
     in.mtp_vram_first = !(std::getenv("TIERLM_MTP_VRAM") && !std::strcmp(std::getenv("TIERLM_MTP_VRAM"), "0"));
     { const char* e = std::getenv("TIERLM_KV_RAM"); in.kv_ram_env = e && !std::strcmp(e, "1"); }
-    { const char* e = std::getenv("TIERLM_KV_LAYERS_RAM"); in.kv_layers_ram = m->gpus_.empty() || std::strncmp(tmem::queue_name(m->gpus_[0]), "CUDA", 4) ? 0 : e ? std::atoi(e) : -1; }   // (AMD: its kernels haven't read RAM yet)
-    in.kv_split_env = kv_split_env;
+    { const char* e = std::getenv("TIERLM_KV_LAYERS_RAM"); in.kv_layers_ram = m->gpus_.empty() || std::strncmp(tmem::queue_name(m->gpus_[0]), "CUDA", 4) ? 0 : e ? std::atoi(e) :
+        opt.kv_split == 0 || opt.kv_split == 2 || (opt.kv_split < 0 && opt.split_mode == "experts") ? -2 : -1; }   // (AMD: its kernels haven't read RAM yet)
+    in.kv_split_env = 0;
     in.kv_split_opt = opt.kv_split;
     in.kv_split_card = kv_split_cuda;
     if (const char* le = std::getenv("TIERLM_LINK_GBS")) { in.link_set = true; in.link_gbs = std::atof(le); }
@@ -2064,6 +2067,7 @@ void Model::LoadState::sec_placement() {
     m->place_.kv_gpu_layers += plan.kv_gpu_layers;
     m->place_.kv_on_gpu = plan.kv_on_gpu;
     m->layer_kv_gpu_ = kv_gpu;
+    m->kv_layers_out_ = plan.kv_layers_out;
     m->layer_dev_ = plan.ldev;
     m->kv_ram_ = plan.kv_ram;
     if (plan.kv_stream) { m->kv_stream_ = true; m->kv_streamed_bytes_ = plan.kv_streamed; }
@@ -3300,6 +3304,12 @@ void Model::LoadState::sec_reserve() {
         const std::string why = m->tlm_why_.empty() ? "no reason given" : m->tlm_why_;
         for (const char* w : {"memory for", "out of memory", "no room", "not enough"})
             if (why.find(w) != std::string::npos) throw std::runtime_error(std::string(kNoRoom) + " (" + why + ")");
+        if (why.rfind("context memory not on the card", 0) == 0) {
+            char b[400];
+            std::snprintf(b, sizeof b, "the context memory these settings ask for (%.1f GB) is more than the card and this PC's page-locked RAM can hold. "
+                          "8-bit context memory takes half of it; a shorter context%s takes less too.", m->kv_bytes() / 1e9, opt.parallel > 1 ? " or fewer connections" : "");
+            throw std::runtime_error(b);
+        }
         throw std::runtime_error("tierlm's engine can't run this model with these settings yet: " + why);
     }
     // The most tokens a check of guesses has: 5, a DFlash drafter's whole block. Wider is slower: 9 with Qwen3.8-9B's MTP block, RTX 5080: an

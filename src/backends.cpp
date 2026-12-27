@@ -180,6 +180,11 @@ std::vector<int> fast_cpus(std::string* what) {
     static std::vector<int> fast;
     static std::string desc;
     std::call_once(once, [] {
+        if (const char* e = std::getenv("TIERLM_TEST_FAST_CPUS")) {   // tests: "0,2,4", on a processor whose cores are all alike
+            for (const char* q = e; *q;) { fast.push_back(std::atoi(q)); q = std::strchr(q, ','); if (!q) break; ++q; }
+            desc = std::to_string(fast.size()) + " test cores";
+            return;
+        }
 #ifdef _WIN32
         DWORD len = 0;
         GetLogicalProcessorInformationEx(RelationAll, nullptr, &len);
@@ -237,6 +242,14 @@ std::atomic<bool>& fast_flag() {
 }
 void set_fast_cores(bool on) { fast_flag() = on; }
 bool fast_cores_on() { return fast_flag(); }
+void keep_on_fast_core(int i, int n) {
+    if (!fast_cores_on()) return;
+    const std::vector<int> f = fast_cpus();
+    if (i < 0 || i >= n || n > (int)f.size()) return;
+#ifdef _WIN32
+    SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)1 << f[(size_t)i]);
+#endif
+}
 
 std::string cpu_features() {                                 // what the processor has that our code for it uses
     std::string out;

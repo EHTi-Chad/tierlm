@@ -8,7 +8,8 @@ UD-Q8_K_XL (RAM and SSD), Qwen3.5-9B with a picture, Qwen3.8-9B. For AMD the who
 From the loading code: `kArchs` in `src/model/load.cpp:34` (20 chat model types), `is_encoder_arch` in `src/encoder.cpp:14` (2
 embedding types), `is_vision_file` in `src/vision.cpp:129` (1 kind of image file), `mtp_companion` and `dflash_companion`
 (drafters). Scope: the top of `CLAUDE.md`. What hasn't been run yet, in detail:
-`STATUS.md`, "Not tested". Updated Dec 26, 2026.
+`STATUS.md`, "Not tested". Updated Dec 26, 2026. SenseNova-Loop and Flint: not now (Chad, Dec 26).
+Every setting of the panel: run with Qwen4 UD-Q4_K_M and Qwen3.8-9B only (`5080-2026-12-26-settings`).
 
 **A box is ticked only when a result exists**, and the notes name it. "Compiles" means the real compiler (CUDA 12.9 or ROCm 10), the
 whole engine file, for every card in scope. "Tested" means a real model file on a real card, on the **new** engine.

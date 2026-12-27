@@ -1042,6 +1042,7 @@ json describe_model(const std::string& path, bool header_only = false) {
     // A looped model (some layers run several times a token): it can guess ahead with one pass of its loop
     if (std::max(u32(arch + ".num_loops"), u32(arch + ".loop.count")) > 1) j["looped"] = true;
     j["experts"] = u32(arch + ".expert_count");
+    if (!Model::takes_connections(arch)) j["one_at_a_time"] = true;      // (Connections above 1: loaded with one, other requests wait their turn)
     j["experts_used"] = u32(arch + ".expert_used_count");
     j["ctx_train"] = u32(arch + ".context_length");
     // The sampling its makers recommend, when the file has it (general.sampling.*, as llama.cpp's converter writes
@@ -2161,6 +2162,11 @@ int main(int argc, char** argv) {
         load_progress = 0.0f;
         loading = true;
         struct Done { std::atomic<bool>& b; ~Done() { b = false; } } done{loading};
+        if (o.parallel > 1 && info.value("one_at_a_time", false)) {
+            std::fprintf(stderr, "connections: this kind of model writes one reply at a time: loaded with 1 instead of %d, other requests wait their turn\n", o.parallel);
+            if (o.max_ctx > 0) o.max_ctx /= o.parallel;
+            o.parallel = 1;
+        }
         eng.model = Model::load(path, o);
         eng.ctx_per = eng.model->max_ctx();
         if (o.parallel > 1) {            // several connections: each gets its share of the cache
@@ -4713,6 +4719,7 @@ int main(int argc, char** argv) {
                 const int seed = body.value("seed", -1);
                 LoadOptions base = load_options(body);
                 // Connections are measured last: everything before is measured for one reply at a time.
+                if (base.parallel > 1 && info.value("one_at_a_time", false)) { if (base.max_ctx > 0) base.max_ctx /= base.parallel; base.parallel = 1; }
                 const int want_conn = base.parallel;
                 const double floor_tps = std::max(0.5, body.value("min_tps", 5.0));
                 if (want_conn > 1) { if (base.max_ctx > 0) base.max_ctx /= want_conn; base.parallel = 1; }
@@ -4769,7 +4776,7 @@ int main(int argc, char** argv) {
                     const bool one = mm.size() > 2 && mm.compare(mm.size() - 2, 2, "@1") == 0;
                     const std::string m = one ? mm.substr(0, mm.size() - 2) : mm;
                     const bool hot = m == "hot" || m == "live";
-                    o.split_mode = hot ? "experts" : m == "stream" ? "layers" : m;
+                    o.split_mode = "auto";                    // (the engine has one split for each kind of model; "stream" and "layers" differ in kv_split)
                     o.live_hot = m == "live";
                     // split context memory: "stream" loads with it, and "layers" without it once both are measured
                     if (o.kv_split != 0) o.kv_split = m == "stream" ? 1 : m == "layers" && stream_tried ? 2 : -1;
@@ -4808,12 +4815,9 @@ int main(int argc, char** argv) {
                 };
                 // Each result is listed with every setting it was measured with (GPU and CPU both work in a split;
                 // "6 CPU threads" alone read as if the GPU weren't used).
-                const char* mode_label[] = {"GPU + RAM, split by whole layers", "GPU + RAM, experts in RAM",
+                const char* mode_label[] = {"GPU + RAM, attention in VRAM, feed-forward layers split", "GPU + RAM, experts in RAM",
                                             "GPU + RAM, experts in RAM, busiest experts in VRAM",
                                             "GPU + RAM, experts in RAM, VRAM experts following the conversation"};
-                // (a dense model has no experts: its "experts" split keeps attention in VRAM and part of the
-                // feed-forward layers in RAM, and says so)
-                if (info.value("experts", 0) <= 0) mode_label[1] = "GPU + RAM, attention in VRAM, feed-forward layers split";
                 std::string mode_text;                        // the split chosen so far, for the later rows
                 if (!status("Loading the model")) throw std::runtime_error("cancelled");
                 // (the first load is the first split measured: experts in RAM for a mixture-of-experts model, whole
@@ -4822,14 +4826,14 @@ int main(int argc, char** argv) {
                 // and the load shows whether it applies at all)
                 const bool try_stream = info.value("experts", 0) <= 0 && base.kv_split != 0;
                 load_mode(info.value("experts", 0) > 0 ? "experts" : try_stream ? "stream" : "layers");
-                if (loaded_mode == "stream" && !eng.model->kv_stream()) loaded_mode = "layers";   // doesn't apply: the same as whole layers
+                if (loaded_mode == "stream" && !eng.model->kv_layers_out()) loaded_mode = "layers";   // doesn't apply: the same layout
                 stream_tried = loaded_mode == "stream";
                 // (split context memory: every layer is on the card and only context memory waits in RAM; the CPU has
                 // no layers' work, so CPU threads aren't measured)
-                const std::string streamed_label = "GPU + RAM, every layer in VRAM, part of the context memory streamed from RAM";
+                const std::string streamed_label = "GPU + RAM, part of the context memory in RAM, read from there by the GPU";
                 const Placement& pl = eng.model->placement();
-                const bool split = eng.model->on_gpu() && (pl.split() || eng.model->kv_stream());   // (the streamed layout is a split too)
-                const bool cpu_work = (split && !eng.model->kv_stream()) || !eng.model->on_gpu();
+                const bool split = eng.model->on_gpu() && (pl.split() || eng.model->kv_layers_out());   // (context memory in RAM is a split too)
+                const bool cpu_work = split && pl.ffn_gpu < pl.layers;
                 const bool try_guess = has_mtp && (eng.model->has_mtp() || eng.model->has_dflash());
                 double best = 0;
                 double plain_code = 0;                        // (no split: the code half's speed without guessing)
@@ -4855,8 +4859,7 @@ int main(int argc, char** argv) {
                     struct M { std::string mode; int label; };
                     std::vector<M> modes;
                     if (stream_tried) modes.push_back({"stream", 4});
-                    if (!moe) modes.push_back({"layers", 0});
-                    modes.push_back({"experts", 1});
+                    if (moe) modes.push_back({"experts", 1}); else modes.push_back({"layers", 0});
                     if (can_hot && n_gpus <= 1) { modes.push_back({"hot", 2}); modes.push_back({"live", 3}); }   // (hot experts: one GPU)
                     if (n_gpus > 1) {                                // the same on the first GPU alone
                         modes.push_back({"experts@1", 1});
@@ -4993,7 +4996,7 @@ int main(int argc, char** argv) {
                 // ---- 2. CPU threads (when the CPU does part of the work) ----
                 int threads = t0;
                 // (CPU work in the layout that won: none when every layer is on the card)
-                const bool cpu_now = !eng.model->on_gpu() || (eng.model->placement().split() && !eng.model->kv_stream());
+                const bool cpu_now = eng.model->placement().split() && eng.model->placement().ffn_gpu < eng.model->placement().layers;
                 if (cpu_now) {
                     // (half too: with most of a big model's experts in RAM, fewer threads can be faster, they fight less over RAM:
                     // Flash-Next on a 9950X3D ran best at 8-18 of its 32)
@@ -5107,7 +5110,7 @@ int main(int argc, char** argv) {
                 // and saved; the setup screen shows the numbers and the person can choose otherwise.
                 int conns = 1;
                 if (want_conn > 1) {
-                    const bool streamed_one = eng.model && eng.model->kv_stream();   // (the layout that won, one connection)
+                    const bool streamed_one = eng.model && eng.model->kv_layers_out();   // (the layout that won, one connection)
                     if (!status("Loading for " + std::to_string(want_conn) + " connections")) throw std::runtime_error("cancelled");
                     base.parallel = want_conn;
                     if (base.max_ctx > 0) base.max_ctx *= want_conn;
@@ -5123,7 +5126,7 @@ int main(int argc, char** argv) {
                     // copy space on the card grows with context x connections): then this load is a different layout,
                     // much slower, and the result has to say so (an RTX 5090, Qwen3.8-27B Q8, 4 x 256K: 9.4 tok/s alone
                     // against 105 with one connection, and the person saw only "1 connection" chosen).
-                    const bool lost_split = loaded_par && streamed_one && eng.model && !eng.model->kv_stream();
+                    const bool lost_split = loaded_par && streamed_one && eng.model && !eng.model->kv_layers_out();
                     if (loaded_par) {
                         static const char* qs[] = {
                             "Explain step by step how a refrigerator keeps food cold, for someone with no science background.",
@@ -5229,8 +5232,7 @@ int main(int argc, char** argv) {
                 saved.erase("model");
                 const bool one_gpu = mode.size() > 2 && mode.compare(mode.size() - 2, 2, "@1") == 0;
                 const std::string mode0 = one_gpu ? mode.substr(0, mode.size() - 2) : mode;
-                saved["split_mode"] = split ? (mode0 == "hot" || mode0 == "live" ? "experts" : mode0 == "stream" ? "layers" : mode0)
-                                            : body.value("split_mode", std::string("auto"));
+                saved["split_mode"] = "auto";
                 if (stream_tried) saved["context_split"] = mode0 == "stream" ? "on" : "off";   // what won, measured both ways
                 else saved.erase("context_split");
                 saved["hot_experts"] = mode0 == "hot" || mode0 == "live";      // on only where it measured fastest

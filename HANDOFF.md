@@ -75,13 +75,10 @@ XT, a 7800X3D and 32 GB of RAM; the model is Unsloth's Qwen4 UD-IQ4_XS (32 GB; t
 **ALL SETTINGS in the panel work on the new engine** (Chad, Dec 22), for every model family, on both builds. None may send a model to the
 old engine. The Engine choice itself is gone (Dec 24). The panel's settings are what `loadBody` and `samplingBody` in `web/index.html` send. Go through them one by one: each needs a
 reply on the new engine (the speed line says `engine new`) and right text.
-- Known to fall back, read from `engine_make` in `src/model_engine.cpp`: more than one card; more than one
-  connection (seen on Dec 22); CPU only (an older plan left it out; "all settings" puts it back); anything that puts the context memory or the attention off the
-  card (the split by layers, context split).
+- Not in this version: more than one card, processor only (Chad, Dec 26: skipped for now). One reply at a time in the families `own_conns` in `src/model/engine.inc` leaves out: Connections above 1 load as 1.
+- The engine splits each kind of model one way (experts, or a dense model's feed-forward parts, in RAM); "Split context memory" chooses whether a dense model's context memory may go to RAM. The rows for the old choices are hidden on the page.
 - Works through the host, not the card: `top_k` above 1,024.
-- `rebuild/referee/settings-check.py` runs 41 settings, one load each; three done on Dec 22 (2 connections: old engine).
-- The rest (batch, threads, cores, flash attention, experts used, VRAM limit, RAM to keep free, guessing and lookup, penalties, seed...): some are
-  used in every test, but no one has checked them all. **Not checked** until a list with a result for each exists.
+- `rebuild/referee/settings-panel.py` runs them all, one load each, on a model with experts and on a dense one: done Dec 26 (`rebuild/results/5080-2026-12-26-settings`).
 
 **The KV cache options:** done on Dec 22 for Qwen4, Flash-Next and NemoChonk (`rebuild/results/5090-2026-12-22-kv`); each later family needs them too.
 
@@ -107,7 +104,7 @@ right on a real AMD card. Phases 3 to 5 go on after it. He says when it's publis
    not timed), so no start file sets it. "Find the fastest settings" times it on and off (on, off, off, on), on code and on text, and saves the faster one (a tie, within 2%: on) for that model on that PC
    as `draft_cost` in the model's settings; the page sends it back with each load (`docs/API.md`).
 2. **RTX 20 and 40 code on the 5090:** `rebuild\referee\old-card-test.bat 75` and `89`, each finished family, every reply read (as for RTX 30, `3070-2026-12-23-preview5`).
-3. **Settings:** `rebuild/referee/settings-check.py`, 40 cases, on Qwen4 UD-IQ3_XXS; wrong text or a failed load is a stop. "Processor only" is refused: expected.
+3. **Settings:** `rebuild/referee/settings-panel.py`, sets `moe` and `dense`; wrong text or a failed load is a stop. **Skipped for now (Chad, Dec 26):** processor only, several graphics cards, SenseNova-Loop, Flint.
 4. **Long chats and pictures** in the chat page, each finished family (`long-chat.py`, `PICS=quads`).
 5. Speed against 0.9.12's saved numbers for each family; none slower.
 6. A release candidate zip, tried by Chad on the 5090, the 5080 and the 3070 laptop. His test decides.

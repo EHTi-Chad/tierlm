@@ -7,7 +7,7 @@
     std::vector<Mem*> draft_buf_;
     float cold_skip_ = 0.0f;                                       // TIERLM_COLD_SKIP (see the split expert layers)
     std::vector<Snapshot> ckpts_;                                  // (see checkpoint) in order of position
-    int n_threads_last_ = 0;                                       // (for the profile)
+    void engine_threads(int n);                                    // the panel's CPU threads, for the part in RAM
     void profile_step(int n_tok, double prep_ms, double compute_ms, double out_ms, double build_ms = 0, double alloc_ms = 0);
     bool hc_pre_ = false;                        // the stream mixers' norm weights hold their 1/HC (see load; hc_read)
     // (engine, see model_engine.cpp) the new engine's handle, for replies' one-token steps
