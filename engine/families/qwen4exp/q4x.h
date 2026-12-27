@@ -424,6 +424,7 @@ public:
     struct PrefillSeg { int seq, n, pos0; };
     virtual int prefill_shared(const PrefillSeg * segs, int nseg, const float * embd, const float * ple, float * logits, float * idx) = 0;
     virtual std::string prefill_shared_refuse(const PrefillSeg * segs, int nseg) const = 0;
+    virtual const int32_t * prefill_later_picks() const { return nullptr; }   // Inkling 2: the loop's later passes [(passes - 1) x loop layers][n][topk], or null
     virtual const int32_t * prefill_picks() const { return nullptr; }   // the last piece's expert picks [layer][n][topk] (NemoChonk; Qwen4 with experts in RAM), or null
     virtual int ram_lent() const { return 0; }     // feed-forward parts of RAM or the drive replies run on the card, from the prompt reader's memory
     virtual int prefill_max() const = 0;

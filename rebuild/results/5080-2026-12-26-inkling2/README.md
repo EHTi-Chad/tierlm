@@ -74,6 +74,21 @@ The reader's 1.04 GB on the card costs the automatic setting two layers of exper
 A 1,300-token prompt by stage (`TIERLM_Q4X_PREFILL_PROF=2`), 595 ms: experts 257, attention over the window 90, its inputs about 85. Made faster on the way: the gates and
 the distances' scores (each matrix read once for many columns), the small float matrices (spread over the whole card): 798 to 595 ms, timers on (their detail differs).
 
+## The repeated layers' experts first into VRAM (9 PM; `src/core/placement.cpp`; `TIERLM_LOOP_FIRST=0`: off)
+
+The automatic setting filled VRAM from layer 0 up: layers 0 to 10, five of them among the twelve a word runs three times (6 to 17), so 21 of a word's 48 visits.
+Now the repeated ones come first: 33 of 48. They also go to the SSD last when nothing is known yet about which experts are used (not run). The same program, settings and memory, one start each:
+
+| Automatic setting, 11 of 24 layers' experts in VRAM | Expert work in VRAM | C++ | essay | 1,020 | 9,221 | 30,412 | C++ after them |
+|---|---|---|---|---|---|---|---|
+| Repeated layers first | 69% | 36.1 | 35.9 | 1,918 | 1,903 | 1,478 | 36.1 |
+| By number, as before | 44% | 28.9 | 28.8 | 1,670 | 1,776 | 1,413 | 28.9 |
+
+Experts following: 53.7, 58.3, after the prompts 52.0; prompts 2,296 / 1,956 / 1,480: no change to speak of (they were chosen by use already).
+Fixed beside it: a prompt read at once told the program only the first pass's experts, and the step before's later passes were counted again; with a RAM pool, a prompt's second window
+of 16 was given the first one's experts. Both only decide which experts are kept close, not the text.
+Against the exact answer: whole prompts 0.0018 (8 lengths to 1,300), 0.0032 with experts following (4 lengths), word by word 0.0035 (300 tokens). RTX 20 to 50 compile. OLMoE and Qwen3-30B: every number as in preview 9.
+
 ## The other families
 
 `ab.py`, OLMoE Q4_K_M all on the card, greedy, 800 tokens, 9 replies each in turns: preview 9's build 482.3 (481.1 to 483.7), this code 481.8 (481.2 to 483.7).

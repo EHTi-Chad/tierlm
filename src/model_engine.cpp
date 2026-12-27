@@ -1834,7 +1834,7 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
     if (groups && seq_region_ && engine_make()) return engine_shared(ids, n_tok, *(const std::vector<SeqGroup>*)groups, res);
     // (a one-token step whose pick the caller armed for the card: a 1-wide check, only the token comes back)
     const bool pick_on_card = n_tok == 1 && tlm_chk_armed_ && tlm_check_;
-    prompt_picks_.clear();
+    prompt_picks_.clear(); prompt_extra_.clear();
     prompt_whole_ = false;
     const bool brief = (!pool_ || image) && !groups && engine_reads_short(n_tok, image);
     if (brief && !tlm_window_) engine_make();
@@ -1844,6 +1844,7 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
                        tlm_prefill_ && tlm_ && tlm_prefill_ok_(tlm_, n_tok, pos, std::max(1, n_logits));
     if (!whole && (image ? brief : pool_ || brief) && tlm_window_ && n_tok > 16 && snapshots <= 1 && seq == 0 && cell == pos && !groups) {
         // A prompt of a model with a RAM pool: windows of 16 tokens, each reading only the experts its tokens pick. The VRAM experts follow window by window.
+        std::vector<int32_t> seen, later;                         // (kept apart until the end: engine_picks gives a whole prompt's back when prompt_picks_ has the step's length)
         std::vector<float> hid, taps;                             // (a drafter's inputs: MTP's hidden states, DFlash's taps)
         const size_t hw = want_hidden && !dfl_ ? (size_t)hp_.hidden_width() : 0;
         for (int off = 0; off < n_tok; off += 16) {
@@ -1856,10 +1857,12 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
             std::vector<int32_t> part;
             if (engine_picks(k, part)) {
                 if (!last && !live_.empty() && !live_frozen_) adapt_hot(part, k);
-                prompt_picks_.insert(prompt_picks_.end(), part.begin(), part.end());
+                seen.insert(seen.end(), part.begin(), part.end());
+                later.insert(later.end(), extra_picks_.begin(), extra_picks_.end());
             }
             if (last) res.logits = std::move(r.logits);
         }
+        prompt_picks_ = std::move(seen); prompt_extra_ = std::move(later);
         if (hw) res.hidden = std::move(hid);
         res.taps = std::move(taps);
         return true;
@@ -2104,6 +2107,14 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
                 prompt_picks_.resize(at + (size_t)k * L * K);
                 for (int l = 0; l < L; ++l)
                     for (int t = 0; t < k; ++t) std::memcpy(&prompt_picks_[at + ((size_t)t * L + l) * K], p + ((size_t)l * k + t) * K, sizeof(int32_t) * K);
+                if (const int32_t* q = q4x_box->e->prefill_later_picks()) {   // a loop's later passes
+                    const int NL = hp.loop_n();
+                    std::lock_guard<std::mutex> lk(extra_mu_);
+                    extra_counts_.resize((size_t)L * hp.n_expert, 0.0f);
+                    for (int r = 0; r < (hp.loop_passes - 1) * NL; ++r)
+                        for (int i = 0; i < k * K; ++i, ++q)
+                            if (*q >= 0 && *q < hp.n_expert) { prompt_extra_.push_back((hp.loop_lo + r % NL) * hp.n_expert + *q); extra_counts_[(size_t)prompt_extra_.back()] += 1.0f; }
+                }
             }
 #endif
         }
@@ -2172,7 +2183,7 @@ bool Model::engine_shared(const int32_t* ids, int n_tok, const std::vector<SeqGr
     const int NH = hp.any_ple() ? hp.ngram.heads() : 0, W = NH * hp.ple_dim, R = qsa_.empty() ? 1 : std::max(1, qsa_[0].ratio);
     const int L = hp.n_layer, K = hp.n_expert_used;
     tlm_taps_keep_ = false; tlm_taps_n_ = 0; tlm_taps_pos_ = -1; tlm_pending_n_ = 0;
-    prompt_picks_.clear(); prompt_whole_ = false;
+    prompt_picks_.clear(); prompt_extra_.clear(); prompt_whole_ = false;
     auto check = [&](int rc) {
         if (!rc) return;
         const std::string why = e->error();
@@ -2536,8 +2547,8 @@ bool Model::engine_mtp_chain(int32_t x, const float* h, int pos0, int k, std::ve
 
 bool Model::engine_picks(int n_tok, std::vector<int32_t>& routing) {
 #if defined(TIERLM_Q4X_ENGINE)
-    if (prompt_picks_.size() == (size_t)n_tok * hp_.n_layer * hp_.n_expert_used && !prompt_picks_.empty()) { routing = prompt_picks_; return true; }
-    if (n_tok > 16 && prompt_picks_.size() == (size_t)n_tok * hp_.n_layer * hp_.n_expert_used) { routing = prompt_picks_; return true; }
+    if (prompt_picks_.size() == (size_t)n_tok * hp_.n_layer * hp_.n_expert_used && !prompt_picks_.empty()) { routing = prompt_picks_; extra_picks_ = prompt_extra_; return true; }
+    extra_picks_.clear();
     const int32_t* p = q4x_box && q4x_box == tlm_ && q4x_box->e && n_tok <= 16 ? q4x_box->e->last_picks() : nullptr;
     if (!p) return false;
     const int L = hp_.n_layer, K = hp_.n_expert_used;            // [layer][16][pick] -> [token][layer][pick]

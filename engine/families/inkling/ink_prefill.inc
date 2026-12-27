@@ -9,6 +9,7 @@
     A8g * inkp_hq[3] = {}, * inkp_oq = nullptr;
     float * inkp_raw = nullptr, * inkp_bias = nullptr, * inkp_d = nullptr, * inkp_y = nullptr, * inkp_q = nullptr, * inkp_rel = nullptr;
     int ink_ps = 0;
+    const int32_t * prefill_later_picks() const override { return ink_later.empty() ? nullptr : ink_later.data(); }
 
     // which buffer holds what as the layers go by (ink_body's bookkeeping, by number)
     struct InkChain {
@@ -168,8 +169,8 @@
 #if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
         if (fp4 && (nv4 & NV_DOWN)) return fail("Inkling 2's experts don't take native 4-bit inputs (TIERLM_Q4X_PREFILL_NV4)");
 #endif
-        struct Again { bool & b; ~Again() { b = false; } } again{ink_again};
-        ink_again = pass > 0;
+        struct Again { int & b; ~Again() { b = -1; } } again{ink_again};
+        if (pass > 0) ink_again = (pass - 1) * (m.ink_hi - m.ink_lo) + li - m.ink_lo;
         if (!pf_experts_ram(li, L, n, !fp4 && n * NU / NE >= 48 ? 64 : 32, fp4)) return false;
         pf_mark(fp4 ? "experts" : "experts, plain product");
         MoeCombArgs cb;
@@ -196,6 +197,7 @@
         pf_sent = 0;
         pf_cpu_ms = pf_cpu_wait = pf_cpu_bytes = 0;
         ncp_picks.assign((size_t) m.n_layer * n * m.n_expert_used, -1);
+        ink_later.assign((size_t) std::max(0, m.ink_passes - 1) * (m.ink_hi - m.ink_lo) * n * m.n_expert_used, -1);
         inkp_b[0] = Xp;
         pf_inputs(n, pos0);
         InkChain ch;

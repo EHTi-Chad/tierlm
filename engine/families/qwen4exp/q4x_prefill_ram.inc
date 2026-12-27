@@ -3,7 +3,8 @@
     // beside the shared expert and the experts in VRAM, later ones beside the batch before. A joined gate/up or the two apart, NVFP4's scales too.
     // TIERLM_Q4X_PREFILL_RAM=0: such prompts are refused, and read 16 tokens at a time.
     static bool pf_ram_on() { static const bool on = !(std::getenv("TIERLM_Q4X_PREFILL_RAM") && std::getenv("TIERLM_Q4X_PREFILL_RAM")[0] == '0'); return on; }
-    bool ink_again = false;                             // (Inkling 2: a later pass over the same layer; its first pass gave the picks)
+    std::vector<int32_t> ink_later;
+    int ink_again = -1;                                 // (Inkling 2: a later pass over the same layer: its row in ink_later)
     int pf_pairs = 0;                                   // most (token, pick) pairs the expert products take at once
     bool pf_none = false;                               // no room for the reader's memory when the engine was made: prompts are read 16 tokens at a time
     float * xscp = nullptr, * h_xsc = nullptr;          // [4][n_expert]: the scales of a layer's RAM experts, in the plan's order (gate_up, gate, up, down)
@@ -66,7 +67,7 @@
         std::string e2;
         if (!err.empty()) return false;
         if (!r_sync(stream, e2)) return fail(e2);       // (so every earlier copy from h_nplan and h_xsc is done too)
-        if (!ink_again) std::memcpy(&ncp_picks[(size_t) li * n * NU], h_nsel, (size_t) n * NU * 4);
+        std::memcpy(ink_again >= 0 ? &ink_later[(size_t) ink_again * n * NU] : &ncp_picks[(size_t) li * n * NU], h_nsel, (size_t) n * NU * 4);
         std::vector<PfBatch> bs;
         double work = 0;
         const int cpairs = cpu ? pf_cpu_share(li, L, n, work) : 0, cp0 = n * NU - cpairs;

@@ -105,7 +105,7 @@ aren't in the scope.
 
 - **y** Compiled at `88749641` on Dec 26 (`scripts\check-cards.bat amd`, 5090 PC): the engine file these families run in for all 11 AMD targets, and the whole app for the RX 9070 family. Nothing run on an AMD card.
 - **z** `rebuild/results/5090-2026-12-26-nemotron`: Bolt 74B (22 GB) on the card and from RAM, Super 120B Q4_K_M (70 GB) from VRAM, RAM and SSD, right against the exact answer; both timed at 128K. Compiled for RTX 20 to 50, the engine for all 11 AMD targets and the app for the RX 9070 family. Bolt from the SSD: not run. Super's draft block: `rebuild/results/5090-2026-12-26-nemotron-guesses`, right, 13% faster from VRAM and RAM, no gain from the SSD.
-- **aa** `rebuild/results/5080-2026-12-26-inkling2`: Inkling 2 Mini UD-Q8_K_XL (22.9 GB) from VRAM, RAM and SSD, right against the exact answer; timed at 128K from VRAM and RAM. Prompts up to 2,048 tokens at once (`TIERLM_INK_PREFILL=0`: off), 16 at a time with many experts on the SSD. Compiled for RTX 20 to 50, not for AMD. On by default; `TIERLM_INK=0`: off.
+- **aa** `rebuild/results/5080-2026-12-26-inkling2`: Inkling 2 Mini UD-Q8_K_XL (22.9 GB) from VRAM, RAM and SSD, right against the exact answer; timed at 128K from VRAM and RAM. Prompts up to 2,048 tokens at once (`TIERLM_INK_PREFILL=0`: off), 16 at a time with many experts on the SSD. The layers a word runs three times have their experts first in VRAM (`TIERLM_LOOP_FIRST=0`: off). Compiled for RTX 20 to 50, not for AMD. On by default; `TIERLM_INK=0`: off.
 
 RX 5000 cards: ROCm 10 as installed here has no library package for them (`scripts\install-rocm.bat` starts at the RX 6000).
 Our own code compiles for them; ggml's AMD part may not run there. It stops mattering when ggml is gone.

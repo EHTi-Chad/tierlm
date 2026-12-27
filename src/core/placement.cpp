@@ -179,6 +179,7 @@ Plan plan_placement(const Input& in, const Io& io) {
     // output layer (also in VRAM) follows straight on.
     std::stable_sort(groups.begin(), groups.end(), [&](const Group& a, const Group& b) {
         if (a.prio != b.prio) return a.prio < b.prio;
+        if (a.prio == 4 && in.visits(a.layer) != in.visits(b.layer)) return in.visits(a.layer) > in.visits(b.layer);   // (experts a word needs several times first)
         return a.prio == 2 ? a.layer > b.layer : a.layer < b.layer;
     });
     std::vector<int> on_gpu, on_cpu;
@@ -224,9 +225,11 @@ Plan plan_placement(const Input& in, const Io& io) {
         };
         for (const Cand& c : cs) take(c.l, c.e);
         // VRAM still free: the never-used experts too, layer by layer (whole layers need no split)
-        for (int l = 0; l < in.n_layer; ++l)
-            for (int e = 0; e < in.experts_at(l) && per[l]; ++e)
-                if (!taken[l][e]) take(l, e);
+        // (a looped model: the layers a word runs several times first)
+        for (int again = in.loop_passes > 1 ? 1 : 0; again >= 0; --again)
+            for (int l = 0; l < in.n_layer; ++l)
+                for (int e = 0; e < in.experts_at(l) && per[l] && (in.visits(l) > 1) == (again > 0); ++e)
+                    if (!taken[l][e]) take(l, e);
         // Both parts of a split layer need at least n_used experts (the zero expert included), so each token's
         // picks can be made distinct there. Too few in VRAM: the layer stays in RAM; too few left in RAM: the
         // least-used chosen ones go back (they were taken busiest first).
@@ -525,9 +528,10 @@ Plan plan_placement(const Input& in, const Io& io) {
                     for (int e = 0; e < E; ++e) c.use += usage[(size_t)c.layer * E + e];
                 order.push_back(c);
             }
-            std::stable_sort(order.begin(), order.end(), [](const Cand& a, const Cand& b) {
+            std::stable_sort(order.begin(), order.end(), [&](const Cand& a, const Cand& b) {
                 if (a.experts != b.experts) return a.experts;            // expert layers first
                 if (a.use != b.use) return a.use < b.use;                // the least used first
+                if (in.visits(a.layer) != in.visits(b.layer)) return in.visits(a.layer) < in.visits(b.layer);
                 return a.layer < b.layer;
             });
             order.insert(order.begin(), first.begin(), first.end());
@@ -647,6 +651,7 @@ std::string write_input(const Input& in) {
       << (int)in.ssd_off << ' ' << in.cold_forced << ' ' << (int)in.test_ram_free_set << ' ' << in.test_ram_free_mb << '\n';
     o << "model " << in.n_layer << ' ' << in.n_expert << ' ' << in.n_expert_used << ' ' << in.nl_all << ' ' << in.d4_hash << ' '
       << (int)in.moe << ' ' << (int)in.mamba << ' ' << (int)in.dsv4 << ' ' << (int)in.kv_plain << '\n';
+    if (in.loop_passes > 1) o << "loop " << in.loop_lo << ' ' << in.loop_hi << ' ' << in.loop_passes << '\n';
     put_u64s(o, "layer_mem", in.layer_mem);
     put_u64s(o, "kv_bytes", in.kv_bytes);
     o << "usage " << in.usage.size();
@@ -685,6 +690,7 @@ bool read_input(const std::string& text, Input& in, std::string& why) {
         else if (k == "kv_split") { l >> in.kv_split_env >> in.kv_split_opt >> a >> b >> in.link_gbs; in.kv_split_card = a; in.link_set = b; }
         else if (k == "ram_settings") { l >> in.ram_budget_mb >> in.ram_keep_mb >> in.ssd >> in.ssd_layers_forced >> a >> in.cold_forced >> b >> in.test_ram_free_mb; in.ssd_off = a; in.test_ram_free_set = b; }
         else if (k == "model") { l >> in.n_layer >> in.n_expert >> in.n_expert_used >> in.nl_all >> in.d4_hash >> a >> b >> c >> d; in.moe = a; in.mamba = b; in.dsv4 = c; in.kv_plain = d; }
+        else if (k == "loop") l >> in.loop_lo >> in.loop_hi >> in.loop_passes;
         else if (k == "layer_mem") u64s(l, in.layer_mem);
         else if (k == "kv_bytes") u64s(l, in.kv_bytes);
         else if (k == "usage") { size_t n = 0; l >> n; in.usage.resize(n); for (auto& u : in.usage) l >> u; }

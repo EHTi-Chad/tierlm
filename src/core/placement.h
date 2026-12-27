@@ -81,6 +81,8 @@ struct Input {
     std::vector<uint64_t> layer_mem;   // per layer (nl_all): its context memory
     std::vector<uint64_t> kv_bytes;    // per layer: the keys and values in it, if they were in RAM
     std::vector<float> usage;       // expert usage counts, n_layer x n_expert, or empty
+    int loop_lo = 0, loop_hi = 0, loop_passes = 1;   // a looped model: layers [loop_lo, loop_hi) run loop_passes times a word (1: no loop, or TIERLM_LOOP_FIRST=0)
+    int visits(int l) const { return l >= loop_lo && l < loop_hi ? loop_passes : 1; }
     std::vector<Tensor> tensors;
 };
 

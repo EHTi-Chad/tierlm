@@ -1912,6 +1912,8 @@ void Model::LoadState::sec_placement() {
         for (auto& u : usage_env) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; u = (float)(x % 1000) * (x % 3 == 0 ? 0.0f : 1.0f); }
     }
     in.usage = usage;
+    // Layers a word runs several times (Inkling 2: 6 to 17, three times): their experts into VRAM first, to the drive last. TIERLM_LOOP_FIRST=0: by number
+    if (const char* e = std::getenv("TIERLM_LOOP_FIRST"); hp.looped() && !(e && !std::strcmp(e, "0"))) { in.loop_lo = hp.loop_lo; in.loop_hi = hp.loop_hi; in.loop_passes = hp.loop_passes; }
     std::vector<Tensor*> ts;                                  // place::Input::tensors, in the weight context's order
     {
         std::map<const Tensor*, const Source*> src_of;
