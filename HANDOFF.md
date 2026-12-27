@@ -104,7 +104,7 @@ right on a real AMD card. Phases 3 to 5 go on after it. He says when it's publis
    not timed), so no start file sets it. "Find the fastest settings" times it on and off (on, off, off, on), on code and on text, and saves the faster one (a tie, within 2%: on) for that model on that PC
    as `draft_cost` in the model's settings; the page sends it back with each load (`docs/API.md`).
 2. **RTX 20 and 40 code on the 5090:** `rebuild\referee\old-card-test.bat 75` and `89`, each finished family, every reply read (as for RTX 30, `3070-2026-12-23-preview5`).
-3. **Settings:** `rebuild/referee/settings-panel.py`, sets `moe` and `dense`; wrong text or a failed load is a stop. **Skipped for now (Chad, Dec 26):** processor only, several graphics cards, Flint. SenseNova-Loop: next, on the 5090 PC (Chad, Dec 26, 11 PM).
+3. **Settings:** `rebuild/referee/settings-panel.py`, sets `moe` and `dense`; wrong text or a failed load is a stop. **Skipped for now (Chad, Dec 26):** processor only, several graphics cards, Flint. Every model on the 5090 PC's `G:`: `rebuild/referee/every-model.py`, one load each, about 100 minutes (done Dec 27).
 4. **Long chats and pictures** in the chat page, each finished family (`long-chat.py`, `PICS=quads`).
 5. Speed against 0.9.12's saved numbers for each family; none slower.
 6. A release candidate zip, tried by Chad on the 5090, the 5080 and the 3070 laptop. His test decides.

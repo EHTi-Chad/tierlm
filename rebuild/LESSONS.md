@@ -149,3 +149,7 @@ was slower.
 - A small distance from the exact answer can hide a whole extra layer (Nemotron Super's draft block run as the 89th: 0.0053, and 0.0038 without). Check the log's layer count against the file and the reference.
 - "Same text" from a guess test counts only with guesses made and thrown away: read its `drafted` and `accepted`. `TIERLM_DRAFT_SCRIPT` takes the ids with commas, not a file.
 - A draft block's cost is also the VRAM it takes from the model's experts: compare guessing with a load that leaves the block out, not only with guessing switched off. `/api/spec` changes the number of guesses without a new load.
+- A model that runs layers several times needs no loop in the engine: hand it every visit as a layer, the weights shared, the memories each pass's own (SenseNova-Loop: right on the first run). Memory lent to such layers is shared too (`dn_lend`).
+- The same model can come in two file layouts under the same file name (Inkling 2: Unsloth's of November and the later one). Test the file on each PC, not only the model.
+- An exact answer belongs to one list of ids: name the pair in the result, or a right model reads as wrong (Gemma 4 26B: 0.38, with the right pair 0.02).
+- A script that waits for a process by name must not have that name in its own launch line: it waits for itself.

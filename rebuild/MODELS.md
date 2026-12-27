@@ -8,7 +8,7 @@ UD-Q8_K_XL (RAM and SSD), Qwen3.5-9B with a picture, Qwen3.8-9B. For AMD the who
 From the loading code: `kArchs` in `src/model/load.cpp:34` (20 chat model types), `is_encoder_arch` in `src/encoder.cpp:14` (2
 embedding types), `is_vision_file` in `src/vision.cpp:129` (1 kind of image file), `mtp_companion` and `dflash_companion`
 (drafters). Scope: the top of `CLAUDE.md`. What hasn't been run yet, in detail:
-`STATUS.md`, "Not tested". Updated Dec 26, 2026. SenseNova-Loop: next (Chad, Dec 26, 11 PM). Flint: Chad doesn't care about it (Dec 26).
+`STATUS.md`, "Not tested". Updated Dec 27, 2026: every file on the 5090 PC's `G:` run once in the server (`5090-2026-12-27-every-model`). Flint: Chad doesn't care about it (Dec 26).
 Every setting of the panel: run with Qwen4 UD-Q4_K_M and Qwen3.8-9B only (`5080-2026-12-26-settings`; "Find the fastest settings" with both: `5080-2026-12-26-release-checks`).
 
 **A box is ticked only when a result exists**, and the notes name it. "Compiles" means the real compiler (CUDA 12.9 or ROCm 10), the
@@ -38,8 +38,8 @@ The spill columns are ticked for NVIDIA results.
 | DeepSeek V2 / V3 / R1, Kimi K2, Moonlight, GLM-4.7-Flash (`deepseek2`) | [x] | [x] | [x] w | [x] w | [x] y | [ ] | [x] w | [x] w | several connections; experts chosen by groups (the first V2, 236B); guessing not run (w) |
 | DeepSeek V4 Flash (`deepseek4`) | [x] | [x] | [x] x | [x] x | [x] y | [ ] | [x] x | [x] x | several connections; guessing, its MTP block; its reader of whole prompts is off by default (`TIERLM_D4_PREFILL=1`) |
 | Nemotron 3.5 Bolt, Super (`nemotron_h_moe`) | [x] | [x] | [x] z | [x] z | [x] z | [ ] | [x] z | [x] z | several connections; pictures |
-| Inkling 2 (`inkling2`, `inkling2_loop`) | [x] | [x] | [x] aa | [x] aa | [ ] | [ ] | [x] aa | [x] aa | several connections; guessing not run; AMD not compiled (aa) |
-| SenseNova-Loop (`sensenova_loop`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported; next in line |
+| Inkling 2 (`inkling2`, `inkling2_loop`) | [x] | [x] | [x] aa | [x] aa | [x] bb | [ ] | [x] aa | [x] aa | several connections; guessing not run (aa) |
+| SenseNova-Loop (`sensenova_loop`) | [x] | [x] | [x] bb | [x] bb | [x] bb | [ ] | [x] bb | [x] bb | pictures (bb) |
 | Flint (`flint`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
 
 ## Embedding models, images and guessing
@@ -53,7 +53,7 @@ The spill columns are ticked for NVIDIA results.
 | Guessing: MTP block, Qwen4 | [x] | [x] | [x] a | [ ] h | [x] a | [ ] | [ ] | [ ] | |
 | Guessing: MTP block, NemoChonk | [x] | [x] | [x] a | [x] n | [x] a | [ ] | [ ] n | [ ] n | the block itself when its experts don't fit on the card |
 | Guessing: MTP block, the Qwen3.5 types | [x] | [x] | [x] o | [x] o | [x] o | [ ] | [ ] | [ ] | the block itself when it isn't all on the card |
-| Guessing: MTP block, SenseNova-Loop | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
+| Guessing: MTP block, SenseNova-Loop | [x] | [x] | [x] bb | [x] bb | [x] bb | [ ] | [ ] | [ ] | the block itself when it isn't all on the card |
 
 The old engine refuses other image files (Gemma's, Nemotron's, Qwen2.5-VL's), Bonsai 2, Phi, GLM-4.5 / 4.6 and MiniMax, so they
 aren't in the scope.
@@ -82,7 +82,7 @@ aren't in the scope.
 - **j** The 5080 PC imitated on the 5090 (15.3 GB card limit, 23 GB of RAM free, the rest from the SSD), and the full 5090 with RAM:
   `rebuild/results/5090-2026-12-22-nemochonk`.
 - **k** With the model's experts in RAM (`5090-2026-12-22-qwen4b`, `-qwen4-iq`) and on the SSD (`-qwen4-ssd`); the drafter itself stays on the card.
-- **l** Accuracy only, no speed and no chat reply yet. UD-IQ3_XXS from VRAM and RAM: steady on 12 texts of 1,024 tokens, with two VRAM limits; on one other
+- **l** Both files wrote right short answers and two long replies in the server on Dec 27, with the n-gram table and (Q4_K_M) experts on the SSD (`5090-2026-12-27-every-model`). Before that accuracy only. UD-IQ3_XXS from VRAM and RAM: steady on 12 texts of 1,024 tokens, with two VRAM limits; on one other
   text it can go wrong for a while, as the old engine did. SSD not ticked: Q4_K_M ran from VRAM, RAM and SSD once and scored worse than the old engine there. `rebuild/results/5090-2026-12-22-flash-next`.
 - **m** KV cache types on the new engine: `f16`, `q8_0`, `q5_0`, `q4_0`, `f32` for Qwen4 and NemoChonk (`5090-2026-12-22-kv`); NemoChonk's
   `q5_0` and `f32` not run. Flash-Next has them all, none run.
@@ -106,7 +106,8 @@ aren't in the scope.
 
 - **y** Compiled at `88749641` on Dec 26 (`scripts\check-cards.bat amd`, 5090 PC): the engine file these families run in for all 11 AMD targets, and the whole app for the RX 9070 family. Nothing run on an AMD card.
 - **z** `rebuild/results/5090-2026-12-26-nemotron`: Bolt 74B (22 GB) on the card and from RAM, Super 120B Q4_K_M (70 GB) from VRAM, RAM and SSD, right against the exact answer; both timed at 128K. Compiled for RTX 20 to 50, the engine for all 11 AMD targets and the app for the RX 9070 family. Bolt from the SSD: not run. Super's draft block: `rebuild/results/5090-2026-12-26-nemotron-guesses`, right, 13% faster from VRAM and RAM, no gain from the SSD.
-- **aa** `rebuild/results/5080-2026-12-26-inkling2`: Inkling 2 Mini UD-Q8_K_XL (22.9 GB) from VRAM, RAM and SSD, right against the exact answer; timed at 128K from VRAM and RAM. Prompts up to 2,048 tokens at once (`TIERLM_INK_PREFILL=0`: off), 16 at a time with many experts on the SSD. The layers a word runs three times have their experts first in VRAM (`TIERLM_LOOP_FIRST=0`: off). Compiled for RTX 20 to 50, not for AMD. On by default; `TIERLM_INK=0`: off.
+- **aa** `rebuild/results/5080-2026-12-26-inkling2`: Inkling 2 Mini UD-Q8_K_XL (22.9 GB) from VRAM, RAM and SSD, right against the exact answer; timed at 128K from VRAM and RAM. Prompts up to 2,048 tokens at once (`TIERLM_INK_PREFILL=0`: off), 16 at a time with many experts on the SSD. The layers a word runs three times have their experts first in VRAM (`TIERLM_LOOP_FIRST=0`: off). Compiled for RTX 20 to 50; for AMD since Dec 27 (bb). On by default; `TIERLM_INK=0`: off. **The earlier file layout (`inkling2` with `num_loops`) since Dec 27**, right on the 5090 from VRAM and RAM: `5090-2026-12-27-every-model`.
+- **bb** `rebuild/results/5090-2026-12-26-sensenova`: SenseNova-Loop-9B Q8_0 and BF16 on the 5090, right against the exact answer; Q8_0 from VRAM, RAM and SSD too (a smaller card and a shorter PC made believe), its MTP block right; timed at 128K, all on the card. The code of `85545390` compiled for RTX 20 to 50, the engine for all 11 AMD targets and the app for the RX 9070 family (Dec 27). `TIERLM_SN=0`: off.
 
 RX 5000 cards: ROCm 10 as installed here has no library package for them (`scripts\install-rocm.bat` starts at the RX 6000).
 Our own code compiles for them; ggml's AMD part may not run there. It stops mattering when ggml is gone.

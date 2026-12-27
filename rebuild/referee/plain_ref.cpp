@@ -1,6 +1,6 @@
 // SenseNova-Loop (sn_ref.inc), Inkling 2 (ink_ref.inc), Nemotron 3.5 (nm_ref.inc), DeepSeek V4 (v4_ref.inc), DeepSeek V2 / V3 (and Kimi K2, Moonlight, GLM-4.7-Flash), Llama / Mistral, Qwen2, Qwen3 (dense), Gemma 3, Qwen3 MoE, OLMoE, Mixtral, and Qwen3-Next and Qwen3.5 to 3.8 with experts worked out in plain full-precision maths on the processor, no graphics card and none of the engine's code:
 // is the engine right?   plain_ref MODEL.gguf ids.txt engine.txt [engine2.txt ...]
-// engine.txt: `tierlm-logits MODEL --step IDS` or TIERLM_PROMPT_LENS, with TIERLM_STEP_TOP=100. Weights: F32, F16, BF16, Q8_0, Q4_K, Q5_K, Q6_K, MXFP4, NVFP4, IQ4_NL, IQ1 to IQ3. A model in parts: its first file.
+// engine.txt: `tierlm-logits MODEL --step IDS` or TIERLM_PROMPT_LENS, with TIERLM_STEP_TOP=100. Weights: F32, F16, BF16, Q8_0, Q5_0, Q4_K, Q5_K, Q6_K, MXFP4, NVFP4, IQ4_NL, IQ1 to IQ3. A model in parts: its first file.
 // EXACT=file: the exact answer is saved there, or read from it if it is there (one file per model and ids), so more engine runs cost seconds.
 // Q8IN=1: every product's input rounded to 8 bits a block of 32, as the engine does. Build: plain_ref.bat
 #include <windows.h>
@@ -64,6 +64,9 @@ static void row(const T & t, uint64_t r, float * out) {
     else if (t.t == 40) for (uint64_t b = 0; b < k / 64; ++b) {                   // NVFP4: 4 scales in 8-bit floats, 64 numbers of 0, .5, 1, 1.5, 2, 3, 4, 6 and a sign (an expert's own scale: mul)
         static const float kv[8] = {0, .5f, 1, 1.5f, 2, 3, 4, 6}; const uint8_t * q = p + (r * (k / 64) + b) * 36;
         for (int i = 0; i < 64; ++i) { const uint8_t c = q[i / 16], v = q[4 + i / 16 * 8 + i % 8] >> (i % 16 / 8 * 4) & 15; const int e = c >> 3 & 15, m = c & 7; const float d = e ? std::ldexp(1 + m / 8.f, e - 7) : std::ldexp((float) m, -9); out[64 * b + i] = (v & 8 ? -d : d) * kv[v & 7]; } }
+    else if (t.t == 6) for (uint64_t b = 0; b < k / 32; ++b) {                    // Q5_0: a scale, 32 fifth bits, 32 numbers of 4 bits, all less 16
+        const uint8_t * q = p + (r * (k / 32) + b) * 22; uint16_t h; uint32_t hi; std::memcpy(&h, q, 2); std::memcpy(&hi, q + 2, 4); const float d = half(h);
+        for (int i = 0; i < 32; ++i) out[32 * b + i] = d * ((float) ((q[6 + i % 16] >> (i / 16 * 4) & 15) | (hi >> i & 1) << 4) - 16); }
     else if (t.t == 20) for (uint64_t b = 0; b < k / 32; ++b) {                   // IQ4_NL: a scale, then 32 numbers of a table of 16
         static const float nl[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113}; const uint8_t * q = p + (r * (k / 32) + b) * 18; uint16_t h; std::memcpy(&h, q, 2); const float d = half(h);
         for (int i = 0; i < 32; ++i) out[32 * b + i] = d * nl[q[2 + i % 16] >> (i / 16 * 4) & 15]; }
