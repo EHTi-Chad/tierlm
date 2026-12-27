@@ -1714,7 +1714,7 @@ bool Model::engine_make() {
 #endif
 #if defined(TIERLM_Q4X_ENGINE)
     q4x_own_prompts = v2 && ((hp.nemochonk && !pool_blocks_reader() && (pool_ || place_.ssd_layers == 0)) || prompt_room_mb_ > 0);
-    q4x_prefill_most = dense_in_ram() ? dense_piece() : 0;
+    q4x_prefill_most = dense_in_ram() ? dense_piece() : prompt_most_;
     q4x_want_picks = v2 && hp.n_expert > 0 && !q4x_ramx.empty() && !env_off("TIERLM_Q4X_PICKS");
 #endif
     tlm_ = tlm_create_(dev, &m, err, sizeof err);

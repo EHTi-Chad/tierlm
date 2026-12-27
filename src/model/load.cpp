@@ -137,7 +137,7 @@ int Model::prompt_room_want() const {
         return (int)((N * (E * 18 + 64) + std::max(mix, ex)) >> 20) + (experts_all_on_card() ? 0 : std::max(16, rm ? std::atoi(rm) : 384)) + 32;
     }
     const char* re = std::getenv("TIERLM_Q4X_PREFILL_RING");
-    const int64_t N = std::clamp(me ? std::atoi(me) : 2048, 48, 4096), ring = std::max(16, re ? std::atoi(re) : 384);
+    const int64_t N = std::clamp(me ? std::atoi(me) : prompt_most_ > 0 ? prompt_most_ : 2048, 48, 4096), ring = std::max(16, re ? std::atoi(re) : 384);
     const int64_t E = hp_.n_embd, HC = std::max(1, hp_.hc), NU = hp_.n_expert_used, F = hp_.n_ff_exp, pairs = std::min(N * NU, std::max<int64_t>(N, 8192));
     // (a token: the streams three times, the picks' outputs, about 16 rows of its own width, a drafter's taps; a pair: gate and up, their product twice)
     const int64_t bytes = N * E * 4 * (3 * HC + hp_.mhc + NU + 16 + 8) + N * 4 * 3 * std::max(0, hp_.is_moe() ? 0 : hp_.n_ff) + pairs * F * 12;
@@ -301,6 +301,7 @@ static int apps_mb(size_t vram_total) {
 // memory, 1.3 GB of an 8 GB card with Qwen4 UD-IQ3_XXS, is then left to experts.
 static bool reader_refuses(const TensorTab& wt, const Hparams& hp) {
     if (hp.dsv4 || hp.mamba || hp.ink || hp.nemochonk) return false;
+    if (const char* e = std::getenv("TIERLM_Q4X_PREFILL_IQ"); e && e[0] == '1') return false;   // (the reader takes them: pf_iq_on)
     for (const Tensor* t : wt) {
         if (!std::strstr(tmem::name(t), "_exps.")) continue;
         std::string n = tmem::type_name(t->type);
@@ -1921,6 +1922,10 @@ void Model::LoadState::sec_placement() {
     if (in.vram_reserve_mb <= 0 && room_scan() && G == 1 && cuda_like(tmem::queue_name(m->gpus_[0]))) {   // a first load: the engine's need worked out, so one load does
         size_t total = in.gpus[0].total;
         if (opt.vram_budget_mb > 0) total = std::min(total, (size_t)opt.vram_budget_mb << 20);
+        // TIERLM_Q4X_PREFILL_FIT=1 (off until measured): fewer tokens at once on a small card, so the reader takes less of it (Chad, Dec 27).
+        // The two steps are a start, not a result: 256, 512, 1,024 and 2,048 are to be timed (TIERLM_Q4X_PREFILL_MAX)
+        if (const char* fit = std::getenv("TIERLM_Q4X_PREFILL_FIT"); fit && fit[0] == '1' && hp.is_moe() && !hp.nemochonk && !hp.dsv4 && !hp.mamba && !hp.ink)
+            m->prompt_most_ = total <= (size_t)9 << 30 ? 512 : total <= (size_t)13 << 30 ? 1024 : 0;
         const char* const v4 = std::getenv("TIERLM_D4_PREFILL");
         const char* const ramp = std::getenv("TIERLM_Q4X_PREFILL_RAM");
         const bool reader = hp.is_moe() && !hp.gptoss() && !hp.gemma && !(hp.dsv4 && !(v4 && v4[0] == '1')) && !(ramp && ramp[0] == '0') && !reader_refuses(m->wt_, hp);

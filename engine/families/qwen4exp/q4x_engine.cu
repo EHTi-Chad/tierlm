@@ -2670,6 +2670,9 @@ public:
         return err.empty();
     }
     // why a prompt can't be read at once here (empty: it can)
+    // TIERLM_Q4X_PREFILL_IQ=1: prompts of a file with IQ1 to IQ3 or Q2_0 experts at once too (gemm_go has the types: DeepSeek V4 reads them so since
+    // Dec 26). Off until its answers are checked for these families; load.cpp's reader_refuses reads the same switch
+    static bool pf_iq_on() { static const bool on = std::getenv("TIERLM_Q4X_PREFILL_IQ") && std::getenv("TIERLM_Q4X_PREFILL_IQ")[0] == '1'; return on; }
     std::string pf_refuse(int n, int pos0, int n_logits) const {
         if (family) return "family mode";
         if (m.nc) return nc_pf_refuse(n, pos0, n_logits);
@@ -2690,7 +2693,7 @@ public:
         for (const Layer & L : m.layers) {
             if (L.kind == DELTANET && !L.qkvz.data && !L.qkv.data) return "DeltaNet without its projections";
             if (L.sc_gu && !L.gate_up.data) return "joined scales on split experts";
-            if (iq_type((L.gate_up.data ? L.gate_up : L.gate).type) || iq_type(L.down.type)) return "IQ1 to IQ3 or Q2_0 experts";
+            if (!pf_iq_on() && (iq_type((L.gate_up.data ? L.gate_up : L.gate).type) || iq_type(L.down.type))) return "IQ1 to IQ3 or Q2_0 experts";
         }
         return "";
     }

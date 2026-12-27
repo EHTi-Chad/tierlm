@@ -17,6 +17,7 @@
     std::string tlm_why_;                        // why it isn't used (said once)
     // Qwen4 with experts in RAM and its prompt reader on: the VRAM (MB) kept for the reader's memory, which is made with the engine. 0: not used
     int prompt_room_mb_ = 0;
+    int prompt_most_ = 0;                        // tokens a prompt is read at once (0: 2,048), smaller on a small card: TIERLM_Q4X_PREFILL_FIT
     int prompt_room_want() const;
     bool experts_all_on_card() const { for (const Layer& y : layers_) if (y.up_xh || (y.up_x && y.up_x->buffer && tmem::place_is_host(y.up_x->buffer))) return false; return true; }
     // a dense model with feed-forward parts in RAM or on the drive: its prompts stream them over the bus (q4x_prefill_dense.inc), so many tokens at once
