@@ -1151,7 +1151,7 @@ bool Model::engine_make() {
     const bool g4 = tlm_v2_ && hp.gemma;    // (Gemma 4, and Gemma 3 in the same step)
     const bool d4 = tlm_v2_ && hp.dsv4;     // (DeepSeek V4)
     const bool nm = tlm_v2_ && hp.mamba;    // (Nemotron 3.5)
-    const bool ink = tlm_v2_ && hp.ink && std::getenv("TIERLM_INK") && std::getenv("TIERLM_INK")[0] == '1';   // (Inkling 2, not tested yet; TIERLM_INK=1: on)
+    const bool ink = tlm_v2_ && hp.ink && !(std::getenv("TIERLM_INK") && std::getenv("TIERLM_INK")[0] == '0');   // (Inkling 2; TIERLM_INK=0: off)
     q4x_need_ids = d4;
 #else
     const bool nc = false, q35 = false, ptf = false, gpo = false, g4 = false, d4 = false, nm = false, ink = false;

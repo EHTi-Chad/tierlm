@@ -37,7 +37,7 @@ The spill columns are ticked for NVIDIA results.
 | DeepSeek V2 / V3 / R1, Kimi K2, Moonlight, GLM-4.7-Flash (`deepseek2`) | [x] | [x] | [x] w | [x] w | [x] y | [ ] | [x] w | [x] w | several connections; experts chosen by groups (the first V2, 236B); guessing not run (w) |
 | DeepSeek V4 Flash (`deepseek4`) | [x] | [x] | [x] x | [x] x | [x] y | [ ] | [x] x | [x] x | several connections; guessing, its MTP block; its reader of whole prompts is off by default (`TIERLM_D4_PREFILL=1`) |
 | Nemotron 3.5 Bolt, Super (`nemotron_h_moe`) | [x] | [x] | [x] z | [x] z | [x] z | [ ] | [x] z | [x] z | several connections; pictures |
-| Inkling 2 (`inkling2`, `inkling2_loop`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: its engine code is written, never run, off (`TIERLM_INK=1`: on); exact answer done (`5080-2026-12-26-inkling2`) |
+| Inkling 2 (`inkling2`, `inkling2_loop`) | [x] | [x] | [x] aa | [x] aa | [ ] | [ ] | [x] aa | [x] aa | prompts are read 16 tokens at a time; several connections; guessing not run; AMD not compiled (aa) |
 | SenseNova-Loop (`sensenova_loop`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
 | Flint (`flint`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
 
@@ -105,6 +105,7 @@ aren't in the scope.
 
 - **y** Compiled at `88749641` on Dec 26 (`scripts\check-cards.bat amd`, 5090 PC): the engine file these families run in for all 11 AMD targets, and the whole app for the RX 9070 family. Nothing run on an AMD card.
 - **z** `rebuild/results/5090-2026-12-26-nemotron`: Bolt 74B (22 GB) on the card and from RAM, Super 120B Q4_K_M (70 GB) from VRAM, RAM and SSD, right against the exact answer; both timed at 128K. Compiled for RTX 20 to 50, the engine for all 11 AMD targets and the app for the RX 9070 family. Bolt from the SSD: not run. Super's draft block: `rebuild/results/5090-2026-12-26-nemotron-guesses`, right, 13% faster from VRAM and RAM, no gain from the SSD.
+- **aa** `rebuild/results/5080-2026-12-26-inkling2`: Inkling 2 Mini UD-Q8_K_XL (22.9 GB) from VRAM, RAM and SSD, right against the exact answer; timed at 128K from VRAM and RAM. Compiled for RTX 20 to 50, not for AMD. On by default; `TIERLM_INK=0`: off.
 
 RX 5000 cards: ROCm 10 as installed here has no library package for them (`scripts\install-rocm.bat` starts at the RX 6000).
 Our own code compiles for them; ggml's AMD part may not run there. It stops mattering when ggml is gone.
