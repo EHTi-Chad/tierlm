@@ -35,7 +35,7 @@ settings.
 - NO GGML (Chad, Dec 25): tierlm is a custom, standalone engine, all our own code from start to finish. A new model he brings gets its support
   written in our engine, loads and runs like any other, and nothing ever calls ggml. It was removed on Dec 25; it never comes back, not as a fallback, not in
   tests. Nothing is measured against it: our speed is compared with our own earlier numbers. ALL settings in the panel must work on it.
-- Speed floor: 464 tok/s on average (80% of Basalt's 580) writing code, Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090, in his own
+- Speed floor: 520 tok/s on average (Chad, Dec 27; before: 464. Basalt did 675 on his card that day) writing code, Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090, in his own
   chat-page test. No floor for AMD, other models or other cards: correct, and as fast as we can.
 - ALL models are tested at 128K context with 16-bit (f16) context memory (Chad, Dec 23): that is a model's real number, spills included.
   No real work gets done at 32K. A model whose own limit is smaller: at that limit, and say so. The floor test stays at 256K.
@@ -58,7 +58,7 @@ settings.
   works and plays on. Every new session waits for his go before its first use. Always ask before restarting the preview.
 - Push, publish and release only when he says so. The repo is public: nothing private in it.
 - Commits are authored `ehti-chad <chad@ehti.ca>`, plain messages, no session links.
-- One branch only (Chad, Dec 24): `rebuild` on https://github.com/EHTi-Chad/tierlm. Unfinished work goes on it switched off, not on a branch of its own. Leave `main` alone.
+- One branch only (Chad, Dec 24): `rebuild` on https://github.com/EHTi-Chad/tierlm. Unfinished work goes on it switched off, not on a branch of its own. `main` is what visitors see: since Dec 27 it is this branch (Chad), brought level with it by a merge at each release, never by a force push.
 
 **Automatic** (`.claude/settings.json`, scripts in `.claude/hooks`): a new session or `/clear` starts with `STATUS.md` in the context.
 When a session ends or is compacted, it is saved as text in `.claude/transcripts/`: private, never committed, for searching only.

@@ -26,3 +26,5 @@ Basalt's page had Thinking switched on; whether it thought isn't known. Its star
 | ms a check | 5.3 | 5.9 |
 
 Prompt: 8,239 tokens read in 285 ms, **28,929 tok/s**. In prose the gap is mostly words a check, in code it is time a check.
+
+Chad, 8:50 PM: Basalt read the "qwen4-50k" prompt test at **20,813 tok/s**.
