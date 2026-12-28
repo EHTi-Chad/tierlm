@@ -18,4 +18,7 @@ white, purple, orange, black
 8gb tune: {"run": "q4-8gb-tune", "seconds": 126, "end": "done", "why": null, "tps": 104.6, "chosen": {"live_experts": true, "hot_experts": true, "threads": 8, "speculative": true, "draft_max": 3, "draft_cost": null}, "approx": true, "alive": true, "left_mb": {"tuning": 498}, "engine_loads": 1}
 tune: {"run": "q4-tune", "seconds": 99, "end": "done", "why": null, "tps": 179.2, "chosen": {"live_experts": true, "hot_experts": true, "threads": 8, "speculative": true, "draft_max": 4, "draft_cost": null}, "approx": true, "alive": true, "left_mb": {"tuning": 1819}, "engine_loads": 1}
 nemo: stopped (Chad: no more slow tests); it ran earlier that day with the same code
-GLM's miss at 10,598 tokens, looked into (glmcodes.py, 12 other texts of 36,000 characters): 0.9.15 12 of 12; 0.9.14 11 of 12
+GLM's miss at 10,598 tokens, looked into with glmcodes.py (other texts of 36,000 characters, about 10,600 tokens). Claude's mistake: two jobs overlapped on port 8048, 2:26 to 2:30 PM, so which program answered isn't sure for that time.
+  job 1: 0.9.15 22 of 24 long (missed texts 8 and 12), 7 of 8 short; 0.9.14, run after the overlap, 11 of the first 12 (missed text 8 too, the same wrong digit)
+  job 2, all in the overlap: '0.9.15' 12 of 12, '0.9.14' 11 of 12: don't use
+  So: the same on the 12 texts both ran; texts 12 to 31 were not run with 0.9.14.
