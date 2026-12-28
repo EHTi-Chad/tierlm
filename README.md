@@ -39,6 +39,11 @@ experts. tierlm runs Unsloth's files and llama.cpp's layout (`inkling2_loop`), w
 
 Thinking off, measured on finished replies of up to 500 tokens of C++. Next for both: reading images.
 
+### Fixed in 0.9.14: wrong text when RAM was short
+
+- With 0.9.13, a mixture-of-experts model too big for VRAM could write broken text (missing words and symbols in code) on a PC short of free RAM,
+  with "Let the VRAM experts follow the conversation" on. Fixed. If you have 0.9.13 or preview 6, 7 or 9, please update.
+
 ### New in 0.9.13: tierlm's own engine, start to finish
 
 - **Everything is tierlm's own code now.** ggml, the library versions up to 0.9.12 used for their math, is gone. Our own CUDA kernels

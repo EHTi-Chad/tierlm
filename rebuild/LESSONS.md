@@ -169,3 +169,6 @@ was slower.
 - Two ways that write different texts keep different numbers of words a check: compare the ms at equal words (`equal.py` in `5080-2026-12-27-check-time`), not the average tok/s (17% there, mostly luck). And a "same text" test needs the old way against itself first.
 - A gain measured with the clock out of it (wide checks, held VRAM) proves the text and the direction, not the size: 8 to 14% there was about nothing at normal settings on 16 GB. Give Chad the normal-settings number, or none yet.
 - Before saying a newer build fixes a tester's problem, run their settings with the build they may already have.
+- An index that means "nowhere" must stop the reply, never count as zeros: a lost expert wrote broken code for five days with no error (0.9.13).
+- Judge code replies with a compiler, complete ones, after the page's own order of use ("Find the fastest settings", a chat, a long prompt, a chat) and with a RAM pool: short single replies after a plain load showed nothing.
+- No test on the PC while Chad loads a model there, and no build on the drive a test reads from.
