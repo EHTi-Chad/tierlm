@@ -278,7 +278,8 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
             ll.slot_of[in] = slot; ll.slot_of[out] = -1;
             if (lent) lent->expert[(size_t)(slot - ll.H - 1)] = in;
             else ll.in_slot[slot] = in;
-            ll.cold_of[out] = c_out; ll.cold_of[in] = -1;
+            ll.cold_of[out] = c_out;
+            ll.cold_of[in] = lent && ll.mapped ? in : -1;        // (a lent place is given back later: the expert must still know its place in the file)
             spent += per_expert;
             live_stats_.swaps++;
             ++moved_total;

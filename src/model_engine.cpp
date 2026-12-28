@@ -2652,16 +2652,25 @@ void Model::engine_ramx_sync() {
         if (r.live < 0 || r.live >= (int)live_.size()) continue;
         const LiveLayer& ll = live_[(size_t)r.live];
         bool same = ll.slot_of.size() == r.slot_of.size();
-        for (size_t e = 0; same && e < r.slot_of.size(); ++e) same = ll.slot_of[e] == r.slot_of[e];
+        for (size_t e = 0; same && e < r.slot_of.size(); ++e) same = ll.slot_of[e] == r.slot_of[e] && (ll.slot_of[e] >= 0 || r.ram_index[e] == ll.cold_of[e]);
         if (same) continue;
         if (!synced && !gpus_.empty()) { tmem::queue_wait(gpus_[0]); synced = true; }
         for (size_t e = 0; e < r.slot_of.size(); ++e) {
             r.slot_of[e] = ll.slot_of[e];
             r.ram_index[e] = ll.slot_of[e] >= 0 ? -1 : ll.cold_of[e];
+            // An expert with no place in VRAM or RAM would count as zeros: wrong text, and nothing said so (0.9.13). Never quietly again.
+            if (r.slot_of[e] < 0 && r.ram_index[e] < 0 && (int)e < hp_.n_expert_at(ll.layer)) {
+                std::fprintf(stderr, "engine: error: expert %d of layer %d has no place\n", (int)e, ll.layer);
+                engine_free(); tlm_on_ = false;                  // (no later request runs on these places)
+                throw std::runtime_error("an expert lost its place in memory: load the model again");
+            }
         }
         r.ram_scales();
-        if (q4x_box->e->set_slot_of(r.layer, r.slot_of.data()) != 0)
-            throw std::runtime_error("the engine couldn't follow the experts' moves (" + q4x_box->e->error() + ")");
+        if (q4x_box->e->set_slot_of(r.layer, r.slot_of.data()) != 0) {
+            const std::string why = q4x_box->e->error();
+            engine_free(); tlm_on_ = false;
+            throw std::runtime_error("the engine couldn't follow the experts' moves (" + why + "); load the model again");
+        }
     }
 #endif
 }
