@@ -45,6 +45,7 @@
 #pragma once
 #include "kcommon.cuh"
 #include "../include/tlm/mailbox.h"
+#include <cstdlib>
 
 #if defined(TLM_HOST_EMU)
 #include <atomic>
@@ -54,6 +55,8 @@
 
 namespace tlm {
 
+constexpr int kMbxPicks = 256;              // most picks a window has where the card takes a share (16 tokens, 16 picks)
+struct alignas(16) MbxQuad { uint32_t a, b, c, d; };
 enum : int { MBX_VRAM = 0, MBX_RAM = 1, MBX_SKIP = 2 };
 enum : int { MBX_ST_CNT = 0, MBX_ST_ACTIVE = 1, MBX_ST_SEQ = 2, MBX_ST_FAILED = 3, MBX_ST_INTS = 4 };
 
@@ -124,6 +127,11 @@ struct MbxPostArgs {
     int32_t * mb_ids; float * mb_w, * mb_x; // device addresses of its arrays (mbx_bind_arrays)
     int * st;                               // device [MBX_ST_INTS], zero at bind; kept per layer
     const int * n_dev;
+    // The card's share: of a window's R experts in RAM it brings over some itself (k_mbx_fetch) and works them out with the VRAM picks, while the
+    // worker does the rest. How many goes by R alone, never by time, so the same picks give the same numbers: R share_a - share_b, share_max at most;
+    // the most picked first (an expert costs the worker more with every pick, the card hardly). They run as slots cap2, cap2 + 1, ...
+    int share_max, cap2; float share_a, share_b;   // (share_max 0: none)
+    int * fetch;                                   // out [1 + share_max]: how many, their expert ids
 };
 
 template <int NT = 256>
@@ -142,9 +150,43 @@ __global__ void __launch_bounds__(NT) k_mbx_post(const MbxPostArgs p) {
     __syncthreads();
     const bool post = any_ram != 0;
     if (blockIdx.x == 0) {
+        TLM_SHARED int s_e[kMbxPicks], s_key[kMbxPicks], s_to[kMbxPicks], s_r[2];
+        const bool share = p.share_max > 0 && post && np <= kMbxPicks;
+        if (p.share_max > 0) {
+            if (share) {
+                for (int i = (int) threadIdx.x; i < np; i += (int) blockDim.x) {
+                    const int e = p.sel[i];
+                    s_e[i] = e >= 0 && e < p.n_expert && p.slot_of[e] < 0 ? e : -1;
+                }
+                __syncthreads();
+                for (int i = (int) threadIdx.x; i < np; i += (int) blockDim.x) {       // an expert's first pick stands for it: its key, more picks first, then earlier
+                    int cnt = 0, first = i;
+                    for (int j = np - 1; j >= 0; --j) if (s_e[j] == s_e[i]) { ++cnt; first = j; }
+                    s_key[i] = s_e[i] >= 0 && first == i ? cnt * kMbxPicks + (kMbxPicks - 1 - i) : -1;
+                }
+                __syncthreads();
+                if (threadIdx.x == 0) {
+                    int R = 0;
+                    for (int i = 0; i < np; ++i) R += s_key[i] >= 0;
+                    int c = (int) ((float) R * p.share_a - p.share_b);
+                    c = c < 0 ? 0 : c > p.share_max ? p.share_max : c;
+                    s_r[0] = c < R ? c : R - 1;                                         // (the worker always has one: it was posted)
+                    p.fetch[0] = s_r[0];
+                }
+                __syncthreads();
+                for (int i = (int) threadIdx.x; i < np; i += (int) blockDim.x) {
+                    int rank = -1;
+                    if (s_key[i] >= 0) { rank = 0; for (int j = 0; j < np; ++j) rank += s_key[j] > s_key[i]; }
+                    s_to[i] = rank >= 0 && rank < s_r[0] ? rank : -1;
+                    if (s_to[i] >= 0) p.fetch[1 + rank] = s_e[i];
+                }
+            } else if (threadIdx.x == 0) p.fetch[0] = 0;
+            __syncthreads();
+        }
         for (int i = (int) threadIdx.x; i < np; i += (int) blockDim.x) {
             const int e = p.sel[i];
-            const int s = e >= 0 && e < p.n_expert ? p.slot_of[e] : -1;
+            int s = e >= 0 && e < p.n_expert ? p.slot_of[e] : -1;
+            if (share && s_e[i] >= 0) for (int j = 0; j < np; ++j) if (s_e[j] == s_e[i] && s_to[j] >= 0) s = p.cap2 + s_to[j];
             const int w = e < 0 || e >= p.n_expert ? MBX_SKIP : s >= 0 ? MBX_VRAM : hot ? MBX_SKIP : MBX_RAM;
             p.sel_v[i] = w == MBX_VRAM ? s : -1;
             p.where[i] = w;
@@ -177,6 +219,56 @@ __global__ void __launch_bounds__(NT) k_mbx_post(const MbxPostArgs p) {
     tlm_pdl_trigger();
 }
 
+// ---- k_mbx_fetch --------------------------------------------------------------------------------------------------
+// Copies the experts k_mbx_post kept for the card from the PC's memory (pinned) into the card's scratch, all parts. Measured on an RTX 5080,
+// PCIe 5.0 x16, DDR5-6000: 1.7 MB in 39 us alone (44 GB/s), 58 us with seven threads reading RAM beside it, which hardly slow down.
+struct MbxFetchArgs {
+    const int * fetch;                      // k_mbx_post's
+    const int32_t * ram_of;                 // device [n_expert]: the expert's place in RAM, counted from src
+    int parts;                              // 1..4 of: gate_up, gate, up, down
+    const uint8_t * src[4]; int64_t bytes[4];   // the place 0 (the card's address of it), bytes an expert (a multiple of 16)
+    uint8_t * dst[4];                       // scratch: expert j of the list at dst + j * bytes
+    const float * sc_id; float * sc; int n_expert, sc_stride, cap2;   // per-expert scales [4][n_expert] by id -> [4][sc_stride] by slot, or null
+};
+__global__ void k_mbx_fetch(const MbxFetchArgs p) {
+    tlm_pdl_wait();
+    const int c = p.fetch[0];
+    constexpr int L = 4;                    // reads on their way at once, a thread
+    int64_t at[5] = {0, 0, 0, 0, 0};        // where each part starts in an expert, 16-byte pieces
+#if !defined(TLM_HOST_EMU)
+#pragma unroll
+#endif
+    for (int q = 0; q < 4; ++q) at[q + 1] = at[q] + (q < p.parts ? p.bytes[q] / 16 : 0);
+    // (one numbering over every part of every expert, so all of them are asked for together)
+    const int64_t total = at[4] * c;
+    for (int64_t u = (int64_t) blockIdx.x * blockDim.x * L + threadIdx.x; u < total; u += (int64_t) gridDim.x * blockDim.x * L) {
+        MbxQuad v[L]; MbxQuad * d[L];
+#if !defined(TLM_HOST_EMU)
+#pragma unroll
+#endif
+        for (int k = 0; k < L; ++k) {
+            const int64_t g = u + k * (int64_t) blockDim.x;
+            d[k] = nullptr;
+            if (g < total) {
+                const int j = (int) (g / at[4]);
+                const int64_t r = g - j * at[4];
+                const int q = r >= at[3] && p.parts > 3 ? 3 : r >= at[2] && p.parts > 2 ? 2 : r >= at[1] && p.parts > 1 ? 1 : 0;
+                const int64_t i = r - at[q];
+                v[k] = ((const MbxQuad *) (p.src[q] + (int64_t) p.ram_of[p.fetch[1 + j]] * p.bytes[q]))[i];
+                d[k] = (MbxQuad *) (p.dst[q] + (int64_t) j * p.bytes[q]) + i;
+            }
+        }
+#if !defined(TLM_HOST_EMU)
+#pragma unroll
+#endif
+        for (int k = 0; k < L; ++k) if (d[k]) *d[k] = v[k];
+    }
+    if (p.sc_id && blockIdx.x == 0 && threadIdx.x < 4)
+        for (int j = 0; j < c; ++j)
+            p.sc[(size_t) threadIdx.x * p.sc_stride + p.cap2 + j] = p.sc_id[(size_t) threadIdx.x * p.n_expert + p.fetch[1 + j]];
+    tlm_pdl_trigger();
+}
+
 // ---- k_mbx_combine ------------------------------------------------------------------------------------------------
 struct MbxCombArgs {
     Mailbox * mb;                           // device address of the mapped mailbox
@@ -190,6 +282,8 @@ struct MbxCombArgs {
     float * X; int64_t X_stride; const float * inj; int inj_stride; int HC;   // add into the copies, or
     float * y; int y_stride;                                                  // (X null) store
     const int * n_dev;
+    int32_t * tm;                           // null, or (developers: TIERLM_Q4X_GAPS=1) where block 0 leaves its ns: waiting for the worker, then reading and adding
+    int read_ahead;                         // a token's picks asked for together, not each after the last one's answer (TIERLM_MBX_READ=0: one after the other)
 };
 
 template <int NT = 128>
@@ -197,6 +291,8 @@ __global__ void __launch_bounds__(NT) k_mbx_combine(const MbxCombArgs p) {
     TLM_SHARED int use_cpu;
     tlm_pdl_wait();
     const int n = win_n(p.n_dev) < p.nmax ? win_n(p.n_dev) : p.nmax;
+    const bool timed = p.tm && blockIdx.x == 0 && threadIdx.x == 0;
+    const long long tm0 = timed ? mbx_clock() : 0;
     if (threadIdx.x == 0) {
         int ok = 1;
         if (p.st[MBX_ST_ACTIVE]) {
@@ -215,12 +311,36 @@ __global__ void __launch_bounds__(NT) k_mbx_combine(const MbxCombArgs p) {
         use_cpu = ok;
     }
     __syncthreads();
+    const long long tm1 = timed ? mbx_clock() : 0;
     const volatile float * out = p.mb_out;
     const int r0 = (int) blockIdx.x * 32;
     for (int i = (int) threadIdx.x; i < n * 32; i += (int) blockDim.x) {
         const int c = i / 32, r = r0 + i % 32;
         float s = 0.0f;
-        for (int j = 0; j < p.topk; ++j) {
+        // (the worker's answers sit in the PC's memory, about a microsecond away: eight reads on their way at once, then the same sum in the same order)
+        if (p.read_ahead)
+            for (int j0 = 0; j0 < p.topk; j0 += 8) {
+                float v[8], w8[8];
+                int on[8];
+#if !defined(TLM_HOST_EMU)
+#pragma unroll
+#endif
+                for (int q = 0; q < 8; ++q) {
+                    const int j = j0 + q, k = c * p.topk + (j < p.topk ? j : j0), w = p.where[k];
+                    on[q] = j < p.topk && w != MBX_SKIP && (w != MBX_RAM || use_cpu);
+                    w8[q] = p.wsel[k];
+                    v[q] = 0.0f;
+                    if (on[q]) {
+                        const volatile float * at = w == MBX_RAM ? out + (size_t) k * p.E + r : p.yd + ((size_t) c * (p.topk + 1) + j) * p.E + r;
+                        v[q] = *at;
+                    }
+                }
+#if !defined(TLM_HOST_EMU)
+#pragma unroll
+#endif
+                for (int q = 0; q < 8; ++q) if (on[q]) s = tlm_fma(w8[q], v[q], s);
+            }
+        else for (int j = 0; j < p.topk; ++j) {
             const int k = c * p.topk + j, w = p.where[k];
             if (w == MBX_SKIP || (w == MBX_RAM && !use_cpu)) continue;
             const float v = w == MBX_RAM ? out[(size_t) k * p.E + r] : p.yd[((size_t) c * (p.topk + 1) + j) * p.E + r];
@@ -234,6 +354,7 @@ __global__ void __launch_bounds__(NT) k_mbx_combine(const MbxCombArgs p) {
             for (int k = 0; k < p.HC; ++k) p.X[(size_t) c * p.X_stride + (size_t) k * p.E + r] += s * p.inj[(size_t) c * p.inj_stride + k];
         else p.y[(size_t) c * p.y_stride + r] = s;
     }
+    if (timed) { const long long tm2 = mbx_clock(); p.tm[0] = p.st[MBX_ST_ACTIVE] ? (int) (tm1 - tm0) : 0; p.tm[1] = (int) (tm2 - tm1); }
     tlm_pdl_trigger();
 }
 
@@ -248,7 +369,13 @@ static inline void mbx_bind_arrays(const Mailbox & host_hdr, Mailbox * dev, MbxP
         post->mb_w = (float *) (b + mb_w_off(nu, mt));
         post->mb_x = (float *) (b + mb_x_off(nu, mt));
     }
-    if (comb) { comb->mb = dev; comb->mb_out = (const float *) (b + mb_out_off(nu, mt, host_hdr.x_dim)); }
+    if (comb) {
+        static const bool timed = std::getenv("TIERLM_Q4X_GAPS") && std::getenv("TIERLM_Q4X_GAPS")[0] == '1';
+        static const bool ahead = !(std::getenv("TIERLM_MBX_READ") && std::getenv("TIERLM_MBX_READ")[0] == '0');
+        comb->mb = dev; comb->mb_out = (const float *) (b + mb_out_off(nu, mt, host_hdr.x_dim));
+        comb->tm = timed ? dev->pad2 : nullptr;
+        comb->read_ahead = ahead ? 1 : 0;
+    }
 }
 // Blocks for k_mbx_post: enough to spread the x copy (one block a 2,048 numbers, 1..64).
 static inline int mbx_post_blocks(int nmax, int x_dim) {

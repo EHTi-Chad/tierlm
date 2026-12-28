@@ -55,6 +55,12 @@ struct WorkerStats {
     int64_t cancelled = 0;              // dropped by end(true)
 };
 
+// (developers) where the RAM experts' time goes: ours by part (cpu.h ExpertScratch::ms), and the card's own (k_mbx_combine's `tm`)
+struct ExpertTimes {
+    double ms[4] = {}, card_wait_ms = 0, card_read_ms = 0;
+    int64_t windows = 0, picks = 0, experts = 0;
+};
+
 class Worker {
 public:
     struct Options {
@@ -88,6 +94,8 @@ public:
     bool end(bool abort = false);       // disarm and wait until the lead is idle; false: some job was refused,
                                         // cancelled or a box has `failed` set (the step's numbers can't be trusted)
     WorkerStats take_stats();
+    void time_experts(bool on) { timed_ = on; }                       // (between steps, as these two)
+    ExpertTimes take_times() { const ExpertTimes t = parts_; parts_ = ExpertTimes(); return t; }
 
     struct Job;
 private:
@@ -102,6 +110,8 @@ private:
     std::atomic<bool> stop_{false}, abort_{false};
     std::atomic<int64_t> busy_us_{0}, wait_us_{0}, jobs_n_{0}, err_n_{0}, cancel_n_{0};
     int64_t step_err_ = 0;
+    bool timed_ = false;
+    ExpertTimes parts_;
 };
 
 } // namespace cpu

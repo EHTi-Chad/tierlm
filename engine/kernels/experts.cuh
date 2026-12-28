@@ -40,7 +40,11 @@ struct ExpGuArgs {
     int Fs, act_stride;
     const int * plan;                                       // (wave 8) router.cuh's expert plan for these picks, or null
     float clamp, clamp_s;                                   // DeepSeek V4: the limit on SwiGLU's inputs (0: none), the shared expert's
+    const uint8_t * g2, * u2; int cap2;                     // slots from cap2 on lie at g2, u2 instead (experts brought from RAM, mailbox.cuh); 0: none
 };
+static __device__ __forceinline__ const uint8_t * exp_at(const uint8_t * w, const uint8_t * w2, int cap2, int e, int64_t bytes) {
+    return cap2 && e >= cap2 ? w2 + (int64_t) (e - cap2) * bytes : w + (int64_t) e * bytes;
+}
 
 struct ExpDownArgs {
     const uint8_t * d; int64_t row_bytes, exp_bytes;        // down [experts][E rows][F]
@@ -60,6 +64,7 @@ struct ExpDownArgs {
     // itself, e.g. mailbox.cuh's k_mbx_combine; yd is then the output).
     int Fs, act_stride, no_combine;
     const int * plan;                                       // (wave 8) router.cuh's expert plan for these picks, or null
+    const uint8_t * d2; int cap2;                           // as ExpGuArgs
 };
 static __device__ __host__ __forceinline__ int exp_act_fb(int F, int act_stride) { return act_stride ? act_stride : F / 32; }
 
@@ -162,8 +167,8 @@ static __device__ __forceinline__ void exp_down_finish(const ExpDownArgs & p, in
 template <int T, bool SOFT = false>
 static __device__ __forceinline__ void exp_gu_body(const ExpGuArgs & p, int e, int m, const int * tl, const int * jl, const Tabs & t,
                                                    float (*as)[32]) {
-    const uint8_t * gw = e < 0 ? p.shg : p.g + (int64_t) e * p.g_exp_bytes;
-    const uint8_t * uw = e < 0 ? p.shu : p.u + (int64_t) e * p.u_exp_bytes;
+    const uint8_t * gw = e < 0 ? p.shg : exp_at(p.g, p.g2, p.cap2, e, p.g_exp_bytes);
+    const uint8_t * uw = e < 0 ? p.shu : exp_at(p.u, p.u2, p.cap2, e, p.u_exp_bytes);
     const int64_t grb = e < 0 ? p.sh_row_bytes : p.g_row_bytes, urb = e < 0 ? p.sh_row_bytes : p.u_row_bytes;
     const float sg = e < 0 ? p.sh_sc_g : p.sc_g ? p.sc_g[e] : 1.0f;
     const float su = e < 0 ? p.sh_sc_u : p.sc_u ? p.sc_u[e] : 1.0f;
@@ -246,7 +251,7 @@ static __device__ __forceinline__ void exp_down_body(const ExpDownArgs & p, int 
     const int lane = tlm_lane(), wid = (int) threadIdx.x / TLM_WS, nw = (int) blockDim.x / TLM_WS;
     const int fb = exp_act_fb(p.F, p.act_stride);              // the activation's blocks a pair
     const int units = exp_width(e, p.F, p.Fs) / 32;
-    const uint8_t * dw = e < 0 ? p.shd : p.d + (int64_t) e * p.exp_bytes;
+    const uint8_t * dw = e < 0 ? p.shd : exp_at(p.d, p.d2, p.cap2, e, p.exp_bytes);
     const int64_t rb_ = e < 0 ? p.sh_row_bytes : p.row_bytes;
     const float sc = e < 0 ? p.sh_sc : p.sc ? p.sc[e] : 1.0f;
     int coff[kWinMax];
@@ -309,7 +314,7 @@ static __device__ __forceinline__ void exp_gu_body_t(const ExpGuArgs & p, int e,
                                                      MmaWarpSmem * ws, float (*gs)[32], float (*us)[32]) {
     const int wid = (int) threadIdx.x / TLM_WS, lane = tlm_lane();
     const bool up = wid >= 2;
-    const uint8_t * w = up ? (e < 0 ? p.shu : p.u + (int64_t) e * p.u_exp_bytes) : (e < 0 ? p.shg : p.g + (int64_t) e * p.g_exp_bytes);
+    const uint8_t * w = up ? (e < 0 ? p.shu : exp_at(p.u, p.u2, p.cap2, e, p.u_exp_bytes)) : (e < 0 ? p.shg : exp_at(p.g, p.g2, p.cap2, e, p.g_exp_bytes));
     const int64_t rb = e < 0 ? p.sh_row_bytes : up ? p.u_row_bytes : p.g_row_bytes;
     const int f0 = (int) blockIdx.x * 32 + 16 * (wid & 1);
     int coff[kWinMax];
@@ -330,7 +335,7 @@ static __device__ __forceinline__ void exp_down_body_t(const ExpDownArgs & p, in
     const int wid = (int) threadIdx.x / TLM_WS;
     const int fb = exp_act_fb(p.F, p.act_stride);
     const int units = exp_width(e, p.F, p.Fs) / 32;
-    const uint8_t * dw = e < 0 ? p.shd : p.d + (int64_t) e * p.exp_bytes;
+    const uint8_t * dw = e < 0 ? p.shd : exp_at(p.d, p.d2, p.cap2, e, p.exp_bytes);
     const int64_t rb = e < 0 ? p.sh_row_bytes : p.row_bytes;
     const float sc = e < 0 ? p.sh_sc : p.sc ? p.sc[e] : 1.0f;
     int coff[kWinMax];

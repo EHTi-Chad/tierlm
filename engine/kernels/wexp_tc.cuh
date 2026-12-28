@@ -160,8 +160,8 @@ static __device__ __forceinline__ void xc_gu_routed(const ExpGuArgs & p, int e, 
     TLM_SHARED XcAct xa;
     TLM_SHARED float gs[kWinMax][32], us[kWinMax][32];
     constexpr int RB = XcOk<T>::rb;
-    const uint8_t * gw = e < 0 ? p.shg : p.g + (int64_t) e * p.g_exp_bytes;
-    const uint8_t * uw = e < 0 ? p.shu : p.u + (int64_t) e * p.u_exp_bytes;
+    const uint8_t * gw = e < 0 ? p.shg : exp_at(p.g, p.g2, p.cap2, e, p.g_exp_bytes);
+    const uint8_t * uw = e < 0 ? p.shu : exp_at(p.u, p.u2, p.cap2, e, p.u_exp_bytes);
     const int64_t grb = e < 0 ? p.sh_row_bytes : p.g_row_bytes, urb = e < 0 ? p.sh_row_bytes : p.u_row_bytes;
     const int f0 = (int) blockIdx.x * 32;
     auto rowp = [&](int r) { return r < 32 ? gw + (int64_t) (f0 + r) * grb : uw + (int64_t) (f0 + r - 32) * urb; };
@@ -215,7 +215,7 @@ static __device__ __forceinline__ void xc_down_routed(const ExpDownArgs & p, int
     constexpr int RB = XcOk<T>::rb;
     const int fb = exp_act_fb(p.F, p.act_stride);
     const int nch = exp_width(e, p.F, p.Fs) / kXcCh;
-    const uint8_t * dw = e < 0 ? p.shd : p.d + (int64_t) e * p.exp_bytes;
+    const uint8_t * dw = e < 0 ? p.shd : exp_at(p.d, p.d2, p.cap2, e, p.exp_bytes);
     const int64_t rb = e < 0 ? p.sh_row_bytes : p.row_bytes;
     const float sc = e < 0 ? p.sh_sc : p.sc ? p.sc[e] : 1.0f;
     auto rowp = [&](int r) { return dw + (int64_t) (r0 + r) * rb; };

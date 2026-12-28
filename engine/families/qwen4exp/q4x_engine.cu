@@ -302,6 +302,11 @@ public:
         int32_t * exp_of = nullptr;                        // gpt-oss: the expert in each slot [cap] on the card (its biases go by expert)
         std::vector<int32_t> exp_host;
         std::vector<int32_t> so_host;                      // slot_of as the host last gave it (the prompt's plan)
+        // the card's share of the experts in RAM (mailbox.cuh k_mbx_fetch): where they lie, by expert, and their scales. parts 0: the worker does them all
+        int parts = 0; const uint8_t * src_h[4] = {}, * src[4] = {}; int64_t part_bytes[4] = {};
+        int which[4] = {};                                 // part -> gate_up, gate, up, down
+        int32_t * ram_of = nullptr; std::vector<int32_t> ram_host;
+        float * sc_all = nullptr;                          // [4][n_expert] by id, or null
     };
     void ram_experts(Ramx & rx, const int32_t * so) {      // (as ram_scales: copied on the engine's stream; the caller syncs)
         if (!rx.exp_of) return;
@@ -316,7 +321,7 @@ public:
         for (int k = 0; k < 4; ++k)
             if (!rx.sc_id[k].empty())
                 for (int e = 0; e < m.n_expert; ++e)
-                    if (so[e] >= 0 && so[e] < rx.cap) rx.sc_slot[(size_t) k * rx.cap + so[e]] = rx.sc_id[k][(size_t) e];
+                    if (so[e] >= 0 && so[e] < rx.cap) rx.sc_slot[(size_t) k * (rx.cap + share_max) + so[e]] = rx.sc_id[k][(size_t) e];
         r_copy(rx.sc_dev, rx.sc_slot.data(), rx.sc_slot.size() * 4, H2D, stream);
     }
     std::vector<Ramx> ramx;
@@ -1128,12 +1133,20 @@ public:
         pmark(P_EXPERTS);
         MbxPostArgs pa; MbxCombArgs ca;
         std::memset(&pa, 0, sizeof pa); std::memset(&ca, 0, sizeof ca);
+        uint8_t * share_at[4] = {};                     // (gate_up, gate, up, down: the experts the card brings over; null: none)
+        const int cap2 = rxi >= 0 && ramx[(size_t) rxi].parts ? ramx[(size_t) rxi].cap : 0;
         if (rxi >= 0) {                                 // a split layer: the RAM picks posted to the CPU worker now
             const Ramx & rx = ramx[(size_t) rxi];
             pa.sel = sel; pa.wsel = wsel; pa.topk = NU; pa.nmax = W; pa.n_expert = m.n_expert; pa.slot_of = rx.slot_of;
             pa.x = h; pa.x_stride = E; pa.x_dim = E; pa.sel_v = r_selv; pa.where = r_where; pa.st = rx.st; pa.n_dev = &cur->n;
             mbx_bind_arrays(*(const Mailbox *) rx.host, rx.dev, &pa, &ca);
+            if (rx.parts) { pa.share_max = share_max; pa.share_a = share_a; pa.share_b = share_b; pa.cap2 = rx.cap; pa.fetch = share_list; }
             go("k_mbx_post", k_mbx_post<256>, dim3((unsigned) mbx_post_blocks(W, E)), dim3(256), 0, pa);
+            if (rx.parts) {
+                MbxFetchArgs fa;
+                share_args(rx, fa, share_at);
+                go("k_mbx_fetch", k_mbx_fetch, dim3(336), dim3(128), 0, fa);
+            }
         }
         ExpGuArgs ep;
         std::memset(&ep, 0, sizeof ep);
@@ -1141,6 +1154,7 @@ public:
         ep.g = (const uint8_t *) gm.data; ep.g_row_bytes = (int64_t) gm.nb1; ep.g_exp_bytes = (int64_t) gm.nb2;
         if (L.gate_up.data) { ep.u = ep.g + (size_t) F * gm.nb1; ep.u_row_bytes = ep.g_row_bytes; ep.u_exp_bytes = ep.g_exp_bytes; ep.sc_g = ep.sc_u = L.sc_gu; }
         else { ep.u = (const uint8_t *) L.up.data; ep.u_row_bytes = (int64_t) L.up.nb1; ep.u_exp_bytes = (int64_t) L.up.nb2; ep.sc_g = L.sc_gate; ep.sc_u = L.sc_up; }
+        if (cap2) { ep.cap2 = cap2; ep.g2 = L.gate_up.data ? share_at[0] : share_at[1]; ep.u2 = L.gate_up.data ? share_at[0] + (size_t) F * gm.nb1 : share_at[2]; }
         const bool tt = W >= tier_t_min;
         // A shared expert of another type (NVIDIA's NVFP4 file: Q8_0 after bf16_q8, routed NVFP4) rides as the 9th slot
         // of the same two launches (engine/kernels experts.cuh k_exp_*_mx<T, Q8_0>) instead of 4 launches of its own
@@ -1212,6 +1226,7 @@ public:
         std::memset(&dp, 0, sizeof dp);
         dp.d = (const uint8_t *) L.down.data; dp.row_bytes = (int64_t) L.down.nb1; dp.exp_bytes = (int64_t) L.down.nb2; dp.sc = L.sc_down;
         if (sh_slot || mx) { dp.shd = (const uint8_t *) L.down_s.data; dp.sh_row_bytes = (int64_t) L.down_s.nb1; dp.sh_sc = 1.0f; dp.sg = L.gate_inp_s.data ? sgraw : nullptr; }
+        if (cap2) { dp.cap2 = cap2; dp.d2 = share_at[3]; }
         dp.E = E; dp.F = F; dp.topk = NU; dp.nmax = W; dp.sel = rxi >= 0 ? r_selv : sel; dp.wsel = wsel; dp.act = actq; dp.yd = yd; dp.cnt = ecnt; dp.n_dev = &cur->n; dp.plan = use_plan ? eplan : nullptr;
         dp.Fs = Fs; dp.act_stride = fbw;
         const bool apart = L.down_s.data && !sh_slot && !mx;   // (then the block's sum is stored, the shared part added, one add kernel)
@@ -3516,8 +3531,121 @@ public:
         if (!r_sync(stream, e2)) return fail(e2);
         return err.empty();
     }
+    // ---- the card's share of the experts in RAM ----
+    // TIERLM_RAMX_SHARE=n: at most n experts a layer and step brought over by the card itself (0 or not set: none, the worker does them all). "auto": 8 where
+    // the card reads the PC's memory at 35 GB/s or more, measured at load (PCIe 5.0 x16; slower ones aren't tuned).
+    // TIERLM_RAMX_SHARE_A, _B: of R experts in RAM it takes R A - B
+    int share_max = 0; bool share_auto = false; float share_a = 0.38f, share_b = 0.5f;
+    uint8_t * share_mem = nullptr; int * share_list = nullptr;
+    // where the layer's experts in RAM lie now (the caller syncs)
+    bool ram_places(Ramx & rx) {
+        if (!rx.parts) return true;
+        for (int e = 0; e < m.n_expert; ++e) {
+            if (rx.so_host[(size_t) e] >= 0) continue;
+            const uint8_t * at[4] = {};
+            if (!o.ram_expert(o.ram_expert_user, rx.layer, e, at)) return false;
+            for (int q = 0; q < rx.parts; ++q) {
+                const uint8_t * w = at[rx.which[q]];
+                const int64_t off = w ? (int64_t) (w - rx.src_h[q]) : 1;
+                if (off % rx.part_bytes[q] || (q > 0 && off / rx.part_bytes[q] != rx.ram_host[(size_t) e])) return false;
+                rx.ram_host[(size_t) e] = (int32_t) (off / rx.part_bytes[q]);
+            }
+        }
+        r_copy(rx.ram_of, rx.ram_host.data(), rx.ram_host.size() * 4, H2D, stream);
+        return true;
+    }
+    void share_args(const Ramx & rx, MbxFetchArgs & fa, uint8_t ** where) const {
+        std::memset(&fa, 0, sizeof fa);
+        fa.fetch = share_list; fa.ram_of = rx.ram_of; fa.parts = rx.parts;
+        uint8_t * at = share_mem;
+        for (int q = 0; q < rx.parts; ++q) {
+            fa.src[q] = rx.src[q]; fa.bytes[q] = rx.part_bytes[q]; fa.dst[q] = at;
+            if (where) where[rx.which[q]] = at;
+            at += (rx.part_bytes[q] * share_max + 255) / 256 * 256;
+        }
+        if (rx.sc_all && rx.sc_dev) { fa.sc_id = rx.sc_all; fa.sc = rx.sc_dev; }
+        fa.n_expert = m.n_expert; fa.sc_stride = rx.cap + share_max; fa.cap2 = rx.cap;
+    }
+    void share_build() {
+#if !defined(TLM_HOST_EMU)
+        if (!share_max || !o.ram_expert) return;
+        int64_t most = 0;
+        int on = 0;
+        for (Ramx & rx : ramx) {
+            const Layer & L = m.layers[(size_t) rx.layer];
+            if (rx.cap < 1) continue;
+            const Mat * const w[4] = {&L.gate_up, &L.gate, &L.up, &L.down};
+            int first = -1;
+            for (int e = 0; e < m.n_expert && first < 0; ++e) if (rx.so_host[(size_t) e] < 0) first = e;
+            const uint8_t * at[4] = {};
+            if (first < 0 || !o.ram_expert(o.ram_expert_user, rx.layer, first, at)) continue;
+            int n = 0; int64_t sum = 0; bool ok = true;
+            for (int q = 0; q < 4 && ok; ++q) {
+                if (!at[q]) continue;
+                void * dv = nullptr;
+                ok = w[q]->data && w[q]->nb2 > 0 && w[q]->nb2 % 16 == 0 && (uintptr_t) at[q] % 16 == 0 && cudaHostGetDevicePointer(&dv, (void *) at[q], 0) == cudaSuccess && dv;
+                if (!ok) { (void) cudaGetLastError(); break; }               // (not pinned: the card can't read it)
+                rx.which[n] = q; rx.src_h[n] = at[q]; rx.src[n] = (const uint8_t *) dv; rx.part_bytes[n] = (int64_t) w[q]->nb2; ++n;
+                sum += ((int64_t) w[q]->nb2 * share_max + 255) / 256 * 256;
+            }
+            if (!ok || n < 2) continue;
+            void * ro = nullptr, * sa = nullptr;
+            if (!r_alloc(&ro, (size_t) m.n_expert * 4)) continue;
+            extra_dev.push_back({ro, (size_t) m.n_expert * 4});
+            if (rx.sc_dev) {
+                if (!r_alloc(&sa, (size_t) 4 * m.n_expert * 4)) continue;
+                extra_dev.push_back({sa, (size_t) 4 * m.n_expert * 4});
+                std::vector<float> all((size_t) 4 * m.n_expert, 1.0f);
+                for (int k = 0; k < 4; ++k) if (!rx.sc_id[k].empty()) std::copy(rx.sc_id[k].begin(), rx.sc_id[k].end(), all.begin() + (size_t) k * m.n_expert);
+                r_copy(sa, all.data(), all.size() * 4, H2D, stream);
+                std::string e2; if (!r_sync(stream, e2)) return;
+            }
+            rx.ram_of = (int32_t *) ro; rx.sc_all = (float *) sa; rx.ram_host.assign((size_t) m.n_expert, 0);
+            rx.parts = n;
+            if (!ram_places(rx)) { rx.parts = 0; continue; }
+            most = std::max(most, sum); ++on;
+        }
+        void * a = nullptr, * b = nullptr;
+        if (on && r_alloc(&a, (size_t) most + 256)) extra_dev.push_back({a, (size_t) most + 256});
+        if (on && a && r_alloc(&b, (size_t) (1 + share_max) * 4)) extra_dev.push_back({b, (size_t) (1 + share_max) * 4});
+        if (!a || !b) { for (Ramx & rx : ramx) rx.parts = 0; return; }
+        share_mem = (uint8_t *) (((uintptr_t) a + 255) / 256 * 256); share_list = (int *) b;
+        if (share_auto) {                                       // how fast does the card read them?
+            const Ramx * rx = nullptr;
+            for (const Ramx & r : ramx) if (r.parts) { rx = &r; break; }
+            std::vector<int> l(1 + (size_t) share_max, 0);
+            for (int e = 0; e < m.n_expert && l[0] < share_max; ++e) if (rx->so_host[(size_t) e] < 0) l[(size_t) ++l[0]] = e;
+            r_copy(share_list, l.data(), l.size() * 4, H2D, stream);
+            MbxFetchArgs fa; double bytes = 0;
+            share_args(*rx, fa, nullptr);
+            for (int q = 0; q < rx->parts; ++q) bytes += (double) rx->part_bytes[q] * l[0];
+            std::string e2; double best = 0;
+            if (!r_sync(stream, e2)) { for (Ramx & r : ramx) r.parts = 0; return; }
+            for (int i = 0; i < 40; ++i) {                      // (an idle link needs a moment to wake)
+                const auto t0 = std::chrono::steady_clock::now();
+                k_mbx_fetch<<<dim3(336), dim3(128), 0, stream>>>(fa);
+                if (!r_sync(stream, e2)) { for (Ramx & r : ramx) r.parts = 0; return; }
+                best = std::max(best, bytes / std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / 1e9);
+            }
+            ram_scales(ramx[(size_t) (rx - ramx.data())], rx->so_host.data());
+            if (best < 35) {
+                for (Ramx & r : ramx) r.parts = 0;
+                std::fprintf(stderr, "engine: experts in RAM: the processor does them all (the card reads RAM at %.0f GB/s)\n", best);
+                return;
+            }
+        }
+        std::fprintf(stderr, "engine: experts in RAM: the card brings over some itself in %d layers, %d a layer at most (%.0f MB of scratch)\n", on, share_max, most / 1048576.0);
+#endif
+    }
     // The split layers' mailboxes (mapped), slot_of copies and kernel state, and the shared scratch
     bool ram_build() {
+        if (const char * e = std::getenv("TIERLM_RAMX_SHARE"); e && *e) {
+            share_auto = !std::strcmp(e, "auto");
+            share_max = share_auto ? 8 : std::max(0, std::min(32, std::atoi(e)));
+        }
+        if (const char * e = std::getenv("TIERLM_RAMX_SHARE_A"); e && *e) share_a = (float) std::atof(e);
+        if (const char * e = std::getenv("TIERLM_RAMX_SHARE_B"); e && *e) share_b = (float) std::atof(e);
+        if (m.nc || m.nm || m.gpo || m.ink || m.g4 || m.n_expert < 2) share_max = 0;      // (their steps have expert launches of their own)
         ramx_of.assign((size_t) m.n_layer + 1, -1);
         const bool dense = m.plain && m.n_expert == 0;           // (a dense model's feed-forward part: one expert, always picked)
         const int NU = dense ? 1 : m.n_expert_used, NE = dense ? 1 : m.n_expert, XW = m.nc || m.nm ? m.latent : E;   // (the experts' own width)
@@ -3543,14 +3671,14 @@ public:
             if (rx.cap < 1) L.sc_gu = L.sc_gate = L.sc_up = L.sc_down = nullptr;
             if (L.sc_gu || L.sc_gate || L.sc_up || L.sc_down) {
                 void * sd = nullptr;
-                if (!r_alloc(&sd, (size_t) 4 * rx.cap * 4)) {
+                if (!r_alloc(&sd, (size_t) 4 * (rx.cap + share_max) * 4)) {
                     r_free(rx.slot_of); r_free(rx.st); r_free_host(rx.host);
                     return fail("not enough VRAM for the RAM experts' scales");
                 }
                 rx.sc_dev = (float *) sd;
-                rx.sc_slot.resize((size_t) 4 * rx.cap);
+                rx.sc_slot.resize((size_t) 4 * (rx.cap + share_max));
                 for (int k = 0; k < 4; ++k)
-                    if (*sc[k]) *sc[k] = rx.sc_dev + (size_t) k * rx.cap;
+                    if (*sc[k]) *sc[k] = rx.sc_dev + (size_t) k * (rx.cap + share_max);
             }
             if (m.gpo && rx.cap > 0) {
                 void * eo = nullptr;
@@ -3581,6 +3709,7 @@ public:
 #endif
         r_timeout = mbx_ticks(o.ram_wait_ms, khz);
         std::string e2;
+        share_build();
         if (!r_sync(stream, e2)) return fail(e2);          // (the maps and scales are there before the first step)
         return err.empty();
     }
@@ -3597,6 +3726,7 @@ public:
         ramx[(size_t) i].so_host.assign(so, so + m.n_expert);
         ram_scales(ramx[(size_t) i], so);
         ram_experts(ramx[(size_t) i], so);
+        if (!ram_places(ramx[(size_t) i])) { err = "set_slot_of: an expert isn't where the card can read it"; return 1; }
         std::string e2;
         if (!r_sync(stream, e2)) { err = e2; return 1; }
         return 0;

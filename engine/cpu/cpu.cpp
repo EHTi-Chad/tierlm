@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <chrono>
 #include <cstring>
 #include <thread>
 
@@ -196,13 +197,16 @@ void ActBuf::resize(int rows, int n) {
     if (d_.size() < nb) { d_.resize(nb); ds_.resize(nb); s16_.resize(2 * nb); ds16_.resize(2 * nb); d8_.resize(8 * nb + 16); }
     if (x_.size() < (size_t) rows) x_.resize(rows);
 }
+static bool round_fast() { static const bool on = !(std::getenv("TIERLM_RAMX_ROUND") && std::getenv("TIERLM_RAMX_ROUND")[0] == '0'); return on; }
 void ActBuf::quantize(int r, const float* x) {
     const size_t nb = n_ / 32;
     x_[r] = x;
     if (n_ % 32 ) return;
     float* d = d_.data() + r * nb;
     const int16_t* s16 = s16_.data() + 2 * r * nb;
-    quantize_act(x, n_, q_.data() + (size_t) r * n_, d, ds_.data() + r * nb, s16_.data() + 2 * r * nb);
+    // (the same numbers, many at a time. TIERLM_RAMX_ROUND=0: one at a time, and a reply's inputs on one core, as before)
+    if (round_fast()) kernels(cpu_level()).f->quant_act(x, n_, q_.data() + (size_t) r * n_, nullptr, d, ds_.data() + r * nb, s16_.data() + 2 * r * nb);
+    else quantize_act(x, n_, q_.data() + (size_t) r * n_, d, ds_.data() + r * nb, s16_.data() + 2 * r * nb);
     float* d8 = d8_.data() + 8 * r * nb;
     float* ds16 = ds16_.data() + 2 * r * nb;
     for (size_t b = 0; b < nb; ++b) {
@@ -395,6 +399,8 @@ static bool expert_run(Pool& pool, const ExpertLayerCpu& L, int n_tok, int nu, c
     const bool relu2 = L.act == Act::Relu2, joined = L.gate_up.base != nullptr;
     const Kernels& K = kernels(cpu_level());
     const auto rows_fn = per_pick ? K.rows_same : K.rows;
+    std::chrono::steady_clock::time_point tick = s.ms ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+    auto part = [&](int i) { if (!s.ms) return; const auto t = std::chrono::steady_clock::now(); s.ms[i] += std::chrono::duration<double, std::milli>(t - tick).count(); tick = t; };
     // group the picks by expert (stable: token, then pick order inside a group)
     s.order.clear(); s.group_start.clear(); s.group_expert.clear();
     {
@@ -412,11 +418,13 @@ static bool expert_run(Pool& pool, const ExpertLayerCpu& L, int n_tok, int nu, c
     if (ng == 0) { if (!per_pick) std::memset(out, 0, sizeof(float) * (size_t) d * n_tok); return true; }
     if (L.ahead && !L.ahead(L.ahead_user, s.group_expert.data(), ng)) return false;
     s.xin.resize(n_tok, L.xw);
-    if (n_tok <= 16) for (int t = 0; t < n_tok; ++t) s.xin.quantize(t, x + (size_t) t * L.xw);
+    if (n_tok <= 16 && round_fast()) pool.run(n_tok, [&](int t, int) { s.xin.quantize(t, x + (size_t) t * L.xw); });
+    else if (n_tok <= 16) for (int t = 0; t < n_tok; ++t) s.xin.quantize(t, x + (size_t) t * L.xw);
     else pool.run((n_tok + 7) / 8, [&](int g, int) { for (int t = g * 8; t < std::min(n_tok, g * 8 + 8); ++t) s.xin.quantize(t, x + (size_t) t * L.xw); });
     if (s.gu.size() < (size_t) np * 2 * ff) s.gu.resize((size_t) np * 2 * ff);
     if (s.act.size() < (size_t) np * ff) s.act.resize((size_t) np * ff);
 
+    part(0);
     // A: gate and up rows of each expert group (relu2: up only). Task = (group, chunk of rows).
     const int rows_a = relu2 ? ff : 2 * ff;
     const int ca = 64, chunks_a = (rows_a + ca - 1) / ca;
@@ -453,6 +461,7 @@ static bool expert_run(Pool& pool, const ExpertLayerCpu& L, int n_tok, int nu, c
             }
         }
     });
+    part(1);
     // B1: each pick's activation, quantized for the down rows
     s.pick.resize(np, ff);
     pool.run(ng, [&](int g, int) {
@@ -464,6 +473,7 @@ static bool expert_run(Pool& pool, const ExpertLayerCpu& L, int n_tok, int nu, c
             s.pick.quantize(pk, av);
         }
     });
+    part(2);
     // B2: down rows for a chunk of outputs; each pick's product, then the weighted sum in pick order
     const int cb = 32, chunks_b = (d + cb - 1) / cb, nth = pool.threads();
     if (s.tmp.size() < (size_t) nth * np * cb) s.tmp.resize((size_t) nth * np * cb);
@@ -504,6 +514,7 @@ static bool expert_run(Pool& pool, const ExpertLayerCpu& L, int n_tok, int nu, c
             if (first) for (int r = 0; r < nr; ++r) ot[r] = 0.0f;
         }
     });
+    part(3);
     return true;
 }
 

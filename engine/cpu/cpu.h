@@ -165,6 +165,7 @@ struct ExpertScratch {
     std::vector<int> order, group_start;   // picks grouped by expert
     std::vector<int> group_expert;
     std::vector<float> tmp;         // per thread down products
+    double* ms = nullptr;           // null, or (developers) the parts' times added up: [0] before the rounds, [1] gate and up, [2] activation, [3] down
 };
 
 // out[t * d + r] = sum over k < nu with ids[t * nu + k] >= 0, in k order, of w[t * nu + k] * expert(ids)(x_t)[r].

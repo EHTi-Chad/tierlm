@@ -217,7 +217,12 @@ bool Worker::serve(Job& j, uint32_t posted) {
             const int32_t* sel = (const int32_t*) ((char*) mb + mb_ids_off(nu, mb->max_tok));
             for (int i = 0; i < n * nu && ok; ++i) ok = sel[i] < j.n_expert;   // (< 0: no pick)
         }
+        if (timed_) {                                                      // (the card's times: this layer's last window)
+            parts_.card_wait_ms += mb->pad2[0] / 1e6; parts_.card_read_ms += mb->pad2[1] / 1e6;
+            j.es.ms = parts_.ms;
+        }
         if (ok) ok = mailbox_job(pool, mb, j.L, j.ram_index, j.es, j.ids, j.per_pick);
+        if (timed_ && ok) { parts_.windows++; parts_.picks += (int64_t) j.es.order.size(); parts_.experts += (int64_t) j.es.group_expert.size(); }
     } else if (j.kind == K_ATTN) {
         RelayBox* b = j.box;
         const AttnJob& a = j.aj;

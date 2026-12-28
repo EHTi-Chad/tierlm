@@ -167,3 +167,5 @@ was slower.
 - A test that turns guessing on for a model without a drafter times something the page doesn't do by default: run it without guesses too.
 - A stage timer inside a graph can make its own delay: a check's launch went from 0.07 to 1.85 ms and the n-gram step grew with it. Check a surprising stage with the light timer (`TIERLM_Q4X_GAPS=1`) before working on it.
 - Two ways that write different texts keep different numbers of words a check: compare the ms at equal words (`equal.py` in `5080-2026-12-27-check-time`), not the average tok/s (17% there, mostly luck). And a "same text" test needs the old way against itself first.
+- A gain measured with the clock out of it (wide checks, held VRAM) proves the text and the direction, not the size: 8 to 14% there was about nothing at normal settings on 16 GB. Give Chad the normal-settings number, or none yet.
+- Before saying a newer build fixes a tester's problem, run their settings with the build they may already have.

@@ -28,7 +28,7 @@ struct Mailbox {
     uint32_t pad1[14];
     int32_t n_tok;                  // written by post
     int32_t n_used, x_dim, out_dim, max_tok;   // fixed when the core makes the mailbox
-    int32_t pad2[11];
+    int32_t pad2[11];              // ([0], [1]: the card's own times of the last answer, k_mbx_combine's `tm`)
 };
 
 // Array offsets from the mailbox's start, each 256-byte aligned (the app's offsets).

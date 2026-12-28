@@ -308,6 +308,21 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len) {
         o.ram_user = b->wk.get();
         o.ram_begin = [](void* u) { ((tlm::cpu::Worker*)u)->begin(); };
         o.ram_end = [](void* u, bool abort) { return ((tlm::cpu::Worker*)u)->end(abort); };
+        // TIERLM_Q4X_GAPS=1: every 64 steps, where the RAM experts' time goes, the processor's and the card's
+        if (const char* gt = std::getenv("TIERLM_Q4X_GAPS"); gt && gt[0] == '1') {
+            b->wk->time_experts(true);
+            o.ram_end = [](void* u, bool abort) {
+                auto* w = (tlm::cpu::Worker*)u;
+                const bool ok = w->end(abort);
+                static int n = 0;
+                if (++n % 64) return ok;
+                const tlm::cpu::ExpertTimes t = w->take_times();
+                const double all = t.ms[0] + t.ms[1] + t.ms[2] + t.ms[3], a = 1000.0 / std::max<double>(1.0, (double)t.windows);
+                std::fprintf(stderr, "[ram experts] %.1f layers a step: %.2f picks, %.2f experts; processor %.1f us a layer (sorting and rounding %.1f, gate and up %.1f, activation %.1f, down %.1f); card: waits %.1f, reads and adds %.1f; a step: processor %.2f ms, card waits %.2f\n",
+                             t.windows / 64.0, t.picks * a / 1000, t.experts * a / 1000, all * a, t.ms[0] * a, t.ms[1] * a, t.ms[2] * a, t.ms[3] * a, t.card_wait_ms * a, t.card_read_ms * a, all / 64, t.card_wait_ms / 64);
+                return ok;
+            };
+        }
         // a prompt's experts are copied to the card from where the worker reads them (not with a RAM pool or a drive: those move or load on demand)
         bool fixed = true;
         for (const Q4xRamx& r : b->ramx)
