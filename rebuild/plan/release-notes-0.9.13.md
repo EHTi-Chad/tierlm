@@ -5,7 +5,7 @@
 **tierlm now runs on its own engine, from opening the file to the last word of the reply.** Up to 0.9.12 the low-level math came from ggml, the library llama.cpp is built on. It's gone: the GPU kernels, the processor code, the file reader and the memory planner are all tierlm's own.
 
 - **Faster:** Qwen4-35B-A3B writes code at up to **472 tok/s** on an RTX 5090. On an RTX 5080 it's **37% faster** than 0.9.12 with the same file and settings.
-- **Smaller:** a **@@MB@@ MB** download, down from about 765 MB. That's **@@PCT@@% smaller**.
+- **Smaller:** a **278 MB** download, down from about 765 MB. That's **64% smaller**.
 - **Simple:** unzip, double-click `start-tierlm.bat`. Nothing to install but your normal NVIDIA driver.
 
 **Download `tierlm-0.9.13-windows.zip` below.** Extract it into a new folder, not over 0.9.12.
@@ -77,11 +77,11 @@ If one of these is your main use, 0.9.12 stays available.
 ### Tried, and not tried
 
 - Run on an RTX 5090, an RTX 5080 and an RTX 3070 laptop. **The code for RTX 20 and 40 cards is built in, but this version hasn't been run on those cards.** If you have one, please tell us how it goes.
-@@TESTS@@
+- **This exact zip, on an RTX 5080:** 11 models, 42 of 44 test prompts right (300 to 11,650 tokens, each with a hidden code to find), plus pictures. GLM-4.7-Flash missed the code in its shortest prompt, and OLMoE refused one longer than its 4,096-token limit. With the card held to about 8 GB, Qwen4 UD-Q4_K_M found all four codes. A model running from the SSD was not repeated with this zip; it was with an earlier test build.
 - Windows Defender blocked one test build (`Trojan:Script/Wacatac.B!ml`, a guess by its machine learning). Two scans on another PC found nothing. If it blocks this one, please [tell us](https://github.com/EHTi-Chad/tierlm/issues).
 - Something wrong or slow? Start it with `start-tierlm-with-log.bat` and add the newest file in `logs` to your report, with your card and processor. The log names your PC's parts, folders and the model, not what you write in chats.
 
 SHA-256:
 ```
-@@SHA@@  tierlm-0.9.13-windows.zip
+92d24a042ffb58cf52835b987e343cd1592813a12b2c1c1b01d4d8962eaa0ada  tierlm-0.9.13-windows.zip
 ```

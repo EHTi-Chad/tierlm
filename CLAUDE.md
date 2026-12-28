@@ -58,7 +58,7 @@ settings.
   works and plays on. Every new session waits for his go before its first use. Always ask before restarting the preview.
 - Push, publish and release only when he says so. The repo is public: nothing private in it.
 - Commits are authored `ehti-chad <chad@ehti.ca>`, plain messages, no session links.
-- One branch only (Chad, Dec 24): `rebuild` on https://github.com/EHTi-Chad/tierlm. Unfinished work goes on it switched off, not on a branch of its own. Leave `main` alone.
+- One branch only (Chad, Dec 24): `rebuild` on https://github.com/EHTi-Chad/tierlm. Unfinished work goes on it switched off, not on a branch of its own. `main` is what visitors see: since Dec 27 it is this branch (Chad), brought level with it by a merge at each release, never by a force push.
 
 **Automatic** (`.claude/settings.json`, scripts in `.claude/hooks`): a new session or `/clear` starts with `STATUS.md` in the context.
 When a session ends or is compacted, it is saved as text in `.claude/transcripts/`: private, never committed, for searching only.
