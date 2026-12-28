@@ -18,4 +18,4 @@ white, purple, orange, black
 8gb tune: {"run": "q4-8gb-tune", "seconds": 126, "end": "done", "why": null, "tps": 104.6, "chosen": {"live_experts": true, "hot_experts": true, "threads": 8, "speculative": true, "draft_max": 3, "draft_cost": null}, "approx": true, "alive": true, "left_mb": {"tuning": 498}, "engine_loads": 1}
 tune: {"run": "q4-tune", "seconds": 99, "end": "done", "why": null, "tps": 179.2, "chosen": {"live_experts": true, "hot_experts": true, "threads": 8, "speculative": true, "draft_max": 4, "draft_cost": null}, "approx": true, "alive": true, "left_mb": {"tuning": 1819}, "engine_loads": 1}
 nemo: stopped (Chad: no more slow tests); it ran earlier that day with the same code
-GLM's miss at 10,598 tokens, looked into (glmcodes.py, 12 other texts of 36,000 characters): 0.9.15 12 of 12
+GLM's miss at 10,598 tokens, looked into (glmcodes.py, 12 other texts of 36,000 characters): 0.9.15 12 of 12; 0.9.14 11 of 12

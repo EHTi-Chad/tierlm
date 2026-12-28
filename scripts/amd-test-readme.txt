@@ -24,4 +24,4 @@ PLEASE SEND BACK
 2. The specs line of each reply: the "Copy one line" button next to the newest reply's speed.
 3. The log: every file in the logs folder. It names your PC's parts, folders and the model, not what you write in chats.
 
-Reading long prompts still runs on the old engine; the replies are new.
+Everything runs on the new engine, long prompts too. Pictures have never been tried on an AMD card: text chats first.
