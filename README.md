@@ -43,6 +43,9 @@ Thinking off, measured on finished replies of up to 500 tokens of C++. Next for 
 
 - **Everything is tierlm's own code now.** ggml, the library versions up to 0.9.12 used for their math, is gone. Our own CUDA kernels
   read prompts and write replies, and a model bigger than the card still runs from VRAM, then RAM, then the SSD.
+- **Much faster.** Qwen4-35B-A3B writing C++, one chat reply each: RTX 5080, UD-Q4_K_M, 128K, 8-bit context memory, 3 guesses: **177.8 tok/s against
+  129.6** with 0.9.12. RTX 5090, NVIDIA's NVFP4 file, 256K, 8-bit: **472.0 against 241.5** (other prompts and guess settings).
+- **A much smaller download:** about 275 MB, where 0.9.12 took 765.
 - **Nineteen model families on it:** Qwen4-35B-A3B, Qwen3.8 Flash-Next, NemoChonk, Qwen3.5 / 3.6 / 3.8 (dense and mixture-of-experts),
   Qwen3-Next and Qwen3-Coder-Next, Qwen3 and Qwen3 MoE, Qwen2 / 2.5, Llama 2 / 3 and Mistral, OLMoE, Gemma 3 and 4, gpt-oss, DeepSeek V2 / V3
   (GLM-4.7-Flash, Kimi K2 and Moonlight share its layout), DeepSeek V4 Flash, Nemotron 3.5, Inkling 2 and SenseNova-Loop.
@@ -50,7 +53,6 @@ Thinking off, measured on finished replies of up to 500 tokens of C++. Next for 
 - **Long prompts are read up to 2,048 tokens at once** in most families, also with experts in RAM: Qwen4-35B-A3B UD-Q4_K_M at about
   3,200 tok/s on an RTX 5080 (16 GB, 128K context, 16-bit).
 - **NVFP4 files** have their own fast path on RTX 50 cards.
-- **Fixed since preview 8**, which stopped at once on processors without AVX-512 (Ryzen 5000 and older, Intel 12th to 14th generation).
 - **Settings:** the CPU thread count and "Fast cores first" work with the new engine. Settings the engine now decides by itself (flash attention, one GPU pass, how
   to split) are off the page.
 - **NVIDIA GeForce RTX 20 to 50 only, one card.** Not in this version: AMD and Intel cards, PCs with no graphics card, several cards for one model,
