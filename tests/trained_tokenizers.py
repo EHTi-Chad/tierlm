@@ -22,7 +22,7 @@ corpus += ["Ça va? Être naïve, déjà vu — café crème.", "日本語のテ
 CASES = ["Hello world", "Hello, world! How's it going?", "I'M HERE and you're THERE; we'll see, they'd go.",
          "  leading spaces", "trailing spaces   ", "multiple   spaces   between", "tabs\tand\ttabs\t\t",
          "line1\nline2\n\nline4\r\nwindows", "\n\n  indented after blank lines", "12345678901234", "pi is 3.14159265",
-         "2026-10-27 at 16:30", "x=1;y=22;z=333;w=4444", "def f(x):\n    return x**2  # square\n",
+         "2026-10-27 at 16:30", "x=1;y=22;z=333;w=4444", "1 12 123 1234 12345 123456 1234567 v2.10.100", "def f(x):\n    return x**2  # square\n",
          "Ça va? Être naïve, déjà vu.", "日本語のテキスト", "Привет мир", "emoji 😀🎉👍🏽!", "'quoted' and \"double\"",
          "a'b'c 's 't", "<|im_start|>user\nhi<|im_end|>", "", " ", "\n", "...!!!???", "URL: https://example.com/a?b=c&d=e",
          "mixed123abc456", "ALLCAPS and lowercase And Title", "x  \n  y", "word\n", "über straße", "١٢٣ arabic digits",
@@ -66,6 +66,8 @@ PATTERNS = {
                     r"[!\"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+|[^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+| ?[\p{P}\p{S}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"],
     # Mistral's Tekken (Nemotron 3.5 too): o200k's words without the contractions, every digit on its own
     "pixtral":   r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+",
+    # Mistral 5 (NemoChonk, "tekken-num3"): the same, numbers in right-aligned groups of 3 digits (newer tekken.json)
+    "tekken-num3": r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))|\p{N}{1,2}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+",
     # Kimi K2: OpenAI's o200k words with Chinese characters on their own
     "kimi-k2":   r"\p{Han}+|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}&&[^\p{Han}]]*[\p{Ll}\p{Lm}\p{Lo}\p{M}&&[^\p{Han}]]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}&&[^\p{Han}]]+[\p{Ll}\p{Lm}\p{Lo}\p{M}&&[^\p{Han}]]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+",
 }
@@ -78,7 +80,7 @@ for pre, pat in PATTERNS.items():
     tr = trainers.BpeTrainer(vocab_size=1500, initial_alphabet=pre_tokenizers.ByteLevel.alphabet(), show_progress=False,
                              special_tokens=[AddedToken("<|im_start|>", special=True), AddedToken("<|im_end|>", special=True)])
     tk.train_from_iterator(corpus, tr)
-    if pre == "pixtral":                         # Tekken: a piece that is a token is that token, merges or not
+    if pre in ("pixtral", "tekken-num3"):        # Tekken: a piece that is a token is that token, merges or not
         import json
         st = json.loads(tk.to_str()); st["model"]["ignore_merges"] = True
         tk = Tokenizer.from_str(json.dumps(st))

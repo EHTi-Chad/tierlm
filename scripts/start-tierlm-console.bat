@@ -16,7 +16,7 @@ rem  CTX      context length in tokens, per connection (32768 = 32K). Apps like 
 rem           own instructions and tools. Empty with SAVED=yes: the saved one
 rem  OPTIONS  anything else, e.g. --experts follow --guesses 2 --threads 6 --kv 8 (see the examples below)
 rem  HOST     empty: as set on the page (Allow other devices); 127.0.0.1: this PC only; 0.0.0.0: other devices too
-rem  PORT     the port apps connect to
+rem  PORT     the port apps connect to; another number when a program already uses 8040, or for a second tierlm
 rem  PAGE     yes: whoever opens this PC's address in a browser gets tierlm's chat page (it costs this PC nothing
 rem           until someone opens it); no: the API only. No browser opens on this PC either way
 rem  KEY      an API key other devices must send; empty: none. Set one when HOST is 0.0.0.0, unless the network is
@@ -87,7 +87,7 @@ echo  Starting tierlm with %MODEL%
 echo  When it says it's ready, point your app at http://127.0.0.1:%PORT%/v1
 echo  ^(from another device: this PC's network address, which tierlm prints when other devices may connect^)
 echo.
-tierlm-server.exe "%MODEL%" %ARGS% %OPTIONS%
+"%~dp0tierlm-server.exe" "%MODEL%" %ARGS% %OPTIONS%
 echo.
 echo  tierlm has stopped. If it stopped straight away, the message above says why.
 if /i "%SAVE_LOG%"=="yes" echo  This window's text is saved in the logs folder ^(the newest file^).

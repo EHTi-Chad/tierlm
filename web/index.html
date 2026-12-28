@@ -277,6 +277,9 @@ window.FIT = (() => {
   .msg .live .dots i:nth-child(2) { animation-delay: .2s; } .msg .live .dots i:nth-child(3) { animation-delay: .4s; }
   @keyframes livedot { 0%, 80%, 100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1); } }
   @media (prefers-reduced-motion: reduce) { .msg .live .dots i { animation: none; opacity: .8; } }
+  /* (Screen drawing: fewer frames, see nextDraw) what moves by itself would have the screen drawn at every frame anyway */
+  body.fewframes .msg .live .dots i { animation-timing-function: steps(2); }
+  body.fewframes .bar > div { transition: none; }
   .msg .meta { display: block; margin-top: 6px; font-size: 11.5px; color: var(--faint); white-space: pre-line; }
   .msg.tool { align-self: flex-start; max-width: 92%; background: transparent; border: 1px solid var(--line); border-radius: 10px;
               padding: 7px 10px; font-size: 13px; white-space: normal; }
@@ -412,6 +415,7 @@ window.FIT = (() => {
   .md .codeblock { position: relative; margin: 0 0 .8em; }
   .md pre { margin: 0; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; line-height: 1.45; }
   .md pre code { background: none; padding: 0; font-size: 12.5px; white-space: pre; }
+  .md pre code.livecode { display: block; }   /* (a code block being written: its 64-line pieces are blocks; looks the same) */
   .md .codelang { position: absolute; top: 4px; left: 10px; font-size: 10.5px; color: var(--faint); }
   .md .codeblock.haslang pre { padding-top: 20px; }
   .md .copy { position: absolute; top: 4px; right: 6px; font-size: 11px; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel-2); color: var(--muted); cursor: pointer; }
@@ -547,6 +551,7 @@ window.FIT = (() => {
   .choice .d { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
   .tags { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 7px; }
   /* GGUF models as a tree (0.9.12): who made it > model > quant, each level folding open */
+  .mview[hidden] + #getmodels { margin-left: auto; }   /* (no models shown, no List/Tree: the button keeps to the right) */
   .mview { margin-left: auto; display: inline-flex; padding: 2px; gap: 2px; border: 1px solid var(--line); border-radius: calc(var(--radius) + 3px); background: var(--panel-2); }
   .mview button { border: 0; background: none; color: var(--muted); padding: 2px 10px; font-size: 12px; border-radius: var(--radius); cursor: pointer; transition: background .15s, color .15s; }
   .mview button:hover { color: var(--ink); }
@@ -632,6 +637,10 @@ window.FIT = (() => {
   @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .tag.warn { color: #e8b25a; } }
   :root[data-theme="dark"] .tag.warn { color: #e8b25a; }
   .settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px 24px; }
+  .ssdrow[hidden] { display: none !important; }
+  #setup .ssdrow { grid-template-columns: minmax(0, 340px) minmax(0, 1fr); align-items: center; margin-top: 16px; padding: 12px 14px; border: 1px solid var(--accent); border-radius: 10px; }
+  .ssdrow .help { margin-top: 0; }
+  @media (max-width: 700px) { #setup .ssdrow { grid-template-columns: 1fr; } }
   .settings label { display: block; font-weight: 600; font-size: 13px; margin-bottom: 4px; }
   .settings .help { font-size: 12px; color: var(--muted); margin-top: 3px; }
   .settings select { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
@@ -646,6 +655,15 @@ window.FIT = (() => {
   #tunebox { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); font-size: 13px; }
   #tunebox .tunehead { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
   #tunestat { color: var(--muted); }
+  #tunelive { display: flex; gap: 12px; align-items: center; margin-top: 10px; }
+  #tunelive[hidden] { display: none; }
+  #tunelive .spin { flex: none; width: 20px; height: 20px; border-radius: 50%; border: 3px solid var(--line); border-top-color: var(--accent); animation: tunespin 1s linear infinite; }
+  #tunelive.quiet .spin { animation-play-state: paused; border-top-color: var(--muted); }
+  #tunestep { font-weight: 600; }
+  #tunework, #tunetime { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  #tunetime { margin-left: auto; text-align: right; white-space: nowrap; }
+  @keyframes tunespin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { #tunelive .spin { animation-duration: 4s; } }
   #tunelist { margin: 8px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 2px; }
   #tunelist li b { font-variant-numeric: tabular-nums; }
   #tunelist li.best { color: var(--accent); font-weight: 600; }
@@ -880,22 +898,30 @@ window.FIT = (() => {
         <div>
           <label for="thr">CPU threads: <span id="thrv"></span></label>
           <input id="thr" type="range" min="1" max="8" step="1">
-          <div class="help">Used for any work that runs on the CPU. On laptops, fewer threads is often faster.</div>
+          <div class="help">For the part of a model that is in RAM. One of them looks after the graphics card. On laptops, fewer threads is often faster.</div>
           <div id="fastrow" hidden style="margin-top:6px"><select id="fastsel" title="Which cores the CPU threads use"><option value="all">Any cores (Windows decides)</option><option value="fast">Fast cores first</option></select>
             <div class="help" id="fasthelp"></div></div>
         </div>
       </div>
+      <div class="ssdrow settings" id="ssdrow" hidden>
+        <div>
+          <label for="ssdsel">SSD: which drive holds the part that doesn't fit</label>
+          <select id="ssdsel"><option value="">The model's own drive (read where the file is)</option></select>
+        </div>
+        <div class="help" id="ssdhelp"></div>
+      </div>
+      <!-- hidden rows below: settings of versions before 0.9.13. The engine does each one the best way by itself, or (Force CPU, several graphics cards) can't yet -->
       <details id="adv">
         <summary>Advanced</summary>
         <div class="settings">
-          <div>
+          <div hidden>
             <label class="chk"><input type="checkbox" id="fa" checked> Flash attention</label>
             <div class="help" id="fahelp">Faster attention that reads the context once. Turn off only to compare or troubleshoot.</div>
           </div>
           <div>
             <label for="batchsel">Prompt batch size</label>
             <select id="batchsel"><option value="0" selected>Auto</option><option>64</option><option>128</option><option>256</option><option>512</option><option>1024</option><option>2048</option><option>4096</option></select>
-            <div class="help">Tokens read at once when processing a prompt. Auto: 4096 or 2048 when part of the model is in RAM on an NVIDIA card (the card then does that part's work for long prompts), 256 otherwise. Bigger can be faster for long prompts but needs more VRAM to work in.</div>
+            <div class="help">Tokens read at once when processing a prompt. Auto is right for nearly everyone: up to 2048 at once.</div>
           </div>
           <div>
             <label for="experts">Active experts per token: <span id="expv"></span></label>
@@ -928,17 +954,13 @@ window.FIT = (() => {
             <div class="help">What Find the fastest settings keeps every reply above when it recommends a number of connections.</div>
           </div>
           <div>
-            <label for="ssdsel">SSD tier: where the part that doesn't fit in RAM goes</label>
-            <select id="ssdsel"><option value="">The model's own drive (read where the file is)</option></select>
-            <div class="help">For models bigger than your VRAM and RAM together. The parts used least (the rarely picked experts of a mixture-of-experts model) stay on the drive and are read as each word needs them, with recently read parts kept in spare RAM. Pick your fastest drive, an NVMe SSD if you have one: tierlm copies just those parts there once (the bar below shows how much). Much slower than RAM, but any size of model runs.</div>
-          </div>
-          <div>
             <label for="connsel">Connections (replies written at once)</label>
             <select id="connsel"><option value="1">1: one reply at a time (fastest for one person)</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="6">6</option><option value="8">8</option><option value="12">12</option><option value="16">16</option></select>
             <div class="help">For several people or apps using one tierlm. Each connection gets its own context of the length chosen above (the purple part of the bars grows with each), and the replies are written together, so the total speed goes up while each reply gets slower. Speculative decoding works while one reply is writing, and is off while several are. <b>Find the fastest settings</b> measures 1, 2, 4… at once and recommends the most that keeps every reply at or above the speed below. More requests than connections wait in line.</div>
+            <div id="connone" class="help" hidden>This kind of model writes one reply at a time for now: more requests wait their turn.</div>
             <div id="connrec" class="help" hidden></div>
           </div>
-          <div>
+          <div hidden>
             <label for="splitsel">When the model doesn't fit in VRAM</label>
             <select id="splitsel"><option value="auto">Automatic (recommended)</option><option value="layers">Split by whole layers</option><option value="experts">Attention in VRAM, experts in RAM</option></select>
             <div class="help">Automatic uses experts in RAM for mixture-of-experts models and whole layers for the rest. Experts in RAM: the GPU does all the attention and the CPU only the few experts each word picks, much faster for MoE models (Qwen3.6-35B-A3B on an RTX 3070 laptop: 33 against 13 tok/s). Whole layers: the GPU and CPU hand over once per word; best for dense models.</div>
@@ -955,12 +977,29 @@ window.FIT = (() => {
             <label class="chk"><input type="checkbox" id="liveexp"> Let the VRAM experts follow the conversation</label>
             <div class="help">Goes with the setting above: while you chat, experts the conversation keeps using move into VRAM in place of ones it stopped using (a few per word, copied from RAM). Helps when a chat is about something different from what the model learned, such as code after a lot of plain text. Uses more RAM: the experts in VRAM are kept in RAM as well. Works even before tierlm has learned anything about the model.</div>
           </div>
+          <div hidden>
+            <label class="chk"><input type="checkbox" id="mailbox" checked> One GPU pass per word for experts in RAM</label>
+            <div class="help">Mixture-of-experts models with experts in RAM: the GPU sends each layer's experts that live in RAM to a CPU worker and carries on with its own work, picking up the answer in the same pass, instead of handing every layer over to the CPU and back. Much faster replies (Qwen4-35B-A3B on an RTX 5090 capped like a 16 GB card, 256K context: about 140 against 76 tok/s), the same answers. One NVIDIA or AMD (ROCm) card. Turn it off to go back to the earlier way if replies stop or slow down on your PC.</div>
+          </div>
+          <div>
+            <label class="chk"><input type="checkbox" id="lendvram" checked> Lend a long prompt's VRAM to experts while it writes</label>
+            <div class="help">Goes with letting the VRAM experts follow the conversation, on an NVIDIA card. Reading a long prompt needs a lot of working memory that sits empty while replies are written: on a 16 GB card, more than the experts in VRAM had. While a reply is written that memory holds copies of the busiest experts in RAM, which go again (at no cost: RAM keeps them) when the next long prompt comes. The first few seconds of a reply after a long prompt run at the old speed while the copies go over. Turn it off to keep that memory empty, as before.</div>
+          </div>
+          <div>
+            <label class="chk"><input type="checkbox" id="bf16q8" checked> Read 16-bit weights as 8-bit</label>
+            <div class="help">For models whose attention, shared expert and output weights are stored in 16 bits (BF16), like NVIDIA's NVFP4 Qwen4: those weights are turned into 8-bit (Q8_0, as most GGUFs ship them) while the model loads. Each word reads half as many bytes for them and they take half the memory, so more of the model fits in VRAM. Answers can differ very slightly from the 16-bit weights. Models without 16-bit weights aren't affected. Turn it off to keep them in 16 bits.</div>
+          </div>
           <div>
             <label for="vramlim">VRAM limit (GB)</label>
             <input id="vramlim" type="number" value="0" min="0" step="0.5">
-            <div class="help">0 uses all free VRAM. A lower number keeps VRAM free for other apps, or lets you see how the model would run on a smaller GPU.</div>
+            <div class="help">0 uses all free VRAM. A lower number keeps VRAM free for other apps, or lets you see how the model would run on a smaller GPU. tierlm stays inside it, the GPU's working memory included, as it would on a card that size.</div>
           </div>
           <div>
+            <label for="ramkeep">RAM to keep free (GB)</label>
+            <input id="ramkeep" type="number" value="0" min="0" step="0.5">
+            <div class="help">0 keeps 3 GB or 12% of RAM free, whichever is more, for programs you open after loading. Raise it if you open big programs while a model runs; what's open when it loads is already left alone.</div>
+          </div>
+          <div hidden>
             <label class="chk"><input type="checkbox" id="forcecpu"> Force CPU</label>
             <div class="help">Ignore the GPU and run everything on the CPU. Useful for troubleshooting.</div>
           </div>
@@ -983,6 +1022,11 @@ window.FIT = (() => {
       </div>
       <div id="tunebox" hidden>
         <div class="tunehead"><b id="tunetitle">Finding the fastest settings</b> <span id="tunestat"></span></div>
+        <div id="tunelive" hidden>
+          <span class="spin" aria-hidden="true"></span>
+          <div><div id="tunestep" role="status"></div><div id="tunework"></div></div>
+          <div id="tunetime"></div>
+        </div>
         <ol id="tunelist"></ol>
         <div id="tunedone" hidden></div>
       </div>
@@ -1252,6 +1296,12 @@ window.FIT = (() => {
         </div>
         <div class="help" id="llookhelp">Same answers, faster when the reply repeats text from the conversation (editing a file, quoting
           code): tierlm guesses the repeat and the model checks it in one pass. Works with every model.</div>
+        <div class="lrow2">
+          <label for="drawsel">Screen drawing in a reply</label>
+          <select id="drawsel"><option value="1">Every screen frame</option><option value="2">Every 2nd frame</option><option value="3">Every 3rd frame</option></select>
+        </div>
+        <div class="help">Drawing this page takes a little of the graphics card's time while the model writes. On a fast screen (120 Hz and
+          up), fewer frames give some of it back to the model. For this browser only; it counts from the next reply.</div>
         <div class="lrow2 hostonly">
           <label for="idlesel">Put the model away</label>
           <select id="idlesel"><option value="0">Never</option><option value="10">After 10 minutes idle</option><option value="30">After 30 minutes idle</option>
@@ -1261,11 +1311,11 @@ window.FIT = (() => {
           and RAM are free for other programs. The next message, from here or an app, loads it again with the same settings first.</div>
         <div class="lrow2 hostonly">
           <label for="kvsplitsel">Split context memory</label>
-          <select id="kvsplitsel"><option value="auto">Automatic</option><option value="off">Off (as in 0.9.7)</option></select>
+          <select id="kvsplitsel"><option value="auto">Automatic</option><option value="off">Off</option></select>
         </div>
         <div class="help hostonly" id="kvsplithelp">When a model only just misses your card, tierlm can keep every layer on the card and hold
-          part of the context memory in RAM, copied to the card as it's needed. Automatic uses this only where it's faster on this PC.
-          Off always moves whole layers to the CPU instead, as 0.9.7 did. Applies to every model, from its next load.</div>
+          part of the context memory in RAM, and the card reads it from there. Automatic uses this only where it's faster on this PC.
+          Off keeps context memory on the card wherever it fits, and part of the model runs on the CPU instead. Applies to every model, from its next load.</div>
         <div class="help hostonly" id="kvsplitnow" hidden></div>
         <label class="lrow" for="sysprompt">System prompt</label>
         <textarea id="sysprompt" rows="3" placeholder="Optional: instructions the model follows in every reply"></textarea>
@@ -1441,9 +1491,13 @@ async function api(url, opts = {}) {
 let keyAsk = null;
 
 const $ = id => document.getElementById(id);
+// Numbers as this browser writes them, through one formatter made once (0.9.13: toLocaleString() makes a new one
+// each time, and the meters called it several times for every word); text set only when it changed.
+const NF = new Intl.NumberFormat(), fmtInt = n => NF.format(n);
+const setText = (el, t) => { if (el.textContent !== t) el.textContent = t; };
 // Token counts: in full up to 100,000, then K and M (1,048,576 is 1M: binary when it's a whole number of 1024s)
 const fmtTok = n => {
-  if (!(n >= 100000)) return (n || 0).toLocaleString();
+  if (!(n >= 100000)) return NF.format(n || 0);
   const k = n % 1024 === 0 ? n / 1024 : n / 1000;
   if (k < 1000) return (k >= 100 ? Math.round(k) : k.toFixed(1)) + "K";
   const m = n % 1048576 === 0 ? n / 1048576 : n / 1e6;
@@ -1526,15 +1580,16 @@ $("embsel").onchange = async () => {
     if (!r.ok) addMsg("error", "⚠ Embedding model: " + (j.error || r.statusText));
   } finally { sel.disabled = false; await loadEmbed(); }
 };
+const allExperts = () => (info && info.expert_layers > 0 ? info.expert_layers : L) * E;   // (some models have layers without experts)
 function renderHot() {   // the hot-expert note and the map's VRAM rings (again after each reply with live experts)
   const moe = E > 0;
   hotSets = (info.hot || []).map(a => new Set(a));
   const hn = $("hotnote"), learned = info.learned_tokens || 0;
   if (moe && info.hot_experts > 0) {
     hn.hidden = false;
-    hn.innerHTML = `<b>${info.hot_experts.toLocaleString()} of ${(L * E).toLocaleString()} experts</b> are in VRAM: ` +
+    hn.innerHTML = `<b>${info.hot_experts.toLocaleString()} of ${allExperts().toLocaleString()} experts</b> are in VRAM: ` +
       (learned > 0 ? `the ones this model has used most, learned from about ${learned.toLocaleString()} words so far` : "an even share of each layer to start with") +
-      (info.hot_share > 0 ? `; they did ${Math.round(info.hot_share * 100)}% of the expert work` : "") +
+      (info.hot_share > 0 ? `; they did ${Math.round(info.hot_share * 100)}% of the expert work in ${learned > 0 ? "those words" : "earlier use"}` : "") +
       `. They're ringed on the expert map. It keeps learning as you chat; the next load uses what it learned.` +
       (info.live_experts ? (info.live && info.live.picks > 0
         ? ` They follow the conversation: ${Math.round(100 * info.live.hits / info.live.picks)}% of picks served from VRAM so far, ${info.live.swaps.toLocaleString()} moved in.`
@@ -1635,9 +1690,13 @@ $("fidbtn").onclick = async () => {
 // that's the number saved and shown. Results saved by earlier versions have only the short questions'.
 // n: how many settings were compared (the numbered list; the real-use measurement isn't one of them); spec: the
 // winner guesses ahead (speculative decoding); one: the words for the only way to run it, when n is 1.
-function tuneSummary(tps, quick, real, what, n, spec, one, prof) {
+function tuneSummary(tps, quick, real, what, n, spec, one, prof, approx) {
   const how = what ? ` with ${esc(what)}` : "";
   const f = v => (+v).toFixed(1);
+  // 0.9.13: the quick way (short replies in a new chat): good for choosing settings, not a benchmark
+  if (approx) return `<span>${n <= 1 ? esc(one || "There was only one way to run this model here") + ". About" : `Fastest settings${how}: about`} <b>${Math.round(+tps) || f(tps)} tok/s</b>.</span>` +
+    `<div class="help" style="margin-top:4px"><b>This speed is approximate.</b> It comes from short replies at the start of a chat, enough to choose the settings. Don't use it as a test result: ` +
+    `real replies can be faster (long code) or slower (long chats). For a real number, look at the speed under a reply of your own.</div>`;
   // 0.9.8: speeds by kind of reply and by how long the chat is (code and text at the start of a chat, code again after
   // a long conversation), so a reply in the chat has a number of its own kind to be held against.
   if (prof && prof.code_tps) {
@@ -1655,7 +1714,7 @@ function tuneSummary(tps, quick, real, what, n, spec, one, prof) {
     if (prof.prompt_tps) more.push(`prompts are read at about ${k(prof.prompt_tps)} tok/s`);
     const notes = [];
     if (more.length) notes.push(more.join("; ").replace(/^./, c => c.toUpperCase()) + ".");
-    if (n > 1) notes.push(`Every setting in the list was measured the same way, ${k(prof.at)} tokens into a chat (a reply of code and one of text, their time shared). The highlighted one was chosen: the fastest, except that another number of CPU threads has to be over 2% faster to count (closer than that, two measurements can't be told apart).`);
+    if (n > 1) notes.push(`Every setting in the list was measured the same way, ${k(prof.at)} tokens into a chat (a reply of code and one of text, their time shared). The highlighted one was chosen: the fastest, except where two are too close to tell apart. Guessing (speculative decoding) has to be at least 3% faster overall, or clearly faster on code; VRAM experts that follow the conversation win a near tie with fixed ones; the guess rule (how many words to guess, picked by what each costs here) is timed on and off and stays on unless off is over 2% faster; and another number of CPU threads has to be over 5% faster, twice in a row. So a line a little faster than the highlighted one can lose.`);
     if (!same && spec) notes.push("Code is faster than text because speculative decoding guesses more of it right.");
     const lead = n <= 1 ? `${esc(one || "There was only one way to run this model here")}. ${main.replace(/^./, c => c.toUpperCase())}.`
                         : `Fastest settings${how}: ${main}.`;
@@ -1672,7 +1731,7 @@ function tuneSummary(tps, quick, real, what, n, spec, one, prof) {
 // The list of compared settings (numbered; the real-use measurement goes in the summary instead) and, when only one
 // setting could be tried, why: the summary says it and the list is left out.
 function tuneRows(list, results) {
-  const rows = (results || []).filter(r => !/^In real use/.test(r.label || ""));
+  const rows = (results || []).filter(r => !/^(In real use|Approximate speed)/.test(r.label || ""));
   list.innerHTML = "";
   list.hidden = rows.length <= 1;
   const lis = rows.map(r => { const li = document.createElement("li"); li.innerHTML = `${esc(r.label || "")}: <b>${(+r.tps || 0).toFixed(1)}</b> tok/s`; li.dataset.tps = r.tps; list.appendChild(li); return li; });
@@ -1693,9 +1752,9 @@ function renderMove() {
   const GB = b => b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : Math.round(b / 1048576).toLocaleString() + " MB";
   const rate = (b, ms) => ms > 0 ? (b / 1e9 / (ms / 1000)).toFixed(1) + " GB/s" : "–";
   const rows = [];
-  const what = info.experts > 0 ? "Experts in RAM" : "Weights in RAM";   // (a dense model: whole layers)
+  const what = info.experts > 0 ? "Experts in RAM" : "Weights in RAM";
   if (m.ram_weights > 0)
-    rows.push([what, GB(m.ram_weights) + (m.ram_pinned > 0 ? ", pinned" :
+    rows.push([what, GB(m.ram_weights) + (m.ram_pinned > m.ram_weights / 2 ? ", pinned" :
       ", not pinned (slower copies)")]);
   else rows.push([what, "none: the whole model is on the card"]);
   if (info.live_experts) {
@@ -1764,7 +1823,13 @@ async function loadInfo() {
     else setSampling({ temperature: 0.7, top_k: 40, top_p: 0.9, min_p: 0.05, repeat_penalty: 1.1, presence_penalty: 0, ...sv });
   }
   showRec();
-  if (info.path !== specsPath) { specsPath = info.path; lastBench = lastReply = lastPrefill = null; }   // speeds from another model don't carry over
+  if (info.path !== specsPath) {
+    if (specsPath) {                                                  // (another model was here: its numbers leave the Speed box too)
+      tpsShown = null; tpsTarget = 0; $("tps").firstChild.nodeValue = "–";
+      for (const k of ["rtps", "ptps", "lastreply", "reused"]) $(k).textContent = "–";
+    }
+    specsPath = info.path; lastBench = lastReply = lastPrefill = null;
+  }   // speeds from another model don't carry over
   L = info.layers; E = info.experts || 0; K = info.experts_used || 0;
   counts = new Float64Array(L * E); flash = new Float64Array(L * E);
   $("slots").max = Math.max(1, E); $("slots").value = Math.max(1, Math.round(E / 4));
@@ -1772,7 +1837,7 @@ async function loadInfo() {
   $("mapcard").hidden = !moe; $("hitcard").hidden = !moe; $("densenote").hidden = moe;
   const dn = moe ? "" : `${info.name} is a dense model: every word uses all of its ${L} layers, so there are no experts to map. ` +
     (info.kv_stream ? `All of its layers are on the card; ${fmtGB(info.kv_streamed_bytes || 0)} of its context memory waits in RAM and is copied to the card as each word is written (split context memory).`
-                    : "When it doesn't fit in VRAM, tierlm splits it by whole layers between VRAM and RAM.");
+                    : "When it doesn't fit in VRAM, tierlm keeps attention there and part of the feed-forward layers in RAM.");
   $("densenote").textContent = dn;
   renderKvHint();
   renderFid();
@@ -1823,6 +1888,7 @@ async function loadInfo() {
   // RAM's weights beyond the word table (0.9.7): the table is always in RAM by choice, a word reads one row of it,
   // and it isn't computed with; counted as the model's, the tiles said "0 of 24 expert layers, computed by the CPU".
   const table = info.ram_table || 0, vw = info.vram_weights || 0, rw = Math.max(0, (info.ram_weights || 0) - table);
+  const sx = info.ssd_experts || 0;                       // experts neither VRAM nor RAM had room for: read from the model's file when picked
   const what = n => E ? n + " of " + L + " expert layers" : n + " of " + L + " feed-forward layers";
   if (info.on_gpu) {
     const kvv = info.kv_stream ? Math.max(0, kv - (info.kv_streamed_bytes || 0)) : kv * (info.kv_gpu_layers || 0) / L, kvr = kv - kvv;
@@ -1836,9 +1902,9 @@ async function loadInfo() {
       : layersMode ? info.ffn_gpu + " of " + L + " layers + their KV cache"
       : "attention " + info.attn_gpu + "/" + L + ", " + what(info.ffn_gpu) + (info.kv_on_gpu ? " + KV cache" : "");
     $("t-ram").textContent = fmtGB(rw + table + kvr);
-    $("t-ram-sub").textContent = info.kv_stream ? "context memory, copied to the card as each word is written" + (table > 0 ? ", and the word table" : "")
-      : rw <= 0 ? (table > 0 ? "the word table: a word reads one row of it" : "spill-over tier (not needed)")
-      : hotN > 0 && !layersMode ? "the other " + (L * E - hotN).toLocaleString() + " experts" + (kvr > 0 ? " + KV cache" : "") + ", computed by the CPU"
+    $("t-ram-sub").textContent = info.kv_stream ? "context memory, copied to the card as each word is written" + (table > 0 ? ", and the look-up tables" : "")
+      : rw <= 0 ? (table > 0 ? "look-up tables: a word reads a few rows of them" : "spill-over tier (not needed)")
+      : hotN > 0 && !layersMode ? (sx > 0 ? (allExperts() - hotN - sx).toLocaleString() + " of the other " + (allExperts() - hotN).toLocaleString() + " experts, the ones used last" : "the other " + (allExperts() - hotN).toLocaleString() + " experts") + (kvr > 0 ? " + KV cache" : "") + ", computed by the CPU"
       : (layersMode ? (L - info.ffn_gpu) + " of " + L + " layers" + (kvr > 0 ? " + their KV cache" : "") : what(L - info.ffn_gpu) + (kvr > 0 ? " + KV cache" : "")) + ", computed by the CPU";
   } else {
     $("t-vram").textContent = "0 GB"; $("t-vram-sub").textContent = "no GPU in use";
@@ -1855,13 +1921,19 @@ async function loadInfo() {
   $("t-ssd").textContent = fmtGB(sw);
   $("t-ssd-sub").textContent = sw <= 0 ? "not needed" : (info.ssd_ngram ? "the n-gram table" + (info.ssd_layers ? " + " : "") : "") +
     (info.ssd_layers ? info.ssd_layers + " of " + L + (E ? " expert layers" : " layers") : "") +
+    (sx > 0 ? (info.ssd_ngram || info.ssd_layers ? " + " : "") + sx.toLocaleString() + " experts" : "") +
     ", read from the drive as they're used" + (info.ssd_file ? " (" + info.ssd_file + ")" : "") +
     // (0.9.12) the busiest of them locked in RAM by tierlm (ssd_keep.h)
     (info.ssd_keep && info.ssd_keep.kept_bytes > 0 ? `; the busiest ${fmtGB(info.ssd_keep.kept_bytes)} kept in RAM` +
       (info.ssd_keep.picks > 0 ? `, ${Math.round(100 * info.ssd_keep.hits / info.ssd_keep.picks)}% of picks found there` : "") : "");
   resizeCanvases();
 }
+let ctxShown = "";
 function setContext(n) {
+  // (0.9.13: nothing to do when it's what the meter already shows)
+  const key = n + "|" + (info ? info.ctx : 0) + "|" + !!curChat?.autoArchive;
+  if (key === ctxShown) return;
+  ctxShown = key;
   $("ctxbig").firstChild.nodeValue = fmtTok(n);
   const f = info ? n / info.ctx : 0;
   $("ctxbar").style.width = Math.min(100, 100 * f) + "%";
@@ -1870,7 +1942,7 @@ function setContext(n) {
   const rc = $("rctx"); rc.style.width = Math.min(100, 100 * f) + "%";
   rc.classList.toggle("warn", f >= 0.9 && f < 0.995); rc.classList.toggle("full", f >= 0.995);
   $("rctxt").textContent = Math.round(100 * f) + "% ctx";
-  $("railstat").title = "Context: " + n.toLocaleString() + (info ? " of " + info.ctx.toLocaleString() : "") + " tokens";
+  $("railstat").title = "Context: " + fmtInt(n) + (info ? " of " + fmtInt(info.ctx) : "") + " tokens";
   const w = $("ctxwarn");
   w.hidden = f < 0.9;
   w.textContent = curChat?.autoArchive ? "Full: the oldest messages are archived as needed, and looked back at when relevant."
@@ -2004,7 +2076,120 @@ function renderMdText(text) {
   }
   return think + mdBlocks(t.replace(/\r/g, ""));
 }
+// While a reply streams in (0.9.13): only what changed is drawn. The reply's finished paragraphs (up to the last blank
+// line outside a code block or $$ maths) are drawn once and kept; only the paragraph being written is drawn again,
+// every screen frame. Drawing the whole reply again for each word, as up to 0.9.12, took longer the longer the reply
+// got, so long replies came in jerks (at most 8 drawings a second past 2,000 characters). The reply is drawn whole
+// once more when it ends (setReply), which settles anything drawn in pieces (a numbered list split by a blank line).
+function liveRender(el) { return { src: "", fences: 0, stable: el.appendChild(document.createElement("div")), tail: el.appendChild(document.createElement("div")) }; }
+function liveUpdate(st, text) {
+  if (!text.startsWith(st.src)) { st.stable.innerHTML = ""; st.src = ""; st.fences = 0; }
+  // the last blank line after what's kept with an even number of ``` and $$ before it
+  let par = st.fences, cut = -1, cutPar = 0, i = st.src.length;
+  for (;;) {
+    const nl = text.indexOf("\n\n", i);
+    const f = text.indexOf("```", i), m = text.indexOf("$$", i);
+    const nxt = Math.min(nl < 0 ? Infinity : nl, f < 0 ? Infinity : f, m < 0 ? Infinity : m);
+    if (nxt === Infinity) break;
+    if (nxt === f) { par ^= 1; i = f + 3; }
+    else if (nxt === m) { par ^= 2; i = m + 2; }
+    else { if (!par) { cut = nl + 2; cutPar = par; } i = nl + 2; }
+  }
+  if (cut > st.src.length) {
+    st.stable.insertAdjacentHTML("beforeend", renderMd(text.slice(st.src.length, cut)));
+    st.src = text.slice(0, cut); st.fences = cutPar;
+  }
+  const tail = text.slice(st.src.length);
+  if (liveCode(st, tail)) return;
+  st.code = null;
+  st.tail.innerHTML = renderMd(tail);
+}
+// A code block being written (0.9.13): it has no blank line to cut at, so up to 0.9.13 the whole block so far was
+// drawn again every frame (a 1,500-line C++ class: 50,000 characters made into HTML and laid out 60 times a second,
+// slower and slower as it grew). Now the block is made once and each frame's new code is added to it as text; the text
+// before it in the paragraph is drawn once. When the block closes, or anything doesn't look as expected, the paragraph
+// is drawn the usual way again (and the whole reply once more when it ends).
+function liveChunk(c) { c.node = c.code.appendChild(document.createElement("div")).appendChild(document.createTextNode("")); c.lines = 0; }
+function countNl(t, from) { let n = 0; for (let i = t.indexOf("\n", from); i >= 0; i = t.indexOf("\n", i + 1)) n++; return n; }
+const FENCE_OPEN = /^ ?(```|~~~)\s*([\w+#.-]*)\s*$/;
+function liveCode(st, tail) {
+  let c = st.code;
+  if (c && (c.at !== st.src.length || !tail.startsWith(c.seen))) c = st.code = null;
+  if (!c) {
+    // the last fence opened in this paragraph and not closed, by the rules mdBlocks reads fences with
+    let open = -1, fence = "", lang = "", pos = 0, line0 = 0;
+    for (;;) {
+      const nl = tail.indexOf("\n", pos);
+      if (nl < 0) break;                                             // (the fence's own line must be whole)
+      const ln = tail.slice(pos, nl);
+      if (open < 0) { const m = ln.match(FENCE_OPEN); if (m) { open = pos; fence = m[1]; lang = m[2]; line0 = nl + 1; } }
+      else if (ln.trim().startsWith(fence)) open = -1;
+      pos = nl + 1;
+    }
+    if (open < 0) return false;
+    c = st.code = { at: st.src.length, seen: "", head: tail.slice(0, open), fenceLine: tail.slice(open, line0 - 1), lang,
+                    fence, body0: line0, shown: 0, lineAt: 0, page: null, code: null, node: null };
+  }
+  const body = tail.slice(c.body0).replace(/\r/g, "");
+  // a line (from the last one that was still being written) that closes the block: drawn the usual way from here
+  for (let p = c.lineAt; p <= body.length;) {
+    const nl = body.indexOf("\n", p), ln = body.slice(p, nl < 0 ? body.length : nl);
+    if (ln.trim().startsWith(c.fence)) { st.code = null; return false; }
+    if (nl < 0) break;
+    p = nl + 1;
+  }
+  const page = /^(html?|svg)$/i.test(c.lang) || /^\s*<(!doctype\s+html|html|svg)\b/i.test(body);
+  if (page !== c.page) {                                             // (made again if what it is changed: a web page gets Preview)
+    c.page = page;
+    st.tail.innerHTML = renderMd(c.head) + renderMd(c.fenceLine + "\n" + (page && !/^(html?|svg)$/i.test(c.lang) ? body.slice(0, 200).split("\n")[0] : ""));
+    c.code = st.tail.lastElementChild?.querySelector("pre > code");
+    if (!c.code) { st.code = null; return false; }
+    c.code.textContent = ""; c.code.classList.add("livecode"); c.shown = 0; liveChunk(c);
+  }
+  if (body.length > c.shown) {
+    // The code goes into pieces of 64 lines, each a block of its own (see .livecode): the browser lays out and measures
+    // only the piece being written, not every line of the block again each frame.
+    c.node.appendData(body.slice(c.shown));
+    c.lines += countNl(body, c.shown);
+    c.shown = body.length;
+    if (c.lines >= 64) {
+      const d = c.node.data, cut = d.lastIndexOf("\n") + 1, rest = d.slice(cut);
+      c.node.deleteData(cut, rest.length);
+      liveChunk(c); c.node.appendData(rest); c.lines = 0;
+    }
+  }
+  c.lineAt = body.lastIndexOf("\n") + 1;
+  c.seen = tail;
+  return true;
+}
+function liveReply(bubble, text) {
+  text = stripCalls(text);
+  let st = bubble._live;
+  if (!st) {
+    let body = bubble.querySelector(".md");
+    if (!body) { body = document.createElement("div"); body.className = "md"; bubble.prepend(body); }
+    body.innerHTML = "";
+    const det = document.createElement("details"); det.className = "think"; det.hidden = true;
+    const sum = det.appendChild(document.createElement("summary"));
+    const tb = det.appendChild(document.createElement("div"));
+    body.appendChild(det);
+    st = bubble._live = { det, sum, think: liveRender(tb), ans: liveRender(body) };
+  }
+  const open = text.indexOf("<think>");
+  let answer = text;
+  if (open >= 0) {
+    const close = text.indexOf("</think>", open);
+    const inner = text.slice(open + 7, close < 0 ? text.length : close);
+    answer = text.slice(0, open) + (close < 0 ? "" : text.slice(close + 8));
+    if (st.det.hidden) { st.det.hidden = false; st.det.open = bubble.dataset.think ? bubble.dataset.think === "open" : true; }
+    st.sum.textContent = close < 0 ? "Thinking…" : "Thinking";
+    if (close >= 0 && !bubble.dataset.think && !st.closedOnce) { st.closedOnce = true; st.det.open = false; }
+    liveUpdate(st.think, inner.replace(/^\s+/, ""));
+  }
+  liveUpdate(st.ans, answer.replace(/\r/g, ""));
+}
 function setReply(bubble, text) {
+  bubble._live = null;
   let body = bubble.querySelector(".md");
   if (!body) { body = document.createElement("div"); body.className = "md"; bubble.prepend(body); }
   body.innerHTML = renderMd(text);
@@ -2046,8 +2231,35 @@ function addMsg(role, text, files, images) {
   $("messages").scrollTop = $("messages").scrollHeight;
   return d;
 }
+// Screen drawing in a reply (Settings, "tierlm.drawevery"): the words, the glide, the meters, the map and the graph drawn
+// at every screen frame (1, as always) or together at every 2nd or 3rd one. Each time the screen is drawn the graphics
+// card leaves the model for a moment: on an RTX 5090 with a 165 Hz screen about 0.8 of a check's 8.8 ms, and about half
+// of that at every 3rd frame. An even count of frames, not a rate, so the motion stays even on any screen. Never slower than
+// about 40 a second: a 60 Hz screen draws every frame whatever is chosen.
+let drawEvery = 1, drawQ = [], drawTick = 0, drawLast = 0, drawFrames = 0, frameMs = 0;
+try { drawEvery = Math.min(3, Math.max(1, +localStorage.getItem("tierlm.drawevery") || 1)); } catch (e) {}
+function nextDraw(f) {
+  if (!drawQ.length && (drawEvery < 2 || !busy)) return requestAnimationFrame(f);
+  drawQ.push(f);
+  if (!drawTick) { drawFrames = 0; drawLast = 0; drawTick = requestAnimationFrame(drawStep); }
+  return 1;
+}
+function drawStep(now) {
+  if (drawLast) { const d = now - drawLast; if (d > 0 && d < 100) frameMs = frameMs ? frameMs + (d - frameMs) * 0.1 : d; }
+  drawLast = now;
+  const every = busy ? Math.max(1, Math.min(drawEvery, Math.floor(25 / (frameMs || 25)))) : 1;
+  if (++drawFrames < every) { drawTick = requestAnimationFrame(drawStep); return; }
+  drawFrames = 0; drawTick = 0;
+  const q = drawQ; drawQ = [];
+  // (asked again while drawing: the count goes on from this frame)
+  drawTick = 1;
+  for (const f of q) { try { f(now); } catch (e) { console.error(e); } }
+  drawTick = 0;
+  if (drawQ.length) drawTick = requestAnimationFrame(drawStep);
+}
 function setBusy(b) {
   busy = b;
+  document.body.classList.toggle("fewframes", b && drawEvery > 1);
   $("stop").style.display = b ? "" : "none";
   $("send").textContent = b ? "Add" : "Send";                     // (while it works, a message waits for its next step)
   $("send").title = b ? "Give the model this message at its next step, without stopping it" : "";
@@ -2093,7 +2305,7 @@ async function pollActivity() {
         const fresh = r.n_prompt - r.reused;
         $("ptps").textContent = Math.round(fresh / Math.max(r.prompt_s, 1e-6)).toLocaleString() + " tok/s (" + fresh.toLocaleString() + " new)";
         $("reused").textContent = r.reused.toLocaleString() + " of " + r.n_prompt.toLocaleString();
-        if (r.gen_s > 0.25) { const t = (r.n_gen / r.gen_s).toFixed(1); $("tps").firstChild.nodeValue = t; $("rtps").textContent = t; }
+        if (r.gen_s > 0.25) setTpsNow(r.n_gen / r.gen_s);
         if (actPrev && r.n_gen > actPrev.n_gen && r.gen_s > actPrev.gen_s) {
           speedPts.push([r.n_past, (r.n_gen - actPrev.n_gen) / (r.gen_s - actPrev.gen_s)]);
           mapDirty = true;
@@ -2106,8 +2318,7 @@ async function pollActivity() {
   } else if (actFollow) {
     const r = others.find(x => x.id === actFollow);
     if (r && !busy && r.state === 2) {
-      const t = (r.n_gen / Math.max(r.gen_s, 1e-6)).toFixed(1);
-      $("tps").firstChild.nodeValue = t; $("rtps").textContent = t;
+      setTpsNow(r.n_gen / Math.max(r.gen_s, 1e-6));
       $("lastreply").textContent = r.n_gen + " tokens in " + r.gen_s.toFixed(1) + " s";
       if (r.n_past > 0) setContext(r.n_past);       // (a request that kept nothing, such as a title, said 0: the meter showed an empty context)
     }
@@ -2180,6 +2391,31 @@ function liveDoing(text) {
   if (name === "screenshot_page") return "Asking for a screenshot";
   return name ? "Preparing a tool call (" + name + ")" : "Preparing a tool call";
 }
+// (0.9.14) While a reply streams, the view glides down to the newest line instead of jumping a line at a time. As
+// before it follows only when the bottom is near (400 px); scrolling up (wheel, touch, keys) lets go until you are back
+// at the bottom. Reduced motion: it jumps, as before.
+let glideRaf = 0, glideAt = 0, followHold = false;
+function followBottom() {
+  const ms = $("messages"), gap = ms.scrollHeight - ms.scrollTop - ms.clientHeight;
+  if (gap < 8) followHold = false;
+  if (followHold || gap >= 400) return;
+  if (calmMotion.matches) { ms.scrollTop = ms.scrollHeight; return; }
+  if (!glideRaf) { glideAt = performance.now(); glideRaf = nextDraw(glide); }
+}
+function glide(now) {
+  glideRaf = 0;
+  const ms = $("messages"), end = ms.scrollHeight - ms.clientHeight, d = end - ms.scrollTop;
+  if (followHold || d <= 0.5 || d >= 400) return;
+  const dt = Math.min(0.05, Math.max(0, (now - glideAt) / 1000)); glideAt = now;
+  ms.scrollTop += Math.min(d, Math.max(1, d * (1 - Math.exp(-dt / 0.08))));
+  glideRaf = nextDraw(glide);
+}
+{
+  const ms = $("messages"), hold = () => { if (ms.scrollHeight - ms.scrollTop - ms.clientHeight > 2) followHold = true; };
+  ms.addEventListener("wheel", e => { if (e.deltaY < 0) followHold = true; }, { passive: true });
+  ms.addEventListener("touchmove", hold, { passive: true });
+  ms.addEventListener("keydown", e => { if (["ArrowUp", "PageUp", "Home"].includes(e.key)) followHold = true; });
+}
 async function streamReply(useWs) {
   const bubble = addMsg("assistant", "");
   bubble.classList.add("streaming");
@@ -2192,11 +2428,12 @@ async function streamReply(useWs) {
     const lt = liveLine(bubble), secs = Math.round((performance.now() - (firstAt || sentAt)) / 1000);
     const all = Math.floor((performance.now() - sentAt) / 1000);                    // (the timer: since you sent it)
     const clock = all < 60 ? all + "s" : Math.floor(all / 60) + "m " + String(all % 60).padStart(2, "0") + "s";
-    if (!firstAt) { lt.innerHTML = (nPrompt ? "<b>Starting the reply…</b> · read " + nPrompt.toLocaleString() + " tokens" : "<b>Reading your message…</b>") + " · " + clock; return; }
+    const put = h => { if (lt._h !== h) { lt._h = h; lt.innerHTML = h; } };    // (0.9.13: only when it changed)
+    if (!firstAt) { put((nPrompt ? "<b>Starting the reply…</b> · read " + fmtInt(nPrompt) + " tokens" : "<b>Reading your message…</b>") + " · " + clock); return; }
     let doing = liveDoing(reply);
     // (while it thinks, the word changes every few seconds, so a long think still looks alive)
     if (doing === "Thinking") doing = THINK_WORDS[Math.floor(secs / 4) % THINK_WORDS.length];
-    lt.innerHTML = "<b>" + esc(doing) + "…</b> · " + clock + " · " + nTok.toLocaleString() + " tokens" + (liveTps ? " · " + liveTps.toFixed(1) + " tok/s" : "");
+    put("<b>" + esc(doing) + "…</b> · " + clock + " · " + fmtInt(nTok) + " tokens" + (liveTps ? " · " + liveTps.toFixed(1) + " tok/s" : ""));
   };
   const liveTimer = setInterval(live, 1000);
   try {
@@ -2206,7 +2443,8 @@ async function streamReply(useWs) {
                              commands: useWs && $("wscmd").checked, screenshots: useWs && $("wsshot").checked,
         chat_id: chatFiles && curChat ? curChat.id : undefined, overflow: curChat?.autoArchive ? "archive" : undefined,
         image_tokens: +$("picdetail").value || undefined, thinking_budget: +$("thinkmax").value || undefined,
-        top_p: +$("topp").value, top_k: +$("topk").value, min_p: +$("minp").value, repeat_penalty: +$("rpen").value, presence_penalty: +$("ppen").value }),
+        top_p: +$("topp").value, top_k: +$("topk").value, min_p: +$("minp").value, repeat_penalty: +$("rpen").value, presence_penalty: +$("ppen").value,
+        merge_tokens: true }),                        // (0.9.14: one "tokens" event per write, not one event per token)
     });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
     const reader = res.body.getReader(), dec = new TextDecoder();
@@ -2229,14 +2467,18 @@ async function streamReply(useWs) {
                                             : "Waiting for another reply to finish…";
         }
         else if (ev.type === "prompt") { if (!reply) bubble.textContent = ""; nPrompt = ev.n_prompt || ev.tokens || 0; onPrompt(ev); live(); }
-        else if (ev.type === "token") {
-          if (!firstAt && ev.text) firstAt = performance.now();   // (a token event with no text: the reply is still going)
-          reply += ev.text; onToken(ev);
-          if (ev.text) nTok++;
+        else if (ev.type === "token" || ev.type === "tokens") {
+          // ("tokens", 0.9.14: the tokens written since the last write, merged by the server; "token": one)
+          const texts = ev.type === "tokens" ? ev.texts : [ev.text];
+          for (const t of texts) {
+            if (!firstAt && t) firstAt = performance.now();   // (a token event with no text: the reply is still going)
+            reply += t;
+            if (t) nTok++;
+          }
+          onToken(ev);
           if (ev.tps) liveTps = ev.tps;
-          // (0.9.11: a long reply is drawn again at most every 120 ms, not every frame: each drawing lays out the whole
-          // reply, and a page busy drawing took the model's words late)
-          if (!drawPending) { drawPending = true; setTimeout(() => requestAnimationFrame(() => { drawPending = false; setReply(bubble, reply); live(); $("messages").scrollTop = $("messages").scrollHeight; }), reply.length > 2000 ? 120 : 0); }
+          // (0.9.13: once a screen frame, drawing only what changed: see liveReply; 0.9.14: the bottom followed smoothly)
+          if (!drawPending) { drawPending = true; nextDraw(() => { drawPending = false; liveReply(bubble, reply); live(); followBottom(); }); }
         }
         else if (ev.type === "done") {
           doneEv = ev;
@@ -2606,6 +2848,7 @@ async function summariseArchive(btn) {
   renderHistory();
 }
 function onPrompt(ev) {
+  meterQ = null;
   mapDirty = true;
   lastReply = { n_prompt: ev.n_prompt, n_new: ev.n_new, prompt_tps: ev.prompt_tps, prompt_s: ev.prompt_s };
   if (ev.n_new >= 1024) lastPrefill = { tps: ev.prompt_tps, n_new: ev.n_new, n_prompt: ev.n_prompt };
@@ -2620,31 +2863,83 @@ function onPrompt(ev) {
   tokTimes = [performance.now()];
   updateHits();
 }
+// base64 to bytes (the browser's own decoder where it has one)
+function bytes64(b64) {
+  if (Uint8Array.fromBase64) return Uint8Array.fromBase64(b64);
+  const b = atob(b64), u = new Uint8Array(b.length);
+  for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+  return u;
+}
+// One "token" event, or a "tokens" event (0.9.14: several merged by the server, each with its position and how many ms
+// before the newest one it was written, so the speeds below come out as they did one event per token).
 function onToken(ev) {
   mapDirty = true;
-  for (let l = 0; l < ev.routing.length; l++)
-    for (const e of ev.routing[l]) if (e >= 0) { counts[l * E + e] += 1; flash[l * E + e] = 1; }   // (-1: a layer without experts)
-  totalPicks += L * K;
-  $("tps").firstChild.nodeValue = ev.tps.toFixed(1); $("rtps").textContent = ev.tps.toFixed(1);
+  const many = ev.type === "tokens", n = many ? ev.n : 1;
+  if (!many) {
+    for (let l = 0; l < ev.routing.length; l++)
+      for (const e of ev.routing[l]) if (e >= 0) { counts[l * E + e] += 1; flash[l * E + e] = 1; }   // (-1: a layer without experts)
+  } else if (ev.picks && ev.layers > 0) {         // (16-bit picks, token by token, layer by layer; 0xFFFF: none)
+    const u = bytes64(ev.picks), m = u.length >> 1, per = m / (n * ev.layers);
+    for (let i = 0, l = 0, k = 0; i < m; i++) {
+      const e = u[2 * i] | u[2 * i + 1] << 8;
+      if (e !== 0xFFFF) { counts[l * E + e] += 1; flash[l * E + e] = 1; }
+      if (++k === per) { k = 0; if (++l === ev.layers) l = 0; }
+    }
+  }
+  totalPicks += n * L * K;
   // Speed over the last 16 tokens. With speculative decoding tokens arrive in bursts (a check yields 2-3 at once),
   // so a per-token speed would jump between very fast and slow.
   const now = performance.now();
-  tokTimes.push(now); if (tokTimes.length > 17) tokTimes.shift();
-  const rate = tokTimes.length > 1 ? 1000 * (tokTimes.length - 1) / Math.max(1, now - tokTimes[0]) : 0;
-  if (++tokCount > 1) { speedPts.push([ev.n_past, rate]); if (speedPts.length > 6000) speedPts.shift(); }
-  if (ev.text) {
-    peakTimes.push(now); if (peakTimes.length > 33) peakTimes.shift();
-    if (peakTimes.length === 33) {
-      const r = 32000 / Math.max(1, now - peakTimes[0]);
-      if (r > peak.gen) { peak.gen = r; showPeak(); if (curChat) curChat.peak = { ...peak }; }
+  for (let i = 0; i < n; i++) {
+    const at = many ? now - ev.ago[i] : now, past = many ? ev.pasts[i] : ev.n_past, text = many ? ev.texts[i] : ev.text;
+    tokTimes.push(at); if (tokTimes.length > 17) tokTimes.shift();
+    const rate = tokTimes.length > 1 ? 1000 * (tokTimes.length - 1) / Math.max(1, at - tokTimes[0]) : 0;
+    if (++tokCount > 1) { speedPts.push([past, rate]); if (speedPts.length > 6000) speedPts.shift(); }
+    if (text) {
+      peakTimes.push(at); if (peakTimes.length > 33) peakTimes.shift();
+      if (peakTimes.length === 33) {
+        const r = 32000 / Math.max(1, at - peakTimes[0]);
+        if (r > peak.gen) { peak.gen = r; meterPeak = true; if (curChat) curChat.peak = { ...peak }; }
+      }
     }
   }
-  setContext(ev.n_past);
+  queueMeters(ev.tps, ev.n_past);
   if (now - hitsAt > 100) { hitsAt = now; updateHits(); }   // (at most 10 times a second: at 400 tok/s every 4 tokens was 100)
 }
+// The speed, context and peak meters while words arrive (0.9.13): set once a screen frame with the newest numbers,
+// not once a word (at 500 tok/s that was 8 or more times a frame, each one making the page lay itself out again).
+let meterQ = null, meterRaf = 0, meterPeak = false;
+function queueMeters(tps, past) { meterQ = { tps, past }; if (!meterRaf) meterRaf = nextDraw(flushMeters); }
+function flushMeters() {
+  meterRaf = 0;
+  if (meterPeak) { meterPeak = false; showPeak(); }
+  const q = meterQ; meterQ = null;
+  if (q) { tpsTarget = q.tps; setContext(q.past); }
+  easeTps();
+}
+// (0.9.14) The speed number glides to the newest speed (about a third of a second to get most of the way) instead of
+// jumping with every word; it keeps its look and lands on the reply's own speed when it ends. Reduced motion: jumps.
+let tpsShown = null, tpsTarget = 0, tpsAt = 0;
+const calmMotion = matchMedia("(prefers-reduced-motion: reduce)");
+function easeTps() {
+  const now = performance.now();
+  if (tpsShown == null || calmMotion.matches) tpsShown = tpsTarget;
+  else tpsShown += (tpsTarget - tpsShown) * (1 - Math.exp(-Math.min(0.1, (now - tpsAt) / 1000) / 0.3));
+  tpsAt = now;
+  if (Math.abs(tpsTarget - tpsShown) < 0.05) tpsShown = tpsTarget;
+  const t = tpsShown.toFixed(1), tn = $("tps").firstChild;
+  if (tn.nodeValue !== t) tn.nodeValue = t;
+  setText($("rtps"), t);
+  if (tpsShown !== tpsTarget && !meterRaf) meterRaf = nextDraw(flushMeters);
+}
+function setTpsNow(v) {                         // (a finished reply's speed, or another app's: shown as it is)
+  tpsShown = tpsTarget = v; tpsAt = performance.now();
+  const t = v.toFixed(1); $("tps").firstChild.nodeValue = t; $("rtps").textContent = t;
+}
 function onDone(ev) {
+  meterQ = null; if (meterPeak) { meterPeak = false; showPeak(); }    // (the reply's own numbers, not a word's queued ones)
   if (lastReply) Object.assign(lastReply, { n_gen: ev.n_gen, gen_s: ev.gen_s, gen_tps: ev.gen_tps, spec: ev.spec || null, together: ev.together || 1 });
-  $("tps").firstChild.nodeValue = ev.gen_tps.toFixed(1); $("rtps").textContent = ev.gen_tps.toFixed(1);
+  setTpsNow(ev.gen_tps);
   $("lastreply").textContent = ev.n_gen + " tokens in " + ev.gen_s.toFixed(1) + " s";
   setContext(ev.n_past);
   updateHits();
@@ -2714,43 +3009,79 @@ const css = n => {
   if (now - cssAt > 500) { cssMemo = {}; cssAt = now; }
   return cssMemo[n] ??= getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 };
-let heatMemo = [], heatLo = "";
-function heatColor(t) {   // 0..1 -> background to amber to deep orange (64 steps, made once per colour scheme)
-  const lc = css("--heat-lo");
-  if (lc !== heatLo) { heatLo = lc; heatMemo = []; }
-  const q = Math.round(Math.max(0, Math.min(1, t)) * 63);
-  if (heatMemo[q]) return heatMemo[q];
-  t = q / 63;
-  const lo = hexToRgb(lc), mid = [224, 160, 67], hi = [194, 65, 12];
-  const [a, b, u] = t < 0.5 ? [lo, mid, t * 2] : [mid, hi, (t - 0.5) * 2];
-  return heatMemo[q] = `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * u)).join(",")})`;
+// A colour of the page as [r, g, b] (0.9.13): read through a hidden element, so any way of writing a colour (color-mix()
+// too) counts, and kept until the colour changes.
+let rgbProbe = null; const rgbMemo = new Map();
+function cssRgb(v) {
+  let c = rgbMemo.get(v);
+  if (c) return c;
+  if (!rgbProbe) { rgbProbe = document.createElement("i"); rgbProbe.style.display = "none"; document.body.appendChild(rgbProbe); }
+  rgbProbe.style.color = ""; rgbProbe.style.color = v;
+  const n = (getComputedStyle(rgbProbe).color.match(/[\d.]+/g) || []).map(Number);
+  // (rgb(r, g, b) in 0..255, or color(srgb r g b) in 0..1)
+  c = /color\(/.test(getComputedStyle(rgbProbe).color) ? n.slice(0, 3).map(x => Math.round(x * 255)) : n.slice(0, 3);
+  if (c.length < 3 || c.some(isNaN)) c = [128, 128, 128];
+  if (rgbMemo.size > 64) rgbMemo.clear();
+  rgbMemo.set(v, c);
+  return c;
 }
-function hexToRgb(h) { h = h.replace("#", ""); return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)); }
+// 0..1 -> background to amber to deep orange, 64 steps as one 32-bit pixel each (made once per colour scheme)
+let heatPx = null, heatLo = "";
+function heatTable(lc) {
+  if (lc === heatLo && heatPx) return heatPx;
+  heatLo = lc; heatPx = new Uint32Array(64);
+  const lo = cssRgb(lc), mid = [224, 160, 67], hi = [194, 65, 12];
+  for (let q = 0; q < 64; q++) {
+    const t = q / 63, [a, b, u] = t < 0.5 ? [lo, mid, t * 2] : [mid, hi, (t - 0.5) * 2];
+    heatPx[q] = px(a.map((v, i) => Math.round(v + (b[i] - v) * u)));
+  }
+  return heatPx;
+}
+const px = c => (255 << 24 | c[2] << 16 | c[1] << 8 | c[0]) >>> 0;     // [r, g, b] as one pixel (little-endian RGBA)
 let last = performance.now();
 // The map and the speed graph are drawn when there is something new to show (0.9.12), not on every frame of the
-// screen: 30 times a second while words arrive or an expert's flash fades, once a second otherwise (which experts are
-// in VRAM, the colours), and not at all while they're off the screen. Drawn every frame, the map kept one CPU core
-// busy the whole time the page was open, more the more experts a model had used, and on a PC whose cores are all
-// computing the model's experts that core was taken from the model.
+// screen: while words arrive or an expert's flash fades, once a second otherwise (which experts are in VRAM, the
+// colours), and not at all while they're off the screen. Drawn every frame, the map kept one CPU core busy the whole
+// time the page was open, more the more experts a model had used, and on a PC whose cores are all computing the
+// model's experts that core was taken from the model.
+// (0.9.13) The experts are drawn as one small picture, a pixel each, which the browser stretches over the map (one
+// drawing call instead of one or two per expert: over 20,000 a frame for Qwen4, about 15 ms on a fast PC and over
+// 40 ms on a slow one, so the map moved in jerks and the reply's words waited behind it). Now that a drawing costs
+// well under a millisecond, the map follows every screen frame while words arrive, as smoothly as the screen can.
 document.addEventListener("click", () => { mapDirty = true; }, true);          // (Heat / Sorted, the theme, a panel opened)
+// Whether the map and the speed graph are on the screen, told by the browser as it changes (0.9.13: asking it each
+// frame made it lay the page out an extra time per frame, while the reply was being added to it).
+let mapSeen = true, sparkSeen = true, spCache = { cv: null, key: "", lastPt: null, arr: null, first: null, at: 0 };
+if (window.IntersectionObserver) {
+  const io = new IntersectionObserver(es => { for (const e of es) { if (e.target === map) mapSeen = e.isIntersecting; else sparkSeen = e.isIntersecting; }
+                                              if (mapSeen || sparkSeen) mapDirty = true; });
+  io.observe(map); io.observe(spark);
+}
+let cellCv = null, cellCtx = null, cellImg = null, cellPx = null, gapCv = null, gapKey = "";
 function draw(now) {
-  requestAnimationFrame(draw);
+  nextDraw(draw);
   const since = now - last;
   // (and never more than a fifth of the page's time: a drawing that took 12 ms on this PC waits 60 ms for the next)
-  if (since < (mapDirty || mapFading ? Math.max(33, 5 * mapCost) : 1000)) return;
-  if (!map.getClientRects().length && !spark.getClientRects().length) return;
+  if (since < (mapDirty || mapFading ? Math.max(15, 5 * mapCost) : 1000)) return;
+  if (!mapSeen && !sparkSeen) return;
   const dt = Math.min(since, 100) / 1000; last = now;                          // (after a quiet second, a new flash starts whole)
   const now0 = performance.now();
   mapDirty = false;
-  if (!E || !L) { if (L) drawSpeed(); return; }   // dense models: no expert map, but the speed graph
+  if (!E || !L || !mapSeen || !map.width || !map.height) { if (L) drawSpeed(); return; }   // dense models: no expert map, but the speed graph
   const dpr = window.devicePixelRatio || 1, strip = 7 * dpr;     // left strip: where each layer's experts live
   const W = map.width - strip, H = map.height, cw = W / E, ch = H / L, gap = Math.max(cw > 3 ? 1 : 0, Math.round(Math.min(cw, ch) * 0.12));
   mctx.clearRect(0, 0, map.width, H);
   let mx = 0; for (let i = 0; i < counts.length; i++) mx = Math.max(mx, counts[i]);
   const lo = css("--heat-lo"), fl = css("--flash"), cv = css("--vram"), cr = css("--ram"), ink = css("--ink");
+  const heat = heatTable(lo), loPx = heat[0], flc = cssRgb(fl), lmx = mx > 0 ? 63 / Math.log1p(mx) : 0;
   const fade = Math.exp(-dt * 5);
   let fading = false;
   rowOrder = mapSorted ? sortedRows() : null;
+  if (!cellCv || cellCv.width !== E || cellCv.height !== L) {
+    cellCv = document.createElement("canvas"); cellCv.width = E; cellCv.height = L; cellCtx = cellCv.getContext("2d");
+    cellImg = cellCtx.createImageData(E, L); cellPx = new Uint32Array(cellImg.data.buffer);
+  }
+  const heatOn = mapMode === "heat" && mx > 0;
   for (let l = 0; l < L; l++) {
     const hotRow = hotSets[l] && hotSets[l].size && hotSets[l].size < E ? hotSets[l] : null;
     if (hotRow) {                                                    // part of this layer's experts are in VRAM
@@ -2758,26 +3089,56 @@ function draw(now) {
       mctx.fillStyle = cr; mctx.fillRect(0, l * ch + gap / 2, strip - 2 * dpr, ch - gap);
       mctx.fillStyle = cv; mctx.fillRect(0, l * ch + gap / 2, (strip - 2 * dpr) * f, ch - gap);
     } else if (ffnVram.length === L) { mctx.fillStyle = ffnVram[l] ? cv : cr; mctx.fillRect(0, l * ch + gap / 2, strip - 2 * dpr, ch - gap); }
+    const ord = rowOrder ? rowOrder[l] : null, row = l * E;
     for (let pos = 0; pos < E; pos++) {
-      const e = rowOrder ? rowOrder[l][pos] : pos, i = l * E + e, x = strip + pos * cw, y = l * ch;
-      mctx.fillStyle = mapMode === "heat" && mx > 0 && counts[i] > 0 ? heatColor(Math.log1p(counts[i]) / Math.log1p(mx)) : lo;
-      mctx.fillRect(x + gap / 2, y + gap / 2, Math.max(1, cw - gap), Math.max(1, ch - gap));
-      if (flash[i] > 0.02) {
-        mctx.globalAlpha = Math.min(1, flash[i]);
-        mctx.fillStyle = fl;
-        mctx.fillRect(x + gap / 2, y + gap / 2, Math.max(1, cw - gap), Math.max(1, ch - gap));
-        mctx.globalAlpha = 1;
-        flash[i] *= fade; fading = true;
+      const e = ord ? ord[pos] : pos, i = row + e, c = counts[i];
+      let p = heatOn && c > 0 ? heat[Math.min(63, Math.round(Math.log1p(c) * lmx))] : loPx;
+      const f = flash[i];
+      if (f > 0.02) {                                                // this word's experts, fading (over the colour, as before)
+        const a = Math.min(1, f), b = 1 - a;
+        p = px([(p & 255) * b + flc[0] * a, (p >> 8 & 255) * b + flc[1] * a, (p >> 16 & 255) * b + flc[2] * a].map(Math.round));
+        flash[i] = f * fade; fading = true;
       } else flash[i] = 0;
-      if (hotRow && hotRow.has(e) && cw >= 3 * dpr) {                // ringed: kept in VRAM
-        mctx.strokeStyle = ink; mctx.lineWidth = Math.max(1, 1.5 * dpr);
+      cellPx[row + pos] = p;
+    }
+  }
+  cellCtx.putImageData(cellImg, 0, 0);
+  mctx.imageSmoothingEnabled = false;
+  mctx.drawImage(cellCv, strip, 0, W, H);
+  {                                                                  // the gaps between experts, cut out (made once per size)
+    const key = map.width + "x" + H + ":" + E + "x" + L + ":" + gap;
+    if (key !== gapKey) {
+      gapKey = key; gapCv = document.createElement("canvas"); gapCv.width = map.width; gapCv.height = H;
+      const g = gapCv.getContext("2d"); g.fillStyle = "#000";
+      if (gap > 0) {
+        for (let k = 0; k <= E; k++) g.fillRect(strip + k * cw - gap / 2, 0, gap, H);
+        for (let k = 0; k <= L; k++) g.fillRect(strip, k * ch - gap / 2, W, gap);
+      } else {
+        // (no gaps: the faint seams the experts drawn one by one had where an edge fell inside a pixel, kept as they were)
+        const seam = (v, col) => { const f = v - Math.floor(v), t = f * (1 - f); if (t <= 0) return;
+                                   g.globalAlpha = t; col ? g.fillRect(Math.floor(v), 0, 1, H) : g.fillRect(strip, Math.floor(v), W, 1); };
+        for (let k = 1; k < E; k++) seam(strip + k * cw, true);
+        for (let k = 1; k < L; k++) seam(k * ch, false);
+      }
+    }
+    mctx.globalCompositeOperation = "destination-out"; mctx.drawImage(gapCv, 0, 0); mctx.globalCompositeOperation = "source-over";
+  }
+  if (cw >= 3 * dpr) {                                               // ringed: kept in VRAM
+    mctx.strokeStyle = ink; mctx.lineWidth = Math.max(1, 1.5 * dpr);
+    for (let l = 0; l < L; l++) {
+      const hotRow = hotSets[l] && hotSets[l].size && hotSets[l].size < E ? hotSets[l] : null;
+      if (!hotRow) continue;
+      const ord = rowOrder ? rowOrder[l] : null, y = l * ch;
+      for (let pos = 0; pos < E; pos++) {
+        if (!hotRow.has(ord ? ord[pos] : pos)) continue;
+        const x = strip + pos * cw;
         mctx.strokeRect(x + gap / 2 + 0.5, y + gap / 2 + 0.5, Math.max(1, cw - gap) - 1, Math.max(1, ch - gap) - 1);
       }
     }
   }
   mapFading = fading;
   drawSpeed();
-  $("picks").textContent = totalPicks.toLocaleString() + " picks";
+  setText($("picks"), fmtInt(totalPicks) + " picks");
   mapCost = performance.now() - now0;
 
 // speed vs. context scatter
@@ -2793,21 +3154,48 @@ function drawSpeed() {
   sctx.textAlign = "right"; sctx.fillText(maxY + "", left - 4 * dpr, pad); sctx.fillText("0", left - 4 * dpr, SH - pad);
   sctx.textAlign = "left"; sctx.fillText("0", left + 2 * dpr, SH - 2 * dpr);
   sctx.textAlign = "right"; sctx.fillText(maxX.toLocaleString() + " tokens of context  ·  tok/s ↑", SW, SH - 2 * dpr);
-  sctx.fillStyle = css("--accent"); sctx.globalAlpha = 0.55;
-  const w = SW - left, h = SH - 1.5 * pad;
-  for (const [x, y] of speedPts) sctx.fillRect(left + x / maxX * w - dpr, SH - pad - y / maxY * h - dpr, 2.2 * dpr, 2.2 * dpr);
-  sctx.globalAlpha = 1;
+  // (0.9.13) The dots are kept in a picture of their own and only the new ones are added to it; it's drawn whole again
+  // when the scale or the colour changes, or when old dots were dropped (at most 4 times a second). Every dot drawn
+  // again every frame was up to 6,000 drawing calls a frame.
+  if (!SW || !SH) return;
+  const w = SW - left, h = SH - 1.5 * pad, acc = css("--accent"), key = SW + "x" + SH + "|" + maxX + "|" + maxY + "|" + acc, sc = spCache;
+  const now = performance.now();
+  if (!sc.cv || sc.cv.width !== SW || sc.cv.height !== SH) { sc.cv = document.createElement("canvas"); sc.cv.width = SW; sc.cv.height = SH; sc.key = ""; }
+  const g = sc.cv.getContext("2d");
+  let from = sc.lastPt ? speedPts.lastIndexOf(sc.lastPt) + 1 : 0;   // (after the last dot drawn)
+  if (key !== sc.key || sc.arr !== speedPts || !from || (speedPts[0] !== sc.first && now - sc.at > 250)) {
+    g.clearRect(0, 0, SW, SH); from = 0; sc.key = key; sc.arr = speedPts; sc.first = speedPts[0]; sc.at = now;
+  }
+  g.fillStyle = acc; g.globalAlpha = 0.55;
+  for (let i = from; i < speedPts.length; i++) { const [x, y] = speedPts[i]; g.fillRect(left + x / maxX * w - dpr, SH - pad - y / maxY * h - dpr, 2.2 * dpr, 2.2 * dpr); }
+  g.globalAlpha = 1;
+  sc.lastPt = speedPts[speedPts.length - 1] || null;
+  sctx.drawImage(sc.cv, 0, 0);
 }
 }
 requestAnimationFrame(draw);
 
 // Each row's experts, busiest first (the Sorted view): makes "a few experts do most of the work" visible.
 let rowOrder = null;
+// (0.9.13) Sorted by the browser's own number sort: each expert's count and number packed into one number (count × E
+// + the reverse of its number, so equal counts keep the lower number first, as before). The sort with a comparison
+// function, 40 rows of 256 for Qwen4 every frame, was a third of the map's time.
+let sortKeys = null;
 function sortedRows() {
   const out = [];
+  if (!sortKeys || sortKeys.length !== E) sortKeys = new Float64Array(E);
   for (let l = 0; l < L; l++) {
-    const idx = Array.from({ length: E }, (_, e) => e);
-    idx.sort((a, b) => counts[l * E + b] - counts[l * E + a] || a - b);
+    const idx = new Int32Array(E);
+    let whole = true;
+    for (let e = 0; e < E; e++) { const c = counts[l * E + e]; if (!Number.isInteger(c)) { whole = false; break; } sortKeys[e] = c * E + (E - 1 - e); }
+    if (whole && Number.isSafeInteger(sortKeys.reduce((m, v) => v > m ? v : m, 0))) {
+      sortKeys.sort();
+      for (let k = 0; k < E; k++) idx[k] = E - 1 - sortKeys[E - 1 - k] % E;
+    } else {
+      const a = Array.from({ length: E }, (_, e) => e);
+      a.sort((x, y) => counts[l * E + y] - counts[l * E + x] || x - y);
+      idx.set(a);
+    }
     out.push(idx);
   }
   return out;
@@ -2834,8 +3222,8 @@ function updateHits() {
   $("slotsv").textContent = k;
   let hits = 0, all = 0;
   for (let l = 0; l < L; l++) {
-    const row = Array.from(counts.slice(l * E, (l + 1) * E)).sort((a, b) => b - a);
-    for (let j = 0; j < E; j++) { all += row[j]; if (j < k) hits += row[j]; }
+    const row = counts.slice(l * E, (l + 1) * E).sort();             // (the browser's own number sort: smallest first)
+    for (let j = 0; j < E; j++) { all += row[j]; if (j >= E - k) hits += row[j]; }
   }
   const rate = all ? hits / all : 0, base = k / E;
   $("hit").style.width = (all ? 100 * rate : 0) + "%"; $("hitv").textContent = all ? (100 * rate).toFixed(0) + "%" : "–";
@@ -2907,8 +3295,8 @@ const WORK = 768 * 1048576;
 // KV cache size relative to 16-bit: q8_0 stores 32 values in 34 bytes, q5_0 in 22, q4_0 in 18.
 const KV_FACTOR = { f16: 1, f32: 2, q8_0: 34 / 64, q5_0: 22 / 64, q4_0: 18 / 64 };
 // The split mode tierlm will use: Automatic means experts in RAM for mixture-of-experts models (the CPU then only
-// reads the few experts each token picks), whole layers for the rest.
-function splitMode() { const v = $("splitsel").value; return v !== "auto" ? v : (selModel && selModel.experts ? "experts" : "layers"); }
+// reads the few experts each token picks), feed-forward parts for the rest.
+function splitMode() { return "experts"; }                    // everything but experts (a dense model: its feed-forward parts) on the card first
 // Why a long request failed, in words: when the connection itself broke ("network error", "Failed to fetch"),
 // check whether tierlm is still running. If it isn't, it stopped during the request: its console window says why.
 async function whyFailed(e) {
@@ -2950,7 +3338,7 @@ function bestGpu() {
 }
 function cpuDev() { return devices.find(d => d.type === "cpu") || null; }
 // The GPUs tierlm fills, in order: the best one, then other cards of the same kind (same engine: several NVIDIA
-// cards with CUDA, say), as the engine does. A card listed twice (CUDA and Vulkan) counts once.
+// cards with CUDA, say), as the engine does.
 function gpuGroup(first) {
   if (!first || first.type !== "gpu") return first ? [first] : [];
   const fam = d => String(d.backend || "").split("[")[0];
@@ -2961,9 +3349,14 @@ function gpuGroup(first) {
 // all of the context (and attention) in VRAM first, then as many experts as fit.
 // What doesn't fit in RAM either (less the margin the tier loader keeps for Windows and other programs) is read
 // from the SSD tier's drive as it's needed.
+// RAM tierlm leaves for programs opened after a load (as Model::load): the setup's "RAM to keep free", else 3 GB or 12%
+function ramKeep(total) {
+  const set = +($("ramkeep") ? $("ramkeep").value : 0) || 0;
+  return set > 0 ? set * 1e9 : Math.max(3 * 1073741824, 0.12 * (total || 0));
+}
 function withSsd(p) {
   if (!p.cpu) return { ...p, ssd: 0 };
-  const margin = Math.max(1.5 * 1073741824, 0.12 * (p.cpu.total || 0)) + 1073741824;
+  const margin = ramKeep(p.cpu.total) + 1073741824;
   const ramRoom = Math.max(0, p.ramFree - margin);
   const ssd = Math.max(0, Math.min(p.wr, p.wr + p.kvr - ramRoom));
   return { ...p, wr: p.wr - ssd, ssd };
@@ -3019,22 +3412,21 @@ function plan() {
   const held = heldNow(gpu);
   const ramFree = cpu ? cpu.free + held.ram : 0;
   const base = { W, KV, gpu, cpu, held, ramFree };
-  if ($("forcecpu").checked || !gpu)
-    return withSsd({ ...base, dev: cpu, wv: 0, kvv: 0, wr: W, kvr: KV, why: $("forcecpu").checked ? "forced" : "nogpu" });
+  if (!gpu)
+    return withSsd({ ...base, dev: cpu, wv: 0, kvv: 0, wr: W, kvr: KV, why: "nogpu" });
   const lim = +$("vramlim").value > 0 ? +$("vramlim").value * 1e9 : Infinity;
-  const group = $("allgpus").checked ? gpuGroup(gpu) : [gpu];
+  const group = [gpu];                                          // (one card for now)
   const rooms = group.map((g, i) => Math.max(0, Math.min(g.free + (i === 0 ? held.vram : 0), lim) - WORK));
   const room = rooms.reduce((t, r) => t + r, 0);
   let wv, kvv;
   // split context memory (0.9.8): a dense model on an NVIDIA card whose layers fit but not with all their context memory
   // keeps every layer on the card and the rest of the context in RAM (what the engine chooses unless the link to the card
   // is slow; Find the fastest settings measures both)
-  const streamOk = selModel && !(selModel.experts > 0) && String(gpu.backend || "").startsWith("CUDA") && group.length === 1 && splitMode() !== "experts" &&
+  const streamOk = selModel && !(selModel.experts > 0) && String(gpu.backend || "").startsWith("CUDA") && group.length === 1 &&
                    (!info || info.kv_split !== "off");
   if (W + KV <= room) { wv = W; kvv = KV; }
-  else if (streamOk && W + stagingBytes(KV, ctx) <= room) {
-    // the context memory in RAM goes through a small staging area on the card, a piece (32K tokens) at a time
-    const stg = stagingBytes(KV, ctx);
+  else if (streamOk && W <= room) {
+    const stg = 0;                                              // (the card reads it from RAM where it lies)
     wv = W; kvv = room - W - stg;
     return withSsd({ ...base, dev: gpu, gpus: [{ dev: gpu, wv, kvv, stg }], wv, kvv, stg, wr: 0, kvr: KV - kvv, room, why: "stream" });
   }
@@ -3071,9 +3463,7 @@ async function loadSetup() {
   $("loadmsg").textContent = ""; $("loadmsg").className = "";
   try {
     const [dv, m] = await Promise.all([api("/api/devices").then(r => r.json()), api("/api/models").then(r => r.json()), loadDrives()]);
-    // The same NVIDIA card can be reachable through CUDA and Vulkan: show it once, as its CUDA device.
-    devices = dv.devices.filter(d => !d.same_gpu_as);
-    for (const d of devices) d.alsoVulkan = dv.devices.some(x => x.same_gpu_as === d.id);
+    devices = dv.devices;
     warnings = dv.warnings || []; hwThreads = dv.hw_threads || 8; defThreads = dv.threads || 4;
     cpuFeatures = dv.cpu_features || "";
     fastCores = dv.fast_cores || "";
@@ -3112,7 +3502,7 @@ function showSavedTune() {
   // in from it), so there's no need to measure again.
   const day = t.when ? new Date(t.when.replace(" ", "T")).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "";
   tin.hidden = false;
-  tin.innerHTML = `✓ <b>Load and start chatting</b> uses the fastest settings found for this model${day ? " on " + esc(day) : ""} (${(+t.tps).toFixed(1)} tok/s ${t.real_use ? "in real use" : "on its test questions"}): they're the settings above. Changing a setting above uses yours instead.`;
+  tin.innerHTML = `✓ <b>Load and start chatting</b> uses the fastest settings found for this model${day ? " on " + esc(day) : ""} (${t.approx ? `about ${Math.round(+t.tps) || (+t.tps).toFixed(1)} tok/s, approximate` : `${(+t.tps).toFixed(1)} tok/s ${t.real_use ? "in real use" : "on its test questions"}`}): they're the settings above. Changing a setting above uses yours instead.`;
   // Measured on other hardware, or with another tierlm: still used, but they may no longer be the fastest
   const otherPc = t.pc && md.pc && t.pc !== md.pc, otherVer = t.version && md.version && t.version !== md.version;
   if (otherPc || otherVer) {
@@ -3125,11 +3515,11 @@ function showSavedTune() {
                 t.version ? "tierlm " + t.version : "", t.pc || ""].filter(Boolean);
   $("tunestat").textContent = bits.join(" · ");
   const tr = tuneRows(list, t.results);
-  const win = t.real_use ? (+t.quick_tps || 0) : t.tps;               // (the winner among the compared settings)
+  const win = t.real_use || t.approx ? (+t.quick_tps || 0) : t.tps;               // (the winner among the compared settings)
   for (const li of tr.lis) if (Math.abs(+li.dataset.tps - win) < 0.05) { li.classList.add("best"); break; }
   done.hidden = false;
   const ss = md.saved[selModel.id];
-  done.innerHTML = tuneSummary(t.tps, t.quick_tps, t.real_use, "", tr.n, !!(ss && ss.speculative), tr.one, t.profile) +
+  done.innerHTML = tuneSummary(t.tps, t.quick_tps, t.real_use, "", tr.n, !!(ss && ss.speculative), tr.one, t.profile, t.approx) +
     `<div class="help" style="margin-top:4px">In use for this model every time it loads, so there's no need to run it again. Run it again after a tierlm update, a change to the PC (graphics card, RAM) or a much different context length.</div>`;
 }
 // The sampling a model's file recommends (its makers' values), filled out with tierlm's for the rest: no repetition
@@ -3196,16 +3586,23 @@ function applySaved() {
     if (s.temperature != null) $("temp").value = s.temperature;
     for (const id of ["topk", "topp", "minp", "rpen", "ppen", "temp"]) $(id).oninput();
   }
-  $("forcecpu").checked = !!s.force_cpu;
+  $("forcecpu").checked = false;
   $("vramlim").value = s.vram_limit_mb ? +(s.vram_limit_mb * 1048576 / 1e9).toFixed(1) : 0;   // (kept in MiB, shown in GB)
-  // Settings saved before "Automatic" existed (no settings_v) had whole layers as the default: treat as Automatic.
-  $("splitsel").value = (s.settings_v >= 2 || s.split_mode === "experts") && s.split_mode ? s.split_mode : "auto";
+  $("ramkeep").value = s.ram_keep_mb ? +(s.ram_keep_mb * 1048576 / 1e9).toFixed(1) : 0;
+  $("splitsel").value = "auto";
   $("hotexp").checked = s.hot_experts === true;   // opt-in: Find the fastest settings turns it on where it wins
+  $("mailbox").checked = s.mailbox !== false;     // (0.9.13) on unless turned off
+  $("lendvram").checked = s.lend_vram !== false;  // (0.9.13) on unless turned off
+  $("bf16q8").checked = s.bf16_q8 !== false;      // (engine) on unless turned off
+  // the guess rule, on or off, as Find the fastest settings timed it for this model with this drafter (unset: on)
+  draftCostSaved = typeof s.draft_cost === "boolean" ? { v: s.draft_cost, dflash: !!s.dflash } : null;
   // which layout Find the fastest settings measured faster (split context memory or whole layers), for the same
   // context length and precision only
   ctxSplitSaved = s.context_split ? { v: s.context_split, ctx: s.ctx, kv: s.kv_type } : null;
-  $("allgpus").checked = s.multi_gpu !== false;
-  $("connsel").value = String(s.connections || 1);
+  $("allgpus").checked = false;
+  const one = !!(selModel && selModel.one_at_a_time);
+  $("connsel").disabled = one; $("connone").hidden = !one;
+  $("connsel").value = one ? "1" : String(s.connections || 1);
   if (!$("connsel").value) $("connsel").value = "1";
   $("mintps").value = s.min_tps || 5;
   // What Find the fastest settings measured for connections, if it did.
@@ -3324,13 +3721,8 @@ function renderWarnings() {
   const w = $("warnings"); w.innerHTML = "";
   for (const x of warnings) {
     const d = document.createElement("div"); d.className = "warnbox";
-    if (x.code === "vk_env") {
-      d.innerHTML = `<b>Your GPU may be hidden by an old driver setting</b><span class="m"></span>
-        <pre></pre><div style="margin-top:6px">Then sign out of Windows and back in, and restart tierlm.</div>`;
-      d.querySelector(".m").textContent = x.message + " Value: " + x.value + ". To remove it, run this in a command prompt:";
-      d.querySelector("pre").textContent = `reg delete HKCU\\Environment /v ${x.variable} /f`;
-    } else if (x.code === "cuda_skip") {
-      d.innerHTML = `<b>Running on Vulkan instead of CUDA</b><span class="m"></span>`; d.querySelector(".m").textContent = x.message;
+    if (x.code === "cuda_skip") {
+      d.innerHTML = `<b>This card is not used</b><span class="m"></span>`; d.querySelector(".m").textContent = x.message;
     } else {
       d.innerHTML = `<b>No GPU found</b><span class="m"></span>`; d.querySelector(".m").textContent = x.message;
     }
@@ -3341,7 +3733,14 @@ function tagger(el) { return (t, c) => { const s = document.createElement("span"
 function renderSetup() {
   const ctx = ctxValue() || defCtx;
   const p = plan();
-  $("allgpusrow").hidden = !(p.gpu && gpuGroup(p.gpu).length > 1);
+  // the drive to spill to: asked for only when the model is bigger than the VRAM and RAM it can have
+  $("ssdrow").hidden = !(selModel && p.ssd > 0);
+  if (selModel && p.ssd > 0) {
+    const dr = ssdDrive();
+    $("ssdhelp").innerHTML = `This model is <b>${fmtGB(p.ssd)}</b> too big for your free VRAM and RAM together, so that part is read from a drive while it writes. ` +
+      `<b>Pick your fastest one, an NVMe SSD if you have it:</b> its speed decides how fast replies are. Choosing a drive other than the model's own copies that part there once.` +
+      (dr && p.ssd > dr.free ? ` <b>That drive has only ${fmtGB(dr.free)} free.</b>` : "");
+  }
   // hardware (read-only)
   const dl = $("devlist"); dl.innerHTML = "";
   const order = [...devices].sort((a, b) => ({ gpu: 0, igpu: 1, cpu: 2 }[a.type] ?? 3) - ({ gpu: 0, igpu: 1, cpu: 2 }[b.type] ?? 3));
@@ -3356,7 +3755,6 @@ function renderSetup() {
     add(typeLabel[d.type] || d.type);
     if (p.dev && (d.id === p.dev.id || (p.gpus || []).some(x => x.dev === d))) add("Will be used", "good");
     if (d.type === "igpu") add("Shares system RAM", "warn");
-    if (d.alsoVulkan) add("CUDA (Vulkan also available)");
     if (d.type === "cpu" && cpuFeatures) {                      // the CPU engine tierlm picked for this processor
       const f = " " + cpuFeatures + " ";
       add(f.includes(" AMX_INT8 ") ? "Uses AMX + AVX-512" : f.includes(" AVX512 ") ? "Uses AVX-512" : f.includes(" AVX_VNNI ") ? "Uses AVX-VNNI"
@@ -3395,7 +3793,7 @@ function renderSetup() {
     }
     const otherG = p.gpu ? other(p.gpu) : 0;
     if (p.why === "split" && otherG > 1.5 * 1073741824)
-      html += `<div class="memnote">Other programs are using <b>${fmtGB(otherG)}</b> of VRAM (another tierlm window, LM Studio, a game?). Closing them gives tierlm more room; then click <b>Rescan</b>.</div>`;
+      html += `<div class="memnote">Other programs are using <b>${fmtGB(otherG)}</b> of VRAM (another tierlm window, a game?). Closing them gives tierlm more room; then click <b>Rescan</b>.</div>`;
     pl.innerHTML = html;
     const ram = p.wr + p.kvr;
     const onWhat = (p.gpus || []).length > 1 ? `your ${p.gpus.length} GPUs (${p.gpus.map(x => x.dev.description).join(" + ")})` : p.dev.description;
@@ -3406,11 +3804,10 @@ function renderSetup() {
                          " Expect speed between all-GPU and CPU-only." +
                          ssdNote(p),
                   stream: `Every layer fits on ${onWhat}, but not all of its context: tierlm keeps every layer on the card and ` +
-                          `${fmtGB(p.kvr)} of the context memory in RAM, copied to the card as each word is written (split context memory). ` +
-                          "Short chats run at full speed; long ones slow a little as the copy grows. If the link to your card is too slow for that, " +
-                          "it moves some whole layers to the CPU instead; Find the fastest settings measures both.",
+                          `${fmtGB(p.kvr)} of the context memory in RAM, where the card reads it for each word (split context memory). ` +
+                          "Short chats run at full speed; long ones slow down as the chat grows. Find the fastest settings measures this against running part of the model on the CPU instead.",
                   forced: "Force CPU is on, so everything runs on the CPU, in system RAM." + ssdNote(p),
-                  nogpu: "No GPU found, so everything runs on the CPU, in system RAM." + ssdNote(p) }[p.why];
+                  nogpu: "No graphics card this version can use was found. tierlm 0.9.13 needs an NVIDIA RTX card (RTX 20 series or newer) and its current driver; version 0.9.12 runs on other cards and on the processor alone." }[p.why];
     pl.querySelector(".lbl").textContent = "Where this model will go: " + msg;
   }
   // models
@@ -3962,14 +4359,60 @@ function loadBody(p) {
                  flash_attn: $("fa").checked, kv_type: $("kvsel").value, batch: +$("batchsel").value,
                  cpu_cores: fastCores ? $("fastsel").value : "all", speculative: $("specon").checked && !$("specon").disabled, draft_max: +$("specn").value, dflash: !!(selModel.dflash && $("specsrc").value === "dflash"), lookup: +$("llook").value,
                  experts_used: selModel.experts && exp !== selModel.experts_used ? exp : 0, seed: +$("seed").value,
-                 force_cpu: $("forcecpu").checked, vram_limit_mb: Math.round(+$("vramlim").value * 1e9 / 1048576), split_mode: $("splitsel").value, settings_v: 2, multi_gpu: $("allgpus").checked, connections: +$("connsel").value || 1, min_tps: +$("mintps").value || 5, hot_experts: $("hotexp").checked || $("liveexp").checked, live_experts: $("liveexp").checked, top_k: +$("topk").value, top_p: +$("topp").value, min_p: +$("minp").value, repeat_penalty: +$("rpen").value, presence_penalty: +$("ppen").value, temperature: +$("temp").value };
-  if ($("forcecpu").checked) body.device = "cpu";
+                 force_cpu: $("forcecpu").checked, vram_limit_mb: Math.round(+$("vramlim").value * 1e9 / 1048576), ram_keep_mb: Math.round(+$("ramkeep").value * 1e9 / 1048576), split_mode: $("splitsel").value, settings_v: 2, multi_gpu: $("allgpus").checked, connections: +$("connsel").value || 1, min_tps: +$("mintps").value || 5, hot_experts: $("hotexp").checked || $("liveexp").checked, live_experts: $("liveexp").checked, mailbox: $("mailbox").checked, lend_vram: $("lendvram").checked, bf16_q8: $("bf16q8").checked, top_k: +$("topk").value, top_p: +$("topp").value, min_p: +$("minp").value, repeat_penalty: +$("rpen").value, presence_penalty: +$("ppen").value, temperature: +$("temp").value };
   if (ctxSplitSaved && ctxSplitSaved.ctx === body.ctx && ctxSplitSaved.kv === body.kv_type && body.split_mode !== "experts")
     body.context_split = ctxSplitSaved.v;
+  if (draftCostSaved && draftCostSaved.dflash === body.dflash) body.draft_cost = draftCostSaved.v;
   const rec = recSampling(selModel);
   if (rec) body.sampling_from = samplingDiffers(rec) ? "own" : "model";
   return body;
 }
+// What Find the fastest settings is doing now: the step, how long it has taken, and what is really moving, read from
+// tierlm (part loaded, words read and written, lines in its console). The circle turns only while something moves:
+// with nothing new for a minute it stops and the text says so, since an animation of the page's own proves nothing.
+const tuneLive = (() => {
+  let timer = null, t0 = 0, ts = 0, moved = 0, last = "", words0 = null, logAt = -1, answered = 0, run = 0, part = 0, again = false, read0 = null, wasReading = 0;
+  const clock = ms => { const s = Math.floor(ms / 1000); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+  async function tick(my) {
+    let j = null;
+    try {
+      const o = { signal: AbortSignal.timeout(4000) };
+      j = await (await fetch("/api/progress", o)).json();
+      j.log = (await (await fetch("/api/log?after=" + logAt, o)).json()).next; logAt = j.log - 1;
+    } catch (e) { j = null; }
+    if (my !== run) return;
+    const now = Date.now();
+    let work = "";
+    if (j) {
+      answered = now;
+      if (words0 === null) words0 = j.words;
+      const key = [j.loading, j.progress, j.words, j.read, j.log].join();
+      if (key !== last) { last = key; moved = now; }
+      // (a first load measures the memory the model needs and may load once more to use the card better: the bar starts over)
+      if (j.loading) { if (j.progress < part - 0.3) again = true; part = j.progress; }
+      // (a prompt being read, or the long made-up one that checks the memory after a first load: how far it is)
+      const at = j.loading ? (j.progress >= 0.995 ? 1 : 0) : j.reading;
+      if (at !== wasReading) { wasReading = at; read0 = j.read; }
+      const got = at && read0 !== null ? j.read - read0 : 0;
+      work = j.loading ? (j.progress >= 0.995 ? (got > 0 ? `Loaded. Checking the memory with a long test prompt: ${got.toLocaleString()} tokens read` : "Loaded, getting ready") : Math.round(100 * j.progress) + "% loaded") + (again ? " · second pass: the first one measured the memory it needs" : "")
+           : j.reading > 0 ? `Reading a ${j.reading.toLocaleString()}-token test chat` + (got > 0 ? `, ${Math.min(got, j.reading).toLocaleString()} read` : "") : "Writing test replies";
+      if (j.words > words0) work += ` · ${(j.words - words0).toLocaleString()} test words written so far`;
+    }
+    const still = now - moved, gone = now - answered;
+    const quiet = still > 60000 || gone > 15000;
+    $("tunelive").classList.toggle("quiet", quiet);
+    $("tunework").textContent = gone > 15000 ? `tierlm hasn't answered for ${clock(gone)}. Check its black console window.`
+      : quiet ? `${work} · nothing new for ${clock(still)}. A big model can go quiet this long while it reads from the SSD.` : work;
+    $("tunetime").innerHTML = `this step ${clock(now - ts)}<br>total ${clock(now - t0)}`;
+    timer = setTimeout(() => tick(my), 1000);
+  }
+  return {
+    start(text) { clearTimeout(timer); t0 = ts = moved = answered = Date.now(); last = ""; words0 = null; logAt = -1; part = 0; again = false; read0 = null; wasReading = 0;
+                  $("tunestep").textContent = text; $("tunework").textContent = ""; $("tunelive").hidden = false; tick(++run); },
+    step(text) { ts = Date.now(); part = 0; again = false; $("tunestep").textContent = text; },
+    stop() { ++run; clearTimeout(timer); $("tunelive").hidden = true; },
+  };
+})();
 // Auto-tune: the server loads the model, measures the settings that affect speed (split mode, CPU threads,
 // speculative decoding) and keeps the fastest; results stream in as they're measured.
 $("tunebtn").onclick = async () => {
@@ -3981,7 +4424,8 @@ $("tunebtn").onclick = async () => {
   $("tunedin").hidden = true;
   msg.className = ""; msg.textContent = "";
   $("tunebox").hidden = false; $("tunetitle").textContent = "Finding the fastest settings"; list.innerHTML = ""; list.hidden = false; done.hidden = true; done.innerHTML = "";
-  $("tunestat").textContent = "Loading " + selModel.file + "… about a minute, longer for big models.";
+  $("tunestat").textContent = "Usually 3 to 5 minutes, loading included; longer when the model loads slowly. The speeds shown are approximate.";
+  tuneLive.start("Loading " + (selModel.name || selModel.file));
   const rows = [];
   watchProgress(true);
   // Cancel: the request is dropped; tierlm notices before its next step (a load under way finishes first).
@@ -4003,7 +4447,7 @@ $("tunebtn").onclick = async () => {
         const line = buf.slice(0, i); buf = buf.slice(i + 2);
         if (!line.startsWith("data:")) continue;
         const ev = JSON.parse(line.slice(5));
-        if (ev.type === "status") $("tunestat").textContent = ev.text + "…";
+        if (ev.type === "status") tuneLive.step(ev.text);
         else if (ev.type === "result") {
           const li = document.createElement("li");
           li.innerHTML = `${esc(ev.label)}: <b>${ev.tps.toFixed(1)}</b> tok/s`;
@@ -4015,19 +4459,18 @@ $("tunebtn").onclick = async () => {
     if (!fin) throw new Error("the measurement stopped early");
     const st = fin.settings;
     const parts = [];
-    if (st.multi_gpu === false) parts.push("only the first graphics card");
     if ((st.connections || 1) > 1) parts.push(st.connections + " connections");
     if (fin.all_on_gpu) parts.push("all on the GPU");
-    else if (st.split_mode === "experts" && !(selModel && selModel.experts > 0)) parts.push("GPU + RAM, attention in VRAM, feed-forward layers split");
-    else if (st.split_mode === "experts") parts.push(st.live_experts ? "GPU + RAM, experts in RAM, VRAM experts following the conversation" : st.hot_experts ? "GPU + RAM, experts in RAM, busiest experts in VRAM" : "GPU + RAM, experts in RAM"); else if (st.split_mode === "layers") parts.push("GPU + RAM, split by whole layers");
+    else if (!(selModel && selModel.experts > 0)) parts.push(st.context_split === "on" ? "GPU + RAM, part of the context memory in RAM, read from there by the GPU" : "GPU + RAM, attention in VRAM, feed-forward layers split");
+    else parts.push(st.live_experts ? "GPU + RAM, experts in RAM, VRAM experts following the conversation" : st.hot_experts ? "GPU + RAM, experts in RAM, busiest experts in VRAM" : "GPU + RAM, experts in RAM");
     if (!fin.all_on_gpu) parts.push(st.threads + " CPU threads");
-    parts.push(st.speculative ? "speculative decoding, " + st.draft_max + (st.draft_max === 1 ? " guess" : " guesses") + " per check" : "no speculative decoding");
-    const win = fin.real_use ? fin.quick_tps : fin.tps;              // (the winner among the compared settings)
+    parts.push(st.speculative ? "speculative decoding, " + st.draft_max + (st.draft_max === 1 ? " guess" : " guesses") + " per check" + (st.draft_cost === false ? ", guess rule off" : "") : "no speculative decoding");
+    const win = fin.real_use || fin.approx ? fin.quick_tps : fin.tps;              // (the winner among the compared settings)
     const tr = tuneRows(list, rows);                                  // (laid out again: the real-use line goes below)
     for (const li of tr.lis) if (Math.abs(+li.dataset.tps - win) < 0.05) { li.classList.add("best"); break; }
-    $("tunestat").textContent = ""; $("tunetitle").textContent = "Fastest settings for this PC"; watchProgress(false);
+    tuneLive.stop(); $("tunestat").textContent = ""; $("tunetitle").textContent = "Fastest settings for this PC"; watchProgress(false);
     done.hidden = false;
-    done.innerHTML = tuneSummary(fin.tps, fin.quick_tps, fin.real_use, parts.join(", "), tr.n, !!st.speculative, tr.one, fin.profile) + `<div class="help" style="margin-top:4px">Saved for this model.</div>`;
+    done.innerHTML = tuneSummary(fin.tps, fin.quick_tps, fin.real_use, parts.join(", "), tr.n, !!st.speculative, tr.one, fin.profile, fin.approx) + `<div class="help" style="margin-top:4px">Saved for this model.</div>`;
     const go = document.createElement("button"); go.className = "primary"; go.textContent = "Start chatting";
     go.onclick = async () => { resetConversation(); await loadInfo(); updateHits(); noteRamShort(); };
     done.appendChild(go);
@@ -4043,7 +4486,7 @@ $("tunebtn").onclick = async () => {
     md.saved = md.saved || {}; md.saved[selModel.id] = st;
     applySaved(); renderSetup();
   } catch (e) {
-    $("tunestat").textContent = ""; watchProgress(false);
+    tuneLive.stop(); $("tunestat").textContent = ""; watchProgress(false);
     if (cancelled) {
       $("tunebox").hidden = true;
       msg.className = ""; msg.textContent = "Cancelled: nothing was saved, and no model is loaded now. Load and start chatting loads it with your settings.";
@@ -4169,6 +4612,8 @@ $("thinksel").onchange = async () => {
   try { await api("/api/thinking", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); } catch (e) {}
   if (info) { if (harm) info.reasoning_effort = v; else if (lvl) { info.think_level = v; info.thinking = v !== "off"; } else info.thinking = v === "1"; }
 };
+$("drawsel").value = String(drawEvery);
+$("drawsel").onchange = () => { drawEvery = +$("drawsel").value; try { localStorage.setItem("tierlm.drawevery", String(drawEvery)); } catch (e) {} };
 $("picdetail").onchange = () => { try { localStorage.setItem("tierlm.picdetail", $("picdetail").value); } catch (e) {} };
 $("thinkmax").onchange = () => { try { localStorage.setItem("tierlm.thinkmax", $("thinkmax").value); } catch (e) {} };
 $("wsrounds").onchange = () => { try { localStorage.setItem("tierlm.wsrounds", $("wsrounds").value); } catch (e) {} };
@@ -4481,7 +4926,7 @@ async function hfSearch() {
 function hfFit(size) {
   const g = bestGpu(), c = cpuDev(), held = heldNow(g, hfInfo || info);
   const vram = g ? Math.max(0, g.free + held.vram - 1.5 * 1073741824) : 0;
-  const ram = c ? Math.max(0, c.free + held.ram - Math.max(1.5 * 1073741824, 0.12 * (c.total || 0)) - 1073741824) : 0;
+  const ram = c ? Math.max(0, c.free + held.ram - ramKeep(c.total) - 1073741824) : 0;
   if (g && size <= vram) return { cls: "good", t: "Fits in VRAM" };
   if (size <= vram + ram) return { cls: "warn", t: g ? fmtGB(size - vram) + " in RAM" : "In RAM (no GPU)" };
   return { cls: "bad", t: "SSD tier: " + fmtGB(size - vram - ram) + " on the drive" };
@@ -5316,7 +5761,7 @@ function placementOf(inf) {
   else if (inf.split_mode === "experts") {
     const fullLayers = (inf.ffn_vram || []).filter(Boolean).length;
     const ex = inf.hot_experts > 0
-      ? `the ${inf.hot_experts.toLocaleString()} busiest of ${(inf.layers * inf.experts).toLocaleString()} experts${inf.live_experts ? ", following the conversation" : ""}`
+      ? `the ${inf.hot_experts.toLocaleString()} busiest of ${((inf.expert_layers || inf.layers) * inf.experts).toLocaleString()} experts${inf.live_experts ? ", following the conversation" : ""}`
       : fullLayers > 0 ? `experts of ${fullLayers}/${inf.layers} layers` : "";
     vin = ["attention", kv, ex].filter(Boolean).join(" + ");
     rin = inf.hot_experts > 0 || fullLayers > 0 ? "the rest of the experts" : "experts";
@@ -5331,7 +5776,7 @@ function placementOf(inf) {
     rin = `${inf.layers - inf.ffn_gpu}/${inf.layers} layers`;
     short = `${inf.layers - inf.ffn_gpu} of ${inf.layers} layers in RAM`;
   }
-  const ssd = inf.ssd_weights > 0 ? `${gbs(inf.ssd_weights)} (${inf.ssd_layers} ${moe ? "expert " : ""}layers${inf.ssd_file ? ", " + inf.ssd_file : ""})` : "";
+  const ssd = inf.ssd_weights > 0 ? `${gbs(inf.ssd_weights)} (${[inf.ssd_ngram ? "the n-gram table" : "", inf.ssd_layers > 0 ? inf.ssd_layers + (moe ? " expert" : "") + " layers" : "", inf.ssd_experts > 0 ? inf.ssd_experts.toLocaleString() + " experts" : ""].filter(Boolean).join(" + ")}${inf.ssd_file ? ", " + inf.ssd_file : ""})` : "";
   return { short: short + (inf.ssd_weights > 0 ? " + SSD" : ""), vram: `${gbs(inf.vram_weights || 0)} (${vin})`, ram: inf.ram_weights > 0 ? `${gbs(inf.ram_weights)} (${rin})` : "", ssd };
 }
 // The GPUs the model is loaded on: not every GPU the PC has (an RX 9070 XT user's line listed the processor's own
@@ -5372,6 +5817,7 @@ function specsData({ pc, inf }) {
               : inf.think_switch ? (inf.thinking ? "on" : "off") : "",
     sampling: `temp ${s.temperature}, top_k ${s.top_k}, top_p ${s.top_p}, min_p ${s.min_p}`,
     load_time: inf.load_s ? inf.load_s.toFixed(1) + " s" : "",
+    engine: engineOf(inf),
   };
   if (lastBench) {
     const ttft = 512 / lastBench.prompt_tps + 1 / Math.max(lastBench.gen_tps, 1e-9);
@@ -5386,6 +5832,13 @@ function specsData({ pc, inf }) {
   if (lastPrefill) d.prefill = `${Math.round(lastPrefill.tps).toLocaleString()} tok/s (${lastPrefill.n_new.toLocaleString()} new tokens of a ${lastPrefill.n_prompt.toLocaleString()}-token prompt)`;
   return d;
 }
+// What the engine ran with, so posted numbers say what produced them.
+function engineOf(inf) {
+  const g = [];
+  if (inf.speculative && (inf.dflash || inf.mtp_loaded)) g.push((inf.dflash ? "DFlash 2" : "MTP") + " on it");
+  if (inf.speculative && inf.engine_v2_accept) g.push("guesses checked on the card");
+  return "tierlm's own" + (g.length ? ", " + g.join(", ") : "");
+}
 function specsLine(sp) {
   const d = specsData(sp), p = d.placement, speed = lastBench || lastReply;
   const tiers = [p.vram && "VRAM " + p.vram.split(" (")[0], p.ram && "RAM " + p.ram.split(" (")[0], p.ssd && "SSD " + p.ssd.split(" (")[0]].filter(Boolean);
@@ -5395,8 +5848,10 @@ function specsLine(sp) {
     `${d.context}`, d.threads && d.threads + (d.threads === "1" ? " thread" : " threads") + (sp.inf.fast_cores ? " on " + sp.inf.fast_cores : ""),
     // The two ways of guessing ahead (0.9.7): speculative decoding (a draft layer, or the model's own first loop pass)
     // and prompt lookup (copying from the prompt). Either can be on alone; "no speculation" only when both are off.
-    [d.speculative !== "off" && "speculative " + (sp.inf.draft_max || "") + (sp.inf.draft_adapt > sp.inf.draft_max ? ` (adaptive up to ${sp.inf.draft_adapt})` : ""),
-     sp.inf.lookup > 0 && `prompt lookup ${sp.inf.lookup}`].filter(Boolean).join(" + ") || "no speculation"].filter(Boolean);
+    [d.speculative !== "off" && "speculative " + (sp.inf.draft_max || "") + (sp.inf.draft_adapt > sp.inf.draft_max ? ` (adaptive up to ${sp.inf.draft_adapt})` : "") +
+       (sp.inf.dflash ? " DFlash 2" : sp.inf.mtp_loaded ? " MTP" : " self-draft"),
+     sp.inf.lookup > 0 && `prompt lookup ${sp.inf.lookup}`].filter(Boolean).join(" + ") || "no speculation",
+    "engine " + d.engine].filter(Boolean);
   let out = parts.join(" | ");
   // Prefill (reading the prompt) and decode (writing the reply), the two speeds people compare. A chat's prefill is
   // timed only from a prompt of 1,024 new tokens or more (a short one is mostly overhead); else the line says so.
@@ -5418,7 +5873,7 @@ function perCheck() { const s = lastReply?.spec; return s && s.checks > 0 && s.a
 function specsMarkdown(sp) {
   const d = specsData(sp), p = d.placement;
   const rows = [
-    ["Engine", `tierlm ${d.tierlm}`], ["OS", d.os], ["CPU", d.cpu], ["CPU engine", d.cpu_engine], ["RAM", d.ram],
+    ["Engine", `tierlm ${d.tierlm}`], ["Reply engine", d.engine], ["OS", d.os], ["CPU", d.cpu], ["CPU engine", d.cpu_engine], ["RAM", d.ram],
     [d.gpus.length > 1 ? "GPUs" : "GPU", d.gpus.length ? d.gpus.join(" + ") : "none (CPU only)"], ["Driver", d.driver],
     ["Model", `${d.model} (${d.arch})`], ["Quant", d.quant], ["File", d.file], ["Shape", d.moe],
     ["In VRAM", p.vram], ["In RAM", p.ram], ["On SSD", p.ssd], ["Expert cache", d.expert_hits],
@@ -5532,6 +5987,7 @@ function showIdle() {
   $("idlehelp").dataset.base ??= $("idlehelp").textContent;
   $("idlehelp").textContent = $("idlehelp").dataset.base + (info.idle_fixed ? " Set by --idle-eject on the command line." : "");
 }
+let draftCostSaved = null;                   // (the same)
 let ctxSplitSaved = null;                    // (see where saved settings are applied)
 function showKvSplit() {
   if (!info) return;

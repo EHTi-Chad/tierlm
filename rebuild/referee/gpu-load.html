@@ -1,0 +1,25 @@
+<!doctype html>
+<!-- An animated 3D page of its own, as a chat's preview runs: what does it cost the model? #steps=N: work a pixel (60 is a light scene).
+     Used with long-chat.py (rebuild/results/5090-2026-12-22-long-chat). -->
+<meta charset="utf-8"><title>3D load</title>
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}canvas{width:100vw;height:100vh;display:block}#t{position:fixed;left:8px;top:8px;color:#fff;font:14px sans-serif}</style>
+<canvas id="c"></canvas><div id="t"></div>
+<script>
+const steps = +(location.hash.match(/steps=(\d+)/) || [0, 60])[1], c = document.getElementById("c"), g = c.getContext("webgl2", { powerPreference: "high-performance" });
+const sh = (t, s) => { const x = g.createShader(t); g.shaderSource(x, s); g.compileShader(x); return x; };
+const p = g.createProgram();
+g.attachShader(p, sh(g.VERTEX_SHADER, "#version 300 es\nvoid main(){vec2 v=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(v*2.-1.,0,1);}"));
+g.attachShader(p, sh(g.FRAGMENT_SHADER, `#version 300 es
+precision highp float; uniform vec2 r; uniform float t; out vec4 o;
+float d(vec3 q){ vec3 b=abs(mod(q,2.)-1.)-.35; return length(max(b,0.))+min(max(b.x,max(b.y,b.z)),0.); }
+void main(){ vec2 u=(gl_FragCoord.xy*2.-r)/r.y; vec3 a=vec3(t*.3,1.+sin(t*.2)*.3,t), w=normalize(vec3(u,1.4)); float z=0.; int i=0;
+ for(;i<${steps};++i){ float e=d(a+w*z); z+=e*.7; if(e<.0005) break; } o=vec4(vec3(.3,.6,1.)*(1.-float(i)/${steps}.)*exp(-z*.08),1); }`));
+g.linkProgram(p); g.useProgram(p);
+const ur = g.getUniformLocation(p, "r"), ut = g.getUniformLocation(p, "t"); let n = 0, t0 = performance.now();
+(function f(now) {
+  c.width = innerWidth * devicePixelRatio; c.height = innerHeight * devicePixelRatio; g.viewport(0, 0, c.width, c.height);
+  g.uniform2f(ur, c.width, c.height); g.uniform1f(ut, now / 1000); g.drawArrays(g.TRIANGLES, 0, 3);
+  if (++n % 60 === 0) { document.getElementById("t").textContent = document.title = (60000 / (now - t0)).toFixed(0) + " frames a second, " + c.width + " x " + c.height; t0 = now; }
+  requestAnimationFrame(f);
+})(performance.now());
+</script>

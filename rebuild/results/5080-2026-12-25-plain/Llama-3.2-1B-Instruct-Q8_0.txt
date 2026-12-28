@@ -1,0 +1,107 @@
+C:/dev/models/Llama-3.2-1B-Instruct-Q8_0.gguf: loaded in 1 s
+--- 'What is 17 times 23? Reply with the number only.'
+'391'
+   [1 tokens, 331.8 tok/s; prompt 24 tokens, 2455 tok/s]
+--- 'Name the capitals of Canada, Japan and Kenya, one a line.'
+'Here are the capitals:
+
+Canada - Ottawa
+Japan - Tokyo
+Kenya - Nairobi'
+   [17 tokens, 445.7 tok/s; prompt 24 tokens, 3993 tok/s]
+--- 'Now the same three countries with their continents.'
+'Here are the capitals and continents for each country:
+
+Canada - North America
+Japan - East Asia
+Kenya - Africa'
+   [24 tokens, 442.6 tok/s; prompt 60 tokens, 10862 tok/s]
+--- 'Write a Python function that returns the n-th Fibonacci number, with a'
+'**Fibonacci Function in Python**
+=====================================
+
+Here is a simple and efficient way to calculate the nth Fibonacci number using recursion:
+
+```python
+def fibonacci(n):
+    """
+    Returns the nth Fibonacci number.
+
+    Args:
+        n (int): The position of the Fibonacci number to return.
+
+    Returns:
+        int: The nth Fibonacci number.
+    """
+    if n <= 0:
+        raise ValueError("n must be a positive integer")
+    elif n == 1:
+        return 0
+    elif n == 2:
+        return 1
+    else:
+        return fibonacci(n-1) + fibonacci(n-2)
+```
+
+**Example Usage**
+-----------------
+
+```python
+print(fibonacci(10))  # Output: 55
+```
+
+This function uses a recursive approach to calculate the nth Fibonacci number. It checks for base cases (n <= 0, n == 1, or n == 2) and raises an error if not.
+
+**Optimized Version**
+---------------------
+
+If you prefer an iterative solution, here is a more efficient version:
+
+```python
+def fibonacci(n):
+    """
+    Returns the nth Fibonacci number.
+
+    Args:
+        n (int): The position of the Fibonacci number to return.
+
+    Returns:
+        int: The nth Fibonacci number.
+    """
+    if n <= 0:
+        raise ValueError("n must be a positive integer")
+    elif n == 1:
+        return 0
+    elif n == 2:
+        return 1
+
+    fib_prev = 0
+    fib_curr = 1
+
+    for _ in range(3, n+1):
+        fib_next = fib_prev + fib_curr
+        fib_prev = fib_curr
+        fib_curr = fib_next
+
+    return fib_curr
+```
+
+This version uses a loop to calculate the nth Fibonacci number without recursion. It keeps track of the previous two Fibonacci numbers (`fib_prev` and `fib_curr`) and updates'
+   [400 tokens, 441.8 tok/s; prompt 27 tokens, 4217 tok/s]
+--- 'Write a short essay about how whales sleep.'
+'Whales are often thought of as creatures that spend their entire lives in the water, but did you know that they also need to rest and sleep? While it may seem counterintuitive for such massive animals to be able to sleep, whales have evolved unique ways to conserve energy and recharge their bodies.
+
+Unlike humans, who typically sleep with their brains in a state of reduced consciousness, whales are able to enter a state of torpor, which is a period of reduced activity and lowered body temperature. During this time, their heart rate slows down dramatically, from 40-50 beats per minute to just 8-10 beats per minute. This allows them to conserve energy and survive on limited food sources.
+
+Whales also have a unique way of sleeping called "unihemispheric slow-wave sleep," where one half of the brain is in a state of deep sleep, while the other half remains awake and alert to its surroundings. This means that whales can rest while still being able to respond quickly to potential threats or changes in their environment.
+
+In addition to these unique sleep patterns, whales also have a highly developed sense of echolocation, which allows them to navigate and hunt in the dark depths of the ocean. During sleep, they may use this ability to locate prey or avoid predators, even while still being able to rest.
+
+Whales are not just able to sleep, but they also have a unique way of doing so that is adapted to their aquatic environment. Their bodies are designed to conserve energy and stay warm in cold water, which means that they don\'t need to spend as much time sleeping or resting as humans do. In fact, some species of whales can go without sleep for up to 5 years at a time!
+
+Overall, the way that whales sleep is a remarkable example of evolution\'s ability to adapt to their environment and find creative ways to conserve energy and survive in the wild. Whether they\'re sleeping with one half of their brain or using echolocation to navigate their surroundings, whales are truly fascinating creatures that continue to inspire scientific study and wonder.'
+   [413 tokens, 439.3 tok/s; prompt 19 tokens, 4056 tok/s]
+   log: 18:44:20  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA
+   log: 18:44:22  engine: long prompts are read 2048 tokens at once (390 MB on the card)
+   log: 18:44:22  engine: replies run the llama step (16 layers on CUDA0)
+   log: 18:44:22  engine: ready (it took 406 MB of the card)

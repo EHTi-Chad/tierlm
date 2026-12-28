@@ -16,6 +16,8 @@ usage: python tests/tiny_flashnext_mtp.py build/tierlm-logits
 """
 import os, subprocess, sys, tempfile, types
 import numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from tinyrun import logits_of
 import torch
 import gguf
 from transformers.models.qwen4_exp.configuration_qwen4_exp import Qwen4ExpTextConfig
@@ -27,7 +29,7 @@ import importlib.util
 spec = importlib.util.spec_from_file_location("tfn", os.path.join(os.path.dirname(os.path.abspath(__file__)), "tiny_flashnext.py"))
 # (tiny_flashnext.py runs its tests when imported: take only what's needed from its source)
 src = open(spec.origin).read().split("\ndef ref_logits")[0]
-tfn = {}
+tfn = {"__file__": spec.origin}
 exec(compile(src, spec.origin, "exec"), tfn)
 BASE, V, EOS, write_base = tfn["BASE"], tfn["V"], tfn["EOS"], tfn["write"]
 
@@ -179,7 +181,7 @@ def main():
                     want = mtp_reference(cfg, m, mtp, ids)
                     r = subprocess.run([exe, path, *mode, *map(str, ids)], capture_output=True, text=True, env={**os.environ, **env, **more})
                     if r.returncode != 0: sys.exit(f"{name}: tierlm-logits {mode[0]} failed: {r.stderr.strip()[-800:]}")
-                    got = np.array([float(v) for v in r.stdout.split()])
+                    got = logits_of(r)
                     worst = max(worst, float(np.abs(got - want).max() / np.abs(want).max()))
                     top &= bool(got.argmax() == want.argmax())
             passed = worst < tol and top

@@ -1,0 +1,94 @@
+=== ram-r4
+off, turn 1: loaded in 61 s
+   python    400 tok  215.2 tok/s, 20.65 ms a check, 4.44 words a check
+   essay     400 tok   66.9 tok/s, 29.58 ms a check, 1.98 words a check
+share, turn 1: loaded in 61 s
+   python    400 tok  211.7 tok/s, 20.76 ms a check, 4.40 words a check
+   essay     400 tok   78.5 tok/s, 26.83 ms a check, 2.11 words a check
+  essay   off          66.9  (66.9)
+  essay   share        78.5  (78.5)
+  python  off         215.2  (215.2)
+  python  share       211.7  (211.7)
+  python  DIFFERS from the first run, from character: off-1: same, share-1: 108
+  essay   DIFFERS from the first run, from character: off-1: same, share-1: 47
+=== ram-r5
+a45, turn 1: loaded in 62 s
+   python    300 tok  180.0 tok/s, 22.23 ms a check, 4.00 words a check
+   essay     300 tok   70.9 tok/s, 27.50 ms a check, 1.95 words a check
+a50, turn 1: loaded in 61 s
+   python    300 tok  178.3 tok/s, 22.14 ms a check, 3.95 words a check
+   essay     300 tok   66.6 tok/s, 28.71 ms a check, 1.91 words a check
+  essay   a45          70.9  (70.9)
+  essay   a50          66.6  (66.6)
+  python  a45         180.0  (180.0)
+  python  a50         178.3  (178.3)
+  python  DIFFERS from the first run, from character: a45-1: same, a50-1: 621
+  essay   DIFFERS from the first run, from character: a45-1: same, a50-1: 47
+=== ram-r6
+old, turn 1: loaded in 61 s
+   python    300 tok  193.4 tok/s, 22.16 ms a check, 4.29 words a check
+   essay     300 tok   58.3 tok/s, 31.40 ms a check, 1.83 words a check
+new, turn 1: loaded in 61 s
+   python    300 tok  199.3 tok/s, 20.34 ms a check, 4.05 words a check
+   essay     300 tok   72.8 tok/s, 26.95 ms a check, 1.96 words a check
+new, turn 2: loaded in 61 s
+   python    300 tok  199.2 tok/s, 20.35 ms a check, 4.05 words a check
+   essay     300 tok   72.6 tok/s, 26.99 ms a check, 1.96 words a check
+old, turn 2: loaded in 61 s
+   python    300 tok  193.0 tok/s, 22.21 ms a check, 4.29 words a check
+   essay     300 tok   58.1 tok/s, 31.50 ms a check, 1.83 words a check
+  essay   new          72.7  (72.8 72.6)
+  essay   old          58.2  (58.3 58.1)
+  python  new         199.3  (199.3 199.2)
+  python  old         193.2  (193.4 193.0)
+  python  DIFFERS from the first run, from character: old-1: same, new-1: 41, new-2: 41, old-2: same
+  essay   DIFFERS from the first run, from character: old-1: same, new-1: 47, new-2: 47, old-2: same
+=== ram-r7
+new, turn 1: loaded in 62 s
+   human     800 tok  197.2 tok/s, 19.23 ms a check, 3.79 words a check
+   essay     800 tok  147.9 tok/s, 11.97 ms a check, 1.77 words a check
+old, turn 1: loaded in 63 s
+   human     800 tok  183.3 tok/s, 16.05 ms a check, 2.94 words a check
+   essay     800 tok  151.7 tok/s, 11.44 ms a check, 1.74 words a check
+old, turn 2: loaded in 61 s
+   human     800 tok  203.0 tok/s, 17.75 ms a check, 3.60 words a check
+   essay     800 tok  154.7 tok/s, 11.57 ms a check, 1.79 words a check
+new, turn 2: loaded in 61 s
+   human     800 tok  211.7 tok/s, 15.62 ms a check, 3.31 words a check
+   essay     800 tok  158.3 tok/s, 11.41 ms a check, 1.81 words a check
+new, turn 3: loaded in 61 s
+   human     800 tok  198.1 tok/s, 18.70 ms a check, 3.70 words a check
+   essay     800 tok  151.2 tok/s, 12.08 ms a check, 1.83 words a check
+old, turn 3: loaded in 61 s
+   human     800 tok  182.9 tok/s, 17.36 ms a check, 3.17 words a check
+   essay     800 tok  150.7 tok/s, 11.82 ms a check, 1.78 words a check
+  essay   new         152.5  (147.9 158.3 151.2)
+  essay   old         152.4  (151.7 154.7 150.7)
+  human   new         202.3  (197.2 211.7 198.1)
+  human   old         189.7  (183.3 203.0 182.9)
+=== ram-q8g
+new, turn 1: loaded in 58 s
+   human     800 tok  116.1 tok/s, 25.52 ms a check, 2.96 words a check
+   essay     800 tok   97.4 tok/s, 17.90 ms a check, 1.74 words a check
+old, turn 1: loaded in 58 s
+   human     800 tok  119.8 tok/s, 33.90 ms a check, 4.06 words a check
+   essay     800 tok   84.2 tok/s, 20.56 ms a check, 1.73 words a check
+old, turn 2: loaded in 59 s
+   human     800 tok  109.8 tok/s, 28.91 ms a check, 3.17 words a check
+   essay     800 tok   90.5 tok/s, 18.85 ms a check, 1.71 words a check
+new, turn 2: loaded in 58 s
+   human     800 tok  124.2 tok/s, 32.53 ms a check, 4.04 words a check
+   essay     800 tok   88.7 tok/s, 19.69 ms a check, 1.75 words a check
+new, turn 3: loaded in 58 s
+   human     800 tok  108.1 tok/s, 27.30 ms a check, 2.95 words a check
+   essay     800 tok   82.5 tok/s, 18.13 ms a check, 1.50 words a check
+old, turn 3: loaded in 58 s
+   human     800 tok  110.3 tok/s, 27.27 ms a check, 3.01 words a check
+   essay     800 tok   83.7 tok/s, 20.86 ms a check, 1.75 words a check
+  essay   new          89.5  (97.4 88.7 82.5)
+  essay   old          86.2  (84.2 90.5 83.7)
+  human   new         116.2  (116.1 124.2 108.1)
+  human   old         113.3  (119.8 109.8 110.3)
+=== small card, test4 and preview 9
+{"run": "t4pub-t4", "load_s": 61, "prompts": [[381, 352, true], [1349, 829, true], [2893, 1011, true], [11319, 1196, true]], "code": 110.9, "essay": 77.7, "alive": true, "left_mb": {"load": 1662, "prompts": 1082, "replies": 514}, "engine_loads": 1}
+{"run": "t4pub-p9", "load_s": 118, "prompts": [[381, 350, true], [1349, 827, true], [2893, 996, true], [11319, 1206, true]], "code": 98.8, "essay": 79.9, "alive": true, "left_mb": {"load": -8, "prompts": 383, "replies": 369}, "engine_loads": 2}

@@ -1,0 +1,21 @@
+== l3
+l3.lens        15 positions: mean KL 0.00056, worst 0.0053 (at 179), same first word 100.0%
+l3.ram.lens    15 positions: mean KL 0.00128, worst 0.0048 (at 259), same first word 100.0%
+l3.ssd.lens    15 positions: mean KL 0.00128, worst 0.0048 (at 259), same first word 100.0%
+l3.step        300 positions: mean KL 0.00055, worst 0.0114 (at 164), same first word 98.3%
+l3.ram.step    300 positions: mean KL 0.00043, worst 0.0125 (at 248), same first word 98.0%
+l3.ssd.step    300 positions: mean KL 0.00043, worst 0.0125 (at 248), same first word 98.0%
+== q25
+q25.lens       15 positions: mean KL 0.00152, worst 0.0184 (at 99), same first word 93.3%
+q25.ram.lens   15 positions: mean KL 0.00152, worst 0.0184 (at 99), same first word 93.3%
+q25.ssd.lens   15 positions: mean KL 0.00152, worst 0.0184 (at 99), same first word 93.3%
+q25.step       300 positions: mean KL 0.00333, worst 0.0974 (at 3), same first word 98.0%
+q25.ram.step   300 positions: mean KL 0.00333, worst 0.0974 (at 3), same first word 98.0%
+q25.ssd.step   300 positions: mean KL 0.00333, worst 0.0974 (at 3), same first word 98.0%
+== q3
+q3.lens        15 positions: mean KL 0.00133, worst 0.0073 (at 159), same first word 93.3%
+q3.ram.lens    15 positions: mean KL 0.00138, worst 0.0073 (at 159), same first word 93.3%
+q3.ssd.lens    15 positions: mean KL 0.00138, worst 0.0073 (at 159), same first word 93.3%
+q3.step        300 positions: mean KL 0.00073, worst 0.0140 (at 253), same first word 99.0%
+q3.ram.step    300 positions: mean KL 0.00054, worst 0.0120 (at 51), same first word 98.7%
+q3.ssd.step    300 positions: mean KL 0.00054, worst 0.0120 (at 51), same first word 98.7%

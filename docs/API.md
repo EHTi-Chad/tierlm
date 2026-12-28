@@ -278,7 +278,7 @@ Example (values depend on the model and machine):
   "name": "OLMoE 1B 7B 0924 Instruct", "arch": "olmoe",
   "layers": 16, "experts": 64, "experts_used": 8, "vocab": 50304,
   "ctx": 4096, "n_past": 0,
-  "device": "Vulkan0 (Intel(R) Arc(TM) 140V GPU (16GB))", "on_gpu": true, "threads": 4,
+  "device": "CUDA0 (NVIDIA GeForce RTX 5080)", "on_gpu": true, "threads": 4,
   "weights_bytes": 4209221632, "kv_bytes": 536870912,
   "device_free": 12884901888, "device_total": 19219415040,
   "kv_type": "f16", "flash_attn": true, "batch": 256, "experts_default": 8, "seed": -1,
@@ -343,7 +343,7 @@ context memory is the reference itself: `{"exact": true, "kv_type": "f16"}`. Fro
 
 ### GET /api/linktest, POST /api/linktest
 
-`POST` measures the link between RAM and the GPU in use (or the first GPU when no model is loaded), through ggml, in a
+`POST` measures the link between RAM and the GPU in use (or the first GPU when no model is loaded), in a
 few seconds; replies wait while it runs. `GET` returns the last result as below (`last` is `null` before the first); `POST` returns the new result itself, without `last`.
 
 ```json
@@ -360,7 +360,7 @@ why.
 
 ```json
 {"devices": [
-   {"id": "Vulkan0", "description": "Intel(R) Arc(TM) 140V GPU (16GB)", "type": "igpu", "backend": "Vulkan",
+   {"id": "CUDA0", "description": "NVIDIA GeForce RTX 5080", "type": "gpu", "backend": "CUDA",
     "free": 17179869184, "total": 19219415040},
    {"id": "CPU", "description": "Intel(R) Core(TM) Ultra 7 258V", "type": "cpu", "backend": "CPU",
     "free": 11811160064, "total": 33822867456}],
@@ -379,7 +379,7 @@ What the page's **Copy specs** buttons add to `/api/info`: the details people as
  "model_file": "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf", "model_bytes": 22100000000, "quant": "UD-Q4_K_XL"}
 ```
 
-A card that shows up through both CUDA and Vulkan is listed once, as CUDA. `cuda_runtime` is the CUDA version
+`cuda_runtime` is the CUDA version
 tierlm's CUDA engine runs on, `cuda_driver` the newest the installed driver supports; both are empty without an
 NVIDIA card, and anything that can't be read is an empty string. `quant` comes from the file name when it names one
 (the more exact name, such as `UD-Q4_K_XL`), else from the GGUF's `general.file_type`. The `model_*` and `quant`
@@ -456,12 +456,14 @@ requests from the same computer. Elsewhere it returns HTTP 501.
 | `seed` | -1 for random sampling; any other number makes replies repeatable |
 | `speculative` | `true` loads the model's MTP draft layer and uses speculative decoding (when the file, or an `mtp-*.gguf` next to it, has one: `"mtp": true` in `/api/models`) |
 | `draft_max` | Most tokens the draft layer guesses per check, 1 to 8 (default: 2 for MoE models, 3 for dense) |
+| `draft_cost` | The guess rule: how many guesses each check has is picked by what they cost on this PC and how often they are right. Default `true`; `/api/autotune` times it on and off, on code and on text, and saves the faster (within 2%: `true`). The variable `TIERLM_DRAFT_COST` (`0` or `1`) wins over it |
 | `lookup` | Prompt lookup: most tokens guessed per check from earlier in the conversation, 1 to 16; `0` off; `-1` (default) chooses: 8 with the whole model in VRAM, 6 for hybrid models, 4 for MoE models with experts in RAM |
 | `device` | `auto` (default) or `gpu`: the best GPU, plus other GPUs of the same kind as further VRAM tiers; `cpu`; or one device by its `id` |
 | `hot_experts` | `true`: with experts in RAM, put this model's most-used experts in VRAM, from what tierlm has learned about it. Default `false`: whether it is faster depends on the PC, and `/api/autotune` saves `true` only where it measured fastest |
 | `live_experts` | `true`: as `hot_experts`, then while the model runs, experts the conversation keeps using move into VRAM in place of ones it stopped using (uses more RAM: the VRAM experts stay in RAM too). Works before anything is learned. Default `false`; `/api/autotune` measures it as a fourth split mode |
-| `split_mode` | When the model doesn't fit in VRAM: `auto` (default: `experts` for MoE models, `layers` for the rest), `layers` (whole layers in VRAM, the first ones in RAM) or `experts` (attention and context in VRAM, experts in RAM) |
+| `split_mode` | When the model doesn't fit in VRAM: since 0.9.13 always the engine's own way (attention in VRAM; experts, or part of a dense model's feed-forward layers, in RAM). `layers` and `experts` of older pages are taken as `auto`, except that `experts` keeps a dense model's context memory in VRAM where it fits |
 | `vram_limit_mb` | Use at most this much VRAM; 0 (default) uses what's free |
+| `engine_v2_accept` | With `TIERLM_Q4X_CARD_SAMPLING=0`, on the new engine: greedy guesses are checked on the graphics card. Default `false`. Without that variable every reply's words are picked and its guesses checked on the card, whatever this says. (`engine`, `engine_v2` and `engine_v2_drafter` of older versions are ignored: replies always run on the [new engine](NEW_ENGINE.md) where it can) |
 
 Any loaded model is freed first. The settings are saved for this model. Returns
 `{"ok": true, "device": "...", "load_s": 3.2}`, or an `error` with HTTP 400/500.
@@ -477,11 +479,16 @@ server-sent events: `{"type":"status","text":"Measuring experts in RAM"}` while 
 `{"type":"result","label":"GPU + RAM, experts in RAM, 6 CPU threads, no speculative decoding","tps":17.0}` for each measurement (the label lists every setting it was measured with), then
 `{"type":"done","tps":22.3,"settings":{...},"results":[...]}` with the settings it saved for the model (`split_mode`,
 `threads`, `speculative`, `draft_max`, `hot_experts`, `live_experts`, and `context_split` `"on"` or `"off"` where the
-split context memory was measured against whole layers), or `{"type":"error","message":"..."}`. The model stays loaded with the winner.
+split context memory was measured against whole layers, and `draft_cost` where guessing was measured with the guess
+rule on and off), or `{"type":"error","message":"..."}`. The model stays loaded with the winner.
 `done` also has `profile` (0.9.8, saved in the model's `tuned` too): the winner's speeds across a chat, all measured:
 `code_tps` and `text_tps` at `at` tokens into a chat, `start_tps` (code at the start of a chat), `far_tps` at `far_at`
 tokens (only where prompts are read at 1,300 tok/s or more), `prompt_tps`, and the ms per token and chat lengths
 behind them (`code_ms`, `text_ms`, `code_at`, `start_ms`, `start_at`, `far_ms`, `far_at_exact`).
+
+Since 0.9.13 this is quick: short requests in a new chat, about 3 s a reply, one layout for a mixture-of-experts model that
+doesn't fit the card (VRAM experts following the conversation), the guess rule not timed, no `profile`; `done` and the saved
+`tuned` have `approx: true`, and `tuned_tps` is 0 then. `"thorough": true` in the body measures everything as described above.
 
 ### POST /api/bench
 
@@ -533,7 +540,7 @@ the engine is busy.
 
 The engine's recent log lines (what the black window shows), after line number `N` (-1 for all that are kept):
 `{"lines": [{"n": 12, "text": "reply: 212 tokens at 22.3 tok/s (end)", "v": false}], "next": 13}`. `v` marks lines
-from ggml and the graphics drivers (the console's Verbose view).
+from the graphics drivers (the console's Verbose view).
 
 ### GET /api/activity
 
@@ -694,6 +701,25 @@ tokens.
   empty for a token that completes a character later.
 - `routing[layer]` lists the experts the router picked for this token in that layer, best first.
 - `tps` is the average generation speed of this reply so far.
+
+**2b. `tokens`** (since 0.9.14), instead of `token`, when the request has `"merge_tokens": true` (tierlm's page
+sends it): the tokens written since the last write, as one event (at most one write per 8 ms). Fewer events to
+read at a few hundred tokens a second.
+
+```json
+{"type": "tokens", "n": 3, "texts": [" Par", "is", "."], "tps": 61.2, "n_past": 61, "pasts": [59, 60, 61],
+ "ago": [4.1, 2.0, 0.0], "layers": 40, "picks": "DAAoAAMAOQAJAD0AFgAAAA..."}
+```
+
+- `texts[i]` and `pasts[i]` are what `text` and `n_past` would have been for each token; `tps` and `n_past` are
+  the newest token's.
+- `ago[i]`: how many milliseconds before the newest token each one was written.
+- `picks`: every token's `routing` packed as base64 of little-endian 16-bit numbers, token after token, layer after
+  layer (`n * layers * experts_used` numbers; `65535` where a layer picked none). Empty for a dense model.
+
+Without `merge_tokens` the stream is exactly as before. `/v1/chat/completions` takes `"merge_tokens": true` too:
+the words written between two writes go out as one chunk (one per run of `reasoning_content` or `content`)
+instead of one chunk per token; without it, one chunk per token as OpenAI's API does.
 
 **3. `done`**, at the end:
 

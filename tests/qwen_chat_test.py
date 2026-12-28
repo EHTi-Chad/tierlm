@@ -126,13 +126,22 @@ CASES4["a result without its call's id"] = dict(messages=[{"role": "user", "cont
 MODES4 = {"default": ("high", {}), "off": ("off", dict(enable_thinking=False)), "off by effort": ("off", dict(reasoning_effort="off")),
           "low": ("low", dict(reasoning_effort="low")), "high": ("high", dict(enable_thinking=True, reasoning_effort="high")),
           "xhigh": ("xhigh", dict(reasoning_effort="xhigh"))}
+# Both revisions of its template (qwen4-r2.jinja: the later one, from NVIDIA's NVFP4 file, with enable_thinking):
+# tierlm must take each for Qwen4's, and write what each writes.
+QWEN4_TEMPLATES = ["qwen4.jinja", "qwen4-r2.jinja"]
+for name in QWEN4_TEMPLATES:
+    r = subprocess.run([exe, "qwen4-detect"], input=json.dumps([tpl(name)]).encode(), capture_output=True)
+    total += 1
+    if r.stdout.decode().strip() != "1":
+        fails.append(f"{name}: not taken for Qwen4's template"); print(f"NOT DETECTED: {name}")
 jobs, wants = [], []
-for cname, c in CASES4.items():
+for name in QWEN4_TEMPLATES:
+  for cname, c in CASES4.items():
     for mname, (effort, kw) in MODES4.items():
-        want = render_jinja_template(conversations=[for_template(c["messages"])], tools=c.get("tools"), chat_template=tpl("qwen4.jinja"),
+        want = render_jinja_template(conversations=[for_template(c["messages"])], tools=c.get("tools"), chat_template=tpl(name),
                                      add_generation_prompt=True, **kw)[0][0]
         jobs.append({"messages": c["messages"], "tools": c.get("tools", []), "effort": effort})
-        wants.append((f"qwen4.jinja: {cname} / {mname}", want))
+        wants.append((f"{name}: {cname} / {mname}", want))
 r = subprocess.run([exe, "qwen4-prompt"], input=json.dumps(jobs).encode(), capture_output=True)
 if r.returncode: sys.exit(f"tierlm-chat-check failed: {r.stderr.decode()[-500:]}")
 got = r.stdout.decode("utf-8").split("\x01")[:-1]
@@ -144,6 +153,6 @@ for (label, want), g in zip(wants, got):
         if len(fails) <= 3:
             i = next((k for k in range(min(len(g), len(want))) if g[k] != want[k]), min(len(g), len(want)))
             print(f"DIFFERENT: {label}\n  template: ...{want[max(0, i - 60):i + 60]!r}\n  tierlm:   ...{g[max(0, i - 60):i + 60]!r}")
-print(f"{total} prompts checked against {len(TEMPLATES) + 1} templates ({refused} conversations a template refuses), {len(fails)} different")
+print(f"{total} prompts checked against {len(TEMPLATES) + len(QWEN4_TEMPLATES)} templates ({refused} conversations a template refuses), {len(fails)} different")
 print("PASS" if not fails else "FAIL: " + "; ".join(fails[:10]))
 sys.exit(1 if fails else 0)

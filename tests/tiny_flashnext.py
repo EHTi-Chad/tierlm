@@ -14,6 +14,8 @@ usage: python tests/tiny_flashnext.py build/tierlm-logits
 """
 import os, subprocess, sys, tempfile
 import numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from tinyrun import logits_of
 import torch
 import gguf
 from gguf import quants
@@ -22,7 +24,7 @@ from transformers.models.qwen4_exp.modeling_qwen4_exp import Qwen4ExpForCausalLM
 
 V, EOS = 300, 1
 BASE = dict(vocab_size=V, hidden_size=64, num_hidden_layers=4, num_attention_heads=4, num_key_value_heads=2, head_dim=16,
-            linear_key_head_dim=8, linear_value_head_dim=8, linear_num_key_heads=2, linear_num_value_heads=4,
+            linear_key_head_dim=16, linear_value_head_dim=16, linear_num_key_heads=2, linear_num_value_heads=4,
             moe_intermediate_size=24, shared_expert_intermediate_size=24, num_experts=16, num_experts_per_tok=4,
             hc_count=4, hc_lowrank=16, ple_layer_ids=[2], ple_embed_dim=64, ngram_size=3, heads_per_ngram=2,
             ngram_vocab_size_base=1000, make_ngram_vocab_size_divisible_by=8, split_ngram_parts=1,
@@ -38,7 +40,9 @@ CASES = {
     # QSA past its budget: each query attends only to the blocks its indexer ranks highest (tiny budgets, so the
     # test contexts are far past them)
     "qsa-8":       dict(indexer_budget=8),
-    "qsa-16":      dict(indexer_budget=16, num_hidden_layers=8),
+    # (16 indexer heads: with 2, a block's score, a sum of relu'd products, is often exactly 0 for several blocks, and
+    # which tied block top-k keeps is up to the implementation; with 16-wide DeltaNet heads this case hit such a tie)
+    "qsa-16":      dict(indexer_budget=16, num_hidden_layers=8, indexer_n_heads=16),
     "fp8-table":   dict(),
     "nvidia":      dict(moe_intermediate_size=64),                         # (NVFP4 rows: 64 values to a block)
 }
@@ -228,14 +232,14 @@ if __name__ == "__main__":
                     r = subprocess.run([exe, path, *[x for x in mode if x != "snapshot"], *map(str, ids)], capture_output=True, text=True,
                                        env={**os.environ, **env, **({"TIERLM_SNAPSHOT": "1"} if mode == ["snapshot"] else {})})
                     if r.returncode != 0: sys.exit(f"{name}: tierlm-logits failed: {r.stderr.strip()[-800:]}")
-                    got = np.array([float(v) for v in r.stdout.split()])
+                    got = logits_of(r)
                     diffs.append(float(np.abs(got - want).max() / np.abs(want).max()))
                     worst = max(worst, diffs[-1])
                     top &= bool(got.argmax() == want.argmax())
             for ids in (tests[2], long_ids):                    # three conversations at once
                 r = subprocess.run([exe, path, "--parallel", "3", *map(str, ids)], capture_output=True, text=True, env={**os.environ, **env})
                 if r.returncode != 0: sys.exit(f"{name}: tierlm-logits --parallel failed: {r.stderr.strip()[-800:]}")
-                got = np.array([float(v) for v in r.stdout.split()]).reshape(3, -1)
+                got = logits_of(r, rows=3)
                 n = len(ids)
                 for sq in range(3):
                     want = ref_logits(m, [ids[(i + 3 * sq) % n] for i in range(max(1, n - sq))])
@@ -282,7 +286,7 @@ if __name__ == "__main__":
         r = subprocess.run([exe, path, *map(str, ids)], capture_output=True, text=True,
                            env={**os.environ, "TIERLM_KV_F32": "1", "TIERLM_DEVICE": "cpu", **env})
         if r.returncode != 0: sys.exit(f"batch steps: tierlm-logits failed: {r.stderr.strip()[-800:]}")
-        got = np.array([float(v) for v in r.stdout.split()])
+        got = logits_of(r)
         worst = max(worst, float(np.abs(got - want).max() / np.abs(want).max()))
     passed = worst < 1e-4
     ok &= passed
@@ -298,7 +302,7 @@ if __name__ == "__main__":
             r = subprocess.run([exe, path, *mode, *map(str, ids)], capture_output=True, text=True,
                                env={**os.environ, "TIERLM_KV_F32": "1", "TIERLM_DEVICE": "cpu"})
             if r.returncode != 0: sys.exit(f"joined tensors: tierlm-logits failed: {r.stderr.strip()[-800:]}")
-            got = np.array([float(v) for v in r.stdout.split()])
+            got = logits_of(r)
             worst = max(worst, float(np.abs(got - want).max() / np.abs(want).max()))
     passed = worst < 1e-4
     ok &= passed

@@ -1,0 +1,56 @@
+C:/tierlm/models/empero-ai/Qwen3.8-9B-Distill-GGUF/Qwen3.8-9B-Q8_0.gguf: loaded in 28 s
+--- 'What is 17 times 23? Reply with the number only.'
+'391'
+   [3 tokens, 81.3 tok/s; prompt 28 tokens, 481 tok/s]
+--- 'Name the capitals of Canada, Japan and Kenya, one a line.'
+'Ottawa, Tokyo, Nairobi'
+   [7 tokens, 85.0 tok/s; prompt 26 tokens, 478 tok/s]
+--- 'Now the same three countries with their continents.'
+'Canada \u2013 North America  
+Japan \u2013 Asia  
+Kenya \u2013 Africa'
+   [13 tokens, 85.5 tok/s; prompt 56 tokens, 1276 tok/s]
+--- 'Write a Python function that returns the n-th Fibonacci number, with a'
+'```python
+def fibonacci(n: int) -> int:
+    """Return the n-th Fibonacci number (0-indexed)."""
+    if n < 0:
+        raise ValueError("n must be a non-negative integer")
+    if n <= 1:
+        return n
+    a, b = 0, 1
+    for _ in range(2, n + 1):
+        a, b = b, a + b
+    return b
+
+
+# Example usage
+if __name__ == "__main__":
+    print(fibonacci(0))   # 0
+    print(fibonacci(1))   # 1
+    print(fibonacci(10))  # 55
+```
+
+This uses an iterative approach with O(n) time and O(1) space.'
+   [175 tokens, 87.3 tok/s; prompt 29 tokens, 527 tok/s]
+--- 'Write a short essay about how whales sleep.'
+'# The Unconscious Giants: How Whales Sleep
+
+Whales, the largest animals to have ever lived on Earth, face a unique biological paradox when it comes to rest. As mammals, they must breathe air and cannot remain submerged indefinitely like fish; yet, as aquatic creatures, they are surrounded by water that would drown them if their lungs filled with fluid during sleep. To solve this evolutionary dilemma, whales have developed a remarkable adaptation known as **unihemispheric slow-wave sleep**.
+
+In most mammals, including humans, sleep involves shutting down both hemispheres of the brain simultaneously to enter deep rest. Whales, however, can only shut down one hemisphere at a time while keeping the other fully alert. This allows them to maintain essential functions: they continue to swim slowly to stay near the surface for breathing, and crucially, they keep one eye open to monitor their surroundings.
+
+This split-brain state serves as a vital survival mechanism. For species like sperm whales or beaked whales that dive deep into the ocean, sleeping with both eyes closed would leave them vulnerable to predators such as sharks or killer whales. By keeping one hemisphere awake, they remain vigilant against threats while still recovering from exhaustion. Additionally, this ability allows them to continue feeding in certain contexts; some baleen whales can filter-feed even while partially asleep, ensuring they do not go hungry during their rest periods.
+
+The process is often observed as a gentle, rhythmic swimming pattern known as "logging," where the whale moves slowly with its head bobbing slightly above the water\'s surface. During these moments, the awake hemisphere controls the breathing reflex and navigation, while the sleeping hemisphere undergoes the necessary neural restoration that defines sleep. Once the resting period is complete, the whale simply switches roles, allowing the other hemisphere to rest.
+
+In conclusion, the way whales sleep is a testament to nature\'s ingenuity in adapting large mammals to an aquatic environment. Through unihemispheric slow-wave sleep, they balance the conflicting needs of breathing air and surviving underwater, proving that even giants can find a way to dream without drowning.'
+   [421 tokens, 88.8 tok/s; prompt 21 tokens, 546 tok/s]
+   log: 18:45:00  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA
+   log: 18:45:23  engine: long prompts are read 2048 tokens at once (900 MB on the card)
+   log: 18:45:23  engine: replies run the qwen35 step (32 layers on CUDA0)
+   log: 18:45:23  engine: ready (it took 944 MB of the card)
+   log: 18:45:23  VRAM: this model needs 2652 MB free for the GPU's working memory and 512 MB was kept; loading again with 2652 MB kept, so replies don't slow down when VRAM runs out (once: it's rem
+   log: 18:45:27  engine: long prompts are read 2048 tokens at once (900 MB on the card)
+   log: 18:45:27  engine: replies run the qwen35 step (32 layers on CUDA0)
+   log: 18:45:27  engine: ready (it took 942 MB of the card)

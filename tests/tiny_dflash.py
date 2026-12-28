@@ -13,12 +13,16 @@ sys.path.insert(0, os.path.dirname(__file__))
 import tiny_flashnext as tf
 
 bdir = sys.argv[1]
-exe = os.path.join(bdir, "tierlm-logits")
+EXE = (".exe" if os.name == "nt" else "")
+exe = os.path.join(bdir, "tierlm-logits" + EXE)
 
 # 1. the drafter's graph against numpy
 with tempfile.TemporaryDirectory() as td:
     out = os.path.join(td, "dfl.bin")
-    subprocess.run([os.path.join(bdir, "tierlm-dflash-check"), out], check=True, capture_output=True)
+    chk = os.path.join(bdir, "tierlm-dflash-check" + EXE)
+    if not os.path.isfile(chk): sys.exit(f"FAIL: {chk} is not built (cmake --build ... --target tierlm-dflash-check)")
+    r = subprocess.run([chk, out], capture_output=True, text=True, errors="replace")
+    if r.returncode: sys.exit(f"FAIL: tierlm-dflash-check failed ({r.returncode}): {r.stderr.strip()[-1500:]}")
     r = subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), "dflash_ref.py"), out], capture_output=True, text=True)
     print(r.stdout.strip())
     if r.returncode != 0: sys.exit("FAIL: the drafter's graph doesn't match the reference")

@@ -1,0 +1,40 @@
+   0 s  Loading the model
+ 162 s  Measuring GPU + RAM, experts in RAM
+ 189 s       44.1 tok/s  GPU + RAM, experts in RAM, 8 CPU threads, no speculative decoding
+ 189 s  Measuring GPU + RAM, experts in RAM, speculative decoding 3 guesses
+ 210 s       70.1 tok/s  GPU + RAM, experts in RAM, 8 CPU threads, speculative decoding 3 guesses
+ 210 s  Measuring GPU + RAM, experts in RAM, speculative decoding 4 guesses
+ 232 s       70.8 tok/s  GPU + RAM, experts in RAM, 8 CPU threads, speculative decoding 4 guesses
+ 232 s  Measuring GPU + RAM, experts in RAM, speculative decoding 6 guesses
+ 253 s       70.9 tok/s  GPU + RAM, experts in RAM, 8 CPU threads, speculative decoding 6 guesses
+ 253 s  Loading with GPU + RAM, experts in RAM, busiest experts in VRAM
+ 367 s  Measuring GPU + RAM, experts in RAM, busiest experts in VRAM
+ 373 s       77.5 tok/s  GPU + RAM, experts in RAM, busiest experts in VRAM, 8 CPU threads, no speculative decoding
+ 373 s  Measuring GPU + RAM, experts in RAM, busiest experts in VRAM, speculative decoding 3 guesses
+ 378 s      110.6 tok/s  GPU + RAM, experts in RAM, busiest experts in VRAM, 8 CPU threads, speculative decoding 3 guesses
+ 378 s  Measuring GPU + RAM, experts in RAM, busiest experts in VRAM, speculative decoding 4 guesses
+ 383 s      116.7 tok/s  GPU + RAM, experts in RAM, busiest experts in VRAM, 8 CPU threads, speculative decoding 4 guesses
+ 383 s  Measuring GPU + RAM, experts in RAM, busiest experts in VRAM, speculative decoding 6 guesses
+ 387 s      114.2 tok/s  GPU + RAM, experts in RAM, busiest experts in VRAM, 8 CPU threads, speculative decoding 6 guesses
+ 387 s  Measuring GPU + RAM, experts in RAM, VRAM experts following the conversation
+ 397 s      100.6 tok/s  GPU + RAM, experts in RAM, VRAM experts following the conversation, 8 CPU threads, no speculative decoding
+ 397 s  Measuring GPU + RAM, experts in RAM, VRAM experts following the conversation, speculative decoding 3 guesses
+ 404 s      145.4 tok/s  GPU + RAM, experts in RAM, VRAM experts following the conversation, 8 CPU threads, speculative decoding 3 guesses
+ 404 s  Measuring GPU + RAM, experts in RAM, VRAM experts following the conversation, speculative decoding 4 guesses
+ 411 s      136.3 tok/s  GPU + RAM, experts in RAM, VRAM experts following the conversation, 8 CPU threads, speculative decoding 4 guesses
+ 411 s  Measuring 4 CPU threads
+ 418 s      135.3 tok/s  GPU + RAM, experts in RAM, VRAM experts following the conversation, 4 CPU threads, speculative decoding 3 guesses
+ 418 s  Measuring 6 CPU threads
+ 425 s      141.2 tok/s  GPU + RAM, experts in RAM, VRAM experts following the conversation, 6 CPU threads, speculative decoding 3 guesses
+ 425 s  Measuring 12 CPU threads
+ 432 s      143.6 tok/s  GPU + RAM, experts in RAM, VRAM experts following the conversation, 12 CPU threads, speculative decoding 3 guesses
+ 432 s  Measuring the guess rule on, code and text
+ 473 s  Measuring the guess rule off, code and text
+ 517 s  Measuring the guess rule off, code and text
+ 560 s  Measuring the guess rule on, code and text
+ 601 s      155.9 tok/s  GPU + RAM, experts in RAM, VRAM experts following the conversation, 8 CPU threads, speculative decoding 3 guesses, guess rule on (code 178.7, text 138.2), timed twice
+ 601 s      141.9 tok/s  GPU + RAM, experts in RAM, VRAM experts following the conversation, 8 CPU threads, speculative decoding 3 guesses, guess rule off (code 172.0, text 120.8), timed twice
+ 601 s  Measuring the fastest settings across a chat: at its start, 1000 tokens in
+ 645 s      154.3 tok/s  In real use, 1000 tokens into a chat: code 185.8 tok/s, text 131.9 tok/s; both
+saved: {'speculative': True, 'draft_max': 3, 'draft_cost': True, 'threads': 8, 'split_mode': 'auto', 'live_experts': True} {'off': {'code_tps': 172.0, 'text_tps': 120.8}, 'on': {'code_tps': 178.7, 'text_tps': 138.2}}
+after a new start and a load with the saved settings: guessing True, 3 guesses, guess rule True

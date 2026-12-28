@@ -1,0 +1,19 @@
+bn 16, 16 columns a tile, 1 scale(s) tried: activations' error 0.0932 of their size, the sums' worst error 9.8e-09 of |terms| ok
+bn 16, 16 columns a tile, 8 scale(s) tried: activations' error 0.0898 of their size, the sums' worst error 1.1e-08 of |terms| ok
+    time: f16 cores 0.122 ms, native 4-bit 0.074 ms (1.64 times as fast); making its activations 0.045 ms, with 8 scales 0.113
+bn 16, 11 columns a tile, 1 scale(s) tried: activations' error 0.0930 of their size, the sums' worst error 9.9e-09 of |terms| ok
+bn 16, 11 columns a tile, 8 scale(s) tried: activations' error 0.0896 of their size, the sums' worst error 1.3e-08 of |terms| ok
+    time: f16 cores 0.121 ms, native 4-bit 0.072 ms (1.68 times as fast); making its activations 0.033 ms, with 8 scales 0.082
+bn 32, 32 columns a tile, 1 scale(s) tried: activations' error 0.0931 of their size, the sums' worst error 1.6e-08 of |terms| ok
+bn 32, 32 columns a tile, 8 scale(s) tried: activations' error 0.0897 of their size, the sums' worst error 1.7e-08 of |terms| ok
+    time: f16 cores 0.234 ms, native 4-bit 0.108 ms (2.16 times as fast); making its activations 0.086 ms, with 8 scales 0.213
+bn 32, 19 columns a tile, 1 scale(s) tried: activations' error 0.0931 of their size, the sums' worst error 1.4e-08 of |terms| ok
+bn 32, 19 columns a tile, 8 scale(s) tried: activations' error 0.0896 of their size, the sums' worst error 1.1e-08 of |terms| ok
+    time: f16 cores 0.222 ms, native 4-bit 0.103 ms (2.16 times as fast); making its activations 0.053 ms, with 8 scales 0.131
+bn 64, 64 columns a tile, 1 scale(s) tried: activations' error 0.0931 of their size, the sums' worst error 1.5e-08 of |terms| ok
+bn 64, 64 columns a tile, 8 scale(s) tried: activations' error 0.0897 of their size, the sums' worst error 1.8e-08 of |terms| ok
+    time: f16 cores 0.517 ms, native 4-bit 0.207 ms (2.49 times as fast); making its activations 0.166 ms, with 8 scales 0.392
+bn 64, 35 columns a tile, 1 scale(s) tried: activations' error 0.0930 of their size, the sums' worst error 1.3e-08 of |terms| ok
+bn 64, 35 columns a tile, 8 scale(s) tried: activations' error 0.0896 of their size, the sums' worst error 1.3e-08 of |terms| ok
+    time: f16 cores 0.490 ms, native 4-bit 0.155 ms (3.15 times as fast); making its activations 0.094 ms, with 8 scales 0.232
+all right

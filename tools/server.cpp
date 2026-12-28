@@ -33,14 +33,15 @@
 //   POST /v1/messages          Anthropic's Messages API (Claude Code): the same chat, in its format (api_compat.h)
 //   POST /v1/responses         OpenAI's Responses API (Codex): the same chat, in its format
 //   POST /v1/embeddings        embeddings from the embedding model loaded next to the chat model (/api/embed)
+#include "tmem.h"
 #include "model.h"
 #include "speculate.h"
+#include "sampler.h"
 #include "gguf_split.h"
 #include "tokenizer.h"
 #include "encoder.h"
 #include "vision.h"
-#include "gguf.h"
-#include "ggml-backend.h"
+#include "gguf_read.h"
 #include <list>
 #include <map>
 #include <set>
@@ -52,6 +53,7 @@
 #include "measure_text.h"
 #include "glm.h"
 #include "qwen.h"
+#include "mistral5.h"
 #include "messages.h"
 #include "fidelity.h"
 #include "think_memo.h"
@@ -85,6 +87,7 @@
 #include <vector>
 
 #include "backends.h"
+#include "card_mem.h"
 #include <deque>
 #include <csignal>
 #include <exception>
@@ -152,7 +155,7 @@ const char* kUsage =
     "                        the fastest settings found); flags given here still win\n"
     "  -c, --ctx N           context length in tokens, per connection (4096)\n"
     "  -t, --threads N       CPU threads\n"
-    "  -d, --device NAME     auto, cpu, gpu, or a device from tierlm-devices (CUDA0, Vulkan0)\n"
+    "  -d, --device NAME     auto, cpu, gpu, or a device from tierlm-devices (CUDA0, ROCm0)\n"
     "  --experts MODE        where a MoE model's experts go when it doesn't fit in VRAM:\n"
     "                          auto      tierlm decides\n"
     "                          layers    whole layers in VRAM, the rest in RAM\n"
@@ -182,12 +185,11 @@ std::string read_file(const std::string& path) {
 }
 
 std::string gguf_string(const std::string& path, const char* key) {
-    gguf_init_params p{ true, nullptr };
-    gguf_context* g = gguf_init_from_file(path.c_str(), p);
+    tierlm::gg::File* g = tierlm::gg::open(path);
     if (!g) return {};
-    int64_t id = gguf_find_key(g, key);
-    std::string v = id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_STRING ? gguf_get_val_str(g, id) : "";
-    gguf_free(g);
+    int64_t id = tierlm::gg::find_key(g, key);
+    std::string v = id >= 0 && tierlm::gg::kv_type(g, id) == tierlm::gg::Str ? tierlm::gg::val_str(g, id) : "";
+    tierlm::gg::close(g);
     return v;
 }
 
@@ -205,12 +207,12 @@ std::string model_display_name(const std::string& name, const std::string& path)
 
 // Chat formats. Each model family wraps a conversation in its own markers; the GGUF's chat template (and
 // failing that, its vocabulary) says which one. Control tokens are matched when encoding with parse_special.
-enum class ChatFmt { Tulu, ChatML, Llama3, Mistral, Harmony, DeepSeek, Kimi, Gemma, Gemma4, Inkling, Glm, Plain };
+enum class ChatFmt { Tulu, ChatML, Llama3, Mistral, Mistral5, Harmony, DeepSeek, Kimi, Gemma, Gemma4, Inkling, Glm, Plain };
 
 const char* chat_fmt_name(ChatFmt f) {
     switch (f) {
         case ChatFmt::Tulu: return "tulu"; case ChatFmt::ChatML: return "chatml";
-        case ChatFmt::Llama3: return "llama3"; case ChatFmt::Mistral: return "mistral"; case ChatFmt::Harmony: return "harmony";
+        case ChatFmt::Llama3: return "llama3"; case ChatFmt::Mistral: return "mistral"; case ChatFmt::Mistral5: return "mistral5"; case ChatFmt::Harmony: return "harmony";
         case ChatFmt::DeepSeek: return "deepseek"; case ChatFmt::Kimi: return "kimi"; case ChatFmt::Gemma: return "gemma"; case ChatFmt::Gemma4: return "gemma4"; case ChatFmt::Inkling: return "inkling"; case ChatFmt::Glm: return "glm";
         default: return "plain";
     }
@@ -229,6 +231,7 @@ ChatFmt detect_chat(const Tokenizer& tok) {
     if (has("<|im_start|>")) return ChatFmt::ChatML;
     if (has("<|start_header_id|>")) return ChatFmt::Llama3;
     if (has("<|user|>")) return ChatFmt::Tulu;
+    if (mistral5::is_v15(t)) return ChatFmt::Mistral5;              // Mistral 5 (NemoChonk; mistral5.h)
     if (has("[INST]")) return ChatFmt::Mistral;
     if (tok.find("<|channel|>") >= 0 && tok.find("<|return|>") >= 0) return ChatFmt::Harmony;
     if (tok.find("<|message_user|>") >= 0 && tok.find("<|message_model|>") >= 0) return ChatFmt::Inkling;
@@ -373,7 +376,6 @@ std::string format_chat(const json& messages, ChatFmt f, const Tokenizer& tok, i
     }
 }
 
-// Sampling settings, as in LM Studio / llama.cpp.
 // A reply stuck in a loop: its last tokens are one block of p tokens (1 to 1,024) over and over, word for word, for
 // at least 1,024 tokens and five rounds. Thinking and code repeat lines and numbers on purpose, but not like that; a
 // model in this state (GLM-4.7-Flash with penalties it isn't made for) never comes out of it, and with no length
@@ -390,109 +392,7 @@ static bool stuck_repeating(const std::vector<int32_t>& t) {
     return false;
 }
 
-struct Sampling {
-    float temperature = 0.7f, top_p = 0.9f, min_p = 0.05f, repeat_penalty = 1.1f;
-    float presence_penalty = 0.0f, frequency_penalty = 0.0f;   // OpenAI's: subtracted from a used token's logit
-    int top_k = 40, repeat_last_n = 64;
-};
-
-// Penalties for tokens already used, then temperature with top-k, top-p (nucleus) and min-p filtering. All three
-// penalties look at the last repeat_last_n tokens, as llama.cpp and LM Studio do: the repetition penalty divides a
-// used token's logit (multiplies a negative one), then the presence penalty is taken off once and the frequency
-// penalty once per use (Qwen recommends presence 1.5 for its instruct mode, to stop it repeating itself).
-// temperature <= 0 means always take the most likely token (after the penalty).
-// Only the top-k candidates matter, so one pass over the vocabulary keeps the best ones in a small heap, without
-// copying the logits or computing every probability (gpt-oss has 201,088 tokens: that pass is most of the cost).
-// The tokens sampling could pick, best first, with their weights (not normalised; greedy: the one best token), and
-// how many of them top-p keeps (n). sample() draws from them; distribution() gives them as probabilities.
-static std::vector<std::pair<float, int32_t>> candidates(const float* lg, size_t nv, const Sampling& s, const std::vector<int32_t>& recent,
-                                                         size_t& n, double& cum) {
-    // Tokens used in the last repeat_last_n positions, with their penalised logits (each token once).
-    std::vector<std::pair<int32_t, float>> pen;
-    const bool rep = s.repeat_penalty > 0.0f && s.repeat_penalty != 1.0f;
-    if (rep || s.presence_penalty != 0.0f || s.frequency_penalty != 0.0f) {
-        const size_t n = std::min<size_t>(recent.size(), (size_t)std::max(0, s.repeat_last_n));
-        std::vector<std::pair<int32_t, int>> used;                 // each token once, with how often it was used
-        for (size_t i = recent.size() - n; i < recent.size(); ++i) {
-            const int32_t t = recent[i];
-            if (t < 0 || (size_t)t >= nv) continue;
-            auto it = std::find_if(used.begin(), used.end(), [t](auto& q) { return q.first == t; });
-            if (it != used.end()) ++it->second; else used.push_back({t, 1});
-        }
-        for (const auto& [t, cnt] : used) {
-            float v = lg[t];
-            if (rep) v = v > 0 ? v / s.repeat_penalty : v * s.repeat_penalty;
-            v -= s.presence_penalty + s.frequency_penalty * (float)cnt;
-            pen.push_back({t, v});
-        }
-    }
-    const bool greedy = s.temperature <= 0.0f;
-    const size_t keep = greedy ? 1 : std::min<size_t>(s.top_k > 0 ? (size_t)s.top_k : 1024, nv);
-    // The best keep + |pen| tokens by their logits before the penalty: after it, the best `keep` are among these plus
-    // the penalised ones (a token outside them is beaten by at least `keep` tokens the penalty didn't touch).
-    using C = std::pair<float, int32_t>;
-    auto better = [](const C& a, const C& b) { return a.first > b.first || (a.first == b.first && a.second < b.second); };
-    const size_t want = std::min(nv, keep + pen.size());
-    std::vector<C> h;
-    h.reserve(want + pen.size());
-    auto one = [&](size_t i) {                         // h is a heap with its worst candidate first
-        const float v = lg[i];
-        if (h.size() < want) { h.push_back({v, (int32_t)i}); std::push_heap(h.begin(), h.end(), better); }
-        else if (v > h.front().first) { std::pop_heap(h.begin(), h.end(), better); h.back() = {v, (int32_t)i}; std::push_heap(h.begin(), h.end(), better); }
-    };
-    // Once h is full, eight tokens at a time: their best is compared with h's worst, and only a group that beats it
-    // is looked at token by token (the same tokens in the same order as one at a time; Flash-Next's 248,320 tokens:
-    // 0.12 to 0.18 ms a row against 0.23 to 0.26 on a 2.1 GHz Xeon, for every row a check samples)
-    size_t i = 0;
-    for (; i < nv && h.size() < want; ++i) one(i);
-    for (; i + 8 <= nv; i += 8) {
-        float m = lg[i];
-        for (int k = 1; k < 8; ++k) m = lg[i + k] > m ? lg[i + k] : m;
-        if (!(m > h.front().first)) continue;
-        for (int k = 0; k < 8; ++k) one(i + k);
-    }
-    for (; i < nv; ++i) one(i);
-    for (const auto& [t, v] : pen) {
-        auto it = std::find_if(h.begin(), h.end(), [t = t](const C& c) { return c.second == t; });
-        if (it != h.end()) it->first = v; else h.push_back({v, t});
-    }
-    std::sort(h.begin(), h.end(), better);            // best first; equal logits: the lower token id, like max_element
-    if (greedy) { n = 1; cum = 1.0; return {{1.0f, h[0].second}}; }
-    if (h.size() > keep) h.resize(keep);
-    const float mx = h[0].first;
-    std::vector<std::pair<float, int32_t>> p(h.size());
-    for (size_t i = 0; i < h.size(); ++i) p[i] = {std::exp((h[i].first - mx) / s.temperature), h[i].second};
-    // min-p: drop tokens less than min_p times as likely as the best one (p[0].first is 1 after scaling).
-    if (s.min_p > 0.0f) while (p.size() > 1 && p.back().first < s.min_p * p[0].first) p.pop_back();
-    double total = 0;
-    for (auto& x : p) total += x.first;
-    cum = 0;
-    n = 0;
-    while (n < p.size() && cum < s.top_p * total) cum += p[n++].first;
-    if (n == 0) n = 1, cum = p[0].first;
-    return p;
-}
-
-int32_t sample(const float* lg, size_t nv, const Sampling& s, const std::vector<int32_t>& recent, std::mt19937& rng) {
-    size_t n = 0;
-    double cum = 0;
-    const std::vector<std::pair<float, int32_t>> p = candidates(lg, nv, s, recent, n, cum);
-    if (s.temperature <= 0.0f) return p[0].second;
-    std::uniform_real_distribution<double> u(0.0, cum);
-    double r = u(rng);
-    for (size_t i = 0; i < n; ++i) { r -= p[i].first; if (r <= 0) return p[i].second; }
-    return p[n - 1].second;
-}
-
-// The probabilities sample() picks with: (token, probability) for each token it could pick.
-std::vector<std::pair<int32_t, float>> distribution(const float* lg, size_t nv, const Sampling& s, const std::vector<int32_t>& recent) {
-    size_t n = 0;
-    double cum = 0;
-    const std::vector<std::pair<float, int32_t>> p = candidates(lg, nv, s, recent, n, cum);
-    std::vector<std::pair<int32_t, float>> out(n);
-    for (size_t i = 0; i < n; ++i) out[i] = {p[i].second, (float)(p[i].first / cum)};
-    return out;
-}
+// The sampler (Sampling, sample(), distribution()) is in src/sampler.h.
 
 // Length of the longest prefix of s that does not end inside a multi-byte UTF-8 character.
 size_t utf8_complete(const std::string& s) {
@@ -523,6 +423,15 @@ void write_settings(const std::string& path, const json& j) {
     std::error_code ec;
     fs::rename(fs::u8path(tmp), fs::u8path(path), ec);
     if (ec) { fs::remove(fs::u8path(path), ec); fs::rename(fs::u8path(tmp), fs::u8path(path), ec); }
+}
+
+// The setup screen's settings are about to replace the ones saved for this model. It doesn't send the choices made in the chat's
+// settings panel (/api/thinking), so those are carried over from what was saved, unless the new settings say otherwise.
+void keep_chat_choices(json& saved, const json& settings, const std::string& id) {
+    if (!settings.contains("models") || !settings["models"].contains(id) || !settings["models"][id].is_object()) return;
+    const json& old = settings["models"][id];
+    for (const char* k : {"thinking", "effort"})
+        if (!saved.contains(k) && old.contains(k)) saved[k] = old[k];
 }
 
 std::string env(const char* k) { const char* v = std::getenv(k); return v ? v : ""; }
@@ -577,37 +486,14 @@ std::vector<std::string> known_model_folders() {
 // Problems worth telling the user about before they wonder why their GPU is missing.
 json hardware_warnings(bool have_gpu) {
     json w = json::array();
-    for (const char* var : { "VK_ICD_FILENAMES", "VK_DRIVER_FILES" }) {
-        const std::string v = env(var);
-        if (v.empty()) continue;
-        bool missing = false;
-#ifdef _WIN32
-        const char sep = ';';
-#else
-        const char sep = ':';
-#endif
-        std::stringstream ss(v);
-        for (std::string part; std::getline(ss, part, sep);) {
-            std::error_code ec;
-            if (!part.empty() && !fs::exists(fs::u8path(part), ec)) missing = true;
-        }
-        w.push_back({{"code", "vk_env"}, {"variable", var}, {"value", v}, {"missing", missing},
-                     {"message", std::string(var) + " is set" + (missing ? " and points at a driver file that no longer exists" : "") +
-                                 ". This forces Vulkan to use one specific driver and is usually left over from an old driver install. "
-                                 "It can hide your GPU." }});
-    }
     for (const auto& g : skipped_cuda_gpus())
         w.push_back({{"code", "cuda_skip"}, {"gpu", g.name}, {"cc", std::to_string(g.major) + "." + std::to_string(g.minor)},
                      {"message", g.name + " is a generation (compute capability " + std::to_string(g.major) + "." + std::to_string(g.minor) +
                                  ") that this tierlm's CUDA engine doesn't cover (it covers " + cuda_built_for() +
-                                 " and newer), so it runs through Vulkan instead. It works, just more slowly than CUDA would."}});
-#ifdef GGML_USE_VULKAN
+                                 " and newer), so it isn't used."}});
     if (!have_gpu)
-        w.push_back({{"code", "no_gpu"}, {"message", "No GPU was found, so the CPU will be used. If this computer has a GPU, update its driver; "
+        w.push_back({{"code", "no_gpu"}, {"message", "No graphics card was found that this version of tierlm can use. If this computer has one, update its driver; "
                                                      "tierlm-devices.exe shows more detail."}});
-#else
-    (void)have_gpu;
-#endif
     return w;
 }
 
@@ -664,9 +550,21 @@ std::string pick_folder_windows(const std::string& start, bool& cancelled) {
 struct Batcher {
     std::mutex m;
     std::condition_variable cv, done_cv;
-    struct Req { int seq; std::vector<int32_t> ids; std::vector<float> logits; std::vector<int32_t> routing; bool done = false; std::string err; };
+    struct Req { int seq; std::vector<int32_t> ids; bool want_routing; std::vector<float> logits; std::vector<int32_t> routing; bool done = false; std::string err; bool first = false; };   // first: a prompt's start
     std::vector<Req*> pending;
+    std::vector<std::vector<float>> spare;   // word scores the replies are done with, for the next steps'
+    void give(std::vector<float>&& v) { std::lock_guard<std::mutex> lk(m); if (spare.size() < 64) spare.push_back(std::move(v)); }
     int active = 0;                      // replies running now (each asks for one step at a time)
+    int coming = 0;                      // requests whose prompt is being made: they ask soon
+    // While nobody is writing yet, a prompt waits this many ms for others sent with it, and up to 30 for one already being made, so they are read in
+    // one step (the first would start alone and the second wait for it). TIERLM_GATHER_MS=5: on (off by default: barely tested)
+    const int gather_ms = env("TIERLM_GATHER_MS").empty() ? 0 : std::max(0, std::atoi(env("TIERLM_GATHER_MS").c_str()));
+    struct Coming {
+        Batcher* b = nullptr;
+        explicit Coming(Batcher* b_) : b(b_) { if (b) { std::lock_guard<std::mutex> lk(b->m); ++b->coming; } }
+        void here() { if (b) { --b->coming; b = nullptr; } }          // (with b->m held)
+        ~Coming() { if (!b) return; { std::lock_guard<std::mutex> lk(b->m); --b->coming; } b->cv.notify_all(); }
+    };
     // Held around every model step the batcher runs, and by a reply that has the model to itself and guesses
     // ahead (its steps call the model directly, on conversation 0, and must not interleave with shared steps)
     std::mutex run;
@@ -694,7 +592,8 @@ struct Batcher {
         std::vector<float> lg;
         for (size_t at = 0; at < ids.size();) {
             const size_t n = std::min<size_t>(256, ids.size() - at);
-            Req r{seq, std::vector<int32_t>(ids.begin() + at, ids.begin() + at + n)};
+            Req r{seq, std::vector<int32_t>(ids.begin() + at, ids.begin() + at + n), routing != nullptr};
+            r.first = at == 0 && ids.size() > 1;
             {
                 std::unique_lock<std::mutex> lk(m);
                 pending.push_back(&r);
@@ -711,6 +610,7 @@ struct Batcher {
     void loop() {
         for (;;) {
             std::vector<Req*> batch;
+            std::vector<std::vector<float>> old;
             {
                 std::unique_lock<std::mutex> lk(m);
                 cv.wait(lk, [&] { return stop || !pending.empty(); });
@@ -727,7 +627,14 @@ struct Batcher {
                 const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(30);
                 while ((int)pending.size() < active && !stop)
                     if (cv.wait_until(lk, until) == std::cv_status::timeout) break;
+                auto starting = [&] { return !stop && (int)pending.size() >= active && std::all_of(pending.begin(), pending.end(), [](const Req* r) { return r->first; }); };
+                if (gather_ms > 0 && starting()) {
+                    const auto t0 = std::chrono::steady_clock::now(), soon = t0 + std::chrono::milliseconds(gather_ms), late = t0 + std::chrono::milliseconds(30);
+                    while (!stop && std::chrono::steady_clock::now() < (coming > 0 || (int)pending.size() < active ? late : soon))
+                        cv.wait_until(lk, coming > 0 || (int)pending.size() < active ? late : soon);
+                }
                 batch.swap(pending);
+                old.swap(spare);
             }
             // Always in conversation order: a step then looks the same as the last one when the same replies are
             // running, so the GPU can replay it (CUDA graphs need identical steps; with the order flipping between
@@ -739,9 +646,11 @@ struct Batcher {
             std::string err;
             std::vector<std::vector<float>> out;
             std::vector<int32_t> routing;
-            const bool one_batch = n_tok <= model->batch();
+            // As with a single reply, skip gathering every layer's expert picks when nobody needs them.
+            const bool routes = n_tok <= model->batch() &&
+                std::any_of(batch.begin(), batch.end(), [](const Req* r) { return r->want_routing; });
             const auto c0 = std::chrono::steady_clock::now();
-            try { std::lock_guard<std::mutex> rl(run); out = model->eval_seqs(in, *threads, one_batch ? &routing : nullptr); }
+            try { std::lock_guard<std::mutex> rl(run); out = model->eval_seqs(in, *threads, routes ? &routing : nullptr, &old); }
             catch (const std::exception& e) { err = e.what(); }
             if (log) {                           // TIERLM_BATCH_LOG=1: how well the steps are shared, every 2 s
                 const auto now = std::chrono::steady_clock::now();
@@ -763,7 +672,7 @@ struct Batcher {
                     if (!err.empty()) r->err = err;
                     else {
                         r->logits = std::move(out[i]);
-                        if (one_batch && per) r->routing.assign(routing.begin() + t0 * per, routing.begin() + (t0 + r->ids.size()) * per);
+                        if (routes && r->want_routing && per) r->routing.assign(routing.begin() + t0 * per, routing.begin() + (t0 + r->ids.size()) * per);
                     }
                     t0 += r->ids.size();
                     r->done = true;
@@ -811,6 +720,9 @@ struct Engine {
     std::unique_ptr<Speculator> spec;   // speculative decoding with the model's MTP draft block, when turned on
     int draft_max = 0;                  // most tokens the draft block guesses per check (0: 2 for MoE models, 3 for dense)
     float draft_p_min = 0.0f;           // stop guessing once the draft block is less sure than this (0: always guess draft_max)
+    // The engine writes the replies (always); are guesses checked on the card?
+    bool v2 = false, dev_accept = false;
+    bool draft_cost = true;              // guesses a check picked by what each costs (Speculator::set_cost_mode)
     // Prompt lookup (guesses copied from earlier in the conversation): most tokens guessed per check; -1 chooses
     // for the model and how it's placed, 0 turns it off. `look` does it alone when the draft block is off.
     int lookup = -1;
@@ -847,15 +759,14 @@ struct Engine {
     std::unique_ptr<Vision> vision;     // the model's eyes (Qwen3.5 / 3.6 with an mmproj file next to it)
     std::string vision_file;
     // Most image words per image (bigger images are scaled down; reading time grows faster than this). The page's
-    // "Image detail" sends 512, 1024 or 2048 with each request; 0 (automatic): 2048 when a GPU reads images,
-    // 1024 when only the CPU does.
+    // "Image detail" sends 512, 1024 or 2048 with each request; 0 (automatic): 2048.
     int image_tokens_for(int asked) const {
         if (asked > 0) return std::max(64, std::min(asked, 16384));
-        return vision && (vision->on_gpu() || vision->gpu_helps()) ? 2048 : 1024;
+        return 2048;
     }
     // The image words of an image: (find or encode, then register with the model) its first id and size.
     struct Pic { int32_t first = 0; int n = 0; };
-    Pic image(const std::string& bytes, int n_threads, int asked_tokens) {
+    Pic image(const std::string& bytes, int, int asked_tokens) {
         const int image_tokens = image_tokens_for(asked_tokens);
         if (!vision) throw std::runtime_error("this model can't read images: load Qwen3.5 / 3.6 with its mmproj (vision) file in the same folder (or a shared one: see the FAQ)");
         const uint64_t key = fnv1a(bytes, (uint64_t)image_tokens * 1000003ULL);
@@ -865,11 +776,10 @@ struct Engine {
         if (const int32_t f = model->find_image(key); f >= 0) return {f, n};
         const auto t0 = std::chrono::steady_clock::now();
         const Vision::Prepared p = vision->prepare(decode_image((const uint8_t*)bytes.data(), bytes.size()), image_tokens);
-        std::vector<float> words = vision->encode(p, n_threads);
+        std::vector<float> words = vision->encode(p);
         const int32_t first = model->add_image(key, std::move(words), p.gh / vision->merge(), p.gw / vision->merge());
-        std::fprintf(stderr, "image: %dx%d -> %dx%d, %d image words, read in %.2f s%s\n", w, h, p.width, p.height, p.tokens(),
-                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
-                     vision->gpu_helps() ? (vision->last_helped() ? " (CPU + GPU)" : " (CPU: no room on the GPU)") : "");
+        std::fprintf(stderr, "image: %dx%d -> %dx%d, %d image words, read in %.2f s\n", w, h, p.width, p.height, p.tokens(),
+                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
         return {first, p.tokens()};
     }
     Tokenizer tok;
@@ -910,9 +820,9 @@ struct Engine {
     // Room for saved conversations: up to 4 GB, and never more than a quarter of the RAM that is free now.
     size_t saved_budget() const {
         size_t budget = (size_t)4 << 30;
-        if (ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) {
+        if (Device* cpu = tmem::dev_by_type(DevType::Cpu)) {
             size_t free = 0, total = 0;
-            ggml_backend_dev_memory(cpu, &free, &total);
+            tmem::dev_memory(cpu, &free, &total);
             if (free > 0) budget = std::min(budget, free / 4 + saved_bytes());
         }
         return budget;
@@ -953,6 +863,8 @@ struct Engine {
     std::unique_ptr<Speculator> make_spec(int d) {
         if (!model || d <= 0) return nullptr;
         auto sp = std::make_unique<Speculator>(*model, d, draft_p_min);
+        sp->set_device_accept(dev_accept);   // (the new engine's "check guesses on the card"; off: the host's accept, as before)
+        sp->set_cost_mode(draft_cost);
         // With a draft block: d guesses a check, or up to 8 when the block is sure of that many and they pay for what
         // they add to the check (Speculator::set_adaptive). TIERLM_DRAFT_ADAPT=N: up to N (0: always d). Measured on
         // an RTX 5090 (0.9.5), Qwen3.8 Flash-Next UD-IQ3_XXS at 256K, 500-token code replies, 4 a load: always 3
@@ -980,7 +892,7 @@ struct Engine {
         const int L = lookup_len();
         if (spec) spec->set_lookup(L);
         look.reset();
-        if (!spec && L > 0 && model) { look = std::make_unique<Speculator>(*model, 0); look->set_lookup(L); }
+        if (!spec && L > 0 && model) { look = std::make_unique<Speculator>(*model, 0); look->set_lookup(L); look->set_device_accept(dev_accept); }
         // Guessing with the model cut down to its VRAM experts (no draft block; experts split between VRAM and RAM).
         // TIERLM_SELF_DRAFT=N: N guesses per check (experimental).
         if (!spec && model) {
@@ -989,7 +901,7 @@ struct Engine {
             if (n > 0) {
                 auto sd = std::make_unique<Speculator>(*model, n);
                 sd->set_self_draft(true);
-                if (sd->self_draft_ok()) { sd->set_lookup(L); look = std::move(sd); }
+                if (sd->self_draft_ok()) { sd->set_lookup(L); sd->set_device_accept(dev_accept); look = std::move(sd); }
             }
         }
     }
@@ -1058,12 +970,11 @@ std::string model_quant(const std::string& path) {
     std::string best;
     for (auto it = std::sregex_iterator(file.begin(), file.end(), q); it != std::sregex_iterator(); ++it) best = (*it)[1];   // the last one
     if (!best.empty()) { for (char& c : best) c = (char)std::toupper((unsigned char)c); return best; }
-    gguf_init_params p{ true, nullptr };
-    gguf_context* g = gguf_init_from_file(path.c_str(), p);
+    tierlm::gg::File* g = tierlm::gg::open(path, nullptr, /*cut_ok=*/true);
     if (!g) return "";
     std::string out;
-    const int64_t id = gguf_find_key(g, "general.file_type");
-    if (id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_UINT32) {
+    const int64_t id = tierlm::gg::find_key(g, "general.file_type");
+    if (id >= 0 && tierlm::gg::kv_type(g, id) == tierlm::gg::U32) {
         // llama.cpp's file type numbers, which GGUF writers use for this key
         static const std::map<uint32_t, const char*> names = {
             {0, "F32"}, {1, "F16"}, {2, "Q4_0"}, {3, "Q4_1"}, {7, "Q8_0"}, {8, "Q5_0"}, {9, "Q5_1"}, {10, "Q2_K"},
@@ -1071,10 +982,10 @@ std::string model_quant(const std::string& path) {
             {18, "Q6_K"}, {19, "IQ2_XXS"}, {20, "IQ2_XS"}, {21, "Q2_K_S"}, {22, "IQ3_XS"}, {23, "IQ3_XXS"}, {24, "IQ1_S"},
             {25, "IQ4_NL"}, {26, "IQ3_S"}, {27, "IQ3_M"}, {28, "IQ2_S"}, {29, "IQ2_M"}, {30, "IQ4_XS"}, {31, "IQ1_M"},
             {32, "BF16"}, {36, "TQ1_0"}, {37, "TQ2_0"}, {38, "MXFP4"}};
-        const auto f = names.find(gguf_get_val_u32(g, id));
+        const auto f = names.find(tierlm::gg::val_u32(g, id));
         if (f != names.end()) out = f->second;
     }
-    gguf_free(g);
+    tierlm::gg::close(g);
     return out;
 }
 
@@ -1095,25 +1006,24 @@ json describe_model(const std::string& path, bool header_only = false) {
             return j;
         }
     }
-    gguf_init_params p{ true, nullptr };
-    gguf_context* g = gguf_init_from_file(path.c_str(), p);
+    tierlm::gg::File* g = tierlm::gg::open(path, nullptr, /*cut_ok=*/header_only);
     if (!g) { j["reason"] = "not a readable GGUF file"; return j; }
     auto str = [&](const std::string& k) -> std::string {
-        int64_t id = gguf_find_key(g, k.c_str());
-        return id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_STRING ? gguf_get_val_str(g, id) : "";
+        int64_t id = tierlm::gg::find_key(g, k.c_str());
+        return id >= 0 && tierlm::gg::kv_type(g, id) == tierlm::gg::Str ? tierlm::gg::val_str(g, id) : "";
     };
     // (a key that holds a number per layer, as Nemotron's do: the largest; nonzero: how many layers have one)
     auto u32 = [&](const std::string& k, int64_t* nonzero = nullptr) -> int64_t {
-        int64_t id = gguf_find_key(g, k.c_str());
-        if (id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_ARRAY &&
-            (gguf_get_arr_type(g, id) == GGUF_TYPE_INT32 || gguf_get_arr_type(g, id) == GGUF_TYPE_UINT32)) {
+        int64_t id = tierlm::gg::find_key(g, k.c_str());
+        if (id >= 0 && tierlm::gg::kv_type(g, id) == tierlm::gg::Arr &&
+            (tierlm::gg::arr_type(g, id) == tierlm::gg::I32 || tierlm::gg::arr_type(g, id) == tierlm::gg::U32)) {
             int64_t mx = 0, nz = 0;
-            const int32_t* d = (const int32_t*)gguf_get_arr_data(g, id);
-            for (size_t i = 0; i < gguf_get_arr_n(g, id); ++i) { mx = std::max<int64_t>(mx, d[i]); nz += d[i] != 0; }
+            const int32_t* d = (const int32_t*)tierlm::gg::arr_data(g, id);
+            for (size_t i = 0; i < tierlm::gg::arr_len(g, id); ++i) { mx = std::max<int64_t>(mx, d[i]); nz += d[i] != 0; }
             if (nonzero) *nonzero = nz;
             return mx;
         }
-        return id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_UINT32 ? (int64_t)gguf_get_val_u32(g, id) : 0;
+        return id >= 0 && tierlm::gg::kv_type(g, id) == tierlm::gg::U32 ? (int64_t)tierlm::gg::val_u32(g, id) : 0;
     };
     const std::string arch = str("general.architecture");
     j["arch"] = arch;
@@ -1132,6 +1042,7 @@ json describe_model(const std::string& path, bool header_only = false) {
     // A looped model (some layers run several times a token): it can guess ahead with one pass of its loop
     if (std::max(u32(arch + ".num_loops"), u32(arch + ".loop.count")) > 1) j["looped"] = true;
     j["experts"] = u32(arch + ".expert_count");
+    if (!Model::takes_connections(arch)) j["one_at_a_time"] = true;      // (Connections above 1: loaded with one, other requests wait their turn)
     j["experts_used"] = u32(arch + ".expert_used_count");
     j["ctx_train"] = u32(arch + ".context_length");
     // The sampling its makers recommend, when the file has it (general.sampling.*, as llama.cpp's converter writes
@@ -1139,11 +1050,11 @@ json describe_model(const std::string& path, bool header_only = false) {
     {
         json rec = json::object();
         auto num = [&](const char* k, const char* name) {
-            const int64_t id = gguf_find_key(g, k);
+            const int64_t id = tierlm::gg::find_key(g, k);
             if (id < 0) return;
-            const auto t = gguf_get_kv_type(g, id);
-            double v = t == GGUF_TYPE_FLOAT32 ? gguf_get_val_f32(g, id) : t == GGUF_TYPE_FLOAT64 ? gguf_get_val_f64(g, id)
-                     : t == GGUF_TYPE_INT32 ? gguf_get_val_i32(g, id) : t == GGUF_TYPE_UINT32 ? gguf_get_val_u32(g, id) : NAN;
+            const auto t = tierlm::gg::kv_type(g, id);
+            double v = t == tierlm::gg::F32 ? tierlm::gg::val_f32(g, id) : t == tierlm::gg::F64 ? tierlm::gg::val_f64(g, id)
+                     : t == tierlm::gg::I32 ? tierlm::gg::val_i32(g, id) : t == tierlm::gg::U32 ? tierlm::gg::val_u32(g, id) : NAN;
             if (std::isfinite(v)) rec[name] = std::round(v * 1000.0) / 1000.0;
         };
         num("general.sampling.temp", "temperature");
@@ -1160,14 +1071,15 @@ json describe_model(const std::string& path, bool header_only = false) {
     int64_t kv_layers = layers;
     // A multi-token-prediction (MTP) draft block, in the file or in a separate "mtp-" file next to it, makes
     // speculative decoding possible. A file that holds only a draft block is an add-on, not a model.
-    const bool mtp_arch = arch == "qwen35" || arch == "qwen35moe" || arch == "qwen3next" || arch == "qwen4exp" || arch == "sensenova_loop";
+    const bool mtp_arch = arch == "qwen35" || arch == "qwen35moe" || arch == "qwen3next" || arch == "qwen4exp" || arch == "sensenova_loop" ||
+                          arch == "nemochonk";
     bool has_layer0 = false;                             // any layer-0 tensor (Flash-Next's layers have no attn_norm)
-    for (int64_t k = 0; k < gguf_get_n_tensors(g) && !has_layer0; ++k) has_layer0 = std::strncmp(gguf_get_tensor_name(g, k), "blk.0.", 6) == 0;
+    for (int64_t k = 0; k < tierlm::gg::n_tensors(g) && !has_layer0; ++k) has_layer0 = std::strncmp(tierlm::gg::tensor_name(g, k), "blk.0.", 6) == 0;
     const bool draft_only = u32(arch + ".nextn_predict_layers") > 0 && !has_layer0;
     if (draft_only) {
         j["kind"] = "draft";
         j["reason"] = "Draft add-on (MTP) that speeds up its model with speculative decoding; not a model on its own";
-        gguf_free(g);
+        tierlm::gg::close(g);
         return j;
     }
     if (mtp_arch) {                                       // (a separate file is used over a built-in block: Model::load)
@@ -1188,7 +1100,7 @@ json describe_model(const std::string& path, bool header_only = false) {
         kv_layers = layers / interval;
         j["hybrid"] = true;
     }
-    if (arch == "nemotron_h_moe") {                       // only its few attention blocks keep keys and values
+    if (arch == "nemotron_h_moe" || arch == "nemochonk") {   // only its few attention blocks keep keys and values
         int64_t nz = 0;
         u32(arch + ".attention.head_count_kv", &nz);
         kv_layers = nz;
@@ -1204,19 +1116,19 @@ json describe_model(const std::string& path, bool header_only = false) {
                        arch == "inkling2" || arch == "inkling2_loop")) {
         auto per_layer = [&](const std::string& k, int64_t dflt) {
             std::vector<int64_t> v((size_t)layers, dflt);
-            const int64_t id = gguf_find_key(g, k.c_str());
-            if (id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_ARRAY &&
-                (gguf_get_arr_type(g, id) == GGUF_TYPE_INT32 || gguf_get_arr_type(g, id) == GGUF_TYPE_UINT32)) {
-                const int32_t* d = (const int32_t*)gguf_get_arr_data(g, id);
-                for (size_t i = 0; i < v.size() && i < gguf_get_arr_n(g, id); ++i) v[i] = d[i] > 0 ? d[i] : dflt;
-            } else if (id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_UINT32) v.assign(v.size(), (int64_t)gguf_get_val_u32(g, id));
+            const int64_t id = tierlm::gg::find_key(g, k.c_str());
+            if (id >= 0 && tierlm::gg::kv_type(g, id) == tierlm::gg::Arr &&
+                (tierlm::gg::arr_type(g, id) == tierlm::gg::I32 || tierlm::gg::arr_type(g, id) == tierlm::gg::U32)) {
+                const int32_t* d = (const int32_t*)tierlm::gg::arr_data(g, id);
+                for (size_t i = 0; i < v.size() && i < tierlm::gg::arr_len(g, id); ++i) v[i] = d[i] > 0 ? d[i] : dflt;
+            } else if (id >= 0 && tierlm::gg::kv_type(g, id) == tierlm::gg::U32) v.assign(v.size(), (int64_t)tierlm::gg::val_u32(g, id));
             return v;
         };
         std::vector<bool> swa((size_t)layers, false);
-        const int64_t pid = gguf_find_key(g, (arch + ".attention.sliding_window_pattern").c_str());
-        if (pid >= 0 && gguf_get_kv_type(g, pid) == GGUF_TYPE_ARRAY && gguf_get_arr_type(g, pid) == GGUF_TYPE_BOOL) {
-            const bool* d = (const bool*)gguf_get_arr_data(g, pid);
-            for (size_t i = 0; i < swa.size() && i < gguf_get_arr_n(g, pid); ++i) swa[i] = d[i];
+        const int64_t pid = tierlm::gg::find_key(g, (arch + ".attention.sliding_window_pattern").c_str());
+        if (pid >= 0 && tierlm::gg::kv_type(g, pid) == tierlm::gg::Arr && tierlm::gg::arr_type(g, pid) == tierlm::gg::Bool) {
+            const bool* d = (const bool*)tierlm::gg::arr_data(g, pid);
+            for (size_t i = 0; i < swa.size() && i < tierlm::gg::arr_len(g, pid); ++i) swa[i] = d[i];
         } else {
             const int64_t pat = pid >= 0 ? u32(arch + ".attention.sliding_window_pattern") : (arch == "gpt-oss" ? 2 : 6);
             for (int64_t i = 0; i < layers; ++i)
@@ -1241,12 +1153,12 @@ json describe_model(const std::string& path, bool header_only = false) {
     if (arch == "deepseek2" && layers)                    // latent attention: one compressed vector per token per layer
         j["kv_bytes_per_token"] = kv_layers * (u32(arch + ".attention.kv_lora_rank") + u32(arch + ".rope.dimension_count")) * 2;
     if (arch == "deepseek4") {                            // compressed: a 512-wide entry per 4 or 128 tokens per layer
-        const int64_t id = gguf_find_key(g, "deepseek4.attention.compress_ratios");
+        const int64_t id = tierlm::gg::find_key(g, "deepseek4.attention.compress_ratios");
         const int64_t hd = head_dim ? head_dim : 512, ik = u32(arch + ".attention.indexer.key_length");
         double per = 0;
-        if (id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_ARRAY && gguf_get_arr_type(g, id) == GGUF_TYPE_INT32)
-            for (size_t i = 0; i < gguf_get_arr_n(g, id) && (int64_t)i < layers; ++i) {
-                const int r = ((const int32_t*)gguf_get_arr_data(g, id))[i];
+        if (id >= 0 && tierlm::gg::kv_type(g, id) == tierlm::gg::Arr && tierlm::gg::arr_type(g, id) == tierlm::gg::I32)
+            for (size_t i = 0; i < tierlm::gg::arr_len(g, id) && (int64_t)i < layers; ++i) {
+                const int r = ((const int32_t*)tierlm::gg::arr_data(g, id))[i];
                 if (r > 0) per += 2.0 * (hd + (r == 4 ? ik : 0)) / r;
             }
         j["kv_bytes_per_token"] = (int64_t)std::ceil(per);
@@ -1258,14 +1170,14 @@ json describe_model(const std::string& path, bool header_only = false) {
         j["dims"] = embd;
         if (tk == "bert") { j["embedding"] = true; j["reason"] = "Embedding model: load it next to a chat model (side menu, Model info, Embedding model)"; }
         else j["reason"] = "embedding model with the " + (tk.empty() ? std::string("unknown") : tk) + " tokenizer, not supported yet";
-        gguf_free(g);
+        tierlm::gg::close(g);
         return j;
     }
     // PrismML's Bonsai 2 (ternary weights): an architecture and weight types tierlm knows, but the weights are stored
     // rotated (a Hadamard transform, declared under prism.hadamard.*), and running them without the matching
     // transform gives gibberish. Refused until tierlm applies it.
     bool rotated = false;
-    for (int64_t i = 0; i < gguf_get_n_kv(g) && !rotated; ++i) rotated = std::strncmp(gguf_get_key(g, i), "prism.hadamard", 14) == 0;
+    for (int64_t i = 0; i < tierlm::gg::n_kv(g) && !rotated; ++i) rotated = std::strncmp(tierlm::gg::key(g, i), "prism.hadamard", 14) == 0;
     if (rotated) j["reason"] = "Bonsai 2 (ternary weights stored in a rotated form) is not supported yet";
     else if (arch_supported(arch) && (tk == "gpt2" || tk == "llama" || tk == "gemma4")) j["supported"] = true;
     else if (arch_supported(arch)) j["reason"] = "the " + (tk.empty() ? std::string("unknown") : tk) + " tokenizer is not supported yet";
@@ -1279,7 +1191,7 @@ json describe_model(const std::string& path, bool header_only = false) {
     // (whether it can be used depends on the load: experts split between VRAM and RAM; see Speculator::self_draft).
     if (j.value("experts", 0) > 0 && !j.value("mtp", false) && arch != "nemotron_h_moe" && arch != "qwen4exp") j["self_draft"] = true;
     if (j.value("looped", false) && !j.value("mtp", false)) j["self_draft"] = true;   // (or with one pass of its loop)
-    gguf_free(g);
+    tierlm::gg::close(g);
     return j;
 }
 
@@ -1322,11 +1234,10 @@ fs::path vision_file_for(const std::string& model_path, int n_embd, const std::s
                 if (what.empty() ? !close_by : common < 6) continue;         // another model's, or can't tell
             }
             if (!is_vision_file(f.path().u8string())) continue;
-            gguf_init_params gp{ true, nullptr };
-            if (gguf_context* g = gguf_init_from_file(f.path().u8string().c_str(), gp)) {
-                const int64_t id = gguf_find_key(g, "clip.vision.projection_dim");
-                const int64_t dim = id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_UINT32 ? (int64_t)gguf_get_val_u32(g, id) : 0;
-                gguf_free(g);
+            if (tierlm::gg::File* g = tierlm::gg::open(f.path().u8string())) {
+                const int64_t id = tierlm::gg::find_key(g, "clip.vision.projection_dim");
+                const int64_t dim = id >= 0 && tierlm::gg::kv_type(g, id) == tierlm::gg::U32 ? (int64_t)tierlm::gg::val_u32(g, id) : 0;
+                tierlm::gg::close(g);
                 if (n_embd > 0 && dim > 0 && dim != n_embd) continue;      // another model's eyes
             }
             const int prec = name.find("f16") != std::string::npos ? 3 : name.find("f32") != std::string::npos ? 2 : name.find("q8") != std::string::npos ? 1 : 0;
@@ -1611,7 +1522,7 @@ std::string lan_address() {
     return ip;
 }
 
-// Everything tierlm and ggml print (the black window's text) is also kept for the page's console: stderr is
+// Everything tierlm prints (the black window's text) is also kept for the page's console: stderr is
 // redirected into a pipe, and a thread copies each line to the real stderr and into a ring of recent lines.
 // Every line gets the local time it was printed (HH:MM:SS), in the black window and on the page.
 std::string clock_now() {
@@ -1701,7 +1612,7 @@ void capture_stderr() {
     if (_pipe(fds, 1 << 16, _O_BINARY) != 0) return;
     const int orig = _dup(2);
     if (orig < 0 || _dup2(fds[1], 2) != 0) return;
-    // Engines loaded later (the ggml DLLs, each with its own C runtime) pick up the pipe as their stderr too.
+    // Libraries loaded later (each with its own C runtime) pick up the pipe as their stderr too.
     SetStdHandle(STD_ERROR_HANDLE, (HANDLE)_get_osfhandle(fds[1]));
     auto rd = [](int fd, char* b, unsigned n) { return _read(fd, b, n); };
     auto wr = [](int fd, const char* b, unsigned n) { return _write(fd, b, n); };
@@ -1761,9 +1672,9 @@ void capture_stderr() {
     }).detach();
 }
 
-// Lines from ggml and the GPU drivers, shown in the console's Verbose view only.
+// Lines from the GPU drivers, shown in the console's Verbose view only.
 bool verbose_line(const std::string& t) {
-    static const char* pre[] = {"ggml_", "load_backend", "register_", "ggml-", "  Device", "found ", "Device ", "repack", "vk", "llama_"};
+    static const char* pre[] = {"  Device", "found ", "Device "};
     for (const char* p : pre) if (t.compare(0, std::strlen(p), p) == 0) return true;
     return false;
 }
@@ -1774,16 +1685,16 @@ bool verbose_line(const std::string& t) {
 // compares it with this PC's, to say when the saved settings may no longer be the fastest.
 static std::string this_pc() {
     std::string pc;
-    for (size_t d = 0; d < ggml_backend_dev_count(); ++d) {
-        ggml_backend_dev_t dv = ggml_backend_dev_get(d);
-        if (ggml_backend_dev_type(dv) != GGML_BACKEND_DEVICE_TYPE_GPU) continue;
-        const std::string nm = ggml_backend_dev_description(dv);
-        if (pc.find(nm) != std::string::npos) continue;      // (the same card through CUDA and Vulkan)
+    for (size_t d = 0; d < tmem::dev_count(); ++d) {
+        Device* dv = tmem::dev_get(d);
+        if (tmem::dev_type(dv) != DevType::Gpu) continue;
+        const std::string nm = tmem::dev_about(dv);
+        if (pc.find(nm) != std::string::npos) continue;
         if (!pc.empty()) pc += " + ";
         pc += nm;
     }
     size_t fr = 0, tot = 0;
-    if (ggml_backend_dev_t cd = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) ggml_backend_dev_memory(cd, &fr, &tot);
+    if (Device* cd = tmem::dev_by_type(DevType::Cpu)) tmem::dev_memory(cd, &fr, &tot);
     if (!pc.empty()) pc += ", ";
     pc += std::to_string((tot + (512ull << 20)) >> 30) + " GB RAM";
     return pc;
@@ -1792,30 +1703,22 @@ static std::string this_pc() {
 // Events to a streaming page, written by a thread of their own (0.9.11): push() never waits for the page, and what
 // piled up goes out in one write. A failed write ends it: push() then says false, as sink.write did.
 // The graphics stack, for the summary line (0.9.11): "CUDA 12.9, driver 591.44" (the toolkit tierlm's CUDA engine
-// was built with, and NVIDIA's driver, read through NVML, which comes with it) and "Vulkan 1.4.321" (the Vulkan loader's
-// version). Empty parts are left out; nothing is loaded that isn't there already.
-static std::string load_sym_lib_version(bool cuda) {
+// was built with, and NVIDIA's driver, read through NVML, which comes with it). Empty parts are left out; nothing is loaded that isn't there already.
+static std::string nvidia_driver_version() {
 #ifdef _WIN32
-    HMODULE h = LoadLibraryA(cuda ? "nvml.dll" : "vulkan-1.dll");
+    HMODULE h = LoadLibraryA("nvml.dll");
     auto sym = [&](const char* n) { return h ? (void*)GetProcAddress(h, n) : nullptr; };
 #else
-    void* h = dlopen(cuda ? "libnvidia-ml.so.1" : "libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+    void* h = dlopen("libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL);
     auto sym = [&](const char* n) { return h ? dlsym(h, n) : nullptr; };
 #endif
     std::string out;
     if (!h) return out;
-    if (cuda) {
-        auto init = (int (*)())sym("nvmlInit_v2");
-        auto ver = (int (*)(char*, unsigned))sym("nvmlSystemGetDriverVersion");
-        auto shut = (int (*)())sym("nvmlShutdown");
-        char b[96] = {};
-        if (init && ver && init() == 0) { if (ver(b, sizeof(b)) == 0) out = b; if (shut) shut(); }
-    } else {
-        auto ver = (int (*)(uint32_t*))sym("vkEnumerateInstanceVersion");
-        uint32_t v = 0;
-        if (ver && ver(&v) == 0 && v)
-            out = std::to_string(v >> 22 & 0x7f) + "." + std::to_string(v >> 12 & 0x3ff) + "." + std::to_string(v & 0xfff);
-    }
+    auto init = (int (*)())sym("nvmlInit_v2");
+    auto ver = (int (*)(char*, unsigned))sym("nvmlSystemGetDriverVersion");
+    auto shut = (int (*)())sym("nvmlShutdown");
+    char b[96] = {};
+    if (init && ver && init() == 0) { if (ver(b, sizeof(b)) == 0) out = b; if (shut) shut(); }
     return out;
 }
 static std::string gpu_api_text(const std::string& backend) {
@@ -1825,17 +1728,23 @@ static std::string gpu_api_text(const std::string& backend) {
 #ifdef TIERLM_CUDA_TOOLKIT
             s += std::string(" ") + TIERLM_CUDA_TOOLKIT;
 #endif
-            const std::string d = load_sym_lib_version(true);
+            const std::string d = nvidia_driver_version();
             if (!d.empty()) s += ", driver " + d;
             return s;
         }();
         return t;
     }
-    if (backend == "Vulkan") {
-        static const std::string t = [] { const std::string v = load_sym_lib_version(false); return v.empty() ? std::string("Vulkan") : "Vulkan " + v; }();
-        return t;
-    }
     return backend;
+}
+
+// The model families the engine runs (src/model_api.h).
+std::vector<std::string> engine_families() {
+#if defined(TIERLM_ENGINE_SETTING)
+    static const std::vector<std::string> f = new_engine_families();
+    return f;
+#else
+    return {};
+#endif
 }
 
 struct AsyncSink {
@@ -1847,23 +1756,54 @@ struct AsyncSink {
     std::atomic<bool> alive{true};
     std::thread th;
     bool direct = false;                              // (written right here instead, as before 0.9.11: for A/B checks)
+    // (0.9.14) Merged events, for a client that asks for them ("merge_tokens": true; the page does): what arrives
+    // between two writes goes out as one event instead of one per token. merge(add) folds one token into the caller's
+    // pending state; pend_out turns that state into the event's text and empties it. Both run under this sink's lock,
+    // and the state is the caller's (kept alive by pend_out's captures). slice_ms: at most one write per this many ms
+    // (the page draws once a screen frame, so 8 ms loses nothing it shows). Without merge() nothing here changes.
+    std::function<std::string()> pend_out;
+    bool pend = false;
+    int slice_ms = 0;
     explicit AsyncSink(httplib::DataSink& s, bool direct_ = false) : sink(s), direct(direct_) { if (!direct) th = std::thread([this] { run(); }); }
     void run() {
+        auto last = std::chrono::steady_clock::time_point{};
         for (;;) {
             std::string batch;
             {
                 std::unique_lock<std::mutex> l(m);
-                cv.wait(l, [&] { return closing || !q.empty(); });
-                if (q.empty() && closing) return;
+                cv.wait(l, [&] { return closing || !q.empty() || pend; });
+                if (q.empty() && !pend && closing) return;
+                if (slice_ms > 0 && !closing) {           // (merging: wait out the rest of the slice; more tokens fold in)
+                    const auto due = last + std::chrono::milliseconds(slice_ms);
+                    cv.wait_until(l, due, [&] { return closing; });
+                }
                 batch.swap(q);
+                if (pend) { batch += pend_out(); pend = false; }
             }
+            last = std::chrono::steady_clock::now();
             if (alive && !sink.write(batch.data(), batch.size())) alive = false;
         }
     }
     bool push(const std::string& s) {
         if (!alive) return false;
         if (direct) { if (!sink.write(s.data(), s.size())) alive = false; return alive.load(); }
-        { std::lock_guard<std::mutex> l(m); q += s; }
+        {
+            std::lock_guard<std::mutex> l(m);
+            if (pend) { q += pend_out(); pend = false; }  // (merged tokens first: events keep their order)
+            q += s;
+        }
+        cv.notify_one();
+        return true;
+    }
+    template <class F> bool merge(F&& add) {
+        if (!alive) return false;
+        if (direct) {
+            std::string s;
+            { std::lock_guard<std::mutex> l(m); add(); s = pend_out(); }
+            if (!sink.write(s.data(), s.size())) alive = false;
+            return alive.load();
+        }
+        { std::lock_guard<std::mutex> l(m); add(); pend = true; }
         cv.notify_one();
         return true;
     }
@@ -1875,6 +1815,53 @@ struct AsyncSink {
         if (th.joinable()) th.join();
     }
     ~AsyncSink() { finish(); }
+};
+
+// (0.9.14) The page's token events merged (AsyncSink::merge): one "tokens" event per write, with each token's text,
+// position and how long before the newest one it came (so speeds drawn from arrival times stay right), and every
+// token's picks packed as base64 of 16-bit numbers (token by token, layer by layer; 0xFFFF: none): reading 320
+// numbers a token as JSON was the page's biggest cost at a few hundred tokens a second.
+struct TokenBatch {
+    json texts = json::array();
+    std::vector<int> pasts;
+    std::vector<double> at;                           // (seconds, steady clock)
+    std::string picks;                                // (2 bytes a pick, little-endian)
+    int layers = 0;
+    double tps = 0;
+    int n_past = 0;
+    void add(const std::string& text, double t, int past, const std::vector<int32_t>& r, int L, int K) {
+        texts.push_back(text); pasts.push_back(past); tps = t; n_past = past;
+        at.push_back(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
+        if (K <= 0 || L <= 0) return;
+        layers = L;
+        const bool have = r.size() >= (size_t)L * K;
+        for (size_t i = 0; i < (size_t)L * K; ++i) {
+            const int32_t e = have ? r[i] : -1;
+            const uint16_t v = e < 0 || e > 0xFFFE ? 0xFFFF : (uint16_t)e;
+            picks += (char)(v & 0xFF); picks += (char)(v >> 8);
+        }
+    }
+    static std::string b64(const std::string& in) {
+        static const char* T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        std::string o;
+        o.reserve((in.size() + 2) / 3 * 4);
+        size_t i = 0;
+        for (; i + 2 < in.size(); i += 3) {
+            const uint32_t v = (uint8_t)in[i] << 16 | (uint8_t)in[i + 1] << 8 | (uint8_t)in[i + 2];
+            o += T[v >> 18]; o += T[v >> 12 & 63]; o += T[v >> 6 & 63]; o += T[v & 63];
+        }
+        if (i + 1 == in.size()) { const uint32_t v = (uint8_t)in[i] << 16; o += T[v >> 18]; o += T[v >> 12 & 63]; o += "=="; }
+        else if (i + 2 == in.size()) { const uint32_t v = (uint8_t)in[i] << 16 | (uint8_t)in[i + 1] << 8; o += T[v >> 18]; o += T[v >> 12 & 63]; o += T[v >> 6 & 63]; o += '='; }
+        return o;
+    }
+    std::string take() {
+        json ago = json::array();
+        for (double x : at) ago.push_back(std::round((at.back() - x) * 1e4) / 10);   // (ms, 0.1 ms steps)
+        json j = {{"type", "tokens"}, {"n", (int)pasts.size()}, {"texts", std::move(texts)}, {"tps", tps}, {"n_past", n_past},
+                  {"pasts", pasts}, {"ago", std::move(ago)}, {"layers", layers}, {"picks", b64(picks)}};
+        texts = json::array(); pasts.clear(); at.clear(); picks.clear();
+        return "data: " + dump(j) + "\n\n";
+    }
 };
 
 int main(int argc, char** argv) {
@@ -1952,11 +1939,6 @@ int main(int argc, char** argv) {
     }
     // When tierlm stops on an error, say so last, in the window and the log file (the engines' checks, a C++
     // error nobody caught, a crash).
-    ggml_set_abort_callback([](const char* msg) {
-        std::fprintf(stderr, "%s\n", msg);
-        last_words("an engine check failed (the line above). Please send us this window's last lines" +
-                   std::string(g_logf_path.empty() ? "" : ", or the log file") + ".");
-    });
     std::set_terminate([] {
         std::string why = "an error nobody caught";
         if (auto ep = std::current_exception()) {
@@ -1978,9 +1960,7 @@ int main(int argc, char** argv) {
     for (int sig : {SIGSEGV, SIGBUS, SIGFPE, SIGILL})
         std::signal(sig, [](int sg) { last_words("a crash (signal " + std::to_string(sg) + ")"); std::signal(sg, SIG_DFL); std::raise(sg); });
 #endif
-    load_backends();                     // in release builds: the best CPU engine for this PC, and the GPU engines
-    // Testing hook: TIERLM_RPC=host:port adds a tierlm-rpc-server as a stand-in GPU.
-    if (const char* ep = std::getenv("TIERLM_RPC")) add_rpc_server(ep);
+    load_backends();
     Engine eng;
     eng.threads = a.threads;
     std::shared_timed_mutex mu;                 // one load or generation at a time
@@ -2053,6 +2033,9 @@ int main(int argc, char** argv) {
     std::function<bool()> load_abort;    // set while Find the fastest settings runs: true once it was cancelled, which
                                          // stops a load part-way (the load throws "cancelled")
     std::atomic<float> load_progress{0.0f};
+    // Signs of life for the page while it waits (Find the fastest settings): words written since the start, and the
+    // length of the prompt being read now (0: none). Counted where the work is done, so they stand still if it does.
+    std::atomic<long long> work_words{0}, work_reading{0};
 
     // tierlm's own models folder: "models" next to it (or --models). Downloads always go there, and its models are
     // always listed (ids "@tierlm/<path>"), whichever folder is chosen for browsing (LM Studio's, say).
@@ -2099,11 +2082,11 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "this PC: %s | %s | CPU engine: %s | NVIDIA driver %s, CUDA %s (tierlm's: %s)\n",
                      sp.os.c_str(), sp.cpu.c_str(), cpu_features().c_str(), sp.nvidia_driver.empty() ? "-" : sp.nvidia_driver.c_str(),
                      sp.cuda_driver.empty() ? "-" : sp.cuda_driver.c_str(), sp.cuda_runtime.empty() ? "-" : sp.cuda_runtime.c_str());
-        for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
-            ggml_backend_dev_t d = ggml_backend_dev_get(i);
+        for (size_t i = 0; i < tmem::dev_count(); ++i) {
+            Device* d = tmem::dev_get(i);
             size_t fr = 0, tot = 0;
-            ggml_backend_dev_memory(d, &fr, &tot);
-            std::fprintf(stderr, "  device %s (%s): %.1f GB, %.1f GB free\n", ggml_backend_dev_name(d), ggml_backend_dev_description(d), tot / 1e9, fr / 1e9);
+            tmem::dev_memory(d, &fr, &tot);
+            std::fprintf(stderr, "  device %s (%s): %.1f GB, %.1f GB free\n", tmem::dev_name(d), tmem::dev_about(d), tot / 1e9, fr / 1e9);
         }
     }
     // A model file's id: its path inside the chosen folder, or "@tierlm/" + its path inside tierlm's own folder.
@@ -2179,12 +2162,17 @@ int main(int argc, char** argv) {
         load_progress = 0.0f;
         loading = true;
         struct Done { std::atomic<bool>& b; ~Done() { b = false; } } done{loading};
+        if (o.parallel > 1 && info.value("one_at_a_time", false)) {
+            std::fprintf(stderr, "connections: this kind of model writes one reply at a time: loaded with 1 instead of %d, other requests wait their turn\n", o.parallel);
+            if (o.max_ctx > 0) o.max_ctx /= o.parallel;
+            o.parallel = 1;
+        }
         eng.model = Model::load(path, o);
         eng.ctx_per = eng.model->max_ctx();
         if (o.parallel > 1) {            // several connections: each gets its share of the cache
             eng.slots.resize(o.parallel);
             eng.free_slots = o.parallel;
-            eng.ctx_per = eng.model->max_ctx() / o.parallel;
+            eng.ctx_per = eng.model->seq_ctx();
             eng.batch.start(eng.model.get(), &eng.threads);
             std::fprintf(stderr, "connections: %d at once, %d tokens of context each\n", o.parallel, eng.ctx_per);
         }
@@ -2192,6 +2180,12 @@ int main(int argc, char** argv) {
         // (Qwen3.6-35B-A3B, RTX 3070 laptop: 35 tok/s with 1 or 2, 28 with 3); dense models do best with 3.
         if (eng.draft_max <= 0) eng.draft_max = eng.model->hparams().is_moe() ? 2 : 3;
         if (opt.mtp) eng.spec = eng.make_spec(eng.draft_max);      // (no draft layer: guesses from the VRAM experts, if split)
+        // (said plainly: a DFlash drafter beside the model guesses nothing when this load has speculative decoding off,
+        //  e.g. a saved "Find the fastest settings" result that measured guessing slower; replies then show only prompt lookup)
+        if (!opt.mtp && opt.dflash && !dflash_companion(path).empty())
+            std::fprintf(stderr, "speculative decoding: OFF for this load, so the DFlash drafter in %s isn't used (turn on Speculative "
+                                 "in the model's settings; a saved Find the fastest settings result may have turned it off)\n",
+                         dflash_companion(path).c_str());
         if (eng.spec && !eng.model->has_mtp() && !eng.model->has_dflash())
             std::fprintf(stderr, "speculative decoding: guesses from the experts in VRAM, %d per check\n", eng.draft_max);
         eng.spec_changed();
@@ -2203,15 +2197,8 @@ int main(int argc, char** argv) {
                 try {
                     // with the chat model's own GPU (on it, or helping), never another chip
                     const auto& gp = eng.model->placement().gpus;
-                    const std::string where = opt.device == "cpu" || !eng.model->on_gpu() ? "cpu"
-                                            : gp.empty() ? std::string("auto") : "auto:" + gp[0].name;
-                    // (never in the room the chat model keeps free for its working memory: right after a load most
-                    // of it still shows as free, as the GPU takes it when long prompts come. With the image reader in
-                    // it, Windows lent the card RAM for those, or a kernel couldn't load at all: "shared object
-                    // initialization failed", Flash-Next on an RTX 5090. So it goes on the card only when there is
-                    // room for it beyond all of that: a model wholly in VRAM with VRAM to spare.)
-                    const size_t kept = (size_t)std::max(0, eng.model->placement().vram_reserve_mb) << 20;
-                    eng.vision = Vision::load(vf.u8string(), where, kept);
+                    const std::string where = gp.empty() ? std::string("auto") : "auto:" + gp[0].name;
+                    eng.vision = Vision::load(vf.u8string(), where);
                     eng.vision_file = vf.filename().u8string();
                     std::fprintf(stderr, "vision: %s on %s (%.0f MB)\n", eng.vision_file.c_str(), eng.vision->device_name().c_str(),
                                  eng.vision->weight_bytes() / 1048576.0);
@@ -2277,10 +2264,10 @@ int main(int argc, char** argv) {
         const Placement& pl = eng.model->placement();
         std::string where;                      // how much is in RAM: it decides the speed, and it can change with the context
         if (pl.all_on_gpu()) where = ", all on the GPU";
-        else if (eng.model->on_gpu() && pl.cpu_weights > 0) {
+        else if (eng.model->on_gpu() && pl.cpu_weights + pl.pool_bytes > 0) {
             char b[160];
-            std::snprintf(b, sizeof b, ", %.1f GB in RAM (%d of %d layers' attention and %d of %d %s in VRAM)", pl.cpu_weights / 1e9,
-                          pl.attn_gpu, pl.layers, pl.ffn_gpu, pl.layers, eng.model->hparams().is_moe() ? "layers' experts" : "feed-forwards");
+            std::snprintf(b, sizeof b, ", %.1f GB in RAM (%d of %d layers' attention and %d of %d %s in VRAM)", (pl.cpu_weights + pl.pool_bytes) / 1e9,
+                          pl.attn_gpu, pl.layers, pl.ffn_gpu + pl.ffn_lent, pl.layers, eng.model->hparams().is_moe() ? "layers' experts" : "feed-forwards");
             where = b;
         }
         std::fprintf(stderr, "loaded %s (%s, %s chat format) on %s%s in %.1fs\n", path.c_str(), eng.model->arch().c_str(),
@@ -2338,11 +2325,21 @@ int main(int argc, char** argv) {
         o.batch = body.value("batch", 0);
         o.experts_used = body.value("experts_used", 0);
         o.vram_budget_mb = body.value("vram_limit_mb", 0);
+        o.ram_keep_mb = body.value("ram_keep_mb", 0);
         o.split_mode = body.value("split_mode", std::string("auto"));
         o.mtp = body.value("speculative", false);      // load the MTP draft block for speculative decoding
         o.dflash = body.value("dflash", true);         // ...or a DFlash 2 drafter beside the model, when there is one (0.9.11)
-        o.multi_gpu = body.value("multi_gpu", true);
         o.live_hot = body.value("live_experts", false);  // VRAM experts follow the conversation (see LoadOptions::live_hot)
+        o.lend_vram = body.value("lend_vram", true);     // (0.9.13) VRAM lent to experts (see LoadOptions::lend_vram)
+        o.bf16_q8 = body.value("bf16_q8", true);         // (engine) BF16 product weights read as Q8_0 (see LoadOptions::bf16_q8)
+        // The engine writes every reply: no setting. ("engine", "engine_v2" and
+        // "engine_v2_drafter" of older pages, scripts and saved settings are ignored.) "engine_v2_accept" (default false):
+        // see TIERLM_Q4X_CARD_SAMPLING.
+        eng.v2 = !engine_families().empty();
+        eng.dev_accept = eng.v2 && body.value("engine_v2_accept", false);
+        // How many guesses a check has: by what each costs on this PC (the default), or the older rule where Find the
+        // fastest settings measured that one faster for this model (saved with its settings). TIERLM_DRAFT_COST wins.
+        eng.draft_cost = body.value("draft_cost", true);
         // the page's "Split context memory" setting (every model), then what Find the fastest settings measured for this one
         {
             const std::string cs = body.value("context_split", std::string());
@@ -2480,11 +2477,11 @@ int main(int argc, char** argv) {
             {"device_type", eng.model->integrated_gpu() ? "igpu" : eng.model->on_gpu() ? "gpu" : "cpu"},
             {"weights_bytes", eng.model->weights_bytes()}, {"kv_bytes", eng.model->kv_bytes()},
             {"device_free", free}, {"device_total", total},
-            {"kv_type", eng.model->kv_type()}, {"flash_attn", eng.model->flash_attn()}, {"flash_attn_writing", eng.model->ink_fa()}, {"load_s", eng.load_s},
+            {"kv_type", eng.model->kv_type()}, {"flash_attn", eng.model->flash_attn()}, {"flash_attn_writing", eng.model->flash_attn()}, {"load_s", eng.load_s},
             {"batch", eng.model->batch()}, {"experts_default", eng.model->experts_default()}, {"seed", eng.seed},
-            {"vram_weights", eng.model->placement().gpu_weights}, {"ram_weights", eng.model->placement().cpu_weights}, {"ram_table", eng.model->ram_table_bytes()},
-            {"kv_on_gpu", eng.model->placement().kv_on_gpu}, {"all_on_gpu", eng.model->placement().all_on_gpu()}, {"attn_gpu", eng.model->placement().attn_gpu},
-            {"ffn_gpu", eng.model->placement().ffn_gpu}, {"kv_gpu_layers", eng.model->placement().kv_gpu_layers},
+            {"vram_weights", eng.model->placement().gpu_weights}, {"ram_weights", eng.model->placement().cpu_weights + eng.model->placement().pool_bytes}, {"ram_table", eng.model->ram_table_bytes()},
+            {"expert_layers", eng.model->placement().expert_layers}, {"kv_on_gpu", eng.model->placement().kv_on_gpu}, {"all_on_gpu", eng.model->placement().all_on_gpu()}, {"attn_gpu", eng.model->placement().attn_gpu},
+            {"ffn_gpu", eng.model->placement().ffn_gpu + eng.model->placement().ffn_lent}, {"kv_gpu_layers", eng.model->placement().kv_gpu_layers},
             {"kv_stream", eng.model->kv_stream()}, {"kv_streamed_bytes", eng.model->kv_streamed_bytes()},
             {"kv_staging_bytes", eng.model->kv_staging_bytes()},
             {"split_mode", eng.model->placement().mode},
@@ -2515,11 +2512,12 @@ int main(int argc, char** argv) {
             {"think_level", !eng.qwen4 ? std::string() : !eng.thinking ? std::string("off") : eng.effort == "low" ? std::string("low") : eng.effort == "xhigh" ? std::string("xhigh") : std::string("high")},
             {"vision_device", eng.vision ? eng.vision->device_name() : std::string()}, {"image_tokens", eng.image_tokens_for(0)},
             {"speculative", eng.spec != nullptr}, {"draft_max", eng.draft_max}, {"lookup", eng.lookup_len()}, {"lookup_setting", eng.lookup}, {"has_draft_block", hp.n_nextn > 0},
+            {"draft_cost", eng.spec && (eng.model->has_mtp() || eng.model->has_dflash()) && eng.spec->cost_mode()},   // (the guess rule)
             {"draft_adapt", eng.spec && eng.spec->adaptive() ? (eng.model->has_dflash() ? std::min(eng.spec->adaptive_most(), eng.model->dflash_config()->block - 1) : eng.spec->adaptive_most()) : 0},   // (guesses a check go up to this when they pay)
             {"fast_cores", [&] { std::string w; return fast_cores_on() && !fast_cpus(&w).empty() && eng.threads <= (int)fast_cpus().size() ? w : std::string(); }()}, {"mtp_loaded", eng.model->has_mtp()}, {"dflash", eng.model->dflash_path()}, {"self_draft", !eng.model->has_mtp() && !eng.model->has_dflash() && eng.can_guess()}, {"looped", eng.model->hparams().looped()}, {"ffn_vram", eng.model->placement().ffn_vram},
             {"hot_experts", eng.model->placement().hot_experts}, {"hot_share", eng.hot_share}, {"hot", eng.model->placement().hot},
             {"live_experts", eng.model->live_hot()},
-            {"ssd_weights", eng.model->placement().ssd_weights}, {"ssd_layers", eng.model->placement().ssd_layers}, {"ssd_ngram", eng.model->placement().ssd_ngram},
+            {"ssd_weights", eng.model->placement().ssd_weights + eng.model->placement().file_rest}, {"ssd_experts", eng.model->placement().file_rest_experts}, {"ssd_layers", eng.model->placement().ssd_layers}, {"ssd_ngram", eng.model->placement().ssd_ngram},
             {"ssd_file", eng.model->placement().ssd_file},
             {"live", [&] { const auto& s = eng.model->live_stats();
                            return json{{"picks", s.picks}, {"hits", s.hits}, {"swaps", s.swaps}, {"swap_ms", std::round(s.swap_ms)}}; }()},
@@ -2528,23 +2526,24 @@ int main(int argc, char** argv) {
                                return json{{"moves", m.moves}, {"move_bytes", m.move_bytes}, {"move_ms", std::round(m.move_ms)},
                                            {"stream_steps", m.stream_steps}, {"stream_bytes", m.stream_bytes}, {"stream_ms", std::round(m.stream_ms)},
                                            // (the word table left out: it's always in RAM, and a word reads one row)
-                                           {"ram_weights", pl.cpu_weights - std::min<uint64_t>(pl.cpu_weights, eng.model->ram_table_bytes())},
+                                           {"ram_weights", pl.pool_bytes + pl.cpu_weights - std::min<uint64_t>(pl.cpu_weights, eng.model->ram_table_bytes())},
                                            {"ram_pinned", pl.pinned_weights - std::min<uint64_t>(pl.pinned_weights, eng.model->ram_table_bytes())},
                                            {"last", {{"moves", eng.last_moves}, {"bytes", eng.last_move_bytes}, {"ms", std::round(eng.last_move_ms)},
                                                      {"vram_pct", eng.last_vram_pct}}}}; }()},
-            {"learned_tokens", [&] { double t = 0; for (float v : eng.usage) t += v; return hp.n_layer * hp.n_expert_used > 0 ? (long long)(t / (hp.n_layer * hp.n_expert_used)) : 0LL; }()},
+            {"learned_tokens", [&] { double t = 0; for (float v : eng.usage) t += v; const int xl = eng.model->placement().expert_layers > 0 ? eng.model->placement().expert_layers : hp.n_layer;
+                                   return xl * hp.n_expert_used > 0 ? (long long)(t / (xl * hp.n_expert_used)) : 0LL; }()},
             {"version", TIERLM_VERSION},
             // For "slower than expected" hints: system RAM now, and what Find the fastest settings measured here.
             {"ram_need_at_load", eng.model->placement().ram_need}, {"ram_free_at_load", eng.model->placement().ram_free},
             {"ram_short", eng.model->placement().ram_short()},
             {"prompt_cache", [&] { const pcache::Usage u = pcache::tidy(eng.pc_dir);
                                    return json{{"files", u.files}, {"bytes", u.bytes}, {"limit_bytes", eng.pc_limit}, {"min_tokens", eng.pc_min}}; }()},
-            {"ram_free", [&] { size_t f = 0, t = 0; if (auto d = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) ggml_backend_dev_memory(d, &f, &t); return f; }()},
+            {"ram_free", [&] { size_t f = 0, t = 0; if (auto d = tmem::dev_by_type(DevType::Cpu)) tmem::dev_memory(d, &f, &t); return f; }()},
             {"tuned_tps", [&] {
                 std::error_code ec;
                 const std::string id = model_key(eng.path);
                 const json ms = smodels();
-                if (!ms.contains(id) || !ms[id].contains("tuned")) return 0.0;
+                if (!ms.contains(id) || !ms[id].contains("tuned") || ms[id]["tuned"].value("approx", false)) return 0.0;   // (approximate: no reply is held against it)
                 return ms[id]["tuned"].value("tps", 0.0);
             }()},
             {"tuned_real", [&] {                                     // (0.9.7: measured after a long prompt, see measure_real)
@@ -2583,6 +2582,14 @@ int main(int argc, char** argv) {
                     if (m.contains(k)) sv[k] = m[k];
             j["saved_sampling"] = sv;
         }
+        // (0.9.14) The engine settings and which engine writes replies, in builds with the new engine (others: unchanged)
+        if (!engine_families().empty()) {
+            j["new_engine_families"] = engine_families();
+            j["engine_v2"] = eng.v2; j["engine_v2_accept"] = eng.dev_accept;
+#if defined(TIERLM_ENGINE_SETTING)
+            j["engine_running"] = eng.model->engine_running();
+#endif
+        }
         info_set(j);
         res.set_content(dump(j), "application/json; charset=utf-8");
     });
@@ -2591,29 +2598,21 @@ int main(int argc, char** argv) {
     svr.Get("/api/devices", [&](const httplib::Request&, httplib::Response& res) {
         json list = json::array();
         bool have_gpu = false;
-        for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
-            ggml_backend_dev_t d = ggml_backend_dev_get(i);
+        for (size_t i = 0; i < tmem::dev_count(); ++i) {
+            Device* d = tmem::dev_get(i);
             size_t free = 0, total = 0;
-            ggml_backend_dev_memory(d, &free, &total);
+            tmem::dev_memory(d, &free, &total);
             const char* type = "other";
-            switch (ggml_backend_dev_type(d)) {
-                case GGML_BACKEND_DEVICE_TYPE_CPU:  type = "cpu"; break;
-                case GGML_BACKEND_DEVICE_TYPE_GPU:  type = "gpu"; break;
-                case GGML_BACKEND_DEVICE_TYPE_IGPU: type = "igpu"; break;
+            switch (tmem::dev_type(d)) {
+                case DevType::Cpu:  type = "cpu"; break;
+                case DevType::Gpu:  type = "gpu"; break;
+                case DevType::Igpu: type = "igpu"; break;
                 default: break;
             }
             if (std::strcmp(type, "gpu") == 0 || std::strcmp(type, "igpu") == 0) have_gpu = true;
-            ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
-            list.push_back({{"id", ggml_backend_dev_name(d)}, {"description", ggml_backend_dev_description(d)},
-                            {"type", type}, {"backend", reg ? ggml_backend_reg_name(reg) : ""},
+            list.push_back({{"id", tmem::dev_name(d)}, {"description", tmem::dev_about(d)},
+                            {"type", type}, {"backend", std::string(tmem::dev_maker(d))},
                             {"free", free}, {"total", total}});
-        }
-        // One NVIDIA card shows up as both CUDA0 and Vulkan0: mark the Vulkan entry as the same GPU, so the
-        // page shows the card once (CUDA is the faster route on NVIDIA).
-        for (auto& d : list) {
-            if (d["backend"] != "Vulkan") continue;
-            for (const auto& c : list)
-                if ((c["backend"] == "CUDA" || c["backend"] == "ROCm") && c["description"] == d["description"]) d["same_gpu_as"] = c["id"];
         }
         json j = {{"devices", list}, {"threads", a.threads}, {"hw_threads", (int)std::thread::hardware_concurrency()},
                   {"cpu_features", cpu_features()}, {"fast_cores", [] { std::string w; fast_cpus(&w); return w; }()},
@@ -2627,20 +2626,19 @@ int main(int argc, char** argv) {
         const SystemSpecs s = system_specs();
         json gpus = json::array();
         size_t ram_total = 0;
-        for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
-            ggml_backend_dev_t d = ggml_backend_dev_get(i);
+        for (size_t i = 0; i < tmem::dev_count(); ++i) {
+            Device* d = tmem::dev_get(i);
             size_t free = 0, total = 0;
-            ggml_backend_dev_memory(d, &free, &total);
-            const auto t = ggml_backend_dev_type(d);
-            if (t == GGML_BACKEND_DEVICE_TYPE_CPU) { ram_total = total; continue; }
-            if (t != GGML_BACKEND_DEVICE_TYPE_GPU && t != GGML_BACKEND_DEVICE_TYPE_IGPU) continue;
-            ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
-            const std::string backend = reg ? ggml_backend_reg_name(reg) : "", desc = ggml_backend_dev_description(d);
-            bool dup = false;                                   // one NVIDIA card is both CUDA0 and Vulkan0: list it once
+            tmem::dev_memory(d, &free, &total);
+            const auto t = tmem::dev_type(d);
+            if (t == DevType::Cpu) { ram_total = total; continue; }
+            if (t != DevType::Gpu && t != DevType::Igpu) continue;
+            const std::string backend = std::string(tmem::dev_maker(d)), desc = tmem::dev_about(d);
+            bool dup = false;
             for (auto& g : gpus)
-                if (g["name"] == desc) { dup = true; if (backend == "CUDA" || backend == "ROCm") { g["id"] = ggml_backend_dev_name(d); g["backend"] = backend; g["api"] = gpu_api_text(backend); } }
-            if (!dup) gpus.push_back({{"id", ggml_backend_dev_name(d)}, {"name", desc}, {"backend", backend}, {"api", gpu_api_text(backend)},
-                                      {"vram", total}, {"integrated", t == GGML_BACKEND_DEVICE_TYPE_IGPU}});
+                if (g["name"] == desc) { dup = true; if (backend == "CUDA" || backend == "ROCm") { g["id"] = tmem::dev_name(d); g["backend"] = backend; g["api"] = gpu_api_text(backend); } }
+            if (!dup) gpus.push_back({{"id", tmem::dev_name(d)}, {"name", desc}, {"backend", backend}, {"api", gpu_api_text(backend)},
+                                      {"vram", total}, {"integrated", t == DevType::Igpu}});
         }
         json j = {{"version", TIERLM_VERSION}, {"os", s.os}, {"cpu", s.cpu}, {"hw_threads", (int)std::thread::hardware_concurrency()},
                   {"cpu_features", cpu_features()}, {"ram_total", ram_total}, {"gpus", gpus},
@@ -2742,6 +2740,7 @@ int main(int argc, char** argv) {
                   {"can_pick", false},
 #endif
         };
+        if (!engine_families().empty()) j["new_engine_families"] = engine_families();   // (0.9.14: the page's "Engine" setting)
         res.set_content(dump(j), "application/json; charset=utf-8");
     });
 
@@ -2874,6 +2873,7 @@ int main(int argc, char** argv) {
             json saved = body;
             saved.erase("model");
             std::lock_guard<std::recursive_mutex> sl(settings_mu);
+            keep_chat_choices(saved, settings, id);
             settings["models"][id] = saved;
             settings["last_model"] = id;
             write_settings(a.settings, settings);
@@ -2996,7 +2996,8 @@ int main(int argc, char** argv) {
         }
         if (body.contains("effort") && body["effort"].is_string()) {
             const std::string e = body["effort"].get<std::string>();
-            if (e != "low" && e != "medium" && e != "high" && !(eng.qwen4 && e == "xhigh")) return oai_error(res, 400, "effort is low, medium or high");
+            if (e != "low" && e != "medium" && e != "high" && !(eng.qwen4 && e == "xhigh") &&
+                !(eng.chat == ChatFmt::Mistral5 && e == "max")) return oai_error(res, 400, "effort is low, medium or high");
             eng.effort = e;
             if (settings.contains("models") && settings["models"].contains(id)) settings["models"][id]["effort"] = e;
         }
@@ -3018,7 +3019,7 @@ int main(int argc, char** argv) {
         const long long d = ((long long)want - cur) * conns;          // positions added (or dropped), all connections
         size_t vfree = 0, vtotal = 0, rfree = 0, rtotal = 0;
         eng.model->device_memory(vfree, vtotal);
-        if (auto c = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) ggml_backend_dev_memory(c, &rfree, &rtotal);
+        if (auto c = tmem::dev_by_type(DevType::Cpu)) tmem::dev_memory(c, &rfree, &rtotal);
         const long long dv = d * (long long)vram_tok, dr = d * (long long)ram_tok;
         const long long spare_v = 512ll << 20, spare_r = 2048ll << 20; // (room the GPU driver and Windows keep using)
         const bool fits_v = dv <= 0 || !eng.model->on_gpu() || dv + spare_v <= (long long)vfree;
@@ -3093,7 +3094,7 @@ int main(int argc, char** argv) {
         const auto t0 = std::chrono::steady_clock::now();
         try { eng.model->resize_ctx(want * conns); }
         catch (const std::exception& e) { return oai_error(res, 409, e.what()); }
-        if (!eng.slots.empty()) eng.ctx_per = want;
+        if (!eng.slots.empty()) eng.ctx_per = std::min(want, eng.model->seq_ctx());
         // (kept for next time with the other load settings of this model)
         std::error_code ec;
         const std::string id = model_key(eng.path);                  // (as loaded_id below)
@@ -3286,6 +3287,15 @@ int main(int argc, char** argv) {
         if (tl_effort) return std::string(tl_effort == 1 ? "low" : tl_effort == 4 ? "xhigh" : "high");
         return std::string(eng.effort == "low" ? "low" : eng.effort == "xhigh" ? "xhigh" : "high");
     };
+    // Mistral 5's reasoning effort for this request: low, high (its template's default) or max
+    auto m5_effort_now = [&]() {
+        if (tl_effort) return std::string(tl_effort == 1 ? "low" : tl_effort == 4 ? "max" : "high");
+        return std::string(eng.effort == "low" ? "low" : eng.effort == "max" || eng.effort == "xhigh" ? "max" : "high");
+    };
+    auto m5_marks = [&](std::string& bos, std::string& eos) {
+        bos = eng.tok.bos() >= 0 ? eng.tok.decode({eng.tok.bos()}, false) : "";
+        eos = eng.tok.eos() >= 0 ? eng.tok.decode({eng.tok.eos()}, false) : "</s>";
+    };
     // Qwen3.8's reasoning effort for this request: low, medium, or its template's default (xhigh; "high" counts as it)
     auto qwen_effort_now = [&]() { return tl_effort == 1 ? std::string("low") : tl_effort == 2 ? std::string("medium") : std::string("xhigh"); };
     // A request's own choice, in the forms apps send it: {"chat_template_kwargs": {"enable_thinking": false}} (vLLM,
@@ -3338,6 +3348,7 @@ int main(int argc, char** argv) {
 
         json msgs = messages;
         const std::vector<std::string> pics = take_pictures(msgs);
+        Batcher::Coming coming(eng.slots.empty() || !pics.empty() ? nullptr : &eng.batch);    // (a picture takes long to read: not waited for)
         if (!pics.empty() && harm) throw std::runtime_error("this model can't read images");
         tierlm_msgs::literal_specials(msgs, eng.specials, Tokenizer::kLiteral);   // (a message's text is text)
         // (the message a reply to this request will follow: what it is recognised by when it comes back)
@@ -3353,7 +3364,12 @@ int main(int argc, char** argv) {
         const bool glmf = eng.chat == ChatFmt::Glm;
         if (glmf) pre = glm::reply_prefix(think, eng.glm_layout);   // (GLM-4.7: "<think>" with no newline)
         if (eng.qwen4) pre = think == 0 ? "" : "<think>";            // (Qwen4: the same)
+        const bool m5 = eng.chat == ChatFmt::Mistral5;
+        if (m5) pre.clear();                                         // (Mistral 5: the model opens its own [THINK])
+        std::string m5_bos, m5_eos;
+        if (m5) m5_marks(m5_bos, m5_eos);
         const std::string prompt_text = harm ? harmony::prompt(msgs, tools, eng.identity, effort_now())
+                                      : m5 ? mistral5::prompt(msgs, tools, m5_effort_now(), m5_bos, m5_eos)
                                       : ink ? inkling::prompt(msgs, tools, think)
                                       : glmf ? glm::prompt(msgs, tools, think, eng.glm_layout)
                                       : eng.qwen4 ? qwen::prompt4(msgs, tools, qwen4_effort_now(think))
@@ -3424,6 +3440,7 @@ int main(int argc, char** argv) {
             slot_guard.s = seq;
             std::lock_guard<std::mutex> lb(eng.batch.m);
             ++eng.batch.active;
+            coming.here();
         }
         auto& cached = par ? eng.slots[seq].cached : eng.cached;
         auto& rng = par ? eng.slots[seq].rng : eng.rng;
@@ -3568,9 +3585,6 @@ int main(int argc, char** argv) {
         if (par && seq == 0) for (Speculator* s : {eng.spec.get(), eng.look.get()}) if (s) s->forget_after((int)common);
 
         std::vector<int32_t> suffix(toks.begin() + common, toks.end()), routing;
-        // A long prompt needs all the GPU's working memory: the image reader's GPU helper, kept between images (it
-        // takes ~3 s to start), lets it go first (Flash-Next, RTX 5090: a 35K prompt at 1,130 tok/s with it, 2,130 without)
-        if (eng.vision && suffix.size() >= 8192) eng.vision->release_gpu();
         auto p0 = Clock::now();
         std::vector<float> lg;
         // (speculation: one conversation at a time, on conversation 0. With several connections, while this reply
@@ -3592,7 +3606,7 @@ int main(int argc, char** argv) {
             cached = head;
             suffix.assign(toks.begin() + common, toks.end());
             size_t free_ram = 0, total_ram = 0;
-            if (ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) ggml_backend_dev_memory(cpu, &free_ram, &total_ram);
+            if (Device* cpu = tmem::dev_by_type(DevType::Cpu)) tmem::dev_memory(cpu, &free_ram, &total_ram);
             const size_t need = (size_t)(model->kv_bytes_per_token() * opening) + ((size_t)256 << 20);   // about what the copy takes
             unsigned long long dfree = 0, dtot = 0;
             std::error_code dec;
@@ -3642,6 +3656,9 @@ int main(int argc, char** argv) {
                 stops_at.push_back(split);
             }
         }
+        struct Reading { std::atomic<long long>& n; ~Reading() { n = 0; } };
+        auto reading = std::make_unique<Reading>(Reading{work_reading});
+        work_reading = (long long)(toks.size() - common);
         if (split > common) {
             std::vector<int32_t> part;
             size_t at = common;
@@ -3665,6 +3682,7 @@ int main(int argc, char** argv) {
             if (!par && hp.hybrid && common == 0) { model->checkpoint(); if (spx) spx->mark(); }
         }
         r.prompt_s = since(p0);
+        reading.reset();
         common -= opened;                                         // (the opening read above was read, not reused)
         std::fprintf(stderr, "chat: %zu prompt tokens, %zu reused from the cache, %zu read at %.0f tok/s\n", toks.size(), (size_t)common,
                      toks.size() - common, (toks.size() - common) / std::max(r.prompt_s, 1e-9));
@@ -3686,6 +3704,7 @@ int main(int argc, char** argv) {
         int quiet = 0;                                            // tokens in a row that showed nothing
         auto emit = [&](const std::string& visible, size_t upto) {
             tl_gen = (int)out.size();
+            ++work_words;
             // Nothing new to show: every 8th such token the listener is still asked (with no text), so Stop and a
             // closed connection end a reply that writes only what isn't shown (it went on for minutes otherwise)
             tl_past = npast();                                    // (also while nothing shows: thinking, a tool call. The
@@ -3705,6 +3724,9 @@ int main(int argc, char** argv) {
         const int32_t g4_open = tok.find("<|channel>"), g4_close = tok.find("<channel|>"), g4_think = tok.find("<|think|>");
         const int32_t g4_tool_resp = g4 ? tok.find("<|tool_response>") : -1;   // (after its tool calls: their results are the app's)
         const int32_t ink_stop = ink ? tok.find(inkling::kStop) : -1;
+        const bool m5r = eng.chat == ChatFmt::Mistral5;              // (Mistral 5: its thinking and tool-call marks go on)
+        const int32_t m5_marks_ids[4] = {m5r ? tok.find(mistral5::kThink) : -1, m5r ? tok.find(mistral5::kThinkEnd) : -1,
+                                         m5r ? tok.find(mistral5::kCalls) : -1, m5r ? tok.find(mistral5::kArgs) : -1};
         auto ink_block_tok = [&](int32_t t) {
             for (const std::string* k : {&inkling::kModel, &inkling::kEnd, &inkling::kText, &inkling::kThink, &inkling::kTool})
                 if (t == tok.find(*k)) return true;
@@ -3720,6 +3742,7 @@ int main(int argc, char** argv) {
             if (ink) return t == ink_stop || ((t == tok.eos() || t == tok.eot()) && !ink_block_tok(t));   // (its blocks' tokens go on)
             if (g4 && t == g4_tool_resp) return true;
             if (g4 && (t == g4_open || t == g4_close || t == g4_think)) return false;   // (Gemma 4's thinking goes on)
+            if (m5r) for (int32_t k : m5_marks_ids) if (k >= 0 && t == k) return false;
             return t == tok.eos() || t == tok.eot() || tok.is_control(t);
         };
         // Tokens that are never picked (their scores set to -inf in a copy of each row). "ignore_eos": the reply goes
@@ -3738,16 +3761,22 @@ int main(int argc, char** argv) {
         int think_n = 0;
         bool think_nl = false;
         bool force_close = false, budget_told = false;
-        auto budget_force = [&](const std::vector<int32_t>& ahead) {
+        // (is the closing token due after `ahead`? every: or after some of its first tokens, one or more)
+        auto budget_due = [&](const std::vector<int32_t>& ahead, bool every) {
             if (!budgeted) return false;
             bool inth = in_think, nl = think_nl;
             int n = think_n;
+            auto due = [&] { return inth && n >= think_budget && (nl || n >= think_budget + 512); };
             for (int32_t t : ahead) {
                 if (t == think_open_id) inth = true;
                 else if (t == think_close_id) inth = false;
                 else if (inth) { ++n; const std::string piece = tok.decode({t}); if (!piece.empty()) nl = piece.back() == '\n'; }
+                if (every && due()) return true;
             }
-            const bool f = inth && n >= think_budget && (nl || n >= think_budget + 512);
+            return due();
+        };
+        auto budget_force = [&](const std::vector<int32_t>& ahead) {
+            const bool f = budget_due(ahead, false);
             if (f && !budget_told) {
                 budget_told = true;
                 std::fprintf(stderr, "chat: the thinking reached its limit (%d tokens), so it was closed and the answer begins\n", think_budget);
@@ -3797,7 +3826,7 @@ int main(int argc, char** argv) {
             const size_t from = tok.strip_len(decoded), upto = utf8_complete(decoded);   // (as tok.decode(out), then whole characters)
             raw = pre;
             if (upto > from) raw.append(decoded, from, upto - from);
-            visible = harm ? harmony::display(raw) : ink ? inkling::display(raw) : g4 ? gemma4::display(raw) : raw;
+            visible = harm ? harmony::display(raw) : ink ? inkling::display(raw) : g4 ? gemma4::display(raw) : m5r ? mistral5::display(raw) : raw;
             // A stop string: end the reply just before it.
             size_t cut = std::string::npos;
             for (const auto& st : stops)
@@ -3848,6 +3877,7 @@ int main(int argc, char** argv) {
                 const int32_t id = sample(unend(lg.data(), lg.size()), lg.size(), sp, recent_with({}), rng);
                 if (is_end(id)) { r.stop = "end"; break; }
                 if (npast() + 1 >= ctx_lim) { r.stop = "context"; break; }
+                if (par) eng.batch.give(std::move(lg));
                 lg = evalm({id}, rtw);                                    // also tells us which experts it used
                 if (rtw) eng.add_usage(routing, K);
                 cached.push_back(id);
@@ -3879,6 +3909,28 @@ int main(int argc, char** argv) {
             // TIERLM_SPEC_SAMPLING=0: guess the best, keep it if the model's draw agrees.
             static const bool spec_sampling = !(std::getenv("TIERLM_SPEC_SAMPLING") && !std::strcmp(std::getenv("TIERLM_SPEC_SAMPLING"), "0"));
             struct ClearSampling { Speculator* s; ~ClearSampling() { s->clear_sampling(); } } clear_sampling{spx};
+            // The new engine picks and accepts on the card with this reply's settings, so no row of logits comes back
+            // (set_card_sampling: the same tokens as pick and the distribution below from the same generator). Default
+            // on wherever that engine runs; TIERLM_Q4X_CARD_SAMPLING=0: only a plain greedy pick is made there, and
+            // only with the "engine_v2_accept" setting, as before. Picked on the host still: a reply with banned
+            // tokens, top_k above 1024, penalties over more than 1024 tokens, and every check in which the thinking
+            // budget may force its closing token (from there on until it is closed; the answer is the card's again).
+            static const bool card_sampling = !(std::getenv("TIERLM_Q4X_CARD_SAMPLING") && !std::strcmp(std::getenv("TIERLM_Q4X_CARD_SAMPLING"), "0"));
+            const bool penalised = (sp.repeat_penalty > 0.0f && sp.repeat_penalty != 1.0f) || sp.presence_penalty != 0.0f || sp.frequency_penalty != 0.0f;
+            if (card_sampling && no_end.empty() && (sp.temperature <= 0.0f || sp.top_k <= 1024) && (!penalised || sp.repeat_last_n <= 1024))
+                spx->set_card_sampling([&, penalised](int32_t x0, const std::vector<int32_t>& guesses, Speculator::CardRules& cr) {
+                    std::vector<int32_t> toks(1, x0);
+                    toks.insert(toks.end(), guesses.begin(), guesses.end());
+                    if (budgeted && think_n + (int)toks.size() >= think_budget && budget_due(toks, true)) return false;
+                    cr.s = sp;
+                    if (penalised) {
+                        cr.recent = recent_with({});
+                        for (int32_t t : toks) cr.skip.push_back(is_end(t) || tok.is_control(t));
+                    } else cr.skip.assign(toks.size(), 1);
+                    return true;
+                }, &rng);
+            spx->set_device_accept(eng.dev_accept && sp.temperature <= 0.0f && sp.repeat_penalty == 1.0f && sp.presence_penalty == 0.0f &&
+                                   sp.frequency_penalty == 0.0f && no_end.empty() && !budgeted);
             if (sp.temperature > 0.0f && spec_sampling && no_end.empty())
                 spx->set_sampling([&](const float* row, const std::vector<int32_t>& ctx) {
                     force_close = budget_force(ctx);                // (ctx: the tokens before this row not yet added)
@@ -3920,6 +3972,7 @@ int main(int argc, char** argv) {
             const SpecStats& st = spx->stats();
             r.drafted = st.drafted; r.accepted = st.accepted; r.checks = st.steps; r.looked = st.looked; r.look_ok = st.look_ok;
             r.guess_ms = st.guess_s * 1e3; r.check_ms = st.check_s * 1e3; r.catch_ms = st.catch_s * 1e3;
+            if (st.carded > 0) std::fprintf(stderr, "reply: %d of %d checks picked on the graphics card\n", st.carded, st.steps);
         }
         if (r.stop != "stop") r.full = native ? raw : visible;
         if (r.stop != "stop" && r.stop != "abort") {                                  // release held-back text
@@ -3967,6 +4020,9 @@ int main(int argc, char** argv) {
         else
             std::fprintf(stderr, "reply: %zu tokens at %.1f tok/s (%s)\n", r.n_gen, r.n_gen / std::max(r.gen_s, 1e-9), r.stop.c_str());
         if (!vram_note.empty()) std::fprintf(stderr, "reply: %s\n", vram_note.c_str() + 2);
+        if (RamPool::Stats ps; eng.model->pool_stats(ps) && ps.picks > 0 && r.n_gen > 0)      // (the prompt's reads with the reply's)
+            std::fprintf(stderr, "reply: RAM pool: %.1f experts a word from RAM, %.1f from the drive (%.1f ms a word)\n", (double)(ps.picks - ps.reads) / r.n_gen,
+                         (double)ps.reads / r.n_gen, ps.read_ms / r.n_gen);
         activity.finish(act, true, r.stop, r.n_gen, r.gen_s, r.checks, r.accepted, npast());
         // This reply's thinking, for when an app sends the reply back without it (split as the API routes send it).
         if (keep_thinking && last_msg.is_object()) {
@@ -3994,7 +4050,10 @@ int main(int argc, char** argv) {
         try { pics = take_pictures(msgs); } catch (...) {}
         tierlm_msgs::literal_specials(msgs, eng.specials, Tokenizer::kLiteral);   // (as generate() does)
         if (api_keep()) think_memo::recall(msgs, think_kept);        // (as generate() will)
+        std::string m5_bos, m5_eos;
+        if (eng.chat == ChatFmt::Mistral5) m5_marks(m5_bos, m5_eos);
         int n = (int)eng.tok.encode(harm ? harmony::prompt(msgs, tools, eng.identity, effort_now())
+                                    : eng.chat == ChatFmt::Mistral5 ? mistral5::prompt(msgs, tools, m5_effort_now(), m5_bos, m5_eos)
                                     : eng.chat == ChatFmt::Inkling ? inkling::prompt(msgs, tools, think_mode())
                                     : eng.chat == ChatFmt::Glm ? glm::prompt(msgs, tools, think_mode(), eng.glm_layout)
                                     : eng.qwen4 ? qwen::prompt4(msgs, tools, qwen4_effort_now(think_mode()))
@@ -4164,6 +4223,10 @@ int main(int argc, char** argv) {
             // take them: a page busy drawing a long reply (or a 3D preview) read them late, and every token waited.
             AsyncSink out(sink, body.value("direct_write", false));
             auto send = [&](const json& j) { return out.push("data: " + dump(j) + "\n\n"); };
+            // (0.9.14) "merge_tokens": true (the page): one "tokens" event per write instead of a "token" event per token
+            const bool merge = body.value("merge_tokens", false);
+            auto batch = std::make_shared<TokenBatch>();
+            if (merge) { out.pend_out = [batch] { return batch->take(); }; out.slice_ms = 8; }
             // Wait in line, telling the page how many requests are ahead ("queue" events), so it can say so.
             bool gone = false;
             if (!line.enter_reply(mu, *lock, reply_slots, [&] { return gone || !sink.is_writable(); },
@@ -4293,6 +4356,7 @@ int main(int argc, char** argv) {
                     [&](const json& p) { json j = p; j["type"] = "prompt"; send(j); },
                     [&](const std::string& delta, double tps, const std::vector<int32_t>& routing) {
                         if (!eng.slots.empty()) together = std::max(together, (int)eng.slots.size() - eng.free_slots.load());
+                        if (merge) { const int past = tl_past; return out.merge([&] { batch->add(delta, tps, past, routing, L, K); }); }
                         json picks = json::array();
                         if (K > 0 && routing.size() >= (size_t)L * K)
                             for (int l = 0; l < L; ++l)
@@ -4417,7 +4481,9 @@ int main(int argc, char** argv) {
         // both kinds, their time shared (what settings are compared by, and the one number shown)
         double tps() const { return code_ms > 0 ? 1000.0 / (text_ms > 0 ? (code_ms + text_ms) / 2 : code_ms) : 0; }
     };
-    auto measure_profile = [&](int n, int draft, double floor, int deep_tokens, bool full, bool far_too = false) -> Prof {
+    // (ends false: with `full`, the two ends of a chat are left out: settings compared over both requests of each kind)
+    // (warm false: no untimed answers first. The quick tuner's: every setting then starts from the same state, the one the setting before left)
+    auto measure_profile = [&](int n, int draft, double floor, int deep_tokens, bool full, bool far_too = false, bool ends = true, bool warm = true) -> Prof {
         static const char* code_q = "Write a complete C++ program for a small library system: classes for books, members and loans, "
                                     "functions to add, search, lend and return books, and a text menu in main. Comment the code.";
         static const char* text_q = "Explain in detail how a web page gets to your screen after you type its address: finding the server, "
@@ -4527,11 +4593,11 @@ int main(int argc, char** argv) {
             const bool live = eng.model->live_hot() && !eng.model->live_frozen();
             const int before = std::max(0, deep_tokens - 300);
             const json code_msgs = chat_of(before, code_q), text_msgs = chat_of(before, text_q);
-            plain(code_msgs, live ? n : std::max(8, n / 4));
+            if (warm) plain(code_msgs, live ? n : std::max(8, n / 4));
             span(code_msgs, p.code_ms, p.code_at);
             if (floor > 0 && p.code_ms > 0 && 1000.0 / p.code_ms < floor) p.cut = true;
             if (!p.cut) {
-                if (live) plain(text_msgs, n);
+                if (live && warm) plain(text_msgs, n);
                 span(text_msgs, p.text_ms, p.text_at);
                 if (full) {                                          // (the second request of each kind, shared with the first)
                     double ms = 0, at = 0;
@@ -4541,7 +4607,7 @@ int main(int argc, char** argv) {
                     span(chat_of(before, text_q2), ms, at);
                     if (ms > 0 && p.text_ms > 0) { p.text_ms = (p.text_ms + ms) / 2; p.text_at = (p.text_at + at) / 2; }
                 }
-                if (full && p.code_at > 900) {
+                if (full && ends && p.code_at > 900) {
                     n = std::max(48, n * 2 / 3);                     // (the two ends of a chat: shorter)
                     span(chat_of(0, code_q), p.start_ms, p.start_at);
                     // far in: four times the length, where reading it takes a few seconds and the context has room
@@ -4596,6 +4662,8 @@ int main(int argc, char** argv) {
         while ((int)toks.size() < n) toks.insert(toks.end(), one.begin(), one.end());
         toks.resize(n);
         const auto t = Clock::now();
+        work_reading = n;
+        struct Reading { std::atomic<long long>& n; ~Reading() { n = 0; } } reading{work_reading};
         eng.model->eval(toks, eng.threads);
         const double tps = n / std::max(since(t), 1e-9);
         eng.model->reset();
@@ -4612,6 +4680,12 @@ int main(int argc, char** argv) {
     // Each measurement answers three questions the way a chat does, with the chat's sampling settings and a fixed seed
     // (see measure), and times only the replies. Searched one setting at a time, in the order that matters most:
     // split mode (a reload each), then threads, then guesses per check.
+    //
+    // Quick since 0.9.13 (Chad, Dec 27: 25 minutes on an RTX 3070 laptop was far too long; 3 to 5 at most). Three quarters of a setting's
+    // time went on reading the same 800-token conversation again. Quick: short requests in a new chat, about 3 s a reply, one layout loaded
+    // (the likeliest winner), three guess counts, two other thread counts, the guess rule left as it was, no more optional settings once
+    // 2 minutes were measured; then the winner once more, longer. Its speeds are called approximate everywhere. The whole old way: "thorough":
+    // true in the request, or TIERLM_TUNE_FULL=1.
     svr.Post("/api/autotune", [&](const httplib::Request& req, httplib::Response& res) {
         json body = json::parse(req.body, nullptr, false);
         if (body.is_discarded() || !body.contains("model")) {
@@ -4652,11 +4726,17 @@ int main(int argc, char** argv) {
                 const int seed = body.value("seed", -1);
                 LoadOptions base = load_options(body);
                 // Connections are measured last: everything before is measured for one reply at a time.
+                if (base.parallel > 1 && info.value("one_at_a_time", false)) { if (base.max_ctx > 0) base.max_ctx /= base.parallel; base.parallel = 1; }
                 const int want_conn = base.parallel;
                 const double floor_tps = std::max(0.5, body.value("min_tps", 5.0));
                 if (want_conn > 1) { if (base.max_ctx > 0) base.max_ctx /= want_conn; base.parallel = 1; }
                 meas_sp = sampling_of(body);                 // measured with the chat's own sampling settings
                 base.mtp = has_mtp;                          // the draft layer stays loaded so guesses can be tried
+                const char* fe = std::getenv("TIERLM_TUNE_FULL");
+                const bool quick = !(fe && !std::strcmp(fe, "1")) && !body.value("thorough", false);
+                Clock::time_point meas_t0 = Clock::now();    // (quick: when measuring began, the load over)
+                auto late = [&] { return quick && since(meas_t0) > 120.0; };
+                eng.draft_cost = quick ? body.value("draft_cost", true) : true;                       // (guess counts are compared with the guess rule on; it is timed on and off in 3b)
 
                 json results = json::array();
                 auto record = [&](const std::string& label, json setting, double tps) {
@@ -4669,7 +4749,7 @@ int main(int argc, char** argv) {
                 int n_gen = 48;                               // tokens per timed span, set from the first measurement
                 // per span: about 4 s each, so a setting that pays a cost early (VRAM experts that follow the
                 // conversation move in during the first words) is measured over a reply long enough to show what it earns
-                auto size_runs = [&](double tps) { n_gen = std::max(48, std::min(384, (int)std::lround(tps * 4))); };
+                auto size_runs = [&](double tps) { n_gen = quick ? std::max(48, std::min(256, (int)std::lround(tps * 3))) : std::max(48, std::min(384, (int)std::lround(tps * 4))); };
                 // A first, short reply to size the others by (after a few words to settle on).
                 auto quick_tps = [&]() -> double {
                     const json q = json::array({json{{"role", "user"}, {"content", "Write a short C++ function that reverses a string, with comments."}}});
@@ -4688,6 +4768,8 @@ int main(int argc, char** argv) {
                 double prompt_tps = 0;
                 auto std_tps = [&](const Prof& pf) { return pf.tps(); };
                 auto size_deep = [&] {
+                    meas_t0 = Clock::now();
+                    if (quick) return;                        // (a new chat each time: nothing long to read)
                     prompt_tps = measure_prompt(512);
                     deep = prompt_tps >= 300 ? 2000 : 1000;
                     std::fprintf(stderr, "autotune: prompts read at %.0f tok/s: settings are measured %d tokens into a chat\n", prompt_tps, deep);
@@ -4707,11 +4789,11 @@ int main(int argc, char** argv) {
                     const bool one = mm.size() > 2 && mm.compare(mm.size() - 2, 2, "@1") == 0;
                     const std::string m = one ? mm.substr(0, mm.size() - 2) : mm;
                     const bool hot = m == "hot" || m == "live";
-                    o.split_mode = hot ? "experts" : m == "stream" ? "layers" : m;
+                    o.split_mode = "auto";                    // (the engine has one split for each kind of model; "stream" and "layers" differ in kv_split)
                     o.live_hot = m == "live";
                     // split context memory: "stream" loads with it, and "layers" without it once both are measured
                     if (o.kv_split != 0) o.kv_split = m == "stream" ? 1 : m == "layers" && stream_tried ? 2 : -1;
-                    if (one) o.multi_gpu = false;
+                    (void)one;
                     eng.draft_max = 0;
                     load(file.u8string(), o, t0, seed, hot);
                     loaded_mode = mm;
@@ -4735,6 +4817,7 @@ int main(int argc, char** argv) {
                         for (int i = 0; i < 48 && eng.model->n_past() + 2 < eng.model->max_ctx(); ++i) {
                             const int32_t x = best_token(lg.data());
                             lg = eng.model->eval({x}, eng.threads, &routing);
+                            ++work_words;
                             eng.add_usage(routing, K_);
                         }
                     }
@@ -4745,12 +4828,9 @@ int main(int argc, char** argv) {
                 };
                 // Each result is listed with every setting it was measured with (GPU and CPU both work in a split;
                 // "6 CPU threads" alone read as if the GPU weren't used).
-                const char* mode_label[] = {"GPU + RAM, split by whole layers", "GPU + RAM, experts in RAM",
+                const char* mode_label[] = {"GPU + RAM, attention in VRAM, feed-forward layers split", "GPU + RAM, experts in RAM",
                                             "GPU + RAM, experts in RAM, busiest experts in VRAM",
                                             "GPU + RAM, experts in RAM, VRAM experts following the conversation"};
-                // (a dense model has no experts: its "experts" split keeps attention in VRAM and part of the
-                // feed-forward layers in RAM, and says so)
-                if (info.value("experts", 0) <= 0) mode_label[1] = "GPU + RAM, attention in VRAM, feed-forward layers split";
                 std::string mode_text;                        // the split chosen so far, for the later rows
                 if (!status("Loading the model")) throw std::runtime_error("cancelled");
                 // (the first load is the first split measured: experts in RAM for a mixture-of-experts model, whole
@@ -4758,28 +4838,50 @@ int main(int argc, char** argv) {
                 // (a dense model loads with the split context memory first, where it may apply: it's the likelier winner,
                 // and the load shows whether it applies at all)
                 const bool try_stream = info.value("experts", 0) <= 0 && base.kv_split != 0;
-                load_mode(info.value("experts", 0) > 0 ? "experts" : try_stream ? "stream" : "layers");
-                if (loaded_mode == "stream" && !eng.model->kv_stream()) loaded_mode = "layers";   // doesn't apply: the same as whole layers
+                // (quick: a mixture-of-experts file bigger than the card's free memory loads the way it will most likely run, its VRAM
+                // experts following the conversation, and that is the only layout measured)
+                bool big = false;
+                if (quick && info.value("experts", 0) > 0) {
+                    size_t most = 0; int cards = 0;
+                    eng.spec.reset(); eng.look.reset(); eng.vision.reset(); eng.batch.finish(); eng.save_usage(true); eng.model.reset(); eng.cached.clear(); eng.path.clear();   // (its memory counts as free)
+                    for (size_t i = 0; i < tmem::dev_count(); ++i) {
+                        Device* d = tmem::dev_get(i);
+                        size_t fr = 0, tot = 0;
+                        if (d->type != DevType::Gpu) continue;
+                        tmem::dev_memory(d, &fr, &tot);
+                        most = std::max(most, fr); ++cards;
+                    }
+                    if (base.vram_budget_mb > 0) most = std::min(most, (size_t)base.vram_budget_mb << 20);
+                    big = cards == 1 && (double)info.value("bytes", (uint64_t)0) > 0.9 * (double)most;
+                }
+                load_mode(info.value("experts", 0) > 0 ? (big ? "live" : "experts") : try_stream ? "stream" : "layers");
+                // (it fits after all, or no VRAM was left for experts: the same as experts in RAM. All on the card: loaded again the plain way)
+                if (big && eng.model->on_gpu() && !eng.model->placement().split() && !eng.model->kv_layers_out()) load_mode("experts");
+                else if (big && eng.model->placement().hot_experts == 0) loaded_mode = "experts";
+                else if (big && !eng.model->live_hot()) loaded_mode = "hot";   // (not enough RAM to spare for following)
+                if (loaded_mode == "stream" && !eng.model->kv_layers_out()) loaded_mode = "layers";   // doesn't apply: the same layout
                 stream_tried = loaded_mode == "stream";
                 // (split context memory: every layer is on the card and only context memory waits in RAM; the CPU has
                 // no layers' work, so CPU threads aren't measured)
-                const std::string streamed_label = "GPU + RAM, every layer in VRAM, part of the context memory streamed from RAM";
+                const std::string streamed_label = "GPU + RAM, part of the context memory in RAM, read from there by the GPU";
                 const Placement& pl = eng.model->placement();
-                const bool split = eng.model->on_gpu() && (pl.split() || eng.model->kv_stream());   // (the streamed layout is a split too)
-                const bool cpu_work = (split && !eng.model->kv_stream()) || !eng.model->on_gpu();
+                const bool split = eng.model->on_gpu() && (pl.split() || eng.model->kv_layers_out());   // (context memory in RAM is a split too)
+                const bool cpu_work = split && pl.ffn_gpu < pl.layers;
                 const bool try_guess = has_mtp && (eng.model->has_mtp() || eng.model->has_dflash());
                 double best = 0;
                 double plain_code = 0;                        // (no split: the code half's speed without guessing)
+                int guess_d = 0;                              // the fastest guess count measured with the layout that won, chosen or not (3b)
+                double guess_tps = 0;
                 int draft = 0;
                 if (split) {
                     // (hot experts: MoE models)
                     const auto& hp_ = eng.model->hparams();
                     const bool moe = hp_.is_moe();
-                    const bool can_hot = moe && !hp_.mamba;                 // (not yet for Nemotron: uneven expert counts)
+                    const bool can_hot = moe;
                     const size_t n_gpus = eng.model->placement().gpus.size();
                     std::string gpu0 = n_gpus ? eng.model->placement().gpus[0].name : std::string();   // "CUDA0"...
-                    if (ggml_backend_dev_t d = n_gpus ? ggml_backend_dev_by_name(gpu0.c_str()) : nullptr)
-                        gpu0 = ggml_backend_dev_description(d);                                        // ...as people know it
+                    if (Device* d = n_gpus ? tmem::dev_by_name(gpu0.c_str()) : nullptr)
+                        gpu0 = tmem::dev_about(d);                                        // ...as people know it
                     // Each split is loaded once (a big model takes a minute or more to load) and measured without
                     // guessing and with it, since guessing changes which split wins: a check of several guessed words
                     // costs about one read per distinct expert, cheap with most experts in VRAM and not with them in
@@ -4790,19 +4892,25 @@ int main(int argc, char** argv) {
                     struct M { std::string mode; int label; };
                     std::vector<M> modes;
                     if (stream_tried) modes.push_back({"stream", 4});
-                    if (!moe) modes.push_back({"layers", 0});
-                    modes.push_back({"experts", 1});
+                    if (moe) modes.push_back({"experts", 1}); else modes.push_back({"layers", 0});
                     if (can_hot && n_gpus <= 1) { modes.push_back({"hot", 2}); modes.push_back({"live", 3}); }   // (hot experts: one GPU)
                     if (n_gpus > 1) {                                // the same on the first GPU alone
                         modes.push_back({"experts@1", 1});
                         if (can_hot) { modes.push_back({"hot@1", 2}); modes.push_back({"live@1", 3}); }
+                    }
+                    if (quick && n_gpus <= 1) {                      // (the one that is loaded; a model that spills, loaded as "experts": following too)
+                        const std::string lm = loaded_mode;
+                        const bool more = lm == "experts" && can_hot && !big;
+                        modes.clear();
+                        if (more) modes.push_back({"live", 3});
+                        else modes.push_back({lm, lm == "stream" ? 4 : lm == "layers" ? 0 : lm == "hot" ? 2 : lm == "live" ? 3 : 1});
                     }
                     {
                         size_deep();
                         size_runs(quick_tps());              // a first, short run to size the others
                         // (the VRAM experts move in during a reply's first words: at least 160 tokens a span, and
                         // every split measured at the same length so they compare like for like)
-                        if (can_hot) n_gen = std::max(n_gen, 160);
+                        if (can_hot && !quick) n_gen = std::max(n_gen, 160);
                     }
                     struct Cand { std::string mode, label; int draft; double tps, code_tps; };   // (code_tps: the code half alone)
                     std::vector<Cand> cands;
@@ -4814,7 +4922,7 @@ int main(int argc, char** argv) {
                         const std::string label = (md.label == 4 ? streamed_label : std::string(mode_label[md.label])) + (one ? ", only the " + gpu0 : "");
                         if (base_m == "experts" && one) no_hot = false;
                         if ((base_m == "hot" || base_m == "live") && no_hot) continue;
-                        if (base_m == "hot" && learned() <= 0) {
+                        if (base_m == "hot" && learned() <= 0 && !quick) {
                             if (!status("Learning which experts this model uses")) throw std::runtime_error("cancelled");
                             calibrate();
                         }
@@ -4823,20 +4931,21 @@ int main(int argc, char** argv) {
                         // takes minutes to load). Not enough RAM to spare for following: that load is plain hot.
                         const std::string sfx = one ? "@1" : "";
                         static const bool separate = std::getenv("TIERLM_TUNE_SEPARATE") != nullptr;   // (0.8.9's way, to compare)
-                        const std::string want = base_m == "hot" && !separate ? "live" + sfx : m;
+                        const std::string want = base_m == "hot" && !separate && !quick ? "live" + sfx : m;
                         if (loaded_mode != want) {
                             if (!status("Loading with " + label)) throw std::runtime_error("cancelled");
                             load_mode(want);
                         }
                         eng.model->set_live_frozen(base_m == "hot" && !separate);
-                        if (base_m == "live" && !eng.model->live_hot()) continue;   // not enough RAM to spare: loaded as hot
-                        if ((base_m == "hot" || base_m == "live") && eng.model->placement().hot_experts == 0) {
+                        if (base_m == "live" && !eng.model->live_hot() && !quick) continue;   // not enough RAM to spare: loaded as hot
+                        if ((base_m == "hot" || base_m == "live") && eng.model->placement().hot_experts == 0 && !quick) {
                             no_hot = true;                           // nothing to gain: no VRAM left (or several GPUs)
                             continue;
                         }
                         if (!status("Measuring " + label)) throw std::runtime_error("cancelled");
                         double top = 0;                          // the best so far: a split under half of it is dropped
                         for (const Cand& c : cands) top = std::max(top, c.tps);
+                        if (quick) meas_t0 = Clock::now();            // (a load just before isn't measuring)
                         const Prof pf = measure_profile(n_gen, 0, top * 0.5, deep, false);
                         const double t = std_tps(pf);
                         if (!record(label + ", " + threads_text(eng.threads) + ", no speculative decoding", {{"split_mode", m}}, t))
@@ -4854,14 +4963,15 @@ int main(int argc, char** argv) {
                             const bool self = !eng.model->has_mtp();
                             const int ds[3] = {self ? 3 : 2, self ? 4 : 3, self ? 6 : 4};
                             double t2 = 0, t3 = 0;
-                            for (int k = 0; k < 3; ++k) {
-                                const int d = ds[k];
-                                if (k == 2 && t3 <= t2) break;
+                            for (int k = 0; k < (quick ? 2 : 3); ++k) {
+                                // (quick: the middle count, then more where it helped (a DFlash drafter: 3, it checks its own block), fewer where not)
+                                const int d = !quick ? ds[k] : k == 0 ? ds[1] : t2 > t * 1.03 && !eng.model->has_dflash() ? ds[2] : ds[0];
+                                if (quick ? k > 0 && late() : k == 2 && t3 <= t2) break;
                                 if (!status("Measuring " + label + ", speculative decoding " + std::to_string(d) + " guesses"))
                                     throw std::runtime_error("cancelled");
                                 double top_g = 0;
                                 for (const Cand& c : cands) top_g = std::max(top_g, c.tps);
-                                const Prof pg = measure_profile(n_gen, d, top_g * 0.5, deep, false);
+                                const Prof pg = measure_profile(n_gen, d, top_g * 0.5, deep, false, false, true, !quick);
                                 const double tg = std_tps(pg);
                                 if (!record(label + ", " + threads_text(eng.threads) + ", speculative decoding " + std::to_string(d) + " guesses",
                                             {{"split_mode", m}, {"draft_max", d}}, tg))
@@ -4907,7 +5017,9 @@ int main(int argc, char** argv) {
                         }
                     }
                     mode = win->mode; mode_text = win->label; draft = win->draft; best = win->tps;
+                    for (const Cand& c : cands) if (c.mode == mode && c.draft > 0 && c.tps > guess_tps) { guess_tps = c.tps; guess_d = c.draft; }
                     eng.model->set_live_frozen(false);
+                    if (quick && mode == "live" && !eng.model->live_hot()) mode = loaded_mode = eng.model->placement().hot_experts > 0 ? "hot" : "experts";
                     if (loaded_mode != mode) {
                         if (!status("Loading the faster split again")) throw std::runtime_error("cancelled");
                         load_mode(mode);
@@ -4927,18 +5039,20 @@ int main(int argc, char** argv) {
                 // ---- 2. CPU threads (when the CPU does part of the work) ----
                 int threads = t0;
                 // (CPU work in the layout that won: none when every layer is on the card)
-                const bool cpu_now = !eng.model->on_gpu() || (eng.model->placement().split() && !eng.model->kv_stream());
+                const bool cpu_now = eng.model->placement().split() && eng.model->placement().ffn_gpu < eng.model->placement().layers;
                 if (cpu_now) {
                     // (half too: with most of a big model's experts in RAM, fewer threads can be faster, they fight less over RAM:
                     // Flash-Next on a 9950X3D ran best at 8-18 of its 32)
                     std::vector<int> cands = {std::max(1, t0 / 2), t0, std::max(1, t0 * 3 / 4), std::min(hw, (t0 * 3 + 1) / 2)};
+                    if (quick) cands = {std::max(1, t0 * 3 / 4), std::min(hw, (t0 * 3 + 1) / 2)};
                     std::sort(cands.begin(), cands.end());
                     cands.erase(std::unique(cands.begin(), cands.end()), cands.end());
                     for (int c : cands) {
                         if (c == t0) continue;               // measured above
+                        if (late()) break;
                         eng.threads = c;
                         if (!status("Measuring " + threads_text(c))) throw std::runtime_error("cancelled");
-                        const Prof pt = measure_profile(n_gen, draft, best * 0.5, deep, false);
+                        const Prof pt = measure_profile(n_gen, draft, best * 0.5, deep, false, false, true, !quick);
                         const double t = std_tps(pt);
                         if (!record(mode_text + ", " + threads_text(c) + (draft > 0 ? ", speculative decoding " + std::to_string(draft) + " guesses" : ", no speculative decoding"),
                                     {{"threads", c}}, t)) throw std::runtime_error("cancelled");
@@ -4947,9 +5061,9 @@ int main(int argc, char** argv) {
                         // then took 162 ms instead of about 95 in a real reply).
                         if (t > best * 1.05) {
                             if (!status("Checking " + threads_text(c) + " again")) throw std::runtime_error("cancelled");
-                            const double t_again = std_tps(measure_profile(n_gen, draft, 0, deep, false));
+                            const double t_again = std_tps(measure_profile(n_gen, draft, 0, deep, false, false, true, !quick));
                             eng.threads = threads;
-                            const double base_again = std_tps(measure_profile(n_gen, draft, 0, deep, false));
+                            const double base_again = std_tps(measure_profile(n_gen, draft, 0, deep, false, false, true, !quick));
                             eng.threads = c;
                             if (t_again > base_again * 1.05) { best = std::max(t, t_again); threads = c; }
                             else std::fprintf(stderr, "autotune: %s again: %.1f against %.1f with %s: not a clear win, kept\n",
@@ -4975,6 +5089,7 @@ int main(int argc, char** argv) {
                         if (!record(mode_text + (cpu_work ? ", " + threads_text(eng.threads) : "") + ", speculative decoding " +
                                     std::to_string(d) + (d == 1 ? " guess" : " guesses"), {{"draft_max", d}}, t))
                             throw std::runtime_error("cancelled");
+                        if (t > guess_tps) { guess_tps = t; guess_d = d; }
                         if (t > best) { best = t; draft = d; best_code = pd.code_ms > 0 ? 1000.0 / pd.code_ms : 0; }
                         else if (draft == 0 && pd.code_ms > 0 && 1000.0 / pd.code_ms > plain_code * 1.05 && t > plain * 0.93) {
                             draft = d; best = t; best_code = 1000.0 / pd.code_ms;   // clearly faster on code: guessing earns it there
@@ -4984,12 +5099,63 @@ int main(int argc, char** argv) {
                     if (draft == 0) best = plain;
                 }
 
+                // ---- 3b. the guess rule: a check's number of guesses by what each costs, or the older rule (Chad, Dec 24: on,
+                // timed on and off, on code and on text, the faster one saved for this model on this PC) ----
+                // In turns, on, off, off, on, two requests of each kind and longer replies than above: speeds move by 10%
+                // from reply to reply, and the rule starts each run knowing nothing of this card's times. Also when guessing
+                // lost with the rule on: it may win with it off, and then all three are timed the same way.
+                bool cost_timed = false, cost_on = true;
+                json cost_note;
+                const int cost_d = draft > 0 ? draft : guess_d;
+                if (!quick && cost_d > 0 && (eng.model->has_mtp() || eng.model->has_dflash()) && Speculator::cost_forced() < 0) {
+                    const int n_rule = std::max(96, std::min(768, (int)std::lround(std::max(best, guess_tps) * 6)));
+                    double code[2] = {0, 0}, prose[2] = {0, 0};      // ms per token, both runs added ([1]: the rule on)
+                    int runs[2] = {0, 0};
+                    for (const int on : {1, 0, 0, 1}) {
+                        if (!status(std::string("Measuring the guess rule ") + (on ? "on" : "off") + ", code and text"))
+                            throw std::runtime_error("cancelled");
+                        eng.draft_cost = on == 1;
+                        const Prof pr = measure_profile(n_rule, cost_d, 0, deep, true, false, false);
+                        if (pr.code_ms <= 0 || pr.text_ms <= 0) continue;
+                        std::fprintf(stderr, "autotune: guess rule %s: code %.1f, text %.1f tok/s\n", on ? "on" : "off", 1000.0 / pr.code_ms, 1000.0 / pr.text_ms);
+                        code[on] += pr.code_ms; prose[on] += pr.text_ms; ++runs[on];
+                    }
+                    eng.draft_cost = true;
+                    if (runs[0] > 0 && runs[1] > 0) {
+                        cost_timed = true;
+                        double both[2], code_tps[2];
+                        for (const int on : {1, 0}) {
+                            const double c = code[on] / runs[on], t = prose[on] / runs[on];
+                            both[on] = 2000.0 / (c + t); code_tps[on] = 1000.0 / c;
+                            const std::string head = mode_text + (cpu_now ? ", " + threads_text(eng.threads) : "") + ", speculative decoding " +
+                                                     std::to_string(cost_d) + (cost_d == 1 ? " guess" : " guesses");
+                            char tail[128];
+                            std::snprintf(tail, sizeof tail, ", guess rule %s (code %.1f, text %.1f), timed twice", on ? "on" : "off", 1000.0 / c, 1000.0 / t);
+                            cost_note[on ? "on" : "off"] = {{"code_tps", std::round(10000.0 / c) / 10}, {"text_tps", std::round(10000.0 / t) / 10}};
+                            if (!record(head + tail, {{"draft_max", cost_d}, {"draft_cost", on == 1}}, both[on])) throw std::runtime_error("cancelled");
+                        }
+                        // (a tie keeps it on: an RTX 5080, Qwen4 UD-Q4_K_M: 147.7 on, 148.1 off, while two runs of the same
+                        // setting were up to 4% apart)
+                        cost_on = both[0] <= both[1] * 1.02;
+                        const int w = cost_on ? 1 : 0;
+                        if (draft > 0) best = both[w];
+                        else if (!cost_on) {                          // (rule off, guessing may earn its place after all: by the same bars)
+                            if (!status("Measuring without guessing again")) throw std::runtime_error("cancelled");
+                            const Prof p0 = measure_profile(n_rule, 0, 0, deep, true, false, false);
+                            const double t0_ = std_tps(p0), c0 = p0.code_ms > 0 ? 1000.0 / p0.code_ms : 0;
+                            if (t0_ > 0 && (both[0] >= t0_ * 1.03 || (code_tps[0] > c0 * 1.05 && both[0] > t0_ * 0.93))) { draft = cost_d; best = both[0]; }
+                        }
+                        eng.draft_cost = cost_on;
+                        std::fprintf(stderr, "autotune: guess rule: %s (%.1f tok/s, %.1f the other way; off only when over 2%% faster)\n", cost_on ? "on" : "off", both[w], both[1 - w]);
+                    }
+                }
+
                 // ---- 4. connections (asked for more than one): how fast each reply is with 1, 2, 4... at once ----
                 // The most at once that keeps every reply at or above the floor (5 tok/s unless set) is recommended
                 // and saved; the setup screen shows the numbers and the person can choose otherwise.
                 int conns = 1;
                 if (want_conn > 1) {
-                    const bool streamed_one = eng.model && eng.model->kv_stream();   // (the layout that won, one connection)
+                    const bool streamed_one = eng.model && eng.model->kv_layers_out();   // (the layout that won, one connection)
                     if (!status("Loading for " + std::to_string(want_conn) + " connections")) throw std::runtime_error("cancelled");
                     base.parallel = want_conn;
                     if (base.max_ctx > 0) base.max_ctx *= want_conn;
@@ -5005,7 +5171,7 @@ int main(int argc, char** argv) {
                     // copy space on the card grows with context x connections): then this load is a different layout,
                     // much slower, and the result has to say so (an RTX 5090, Qwen3.8-27B Q8, 4 x 256K: 9.4 tok/s alone
                     // against 105 with one connection, and the person saw only "1 connection" chosen).
-                    const bool lost_split = loaded_par && streamed_one && eng.model && !eng.model->kv_stream();
+                    const bool lost_split = loaded_par && streamed_one && eng.model && !eng.model->kv_layers_out();
                     if (loaded_par) {
                         static const char* qs[] = {
                             "Explain step by step how a refrigerator keeps food cold, for someone with no science background.",
@@ -5075,16 +5241,22 @@ int main(int argc, char** argv) {
                 // What's saved and shown: measured once more, in full (two requests of each kind, the start of a chat and
                 // far into one as well) and over longer replies (about 6 s each, up to 768 tokens), on the load a chat
                 // will use (the faster split brought back, the connections chosen).
-                if (!status("Measuring the fastest settings across a chat: at its start, " + std::to_string(deep) + " tokens in" +
+                if (!status(quick ? std::string("Checking the fastest settings once more, with longer replies") : "Measuring the fastest settings across a chat: at its start, " + std::to_string(deep) + " tokens in" +
                             (deep >= 2000 && prompt_tps >= 1300 ? " and " + std::to_string(deep * 4) + " tokens in" : "")))
                     throw std::runtime_error("cancelled");
                 const bool far_too = deep >= 2000 && prompt_tps >= 1300;   // (not `far`: a macro in windows.h)
-                const int n_fin = std::max(96, std::min(768, (int)std::lround(best * 6)));
-                const Prof fin = measure_profile(n_fin, draft, 0, deep, true, far_too);
+                const int n_fin = quick ? std::max(64, std::min(512, (int)std::lround(best * 5))) : std::max(96, std::min(768, (int)std::lround(best * 6)));
+                const Prof fin = measure_profile(n_fin, draft, 0, deep, !quick, far_too);
                 const double real = fin.tps();
                 auto r1 = [](double v) { return std::round(v * 10) / 10; };
                 json profile = json::object();
-                if (real > 0) {
+                if (real > 0 && quick) {
+                    char line[200];
+                    std::snprintf(line, sizeof line, "Approximate speed at the start of a chat: code %.1f tok/s, text %.1f tok/s; both", 1000.0 / fin.code_ms,
+                                  1000.0 / (fin.text_ms > 0 ? fin.text_ms : fin.code_ms));
+                    if (!record(line, json::object(), real)) throw std::runtime_error("cancelled");
+                    std::fprintf(stderr, "autotune: measured in %.0f s, loading not counted\n", since(meas_t0));
+                } else if (real > 0) {
                     const int at = std::max(100, (int)std::lround(fin.code_at / 500.0) * 500);
                     profile = {{"at", at}, {"code_tps", r1(1000.0 / fin.code_ms)}, {"text_tps", r1(1000.0 / (fin.text_ms > 0 ? fin.text_ms : fin.code_ms))},
                                {"code_ms", fin.code_ms}, {"text_ms", fin.text_ms > 0 ? fin.text_ms : fin.code_ms}, {"code_at", fin.code_at},
@@ -5108,11 +5280,10 @@ int main(int argc, char** argv) {
                 eng.cached.clear();
                 const std::string id = body.value("model", std::string());
                 json saved = body;
-                saved.erase("model");
+                saved.erase("model"); saved.erase("thorough");
                 const bool one_gpu = mode.size() > 2 && mode.compare(mode.size() - 2, 2, "@1") == 0;
                 const std::string mode0 = one_gpu ? mode.substr(0, mode.size() - 2) : mode;
-                saved["split_mode"] = split ? (mode0 == "hot" || mode0 == "live" ? "experts" : mode0 == "stream" ? "layers" : mode0)
-                                            : body.value("split_mode", std::string("auto"));
+                saved["split_mode"] = "auto";
                 if (stream_tried) saved["context_split"] = mode0 == "stream" ? "on" : "off";   // what won, measured both ways
                 else saved.erase("context_split");
                 saved["hot_experts"] = mode0 == "hot" || mode0 == "live";      // on only where it measured fastest
@@ -5121,6 +5292,7 @@ int main(int argc, char** argv) {
                 saved["threads"] = threads;
                 saved["speculative"] = draft > 0;
                 if (draft > 0) saved["draft_max"] = draft;
+                if (cost_timed) saved["draft_cost"] = cost_on;                 // (not timed, e.g. TIERLM_DRAFT_COST set: on, or as saved before)
                 saved["settings_v"] = 2;
                 if (want_conn > 1) { saved["connections"] = conns; saved["min_tps"] = floor_tps; }
                 // when, with which tierlm and on what hardware: shown with the results next time this model is picked
@@ -5130,21 +5302,24 @@ int main(int argc, char** argv) {
                 std::strftime(when, sizeof(when), "%Y-%m-%d %H:%M", std::localtime(&now));
                 const double shown = real > 0 ? real : best;                   // (real use, else the short questions')
                 saved["tuned"] = {{"tps", std::round(shown * 10) / 10}, {"quick_tps", std::round(best * 10) / 10},
-                                  {"real_use", real > 0}, {"results", results}, {"when", when},
+                                  {"real_use", real > 0 && !quick}, {"approx", quick}, {"results", results}, {"when", when},
                                   {"version", TIERLM_VERSION}, {"pc", pc}};
                 if (!profile.empty()) saved["tuned"]["profile"] = profile;
+                if (cost_timed) saved["tuned"]["guess_rule"] = cost_note;
                 std::lock_guard<std::recursive_mutex> sl(settings_mu);
+                keep_chat_choices(saved, settings, id);
                 settings["models"][id] = saved;
                 settings["last_model"] = id;
                 write_settings(a.settings, settings);
                 send({{"type", "done"}, {"tps", std::round(shown * 10) / 10}, {"quick_tps", std::round(best * 10) / 10},
-                      {"real_use", real > 0}, {"settings", saved}, {"results", results}, {"profile", profile},
+                      {"real_use", real > 0 && !quick}, {"approx", quick}, {"settings", saved}, {"results", results}, {"profile", profile},
                       {"all_on_gpu", eng.model && eng.model->placement().all_on_gpu()}});
             } catch (const std::exception& e) {
                 // Failed part-way: whatever split is loaded stays loaded (it works), with the threads asked for rather
                 // than the last ones tried. Cancelled: nothing stays loaded (a split that was only being tried isn't
                 // what the user chose; Load and start chatting loads the model with the saved settings).
                 eng.threads = std::max(1, body.value("threads", a.threads));
+                eng.draft_cost = body.value("draft_cost", true);
                 if (std::string(e.what()) == "cancelled" || !sink.is_writable()) {
                     eng.save_usage(true);
                     eng.batch.finish();
@@ -5327,7 +5502,8 @@ int main(int argc, char** argv) {
 
     // ---------------- Loading progress and the console (no lock: they answer while a model loads) ----------------
     svr.Get("/api/progress", [&](const httplib::Request&, httplib::Response& res) {
-        res.set_content(dump({{"loading", loading.load()}, {"progress", load_progress.load()}}), "application/json; charset=utf-8");
+        res.set_content(dump({{"loading", loading.load()}, {"progress", load_progress.load()},
+                              {"words", work_words.load()}, {"read", g_tokens_read.load()}, {"reading", work_reading.load()}}), "application/json; charset=utf-8");
     });
     // The replies being written and just written, from every app and page (the page's Speed card and Activity view)
     svr.Get("/api/activity", [&](const httplib::Request&, httplib::Response& res) {
@@ -5666,10 +5842,36 @@ int main(int argc, char** argv) {
                 };
                 tl_image_tokens = body.value("image_tokens", 0);   // image detail (0: automatic)
                 take_think(body);
+                // (0.9.14, tierlm's own field) "merge_tokens": true: the words written between two writes go out as one
+                // chunk (one per run of thinking or answer) instead of a chunk per token. Without it: as before.
+                auto runs = std::make_shared<std::vector<std::pair<int, std::string>>>();
+                if (body.value("merge_tokens", false)) {
+                    out.slice_ms = 8;
+                    out.pend_out = [runs, id, created, model_id] {
+                        std::string s;
+                        for (const auto& r : *runs)
+                            s += "data: " + dump(json{{"id", id}, {"object", "chat.completion.chunk"}, {"created", created}, {"model", model_id},
+                                                      {"choices", json::array({{{"index", 0}, {"delta", {{r.first ? "content" : "reasoning_content", r.second}}},
+                                                                                {"logprobs", nullptr}, {"finish_reason", nullptr}}})}}) + "\n\n";
+                        runs->clear();
+                        return s;
+                    };
+                }
+                auto merge_parts = [&](const std::pair<std::string, std::string>& p) {
+                    if (p.first.empty() && p.second.empty()) return true;
+                    return out.merge([&] {
+                        for (int k = 0; k < 2; ++k) {
+                            const std::string& t = k ? p.second : p.first;
+                            if (t.empty()) continue;
+                            if (!runs->empty() && runs->back().first == k) runs->back().second += t;
+                            else runs->push_back({k, t});
+                        }
+                    });
+                };
                 Gen g = generate(messages, sp, max_tokens, stops, nullptr,
                                  [&](const std::string& delta, double, const std::vector<int32_t>&) {
                                      if (delta.empty()) return true;
-                                     return send_parts(split.feed(delta));
+                                     return out.pend_out ? merge_parts(split.feed(delta)) : send_parts(split.feed(delta));
                                  }, tools);
                 if (g.stop != "abort") send_parts(split.feed("", true));
                 if (g.stop != "abort") {
@@ -6551,10 +6753,9 @@ int main(int argc, char** argv) {
                 const std::string head = hf_get(hf_base + "/" + id + "/resolve/main/" + path_enc(first), &rc2, range);
                 if (rc2 != 0 || head.size() < 16 || head.compare(0, 4, "GGUF") != 0) break;
                 { std::ofstream o(tmp, std::ios::binary); o.write(head.data(), (std::streamsize)head.size()); }
-                gguf_init_params ip{ true, nullptr };
-                gguf_context* g = gguf_init_from_file(tmp.u8string().c_str(), ip);
+                tierlm::gg::File* g = tierlm::gg::open(tmp.u8string(), nullptr, /*cut_ok=*/true);
                 if (!g) continue;                                 // the header is longer: read more
-                gguf_free(g);
+                tierlm::gg::close(g);
                 json d = describe_model(tmp.u8string(), true);
                 // a header with no architecture says nothing either way: the repo isn't marked as unsupported for it
                 if (d.value("arch", std::string()).empty()) break;

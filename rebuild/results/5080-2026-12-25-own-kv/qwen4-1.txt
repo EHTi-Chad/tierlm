@@ -1,0 +1,58 @@
+new, turn 1: loaded in 120 s
+   python    400 tok  175.6 tok/s, 20.52 ms a check, 3.60 words a check
+   essay     400 tok  117.9 tok/s, 13.41 ms a check, 1.58 words a check
+      10:55:30  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: AVX2 FMA F16C AVX512 AVX512_VNNI | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: 12.9)
+      10:56:29  experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 84 and 168 blocks fit the card)
+      10:56:30  engine: long prompts are read 2048 tokens at once (1381 MB on the card)
+      10:56:30  engine: long prompts: read by the new engine, 2048 tokens at once, 1.38 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+      10:56:30  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      10:56:30  engine: loaded without ggml's scheduler or working memory (the engine took 995 MB of the card)
+      10:56:30  engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+      10:57:27  experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 84 and 168 blocks fit the card)
+      10:57:28  engine: long prompts are read 2048 tokens at once (1381 MB on the card)
+      10:57:28  engine: long prompts: read by the new engine, 2048 tokens at once, 1.38 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+      10:57:28  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      10:57:28  engine: loaded without ggml's scheduler or working memory (the engine took 1742 MB of the card)
+      10:57:31  hot experts: 3502 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 76% of the expert work so far
+old, turn 1: loaded in 119 s
+   python    400 tok  168.7 tok/s, 21.17 ms a check, 3.57 words a check
+   essay     400 tok  115.5 tok/s, 13.96 ms a check, 1.61 words a check
+      10:57:38  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: AVX2 FMA F16C AVX512 AVX512_VNNI | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: 12.9)
+      10:58:35  experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 84 and 168 blocks fit the card)
+      10:58:36  engine: long prompts are read 2048 tokens at once (1381 MB on the card)
+      10:58:36  engine: long prompts: read by the new engine, 2048 tokens at once, 1.38 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+      10:58:36  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      10:58:36  engine: loaded without ggml's scheduler or working memory (the engine took 995 MB of the card)
+      10:58:37  engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+      10:59:33  experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 84 and 168 blocks fit the card)
+      10:59:34  engine: long prompts are read 2048 tokens at once (1381 MB on the card)
+      10:59:34  engine: long prompts: read by the new engine, 2048 tokens at once, 1.38 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+      10:59:34  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      10:59:34  engine: loaded without ggml's scheduler or working memory (the engine took 2008 MB of the card)
+      10:59:37  hot experts: 3373 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 74% of the expert work so far
+older, turn 1: loaded in 121 s
+   python    400 tok  168.4 tok/s, 21.02 ms a check, 3.54 words a check
+   essay     400 tok  119.1 tok/s, 13.65 ms a check, 1.63 words a check
+      10:59:44  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: AVX2 FMA F16C AVX512 AVX512_VNNI | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: 12.9)
+      11:00:43  experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 84 and 168 blocks fit the card)
+      11:00:44  engine: long prompts are read 2048 tokens at once (1381 MB on the card)
+      11:00:44  engine: long prompts: read by the new engine, 2048 tokens at once, 1.38 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+      11:00:44  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      11:00:44  engine: loaded without ggml's scheduler or working memory (the engine took 995 MB of the card)
+      11:00:45  engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+      11:01:42  experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 84 and 168 blocks fit the card)
+      11:01:43  engine: long prompts are read 2048 tokens at once (1381 MB on the card)
+      11:01:43  engine: long prompts: read by the new engine, 2048 tokens at once, 1.38 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+      11:01:43  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      11:01:43  engine: loaded without ggml's scheduler or working memory (the engine took 2014 MB of the card)
+      11:01:46  hot experts: 3373 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 74% of the expert work so far
+
+averages, every run in brackets
+  essay   new         117.9  (117.9)
+  essay   old         115.5  (115.5)
+  essay   older       119.1  (119.1)
+  python  new         175.6  (175.6)
+  python  old         168.7  (168.7)
+  python  older       168.4  (168.4)
+  python  DIFFERS from the first run, from character: new-1: same, old-1: 680, older-1: 680
+  essay   DIFFERS from the first run, from character: new-1: same, old-1: 157, older-1: 157

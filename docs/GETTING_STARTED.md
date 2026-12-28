@@ -16,23 +16,23 @@ OLMoE) but not yet everything on Hugging Face. See [Supported models](#supported
   an SSD and reads them as needed, more slowly ([the SSD tier](#models-bigger-than-your-ram-the-ssd-tier)). Small
   models that fit in the GPU run with less RAM.
 - **Disk space** for the models you download (1 to 60 GB each) plus about 1 GB for tierlm.
-- **Optional: a GPU** for much faster replies: NVIDIA GeForce, Intel Arc (including the built-in Arc graphics in
-  Core Ultra laptops) or AMD Radeon. tierlm picks the fastest engine it has by itself: CUDA on NVIDIA RTX cards
-  (in the full download), Vulkan on the rest. Without a GPU, tierlm runs on the CPU, which is slower but works.
-- Keep your **graphics driver up to date**; Vulkan support comes with it.
+- **A graphics card:** an NVIDIA GeForce RTX 20, 30, 40 or 50 card with its current driver. Version 0.9.13 needs one;
+  other cards, and PCs with none, run version 0.9.12. Which download is yours is in step 1.
+- Keep your **graphics driver up to date**.
 
 On Linux, or to build it yourself, see [BUILD.md](BUILD.md).
 
 ## Step 1: Download tierlm
 
 1. Go to the [Releases page](https://github.com/EHTi-Chad/tierlm/releases).
-2. Download one of the three zips:
-   - **`tierlm-<version>-windows.zip`** (about 765 MB): everything for NVIDIA, including NVIDIA's CUDA engine, the
-     fastest option on NVIDIA GeForce RTX cards. Get this one if you have an NVIDIA RTX card.
-   - **`tierlm-<version>-windows-rocm.zip`** (about 1 GB, beta): with AMD's ROCm engine, the fastest option on AMD
-     Radeon RX 6000, 7000 and 9000 cards and Ryzen AI Max. Get this one if you have one of those.
-   - **`tierlm-<version>-windows-lite.zip`** (about 20 MB): the same app with only the Vulkan engine, for Intel Arc,
-     older AMD cards, or no graphics card. It also runs on NVIDIA and AMD cards, just slower.
+2. Pick the download for your graphics card:
+   - **NVIDIA GeForce RTX 20, 30, 40 or 50:** `tierlm-<version>-windows.zip` of the newest release.
+   - **AMD Radeon RX 6000, 7000 or 9000, or Ryzen AI Max:** `tierlm-0.9.12-windows-rocm.zip` (about 1 GB, beta) from
+     [release 0.9.12](https://github.com/EHTi-Chad/tierlm/releases/tag/v0.9.12), with AMD's ROCm engine.
+   - **Intel Arc, an older AMD card, an older NVIDIA card (GTX, Tesla V100), or no graphics card:**
+     `tierlm-0.9.12-windows-lite.zip` (about 20 MB) from the same 0.9.12 page, with the Vulkan engine.
+
+   0.9.13 is for NVIDIA RTX cards only: AMD follows once the engine has run right on a real AMD card.
 3. Right-click the zip, choose **Extract All...**, and extract it somewhere simple, such as `C:\tierlm`.
 
 ## Step 2: Download the model
@@ -109,7 +109,7 @@ The setup screen shows:
    **model**, its **context** (the KV cache, which grows with the context length you choose), the engine's
    **working memory**, what **other programs** already use, and what's left **free**. If the model doesn't all
    fit, a **System RAM** bar shows the part that goes there. If other programs are using a lot of VRAM (another
-   tierlm window, LM Studio, a game), tierlm says so: close them and click **Rescan**. Integrated
+   tierlm window, a game), tierlm says so: close them and click **Rescan**. Integrated
    graphics, such as Intel Arc in a laptop, are labelled **Shares system RAM**: they work well, but use the
    computer's normal memory.
 2. **GGUF models**: the `.gguf` files in your models folder and its subfolders. Supported ones can be
@@ -131,9 +131,9 @@ The setup screen shows:
    come from the experts in VRAM (see the [FAQ](FAQ.md)). With a DFlash 2 drafter next to the model (0.9.11),
    **Guesses from** chooses the drafter or the MTP draft layer: the drafter, at 4 guesses a check, is fastest when
    the model fits in VRAM (Qwen4-35B-A3B on an RTX 5090: about 350 tok/s on code, against about 280 with the draft
-   layer); with experts in RAM each extra guess costs more, so try both. **Advanced** has more: flash attention, prompt batch size,
-   active experts per token, a seed for repeatable replies, how to split a model that doesn't fit in VRAM,
-   **Keep the busiest experts in VRAM** (off by default; see the [FAQ](FAQ.md)), a **VRAM limit**, and **Force CPU**.
+   layer); with experts in RAM each extra guess costs more, so try both. **Advanced** has more: prompt batch size,
+   active experts per token, a seed for repeatable replies,
+   **Keep the busiest experts in VRAM** (off by default; see the [FAQ](FAQ.md)), and a **VRAM limit**.
    Or click **Find the fastest settings** and let tierlm measure what's fastest on your PC.
 
 Click **Load and start chatting**. A bar shows the loading progress; big models take a minute or so, and the
@@ -141,9 +141,9 @@ first time on a GPU it can take a little longer while the graphics driver prepar
 
 **Find the fastest settings** (next to it) does the experimenting for you: it loads the model and measures the
 settings that change speed on your PC (how to split the model, CPU threads, and speculative decoding with 1 to 4
-guesses), shows each result as it goes, then keeps the fastest and saves it for that model. It takes about a
-minute, and much longer for models far bigger than VRAM (half an hour or more: it loads the model once per way of
-splitting it). **Once per model is enough**: every later load uses what it found. Run it again after a tierlm update,
+guesses), shows each result as it goes, then keeps the fastest and saves it for that model. It usually takes
+3 to 5 minutes, loading included (longer when the model loads slowly). The speeds it shows are approximate: they are for
+choosing the settings, not a benchmark. **Once per model is enough**: every later load uses what it found. Run it again after a tierlm update,
 a change to the PC (graphics card, RAM), another quant of the model, or a much different context length (see the
 [FAQ](FAQ.md)). Click **Start chatting** when it's done. tierlm remembers the folder, and your settings for each
 model, in `tierlm-settings.json`. **Change setup** (top right) brings this screen back. **Eject**, next to it,
@@ -174,7 +174,7 @@ fold the menu away and give the chat more room.
   instructions the model follows in every reply.
 - **API**: the addresses for other apps, the **Allow other devices** switch and the API key (see below).
 - **Console**: what the engine is doing, as in its black window: loading, where each part went, every request
-  and its speed. **Verbose** adds the graphics driver's and ggml's own messages. **Copy log** helps with bug reports.
+  and its speed. **Verbose** adds the graphics driver's own messages. **Copy log** helps with bug reports.
   **Expand** shows it full size in place of the chat; **Back to chat** returns.
 - **Model info**: the model, where each part of it lives, and the hot experts: how many are in VRAM and the share of
   the expert work they did (**Forget** resets what tierlm has learned).
@@ -327,7 +327,7 @@ each word needs them: in a mixture-of-experts model, the experts the router rare
 few it picks, and Windows keeps the recently read ones in spare RAM, so busy experts are read once). It happens by
 itself: the setup screen's bars show an **SSD** part, and **Model info** shows how much of the model is on the drive.
 
-**SSD tier: where the part that doesn't fit in RAM goes** (setup screen, Settings) picks the drive. Pick your fastest
+**SSD: which drive holds the part that doesn't fit** (setup screen, under the first settings; shown only when the model is bigger than your free VRAM and RAM together) picks the drive. Pick your fastest
 one, an NVMe SSD if you have one: tierlm copies just those parts there once (to a `tierlm-ssd` folder on it) and
 reads them from the copy from then on. **The model's own drive** reads them straight from the model file instead.
 
@@ -466,7 +466,8 @@ The OLMoE file used in this guide is the safe choice to start with.
 
 ## Options
 
-`start-tierlm.bat` uses port 8040. To use another port, run it from a command prompt as
+`start-tierlm.bat` uses port 8040. To use another port every time, right-click the file, choose **Edit**, change the
+`set "PORT=8040"` line under SETTINGS and save. For one start only, run it from a command prompt as
 `start-tierlm.bat 8050`.
 
 `start-tierlm-with-log.bat` starts tierlm the same way, with more detail in its window and everything the window
@@ -477,14 +478,14 @@ You can also run the server directly from a command prompt in the tierlm folder.
 setup screen:
 
 ```bat
-tierlm-server.exe models\OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf --port 8040 -c 4096 -d Vulkan0
+tierlm-server.exe models\OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf --port 8040 -c 4096
 ```
 
 | Option | Meaning |
 |---|---|
 | `--port N` | Web page / API port |
 | `-c N` | Context length in tokens (default 4096). Smaller uses less memory |
-| `-d auto\|cpu\|<device>` | Which device to use: `auto` picks the best GPU, `cpu` forces the CPU, or a name such as `Vulkan0` (`tierlm-devices.exe` lists them) |
+| `-d auto\|<device>` | Which device to use: `auto` picks the best card, or a name such as `CUDA0` (`tierlm-devices.exe` lists them) |
 | `--models <folder>` | Where to look for models (default: the folder chosen on the setup screen, else `models`) |
 | `-t N` | CPU threads |
 

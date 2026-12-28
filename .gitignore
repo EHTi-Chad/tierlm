@@ -23,3 +23,6 @@ logs/
 
 # Chats tierlm saves when run from the repo folder (tests)
 chats/
+
+# Session transcripts the hooks in .claude/settings.json save: private, never committed (this repo is public)
+.claude/transcripts/

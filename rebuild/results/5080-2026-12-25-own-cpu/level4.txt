@@ -1,0 +1,302 @@
+ggml: SSE3 SSSE3 AVX AVX2 F16C FMA BMI2 AVX512 AVX512_VBMI AVX512_VNNI OPENMP REPACK
+ours: AVX2 FMA F16C AVX512 AVX512_VNNI
+operation                     ggml ms    ours ms   faster  largest difference
+silu                            0.032      0.023    1.39x  8.01e-07
+sigmoid                         0.898      0.023   39.04x  2.20e-07
+tanh                            5.121      0.029  176.59x  1.90e-07
+relu                            0.152      0.012   12.67x  0.00e+00
+gelu                            0.061      0.024    2.54x  3.07e-03
+gelu_erf                        0.300      0.042    7.14x  7.33e-07
+softplus                        2.401      0.830    2.89x  6.21e-08
+step                            0.152      0.011   13.82x  0.00e+00
+sgn                             2.718      0.014  194.14x  0.00e+00
+abs                             0.151      0.011   13.73x  0.00e+00
+neg                             0.321      0.011   29.18x  0.00e+00
+exp                             0.781      0.023   33.96x  2.80e-06
+sqr                             0.154      0.011   14.00x  0.00e+00
+sqrt                            0.619      0.012   51.58x  0.00e+00
+log                             1.422      0.188    7.56x  0.00e+00
+add                             0.048      0.015    3.20x  0.00e+00
+sub_row                         0.094      0.004   23.50x  0.00e+00
+mul_one                         0.069      0.012    5.75x  0.00e+00
+div_scalar                      0.068      0.012    5.67x  0.00e+00
+add_tiled                       0.004      0.002    2.00x  0.00e+00
+add_id                          0.002      0.002    1.00x  0.00e+00
+scale                           0.048      0.012    4.00x  2.77e-07
+clamp                           0.150      0.011   13.64x  0.00e+00
+swiglu                          0.019      0.028    0.68x  2.40e-06
+swiglu_split                    0.020      0.029    0.69x  1.60e-06
+swiglu_oai                      0.161      0.033    4.88x  6.11e-07
+geglu_split                     0.059      0.032    1.84x  9.52e-03
+norm                            0.048      0.019    2.53x  7.15e-07
+rms_norm                        0.045      0.015    3.00x  9.54e-07
+l2_norm                         0.047      0.014    3.36x  4.72e-07
+soft_max                        0.066      0.034    1.94x  4.54e-06
+soft_max_ext                    0.041      0.025    1.64x  1.73e-06
+soft_max_sinks                  0.098      0.029    3.38x  1.74e-06
+sum_rows                        0.286      0.007   40.86x  5.25e-07
+mean                            0.286      0.005   57.20x  5.26e-07
+argmax                          0.359      0.030   11.97x  0.00e+00
+argsort                         0.649      0.592    1.10x  0.00e+00
+argsort_asc                     0.561      0.599    0.94x  2.85e-01
+top_k                           0.061      0.053    1.15x  1.65e+00
+cont_permute                    0.014      0.017    0.82x  0.00e+00
+cont_transpose                  0.086      0.054    1.59x  0.00e+00
+cont_reshape                    0.007      0.016    0.44x  0.00e+00
+cast_f16                        0.102      0.014    7.29x  0.00e+00
+cast_from_f16                   0.027      0.013    2.08x  0.00e+00
+cast_q8_0                       0.032      0.030    1.07x  0.00e+00
+cast_from_q8_0                  0.085      0.012    7.08x  0.00e+00
+cpy_view                        0.026      0.001   26.00x  0.00e+00
+repeat                          0.045      0.006    7.50x  0.00e+00
+concat0                         0.010      0.001   10.00x  0.00e+00
+concat1                         0.011      0.003    3.67x  0.00e+00
+concat2                         0.014      0.001   14.00x  0.00e+00
+pad                             0.003      0.001    3.00x  0.00e+00
+fill                            0.002      0.000     infx  0.00e+00
+arange                          0.002      0.000     infx  0.00e+00
+diag_mask                       0.006      0.006    1.00x  0.00e+00
+get_rows                        0.070      0.014    5.00x  0.00e+00
+get_rows_f16                    0.016      0.004    4.00x  0.00e+00
+set_rows                        0.002      0.000     infx  0.00e+00
+rope_0_off0                     0.121      0.132    0.92x  7.92e-05
+rope_0_off8                     0.149      0.098    1.52x  3.50e-05
+rope_2_off0                     0.219      0.074    2.96x  9.70e-05
+rope_2_off8                     0.149      0.045    3.31x  2.72e-05
+rope_yarn                       0.135      0.067    2.01x  6.56e-04
+rope_multi8                     0.129      0.055    2.35x  1.42e-04
+rope_multi40                    0.129      0.055    2.35x  3.80e-04
+rope_multi24                    0.067      0.031    2.16x  5.30e-05
+attn_f16_1                      0.532      0.155    3.43x  error: ggml 3.3e-03 ours 0.0e+00
+attn_f16_60                    15.844      2.884    5.49x  error: ggml 6.7e-03 ours 0.0e+00
+attn_f32_1                      0.740      0.115    6.43x  error: ggml 7.0e-07 ours 0.0e+00
+attn_f32_60                    29.425      4.788    6.15x  error: ggml 7.7e-07 ours 0.0e+00
+attn_q8_0_1                     0.505      0.148    3.41x  error: ggml 1.0e-06 ours 0.0e+00
+attn_q8_0_60                   24.428      2.921    8.36x  error: ggml 5.5e-04 ours 0.0e+00
+attn_q4_0_1                     0.519      0.154    3.37x  error: ggml 8.5e-07 ours 0.0e+00
+attn_q4_0_60                   30.770      2.675   11.50x  error: ggml 5.5e-04 ours 0.0e+00
+attn_nomask                     4.219      6.095    0.69x  error: ggml 6.9e-07 ours 0.0e+00
+attn_sinks_cap                  0.284      0.049    5.80x  error: ggml 2.8e-03 ours 0.0e+00
+ssm_conv                        0.031      0.024    1.29x  9.78e-07
+ssm_scan2_1                     0.136      0.113    1.20x  3.42e-06
+ssm_scan2_4                     0.135      0.108    1.25x  5.87e-06
+ssm_scan1                       0.227      0.158    1.44x  1.78e-06
+delta_net_1_1                   0.736      0.431    1.71x  1.09e-06
+delta_net_1_128                 1.333      0.488    2.73x  2.20e-06
+delta_net_3_1                   0.609      0.465    1.31x  9.75e-07
+delta_net_3_128                 0.997      0.497    2.01x  1.96e-06
+hc_comb_2                       0.003      0.004    0.75x  1.92e-07
+hc_post_2                       0.072      0.004   18.00x  5.43e-07
+hc_post_id2                     0.070      0.004   17.50x  0.00e+00
+hc_pre_2                        0.015      0.002    7.50x  3.66e-07
+hc_gated_2                      0.043      0.005    8.60x  6.22e-07
+hc_comb_4                       0.006      0.009    0.67x  4.14e-07
+hc_post_4                       0.143      0.010   14.30x  8.46e-07
+hc_post_id4                     0.136      0.006   22.67x  0.00e+00
+hc_pre_4                        0.023      0.003    7.67x  4.71e-07
+hc_gated_4                      0.066      0.009    7.33x  4.41e-07
+mul_mat_f32_1                   0.024      0.023    1.04x  error: ggml 8.4e-08 ours 0.0e+00
+mul_mat_f32_2                   0.037      0.028    1.32x  error: ggml 8.3e-08 ours 0.0e+00
+mul_mat_f32_4                   0.073      0.047    1.55x  error: ggml 1.9e-07 ours 0.0e+00
+mul_mat_f32_8                   0.135      0.075    1.80x  error: ggml 2.4e-07 ours 0.0e+00
+mul_mat_f32_32                  0.405      0.271    1.49x  error: ggml 2.4e-07 ours 0.0e+00
+mul_mat_f32_256                 2.939      2.378    1.24x  error: ggml 2.4e-07 ours 0.0e+00
+mul_mat_f16_1                   0.021      0.017    1.24x  error: ggml 2.1e-04 ours 0.0e+00
+mul_mat_f16_2                   0.042      0.025    1.68x  error: ggml 2.0e-04 ours 0.0e+00
+mul_mat_f16_4                   0.080      0.049    1.63x  error: ggml 2.0e-04 ours 0.0e+00
+mul_mat_f16_8                   0.143      0.089    1.61x  error: ggml 2.1e-04 ours 0.0e+00
+mul_mat_f16_32                  0.465      0.251    1.85x  error: ggml 2.1e-04 ours 0.0e+00
+mul_mat_f16_256                 3.212      2.227    1.44x  error: ggml 2.1e-04 ours 0.0e+00
+mul_mat_q4_0_1                  0.018      0.011    1.64x  error: ggml 5.4e-03 ours 5.4e-03
+mul_mat_q4_0_2                  0.035      0.015    2.33x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_q4_0_4                  0.066      0.025    2.64x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_q4_0_8                  0.129      0.046    2.80x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_q4_0_32                 0.514      0.118    4.36x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_q4_0_256                3.170      0.641    4.95x  error: ggml 5.4e-03 ours 5.4e-03
+mul_mat_q4_1_1                  0.022      0.013    1.69x  error: ggml 5.4e-03 ours 5.4e-03
+mul_mat_q4_1_2                  0.040      0.019    2.11x  error: ggml 5.4e-03 ours 5.3e-03
+mul_mat_q4_1_4                  0.077      0.036    2.14x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_q4_1_8                  0.152      0.057    2.67x  error: ggml 5.4e-03 ours 5.3e-03
+mul_mat_q4_1_32                 0.580      0.160    3.62x  error: ggml 5.4e-03 ours 5.3e-03
+mul_mat_q4_1_256                3.698      0.726    5.09x  error: ggml 5.4e-03 ours 5.4e-03
+mul_mat_q5_0_1                  0.021      0.014    1.50x  error: ggml 5.4e-03 ours 5.4e-03
+mul_mat_q5_0_2                  0.035      0.018    1.94x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_q5_0_4                  0.068      0.026    2.62x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_q5_0_8                  0.134      0.049    2.73x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_q5_0_32                 0.509      0.107    4.76x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_q5_0_256                3.596      0.568    6.33x  error: ggml 5.4e-03 ours 5.4e-03
+mul_mat_q5_1_1                  0.023      0.019    1.21x  error: ggml 5.4e-03 ours 5.4e-03
+mul_mat_q5_1_2                  0.047      0.025    1.88x  error: ggml 5.4e-03 ours 5.3e-03
+mul_mat_q5_1_4                  0.064      0.034    1.88x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_q5_1_8                  0.127      0.067    1.90x  error: ggml 5.4e-03 ours 5.3e-03
+mul_mat_q5_1_32                 0.557      0.189    2.95x  error: ggml 5.4e-03 ours 5.3e-03
+mul_mat_q5_1_256                4.375      0.761    5.75x  error: ggml 5.4e-03 ours 5.4e-03
+mul_mat_q8_0_1                  0.016      0.013    1.23x  error: ggml 5.4e-03 ours 5.4e-03
+mul_mat_q8_0_2                  0.028      0.019    1.47x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_q8_0_4                  0.052      0.029    1.79x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_q8_0_8                  0.100      0.047    2.13x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_q8_0_32                 0.389      0.108    3.60x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_q8_0_256                2.804      0.584    4.80x  error: ggml 5.4e-03 ours 5.4e-03
+mul_mat_q2_K_1                  0.014      0.016    0.88x  error: ggml 7.5e-03 ours 5.4e-03
+mul_mat_q2_K_2                  0.017      0.017    1.00x  error: ggml 7.3e-03 ours 5.3e-03
+mul_mat_q2_K_4                  0.032      0.029    1.10x  error: ggml 7.3e-03 ours 5.3e-03
+mul_mat_q2_K_8                  0.097      0.057    1.70x  error: ggml 7.2e-03 ours 5.3e-03
+mul_mat_q2_K_32                 0.147      0.217    0.68x  error: ggml 7.0e-03 ours 5.3e-03
+mul_mat_q2_K_256                1.082      0.905    1.20x  error: ggml 7.0e-03 ours 5.4e-03
+mul_mat_q3_K_1                  0.020      0.014    1.43x  error: ggml 7.5e-03 ours 5.4e-03
+mul_mat_q3_K_2                  0.038      0.023    1.65x  error: ggml 7.2e-03 ours 5.3e-03
+mul_mat_q3_K_4                  0.073      0.037    1.97x  error: ggml 7.3e-03 ours 5.3e-03
+mul_mat_q3_K_8                  0.184      0.078    2.36x  error: ggml 7.1e-03 ours 5.3e-03
+mul_mat_q3_K_32                 0.249      0.171    1.46x  error: ggml 7.0e-03 ours 5.3e-03
+mul_mat_q3_K_256                1.252      0.843    1.49x  error: ggml 7.0e-03 ours 5.4e-03
+mul_mat_q4_K_1                  0.017      0.018    0.94x  error: ggml 7.4e-03 ours 5.4e-03
+mul_mat_q4_K_2                  0.026      0.018    1.44x  error: ggml 7.3e-03 ours 5.3e-03
+mul_mat_q4_K_4                  0.048      0.029    1.66x  error: ggml 7.3e-03 ours 5.3e-03
+mul_mat_q4_K_8                  0.105      0.057    1.84x  error: ggml 7.2e-03 ours 5.3e-03
+mul_mat_q4_K_32                 0.162      0.171    0.95x  error: ggml 7.0e-03 ours 5.3e-03
+mul_mat_q4_K_256                0.960      0.780    1.23x  error: ggml 7.0e-03 ours 5.4e-03
+mul_mat_q5_K_1                  0.024      0.016    1.50x  error: ggml 7.4e-03 ours 5.4e-03
+mul_mat_q5_K_2                  0.037      0.021    1.76x  error: ggml 7.2e-03 ours 5.3e-03
+mul_mat_q5_K_4                  0.070      0.033    2.12x  error: ggml 7.3e-03 ours 5.3e-03
+mul_mat_q5_K_8                  0.159      0.076    2.09x  error: ggml 7.2e-03 ours 5.3e-03
+mul_mat_q5_K_32                 0.242      0.219    1.11x  error: ggml 7.0e-03 ours 5.3e-03
+mul_mat_q5_K_256                1.370      0.921    1.49x  error: ggml 7.0e-03 ours 5.4e-03
+mul_mat_q6_K_1                  0.012      0.013    0.92x  error: ggml 7.4e-03 ours 5.4e-03
+mul_mat_q6_K_2                  0.026      0.020    1.30x  error: ggml 7.2e-03 ours 5.3e-03
+mul_mat_q6_K_4                  0.047      0.036    1.31x  error: ggml 7.3e-03 ours 5.3e-03
+mul_mat_q6_K_8                  0.144      0.067    2.15x  error: ggml 7.2e-03 ours 5.3e-03
+mul_mat_q6_K_32                 0.165      0.168    0.98x  error: ggml 7.0e-03 ours 5.3e-03
+mul_mat_q6_K_256                0.831      0.841    0.99x  error: ggml 7.0e-03 ours 5.4e-03
+mul_mat_iq2_xxs_1               0.042      0.038    1.11x  error: ggml 7.3e-03 ours 5.4e-03
+mul_mat_iq2_xxs_2               0.067      0.041    1.63x  error: ggml 7.2e-03 ours 5.3e-03
+mul_mat_iq2_xxs_4               0.158      0.061    2.59x  error: ggml 7.2e-03 ours 5.3e-03
+mul_mat_iq2_xxs_8               0.153      0.116    1.32x  error: ggml 7.1e-03 ours 5.3e-03
+mul_mat_iq2_xxs_32              0.177      0.185    0.96x  error: ggml 7.0e-03 ours 5.3e-03
+mul_mat_iq2_xxs_256             0.952      0.805    1.18x  error: ggml 7.0e-03 ours 5.4e-03
+mul_mat_iq2_xs_1                0.037      0.045    0.82x  error: ggml 7.4e-03 ours 5.4e-03
+mul_mat_iq2_xs_2                0.048      0.049    0.98x  error: ggml 7.2e-03 ours 5.3e-03
+mul_mat_iq2_xs_4                0.093      0.063    1.48x  error: ggml 7.3e-03 ours 5.3e-03
+mul_mat_iq2_xs_8                0.135      0.126    1.07x  error: ggml 7.1e-03 ours 5.3e-03
+mul_mat_iq2_xs_32               0.181      0.212    0.85x  error: ggml 7.0e-03 ours 5.3e-03
+mul_mat_iq2_xs_256              1.097      0.779    1.41x  error: ggml 7.0e-03 ours 5.4e-03
+mul_mat_iq3_xxs_1               0.032      0.047    0.68x  error: ggml 7.4e-03 ours 5.4e-03
+mul_mat_iq3_xxs_2               0.061      0.050    1.22x  error: ggml 7.2e-03 ours 5.3e-03
+mul_mat_iq3_xxs_4               0.119      0.058    2.05x  error: ggml 7.3e-03 ours 5.3e-03
+mul_mat_iq3_xxs_8               0.116      0.115    1.01x  error: ggml 7.2e-03 ours 5.3e-03
+mul_mat_iq3_xxs_32              0.153      0.177    0.86x  error: ggml 7.0e-03 ours 5.3e-03
+mul_mat_iq3_xxs_256             0.761      0.716    1.06x  error: ggml 7.0e-03 ours 5.4e-03
+mul_mat_iq1_s_1                 0.043      0.042    1.02x  error: ggml 7.5e-03 ours 5.4e-03
+mul_mat_iq1_s_2                 0.070      0.047    1.49x  error: ggml 7.3e-03 ours 5.3e-03
+mul_mat_iq1_s_4                 0.139      0.057    2.44x  error: ggml 7.3e-03 ours 5.3e-03
+mul_mat_iq1_s_8                 0.116      0.101    1.15x  error: ggml 7.1e-03 ours 5.3e-03
+mul_mat_iq1_s_32                0.152      0.164    0.93x  error: ggml 7.0e-03 ours 5.4e-03
+mul_mat_iq1_s_256               0.757      0.651    1.16x  error: ggml 7.0e-03 ours 5.4e-03
+mul_mat_iq4_nl_1                0.022      0.017    1.29x  error: ggml 5.4e-03 ours 5.4e-03
+mul_mat_iq4_nl_2                0.030      0.018    1.67x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_iq4_nl_4                0.056      0.030    1.87x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_iq4_nl_8                0.130      0.056    2.32x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_iq4_nl_32               0.605      0.152    3.98x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_iq4_nl_256              4.022      0.624    6.45x  error: ggml 5.4e-03 ours 5.4e-03
+mul_mat_iq3_s_1                 0.038      0.046    0.83x  error: ggml 7.4e-03 ours 5.4e-03
+mul_mat_iq3_s_2                 0.075      0.050    1.50x  error: ggml 7.3e-03 ours 5.2e-03
+mul_mat_iq3_s_4                 0.147      0.058    2.53x  error: ggml 7.3e-03 ours 5.3e-03
+mul_mat_iq3_s_8                 0.127      0.114    1.11x  error: ggml 7.2e-03 ours 5.3e-03
+mul_mat_iq3_s_32                0.165      0.220    0.75x  error: ggml 7.0e-03 ours 5.3e-03
+mul_mat_iq3_s_256               0.996      0.719    1.39x  error: ggml 7.0e-03 ours 5.4e-03
+mul_mat_iq2_s_1                 0.036      0.044    0.82x  error: ggml 7.4e-03 ours 5.4e-03
+mul_mat_iq2_s_2                 0.054      0.048    1.12x  error: ggml 7.2e-03 ours 5.3e-03
+mul_mat_iq2_s_4                 0.104      0.065    1.60x  error: ggml 7.2e-03 ours 5.3e-03
+mul_mat_iq2_s_8                 0.134      0.124    1.08x  error: ggml 7.1e-03 ours 5.3e-03
+mul_mat_iq2_s_32                0.207      0.201    1.03x  error: ggml 7.0e-03 ours 5.3e-03
+mul_mat_iq2_s_256               1.051      0.795    1.32x  error: ggml 7.0e-03 ours 5.3e-03
+mul_mat_iq4_xs_1                0.024      0.018    1.33x  error: ggml 7.4e-03 ours 5.4e-03
+mul_mat_iq4_xs_2                0.033      0.021    1.57x  error: ggml 7.2e-03 ours 5.3e-03
+mul_mat_iq4_xs_4                0.064      0.032    2.00x  error: ggml 7.3e-03 ours 5.3e-03
+mul_mat_iq4_xs_8                0.099      0.054    1.83x  error: ggml 7.2e-03 ours 5.3e-03
+mul_mat_iq4_xs_32               0.156      0.146    1.07x  error: ggml 7.0e-03 ours 5.3e-03
+mul_mat_iq4_xs_256              0.794      0.810    0.98x  error: ggml 7.0e-03 ours 5.4e-03
+mul_mat_iq1_m_1                 0.035      0.044    0.80x  error: ggml 7.4e-03 ours 5.3e-03
+mul_mat_iq1_m_2                 0.065      0.049    1.33x  error: ggml 7.3e-03 ours 5.3e-03
+mul_mat_iq1_m_4                 0.110      0.062    1.77x  error: ggml 7.3e-03 ours 5.3e-03
+mul_mat_iq1_m_8                 0.193      0.126    1.53x  error: ggml 7.1e-03 ours 5.3e-03
+mul_mat_iq1_m_32                0.238      0.227    1.05x  error: ggml 7.0e-03 ours 5.3e-03
+mul_mat_iq1_m_256               1.119      0.814    1.37x  error: ggml 7.0e-03 ours 5.4e-03
+mul_mat_bf16_1                  0.022      0.017    1.29x  error: ggml 1.6e-03 ours 0.0e+00
+mul_mat_bf16_2                  0.046      0.024    1.92x  error: ggml 1.6e-03 ours 0.0e+00
+mul_mat_bf16_4                  0.088      0.049    1.80x  error: ggml 1.7e-03 ours 0.0e+00
+mul_mat_bf16_8                  0.161      0.090    1.79x  error: ggml 1.7e-03 ours 0.0e+00
+mul_mat_bf16_32                 0.519      0.254    2.04x  error: ggml 1.7e-03 ours 0.0e+00
+mul_mat_bf16_256                3.897      2.257    1.73x  error: ggml 1.7e-03 ours 0.0e+00
+mul_mat_tq1_0_1                 0.019      0.018    1.06x  error: ggml 7.2e-03 ours 5.2e-03
+mul_mat_tq1_0_2                 0.026      0.018    1.44x  error: ggml 7.0e-03 ours 5.1e-03
+mul_mat_tq1_0_4                 0.049      0.025    1.96x  error: ggml 7.1e-03 ours 5.2e-03
+mul_mat_tq1_0_8                 0.110      0.048    2.29x  error: ggml 7.0e-03 ours 5.3e-03
+mul_mat_tq1_0_32                0.433      0.115    3.77x  error: ggml 6.9e-03 ours 5.3e-03
+mul_mat_tq1_0_256               2.967      0.693    4.28x  error: ggml 7.0e-03 ours 5.4e-03
+mul_mat_tq2_0_1                 0.009      0.010    0.90x  error: ggml 7.2e-03 ours 5.2e-03
+mul_mat_tq2_0_2                 0.014      0.012    1.17x  error: ggml 7.0e-03 ours 5.1e-03
+mul_mat_tq2_0_4                 0.027      0.025    1.08x  error: ggml 7.1e-03 ours 5.2e-03
+mul_mat_tq2_0_8                 0.052      0.041    1.27x  error: ggml 7.0e-03 ours 5.3e-03
+mul_mat_tq2_0_32                0.189      0.116    1.63x  error: ggml 6.9e-03 ours 5.3e-03
+mul_mat_tq2_0_256               1.496      0.594    2.52x  error: ggml 7.0e-03 ours 5.4e-03
+mul_mat_mxfp4_1                 0.016      0.014    1.14x  error: ggml 5.4e-03 ours 5.4e-03
+mul_mat_mxfp4_2                 0.035      0.020    1.75x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_mxfp4_4                 0.068      0.029    2.34x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_mxfp4_8                 0.133      0.066    2.02x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_mxfp4_32                0.502      0.129    3.89x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_mxfp4_256               3.506      0.688    5.10x  error: ggml 5.4e-03 ours 5.4e-03
+mul_mat_nvfp4_1                 0.028      0.014    2.00x  error: ggml 5.4e-03 ours 5.4e-03
+mul_mat_nvfp4_2                 0.046      0.016    2.88x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_nvfp4_4                 0.088      0.025    3.52x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_nvfp4_8                 0.175      0.053    3.30x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_nvfp4_32                0.582      0.135    4.31x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_nvfp4_256               4.637      0.788    5.88x  error: ggml 5.4e-03 ours 5.4e-03
+mul_mat_q1_0_1                  0.016      0.010    1.60x  error: ggml 5.4e-03 ours 5.4e-03
+mul_mat_q1_0_2                  0.026      0.012    2.17x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_q1_0_4                  0.049      0.021    2.33x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_q1_0_8                  0.096      0.041    2.34x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_q1_0_32                 0.322      0.131    2.46x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_q1_0_256                2.570      0.707    3.64x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_q2_0_1                  0.015      0.014    1.07x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_q2_0_2                  0.033      0.018    1.83x  error: ggml 5.2e-03 ours 5.2e-03
+mul_mat_q2_0_4                  0.064      0.026    2.46x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_q2_0_8                  0.126      0.050    2.52x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_q2_0_32                 0.475      0.141    3.37x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_q2_0_256                3.329      0.617    5.40x  error: ggml 5.4e-03 ours 5.3e-03
+mul_mat_f8_e4m3_1               0.161      0.073    2.21x  error: ggml 7.9e-08 ours 2.4e-07
+mul_mat_f8_e4m3_2               0.278      0.087    3.20x  error: ggml 8.1e-08 ours 2.4e-07
+mul_mat_f8_e4m3_4               0.499      0.106    4.71x  error: ggml 1.9e-07 ours 2.4e-07
+mul_mat_f8_e4m3_8               0.991      0.148    6.70x  error: ggml 2.4e-07 ours 0.0e+00
+mul_mat_f8_e4m3_32              3.959      0.413    9.59x  error: ggml 2.4e-07 ours 0.0e+00
+mul_mat_f8_e4m3_256            31.766      2.826   11.24x  error: ggml 2.4e-07 ours 0.0e+00
+big_mul_mat_q4_K_1              1.149      1.210    0.95x  3.35e-02
+big_mul_mat_q4_K_2              1.442      1.294    1.11x  3.33e-02
+big_mul_mat_q4_K_4              2.402      1.692    1.42x  3.31e-02
+big_mul_mat_q6_K_1              2.433      2.390    1.02x  3.40e-02
+big_mul_mat_q6_K_2              2.514      2.782    0.90x  3.37e-02
+big_mul_mat_q6_K_4              2.630      2.526    1.04x  3.36e-02
+big_mul_mat_q8_0_1              3.923      3.573    1.10x  1.04e-03
+big_mul_mat_q8_0_2              3.556      3.652    0.97x  1.04e-03
+big_mul_mat_q8_0_4              3.712      3.687    1.01x  1.03e-03
+big_mul_mat_f16_1               8.164      8.786    0.93x  9.09e-04
+big_mul_mat_f16_2               8.098      9.031    0.90x  9.04e-04
+big_mul_mat_f16_4               8.091      8.638    0.94x  9.17e-04
+mul_mat_batch_f32               0.311      0.043    7.23x  error: ggml 8.7e-08 ours 0.0e+00
+mul_mat_batch_f16               0.355      0.050    7.10x  error: ggml 2.1e-04 ours 0.0e+00
+mul_mat_batch_q8_0              0.130      0.022    5.91x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_f16_f16                 0.134      0.073    1.84x  error: ggml 1.8e-07 ours 0.0e+00
+mul_mat_id_q4_K_1               0.040      0.026    1.54x  error: ggml 6.6e-03 ours 5.4e-03
+mul_mat_id_q4_K_4               0.158      0.084    1.88x  error: ggml 6.8e-03 ours 5.4e-03
+mul_mat_id_q4_K_64              2.180      0.747    2.92x  error: ggml 6.9e-03 ours 5.3e-03
+mul_mat_id_q8_0_1               0.047      0.029    1.62x  error: ggml 5.4e-03 ours 5.4e-03
+mul_mat_id_q8_0_4               0.091      0.110    0.83x  error: ggml 5.4e-03 ours 5.4e-03
+mul_mat_id_q8_0_64              1.420      0.713    1.99x  error: ggml 5.3e-03 ours 5.3e-03
+mul_mat_id_q6_K_1               0.036      0.030    1.20x  error: ggml 6.6e-03 ours 5.4e-03
+mul_mat_id_q6_K_4               0.136      0.123    1.11x  error: ggml 6.8e-03 ours 5.4e-03
+mul_mat_id_q6_K_64              1.753      0.935    1.87x  error: ggml 6.9e-03 ours 5.3e-03
+mul_mat_id_f16_1                0.057      0.044    1.30x  error: ggml 2.1e-04 ours 0.0e+00
+mul_mat_id_f16_4                0.165      0.177    0.93x  error: ggml 2.1e-04 ours 0.0e+00
+mul_mat_id_f16_64               2.444      1.867    1.31x  error: ggml 2.1e-04 ours 0.0e+00
+mul_mat_id_holes                0.203      0.121    1.68x  error: ggml 6.8e-03 ours 5.3e-03
+mul_mat_id_none                 0.007      0.003    2.33x  error: ggml 0.0e+00 ours 0.0e+00
+298 operations, 0 wrong, 23 slower than ggml

@@ -235,7 +235,7 @@ optional on a network that's yours alone, but anyone on the network can use the 
 | `--saved` | start from the settings saved for this model (see below); options given beside it win |
 | `-c N`, `--ctx N` | context length in tokens, per connection (4096) |
 | `-t N`, `--threads N` | CPU threads (half the cores) |
-| `-d NAME`, `--device NAME` | `auto`, `cpu`, `gpu`, or a device as `tierlm-devices` lists it (`CUDA0`, `Vulkan0`) |
+| `-d NAME`, `--device NAME` | `auto`, `gpu`, or a device as `tierlm-devices` lists it (`CUDA0`) |
 | `--experts MODE` | where a MoE model's experts go when it doesn't fit in VRAM: `auto` (tierlm decides), `layers` (whole layers in VRAM, the rest in RAM), `ram` (experts in RAM, everything else in VRAM), `busiest` (the busiest experts in VRAM too), `follow` (the VRAM experts follow the conversation) |
 | `--guesses N` | speculative decoding: N guesses ahead; 0 off. With the model's draft block (its MTP file), or for a mixture-of-experts model with no draft block and part of its experts in RAM, with its VRAM experts (since 0.9.0) |
 | `--lookup N` | guess from the conversation's own text, N tokens; 0 off, -1 automatic (default) |

@@ -1,6 +1,5 @@
 #include "tokenizer.h"
 #include "unicode_tables.h"
-#include "gguf.h"
 #include "gguf_read.h"
 #include <memory>
 #include <algorithm>
@@ -176,11 +175,12 @@ std::vector<std::pair<size_t, size_t>> pretokenize_llama3(const std::string& s, 
 // kimi: Kimi K2's variant (tiktoken): runs of Chinese characters (the Han script) are pieces of their own and are
 // not letters for the word rules, and a punctuation run takes newlines after it but not slashes.
 // tekken: Mistral's Tekken (also NVIDIA's Nemotron 3.5; "tekken" or "pixtral" in GGUF files): the same words
-// without the contractions, and every digit on its own:
+// without the contractions, and every digit on its own (newer tekken.json, "tekken-num3": a number in right-aligned
+// groups of 3, \p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N})), so 12345 is 12 345):
 //   [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+
 //  |[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*
 //  |\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+
-std::vector<std::pair<size_t, size_t>> pretokenize_o200k(const std::string& s, bool kimi = false, bool tekken = false) {
+std::vector<std::pair<size_t, size_t>> pretokenize_o200k(const std::string& s, bool kimi = false, bool tekken = false, bool num3 = false) {
     const auto cps = utf8_decode(s);
     const size_t n = cps.size();
     std::vector<std::pair<size_t, size_t>> out;
@@ -238,10 +238,15 @@ std::vector<std::pair<size_t, size_t>> pretokenize_o200k(const std::string& s, b
                 e = br == 0 ? first_branch(i + pre) : second_branch(i + pre);
             }
         if (e) { if (!tekken) e += contraction(e); emit(i, e); i = e; continue; }
-        // 3. digits, up to three (Tekken: one)
+        // 3. digits, up to three (Tekken: one; Tekken num3: what leaves a multiple of 3 in the run)
         if (is_number(C(i))) {
             size_t k = i + 1;
-            while (!tekken && k < n && k - i < 3 && is_number(C(k))) ++k;
+            if (tekken && num3) {
+                size_t e = i;
+                while (e < n && is_number(C(e))) ++e;
+                const size_t len = e - i, first = len % 3 ? len % 3 : 3;
+                k = i + first;
+            } else while (!tekken && k < n && k - i < 3 && is_number(C(k))) ++k;
             emit(i, k); i = k; continue;
         }
         // 4. optional space, a run of punctuation/symbols, then any newlines or slashes
@@ -346,18 +351,17 @@ std::vector<std::pair<size_t, size_t>> pretokenize_deepseek_v3(const std::string
 }  // namespace
 
 Tokenizer Tokenizer::from_gguf(const std::string& path) {
-    gguf_init_params p{ /*no_alloc=*/true, /*ctx=*/nullptr };
-    gguf_context* g = gguf_init_from_file(path.c_str(), p);
+    gg::File* g = gg::open(path);
     if (!g) throw std::runtime_error("failed to read GGUF: " + path);
-    const std::unique_ptr<gguf_context, void (*)(gguf_context*)> g_owner(g, gguf_free);   // (freed however this ends)
+    const std::unique_ptr<gg::File, void (*)(gg::File*)> g_owner(g, gg::close);   // (freed however this ends)
 
     auto sval = [&](const char* k) -> std::string {
-        int64_t id = gguf_find_key(g, k);
-        return id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_STRING ? gguf_get_val_str(g, id) : "";
+        int64_t id = gg::find_key(g, k);
+        return id >= 0 && gg::kv_type(g, id) == gg::Str ? gg::val_str(g, id) : "";
     };
     auto bval = [&](const char* k, bool def) -> bool {
-        int64_t id = gguf_find_key(g, k);
-        return id >= 0 && gg::whole_type(gguf_get_kv_type(g, id)) ? gg::bool_val(g, id) : def;
+        int64_t id = gg::find_key(g, k);
+        return id >= 0 && gg::whole_type(gg::kv_type(g, id)) ? gg::bool_val(g, id) : def;
     };
     const std::string model = sval("tokenizer.ggml.model");
     Tokenizer t;
@@ -373,6 +377,7 @@ Tokenizer Tokenizer::from_gguf(const std::string& path) {
         else if (pre == "gpt-4o" || pre == "o200k" || pre == "inkling2") t.pre_ = Pre::O200k;   // (Inkling 2: the same split)
         else if (pre == "kimi-k2") t.pre_ = Pre::Kimi;
         else if (pre == "tekken" || pre == "pixtral") t.pre_ = Pre::Tekken;
+        else if (pre == "tekken-num3") { t.pre_ = Pre::Tekken; t.num3_ = true; }   // (Mistral 5: NemoChonk)
         else if (pre == "deepseek-v3" || pre == "joyai-llm") t.pre_ = Pre::DeepseekV3;
         else if (pre.empty() || pre == "default" || pre == "gpt-2" || pre == "olmo" || pre == "gpt2") t.pre_ = Pre::Gpt2;
         else {
@@ -389,14 +394,14 @@ Tokenizer Tokenizer::from_gguf(const std::string& path) {
         t.add_space_prefix_ = bval("tokenizer.ggml.add_space_prefix", true);
     } else
         throw std::runtime_error("the '" + model + "' tokenizer is not supported yet");
-    int64_t tk = gguf_find_key(g, "tokenizer.ggml.tokens");
+    int64_t tk = gg::find_key(g, "tokenizer.ggml.tokens");
     if (tk < 0) throw std::runtime_error("GGUF has no tokenizer vocabulary");
-    if (!gg::str_array(g, tk) || gguf_get_arr_n(g, tk) == 0 || gguf_get_arr_n(g, tk) > (size_t)INT32_MAX)
+    if (!gg::str_array(g, tk) || gg::arr_len(g, tk) == 0 || gg::arr_len(g, tk) > (size_t)INT32_MAX)
         throw std::runtime_error("this file's tokenizer vocabulary isn't a list of words");
-    const size_t nt = gguf_get_arr_n(g, tk);
+    const size_t nt = gg::arr_len(g, tk);
     t.id_to_token_.resize(nt);
     for (size_t i = 0; i < nt; ++i) {
-        t.id_to_token_[i] = gguf_get_arr_str(g, tk, i);
+        t.id_to_token_[i] = gg::arr_text(g, tk, i);
         t.token_to_id_.emplace(t.id_to_token_[i], (int32_t)i);
     }
     // Kimi's tokenizer (Moonlight, Kimi K2) in files converted before it had a name of its own: they say "gpt-2"
@@ -406,10 +411,10 @@ Tokenizer Tokenizer::from_gguf(const std::string& path) {
         std::fprintf(stderr, "tokenizer: Kimi's (the file says GPT-2's, from before Kimi's had a name)\n");
         t.pre_ = Pre::Kimi;
     }
-    int64_t yk = gguf_find_key(g, "tokenizer.ggml.token_type");
+    int64_t yk = gg::find_key(g, "tokenizer.ggml.token_type");
     t.token_type_.assign(nt, 1);
-    if (yk >= 0 && gg::is_array(g, yk) && gguf_get_arr_type(g, yk) == GGUF_TYPE_INT32 && gguf_get_arr_n(g, yk) == nt) {
-        const int32_t* ty = (const int32_t*)gguf_get_arr_data(g, yk);
+    if (yk >= 0 && gg::is_array(g, yk) && gg::arr_type(g, yk) == gg::I32 && gg::arr_len(g, yk) == nt) {
+        const int32_t* ty = (const int32_t*)gg::arr_data(g, yk);
         t.token_type_.assign(ty, ty + nt);
         // Qwen4-35B-A3B's files mark the thinking and tool-call marks as control tokens. They are text the model writes
         // in a reply (its reasoning ends with </think>, a tool call is inside <tool_call>): as control tokens, the
@@ -426,21 +431,21 @@ Tokenizer Tokenizer::from_gguf(const std::string& path) {
                      [](const auto& a, const auto& b) { return a.first.size() > b.first.size(); });
     for (const auto& [s, id] : t.added_) { t.added_first_[(unsigned char)s[0]] = true; t.added_max_ = std::max(t.added_max_, s.size()); }
 
-    int64_t sk = gguf_find_key(g, "tokenizer.ggml.scores");
-    if (sk >= 0 && gg::is_array(g, sk) && gguf_get_arr_type(g, sk) == GGUF_TYPE_FLOAT32 && gguf_get_arr_n(g, sk) == nt) {
-        const float* sc = (const float*)gguf_get_arr_data(g, sk);
+    int64_t sk = gg::find_key(g, "tokenizer.ggml.scores");
+    if (sk >= 0 && gg::is_array(g, sk) && gg::arr_type(g, sk) == gg::F32 && gg::arr_len(g, sk) == nt) {
+        const float* sc = (const float*)gg::arr_data(g, sk);
         t.score_.assign(sc, sc + nt);
     }
 
-    int64_t rk = gguf_find_key(g, "tokenizer.ggml.merges");          // optional: a byte-only vocab has none
+    int64_t rk = gg::find_key(g, "tokenizer.ggml.merges");          // optional: a byte-only vocab has none
     if (rk >= 0 && !gg::str_array(g, rk)) throw std::runtime_error("this file's tokenizer merges aren't a list of text");
-    const size_t nm = rk < 0 ? 0 : gguf_get_arr_n(g, rk);
-    for (size_t i = 0; i < nm; ++i) t.merge_rank_.emplace(gguf_get_arr_str(g, rk, i), (int32_t)i);
+    const size_t nm = rk < 0 ? 0 : gg::arr_len(g, rk);
+    for (size_t i = 0; i < nm; ++i) t.merge_rank_.emplace(gg::arr_text(g, rk, i), (int32_t)i);
     if (t.kind_ == Kind::Spm && t.score_.empty() && t.merge_rank_.empty())
         throw std::runtime_error("SentencePiece vocabulary has neither scores nor merges");
 
     auto u32 = [&](const char* k) -> int32_t {
-        int64_t id = gguf_find_key(g, k);
+        int64_t id = gg::find_key(g, k);
         if (id < 0) return -1;
         const int64_t v = gg::int_val(g, id);
         return v >= 0 && v < (int64_t)nt ? (int32_t)v : -1;              // (an id outside the vocabulary: none)
@@ -523,7 +528,7 @@ void Tokenizer::encode_plain(const std::string& text, std::vector<int32_t>& out,
     const auto parts = pre_ == Pre::Gpt2 ? pretokenize_gpt2(text)
                      : pre_ == Pre::O200k ? pretokenize_o200k(text)
                      : pre_ == Pre::Kimi ? pretokenize_o200k(text, true)
-                     : pre_ == Pre::Tekken ? pretokenize_o200k(text, false, true)
+                     : pre_ == Pre::Tekken ? pretokenize_o200k(text, false, true, num3_)
                      : pre_ == Pre::DeepseekV3 ? pretokenize_deepseek_v3(text)
                      : pretokenize_llama3(text, pre_ == Pre::Llama3 ? 3 : 1, pre_ == Pre::Qwen35);
     for (const auto& [off, len] : parts) bpe(text.substr(off, len), out);

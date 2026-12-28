@@ -1,0 +1,27 @@
+   0 s  Loading the model
+  13 s  Measuring GPU + RAM, part of the context memory in RAM, read from there by the GPU
+  33 s       45.0 tok/s  GPU + RAM, part of the context memory in RAM, read from there by the GPU, 8 CPU threads, no speculative decoding
+  33 s  Measuring GPU + RAM, part of the context memory in RAM, read from there by the GPU, speculative decoding 2 guesses
+  46 s       71.6 tok/s  GPU + RAM, part of the context memory in RAM, read from there by the GPU, 8 CPU threads, speculative decoding 2 guesses
+  46 s  Measuring GPU + RAM, part of the context memory in RAM, read from there by the GPU, speculative decoding 3 guesses
+  60 s       71.2 tok/s  GPU + RAM, part of the context memory in RAM, read from there by the GPU, 8 CPU threads, speculative decoding 3 guesses
+  60 s  Loading with GPU + RAM, attention in VRAM, feed-forward layers split
+  65 s  Measuring GPU + RAM, attention in VRAM, feed-forward layers split
+  91 s       19.2 tok/s  GPU + RAM, attention in VRAM, feed-forward layers split, 8 CPU threads, no speculative decoding
+  91 s  Loading the faster split again
+  96 s  Measuring 4 CPU threads
+ 110 s       70.2 tok/s  GPU + RAM, part of the context memory in RAM, read from there by the GPU, 4 CPU threads, speculative decoding 2 guesses
+ 110 s  Measuring 6 CPU threads
+ 124 s       71.9 tok/s  GPU + RAM, part of the context memory in RAM, read from there by the GPU, 6 CPU threads, speculative decoding 2 guesses
+ 124 s  Measuring 12 CPU threads
+ 137 s       69.8 tok/s  GPU + RAM, part of the context memory in RAM, read from there by the GPU, 12 CPU threads, speculative decoding 2 guesses
+ 137 s  Measuring the guess rule on, code and text
+ 165 s  Measuring the guess rule off, code and text
+ 195 s  Measuring the guess rule off, code and text
+ 224 s  Measuring the guess rule on, code and text
+ 253 s       69.7 tok/s  GPU + RAM, part of the context memory in RAM, read from there by the GPU, 8 CPU threads, speculative decoding 2 guesses, guess rule on (code 86.0, text 58.7), timed twice
+ 253 s       66.8 tok/s  GPU + RAM, part of the context memory in RAM, read from there by the GPU, 8 CPU threads, speculative decoding 2 guesses, guess rule off (code 85.5, text 54.8), timed twice
+ 253 s  Measuring the fastest settings across a chat: at its start, 2000 tokens in and 8000 tokens in
+ 290 s       69.8 tok/s  In real use, 2000 tokens into a chat: code 85.5 tok/s, text 59.0 tok/s; both
+saved: {'speculative': True, 'draft_max': 2, 'draft_cost': True, 'threads': 8, 'split_mode': 'auto', 'live_experts': False} {'off': {'code_tps': 85.5, 'text_tps': 54.8}, 'on': {'code_tps': 86.0, 'text_tps': 58.7}}
+after a new start and a load with the saved settings: guessing True, 2 guesses, guess rule True

@@ -29,6 +29,7 @@ struct SpecStats {
     int accepted = 0;      // guesses the model agreed with
     int looked = 0;        // of the guesses, those from prompt lookup
     int look_ok = 0;       // prompt-lookup guesses the model agreed with
+    int carded = 0;        // of the checks, those picked and accepted on the card (no logits came back)
     double guess_s = 0, check_s = 0, catch_s = 0;   // time guessing, checking, and bringing the draft block up to date
 };
 
@@ -65,7 +66,20 @@ public:
     // draft block's best, kept when the model's own pick (sample) agrees.
     using Dist = std::function<std::vector<std::pair<int32_t, float>>(const float* logits, const std::vector<int32_t>& context)>;
     void set_sampling(Dist dist, std::mt19937* rng) { dist_ = std::move(dist); rng_ = rng; }
-    void clear_sampling() { dist_ = nullptr; rng_ = nullptr; }
+    void clear_sampling() { dist_ = nullptr; rng_ = nullptr; card_ = nullptr; card_rng_ = nullptr; }
+    // (TIERLM_ENGINE=2) accept greedy checks on the card: only for a caller whose pick is the plain best token (no
+    // penalties, bans or budgets). TIERLM_Q4X_ACCEPT=1 lets tierlm-logits turn it on; =0 turns this and card sampling off.
+    void set_device_accept(bool on) { dev_accept_ = on; }
+    // (TIERLM_ENGINE=2) Card sampling: checks picked and accepted on the card with the reply's own settings, the same
+    // tokens from the same generator as sample / dist above give, and no row of logits comes back (with an MTP draft
+    // block, its rows neither). Asked before each check, for x and the guesses it will check: rules() writes the
+    // settings, the recent tokens before x (newest first, without the ones never penalised) and which of x and the
+    // guesses are never penalised, and says true; or false when this check has to be picked on the host (banned tokens, a
+    // forced token), which then happens through sample / dist: a reply can switch from check to check. rng: the generator
+    // sample draws from. Unset (or clear_sampling()): the host picks, as before.
+    struct CardRules { Sampling s; std::vector<int32_t> recent; std::vector<uint8_t> skip; };
+    using CardRulesFn = std::function<bool(int32_t x, const std::vector<int32_t>& guesses, CardRules& out)>;
+    void set_card_sampling(CardRulesFn rules, std::mt19937* rng) { card_ = std::move(rules); card_rng_ = rng; }
 
     // How many guesses per check, decided each time (draft block only): the draft block says how sure it is of each
     // guess, and a guess is worth checking only while the chance that it and all those before it are kept, times the
@@ -77,6 +91,17 @@ public:
     // read from RAM) the count stays as set. Off (the default): always n_draft guesses. tierlm-server turns it on
     // for draft blocks (up to 8; TIERLM_DRAFT_ADAPT=0 turns it off).
     void set_adaptive(bool on, int most = 8) { adapt_ = on; adapt_most_ = std::max(1, most); }
+    // Width by measured cost (on since 0.9.13, Chad's choice; this or TIERLM_DRAFT_COST=0 turns it off): each check's
+    // guesses are cut to the count k that gives the most expected tokens per millisecond, E(k) / (guessing + check of
+    // k + 1), where a check's time for each width is measured as replies go (widths not seen yet: a line through
+    // those that were) and each guess's chance of being kept is its sureness as kept lately (guesses of like
+    // sureness, given all before them were kept). Guesses all come at once here (DFlash, the engine's chained MTP),
+    // so the cut costs nothing; an MTP block with sampling makes them one at a time, each decided before it is made and
+    // again before it is drawn (cost_more; off unless TIERLM_DRAFT_COST_MTP=1). Greedy output never changes with it: only
+    // which guesses are checked.
+    void set_cost_mode(bool on) { if (cost_forced() < 0) cost_mode_ = on; }   // (the environment wins)
+    static int cost_forced();       // TIERLM_DRAFT_COST: 0 off, 1 on, -1 not set
+    bool cost_mode() const { return cost_mode_; }
     bool adaptive() const { return adapt_; }
     int adaptive_most() const { return adapt_most_; }
 
@@ -101,7 +126,7 @@ public:
     // The draft block's view of the conversation, saved and restored with the model's (Model::Snapshot).
     struct State { std::vector<float> h_last; int h_pos = -1, mtp_valid = 0; };
     State state() const { return {h_last_, h_pos_, mtp_valid_}; }
-    void set_state(const State& s) { h_last_ = s.h_last; h_pos_ = s.h_pos; mtp_valid_ = s.mtp_valid; dfl_next_ = -1; dfl_pend_.clear(); }
+    void set_state(const State& s) { h_last_ = s.h_last; h_pos_ = s.h_pos; mtp_valid_ = s.mtp_valid; dfl_next_ = -1; dfl_pend_.clear(); mtp_pend_drop(); }
     // Remember the hidden state at the model's checkpoint (Model::checkpoint), so a prompt that goes back there
     // can carry on the draft block without recomputing from the start.
     void mark() {
@@ -115,6 +140,7 @@ public:
     // connections: conversation 0 written in shared steps): what the draft block holds from n on is someone else's.
     void forget_after(int n) {
         mtp_valid_ = std::min(mtp_valid_, std::max(0, n));
+        if (mtp_pend_pos_ + (int)mtp_pend_tok_.size() > n) mtp_pend_drop();
         if (m_.has_dflash()) { m_.dflash_forget(n); if (dfl_next_ > n) { dfl_next_ = -1; dfl_pend_.clear(); } }
         if (h_pos_ >= n) { h_pos_ = -1; h_last_.clear(); }
     }
@@ -127,10 +153,24 @@ private:
     int32_t draw(const std::vector<std::pair<int32_t, float>>& w);
     static float prob_of(const std::vector<std::pair<int32_t, float>>& w, int32_t t);
     Dist dist_;
+    bool dev_accept_ = false;
+    CardRulesFn card_;
+    std::mt19937* card_rng_ = nullptr;
     std::mt19937* rng_ = nullptr;
     std::vector<float> h_last_;   // the model's final hidden state at position h_pos_
     int h_pos_ = -1;
     int mtp_valid_ = 0;           // the draft block's cache is right for positions [0, mtp_valid_)
+    // (0.9.13) The MTP draft block resting, as a DFlash drafter does (a round of 8 checks with its guesses slower than
+    // plain steps: mtp_rest_ plain steps, twice as long after each further lost round). Its entries for the positions
+    // written meanwhile wait (tokens from mtp_pend_pos_, and the hidden state before each) and are made in one go
+    // before it guesses again: a draft block step a token for nothing would cost much of what resting saves.
+    int mtp_rest_ = 0, mtp_rest_len_ = 32, mtp_round_n_ = 0, mtp_pend_pos_ = 0;
+    double mtp_round_s_ = 0, mtp_round_tok_ = 0, mtp_plain_s_ = 0;
+    bool mtp_resting_ = false;
+    std::vector<int32_t> mtp_pend_tok_;
+    std::vector<float> mtp_pend_h_;
+    void mtp_pend_drop() { mtp_pend_tok_.clear(); mtp_pend_h_.clear(); }
+    void mtp_flush(int n_threads);
     int dfl_next_ = -1;           // a DFlash drafter: its context holds the conversation up to here (-1: out of step)
     // (0.9.11) Its context updates not made yet: the layers' rows from dfl_pend_pos_ on, made in one go before its next
     // guesses. While it rests (dfl_rest_ steps without guesses, after a round of 8 checks with them that was slower
@@ -164,6 +204,20 @@ private:
     double ad_w_ = 0, ad_t_ = 0, ad_ww_ = 0, ad_wt_ = 0, ad_n_ = 0;   // checks' widths and times: a line through them gives the cost per token
     double ad_guess_ms_ = 1.0;         // one guess, and its share of the catching up
     double ad_pred_ = 0, ad_kept_ = 0; // of the guesses that were put to the test: the sureness they came with, and how many were kept
+    // set_cost_mode: a check's time by width (running averages, per model) and how often guesses of each sureness
+    // (20 bands) were kept when tested
+    bool cost_mode_ = true;
+    double cw_ms_[17] = {}, cw_n_[17] = {};
+    int cw_seen_[17] = {};                 // (checks of each width so far: the first two set it up on the card)
+    double cs_w_ = 0, cs_t_ = 0, cs_ww_ = 0, cs_wt_ = 0, cs_n_ = 0;   // all widths: a line through them
+    double cal_test_[20] = {}, cal_kept_[20] = {};
+    double cg_ms_ = 0; int cg_n_ = 0;   // guessing's time a check (when guessed)
+    double mg_ms_ = 0, mc_ms_ = 0; long mg_n_ = 0, mg_seen_ = 0, mc_n_ = 0;   // an MTP block: one guess's time, and bringing it up to date after a check
+    long cost_hist_[17] = {}; long cost_checks_ = 0;
+    double cost_check_ms(int w) const;
+    double cost_keep_p(float sure) const;
+    int cost_pick(const std::vector<float>& conf, double guess_ms) const;
+    bool cost_more(int have, int most, double e, double chain, double p, double guess_ms, double next_ms = 0.0, double each_ms = 0.0) const;
     std::FILE* trace_ = nullptr;       // TIERLM_SPEC_TRACE
     std::vector<float> trace_q_;       // this check's guesses: how sure the draft block was of each
 };

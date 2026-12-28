@@ -1,0 +1,97 @@
+C:/dev/models/qwen2.5-3b-instruct-q8_0.gguf: loaded in 4 s
+--- 'What is 17 times 23? Reply with the number only.'
+'391'
+   [3 tokens, 75.5 tok/s; prompt 24 tokens, 611 tok/s]
+--- 'Name the capitals of Canada, Japan and Kenya, one a line.'
+'Canada: Ottawa
+Japan: Tokyo
+Kenya: Nairobi'
+   [12 tokens, 84.3 tok/s; prompt 22 tokens, 596 tok/s]
+--- 'Now the same three countries with their continents.'
+'Canada: North America
+Japan: Asia
+Kenya: Africa'
+   [13 tokens, 85.6 tok/s; prompt 53 tokens, 1513 tok/s]
+--- 'Write a Python function that returns the n-th Fibonacci number, with a'
+'Certainly! The Fibonacci sequence is a series of numbers where each number is the sum of the two preceding ones, usually starting with 0 and 1. Here\'s how you can write a Python function to return the n-th Fibonacci number:
+
+```python
+def fibonacci(n):
+    """
+    Returns the n-th Fibonacci number.
+
+    Parameters:
+    n (int): The position in the Fibonacci sequence.
+
+    Returns:
+    int: The n-th Fibonacci number.
+    """
+    if n <= 0:
+        raise ValueError("n must be a positive integer")
+    elif n == 1:
+        return 0
+    elif n == 2:
+        return 1
+
+    # Initialize the first two Fibonacci numbers
+    fib_1, fib_2 = 0, 1
+    for _ in range(3, n + 1):
+        fib_next = fib_1 + fib_2
+        fib_1, fib_2 = fib_2, fib_next
+
+    return fib_2
+
+# Example usage:
+n = 10
+print(f"The {n}-th Fibonacci number is: {fibonacci(n)}")
+```
+
+### Explanation:
+
+- The function `fibonacci` takes an integer `n` as input and returns the n-th Fibonacci number.
+- It handles edge cases where `n` is less than or equal to zero by raising a `ValueError`.
+- For `n = 1`, it returns 0 (the first Fibonacci number).
+- For `n = 2`, it returns 1 (the second Fibonacci number).
+- For larger values of `n`, the function uses an iterative approach to compute the n-th Fibonacci number. It initializes two variables, `fib_1` and `fib_2`, to represent the last two numbers in the sequence. Then, it iterates from 3 up to `n`, updating these variables at each step.
+
+### Example Output:
+
+If you run the example with `'
+   [400 tokens, 85.9 tok/s; prompt 25 tokens, 626 tok/s]
+--- 'Write a short essay about how whales sleep.'
+'Whales, like many other mammals, need to rest and recover from the demands of their daily lives at sea. However, they face unique challenges when it comes to sleeping because of their aquatic environment and the necessity for constant swimming or floating to stay afloat. Understanding whale sleep patterns is crucial not only for marine biology but also for conservation efforts aimed at protecting these magnificent creatures.
+
+### The Sleeping Dilemma
+
+Whales are mammals that breathe air, which means they must surface regularly to take in oxygen. This requirement makes it difficult for them to rest completely like land-dwelling animals do. Unlike humans and other terrestrial mammals, whales cannot simply lie down on a bed of sand or grass and drift off into deep sleep without risking drowning.
+
+### Sleep Patterns
+
+Whales have evolved various strategies to ensure they can get adequate rest while remaining alert enough to breathe and navigate their aquatic environment. The most common method is known as "unihemispheric slow-wave sleep" (USWS). In this state, one hemisphere of a whale\'s brain remains active while the other half rests. This allows the animal to keep its eyes open for predators or potential food sources while allowing the sleeping side to recover from fatigue.
+
+### Different Species, Different Strategies
+
+Different species of whales have adapted their sleep patterns in various ways:
+
+- **Baleen Whales**: These include blue whales and humpbacks. They often rest on the surface of the water with just one eye open, keeping a vigilant watch while the other half of their brain sleeps.
+  
+- **Sperm Whales**: Known for their deep dives, sperm whales can sleep by resting only one side of their brain at a time. This allows them to stay submerged for extended periods without surfacing.
+
+- **Dolphins and Porpoises**: These highly intelligent marine mammals often rest in groups or pairs, with some members remaining alert while others sleep. They also use USWS but may switch sides more frequently than baleen whales do.
+
+### Conservation Implications
+
+Understanding whale sleep patterns is vital for conservation efforts. For instance, it helps researchers predict when and where to monitor whale populations without disturbing them during their resting periods. It also aids in identifying potential threats such as underwater noise pollution that could disrupt these natural rest cycles.
+
+### Conclusion
+
+Whales\' unique approach to sleeping underscores the remarkable adaptations of marine mammals to life in water. Their ability to sleep while remaining alert is a testament to evolution\'s ingenuity and highlights the importance of protecting their'
+   [500 tokens, 84.8 tok/s; prompt 17 tokens, 826 tok/s]
+   log: 18:46:17  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA
+   log: 18:46:19  engine: replies run the qwen2 step (36 layers on CUDA0)
+   log: 18:46:19  engine: ready (it took 32 MB of the card)
+   log: 18:46:19  VRAM: this model needs 736 MB free for the GPU's working memory and 512 MB was kept; loading again with 736 MB kept, so replies don't slow down when VRAM runs out (once: it's remem
+   log: 18:46:19  engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+   log: 18:46:21  engine: replies run the qwen2 step (36 layers on CUDA0)
+   log: 18:46:21  engine: ready (it took 30 MB of the card)
+   log: 18:46:21  engine: a prompt isn't read at once (feed-forward parts in RAM)

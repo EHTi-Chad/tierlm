@@ -1,0 +1,154 @@
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 32579 MiB):
+  Device 0: NVIDIA GeForce RTX 5090, compute capability 12.0, VMM: yes, VRAM: 32579 MiB
+weights: 566 BF16 matrices read as Q8_0 (2.16 GB less to read each word; bf16_q8)
+speculative decoding: DFlash 2 drafter from G:\Models\nvidia\Qwen4-35B-A3B-NVFP4\DFlash2 (instead of the MTP draft block)
+RAM: 21.5 GB of weights pinned
+VRAM: this model needs 1155 MB free for the GPU's working memory and 512 MB was kept; loading again with 1155 MB kept, so replies don't slow down when VRAM runs out (once: it's remembered)
+weights: 566 BF16 matrices read as Q8_0 (2.16 GB less to read each word; bf16_q8)
+speculative decoding: DFlash 2 drafter from G:\Models\nvidia\Qwen4-35B-A3B-NVFP4\DFlash2 (instead of the MTP draft block)
+RAM: 21.5 GB of weights pinned
+engine: replies run the ggml-free qwen4exp step (TIERLM_ENGINE=2; 40 layers on CUDA0; the DFlash drafter too)
+[q4x prof] check on the card, 8 tokens, 32 calls: 12.016 ms a call = host in 0.002 + launch..sync 12.013 + host out 0.001; GPU stages 11.713 ms (1.464 ms a token)
+[q4x prof]    inputs (H2D)          0.008 ms   0.1%
+[q4x prof]    embed                 0.023 ms   0.2%
+[q4x prof]    n-gram (PLE)          0.126 ms   1.1%
+[q4x prof]    mixer: attention      1.475 ms  12.6%
+[q4x prof]    DeltaNet in           1.131 ms   9.7%
+[q4x prof]    DeltaNet core         0.687 ms   5.9%
+[q4x prof]    DeltaNet out          0.549 ms   4.7%
+[q4x prof]    attention in          0.423 ms   3.6%
+[q4x prof]    attention core        0.441 ms   3.8%
+[q4x prof]    attention out         0.185 ms   1.6%
+[q4x prof]    mixer: ffn            1.433 ms  12.2%
+[q4x prof]    router+top-k          1.086 ms   9.3%
+[q4x prof]    experts               2.679 ms  22.9%
+[q4x prof]    shared expert         0.693 ms   5.9%
+[q4x prof]    commit                0.083 ms   0.7%
+[q4x prof]    last mixer            0.035 ms   0.3%
+[q4x prof]    head (vocab)          0.510 ms   4.4%
+[q4x prof]    accept (sampler)      0.052 ms   0.4%
+[q4x prof]    outputs (D2H)         0.096 ms   0.8%
+DFlash drafter on the engine, 64 guesses: taps in 0.012 ms + context update 0.112 (1.9 rows) + forward 1.741 + selector 0.635 + copy to host 0.010 = 2.510 ms on the GPU; the whole call 2.517 ms
+[q4x prof] check on the card, 8 tokens, 32 calls: 11.029 ms a call = host in 0.002 + launch..sync 11.026 + host out 0.001; GPU stages 10.992 ms (1.374 ms a token)
+[q4x prof]    inputs (H2D)          0.008 ms   0.1%
+[q4x prof]    embed                 0.023 ms   0.2%
+[q4x prof]    n-gram (PLE)          0.123 ms   1.1%
+[q4x prof]    mixer: attention      1.427 ms  13.0%
+[q4x prof]    DeltaNet in           0.923 ms   8.4%
+[q4x prof]    DeltaNet core         0.674 ms   6.1%
+[q4x prof]    DeltaNet out          0.491 ms   4.5%
+[q4x prof]    attention in          0.368 ms   3.4%
+[q4x prof]    attention core        0.449 ms   4.1%
+[q4x prof]    attention out         0.166 ms   1.5%
+[q4x prof]    mixer: ffn            1.391 ms  12.7%
+[q4x prof]    router+top-k          1.058 ms   9.6%
+[q4x prof]    experts               2.645 ms  24.1%
+[q4x prof]    shared expert         0.654 ms   5.9%
+[q4x prof]    commit                0.060 ms   0.5%
+[q4x prof]    last mixer            0.034 ms   0.3%
+[q4x prof]    head (vocab)          0.358 ms   3.3%
+[q4x prof]    accept (sampler)      0.047 ms   0.4%
+[q4x prof]    outputs (D2H)         0.094 ms   0.9%
+[q4x prof] check on the card, 8 tokens, 32 calls: 11.037 ms a call = host in 0.002 + launch..sync 11.034 + host out 0.001; GPU stages 10.999 ms (1.375 ms a token)
+[q4x prof]    inputs (H2D)          0.008 ms   0.1%
+[q4x prof]    embed                 0.023 ms   0.2%
+[q4x prof]    n-gram (PLE)          0.123 ms   1.1%
+[q4x prof]    mixer: attention      1.424 ms  13.0%
+[q4x prof]    DeltaNet in           0.923 ms   8.4%
+[q4x prof]    DeltaNet core         0.673 ms   6.1%
+[q4x prof]    DeltaNet out          0.490 ms   4.5%
+[q4x prof]    attention in          0.368 ms   3.3%
+[q4x prof]    attention core        0.451 ms   4.1%
+[q4x prof]    attention out         0.166 ms   1.5%
+[q4x prof]    mixer: ffn            1.391 ms  12.6%
+[q4x prof]    router+top-k          1.059 ms   9.6%
+[q4x prof]    experts               2.648 ms  24.1%
+[q4x prof]    shared expert         0.654 ms   5.9%
+[q4x prof]    commit                0.059 ms   0.5%
+[q4x prof]    last mixer            0.034 ms   0.3%
+[q4x prof]    head (vocab)          0.358 ms   3.3%
+[q4x prof]    accept (sampler)      0.050 ms   0.5%
+[q4x prof]    outputs (D2H)         0.096 ms   0.9%
+DFlash drafter on the engine, 64 guesses: taps in 0.012 ms + context update 0.098 (1.6 rows) + forward 1.900 + selector 0.560 + copy to host 0.010 = 2.580 ms on the GPU; the whole call 2.586 ms
+[q4x prof] check on the card, 8 tokens, 32 calls: 11.030 ms a call = host in 0.002 + launch..sync 11.027 + host out 0.001; GPU stages 10.992 ms (1.374 ms a token)
+[q4x prof]    inputs (H2D)          0.008 ms   0.1%
+[q4x prof]    embed                 0.026 ms   0.2%
+[q4x prof]    n-gram (PLE)          0.123 ms   1.1%
+[q4x prof]    mixer: attention      1.426 ms  13.0%
+[q4x prof]    DeltaNet in           0.923 ms   8.4%
+[q4x prof]    DeltaNet core         0.675 ms   6.1%
+[q4x prof]    DeltaNet out          0.491 ms   4.5%
+[q4x prof]    attention in          0.368 ms   3.4%
+[q4x prof]    attention core        0.461 ms   4.2%
+[q4x prof]    attention out         0.166 ms   1.5%
+[q4x prof]    mixer: ffn            1.390 ms  12.6%
+[q4x prof]    router+top-k          1.057 ms   9.6%
+[q4x prof]    experts               2.631 ms  23.9%
+[q4x prof]    shared expert         0.654 ms   5.9%
+[q4x prof]    commit                0.060 ms   0.5%
+[q4x prof]    last mixer            0.034 ms   0.3%
+[q4x prof]    head (vocab)          0.359 ms   3.3%
+[q4x prof]    accept (sampler)      0.047 ms   0.4%
+[q4x prof]    outputs (D2H)         0.095 ms   0.9%
+[q4x prof] check on the card, 8 tokens, 32 calls: 11.096 ms a call = host in 0.002 + launch..sync 11.093 + host out 0.001; GPU stages 11.059 ms (1.382 ms a token)
+[q4x prof]    inputs (H2D)          0.008 ms   0.1%
+[q4x prof]    embed                 0.023 ms   0.2%
+[q4x prof]    n-gram (PLE)          0.123 ms   1.1%
+[q4x prof]    mixer: attention      1.426 ms  12.9%
+[q4x prof]    DeltaNet in           0.923 ms   8.3%
+[q4x prof]    DeltaNet core         0.675 ms   6.1%
+[q4x prof]    DeltaNet out          0.490 ms   4.4%
+[q4x prof]    attention in          0.368 ms   3.3%
+[q4x prof]    attention core        0.475 ms   4.3%
+[q4x prof]    attention out         0.165 ms   1.5%
+[q4x prof]    mixer: ffn            1.391 ms  12.6%
+[q4x prof]    router+top-k          1.070 ms   9.7%
+[q4x prof]    experts               2.674 ms  24.2%
+[q4x prof]    shared expert         0.654 ms   5.9%
+[q4x prof]    commit                0.060 ms   0.5%
+[q4x prof]    last mixer            0.034 ms   0.3%
+[q4x prof]    head (vocab)          0.358 ms   3.2%
+[q4x prof]    accept (sampler)      0.047 ms   0.4%
+[q4x prof]    outputs (D2H)         0.094 ms   0.8%
+DFlash drafter on the engine, 64 guesses: taps in 0.011 ms + context update 0.102 (2.4 rows) + forward 2.143 + selector 0.563 + copy to host 0.010 = 2.829 ms on the GPU; the whole call 2.835 ms
+[q4x prof] check on the card, 8 tokens, 32 calls: 11.066 ms a call = host in 0.002 + launch..sync 11.064 + host out 0.001; GPU stages 11.029 ms (1.379 ms a token)
+[q4x prof]    inputs (H2D)          0.008 ms   0.1%
+[q4x prof]    embed                 0.023 ms   0.2%
+[q4x prof]    n-gram (PLE)          0.123 ms   1.1%
+[q4x prof]    mixer: attention      1.426 ms  12.9%
+[q4x prof]    DeltaNet in           0.929 ms   8.4%
+[q4x prof]    DeltaNet core         0.674 ms   6.1%
+[q4x prof]    DeltaNet out          0.490 ms   4.4%
+[q4x prof]    attention in          0.368 ms   3.3%
+[q4x prof]    attention core        0.490 ms   4.4%
+[q4x prof]    attention out         0.165 ms   1.5%
+[q4x prof]    mixer: ffn            1.391 ms  12.6%
+[q4x prof]    router+top-k          1.057 ms   9.6%
+[q4x prof]    experts               2.633 ms  23.9%
+[q4x prof]    shared expert         0.654 ms   5.9%
+[q4x prof]    commit                0.063 ms   0.6%
+[q4x prof]    last mixer            0.034 ms   0.3%
+[q4x prof]    head (vocab)          0.359 ms   3.3%
+[q4x prof]    accept (sampler)      0.048 ms   0.4%
+[q4x prof]    outputs (D2H)         0.094 ms   0.9%
+[q4x prof] check on the card, 8 tokens, 32 calls: 11.119 ms a call = host in 0.002 + launch..sync 11.116 + host out 0.001; GPU stages 11.082 ms (1.385 ms a token)
+[q4x prof]    inputs (H2D)          0.008 ms   0.1%
+[q4x prof]    embed                 0.023 ms   0.2%
+[q4x prof]    n-gram (PLE)          0.123 ms   1.1%
+[q4x prof]    mixer: attention      1.426 ms  12.9%
+[q4x prof]    DeltaNet in           0.923 ms   8.3%
+[q4x prof]    DeltaNet core         0.674 ms   6.1%
+[q4x prof]    DeltaNet out          0.493 ms   4.5%
+[q4x prof]    attention in          0.368 ms   3.3%
+[q4x prof]    attention core        0.505 ms   4.6%
+[q4x prof]    attention out         0.165 ms   1.5%
+[q4x prof]    mixer: ffn            1.391 ms  12.6%
+[q4x prof]    router+top-k          1.060 ms   9.6%
+[q4x prof]    experts               2.672 ms  24.1%
+[q4x prof]    shared expert         0.654 ms   5.9%
+[q4x prof]    commit                0.064 ms   0.6%
+[q4x prof]    last mixer            0.034 ms   0.3%
+[q4x prof]    head (vocab)          0.358 ms   3.2%
+[q4x prof]    accept (sampler)      0.047 ms   0.4%
+[q4x prof]    outputs (D2H)         0.093 ms   0.8%
+steps 247, drafted 1729, accepted 264, lookup 0/0

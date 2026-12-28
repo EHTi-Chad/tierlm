@@ -1,0 +1,30 @@
+olmoe      old [501.5, 503.5, 502.4] tok/s | prompt 0 tok/s | load 14 s | 
+olmoe      old [500.6, 503.1, 501.4] tok/s | prompt 0 tok/s | load 2 s | 
+olmoe      new [499.2, 501.5, 502.9] tok/s | prompt 0 tok/s | load 2 s | 
+olmoe      new [502.2, 503.3, 501.7] tok/s | prompt 0 tok/s | load 2 s | 
+olmoe      same text: [True, True, True]
+llama3b    old [192.5, 192.4, 192.3] tok/s | prompt 14186 tok/s | load 13 s | The wind on day 101 was east.
+llama3b    old [192.2, 192.4, 192.4] tok/s | prompt 14151 tok/s | load 2 s | The wind on day 101 was east.
+llama3b    new [192.5, 192.7, 192.5] tok/s | prompt 14113 tok/s | load 2 s | The wind on day 101 was east.
+llama3b    new [192.3, 192.7, 192.1] tok/s | prompt 14162 tok/s | load 2 s | The wind on day 101 was east.
+llama3b    same text: [True, True, True]
+qwen25     old [191.4, 191.6, 191.7] tok/s | prompt 14107 tok/s | load 13 s | On day 101, the wind was east.
+qwen25     old [191.3, 192.0, 192.2] tok/s | prompt 14057 tok/s | load 2 s | On day 101, the wind was east.
+qwen25     new [191.5, 191.5, 191.8] tok/s | prompt 14076 tok/s | load 2 s | On day 101, the wind was east.
+qwen25     new [191.4, 191.8, 191.7] tok/s | prompt 14076 tok/s | load 2 s | On day 101, the wind was east.
+qwen25     same text: [True, True, True]
+qwen3-4b   old [152.4, 153.1, 152.9] tok/s | prompt 10177 tok/s | load 14 s | To determine the wind direction on **day 101**, we need to look at the
+qwen3-4b   old [152.9, 153.1, 152.9] tok/s | prompt 10165 tok/s | load 2 s | To determine the wind direction on **day 101**, we need to look at the
+qwen3-4b   new [152.9, 153.3, 153.0] tok/s | prompt 10193 tok/s | load 2 s | To determine the wind direction on **day 101**, we need to look at the
+qwen3-4b   new [152.9, 152.8, 152.9] tok/s | prompt 10197 tok/s | load 2 s | To determine the wind direction on **day 101**, we need to look at the
+qwen3-4b   same text: [True, True, True]
+gemma4b    old [160.5, 160.4, 160.5] tok/s | prompt 13333 tok/s | load 16 s | The wind on day 101 was east.
+gemma4b    old [160.4, 160.5, 160.1] tok/s | prompt 13385 tok/s | load 2 s | The wind on day 101 was east.
+gemma4b    new [160.1, 160.5, 160.2] tok/s | prompt 13396 tok/s | load 2 s | The wind on day 101 was east.
+gemma4b    new [160.3, 160.2, 160.4] tok/s | prompt 13376 tok/s | load 2 s | The wind on day 101 was east.
+gemma4b    same text: [True, True, True]
+qwen38     old [170.8, 131.7, 182.6] tok/s | prompt 5784 tok/s | load 29 s | The wind was east on day 101.
+qwen38     old [170.7, 131.6, 182.3] tok/s | prompt 5768 tok/s | load 5 s | The wind was east on day 101.
+qwen38     new [170.8, 131.7, 182.3] tok/s | prompt 5757 tok/s | load 5 s | The wind was east on day 101.
+qwen38     new [170.5, 131.5, 182.3] tok/s | prompt 5678 tok/s | load 5 s | The wind was east on day 101.
+qwen38     same text: [True, True, True]

@@ -1,0 +1,48 @@
+# Candidates the gate measures against the baseline (the current default path, always measured first).
+# One a line:   name | VAR=value VAR2=value | note | expect: P G
+# The last field is optional: "expect: P" and/or "G" declares the candidate leaves placement / the recorded graphs
+# exactly as the baseline has them (a refactor); the gate fails it if they differ (TRACE_FORMAT.md).
+# The variables are set for every tierlm run of that candidate. Lines starting with # are left out.
+# Examples from today's switches (src/model.cpp, third_party/ggml); remove the # to measure one:
+# ggml-graph   | TIERLM_ENGINE=0        | replies by ggml's graph instead of tierlm's token engine
+# tq8          | GGML_CUDA_TQ8=1        | tierlm's own Q8_0 product kernel (docs/ENGINE_PLAN.md: not faster on Dec 19)
+# bf16-kept    | TIERLM_BF16_Q8=0       | BF16 product weights kept as BF16 (more accurate, about 2 GB more read a word)
+# no-kv-grow   | TIERLM_KV_GROW=0       | the whole context reserved at load, as before
+# no-lend      | TIERLM_LEND_VRAM=0     | no VRAM lent to experts
+
+# ---- compartment 4 (line h): the ggml-free qwen4exp step, engine/families/qwen4exp. Needs a build with the CMake lines
+# of engine/families/qwen4exp/CMAKE_CHANGES.md sections 1-2 (TIERLM_Q4X_ENGINE); without them TIERLM_ENGINE=2 is today's
+# token engine and these lines measure nothing new. P: the loader's placement is untouched. G doesn't apply: the engine
+# records its own graphs (graph: decode / check lines), not ggml's.
+q4x          | TIERLM_ENGINE=2                                   | new step: plain replies and checks of 2-16 guesses (DFlash's or MTP's, as found) on the engine; tier P | expect: P
+q4x-mtp      | TIERLM_ENGINE=2 TIERLM_DFLASH=0                   | as q4x with MTP guessing (the MTP block itself still on ggml's graph) | expect:
+mtp-ggml     | TIERLM_DFLASH=0                                   | today's path with MTP guessing: q4x-mtp's baseline | expect:
+q4x-tier-t   | TIERLM_ENGINE=2 TIERLM_Q4X_TIER_T=4               | as q4x, int8 tensor-core products for windows of 4+ (not bit-identical to plain steps: accuracy may move) | expect: P
+# (Dec 20, later) the MTP block on the engine (default with TIERLM_ENGINE=2; TIERLM_Q4X_MTP=0 keeps it on ggml's graph) and
+# checks accepted on the card (TIERLM_Q4X_ACCEPT=1: greedy picks only, as tierlm-logits --gen-spec makes them; the
+# host accept is the default and the fallback). q4x-mtp above already drafts on the engine.
+q4x-mtp-ggmldraft | TIERLM_ENGINE=2 TIERLM_DFLASH=0 TIERLM_Q4X_MTP=0   | q4x-mtp with the MTP block on ggml's graph: what drafting on the engine saves | expect:
+q4x-accept        | TIERLM_ENGINE=2 TIERLM_Q4X_ACCEPT=1                 | q4x with greedy checks accepted on the card: only the kept tokens come back, no logits | expect: P
+q4x-mtp-accept    | TIERLM_ENGINE=2 TIERLM_DFLASH=0 TIERLM_Q4X_ACCEPT=1 | MTP drafting, checks and accepts all on the engine (Y1's loop without ggml) | expect:
+# (Dec 20, night) chained MTP guesses (one graph for k guesses, on by default with TIERLM_ENGINE=2; TIERLM_Q4X_CHAIN=0: a
+# guess at a time) and the draft vocabulary (TIERLM_Q4X_DRAFT_VOCAB=rows: the chained guesses read that many head rows,
+# three quarters the lowest ids and the rest the conversation's tokens; checks keep the full head)
+q4x-mtp-nochain   | TIERLM_ENGINE=2 TIERLM_DFLASH=0 TIERLM_Q4X_ACCEPT=1 TIERLM_Q4X_CHAIN=0                  | q4x-mtp-accept with a sync between guesses: what the chain saves | expect:
+q4x-mtp-dv32k     | TIERLM_ENGINE=2 TIERLM_DFLASH=0 TIERLM_Q4X_ACCEPT=1 TIERLM_Q4X_DRAFT_VOCAB=32768        | q4x-mtp-accept drafting over a 32K-row draft vocabulary | expect:
+q4x-mtp-dv64k     | TIERLM_ENGINE=2 TIERLM_DFLASH=0 TIERLM_Q4X_ACCEPT=1 TIERLM_Q4X_DRAFT_VOCAB=65536        | as dv32k with 64K rows (more guesses kept, a slower draft head) | expect:
+# (Dec 21) the DFlash 2 drafter on the engine (default with TIERLM_ENGINE=2 when a drafter is found; TIERLM_Q4X_DFLASH=0
+# keeps it on its ggml graphs): the context update folded into each guess's graph, the block, the head's top
+# candidates and the selector's walk on the card; only the guesses come back
+q4x-dflash          | TIERLM_ENGINE=2                                                       | DFlash drafting with the drafter on the engine, checks on the engine (logits back) | expect: P
+q4x-dflash-ggmldraft | TIERLM_ENGINE=2 TIERLM_Q4X_DFLASH=0                                  | q4x-dflash with the drafter on its ggml graphs: what drafting on the engine saves | expect: P
+q4x-dflash-accept   | TIERLM_ENGINE=2 TIERLM_Q4X_ACCEPT=1                                   | DFlash drafting, checks and accepts all on the engine | expect: P
+q4x-dflash-dv64k    | TIERLM_ENGINE=2 TIERLM_Q4X_ACCEPT=1 TIERLM_Q4X_DRAFT_VOCAB=65536      | q4x-dflash-accept with the drafter's head over a 64K-row draft vocabulary | expect: P
+# (Dec 21, later) experts in RAM on the engine (Y3 Q4_K_XL at 256K, Y4 at 16 GB: until now ggml's graph): a split layer's
+# VRAM picks on the card, its RAM picks on the CPU worker (engine/cpu) through engine/kernels/mailbox.cuh, in the same
+# graph. On by default with TIERLM_ENGINE=2 (TIERLM_Q4X_RAMX=0: such models stay on ggml's graph, as q4x measured them);
+# TIERLM_Q4X_RAM_THREADS: the worker's threads (default: half the hardware threads, less one)
+q4x-ramx            | TIERLM_ENGINE=2                                                       | Y3/Y4 now on the engine (experts in RAM through the mailbox); Y1/Y2 as q4x | expect: P
+q4x-ramx-off        | TIERLM_ENGINE=2 TIERLM_Q4X_RAMX=0                                     | q4x-ramx's baseline: split models on ggml's graph | expect: P
+# prompts of 17+ tokens read at once by the engine (gemm.cuh, prefill_moe/gdn/attn.cuh), off by default until measured;
+# up to QSA's budget (2,048 cells for Qwen4), longer prompts stay on ggml's graph; TIERLM_Q4X_PREFILL_MAX: tokens a piece
+q4x-prefill         | TIERLM_ENGINE=2 TIERLM_Q4X_PREFILL=1                                  | q4x with prompts read at once on the engine (not captured: launch-bound until the mixers take N columns) | expect: P

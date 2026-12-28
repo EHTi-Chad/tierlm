@@ -15,6 +15,8 @@ usage: python tests/tiny_nemotron.py build/tierlm-logits
 """
 import os, subprocess, sys, tempfile
 import numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from tinyrun import logits_of
 import gguf
 
 rng = np.random.default_rng(74)
@@ -173,7 +175,7 @@ if __name__ == "__main__":
             if isinstance(p, dict) and "in_scale" in p: p["in_scale"] = p["out_scale"] = np.float32(1.0)
         for ids in ([5], [1, 2, 3], [7, 42, 91, 0, 13, 13, 64, 8, 21, 55]):
             run = subprocess.run([sys.argv[2], path, *map(str, ids)], capture_output=True, text=True)
-            got = np.array([float(v) for v in run.stdout.split()])
+            got = logits_of(run)
             want = reference(np.array(ids))
             print(len(ids), "tokens:", float(np.abs(got - want).max() / np.abs(want).max()) if len(got) == V else run.stderr[-400:])
         sys.exit(0)
@@ -200,7 +202,7 @@ if __name__ == "__main__":
                                          encoding="utf-8", errors="replace",
                                          env={**os.environ, **env, **({"TIERLM_SNAPSHOT": "1"} if mode == ["snapshot"] else {})})
                     if run.returncode != 0: sys.exit(f"tierlm-logits failed: {run.stderr.strip()}")
-                    got = np.array([float(v) for v in run.stdout.split()])
+                    got = logits_of(run)
                     worst = max(worst, float(np.abs(got - want).max() / np.abs(want).max()))
                     all_top &= bool(got.argmax() == want.argmax())
                 worst_mode["one token at a time" if mode == ["--step"] else "saved and restored" if mode else "whole prompt"] = worst
@@ -209,7 +211,7 @@ if __name__ == "__main__":
                 run = subprocess.run([exe, path, "--parallel", "3", *map(str, ids)], capture_output=True, text=True,
                                      encoding="utf-8", errors="replace", env={**os.environ, **env})
                 if run.returncode != 0: sys.exit(f"tierlm-logits --parallel failed: {run.stderr.strip()}")
-                got = np.array([float(v) for v in run.stdout.split()]).reshape(3, -1)
+                got = logits_of(run, rows=3)
                 n = len(ids)
                 for sq in range(3):
                     want = reference(np.array([ids[(i + 3 * sq) % n] for i in range(max(1, n - sq))]))
@@ -226,7 +228,7 @@ if __name__ == "__main__":
                     run = subprocess.run([exe, path, "--rollback", str(B), str(keep), *map(str, base)], capture_output=True, text=True,
                                          encoding="utf-8", errors="replace", env={**os.environ, **env})
                     if run.returncode != 0: sys.exit(f"tierlm-logits --rollback failed: {run.stderr.strip()}")
-                    got = np.array([float(v) for v in run.stdout.split()])
+                    got = logits_of(run)
                     worst = max(worst, float(np.abs(got - want).max() / np.abs(want).max()))
                     all_top &= bool(got.argmax() == want.argmax())
             worst_mode["guesses undone"] = worst

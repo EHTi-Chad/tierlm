@@ -1,0 +1,8 @@
+l1.lens        15 positions: mean KL -0.00083, worst 0.0058 (at 239), same first word 93.3%
+l1.lens2       15 positions: mean KL 0.00116, worst 0.0074 (at 119), same first word 100.0%
+l3.lens        15 positions: mean KL 0.00056, worst 0.0053 (at 179), same first word 100.0%
+l3.lens2       15 positions: mean KL 0.00126, worst 0.0048 (at 259), same first word 100.0%
+q25.lens       15 positions: mean KL 0.00152, worst 0.0184 (at 99), same first word 93.3%
+q25.lens2      15 positions: mean KL 0.00152, worst 0.0184 (at 99), same first word 93.3%
+q3.lens        15 positions: mean KL 0.00133, worst 0.0073 (at 159), same first word 93.3%
+q3.lens2       15 positions: mean KL 0.00133, worst 0.0073 (at 159), same first word 93.3%

@@ -19,7 +19,7 @@ delete their files or settings.
 
 - Windows 10 or 11, 64-bit.
 - RAM: 16 GB works for small models; 32 GB or more for the 30B-class models that make tierlm worthwhile.
-- A graphics card helps a lot: NVIDIA (CUDA), AMD Radeon or Intel Arc (Vulkan). No card works too, slowly.
+- An NVIDIA GeForce RTX 20 to 50 card. Other cards, or none: version 0.9.12.
 - Disk: room for the models (5 to 60 GB each).
 - An up-to-date graphics driver.
 
@@ -28,7 +28,7 @@ delete their files or settings.
 From the newest release on https://github.com/EHTi-Chad/tierlm/releases:
 
 - NVIDIA RTX card: `tierlm-<version>-windows.zip` (about 760 MB, includes CUDA, the fastest on NVIDIA).
-- AMD, Intel Arc, or no graphics card: `tierlm-<version>-windows-lite.zip` (about 20 MB, Vulkan).
+- Anything else: the zips of release 0.9.12.
 
 Right-click the zip, **Extract All…**, to a simple folder such as `C:\tierlm`. Each folder is a separate copy with
 its own settings; to try a new build next to an existing one, extract it to a **new** folder (for example
@@ -78,7 +78,7 @@ experts in RAM, VRAM experts following the conversation + SSD (VRAM 12.3 GB / RA
 prefill 531 tok/s (...), decode 90.5 tok/s (493-token reply, 2.6 tokens a check, ...)
 ```
 
-- The GPU part lists the cards tierlm uses and their engine (CUDA or Vulkan).
+- The GPU part lists the cards tierlm uses and their engine (CUDA).
 - The placement part says where the model went. "all in VRAM" is fastest. A large VRAM number with RAM beside it is
   normal for big models. An `SSD` figure of about 11 GB with Qwen4 or Qwen3.8 Flash-Next is their word table, read
   from the drive as needed, and costs little.
@@ -96,7 +96,6 @@ prefill 531 tok/s (...), decode 90.5 tok/s (493-token reply, 2.6 tokens a check,
   - Lower the context length and set 8-bit context memory, so more of the model fits on the card.
   - Close programs that use the graphics card (games, another AI app, many browser tabs); the setup screen shows
     what other programs hold.
-  - On NVIDIA, use the full zip: the lite one runs NVIDIA cards through Vulkan, which is slower.
   - Run **Find the fastest settings**.
 - **The PC slows down or stops responding while it runs.** RAM is too full. Use a smaller model or quant, a shorter
   context, or close other programs.

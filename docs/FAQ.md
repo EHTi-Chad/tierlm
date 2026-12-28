@@ -3,9 +3,8 @@
 ## Using tierlm
 
 **Do I need a GPU?**
-No. tierlm runs on the CPU too; it's just slower. With a GPU that supports Vulkan (Intel Arc, AMD Radeon,
-NVIDIA GeForce), replies are typically 1.5 to 2 times faster. The pill at the top-left of the page shows which
-device is in use.
+Yes, since ggml was removed: an NVIDIA GeForce RTX 20 to 50 card. Version
+[0.9.12](https://github.com/EHTi-Chad/tierlm/releases/tag/v0.9.12) still runs without one, and on Intel and AMD cards.
 
 **Can I run a model bigger than my VRAM and RAM together?**
 Yes, with the SSD tier: the parts used least stay on a drive and are read as they're needed (see
@@ -43,7 +42,7 @@ for you. Not for Qwen3.8 Flash-Next (it uses its own draft file) or Nemotron, or
 nothing faster to guess with).
 
 **Does tierlm use two graphics cards?**
-Yes, when they're the same kind (two NVIDIA cards with CUDA, say): the model fills the first card, then the second,
+**Not in 0.9.13**, which uses the best NVIDIA card and then RAM. In 0.9.12, yes, when they're the same kind (two NVIDIA cards with CUDA, say): the model fills the first card, then the second,
 then system RAM. The setup screen shows a VRAM bar for each card. Different kinds (an NVIDIA and an AMD card) aren't
 combined yet: tierlm uses the bigger one.
 More cards isn't always faster. Keeping the busiest experts in VRAM works with one card for now, and a much slower
@@ -56,13 +55,11 @@ yourself.
 It loads the model and measures, on your PC, the settings that only change speed: how to split a model that doesn't
 fit in VRAM, how many CPU threads to use, and speculative decoding with 1 to 4 guesses per check. It keeps the fastest
 and saves it for that model. Answers are the same whichever settings win; only the speed differs. On a laptop RTX
-3070 it takes Qwen3.6-35B-A3B from 13 tokens/second (whole layers) to about 35. It measures the way a chat runs,
-with your sampling settings, about 2,000 tokens into a chat (since 0.9.8): a reply of code and one of plain text,
-about 4 seconds each. Its result gives both speeds, because with speculative decoding code is written faster than
-text, and the speed at the start of a chat and (on a fast card) 8,000 tokens in, because every model writes slower
-the longer the chat is. With the VRAM experts
-following the conversation, each question is answered once before it's timed (since 0.8.9), because those experts
-move in during a topic's first reply and the later replies are the faster ones.
+3070 it takes Qwen3.6-35B-A3B from 13 tokens/second (whole layers) to about 35. Since 0.9.13 it is quick: usually 3 to 5
+minutes, loading included (longer when the model loads slowly). Each setting writes short replies in a new chat, one of
+code and one of plain text, with your sampling settings. That is enough to choose the settings, but **the speeds it shows
+are approximate**: long code can be faster and long chats slower. Don't use them as test results; the speed under a reply
+of your own is the real one.
 
 **Do I have to run "Find the fastest settings" every time?**
 No, once per model is enough. It saves the winner for that model in `tierlm-settings.json`, and every later **Load
@@ -100,7 +97,7 @@ Qwen3.6-35B-A3B; **Find the fastest settings** measures it too.
 It uses **CUDA graphs**: each token's GPU work is recorded once and then replayed with a single launch, instead of
 thousands of small launches. On a laptop RTX 3070, Qwen3.6-35B-A3B with experts in RAM went from 21.7 to 33.3
 tokens/second, with exactly the same answers. Intel and AMD cards (Vulkan) and the CPU aren't affected.
-[GGML_CHANGES.md](GGML_CHANGES.md) explains what it took.
+[GGML_CHANGES.md](https://github.com/EHTi-Chad/tierlm/blob/v0.9.12/docs/GGML_CHANGES.md) explains what it took.
 
 **Can I use a different model?**
 Yes, for the common families: Llama (2, 3.x), Mistral and Mixtral, Qwen2/2.5, Qwen3 and Qwen3 MoE, the Qwen3.5 /
@@ -267,8 +264,8 @@ are never used by mistake. `TIERLM_VISION_SHARED=0` looks in the model's own fol
 
 **How does tierlm choose between my GPU and CPU?**
 Automatically. It uses a dedicated GPU if the model fits in its memory, then integrated graphics, then the CPU
-(the one marked **Will be used**). If a laptop has both Intel and NVIDIA graphics, the NVIDIA one is used. To
-run on the CPU anyway, open **Advanced** on the setup screen and tick **Force CPU**. A model too big for the
+(the one marked **Will be used**). If a laptop has both Intel and NVIDIA graphics, the NVIDIA one is used. Version
+0.9.13 needs an NVIDIA RTX card; 0.9.12 also runs on the CPU alone. A model too big for the
 GPU is split automatically: as much as fits goes in GPU memory, the rest in RAM, and what doesn't fit in RAM either
 stays on a drive you pick (the SSD tier), read as each word needs it.
 
@@ -279,11 +276,10 @@ models up to about 30 GB, with 64 GB about 60 GB. Mixture-of-experts models (nam
 with most of the model in RAM; ordinary dense models slow down a lot.
 
 **Which download do I need?**
-Both run on every PC; tierlm picks the fastest engine it has when it starts. `tierlm-<version>-windows.zip`
-(about 760 MB) includes NVIDIA's **CUDA** engine, the fastest option on GeForce RTX 20/30/40/50 cards and the
-Tesla V100 (and other NVIDIA cards from the V100 on): get it if you have one. `tierlm-<version>-windows-lite.zip` (about 20 MB) has only the **Vulkan** engine, which runs on
-Intel Arc, AMD Radeon and NVIDIA cards (slower than CUDA on NVIDIA). Without a GPU, either uses the CPU. With the
-full download on a PC without an NVIDIA card, the black window may say CUDA found no device; that's expected.
+An NVIDIA GeForce RTX 20, 30, 40 or 50 card: the newest version, `tierlm-<version>-windows.zip`. Any other card, for now
+[0.9.12](https://github.com/EHTi-Chad/tierlm/releases/tag/v0.9.12): its `windows-rocm.zip` for newer AMD Radeon cards, its `windows-lite.zip`
+(about 20 MB) for Intel Arc and other AMD cards, and its `windows.zip` for older NVIDIA cards such as the GTX series and the
+Tesla V100. From 0.9.13 on, tierlm needs an RTX card.
 
 **Can other apps use tierlm, like they use LM Studio or Ollama?**
 Yes: tierlm has an OpenAI-compatible API at `http://127.0.0.1:8040/v1`. Open WebUI, Continue, LibreChat and
@@ -306,22 +302,8 @@ Another program is already using the port. Start tierlm on a different one, for 
 reach tierlm and not something else listening on the same port.
 
 **My GPU isn't listed on the setup screen (or it says `device: CPU`)**
-If the setup screen shows a yellow box about `VK_ICD_FILENAMES` or `VK_DRIVER_FILES`, follow it (details
-below). Otherwise, run `tierlm-devices.exe` from a command prompt in the tierlm folder. It lists the GPUs tierlm can see and,
-if Vulkan fails to start, the reason.
-
-- Update your graphics driver from Intel, AMD or NVIDIA.
-- If it reports **"Found no drivers"** or **ERROR_INCOMPATIBLE_DRIVER** even though your driver is current,
-  check for leftover settings that point Vulkan at an old driver: open a command prompt and run
-  `set | findstr /i VK_`. If `VK_ICD_FILENAMES` or `VK_DRIVER_FILES` appear, remove them:
-
-  ```bat
-  reg delete HKCU\Environment /v VK_ICD_FILENAMES /f
-  reg delete HKCU\Environment /v VK_DRIVER_FILES /f
-  ```
-
-  Then sign out of Windows and back in. (A tell-tale sign: Vulkan works when run as administrator but not as
-  your normal account.)
+Run `tierlm-devices.exe` from a command prompt in the tierlm folder: it lists the cards tierlm can use. Only NVIDIA GeForce RTX 20 to
+50 cards are supported. Update your graphics driver if yours is one of those and is missing.
 
 **The first reply on a GPU takes several seconds**
 The graphics driver compiles its GPU programs the first time and caches them. Later replies, and later runs,
@@ -348,11 +330,10 @@ start-tierlm-console.bat. From a command line: `tierlm-server --detailed-log --l
 Open a command prompt in the tierlm folder and run `start-tierlm.bat` from there, so you can read the error
 message.
 
-**"Running on Vulkan instead of CUDA" on an NVIDIA card**
-The full download's CUDA engine has code for NVIDIA cards from the Tesla V100 (Volta) on. An older card, such as a
-GTX 10-series, Tesla P40 or P100 (Pascal), can't run it, so tierlm uses that card through Vulkan instead, which works
-but is slower. The setup screen and **tierlm-devices.exe** say when this happens. In a PC with both kinds of card,
-the newer ones still use CUDA. (To choose the CUDA cards yourself, set `CUDA_VISIBLE_DEVICES`; tierlm then leaves
+**My older NVIDIA card isn't used**
+Since 0.9.13 the NVIDIA download has code for GeForce RTX 20-series cards and newer. An older card (GTX, Tesla V100, P40, P100) isn't
+used, and tierlm runs on the CPU. Use [0.9.12](https://github.com/EHTi-Chad/tierlm/releases/tag/v0.9.12) for it.
+(To choose the CUDA cards yourself, set `CUDA_VISIBLE_DEVICES`; tierlm then leaves
 the choice to you.)
 
 ## Still stuck?

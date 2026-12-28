@@ -14,6 +14,8 @@ usage: python tests/tiny_qwen35.py build/tierlm-logits
 """
 import os, subprocess, sys, tempfile
 import numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from tinyrun import logits_of
 import gguf
 
 rng = np.random.default_rng(35)
@@ -262,7 +264,7 @@ for variant in NAMES:
                                          encoding="utf-8", errors="replace", env={**os.environ, **env, **({"TIERLM_SNAPSHOT": "1"} if mode == ["snapshot"] else {})})
                     if run.returncode != 0:
                         sys.exit(f"tierlm-logits failed: {run.stderr.strip()}")
-                    got = np.array([float(x) for x in run.stdout.split()])
+                    got = logits_of(run)
                     err = float(np.abs(got - want).max() / np.abs(want).max())
                     if os.environ.get("TIERLM_VERBOSE"):
                         print(f"   {'step ' if mode else 'whole'} {len(ids):3d} tokens: {err:.1e}")
@@ -276,7 +278,7 @@ for variant in NAMES:
                                      encoding="utf-8", errors="replace", env={**os.environ, **env})
                 if run.returncode != 0:
                     sys.exit(f"tierlm-logits --parallel failed: {run.stderr.strip()}")
-                got = np.array([float(x) for x in run.stdout.split()]).reshape(3, -1)
+                got = logits_of(run, rows=3)
                 n = len(ids)
                 for sq in range(3):
                     want = reference(np.array([ids[(i + 3 * sq) % n] for i in range(max(1, n - sq))]), variant)
@@ -299,7 +301,7 @@ for variant in NAMES:
                                          encoding="utf-8", errors="replace", env={**os.environ, **env, **({"TIERLM_SNAPSHOT": "1"} if mode == ["snapshot"] else {})})
                     if run.returncode != 0:
                         sys.exit(f"tierlm-logits failed: {run.stderr.strip()}")
-                    got = np.array([float(x) for x in run.stdout.split()])
+                    got = logits_of(run)
                     worst = max(worst, float(np.abs(got - want).max() / np.abs(want).max()))
             passed = worst < 1e-4
             ok &= passed
@@ -311,7 +313,8 @@ for variant in NAMES:
                                      encoding="utf-8", errors="replace", env={**os.environ, **env, **(extra or {})})
                 if run.returncode != 0:
                     sys.exit(f"tierlm-logits failed: {run.stderr.strip()}")
-                return run.stdout.split(), run.stderr.strip()
+                # (the speculation summary only: a GPU build adds ggml_cuda_init lines to stderr)
+                return run.stdout.split(), next((l for l in run.stderr.splitlines() if l.startswith("steps ")), "")
             plain, _ = gen("--gen")
             checks = [gen("--gen-spec")] + [gen("--gen-spec", {"TIERLM_DRAFT_SCRIPT": ",".join(plain), "TIERLM_DRAFT_CORRUPT": k})
                                             for k in ("3", "5")]
