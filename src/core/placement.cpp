@@ -226,7 +226,24 @@ Plan plan_placement(const Input& in, const Io& io) {
             taken[l][e] = 1;
             return true;
         };
-        for (const Cand& c : cs) take(c.l, c.e);
+        // Experts that follow the conversation: every layer its smallest set first (need_part - 1, its busiest), since a layer with less has none in VRAM at all
+        // (below) and then can't take a lent one either. An 8 GB card with 1.4 MB experts: 14 to 25 of 40 layers shared experts, and replies were a quarter
+        // slower. TIERLM_HOT_EVEN=0: as before, by use alone
+        if (live && in.hot_even) {
+            const int least = std::max(1, in.n_expert_used) - 1;
+            std::vector<int> order(in.n_layer);                      // (too little for all: the layers a word runs several times, then the cheapest)
+            for (int l = 0; l < in.n_layer; ++l) order[l] = l;
+            std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return in.visits(a) != in.visits(b) ? in.visits(a) > in.visits(b) : per[a] < per[b]; });
+            for (int l : order) {
+                const int n = in.experts_at(l);
+                if (!per[l] || least < 1 || n <= least || (in.dsv4 && l < in.d4_hash) || per[l] * (size_t)(least + 1) > budget) continue;
+                std::vector<int> by(n);
+                for (int e = 0; e < n; ++e) by[e] = e;
+                std::stable_sort(by.begin(), by.end(), [&](int a, int b) { return usage[(size_t)l * E + a] > usage[(size_t)l * E + b]; });
+                for (int k = 0; k < least; ++k) take(l, by[k]);
+            }
+        }
+        for (const Cand& c : cs) if (!taken[c.l][c.e]) take(c.l, c.e);
         // VRAM still free: the never-used experts too, layer by layer (whole layers need no split)
         // (a looped model: the layers a word runs several times first)
         for (int again = in.loop_passes > 1 ? 1 : 0; again >= 0; --again)
@@ -547,7 +564,7 @@ Plan plan_placement(const Input& in, const Io& io) {
                 // promise. Below 48 GB of RAM not at all: there expert layers go to the drive like the rest.
                 const size_t keep = std::max((size_t)6 << 30, (size_t)(total_ram * 0.12));
                 size_t relaxed = total_ram >= ((size_t)48 << 30) && total_ram > keep ? total_ram - keep : 0;
-                if (in.commit_known && in.commit_avail > ((uint64_t)4 << 30)) relaxed = std::min(relaxed, (size_t)(in.commit_avail - ((uint64_t)4 << 30)));
+                if (in.commit_known && in.commit_avail > 0) relaxed = std::min(relaxed, in.commit_avail > ((uint64_t)4 << 30) ? (size_t)(in.commit_avail - ((uint64_t)4 << 30)) : (size_t)0);
                 if (forced >= 0 ? taken >= forced : ram_need <= (c.layer < 0 ? table_budget : std::max(ram_budget, relaxed))) break;
                 for (int it : c.t) { moved.insert(it); on_ssd.push_back(it); ram_need -= std::min(ram_need, (size_t)p.items[it].cpu_bytes); }
                 if (c.layer >= 0) ssd_layer_set.insert(c.layer); else p.ssd_ngram = true;
@@ -648,7 +665,7 @@ std::string write_input(const Input& in) {
     o << "vram " << in.vram_budget_mb << ' ' << in.vram_reserve_mb << '\n';
     put_u64s(o, "vram_forced", in.vram_forced);
     o << "split_mode " << in.split_mode << '\n';
-    o << "flags " << (int)in.live_wanted << ' ' << (int)in.embd_vram << ' ' << (int)in.mtp_vram_first << ' ' << (int)in.kv_ram_env << ' ' << (int)in.dense_ffn << ' ' << (int)in.table_pin << ' ' << in.kv_layers_ram << ' ' << (int)in.kv_row << '\n';
+    o << "flags " << (int)in.live_wanted << ' ' << (int)in.embd_vram << ' ' << (int)in.mtp_vram_first << ' ' << (int)in.kv_ram_env << ' ' << (int)in.dense_ffn << ' ' << (int)in.table_pin << ' ' << in.kv_layers_ram << ' ' << (int)in.kv_row << ' ' << (int)in.hot_even << '\n';
     o << "kv_split " << in.kv_split_env << ' ' << in.kv_split_opt << ' ' << (int)in.kv_split_card << ' ' << (int)in.link_set << ' ' << in.link_gbs << '\n';
     o << "ram_settings " << in.ram_budget_mb << ' ' << in.ram_keep_mb << ' ' << in.ssd << ' ' << in.ssd_layers_forced << ' '
       << (int)in.ssd_off << ' ' << in.cold_forced << ' ' << (int)in.test_ram_free_set << ' ' << in.test_ram_free_mb << '\n';
@@ -689,7 +706,7 @@ bool read_input(const std::string& text, Input& in, std::string& why) {
         else if (k == "vram") l >> in.vram_budget_mb >> in.vram_reserve_mb;
         else if (k == "vram_forced") u64s(l, in.vram_forced);
         else if (k == "split_mode") l >> in.split_mode;
-        else if (k == "flags") { l >> a >> b >> c >> d; in.live_wanted = a; in.embd_vram = b; in.mtp_vram_first = c; in.kv_ram_env = d; int e = 0; if (l >> e) in.dense_ffn = e != 0; if (l >> e) in.table_pin = e != 0; if (l >> e) in.kv_layers_ram = e; if (l >> e) in.kv_row = e != 0; l.clear(); }
+        else if (k == "flags") { l >> a >> b >> c >> d; in.live_wanted = a; in.embd_vram = b; in.mtp_vram_first = c; in.kv_ram_env = d; int e = 0; if (l >> e) in.dense_ffn = e != 0; if (l >> e) in.table_pin = e != 0; if (l >> e) in.kv_layers_ram = e; if (l >> e) in.kv_row = e != 0; if (l >> e) in.hot_even = e != 0; l.clear(); }
         else if (k == "kv_split") { l >> in.kv_split_env >> in.kv_split_opt >> a >> b >> in.link_gbs; in.kv_split_card = a; in.link_set = b; }
         else if (k == "ram_settings") { l >> in.ram_budget_mb >> in.ram_keep_mb >> in.ssd >> in.ssd_layers_forced >> a >> in.cold_forced >> b >> in.test_ram_free_mb; in.ssd_off = a; in.test_ram_free_set = b; }
         else if (k == "model") { l >> in.n_layer >> in.n_expert >> in.n_expert_used >> in.nl_all >> in.d4_hash >> a >> b >> c >> d; in.moe = a; in.mamba = b; in.dsv4 = c; in.kv_plain = d; }

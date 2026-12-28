@@ -11,6 +11,7 @@
 #endif
 #include "bf16_q8.h"
 #include "model.h"
+#include "prompt_times.h"
 #include "gguf_split.h"
 #include "backends.h"
 #include "gguf_read.h"
@@ -196,6 +197,7 @@ void Model::reset() {
 }
 
 void Model::checkpoint() {
+    prompt_times::Scope pt(prompt_times::CHECKPOINTS);
     engine_settle();                                              // (the new engine's queued commit first)
     if (!hp_.hybrid) return;
     std::lock_guard<std::recursive_mutex> dev_lock(device_mutex());

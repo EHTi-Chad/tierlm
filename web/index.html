@@ -762,7 +762,19 @@ window.FIT = (() => {
   body { zoom: var(--fit-zoom, 1); }
   :root[data-fit-r] :is(.card, .msg, #composer, textarea, input[type="text"], select, .ricon, button.primary, button.tiny) { border-radius: var(--fit-r) !important; }
   :root:not([data-fit-r]) :is(.card, .msg, #composer, textarea, input, select, .ricon, button) { border-radius: var(--radius); }
-  #messages { background-image: var(--fit-back, none); background-size: var(--fit-back-size, auto); background-attachment: local; }
+  /* (0.9.14) The panel's colour, the same as behind it, but the browser can then scroll the conversation as a finished
+     picture. Without a solid background it may draw every word in sight again each time the view moves, which costs more
+     the larger the window is. */
+  #chat#chat { border-radius: 0 !important; }                    /* (it fills its column to the edges; the colour below is square) */
+  #messages { background-color: var(--panel); background-image: var(--fit-back, none); background-size: var(--fit-back-size, auto); background-attachment: local; }
+  /* (0.9.14) While words arrive (not at "Every screen frame"): a box with round corners that grows is drawn whole again
+     each time, with all the text in it; one with square corners only where it grew. The cursor doesn't blink either: an
+     animation keeps the browser drawing. All of it is back when the reply ends. (#messages twice: over the look's own corners) */
+  body.fewframes #messages#messages .msg.assistant.streaming { border-radius: 0 !important; }
+  body.fewframes #messages .streaming .md :is(.livepre, details.think) { border-radius: 0; }
+  body.fewframes #messages .streaming .md details.think { border-style: solid; }
+  body.fewframes #messages.writing .msg.assistant.streaming::after { animation: none; }
+  body.fewframes #messages.writing .live .dots i { animation: none; opacity: .8; }
   #fitbtn { width: 22px; height: 22px; padding: 0; border: 0; background: transparent; color: var(--faint); opacity: .18; font-size: 13px; line-height: 22px;
             cursor: pointer; border-radius: 50%; transition: opacity .25s, transform .4s, color .25s; }
   #fitbtn:hover, #fitbtn:focus-visible { opacity: 1; color: var(--accent); transform: rotate(72deg) scale(1.25); }
@@ -1298,10 +1310,11 @@ window.FIT = (() => {
           code): tierlm guesses the repeat and the model checks it in one pass. Works with every model.</div>
         <div class="lrow2">
           <label for="drawsel">Screen drawing in a reply</label>
-          <select id="drawsel"><option value="1">Every screen frame</option><option value="2">Every 2nd frame</option><option value="3">Every 3rd frame</option></select>
+          <select id="drawsel"><option value="30">About 30 a second</option><option value="20">About 20 a second</option><option value="60">About 60 a second</option><option value="3">Every 3rd screen frame</option><option value="2">Every 2nd screen frame</option><option value="1">Every screen frame</option></select>
         </div>
-        <div class="help">Drawing this page takes a little of the graphics card's time while the model writes. On a fast screen (120 Hz and
-          up), fewer frames give some of it back to the model. For this browser only; it counts from the next reply.</div>
+        <div class="help">Drawing this page takes some of the graphics card's time while the model writes, more in a large window or on a fast
+          screen. Fewer drawings a second give it back to the model; the finished reply looks the same. For this browser only; it
+          counts from the next reply.</div>
         <div class="lrow2 hostonly">
           <label for="idlesel">Put the model away</label>
           <select id="idlesel"><option value="0">Never</option><option value="10">After 10 minutes idle</option><option value="30">After 30 minutes idle</option>
@@ -2144,7 +2157,7 @@ function liveCode(st, tail) {
     st.tail.innerHTML = renderMd(c.head) + renderMd(c.fenceLine + "\n" + (page && !/^(html?|svg)$/i.test(c.lang) ? body.slice(0, 200).split("\n")[0] : ""));
     c.code = st.tail.lastElementChild?.querySelector("pre > code");
     if (!c.code) { st.code = null; return false; }
-    c.code.textContent = ""; c.code.classList.add("livecode"); c.shown = 0; liveChunk(c);
+    c.code.textContent = ""; c.code.classList.add("livecode"); c.code.parentElement.classList.add("livepre"); c.shown = 0; liveChunk(c);
   }
   if (body.length > c.shown) {
     // The code goes into pieces of 64 lines, each a block of its own (see .livecode): the browser lays out and measures
@@ -2231,13 +2244,40 @@ function addMsg(role, text, files, images) {
   $("messages").scrollTop = $("messages").scrollHeight;
   return d;
 }
-// Screen drawing in a reply (Settings, "tierlm.drawevery"): the words, the glide, the meters, the map and the graph drawn
-// at every screen frame (1, as always) or together at every 2nd or 3rd one. Each time the screen is drawn the graphics
-// card leaves the model for a moment: on an RTX 5090 with a 165 Hz screen about 0.8 of a check's 8.8 ms, and about half
-// of that at every 3rd frame. An even count of frames, not a rate, so the motion stays even on any screen. Never slower than
-// about 40 a second: a 60 Hz screen draws every frame whatever is chosen.
-let drawEvery = 1, drawQ = [], drawTick = 0, drawLast = 0, drawFrames = 0, frameMs = 0;
-try { drawEvery = Math.min(3, Math.max(1, +localStorage.getItem("tierlm.drawevery") || 1)); } catch (e) {}
+// Screen drawing in a reply (Settings, "tierlm.drawevery"): the words, the glide, the meters, the map and the graph are
+// drawn together, so the screen changes once for all of them. Each time it does, the graphics card leaves the model for
+// a moment, and since the view moves with every new line that is the whole window: the larger the window, the longer.
+// (0.9.14) 10 and up: about that many times a second whatever the screen (30 unless chosen otherwise); below 10, frames
+// of the screen: 1 every one, as before 0.9.14, 2 and 3 every 2nd and 3rd, never slower than about 40 a second. Always
+// a whole count of frames, so the motion stays even.
+const DRAW_CHOICES = [1, 2, 3, 20, 30, 60];
+let drawEvery = 30, drawQ = [], drawTick = 0, drawLast = 0, drawFrames = 0, frameMs = 0;
+try { const v = +localStorage.getItem("tierlm.drawevery"); if (DRAW_CHOICES.includes(v)) drawEvery = v; } catch (e) {}
+// How many screen frames from one drawing to the next
+function drawGap() {
+  if (!busy) return 1;
+  if (drawEvery < 10) return Math.max(1, Math.min(drawEvery, Math.floor(25 / (frameMs || 25))));
+  // (held until the screen's pace has clearly changed: 30 a second at 165 Hz is 5.5 frames, and would jump between 5 and 6)
+  const want = 1000 / drawEvery / (frameMs || 16.7);
+  if (!gapHeld || Math.abs(want - gapHeld) > 0.8) gapHeld = Math.max(1, Math.round(want));
+  return gapHeld;
+}
+// (0.9.14) The meters, the map and the graph, while a reply is written at 10 to 60 drawings a second: about 8 times a
+// second, and at a frame of their own between two drawings of the words. The browser draws one rectangle around all that
+// changed since the last frame, and with the left panel and the newest line in the same frame that is most of the window.
+let gapHeld = 0, sideQ = [], sideAt = 0;
+const fewDraws = () => busy && drawEvery >= 10;
+function sideDraw(f) {
+  if (!fewDraws()) return nextDraw(f);
+  sideQ.push(f);
+  if (!drawTick) { drawFrames = 0; drawLast = 0; drawTick = requestAnimationFrame(drawStep); }
+  return 1;
+}
+function drawSide(now) {
+  sideAt = now;
+  const q = sideQ; sideQ = [];
+  for (const f of q) { try { f(now); } catch (e) { console.error(e); } }
+}
 function nextDraw(f) {
   if (!drawQ.length && (drawEvery < 2 || !busy)) return requestAnimationFrame(f);
   drawQ.push(f);
@@ -2245,17 +2285,21 @@ function nextDraw(f) {
   return 1;
 }
 function drawStep(now) {
-  if (drawLast) { const d = now - drawLast; if (d > 0 && d < 100) frameMs = frameMs ? frameMs + (d - frameMs) * 0.1 : d; }
+  if (drawLast) { const d = now - drawLast; if (d > 0 && d < 100) frameMs = frameMs ? frameMs + (d - frameMs) * (d < frameMs ? 0.3 : 0.02) : d; }   // (the screen's own pace: a frame missed counts little)
   drawLast = now;
-  const every = busy ? Math.max(1, Math.min(drawEvery, Math.floor(25 / (frameMs || 25)))) : 1;
-  if (++drawFrames < every) { drawTick = requestAnimationFrame(drawStep); return; }
+  const gap = drawGap(), side = sideQ.length && (!fewDraws() || now - sideAt >= 120);
+  if (++drawFrames < gap) {
+    if (side && drawFrames === (gap >> 1)) { drawTick = 1; drawSide(now); }        // (halfway between two drawings of the words)
+    drawTick = requestAnimationFrame(drawStep); return;
+  }
   drawFrames = 0; drawTick = 0;
   const q = drawQ; drawQ = [];
   // (asked again while drawing: the count goes on from this frame)
   drawTick = 1;
   for (const f of q) { try { f(now); } catch (e) { console.error(e); } }
+  if (side && gap < 2) drawSide(now);                                               // (no frame between two drawings)
   drawTick = 0;
-  if (drawQ.length) drawTick = requestAnimationFrame(drawStep);
+  if (drawQ.length || sideQ.length) drawTick = requestAnimationFrame(drawStep);
 }
 function setBusy(b) {
   busy = b;
@@ -2407,7 +2451,8 @@ function glide(now) {
   const ms = $("messages"), end = ms.scrollHeight - ms.clientHeight, d = end - ms.scrollTop;
   if (followHold || d <= 0.5 || d >= 400) return;
   const dt = Math.min(0.05, Math.max(0, (now - glideAt) / 1000)); glideAt = now;
-  ms.scrollTop += Math.min(d, Math.max(1, d * (1 - Math.exp(-dt / 0.08))));
+  // (fewer drawings a second: a larger part of the way each time, or the view would trail further behind the words)
+  ms.scrollTop += Math.min(d, Math.max(1, d * (1 - Math.exp(-dt / (drawEvery < 10 ? 0.08 : 0.05)))));
   glideRaf = nextDraw(glide);
 }
 {
@@ -2478,7 +2523,12 @@ async function streamReply(useWs) {
           onToken(ev);
           if (ev.tps) liveTps = ev.tps;
           // (0.9.13: once a screen frame, drawing only what changed: see liveReply; 0.9.14: the bottom followed smoothly)
-          if (!drawPending) { drawPending = true; nextDraw(() => { drawPending = false; liveReply(bubble, reply); live(); followBottom(); }); }
+          if (!drawPending) { drawPending = true; nextDraw(() => {
+            drawPending = false;
+            // (the reply may have ended since: it's drawn whole by then, and must stay so)
+            if (bubble.classList.contains("streaming")) { writing(true); liveReply(bubble, reply); live(); }
+            followBottom();
+          }); }
         }
         else if (ev.type === "done") {
           doneEv = ev;
@@ -2512,6 +2562,7 @@ async function streamReply(useWs) {
   clearInterval(liveTimer);
   bubble.querySelector(".live")?.remove();
   bubble.classList.remove("streaming");
+  writing(false);
   setReply(bubble, reply);
   const calls = doneEv?.tool_calls || [];
   if (doneEv?.stop === "context") lastFull = "cut";
@@ -2909,7 +2960,7 @@ function onToken(ev) {
 // The speed, context and peak meters while words arrive (0.9.13): set once a screen frame with the newest numbers,
 // not once a word (at 500 tok/s that was 8 or more times a frame, each one making the page lay itself out again).
 let meterQ = null, meterRaf = 0, meterPeak = false;
-function queueMeters(tps, past) { meterQ = { tps, past }; if (!meterRaf) meterRaf = nextDraw(flushMeters); }
+function queueMeters(tps, past) { meterQ = { tps, past }; if (!meterRaf) meterRaf = sideDraw(flushMeters); }
 function flushMeters() {
   meterRaf = 0;
   if (meterPeak) { meterPeak = false; showPeak(); }
@@ -2930,7 +2981,7 @@ function easeTps() {
   const t = tpsShown.toFixed(1), tn = $("tps").firstChild;
   if (tn.nodeValue !== t) tn.nodeValue = t;
   setText($("rtps"), t);
-  if (tpsShown !== tpsTarget && !meterRaf) meterRaf = nextDraw(flushMeters);
+  if (tpsShown !== tpsTarget && !meterRaf) meterRaf = sideDraw(flushMeters);
 }
 function setTpsNow(v) {                         // (a finished reply's speed, or another app's: shown as it is)
   tpsShown = tpsTarget = v; tpsAt = performance.now();
@@ -3059,7 +3110,7 @@ if (window.IntersectionObserver) {
 }
 let cellCv = null, cellCtx = null, cellImg = null, cellPx = null, gapCv = null, gapKey = "";
 function draw(now) {
-  nextDraw(draw);
+  sideDraw(draw);
   const since = now - last;
   // (and never more than a fifth of the page's time: a drawing that took 12 ms on this PC waits 60 ms for the next)
   if (since < (mapDirty || mapFading ? Math.max(15, 5 * mapCost) : 1000)) return;
@@ -4258,6 +4309,24 @@ const PV_ERR = `<script>(function(){var n=0;function p(k,m,l){if(n++>=40)return;
   `addEventListener("unhandledrejection",function(e){var r=e.reason;p("promise","Unhandled promise rejection: "+(r&&r.message?r.message:String(r)))});` +
   `addEventListener("securitypolicyviolation",function(e){p("blocked","The preview blocked "+(e.blockedURI||"something")+" ("+e.effectiveDirective+")",e.lineNumber)});` +
   `var ce=console.error;console.error=function(){try{p("console","console.error: "+Array.prototype.map.call(arguments,function(a){try{return a&&a.message?a.message:typeof a==="object"?JSON.stringify(a):String(a)}catch(x){return String(a)}}).join(" "))}catch(x){}return ce.apply(console,arguments)}})()<\/script>`;
+// (0.9.14) A page with an animation of its own (a 3D scene) draws at every screen frame, on the card the model runs on.
+// While a reply is written its requestAnimationFrame is called as often as this page draws (pvPace), then as usual again.
+const PV_PACE = `<script>(function(){var R=window.requestAnimationFrame.bind(window),C=window.cancelAnimationFrame.bind(window),gap=0,last=0,q=null,now=null,n=1e9;` +
+  `function go(t){if(gap&&q.size&&t-last<gap){R(go);return}last=t;now=q;q=null;now.forEach(function(f,i){now.delete(i);try{f(t)}catch(e){window.reportError?reportError(e):setTimeout(function(){throw e})}});now=null}` +
+  `window.requestAnimationFrame=function(f){if(typeof f!=="function"||(!gap&&!q))return R(f);if(!q){q=new Map();R(go)}q.set(++n,f);return n};` +
+  `window.cancelAnimationFrame=function(i){if(i>1e9){if(q)q.delete(i);if(now)now.delete(i)}else C(i)};` +
+  `addEventListener("message",function(e){var d=e.data;if(e.source!==parent||!d||typeof d.tierlmPace!=="number")return;gap=d.tierlmPace;e.stopImmediatePropagation()})})()<\/script>`;
+// Words are arriving (a card waiting for an answer isn't that: the model rests, and the previews run as usual)
+function writing(on) {
+  const c = $("messages").classList;
+  if (c.contains("writing") === on) return;
+  c.toggle("writing", on); pvPace();
+}
+function pvPace() {
+  // (a little under the time between two drawings, so that a frame that comes a moment early still counts)
+  const gap = busy && drawEvery > 1 && $("messages").classList.contains("writing") ? (drawGap() - 0.5) * (frameMs || 16.7) : 0;
+  for (const f of document.querySelectorAll("iframe.pvframe")) f.contentWindow?.postMessage({ tierlmPace: gap }, "*");
+}
 function pvRuns() { return $("pvjs").checked; }
 // A page's errors (PV_ERR), kept on its frame and shown in the bar above it.
 window.addEventListener("message", e => {
@@ -4309,7 +4378,8 @@ function pvFrame(html) {
   const run = pvRuns();
   f.setAttribute("sandbox", run ? "allow-scripts allow-pointer-lock" : "");
   if (run) f.setAttribute("allow", "fullscreen");
-  f.srcdoc = (run ? PV_CSP_RUN + PV_STORE + PV_ERR : PV_CSP) + html;
+  if (run) f.addEventListener("load", () => { if (busy) pvPace(); });
+  f.srcdoc = (run ? PV_CSP_RUN + PV_STORE + PV_ERR + PV_PACE : PV_CSP) + html;
   return f;
 }
 function resetConversation() {

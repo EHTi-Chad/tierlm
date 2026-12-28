@@ -10,12 +10,13 @@
 using namespace tlm;
 static const double kV[8] = {0, .5, 1, 1.5, 2, 3, 4, 6};
 static double sc8(int c) { return c < 8 ? c / 512.0 : (1 + (c & 7) / 8.0) * std::ldexp(1.0, (c >> 3) - 7); }
-static void row_out(const uint8_t * r, int K, std::vector<double> & v) {        // an NVFP4 row's numbers, without its f32 scale
-    v.resize(K);
-    for (int k = 0; k < K; ++k) {
+static void row_out(const uint8_t * r0, int K, std::vector<double> & v, int terms = 1) {        // an NVFP4 row's numbers (its terms added up), without its f32 scale
+    v.assign(K, 0.0);
+    for (int t = 0; t < terms; ++t) for (int k = 0; k < K; ++k) {
+        const uint8_t * r = r0 + t * (K / 64 * 36);
         const uint8_t * b = r + k / 64 * 36; const int q = k / 16 % 4, i = k % 16;
         const int n = b[4 + 8 * q + (i & 7)] >> (i >= 8 ? 4 : 0) & 15;
-        v[k] = (n & 8 ? -1 : 1) * kV[n & 7] * sc8(b[q]);
+        v[k] += (n & 8 ? -1 : 1) * kV[n & 7] * sc8(b[q]);
     }
 }
 #define CK(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) { std::printf("%s: %s\n", #x, cudaGetErrorString(e_)); return 1; } } while (0)
@@ -36,22 +37,23 @@ int main() {
         std::vector<float> x((size_t) P * K); for (int j = 0; j < P; ++j) for (int k = 0; k < K; ++k) x[(size_t) j * K + k] = nd(rng) * (k % 97 == 5 ? 12.0f : 1.0f) * (1 + j % 5);
         for (int k = 0; k < 16; ++k) x[k] = 0;                                  // (an all-zero group)
         float * dx = up(x); uint8_t * dq; uint16_t * dh; float * y, * yh;
-        cudaMalloc((void **) &dq, (size_t) P * nv4_row_bytes(K)); cudaMalloc((void **) &dh, (size_t) P * K * 2); cudaMalloc((void **) &y, (size_t) P * M * 4); cudaMalloc((void **) &yh, (size_t) P * M * 4);
+        cudaMalloc((void **) &dq, (size_t) P * nv4_row_bytes(K, kNv4Terms)); cudaMalloc((void **) &dh, (size_t) P * K * 2); cudaMalloc((void **) &y, (size_t) P * M * 4); cudaMalloc((void **) &yh, (size_t) P * M * 4);
         int * dte = up(te), * dtp = up(tp), * dtn = up(tn), * dnt = up(one);
-        Nv4Args a{}; a.w = dw; a.row_bytes = K / 64 * 36; a.exp_bytes = a.row_bytes * M; a.M = M; a.K = K; a.x = dq; a.x_stride = nv4_row_bytes(K); a.y = y; a.y_stride = M; a.scale = 1; a.sc = des;
+        Nv4Args a{}; a.w = dw; a.row_bytes = K / 64 * 36; a.exp_bytes = a.row_bytes * M; a.M = M; a.K = K; a.x = dq; a.terms = 1; a.x_stride = nv4_row_bytes(K); a.y = y; a.y_stride = M; a.scale = 1; a.sc = des;
         a.t_exp = dte; a.t_p0 = dtp; a.t_n = dtn; a.ntiles = dnt;
         std::vector<uint8_t> q((size_t) P * nv4_row_bytes(K)); std::vector<float> hy((size_t) P * M), hh((size_t) P * M);
-        for (int tries : {1, 8}) {
-            CK(nv4_quant(st, true, ma, dx, K, K, P, dq, tries)); CK(cudaStreamSynchronize(st)); cudaMemcpy(q.data(), dq, q.size(), cudaMemcpyDeviceToHost);
+        for (int T = 1; T <= kNv4Terms; ++T) for (int tries : {1, 8}) {
+            a.terms = T; a.x_stride = nv4_row_bytes(K, T); q.resize((size_t) P * a.x_stride);
+            CK(nv4_quant(st, true, ma, dx, K, K, P, dq, tries, T)); CK(cudaStreamSynchronize(st)); cudaMemcpy(q.data(), dq, q.size(), cudaMemcpyDeviceToHost);
             double e2 = 0, n2 = 0; std::vector<double> v;
-            for (int j = 0; j < P; ++j) { const uint8_t * r = q.data() + (size_t) j * nv4_row_bytes(K); const float rs = *(const float *) (r + K / 64 * 36); row_out(r, K, v);
+            for (int j = 0; j < P; ++j) { const uint8_t * r = q.data() + (size_t) j * a.x_stride; const float rs = *(const float *) (r + T * (K / 64 * 36)); row_out(r, K, v, T);
                 for (int k = 0; k < K; ++k) { const double d = v[k] * rs - x[(size_t) j * K + k]; e2 += d * d; n2 += (double) x[(size_t) j * K + k] * x[(size_t) j * K + k]; } }
             CK(nv4_gemm(st, true, ma, bn, NT, a)); CK(cudaStreamSynchronize(st)); cudaMemcpy(hy.data(), y, hy.size() * 4, cudaMemcpyDeviceToHost);
             double worst = 0; std::vector<double> wr;
             for (int t = 0; t < NT; t += 37) for (int row = 0; row < M; row += 29) { row_out(w.data() + ((size_t) te[t] * M + row) * (K / 64 * 36), K, wr);
-                for (int j = 0; j < fill; j += 3) { const uint8_t * r = q.data() + (size_t) (tp[t] + j) * nv4_row_bytes(K); row_out(r, K, v); double s = 0, ab = 0; for (int k = 0; k < K; ++k) { s += wr[k] * v[k]; ab += std::fabs(wr[k] * v[k]); }
-                    const double f = (double) es[te[t]] * *(const float *) (r + K / 64 * 36); worst = std::max(worst, std::fabs(hy[(size_t) (tp[t] + j) * M + row] - s * f) / (ab * f)); } }
-            std::printf("bn %2d, %2d columns a tile, %d scale(s) tried: activations' error %.4f of their size, the sums' worst error %.1e of |terms| %s\n", bn, fill, tries, std::sqrt(e2 / n2), worst, worst < 1e-6 ? "ok" : "WRONG"); bad += !(worst < 1e-6);
+                for (int j = 0; j < fill; j += 3) { const uint8_t * r = q.data() + (size_t) (tp[t] + j) * a.x_stride; row_out(r, K, v, T); double s = 0, ab = 0; for (int k = 0; k < K; ++k) { s += wr[k] * v[k]; ab += std::fabs(wr[k] * v[k]); }
+                    const double f = (double) es[te[t]] * *(const float *) (r + T * (K / 64 * 36)); worst = std::max(worst, std::fabs(hy[(size_t) (tp[t] + j) * M + row] - s * f) / (ab * f)); } }
+            std::printf("bn %2d, %2d columns a tile, %d term(s), %d scale(s) tried: activations' error %.4f of their size, the sums' worst error %.1e of |terms| %s\n", bn, fill, T, tries, std::sqrt(e2 / n2), worst, worst < 1e-6 ? "ok" : "WRONG"); bad += !(worst < 1e-6);
         }
         // time, 40 launches each in turns
         GemmArgs p; std::memset(&p, 0, sizeof p); p.w = dw; p.row_bytes = a.row_bytes; p.exp_bytes = a.exp_bytes; p.M = M; p.K = K; p.y = yh; p.y_stride = M; p.scale = 1; p.exp_scale = des; p.N = P; p.t_exp = dte; p.t_p0 = dtp; p.t_n = dtn; p.ntiles = dnt;
@@ -61,13 +63,14 @@ int main() {
                               : bn == 32 ? tlm_launch(k_gemm_fp4<32>, g, dim3(256), gemm_fp4_smem<32>(), st, true, ma, p, dh, K, (const uint8_t *) nullptr, (const float *) nullptr, (float *) nullptr)
                                          : tlm_launch(k_gemm_fp4<16>, g, dim3(128), gemm_fp4_smem<16>(), st, true, ma, p, dh, K, (const uint8_t *) nullptr, (const float *) nullptr, (float *) nullptr); };
         CK(tlm_launch(k_pf_f16, dim3((K + 255) / 256, P), dim3(256), 0, st, true, ma, (const float *) dx, K, dh));
-        double best[4] = {1e9, 1e9, 1e9, 1e9};
-        for (int turn = 0; turn < 5; ++turn) for (int k = 0; k < 4; ++k) {
+        double best[7] = {1e9, 1e9, 1e9, 1e9, 1e9, 1e9, 1e9};
+        for (int turn = 0; turn < 5; ++turn) for (int k = 0; k < 7; ++k) {
+            const int T = k == 0 ? 1 : (k - 1) % 3 + 1; a.terms = T; a.x_stride = nv4_row_bytes(K, T);
             CK(cudaStreamSynchronize(st)); const auto t0 = std::chrono::steady_clock::now();
-            for (int i = 0; i < 40; ++i) CK(k == 0 ? f16() : k == 1 ? nv4_gemm(st, true, ma, bn, NT, a) : nv4_quant(st, true, ma, dx, K, K, P, dq, k == 2 ? 1 : 8));
+            for (int i = 0; i < 40; ++i) CK(k == 0 ? f16() : k < 4 ? nv4_gemm(st, true, ma, bn, NT, a) : nv4_quant(st, true, ma, dx, K, K, P, dq, 1, T));
             CK(cudaStreamSynchronize(st)); best[k] = std::min(best[k], std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 40);
         }
-        std::printf("    time: f16 cores %.3f ms, native 4-bit %.3f ms (%.2f times as fast); making its activations %.3f ms, with 8 scales %.3f\n", best[0], best[1], best[0] / best[1], best[2], best[3]);
+        std::printf("    time: f16 cores %.3f ms; native 4-bit, 1 to 3 terms %.3f %.3f %.3f ms (%.2f %.2f %.2f times as fast); making the activations %.3f %.3f %.3f\n", best[0], best[1], best[2], best[3], best[0] / best[1], best[0] / best[2], best[0] / best[3], best[4], best[5], best[6]);
         for (void * d : {(void *) dx, (void *) dq, (void *) dh, (void *) y, (void *) yh, (void *) dte, (void *) dtp, (void *) dtn, (void *) dnt}) cudaFree(d);
     }
     std::printf(bad ? "%d WRONG\n" : "all right\n", bad);

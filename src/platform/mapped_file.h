@@ -86,6 +86,10 @@ bool ram_now(unsigned long long& total, unsigned long long& avail);
 // What the OS can promise programs in all (RAM and page file together: Windows' commit limit) and what it can still
 // promise, in bytes. False where the OS keeps no such limit the loader should stay under (Linux).
 bool commit_now(unsigned long long& total, unsigned long long& avail);
+// Windows: has the page file grown ahead of time until `want` bytes can still be promised. A request for page-locked
+// memory is refused at once when the promise doesn't cover it, while an ordinary one waits for the page file to grow: so an
+// ordinary one is made and given back, never written to. Returns what can be promised now (0: unknown, or no such limit).
+unsigned long long commit_ahead(unsigned long long want);
 // RAM that other programs aren't using, counting what's held only as cached file pages (they can be dropped) and the
 // `locked` bytes this process has locked itself (the SSD tier's keep set) as room. Windows' "available" leaves out
 // file pages still in a working set: the SSD tier's own reads would look like other programs filling RAM. There the

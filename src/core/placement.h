@@ -52,6 +52,7 @@ struct Input {
     std::vector<uint64_t> vram_forced;   // TIERLM_VRAM_BYTES: bytes per card
     std::string split_mode = "auto";
     bool live_wanted = false;       // live_hot or TIERLM_LIVE_EXPERTS
+    bool hot_even = false;          // (with it) every layer its smallest set of experts in VRAM first; TIERLM_HOT_EVEN=0: not
     bool embd_vram = false;         // TIERLM_EMBD_VRAM
     bool table_pin = true;          // a table looked up by row goes to the drive when the experts in RAM can only then be pinned (TIERLM_TABLE_PIN=0: not)
     bool mtp_vram_first = true;     // not TIERLM_MTP_VRAM=0

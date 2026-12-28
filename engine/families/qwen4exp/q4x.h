@@ -336,7 +336,7 @@ struct Options {
     // while the caller says so (before every prefill, until its next call after one). Null: the engine's own, kept for good
     void * (*prompt_range)(void * user, size_t bytes) = nullptr;
     void * prompt_range_user = nullptr;
-    int prefill_most = 0;           // tokens a prompt is read at once (0: 2,048); TIERLM_Q4X_PREFILL_MAX wins
+    int prefill_most = 0;           // tokens a prompt is read at once (0: 2,048; Qwen4's family: up to 8,192, the rest 4,096); TIERLM_Q4X_PREFILL_MAX wins
     bool prompts = false;           // make the prompt reader's memory with the engine, before anything else fills the card (experts in RAM)
     double ram_wait_ms = 2000.0;    // how long a step waits for a split layer's answer before it gives up
 };
@@ -445,6 +445,10 @@ public:
     virtual const int32_t * prefill_picks() const { return nullptr; }   // the last piece's expert picks [layer][n][topk] (NemoChonk; Qwen4 with experts in RAM), or null
     virtual int ram_lent() const { return 0; }     // feed-forward parts of RAM or the drive replies run on the card, from the prompt reader's memory
     virtual int prefill_max() const = 0;
+    // With lent memory (Options::prompt_range) and pieces past 2,048 tokens: the piece sizes the range can be used for, smallest first, and the bytes
+    // each needs from its start on (at most `most`; returns how many, 0: only the whole range). prefill_use: read in pieces of n from now on, between prefills
+    virtual int prefill_steps(int * n, size_t * bytes, int most) const { (void) n; (void) bytes; (void) most; return 0; }
+    virtual bool prefill_use(int n) { (void) n; return false; }
     // Work of the caller's that fits while the card is busy (both may be unset). while_guessing: called once dfl_guess's graph is on its way,
     // before the wait for it. late_ple: check() with pl null launches first and then has this fill the n-gram rows ([n][ple_heads ple_dim],
     // pinned host memory); the card reaches the layer that reads them later, and waits there if they aren't in yet. false: they can't

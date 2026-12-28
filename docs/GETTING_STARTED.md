@@ -16,7 +16,7 @@ OLMoE) but not yet everything on Hugging Face. See [Supported models](#supported
   an SSD and reads them as needed, more slowly ([the SSD tier](#models-bigger-than-your-ram-the-ssd-tier)). Small
   models that fit in the GPU run with less RAM.
 - **Disk space** for the models you download (1 to 60 GB each) plus about 1 GB for tierlm.
-- **A graphics card:** an NVIDIA GeForce RTX 20, 30, 40 or 50 card with its current driver. Version 0.9.13 needs one;
+- **A graphics card:** an NVIDIA GeForce RTX 20, 30, 40 or 50 card with its current driver. Versions from 0.9.13 on need one;
   other cards, and PCs with none, run version 0.9.12. Which download is yours is in step 1.
 - Keep your **graphics driver up to date**.
 
@@ -32,7 +32,7 @@ On Linux, or to build it yourself, see [BUILD.md](BUILD.md).
    - **Intel Arc, an older AMD card, an older NVIDIA card (GTX, Tesla V100), or no graphics card:**
      `tierlm-0.9.12-windows-lite.zip` (about 20 MB) from the same 0.9.12 page, with the Vulkan engine.
 
-   0.9.13 is for NVIDIA RTX cards only: AMD follows once the engine has run right on a real AMD card.
+   Versions from 0.9.13 on are for NVIDIA RTX cards only: AMD follows once the engine has run right on a real AMD card.
 3. Right-click the zip, choose **Extract All...**, and extract it somewhere simple, such as `C:\tierlm`.
 
 ## Step 2: Download the model

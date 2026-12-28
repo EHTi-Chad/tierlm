@@ -115,6 +115,7 @@ void* Model::prompt_range(size_t bytes) {
 }
 
 void Model::prompt_mem_give() {
+    prompt_step_ = -1;
     if (!prompt_mapped_) return;
     if (!gpus_.empty()) tmem::queue_wait(gpus_[0]);           // (the engine waited for its own work at the prompt's end)
     lend_decommit_(prompt_mem_, 0, tmem::place_size(prompt_mem_));
@@ -125,8 +126,21 @@ void Model::prompt_mem_give() {
 void Model::prompt_mem_step(int n_tok) {
     if (!prompt_mem_) return;
     if (n_tok <= 16) { prompt_mem_give(); return; }
-    if (prompt_mapped_ || n_tok <= prompt_lend_min_) return;
-    const size_t need = tmem::place_size(prompt_mem_);
+    if (!prompt_mapped_ && n_tok <= prompt_lend_min_) return;
+    // Pieces past 2,048 tokens: only as much of the range as this step's tokens need, and the next smaller size where there is no room.
+    // A longer step after a short one: given back and taken again, once for each size
+    constexpr int kSteps = 4;
+    int pn[kSteps] = {};
+    size_t pb[kSteps] = {};
+    const int ns = engine_steps(pn, pb, kSteps);
+    int at = 0;
+    while (at + 1 < ns && pn[at] < n_tok) ++at;
+    if (prompt_mapped_ && at <= prompt_step_) return;
+    if (prompt_mapped_ && ns < 2) return;
+    prompt_mem_give();
+    prompt_step_ = at;
+    const size_t whole = tmem::place_size(prompt_mem_), gran = std::max<size_t>(1, card_mem(gpus_[0]).granule);
+    size_t need = whole;
     auto room = [&]() -> long long {
         size_t fr = 0, tot = 0;
         tmem::dev_memory(tmem::queue_device(gpus_[0]), &fr, &tot);
@@ -137,8 +151,24 @@ void Model::prompt_mem_step(int n_tok) {
     long long r = room();
     long long back = 0;                                       // (what the lent experts could give: too little, and they stay)
     for (const LendLayer& dl : lend_) for (const LendPart& p : dl.parts) back += (long long)(p.mapped - p.perm);
-    if (r < (long long)need && r + back >= (long long)need) { lend_trim((long long)need - r); r = room(); }
-    if (r >= (long long)need && lend_commit_(prompt_mem_, 0, need)) prompt_mapped_ = need;
+    for (int i = at; i >= 0 && !prompt_mapped_; --i) {
+        need = ns > 0 ? std::min(whole, (pb[i] + gran - 1) / gran * gran) : whole;
+        if (r < (long long)need && r + back < (long long)need) continue;
+        if (r < (long long)need) {
+            lend_trim((long long)need - r);
+            r = room();
+            back = 0;
+            for (const LendLayer& dl : lend_) for (const LendPart& p : dl.parts) back += (long long)(p.mapped - p.perm);
+        }
+        if (r < (long long)need || !lend_commit_(prompt_mem_, 0, need)) continue;
+        if (ns > 0 && !engine_use_piece(pn[i])) { lend_decommit_(prompt_mem_, 0, whole); break; }
+        prompt_mapped_ = need;
+        static bool said = false;
+        if (i < at && !said) {
+            said = true;
+            std::fprintf(stderr, "engine: this prompt is read %d tokens at once, not %d (the card has no room for more now)\n", pn[i], pn[at]);
+        }
+    }
     static bool told = false;
     if (!prompt_mapped_ && !told) {
         told = true;

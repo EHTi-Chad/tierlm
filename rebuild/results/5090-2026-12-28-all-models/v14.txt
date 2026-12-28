@@ -1,0 +1,25 @@
+[old1]
+{"name": "q4-iq3:live_experts=true,vram_limit_mb=8000", "load": 27, "ctx": 131072, "asked": 4, "wrong": [], "code": 125.6, "code_n": 800, "essay": 97.9, "essay_n": 800, "prompt36": [9877, 3450, true], "prompt120": [35700, 3445, true], "after": 129.0, "after_n": 800}
+[new1]
+{"name": "q4-iq3:live_experts=true,vram_limit_mb=8000", "load": 26, "ctx": 131072, "asked": 4, "wrong": [], "code": 213.9, "code_n": 800, "essay": 135.6, "essay_n": 800, "prompt36": [9877, 4851, true], "prompt120": [35700, 5295, true], "after": 204.3, "after_n": 800}
+[new2]
+{"name": "q4-iq3:live_experts=true,vram_limit_mb=8000", "load": 27, "ctx": 131072, "asked": 4, "wrong": [], "code": 208.4, "code_n": 800, "essay": 136.4, "essay_n": 800, "prompt36": [9877, 4873, true], "prompt120": [35700, 5298, true], "after": 203.4, "after_n": 800}
+[old2]
+{"name": "q4-iq3:live_experts=true,vram_limit_mb=8000", "load": 25, "ctx": 131072, "asked": 4, "wrong": [], "code": 126.4, "code_n": 800, "essay": 97.9, "essay_n": 800, "prompt36": [9877, 3443, true], "prompt120": [35700, 3443, true], "after": 133.0, "after_n": 800}
+[old1]
+{"name": "nvfp4:live_experts=true,vram_limit_mb=8000", "load": 50, "ctx": 131072, "asked": 4, "wrong": [], "code": 170.9, "code_n": 800, "essay": 116.9, "essay_n": 800, "prompt36": [9877, 3295, true], "prompt120": [35700, 3433, true], "after": 167.6, "after_n": 800}
+[new1]
+{"name": "nvfp4:live_experts=true,vram_limit_mb=8000", "load": 48, "ctx": 131072, "asked": 4, "wrong": [], "code": 163.7, "code_n": 800, "essay": 113.8, "essay_n": 800, "prompt36": [9877, 4472, true], "prompt120": [35700, 4848, true], "after": 158.7, "after_n": 800}
+[new2]
+{"name": "nvfp4:live_experts=true,vram_limit_mb=8000", "load": 48, "ctx": 131072, "asked": 4, "wrong": [], "code": 177.6, "code_n": 800, "essay": 110.1, "essay_n": 800, "prompt36": [9877, 4450, true], "prompt120": [35700, 4850, true], "after": 178.5, "after_n": 800}
+[old2]
+{"name": "nvfp4:live_experts=true,vram_limit_mb=8000", "load": 49, "ctx": 131072, "asked": 4, "wrong": [], "code": 161.7, "code_n": 800, "essay": 114.5, "essay_n": 800, "prompt36": [9877, 3297, true], "prompt120": [35700, 3432, true], "after": 163.5, "after_n": 800}
+[old1]
+{"name": "q4-xl:live_experts=true,vram_limit_mb=8000", "load": 34, "ctx": 131072, "asked": 4, "wrong": [], "code": 146.6, "code_n": 800, "essay": 101.0, "essay_n": 800, "prompt36": [9877, 2957, true], "prompt120": [35700, 3073, true], "after": 150.2, "after_n": 800}
+[new1]
+{"name": "q4-xl:live_experts=true,vram_limit_mb=8000", "load": 36, "ctx": 131072, "asked": 4, "wrong": [], "code": 149.2, "code_n": 800, "essay": 101.7, "essay_n": 800, "prompt36": [9877, 3853, true], "prompt120": [35700, 4141, true], "after": 145.4, "after_n": 800}
+[new2]
+{"name": "q4-xl:live_experts=true,vram_limit_mb=8000", "load": 36, "ctx": 131072, "asked": 4, "wrong": [], "code": 150.7, "code_n": 800, "essay": 94.9, "essay_n": 800, "prompt36": [9877, 3835, true], "prompt120": [35700, 4149, true], "after": 154.5, "after_n": 800}
+[old2]
+{"name": "q4-xl:live_experts=true,vram_limit_mb=8000", "load": 36, "ctx": 131072, "asked": 4, "wrong": [], "code": 142.1, "code_n": 800, "essay": 105.4, "essay_n": 800, "prompt36": [9877, 2954, true], "prompt120": [35700, 3074, true], "after": 152.8, "after_n": 800}
+V14DONE

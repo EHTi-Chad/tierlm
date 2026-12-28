@@ -75,6 +75,7 @@ struct LoadOptions {
     // RAM is too small (the default).
     int ssd = -1;
     // Most RAM for weights; 0 = what's free less a margin for programs opened later (ram_keep_mb, or 3 GB or 12% of RAM if more).
+    bool ram_short = false;          // (the loader's own, on a retry: what doesn't fit ram_budget_mb is read from the drive)
     long long ram_budget_mb = 0;
     long long ram_keep_mb = 0;       // that margin, set by hand (0: the default)
 };

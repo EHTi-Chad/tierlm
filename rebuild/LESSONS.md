@@ -172,3 +172,11 @@ was slower.
 - An index that means "nowhere" must stop the reply, never count as zeros: a lost expert wrote broken code for five days with no error (0.9.13).
 - Judge code replies with a compiler, complete ones, after the page's own order of use ("Find the fastest settings", a chat, a long prompt, a chat) and with a RAM pool: short single replies after a plain load showed nothing.
 - No test on the PC while Chad loads a model there, and no build on the drive a test reads from.
+- A bigger piece reads faster in the bare timing (8,170 tok/s against 6,840) but takes more lent experts, so in a chat 4,096 was as fast to read and the reply began 20% faster: choose such sizes in `mix.sh`, not in the timing tool.
+- A wait condition that greps a word must not find it in the script's own printed source: two queued jobs started early and spoiled a page run (Dec 27). One queue, one job at a time.
+- A window larger than the screen is cut to it by Windows: 4K drawing can't be tested on a 1080p screen.
+- Windows promises RAM and page file together, and the card's memory counts too. A refused request for pinned RAM stays counted until the program ends, so a retry fails as well: ask for the room first (an ordinary reservation makes the page file grow; it shrinks back about 20 s after it is free), and never pin what can't be promised.
+- When a prompt reader is switched on for a file type, run one file of every family that has that type: Qwen4's IQ3 files were right, Flash-Next's never replied, and the error was thrown away at load.
+- A rule that shares the card's memory is timed with every file kind on the small card, not only the one it was made for: the first 8 GB rule gave UD-IQ3_XXS half as much again and took 30% from two others.
+- Stopping a background test doesn't stop the server it started: look for it under every name the program was copied to, or it answers the next test.
+- **One wrong answer, or one slow greedy reply, is one sample (Dec 28).** Before blaming a build: 60 questions of the same kind to both (`days.py` in `rebuild/results/5080-2026-12-28-release-0915`), the suspect switch off, the exact answer; for speed with guessing, 12 sampled replies a build.

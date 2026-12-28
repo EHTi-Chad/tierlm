@@ -50,6 +50,35 @@ __global__ void __launch_bounds__(256) k_hc_norm(const HcNormArgs p) {
     tlm_pdl_trigger();
 }
 
+// One stream (HC = 1): the same numbers from a block of 1,024 threads that reads each once and holds it, E up to 1,024 PER. The norm's weights are read
+// before the wait: they don't change. The square sum adds up in another order, so the last bits differ from k_hc_norm's. Grid kWinMax
+template <int PER>
+__global__ void __launch_bounds__(1024) k_norm_wide(const HcNormArgs p) {
+    TLM_SHARED float scratch[32];
+    const int tid = (int) threadIdx.x, c = (int) blockIdx.x;
+    float w[PER], x[PER], ss = 0.0f;
+#pragma unroll
+    for (int j = 0; j < PER; ++j) { const int i = 1024 * j + tid; w[j] = i < p.E ? p.w[i] : 0.0f; }
+    tlm_pdl_wait();
+    tlm_pdl_trigger();                              // (early, as k_hc_norm)
+    if (c >= win_n(p.n_dev)) return;
+    const float * in = p.X + (size_t) c * p.X_stride;
+#pragma unroll
+    for (int j = 0; j < PER; ++j) { const int i = 1024 * j + tid; x[j] = i < p.E ? in[i] : 0.0f; }
+#pragma unroll
+    for (int j = 0; j < PER; ++j) ss = tlm_fma(x[j], x[j], ss);
+    const float r = k_rsqrt(block_sum(ss, scratch) / (float) p.E + p.eps);
+#pragma unroll
+    for (int j = 0; j < PER; ++j) {
+        const int i = 1024 * j + tid;
+        if (i >= p.E) continue;                     // (E a multiple of 32: a warp is all in or all out)
+        const float v = x[j] * r * w[j];
+        p.xn[(size_t) c * p.xn_stride + i] = v;
+        a8_put(p.xq + (size_t) c * p.xq_stride + i / 32, v);
+    }
+    tlm_pdl_trigger();
+}
+
 struct HcMixArgs {
     const uint8_t * up; int64_t up_row_bytes;   // [HC * E rows][rank]: row k * E + e
     float up_scale;                             // tensor scale of the up weights (NVFP4), 1 otherwise

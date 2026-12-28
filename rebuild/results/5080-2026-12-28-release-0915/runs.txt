@@ -1,0 +1,87 @@
+speed-pair.py (experts still; code / essay / Python tok/s, the 6,000-token prompt), in the order old old new new:
+glm        old [49.8, 49.8, 49.8] tok/s | prompt 2534 tok/s | load 45 s | The wind was east.
+glm        old [51.9, 51.9, 51.9] tok/s | prompt 2540 tok/s | load 44 s | The wind was east.
+glm        new [52.7, 52.4, 53.0] tok/s | prompt 2747 tok/s | load 44 s | The wind was east.
+glm        new [53.0, 53.1, 52.8] tok/s | prompt 2744 tok/s | load 44 s | The wind was east.
+glm        same text: [False, False, False]
+qwen4      old [107.5, 74.8, 108.4] tok/s | prompt 2794 tok/s | load 59 s | The wind on day 101 was east.
+qwen4      old [106.8, 72.5, 109.9] tok/s | prompt 2794 tok/s | load 58 s | The wind on day 101 was east.
+qwen4      new [101.9, 77.7, 103.4] tok/s | prompt 4736 tok/s | load 59 s | The wind on day 101 was east.
+qwen4      new [105.1, 74.1, 107.8] tok/s | prompt 4671 tok/s | load 58 s | The wind on day 101 was east.
+qwen4      same text: [False, False, False]
+nvfp4      old [120.4, 90.6, 118.3] tok/s | prompt 3102 tok/s | load 61 s | The wind on day 101 was east.
+nvfp4      old [121.8, 91.2, 118.3] tok/s | prompt 3085 tok/s | load 59 s | The wind on day 101 was east.
+nvfp4      new [116.3, 81.0, 127.6] tok/s | prompt 5695 tok/s | load 62 s | The wind on day 101 was east.
+nvfp4      new [117.8, 81.1, 129.0] tok/s | prompt 5497 tok/s | load 59 s | The wind on day 101 was east.
+nvfp4      same text: [False, False, False]
+qwen38     old [170.1, 131.3, 181.7] tok/s | prompt 5713 tok/s | load 24 s | The wind was east on day 101.
+qwen38     old [170.1, 131.2, 181.6] tok/s | prompt 5719 tok/s | load 5 s | The wind was east on day 101.
+qwen38     new [175.3, 112.5, 176.0] tok/s | prompt 6501 tok/s | load 5 s | The wind was east on day 101.
+qwen38     new [175.2, 112.5, 175.9] tok/s | prompt 6485 tok/s | load 5 s | The wind was east on day 101.
+qwen38     same text: [False, False, False]
+qwen36     old [66.5, 66.6, 66.6] tok/s | prompt 1407 tok/s | load 70 s | The wind on day 101 was east.
+qwen36     old [66.5, 66.6, 66.6] tok/s | prompt 1708 tok/s | load 69 s | The wind on day 101 was east.
+qwen36     new [68.2, 68.4, 68.4] tok/s | prompt 1938 tok/s | load 69 s | The wind on day 101 was east.
+qwen36     new [68.3, 68.6, 68.4] tok/s | prompt 1962 tok/s | load 69 s | The wind on day 101 was east.
+qwen36     same text: [False, False, False]
+llama3b    old [190.8, 191.2, 191.0] tok/s | prompt 14119 tok/s | load 10 s | The wind on day 101 was east.
+llama3b    old [191.5, 191.7, 189.7] tok/s | prompt 13676 tok/s | load 2 s | The wind on day 101 was east.
+llama3b    new [202.9, 203.4, 203.2] tok/s | prompt 15725 tok/s | load 2 s | The wind on day 101 was east.
+llama3b    new [203.8, 203.4, 203.3] tok/s | prompt 15690 tok/s | load 2 s | The wind on day 101 was east.
+llama3b    same text: [False, False, False]
+qwen25     old [190.2, 189.8, 189.8] tok/s | prompt 14104 tok/s | load 11 s | On day 101, the wind was east.
+qwen25     old [190.7, 190.3, 191.0] tok/s | prompt 14046 tok/s | load 2 s | On day 101, the wind was east.
+qwen25     new [201.2, 201.0, 201.3] tok/s | prompt 15678 tok/s | load 2 s | The wind on day 101 was west.
+qwen25     new [200.2, 200.7, 200.5] tok/s | prompt 15694 tok/s | load 2 s | The wind on day 101 was west.
+qwen25     same text: [False, False, False]
+qwen3-4b   old [151.4, 151.7, 151.5] tok/s | prompt 10164 tok/s | load 12 s | To determine the wind direction on **day 101**, we need to look at the
+qwen3-4b   old [151.7, 151.8, 152.2] tok/s | prompt 10158 tok/s | load 2 s | To determine the wind direction on **day 101**, we need to look at the
+qwen3-4b   new [160.4, 161.1, 160.5] tok/s | prompt 11319 tok/s | load 2 s | To determine the wind direction on **day 101**, we need to look at the
+qwen3-4b   new [160.5, 160.5, 160.5] tok/s | prompt 11325 tok/s | load 2 s | To determine the wind direction on **day 101**, we need to look at the
+qwen3-4b   same text: [False, False, False]
+gemma4b    old [159.6, 159.5, 159.5] tok/s | prompt 13340 tok/s | load 13 s | The wind on day 101 was east.
+gemma4b    old [159.3, 159.3, 159.5] tok/s | prompt 13274 tok/s | load 2 s | The wind on day 101 was east.
+gemma4b    new [159.4, 160.4, 159.8] tok/s | prompt 15245 tok/s | load 2 s | The wind on day 101 was east.
+gemma4b    new [159.2, 159.6, 160.0] tok/s | prompt 15255 tok/s | load 2 s | The wind on day 101 was east.
+gemma4b    same text: [True, False, False]
+olmoe      old [498.1, 500.5, 497.2] tok/s | prompt 0 tok/s | load 10 s | 
+olmoe      old [497.2, 500.5, 498.4] tok/s | prompt 0 tok/s | load 2 s | 
+olmoe      new [531.6, 533.1, 532.5] tok/s | prompt 0 tok/s | load 2 s | 
+olmoe      new [530.6, 532.4, 533.3] tok/s | prompt 0 tok/s | load 2 s | 
+olmoe      same text: [False, False, False]
+gemma27b   old [14.4, 14.4, 14.4] tok/s | prompt 899 tok/s | load 71 s | The wind on day 101 was east.
+gemma27b   old [14.4, 14.4, 14.4] tok/s | prompt 898 tok/s | load 28 s | The wind on day 101 was east.
+gemma27b   new [14.4, 14.4, 14.4] tok/s | prompt 2061 tok/s | load 28 s | The wind on day 101 was east.
+gemma27b   new [14.4, 14.4, 14.4] tok/s | prompt 2063 tok/s | load 30 s | The wind on day 101 was east.
+gemma27b   same text: [False, False, False]
+coder      old [10.7, 14.6, 11.7] tok/s | prompt 49 tok/s | load 81 s | The wind on day 101 was **east**.
+coder      old [13.0, 17.6, 16.5] tok/s | prompt 58 tok/s | load 81 s | The wind on day 101 was **east**.
+coder      new [11.1, 17.2, 15.3] tok/s | prompt 57 tok/s | load 78 s | The wind on day 101 was **east**.
+coder      new [11.3, 16.1, 16.0] tok/s | prompt 56 tok/s | load 82 s | The wind on day 101 was **east**.
+coder      same text: [False, False, False]
+
+live.sh, use.sh, speed (small-card.py; the number in a name is its place in the order run):
+{"run": "glm-1-old", "load_s": 46, "prompts": [[343, 1024, false], [1250, 2171, true], [2687, 2450, true], [10613, 2223, true]], "code": 108.0, "essay": 114.7, "alive": true, "left_mb": {"load": 8920, "prompts": 6714, "replies": 1838}, "engine_loads": 1}
+{"run": "glm-2-new", "load_s": 46, "prompts": [[343, 1056, false], [1250, 2249, true], [2687, 2705, true], [10613, 2452, true]], "code": 112.6, "essay": 118.5, "alive": true, "left_mb": {"load": 8878, "prompts": 6676, "replies": 1830}, "engine_loads": 1}
+{"run": "glm-3-new", "load_s": 46, "prompts": [[343, 1048, false], [1250, 2265, true], [2687, 2692, true], [10613, 2451, true]], "code": 112.2, "essay": 120.3, "alive": true, "left_mb": {"load": 8877, "prompts": 6681, "replies": 1829}, "engine_loads": 1}
+{"run": "glm-4-old", "load_s": 46, "prompts": [[343, 1031, false], [1250, 2143, true], [2687, 2461, true], [10613, 2221, true]], "code": 107.5, "essay": 114.4, "alive": true, "left_mb": {"load": 8909, "prompts": 6719, "replies": 1831}, "engine_loads": 1}
+{"run": "ink-1-old", "load_s": 60, "prompts": [[389, 842, true], [1353, 2068, true], [2916, 2127, true], [11440, 1981, true]], "code": 53.5, "essay": 56.5, "alive": true, "left_mb": {"load": 6131, "prompts": 1851, "replies": 1849}, "engine_loads": 1}
+{"run": "ink-2-new", "load_s": 60, "prompts": [[389, 859, true], [1353, 2145, true], [2916, 2158, true], [11440, 2012, true]], "code": 53.7, "essay": 57.0, "alive": true, "left_mb": {"load": 6122, "prompts": 1844, "replies": 1842}, "engine_loads": 1}
+{"run": "nvfp4-1-old", "load_s": 63, "prompts": [[381, 952, true], [1349, 1740, true], [2893, 2249, true], [11313, 2507, true]], "code": 198.5, "essay": 147.8, "alive": true, "left_mb": {"load": 4697, "prompts": 4089, "replies": 1839}, "engine_loads": 1}
+{"run": "nvfp4-2-new", "load_s": 63, "prompts": [[381, 1013, true], [1349, 1888, true], [2893, 3306, true], [11313, 4207, true]], "code": 204.3, "essay": 138.3, "alive": true, "left_mb": {"load": 5018, "prompts": 4432, "replies": 1830}, "engine_loads": 1}
+{"run": "nvfp4-3-new", "load_s": 63, "prompts": [[381, 994, true], [1349, 1989, true], [2893, 3295, true], [11313, 4192, true]], "code": 197.1, "essay": 148.3, "alive": true, "left_mb": {"load": 5017, "prompts": 4425, "replies": 1829}, "engine_loads": 1}
+{"run": "nvfp4-4-old", "load_s": 62, "prompts": [[381, 988, true], [1349, 1702, true], [2893, 2281, true], [11313, 2503, true]], "code": 184.7, "essay": 143.5, "alive": true, "left_mb": {"load": 4690, "prompts": 4084, "replies": 1828}, "engine_loads": 1}
+{"run": "qwen4-1-old", "load_s": 61, "prompts": [[381, 862, true], [1349, 1612, true], [2893, 2155, true], [11313, 2394, true]], "code": 184.2, "essay": 133.5, "alive": true, "left_mb": {"load": 4775, "prompts": 4027, "replies": 1845}, "engine_loads": 1}
+{"run": "qwen4-2-new", "load_s": 61, "prompts": [[381, 883, true], [1349, 1848, true], [2893, 3154, true], [11313, 3875, true]], "code": 174.6, "essay": 133.7, "alive": true, "left_mb": {"load": 5113, "prompts": 4357, "replies": 1831}, "engine_loads": 1}
+{"run": "qwen4-3-new", "load_s": 61, "prompts": [[381, 892, true], [1349, 1835, true], [2893, 3160, true], [11313, 3866, true]], "code": 192.0, "essay": 139.7, "alive": true, "left_mb": {"load": 5111, "prompts": 4363, "replies": 1827}, "engine_loads": 1}
+{"run": "qwen4-4-old", "load_s": 61, "prompts": [[381, 883, true], [1349, 1604, true], [2893, 2156, true], [11313, 2398, true]], "code": 184.6, "essay": 131.5, "alive": true, "left_mb": {"load": 4767, "prompts": 4023, "replies": 1825}, "engine_loads": 1}
+{"run": "nemo-1-old", "load_s": 190, "code": 18.6, "prompt": [2471, 24, true], "essay": 21.1, "hot": 1992, "vision": false, "alive": true, "left_mb": {"load": 4906, "code": 1842, "prompt": 1833, "essay": 1835}, "engine_loads": 1}
+{"run": "nemo-2-new", "load_s": 189, "code": 18.4, "prompt": [2471, 23, true], "essay": 19.3, "hot": 1992, "vision": false, "alive": true, "left_mb": {"load": 4897, "code": 1831, "prompt": 1829, "essay": 1827}, "engine_loads": 1}
+{"run": "nemo-3-new", "load_s": 188, "code": 17.8, "prompt": [2471, 22, true], "essay": 19.3, "hot": 1992, "vision": false, "alive": true, "left_mb": {"load": 4897, "code": 1833, "prompt": 1831, "essay": 1825}, "engine_loads": 1}
+{"run": "nemo-4-old", "load_s": 189, "code": 17.6, "prompt": [2471, 21, true], "essay": 19.0, "hot": 1992, "vision": false, "alive": true, "left_mb": {"load": 4897, "code": 1831, "prompt": 1831, "essay": 1827}, "engine_loads": 1}
+{"run": "q38-1-old", "load_s": 24, "code": [176.1, 176.3, 168.5, 181.9, 167.0, 185.8], "essay": [127.1, 133.3, 124.1, 125.2, 129.3, 132.9], "alive": true, "left_mb": {}, "engine_loads": 1}
+{"run": "q38-2-new", "load_s": 5, "code": [170.6, 177.9, 186.9, 166.5, 179.5, 191.8], "essay": [137.2, 131.6, 138.3, 132.8, 133.7, 129.1], "alive": true, "left_mb": {}, "engine_loads": 1}
+{"run": "q38-3-new", "load_s": 5, "code": [173.0, 167.0, 170.0, 182.1, 178.9, 176.9], "essay": [128.6, 134.3, 125.3, 140.5, 133.1, 133.3], "alive": true, "left_mb": {}, "engine_loads": 1}
+{"run": "q38-4-old", "load_s": 5, "code": [152.5, 171.5, 165.0, 166.5, 174.7, 169.8], "essay": [133.3, 119.1, 134.3, 121.2, 140.8, 132.9], "alive": true, "left_mb": {}, "engine_loads": 1}
+
+days.py: Qwen2.5 3B: 0.9.14 47 of 60, new 46, new with TIERLM_Q4X_NORM_WIDE=0 47 (the same misses as 0.9.14)

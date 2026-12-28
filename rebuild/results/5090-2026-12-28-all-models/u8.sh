@@ -1,0 +1,6 @@
+# u8.sh NAME FILE [CTX]: dense weights unpacked once a piece, off and on: the same bits at 8 prompt lengths, then the time of 512, 2,048 and 8,192 tokens
+W=/c/dev/referee/n1227; LG=${LG:-C:/dev/tierlm-rebuild/build-dev/tierlm-logits.exe}; n=$1; M=G:/Models/$2; mkdir -p $W/u8/$n; cd $W/u8/$n; export TIERLM_CTX=${3:-16384} TIERLM_MTP=0 TIERLM_DFLASH=0 TIERLM_VRAM_NOTE=C:/dev/referee/n1227/u8/$n/note.txt
+[ -s ids ] || TIERLM_TEXT=C:/dev/referee/n1227/st/t.txt TIERLM_IDS_ONLY=1 $LG $M --step 1 2>/dev/null | tr -s ' \n' ' ' | sed 's/^ //;s/ $//' | cut -d' ' -f1-8192 > ids
+for v in 0 1; do export TIERLM_Q4X_PREFILL_UNPACK=$v TIERLM_Q4X_PREFILL_NV4=0
+ TIERLM_STEP_TOP=100 TIERLM_PROMPT_LENS=130,300,700,1100,2048,2500,4000,6000 $LG $M @ids > p$v.txt 2> p$v.err; TIERLM_PROMPT_REPEAT=2 TIERLM_PROMPT_LENS=128,256,512,2048,8192 $LG $M @ids 2>&1 >/dev/null | grep -E "^time: again|error" > t$v.txt; done
+echo "$n: $(wc -l < p1.txt) lengths, $(cmp -s p0.txt p1.txt && echo 'the same to the last digit' || echo DIFFERENT) | off $(awk '{a[$3]=$7} END{for(k in a) printf "%s:%s ",k,a[k]}' t0.txt) | on $(awk '{a[$3]=$7} END{for(k in a) printf "%s:%s ",k,a[k]}' t1.txt)"; grep -hE "error|refus|16 tokens" p1.err | head -3

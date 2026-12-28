@@ -6,11 +6,13 @@
 //   k_pf_hc_z       z = silu(s d) as 8-bit blocks; injf[c][k] = 2 sigmoid(s d[rank + k])
 //   (product)       g [c][HC E] = up . z
 //   k_pf_hc_gate    h[c][e] = s sum_k sigmoid(g[c][k E + e]) xn[c][k E + e], as floats and 8-bit blocks
+//   k_pf_hc_upgate  the last two in one, for Q8_0 rows on cards with int8 tiles of 32 (NVIDIA sm_80+)
 //   k_pf_pick       a token's experts from its router products (router.cuh's pick), 8 tokens a block
 //
 // Our own code; that a prompt's mixers have to run over all its columns is what reading Basalt's (MIT) showed (rebuild/plan/BASALT_METHODS.md, 8).
 #pragma once
 #include "gemm.cuh"
+#include "gemm_q8.cuh"
 #include "hc.cuh"
 #include "router.cuh"
 
@@ -27,6 +29,7 @@ struct PfHcArgs {
     float * h; A8g * hq; float * injf;      // [c][E], [c][E / 32], [c][HC] (or null)
     int E, HC, rank;
     float s, eps;
+    int inj_whole;                          // the inject rows weren't cut: their sums are in the first part alone
 };
 // Grid N; 1024 threads: a token's HC copies in one block, every number read once and held in registers (up to 16 a thread). With add: the block
 // output before it, X[c][k] += add[c] add_inj[c][k] (k_pf_inject's sum), is taken in on the way, so the streams are read once, not twice.
@@ -127,9 +130,9 @@ __global__ void __launch_bounds__(256) k_pf_hc_z(const PfHcArgs p) {
     tlm_pdl_wait();
     const int c = (int) blockIdx.x;
     const float * d = p.d + (size_t) c * p.d_stride;
-    auto sum = [&](int i) { float v = d[i]; for (int q = 1; q < p.d_parts; ++q) v += d[q * p.part_stride + i]; return v; };
-    for (int i = (int) threadIdx.x; i < p.rank; i += (int) blockDim.x) a8_put(p.zq + ((size_t) c * p.rank + i) / 32, k_silu(sum(i) * p.s));
-    if (p.injf && (int) threadIdx.x < p.HC) p.injf[(size_t) c * p.HC + threadIdx.x] = 2.0f * k_sigm(sum(p.rank + (int) threadIdx.x) * p.s);
+    auto sum = [&](int i, int parts) { float v = d[i]; for (int q = 1; q < parts; ++q) v += d[q * p.part_stride + i]; return v; };
+    for (int i = (int) threadIdx.x; i < p.rank; i += (int) blockDim.x) a8_put(p.zq + ((size_t) c * p.rank + i) / 32, k_silu(sum(i, p.d_parts) * p.s));
+    if (p.injf && (int) threadIdx.x < p.HC) p.injf[(size_t) c * p.HC + threadIdx.x] = 2.0f * k_sigm(sum(p.rank + (int) threadIdx.x, p.inj_whole ? 1 : p.d_parts) * p.s);
     tlm_pdl_trigger();
 }
 // Grid (ceil(E / 256), N); 256 threads
@@ -147,6 +150,80 @@ __global__ void __launch_bounds__(256) k_pf_hc_gate(const PfHcArgs p) {
         a8_put(p.hq + ((size_t) c * p.E + e) / 32, v);
     }
     tlm_pdl_trigger();
+}
+// The product g = up . z and k_pf_hc_gate in one kernel: the gates go from the tensor cores' registers straight into the sum, never to memory and back.
+// gemm_q8.cuh's stages and tiles; a block has 32 numbers e of the output for 128 tokens, and its 128 weight rows are those of all HC = 4 streams:
+//     row 32 wr + 16 i + 8 half + g of the block  =  row (2 i + half) E + e of up,  e = 32 blockIdx.y + 8 wr + g
+// so the two tile rows a lane holds in each of its two tiles are the four streams' gates of one e. The same operations in the same order as the two
+// kernels: the same bits. Grid (ceil(N / 128), E / 32); 512 threads; HC 4, E a multiple of 32, u as gemm_q8_ok wants it (its y isn't used)
+struct PfUpGate { float rn[kGq8B][4], w[4][32]; };          // the tokens' norm factors, the norm's weights
+constexpr int kPfUgPitch = 36;                              // floats a token of the output tile: a warp's 32 writes touch 32 different banks
+static_assert(kGq8B * kPfUgPitch * sizeof(float) <= sizeof(Gq8Stage<false>) && sizeof(Gq8Stage<false>) <= sizeof(Gq8Stage<true>), "the output tile goes where the first stage was");
+static inline size_t pf_upgate_smem(bool runs) { return gemm_q8_smem(runs) + sizeof(PfUpGate); }
+template <bool RUNS>
+__global__ void TLM_LB1(512) k_pf_hc_upgate(const PfHcArgs p, const GemmArgs u) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    TLM_DYN_SMEM(uint8_t, raw);
+    Gq8Stage<RUNS> * sm = (Gq8Stage<RUNS> *) raw;
+    PfUpGate & ug = *(PfUpGate *) (raw + 2 * sizeof(Gq8Stage<RUNS>));
+    const int tid = (int) threadIdx.x, lane = tlm_lane(), warp = tid / 32, wr = warp / 4, wc = warp % 4, g = lane >> 2, t = lane & 3;
+    const int e0 = (int) blockIdx.y * 32, c0 = (int) blockIdx.x * kGq8B, el = 8 * wr + g, nst = u.K / (32 * kGq8Units);
+    auto issue_w = [&](int buf, int s) {
+        for (int i = tid; i < kGq8B * 17; i += kGq8Threads) {
+            const int r = i / 17, pc = i % 17, row = r % 32 / 8 * p.E + e0 + r / 32 * 8 + r % 8;
+            gq8_copy8(sm[buf].w + r * kGq8Pitch + 8 * pc, u.w + (int64_t) row * u.row_bytes + (int64_t) s * kGq8Row + 8 * pc);
+        }
+    };
+    issue_w(0, 0);                                          // (weights don't change: before the kernel in front has ended)
+    if (tid < 4 * 32) ug.w[tid / 32][lane] = p.w[(size_t) (tid / 32) * p.E + e0 + lane];
+    tlm_pdl_wait();
+    gq8_issue_x<RUNS>(sm[0], u, c0, 0);
+    tlm_cp_async_commit();
+    if (nst > 1) { issue_w(1, 1); gq8_issue_x<RUNS>(sm[1], u, c0, 1); }
+    tlm_cp_async_commit();
+    { const int c = tid / 4; ug.rn[c][tid % 4] = c0 + c < u.N ? p.rn[(size_t) (c0 + c) * 4 + tid % 4] : 0.0f; }
+    float x[4][2][4], acc[2][4][4];                         // [8-column tile][column][stream]: the streams' numbers, on their way during the product
+#pragma unroll
+    for (int j = 0; j < 4; ++j)
+#pragma unroll
+        for (int o = 0; o < 2; ++o) {
+            const int c = c0 + 32 * wc + 8 * j + 2 * t + o;
+#pragma unroll
+            for (int k = 0; k < 4; ++k) x[j][o][k] = c < u.N ? p.X[((size_t) c * 4 + k) * p.E + e0 + el] : 0.0f;
+        }
+#pragma unroll
+    for (int i = 0; i < 2; ++i)
+#pragma unroll
+        for (int j = 0; j < 4; ++j) acc[i][j][0] = acc[i][j][1] = acc[i][j][2] = acc[i][j][3] = 0.0f;
+    for (int s = 0; s < nst; ++s) {
+        tlm_cp_async_wait<1>();
+        __syncthreads();
+        gq8_mul<RUNS>(sm[s & 1], wr, wc, g, t, acc);
+        __syncthreads();                                    // (everyone is done with this stage)
+        if (s + 2 < nst) { issue_w(s & 1, s + 2); gq8_issue_x<RUNS>(sm[s & 1], u, c0, s + 2); }
+        tlm_cp_async_commit();
+    }
+    float * out = (float *) raw;                            // [token][kPfUgPitch]: nothing is loading any more and every stage is used up
+#pragma unroll
+    for (int j = 0; j < 4; ++j)
+#pragma unroll
+        for (int o = 0; o < 2; ++o) {
+            const int c = 32 * wc + 8 * j + 2 * t + o;
+            float v = 0.0f;
+#pragma unroll
+            for (int k = 0; k < 4; ++k) v = tlm_fma(k_sigm(acc[k >> 1][j][2 * (k & 1) + o] * u.scale), x[j][o][k] * ug.rn[c][k] * ug.w[k][el], v);
+            out[c * kPfUgPitch + el] = v * p.s;
+        }
+    __syncthreads();
+    for (int q = warp; q < kGq8B && c0 + q < u.N; q += kGq8Threads / 32) {      // a warp a token: its 32 numbers are one 8-bit block
+        const float v = out[q * kPfUgPitch + lane];
+        const size_t at = (size_t) (c0 + q) * p.E + e0;
+        p.h[at + lane] = v;
+        a8_put(p.hq + at / 32, v);
+    }
+    tlm_cp_async_wait<0>();
+    tlm_pdl_trigger();
+#endif
 }
 // The router's products for all columns, float weights against the float input as decode has them, in kPfRtK numbers of K a block: out [piece][c][ne].
 // Grid (ceil(N / 32), ceil(ne / 64), K / kPfRtK); 256 threads, 8 outputs each

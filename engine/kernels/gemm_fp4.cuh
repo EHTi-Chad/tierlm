@@ -21,8 +21,20 @@ static inline bool gemm_fp4_ok(const GemmArgs & p) { return p.K % kGf4K == 0 && 
 
 // p.x is not read: xh [input column][K] f16 at xp_pos, xh_stride numbers apart. Grid (tiles, ceil(M / 128), 1, or 2: a second matrix of the same shape
 // beside the first, w2 with its scales sc2, out to y2: gate and up in one launch)
-template <int BN>
-__global__ void TLM_LB1(BN * 8) k_gemm_fp4(const GemmArgs p, const uint16_t * xh, int xh_stride, const uint8_t * w2, const float * sc2, float * y2) {
+// WAY. GF4_PLAIN: as first written. GF4_SKIP: a warp whose second 8 columns are empty doesn't multiply them. GF4_GLU: that, and gate (p.w), up (w2, sc2)
+// and silu(gate) x up in one block, so gate and up never go to memory: 64 rows of gate and the same 64 of up, M = F, grid (tiles, ceil(F / 64)), p.y is
+// really the f16 rows [packed column][F] at xp_pos (p.y_stride and y2 not read). The same operations in the same order: the same bits as k_gemm_fp4, then
+// k_pf_swiglu_f16
+enum { GF4_PLAIN, GF4_SKIP, GF4_GLU };
+// blocks an SM must have room for: without it the new ways take more registers, and an SM holds 2 blocks of 32 columns, not 3
+template <int BN, int WAY> constexpr int gf4_min() { return WAY == GF4_PLAIN || BN == 64 ? 1 : BN == 32 ? 3 : 6; }
+#if defined(TLM_HIP) || defined(TLM_HOST_EMU)
+#define TLM_GF4_LB(BN, WAY) __launch_bounds__(BN * 8)
+#else
+#define TLM_GF4_LB(BN, WAY) __launch_bounds__(BN * 8, (gf4_min<BN, WAY>()))
+#endif
+template <int BN, int WAY = GF4_PLAIN>
+__global__ void TLM_GF4_LB(BN, WAY) k_gemm_fp4(const GemmArgs p, const uint16_t * xh, int xh_stride, const uint8_t * w2, const float * sc2, float * y2) {
 #if defined(TLM_HAS_XP) && !defined(TLM_HOST_EMU)
     TLM_DYN_SMEM(uint8_t, raw);
     constexpr int NS = gf4_ns<BN>(), NT = BN * 8;
@@ -32,14 +44,16 @@ __global__ void TLM_LB1(BN * 8) k_gemm_fp4(const GemmArgs p, const uint16_t * xh
     gemm_tile(p, BN, e, p0, nt);
     if (nt <= 0) return;
     const int tid = (int) threadIdx.x, lane = tlm_lane(), warp = tid / 32, wr = warp / (BN / 16), wc = warp % (BN / 16), g = lane >> 2, c = lane & 3;
-    const int r0 = (int) blockIdx.y * kGf4M, nst = p.K / kGf4K;
-    const bool two = blockIdx.z == 1, work = 16 * wc < nt;
+    constexpr bool GLU = WAY == GF4_GLU;
+    constexpr int BR = GLU ? kGf4M / 2 : kGf4M;         // rows of one matrix a block; GLU: the stage's rows 64 to 127 are up's
+    const int r0 = (int) blockIdx.y * BR, nst = p.K / kGf4K;
+    const bool two = blockIdx.z == 1, work = 16 * wc < nt, half = WAY != GF4_PLAIN && 16 * wc + 8 >= nt;    // half: columns 8 to 15 of the warp are empty
     const uint8_t * wm = (two ? w2 : p.w) + (int64_t) e * p.exp_bytes;
     auto issue = [&](int s) {
         Stage & b = sm[s % NS];
         for (int i = tid; i < kGf4M * 9; i += NT) {
-            const int r = i / 9, pc = i % 9, row = r0 + r < p.M ? r0 + r : p.M - 1;
-            const uint8_t * src = wm + (int64_t) row * p.row_bytes + (int64_t) s * 72 + 8 * pc;
+            const int r = i / 9, pc = i % 9, rm = r0 + r % BR, row = rm < p.M ? rm : p.M - 1;
+            const uint8_t * src = (GLU && r >= BR ? w2 + (int64_t) e * p.exp_bytes : wm) + (int64_t) row * p.row_bytes + (int64_t) s * 72 + 8 * pc;
             asm volatile("cp.async.ca.shared.global [%0], [%1], 8;" :: "r"((unsigned) __cvta_generic_to_shared(b.w + r * kGf4WP + 8 * pc)), "l"(src) : "memory");
         }
         for (int i = tid; i < BN * 16; i += NT) {
@@ -66,6 +80,7 @@ __global__ void TLM_LB1(BN * 8) k_gemm_fp4(const GemmArgs p, const uint16_t * xh
             uint32_t x[2][8];
 #pragma unroll
             for (int j = 0; j < 2; ++j) {
+                if (j == 1 && half) break;
                 const uint8_t * xr = b.x + (16 * wc + 8 * j + g) * kGf4XP;
                 xp_act_words<false>(xr, 4 * u + c, 0, x[j]);
                 xp_act_words<false>(xr, 4 * u + c, 4, x[j] + 4);
@@ -73,8 +88,14 @@ __global__ void TLM_LB1(BN * 8) k_gemm_fp4(const GemmArgs p, const uint16_t * xh
 #pragma unroll
             for (int i = 0; i < 2; ++i) {
                 uint32_t wa[8], wb[8];
-                xp_fp4_words(b.w + (32 * wr + 16 * i + g) * kGf4WP + 36 * u, c, wa);
-                xp_fp4_words(b.w + (32 * wr + 16 * i + g + 8) * kGf4WP + 36 * u, c, wb);
+                const int ra = (GLU ? 16 * wr + BR * i : 32 * wr + 16 * i) + g;     // (GLU: i = 0 gate, i = 1 up, of the same outputs)
+                xp_fp4_words(b.w + ra * kGf4WP + 36 * u, c, wa);
+                xp_fp4_words(b.w + (ra + 8) * kGf4WP + 36 * u, c, wb);
+                if (half) {
+#pragma unroll
+                    for (int m = 0; m < 4; ++m) xp_mma(acc[i][0], wa[2 * m], wb[2 * m], wa[2 * m + 1], wb[2 * m + 1], x[0][2 * m], x[0][2 * m + 1]);
+                    continue;
+                }
 #pragma unroll
                 for (int m = 0; m < 4; ++m)
 #pragma unroll
@@ -87,6 +108,26 @@ __global__ void TLM_LB1(BN * 8) k_gemm_fp4(const GemmArgs p, const uint16_t * xh
     }
     const float * sc = two ? sc2 : p.exp_scale;
     const float scale = sc ? p.scale * sc[e] : p.scale;
+    if constexpr (GLU) {
+        // a lane has gate and up of outputs f and f + 8 for two columns, and those two outputs share a 32-bit word of the row (xp_pos). Each sum is
+        // scaled and rounded by itself first, as the floats in memory were
+        const float su = sc2 ? p.scale * sc2[e] : p.scale;
+        uint16_t * act = (uint16_t *) p.y;
+        const int f = r0 + 16 * wr + g;                 // (g < 8: f + 8 is in the same 16; F is a multiple of 128)
+#pragma unroll
+        for (int j = 0; j < 2; ++j)
+#pragma unroll
+            for (int h = 0; h < 2; ++h) {
+                const int t = 16 * wc + 8 * j + 2 * c + h;
+                if (t >= nt) continue;
+                const uint32_t lo = f2h_bits(k_silu(__fmul_rn(acc[0][j][h], scale)) * __fmul_rn(acc[1][j][h], su));
+                const uint32_t hi = f2h_bits(k_silu(__fmul_rn(acc[0][j][2 + h], scale)) * __fmul_rn(acc[1][j][2 + h], su));
+                *(uint32_t *) (act + (size_t) (p0 + t) * p.M + xp_pos(f)) = lo | hi << 16;
+            }
+        tlm_cp_async_wait<0>();
+        tlm_pdl_trigger();
+        return;
+    }
     float * y = two ? y2 : p.y;
 #pragma unroll
     for (int i = 0; i < 2; ++i)

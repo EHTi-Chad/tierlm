@@ -1,0 +1,53 @@
+[super, 6 GB held]
+holding 6 True
+super on  0: before 62.8 of 78.8 | LOADED 70 s (True, '9855 tok at 1977 tok/s') | during 9.9 of 101.0 | after 63.3 of 79.3
+      10:21:00  RAM: a model larger than the card: 83.0 GB wanted, Windows could promise 62.1 of 78.8; a larger page file asked for: 83.1
+      10:21:03  RAM: 41.3 GB of weights pinned
+[super, 6 GB held, page file not asked for more]
+holding 6 True
+super on  0: before 62.9 of 78.8 | LOADED 93 s (True, '9855 tok at 923 tok/s') | during 0.5 of 102.7 | after 73.9 of 89.9
+      10:22:46  RAM: a model larger than the card: 83.0 GB wanted, Windows could promise 62.2 of 78.8; not asked for more (TIERLM_COMMIT_AHEAD=2): 62.2
+      10:22:46  RAM: Windows can promise 31.9 GB more (programs have asked for 46.9 of 78.8 GB, page file included): keeping the model's RAM part under 27.6 GB
+      10:22:46  RAM: the experts in RAM of 40 split layers are read from the model's file as used (RAM is too small to hold them all)
+      10:22:46  RAM: 0.3 GB of weights pinned
+      10:24:04  RAM: the engine: 5.2 GB wanted, Windows could promise 0.9 of 99.4; not asked for more (TIERLM_COMMIT_AHEAD=2): 0.9
+[flash iq3]
+{"name": "flash-iq3", "load": 55, "ctx": 131072, "asked": 4, "wrong": [], "code": 93.8, "code_n": 800, "essay": 63.0, "essay_n": 800, "prompt36": [9866, 2243, true], "prompt120": [35689, 2803, true], "after": 87.1, "after_n": 800}
+[off1]
+{"name": "nvfp4:live_experts=true,vram_limit_mb=8000", "load": 46, "ctx": 131072, "asked": 4, "wrong": [], "code": 162.1, "code_n": 800, "essay": 117.4, "essay_n": 800, "prompt36": [9877, 4457, true], "prompt120": [35700, 4849, true], "after": 178.2, "after_n": 800}
+did 31% of this reply|did 29% of this reply|did 58% of this reply
+[on1]
+{"name": "nvfp4:live_experts=true,vram_limit_mb=8000", "load": 46, "ctx": 131072, "asked": 4, "wrong": [], "code": 146.8, "code_n": 800, "essay": 102.9, "essay_n": 800, "prompt36": [9877, 4521, true], "prompt120": [35700, 4847, true], "after": 146.7, "after_n": 800}
+did 25% of this reply|did 20% of this reply|did 45% of this reply
+[on2]
+{"name": "nvfp4:live_experts=true,vram_limit_mb=8000", "load": 46, "ctx": 131072, "asked": 4, "wrong": [], "code": 142.1, "code_n": 800, "essay": 103.1, "essay_n": 800, "prompt36": [9877, 4512, true], "prompt120": [35700, 4851, true], "after": 154.4, "after_n": 800}
+did 25% of this reply|did 20% of this reply|did 51% of this reply
+[off2]
+{"name": "nvfp4:live_experts=true,vram_limit_mb=8000", "load": 45, "ctx": 131072, "asked": 4, "wrong": [], "code": 167.1, "code_n": 800, "essay": 115.1, "essay_n": 800, "prompt36": [9877, 4450, true], "prompt120": [35700, 4849, true], "after": 173.4, "after_n": 800}
+did 31% of this reply|did 29% of this reply|did 58% of this reply
+[off1]
+{"name": "q4-xl:live_experts=true,vram_limit_mb=8000", "load": 35, "ctx": 131072, "asked": 4, "wrong": [], "code": 145.3, "code_n": 800, "essay": 108.7, "essay_n": 800, "prompt36": [9877, 3841, true], "prompt120": [35700, 4148, true], "after": 141.8, "after_n": 800}
+did 29% of this reply|did 29% of this reply|did 53% of this reply
+[on1]
+{"name": "q4-xl:live_experts=true,vram_limit_mb=8000", "load": 35, "ctx": 131072, "asked": 4, "wrong": [], "code": 137.9, "code_n": 800, "essay": 97.7, "essay_n": 800, "prompt36": [9877, 3877, true], "prompt120": [35700, 4131, true], "after": 144.4, "after_n": 800}
+did 24% of this reply|did 22% of this reply|did 53% of this reply
+[on2]
+{"name": "q4-xl:live_experts=true,vram_limit_mb=8000", "load": 35, "ctx": 131072, "asked": 4, "wrong": [], "code": 137.6, "code_n": 800, "essay": 95.1, "essay_n": 800, "prompt36": [9877, 3889, true], "prompt120": [35700, 4128, true], "after": 135.9, "after_n": 800}
+did 24% of this reply|did 22% of this reply|did 52% of this reply
+[off2]
+{"name": "q4-xl:live_experts=true,vram_limit_mb=8000", "load": 35, "ctx": 131072, "asked": 4, "wrong": [], "code": 143.2, "code_n": 800, "essay": 105.6, "essay_n": 800, "prompt36": [9877, 3843, true], "prompt120": [35700, 4149, true], "after": 154.4, "after_n": 800}
+did 29% of this reply|did 29% of this reply|did 54% of this reply
+[off1]
+{"name": "q4-iq3:live_experts=true,vram_limit_mb=8000", "load": 28, "ctx": 131072, "asked": 4, "wrong": [], "code": 126.7, "code_n": 800, "essay": 98.3, "essay_n": 800, "prompt36": [9877, 5223, true], "prompt120": [35700, 5385, true], "after": 138.3, "after_n": 800}
+did 10% of this reply|did 10% of this reply|did 10% of this reply
+[on1]
+{"name": "q4-iq3:live_experts=true,vram_limit_mb=8000", "load": 26, "ctx": 131072, "asked": 4, "wrong": [], "code": 195.7, "code_n": 800, "essay": 127.3, "essay_n": 800, "prompt36": [9877, 4918, true], "prompt120": [35700, 5261, true], "after": 190.4, "after_n": 800}
+did 34% of this reply|did 23% of this reply|did 63% of this reply
+[on2]
+{"name": "q4-iq3:live_experts=true,vram_limit_mb=8000", "load": 26, "ctx": 131072, "asked": 4, "wrong": [], "code": 200.5, "code_n": 800, "essay": 128.3, "essay_n": 800, "prompt36": [9877, 4919, true], "prompt120": [35700, 5263, true], "after": 192.9, "after_n": 800}
+did 34% of this reply|did 23% of this reply|did 67% of this reply
+[off2]
+{"name": "q4-iq3:live_experts=true,vram_limit_mb=8000", "load": 26, "ctx": 131072, "asked": 4, "wrong": [], "code": 133.1, "code_n": 800, "essay": 101.4, "essay_n": 800, "prompt36": [9877, 5215, true], "prompt120": [35700, 5383, true], "after": 140.7, "after_n": 800}
+did 10% of this reply|did 10% of this reply|did 10% of this reply
+EV8DONE
+FINALDONE

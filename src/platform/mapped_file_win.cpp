@@ -286,4 +286,19 @@ bool commit_now(unsigned long long& total, unsigned long long& avail) {
     return true;
 }
 
+unsigned long long commit_ahead(unsigned long long want) {
+    unsigned long long total = 0, avail = 0;
+    if (!commit_now(total, avail)) return 0;
+    // (a page file of a fixed size, or a full drive: the whole of it may be refused, so less is asked for then)
+    for (int i = 0; i < 4 && avail < want; ++i) {
+        const unsigned long long ask = i == 0 ? want : avail + (want - avail) / (1ull << i);
+        void* p = VirtualAlloc(nullptr, (SIZE_T)ask, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (!p) continue;
+        VirtualFree(p, 0, MEM_RELEASE);
+        commit_now(total, avail);
+        break;
+    }
+    return avail;
+}
+
 #endif // _WIN32

@@ -1,6 +1,7 @@
 // page-speed.mjs MODE...: what the chat page costs a reply. Opens the real page (test server of nemochonk/nc.py, port 8043, model loaded) in an
 // Edge window (BROWSER: another one) of its own with a temporary profile, sends a code prompt, stops it after SECS (12) seconds and prints the server's numbers.
-//   MODE  api (no page; the window closed), page1, page2, page3 (Screen drawing: every, every 2nd, every 3rd frame), hidden (page minimised),
+//   MODE  api (no page; the window closed), page1, page2, page3 (Screen drawing: every, every 2nd, every 3rd frame), page20, page30, page60 (about
+//         so many drawings a second, 0.9.14), hidden (page minimised), any with +WxH: a window of that many screen pixels (page30+3840x2160),
 //         any with +max: the window as large as the screen; with +js: runs env JS in the page first
 import { spawn } from "node:child_process"; import fs from "node:fs"; import os from "node:os"; import path from "node:path";
 const LOG = (process.env.NC_WORK || "C:/dev/referee/qwen4-data/work-page") + "/server.log", SECS = +(process.env.SECS || 12), U = "http://127.0.0.1:8043";
@@ -31,15 +32,18 @@ for (const arg of process.argv.slice(2)) {
     clearTimeout(t);
   } else {
     if (!ws) await open();
-    const k = +(mode.match(/page(\d)/)?.[1] || 1);
+    const k = +(mode.match(/page(\d+)/)?.[1] || 1);
     await js(`localStorage.setItem("tierlm.drawevery","${k}"); drawEvery=${k}; $("newchat").click(); 1`);
     if (mode.includes("+js")) await js(process.env.JS);
     const w = await cdp("Browser.getWindowForTarget").catch(() => null);
     if (w) await cdp("Browser.setWindowBounds", { windowId: w.windowId, bounds: { windowState: mode.startsWith("hidden") ? "minimized" : mode.includes("+max") ? "maximized" : "normal" } });
+    const wh = mode.match(/\+(\d+)x(\d+)/);
+    if (w && wh) { const d = await js("devicePixelRatio"); await cdp("Browser.setWindowBounds", { windowId: w.windowId, bounds: { left: 0, top: 0, width: Math.round(wh[1] / d), height: Math.round(wh[2] / d) } }); }
+    await js(`if (!window.__lr) { window.__lr = liveReply; liveReply = (...a) => { ++window.__d; return window.__lr(...a); }; } window.__d = 0; 1`);
     await wait(500);
     await js(`$("input").value=${JSON.stringify(P)}; $("input").dispatchEvent(new Event("input",{bubbles:true})); window.__f=0; (function f(){ if(window.__f>=0){ ++window.__f; requestAnimationFrame(f);} })(); window.__t=performance.now(); $("send").click(); 1`);
     await wait(SECS * 1000);
-    extra = await js(`(()=>{ const r=(window.__f/((performance.now()-window.__t)/1000)).toFixed(0)+" frames/s, "+document.visibilityState+", "+innerWidth*devicePixelRatio+" x "+innerHeight*devicePixelRatio; window.__f=-1e9; if (busy) $("stop").click(); return r; })()`);
+    extra = await js(`(()=>{ const r=(window.__f/((performance.now()-window.__t)/1000)).toFixed(0)+" frames/s, "+(window.__d/((performance.now()-window.__t)/1000)).toFixed(0)+" drawings/s, "+document.visibilityState+", "+innerWidth*devicePixelRatio+" x "+innerHeight*devicePixelRatio; window.__f=-1e9; if (busy) $("stop").click(); return r; })()`);
   }
   for (let i = 0; i < 20 && last() === before; ++i) await wait(200);
   const l = last(), n = l.match(/reply: (\d+) tokens at ([\d.]+) tok\/s.*?([\d.]+) tokens per check.*guessing ([\d.]+) ms, checking ([\d.]+)/);
