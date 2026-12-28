@@ -1,0 +1,3 @@
+{"run": "amd1", "load_s": 62, "prompts": [[381, 728, true], [1349, 1378, true], [2893, 1892, true], [11291, 1981, true]], "code": 170.3, "essay": 116.1, "alive": true, "left_mb": {"load": 5113, "prompts": 4357, "replies": 1829}, "engine_loads": 1}
+{"run": "amd2", "load_s": 61, "prompts": [[381, 761, true], [1349, 1494, true], [2893, 1899, true], [11291, 1995, true]], "code": 182.3, "essay": 112.9, "alive": true, "left_mb": {"load": 5111, "prompts": 4361, "replies": 1831}, "engine_loads": 1}
+{"run": "plain", "load_s": 60, "prompts": [[381, 872, true], [1349, 1822, true], [2893, 3161, true], [11291, 3873, true]], "code": 177.9, "essay": 136.1, "alive": true, "left_mb": {"load": 5111, "prompts": 4367, "replies": 1829}, "engine_loads": 1}
