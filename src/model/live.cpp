@@ -125,6 +125,27 @@ void Model::adapt_hot(const std::vector<int32_t>& routing, int n_tok) {
     // TIERLM_LIVE_PROMPT_MS: the longest (0: never, as before 0.8.7); TIERLM_LIVE_PROMPT_HIT: the share where it starts.
     const uint64_t picks = live_stats_.picks - picks0, hits = live_stats_.hits - hits0;
     const double served = picks ? (double)hits / (double)picks : 1.0;
+    // The share shown to the user is of all layers: one wholly in RAM can't be served from VRAM, one wholly in VRAM always is (before: 98 to 100% on an 8 GB
+    // card where 26 of 40 layers had none of their experts in VRAM)
+    std::vector<char> is_live((size_t)NL, 0);
+    for (const LiveLayer& ll : live_) is_live[(size_t)ll.layer] = 1;
+    for (int l = 0; l < NL; ++l) {
+        if (is_live[l]) continue;
+        const bool vram = l < (int)place_.ffn_vram.size() && place_.ffn_vram[l];
+        for (int t = 0; t < n_tok; ++t)
+            for (int k = 0; k < K; ++k) {
+                const int e = routing[((size_t)t * NL + l) * K + k];
+                if (e < 0 || e >= E) continue;
+                live_stats_.picks++;
+                live_stats_.hits += vram;
+            }
+    }
+    for (int32_t le : extra_picks_) {                                // (and the loop layers' later passes)
+        const int l = le / E;
+        if (l < 0 || l >= NL || is_live[l]) continue;
+        live_stats_.picks++;
+        live_stats_.hits += l < (int)place_.ffn_vram.size() && place_.ffn_vram[l];
+    }
     const double burst_ms = prompt && !eager ? prompt_ms * std::min(1.0, std::max(0.0, (prompt_hit - served) / 0.17)) : 0.0;
     const bool burst = burst_ms >= 10.0;
     if (burst) budget_bytes = live_ms_per_mb_ > 0 ? (size_t)(burst_ms / live_ms_per_mb_ * 1024 * 1024) : (size_t)(burst_ms / 250.0 * 256) << 20;

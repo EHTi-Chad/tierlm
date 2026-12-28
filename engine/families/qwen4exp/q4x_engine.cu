@@ -31,6 +31,7 @@
 #include "../../kernels/gdn_tc.cuh"
 #include "../../kernels/mla.cuh"
 #include "../../kernels/gemm_fp4.cuh"
+#include "../../kernels/gemm_u8.cuh"
 #if defined(TLM_NV4)
 #include "../../kernels/gemm_nv4.h"
 #endif
@@ -795,6 +796,16 @@ public:
             std::memset(&pn, 0, sizeof pn);
             pn.X = X; pn.X_stride = E; pn.w = mx.norm; pn.xn = h; pn.xn_stride = E; pn.xq = hq; pn.xq_stride = E / 32;
             pn.E = E; pn.HC = 1; pn.eps = m.rms_eps; pn.n_dev = &cur->n;
+#if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
+            // TIERLM_Q4X_NORM_WIDE=0: the block of 256 threads, which reads the stream twice
+            static const bool wide = !(std::getenv("TIERLM_Q4X_NORM_WIDE") && std::getenv("TIERLM_Q4X_NORM_WIDE")[0] == '0');
+            if (wide && E % 32 == 0 && E <= 6144) {
+                if (E <= 2048) go("k_norm_wide<2>", k_norm_wide<2>, dim3((unsigned) W), dim3(1024), 0, pn);
+                else if (E <= 4096) go("k_norm_wide<4>", k_norm_wide<4>, dim3((unsigned) W), dim3(1024), 0, pn);
+                else go("k_norm_wide<6>", k_norm_wide<6>, dim3((unsigned) W), dim3(1024), 0, pn);
+                return err.empty();
+            }
+#endif
             go("k_hc_norm", k_hc_norm, dim3(1, W), dim3(256), 0, pn);
             return err.empty();
         }
@@ -2650,6 +2661,12 @@ public:
     // TIERLM_Q4X_PREFILL_Q8=0: Q8_0 products by gemm.cuh's kernel, not the streamed one (gemm_q8.cuh; NVIDIA with int8 tiles of 32)
     bool pf_q8 = false;
     bool pf_q8_runs = false;                            // TIERLM_Q4X_Q8_RUNS=0: its inputs loaded in pieces of 16 and 4 bytes, not a column's whole run at once (the same bits)
+    // TIERLM_Q4X_PREFILL_UNPACK=0: dense weights that aren't Q8_0 unpacked by every block that needs them (k_gemm), not once a piece (gemm_u8.cuh; the same bits).
+    // The unpacked slice has its own place on the card, taken with the engine's own memory (so the load counts it): 384 KB a processor block (65 MB on an RTX 5090)
+    bool pf_u8 = false;
+    uint8_t * u8buf = nullptr;
+    size_t u8_room = 0;
+    int u8_min = 192;                                   // (tokens from which it pays; TIERLM_Q4X_UNPACK_MIN)
     bool pf_upgate = false;                             // (TIERLM_Q4X_HC_UPGATE=0: not) a mixer's up product and its gate in one kernel (k_pf_hc_upgate; the same bits)
     bool pf_fp4 = false;                                // TIERLM_Q4X_PREFILL_FP4=0: NVFP4 experts by gemm.cuh's kernel (gemm_fp4.cuh; NVIDIA sm_90+)
     bool pf_fuse = false;                               // TIERLM_Q4X_PREFILL_FUSE=1: their gate, up and SwiGLU in one kernel (GF4_GLU); off unless asked for
@@ -2707,6 +2724,37 @@ public:
         }
 #endif
         if (parts != 1) return fail(std::string(what) + ": pieces of a row need the streamed kernel");
+#if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
+        if (pf_u8 && !grouped && N >= u8_min && gemm_u8_ok(p)) {
+            bool known = false;
+            switch (w.type) {
+#define X(T) case T: known = gu8_type<T>(); break;
+                Q4_TYPES(X)
+#undef X
+                default: break;
+            }
+            const int64_t rb = gu8_row_bytes(K);
+            const int most = u8buf ? (int) std::min<int64_t>((int64_t) u8_room / rb / kGq8B * kGq8B, 65536 - kGq8B) : 0;
+            if (known && most > 0) {
+                const GemmArgs whole = p;
+                for (int r = 0; r < whole.M; r += most) {
+                    GemmArgs q = whole;
+                    q.M = std::min(most, whole.M - r); q.w = u8buf; q.row_bytes = rb; q.y = whole.y + r;
+                    const uint8_t * from = whole.w + (int64_t) r * whole.row_bytes;
+                    const dim3 ug((unsigned) ((K / 16 + 255) / 256), (unsigned) q.M), g((unsigned) ((N + kGq8B - 1) / kGq8B), (unsigned) ((q.M + kGq8B - 1) / kGq8B));
+                    switch (w.type) {
+#define X(T) case T: if constexpr (gu8_type<T>()) { \
+                        go("k_gu8_unpack<" #T ">", k_gu8_unpack<T>, ug, dim3(256), 0, from, whole.row_bytes, K, u8buf); \
+                        go("k_gemm_u8<" #T ">", k_gemm_u8<Split16<T>::v, W<T>::OFF>, g, dim3(kGq8Threads), gemm_u8_smem(), q); } break;
+                        Q4_TYPES(X)
+#undef X
+                        default: break;
+                    }
+                }
+                return err.empty();
+            }
+        }
+#endif
         if (pf_prof) {                                  // (which products don't run streamed, and why: once each)
             static std::set<std::string> told;
             if (told.insert(what).second) std::fprintf(stderr, "[prefill] %s: type %s, row %lld bytes, address %% 16 = %d, streamed kernel %s\n", what, qtype_info(w.type).name, (long long) w.nb1,
@@ -2768,21 +2816,22 @@ public:
     }
     static constexpr int kPfGridRows = 32768;           // rows a launch: a grid's y goes to 65,535, and 8,192 tokens have 65,536 picks
 #if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
-    // TIERLM_Q4X_PREFILL_NV4 (off): the RTX 50's own 4-bit products (gemm_nv4.cu), the activations in 4 bits too. 1: gate, up and down; g: gate and
-    // up only; d: down only. TIERLM_Q4X_NV4_TRIES (8): scales tried for every 16 activations
+    // TIERLM_Q4X_PREFILL_NV4: the RTX 50's own 4-bit products (gemm_nv4.cu), each activation the sum of nv4_terms 4-bit numbers. On (Qwen4 NVFP4, 5090: prompts 7%
+    // faster than the f16 kernel, as near word by word or nearer over 49 lengths); 0: the f16 kernel; g: gate and up only; d: down only
     enum { NV_GU = 1, NV_DOWN = 2 };
-    int nv4 = 0, nv4_tries = 8;
+    // TIERLM_Q4X_NV4_TERMS (2): 1 to 3 (1: faster, about twice as far from word by word). TIERLM_Q4X_NV4_TRIES (1): scales tried for every 16 numbers of a term
+    int nv4 = 0, nv4_tries = 1, nv4_terms = 2;
     void nv_did(cudaError_t e, const char * what) { if (e != cudaSuccess) { fail(std::string(what) + ": " + cudaGetErrorString(e)); (void) cudaGetLastError(); } }
     // gate and up's inputs, n rows of E; down's, P rows of silu(gate) x up
     void fp4_in(const float * h, int K, int n, uint16_t * out) {
 #if defined(TLM_NV4)
-        if (nv4 & NV_GU) { if (err.empty()) nv_did(nv4_quant(stream, pdl, cc_major, h, K, K, n, (uint8_t *) out, nv4_tries), "nv4_quant"); return; }
+        if (nv4 & NV_GU) { if (err.empty()) nv_did(nv4_quant(stream, pdl, cc_major, h, K, K, n, (uint8_t *) out, nv4_tries, nv4_terms), "nv4_quant"); return; }
 #endif
         go("k_pf_f16", k_pf_f16, dim3((unsigned) ((K + 255) / 256), (unsigned) n), dim3(256), 0, h, K, out);
     }
     void fp4_mid(const float * gu, int F, int P, uint16_t * out) {
 #if defined(TLM_NV4)
-        if (nv4 & NV_DOWN) { if (err.empty()) nv_did(nv4_quant_swiglu(stream, pdl, cc_major, gu, 2 * F, F, P, (uint8_t *) out, nv4_tries), "nv4_quant_swiglu"); return; }
+        if (nv4 & NV_DOWN) { if (err.empty()) nv_did(nv4_quant_swiglu(stream, pdl, cc_major, gu, 2 * F, F, P, (uint8_t *) out, nv4_tries, nv4_terms), "nv4_quant_swiglu"); return; }
 #endif
         for (int p0 = 0; p0 < P; p0 += kPfGridRows)
             go("k_pf_swiglu_f16", k_pf_swiglu_f16, dim3((unsigned) ((F + 255) / 256), (unsigned) std::min(kPfGridRows, P - p0)), dim3(256), 0, gu + (size_t) p0 * 2 * F, (int64_t) 2 * F, F, out + (size_t) p0 * F);
@@ -2794,7 +2843,7 @@ public:
         if (nv4 & (down ? NV_DOWN : NV_GU)) {
             Nv4Args a;
             std::memset(&a, 0, sizeof a);
-            a.w = p.w; a.w2 = w2; a.row_bytes = p.row_bytes; a.exp_bytes = p.exp_bytes; a.M = p.M; a.K = K; a.x = (const uint8_t *) x; a.x_stride = nv4_row_bytes(K); a.in_idx = p.in_idx;
+            a.w = p.w; a.w2 = w2; a.row_bytes = p.row_bytes; a.exp_bytes = p.exp_bytes; a.M = p.M; a.K = K; a.x = (const uint8_t *) x; a.x_stride = nv4_row_bytes(K, nv4_terms); a.terms = nv4_terms; a.in_idx = p.in_idx;
             a.y = p.y; a.y2 = y2; a.y_stride = p.y_stride; a.scale = p.scale; a.sc = p.exp_scale; a.sc2 = sc2; a.t_exp = p.t_exp; a.t_p0 = p.t_p0; a.t_n = p.t_n; a.ntiles = p.ntiles;
             if (err.empty()) nv_did(nv4_gemm(stream, pdl, cc_major, bn, nt, a), "nv4_gemm");
             return;
@@ -2875,8 +2924,10 @@ public:
         pf_fine("mix norm");
         if (!gemm_go(dm, xqp, KH / 32, KH, dnp, R + HC, n, "mixer down", nullptr, nullptr, false, 0, 0, inject && mx.di.data ? R + HC : R, parts, ps)) return false;
         if (inject && !mx.di.data) {
-            if (parts > 1 && !fits(mx.inj)) return fail("a mixer's inject rows of another kind than its down rows");
-            if (!gemm_go(mx.inj, xqp, KH / 32, KH, dnp + R, R + HC, n, "mixer inject", nullptr, nullptr, false, 0, 0, HC, parts, ps)) return false;
+            // (inject rows of another kind than the down rows, floats beside Q8_0 in Qwen3.8-Flash-Next UD-IQ3_XXS: only Q8_0 rows can be cut, so these whole)
+            const bool whole = parts > 1 && !fits(mx.inj);
+            a.inj_whole = whole;
+            if (!gemm_go(mx.inj, xqp, KH / 32, KH, dnp + R, R + HC, n, "mixer inject", nullptr, nullptr, false, 0, 0, HC, whole ? 1 : parts, whole ? 0 : ps)) return false;
         }
         pf_fine("mix down");
         go("k_pf_hc_z", k_pf_hc_z, dim3((unsigned) n), dim3(256), 0, a);
@@ -3727,6 +3778,9 @@ public:
             return false;
         };
         { const char * qe = std::getenv("TIERLM_Q4X_PREFILL_Q8"); pf_q8 = cc_major >= 8 && !(qe && qe[0] == '0') && opt((const void *) k_gemm_q8<false>, gemm_q8_smem(false));
+          const char * up8 = std::getenv("TIERLM_Q4X_PREFILL_UNPACK");
+          pf_u8 = cc_major >= 8 && !(up8 && up8[0] == '0') && opt((const void *) k_gemm_u8<true, false>, gemm_u8_smem()) && opt((const void *) k_gemm_u8<false, true>, gemm_u8_smem()) && opt((const void *) k_gemm_u8<false, false>, gemm_u8_smem());
+          if (const char * me = std::getenv("TIERLM_Q4X_UNPACK_MIN")) u8_min = std::max(1, std::atoi(me));
           const char * re = std::getenv("TIERLM_Q4X_Q8_RUNS"); pf_q8_runs = pf_q8 && !(re && re[0] == '0') && opt((const void *) k_gemm_q8<true>, gemm_q8_smem(true));
           const char * ge = std::getenv("TIERLM_Q4X_HC_UPGATE"); pf_upgate = pf_q8 && !(ge && ge[0] == '0') &&
               (pf_q8_runs ? opt((const void *) k_pf_hc_upgate<true>, pf_upgate_smem(true)) : opt((const void *) k_pf_hc_upgate<false>, pf_upgate_smem(false)));
@@ -3734,13 +3788,16 @@ public:
           const char * fe = std::getenv("TIERLM_Q4X_PREFILL_FP4"); pf_fp4 = cc_major >= 9 && !(fe && fe[0] == '0') && opt((const void *) k_gemm_fp4<64>, gemm_fp4_smem<64>()) &&
               opt((const void *) k_gemm_fp4<32>, gemm_fp4_smem<32>()) && opt((const void *) k_gemm_fp4<16>, gemm_fp4_smem<16>());
 #if defined(TLM_NV4)
-          if (const char * ne = std::getenv("TIERLM_Q4X_PREFILL_NV4"); ne && ne[0] != '0' && pf_fp4) {
+          if (const char * ne = std::getenv("TIERLM_Q4X_PREFILL_NV4"); !(ne && ne[0] == '0') && pf_fp4 && !m.ink) {      // (Inkling 2 makes down's inputs itself, as f16)
               int minor = 0, dev = 0;
               (void) cudaGetDevice(&dev);
               (void) cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev);
-              if (nv4_can(cc_major, minor)) nv4 = ne[0] == 'g' ? NV_GU : ne[0] == 'd' ? NV_DOWN : NV_GU | NV_DOWN;
+              if (nv4_can(cc_major, minor)) nv4 = ne && ne[0] == 'g' ? NV_GU : ne && ne[0] == 'd' ? NV_DOWN : NV_GU | NV_DOWN;
               if (const char * te = std::getenv("TIERLM_Q4X_NV4_TRIES")) nv4_tries = std::max(1, std::atoi(te));
-              std::fprintf(stderr, "engine: prompts' NVFP4 experts in native 4-bit: %s\n", !nv4 ? "not on this card" : nv4 == NV_GU ? "gate and up" : nv4 == NV_DOWN ? "down" : "on");
+              if (const char * te = std::getenv("TIERLM_Q4X_NV4_TERMS")) nv4_terms = std::min(kNv4Terms, std::max(1, std::atoi(te)));
+              bool any = false;
+              for (const Layer & L : m.layers) any = any || (L.gate.type == T_NVFP4 && L.up.type == T_NVFP4 && L.down.type == T_NVFP4 && !(L.gate_up.nb1 > 0) && L.router.data);
+              if (any && nv4 && !m.nc && !m.nm && !m.d4) std::fprintf(stderr, "engine: prompts' NVFP4 experts in native 4-bit, each input as %d 4-bit numbers%s\n", nv4_terms, nv4 == NV_GU ? " (gate and up)" : nv4 == NV_DOWN ? " (down)" : "");
           }
 #endif
 #if !defined(TLM_HOST_EMU)
@@ -3752,7 +3809,7 @@ public:
               for (const void * k : {(const void *) k_gemm_fp4<64, GF4_GLU>, (const void *) k_gemm_fp4<64, GF4_SKIP>}) pf_fuse = pf_fuse && opt(k, gemm_fp4_smem<64>());
               for (const void * k : {(const void *) k_gemm_fp4<32, GF4_GLU>, (const void *) k_gemm_fp4<32, GF4_SKIP>}) pf_fuse = pf_fuse && opt(k, gemm_fp4_smem<32>());
               for (const void * k : {(const void *) k_gemm_fp4<16, GF4_GLU>, (const void *) k_gemm_fp4<16, GF4_SKIP>}) pf_fuse = pf_fuse && opt(k, gemm_fp4_smem<16>());
-              std::fprintf(stderr, "engine: prompts' NVFP4 experts, gate, up and SwiGLU in one kernel: %s\n", pf_fuse ? "on" : "not with this model, card or setting");
+              std::fprintf(stderr, "engine: prompts' NVFP4 experts, gate, up and SwiGLU in one kernel: %s\n", pf_fuse ? "on" : "not with this model, card or setting (needs TIERLM_Q4X_PREFILL_NV4=0)");
           }
 #endif
           const char * ae = std::getenv("TIERLM_Q4X_PREFILL_ATT"); pf_att_r = cc_major >= 8 && !(ae && (ae[0] == '0' || ae[0] == '1')) &&
@@ -3848,6 +3905,29 @@ public:
         if (family) prof_every = 0;                         // (TIERLM_Q4X_PROF: standalone steps only)
 #if !defined(TLM_HOST_EMU)
         if (prof_every) { prof_ev.resize(kProfEv); for (auto & e : prof_ev) cudaEventCreate(&e); }   // (made here, not during a capture)
+#endif
+#if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
+        if (pf_u8 && o.prompts) {                           // (its place, when a dense matrix has a type that is unpacked)
+            const char * of = nullptr;
+            auto see = [&](const Mat & w) {
+                if (!w.data && !w.nb1) return;
+                switch (w.type) {
+#define X(T) case T: if (gu8_type<T>()) of = qtype_info(T).name; break;
+                    Q4_TYPES(X)
+#undef X
+                    default: break;
+                }
+            };
+            for (const Layer & L : m.layers) {
+                for (const Mat * w : {&L.qkvz, &L.qkv, &L.z, &L.ba, &L.beta, &L.alpha, &L.ssm_out, &L.wq, &L.wk, &L.wv, &L.wo, &L.gate_s, &L.up_s, &L.down_s}) see(*w);
+                for (const Mixer * mx : {&L.mix_attn, &L.mix_ffn}) { see(mx->di); see(mx->down); see(mx->inj); see(mx->up); }
+                if (!L.router.data) { see(L.gate); see(L.up); see(L.gate_up); see(L.down); }
+            }
+            u8_room = (size_t) sms * 384 << 10;
+            if (!of && !m.nm) pf_u8 = false;
+            else if (!r_alloc((void **) &u8buf, u8_room)) { u8buf = nullptr; pf_u8 = false; std::fprintf(stderr, "engine: no room to unpack weights once a piece (%.0f MB)\n", u8_room / 1e6); }
+            else std::fprintf(stderr, "engine: prompts: dense weights (%s) unpacked once a piece (%.0f MB on the card)\n", of ? of : "NVFP4", u8_room / 1e6);
+        }
 #endif
         if (m.nc) { if (n_gdn > 0 && !nc_commit_table()) return false;
             if (o.prompts && !nc_pf_alloc()) {
@@ -4455,6 +4535,9 @@ public:
     }
 
     ~Impl() override {
+#if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
+        if (u8buf) { std::string e8; (void) r_sync(stream, e8); r_free(u8buf); }
+#endif
 #if !defined(TLM_HOST_EMU)
         (void) dfl_drop_ahead();
         for (auto & gg : gap_ev) for (auto & e : gg) if (e) cudaEventDestroy(e);

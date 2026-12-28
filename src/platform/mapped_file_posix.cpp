@@ -152,4 +152,6 @@ bool commit_now(unsigned long long& total, unsigned long long& avail) {
     return false;                                               // (Linux: no commit limit the loader keeps under)
 }
 
+unsigned long long commit_ahead(unsigned long long) { return 0; }
+
 #endif // !_WIN32

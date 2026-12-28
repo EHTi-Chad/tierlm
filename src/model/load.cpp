@@ -335,6 +335,24 @@ static bool reader_refuses(const TensorTab& wt, const Hparams& hp) {
     return false;
 }
 static const char* const kNoRoom = "the graphics card has no room for the engine's working memory";
+// What Windows can still promise (RAM and page file together), after asking for a page file large enough for `want` more. A model in RAM and on the
+// card needs both promised: the card's memory counts too (Dec 28: 77 GB for a server with 48 GB in RAM and 29 on the card). A request for
+// page-locked RAM that doesn't fit is refused at once, and what it asked for stays counted until the program ends: none may be made then.
+// Windows takes a grown page file back about 20 s later unless it's in use. No such limit: all there is.
+// TIERLM_COMMIT_AHEAD=0: none of this, as before; =2 (tests): planned for, but never asked for, as with a page file that can't grow
+static bool promise_on() { const char* e = std::getenv("TIERLM_COMMIT_AHEAD"); return !(e && e[0] == '0'); }
+static unsigned long long promise(unsigned long long want, const char* what) {
+    unsigned long long ct = 0, ca = 0;
+    if (!promise_on() || !commit_now(ct, ca)) return ~0ull;
+    if (ca >= want) return ca;
+    const char* e = std::getenv("TIERLM_COMMIT_AHEAD");
+    const bool ask = !(e && e[0] == '2');
+    const unsigned long long now = ask ? commit_ahead(want) : ca;
+    std::fprintf(stderr, "RAM: %s: %.1f GB wanted, Windows could promise %.1f of %.1f%s %.1f\n", what, want / 1e9, ca / 1e9, ct / 1e9,
+                 ask ? "; a larger page file asked for:" : "; not asked for more (TIERLM_COMMIT_AHEAD=2):", now / 1e9);
+    return now;
+}
+static const char* const kNoPin = "this PC gave the engine no page-locked RAM. Closing other programs, or a larger page file, helps";
 std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& opt) {
     LoadOptions o = opt;
     // (per context, batch, connections and placement kind: the hot-expert split needs more than whole layers)
@@ -364,7 +382,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
         return file_arch != "qwen4exp" || (e && *e && v != 4096 && v != 8192) ? "" : "+p" + (v ? std::to_string(v) : std::string("auto")) + " ";
     }();
     const std::string old_key = "v5 " + std::to_string(opt.max_ctx) + " " + std::to_string(opt.batch) + " " + std::to_string(opt.parallel) + " " +
-                            opt.split_mode + (opt.expert_usage.empty() ? "" : "+hot") + (opt.live_hot ? "+live" : "") +
+                            opt.split_mode + (opt.expert_usage.empty() ? "" : "+hot") + (opt.live_hot ? (std::getenv("TIERLM_HOT_EVEN") && std::getenv("TIERLM_HOT_EVEN")[0] == '0' ? "+live" : "+live2") : "") +
                             (engine.empty() || engine == "CUDA" ? "" : " " + engine) +
                             // (0.9.12: with a DFlash drafter, its working memory: its own note, so turning it off
                             // gives its VRAM back to experts at once; CUDA notes with no drafter keep their key)
@@ -428,6 +446,21 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
     for (int attempt = 0;; ++attempt) {
         try { m = load_once(path, o); break; }
         catch (const std::runtime_error& e) {
+            // Page-locked RAM ran out, not the card: with more of the card kept free, more would go to RAM. Once as it was; then with only
+            // what Windows can promise beside the card in RAM, and the rest read from the drive
+            unsigned long long ct = 0, ca = 0;
+            if (attempt < 2 && !std::strncmp(e.what(), kNoPin, std::strlen(kNoPin)) && promise_on() && commit_now(ct, ca)) {
+                if (attempt == 1) {
+                    size_t fr = 0, all = 0;
+                    if (Device* gd = tmem::dev_by_type(DevType::Gpu)) tmem::dev_memory(gd, &fr, &all);
+                    const unsigned long long out = fr + (4ull << 30);
+                    const int mb = std::max(4096, ca > out ? (int)((ca - out) >> 20) : 0);
+                    if (o.ram_budget_mb <= 0 || (long long)o.ram_budget_mb > mb) o.ram_budget_mb = mb;
+                    o.ram_short = true;
+                }
+                std::fprintf(stderr, "RAM: this PC gave the engine no page-locked RAM; loading again%s\n", attempt == 0 ? "" : " with less of the model in RAM (slower)");
+                continue;
+            }
             if (attempt >= 2 || std::strncmp(e.what(), kNoRoom, std::strlen(kNoRoom)) != 0 || (opt.vram_budget_mb > 0 && !limit_like_card())) throw;
             const int was = o.vram_reserve_mb > 0 ? o.vram_reserve_mb : room_scan() ? 1536 : 512;
             o.vram_reserve_mb = was * 2;
@@ -499,7 +532,11 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
             M.room_warm_ = true;
             bool ran = true;
             try { M.eval(ids, std::clamp((int)std::thread::hardware_concurrency() / 2, 1, 8)); }
-            catch (const std::exception&) { ran = false; }
+            catch (const std::exception& e) {
+                ran = false;
+                std::fprintf(stderr, "engine: the first prompt step, tried at load, failed: %s\n", e.what());
+                if (!M.tlm_on_) throw;                             // (the engine is gone: a model loaded like that answered every message with "stopped after an error")
+            }
             M.live_frozen_ = frozen;
             M.room_warm_ = false;
             M.reset();
@@ -1934,7 +1971,19 @@ void Model::LoadState::sec_placement() {
         in.ram_free = free_ram; in.ram_total = total_ram;
         // what the OS can still promise (Windows: RAM and page file together, less what programs have asked for already)
         unsigned long long ct = 0, ca = 0;
-        if (commit_now(ct, ca)) { in.commit_known = true; in.commit_avail = ca; in.commit_total = ct; }
+        if (commit_now(ct, ca)) {
+            in.commit_known = true; in.commit_avail = ca; in.commit_total = ct;
+            // A model that spills fills the card, and that is promised too. Where the page file can't grow enough (a fixed size, a full drive), what is
+            // left beside the card, and 2 GB, is what the RAM part can have. (8 GB: the card holds context and working memory too, not weights alone)
+            unsigned long long card = 0, model = 0;
+            for (const place::Gpu& gi : in.gpus) if (!gi.igpu) card += opt.vram_budget_mb > 0 ? std::min<uint64_t>(gi.free, (uint64_t)opt.vram_budget_mb << 20) : gi.free;
+            for (const Source& x : sources) model += tmem::bytes(x.t);
+            if (card > 0 && model > card && promise_on()) {
+                const unsigned long long want = std::min<unsigned long long>(model - card + (8ull << 30), free_ram) + card + (4ull << 30);
+                const unsigned long long now = promise(want, "a model larger than the card");
+                in.commit_avail = now >= want ? now : now > card ? now - card + (2ull << 30) : 1;   // (0 would be "not known")
+            }
+        }
     }
     // settings: LoadOptions and the test switches
     if (const char* e = std::getenv("TIERLM_VRAM_BYTES")) {        // tests: TIERLM_VRAM_BYTES=n[,n...] per GPU
@@ -1983,6 +2032,7 @@ void Model::LoadState::sec_placement() {
     // pages and saved settings: automatic).
     in.split_mode = "auto";
     in.live_wanted = opt.live_hot || std::getenv("TIERLM_LIVE_EXPERTS");
+    in.hot_even = !(std::getenv("TIERLM_HOT_EVEN") && std::getenv("TIERLM_HOT_EVEN")[0] == '0');
     in.embd_vram = std::getenv("TIERLM_EMBD_VRAM") != nullptr;
     { const char* e = std::getenv("TIERLM_TABLE_PIN"); in.table_pin = !(e && !std::strcmp(e, "0")) && !std::getenv("TIERLM_PIN_WEIGHTS"); }
     in.mtp_vram_first = !(std::getenv("TIERLM_MTP_VRAM") && !std::strcmp(std::getenv("TIERLM_MTP_VRAM"), "0"));
@@ -2057,7 +2107,7 @@ void Model::LoadState::sec_placement() {
                        !off("TIERLM_Q35") && !off("TIERLM_FFN_RAM");   // (TIERLM_FFN_RAM=0: whole layers in RAM, as before)
         in.kv_row = hp.deepseek() && m->tlm_on_ && m->tlm_v2_ && opt.parallel <= 1;
         in.cold_all = pool_ok;
-        in.cold_when_short = pool_ok && q4;
+        in.cold_when_short = (pool_ok && q4) || opt.ram_short;
         if (live && want && G == 1 && cuda_like(tmem::queue_name(m->gpus_[0]))) {
             const CardMem cm = card_mem(m->gpus_[0]);
             lend_alloc = cm.alloc; lend_dev = cm.dev; lend_gran = cm.granule;
@@ -2174,6 +2224,32 @@ void Model::LoadState::sec_placement() {
         if (m->prompt_lend_) {
             int kept = -1;
             bool fits = false;
+            // Only a layer with experts in VRAM can take lent ones: as much is kept as leaves no more than a quarter of the layers that could have some
+            // without. (Kept whole, or three quarters, it left 37 of 40 without with NVFP4 on 8 GB, and replies 30% slower, Dec 28; what fixed experts take is
+            // never given back, so a long chat's prompts may be read 16 tokens at a time sooner)
+            auto bare = [&](const place::Plan& p) {
+                std::set<int> l;
+                for (const auto* where : {&p.on_cpu, &p.on_ssd}) for (int i : *where) {
+                    const std::string& n = p.items[i].name;
+                    if (n.rfind("blk.", 0) != 0 || n.find("_exps.") == std::string::npos) continue;
+                    const int il = std::atoi(n.c_str() + 4);
+                    if (il >= (int)p.hot_ids.size() || p.hot_ids[il].empty()) l.insert(il);
+                }
+                return (int)l.size();
+            };
+            int most_bare = INT_MAX;
+            if (in.hot_even) {
+                int least = INT_MAX;
+                for (int q = 0; q <= 4; ++q) {
+                    place::Input t = in;
+                    t.vram_reserve_mb = auto_mb + reader_mb * q / 4;
+                    const place::Plan p = place::plan_placement(t, quiet);
+                    bool on = true;
+                    for (int il = 0; il < hp.n_layer; ++il) on = on && p.kv_gpu[il];
+                    if (on) least = std::min(least, bare(p));
+                }
+                if (least != INT_MAX) most_bare = least + (std::max(0, hp.n_layer - least)) / 4;
+            }
             for (int q = 4; q >= 0 && kept < 0; --q) {
                 place::Input t = in;
                 t.vram_reserve_mb = auto_mb + reader_mb * q / 4;
@@ -2183,7 +2259,7 @@ void Model::LoadState::sec_placement() {
                 for (int i : p.on_cpu) ram = ram || p.items[i].name.find("_exps.") != std::string::npos;
                 for (int il = 0; il < hp.n_layer; ++il) on = on && p.kv_gpu[il];
                 if (!split && !ram) { fits = true; break; }                         // (it all fits: nothing to lend to)
-                if (split && on) kept = reader_mb * q / 4;
+                if (split && on && bare(p) <= most_bare) kept = reader_mb * q / 4;
             }
             if (kept < 0) {
                 m->prompt_lend_ = false;
@@ -2297,6 +2373,14 @@ void Model::LoadState::sec_alloc() {
         const bool room = m->place_.ram_free >= m->place_.ram_need + place::kPinRoom;
         if (e ? std::strcmp(e, "0") != 0 : room && !on_cpu.empty() && !m->integrated_gpu()) pin_buft = tmem::dev_host_kind(gd);
     }
+    // Room in Windows' promise for all of a model that spills, before any of it is taken (see promise)
+    unsigned long long host = 0;
+    for (const Tensor* t : on_cpu) host += tmem::bytes(t);
+    if (host > (4ull << 30) && !m->integrated_gpu()) {
+        unsigned long long card = 0;
+        for (auto* q : m->gpus_) { size_t fr = 0, all = 0; tmem::dev_memory(tmem::queue_device(q), &fr, &all); card += opt.vram_budget_mb > 0 ? std::min(fr, (size_t)opt.vram_budget_mb << 20) : fr; }
+        promise(host + card + (4ull << 30), "the weights in RAM, and the card");
+    }
     {
         m->place_.gpus.resize(G);
         for (int d = 0; d < G; ++d) {
@@ -2346,6 +2430,11 @@ void Model::LoadState::sec_alloc() {
             std::fprintf(stderr, "VRAM lent to experts: %zu VRAM parts in a %.1f GB address range, %.2f GB of it mapped now\n",
                          lend_th.size(), va / 1e9, mapped / 1e9);
         }
+        if (pin_buft &&
+            promise(host + (1ull << 30), "pinning the weights in RAM") < host + (1ull << 30)) {
+            std::fprintf(stderr, "RAM: %.1f GB of weights in ordinary memory (Windows can't promise that much to be pinned)\n", host / 1e9);
+            pin_buft = nullptr;
+        }
         if (pin_buft) {                                        // (see pin_buft above)
             const size_t before = m->place_.cpu_weights;
             alloc(pin_buft, on_cpu, m->place_.cpu_weights);
@@ -2353,6 +2442,9 @@ void Model::LoadState::sec_alloc() {
                 std::strcmp(tmem::place_name(m->wbufs_.back()), tmem::kind_name(pin_buft)) != 0 ? 0 : m->place_.cpu_weights - before;
             std::fprintf(stderr, "RAM: %.1f GB of weights %s\n", (m->place_.cpu_weights - before) / 1e9,
                          m->place_.pinned_weights ? "pinned" : "in ordinary memory (pinning failed)");
+            unsigned long long ct = 0, ca = 0;
+            if (!m->place_.pinned_weights && commit_now(ct, ca))
+                std::fprintf(stderr, "RAM: Windows can promise %.1f GB more of %.1f after that\n", ca / 1e9, ct / 1e9);
             on_cpu.clear();
         }
         alloc(cpu_buft, on_cpu, m->place_.cpu_weights);
@@ -3452,6 +3544,12 @@ void Model::LoadState::sec_sched() {
 
 // ---- DFlash weights, compute memory reserve, draft plans ----
 void Model::LoadState::sec_reserve() {
+    // (the engine's own buffers are pinned, and what was asked for before the weights were read may have been taken back since)
+    if (m->place_.cpu_weights + m->place_.pool_bytes > (4ull << 30) && !m->integrated_gpu()) {
+        unsigned long long card = 0;
+        for (auto* q : m->gpus_) { size_t fr = 0, all = 0; tmem::dev_memory(tmem::queue_device(q), &fr, &all); card += opt.vram_budget_mb > 0 ? std::min(fr, (size_t)opt.vram_budget_mb << 20) : fr; }
+        promise(card + (2ull << 30), "the engine");
+    }
     if (m->dfl_) {                                                   // the DFlash drafter's weights, by name
         Dflash& D = *m->dfl_;
         const DflashConfig& cf = D.cf;
@@ -3503,6 +3601,7 @@ void Model::LoadState::sec_reserve() {
     }
     if (!m->engine_at_load()) {
         const std::string why = m->tlm_why_.empty() ? "no reason given" : m->tlm_why_;
+        if (why.find("pin host memory") != std::string::npos) throw std::runtime_error(std::string(kNoPin) + " (" + why + ")");
         for (const char* w : {"memory for", "out of memory", "no room", "not enough"})
             if (why.find(w) != std::string::npos) throw std::runtime_error(std::string(kNoRoom) + " (" + why + ")");
         if (why.rfind("context memory not on the card", 0) == 0) {

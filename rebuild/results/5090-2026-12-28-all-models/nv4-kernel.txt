@@ -1,0 +1,79 @@
+gemm_nv4.cu
+tmpxft_00001230_00000000-7_gemm_nv4.cudafe1.cpp
+C:\dev\tierlm-rebuild\engine\kernels\router.cuh(89): warning #221-D: floating-point value does not fit in required floating-point type
+          float mx = -((float)(1e+300));
+                       ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+C:\dev\tierlm-rebuild\engine\kernels\router.cuh(91): warning #221-D: floating-point value does not fit in required floating-point type
+          for (int i = 0; i < PER; ++i) { const int e = 32 * i + lane; v[i] = e < p.ne ? lg[e] : -((float)(1e+300)); mx = k_fmax(mx, v[i]); }
+                                                                                                   ^
+
+C:\dev\tierlm-rebuild\engine\kernels\router.cuh(99): warning #221-D: floating-point value does not fit in required floating-point type
+          for (int i = 0; i < PER; ++i) { const int e = 32 * i + lane; v[i] *= inv; key[i] = e < p.ne ? v[i] : -((float)(1e+300)); }
+                                                                                                                 ^
+
+C:\dev\tierlm-rebuild\engine\kernels\router.cuh(106): warning #221-D: floating-point value does not fit in required floating-point type
+              key[i] = e < p.ne ? v[i] + (p.bias ? p.bias[e] : 0.0f) : -((float)(1e+300));
+                                                                         ^
+
+C:\dev\tierlm-rebuild\engine\kernels\router.cuh(116): warning #221-D: floating-point value does not fit in required floating-point type
+                  for (int i = 0; i < PER; ++i) { const int e = 32 * i + lane; if (e < p.ne && p.slot_of[e] < 0) key[i] = -((float)(1e+300)); }
+                                                                                                                            ^
+
+C:\dev\tierlm-rebuild\engine\kernels\router.cuh(134): warning #221-D: floating-point value does not fit in required floating-point type
+              float best = -((float)(1e+300)), bw = 0.0f;
+                             ^
+
+C:\dev\tierlm-rebuild\engine\kernels\router.cuh(147): warning #221-D: floating-point value does not fit in required floating-point type
+                  if (32 * i + lane == bi) key[i] = -((float)(1e+300));
+                                                      ^
+
+nv4_gpu.cu
+tmpxft_00004140_00000000-7_nv4_gpu.cudafe1.cpp
+nv4.obj
+   Creating library nv4_gpu.lib and object nv4_gpu.exp
+bn 16, 16 columns a tile, 1 term(s), 1 scale(s) tried: activations' error 0.0932 of their size, the sums' worst error 9.8e-09 of |terms| ok
+bn 16, 16 columns a tile, 1 term(s), 8 scale(s) tried: activations' error 0.0898 of their size, the sums' worst error 1.1e-08 of |terms| ok
+bn 16, 16 columns a tile, 2 term(s), 1 scale(s) tried: activations' error 0.0091 of their size, the sums' worst error 8.3e-08 of |terms| ok
+bn 16, 16 columns a tile, 2 term(s), 8 scale(s) tried: activations' error 0.0078 of their size, the sums' worst error 7.2e-08 of |terms| ok
+bn 16, 16 columns a tile, 3 term(s), 1 scale(s) tried: activations' error 0.0008 of their size, the sums' worst error 2.8e-07 of |terms| ok
+bn 16, 16 columns a tile, 3 term(s), 8 scale(s) tried: activations' error 0.0007 of their size, the sums' worst error 2.8e-07 of |terms| ok
+    time: f16 cores 0.063 ms; native 4-bit, 1 to 3 terms 0.045 0.051 0.057 ms (1.40 1.23 1.10 times as fast); making the activations 0.023 0.025 0.030
+bn 16, 11 columns a tile, 1 term(s), 1 scale(s) tried: activations' error 0.0930 of their size, the sums' worst error 9.9e-09 of |terms| ok
+bn 16, 11 columns a tile, 1 term(s), 8 scale(s) tried: activations' error 0.0896 of their size, the sums' worst error 1.3e-08 of |terms| ok
+bn 16, 11 columns a tile, 2 term(s), 1 scale(s) tried: activations' error 0.0091 of their size, the sums' worst error 1.8e-07 of |terms| ok
+bn 16, 11 columns a tile, 2 term(s), 8 scale(s) tried: activations' error 0.0078 of their size, the sums' worst error 2.0e-07 of |terms| ok
+bn 16, 11 columns a tile, 3 term(s), 1 scale(s) tried: activations' error 0.0008 of their size, the sums' worst error 4.7e-07 of |terms| ok
+bn 16, 11 columns a tile, 3 term(s), 8 scale(s) tried: activations' error 0.0007 of their size, the sums' worst error 4.2e-07 of |terms| ok
+    time: f16 cores 0.062 ms; native 4-bit, 1 to 3 terms 0.043 0.049 0.053 ms (1.43 1.26 1.16 times as fast); making the activations 0.017 0.020 0.024
+bn 32, 32 columns a tile, 1 term(s), 1 scale(s) tried: activations' error 0.0931 of their size, the sums' worst error 1.6e-08 of |terms| ok
+bn 32, 32 columns a tile, 1 term(s), 8 scale(s) tried: activations' error 0.0897 of their size, the sums' worst error 1.7e-08 of |terms| ok
+bn 32, 32 columns a tile, 2 term(s), 1 scale(s) tried: activations' error 0.0091 of their size, the sums' worst error 7.3e-08 of |terms| ok
+bn 32, 32 columns a tile, 2 term(s), 8 scale(s) tried: activations' error 0.0078 of their size, the sums' worst error 9.0e-08 of |terms| ok
+bn 32, 32 columns a tile, 3 term(s), 1 scale(s) tried: activations' error 0.0008 of their size, the sums' worst error 2.4e-07 of |terms| ok
+bn 32, 32 columns a tile, 3 term(s), 8 scale(s) tried: activations' error 0.0007 of their size, the sums' worst error 2.4e-07 of |terms| ok
+    time: f16 cores 0.110 ms; native 4-bit, 1 to 3 terms 0.056 0.070 0.090 ms (1.98 1.58 1.22 times as fast); making the activations 0.041 0.043 0.051
+bn 32, 19 columns a tile, 1 term(s), 1 scale(s) tried: activations' error 0.0931 of their size, the sums' worst error 1.4e-08 of |terms| ok
+bn 32, 19 columns a tile, 1 term(s), 8 scale(s) tried: activations' error 0.0896 of their size, the sums' worst error 1.1e-08 of |terms| ok
+bn 32, 19 columns a tile, 2 term(s), 1 scale(s) tried: activations' error 0.0091 of their size, the sums' worst error 7.0e-08 of |terms| ok
+bn 32, 19 columns a tile, 2 term(s), 8 scale(s) tried: activations' error 0.0078 of their size, the sums' worst error 4.9e-08 of |terms| ok
+bn 32, 19 columns a tile, 3 term(s), 1 scale(s) tried: activations' error 0.0008 of their size, the sums' worst error 2.6e-07 of |terms| ok
+bn 32, 19 columns a tile, 3 term(s), 8 scale(s) tried: activations' error 0.0007 of their size, the sums' worst error 2.5e-07 of |terms| ok
+    time: f16 cores 0.108 ms; native 4-bit, 1 to 3 terms 0.053 0.066 0.084 ms (2.03 1.65 1.29 times as fast); making the activations 0.027 0.029 0.033
+bn 64, 64 columns a tile, 1 term(s), 1 scale(s) tried: activations' error 0.0931 of their size, the sums' worst error 1.5e-08 of |terms| ok
+bn 64, 64 columns a tile, 1 term(s), 8 scale(s) tried: activations' error 0.0897 of their size, the sums' worst error 1.8e-08 of |terms| ok
+bn 64, 64 columns a tile, 2 term(s), 1 scale(s) tried: activations' error 0.0091 of their size, the sums' worst error 1.1e-07 of |terms| ok
+bn 64, 64 columns a tile, 2 term(s), 8 scale(s) tried: activations' error 0.0078 of their size, the sums' worst error 1.4e-07 of |terms| ok
+bn 64, 64 columns a tile, 3 term(s), 1 scale(s) tried: activations' error 0.0008 of their size, the sums' worst error 3.9e-07 of |terms| ok
+bn 64, 64 columns a tile, 3 term(s), 8 scale(s) tried: activations' error 0.0007 of their size, the sums' worst error 3.5e-07 of |terms| ok
+    time: f16 cores 0.242 ms; native 4-bit, 1 to 3 terms 0.092 0.140 0.185 ms (2.62 1.73 1.31 times as fast); making the activations 0.087 0.094 0.117
+bn 64, 35 columns a tile, 1 term(s), 1 scale(s) tried: activations' error 0.0930 of their size, the sums' worst error 1.3e-08 of |terms| ok
+bn 64, 35 columns a tile, 1 term(s), 8 scale(s) tried: activations' error 0.0896 of their size, the sums' worst error 1.3e-08 of |terms| ok
+bn 64, 35 columns a tile, 2 term(s), 1 scale(s) tried: activations' error 0.0091 of their size, the sums' worst error 8.4e-08 of |terms| ok
+bn 64, 35 columns a tile, 2 term(s), 8 scale(s) tried: activations' error 0.0078 of their size, the sums' worst error 6.7e-08 of |terms| ok
+bn 64, 35 columns a tile, 3 term(s), 1 scale(s) tried: activations' error 0.0008 of their size, the sums' worst error 2.8e-07 of |terms| ok
+bn 64, 35 columns a tile, 3 term(s), 8 scale(s) tried: activations' error 0.0007 of their size, the sums' worst error 2.5e-07 of |terms| ok
+    time: f16 cores 0.227 ms; native 4-bit, 1 to 3 terms 0.076 0.118 0.146 ms (2.99 1.92 1.56 times as fast); making the activations 0.043 0.047 0.057
+all right

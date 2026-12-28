@@ -29,6 +29,7 @@ struct PfHcArgs {
     float * h; A8g * hq; float * injf;      // [c][E], [c][E / 32], [c][HC] (or null)
     int E, HC, rank;
     float s, eps;
+    int inj_whole;                          // the inject rows weren't cut: their sums are in the first part alone
 };
 // Grid N; 1024 threads: a token's HC copies in one block, every number read once and held in registers (up to 16 a thread). With add: the block
 // output before it, X[c][k] += add[c] add_inj[c][k] (k_pf_inject's sum), is taken in on the way, so the streams are read once, not twice.
@@ -129,9 +130,9 @@ __global__ void __launch_bounds__(256) k_pf_hc_z(const PfHcArgs p) {
     tlm_pdl_wait();
     const int c = (int) blockIdx.x;
     const float * d = p.d + (size_t) c * p.d_stride;
-    auto sum = [&](int i) { float v = d[i]; for (int q = 1; q < p.d_parts; ++q) v += d[q * p.part_stride + i]; return v; };
-    for (int i = (int) threadIdx.x; i < p.rank; i += (int) blockDim.x) a8_put(p.zq + ((size_t) c * p.rank + i) / 32, k_silu(sum(i) * p.s));
-    if (p.injf && (int) threadIdx.x < p.HC) p.injf[(size_t) c * p.HC + threadIdx.x] = 2.0f * k_sigm(sum(p.rank + (int) threadIdx.x) * p.s);
+    auto sum = [&](int i, int parts) { float v = d[i]; for (int q = 1; q < parts; ++q) v += d[q * p.part_stride + i]; return v; };
+    for (int i = (int) threadIdx.x; i < p.rank; i += (int) blockDim.x) a8_put(p.zq + ((size_t) c * p.rank + i) / 32, k_silu(sum(i, p.d_parts) * p.s));
+    if (p.injf && (int) threadIdx.x < p.HC) p.injf[(size_t) c * p.HC + threadIdx.x] = 2.0f * k_sigm(sum(p.rank + (int) threadIdx.x, p.inj_whole ? 1 : p.d_parts) * p.s);
     tlm_pdl_trigger();
 }
 // Grid (ceil(E / 256), N); 256 threads
