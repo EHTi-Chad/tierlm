@@ -3,6 +3,8 @@
 Chad asked for it on Dec 28, 2026: "can we make an AMD ROCm version available for a user to try?" It is a test for one user, not a release.
 Made on the 5080 PC (Chad, Dec 28: he uses the 5090 PC himself). ROCm 10 goes into `C:\rocm-sdk` there that day, with the RX 9070 family's kernels only. The new engine has never run on an AMD card.
 
+**Published Dec 28, 4 PM, as `v0.9.15-amd-review` (Chad asked): https://github.com/EHTi-Chad/tierlm/releases/tag/v0.9.15-amd-review. Step 1 still not run on this PC. Before that:**
+
 **State, Dec 28, 2:45 PM:** steps 2 and most of 3 done (`rebuild/results/5080-2026-12-28-amd-zip`), step 1 not run on this PC. The user's card: RX 9070 XT. Qwen4 comes first (Chad).
 
 ## Before starting
