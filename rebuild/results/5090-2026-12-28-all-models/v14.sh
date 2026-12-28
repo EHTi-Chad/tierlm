@@ -1,0 +1,2 @@
+cd /c/dev/referee/n1227; N=C:/dev/referee/n1227/cand/server-pin.exe; O=C:/dev/referee/n1227/src-0914/build/tierlm-server.exe
+for m in q4-iq3 nvfp4 q4-xl; do for d in old1 new1 new2 old2; do X=$N; [ ${d%?} = old ] && X=$O; echo "[$d]"; python C:/dev/tierlm-rebuild/rebuild/referee/every-model.py C:/dev/referee/n1227/pin/v-$d $X $m:live_experts=true,vram_limit_mb=8000 | cut -c1-420; done; done; echo V14DONE

@@ -1,0 +1,37 @@
+[off1]
+{"name": "nvfp4:live_experts=true,vram_limit_mb=8000", "load": 48, "ctx": 131072, "asked": 4, "wrong": [], "code": 153.8, "code_n": 800, "essay": 109.5, "essay_n": 800, "prompt36": [9877, 4451, true], "prompt120": [35700, 4848, true], "after": 163.0, "after_n": 800}
+did 31% of this reply|did 29% of this reply|did 60% of this reply
+[on1]
+{"name": "nvfp4:live_experts=true,vram_limit_mb=8000", "load": 47, "ctx": 131072, "asked": 4, "wrong": [], "code": 165.5, "code_n": 800, "essay": 107.1, "essay_n": 800, "prompt36": [9877, 4449, true], "prompt120": [35700, 4849, true], "after": 187.6, "after_n": 800}
+did 31% of this reply|did 29% of this reply|did 60% of this reply
+[on2]
+{"name": "nvfp4:live_experts=true,vram_limit_mb=8000", "load": 48, "ctx": 131072, "asked": 4, "wrong": [], "code": 170.3, "code_n": 800, "essay": 108.5, "essay_n": 800, "prompt36": [9877, 4464, true], "prompt120": [35700, 4851, true], "after": 167.2, "after_n": 800}
+did 31% of this reply|did 29% of this reply|did 59% of this reply
+[off2]
+{"name": "nvfp4:live_experts=true,vram_limit_mb=8000", "load": 43, "ctx": 131072, "asked": 4, "wrong": [], "code": 165.2, "code_n": 800, "essay": 114.2, "essay_n": 800, "prompt36": [9877, 4468, true], "prompt120": [35700, 4849, true], "after": 159.5, "after_n": 800}
+did 31% of this reply|did 29% of this reply|did 56% of this reply
+[off1]
+{"name": "q4-xl:live_experts=true,vram_limit_mb=8000", "load": 35, "ctx": 131072, "asked": 4, "wrong": [], "code": 147.2, "code_n": 800, "essay": 102.9, "essay_n": 800, "prompt36": [9877, 3847, true], "prompt120": [35700, 4144, true], "after": 149.0, "after_n": 800}
+did 29% of this reply|did 29% of this reply|did 53% of this reply
+[on1]
+{"name": "q4-xl:live_experts=true,vram_limit_mb=8000", "load": 36, "ctx": 131072, "asked": 4, "wrong": [], "code": 146.9, "code_n": 800, "essay": 100.9, "essay_n": 800, "prompt36": [9877, 3846, true], "prompt120": [35700, 4147, true], "after": 152.3, "after_n": 800}
+did 28% of this reply|did 29% of this reply|did 58% of this reply
+[on2]
+{"name": "q4-xl:live_experts=true,vram_limit_mb=8000", "load": 35, "ctx": 131072, "asked": 4, "wrong": [], "code": 141.3, "code_n": 800, "essay": 101.5, "essay_n": 800, "prompt36": [9877, 3842, true], "prompt120": [35700, 4149, true], "after": 150.5, "after_n": 800}
+did 28% of this reply|did 29% of this reply|did 53% of this reply
+[off2]
+{"name": "q4-xl:live_experts=true,vram_limit_mb=8000", "load": 35, "ctx": 131072, "asked": 4, "wrong": [], "code": 144.7, "code_n": 800, "essay": 102.9, "essay_n": 800, "prompt36": [9877, 3839, true], "prompt120": [35700, 4147, true], "after": 149.8, "after_n": 800}
+did 28% of this reply|did 29% of this reply|did 52% of this reply
+[off1]
+{"name": "q4-iq3:live_experts=true,vram_limit_mb=8000", "load": 29, "ctx": 131072, "asked": 4, "wrong": [], "code": 133.6, "code_n": 800, "essay": 99.0, "essay_n": 800, "prompt36": [9877, 5221, true], "prompt120": [35700, 5386, true], "after": 139.5, "after_n": 800}
+did 10% of this reply|did 10% of this reply|did 10% of this reply
+[on1]
+{"name": "q4-iq3:live_experts=true,vram_limit_mb=8000", "load": 26, "ctx": 131072, "asked": 4, "wrong": [], "code": 218.2, "code_n": 800, "essay": 143.1, "essay_n": 800, "prompt36": [9877, 4886, true], "prompt120": [35700, 5299, true], "after": 225.7, "after_n": 800}
+did 37% of this reply|did 32% of this reply|did 70% of this reply
+[on2]
+{"name": "q4-iq3:live_experts=true,vram_limit_mb=8000", "load": 26, "ctx": 131072, "asked": 4, "wrong": [], "code": 207.0, "code_n": 800, "essay": 133.3, "essay_n": 800, "prompt36": [9877, 4880, true], "prompt120": [35700, 5294, true], "after": 216.8, "after_n": 800}
+did 39% of this reply|did 32% of this reply|did 68% of this reply
+[off2]
+{"name": "q4-iq3:live_experts=true,vram_limit_mb=8000", "load": 25, "ctx": 131072, "asked": 4, "wrong": [], "code": 135.7, "code_n": 800, "essay": 99.9, "essay_n": 800, "prompt36": [9877, 5219, true], "prompt120": [35700, 5382, true], "after": 134.6, "after_n": 800}
+did 10% of this reply|did 10% of this reply|did 10% of this reply
+EV8DONE

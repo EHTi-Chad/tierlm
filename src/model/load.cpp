@@ -2224,9 +2224,9 @@ void Model::LoadState::sec_placement() {
         if (m->prompt_lend_) {
             int kept = -1;
             bool fits = false;
-            // Only a layer with experts in VRAM can take lent ones: as much is kept as leaves no more than a quarter of the layers that could have some
-            // without. (Kept whole, or three quarters, it left 37 of 40 without with NVFP4 on 8 GB, and replies 30% slower, Dec 28; what fixed experts take is
-            // never given back, so a long chat's prompts may be read 16 tokens at a time sooner)
+            // Only a layer with experts in VRAM can take lent ones: as much is kept as costs no layer its experts. (Kept whole, or three quarters, it left 37 of
+            // 40 without with NVFP4 on 8 GB, and replies 30% slower; a quarter of the layers without: still 12%, and prompts no faster, Dec 28. What fixed
+            // experts take is never given back, so a long chat's prompts may be read 16 tokens at a time sooner)
             auto bare = [&](const place::Plan& p) {
                 std::set<int> l;
                 for (const auto* where : {&p.on_cpu, &p.on_ssd}) for (int i : *where) {
@@ -2248,7 +2248,7 @@ void Model::LoadState::sec_placement() {
                     for (int il = 0; il < hp.n_layer; ++il) on = on && p.kv_gpu[il];
                     if (on) least = std::min(least, bare(p));
                 }
-                if (least != INT_MAX) most_bare = least + (std::max(0, hp.n_layer - least)) / 4;
+                if (least != INT_MAX) most_bare = least;
             }
             for (int q = 4; q >= 0 && kept < 0; --q) {
                 place::Input t = in;

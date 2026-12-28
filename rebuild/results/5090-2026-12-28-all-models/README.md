@@ -78,6 +78,19 @@ A reviewing agent read the three fixes: no way to wrong text; four gaps in rare 
 | UD-Q4_K_XL | 144.3 / 137.8 (**-5%**) | 107.2 / 96.4 (-10%) | 148.1 / 140.2 (-5%) | 3,842 / 3,883 | 40 / 34 |
 | UD-IQ3_XXS | 129.9 / 198.1 (**+53%**) | 99.9 / 127.8 (+28%) | 139.5 / 191.7 (+37%) | 5,219 / 4,919 (-6%) | 4 / 36 |
 
-**Read from the logs:** with the rule on, NVFP4 and Q4_K_XL keep 1,688 MB for the prompt reader (off: 1,356), which costs 10 and 6 layers their experts and doesn't make prompts faster. **Next try, not built:** let the rule keep no more than leaves every layer its experts (`most_bare = least` in `load.cpp`, no quarter); it should give those two files their speed back. Answers 4 of 4 and both codes in all 12 loads.
+**Read from the logs:** with the rule on, NVFP4 and Q4_K_XL keep 1,688 MB for the prompt reader (off: 1,356), which costs 10 and 6 layers their experts and doesn't make prompts faster. **Next try (done, below):** let the rule keep no more than leaves every layer its experts (`most_bare = least` in `load.cpp`, no quarter); it should give those two files their speed back. Answers 4 of 4 and both codes in all 12 loads.
 
 **Nemotron Super, 6 GB held by another program, one run each:** loads in 70 s, a 9,855-token prompt at 1,977 tok/s; page file not asked for more (`TIERLM_COMMIT_AHEAD=2`): 93 s, 923 tok/s. The sum right both times. **Flash-Next UD-IQ3_XXS:** 4 of 4, both codes, code 93.8, essay 63.0, code after the long prompts 87.1 tok/s, prompts 2,243 and 2,803.
+
+## The 8 GB rule, third version: no layer loses its experts for the prompt reader (`most_bare = least`), Dec 28, 10:45 to 11:30 AM
+Full build, the same settings (5090 held to 8,000 MB, 128K, f16, DFlash 4, experts following, sampled). Answers 4 of 4 and both codes in all 24 loads.
+**Off, on, on, off (`new.txt`; `ev8n.sh` is `ev8f.sh` with another folder), averages of two, off / on:** UD-IQ3_XXS code 134.6 / 212.6, essay 99.5 / 138.2, after two long prompts 137.1 / 221.2; its prompts of 9,877 and 35,700 tokens 6% and 2% slower. NVFP4 159.5 / 167.9, 111.8 / 107.8, 161.2 / 177.4 and UD-Q4_K_XL 145.9 / 144.1, 102.9 / 101.2, 149.4 / 151.4: both load the same split with the rule on as off (403 and 394 experts, 40 layers), so those differences are luck.
+**0.9.14 against this build (`v14.sh`, `v14.txt`), old new new old, averages of two:**
+| Qwen4 file | Code | Essay | Code after two long prompts | Prompt of 9,877 | Prompt of 35,700 |
+|---|---|---|---|---|---|
+| UD-IQ3_XXS | 126.0 / 211.2 (**+68%**) | 97.9 / 136.0 (+39%) | 131.0 / 203.9 (+56%) | 3,447 / 4,862 | 3,444 / 5,297 |
+| NVFP4 | 166.3 / 170.6 | 115.7 / 111.9 | 165.6 / 168.6 | 3,296 / 4,461 | 3,433 / 4,849 |
+| UD-Q4_K_XL | 144.3 / 149.9 | 103.2 / 98.3 | 151.5 / 149.9 | 2,956 / 3,844 | 3,074 / 4,145 |
+
+**The two lower essays repeated (`ess.py`, `ess.txt`; 12 replies of 600 tokens a build, old new new old):** NVFP4 essay 150.1 / 152.6 (+1.7%, standard error 1.4), code 161.1 / 163.8 (+1.7%, 1.5); UD-Q4_K_XL essay 138.9 / 140.5 (+1.1%, 1.4), code 141.6 / 146.0 (+3.1%, 2.1). Not slower.
+Not tested: chats past 36,000 tokens at 8 GB (more fixed experts may send long chats to the slow reader sooner), a real 8 GB card, q8_0 and q4_0 with this version, 12 and 16 GB cards.

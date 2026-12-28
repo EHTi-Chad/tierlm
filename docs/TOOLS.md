@@ -284,6 +284,9 @@ See [BUILD.md](BUILD.md#running-the-tests).
 | `TIERLM_COLD_SKIP=x` | Experimental, **not exact**: a RAM expert pick whose share of the picks' weight is below x (0.05, say) is left out and the rest scaled up. Faster with most experts in RAM, but the answers differ from the model's own |
 | `TIERLM_Q4X_PREFILL_PIECE=n` | Qwen4: tokens of a long prompt read at once (default 4096; 8192 reads faster but the reply starts slower; 2048: as 0.9.14) |
 | `TIERLM_Q4X_PF_SPARSE=0` | Qwen4: sparse attention in long prompts 16 tokens at a time, as in 0.9.14 (`TIERLM_Q4X_PF_SPARSE_CHECK=1`: both ways, compared) |
+| `TIERLM_Q4X_PREFILL_UNPACK=0` / `TIERLM_Q4X_PREFILL_NV4=0` / `TIERLM_Q4X_NORM_WIDE=0` | Weights unpacked once for a whole prompt piece, NVFP4 experts' inputs as two 4-bit numbers in a prompt (RTX 50), the wide norm in replies: off, as in 0.9.14 |
+| `TIERLM_HOT_EVEN=0` | VRAM experts on a small card go to the busiest ones first, as in 0.9.14, not some to every layer |
+| `TIERLM_COMMIT_AHEAD=0` | Windows isn't asked for a larger page file before a model bigger than VRAM is loaded, as in 0.9.14 |
 | `TIERLM_Q4X_GDN_TC=0` / `TIERLM_Q4X_HC_UPGATE=0` / `TIERLM_Q4X_Q8_RUNS=0` | Long prompts: DeltaNet's scan, the mixers' up product and gate, the 8-bit products as in 0.9.14 |
 | `TIERLM_Q4X_DFL_PROMPT=0` / `TIERLM_Q4X_PREFILL_EMBED1=0` | A long prompt handed to the DFlash drafter, and its embeddings copied, 16 tokens at a time, as in 0.9.14 |
 | `TIERLM_Q4X_PROMPT_TIMES=1` | Where the time of a chat's prompt goes outside the prompt reader |
