@@ -1,43 +1,47 @@
 # tierlm
 
-**A performance-first local LLM engine: it puts every part of a model in the preferred memory location. Big
-models run as fast as your PC allows, and your RAM, not your GPU, sets how big you can go.**
+## Qwen4-35B-A3B writing code at up to 563 tokens a second, on one RTX 5090
 
-**Not a fork of llama.cpp or Strata.** tierlm is written from scratch in C++ by **Claude** (Anthropic's AI), with **Chad Jameson (EHTi)** directing
-the project, making the design calls, and testing and debugging it on real hardware. Everything from opening
-the model file to the last word of a reply is tierlm's own code: the file reader, the memory planner, the GPU and processor
-kernels, the tokenizers, the vision encoder, the server and the web page. It uses neither llama.cpp nor ggml.
+**A brand-new engine, all our own code. No ggml. No llama.cpp.** Every step, from opening the model file to the last word of the reply, is
+tierlm's own: the file reader, the memory planner, the CUDA kernels, the processor code, the tokenizers, the vision encoder, the server and the web page.
 
-It runs **Qwen4-35B-A3B, Qwen3.8 Flash-Next, NemoChonk, Qwen3.5 / 3.6 / 3.8, Qwen3-Next, Qwen3 (with and without experts), Qwen2 / 2.5, Llama 2 / 3, Mistral, OLMoE,
-Gemma 3 and 4, gpt-oss, DeepSeek V2 / V3 / V4 Flash, GLM-4.7-Flash, Nemotron 3.5, Inkling 2 and SenseNova-Loop** from GGUF files on one NVIDIA card (GeForce RTX 20 to
-50) on **Windows** (unzip and run). Flint is not in this version; 0.9.12 still runs it. A web page lets you pick a model and chat; an OpenAI-compatible API
-serves your other apps, also with no page or browser at all: start it from the console.
-
-### Looped models, on the PC you already have
-
-A looped model runs some of its layers more than once for every word: more thinking from the same weights. tierlm
-runs the loop as a setting of the model, each pass with its own context memory, checked against each model's own
-Hugging Face code.
-
-**SenseNova-Loop-9B** (SenseTime, Apache 2.0): a Qwen3.5 whose 24 middle layers run twice (56 layers of work from 32),
-with two residual streams mixed between them. Its files run on few apps yet; in tierlm they load as they come.
-
-| PC | File | Where it lives | Writing code: plain | with its own guesser |
+| Qwen4-35B-A3B writing C++ | File | Context | Tokens a second | Fastest moment |
 |---|---|---|---|---|
-| RTX 5090 32 GB, Ryzen 9 9950X3D, 64 GB DDR5-6000, Windows 11 | Q8_0 (9.8 GB) | all in VRAM, 64K context | 82.3 to 86.9 tok/s | **118.9 to 131.3 tok/s** |
-| the same PC | BF16 (18.4 GB) | all in VRAM, 64K context | 53.9 to 62.8 tok/s | **77.2 to 82.9 tok/s** |
-| RTX 3070 Laptop 8 GB, Ryzen 9 5900HX, 32 GB, Windows 11 | Q4_K_M (5.8 GB) | all in VRAM, 32K context | 38.4 to 38.8 tok/s | **40.7 to 43.9 tok/s** |
+| **RTX 5090** 32 GB | NVIDIA NVFP4 | 256K, 16-bit | **563.5** | **1,025.6** |
+| the same PC, three more replies | NVIDIA NVFP4 | 256K, 16-bit | **534.8**, **510.5**, **462.1** | 1,015.9, 1,009.5, 963.9 |
+| the same PC | UD-Q4_K_XL | 8-bit context memory | **429.9** | 829.0 |
+| the same PC, a 62 GB file, half of it in RAM | UD-Q8_K_XL | 8-bit context memory | **278.5** | 541.5 |
+| **RTX 5080** 16 GB, 32 GB RAM | NVIDIA NVFP4 | 128K, 8-bit | **225.3** | 537.8 |
+| the same PC | UD-Q4_K_M | 128K, 8-bit | **177.8** (129.6 with ggml, in 0.9.12) | 428.4 |
+| **RTX 3070 Laptop** 8 GB, 32 GB RAM | UD-IQ3_XXS | 128K, 4-bit | **52.8** | 87.6 |
 
-**Inkling 2 Mini** (Thinking Machines): a looped mixture-of-experts model, 24 layers, 12 of them run three times, 128
-experts. tierlm runs Unsloth's files and llama.cpp's layout (`inkling2_loop`), with its tool calls and thinking on or off.
+Whole replies of 4,500 to 12,700 tokens in tierlm's own chat page, measured by Chad on his own PCs, Dec 23 to 27, 2026, with 0.9.13 and its previews. tierlm guesses
+several words ahead (the DFlash 2 drafter) and the model checks them all at once; code is where that helps most. An essay runs at about 220 on the RTX 5090.
 
-| PC | File | Where it lives | Writing code |
-|---|---|---|---|
-| RTX 5090 32 GB, Ryzen 9 9950X3D, 64 GB DDR5-6000, Windows 11 | UD-Q8_K_XL (21.8 GiB) | all in VRAM, 64K context, 16-bit context memory | **79.6 to 81.8 tok/s** (0.9.4: 66.0) |
-| RTX 3070 Laptop 8 GB, Ryzen 9 5900HX, 32 GB, Windows 11 | UD-Q4_K_M (16.6 GB) | 12.4 GB in RAM, the busiest experts in VRAM, 32K context, 8-bit context memory | **15.7 to 16.9 tok/s** (0.9.4: 14.5) |
-| the same laptop, Linux (KDE neon) | UD-IQ3_XXS (11.7 GB) | 3.7 GB VRAM + 8.1 GB RAM, VRAM experts following the conversation, 32K context | 13.4 tok/s (0.9.4) |
+**Long prompts, new in 0.9.15:** the RTX 5090 reads 65,300 tokens at **13,600 to 14,600 tokens a second**, 2.4 times as fast as 0.9.14 (Qwen4 NVFP4, 256K, 16-bit).
 
-Thinking off, measured on finished replies of up to 500 tokens of C++. Next for both: reading images.
+**Bigger than your graphics card? It still runs.** tierlm fills VRAM first, then RAM, then the SSD, and moves the busiest parts onto the card while you chat.
+**NemoChonk 95B**, a 58 GB model, writes code at **110.6 tok/s** on the RTX 5090 (128K, 8-bit).
+
+**[Download the newest version](https://github.com/EHTi-Chad/tierlm/releases/latest)** for Windows and NVIDIA GeForce RTX 20 to 50: unzip, double-click, pick a model. Free and open source (MIT).
+
+**Not a fork of llama.cpp or Strata.** tierlm is written from scratch in C++ and CUDA by **Claude** (Anthropic's AI), with **Chad Jameson (EHTi)** directing
+the project, making the design calls, and testing and debugging it on real hardware.
+
+**Nineteen model families, from GGUF files:** Qwen4-35B-A3B, Qwen3.8 Flash-Next, NemoChonk, Qwen3.5 / 3.6 / 3.8, Qwen3-Next, Qwen3 (with and without experts), Qwen2 / 2.5, Llama 2 / 3, Mistral, OLMoE,
+Gemma 3 and 4, gpt-oss, DeepSeek V2 / V3 / V4 Flash, GLM-4.7-Flash, Nemotron 3.5, Inkling 2 and SenseNova-Loop. A web page lets you pick a model and chat; an OpenAI-compatible API
+serves your other apps, also with no page or browser at all. AMD, Intel and PCs with no graphics card, and the Flint model: version 0.9.12 still runs them.
+
+### New in 0.9.15: long prompts up to 3 times as fast, faster replies, much faster on 8 GB cards
+
+- **Long prompts, tokens a second (16-bit context memory).** RTX 5090: Qwen4-35B-A3B NVFP4, 65,300 tokens at 256K: **13,600 to 14,600 against
+  5,700 to 5,900**; at 128K with 9,900 tokens, Qwen3.8-27B Q6_K 3,062 against 999, Qwen2.5-Coder-14B Q6_K 5,307 against 1,805, Gemma 3 12B 8,138 against 3,306,
+  Qwen3.6-35B-A3B 11,891 against 8,963. RTX 5080, 128K: Qwen4 UD-Q4_K_M 3,871 against 2,396 (11,300 tokens), Gemma 3 27B 2,062 against 899.
+- **Replies 5 to 12% faster** in many models without guessing ahead: Qwen3.6-35B-A3B 310 tok/s against 279, gpt-oss-20b 303 against 277 (RTX 5090, 128K, 16-bit).
+- **8 GB cards:** Qwen4-35B-A3B UD-IQ3_XXS writes code at 211 tok/s against 126 (128K, 16-bit, 4 guesses; an RTX 5090 held to 8 GB, not a real 8 GB card).
+- **Fixed:** Qwen3.8 Flash-Next UD-IQ3_XXS loaded and never answered; Nemotron 3.5 Super often failed to load when Windows couldn't promise the memory;
+  a drive that stalled for a second ended the reply.
+- Not faster: Qwen4's replies on a card that holds the whole model, and models read from the SSD.
 
 ### Fixed in 0.9.14: wrong text when RAM was short
 
@@ -1170,7 +1174,7 @@ model in system RAM, automatically. On a laptop RTX 3070 with 8 GB, the 14.7 GB 
   to the size of GPU memory and RAM together, less about 8 GB for Windows and your other apps, run entirely from
   memory, which is fastest (the table below). Bigger ones run too, with the parts used least read from an SSD as
   needed, more slowly (the SSD tier: a 120 GB model on 32 GB of VRAM and 64 GB of RAM).
-- **A graphics card:** an NVIDIA GeForce RTX 20, 30, 40 or 50 card with its current driver. Version 0.9.13 needs one;
+- **A graphics card:** an NVIDIA GeForce RTX 20, 30, 40 or 50 card with its current driver. Versions from 0.9.13 on need one;
   other cards, and PCs with none, run version 0.9.12.
 
 | GPU memory | RAM | Biggest model all in memory, roughly |
@@ -1194,7 +1198,7 @@ model is in RAM.
    - **Intel Arc, an older AMD card, an older NVIDIA card (GTX, Tesla V100), or no graphics card:**
      `tierlm-0.9.12-windows-lite.zip` (about 20 MB) from the same 0.9.12 page, with the Vulkan engine.
 
-   0.9.13 is for NVIDIA RTX cards only: AMD follows once the engine has run right on a real AMD card.
+   Versions from 0.9.13 on are for NVIDIA RTX cards only: AMD follows once the engine has run right on a real AMD card.
    Nothing else to install: your normal graphics driver is enough.
 2. Get a model. tierlm uses **GGUF** files, the same ones LM Studio uses; if you already have LM Studio models,
    tierlm can use that folder directly. To download one, pick a size for your computer:

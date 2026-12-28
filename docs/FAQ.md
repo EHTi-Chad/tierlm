@@ -42,7 +42,7 @@ for you. Not for Qwen3.8 Flash-Next (it uses its own draft file) or Nemotron, or
 nothing faster to guess with).
 
 **Does tierlm use two graphics cards?**
-**Not in 0.9.13**, which uses the best NVIDIA card and then RAM. In 0.9.12, yes, when they're the same kind (two NVIDIA cards with CUDA, say): the model fills the first card, then the second,
+**Not since 0.9.13**, which uses the best NVIDIA card and then RAM. In 0.9.12, yes, when they're the same kind (two NVIDIA cards with CUDA, say): the model fills the first card, then the second,
 then system RAM. The setup screen shows a VRAM bar for each card. Different kinds (an NVIDIA and an AMD card) aren't
 combined yet: tierlm uses the bigger one.
 More cards isn't always faster. Keeping the busiest experts in VRAM works with one card for now, and a much slower
@@ -265,7 +265,7 @@ are never used by mistake. `TIERLM_VISION_SHARED=0` looks in the model's own fol
 **How does tierlm choose between my GPU and CPU?**
 Automatically. It uses a dedicated GPU if the model fits in its memory, then integrated graphics, then the CPU
 (the one marked **Will be used**). If a laptop has both Intel and NVIDIA graphics, the NVIDIA one is used. Version
-0.9.13 needs an NVIDIA RTX card; 0.9.12 also runs on the CPU alone. A model too big for the
+Versions from 0.9.13 on need an NVIDIA RTX card; 0.9.12 also runs on the CPU alone. A model too big for the
 GPU is split automatically: as much as fits goes in GPU memory, the rest in RAM, and what doesn't fit in RAM either
 stays on a drive you pick (the SSD tier), read as each word needs it.
 
