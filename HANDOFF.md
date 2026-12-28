@@ -214,7 +214,7 @@ models, exact answers, builds, zips, `C:\dev\referee` and `.claude/transcripts` 
 **Starting on the 5080 PC**, in `C:\dev\tierlm-rebuild`:
 1. `git status`, then `git pull --ff-only` on `rebuild`. Changes there that aren't committed, or a pull that refuses: stop and tell Chad, throw nothing away.
 2. If the pull brought a new `STATUS.md`, read it again: the start of the session showed the old one.
-3. Room on C: (it had 8 GB on Dec 27) before a build; nothing else using the card or much RAM. Chad may have a model loaded in `C:\tierlm`: ask him, don't stop it.
+3. Room on C: (36 GB on Dec 28, after a clean-up) before a build; nothing else using the card or much RAM. Chad may have a model loaded in `C:\tierlm`: ask him, don't stop it.
 4. The full build: `rebuild\referee\pc5080\rel.bat` (server and `tierlm-logits`, into `build-release`). It keeps the version name of the last time; the code is what counts.
    A zip: `C:\dev\referee\build.bat VERSION`. If `build-release` is gone: `scripts\package-windows.bat VERSION` makes it. Anything missing (Visual Studio's C++, CUDA 12.9, Python): ask before installing.
 5. A quick look before any long test: one short chat with Llama 3.2 3B, read.

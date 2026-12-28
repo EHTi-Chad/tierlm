@@ -179,3 +179,4 @@ was slower.
 - When a prompt reader is switched on for a file type, run one file of every family that has that type: Qwen4's IQ3 files were right, Flash-Next's never replied, and the error was thrown away at load.
 - A rule that shares the card's memory is timed with every file kind on the small card, not only the one it was made for: the first 8 GB rule gave UD-IQ3_XXS half as much again and took 30% from two others.
 - Stopping a background test doesn't stop the server it started: look for it under every name the program was copied to, or it answers the next test.
+- **One wrong answer, or one slow greedy reply, is one sample (Dec 28).** Before blaming a build: 60 questions of the same kind to both (`days.py` in `rebuild/results/5080-2026-12-28-release-0915`), the suspect switch off, the exact answer; for speed with guessing, 12 sampled replies a build.
