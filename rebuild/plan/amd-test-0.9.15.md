@@ -3,6 +3,8 @@
 Chad asked for it on Dec 28, 2026: "can we make an AMD ROCm version available for a user to try?" It is a test for one user, not a release.
 Made on the 5080 PC (Chad, Dec 28: he uses the 5090 PC himself). ROCm 10 goes into `C:\rocm-sdk` there that day, with the RX 9070 family's kernels only. The new engine has never run on an AMD card.
 
+**State, Dec 28, 2:45 PM:** steps 2 and most of 3 done (`rebuild/results/5080-2026-12-28-amd-zip`), step 1 not run on this PC. The user's card: RX 9070 XT. Qwen4 comes first (Chad).
+
 ## Before starting
 - The build needs the processor, not the graphics card, and room on C:.
 - Which card does the user have? This plan is for the RX 9070 XT, 9070 and 9070 GRE (gfx1201). Another card: `TIERLM_ROCM_TARGETS` and `TIERLM_AMD_NAME`, its
@@ -18,7 +20,7 @@ Made on the 5080 PC (Chad, Dec 28: he uses the 5090 PC himself). ROCm 10 goes in
 
 ## What its page must say
 - For the RX 9070 family. The first run of this engine on an AMD card: it may write wrong text, stop, or be slow. 0.9.12's ROCm zip stays the version to use.
-- No NVFP4 files (RTX 50 only). Test files: Gemma 4 E4B Q4_K_M, then Qwen4-35B-A3B UD-IQ3_XXS. Text chats first; pictures have never been tried on AMD.
+- No NVFP4 files (RTX 50 only). Test file: Qwen4-35B-A3B UD-IQ3_XXS first (Chad: Qwen4 first). Text chats first; pictures have never been tried on AMD.
 - What to send back: do the replies read right, each reply's specs line, the files in `logs`.
 
 ## What to know when results come
