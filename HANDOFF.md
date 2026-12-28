@@ -109,11 +109,6 @@ right on a real AMD card. Phases 3 to 5 go on after it. He says when it's publis
 5. Speed against 0.9.12's saved numbers for each family; none slower.
 6. A release candidate zip, tried by Chad on the 5090, the 5080 and the 3070 laptop. His test decides.
 
-**The work moves to the 5090 PC with the next session (Chad, Dec 26, 11 PM).** On the 5080 PC: a new session, in a clone at `C:\dev\tierlm-rebuild` (branch `rebuild`). Never touch
-`C:\tierlm`: it's the copy he uses, but its models may be read (`C:\tierlm\models`). First check what's there: Git, Visual Studio 2022 with C++, CUDA 12.9, Python, room on the disk; ask before installing.
-There first: step 1's build and text, 2, 3, and spills to RAM and SSD (16 GB card, 31 GB of RAM). Not there: anything all on a 32 GB card, the floor test, speeds to compare with the 5090's. The test
-data in `C:\dev\referee` and the 5090's build folders aren't in the repo. Paths in the scripts (`G:\Models`, `C:\dev\referee`) are the 5090 PC's. One PC at a time commits; pull before starting.
-
 ### Phase 5: the next release
 Package both builds, update the docs, and Chad releases. **Each build must hold the code for every card
 in scope** (NVIDIA: sm_75, 86, 89, 120; AMD: the 11 targets in `scripts\check-cards.bat`). The preview zips aren't: each is for one card family.
@@ -208,3 +203,25 @@ down, not a pass.
 - **AMD:** ROCm 10 in `C:\rocm-sdk`, with the RX 9070 family's kernel package only (`scripts\install-rocm.bat` gets the others).
   `docs/BUILD.md` has the rest.
 - Build both from the same commit, and never report one as tested because the other was.
+
+---
+
+## 7. Moving the work between the two PCs
+
+Which PC is the development PC: `CLAUDE.md`. One PC at a time commits. Before leaving one: `/handoff`, then a push, at Chad's word. Only what is on GitHub moves:
+models, exact answers, builds, zips, `C:\dev\referee` and `.claude/transcripts` stay on their PC.
+
+**Starting on the 5080 PC**, in `C:\dev\tierlm-rebuild`:
+1. `git status`, then `git pull --ff-only` on `rebuild`. Changes there that aren't committed, or a pull that refuses: stop and tell Chad, throw nothing away.
+2. If the pull brought a new `STATUS.md`, read it again: the start of the session showed the old one.
+3. Room on C: (it had 8 GB on Dec 27) before a build; nothing else using the card or much RAM. Chad may have a model loaded in `C:\tierlm`: ask him, don't stop it.
+4. The full build: `rebuild\referee\pc5080\rel.bat` (server and `tierlm-logits`, into `build-release`). It keeps the version name of the last time; the code is what counts.
+   A zip: `C:\dev\referee\build.bat VERSION`. If `build-release` is gone: `scripts\package-windows.bat VERSION` makes it. Anything missing (Visual Studio's C++, CUDA 12.9, Python): ask before installing.
+5. A quick look before any long test: one short chat with Llama 3.2 3B, read.
+
+**What that PC is for:** a real 16 GB card with 31 GB of RAM, so spills to RAM and SSD. **Not for:** the floor test, a model all on a 32 GB card, speeds to compare
+with the 5090's, `check-cards.bat amd` (no ROCm there). **Its rules:** one model at a time (two locked it up); models in `C:\tierlm\models` are read only, and nothing else in
+`C:\tierlm` is touched; every download needs Chad's OK, with its size. Scripts: `rebuild/referee/pc5080/README.md`; `speed-pair.py` and `zip-try.sh` hold its
+model paths, `every-model.py` the 5090's.
+
+**Starting on the 5090 PC again:** the same pull; its card only after his go that day; then `check-cards.bat amd` for whatever the 5080 PC committed.

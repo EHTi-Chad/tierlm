@@ -54,8 +54,8 @@ settings.
 
 **His PC, git and GitHub**
 - `C:\tierlm` is the copy he uses. Never write there. All work happens under `C:\dev`.
-- The graphics card: lent since Dec 22, until he says he's back at the 5090 PC. After that ask first, each day: it's the PC he
-  works and plays on. Every new session waits for his go before its first use. Always ask before restarting the preview.
+- The 5090's graphics card: Chad is back at that PC since Dec 28 and works and plays on it. Ask first, each day: every session there waits for his go
+  before its first use. Always ask before restarting the preview. **The 5080 PC is the development PC meanwhile, its card included (Chad, Dec 28), until he says otherwise.**
 - Push, publish and release only when he says so. The repo is public: nothing private in it.
 - Commits are authored `ehti-chad <chad@ehti.ca>`, plain messages, no session links.
 - One branch only (Chad, Dec 24): `rebuild` on https://github.com/EHTi-Chad/tierlm. Unfinished work goes on it switched off, not on a branch of its own. `main` is what visitors see: since Dec 27 it is this branch (Chad), brought level with it by a merge at each release, never by a force push.
@@ -68,7 +68,7 @@ whether it's a good time for a new session. Each fact lives in one file: a rule 
 `HANDOFF.md`, today's state in `STATUS.md`, a model's state in `rebuild/MODELS.md`. This file stays under 150 lines; if it won't
 fit, the lessons move to `rebuild/LESSONS.md`. A rule is never cut.
 
-## Where things are on the 5090 PC (the development PC again from the next session after Dec 26, 11 PM, Chad)
+## Where things are on the 5090 PC (Chad's own again since Dec 28)
 
 | Path | What |
 |---|---|
@@ -83,9 +83,9 @@ fit, the lessons move to `rebuild/LESSONS.md`. A rule is never cut.
 | `G:\Models` | models, `<publisher>\<model>\` |
 | `C:\dev\gh-cli\bin\gh.exe` | GitHub CLI, signed in as him (he can have it signed out) |
 
-## Where things are on the 5080 PC (the development PC on Dec 26, evening)
+## Where things are on the 5080 PC (the development PC since Dec 28, Chad)
 
-These paths are that PC's only. Its scripts are kept in `rebuild\referee\pc5080` (README there); its test models and exact answers are only there.
+Starting there: `HANDOFF.md`, section 7. These paths are that PC's only. Its scripts are kept in `rebuild\referee\pc5080` (README there); its test models and exact answers are only there.
 
 | Path | What |
 |---|---|
