@@ -98,7 +98,8 @@ Extract the zip into a new folder. To keep your models, settings and chats, copy
 
 ### How it was tested
 
-@@TESTED@@
+- **This version's programs, on an RTX 5080:** 13 model files from VRAM, RAM and the SSD, prompts of about 300 to 11,600 tokens with a hidden code to find. All codes were found but two of GLM-4.7-Flash's four, and OLMoE refused one prompt longer than its 4,096-token limit. Pictures were right, and "Find the fastest settings" took about two minutes. With the card held to 8 GB, Qwen4 UD-Q4_K_M found all four codes and wrote code at 122 tok/s.
+- **GLM-4.7-Flash can miss a detail hidden in a text.** 0.9.14 did too, with one of these prompts.
 - Speeds are our own test runs, with nothing drawn on screen; a chat page reads a little lower. Your card, RAM and drive will change them.
 - **The code for RTX 20, 30 and 40 cards is built in, but this version hasn't been run on those cards yet.** 0.9.14 ran on an RTX 3070 laptop. If you have one, please [tell us how it goes](https://github.com/EHTi-Chad/tierlm/issues).
 - Windows Defender blocked one of our earlier test builds (`Trojan:Script/Wacatac.B!ml`, a guess by its machine learning); two scans on another PC found nothing. If it blocks this one, please tell us.
