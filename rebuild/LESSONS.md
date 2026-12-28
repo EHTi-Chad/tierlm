@@ -172,3 +172,6 @@ was slower.
 - An index that means "nowhere" must stop the reply, never count as zeros: a lost expert wrote broken code for five days with no error (0.9.13).
 - Judge code replies with a compiler, complete ones, after the page's own order of use ("Find the fastest settings", a chat, a long prompt, a chat) and with a RAM pool: short single replies after a plain load showed nothing.
 - No test on the PC while Chad loads a model there, and no build on the drive a test reads from.
+- A bigger piece reads faster in the bare timing (8,170 tok/s against 6,840) but takes more lent experts, so in a chat 4,096 was as fast to read and the reply began 20% faster: choose such sizes in `mix.sh`, not in the timing tool.
+- A wait condition that greps a word must not find it in the script's own printed source: two queued jobs started early and spoiled a page run (Dec 27). One queue, one job at a time.
+- A window larger than the screen is cut to it by Windows: 4K drawing can't be tested on a 1080p screen.

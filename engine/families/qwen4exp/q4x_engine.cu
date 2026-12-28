@@ -27,6 +27,8 @@
 #include "../../kernels/gemm_q8.cuh"
 #include "../../kernels/attn_t.cuh"
 #include "../../kernels/attn_r.cuh"
+#include "../../kernels/attn_u.cuh"
+#include "../../kernels/gdn_tc.cuh"
 #include "../../kernels/mla.cuh"
 #include "../../kernels/gemm_fp4.cuh"
 #if defined(TLM_NV4)
@@ -370,6 +372,16 @@ public:
     bool dfl_emb_rows = false;          // the block from bemb's rows (dfl_debug; Drafter::embd unset: the anchor's row copied in)
     bool dfl_mask_rows = false;         // bemb's rows 1.. hold the mask token's
     float * h_demb = nullptr;           // pinned: the anchor's row
+    // A prompt's rows for the drafter (dfl_context_many): so many rounds of dfl_cap rows are on their way at once, each with pinned
+    // memory of its own. TIERLM_Q4X_DFL_PROMPT=0: one round at a time, waited for, as before
+    static constexpr int kDflRounds = 16;
+    const bool dfl_prompt = !(std::getenv("TIERLM_Q4X_DFL_PROMPT") && std::getenv("TIERLM_Q4X_DFL_PROMPT")[0] == '0');
+    float * h_drows = nullptr;          // [kDflRounds][dfl_cap][TW] (null: the old way)
+    Step * h_dsc = nullptr;             // [kDflRounds]
+#if !defined(TLM_HOST_EMU)
+    cudaEvent_t dfl_ev[kDflRounds] = {};    // a round's copies have left its memory
+    cudaGraphExec_t dmgraph = nullptr;      // a round without its copies
+#endif
 
     // sizes
     int E = 0, HC = 0, S = 0, Hk = 0, Hv = 0, CD = 0, nh = 0, nkv = 0, hd = 0, K_ple = 0, n_gdn = 0, ss = 0, top = 0, vstride = 0;
@@ -1977,13 +1989,13 @@ public:
     // W context rows (h_dtaps, positions in DflIn::sc) -> fc, hidden norm -> each layer's keys (normed, rotated) and
     // values, f16 into the ring rows pos % window
     struct ProdT { bool & f; bool was; ProdT(bool & x, bool on) : f(x), was(x) { f = on; } ~ProdT() { f = was; } };
-    bool dfl_ctx_part(int W) {
+    bool dfl_ctx_part(int W, bool there = false) {          // (there: the rows are in dtap already, as with pend_dev)
         const ProdT pt(prod_t, dfl_tier_t), ptc(prod_tc, dfl_tc()), pdf(prod_dfl, true);
         const Drafter & d = m.dfl;
         const int KD = d.n_kv * d.head_dim;
         const Step * st = &d_din->sc;
         cur = &d_din->sc;
-        if (!pend_dev) copy(dtap, h_dtaps, (size_t) W * TW * 4, H2D);   // (pend_dev: the rows are in dtap already)
+        if (!pend_dev && !there) copy(dtap, h_dtaps, (size_t) W * TW * 4, H2D);   // (pend_dev: the rows are in dtap already)
         go("k_quant", k_quant, dim3(qblocks(W, TW)), dim3(128), 0, (const float *) dtap, TW, TW, dtapq, TW / 32, st);
         dprof_mark(1);
         if (!products({{d.fc, wseg(d.fc, WE_STORE, dx, E)}}, dtapq, TW / 32, TW, W, "drafter fc")) return false;
@@ -2123,6 +2135,44 @@ public:
         dfl_pop(k);
         return 0;
     }
+    // The rows kept (pend, on the host) and n more right after them, many rounds of dfl_cap: the same rounds dfl_flush would make, the same
+    // kernels on the same rows in the same order, but queued one behind the other and waited for once, at the end. The last 1 to
+    // dfl_cap rows stay in pend, as there. A round's rows and Step are copied from pinned memory of its own, written again only once
+    // the card has taken them (its event); on the card every round uses dtap and d_din->sc in turn (one stream: in order).
+    int dfl_context_many(const float * taps, int n) {
+        const int have = pend_n, total = have + n, cap = dfl_cap;
+        int at = total > m.dfl.window ? total - m.dfl.window : 0;      // (rows a later one of the same ring row replaces: left out)
+        bool ok = true;
+        for (int b = 0; ok && total - at > cap; at += cap, ++b) {
+            const int j = b % kDflRounds;
+#if !defined(TLM_HOST_EMU)
+            if (b >= kDflRounds && cudaEventSynchronize(dfl_ev[j]) != cudaSuccess) { ok = fail("the drafter's rows failed on the card"); break; }
+#endif
+            float * rows = h_drows + (size_t) j * cap * TW;
+            const int old = at < have ? std::min(cap, have - at) : 0;  // (rows of this round still in pend)
+            if (old > 0) std::memcpy(rows, pend.data() + (size_t) at * TW, (size_t) old * TW * 4);
+            std::memcpy(rows + (size_t) old * TW, taps + (size_t) (at + old - have) * TW, (size_t) (cap - old) * TW * 4);
+            Step & sc = h_dsc[j];
+            sc.n = cap; sc.pos0 = pend_pos + at; sc.undo = 0; sc.n_keep = cap;
+            for (int c = 0; c < WMAX; ++c) sc.pos[c] = sc.pos0 + (c < cap ? c : cap - 1);
+            r_copy(dtap, rows, (size_t) cap * TW * 4, H2D, stream);
+            r_copy(&d_din->sc, &sc, sizeof(Step), H2D, stream);
+#if !defined(TLM_HOST_EMU)
+            if (cudaEventRecord(dfl_ev[j], stream) != cudaSuccess) { ok = fail("the drafter's rows failed on the card"); break; }
+            void * slot = &dmgraph;
+#else
+            void * slot = nullptr;
+#endif
+            ok = run_rec(slot, "dflash-context-rows", cap, [&] { return dfl_ctx_part(cap, true); });
+            if (b % 4 == 3) r_kick(stream);
+        }
+        std::string e2;
+        if (!r_sync(stream, e2) && ok) ok = fail(e2);                  // (after an error too: nothing may still read the pinned memory)
+        if (!ok) return 1;
+        pend.assign(taps + (size_t) (at - have) * TW, taps + (size_t) n * TW);   // (at > have here: dfl_context sends more than 2 dfl_cap rows)
+        pend_pos += at; pend_n = total - at;
+        return 0;
+    }
     int dfl_context(const float * taps, int n, int pos0) override {
         if (!m.dfl.on || family) { err = "no DFlash drafter in this engine"; return 1; }
         if (n <= 0) return 0;
@@ -2133,6 +2183,7 @@ public:
         if (pend_n > 0 && pos0 != pend_pos + pend_n && dfl_flush(pend_n)) return 1;   // (not the next rows: what's kept first)
         while (pend_n > dfl_cap) if (dfl_flush(dfl_cap)) return 1;
         if (pend_n == 0) pend_pos = pos0;
+        if (h_drows && pend_n + n > 2 * dfl_cap) return dfl_context_many(taps, n);
         pend.insert(pend.end(), taps, taps + (size_t) n * TW);
         pend_n += n;
         if (pend_n > m.dfl.window) dfl_pop(pend_n - m.dfl.window);     // (rows a later one of the same ring row replaces)
@@ -2385,7 +2436,56 @@ public:
         return !a.empty() ? a : pf_refuse(k, pos0 + c0, n_logits);
     }
     int prefill_max() const override { return pf_max > 0 ? pf_max : pf_cap(); }
-    int pf_cap() const { const char * e = std::getenv("TIERLM_Q4X_PREFILL_MAX"); const int v = e ? std::atoi(e) : o.prefill_most > 0 ? o.prefill_most : 2048; return v < 48 ? 48 : v > 4096 ? 4096 : v / 16 * 16; }
+    int pf_cap() const {
+        const char * e = std::getenv("TIERLM_Q4X_PREFILL_MAX");
+        const int v = e ? std::atoi(e) : o.prefill_most > 0 ? o.prefill_most : 2048, most = !e && pf_big_ok() ? 8192 : 4096;
+        return v < 48 ? 48 : v > most ? most : v / 16 * 16;
+    }
+    // ---- pieces of 4,096 or 8,192 tokens (the caller's TIERLM_Q4X_PREFILL_PIECE, through Options::prefill_most): Qwen4's family only ----
+    // Their working memory shares places: what only DeltaNet, only attention, only the experts or only the n-gram step uses lies in one place (a layer
+    // runs them one after another on one stream), and the mixers' and gp's rows are for a slice of the columns. TIERLM_Q4X_PREFILL_SHARE=1: the same
+    // layout at 2,048 (tests: the same bits as without)
+    static constexpr int kPfBase = 2048;
+    bool pf_big_ok() const { return !m.plain && !m.nc && !m.nm && !m.mla && !m.d4 && !m.ink && !m.g4 && !m.gpo && !m.sn && HC > 1 && !dn_model(); }
+    bool pf_share = false;
+    size_t pf_gpf = 0;                                  // floats gp holds (0: pf_max rows of all the streams)
+    size_t pf_gp_room() const { return pf_gpf ? pf_gpf : (size_t) pf_max * HC * E; }
+    float * plkp = nullptr, * plgp = nullptr;           // the n-gram step's keys and gated values, [n][HC E] each (not shared: gp and xnp)
+    enum { PG_OWN = 0, PG_GDN, PG_ATT, PG_EXP, PG_PLE, PG_N };      // whose place a buffer lies in
+    struct PfItem { void ** p; size_t bytes; int g; };
+    static size_t pf_al(size_t b) { return (b + 255) & ~(size_t) 255; }
+    // the buffers from base on: each one's own first, then the groups', all from the same place. Null: only how many bytes
+    static size_t pf_place(const std::vector<PfItem> & list, char * base) {
+        size_t own = 0, top = 0;
+        for (const PfItem & e : list) if (e.g == PG_OWN) { if (base) *e.p = base + own; own += pf_al(e.bytes); }
+        top = own;
+        for (int g = 1; g < PG_N; ++g) {
+            size_t at = own;
+            for (const PfItem & e : list) if (e.g == g) { if (base) *e.p = base + at; at += pf_al(e.bytes); }
+            top = std::max(top, at);
+        }
+        return top;
+    }
+    // lent memory: the piece sizes it can be used for and what each needs from the range's start on, smallest first; and the size to use from now on
+    std::vector<std::pair<int, size_t>> pf_steps;
+    int prefill_steps(int * n, size_t * bytes, int most) const override {
+        if (!pf_lent) return 0;
+        int k = 0;
+        for (const auto & s : pf_steps) if (k < most) { n[k] = s.first; bytes[k++] = s.second; }
+        return k;
+    }
+    bool prefill_use(int n) override {
+        if (n == pf_max) return true;
+        bool ok = false;
+        for (const auto & s : pf_steps) ok = ok || s.first == n;
+        if (!pf_mem || !ok) return false;
+        std::vector<PfItem> list;
+        pf_list(n, list);
+        pf_place(list, (char *) pf_mem);
+        if (!pf_share) { plkp = gp; plgp = xnp; }
+        pf_max = n;
+        return true;
+    }
     bool pf_ones(int N) {                               // (one stream: every block's output is added whole)
         if (!m.plain) return true;
         const std::vector<float> one((size_t) N, 1.0f);
@@ -2393,29 +2493,33 @@ public:
         r_copy(injfp, one.data(), one.size() * 4, H2D, stream);
         return r_sync(stream, e1) || fail(e1);
     }
-    bool pf_alloc() {
-        if (m.nc || m.nm) return nc_pf_alloc();
-        if (pf_mem) return true;
-        const int N = pf_cap(), NU = m.n_expert_used, F = m.n_ff_exp, F2 = ff_w(), D = m.qsa_dim > 0 ? m.qsa_dim : 32;
+    // the reader's buffers for pieces of N tokens, and the counts that go with N (pf_tiles, pf_pairs, ncp_*)
+    void pf_list(int N, std::vector<PfItem> & list) {
+        const int NU = m.n_expert_used, F = m.n_ff_exp, F2 = ff_w(), D = m.qsa_dim > 0 ? m.qsa_dim : 32;
         const int ps = CD + S * Hv, QD = m.qsa_heads * m.qsa_dim > 0 ? m.qsa_heads * m.qsa_dim : 32, NQ = m.n_qsa > 0 ? m.n_qsa * m.qsa_dim : 1;
         const int oqw = m.mla ? nh * m.v_dim / 32 : (S * Hv > nh * hd ? S * Hv : nh * hd) / 32, ntap = (int) o.tap_layers.size();
         pf_tiles = (N * NU + 15) / 16 + m.n_expert;        // (tiles of 16 columns: the most there can be)
         // (experts in RAM: the products run a batch at a time, so their working memory is smaller)
         const bool dense_ram = dn_model(), in_ram = (!ramx.empty() || m.ink) && !dense_ram;   // (Inkling 2: the same path for experts in VRAM)
-        if (dense_ram && !dn_plan()) return fail("feed-forward parts in RAM the engine can't copy itself");
         pf_pairs = in_ram ? std::min(N * NU, std::max(N, 8192)) : N * NU;
         if (in_ram) { ncp_pairs = pf_pairs; ncp_tiles = N * NU / 16 + 2 * m.n_expert + 16; ncp_ords = m.n_expert + N * NU / ncp_pairs + 4; pf_ring_size(); }
         const int nti = std::max(pf_tiles, ncp_tiles);
-        size_t off = 0;
-        std::vector<std::pair<void **, size_t>> list;
-        auto take = [&](void ** p, size_t bytes) { list.push_back({p, bytes}); };
+        const bool sh = pf_share;
+        const int sub = std::min(N, pf_sub());          // (shared: columns the mixers' own buffers hold)
+        int grp = PG_OWN;
+        auto place_in = [&](int g) { grp = sh ? g : PG_OWN; };
+        auto take = [&](void ** p, size_t bytes) { list.push_back({p, bytes, grp}); };
 #define PT(ptr, T, n) take((void **) &ptr, (size_t) (n) * sizeof(T))
         PT(injfp, float, (size_t) N * HC);              // (first: it keeps its values, dn_lend's parts lie behind it)
         PT(Xp, float, (size_t) N * HC * E); PT(hp, float, (size_t) N * E); PT(hqp, A8g, (size_t) N * E / 32);
         PT(embp, float, (size_t) N * E); PT(plep, float, (size_t) N * (K_ple > 0 ? K_ple : 32)); PT(yp, float, (size_t) N * E);
         const size_t w1 = m.d4 || m.ink ? 0 : 1, w2 = m.d4 ? 0 : 1;     // (V4, Inkling 2: its streams and attention run in the step's own memory)
+        place_in(PG_GDN);
         PT(projp, float, (size_t) N * ps); PT(bap, float, (size_t) N * 2 * Hv); PT(cvp, float, (size_t) N * CD); PT(op, float, (size_t) N * S * Hv);
-        PT(ctlp, float, (size_t) (Hv > 0 ? Hv : 1) * ((N + kPfGdnC - 1) / kPfGdnC) * kPfGdnCtl); PT(oqp, A8g, (size_t) N * oqw * w1);
+        PT(ctlp, float, (size_t) (Hv > 0 ? Hv : 1) * ((N + kPfGdnC - 1) / kPfGdnC) * kPfGdnCtl);
+        place_in(PG_OWN);
+        PT(oqp, A8g, (size_t) N * oqw * w1);
+        place_in(PG_ATT);
         if (m.mla) {
             const int sub = mla_sub(N), ql = std::max(32, m.q_lora);
             PT(qgp, float, (size_t) N * nh * mla_qw()); PT(kkp, float, (size_t) N * hd); PT(qbufp, float, (size_t) sub * nh * hd); PT(mla_op, float, (size_t) sub * nh * kMlaR);
@@ -2423,14 +2527,39 @@ public:
         } else if (!m.d4 && !m.ink) {
         PT(qgp, float, (size_t) N * 2 * nh * hd); PT(kkp, float, (size_t) N * nkv * hd); PT(vvp, float, (size_t) N * nkv * hd); PT(qbufp, float, (size_t) N * nh * hd);
         }
-        PT(iqp, float, (size_t) N * QD * w1); PT(ikp, float, (size_t) N * D * w1); PT(iqbufp, float, (size_t) N * QD * w1); PT(idxp, float, (size_t) N * NQ);
+        PT(iqp, float, (size_t) N * QD * w1); PT(ikp, float, (size_t) N * D * w1); PT(iqbufp, float, (size_t) N * QD * w1);
+        place_in(PG_OWN);
+        PT(idxp, float, (size_t) N * NQ);
+        place_in(PG_ATT);
+        if (pf_u_can()) {
+            const int G = nh / nkv, tb = m.qsa_budget / 4;
+            PT(pfsel, int, (size_t) N * tb); PT(pfinfo, int, (size_t) N * 2); PT(pfuni, int, (size_t) (N / (64 / G) + 1) * pf_uni_stride(G, tb));
+        }
+        place_in(PG_OWN);
         PT(selp, int, (size_t) N * NU); PT(wselp, float, (size_t) N * NU); PT(sgp, float, N); PT(posp, int, N);
         PT(mcnt, int, m.n_expert); PT(mpos, int, (size_t) N * NU); PT(minv, int, (size_t) N * NU); PT(mte, int, nti); PT(mtp0, int, nti);
-        PT(mtn, int, nti); PT(mnt, int, std::max(4, ncp_ords)); PT(gup, float, (size_t) pf_pairs * 2 * F); PT(actp, A8g, (size_t) pf_pairs * F / 32);
+        PT(mtn, int, nti); PT(mnt, int, std::max(4, ncp_ords));
+        place_in(PG_EXP);
+        PT(gup, float, (size_t) pf_pairs * 2 * F); PT(actp, A8g, (size_t) pf_pairs * F / 32);
         PT(ydp, float, (size_t) N * NU * E); PT(shgup, float, (size_t) N * 2 * (F2 > 0 ? F2 : 32)); PT(shactp, A8g, (size_t) N * (F2 > 0 ? F2 : 32) / 32);
+        place_in(PG_OWN);
         PT(yshp, float, (size_t) N * E); PT(tapsp, float, (size_t) N * (ntap > 0 ? ntap : 1) * E); PT(pfst, Step, N / 16 + 1);
+        if (sh) {                                       // (the norms' factors, not whole rows; dnp: the pieces of a slice (pf_mixer_part), or the n-gram step's gates)
+            PT(xnp, float, (size_t) sub * HC); PT(xqp, A8g, (size_t) sub * HC * E / 32); PT(dnp, float, std::max((size_t) std::max(sub * 4, 8192) * (m.hc_rank + HC), (size_t) N * HC)); PT(zqp, A8g, (size_t) sub * std::max(32, m.hc_rank) / 32);
+            pf_gpf = (size_t) std::min(N, std::max(sub, kPfBase)) * HC * E;
+            PT(gp, float, pf_gpf);
+            place_in(PG_PLE);
+            if (K_ple > 0) { PT(plkp, float, (size_t) N * HC * E); PT(plgp, float, (size_t) N * HC * E); }
+            place_in(PG_OWN);
+        } else {
         PT(xnp, float, (size_t) N * HC * E * w1); PT(xqp, A8g, (size_t) N * HC * E / 32 * w1); PT(dnp, float, (size_t) std::max(N * 4, 8192) * (m.hc_rank + HC) * w1); PT(zqp, A8g, (size_t) N * std::max(32, m.hc_rank) / 32);
-        PT(gp, float, (size_t) N * HC * E * w2); PT(ptok, int32_t, N); PT(pleqp, A8g, (size_t) N * std::max(32, K_ple) / 32); PT(h16p, uint16_t, (size_t) N * E * w2); PT(act16p, uint16_t, (size_t) pf_pairs * F * w2); PT(rlogp, float, (size_t) N * (m.n_expert + 1));
+        PT(gp, float, (size_t) N * HC * E * w2);
+        }
+        PT(ptok, int32_t, N); PT(pleqp, A8g, (size_t) N * std::max(32, K_ple) / 32); PT(h16p, uint16_t, (size_t) N * E * w2);
+        place_in(PG_EXP);
+        PT(act16p, uint16_t, (size_t) pf_pairs * F * w2);
+        place_in(PG_OWN);
+        PT(rlogp, float, (size_t) N * (m.n_expert + 1));
         if (m.sn) { PT(X2p, float, (size_t) N * sn::kMS * E); PT(injf2p, float, (size_t) N * sn::kMS); }
         if (m.ink) ink_pf_list(N, [&](void ** p, size_t bytes) { take(p, bytes); });
         size_t hk = 0, hv = 0;                          // (keys and values in RAM: a slice of them, and the rows' running sums)
@@ -2441,12 +2570,41 @@ public:
         if (dense_ram) take((void **) &dn_ring, (size_t) dn_n * dn_bytes);
         if (in_ram) { PT(xscp, float, (size_t) 4 * m.n_expert); take((void **) &ncp_ring, (size_t) kNcPfRing * ncp_room * ncp_xb); }
 #undef PT
-        for (auto & e : list) off += (e.second + 255) & ~(size_t) 255;
-        if (dense_ram) { const size_t more = dn_even(off - ((list[0].second + 255) & ~(size_t) 255)); if (more) { list.push_back({&dn_pad, more}); off += more; } }
-        if (o.prompt_range && in_ram && !m.d4 && !m.ink) { pf_mem = o.prompt_range(o.prompt_range_user, off); pf_lent = pf_mem != nullptr; }
-        if (!pf_mem && !r_alloc(&pf_mem, off)) return fail("not enough VRAM for reading prompts at once (TIERLM_Q4X_PREFILL_MAX smaller?)");
-        off = 0;
-        for (auto & e : list) { *e.first = (char *) pf_mem + off; off += (e.second + 255) & ~(size_t) 255; }
+    }
+    bool pf_alloc() {
+        if (m.nc || m.nm) return nc_pf_alloc();
+        if (pf_mem) return true;
+        const int NU = m.n_expert_used;
+        const bool dense_ram = dn_model(), in_ram = (!ramx.empty() || m.ink) && !dense_ram;
+        if (dense_ram && !dn_plan()) return fail("feed-forward parts in RAM the engine can't copy itself");
+        int N = pf_cap();
+        {
+            const char * se = std::getenv("TIERLM_Q4X_PREFILL_SHARE");
+            pf_share = pf_big_ok() && ((N > kPfBase && !std::getenv("TIERLM_Q4X_PREFILL_MAX")) || (se && se[0] == '1'));
+        }
+        std::vector<PfItem> list;
+        size_t off = 0;
+        for (;; N /= 2) {                               // (a larger piece without room: half of it, down to 2,048)
+            list.clear();
+            pf_list(N, list);
+            off = pf_place(list, nullptr);
+            if (dense_ram) { const size_t more = dn_even(off - pf_al(list[0].bytes)); if (more) { list.push_back({&dn_pad, more, PG_OWN}); off += more; } }
+            if (o.prompt_range && in_ram && !m.d4 && !m.ink) { pf_mem = o.prompt_range(o.prompt_range_user, off); pf_lent = pf_mem != nullptr; }
+            if (pf_mem || r_alloc(&pf_mem, off)) break;
+            pf_mem = nullptr;
+            if (!pf_share || N / 2 < kPfBase) return fail("not enough VRAM for reading prompts at once (TIERLM_Q4X_PREFILL_MAX smaller?)");
+            std::fprintf(stderr, "engine: no room to read prompts %d tokens at once (%.0f MB): %d\n", N, off / 1e6, N / 2);
+        }
+        pf_place(list, (char *) pf_mem);
+        if (!pf_share) { plkp = gp; plgp = xnp; }
+        pf_steps.clear();
+        if (pf_share && pf_lent) {                      // (lent: a short prompt takes only what a smaller piece needs)
+            std::vector<PfItem> l2;
+            for (int k = std::min(N, kPfBase); k < N; k *= 2) { l2.clear(); pf_list(k, l2); pf_steps.push_back({k, pf_place(l2, nullptr)}); }
+            pf_steps.push_back({N, off});
+            l2.clear();
+            pf_list(N, l2);                             // (the counts of N again)
+        }
         std::fprintf(stderr, "engine: long prompts are read %d tokens at once (%.0f MB on the card%s)\n", N, off / 1e6, pf_lent ? ", between prompts lent to experts" : "");
         if (!pf_lent && !pf_ones(N)) return false;
         if (!r_alloc_host((void **) &h_pfst, sizeof(Step) * (N / 16 + 1)) || !r_alloc_host((void **) &h_pos, (size_t) N * 4) ||
@@ -2491,13 +2649,22 @@ public:
     }
     // TIERLM_Q4X_PREFILL_Q8=0: Q8_0 products by gemm.cuh's kernel, not the streamed one (gemm_q8.cuh; NVIDIA with int8 tiles of 32)
     bool pf_q8 = false;
+    bool pf_q8_runs = false;                            // TIERLM_Q4X_Q8_RUNS=0: its inputs loaded in pieces of 16 and 4 bytes, not a column's whole run at once (the same bits)
+    bool pf_upgate = false;                             // (TIERLM_Q4X_HC_UPGATE=0: not) a mixer's up product and its gate in one kernel (k_pf_hc_upgate; the same bits)
     bool pf_fp4 = false;                                // TIERLM_Q4X_PREFILL_FP4=0: NVFP4 experts by gemm.cuh's kernel (gemm_fp4.cuh; NVIDIA sm_90+)
+    bool pf_fuse = false;                               // TIERLM_Q4X_PREFILL_FUSE=1: their gate, up and SwiGLU in one kernel (GF4_GLU); off unless asked for
     bool pf_att_r = false;                              // TIERLM_Q4X_PREFILL_ATT=0: attention by threads (k_pf_attn), 1: attn_t.cuh's, else attn_r.cuh's (NVIDIA sm_80+)
     struct PfGrp { const uint8_t * w; int t0, nt, ord; };   // a run of the experts plan's tiles and the matrices they index (nc_prefill.inc)
     const PfGrp * pf_grp = nullptr;                     // what a grouped product takes; null: the whole plan
     bool pf_by_id = false;
     int32_t * ptok = nullptr;                           // the prompt's tokens on the card
     A8g * pleqp = nullptr;                              // the n-gram rows of every column
+    // TIERLM_Q4X_PF_SPARSE: attention past QSA's budget for a whole piece at once (attn_u.cuh); 0: 16 tokens at a time
+    bool pf_att_u = false;
+    // TIERLM_Q4X_GDN_TC: DeltaNet's scan on the f16 tensor cores (gdn_tc.cuh; NVIDIA sm_80+). 1: every operand in two parts; 2: the memory, q and k in f16
+    // alone (faster, coarser); 0, for now the default: by threads
+    int pf_gdn_tc = 0;
+    int * pfsel = nullptr, * pfinfo = nullptr, * pfuni = nullptr;   // each token's blocks, whether it is past the budget, the tiles' joined lists
     uint16_t * h16p = nullptr, * act16p = nullptr;
     // TIERLM_Q4X_PREFILL_PROF=1: where a prompt's time goes, waiting for the card after each stage (so the total is slower than without)
     const bool pf_prof = std::getenv("TIERLM_Q4X_PREFILL_PROF") && std::getenv("TIERLM_Q4X_PREFILL_PROF")[0] != '0';
@@ -2533,7 +2700,9 @@ public:
         if (grouped && pf_grp) { p.w = pf_grp->w; p.t_exp += pf_grp->t0; p.t_p0 += pf_grp->t0; p.t_n += pf_grp->t0; p.ntiles += pf_grp->ord; }
 #if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
         if (pf_q8 && w.type == T_Q8_0 && !grouped && gemm_q8_ok(p, parts)) {
-            go("k_gemm_q8", k_gemm_q8, dim3((unsigned) ((N + kGq8B - 1) / kGq8B), (unsigned) ((p.M + kGq8B - 1) / kGq8B), (unsigned) parts), dim3(kGq8Threads), gemm_q8_smem(), p, part_stride);
+            const dim3 g((unsigned) ((N + kGq8B - 1) / kGq8B), (unsigned) ((p.M + kGq8B - 1) / kGq8B), (unsigned) parts);
+            if (pf_q8_runs) go("k_gemm_q8<runs>", k_gemm_q8<true>, g, dim3(kGq8Threads), gemm_q8_smem(true), p, part_stride);
+            else go("k_gemm_q8", k_gemm_q8<false>, g, dim3(kGq8Threads), gemm_q8_smem(false), p, part_stride);
             return err.empty();
         }
 #endif
@@ -2568,7 +2737,7 @@ public:
         const int M = (int) w.ne1, blocks = ((N + kGq8B - 1) / kGq8B) * ((M + kGq8B - 1) / kGq8B);
         int q = 1;
         if (on && pf_q8 && !m.d4 && w.type == T_Q8_0 && w.nb1 % 16 == 0 && (uintptr_t) w.data % 16 == 0)
-            while (q < 8 && blocks * q * 2 <= sms + sms / 4 && K % (128 * q * 2) == 0 && (size_t) N * M * q * 2 <= (size_t) pf_max * HC * E) q *= 2;
+            while (q < 8 && blocks * q * 2 <= sms + sms / 4 && K % (128 * q * 2) == 0 && (size_t) N * M * q * 2 <= pf_gp_room()) q *= 2;
         if (q > 1) {
             if (!gemm_go(w, x, xs, K, gp, M, N, what, nullptr, nullptr, false, 0, 0, -1, q, (int64_t) N * M)) return false;
             go("k_pf_router_sum", k_pf_router_sum, dim3((unsigned) ((M + 255) / 256), (unsigned) N), dim3(256), 0, (const float *) gp, q, M, N, y, (int) ys);
@@ -2582,15 +2751,22 @@ public:
     bool pf_rows_f(const Mat & w, int rows, float * out, int stride, int n) {
         const int rk = E / kPfRtK;
         if ((w.type != T_F32 && w.type != T_F16 && w.type != T_BF16) || E % kPfRtK || (size_t) rk * rows > (size_t) HC * E) return false;
-        const dim3 rg((unsigned) ((n + 31) / 32), (unsigned) ((rows + 63) / 64), (unsigned) rk);
         const uint8_t * rw = (const uint8_t *) w.data;
         const int64_t rb = (int64_t) w.nb1;
-        if (w.type == T_F32) go("k_pf_router<F32>", k_pf_router<T_F32>, rg, dim3(256), 0, rw, rb, (const float *) hp, E, rows, n, gp);
-        else if (w.type == T_F16) go("k_pf_router<F16>", k_pf_router<T_F16>, rg, dim3(256), 0, rw, rb, (const float *) hp, E, rows, n, gp);
-        else go("k_pf_router<BF16>", k_pf_router<T_BF16>, rg, dim3(256), 0, rw, rb, (const float *) hp, E, rows, n, gp);
-        go("k_pf_router_sum", k_pf_router_sum, dim3((unsigned) ((rows + 255) / 256), (unsigned) n), dim3(256), 0, (const float *) gp, rk, rows, n, out, stride);
+        const int most = pf_gpf ? (int) std::min((size_t) n, pf_gpf / ((size_t) rk * rows) / 32 * 32) : n;      // (columns gp has room for at a time)
+        if (most < 1) return false;
+        for (int c0 = 0; c0 < n; c0 += most) {
+            const int c = std::min(most, n - c0);
+            const dim3 rg((unsigned) ((c + 31) / 32), (unsigned) ((rows + 63) / 64), (unsigned) rk);
+            const float * const x = hp + (size_t) c0 * E;
+            if (w.type == T_F32) go("k_pf_router<F32>", k_pf_router<T_F32>, rg, dim3(256), 0, rw, rb, x, E, rows, c, gp);
+            else if (w.type == T_F16) go("k_pf_router<F16>", k_pf_router<T_F16>, rg, dim3(256), 0, rw, rb, x, E, rows, c, gp);
+            else go("k_pf_router<BF16>", k_pf_router<T_BF16>, rg, dim3(256), 0, rw, rb, x, E, rows, c, gp);
+            go("k_pf_router_sum", k_pf_router_sum, dim3((unsigned) ((rows + 255) / 256), (unsigned) c), dim3(256), 0, (const float *) gp, rk, rows, c, out + (size_t) c0 * stride, stride);
+        }
         return true;
     }
+    static constexpr int kPfGridRows = 32768;           // rows a launch: a grid's y goes to 65,535, and 8,192 tokens have 65,536 picks
 #if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
     // TIERLM_Q4X_PREFILL_NV4 (off): the RTX 50's own 4-bit products (gemm_nv4.cu), the activations in 4 bits too. 1: gate, up and down; g: gate and
     // up only; d: down only. TIERLM_Q4X_NV4_TRIES (8): scales tried for every 16 activations
@@ -2608,9 +2784,11 @@ public:
 #if defined(TLM_NV4)
         if (nv4 & NV_DOWN) { if (err.empty()) nv_did(nv4_quant_swiglu(stream, pdl, cc_major, gu, 2 * F, F, P, (uint8_t *) out, nv4_tries), "nv4_quant_swiglu"); return; }
 #endif
-        go("k_pf_swiglu_f16", k_pf_swiglu_f16, dim3((unsigned) ((F + 255) / 256), (unsigned) P), dim3(256), 0, gu, (int64_t) 2 * F, F, out);
+        for (int p0 = 0; p0 < P; p0 += kPfGridRows)
+            go("k_pf_swiglu_f16", k_pf_swiglu_f16, dim3((unsigned) ((F + 255) / 256), (unsigned) std::min(kPfGridRows, P - p0)), dim3(256), 0, gu + (size_t) p0 * 2 * F, (int64_t) 2 * F, F, out + (size_t) p0 * F);
     }
     // NVFP4 experts on the f16 tensor cores: nt tiles of bn columns; w2: a second matrix beside the first. down: the down matrix (else gate, up)
+    // w2 without a y2 (pf_fuse only): gate, up and silu(gate) x up at once, p.y the f16 rows for down
     void fp4_go(int bn, int nt, const GemmArgs & p, const uint16_t * x, int K, const uint8_t * w2, const float * sc2, float * y2, bool down) {
 #if defined(TLM_NV4)
         if (nv4 & (down ? NV_DOWN : NV_GU)) {
@@ -2623,6 +2801,16 @@ public:
         }
 #endif
         (void) down;
+        if (pf_fuse) {
+            const bool glu = w2 && !y2;
+            const int br = glu ? kGf4M / 2 : kGf4M;
+            const dim3 gr((unsigned) nt, (unsigned) ((p.M + br - 1) / br), w2 && !glu ? 2u : 1u);
+#define X(BN) if (glu) go("k_gemm_fp4<" #BN ", glu>", k_gemm_fp4<BN, GF4_GLU>, gr, dim3(BN * 8), gemm_fp4_smem<BN>(), p, x, K, w2, sc2, y2); \
+              else     go("k_gemm_fp4<" #BN ", skip>", k_gemm_fp4<BN, GF4_SKIP>, gr, dim3(BN * 8), gemm_fp4_smem<BN>(), p, x, K, w2, sc2, y2);
+            if (bn == 64) { X(64) } else if (bn == 32) { X(32) } else { X(16) }
+#undef X
+            return;
+        }
         const dim3 g((unsigned) nt, (unsigned) ((p.M + kGf4M - 1) / kGf4M), w2 ? 2u : 1u);
         if (bn == 64)      go("k_gemm_fp4<64>", k_gemm_fp4<64>, g, dim3(512), gemm_fp4_smem<64>(), p, x, K, w2, sc2, y2);
         else if (bn == 32) go("k_gemm_fp4<32>", k_gemm_fp4<32>, g, dim3(256), gemm_fp4_smem<32>(), p, x, K, w2, sc2, y2);
@@ -2693,6 +2881,22 @@ public:
         pf_fine("mix down");
         go("k_pf_hc_z", k_pf_hc_z, dim3((unsigned) n), dim3(256), 0, a);
         pf_fine("mix z");
+#if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
+        if (pf_upgate && HC == 4 && E % 32 == 0 && fits(mx.up) && (int) mx.up.ne1 == KH) {
+            GemmArgs u;
+            std::memset(&u, 0, sizeof u);
+            u.w = (const uint8_t *) mx.up.data; u.row_bytes = (int64_t) mx.up.nb1; u.M = KH; u.K = R; u.x = zqp; u.x_stride = R / 32; u.scale = gemm_scale; u.N = n;
+            if (gemm_q8_ok(u, 1)) {                     // (a rank that isn't a multiple of 128, Flash-Next's: the two kernels below)
+                static bool told = false;
+                if (!told) { told = true; std::fprintf(stderr, "engine: prompts: the mixers' up product and gate in one kernel\n"); }
+                const dim3 g((unsigned) ((n + kGq8B - 1) / kGq8B), (unsigned) (E / 32));
+                if (pf_q8_runs) go("k_pf_hc_upgate<runs>", k_pf_hc_upgate<true>, g, dim3(kGq8Threads), pf_upgate_smem(true), a, u);
+                else go("k_pf_hc_upgate", k_pf_hc_upgate<false>, g, dim3(kGq8Threads), pf_upgate_smem(false), a, u);
+                pf_fine("mix up+gate");
+                return err.empty();
+            }
+        }
+#endif
         if (!gemm_go(mx.up, zqp, R / 32, R, gp, KH, n, "mixer up")) return false;
         pf_fine("mix up");
         go("k_pf_hc_gate", k_pf_hc_gate, dim3((unsigned) ((E + 255) / 256), (unsigned) n), dim3(256), 0, a);
@@ -2743,7 +2947,9 @@ public:
         if (pf_by_id) copy(ptok, h_pf, (size_t) n * 4, H2D);
         else copy(embp, h_pf, (size_t) n * E * 4, H2D);
         if (K_ple > 0) copy(plep, h_pf + (size_t) n * E, (size_t) n * K_ple * 4, H2D);
-        for (int k = 0; k < nch; ++k) {
+        // the streams' first values, every token in one launch (TIERLM_Q4X_PREFILL_EMBED1=0: 16 a launch)
+        static const bool embed1 = !(std::getenv("TIERLM_Q4X_PREFILL_EMBED1") && std::getenv("TIERLM_Q4X_PREFILL_EMBED1")[0] == '0');
+        for (int k = 0; k < (embed1 ? 1 : nch); ++k) {
             pf_chunk(k);
             EmbedP ep;
             std::memset(&ep, 0, sizeof ep);
@@ -2753,15 +2959,135 @@ public:
                 ep.rows = nullptr; ep.scale = m.embd_scale; ep.tok = ptok + (size_t) k * 16; ep.table = (const uint8_t *) te.data; ep.type = te.type; ep.row_bytes = (int64_t) te.nb1;
                 ep.blk = qtype_info(te.type).blk; ep.bbytes = qtype_info(te.type).bytes;
             }
-            go("k_embed", k_embed, dim3((E + 255) / 256, 16), dim3(256), 0, ep);
+            if (embed1) go("k_pf_embed", k_pf_embed, dim3((unsigned) ((E + 255) / 256), (unsigned) n), dim3(256), 0, ep, n);
+            else go("k_embed", k_embed, dim3((E + 255) / 256, 16), dim3(256), 0, ep);
         }
         pf_base();
     }
-    // Attention past QSA's budget: the reply step's own kernels (block scores, the best blocks, attention over them), 16 columns at a time over the
+    // can this model's sparse attention be worked out a whole piece at a time? (its shape; a layer's own memory is looked at in pf_sparse)
+    bool pf_u_can() const {
+#if defined(TLM_HAS_ATTN_R)
+        if (!pf_att_u || m.n_qsa <= 0 || m.nc || m.nm || m.mla || m.d4 || m.ink || nkv < 1 || nh % nkv || (hd != 128 && hd != 256)) return false;
+        const int G = nh / nkv;
+        if (G > 64 || 64 / G > 8 || m.qsa_heads != 4 || m.qsa_dim != 128 || m.qsa_budget % 4 || pf_uni_smem(G, m.qsa_budget / 4) > 47 * 1024 || (m.kv_type != KV_F16 && m.kv_type != KV_Q8_0)) return false;
+        for (const Layer & L : m.layers) if (L.qsa_ratio && L.qsa_ratio != 4) return false;
+        return true;
+#else
+        return false;
+#endif
+    }
+#if defined(TLM_HAS_ATTN_R)
+    // the whole piece at once: scores (as many tokens as the step's score memory holds), each token's blocks, 8 tokens' lists joined, attention over them
+    bool pf_sparse_u(const Layer & L, int n, int pos0, const AttnPrepArgs & ap) {
+        const int D = m.qsa_dim, QH = m.qsa_heads, aw = nh * hd, G = nh / nkv, QT = 64 / G, R = L.qsa_ratio, tb = m.qsa_budget / R;
+        PfQsaArgs a;
+        std::memset(&a, 0, sizeof a);
+        a.kc = (const uint16_t *) L.kc; a.iq = iqbufp; a.iq_stride = QH * D; a.score = score; a.sel = pfsel; a.sel_stride = tb; a.info = pfinfo;
+        a.pos = ap.pos; a.heads = QH; a.D = D; a.R = R; a.top = tb; a.G = G; a.uni = pfuni; a.uni_stride = pf_uni_stride(G, tb);
+        for (int c0 = 0; c0 < n;) {
+            // (a row of scores is as long as the window's last token needs; the window is cut again until both agree)
+            int w = n - c0;
+            for (;;) {
+                const int64_t row = ((int64_t) (pos0 + c0 + w) / R + 63) / 64 * 64, fit = (int64_t) WMAX * ss / row / 16 * 16;
+                if (w <= fit || w <= 16) { a.score_stride = row; break; }
+                w = (int) std::max<int64_t>(16, fit);
+            }
+            PfQsaArgs b = a;
+            b.iq += (size_t) c0 * a.iq_stride; b.sel += (size_t) c0 * tb; b.info += 2 * (size_t) c0; b.pos += c0; b.N = w;
+            const int groups = (w + 15) / 16, stages = (int) ((a.score_stride + kQsScB - 1) / kQsScB);
+            const int cut = std::max(1, std::min((3 * sms + groups - 1) / groups, stages));
+            go("k_pf_qsa_score", k_pf_qsa_score, dim3((unsigned) cut, (unsigned) groups), dim3(128), pf_qsa_score_smem(), b);
+            go("k_pf_qsa_select", k_pf_qsa_select, dim3((unsigned) w), dim3(1024), 0, b);
+            c0 += w;
+        }
+        pf_fine("qsa choice");
+        a.N = n;
+        go("k_pf_qsa_union", k_pf_qsa_union, dim3((unsigned) ((n + QT - 1) / QT)), dim3(256), pf_uni_smem(G, tb), a);
+        pf_fine("qsa union");
+        UniAttArgs u;
+        std::memset(&u, 0, sizeof u);
+        PfAttArgs & pa = u.a;
+        pa.q = qbufp; pa.q_stride = aw; pa.k_cache = ap.k_cache; pa.v_cache = ap.v_cache; pa.k_cell = ap.k_cell; pa.v_cell = ap.v_cell;
+        pa.qg = qgp; pa.qg_stride = 2 * aw; pa.oq = oqp; pa.oq_stride = aw / 32; pa.n_head = nh; pa.n_kv = nkv; pa.N = n;
+        pa.scale = m.kq_scale > 0 ? m.kq_scale : 1.0f / std::sqrt((float) hd); pa.pos = ap.pos;
+        u.uni = pfuni; u.uni_stride = a.uni_stride; u.cells = pos0 + n;
+        const dim3 g((unsigned) ((n + QT - 1) / QT), (unsigned) nkv);
+        if (hd == 256 && m.kv_type == KV_F16) go("k_attn_u<256,f16>", k_attn_u<256, KV_F16>, g, dim3(128), attn_u_smem(256), u);
+        else if (hd == 256) go("k_attn_u<256,q8_0>", k_attn_u<256, KV_Q8_0>, g, dim3(128), attn_u_smem(256), u);
+        else if (m.kv_type == KV_F16) go("k_attn_u<128,f16>", k_attn_u<128, KV_F16>, g, dim3(128), attn_u_smem(128), u);
+        else go("k_attn_u<128,q8_0>", k_attn_u<128, KV_Q8_0>, g, dim3(128), attn_u_smem(128), u);
+        return err.empty();
+    }
+    // TIERLM_Q4X_PF_SPARSE_CHECK=1 (tests): the old way after the new one, and how far apart their choices and outputs are
+    bool pf_sparse_check(const Layer & L, int n, int pos0, const AttnPrepArgs & ap) {
+        const int G = nh / nkv, QT = 64 / G, tb = m.qsa_budget / L.qsa_ratio, aw = nh * hd, tiles = (n + QT - 1) / QT;
+        const size_t us = (size_t) pf_uni_stride(G, tb);
+        std::vector<int> sn((size_t) n * tb), in((size_t) n * 2), un((size_t) tiles * us), so((size_t) n * tb), io((size_t) n * 2);
+        std::vector<A8g> on((size_t) n * aw / 32), oo(on.size());
+        std::string e1;
+        r_copy(sn.data(), pfsel, sn.size() * 4, D2H, stream); r_copy(in.data(), pfinfo, in.size() * 4, D2H, stream);
+        r_copy(un.data(), pfuni, un.size() * 4, D2H, stream); r_copy(on.data(), oqp, on.size() * sizeof(A8g), D2H, stream);
+        if (!r_sync(stream, e1)) return fail(e1);
+        pf_chk_sel = so.data(); pf_chk_info = io.data();
+        const bool ok = pf_sparse_16(L, n, ap);
+        pf_chk_sel = pf_chk_info = nullptr;
+        r_copy(oo.data(), oqp, oo.size() * sizeof(A8g), D2H, stream);
+        if (!ok || !r_sync(stream, e1)) return ok ? fail(e1) : false;
+        long long diff = 0, toks = 0, bad = 0, sum = 0;
+        int most = 0, big = 0;
+        for (int c = 0; c < n; ++c) {
+            bad += in[2 * c] != io[2 * c] || in[2 * c + 1] != io[2 * c + 1];
+            if (!io[2 * c]) continue;
+            std::vector<int> x;
+            std::set_difference(&sn[(size_t) c * tb], &sn[(size_t) c * tb] + tb, &so[(size_t) c * tb], &so[(size_t) c * tb] + tb, std::back_inserter(x));
+            diff += (long long) x.size(); toks += !x.empty();
+        }
+        // the joined lists hold each token's own list, once each?
+        for (int t = 0; t < tiles; ++t) {
+            const int * u = &un[(size_t) t * us];
+            sum += u[0]; most = std::max(most, u[0]); big += u[0] > 2048;
+            for (int k = 0; k < QT && t * QT + k < n; ++k) {
+                const int c = t * QT + k, pos = pos0 + c, nb = (pos + 1) / 4;
+                std::vector<int> x, y;
+                for (int i = 0; i < u[0]; ++i) if (u[4 + i] >> k & 1) x.push_back(u[4 + i] >> 8);
+                std::sort(x.begin(), x.end());
+                if (in[2 * c]) y.assign(&sn[(size_t) c * tb], &sn[(size_t) c * tb] + tb); else for (int i = 0; i < nb; ++i) y.push_back(i);
+                if ((pos + 1) % 4) y.push_back(nb);
+                bad += x != y;
+            }
+        }
+        double num = 0, den = 0, worst = 0;
+        for (int c = 0; c < n; ++c) {
+            double a = 0, b = 0;
+            for (int i = 0; i < aw; ++i) {
+                const A8g & x = on[(size_t) c * aw / 32 + i / 32], & y = oo[(size_t) c * aw / 32 + i / 32];
+                const double p = x.d * x.q[i % 32], q = y.d * y.q[i % 32];
+                a += (p - q) * (p - q); b += q * q;
+            }
+            num += a; den += b; worst = std::max(worst, std::sqrt(a / (b > 0 ? b : 1)));
+        }
+        std::fprintf(stderr, "[sparse check] %d tokens from %d: %lld wrong lists, %lld tokens chose otherwise (%lld blocks), joined %lld a tile (most %d, %d of %d past 2048), output off by %.5f (worst token %.5f)\n",
+                     n, pos0, bad, toks, diff, sum / tiles, most, big, tiles, std::sqrt(num / (den > 0 ? den : 1)), worst);
+        return true;
+    }
+#endif
+    int * pf_chk_sel = nullptr, * pf_chk_info = nullptr;
+    bool pf_sparse(const Layer & L, int n, int pos0, const AttnPrepArgs & ap) {
+        go("k_pf_qsa_q", k_pf_qsa_q, dim3((unsigned) m.qsa_heads, (unsigned) n), dim3(hd), 0, ap);
+#if defined(TLM_HAS_ATTN_R)
+        const auto even = [](const void * p) { return (uintptr_t) p % 16 == 0; };
+        if (pfuni && !L.kv_host && even(L.kc) && even(ap.k_cache) && even(ap.v_cache) && ap.k_cell % 16 == 0 && ap.v_cell % 16 == 0) {
+            if (!pf_sparse_u(L, n, pos0, ap)) return false;
+            static const bool check = std::getenv("TIERLM_Q4X_PF_SPARSE_CHECK") && std::getenv("TIERLM_Q4X_PF_SPARSE_CHECK")[0] == '1';
+            return !check || pf_sparse_check(L, n, pos0, ap);
+        }
+#endif
+        return pf_sparse_16(L, n, ap);
+    }
+    // Attention past QSA's budget the old way: the reply step's own kernels (block scores, the best blocks, attention over them), 16 columns at a time over the
     // prompt's queries. Every column's keys and block keys are in the cache by now; a column looks only at blocks that end at or before it.
-    bool pf_sparse(const Layer & L, int n, const AttnPrepArgs & ap) {
+    bool pf_sparse_16(const Layer & L, int n, const AttnPrepArgs & ap) {
         const int D = m.qsa_dim, QH = m.qsa_heads, aw = nh * hd;
-        go("k_pf_qsa_q", k_pf_qsa_q, dim3((unsigned) QH, (unsigned) n), dim3(hd), 0, ap);
         for (int k = 0; k * 16 < n; ++k) {
             const Step * sk = pfst + k;
             const int W = std::min(16, n - 16 * k);
@@ -2773,6 +3099,13 @@ public:
             qp.pos = sk->pos; qp.n_dev = &sk->n;
             go("k_qsa_score", k_qsa_score, dim3(2 * sms), dim3(256), qsa_score_smem(QH, D), qp);
             go("k_qsa_select", k_qsa_select, dim3((unsigned) W), dim3(1024), 0, qp);
+            if (pf_chk_sel) {
+                const int tb = qp.top;
+                std::string e1;
+                for (int c = 0; c < W; ++c) r_copy(pf_chk_sel + (at0 + c) * tb, qsel + (size_t) c * top, (size_t) tb * 4, D2H, stream);
+                r_copy(pf_chk_info + 2 * at0, qinfo, (size_t) W * 8, D2H, stream);
+                if (!r_sync(stream, e1)) return fail(e1);
+            }
             AttArgs at;
             std::memset(&at, 0, sizeof at);
             at.q = qbufp + at0 * aw; at.q_stride = aw; at.k_cache = ap.k_cache; at.v_cache = ap.v_cache; at.k_cell = ap.k_cell; at.v_cell = ap.v_cell;
@@ -2817,6 +3150,19 @@ public:
             go("k_pf_gdn_conv_state", k_pf_gdn_conv_state, dim3((unsigned) ((CD + 255) / 256)), dim3(256), 0, L.conv_state, raw, (int64_t) ps, g.n, CD, m.ssm_conv);
         }
     }
+    // the chunks of a DeltaNet memory in order: on the tensor cores where they take it, else by threads
+    void pf_gdn_scan(const PfGdnArgs & s) {
+#if defined(TLM_HAS_GDN_TC)
+        if (pf_gdn_tc && gdn_tc_ok(s)) {
+            const int rb = gdn_tc_rows(Hv, sms);
+            const dim3 g((unsigned) Hv, (unsigned) (S / rb)), b((unsigned) (4 * rb));
+            if (pf_gdn_tc == 2) go("k_pf_gdn_scan_tc<f16>", k_pf_gdn_scan_tc<false>, g, b, gdn_tc_smem(rb), s);
+            else go("k_pf_gdn_scan_tc", k_pf_gdn_scan_tc<true>, g, b, gdn_tc_smem(rb), s);
+            return;
+        }
+#endif
+        go("k_pf_gdn_scan", k_pf_gdn_scan, dim3((unsigned) Hv, (unsigned) (S / 32)), dim3(128), 0, s);
+    }
     // segment i's last column of x moved to column i (in order: column i is never a later segment's last one)
     template <class T> void pf_front(T * x, size_t width, size_t i) {
         const size_t last = (size_t) pfs[i].c0 + pfs[i].n - 1;
@@ -2848,11 +3194,11 @@ public:
             if (ple_wide) {                             // all columns at once
                 const int KH = HC * E;
                 go("k_pf_quant", k_pf_quant, dim3((unsigned) (((size_t) n * (K_ple / 32) + 7) / 8)), dim3(256), 0, (const float *) plep, K_ple, n, pleqp);
-                if (!gemm_go(L.ple_key, pleqp, K_ple / 32, K_ple, gp, KH, n, "n-gram key") || !gemm_go(L.ple_value, pleqp, K_ple / 32, K_ple, yp, E, n, "n-gram value")) return false;
+                if (!gemm_go(L.ple_key, pleqp, K_ple / 32, K_ple, plkp, KH, n, "n-gram key") || !gemm_go(L.ple_value, pleqp, K_ple / 32, K_ple, yp, E, n, "n-gram value")) return false;
                 PfPleP q;
                 std::memset(&q, 0, sizeof q);
-                q.X = Xp; q.key = gp; q.val = yp; q.nk = L.ple_norm_key; q.nq = L.ple_norm_query; q.nc = L.ple_norm_conv; q.conv = L.ple_conv; q.state = L.ple_state;
-                q.g = xnp; q.gt = dnp; q.E = E; q.HC = HC; q.K = m.ple_kernel; q.DIL = m.ple_dil; q.N = n; q.eps = m.rms_eps;
+                q.X = Xp; q.key = plkp; q.val = yp; q.nk = L.ple_norm_key; q.nq = L.ple_norm_query; q.nc = L.ple_norm_conv; q.conv = L.ple_conv; q.state = L.ple_state;
+                q.g = plgp; q.gt = dnp; q.E = E; q.HC = HC; q.K = m.ple_kernel; q.DIL = m.ple_dil; q.N = n; q.eps = m.rms_eps;
                 go("k_pf_ple_gate", k_pf_ple_gate, dim3((unsigned) n), dim3(1024), 0, q);
                 for (const PfSegAt & g : pfs) {
                     const SegLayer on(*this, li, g.seq);
@@ -2894,7 +3240,7 @@ public:
                 if (L.ba.data) { if (!gemm_go(L.ba, hqp, E / 32, E, bap, 2 * Hv, n, "DeltaNet beta/alpha")) return false; }
                 else {
                     // (few rows: in 8 pieces of K, or 16 blocks would do all of it)
-                    auto few = [&](const Mat & w) { return pf_q8 && w.type == T_Q8_0 && w.nb1 % 16 == 0 && (uintptr_t) w.data % 16 == 0 && E % (128 * 8) == 0 && 16 * Hv <= HC * E; };
+                    auto few = [&](const Mat & w) { return pf_q8 && w.type == T_Q8_0 && w.nb1 % 16 == 0 && (uintptr_t) w.data % 16 == 0 && E % (128 * 8) == 0 && 16 * Hv <= HC * E && (size_t) 16 * Hv * n <= pf_gp_room(); };
                     if (few(L.beta) && few(L.alpha)) {
                         const int64_t ps8 = (int64_t) n * 2 * Hv;
                         if (!gemm_go(L.beta, hqp, E / 32, E, gp, 2 * Hv, n, "DeltaNet beta", nullptr, nullptr, false, 0, 0, Hv, 8, ps8) ||
@@ -2920,11 +3266,12 @@ public:
                     s.state = L.ssm_state; s.cv += (size_t) g.c0 * CD; s.ba += (size_t) g.c0 * 2 * Hv; s.o += (size_t) g.c0 * S * Hv; s.N = g.n;
                     go("k_pf_gdn_prep", k_pf_gdn_prep, dim3((unsigned) Hv, (unsigned) pf_gdn_chunks(g.n)), dim3(128), 0, s);
                     pf_fine("gdn prep");
-                    go("k_pf_gdn_scan", k_pf_gdn_scan, dim3((unsigned) Hv, (unsigned) (S / 32)), dim3(128), 0, s);
+                    pf_gdn_scan(s);
+                    pf_fine("gdn scan");
                 }
-                pf_fine("gdn scan");
                 go("k_pf_gdn_norm", k_pf_gdn_norm, dim3((unsigned) Hv, (unsigned) n), dim3(128), 0, (const float *) op, (int64_t) S * Hv, (const float *) (projp + CD), (int64_t) ps,
                    L.ssm_norm, oqp, (int64_t) S * Hv / 32, m.dn_sigmoid_gate ? 1 : 0, m.rms_eps);
+                pf_fine("gdn norm");
                 pf_mark("DeltaNet");
                 if (!gemm_cut(L.ssm_out, oqp, S * Hv / 32, S * Hv, yp, E, n, "DeltaNet out")) return false;
             } else if (m.mla) {
@@ -2966,7 +3313,7 @@ public:
                 }
                 go("k_pf_attn_prep", k_pf_attn_prep, dim3((unsigned) (nh + nkv + (L.qsa_ratio ? 1 : 0)), (unsigned) n), dim3(hd), 0, ap);
                 if (L.qsa_ratio) go("k_pf_qsa_bkeys", k_pf_qsa_bkeys, dim3((unsigned) n), dim3(hd), 0, ap);
-                if (L.qsa_ratio && pos0 + n > m.qsa_budget) { if (!pf_sparse(L, n, ap)) return false; }
+                if (L.qsa_ratio && pos0 + n > m.qsa_budget) { if (!pf_sparse(L, n, pos0, ap)) return false; }
                 else {
                 PfAttArgs pa;
                 std::memset(&pa, 0, sizeof pa);
@@ -3055,7 +3402,7 @@ public:
 #if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
                 // the router on the f16 tensor cores (TIERLM_Q4X_PREFILL_RT=0: threads); its rows as f16 made each time (1 MB)
                 static const bool rt_on = !(std::getenv("TIERLM_Q4X_PREFILL_RT") && std::getenv("TIERLM_Q4X_PREFILL_RT")[0] == '0');
-                const bool rt_t = rt_on && pf_fp4 && L.router.type == T_F32 && L.router.nb1 == (size_t) E * 4 && E % 256 == 0 && (size_t) 8 * NE <= (size_t) HC * E && NE * NU > 0 && (size_t) NE * E <= (size_t) pf_pairs * F;
+                const bool rt_t = rt_on && pf_fp4 && L.router.type == T_F32 && L.router.nb1 == (size_t) E * 4 && E % 256 == 0 && (size_t) 8 * NE <= (size_t) HC * E && (size_t) 4 * NE * n <= pf_gp_room() && NE * NU > 0 && (size_t) NE * E <= (size_t) pf_pairs * F;
                 if (rt_t) {
                     go("k_pf_f16", k_pf_f16, dim3((unsigned) ((E + 255) / 256), (unsigned) n), dim3(256), 0, (const float *) hp, E, h16p);
                     go("k_pf_f16", k_pf_f16, dim3((unsigned) ((E + 255) / 256), (unsigned) NE), dim3(256), 0, (const float *) L.router.data, E, act16p);
@@ -3120,20 +3467,24 @@ public:
                 pf_fine("exp plan");
                 fp4_in((const float *) hp, E, n, h16p);
                 pf_fine("exp f16");
-                if (L.up.nb1 == L.gate.nb1 && L.up.nb2 == L.gate.nb2 && L.up.ne1 == L.gate.ne1 && (uintptr_t) L.up.data % 8 == 0) {
+                const bool both = L.up.nb1 == L.gate.nb1 && L.up.nb2 == L.gate.nb2 && L.up.ne1 == L.gate.ne1 && (uintptr_t) L.up.data % 8 == 0;
+                const bool fuse = pf_fuse && both && L.gate.ne1 == F;
+                if (fuse) { if (!prod(L.gate, h16p, E, (float *) act16p, F, L.sc_gate, mpos, &L.up, L.sc_up)) return false; }
+                else if (both) {
                     if (!prod(L.gate, h16p, E, gup, 2 * F, L.sc_gate, mpos, &L.up, L.sc_up, gup + F)) return false;
                 }
                 else if (!prod(L.gate, h16p, E, gup, 2 * F, L.sc_gate, mpos) || !prod(L.up, h16p, E, gup + F, 2 * F, L.sc_up, mpos)) return false;
-                pf_fine("exp gate, up");
-                fp4_mid((const float *) gup, F, P, act16p);
-                pf_fine("exp swiglu");
+                pf_fine(fuse ? "exp gate, up, swiglu" : "exp gate, up");
+                if (!fuse) { fp4_mid((const float *) gup, F, P, act16p); pf_fine("exp swiglu"); }
                 if (!prod(L.down, act16p, F, ydp, E, L.sc_down, nullptr)) return false;
             } else {
 #endif
             if (L.gate_up.data) { if (!gemm_go(L.gate_up, hqp, E / 32, E, gup, 2 * F, P, "experts gate/up", L.sc_gu, mpos, true, bn)) return false; }
             else if (!gemm_go(L.gate, hqp, E / 32, E, gup, 2 * F, P, "experts gate", L.sc_gate, mpos, true, bn) ||
                      !gemm_go(L.up, hqp, E / 32, E, gup + F, 2 * F, P, "experts up", L.sc_up, mpos, true, bn)) return false;
-            go("k_moe_swiglu", k_moe_swiglu, dim3((unsigned) ((F / 32 + 7) / 8), (unsigned) P), dim3(256), 0, (const float *) gup, (int64_t) 2 * F, F, actp, (int64_t) F / 32);
+            for (int p0 = 0; p0 < P; p0 += kPfGridRows)
+                go("k_moe_swiglu", k_moe_swiglu, dim3((unsigned) ((F / 32 + 7) / 8), (unsigned) std::min(kPfGridRows, P - p0)), dim3(256), 0, (const float *) gup + (size_t) p0 * 2 * F, (int64_t) 2 * F, F,
+                   actp + (size_t) p0 * (F / 32), (int64_t) F / 32);
             if (!gemm_go(L.down, actp, F / 32, F, ydp, E, P, "experts down", L.sc_down, nullptr, true, bn)) return false;
 #if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
             }
@@ -3375,7 +3726,11 @@ public:
             (void) cudaGetLastError();
             return false;
         };
-        { const char * qe = std::getenv("TIERLM_Q4X_PREFILL_Q8"); pf_q8 = cc_major >= 8 && !(qe && qe[0] == '0') && opt((const void *) k_gemm_q8, gemm_q8_smem());
+        { const char * qe = std::getenv("TIERLM_Q4X_PREFILL_Q8"); pf_q8 = cc_major >= 8 && !(qe && qe[0] == '0') && opt((const void *) k_gemm_q8<false>, gemm_q8_smem(false));
+          const char * re = std::getenv("TIERLM_Q4X_Q8_RUNS"); pf_q8_runs = pf_q8 && !(re && re[0] == '0') && opt((const void *) k_gemm_q8<true>, gemm_q8_smem(true));
+          const char * ge = std::getenv("TIERLM_Q4X_HC_UPGATE"); pf_upgate = pf_q8 && !(ge && ge[0] == '0') &&
+              (pf_q8_runs ? opt((const void *) k_pf_hc_upgate<true>, pf_upgate_smem(true)) : opt((const void *) k_pf_hc_upgate<false>, pf_upgate_smem(false)));
+          if (pf_prof && pf_q8) std::fprintf(stderr, "[prefill] Q8_0 products: inputs loaded %s\n", pf_q8_runs ? "in whole runs" : "piece by piece");
           const char * fe = std::getenv("TIERLM_Q4X_PREFILL_FP4"); pf_fp4 = cc_major >= 9 && !(fe && fe[0] == '0') && opt((const void *) k_gemm_fp4<64>, gemm_fp4_smem<64>()) &&
               opt((const void *) k_gemm_fp4<32>, gemm_fp4_smem<32>()) && opt((const void *) k_gemm_fp4<16>, gemm_fp4_smem<16>());
 #if defined(TLM_NV4)
@@ -3388,8 +3743,33 @@ public:
               std::fprintf(stderr, "engine: prompts' NVFP4 experts in native 4-bit: %s\n", !nv4 ? "not on this card" : nv4 == NV_GU ? "gate and up" : nv4 == NV_DOWN ? "down" : "on");
           }
 #endif
+#if !defined(TLM_HOST_EMU)
+          // (Inkling 2 has another activation; the native 4-bit products take other inputs: both as before)
+          if (const char * ge = std::getenv("TIERLM_Q4X_PREFILL_FUSE"); ge && ge[0] == '1') {
+              bool any = false;
+              for (const Layer & L : m.layers) any = any || (!(L.gate_up.nb1 > 0) && L.gate.type == T_NVFP4 && L.up.type == T_NVFP4 && L.down.type == T_NVFP4);
+              pf_fuse = any && pf_fp4 && !nv4 && !m.ink;
+              for (const void * k : {(const void *) k_gemm_fp4<64, GF4_GLU>, (const void *) k_gemm_fp4<64, GF4_SKIP>}) pf_fuse = pf_fuse && opt(k, gemm_fp4_smem<64>());
+              for (const void * k : {(const void *) k_gemm_fp4<32, GF4_GLU>, (const void *) k_gemm_fp4<32, GF4_SKIP>}) pf_fuse = pf_fuse && opt(k, gemm_fp4_smem<32>());
+              for (const void * k : {(const void *) k_gemm_fp4<16, GF4_GLU>, (const void *) k_gemm_fp4<16, GF4_SKIP>}) pf_fuse = pf_fuse && opt(k, gemm_fp4_smem<16>());
+              std::fprintf(stderr, "engine: prompts' NVFP4 experts, gate, up and SwiGLU in one kernel: %s\n", pf_fuse ? "on" : "not with this model, card or setting");
+          }
+#endif
           const char * ae = std::getenv("TIERLM_Q4X_PREFILL_ATT"); pf_att_r = cc_major >= 8 && !(ae && (ae[0] == '0' || ae[0] == '1')) &&
               opt((const void *) k_attn_r<256, KV_F16>, attn_r_smem(256)) && opt((const void *) k_attn_r<256, KV_Q8_0>, attn_r_smem(256));
+#if defined(TLM_HAS_ATTN_R)
+          const char * ue = std::getenv("TIERLM_Q4X_PF_SPARSE");
+          pf_att_u = cc_major >= 8 && !(ae && (ae[0] == '0' || ae[0] == '1')) && !(ue && ue[0] == '0');
+          if (pf_u_can()) std::fprintf(stderr, "engine: sparse attention in prompts: a whole piece at once\n");
+#endif
+#if defined(TLM_HAS_GDN_TC)
+          const char * gt = std::getenv("TIERLM_Q4X_GDN_TC");            // (default 1; 0: the plain scan)
+          if (const char * ge = gt && *gt ? gt : "1"; (ge[0] == '1' || ge[0] == '2') && cc_major >= 8 && S == kGdnS &&
+              opt(ge[0] == '1' ? (const void *) k_pf_gdn_scan_tc<true> : (const void *) k_pf_gdn_scan_tc<false>, gdn_tc_smem(kGtRowsMax))) {
+              pf_gdn_tc = ge[0] - '0';
+              std::fprintf(stderr, "engine: DeltaNet's scan in prompts: on the tensor cores%s\n", pf_gdn_tc == 2 ? ", the memory in f16 alone" : "");
+          }
+#endif
 #if defined(TLM_HAS_MLA_R)
           mla_r = m.mla && cc_major >= 8 && !(ae && ae[0] == '0') && opt((const void *) k_mla_attn_r<KV_F16>, mla_r_smem()) && opt((const void *) k_mla_attn_r<KV_Q8_0>, mla_r_smem()) &&
               opt((const void *) k_mla_attn_r<KV_Q5_0>, mla_r_smem()) && opt((const void *) k_mla_attn_r<KV_Q4_0>, mla_r_smem());
@@ -3752,6 +4132,13 @@ public:
         if (!r_alloc_host((void **) &h_din, sizeof(DflIn)) || !r_alloc_host((void **) &h_dinc, sizeof(DflIn)) || !r_alloc_host((void **) &h_dtaps, (size_t) cw * TW * 4) ||
             !r_alloc_host((void **) &h_dout, (size_t) (2 * WMAX + 2 * WMAX * DFL_KMAX) * 4) || !r_alloc_host((void **) &h_demb, (size_t) E * 4))
             return fail("couldn't pin host memory for the drafter");
+        if (dfl_prompt) {                                // (without this memory a prompt's rows go the old way)
+            bool ok = r_alloc_host((void **) &h_drows, (size_t) kDflRounds * cw * TW * 4) && r_alloc_host((void **) &h_dsc, kDflRounds * sizeof(Step));
+#if !defined(TLM_HOST_EMU)
+            for (auto & ev : dfl_ev) if (ok && cudaEventCreateWithFlags(&ev, cudaEventDisableTiming) != cudaSuccess) { (void) cudaGetLastError(); ev = nullptr; ok = false; }
+#endif
+            if (!ok && h_drows) { r_free_host(h_drows); h_drows = nullptr; }
+        }
         dfl_hnorm = dfl_f32(d.hidden_norm, "hidden norm"); dfl_norm = dfl_f32(d.norm, "norm");
         for (const DflLayer & L : d.layers)
             dflf.push_back({dfl_f32(L.in_norm, "input norm"), dfl_f32(L.post_norm, "post-attention norm"), dfl_f32(L.q_norm, "q norm"),
@@ -4078,6 +4465,8 @@ public:
         for (auto & gg : dgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & gg : dcgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & g : dagraphs) if (g) cudaGraphExecDestroy(g);
+        if (dmgraph) cudaGraphExecDestroy(dmgraph);
+        for (auto & ev : dfl_ev) if (ev) cudaEventDestroy(ev);
         for (auto & gg : dpgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & ev : dprof_ev) if (ev) cudaEventDestroy(ev);
         for (auto & gg : ksgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
@@ -4113,7 +4502,7 @@ public:
         if (h_hcr_gave) r_free_host(h_hcr_gave);
         if (h_ple_ready) r_free_host(h_ple_ready);
         for (void * p : {(void *) h_pfst, (void *) h_pos, (void *) h_pf, (void *) h_xsc, (void *) h_cx, (void *) h_cy, (void *) h_d4tok}) if (p) r_free_host(p);
-        for (void * p : {(void *) h_din, (void *) h_dinc, (void *) h_dtaps, (void *) h_dout, (void *) h_demb, (void *) h_cstep, (void *) hm_ce, (void *) hm_ch, (void *) h_cmt}) if (p) r_free_host(p);
+        for (void * p : {(void *) h_din, (void *) h_dinc, (void *) h_dtaps, (void *) h_drows, (void *) h_dsc, (void *) h_dout, (void *) h_demb, (void *) h_cstep, (void *) hm_ce, (void *) hm_ch, (void *) h_cmt}) if (p) r_free_host(p);
         if (h_sh) r_free_host(h_sh);
         for (void * p : {(void *) h_step, (void *) h_embd, (void *) h_tok, (void *) h_ple, (void *) h_logits, (void *) h_idx, (void *) h_hid, (void *) h_taps,
                           (void *) hc_out, (void *) hc_in, (void *) hc_q, (void *) hc_row, (void *) h_picks, (void *) h_mstep, (void *) hm_e, (void *) hm_h, (void *) hm_hout, (void *) hm_logit, (void *) hm_pick, (void *) hch_in, (void *) hch_row}) if (p) r_free_host(p);

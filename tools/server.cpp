@@ -36,6 +36,7 @@
 #include "tmem.h"
 #include "model.h"
 #include "speculate.h"
+#include "prompt_times.h"
 #include "sampler.h"
 #include "gguf_split.h"
 #include "tokenizer.h"
@@ -3585,6 +3586,7 @@ int main(int argc, char** argv) {
         if (par && seq == 0) for (Speculator* s : {eng.spec.get(), eng.look.get()}) if (s) s->forget_after((int)common);
 
         std::vector<int32_t> suffix(toks.begin() + common, toks.end()), routing;
+        prompt_times::sums = {};
         auto p0 = Clock::now();
         std::vector<float> lg;
         // (speculation: one conversation at a time, on conversation 0. With several connections, while this reply
@@ -3686,6 +3688,16 @@ int main(int argc, char** argv) {
         common -= opened;                                         // (the opening read above was read, not reused)
         std::fprintf(stderr, "chat: %zu prompt tokens, %zu reused from the cache, %zu read at %.0f tok/s\n", toks.size(), (size_t)common,
                      toks.size() - common, (toks.size() - common) / std::max(r.prompt_s, 1e-9));
+        if (prompt_times::on()) {
+            namespace pt = prompt_times;
+            const pt::Sums& t = pt::sums;
+            double rest = r.prompt_s * 1000.0;
+            for (double ms : t.ms) rest -= ms;
+            std::fprintf(stderr, "prompt times: %zu tokens in %.1f ms: rows to the drafter %.1f (%d), checkpoints %.1f (%d), n-gram rows %.1f (%d), "
+                                 "the prompt reader %.1f (%d), steps of up to 16 tokens %.1f (%d), everything else %.1f\n",
+                         toks.size() - common, r.prompt_s * 1000.0, t.ms[pt::DRAFTER], t.n[pt::DRAFTER], t.ms[pt::CHECKPOINTS], t.n[pt::CHECKPOINTS],
+                         t.ms[pt::NGRAM], t.n[pt::NGRAM], t.ms[pt::READER], t.n[pt::READER], t.ms[pt::SHORT_STEPS], t.n[pt::SHORT_STEPS], rest);
+        }
         r.n_prompt = toks.size();
         r.reused = common;
         cached = toks;

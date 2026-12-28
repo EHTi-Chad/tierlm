@@ -18,6 +18,10 @@
     // Qwen4 with experts in RAM and its prompt reader on: the VRAM (MB) kept for the reader's memory, which is made with the engine. 0: not used
     int prompt_room_mb_ = 0;
     int prompt_most_ = 0;                        // tokens a prompt is read at once (0: 2,048), smaller on a small card: TIERLM_Q4X_PREFILL_FIT
+    // Qwen4's family: long prompts in pieces of 4,096 or 8,192 tokens (TIERLM_Q4X_PREFILL_PIECE), as many as this card has room for, settled at load.
+    // 0: not asked for, or no room: as prompt_most_ says
+    int prompt_piece_ = 0;
+    int prompt_piece_want(int batch) const;
     int prompt_room_want() const;
     // The prompt reader's memory lent to experts between prompts (Chad's 3070 laptop, Dec 27; TIERLM_PROMPT_LEND=0: off): an address range the engine
     // knows, memory behind it only while a prompt is read. It comes from what lent experts hold (the last ones lent go), and they come back
@@ -26,6 +30,9 @@
     Mem* prompt_mem_ = nullptr;
     int prompt_kept_mb_ = 0;                     // room the load kept for it (lent experts have it between prompts)
     size_t prompt_mapped_ = 0;                   // its bytes while mapped
+    int prompt_step_ = -1;                       // the largest piece size tried since it was last given back (an index into engine_steps), -1: none
+    int engine_steps(int* n, size_t* bytes, int most) const;       // Engine::prefill_steps, prefill_use
+    bool engine_use_piece(int n);
     int prompt_lend_min_ = 64;                   // prompts longer than this take it
     int prompt_room_kept() const { return prompt_lend_ ? 0 : prompt_room_mb_; }
     void* prompt_range(size_t bytes);            // (the engine asks when it is made)

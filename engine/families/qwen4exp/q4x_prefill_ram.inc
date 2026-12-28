@@ -140,10 +140,12 @@
                     return err.empty();
                 };
                 const bool both = L.up.nb1 == L.gate.nb1 && L.up.nb2 == L.gate.nb2 && L.up.ne1 == L.gate.ne1 && (uintptr_t) at[2] % 8 == 0;
-                if (L.gate_up.nb1 > 0) { if (!prod(0, h16p, E, gup, 2 * F, idx, -1, nullptr)) return false; }
+                const bool fuse = pf_fuse && both && !(L.gate_up.nb1 > 0) && L.gate.ne1 == F;      // (gate, up and SwiGLU at once, straight to down's input)
+                if (fuse) { if (!prod(1, h16p, E, (float *) act16p, F, idx, 2, nullptr)) return false; }
+                else if (L.gate_up.nb1 > 0) { if (!prod(0, h16p, E, gup, 2 * F, idx, -1, nullptr)) return false; }
                 else if (both ? !prod(1, h16p, E, gup, 2 * F, idx, 2, gup + F)
                          : !prod(1, h16p, E, gup, 2 * F, idx, -1, nullptr) || !prod(2, h16p, E, gup + F, 2 * F, idx, -1, nullptr)) return false;
-                if (m.ink) ink_pf_act(gup, F, b.np, nullptr, act16p); else fp4_mid((const float *) gup, F, b.np, act16p);
+                if (m.ink) ink_pf_act(gup, F, b.np, nullptr, act16p); else if (!fuse) fp4_mid((const float *) gup, F, b.np, act16p);
                 if (!prod(3, act16p, F, yd, E, nullptr, -1, nullptr)) return false;
             } else
 #endif

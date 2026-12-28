@@ -8,6 +8,7 @@
 #include "gap_clock.h"
 #include "engine_model.h"
 #include "model.h"
+#include "prompt_times.h"
 #if defined(TIERLM_Q4X_ENGINE)
 #include <memory>
 #include "families/qwen4exp/q4x.h"
@@ -1732,7 +1733,7 @@ bool Model::engine_make() {
 #endif
 #if defined(TIERLM_Q4X_ENGINE)
     q4x_own_prompts = v2 && ((hp.nemochonk && !pool_blocks_reader() && (pool_ || place_.ssd_layers == 0)) || prompt_room_mb_ > 0);
-    q4x_prefill_most = dense_in_ram() ? dense_piece() : prompt_most_;
+    q4x_prefill_most = dense_in_ram() ? dense_piece() : prompt_piece_ > 2048 && prompt_room_mb_ > 0 ? prompt_piece_ : prompt_most_;
     q4x_prompt_range = prompt_lend_ && lend_buf_ ? +[](void* u, size_t n) { return ((Model*)u)->prompt_range(n); } : nullptr;
     q4x_prompt_range_user = this;
     q4x_want_picks = v2 && hp.n_expert > 0 && !q4x_ramx.empty() && !env_off("TIERLM_Q4X_PICKS");
@@ -1785,6 +1786,22 @@ bool Model::engine_takes_prompts() {
 #else
     return false;
 #endif
+}
+
+// The piece sizes the prompt reader's lent memory can be used for (Engine::prefill_steps), and the one to use from now on
+int Model::engine_steps(int* n, size_t* bytes, int most) const {
+#if defined(TIERLM_Q4X_ENGINE)
+    if (tlm_ && q4x_box && q4x_box == tlm_ && q4x_box->e) return q4x_box->e->prefill_steps(n, bytes, most);
+#endif
+    (void)n; (void)bytes; (void)most;
+    return 0;
+}
+bool Model::engine_use_piece(int n) {
+#if defined(TIERLM_Q4X_ENGINE)
+    if (tlm_ && q4x_box && q4x_box == tlm_ && q4x_box->e) return q4x_box->e->prefill_use(n);
+#endif
+    (void)n;
+    return false;
 }
 
 // Will the engine read this prompt at once? (Qwen4 with experts in RAM: the lent VRAM experts then stay where they are. False
@@ -2084,6 +2101,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         if (hp.embd_scale > 0) for (int j = 0; j < E; ++j) o[j] *= hp.embd_scale;
     }
     gap_tick("window: word rows");
+    prompt_times::Scope pt_rows(prompt_times::NGRAM);
     if (hp.any_ple()) {
         const int NH = hp.ngram.heads(), D = hp.ple_dim;
         const auto& all = seq_tok_[0];
@@ -2110,6 +2128,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
             for (auto& t : more) t.join();
         }
     }
+    pt_rows.stop();
     gap_tick("window: n-gram rows");
     if (g4_ple_tok_) { ple.resize((size_t)n * (size_t)g4_ple_tok_->ne[0]); engine_g4_rows(ids, n, ple.data()); }
     const int nq = std::max(1, (int)qsa_.size() * hp.qsa_dim);
@@ -2146,6 +2165,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
     engine_ramx_sync();
     gap_tick("window: moved experts");
     engine_rope_at(pos, n);
+    prompt_times::Scope pt_read(n > 16 ? prompt_times::READER : prompt_times::SHORT_STEPS);
     if (n > 16) {                                                 // a prompt read at once, in pieces of prefill_max() tokens
         const int pm = tlm_prefill_max_(tlm_), nq_ = std::max(1, (int)qsa_.size() * hp.qsa_dim), nl = std::max(1, n_logits);
         const int hw = hp.hidden_width(), tw = dflash_tap_width();
@@ -2194,6 +2214,9 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
             const int NH = hp.ngram.heads();
             const bool first = ngram_first_ids_.size() == (size_t)NH && std::equal(ngram_first_ids_.begin(), ngram_first_ids_.end(), ngram_ids.begin());   // (read while the card guessed)
             const int from = first ? NH : 0, left = n * NH - from;
+            static const int stall = std::getenv("TIERLM_TEST_ROWS_STALL_MS") ? std::atoi(std::getenv("TIERLM_TEST_ROWS_STALL_MS")) : 0;   // (tests: a drive that doesn't answer, every 100th check)
+            static int stalled = 0;
+            if (stall > 0 && ++stalled % 100 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(stall));
             if (first) std::copy(ngram_first_.begin(), ngram_first_.end(), out);
             if (left > 0) { engine_ngram_ahead({ngram_ids.begin() + from, ngram_ids.end()}); engine_ngram_read(ngram_ids.data() + from, left, out + (size_t)from * hp.ple_dim); }
             return true;
@@ -2223,6 +2246,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         tlm_pending_n_ = undo ? n : 0;
         if (!direct && !silent) res.logits.assign(lg + (size_t)(n - nl_w) * hp.n_vocab, lg + (size_t)n * hp.n_vocab);
     }
+    pt_read.stop();
     for (size_t qi = 0; qi < qsa_.size(); ++qi) {                 // the window's raw indexer keys, as engine_step keeps them
         const int D = hp.qsa_dim;
         auto& v = qsa_[qi].keys[0];

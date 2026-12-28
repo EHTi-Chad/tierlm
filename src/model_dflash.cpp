@@ -4,6 +4,7 @@
 #include "card_mem.h"
 #include "model.h"
 #include "backends.h"
+#include "prompt_times.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -20,12 +21,14 @@ int Model::dflash_tap_width() const { return dfl_ ? (int)dfl_->cf.taps.size() * 
 
 void Model::dflash_forget(int from) {
     if (!dfl_) return;
+    prompt_times::Scope pt(prompt_times::DRAFTER);
     engine_dflash_forget(from);                  // (TIERLM_ENGINE=2: the engine's ring too)
 }
 
 void Model::dflash_context(const float* taps, int n_tok, int pos0, int n_threads) {
     (void)n_threads;
     if (!dfl_ || n_tok <= 0) return;
+    prompt_times::Scope pt(prompt_times::DRAFTER);
     if (!engine_dflash_context(taps, n_tok, pos0)) throw std::runtime_error("DFlash: the engine can't run this drafter");
 }
 

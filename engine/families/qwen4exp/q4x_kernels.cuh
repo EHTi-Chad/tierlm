@@ -49,7 +49,7 @@ __global__ void __launch_bounds__(256) k_ple_late(const float * src, float * dst
     if (threadIdx.x == 0) {
         const long long t0 = clock64();
         while (*(const volatile int *) ready == 0)
-            if (clock64() - t0 > 2500000000LL) { *(volatile int *) gave_up = 1; break; }      // (about a second)
+            if (clock64() - t0 > 20000000000LL) { *(volatile int *) gave_up = 1; break; }     // (about 8 seconds, as the RAM experts' wait: a busy drive held a read for over one)
         __threadfence_system();
     }
     __syncthreads();
@@ -105,6 +105,25 @@ __global__ void __launch_bounds__(256) k_embed(const EmbedP p) {
     float v;
     if (p.rows) v = p.rows[(int64_t) c * p.E + i];
     else if (p.pic && p.tok[c] < 0) v = p.pic[(int64_t) c * p.E + i];   // (a picture's word: its row, from host memory)
+    else {
+        const uint8_t * row = p.table + (int64_t) p.tok[c] * p.row_bytes;
+        v = deq(p.type, row + (int64_t) (i / p.blk) * p.bbytes, i % p.blk) * p.scale;
+    }
+    float * x = p.X + (int64_t) c * p.HC * p.E + i;
+    for (int k = 0; k < p.HC; ++k) x[(int64_t) k * p.E] = v;
+}
+
+// k_embed for a whole piece of a prompt in one launch: a block a (256 numbers, token), n tokens however many 16s they make. The same
+// arithmetic, number by number; Step isn't read (TIERLM_Q4X_PREFILL_EMBED1=0: k_embed, 16 tokens a launch).
+__global__ void __launch_bounds__(256) k_pf_embed(const EmbedP p, int n) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int c = blockIdx.y;
+    if (c >= n) return;
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= p.E) return;
+    float v;
+    if (p.rows) v = p.rows[(int64_t) c * p.E + i];
     else {
         const uint8_t * row = p.table + (int64_t) p.tok[c] * p.row_bytes;
         v = deq(p.type, row + (int64_t) (i / p.blk) * p.bbytes, i % p.blk) * p.scale;

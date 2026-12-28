@@ -272,25 +272,19 @@ static __device__ __forceinline__ unsigned qsa_block_scan(unsigned v, unsigned *
     return before + v;
 }
 
-// Grid kWinMax (a block a token); 1024 threads.
+// one token's choice, by a block of 1024 threads
 // (wave 8) The digit search and the list offsets are block-wide scans instead of one thread's serial passes over 256 bins
 // and 1024 counts (those took most of the kernel's time once a chat passes the budget); the kept list is the same.
-__global__ void __launch_bounds__(1024) k_qsa_select(const QsaArgs p) {
+static __device__ __forceinline__ void qsa_select_row(const float * sc, int pos, int R, int top, int * sel, int * info) {
     TLM_SHARED unsigned hist[256], suf[257];
     TLM_SHARED unsigned ws[32];
     TLM_SHARED unsigned prefix, mask_hi, want;
-    tlm_pdl_wait();
-    tlm_pdl_trigger();                              // (early: the next launch is scheduled now; it waits for this one to finish)
-    const int n = win_n(p.n_dev), c = (int) blockIdx.x, tid = (int) threadIdx.x, nt = (int) blockDim.x;
-    if (c >= n) return;
-    const int pos = p.pos[c], nb = (pos + 1) / p.R;
-    int * info = p.info + 2 * c;
-    if (nb <= p.top) {
+    const int tid = (int) threadIdx.x, nt = (int) blockDim.x, nb = (pos + 1) / R;
+    if (nb <= top) {
         if (tid == 0) { info[0] = 0; info[1] = pos + 1; }
         return;
     }
-    const float * sc = p.score + (size_t) c * p.score_stride;
-    if (tid == 0) { prefix = 0; mask_hi = 0; want = (unsigned) p.top; }
+    if (tid == 0) { prefix = 0; mask_hi = 0; want = (unsigned) top; }
     __syncthreads();
     for (int shift = 24; shift >= 0; shift -= 8) {
         for (int i = tid; i < 256; i += nt) hist[i] = 0;
@@ -329,14 +323,22 @@ __global__ void __launch_bounds__(1024) k_qsa_select(const QsaArgs p) {
     unsigned ab = qsa_block_scan(na, ws, &tot) - na;               // exclusive prefix sums, in thread order
     __syncthreads();
     unsigned tb = qsa_block_scan(ntie, ws, &tot) - ntie;
-    int * sel = p.sel + (size_t) c * p.sel_stride;
     for (int b = b0; b < b1; ++b) {
         const uint32_t k = f_key(sc[b]);
         const unsigned at = ab + (tb < want ? tb : want);
         if (k > thr) { sel[at] = b; ++ab; }
         else if (k == thr) { if (tb < want) sel[at] = b; ++tb; }
     }
-    if (tid == 0) { info[0] = 1; info[1] = p.top * p.R + (pos - nb * p.R + 1); }
+    if (tid == 0) { info[0] = 1; info[1] = top * R + (pos - nb * R + 1); }
+}
+
+// Grid kWinMax (a block a token); 1024 threads.
+__global__ void __launch_bounds__(1024) k_qsa_select(const QsaArgs p) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();                              // (early: the next launch is scheduled now; it waits for this one to finish)
+    const int c = (int) blockIdx.x;
+    if (c >= win_n(p.n_dev)) return;
+    qsa_select_row(p.score + (size_t) c * p.score_stride, p.pos[c], p.R, p.top, p.sel + (size_t) c * p.sel_stride, p.info + 2 * c);
     tlm_pdl_trigger();
 }
 
