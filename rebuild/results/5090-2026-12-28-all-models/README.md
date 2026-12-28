@@ -66,6 +66,18 @@ With 6 GB held by another program (`hold.py`, `pin.py`; one run each): before, r
 **2. Qwen3.8-Flash-Next UD-IQ3_XXS loaded and never replied, in the released 0.9.14 too** (seen with its own program). Its mixers' inject rows are F32 beside Q8_0 down rows; the prompt reader, on for IQ3 files since `932bde44`, had only been tried with Qwen4, whose rows are joined. The error was thrown away at load. Now the inject rows are worked out whole, and such an error stops the load and says why.
 4 of 4 questions, both codes, code 90 tok/s, prompts of 9,866 and 35,689 tokens at 2,231 and 2,796 tok/s (176 and 192 at 16 tokens at a time). Against word by word, 47 lengths of 50 to 1,200 tokens (`iq3-cmp.py`), mean KL / worst / same first word: 0.042 / 0.47 / 44; 16 at a time 0.011 / 0.13 / 43; the Q4_K_M file, which never had the fault, 0.117 / 1.15 / 39. **Open:** reading at once is further from word by word than 16 at a time in this model, and there is no exact answer for it.
 
-**3. The 8 GB rule (`TIERLM_HOT_EVEN`) made two files slower:** held to 8,000 MB, DFlash 4, code: NVFP4 164 to 116, UD-Q4_K_XL 156 to 109, UD-IQ3_XXS 129 to 192. It kept so much for the prompt reader that 3 (NVFP4) and 12 of 40 layers had an expert in VRAM. New rule: as much is kept as leaves at most a quarter of the layers without. **Not timed yet.**
+**3. The 8 GB rule (`TIERLM_HOT_EVEN`) made two files slower:** held to 8,000 MB, DFlash 4, code: NVFP4 164 to 116, UD-Q4_K_XL 156 to 109, UD-IQ3_XXS 129 to 192. It kept so much for the prompt reader that 3 (NVFP4) and 12 of 40 layers had an expert in VRAM. New rule: as much is kept as leaves at most a quarter of the layers without. **Timed below: still slower with two of the three.**
 
 A reviewing agent read the three fixes: no way to wrong text; four gaps in rare cases (almost no room in the promise, layers already on the drive, a last retry that changed nothing, the off switch), closed. Known and left: a practice prompt that runs out of memory at load gets no second try. Both compile checks pass on the final code.
+
+## The last build, Dec 28, 10:20 to 10:40 AM (`final.sh`, `final.txt`; full build of `73991d3c`)
+**The 8 GB rule:** the 5090 held to 8,000 MB, 128K, f16, DFlash 4, experts following, sampled 800-token replies; off, on, on, off, the average of two each, tok/s off / on:
+| Qwen4 file | Code | Essay | Code after two long prompts | Prompt of 9,877 | Layers with an expert in VRAM at load |
+|---|---|---|---|---|---|
+| NVFP4 | 164.6 / 144.5 (**-12%**) | 116.3 / 103.0 (-11%) | 175.8 / 150.6 (-14%) | 4,454 / 4,517 | 40 / 30 |
+| UD-Q4_K_XL | 144.3 / 137.8 (**-5%**) | 107.2 / 96.4 (-10%) | 148.1 / 140.2 (-5%) | 3,842 / 3,883 | 40 / 34 |
+| UD-IQ3_XXS | 129.9 / 198.1 (**+53%**) | 99.9 / 127.8 (+28%) | 139.5 / 191.7 (+37%) | 5,219 / 4,919 (-6%) | 4 / 36 |
+
+**Read from the logs:** with the rule on, NVFP4 and Q4_K_XL keep 1,688 MB for the prompt reader (off: 1,356), which costs 10 and 6 layers their experts and doesn't make prompts faster. **Next try, not built:** let the rule keep no more than leaves every layer its experts (`most_bare = least` in `load.cpp`, no quarter); it should give those two files their speed back. Answers 4 of 4 and both codes in all 12 loads.
+
+**Nemotron Super, 6 GB held by another program, one run each:** loads in 70 s, a 9,855-token prompt at 1,977 tok/s; page file not asked for more (`TIERLM_COMMIT_AHEAD=2`): 93 s, 923 tok/s. The sum right both times. **Flash-Next UD-IQ3_XXS:** 4 of 4, both codes, code 93.8, essay 63.0, code after the long prompts 87.1 tok/s, prompts 2,243 and 2,803.
