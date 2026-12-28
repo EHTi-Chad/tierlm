@@ -7,6 +7,8 @@
 #include "tlm/backend.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -158,8 +160,37 @@ public:
         i.pdl = i.arch >= 90; i.bf16 = i.arch >= 80; i.fp4_mma = i.arch >= 120; i.host_mapped_poll = true;
 #endif
         i.vmm = vmm().ok && vmm().has(dev) && (granule = vmm().granule(dev)) > 0;
+#if defined(TLM_HIP)
+        // TIERLM_OWN_MAP=0: never mapped memory. It must also do here what the app needs of it: it had run on no AMD card when this was written
+        const char * e = std::getenv("TIERLM_OWN_MAP");
+        if (i.vmm && ((e && e[0] == '0') || !map_check())) {
+            i.vmm = false;
+            std::fprintf(stderr, "card memory: %s: taken whole, it doesn't grow\n", e && e[0] == '0' ? "mapped piece by piece is off" : "the driver's mapped memory failed its check");
+        }
+#endif
         return refresh();
     }
+#if defined(TLM_HIP)
+    // two pieces mapped, written over their border and read back; the first given back and mapped again beside the second, which must be as it was
+    bool map_check() {
+        Region r;
+        if (!reserve(2 * granule, r).ok()) return false;
+        const size_t n = 4096;
+        std::vector<unsigned char> in(n), out(n);
+        for (size_t k = 0; k < n; ++k) in[k] = (unsigned char) (k * 37 + 11);
+        char * at2 = (char *) r.base + granule;
+        bool ok = commit(r, 0, granule) && commit(r, granule, granule);
+        ok = ok && cudaMemcpy(at2 - n / 2, in.data(), n, cudaMemcpyHostToDevice) == cudaSuccess;
+        ok = ok && cudaMemcpy(out.data(), at2 - n / 2, n, cudaMemcpyDeviceToHost) == cudaSuccess && in == out;
+        ok = ok && cudaDeviceSynchronize() == cudaSuccess && decommit(r, 0, granule) == granule && commit(r, 0, granule);
+        ok = ok && cudaMemcpy(r.base, in.data(), n, cudaMemcpyHostToDevice) == cudaSuccess && cudaMemcpy(out.data(), at2, n / 2, cudaMemcpyDeviceToHost) == cudaSuccess &&
+             std::memcmp(out.data(), in.data() + n / 2, n / 2) == 0;
+        ok = ok && cudaMemcpy(out.data(), r.base, n, cudaMemcpyDeviceToHost) == cudaSuccess && in == out;
+        release(r);
+        (void) cudaGetLastError();
+        return ok;
+    }
+#endif
     const DeviceInfo & info() const override { return i; }
     Status refresh() override {
         here();

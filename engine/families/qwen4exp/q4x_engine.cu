@@ -566,6 +566,18 @@ public:
 
     // ---- products: line m's window product with epilogues (k_wgemv_epi; tier T k_wgemv_epi_t for windows of 4+) ----
     int sms = 8;
+    // AMD: the card's int8 tile gave the right numbers when the model was loaded (tiles_check). RDNA1 and 2 (RX 5000, 6000) have none: the kernels
+    // on tiles are empty there, so tier P runs
+    bool tiles_ok = true;
+    // (tests) TIERLM_Q4X_TEST_AMD=1 on an NVIDIA card: the kernels AMD's build chooses, as far as this build has them. =2: with a tile that fails its check
+    static int test_amd() {
+#if defined(TLM_HIP) || defined(TLM_HOST_EMU)
+        return 0;
+#else
+        static const int v = std::getenv("TIERLM_Q4X_TEST_AMD") ? std::atoi(std::getenv("TIERLM_Q4X_TEST_AMD")) : 0;
+        return v;
+#endif
+    }
     // Tier T (int8 tiles) from this window width on: TIERLM_Q4X_TIER_T=<w>. Off by default: line m's T kernels sum each
     // (row, token) pair in another order than tier P, so a token checked in a T window gets slightly different numbers
     // than in a plain step and greedy output could change with guessing (WHY_IT_CIRCLED rule 3). Measured here: P only,
@@ -646,7 +658,7 @@ public:
     bool dfl_tc() const {
         static const bool on = std::getenv("TIERLM_Q4X_DFL_TC") && std::getenv("TIERLM_Q4X_DFL_TC")[0] == '1';
 #if defined(TLM_HOST_EMU) || defined(TLM_HIP)
-        return on;
+        return on && tiles_ok;
 #else
         return on && cc_major >= 8;
 #endif
@@ -664,8 +676,9 @@ public:
         static const bool asked = std::getenv("TIERLM_Q4X_TC") != nullptr;
         if (!on || (m.g4 && !asked)) return false;             // (Gemma 4: tier P is 0.6 ms a step faster on the 5090, Dec 23; TIERLM_Q4X_TC=1: the tensor cores)
 #if defined(TLM_HOST_EMU) || defined(TLM_HIP)
-        return true;
+        return tiles_ok;
 #else
+        if (test_amd()) return tiles_ok;
         // A dense model: tier P. Q8_0 on an RTX 5080, Dec 25: Qwen3.8-9B a word 11.33 ms against 12.90, two conversations 170 tok/s against 152.
         // On the 5090, Dec 27: SenseNova-Loop 11.8 against 12.9, a check of 3 guesses 12.8 against 13.5; Qwen3.8-27B 19.7 against 20.7, its checks
         // the same (TIERLM_Q4X_TC=1, 0: asked for)
@@ -673,6 +686,39 @@ public:
         return cc_major >= 8;
 #endif
     }
+#if !defined(TLM_HOST_EMU)
+    // The card's int8 tile and its 8-bit dot product against a plain loop (a millisecond, once a load). No card of AMD's had run either when this was
+    // written: a tile laid out another way than gpu.h says would write nonsense, so then the products run without tiles.
+    bool tiles_check() {
+        int8_t a[512], b[512];
+        int32_t got[257], want[257];
+        for (int i = 0; i < 512; ++i) { a[i] = (int8_t) ((i * 37 + 11) % 255 - 127); b[i] = (int8_t) ((i * 53 + 5) % 255 - 127); }
+        for (int r = 0; r < 16; ++r)
+            for (int c = 0; c < 16; ++c) {
+                int32_t s = 0;
+                for (int k = 0; k < 32; ++k) s += (int32_t) a[r * 32 + k] * b[c * 32 + k];
+                want[r * 16 + c] = 2 * s;
+            }
+        want[256] = 0;
+        for (int i = 0; i < 512; ++i) want[256] += (int32_t) a[i] * b[i];
+        void * mem = nullptr;
+        if (!r_alloc(&mem, 1024 + sizeof got)) return fail("not enough VRAM for the engine's working memory");
+        char * d = (char *) mem;
+        r_copy(d, a, 512, H2D, stream);
+        r_copy(d + 512, b, 512, H2D, stream);
+        go("k_tile_check", k_tile_check, dim3(1), dim3(32), 0, (const int8_t *) d, (const int8_t *) (d + 512), (int32_t *) (d + 1024));
+        r_copy(got, d + 1024, sizeof got, D2H, stream);
+        std::string e2;
+        const bool ran = r_sync(stream, e2) && err.empty();
+        r_free(mem);
+        if (!ran) return fail(err.empty() ? "the card's first kernel: " + e2 : err);
+        if (got[256] != want[256]) return fail("the card's 8-bit dot product gives wrong numbers (" + std::to_string(got[256]) + ", not " + std::to_string(want[256]) + ")");
+        tiles_ok = std::memcmp(got, want, 256 * sizeof(int32_t)) == 0 && test_amd() != 2;
+        if (!tiles_ok) tier_t_min = 99;
+        std::fprintf(stderr, "engine: the card's matrix units: %s\n", tiles_ok ? "checked, right" : "none, or not as expected: the plain products run");
+        return true;
+    }
+#endif
     static WSeg wseg(const Mat & w, int epi, float * out, int ostride, float scale = 1.0f, int64_t row0 = 0, int rows = -1) {
         WSeg s;
         std::memset(&s, 0, sizeof s);
@@ -701,7 +747,7 @@ public:
             std::vector<Prod> rest;
             for (auto & e : list) { if (e.w.type == t && p.nseg < 4) p.s[p.nseg++] = e.s; else rest.push_back(e); }
 #if !defined(TLM_HIP)
-            if ((prod_dfl ? prod_tc : tc_on()) && wtc2_ok(t, p)) {            // (wave 8) Q8_0, NVIDIA: fragments straight from the ring (wtc.cuh v2)
+            if ((prod_dfl ? prod_tc : tc_on()) && !test_amd() && wtc2_ok(t, p)) {            // (wave 8) Q8_0, NVIDIA: fragments straight from the ring (wtc.cuh v2)
                 // split-K (from the shape only): opt-in, TIERLM_Q4X_TC_SPLIT=1; measured slower as first built (Dec 21)
                 static const bool tc_split = std::getenv("TIERLM_Q4X_TC_SPLIT") && std::getenv("TIERLM_Q4X_TC_SPLIT")[0] == '1';
                 if (dense2) {
@@ -2001,7 +2047,7 @@ public:
     // values, f16 into the ring rows pos % window
     struct ProdT { bool & f; bool was; ProdT(bool & x, bool on) : f(x), was(x) { f = on; } ~ProdT() { f = was; } };
     bool dfl_ctx_part(int W, bool there = false) {          // (there: the rows are in dtap already, as with pend_dev)
-        const ProdT pt(prod_t, dfl_tier_t), ptc(prod_tc, dfl_tc()), pdf(prod_dfl, true);
+        const ProdT pt(prod_t, dfl_tier_t && tiles_ok), ptc(prod_tc, dfl_tc()), pdf(prod_dfl, true);
         const Drafter & d = m.dfl;
         const int KD = d.n_kv * d.head_dim;
         const Step * st = &d_din->sc;
@@ -2029,7 +2075,7 @@ public:
     }
     // the block through the layers to the final norm (bx, bxq)
     bool dfl_forward_part() {
-        const ProdT pt(prod_t, dfl_tier_t), ptc(prod_tc, dfl_tc()), pdf(prod_dfl, true);
+        const ProdT pt(prod_t, dfl_tier_t && tiles_ok), ptc(prod_tc, dfl_tc()), pdf(prod_dfl, true);
         const Drafter & d = m.dfl;
         const int B = d.block, S1 = B - 1, K = d.sel_k, KD = d.n_kv * d.head_dim, QD = d.n_head * d.head_dim;
         const int CR = 2 * d.conv_taps * (E / d.conv_group);
@@ -2093,7 +2139,7 @@ public:
     // the mask places (columns 1..): the target's head (or its shortlist rows), the best K each; the selector's
     // projection and walk; the results to h_dout
     bool dfl_select_part() {
-        const ProdT pt(prod_t, dfl_tier_t), ptc(prod_tc, dfl_tc()), pdf(prod_dfl, true);
+        const ProdT pt(prod_t, dfl_tier_t && tiles_ok), ptc(prod_tc, dfl_tc()), pdf(prod_dfl, true);
         const Drafter & d = m.dfl;
         const int S1 = d.block - 1, K = d.sel_k;
         cur = &d_din->ss;
@@ -3759,11 +3805,17 @@ public:
         cudaDeviceGetAttribute(&cc_major, cudaDevAttrComputeCapabilityMajor, o.device);
         // (tests: an older card's choices on this one, in a build for that card's code alone, which the driver compiles for this card: TIERLM_Q4X_TEST_CC=8)
         if (const char * te = std::getenv("TIERLM_Q4X_TEST_CC"); te && std::atoi(te) >= 7) { cc_major = std::min(cc_major, std::atoi(te)); std::fprintf(stderr, "engine: a test: kernels chosen as for compute capability %d\n", cc_major); }
+        if (test_amd()) { cc_major = 7; std::fprintf(stderr, "engine: a test: kernels chosen as on an AMD card\n"); }
         pdl = o.pdl && cc_major >= 9;
 #endif
         // the grids' block counts follow the card's SMs / CUs (CUDA and HIP alike)
         if (cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, o.device) != cudaSuccess || sms < 1) { (void) cudaGetLastError(); sms = 8; }
         if (!tlm_check_wave(o.device)) return fail("the card's wave size isn't the build's (32)");
+#if defined(TLM_HIP)
+        if (!tiles_check()) return false;
+#else
+        if (test_amd() && !tiles_check()) return false;
+#endif
         // k_hc_down keeps a window's 8-bit copy in shared memory: 48 KB at 16 tokens, past the default with its scratch
         if (cudaFuncSetAttribute((const void *) k_hc_down<T_Q8_0>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) hc_down_smem(WMAX, E) + 1024) != cudaSuccess) {
             (void) cudaGetLastError(); hc_down_on = false;
