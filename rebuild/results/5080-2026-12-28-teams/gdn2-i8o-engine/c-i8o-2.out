@@ -1,0 +1,13 @@
+c-i8o-2 rc 0
+weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+engine: sparse attention in prompts: a whole piece at once
+engine: prompts: dense products on tiles, each block's own scales (TIERLM_Q4X_PREFILL_I8=2; 52 MB on the card)
+engine: long prompts are read 4096 tokens at once (1354 MB on the card)
+time: first 4096 tokens 0.850699 s, 4815 tok/s
+time: again 4096 tokens 0.523726 s, 7821 tok/s
+time: again 4096 tokens 0.525534 s, 7794 tok/s
+time: again 4096 tokens 0.523773 s, 7820 tok/s
+time: first 16384 tokens 3.221956 s, 5085 tok/s
+time: again 16384 tokens 2.181900 s, 7509 tok/s
+time: again 16384 tokens 2.178996 s, 7519 tok/s
+time: again 16384 tokens 2.178329 s, 7521 tok/s

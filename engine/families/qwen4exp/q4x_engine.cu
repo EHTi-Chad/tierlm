@@ -35,10 +35,12 @@
 #define TLM_Q4X_ATTN2 1                                 // (TIERLM_Q4X_PREFILL_ATTN2's kernels are compiled in)
 #endif
 #include "../../kernels/gdn_tc.cuh"
+#include "../../kernels/prefill_gdn2.cuh"
 #include "../../kernels/mla.cuh"
 #include "../../kernels/gemm_fp4.cuh"
 #include "../../kernels/gemm_u8.cuh"
 #include "../../kernels/gemm_i8.cuh"
+#include "../../kernels/gemm_i8o.cuh"
 #if defined(TLM_NV4)
 #include "../../kernels/gemm_nv4.h"
 #endif
@@ -2739,6 +2741,21 @@ public:
     bool pf_i8 = false;
     uint8_t * i8w = nullptr, * i8x = nullptr;
     size_t i8w_room = 0, i8x_room = 0;
+    // TIERLM_Q4X_PREFILL_I8=2: the same tiles and copies with nothing rounded again: the file's own codes and scales, the inputs' own (gemm_i8o.cuh: the
+    // old kernels' sums to the last bit, k_gemm's and k_gemm_u8's; 5080-2026-12-28-teams/i8-accuracy, gdn2-i8o-engine). =3: the same, and Q8_0 rows that
+    // k_gemm_q8 would take summed in k_gemm_q8's own order (slower): a Q8_0 model's output is then the same bytes as with =0, the check that the engine
+    // feeds the kernel right. Formats whose scale changes every 16 numbers (Q6_K, Q3_K) stay on gemm_u8.cuh's kernel. Off unless asked for
+    int pf_i8o = 0;
+    long i8o_n[4] = {0, 0, 0, 0};                       // products so far: one scale a block, wide (scale and offset), in k_gemm_q8's order; slices of rows (the proof in the log)
+    // which of the tiles' layouts a weight type takes: 0 one scale a block of 32, 1 wide (an offset too); -1: not for these kernels
+    static int i8o_kind(int type) {
+        switch (type) {
+#define X(T) case T: return gi8o_type<T>() && !Split16<T>::v ? (gi8o_wide<T>() ? 1 : 0) : -1;
+            Q4_TYPES(X)
+#undef X
+            default: return -1;
+        }
+    }
     bool pf_upgate = false;                             // (TIERLM_Q4X_HC_UPGATE=0: not) a mixer's up product and its gate in one kernel (k_pf_hc_upgate; the same bits)
     // TIERLM_Q4X_PREFILL_BF16=1: a prompt's streams kept as BF16, not floats (prefill_hc16.cuh: the mixers' norm waits for memory alone, and this halves what
     // it moves; the inject rows' products are made in the norm, so the down product has two full tiles of rows, not three). Off: run with Qwen4 NVFP4 on an
@@ -2761,6 +2778,13 @@ public:
     // TIERLM_Q4X_GDN_TC: DeltaNet's scan on the f16 tensor cores (gdn_tc.cuh; NVIDIA sm_80+). 1: every operand in two parts; 2: the memory, q and k in f16
     // alone (faster, coarser); 0, for now the default: by threads
     int pf_gdn_tc = 0;
+    // TIERLM_Q4X_PREFILL_GDN2=1: DeltaNet in prompts, second version (prefill_gdn2.cuh; 5080-2026-12-28-teams/deltanet, gdn2-i8o-engine): the convolution, the
+    // norm of q and k and the tables in one kernel per key head, the scan in chunks of 16 on f16 packets, the gated norm a warp a head. =2: the same without
+    // bulk copies (16 bytes a thread at a time). NVIDIA sm_80+, heads of 128, 4 convolution taps. Off unless asked for; a layer it can't take runs as before
+    int pf_gdn2 = 0, gdn2_rb = 32;                      // (TIERLM_Q4X_GDN2_ROWS=64: value rows a scan block, to time them)
+    bool gdn2_bulk = false, gdn2_told = false;
+    int pf_mem_notes = 0;
+    long gdn2_n[3] = {0, 0, 0};                         // so far: layers read this way, their segments, layers that fell back (the proof in the log)
     int * pfsel = nullptr, * pfinfo = nullptr, * pfuni = nullptr;   // each token's blocks, whether it is past the budget, the tiles' joined lists
     // TIERLM_Q4X_PREFILL_ATTN2=1: sparse attention in prompts, second version (5080-2026-12-28-teams/attention, attention-engine). Off unless asked for.
     //   1: the choice with 256 threads a token below at2_t1 blocks, 512 below at2_t2, 1,024 beyond (the same lists); the attention's weights as 2^x by one
@@ -2802,6 +2826,46 @@ public:
         if (grouped) { p.t_exp = mte; p.t_p0 = mtp0; p.t_n = mtn; p.ntiles = mnt; }
         if (grouped && pf_grp) { p.w = pf_grp->w; p.t_exp += pf_grp->t0; p.t_p0 += pf_grp->t0; p.t_n += pf_grp->t0; p.ntiles += pf_grp->ord; }
 #if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
+        if (const int kind = pf_i8o && i8w && !grouped && parts == 1 && N >= u8_min && gemm_i8_ok(p, parts) ? i8o_kind(w.type) : -1;
+            kind >= 0 && (size_t) gi8o_bytes(N, K, kind == 1) <= i8x_room) {
+            const bool wide = kind == 1, bulk = cc_major >= 9;
+            // (=3: where the streamed Q8_0 kernel would have run, its order of the sums)
+            const bool q8sum = pf_i8o == 3 && pf_q8 && w.type == T_Q8_0 && gemm_q8_ok(p, parts);
+            const int most = (int) std::min<int64_t>((int64_t) i8w_room / gi8o_bytes(kGq8B, K, wide) * kGq8B, 65536 - kGq8B);
+            if (most > 0) {
+                const unsigned gk = (unsigned) ((K / kGi8Run + 7) / 8);
+                if (wide) go("k_gi8o_x<wide>", k_gi8o_x<true>, dim3(gk, (unsigned) N), dim3(256), 0, x, xs, K, i8x);
+                else go("k_gi8o_x", k_gi8o_x<false>, dim3(gk, (unsigned) N), dim3(256), 0, x, xs, K, i8x);
+                const GemmArgs whole = p;
+                for (int r = 0; r < whole.M; r += most) {
+                    GemmArgs q = whole;
+                    q.M = std::min(most, whole.M - r); q.w = i8w; q.y = whole.y + r;
+                    const uint8_t * from = whole.w + (int64_t) r * whole.row_bytes;
+                    const dim3 g((unsigned) ((N + kGq8B - 1) / kGq8B), (unsigned) ((q.M + kGq8B - 1) / kGq8B), (unsigned) parts);
+                    const size_t sm = gemm_i8o_smem(wide);
+                    switch (w.type) {
+#define X(T) case T: if constexpr (gi8o_type<T>() && !Split16<T>::v) { \
+                        go("k_gi8o_w<" #T ">", k_gi8o_w<T>, dim3(gk, (unsigned) q.M), dim3(256), 0, from, whole.row_bytes, K, i8w); \
+                        if (q8sum) { if (bulk) go("k_gemm_i8o<bulk,q8sum>", k_gemm_i8o<true, true, false, false>, g, dim3(kGq8Threads), sm, q, (const uint8_t *) i8x, part_stride); \
+                                     else go("k_gemm_i8o<q8sum>", k_gemm_i8o<false, true, false, false>, g, dim3(kGq8Threads), sm, q, (const uint8_t *) i8x, part_stride); } \
+                        else if (bulk) go("k_gemm_i8o<bulk," #T ">", k_gemm_i8o<true, false, false, W<T>::OFF>, g, dim3(kGq8Threads), sm, q, (const uint8_t *) i8x, part_stride); \
+                        else go("k_gemm_i8o<" #T ">", k_gemm_i8o<false, false, false, W<T>::OFF>, g, dim3(kGq8Threads), sm, q, (const uint8_t *) i8x, part_stride); } break;
+                        Q4_TYPES(X)
+#undef X
+                        default: break;
+                    }
+                    ++i8o_n[3];
+                }
+                ++i8o_n[q8sum ? 2 : wide ? 1 : 0];
+                if (pf_prof) {                          // (which products take these kernels: once each)
+                    static std::set<std::string> told;
+                    if (told.insert(std::string(what) + qtype_info(w.type).name).second)
+                        std::fprintf(stderr, "[prefill] %s: type %s, %d rows of %d by %d tokens, on tiles with its own scales%s\n", what, qtype_info(w.type).name, whole.M, K, N,
+                                     q8sum ? ", summed in k_gemm_q8's order" : wide ? " (scale and offset)" : "");
+                }
+                return err.empty();
+            }
+        }
         if (pf_i8 && i8w && !grouped && parts == 1 && N >= u8_min && gemm_i8_ok(p, parts) && (size_t) gi8_bytes(N, K) <= i8x_room) {
             const int most = (int) std::min<int64_t>((int64_t) i8w_room / gi8_bytes(kGq8B, K) * kGq8B, 65536 - kGq8B);
             bool known = false;
@@ -3006,7 +3070,8 @@ public:
         const int R = m.hc_rank, KH = HC * E;
         auto fits = [&](const Mat & w) { return w.data && w.type == T_Q8_0 && w.nb1 % 16 == 0 && (uintptr_t) w.data % 16 == 0; };
         std::string why;
-        if (family || m.plain || m.g4 || m.sn || m.nc || m.nm || m.d4 || m.ink || m.gpo || m.mla || dn_model()) why = "a family it isn't written for";
+        if (!err.empty()) why = "an error earlier in the load";       // (nothing is launched then, and that error isn't this path's to clear)
+        else if (family || m.plain || m.g4 || m.sn || m.nc || m.nm || m.d4 || m.ink || m.gpo || m.mla || dn_model()) why = "a family it isn't written for";
         else if (HC != 4 || E != 2048 || R < 128 || R % 128 || KH % (128 * 32)) why = "streams of another shape than 4 x 2,048";
         else if (std::getenv("TIERLM_Q4X_PREFILL_EMBED1") && std::getenv("TIERLM_Q4X_PREFILL_EMBED1")[0] == '0') why = "TIERLM_Q4X_PREFILL_EMBED1=0";
         else for (const Layer & L : m.layers) {
@@ -3033,7 +3098,15 @@ public:
                 go("k_pf_hc16_wi", k_pf_hc16_wi, dim3((unsigned) ((KH + 255) / 256)), dim3(256), 0, (const uint8_t *) im.data + (mx.di.data ? (int64_t) R * (int64_t) im.nb1 : 0), (int64_t) im.nb1, im.type, (int) qtype_info(im.type).blk, (int) qtype_info(im.type).bytes, KH, HC, bf_wi + (size_t) (2 * li + f) * KH * HC);
             }
         std::string e1;
-        if (!err.empty() || !r_sync(stream, e1)) { std::fprintf(stderr, "engine: prompts: streams as BF16 not used: %s\n", (err + e1).c_str()); err.clear(); return; }
+        if (!err.empty() || !r_sync(stream, e1)) {         // (err was empty when this began: what is cleared here is this path's own)
+            std::fprintf(stderr, "engine: prompts: streams as BF16 asked for, not used: %s\n", (err + e1).c_str());
+            err.clear();
+            std::string e2;
+            (void) r_sync(stream, e2);
+            r_free(bf_wi);
+            bf_wi = nullptr; bf_injd = bf_col = nullptr;
+            return;
+        }
         pf_bf_on = true;
         std::fprintf(stderr, "engine: prompts: the streams as BF16, the inject rows' products in the mixers' norm (TIERLM_Q4X_PREFILL_BF16; %.1f MB on the card)\n", all / 1e6);
     }
@@ -3475,6 +3548,63 @@ public:
 #endif
         go("k_pf_gdn_scan", k_pf_gdn_scan, dim3((unsigned) Hv, (unsigned) (S / 32)), dim3(128), 0, s);
     }
+    // TIERLM_Q4X_PREFILL_GDN2: a DeltaNet layer of a prompt by prefill_gdn2.cuh's three kernels, projp [n][ps] and bap -> oqp. Its packets lie in cvp (which
+    // holds no convolution output on this path), its records in ctlp; each segment's from their start, as the segments run one after another.
+    // false: not for this layer (it says why once), and nothing was launched: the old kernels run
+    bool pf_gdn2_layer(int li, int n, int ps) {
+#if defined(TLM_HAS_GDN2)
+        if (!pf_gdn2) return false;
+        const Layer & L = m.layers[(size_t) li];
+        const size_t qk_room = (size_t) pf_max * CD * 4, ctl_room = (size_t) Hv * ((pf_max + kPfGdnC - 1) / kPfGdnC) * kPfGdnCtl * 4;
+        auto args = [&](const PfSegAt & g) {            // (the layer's memories as they are when it is called: inside a SegLayer for the launches)
+            PfGdn2Args a;
+            std::memset(&a, 0, sizeof a);
+            a.state = L.ssm_state; a.raw = projp + (size_t) g.c0 * ps; a.raw_stride = ps; a.conv_w = L.conv_w; a.conv_state = L.conv_state;
+            a.ba = bap + (size_t) g.c0 * 2 * Hv; a.ba_stride = 2 * Hv; a.dt = L.dt; a.A = L.a; a.qk = (uint8_t *) cvp; a.ctl = (uint8_t *) ctlp;
+            a.o = op + (size_t) g.c0 * S * Hv; a.o_stride = S * Hv; a.Hk = Hk; a.Hv = Hv; a.grouped = a.ba_khead = m.v_grouped ? 1 : 0; a.write_state = 1;
+            a.t0 = 0; a.n = g.n; a.eps = m.rms_eps;
+            return a;
+        };
+        const char * why = nullptr;
+        for (const PfSegAt & g : pfs) {
+            const PfGdn2Args a = args(g);
+            if (!gdn2_ok(a, S, m.ssm_conv)) why = "its rows don't lie as the kernels need them (16-byte addresses, heads of 128, 4 taps)";
+            else if (gdn2_qk_bytes(Hk, g.n) > qk_room || gdn2_ctl_bytes(Hv, g.n) > ctl_room) why = "no room for its packets in the prompt's working memory";
+        }
+        if (why) {
+            ++gdn2_n[2];
+            if (!gdn2_told) { gdn2_told = true; std::fprintf(stderr, "engine: DeltaNet in prompts: second version not used for layer %d (and maybe others), the old kernels run: %s\n", li, why); }
+            return false;
+        }
+        for (const PfSegAt & g : pfs) {
+            const SegLayer on(*this, li, g.seq);
+            const PfGdn2Args a = args(g);
+            go("k_pf_gdn2_prep", k_pf_gdn2_prep, dim3((unsigned) Hk, (unsigned) gdn2_chunks(g.n)), dim3(256), 0, a);
+            pf_fine("gdn prep");
+            const dim3 sg((unsigned) Hv, (unsigned) (S / gdn2_rb)), sb((unsigned) (4 * gdn2_rb));
+            if (gdn2_rb == 32) {
+                if (gdn2_bulk) go("k_pf_gdn2_scan<3,32,bulk>", k_pf_gdn2_scan<3, 32, true>, sg, sb, gdn2_smem(32, 3), a);
+                else go("k_pf_gdn2_scan<3,32>", k_pf_gdn2_scan<3, 32, false>, sg, sb, gdn2_smem(32, 3), a);
+            } else {
+                if (gdn2_bulk) go("k_pf_gdn2_scan<3,64,bulk>", k_pf_gdn2_scan<3, 64, true>, sg, sb, gdn2_smem(64, 3), a);
+                else go("k_pf_gdn2_scan<3,64>", k_pf_gdn2_scan<3, 64, false>, sg, sb, gdn2_smem(64, 3), a);
+            }
+            pf_fine("gdn scan");
+            // (after the scan: both kernels above read the inputs before the segment's first token from it)
+            go("k_pf_gdn_conv_state", k_pf_gdn_conv_state, dim3((unsigned) ((CD + 255) / 256)), dim3(256), 0, L.conv_state, a.raw, (int64_t) ps, g.n, CD, m.ssm_conv);
+            pf_fine("gdn conv");
+            ++gdn2_n[1];
+        }
+        go("k_pf_gdn2_norm", k_pf_gdn2_norm, dim3((unsigned) (((size_t) n * Hv + 7) / 8)), dim3(256), 0, (const float *) op, (int64_t) S * Hv, (const float *) (projp + CD), (int64_t) ps,
+           L.ssm_norm, oqp, (int64_t) S * Hv / 32, m.dn_sigmoid_gate ? 1 : 0, m.rms_eps, Hv, n);
+        pf_fine("gdn norm");
+        ++gdn2_n[0];
+        return true;
+#else
+        (void) li; (void) n; (void) ps;
+        return false;
+#endif
+    }
     // segment i's last column of x moved to column i (in order: column i is never a later segment's last one)
     template <class T> void pf_front(T * x, size_t width, size_t i) {
         const size_t last = (size_t) pfs[i].c0 + pfs[i].n - 1;
@@ -3572,6 +3702,10 @@ public:
                     }
                 }
                 pf_mark("DeltaNet in");
+                if (pf_gdn2_layer(li, n, ps)) {
+                    pf_mark("DeltaNet");
+                    if (!gemm_cut(L.ssm_out, oqp, S * Hv / 32, S * Hv, yp, E, n, "DeltaNet out")) return false;
+                } else {
                 pf_conv(li, ps);
                 pf_fine("gdn conv");
                 PfGdnArgs ga;
@@ -3594,6 +3728,7 @@ public:
                 pf_fine("gdn norm");
                 pf_mark("DeltaNet");
                 if (!gemm_cut(L.ssm_out, oqp, S * Hv / 32, S * Hv, yp, E, n, "DeltaNet out")) return false;
+                }
             } else if (m.mla) {
                 if (!mla_pf(L, n, pos0)) return false;
             } else {
@@ -3919,6 +4054,7 @@ public:
         std::string e2;
         if (!dn.empty() && !dn_finish(true)) return 1;
         if (!sync_step(e2)) { err = e2; return 1; }
+        if (mem_log() && pf_mem_notes < 3) { ++pf_mem_notes; mem_note("after a prompt read at once, tokens:", n); }     // (what a kernel's first launch makes the driver set aside)
         if (pf_prof) {
             if (dn_sent > 0) std::fprintf(stderr, "[prefill] %.2f GB of feed-forward parts copied over\n", dn_sent / 1e9);
             pf_mark("head");
@@ -3927,6 +4063,10 @@ public:
             for (auto & q : pf_ms) { char b[80]; std::snprintf(b, sizeof b, " %s %.2f,", q.first.c_str(), q.second); l += b; sum += q.second; }
             std::fprintf(stderr, "%s total %.2f ms\n", l.c_str(), sum);
             if (pf_bf_on) std::fprintf(stderr, "[prefill] %ld mixers so far on BF16 streams\n", bf_mixers);
+            if (pf_gdn2) std::fprintf(stderr, "[prefill] DeltaNet, second version: %ld layers so far (%ld segments; prep, scan with %d rows a block and %s, norm), %ld layers the old way\n",
+                                      gdn2_n[0], gdn2_n[1], gdn2_rb, gdn2_bulk ? "bulk copies" : "16-byte copies", gdn2_n[2]);
+            if (pf_i8o) std::fprintf(stderr, "[prefill] dense products on tiles with their own scales so far: %ld with one scale a block, %ld with an offset too, %ld in the streamed Q8_0 kernel's order; %ld slices of rows\n",
+                                     i8o_n[0], i8o_n[1], i8o_n[2], i8o_n[3]);
             if (pf_at2) std::fprintf(stderr, "[prefill] sparse attention, second version, launches so far: choice at 256 / 512 / 1,024 threads %ld / %ld / %ld, 2^x cores %ld, gate rows %ld, indexer products in f16 %ld\n",
                                      at2_n[0], at2_n[1], at2_n[2], at2_n[3], at2_n[4], at2_n[5]);
             if (pf_sent > 0) std::fprintf(stderr, "[prefill] %.2f GB of experts copied from RAM\n", pf_sent / 1e9);
@@ -4077,13 +4217,28 @@ public:
           pf_u8 = cc_major >= 8 && !(up8 && up8[0] == '0') && opt((const void *) k_gemm_u8<true, false>, gemm_u8_smem()) && opt((const void *) k_gemm_u8<false, true>, gemm_u8_smem()) && opt((const void *) k_gemm_u8<false, false>, gemm_u8_smem());
           const char * ie = std::getenv("TIERLM_Q4X_PREFILL_I8");
           pf_i8 = cc_major >= 8 && ie && ie[0] == '1' && (cc_major >= 9 ? opt((const void *) k_gemm_i8<true>, gemm_i8_smem()) : opt((const void *) k_gemm_i8<false>, gemm_i8_smem()));
+          if (ie && (ie[0] == '2' || ie[0] == '3')) {
+              const bool b9 = cc_major >= 9;
+              const bool can = cc_major >= 8 &&
+                  (b9 ? opt((const void *) k_gemm_i8o<true, false, false, false>, gemm_i8o_smem(false)) && opt((const void *) k_gemm_i8o<true, false, false, true>, gemm_i8o_smem(true))
+                      : opt((const void *) k_gemm_i8o<false, false, false, false>, gemm_i8o_smem(false)) && opt((const void *) k_gemm_i8o<false, false, false, true>, gemm_i8o_smem(true))) &&
+                  (ie[0] != '3' || (b9 ? opt((const void *) k_gemm_i8o<true, true, false, false>, gemm_i8o_smem(false)) : opt((const void *) k_gemm_i8o<false, true, false, false>, gemm_i8o_smem(false))));
+              if (can) pf_i8o = ie[0] - '0';
+              else std::fprintf(stderr, "engine: prompts: dense products on tiles with their own scales asked for, not used: %s\n", cc_major < 8 ? "a card without the 8-bit tensor cores (RTX 30 or later)" : "the card refused a kernel's shared memory");
+          }
           if (const char * me = std::getenv("TIERLM_Q4X_UNPACK_MIN")) u8_min = std::max(1, std::atoi(me));
           const char * re = std::getenv("TIERLM_Q4X_Q8_RUNS"); pf_q8_runs = pf_q8 && !(re && re[0] == '0') && opt((const void *) k_gemm_q8<true>, gemm_q8_smem(true));
           const char * ge = std::getenv("TIERLM_Q4X_HC_UPGATE"); pf_upgate = pf_q8 && !(ge && ge[0] == '0') &&
               (pf_q8_runs ? opt((const void *) k_pf_hc_upgate<true>, pf_upgate_smem(true)) : opt((const void *) k_pf_hc_upgate<false>, pf_upgate_smem(false)));
 #if defined(TLM_HAS_PF16)
-          { const char * be = std::getenv("TIERLM_Q4X_PREFILL_BF16");
-            pf_bf = pf_upgate && be && be[0] == '1' && (pf_q8_runs ? opt((const void *) k_pf_hc_upgate<true, true>, pf_upgate_smem(true)) : opt((const void *) k_pf_hc_upgate<false, true>, pf_upgate_smem(false))); }
+          if (const char * be = std::getenv("TIERLM_Q4X_PREFILL_BF16"); be && be[0] == '1') {
+              const char * why = cc_major < 8 ? "a card without the streamed kernels (RTX 30 or later)"
+                  : !pf_q8 ? "it needs the streamed Q8_0 kernel (TIERLM_Q4X_PREFILL_Q8=0, or the card refused its shared memory)"
+                  : !pf_upgate ? "it needs the mixers' up+gate kernel (TIERLM_Q4X_HC_UPGATE=0, or the card refused its shared memory)"
+                  : !(pf_q8_runs ? opt((const void *) k_pf_hc_upgate<true, true>, pf_upgate_smem(true)) : opt((const void *) k_pf_hc_upgate<false, true>, pf_upgate_smem(false))) ? "the card refused a kernel's shared memory" : nullptr;
+              if (why) std::fprintf(stderr, "engine: prompts: streams as BF16 asked for, not used: %s\n", why);
+              else pf_bf = true;
+          }
 #endif
           if (pf_prof && pf_q8) std::fprintf(stderr, "[prefill] Q8_0 products: inputs loaded %s\n", pf_q8_runs ? "in whole runs" : "piece by piece");
           const char * fe = std::getenv("TIERLM_Q4X_PREFILL_FP4"); pf_fp4 = cc_major >= 9 && !(fe && fe[0] == '0') && opt((const void *) k_gemm_fp4<64>, gemm_fp4_smem<64>()) &&
@@ -4145,6 +4300,30 @@ public:
               std::fprintf(stderr, "engine: DeltaNet's scan in prompts: on the tensor cores%s\n", pf_gdn_tc == 2 ? ", the memory in f16 alone" : "");
           }
 #endif
+          if (const char * g2 = std::getenv("TIERLM_Q4X_PREFILL_GDN2"); g2 && g2[0] && g2[0] != '0') {
+#if defined(TLM_HAS_GDN2)
+              bool any = false;
+              for (const Layer & L : m.layers) any = any || L.kind == DELTANET;
+              if (const char * re = std::getenv("TIERLM_Q4X_GDN2_ROWS"); re && std::atoi(re) == 64) gdn2_rb = 64;
+              gdn2_bulk = g2[0] == '1' && cc_major >= 9;
+              const char * why = g2[0] != '1' && g2[0] != '2' ? "its values are 1 and 2 (2: without bulk copies)"
+                  : cc_major < 8 ? "a card without the f16 tensor cores (RTX 30 or later)"
+                  : !any || m.nc || m.nm || m.d4 || m.ink ? "this model has no DeltaNet layers read by the Qwen4 prompt reader"
+                  : S != kGdnS || m.ssm_conv != 4 ? "written for heads of 128 and 4 convolution taps"
+                  : Hk < 1 || Hv % Hk || Hv / Hk > kG2GMax || S % gdn2_rb ? "written for 1 to 4 value heads a key head"
+                  : !(gdn2_rb == 32 ? (gdn2_bulk ? opt((const void *) k_pf_gdn2_scan<3, 32, true>, gdn2_smem(32, 3)) : opt((const void *) k_pf_gdn2_scan<3, 32, false>, gdn2_smem(32, 3)))
+                                    : (gdn2_bulk ? opt((const void *) k_pf_gdn2_scan<3, 64, true>, gdn2_smem(64, 3)) : opt((const void *) k_pf_gdn2_scan<3, 64, false>, gdn2_smem(64, 3))))
+                    ? "the card refused a kernel's shared memory" : nullptr;
+              if (why) std::fprintf(stderr, "engine: DeltaNet in prompts: second version asked for, not used: %s\n", why);
+              else {
+                  pf_gdn2 = g2[0] - '0';
+                  std::fprintf(stderr, "engine: DeltaNet in prompts: second version (chunks of 16, f16 packets, %d value rows a block, %s; the exact maximum every %d chunks)\n",
+                               gdn2_rb, gdn2_bulk ? "bulk copies" : "16-byte copies", kG2Fresh);
+              }
+#else
+              std::fprintf(stderr, "engine: DeltaNet in prompts: second version asked for, not used: this build has no kernels for it (NVIDIA builds only)\n");
+#endif
+          }
 #if defined(TLM_HAS_MLA_R)
           mla_r = m.mla && cc_major >= 8 && !(ae && ae[0] == '0') && opt((const void *) k_mla_attn_r<KV_F16>, mla_r_smem()) && opt((const void *) k_mla_attn_r<KV_Q8_0>, mla_r_smem()) &&
               opt((const void *) k_mla_attn_r<KV_Q5_0>, mla_r_smem()) && opt((const void *) k_mla_attn_r<KV_Q4_0>, mla_r_smem());
@@ -4174,6 +4353,10 @@ public:
 #else
         xp_on = false;
 #endif
+#endif
+#if defined(TLM_HIP) || defined(TLM_HOST_EMU)
+        for (const char * sw : {"TIERLM_Q4X_PREFILL_BF16", "TIERLM_Q4X_PREFILL_GDN2", "TIERLM_Q4X_PREFILL_I8"})        // (asked for in a build without their kernels: say so)
+            if (const char * v = std::getenv(sw); v && v[0] && v[0] != '0') std::fprintf(stderr, "engine: prompts: %s asked for, not used: this build has no kernels for it (NVIDIA builds only)\n", sw);
 #endif
         if (!family && ple_late && ple_layer >= 0 && !r_alloc_host((void **) &h_ple_ready, 2 * sizeof(int))) return fail("couldn't pin host memory for the engine");
         if (h_ple_ready) h_ple_ready[0] = 1, h_ple_ready[1] = 0;
@@ -4227,19 +4410,38 @@ public:
 #if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
 #if defined(TLM_HAS_PF16)
         if (pf_bf && o.prompts) bf_setup();
+        else if (pf_bf) std::fprintf(stderr, "engine: prompts: streams as BF16 asked for, not used: this engine reads no prompts at once\n");
 #endif
-        if (pf_i8 && o.prompts) {                           // (both places before the load counts what is left; without them the kernels above)
+        if (pf_i8o && !o.prompts) std::fprintf(stderr, "engine: prompts: dense products on tiles with their own scales asked for, not used: this engine reads no prompts at once\n");
+        if (pf_gdn2 && !o.prompts) std::fprintf(stderr, "engine: DeltaNet in prompts: second version asked for, not used: this engine reads no prompts at once\n");
+        if ((pf_i8 || pf_i8o) && o.prompts) {               // (both places before the load counts what is left; without them the kernels above)
             size_t wide = 0;
-            auto see = [&](const Mat & w, int n) { if ((w.data || w.nb1) && !ftype_ok(w.type)) wide = std::max(wide, (size_t) gi8_bytes(n, (int) w.ne0)); };
+            // (the tiles with their own scales: the same bytes for one scale a block, 176 / 144 of them with an offset too)
+            auto see = [&](const Mat & w, int n) {
+                if (!(w.data || w.nb1) || ftype_ok(w.type)) return;
+                if (pf_i8o) { if (const int k = i8o_kind(w.type); k >= 0) wide = std::max(wide, (size_t) gi8o_bytes(n, (int) w.ne0, k == 1)); }
+                else wide = std::max(wide, (size_t) gi8_bytes(n, (int) w.ne0));
+            };
             for (const Layer & L : m.layers) {
                 for (const Mat * w : {&L.qkvz, &L.qkv, &L.z, &L.ba, &L.beta, &L.alpha, &L.ssm_out, &L.wq, &L.wk, &L.wv, &L.wo, &L.gate_s, &L.up_s, &L.down_s}) see(*w, pf_cap());
                 for (const Mixer * mx : {&L.mix_attn, &L.mix_ffn}) for (const Mat * w : {&mx->di, &mx->down, &mx->inj, &mx->up}) see(*w, std::min(pf_cap(), pf_sub()));
                 if (!L.router.data) for (const Mat * w : {&L.gate, &L.up, &L.gate_up, &L.down}) see(*w, pf_cap());
             }
             i8w_room = (size_t) sms * 384 << 10; i8x_room = wide;
-            if (!wide) pf_i8 = false;
-            else if (!r_alloc((void **) &i8w, i8w_room + i8x_room)) { i8w = nullptr; pf_i8 = false; std::fprintf(stderr, "engine: no room for a prompt's products in whole numbers (%.0f MB)\n", (i8w_room + i8x_room) / 1e6); }
-            else { i8x = i8w + i8w_room; std::fprintf(stderr, "engine: prompts: dense products in whole numbers (%.0f MB on the card)\n", (i8w_room + i8x_room) / 1e6); }
+            if (!wide) {
+                if (pf_i8o) std::fprintf(stderr, "engine: prompts: dense products on tiles with their own scales asked for, not used: no dense matrix of a type they take\n");
+                pf_i8 = false; pf_i8o = 0;
+            } else if (!r_alloc((void **) &i8w, i8w_room + i8x_room)) {
+                i8w = nullptr;
+                std::fprintf(stderr, pf_i8o ? "engine: prompts: dense products on tiles with their own scales asked for, not used: no room on the card (%.0f MB)\n"
+                                            : "engine: no room for a prompt's products in whole numbers (%.0f MB)\n", (i8w_room + i8x_room) / 1e6);
+                pf_i8 = false; pf_i8o = 0;
+            } else {
+                i8x = i8w + i8w_room;
+                if (pf_i8o) std::fprintf(stderr, "engine: prompts: dense products on tiles, each block's own scales (TIERLM_Q4X_PREFILL_I8=%d%s; %.0f MB on the card)\n", pf_i8o,
+                                         pf_i8o == 3 ? ": Q8_0 summed in the streamed kernel's order" : "", (i8w_room + i8x_room) / 1e6);
+                else std::fprintf(stderr, "engine: prompts: dense products in whole numbers (%.0f MB on the card)\n", (i8w_room + i8x_room) / 1e6);
+            }
         }
         if (pf_u8 && o.prompts) {                           // (its place, when a dense matrix has a type that is unpacked)
             const char * of = nullptr;
@@ -4870,7 +5072,7 @@ public:
 
     ~Impl() override {
 #if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
-        if (u8buf || i8w) { std::string e8; (void) r_sync(stream, e8); if (u8buf) r_free(u8buf); if (i8w) r_free(i8w); }
+        if (u8buf || i8w || bf_wi) { std::string e8; (void) r_sync(stream, e8); if (u8buf) r_free(u8buf); if (i8w) r_free(i8w); if (bf_wi) r_free(bf_wi); }
 #endif
 #if !defined(TLM_HOST_EMU)
         (void) dfl_drop_ahead();

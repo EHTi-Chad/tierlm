@@ -1,0 +1,69 @@
+prof-i8o rc 0
+weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+[prefill] Q8_0 products: inputs loaded in whole runs
+engine: sparse attention in prompts: a whole piece at once
+engine memory: 2644 MB free, before the arena, MB of it: 87
+engine memory: k_to_f32<30> took 90 MB
+engine memory: 2554 MB free, before the drafter's tables 0
+engine memory: 2554 MB free, the RAM experts' state made 0
+engine: prompts: dense products on tiles, each block's own scales (TIERLM_Q4X_PREFILL_I8=2; 52 MB on the card)
+engine: long prompts are read 4096 tokens at once (1354 MB on the card)
+engine memory: k_pf_embed took 1301 MB
+[prefill] DeltaNet in: type Q8_0, 8192 rows of 2048 by 4096 tokens, on tiles with its own scales
+[prefill] DeltaNet gate: type Q8_0, 4096 rows of 2048 by 4096 tokens, on tiles with its own scales
+[prefill] DeltaNet out: type Q8_0, 2048 rows of 4096 by 4096 tokens, on tiles with its own scales
+[prefill] shared gate: type Q8_0, 512 rows of 2048 by 4096 tokens, on tiles with its own scales
+[prefill] shared up: type Q8_0, 512 rows of 2048 by 4096 tokens, on tiles with its own scales
+[prefill] shared down: type Q8_0, 2048 rows of 512 by 4096 tokens, on tiles with its own scales
+[prefill] n-gram key: type BF16, row 4096 bytes, address % 16 = 0, streamed kernel on
+[prefill] n-gram value: type BF16, row 4096 bytes, address % 16 = 0, streamed kernel on
+[prefill] attention q: type Q8_0, 8192 rows of 2048 by 4096 tokens, on tiles with its own scales
+[prefill] attention k: type Q8_0, 512 rows of 2048 by 4096 tokens, on tiles with its own scales
+[prefill] attention v: type Q8_0, 512 rows of 2048 by 4096 tokens, on tiles with its own scales
+[prefill] indexer q: type BF16, row 4096 bytes, address % 16 = 0, streamed kernel on
+[prefill] attention out: type Q8_0, 2048 rows of 4096 by 4096 tokens, on tiles with its own scales
+engine memory: k_pf_gdn_norm took 36 MB
+engine memory: 1251 MB free, after a prompt read at once, tokens: 4096
+[prefill] 4096 tokens: embedding 2.15, mix norm 30.26, mix down 24.50, mix z 4.10, mix up+gate 29.78, mixers 0.01, DeltaNet in 31.98, gdn conv 11.28, gdn prep 23.61, gdn scan 20.01, gdn norm 6.78, DeltaNet 0.01, products out 14.78, router 5.36, gate row 6.39, mixers and router 1.05, expert plan 16.02, shared expert 10.42, experts 136.41, shared expert, sum 14.98, n-gram 9.94, q, k, v 7.95, attention in 9.84, qsa choice 7.20, qsa union 1.64, attention 17.27, head 1.12, total 444.84 ms
+[prefill] dense products on tiles with their own scales so far: 250 with one scale a block, 0 with an offset too, 0 in the streamed Q8_0 kernel's order; 250 slices of rows
+engine memory: k_pf_gdn_scan_tc took 14 MB
+engine memory: 1251 MB free, after a prompt read at once, tokens: 4096
+[prefill] 4096 tokens: embedding 1.67, mix norm 30.24, mix down 24.74, mix z 4.55, mix up+gate 29.77, mixers 0.02, DeltaNet in 32.16, gdn conv 11.31, gdn prep 23.39, gdn scan 19.93, gdn norm 6.85, DeltaNet 0.01, products out 14.91, router 5.41, gate row 6.46, mixers and router 0.97, expert plan 11.04, shared expert 10.45, experts 201.58, shared expert, sum 15.37, n-gram 9.62, q, k, v 7.97, attention in 9.79, qsa choice 6.90, qsa union 1.58, attention 15.99, head 1.17, total 503.86 ms
+[prefill] dense products on tiles with their own scales so far: 500 with one scale a block, 0 with an offset too, 0 in the streamed Q8_0 kernel's order; 500 slices of rows
+time: first 4096 tokens 0.862398 s, 4750 tok/s
+engine memory: k_pf_gdn_norm took 12 MB
+engine memory: 1251 MB free, after a prompt read at once, tokens: 4096
+[prefill] 4096 tokens: embedding 1.62, mix norm 29.94, mix down 25.05, mix z 3.89, mix up+gate 29.61, mixers 0.02, DeltaNet in 31.77, gdn conv 11.05, gdn prep 23.51, gdn scan 20.27, gdn norm 6.46, DeltaNet 0.01, products out 14.75, router 5.22, gate row 6.33, mixers and router 0.93, expert plan 10.25, shared expert 10.33, experts 202.07, shared expert, sum 15.15, n-gram 9.64, q, k, v 7.94, attention in 9.78, qsa choice 6.90, qsa union 1.57, attention 16.02, head 1.12, total 501.24 ms
+[prefill] dense products on tiles with their own scales so far: 750 with one scale a block, 0 with an offset too, 0 in the streamed Q8_0 kernel's order; 750 slices of rows
+time: again 4096 tokens 0.533123 s, 7683 tok/s
+engine memory: k_moe_combine took 10 MB
+engine memory: k_moe_combine took 14 MB
+[prefill] 4096 tokens: embedding 1.66, mix norm 30.69, mix down 24.76, mix z 4.99, mix up+gate 29.73, mixers 0.01, DeltaNet in 31.98, gdn conv 11.31, gdn prep 23.38, gdn scan 20.03, gdn norm 6.51, DeltaNet 0.01, products out 14.89, router 5.51, gate row 6.58, mixers and router 1.01, expert plan 11.53, shared expert 10.43, experts 201.95, shared expert, sum 15.44, n-gram 9.64, q, k, v 8.01, attention in 9.83, qsa choice 6.96, qsa union 1.61, attention 15.98, head 1.15, total 505.57 ms
+[prefill] dense products on tiles with their own scales so far: 1000 with one scale a block, 0 with an offset too, 0 in the streamed Q8_0 kernel's order; 1000 slices of rows
+engine memory: k_pf_gdn_conv took 36 MB
+[prefill] 4096 tokens: embedding 1.66, mix norm 30.77, mix down 25.30, mix z 5.08, mix up+gate 29.95, mixers 0.04, DeltaNet in 32.39, gdn conv 11.29, gdn prep 23.35, gdn scan 20.07, gdn norm 6.58, DeltaNet 0.01, products out 14.91, router 5.61, gate row 6.65, mixers and router 1.00, expert plan 11.82, shared expert 10.46, experts 200.86, shared expert, sum 15.48, n-gram 9.63, q, k, v 7.99, attention in 9.83, qsa choice 11.68, qsa union 2.21, attention 29.23, head 1.13, total 524.97 ms
+[prefill] dense products on tiles with their own scales so far: 1250 with one scale a block, 0 with an offset too, 0 in the streamed Q8_0 kernel's order; 1250 slices of rows
+engine memory: k_pf_gdn_norm took 10 MB
+engine memory: k_pf_hc_norm1<8> took 11 MB
+[prefill] 4096 tokens: embedding 1.67, mix norm 30.12, mix down 24.53, mix z 3.89, mix up+gate 29.80, mixers 0.01, DeltaNet in 31.79, gdn conv 11.41, gdn prep 23.35, gdn scan 20.23, gdn norm 6.48, DeltaNet 0.01, products out 14.82, router 5.52, gate row 6.36, mixers and router 0.98, expert plan 9.27, shared expert 10.33, experts 207.47, shared expert, sum 15.10, n-gram 9.63, q, k, v 7.94, attention in 9.77, qsa choice 12.28, qsa union 2.12, attention 29.06, head 1.13, total 525.08 ms
+[prefill] dense products on tiles with their own scales so far: 1500 with one scale a block, 0 with an offset too, 0 in the streamed Q8_0 kernel's order; 1500 slices of rows
+engine memory: k_gi8o_x took 10 MB
+[prefill] 4096 tokens: embedding 1.68, mix norm 29.95, mix down 24.43, mix z 3.88, mix up+gate 29.58, mixers 0.01, DeltaNet in 31.77, gdn conv 11.04, gdn prep 23.32, gdn scan 19.94, gdn norm 6.49, DeltaNet 0.01, products out 14.80, router 5.23, gate row 6.32, mixers and router 0.93, expert plan 9.00, shared expert 10.41, experts 209.16, shared expert, sum 15.10, n-gram 9.63, q, k, v 7.94, attention in 9.78, qsa choice 15.24, qsa union 2.24, attention 33.90, head 1.10, total 532.88 ms
+[prefill] dense products on tiles with their own scales so far: 1750 with one scale a block, 0 with an offset too, 0 in the streamed Q8_0 kernel's order; 1750 slices of rows
+time: first 16384 tokens 3.261283 s, 5024 tok/s
+engine memory: k_pf_hc_norm1<8> took 14 MB
+engine memory: k_moe_combine took 22 MB
+[prefill] 4096 tokens: embedding 1.62, mix norm 30.02, mix down 24.52, mix z 3.92, mix up+gate 29.93, mixers 0.02, DeltaNet in 31.82, gdn conv 11.10, gdn prep 23.36, gdn scan 20.02, gdn norm 6.47, DeltaNet 0.01, products out 14.78, router 5.25, gate row 6.36, mixers and router 0.97, expert plan 10.47, shared expert 10.56, experts 201.78, shared expert, sum 15.16, n-gram 10.17, q, k, v 7.94, attention in 9.78, qsa choice 6.90, qsa union 1.57, attention 16.02, head 1.11, total 501.62 ms
+[prefill] dense products on tiles with their own scales so far: 2000 with one scale a block, 0 with an offset too, 0 in the streamed Q8_0 kernel's order; 2000 slices of rows
+engine memory: k_gemm_q8<runs> took 14 MB
+engine memory: k_pf_hc_z took 9 MB
+engine memory: k_pf_hc_norm1<8> took 12 MB
+[prefill] 4096 tokens: embedding 1.61, mix norm 29.92, mix down 24.45, mix z 3.87, mix up+gate 29.59, mixers 0.02, DeltaNet in 31.76, gdn conv 11.06, gdn prep 23.35, gdn scan 20.22, gdn norm 6.57, DeltaNet 0.01, products out 14.79, router 5.23, gate row 6.67, mixers and router 0.95, expert plan 9.93, shared expert 10.29, experts 202.50, shared expert, sum 15.13, n-gram 9.64, q, k, v 7.95, attention in 9.76, qsa choice 11.68, qsa union 2.17, attention 29.35, head 1.12, total 519.59 ms
+[prefill] dense products on tiles with their own scales so far: 2250 with one scale a block, 0 with an offset too, 0 in the streamed Q8_0 kernel's order; 2250 slices of rows
+engine memory: k_moe_combine took 10 MB
+[prefill] 4096 tokens: embedding 1.60, mix norm 29.98, mix down 24.48, mix z 3.88, mix up+gate 29.60, mixers 0.01, DeltaNet in 31.82, gdn conv 11.05, gdn prep 23.33, gdn scan 19.95, gdn norm 6.43, DeltaNet 0.01, products out 14.80, router 5.24, gate row 6.34, mixers and router 0.97, expert plan 8.97, shared expert 10.33, experts 207.85, shared expert, sum 15.12, n-gram 9.66, q, k, v 7.95, attention in 9.80, qsa choice 12.45, qsa union 2.13, attention 29.27, head 1.12, total 524.13 ms
+[prefill] dense products on tiles with their own scales so far: 2500 with one scale a block, 0 with an offset too, 0 in the streamed Q8_0 kernel's order; 2500 slices of rows
+engine memory: k_moe_combine took 14 MB
+[prefill] 4096 tokens: embedding 1.60, mix norm 30.03, mix down 24.53, mix z 3.98, mix up+gate 29.65, mixers 0.02, DeltaNet in 31.77, gdn conv 11.12, gdn prep 23.34, gdn scan 19.96, gdn norm 6.45, DeltaNet 0.01, products out 14.78, router 5.24, gate row 6.36, mixers and router 0.94, expert plan 9.35, shared expert 10.31, experts 208.37, shared expert, sum 15.17, n-gram 9.63, q, k, v 7.94, attention in 9.75, qsa choice 15.23, qsa union 2.24, attention 33.41, head 1.12, total 532.29 ms
+[prefill] dense products on tiles with their own scales so far: 2750 with one scale a block, 0 with an offset too, 0 in the streamed Q8_0 kernel's order; 2750 slices of rows
+time: again 16384 tokens 2.204205 s, 7433 tok/s

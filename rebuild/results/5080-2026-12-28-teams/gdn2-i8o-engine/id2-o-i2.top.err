@@ -1,0 +1,107 @@
+TIERLM_TEXT: 40608 tokens
+graphics card: NVIDIA GeForce RTX 5080 (CUDA0)
+VRAM: 14985 of 16275 MB free now; keeping 1936 MB: 512 for other programs, the rest for the engine
+RAM: 0.1 GB of weights pinned
+context memory: grows with the conversation (32 tensors, 17.18 GB at the full 131072 tokens, 1.07 GB mapped now)
+[prefill] Q8_0 products: inputs loaded in whole runs
+engine: DeltaNet's scan in prompts: on the tensor cores
+experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 84 and 168 blocks fit the card)
+engine: prompts: dense products on tiles, each block's own scales (TIERLM_Q4X_PREFILL_I8=2; 39 MB on the card)
+engine: prompts: dense weights (Q4_K) unpacked once a piece (33 MB on the card)
+engine: long prompts are read 2048 tokens at once (584 MB on the card)
+engine: replies run the olmoe step (16 layers on CUDA0)
+engine: ready (it took 656 MB of the card)
+VRAM: 2175 MB of the card free after the load (512 MB are left for other programs, 96 for the first replies)
+context: 131072 tokens
+[prefill] attention q: type Q4_K, 2048 rows of 2048 by 193 tokens, on tiles with its own scales (scale and offset)
+[prefill] attention k: type Q4_K, 2048 rows of 2048 by 193 tokens, on tiles with its own scales (scale and offset)
+[prefill] attention out: type Q4_K, 2048 rows of 2048 by 193 tokens, on tiles with its own scales (scale and offset)
+[prefill] experts gate: type Q4_K, row 1152 bytes, address % 16 = 0, streamed kernel on
+[prefill] experts up: type Q4_K, row 1152 bytes, address % 16 = 0, streamed kernel on
+[prefill] experts down: type Q6_K, row 840 bytes, address % 16 = 0, streamed kernel on
+[prefill] attention v: type Q4_K, 2048 rows of 2048 by 193 tokens, on tiles with its own scales (scale and offset)
+[prefill] 193 tokens: embedding 0.15, mixers 0.37, q, k, v 2.51, attention in 0.01, attention 0.85, products out 0.82, router 0.78, gate row 0.00, mixers and router 0.59, experts 25.49, shared expert, sum 0.26, head 0.34, total 32.17 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 56 with an offset too, 0 in the streamed Q8_0 kernel's order; 56 slices of rows
+[prefill] 290 tokens: embedding 0.10, mixers 0.38, q, k, v 2.60, attention in 0.00, attention 0.95, products out 0.86, router 0.61, gate row 0.00, mixers and router 0.37, experts 32.27, shared expert, sum 0.34, head 0.17, total 38.67 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 112 with an offset too, 0 in the streamed Q8_0 kernel's order; 112 slices of rows
+VRAM: 2173 MB of the card free after a 290-token prompt step (1936 MB kept free at load)
+[prefill] 387 tokens: embedding 0.12, mixers 0.38, q, k, v 2.59, attention in 0.00, attention 1.31, products out 0.85, router 0.68, gate row 0.01, mixers and router 0.27, experts 28.50, shared expert, sum 0.38, head 0.18, total 35.29 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 168 with an offset too, 0 in the streamed Q8_0 kernel's order; 168 slices of rows
+[prefill] 484 tokens: embedding 0.14, mixers 0.42, q, k, v 2.52, attention in 0.01, attention 1.56, products out 0.86, router 0.70, gate row 0.01, mixers and router 0.25, experts 31.84, shared expert, sum 0.48, head 0.18, total 38.95 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 224 with an offset too, 0 in the streamed Q8_0 kernel's order; 224 slices of rows
+[prefill] 581 tokens: embedding 0.15, mixers 0.51, q, k, v 2.47, attention in 0.01, attention 1.81, products out 0.90, router 0.84, gate row 0.01, mixers and router 0.27, experts 35.47, shared expert, sum 0.57, head 0.19, total 43.20 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 280 with an offset too, 0 in the streamed Q8_0 kernel's order; 280 slices of rows
+[prefill] 678 tokens: embedding 0.17, mixers 0.54, q, k, v 3.91, attention in 0.00, attention 1.95, products out 1.32, router 0.85, gate row 0.01, mixers and router 0.32, experts 39.30, shared expert, sum 0.68, head 0.19, total 49.23 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 336 with an offset too, 0 in the streamed Q8_0 kernel's order; 336 slices of rows
+[prefill] 775 tokens: embedding 0.19, mixers 0.66, q, k, v 3.99, attention in 0.03, attention 2.46, products out 1.46, router 1.19, gate row 0.02, mixers and router 0.31, experts 43.87, shared expert, sum 1.07, head 0.21, total 55.46 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 392 with an offset too, 0 in the streamed Q8_0 kernel's order; 392 slices of rows
+[prefill] 872 tokens: embedding 0.19, mixers 0.90, q, k, v 4.28, attention in 0.01, attention 2.74, products out 2.10, router 1.55, gate row 0.00, mixers and router 0.34, experts 47.72, shared expert, sum 1.50, head 0.24, total 61.57 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 448 with an offset too, 0 in the streamed Q8_0 kernel's order; 448 slices of rows
+[prefill] 969 tokens: embedding 0.21, mixers 0.90, q, k, v 4.16, attention in 0.01, attention 3.14, products out 1.65, router 1.45, gate row 0.00, mixers and router 0.26, experts 51.49, shared expert, sum 1.33, head 0.22, total 64.84 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 504 with an offset too, 0 in the streamed Q8_0 kernel's order; 504 slices of rows
+[prefill] 1066 tokens: embedding 0.22, mixers 0.95, q, k, v 4.13, attention in 0.00, attention 3.46, products out 1.59, router 1.50, gate row 0.00, mixers and router 0.24, experts 55.31, shared expert, sum 1.51, head 0.23, total 69.16 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 560 with an offset too, 0 in the streamed Q8_0 kernel's order; 560 slices of rows
+[prefill] 1163 tokens: embedding 0.24, mixers 0.93, q, k, v 4.22, attention in 0.00, attention 3.86, products out 1.72, router 1.50, gate row 0.05, mixers and router 0.27, experts 59.39, shared expert, sum 1.55, head 0.23, total 73.98 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 616 with an offset too, 0 in the streamed Q8_0 kernel's order; 616 slices of rows
+[prefill] 1260 tokens: embedding 0.26, mixers 1.12, q, k, v 4.23, attention in 0.04, attention 4.20, products out 1.71, router 1.58, gate row 0.09, mixers and router 0.40, experts 64.27, shared expert, sum 1.73, head 0.23, total 79.88 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 672 with an offset too, 0 in the streamed Q8_0 kernel's order; 672 slices of rows
+[prefill] 1357 tokens: embedding 0.27, mixers 1.09, q, k, v 5.50, attention in 0.01, attention 4.67, products out 2.06, router 1.65, gate row 0.09, mixers and router 0.26, experts 67.48, shared expert, sum 1.97, head 0.25, total 85.29 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 728 with an offset too, 0 in the streamed Q8_0 kernel's order; 728 slices of rows
+[prefill] 1454 tokens: embedding 0.28, mixers 1.20, q, k, v 5.53, attention in 0.00, attention 4.91, products out 2.04, router 1.62, gate row 0.00, mixers and router 0.24, experts 71.08, shared expert, sum 2.05, head 0.28, total 89.25 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 784 with an offset too, 0 in the streamed Q8_0 kernel's order; 784 slices of rows
+[prefill] 1551 tokens: embedding 0.30, mixers 1.29, q, k, v 5.63, attention in 0.01, attention 5.41, products out 2.05, router 1.82, gate row 0.00, mixers and router 0.25, experts 75.64, shared expert, sum 2.14, head 0.26, total 94.80 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 840 with an offset too, 0 in the streamed Q8_0 kernel's order; 840 slices of rows
+[prefill] 1648 tokens: embedding 0.31, mixers 1.43, q, k, v 5.68, attention in 0.00, attention 5.70, products out 2.09, router 1.80, gate row 0.01, mixers and router 0.25, experts 79.81, shared expert, sum 2.40, head 0.27, total 99.75 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 896 with an offset too, 0 in the streamed Q8_0 kernel's order; 896 slices of rows
+[prefill] 1745 tokens: embedding 0.34, mixers 1.19, q, k, v 5.76, attention in 0.00, attention 6.18, products out 2.08, router 1.78, gate row 0.01, mixers and router 0.27, experts 83.53, shared expert, sum 2.42, head 0.22, total 103.78 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 952 with an offset too, 0 in the streamed Q8_0 kernel's order; 952 slices of rows
+[prefill] 1842 tokens: embedding 0.35, mixers 1.37, q, k, v 5.82, attention in 0.01, attention 6.62, products out 2.07, router 1.91, gate row 0.00, mixers and router 0.25, experts 88.29, shared expert, sum 2.63, head 0.24, total 109.55 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 1008 with an offset too, 0 in the streamed Q8_0 kernel's order; 1008 slices of rows
+[prefill] 1939 tokens: embedding 0.37, mixers 1.34, q, k, v 7.14, attention in 0.01, attention 7.43, products out 2.46, router 1.98, gate row 0.01, mixers and router 0.25, experts 91.96, shared expert, sum 2.85, head 0.22, total 116.03 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 1064 with an offset too, 0 in the streamed Q8_0 kernel's order; 1064 slices of rows
+[prefill] 2036 tokens: embedding 0.39, mixers 1.27, q, k, v 7.15, attention in 0.00, attention 7.45, products out 2.50, router 1.97, gate row 0.01, mixers and router 0.31, experts 95.71, shared expert, sum 2.89, head 0.23, total 119.86 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 1120 with an offset too, 0 in the streamed Q8_0 kernel's order; 1120 slices of rows
+[prefill] 2048 tokens: embedding 0.38, mixers 1.41, q, k, v 7.13, attention in 0.01, attention 7.47, products out 2.52, router 2.12, gate row 0.01, mixers and router 0.31, experts 96.04, shared expert, sum 2.92, head 0.30, total 120.61 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 1176 with an offset too, 0 in the streamed Q8_0 kernel's order; 1176 slices of rows
+[prefill] attention q: type Q4_K, row 1152 bytes, address % 16 = 0, streamed kernel on
+[prefill] attention k: type Q4_K, row 1152 bytes, address % 16 = 0, streamed kernel on
+[prefill] attention v: type Q6_K, row 1680 bytes, address % 16 = 0, streamed kernel on
+[prefill] attention out: type Q4_K, row 1152 bytes, address % 16 = 0, streamed kernel on
+[prefill] 85 tokens: embedding 0.08, mixers 0.50, q, k, v 2.80, attention in 0.00, attention 1.93, products out 0.93, router 1.39, gate row 0.04, mixers and router 0.26, experts 18.46, shared expert, sum 0.42, head 0.19, total 27.01 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 1176 with an offset too, 0 in the streamed Q8_0 kernel's order; 1176 slices of rows
+[prefill] 2048 tokens: embedding 0.38, mixers 1.28, q, k, v 7.13, attention in 0.00, attention 7.45, products out 2.46, router 1.93, gate row 0.00, mixers and router 0.32, experts 96.00, shared expert, sum 2.83, head 0.28, total 120.07 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 1232 with an offset too, 0 in the streamed Q8_0 kernel's order; 1232 slices of rows
+[prefill] 182 tokens: embedding 0.16, mixers 0.58, q, k, v 3.85, attention in 0.07, attention 1.86, products out 1.46, router 1.22, gate row 0.09, mixers and router 0.37, experts 26.31, shared expert, sum 0.43, head 0.23, total 36.62 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 1232 with an offset too, 0 in the streamed Q8_0 kernel's order; 1232 slices of rows
+[prefill] 2048 tokens: embedding 0.38, mixers 1.34, q, k, v 7.10, attention in 0.01, attention 7.45, products out 2.53, router 2.08, gate row 0.01, mixers and router 0.33, experts 96.77, shared expert, sum 2.99, head 0.28, total 121.25 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 1288 with an offset too, 0 in the streamed Q8_0 kernel's order; 1288 slices of rows
+[prefill] 279 tokens: embedding 0.10, mixers 0.76, q, k, v 2.65, attention in 0.01, attention 2.19, products out 1.21, router 1.23, gate row 0.00, mixers and router 0.33, experts 32.06, shared expert, sum 0.57, head 0.20, total 41.32 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 1344 with an offset too, 0 in the streamed Q8_0 kernel's order; 1344 slices of rows
+[prefill] 2048 tokens: embedding 0.38, mixers 1.35, q, k, v 7.10, attention in 0.01, attention 7.44, products out 2.47, router 2.03, gate row 0.01, mixers and router 0.31, experts 96.04, shared expert, sum 2.89, head 0.29, total 120.31 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 1400 with an offset too, 0 in the streamed Q8_0 kernel's order; 1400 slices of rows
+[prefill] 376 tokens: embedding 0.12, mixers 0.70, q, k, v 2.62, attention in 0.00, attention 3.28, products out 1.16, router 1.27, gate row 0.00, mixers and router 0.30, experts 38.40, shared expert, sum 0.45, head 0.21, total 48.51 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 1456 with an offset too, 0 in the streamed Q8_0 kernel's order; 1456 slices of rows
+[prefill] 2048 tokens: embedding 0.38, mixers 1.46, q, k, v 7.12, attention in 0.02, attention 7.43, products out 2.57, router 2.05, gate row 0.01, mixers and router 0.31, experts 96.46, shared expert, sum 3.21, head 0.29, total 121.30 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 1512 with an offset too, 0 in the streamed Q8_0 kernel's order; 1512 slices of rows
+[prefill] 473 tokens: embedding 0.13, mixers 0.81, q, k, v 2.72, attention in 0.00, attention 3.41, products out 1.18, router 1.38, gate row 0.00, mixers and router 0.25, experts 32.33, shared expert, sum 0.52, head 0.23, total 42.98 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 1568 with an offset too, 0 in the streamed Q8_0 kernel's order; 1568 slices of rows
+[prefill] 2048 tokens: embedding 0.38, mixers 1.29, q, k, v 7.11, attention in 0.01, attention 7.48, products out 2.57, router 2.07, gate row 0.00, mixers and router 0.31, experts 97.27, shared expert, sum 3.02, head 0.30, total 121.81 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 1624 with an offset too, 0 in the streamed Q8_0 kernel's order; 1624 slices of rows
+[prefill] 570 tokens: embedding 0.21, mixers 0.85, q, k, v 2.54, attention in 0.01, attention 3.62, products out 1.17, router 1.42, gate row 0.00, mixers and router 0.24, experts 35.75, shared expert, sum 0.69, head 0.25, total 46.73 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 1680 with an offset too, 0 in the streamed Q8_0 kernel's order; 1680 slices of rows
+[prefill] 2048 tokens: embedding 0.38, mixers 1.40, q, k, v 7.09, attention in 0.01, attention 7.48, products out 2.47, router 2.04, gate row 0.00, mixers and router 0.30, experts 96.10, shared expert, sum 2.90, head 0.28, total 120.45 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 1736 with an offset too, 0 in the streamed Q8_0 kernel's order; 1736 slices of rows
+[prefill] 667 tokens: embedding 0.16, mixers 0.84, q, k, v 3.94, attention in 0.00, attention 4.61, products out 1.58, router 1.49, gate row 0.03, mixers and router 0.33, experts 39.38, shared expert, sum 0.77, head 0.23, total 53.35 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 1792 with an offset too, 0 in the streamed Q8_0 kernel's order; 1792 slices of rows
+[prefill] 2048 tokens: embedding 0.38, mixers 1.39, q, k, v 7.12, attention in 0.01, attention 7.43, products out 2.49, router 1.96, gate row 0.00, mixers and router 0.32, experts 96.02, shared expert, sum 2.96, head 0.30, total 120.40 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 1848 with an offset too, 0 in the streamed Q8_0 kernel's order; 1848 slices of rows
+[prefill] 764 tokens: embedding 0.18, mixers 0.81, q, k, v 4.02, attention in 0.03, attention 5.08, products out 1.61, router 1.44, gate row 0.03, mixers and router 0.35, experts 43.44, shared expert, sum 0.96, head 0.25, total 58.19 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 1904 with an offset too, 0 in the streamed Q8_0 kernel's order; 1904 slices of rows
+[prefill] 2048 tokens: embedding 0.39, mixers 1.50, q, k, v 7.10, attention in 0.01, attention 7.39, products out 2.51, router 1.96, gate row 0.00, mixers and router 0.31, experts 96.06, shared expert, sum 2.93, head 0.28, total 120.45 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 1960 with an offset too, 0 in the streamed Q8_0 kernel's order; 1960 slices of rows
+[prefill] 861 tokens: embedding 0.19, mixers 0.87, q, k, v 4.03, attention in 0.00, attention 5.46, products out 1.67, router 1.40, gate row 0.03, mixers and router 0.34, experts 47.15, shared expert, sum 1.09, head 0.24, total 62.46 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 2016 with an offset too, 0 in the streamed Q8_0 kernel's order; 2016 slices of rows
+[prefill] 2048 tokens: embedding 0.38, mixers 1.38, q, k, v 7.18, attention in 0.01, attention 7.55, products out 2.47, router 1.98, gate row 0.01, mixers and router 0.31, experts 96.82, shared expert, sum 2.98, head 0.29, total 121.34 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 2072 with an offset too, 0 in the streamed Q8_0 kernel's order; 2072 slices of rows
+[prefill] 958 tokens: embedding 0.20, mixers 0.85, q, k, v 4.04, attention in 0.00, attention 5.75, products out 1.62, router 1.39, gate row 0.00, mixers and router 0.24, experts 50.57, shared expert, sum 1.18, head 0.26, total 66.12 ms
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 2128 with an offset too, 0 in the streamed Q8_0 kernel's order; 2128 slices of rows

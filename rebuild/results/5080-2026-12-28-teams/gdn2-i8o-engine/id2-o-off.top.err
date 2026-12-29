@@ -1,0 +1,62 @@
+TIERLM_TEXT: 40608 tokens
+graphics card: NVIDIA GeForce RTX 5080 (CUDA0)
+VRAM: 14985 of 16275 MB free now; keeping 1936 MB: 512 for other programs, the rest for the engine
+RAM: 0.1 GB of weights pinned
+context memory: grows with the conversation (32 tensors, 17.18 GB at the full 131072 tokens, 1.07 GB mapped now)
+[prefill] Q8_0 products: inputs loaded in whole runs
+engine: DeltaNet's scan in prompts: on the tensor cores
+experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 84 and 168 blocks fit the card)
+engine: prompts: dense weights (Q4_K) unpacked once a piece (33 MB on the card)
+engine: long prompts are read 2048 tokens at once (584 MB on the card)
+engine: replies run the olmoe step (16 layers on CUDA0)
+engine: ready (it took 618 MB of the card)
+VRAM: 2213 MB of the card free after the load (512 MB are left for other programs, 96 for the first replies)
+context: 131072 tokens
+[prefill] experts gate: type Q4_K, row 1152 bytes, address % 16 = 0, streamed kernel on
+[prefill] experts up: type Q4_K, row 1152 bytes, address % 16 = 0, streamed kernel on
+[prefill] experts down: type Q6_K, row 840 bytes, address % 16 = 0, streamed kernel on
+[prefill] 193 tokens: embedding 0.59, mixers 1.63, q, k, v 5.05, attention in 0.01, attention 1.72, products out 1.52, router 1.76, gate row 0.01, mixers and router 0.88, experts 127.61, shared expert, sum 1.54, head 0.48, total 142.79 ms
+[prefill] 290 tokens: embedding 0.11, mixers 0.37, q, k, v 2.76, attention in 0.00, attention 0.94, products out 1.06, router 0.60, gate row 0.00, mixers and router 0.32, experts 31.95, shared expert, sum 0.31, head 0.17, total 38.59 ms
+VRAM: 2211 MB of the card free after a 290-token prompt step (1936 MB kept free at load)
+[prefill] 387 tokens: embedding 0.12, mixers 0.35, q, k, v 3.23, attention in 0.00, attention 1.30, products out 1.12, router 0.65, gate row 0.00, mixers and router 0.20, experts 28.49, shared expert, sum 0.37, head 0.17, total 36.01 ms
+[prefill] 484 tokens: embedding 0.15, mixers 0.41, q, k, v 2.45, attention in 0.00, attention 1.56, products out 0.85, router 0.70, gate row 0.00, mixers and router 0.26, experts 31.79, shared expert, sum 0.45, head 0.18, total 38.80 ms
+[prefill] 581 tokens: embedding 0.15, mixers 0.50, q, k, v 2.66, attention in 0.00, attention 1.79, products out 0.91, router 0.78, gate row 0.00, mixers and router 0.31, experts 35.35, shared expert, sum 0.56, head 0.18, total 43.19 ms
+[prefill] 678 tokens: embedding 0.16, mixers 0.53, q, k, v 4.34, attention in 0.00, attention 1.95, products out 1.46, router 0.83, gate row 0.00, mixers and router 0.27, experts 39.14, shared expert, sum 0.70, head 0.19, total 49.57 ms
+[prefill] 775 tokens: embedding 0.19, mixers 0.75, q, k, v 4.50, attention in 0.00, attention 2.86, products out 1.57, router 1.59, gate row 0.02, mixers and router 0.30, experts 43.30, shared expert, sum 0.91, head 0.23, total 56.20 ms
+[prefill] 872 tokens: embedding 0.20, mixers 0.85, q, k, v 4.30, attention in 0.00, attention 2.81, products out 1.68, router 1.32, gate row 0.06, mixers and router 0.30, experts 47.46, shared expert, sum 1.14, head 0.23, total 60.35 ms
+[prefill] 969 tokens: embedding 0.22, mixers 0.81, q, k, v 4.32, attention in 0.00, attention 3.11, products out 1.68, router 1.43, gate row 0.00, mixers and router 0.26, experts 51.17, shared expert, sum 1.28, head 0.24, total 64.53 ms
+[prefill] 1066 tokens: embedding 0.23, mixers 0.93, q, k, v 4.45, attention in 0.00, attention 3.40, products out 1.75, router 1.48, gate row 0.00, mixers and router 0.24, experts 55.26, shared expert, sum 1.49, head 0.23, total 69.47 ms
+[prefill] 1163 tokens: embedding 0.24, mixers 1.02, q, k, v 4.65, attention in 0.00, attention 3.94, products out 1.84, router 1.50, gate row 0.03, mixers and router 0.31, experts 59.39, shared expert, sum 1.57, head 0.23, total 74.71 ms
+[prefill] 1260 tokens: embedding 0.26, mixers 1.10, q, k, v 4.42, attention in 0.00, attention 4.15, products out 1.69, router 1.56, gate row 0.08, mixers and router 0.31, experts 63.63, shared expert, sum 1.75, head 0.24, total 79.19 ms
+[prefill] 1357 tokens: embedding 0.27, mixers 1.08, q, k, v 6.10, attention in 0.00, attention 4.55, products out 2.22, router 1.61, gate row 0.08, mixers and router 0.30, experts 67.43, shared expert, sum 1.98, head 0.27, total 85.92 ms
+[prefill] 1454 tokens: embedding 0.29, mixers 1.09, q, k, v 6.11, attention in 0.00, attention 4.83, products out 2.29, router 1.63, gate row 0.07, mixers and router 0.24, experts 71.16, shared expert, sum 2.01, head 0.28, total 89.99 ms
+[prefill] 1551 tokens: embedding 0.30, mixers 1.28, q, k, v 6.21, attention in 0.01, attention 5.27, products out 2.42, router 1.51, gate row 0.01, mixers and router 0.25, experts 75.47, shared expert, sum 2.06, head 0.25, total 95.03 ms
+[prefill] 1648 tokens: embedding 0.33, mixers 0.88, q, k, v 6.22, attention in 0.01, attention 5.76, products out 2.32, router 1.41, gate row 0.01, mixers and router 0.25, experts 80.08, shared expert, sum 2.21, head 0.26, total 99.73 ms
+[prefill] 1745 tokens: embedding 0.34, mixers 0.88, q, k, v 6.21, attention in 0.00, attention 6.14, products out 2.06, router 1.46, gate row 0.00, mixers and router 0.31, experts 83.22, shared expert, sum 2.28, head 0.21, total 103.10 ms
+[prefill] 1842 tokens: embedding 0.37, mixers 0.91, q, k, v 6.32, attention in 0.00, attention 6.51, products out 2.10, router 1.47, gate row 0.00, mixers and router 0.26, experts 87.31, shared expert, sum 2.44, head 0.20, total 107.89 ms
+[prefill] 1939 tokens: embedding 0.39, mixers 0.96, q, k, v 7.89, attention in 0.00, attention 7.07, products out 2.59, router 1.54, gate row 0.01, mixers and router 0.23, experts 91.26, shared expert, sum 2.57, head 0.20, total 114.71 ms
+[prefill] 2036 tokens: embedding 0.40, mixers 1.14, q, k, v 7.91, attention in 0.01, attention 7.45, products out 2.58, router 1.88, gate row 0.01, mixers and router 0.37, experts 95.38, shared expert, sum 2.94, head 0.22, total 120.29 ms
+[prefill] 2048 tokens: embedding 0.40, mixers 1.01, q, k, v 7.90, attention in 0.01, attention 7.45, products out 2.57, router 1.59, gate row 0.01, mixers and router 0.39, experts 95.73, shared expert, sum 2.73, head 0.26, total 120.04 ms
+[prefill] attention q: type Q4_K, row 1152 bytes, address % 16 = 0, streamed kernel on
+[prefill] attention k: type Q4_K, row 1152 bytes, address % 16 = 0, streamed kernel on
+[prefill] attention v: type Q6_K, row 1680 bytes, address % 16 = 0, streamed kernel on
+[prefill] attention out: type Q4_K, row 1152 bytes, address % 16 = 0, streamed kernel on
+[prefill] 85 tokens: embedding 0.09, mixers 0.28, q, k, v 2.67, attention in 0.01, attention 1.61, products out 0.91, router 0.60, gate row 0.01, mixers and router 0.21, experts 18.19, shared expert, sum 0.15, head 0.18, total 24.91 ms
+[prefill] 2048 tokens: embedding 0.38, mixers 1.00, q, k, v 7.90, attention in 0.01, attention 7.47, products out 2.57, router 1.60, gate row 0.01, mixers and router 0.35, experts 95.71, shared expert, sum 2.74, head 0.26, total 120.00 ms
+[prefill] 182 tokens: embedding 0.11, mixers 0.30, q, k, v 3.76, attention in 0.00, attention 1.82, products out 1.29, router 0.60, gate row 0.01, mixers and router 0.23, experts 25.98, shared expert, sum 0.22, head 0.18, total 34.51 ms
+[prefill] 2048 tokens: embedding 0.41, mixers 1.02, q, k, v 7.88, attention in 0.01, attention 7.43, products out 2.60, router 1.61, gate row 0.01, mixers and router 0.34, experts 96.47, shared expert, sum 2.77, head 0.26, total 120.79 ms
+[prefill] 279 tokens: embedding 0.11, mixers 0.39, q, k, v 2.92, attention in 0.01, attention 2.02, products out 1.00, router 0.62, gate row 0.01, mixers and router 0.25, experts 31.77, shared expert, sum 0.32, head 0.18, total 39.59 ms
+[prefill] 2048 tokens: embedding 0.44, mixers 1.04, q, k, v 7.93, attention in 0.01, attention 7.43, products out 2.59, router 1.59, gate row 0.01, mixers and router 0.36, experts 96.80, shared expert, sum 2.77, head 0.26, total 121.21 ms
+[prefill] 376 tokens: embedding 0.12, mixers 0.37, q, k, v 2.42, attention in 0.00, attention 3.09, products out 0.86, router 0.66, gate row 0.01, mixers and router 0.41, experts 38.18, shared expert, sum 0.38, head 0.19, total 46.70 ms
+[prefill] 2048 tokens: embedding 0.39, mixers 1.01, q, k, v 7.91, attention in 0.01, attention 7.41, products out 2.58, router 1.60, gate row 0.01, mixers and router 0.31, experts 95.71, shared expert, sum 2.74, head 0.26, total 119.93 ms
+[prefill] 473 tokens: embedding 0.13, mixers 0.41, q, k, v 2.45, attention in 0.00, attention 3.34, products out 0.84, router 0.70, gate row 0.01, mixers and router 0.23, experts 32.09, shared expert, sum 0.46, head 0.21, total 40.87 ms
+[prefill] 2048 tokens: embedding 0.39, mixers 1.01, q, k, v 7.94, attention in 0.00, attention 7.42, products out 2.57, router 1.60, gate row 0.01, mixers and router 0.33, experts 95.68, shared expert, sum 2.73, head 0.26, total 119.93 ms
+[prefill] 570 tokens: embedding 0.15, mixers 0.51, q, k, v 2.78, attention in 0.00, attention 3.57, products out 0.97, router 0.82, gate row 0.01, mixers and router 0.21, experts 35.58, shared expert, sum 0.57, head 0.21, total 45.38 ms
+[prefill] 2048 tokens: embedding 0.39, mixers 1.01, q, k, v 7.88, attention in 0.01, attention 7.48, products out 2.59, router 1.60, gate row 0.01, mixers and router 0.38, experts 95.72, shared expert, sum 2.76, head 0.26, total 120.08 ms
+[prefill] 667 tokens: embedding 0.16, mixers 0.53, q, k, v 4.43, attention in 0.00, attention 4.58, products out 1.49, router 0.89, gate row 0.01, mixers and router 0.22, experts 39.13, shared expert, sum 0.67, head 0.21, total 52.33 ms
+[prefill] 2048 tokens: embedding 0.52, mixers 1.01, q, k, v 7.88, attention in 0.01, attention 7.44, products out 2.57, router 1.60, gate row 0.01, mixers and router 0.38, experts 95.70, shared expert, sum 2.73, head 0.26, total 120.11 ms
+[prefill] 764 tokens: embedding 0.18, mixers 0.58, q, k, v 4.24, attention in 0.00, attention 4.84, products out 1.42, router 0.94, gate row 0.01, mixers and router 0.25, experts 43.19, shared expert, sum 0.84, head 0.21, total 56.72 ms
+[prefill] 2048 tokens: embedding 0.38, mixers 1.00, q, k, v 7.89, attention in 0.01, attention 7.47, products out 2.58, router 1.59, gate row 0.01, mixers and router 0.40, experts 96.60, shared expert, sum 2.76, head 0.28, total 120.97 ms
+[prefill] 861 tokens: embedding 0.27, mixers 0.60, q, k, v 4.27, attention in 0.00, attention 5.33, products out 1.44, router 1.00, gate row 0.01, mixers and router 0.26, experts 46.81, shared expert, sum 1.00, head 0.23, total 61.22 ms
+[prefill] 2048 tokens: embedding 0.40, mixers 1.01, q, k, v 7.91, attention in 0.01, attention 7.45, products out 2.57, router 1.61, gate row 0.01, mixers and router 0.37, experts 95.70, shared expert, sum 2.74, head 0.26, total 120.03 ms
+[prefill] 958 tokens: embedding 0.21, mixers 0.64, q, k, v 4.32, attention in 0.00, attention 5.74, products out 1.45, router 1.06, gate row 0.01, mixers and router 0.25, experts 50.25, shared expert, sum 1.13, head 0.23, total 65.30 ms

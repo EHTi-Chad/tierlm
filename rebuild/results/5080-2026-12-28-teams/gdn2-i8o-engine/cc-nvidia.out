@@ -1,0 +1,2 @@
+check-cards: NVIDIA ok (sm_75, 86, 89, 120)
+check-nvidia rc 0

@@ -1,0 +1,13 @@
+b-gdn2-1 rc 0
+weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+engine: sparse attention in prompts: a whole piece at once
+engine: DeltaNet in prompts: second version (chunks of 16, f16 packets, 32 value rows a block, bulk copies; the exact maximum every 2 chunks)
+engine: long prompts are read 4096 tokens at once (1354 MB on the card)
+time: first 4096 tokens 0.841105 s, 4870 tok/s
+time: again 4096 tokens 0.511837 s, 8003 tok/s
+time: again 4096 tokens 0.510489 s, 8024 tok/s
+time: again 4096 tokens 0.509806 s, 8034 tok/s
+time: first 16384 tokens 3.166468 s, 5174 tok/s
+time: again 16384 tokens 2.117388 s, 7738 tok/s
+time: again 16384 tokens 2.119559 s, 7730 tok/s
+time: again 16384 tokens 2.115221 s, 7746 tok/s

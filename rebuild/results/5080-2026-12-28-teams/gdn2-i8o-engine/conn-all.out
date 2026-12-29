@@ -1,0 +1,36 @@
+srv-conn-all M0.0 ok code 30011 -> '30011' | prompt 1051 tokens (1051 new, 0 reused) at 212 tok/s
+srv-conn-all M0.1 ok code 34222 -> '34222' | prompt 1038 tokens (1038 new, 0 reused) at 696 tok/s
+srv-conn-all M1.0 ok code 30988 -> '30988' | prompt 1144 tokens (1144 new, 0 reused) at 301 tok/s
+srv-conn-all M1.1 ok code 35199 -> '35199' | prompt 1168 tokens (1168 new, 0 reused) at 1122 tok/s
+srv-conn-all M2.0 ok code 31965 -> '31965' | prompt 1139 tokens (1139 new, 0 reused) at 1206 tok/s
+srv-conn-all M2.1 ok code 36176 -> '36176' | prompt 1231 tokens (1231 new, 0 reused) at 320 tok/s
+srv-conn-all M3.0 ok code 32942 -> '32942' | prompt 1156 tokens (1156 new, 0 reused) at 1404 tok/s
+srv-conn-all M3.1 ok code 37153 -> '37153' | prompt 1184 tokens (1184 new, 0 reused) at 318 tok/s
+srv-conn-all M: 8 of 8 codes found with 2 connections
+09:36:37  weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+09:36:37  speculative decoding: its 47 large matrices are read as Q8_0 (0.54 GB of BF16 not kept on the card)
+09:36:37  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+09:37:33  engine: sparse attention in prompts: a whole piece at once
+09:37:35  weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+09:37:35  speculative decoding: its 47 large matrices are read as Q8_0 (0.54 GB of BF16 not kept on the card)
+09:37:35  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+09:38:31  engine: sparse attention in prompts: a whole piece at once
+09:38:32  engine: prompts: the streams as BF16, the inject rows' products in the mixers' norm (TIERLM_Q4X_PREFILL_BF16; 5.3 MB on the card)
+09:38:32  engine: long prompts are read 4096 tokens at once (1488 MB on the card)
+09:38:32  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 75 at a time)
+09:38:32  engine: 2 conversations at once, 131072 tokens each
+09:38:33  engine: prompts: the mixers run on BF16 streams (4096 tokens, 1024 at a time)
+09:38:34  connections: 2 at once, 131072 tokens of context each
+09:38:39  engine: several conversations' prompts are read in one pass
+conn-all rc 0
+      1 09:36:37  speculative decoding: its 47 large matrices are read as Q8_0 (0.54 GB of BF16 not kept on the card)
+      1 09:36:37  weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+      1 09:37:33  engine: DeltaNet in prompts: second version (chunks of 16, f16 packets, 32 value rows a block, bulk copies; the exact maximum every 2 chunks)
+      1 09:37:33  engine: sparse attention in prompts: second version (choice 256 threads, 2^x, gate row, indexer f16)
+      1 09:37:35  speculative decoding: its 47 large matrices are read as Q8_0 (0.54 GB of BF16 not kept on the card)
+      1 09:37:35  weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+      1 09:38:31  engine: DeltaNet in prompts: second version (chunks of 16, f16 packets, 32 value rows a block, bulk copies; the exact maximum every 2 chunks)
+      1 09:38:31  engine: sparse attention in prompts: second version (choice 256 threads, 2^x, gate row, indexer f16)
+      1 09:38:32  engine: prompts: dense products on tiles, each block's own scales (TIERLM_Q4X_PREFILL_I8=2; 52 MB on the card)
+      1 09:38:32  engine: prompts: the streams as BF16, the inject rows' products in the mixers' norm (TIERLM_Q4X_PREFILL_BF16; 5.3 MB on the card)
+      1 09:38:33  engine: prompts: the mixers run on BF16 streams (4096 tokens, 1024 at a time)

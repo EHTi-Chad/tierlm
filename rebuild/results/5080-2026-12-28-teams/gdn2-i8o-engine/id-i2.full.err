@@ -1,0 +1,24 @@
+graphics card: NVIDIA GeForce RTX 5080 (CUDA0)
+VRAM: 14985 of 16275 MB free now; keeping 1231 MB: 512 for other programs, the rest for the engine
+context memory: grows with the conversation (56 tensors, 15.03 GB at the full 131072 tokens, 0.94 GB mapped now)
+[prefill] Q8_0 products: inputs loaded in whole runs
+engine: DeltaNet's scan in prompts: on the tensor cores
+experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 84 and 168 blocks fit the card)
+engine: prompts: dense products on tiles, each block's own scales (TIERLM_Q4X_PREFILL_I8=2; 52 MB on the card)
+engine: long prompts are read 2048 tokens at once (504 MB on the card)
+engine: replies run the llama step (28 layers on CUDA0)
+engine: ready (it took 570 MB of the card)
+VRAM: 3991 MB of the card free after the load (512 MB are left for other programs, 96 for the first replies)
+context: 131072 tokens
+[prefill] attention q: type Q8_0, 3072 rows of 3072 by 2048 tokens, on tiles with its own scales
+[prefill] attention k: type Q8_0, 1024 rows of 3072 by 2048 tokens, on tiles with its own scales
+[prefill] attention v: type Q8_0, 1024 rows of 3072 by 2048 tokens, on tiles with its own scales
+[prefill] attention out: type Q8_0, 3072 rows of 3072 by 2048 tokens, on tiles with its own scales
+[prefill] shared gate: type Q8_0, 8192 rows of 3072 by 2048 tokens, on tiles with its own scales
+[prefill] shared up: type Q8_0, 8192 rows of 3072 by 2048 tokens, on tiles with its own scales
+[prefill] shared down: type Q8_0, 3072 rows of 8192 by 2048 tokens, on tiles with its own scales
+[prefill] 2048 tokens: embedding 0.15, mixers 6.27, q, k, v 11.18, attention in 0.01, attention 12.68, products out 5.96, feed-forward 55.23, head 0.95, total 92.44 ms
+[prefill] dense products on tiles with their own scales so far: 196 with one scale a block, 0 with an offset too, 0 in the streamed Q8_0 kernel's order; 196 slices of rows
+VRAM: 3989 MB of the card free after a 2048-token prompt step (1231 MB kept free at load)
+[prefill] 952 tokens: embedding 0.09, mixers 2.96, q, k, v 6.76, attention in 0.01, attention 11.95, products out 3.96, feed-forward 31.59, head 0.59, total 57.91 ms
+[prefill] dense products on tiles with their own scales so far: 392 with one scale a block, 0 with an offset too, 0 in the streamed Q8_0 kernel's order; 392 slices of rows
