@@ -1,0 +1,4 @@
+q0 rc 0
+weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+engine: sparse attention in prompts: a whole piece at once
+118

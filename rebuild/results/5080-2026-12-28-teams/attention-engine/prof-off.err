@@ -1,0 +1,51 @@
+graphics card: NVIDIA GeForce RTX 5080 (CUDA0)
+weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+RAM: a model larger than the card: 47.7 GB wanted, Windows could promise 44.0 of 53.7; a larger page file asked for: 47.8
+VRAM: 14985 of 16275 MB free now; keeping 2032 MB: 512 for other programs, the rest for the engine
+engine: prompts are read 4096 tokens at once at most (about 1643 MB for it)
+context memory: all of it kept at load (weights on the drive with room for 65536 tokens)
+RAM: 11.9 GB of weights pinned
+SSD tier: the n-gram table + 0 layers, 20.5 GB, read as needed from C:/tierlm/models/nvidia/Qwen4-35B-A3B-NVFP4/nvidia-Qwen4-35B.NVFP4.gguf
+[prefill] Q8_0 products: inputs loaded in whole runs
+engine: prompts' NVFP4 experts in native 4-bit, each input as 2 4-bit numbers
+engine: sparse attention in prompts: a whole piece at once
+engine: DeltaNet's scan in prompts: on the tensor cores
+experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 84 and 168 blocks fit the card)
+engine: long prompts are read 4096 tokens at once (1354 MB on the card)
+engine: long prompts: read by the new engine, 4096 tokens at once, 1.35 GB of working memory (experts in RAM copied over as picked, 75 at a time)
+engine: replies run the qwen4exp step (40 layers on CUDA0)
+engine: ready (it took 1384 MB of the card)
+VRAM: 1262 MB of the card free after the load (512 MB are left for other programs, 96 for the first replies)
+engine: prompts: the mixers' up product and gate in one kernel
+[prefill] n-gram key: type BF16, row 4096 bytes, address % 16 = 0, streamed kernel on
+[prefill] n-gram value: type BF16, row 4096 bytes, address % 16 = 0, streamed kernel on
+[prefill] indexer q: type BF16, row 4096 bytes, address % 16 = 0, streamed kernel on
+[prefill] 4096 tokens: embedding 2.12, mix norm 30.77, mix down 24.93, mix z 4.41, mix up+gate 29.86, mixers 0.01, DeltaNet in 45.70, gdn conv 11.43, gdn prep 23.59, gdn scan 20.03, gdn norm 6.97, DeltaNet 0.01, products out 21.44, router 5.59, gate row 6.70, mixers and router 1.07, expert plan 18.27, shared expert 11.66, experts 133.66, shared expert, sum 14.99, n-gram 9.95, q, k, v 11.35, attention in 9.96, qsa choice 7.24, qsa union 1.64, attention 17.39, head 1.11, total 471.84 ms
+[prefill] 5.73 GB of experts copied from RAM
+VRAM: 1301 MB of the card free after a 4096-token prompt step (2347 MB kept free at load)
+context: 131072 tokens
+[prefill] 4096 tokens: embedding 1.65, mix norm 30.30, mix down 24.45, mix z 3.86, mix up+gate 29.56, mixers 0.01, DeltaNet in 45.56, gdn conv 11.28, gdn prep 23.92, gdn scan 20.14, gdn norm 6.65, DeltaNet 0.01, products out 21.35, router 5.53, gate row 6.33, mixers and router 0.92, expert plan 10.59, shared expert 11.24, experts 201.68, shared expert, sum 15.04, n-gram 9.63, q, k, v 11.33, attention in 9.85, qsa choice 6.89, qsa union 1.56, attention 16.05, head 1.12, total 526.50 ms
+[prefill] 9.56 GB of experts copied from RAM
+time: first 4096 tokens 0.883786 s, 4635 tok/s
+[prefill] 4096 tokens: embedding 1.63, mix norm 30.57, mix down 24.67, mix z 4.68, mix up+gate 29.94, mixers 0.02, DeltaNet in 45.83, gdn conv 11.22, gdn prep 23.56, gdn scan 20.06, gdn norm 6.56, DeltaNet 0.01, products out 21.50, router 5.53, gate row 6.56, mixers and router 0.96, expert plan 12.19, shared expert 11.33, experts 200.98, shared expert, sum 15.52, n-gram 9.65, q, k, v 11.35, attention in 9.88, qsa choice 6.93, qsa union 1.57, attention 16.07, head 1.11, total 529.88 ms
+[prefill] 9.56 GB of experts copied from RAM
+time: again 4096 tokens 0.560160 s, 7312 tok/s
+[prefill] 4096 tokens: embedding 1.63, mix norm 29.95, mix down 24.45, mix z 3.90, mix up+gate 29.59, mixers 0.01, DeltaNet in 46.04, gdn conv 11.27, gdn prep 23.48, gdn scan 20.24, gdn norm 6.43, DeltaNet 0.01, products out 21.75, router 5.24, gate row 6.30, mixers and router 0.92, expert plan 10.52, shared expert 11.25, experts 201.75, shared expert, sum 15.03, n-gram 9.68, q, k, v 11.33, attention in 10.09, qsa choice 6.88, qsa union 1.55, attention 16.06, head 1.11, total 526.46 ms
+[prefill] 9.56 GB of experts copied from RAM
+[prefill] 4096 tokens: embedding 1.67, mix norm 31.02, mix down 25.22, mix z 5.22, mix up+gate 30.33, mixers 0.01, DeltaNet in 45.94, gdn conv 11.33, gdn prep 23.56, gdn scan 20.01, gdn norm 6.50, DeltaNet 0.01, products out 21.50, router 5.59, gate row 6.59, mixers and router 0.96, expert plan 12.12, shared expert 11.42, experts 200.98, shared expert, sum 15.30, n-gram 9.64, q, k, v 11.60, attention in 9.99, qsa choice 12.02, qsa union 2.22, attention 29.36, head 1.13, total 551.25 ms
+[prefill] 9.64 GB of experts copied from RAM
+[prefill] 4096 tokens: embedding 1.62, mix norm 29.91, mix down 24.45, mix z 4.09, mix up+gate 30.08, mixers 0.01, DeltaNet in 45.56, gdn conv 11.02, gdn prep 23.67, gdn scan 20.26, gdn norm 6.47, DeltaNet 0.01, products out 21.36, router 5.25, gate row 6.36, mixers and router 0.93, expert plan 9.22, shared expert 11.55, experts 207.59, shared expert, sum 15.03, n-gram 9.63, q, k, v 11.34, attention in 9.84, qsa choice 12.27, qsa union 2.14, attention 29.12, head 1.11, total 549.90 ms
+[prefill] 9.97 GB of experts copied from RAM
+[prefill] 4096 tokens: embedding 1.67, mix norm 30.23, mix down 24.64, mix z 3.89, mix up+gate 29.65, mixers 0.01, DeltaNet in 45.56, gdn conv 11.00, gdn prep 23.51, gdn scan 19.96, gdn norm 6.45, DeltaNet 0.01, products out 21.37, router 5.26, gate row 6.34, mixers and router 0.93, expert plan 9.52, shared expert 11.31, experts 207.95, shared expert, sum 15.09, n-gram 9.62, q, k, v 11.35, attention in 10.19, qsa choice 15.28, qsa union 2.24, attention 33.70, head 1.12, total 557.87 ms
+[prefill] 10.03 GB of experts copied from RAM
+time: first 16384 tokens 3.357671 s, 4880 tok/s
+[prefill] 4096 tokens: embedding 1.63, mix norm 30.05, mix down 24.51, mix z 3.99, mix up+gate 29.59, mixers 0.02, DeltaNet in 45.57, gdn conv 11.03, gdn prep 23.50, gdn scan 20.21, gdn norm 6.59, DeltaNet 0.01, products out 21.37, router 5.25, gate row 6.33, mixers and router 0.95, expert plan 10.61, shared expert 11.37, experts 201.74, shared expert, sum 15.09, n-gram 9.67, q, k, v 11.34, attention in 9.88, qsa choice 6.89, qsa union 1.55, attention 16.05, head 1.11, total 525.89 ms
+[prefill] 9.56 GB of experts copied from RAM
+[prefill] 4096 tokens: embedding 1.61, mix norm 30.04, mix down 24.48, mix z 3.89, mix up+gate 29.99, mixers 0.02, DeltaNet in 45.58, gdn conv 11.58, gdn prep 23.52, gdn scan 19.97, gdn norm 6.64, DeltaNet 0.01, products out 21.40, router 5.25, gate row 6.61, mixers and router 1.09, expert plan 10.68, shared expert 11.38, experts 202.42, shared expert, sum 15.06, n-gram 9.66, q, k, v 11.34, attention in 9.85, qsa choice 11.66, qsa union 2.19, attention 29.33, head 1.12, total 546.39 ms
+[prefill] 9.64 GB of experts copied from RAM
+[prefill] 4096 tokens: embedding 1.61, mix norm 30.12, mix down 24.61, mix z 3.88, mix up+gate 29.70, mixers 0.02, DeltaNet in 45.60, gdn conv 11.10, gdn prep 23.50, gdn scan 19.96, gdn norm 6.44, DeltaNet 0.01, products out 21.39, router 5.26, gate row 6.34, mixers and router 0.94, expert plan 9.57, shared expert 11.30, experts 207.40, shared expert, sum 15.10, n-gram 9.66, q, k, v 11.74, attention in 9.89, qsa choice 12.62, qsa union 2.13, attention 29.04, head 1.11, total 550.06 ms
+[prefill] 9.97 GB of experts copied from RAM
+[prefill] 4096 tokens: embedding 1.60, mix norm 29.99, mix down 24.43, mix z 3.88, mix up+gate 29.58, mixers 0.01, DeltaNet in 45.57, gdn conv 11.08, gdn prep 23.47, gdn scan 19.95, gdn norm 6.44, DeltaNet 0.01, products out 21.34, router 5.23, gate row 6.32, mixers and router 0.92, expert plan 9.00, shared expert 11.27, experts 208.40, shared expert, sum 15.06, n-gram 9.66, q, k, v 11.33, attention in 9.85, qsa choice 15.25, qsa union 2.24, attention 33.46, head 1.12, total 556.49 ms
+[prefill] 10.03 GB of experts copied from RAM
+time: again 16384 tokens 2.305475 s, 7107 tok/s
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled

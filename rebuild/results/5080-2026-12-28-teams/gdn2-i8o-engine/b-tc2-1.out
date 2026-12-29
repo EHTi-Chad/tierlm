@@ -1,0 +1,12 @@
+b-tc2-1 rc 0
+weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+engine: sparse attention in prompts: a whole piece at once
+engine: long prompts are read 4096 tokens at once (1354 MB on the card)
+time: first 4096 tokens 0.868985 s, 4714 tok/s
+time: again 4096 tokens 0.543867 s, 7531 tok/s
+time: again 4096 tokens 0.544049 s, 7529 tok/s
+time: again 4096 tokens 0.540660 s, 7576 tok/s
+time: first 16384 tokens 3.296176 s, 4971 tok/s
+time: again 16384 tokens 2.234058 s, 7334 tok/s
+time: again 16384 tokens 2.238840 s, 7318 tok/s
+time: again 16384 tokens 2.239187 s, 7317 tok/s

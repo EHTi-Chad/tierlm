@@ -128,6 +128,7 @@ struct Q4xRamx {
     // part (cpu.*.scale point into ram_sc: sized once, rewritten when experts move)
     std::vector<float> sc[4], ram_sc[4];
     bool pinned = false;                         // a dense model's part: in page-locked RAM
+    bool locked = false;                         // the experts' RAM part lies whole in page-locked RAM (set by q4x_open)
     std::vector<int32_t> ram_id;                 // gpt-oss: index in the RAM part -> expert id (its biases go by expert; sized once)
     void ram_scales() {
         for (size_t e = 0; e < ram_index.size() && !ram_id.empty(); ++e)
@@ -354,6 +355,19 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len) {
             return false;
         };
         if (fixed) o.ram_pairs = pairs;
+        if (fixed) {                             // which layers' RAM parts are page-locked (all, none, or with TIERLM_PIN_PARTS the first ones)
+            for (Q4xRamx& r : b->ramx) {
+                int n = 0;
+                for (const int32_t x : r.ram_index) n = std::max(n, x + 1);
+                r.locked = n > 0;
+                for (const tlm::cpu::ExpertMat* w : {&r.cpu.gate_up, &r.cpu.gate, &r.cpu.up, &r.cpu.down})
+                    if (w->base) r.locked = r.locked && tmem::host_locked(w->base, (size_t)n * w->es);
+            }
+            o.ram_locked = [](void* u, int layer, int) {
+                for (const Q4xRamx& r : ((Q4xBox*)u)->ramx) if (r.layer == layer) return r.locked;
+                return false;
+            };
+        }
         // a RAM pool: its experts move, so they are copied out, from the pool or the drive, a batch at a time
         for (const Q4xRamx& r : b->ramx) if (r.pool && !b->pool) b->pool = r.pool->pool;
         bool pooled = b->pool && b->pool->prompts_at_once;
@@ -367,6 +381,13 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len) {
             o.ram_pairs = pairs;
             o.ram_used = [](void* u, int layer, const int* experts, int n) {
                 if (((Q4xBox*)u)->pool->knows(layer)) ((Q4xBox*)u)->pool->used(layer, experts, n);
+            };
+            o.ram_locked = [](void* u, int layer, int e) { return ((Q4xBox*)u)->pool->locked(layer, e); };
+            o.ram_at = [](void* u, int layer, int e, const uint8_t** part) {
+                const RamPool* const pool = ((Q4xBox*)u)->pool;
+                if (!pool->has(layer, e)) return false;
+                for (int k = 0; k < 4; ++k) { const uint8_t* const* at = pool->at(layer, k); part[k] = at ? at[e] : nullptr; }
+                return true;
             };
             o.ram_fetch = [](void* u, int layer, const int* experts, int n, uint8_t* dst, const uint8_t* (*part)[4]) {
                 {
@@ -2790,6 +2811,7 @@ bool Model::engine_dflash_guess(int32_t anchor, int pos, bool sample, std::mt199
     }
     std::vector<int32_t> cand((size_t)S * K);
     out.toks.assign((size_t)S, -1); out.sure.assign((size_t)S, 0.0f); out.q.clear();
+    out.best = sample && rng && dflash_temp() != 1.0f;
 #if defined(TIERLM_Q4X_ENGINE)
     q4x_dfl_rows = need_rows ? rows.data() : nullptr;
     struct Busy { ~Busy() { if (q4x_box && q4x_box->e) q4x_box->e->while_guessing = nullptr; } } busy;
@@ -2818,7 +2840,7 @@ bool Model::engine_dflash_guess(int32_t anchor, int pos, bool sample, std::mt199
         std::vector<float> unary((size_t)S * K), proj((size_t)S * cf.sel_rank), qh;
         std::vector<int> chosen;
         if (tlm_dfl_last_(tlm_, unary.data(), proj.data()) == 0) {
-            const std::vector<int32_t> w = dfl_->sel.walk(cand.data(), unary.data(), proj.data(), S, anchor, sample ? 1.0f : 0.0f,
+            const std::vector<int32_t> w = dfl_->sel.walk(cand.data(), unary.data(), proj.data(), S, anchor, sample ? dflash_temp() : 0.0f,
                                                           sample && rng ? u.data() : nullptr, &qh, &chosen);
             bool same = w == out.toks;
             for (size_t i = 0; i < q.size() && same; ++i) same = std::fabs(q[i] - qh[i]) <= 1e-6f * std::max(1.0f, std::fabs(qh[i]));

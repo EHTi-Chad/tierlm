@@ -40,6 +40,31 @@ static __device__ __forceinline__ float bsum(float v, float * scratch) {
     return tlm_warp_sum(t);
 }
 
+#if !defined(TLM_HOST_EMU)
+// Impl::tiles_check: the int8 tile product of a and b [16][32], twice (it adds up), into out [16][16]; the sum of a b by 8-bit dot products into out[256].
+// Without tiles on the card out [16][16] stays as it was. One block of 32 threads.
+__global__ void __launch_bounds__(32) k_tile_check(const int8_t * a, const int8_t * b, int32_t * out) {
+    TLM_SHARED __align__(16) int8_t sa[512], sb[512];
+    TLM_SHARED int part[32];
+    for (int i = (int) threadIdx.x * 16; i < 512; i += 512) for (int k = 0; k < 16; ++k) { sa[i + k] = a[i + k]; sb[i + k] = b[i + k]; }
+    __syncthreads();
+    int s = 0;
+    for (int k = 0; k < 4; ++k) s = tlm_dp4a(((const int *) sa)[threadIdx.x * 4 + k], ((const int *) sb)[threadIdx.x * 4 + k], s);
+    part[threadIdx.x] = s;
+    __syncthreads();
+    if (threadIdx.x == 0) { int t = 0; for (int i = 0; i < 32; ++i) t += part[i]; out[256] = t; }
+#if defined(TLM_HAS_MMA_I8)
+    tlm_mma_a fa; tlm_mma_b fb; tlm_mma_c fc;
+    tlm_mma_zero(fc);
+    tlm_mma_load_a(fa, sa, 32);
+    tlm_mma_load_b(fb, sb, 32);
+    tlm_mma(fc, fa, fb);
+    tlm_mma(fc, fa, fb);
+    tlm_mma_store(fc, out, 16);
+#endif
+}
+#endif
+
 // n columns of k floats into 8-bit blocks (column c at x + c xs; out + c os). One warp a block of 32; grid-stride.
 #if !defined(TLM_HOST_EMU) && !defined(TLM_HIP)
 // The n-gram rows a check was launched without: each block waits until the host says they are in (*ready, host memory), then copies its

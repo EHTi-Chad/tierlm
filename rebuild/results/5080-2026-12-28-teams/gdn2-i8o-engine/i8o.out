@@ -1,0 +1,5 @@
+i8o rc 0
+weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+engine: sparse attention in prompts: a whole piece at once
+engine: prompts: dense products on tiles, each block's own scales (TIERLM_Q4X_PREFILL_I8=2; 52 MB on the card)
+118

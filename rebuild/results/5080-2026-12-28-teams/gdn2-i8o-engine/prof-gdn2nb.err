@@ -1,0 +1,84 @@
+graphics card: NVIDIA GeForce RTX 5080 (CUDA0)
+weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+RAM: a model larger than the card: 48.0 GB wanted, Windows could promise 44.2 of 53.7; a larger page file asked for: 48.1
+VRAM: 14985 of 16275 MB free now; keeping 2032 MB: 512 for other programs, the rest for the engine
+engine: prompts are read 4096 tokens at once at most (about 1643 MB for it)
+context memory: all of it kept at load (weights on the drive with room for 65536 tokens)
+RAM: 11.9 GB of weights pinned
+SSD tier: the n-gram table + 0 layers, 20.5 GB, read as needed from C:/tierlm/models/nvidia/Qwen4-35B-A3B-NVFP4/nvidia-Qwen4-35B.NVFP4.gguf
+[prefill] Q8_0 products: inputs loaded in whole runs
+engine: prompts' NVFP4 experts in native 4-bit, each input as 2 4-bit numbers
+engine: sparse attention in prompts: a whole piece at once
+engine: DeltaNet's scan in prompts: on the tensor cores
+engine: DeltaNet in prompts: second version (chunks of 16, f16 packets, 32 value rows a block, 16-byte copies; the exact maximum every 2 chunks)
+experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 84 and 168 blocks fit the card)
+engine memory: 2644 MB free, before the arena, MB of it: 87
+engine memory: k_to_f32<30> took 90 MB
+engine memory: 2554 MB free, before the drafter's tables 0
+engine memory: 2554 MB free, the RAM experts' state made 0
+engine: long prompts are read 4096 tokens at once (1354 MB on the card)
+engine: long prompts: read by the new engine, 4096 tokens at once, 1.35 GB of working memory (experts in RAM copied over as picked, 75 at a time)
+engine: replies run the qwen4exp step (40 layers on CUDA0)
+engine: ready (it took 1343 MB of the card)
+VRAM: 1303 MB of the card free after the load (512 MB are left for other programs, 96 for the first replies)
+engine memory: k_pf_embed took 1253 MB
+engine: prompts: the mixers' up product and gate in one kernel
+[prefill] n-gram key: type BF16, row 4096 bytes, address % 16 = 0, streamed kernel on
+[prefill] n-gram value: type BF16, row 4096 bytes, address % 16 = 0, streamed kernel on
+[prefill] indexer q: type BF16, row 4096 bytes, address % 16 = 0, streamed kernel on
+engine memory: 1301 MB free, after a prompt read at once, tokens: 4096
+[prefill] 4096 tokens: embedding 2.13, mix norm 30.46, mix down 24.41, mix z 3.96, mix up+gate 29.74, mixers 0.01, DeltaNet in 45.52, gdn prep 9.40, gdn scan 9.64, gdn conv 0.29, gdn norm 5.78, DeltaNet 0.01, products out 21.34, router 5.31, gate row 6.31, mixers and router 1.02, expert plan 15.67, shared expert 11.31, experts 135.32, shared expert, sum 15.05, n-gram 9.92, q, k, v 11.30, attention in 9.91, qsa choice 7.15, qsa union 1.61, attention 17.33, head 1.12, total 431.02 ms
+[prefill] DeltaNet, second version: 30 layers so far (30 segments; prep, scan with 32 rows a block and 16-byte copies, norm), 0 layers the old way
+[prefill] 5.73 GB of experts copied from RAM
+VRAM: 1301 MB of the card free after a 4096-token prompt step (2347 MB kept free at load)
+context: 131072 tokens
+engine memory: k_moe_combine took 10 MB
+engine memory: 1301 MB free, after a prompt read at once, tokens: 4096
+[prefill] 4096 tokens: embedding 1.66, mix norm 31.32, mix down 25.01, mix z 5.34, mix up+gate 29.93, mixers 0.02, DeltaNet in 45.82, gdn prep 9.05, gdn scan 9.72, gdn conv 0.46, gdn norm 5.81, DeltaNet 0.01, products out 21.46, router 5.64, gate row 6.59, mixers and router 1.07, expert plan 12.62, shared expert 11.41, experts 199.89, shared expert, sum 15.81, n-gram 9.61, q, k, v 11.59, attention in 10.26, qsa choice 6.99, qsa union 1.62, attention 16.04, head 1.17, total 495.91 ms
+[prefill] DeltaNet, second version: 60 layers so far (60 segments; prep, scan with 32 rows a block and 16-byte copies, norm), 0 layers the old way
+[prefill] 9.56 GB of experts copied from RAM
+time: first 4096 tokens 0.857415 s, 4777 tok/s
+engine memory: k_moe_combine took 14 MB
+engine memory: k_moe_combine took 12 MB
+engine memory: 1301 MB free, after a prompt read at once, tokens: 4096
+[prefill] 4096 tokens: embedding 1.63, mix norm 30.29, mix down 24.60, mix z 4.32, mix up+gate 29.88, mixers 0.01, DeltaNet in 45.59, gdn prep 9.03, gdn scan 9.68, gdn conv 0.35, gdn norm 5.79, DeltaNet 0.01, products out 21.45, router 5.36, gate row 6.40, mixers and router 0.98, expert plan 10.98, shared expert 11.37, experts 201.93, shared expert, sum 15.17, n-gram 9.62, q, k, v 11.36, attention in 9.89, qsa choice 6.91, qsa union 1.59, attention 16.00, head 1.16, total 491.35 ms
+[prefill] DeltaNet, second version: 90 layers so far (90 segments; prep, scan with 32 rows a block and 16-byte copies, norm), 0 layers the old way
+[prefill] 9.56 GB of experts copied from RAM
+time: again 4096 tokens 0.524015 s, 7817 tok/s
+engine memory: k_pf_hc_norm1<8> took 10 MB
+[prefill] 4096 tokens: embedding 1.65, mix norm 30.92, mix down 24.51, mix z 4.41, mix up+gate 29.70, mixers 0.01, DeltaNet in 45.58, gdn prep 9.01, gdn scan 9.77, gdn conv 0.39, gdn norm 5.77, DeltaNet 0.01, products out 21.63, router 5.33, gate row 6.38, mixers and router 0.96, expert plan 10.88, shared expert 11.36, experts 201.57, shared expert, sum 15.20, n-gram 9.64, q, k, v 11.32, attention in 9.88, qsa choice 6.93, qsa union 1.56, attention 16.42, head 1.13, total 491.93 ms
+[prefill] DeltaNet, second version: 120 layers so far (120 segments; prep, scan with 32 rows a block and 16-byte copies, norm), 0 layers the old way
+[prefill] 9.56 GB of experts copied from RAM
+engine memory: k_pf_qsa_union took 12 MB
+[prefill] 4096 tokens: embedding 1.70, mix norm 31.42, mix down 25.74, mix z 5.15, mix up+gate 30.22, mixers 0.03, DeltaNet in 45.91, gdn prep 9.02, gdn scan 9.82, gdn conv 0.54, gdn norm 5.88, DeltaNet 0.03, products out 21.65, router 5.60, gate row 6.82, mixers and router 0.97, expert plan 12.05, shared expert 11.58, experts 200.94, shared expert, sum 15.58, n-gram 9.63, q, k, v 11.41, attention in 10.16, qsa choice 11.86, qsa union 2.53, attention 29.40, head 1.18, total 516.78 ms
+[prefill] DeltaNet, second version: 150 layers so far (150 segments; prep, scan with 32 rows a block and 16-byte copies, norm), 0 layers the old way
+[prefill] 9.65 GB of experts copied from RAM
+engine memory: k_moe_combine took 10 MB
+[prefill] 4096 tokens: embedding 1.68, mix norm 30.03, mix down 24.53, mix z 3.95, mix up+gate 29.63, mixers 0.01, DeltaNet in 45.78, gdn prep 9.01, gdn scan 9.97, gdn conv 0.31, gdn norm 5.77, DeltaNet 0.01, products out 21.36, router 5.24, gate row 6.34, mixers and router 0.97, expert plan 9.45, shared expert 11.31, experts 206.84, shared expert, sum 15.03, n-gram 9.63, q, k, v 11.33, attention in 9.85, qsa choice 12.26, qsa union 2.11, attention 29.12, head 1.11, total 512.59 ms
+[prefill] DeltaNet, second version: 180 layers so far (180 segments; prep, scan with 32 rows a block and 16-byte copies, norm), 0 layers the old way
+[prefill] 9.92 GB of experts copied from RAM
+engine memory: k_pf_embed took 14 MB
+engine memory: k_gemm_q8<runs> took 12 MB
+[prefill] 4096 tokens: embedding 1.66, mix norm 30.00, mix down 24.60, mix z 3.94, mix up+gate 29.60, mixers 0.01, DeltaNet in 45.53, gdn prep 9.07, gdn scan 9.65, gdn conv 0.29, gdn norm 5.77, DeltaNet 0.01, products out 21.66, router 6.84, gate row 6.32, mixers and router 0.92, expert plan 9.41, shared expert 11.33, experts 207.83, shared expert, sum 15.09, n-gram 9.62, q, k, v 11.33, attention in 9.85, qsa choice 15.28, qsa union 2.23, attention 33.61, head 1.11, total 522.54 ms
+[prefill] DeltaNet, second version: 210 layers so far (210 segments; prep, scan with 32 rows a block and 16-byte copies, norm), 0 layers the old way
+[prefill] 10.05 GB of experts copied from RAM
+time: first 16384 tokens 3.217670 s, 5092 tok/s
+engine memory: k_pf_gdn2_prep took 10 MB
+engine memory: k_pf_gdn2_prep took 14 MB
+[prefill] 4096 tokens: embedding 1.63, mix norm 30.50, mix down 24.51, mix z 3.88, mix up+gate 29.64, mixers 0.02, DeltaNet in 45.59, gdn prep 9.01, gdn scan 10.26, gdn conv 0.30, gdn norm 5.76, DeltaNet 0.01, products out 21.38, router 5.27, gate row 6.32, mixers and router 0.94, expert plan 10.40, shared expert 11.32, experts 201.71, shared expert, sum 15.16, n-gram 9.65, q, k, v 11.32, attention in 9.85, qsa choice 6.90, qsa union 1.55, attention 16.03, head 1.11, total 490.00 ms
+[prefill] DeltaNet, second version: 240 layers so far (240 segments; prep, scan with 32 rows a block and 16-byte copies, norm), 0 layers the old way
+[prefill] 9.56 GB of experts copied from RAM
+engine memory: k_moe_combine took 12 MB
+[prefill] 4096 tokens: embedding 1.60, mix norm 29.98, mix down 24.43, mix z 3.94, mix up+gate 29.58, mixers 0.02, DeltaNet in 45.58, gdn prep 9.00, gdn scan 9.66, gdn conv 0.28, gdn norm 5.75, DeltaNet 0.01, products out 21.57, router 5.25, gate row 6.32, mixers and router 0.92, expert plan 10.25, shared expert 11.40, experts 202.38, shared expert, sum 15.07, n-gram 9.64, q, k, v 11.32, attention in 9.84, qsa choice 11.67, qsa union 2.18, attention 29.41, head 1.11, total 508.19 ms
+[prefill] DeltaNet, second version: 270 layers so far (270 segments; prep, scan with 32 rows a block and 16-byte copies, norm), 0 layers the old way
+[prefill] 9.65 GB of experts copied from RAM
+engine memory: k_moe_combine took 36 MB
+[prefill] 4096 tokens: embedding 1.60, mix norm 30.12, mix down 24.60, mix z 4.10, mix up+gate 29.78, mixers 0.02, DeltaNet in 45.61, gdn prep 9.09, gdn scan 9.67, gdn conv 0.28, gdn norm 5.78, DeltaNet 0.01, products out 21.44, router 5.26, gate row 6.35, mixers and router 0.94, expert plan 9.74, shared expert 11.34, experts 206.72, shared expert, sum 15.06, n-gram 9.65, q, k, v 11.34, attention in 9.85, qsa choice 12.29, qsa union 2.11, attention 29.08, head 1.11, total 512.94 ms
+[prefill] DeltaNet, second version: 300 layers so far (300 segments; prep, scan with 32 rows a block and 16-byte copies, norm), 0 layers the old way
+[prefill] 9.92 GB of experts copied from RAM
+engine memory: k_gemm_q8<runs> took 10 MB
+[prefill] 4096 tokens: embedding 1.62, mix norm 30.00, mix down 24.47, mix z 4.00, mix up+gate 29.56, mixers 0.01, DeltaNet in 46.00, gdn prep 9.01, gdn scan 9.63, gdn conv 0.27, gdn norm 5.76, DeltaNet 0.01, products out 21.68, router 5.25, gate row 6.31, mixers and router 0.93, expert plan 9.15, shared expert 11.33, experts 208.38, shared expert, sum 15.10, n-gram 9.65, q, k, v 11.34, attention in 9.86, qsa choice 15.23, qsa union 2.25, attention 33.80, head 1.11, total 521.70 ms
+[prefill] DeltaNet, second version: 330 layers so far (330 segments; prep, scan with 32 rows a block and 16-byte copies, norm), 0 layers the old way
+[prefill] 10.05 GB of experts copied from RAM
+time: again 16384 tokens 2.158832 s, 7589 tok/s
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled

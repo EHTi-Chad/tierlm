@@ -107,6 +107,7 @@ typedef __nv_bfloat16 tlm_bf16;
 
 #if !defined(TLM_HOST_EMU)
 #include <cstdint>
+#include <cstdio>
 #endif
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -303,6 +304,13 @@ static inline cudaError_t tlm_launch(void (*kernel)(KArgs...), dim3 grid, dim3 b
     }
 #endif
     (void) pdl; (void) cc_major;
+#if defined(TLM_HIP)
+    // (an error left by an earlier call would be taken for this launch's: said once, not blamed on it)
+    if (const cudaError_t old = cudaGetLastError(); old != cudaSuccess) {
+        static bool told = false;
+        if (!told) { told = true; std::fprintf(stderr, "engine: an earlier call to AMD's driver had failed: %s\n", cudaGetErrorString(old)); }
+    }
+#endif
     kernel<<<grid, block, smem, stream>>>(static_cast<KArgs>(args)...);
     return cudaGetLastError();
 }

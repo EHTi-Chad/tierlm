@@ -1,0 +1,15 @@
+o-i1 rc 0
+      1 engine: prompts: dense products in whole numbers (38 MB on the card)
+      1 engine: long prompts are read 2048 tokens at once (584 MB on the card)
+      1 context: 131072 tokens
+      1 context memory: grows with the conversation (32 tensors, 17.18 GB at the full 131072 tokens, 1.07 GB mapped now)
+      1 [prefill] experts up: type Q4_K, row 1152 bytes, address % 16 = 0, streamed kernel on
+      1 [prefill] experts gate: type Q4_K, row 1152 bytes, address % 16 = 0, streamed kernel on
+      1 [prefill] experts down: type Q6_K, row 840 bytes, address % 16 = 0, streamed kernel on
+      1 [prefill] attention v: type Q6_K, row 1680 bytes, address % 16 = 0, streamed kernel on
+      1 [prefill] attention q: type Q4_K, row 1152 bytes, address % 16 = 0, streamed kernel on
+      1 [prefill] attention out: type Q4_K, row 1152 bytes, address % 16 = 0, streamed kernel on
+      1 [prefill] attention k: type Q4_K, row 1152 bytes, address % 16 = 0, streamed kernel on
+      1 [prefill] Q8_0 products: inputs loaded in whole runs
+      1 TIERLM_TEXT: 40608 tokens
+30

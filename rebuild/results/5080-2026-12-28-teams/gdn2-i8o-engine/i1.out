@@ -1,0 +1,6 @@
+i1 full rc 0
+i1 top rc 0
+      1 [prefill] Q8_0 products: inputs loaded in whole runs
+      1 engine: prompts: dense products in whole numbers (52 MB on the card)
+ 128256 id-i1.full.txt
+     30 id-i1.top.txt

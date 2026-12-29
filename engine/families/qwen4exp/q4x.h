@@ -329,6 +329,12 @@ struct Options {
     size_t ram_fetch_bytes = 0;
     bool (*ram_here)(void * user, int layer, int e) = nullptr;   // is it in RAM now (else on the drive)? Null: not known
     void (*ram_used)(void * user, int layer, const int * experts, int n) = nullptr;   // a RAM pool: these are read by ram_pairs, not fetched. Before the layer's first ram_fetch
+    // (TIERLM_PIN_PARTS, TIERLM_Q4X_PREFILL_STAGE) does expert e of a layer lie in page-locked RAM, where ram_expert or ram_at finds it? Such a one is copied
+    // to the card from where it lies; another goes through the engine's page-locked buffers, filled by its helper threads. Null: not known (all as ram_expert / ram_fetch do)
+    bool (*ram_locked)(void * user, int layer, int e) = nullptr;
+    // a RAM pool: where expert e lies in the pool now (part as ram_expert's), false when it isn't in RAM. After ram_used has named it, it stays there until the
+    // prompt's piece has passed its layer. Called from the helper thread that calls ram_fetch. Null: every expert of a pool is taken with ram_fetch
+    bool (*ram_at)(void * user, int layer, int e, const uint8_t ** part) = nullptr;
     // a dense model's feed-forward parts on a drive: the whole of layer's is asked for at once, before a prompt copies it. May be null
     void (*ram_dense_ahead)(void * user, int layer) = nullptr;
     void * ram_dense_user = nullptr;

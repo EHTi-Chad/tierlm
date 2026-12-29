@@ -159,8 +159,14 @@ __global__ void __launch_bounds__(256) k_pf_hc_gate(const PfHcArgs p) {
 struct PfUpGate { float rn[kGq8B][4], w[4][32]; };          // the tokens' norm factors, the norm's weights
 constexpr int kPfUgPitch = 36;                              // floats a token of the output tile: a warp's 32 writes touch 32 different banks
 static_assert(kGq8B * kPfUgPitch * sizeof(float) <= sizeof(Gq8Stage<false>) && sizeof(Gq8Stage<false>) <= sizeof(Gq8Stage<true>), "the output tile goes where the first stage was");
+// BF: the streams are BF16 (prefill_hc16.cuh: p.X points at 16-bit numbers, the upper halves of floats), not floats. A thread has 32 numbers of them to
+// fetch from 32 places, and a thread waits for each load: so they come by async copies, 64 bytes a token and stream, into the stage that is free once
+// the last stage but one is multiplied, while the last one is, and the thread takes them from there. (Read one by one they cost 0.08 of the kernel's
+// 0.36 ms a mixer; RTX 50, hc16_gpu.cu.) The output tile then goes into the other stage.
+constexpr int kPfUgXPitch = 4 * 64 + 16;                    // bytes a token: two tokens on are 8 banks on, so a warp's reads touch 32 different banks
+static_assert(kGq8B * kPfUgXPitch <= sizeof(Gq8Stage<false>), "the streams' numbers fit in a stage");
 static inline size_t pf_upgate_smem(bool runs) { return gemm_q8_smem(runs) + sizeof(PfUpGate); }
-template <bool RUNS>
+template <bool RUNS, bool BF = false>
 __global__ void TLM_LB1(512) k_pf_hc_upgate(const PfHcArgs p, const GemmArgs u) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     TLM_DYN_SMEM(uint8_t, raw);
@@ -178,11 +184,20 @@ __global__ void TLM_LB1(512) k_pf_hc_upgate(const PfHcArgs p, const GemmArgs u) 
     if (tid < 4 * 32) ug.w[tid / 32][lane] = p.w[(size_t) (tid / 32) * p.E + e0 + lane];
     tlm_pdl_wait();
     gq8_issue_x<RUNS>(sm[0], u, c0, 0);
+    uint8_t * const xs = (uint8_t *) &sm[nst & 1];           // BF: [token][stream][32 BF16], kPfUgXPitch bytes a token
+    auto issue_s = [&]() {
+        for (int i = tid; i < kGq8B * 16; i += kGq8Threads) {
+            const int c = i / 16, pc = i % 16, col = c0 + c < u.N ? c0 + c : u.N - 1;
+            tlm_cp_async16(xs + c * kPfUgXPitch + 16 * pc, (const uint8_t *) ((const uint16_t *) p.X + ((size_t) col * 4 + pc / 4) * p.E + e0) + 16 * (pc % 4));
+        }
+    };
     tlm_cp_async_commit();
     if (nst > 1) { issue_w(1, 1); gq8_issue_x<RUNS>(sm[1], u, c0, 1); }
+    else if constexpr (BF) issue_s();
     tlm_cp_async_commit();
     { const int c = tid / 4; ug.rn[c][tid % 4] = c0 + c < u.N ? p.rn[(size_t) (c0 + c) * 4 + tid % 4] : 0.0f; }
     float x[4][2][4], acc[2][4][4];                         // [8-column tile][column][stream]: the streams' numbers, on their way during the product
+    if constexpr (!BF) {
 #pragma unroll
     for (int j = 0; j < 4; ++j)
 #pragma unroll
@@ -191,6 +206,7 @@ __global__ void TLM_LB1(512) k_pf_hc_upgate(const PfHcArgs p, const GemmArgs u) 
 #pragma unroll
             for (int k = 0; k < 4; ++k) x[j][o][k] = c < u.N ? p.X[((size_t) c * 4 + k) * p.E + e0 + el] : 0.0f;
         }
+    }
 #pragma unroll
     for (int i = 0; i < 2; ++i)
 #pragma unroll
@@ -201,9 +217,22 @@ __global__ void TLM_LB1(512) k_pf_hc_upgate(const PfHcArgs p, const GemmArgs u) 
         gq8_mul<RUNS>(sm[s & 1], wr, wc, g, t, acc);
         __syncthreads();                                    // (everyone is done with this stage)
         if (s + 2 < nst) { issue_w(s & 1, s + 2); gq8_issue_x<RUNS>(sm[s & 1], u, c0, s + 2); }
+        else if constexpr (BF) { if (s + 2 == nst) issue_s(); }
         tlm_cp_async_commit();
     }
-    float * out = (float *) raw;                            // [token][kPfUgPitch]: nothing is loading any more and every stage is used up
+    if constexpr (BF) {
+        tlm_cp_async_wait<0>();
+        __syncthreads();
+#pragma unroll
+        for (int j = 0; j < 4; ++j)
+#pragma unroll
+            for (int o = 0; o < 2; ++o) {
+                const int c = 32 * wc + 8 * j + 2 * t + o;
+#pragma unroll
+                for (int k = 0; k < 4; ++k) x[j][o][k] = c0 + c < u.N ? __uint_as_float((uint32_t) *(const uint16_t *) (xs + c * kPfUgXPitch + 64 * k + 2 * el) << 16) : 0.0f;
+            }
+    }
+    float * out = (float *) (BF ? (uint8_t *) &sm[(nst & 1) ^ 1] : raw);    // [token][kPfUgPitch]: nothing is loading any more and every stage is used up
 #pragma unroll
     for (int j = 0; j < 4; ++j)
 #pragma unroll

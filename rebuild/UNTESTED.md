@@ -1,0 +1,43 @@
+# What has not been tested
+
+Read this before saying something works. `/handoff` keeps it current: a line comes out when a result exists, and a new gap
+replaces the older line about the same thing. The change-by-change list up to Dec 28, 2026 is in `rebuild/archive/`.
+
+## Never run at all
+- **Any AMD card.** Everything AMD is compiled only: the review zips, RX 5000/6000 with their fix, the self-checks' answers.
+- **A real RTX 20 or RTX 40 card.** Their code has run only on the 5080 and 5090 (`old-card-test.bat`). The one RTX 40 report is
+  a user's 4060 Ti on preview 7.
+- Files with no result: Mixtral, Mistral, TinyLlama, Kimi, DeepSeek V2-Lite and V3 (made-up files only), HyperNova, Gemma 4 E2B
+  and 31B, BERT-style embedding files, NemoChonk's smaller files (IQ1 to Q4), Qwen4 UD-IQ4_XS and IQ1_S experts.
+- Guessing with Qwen3-Next, DeepSeek, Inkling 2 and Gemma (prompt lookup).
+- Linux: `mapped_file_posix.cpp` isn't compiled; the emulator tests (`make test`) haven't run since the kernels changed.
+
+## Thin everywhere (true of most families unless `MODELS.md` names a result)
+- **Chad's chat page.** Most families have only been run through the API and test tools.
+- **KV types other than f16** (Qwen4 and NemoChonk have all five; a few others q8_0).
+- **Several connections at once**, and pictures or tool calls in a long chat.
+- **Long chats and long prompts** past each family's checked length; exactness past a few thousand tokens.
+- **A real small PC:** an 8 GB card and short RAM are mostly made believe on the bigger PCs; a cold SSD never.
+- **A second start** for most speeds, and whole replies read by a person (starts and ends were).
+- Processors other than the two Zen 5s: Intel P and E cores, AVX2-only (preview 9's start-up fix isn't confirmed on one).
+
+## The work of Dec 28
+- **The Dec 29 prompt paths, on by default for Qwen4 on RTX 50 (0.9.16 zip):** the 5090; 256K; any file but NVFP4; a KV type but
+  f16; pictures; each path alone; 65,536-token prompts with all six; the before-a-release list. The first, inexact whole-number
+  kernel (`TIERLM_Q4X_PREFILL_I8=1`) stays off.
+- **Page-locking by parts and the staging buffers, on by default:** any model but Qwen4 NVFP4; a real 8 or 12 GB card (the
+  card was held with `TIERLM_VRAM_MB`); a RAM pool or the SSD tier (the pool keeps its old path); a real refusal by Windows.
+- **Experts sent ahead (`TIERLM_Q4X_PREFILL_AHEAD=1`, off):** no independent check; the server; replies after a prompt; 8 GB
+  whole prompts; other models.
+- **The evening's reply work:** the 5090, any zip, the chat page, a KV type but f16, pictures, several connections, Flash-Next
+  and Nemotron (they use the wide read too), the sampling fix with NemoChonk and Qwen3.6.
+- **0.9.15 as released:** the 5090, the 3070 laptop, the chat page, its start files, NemoChonk with the zip's own program,
+  chats past 11,440 tokens. Whether Defender takes it.
+- **The 8 GB rule (third version):** a real 8 GB card; any model but three Qwen4 files; q8_0 and q4_0.
+- One sampled pair each was slower with guessing, perhaps luck: Qwen4 UD-Q4_K_XL code, Qwen3.8 Q3_K_S essay, NemoChonk code.
+
+## Not explained
+- A check takes about 7.5 ms through the API and about 10.4 in Chad's chat page with the same model.
+- GLM-4.7-Flash's wrong answer at 343 tokens, with any reader.
+- Why greedy text differs with and without a model's self-guesses.
+- Qwen4 NVFP4 at 256K had 2.7 GB of the card free where it once had 7.2; with learned experts its context memory is all taken at load.

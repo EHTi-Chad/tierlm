@@ -197,8 +197,17 @@ __global__ void TLM_LB1(128) k_pf_qsa_score(const PfQsaArgs p) {
 constexpr int kAttUT = 16;                                      // cells a stage: 4 blocks of 4
 static inline size_t attn_u_smem(int hd) { return (size_t) 2 * 2 * kAttUT * (2 * hd + 16); }
 
+// X = 0: every weight by expf, the outputs rescaled every stage (as since Dec 27). Bits of X, each a cheaper way to the same sums (attn2_gpu.cu times them):
+//   1  scores kept in powers of 2, so a weight is one instruction of the card (2^x, about 1e-6 off expf's e^x; the weights are rounded to f16 anyway)
+//   2  the outputs' rescale left out in the stages where none of the warp's rows found a larger score (the factor is then exactly 1)
+template <int X> static __device__ __forceinline__ float au_exp(float x) {
+#if defined(__CUDA_ARCH__)
+    if (X & 1) { float y; asm("ex2.approx.ftz.f32 %0, %1;" : "=f"(y) : "f"(x)); return y; }
+#endif
+    return k_exp(x);
+}
 // Blocks of 4 cells. Grid (ceil(N / (64 / G)), n_kv); 128 threads; dynamic shared memory attn_u_smem(HD). Rows, registers and output as k_attn_r.
-template <int HD, int KV>
+template <int HD, int KV, int X = 0>
 __global__ void __launch_bounds__(128, 2) k_attn_u(const UniAttArgs up) {
 #if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
     constexpr int KT = kAttUT, PITCH = 2 * HD + 16, NB = KT / 8, NJ = HD / 8, NU = HD / 32;
@@ -261,6 +270,7 @@ __global__ void __launch_bounds__(128, 2) k_attn_u(const UniAttArgs up) {
     float o[NJ][4], m[2] = {-1e30f, -1e30f}, l[2] = {0.0f, 0.0f};
 #pragma unroll
     for (int j = 0; j < NJ; ++j) o[j][0] = o[j][1] = o[j][2] = o[j][3] = 0.0f;
+    const float sc = X & 1 ? p.scale * 1.4426950408889634f : p.scale;
     for (int st = 0; st < nst; ++st) {
         tlm_cp_async_wait<1>();
         __syncthreads();
@@ -290,7 +300,7 @@ __global__ void __launch_bounds__(128, 2) k_attn_u(const UniAttArgs up) {
 #pragma unroll
                     for (int e = 0; e < 2; ++e) {
                         float & x = s[n][2 * r + e];
-                        x = want && (en[n] >> 8) * 4 + 2 * (c & 1) + e <= pos[r] ? x * p.scale : -INFINITY;
+                        x = want && (en[n] >> 8) * 4 + 2 * (c & 1) + e <= pos[r] ? x * sc : -INFINITY;
                         mx = k_fmax(mx, x);
                     }
                 }
@@ -299,20 +309,25 @@ __global__ void __launch_bounds__(128, 2) k_attn_u(const UniAttArgs up) {
                 float sum = 0.0f;
 #pragma unroll
                 for (int n = 0; n < NB; ++n) {
-                    const uint32_t w = ar_pack(k_exp(s[n][2 * r] - mx), k_exp(s[n][2 * r + 1] - mx));
+                    const uint32_t w = ar_pack(au_exp<X>(s[n][2 * r] - mx), au_exp<X>(s[n][2 * r + 1] - mx));
                     pw[2 * n + r] = w;
                     sum += ar_lo(w) + ar_hi(w);
                 }
                 sum += tlm_shfl_xor(sum, 1, 4);
                 sum += tlm_shfl_xor(sum, 2, 4);
-                a[r] = k_exp(m[r] - mx);
+                a[r] = au_exp<X>(m[r] - mx);
                 l[r] = l[r] * a[r] + sum;
                 m[r] = mx;
             }
+            bool rise = true;
+#if defined(__CUDA_ARCH__)
+            if (X & 2) rise = __any_sync(0xffffffffu, a[0] != 1.0f || a[1] != 1.0f) != 0;
+#endif
+            if (rise)
+#pragma unroll
+                for (int j = 0; j < NJ; ++j) { o[j][0] *= a[0]; o[j][1] *= a[0]; o[j][2] *= a[1]; o[j][3] *= a[1]; }
 #pragma unroll
             for (int j = 0; j < NJ; j += 2) {
-#pragma unroll
-                for (int e = 0; e < 2; ++e) { o[j + e][0] *= a[0]; o[j + e][1] *= a[0]; o[j + e][2] *= a[1]; o[j + e][3] *= a[1]; }
                 uint32_t v[4];
                 ar_ldm4t(v, vb + (lane & 15) * PITCH + 16 * (j + (lane >> 4)));
                 ar_mma(o[j], pw, v[0], v[1]);

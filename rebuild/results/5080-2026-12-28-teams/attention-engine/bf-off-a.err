@@ -1,0 +1,30 @@
+graphics card: NVIDIA GeForce RTX 5080 (CUDA0)
+weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+RAM: a model larger than the card: 47.7 GB wanted, Windows could promise 44.1 of 53.7; a larger page file asked for: 47.8
+VRAM: 14985 of 16275 MB free now; keeping 2032 MB: 512 for other programs, the rest for the engine
+engine: prompts are read 4096 tokens at once at most (about 1643 MB for it)
+context memory: all of it kept at load (weights on the drive with room for 65536 tokens)
+RAM: 11.9 GB of weights pinned
+SSD tier: the n-gram table + 0 layers, 20.5 GB, read as needed from C:/tierlm/models/nvidia/Qwen4-35B-A3B-NVFP4/nvidia-Qwen4-35B.NVFP4.gguf
+engine: prompts' NVFP4 experts in native 4-bit, each input as 2 4-bit numbers
+engine: sparse attention in prompts: a whole piece at once
+engine: DeltaNet's scan in prompts: on the tensor cores
+experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 84 and 168 blocks fit the card)
+engine: prompts: the streams as BF16, the inject rows' products in the mixers' norm (TIERLM_Q4X_PREFILL_BF16; 5.3 MB on the card)
+engine: long prompts are read 4096 tokens at once (1354 MB on the card)
+engine: long prompts: read by the new engine, 4096 tokens at once, 1.35 GB of working memory (experts in RAM copied over as picked, 75 at a time)
+engine: replies run the qwen4exp step (40 layers on CUDA0)
+engine: ready (it took 1369 MB of the card)
+VRAM: 1266 MB of the card free after the load (512 MB are left for other programs, 96 for the first replies)
+engine: prompts: the mixers run on BF16 streams (4096 tokens, 1024 at a time)
+VRAM: 1295 MB of the card free after a 4096-token prompt step (2347 MB kept free at load)
+context: 131072 tokens
+time: first 4096 tokens 0.851500 s, 4810 tok/s
+time: again 4096 tokens 0.524176 s, 7814 tok/s
+time: again 4096 tokens 0.525305 s, 7797 tok/s
+time: again 4096 tokens 0.524101 s, 7815 tok/s
+time: first 16384 tokens 3.225140 s, 5080 tok/s
+time: again 16384 tokens 2.172592 s, 7541 tok/s
+time: again 16384 tokens 2.178001 s, 7522 tok/s
+time: again 16384 tokens 2.175565 s, 7531 tok/s
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled

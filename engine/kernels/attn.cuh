@@ -360,6 +360,7 @@ struct AttArgs {
     // into slivers. Depends only on the token's span, never on the window.
     int split, min_chunk;
     const int * base_c;                             // (AttnPrepArgs::base_c)
+    int group;                                      // 1: a tile's values are read together, then summed in the same order
 };
 
 // Grid (n_kv, split or kAttSplit, kWinMax); 256 threads (HD <= 256).
@@ -430,8 +431,12 @@ __global__ void __launch_bounds__(256) k_attn(const AttArgs p) {
         if (d < HD) {
 #pragma unroll
             for (int h = 0; h < kAttGMax; ++h) if (h < G) acc[h] *= alpha[h];
+            float vv[TILE];
+            if (p.group)
+#pragma unroll
+                for (int tt = 0; tt < TILE; ++tt) vv[tt] = tt < nt ? kv_get(KV, v_cache + (int64_t) pidx[tt] * p.v_cell + g * hb, d) : 0.0f;
             for (int tt = 0; tt < nt; ++tt) {
-                const float v = kv_get(KV, v_cache + (int64_t) pidx[tt] * p.v_cell + g * hb, d);
+                const float v = p.group ? vv[tt] : kv_get(KV, v_cache + (int64_t) pidx[tt] * p.v_cell + g * hb, d);
 #pragma unroll
                 for (int h = 0; h < kAttGMax; ++h) if (h < G) acc[h] = tlm_fma(sc[tt][h], v, acc[h]);
             }
@@ -459,6 +464,7 @@ struct AttCombArgs {
     int n_head, hd;
     const int * n_dev;
     int split;                                      // AttArgs::split (0: kAttSplit)
+    int group;                                      // 1: up to 32 parts read together, then summed in the same order
 };
 
 // Grid (n_head, kWinMax); hd threads.
@@ -471,9 +477,24 @@ __global__ void __launch_bounds__(256) k_attn_comb(const AttCombArgs p) {
     const int S = p.split > 0 ? p.split : kAttSplit;
     const size_t po = (size_t) c * p.n_head * S + (size_t) h * S;
     float M = -INFINITY;
-    for (int s = 0; s < S; ++s) M = k_fmax(M, p.part_m[po + s]);
     float num = 0.0f, den = 0.0f;
-    for (int s = 0; s < S; ++s) {
+    constexpr int GS = 32;
+    const bool group = p.group && S <= GS;
+    if (group) {
+        float pm[GS], pl[GS], pv[GS];
+#pragma unroll
+        for (int s = 0; s < GS; ++s) {
+            const bool in = s < S;
+            pm[s] = in ? p.part_m[po + s] : -INFINITY; pl[s] = in ? p.part_l[po + s] : 0.0f; pv[s] = in ? p.part_o[(po + s) * p.hd + d] : 0.0f;
+        }
+#pragma unroll
+        for (int s = 0; s < GS; ++s) M = k_fmax(M, pm[s]);
+#pragma unroll
+        for (int s = 0; s < GS; ++s)
+            if (pm[s] != -INFINITY) { const float w = k_exp(pm[s] - M); num = tlm_fma(w, pv[s], num); den = tlm_fma(w, pl[s], den); }
+    } else
+    for (int s = 0; s < S; ++s) M = k_fmax(M, p.part_m[po + s]);
+    for (int s = 0; s < S && !group; ++s) {
         const float m = p.part_m[po + s];
         if (m == -INFINITY) continue;
         const float w = k_exp(m - M);

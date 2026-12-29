@@ -89,6 +89,8 @@ size_t kind_bytes(Kind k, const Tensor* t);                              // what
 bool kind_is_host(Kind k);                                               // the processor reads it directly
 Device* kind_device(Kind k);
 Place kind_alloc(Kind k, size_t n);                                      // nullptr: no room (pinned: plain RAM when there is no more to pin)
+Place kind_alloc_locked(Kind k, size_t n);                               // pinned only; nullptr when the PC won't lock that much (TIERLM_TEST_PIN_FAIL_AT=k: the k-th such request is refused)
+bool host_locked(const void* p, size_t n);                               // do these bytes lie in page-locked RAM that kind_alloc or kind_alloc_locked gave?
 
 // places
 Place place_over(void* p, size_t n);                                     // RAM that is already there

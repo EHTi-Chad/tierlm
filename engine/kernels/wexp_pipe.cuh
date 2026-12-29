@@ -579,6 +579,23 @@ static __device__ __forceinline__ void xp_combine(const ExpDownArgs & p, int spa
         const int c = i / 16, r = 16 * span + i % 16;
         const size_t at = (size_t) c * (p.topk + 1) * p.E + r;
         float s = 0.0f;
+        constexpr int GJ = 8, GK = 4;
+        if (p.group && p.topk <= GJ && p.X && p.inj && p.HC <= GK) {        // (one wait for the lot; the same sums in the same order)
+            float * x = p.X + (size_t) c * p.X_stride + r;
+            const float * wj = p.wsel + (size_t) c * p.topk, * ij = p.inj + (size_t) c * p.inj_stride;
+            float yv[GJ], wv[GJ], xv[GK], iv[GK], sh = 0.0f, sg = 1.0f;
+#pragma unroll
+            for (int j = 0; j < GJ; ++j) { yv[j] = j < p.topk ? yd[at + (size_t) j * p.E] : 0.0f; wv[j] = j < p.topk ? wj[j] : 0.0f; }
+            if (p.shd) { sh = yd[at + (size_t) p.topk * p.E]; if (p.sg) sg = p.sg[c]; }
+#pragma unroll
+            for (int k = 0; k < GK; ++k) { xv[k] = k < p.HC ? x[(size_t) k * p.E] : 0.0f; iv[k] = k < p.HC ? ij[k] : 0.0f; }
+#pragma unroll
+            for (int j = 0; j < GJ; ++j) if (j < p.topk) s = tlm_fma(wv[j], yv[j], s);
+            if (p.shd) s = tlm_fma(p.sg ? k_sigm(sg) : 1.0f, sh, s);
+#pragma unroll
+            for (int k = 0; k < GK; ++k) if (k < p.HC) x[(size_t) k * p.E] = xv[k] + s * iv[k];
+            continue;
+        }
         for (int j = 0; j < p.topk; ++j) s = tlm_fma(p.wsel[(size_t) c * p.topk + j], yd[at + (size_t) j * p.E], s);
         if (p.shd) s = tlm_fma(p.sg ? k_sigm(p.sg[c]) : 1.0f, yd[at + (size_t) p.topk * p.E], s);
         if (p.X)

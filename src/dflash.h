@@ -18,6 +18,7 @@
 // Everything here is tierlm's own code, written from the published format (config.json and the tensors' names and
 // shapes) and the description in the DFlash paper (arXiv 2602.06036).
 #include <cstdint>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -48,6 +49,13 @@ struct DflashWeights {
     Tensor *fc = nullptr, *hidden_norm = nullptr, *norm = nullptr, *sel_proj = nullptr;
     std::vector<DflashLayer> layers;
 };
+
+// TIERLM_DFL_TEMP: a sampled guess is drawn at this temperature (0.05 to 1; default 0.4; 1: as until Dec 28). The keep test uses the
+// chances it was drawn with, so replies are as exact at any of them; at 0.4 more guesses are kept (rebuild/results/5080-2026-12-28-replies).
+inline float dflash_temp() {
+    static const float t = [] { const char* e = std::getenv("TIERLM_DFL_TEMP"); const double v = e ? std::atof(e) : 0.4; return (float)(v >= 0.05 && v <= 1.0 ? v : 1.0); }();
+    return t;
+}
 
 // The candidate selector's tables (on the CPU, BF16 rows straight from the file): [vocab, rank] each.
 struct DflashSelector {

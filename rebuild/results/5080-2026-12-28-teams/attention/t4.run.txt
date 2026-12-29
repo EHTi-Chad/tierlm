@@ -1,0 +1,36 @@
+gate row, 1 x 2048 against 4096 tokens: old (k_pf_router + sum) 0.145 0.145 0.145 ms, new (k_pf_row1) 0.011 0.010 0.010 ms | from the exact sums: old 1.77e-07, new 1.24e-07 | no error
+  choice alone (after the scores), 1024 threads 0.312 ms (0 tokens differ), 512 threads 0.109 ms (0 tokens differ), 256 threads 0.051 ms (0 tokens differ), 1024 threads 0.312 ms (0 tokens differ), 512 threads 0.109 ms (0 tokens differ), 256 threads 0.051 ms (0 tokens differ)
+POS0 0, 4096 tokens, rho 0.900: prep 0.288, indexer q 0.034, block keys -0.019 | scores 0.050 + choice 0.312 (2 launches) | union 0.156 (479 blocks a tile, most 876) | attention 1.651 1.658 1.656 ms | no error
+  k_attn_u, X = 1: old 1.656, new 1.506, old 1.708, new 1.536 ms; against the old output, all tokens: 0.00013
+  k_attn_u, X = 2: old 1.657, new 1.663, old 1.657, new 1.667 ms; against the old output, all tokens: 0.00000
+  k_attn_u, X = 3: old 1.655, new 1.669, old 1.662, new 1.675 ms; against the old output, all tokens: 0.00013
+  attention old 1.655 1.657 1.658 | new (k_attn_p) 2.645 2.644 2.644 | new, always rescaling 2.644 2.642 2.645 ms
+  from the exact sums, 34 tokens x 16 heads: old 0.00625 (worst token 0.00651), new 0.00625 (worst 0.00651); old against new, all 4096 tokens: 0.00132; new blocks with wrong sums: 0 | no error
+  choice alone (after the scores), 1024 threads 0.655 ms (0 tokens differ), 512 threads 0.240 ms (0 tokens differ), 256 threads 0.120 ms (0 tokens differ), 1024 threads 0.654 ms (0 tokens differ), 512 threads 0.242 ms (0 tokens differ), 256 threads 0.124 ms (0 tokens differ)
+POS0 4096, 4096 tokens, rho 0.900: prep 0.267, indexer q 0.033, block keys 0.002 | scores 0.184 + choice 0.654 (4 launches) | union 0.226 (991 blocks a tile, most 1172) | attention 3.059 3.130 3.056 ms | no error
+  k_attn_u, X = 1: old 3.059, new 2.805, old 3.057, new 2.801 ms; against the old output, all tokens: 0.00006
+  k_attn_u, X = 2: old 3.063, new 3.035, old 3.061, new 3.036 ms; against the old output, all tokens: 0.00000
+  k_attn_u, X = 3: old 3.063, new 3.066, old 3.064, new 3.066 ms; against the old output, all tokens: 0.00006
+  attention old 3.061 3.062 3.060 | new (k_attn_p) 4.354 4.347 4.348 | new, always rescaling 4.519 4.380 4.374 ms
+  from the exact sums, 34 tokens x 16 heads: old 0.00626 (worst token 0.00666), new 0.00626 (worst 0.00666); old against new, all 4096 tokens: 0.00051; new blocks with wrong sums: 0 | no error
+  choice alone (after the scores), 1024 threads 0.783 ms (0 tokens differ), 512 threads 0.330 ms (0 tokens differ), 256 threads 0.201 ms (0 tokens differ), 1024 threads 0.787 ms (0 tokens differ), 512 threads 0.328 ms (0 tokens differ), 256 threads 0.200 ms (0 tokens differ)
+POS0 12288, 4096 tokens, rho 0.900: prep 0.268, indexer q 0.036, block keys 0.001 | scores 0.414 + choice 0.777 (8 launches) | union 0.234 (1299 blocks a tile, most 1500) | attention 3.795 3.795 3.860 ms | no error
+  k_attn_u, X = 1: old 3.794, new 3.536, old 3.862, new 3.536 ms; against the old output, all tokens: 0.00009
+  k_attn_u, X = 2: old 3.795, new 3.784, old 3.791, new 3.778 ms; against the old output, all tokens: 0.00000
+  k_attn_u, X = 3: old 3.795, new 3.810, old 3.794, new 3.810 ms; against the old output, all tokens: 0.00009
+  attention old 3.797 3.796 3.889 | new (k_attn_p) 4.998 4.995 4.992 | new, always rescaling 5.049 5.048 5.049 ms
+  from the exact sums, 34 tokens x 16 heads: old 0.00606 (worst token 0.00644), new 0.00606 (worst 0.00644); old against new, all 4096 tokens: 0.00076; new blocks with wrong sums: 0 | no error
+  choice alone (after the scores), 1024 threads 1.521 ms (0 tokens differ), 512 threads 1.236 ms (0 tokens differ), 256 threads 1.402 ms (0 tokens differ), 1024 threads 1.517 ms (0 tokens differ), 512 threads 1.234 ms (0 tokens differ), 256 threads 1.401 ms (0 tokens differ)
+POS0 61440, 4096 tokens, rho 0.900: prep 0.266, indexer q 0.033, block keys 0.003 | scores 1.806 + choice 1.514 (32 launches) | union 0.234 (1741 blocks a tile, most 1984) | attention 4.870 4.967 4.939 ms | no error
+  k_attn_u, X = 1: old 4.938, new 4.457, old 4.868, new 4.451 ms; against the old output, all tokens: 0.00012
+  k_attn_u, X = 2: old 4.863, new 4.893, old 4.936, new 4.884 ms; against the old output, all tokens: 0.00000
+  k_attn_u, X = 3: old 4.870, new 4.910, old 4.921, new 4.923 ms; against the old output, all tokens: 0.00012
+  attention old 4.865 4.862 4.874 | new (k_attn_p) 5.783 5.787 5.790 | new, always rescaling 5.885 5.886 5.881 ms
+  from the exact sums, 34 tokens x 16 heads: old 0.00624 (worst token 0.00644), new 0.00624 (worst 0.00644); old against new, all 4096 tokens: 0.00103; new blocks with wrong sums: 0 | no error
+  choice alone (after the scores), 1024 threads 2.621 ms (0 tokens differ), 512 threads 2.691 ms (0 tokens differ), 256 threads 4.350 ms (0 tokens differ), 1024 threads 2.618 ms (0 tokens differ), 512 threads 2.692 ms (0 tokens differ), 256 threads 4.346 ms (0 tokens differ)
+POS0 122880, 4096 tokens, rho 0.900: prep 0.295, indexer q 0.043, block keys 0.003 | scores 2.885 + choice 2.603 (64 launches) | union 0.237 (1908 blocks a tile, most 2212) | attention 5.479 5.495 5.543 ms | no error
+  k_attn_u, X = 1: old 5.534, new 5.207, old 5.480, new 5.192 ms; against the old output, all tokens: 0.00016
+  k_attn_u, X = 2: old 5.479, new 5.574, old 5.676, new 5.566 ms; against the old output, all tokens: 0.00000
+  k_attn_u, X = 3: old 5.489, new 5.610, old 5.468, new 5.550 ms; against the old output, all tokens: 0.00016
+  attention old 5.557 5.478 5.477 | new (k_attn_p) 6.233 6.234 6.234 | new, always rescaling 6.377 6.335 6.342 ms
+  from the exact sums, 34 tokens x 16 heads: old 0.00628 (worst token 0.00653), new 0.00628 (worst 0.00652); old against new, all 4096 tokens: 0.00133; new blocks with wrong sums: 0 | no error

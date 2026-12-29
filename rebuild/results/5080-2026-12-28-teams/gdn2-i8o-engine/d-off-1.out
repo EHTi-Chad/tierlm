@@ -1,0 +1,10 @@
+d-off-1 rc 0
+engine: long prompts are read 2048 tokens at once (504 MB on the card)
+time: first 2048 tokens 0.118573 s, 17272 tok/s
+time: again 2048 tokens 0.118351 s, 17304 tok/s
+time: again 2048 tokens 0.119882 s, 17083 tok/s
+time: again 2048 tokens 0.118442 s, 17291 tok/s
+time: first 16384 tokens 1.387546 s, 11808 tok/s
+time: again 16384 tokens 1.367753 s, 11979 tok/s
+time: again 16384 tokens 1.368637 s, 11971 tok/s
+time: again 16384 tokens 1.367300 s, 11983 tok/s

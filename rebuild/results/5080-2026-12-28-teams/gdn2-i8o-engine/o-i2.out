@@ -1,0 +1,33 @@
+o-i2 rc 0
+      2 [prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 1232 with an offset too, 0 in the streamed Q8_0 kernel's order; 1232 slices of rows
+      2 [prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 1176 with an offset too, 0 in the streamed Q8_0 kernel's order; 1176 slices of rows
+      1 engine: prompts: dense products on tiles, each block's own scales (TIERLM_Q4X_PREFILL_I8=2; 39 MB on the card)
+      1 engine: long prompts are read 2048 tokens at once (584 MB on the card)
+      1 context: 131072 tokens
+      1 context memory: grows with the conversation (32 tensors, 17.18 GB at the full 131072 tokens, 1.07 GB mapped now)
+      1 [prefill] experts up: type Q4_K, row 1152 bytes, address % 16 = 0, streamed kernel on
+      1 [prefill] experts gate: type Q4_K, row 1152 bytes, address % 16 = 0, streamed kernel on
+      1 [prefill] experts down: type Q6_K, row 840 bytes, address % 16 = 0, streamed kernel on
+      1 [prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 952 with an offset too, 0 in the streamed Q8_0 kernel's order; 952 slices of rows
+      1 [prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 896 with an offset too, 0 in the streamed Q8_0 kernel's order; 896 slices of rows
+      1 [prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 840 with an offset too, 0 in the streamed Q8_0 kernel's order; 840 slices of rows
+      1 [prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 784 with an offset too, 0 in the streamed Q8_0 kernel's order; 784 slices of rows
+      1 [prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 728 with an offset too, 0 in the streamed Q8_0 kernel's order; 728 slices of rows
+      1 [prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 672 with an offset too, 0 in the streamed Q8_0 kernel's order; 672 slices of rows
+      1 [prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 616 with an offset too, 0 in the streamed Q8_0 kernel's order; 616 slices of rows
+      1 [prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 560 with an offset too, 0 in the streamed Q8_0 kernel's order; 560 slices of rows
+      1 [prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 56 with an offset too, 0 in the streamed Q8_0 kernel's order; 56 slices of rows
+      1 [prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 504 with an offset too, 0 in the streamed Q8_0 kernel's order; 504 slices of rows
+      1 [prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 448 with an offset too, 0 in the streamed Q8_0 kernel's order; 448 slices of rows
+      1 [prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 392 with an offset too, 0 in the streamed Q8_0 kernel's order; 392 slices of rows
+      1 [prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 336 with an offset too, 0 in the streamed Q8_0 kernel's order; 336 slices of rows
+      1 [prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 280 with an offset too, 0 in the streamed Q8_0 kernel's order; 280 slices of rows
+      1 [prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 224 with an offset too, 0 in the streamed Q8_0 kernel's order; 224 slices of rows
+      1 [prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 2128 with an offset too, 0 in the streamed Q8_0 kernel's order; 2128 slices of rows
+      1 [prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 2072 with an offset too, 0 in the streamed Q8_0 kernel's order; 2072 slices of rows
+      1 [prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 2016 with an offset too, 0 in the streamed Q8_0 kernel's order; 2016 slices of rows
+      1 [prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 1960 with an offset too, 0 in the streamed Q8_0 kernel's order; 1960 slices of rows
+      1 [prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 1904 with an offset too, 0 in the streamed Q8_0 kernel's order; 1904 slices of rows
+      1 [prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 1848 with an offset too, 0 in the streamed Q8_0 kernel's order; 1848 slices of rows
+[prefill] dense products on tiles with their own scales so far: 0 with one scale a block, 2128 with an offset too, 0 in the streamed Q8_0 kernel's order; 2128 slices of rows
+30

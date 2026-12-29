@@ -1,0 +1,11 @@
+14:37:16  tierlm 0.9.15-amd-test1
+14:37:16  models folder: C:/dev/models
+14:37:16  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+14:37:16    device CPU (Processor): 33.3 GB, 27.4 GB free
+
+14:37:16    tierlm is ready: open http://127.0.0.1:8041 in your browser
+14:37:16    No model loaded yet: the page will show the setup screen.
+14:37:16    OpenAI-compatible API: http://127.0.0.1:8041/v1
+14:37:16    (Ctrl+C to stop)
+
+14:37:17  request: GET /api/devices -> 200

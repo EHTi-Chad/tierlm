@@ -1,0 +1,7 @@
+  with 256 MB of score memory: scores 1.592 + choice 1.190 ms (1 launches)
+POS0 61440, 4096 tokens, rho 0.900: prep 0.266, indexer q 0.034, block keys 0.002 | scores 1.806 + choice 1.510 (32 launches) | union 0.232 (1741 blocks a tile, most 1984) | attention 4.859 4.870 4.871 ms | no error
+  with 256 MB of score memory: scores 2.841 + choice 2.042 ms (2 launches)
+POS0 122880, 4096 tokens, rho 0.900: prep 0.293, indexer q 0.046, block keys 0.007 | scores 2.948 + choice 2.574 (64 launches) | union 0.233 (1908 blocks a tile, most 2212) | attention 5.472 5.469 5.475 ms | no error
+ls: cannot access '/c/dev/referee/card.lock': No such file or directory
+
+[exited with code 0]

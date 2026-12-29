@@ -1,0 +1,41 @@
+graphics card: NVIDIA GeForce RTX 5080 (CUDA0)
+weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+RAM: a model larger than the card: 47.9 GB wanted, Windows could promise 43.9 of 53.7; a larger page file asked for: 48.0
+VRAM: 14985 of 16275 MB free now; keeping 2032 MB: 512 for other programs, the rest for the engine
+engine: prompts are read 4096 tokens at once at most (about 1643 MB for it)
+context memory: all of it kept at load (weights on the drive with room for 65536 tokens)
+RAM: 11.9 GB of weights pinned
+SSD tier: the n-gram table + 0 layers, 20.5 GB, read as needed from C:/tierlm/models/nvidia/Qwen4-35B-A3B-NVFP4/nvidia-Qwen4-35B.NVFP4.gguf
+[prefill] Q8_0 products: inputs loaded in whole runs
+engine: prompts' NVFP4 experts in native 4-bit, each input as 2 4-bit numbers
+engine: sparse attention in prompts: a whole piece at once
+engine: DeltaNet's scan in prompts: on the tensor cores
+experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 84 and 168 blocks fit the card)
+engine: prompts: the streams as BF16, the inject rows' products in the mixers' norm (TIERLM_Q4X_PREFILL_BF16; 5.3 MB on the card)
+engine: long prompts are read 4096 tokens at once (1354 MB on the card)
+engine: long prompts: read by the new engine, 4096 tokens at once, 1.35 GB of working memory (experts in RAM copied over as picked, 75 at a time)
+engine: replies run the qwen4exp step (40 layers on CUDA0)
+engine: ready (it took 1347 MB of the card)
+VRAM: 1297 MB of the card free after the load (512 MB are left for other programs, 96 for the first replies)
+engine: prompts: the mixers run on BF16 streams (4096 tokens, 1024 at a time)
+[prefill] n-gram key: type BF16, row 4096 bytes, address % 16 = 0, streamed kernel on
+[prefill] n-gram value: type BF16, row 4096 bytes, address % 16 = 0, streamed kernel on
+[prefill] indexer q: type BF16, row 4096 bytes, address % 16 = 0, streamed kernel on
+[prefill] 4096 tokens: embedding 2.26, mix norm 19.67, mix down 17.36, mix z 5.79, mix up+gate 27.09, mixers 0.01, DeltaNet in 46.00, gdn conv 11.63, gdn prep 23.64, gdn scan 20.15, gdn norm 6.63, DeltaNet 0.02, products out 21.56, router 5.87, gate row 6.73, mixers and router 1.11, expert plan 33.82, shared expert 11.71, experts 120.82, shared expert, sum 15.43, n-gram 9.71, q, k, v 11.40, attention in 10.11, qsa choice 7.42, qsa union 1.71, attention 17.36, head 1.35, total 456.36 ms
+[prefill] 80 mixers so far on BF16 streams
+[prefill] 5.72 GB of experts copied from RAM
+VRAM: 1295 MB of the card free after a 4096-token prompt step (2347 MB kept free at load)
+context: 131072 tokens
+[prefill] 4096 tokens: embedding 1.66, mix norm 18.18, mix down 16.90, mix z 4.28, mix up+gate 25.90, mixers 0.02, DeltaNet in 45.73, gdn conv 11.10, gdn prep 23.51, gdn scan 19.99, gdn norm 6.45, DeltaNet 0.01, products out 21.40, router 5.46, gate row 6.46, mixers and router 0.93, expert plan 11.46, shared expert 11.51, experts 201.57, shared expert, sum 15.21, n-gram 9.44, q, k, v 11.32, attention in 9.88, qsa choice 6.92, qsa union 1.59, attention 16.10, head 1.23, total 504.21 ms
+[prefill] 160 mixers so far on BF16 streams
+[prefill] 9.57 GB of experts copied from RAM
+time: first 4096 tokens 0.861656 s, 4754 tok/s
+[prefill] 4096 tokens: embedding 1.60, mix norm 18.04, mix down 16.83, mix z 3.92, mix up+gate 25.82, mixers 0.01, DeltaNet in 45.98, gdn conv 11.15, gdn prep 23.51, gdn scan 20.02, gdn norm 6.53, DeltaNet 0.01, products out 21.81, router 5.43, gate row 6.44, mixers and router 0.99, expert plan 12.35, shared expert 11.45, experts 200.85, shared expert, sum 15.14, n-gram 9.46, q, k, v 11.34, attention in 9.91, qsa choice 6.89, qsa union 1.56, attention 16.05, head 1.22, total 504.34 ms
+[prefill] 240 mixers so far on BF16 streams
+[prefill] 9.57 GB of experts copied from RAM
+time: again 4096 tokens 0.534640 s, 7661 tok/s
+[prefill] 4096 tokens: embedding 1.61, mix norm 17.92, mix down 16.63, mix z 3.72, mix up+gate 26.05, mixers 0.01, DeltaNet in 45.67, gdn conv 11.14, gdn prep 23.52, gdn scan 20.00, gdn norm 6.48, DeltaNet 0.01, products out 21.39, router 5.30, gate row 6.35, mixers and router 0.91, expert plan 10.95, shared expert 11.36, experts 201.50, shared expert, sum 15.39, n-gram 9.46, q, k, v 11.35, attention in 9.87, qsa choice 6.90, qsa union 1.56, attention 16.01, head 1.23, total 502.30 ms
+[prefill] 320 mixers so far on BF16 streams
+[prefill] 9.57 GB of experts copied from RAM
+time: again 4096 tokens 0.532952 s, 7685 tok/s
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled

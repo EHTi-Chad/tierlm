@@ -1,0 +1,15 @@
+srv-leak-on card memory used, MiB: before any load 690 ; after each unload 698 698 698 ; from the first unload to the last: +0 MiB over 2 more loads
+3 loads said the streams are BF16
+leak-on rc 0
+      1 08:12:09  speculative decoding: its 47 large matrices are read as Q8_0 (0.54 GB of BF16 not kept on the card)
+      1 08:12:09  weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+      1 08:13:08  engine: prompts: the streams as BF16, the inject rows' products in the mixers' norm (TIERLM_Q4X_PREFILL_BF16; 5.3 MB on the card)
+      1 08:13:09  engine: prompts: the mixers run on BF16 streams (4096 tokens, 1024 at a time)
+      1 08:13:19  speculative decoding: its 47 large matrices are read as Q8_0 (0.54 GB of BF16 not kept on the card)
+      1 08:13:19  weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+      1 08:14:16  engine: prompts: the streams as BF16, the inject rows' products in the mixers' norm (TIERLM_Q4X_PREFILL_BF16; 5.3 MB on the card)
+      1 08:14:19  engine: prompts: the mixers run on BF16 streams (2405 tokens, 1024 at a time)
+      1 08:14:25  speculative decoding: its 47 large matrices are read as Q8_0 (0.54 GB of BF16 not kept on the card)
+      1 08:14:25  weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+      1 08:15:23  engine: prompts: the streams as BF16, the inject rows' products in the mixers' norm (TIERLM_Q4X_PREFILL_BF16; 5.3 MB on the card)
+      1 08:15:25  engine: prompts: the mixers run on BF16 streams (2405 tokens, 1024 at a time)

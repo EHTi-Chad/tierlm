@@ -2435,6 +2435,102 @@ void Model::LoadState::sec_alloc() {
             std::fprintf(stderr, "RAM: %.1f GB of weights in ordinary memory (Windows can't promise that much to be pinned)\n", host / 1e9);
             pin_buft = nullptr;
         }
+        // TIERLM_PIN_PARTS=1: where the weights in RAM can't all be page-locked (too little RAM would be left to Windows, or Windows refuses
+        // the one request), the experts in RAM are locked a layer at a time, each layer its own piece, until what must be left to Windows
+        // is reached or a request is refused; the other layers stay in ordinary RAM, and a prompt's copies of them go through page-locked
+        // buffers (TIERLM_Q4X_PREFILL_STAGE). Off: all or nothing, as before. TIERLM_PIN_ROOM_MB (tests): what is left, instead of kPinRoom.
+        // What one program can page-lock here: Windows gave the 5080 PC's 31 GB no more than half of it (15.6 GB of experts, then a refusal, and
+        // nothing after that for the engine's own buffers, so prompts were read 16 tokens at a time). So: half the PC's RAM, less what is locked
+        // already and what the engine will ask for (2 GB; TIERLM_PIN_SPARE_MB).
+        auto pin_spare = [] { const char* e = std::getenv("TIERLM_PIN_SPARE_MB"); return (unsigned long long)(e ? std::max(0, std::atoi(e)) : 2048) << 20; };
+        auto pin_cap = [&](unsigned long long have) -> unsigned long long {
+            unsigned long long total = 0, avail = 0;
+            if (!ram_now(total, avail)) return 0;
+            return total / 2 > have + pin_spare() ? total / 2 - have - pin_spare() : 0;
+        };
+        const bool pin_parts = [&] {
+            const char* e = std::getenv("TIERLM_PIN_PARTS"), * w = std::getenv("TIERLM_PIN_WEIGHTS");
+            return !(e && e[0] == '0') && !(w && !std::strcmp(w, "0")) && !m->integrated_gpu();   // (the fixed RAM experts: on unless 0; a RAM pool only when asked, below)
+        }();
+        auto need_of = [&](tmem::Kind k, const std::vector<Tensor*>& ts) {
+            size_t need = 0;
+            for (const Tensor* t : ts) if (!t->data && !t->view_src) need += tmem::pad(tmem::kind_bytes(k, t), tmem::kind_align(k));
+            return need;
+        };
+        auto lock_all = [&](tmem::Kind k, std::vector<Tensor*>& ts) -> Mem* {     // one page-locked piece for these, or null (nothing is placed then)
+            Mem* b = tmem::kind_alloc_locked(k, need_of(k, ts));
+            if (!b) return nullptr;
+            tmem::fill_place(b, ts.data(), (int)ts.size());
+            m->place_.cpu_weights += tmem::place_size(b);
+            m->place_.pinned_weights += tmem::place_size(b);
+            m->wbufs_.push_back(b);
+            return b;
+        };
+        if (pin_buft && pin_parts && !on_cpu.empty()) {         // (the one request, without ordinary RAM in its place when it is refused)
+            if (lock_all(pin_buft, on_cpu)) {
+                std::fprintf(stderr, "RAM: %.1f GB of weights pinned\n", m->place_.pinned_weights / 1e9);
+                on_cpu.clear();
+            } else std::fprintf(stderr, "RAM: %.1f GB of weights can't be page-locked in one request: the experts are asked for a layer at a time\n", host / 1e9);
+            pin_buft = nullptr;
+        }
+        if (pin_parts && !on_cpu.empty())
+            if (tmem::Kind pk = tmem::dev_host_kind(tmem::queue_device(m->gpus_[0]))) {
+                std::map<int, std::vector<Tensor*>> by_layer;
+                size_t all = 0;
+                for (Tensor* t : on_cpu) {
+                    const char* n = tmem::name(t);
+                    if (t->data || t->view_src || std::strncmp(n, "blk.", 4) != 0 || !std::strstr(n, "_exps.")) continue;
+                    by_layer[std::atoi(n + 4)].push_back(t);
+                    all += tmem::pad(tmem::kind_bytes(pk, t), tmem::kind_align(pk));
+                }
+                // What Windows can have afterwards, free or by paging our ordinary RAM out, stays what the one request leaves it: kPinRoom
+                const char* re = std::getenv("TIERLM_PIN_ROOM_MB"), * we = std::getenv("TIERLM_PIN_WEIGHTS");
+                const unsigned long long keep = re ? (unsigned long long)std::atoll(re) << 20 : place::kPinRoom;
+                const unsigned long long rest = m->place_.ram_need > host ? m->place_.ram_need - host : 0;   // (what else the plan counted: 1 GB to work in)
+                unsigned long long budget = we ? ~0ull : m->place_.ram_free > rest + keep ? m->place_.ram_free - rest - keep : 0;
+                unsigned long long ct = 0, ca = 0;                   // (and never more than Windows can still promise, less 1 GB)
+                if (promise_on() && commit_now(ct, ca)) budget = std::min(budget, ca > (1ull << 30) ? ca - (1ull << 30) : 0);
+                const unsigned long long spare = pin_spare();
+                const bool capped = pin_cap(m->place_.pinned_weights) < budget;
+                budget = std::min(budget, pin_cap(m->place_.pinned_weights));
+                size_t locked = 0;
+                int layers = 0;
+                const char* why = "";
+                std::vector<std::pair<int, size_t>> got;             // (layer, bytes), in the order they were locked
+                for (auto& [il, ts] : by_layer) {
+                    const size_t need = need_of(pk, ts);
+                    if (locked + need > budget) { why = capped ? "; this PC locks no more beside the engine's own" : "; more would leave Windows too little"; break; }
+                    if (!lock_all(pk, ts)) {
+                        // refused: the PC is at its limit, and the engine's own page-locked memory is still to come. The last layers go back
+                        why = "; Windows refused more";
+                        size_t back = 0;
+                        while (!got.empty() && back < spare) {
+                            const int bl = got.back().first;
+                            for (Tensor* t : by_layer[bl]) { t->buffer = nullptr; t->data = nullptr; }
+                            Mem* b = m->wbufs_.back();
+                            m->wbufs_.pop_back();
+                            m->place_.cpu_weights -= tmem::place_size(b); m->place_.pinned_weights -= tmem::place_size(b);
+                            tmem::place_free(b);
+                            back += got.back().second; locked -= got.back().second; --layers;
+                            got.pop_back();
+                        }
+                        break;
+                    }
+                    locked += need; ++layers;
+                    got.push_back({il, need});
+                }
+                {
+                    std::set<Tensor*> done;
+                    for (const auto& g : got) done.insert(by_layer[g.first].begin(), by_layer[g.first].end());
+                    on_cpu.erase(std::remove_if(on_cpu.begin(), on_cpu.end(), [&](Tensor* t) { return done.count(t) != 0; }), on_cpu.end());
+                }
+                // (views of what was just placed: the last request below would have nothing to ask for them)
+                for (Tensor* t : on_cpu) if (t->view_src && !t->buffer && t->view_src->buffer) tmem::put_view(t);
+                on_cpu.erase(std::remove_if(on_cpu.begin(), on_cpu.end(), [&](Tensor* t) { return t->view_src && t->buffer; }), on_cpu.end());
+                if (!by_layer.empty())
+                    std::fprintf(stderr, "RAM: %.1f of %.1f GB of the experts in RAM page-locked (%d of %d layers%s)%s\n", locked / 1e9, all / 1e9, layers, (int)by_layer.size(),
+                                 layers < (int)by_layer.size() ? why : "", layers < (int)by_layer.size() ? "; the rest are copied through locked buffers" : "");
+            }
         if (pin_buft) {                                        // (see pin_buft above)
             const size_t before = m->place_.cpu_weights;
             alloc(pin_buft, on_cpu, m->place_.cpu_weights);
@@ -2694,15 +2790,53 @@ void Model::LoadState::sec_pool() {
     // what's free now, less what is kept for other programs ("RAM to keep free", or 3 GB or an eighth of the PC's RAM)
     unsigned long long total = 0, avail = 0;
     if (!ram_now(total, avail)) return;
+    const unsigned long long total_real = total;
     if (const char* e = std::getenv("TIERLM_TEST_PC_RAM_MB")) total = (unsigned long long)std::atoll(e) << 20;
     const unsigned long long keep = opt.ram_keep_mb > 0 ? (unsigned long long)opt.ram_keep_mb << 20 : std::max(3ull << 30, total / 8);
     size_t budget = avail > keep ? (size_t)(avail - keep) : 0;
     if (const char* e = std::getenv("TIERLM_RAM_POOL_MB")) budget = (size_t)std::atoll(e) << 20;
+    // TIERLM_PIN_PARTS=1: the pool's RAM is page-locked a piece at a time, so a prompt's experts cross to the card at the link's speed from where
+    // they lie: as much of it as leaves Windows what the weights' own lock leaves it (kPinRoom and 1 GB of what is free now), or up to the
+    // first refusal. (The pool's RAM is kept in the working set anyway, reserve_ram.) TIERLM_PIN_ROOM_MB (tests): that much instead.
+    std::vector<void*> lock;
+    bool lock_on = false;
+    size_t lock_bytes = 0;
+    if (const char* e = std::getenv("TIERLM_PIN_PARTS"), * w = std::getenv("TIERLM_PIN_WEIGHTS"); e && e[0] == '1' && !(w && !std::strcmp(w, "0")) && !m->integrated_gpu())
+        if (tmem::Kind pk = tmem::dev_host_kind(tmem::queue_device(m->gpus_[0]))) {
+            lock_bytes = pool->slots_for(budget) * pool->slot_bytes();
+            unsigned long long fr = avail;                               // (tests: a PC with less free, as the plan saw it)
+            if (const char* te = std::getenv("TIERLM_TEST_PC_RAM_MB")) if (const char* c = std::strchr(te, ',')) fr = std::min(fr, (unsigned long long)std::atoll(c + 1) << 20);
+            const char* re = std::getenv("TIERLM_PIN_ROOM_MB");
+            const unsigned long long room = re ? (unsigned long long)std::atoll(re) << 20 : place::kPinRoom + (1ull << 30);
+            lock_bytes = (size_t)std::min<unsigned long long>(lock_bytes, fr > room ? fr - room : 0);
+            unsigned long long ct = 0, ca = 0;                           // (never more than Windows can still promise, less 1 GB)
+            if (promise_on() && commit_now(ct, ca)) lock_bytes = (size_t)std::min<unsigned long long>(lock_bytes, ca > (1ull << 30) ? ca - (1ull << 30) : 0);
+            // (and what one program can lock here, less the engine's own: see pin_cap in sec_alloc)
+            const char* se = std::getenv("TIERLM_PIN_SPARE_MB");
+            const unsigned long long spare = (unsigned long long)(se ? std::max(0, std::atoi(se)) : 2048) << 20, have = m->place_.pinned_weights + spare;
+            lock_bytes = (size_t)std::min<unsigned long long>(lock_bytes, total_real / 2 > have ? total_real / 2 - have : 0);
+            lock_on = true;
+            const size_t all = pool->slots_for(budget) >= 512 ? pool->slots_for(budget) : 0, per = pool->piece_slots();      // (fewer than 512 places: no pool)
+            std::vector<Mem*> got;
+            for (size_t s = 0; s < all; s += per) {
+                const size_t n = std::min(per, all - s) * pool->slot_bytes();
+                if ((s + per) * pool->slot_bytes() > lock_bytes) break;
+                Mem* b = tmem::kind_alloc_locked(pk, n);
+                if (!b) {                                                // (refused: pieces go back, so the engine's own page-locked memory has room)
+                    for (size_t back = 0; !got.empty() && back < spare; got.pop_back()) { back += tmem::place_size(got.back()); tmem::place_free(got.back()); }
+                    break;
+                }
+                got.push_back(b);
+            }
+            for (Mem* b : got) { m->wbufs_.push_back(b); lock.push_back(tmem::place_base(b)); }
+        }
     const auto t0 = std::chrono::steady_clock::now();
-    if (!pool->start(budget, first)) { std::fprintf(stderr, "RAM pool: not enough RAM free for it (%.1f GB): the experts come from the file\n", budget / 1e9); return; }
+    if (!pool->start(budget, first, lock)) { std::fprintf(stderr, "RAM pool: not enough RAM free for it (%.1f GB): the experts come from the file\n", budget / 1e9); return; }
     const RamPool::Stats s = pool->take_stats();
     std::fprintf(stderr, "RAM pool: %d of the %d experts outside VRAM in %.1f GB of RAM, the ones used last; the rest read from the drive when picked (filled in %.1f s)\n",
                  s.held, (int)first.size(), s.bytes / 1e9, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    if (lock_on) std::fprintf(stderr, "RAM pool: %.1f of its %.1f GB page-locked%s\n", pool->locked_bytes() / 1e9, s.bytes / 1e9,
+                           pool->locked_bytes() < s.bytes ? "; the rest are copied through locked buffers" : "");
     {
         Placement& pl = m->place_;
         pl.pool_bytes = s.bytes;

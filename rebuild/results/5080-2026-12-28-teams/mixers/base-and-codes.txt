@@ -1,0 +1,56 @@
+off1 rc 0
+weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+time: first 4096 tokens 0.877165 s, 4670 tok/s
+time: again 4096 tokens 0.547861 s, 7476 tok/s
+time: again 4096 tokens 0.549033 s, 7460 tok/s
+time: again 4096 tokens 0.548188 s, 7472 tok/s
+time: first 16384 tokens 3.320888 s, 4934 tok/s
+time: again 16384 tokens 2.269503 s, 7219 tok/s
+time: again 16384 tokens 2.269898 s, 7218 tok/s
+time: again 16384 tokens 2.269540 s, 7219 tok/s
+on1 rc 0
+weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+engine: prompts: the streams as BF16, the inject rows' products in the mixers' norm (TIERLM_Q4X_PREFILL_BF16; 5.3 MB on the card)
+engine: prompts: the mixers run on BF16 streams (4096 tokens, 1024 at a time)
+time: first 4096 tokens 0.853205 s, 4801 tok/s
+time: again 4096 tokens 0.528744 s, 7747 tok/s
+time: again 4096 tokens 0.531908 s, 7701 tok/s
+time: again 4096 tokens 0.530903 s, 7715 tok/s
+time: first 16384 tokens 3.224661 s, 5081 tok/s
+time: again 16384 tokens 2.173564 s, 7538 tok/s
+time: again 16384 tokens 2.172199 s, 7543 tok/s
+time: again 16384 tokens 2.175327 s, 7532 tok/s
+on2 rc 0
+weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+engine: prompts: the streams as BF16, the inject rows' products in the mixers' norm (TIERLM_Q4X_PREFILL_BF16; 5.3 MB on the card)
+engine: prompts: the mixers run on BF16 streams (4096 tokens, 1024 at a time)
+time: first 4096 tokens 0.853801 s, 4797 tok/s
+time: again 4096 tokens 0.522791 s, 7835 tok/s
+time: again 4096 tokens 0.522994 s, 7832 tok/s
+time: again 4096 tokens 0.522645 s, 7837 tok/s
+time: first 16384 tokens 3.246284 s, 5047 tok/s
+time: again 16384 tokens 2.171859 s, 7544 tok/s
+time: again 16384 tokens 2.175779 s, 7530 tok/s
+time: again 16384 tokens 2.172845 s, 7540 tok/s
+off2 rc 0
+weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+time: first 4096 tokens 0.878885 s, 4660 tok/s
+time: again 4096 tokens 0.550098 s, 7446 tok/s
+time: again 4096 tokens 0.549623 s, 7452 tok/s
+time: again 4096 tokens 0.550927 s, 7435 tok/s
+time: first 16384 tokens 3.323954 s, 4929 tok/s
+time: again 16384 tokens 2.274574 s, 7203 tok/s
+time: again 16384 tokens 2.277540 s, 7194 tok/s
+time: again 16384 tokens 2.275072 s, 7202 tok/s
+codes-on {36000: '12/12', 1000: '6/6'} long prompts read at 3715 3900 5845 5948 6183 6367 6401 6482 6629 6936 7737 7965 tok/s; replies: 208.3 tok/s (500 tokens; starts "# Command Line Todo App\n\nHere's a complete, featur") | 292.8 tok/s (500 tokens; starts '```cpp\n#include <iostream>\n#include <cmath>\n#inclu')
+01:19:03  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+01:19:04  weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+01:19:04  speculative decoding: its 47 large matrices are read as Q8_0 (0.54 GB of BF16 not kept on the card)
+01:20:03  engine: prompts: the streams as BF16, the inject rows' products in the mixers' norm (TIERLM_Q4X_PREFILL_BF16; 5.3 MB on the card)
+01:20:03  engine: long prompts are read 4096 tokens at once (1488 MB on the card, between prompts lent to experts)
+01:20:04  engine: prompts: the mixers run on BF16 streams (4096 tokens, 1024 at a time)
+codes-off {36000: '12/12', 1000: '6/6'} long prompts read at 3664 3844 5643 5780 5970 6153 6169 6251 6386 6673 7367 7611 tok/s; replies: 195.4 tok/s (500 tokens; starts "# Command Line Todo App\n\nHere's a complete, featur") | 304.9 tok/s (500 tokens; starts '```cpp\n#include <iostream>\n#include <cmath>\n#inclu')
+01:30:13  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+01:30:14  weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+01:30:14  speculative decoding: its 47 large matrices are read as Q8_0 (0.54 GB of BF16 not kept on the card)
+01:31:16  engine: long prompts are read 4096 tokens at once (1488 MB on the card, between prompts lent to experts)

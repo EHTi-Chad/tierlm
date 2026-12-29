@@ -108,7 +108,7 @@ if(TIERLM_CUDA)
   target_include_directories(tierlm_core PRIVATE engine)
 elseif(TIERLM_HIP)
   # AMD: the same source as HIP, for RDNA1 (RX 5000: gfx1010/1012), RDNA2 (RX 6000: gfx1030-1034), RDNA3 (RX 7000:
-  # gfx1100-1102) and RDNA4 (RX 9000: gfx1200/1201), the cards in scope (HANDOFF.md).
+  # gfx1100-1102) and RDNA4 (RX 9000: gfx1200/1201), the cards in scope (CLAUDE.md).
   # Wave32 (engine/gpu.h's TLM_WS), f32 denormals kept (the device sampler needs them), no fast-math.
   set(TIERLM_Q4X_HIP_ARCHS "gfx1010;gfx1012;gfx1030;gfx1031;gfx1032;gfx1034;gfx1100;gfx1101;gfx1102;gfx1200;gfx1201" CACHE STRING "AMD targets of the new Qwen4 step")
   # Targets that only link HIP code (tierlm_core and the programs, through tlm_qwen4exp) need an architecture list

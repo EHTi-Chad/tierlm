@@ -1,0 +1,2 @@
+# fresh.sh N...: the new scan built with the memory's largest number taken exactly every N chunks (TLM_G2_FRESH): accuracy at 4,096 tokens and the scan's time
+for a in "$@"; do echo "== exact maximum every $a chunks"; /c/dev/referee/deltanet/fresh$a.exe 4096 10 | grep -A5 "^  4096 tokens, 4 heads\|^  250 tokens, 32 heads\|round 2\|RESULT" | grep "NEW, one copy\|NEW scan, 3 stages, \|RESULT\|tokens"; done

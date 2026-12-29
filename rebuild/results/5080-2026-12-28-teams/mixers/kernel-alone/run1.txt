@@ -1,0 +1,23 @@
+card: 84 SMs, L2 64.0 MB
+
+1. the float norm (k_pf_hc_norm1<8>), ms a mixer of 4096 columns (x 80 mixers a piece in Qwen4-35B-A3B)
+   as it is, with a block output to add   0.401 ms  (moves 0.35 GB: 878 GB/s)
+   as it is, nothing to add (X not written) 0.189 ms  (moves 0.18 GB: 976 GB/s)
+   loads and stores only, no arithmetic    0.408 ms
+   its loads alone                         0.197 ms  (0.17 GB: 850 GB/s)
+   arithmetic and 8-bit stores, no loads   0.162 ms
+
+2. BF16 streams against floats, ms a mixer of 4096 columns, each kernel alone
+   norm:    float 0.401 | BF16 0.199, with the inject rows' products 0.274 (nothing to add: float 0.189, BF16 0.224)
+   down:    260 rows in 8 pieces 0.245 | 256 rows 0.173 (in 4 pieces 0.164, in 16 0.181)
+   z:       float 0.028 | BF16 0.031
+   up+gate: float 0.391 | BF16 0.363
+   a whole mixer, in turns: float 0.980 0.982 0.986 | BF16 0.818 0.818 0.819 ms  (x 80: 78.4 against 65.4 ms a piece)
+
+3. the BF16 mixer against the processor, 7 tokens, shared memory poisoned (no error)
+   streams after the write: 0 numbers with other bits than fma + round (want 0)
+   8-bit blocks: 0 with wrong sums (want 0); scale off by 1.6e-07; codes off by at most 0.500 steps (want <= 0.5)
+   norm factor off by 7.2e-08; inject parts off by 4.0e-07 of their terms' size; shares off by 1.3e-07
+   down product (256 rows) off by 1.1e-07; z codes off by at most 0.500 steps; output h off by 8.1e-08 of its size
+   float mixer and BF16 mixer differ by 0.0025 of the output's size (rounding the streams to BF16, and the inject rows' other inputs)
+RIGHT

@@ -1,0 +1,15 @@
+i2 full rc 0
+i2 top rc 0
+      1 [prefill] Q8_0 products: inputs loaded in whole runs
+      1 [prefill] attention k: type Q8_0, 1024 rows of 3072 by 2048 tokens, on tiles with its own scales
+      1 [prefill] attention out: type Q8_0, 3072 rows of 3072 by 2048 tokens, on tiles with its own scales
+      1 [prefill] attention q: type Q8_0, 3072 rows of 3072 by 2048 tokens, on tiles with its own scales
+      1 [prefill] attention v: type Q8_0, 1024 rows of 3072 by 2048 tokens, on tiles with its own scales
+      1 [prefill] dense products on tiles with their own scales so far: 196 with one scale a block, 0 with an offset too, 0 in the streamed Q8_0 kernel's order; 196 slices of rows
+      1 [prefill] dense products on tiles with their own scales so far: 392 with one scale a block, 0 with an offset too, 0 in the streamed Q8_0 kernel's order; 392 slices of rows
+      1 [prefill] shared down: type Q8_0, 3072 rows of 8192 by 2048 tokens, on tiles with its own scales
+      1 [prefill] shared gate: type Q8_0, 8192 rows of 3072 by 2048 tokens, on tiles with its own scales
+      1 [prefill] shared up: type Q8_0, 8192 rows of 3072 by 2048 tokens, on tiles with its own scales
+      1 engine: prompts: dense products on tiles, each block's own scales (TIERLM_Q4X_PREFILL_I8=2; 52 MB on the card)
+ 128256 id-i2.full.txt
+     30 id-i2.top.txt

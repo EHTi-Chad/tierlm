@@ -12,6 +12,7 @@
 // One thread at a time uses it: the CPU worker during a step (acquire), the model between steps (the rest).
 #include "platform/mapped_file.h"
 #include <cstddef>
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -36,7 +37,14 @@ public:
     void add_layer(int layer, int n_expert, const Part (&parts)[kParts], bool passing = false);
     bool knows(int layer) const { return layer >= 0 && layer < (int)of_.size() && of_[(size_t)layer] >= 0; }
     // Takes up to `budget` bytes and reads the experts named in `first` (layer, expert), in that order, until it is full.
-    bool start(size_t budget, const std::vector<std::pair<int, int>>& first);
+    // locked (TIERLM_PIN_PARTS): page-locked RAM for the pool's first places, page aligned, in pieces of piece_slots() places each (the last one may
+    // be for fewer, when it ends the pool); the rest of the pool is ordinary RAM. The pieces stay the caller's, to free after the pool is gone.
+    // The experts named first go to the locked places.
+    bool start(size_t budget, const std::vector<std::pair<int, int>>& first, const std::vector<void*>& locked = {});
+    size_t slots_for(size_t budget) const;                               // the places start would make with this budget
+    size_t piece_slots() const { return slot_bytes_ ? std::max<size_t>(1, ((size_t)256 << 20) / slot_bytes_) : 0; }
+    size_t locked_bytes() const { return (size_t)locked_slots_ * slot_bytes_; }
+    bool locked(int layer, int e) const;                                 // expert e is in the pool, in page-locked RAM
 
     // The worker: these experts of a layer (each once) are in RAM when it returns; they count as used now
     void acquire(int layer, const int* experts, int n);
@@ -76,7 +84,12 @@ private:
     int round_ = 2, last_layer_ = -1;                                    // the piece now, and the layer it is at
     int head_ = -1, tail_ = -1, held_ = 0, slots_ = 0;
     size_t slot_bytes_ = 0, kept_ = 0, size_ = 0;
-    char* mem_ = nullptr;
+    char* mem_ = nullptr;                                                // the places in ordinary RAM: those from locked_slots_ on
+    std::vector<char*> lock_piece_;                                      // page-locked pieces of lock_per_ places each (the last may hold fewer): places 0 .. locked_slots_ - 1
+    int lock_per_ = 0, locked_slots_ = 0;
+    char* slot_ptr(int s) const {
+        return s < locked_slots_ ? lock_piece_[(size_t)(s / lock_per_)] + (size_t)(s % lock_per_) * slot_bytes_ : mem_ + (size_t)(s - locked_slots_) * slot_bytes_;
+    }
     std::vector<std::unique_ptr<DirectFile>> files_;
     struct Crew;                                                         // the threads fetch copies with, made at its first use
     std::unique_ptr<Crew> crew_;

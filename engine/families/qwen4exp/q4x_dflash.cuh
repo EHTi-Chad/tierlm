@@ -19,6 +19,7 @@ struct DflIn {
     int32_t ids[WMAX];
     int sample;
     float u[WMAX];
+    float sharp;                        // sampled guesses are drawn at temperature 1 / sharp
 };
 
 #if defined(TLM_HOST_EMU)
@@ -545,7 +546,7 @@ __global__ void __launch_bounds__(256) k_dfl_top_merge(const DflTopP p) {
 
 // The candidate selector's walk (DflashSelector::walk, its sums in its order): slot e's candidate c scores
 // unary[e][c] + < pred[prev] * proj[e], succ[cand] >; greedy: the first best; sampled (in->sample): drawn at
-// temperature 1 with in->u[e]. One block of 256 threads; dynamic memory: rank floats, then the slot's K successor rows
+// temperature 1 / in->sharp with in->u[e]. One block of 256 threads; dynamic memory: rank floats, then the slot's K successor rows
 // (copied in by all threads at once, then each candidate's dot product read from there in the same order as before:
 // bit-identical; before, each of its rank terms waited on its own read from VRAM). dfl_walk_smem.
 struct DflWalkP {
@@ -591,6 +592,14 @@ __global__ void __launch_bounds__(256) k_dfl_walk(const DflWalkP p) {
             for (int c = 1; c < p.K; ++c) if (s[c] > top) { top = s[c]; pick = c; }
             double pc[DFL_KMAX], sum = 0.0;
             for (int c = 0; c < p.K; ++c) { pc[c] = (double) k_exp(s[c] - top); sum += pc[c]; }   // (float exp: no double one on HIP)
+            // drawn sharper: the best candidates more often, kept more often. The chances handed back are the ones drawn with, so the
+            // keep test stays exact. sure: the slot's best chance at temperature 1, whichever is drawn (how many to check is decided from it)
+            const bool sharper = p.in->sample && p.in->sharp != 1.0f;
+            const float best = (float) (1.0 / sum);
+            if (sharper) {
+                sum = 0.0;
+                for (int c = 0; c < p.K; ++c) { pc[c] = (double) k_exp((s[c] - top) * p.in->sharp); sum += pc[c]; }
+            }
             if (p.in->sample) {
                 const double u = p.in->u[e] * sum;
                 double acc = 0.0;
@@ -598,7 +607,7 @@ __global__ void __launch_bounds__(256) k_dfl_walk(const DflWalkP p) {
                 for (int c = 0; c < p.K; ++c) { acc += pc[c]; if (u < acc) { pick = c; break; } }
             }
             for (int c = 0; c < p.K; ++c) p.q[(int64_t) e * p.K + c] = (float) (pc[c] / sum);
-            p.sure[e] = (float) (pc[pick] / sum);
+            p.sure[e] = sharper ? best : (float) (pc[pick] / sum);
             prev = p.ids[(int64_t) e * p.K + pick];
             p.toks[e] = prev;
         }

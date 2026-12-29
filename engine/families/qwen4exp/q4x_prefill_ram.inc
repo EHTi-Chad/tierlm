@@ -70,6 +70,7 @@
         std::memcpy(ink_again >= 0 ? &ink_later[(size_t) ink_again * n * NU] : &ncp_picks[(size_t) li * n * NU], h_nsel, (size_t) n * NU * 4);
         std::vector<PfBatch> bs;
         double work = 0;
+        const bool ah = pfa_use(li);                    // (this layer's experts in RAM went ahead of the picks, into the ring's places: q4x_prefill_ahead.inc)
         const int cpairs = cpu ? pf_cpu_share(li, L, n, work) : 0, cp0 = n * NU - cpairs;
         struct CpuJob { Impl & e; size_t no = 0; ~CpuJob() { if (no) e.pf_cpu.wait(no); e.pf_on_cpu.clear(); } } job{*this};      // (never left running)
         if (!nc_pf_plan(li, L, n, bn, bs)) return false;
@@ -87,41 +88,74 @@
             });
         }
         std::vector<int> ram, x0(bs.size(), 0);         // the RAM batches; each one's first expert in xscp's order
-        int nx = 0;
+        int nx = 0, nl = 0;
+        std::vector<int> l0(bs.size(), 0);              // (sent after the picks: the batch's first scale in the second half of h_xsc)
+        if (ah && pfa_poison()) std::fill(h_xsc, h_xsc + (size_t) 4 * NE, std::nanf(""));     // (test: a scale nobody set)
         const Ramx * const rx = rxi >= 0 ? &ramx[(size_t) rxi] : nullptr;
         for (size_t k = 0; k < bs.size(); ++k) {
             if (bs[k].ex.empty()) continue;
             ram.push_back((int) k);
             x0[k] = nx;
             for (const auto & x : bs[k].ex) {
-                for (int q = 0; q < 4; ++q) h_xsc[(size_t) q * NE + nx] = rx->sc_id[q].empty() ? 1.0f : rx->sc_id[q][(size_t) x.first];
+                // (sent ahead: the scales by the ring's place, as the tiles index them. Sent after the picks: a place may be one an earlier batch of
+                // this layer still reads its scale from, so those go to the card in the stream's order, just before the batch's launches)
+                const size_t to = bs[k].ahead == 2 ? (size_t) 4 * NE + nl : (size_t) (ah ? x.second : nx);
+                for (int q = 0; q < 4; ++q) h_xsc[(size_t) q * NE + to] = rx->sc_id[q].empty() ? 1.0f : rx->sc_id[q][(size_t) x.first];
                 ++nx;
+                if (bs[k].ahead == 2) ++nl;
             }
+            if (ah) x0[k] = 0;
+            if (bs[k].ahead == 2) l0[k] = nl - (int) bs[k].ex.size();
         }
-        if (nx > 0) for (int q = 0; q < 4; ++q) if (!rx->sc_id[q].empty()) copy(xscp + (size_t) q * NE, h_xsc + (size_t) q * NE, (size_t) nx * 4, H2D);
+        if (nx > 0) for (int q = 0; q < 4; ++q) if (!rx->sc_id[q].empty()) copy(xscp + (size_t) q * NE, h_xsc + (size_t) q * NE, (size_t) (ah ? pfa_S : nx) * 4, H2D);
         const int first = ncp_turn;
         auto ring = [&](size_t i) { return (int) ((first + i) % kNcPfRing); };
-        for (size_t i = 0; i < ram.size() && i < (size_t) kNcPfRing; ++i) if (!nc_pf_send(li, bs[(size_t) ram[i]], ring(i))) return false;
+        for (size_t i = 0; !ah && i < ram.size() && i < (size_t) kNcPfRing; ++i) if (!nc_pf_send(li, bs[(size_t) ram[i]], ring(i))) return false;
+#if !defined(TLM_HOST_EMU)
+        if (ah) {
+            const Mat * const w4[4] = {&L.gate_up, &L.gate, &L.up, &L.down};
+            for (const PfBatch & b : bs) if (b.ahead == 1) for (int q = 0; q < 4; ++q) pfa_used_b += (double) b.ex.size() * (double) w4[q]->nb2;
+            if (!pfa_ev(pfa_done, bs.size()) || !pfa_pump(li, bs, -1)) return false;      // (late ones into places nobody of this layer reads: now)
+        }
+#endif
         pf_mark("expert plan");
         if (!pf_shared(L, n)) return false;             // (while the first copies are on their way)
         pf_mark("shared expert");
+#if !defined(TLM_HOST_EMU)
+        if (ah && pf_prof && pfa_ncopy > 0) {           // (the timer: how long the card would wait for what was sent ahead; counted in "experts")
+            int last = -1;
+            for (const PfBatch & b : bs) if (b.ahead == 1) last = std::max(last, b.cp);
+            const double t0 = now_ms();
+            if (last >= 0 && cudaEventSynchronize(pfa_in[(size_t) last]) != cudaSuccess) return fail("the experts' copy queue failed");
+            pfa_wait_ms += now_ms() - t0;
+        }
+#endif
 #if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
         if (fp4) fp4_in((const float *) hp, E, n, h16p);
 #endif
         size_t ri = 0;                                  // RAM batches so far
         for (size_t k = 0; k < bs.size(); ++k) {
             const PfBatch & b = bs[k];
-            const bool in_ram = !b.ex.empty();
+            const bool in_ram = !b.ex.empty() && !b.ahead, in_ring = b.ahead != 0;     // (in_ring: in the ring's places, sent ahead or late)
             const int r = in_ram ? ring(ri) : 0;
             const Mat * const w[4] = {&L.gate_up, &L.gate, &L.up, &L.down};
             const float * const cs[4] = {L.sc_gu, L.sc_gate, L.sc_up, L.sc_down};
             const uint8_t * at[4];
             const float * sc[4];
             for (int q = 0; q < 4; ++q) {
-                at[q] = in_ram ? pf_ring_at(r, q) : (const uint8_t *) w[q]->data;
-                sc[q] = in_ram ? (rx->sc_id[q].empty() ? nullptr : xscp + (size_t) q * NE + x0[k]) : cs[q];
+                at[q] = in_ring ? pfa_at(q) : in_ram ? pf_ring_at(r, q) : (const uint8_t *) w[q]->data;
+                sc[q] = in_ram || in_ring ? (rx->sc_id[q].empty() ? nullptr : xscp + (size_t) q * NE + x0[k]) : cs[q];
             }
 #if !defined(TLM_HOST_EMU)
+            if (in_ring && (b.cp < 0 || cudaStreamWaitEvent(stream, pfa_in[(size_t) b.cp], 0) != cudaSuccess)) return fail("the experts' copy queue failed");
+            if (b.ahead == 2)                           // (its scales, now that every earlier batch's launches are queued)
+                for (int q = 0; q < 4; ++q) {
+                    if (rx->sc_id[q].empty()) continue;
+                    for (size_t i = 0, j; i < b.ex.size(); i = j) {
+                        for (j = i + 1; j < b.ex.size() && b.ex[j].second == b.ex[j - 1].second + 1; ++j) {}
+                        copy(xscp + (size_t) q * NE + b.ex[i].second, h_xsc + (size_t) (4 + q) * NE + l0[k] + i, (j - i) * 4, H2D);
+                    }
+                }
             if (in_ram && !pf_sent_to(r)) return false;
             if (in_ram && cudaStreamWaitEvent(stream, ncp_in[r], 0) != cudaSuccess) return fail("the experts' copy queue failed");
 #endif
@@ -176,8 +210,23 @@
                 if (ri + kNcPfRing < ram.size() && !nc_pf_send(li, bs[(size_t) ram[ri + kNcPfRing]], r)) return false;
                 ++ri;
             }
+#if !defined(TLM_HOST_EMU)
+            if (in_ring) {
+                if (pfa_poison()) {                     // (test: nothing of this batch stays readable)
+                    std::vector<int> sl;
+                    for (const auto & x : b.ex) sl.push_back(x.second);
+                    std::sort(sl.begin(), sl.end());
+                    if (!pfa_fill(L, sl)) return false;
+                }
+                if (cudaEventRecord(pfa_done[k], stream) != cudaSuccess) return fail("the experts' copy queue failed");
+                if (!pfa_pump(li, bs, (int) k)) return false;      // (late ones that take this batch's places)
+            }
+#endif
         }
         ncp_turn = ring(ri);
+#if !defined(TLM_HOST_EMU)
+        if (ah && pfa_poison() && !pfa_fill_rest(L, (int) bs.size())) return false;
+#endif
         if (job.no) {                                   // the processor's results, after the card's work is queued
             const double t0 = now_ms();
             const std::string e = pf_cpu.wait(job.no);
@@ -186,5 +235,5 @@
             copy(ydp + (size_t) cp0 * E, h_cy, (size_t) cpairs * E * 4, H2D);
         }
         (void) fp4;
-        return err.empty();
+        return err.empty() && pfa_after(li, ah);        // (the next layer's experts in RAM: on their way from now)
     }

@@ -1,0 +1,11 @@
+d-i2-2 rc 0
+engine: prompts: dense products on tiles, each block's own scales (TIERLM_Q4X_PREFILL_I8=2; 52 MB on the card)
+engine: long prompts are read 2048 tokens at once (504 MB on the card)
+time: first 2048 tokens 0.093185 s, 21978 tok/s
+time: again 2048 tokens 0.091938 s, 22276 tok/s
+time: again 2048 tokens 0.091760 s, 22319 tok/s
+time: again 2048 tokens 0.091732 s, 22326 tok/s
+time: first 16384 tokens 1.177740 s, 13911 tok/s
+time: again 16384 tokens 1.156766 s, 14164 tok/s
+time: again 16384 tokens 1.157271 s, 14157 tok/s
+time: again 16384 tokens 1.160208 s, 14122 tok/s

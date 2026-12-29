@@ -8,7 +8,8 @@ REPO=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODELS=os.environ.get('MODELS','C:/tierlm/models'); WORK=os.environ.get('AB_WORK','C:/dev/referee/ab'); os.makedirs(WORK,exist_ok=True)
 P={'animal':('My favourite animal in the whole wide world is the','an animal'),'city':('Next summer I would really like to go and visit','a city')}
 a=argparse.ArgumentParser(); a.add_argument('exe'); a.add_argument('model'); a.add_argument('kv',nargs='*'); a.add_argument('--set',action='append',default=[],dest='sets')
-a.add_argument('--n',type=int,default=400); a.add_argument('--temp',type=float,default=1.0); o=a.parse_args()
+a.add_argument('--n',type=int,default=400); a.add_argument('--temp',type=float,default=1.0); a.add_argument('--ask',action='append',default=[]); o=a.parse_args()
+if o.ask: P={x.split('|')[0]:tuple(x.split('|')[1:3]) for x in o.ask}   # --ask "name|opening|a kind of word": prompts of your own (Qwen4 always says red and Kyoto to the two above: no test)
 def post(p,b): return urllib.request.urlopen(urllib.request.Request(U+p,json.dumps(b).encode(),{'Content-Type':'application/json'}),timeout=1800)
 def chat(q,n):
     t='';d={}

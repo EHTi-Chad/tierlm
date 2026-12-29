@@ -7,7 +7,9 @@
     // Attention: all columns at once while they see at most `top` positions; past that the decode kernels (indexer, top-k, sparse attention), 16
     // columns at a time.
     static constexpr int kNcPfRing = 3;
-    struct PfBatch { int t0, nt, p0, np; std::vector<std::pair<int, int>> ex; };    // tiles, packed pairs; ex: (expert, place in the buffer), empty: VRAM's
+    struct PfBatch { int t0, nt, p0, np; std::vector<std::pair<int, int>> ex;       // tiles, packed pairs; ex: (expert, place in the buffer), empty: VRAM's
+                     int ahead = 0, wait = -1, cp = -1; };          // (q4x_prefill_ahead.inc) 1: its experts were sent ahead, ex's places are the ring's; 2: sent after
+                                                                    // the picks, once batch `wait` is done; cp: the copy job its launches wait for
     int ncp_pairs = 0, ncp_room = 0, ncp_turn = 0;                  // most pairs and experts a batch, the ring's next buffer
     // (the buffers and the plan are Qwen4's too: q4x_prefill_ram.inc)
     size_t ncp_po[4] = {}, ncp_xb = 0;                              // where part k (gate_up, gate, up, down) starts, and the bytes, an expert
@@ -96,22 +98,23 @@
     uint8_t * h_hot = nullptr;
     int hot_n = 0, hot_turn = 0;                                    // experts each (TIERLM_Q4X_PREFILL_HOT=MB each, default 16; 0: none), the next one
     bool pf_sent_to(int r) {                                        // buffer r's copy is on the queue (its event stands for it)
-        if (!o.ram_fetch) return true;
+        if (!o.ram_fetch && !pf_stage.n) return true;
         const std::string e = sends.wait(send_no[r]);
         return e.empty() ? true : fail(e);
     }
     bool pf_sends_done() {                                          // no job left; a failure is said once
-        if (!o.ram_fetch) return true;
+        if (!o.ram_fetch && !pf_stage.n) return true;
         const std::string e = sends.wait(sends.put);
         sends.clear();
         return e.empty() ? true : fail(e);
     }
-    // (the helper thread) one batch: fetched, then copied to the card once the last batch in this buffer is done there
-    std::string pf_fetch_send(int li, const std::vector<int> & ex, int r) {
+    // (the helper thread) one batch: fetched, then copied to the card once the last batch in this buffer is done there.
+    // (skip: pf_stage_send has sent these places of the batch already, and waited for the buffer if waited0 says so)
+    std::string pf_fetch_send(int li, const std::vector<int> & ex, int r, const std::vector<char> * skip = nullptr, bool waited0 = false) {
         const Layer & L = m.layers[(size_t) li];
         const size_t es[4] = {(size_t) L.gate_up.nb2, (size_t) L.gate.nb2, (size_t) L.up.nb2, (size_t) L.down.nb2};
 #if !defined(TLM_HOST_EMU)
-        if (cudaSetDevice(o.device) != cudaSuccess || cudaEventSynchronize(ncp_in[r]) != cudaSuccess) return "the experts' copy queue failed";   // (this buffer's last copy has left it)
+        if (!skip && (cudaSetDevice(o.device) != cudaSuccess || cudaEventSynchronize(ncp_in[r]) != cudaSuccess)) return "the experts' copy queue failed";   // (this buffer's last copy has left it)
         const cudaStream_t cs = ncp_copy;
 #else
         const rstream_t cs = stream;
@@ -119,8 +122,11 @@
         // those in RAM first, a few at a time through small buffers taken in turn, which stay in the processor's cache: copied into pinned memory
         // a whole batch at a time, every byte crosses the RAM three times. Those on the drive together, the drive's best way
         std::vector<int> hot, cold;
-        for (size_t i = 0; i < ex.size(); ++i) (hot_n > 0 && o.ram_here(o.ram_expert_user, li, ex[i]) ? hot : cold).push_back((int) i);
-        bool waited = false;
+        for (size_t i = 0; i < ex.size(); ++i) {
+            if (skip && (*skip)[i]) continue;
+            (hot_n > 0 && o.ram_here(o.ram_expert_user, li, ex[i]) ? hot : cold).push_back((int) i);
+        }
+        bool waited = waited0;
         auto send = [&](const std::vector<int> & at, size_t a, size_t b, uint8_t * dst) -> std::string {
             std::vector<const uint8_t *> pt((b - a) * 4, nullptr);
             std::vector<int> e;
@@ -157,6 +163,204 @@
 #endif
         return "";
     }
+    // ---- TIERLM_Q4X_PREFILL_STAGE=n ----
+    // Experts in RAM that isn't page-locked reach the card through page-locked buffers of 16 MB, filled by n helper threads ahead of the launches
+    // and copied to the card from there, so this thread never waits in a copy from ordinary RAM (which the driver makes wait, at about 18 GB/s
+    // on the 5080 PC; these buffers: about 25, the RAM's own limit, each byte crossing it three times). Experts that are page-locked
+    // (TIERLM_PIN_PARTS: some layers' RAM parts, some of a RAM pool's places) go from where they lie, as when all are. 0: off.
+    // TIERLM_Q4X_PREFILL_STAGE_MB: the buffers' size together (default 128).
+    struct PfStage {
+        struct Seg { const uint8_t * src; size_t n; };
+        struct Chunk { uint8_t * dst; size_t bytes, s0, s1; };      // segs [s0, s1), one after another, at dst on the card
+        int n = 0, nb = 0, device = 0;
+        size_t sb = 0;
+        uint8_t * mem = nullptr;                                    // pinned: [nb][sb]
+#if !defined(TLM_HOST_EMU)
+        std::vector<cudaEvent_t> ev;                                // buffer b's last copy to the card
+        cudaStream_t cs = nullptr;
+#endif
+        std::vector<std::thread> th;
+        std::mutex mu;
+        std::condition_variable cv, cv_done, cv_buf;
+        std::deque<int> free_b;                                     // the buffer used longest ago first
+        std::vector<Seg> segs;                                      // the job: set by add, run by go
+        std::vector<Chunk> chunks;
+        size_t next = 0;
+        int busy = 0;
+        bool stop = false, bad = false, armed = false;
+        void add(uint8_t * dst, const uint8_t * src, size_t len) {  // (between two go: no thread is at work)
+            while (len) {
+                if (chunks.empty() || chunks.back().dst + chunks.back().bytes != dst || chunks.back().bytes == sb) chunks.push_back({dst, 0, segs.size(), segs.size()});
+                Chunk & c = chunks.back();
+                const size_t take = std::min(len, sb - c.bytes);
+                segs.push_back({src, take});
+                c.bytes += take; ++c.s1;
+                dst += take; src += take; len -= take;
+            }
+        }
+        void run() {
+#if !defined(TLM_HOST_EMU)
+            const bool dev_ok = cudaSetDevice(device) == cudaSuccess;
+            std::unique_lock<std::mutex> g(mu);
+            for (;;) {
+                cv.wait(g, [&] { return stop || (armed && next < chunks.size()); });
+                if (stop) return;
+                const Chunk c = chunks[next++];
+                ++busy;
+                cv_buf.wait(g, [&] { return !free_b.empty(); });
+                const int b = free_b.front();
+                free_b.pop_front();
+                g.unlock();
+                bool ok = dev_ok && cudaEventSynchronize(ev[(size_t) b]) == cudaSuccess;      // (its last copy has left it)
+                uint8_t * to = mem + (size_t) b * sb;
+                // (in small steps: a large memcpy may write around the cache; 6 threads 27 against 25 GB/s, ramx_stage)
+                constexpr size_t kStep = 16384;
+                for (size_t s = c.s0; s < c.s1 && ok; ++s) {
+                    for (size_t q = 0; q < segs[s].n; q += kStep) std::memcpy(to + q, segs[s].src + q, std::min(kStep, segs[s].n - q));
+                    to += segs[s].n;
+                }
+                ok = ok && cudaMemcpyAsync(c.dst, mem + (size_t) b * sb, c.bytes, cudaMemcpyHostToDevice, cs) == cudaSuccess && cudaEventRecord(ev[(size_t) b], cs) == cudaSuccess;
+                g.lock();
+                free_b.push_back(b);
+                cv_buf.notify_one();
+                if (!ok) bad = true;
+                if (--busy == 0 && next >= chunks.size()) cv_done.notify_all();
+            }
+#endif
+        }
+        bool go() {                                                 // every chunk copied into a buffer and queued for the card
+            std::unique_lock<std::mutex> g(mu);
+            if (chunks.empty()) return true;
+            while ((int) th.size() < n) th.emplace_back([this] { run(); });
+            next = 0; bad = false; armed = true;
+            cv.notify_all();
+            cv_done.wait(g, [&] { return busy == 0 && next >= chunks.size(); });
+            armed = false;
+            chunks.clear(); segs.clear();
+            return !bad;
+        }
+        void end() {
+            { std::lock_guard<std::mutex> g(mu); stop = true; }
+            cv.notify_all();
+            for (auto & t : th) t.join();
+            th.clear();
+            stop = false;
+        }
+        ~PfStage() { end(); }
+    } pf_stage;
+    static int pf_stage_want() {
+#if defined(TLM_HOST_EMU)
+        return 0;
+#else
+        static const int v = std::getenv("TIERLM_Q4X_PREFILL_STAGE") ? std::min(16, std::max(0, std::atoi(std::getenv("TIERLM_Q4X_PREFILL_STAGE")))) : pf_pin_parts() ? 4 : 0;   // (on with the page-locking by parts; 0 turns it off)
+        return v;
+#endif
+    }
+    // a RAM pool takes the staged path only when a switch asks for it (not checked with a pool yet)
+    static bool pf_pool_asked() { static const bool on = (std::getenv("TIERLM_PIN_PARTS") && std::getenv("TIERLM_PIN_PARTS")[0] == '1') || (std::getenv("TIERLM_Q4X_PREFILL_STAGE") && std::atoi(std::getenv("TIERLM_Q4X_PREFILL_STAGE")) > 0); return on; }
+    static bool pf_pin_parts() { static const bool on = !(std::getenv("TIERLM_PIN_PARTS") && std::getenv("TIERLM_PIN_PARTS")[0] == '0'); return on; }   // (on unless 0)
+    std::atomic<uint64_t> pf_locked_b{0}, pf_staged_b{0};            // a prompt's bytes from page-locked RAM where it lies, and through the stage's buffers
+    double pf_stage_ms = 0;                                         // (the helper thread's) time in PfStage::go
+    // does a batch go to pf_stage_send? One with something for the stage's threads, or a RAM pool's when some of the pool may be page-locked
+    bool pf_stage_job(int li, const PfBatch & b) const {
+#if defined(TLM_HOST_EMU)
+        (void) li; (void) b;
+        return false;
+#else
+        if (b.ex.empty() || !o.ram_locked) return false;
+        if (o.ram_fetch) return o.ram_at && pf_pool_asked() && (pf_stage.n > 0 || pf_pin_parts());
+        if (!pf_stage.n) return false;
+        for (const auto & x : b.ex) if (!o.ram_locked(o.ram_expert_user, li, x.first)) return true;
+        return false;
+#endif
+    }
+    // (the helper thread) one batch with TIERLM_Q4X_PREFILL_STAGE or TIERLM_PIN_PARTS: its page-locked experts are queued for the card from where they
+    // lie, the others in RAM go through the stage's buffers; what is left (a RAM pool's experts on the drive; those in ordinary RAM with the stage off)
+    // goes as before
+    std::string pf_stage_send(int li, const std::vector<int> & ex, int r) {
+#if defined(TLM_HOST_EMU)
+        return pf_fetch_send(li, ex, r);
+#else
+        const Layer & L = m.layers[(size_t) li];
+        const size_t es[4] = {(size_t) L.gate_up.nb2, (size_t) L.gate.nb2, (size_t) L.up.nb2, (size_t) L.down.nb2};
+        if (cudaSetDevice(o.device) != cudaSuccess || (o.ram_fetch && cudaEventSynchronize(ncp_in[r]) != cudaSuccess)) return "the experts' copy queue failed";
+        const cudaStream_t cs = ncp_copy;
+        pf_stage.chunks.clear(); pf_stage.segs.clear();            // (a job that failed may have left some)
+        std::vector<char> skip(ex.size(), 0), lock(ex.size(), 0);
+        std::vector<const uint8_t *> pt(ex.size() * 4, nullptr);
+        std::vector<int> taken;
+        size_t rest = 0;
+        for (size_t i = 0; i < ex.size(); ++i) {
+            const bool here = o.ram_fetch ? o.ram_at(o.ram_expert_user, li, ex[i], &pt[i * 4]) : o.ram_expert(o.ram_expert_user, li, ex[i], &pt[i * 4]);
+            if (!here && !o.ram_fetch) return "an expert in RAM isn't where it should be";
+            lock[i] = here && o.ram_locked(o.ram_expert_user, li, ex[i]);
+            if (here && (lock[i] || pf_stage.n > 0)) { skip[i] = 1; taken.push_back(ex[i]); } else ++rest;
+        }
+        if (!taken.empty()) {
+            if (o.ram_fetch && o.ram_used) o.ram_used(o.ram_expert_user, li, taken.data(), (int) taken.size());      // (a pool's: used now, and they stay where they are)
+            if (cudaStreamWaitEvent(cs, ncp_done[r], 0) != cudaSuccess) return "the experts' copy queue failed";
+            uint64_t direct = 0, staged = 0;
+            for (int k = 0; k < 4; ++k) {
+                uint8_t * const base = const_cast<uint8_t *>(pf_ring_at(r, k));
+                size_t have = 0;
+                for (size_t i = 0; i < ex.size(); ++i) have += skip[i] && pt[i * 4 + k];
+                if (have != (k == 3 ? taken.size() : have ? taken.size() : 0) || (have && es[k] == 0)) return "an expert in RAM isn't where it should be";
+                if (!have) continue;
+                for (size_t i = 0, j; i < ex.size(); i = j) {
+                    j = i + 1;
+                    if (!skip[i]) continue;
+                    const uint8_t * const p = pt[i * 4 + k];
+                    if (!lock[i]) { pf_stage.add(base + i * es[k], p, es[k]); staged += es[k]; continue; }
+                    for (; j < ex.size() && skip[j] && lock[j] && pt[j * 4 + k] == pt[(j - 1) * 4 + k] + es[k]; ++j) {}      // (neighbours in one copy)
+                    r_copy(base + i * es[k], p, (j - i) * es[k], H2D, cs);
+                    direct += (j - i) * es[k];
+                }
+            }
+            if (staged) {
+                const double t0 = now_ms();
+                if (!pf_stage.go()) return "the experts' copy queue failed";
+                pf_stage_ms += now_ms() - t0;
+            }
+            pf_locked_b += direct; pf_staged_b += staged;
+            pf_sent += (double) (direct + staged);
+        }
+        if (rest) return pf_fetch_send(li, ex, r, &skip, !taken.empty());
+        if (cudaEventRecord(ncp_in[r], cs) != cudaSuccess) return "the experts' copy queue failed";
+        return "";
+#endif
+    }
+    bool pf_stage_alloc() {                                         // (after the copy queue is made) the stage's buffers; without them it stays off
+        pf_stage.n = 0;
+#if !defined(TLM_HOST_EMU)
+        const int want = pf_stage_want();
+        if (want <= 0 || ncp_room <= 0 || !o.ram_locked || (o.ram_fetch && !pf_pool_asked()) || !(o.ram_fetch ? o.ram_at != nullptr : o.ram_expert != nullptr)) return true;
+        const char * me = std::getenv("TIERLM_Q4X_PREFILL_STAGE_MB");
+        pf_stage.sb = (size_t) 16 << 20;
+        pf_stage.nb = std::max(want, (int) (((size_t) std::max(16, me ? std::atoi(me) : 128) << 20) / pf_stage.sb));
+        if (!r_alloc_host((void **) &pf_stage.mem, (size_t) pf_stage.nb * pf_stage.sb)) {
+            std::fprintf(stderr, "engine: long prompts: no page-locked RAM for the experts' staging buffers (%d MB): they are copied as before\n", (int) ((size_t) pf_stage.nb * pf_stage.sb >> 20));
+            pf_stage.mem = nullptr;
+            return true;
+        }
+        pf_stage.ev.assign((size_t) pf_stage.nb, nullptr);
+        for (auto & e : pf_stage.ev) if (cudaEventCreateWithFlags(&e, cudaEventDisableTiming) != cudaSuccess) return fail("couldn't make a GPU event");
+        pf_stage.free_b.clear();
+        for (int i = 0; i < pf_stage.nb; ++i) pf_stage.free_b.push_back(i);
+        pf_stage.cs = ncp_copy; pf_stage.device = o.device; pf_stage.n = want;
+        std::fprintf(stderr, "engine: long prompts: experts in RAM that isn't page-locked go to the card through %d page-locked buffers of %d MB filled by %d threads (TIERLM_Q4X_PREFILL_STAGE)\n",
+                     pf_stage.nb, (int) (pf_stage.sb >> 20), pf_stage.n);
+#endif
+        return true;
+    }
+    void pf_stage_free() {
+        pf_stage.end();
+#if !defined(TLM_HOST_EMU)
+        for (auto & e : pf_stage.ev) if (e) cudaEventDestroy(e);
+        pf_stage.ev.clear();
+#endif
+        if (pf_stage.mem) r_free_host(pf_stage.mem);
+        pf_stage.mem = nullptr; pf_stage.n = 0;
+    }
     bool pf_ring_queue() {                                          // the copy queue and its events
         if (ncp_room > 0 && o.ram_fetch) {
             const char * he = std::getenv("TIERLM_Q4X_PREFILL_HOT");
@@ -174,7 +378,7 @@
             for (auto & ev : ncp_hot) if (cudaEventCreateWithFlags(&ev, cudaEventDisableTiming) != cudaSuccess) return fail("couldn't make a GPU event");
         }
 #endif
-        return true;
+        return pf_stage_alloc();
     }
     const uint8_t * pf_ring_at(int r, int k) const { return ncp_ring + (size_t) r * ncp_room * ncp_xb + (size_t) ncp_room * ncp_po[k]; }
     bool nc_pf_alloc() {
@@ -238,6 +442,8 @@
     }
     void nc_pf_free() {
         sends.end();
+        pf_stage_free();
+        pfa_free();
 #if !defined(TLM_HOST_EMU)
         for (int i = 0; i < kNcPfRing; ++i) { if (ncp_in[i]) cudaEventDestroy(ncp_in[i]); if (ncp_done[i]) cudaEventDestroy(ncp_done[i]); ncp_in[i] = ncp_done[i] = nullptr; }
         for (auto & ev : ncp_hot) { if (ev) cudaEventDestroy(ev); ev = nullptr; }
@@ -447,6 +653,9 @@
             ++cnt[(size_t) h_nsel[i]];
         }
         const int32_t * so = rxi >= 0 ? ramx[(size_t) rxi].so_host.data() : nullptr;
+        const bool ah = pfa_use(li);                                // (its experts in RAM went ahead of the picks: q4x_prefill_ahead.inc)
+        std::vector<char> late;                                     // [expert]: picked, in RAM, and not sent ahead
+        if (ah) { late.assign((size_t) NE, 0); pfa_seen[(size_t) li].assign((size_t) NE, 0); }
         std::vector<const uint8_t *> up((size_t) NE, nullptr);
         static const uint8_t moves = 0;                             // (experts of a pool: by number, the order they lie in the file)
         for (int e = 0; e < NE; ++e) {
@@ -458,9 +667,13 @@
                 if (!o.ram_expert(o.ram_expert_user, li, e, pt) || !pt[3]) return fail("an expert in RAM isn't where it should be");
                 up[(size_t) e] = pt[0] ? pt[0] : pt[1] ? pt[1] : pt[2];         // (its first part: the order they lie in)
                 if (!up[(size_t) e]) return fail("an expert in RAM isn't where it should be");
+                if (ah) { late[(size_t) e] = pfa_slot[(size_t) e] < 0; pfa_seen[(size_t) li][(size_t) e] = 1; }
             }
         }
         auto on_cpu = [&](int e) { return !pf_on_cpu.empty() && pf_on_cpu[(size_t) e] != 0; };
+        if (ah)                                                     // (VRAM's, those sent ahead as they lie in RAM, then the late ones)
+            std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return late[(size_t) a] != late[(size_t) b] ? late[(size_t) b] != 0 : up[(size_t) a] < up[(size_t) b]; });
+        else
         std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return on_cpu(a) != on_cpu(b) ? on_cpu(b) : up[(size_t) a] < up[(size_t) b]; });      // (null, VRAM's, first; the processor's last)
         int * pos = h_nplan, * inv = pos + P, * te = inv + P, * tp = te + ncp_tiles, * tn = tp + ncp_tiles, * nt = tn + ncp_tiles;
         int at = 0, t = 0;
@@ -470,8 +683,19 @@
             off[(size_t) e] = at;
             if (on_cpu(e)) { at += cnt[(size_t) e]; continue; }
             // (a RAM expert's tiles all in one batch; VRAM's anywhere)
+            const int kind = !ram || !ah ? 0 : late[(size_t) e] ? 2 : 1;
+            if (kind) {                                             // (cut by the pairs only; a late batch also by what one copy job brings)
+                if (bs.empty() || bs.back().ahead != kind || bs.back().np + cnt[(size_t) e] > ncp_pairs || (kind == 2 && (int) bs.back().ex.size() >= pfa_late_cap())) {
+                    bs.push_back({t, 0, at, 0, {}});
+                    bs.back().ahead = kind;
+                }
+                PfBatch & b = bs.back();
+                const int place = pfa_place(e, kind == 2, (int) bs.size() - 1, b.cp, b.wait);
+                b.ex.push_back({e, place});
+            } else {
             if (ram && (bs.empty() || bs.back().ex.empty() || (int) bs.back().ex.size() >= ncp_room || bs.back().np + cnt[(size_t) e] > ncp_pairs)) bs.push_back({t, 0, at, 0, {}});
             if (ram) bs.back().ex.push_back({e, (int) bs.back().ex.size()});
+            }
             const int idx = ram ? bs.back().ex.back().second : so ? so[e] : e;
             for (int c = 0; c < cnt[(size_t) e]; c += bn) {
                 const int w = std::min(bn, cnt[(size_t) e] - c);
@@ -493,10 +717,13 @@
     }
     // a batch's experts into ring buffer r, on the copy queue, once the last batch that used it is done
     bool nc_pf_send(int li, const PfBatch & b, int r) {
-        if (o.ram_fetch) {
+        const bool staged = pf_stage_job(li, b);                    // (TIERLM_Q4X_PREFILL_STAGE, TIERLM_PIN_PARTS: see pf_stage_send)
+        if (o.ram_fetch || staged) {
             std::vector<int> ex;
             for (const auto & x : b.ex) ex.push_back(x.first);
 #if !defined(TLM_HOST_EMU)
+            if (staged) send_no[r] = sends.push([this, li, ex, r] { return pf_stage_send(li, ex, r); });
+            else
             send_no[r] = sends.push([this, li, ex, r] { return pf_fetch_send(li, ex, r); });
 #else
             const std::string e = pf_fetch_send(li, ex, r);
@@ -526,6 +753,7 @@
                 for (j = i + 1; j < s[k].size() && s[k][j] == s[k][j - 1] + es[k]; ++j) {}
                 r_copy(base + i * es[k], s[k][i], (j - i) * es[k], H2D, cs);
                 pf_sent += (double) ((j - i) * es[k]);
+                if (o.ram_locked && o.ram_locked(o.ram_expert_user, li, b.ex[i].first)) pf_locked_b += (j - i) * es[k];
             }
         }
 #if !defined(TLM_HOST_EMU)

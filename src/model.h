@@ -127,7 +127,7 @@ public:
     bool engine_mtp_dist(int32_t id, const float* h, int pos0, const CardCheck& c, std::vector<float>& h_out, Weights& q);
     // Its guesses for after `anchor` (the token chosen at position pos, not yet in the cache): block - 1 tokens, how
     // sure the selector was of each, and (sample) the probabilities each was drawn from, over its candidates.
-    struct DflashGuess { std::vector<int32_t> toks; std::vector<float> sure; std::vector<std::vector<std::pair<int32_t, float>>> q; };
+    struct DflashGuess { std::vector<int32_t> toks; std::vector<float> sure; std::vector<std::vector<std::pair<int32_t, float>>> q; bool best = false; };   // (best: sure is each place's best chance, whichever word was drawn)
     DflashGuess dflash_guess(int32_t anchor, int pos, int n_threads, bool sample, std::mt19937* rng);
     // The model's taps (EvalOut::taps) for n_tok tokens at positions pos0.. into the drafter's context.
     void dflash_context(const float* taps, int n_tok, int pos0, int n_threads);

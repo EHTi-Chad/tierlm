@@ -46,6 +46,7 @@ struct GdnArgs {
     // (wave 8) which body runs: 0 (callers that zero the struct): by width, the pre-computed inputs (v2) from a window of
     // kGdnV2From tokens on, the token-by-token body (v1) below it; 1: always v1; 2: always v2. Both give the same bits.
     int gdn_v;
+    int early;                                      // 1: v2 lets the next launch start loading right after its own wait, as v1 does
     const ShCols * sh; int64_t sh_stride;           // several conversations in the window (k_gdn_sh): their columns, the numbers between their memories
 };
 constexpr int kGdnV2From = 4;
@@ -95,6 +96,7 @@ static __device__ __forceinline__ void gdn_run_v2(const GdnArgs & p, int iv, int
 #pragma unroll
         for (int i = 0; i < 4; ++i) m[r][i] = M[(size_t) (j0 + r) * S + 4 * lane + i];
     tlm_pdl_wait();
+    if (p.early) tlm_pdl_trigger();
     int n;
     if (OUT) n = win_n(p.n_dev);
     else n = *p.n_dev < 0 ? 0 : *p.n_dev > kWinMax ? kWinMax : *p.n_dev;

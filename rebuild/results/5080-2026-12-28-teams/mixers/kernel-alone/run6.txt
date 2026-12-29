@@ -1,0 +1,31 @@
+slices of 1024 columns, the down product in 8 pieces of K
+card: 84 SMs, L2 64.0 MB
+
+1. the float norm (k_pf_hc_norm1<8>), ms a mixer of 4096 columns (x 80 mixers a piece in Qwen4-35B-A3B)
+   as it is, with a block output to add   0.402 ms  (moves 0.35 GB: 876 GB/s)
+   as it is, nothing to add (X not written) 0.189 ms  (moves 0.18 GB: 977 GB/s)
+   loads and stores only, no arithmetic    0.410 ms
+   its loads alone                         0.197 ms  (0.17 GB: 852 GB/s)
+   arithmetic and 8-bit stores, no loads   0.160 ms
+
+2. BF16 streams against floats, ms a mixer of 4096 columns, each kernel alone
+   norm:    float 0.402 | BF16 0.200, with the inject rows' products 0.203 (nothing to add: float 0.189, BF16 0.123)
+   down:    260 rows in 8 pieces 0.246 | 256 rows 0.173 (in 4 pieces 0.165, in 16 0.181)
+   z:       float 0.031 | BF16 0.031
+   up+gate: float 0.429 | BF16 0.301
+   up+gate, BF16, streams not read                                                       0.281 ms
+   up+gate, BF16, no gates (no exp)                                                      0.322 ms
+   up+gate, BF16, h and its blocks not written                                           0.284 ms
+   up+gate, BF16, no tile products                                                       0.241 ms
+   up+gate, BF16, no products and nothing loaded for them                                0.203 ms
+   up+gate, BF16, product alone: its loads and tiles, no streams, gates or output        0.181 ms
+   up+gate, BF16, an empty block: no loads, products, streams, gates or output           0.050 ms
+   a whole mixer, in turns: float 0.991 0.992 0.997 | BF16 0.724 0.722 0.721 ms  (x 80: 79.3 against 57.7 ms a piece)
+
+3. the BF16 mixer against the processor, 7 tokens, shared memory poisoned (no error)
+   streams after the write: 0 numbers with other bits than fma + round (want 0)
+   8-bit blocks: 0 with wrong sums (want 0); scale off by 1.6e-07; codes off by at most 0.500 steps (want <= 0.5)
+   norm factor off by 7.2e-08; inject parts off by 3.0e-07 of their terms' size; shares off by 1.1e-07
+   down product (256 rows) off by 1.1e-07; z codes off by at most 0.500 steps; output h off by 8.1e-08 of its size
+   float mixer and BF16 mixer differ by 0.0025 of the output's size (rounding the streams to BF16, and the inject rows' other inputs)
+RIGHT

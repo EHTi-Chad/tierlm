@@ -1,0 +1,11 @@
+d-i1-2 rc 0
+engine: prompts: dense products in whole numbers (52 MB on the card)
+engine: long prompts are read 2048 tokens at once (504 MB on the card)
+time: first 2048 tokens 0.086859 s, 23578 tok/s
+time: again 2048 tokens 0.086475 s, 23683 tok/s
+time: again 2048 tokens 0.086076 s, 23793 tok/s
+time: again 2048 tokens 0.086753 s, 23607 tok/s
+time: first 16384 tokens 1.126990 s, 14538 tok/s
+time: again 16384 tokens 1.107105 s, 14799 tok/s
+time: again 16384 tokens 1.104110 s, 14839 tok/s
+time: again 16384 tokens 1.107040 s, 14800 tok/s

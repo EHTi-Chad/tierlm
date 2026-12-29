@@ -1,0 +1,396 @@
+##### switches (sw.sh)
+base, turn 1: loaded in 61 s
+   human     400 tok  146.0 tok/s, 21.07 ms a check, 3.08 words a check
+   python    400 tok  202.2 tok/s, 20.82 ms a check, 4.21 words a check
+   essay     400 tok   62.3 tok/s, 31.61 ms a check, 1.97 words a check
+gdn1, turn 1: loaded in 64 s
+   human     400 tok  145.8 tok/s, 21.10 ms a check, 3.08 words a check
+   python    400 tok  203.2 tok/s, 20.72 ms a check, 4.21 words a check
+   essay     400 tok   62.6 tok/s, 31.49 ms a check, 1.97 words a check
+gdn2, turn 1: loaded in 61 s
+   human     400 tok  144.8 tok/s, 21.25 ms a check, 3.08 words a check
+   python    400 tok  201.7 tok/s, 20.87 ms a check, 4.21 words a check
+   essay     400 tok   62.4 tok/s, 31.59 ms a check, 1.97 words a check
+async, turn 1: loaded in 61 s
+   human     400 tok  143.7 tok/s, 21.41 ms a check, 3.08 words a check
+   python    400 tok  199.5 tok/s, 21.11 ms a check, 4.21 words a check
+   essay     400 tok   62.5 tok/s, 31.53 ms a check, 1.97 words a check
+mid, turn 1: loaded in 61 s
+   human     400 tok  169.2 tok/s, 20.74 ms a check, 3.51 words a check
+   python    400 tok  211.1 tok/s, 20.82 ms a check, 4.40 words a check
+   essay     400 tok   59.2 tok/s, 31.70 ms a check, 1.88 words a check
+mid, turn 2: loaded in 62 s
+   human     400 tok  169.8 tok/s, 20.67 ms a check, 3.51 words a check
+   python    400 tok  211.9 tok/s, 20.74 ms a check, 4.40 words a check
+   essay     400 tok   59.4 tok/s, 31.62 ms a check, 1.88 words a check
+async, turn 2: loaded in 62 s
+   human     400 tok  145.7 tok/s, 21.12 ms a check, 3.08 words a check
+   python    400 tok  202.3 tok/s, 20.81 ms a check, 4.21 words a check
+   essay     400 tok   62.5 tok/s, 31.52 ms a check, 1.97 words a check
+gdn2, turn 2: loaded in 62 s
+   human     400 tok  144.6 tok/s, 21.28 ms a check, 3.08 words a check
+   python    400 tok  199.2 tok/s, 21.14 ms a check, 4.21 words a check
+   essay     400 tok   62.3 tok/s, 31.64 ms a check, 1.97 words a check
+gdn1, turn 2: loaded in 61 s
+   human     400 tok  146.2 tok/s, 21.05 ms a check, 3.08 words a check
+   python    400 tok  202.8 tok/s, 20.77 ms a check, 4.21 words a check
+   essay     400 tok   62.6 tok/s, 31.47 ms a check, 1.97 words a check
+base, turn 2: loaded in 63 s
+   human     400 tok  144.8 tok/s, 21.25 ms a check, 3.08 words a check
+   python    400 tok  200.6 tok/s, 20.99 ms a check, 4.21 words a check
+   essay     400 tok   61.3 tok/s, 32.17 ms a check, 1.97 words a check
+
+averages, every run in brackets
+  essay   async        62.5  (62.5 62.5)
+  essay   base         61.8  (62.3 61.3)
+  essay   gdn1         62.6  (62.6 62.6)
+  essay   gdn2         62.3  (62.4 62.3)
+  essay   mid          59.3  (59.2 59.4)
+  human   async       144.7  (143.7 145.7)
+  human   base        145.4  (146.0 144.8)
+  human   gdn1        146.0  (145.8 146.2)
+  human   gdn2        144.7  (144.8 144.6)
+  human   mid         169.5  (169.2 169.8)
+  python  async       200.9  (199.5 202.3)
+  python  base        201.4  (202.2 200.6)
+  python  gdn1        203.0  (203.2 202.8)
+  python  gdn2        200.5  (201.7 199.2)
+  python  mid         211.5  (211.1 211.9)
+  human   DIFFERS from the first run, from character: base-1: same, gdn1-1: same, gdn2-1: same, async-1: same, mid-1: 7, mid-2: 7, async-2: same, gdn2-2: same, gdn1-2: same, base-2: same
+  python  DIFFERS from the first run, from character: base-1: same, gdn1-1: same, gdn2-1: same, async-1: same, mid-1: 693, mid-2: 693, async-2: same, gdn2-2: same, gdn1-2: same, base-2: same
+  essay   DIFFERS from the first run, from character: base-1: same, gdn1-1: same, gdn2-1: same, async-1: same, mid-1: 47, mid-2: 47, async-2: same, gdn2-2: same, gdn1-2: same, base-2: same
+##### wide float reads
+wide, turn 1: loaded in 62 s
+   human     400 tok  168.5 tok/s, 24.47 ms a check, 4.12 words a check
+   python    400 tok  192.3 tok/s, 22.86 ms a check, 4.40 words a check
+   essay     400 tok   71.1 tok/s, 26.92 ms a check, 1.91 words a check
+thin, turn 1: loaded in 62 s
+   human     400 tok  185.2 tok/s, 22.26 ms a check, 4.12 words a check
+   python    400 tok  190.8 tok/s, 23.03 ms a check, 4.40 words a check
+   essay     400 tok   69.3 tok/s, 27.60 ms a check, 1.91 words a check
+thin, turn 2: loaded in 61 s
+   human     400 tok  185.7 tok/s, 22.21 ms a check, 4.12 words a check
+   python    400 tok  190.8 tok/s, 23.04 ms a check, 4.40 words a check
+   essay     400 tok   69.5 tok/s, 27.54 ms a check, 1.91 words a check
+wide, turn 2: loaded in 61 s
+   human     400 tok  191.0 tok/s, 21.59 ms a check, 4.12 words a check
+   python    400 tok  196.6 tok/s, 22.36 ms a check, 4.40 words a check
+   essay     400 tok   71.1 tok/s, 26.93 ms a check, 1.91 words a check
+
+averages, every run in brackets
+  essay   thin         69.4  (69.3 69.5)
+  essay   wide         71.1  (71.1 71.1)
+  human   thin        185.4  (185.2 185.7)
+  human   wide        179.8  (168.5 191.0)
+  python  thin        190.8  (190.8 190.8)
+  python  wide        194.4  (192.3 196.6)
+  human   the same text in all 4 runs
+  python  the same text in all 4 runs
+  essay   the same text in all 4 runs
+##### guesses at 0.4 / 1 (temp.sh)
+new, turn 1: loaded in 61 s
+   human    1500 tok  267.3 tok/s, 16.50 ms a check, 4.41 words a check
+   nico     1500 tok  320.8 tok/s, 15.08 ms a check, 4.84 words a check
+   castle   1500 tok  226.1 tok/s, 14.09 ms a check, 3.18 words a check
+   python   1500 tok  302.9 tok/s, 15.48 ms a check, 4.69 words a check
+   essay    1500 tok  158.9 tok/s, 11.70 ms a check, 1.86 words a check
+old, turn 1: loaded in 61 s
+   human    1500 tok  265.4 tok/s, 15.57 ms a check, 4.13 words a check
+   nico     1500 tok  283.9 tok/s, 13.87 ms a check, 3.94 words a check
+   castle   1500 tok  240.5 tok/s, 13.62 ms a check, 3.28 words a check
+   python   1500 tok  288.2 tok/s, 14.70 ms a check, 4.24 words a check
+   essay    1500 tok  157.7 tok/s, 11.23 ms a check, 1.77 words a check
+old, turn 2: loaded in 61 s
+   human    1500 tok  249.8 tok/s, 16.14 ms a check, 4.03 words a check
+   nico     1500 tok  309.6 tok/s, 14.42 ms a check, 4.46 words a check
+   castle   1500 tok  224.2 tok/s, 13.49 ms a check, 3.02 words a check
+   python   1500 tok  304.5 tok/s, 15.69 ms a check, 4.78 words a check
+   essay    1500 tok  156.9 tok/s, 11.18 ms a check, 1.75 words a check
+new, turn 2: loaded in 62 s
+   human    1500 tok  253.6 tok/s, 16.43 ms a check, 4.17 words a check
+   nico     1500 tok  292.0 tok/s, 14.35 ms a check, 4.19 words a check
+   castle   1500 tok  223.3 tok/s, 13.25 ms a check, 2.96 words a check
+   python   1500 tok  301.9 tok/s, 16.18 ms a check, 4.89 words a check
+   essay    1500 tok  159.5 tok/s, 12.09 ms a check, 1.93 words a check
+new, turn 3: loaded in 61 s
+   human    1500 tok  221.0 tok/s, 15.97 ms a check, 3.53 words a check
+   nico     1500 tok  304.1 tok/s, 14.34 ms a check, 4.36 words a check
+   castle   1500 tok  217.6 tok/s, 13.82 ms a check, 3.01 words a check
+   python   1500 tok  297.3 tok/s, 15.33 ms a check, 4.56 words a check
+   essay    1500 tok  162.8 tok/s, 11.55 ms a check, 1.88 words a check
+old, turn 3: loaded in 63 s
+   human    1500 tok  240.7 tok/s, 14.43 ms a check, 3.47 words a check
+   nico     1500 tok  320.6 tok/s, 14.40 ms a check, 4.62 words a check
+   castle   1500 tok  210.4 tok/s, 12.78 ms a check, 2.69 words a check
+   python   1500 tok  295.5 tok/s, 16.22 ms a check, 4.79 words a check
+   essay    1500 tok  148.5 tok/s, 11.69 ms a check, 1.74 words a check
+old, turn 4: loaded in 62 s
+   human    1500 tok  237.1 tok/s, 17.38 ms a check, 4.12 words a check
+   nico     1500 tok  305.4 tok/s, 14.75 ms a check, 4.50 words a check
+   castle   1500 tok  233.5 tok/s, 14.00 ms a check, 3.27 words a check
+   python   1500 tok  280.0 tok/s, 15.31 ms a check, 4.29 words a check
+   essay    1500 tok  161.5 tok/s, 11.19 ms a check, 1.81 words a check
+new, turn 4: loaded in 61 s
+   human    1500 tok  277.0 tok/s, 16.36 ms a check, 4.53 words a check
+   nico     1500 tok  317.5 tok/s, 14.32 ms a check, 4.55 words a check
+   castle   1500 tok  240.9 tok/s, 14.18 ms a check, 3.42 words a check
+   python   1500 tok  295.9 tok/s, 15.41 ms a check, 4.56 words a check
+   essay    1500 tok  160.5 tok/s, 11.52 ms a check, 1.85 words a check
+
+averages, every run in brackets
+  castle  new         227.0  (226.1 223.3 217.6 240.9)
+  castle  old         227.1  (240.5 224.2 210.4 233.5)
+  essay   new         160.4  (158.9 159.5 162.8 160.5)
+  essay   old         156.2  (157.7 156.9 148.5 161.5)
+  human   new         254.7  (267.3 253.6 221.0 277.0)
+  human   old         248.3  (265.4 249.8 240.7 237.1)
+  nico    new         308.6  (320.8 292.0 304.1 317.5)
+  nico    old         304.9  (283.9 309.6 320.6 305.4)
+  python  new         299.5  (302.9 301.9 297.3 295.9)
+  python  old         292.0  (288.2 304.5 295.5 280.0)
+##### chances kept (dist.py)
+   human    1500 tok  239.3 tok/s, 17.46 ms a check, 4.18 words a check
+   nico     1500 tok  217.2 tok/s, 19.90 ms a check, 4.32 words a check
+   castle   1500 tok  199.1 tok/s, 16.27 ms a check, 3.24 words a check
+   python   1500 tok  215.6 tok/s, 19.27 ms a check, 4.16 words a check
+   essay    1500 tok  131.0 tok/s, 11.47 ms a check, 1.50 words a check
+file                               guesses s=1    s=0.8  s=0.7  s=0.6  s=0.5  s=0.4  s=0.3  s=0.2  s=0.05
+d-human.txt first                     351 0.7939 0.8015 0.8037 0.8049 0.8055 0.8057 0.8055 0.8041 0.8022
+                    std error of the gain 0.0000 0.0014 0.0021 0.0027 0.0034 0.0041 0.0047 0.0053 0.0060
+d-human.txt all                      1326 0.8689 0.8759 0.8781 0.8795 0.8804 0.8807 0.8807 0.8802 0.8789
+                    std error of the gain 0.0000 0.0006 0.0009 0.0012 0.0015 0.0017 0.0020 0.0022 0.0025
+d-nico.txt first                      339 0.8636 0.8700 0.8721 0.8732 0.8737 0.8736 0.8734 0.8731 0.8735
+                    std error of the gain 0.0000 0.0012 0.0017 0.0023 0.0028 0.0034 0.0040 0.0047 0.0060
+d-nico.txt all                       1375 0.8389 0.8479 0.8513 0.8539 0.8557 0.8568 0.8575 0.8576 0.8571
+                    std error of the gain 0.0000 0.0007 0.0010 0.0014 0.0017 0.0020 0.0024 0.0027 0.0031
+d-castle.txt first                    455 0.7535 0.7665 0.7718 0.7764 0.7803 0.7835 0.7861 0.7878 0.7886
+                    std error of the gain 0.0000 0.0016 0.0024 0.0032 0.0040 0.0049 0.0057 0.0065 0.0077
+d-castle.txt all                     1319 0.7820 0.7952 0.8005 0.8049 0.8085 0.8110 0.8126 0.8135 0.8136
+                    std error of the gain 0.0000 0.0009 0.0013 0.0018 0.0022 0.0027 0.0031 0.0035 0.0042
+d-python.txt first                    353 0.8534 0.8601 0.8621 0.8633 0.8637 0.8631 0.8612 0.8588 0.8557
+                    std error of the gain 0.0000 0.0012 0.0019 0.0024 0.0030 0.0036 0.0041 0.0045 0.0054
+d-python.txt all                     1376 0.8342 0.8428 0.8456 0.8475 0.8487 0.8490 0.8485 0.8475 0.8463
+                    std error of the gain 0.0000 0.0007 0.0010 0.0014 0.0017 0.0020 0.0024 0.0027 0.0033
+d-essay.txt first                     577 0.5772 0.5977 0.6052 0.6104 0.6138 0.6155 0.6159 0.6150 0.6122
+                    std error of the gain 0.0000 0.0017 0.0025 0.0033 0.0041 0.0048 0.0055 0.0063 0.0073
+d-essay.txt all                       874 0.5875 0.6080 0.6158 0.6216 0.6256 0.6280 0.6289 0.6286 0.6269
+                    std error of the gain 0.0000 0.0014 0.0021 0.0027 0.0033 0.0039 0.0045 0.0050 0.0057
+##### word chances, no guessing / old guesses / new guesses (chances.py)
+none  1200 replies in 336 s; 0 checks, 0 guesses, 0 kept
+plain 1200 replies in 262 s; 9903 checks, 19162 guesses, 13775 kept
+sharp 1200 replies in 271 s; 10113 checks, 19635 guesses, 13618 kept
+
+thing: the commonest words, none / plain / sharp
+   brass         31.7%   23.3%   25.2%
+   wooden        22.5%   21.8%   20.3%
+   leather       17.8%   15.0%   16.2%
+   velvet         8.8%   10.3%   10.2%
+   rusted         5.3%    6.2%    6.8%
+   tin            4.2%    6.5%    5.8%
+   tarnished      3.5%    5.0%    4.3%
+   porcelain      2.7%    3.2%    2.7%
+   plain against none: chi-square 35.9 over 12 groups, p = 0.000; likeliest word 31.7% -> 23.3%, first three 72.0% -> 60.2%
+   sharp against none: chi-square 29.8 over 12 groups, p = 0.002; likeliest word 31.7% -> 25.2%, first three 72.0% -> 61.7%
+
+color: the commonest words, none / plain / sharp
+   a             34.5%   39.2%   38.5%
+   burnt         19.2%   16.2%   19.7%
+   an             6.7%    8.5%    7.5%
+   burnished      6.8%    6.3%    6.2%
+   the            4.3%    4.7%    4.3%
+   peacock        4.2%    3.8%    5.3%
+   arsenic        3.2%    4.8%    2.7%
+   smaltite       3.0%    3.7%    3.8%
+   plain against none: chi-square 31.5 over 13 groups, p = 0.002; likeliest word 34.5% -> 39.2%, first three 60.3% -> 63.8%
+   sharp against none: chi-square 21.3 over 13 groups, p = 0.047; likeliest word 34.5% -> 38.5%, first three 60.3% -> 65.7%
+
+[exited with code 0]
+##### the model's own chances (rows.sh)
+on    120 replies in 28 s; 1051 checks, 1730 guesses, 1289 kept
+off   120 replies in 39 s; 2335 checks, 0 guesses, 0 kept
+
+thing: the commonest words, on / off
+   brass         26.7%   26.7%
+   wooden        23.3%   18.3%
+   leather       18.3%   20.0%
+   velvet         6.7%   13.3%
+   tarnished     10.0%    6.7%
+   tin            8.3%    6.7%
+   rusted         3.3%    5.0%
+   porcelain      1.7%    3.3%
+   off against on: chi-square 1.9 over 5 groups, p = 0.761; likeliest word 26.7% -> 26.7%, first three 68.3% -> 65.0%
+
+color: the commonest words, on / off
+   a             41.7%   46.7%
+   burnt         15.0%   21.7%
+   an             8.3%    8.3%
+   the            6.7%    8.3%
+   smaltite       8.3%    3.3%
+   arsenic        8.3%    1.7%
+   peacock        3.3%    3.3%
+   gamboge        3.3%    0.0%
+   off against on: chi-square 2.0 over 3 groups, p = 0.372; likeliest word 41.7% -> 46.7%, first three 65.0% -> 76.7%
+
+r-on.txt 2741 words
+  all                      1012 with a choice; best z = +0.74, logp z = +0.04, words outside the list 0
+  plain steps               401 with a choice; best z = +0.09, logp z = -0.59, words outside the list 0
+  guess rows                401 with a choice; best z = +0.96, logp z = +0.89, words outside the list 0
+  after the last guess      210 with a choice; best z = +0.20, logp z = -0.27, words outside the list 0
+
+r-off.txt 2735 words
+  all                      1024 with a choice; best z = +1.72, logp z = +2.44, words outside the list 0
+  plain steps              1024 with a choice; best z = +1.72, logp z = +2.44, words outside the list 0
+
+place 63 after token 2526; tokens [34844, 21664, 17032, 11]
+   r-off.txt, plain            60 times: 0.251 (0.000)  0.205 (0.000)  0.144 (0.000)  0.142 (0.000)
+   r-on.txt, width 3            1 times: 0.251 (0.000)  0.205 (0.000)  0.144 (0.000)  0.142 (0.000)
+   r-on.txt, width 4           59 times: 0.251 (0.000)  0.205 (0.000)  0.144 (0.000)  0.142 (0.000)
+
+place 64 after token 23235; tokens [264, 47680, 7974, 449]
+   r-off.txt, plain            60 times: 0.388 (0.000)  0.140 (0.000)  0.104 (0.000)  0.079 (0.000)
+   r-on.txt, width 5           60 times: 0.388 (0.000)  0.140 (0.000)  0.104 (0.000)  0.079 (0.000)
+
+place 65 after token 264; tokens [5365, 40613, 26646, 85217]
+   r-off.txt, plain            28 times: 0.726 (0.000)  0.121 (0.000)  0.056 (0.000)  0.055 (0.000)
+   r-on.txt, plain             25 times: 0.726 (0.000)  0.121 (0.000)  0.056 (0.000)  0.055 (0.000)
+
+place 66 after token 5365; tokens [11, 321, 40613]
+   r-off.txt, plain            27 times: 0.593 (0.093)  0.358 (0.101)  0.048 (0.009)
+   r-on.txt, plain             16 times: 0.567 (0.000)  0.387 (0.000)  0.046 (0.000)
+   r-on.txt, width 2            2 times: 0.567 (0.000)  0.387 (0.000)  0.046 (0.000)
+
+place 64 after token 34844; tokens [1328, 22979]
+   r-off.txt, plain            16 times: 0.752 (0.000)  0.248 (0.000)
+   r-on.txt, width 2           16 times: 0.752 (0.000)  0.248 (0.000)
+
+place 67 after token 11; tokens [40613, 7974, 2802, 74245]
+   r-off.txt, plain            17 times: 0.321 (0.178)  0.123 (0.064)  0.072 (0.026)  0.058 (0.029)
+   r-on.txt, plain             12 times: 0.246 (0.080)  0.137 (0.048)  0.067 (0.030)  0.057 (0.020)
+   r-on.txt, width 2            3 times: 0.230 (0.081)  0.083 (0.054)  0.027 (0.038)  0.061 (0.048)
+
+
+
+[exited with code 0]
+##### reads grouped (TIERLM_Q4X_GROUP)
+averages, every run in brackets
+  essay   att          77.7  (77.6 77.8)
+  essay   gdn          78.4  (78.4 78.3)
+  essay   new          78.2  (78.2 78.1)
+  essay   old          78.2  (78.1 78.3)
+  essay   sum          78.1  (78.1 78.0)
+  human   att         127.7  (127.2 128.1)
+  human   gdn         128.8  (128.8 128.9)
+  human   new         128.8  (128.6 129.0)
+  human   old         128.9  (128.7 129.0)
+  human   sum         128.7  (128.6 128.7)
+  human   the same text in all 10 runs
+  essay   the same text in all 10 runs
+##### guess counts by the whole reply's speed, rounds of 32 (rule.sh)
+averages, every run in brackets
+  castle  both        236.3  (238.5 248.1 222.5)
+  castle  old         230.9  (228.3 248.2 216.2)
+  castle  round       254.4  (273.4 249.1 240.8)
+  castle  whole       219.3  (208.7 223.7 225.6)
+  essay   both        160.6  (156.1 165.2 160.5)
+  essay   old         162.8  (157.0 167.1 164.2)
+  essay   round       157.7  (156.7 162.1 154.2)
+  essay   whole       165.7  (166.3 165.6 165.2)
+  human   both        260.2  (278.7 239.1 262.9)
+  human   old         237.4  (251.7 215.1 245.5)
+  human   round       266.4  (268.4 264.9 265.8)
+  human   whole       262.7  (243.5 274.5 270.0)
+  nico    both        291.5  (271.9 329.4 273.2)
+  nico    old         291.4  (294.3 293.6 286.3)
+  nico    round       305.6  (268.0 341.6 307.3)
+  nico    whole       307.5  (323.7 298.8 299.9)
+  python  both        305.1  (299.7 314.0 301.7)
+  python  old         308.9  (311.7 299.2 315.9)
+  python  round       285.8  (279.9 272.4 305.2)
+  python  whole       309.5  (308.8 301.7 318.0)
+##### Qwen3.8-9B, one place at a time against the old cutting (cut.sh; draft_max 1 then 2, old then new)
+old, turn 1: loaded in 24 s
+   human    1500 tok  171.0 tok/s, 19.11 ms a check, 3.27 words a check
+   python   1500 tok  168.1 tok/s, 19.31 ms a check, 3.25 words a check
+   essay    1500 tok  111.9 tok/s, 16.39 ms a check, 1.83 words a check
+   castle   1500 tok  173.9 tok/s, 19.16 ms a check, 3.33 words a check
+   nico     1500 tok  152.3 tok/s, 18.76 ms a check, 2.86 words a check
+new, turn 1: loaded in 5 s
+   human    1500 tok  186.1 tok/s, 19.23 ms a check, 3.58 words a check
+   python   1500 tok  184.7 tok/s, 19.47 ms a check, 3.60 words a check
+   essay    1500 tok  127.6 tok/s, 16.60 ms a check, 2.12 words a check
+   castle   1500 tok  200.0 tok/s, 19.63 ms a check, 3.93 words a check
+   nico     1500 tok  180.1 tok/s, 19.10 ms a check, 3.44 words a check
+old, turn 1: loaded in 5 s
+   human    1500 tok  173.3 tok/s, 19.41 ms a check, 3.36 words a check
+   python   1500 tok  181.1 tok/s, 20.05 ms a check, 3.63 words a check
+   essay    1500 tok  128.7 tok/s, 17.65 ms a check, 2.27 words a check
+   castle   1500 tok  183.6 tok/s, 19.64 ms a check, 3.61 words a check
+   nico     1500 tok  179.0 tok/s, 19.77 ms a check, 3.54 words a check
+new, turn 1: loaded in 5 s
+   human    1500 tok  179.5 tok/s, 19.17 ms a check, 3.44 words a check
+   python   1500 tok  178.2 tok/s, 19.48 ms a check, 3.47 words a check
+   essay    1500 tok  129.0 tok/s, 17.33 ms a check, 2.24 words a check
+   castle   1500 tok  181.4 tok/s, 19.18 ms a check, 3.48 words a check
+   nico     1500 tok  183.2 tok/s, 19.58 ms a check, 3.59 words a check
+
+c-old1.txt 7510 words
+  all                      2223 with a choice; best z = -0.51, logp z = -0.39, words outside the list 0
+  plain steps                48 with a choice; best z = -0.93, logp z = -1.36, words outside the list 0
+  guess rows               1431 with a choice; best z = +0.13, logp z = +0.68, words outside the list 0
+  after the last guess      744 with a choice; best z = -0.81, logp z = -1.25, words outside the list 0
+
+c-new1.txt 7508 words
+  all                      2118 with a choice; best z = +1.15, logp z = +1.54, words outside the list 0
+  plain steps                22 with a choice; best z = -1.19, logp z = -0.60, words outside the list 0
+  guess rows               1398 with a choice; best z = +0.55, logp z = +0.86, words outside the list 0
+  after the last guess      698 with a choice; best z = +1.41, logp z = +1.55, words outside the list 0
+
+c-old2.txt 7507 words
+  all                      2207 with a choice; best z = -1.58, logp z = -1.47, words outside the list 0
+  plain steps                22 with a choice; best z = +1.19, logp z = +0.12, words outside the list 0
+  guess rows               1727 with a choice; best z = -1.02, logp z = -0.69, words outside the list 0
+  after the last guess      458 with a choice; best z = -1.75, logp z = -1.86, words outside the list 0
+
+c-new2.txt 7506 words
+  all                      2338 with a choice; best z = -0.52, logp z = +0.38, words outside the list 0
+  plain steps                18 with a choice; best z = +0.11, logp z = +0.83, words outside the list 0
+  guess rows               1816 with a choice; best z = -0.40, logp z = +0.07, words outside the list 0
+  after the last guess      504 with a choice; best z = -0.38, logp z = +0.50, words outside the list 0
+
+place 56 after token 13; tokens [1049, 271, 353]
+   c-new1.txt, width 4          1 times: 0.691 (0.000)  0.252 (0.000)  0.058 (0.000)
+   c-new2.txt, width 3          1 times: 0.944 (0.000)  0.056 (0.000)  0.000 (0.000)
+   c-new2.txt, width 5          1 times: 0.691 (0.000)  0.252 (0.000)  0.058 (0.000)
+   c-old1.txt, width 5          1 times: 0.691 (0.000)  0.252 (0.000)  0.058 (0.000)
+   c-old2.txt, width 5          1 times: 0.691 (0.000)  0.252 (0.000)  0.058 (0.000)
+
+place 170 after token 198; tokens [1445, 71093, 262, 285]
+   c-new1.txt, width 4          1 times: 0.000 (0.000)  0.000 (0.000)  0.627 (0.000)  0.373 (0.000)
+   c-new2.txt, width 5          1 times: 0.000 (0.000)  0.878 (0.000)  0.000 (0.000)  0.000 (0.000)
+   c-old1.txt, width 5          1 times: 0.891 (0.000)  0.000 (0.000)  0.000 (0.000)  0.000 (0.000)
+   c-old2.txt, width 3          1 times: 0.000 (0.000)  0.000 (0.000)  0.000 (0.000)  0.000 (0.000)
+
+place 24 after token 2; tokens [561, 28764, 53192]
+   c-new1.txt, width 4          1 times: 0.716 (0.000)  0.173 (0.000)  0.110 (0.000)
+   c-new2.txt, width 3          1 times: 0.716 (0.000)  0.173 (0.000)  0.110 (0.000)
+   c-old1.txt, width 2          1 times: 0.716 (0.000)  0.173 (0.000)  0.110 (0.000)
+   c-old2.txt, width 3          1 times: 0.716 (0.000)  0.173 (0.000)  0.110 (0.000)
+
+place 49 after token 264; tokens [4434, 3074]
+   c-new1.txt, width 5          1 times: 0.868 (0.000)  0.132 (0.000)
+   c-new2.txt, width 5          1 times: 0.868 (0.000)  0.132 (0.000)
+   c-old1.txt, width 5          1 times: 0.868 (0.000)  0.132 (0.000)
+   c-old2.txt, width 5          1 times: 0.868 (0.000)  0.132 (0.000)
+
+place 55 after token 6093; tokens [13, 1608]
+   c-new1.txt, width 4          1 times: 0.895 (0.000)  0.105 (0.000)
+   c-new2.txt, width 5          1 times: 0.895 (0.000)  0.105 (0.000)
+   c-old1.txt, width 5          1 times: 0.895 (0.000)  0.105 (0.000)
+   c-old2.txt, width 5          1 times: 0.895 (0.000)  0.105 (0.000)
+averages, every run in brackets
+  essay   new         133.5  (133.6 134.7 132.0)
+  essay   old         132.7  (133.0 129.3 135.9)
+  human   new         177.5  (188.3 173.6 170.5)
+  human   old         181.0  (174.7 189.4 178.9)
+  python  new         189.4  (197.0 192.1 179.0)
+  python  old         197.7  (206.6 190.0 196.4)

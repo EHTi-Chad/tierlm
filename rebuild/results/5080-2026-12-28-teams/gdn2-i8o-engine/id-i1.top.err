@@ -1,0 +1,12 @@
+graphics card: NVIDIA GeForce RTX 5080 (CUDA0)
+VRAM: 14985 of 16275 MB free now; keeping 1231 MB: 512 for other programs, the rest for the engine
+context memory: grows with the conversation (56 tensors, 15.03 GB at the full 131072 tokens, 0.94 GB mapped now)
+engine: DeltaNet's scan in prompts: on the tensor cores
+experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 84 and 168 blocks fit the card)
+engine: prompts: dense products in whole numbers (52 MB on the card)
+engine: long prompts are read 2048 tokens at once (504 MB on the card)
+engine: replies run the llama step (28 layers on CUDA0)
+engine: ready (it took 570 MB of the card)
+VRAM: 3991 MB of the card free after the load (512 MB are left for other programs, 96 for the first replies)
+context: 131072 tokens
+VRAM: 3989 MB of the card free after a 290-token prompt step (1231 MB kept free at load)

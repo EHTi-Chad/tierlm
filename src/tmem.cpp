@@ -3,12 +3,15 @@
 #include "core/gguf_types.h"
 #include "cpu/cpu.h"
 #include "quant.h"
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -66,6 +69,14 @@ void ram_free(void* p) {
 #else
     std::free(p);
 #endif
+}
+// the page-locked pieces handed out (host_locked)
+std::mutex g_locked_mu;
+std::vector<std::pair<const char*, size_t>> g_locked;
+void locked_note(void* p, size_t n, bool add) {
+    std::lock_guard<std::mutex> g(g_locked_mu);
+    if (add) { g_locked.push_back({(const char*)p, n}); return; }
+    for (size_t i = 0; i < g_locked.size(); ++i) if (g_locked[i].first == (const char*)p) { g_locked.erase(g_locked.begin() + (ptrdiff_t)i); return; }
 }
 const MemKind g_ram{MemOf::Ram, "CPU", 32, nullptr}, g_over{MemOf::Over, "CPU_Mapped", 32, nullptr};
 
@@ -207,7 +218,27 @@ Place kind_alloc(Kind k, size_t n) {
     }
     auto* m = new Mem;
     m->kind = k; m->base = p; m->size = n;
+    if (k->of == MemOf::Pinned && p) locked_note(p, n, true);
     return m;
+}
+// Page-locked RAM asked for a part at a time (the RAM experts layer by layer, a RAM pool piece by piece): no plain RAM instead when the PC
+// refuses, so the caller can stop asking. TIERLM_TEST_PIN_FAIL_AT=k (tests): the k-th request of the program is refused without being made.
+Place kind_alloc_locked(Kind k, size_t n) {
+    if (!k || k->of != MemOf::Pinned || !n) return nullptr;
+    static std::atomic<int> asked{0};
+    static const int fail_at = [] { const char* e = std::getenv("TIERLM_TEST_PIN_FAIL_AT"); return e ? std::atoi(e) : 0; }();
+    if (++asked == fail_at) { std::fprintf(stderr, "RAM: page-lock request %d refused (TIERLM_TEST_PIN_FAIL_AT)\n", fail_at); return nullptr; }
+    void* p = nullptr;
+    if (!k->dev->card->alloc(tlm::MemKind::Pinned, n, &p).ok() || !p) return nullptr;
+    auto* m = new Mem;
+    m->kind = k; m->base = p; m->size = n;
+    locked_note(p, n, true);
+    return m;
+}
+bool host_locked(const void* p, size_t n) {
+    std::lock_guard<std::mutex> g(g_locked_mu);
+    for (const auto& r : g_locked) if ((const char*)p >= r.first && (const char*)p + n <= r.first + r.second) return true;
+    return false;
 }
 
 // ---- places ----
@@ -224,7 +255,7 @@ void place_free(Place p) {
         case MemOf::Ram: ram_free(p->base); break;
         case MemOf::Over: break;
         case MemOf::Card: p->kind->dev->card->free(tlm::MemKind::Device, p->base); break;
-        case MemOf::Pinned: p->kind->dev->card->free(tlm::MemKind::Pinned, p->base); break;
+        case MemOf::Pinned: locked_note(p->base, p->size, false); p->kind->dev->card->free(tlm::MemKind::Pinned, p->base); break;
     }
     delete p;
 }

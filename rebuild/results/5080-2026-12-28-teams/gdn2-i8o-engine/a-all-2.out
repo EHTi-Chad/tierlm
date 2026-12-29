@@ -1,0 +1,21 @@
+a-all-2 rc 0
+weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+engine: sparse attention in prompts: a whole piece at once
+engine: sparse attention in prompts: second version (choice 256 threads, 2^x, gate row, indexer f16)
+engine: DeltaNet in prompts: second version (chunks of 16, f16 packets, 32 value rows a block, bulk copies; the exact maximum every 2 chunks)
+engine: prompts: the streams as BF16, the inject rows' products in the mixers' norm (TIERLM_Q4X_PREFILL_BF16; 5.3 MB on the card)
+engine: prompts: dense products on tiles, each block's own scales (TIERLM_Q4X_PREFILL_I8=2; 52 MB on the card)
+engine: long prompts are read 4096 tokens at once (1354 MB on the card)
+engine: prompts: the mixers run on BF16 streams (4096 tokens, 1024 at a time)
+time: first 4096 tokens 0.773546 s, 5295 tok/s
+time: again 4096 tokens 0.447077 s, 9162 tok/s
+time: again 4096 tokens 0.447026 s, 9163 tok/s
+time: again 4096 tokens 0.445203 s, 9200 tok/s
+time: first 16384 tokens 2.893089 s, 5663 tok/s
+time: again 16384 tokens 1.843239 s, 8889 tok/s
+time: again 16384 tokens 1.845193 s, 8879 tok/s
+time: again 16384 tokens 1.847629 s, 8868 tok/s
+time: first 65536 tokens 9.843922 s, 6658 tok/s
+time: again 65536 tokens 7.824063 s, 8376 tok/s
+time: again 65536 tokens 7.820423 s, 8380 tok/s
+time: again 65536 tokens 7.826966 s, 8373 tok/s
