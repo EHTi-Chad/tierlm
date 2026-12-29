@@ -34,10 +34,11 @@ serves your other apps, also with no page or browser at all. AMD, Intel and PCs 
 
 ### New in 0.9.16: Qwen4 reads long prompts faster again, most of all when it spills to RAM
 
-- **Qwen4-35B-A3B NVFP4 on an RTX 5080** (128K, 16-bit, 4,096-token pieces): **9,953 tok/s against 7,996** with the whole 16 GB card,
+- **Qwen4-35B-A3B NVFP4 on an RTX 5080** (128K, 16-bit, 4,096-token pieces; against the same version with the new steps off): **9,953 tok/s against 7,996** with the whole 16 GB card,
   8,942 against 7,337 with the card held to 12 GB, and **6,732 against 3,122** with it held to 8 GB (not real 8 and 12 GB cards).
 - **Experts kept in RAM reach the card faster on small cards:** when Windows refuses to lock all of that RAM in place at once, tierlm now locks it a layer at a time.
-- Replies are the same speed, and the answers are unchanged. Not yet measured on an RTX 5090.
+- **Qwen4's replies:** each check takes about 0.6 ms less on an RTX 5080, and sampled replies with an MTP block no longer lean slightly toward some words.
+  The new prompt steps change neither the answers nor the reply speed. Not yet measured on an RTX 5090.
 
 ### New in 0.9.15: long prompts up to 3 times as fast, faster replies, much faster on 8 GB cards
 

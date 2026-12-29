@@ -29,7 +29,7 @@ replaces the older line about the same thing. The change-by-change list up to De
   card was held with `TIERLM_VRAM_MB`); a RAM pool or the SSD tier (the pool keeps its old path); a real refusal by Windows.
 - **Experts sent ahead (`TIERLM_Q4X_PREFILL_AHEAD=1`, off):** no independent check; the server; replies after a prompt; 8 GB
   whole prompts; other models.
-- **The evening's reply work:** the 5090, any zip, the chat page, a KV type but f16, pictures, several connections, Flash-Next
+- **The evening's reply work (in 0.9.16):** the 5090, the chat page, a KV type but f16, pictures, several connections, Flash-Next
   and Nemotron (they use the wide read too), the sampling fix with NemoChonk and Qwen3.6.
 - **0.9.15 as released:** the 5090, the 3070 laptop, the chat page, its start files, NemoChonk with the zip's own program,
   chats past 11,440 tokens. Whether Defender takes it.
