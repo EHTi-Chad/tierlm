@@ -32,6 +32,13 @@ the project, making the design calls, and testing and debugging it on real hardw
 Gemma 3 and 4, gpt-oss, DeepSeek V2 / V3 / V4 Flash, GLM-4.7-Flash, Nemotron 3.5, Inkling 2 and SenseNova-Loop. A web page lets you pick a model and chat; an OpenAI-compatible API
 serves your other apps, also with no page or browser at all. AMD, Intel and PCs with no graphics card, and the Flint model: version 0.9.12 still runs them.
 
+### New in 0.9.16: Qwen4 reads long prompts faster again, most of all when it spills to RAM
+
+- **Qwen4-35B-A3B NVFP4 on an RTX 5080** (128K, 16-bit, 4,096-token pieces): **9,953 tok/s against 7,996** with the whole 16 GB card,
+  8,942 against 7,337 with the card held to 12 GB, and **6,732 against 3,122** with it held to 8 GB (not real 8 and 12 GB cards).
+- **Experts kept in RAM reach the card faster on small cards:** when Windows refuses to lock all of that RAM in place at once, tierlm now locks it a layer at a time.
+- Replies are the same speed, and the answers are unchanged. Not yet measured on an RTX 5090.
+
 ### New in 0.9.15: long prompts up to 3 times as fast, faster replies, much faster on 8 GB cards
 
 - **Long prompts, tokens a second (16-bit context memory).** RTX 5090: Qwen4-35B-A3B NVFP4, 65,300 tokens at 256K: **13,600 to 14,600 against
