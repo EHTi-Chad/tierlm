@@ -35,7 +35,8 @@ what Basalt does differently. Start with its part 1 (streams as BF16). On the 50
 - **The 5090's card:** his floor test of a current build; timing what is switched off for it (`TIERLM_Q4X_GROUP=1`,
   `TIERLM_DRAFT_COST_WHOLE=1`, `TIERLM_DFL_ROUND=32`); prompts at once for gpt-oss and Gemma 4 (their files are there).
 - **AMD:** publish the review2 zip? Then the RX 9070 XT user's report: their log first (`rebuild/plan/amd-test-0.9.15.md`).
-- **Muse Glimmer 1.5 30B**, for the build after 0.9.15: which PC, and when.
+- **Muse Glimmer 1.5 30B is the next model to add**, for the build after 0.9.15; not now. Which PC, and when: his word.
+  What is known of it and the order of work: `rebuild/plan/muse-glimmer.md`.
 - DeepSeek V4's prompt reader on by default? Prompts about 4 times as fast, replies 2 to 15% slower.
 - Should the automatic setting let VRAM experts follow when a model spills to the SSD? About twice as fast in two models.
 - The floor test: is five prompts the minimum, and do replies with thinking on count?
