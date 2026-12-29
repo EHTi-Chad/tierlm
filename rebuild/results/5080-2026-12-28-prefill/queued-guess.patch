@@ -1,0 +1,304 @@
+diff --git a/engine/families/qwen4exp/q4x.h b/engine/families/qwen4exp/q4x.h
+index 6cbbf0c..ea531c2 100644
+--- a/engine/families/qwen4exp/q4x.h
++++ b/engine/families/qwen4exp/q4x.h
+@@ -365,6 +365,7 @@ struct CheckRules {
+     std::vector<int32_t> banned;            // never picked
+     const std::vector<DraftList> * q = nullptr;     // ratio: a list per guess
+     std::mt19937 * rng = nullptr;           // sampled: moved on by exactly the outputs the host's sampler would take
++    int chain = 0;                          // the DFlash drafter's next guess may follow on the card at once: 1 sampled (with rng), 2 greedy; 0 no
+ };
+ // Why a check with these rules can't be accepted on the card (null: it can)
+ inline const char * check_refuse(const CheckRules & r) {
+diff --git a/engine/families/qwen4exp/q4x_dflash.cuh b/engine/families/qwen4exp/q4x_dflash.cuh
+index b70fe69..63dd608 100644
+--- a/engine/families/qwen4exp/q4x_dflash.cuh
++++ b/engine/families/qwen4exp/q4x_dflash.cuh
+@@ -5,6 +5,7 @@
+ // Semantics: src/dflash.cpp (dflash_ctx_nodes, dflash_block_nodes, DflashSelector::walk). Columns n from device memory.
+ #pragma once
+ #include "q4x_kernels.cuh"
++#include "../../kernels/sampler.cuh"
+ 
+ namespace tlm {
+ namespace q4x {
+@@ -21,6 +22,12 @@ struct DflIn {
+     float u[WMAX];
+     float sharp;                        // sampled guesses are drawn at temperature 1 / sharp
+ };
++// A guess queued behind the check whose words it follows (dfl_chain): everything but what only the check knows, which k_dfl_arm fills in on the card
++struct DflChainIn {
++    DflIn t;
++    int pos0, n_u;                      // the check's first position; numbers in u
++    float u[kSmpDraws + WMAX];          // the uniforms from the check's first draw on: the guess's own start where the check's end
++};
+ 
+ #if defined(TLM_HOST_EMU)
+ static inline float dfl_mul(float a, float b) { return a * b; }      // (the emulator is built without contraction)
+@@ -33,6 +40,24 @@ static __device__ __forceinline__ float dfl_mul(float a, float b) { return __fmu
+ static __device__ __forceinline__ float dfl_add(float a, float b) { return __fadd_rn(a, b); }
+ #endif
+ 
++// n_keep, last, drawn: the check's report (guesses kept), its last word (the guess's anchor), the generator outputs it took
++__global__ void k_dfl_arm(const DflChainIn * a, const int32_t * n_keep, const int32_t * last, const int32_t * drawn, DflIn * d) {
++    tlm_pdl_wait();
++    if (blockIdx.x == 0 && threadIdx.x == 0) {
++        const int k = *n_keep, u0 = *drawn, B = a->t.sb.n;
++        *d = a->t;
++        d->sc.n = d->sc.n_keep = k + 1; d->sc.pos0 = a->pos0; d->sc.undo = 0;
++        d->sb.pos0 = d->ss.pos0 = a->pos0 + k + 1;
++        for (int c = 0; c < WMAX; ++c) {
++            d->sc.pos[c] = a->pos0 + (c < k ? c : k);
++            d->sb.pos[c] = d->ss.pos[c] = a->pos0 + k + 1 + c;
++            d->u[c] = d->sample && c < B - 1 && u0 + c < a->n_u ? a->u[u0 + c] : 0.0f;
++        }
++        d->ids[0] = *last;
++    }
++    tlm_pdl_trigger();
++}
++
+ // res (+= a, if a) then x = rms(res) w: to xo (floats, if set) and xq (8-bit blocks, if set). One block of 256 a column.
+ struct DflNormP {
+     const float * a;
+diff --git a/engine/families/qwen4exp/q4x_engine.cu b/engine/families/qwen4exp/q4x_engine.cu
+index a62cb25..0876fb4 100644
+--- a/engine/families/qwen4exp/q4x_engine.cu
++++ b/engine/families/qwen4exp/q4x_engine.cu
+@@ -206,7 +206,7 @@ public:
+     bool family = false;
+     rstream_t stream{}, side{};
+ #if !defined(TLM_HOST_EMU)
+-    cudaEvent_t ev_fork = nullptr, ev_join = nullptr;
++    cudaEvent_t ev_fork = nullptr, ev_join = nullptr, ev_chk = nullptr;
+     cudaGraphExec_t graphs[5][WMAX + 1] = {};   // a step, an undoable check, a prompt's window (no_head); several conversations' step, their window without the head
+     int cc_major = 0;
+ #endif
+@@ -367,6 +367,8 @@ public:
+     std::vector<float> pend;            // context rows not yet written (host): pend_n rows from position pend_pos
+     int pend_n = 0, pend_pos = 0, dfl_cap = 0, TW = 0;
+     bool pend_dev = false;              // the pending rows are in dtap on the card (dfl_take_taps), not in pend
++    DflChainIn * h_dch = nullptr, * d_dch = nullptr;    // (dfl_chain)
++    int chain_n = 0, chain_pos = -1;    // the rows a queued guess has folded in already (dfl_take_taps has nothing left to do for them)
+     DflIn * h_dinc = nullptr;           // (dfl_take_taps' own update: its inputs, apart from the guess's h_din)
+     // a check's rows from the card written at once, before the host's next guess (TIERLM_Q4X_DFL_CTX_NOW=0: by the guess)
+     const bool dfl_ctx_now = !(std::getenv("TIERLM_Q4X_DFL_CTX_NOW") && std::getenv("TIERLM_Q4X_DFL_CTX_NOW")[0] == '0');
+@@ -637,7 +639,13 @@ public:
+     }
+     int * h_hcr_gave = nullptr;             // host memory: a wait inside a mixer passed its bound
+     // the stream's end, and whether every mixer in it got what it waited for
+-    bool sync_step(std::string & e2) {
++    bool sync_step(std::string & e2, bool chained = false) {
++#if !defined(TLM_HOST_EMU)
++        if (chained) {                  // (the next guess is queued behind the check: only the check is waited for)
++            const cudaError_t e = cudaEventSynchronize(ev_chk);
++            if (e != cudaSuccess) { e2 = std::string("the step failed: ") + cudaGetErrorString(e); return false; }
++        } else
++#endif
+         if (!r_sync(stream, e2)) return false;
+         if (h_ple_ready && ((volatile int *) h_ple_ready)[1]) { e2 = "a check waited too long for its n-gram rows (TIERLM_Q4X_LATE_PLE=0 reads them first, as before)"; return false; }
+         if (h_hcr_gave && *(volatile int *) h_hcr_gave) { e2 = "a mixer's wait for its first half ran out (TIERLM_Q4X_HC_READ=0 runs the mixers as before)"; return false; }
+@@ -1535,7 +1543,9 @@ public:
+         }
+ #endif
+         std::string e2;
+-        if (!sync_step(e2)) { err = e2; return 1; }
++        const bool chained = dfl_chain(W, pos0, r);
++        if (!err.empty()) { (void) r_sync(stream, e2); return 1; }
++        if (!sync_step(e2, chained)) { err = e2; return 1; }
+         if (!rg.finish()) { err = "the RAM experts' worker didn't answer this check"; return 1; }
+         gap_host(6);
+         if (o.graphs) gap_take(W);
+@@ -1544,6 +1554,11 @@ public:
+         rep.n_keep = hr.n_keep; rep.n_out = hr.n_out; rep.stop = hr.stop != 0;
+         for (int i = 0; i < 16; ++i) rep.tokens[i] = hr.tokens[i];
+         if (r.temperature > 0.0f) r.rng->discard((unsigned long long) hc_out->drawn);
++        if (chained) {                                      // (what the card has filled in for the queued guess: it is ahead's from here on)
++            ahead.on = true; ahead.anchor = hr.tokens[hr.n_out - 1]; ahead.pos = pos0 + hr.n_keep + 1; ahead.sample = r.chain == 1;
++            for (int c = 0; c < WMAX; ++c) ahead.u[c] = r.chain == 1 && c < m.dfl.block - 1 ? h_dch->u[hc_out->drawn + c] : 0.0f;
++            chain_n = hr.n_keep + 1; chain_pos = pos0; ++chain_made;
++        }
+         if (out_hid && o.want_hidden) std::memcpy(out_hid, h_hid, (size_t) n * hid_w() * 4);
+         if (out_taps && !o.tap_layers.empty()) std::memcpy(out_taps, h_taps, (size_t) n * o.tap_layers.size() * E * 4);
+         if (out_idx && m.n_qsa > 0) std::memcpy(out_idx, h_idx, (size_t) n * m.n_qsa * m.qsa_dim * 4);
+@@ -1904,6 +1919,7 @@ public:
+     // and DflashSelector::walk do them; one graph a width of context rows folded in (0..16), one for updates alone ----
+ #if !defined(TLM_HOST_EMU)
+     cudaGraphExec_t dgraphs[2][WMAX + 1] = {}, dcgraphs[2][WMAX + 1] = {};   // [pend_dev]
++    cudaGraphExec_t dchgraphs[WMAX + 1] = {};                                 // dfl_chain's
+     cudaGraphExec_t dagraphs[WMAX + 1] = {};                                  // dfl_take_taps' updates
+     cudaGraphExec_t dpgraphs[3][WMAX + 1] = {};                               // (TIERLM_Q4X_DFL_PROF=3's parts)
+ #endif
+@@ -2244,6 +2260,7 @@ public:
+     int dfl_context(const float * taps, int n, int pos0) override {
+         if (!m.dfl.on || family) { err = "no DFlash drafter in this engine"; return 1; }
+         if (n <= 0) return 0;
++        chain_n = 0;
+         if (dfl_drop_ahead()) return 1;
+         if (pend_dev && pend_n > 0 && dfl_flush(pend_n)) return 1;     // (rows from the card first: they come before these)
+         const int skip = n > m.dfl.window ? n - m.dfl.window : 0;      // (only the last window rows can be seen)
+@@ -2262,6 +2279,12 @@ public:
+         if (!m.dfl.on || family) { err = "no DFlash drafter in this engine"; return 1; }
+         if (o.tap_layers.empty() || !taps) { err = "this engine keeps no taps"; return 1; }
+         if (n <= 0) return 0;
++        if (chain_n > 0) {                                  // (the queued guess has written these rows)
++            const int cn = chain_n;
++            chain_n = 0;
++            if (n == cn && pos0 == chain_pos && pend_n == 0) return 0;
++            if (dfl_forget(pos0)) return 1;                 // (other rows than it took: they go, then the usual way)
++        }
+         if (dfl_drop_ahead()) return 1;
+         if (n > WMAX) { err = "more taps than a step has"; return 1; }
+         int off = 0;
+@@ -2290,6 +2313,52 @@ public:
+         }
+         return 0;
+     }
++    // The drafter's update with the check's kept rows and its next guess, queued behind the check: the card goes on without waiting for the host to read the
++    // check's report and launch them. The same kernels on the same numbers as dfl_take_taps and dfl_guess_ahead, which find it done. The draft vocabulary gets the
++    // check's new words one guess later. TIERLM_Q4X_CHAIN_GUESS=0: off; AMD: only with =1 (never run there)
++#if defined(TLM_HIP)
++    const bool dfl_chain_on = std::getenv("TIERLM_Q4X_CHAIN_GUESS") && std::getenv("TIERLM_Q4X_CHAIN_GUESS")[0] == '1';
++#else
++    const bool dfl_chain_on = !(std::getenv("TIERLM_Q4X_CHAIN_GUESS") && std::getenv("TIERLM_Q4X_CHAIN_GUESS")[0] == '0');
++#endif
++    long chain_made = 0, chain_used = 0;
++    bool dfl_chain(int W, int pos0, const CheckRules & r) {     // (after the check's graph; true: ev_chk marks the check's end)
++#if defined(TLM_HOST_EMU)
++        (void) W; (void) pos0; (void) r;
++        return false;
++#else
++        chain_n = 0;
++        const Drafter & d = m.dfl;
++        if (!r.chain || !d_dch || !h_dch || !d.on || family || !d.embd.data || !dfl_ctx_now || !o.graphs || dprof_mode || dprof || prof_every || prof_uncaptured() || pend_n > 0 || ahead.on ||
++            W > dfl_cap || o.tap_layers.empty() || !taps || (r.chain == 1 && !(r.temperature > 0.0f && r.rng))) return false;
++        DflChainIn & a = *h_dch;
++        const int B = d.block, S1 = B - 1;
++        std::memset(&a.t, 0, sizeof a.t);
++        a.t.sb.n = a.t.sb.n_keep = B; a.t.ss.n = a.t.ss.n_keep = S1;
++        for (int c = 0; c < WMAX; ++c) a.t.ids[c] = d.mask_id;
++        a.t.sample = r.chain == 1 ? 1 : 0; a.t.sharp = dfl_sharp;
++        a.pos0 = pos0; a.n_u = kSmpDraws + WMAX;
++        if (r.chain == 1) {                                 // (as Model::engine_dflash_ahead draws them: one of the generator's outputs a number)
++            std::mt19937 g = *r.rng;
++            std::uniform_real_distribution<float> ud(0.0f, 1.0f);
++            for (float & x : a.u) x = ud(g);
++        }
++        if (cudaEventRecord(ev_chk, stream) != cudaSuccess) { (void) cudaGetLastError(); return fail("the check's event failed"); }
++        const bool was = pend_dev;
++        pend_dev = true;                                    // (the rows are the card's own)
++        const bool ok = run_rec(&dchgraphs[W], "dflash-chain", W, [&] {
++            cur = &d_din->sc;
++            copy(d_dch, h_dch, sizeof(DflChainIn), H2D);
++            go("k_dfl_arm", k_dfl_arm, dim3(1), dim3(1), 0, (const DflChainIn *) d_dch, (const int32_t *) &c_out->rep.n_keep, (const int32_t *) &c_in->tok[0], (const int32_t *) &c_out->drawn, d_din);
++            copy(dtap, taps, (size_t) W * TW * 4, D2D);
++            return dfl_ctx_part(W, true) && dfl_block_part();
++        });
++        pend_dev = was;
++        if (!ok) { if (err.empty()) err = "the queued guess failed"; return false; }
++        r_kick(stream);
++        return true;
++#endif
++    }
+     // a guess started ahead: what it was made for; its results are good until the next guess or change of the context
+     struct Ahead { bool on = false; int32_t anchor = -1; int pos = -1; bool sample = false; float u[WMAX] = {}; } ahead;
+     int dfl_drop_ahead() {                                  // (its inputs and results are about to be written again: it ends first)
+@@ -2302,6 +2371,9 @@ public:
+     int dfl_guess_ahead(int32_t anchor, int pos, const float * uniforms, const float * rows) override {
+         const Drafter & d = m.dfl;
+         if (!d.on || family || dprof_mode || pend_n > 0 || (!d.embd.data && (!rows || !dfl_mask_rows)) || anchor < 0 || anchor >= m.n_vocab || pos < 0 || !o.graphs) return 1;
++        bool same = ahead.on && ahead.anchor == anchor && ahead.pos == pos && ahead.sample == (uniforms != nullptr);
++        for (int c = 0; same && uniforms && c < d.block - 1; ++c) same = ahead.u[c] == uniforms[c];
++        if (same) { ++chain_used; return 0; }               // (queued behind the check already)
+         if (dfl_drop_ahead()) return 1;
+         if (!d.embd.data) std::memcpy(h_demb, rows, (size_t) E * 4);
+         dfl_stage(0);
+@@ -2347,6 +2419,7 @@ public:
+     }
+     int dfl_forget(int from) override {
+         if (!m.dfl.on || family) { err = "no DFlash drafter in this engine"; return 1; }
++        chain_n = 0;
+         if (dfl_drop_ahead()) return 1;
+         if (pend_n > 0 && from < pend_pos + pend_n) {
+             const int keep = from > pend_pos ? from - pend_pos : 0;
+@@ -3814,7 +3887,7 @@ public:
+         if (family) stream = (rstream_t) o.stream;
+         else if (cudaSetDevice(o.device) != cudaSuccess || cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) != cudaSuccess) return fail("couldn't make a GPU stream");
+         if (cudaStreamCreateWithFlags(&side, cudaStreamNonBlocking) != cudaSuccess || cudaEventCreateWithFlags(&ev_fork, cudaEventDisableTiming) != cudaSuccess ||
+-            cudaEventCreateWithFlags(&ev_join, cudaEventDisableTiming) != cudaSuccess) return fail("couldn't make a GPU stream");
++            cudaEventCreateWithFlags(&ev_join, cudaEventDisableTiming) != cudaSuccess || cudaEventCreateWithFlags(&ev_chk, cudaEventDisableTiming) != cudaSuccess) return fail("couldn't make a GPU stream");
+ #if !defined(TLM_HIP)
+         cudaDeviceGetAttribute(&cc_major, cudaDevAttrComputeCapabilityMajor, o.device);
+         // (tests: an older card's choices on this one, in a build for that card's code alone, which the driver compiles for this card: TIERLM_Q4X_TEST_CC=8)
+@@ -4278,6 +4351,8 @@ public:
+         if (!r_alloc_host((void **) &h_din, sizeof(DflIn)) || !r_alloc_host((void **) &h_dinc, sizeof(DflIn)) || !r_alloc_host((void **) &h_dtaps, (size_t) cw * TW * 4) ||
+             !r_alloc_host((void **) &h_dout, (size_t) (2 * WMAX + 2 * WMAX * DFL_KMAX) * 4) || !r_alloc_host((void **) &h_demb, (size_t) E * 4))
+             return fail("couldn't pin host memory for the drafter");
++        void * dch = nullptr;                            // (without it the guesses aren't queued behind the checks)
++        if (dfl_chain_on && r_alloc_host((void **) &h_dch, sizeof(DflChainIn)) && r_alloc(&dch, sizeof(DflChainIn))) { dfl_extra.push_back({dch, sizeof(DflChainIn)}); d_dch = (DflChainIn *) dch; }
+         if (dfl_prompt) {                                // (without this memory a prompt's rows go the old way)
+             bool ok = r_alloc_host((void **) &h_drows, (size_t) kDflRounds * cw * TW * 4) && r_alloc_host((void **) &h_dsc, kDflRounds * sizeof(Step));
+ #if !defined(TLM_HOST_EMU)
+@@ -4614,6 +4689,8 @@ public:
+         for (auto & gg : dgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
+         for (auto & gg : dcgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
+         for (auto & g : dagraphs) if (g) cudaGraphExecDestroy(g);
++        for (auto & g : dchgraphs) if (g) cudaGraphExecDestroy(g);
++        if (chain_made && std::getenv("TIERLM_Q4X_DFLASH_CHECK")) std::fprintf(stderr, "DFlash on the engine: %ld guesses queued behind their checks, %ld of them the ones asked for\n", chain_made, chain_used);
+         if (dmgraph) cudaGraphExecDestroy(dmgraph);
+         for (auto & ev : dfl_ev) if (ev) cudaEventDestroy(ev);
+         for (auto & gg : dpgraphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
+@@ -4629,6 +4706,7 @@ public:
+         dn_free();
+         if (ev_fork) cudaEventDestroy(ev_fork);
+         if (ev_join) cudaEventDestroy(ev_join);
++        if (ev_chk) cudaEventDestroy(ev_chk);
+         if (side) cudaStreamDestroy(side);
+         if (stream && !family) cudaStreamDestroy(stream);
+ #endif
+@@ -4651,7 +4729,7 @@ public:
+         if (h_hcr_gave) r_free_host(h_hcr_gave);
+         if (h_ple_ready) r_free_host(h_ple_ready);
+         for (void * p : {(void *) h_pfst, (void *) h_pos, (void *) h_pf, (void *) h_xsc, (void *) h_cx, (void *) h_cy, (void *) h_d4tok}) if (p) r_free_host(p);
+-        for (void * p : {(void *) h_din, (void *) h_dinc, (void *) h_dtaps, (void *) h_drows, (void *) h_dsc, (void *) h_dout, (void *) h_demb, (void *) h_cstep, (void *) hm_ce, (void *) hm_ch, (void *) h_cmt}) if (p) r_free_host(p);
++        for (void * p : {(void *) h_din, (void *) h_dinc, (void *) h_dch, (void *) h_dtaps, (void *) h_drows, (void *) h_dsc, (void *) h_dout, (void *) h_demb, (void *) h_cstep, (void *) hm_ce, (void *) hm_ch, (void *) h_cmt}) if (p) r_free_host(p);
+         if (h_sh) r_free_host(h_sh);
+         for (void * p : {(void *) h_step, (void *) h_embd, (void *) h_tok, (void *) h_ple, (void *) h_logits, (void *) h_idx, (void *) h_hid, (void *) h_taps,
+                           (void *) hc_out, (void *) hc_in, (void *) hc_q, (void *) hc_row, (void *) h_picks, (void *) h_mstep, (void *) hm_e, (void *) hm_h, (void *) hm_hout, (void *) hm_logit, (void *) hm_pick, (void *) hch_in, (void *) hch_row}) if (p) r_free_host(p);
+diff --git a/src/model.h b/src/model.h
+index bd0543a..668b57b 100644
+--- a/src/model.h
++++ b/src/model.h
+@@ -110,6 +110,7 @@ public:
+         std::vector<int32_t> flags;               // x, then the guesses: 1 never penalised (skipped), 2 ends the reply
+         const std::vector<Weights>* q = nullptr;
+         std::mt19937* rng = nullptr;              // (temperature > 0)
++        int chain = 0;                            // the drafter's next guess may be queued behind the check: 1 sampled with rng, 2 greedy
+     };
+     bool engine_check_able();
+     void engine_check_arm(CardCheck c);
+diff --git a/src/model_engine.cpp b/src/model_engine.cpp
+index 44cdded..e5e9441 100644
+--- a/src/model_engine.cpp
++++ b/src/model_engine.cpp
+@@ -426,7 +426,7 @@ tlm::q4x::CheckRules q4x_rules(const Model::CardCheck& c) {
+     r.temperature = c.s.temperature; r.top_p = c.s.top_p; r.min_p = c.s.min_p; r.top_k = c.s.top_k;
+     r.repeat_penalty = c.s.repeat_penalty; r.presence_penalty = c.s.presence_penalty; r.frequency_penalty = c.s.frequency_penalty;
+     r.repeat_last_n = c.s.repeat_last_n;
+-    r.ratio = c.ratio; r.recent = c.recent; r.flags = c.flags; r.q = c.q; r.rng = c.rng;
++    r.ratio = c.ratio; r.recent = c.recent; r.flags = c.flags; r.q = c.q; r.rng = c.rng; r.chain = c.chain;
+     return r;
+ }
+ int q4x_check(void* p, int n, int pos0, const int32_t* toks, const float* embd, const float* ple, const Model::CardCheck* c,
+diff --git a/src/speculate.cpp b/src/speculate.cpp
+index ea3f8cb..4df7dd4 100644
+--- a/src/speculate.cpp
++++ b/src/speculate.cpp
+@@ -549,6 +549,8 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
+             cc.flags.resize((size_t)k + 1);
+             for (int i = 0; i <= k; ++i) cc.flags[(size_t)i] = ((size_t)i < cr.skip.size() && cr.skip[(size_t)i] ? 1 : 0) | (i > 0 && stop(drafts[(size_t)i - 1]) ? 2 : 0);
+             cc.q = &qs; cc.rng = card_rng_;
++            if (m_.has_dflash() && !draft_src_ && n_draft_ > 0 && dfl_rest_ == 0 && dfl_next_ == P && dfl_pend_.empty() && room > k + 1)
++                cc.chain = !dist_ ? 2 : card_rng_ && card_rng_ == rng_ && cr.s.temperature > 0.0f ? 1 : 0;   // (engine_dflash_ahead asks for the same guess after the check)
+             m_.engine_check_arm(std::move(cc));
+         }
+     }

@@ -186,3 +186,5 @@ was slower.
 - With sampling, whether a guess is checked may depend only on what is known before its word is drawn. Cutting guesses back afterwards, by anything the drawn words changed, makes replies lean.
 - To test sampling, log the model's own chances beside each word that comes out (`TIERLM_SPEC_ROWS`, `rows.py`): it needs no second run. Counts from two loads differ by themselves: other experts in VRAM, other rounding.
 - One sampled reply differs from the next by about 5%: 15 replies each way can't show a gain of 1 to 2%. Use the same greedy text for kernels, recorded guesses for guess rules.
+- A new path that shows "the same text, no gain" may never have run: give it a counter and read it before believing the times.
+- A prompt kernel waits for its loads more than for its products: time it once without loads and once without products. Working copies can be laid out as the blocks fetch them, whole tiles in one piece.

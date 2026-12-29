@@ -32,6 +32,7 @@
 #include "../../kernels/mla.cuh"
 #include "../../kernels/gemm_fp4.cuh"
 #include "../../kernels/gemm_u8.cuh"
+#include "../../kernels/gemm_i8.cuh"
 #if defined(TLM_NV4)
 #include "../../kernels/gemm_nv4.h"
 #endif
@@ -2727,6 +2728,11 @@ public:
     uint8_t * u8buf = nullptr;
     size_t u8_room = 0;
     int u8_min = 192;                                   // (tokens from which it pays; TIERLM_Q4X_UNPACK_MIN)
+    // TIERLM_Q4X_PREFILL_I8=1: dense products in whole numbers over 128, not scaled every 16 or 32 (the two above; gemm_i8.cuh: both sides rounded once more, about
+    // twice as fast). Off: run with Qwen4 NVFP4 only (5080-2026-12-28-prefill). Its rewritten weights and inputs have their own place on the card
+    bool pf_i8 = false;
+    uint8_t * i8w = nullptr, * i8x = nullptr;
+    size_t i8w_room = 0, i8x_room = 0;
     bool pf_upgate = false;                             // (TIERLM_Q4X_HC_UPGATE=0: not) a mixer's up product and its gate in one kernel (k_pf_hc_upgate; the same bits)
     bool pf_fp4 = false;                                // TIERLM_Q4X_PREFILL_FP4=0: NVFP4 experts by gemm.cuh's kernel (gemm_fp4.cuh; NVIDIA sm_90+)
     bool pf_fuse = false;                               // TIERLM_Q4X_PREFILL_FUSE=1: their gate, up and SwiGLU in one kernel (GF4_GLU); off unless asked for
@@ -2776,6 +2782,36 @@ public:
         if (grouped) { p.t_exp = mte; p.t_p0 = mtp0; p.t_n = mtn; p.ntiles = mnt; }
         if (grouped && pf_grp) { p.w = pf_grp->w; p.t_exp += pf_grp->t0; p.t_p0 += pf_grp->t0; p.t_n += pf_grp->t0; p.ntiles += pf_grp->ord; }
 #if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
+        if (pf_i8 && i8w && !grouped && parts == 1 && N >= u8_min && gemm_i8_ok(p, parts) && (size_t) gi8_bytes(N, K) <= i8x_room) {
+            const int most = (int) std::min<int64_t>((int64_t) i8w_room / gi8_bytes(kGq8B, K) * kGq8B, 65536 - kGq8B);
+            bool known = false;
+            switch (w.type) {
+#define X(T) case T: known = gi8_type<T>(); break;
+                Q4_TYPES(X)
+#undef X
+                default: break;
+            }
+            if (known && most > 0) {
+                const unsigned gk = (unsigned) ((K / kGi8Run + 7) / 8);
+                go("k_gi8_x", k_gi8_x, dim3(gk, (unsigned) N), dim3(256), 0, x, xs, K, i8x);
+                const GemmArgs whole = p;
+                for (int r = 0; r < whole.M; r += most) {
+                    GemmArgs q = whole;
+                    q.M = std::min(most, whole.M - r); q.w = i8w; q.y = whole.y + r;
+                    const uint8_t * from = whole.w + (int64_t) r * whole.row_bytes;
+                    switch (w.type) {
+#define X(T) case T: if constexpr (gi8_type<T>()) go("k_gi8_w<" #T ">", k_gi8_w<T>, dim3(gk, (unsigned) q.M), dim3(256), 0, from, whole.row_bytes, K, i8w); break;
+                        Q4_TYPES(X)
+#undef X
+                        default: break;
+                    }
+                    const dim3 g((unsigned) ((N + kGq8B - 1) / kGq8B), (unsigned) ((q.M + kGq8B - 1) / kGq8B), (unsigned) parts);
+                    if (cc_major >= 9) go("k_gemm_i8<bulk>", k_gemm_i8<true>, g, dim3(kGq8Threads), gemm_i8_smem(), q, (const uint8_t *) i8x, part_stride);
+                    else go("k_gemm_i8", k_gemm_i8<false>, g, dim3(kGq8Threads), gemm_i8_smem(), q, (const uint8_t *) i8x, part_stride);
+                }
+                return err.empty();
+            }
+        }
         if (pf_q8 && w.type == T_Q8_0 && !grouped && gemm_q8_ok(p, parts)) {
             const dim3 g((unsigned) ((N + kGq8B - 1) / kGq8B), (unsigned) ((p.M + kGq8B - 1) / kGq8B), (unsigned) parts);
             if (pf_q8_runs) go("k_gemm_q8<runs>", k_gemm_q8<true>, g, dim3(kGq8Threads), gemm_q8_smem(true), p, part_stride);
@@ -3846,6 +3882,8 @@ public:
         { const char * qe = std::getenv("TIERLM_Q4X_PREFILL_Q8"); pf_q8 = cc_major >= 8 && !(qe && qe[0] == '0') && opt((const void *) k_gemm_q8<false>, gemm_q8_smem(false));
           const char * up8 = std::getenv("TIERLM_Q4X_PREFILL_UNPACK");
           pf_u8 = cc_major >= 8 && !(up8 && up8[0] == '0') && opt((const void *) k_gemm_u8<true, false>, gemm_u8_smem()) && opt((const void *) k_gemm_u8<false, true>, gemm_u8_smem()) && opt((const void *) k_gemm_u8<false, false>, gemm_u8_smem());
+          const char * ie = std::getenv("TIERLM_Q4X_PREFILL_I8");
+          pf_i8 = cc_major >= 8 && ie && ie[0] == '1' && (cc_major >= 9 ? opt((const void *) k_gemm_i8<true>, gemm_i8_smem()) : opt((const void *) k_gemm_i8<false>, gemm_i8_smem()));
           if (const char * me = std::getenv("TIERLM_Q4X_UNPACK_MIN")) u8_min = std::max(1, std::atoi(me));
           const char * re = std::getenv("TIERLM_Q4X_Q8_RUNS"); pf_q8_runs = pf_q8 && !(re && re[0] == '0') && opt((const void *) k_gemm_q8<true>, gemm_q8_smem(true));
           const char * ge = std::getenv("TIERLM_Q4X_HC_UPGATE"); pf_upgate = pf_q8 && !(ge && ge[0] == '0') &&
@@ -3973,6 +4011,19 @@ public:
         if (prof_every) { prof_ev.resize(kProfEv); for (auto & e : prof_ev) cudaEventCreate(&e); }   // (made here, not during a capture)
 #endif
 #if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
+        if (pf_i8 && o.prompts) {                           // (both places before the load counts what is left; without them the kernels above)
+            size_t wide = 0;
+            auto see = [&](const Mat & w, int n) { if ((w.data || w.nb1) && !ftype_ok(w.type)) wide = std::max(wide, (size_t) gi8_bytes(n, (int) w.ne0)); };
+            for (const Layer & L : m.layers) {
+                for (const Mat * w : {&L.qkvz, &L.qkv, &L.z, &L.ba, &L.beta, &L.alpha, &L.ssm_out, &L.wq, &L.wk, &L.wv, &L.wo, &L.gate_s, &L.up_s, &L.down_s}) see(*w, pf_cap());
+                for (const Mixer * mx : {&L.mix_attn, &L.mix_ffn}) for (const Mat * w : {&mx->di, &mx->down, &mx->inj, &mx->up}) see(*w, std::min(pf_cap(), pf_sub()));
+                if (!L.router.data) for (const Mat * w : {&L.gate, &L.up, &L.gate_up, &L.down}) see(*w, pf_cap());
+            }
+            i8w_room = (size_t) sms * 384 << 10; i8x_room = wide;
+            if (!wide) pf_i8 = false;
+            else if (!r_alloc((void **) &i8w, i8w_room + i8x_room)) { i8w = nullptr; pf_i8 = false; std::fprintf(stderr, "engine: no room for a prompt's products in whole numbers (%.0f MB)\n", (i8w_room + i8x_room) / 1e6); }
+            else { i8x = i8w + i8w_room; std::fprintf(stderr, "engine: prompts: dense products in whole numbers (%.0f MB on the card)\n", (i8w_room + i8x_room) / 1e6); }
+        }
         if (pf_u8 && o.prompts) {                           // (its place, when a dense matrix has a type that is unpacked)
             const char * of = nullptr;
             auto see = [&](const Mat & w) {
@@ -4602,7 +4653,7 @@ public:
 
     ~Impl() override {
 #if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
-        if (u8buf) { std::string e8; (void) r_sync(stream, e8); r_free(u8buf); }
+        if (u8buf || i8w) { std::string e8; (void) r_sync(stream, e8); if (u8buf) r_free(u8buf); if (i8w) r_free(i8w); }
 #endif
 #if !defined(TLM_HOST_EMU)
         (void) dfl_drop_ahead();
