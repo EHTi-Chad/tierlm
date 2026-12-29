@@ -1,6 +1,6 @@
 # tierlm: status
 
-**As of Dec 29, 2026, 2:55 PM (Toronto), on `rebuild`.** Written by `/handoff`; the next one replaces it.
+**As of Dec 29, 2026, 3:40 PM (Toronto), on `rebuild`.** Written by `/handoff`; the next one replaces it.
 
 ## Released
 - **0.9.16 is "Latest"** (Dec 29; NVIDIA RTX 20 to 50; code of `abac34d`, tag on `949c462`). On by default: four faster
@@ -24,20 +24,19 @@ His 0.9.16 test: `rebuild/results/5090-2026-12-29-chad-0.9.16`. On the 5080 the 
 on the whole card and about twice as fast with the card held to 8 GB (`check-all`).
 
 ## Current task
-**Prompts as fast as Basalt** (`rebuild/plan/prefill-teams.md`). Done and on by default: mixers on BF16 streams, attention and
-DeltaNet second versions, the exact whole-number kernel, page-locking by parts. Written and off: experts sent ahead of the picks
-(`TIERLM_Q4X_PREFILL_AHEAD=1`; its builder measured 16 to 23% more, identical output; `experts-ahead`).
+**Qwen4's replies, toward the 560 floor:** `rebuild/plan/replies-prep.md` has what to build on the 5080 PC (each change behind
+a switch that is off) and the run list for the night on the 5090. Prompts are parked at his 18,262 tok/s (Chad, Dec 29).
 
 ## Next, in this order
-1. An independent check of experts sent ahead (server, replies, 8 GB, a second model); on by default if it holds.
-2. Several pieces through a layer at once (the plan's "B"): fewer bytes over the bus on small cards.
-3. Qwen4's replies: `rebuild/plan/basalt-agents.md`, results so far in `5080-2026-12-28-replies`.
+1. The reply changes of `replies-prep.md`, built and proven on the 5080 (same text, no crash), then timed on the 5090.
+2. An independent check of experts sent ahead (`TIERLM_Q4X_PREFILL_AHEAD=1`, off in 0.9.16); on by default if it holds.
+3. Several pieces through a layer at once (`prefill-teams.md`, "B"): fewer bytes over the bus on small cards.
 4. The new prompt paths and the exact kernel for other models (right first, then speed).
 5. Pictures read at once (now 16 tokens at a time): start at `pf_refuse` and `!image` in `engine_step`.
 
 ## Waiting on Chad
 - **0.9.16:** the rest of his test on his PCs (NemoChonk, an ordinary model); what he finds decides the next fix.
-- **The 5090's card:** his floor test of the new build; timing what is switched off for it (`TIERLM_Q4X_GROUP=1`,
+- **The 5090's card:** he hands it over at bedtime for the reply measuring (a session on that PC). Also there: timing what is switched off for it (`TIERLM_Q4X_GROUP=1`,
   `TIERLM_DRAFT_COST_WHOLE=1`, `TIERLM_DFL_ROUND=32`); prompts at once for gpt-oss and Gemma 4 (their files are there).
 - **AMD:** publish the review2 zip? Then the RX 9070 XT user's report: their log first (`rebuild/plan/amd-test-0.9.15.md`).
 - **Muse Glimmer 1.5 30B is the next model to add**; not now. Which PC, and when: his word. `rebuild/plan/muse-glimmer.md`.
@@ -57,7 +56,7 @@ DeltaNet second versions, the exact whole-number kernel, page-locking by parts. 
   scores; `lend_full_` stays set; `pf_idx16` writes into `act16p` with no overlap check (misses for Qwen4-35B).
 
 ## Exact next step
-On the 5080 PC: give experts sent ahead its independent check with a fresh agent (the builder's record and what it left
-unproven are in `rebuild/results/5080-2026-12-28-teams/experts-ahead/README.md`). One job on the card at a time.
+On the 5080 PC: read `rebuild/plan/replies-prep.md`, then start its builders (one edits `q4x_engine.cu`, the kernel builders
+write new files only) and the experts-ahead check. Two or three agents, one job on the card at a time, nothing on by default.
 
 Last session transcript: `.claude/transcripts/2026-12-28_23-33_82f15544.txt` (5080 PC only; archive, search it, don't read it)
