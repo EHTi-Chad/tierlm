@@ -10,7 +10,7 @@ Claude's measurements, not confirmed by Chad. Standalone tests with made-up numb
 | the router with `router_plan_fast` | 0.267 | 0.297 | 0.297 | 0.351 | 0.363 | 0.590 |
 | **Less, both** | **0.15** | **0.22** | **0.27** | **0.44** | **0.55** | **1.13** |
 
-Medians (seed 11 to 14 for DeltaNet, 12 for the router); 10 to 90% of the runs lie within 0.005 ms, in the router's first start within 0.025. Every run: `gdn-runs.txt` (4 starts of 40 rounds), `plan-runs.txt` (3 starts of 60). Both write the same bits as the kernels they replace.
+Medians (seed 11 to 14 for DeltaNet, 12 for the router); 10 to 90% of the runs lie within 0.005 ms, in the router's first start within 0.025. Every run: `gdn-runs.txt` (4 starts of 40 rounds), `plan-runs.txt` (2 starts of 60). Both write the same bits as the kernels they replace.
 **What the 5090 will gain is an estimate:** about the same, since both waited for steps in a row and not for the card's width. 0.2 to 0.5 ms of a check by its width.
 
 ## 1. DeltaNet's middle: `engine/kernels/gdn_mid.cuh`, `k_gdn_one`
