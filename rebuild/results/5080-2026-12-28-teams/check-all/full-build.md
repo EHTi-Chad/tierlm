@@ -12,3 +12,12 @@ Full build (`rebuild\referee\pc5080\rel.bat`), Qwen4-35B-A3B NVFP4, 128K, f16, `
   variation between starts, not the switches. 4,049 and 4,163 tokens: the same in all six.
 - On by default: the four prompt paths for Qwen4 on RTX 50 only; page-locking by parts and the staging buffers for fixed RAM
   experts. A RAM pool keeps its old path unless a switch asks. `TIERLM_Q4X_PREFILL_AHEAD` is off: not independently checked.
+
+## The 0.9.16 zip's own server (`dist\tierlm-0.9.16-windows`, whole card, 128K, f16, DFlash 4, no switch set)
+
+- Continued chats with two hidden codes: 4 of 4 right; the log shows all six paths on.
+- Replies, 12 code replies of 400 tokens each after a prompt of about 1,000 tokens, tok/s, in the order run:
+  paths off 297.9, on 283.3, on 294.6, off 282.1. Off mean 290.0, on mean 289.0: no difference shown.
+  (A first run gave 251.6 while the AMD compile check held all eight cores; not counted.)
+- `scripts\check-cards.bat nvidia` (sm_75, 86, 89, 120) and `amd` (gfx1201): both compile.
+- Not done for this zip: the before-a-release list in `PROCESS.md` (every family, spills, pictures, older cards' code).

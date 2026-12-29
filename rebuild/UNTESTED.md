@@ -22,7 +22,13 @@ replaces the older line about the same thing. The change-by-change list up to De
 - Processors other than the two Zen 5s: Intel P and E cores, AVX2-only (preview 9's start-up fix isn't confirmed on one).
 
 ## The work of Dec 28
-- **The whole-number prompt kernel:** every model but Qwen4 NVFP4, the 5090, RTX 20 to 40, the server and chats.
+- **The Dec 29 prompt paths, on by default for Qwen4 on RTX 50 (0.9.16 zip):** the 5090; 256K; any file but NVFP4; a KV type but
+  f16; pictures; each path alone; 65,536-token prompts with all six; the before-a-release list. The first, inexact whole-number
+  kernel (`TIERLM_Q4X_PREFILL_I8=1`) stays off.
+- **Page-locking by parts and the staging buffers, on by default:** any model but Qwen4 NVFP4; a real 8 or 12 GB card (the
+  card was held with `TIERLM_VRAM_MB`); a RAM pool or the SSD tier (the pool keeps its old path); a real refusal by Windows.
+- **Experts sent ahead (`TIERLM_Q4X_PREFILL_AHEAD=1`, off):** no independent check; the server; replies after a prompt; 8 GB
+  whole prompts; other models.
 - **The evening's reply work:** the 5090, any zip, the chat page, a KV type but f16, pictures, several connections, Flash-Next
   and Nemotron (they use the wide read too), the sampling fix with NemoChonk and Qwen3.6.
 - **0.9.15 as released:** the 5090, the 3070 laptop, the chat page, its start files, NemoChonk with the zip's own program,
