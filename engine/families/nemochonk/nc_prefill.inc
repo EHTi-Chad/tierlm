@@ -7,7 +7,9 @@
     // Attention: all columns at once while they see at most `top` positions; past that the decode kernels (indexer, top-k, sparse attention), 16
     // columns at a time.
     static constexpr int kNcPfRing = 3;
-    struct PfBatch { int t0, nt, p0, np; std::vector<std::pair<int, int>> ex; };    // tiles, packed pairs; ex: (expert, place in the buffer), empty: VRAM's
+    struct PfBatch { int t0, nt, p0, np; std::vector<std::pair<int, int>> ex;       // tiles, packed pairs; ex: (expert, place in the buffer), empty: VRAM's
+                     int ahead = 0, wait = -1, cp = -1; };          // (q4x_prefill_ahead.inc) 1: its experts were sent ahead, ex's places are the ring's; 2: sent after
+                                                                    // the picks, once batch `wait` is done; cp: the copy job its launches wait for
     int ncp_pairs = 0, ncp_room = 0, ncp_turn = 0;                  // most pairs and experts a batch, the ring's next buffer
     // (the buffers and the plan are Qwen4's too: q4x_prefill_ram.inc)
     size_t ncp_po[4] = {}, ncp_xb = 0;                              // where part k (gate_up, gate, up, down) starts, and the bytes, an expert
@@ -250,11 +252,13 @@
 #if defined(TLM_HOST_EMU)
         return 0;
 #else
-        static const int v = std::getenv("TIERLM_Q4X_PREFILL_STAGE") ? std::min(16, std::max(0, std::atoi(std::getenv("TIERLM_Q4X_PREFILL_STAGE")))) : 0;
+        static const int v = std::getenv("TIERLM_Q4X_PREFILL_STAGE") ? std::min(16, std::max(0, std::atoi(std::getenv("TIERLM_Q4X_PREFILL_STAGE")))) : pf_pin_parts() ? 4 : 0;   // (on with the page-locking by parts; 0 turns it off)
         return v;
 #endif
     }
-    static bool pf_pin_parts() { static const bool on = std::getenv("TIERLM_PIN_PARTS") && std::getenv("TIERLM_PIN_PARTS")[0] == '1'; return on; }
+    // a RAM pool takes the staged path only when a switch asks for it (not checked with a pool yet)
+    static bool pf_pool_asked() { static const bool on = (std::getenv("TIERLM_PIN_PARTS") && std::getenv("TIERLM_PIN_PARTS")[0] == '1') || (std::getenv("TIERLM_Q4X_PREFILL_STAGE") && std::atoi(std::getenv("TIERLM_Q4X_PREFILL_STAGE")) > 0); return on; }
+    static bool pf_pin_parts() { static const bool on = !(std::getenv("TIERLM_PIN_PARTS") && std::getenv("TIERLM_PIN_PARTS")[0] == '0'); return on; }   // (on unless 0)
     std::atomic<uint64_t> pf_locked_b{0}, pf_staged_b{0};            // a prompt's bytes from page-locked RAM where it lies, and through the stage's buffers
     double pf_stage_ms = 0;                                         // (the helper thread's) time in PfStage::go
     // does a batch go to pf_stage_send? One with something for the stage's threads, or a RAM pool's when some of the pool may be page-locked
@@ -264,7 +268,7 @@
         return false;
 #else
         if (b.ex.empty() || !o.ram_locked) return false;
-        if (o.ram_fetch) return o.ram_at && (pf_stage.n > 0 || pf_pin_parts());
+        if (o.ram_fetch) return o.ram_at && pf_pool_asked() && (pf_stage.n > 0 || pf_pin_parts());
         if (!pf_stage.n) return false;
         for (const auto & x : b.ex) if (!o.ram_locked(o.ram_expert_user, li, x.first)) return true;
         return false;
@@ -329,7 +333,7 @@
         pf_stage.n = 0;
 #if !defined(TLM_HOST_EMU)
         const int want = pf_stage_want();
-        if (want <= 0 || ncp_room <= 0 || !o.ram_locked || !(o.ram_fetch ? o.ram_at != nullptr : o.ram_expert != nullptr)) return true;
+        if (want <= 0 || ncp_room <= 0 || !o.ram_locked || (o.ram_fetch && !pf_pool_asked()) || !(o.ram_fetch ? o.ram_at != nullptr : o.ram_expert != nullptr)) return true;
         const char * me = std::getenv("TIERLM_Q4X_PREFILL_STAGE_MB");
         pf_stage.sb = (size_t) 16 << 20;
         pf_stage.nb = std::max(want, (int) (((size_t) std::max(16, me ? std::atoi(me) : 128) << 20) / pf_stage.sb));
@@ -439,6 +443,7 @@
     void nc_pf_free() {
         sends.end();
         pf_stage_free();
+        pfa_free();
 #if !defined(TLM_HOST_EMU)
         for (int i = 0; i < kNcPfRing; ++i) { if (ncp_in[i]) cudaEventDestroy(ncp_in[i]); if (ncp_done[i]) cudaEventDestroy(ncp_done[i]); ncp_in[i] = ncp_done[i] = nullptr; }
         for (auto & ev : ncp_hot) { if (ev) cudaEventDestroy(ev); ev = nullptr; }
@@ -648,6 +653,9 @@
             ++cnt[(size_t) h_nsel[i]];
         }
         const int32_t * so = rxi >= 0 ? ramx[(size_t) rxi].so_host.data() : nullptr;
+        const bool ah = pfa_use(li);                                // (its experts in RAM went ahead of the picks: q4x_prefill_ahead.inc)
+        std::vector<char> late;                                     // [expert]: picked, in RAM, and not sent ahead
+        if (ah) { late.assign((size_t) NE, 0); pfa_seen[(size_t) li].assign((size_t) NE, 0); }
         std::vector<const uint8_t *> up((size_t) NE, nullptr);
         static const uint8_t moves = 0;                             // (experts of a pool: by number, the order they lie in the file)
         for (int e = 0; e < NE; ++e) {
@@ -659,9 +667,13 @@
                 if (!o.ram_expert(o.ram_expert_user, li, e, pt) || !pt[3]) return fail("an expert in RAM isn't where it should be");
                 up[(size_t) e] = pt[0] ? pt[0] : pt[1] ? pt[1] : pt[2];         // (its first part: the order they lie in)
                 if (!up[(size_t) e]) return fail("an expert in RAM isn't where it should be");
+                if (ah) { late[(size_t) e] = pfa_slot[(size_t) e] < 0; pfa_seen[(size_t) li][(size_t) e] = 1; }
             }
         }
         auto on_cpu = [&](int e) { return !pf_on_cpu.empty() && pf_on_cpu[(size_t) e] != 0; };
+        if (ah)                                                     // (VRAM's, those sent ahead as they lie in RAM, then the late ones)
+            std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return late[(size_t) a] != late[(size_t) b] ? late[(size_t) b] != 0 : up[(size_t) a] < up[(size_t) b]; });
+        else
         std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return on_cpu(a) != on_cpu(b) ? on_cpu(b) : up[(size_t) a] < up[(size_t) b]; });      // (null, VRAM's, first; the processor's last)
         int * pos = h_nplan, * inv = pos + P, * te = inv + P, * tp = te + ncp_tiles, * tn = tp + ncp_tiles, * nt = tn + ncp_tiles;
         int at = 0, t = 0;
@@ -671,8 +683,19 @@
             off[(size_t) e] = at;
             if (on_cpu(e)) { at += cnt[(size_t) e]; continue; }
             // (a RAM expert's tiles all in one batch; VRAM's anywhere)
+            const int kind = !ram || !ah ? 0 : late[(size_t) e] ? 2 : 1;
+            if (kind) {                                             // (cut by the pairs only; a late batch also by what one copy job brings)
+                if (bs.empty() || bs.back().ahead != kind || bs.back().np + cnt[(size_t) e] > ncp_pairs || (kind == 2 && (int) bs.back().ex.size() >= pfa_late_cap())) {
+                    bs.push_back({t, 0, at, 0, {}});
+                    bs.back().ahead = kind;
+                }
+                PfBatch & b = bs.back();
+                const int place = pfa_place(e, kind == 2, (int) bs.size() - 1, b.cp, b.wait);
+                b.ex.push_back({e, place});
+            } else {
             if (ram && (bs.empty() || bs.back().ex.empty() || (int) bs.back().ex.size() >= ncp_room || bs.back().np + cnt[(size_t) e] > ncp_pairs)) bs.push_back({t, 0, at, 0, {}});
             if (ram) bs.back().ex.push_back({e, (int) bs.back().ex.size()});
+            }
             const int idx = ram ? bs.back().ex.back().second : so ? so[e] : e;
             for (int c = 0; c < cnt[(size_t) e]; c += bn) {
                 const int w = std::min(bn, cnt[(size_t) e] - c);

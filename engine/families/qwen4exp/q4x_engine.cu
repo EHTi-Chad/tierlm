@@ -2698,13 +2698,14 @@ public:
         }
         if (in_ram) {
             if (!r_alloc_host((void **) &h_nsel, (size_t) N * NU * 4) || !r_alloc_host((void **) &h_nplan, ((size_t) 2 * N * NU + 3 * ncp_tiles + ncp_ords) * 4) ||
-                !r_alloc_host((void **) &h_xsc, (size_t) 4 * m.n_expert * 4)) return fail("couldn't pin host memory for prompts");
+                !r_alloc_host((void **) &h_xsc, (size_t) 8 * m.n_expert * 4)) return fail("couldn't pin host memory for prompts");   // (the second half: q4x_prefill_ahead.inc's late batches)
             if (o.ram_pairs && pf_cpu_most() > 0 && (!r_alloc_host((void **) &h_cx, (size_t) N * E * 4) || !r_alloc_host((void **) &h_cy, (size_t) kPfCpuPairs * E * 4))) {
                 if (h_cx) r_free_host(h_cx);            // (without them every picked expert is copied to the card)
                 h_cx = h_cy = nullptr;
             }
             if (!pf_ring_queue()) return false;
             std::fprintf(stderr, "engine: long prompts: read by the new engine, %d tokens at once, %.2f GB of working memory (experts in RAM copied over as picked, %d at a time)\n", N, off / 1e9, ncp_room);
+            if (!pfa_setup()) return false;
         }
         pf_max = N;
         return true;
@@ -3612,6 +3613,7 @@ public:
     }
 #include "../nemochonk/nc_prefill.inc"
 #include "../nemotron/nm_prefill.inc"
+#include "q4x_prefill_ahead.inc"
 #include "q4x_prefill_ram.inc"
 #include "q4x_prefill_dense.inc"
 #include "../deepseek4/d4_prefill.inc"
@@ -3625,6 +3627,7 @@ public:
         const bool dense_ram = dn_model(), in_ram = !ramx.empty() && !dense_ram;          // (some layers' experts in RAM: q4x_prefill_ram.inc)
         if (in_ram) ncp_picks.assign((size_t) m.n_layer * n * NU, -1); else ncp_picks.clear();
         if (dense_ram && !dn_begin()) return false;
+        if (in_ram && !pfa_begin(n)) return false;      // (TIERLM_Q4X_PREFILL_AHEAD: the first layer's experts in RAM leave for the card now)
         pf_inputs(n, pos0);
         const int ntap = (int) o.tap_layers.size();
         pf_mark("embedding");
@@ -4051,8 +4054,9 @@ public:
         struct SeqAt { Impl & e; int s; ~SeqAt() { e.seq_shift(-s); e.pf_seq = 0; } } seq_at{*this, pf_seq};
         seq_shift(pf_seq);
         pf_locked_b = 0; pf_staged_b = 0; pf_stage_ms = 0;
-        if (!(m.nc ? nc_record_prefill(n, pos0, n_logits) : m.nm ? nm_record_prefill(n, pos0, n_logits) : m.d4 ? d4_record_prefill(n, pos0, n_logits) : m.ink ? ink_record_prefill(n, pos0, n_logits) : record_prefill(n, pos0, out_hid != nullptr, n_logits)) || !pf_sends_done()) { if (!dn.empty()) dn_finish(false); pf_sends_done(); pf_base(); return 1; }
+        if (!(m.nc ? nc_record_prefill(n, pos0, n_logits) : m.nm ? nm_record_prefill(n, pos0, n_logits) : m.d4 ? d4_record_prefill(n, pos0, n_logits) : m.ink ? ink_record_prefill(n, pos0, n_logits) : record_prefill(n, pos0, out_hid != nullptr, n_logits)) || !pf_sends_done()) { if (!dn.empty()) dn_finish(false); pf_sends_done(); pfa_end(false); pf_base(); return 1; }
         std::string e2;
+        if (!pfa_end(true)) return 1;                   // (nothing is on its way into the reader's memory any more)
         if (!dn.empty() && !dn_finish(true)) return 1;
         if (!sync_step(e2)) { err = e2; return 1; }
         if (mem_log() && pf_mem_notes < 3) { ++pf_mem_notes; mem_note("after a prompt read at once, tokens:", n); }     // (what a kernel's first launch makes the driver set aside)
@@ -4077,6 +4081,7 @@ public:
                 if (old > 0) std::snprintf(rest, sizeof rest, ", %.2f GB from ordinary RAM or the drive as before", old / 1e9);
                 std::fprintf(stderr, "[prefill] %.2f GB from page-locked RAM, %.2f GB staged by %d threads at %.1f GB/s%s\n", lk / 1e9, sg / 1e9, pf_stage.n, pf_stage_ms > 0 ? sg / 1e6 / pf_stage_ms : 0.0, rest);
             }
+            pfa_report();
             if (pf_cpu_bytes > 0) std::fprintf(stderr, "[prefill] %.2f GB of experts worked out on the processor in %.1f ms (waited for %.1f), %.0f GB/s\n", pf_cpu_bytes / 1e9, pf_cpu_ms, pf_cpu_wait, pf_cpu_rate / 1e6);
         }
         if (out_logits && pfs.size() > 1) for (size_t i = 0; i < pfs.size(); ++i) std::memcpy(out_logits + i * m.n_vocab, h_logits + i * vstride, (size_t) m.n_vocab * 4);
@@ -4222,7 +4227,10 @@ public:
         { const char * qe = std::getenv("TIERLM_Q4X_PREFILL_Q8"); pf_q8 = cc_major >= 8 && !(qe && qe[0] == '0') && opt((const void *) k_gemm_q8<false>, gemm_q8_smem(false));
           const char * up8 = std::getenv("TIERLM_Q4X_PREFILL_UNPACK");
           pf_u8 = cc_major >= 8 && !(up8 && up8[0] == '0') && opt((const void *) k_gemm_u8<true, false>, gemm_u8_smem()) && opt((const void *) k_gemm_u8<false, true>, gemm_u8_smem()) && opt((const void *) k_gemm_u8<false, false>, gemm_u8_smem());
-          const char * ie = std::getenv("TIERLM_Q4X_PREFILL_I8");
+          // Qwen4 on an RTX 50: the four prompt paths below are on unless their switch says 0 (checked: rebuild/results/5080-2026-12-28-teams/check-all)
+          const bool q4_fast = m.n_qsa > 0 && !m.nc && !m.nm && !m.mla && !m.d4 && !m.ink && cc_major >= 9;
+          auto pf_def = [&](const char * name, const char * dflt) -> const char * { const char * e = std::getenv(name); return e ? e : q4_fast ? dflt : nullptr; };
+          const char * ie = pf_def("TIERLM_Q4X_PREFILL_I8", "2");
           pf_i8 = cc_major >= 8 && ie && ie[0] == '1' && (cc_major >= 9 ? opt((const void *) k_gemm_i8<true>, gemm_i8_smem()) : opt((const void *) k_gemm_i8<false>, gemm_i8_smem()));
           if (ie && (ie[0] == '2' || ie[0] == '3')) {
               const bool b9 = cc_major >= 9;
@@ -4238,7 +4246,7 @@ public:
           const char * ge = std::getenv("TIERLM_Q4X_HC_UPGATE"); pf_upgate = pf_q8 && !(ge && ge[0] == '0') &&
               (pf_q8_runs ? opt((const void *) k_pf_hc_upgate<true>, pf_upgate_smem(true)) : opt((const void *) k_pf_hc_upgate<false>, pf_upgate_smem(false)));
 #if defined(TLM_HAS_PF16)
-          if (const char * be = std::getenv("TIERLM_Q4X_PREFILL_BF16"); be && be[0] == '1') {
+          if (const char * be = pf_def("TIERLM_Q4X_PREFILL_BF16", "1"); be && be[0] == '1') {
               const char * why = cc_major < 8 ? "a card without the streamed kernels (RTX 30 or later)"
                   : !pf_q8 ? "it needs the streamed Q8_0 kernel (TIERLM_Q4X_PREFILL_Q8=0, or the card refused its shared memory)"
                   : !pf_upgate ? "it needs the mixers' up+gate kernel (TIERLM_Q4X_HC_UPGATE=0, or the card refused its shared memory)"
@@ -4282,7 +4290,7 @@ public:
           pf_att_u = cc_major >= 8 && !(ae && (ae[0] == '0' || ae[0] == '1')) && !(ue && ue[0] == '0');
           if (pf_u_can()) std::fprintf(stderr, "engine: sparse attention in prompts: a whole piece at once\n");
 #if defined(TLM_Q4X_ATTN2)
-          if (const char * a2 = std::getenv("TIERLM_Q4X_PREFILL_ATTN2"); a2 && a2[0] && a2[0] != '0') {
+          if (const char * a2 = pf_def("TIERLM_Q4X_PREFILL_ATTN2", "2"); a2 && a2[0] && a2[0] != '0') {
               const char * why = a2[0] != '1' && a2[0] != '2' ? "its values are 1 and 2"
                   : !pf_u_can() ? "this model has no sparse attention that is read a whole piece at once"
                   : hd != 256 || m.kv_type != KV_F16 ? "written for heads of 256 and f16 context memory"
@@ -4307,7 +4315,7 @@ public:
               std::fprintf(stderr, "engine: DeltaNet's scan in prompts: on the tensor cores%s\n", pf_gdn_tc == 2 ? ", the memory in f16 alone" : "");
           }
 #endif
-          if (const char * g2 = std::getenv("TIERLM_Q4X_PREFILL_GDN2"); g2 && g2[0] && g2[0] != '0') {
+          if (const char * g2 = pf_def("TIERLM_Q4X_PREFILL_GDN2", "1"); g2 && g2[0] && g2[0] != '0') {
 #if defined(TLM_HAS_GDN2)
               bool any = false;
               for (const Layer & L : m.layers) any = any || L.kind == DELTANET;

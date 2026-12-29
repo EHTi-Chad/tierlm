@@ -2450,7 +2450,7 @@ void Model::LoadState::sec_alloc() {
         };
         const bool pin_parts = [&] {
             const char* e = std::getenv("TIERLM_PIN_PARTS"), * w = std::getenv("TIERLM_PIN_WEIGHTS");
-            return e && e[0] == '1' && !(w && !std::strcmp(w, "0")) && !m->integrated_gpu();
+            return !(e && e[0] == '0') && !(w && !std::strcmp(w, "0")) && !m->integrated_gpu();   // (the fixed RAM experts: on unless 0; a RAM pool only when asked, below)
         }();
         auto need_of = [&](tmem::Kind k, const std::vector<Tensor*>& ts) {
             size_t need = 0;
