@@ -57,15 +57,17 @@ int Speculator::cost_pick(const std::vector<float>& conf, double guess_ms) const
 // sure. Nothing here may depend on the guess itself: a rule that looks at the drawn guess and then leaves it out makes
 // the word at that place come from the model's draw only when an unlikely word was guessed, and the reply leans to the
 // likelier words (Dec 22: cost_pick did, with sampling). Decided before the draw, the words' chances are the model's.
+// whole: the reply's own words per ms lately (0: not known). Then a place is worth it when the words it adds come faster than that: the most words
+// per ms over the reply, where the best rate of each check by itself stops sure stretches too early and unsure ones too late.
 // next_ms, each_ms: guesses made one at a time (an MTP block): what the next one still costs to make, and each after it.
-bool Speculator::cost_more(int have, int most, double e, double chain, double p, double guess_ms, double next_ms, double each_ms) const {
+bool Speculator::cost_more(int have, int most, double e, double chain, double p, double guess_ms, double next_ms, double each_ms, double whole) const {
     const double now = guess_ms + cost_check_ms(have + 1);
     if (cost_check_ms(1) <= 0.0 || now <= 0.0) return true;
-    const double rate = e / now;
+    const double rate = e / now, e0 = e;
     for (int n = have + 1; n <= most; ++n) {
         chain *= p; e += chain;
         const double t = guess_ms + next_ms + each_ms * (n - have - 1) + cost_check_ms(n + 1);
-        if (t > 0.0 && e / t > rate) return true;
+        if (whole > 0.0 ? e - e0 > whole * (t - now) : t > 0.0 && e / t > rate) return true;
     }
     return false;
 }
@@ -246,9 +248,15 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
     // their place in the check costs, else the few. Each one on its own having to pay was too strict: a stretch
     // of sure guesses ending in a less sure one was cut to the few, and on Qwen3.8 Flash-Next a load could stay
     // with the few all along, 99.5 tok/s where the many made 126.)
+    // Sampling: each place past the few is decided by itself, before its guess is drawn, and nothing is cut afterwards. cut_to_few weighs the sureness of
+    // later places, which depends on the words drawn: leaving out a drawn guess for that makes the reply lean to words the drafter goes on surely after, and
+    // to ending (its end tokens were never cut). Found Dec 28; in every version before with an MTP block and sampling. TIERLM_SPEC_CUT_OLD=1: as before (tests)
+    static const bool cut_old = [] { const char* e = std::getenv("TIERLM_SPEC_CUT_OLD"); return e && *e && *e != '0'; }();
+    const bool by_place = dist_ && !cut_old;
+    const double floor_ = by_place ? bar : bar * 0.5;   // (what a place past the few must be expected to bring in)
     auto cut_to_few = [&](std::vector<int32_t>& drafts, std::vector<float>& conf, std::vector<std::vector<std::pair<int32_t, float>>>& qs,
                           int n_many, int n_few, int n_max, bool adapt, double trust, double bar, const std::function<bool(int32_t)>& stop) {
-        if (adapt && ad_n_ >= 8 && n_max == n_many && (int)drafts.size() > n_few &&
+        if (!by_place && adapt && ad_n_ >= 8 && n_max == n_many && (int)drafts.size() > n_few &&
             !(std::find_if(drafts.begin(), drafts.end(), stop) != drafts.end())) {
             double c = 1.0, extra = 0.0;
             for (size_t i = 0; i < conf.size(); ++i) { c *= trust * conf[i]; if ((int)i >= n_few) extra += std::min(1.0, c); }
@@ -302,18 +310,27 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
             guessed = true;
             if (parts) part_draft += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - dt0).count();
             const bool ahead = cost && dist_ && gs.q.size() >= gs.toks.size();   // (sampling: each place decided before its guess is looked at)
+            // TIERLM_DRAFT_COST_WHOLE=1: by the whole reply's speed. Off: 15 sampled replies each way showed about 1%, within luck (5080-2026-12-28-replies)
+            static const bool by_whole = [] { const char* v = std::getenv("TIERLM_DRAFT_COST_WHOLE"); return v && *v && v[0] != '0'; }();
+            const double whole = by_whole && adapt && ad_n_ >= 8 && ad_ms_ > 0 ? ad_tok_ / ad_ms_ : 0.0;   // (earlier checks only)
             double c_e = 1.0, c_chain = 1.0;
             for (int i = 0; i < (int)gs.toks.size() && i < n_dfl; ++i) {
                 float sure = gs.sure[i];
                 if (ahead) {                                 // the place's best chance, whichever word was drawn
-                    sure = 0.0f;
-                    for (const auto& c : gs.q[i]) sure = std::max(sure, c.second);
+                    if (!gs.best) {
+                        sure = 0.0f;
+                        for (const auto& c : gs.q[i]) sure = std::max(sure, c.second);
+                    }
                     const double p = cost_keep_p(sure);
-                    if (!cost_more(i, std::min((int)gs.toks.size(), n_dfl), c_e, c_chain, p, cg_n_ > 0 ? cg_ms_ : 0.0)) break;
+                    if (!cost_more(i, std::min((int)gs.toks.size(), n_dfl), c_e, c_chain, p, cg_n_ > 0 ? cg_ms_ : 0.0, 0.0, 0.0, whole)) break;
                     c_chain *= p; c_e += c_chain;
                 }
+                if (!cost && by_place && !gs.best && gs.q.size() >= gs.toks.size()) {   // (the place's best chance, whichever word was drawn)
+                    sure = 0.0f;
+                    for (const auto& c : gs.q[i]) sure = std::max(sure, c.second);
+                }
                 if (!cost && p_min_ > 0.0f && sure < p_min_) break;
-                if (!cost && adapt && i >= n_few && chance * trust * sure < bar * 0.5) break;   // (hopeless, as with a draft block)
+                if (!cost && adapt && i >= n_few && chance * trust * sure < floor_) break;   // (hopeless, as with a draft block)
                 drafts.push_back(gs.toks[i]);
                 conf.push_back(sure);
                 chance *= trust * sure;
@@ -452,7 +469,7 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
                     a_p = cost_keep_p(sure);
                     if (!cost_more(i, lim, a_e, a_chain, a_p, fix_ms + mk_ms * (i + 1), 0.0, mk_ms)) break;
                     a_chain *= a_p; a_e += a_chain;
-                } else if (adapt && i >= n_few && chance * trust * sure < bar * 0.5) break;   // (hopeless: see below)
+                } else if (adapt && i >= n_few && chance * trust * sure < floor_) break;   // (hopeless: see below)
                 if (drawn) {
                     d = dr_tok[(size_t)(i - dr_from)];
                     // (tests) TIERLM_Q4X_DRAWN_CHECK=1: the host draws it too, from the same list with the same numbers
@@ -502,6 +519,9 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
                                           : look.size() > drafts.size() && std::equal(drafts.begin(), drafts.end(), look.begin());
         if (agree) { drafts = look; from_lookup = (int)look.size(); }
     }
+    // TIERLM_SPEC_OFF=1 (tests): the guesses are made and none is checked, so everything else stays as with guessing
+    static const bool spec_off = [] { const char* e = std::getenv("TIERLM_SPEC_OFF"); return e && *e && *e != '0'; }();
+    if (spec_off) { drafts.clear(); conf.clear(); qs.clear(); trace_q_.clear(); from_lookup = 0; }
     const int k = (int)drafts.size();
     if (adapt) last_many_ = k >= n_many && n_many > n_few;
     // (lookup's guesses, and any without a draw: certain, as far as the guesser goes)
@@ -566,6 +586,19 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
             std::fprintf(dist_log, "\n");
         }
         std::fflush(dist_log);
+    }
+    // TIERLM_SPEC_ROWS=file (developers; as TIERLM_SPEC_DIST): a line per word that came out, replacements and plain steps too: its place, guesses in the
+    // check, its row, the word before it, the word, then the model's token:chance list it should follow (rebuild/referee/rows.py)
+    static std::FILE* const row_log = [] { const char* e = std::getenv("TIERLM_SPEC_ROWS"); return e && *e ? std::fopen(e, "a") : nullptr; }();
+    if (row_log && dist_ && out.logits.size() >= (size_t)(k + 1) * V) {
+        for (int i = 0; i < (int)kept_out.produced.size() && i <= k; ++i) {
+            std::vector<int32_t> ctx(1, x);
+            ctx.insert(ctx.end(), drafts.begin(), drafts.begin() + i);
+            std::fprintf(row_log, "%d %d %d %d %d", P + i, k, i, ctx.back(), kept_out.produced[(size_t)i]);
+            for (const auto& e : dist_(out.logits.data() + (size_t)i * V, ctx)) std::fprintf(row_log, " %d:%.6g", e.first, e.second);
+            std::fprintf(row_log, "\n");
+        }
+        std::fflush(row_log);
     }
     const std::vector<int32_t>& produced = kept_out.produced;
     const std::vector<int32_t>& accepted = kept_out.accepted;
@@ -719,12 +752,15 @@ std::vector<int32_t> Speculator::step(int32_t x, int n_threads, const Sampler& s
     // to plain steps on an essay (186.5 to 190.7 tok/s against 216), and won on code (282 to 352). (Rounds of 16, and
     // rests that stayed long into the next reply: 188.4 and 199.4 on the essay, code after it down to 244.5.)
     if (adapt && m_.has_dflash()) {
-        if (k == 0 && dfl_resting_) dfl_plain_s_ = dfl_plain_s_ > 0 ? 0.8 * dfl_plain_s_ + 0.2 * dt : dt;
-        if (k == 0) dfl_resting_ = true;              // (from the second plain step on)
-        if (k > 0 && from_lookup == 0) {
+        // TIERLM_DFL_ROUND: checks a round, once plain steps are timed (32 worked out better from recorded guesses, but wasn't shown to be in 15 replies: 5080-2026-12-28-replies)
+        static const int round = [] { const char* v = std::getenv("TIERLM_DFL_ROUND"); return v && std::atoi(v) > 0 ? std::atoi(v) : 8; }();
+        const bool none_kept = k == 0 && guessed && round != 8;   // (its guesses were made, then all left out: not a plain step)
+        if (k == 0 && !none_kept && dfl_resting_) dfl_plain_s_ = dfl_plain_s_ > 0 ? 0.8 * dfl_plain_s_ + 0.2 * dt : dt;
+        if (k == 0 && !none_kept) dfl_resting_ = true;              // (from the second plain step on)
+        if ((k > 0 || none_kept) && from_lookup == 0) {
             dfl_resting_ = false;
             dfl_round_s_ += dt; dfl_round_tok_ += m + 1;
-            if (++dfl_round_n_ >= 8) {
+            if (++dfl_round_n_ >= (dfl_plain_s_ <= 0 ? 8 : round)) {
                 const double per = dfl_round_s_ / dfl_round_tok_;
                 if (dfl_plain_s_ <= 0) dfl_rest_ = 8;
                 else if (per > dfl_plain_s_) {

@@ -66,7 +66,70 @@ struct WgemvEpiArgs {
     const float * xf; int xf_stride;
     // WE_CONV, several conversations in the window: their columns, and the numbers between their conv_states (null: one conversation)
     const ShCols * sh; int64_t sh_stride;
+    int xf_wide;                // (with xf) 1: weights and inputs 16 bytes at a time, the input read once for a row pair: the same sums in the same order
 };
+// may a launch read that way: 16-bit or 32-bit floats, everything on 16-byte boundaries
+static inline bool wepi_wide_ok(int t, const WgemvEpiArgs & p) {
+    if ((t != T_F32 && t != T_F16 && t != T_BF16) || !p.xf || ((uintptr_t) p.xf) % 16 != 0 || p.xf_stride % 4 != 0) return false;
+    for (int i = 0; i < p.nseg; ++i) if (((uintptr_t) p.s[i].w) % 16 != 0 || p.s[i].row_bytes % 16 != 0) return false;
+    return true;
+}
+#if defined(TLM_HOST_EMU)
+struct WepiV16 { uint32_t v[4]; };
+static inline WepiV16 wepi_v16(const void * p) { return *(const WepiV16 *) p; }
+static inline uint32_t wepi_w(const WepiV16 & a, int i) { return a.v[i]; }
+#else
+typedef uint4 WepiV16;
+static __device__ __forceinline__ WepiV16 wepi_v16(const void * p) { return *(const uint4 *) p; }
+static __device__ __forceinline__ uint32_t wepi_w(const WepiV16 & a, int i) { return i == 0 ? a.x : i == 1 ? a.y : i == 2 ? a.z : a.w; }
+#endif
+static __device__ __forceinline__ float wepi_f(uint32_t b) { float f; memcpy(&f, &b, 4); return f; }
+// numbers [32 u, 32 u + 32) of a float row
+template <int T>
+static __device__ __forceinline__ void wepi_unit(const uint8_t * row, int u, float * w) {
+    if constexpr (T == T_F32) {
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            const WepiV16 v = wepi_v16(row + (size_t) 128 * u + 16 * j);
+#pragma unroll
+            for (int i = 0; i < 4; ++i) w[4 * j + i] = wepi_f(wepi_w(v, i));
+        }
+    } else {
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const WepiV16 v = wepi_v16(row + (size_t) 64 * u + 16 * j);
+#pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                const uint16_t h = (uint16_t) (wepi_w(v, i >> 1) >> (16 * (i & 1)));
+                w[8 * j + i] = T == T_F16 ? h2f_d(h) : bf2f(h);
+            }
+        }
+    }
+}
+// wepi_float_row for a row pair (rb == ra: one row, acc_b not used), the operations of each sum as there
+template <int T>
+static __device__ __forceinline__ void wepi_float_rows2(const WgemvEpiArgs & p, const uint8_t * ra, const uint8_t * rb, int u0, int u1, int lane, int n, float * acc_a, float * acc_b) {
+    for (int u = u0 + lane; u < u1; u += TLM_WS) {
+        float wa[32], wb[32];
+        wepi_unit<T>(ra, u, wa);
+        wepi_unit<T>(rb, u, wb);
+#pragma unroll
+        for (int c = 0; c < kWinMax; ++c) {
+            if (c >= n) break;
+            const float * xp = p.xf + (size_t) c * p.xf_stride + 32 * u;
+            float x[32], a = acc_a[c], b = acc_b[c];
+#pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                const WepiV16 v = wepi_v16(xp + 4 * j);
+#pragma unroll
+                for (int i = 0; i < 4; ++i) x[4 * j + i] = wepi_f(wepi_w(v, i));
+            }
+#pragma unroll
+            for (int i = 0; i < 32; ++i) { a = tlm_fma(wa[i], x[i], a); b = tlm_fma(wb[i], x[i], b); }
+            acc_a[c] = a; acc_b[c] = b;
+        }
+    }
+}
 
 // Lane `lane`'s sums of a float row for the n columns, float input: units (32 numbers) lane, lane + 32, ... in order
 template <int T>
@@ -145,8 +208,10 @@ static __device__ __forceinline__ void wepi_item(const WgemvEpiArgs & p, int ite
     bool exact = false;
     if constexpr (IsFloat<T>::v) if (p.xf) {
         exact = true;
-        wepi_float_row<T>(p, ra, part * upp, (part + 1) * upp, tlm_lane(), n, acc_a);
-        if (two) wepi_float_row<T>(p, ra + s.row_bytes, part * upp, (part + 1) * upp, tlm_lane(), n, acc_b);
+        bool wide = false;
+        if constexpr (T != T_F8_E4M3) if (p.xf_wide) { wide = true; wepi_float_rows2<T>(p, ra, two ? ra + s.row_bytes : ra, part * upp, (part + 1) * upp, tlm_lane(), n, acc_a, acc_b); }
+        if (!wide) wepi_float_row<T>(p, ra, part * upp, (part + 1) * upp, tlm_lane(), n, acc_a);
+        if (!wide && two) wepi_float_row<T>(p, ra + s.row_bytes, part * upp, (part + 1) * upp, tlm_lane(), n, acc_b);
     }
     if (!exact) WLane2<T, TLM_WS>::run(ra, two ? ra + s.row_bytes : ra, part * upp, (part + 1) * upp, tlm_lane(), n, p.x, coff, t, acc_a, acc_b);
     wreduce2<TLM_WS>(acc_a, acc_b, n);

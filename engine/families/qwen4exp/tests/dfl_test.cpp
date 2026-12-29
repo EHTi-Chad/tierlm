@@ -261,8 +261,10 @@ int main(int argc, char ** argv) {
     }
     cands_ok(cand.data(), hb, nullptr, "full head");
     int walk_same = 0, walks = 0;
+    const char * te = std::getenv("TIERLM_DFL_TEMP");       // (the engine draws at this much of the temperature: src/dflash.h)
+    const float temp = te && std::atof(te) > 0 ? (float) std::atof(te) : 0.4f;
     auto check_walk = [&](const float * u) {
-        const std::vector<int32_t> w = walk(pred, succ, RANK, K, cand.data(), unary.data(), proj.data(), S1, anchor, u ? 1.0f : 0.0f, u, qh);
+        const std::vector<int32_t> w = walk(pred, succ, RANK, K, cand.data(), unary.data(), proj.data(), S1, anchor, u ? temp : 0.0f, u, qh);
         bool same = w == toks;
         for (size_t i = 0; i < q.size(); ++i) same = same && std::fabs(q[i] - qh[i]) <= 1e-6f * std::max(1.0f, std::fabs(qh[i]));
         ++walks; walk_same += same;

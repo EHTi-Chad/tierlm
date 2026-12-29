@@ -733,6 +733,12 @@ public:
     // Matrices reading one 8-bit input (column stride xs blocks): grouped by type, up to 4 a launch
     // xf: the same input as floats (stride xfs), for the matrices kept as floats (TIERLM_Q4X_FLOAT_IN=0: the 8-bit input, as before)
     const bool float_in = !(std::getenv("TIERLM_Q4X_FLOAT_IN") && std::getenv("TIERLM_Q4X_FLOAT_IN")[0] == '0');
+    // the kernel for them reads 16 bytes at a time (TIERLM_Q4X_FLOAT_WIDE=0: a number at a time, as until Dec 28; the same bits)
+    const bool float_wide = !(std::getenv("TIERLM_Q4X_FLOAT_WIDE") && std::getenv("TIERLM_Q4X_FLOAT_WIDE")[0] == '0');
+    // reads issued together instead of one after another, the same numbers: 1 the experts' last sum, 2 attention's values and parts, 4 DeltaNet lets the next
+    // launch load early (TIERLM_Q4X_GROUP: the sum of those wanted). Off: no gain on the 5080 with experts in RAM (5080-2026-12-28-replies), where 1 never
+    // runs; to be timed on a card that holds every expert
+    const int group_reads = std::getenv("TIERLM_Q4X_GROUP") ? std::atoi(std::getenv("TIERLM_Q4X_GROUP")) : 0;
     bool products(const std::vector<Prod> & all, const A8g * x, int xs, int k, int W, const char * what, int parts = 1, const ConvCfg * cv = nullptr,
                   const float * xf = nullptr, int xfs = 0) {
         std::vector<Prod> list = all;
@@ -746,6 +752,7 @@ public:
             if (float_in && ftype_ok(t)) { p.xf = xf; p.xf_stride = xfs; }
             std::vector<Prod> rest;
             for (auto & e : list) { if (e.w.type == t && p.nseg < 4) p.s[p.nseg++] = e.s; else rest.push_back(e); }
+            p.xf_wide = float_wide && wepi_wide_ok(t, p) ? 1 : 0;
 #if !defined(TLM_HIP)
             if ((prod_dfl ? prod_tc : tc_on()) && !test_amd() && wtc2_ok(t, p)) {            // (wave 8) Q8_0, NVIDIA: fragments straight from the ring (wtc.cuh v2)
                 // split-K (from the shape only): opt-in, TIERLM_Q4X_TC_SPLIT=1; measured slower as first built (Dec 21)
@@ -942,6 +949,7 @@ public:
         a.state = L.ssm_state; a.cv = dcv[g]; a.cv_stride = CD; a.ba = bab[g]; a.ba_stride = 2 * Hv; a.dt = L.dt; a.A = L.a;
         a.o = dno; a.o_stride = S * Hv; a.z = proj[g] + CD; a.z_stride = CD + S * Hv; a.norm_w = L.ssm_norm; a.oq = oq; a.oq_stride = oq_cols();
         a.cnt = dncnt; a.sig_gate = m.dn_sigmoid_gate ? 1 : 0; a.Hk = Hk; a.Hv = Hv; a.grouped = a.ba_khead = m.v_grouped ? 1 : 0; a.eps = m.rms_eps; a.n_dev = &cur->n; a.gdn_v = knob_gdn(); a.sh = shc; a.sh_stride = L.ssm_next;
+        a.early = group_reads & 4 ? 1 : 0;
         return a;
     }
     // the conversation state advanced by Step::n_keep tokens: DeltaNet memories and convolution inputs, n-gram history
@@ -1101,6 +1109,7 @@ public:
             at.part_o = part_o; at.part_m = part_m; at.part_l = part_l; at.n_head = nh; at.n_kv = nkv;
             at.scale = m.kq_scale > 0 ? m.kq_scale : 1.0f / std::sqrt((float) hd); at.R = L.qsa_ratio ? L.qsa_ratio : 1; at.pos = pos; at.n_dev = &cur->n; at.base_c = sh_base();
             at.split = att_split; at.min_chunk = att_split != kAttSplit ? 64 : 0;   // (parts of 64+ cells, up to att_split of them)
+            at.group = group_reads & 2 ? 1 : 0;
             if (L.qsa_ratio) {
                 QsaArgs qp;
                 std::memset(&qp, 0, sizeof qp);
@@ -1123,6 +1132,7 @@ public:
             std::memset(&cp, 0, sizeof cp);
             cp.part_o = part_o; cp.part_m = part_m; cp.part_l = part_l; cp.qg = gated ? qg : nullptr; cp.qg_stride = qs;
             cp.oq = oq; cp.oq_stride = oq_cols(); cp.n_head = nh; cp.hd = hd; cp.n_dev = &cur->n; cp.split = att_split;
+            cp.group = group_reads & 2 ? 1 : 0;
             go("k_attn_comb", k_attn_comb, dim3(nh, W), dim3(hd), 0, cp);
             pmark(P_ATT_OUT);
             if (tr && !products({{L.wo, wseg(L.wo, WE_STORE, trace_ptr(tr, tp), E)}}, oq, oq_cols(), nh * hd, W, "trace")) return false;
@@ -1297,6 +1307,7 @@ public:
         if (sh_slot || mx) { dp.shd = (const uint8_t *) L.down_s.data; dp.sh_row_bytes = (int64_t) L.down_s.nb1; dp.sh_sc = 1.0f; dp.sg = L.gate_inp_s.data ? sgraw : nullptr; }
         if (cap2) { dp.cap2 = cap2; dp.d2 = share_at[3]; }
         dp.E = E; dp.F = F; dp.topk = NU; dp.nmax = W; dp.sel = rxi >= 0 ? r_selv : sel; dp.wsel = wsel; dp.act = actq; dp.yd = yd; dp.cnt = ecnt; dp.n_dev = &cur->n; dp.plan = use_plan ? eplan : nullptr;
+        dp.group = group_reads & 1;
         dp.Fs = Fs; dp.act_stride = fbw;
         const bool apart = L.down_s.data && !sh_slot && !mx;   // (then the block's sum is stored, the shared part added, one add kernel)
         float * ty = tr ? trace_ptr(tr, tp) : apart ? yex : nullptr;
@@ -2301,6 +2312,8 @@ public:
         for (int c = 0; c < WMAX; ++c) ahead.u[c] = h_din->u[c];
         return 0;
     }
+    // TIERLM_DFL_TEMP: sampled guesses are drawn at this temperature (src/dflash.h dflash_temp: the same rule, the same default; 1: as before Dec 28)
+    const float dfl_sharp = [] { const char * e = std::getenv("TIERLM_DFL_TEMP"); const double t = e ? std::atof(e) : 0.4; return (float) (1.0 / (t >= 0.05 && t <= 1.0 ? t : 1.0)); }();
     void dfl_fill(int32_t anchor, int pos, const float * uniforms) {
         const Drafter & d = m.dfl;
         const int B = d.block, S1 = B - 1;
@@ -2311,6 +2324,7 @@ public:
         ss = sb; ss.n = S1; ss.n_keep = S1;
         for (int c = 0; c < WMAX; ++c) h_din->ids[c] = c == 0 ? anchor : d.mask_id;
         h_din->sample = uniforms ? 1 : 0;
+        h_din->sharp = dfl_sharp;
         for (int c = 0; c < WMAX; ++c) h_din->u[c] = uniforms && c < S1 ? uniforms[c] : 0.0f;
     }
     bool dfl_launch(int w) {                                // (w: context rows folded in first)

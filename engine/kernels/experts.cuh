@@ -65,6 +65,7 @@ struct ExpDownArgs {
     int Fs, act_stride, no_combine;
     const int * plan;                                       // (wave 8) router.cuh's expert plan for these picks, or null
     const uint8_t * d2; int cap2;                           // as ExpGuArgs
+    int group;                                              // 1: xp_combine reads all its numbers together, then sums them in the same order
 };
 static __device__ __host__ __forceinline__ int exp_act_fb(int F, int act_stride) { return act_stride ? act_stride : F / 32; }
 

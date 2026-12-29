@@ -2790,6 +2790,7 @@ bool Model::engine_dflash_guess(int32_t anchor, int pos, bool sample, std::mt199
     }
     std::vector<int32_t> cand((size_t)S * K);
     out.toks.assign((size_t)S, -1); out.sure.assign((size_t)S, 0.0f); out.q.clear();
+    out.best = sample && rng && dflash_temp() != 1.0f;
 #if defined(TIERLM_Q4X_ENGINE)
     q4x_dfl_rows = need_rows ? rows.data() : nullptr;
     struct Busy { ~Busy() { if (q4x_box && q4x_box->e) q4x_box->e->while_guessing = nullptr; } } busy;
@@ -2818,7 +2819,7 @@ bool Model::engine_dflash_guess(int32_t anchor, int pos, bool sample, std::mt199
         std::vector<float> unary((size_t)S * K), proj((size_t)S * cf.sel_rank), qh;
         std::vector<int> chosen;
         if (tlm_dfl_last_(tlm_, unary.data(), proj.data()) == 0) {
-            const std::vector<int32_t> w = dfl_->sel.walk(cand.data(), unary.data(), proj.data(), S, anchor, sample ? 1.0f : 0.0f,
+            const std::vector<int32_t> w = dfl_->sel.walk(cand.data(), unary.data(), proj.data(), S, anchor, sample ? dflash_temp() : 0.0f,
                                                           sample && rng ? u.data() : nullptr, &qh, &chosen);
             bool same = w == out.toks;
             for (size_t i = 0; i < q.size() && same; ++i) same = std::fabs(q[i] - qh[i]) <= 1e-6f * std::max(1.0f, std::fabs(qh[i]));

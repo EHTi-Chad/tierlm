@@ -180,3 +180,9 @@ was slower.
 - A rule that shares the card's memory is timed with every file kind on the small card, not only the one it was made for: the first 8 GB rule gave UD-IQ3_XXS half as much again and took 30% from two others.
 - Stopping a background test doesn't stop the server it started: look for it under every name the program was copied to, or it answers the next test.
 - **One wrong answer, or one slow greedy reply, is one sample (Dec 28).** Before blaming a build: 60 questions of the same kind to both (`days.py` in `rebuild/results/5080-2026-12-28-release-0915`), the suspect switch off, the exact answer; for speed with guessing, 12 sampled replies a build.
+
+**Replies, Dec 28** (`5080-2026-12-28-replies`)
+- A small matrix left in floats can cost more than a large 8-bit one: read one number at a time, each read waits for the last. Read 16 bytes at a time and share the input between rows.
+- With sampling, whether a guess is checked may depend only on what is known before its word is drawn. Cutting guesses back afterwards, by anything the drawn words changed, makes replies lean.
+- To test sampling, log the model's own chances beside each word that comes out (`TIERLM_SPEC_ROWS`, `rows.py`): it needs no second run. Counts from two loads differ by themselves: other experts in VRAM, other rounding.
+- One sampled reply differs from the next by about 5%: 15 replies each way can't show a gain of 1 to 2%. Use the same greedy text for kernels, recorded guesses for guess rules.
