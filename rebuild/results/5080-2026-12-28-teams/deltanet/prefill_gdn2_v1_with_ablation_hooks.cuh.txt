@@ -1,0 +1,460 @@
+// tierlm engine, kernel library: DeltaNet for a prompt, second version (TIERLM_Q4X_PREFILL_GDN2). The same maths as prefill_gdn.cuh
+// (its header has the recurrence), from the same inputs to the same outputs, in three kernels where there were six:
+//
+//   k_pf_gdn2_prep    per (key head, 16 tokens): the convolution + silu of q and k straight from the product's rows, their norm to
+//                     length 1, both as f16 packets for the scan; k.k and q.k once per KEY head on the tensor cores (they don't
+//                     depend on the value head); then per value head the decays, the small solve and the tables, ready as the
+//                     scan's operands. Replaces k_pf_gdn_conv (q and k), k_pf_gdn_unit and k_pf_gdn_prep.
+//   k_pf_gdn2_scan    per (value head, RB value rows): gdn_tc.cuh's scan (M in registers, laid out as the tensor cores' accumulators),
+//                     in chunks of 16, the packets copied ahead through a ring of stages, v's convolution + silu made in registers
+//                     from the product's rows. Replaces k_pf_gdn_conv (v) and k_pf_gdn_scan_tc.
+//   k_pf_gdn2_norm    the gated norm -> 8-bit blocks, a warp a (token, value head), no shared memory: bit for bit k_pf_gdn_norm's.
+//
+// What is in memory between them: per (key head, chunk) 8,192 bytes (q, k in f16), per (value head, chunk) 2,176 (two tables in two
+// f16 parts, the decays): 6 KB a token for Qwen4-35B, where the first version moved 32 KB of convolution output, 4 KB of tables and
+// read q and k once per value head. The engine may hand a prompt over in slices so these, and o, stay in the card's L2 cache.
+//
+// What is rounded (gdn_tc.cuh's scheme): q and k, of length 1, to f16; M, R and U scaled by a power of two per warp and chunk, then
+// f16. M k, M q and the update take one f16 product a term (each to 2^-12 of the term; gdn_tc's <false>). The solve and q.k's table, whose
+// result goes into every later token of the chunk, and k.k, q.k themselves: two f16 parts (2^-22). All sums are f32, M stays f32.
+//
+// The convolution's state is NOT advanced here: k_pf_gdn_conv_state (prefill_gdn.cuh) does that, after the last slice.
+// NVIDIA sm_80+ (f16 tensor cores, ldmatrix, cp.async), 4 convolution taps, S = 128, Hv / Hk <= 4.
+#pragma once
+#include "gdn_tc.cuh"
+
+namespace tlm {
+
+#if defined(TLM_HAS_GDN_TC)
+#define TLM_HAS_GDN2 1
+constexpr int kG2C = 16;                                        // tokens a chunk
+constexpr int kG2Qk = 2 * kG2C * kGdnS * 2;                     // a (key head, chunk) packet: q [16][128] then k [16][128], f16
+constexpr int kG2Tb = 4 * kG2C * kG2C * 2;                      // a (value head, chunk) record: T beta, q.k (f16 parts), their rests,
+constexpr int kG2Ctl = kG2Tb + 2 * kG2C * 4;                    //   then e^L [16] and the decays to the chunk's end [16], f32
+constexpr int kG2GMax = 4;                                      // value heads a key head, at most
+constexpr int kG2QkP = 2 * kGdnS + 16, kG2TbP = 2 * kG2C + 16;  // a row's bytes in shared memory: 8 rows of 16 bytes in different banks
+constexpr int kG2RowsMax = 64;                                  // value rows a scan block, at most (8 a warp)
+
+struct PfGdn2Args {
+    float * state;                                  // [Hv][S][S], transposed (prefill_gdn.cuh); read, and written when write_state
+    const float * raw; int64_t raw_stride;          // the segment's tokens: [q Hk*S | k Hk*S | v Hv*S] BEFORE the convolution
+    const float * conv_w, * conv_state;             // [CD][4]; [CD][3]: the inputs before the segment's token 0
+    const float * ba; int64_t ba_stride;            // per token: [beta_raw | alpha_raw] (gdn.cuh's gdn_beta_at)
+    const float * dt, * A;                          // [Hv]
+    uint8_t * qk;                                   // scratch [Hk][chunks][kG2Qk]
+    uint8_t * ctl;                                  // scratch [Hv][chunks][kG2Ctl]
+    float * o; int64_t o_stride;                    // [Hv * S] per token of the segment
+    int Hk, Hv, grouped, ba_khead, write_state;
+    int t0, n;                                      // the slice: tokens [t0, t0 + n) of the segment; t0 a multiple of 16
+    float eps;
+};
+static __device__ __host__ __forceinline__ int gdn2_chunks(int n) { return (n + kG2C - 1) / kG2C; }
+static inline size_t gdn2_qk_bytes(int Hk, int n) { return (size_t) Hk * gdn2_chunks(n) * kG2Qk; }
+static inline size_t gdn2_ctl_bytes(int Hv, int n) { return (size_t) Hv * gdn2_chunks(n) * kG2Ctl; }
+static __device__ __host__ __forceinline__ size_t gdn2_stage(int rows) { return (size_t) 2 * kG2C * kG2QkP + 4 * kG2C * kG2TbP + 2 * kG2C * 4 + (size_t) (kG2C + 3) * (4 * rows + 32); }
+static inline size_t gdn2_smem(int rows, int stages) { return (size_t) stages * gdn2_stage(rows); }
+// value rows a block: as gdn_tc.cuh's (32, or 64 on a card with fewer SMs than 32-row blocks)
+static inline int gdn2_rows(int Hv, int sms) { return gdn_tc_rows(Hv, sms); }
+static inline bool gdn2_ok(const PfGdn2Args & p, int S, int kc) {
+    return S == kGdnS && kc == 4 && p.n > 0 && p.t0 >= 0 && p.t0 % kG2C == 0 && p.Hk > 0 && p.Hv % p.Hk == 0 && p.Hv / p.Hk <= kG2GMax && p.raw_stride % 4 == 0 &&
+           (uintptr_t) p.raw % 16 == 0 && (uintptr_t) p.qk % 16 == 0 && (uintptr_t) p.ctl % 16 == 0;
+}
+// tokens a slice, so that a slice's packets, tables and o (what prep writes and scan and norm read back) stay in `share` of the L2 cache:
+// a multiple of 16, at least 128; 0 = the whole segment at once (cache unknown)
+static inline int gdn2_slice(int l2_bytes, int Hk, int Hv, double share = 0.5) {
+    if (l2_bytes <= 0) return 0;
+    const double per_tok = (double) Hk * kG2Qk / kG2C + (double) Hv * kG2Ctl / kG2C + (double) Hv * kGdnS * 4;
+    const int t = (int) (share * l2_bytes / per_tok) / kG2C * kG2C;
+    return t < 128 ? 128 : t;
+}
+
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
+// two 8 x 8 tiles of f16 as they lie: lane i (< 16) gives the address of row i % 8 of tile i / 8
+static __device__ __forceinline__ void g2_ldm2(uint32_t (&r)[2], const uint8_t * p) {
+    asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0,%1}, [%2];" : "=r"(r[0]), "=r"(r[1]) : "r"((unsigned) __cvta_generic_to_shared(p)) : "memory");
+}
+static __device__ __forceinline__ uint16_t g2_h(float x) { return __half_as_ushort(__float2half_rn(x)); }
+static __device__ __forceinline__ float g2_f(uint16_t h) { return __half2float(__ushort_as_half(h)); }
+// x / (1 + e^-x) and 1 / (1 + e^-x) with the card's own 2^x and 1/x (each within 2 units in the last place: about 5e-7 of the result, where
+// k_silu's expf and division cost about as much as all the rest of a chunk). TLM_G2_EXACT: k_silu and k_sigm themselves, to compare.
+static __device__ __forceinline__ float g2_sigm(float x) {
+#if defined(TLM_G2_EXACT)
+    return k_sigm(x);
+#else
+    float e, r;
+    asm("ex2.approx.f32 %0, %1;" : "=f"(e) : "f"(x * -1.4426950408889634f));
+    asm("rcp.approx.f32 %0, %1;" : "=f"(r) : "f"(1.0f + e));
+    return r;
+#endif
+}
+static __device__ __forceinline__ float g2_silu(float x) {
+#if defined(TLM_G2_EXACT)
+    return k_silu(x);
+#else
+    return x * g2_sigm(x);
+#endif
+}
+// the 4-tap causal convolution + silu, k_pf_gdn_conv's operations in its order
+static __device__ __forceinline__ float g2_conv(float x0, float x1, float x2, float x3, const float (&w)[4]) {
+    return g2_silu(tlm_fma(x3, w[3], tlm_fma(x2, w[2], tlm_fma(x1, w[1], tlm_fma(x0, w[0], 0.0f)))));
+}
+#endif
+
+// Grid (Hk, chunks of the slice); 256 threads: thread = one of the key head's 128 q numbers (0..127) or k numbers (128..255).
+__global__ void __launch_bounds__(256) k_pf_gdn2_prep(const PfGdn2Args p) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
+    constexpr int S = kGdnS, C = kG2C, P = kG2QkP, GM = kG2GMax;
+    static_assert(S == 128 && C == 16, "a warp's 16 x 16 tiles");
+    TLM_SHARED __align__(16) uint8_t qk[2][2][C * P];           // [the f16 part, the rest][q, k][token]
+    TLM_SHARED __align__(16) uint8_t rec[GM][kG2Ctl];           // the value heads' records as they go out
+    TLM_SHARED float ss[8][C], gram[2][C][C + 1], lam[GM][C], beta[GM][C], A[GM][C][C + 1];
+    tlm_pdl_wait();
+    const int kh = (int) blockIdx.x, ch = (int) blockIdx.y, tid = (int) threadIdx.x, lane = tlm_lane(), warp = tid >> 5;
+    const int G = p.Hv / p.Hk, nch = gdn2_chunks(p.n), c0 = ch * C, nv = p.n - c0 < C ? p.n - c0 : C, a0 = p.t0 + c0;
+    const int half = tid >> 7, col = tid & (S - 1), cn = (half * p.Hk + kh) * S + col;
+    // the convolution down the chunk's tokens, then each token's sum of squares over the head's 128 numbers
+    float v[C];
+    {
+        const float w[4] = {p.conv_w[(size_t) cn * 4], p.conv_w[(size_t) cn * 4 + 1], p.conv_w[(size_t) cn * 4 + 2], p.conv_w[(size_t) cn * 4 + 3]};
+        float x[3];
+#pragma unroll
+        for (int j = 0; j < 3; ++j) { const int s = a0 - 3 + j; x[j] = s >= 0 ? p.raw[(size_t) s * p.raw_stride + cn] : p.conv_state[(size_t) cn * 3 + 3 + s]; }
+#pragma unroll
+        for (int r = 0; r < C; ++r) {
+            const float xn = r < nv ? p.raw[(size_t) (a0 + r) * p.raw_stride + cn] : 0.0f;
+            v[r] = r < nv ? g2_conv(x[0], x[1], x[2], xn, w) : 0.0f;
+            x[0] = x[1]; x[1] = x[2]; x[2] = xn;
+        }
+    }
+#pragma unroll
+    for (int r = 0; r < C; ++r) {
+        const float sq = tlm_warp_sum(v[r] * v[r]);
+        if (lane == 0) ss[warp][r] = sq;
+    }
+    __syncthreads();
+    {
+        const int w0 = half * 4, i = lane % C;
+        const float rn = k_rsqrt(ss[w0][i] + ss[w0 + 1][i] + ss[w0 + 2][i] + ss[w0 + 3][i] + p.eps);
+#pragma unroll
+        for (int r = 0; r < C; ++r) {
+            const float x = v[r] * tlm_shfl(rn, r);
+            const uint16_t h = g2_h(x);
+            *(uint16_t *) (qk[0][half] + r * P + 2 * col) = h;
+            *(uint16_t *) (qk[1][half] + r * P + 2 * col) = g2_h(x - g2_f(h));
+        }
+    }
+    __syncthreads();
+    // side by side: warps 0, 1: k.k and q.k; threads 64..: the value heads' decays and beta; warps 4..7: the packet out
+    if (tid < 64) {
+        const int g = lane >> 2, c = lane & 3, r8 = lane & 7, tl = lane >> 3;
+        float acc[2][4] = {{0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}};
+#pragma unroll
+        for (int n = 0; n < S / 16; ++n) {
+            const int ao = (8 * (tl & 1) + r8) * P + 32 * n + 16 * (tl >> 1);
+            uint32_t ah[4], al[4];
+            gt_ldm4(ah, qk[0][1 - warp] + ao);                  // (warp 0: k, warp 1: q)
+            gt_ldm4(al, qk[1][1 - warp] + ao);
+#pragma unroll
+            for (int nn = 0; nn < 2; ++nn) {                    // B: k's tokens 8 nn + (0..7), keys 16 n + (0..15)
+                const int bo = (8 * nn + r8) * P + 32 * n + 16 * (tl & 1);
+                uint32_t bh[2], bl[2];
+                g2_ldm2(bh, qk[0][1] + bo);
+                g2_ldm2(bl, qk[1][1] + bo);
+                ar_mma(acc[nn], al, bh[0], bh[1]);
+                ar_mma(acc[nn], ah, bl[0], bl[1]);
+                ar_mma(acc[nn], ah, bh[0], bh[1]);
+            }
+        }
+#pragma unroll
+        for (int nn = 0; nn < 2; ++nn)
+#pragma unroll
+            for (int e = 0; e < 4; ++e) gram[warp][g + 8 * (e >> 1)][8 * nn + 2 * c + (e & 1)] = acc[nn][e];
+    } else if (tid < 64 + GM) {
+        const int j = tid - 64;
+        if (j < G) {
+            const int iv = p.grouped ? kh * G + j : kh + j * p.Hk;
+            float l = 0.0f;
+            for (int t = 0; t < C; ++t) {                       // cumulative, in token order
+                if (t < nv) l += k_softplus(p.ba[(size_t) (a0 + t) * p.ba_stride + gdn_alpha_at(p, iv)] + p.dt[iv]) * p.A[iv];
+                lam[j][t] = l;
+            }
+        }
+    } else if (tid >= 96 && tid < 96 + C * GM / 2) {            // (2 tokens a thread: 32 threads for 4 heads)
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+            const int e = (tid - 96) * 2 + h, j = e / C, t = e % C;
+            if (j < G) {
+                const int iv = p.grouped ? kh * G + j : kh + j * p.Hk;
+                beta[j][t] = t < nv ? k_sigm(p.ba[(size_t) (a0 + t) * p.ba_stride + gdn_beta_at(p, iv)]) : 0.0f;
+            }
+        }
+    } else if (tid >= 128) {
+        int4 * out = (int4 *) (p.qk + ((size_t) kh * nch + ch) * kG2Qk);
+        for (int i = tid - 128; i < kG2Qk / 16; i += 128) out[i] = *(const int4 *) (qk[0][i / (C * S / 8)] + i / (S / 8) % C * P + i % (S / 8) * 16);
+    }
+    __syncthreads();
+    // the decayed tables: A_ts = beta_t G_ts k_t.k_s (s < t) for the solve; q.k's goes out as it is, in two f16 parts
+    for (int e = tid; e < G * C * C; e += 256) {
+        const int j = e / (C * C), t = e / C % C, s = e % C;
+        float kk = 0.0f, qd = 0.0f;
+        if (s <= t && t < nv) {
+            const float gm = k_exp(lam[j][t] - lam[j][s]);
+            kk = gram[0][t][s] * (gm * beta[j][t]);
+            qd = gram[1][t][s] * gm;
+        }
+        A[j][t][s] = s < t ? kk : 0.0f;
+        const uint16_t h = g2_h(qd);
+        *(uint16_t *) (rec[j] + (C + t) * 2 * C + 2 * s) = h;
+        *(uint16_t *) (rec[j] + (3 * C + t) * 2 * C + 2 * s) = g2_h(qd - g2_f(h));
+    }
+    if (tid >= 128 && tid < 128 + C * GM) {
+        const int j = (tid - 128) / C, t = (tid - 128) % C;
+        if (j < G) {
+            float * dec = (float *) (rec[j] + kG2Tb);
+            dec[t] = t < nv ? k_exp(lam[j][t]) : 0.0f;
+            dec[C + t] = t < nv ? k_exp(lam[j][nv - 1] - lam[j][t]) : 0.0f;
+        }
+    }
+    __syncthreads();
+    // T = (I + A)^-1, a thread a (value head, column): a column needs only itself. Out as T diag(beta) in two f16 parts
+    if (tid < C * GM && tid / C < G) {
+        const int j = tid / C, s = tid % C;
+        const float bs = beta[j][s];
+        float cl[C];
+#pragma unroll
+        for (int t = 0; t < C; ++t) {
+            float x = s == t ? 1.0f : 0.0f;
+#pragma unroll
+            for (int r = 0; r < t; ++r) x = tlm_fma(-A[j][t][r], cl[r], x);     // (cl[r] is 0 above the diagonal)
+            cl[t] = t < s ? 0.0f : x;
+            const float y = cl[t] * bs;
+            const uint16_t h = g2_h(y);
+            *(uint16_t *) (rec[j] + t * 2 * C + 2 * s) = h;
+            *(uint16_t *) (rec[j] + (2 * C + t) * 2 * C + 2 * s) = g2_h(y - g2_f(h));
+        }
+    }
+    __syncthreads();
+    for (int e = tid; e < G * (kG2Ctl / 16); e += 256) {
+        const int j = e / (kG2Ctl / 16), i = e % (kG2Ctl / 16), iv = p.grouped ? kh * G + j : kh + j * p.Hk;
+        ((int4 *) (p.ctl + ((size_t) iv * nch + ch) * kG2Ctl))[i] = *(const int4 *) (rec[j] + 16 * i);
+    }
+    tlm_pdl_trigger();
+#endif
+}
+
+// Grid (Hv, 128 / RB), RB = 32 or 64 value rows a block (gdn2_rows); 4 RB threads; dynamic shared memory gdn2_smem(RB, ST). ST: stages of the ring (2..4):
+// a chunk's packets are asked for ST - 1 chunks before they are used.
+template <int ST, int RB>
+__global__ void TLM_LB1(4 * RB) k_pf_gdn2_scan(const PfGdn2Args p) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
+    constexpr int S = kGdnS, C = kG2C, NK = S / 16, P = kG2QkP, TP = kG2TbP;
+    static_assert(S == 128 && C == 16 && ST >= 2, "8 tiles of keys, 1 of tokens");
+    TLM_DYN_SMEM(uint8_t, sm);
+    constexpr int BT = 4 * RB, VP = 4 * RB + 32, SB = 2 * C * P + 4 * C * TP + 2 * C * 4 + (C + 3) * VP;      // (gdn2_stage(RB))
+    static_assert(RB == 32 || RB == 64, "4 or 8 warps of 8 value rows");
+    const int iv = (int) blockIdx.x, tid = (int) threadIdx.x, lane = tlm_lane(), g = lane >> 2, c = lane & 3, r8 = lane & 7, tl = lane >> 3;
+    const int jb = (int) blockIdx.y * RB, jw = tid / 32 * 8, G = p.Hv / p.Hk, kh = p.grouped ? iv / G : iv % p.Hk, nch = gdn2_chunks(p.n);
+    const int cv = 2 * p.Hk * S + iv * S + jb;                  // the block's first v number in a token's row
+    auto issue = [&](int ch) {
+        uint8_t * const sg = sm + (size_t) (ch % ST) * SB;
+        const uint8_t * const qs = p.qk + ((size_t) kh * nch + ch) * kG2Qk, * const cs = p.ctl + ((size_t) iv * nch + ch) * kG2Ctl;
+        for (int i = tid; i < kG2Qk / 16; i += BT) tlm_cp_async16(sg + i / (S / 8) * P + i % (S / 8) * 16, qs + 16 * i);
+        for (int i = tid; i < kG2Ctl / 16; i += BT)
+            tlm_cp_async16(i < kG2Tb / 16 ? sg + 2 * C * P + i / 2 * TP + i % 2 * 16 : sg + 2 * C * P + 4 * C * TP + 16 * (i - kG2Tb / 16), cs + 16 * i);
+        const int a0 = p.t0 + ch * C - 3;                       // rows: the chunk's 16 tokens and the 3 before them, for the convolution
+        for (int i = tid; i < (C + 3) * RB / 4; i += BT) {
+            const int row = i / (RB / 4), pc = i % (RB / 4), a = a0 + row;
+            if (a >= 0 && a < p.t0 + p.n) tlm_cp_async16(sg + 2 * C * P + 4 * C * TP + 2 * C * 4 + row * VP + 16 * pc, p.raw + (size_t) a * p.raw_stride + cv + 4 * pc);
+        }
+    };
+    tlm_pdl_wait();
+#pragma unroll
+    for (int s = 0; s < ST - 1; ++s) {
+        if (s < nch) issue(s);
+        tlm_cp_async_commit();
+    }
+    // the lane's part of M: tile n's keys 16 n + g and + 8, values 2c and 2c + 1 of the warp's 8
+    float * const M = p.state + (size_t) iv * S * S + (size_t) (jb + jw + 2 * c) * S + g;
+    float m[NK][4];
+#pragma unroll
+    for (int n = 0; n < NK; ++n)
+#pragma unroll
+        for (int e = 0; e < 4; ++e) m[n][e] = M[(e & 1) * S + 16 * n + 8 * (e >> 1)];
+    float cw[2][4], hs[2][3];                                   // the lane's two v numbers: taps, and the inputs before the segment
+#pragma unroll
+    for (int e = 0; e < 2; ++e) {
+        const size_t cn = (size_t) cv + jw + 2 * c + e;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) cw[e][j] = p.conv_w[cn * 4 + j];
+#pragma unroll
+        for (int j = 0; j < 3; ++j) hs[e][j] = p.conv_state[cn * 3 + j];
+    }
+    const float qs = k_rsqrt((float) S);
+    for (int ch = 0; ch < nch; ++ch) {
+        const int c0 = ch * C, nv = p.n - c0 < C ? p.n - c0 : C;
+#if defined(TLM_G2_ABL) && (TLM_G2_ABL & 4)
+        if (ch == 0) { tlm_cp_async_wait<0>(); __syncthreads(); }
+        const uint8_t * const sg = sm;
+#else
+#if defined(TLM_G2_ABL) && (TLM_G2_ABL & 64)
+        if (ch == 0) { tlm_cp_async_wait<0>(); __syncthreads(); }
+#else
+        tlm_cp_async_wait<ST - 2>();
+        __syncthreads();                                        // (the chunk is here, and nobody reads the one before any more)
+#endif
+#if defined(TLM_G2_ABL) && (TLM_G2_ABL & 32)
+        if (ch + ST - 1 < nch && ch < 2) issue(ch + ST - 1);
+#else
+        if (ch + ST - 1 < nch) issue(ch + ST - 1);
+#endif
+        tlm_cp_async_commit();
+        const uint8_t * const sg = sm + (size_t) (ch % ST) * SB;
+#endif
+        const uint8_t * const qk = sg, * const tb = sg + 2 * C * P;
+        const float * const dec = (const float *) (tb + 4 * C * TP);
+        const uint8_t * const rv = (const uint8_t *) (dec + 2 * C);
+        // the lane's tokens g and g + 8: v through the convolution (rows g..g + 3 and g + 8..g + 11 of the 19), the decays
+        float v[4];
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+            float2 x[4];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                const int row = 8 * h + g + i, a = p.t0 + c0 - 3 + row;
+                const float2 y = *(const float2 *) (rv + row * VP + (jw + 2 * c) * 4);
+                x[i] = a >= 0 ? y : make_float2(hs[0][a < -3 ? 0 : a + 3], hs[1][a < -3 ? 0 : a + 3]);
+            }
+#if defined(TLM_G2_ABL) && (TLM_G2_ABL & 2)
+            v[2 * h] = x[3].x; v[2 * h + 1] = x[3].y;
+#else
+            v[2 * h] = g2_conv(x[0].x, x[1].x, x[2].x, x[3].x, cw[0]);
+            v[2 * h + 1] = g2_conv(x[0].y, x[1].y, x[2].y, x[3].y, cw[1]);
+#endif
+        }
+        const float gam[2] = {dec[g], dec[8 + g]}, gend[2] = {dec[C + g], dec[C + 8 + g]}, gC = dec[nv - 1];   // (0 past the last token)
+        // M0 k and M0 q: tokens x values
+        float amax = 0.0f, im, ir, iu;
+#pragma unroll
+        for (int n = 0; n < NK; ++n)
+#pragma unroll
+            for (int e = 0; e < 4; ++e) amax = k_fmax(amax, fabsf(m[n][e]));
+#if defined(TLM_G2_ABL) && (TLM_G2_ABL & 1)
+        const float sm_ = 1.0f; im = 1.0f;
+#else
+        const float sm_ = gt_scale(amax, im);
+#endif
+        float a[2][4] = {{0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}};      // [q, k]
+#pragma unroll
+        for (int n = 0; n < NK; ++n) {
+            uint32_t hi[2], lo[2];
+            gt_pack(m[n], sm_, hi, lo, false);
+#pragma unroll
+            for (int w = 0; w < 2; ++w) {
+                uint32_t x[4];
+                gt_ldm4(x, qk + (w * C + 8 * (tl & 1) + r8) * P + 32 * n + 16 * (tl >> 1));
+#if defined(TLM_G2_ABL) && (TLM_G2_ABL & 16)
+                a[w][0] += __uint_as_float(x[0] ^ hi[0]); a[w][1] += __uint_as_float(x[1] ^ hi[1]);
+#else
+                ar_mma(a[w], x, hi[0], hi[1]);
+#endif
+            }
+        }
+        // R = v - gam M0 k, then U = T R, in two parts
+        float r[4], u[4] = {0.0f, 0.0f, 0.0f, 0.0f}, o[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        uint32_t bh[2], bl[2];
+        amax = 0.0f;
+#pragma unroll
+        for (int e = 0; e < 4; ++e) {
+            r[e] = 8 * (e >> 1) + g < nv ? v[e] - gam[e >> 1] * (a[1][e] * im) : 0.0f;
+            amax = k_fmax(amax, fabsf(r[e]));
+        }
+#if defined(TLM_G2_ABL) && (TLM_G2_ABL & 1)
+        const float sr = 1.0f; ir = 1.0f;
+#else
+        const float sr = gt_scale(amax, ir);
+#endif
+        gt_pack(r, sr, bh, bl, true);
+        auto tri = [&](float (&y)[4], int w) {                  // y += table w (T, q.k) x the operand in bh, bl
+            const uint8_t * at = tb + (w * C + 8 * (tl & 1) + r8) * TP + 16 * (tl >> 1);
+            uint32_t x[4];
+#if !(defined(TLM_G2_ABL) && (TLM_G2_ABL & 8))
+            gt_ldm4(x, at + 2 * C * TP);
+            ar_mma(y, x, bh[0], bh[1]);
+            gt_ldm4(x, at);
+            ar_mma(y, x, bl[0], bl[1]);
+#else
+            gt_ldm4(x, at);
+#endif
+            ar_mma(y, x, bh[0], bh[1]);
+        };
+        tri(u, 0);
+        amax = 0.0f;
+#pragma unroll
+        for (int e = 0; e < 4; ++e) { u[e] *= ir; amax = k_fmax(amax, fabsf(u[e])); }
+#if defined(TLM_G2_ABL) && (TLM_G2_ABL & 1)
+        const float su = 1.0f; iu = 1.0f;
+#else
+        const float su = gt_scale(amax, iu);
+#endif
+        gt_pack(u, su, bh, bl, true);
+        tri(o, 1);
+        // the next M = gC M + sum over tokens of k (gend u)
+#pragma unroll
+        for (int e = 0; e < 4; ++e) u[e] *= gend[e >> 1];
+        gt_pack(u, su, bh, bl, false);
+#pragma unroll
+        for (int n = 0; n < NK; ++n) {
+            float z[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            uint32_t x[4];                                      // turned over: keys 0-7 and 8-15 of tokens 0.., then of 8..
+            gt_ldm4t(x, qk + (C + 8 * (tl >> 1) + r8) * P + 32 * n + 16 * (tl & 1));
+            ar_mma(z, x, bh[0], bh[1]);
+#pragma unroll
+            for (int e = 0; e < 4; ++e) m[n][e] = tlm_fma(z[e], iu, gC * m[n][e]);
+        }
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+            const int tk = 8 * h + g;
+            if (tk >= nv) continue;
+            float * y = p.o + (size_t) (p.t0 + c0 + tk) * p.o_stride + (size_t) iv * S + jb + jw + 2 * c;
+#pragma unroll
+            for (int e = 0; e < 2; ++e) y[e] = tlm_fma(o[2 * h + e], iu, gam[h] * (a[0][2 * h + e] * im)) * qs;
+        }
+    }
+    if (p.write_state)
+#pragma unroll
+        for (int n = 0; n < NK; ++n)
+#pragma unroll
+            for (int e = 0; e < 4; ++e) M[(e & 1) * S + 16 * n + 8 * (e >> 1)] = m[n][e];
+    tlm_pdl_trigger();
+#endif
+}
+#endif // NVIDIA
+
+// The gated norm: oq = 8-bit rms_norm(o) * w * sigmoid(z) (or silu(z)) per (token, value head): k_pf_gdn_norm's numbers, bit for bit (its
+// sum of squares is the four warps' butterflies, then (s0 + s2) + (s1 + s3)). A warp a (token, head), a lane 4 of its 128 numbers (jn = 32 w + lane),
+// no shared memory. Grid ceil(N Hv / 8); 256 threads. Any card with 32-lane warps.
+__global__ void __launch_bounds__(256) k_pf_gdn2_norm(const float * o, int64_t o_stride, const float * z, int64_t z_stride, const float * norm_w,
+                                                      A8g * oq, int64_t oq_stride, int sig_gate, float eps, int Hv, int N) {
+    constexpr int S = kGdnS;
+    tlm_pdl_wait();
+    const int64_t i = (int64_t) blockIdx.x * 8 + (int) threadIdx.x / TLM_WS;
+    const int lane = tlm_lane();
+    if (i < (int64_t) N * Hv) {
+        const int c = (int) (i / Hv), iv = (int) (i % Hv);
+        const float * const yr = o + (size_t) c * o_stride + (size_t) iv * S + lane, * const zr = z + (size_t) c * z_stride + (size_t) iv * S + lane;
+        float y[4], s[4];
+#pragma unroll
+        for (int w = 0; w < 4; ++w) { y[w] = yr[32 * w]; s[w] = tlm_warp_sum(y[w] * y[w]); }
+        const float ss = (s[0] + s[2]) + (s[1] + s[3]);
+        const float rs = k_rsqrt(ss / (float) S + eps);
+#pragma unroll
+        for (int w = 0; w < 4; ++w) {
+            const float zz = zr[32 * w];
+            const float val = y[w] * rs * norm_w[32 * w + lane] * (sig_gate ? k_sigm(zz) : k_silu(zz));
+            a8_put(oq + (size_t) c * oq_stride + (size_t) iv * (S / 32) + w, val);
+        }
+    }
+    tlm_pdl_trigger();
+}
+
+} // namespace tlm
