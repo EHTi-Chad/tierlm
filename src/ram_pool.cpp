@@ -92,14 +92,26 @@ void RamPool::add_layer(int layer, int n_expert, const Part (&parts)[kParts], bo
     layers_.push_back(std::move(L));
 }
 
-bool RamPool::start(size_t budget, const std::vector<std::pair<int, int>>& first) {
-    if (layers_.empty() || !slot_bytes_ || mem_) return false;
-    slots_ = (int)std::min<size_t>(budget / slot_bytes_, slot_of_.size());
+size_t RamPool::slots_for(size_t budget) const { return slot_bytes_ ? std::min<size_t>(budget / slot_bytes_, slot_of_.size()) : 0; }
+
+bool RamPool::start(size_t budget, const std::vector<std::pair<int, int>>& first, const std::vector<void*>& locked) {
+    if (layers_.empty() || !slot_bytes_ || mem_ || locked_slots_) return false;
+    slots_ = (int)slots_for(budget);
     if (slots_ < 512) return false;                                      // (well past one window's picks of a layer)
     size_ = (size_t)slots_ * slot_bytes_;
-    mem_ = (char*)::operator new(size_, std::align_val_t(kPage), std::nothrow);
-    if (!mem_) { slots_ = 0; return false; }
-    kept_ = reserve_ram(size_);
+    // the caller's page-locked pieces first
+    lock_per_ = (int)piece_slots();
+    for (void* p : locked) {
+        if (locked_slots_ >= slots_) break;
+        lock_piece_.push_back((char*)p);
+        locked_slots_ += std::min(lock_per_, slots_ - locked_slots_);
+    }
+    const size_t plain = size_ - locked_bytes();
+    if (plain) {
+        mem_ = (char*)::operator new(plain, std::align_val_t(kPage), std::nothrow);
+        if (!mem_) { slots_ = locked_slots_ = 0; lock_piece_.clear(); return false; }
+        kept_ = reserve_ram(plain);
+    }
     for (int s = slots_ - 1; s >= 0; --s) free_.push_back(s);
     std::vector<std::pair<int, int>> batch;
     for (const auto& [l, e] : first) {
@@ -158,7 +170,7 @@ void RamPool::read(const std::vector<std::pair<int, int>>& what) {
     for (const auto& [it, s] : what) {
         Layer& L = layers_[(size_t)layer_of_[(size_t)it]];
         const size_t e = (size_t)(it - L.first);
-        char* p = mem_ + (size_t)s * slot_bytes_;
+        char* p = slot_ptr(s);
         for (int k = 0; k < kParts; ++k) {
             const Part& P = L.parts[k];
             if (!P.stride) continue;
@@ -266,7 +278,7 @@ void RamPool::fetch(int layer, const int* experts, int n, char* dst, const uint8
         const int s = take_slot();
         slot_of_[(size_t)it] = s; ++held_;
         to_front(it);
-        char* p = mem_ + (size_t)s * slot_bytes_;
+        char* p = slot_ptr(s);
         for (int k = 0; k < kParts; ++k) {
             const Part& P = L.parts[k];
             if (!P.stride) continue;
@@ -286,6 +298,11 @@ void RamPool::used(int layer, const int* experts, int n) {
 }
 
 const uint8_t* const* RamPool::at(int layer, int part) const { const auto& a = layers_[(size_t)of_[(size_t)layer]].at[part]; return a.empty() ? nullptr : a.data(); }
+bool RamPool::locked(int layer, int e) const {
+    if (layer < 0 || layer >= (int)of_.size() || of_[(size_t)layer] < 0) return false;
+    const int s = slot_of_[(size_t)item(layer, e)];
+    return s >= 0 && s < locked_slots_;
+}
 bool RamPool::has(int layer, int e) const { return layer >= 0 && layer < (int)of_.size() && of_[(size_t)layer] >= 0 && slot_of_[(size_t)item(layer, e)] >= 0; }
 
 void RamPool::trade(int layer, int in, int out) {

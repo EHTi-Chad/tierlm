@@ -4050,6 +4050,7 @@ public:
         pf_mark(nullptr);
         struct SeqAt { Impl & e; int s; ~SeqAt() { e.seq_shift(-s); e.pf_seq = 0; } } seq_at{*this, pf_seq};
         seq_shift(pf_seq);
+        pf_locked_b = 0; pf_staged_b = 0; pf_stage_ms = 0;
         if (!(m.nc ? nc_record_prefill(n, pos0, n_logits) : m.nm ? nm_record_prefill(n, pos0, n_logits) : m.d4 ? d4_record_prefill(n, pos0, n_logits) : m.ink ? ink_record_prefill(n, pos0, n_logits) : record_prefill(n, pos0, out_hid != nullptr, n_logits)) || !pf_sends_done()) { if (!dn.empty()) dn_finish(false); pf_sends_done(); pf_base(); return 1; }
         std::string e2;
         if (!dn.empty() && !dn_finish(true)) return 1;
@@ -4070,6 +4071,12 @@ public:
             if (pf_at2) std::fprintf(stderr, "[prefill] sparse attention, second version, launches so far: choice at 256 / 512 / 1,024 threads %ld / %ld / %ld, 2^x cores %ld, gate rows %ld, indexer products in f16 %ld\n",
                                      at2_n[0], at2_n[1], at2_n[2], at2_n[3], at2_n[4], at2_n[5]);
             if (pf_sent > 0) std::fprintf(stderr, "[prefill] %.2f GB of experts copied from RAM\n", pf_sent / 1e9);
+            if (pf_sent > 0 && (pf_stage.n > 0 || pf_pin_parts())) {
+                const double lk = (double) pf_locked_b.load(), sg = (double) pf_staged_b.load(), old = std::max(0.0, pf_sent - lk - sg);
+                char rest[96] = "";
+                if (old > 0) std::snprintf(rest, sizeof rest, ", %.2f GB from ordinary RAM or the drive as before", old / 1e9);
+                std::fprintf(stderr, "[prefill] %.2f GB from page-locked RAM, %.2f GB staged by %d threads at %.1f GB/s%s\n", lk / 1e9, sg / 1e9, pf_stage.n, pf_stage_ms > 0 ? sg / 1e6 / pf_stage_ms : 0.0, rest);
+            }
             if (pf_cpu_bytes > 0) std::fprintf(stderr, "[prefill] %.2f GB of experts worked out on the processor in %.1f ms (waited for %.1f), %.0f GB/s\n", pf_cpu_bytes / 1e9, pf_cpu_ms, pf_cpu_wait, pf_cpu_rate / 1e6);
         }
         if (out_logits && pfs.size() > 1) for (size_t i = 0; i < pfs.size(); ++i) std::memcpy(out_logits + i * m.n_vocab, h_logits + i * vstride, (size_t) m.n_vocab * 4);

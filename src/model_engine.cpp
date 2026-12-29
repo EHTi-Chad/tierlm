@@ -128,6 +128,7 @@ struct Q4xRamx {
     // part (cpu.*.scale point into ram_sc: sized once, rewritten when experts move)
     std::vector<float> sc[4], ram_sc[4];
     bool pinned = false;                         // a dense model's part: in page-locked RAM
+    bool locked = false;                         // the experts' RAM part lies whole in page-locked RAM (set by q4x_open)
     std::vector<int32_t> ram_id;                 // gpt-oss: index in the RAM part -> expert id (its biases go by expert; sized once)
     void ram_scales() {
         for (size_t e = 0; e < ram_index.size() && !ram_id.empty(); ++e)
@@ -354,6 +355,19 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len) {
             return false;
         };
         if (fixed) o.ram_pairs = pairs;
+        if (fixed) {                             // which layers' RAM parts are page-locked (all, none, or with TIERLM_PIN_PARTS the first ones)
+            for (Q4xRamx& r : b->ramx) {
+                int n = 0;
+                for (const int32_t x : r.ram_index) n = std::max(n, x + 1);
+                r.locked = n > 0;
+                for (const tlm::cpu::ExpertMat* w : {&r.cpu.gate_up, &r.cpu.gate, &r.cpu.up, &r.cpu.down})
+                    if (w->base) r.locked = r.locked && tmem::host_locked(w->base, (size_t)n * w->es);
+            }
+            o.ram_locked = [](void* u, int layer, int) {
+                for (const Q4xRamx& r : ((Q4xBox*)u)->ramx) if (r.layer == layer) return r.locked;
+                return false;
+            };
+        }
         // a RAM pool: its experts move, so they are copied out, from the pool or the drive, a batch at a time
         for (const Q4xRamx& r : b->ramx) if (r.pool && !b->pool) b->pool = r.pool->pool;
         bool pooled = b->pool && b->pool->prompts_at_once;
@@ -367,6 +381,13 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len) {
             o.ram_pairs = pairs;
             o.ram_used = [](void* u, int layer, const int* experts, int n) {
                 if (((Q4xBox*)u)->pool->knows(layer)) ((Q4xBox*)u)->pool->used(layer, experts, n);
+            };
+            o.ram_locked = [](void* u, int layer, int e) { return ((Q4xBox*)u)->pool->locked(layer, e); };
+            o.ram_at = [](void* u, int layer, int e, const uint8_t** part) {
+                const RamPool* const pool = ((Q4xBox*)u)->pool;
+                if (!pool->has(layer, e)) return false;
+                for (int k = 0; k < 4; ++k) { const uint8_t* const* at = pool->at(layer, k); part[k] = at ? at[e] : nullptr; }
+                return true;
             };
             o.ram_fetch = [](void* u, int layer, const int* experts, int n, uint8_t* dst, const uint8_t* (*part)[4]) {
                 {

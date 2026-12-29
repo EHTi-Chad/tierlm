@@ -1,0 +1,31 @@
+ramx_stage.cu
+tmpxft_00004244_00000000-7_ramx_stage.cudafe1.cpp
+   Creating library ramx_stage.lib and object ramx_stage.exp
+0 straight from ordinary RAM, 64 MB pieces: 17.8 GB/s (the calls themselves took 362 of 362 ms)
+1 1 threads, 8 buffers of 16 MB, memcpy in one call: 22.1 GB/s
+1 2 threads, 8 buffers of 16 MB, memcpy in one call: 25.2 GB/s
+1 4 threads, 8 buffers of 16 MB, memcpy in one call: 24.8 GB/s
+1 6 threads, 8 buffers of 16 MB, memcpy in one call: 24.6 GB/s
+1 8 threads, 8 buffers of 16 MB, memcpy in one call: 24.7 GB/s
+1 1 threads, 8 buffers of 16 MB, memcpy in 16 KB steps: 23.7 GB/s
+1 2 threads, 8 buffers of 16 MB, memcpy in 16 KB steps: 25.2 GB/s
+1 4 threads, 8 buffers of 16 MB, memcpy in 16 KB steps: 26.3 GB/s
+1 6 threads, 8 buffers of 16 MB, memcpy in 16 KB steps: 27.3 GB/s
+1 8 threads, 8 buffers of 16 MB, memcpy in 16 KB steps: 26.1 GB/s
+1 1 threads, 32 buffers of 4 MB, memcpy in one call: 23.5 GB/s
+1 2 threads, 32 buffers of 4 MB, memcpy in one call: 24.6 GB/s
+1 4 threads, 32 buffers of 4 MB, memcpy in one call: 25.0 GB/s
+1 6 threads, 32 buffers of 4 MB, memcpy in one call: 24.6 GB/s
+1 8 threads, 32 buffers of 4 MB, memcpy in one call: 24.6 GB/s
+1 1 threads, 32 buffers of 4 MB, memcpy in 16 KB steps: 22.6 GB/s
+1 2 threads, 32 buffers of 4 MB, memcpy in 16 KB steps: 24.9 GB/s
+1 4 threads, 32 buffers of 4 MB, memcpy in 16 KB steps: 25.5 GB/s
+1 6 threads, 32 buffers of 4 MB, memcpy in 16 KB steps: 26.6 GB/s
+1 8 threads, 32 buffers of 4 MB, memcpy in 16 KB steps: 26.4 GB/s
+1 4 threads, 4 buffers of 16 MB, one call: 25.0 GB/s
+1 4 threads, 16 buffers of 16 MB, one call: 24.9 GB/s
+1 4 threads, 32 buffers of 16 MB, one call: 25.0 GB/s
+2 2 threads, 8 buffers of 16 MB, beside a copy from page-locked RAM: staged 17.6 GB/s, page-locked 56.4 GB/s
+2 4 threads, 8 buffers of 16 MB, beside a copy from page-locked RAM: staged 17.5 GB/s, page-locked 56.3 GB/s
+2 6 threads, 8 buffers of 16 MB, beside a copy from page-locked RAM: staged 17.4 GB/s, page-locked 56.3 GB/s
+rc 0
