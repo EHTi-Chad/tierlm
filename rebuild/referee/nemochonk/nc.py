@@ -12,7 +12,7 @@ P={'human':'please create for me a class in c++ called human. I need it to have 
 'python':'Write a complete Python command line todo app with argparse, a JSON file store, due dates, priorities, search and unit tests. Write out all the code in full.',
 'essay':'write me a 2000 word essay about whales'}
 # long prompts of real text: about 1,800 and 7,000 tokens
-_t=open(REPO+'/HANDOFF.md',encoding='utf-8').read()+open(REPO+'/rebuild/LESSONS.md',encoding='utf-8').read()
+_t=open(REPO+'/PROCESS.md',encoding='utf-8').read()+open(REPO+'/rebuild/LESSONS.md',encoding='utf-8').read()
 P['long']='Summarise this in five plain sentences:\n\n'+_t[:7500]; P['longer']='List the ten most important points of this:\n\n'+_t[:28000]
 def post(path,b,t=900):
     return urllib.request.urlopen(urllib.request.Request(U+path,json.dumps(b).encode(),{'Content-Type':'application/json'}),timeout=t)
