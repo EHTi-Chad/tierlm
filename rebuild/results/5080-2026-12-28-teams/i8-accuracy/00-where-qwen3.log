@@ -1,0 +1,75 @@
+
+== layer 13 attn_q: 384 rows of 4096 (every 10), K 2560, 192 tokens. A run's largest block against its four (1 = alike): inputs 1.54, weights 1.46
+  file's own                                     x a8/32 (old)            0.00577  <- the old kernels
+  then /128                                      x a8 then /128           0.01027  <- gemm_i8 as it is
+  (as it is / old: 1.78 times the error, 3.16 times its square)
+  then /128                                      x float                  0.00562  (a) only the weights rounded again, /128
+  file's own                                     x a8 then /128           0.00851  (b) only the inputs rounded again, /128
+  file's own                                     x float to /128          0.00753  (b') inputs rounded once, straight to /128
+  then /128                                      x a8/32 (old)            0.00812  weights /128, inputs as old
+  then /64                                       x float                  0.00426  (c) weights alone, run 64
+  then /256                                      x float                  0.00716  (c) weights alone, run 256
+  then /row                                      x float                  0.01028  (c) weights alone, whole row
+  file's own                                     x a8 then /64            0.00740  (c) inputs alone, run 64
+  file's own                                     x a8 then /256           0.00995  (c) inputs alone, run 256
+  file's own                                     x a8 then /row           0.01954  (c) inputs alone, whole row
+  file's own                                     x float to /64           0.00667  
+  file's own                                     x float to /256          0.00875  
+  file's own                                     x float to /row          0.01860  
+  own codes, scales as 10-bit multipliers /128   x a8/32 (old)            0.00578  fix: own codes, integer scales; inputs as old
+  own codes, scales as 10-bit multipliers /128   x a8 then /128           0.00852  fix: own codes, integer scales; inputs /128
+  two digits /128 (16 bits)                      x a8 then /128           0.00851  fix: weights in 16 bits; inputs /128
+  then f16                                       x a8 then f16            0.00578  fix: both sides f16 from the old 8-bit inputs
+  then f16                                       x float to f16           0.00029  fix: both sides f16 from floats
+  file's own                                     x float to 9 bits /128   0.00375  inputs 9 bits
+  file's own                                     x float to 10 bits /128  0.00185  inputs 10 bits
+
+== layer 13 ffn_up: 384 rows of 9728 (every 25), K 2560, 192 tokens. A run's largest block against its four (1 = alike): inputs 1.47, weights 1.45
+  file's own                                     x a8/32 (old)            0.00515  <- the old kernels
+  then /128                                      x a8 then /128           0.00949  <- gemm_i8 as it is
+  (as it is / old: 1.84 times the error, 3.40 times its square)
+  then /128                                      x float                  0.00566  (a) only the weights rounded again, /128
+  file's own                                     x a8 then /128           0.00757  (b) only the inputs rounded again, /128
+  file's own                                     x float to /128          0.00644  (b') inputs rounded once, straight to /128
+  then /128                                      x a8/32 (old)            0.00770  weights /128, inputs as old
+  then /64                                       x float                  0.00422  (c) weights alone, run 64
+  then /256                                      x float                  0.00659  (c) weights alone, run 256
+  then /row                                      x float                  0.00901  (c) weights alone, whole row
+  file's own                                     x a8 then /64            0.00666  (c) inputs alone, run 64
+  file's own                                     x a8 then /256           0.00841  (c) inputs alone, run 256
+  file's own                                     x a8 then /row           0.01167  (c) inputs alone, whole row
+  file's own                                     x float to /64           0.00584  
+  file's own                                     x float to /256          0.00710  
+  file's own                                     x float to /row          0.01064  
+  own codes, scales as 10-bit multipliers /128   x a8/32 (old)            0.00515  fix: own codes, integer scales; inputs as old
+  own codes, scales as 10-bit multipliers /128   x a8 then /128           0.00757  fix: own codes, integer scales; inputs /128
+  two digits /128 (16 bits)                      x a8 then /128           0.00757  fix: weights in 16 bits; inputs /128
+  then f16                                       x a8 then f16            0.00516  fix: both sides f16 from the old 8-bit inputs
+  then f16                                       x float to f16           0.00030  fix: both sides f16 from floats
+  file's own                                     x float to 9 bits /128   0.00320  inputs 9 bits
+  file's own                                     x float to 10 bits /128  0.00159  inputs 10 bits
+
+== layer 13 ffn_down: 384 rows of 2560 (every 6), K 9728, 192 tokens. A run's largest block against its four (1 = alike): inputs 2.07, weights 1.49
+  file's own                                     x a8/32 (old)            0.00799  <- the old kernels
+  then /128                                      x a8 then /128           0.01420  <- gemm_i8 as it is
+  (as it is / old: 1.78 times the error, 3.16 times its square)
+  then /128                                      x float                  0.00530  (a) only the weights rounded again, /128
+  file's own                                     x a8 then /128           0.01321  (b) only the inputs rounded again, /128
+  file's own                                     x float to /128          0.01218  (b') inputs rounded once, straight to /128
+  then /128                                      x a8/32 (old)            0.00954  weights /128, inputs as old
+  then /64                                       x float                  0.00392  (c) weights alone, run 64
+  then /256                                      x float                  0.00629  (c) weights alone, run 256
+  then /row                                      x float                  0.01204  (c) weights alone, whole row
+  file's own                                     x a8 then /64            0.01061  (c) inputs alone, run 64
+  file's own                                     x a8 then /256           0.01595  (c) inputs alone, run 256
+  file's own                                     x a8 then /row           0.03627  (c) inputs alone, whole row
+  file's own                                     x float to /64           0.01001  
+  file's own                                     x float to /256          0.01473  
+  file's own                                     x float to /row          0.03567  
+  own codes, scales as 10-bit multipliers /128   x a8/32 (old)            0.00800  fix: own codes, integer scales; inputs as old
+  own codes, scales as 10-bit multipliers /128   x a8 then /128           0.01321  fix: own codes, integer scales; inputs /128
+  two digits /128 (16 bits)                      x a8 then /128           0.01320  fix: weights in 16 bits; inputs /128
+  then f16                                       x a8 then f16            0.00799  fix: both sides f16 from the old 8-bit inputs
+  then f16                                       x float to f16           0.00027  fix: both sides f16 from floats
+  file's own                                     x float to 9 bits /128   0.00610  inputs 9 bits
+  file's own                                     x float to 10 bits /128  0.00304  inputs 10 bits

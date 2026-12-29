@@ -1,0 +1,74 @@
+## v4
+attn_q13: M 3072 K 3072 N 2048 (30 repeats a time, 5 rounds in turn)
+  old (k_gemm_q8<runs>)          best 0.277 ms | 0.277 0.277 0.295 0.281 0.281
+  i8: weights rewritten          best 0.017 ms | 0.017 0.017 0.017 0.017 0.017
+  i8: inputs rewritten           best 0.010 ms | 0.010 0.010 0.010 0.011 0.010
+  i8: product                    best 0.144 ms | 0.144 0.144 0.156 0.146 0.146
+  i8: all three                  best 0.170 ms | 0.170 0.172 0.174 0.172 0.172
+  own: weights moved             best 0.012 ms | 0.012 0.013 0.012 0.012 0.013
+  own: inputs moved              best 0.008 ms | 0.008 0.011 0.009 0.009 0.010
+  own: product                   best 0.178 ms | 0.178 0.180 0.181 0.181 0.181
+  own: all three                 best 0.208 ms | 0.208 0.210 0.212 0.211 0.211
+  own: product, no bulk copies   best 0.191 ms | 0.191 0.194 0.194 0.194 0.194
+  error / exact sums: old 0.00629, i8 0.01136, own 0.00629, own without bulk 0.00629 | outputs of own that differ from old's in any bit: 4429428 and 4429428 of 6291456 | no error
+ffn_up13: M 8192 K 3072 N 2048 (30 repeats a time, 5 rounds in turn)
+  old (k_gemm_q8<runs>)          best 0.735 ms | 0.735 0.746 0.747 0.751 0.753
+  i8: weights rewritten          best 0.039 ms | 0.039 0.039 0.039 0.039 0.039
+  i8: inputs rewritten           best 0.010 ms | 0.011 0.010 0.010 0.010 0.011
+  i8: product                    best 0.364 ms | 0.364 0.369 0.369 0.371 0.371
+  i8: all three                  best 0.465 ms | 0.465 0.469 0.471 0.471 0.472
+  own: weights moved             best 0.027 ms | 0.027 0.027 0.028 0.029 0.029
+  own: inputs moved              best 0.008 ms | 0.008 0.008 0.008 0.009 0.008
+  own: product                   best 0.455 ms | 0.455 0.460 0.464 0.484 0.468
+  own: all three                 best 0.529 ms | 0.529 0.533 0.537 0.538 0.540
+  own: product, no bulk copies   best 0.491 ms | 0.491 0.491 0.492 0.493 0.495
+  error / exact sums: old 0.00543, i8 0.01005, own 0.00543, own without bulk 0.00543 | outputs of own that differ from old's in any bit: 11869697 and 11869697 of 16777216 | no error
+ffn_down13: M 3072 K 8192 N 2048 (30 repeats a time, 5 rounds in turn)
+  old (k_gemm_q8<runs>)          best 0.768 ms | 0.768 0.781 0.782 0.780 0.780
+  i8: weights rewritten          best 0.039 ms | 0.039 0.039 0.040 0.039 0.039
+  i8: inputs rewritten           best 0.023 ms | 0.024 0.023 0.023 0.023 0.023
+  i8: product                    best 0.355 ms | 0.355 0.362 0.361 0.361 0.361
+  i8: all three                  best 0.514 ms | 0.514 0.517 0.518 0.518 0.518
+  own: weights moved             best 0.027 ms | 0.027 0.028 0.027 0.028 0.028
+  own: inputs moved              best 0.019 ms | 0.020 0.020 0.019 0.020 0.019
+  own: product                   best 0.453 ms | 0.453 0.456 0.458 0.456 0.456
+  own: all three                 best 0.557 ms | 0.557 0.557 0.557 0.558 0.558
+  own: product, no bulk copies   best 0.492 ms | 0.492 0.516 0.493 0.492 0.493
+  error / exact sums: old 0.00898, i8 0.01823, own 0.00898, own without bulk 0.00898 | outputs of own that differ from old's in any bit: 4703021 and 4703021 of 6291456 | no error
+## v5
+attn_q13: M 3072 K 3072 N 2048 (30 repeats a time, 5 rounds in turn)
+  old (k_gemm_q8<runs>)          best 0.279 ms | 0.303 0.279 0.281 0.281 0.281
+  i8: weights rewritten          best 0.017 ms | 0.017 0.017 0.017 0.017 0.017
+  i8: inputs rewritten           best 0.010 ms | 0.010 0.011 0.010 0.010 0.010
+  i8: product                    best 0.144 ms | 0.144 0.145 0.146 0.146 0.146
+  i8: all three                  best 0.170 ms | 0.170 0.172 0.173 0.172 0.172
+  own: weights moved             best 0.012 ms | 0.013 0.013 0.013 0.012 0.012
+  own: inputs moved              best 0.009 ms | 0.011 0.009 0.009 0.009 0.009
+  own: product                   best 0.178 ms | 0.196 0.178 0.178 0.178 0.178
+  own: all three                 best 0.206 ms | 0.206 0.208 0.208 0.208 0.208
+  own: product, no bulk copies   best 0.197 ms | 0.197 0.199 0.199 0.199 0.199
+  error / exact sums: old 0.00629, i8 0.01136, own 0.00629, own without bulk 0.00629 | outputs of own that differ from old's in any bit: 4429428 and 4429428 of 6291456 | no error
+ffn_up13: M 8192 K 3072 N 2048 (30 repeats a time, 5 rounds in turn)
+  old (k_gemm_q8<runs>)          best 0.745 ms | 0.745 0.745 0.747 0.751 0.754
+  i8: weights rewritten          best 0.039 ms | 0.039 0.039 0.039 0.039 0.039
+  i8: inputs rewritten           best 0.010 ms | 0.010 0.010 0.011 0.010 0.010
+  i8: product                    best 0.369 ms | 0.369 0.369 0.369 0.371 0.372
+  i8: all three                  best 0.469 ms | 0.471 0.469 0.471 0.480 0.473
+  own: weights moved             best 0.027 ms | 0.027 0.027 0.028 0.029 0.029
+  own: inputs moved              best 0.008 ms | 0.008 0.008 0.008 0.018 0.009
+  own: product                   best 0.454 ms | 0.455 0.454 0.463 0.467 0.468
+  own: all three                 best 0.528 ms | 0.528 0.528 0.534 0.537 0.538
+  own: product, no bulk copies   best 0.504 ms | 0.504 0.504 0.504 0.507 0.508
+  error / exact sums: old 0.00543, i8 0.01005, own 0.00543, own without bulk 0.00543 | outputs of own that differ from old's in any bit: 11869697 and 11869697 of 16777216 | no error
+ffn_down13: M 3072 K 8192 N 2048 (30 repeats a time, 5 rounds in turn)
+  old (k_gemm_q8<runs>)          best 0.767 ms | 0.767 0.780 0.780 0.780 0.784
+  i8: weights rewritten          best 0.039 ms | 0.039 0.039 0.039 0.039 0.039
+  i8: inputs rewritten           best 0.023 ms | 0.023 0.023 0.023 0.023 0.023
+  i8: product                    best 0.357 ms | 0.357 0.361 0.361 0.365 0.363
+  i8: all three                  best 0.514 ms | 0.514 0.517 0.518 0.531 0.522
+  own: weights moved             best 0.027 ms | 0.027 0.027 0.027 0.029 0.027
+  own: inputs moved              best 0.019 ms | 0.019 0.019 0.019 0.019 0.019
+  own: product                   best 0.445 ms | 0.445 0.449 0.449 0.458 0.454
+  own: all three                 best 0.550 ms | 0.550 0.582 0.552 0.561 0.558
+  own: product, no bulk copies   best 0.505 ms | 0.505 0.515 0.505 0.508 0.506
+  error / exact sums: old 0.00898, i8 0.01823, own 0.00898, own without bulk 0.00898 | outputs of own that differ from old's in any bit: 4703021 and 4703021 of 6291456 | no error
