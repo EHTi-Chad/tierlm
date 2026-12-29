@@ -1,0 +1,6 @@
+POS0 0, 4096 tokens, rho 0.900 NO LOADS: prep 0.265, indexer q 0.034, block keys 0.003 | scores 0.055 + choice 0.325 (2 launches) | union 0.142 (401 blocks a tile, most 620) | attention 1.392 1.393 1.403 ms | no error
+POS0 4096, 4096 tokens, rho 0.900 NO LOADS: prep 0.266, indexer q 0.033, block keys 0.002 | scores 0.171 + choice 0.659 (4 launches) | union 0.191 (596 blocks a tile, most 772) | attention 1.965 1.987 2.005 ms | no error
+POS0 12288, 4096 tokens, rho 0.900 NO LOADS: prep 0.266, indexer q 0.034, block keys 0.003 | scores 0.391 + choice 0.795 (8 launches) | union 0.186 (762 blocks a tile, most 984) | attention 2.435 2.444 2.421 ms | no error
+POS0 0, 4096 tokens, rho 0.900 NO LOADS: prep 0.265, indexer q 0.033, block keys 0.003 | scores 0.047 + choice 0.352 (2 launches) | union 0.132 (479 blocks a tile, most 876) | attention 1.647 1.670 1.649 ms | no error
+POS0 4096, 4096 tokens, rho 0.900 NO LOADS: prep 0.286, indexer q 0.033, block keys -0.019 | scores 0.169 + choice 0.657 (4 launches) | union 0.171 (991 blocks a tile, most 1172) | attention 3.033 3.032 3.037 ms | no error
+POS0 12288, 4096 tokens, rho 0.900 NO LOADS: prep 0.265, indexer q 0.034, block keys 0.003 | scores 0.387 + choice 0.778 (8 launches) | union 0.184 (1299 blocks a tile, most 1500) | attention 3.769 3.790 3.766 ms | no error

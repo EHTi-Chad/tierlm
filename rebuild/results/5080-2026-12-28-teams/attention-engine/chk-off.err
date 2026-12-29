@@ -1,0 +1,87 @@
+graphics card: NVIDIA GeForce RTX 5080 (CUDA0)
+weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+RAM: a model larger than the card: 47.5 GB wanted, Windows could promise 43.7 of 53.7; a larger page file asked for: 47.6
+VRAM: 14985 of 16275 MB free now; keeping 2032 MB: 512 for other programs, the rest for the engine
+engine: prompts are read 4096 tokens at once at most (about 1643 MB for it)
+context memory: all of it kept at load (weights on the drive with room for 65536 tokens)
+RAM: 11.9 GB of weights pinned
+SSD tier: the n-gram table + 0 layers, 20.5 GB, read as needed from C:/tierlm/models/nvidia/Qwen4-35B-A3B-NVFP4/nvidia-Qwen4-35B.NVFP4.gguf
+[prefill] Q8_0 products: inputs loaded in whole runs
+engine: prompts' NVFP4 experts in native 4-bit, each input as 2 4-bit numbers
+engine: sparse attention in prompts: a whole piece at once
+engine: DeltaNet's scan in prompts: on the tensor cores
+experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 84 and 168 blocks fit the card)
+engine: long prompts are read 4096 tokens at once (1354 MB on the card)
+engine: long prompts: read by the new engine, 4096 tokens at once, 1.35 GB of working memory (experts in RAM copied over as picked, 75 at a time)
+engine: replies run the qwen4exp step (40 layers on CUDA0)
+engine: ready (it took 1370 MB of the card)
+VRAM: 1280 MB of the card free after the load (512 MB are left for other programs, 96 for the first replies)
+engine: prompts: the mixers' up product and gate in one kernel
+[prefill] n-gram key: type BF16, row 4096 bytes, address % 16 = 0, streamed kernel on
+[prefill] n-gram value: type BF16, row 4096 bytes, address % 16 = 0, streamed kernel on
+[prefill] indexer q: type BF16, row 4096 bytes, address % 16 = 0, streamed kernel on
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 501 a tile (most 968, 0 of 512 past 2048), output off by 0.00102 (worst token 0.00196)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 500 a tile (most 952, 0 of 512 past 2048), output off by 0.00098 (worst token 0.00201)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 501 a tile (most 952, 0 of 512 past 2048), output off by 0.00079 (worst token 0.00180)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 503 a tile (most 968, 0 of 512 past 2048), output off by 0.00067 (worst token 0.00143)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 2 tokens chose otherwise (2 blocks), joined 500 a tile (most 944, 0 of 512 past 2048), output off by 0.00074 (worst token 0.00429)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 498 a tile (most 936, 0 of 512 past 2048), output off by 0.00076 (worst token 0.00172)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 507 a tile (most 992, 0 of 512 past 2048), output off by 0.00099 (worst token 0.00262)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 489 a tile (most 952, 0 of 512 past 2048), output off by 0.00102 (worst token 0.00277)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 481 a tile (most 896, 0 of 512 past 2048), output off by 0.00142 (worst token 0.00281)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 491 a tile (most 944, 0 of 512 past 2048), output off by 0.00085 (worst token 0.00210)
+[prefill] 4096 tokens: embedding 2.11, mix norm 32.45, mix down 26.34, mix z 5.36, mix up+gate 30.34, mixers 0.02, DeltaNet in 45.84, gdn conv 11.50, gdn prep 23.59, gdn scan 20.11, gdn norm 7.14, DeltaNet 0.03, products out 21.75, router 5.98, gate row 6.66, mixers and router 1.13, expert plan 25.02, shared expert 11.86, experts 128.72, shared expert, sum 15.15, n-gram 9.89, q, k, v 11.32, attention in 10.05, qsa choice 7.21, qsa union 1.71, attention 1615.22, head 1.13, total 2077.63 ms
+[prefill] 5.72 GB of experts copied from RAM
+VRAM: 1301 MB of the card free after a 4096-token prompt step (2347 MB kept free at load)
+context: 131072 tokens
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 442 a tile (most 808, 0 of 512 past 2048), output off by 0.00106 (worst token 0.00206)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 440 a tile (most 756, 0 of 512 past 2048), output off by 0.00103 (worst token 0.00198)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 460 a tile (most 824, 0 of 512 past 2048), output off by 0.00092 (worst token 0.00169)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 470 a tile (most 868, 0 of 512 past 2048), output off by 0.00088 (worst token 0.00156)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 468 a tile (most 884, 0 of 512 past 2048), output off by 0.00078 (worst token 0.00133)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 466 a tile (most 832, 0 of 512 past 2048), output off by 0.00097 (worst token 0.00186)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 467 a tile (most 868, 0 of 512 past 2048), output off by 0.00109 (worst token 0.00337)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 470 a tile (most 872, 0 of 512 past 2048), output off by 0.00117 (worst token 0.00430)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 468 a tile (most 880, 0 of 512 past 2048), output off by 0.00154 (worst token 0.00370)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 459 a tile (most 864, 0 of 512 past 2048), output off by 0.00096 (worst token 0.00233)
+[prefill] 4096 tokens: embedding 1.67, mix norm 30.53, mix down 24.74, mix z 4.76, mix up+gate 29.88, mixers 0.03, DeltaNet in 45.72, gdn conv 11.39, gdn prep 23.47, gdn scan 19.94, gdn norm 6.58, DeltaNet 0.01, products out 21.60, router 5.44, gate row 6.41, mixers and router 0.95, expert plan 11.90, shared expert 11.31, experts 200.20, shared expert, sum 15.16, n-gram 9.62, q, k, v 11.29, attention in 9.86, qsa choice 6.91, qsa union 1.57, attention 1309.83, head 1.11, total 1821.90 ms
+[prefill] 9.53 GB of experts copied from RAM
+[sparse check] 1904 tokens from 4096: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 794 a tile (most 1016, 0 of 238 past 2048), output off by 0.00105 (worst token 0.00214)
+[sparse check] 1904 tokens from 4096: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 819 a tile (most 1052, 0 of 238 past 2048), output off by 0.00103 (worst token 0.00186)
+[sparse check] 1904 tokens from 4096: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 873 a tile (most 1184, 0 of 238 past 2048), output off by 0.00090 (worst token 0.00147)
+[sparse check] 1904 tokens from 4096: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 916 a tile (most 1212, 0 of 238 past 2048), output off by 0.00086 (worst token 0.00141)
+[sparse check] 1904 tokens from 4096: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 921 a tile (most 1204, 0 of 238 past 2048), output off by 0.00075 (worst token 0.00134)
+[sparse check] 1904 tokens from 4096: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 899 a tile (most 1224, 0 of 238 past 2048), output off by 0.00096 (worst token 0.00160)
+[sparse check] 1904 tokens from 4096: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 905 a tile (most 1288, 0 of 238 past 2048), output off by 0.00107 (worst token 0.00244)
+[sparse check] 1904 tokens from 4096: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 925 a tile (most 1284, 0 of 238 past 2048), output off by 0.00113 (worst token 0.00226)
+[sparse check] 1904 tokens from 4096: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 909 a tile (most 1216, 0 of 238 past 2048), output off by 0.00155 (worst token 0.00310)
+[sparse check] 1904 tokens from 4096: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 845 a tile (most 1120, 0 of 238 past 2048), output off by 0.00098 (worst token 0.00183)
+[prefill] 1904 tokens: embedding 0.75, mix norm 13.52, mix down 12.26, mix z 2.11, mix up+gate 13.94, mixers 0.01, DeltaNet in 22.67, gdn conv 5.06, gdn prep 9.82, gdn scan 9.48, gdn norm 3.14, DeltaNet 0.01, products out 9.89, router 2.84, gate row 3.16, mixers and router 0.58, expert plan 16.42, shared expert 6.19, experts 163.06, shared expert, sum 6.65, n-gram 4.61, q, k, v 5.66, attention in 4.41, qsa choice 5.38, qsa union 0.94, attention 705.19, head 0.92, total 1028.67 ms
+[prefill] 8.48 GB of experts copied from RAM
+time: first 6000 tokens 3.357332 s, 1787 tok/s
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 442 a tile (most 808, 0 of 512 past 2048), output off by 0.00106 (worst token 0.00206)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 440 a tile (most 756, 0 of 512 past 2048), output off by 0.00103 (worst token 0.00198)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 460 a tile (most 824, 0 of 512 past 2048), output off by 0.00092 (worst token 0.00169)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 470 a tile (most 868, 0 of 512 past 2048), output off by 0.00088 (worst token 0.00156)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 468 a tile (most 884, 0 of 512 past 2048), output off by 0.00078 (worst token 0.00133)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 466 a tile (most 832, 0 of 512 past 2048), output off by 0.00097 (worst token 0.00186)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 467 a tile (most 868, 0 of 512 past 2048), output off by 0.00109 (worst token 0.00337)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 470 a tile (most 872, 0 of 512 past 2048), output off by 0.00117 (worst token 0.00430)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 468 a tile (most 880, 0 of 512 past 2048), output off by 0.00154 (worst token 0.00370)
+[sparse check] 4096 tokens from 0: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 459 a tile (most 864, 0 of 512 past 2048), output off by 0.00096 (worst token 0.00233)
+[prefill] 4096 tokens: embedding 1.66, mix norm 30.99, mix down 24.97, mix z 5.18, mix up+gate 29.81, mixers 0.01, DeltaNet in 45.70, gdn conv 11.29, gdn prep 23.71, gdn scan 19.99, gdn norm 6.54, DeltaNet 0.06, products out 21.73, router 5.72, gate row 6.59, mixers and router 0.96, expert plan 12.34, shared expert 11.56, experts 200.25, shared expert, sum 15.30, n-gram 9.63, q, k, v 11.32, attention in 9.94, qsa choice 6.99, qsa union 1.65, attention 1693.02, head 1.12, total 2208.00 ms
+[prefill] 9.53 GB of experts copied from RAM
+[sparse check] 1904 tokens from 4096: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 794 a tile (most 1016, 0 of 238 past 2048), output off by 0.00105 (worst token 0.00214)
+[sparse check] 1904 tokens from 4096: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 819 a tile (most 1052, 0 of 238 past 2048), output off by 0.00103 (worst token 0.00186)
+[sparse check] 1904 tokens from 4096: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 873 a tile (most 1184, 0 of 238 past 2048), output off by 0.00090 (worst token 0.00147)
+[sparse check] 1904 tokens from 4096: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 916 a tile (most 1212, 0 of 238 past 2048), output off by 0.00086 (worst token 0.00141)
+[sparse check] 1904 tokens from 4096: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 921 a tile (most 1204, 0 of 238 past 2048), output off by 0.00075 (worst token 0.00134)
+[sparse check] 1904 tokens from 4096: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 899 a tile (most 1224, 0 of 238 past 2048), output off by 0.00096 (worst token 0.00160)
+[sparse check] 1904 tokens from 4096: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 905 a tile (most 1288, 0 of 238 past 2048), output off by 0.00107 (worst token 0.00244)
+[sparse check] 1904 tokens from 4096: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 925 a tile (most 1284, 0 of 238 past 2048), output off by 0.00113 (worst token 0.00226)
+[sparse check] 1904 tokens from 4096: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 909 a tile (most 1216, 0 of 238 past 2048), output off by 0.00155 (worst token 0.00310)
+[sparse check] 1904 tokens from 4096: 0 wrong lists, 0 tokens chose otherwise (0 blocks), joined 845 a tile (most 1120, 0 of 238 past 2048), output off by 0.00098 (worst token 0.00183)
+[prefill] 1904 tokens: embedding 0.74, mix norm 14.37, mix down 13.08, mix z 3.10, mix up+gate 14.16, mixers 0.01, DeltaNet in 23.19, gdn conv 5.56, gdn prep 9.95, gdn scan 9.67, gdn norm 3.33, DeltaNet 0.01, products out 10.04, router 3.54, gate row 3.74, mixers and router 0.60, expert plan 19.73, shared expert 6.29, experts 160.20, shared expert, sum 7.06, n-gram 4.61, q, k, v 5.66, attention in 4.63, qsa choice 5.39, qsa union 1.10, attention 1109.53, head 0.90, total 1440.18 ms
+[prefill] 8.48 GB of experts copied from RAM
+time: again 6000 tokens 3.694818 s, 1624 tok/s
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled

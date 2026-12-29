@@ -30,6 +30,10 @@
 #include "../../kernels/attn_t.cuh"
 #include "../../kernels/attn_r.cuh"
 #include "../../kernels/attn_u.cuh"
+#if !defined(TLM_HIP) && !defined(TLM_HOST_EMU) && defined(TLM_HAS_ATTN_R)
+#include "../../kernels/prefill_row1.cuh"
+#define TLM_Q4X_ATTN2 1                                 // (TIERLM_Q4X_PREFILL_ATTN2's kernels are compiled in)
+#endif
 #include "../../kernels/gdn_tc.cuh"
 #include "../../kernels/mla.cuh"
 #include "../../kernels/gemm_fp4.cuh"
@@ -2758,6 +2762,12 @@ public:
     // alone (faster, coarser); 0, for now the default: by threads
     int pf_gdn_tc = 0;
     int * pfsel = nullptr, * pfinfo = nullptr, * pfuni = nullptr;   // each token's blocks, whether it is past the budget, the tiles' joined lists
+    // TIERLM_Q4X_PREFILL_ATTN2=1: sparse attention in prompts, second version (5080-2026-12-28-teams/attention, attention-engine). Off unless asked for.
+    //   1: the choice with 256 threads a token below at2_t1 blocks, 512 below at2_t2, 1,024 beyond (the same lists); the attention's weights as 2^x by one
+    //      instruction (k_attn_u<256, f16, 1>: 256-wide heads and f16 context memory only); the shared expert's gate row a warp a token (k_pf_row1)
+    //   2: also the indexer's products on the f16 tensor cores (pf_idx16). The only part that can change which blocks a token chooses (f16 rounding)
+    int pf_at2 = 0, at2_t1 = 8192, at2_t2 = 20000;      // (TIERLM_Q4X_ATTN2_SEL=a,b: other limits, to time them)
+    long at2_n[6] = {0, 0, 0, 0, 0, 0};                 // launches so far: the choice at 256, 512, 1,024 threads; 2^x cores; gate rows; indexer products (the proof in the log)
     uint16_t * h16p = nullptr, * act16p = nullptr;
     // TIERLM_Q4X_PREFILL_PROF=1: where a prompt's time goes, waiting for the card after each stage (so the total is slower than without)
     const bool pf_prof = std::getenv("TIERLM_Q4X_PREFILL_PROF") && std::getenv("TIERLM_Q4X_PREFILL_PROF")[0] != '0';
@@ -3257,7 +3267,9 @@ public:
             const int groups = (w + 15) / 16, stages = (int) ((a.score_stride + kQsScB - 1) / kQsScB);
             const int cut = std::max(1, std::min((3 * sms + groups - 1) / groups, stages));
             go("k_pf_qsa_score", k_pf_qsa_score, dim3((unsigned) cut, (unsigned) groups), dim3(128), pf_qsa_score_smem(), b);
-            go("k_pf_qsa_select", k_pf_qsa_select, dim3((unsigned) w), dim3(1024), 0, b);
+            unsigned sel_t = 1024;                          // (threads a token)
+            if (pf_at2) { const int k = a.score_stride < at2_t1 ? 0 : a.score_stride < at2_t2 ? 1 : 2; sel_t = 256u << k; ++at2_n[k]; }
+            go("k_pf_qsa_select", k_pf_qsa_select, dim3((unsigned) w), dim3(sel_t), 0, b);
             c0 += w;
         }
         pf_fine("qsa choice");
@@ -3272,12 +3284,52 @@ public:
         pa.scale = m.kq_scale > 0 ? m.kq_scale : 1.0f / std::sqrt((float) hd); pa.pos = ap.pos;
         u.uni = pfuni; u.uni_stride = a.uni_stride; u.cells = pos0 + n;
         const dim3 g((unsigned) ((n + QT - 1) / QT), (unsigned) nkv);
+#if defined(TLM_Q4X_ATTN2)
+        if (pf_at2 && hd == 256 && m.kv_type == KV_F16) { go("k_attn_u<256,f16,2^x>", k_attn_u<256, KV_F16, 1>, g, dim3(128), attn_u_smem(256), u); ++at2_n[3]; }
+        else
+#endif
         if (hd == 256 && m.kv_type == KV_F16) go("k_attn_u<256,f16>", k_attn_u<256, KV_F16>, g, dim3(128), attn_u_smem(256), u);
         else if (hd == 256) go("k_attn_u<256,q8_0>", k_attn_u<256, KV_Q8_0>, g, dim3(128), attn_u_smem(256), u);
         else if (m.kv_type == KV_F16) go("k_attn_u<128,f16>", k_attn_u<128, KV_F16>, g, dim3(128), attn_u_smem(128), u);
         else go("k_attn_u<128,q8_0>", k_attn_u<128, KV_Q8_0>, g, dim3(128), attn_u_smem(128), u);
         return err.empty();
     }
+#if defined(TLM_Q4X_ATTN2)
+    // TIERLM_Q4X_PREFILL_ATTN2=2: the indexer's query and key rows against every token on the f16 tensor cores, as the router's (k_gemm_h16): the rows as
+    // f16 in one block (act16p: queries, then keys), the input rounded to f16 (h16p), K in 4 pieces (gp), the pieces added into iqp and ikp.
+    // false: not for this layer (the float kernel then)
+    bool pf_idx16(const Layer & L, int n) {
+        const int D = m.qsa_dim, QD = m.qsa_heads * D, M = QD + D;
+        auto f32 = [&](const Mat & w, int rows) { return w.data && (w.type == T_F32 || w.type == T_F16 || w.type == T_BF16) && (int) w.ne0 == E && (int) w.ne1 == rows; };
+        auto to16 = [&](const Mat & w, int rows, uint16_t * out) {
+            const dim3 g((unsigned) ((E + 255) / 256), (unsigned) rows);
+            if (w.type == T_F32) go("k_pf_w16<F32>", k_pf_w16<T_F32>, g, dim3(256), 0, (const uint8_t *) w.data, (int64_t) w.nb1, E, out);
+            else if (w.type == T_F16) go("k_pf_w16<F16>", k_pf_w16<T_F16>, g, dim3(256), 0, (const uint8_t *) w.data, (int64_t) w.nb1, E, out);
+            else go("k_pf_w16<BF16>", k_pf_w16<T_BF16>, g, dim3(256), 0, (const uint8_t *) w.data, (int64_t) w.nb1, E, out);
+        };
+        if (pf_at2 < 2) return false;
+        const int most = (int) std::min((size_t) n, pf_gp_room() / ((size_t) 4 * M) / 64 * 64);     // (columns gp has room for at a time)
+        if (!pf_fp4 || !f32(L.idx_q, QD) || !f32(L.idx_k, D) || E % 256 || (size_t) M * E > (size_t) pf_pairs * m.n_ff_exp || most < 1) {
+            static bool told = false;                       // (once: why the float kernel still runs)
+            if (!told) std::fprintf(stderr, "engine: sparse attention in prompts: the indexer in f16 not used: its rows are %s, %d and %d of %lld bytes (float, f16 or BF16 rows of %d numbers wanted), room for %zu of %zu numbers, %d columns at a time\n",
+                                    qtype_info(L.idx_q.type).name, (int) L.idx_q.ne1, (int) L.idx_k.ne1, (long long) L.idx_q.nb1, E, (size_t) pf_pairs * m.n_ff_exp, (size_t) M * E, most);
+            told = true;
+            return false;
+        }
+        const dim3 fg((unsigned) ((E + 255) / 256), (unsigned) n);
+        go("k_pf_f16", k_pf_f16, fg, dim3(256), 0, (const float *) hp, E, h16p);
+        to16(L.idx_q, QD, act16p);
+        to16(L.idx_k, D, act16p + (size_t) QD * E);
+        for (int c0 = 0; c0 < n; c0 += most) {
+            const int c = std::min(most, n - c0);
+            go("k_gemm_h16", k_gemm_h16, dim3((unsigned) ((c + 63) / 64), (unsigned) ((M + 63) / 64), 4), dim3(256), 0, (const uint16_t *) act16p, (const uint16_t *) h16p + (size_t) c0 * E, E, M, c, gp);
+            go("k_pf_pieces_sum", k_pf_pieces_sum, dim3((unsigned) ((QD + 255) / 256), (unsigned) c), dim3(256), 0, (const float *) gp, 4, M, c, 0, QD, iqp + (size_t) c0 * QD, (int64_t) QD);
+            go("k_pf_pieces_sum", k_pf_pieces_sum, dim3((unsigned) ((D + 255) / 256), (unsigned) c), dim3(256), 0, (const float *) gp, 4, M, c, QD, D, ikp + (size_t) c0 * D, (int64_t) D);
+        }
+        ++at2_n[5];
+        return true;
+    }
+#endif
     // TIERLM_Q4X_PF_SPARSE_CHECK=1 (tests): the old way after the new one, and how far apart their choices and outputs are
     bool pf_sparse_check(const Layer & L, int n, int pos0, const AttnPrepArgs & ap) {
         const int G = nh / nkv, QT = 64 / G, tb = m.qsa_budget / L.qsa_ratio, aw = nh * hd, tiles = (n + QT - 1) / QT;
@@ -3550,7 +3602,11 @@ public:
                     !gemm_cut(L.wv, hqp, E / 32, E, vvp, nkv * hd, n, "attention v")) return false;
                 pf_fine("q, k, v");
                 static const bool ix_f = !(std::getenv("TIERLM_Q4X_PREFILL_IXF") && std::getenv("TIERLM_Q4X_PREFILL_IXF")[0] == '0');   // (=0: gemm.cuh's)
-                if (L.qsa_ratio && ((!(ix_f && pf_rows_f(L.idx_q, QH * D, iqp, QH * D, n)) && !gemm_go(L.idx_q, hqp, E / 32, E, iqp, QH * D, n, "indexer q")) ||
+                bool ix16 = false;
+#if defined(TLM_Q4X_ATTN2)
+                ix16 = L.qsa_ratio && pf_idx16(L, n);
+#endif
+                if (!ix16 && L.qsa_ratio && ((!(ix_f && pf_rows_f(L.idx_q, QH * D, iqp, QH * D, n)) && !gemm_go(L.idx_q, hqp, E / 32, E, iqp, QH * D, n, "indexer q")) ||
                                     (!(ix_f && pf_rows_f(L.idx_k, D, ikp, D, n)) && !gemm_go(L.idx_k, hqp, E / 32, E, ikp, D, n, "indexer k")))) return false;
                 pf_mark("attention in");
                 for (const PfSegAt & g : pfs) {             // each conversation's own context memory
@@ -3680,7 +3736,17 @@ public:
 #endif
                 if (!rows_f(L.router, NE, rlogp, NE + 1) && !gemm_go(L.router, hqp, E / 32, E, rlogp, NE + 1, n, "router", nullptr, nullptr, false, 0, 0, NE)) return false;
                 pf_fine("router");
-                if (L.gate_inp_s.data && !rows_f(L.gate_inp_s, 1, sgp, 1) && !gemm_go(L.gate_inp_s, hqp, E / 32, E, sgp, 1, n, "shared gate row", nullptr, nullptr, false, 0, 0, 1)) return false;
+                bool row1 = false;
+#if defined(TLM_Q4X_ATTN2)
+                if (const Mat & w = L.gate_inp_s; pf_at2 && w.data && E % 32 == 0 && E <= kPfRow1K && (w.type == T_F32 || w.type == T_F16 || w.type == T_BF16)) {
+                    const dim3 rg((unsigned) ((n + 7) / 8));
+                    if (w.type == T_F32) go("k_pf_row1<F32>", k_pf_row1<T_F32>, rg, dim3(256), pf_row1_smem(E), (const uint8_t *) w.data, (const float *) hp, (int64_t) E, E, n, sgp, (int64_t) 1);
+                    else if (w.type == T_F16) go("k_pf_row1<F16>", k_pf_row1<T_F16>, rg, dim3(256), pf_row1_smem(E), (const uint8_t *) w.data, (const float *) hp, (int64_t) E, E, n, sgp, (int64_t) 1);
+                    else go("k_pf_row1<BF16>", k_pf_row1<T_BF16>, rg, dim3(256), pf_row1_smem(E), (const uint8_t *) w.data, (const float *) hp, (int64_t) E, E, n, sgp, (int64_t) 1);
+                    row1 = true; ++at2_n[4];
+                }
+#endif
+                if (!row1 && L.gate_inp_s.data && !rows_f(L.gate_inp_s, 1, sgp, 1) && !gemm_go(L.gate_inp_s, hqp, E / 32, E, sgp, 1, n, "shared gate row", nullptr, nullptr, false, 0, 0, 1)) return false;
                 pf_fine("gate row");
                 go("k_pf_pick", k_pf_pick, dim3((unsigned) ((n + 7) / 8)), dim3(256), 0, ra, n);
             } else
@@ -3861,6 +3927,8 @@ public:
             for (auto & q : pf_ms) { char b[80]; std::snprintf(b, sizeof b, " %s %.2f,", q.first.c_str(), q.second); l += b; sum += q.second; }
             std::fprintf(stderr, "%s total %.2f ms\n", l.c_str(), sum);
             if (pf_bf_on) std::fprintf(stderr, "[prefill] %ld mixers so far on BF16 streams\n", bf_mixers);
+            if (pf_at2) std::fprintf(stderr, "[prefill] sparse attention, second version, launches so far: choice at 256 / 512 / 1,024 threads %ld / %ld / %ld, 2^x cores %ld, gate rows %ld, indexer products in f16 %ld\n",
+                                     at2_n[0], at2_n[1], at2_n[2], at2_n[3], at2_n[4], at2_n[5]);
             if (pf_sent > 0) std::fprintf(stderr, "[prefill] %.2f GB of experts copied from RAM\n", pf_sent / 1e9);
             if (pf_cpu_bytes > 0) std::fprintf(stderr, "[prefill] %.2f GB of experts worked out on the processor in %.1f ms (waited for %.1f), %.0f GB/s\n", pf_cpu_bytes / 1e9, pf_cpu_ms, pf_cpu_wait, pf_cpu_rate / 1e6);
         }
@@ -4051,6 +4119,23 @@ public:
           const char * ue = std::getenv("TIERLM_Q4X_PF_SPARSE");
           pf_att_u = cc_major >= 8 && !(ae && (ae[0] == '0' || ae[0] == '1')) && !(ue && ue[0] == '0');
           if (pf_u_can()) std::fprintf(stderr, "engine: sparse attention in prompts: a whole piece at once\n");
+#if defined(TLM_Q4X_ATTN2)
+          if (const char * a2 = std::getenv("TIERLM_Q4X_PREFILL_ATTN2"); a2 && a2[0] && a2[0] != '0') {
+              const char * why = a2[0] != '1' && a2[0] != '2' ? "its values are 1 and 2"
+                  : !pf_u_can() ? "this model has no sparse attention that is read a whole piece at once"
+                  : hd != 256 || m.kv_type != KV_F16 ? "written for heads of 256 and f16 context memory"
+                  : E % 32 || E > kPfRow1K ? "a width the gate row's kernel doesn't take"
+                  : !opt((const void *) k_attn_u<256, KV_F16, 1>, attn_u_smem(256)) || !opt((const void *) k_pf_row1<T_F32>, pf_row1_smem(E)) ||
+                    !opt((const void *) k_pf_row1<T_F16>, pf_row1_smem(E)) || !opt((const void *) k_pf_row1<T_BF16>, pf_row1_smem(E)) ? "the card refused a kernel's shared memory" : nullptr;
+              if (why) std::fprintf(stderr, "engine: sparse attention in prompts: second version asked for, not used: %s\n", why);
+              else {
+                  pf_at2 = a2[0] - '0';
+                  if (pf_at2 == 2 && !pf_fp4) { pf_at2 = 1; std::fprintf(stderr, "engine: sparse attention in prompts: the indexer in f16 asked for, not used: it needs the f16 tensor-core products of the experts (TIERLM_Q4X_PREFILL_FP4, RTX 50)\n"); }
+                  if (const char * se = std::getenv("TIERLM_Q4X_ATTN2_SEL")) { int x = 0, y = 0; if (std::sscanf(se, "%d,%d", &x, &y) == 2 && x >= 0 && y >= x) { at2_t1 = x; at2_t2 = y; } }
+                  std::fprintf(stderr, "engine: sparse attention in prompts: second version (choice 256 threads, 2^x, gate row%s)\n", pf_at2 == 2 ? ", indexer f16" : "");
+              }
+          }
+#endif
 #endif
 #if defined(TLM_HAS_GDN_TC)
           const char * gt = std::getenv("TIERLM_Q4X_GDN_TC");            // (default 1; 0: the plain scan)

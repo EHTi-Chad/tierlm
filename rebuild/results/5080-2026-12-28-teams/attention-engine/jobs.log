@@ -1,0 +1,32 @@
+02:56:58 chk-2: 20 lines, chk-2 rc 0
+03:01:02 chk-1s: 21 lines, chk-1s rc 0
+done
+03:07:55 off: 4 lines, off rc 0
+03:11:53 1: 5 lines, 1 rc 0
+03:19:03 2: 5 lines, 2 rc 0
+03:22:08 prof-off: 23 lines, prof-off rc 0
+03:26:24 prof-1: 35 lines, prof-1 rc 0
+03:30:25 prof-2: 34 lines, prof-2 rc 0
+03:41:40 b-off-1: 12 lines, b-off-1 rc 0
+03:41:43 b-off-1: b-off-1 rc 0
+03:46:55 b-1-1: 17 lines, b-1-1 rc 0
+03:53:03 b-2-1: 17 lines, b-2-1 rc 0
+04:04:23 b-2-2: 17 lines, b-2-2 rc 0
+04:20:26 b-1-2: 17 lines, b-1-2 rc 0
+04:25:16 b-off-2: 16 lines, b-off-2 rc 0
+04:29:57 L-off-1: 8 lines, L-off-1 rc 0
+05:16:26 Lp-off: 43 lines, Lp-off rc 0
+06:02:14 Lp-2: Lp-2 rc 0
+06:02:14 Lp-2: Lp-2 rc 0
+06:05:42 bf2: 7 lines, bf2 rc 0
+06:09:46 bf-2-1: 15 lines, bf-2-1 rc 0
+06:30:24 bf-off-1: 14 lines, bf-off-1 rc 0
+06:35:53 bf: 6 lines, bf rc 0
+done
+06:20:05 build4: 4 lines, build4 rc 0
+06:25:29 bf2: 7 lines, bf2 rc 0
+06:39:24 bf-2-1: 15 lines, bf-2-1 rc 0
+06:42:52 bf-off-1: 14 lines, bf-off-1 rc 0
+06:57:07 amd: amd rc 0
+07:01:30 bf1: 7 lines, bf1 rc 0
+done

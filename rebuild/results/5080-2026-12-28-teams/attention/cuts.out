@@ -1,0 +1,29 @@
+POS0 4096, 4096 tokens, rho 0.900: prep 0.308, indexer q 0.034, block keys -0.042 | scores 0.184 + choice 0.655 (4 launches) | union 0.226 (991 blocks a tile, most 1172) | attention 3.079 3.076 3.075 ms | no error
+  k_attn_p with parts left out (2 no S products, 4 no O products, 8 no exponentials): 2: 3.960 ms
+  k_attn_p with parts left out (2 no S products, 4 no O products, 8 no exponentials): 4: 3.846 ms
+  k_attn_p with parts left out (2 no S products, 4 no O products, 8 no exponentials): 6: 3.423 ms
+  k_attn_p with parts left out (2 no S products, 4 no O products, 8 no exponentials): 8: 3.923 ms
+  k_attn_p with parts left out (2 no S products, 4 no O products, 8 no exponentials): 14: 2.490 ms
+  attention old 3.091 3.088 3.085 | new (k_attn_p) 3.846 3.826 3.845 | new, always rescaling 3.831 3.832 3.832 ms
+  from the exact sums, 34 tokens x 16 heads: old 0.00626 (worst token 0.00666), new 0.00626 (worst 0.00666); old against new, all 4096 tokens: 0.00051; new blocks with wrong sums: 0 | no error
+POS0 4096, 4096 tokens, rho 0.900: prep 0.267, indexer q 0.034, block keys -0.000 | scores 0.184 + choice 0.653 (4 launches) | union 0.226 (991 blocks a tile, most 1172) | attention 3.087 3.058 3.060 ms | no error
+  k_attn_p with parts left out (2 no S products, 4 no O products, 8 no exponentials, 16 no loads): 6: 3.416 ms
+  k_attn_p with parts left out (2 no S products, 4 no O products, 8 no exponentials, 16 no loads): 14: 2.479 ms
+  k_attn_p with parts left out (2 no S products, 4 no O products, 8 no exponentials, 16 no loads): 16: 3.169 ms
+  k_attn_p with parts left out (2 no S products, 4 no O products, 8 no exponentials, 16 no loads): 22: 1.943 ms
+  k_attn_p with parts left out (2 no S products, 4 no O products, 8 no exponentials, 16 no loads): 30: 1.613 ms
+  attention old 3.058 3.083 3.075 | new (k_attn_p) 3.816 3.815 3.817 | new, always rescaling 3.819 3.817 3.819 ms
+  from the exact sums, 34 tokens x 16 heads: old 0.00626 (worst token 0.00666), new 0.00626 (worst 0.00666); old against new, all 4096 tokens: 0.00051; new blocks with wrong sums: 0 | no error
+POS0 4096, 4096 tokens, rho 0.900: prep 0.266, indexer q 0.034, block keys 0.000 | scores 0.184 + choice 0.689 (4 launches) | union 0.226 (991 blocks a tile, most 1172) | attention 3.064 3.080 3.075 ms | no error
+  k_attn_p with parts left out (2 no S products, 4 no O products, 8 no exponentials, 16 no loads, 32 no shared-memory reads): 16: 3.157 ms
+  k_attn_p with parts left out (2 no S products, 4 no O products, 8 no exponentials, 16 no loads, 32 no shared-memory reads): 30: 1.611 ms
+  k_attn_p with parts left out (2 no S products, 4 no O products, 8 no exponentials, 16 no loads, 32 no shared-memory reads): 48: 3.992 ms
+  k_attn_p with parts left out (2 no S products, 4 no O products, 8 no exponentials, 16 no loads, 32 no shared-memory reads): 62: 1.386 ms
+  attention old 3.079 3.075 3.080 | new (k_attn_p) 3.814 3.816 3.813 | new, always rescaling 3.840 3.819 3.819 ms
+  from the exact sums, 34 tokens x 16 heads: old 0.00626 (worst token 0.00666), new 0.00626 (worst 0.00666); old against new, all 4096 tokens: 0.00051; new blocks with wrong sums: 0 | no error
+POS0 4096, 4096 tokens, rho 0.900: prep 0.266, indexer q 0.033, block keys 0.001 | scores 0.184 + choice 0.654 (4 launches) | union 0.244 (991 blocks a tile, most 1172) | attention 3.063 3.075 3.076 ms | no error
+  k_attn_p with parts left out (2 no S products, 4 no O products, 8 no exponentials, 16 no loads, 32 no shared-memory reads): 16: 3.203 ms
+  k_attn_p with parts left out (2 no S products, 4 no O products, 8 no exponentials, 16 no loads, 32 no shared-memory reads): 30: 1.594 ms
+  k_attn_p with parts left out (2 no S products, 4 no O products, 8 no exponentials, 16 no loads, 32 no shared-memory reads): 62: 1.019 ms
+  attention old 3.077 3.079 3.078 | new (k_attn_p) 4.719 4.723 4.741 | new, always rescaling 4.738 4.716 4.716 ms
+  from the exact sums, 34 tokens x 16 heads: old 0.00626 (worst token 0.00666), new 0.00754 (worst 0.09070); old against new, all 4096 tokens: 0.00664; new blocks with wrong sums: 0 | no error
