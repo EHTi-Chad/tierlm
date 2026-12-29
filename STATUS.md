@@ -16,12 +16,12 @@ Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090.
 
 | | Goal (Basalt) | Ours | Floor |
 |---|---|---|---|
-| Prompts, tok/s | 28,000 (Basalt: 28,929 at 8,239 tokens; 20,813 at about 50,000) | 13,600 to 14,600 at 65,300 (Claude, full build of `2045efc`) | 20,000: not met |
-| Replies, code, tok/s | 675 | His chat page, 0.9.13: 462 to 563, one reply each. Claude: 547 (12 replies) | 560 in his test: not met |
+| Prompts, tok/s | 28,000 (Basalt: 28,929 at 8,239 tokens; 20,813 at about 50,000) | **His chat page, 0.9.16: 18,262 at 64,850.** Before: 13,600 to 14,600 at 65,300 (Claude, `2045efc`) | 20,000: not met |
+| Replies, code, tok/s | 675 | His chat page, 0.9.16: 480.3 and 525.9 (two replies, after a 64,850-token prompt). 0.9.13: 462 to 563 | 560 in his test: not met |
 | ms a check | 6.5 | 8.76 | |
 
-Nothing since `2045efc` has been timed on the 5090, so nothing newer counts toward either floor. On the 5080 the Dec 29 work
-reads prompts about a quarter faster on the whole card and about twice as fast with the card held to 8 GB (`check-all`).
+His 0.9.16 test: `rebuild/results/5090-2026-12-29-chad-0.9.16`. On the 5080 the Dec 29 work reads prompts about a quarter faster
+on the whole card and about twice as fast with the card held to 8 GB (`check-all`).
 
 ## Current task
 **Prompts as fast as Basalt** (`rebuild/plan/prefill-teams.md`). Done and on by default: mixers on BF16 streams, attention and
@@ -36,7 +36,7 @@ DeltaNet second versions, the exact whole-number kernel, page-locking by parts. 
 5. Pictures read at once (now 16 tokens at a time): start at `pf_refuse` and `!image` in `engine_step`.
 
 ## Waiting on Chad
-- **0.9.16:** his own test of it on his PCs; what he finds decides the next fix.
+- **0.9.16:** the rest of his test on his PCs (NemoChonk, an ordinary model); what he finds decides the next fix.
 - **The 5090's card:** his floor test of the new build; timing what is switched off for it (`TIERLM_Q4X_GROUP=1`,
   `TIERLM_DRAFT_COST_WHOLE=1`, `TIERLM_DFL_ROUND=32`); prompts at once for gpt-oss and Gemma 4 (their files are there).
 - **AMD:** publish the review2 zip? Then the RX 9070 XT user's report: their log first (`rebuild/plan/amd-test-0.9.15.md`).
