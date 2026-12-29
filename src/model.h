@@ -179,6 +179,7 @@ public:
     // in: the copies run beside the GPU's work, so bytes over that time is what the step got, not the link's speed).
     struct Movement { long long moves = 0, stream_steps = 0; double move_bytes = 0, move_ms = 0, stream_bytes = 0, stream_ms = 0; };
     const Movement& movement() const { return movement_; }
+    void prompt_sent(double bytes, double ms) { if (bytes > 0) { movement_.stream_steps++; movement_.stream_bytes += bytes; movement_.stream_ms += ms; } }   // a prompt's piece read at once
     // The word table's bytes, and the n-gram table's, when in RAM (by choice: a word reads a few rows), for Data movement:
     // weights in RAM beyond it are the model's (0.9.7)
     uint64_t ram_table_bytes() const;

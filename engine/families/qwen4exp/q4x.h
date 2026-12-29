@@ -450,6 +450,7 @@ public:
     virtual const int32_t * prefill_later_picks() const { return nullptr; }   // Inkling 2: the loop's later passes [(passes - 1) x loop layers][n][topk], or null
     virtual const int32_t * prefill_picks() const { return nullptr; }   // the last piece's expert picks [layer][n][topk] (NemoChonk; Qwen4 with experts in RAM), or null
     virtual int ram_lent() const { return 0; }     // feed-forward parts of RAM or the drive replies run on the card, from the prompt reader's memory
+    virtual double prefill_sent() const { return 0; }   // bytes of weights the last piece had copied to the card from RAM or the drive
     virtual int prefill_max() const = 0;
     // With lent memory (Options::prompt_range) and pieces past 2,048 tokens: the piece sizes the range can be used for, smallest first, and the bytes
     // each needs from its start on (at most `most`; returns how many, 0: only the whole range). prefill_use: read in pieces of n from now on, between prefills

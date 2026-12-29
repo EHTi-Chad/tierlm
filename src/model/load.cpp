@@ -542,6 +542,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
             M.reset();
             M.reset_stats();
             M.reset_live_stats();
+            M.movement_ = {};
             { std::lock_guard<std::mutex> lk(M.extra_mu_); M.extra_counts_.clear(); }
             const int want = M.vram_short_mb_;
             if (!ran || want <= 0) {

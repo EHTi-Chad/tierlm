@@ -2197,6 +2197,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
 #if defined(TIERLM_Q4X_ENGINE)
             q4x_ids = ids + c0;
 #endif
+            const auto t_piece = std::chrono::steady_clock::now();
             if (tlm_prefill_(tlm_, k, pos + c0, embd.empty() ? nullptr : embd.data() + (size_t)c0 * E, hp.any_ple() ? ple.data() + (size_t)c0 * pw : nullptr, last ? nl : 1, lg,
                              idx.data() + (size_t)c0 * nq_, want_hidden && !dfl_ ? res.hidden.data() + (size_t)c0 * hw : nullptr,
                              want_hidden && tw > 0 ? res.taps.data() + (size_t)c0 * tw : nullptr) != 0) {
@@ -2206,6 +2207,8 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
                 throw std::runtime_error("the engine's prompt read failed (" + why + "); load the model again");
             }
 #if defined(TIERLM_Q4X_ENGINE)
+            if (q4x_box && q4x_box == tlm_ && q4x_box->e)            // (Model info's "Long prompts")
+                prompt_sent(q4x_box->e->prefill_sent(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_piece).count());
             if (const int32_t* p = q4x_box && q4x_box == tlm_ && q4x_box->e ? q4x_box->e->prefill_picks() : nullptr) {   // [layer][token][pick] -> [token][layer][pick]
                 const int L = hp.n_layer, K = hp.n_expert_used;
                 const size_t at = prompt_picks_.size();
@@ -2432,7 +2435,9 @@ bool Model::engine_shared(const int32_t* ids, int n_tok, const std::vector<SeqGr
         joint = e->prefill_shared_refuse(segs.data(), (int)segs.size()).empty();
         if (joint) {
             e->prefill_ids = embd.empty() ? id.data() : nullptr;
+            const auto t_piece = std::chrono::steady_clock::now();
             check(e->prefill_shared(segs.data(), (int)segs.size(), embd.empty() ? nullptr : embd.data(), W ? ple.data() : nullptr, res.logits.data(), idx.data()));
+            prompt_sent(e->prefill_sent(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_piece).count());
             std::vector<int> col((size_t)n_tok);
             for (int i = 0; i < n_tok; ++i) col[i] = i;
             take_picks(e->prefill_picks(), n_tok, col.data(), n_tok);
@@ -2456,8 +2461,10 @@ bool Model::engine_shared(const int32_t* ids, int n_tok, const std::vector<SeqGr
             k = tlm::q4x::prefill_piece(n - c0, pm);
             e->set_prefill_seq(groups[g].seq);
             e->prefill_ids = embd.empty() ? id.data() + a + c0 : nullptr;
+            const auto t_piece = std::chrono::steady_clock::now();
             check(e->prefill(k, pos[a] + c0, embd.empty() ? nullptr : embd.data() + (size_t)(a + c0) * E, W ? ple.data() + (size_t)(a + c0) * W : nullptr, 1,
                              res.logits.data() + g * (size_t)V, idx.data() + (size_t)(a + c0) * nq, nullptr, nullptr));
+            prompt_sent(e->prefill_sent(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_piece).count());
             std::vector<int> col((size_t)k);
             for (int i = 0; i < k; ++i) col[i] = a + c0 + i;
             take_picks(e->prefill_picks(), k, col.data(), k);

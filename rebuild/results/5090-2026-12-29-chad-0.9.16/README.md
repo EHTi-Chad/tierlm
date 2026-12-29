@@ -28,7 +28,13 @@ SSD not needed), 262,144 tokens, 1 connection, KV f16, 16 threads, prompt lookup
   at 94 to 100 tok/s, prompts of 2,000 tokens at 2,400 tok/s): the same reply speed, over a reply more than 100 times as long
   and after a 64,564-token prompt. Not a like-for-like pair. At 1.2 tokens a check the guessing adds little here.
 
-Two lines of the panel that look wrong (seen in his screenshot, not yet fixed):
-- "Long prompts: none read yet" after a 64,564-token prompt. Nothing in the new engine sets that counter (`stream_steps`), so
-  the line can never change.
-- "40 x 512 = 20,480" experts beside "5,580 of 14,336 experts" (14,336 = 28 x 512). One of the two counts is off; not looked into.
+Two lines of the panel were wrong in 0.9.16 (seen in his screenshot). Fixed after it, on `rebuild`; not in a release yet:
+- "40 x 512 = 20,480" experts beside "5,580 of 14,336". 14,336 is right: 28 of the 40 layers have experts. No expert was
+  missing from the split. Now "40 layers, 28 with experts x 512 = 14,336".
+- "Long prompts: none read yet" after a 64,564-token prompt: nothing had set that counter since ggml was removed. The prompt
+  reader's own count of bytes copied from RAM now reaches the page; the load's warm-up is left out. If none: "nothing sent yet".
+
+Checked on the 5080 (quick build, 128K unless said, f16, no guessing, prompts of 2,350 to 2,600 tokens with a hidden code, all found):
+NemoChonk UD-Q8_K_XL (VRAM, RAM, SSD: prompts read 16 at a time, so nothing sent); Qwen4 NVFP4 held to 7,600 MB (58.3 GB
+sent over two prompts); Qwen3.5-9B Q8_0 held to 9,000 MB at 32K, one and two connections (each step sent exactly the 1.604 GB
+it keeps in RAM). Not run: the 5090, AMD, several prompts read in one pass.

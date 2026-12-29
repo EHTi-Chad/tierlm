@@ -2548,6 +2548,7 @@ public:
     }
     // lent memory: the piece sizes it can be used for and what each needs from the range's start on, smallest first; and the size to use from now on
     std::vector<std::pair<int, size_t>> pf_steps;
+    double prefill_sent() const override { return pf_sent + (dn_model() ? dn_sent : 0.0); }
     int prefill_steps(int * n, size_t * bytes, int most) const override {
         if (!pf_lent) return 0;
         int k = 0;

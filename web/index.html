@@ -1778,7 +1778,7 @@ function renderMove() {
   }
   if (m.stream_steps > 0)
     rows.push(["Long prompts", `${GB(m.stream_bytes)} sent, ${rate(m.stream_bytes, m.stream_ms)}`]);
-  else if (m.ram_weights > 0 && m.ram_pinned > 0) rows.push(["Long prompts", "none read yet"]);
+  else if (m.ram_weights > 0 && m.ram_pinned > 0) rows.push(["Long prompts", "nothing sent yet"]);
   if (linkLast && linkLast.ok && m.moves > 0 && m.move_ms > 0 && linkLast.pieces_queued > 0) {
     const pct = Math.round(100 * (m.move_bytes / 1e9 / (m.move_ms / 1000)) / linkLast.pieces_queued);
     rows.push(["Moves against the link", pct + "% of the link"]);
@@ -1870,7 +1870,12 @@ async function loadInfo() {
   $("devdot").classList.toggle("on", info.on_gpu);
   $("modelname").textContent = info.name;
   $("arch").textContent = info.arch.toUpperCase() + ", vocab " + info.vocab.toLocaleString() + (info.chat_format ? ", " + info.chat_format + " chat" : "");
-  $("lx").textContent = E ? L + " × " + E + " = " + (L * E).toLocaleString() : L + " layers (dense)";
+  // Some models have layers without experts (NemoChonk: 28 of 40): the total counts only the layers that have them,
+  // so it agrees with "N of M experts are in VRAM" below.
+  const XL = E && info.expert_layers > 0 && info.expert_layers < L ? info.expert_layers : L;
+  $("lx").textContent = !E ? L + " layers (dense)"
+    : XL < L ? L + " layers, " + XL + " with experts × " + E + " = " + (XL * E).toLocaleString()
+    : L + " × " + E + " = " + (L * E).toLocaleString();
   $("active").textContent = E ? K + " of " + E + " experts per layer" : "all weights, every token";
   $("vis").textContent = info.vision ? "yes, on " + (info.vision_device || "").replace(/ \([^)]*\)/g, "") : "no";
   // Image detail: how many image words an image may become (more: finer detail, slower to read).
