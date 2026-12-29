@@ -224,4 +224,4 @@ with the 5090's, and no AMD card is there. ROCm 10 is, since Dec 28 (`C:\rocm-sd
 `C:\tierlm` is touched; every download needs Chad's OK, with its size. Scripts: `rebuild/referee/pc5080/README.md`; `speed-pair.py` and `zip-try.sh` hold its
 model paths, `every-model.py` the 5090's.
 
-**Starting on the 5090 PC again:** the same pull; its card only after his go that day; then `check-cards.bat amd` for whatever the 5080 PC committed.
+**Starting on the 5090 PC again:** the same pull; its card only after his go that day; then `check-cards.bat amd` if what the 5080 PC committed touches AMD code.

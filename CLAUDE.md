@@ -32,23 +32,20 @@ settings.
 
 **The work**
 - Correct output before speed. A build that writes wrong text has no speed.
-- NO GGML (Chad, Dec 25): tierlm is a custom, standalone engine, all our own code from start to finish. A new model he brings gets its support
-  written in our engine, loads and runs like any other, and nothing ever calls ggml. It was removed on Dec 25; it never comes back, not as a fallback, not in
-  tests. Nothing is measured against it: our speed is compared with our own earlier numbers. ALL settings in the panel must work on it.
+- tierlm is a custom, standalone engine, all our own code, no ggml. A new model he brings gets its support written in our engine and loads and runs like any other.
+  ALL settings in the panel must work on it.
 - Speed floor: 560 tok/s on average (Chad, Dec 27, night; before: 520, 464. Basalt did 675 on his card that day) writing code, Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090, in his own
   chat-page test. No floor for AMD, other models or other cards: correct, and as fast as we can.
+- Prompt speed (prefill) target: at least 20,000 tok/s (Chad, Dec 28; Basalt does about 28,000: 28,929 at 8,239 tokens on his 5090, Qwen4-35B-A3B NVFP4, 256K, f16).
 - ALL models are tested at 128K context with 16-bit (f16) context memory (Chad, Dec 23): that is a model's real number, spills included.
   No real work gets done at 32K. A model whose own limit is smaller: at that limit, and say so. The floor test stays at 256K.
-- Finish one model family before starting the next. **Strategy (Chad, Dec 25, evening):** move every model family the old engine supported to our engine, no ggml at all, **NVIDIA first**; AMD after. Models he brings come in between.
-- Every change compiles for both NVIDIA and AMD: run `scripts\check-cards.bat nvidia` and `amd` after each one.
+- Compile for the cards a change can affect (Chad, Dec 28): `scripts\check-cards.bat nvidia` or `amd` only when it touches their code. Otherwise the normal build is enough.
 - Work for small cards must not slow the 5090.
-- Testing on AMD cards is parked until he says so.
 - The 5080 PC gets the same 58 GB NemoChonk file (UD-Q8_K_XL), from VRAM, RAM and SSD. Not a smaller file.
 - Model files as they come from Hugging Face. No Vulkan.
 - Techniques from other engines may be learned from; their code is not copied.
 - Be a trailblazer (Chad, Dec 23): where you see a better, faster way than the code you learn from, write that. Time it on the card against the plain way;
-  the winner stays. A new model too (Chad, Dec 25): "don't copy their way... Do the fast way now." ggml is no yardstick, for speed or for method:
-  the fast way is written first, and timed against our own plain way.
+  the winner stays. A new model too (Chad, Dec 25): "don't copy their way... Do the fast way now." The fast way is written first, and timed against our own plain way.
 - Each new path gets a switch, so it can be turned off without a rebuild.
 - Say what is measured and what is an estimate, with the settings. His own test of a build decides.
 
