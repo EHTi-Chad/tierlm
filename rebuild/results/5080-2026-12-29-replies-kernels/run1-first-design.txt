@@ -1,0 +1,19 @@
+NVIDIA GeForce RTX 5080, 84 SMs, seed 11
+bit for bit, layout Qwen4 (grouped, sigmoid): 90 cases so far, 0 wrong
+  a chain of 60 checks, 256 tokens kept: 0 numbers differ
+  against double, 8 tokens, 5 kept, old: outputs 6.844e-03 (8-bit rounding included), memory 1.079e-07
+  against double, 8 tokens, 5 kept, new: outputs 6.844e-03 (8-bit rounding included), memory 1.079e-07
+  broken on purpose (a token too few kept; one delta off by its last bit; the old commit after the new window): noticed 3 of 3
+bit for bit, layout the other (i %% 16, silu): 180 cases so far, 0 wrong
+  a chain of 60 checks, 256 tokens kept: 0 numbers differ
+right: every case the same to the last bit
+times, ms for 30 layers: median [10%, 90%] of 60, old and new in turns; the graph without the middle taken off
+ tokens kept |          old middle          new middle   less |          old commit          new commit   less |  both: old   new  less
+   1 plain | 0.301 [0.297, 0.305] 0.335 [0.334, 0.336] -0.035 | (the memory written in the middle)      (without the middle 0.066)
+   2    2   | 0.289 [0.287, 0.291] 0.188 [0.186, 0.189]  0.101 | 0.154 [0.152, 0.154] 0.153 [0.152, 0.154]  0.002 |  0.401  0.299  0.102
+   3    2   | 0.354 [0.352, 0.355] 0.199 [0.198, 0.201]  0.155 | 0.154 [0.152, 0.155] 0.154 [0.152, 0.155]  0.000 |  0.469  0.313  0.155
+   4    3   | 0.399 [0.399, 0.402] 0.215 [0.213, 0.217]  0.184 | 0.152 [0.150, 0.154] 0.152 [0.150, 0.161]  0.000 |  0.514  0.327  0.187
+   6    4   | 0.569 [0.567, 0.571] 0.242 [0.240, 0.243]  0.327 | 0.154 [0.152, 0.157] 0.152 [0.152, 0.154]  0.002 |  0.694  0.358  0.335
+   8    5   | 0.667 [0.666, 0.670] 0.270 [0.268, 0.272]  0.397 | 0.157 [0.154, 0.159] 0.153 [0.152, 0.156]  0.003 |  0.799  0.393  0.406
+  12    8   | 0.918 [0.916, 0.920] 0.323 [0.322, 0.326]  0.594 | 0.163 [0.161, 0.165] 0.156 [0.154, 0.157]  0.006 |  1.065  0.458  0.607
+  16   10   | 1.198 [1.196, 1.198] 0.376 [0.375, 0.377]  0.821 | 0.171 [0.169, 0.173] 0.159 [0.157, 0.162]  0.012 |  1.358  0.520  0.838

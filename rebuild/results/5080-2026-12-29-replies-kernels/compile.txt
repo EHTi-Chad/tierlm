@@ -1,0 +1,59 @@
+gfx1010 ok 
+gfx1012 ok 
+gfx1030 ok 
+gfx1031 ok 
+gfx1032 ok 
+gfx1034 ok 
+gfx1100 ok 
+gfx1101 ok 
+gfx1102 ok 
+gfx1200 ok 
+gfx1201 ok 
+== sm_75
+ptxas info    : Compiling entry function '_ZN3tlm11k_router_xfILi30ELi8ELb0ELi16ELb0EEEvNS_10RouterArgsE' for 'sm_75'
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 118 registers, used 1 barriers, 3120 bytes smem, 536 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN3tlm10k_router_xILi30ELi8ELb0ELi16ELb0EEEvNS_10RouterArgsE' for 'sm_75'
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 120 registers, used 1 barriers, 4112 bytes smem, 536 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN3tlm20k_gdn_conv_commit_shEPfPKNS_6ShColsExPKfiiiPKi' for 'sm_75'
+ptxas info    : Compiling entry function '_ZN3tlm9k_gdn_oneENS_7GdnArgsE' for 'sm_75'
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers, 32896 bytes smem, 536 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN3tlm16k_gdn_commit_allEPKNS_14GdnCommitLayerE' for 'sm_75'
+== sm_86
+ptxas info    : Compiling entry function '_ZN3tlm11k_router_xfILi30ELi8ELb0ELi16ELb0EEEvNS_10RouterArgsE' for 'sm_86'
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 120 registers, used 1 barriers, 3120 bytes smem, 536 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN3tlm10k_router_xILi30ELi8ELb0ELi16ELb0EEEvNS_10RouterArgsE' for 'sm_86'
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 121 registers, used 1 barriers, 4112 bytes smem, 536 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN3tlm20k_gdn_conv_commit_shEPfPKNS_6ShColsExPKfiiiPKi' for 'sm_86'
+ptxas info    : Compiling entry function '_ZN3tlm9k_gdn_oneENS_7GdnArgsE' for 'sm_86'
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers, 32896 bytes smem, 536 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN3tlm16k_gdn_commit_allEPKNS_14GdnCommitLayerE' for 'sm_86'
+== sm_89
+ptxas info    : Compiling entry function '_ZN3tlm11k_router_xfILi30ELi8ELb0ELi16ELb0EEEvNS_10RouterArgsE' for 'sm_89'
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 120 registers, used 1 barriers, 3120 bytes smem, 536 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN3tlm10k_router_xILi30ELi8ELb0ELi16ELb0EEEvNS_10RouterArgsE' for 'sm_89'
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 121 registers, used 1 barriers, 4112 bytes smem, 536 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN3tlm20k_gdn_conv_commit_shEPfPKNS_6ShColsExPKfiiiPKi' for 'sm_89'
+ptxas info    : Compiling entry function '_ZN3tlm9k_gdn_oneENS_7GdnArgsE' for 'sm_89'
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers, 32896 bytes smem, 536 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN3tlm16k_gdn_commit_allEPKNS_14GdnCommitLayerE' for 'sm_89'
+== sm_120
+ptxas info    : Compiling entry function '_ZN3tlm11k_router_xfILi30ELi8ELb0ELi16ELb0EEEvNS_10RouterArgsE' for 'sm_120'
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 1 barriers, 3120 bytes smem
+ptxas info    : Compiling entry function '_ZN3tlm10k_router_xILi30ELi8ELb0ELi16ELb0EEEvNS_10RouterArgsE' for 'sm_120'
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 1 barriers, 4112 bytes smem
+ptxas info    : Compiling entry function '_ZN3tlm20k_gdn_conv_commit_shEPfPKNS_6ShColsExPKfiiiPKi' for 'sm_120'
+ptxas info    : Compiling entry function '_ZN3tlm9k_gdn_oneENS_7GdnArgsE' for 'sm_120'
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers, 32896 bytes smem
+ptxas info    : Compiling entry function '_ZN3tlm16k_gdn_commit_allEPKNS_14GdnCommitLayerE' for 'sm_120'

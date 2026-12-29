@@ -1,0 +1,11 @@
+NVIDIA GeForce RTX 5080
+1. the plan: ms for 40 layers, median [10%, 90%] of 60
+    1 words: empty 0.040 [0.039, 0.042], plan 0.092 [0.091, 0.093]
+    3 words: empty 0.039 [0.039, 0.042], plan 0.138 [0.137, 0.140]
+    6 words: empty 0.040 [0.039, 0.060], plan 0.202 [0.201, 0.223]
+    8 words: empty 0.042 [0.038, 0.061], plan 0.264 [0.258, 0.281]
+   16 words: empty 0.059 [0.038, 0.061], plan 0.457 [0.452, 0.477]
+2. the shared expert: ms for 40 layers
+    8 experts a layer: one chain, shared among the experts 0.905 [0.902, 0.912] | no shared expert at all 0.752 [0.742, 0.768] | shared on a side stream 0.934 [0.915, 0.940] | an empty kernel on the side 0.793 [0.789, 0.802]
+   23 experts a layer: one chain, shared among the experts 2.060 [2.053, 2.067] | no shared expert at all 1.913 [1.895, 1.925] | shared on a side stream 2.086 [2.070, 2.098] | an empty kernel on the side 1.947 [1.938, 1.957]
+   43 experts a layer: one chain, shared among the experts 3.605 [3.587, 3.612] | no shared expert at all 3.446 [3.433, 3.465] | shared on a side stream 3.634 [3.620, 3.651] | an empty kernel on the side 3.492 [3.485, 3.501]
