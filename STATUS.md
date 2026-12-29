@@ -1,16 +1,15 @@
 # tierlm: status
 
-**As of Dec 29, 2026, 2:15 PM (Toronto), on `rebuild`.** Written by `/handoff`; the next one replaces it.
+**As of Dec 29, 2026, 2:55 PM (Toronto), on `rebuild`.** Written by `/handoff`; the next one replaces it.
 
 ## Released
-- **0.9.15 is "Latest"** (Dec 28; NVIDIA RTX 20 to 50; code of `9914e0be`). 19 model
-  families on our own engine, no ggml, NVFP4 on RTX 50. Flint is not supported (Chad's call).
+- **0.9.16 is "Latest"** (Dec 29; NVIDIA RTX 20 to 50; code of `abac34d`, `main` at `949c462`). On by default: four faster
+  prompt paths for Qwen4 on RTX 50, and experts in RAM page-locked by parts. Its checks: `5080-2026-12-28-teams/check-all`.
+  Published at Chad's word before the before-a-release list in `PROCESS.md` was run: only Qwen4 NVFP4 ran from its zip.
+- 0.9.15 (Dec 28): 19 model families on our own engine, no ggml, NVFP4 on RTX 50. Flint is not supported (Chad's call).
 - **`v0.9.15-amd-review`**, pre-release, RX 9070 family. It compiles and its page opens; **it has run on no AMD card.**
   A newer zip with the RX 5000/6000 fix (`...amd-review2...`) is in `dist`, not published.
 - 0.9.12 stays up for AMD, Intel and PCs without a card.
-- **A 0.9.16 zip is in `dist` on the 5080 PC, not published and not pushed.** New in it, on by default: four faster prompt paths
-  for Qwen4 on RTX 50, and experts in RAM page-locked by parts for small cards. Its checks: `5080-2026-12-28-teams/check-all`.
-  The before-a-release list in `PROCESS.md` has not been run on it.
 
 ## The goal, and where we are
 Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090.
@@ -37,7 +36,7 @@ DeltaNet second versions, the exact whole-number kernel, page-locking by parts. 
 5. Pictures read at once (now 16 tokens at a time): start at `pf_refuse` and `!image` in `engine_step`.
 
 ## Waiting on Chad
-- **0.9.16:** his own test of the zip; then push and publish, or the before-a-release list first: his word.
+- **0.9.16:** his own test of it on his PCs; what he finds decides the next fix.
 - **The 5090's card:** his floor test of the new build; timing what is switched off for it (`TIERLM_Q4X_GROUP=1`,
   `TIERLM_DRAFT_COST_WHOLE=1`, `TIERLM_DFL_ROUND=32`); prompts at once for gpt-oss and Gemma 4 (their files are there).
 - **AMD:** publish the review2 zip? Then the RX 9070 XT user's report: their log first (`rebuild/plan/amd-test-0.9.15.md`).
