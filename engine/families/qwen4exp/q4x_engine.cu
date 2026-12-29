@@ -24,6 +24,8 @@
 #include "../../kernels/prefill_moe.cuh"
 #include "../../kernels/prefill_gdn.cuh"
 #include "../../kernels/prefill_hc.cuh"
+#include "../../kernels/prefill_hc16.cuh"
+#include "q4x_pf16.cuh"
 #include "../../kernels/gemm_q8.cuh"
 #include "../../kernels/attn_t.cuh"
 #include "../../kernels/attn_r.cuh"
@@ -2734,6 +2736,14 @@ public:
     uint8_t * i8w = nullptr, * i8x = nullptr;
     size_t i8w_room = 0, i8x_room = 0;
     bool pf_upgate = false;                             // (TIERLM_Q4X_HC_UPGATE=0: not) a mixer's up product and its gate in one kernel (k_pf_hc_upgate; the same bits)
+    // TIERLM_Q4X_PREFILL_BF16=1: a prompt's streams kept as BF16, not floats (prefill_hc16.cuh: the mixers' norm waits for memory alone, and this halves what
+    // it moves; the inject rows' products are made in the norm, so the down product has two full tiles of rows, not three). Off: run with Qwen4 NVFP4 on an
+    // RTX 5080 only (5080-2026-12-28-teams/mixers). Xp then holds 16-bit numbers in its first half; what else touches the streams has its own kernel
+    // (the embedding, pf_settle, the n-gram step), and at a prompt's end they are made floats again in place, for the last mixer and the drafters
+    bool pf_bf = false, pf_bf_on = false;               // asked for and its kernels can run; this model's mixers take it (bf_setup)
+    uint16_t * bf_wi = nullptr;                         // every mixer's inject rows as BF16 [2 n_layer][HC E / 8][HC][8]
+    float * bf_injd = nullptr, * bf_col = nullptr;      // a slice's inject products [sub][HC][HC]; one column of floats [HC E]
+    long bf_mixers = 0;                                 // mixers run that way (the proof in the log)
     bool pf_fp4 = false;                                // TIERLM_Q4X_PREFILL_FP4=0: NVFP4 experts by gemm.cuh's kernel (gemm_fp4.cuh; NVIDIA sm_90+)
     bool pf_fuse = false;                               // TIERLM_Q4X_PREFILL_FUSE=1: their gate, up and SwiGLU in one kernel (GF4_GLU); off unless asked for
     bool pf_att_r = false;                              // TIERLM_Q4X_PREFILL_ATT=0: attention by threads (k_pf_attn), 1: attn_t.cuh's, else attn_r.cuh's (NVIDIA sm_80+)
@@ -2973,9 +2983,94 @@ public:
     // a block output [c][E] not yet added to the streams (with injfp, the shares its mixer gave)
     const float * pf_owed = nullptr;
     void pf_settle(int n) {
+#if defined(TLM_HAS_PF16)
+        if (pf_owed && pf_bf_on) { go("k_pf_hc16_inject", k_pf_hc16_inject, dim3((unsigned) ((E + 255) / 256), (unsigned) n), dim3(256), 0, (uint16_t *) Xp, pf_owed, (const float *) injfp, E, HC); pf_owed = nullptr; }
+#endif
         if (pf_owed) go("k_pf_inject", k_pf_inject, dim3((unsigned) ((E + 255) / 256), (unsigned) n), dim3(256), 0, Xp, pf_owed, (const float *) injfp, E, HC);
         pf_owed = nullptr;
     }
+#if defined(TLM_HAS_PF16)
+    // Can this model's prompts run on BF16 streams? Its inject rows are made here, once. Qwen4's layout: 4 streams of 2,048, every mixer's down and
+    // inject rows one Q8_0 matrix, every layer's mixers and n-gram step over all columns at once
+    void bf_setup() {
+        const int R = m.hc_rank, KH = HC * E;
+        auto fits = [&](const Mat & w) { return w.data && w.type == T_Q8_0 && w.nb1 % 16 == 0 && (uintptr_t) w.data % 16 == 0; };
+        std::string why;
+        if (family || m.plain || m.g4 || m.sn || m.nc || m.nm || m.d4 || m.ink || m.gpo || m.mla || dn_model()) why = "a family it isn't written for";
+        else if (HC != 4 || E != 2048 || R < 128 || R % 128 || KH % (128 * 32)) why = "streams of another shape than 4 x 2,048";
+        else if (std::getenv("TIERLM_Q4X_PREFILL_EMBED1") && std::getenv("TIERLM_Q4X_PREFILL_EMBED1")[0] == '0') why = "TIERLM_Q4X_PREFILL_EMBED1=0";
+        else for (const Layer & L : m.layers) {
+            for (const Mixer * mx : {&L.mix_attn, &L.mix_ffn}) {
+                const Mat & dm = mx->di.data ? mx->di : mx->down, & im = mx->di.data ? mx->di : mx->inj;
+                if (why.empty() && (!pf_wide(*mx, true) || !fits(dm) || (int) dm.ne1 != (mx->di.data ? R + HC : R) || !im.data || (int) im.ne0 != KH || (!mx->di.data && (int) im.ne1 != HC) || !fits(mx->up) || (int) mx->up.ne1 != KH || !mx->norm || (uintptr_t) mx->norm % 16)) {
+                    char b[400];
+                    std::snprintf(b, sizeof b, "a mixer of another layout than Q8_0 down and up rows (wide %d; down: one matrix %d, type %d, %d rows of %d bytes, address %% 16 = %d; inject: type %d, %d rows of %d bytes, address %% 16 = %d; up: type %d, %d rows of %d bytes, address %% 16 = %d; norm %% 16 = %d)",
+                                  (int) pf_wide(*mx, true), mx->di.data ? 1 : 0, (int) dm.type, (int) dm.ne1, (int) dm.nb1, (int) ((uintptr_t) dm.data % 16), (int) im.type, (int) im.ne1, (int) im.nb1, (int) ((uintptr_t) im.data % 16),
+                                  (int) mx->up.type, (int) mx->up.ne1, (int) mx->up.nb1, (int) ((uintptr_t) mx->up.data % 16), (int) ((uintptr_t) mx->norm % 16));
+                    why = b;
+                }
+            }
+            if (L.ple_key.data && K_ple % 32) why = "n-gram rows that aren't read all at once";
+        }
+        const size_t wi_bytes = (size_t) 2 * m.n_layer * KH * HC * 2, d_bytes = (size_t) pf_sub() * HC * HC * 4, all = wi_bytes + d_bytes + (size_t) KH * 4;
+        if (why.empty() && !r_alloc((void **) &bf_wi, all)) { bf_wi = nullptr; why = "no room on the card for the inject rows"; }
+        if (!why.empty()) { std::fprintf(stderr, "engine: prompts: streams as BF16 asked for, not used: %s\n", why.c_str()); return; }
+        bf_injd = (float *) ((uint8_t *) bf_wi + wi_bytes); bf_col = bf_injd + (size_t) pf_sub() * HC * HC;
+        for (int li = 0; li < m.n_layer; ++li)
+            for (int f = 0; f < 2; ++f) {
+                const Mixer & mx = f ? m.layers[(size_t) li].mix_ffn : m.layers[(size_t) li].mix_attn;
+                const Mat & im = mx.di.data ? mx.di : mx.inj;       // (the inject rows: after the down rows, or a matrix of their own)
+                go("k_pf_hc16_wi", k_pf_hc16_wi, dim3((unsigned) ((KH + 255) / 256)), dim3(256), 0, (const uint8_t *) im.data + (mx.di.data ? (int64_t) R * (int64_t) im.nb1 : 0), (int64_t) im.nb1, im.type, (int) qtype_info(im.type).blk, (int) qtype_info(im.type).bytes, KH, HC, bf_wi + (size_t) (2 * li + f) * KH * HC);
+            }
+        std::string e1;
+        if (!err.empty() || !r_sync(stream, e1)) { std::fprintf(stderr, "engine: prompts: streams as BF16 not used: %s\n", (err + e1).c_str()); err.clear(); return; }
+        pf_bf_on = true;
+        std::fprintf(stderr, "engine: prompts: the streams as BF16, the inject rows' products in the mixers' norm (TIERLM_Q4X_PREFILL_BF16; %.1f MB on the card)\n", all / 1e6);
+    }
+    // the streams made floats again where they lie (column c's 16-bit numbers start at half its floats' place): the upper half of the columns first,
+    // whose floats land past every 16-bit number, then the upper half of what is left; column 0 through bf_col
+    void bf_widen(int n) {
+        const int KH = HC * E;
+        const dim3 g1((unsigned) ((KH + 255) / 256), 1u);
+        for (int hi = n; hi > 1; ) {
+            const int lo = (hi + 1) / 2;
+            go("k_pf_hc16_to", k_pf_hc16_to, dim3(g1.x, (unsigned) (hi - lo)), dim3(256), 0, Xp + (size_t) lo * KH, (int64_t) KH, (const uint16_t *) Xp + (size_t) lo * KH, (int64_t) KH, KH);
+            hi = lo;
+        }
+        go("k_pf_hc16_to", k_pf_hc16_to, g1, dim3(256), 0, bf_col, (int64_t) KH, (const uint16_t *) Xp, (int64_t) KH, KH);
+        go("k_pf_rows", k_pf_rows, g1, dim3(256), 0, Xp, (int64_t) KH, (const float *) bf_col, (int64_t) KH, KH);
+    }
+    // pf_mixer_part on BF16 streams. wi: this mixer's inject rows (bf_wi)
+    bool pf_mixer16_part(const Mixer & mx, const uint16_t * wi, int c0, int n) {
+        const int R = m.hc_rank, KH = HC * E;
+        static const bool more = !(std::getenv("TIERLM_Q4X_PREFILL_CUT") && std::getenv("TIERLM_Q4X_PREFILL_CUT")[0] == '0');
+        const int parts = more && n <= 256 ? 32 : more && n <= 512 ? 16 : pf_sub() <= 512 ? 16 : pf_sub() <= 1024 ? 8 : 4;
+        PfHc16Args a;
+        std::memset(&a, 0, sizeof a);
+        a.X = (uint16_t *) Xp + (size_t) c0 * KH; a.w = mx.norm; a.rn = xnp; a.xq = xqp;
+        if (pf_owed) { a.add = pf_owed + (size_t) c0 * E; a.add_inj = injfp + (size_t) c0 * HC; }
+        a.wi = wi; a.injd = bf_injd; a.d = dnp; a.d_stride = R; a.d_parts = parts; a.part_stride = (int64_t) n * R; a.zq = zqp; a.injf = injfp + (size_t) c0 * HC;
+        a.E = E; a.HC = HC; a.rank = R; a.s = m.hc_prescaled ? 1.0f : 1.0f / HC; a.eps = m.rms_eps;
+        go("k_pf_hc16_norm<1>", k_pf_hc16_norm<1>, dim3((unsigned) HC, (unsigned) n), dim3(256), 0, a);
+        pf_fine("mix norm");
+        if (!gemm_go(mx.di.data ? mx.di : mx.down, xqp, KH / 32, KH, dnp, R, n, "mixer down", nullptr, nullptr, false, 0, 0, R, parts, (int64_t) n * R)) return false;
+        pf_fine("mix down");
+        go("k_pf_hc16_z", k_pf_hc16_z, dim3((unsigned) n), dim3(256), 0, a);
+        pf_fine("mix z");
+        PfHcArgs b;
+        std::memset(&b, 0, sizeof b);
+        b.X = (float *) a.X; b.w = mx.norm; b.rn = xnp; b.h = hp + (size_t) c0 * E; b.hq = hqp + (size_t) c0 * E / 32; b.E = E; b.HC = HC; b.rank = R; b.s = a.s; b.eps = a.eps;
+        GemmArgs u;
+        std::memset(&u, 0, sizeof u);
+        u.w = (const uint8_t *) mx.up.data; u.row_bytes = (int64_t) mx.up.nb1; u.M = KH; u.K = R; u.x = zqp; u.x_stride = R / 32; u.scale = gemm_scale; u.N = n;
+        if (!gemm_q8_ok(u, 1)) return fail("mixer up: not the layout the BF16 streams were set up for");
+        const dim3 g((unsigned) ((n + kGq8B - 1) / kGq8B), (unsigned) (E / 32));
+        if (pf_q8_runs) go("k_pf_hc_upgate<runs,bf16>", k_pf_hc_upgate<true, true>, g, dim3(kGq8Threads), pf_upgate_smem(true), b, u);
+        else go("k_pf_hc_upgate<bf16>", k_pf_hc_upgate<false, true>, g, dim3(kGq8Threads), pf_upgate_smem(false), b, u);
+        pf_fine("mix up+gate");
+        return err.empty();
+    }
+#endif
     // one stream: the block output before it added, then the RMS norm alone, into hp and hqp (injfp holds ones, see pf_alloc)
     bool pf_norm(const Mixer & mx, int n) {
         PfHcArgs a;
@@ -2989,8 +3084,19 @@ public:
         pf_owed = nullptr;
         return err.empty();
     }
-    bool pf_mixer(const Mixer & mx, bool inject, int n) {
+    bool pf_mixer(const Mixer & mx, bool inject, int n, int bf_slot = -1) {     // bf_slot: 2 layer + (1: the feed-forward mixer), on BF16 streams
         if (m.plain) return pf_norm(mx, n);
+#if defined(TLM_HAS_PF16)
+        if (pf_bf_on) {
+            if (bf_slot < 0 || !inject) return fail("a mixer the BF16 streams have no rows for");
+            if (!bf_mixers++) std::fprintf(stderr, "engine: prompts: the mixers run on BF16 streams (%d tokens, %d at a time)\n", n, std::min(n, pf_sub()));
+            for (int c0 = 0; c0 < n; c0 += pf_sub())
+                if (!pf_mixer16_part(mx, bf_wi + (size_t) bf_slot * HC * E * HC, c0, std::min(pf_sub(), n - c0))) return false;
+            pf_owed = nullptr;
+            return true;
+        }
+#endif
+        (void) bf_slot;
         for (int c0 = 0; c0 < n; c0 += pf_sub())
             if (!pf_mixer_part(mx, inject, c0, std::min(pf_sub(), n - c0))) return false;
         pf_owed = nullptr;
@@ -3106,6 +3212,13 @@ public:
                 ep.rows = nullptr; ep.scale = m.embd_scale; ep.tok = ptok + (size_t) k * 16; ep.table = (const uint8_t *) te.data; ep.type = te.type; ep.row_bytes = (int64_t) te.nb1;
                 ep.blk = qtype_info(te.type).blk; ep.bbytes = qtype_info(te.type).bytes;
             }
+#if defined(TLM_HAS_PF16)
+            if (pf_bf_on && !m.plain) {                 // (BF16 streams: the rows into hp, free until the first mixer, then every copy from there)
+                ep.X = hp; ep.HC = 1;
+                go("k_pf_embed", k_pf_embed, dim3((unsigned) ((E + 255) / 256), (unsigned) n), dim3(256), 0, ep, n);
+                go("k_pf_hc16_spread", k_pf_hc16_spread, dim3((unsigned) ((E + 255) / 256), (unsigned) n), dim3(256), 0, (uint16_t *) Xp, (const float *) hp, E, HC);
+            } else
+#endif
             if (embed1) go("k_pf_embed", k_pf_embed, dim3((unsigned) ((E + 255) / 256), (unsigned) n), dim3(256), 0, ep, n);
             else go("k_embed", k_embed, dim3((E + 255) / 256, 16), dim3(256), 0, ep);
         }
@@ -3346,11 +3459,19 @@ public:
                 std::memset(&q, 0, sizeof q);
                 q.X = Xp; q.key = plkp; q.val = yp; q.nk = L.ple_norm_key; q.nq = L.ple_norm_query; q.nc = L.ple_norm_conv; q.conv = L.ple_conv; q.state = L.ple_state;
                 q.g = plgp; q.gt = dnp; q.E = E; q.HC = HC; q.K = m.ple_kernel; q.DIL = m.ple_dil; q.N = n; q.eps = m.rms_eps;
+#if defined(TLM_HAS_PF16)
+                if (pf_bf_on) go("k_pf16_ple_gate", k_pf16_ple_gate, dim3((unsigned) n), dim3(1024), 0, q, (const uint16_t *) Xp);
+                else
+#endif
                 go("k_pf_ple_gate", k_pf_ple_gate, dim3((unsigned) n), dim3(1024), 0, q);
                 for (const PfSegAt & g : pfs) {
                     const SegLayer on(*this, li, g.seq);
                     PfPleP s = q;
                     s.X += (size_t) g.c0 * KH; s.val += (size_t) g.c0 * E; s.g += (size_t) g.c0 * KH; s.gt += (size_t) g.c0 * HC; s.state = L.ple_state; s.N = g.n;
+#if defined(TLM_HAS_PF16)
+                    if (pf_bf_on) go("k_pf16_ple_conv", k_pf16_ple_conv, dim3((unsigned) ((KH + 255) / 256), (unsigned) ((g.n + 31) / 32)), dim3(256), 0, s, (uint16_t *) Xp + (size_t) g.c0 * KH);
+                    else
+#endif
                     go("k_pf_ple_conv", k_pf_ple_conv, dim3((unsigned) ((KH + 255) / 256), (unsigned) ((g.n + 31) / 32)), dim3(256), 0, s);
                     go("k_pf_ple_state", k_pf_ple_state, dim3((unsigned) ((KH + 255) / 256)), dim3(256), 0, s);
                 }
@@ -3372,7 +3493,7 @@ public:
             }
             pf_base();
             if (L.ple_key.data) pf_mark("n-gram");
-            if (pf_wide(L.mix_attn, true) && !(m.g4 && li > 0) && !(m.sn && L.sn.aw ? sn_pf_mixer(L, false, n) : pf_mixer(L.mix_attn, true, n))) return false;   // (Gemma: with the launch before it)
+            if (pf_wide(L.mix_attn, true) && !(m.g4 && li > 0) && !(m.sn && L.sn.aw ? sn_pf_mixer(L, false, n) : pf_mixer(L.mix_attn, true, n, 2 * li))) return false;   // (Gemma: with the launch before it)
             pf_mark("mixers");
             for (int j = 0; j < ntap; ++j)
                 if (o.tap_layers[(size_t) j] == li)
@@ -3540,7 +3661,7 @@ public:
             }
             // the feed-forward mixer and the router: all columns at once, or 16 at a time
             if (pf_wide(L.mix_ffn, true)) {
-                if (!pf_mixer(L.mix_ffn, true, n)) return false;
+                if (!pf_mixer(L.mix_ffn, true, n, 2 * li + 1)) return false;
                 RouterArgs ra;
                 std::memset(&ra, 0, sizeof ra);
                 ra.ne = NE; ra.k = E; ra.topk = NU; ra.mode = m.router_sigmoid ? RT_SIGMOID : RT_SOFTMAX; ra.bias = L.router_bias; ra.renorm = m.expert_renorm ? 1 : 0; ra.wscale = m.expert_scale != 0.0f ? m.expert_scale : 1.0f;
@@ -3653,6 +3774,9 @@ public:
         if (m.plain && want_hid && !pf_norm(m.out, n)) return false;   // (every column's last norm, for its MTP block)
         // the last mixer and the head for the last chunk's columns; the drafters' inputs for every column
         const bool many = pfs.size() > 1;           // (each conversation's last column, brought to the front)
+#if defined(TLM_HAS_PF16)
+        if (pf_bf_on) bf_widen(n);                  // (floats from here on: the last mixer, the drafters' inputs)
+#endif
         if (many) for (size_t i = 0; i < pfs.size(); ++i) pf_front(Xp, (size_t) HC * E, i);
         const int kl = many ? 0 : nch - 1, wl = many ? (int) pfs.size() : n - 16 * kl;
         if (many) n_logits = wl;
@@ -3736,6 +3860,7 @@ public:
             double sum = 0;
             for (auto & q : pf_ms) { char b[80]; std::snprintf(b, sizeof b, " %s %.2f,", q.first.c_str(), q.second); l += b; sum += q.second; }
             std::fprintf(stderr, "%s total %.2f ms\n", l.c_str(), sum);
+            if (pf_bf_on) std::fprintf(stderr, "[prefill] %ld mixers so far on BF16 streams\n", bf_mixers);
             if (pf_sent > 0) std::fprintf(stderr, "[prefill] %.2f GB of experts copied from RAM\n", pf_sent / 1e9);
             if (pf_cpu_bytes > 0) std::fprintf(stderr, "[prefill] %.2f GB of experts worked out on the processor in %.1f ms (waited for %.1f), %.0f GB/s\n", pf_cpu_bytes / 1e9, pf_cpu_ms, pf_cpu_wait, pf_cpu_rate / 1e6);
         }
@@ -3888,6 +4013,10 @@ public:
           const char * re = std::getenv("TIERLM_Q4X_Q8_RUNS"); pf_q8_runs = pf_q8 && !(re && re[0] == '0') && opt((const void *) k_gemm_q8<true>, gemm_q8_smem(true));
           const char * ge = std::getenv("TIERLM_Q4X_HC_UPGATE"); pf_upgate = pf_q8 && !(ge && ge[0] == '0') &&
               (pf_q8_runs ? opt((const void *) k_pf_hc_upgate<true>, pf_upgate_smem(true)) : opt((const void *) k_pf_hc_upgate<false>, pf_upgate_smem(false)));
+#if defined(TLM_HAS_PF16)
+          { const char * be = std::getenv("TIERLM_Q4X_PREFILL_BF16");
+            pf_bf = pf_upgate && be && be[0] == '1' && (pf_q8_runs ? opt((const void *) k_pf_hc_upgate<true, true>, pf_upgate_smem(true)) : opt((const void *) k_pf_hc_upgate<false, true>, pf_upgate_smem(false))); }
+#endif
           if (pf_prof && pf_q8) std::fprintf(stderr, "[prefill] Q8_0 products: inputs loaded %s\n", pf_q8_runs ? "in whole runs" : "piece by piece");
           const char * fe = std::getenv("TIERLM_Q4X_PREFILL_FP4"); pf_fp4 = cc_major >= 9 && !(fe && fe[0] == '0') && opt((const void *) k_gemm_fp4<64>, gemm_fp4_smem<64>()) &&
               opt((const void *) k_gemm_fp4<32>, gemm_fp4_smem<32>()) && opt((const void *) k_gemm_fp4<16>, gemm_fp4_smem<16>());
@@ -4011,6 +4140,9 @@ public:
         if (prof_every) { prof_ev.resize(kProfEv); for (auto & e : prof_ev) cudaEventCreate(&e); }   // (made here, not during a capture)
 #endif
 #if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
+#if defined(TLM_HAS_PF16)
+        if (pf_bf && o.prompts) bf_setup();
+#endif
         if (pf_i8 && o.prompts) {                           // (both places before the load counts what is left; without them the kernels above)
             size_t wide = 0;
             auto see = [&](const Mat & w, int n) { if ((w.data || w.nb1) && !ftype_ok(w.type)) wide = std::max(wide, (size_t) gi8_bytes(n, (int) w.ne0)); };

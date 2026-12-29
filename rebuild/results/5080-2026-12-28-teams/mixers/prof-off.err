@@ -1,0 +1,36 @@
+graphics card: NVIDIA GeForce RTX 5080 (CUDA0)
+weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+RAM: a model larger than the card: 45.5 GB wanted, Windows could promise 43.5 of 53.7; a larger page file asked for: 45.6
+VRAM: 14985 of 16275 MB free now; keeping 2032 MB: 512 for other programs, the rest for the engine
+engine: prompts are read 4096 tokens at once at most (about 1643 MB for it)
+context memory: all of it kept at load (weights on the drive with room for 65536 tokens)
+RAM: 11.9 GB of weights pinned
+SSD tier: the n-gram table + 0 layers, 20.5 GB, read as needed from C:/tierlm/models/nvidia/Qwen4-35B-A3B-NVFP4/nvidia-Qwen4-35B.NVFP4.gguf
+[prefill] Q8_0 products: inputs loaded in whole runs
+engine: prompts' NVFP4 experts in native 4-bit, each input as 2 4-bit numbers
+engine: sparse attention in prompts: a whole piece at once
+engine: DeltaNet's scan in prompts: on the tensor cores
+experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 84 and 168 blocks fit the card)
+engine: long prompts are read 4096 tokens at once (1354 MB on the card)
+engine: long prompts: read by the new engine, 4096 tokens at once, 1.35 GB of working memory (experts in RAM copied over as picked, 75 at a time)
+engine: replies run the qwen4exp step (40 layers on CUDA0)
+engine: ready (it took 1384 MB of the card)
+VRAM: 1270 MB of the card free after the load (512 MB are left for other programs, 96 for the first replies)
+engine: prompts: the mixers' up product and gate in one kernel
+[prefill] n-gram key: type BF16, row 4096 bytes, address % 16 = 0, streamed kernel on
+[prefill] n-gram value: type BF16, row 4096 bytes, address % 16 = 0, streamed kernel on
+[prefill] indexer q: type BF16, row 4096 bytes, address % 16 = 0, streamed kernel on
+[prefill] 4096 tokens: embedding 2.22, mix norm 33.19, mix down 27.62, mix z 5.59, mix up+gate 31.21, mixers 0.05, DeltaNet in 45.82, gdn conv 11.51, gdn prep 23.78, gdn scan 20.44, gdn norm 7.90, DeltaNet 0.05, products out 21.82, router 5.67, gate row 6.65, mixers and router 1.15, expert plan 25.23, shared expert 12.18, experts 131.27, shared expert, sum 15.27, n-gram 10.03, q, k, v 11.40, attention in 10.10, qsa choice 7.41, qsa union 1.85, attention 17.48, head 1.14, total 488.02 ms
+[prefill] 5.73 GB of experts copied from RAM
+VRAM: 1301 MB of the card free after a 4096-token prompt step (2347 MB kept free at load)
+context: 131072 tokens
+[prefill] 4096 tokens: embedding 1.66, mix norm 32.65, mix down 27.26, mix z 5.47, mix up+gate 30.56, mixers 0.08, DeltaNet in 45.86, gdn conv 11.39, gdn prep 23.71, gdn scan 20.24, gdn norm 6.74, DeltaNet 0.03, products out 21.75, router 5.77, gate row 6.62, mixers and router 1.03, expert plan 15.57, shared expert 11.57, experts 198.46, shared expert, sum 15.46, n-gram 9.63, q, k, v 11.40, attention in 9.94, qsa choice 7.05, qsa union 1.64, attention 16.17, head 1.17, total 538.88 ms
+[prefill] 9.56 GB of experts copied from RAM
+time: first 4096 tokens 0.904126 s, 4530 tok/s
+[prefill] 4096 tokens: embedding 1.65, mix norm 30.52, mix down 24.86, mix z 4.48, mix up+gate 29.92, mixers 0.02, DeltaNet in 45.63, gdn conv 11.16, gdn prep 23.57, gdn scan 20.06, gdn norm 6.77, DeltaNet 0.02, products out 21.48, router 5.30, gate row 6.41, mixers and router 1.00, expert plan 13.55, shared expert 11.43, experts 200.11, shared expert, sum 15.21, n-gram 9.66, q, k, v 11.33, attention in 9.88, qsa choice 6.94, qsa union 1.60, attention 16.09, head 1.11, total 529.77 ms
+[prefill] 9.56 GB of experts copied from RAM
+time: again 4096 tokens 0.569080 s, 7198 tok/s
+[prefill] 4096 tokens: embedding 1.74, mix norm 32.33, mix down 27.04, mix z 5.13, mix up+gate 31.01, mixers 0.06, DeltaNet in 45.85, gdn conv 11.39, gdn prep 23.60, gdn scan 20.26, gdn norm 6.73, DeltaNet 0.02, products out 22.00, router 5.60, gate row 6.54, mixers and router 1.04, expert plan 14.45, shared expert 11.44, experts 200.69, shared expert, sum 15.38, n-gram 9.69, q, k, v 11.39, attention in 10.16, qsa choice 7.16, qsa union 1.71, attention 16.11, head 1.18, total 539.72 ms
+[prefill] 9.56 GB of experts copied from RAM
+time: again 4096 tokens 0.577756 s, 7089 tok/s
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
