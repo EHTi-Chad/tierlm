@@ -1,0 +1,19 @@
+84 SMs; blocks an SM: gate/up 1, half-size 1; down 2, half-size 5 (4 stages)
+experts,  1 tokens: the same bits; us a layer, best of 6: gate/up 16.00 -> 22.87, down 10.29 -> 10.40, both 27.27 -> 35.53
+experts,  2 tokens: the same bits; us a layer, best of 6: gate/up 26.64 -> 37.75, down 15.39 -> 14.46, both 41.98 -> 53.37
+experts,  3 tokens: the same bits; us a layer, best of 6: gate/up 32.38 -> 50.15, down 17.76 -> 18.15, both 53.31 -> 71.31
+experts,  4 tokens: the same bits; us a layer, best of 6: gate/up 38.65 -> 61.68, down 20.03 -> 20.93, both 64.27 -> 86.42
+experts,  5 tokens: the same bits; us a layer, best of 6: gate/up 44.46 -> 71.87, down 23.38 -> 25.28, both 77.89 -> 103.53
+experts,  6 tokens: the same bits; us a layer, best of 6: gate/up 49.86 -> 81.37, down 25.61 -> 27.69, both 90.94 -> 120.33
+experts,  8 tokens: the same bits; us a layer, best of 6: gate/up 59.72 -> 99.23, down 30.89 -> 34.95, both 119.41 -> 152.45
+experts, 11 tokens: the same bits; us a layer, best of 6: gate/up 78.69 -> 132.82, down 42.37 -> 45.90, both 151.80 -> 201.60
+experts, 16 tokens: the same bits; us a layer, best of 6: gate/up 98.13 -> 165.83, down 55.47 -> 59.41, both 190.38 -> 254.31
+attention in,  1 tokens: the same bits; us a layer, best of 6: two launches 36.72, one 33.28
+attention in,  2 tokens: the same bits; us a layer, best of 6: two launches 37.20, one 36.42
+attention in,  3 tokens: the same bits; us a layer, best of 6: two launches 39.56, one 39.18
+attention in,  4 tokens: the same bits; us a layer, best of 6: two launches 42.57, one 41.83
+attention in,  5 tokens: the same bits; us a layer, best of 6: two launches 44.87, one 45.07
+attention in,  6 tokens: the same bits; us a layer, best of 6: two launches 47.16, one 47.16
+attention in,  8 tokens: the same bits; us a layer, best of 6: two launches 49.36, one 51.79
+attention in, 16 tokens: the same bits; us a layer, best of 6: two launches 69.58, one 75.76
+all the same

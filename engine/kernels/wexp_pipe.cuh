@@ -64,21 +64,32 @@ constexpr int kXpCons = 4, kXpProd = 4; // warps
 constexpr int kXpThreads = 32 * (kXpCons + kXpProd);
 constexpr int kXpWBytes = 64 * 144;     // a stage's weights: 64 NVFP4 rows of 144 bytes (or 32 Q8_0 rows of 272)
 
+// Half-size items (H; TIERLM_Q4X_EX_HALF=1): 32 weight rows an item (Q8_0: 16) in blocks of 2 + 2 warps, so a launch's work splits into twice as many
+// pieces, over twice as many blocks where two fit an SM. Every output is made by the same operations in the same order: the same bits.
+__device__ __host__ constexpr int xp_cons(bool H) { return H ? kXpCons / 2 : kXpCons; }
+__device__ __host__ constexpr int xp_prod(bool H) { return H ? kXpProd / 2 : kXpProd; }
+__device__ __host__ constexpr int xp_threads(bool H) { return 32 * (xp_cons(H) + xp_prod(H)); }
+__device__ __host__ constexpr int xp_wbytes(bool H) { return H ? kXpWBytes / 2 : kXpWBytes; }
+
 struct XpHdr { int kind, e, m, need; int row[kXpTile]; };       // an item's header, in its first stage
 struct XpRec { XpHdr h; int tok[kXpTile]; };                    // what a producer warp looked up
 static_assert(sizeof(XpHdr) == 48 && sizeof(XpRec) == 80, "16-byte pieces");
 
 // GU: 4 stages, activations staged as f32 (16-value groups 80 bytes apart: 16 spare keep the lanes' loads in different
 // banks) and rounded to f16 as they are read. Down: 2 stages (its K, 512, whole), f16.
-template <bool GU> struct XpShape {
-    static constexpr int NS = GU ? 4 : 2;
+#ifndef TLM_XPH_NS
+#define TLM_XPH_NS 3            // (half-size gate/up: 3 stages, so that two blocks fit an SM)
+#endif
+template <bool GU, bool H = false> struct XpShape {
+    static constexpr int NS = GU ? (H ? TLM_XPH_NS : 4) : 2;
+    static constexpr int WB = xp_wbytes(H);
     static constexpr int APITCH = GU ? 16 * 80 + 64 : 2 * kXpK + 16;
-    static constexpr int SLOT = kXpWBytes + kXpTile * APITCH + (int) sizeof(XpHdr);
-    static constexpr int SMEM = NS * SLOT + 16 * NS + kXpProd * (int) sizeof(XpRec);
+    static constexpr int SLOT = WB + kXpTile * APITCH + (int) sizeof(XpHdr);
+    static constexpr int SMEM = NS * SLOT + 16 * NS + xp_prod(H) * (int) sizeof(XpRec);
     static_assert(SLOT % 16 == 0 && SMEM <= 99 * 1024, "stages fit an SM's shared memory");
 };
-static constexpr size_t xp_gu_smem() { return (size_t) XpShape<true>::SMEM; }
-static constexpr size_t xp_down_smem() { return (size_t) XpShape<false>::SMEM; }
+static constexpr size_t xp_gu_smem(bool H = false) { return (size_t) (H ? XpShape<true, true>::SMEM : XpShape<true>::SMEM); }
+static constexpr size_t xp_down_smem(bool H = false) { return (size_t) (H ? XpShape<false, true>::SMEM : XpShape<false>::SMEM); }
 
 // where value i of a row sits among the row's f16 numbers: word (i & 7) of its 16-value group, half (i >> 3) & 1
 static __device__ __host__ __forceinline__ int xp_pos(int i) { return (i & ~15) + 2 * (i & 7) + ((i >> 3) & 1); }
@@ -100,18 +111,18 @@ static inline bool xp_ok(int tr, int td, const XpGuArgs & g, const XpDownArgs & 
     return true;
 }
 // items a tile: gate/up 32 + 32 rows (Q8_0: 16 + 16), down 64 rows (Q8_0: 32)
-static __device__ __host__ __forceinline__ int xp_gu_items(int kind, int width) { return width / (kind == XP_SH_Q8 ? 16 : 32); }
-static __device__ __host__ __forceinline__ int xp_down_items(int kind, int E) { return E / (kind == XP_SH_Q8 ? 32 : 64); }
+static __device__ __host__ __forceinline__ int xp_gu_items(int kind, int width, bool H = false) { return width / ((kind == XP_SH_Q8 ? 16 : 32) >> (H ? 1 : 0)); }
+static __device__ __host__ __forceinline__ int xp_down_items(int kind, int E, bool H = false) { return E / ((kind == XP_SH_Q8 ? 32 : 64) >> (H ? 1 : 0)); }
 // the most items a launch of width W can have (a tile holds at least one pair)
 static inline int xp_max_items(int W, int topk, int sh, int per_routed, int per_shared) {
     return W * topk * per_routed + (sh != XP_ROUTED ? (W + kXpTile - 1) / kXpTile * per_shared : 0);
 }
-static inline int xp_gu_grid(const XpGuArgs & p, int fit) {
-    const int it = xp_max_items(p.e.nmax, p.e.topk, p.sh, xp_gu_items(XP_ROUTED, p.e.F), xp_gu_items(p.sh, p.e.Fs ? p.e.Fs : p.e.F));
+static inline int xp_gu_grid(const XpGuArgs & p, int fit, bool H = false) {
+    const int it = xp_max_items(p.e.nmax, p.e.topk, p.sh, xp_gu_items(XP_ROUTED, p.e.F, H), xp_gu_items(p.sh, p.e.Fs ? p.e.Fs : p.e.F, H));
     return it < fit ? it : fit < 1 ? 1 : fit;
 }
-static inline int xp_down_grid(const XpDownArgs & p, int fit) {
-    const int it = xp_max_items(p.e.nmax, p.e.topk, p.sh, xp_down_items(XP_ROUTED, p.e.E), xp_down_items(p.sh, p.e.E));
+static inline int xp_down_grid(const XpDownArgs & p, int fit, bool H = false) {
+    const int it = xp_max_items(p.e.nmax, p.e.topk, p.sh, xp_down_items(XP_ROUTED, p.e.E, H), xp_down_items(p.sh, p.e.E, H));
     return it < fit ? it : fit < 1 ? 1 : fit;
 }
 
@@ -160,7 +171,7 @@ static inline void xp_copies_arrive(uint64_t * b) { xp_emu_push({nullptr, nullpt
 static inline void xp_wait(uint64_t * b, unsigned parity) {
     ++xp_emu().waits;
 #if defined(TLM_XP_BREAK)                       // (tests: 1 the consumers don't wait for a stage's copies, 2 the producers don't wait for its release)
-    if ((((const XpBar *) b)->count == 4) == (TLM_XP_BREAK == 2)) return;
+    if ((((const XpBar *) b)->count <= 4) == (TLM_XP_BREAK == 2)) return;
 #endif
     for (long spin = 0;; ++spin) {
         if (((((const volatile XpBar *) b)->phase ^ 1u) & 1u) == parity) return;
@@ -316,10 +327,10 @@ static __device__ __forceinline__ void xp_act_words(const uint8_t * row, int grp
 
 // ---------------------------------------------------------------------------------------------------------------------
 // A consumer warp's products of one stage. A rows g and g + 8 are stage rows ra and rb.
-template <bool GU>
+template <bool GU, bool H>
 static __device__ __forceinline__ void xp_mul_fp4(const uint8_t * st, int ra, int rb, float (&acc)[4][4]) {
     const int g = tlm_lane() >> 2, c = tlm_lane() & 3;
-    const uint8_t * a = st + kXpWBytes + g * XpShape<GU>::APITCH;
+    const uint8_t * a = st + xp_wbytes(H) + g * XpShape<GU>::APITCH;
 #pragma unroll
     for (int u = 0; u < kXpK / 64; ++u) {
         uint32_t wa[8], wb[8], b[8];
@@ -333,10 +344,10 @@ static __device__ __forceinline__ void xp_mul_fp4(const uint8_t * st, int ra, in
 }
 // Q8_0: a k16 product has to stay inside one 32-value block (one scale), so lane c takes words 4 (c & 1) .. + 3 of the
 // block's group c >> 1: 2 products a block, each scaled into its chain (4 chains: 2 blocks x 2 products of every 64).
-template <bool GU>
+template <bool GU, bool H>
 static __device__ __forceinline__ void xp_mul_q8(const uint8_t * st, int ra, int rb, float (&acc)[4][4]) {
     const int g = tlm_lane() >> 2, c = tlm_lane() & 3;
-    const uint8_t * a = st + kXpWBytes + g * XpShape<GU>::APITCH;
+    const uint8_t * a = st + xp_wbytes(H) + g * XpShape<GU>::APITCH;
     const int at = 2 + 16 * (c >> 1) + 4 * (c & 1);
 #pragma unroll
     for (int u = 0; u < kXpK / 32; ++u) {
@@ -370,23 +381,25 @@ struct XpWalk {
     int per;                            // items a routed tile
     int k_routed, k_shared;             // stages an item
 };
+template <bool H>
 static __device__ __forceinline__ XpWalk xp_walk(const XpGuArgs & p) {
     XpWalk w;
     const int n = win_n(p.e.n_dev);
     w.plan = p.e.plan; w.topk = p.e.topk; w.n = n < p.e.nmax ? n : p.e.nmax; w.sh = p.sh;
-    w.sh_per = xp_gu_items(p.sh, p.e.Fs ? p.e.Fs : p.e.F);
+    w.sh_per = xp_gu_items(p.sh, p.e.Fs ? p.e.Fs : p.e.F, H);
     w.sh_items = p.sh != XP_ROUTED ? (w.n + kXpTile - 1) / kXpTile * w.sh_per : 0;
-    w.per = xp_gu_items(XP_ROUTED, p.e.F);
+    w.per = xp_gu_items(XP_ROUTED, p.e.F, H);
     w.k_routed = w.k_shared = p.e.K / kXpK;
     return w;
 }
+template <bool H>
 static __device__ __forceinline__ XpWalk xp_walk(const XpDownArgs & p) {
     XpWalk w;
     const int n = win_n(p.e.n_dev);
     w.plan = p.e.plan; w.topk = p.e.topk; w.n = n < p.e.nmax ? n : p.e.nmax; w.sh = p.sh;
-    w.sh_per = xp_down_items(p.sh, p.e.E);
+    w.sh_per = xp_down_items(p.sh, p.e.E, H);
     w.sh_items = p.sh != XP_ROUTED ? (w.n + kXpTile - 1) / kXpTile * w.sh_per : 0;
-    w.per = xp_down_items(XP_ROUTED, p.e.E);
+    w.per = xp_down_items(XP_ROUTED, p.e.E, H);
     w.k_routed = p.e.F / kXpK; w.k_shared = (p.e.Fs ? p.e.Fs : p.e.F) / kXpK;
     return w;
 }
@@ -446,44 +459,49 @@ static __device__ __forceinline__ void xp_lookup(const XpWalk & w, int item, XpR
 }
 // an item's weight rows: stage rows 0 .. half - 1 from a, the rest from b; `piece` 16-byte pieces a row a stage
 struct XpRows { const uint8_t * a, * b; int64_t rb; int rows, half, piece; };
+template <bool H>
 static __device__ __forceinline__ XpRows xp_rows(const XpGuArgs & p, int kind, int e, int blk) {
     XpRows r;
     const bool q8 = kind == XP_SH_Q8;
-    r.half = q8 ? 16 : 32; r.rows = 2 * r.half; r.piece = q8 ? 17 : 9;
+    r.half = (q8 ? 16 : 32) >> (H ? 1 : 0); r.rows = 2 * r.half; r.piece = q8 ? 17 : 9;
     r.rb = kind == XP_ROUTED ? p.e.g_row_bytes : p.e.sh_row_bytes;
     const int64_t at = (int64_t) blk * r.half * r.rb;
     r.a = (kind == XP_ROUTED ? p.e.g + (int64_t) e * p.e.g_exp_bytes : p.e.shg) + at;
     r.b = (kind == XP_ROUTED ? p.e.u + (int64_t) e * p.e.u_exp_bytes : p.e.shu) + at;
     return r;
 }
+template <bool H>
 static __device__ __forceinline__ XpRows xp_rows(const XpDownArgs & p, int kind, int e, int blk) {
     XpRows r;
     const bool q8 = kind == XP_SH_Q8;
-    r.rows = r.half = q8 ? 32 : 64; r.piece = q8 ? 17 : 9;
+    r.rows = r.half = (q8 ? 32 : 64) >> (H ? 1 : 0); r.piece = q8 ? 17 : 9;
     r.rb = kind == XP_ROUTED ? p.e.row_bytes : p.e.sh_row_bytes;
     r.a = r.b = (kind == XP_ROUTED ? p.e.d + (int64_t) e * p.e.exp_bytes : p.e.shd) + (int64_t) blk * r.rows * r.rb;
     return r;
 }
 // piece q of every row into a stage, split over the producer lanes (pid: 0 .. 32 kXpProd - 1)
+template <bool H>
 static __device__ __forceinline__ void xp_load_weights(uint8_t * st, const XpRows & r, int q, int pid) {
-    for (int id = pid; id < r.rows * r.piece; id += 32 * kXpProd) {
+    for (int id = pid; id < r.rows * r.piece; id += 32 * xp_prod(H)) {
         const int row = id / r.piece, pc = id - row * r.piece;
         const uint8_t * src = row < r.half ? r.a + row * r.rb : r.b + (row - r.half) * r.rb;
         xp_copy16(st + 16 * id, src + 16 * ((int64_t) q * r.piece + pc));
     }
 }
+template <bool H>
 static __device__ __forceinline__ void xp_load_acts(const XpGuArgs & p, uint8_t * st, const XpRec & r, int m, int q, int pid) {
     constexpr int PC = kXpK / 4;                                // f32: 4 values a piece, 4 pieces a group
-    for (int id = pid; id < m * PC; id += 32 * kXpProd) {
+    for (int id = pid; id < m * PC; id += 32 * xp_prod(H)) {
         const int t = id / PC, pc = id % PC;
-        xp_copy16(st + kXpWBytes + t * XpShape<true>::APITCH + (pc >> 2) * 80 + 16 * (pc & 3), p.xf + (size_t) r.tok[t] * p.xf_stride + q * kXpK + 4 * pc);
+        xp_copy16(st + xp_wbytes(H) + t * XpShape<true>::APITCH + (pc >> 2) * 80 + 16 * (pc & 3), p.xf + (size_t) r.tok[t] * p.xf_stride + q * kXpK + 4 * pc);
     }
 }
+template <bool H>
 static __device__ __forceinline__ void xp_load_acts(const XpDownArgs & p, uint8_t * st, const XpRec & r, int m, int q, int pid) {
     constexpr int PC = kXpK / 8;
-    for (int id = pid; id < m * PC; id += 32 * kXpProd) {
+    for (int id = pid; id < m * PC; id += 32 * xp_prod(H)) {
         const int t = id / PC, pc = id % PC;
-        xp_copy16(st + kXpWBytes + t * XpShape<false>::APITCH + 16 * pc, p.h + (size_t) r.h.row[t] * p.h_stride + q * kXpK + 8 * pc);
+        xp_copy16(st + xp_wbytes(H) + t * XpShape<false>::APITCH + 16 * pc, p.h + (size_t) r.h.row[t] * p.h_stride + q * kXpK + 8 * pc);
     }
 }
 
@@ -500,10 +518,10 @@ static __device__ __forceinline__ void xp_load_acts(const XpDownArgs & p, uint8_
 // as if the phase before its first were complete). The end mark is one more visit, after which the consumers leave
 // without arriving, and nobody waits for them. The lookup that decides the items is made by each producer warp alone from
 // the same constant plan, so the four agree; the consumers take it from the header.
-template <bool GU, class P>
+template <bool GU, bool H, class P>
 static __device__ __forceinline__ void xp_produce(const P & p, const XpWalk & w, uint8_t * sm, uint64_t * full, uint64_t * empty, XpRec * recs) {
-    typedef XpShape<GU> S;
-    const int pid = (int) threadIdx.x - 32 * kXpCons, lane = tlm_lane();
+    typedef XpShape<GU, H> S;
+    const int pid = (int) threadIdx.x - 32 * xp_cons(H), lane = tlm_lane();
     XpRec & r = recs[pid >> 5];
     int item = (int) blockIdx.x, s = 0;
     unsigned ph = 0;
@@ -512,8 +530,8 @@ static __device__ __forceinline__ void xp_produce(const P & p, const XpWalk & w,
     // its items (the plan was made before gate/up); gate/up doesn't yet, except for the shared expert's.
     if (GU) {
         if (item < w.sh_items) {
-            const XpRows rows = xp_rows(p, w.sh, -1, item % w.sh_per);
-            for (int q = 0; q < S::NS && q < w.k_shared; ++q) xp_load_weights(sm + q * S::SLOT, rows, q, pid);
+            const XpRows rows = xp_rows<H>(p, w.sh, -1, item % w.sh_per);
+            for (int q = 0; q < S::NS && q < w.k_shared; ++q) xp_load_weights<H>(sm + q * S::SLOT, rows, q, pid);
             early = true;
         }
         tlm_pdl_wait();
@@ -524,9 +542,9 @@ static __device__ __forceinline__ void xp_produce(const P & p, const XpWalk & w,
         const int kind = r.h.kind, m = r.h.m;
         if (kind == XP_END) break;
         const int nk = kind == XP_ROUTED ? w.k_routed : w.k_shared;
-        const XpRows rows = xp_rows(p, kind, r.h.e, kind == XP_ROUTED ? (item - w.sh_items) % w.per : item % w.sh_per);
+        const XpRows rows = xp_rows<H>(p, kind, r.h.e, kind == XP_ROUTED ? (item - w.sh_items) % w.per : item % w.sh_per);
         if (!waited) {
-            for (int q = 0; q < S::NS && q < nk; ++q) xp_load_weights(sm + q * S::SLOT, rows, q, pid);
+            for (int q = 0; q < S::NS && q < nk; ++q) xp_load_weights<H>(sm + q * S::SLOT, rows, q, pid);
             early = true;
             tlm_pdl_wait();                                     // (now the activations)
             waited = true;
@@ -537,13 +555,13 @@ static __device__ __forceinline__ void xp_produce(const P & p, const XpWalk & w,
             if (pid == 0) {
                 if (q == 0) {
                     const int4 * from = (const int4 *) &r.h;
-                    int4 * to = (int4 *) (st + kXpWBytes + kXpTile * S::APITCH);
+                    int4 * to = (int4 *) (st + S::WB + kXpTile * S::APITCH);
                     to[0] = from[0]; to[1] = from[1]; to[2] = from[2];
                 }
                 xp_arrive(full + s);
             }
-            if (!early || q >= S::NS) xp_load_weights(st, rows, q, pid);
-            xp_load_acts(p, st, r, m, q, pid);
+            if (!early || q >= S::NS) xp_load_weights<H>(st, rows, q, pid);
+            xp_load_acts<H>(p, st, r, m, q, pid);
             xp_copies_arrive(full + s);
             if (++s == S::NS) { s = 0; ph ^= 1u; }
         }
@@ -552,7 +570,7 @@ static __device__ __forceinline__ void xp_produce(const P & p, const XpWalk & w,
     if (!waited) tlm_pdl_wait();                                // (a block with no item: the launch still ends after the one in front)
     xp_wait(empty + s, ph ^ 1u);
     if (pid == 0) {
-        *(int *) (sm + s * S::SLOT + kXpWBytes + kXpTile * S::APITCH) = XP_END;
+        *(int *) (sm + s * S::SLOT + S::WB + kXpTile * S::APITCH) = XP_END;
         xp_arrive(full + s);
     }
     xp_copies_arrive(full + s);
@@ -605,19 +623,21 @@ static __device__ __forceinline__ void xp_combine(const ExpDownArgs & p, int spa
 }
 
 // what a consumer lane does with its sums. d: {row ra, tokens 2c, 2c + 1}, {row rb, the same}
+template <bool H>
 static __device__ __forceinline__ void xp_store(const XpGuArgs & p, const XpWalk &, int kind, int e, int m, int, const int * row, int blk, int w, const float * d) {
     const int g = tlm_lane() >> 2, c = tlm_lane() & 3;
     const float sg = kind != XP_ROUTED ? p.e.sh_sc_g : p.e.sc_g ? p.e.sc_g[e] : 1.0f;
     const float su = kind != XP_ROUTED ? p.e.sh_sc_u : p.e.sc_u ? p.e.sc_u[e] : 1.0f;
-    const int at = xp_pos(blk * (kind == XP_SH_Q8 ? 16 : 32) + 8 * w + g);
+    const int at = xp_pos(blk * ((kind == XP_SH_Q8 ? 16 : 32) >> (H ? 1 : 0)) + 8 * w + g);
 #pragma unroll
     for (int i = 0; i < 2; ++i)
         if (2 * c + i < m) p.h[(size_t) row[i] * p.h_stride + at] = (uint16_t) xp_pack(k_swiglu(d[i] * sg, d[2 + i] * su, kind != XP_ROUTED ? p.e.clamp_s : p.e.clamp), 0.0f);
 }
+template <bool H>
 static __device__ __forceinline__ void xp_store(const XpDownArgs & p, const XpWalk & wk, int kind, int e, int m, int need, const int * row, int blk, int w, const float * d) {
     const int g = tlm_lane() >> 2, c = tlm_lane() & 3;
     const float sc = kind != XP_ROUTED ? p.e.sh_sc : p.e.sc ? p.e.sc[e] : 1.0f;
-    const int r0 = blk * (kind == XP_SH_Q8 ? 32 : 64) + 16 * w;
+    const int r0 = blk * ((kind == XP_SH_Q8 ? 32 : 64) >> (H ? 1 : 0)) + 16 * w;
 #pragma unroll
     for (int i = 0; i < 2; ++i)
         if (2 * c + i < m) {
@@ -628,23 +648,23 @@ static __device__ __forceinline__ void xp_store(const XpDownArgs & p, const XpWa
 }
 
 // the consumer warps: each item's header, its products stage by stage, its outputs
-template <bool GU, class P>
+template <bool GU, bool H, class P>
 static __device__ __forceinline__ void xp_consume(const P & p, const XpWalk & wk, uint8_t * sm, uint64_t * full, uint64_t * empty) {
-    typedef XpShape<GU> S;
+    typedef XpShape<GU, H> S;
     const int lane = tlm_lane(), w = (int) threadIdx.x >> 5, g = lane >> 2, c = lane & 3;
     int s = 0;
     unsigned ph = 0;
     for (int item = (int) blockIdx.x;; item += (int) gridDim.x) {
         xp_wait(full + s, ph);
-        const XpHdr * hd = (const XpHdr *) (sm + s * S::SLOT + kXpWBytes + kXpTile * S::APITCH);
+        const XpHdr * hd = (const XpHdr *) (sm + s * S::SLOT + S::WB + kXpTile * S::APITCH);
         const int kind = hd->kind;
         if (kind == XP_END) break;
         const int e = hd->e, m = hd->m, need = hd->need;
         const int row[2] = {hd->row[2 * c], hd->row[2 * c + 1]};
         const int nk = kind == XP_ROUTED ? wk.k_routed : wk.k_shared;
         const int blk = kind == XP_ROUTED ? (item - wk.sh_items) % wk.per : item % wk.sh_per;
-        const bool q8 = kind == XP_SH_Q8, mine = !q8 || w < 2;  // (a Q8_0 item has 32 rows: two warps' worth)
-        const int half = q8 ? 16 : 32;
+        const bool q8 = kind == XP_SH_Q8, mine = !q8 || w < xp_cons(H) / 2;  // (a Q8_0 item has half the rows: half the warps' worth)
+        const int half = (q8 ? 16 : 32) >> (H ? 1 : 0);
         const int ra = GU ? 8 * w + g : 16 * w + 2 * g, rb = GU ? half + ra : ra + 1;
         float acc[4][4];
 #pragma unroll
@@ -653,37 +673,37 @@ static __device__ __forceinline__ void xp_consume(const P & p, const XpWalk & wk
         for (int q = 0; q < nk; ++q) {
             xp_wait(full + s, ph);                              // (q = 0: again, at once)
             const uint8_t * st = sm + s * S::SLOT;
-            if (q8) { if (mine) xp_mul_q8<GU>(st, ra, rb, acc); }
-            else xp_mul_fp4<GU>(st, ra, rb, acc);
+            if (q8) { if (mine) xp_mul_q8<GU, H>(st, ra, rb, acc); }
+            else xp_mul_fp4<GU, H>(st, ra, rb, acc);
             tlm_warp_barrier();                                 // (every lane's reads are done)
             if (lane == 0) xp_arrive(empty + s);
             if (++s == S::NS) { s = 0; ph ^= 1u; }
         }
         if (mine) {
             const float d[4] = {xp_sum(acc, 0), xp_sum(acc, 1), xp_sum(acc, 2), xp_sum(acc, 3)};
-            xp_store(p, wk, kind, e, m, need, row, blk, w, d);
+            xp_store<H>(p, wk, kind, e, m, need, row, blk, w, d);
         }
     }
 }
 
-template <bool GU, class P>
+template <bool GU, bool H, class P>
 static __device__ __forceinline__ void xp_block(const P & p) {
-    typedef XpShape<GU> S;
+    typedef XpShape<GU, H> S;
     TLM_DYN_SMEM(uint8_t, sm);
     uint64_t * full = (uint64_t *) (sm + S::NS * S::SLOT), * empty = full + S::NS;
     XpRec * recs = (XpRec *) (sm + S::NS * S::SLOT + 16 * S::NS);
     if (threadIdx.x == 0)
         for (int s = 0; s < S::NS; ++s) {
-            xp_bar_init(full + s, 32 * kXpProd + 1);
-            xp_bar_init(empty + s, kXpCons);
+            xp_bar_init(full + s, 32 * xp_prod(H) + 1);
+            xp_bar_init(empty + s, xp_cons(H));
         }
     __syncthreads();
     // (the window's width and the shared expert's items don't come from the launch in front; the plan does for gate/up)
-    const XpWalk w = xp_walk(p);
-    if ((int) threadIdx.x >= 32 * kXpCons) { xp_produce<GU>(p, w, sm, full, empty, recs); return; }
+    const XpWalk w = xp_walk<H>(p);
+    if ((int) threadIdx.x >= 32 * xp_cons(H)) { xp_produce<GU, H>(p, w, sm, full, empty, recs); return; }
     tlm_pdl_wait();                                             // (before any write)
     tlm_pdl_trigger();                                          // the next launch may take free slots and start its own weights
-    xp_consume<GU>(p, w, sm, full, empty);
+    xp_consume<GU, H>(p, w, sm, full, empty);
 }
 #endif // TLM_HAS_XP
 
@@ -691,7 +711,7 @@ static __device__ __forceinline__ void xp_block(const P & p) {
 // memory xp_gu_smem() (80 KB: past the 48 KB default, the caller raises the kernel's limit) and xp_down_smem()
 __global__ void TLM_LB1(256) k_xp_gate_up(const XpGuArgs p) {
 #if defined(TLM_HAS_XP)
-    xp_block<true>(p);
+    xp_block<true, false>(p);
 #endif
 }
 #if defined(TLM_HIP) || defined(TLM_HOST_EMU)
@@ -700,7 +720,18 @@ __global__ void __launch_bounds__(256) k_xp_down(const XpDownArgs p) {
 __global__ void __launch_bounds__(256, 2) k_xp_down(const XpDownArgs p) {
 #endif
 #if defined(TLM_HAS_XP)
-    xp_block<false>(p);
+    xp_block<false, false>(p);
+#endif
+}
+// the same two with half-size items: xp_gu_grid / xp_down_grid / the memory with H, xp_threads(true) threads
+__global__ void TLM_LB1(128) k_xp_gate_up_h(const XpGuArgs p) {
+#if defined(TLM_HAS_XP)
+    xp_block<true, true>(p);
+#endif
+}
+__global__ void __launch_bounds__(128) k_xp_down_h(const XpDownArgs p) {
+#if defined(TLM_HAS_XP)
+    xp_block<false, true>(p);
 #endif
 }
 

@@ -201,6 +201,7 @@ struct Drafter {
     float eps = 1e-6f, rope_theta = 1e7f;
     Mat fc, sel_proj;               // [taps E -> E], [E -> rank]
     Mat embd;                       // the target's token embedding on the card (the block's rows); unset: rows from the host
+    Mat embd_ram;                       // (embd unset) the same table in page-locked RAM, as the card reads it: a guess queued behind a check takes its rows there
     DflVec hidden_norm, norm;
     std::vector<DflLayer> layers;
     const uint16_t * pred = nullptr, * succ = nullptr;   // the selector's codebooks, BF16 [vocab][rank] in host memory
@@ -465,6 +466,9 @@ public:
     // the next steps are guesses by the model itself: split layers pick among their experts in VRAM only (nothing asked of RAM or the drive)
     bool hot_only = false;
     virtual bool takes_late_ple() const { return false; }
+    // set by the caller right before a check() whose kept rows it will give to dfl_take_taps next, from the card (out_taps null): the engine may then write
+    // them and start the next guess right behind the check (TIERLM_Q4X_DFL_BESIDE=1). check() clears it.
+    bool taps_stay = false;
     const int32_t * prefill_ids = nullptr;      // prefill() with embd null: the tokens, whose rows it reads on the card (Model::tok_embd)
     virtual std::string prefill_refuse(int n, int pos0, int n_logits) const = 0;   // why prefill() wouldn't take it ("" : it would)
     // ---- experts in RAM (Layer::slot_of) ----

@@ -190,7 +190,7 @@ tlm::q4x::Mat q4t(const Tensor* t) {
     return w;
 }
 // The word table for chained MTP guesses: on the card, or in pinned RAM the card reads a row of at a time (TIERLM_Q4X_WORDS_RAM=0: not).
-bool mtp_words(const Tensor* t, tlm::q4x::Mat& out, bool emu) {
+bool mtp_words(const Tensor* t, tlm::q4x::Mat& out, bool emu, bool say = true) {
     if (!t) return false;
     if (emu || on_card(t)) { out = q4t(t); return true; }
     static const bool off = std::getenv("TIERLM_Q4X_WORDS_RAM") && std::getenv("TIERLM_Q4X_WORDS_RAM")[0] == '0';
@@ -201,7 +201,7 @@ bool mtp_words(const Tensor* t, tlm::q4x::Mat& out, bool emu) {
     // (its last byte too, at the same distance: the whole table is mapped)
     const size_t last = tmem::bytes(t) - 1;
     if (d && tlm::q4x::card_reads(a + last) != (const uint8_t*)d + last) d = nullptr;
-    if (!off) std::fprintf(stderr, d ? "engine: MTP guesses read the word table in RAM from the card\n" : "engine: the word table is in RAM and the card can't read it: MTP guesses go one at a time\n");
+    if (!off && say) std::fprintf(stderr, d ? "engine: MTP guesses read the word table in RAM from the card\n" : "engine: the word table is in RAM and the card can't read it: MTP guesses go one at a time\n");
     if (!d) return false;
     out = q4t(t);
     out.data = (decltype(out.data))d;
@@ -1741,6 +1741,7 @@ bool Model::engine_make() {
             }
             d.pred = D.sel.pred; d.succ = D.sel.succ;
             if (tok_embd_ && (emu || on_card(tok_embd_))) d.embd = q4t(tok_embd_);   // (else the guess's two rows from the host)
+            else if (const char* b = std::getenv("TIERLM_Q4X_DFL_BESIDE"); b && b[0] == '1') (void)mtp_words(tok_embd_, d.embd_ram, false, false);
             d.on = true;
             for (const Tensor* t : card) if (!t || (!emu && !on_card(t))) d.on = false;
             // the drafter's head over a draft vocabulary of 32K rows by default (the lowest ids, then the conversation's
@@ -2247,6 +2248,9 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         };
 #endif
         gap_tick("window: the rest");
+#if defined(TIERLM_Q4X_ENGINE)
+        if (q4x_box && q4x_box == tlm_ && q4x_box->e) q4x_box->e->taps_stay = keep;
+#endif
         if (tlm_check_(tlm_, n, pos, ids, embd.data(), !ple.empty() ? ple.data() : nullptr, &tlm_chk_,
                        prod.data(), &nk, &no_, idx.data(), want_hidden && !dfl_ ? res.hidden.data() : nullptr,
                        want_taps ? res.taps.data() : nullptr) != 0) {
