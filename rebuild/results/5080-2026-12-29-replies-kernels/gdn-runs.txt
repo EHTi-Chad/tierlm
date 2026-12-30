@@ -1,0 +1,80 @@
+NVIDIA GeForce RTX 5080, 84 SMs, seed 11
+bit for bit, layout Qwen4 (grouped, sigmoid): 74 cases so far, 0 wrong
+  a chain of 60 checks, 256 tokens kept: 0 numbers differ
+  against double, 8 tokens, 5 kept, old: outputs 6.844e-03 (8-bit rounding included), memory 1.079e-07
+  against double, 8 tokens, 5 kept, new: outputs 6.844e-03 (8-bit rounding included), memory 1.079e-07
+  broken on purpose (a token too few kept; one number of the memory off by its last bit; one number of token 2 wrong: tokens 0 and 1 the same, later ones not): noticed 3 of 3
+bit for bit, layout the other (i mod 16, silu): 148 cases so far, 0 wrong
+  a chain of 60 checks, 256 tokens kept: 0 numbers differ
+right: every case the same to the last bit
+times, ms for 30 layers: median [10%, 90%] of 40, the ways in turns; the graph without the middle taken off (column 'without')
+ tokens | old, as it is          new                    less    | old, GDN=1             old, GDN=2 GROUP=4     | without  commit
+    2   | 0.291 [0.289, 0.293]   0.188 [0.187, 0.189]    0.102  | 0.276 [0.274, 0.277]   0.291 [0.289, 0.291]   | 0.068    0.154
+    3   | 0.352 [0.352, 0.355]   0.201 [0.199, 0.203]    0.152  | 0.334 [0.334, 0.336]   0.332 [0.332, 0.334]   | 0.079    0.154
+    4   | 0.401 [0.399, 0.402]   0.217 [0.215, 0.219]    0.184  | 0.399 [0.397, 0.401]   0.379 [0.379, 0.381]   | 0.077    0.152
+    5   | 0.524 [0.524, 0.526]   0.227 [0.227, 0.229]    0.297  | 0.486 [0.483, 0.490]   0.510 [0.508, 0.510]   | 0.087    0.154
+    6   | 0.569 [0.567, 0.570]   0.244 [0.243, 0.244]    0.326  | 0.545 [0.545, 0.547]   0.551 [0.549, 0.551]   | 0.091    0.154
+    7   | 0.610 [0.610, 0.612]   0.254 [0.254, 0.256]    0.356  | 0.604 [0.602, 0.604]   0.590 [0.590, 0.592]   | 0.101    0.158
+    8   | 0.666 [0.665, 0.668]   0.270 [0.268, 0.272]    0.395  | 0.666 [0.664, 0.668]   0.635 [0.633, 0.636]   | 0.101    0.158
+   12   | 0.918 [0.915, 0.920]   0.324 [0.323, 0.326]    0.594  | 0.926 [0.924, 0.927]   0.883 [0.883, 0.885]   | 0.124    0.165
+   16   | 1.198 [1.196, 1.200]   0.377 [0.375, 0.379]    0.821  | 1.221 [1.219, 1.223]   1.163 [1.161, 1.163]   | 0.144    0.173
+NVIDIA GeForce RTX 5080, 84 SMs, seed 12
+bit for bit, layout Qwen4 (grouped, sigmoid): 74 cases so far, 0 wrong
+  a chain of 60 checks, 257 tokens kept: 0 numbers differ
+  against double, 8 tokens, 5 kept, old: outputs 7.049e-03 (8-bit rounding included), memory 1.050e-07
+  against double, 8 tokens, 5 kept, new: outputs 7.049e-03 (8-bit rounding included), memory 1.050e-07
+  broken on purpose (a token too few kept; one number of the memory off by its last bit; one number of token 2 wrong: tokens 0 and 1 the same, later ones not): noticed 3 of 3
+bit for bit, layout the other (i mod 16, silu): 148 cases so far, 0 wrong
+  a chain of 60 checks, 257 tokens kept: 0 numbers differ
+right: every case the same to the last bit
+times, ms for 30 layers: median [10%, 90%] of 40, the ways in turns; the graph without the middle taken off (column 'without')
+ tokens | old, as it is          new                    less    | old, GDN=1             old, GDN=2 GROUP=4     | without  commit
+    2   | 0.291 [0.289, 0.291]   0.188 [0.188, 0.189]    0.102  | 0.276 [0.274, 0.277]   0.291 [0.289, 0.291]   | 0.068    0.154
+    3   | 0.354 [0.352, 0.355]   0.200 [0.199, 0.203]    0.154  | 0.334 [0.334, 0.336]   0.332 [0.332, 0.334]   | 0.079    0.154
+    4   | 0.401 [0.399, 0.402]   0.217 [0.215, 0.219]    0.184  | 0.399 [0.399, 0.401]   0.379 [0.379, 0.381]   | 0.077    0.152
+    5   | 0.524 [0.524, 0.526]   0.227 [0.227, 0.229]    0.297  | 0.485 [0.483, 0.489]   0.508 [0.508, 0.510]   | 0.087    0.154
+    6   | 0.569 [0.567, 0.570]   0.244 [0.242, 0.244]    0.326  | 0.545 [0.545, 0.547]   0.551 [0.549, 0.551]   | 0.091    0.154
+    7   | 0.610 [0.610, 0.612]   0.254 [0.254, 0.256]    0.356  | 0.604 [0.602, 0.604]   0.590 [0.590, 0.592]   | 0.101    0.157
+    8   | 0.666 [0.665, 0.668]   0.270 [0.268, 0.271]    0.395  | 0.666 [0.664, 0.668]   0.635 [0.633, 0.635]   | 0.101    0.158
+   12   | 0.917 [0.916, 0.918]   0.324 [0.322, 0.325]    0.594  | 0.926 [0.924, 0.926]   0.885 [0.883, 0.885]   | 0.124    0.165
+   16   | 1.198 [1.196, 1.200]   0.377 [0.375, 0.379]    0.821  | 1.221 [1.219, 1.223]   1.163 [1.161, 1.164]   | 0.144    0.173
+NVIDIA GeForce RTX 5080, 84 SMs, seed 13
+bit for bit, layout Qwen4 (grouped, sigmoid): 74 cases so far, 0 wrong
+  a chain of 60 checks, 246 tokens kept: 0 numbers differ
+  against double, 8 tokens, 5 kept, old: outputs 6.823e-03 (8-bit rounding included), memory 1.114e-07
+  against double, 8 tokens, 5 kept, new: outputs 6.823e-03 (8-bit rounding included), memory 1.114e-07
+  broken on purpose (a token too few kept; one number of the memory off by its last bit; one number of token 2 wrong: tokens 0 and 1 the same, later ones not): noticed 3 of 3
+bit for bit, layout the other (i mod 16, silu): 148 cases so far, 0 wrong
+  a chain of 60 checks, 246 tokens kept: 0 numbers differ
+right: every case the same to the last bit
+times, ms for 30 layers: median [10%, 90%] of 40, the ways in turns; the graph without the middle taken off (column 'without')
+ tokens | old, as it is          new                    less    | old, GDN=1             old, GDN=2 GROUP=4     | without  commit
+    2   | 0.291 [0.289, 0.293]   0.188 [0.188, 0.189]    0.102  | 0.276 [0.274, 0.277]   0.291 [0.289, 0.291]   | 0.068    0.154
+    3   | 0.354 [0.352, 0.356]   0.201 [0.199, 0.203]    0.154  | 0.334 [0.334, 0.336]   0.332 [0.332, 0.334]   | 0.079    0.154
+    4   | 0.401 [0.399, 0.402]   0.217 [0.215, 0.219]    0.184  | 0.399 [0.399, 0.401]   0.379 [0.379, 0.381]   | 0.077    0.154
+    5   | 0.524 [0.524, 0.526]   0.227 [0.227, 0.229]    0.297  | 0.486 [0.484, 0.489]   0.508 [0.508, 0.510]   | 0.087    0.154
+    6   | 0.569 [0.567, 0.569]   0.244 [0.242, 0.244]    0.326  | 0.545 [0.545, 0.547]   0.551 [0.549, 0.551]   | 0.091    0.154
+    7   | 0.610 [0.608, 0.613]   0.254 [0.254, 0.256]    0.356  | 0.604 [0.602, 0.604]   0.590 [0.590, 0.592]   | 0.101    0.158
+    8   | 0.666 [0.666, 0.668]   0.270 [0.268, 0.271]    0.395  | 0.666 [0.664, 0.668]   0.635 [0.633, 0.635]   | 0.101    0.159
+   12   | 0.918 [0.915, 0.920]   0.324 [0.322, 0.324]    0.594  | 0.926 [0.924, 0.926]   0.884 [0.883, 0.887]   | 0.124    0.165
+   16   | 1.198 [1.198, 1.200]   0.379 [0.377, 0.379]    0.819  | 1.221 [1.220, 1.223]   1.163 [1.161, 1.164]   | 0.144    0.173
+NVIDIA GeForce RTX 5080, 84 SMs, seed 14
+bit for bit, layout Qwen4 (grouped, sigmoid): 74 cases so far, 0 wrong
+  a chain of 60 checks, 293 tokens kept: 0 numbers differ
+  against double, 8 tokens, 5 kept, old: outputs 7.008e-03 (8-bit rounding included), memory 1.003e-07
+  against double, 8 tokens, 5 kept, new: outputs 7.008e-03 (8-bit rounding included), memory 1.003e-07
+  broken on purpose (a token too few kept; one number of the memory off by its last bit; one number of token 2 wrong: tokens 0 and 1 the same, later ones not): noticed 3 of 3
+bit for bit, layout the other (i mod 16, silu): 148 cases so far, 0 wrong
+  a chain of 60 checks, 293 tokens kept: 0 numbers differ
+right: every case the same to the last bit
+times, ms for 30 layers: median [10%, 90%] of 40, the ways in turns; the graph without the middle taken off (column 'without')
+ tokens | old, as it is          new                    less    | old, GDN=1             old, GDN=2 GROUP=4     | without  commit
+    2   | 0.293 [0.291, 0.295]   0.189 [0.188, 0.191]    0.104  | 0.277 [0.276, 0.279]   0.292 [0.291, 0.293]   | 0.068    0.154
+    3   | 0.354 [0.352, 0.356]   0.201 [0.201, 0.203]    0.154  | 0.336 [0.336, 0.338]   0.334 [0.334, 0.336]   | 0.079    0.154
+    4   | 0.401 [0.401, 0.403]   0.217 [0.215, 0.219]    0.184  | 0.399 [0.399, 0.401]   0.379 [0.379, 0.381]   | 0.077    0.152
+    5   | 0.526 [0.524, 0.526]   0.229 [0.227, 0.229]    0.297  | 0.485 [0.483, 0.490]   0.508 [0.508, 0.510]   | 0.087    0.154
+    6   | 0.571 [0.569, 0.573]   0.244 [0.243, 0.246]    0.326  | 0.547 [0.545, 0.549]   0.551 [0.550, 0.553]   | 0.091    0.155
+    7   | 0.613 [0.610, 0.614]   0.255 [0.254, 0.256]    0.358  | 0.604 [0.602, 0.606]   0.591 [0.589, 0.593]   | 0.101    0.159
+    8   | 0.669 [0.666, 0.670]   0.272 [0.271, 0.274]    0.397  | 0.668 [0.667, 0.670]   0.637 [0.635, 0.638]   | 0.100    0.157
+   12   | 0.917 [0.915, 0.918]   0.324 [0.322, 0.324]    0.594  | 0.925 [0.924, 0.926]   0.883 [0.881, 0.883]   | 0.124    0.163
+   16   | 1.197 [1.196, 1.198]   0.375 [0.375, 0.377]    0.822  | 1.221 [1.219, 1.223]   1.161 [1.159, 1.163]   | 0.146    0.171

@@ -1,0 +1,25 @@
+  start 0 chat 0 turn 0:  3000 tok  712.9 tok/s, spec {'checks': 610, 'drafted': 3284, 'accepted': 2396}
+  start 0 chat 0 turn 1:  3000 tok  720.6 tok/s, spec {'checks': 581, 'drafted': 3101, 'accepted': 2420}
+  start 0 chat 0 turn 2:   808 tok  287.0 tok/s, spec {'checks': 518, 'drafted': 797, 'accepted': 290}
+  start 0 chat 0: code right
+  start 0 chat 1 turn 0:   903 tok  344.4 tok/s, spec {'checks': 488, 'drafted': 1093, 'accepted': 415}
+  start 0 chat 1 turn 1:  2499 tok  757.7 tok/s, spec {'checks': 468, 'drafted': 2502, 'accepted': 2031}
+  start 0 chat 1 turn 2:  3000 tok  325.5 tok/s, spec {'checks': 1635, 'drafted': 3428, 'accepted': 1365}
+  start 0 chat 1: code right
+  start 1 chat 0 turn 0:  2729 tok  797.4 tok/s, spec {'checks': 474, 'drafted': 2784, 'accepted': 2255}
+  start 1 chat 0 turn 1:  3000 tok  317.5 tok/s, spec {'checks': 1685, 'drafted': 3341, 'accepted': 1316}
+  start 1 chat 0 turn 2:  3000 tok  773.8 tok/s, spec {'checks': 531, 'drafted': 3044, 'accepted': 2470}
+  start 1 chat 0: code right
+  start 1 chat 1 turn 0:  3000 tok  804.4 tok/s, spec {'checks': 527, 'drafted': 3162, 'accepted': 2478}
+  start 1 chat 1 turn 1:   469 tok  377.9 tok/s, spec {'checks': 202, 'drafted': 606, 'accepted': 267}
+  start 1 chat 1 turn 2:   168 tok  430.5 tok/s, spec {'checks': 60, 'drafted': 232, 'accepted': 108}
+  start 1 chat 1: code right
+  start 2 chat 0 turn 0:   387 tok  371.3 tok/s, spec {'checks': 178, 'drafted': 533, 'accepted': 209}
+  start 2 chat 0 turn 1:   224 tok  508.7 tok/s, spec {'checks': 73, 'drafted': 280, 'accepted': 151}
+  start 2 chat 0 turn 2:  2549 tok  725.5 tok/s, spec {'checks': 504, 'drafted': 2676, 'accepted': 2045}
+  start 2 chat 0: code right
+  start 2 chat 1 turn 0:  3000 tok  740.1 tok/s, spec {'checks': 591, 'drafted': 3273, 'accepted': 2410}
+  start 2 chat 1 turn 1:  3000 tok  675.3 tok/s, spec {'checks': 618, 'drafted': 3328, 'accepted': 2384}
+  start 2 chat 1 turn 2:   832 tok  305.0 tok/s, spec {'checks': 498, 'drafted': 843, 'accepted': 334}
+  start 2 chat 1: code right
+six faults: 0

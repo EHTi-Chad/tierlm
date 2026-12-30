@@ -197,6 +197,11 @@ static __device__ __forceinline__ void router_plan(const int * sel, int topk, in
     }
 }
 
+} // namespace tlm
+#include "router_plan.cuh"       // router_plan_fast: the same plan without a walk
+namespace tlm {
+template <int TK> static __device__ __forceinline__ void router_plan_fast(const int * sel, int topk, int n, int * plan);      // (whichever of the two files was asked for first)
+
 // the plan alone for picks made elsewhere (one block, 128 threads); n from device memory
 __global__ void __launch_bounds__(128) k_expert_plan(const int * sel, int topk, const int * n_dev, int * plan) {
     tlm_pdl_wait();
@@ -278,7 +283,7 @@ static __device__ __forceinline__ void router_x_cols(const RouterArgs & p, const
     }
 }
 
-template <int T, int PER = kRxPer, bool V4 = false, int TK = kTopkMax, bool HOT = false>                                   // (PER: numbers a thread holds at most, 256 PER a row)
+template <int T, int PER = kRxPer, bool V4 = false, int TK = kTopkMax, bool HOT = false, bool FAST = false>              // (PER: numbers a thread holds at most, 256 PER a row; FAST: router_plan_fast)
 __global__ void TLM_LB1(256) k_router_x(const RouterArgs p) {
     TLM_SHARED float part[kRxRows][32][kRxWarps];
     TLM_SHARED int last;
@@ -328,7 +333,8 @@ __global__ void TLM_LB1(256) k_router_x(const RouterArgs p) {
         for (int c = warp; c < n; c += kRxWarps) router_pick<V4, TK, HOT>(p, c);
         if (p.plan) {
             __syncthreads();
-            router_plan<TK>(p.sel, p.topk, n, p.plan);
+            if constexpr (FAST) router_plan_fast<TK>(p.sel, p.topk, n, p.plan);
+            else router_plan<TK>(p.sel, p.topk, n, p.plan);
         }
     }
 }

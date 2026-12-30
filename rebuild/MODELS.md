@@ -65,7 +65,7 @@ in `src/model_engine.cpp` refuses. Families marked "several connections" load as
 
 | Family | Files run, and where the results are |
 |---|---|
-| Qwen4 | NVFP4, UD-Q4_K_XL, UD-Q4_K_M, UD-IQ3_XXS, IQ3_S, UD-Q8_K_XL. `5090-2026-12-27-full-build`; RAM `5090-2026-12-22-qwen4b`; SSD `5090-2026-12-22-qwen4-ssd`; as an 8 GB card `5080-2026-12-27-iq3-prompts`; all five KV types `5090-2026-12-22-kv` |
+| Qwen4 | NVFP4, UD-Q4_K_XL, UD-Q4_K_M, UD-IQ3_XXS, IQ3_S, UD-Q8_K_XL. `5090-2026-12-27-full-build`; RAM `5090-2026-12-22-qwen4b`; SSD `5090-2026-12-22-qwen4-ssd`; on a real 8 GB card `3070-2026-12-29-chad-0.9.16`; context memory can't go to RAM (a card too small for it is refused); all five KV types `5090-2026-12-22-kv` |
 | Flash-Next | Q4_K_M, UD-IQ3_XXS. `5090-2026-12-22-flash-next`. Fragile on some texts on any engine. SSD box open: its one SSD accuracy run scored poorly |
 | NemoChonk | UD-Q8_K_XL. `5090-2026-12-22-nemochonk`; from the SSD on the real 5080 in the release run above |
 | Qwen3.5 / 3.6 / 3.8 | Qwen3.6-35B-A3B Q4_K_M and Q6_K, Qwen3.8-27B Q6_K, Q3_K_S and UD-Q8_K_L, Qwen3.8-9B Q8_0. `5090-2026-12-23-qwen35` |

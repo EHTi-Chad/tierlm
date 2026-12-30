@@ -317,6 +317,12 @@ static bool room_scan() {
     static const bool on = !(std::getenv("TIERLM_ROOM_OLD") && !std::strcmp(std::getenv("TIERLM_ROOM_OLD"), "1"));
     return on;
 }
+// The amount a load noted for the next one is kept by context memory type, and never costs the model its own memories (see plan_kept).
+// TIERLM_NOTE_KV=0: one note for every type, taken as it is, as before.
+static bool note_by_kv() {
+    static const bool on = !(std::getenv("TIERLM_NOTE_KV") && !std::strcmp(std::getenv("TIERLM_NOTE_KV"), "0"));
+    return on;
+}
 static int apps_mb(size_t vram_total) {
     if (const char* e = std::getenv("TIERLM_APPS_MB")) return std::clamp(std::atoi(e), 0, 8192);
     return std::clamp((int)(vram_total >> 20) / 32, 512, 640);
@@ -391,7 +397,8 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
                             " +v2" +
                             // (its own prompt reader: its own note)
                             " +own " + piece_key;
-    const std::string key = old_key + (room_scan() ? "+app " : "+ns ");   // (+app: an amount that leaves room for other programs)
+    // (the context memory's type too: q8_0's load noted 1,961 MB on an 8 GB card, f16's needs 1,024 and was refused with that much kept)
+    const std::string key = old_key + (note_by_kv() ? "+" + opt.kv_type + " " : "") + (room_scan() ? "+app " : "+ns ");   // (+app: an amount that leaves room for other programs)
     bool seeded = false;                                           // (only the note from before that: a start, so there is one load, not two)
     // "min <key>": the least a long prompt was seen to need on this card (see check_room): never kept below
     int floor_mb = 0, key_mb = 0;                                  // (key_mb: what a load before this one measured)
@@ -542,6 +549,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
             M.reset();
             M.reset_stats();
             M.reset_live_stats();
+            M.movement_ = {};
             { std::lock_guard<std::mutex> lk(M.extra_mu_); M.extra_counts_.clear(); }
             const int want = M.vram_short_mb_;
             if (!ran || want <= 0) {
@@ -2279,6 +2287,20 @@ void Model::LoadState::sec_placement() {
                 m->prompt_none_ = true;
                 std::fprintf(stderr, "engine: prompts are read 16 tokens at a time (this card has no room to read them at once with this much context)\n");
             }
+        }
+    }
+    // plan_kept: more kept free than worked out here (a load before this one noted it), and the model's own memories don't fit beside it: the
+    // worked-out amount, when they fit with that. (The engine can't run them off the card.)
+    if (!planned && note_by_kv() && opt.vram_reserve_mb > 0 && auto_mb > 0 && in.vram_reserve_mb > auto_mb) {
+        auto away = [&](const place::Plan& p) { for (int il = 0; il < hp.n_layer; ++il) if (!p.kv_gpu[il]) return true; return false; };
+        place::Io quiet = io;
+        quiet.say = [](const std::string&) {};
+        place::Input less = in;
+        less.vram_reserve_mb = auto_mb;
+        if (!plan.by_layer && away(plan) && !away(place::plan_placement(less, quiet))) {
+            std::fprintf(stderr, "VRAM: keeping %d MB free, not the %d MB noted by an earlier load: the context memory needs the room\n", auto_mb, in.vram_reserve_mb);
+            in = less;
+            plan = place::plan_placement(in, io);
         }
     }
     if (record) {                                                  // recorded inputs (rebuild/loader/tests/placement_replay)

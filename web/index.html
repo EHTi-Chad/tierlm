@@ -1778,7 +1778,7 @@ function renderMove() {
   }
   if (m.stream_steps > 0)
     rows.push(["Long prompts", `${GB(m.stream_bytes)} sent, ${rate(m.stream_bytes, m.stream_ms)}`]);
-  else if (m.ram_weights > 0 && m.ram_pinned > 0) rows.push(["Long prompts", "none read yet"]);
+  else if (m.ram_weights > 0 && m.ram_pinned > 0) rows.push(["Long prompts", "nothing sent yet"]);
   if (linkLast && linkLast.ok && m.moves > 0 && m.move_ms > 0 && linkLast.pieces_queued > 0) {
     const pct = Math.round(100 * (m.move_bytes / 1e9 / (m.move_ms / 1000)) / linkLast.pieces_queued);
     rows.push(["Moves against the link", pct + "% of the link"]);
@@ -1870,7 +1870,12 @@ async function loadInfo() {
   $("devdot").classList.toggle("on", info.on_gpu);
   $("modelname").textContent = info.name;
   $("arch").textContent = info.arch.toUpperCase() + ", vocab " + info.vocab.toLocaleString() + (info.chat_format ? ", " + info.chat_format + " chat" : "");
-  $("lx").textContent = E ? L + " × " + E + " = " + (L * E).toLocaleString() : L + " layers (dense)";
+  // Some models have layers without experts (NemoChonk: 28 of 40): the total counts only the layers that have them,
+  // so it agrees with "N of M experts are in VRAM" below.
+  const XL = E && info.expert_layers > 0 && info.expert_layers < L ? info.expert_layers : L;
+  $("lx").textContent = !E ? L + " layers (dense)"
+    : XL < L ? L + " layers, " + XL + " with experts × " + E + " = " + (XL * E).toLocaleString()
+    : L + " × " + E + " = " + (L * E).toLocaleString();
   $("active").textContent = E ? K + " of " + E + " experts per layer" : "all weights, every token";
   $("vis").textContent = info.vision ? "yes, on " + (info.vision_device || "").replace(/ \([^)]*\)/g, "") : "no";
   // Image detail: how many image words an image may become (more: finer detail, slower to read).
@@ -2905,8 +2910,7 @@ function onPrompt(ev) {
   if (ev.n_new >= 1024) lastPrefill = { tps: ev.prompt_tps, n_new: ev.n_new, n_prompt: ev.n_prompt };
   if (ev.n_new >= 256 && ev.prompt_tps > peak.prefill) { peak.prefill = ev.prompt_tps; showPeak(); if (curChat) curChat.peak = { ...peak }; }
   peakTimes = [];                                 // (writing's peak: within one reply)
-  for (let i = 0; i < ev.counts.length; i++) counts[i] += ev.counts[i];
-  totalPicks += ev.n_new * L * K;
+  for (let i = 0; i < ev.counts.length; i++) { counts[i] += ev.counts[i]; totalPicks += ev.counts[i]; }   // (only picks that came: a sum of words said "153,277,120 picks" over an empty map)
   $("ptps").textContent = Math.round(ev.prompt_tps).toLocaleString() + " tok/s (" + ev.n_new.toLocaleString() + " new)";
   $("ptps").title = ev.n_new.toLocaleString() + " new tokens read at " + ev.prompt_tps.toFixed(0) + " tok/s";
   $("reused").textContent = ev.reused.toLocaleString() + " of " + ev.n_prompt.toLocaleString();
@@ -2928,16 +2932,15 @@ function onToken(ev) {
   const many = ev.type === "tokens", n = many ? ev.n : 1;
   if (!many) {
     for (let l = 0; l < ev.routing.length; l++)
-      for (const e of ev.routing[l]) if (e >= 0) { counts[l * E + e] += 1; flash[l * E + e] = 1; }   // (-1: a layer without experts)
+      for (const e of ev.routing[l]) if (e >= 0) { counts[l * E + e] += 1; flash[l * E + e] = 1; ++totalPicks; }   // (-1: a layer without experts)
   } else if (ev.picks && ev.layers > 0) {         // (16-bit picks, token by token, layer by layer; 0xFFFF: none)
     const u = bytes64(ev.picks), m = u.length >> 1, per = m / (n * ev.layers);
     for (let i = 0, l = 0, k = 0; i < m; i++) {
       const e = u[2 * i] | u[2 * i + 1] << 8;
-      if (e !== 0xFFFF) { counts[l * E + e] += 1; flash[l * E + e] = 1; }
+      if (e !== 0xFFFF) { counts[l * E + e] += 1; flash[l * E + e] = 1; ++totalPicks; }
       if (++k === per) { k = 0; if (++l === ev.layers) l = 0; }
     }
   }
-  totalPicks += n * L * K;
   // Speed over the last 16 tokens. With speculative decoding tokens arrive in bursts (a check yields 2-3 at once),
   // so a per-token speed would jump between very fast and slow.
   const now = performance.now();

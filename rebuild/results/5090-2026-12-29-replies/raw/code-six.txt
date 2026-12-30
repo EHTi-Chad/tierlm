@@ -1,0 +1,42 @@
+off, turn 1: loaded in 45 s
+   python   2500 tok  623.8 tok/s, 7.84 ms a check, 4.89 words a check
+   human    2500 tok  521.7 tok/s, 7.26 ms a check, 3.79 words a check
+six, turn 1: loaded in 44 s
+   python   2500 tok  679.1 tok/s, 6.74 ms a check, 4.58 words a check
+   human    2500 tok  705.7 tok/s, 6.71 ms a check, 4.73 words a check
+six, turn 2: loaded in 44 s
+   python   2500 tok  676.2 tok/s, 6.60 ms a check, 4.46 words a check
+   human    2500 tok  781.6 tok/s, 6.97 ms a check, 5.45 words a check
+off, turn 2: loaded in 44 s
+   python   2500 tok  606.4 tok/s, 7.55 ms a check, 4.58 words a check
+   human    2500 tok  590.6 tok/s, 7.74 ms a check, 4.57 words a check
+off, turn 3: loaded in 44 s
+   python   2500 tok  580.9 tok/s, 7.64 ms a check, 4.44 words a check
+   human    2500 tok  630.1 tok/s, 7.83 ms a check, 4.93 words a check
+six, turn 3: loaded in 44 s
+   python   2500 tok  686.6 tok/s, 6.82 ms a check, 4.68 words a check
+   human    2500 tok  682.6 tok/s, 6.71 ms a check, 4.58 words a check
+six, turn 4: loaded in 44 s
+   python   2500 tok  731.2 tok/s, 6.87 ms a check, 5.02 words a check
+   human    2500 tok  700.3 tok/s, 6.67 ms a check, 4.67 words a check
+off, turn 4: loaded in 43 s
+   python   2500 tok  633.8 tok/s, 7.60 ms a check, 4.82 words a check
+   human    2500 tok  564.4 tok/s, 7.37 ms a check, 4.16 words a check
+off, turn 5: loaded in 44 s
+   python   2500 tok  595.5 tok/s, 7.75 ms a check, 4.61 words a check
+   human    2500 tok  586.4 tok/s, 7.74 ms a check, 4.54 words a check
+six, turn 5: loaded in 44 s
+   python   2500 tok  716.3 tok/s, 6.79 ms a check, 4.86 words a check
+   human    2500 tok  651.0 tok/s, 6.58 ms a check, 4.28 words a check
+six, turn 6: loaded in 44 s
+   python   2500 tok  666.3 tok/s, 6.74 ms a check, 4.49 words a check
+   human    2500 tok  633.5 tok/s, 6.52 ms a check, 4.13 words a check
+off, turn 6: loaded in 44 s
+   python   2500 tok  592.5 tok/s, 7.52 ms a check, 4.46 words a check
+   human    2500 tok  530.8 tok/s, 7.18 ms a check, 3.81 words a check
+
+averages, every run in brackets
+  human   off         570.7  (521.7 590.6 630.1 564.4 586.4 530.8)
+  human   six         692.4  (705.7 781.6 682.6 700.3 651.0 633.5)
+  python  off         605.5  (623.8 606.4 580.9 633.8 595.5 592.5)
+  python  six         692.6  (679.1 676.2 686.6 731.2 716.3 666.3)

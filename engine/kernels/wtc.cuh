@@ -284,9 +284,9 @@ static __device__ __forceinline__ void wtc2_issue(const WgemvEpiArgs & p, uint8_
     }
 }
 
-template <int T, bool D2 = false>
-__global__ void TLM_LB1(256) k_wq8_tc2(const WgemvEpiArgs p) {
 #if defined(TLM_HOST_EMU) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800)
+template <int T, bool D2>
+static __device__ __forceinline__ void wtc2_run(const WgemvEpiArgs & p) {        // (k_wq8_tc2's block; attn_in.cuh's too)
     static_assert(T == T_Q8_0, "k_wq8_tc2 reads Q8_0");
     constexpr int ST = Tc2G<D2>::ST, RP = Tc2G<D2>::RP, SB = Tc2G<D2>::SB;
     TLM_DYN_SMEM(uint8_t, ring);
@@ -431,6 +431,12 @@ __global__ void TLM_LB1(256) k_wq8_tc2(const WgemvEpiArgs p) {
     }
     tlm_cp_async_wait<0>();
     if (!D2) tlm_pdl_trigger();
+}
+#endif
+template <int T, bool D2 = false>
+__global__ void TLM_LB1(256) k_wq8_tc2(const WgemvEpiArgs p) {
+#if defined(TLM_HOST_EMU) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800)
+    wtc2_run<T, D2>(p);
 #endif
 }
 

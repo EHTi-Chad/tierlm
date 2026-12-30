@@ -1,0 +1,47 @@
+a512, turn 1: loaded in 26 s
+   python    900 tok  219.6 tok/s, 20.09 ms a check, 4.41 words a check
+   human     900 tok  215.7 tok/s, 16.36 ms a check, 3.53 words a check
+   essay     900 tok  135.8 tok/s, 13.72 ms a check, 1.86 words a check
+a300, turn 1: loaded in 27 s
+   python    900 tok  231.4 tok/s, 18.79 ms a check, 4.35 words a check
+   human     900 tok  236.4 tok/s, 16.06 ms a check, 3.80 words a check
+   essay     900 tok  141.5 tok/s, 12.98 ms a check, 1.84 words a check
+a200, turn 1: loaded in 27 s
+   python    900 tok  228.1 tok/s, 19.93 ms a check, 4.55 words a check
+   human     900 tok  224.7 tok/s, 14.95 ms a check, 3.36 words a check
+   essay     900 tok  141.1 tok/s, 13.63 ms a check, 1.92 words a check
+a200, turn 2: loaded in 27 s
+   python    900 tok  231.3 tok/s, 19.07 ms a check, 4.41 words a check
+   human     900 tok  234.0 tok/s, 16.16 ms a check, 3.78 words a check
+   essay     900 tok  141.7 tok/s, 13.46 ms a check, 1.91 words a check
+a300, turn 2: loaded in 27 s
+   python    900 tok  226.6 tok/s, 19.00 ms a check, 4.31 words a check
+   human     900 tok  228.8 tok/s, 16.19 ms a check, 3.70 words a check
+   essay     900 tok  139.8 tok/s, 13.24 ms a check, 1.85 words a check
+a512, turn 2: loaded in 27 s
+   python    900 tok  223.6 tok/s, 19.73 ms a check, 4.41 words a check
+   human     900 tok  242.3 tok/s, 18.30 ms a check, 4.43 words a check
+   essay     900 tok  138.2 tok/s, 13.83 ms a check, 1.91 words a check
+a512, turn 3: loaded in 27 s
+   python    900 tok  217.5 tok/s, 20.49 ms a check, 4.46 words a check
+   human     900 tok  222.2 tok/s, 16.40 ms a check, 3.64 words a check
+   essay     900 tok  134.5 tok/s, 14.12 ms a check, 1.90 words a check
+a300, turn 3: loaded in 27 s
+   python    900 tok  228.7 tok/s, 19.10 ms a check, 4.37 words a check
+   human     900 tok  229.9 tok/s, 15.91 ms a check, 3.66 words a check
+   essay     900 tok  138.4 tok/s, 13.11 ms a check, 1.81 words a check
+a200, turn 3: loaded in 27 s
+   python    900 tok  227.5 tok/s, 19.48 ms a check, 4.43 words a check
+   human     900 tok  254.0 tok/s, 16.79 ms a check, 4.27 words a check
+   essay     900 tok  136.6 tok/s, 13.39 ms a check, 1.83 words a check
+
+averages, every run in brackets
+  essay   a200        139.8  (141.1 141.7 136.6)
+  essay   a300        139.9  (141.5 139.8 138.4)
+  essay   a512        136.1  (135.8 138.2 134.5)
+  human   a200        237.5  (224.7 234.0 254.0)
+  human   a300        231.7  (236.4 228.8 229.9)
+  human   a512        226.7  (215.7 242.3 222.2)
+  python  a200        229.0  (228.1 231.3 227.5)
+  python  a300        228.9  (231.4 226.6 228.7)
+  python  a512        220.2  (219.6 223.6 217.5)

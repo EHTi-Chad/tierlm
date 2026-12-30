@@ -1,0 +1,71 @@
+off, turn 1: loaded in 43 s
+   python    900 tok  602.5 tok/s, 8.44 ms a check, 5.08 words a check
+   human     900 tok  496.4 tok/s, 8.36 ms a check, 4.15 words a check
+   essay     900 tok  246.9 tok/s, 8.16 ms a check, 2.01 words a check
+gdn, turn 1: loaded in 43 s
+   python    900 tok  649.2 tok/s, 7.83 ms a check, 5.08 words a check
+   human     900 tok  536.2 tok/s, 7.73 ms a check, 4.15 words a check
+   essay     900 tok  266.7 tok/s, 7.55 ms a check, 2.01 words a check
+plan, turn 1: loaded in 42 s
+   python    900 tok  617.0 tok/s, 8.24 ms a check, 5.08 words a check
+   human     900 tok  508.0 tok/s, 8.16 ms a check, 4.15 words a check
+   essay     900 tok  252.9 tok/s, 7.96 ms a check, 2.01 words a check
+async, turn 1: loaded in 43 s
+   python    900 tok  607.4 tok/s, 8.37 ms a check, 5.08 words a check
+   human     900 tok  499.9 tok/s, 8.30 ms a check, 4.15 words a check
+   essay     900 tok  249.2 tok/s, 8.08 ms a check, 2.01 words a check
+taps, turn 1: loaded in 43 s
+   python    900 tok  616.7 tok/s, 8.24 ms a check, 5.08 words a check
+   human     900 tok  508.0 tok/s, 8.16 ms a check, 4.15 words a check
+   essay     900 tok  253.1 tok/s, 7.96 ms a check, 2.01 words a check
+beside, turn 1: loaded in 44 s
+   python    900 tok  605.5 tok/s, 8.40 ms a check, 5.08 words a check
+   human     900 tok  496.9 tok/s, 8.35 ms a check, 4.15 words a check
+   essay     900 tok  247.7 tok/s, 8.13 ms a check, 2.01 words a check
+beside, turn 2: loaded in 44 s
+   python    900 tok  583.7 tok/s, 8.71 ms a check, 5.08 words a check
+   human     900 tok  491.8 tok/s, 8.43 ms a check, 4.15 words a check
+   essay     900 tok  239.0 tok/s, 8.43 ms a check, 2.01 words a check
+taps, turn 2: loaded in 43 s
+   python    900 tok  622.8 tok/s, 8.16 ms a check, 5.08 words a check
+   human     900 tok  512.7 tok/s, 8.09 ms a check, 4.15 words a check
+   essay     900 tok  255.6 tok/s, 7.88 ms a check, 2.01 words a check
+async, turn 2: loaded in 44 s
+   python    900 tok  610.6 tok/s, 8.33 ms a check, 5.08 words a check
+   human     900 tok  502.9 tok/s, 8.25 ms a check, 4.15 words a check
+   essay     900 tok  250.6 tok/s, 8.03 ms a check, 2.01 words a check
+plan, turn 2: loaded in 43 s
+   python    900 tok  620.3 tok/s, 8.20 ms a check, 5.08 words a check
+   human     900 tok  511.3 tok/s, 8.11 ms a check, 4.15 words a check
+   essay     900 tok  254.7 tok/s, 7.90 ms a check, 2.01 words a check
+gdn, turn 2: loaded in 43 s
+   python    900 tok  657.0 tok/s, 7.74 ms a check, 5.08 words a check
+   human     900 tok  540.5 tok/s, 7.67 ms a check, 4.15 words a check
+   essay     900 tok  269.7 tok/s, 7.47 ms a check, 2.01 words a check
+off, turn 2: loaded in 43 s
+   python    900 tok  608.5 tok/s, 8.36 ms a check, 5.08 words a check
+   human     900 tok  500.8 tok/s, 8.28 ms a check, 4.15 words a check
+   essay     900 tok  249.6 tok/s, 8.07 ms a check, 2.01 words a check
+
+averages, every run in brackets
+  essay   async       249.9  (249.2 250.6)
+  essay   beside      243.3  (247.7 239.0)
+  essay   gdn         268.2  (266.7 269.7)
+  essay   off         248.2  (246.9 249.6)
+  essay   plan        253.8  (252.9 254.7)
+  essay   taps        254.3  (253.1 255.6)
+  human   async       501.4  (499.9 502.9)
+  human   beside      494.4  (496.9 491.8)
+  human   gdn         538.4  (536.2 540.5)
+  human   off         498.6  (496.4 500.8)
+  human   plan        509.6  (508.0 511.3)
+  human   taps        510.4  (508.0 512.7)
+  python  async       609.0  (607.4 610.6)
+  python  beside      594.6  (605.5 583.7)
+  python  gdn         653.1  (649.2 657.0)
+  python  off         605.5  (602.5 608.5)
+  python  plan        618.7  (617.0 620.3)
+  python  taps        619.7  (616.7 622.8)
+  python  the same text in all 12 runs
+  human   the same text in all 12 runs
+  essay   the same text in all 12 runs

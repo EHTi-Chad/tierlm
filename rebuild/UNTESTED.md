@@ -25,15 +25,19 @@ replaces the older line about the same thing. The change-by-change list up to De
 - **The Dec 29 prompt paths, on by default for Qwen4 on RTX 50 (0.9.16 zip):** the 5090; 256K; any file but NVFP4; a KV type but
   f16; pictures; each path alone; 65,536-token prompts with all six; the before-a-release list. The first, inexact whole-number
   kernel (`TIERLM_Q4X_PREFILL_I8=1`) stays off.
+- **The expert map with everything in VRAM:** on only for Qwen4 on RTX 50; empty for other models and cards unless `TIERLM_Q4X_PICKS=1`. NemoChonk's map lacks 30% of its picks, with or without it.
+- **The six reply switches, on by default for Qwen4 on RTX 50 (`5090-2026-12-30-default-on`):** any card but the 5090 with these defaults, C++ through a compiler, more than two chats at once, a KV type but f16 with NVFP4, models but
+  Qwen4 NVFP4 and UD-IQ3_XXS, RTX 20 to 40, AMD.
+- **The noted VRAM amount kept by KV type (`TIERLM_NOTE_KV`, on):** a real 8 GB card; other families. **300 MB for other programs:** another program taking card memory during a reply.
 - **Page-locking by parts and the staging buffers, on by default:** any model but Qwen4 NVFP4; a real 8 or 12 GB card (the
   card was held with `TIERLM_VRAM_MB`); a RAM pool or the SSD tier (the pool keeps its old path); a real refusal by Windows.
-- **Experts sent ahead (`TIERLM_Q4X_PREFILL_AHEAD=1`, off):** no independent check; the server; replies after a prompt; 8 GB
-  whole prompts; other models.
+- **Experts sent ahead (`TIERLM_Q4X_PREFILL_AHEAD`, on for Qwen4 NVFP4 on `rebuild`, not in 0.9.16):** Chad's own test; the 5090; RTX 20
+  to 40; AMD; 256K; a KV type but f16; pictures. Other models (`=1`): UD-Q4_K_M at 8 or 12 GB, other files with mixed types.
 - **The evening's reply work (in 0.9.16):** the 5090, the chat page, a KV type but f16, pictures, several connections, Flash-Next
   and Nemotron (they use the wide read too), the sampling fix with NemoChonk and Qwen3.6.
 - **0.9.15 as released:** the 5090, the 3070 laptop, the chat page, its start files, NemoChonk with the zip's own program,
   chats past 11,440 tokens. Whether Defender takes it.
-- **The 8 GB rule (third version):** a real 8 GB card; any model but three Qwen4 files; q8_0 and q4_0.
+- **The 8 GB rule (third version):** any model but three Qwen4 files; q4_0; long chats on a real 8 GB card (short ones at q8_0 are right: `3070-2026-12-29-chad-0.9.16`).
 - One sampled pair each was slower with guessing, perhaps luck: Qwen4 UD-Q4_K_XL code, Qwen3.8 Q3_K_S essay, NemoChonk code.
 
 ## Not explained

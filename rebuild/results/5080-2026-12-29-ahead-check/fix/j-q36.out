@@ -1,0 +1,13 @@
+   [22:13:51 compilers running: 0]
+fq36-dflt load 72 s, card free 3547 MiB, free RAM 8315 MB (27255 before) 
+fq36-dflt Q 'Whales are the largest animals on Earth, with the blue whale reaching lengths of up to 100 feet.' 18 tokens (18 new) 103 tok/s, reply 41.2 tok/s
+fq36-dflt TOTAL 0 of 0 codes right; least free RAM 8120 MB (27255 before the load); card free now 815 MiB; server alive
+   | VRAM lent to experts: 120 VRAM parts in a 26.9 GB address range, 9.19 GB of it mapped now
+   | RAM: 18.0 GB of weights can't be page-locked in one request: the experts are asked for a layer at a time
+   | RAM: 14.5 of 17.6 GB of the experts in RAM page-locked (33 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+   | VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+   | engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+   | VRAM lent: 1508 experts in VRAM beyond the fixed set (3.89 GB): the card is full
+   | engine: experts in RAM: 317 windows answered by the CPU worker (157.8 ms busy), 0 refused, 0 cancelled
+   | ejected: the model; its memory is free again
+   [22:15:09 compilers running: 0]

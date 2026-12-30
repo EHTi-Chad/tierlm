@@ -1,0 +1,152 @@
+   [19:32:21 compilers running: 0]
+r16-on3 load 63 s, card free 4024 MiB, free RAM 12942 MB (27292 before) 
+r16-on3 R0 after a long prompt | 9500 tokens (9500 new) 3728 tok/s | reply 800 tokens 226.6 tok/s, 17.39 ms a check, 3.94 words a check | card free 802 MiB
+r16-on3 R1 after a long prompt | 10715 tokens (10715 new) 5049 tok/s | reply 800 tokens 310.2 tok/s, 16.64 ms a check, 5.16 words a check | card free 808 MiB
+r16-on3 R2 after a long prompt | 9388 tokens (9388 new) 4570 tok/s | reply 800 tokens 267.0 tok/s, 16.19 ms a check, 4.32 words a check | card free 808 MiB
+r16-on3 R3 short prompt | 37 tokens (37 new) 399 tok/s | reply 800 tokens 318.8 tok/s, 14.34 ms a check, 4.57 words a check | card free 806 MiB
+r16-on3 TOTAL 0 of 0 codes right; least free RAM 10354 MB (27292 before the load); card free now 806 MiB; server alive
+   | engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+   | VRAM lent to experts: 120 VRAM parts in a 18.6 GB address range, 6.70 GB of it mapped now
+   | VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+   | engine memory: 5633 MB free, before the arena, MB of it: 176
+   | engine memory: 5453 MB free, before the drafter's tables 0
+   | engine memory: 5209 MB free, the RAM experts' state made 0
+   | engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+   | engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 40 of 40 layers; 225 places in the copy buffers' own 379 MB, no more card memory
+   | engine memory: 3733 MB free, after a prompt read at once, tokens: 4096
+   | engine memory: 3733 MB free, a graph captured, tokens wide: 16
+   | engine memory: 3731 MB free, a graph captured, tokens wide: 13
+   | engine memory: 3629 MB free, a graph captured, tokens wide: 16
+   | engine memory: 5047 MB free, a graph captured, tokens wide: 5
+   | engine memory: 5047 MB free, a graph captured, tokens wide: 2
+   | engine memory: 4977 MB free, a graph captured, tokens wide: 8
+   | engine memory: 4977 MB free, a graph captured, tokens wide: 0
+   | engine memory: 4869 MB free, a graph captured, tokens wide: 5
+   | engine memory: 4413 MB free, a graph captured, tokens wide: 7
+   | engine memory: 4331 MB free, a graph captured, tokens wide: 1
+   | engine memory: 3737 MB free, a graph captured, tokens wide: 8
+   | engine memory: 3659 MB free, a graph captured, tokens wide: 3
+   | engine memory: 3267 MB free, a graph captured, tokens wide: 7
+   | engine memory: 3195 MB free, a graph captured, tokens wide: 2
+   | engine memory: 2853 MB free, a graph captured, tokens wide: 4
+   | engine memory: 1815 MB free, a graph captured, tokens wide: 6
+   | engine memory: 581 MB free, after a prompt read at once, tokens: 4096
+   | engine memory: 581 MB free, a graph captured, tokens wide: 16
+   | engine memory: 4959 MB free, a graph captured, tokens wide: 5
+   | engine memory: 4857 MB free, a graph captured, tokens wide: 1
+   | engine memory: 4355 MB free, a graph captured, tokens wide: 5
+   [19:33:50 compilers running: 0]
+   [19:33:50 compilers running: 0]
+r16-off3 load 63 s, card free 4019 MiB, free RAM 12972 MB (27321 before) 
+r16-off3 R0 after a long prompt | 9500 tokens (9500 new) 3653 tok/s | reply 800 tokens 246.3 tok/s, 19.10 ms a check, 4.71 words a check | card free 802 MiB
+r16-off3 R1 after a long prompt | 10715 tokens (10715 new) 4729 tok/s | reply 800 tokens 296.0 tok/s, 17.00 ms a check, 5.03 words a check | card free 808 MiB
+r16-off3 R2 after a long prompt | 9388 tokens (9388 new) 4399 tok/s | reply 800 tokens 288.8 tok/s, 16.20 ms a check, 4.68 words a check | card free 808 MiB
+r16-off3 R3 short prompt | 37 tokens (37 new) 397 tok/s | reply 800 tokens 296.4 tok/s, 14.06 ms a check, 4.17 words a check | card free 806 MiB
+r16-off3 TOTAL 0 of 0 codes right; least free RAM 10375 MB (27321 before the load); card free now 806 MiB; server alive
+   | engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+   | VRAM lent to experts: 120 VRAM parts in a 18.6 GB address range, 6.70 GB of it mapped now
+   | VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+   | engine memory: 5633 MB free, before the arena, MB of it: 176
+   | engine memory: 5453 MB free, before the drafter's tables 0
+   | engine memory: 5209 MB free, the RAM experts' state made 0
+   | engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+   | engine memory: 3723 MB free, after a prompt read at once, tokens: 4096
+   | engine memory: 3723 MB free, a graph captured, tokens wide: 16
+   | engine memory: 3721 MB free, a graph captured, tokens wide: 13
+   | engine memory: 3619 MB free, a graph captured, tokens wide: 16
+   | engine memory: 5047 MB free, a graph captured, tokens wide: 5
+   | engine memory: 5047 MB free, a graph captured, tokens wide: 2
+   | engine memory: 4977 MB free, a graph captured, tokens wide: 8
+   | engine memory: 4977 MB free, a graph captured, tokens wide: 0
+   | engine memory: 4869 MB free, a graph captured, tokens wide: 5
+   | engine memory: 4407 MB free, a graph captured, tokens wide: 7
+   | engine memory: 4325 MB free, a graph captured, tokens wide: 1
+   | engine memory: 3749 MB free, a graph captured, tokens wide: 8
+   | engine memory: 3655 MB free, a graph captured, tokens wide: 3
+   | engine memory: 3257 MB free, a graph captured, tokens wide: 7
+   | engine memory: 3189 MB free, a graph captured, tokens wide: 5
+   | engine memory: 3189 MB free, a graph captured, tokens wide: 2
+   | engine memory: 2667 MB free, a graph captured, tokens wide: 6
+   | engine memory: 2259 MB free, a graph captured, tokens wide: 1
+   | engine memory: 2109 MB free, a graph captured, tokens wide: 4
+   | engine memory: 579 MB free, after a prompt read at once, tokens: 4096
+   | engine memory: 579 MB free, a graph captured, tokens wide: 16
+   | engine memory: 4955 MB free, a graph captured, tokens wide: 5
+   | engine memory: 3879 MB free, a graph captured, tokens wide: 3
+   [19:35:19 compilers running: 0]
+   [19:35:19 compilers running: 0]
+r16-off4 load 63 s, card free 4024 MiB, free RAM 12978 MB (27357 before) 
+r16-off4 R0 after a long prompt | 9500 tokens (9500 new) 3677 tok/s | reply 800 tokens 232.2 tok/s, 18.33 ms a check, 4.26 words a check | card free 802 MiB
+r16-off4 R1 after a long prompt | 10715 tokens (10715 new) 4750 tok/s | reply 800 tokens 290.6 tok/s, 16.68 ms a check, 4.85 words a check | card free 808 MiB
+r16-off4 R2 after a long prompt | 9388 tokens (9388 new) 4381 tok/s | reply 800 tokens 279.3 tok/s, 16.65 ms a check, 4.65 words a check | card free 808 MiB
+r16-off4 R3 short prompt | 37 tokens (37 new) 399 tok/s | reply 800 tokens 305.7 tok/s, 14.54 ms a check, 4.44 words a check | card free 806 MiB
+r16-off4 TOTAL 0 of 0 codes right; least free RAM 10360 MB (27357 before the load); card free now 806 MiB; server alive
+   | engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+   | VRAM lent to experts: 120 VRAM parts in a 18.6 GB address range, 6.70 GB of it mapped now
+   | VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+   | engine memory: 5633 MB free, before the arena, MB of it: 176
+   | engine memory: 5453 MB free, before the drafter's tables 0
+   | engine memory: 5209 MB free, the RAM experts' state made 0
+   | engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+   | engine memory: 3733 MB free, after a prompt read at once, tokens: 4096
+   | engine memory: 3733 MB free, a graph captured, tokens wide: 16
+   | engine memory: 3731 MB free, a graph captured, tokens wide: 13
+   | engine memory: 3629 MB free, a graph captured, tokens wide: 16
+   | engine memory: 5047 MB free, a graph captured, tokens wide: 5
+   | engine memory: 5047 MB free, a graph captured, tokens wide: 2
+   | engine memory: 4977 MB free, a graph captured, tokens wide: 8
+   | engine memory: 4977 MB free, a graph captured, tokens wide: 0
+   | engine memory: 4875 MB free, a graph captured, tokens wide: 5
+   | engine memory: 4419 MB free, a graph captured, tokens wide: 7
+   | engine memory: 4307 MB free, a graph captured, tokens wide: 1
+   | engine memory: 3737 MB free, a graph captured, tokens wide: 8
+   | engine memory: 3659 MB free, a graph captured, tokens wide: 3
+   | engine memory: 3261 MB free, a graph captured, tokens wide: 6
+   | engine memory: 3169 MB free, a graph captured, tokens wide: 5
+   | engine memory: 3169 MB free, a graph captured, tokens wide: 2
+   | engine memory: 2843 MB free, a graph captured, tokens wide: 7
+   | engine memory: 2843 MB free, a graph captured, tokens wide: 4
+   | engine memory: 547 MB free, after a prompt read at once, tokens: 4096
+   | engine memory: 547 MB free, a graph captured, tokens wide: 16
+   | engine memory: 4955 MB free, a graph captured, tokens wide: 5
+   | engine memory: 4857 MB free, a graph captured, tokens wide: 1
+   | engine memory: 4275 MB free, a graph captured, tokens wide: 6
+   [19:36:48 compilers running: 0]
+   [19:36:48 compilers running: 0]
+r16-on4 load 63 s, card free 4024 MiB, free RAM 12980 MB (27357 before) 
+r16-on4 R0 after a long prompt | 9500 tokens (9500 new) 3732 tok/s | reply 800 tokens 268.0 tok/s, 19.38 ms a check, 5.19 words a check | card free 806 MiB
+r16-on4 R1 after a long prompt | 10715 tokens (10715 new) 5034 tok/s | reply 800 tokens 292.9 tok/s, 17.29 ms a check, 5.06 words a check | card free 802 MiB
+r16-on4 R2 after a long prompt | 9388 tokens (9388 new) 4524 tok/s | reply 800 tokens 287.3 tok/s, 16.09 ms a check, 4.62 words a check | card free 806 MiB
+r16-on4 R3 short prompt | 37 tokens (37 new) 390 tok/s | reply 800 tokens 333.0 tok/s, 14.83 ms a check, 4.94 words a check | card free 801 MiB
+r16-on4 TOTAL 0 of 0 codes right; least free RAM 10364 MB (27357 before the load); card free now 801 MiB; server alive
+   | engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+   | VRAM lent to experts: 120 VRAM parts in a 18.6 GB address range, 6.70 GB of it mapped now
+   | VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+   | engine memory: 5633 MB free, before the arena, MB of it: 176
+   | engine memory: 5453 MB free, before the drafter's tables 0
+   | engine memory: 5209 MB free, the RAM experts' state made 0
+   | engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+   | engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 40 of 40 layers; 225 places in the copy buffers' own 379 MB, no more card memory
+   | engine memory: 3733 MB free, after a prompt read at once, tokens: 4096
+   | engine memory: 3733 MB free, a graph captured, tokens wide: 16
+   | engine memory: 3731 MB free, a graph captured, tokens wide: 13
+   | engine memory: 3629 MB free, a graph captured, tokens wide: 16
+   | engine memory: 5047 MB free, a graph captured, tokens wide: 5
+   | engine memory: 5047 MB free, a graph captured, tokens wide: 2
+   | engine memory: 4977 MB free, a graph captured, tokens wide: 8
+   | engine memory: 4977 MB free, a graph captured, tokens wide: 0
+   | engine memory: 4875 MB free, a graph captured, tokens wide: 5
+   | engine memory: 4419 MB free, a graph captured, tokens wide: 7
+   | engine memory: 4301 MB free, a graph captured, tokens wide: 1
+   | engine memory: 3743 MB free, a graph captured, tokens wide: 8
+   | engine memory: 3659 MB free, a graph captured, tokens wide: 3
+   | engine memory: 3237 MB free, a graph captured, tokens wide: 7
+   | engine memory: 3153 MB free, a graph captured, tokens wide: 2
+   | engine memory: 2445 MB free, a graph captured, tokens wide: 6
+   | engine memory: 2199 MB free, a graph captured, tokens wide: 1
+   | engine memory: 1885 MB free, a graph captured, tokens wide: 6
+   | engine memory: 1813 MB free, a graph captured, tokens wide: 4
+   | engine memory: 561 MB free, after a prompt read at once, tokens: 4096
+   | engine memory: 561 MB free, a graph captured, tokens wide: 16
+   | engine memory: 4955 MB free, a graph captured, tokens wide: 5
+   [19:38:17 compilers running: 0]

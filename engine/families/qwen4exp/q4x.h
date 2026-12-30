@@ -201,6 +201,7 @@ struct Drafter {
     float eps = 1e-6f, rope_theta = 1e7f;
     Mat fc, sel_proj;               // [taps E -> E], [E -> rank]
     Mat embd;                       // the target's token embedding on the card (the block's rows); unset: rows from the host
+    Mat embd_ram;                       // (embd unset) the same table in page-locked RAM, as the card reads it: a guess queued behind a check takes its rows there
     DflVec hidden_norm, norm;
     std::vector<DflLayer> layers;
     const uint16_t * pred = nullptr, * succ = nullptr;   // the selector's codebooks, BF16 [vocab][rank] in host memory
@@ -298,6 +299,7 @@ struct Options {
     // drafter inputs every step writes (standalone: copied back with the logits; family mode: not yet):
     bool want_hidden = false;       // the stream's copies before the last mixer [n][HC E] (what an MTP block reads)
     bool want_picks = false;        // standalone: every step's expert picks copied back (last_picks)
+    bool picks_rtx50 = false;       // want_picks only for the page's expert map: dropped unless this is Qwen4 on an RTX 50
     std::vector<int> tap_layers;    // DFlash taps: the attention mixer's output h of these layers, [n][taps E] in this order
     // family mode (scratch set): enqueue on this stream, into this working memory, inputs and outputs at these
     // device addresses. Sizes: scratch_bytes(model).
@@ -450,6 +452,7 @@ public:
     virtual const int32_t * prefill_later_picks() const { return nullptr; }   // Inkling 2: the loop's later passes [(passes - 1) x loop layers][n][topk], or null
     virtual const int32_t * prefill_picks() const { return nullptr; }   // the last piece's expert picks [layer][n][topk] (NemoChonk; Qwen4 with experts in RAM), or null
     virtual int ram_lent() const { return 0; }     // feed-forward parts of RAM or the drive replies run on the card, from the prompt reader's memory
+    virtual double prefill_sent() const { return 0; }   // bytes of weights the last piece had copied to the card from RAM or the drive
     virtual int prefill_max() const = 0;
     // With lent memory (Options::prompt_range) and pieces past 2,048 tokens: the piece sizes the range can be used for, smallest first, and the bytes
     // each needs from its start on (at most `most`; returns how many, 0: only the whole range). prefill_use: read in pieces of n from now on, between prefills
@@ -464,6 +467,9 @@ public:
     // the next steps are guesses by the model itself: split layers pick among their experts in VRAM only (nothing asked of RAM or the drive)
     bool hot_only = false;
     virtual bool takes_late_ple() const { return false; }
+    // set by the caller right before a check() whose kept rows it will give to dfl_take_taps next, from the card (out_taps null): the engine may then write
+    // them and start the next guess right behind the check (TIERLM_Q4X_DFL_BESIDE=1). check() clears it.
+    bool taps_stay = false;
     const int32_t * prefill_ids = nullptr;      // prefill() with embd null: the tokens, whose rows it reads on the card (Model::tok_embd)
     virtual std::string prefill_refuse(int n, int pos0, int n_logits) const = 0;   // why prefill() wouldn't take it ("" : it would)
     // ---- experts in RAM (Layer::slot_of) ----

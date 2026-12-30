@@ -1,63 +1,66 @@
 # tierlm: status
 
-**As of Dec 29, 2026, 2:55 PM (Toronto), on `rebuild`.** Written by `/handoff`; the next one replaces it.
+**As of Dec 30, 2026, morning (Toronto), on `rebuild`.** On the 5090 PC. Committed, not pushed.
 
 ## Released
-- **0.9.16 is "Latest"** (Dec 29; NVIDIA RTX 20 to 50; code of `abac34d`, `main` at `949c462`). On by default: four faster
-  prompt paths for Qwen4 on RTX 50, and experts in RAM page-locked by parts. Its checks: `5080-2026-12-28-teams/check-all`.
-  Published at Chad's word before the before-a-release list in `PROCESS.md` was run: only Qwen4 NVFP4 ran from its zip.
+- **0.9.16 is "Latest"** (Dec 29; NVIDIA RTX 20 to 50; code of `abac34d`, tag on `949c462`). On by default: four faster
+  prompt paths for Qwen4 on RTX 50, and experts in RAM page-locked by parts.
 - 0.9.15 (Dec 28): 19 model families on our own engine, no ggml, NVFP4 on RTX 50. Flint is not supported (Chad's call).
-- **`v0.9.15-amd-review`**, pre-release, RX 9070 family. It compiles and its page opens; **it has run on no AMD card.**
-  A newer zip with the RX 5000/6000 fix (`...amd-review2...`) is in `dist`, not published.
+- **`v0.9.15-amd-review`**, pre-release, RX 9070 family. **It has run on no AMD card.** A newer zip with the RX 5000/6000 fix
+  (`...amd-review2...`) is in `dist` on the 5080 PC, not published.
 - 0.9.12 stays up for AMD, Intel and PCs without a card.
 
 ## The goal, and where we are
 Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090.
 
-| | Goal (Basalt) | Ours | Floor |
-|---|---|---|---|
-| Prompts, tok/s | 28,000 (Basalt: 28,929 at 8,239 tokens; 20,813 at about 50,000) | 13,600 to 14,600 at 65,300 (Claude, full build of `2045efc`) | 20,000: not met |
-| Replies, code, tok/s | 675 | His chat page, 0.9.13: 462 to 563, one reply each. Claude: 547 (12 replies) | 560 in his test: not met |
-| ms a check | 6.5 | 8.76 | |
+| | Goal (Basalt) | Chad's chat page, 0.9.16 | Claude in the chat page, Dec 30, the six switches on | Floor |
+|---|---|---|---|---|
+| Prompts, tok/s | 28,000 | 18,262 and 18,572 | the same with and without | 20,000: not met |
+| Replies, code, tok/s | 675 | 480.3, 525.9, 621.3 | **683.8**, ten replies (579.1 off) | 560: met in Claude's run; Chad's own three replies: 637.4, 607.2, 689.5 |
+| ms a check | 6.5 | about 8.5 | 7.22 (8.17 off) | |
 
-Nothing since `2045efc` has been timed on the 5090, so nothing newer counts toward either floor. On the 5080 the Dec 29 work
-reads prompts about a quarter faster on the whole card and about twice as fast with the card held to 8 GB (`check-all`).
+Five code prompts, two starts a side, every reply finished: `rebuild/results/5090-2026-12-30-chat-page`.
 
 ## Current task
-**Prompts as fast as Basalt** (`rebuild/plan/prefill-teams.md`). Done and on by default: mixers on BF16 streams, attention and
-DeltaNet second versions, the exact whole-number kernel, page-locking by parts. Written and off: experts sent ahead of the picks
-(`TIERLM_Q4X_PREFILL_AHEAD=1`; its builder measured 16 to 23% more, identical output; `experts-ahead`).
+**0.9.17: the zip is built, not published** (`dist\tierlm-0.9.17-windows.zip` on the 5090 PC, from `4e67a338`; draft notes in
+`rebuild/plan/release-notes-0.9.17.md`). A quick test of it passed on the 5090 (Qwen4 NVFP4: page, pictures, a spill;
+`5090-2026-12-30-zip-0917`). Chad's five checks in place of the full list: passed (`5090-2026-12-30-five-checks`).
+Left before publishing: the short check on the RTX 5080 (Next, 1), then his yes. README and notes are written for 0.9.17; tierlm.com is on 0.9.16.
+The six reply switches and the expert map are on by default for Qwen4 on RTX 50 since Dec 30 (Chad's yes; `ATTN_ONE` only on cards
+of a 5090's size): `rebuild/results/5090-2026-12-30-default-on`. In 0.9.17.
 
 ## Next, in this order
-1. An independent check of experts sent ahead (server, replies, 8 GB, a second model); on by default if it holds.
-2. Several pieces through a layer at once (the plan's "B"): fewer bytes over the bus on small cards.
-3. Qwen4's replies: `rebuild/plan/basalt-agents.md`, results so far in `5080-2026-12-28-replies`.
-4. The new prompt paths and the exact kernel for other models (right first, then speed).
-5. Pictures read at once (now 16 tokens at a time): start at `pf_refuse` and `!image` in `engine_step`.
+1. **The same defaults on the RTX 5080:** text and speed, on the 5080 PC. Only the 5090 has run them.
+2. **Less VRAM left for other programs (Chad): 300 MB on small cards.** First give lent experts back when another program takes card
+   memory during a reply: nothing does that now. Then `TIERLM_APPS_MB`'s default. The laptop decides.
+3. The page's VRAM box leaves out the lent experts and counts context memory not yet used, so a full card looks half empty.
+4. Qwen4's context memory in RAM when the card is truly too small; until then a clear message at once, not after the load.
+5. Then a release with these and experts sent ahead; after it the experts, the n-gram step and the guess (the stage table).
 
 ## Waiting on Chad
-- **0.9.16:** his own test of it on his PCs; what he finds decides the next fix.
-- **The 5090's card:** his floor test of the new build; timing what is switched off for it (`TIERLM_Q4X_GROUP=1`,
-  `TIERLM_DRAFT_COST_WHOLE=1`, `TIERLM_DFL_ROUND=32`); prompts at once for gpt-oss and Gemma 4 (their files are there).
+- **Update his preview?** It has the build before the defaults, with the same switches set in its start file: the same speed, only its label says 0.9.13-dev.
+- **The 5090's card:** lent on Dec 29 and 30, for short tests. Ask again, say how long it takes, and keep to it.
 - **AMD:** publish the review2 zip? Then the RX 9070 XT user's report: their log first (`rebuild/plan/amd-test-0.9.15.md`).
-- **Muse Glimmer 1.5 30B is the next model to add**; not now. Which PC, and when: his word. `rebuild/plan/muse-glimmer.md`.
+- **Muse Glimmer 1.5 30B is the next model to add**; when: his word. `rebuild/plan/muse-glimmer.md`.
 - DeepSeek V4's prompt reader on by default? Prompts about 4 times as fast, replies 2 to 15% slower.
 - Should the automatic setting let VRAM experts follow when a model spills to the SSD? About twice as fast in two models.
 - The floor test: is five prompts the minimum, and do replies with thinking on count?
 - Tom Heiber's four pull requests are for the old engine: close with thanks, or ask for them on the new one?
 
 ## Known faults
+- **0.9.16: on a small card a 16-bit load after an 8-bit one is refused ("DeltaNet memories not on the card").** Fixed on `rebuild`.
+- 0.9.8.3 to 0.9.16: the expert map is empty when the whole model is in VRAM. Fixed on `rebuild` for Qwen4 on RTX 50; other models and cards as before.
 - GLM-4.7-Flash gives one wrong answer to a 343-token question (0.9.14 and 0.9.15).
-- Prompts are read 16 tokens at a time, so slowly, by gpt-oss, Gemma 4 and anything with pictures.
-- On an 8 GB card at f16, chats past about 70,000 tokens read new text 16 at a time.
-- Qwen4 in the server with the card held to 8 GB leaves the PC about 1 GB of free RAM during a 67,000-token prompt.
+- Prompts are read 16 tokens at a time by gpt-oss, Gemma 4 and anything with pictures; on 8 GB at f16 past about 70,000 too.
+- Qwen4 NVFP4 with 2 connections does not load with the card held to 8 GB.
+- Qwen4 with the card held to 8 GB leaves the 5080 PC almost no free RAM in long prompts (least seen: 8 MB).
 - Flash-Next: read at once, prompts drift further from the word-by-word answer; no exact answer exists for it.
-- Windows Defender blocked a test zip on the 3070 laptop (a machine-learning guess); not yet reported to Microsoft.
+- Windows Defender blocked a test zip on the 3070 laptop; not yet reported to Microsoft.
 - Found by review, not fixed: `k_ple_late` counts ticks, not time; `ar_ldm4t` lacks `"memory"`; 0.97^4096 wipes the learned
-  scores; `lend_full_` stays set; `pf_idx16` writes into `act16p` with no overlap check (misses for Qwen4-35B).
+  scores; `lend_full_` stays set; `pf_idx16` writes into `act16p` with no overlap check.
 
 ## Exact next step
-On the 5080 PC: give experts sent ahead its independent check with a fresh agent (the builder's record and what it left
-unproven are in `rebuild/results/5080-2026-12-28-teams/experts-ahead/README.md`). One job on the card at a time.
+Write the give-back of lent experts (next, 2) behind a switch, off: `lend_trim` in `src/model_lend.cpp`, called between steps when the
+card's free memory falls under the margin. It needs no answer from Chad; its test on the 5090's card does.
 
-Last session transcript: `.claude/transcripts/2026-12-28_23-33_82f15544.txt` (5080 PC only; archive, search it, don't read it)
+Last session transcript: `.claude/transcripts/2026-12-29_23-26_54c7d683.txt` (archive, search it, don't read it)

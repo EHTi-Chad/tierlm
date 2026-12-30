@@ -8,6 +8,7 @@
 # A set may name another program: --set test4=EXE=C:/path/tierlm-server.exe[,TIERLM_X=0] (two builds in turns, from the same learned experts).
 # A value with a comma in it: ; between the switches instead (--set "a=TIERLM_TEST_PC_RAM_MB=16000,12000;TIERLM_X=1").
 # --seed: every start gets the same learned experts, and they move as usual (for timing the moves).
+# --spec '{"draft_max":4,"draft_p_min":0.5}': sent to /api/spec after each load (a guess floor: the load call doesn't take it).
 # --same: with --temp 0, says whether each prompt's text is the same in every set.
 import argparse,json,os,shutil,subprocess,sys,time,urllib.error,urllib.request
 REPO=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); U='http://127.0.0.1:8047'
@@ -21,7 +22,7 @@ P={'human':'please create for me a class in c++ called human. I need it to have 
 P['long']='Summarise this in five plain sentences:\n\n'+open(REPO+'/README.md',encoding='utf-8').read()[:7500]
 a=argparse.ArgumentParser(); a.add_argument('exe'); a.add_argument('model'); a.add_argument('kv',nargs='*'); a.add_argument('--set',action='append',default=[],dest='sets')
 a.add_argument('--turns',type=int,default=1); a.add_argument('--prompts',default='python,human,essay'); a.add_argument('--n',type=int,default=600); a.add_argument('--temp',type=float,default=1.0)
-a.add_argument('--hold',action='store_true'); a.add_argument('--seed',action='store_true'); a.add_argument('--same',action='store_true'); a.add_argument('--tag',default=''); o=a.parse_args()
+a.add_argument('--hold',action='store_true'); a.add_argument('--seed',action='store_true'); a.add_argument('--same',action='store_true'); a.add_argument('--tag',default=''); a.add_argument('--spec',default=''); o=a.parse_args()
 def post(path,b,t=1800): return urllib.request.urlopen(urllib.request.Request(U+path,json.dumps(b).encode(),{'Content-Type':'application/json'}),timeout=t)
 os.makedirs(WORK,exist_ok=True); texts={}; speeds={}
 USE,KEPT=WORK+'/tierlm-usage',WORK+'/tierlm-usage-start'
@@ -41,6 +42,7 @@ def one(name,env,turn):
         b.update({k:json.loads(v) for k,v in (x.split('=',1) for x in o.kv)}); t0=time.time()
         try: post('/api/load',b).read()
         except urllib.error.HTTPError as x: print(name,'LOAD FAILED',x.read().decode()[:400]); return
+        if o.spec: post('/api/spec',json.loads(o.spec)).read()
         print('%s, turn %d: loaded in %.0f s'%(name,turn,time.time()-t0),flush=True)
         for q in o.prompts.split(','):
             last=None; txt=''

@@ -1,0 +1,44 @@
+23:35:22  tierlm 0.9.13-dev
+23:35:22  models folder: G:/Models
+23:35:22  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+23:35:22  graphics card: NVIDIA GeForce RTX 5090 (CUDA0)
+23:35:22    device CUDA0 (NVIDIA GeForce RTX 5090): 34.2 GB, 32.5 GB free
+23:35:22    device CPU (Processor): 65.9 GB, 57.5 GB free
+
+23:35:22    tierlm is ready: open http://127.0.0.1:8047 in your browser
+23:35:22    No model loaded yet: the page will show the setup screen.
+23:35:22    OpenAI-compatible API: http://127.0.0.1:8047/v1
+23:35:22    (Ctrl+C to stop)
+
+23:35:23  weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+23:35:23  speculative decoding: DFlash 2 drafter from G:\Models\nvidia\Qwen4-35B-A3B-NVFP4\DFlash2 (instead of the MTP draft block)
+23:35:23  speculative decoding: its 47 large matrices are read as Q8_0 (0.54 GB of BF16 not kept on the card)
+23:35:23  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+23:35:25  RAM: 21.5 GB of weights pinned
+23:36:04  engine: prompts' NVFP4 experts in native 4-bit, each input as 2 4-bit numbers
+23:36:04  engine: sparse attention in prompts: a whole piece at once
+23:36:04  engine: sparse attention in prompts: second version (choice 256 threads, 2^x, gate row, indexer f16)
+23:36:04  engine: DeltaNet's scan in prompts: on the tensor cores
+23:36:04  engine: DeltaNet in prompts: second version (chunks of 16, f16 packets, 32 value rows a block, bulk copies; the exact maximum every 2 chunks)
+23:36:04  experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 170 and 340 blocks fit the card)
+23:36:04  engine: prompts: the streams as BF16, the inject rows' products in the mixers' norm (TIERLM_Q4X_PREFILL_BF16; 5.3 MB on the card)
+23:36:04  engine: prompts: dense products on tiles, each block's own scales (TIERLM_Q4X_PREFILL_I8=2; 86 MB on the card)
+23:36:04  engine: long prompts are read 4096 tokens at once (1133 MB on the card)
+23:36:04  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+23:36:04  engine: ready (it took 1606 MB of the card)
+23:36:04  VRAM: 3317 MB of the card free after the load (640 MB are left for other programs, 96 for the first replies)
+23:36:06  vision: nvidia-Qwen4-35B.mmproj-bf16.gguf on CUDA0 (NVIDIA GeForce RTX 5090), the weights in RAM (861 MB)
+23:36:06  loaded G:\Models\nvidia\Qwen4-35B-A3B-NVFP4\nvidia-Qwen4-35B.NVFP4.gguf (qwen4exp, chatml chat format) on CUDA0 (NVIDIA GeForce RTX 5090), all on the GPU in 42.7s
+23:36:06  hot experts: 10240 of 10240 experts in VRAM, chosen from earlier use (0 layers split between VRAM and RAM); they did 0% of the expert work so far
+23:36:06  request: POST /api/load -> 200
+23:36:06  request: POST /api/chat -> 200
+23:36:06  engine: prompts: the mixers run on BF16 streams (52 tokens, 52 at a time)
+23:36:06  chat: 57 prompt tokens, 0 reused from the cache, 57 read at 889 tok/s
+23:36:06  [host gaps] ms a check: step: cells, positions, sparse attention 484419.888; step: lending, context memory 0.000; window: word rows 0.015; window: n-gram rows 0.004; window: buffers 0.023; window: moved experts 0.000; step: keeping keys 0.759; between checks 0.072; lookup and choices 0.002; GUESS 1.291; choosing guesses, rules 0.001; window: the rest 0.000; CHECK 7.195; step done 0.015; accept 0.000; drafter context 0.040; counting 0.000;
+23:36:06  [q4x gaps] 64 checks, 8.0 tokens wide: check to guess 0.156 ms, guess 1.234, guess to check 0.025, check 7.116; together 8.531
+23:36:06  [q4x gaps]   host: check done to guess launch 0.071, launching 0.014, waiting 1.305, to check() 0.008, inside it to its launch 0.004, launching 0.036, waiting 7.092; 65 guesses found made
+23:36:07  [host gaps] ms a check: step: cells, positions, sparse attention 0.001; step: lending, context memory 0.000; window: word rows 0.002; window: n-gram rows 0.001; window: buffers 0.000; window: moved experts 0.000; step: keeping keys 0.012; between checks 0.051; lookup and choices 0.005; GUESS 1.273; choosing guesses, rules 0.001; window: the rest 0.000; CHECK 6.996; step done 0.016; accept 0.000; drafter context 0.018; counting 0.000;
+23:36:07  [q4x gaps] 64 checks, 8.0 tokens wide: check to guess 0.141 ms, guess 1.235, guess to check 0.021, check 6.971; together 8.367
+23:36:07  [q4x gaps]   host: check done to guess launch 0.055, launching 0.013, waiting 1.308, to check() 0.008, inside it to its launch 0.005, launching 0.035, waiting 6.944; 65 guesses found made
+23:36:07  reply: 177 of 177 checks picked on the graphics card
+23:36:07  reply: 900 tokens at 594.3 tok/s (length); speculative: 5.1 tokens per check, 727 of 1239 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.3 ms, checking 7.2 ms, draft block catching up 0.0 ms

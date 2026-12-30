@@ -1,0 +1,186 @@
+   [20:12:10 compilers running: 0]
+k-plain1 load 61 s, card free 4028 MiB, free RAM 11669 MB (27306 before) 
+k-plain1 H2500-0 ok 20011 -> '20011' | 2520 tokens (2520 new) 2583 tok/s | least free RAM 11296 MB
+k-plain1 H2500-1 ok 23148 -> '23148' | 2484 tokens (2484 new) 2452 tok/s | least free RAM 10999 MB
+k-plain1 H2500-2 ok 26285 -> '26285' | 2897 tokens (2897 new) 3164 tok/s | least free RAM 10728 MB
+k-plain1 H2500-3 ok 29422 -> '**29422**' | 2670 tokens (2670 new) 3117 tok/s | least free RAM 10508 MB
+k-plain1 H10000-0 ok 40013 -> '40013' | 9481 tokens (9481 new) 4213 tok/s | least free RAM 10087 MB
+k-plain1 H10000-1 ok 42724 -> '42724' | 11206 tokens (11206 new) 4608 tok/s | least free RAM 9553 MB
+k-plain1 H10000-2 ok 45435 -> '45435' | 9828 tokens (9828 new) 4252 tok/s | least free RAM 8937 MB
+k-plain1 L0 ok 61007 -> '61007' | 59522 tokens (59522 new) 5466 tok/s | least free RAM 7653 MB
+    then 'The text is comprehensive documentation for **tierlm**, a Windows application that runs large language models locally by intelligently distributing model components across GPU memory (VRAM), system RAM, and SSD storage — leveraging Mixture-of-Experts architectures so that only a small subset of expert networks is needed per token, enabling models far larger than available VRAM to run at usable spe'
+k-plain1 K0 ok 21013 -> '**21013**' | 2373 tokens (2373 new) 3872 tok/s | least free RAM 6157 MB
+k-plain1 K1 ok 24320 -> '**24320**' | 2510 tokens (2510 new) 4454 tok/s | least free RAM 6149 MB
+k-plain1 K2 ok 27627 -> '27627' | 2824 tokens (2824 new) 4810 tok/s | least free RAM 6131 MB
+k-plain1 K3 ok 30934 -> '**30934**' | 3460 tokens (3460 new) 5275 tok/s | least free RAM 6105 MB
+k-plain1 K4 ok 34241 -> '34241' | 3608 tokens (3608 new) 5475 tok/s | least free RAM 6080 MB
+k-plain1 K5 ok 37548 -> '37548' | 4126 tokens (4126 new) 5254 tok/s | least free RAM 6116 MB
+k-plain1 K6 ok 40855 -> '40855' | 4721 tokens (4721 new) 5163 tok/s | least free RAM 6316 MB
+k-plain1 K7 ok 44162 -> '**44162**' | 4010 tokens (4010 new) 5882 tok/s | least free RAM 6385 MB
+k-plain1 K8 ok 47469 -> '47469' | 4673 tokens (4673 new) 5199 tok/s | least free RAM 6608 MB
+k-plain1 K9 ok 50776 -> '50776' | 4480 tokens (4480 new) 5088 tok/s | least free RAM 7783 MB
+k-plain1 K10 ok 54083 -> '54083' | 5366 tokens (5366 new) 5298 tok/s | least free RAM 7734 MB
+k-plain1 K11 ok 57390 -> '57390' | 6022 tokens (6022 new) 5908 tok/s | least free RAM 7673 MB
+k-plain1 K12 ok 60697 -> '60697' | 5588 tokens (5588 new) 5438 tok/s | least free RAM 7607 MB
+k-plain1 K13 ok 64004 -> '64004' | 6044 tokens (6044 new) 5900 tok/s | least free RAM 7560 MB
+k-plain1 K14 ok 67311 -> '67311' | 6493 tokens (6493 new) 5810 tok/s | least free RAM 7590 MB
+k-plain1 K15 ok 70618 -> '70618' | 6969 tokens (6969 new) 6035 tok/s | least free RAM 7523 MB
+k-plain1 K16 ok 73925 -> '73925' | 7435 tokens (7435 new) 5319 tok/s | least free RAM 7338 MB
+k-plain1 K17 ok 77232 -> '77232' | 7568 tokens (7568 new) 5361 tok/s | least free RAM 7192 MB
+k-plain1 K18 ok 80539 -> '80539' | 7463 tokens (7463 new) 5190 tok/s | least free RAM 7020 MB
+k-plain1 K19 ok 83846 -> '83846' | 8140 tokens (8140 new) 5478 tok/s | least free RAM 6868 MB
+k-plain1 K20 ok 87153 -> '87153' | 8544 tokens (8544 new) 5075 tok/s | least free RAM 6734 MB
+k-plain1 K21 ok 90460 -> '90460' | 8646 tokens (8646 new) 5143 tok/s | least free RAM 6576 MB
+k-plain1 K22 ok 93767 -> '93767' | 9823 tokens (9823 new) 5622 tok/s | least free RAM 6467 MB
+k-plain1 K23 ok 97074 -> '**97074**' | 10384 tokens (10384 new) 5630 tok/s | least free RAM 6386 MB
+k-plain1 TOTAL 32 of 32 codes right; least free RAM 6080 MB (27306 before the load); card free now 2092 MiB; server alive
+   | engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+   | VRAM lent to experts: 120 VRAM parts in a 20.7 GB address range, 6.69 GB of it mapped now
+   | VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+   | engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+   | engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 40 of 40 layers; 174 places in the copy buffers' own 381 MB, no more card memory; the plain version, one place for a layer
+   | VRAM lent: 1777 experts in VRAM beyond the fixed set (3.51 GB): the card is full
+   | VRAM lent: 1014 experts in VRAM beyond the fixed set (2.00 GB): the card is full
+   | engine: experts in RAM: 7215 windows answered by the CPU worker (1976.7 ms busy), 0 refused, 0 cancelled
+   | engine: long prompts: 62 pieces were read with experts sent ahead of the picks (740.50 GB ahead, 0.00 GB after the picks)
+   | ejected: the model; its memory is free again
+   [20:14:12 compilers running: 0]
+   [20:14:12 compilers running: 0]
+k-on4 load 61 s, card free 4028 MiB, free RAM 11700 MB (27353 before) 
+k-on4 H2500-0 ok 20011 -> '20011' | 2520 tokens (2520 new) 2758 tok/s | least free RAM 11353 MB
+k-on4 H2500-1 ok 23148 -> '23148' | 2484 tokens (2484 new) 2519 tok/s | least free RAM 11012 MB
+k-on4 H2500-2 ok 26285 -> '26285' | 2897 tokens (2897 new) 3221 tok/s | least free RAM 10766 MB
+k-on4 H2500-3 ok 29422 -> '**29422**' | 2670 tokens (2670 new) 3119 tok/s | least free RAM 10534 MB
+k-on4 H10000-0 ok 40013 -> '40013' | 9481 tokens (9481 new) 4262 tok/s | least free RAM 10074 MB
+k-on4 H10000-1 ok 42724 -> '42724' | 11206 tokens (11206 new) 4652 tok/s | least free RAM 9555 MB
+k-on4 H10000-2 MISS 45435 -> '45535' | 9828 tokens (9828 new) 4304 tok/s | least free RAM 8926 MB
+k-on4 L0 ok 61007 -> '61007' | 59522 tokens (59522 new) 5545 tok/s | least free RAM 7678 MB
+    then 'The text is comprehensive documentation for **tierlm**, a Windows application that runs large language models locally by intelligently distributing model components across GPU memory (VRAM), system RAM, and SSD storage, with a particular focus on mixture-of-experts models where only a few "expert" networks are activated per token. It covers the engine\'s architecture, supported model families (Qwen'
+k-on4 K0 MISS 21013 -> '21021' | 2373 tokens (2373 new) 4013 tok/s | least free RAM 6166 MB
+k-on4 K1 ok 24320 -> '24320' | 2510 tokens (2510 new) 4579 tok/s | least free RAM 6156 MB
+k-on4 K2 MISS 27627 -> '272727' | 2824 tokens (2824 new) 4942 tok/s | least free RAM 6127 MB
+k-on4 K3 ok 30934 -> '30934' | 3460 tokens (3460 new) 5486 tok/s | least free RAM 6107 MB
+k-on4 K4 MISS 34241 -> '33333' | 3608 tokens (3608 new) 5629 tok/s | least free RAM 6083 MB
+k-on4 K5 MISS 37548 -> '32768' | 4126 tokens (4126 new) 5314 tok/s | least free RAM 6186 MB
+k-on4 K6 ok 40855 -> '40855' | 4721 tokens (4721 new) 5228 tok/s | least free RAM 6317 MB
+k-on4 K7 ok 44162 -> '44162' | 4010 tokens (4010 new) 6012 tok/s | least free RAM 6480 MB
+k-on4 K8 MISS 47469 -> '44281' | 4673 tokens (4673 new) 5328 tok/s | least free RAM 6606 MB
+k-on4 K9 MISS 50776 -> '50766' | 4480 tokens (4480 new) 5157 tok/s | least free RAM 7786 MB
+k-on4 K10 MISS 54083 -> '5083' | 5366 tokens (5366 new) 5517 tok/s | least free RAM 7736 MB
+k-on4 K11 MISS 57390 -> '55123' | 6022 tokens (6022 new) 5939 tok/s | least free RAM 7674 MB
+k-on4 K12 MISS 60697 -> '60669' | 5588 tokens (5588 new) 5526 tok/s | least free RAM 7610 MB
+k-on4 K13 ok 64004 -> '64004' | 6044 tokens (6044 new) 5672 tok/s | least free RAM 7581 MB
+k-on4 K14 ok 67311 -> '67331\n\nWait — let me restate it correctl' | 6493 tokens (6493 new) 5941 tok/s | least free RAM 7536 MB
+k-on4 K15 ok 70618 -> '70618' | 6969 tokens (6969 new) 6016 tok/s | least free RAM 7526 MB
+k-on4 K16 MISS 73925 -> '73922' | 7435 tokens (7435 new) 5433 tok/s | least free RAM 7354 MB
+k-on4 K17 ok 77232 -> '77232' | 7568 tokens (7568 new) 5476 tok/s | least free RAM 7197 MB
+k-on4 K18 ok 80539 -> '80539' | 7463 tokens (7463 new) 5308 tok/s | least free RAM 7025 MB
+k-on4 K19 ok 83846 -> '83846' | 8140 tokens (8140 new) 5581 tok/s | least free RAM 6850 MB
+k-on4 K20 MISS 87153 -> '87173' | 8544 tokens (8544 new) 5160 tok/s | least free RAM 6723 MB
+k-on4 K21 ok 90460 -> '**90460**' | 8646 tokens (8646 new) 5195 tok/s | least free RAM 6569 MB
+k-on4 K22 ok 93767 -> '93767' | 9823 tokens (9823 new) 5659 tok/s | least free RAM 6463 MB
+k-on4 K23 ok 97074 -> '**97074**' | 10384 tokens (10384 new) 5783 tok/s | least free RAM 6379 MB
+k-on4 TOTAL 20 of 32 codes right; least free RAM 6083 MB (27353 before the load); card free now 2102 MiB; server alive
+   | engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+   | VRAM lent to experts: 120 VRAM parts in a 20.7 GB address range, 6.69 GB of it mapped now
+   | VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+   | engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+   | engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 40 of 40 layers; 174 places in the copy buffers' own 381 MB, no more card memory
+   | VRAM lent: 1772 experts in VRAM beyond the fixed set (3.49 GB): the card is full
+   | VRAM lent: 1006 experts in VRAM beyond the fixed set (1.99 GB): the card is full
+   | engine: experts in RAM: 7514 windows answered by the CPU worker (2075.0 ms busy), 0 refused, 0 cancelled
+   | engine: long prompts: 62 pieces were read with experts sent ahead of the picks (742.22 GB ahead, 0.00 GB after the picks)
+   | ejected: the model; its memory is free again
+   [20:16:13 compilers running: 0]
+   [20:16:13 compilers running: 0]
+k-plain2 load 61 s, card free 4028 MiB, free RAM 11696 MB (27333 before) 
+k-plain2 H2500-0 ok 20011 -> '20011' | 2520 tokens (2520 new) 2581 tok/s | least free RAM 11362 MB
+k-plain2 H2500-1 ok 23148 -> '23148' | 2484 tokens (2484 new) 2469 tok/s | least free RAM 11007 MB
+k-plain2 H2500-2 ok 26285 -> '26285' | 2897 tokens (2897 new) 3167 tok/s | least free RAM 10754 MB
+k-plain2 H2500-3 ok 29422 -> '**29422**' | 2670 tokens (2670 new) 3116 tok/s | least free RAM 10540 MB
+k-plain2 H10000-0 ok 40013 -> '40013' | 9481 tokens (9481 new) 4214 tok/s | least free RAM 10076 MB
+k-plain2 H10000-1 ok 42724 -> '42724' | 11206 tokens (11206 new) 4593 tok/s | least free RAM 9565 MB
+k-plain2 H10000-2 ok 45435 -> '45435' | 9828 tokens (9828 new) 4255 tok/s | least free RAM 8921 MB
+k-plain2 L0 ok 61007 -> '61007' | 59522 tokens (59522 new) 5455 tok/s | least free RAM 7676 MB
+    then "The text is comprehensive documentation for **tierlm**, a Windows application that runs large language models locally by intelligently distributing model components across GPU memory (VRAM), system RAM, and SSD storage — leveraging Mixture-of-Experts architectures to keep models larger than GPU memory running at usable speeds. It covers the engine's architecture, supported model families (Qwen, Ll"
+k-plain2 K0 ok 21013 -> '21013' | 2373 tokens (2373 new) 3886 tok/s | least free RAM 6175 MB
+k-plain2 K1 ok 24320 -> '**24320**' | 2510 tokens (2510 new) 4474 tok/s | least free RAM 6151 MB
+k-plain2 K2 ok 27627 -> '27627' | 2824 tokens (2824 new) 4785 tok/s | least free RAM 6144 MB
+k-plain2 K3 ok 30934 -> '**30934**' | 3460 tokens (3460 new) 5377 tok/s | least free RAM 6112 MB
+k-plain2 K4 ok 34241 -> '34241' | 3608 tokens (3608 new) 5489 tok/s | least free RAM 6088 MB
+k-plain2 K5 ok 37548 -> '37548' | 4126 tokens (4126 new) 5166 tok/s | least free RAM 6199 MB
+k-plain2 K6 ok 40855 -> '**40855**' | 4721 tokens (4721 new) 5185 tok/s | least free RAM 6333 MB
+k-plain2 K7 ok 44162 -> '44162' | 4010 tokens (4010 new) 5842 tok/s | least free RAM 6493 MB
+k-plain2 K8 ok 47469 -> '47469' | 4673 tokens (4673 new) 5224 tok/s | least free RAM 6620 MB
+k-plain2 K9 ok 50776 -> '50776' | 4480 tokens (4480 new) 5078 tok/s | least free RAM 7790 MB
+k-plain2 K10 ok 54083 -> '54083' | 5366 tokens (5366 new) 5480 tok/s | least free RAM 7741 MB
+k-plain2 K11 ok 57390 -> '57390' | 6022 tokens (6022 new) 5929 tok/s | least free RAM 7676 MB
+k-plain2 K12 ok 60697 -> '60697' | 5588 tokens (5588 new) 5463 tok/s | least free RAM 7613 MB
+k-plain2 K13 ok 64004 -> '64004' | 6044 tokens (6044 new) 5629 tok/s | least free RAM 7565 MB
+k-plain2 K14 ok 67311 -> '67311' | 6493 tokens (6493 new) 5734 tok/s | least free RAM 7606 MB
+k-plain2 K15 ok 70618 -> '70618' | 6969 tokens (6969 new) 6004 tok/s | least free RAM 7531 MB
+k-plain2 K16 ok 73925 -> '73925' | 7435 tokens (7435 new) 5303 tok/s | least free RAM 7345 MB
+k-plain2 K17 ok 77232 -> '77232' | 7568 tokens (7568 new) 5366 tok/s | least free RAM 7192 MB
+k-plain2 K18 ok 80539 -> '80539' | 7463 tokens (7463 new) 5187 tok/s | least free RAM 7016 MB
+k-plain2 K19 ok 83846 -> '83846' | 8140 tokens (8140 new) 5485 tok/s | least free RAM 6857 MB
+k-plain2 K20 ok 87153 -> '87153' | 8544 tokens (8544 new) 5053 tok/s | least free RAM 6718 MB
+k-plain2 K21 ok 90460 -> '90460' | 8646 tokens (8646 new) 5105 tok/s | least free RAM 6576 MB
+k-plain2 K22 ok 93767 -> '93767' | 9823 tokens (9823 new) 5600 tok/s | least free RAM 6419 MB
+k-plain2 K23 ok 97074 -> '**97074**' | 10384 tokens (10384 new) 5623 tok/s | least free RAM 6340 MB
+k-plain2 TOTAL 32 of 32 codes right; least free RAM 6088 MB (27333 before the load); card free now 2108 MiB; server alive
+   | engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+   | VRAM lent to experts: 120 VRAM parts in a 20.7 GB address range, 6.69 GB of it mapped now
+   | VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+   | engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+   | engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 40 of 40 layers; 174 places in the copy buffers' own 381 MB, no more card memory; the plain version, one place for a layer
+   | VRAM lent: 1779 experts in VRAM beyond the fixed set (3.51 GB): the card is full
+   | VRAM lent: 1024 experts in VRAM beyond the fixed set (2.02 GB): the card is full
+   | engine: experts in RAM: 6500 windows answered by the CPU worker (1998.4 ms busy), 0 refused, 0 cancelled
+   | engine: long prompts: 62 pieces were read with experts sent ahead of the picks (740.61 GB ahead, 0.00 GB after the picks)
+   | ejected: the model; its memory is free again
+   [20:18:15 compilers running: 0]
+   [20:18:15 compilers running: 0]
+k-off3 load 59 s, card free 4028 MiB, free RAM 11659 MB (27278 before) 
+k-off3 H2500-0 ok 20011 -> '20011' | 2520 tokens (2520 new) 2751 tok/s | least free RAM 11279 MB
+k-off3 H2500-1 ok 23148 -> '23148' | 2484 tokens (2484 new) 2648 tok/s | least free RAM 10975 MB
+k-off3 H2500-2 ok 26285 -> '26285' | 2897 tokens (2897 new) 3502 tok/s | least free RAM 10715 MB
+k-off3 H2500-3 ok 29422 -> '**29422**' | 2670 tokens (2670 new) 3449 tok/s | least free RAM 10496 MB
+k-off3 H10000-0 ok 40013 -> '40013' | 9481 tokens (9481 new) 4088 tok/s | least free RAM 10066 MB
+k-off3 H10000-1 ok 42724 -> '42724' | 11206 tokens (11206 new) 4760 tok/s | least free RAM 9533 MB
+k-off3 H10000-2 ok 45435 -> '45435' | 9828 tokens (9828 new) 4113 tok/s | least free RAM 8925 MB
+k-off3 L0 ok 61007 -> '61007' | 59522 tokens (59522 new) 5485 tok/s | least free RAM 7580 MB
+    then 'The text is comprehensive documentation for **tierlm**, a local LLM inference engine for Windows that runs large language models across multiple storage tiers (VRAM, RAM, and SSD) using a custom engine built on ggml, with particular focus on Mixture-of-Experts models where only a few expert networks are activated per token. It covers the architecture in deep technical detail — including speculativ'
+k-off3 K0 ok 21013 -> '21013' | 2373 tokens (2373 new) 4407 tok/s | least free RAM 6135 MB
+k-off3 K1 ok 24320 -> '**24320**' | 2510 tokens (2510 new) 5086 tok/s | least free RAM 6121 MB
+k-off3 K2 ok 27627 -> '27627' | 2824 tokens (2824 new) 5304 tok/s | least free RAM 6114 MB
+k-off3 K3 ok 30934 -> '**30934**' | 3460 tokens (3460 new) 5604 tok/s | least free RAM 6081 MB
+k-off3 K4 ok 34241 -> '34241' | 3608 tokens (3608 new) 5186 tok/s | least free RAM 6061 MB
+k-off3 K5 ok 37548 -> '37548' | 4126 tokens (4126 new) 4994 tok/s | least free RAM 6165 MB
+k-off3 K6 ok 40855 -> '**40855**' | 4721 tokens (4721 new) 5050 tok/s | least free RAM 6306 MB
+k-off3 K7 ok 44162 -> '**44162**' | 4010 tokens (4010 new) 5724 tok/s | least free RAM 6462 MB
+k-off3 K8 ok 47469 -> '47469' | 4673 tokens (4673 new) 5236 tok/s | least free RAM 6593 MB
+k-off3 K9 ok 50776 -> '50776' | 4480 tokens (4480 new) 5190 tok/s | least free RAM 7768 MB
+k-off3 K10 ok 54083 -> '54083' | 5366 tokens (5366 new) 5170 tok/s | least free RAM 7720 MB
+k-off3 K11 ok 57390 -> '57390' | 6022 tokens (6022 new) 5743 tok/s | least free RAM 7658 MB
+k-off3 K12 ok 60697 -> '60697' | 5588 tokens (5588 new) 4924 tok/s | least free RAM 7601 MB
+k-off3 K13 ok 64004 -> '64004' | 6044 tokens (6044 new) 5825 tok/s | least free RAM 7560 MB
+k-off3 K14 ok 67311 -> '67311' | 6493 tokens (6493 new) 5871 tok/s | least free RAM 7568 MB
+k-off3 K15 ok 70618 -> '70618' | 6969 tokens (6969 new) 6036 tok/s | least free RAM 7501 MB
+k-off3 K16 ok 73925 -> '73925' | 7435 tokens (7435 new) 5448 tok/s | least free RAM 7324 MB
+k-off3 K17 ok 77232 -> '77232' | 7568 tokens (7568 new) 5526 tok/s | least free RAM 7169 MB
+k-off3 K18 ok 80539 -> '80539' | 7463 tokens (7463 new) 5114 tok/s | least free RAM 7011 MB
+k-off3 K19 ok 83846 -> '83846' | 8140 tokens (8140 new) 5315 tok/s | least free RAM 6831 MB
+k-off3 K20 ok 87153 -> '87153' | 8544 tokens (8544 new) 5104 tok/s | least free RAM 6699 MB
+k-off3 K21 ok 90460 -> '90460' | 8646 tokens (8646 new) 5246 tok/s | least free RAM 6553 MB
+k-off3 K22 ok 93767 -> '93767' | 9823 tokens (9823 new) 5529 tok/s | least free RAM 6439 MB
+k-off3 K23 ok 97074 -> '**97074**' | 10384 tokens (10384 new) 5745 tok/s | least free RAM 6358 MB
+k-off3 TOTAL 32 of 32 codes right; least free RAM 6061 MB (27278 before the load); card free now 2072 MiB; server alive
+   | engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+   | VRAM lent to experts: 120 VRAM parts in a 20.7 GB address range, 6.69 GB of it mapped now
+   | VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+   | engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+   | VRAM lent: 1772 experts in VRAM beyond the fixed set (3.49 GB): the card is full
+   | VRAM lent: 1015 experts in VRAM beyond the fixed set (1.99 GB): the card is full
+   | engine: experts in RAM: 7019 windows answered by the CPU worker (1935.1 ms busy), 0 refused, 0 cancelled
+   | ejected: the model; its memory is free again
+   [20:20:14 compilers running: 0]

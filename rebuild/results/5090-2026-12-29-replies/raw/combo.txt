@@ -1,0 +1,60 @@
+four, turn 1: loaded in 44 s
+   python    900 tok  691.3 tok/s, 7.36 ms a check, 5.08 words a check
+   human     900 tok  569.5 tok/s, 7.28 ms a check, 4.15 words a check
+   essay     900 tok  284.6 tok/s, 7.07 ms a check, 2.01 words a check
+picks, turn 1: loaded in 44 s
+   python    900 tok  690.2 tok/s, 7.37 ms a check, 5.08 words a check
+   human     900 tok  568.9 tok/s, 7.29 ms a check, 4.15 words a check
+   essay     900 tok  284.6 tok/s, 7.07 ms a check, 2.01 words a check
+attn, turn 1: loaded in 44 s
+   python    900 tok  703.6 tok/s, 7.23 ms a check, 5.08 words a check
+   human     900 tok  578.8 tok/s, 7.17 ms a check, 4.15 words a check
+   essay     900 tok  289.2 tok/s, 6.96 ms a check, 2.01 words a check
+group, turn 1: loaded in 44 s
+   python    900 tok  704.8 tok/s, 7.21 ms a check, 5.08 words a check
+   human     900 tok  580.3 tok/s, 7.15 ms a check, 4.15 words a check
+   essay     900 tok  290.1 tok/s, 6.94 ms a check, 2.01 words a check
+both, turn 1: loaded in 44 s
+   python    900 tok  717.5 tok/s, 7.09 ms a check, 5.08 words a check
+   human     900 tok  590.5 tok/s, 7.02 ms a check, 4.15 words a check
+   essay     900 tok  294.8 tok/s, 6.83 ms a check, 2.01 words a check
+both, turn 2: loaded in 43 s
+   python    900 tok  717.5 tok/s, 7.09 ms a check, 5.08 words a check
+   human     900 tok  590.2 tok/s, 7.03 ms a check, 4.15 words a check
+   essay     900 tok  294.6 tok/s, 6.83 ms a check, 2.01 words a check
+group, turn 2: loaded in 44 s
+   python    900 tok  704.8 tok/s, 7.21 ms a check, 5.08 words a check
+   human     900 tok  580.6 tok/s, 7.14 ms a check, 4.15 words a check
+   essay     900 tok  290.1 tok/s, 6.94 ms a check, 2.01 words a check
+attn, turn 2: loaded in 44 s
+   python    900 tok  703.7 tok/s, 7.23 ms a check, 5.08 words a check
+   human     900 tok  579.0 tok/s, 7.16 ms a check, 4.15 words a check
+   essay     900 tok  289.4 tok/s, 6.96 ms a check, 2.01 words a check
+picks, turn 2: loaded in 44 s
+   python    900 tok  690.2 tok/s, 7.37 ms a check, 5.08 words a check
+   human     900 tok  568.8 tok/s, 7.29 ms a check, 4.15 words a check
+   essay     900 tok  284.6 tok/s, 7.08 ms a check, 2.01 words a check
+four, turn 2: loaded in 44 s
+   python    900 tok  690.9 tok/s, 7.36 ms a check, 5.08 words a check
+   human     900 tok  569.4 tok/s, 7.28 ms a check, 4.15 words a check
+   essay     900 tok  284.6 tok/s, 7.07 ms a check, 2.01 words a check
+
+averages, every run in brackets
+  essay   attn        289.3  (289.2 289.4)
+  essay   both        294.7  (294.8 294.6)
+  essay   four        284.6  (284.6 284.6)
+  essay   group       290.1  (290.1 290.1)
+  essay   picks       284.6  (284.6 284.6)
+  human   attn        578.9  (578.8 579.0)
+  human   both        590.4  (590.5 590.2)
+  human   four        569.5  (569.5 569.4)
+  human   group       580.4  (580.3 580.6)
+  human   picks       568.9  (568.9 568.8)
+  python  attn        703.6  (703.6 703.7)
+  python  both        717.5  (717.5 717.5)
+  python  four        691.1  (691.3 690.9)
+  python  group       704.8  (704.8 704.8)
+  python  picks       690.2  (690.2 690.2)
+  python  the same text in all 10 runs
+  human   the same text in all 10 runs
+  essay   the same text in all 10 runs

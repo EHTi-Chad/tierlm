@@ -1,0 +1,50 @@
+   [21:59:02 compilers running: 0]
+fnf-off load 61 s, card free 1206 MiB, free RAM 14068 MB (27264 before) 
+fnf-off H2500-0 ok 20011 -> '20011' | 2520 tokens (2520 new) 3355 tok/s | least free RAM 13851 MB
+fnf-off H2500-1 ok 23148 -> '23148' | 2484 tokens (2484 new) 3709 tok/s | least free RAM 13606 MB
+fnf-off H2500-2 ok 26285 -> '**26285**' | 2897 tokens (2897 new) 4221 tok/s | least free RAM 13388 MB
+fnf-off H2500-3 ok 29422 -> '29422' | 2670 tokens (2670 new) 4093 tok/s | least free RAM 13143 MB
+fnf-off H10000-0 ok 40013 -> '**40013**' | 9481 tokens (9481 new) 5289 tok/s | least free RAM 12709 MB
+fnf-off H10000-1 ok 42724 -> '42724' | 11206 tokens (11206 new) 5710 tok/s | least free RAM 12176 MB
+fnf-off H10000-2 ok 45435 -> '**45435**' | 9828 tokens (9828 new) 5098 tok/s | least free RAM 11515 MB
+fnf-off L0 ok 61007 -> '61007' | 59522 tokens (59522 new) 6729 tok/s | least free RAM 10113 MB
+    then "The text is comprehensive documentation for **tierlm**, a Windows application that runs large language models locally by intelligently distributing model components across GPU memory (VRAM), system RAM, and SSD storage — using a tiered placement system that keeps the most-used parts fast and the rest accessible on slower media. It covers the engine's architecture (how tokens are produced, how MoE "
+fnf-off T0 ok 31019 -> '31019\n\nThis text is a technical changelog or documentation for **tierlm**, a system for running large language models (such as Qwen3, gpt-oss, Gemma, and others' | 2534 tokens (2534 new) 7037 tok/s, reply 92 tok/s
+fnf-off T1 ok 38938 -> '38938\n\nThis text is a technical changelog or documentation for **tierlm**, detailing GPU/CPU memory management optimizations including VRAM budgeting, speculati' | 7303 tokens (4688 new) 7203 tok/s, reply 92 tok/s
+fnf-off T2 ok 46857 -> '46857\n\nThis text is a comprehensive technical document for **tierlm** covering its architecture details (looped models, speculative decoding, multi-GPU support,' | 15658 tokens (8288 new) 7966 tok/s, reply 91 tok/s
+fnf-off T3 ok 54776 -> '54776\n\nThis text is a user-facing guide for **tierlm** covering its workspace sandbox for running commands safely, screenshot capabilities for vision models, fi' | 17831 tokens (2100 new) 6036 tok/s, reply 92 tok/s
+fnf-off T4 ok 62695 -> '62695\n\nThis text is a combined FAQ and reference documentation for **tierlm**, covering troubleshooting common issues (model loading, GPU detection, performance' | 24249 tokens (6355 new) 7785 tok/s, reply 93 tok/s
+fnf-off T5 ok 70614 -> '70614\n\nThis text is a reference document for **tierlm** covering its extensive environment variables for configuring speculative decoding, draft blocks, CPU thr' | 27934 tokens (3603 new) 5908 tok/s, reply 93 tok/s
+fnf-off Tall ok 6 of 6 -> '31019, 38938, 46857, 54776, 62695, 70614' | 28027 tokens (30 new) 255 tok/s
+fnf-off TOTAL 15 of 15 codes right; least free RAM 8222 MB (27264 before the load); card free now 1200 MiB; server alive
+   | engine: prompts are read 4096 tokens at once at most (about 1643 MB for it)
+   | engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+   | engine: experts in RAM: 24594 windows answered by the CPU worker (2467.1 ms busy), 0 refused, 0 cancelled
+   | ejected: the model; its memory is free again
+   [22:00:38 compilers running: 0]
+   [22:00:38 compilers running: 0]
+fnf-dflt load 63 s, card free 1206 MiB, free RAM 13921 MB (27226 before) 
+fnf-dflt H2500-0 ok 20011 -> '20011' | 2520 tokens (2520 new) 3757 tok/s | least free RAM 13683 MB
+fnf-dflt H2500-1 ok 23148 -> '23148' | 2484 tokens (2484 new) 4233 tok/s | least free RAM 13441 MB
+fnf-dflt H2500-2 ok 26285 -> '**26285**' | 2897 tokens (2897 new) 4809 tok/s | least free RAM 13171 MB
+fnf-dflt H2500-3 ok 29422 -> '29422' | 2670 tokens (2670 new) 4652 tok/s | least free RAM 12979 MB
+fnf-dflt H10000-0 ok 40013 -> '**40013**' | 9481 tokens (9481 new) 5690 tok/s | least free RAM 12507 MB
+fnf-dflt H10000-1 ok 42724 -> '42724' | 11206 tokens (11206 new) 6355 tok/s | least free RAM 11676 MB
+fnf-dflt H10000-2 ok 45435 -> '**45435**' | 9828 tokens (9828 new) 5487 tok/s | least free RAM 11356 MB
+fnf-dflt L0 ok 61007 -> '61007' | 59522 tokens (59522 new) 7640 tok/s | least free RAM 10078 MB
+    then "The text is comprehensive documentation for **tierlm**, a Windows application that runs large language models locally by intelligently distributing model components across GPU memory (VRAM), system RAM, and SSD storage — using a tiered placement system that keeps the most-used parts fast and the rest accessible on slower media. It covers the engine's architecture (how tokens are produced, how MoE "
+fnf-dflt T0 ok 31019 -> '31019\n\nThis text is a technical changelog or documentation for **tierlm**, a system for running large language models (such as Qwen3, gpt-oss, Gemma, and others' | 2534 tokens (2534 new) 9263 tok/s, reply 92 tok/s
+fnf-dflt T1 ok 38938 -> '38938\n\nThis text is a technical changelog or documentation for **tierlm**, detailing GPU/CPU memory management optimizations including VRAM budgeting, speculati' | 7303 tokens (4688 new) 7988 tok/s, reply 92 tok/s
+fnf-dflt T2 ok 46857 -> '46857\n\nThis text is a comprehensive technical document for **tierlm** covering its architecture details (looped models, speculative decoding, multi-GPU support,' | 15658 tokens (8288 new) 9112 tok/s, reply 91 tok/s
+fnf-dflt T3 ok 54776 -> '54776\n\nThis text is a user-facing guide for **tierlm** covering its workspace sandbox for running commands safely, screenshot capabilities for vision models, fi' | 17831 tokens (2100 new) 7701 tok/s, reply 92 tok/s
+fnf-dflt T4 ok 62695 -> '62695\n\nThis text is a combined FAQ and reference documentation for **tierlm**, covering troubleshooting common issues (model loading, GPU detection, performance' | 24249 tokens (6355 new) 9498 tok/s, reply 93 tok/s
+fnf-dflt T5 ok 70614 -> '70614\n\nThis text is a reference document for **tierlm** covering its extensive environment variables for configuring speculative decoding, draft blocks, CPU thr' | 27934 tokens (3603 new) 6736 tok/s, reply 93 tok/s
+fnf-dflt Tall ok 6 of 6 -> '31019, 38938, 46857, 54776, 62695, 70614' | 28027 tokens (30 new) 252 tok/s
+fnf-dflt TOTAL 15 of 15 codes right; least free RAM 8207 MB (27226 before the load); card free now 1198 MiB; server alive
+   | engine: prompts are read 4096 tokens at once at most (about 1643 MB for it)
+   | engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+   | engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 40 of 40 layers; 225 places in the copy buffers' own 379 MB, no more card memory
+   | engine: experts in RAM: 24594 windows answered by the CPU worker (2465.5 ms busy), 0 refused, 0 cancelled
+   | engine: long prompts: 35 pieces were read with experts sent ahead of the picks (370.47 GB ahead, 0.00 GB after the picks)
+   | ejected: the model; its memory is free again
+   [22:02:14 compilers running: 0]

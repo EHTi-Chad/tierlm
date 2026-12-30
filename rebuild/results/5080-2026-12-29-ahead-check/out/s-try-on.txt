@@ -1,0 +1,23 @@
+   [15:55:39 compilers running: 11]
+try-on load 64 s, card free 4015 MiB, free RAM 11810 MB (26119 before) 
+try-on Q 'Whales, the largest animals to have ever lived on Earth, sing complex songs that can travel hundreds of miles through th' 29 tokens (29 new) 150 tok/s, reply 52.6 tok/s
+try-on H2500-0 ok 20011 -> '20011' | 2520 tokens (2520 new) 3554 tok/s | least free RAM 11349 MB
+try-on H2500-1 ok 23148 -> '23148' | 2484 tokens (2484 new) 3813 tok/s | least free RAM 11071 MB
+try-on H2500-2 ok 26285 -> '26285' | 2897 tokens (2897 new) 4276 tok/s | least free RAM 10814 MB
+try-on H2500-3 ok 29422 -> '**29422**' | 2670 tokens (2670 new) 4157 tok/s | least free RAM 10607 MB
+try-on H10000-0 ok 40013 -> '**40013**' | 9481 tokens (9481 new) 5464 tok/s | least free RAM 10115 MB
+try-on H10000-1 ok 42724 -> '42724' | 11206 tokens (11206 new) 6096 tok/s | least free RAM 9614 MB
+try-on H10000-2 ok 45435 -> '**45435**' | 9828 tokens (9828 new) 5230 tok/s | least free RAM 8950 MB
+try-on L0 ok 61007 -> '61007' | 59522 tokens (59522 new) 7238 tok/s | least free RAM 7632 MB
+    then 'The text is documentation for **tierlm**, a Windows application that runs large language models locally by splitting them across GPU memory, system RAM, and SSD storage, with a focus on mixture-of-experts models where only a few "experts" are needed per token. It covers the engine\'s architecture (how tokens are produced, how models are split across memory tiers, speculative decoding, hot-expert ca'
+try-on TOTAL 8 of 8 codes right; least free RAM 7632 MB (26119 before the load); card free now 799 MiB; server alive
+   | engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+   | VRAM lent to experts: 120 VRAM parts in a 18.6 GB address range, 6.70 GB of it mapped now
+   | VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+   | engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+   | engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 40 of 40 layers; 225 places in the copy buffers' own 379 MB, no more card memory
+   | VRAM lent: 1967 experts in VRAM beyond the fixed set (3.48 GB): the card is full
+   | engine: experts in RAM: 3403 windows answered by the CPU worker (698.4 ms busy), 0 refused, 0 cancelled
+   | engine: long prompts: 27 pieces were read with experts sent ahead of the picks (271.52 GB ahead, 0.00 GB after the picks)
+   | ejected: the model; its memory is free again
+   [15:57:08 compilers running: 11]

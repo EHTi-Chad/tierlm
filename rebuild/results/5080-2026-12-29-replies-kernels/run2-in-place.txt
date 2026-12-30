@@ -1,0 +1,22 @@
+NVIDIA GeForce RTX 5080, 84 SMs, seed 11
+bit for bit, layout Qwen4 (grouped, sigmoid): 90 cases so far, 0 wrong
+  a chain of 60 checks, 256 tokens kept: 0 numbers differ
+  against double, 8 tokens, 5 kept, old: outputs 6.844e-03 (8-bit rounding included), memory 1.079e-07
+  against double, 8 tokens, 5 kept, new: outputs 6.844e-03 (8-bit rounding included), memory 1.079e-07
+  broken on purpose (a token too few kept; one number of the memory off by its last bit; one number of token 2 wrong: tokens 0 and 1 the same, later ones not): noticed 3 of 3
+bit for bit, layout the other (i %% 16, silu): 180 cases so far, 0 wrong
+  a chain of 60 checks, 256 tokens kept: 0 numbers differ
+right: every case the same to the last bit
+times, ms for 30 layers: median [10%, 90%] of 60, the ways in turns; the graph without the middle taken off (column 'without')
+ tokens | old, as it is          new                    less    | old, GDN=1             old, GDN=2 GROUP=4     | without  commit
+    1   | 0.308 [0.307, 0.311]   0.318 [0.317, 0.320]   -0.010  | 0.297 [0.294, 0.297]   0.328 [0.326, 0.330]   | 0.064    0.154
+        | (a plain step: the memory written)  new, the convolution's state in its own launch: 0.362 [0.360, 0.364]
+    2   | 0.291 [0.289, 0.293]   0.188 [0.188, 0.190]    0.102  | 0.277 [0.276, 0.278]   0.293 [0.291, 0.293]   | 0.068    0.157
+    3   | 0.354 [0.352, 0.356]   0.201 [0.200, 0.203]    0.153  | 0.336 [0.336, 0.337]   0.334 [0.332, 0.334]   | 0.079    0.157
+    4   | 0.401 [0.399, 0.402]   0.217 [0.215, 0.218]    0.184  | 0.399 [0.399, 0.401]   0.379 [0.379, 0.381]   | 0.077    0.156
+    5   | 0.526 [0.524, 0.527]   0.228 [0.227, 0.229]    0.299  | 0.485 [0.483, 0.490]   0.508 [0.508, 0.510]   | 0.087    0.157
+    6   | 0.569 [0.569, 0.571]   0.244 [0.243, 0.246]    0.326  | 0.545 [0.545, 0.547]   0.551 [0.551, 0.553]   | 0.091    0.157
+    7   | 0.613 [0.612, 0.614]   0.254 [0.254, 0.256]    0.359  | 0.604 [0.602, 0.604]   0.590 [0.590, 0.592]   | 0.101    0.161
+    8   | 0.667 [0.666, 0.669]   0.271 [0.269, 0.272]    0.397  | 0.666 [0.665, 0.668]   0.635 [0.633, 0.637]   | 0.101    0.161
+   12   | 0.917 [0.915, 0.918]   0.324 [0.323, 0.326]    0.594  | 0.926 [0.924, 0.926]   0.883 [0.881, 0.885]   | 0.124    0.167
+   16   | 1.196 [1.196, 1.198]   0.377 [0.375, 0.378]    0.820  | 1.219 [1.217, 1.221]   1.161 [1.159, 1.162]   | 0.146    0.175

@@ -1,0 +1,9 @@
+off, turn 1: loaded in 42 s
+   python    900 tok  465.6 tok/s, 10.92 ms a check, 5.08 words a check
+five, turn 1: loaded in 42 s
+   python    900 tok  506.2 tok/s, 10.05 ms a check, 5.08 words a check
+
+averages, every run in brackets
+  python  five        506.2  (506.2)
+  python  off         465.6  (465.6)
+  python  the same text in all 2 runs

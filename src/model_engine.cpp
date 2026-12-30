@@ -190,7 +190,7 @@ tlm::q4x::Mat q4t(const Tensor* t) {
     return w;
 }
 // The word table for chained MTP guesses: on the card, or in pinned RAM the card reads a row of at a time (TIERLM_Q4X_WORDS_RAM=0: not).
-bool mtp_words(const Tensor* t, tlm::q4x::Mat& out, bool emu) {
+bool mtp_words(const Tensor* t, tlm::q4x::Mat& out, bool emu, bool say = true) {
     if (!t) return false;
     if (emu || on_card(t)) { out = q4t(t); return true; }
     static const bool off = std::getenv("TIERLM_Q4X_WORDS_RAM") && std::getenv("TIERLM_Q4X_WORDS_RAM")[0] == '0';
@@ -201,7 +201,7 @@ bool mtp_words(const Tensor* t, tlm::q4x::Mat& out, bool emu) {
     // (its last byte too, at the same distance: the whole table is mapped)
     const size_t last = tmem::bytes(t) - 1;
     if (d && tlm::q4x::card_reads(a + last) != (const uint8_t*)d + last) d = nullptr;
-    if (!off) std::fprintf(stderr, d ? "engine: MTP guesses read the word table in RAM from the card\n" : "engine: the word table is in RAM and the card can't read it: MTP guesses go one at a time\n");
+    if (!off && say) std::fprintf(stderr, d ? "engine: MTP guesses read the word table in RAM from the card\n" : "engine: the word table is in RAM and the card can't read it: MTP guesses go one at a time\n");
     if (!d) return false;
     out = q4t(t);
     out.data = (decltype(out.data))d;
@@ -218,6 +218,7 @@ const float* q4f(const Tensor* t) { return t && t->type == NT_F32 ? (const float
 void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len);
 tlm::q4x::Model nc_model;                        // (NemoChonk: set by engine_make just before tlm_create_)
 void* nc_create(int dev, const void*, char* err, size_t err_len) { return q4x_open(dev, nc_model, err, err_len); }
+bool q4x_picks_rtx50 = false;                    // (only for the page's expert map: the engine drops them but for Qwen4 on an RTX 50)
 bool q4x_want_picks = false;                     // (experts that follow the conversation: every step's picks come back)
 bool q4x_own_prompts = false;                 // Options::prompts
 void* (*q4x_prompt_range)(void*, size_t) = nullptr;   // Options::prompt_range
@@ -287,6 +288,7 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len) {
     o.want_hidden = q4x_want_hidden;
     o.tap_layers = q4x_tap_layers;
     o.want_picks = q4x_want_picks;
+    o.picks_rtx50 = q4x_picks_rtx50;
     o.prompts = q4x_own_prompts;
     o.prefill_most = q4x_prefill_most;
     o.prompt_range = q4x_prompt_range; o.prompt_range_user = q4x_prompt_range_user;
@@ -1741,6 +1743,7 @@ bool Model::engine_make() {
             }
             d.pred = D.sel.pred; d.succ = D.sel.succ;
             if (tok_embd_ && (emu || on_card(tok_embd_))) d.embd = q4t(tok_embd_);   // (else the guess's two rows from the host)
+            else if (const char* b = std::getenv("TIERLM_Q4X_DFL_BESIDE"); b && b[0] == '1') (void)mtp_words(tok_embd_, d.embd_ram, false, false);
             d.on = true;
             for (const Tensor* t : card) if (!t || (!emu && !on_card(t))) d.on = false;
             // the drafter's head over a draft vocabulary of 32K rows by default (the lowest ids, then the conversation's
@@ -1757,7 +1760,10 @@ bool Model::engine_make() {
     q4x_prefill_most = dense_in_ram() ? dense_piece() : prompt_piece_ > 2048 && prompt_room_mb_ > 0 ? prompt_piece_ : prompt_most_;
     q4x_prompt_range = prompt_lend_ && lend_buf_ ? +[](void* u, size_t n) { return ((Model*)u)->prompt_range(n); } : nullptr;
     q4x_prompt_range_user = this;
-    q4x_want_picks = v2 && hp.n_expert > 0 && !q4x_ramx.empty() && !env_off("TIERLM_Q4X_PICKS");
+    // (with every expert in VRAM too, for the page's expert map and the learned use: Qwen4 on an RTX 50; TIERLM_Q4X_PICKS=1: any; =0: never)
+    const char* const pk = std::getenv("TIERLM_Q4X_PICKS");
+    q4x_picks_rtx50 = q4x_ramx.empty() && !(pk && pk[0] == '1');
+    q4x_want_picks = v2 && hp.n_expert > 0 && !env_off("TIERLM_Q4X_PICKS");
 #endif
     tlm_ = tlm_create_(dev, &m, err, sizeof err);
 #if defined(TIERLM_Q4X_ENGINE)
@@ -2197,6 +2203,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
 #if defined(TIERLM_Q4X_ENGINE)
             q4x_ids = ids + c0;
 #endif
+            const auto t_piece = std::chrono::steady_clock::now();
             if (tlm_prefill_(tlm_, k, pos + c0, embd.empty() ? nullptr : embd.data() + (size_t)c0 * E, hp.any_ple() ? ple.data() + (size_t)c0 * pw : nullptr, last ? nl : 1, lg,
                              idx.data() + (size_t)c0 * nq_, want_hidden && !dfl_ ? res.hidden.data() + (size_t)c0 * hw : nullptr,
                              want_hidden && tw > 0 ? res.taps.data() + (size_t)c0 * tw : nullptr) != 0) {
@@ -2206,6 +2213,8 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
                 throw std::runtime_error("the engine's prompt read failed (" + why + "); load the model again");
             }
 #if defined(TIERLM_Q4X_ENGINE)
+            if (q4x_box && q4x_box == tlm_ && q4x_box->e)            // (Model info's "Long prompts")
+                prompt_sent(q4x_box->e->prefill_sent(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_piece).count());
             if (const int32_t* p = q4x_box && q4x_box == tlm_ && q4x_box->e ? q4x_box->e->prefill_picks() : nullptr) {   // [layer][token][pick] -> [token][layer][pick]
                 const int L = hp.n_layer, K = hp.n_expert_used;
                 const size_t at = prompt_picks_.size();
@@ -2244,6 +2253,9 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         };
 #endif
         gap_tick("window: the rest");
+#if defined(TIERLM_Q4X_ENGINE)
+        if (q4x_box && q4x_box == tlm_ && q4x_box->e) q4x_box->e->taps_stay = keep;
+#endif
         if (tlm_check_(tlm_, n, pos, ids, embd.data(), !ple.empty() ? ple.data() : nullptr, &tlm_chk_,
                        prod.data(), &nk, &no_, idx.data(), want_hidden && !dfl_ ? res.hidden.data() : nullptr,
                        want_taps ? res.taps.data() : nullptr) != 0) {
@@ -2432,7 +2444,9 @@ bool Model::engine_shared(const int32_t* ids, int n_tok, const std::vector<SeqGr
         joint = e->prefill_shared_refuse(segs.data(), (int)segs.size()).empty();
         if (joint) {
             e->prefill_ids = embd.empty() ? id.data() : nullptr;
+            const auto t_piece = std::chrono::steady_clock::now();
             check(e->prefill_shared(segs.data(), (int)segs.size(), embd.empty() ? nullptr : embd.data(), W ? ple.data() : nullptr, res.logits.data(), idx.data()));
+            prompt_sent(e->prefill_sent(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_piece).count());
             std::vector<int> col((size_t)n_tok);
             for (int i = 0; i < n_tok; ++i) col[i] = i;
             take_picks(e->prefill_picks(), n_tok, col.data(), n_tok);
@@ -2456,8 +2470,10 @@ bool Model::engine_shared(const int32_t* ids, int n_tok, const std::vector<SeqGr
             k = tlm::q4x::prefill_piece(n - c0, pm);
             e->set_prefill_seq(groups[g].seq);
             e->prefill_ids = embd.empty() ? id.data() + a + c0 : nullptr;
+            const auto t_piece = std::chrono::steady_clock::now();
             check(e->prefill(k, pos[a] + c0, embd.empty() ? nullptr : embd.data() + (size_t)(a + c0) * E, W ? ple.data() + (size_t)(a + c0) * W : nullptr, 1,
                              res.logits.data() + g * (size_t)V, idx.data() + (size_t)(a + c0) * nq, nullptr, nullptr));
+            prompt_sent(e->prefill_sent(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_piece).count());
             std::vector<int> col((size_t)k);
             for (int i = 0; i < k; ++i) col[i] = a + c0 + i;
             take_picks(e->prefill_picks(), k, col.data(), k);
@@ -2653,6 +2669,14 @@ bool Model::engine_mtp_chain(int32_t x, const float* h, int pos0, int k, std::ve
         std::fprintf(stderr, "\n");
     }
     return true;
+}
+
+bool Model::picks_back() const {
+#if defined(TIERLM_Q4X_ENGINE)
+    return q4x_box && q4x_box == tlm_ && q4x_box->e && q4x_box->e->last_picks();
+#else
+    return false;
+#endif
 }
 
 bool Model::engine_picks(int n_tok, std::vector<int32_t>& routing) {

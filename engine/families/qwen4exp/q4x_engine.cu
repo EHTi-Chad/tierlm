@@ -14,6 +14,8 @@
 #include "../../kernels/wtc.cuh"
 #include "../../kernels/wexp_tc.cuh"
 #include "../../kernels/wexp_pipe.cuh"
+#include "../../kernels/attn_in.cuh"
+#include "../../kernels/gdn_mid.cuh"
 #include "../../kernels/hc.cuh"
 #include "../../kernels/router.cuh"
 #include "../../kernels/experts.cuh"
@@ -259,6 +261,7 @@ public:
     // pointers) with its lists, so the graph is the same whatever the settings. Lists of draft candidates past kQs
     // entries (an MTP block sampled with a wide top_k) go in c_q, by a graph of their own (cgraphs[1]).
     static constexpr int kQs = 64;
+    static_assert(DFL_NEXT_U >= kSmpDraws + WMAX, "the uniforms of a guess behind a check");
     struct CheckIn {
         SmpJob job;
         int32_t tok[kSmpRows], flag[kSmpRows], n_guess, qn[kSmpRows];
@@ -284,6 +287,20 @@ public:
     bool xp_told = false;
     uint16_t * xp_h = nullptr; int * xp_cnt = nullptr;
     int xp_fit_gu = 8, xp_fit_dn = 16;      // blocks that fit the card at once
+    // TIERLM_Q4X_EX_HALF=1: the pipelined experts in half-size items, blocks of half the warps (wexp_pipe.cuh): the same bits. Off: not timed on the 5090 yet
+    bool xp_half = env_asked("TIERLM_Q4X_EX_HALF"), xph_told = false, xph_no = false;
+    // Six reply switches (GDN_ONE, PLAN_FAST, ATTN_ONE, TAPS_ONE, COMMIT_ASYNC, GROUP) and the direct picks: on for Qwen4 on an RTX 50, =0 turns one
+    // off; elsewhere off unless asked for (reply_switches(), called by build(); rebuild/results/5090-2026-12-29-replies)
+    // TIERLM_Q4X_GDN_ONE=1: DeltaNet's middle in a check a block a head (gdn_mid.cuh): the same bits. (Not TIERLM_Q4X_GDN_MID, the older fused launch.)
+    bool gdn_one = env_asked("TIERLM_Q4X_GDN_ONE");
+    bool gdn1_told = false, gdn1_no = false;
+    // TIERLM_Q4X_PLAN_FAST=1: the router lists the experts' groups without a walk (router_plan.cuh): the same plan
+    bool plan_fast = env_asked("TIERLM_Q4X_PLAN_FAST");
+    bool plan_told = false, plan_no = false;
+    // TIERLM_Q4X_ATTN_ONE=1: attention's five input products in one launch (attn_in.cuh): the same bits; N > 1: only in windows of up to N tokens
+    // (an RTX 5080: faster up to 4, slower from 8; a 5090: 0.1 ms a check faster. By default only on cards of its size)
+    bool attn_one = std::getenv("TIERLM_Q4X_ATTN_ONE") && std::atoi(std::getenv("TIERLM_Q4X_ATTN_ONE")) > 0, attn_told = false, attn_no = false;
+    const int attn_one_w = [] { const char * e = std::getenv("TIERLM_Q4X_ATTN_ONE"); const int v = e ? std::atoi(e) : 0; return v > 1 ? v : WMAX; }();
     float * yd = nullptr, * yex = nullptr;
     int32_t * picks = nullptr, * h_picks = nullptr;   // (Options::want_picks) [n_layer][WMAX][n_expert_used], the card's and the host's
     A8g * shq = nullptr;
@@ -291,6 +308,10 @@ public:
     Step * h_step = nullptr;
     float * h_embd = nullptr, * h_ple = nullptr, * h_logits = nullptr, * h_idx = nullptr, * h_hid = nullptr, * h_taps = nullptr;
     float * hid = nullptr, * taps = nullptr;              // device: drafter inputs (Options::want_hidden, tap_layers)
+    // TIERLM_Q4X_TAPS_ONE=1: a tap layer's rows in one launch (k_tap_rows) instead of a copy a token, and a check copies to the host once, the taps only
+    // when its caller reads them
+    bool taps_one = env_asked("TIERLM_Q4X_TAPS_ONE");
+    bool taps_host = true, taps_told = false;               // (the check being recorded: its taps go to the host)
     int32_t * h_tok = nullptr;
     // TIERLM_Q4X_MEM_LOG=1 (developers): the card's free memory as the engine is made and each graph captured
     static bool mem_log() { static const bool on = std::getenv("TIERLM_Q4X_MEM_LOG") && std::getenv("TIERLM_Q4X_MEM_LOG")[0] == '1'; return on; }
@@ -379,6 +400,14 @@ public:
     DflIn * h_dinc = nullptr;           // (dfl_take_taps' own update: its inputs, apart from the guess's h_din)
     // a check's rows from the card written at once, before the host's next guess (TIERLM_Q4X_DFL_CTX_NOW=0: by the guess)
     const bool dfl_ctx_now = !(std::getenv("TIERLM_Q4X_DFL_CTX_NOW") && std::getenv("TIERLM_Q4X_DFL_CTX_NOW")[0] == '0');
+    // TIERLM_Q4X_DFL_BESIDE=1: the drafter's context update and its next guess queued right behind a check, before the host knows what was kept: k_dfl_next makes
+    // the guess's inputs on the card from the accept step's report. The host then compares what the card used (anchor, position, uniforms)
+    // with what it would have sent; anything else and the guess is made again the usual way. Off: not timed on the 5090 yet
+    const bool dfl_beside = env_asked("TIERLM_Q4X_DFL_BESIDE");
+    DflNextIn * h_bin = nullptr, * d_bin = nullptr;         // (d_bin: where the card reads it; pinned host memory on NVIDIA)
+    struct Beside { bool on = false, took = false, stale = false, sample = false; int pos0 = 0, keep = 0, pos = 0; int32_t anchor = -1; float u[WMAX] = {}; } bs;
+    bool bs_rec = false, bs_fly = false, bs_told = false, bs_no = false;    // (one may still be running; the log lines were written)
+    long bs_n = 0, bs_used = 0, bs_words = 0;
     bool dfl_emb_rows = false;          // the block from bemb's rows (dfl_debug; Drafter::embd unset: the anchor's row copied in)
     bool dfl_mask_rows = false;         // bemb's rows 1.. hold the mask token's
     float * h_demb = nullptr;           // pinned: the anchor's row
@@ -391,6 +420,8 @@ public:
 #if !defined(TLM_HOST_EMU)
     cudaEvent_t dfl_ev[kDflRounds] = {};    // a round's copies have left its memory
     cudaGraphExec_t dmgraph = nullptr;      // a round without its copies
+    cudaEvent_t ev_chk = nullptr;           // (dfl_beside) a check's results are on the host
+    cudaGraphExec_t bsgraphs[WMAX + 1] = {};    // [the check's tokens]
 #endif
 
     // sizes
@@ -403,8 +434,9 @@ public:
     // next step, check or prompt read waits for it on the card (wait_commit), the host only in settle().
     Step * d_cmt = nullptr, * h_cmt = nullptr;
     bool cmt_pending = false;
-    // TIERLM_Q4X_COMMIT_ASYNC=1: the side-stream commit above; default: in the check's graph / accept()'s own graph with a
-    // host sync, as before (the async one crashed DFlash checks on the card, Dec 21, under investigation)
+    // TIERLM_Q4X_COMMIT_ASYNC=1: the side-stream commit above; off: in the check's graph / accept()'s own graph with a
+    // host sync, as before (it crashed DFlash checks on Dec 21; since the fixes of that week no fault in long chats on a 5080 and a 5090)
+    bool cmt_told = false;
     bool cmt_async = std::getenv("TIERLM_Q4X_COMMIT_ASYNC") && std::getenv("TIERLM_Q4X_COMMIT_ASYNC")[0] == '1';
     int ple_layer = -1;
 
@@ -646,8 +678,15 @@ public:
     }
     int * h_hcr_gave = nullptr;             // host memory: a wait inside a mixer passed its bound
     // the stream's end, and whether every mixer in it got what it waited for
-    bool sync_step(std::string & e2) {
-        if (!r_sync(stream, e2)) return false;
+    bool sync_step(std::string & e2) { return r_sync(stream, e2) && waits_ok(e2); }
+    // the check's end, with the drafter's work still running behind it (dfl_beside)
+    bool sync_check(std::string & e2) {
+#if !defined(TLM_HOST_EMU)
+        if (const cudaError_t e = cudaEventSynchronize(ev_chk); e != cudaSuccess) { e2 = std::string("the step failed: ") + cudaGetErrorString(e); return false; }
+#endif
+        return waits_ok(e2);
+    }
+    bool waits_ok(std::string & e2) {
         if (h_ple_ready && ((volatile int *) h_ple_ready)[1]) { e2 = "a check waited too long for its n-gram rows (TIERLM_Q4X_LATE_PLE=0 reads them first, as before)"; return false; }
         if (h_hcr_gave && *(volatile int *) h_hcr_gave) { e2 = "a mixer's wait for its first half ran out (TIERLM_Q4X_HC_READ=0 runs the mixers as before)"; return false; }
         return true;
@@ -745,9 +784,9 @@ public:
     // the kernel for them reads 16 bytes at a time (TIERLM_Q4X_FLOAT_WIDE=0: a number at a time, as until Dec 28; the same bits)
     const bool float_wide = !(std::getenv("TIERLM_Q4X_FLOAT_WIDE") && std::getenv("TIERLM_Q4X_FLOAT_WIDE")[0] == '0');
     // reads issued together instead of one after another, the same numbers: 1 the experts' last sum, 2 attention's values and parts, 4 DeltaNet lets the next
-    // launch load early (TIERLM_Q4X_GROUP: the sum of those wanted). Off: no gain on the 5080 with experts in RAM (5080-2026-12-28-replies), where 1 never
-    // runs; to be timed on a card that holds every expert
-    const int group_reads = std::getenv("TIERLM_Q4X_GROUP") ? std::atoi(std::getenv("TIERLM_Q4X_GROUP")) : 0;
+    // launch load early (TIERLM_Q4X_GROUP: the sum of those wanted). No gain on the 5080 with experts in RAM (5080-2026-12-28-replies), where 1 never
+    // runs; 1 is faster on a 5090 that holds every expert
+    int group_reads = std::getenv("TIERLM_Q4X_GROUP") ? std::atoi(std::getenv("TIERLM_Q4X_GROUP")) : 0;
     bool products(const std::vector<Prod> & all, const A8g * x, int xs, int k, int W, const char * what, int parts = 1, const ConvCfg * cv = nullptr,
                   const float * xf = nullptr, int xfs = 0) {
         std::vector<Prod> list = all;
@@ -814,6 +853,33 @@ public:
             list.swap(rest);
         }
         return err.empty();
+    }
+
+    // attention's input products in one launch, if they are what attn_in.cuh takes (false: the usual ones run)
+    bool attn_in_one(const std::vector<Prod> & l) {
+#if defined(TLM_HIP) || defined(TLM_HOST_EMU)
+        (void) l;
+        if (!attn_no) { attn_no = true; std::fprintf(stderr, "engine: TIERLM_Q4X_ATTN_ONE asked for, not used: this build has no kernel for it (NVIDIA builds only)\n"); }
+        return false;
+#else
+        AttnInArgs a;
+        std::memset(&a, 0, sizeof a);
+        bool ok = float_in;
+        for (const Prod & e : l) {
+            WgemvEpiArgs & p = e.w.type == T_Q8_0 ? a.q : a.f;
+            if ((e.w.type != T_Q8_0 && e.w.type != T_BF16) || p.nseg >= 4) { ok = false; break; }
+            p.s[p.nseg++] = e.s;
+        }
+        for (WgemvEpiArgs * p : {&a.q, &a.f}) { p->k = E; p->parts = 1; p->x = hq; p->x_stride = E / 32; p->n_dev = &cur->n; p->X = X; p->X_stride = (int64_t) HC * E; p->E = E; p->HC = HC; p->inj = injf; p->inj_stride = HC; }
+        a.f.xf = h; a.f.xf_stride = E; a.f.xf_wide = float_wide && wepi_wide_ok(T_BF16, a.f) ? 1 : 0;
+        if (!ok || a.q.nseg < 1 || a.f.nseg < 1 || !wtc2_ok(T_Q8_0, a.q)) {
+            if (!attn_no && std::getenv("TIERLM_Q4X_ATTN_ONE")) { attn_no = true; std::fprintf(stderr, "engine: TIERLM_Q4X_ATTN_ONE asked for, not used in some layers: their weights aren't Q8_0 with a BF16 indexer\n"); }
+            return false;
+        }
+        if (!attn_told) { attn_told = true; std::fprintf(stderr, "engine: attention's %d input products in one launch, windows of up to %d tokens (TIERLM_Q4X_ATTN_ONE)\n", a.q.nseg + a.f.nseg, std::min(attn_one_w, WMAX)); }
+        go("k_attn_in<T_BF16>", k_attn_in<T_BF16>, dim3((unsigned) attn_in_blocks(a, sms)), dim3(256), wtc2_d2_smem(), a);
+        return true;
+#endif
     }
 
 #if !defined(TLM_HIP)
@@ -1028,7 +1094,10 @@ public:
         const SnStreams streams(*this, two);            // (SenseNova-Loop: X, injf and HC are the two streams' from here on)
         if (!(two ? sn_mixer(L, false, W) : mixer(L.mix_attn, true, W, "attention mixer"))) return false;
         for (size_t j = 0; j < o.tap_layers.size(); ++j)       // a DFlash tap: this layer's attention input
-            if (o.tap_layers[j] == li)
+            if (o.tap_layers[j] == li && taps_one) {
+                const TapRowsP tr1{h, taps + j * E, (int) o.tap_layers.size() * E, E, cur};
+                go("k_tap_rows", k_tap_rows, dim3((unsigned) ((E / 4 + 255) / 256), W), dim3(256), 0, tr1);
+            } else if (o.tap_layers[j] == li)
                 for (int c = 0; c < W; ++c) copy(taps + ((size_t) c * o.tap_layers.size() + j) * E, h + (size_t) c * E, (size_t) E * 4, D2D);
         if (L.kind == DELTANET) {
             const int g = gdn_index[li], ps = CD + S * Hv;
@@ -1064,11 +1133,15 @@ public:
             if (!products(l, hq, E / 32, E, W, "DeltaNet in", 1, &cc, h, E)) return false;
             pmark(P_GDN);
             const GdnArgs ga = gdn_args(li);
+            const bool one = gdn_one && undo_mode && !shc && S == 128;
+            if (one && !gdn1_told) { gdn1_told = true; std::fprintf(stderr, "engine: DeltaNet's middle in a check: a block a head (TIERLM_Q4X_GDN_ONE=1)\n"); }
+            if (gdn_one && undo_mode && !one && !gdn1_no && env_asked("TIERLM_Q4X_GDN_ONE")) { gdn1_no = true; std::fprintf(stderr, "engine: TIERLM_Q4X_GDN_ONE asked for, not used in some checks: %s\n", shc ? "several conversations in one" : "memories of another size than 128"); }
             if (shc) {
                 go("k_gdn_sh", k_gdn_sh, dim3(Hv, 4), dim3(128), 0, ga);
                 go("k_gdn_conv_commit_sh", k_gdn_conv_commit_sh, dim3((CD + 255) / 256), dim3(256), 0, L.conv_state, shc, L.conv_next, (const float *) proj[g], ps, CD,
                    m.ssm_conv, (const int *) &cur->n);
-            } else if (undo_mode) go("k_gdn<1,0>", k_gdn<true, false>, dim3(Hv, 4), dim3(128), 0, ga);
+            } else if (one) go("k_gdn_one", k_gdn_one, dim3((unsigned) Hv), dim3(512), 0, ga);
+            else if (undo_mode) go("k_gdn<1,0>", k_gdn<true, false>, dim3(Hv, 4), dim3(128), 0, ga);
             else {
                 go("k_gdn<1,1>", k_gdn<true, true>, dim3(Hv, 4), dim3(128), 0, ga);
                 go("k_gdn_conv_commit", k_gdn_conv_commit, dim3((CD + 255) / 256), dim3(256), 0, L.conv_state, (const float *) proj[g], ps, CD,
@@ -1091,7 +1164,7 @@ public:
             l.push_back({L.wv, wseg(L.wv, WE_STORE, vv, nkv * hd)});
             if (L.qsa_ratio) { l.push_back({L.idx_q, wseg(L.idx_q, WE_STORE, iq, QH * D)}); l.push_back({L.idx_k, wseg(L.idx_k, WE_STORE, ik, D)}); }
             pmark(P_ATT_IN);
-            if (!products(l, hq, E / 32, E, W, "attention in", 1, nullptr, h, E)) return false;
+            if (!(attn_one && W <= attn_one_w && attn_in_one(l)) && !products(l, hq, E / 32, E, W, "attention in", 1, nullptr, h, E)) return false;
             pmark(P_ATT);
             AttnPrepArgs ap;
             std::memset(&ap, 0, sizeof ap);
@@ -1188,11 +1261,16 @@ public:
         ra.h = h; ra.h_stride = E; ra.hq = hq; ra.hq_stride = E / 32; ra.ne = m.n_expert; ra.k = E; ra.topk = NU;
         ra.mode = m.router_sigmoid ? RT_SIGMOID : RT_SOFTMAX; ra.bias = L.router_bias; ra.renorm = m.expert_renorm ? 1 : 0; ra.wscale = m.expert_scale != 0.0f ? m.expert_scale : 1.0f;
         if (m.d4) { ra.mode = RT_SQRT_SOFTPLUS; ra.table = L.d4.table; ra.tok = tok; }
-        ra.logits = rlog; ra.cnt = rcnt; ra.sel = sel; ra.wsel = wsel; ra.n_dev = &cur->n;
+        // The router writes its picks straight into the table that goes back to the host (want_picks), a row of 16 columns a layer: no copy a layer.
+        // (A prompt's pieces have rows of their own: copied, as before.) TIERLM_Q4X_PICKS: as the reply switches; off: a copy a layer, as before
+        const bool pick_row = pick_direct && picks && li < m.n_layer && (!sv_sel || sel == sv_sel);
+        int * const lsel = pick_row ? picks + (size_t) li * WMAX * NU : sel;
+        ra.logits = rlog; ra.cnt = rcnt; ra.sel = lsel; ra.wsel = wsel; ra.n_dev = &cur->n;
         const int rxi = li < (int) ramx_of.size() ? ramx_of[(size_t) li] : -1;
         const bool use_plan = rxi < 0 && !(std::getenv("TIERLM_Q4X_PLAN") && std::getenv("TIERLM_Q4X_PLAN")[0] == '0');
         const bool hot_b = rxi >= 0 && !m.d4 && hot_on();
         if (hot_b) { ra.slot_of = ramx[(size_t) rxi].slot_of; ra.hot = &cur->hot; }
+        if (plan_fast && !use_plan && !plan_no && env_asked("TIERLM_Q4X_PLAN_FAST")) { plan_no = true; std::fprintf(stderr, "engine: TIERLM_Q4X_PLAN_FAST asked for, not used in some layers: experts split between VRAM and RAM have no plan\n"); }
         if (use_plan) ra.plan = eplan;      // (wave 8) groups listed once by the router; TIERLM_Q4X_PLAN=0: each block scans
         // (a block a row pair, weights fetched before the wait: router.cuh k_router_x; TIERLM_Q4X_ROUTER2=0: k_router)
         if (m.d4) {                                     // (its own build of it: router_pick)
@@ -1206,6 +1284,18 @@ public:
             case T_F16: go("k_router_x<T_F16,HOT>", k_router_x<T_F16, kRxPer, false, kTopkMax, true>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra); break;
             default:    go("k_router_x<T_BF16,HOT>", k_router_x<T_BF16, kRxPer, false, kTopkMax, true>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra); break;
         }
+        else if (plan_fast && use_plan && router2_on() && router_x_ok(L.router.type, ra)) {
+            if (!plan_told) {
+                plan_told = true;
+                int whole = 0, all = 0;
+                for (int i = 0; i < m.n_layer; ++i) if (m.layers[i].router.data) { ++all; whole += i >= (int) ramx_of.size() || ramx_of[(size_t) i] < 0; }
+                std::fprintf(stderr, "engine: the experts' plan without a walk, in the %d of %d layers whose experts are all in VRAM (TIERLM_Q4X_PLAN_FAST=1)\n", whole, all);
+            }
+            const dim3 g((unsigned) router_x_blocks(ra));
+            if (L.router.type == T_F32) go("k_router_x<T_F32,FAST>", k_router_x<T_F32, kRxPer, false, kTopkMax, false, true>, g, dim3(kRxThreads), 0, ra);
+            else if (L.router.type == T_F16) go("k_router_x<T_F16,FAST>", k_router_x<T_F16, kRxPer, false, kTopkMax, false, true>, g, dim3(kRxThreads), 0, ra);
+            else go("k_router_x<T_BF16,FAST>", k_router_x<T_BF16, kRxPer, false, kTopkMax, false, true>, g, dim3(kRxThreads), 0, ra);
+        }
         else if (router2_on() && router_x_ok(L.router.type, ra)) switch (L.router.type) {
             case T_F32: go("k_router_x<T_F32>", k_router_x<T_F32>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra); break;
             case T_F16: go("k_router_x<T_F16>", k_router_x<T_F16>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra); break;
@@ -1217,7 +1307,7 @@ public:
 #undef X
             default: return fail(std::string("router weights of type ") + qtype_info(L.router.type).name);
         }
-        if (picks && li < m.n_layer) copy(picks + (size_t) li * WMAX * NU, sel, (size_t) W * NU * 4, D2D);
+        if (picks && li < m.n_layer && !pick_row) copy(picks + (size_t) li * WMAX * NU, sel, (size_t) W * NU * 4, D2D);
         pmark(P_EXPERTS);
         MbxPostArgs pa; MbxCombArgs ca;
         std::memset(&pa, 0, sizeof pa); std::memset(&ca, 0, sizeof ca);
@@ -1225,7 +1315,7 @@ public:
         const int cap2 = rxi >= 0 && ramx[(size_t) rxi].parts ? ramx[(size_t) rxi].cap : 0;
         if (rxi >= 0) {                                 // a split layer: the RAM picks posted to the CPU worker now
             const Ramx & rx = ramx[(size_t) rxi];
-            pa.sel = sel; pa.wsel = wsel; pa.topk = NU; pa.nmax = W; pa.n_expert = m.n_expert; pa.slot_of = rx.slot_of;
+            pa.sel = lsel; pa.wsel = wsel; pa.topk = NU; pa.nmax = W; pa.n_expert = m.n_expert; pa.slot_of = rx.slot_of;
             pa.x = h; pa.x_stride = E; pa.x_dim = E; pa.sel_v = r_selv; pa.where = r_where; pa.st = rx.st; pa.n_dev = &cur->n;
             mbx_bind_arrays(*(const Mailbox *) rx.host, rx.dev, &pa, &ca);
             if (rx.parts) { pa.share_max = share_max; pa.share_a = share_a; pa.share_b = share_b; pa.cap2 = rx.cap; pa.fetch = share_list; }
@@ -1252,7 +1342,7 @@ public:
                         L.down_s.type == T_Q8_0 && L.up_s.nb1 == L.gate_s.nb1 && mx_t(gm.type) && mx_t(L.down.type);
         const int Fs = (mx || sh_slot) && F2 != F ? F2 : 0, fbw = Fs ? (F > F2 ? F : F2) / 32 : 0;
         if (sh_slot || mx) { ep.shg = (const uint8_t *) L.gate_s.data; ep.shu = (const uint8_t *) L.up_s.data; ep.sh_row_bytes = (int64_t) L.gate_s.nb1; ep.sh_sc_g = ep.sh_sc_u = 1.0f; }
-        ep.F = F; ep.K = E; ep.topk = NU; ep.nmax = W; ep.sel = rxi >= 0 ? r_selv : sel; ep.x = hq; ep.x_stride = E / 32; ep.act = actq; ep.n_dev = &cur->n; ep.plan = use_plan ? eplan : nullptr;
+        ep.F = F; ep.K = E; ep.topk = NU; ep.nmax = W; ep.sel = rxi >= 0 ? r_selv : lsel; ep.x = hq; ep.x_stride = E / 32; ep.act = actq; ep.n_dev = &cur->n; ep.plan = use_plan ? eplan : nullptr;
         ep.Fs = Fs; ep.act_stride = fbw; ep.clamp = L.d4.clamp; ep.clamp_s = L.d4.clamp_s;
         // (wave 8) the experts on the int8 tensor cores, weights streamed (engine/kernels/wexp_tc.cuh), every width
         ExpDownArgs dshape;
@@ -1280,8 +1370,13 @@ public:
             if (!xp && !xp_told && env_asked("TIERLM_Q4X_EXP2")) { xp_told = true; std::fprintf(stderr, "experts: TIERLM_Q4X_EXP2: this file's experts don't fit the pipelined kernels; the usual ones run\n"); }
         }
         // (a layer with no expert in VRAM and its shared expert apart: nothing for the card's expert kernels)
+        if (xp_half && !xp && !xph_no) { xph_no = true; std::fprintf(stderr, "engine: TIERLM_Q4X_EX_HALF asked for, not used in some layers: %s\n", rxi >= 0 ? "their experts are split between VRAM and RAM, which other kernels run" : "the pipelined kernels don't run them"); }
         const bool no_vram = rxi >= 0 && ramx[(size_t) rxi].cap < 1 && !sh_slot;
         if (no_vram) {}
+        else if (xp && xp_half) {
+            if (!xph_told) { xph_told = true; std::fprintf(stderr, "engine: the experts in half-size items (%d and %d blocks fit the card; TIERLM_Q4X_EX_HALF=1)\n", xp_fit_gu, xp_fit_dn); }
+            go("k_xp_gate_up_h", k_xp_gate_up_h, dim3((unsigned) xp_gu_grid(xg, xp_fit_gu, true)), dim3(xp_threads(true)), xp_gu_smem(true), xg);
+        }
         else if (xp) go("k_xp_gate_up", k_xp_gate_up, dim3((unsigned) xp_gu_grid(xg, xp_fit_gu)), dim3(kXpThreads), xp_gu_smem(), xg);
         else if (mx) {
             const dim3 g((unsigned) ((Fs > F ? Fs : F) / 32), (unsigned) (W * NU + 1));
@@ -1315,7 +1410,7 @@ public:
         dp.d = (const uint8_t *) L.down.data; dp.row_bytes = (int64_t) L.down.nb1; dp.exp_bytes = (int64_t) L.down.nb2; dp.sc = L.sc_down;
         if (sh_slot || mx) { dp.shd = (const uint8_t *) L.down_s.data; dp.sh_row_bytes = (int64_t) L.down_s.nb1; dp.sh_sc = 1.0f; dp.sg = L.gate_inp_s.data ? sgraw : nullptr; }
         if (cap2) { dp.cap2 = cap2; dp.d2 = share_at[3]; }
-        dp.E = E; dp.F = F; dp.topk = NU; dp.nmax = W; dp.sel = rxi >= 0 ? r_selv : sel; dp.wsel = wsel; dp.act = actq; dp.yd = yd; dp.cnt = ecnt; dp.n_dev = &cur->n; dp.plan = use_plan ? eplan : nullptr;
+        dp.E = E; dp.F = F; dp.topk = NU; dp.nmax = W; dp.sel = rxi >= 0 ? r_selv : lsel; dp.wsel = wsel; dp.act = actq; dp.yd = yd; dp.cnt = ecnt; dp.n_dev = &cur->n; dp.plan = use_plan ? eplan : nullptr;
         dp.group = group_reads & 1;
         dp.Fs = Fs; dp.act_stride = fbw;
         const bool apart = L.down_s.data && !sh_slot && !mx;   // (then the block's sum is stored, the shared part added, one add kernel)
@@ -1328,7 +1423,8 @@ public:
         else if (xp) {
             const int fs = xd.e.Fs;
             xd.e = dp; xd.e.Fs = fs; xd.e.act_stride = 0; xd.e.cnt = xp_cnt; xd.h = xg.h; xd.h_stride = xg.h_stride;
-            go("k_xp_down", k_xp_down, dim3((unsigned) xp_down_grid(xd, xp_fit_dn)), dim3(kXpThreads), xp_down_smem(), xd);
+            if (xp_half) go("k_xp_down_h", k_xp_down_h, dim3((unsigned) xp_down_grid(xd, xp_fit_dn, true)), dim3(xp_threads(true)), xp_down_smem(true), xd);
+            else go("k_xp_down", k_xp_down, dim3((unsigned) xp_down_grid(xd, xp_fit_dn)), dim3(kXpThreads), xp_down_smem(), xd);
         } else if (mx) {
             switch (L.down.type) {
 #define X(T) case T: if constexpr (XcOk<T>::v) if (xmx) { go("k_exp_down_tc_mx<" #T ",Q8_0>", k_exp_down_tc_mx<T, T_Q8_0>, dim3(E / 32, W * NU + 1), dim3(128), wexp_down_smem<T>(), dp); break; } \
@@ -1395,12 +1491,12 @@ public:
         copy(hc_out, c_out, sizeof(CheckOut), D2H);
         if (o.want_hidden) copy(h_hid, hid, (size_t) W * hid_w() * 4, D2H);
         if (picks) copy(h_picks, picks, (size_t) pick_rows() * WMAX * m.n_expert_used * 4, D2H);
-        if (!o.tap_layers.empty()) copy(h_taps, taps, (size_t) W * o.tap_layers.size() * E * 4, D2H);
+        if (!o.tap_layers.empty() && taps_host) copy(h_taps, taps, (size_t) W * o.tap_layers.size() * E * 4, D2H);
         if (m.n_qsa > 0) copy(h_idx, idxk, (size_t) W * m.n_qsa * m.qsa_dim * 4, D2H);
         return err.empty();
     }
 #if !defined(TLM_HOST_EMU)
-    cudaGraphExec_t cgraphs[2][WMAX + 1] = {};             // [draft candidates in c_q]
+    cudaGraphExec_t cgraphs[4][WMAX + 1] = {};             // [draft candidates in c_q, + 2: the taps not copied to the host]
     cudaGraphExec_t agraphs[WMAX + 1] = {};
 #endif
 #if !defined(TLM_HOST_EMU)
@@ -1408,6 +1504,7 @@ public:
 #endif
     // rec() (the commit) as a graph on the side stream behind what the main stream has queued so far
     bool commit_async(int which, const char * kind, const std::function<bool()> & rec) {
+        if (!cmt_told) { cmt_told = true; std::fprintf(stderr, "engine: the kept state is written on a stream of its own (%s; TIERLM_Q4X_COMMIT_ASYNC=1)\n", gdn_ctr ? "with the fused DeltaNet middle" : "the DeltaNet middle in 3-4 launches"); }
 #if defined(TLM_HOST_EMU)
         (void) which;
         return run_rec(nullptr, kind, 1, rec);
@@ -1497,10 +1594,15 @@ public:
             j.q_stride = (int) ((big_q ? sizeof(SmpDraftCand) : sizeof(in.q[0])) / 4);
         }
         const int W = n;
+        const bool stay = std::exchange(taps_stay, false), behind = bs_ready(n, r, stay && !out_taps);
+        bs.on = false;
+        if (behind && bs_fly) { std::string e3; if (!r_sync(stream, e3)) { err = e3; return 1; } bs_fly = false; }   // (h_bin is about to be written)
+        bool committed = false;
         RamGuard rg(this);
         wait_commit();
         const double pt1 = prof_every ? now_ms() : 0.0;
 #if defined(TLM_HOST_EMU)
+        (void) behind;
         bool rec = true;
         for (const GraphLine & g : glines) if (g.kind == "accept" && g.width == W) rec = false;
         if (rec) begin_hash();
@@ -1510,7 +1612,13 @@ public:
         if (rec) end_hash("accept", W);
         if (!ok) return 1;
 #else
-        cudaGraphExec_t & gx = cgraphs[big_q ? 1 : 0][W];
+        taps_host = !(taps_one && !out_taps);
+        struct TapsBack { bool & f; ~TapsBack() { f = true; } } taps_back{taps_host};
+        if (taps_one && !taps_told && !o.tap_layers.empty() && !taps_host) {
+            taps_told = true;
+            std::fprintf(stderr, "engine: the drafter's %d taps: one launch each, a check's rows stay on the card (TIERLM_Q4X_TAPS_ONE=1)\n", (int) o.tap_layers.size());
+        }
+        cudaGraphExec_t & gx = cgraphs[(big_q ? 1 : 0) + (taps_host ? 0 : 2)][W];
         if (o.graphs && !prof_uncaptured()) {
             pgraph = true;
             if (!gx) {
@@ -1536,6 +1644,12 @@ public:
                 ple_ready(1);                               // (either way: the card isn't left waiting)
                 if (!ok) { std::string e3; (void) r_sync(stream, e3); err = "the n-gram rows couldn't be read"; return 1; }
             }
+            if (behind) {
+                // (the state's commit forks off before the drafter's work, or it would wait for it; it reads its count on the card)
+                if (W > 1 && gdn_tab && cmt_async) { if (!commit_async(0, "commit-after-check", [&] { return commits(W, true); })) return 1; committed = true; }
+                gap_was = gap_g;
+                if (!bs_launch(W, pos0)) return 1;
+            }
         } else {
             prof_begin(false);
             const bool ok = record_check(W, big_q);
@@ -1544,7 +1658,7 @@ public:
         }
 #endif
         std::string e2;
-        if (!sync_step(e2)) { err = e2; return 1; }
+        if (!(behind ? sync_check(e2) : sync_step(e2))) { err = e2; return 1; }
         if (!rg.finish()) { err = "the RAM experts' worker didn't answer this check"; return 1; }
         gap_host(6);
         if (o.graphs) gap_take(W);
@@ -1553,11 +1667,19 @@ public:
         rep.n_keep = hr.n_keep; rep.n_out = hr.n_out; rep.stop = hr.stop != 0;
         for (int i = 0; i < 16; ++i) rep.tokens[i] = hr.tokens[i];
         if (r.temperature > 0.0f) r.rng->discard((unsigned long long) hc_out->drawn);
+        if (behind) {                                       // (what k_dfl_next made of the same report)
+            bs = Beside{};
+            bs.on = hr.n_out > 0 && hr.n_out <= WMAX; bs.sample = h_bin_fill; bs.pos0 = pos0; bs.keep = hr.n_keep + 1; bs.pos = pos0 + bs.keep;
+            bs.anchor = bs.on ? hr.tokens[hr.n_out - 1] : -1;
+            const int dr = h_bin_fill ? hc_out->drawn : 0;
+            if (dr < 0 || dr > DFL_NEXT_U - WMAX) bs.on = false;
+            for (int c = 0; bs.on && h_bin_fill && c < m.dfl.block - 1; ++c) bs.u[c] = bs_u[dr + c];
+        }
         if (out_hid && o.want_hidden) std::memcpy(out_hid, h_hid, (size_t) n * hid_w() * 4);
         if (out_taps && !o.tap_layers.empty()) std::memcpy(out_taps, h_taps, (size_t) n * o.tap_layers.size() * E * 4);
         if (out_idx && m.n_qsa > 0) std::memcpy(out_idx, h_idx, (size_t) n * m.n_qsa * m.qsa_dim * 4);
         if (prof_every) prof_take(PK_CHECK, W, pgraph, pt0, pt1, pt2, now_ms());
-        if (W > 1 && gdn_tab && cmt_async && !commit_async(0, "commit-after-check", [&] { return commits(W, true); })) return 1;
+        if (W > 1 && gdn_tab && cmt_async && !committed && !commit_async(0, "commit-after-check", [&] { return commits(W, true); })) return 1;
         return 0;
     }
 
@@ -1797,6 +1919,7 @@ public:
             if (ids[i] >= 0 && ids[i] < m.n_vocab && !sh_in[(size_t) ids[i]]) { sh_in[(size_t) ids[i]] = 1; sh_host.push_back(ids[i]); }
         const int added = (int) sh_host.size() - first;
         if (added == 0) return 0;
+        bs.stale = true;                                    // (a guess queued behind the last check was made without these words; this follows it on the stream)
         r_copy(sh_ids + first, sh_host.data() + first, (size_t) added * 4, H2D, stream);
         const int nn = (int) sh_host.size();
         r_copy(sh_n, &nn, 4, H2D, stream);
@@ -2066,14 +2189,14 @@ public:
     // W context rows (h_dtaps, positions in DflIn::sc) -> fc, hidden norm -> each layer's keys (normed, rotated) and
     // values, f16 into the ring rows pos % window
     struct ProdT { bool & f; bool was; ProdT(bool & x, bool on) : f(x), was(x) { f = on; } ~ProdT() { f = was; } };
-    bool dfl_ctx_part(int W, bool there = false) {          // (there: the rows are in dtap already, as with pend_dev)
+    bool dfl_ctx_part(int W, bool there = false, const float * from = nullptr) {   // (there: the rows are in dtap already, as with pend_dev; from: they are there)
         const ProdT pt(prod_t, dfl_tier_t && tiles_ok), ptc(prod_tc, dfl_tc()), pdf(prod_dfl, true);
         const Drafter & d = m.dfl;
         const int KD = d.n_kv * d.head_dim;
         const Step * st = &d_din->sc;
         cur = &d_din->sc;
-        if (!pend_dev && !there) copy(dtap, h_dtaps, (size_t) W * TW * 4, H2D);   // (pend_dev: the rows are in dtap already)
-        go("k_quant", k_quant, dim3(qblocks(W, TW)), dim3(128), 0, (const float *) dtap, TW, TW, dtapq, TW / 32, st);
+        if (!pend_dev && !there && !from) copy(dtap, h_dtaps, (size_t) W * TW * 4, H2D);   // (pend_dev: the rows are in dtap already)
+        go("k_quant", k_quant, dim3(qblocks(W, TW)), dim3(128), 0, from ? from : (const float *) dtap, TW, TW, dtapq, TW / 32, st);
         dprof_mark(1);
         if (!products({{d.fc, wseg(d.fc, WE_STORE, dx, E)}}, dtapq, TW / 32, TW, W, "drafter fc")) return false;
         dfl_norm_go(nullptr, dx, dfl_hnorm, nullptr, dxq, W, st);
@@ -2105,12 +2228,12 @@ public:
             EmbedP ep;
             std::memset(&ep, 0, sizeof ep);
             ep.X = bres; ep.E = E; ep.HC = 1; ep.st = sb; ep.scale = 1.0f;
-            if (dfl_emb_rows || !d.embd.data) {
+            if (dfl_emb_rows || (!d.embd.data && !bs_rec)) {
                 if (!dfl_emb_rows) copy(bemb, h_demb, (size_t) E * 4, H2D);
                 ep.rows = bemb;
             }
             else {
-                const Mat & te = d.embd;
+                const Mat & te = d.embd.data ? d.embd : d.embd_ram;
                 ep.tok = d_din->ids; ep.table = (const uint8_t *) te.data; ep.type = te.type; ep.row_bytes = (int64_t) te.nb1;
                 ep.blk = qtype_info(te.type).blk; ep.bbytes = qtype_info(te.type).bytes;
             }
@@ -2271,6 +2394,7 @@ public:
         if (!m.dfl.on || family) { err = "no DFlash drafter in this engine"; return 1; }
         if (o.tap_layers.empty() || !taps) { err = "this engine keeps no taps"; return 1; }
         if (n <= 0) return 0;
+        if (bs.on && !bs.took && bs.pos0 == pos0 && bs.keep == n && pend_n == 0) { bs.took = true; return 0; }   // (written behind the check already: bs_launch)
         if (dfl_drop_ahead()) return 1;
         if (n > WMAX) { err = "more taps than a step has"; return 1; }
         int off = 0;
@@ -2302,15 +2426,97 @@ public:
     // a guess started ahead: what it was made for; its results are good until the next guess or change of the context
     struct Ahead { bool on = false; int32_t anchor = -1; int pos = -1; bool sample = false; float u[WMAX] = {}; } ahead;
     int dfl_drop_ahead() {                                  // (its inputs and results are about to be written again: it ends first)
+        bs.on = false;                                      // (one queued behind a check has inputs of its own, and what follows it on the stream comes after it)
         if (!ahead.on) return 0;
         ahead.on = false;
         std::string e2;
         if (!r_sync(stream, e2)) { err = e2; return 1; }
+        bs_fly = false;
         return 0;
+    }
+    // may this check have the context update and the next guess queued behind it?
+    bool bs_ready(int n, const CheckRules & r, bool stay) {
+        if (!dfl_beside || !stay || !m.dfl.on) return false;
+        const char * why = !h_bin ? "no memory for it" : !m.dfl.embd.data && !m.dfl.embd_ram.data ? "the word table isn't where the card can read it" : !o.graphs || prof_uncaptured() ? "no captured graphs here" :
+                           dprof_mode ? "the drafter is being timed in parts" : nullptr;
+#if defined(TLM_HOST_EMU)
+        why = "not in the emulator";
+#endif
+        if (why) { if (!bs_no) { bs_no = true; std::fprintf(stderr, "engine: TIERLM_Q4X_DFL_BESIDE asked for, not used: %s\n", why); } return false; }
+        if (pend_n > 0 || n > dfl_cap) return false;
+        // the uniforms the host will draw for that guess: the generator's outputs right after those the accept step uses, however many those are
+        h_bin_fill = r.temperature > 0.0f;
+        if (h_bin_fill) {
+            struct Given { typedef std::mt19937::result_type result_type; const result_type * v; static constexpr result_type (min)() { return (std::mt19937::min)(); }
+                           static constexpr result_type (max)() { return (std::mt19937::max)(); } result_type operator()() { return *v++; } };
+            std::mt19937 g = *r.rng;
+            std::mt19937::result_type raw[DFL_NEXT_U + 4];
+            for (auto & x : raw) x = g();
+            std::uniform_real_distribution<float> ud(0.0f, 1.0f);
+            for (int j = 0; j < DFL_NEXT_U; ++j) {
+                Given q{raw + j};
+                bs_u[j] = ud(q);
+                if (q.v != raw + j + 1) { if (!bs_no) { bs_no = true; std::fprintf(stderr, "engine: TIERLM_Q4X_DFL_BESIDE asked for, not used: a uniform isn't one of the generator's numbers here\n"); } return false; }
+            }
+        }
+        return true;
+    }
+    bool h_bin_fill = false; float bs_u[DFL_NEXT_U] = {};
+#if !defined(TLM_HOST_EMU)
+    // behind the check of W tokens at pos0 just launched
+    bool bs_launch(int W, int pos0) {
+        if (!ev_chk && cudaEventCreateWithFlags(&ev_chk, cudaEventDisableTiming) != cudaSuccess) { (void) cudaGetLastError(); ev_chk = nullptr; return fail("no event for the check's end"); }
+        if (cudaEventRecord(ev_chk, stream) != cudaSuccess) return fail("the check's event failed");
+        const Drafter & d = m.dfl;
+        DflNextIn & in = *h_bin;
+        in.pos0 = pos0; in.block = d.block; in.mask_id = d.mask_id; in.vocab = m.n_vocab; in.sample = h_bin_fill ? 1 : 0; in.sharp = dfl_sharp;
+        std::memcpy(in.u, bs_u, sizeof in.u);
+        if (gaps_on) gap_r = 1 - gap_r;                     // (the guess belongs to the next round: gap_take)
+        gap_mark(0);
+        const bool ok = run_rec(&bsgraphs[W], "dflash-behind", W, [&] {
+            cur = &d_din->sb;
+            if ((void *) d_bin != (void *) h_bin) copy(d_bin, h_bin, sizeof(DflNextIn), H2D);
+            go("k_dfl_next", k_dfl_next, dim3(1), dim3(32), 0, d_din, (const DflNextIn *) d_bin, (const int32_t *) &c_out->rep.n_keep, (const int32_t *) &c_out->rep.n_out,
+               (const int32_t *) c_out->rep.tokens, (const int32_t *) &c_out->drawn);
+            bs_rec = true;                              // (the anchor's row from the word table, wherever it is)
+            const bool done = dfl_ctx_part(W, false, taps) && dfl_block_part();
+            bs_rec = false;
+            return done;
+        });
+        gap_mark(1);
+        if (gaps_on) { gap_r = 1 - gap_r; gap_g = gap_was; }
+        if (!ok) return false;
+        r_kick(stream);
+        bs_fly = true; ++bs_n;
+        if (!bs_told) { bs_told = true; std::fprintf(stderr, "engine: the drafter's context update and next guess run right behind each check, without the host between (TIERLM_Q4X_DFL_BESIDE=1)\n"); }
+        if (bs_n == 64 || bs_n == 512 || bs_n % 4096 == 0)
+            std::fprintf(stderr, "engine: guesses queued behind a check: %ld, used %ld (%ld of them made before the newest words joined the draft vocabulary), not used %ld (a reply's end, a rest of the drafter)\n",
+                         bs_n, bs_used, bs_words, bs_n - 1 - bs_used);
+        return true;
+    }
+#endif
+    bool gap_was = false;
+    // the guess queued behind the last check, if it is the one wanted now: then it is the guess started ahead
+    bool bs_adopt(int32_t anchor, int pos, const float * uniforms) {
+        const bool in = bs.on && bs.took;
+        bs.on = false;
+        if (!in || pend_n > 0) return false;
+        bool same = bs.anchor == anchor && bs.pos == pos && bs.sample == (uniforms != nullptr);
+        for (int c = 0; same && uniforms && c < m.dfl.block - 1; ++c) same = bs.u[c] == uniforms[c];
+        if (!same) return false;
+        ahead.on = true; ahead.anchor = anchor; ahead.pos = pos; ahead.sample = bs.sample;
+        for (int c = 0; c < WMAX; ++c) ahead.u[c] = bs.u[c];
+        ++bs_used; bs_words += bs.stale;                    // (made before the last words joined the draft vocabulary: its candidates and their chances are its own, so still a right guess)
+#if !defined(TLM_HOST_EMU)
+        gap_host(0); gap_host(1);
+        if (gaps_on) gap_g = true;
+#endif
+        return true;
     }
     int dfl_guess_ahead(int32_t anchor, int pos, const float * uniforms, const float * rows) override {
         const Drafter & d = m.dfl;
         if (!d.on || family || dprof_mode || pend_n > 0 || (!d.embd.data && (!rows || !dfl_mask_rows)) || anchor < 0 || anchor >= m.n_vocab || pos < 0 || !o.graphs) return 1;
+        if (bs.on && !ahead.on && bs_adopt(anchor, pos, uniforms)) return 0;
         if (dfl_drop_ahead()) return 1;
         if (!d.embd.data) std::memcpy(h_demb, rows, (size_t) E * 4);
         dfl_stage(0);
@@ -2374,6 +2580,7 @@ public:
         const Drafter & d = m.dfl;
         const int B = d.block, S1 = B - 1, K = d.sel_k;
         if (anchor < 0 || anchor >= m.n_vocab || pos < 0) { err = "a guess out of range"; return 1; }
+        if (bs.on && !ahead.on) (void) bs_adopt(anchor, pos, uniforms);
         bool same = ahead.on && ahead.anchor == anchor && ahead.pos == pos && ahead.sample == (uniforms != nullptr) && pend_n == 0;
         for (int c = 0; same && uniforms && c < S1; ++c) same = ahead.u[c] == uniforms[c];
         if (ahead.on && !same && dfl_drop_ahead()) return 1;   // (before its anchor's row is written over)
@@ -2548,6 +2755,7 @@ public:
     }
     // lent memory: the piece sizes it can be used for and what each needs from the range's start on, smallest first; and the size to use from now on
     std::vector<std::pair<int, size_t>> pf_steps;
+    double prefill_sent() const override { return pf_sent + (dn_model() ? dn_sent : 0.0); }
     int prefill_steps(int * n, size_t * bytes, int most) const override {
         if (!pf_lent) return 0;
         int k = 0;
@@ -4153,7 +4361,7 @@ public:
         if (m.g4 && !no_head && !g4_softcap(lg, ls, W)) return false;
         if (m.ink && !no_head && m.final_softcap > 0.0f) go("k_ink_cap", k_ink_cap, dim3(m.n_vocab / 256 + 1, W), dim3(256), 0, lg, ls, m.n_vocab, m.final_softcap, (const int *) &cur->n);
         pmark(P_OUT);
-        if (!family) {
+        if (!family && !(check_mode && taps_one)) {         // (record_check copies the same rows, after the accept)
             if (!check_mode && !no_head) copy(h_logits, logits, (size_t) W * vstride * 4, D2H);
             if (o.want_hidden) copy(h_hid, hid, (size_t) W * hid_w() * 4, D2H);
             if (picks && !check_mode) copy(h_picks, picks, (size_t) pick_rows() * WMAX * NU * 4, D2H);
@@ -4165,6 +4373,29 @@ public:
     int hid_w() const { return m.nc ? E : HC * E; }                    // a token's hidden state (Options::want_hidden)
     const int32_t * last_picks() const override { return h_picks; }
     int oq_cols() const { return (S * Hv > nh * hd ? S * Hv : nh * hd) / 32; }
+
+    // Qwen4 on an RTX 50
+    bool pick_direct = env_asked("TIERLM_Q4X_PICKS");
+    bool q4_rtx50() const {
+#if defined(TLM_HOST_EMU) || defined(TLM_HIP)
+        return false;
+#else
+        return !family && m.n_qsa > 0 && !m.nc && !m.nm && !m.mla && !m.d4 && !m.ink && cc_major >= 9;
+#endif
+    }
+    void reply_switches() {
+        const bool q = q4_rtx50();
+        if (o.picks_rtx50 && !q) o.want_picks = false;
+        if (!q) return;
+        auto unset = [](const char * name) { const char * e = std::getenv(name); return !e || !*e; };
+        if (unset("TIERLM_Q4X_GDN_ONE")) gdn_one = true;
+        if (unset("TIERLM_Q4X_PLAN_FAST")) plan_fast = true;
+        if (unset("TIERLM_Q4X_TAPS_ONE")) taps_one = true;
+        if (unset("TIERLM_Q4X_COMMIT_ASYNC")) cmt_async = true;
+        if (unset("TIERLM_Q4X_GROUP")) group_reads = 1;
+        if (unset("TIERLM_Q4X_PICKS")) pick_direct = true;
+        if (unset("TIERLM_Q4X_ATTN_ONE")) attn_one = sms >= 128;        // (a 5090 has 170, a 5080 84: slower there)
+    }
 
     // ---- create ----
     bool build(const Model & mm, const Options & oo) {
@@ -4205,6 +4436,7 @@ public:
 #endif
         // the grids' block counts follow the card's SMs / CUs (CUDA and HIP alike)
         if (cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, o.device) != cudaSuccess || sms < 1) { (void) cudaGetLastError(); sms = 8; }
+        reply_switches();
         if (!tlm_check_wave(o.device)) return fail("the card's wave size isn't the build's (32)");
 #if defined(TLM_HIP)
         if (!tiles_check()) return false;
@@ -4228,7 +4460,7 @@ public:
           const char * up8 = std::getenv("TIERLM_Q4X_PREFILL_UNPACK");
           pf_u8 = cc_major >= 8 && !(up8 && up8[0] == '0') && opt((const void *) k_gemm_u8<true, false>, gemm_u8_smem()) && opt((const void *) k_gemm_u8<false, true>, gemm_u8_smem()) && opt((const void *) k_gemm_u8<false, false>, gemm_u8_smem());
           // Qwen4 on an RTX 50: the four prompt paths below are on unless their switch says 0 (checked: rebuild/results/5080-2026-12-28-teams/check-all)
-          const bool q4_fast = m.n_qsa > 0 && !m.nc && !m.nm && !m.mla && !m.d4 && !m.ink && cc_major >= 9;
+          const bool q4_fast = m.n_qsa > 0 && !m.nc && !m.nm && !m.mla && !m.d4 && !m.ink && cc_major >= 9;    // (q4_rtx50(), family mode too)
           auto pf_def = [&](const char * name, const char * dflt) -> const char * { const char * e = std::getenv(name); return e ? e : q4_fast ? dflt : nullptr; };
           const char * ie = pf_def("TIERLM_Q4X_PREFILL_I8", "2");
           pf_i8 = cc_major >= 8 && ie && ie[0] == '1' && (cc_major >= 9 ? opt((const void *) k_gemm_i8<true>, gemm_i8_smem()) : opt((const void *) k_gemm_i8<false>, gemm_i8_smem()));
@@ -4348,6 +4580,10 @@ public:
             dense2 = false;
             if (env_asked("TIERLM_Q4X_DENSE2")) std::fprintf(stderr, "engine: TIERLM_Q4X_DENSE2 isn't for this card: the products run as before\n");
         }
+        if (attn_one && (!dense2 || !tc_on() || test_amd() || !opt((const void *) k_attn_in<T_BF16>, wtc2_d2_smem()))) {
+            attn_one = false;
+            if (std::getenv("TIERLM_Q4X_ATTN_ONE")) std::fprintf(stderr, "engine: TIERLM_Q4X_ATTN_ONE asked for, not used: the dense products don't run on the tensor cores' second version here\n");
+        }
         if (hc_read && (cc_major < 8 || !opt((const void *) k_hc_read<2048, 256, 1>, hcr_smem<2048, 256>(1)) ||
                         !opt((const void *) k_hc_read<2048, 256, 8>, hcr_smem<2048, 256>(8)) || !opt((const void *) k_hc_read<2048, 256, 16>, hcr_smem<2048, 256>(16)))) {
             hc_read = false;
@@ -4361,6 +4597,15 @@ public:
                 cudaOccupancyMaxActiveBlocksPerMultiprocessor(&a, (const void *) k_xp_gate_up, kXpThreads, xp_gu_smem()) == cudaSuccess &&
                 cudaOccupancyMaxActiveBlocksPerMultiprocessor(&b, (const void *) k_xp_down, kXpThreads, xp_down_smem()) == cudaSuccess && a > 0 && b > 0;
             if (!ok) { (void) cudaGetLastError(); xp_on = false; }
+            if (ok && xp_half) {                        // (smaller blocks: how many fit is their own number)
+                int c = 0, d = 0;
+                xp_half = cudaFuncSetAttribute((const void *) k_xp_gate_up_h, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) xp_gu_smem(true)) == cudaSuccess &&
+                          cudaFuncSetAttribute((const void *) k_xp_down_h, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) xp_down_smem(true)) == cudaSuccess &&
+                          cudaOccupancyMaxActiveBlocksPerMultiprocessor(&c, (const void *) k_xp_gate_up_h, xp_threads(true), xp_gu_smem(true)) == cudaSuccess &&
+                          cudaOccupancyMaxActiveBlocksPerMultiprocessor(&d, (const void *) k_xp_down_h, xp_threads(true), xp_down_smem(true)) == cudaSuccess && c > 0 && d > 0;
+                if (xp_half) { a = c; b = d; }
+                else { (void) cudaGetLastError(); std::fprintf(stderr, "engine: TIERLM_Q4X_EX_HALF asked for, not used: the card won't take the half-size blocks\n"); }
+            }
             xp_fit_gu = a * sms; xp_fit_dn = b * sms;
             if (ok || env_asked("TIERLM_Q4X_EXP2")) std::fprintf(stderr, ok ? "experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; %d and %d blocks fit the card)\n"
                                     : "experts: TIERLM_Q4X_EXP2 needs a card with compute capability 9.0 or later; the usual kernels run\n", xp_fit_gu, xp_fit_dn);
@@ -4774,6 +5019,15 @@ public:
         for (const DflLayer & L : d.layers)
             dflf.push_back({dfl_f32(L.in_norm, "input norm"), dfl_f32(L.post_norm, "post-attention norm"), dfl_f32(L.q_norm, "q norm"),
                             dfl_f32(L.k_norm, "k norm"), dfl_f32(L.aconv_base, "attention convolution"), dfl_f32(L.mconv_base, "MLP convolution")});
+        if (dfl_beside) {                                 // (without this memory the host stays between: bs_ready says so)
+            if (!r_alloc_host((void **) &h_bin, sizeof(DflNextIn))) h_bin = nullptr;
+            d_bin = h_bin;
+#if defined(TLM_HIP)
+            void * db = nullptr;
+            if (h_bin && r_alloc(&db, sizeof(DflNextIn))) { dfl_extra.push_back({db, sizeof(DflNextIn)}); d_bin = (DflNextIn *) db; }
+            else if (h_bin) { r_free_host(h_bin); h_bin = nullptr; }
+#endif
+        }
         const size_t cb = (size_t) m.n_vocab * d.sel_rank * 2;
         void * pr = nullptr, * su = nullptr;
         if (!r_alloc(&pr, cb) || !r_alloc(&su, cb)) { if (pr) r_free(pr); return fail("not enough VRAM for the drafter's selector"); }
@@ -4972,6 +5226,7 @@ public:
         // (k_dfl_attn: (window + 16) scores and a 16 KB piece of the ring in 48 KB of shared memory)
         if (d.window < 1 || (d.window + WMAX) * 4 + DFL_ATT_STAGE * 2 + 1280 > 48 * 1024 || d.sel_rank < 1 || dfl_walk_smem(d.sel_rank, d.sel_k) > 48 * 1024 || d.mask_id < 0 || d.mask_id >= m.n_vocab || !d.pred || !d.succ) return bad("unexpected window, selector or mask token");
         if (d.embd.data && (d.embd.ne0 != E || !(qtype_ok(d.embd.type) || ftype_ok(d.embd.type)))) return bad("an embedding table the engine can't read");
+        if (d.embd_ram.data && (d.embd_ram.ne0 != E || !(qtype_ok(d.embd_ram.type) || ftype_ok(d.embd_ram.type)))) m.dfl.embd_ram = Mat{};
         if (m.n_vocab <= 0 || m.head.ne1 < m.n_vocab || m.head.ne0 != E) return bad("no output head");
         auto ok = [&](const Mat & w, int64_t k, int64_t rows, const char * what) {
             if (!w.data) return bad(std::string(what) + " is missing");
@@ -5091,6 +5346,9 @@ public:
 #endif
 #if !defined(TLM_HOST_EMU)
         (void) dfl_drop_ahead();
+        if (bs_fly) cudaStreamSynchronize(stream);
+        for (auto & g : bsgraphs) if (g) cudaGraphExecDestroy(g);
+        if (ev_chk) cudaEventDestroy(ev_chk);
         for (auto & gg : gap_ev) for (auto & e : gg) if (e) cudaEventDestroy(e);
         for (auto & gg : graphs) for (auto & g : gg) if (g) cudaGraphExecDestroy(g);
         for (auto & g : mgraphs) if (g) cudaGraphExecDestroy(g);
@@ -5136,7 +5394,7 @@ public:
         if (h_hcr_gave) r_free_host(h_hcr_gave);
         if (h_ple_ready) r_free_host(h_ple_ready);
         for (void * p : {(void *) h_pfst, (void *) h_pos, (void *) h_pf, (void *) h_xsc, (void *) h_cx, (void *) h_cy, (void *) h_d4tok}) if (p) r_free_host(p);
-        for (void * p : {(void *) h_din, (void *) h_dinc, (void *) h_dtaps, (void *) h_drows, (void *) h_dsc, (void *) h_dout, (void *) h_demb, (void *) h_cstep, (void *) hm_ce, (void *) hm_ch, (void *) h_cmt}) if (p) r_free_host(p);
+        for (void * p : {(void *) h_din, (void *) h_dinc, (void *) h_bin, (void *) h_dtaps, (void *) h_drows, (void *) h_dsc, (void *) h_dout, (void *) h_demb, (void *) h_cstep, (void *) hm_ce, (void *) hm_ch, (void *) h_cmt}) if (p) r_free_host(p);
         if (h_sh) r_free_host(h_sh);
         for (void * p : {(void *) h_step, (void *) h_embd, (void *) h_tok, (void *) h_ple, (void *) h_logits, (void *) h_idx, (void *) h_hid, (void *) h_taps,
                           (void *) hc_out, (void *) hc_in, (void *) hc_q, (void *) hc_row, (void *) h_picks, (void *) h_mstep, (void *) hm_e, (void *) hm_h, (void *) hm_hout, (void *) hm_logit, (void *) hm_pick, (void *) hch_in, (void *) hch_row}) if (p) r_free_host(p);

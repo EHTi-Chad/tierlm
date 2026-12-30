@@ -22,6 +22,45 @@ struct DflIn {
     float sharp;                        // sampled guesses are drawn at temperature 1 / sharp
 };
 
+// A guess's inputs made on the card, right behind a check (TIERLM_Q4X_DFL_BESIDE=1): what the host knows before the check in DflNextIn, what the check
+// decides (how many guesses it kept, the words it gave, the numbers it drew) from its report. u: the uniforms by how many of the generator's numbers come
+// before them. The same DflIn dfl_take_taps and dfl_fill write on the host.
+constexpr int DFL_NEXT_U = 48;
+struct DflNextIn { int pos0, block, mask_id, vocab, sample; float sharp; float u[DFL_NEXT_U]; };
+__global__ void __launch_bounds__(32) k_dfl_next(DflIn * d, const DflNextIn * in, const int32_t * n_keep, const int32_t * n_out, const int32_t * toks, const int32_t * drawn) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int c = threadIdx.x;
+    if (c >= WMAX) return;
+    int keep = *n_keep + 1, last = *n_out - 1, dr = *drawn;
+    keep = keep < 1 ? 1 : keep > WMAX ? WMAX : keep;
+    last = last < 0 ? 0 : last >= WMAX ? WMAX - 1 : last;
+    dr = dr < 0 ? 0 : dr > DFL_NEXT_U - WMAX ? DFL_NEXT_U - WMAX : dr;
+    const int p0 = in->pos0, B = in->block, at = p0 + keep;
+    if (c == 0) {
+        d->sc.n = keep; d->sc.pos0 = p0; d->sc.undo = 0; d->sc.n_keep = keep;
+        d->sb.n = B; d->sb.pos0 = at; d->sb.undo = 0; d->sb.n_keep = B;
+        d->ss.n = B - 1; d->ss.pos0 = at; d->ss.undo = 0; d->ss.n_keep = B - 1;
+        d->sample = in->sample; d->sharp = in->sharp;
+    }
+    int id = in->mask_id;
+    if (c == 0) { id = toks[last]; if (id < 0 || id >= in->vocab) id = 0; }
+    d->sc.pos[c] = p0 + (c < keep ? c : keep - 1);
+    d->sb.pos[c] = at + c; d->ss.pos[c] = at + c;
+    d->ids[c] = id;
+    d->u[c] = in->sample && c < B - 1 ? in->u[dr + c] : 0.0f;
+}
+
+// A tap layer's rows, h [c][E], to their place in the taps [c][layers E] (out: this layer's in column 0): 16 bytes a thread at a time. grid (E / 1024, n)
+struct TapRowsP { const float * h; float * out; int stride, E; const Step * st; };
+__global__ void __launch_bounds__(256) k_tap_rows(const TapRowsP p) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int c = blockIdx.y, i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= step_n(p.st) || i >= p.E / 4) return;
+    ((int4 *) (p.out + (int64_t) c * p.stride))[i] = ((const int4 *) (p.h + (int64_t) c * p.E))[i];
+}
+
 #if defined(TLM_HOST_EMU)
 static inline float dfl_mul(float a, float b) { return a * b; }      // (the emulator is built without contraction)
 static inline float dfl_add(float a, float b) { return a + b; }

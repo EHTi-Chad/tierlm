@@ -1,0 +1,32 @@
+   [17:16:56 compilers running: 11]
+e8-off rc 0 lines 22 sha256 c099d2f787f7079e
+RAM: 14.3 of 17.4 GB of the experts in RAM page-locked (33 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+engine: experts in RAM: 239 windows answered by the CPU worker (209.2 ms busy), 0 refused, 0 cancelled
+free RAM: 26431 MB at the start, least 6518 MB; Windows could still promise at least 18280 MB; pages written to the page file: most 0 a second (73 seconds sampled)
+   [17:18:10 compilers running: 11]
+   [17:18:10 compilers running: 11]
+e8-on rc 0 lines 22 sha256 c099d2f787f7079e
+RAM: 14.3 of 17.4 GB of the experts in RAM page-locked (33 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 33 of 40 layers; the other 7 layers' experts are not page-locked and are copied over as picked, as before; 225 places in the copy buffers' own 379 MB, no more card memory
+engine: experts in RAM: 239 windows answered by the CPU worker (209.3 ms busy), 0 refused, 0 cancelled
+engine: long prompts: 22 pieces were read with experts sent ahead of the picks (289.04 GB ahead, 18.61 GB after the picks)
+free RAM: 26380 MB at the start, least 6531 MB; Windows could still promise at least 18337 MB; pages written to the page file: most 0 a second (72 seconds sampled)
+   [17:19:23 compilers running: 10]
+   [17:19:24 compilers running: 10]
+e8-onp rc 0 lines 22 sha256 c099d2f787f7079e
+RAM: 14.3 of 17.4 GB of the experts in RAM page-locked (33 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 33 of 40 layers; the other 7 layers' experts are not page-locked and are copied over as picked, as before; 225 places in the copy buffers' own 379 MB, no more card memory
+engine: experts in RAM: 239 windows answered by the CPU worker (208.7 ms busy), 0 refused, 0 cancelled
+engine: long prompts: 22 pieces were read with experts sent ahead of the picks (289.04 GB ahead, 18.61 GB after the picks)
+free RAM: 26445 MB at the start, least 6577 MB; Windows could still promise at least 18368 MB; pages written to the page file: most 0 a second (73 seconds sampled)
+   [17:20:38 compilers running: 10]
+   [17:20:38 compilers running: 10]
+e8-off2 rc 0 lines 22 sha256 c099d2f787f7079e
+RAM: 14.3 of 17.4 GB of the experts in RAM page-locked (33 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+engine: experts in RAM: 239 windows answered by the CPU worker (209.7 ms busy), 0 refused, 0 cancelled
+free RAM: 26474 MB at the start, least 6421 MB; Windows could still promise at least 18345 MB; pages written to the page file: most 0 a second (74 seconds sampled)
+   [17:21:53 compilers running: 10]

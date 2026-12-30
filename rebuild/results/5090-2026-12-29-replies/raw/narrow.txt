@@ -1,0 +1,38 @@
+off, turn 1: loaded in 44 s
+   python    900 tok  616.9 tok/s, 7.93 ms a check, 4.89 words a check
+   human     900 tok  558.2 tok/s, 7.10 ms a check, 3.96 words a check
+   essay     900 tok  311.8 tok/s, 5.84 ms a check, 1.82 words a check
+five, turn 1: loaded in 44 s
+   python    900 tok  694.2 tok/s, 7.05 ms a check, 4.89 words a check
+   human     900 tok  620.1 tok/s, 6.39 ms a check, 3.96 words a check
+   essay     900 tok  334.5 tok/s, 5.45 ms a check, 1.82 words a check
+attn4, turn 1: loaded in 43 s
+   python    900 tok  598.8 tok/s, 8.17 ms a check, 4.89 words a check
+   human     900 tok  559.4 tok/s, 7.09 ms a check, 3.96 words a check
+   essay     900 tok  314.4 tok/s, 5.80 ms a check, 1.82 words a check
+attn4, turn 2: loaded in 44 s
+   python    900 tok  617.7 tok/s, 7.92 ms a check, 4.89 words a check
+   human     900 tok  559.2 tok/s, 7.09 ms a check, 3.96 words a check
+   essay     900 tok  314.3 tok/s, 5.80 ms a check, 1.82 words a check
+five, turn 2: loaded in 44 s
+   python    900 tok  693.8 tok/s, 7.05 ms a check, 4.89 words a check
+   human     900 tok  619.9 tok/s, 6.40 ms a check, 3.96 words a check
+   essay     900 tok  334.2 tok/s, 5.45 ms a check, 1.82 words a check
+off, turn 2: loaded in 44 s
+   python    900 tok  617.2 tok/s, 7.93 ms a check, 4.89 words a check
+   human     900 tok  557.8 tok/s, 7.11 ms a check, 3.96 words a check
+   essay     900 tok  311.7 tok/s, 5.85 ms a check, 1.82 words a check
+
+averages, every run in brackets
+  essay   attn4       314.3  (314.4 314.3)
+  essay   five        334.4  (334.5 334.2)
+  essay   off         311.7  (311.8 311.7)
+  human   attn4       559.3  (559.4 559.2)
+  human   five        620.0  (620.1 619.9)
+  human   off         558.0  (558.2 557.8)
+  python  attn4       608.3  (598.8 617.7)
+  python  five        694.0  (694.2 693.8)
+  python  off         617.0  (616.9 617.2)
+  python  the same text in all 6 runs
+  human   the same text in all 6 runs
+  essay   the same text in all 6 runs

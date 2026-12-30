@@ -1,0 +1,68 @@
+   [18:22:39 compilers running: 0]
+q36p-off1 rc 0
+RAM: 18.0 GB of weights can't be page-locked in one request: the experts are asked for a layer at a time
+RAM: 14.5 of 17.6 GB of the experts in RAM page-locked (33 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+time: first 4096 tokens 1.424814 s, 2875 tok/s
+time: again 4096 tokens 0.989356 s, 4140 tok/s
+time: again 4096 tokens 0.981608 s, 4173 tok/s
+time: again 4096 tokens 0.979728 s, 4181 tok/s
+time: first 16384 tokens 4.452352 s, 3680 tok/s
+time: again 16384 tokens 4.165552 s, 3933 tok/s
+time: again 16384 tokens 4.160478 s, 3938 tok/s
+time: again 16384 tokens 4.167977 s, 3931 tok/s
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+free RAM: 26527 MB at the start, least 8597 MB; Windows could still promise at least 12759 MB; pages written to the page file: most 0 a second (89 seconds sampled)
+   [18:24:09 compilers running: 0]
+   [18:24:10 compilers running: 0]
+q36p-on1 rc 0
+RAM: 18.0 GB of weights can't be page-locked in one request: the experts are asked for a layer at a time
+RAM: 14.5 of 17.6 GB of the experts in RAM page-locked (33 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 33 of 40 layers; the other 7 layers' experts are not page-locked and are copied over as picked, as before; 156 places in the copy buffers' own 383 MB, no more card memory
+time: first 4096 tokens 1.471317 s, 2784 tok/s
+time: again 4096 tokens 1.123686 s, 3645 tok/s
+time: again 4096 tokens 1.108061 s, 3697 tok/s
+time: again 4096 tokens 1.110239 s, 3689 tok/s
+time: first 16384 tokens 4.790505 s, 3420 tok/s
+time: again 16384 tokens 4.541806 s, 3607 tok/s
+time: again 16384 tokens 4.537783 s, 3611 tok/s
+time: again 16384 tokens 4.547928 s, 3603 tok/s
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+engine: long prompts: 40 pieces were read with experts sent ahead of the picks (531.37 GB ahead, 39.01 GB after the picks)
+free RAM: 26579 MB at the start, least 8597 MB; Windows could still promise at least 12761 MB; pages written to the page file: most 0 a second (91 seconds sampled)
+   [18:25:42 compilers running: 0]
+   [18:25:42 compilers running: 0]
+q36p-on2 rc 0
+RAM: 18.0 GB of weights can't be page-locked in one request: the experts are asked for a layer at a time
+RAM: 14.5 of 17.6 GB of the experts in RAM page-locked (33 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 33 of 40 layers; the other 7 layers' experts are not page-locked and are copied over as picked, as before; 156 places in the copy buffers' own 383 MB, no more card memory
+time: first 4096 tokens 1.573622 s, 2603 tok/s
+time: again 4096 tokens 1.127087 s, 3634 tok/s
+time: again 4096 tokens 1.114054 s, 3677 tok/s
+time: again 4096 tokens 1.116138 s, 3670 tok/s
+time: first 16384 tokens 4.800731 s, 3413 tok/s
+time: again 16384 tokens 4.559130 s, 3594 tok/s
+time: again 16384 tokens 4.564755 s, 3589 tok/s
+time: again 16384 tokens 4.575795 s, 3581 tok/s
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+engine: long prompts: 40 pieces were read with experts sent ahead of the picks (531.37 GB ahead, 39.01 GB after the picks)
+free RAM: 26582 MB at the start, least 8603 MB; Windows could still promise at least 12756 MB; pages written to the page file: most 0 a second (91 seconds sampled)
+   [18:27:14 compilers running: 0]
+   [18:27:14 compilers running: 0]
+q36p-off2 rc 0
+RAM: 18.0 GB of weights can't be page-locked in one request: the experts are asked for a layer at a time
+RAM: 14.5 of 17.6 GB of the experts in RAM page-locked (33 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+time: first 4096 tokens 1.553106 s, 2637 tok/s
+time: again 4096 tokens 0.992388 s, 4127 tok/s
+time: again 4096 tokens 0.981443 s, 4173 tok/s
+time: again 4096 tokens 0.978121 s, 4188 tok/s
+time: first 16384 tokens 4.395457 s, 3727 tok/s
+time: again 16384 tokens 4.152353 s, 3946 tok/s
+time: again 16384 tokens 4.156599 s, 3942 tok/s
+time: again 16384 tokens 4.162110 s, 3936 tok/s
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+free RAM: 26586 MB at the start, least 8607 MB; Windows could still promise at least 12760 MB; pages written to the page file: most 0 a second (89 seconds sampled)
+   [18:28:44 compilers running: 0]
