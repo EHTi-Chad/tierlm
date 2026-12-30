@@ -1,0 +1,13 @@
+   [18:42:45 compilers running: 5]
+nemo-on load 193 s, card free 3897 MiB, free RAM 4166 MB (25214 before) 
+nemo-on Q '<think>I need respond to user: "Write one sentence about whales." I\'ll produce one sentence about whales. Should conside' 22 tokens (22 new) 3 tok/s, reply 5.4 tok/s
+nemo-on TOTAL 0 of 0 codes right; least free RAM 3997 MB (25214 before the load); card free now 800 MiB; server alive
+   | VRAM lent to experts: 56 VRAM parts in a 48.2 GB address range, 4.87 GB of it mapped now
+   | RAM pool: 6255 of the 12923 experts outside VRAM in 21.0 GB of RAM, the ones used last; the rest read from the drive when picked (filled in 40.6 s)
+   | RAM pool: prompts are read 16 tokens at a time (many experts are on the drive, and replies are faster this way; TIERLM_POOL_PREFILL=1: at once)
+   | VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+   | VRAM lent: 1025 experts in VRAM beyond the fixed set (3.43 GB): the card is full
+   | reply: RAM pool: 213.4 experts a word from RAM, 74.8 from the drive (480.8 ms a word)
+   | engine: experts in RAM: 1013 windows answered by the CPU worker (30040.7 ms busy), 0 refused, 0 cancelled
+   | ejected: the model; its memory is free again
+   [18:46:25 compilers running: 0]

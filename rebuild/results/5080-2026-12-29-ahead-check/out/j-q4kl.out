@@ -1,0 +1,22 @@
+   [18:17:03 compilers running: 0]
+q4k-off rc 0 lines 40 sha256 1aab1eeaa163eb64
+engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+free RAM: 26526 MB at the start, least 12710 MB; Windows could still promise at least 17742 MB; pages written to the page file: most 0 a second (82 seconds sampled)
+   [18:18:26 compilers running: 0]
+   [18:18:27 compilers running: 0]
+q4k-on rc 0 lines 40 sha256 1aab1eeaa163eb64
+engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 40 of 40 layers; 174 places in the copy buffers' own 381 MB, no more card memory
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+engine: long prompts: 47 pieces were read with experts sent ahead of the picks (605.10 GB ahead, 0.00 GB after the picks)
+free RAM: 26528 MB at the start, least 12722 MB; Windows could still promise at least 17748 MB; pages written to the page file: most 0 a second (85 seconds sampled)
+   [18:19:53 compilers running: 0]
+   [18:19:53 compilers running: 0]
+q4k-onp rc 0 lines 40 sha256 1aab1eeaa163eb64
+engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 40 of 40 layers; 174 places in the copy buffers' own 381 MB, no more card memory
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+engine: long prompts: 47 pieces were read with experts sent ahead of the picks (605.10 GB ahead, 0.00 GB after the picks)
+free RAM: 26535 MB at the start, least 12327 MB; Windows could still promise at least 17528 MB; pages written to the page file: most 0 a second (87 seconds sampled)
+   [18:21:21 compilers running: 0]

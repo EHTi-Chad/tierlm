@@ -1,0 +1,57 @@
+   [18:53:00 compilers running: 0]
+s16-on load 63 s, card free 4027 MiB, free RAM 13236 MB (27892 before) 
+s16-on S0 stopped after 1 s
+s16-on S0-a ok 52009 -> '**52009**' | 9422 tokens (9422 new) 7953 tok/s | least free RAM 9039 MB
+s16-on S0-b ok 73009 -> '73009' | 2503 tokens (2503 new) 6897 tok/s | least free RAM 8828 MB
+s16-on S1 stopped after 3 s
+s16-on S1-a ok 53312 -> '**53312**' | 10000 tokens (10000 new) 8555 tok/s | least free RAM 7008 MB
+s16-on S1-b ok 74718 -> '74718' | 2540 tokens (2540 new) 7030 tok/s | least free RAM 6777 MB
+s16-on S2 stopped after 6 s
+s16-on S2-a ok 54615 -> '**54615**' | 10785 tokens (10785 new) 9883 tok/s | least free RAM 5037 MB
+s16-on S2-b ok 76427 -> '76427' | 2713 tokens (2713 new) 7619 tok/s | least free RAM 6119 MB
+s16-on F0 ok 83003 -> '**83003**' | 8497 tokens (8497 new) 8492 tok/s | least free RAM 5935 MB
+s16-on F1 ok 84514 -> '**84514**' | 9850 tokens (9850 new) 8410 tok/s | least free RAM 5878 MB
+s16-on F2 ok 86025 -> '86025' | 8385 tokens (8385 new) 7976 tok/s | least free RAM 5833 MB
+s16-on F3 ok 87536 -> '87536' | 8662 tokens (8662 new) 8056 tok/s | least free RAM 7214 MB
+s16-on F4 ok 89047 -> '89047' | 9115 tokens (9115 new) 8190 tok/s | least free RAM 8454 MB
+s16-on F5 ok 90558 -> '**90558**' | 9391 tokens (9391 new) 5315 tok/s | least free RAM 8308 MB
+s16-on TOTAL 12 of 12 codes right; least free RAM 5037 MB (27892 before the load); card free now 809 MiB; server alive
+   | engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+   | VRAM lent to experts: 120 VRAM parts in a 18.6 GB address range, 6.70 GB of it mapped now
+   | VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+   | engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+   | engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 40 of 40 layers; 225 places in the copy buffers' own 379 MB, no more card memory
+   | VRAM lent: 1973 experts in VRAM beyond the fixed set (3.49 GB): the card is full
+   | VRAM lent: 1975 experts in VRAM beyond the fixed set (3.49 GB): the card is full
+   | engine: experts in RAM: 18729 windows answered by the CPU worker (2746.5 ms busy), 0 refused, 0 cancelled
+   | engine: long prompts: 68 pieces were read with experts sent ahead of the picks (727.82 GB ahead, 0.00 GB after the picks)
+   | ejected: the model; its memory is free again
+   [18:54:58 compilers running: 0]
+   [18:54:58 compilers running: 0]
+s16-off load 63 s, card free 4027 MiB, free RAM 13227 MB (27620 before) 
+s16-off S0 stopped after 1 s
+s16-off S0-a ok 52009 -> '**52009**' | 9422 tokens (9422 new) 7065 tok/s | least free RAM 9036 MB
+s16-off S0-b ok 73009 -> '73009' | 2503 tokens (2503 new) 5592 tok/s | least free RAM 8831 MB
+s16-off S1 stopped after 3 s
+s16-off S1-a ok 53312 -> '**53312**' | 10000 tokens (10000 new) 7738 tok/s | least free RAM 6986 MB
+s16-off S1-b ok 74718 -> '74718' | 2540 tokens (2540 new) 5918 tok/s | least free RAM 6762 MB
+s16-off S2 stopped after 6 s
+s16-off S2-a ok 54615 -> '**54615**' | 10785 tokens (10785 new) 8535 tok/s | least free RAM 5917 MB
+s16-off S2-b ok 76427 -> '76427' | 2713 tokens (2713 new) 6219 tok/s | least free RAM 6132 MB
+s16-off F0 ok 83003 -> '**83003**' | 8497 tokens (8497 new) 7893 tok/s | least free RAM 5936 MB
+s16-off F1 ok 84514 -> '84514' | 9850 tokens (9850 new) 7738 tok/s | least free RAM 5874 MB
+s16-off F2 ok 86025 -> '86025' | 8385 tokens (8385 new) 7297 tok/s | least free RAM 5817 MB
+s16-off F3 ok 87536 -> '87536' | 8662 tokens (8662 new) 7369 tok/s | least free RAM 7205 MB
+s16-off F4 ok 89047 -> '89047' | 9115 tokens (9115 new) 7480 tok/s | least free RAM 8440 MB
+s16-off F5 ok 90558 -> '**90558**' | 9391 tokens (9391 new) 5017 tok/s | least free RAM 8296 MB
+s16-off TOTAL 12 of 12 codes right; least free RAM 5817 MB (27620 before the load); card free now 809 MiB; server alive
+   | engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+   | VRAM lent to experts: 120 VRAM parts in a 18.6 GB address range, 6.70 GB of it mapped now
+   | VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+   | engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+   | VRAM lent: 1972 experts in VRAM beyond the fixed set (3.49 GB): the card is full
+   | VRAM lent: 1973 experts in VRAM beyond the fixed set (3.49 GB): the card is full
+   | VRAM lent: 1981 experts in VRAM beyond the fixed set (3.51 GB): the card is full
+   | engine: experts in RAM: 20247 windows answered by the CPU worker (2792.9 ms busy), 0 refused, 0 cancelled
+   | ejected: the model; its memory is free again
+   [18:57:00 compilers running: 0]

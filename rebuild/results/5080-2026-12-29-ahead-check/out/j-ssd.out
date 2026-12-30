@@ -1,0 +1,13 @@
+   [17:52:42 compilers running: 11]
+ssd-off rc 0 lines 40 sha256 42e797c79387ed42
+RAM pool: 4708 of the 6124 experts outside VRAM in 8.4 GB of RAM, the ones used last; the rest read from the drive when picked (filled in 17.8 s)
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+free RAM: 26492 MB at the start, least 15891 MB; Windows could still promise at least 20986 MB; pages written to the page file: most 0 a second (250 seconds sampled)
+   [17:56:54 compilers running: 11]
+   [17:56:54 compilers running: 11]
+ssd-on rc 0 lines 40 sha256 42e797c79387ed42
+RAM pool: 4708 of the 6124 experts outside VRAM in 8.4 GB of RAM, the ones used last; the rest read from the drive when picked (filled in 17.8 s)
+engine: long prompts: experts sent ahead of the picks asked for (TIERLM_Q4X_PREFILL_AHEAD), not used: the experts outside VRAM are in a RAM pool or on the drive, where they move or must be read first; they are copied over as picked, as before
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+free RAM: 26470 MB at the start, least 15886 MB; Windows could still promise at least 20894 MB; pages written to the page file: most 0 a second (226 seconds sampled)
+   [18:00:41 compilers running: 11]

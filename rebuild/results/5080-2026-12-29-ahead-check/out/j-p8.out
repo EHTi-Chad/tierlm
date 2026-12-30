@@ -1,0 +1,96 @@
+   [17:39:36 compilers running: 10]
+p8-off1 rc 0
+RAM: 14.3 of 17.4 GB of the experts in RAM page-locked (33 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+time: first 1024 tokens 0.544162 s, 1882 tok/s
+time: again 1024 tokens 0.468923 s, 2184 tok/s
+time: again 1024 tokens 0.391726 s, 2614 tok/s
+time: again 1024 tokens 0.389557 s, 2629 tok/s
+time: first 4096 tokens 0.830439 s, 4932 tok/s
+time: again 4096 tokens 0.605116 s, 6769 tok/s
+time: again 4096 tokens 0.605753 s, 6762 tok/s
+time: again 4096 tokens 0.605366 s, 6766 tok/s
+time: first 16384 tokens 3.681137 s, 4451 tok/s
+time: again 16384 tokens 2.697705 s, 6073 tok/s
+time: again 16384 tokens 2.703222 s, 6061 tok/s
+time: again 16384 tokens 2.701714 s, 6064 tok/s
+time: first 40000 tokens 8.708041 s, 4593 tok/s
+time: again 40000 tokens 6.743764 s, 5931 tok/s
+time: again 40000 tokens 6.760566 s, 5917 tok/s
+time: again 40000 tokens 6.730826 s, 5943 tok/s
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+free RAM: 26529 MB at the start, least 5849 MB; Windows could still promise at least 17662 MB; pages written to the page file: most 0 a second (102 seconds sampled)
+   [17:41:20 compilers running: 10]
+   [17:41:20 compilers running: 10]
+p8-on1 rc 0
+RAM: 14.3 of 17.4 GB of the experts in RAM page-locked (33 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 33 of 40 layers; the other 7 layers' experts are not page-locked and are copied over as picked, as before; 225 places in the copy buffers' own 379 MB, no more card memory
+time: first 1024 tokens 0.534937 s, 1914 tok/s
+time: again 1024 tokens 0.466708 s, 2194 tok/s
+time: again 1024 tokens 0.389823 s, 2627 tok/s
+time: again 1024 tokens 0.388751 s, 2634 tok/s
+time: first 4096 tokens 0.741416 s, 5525 tok/s
+time: again 4096 tokens 0.514759 s, 7957 tok/s
+time: again 4096 tokens 0.514028 s, 7968 tok/s
+time: again 4096 tokens 0.513579 s, 7975 tok/s
+time: first 16384 tokens 3.288726 s, 4982 tok/s
+time: again 16384 tokens 2.302641 s, 7115 tok/s
+time: again 16384 tokens 2.344114 s, 6989 tok/s
+time: again 16384 tokens 2.330095 s, 7031 tok/s
+time: first 40000 tokens 7.676022 s, 5211 tok/s
+time: again 40000 tokens 5.722183 s, 6990 tok/s
+time: again 40000 tokens 5.733662 s, 6976 tok/s
+time: again 40000 tokens 5.721844 s, 6991 tok/s
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+engine: long prompts: 61 pieces were read with experts sent ahead of the picks (801.44 GB ahead, 62.49 GB after the picks)
+free RAM: 26513 MB at the start, least 6325 MB; Windows could still promise at least 17925 MB; pages written to the page file: most 0 a second (96 seconds sampled)
+   [17:42:57 compilers running: 10]
+   [17:42:57 compilers running: 10]
+p8-on2 rc 0
+RAM: 14.3 of 17.4 GB of the experts in RAM page-locked (33 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 33 of 40 layers; the other 7 layers' experts are not page-locked and are copied over as picked, as before; 225 places in the copy buffers' own 379 MB, no more card memory
+time: first 1024 tokens 0.536974 s, 1907 tok/s
+time: again 1024 tokens 0.470957 s, 2174 tok/s
+time: again 1024 tokens 0.388557 s, 2635 tok/s
+time: again 1024 tokens 0.383343 s, 2671 tok/s
+time: first 4096 tokens 0.741151 s, 5527 tok/s
+time: again 4096 tokens 0.516077 s, 7937 tok/s
+time: again 4096 tokens 0.514176 s, 7966 tok/s
+time: again 4096 tokens 0.523075 s, 7831 tok/s
+time: first 16384 tokens 3.309241 s, 4951 tok/s
+time: again 16384 tokens 2.299125 s, 7126 tok/s
+time: again 16384 tokens 2.337219 s, 7010 tok/s
+time: again 16384 tokens 2.326944 s, 7041 tok/s
+time: first 40000 tokens 7.683068 s, 5206 tok/s
+time: again 40000 tokens 5.757479 s, 6947 tok/s
+time: again 40000 tokens 5.779101 s, 6921 tok/s
+time: again 40000 tokens 5.760275 s, 6944 tok/s
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+engine: long prompts: 61 pieces were read with experts sent ahead of the picks (801.44 GB ahead, 62.49 GB after the picks)
+free RAM: 26542 MB at the start, least 6337 MB; Windows could still promise at least 17955 MB; pages written to the page file: most 0 a second (97 seconds sampled)
+   [17:44:36 compilers running: 10]
+   [17:44:36 compilers running: 10]
+p8-off2 rc 0
+RAM: 14.3 of 17.4 GB of the experts in RAM page-locked (33 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+time: first 1024 tokens 0.535911 s, 1911 tok/s
+time: again 1024 tokens 0.464794 s, 2203 tok/s
+time: again 1024 tokens 0.388854 s, 2633 tok/s
+time: again 1024 tokens 0.384942 s, 2660 tok/s
+time: first 4096 tokens 0.830361 s, 4933 tok/s
+time: again 4096 tokens 0.607259 s, 6745 tok/s
+time: again 4096 tokens 0.603582 s, 6786 tok/s
+time: again 4096 tokens 0.602349 s, 6800 tok/s
+time: first 16384 tokens 3.667111 s, 4468 tok/s
+time: again 16384 tokens 2.695595 s, 6078 tok/s
+time: again 16384 tokens 2.711477 s, 6042 tok/s
+time: again 16384 tokens 2.696733 s, 6076 tok/s
+time: first 40000 tokens 8.636893 s, 4631 tok/s
+time: again 40000 tokens 6.729694 s, 5944 tok/s
+time: again 40000 tokens 6.700482 s, 5970 tok/s
+time: again 40000 tokens 6.696717 s, 5973 tok/s
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+free RAM: 26554 MB at the start, least 6326 MB; Windows could still promise at least 17933 MB; pages written to the page file: most 0 a second (103 seconds sampled)
+   [17:46:20 compilers running: 10]

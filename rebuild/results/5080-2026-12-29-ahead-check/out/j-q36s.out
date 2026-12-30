@@ -1,0 +1,69 @@
+   [18:35:12 compilers running: 9]
+q36s-off load 72 s, card free 3534 MiB, free RAM 4882 MB (24407 before) 
+q36s-off Q 'Whales are the largest animals on Earth, with the blue whale reaching lengths of up to 100 feet.' 18 tokens (18 new) 99 tok/s, reply 43.9 tok/s
+q36s-off H2500-0 ok 20011 -> '20011' | 2509 tokens (2509 new) 2974 tok/s | least free RAM 4692 MB
+q36s-off H2500-1 ok 23148 -> '23148' | 2473 tokens (2473 new) 3187 tok/s | least free RAM 4560 MB
+q36s-off H2500-2 ok 26285 -> '26285' | 2886 tokens (2886 new) 3395 tok/s | least free RAM 4444 MB
+q36s-off H2500-3 ok 29422 -> '29422' | 2659 tokens (2659 new) 3338 tok/s | least free RAM 4322 MB
+q36s-off H10000-0 ok 40013 -> '40013' | 9470 tokens (9470 new) 3902 tok/s | least free RAM 4198 MB
+q36s-off H10000-1 ok 42724 -> '42724' | 11195 tokens (11195 new) 3883 tok/s | least free RAM 3966 MB
+q36s-off H10000-2 ok 45435 -> '45435' | 9817 tokens (9817 new) 4174 tok/s | least free RAM 3658 MB
+q36s-off L0 ok 61007 -> '61007' | 59511 tokens (59511 new) 3407 tok/s | least free RAM 3192 MB
+    then "The text provides a comprehensive technical documentation for tierlm, an open-source engine that runs large language models by intelligently splitting model weights across VRAM, system RAM, and SSDs. It details the software's architecture, including its custom handling of Mixture-of-Experts models, hybrid architectures, and speculative decoding, while emphasizing its independence from llama.cpp. A"
+q36s-off TOTAL 8 of 8 codes right; least free RAM 3183 MB (24407 before the load); card free now 805 MiB; server alive
+   | VRAM lent to experts: 120 VRAM parts in a 26.9 GB address range, 9.19 GB of it mapped now
+   | RAM: 14.5 of 17.6 GB of the experts in RAM page-locked (33 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+   | VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+   | engine memory: 4413 MB free, before the arena, MB of it: 84
+   | engine memory: 4327 MB free, before the drafter's tables 0
+   | engine memory: 4325 MB free, the RAM experts' state made 0
+   | engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+   | engine memory: 3242 MB free, after a prompt read at once, tokens: 2048
+   | engine memory: 4291 MB free, a graph captured, tokens wide: 11
+   | engine memory: 4169 MB free, a graph captured, tokens wide: 7
+   | engine memory: 3995 MB free, a graph captured, tokens wide: 1
+   | engine memory: 3489 MB free, a graph captured, tokens wide: 5
+   | VRAM lent: 1498 experts in VRAM beyond the fixed set (3.87 GB): the card is full
+   | engine memory: 628 MB free, after a prompt read at once, tokens: 2048
+   | engine memory: 631 MB free, after a prompt read at once, tokens: 454
+   | engine memory: 2399 MB free, a graph captured, tokens wide: 16
+   | VRAM lent: 1048 experts in VRAM beyond the fixed set (2.70 GB): the card is full
+   | engine memory: 513 MB free, a graph captured, tokens wide: 2
+   | engine: experts in RAM: 1807 windows answered by the CPU worker (753.4 ms busy), 0 refused, 0 cancelled
+   | ejected: the model; its memory is free again
+   [18:37:03 compilers running: 9]
+   [18:37:04 compilers running: 9]
+q36s-on load 72 s, card free 3539 MiB, free RAM 5973 MB (23476 before) 
+q36s-on Q 'Whales are the largest animals to have ever lived on Earth, with the blue whale reaching lengths of up to 100 feet.' 18 tokens (18 new) 97 tok/s, reply 52.4 tok/s
+q36s-on H2500-0 ok 20011 -> '20011' | 2509 tokens (2509 new) 2654 tok/s | least free RAM 5738 MB
+q36s-on H2500-1 ok 23148 -> '23148' | 2473 tokens (2473 new) 2819 tok/s | least free RAM 5619 MB
+q36s-on H2500-2 ok 26285 -> '26285' | 2886 tokens (2886 new) 3028 tok/s | least free RAM 5494 MB
+q36s-on H2500-3 ok 29422 -> '29422' | 2659 tokens (2659 new) 2935 tok/s | least free RAM 5357 MB
+q36s-on H10000-0 ok 40013 -> '40013' | 9470 tokens (9470 new) 3454 tok/s | least free RAM 5203 MB
+q36s-on H10000-1 ok 42724 -> '42724' | 11195 tokens (11195 new) 3399 tok/s | least free RAM 4911 MB
+q36s-on H10000-2 ok 45435 -> '45435' | 9817 tokens (9817 new) 3694 tok/s | least free RAM 4576 MB
+q36s-on L0 ok 61007 -> '61007' | 59511 tokens (59511 new) 3152 tok/s | least free RAM 4031 MB
+    then "The text provides a comprehensive technical documentation for tierlm, an open-source engine that runs large language models by intelligently splitting model weights across VRAM, system RAM, and SSDs. It details the software's architecture, including its custom handling of Mixture-of-Experts models, hybrid architectures, and speculative decoding, while emphasizing its independence from llama.cpp. A"
+q36s-on TOTAL 8 of 8 codes right; least free RAM 3987 MB (23476 before the load); card free now 809 MiB; server alive
+   | VRAM lent to experts: 120 VRAM parts in a 26.9 GB address range, 9.19 GB of it mapped now
+   | RAM: 14.5 of 17.6 GB of the experts in RAM page-locked (33 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+   | VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+   | engine memory: 4413 MB free, before the arena, MB of it: 84
+   | engine memory: 4327 MB free, before the drafter's tables 0
+   | engine memory: 4325 MB free, the RAM experts' state made 0
+   | engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+   | engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 33 of 40 layers; the other 7 layers' experts are not page-locked and are copied over as picked, as before; 156 places in the copy buffers' own 383 MB, no more card memory
+   | engine memory: 3245 MB free, after a prompt read at once, tokens: 2048
+   | engine memory: 4291 MB free, a graph captured, tokens wide: 11
+   | engine memory: 4169 MB free, a graph captured, tokens wide: 7
+   | engine memory: 3995 MB free, a graph captured, tokens wide: 1
+   | engine memory: 3489 MB free, a graph captured, tokens wide: 5
+   | VRAM lent: 1499 experts in VRAM beyond the fixed set (3.87 GB): the card is full
+   | engine memory: 622 MB free, after a prompt read at once, tokens: 2048
+   | engine memory: 625 MB free, after a prompt read at once, tokens: 454
+   | engine memory: 2393 MB free, a graph captured, tokens wide: 16
+   | VRAM lent: 1051 experts in VRAM beyond the fixed set (2.71 GB): the card is full
+   | engine: experts in RAM: 1842 windows answered by the CPU worker (762.2 ms busy), 0 refused, 0 cancelled
+   | engine: long prompts: 47 pieces were read with experts sent ahead of the picks (591.98 GB ahead, 22.82 GB after the picks)
+   | ejected: the model; its memory is free again
+   [18:38:57 compilers running: 9]

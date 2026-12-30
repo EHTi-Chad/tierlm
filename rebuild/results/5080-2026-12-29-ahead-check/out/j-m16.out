@@ -1,0 +1,50 @@
+   [18:59:11 compilers running: 0]
+m16-on load 123 s, card free 1588 MiB, free RAM 9636 MB (27528 before) 
+m16-on M0.0 ok 30011 -> '30011' | 992 tokens (992 new) 1848 tok/s | least free RAM 9324 MB
+m16-on M0.1 ok 34222 -> '34222' | 1097 tokens (1097 new) 526 tok/s | least free RAM 9324 MB
+m16-on M1.0 ok 30988 -> '**30988**' | 2707 tokens (2707 new) 3184 tok/s | least free RAM 8869 MB
+m16-on M1.1 ok 35199 -> '35199' | 2879 tokens (2879 new) 966 tok/s | least free RAM 8869 MB
+m16-on M2.0 ok 31965 -> '**31965**' | 5496 tokens (5496 new) 5936 tok/s | least free RAM 9010 MB
+m16-on M2.1 ok 36176 -> '**36176**' | 6007 tokens (6007 new) 1023 tok/s | least free RAM 9002 MB
+m16-on M3.0 ok 32942 -> '**32942**' | 9800 tokens (9800 new) 7253 tok/s | least free RAM 8807 MB
+m16-on M3.1 ok 37153 -> '37153' | 10381 tokens (10381 new) 994 tok/s | least free RAM 8739 MB
+m16-on TOTAL 8 of 8 codes right; least free RAM 8739 MB (27528 before the load); card free now 809 MiB; server alive
+   | engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+   | VRAM lent to experts: 120 VRAM parts in a 18.6 GB address range, 3.63 GB of it mapped now
+   | VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+   | engine: this model can't run (couldn't map host memory for the RAM experts' mailbox)
+   | VRAM: the GPU's working memory didn't fit with 1536 MB kept free; loading again with 3072 MB kept
+   | VRAM lent to experts: 120 VRAM parts in a 18.6 GB address range, 3.33 GB of it mapped now
+   | RAM: 16.1 GB of weights can't be page-locked in one request: the experts are asked for a layer at a time
+   | RAM: 14.3 of 15.0 GB of the experts in RAM page-locked (38 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+   | engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+   | engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 38 of 40 layers; the other 2 layers' experts are not page-locked and are copied over as picked, as before; 225 places in the copy buffers' own 379 MB, no more card memory
+   | VRAM lent: 455 experts in VRAM beyond the fixed set (0.81 GB): the card is full
+   | engine: experts in RAM: 1713 windows answered by the CPU worker (273.2 ms busy), 0 refused, 0 cancelled
+   | engine: long prompts: 5 pieces were read with experts sent ahead of the picks (68.35 GB ahead, 0.00 GB after the picks)
+   | ejected: the model; its memory is free again
+   [19:01:43 compilers running: 0]
+   [19:01:43 compilers running: 0]
+m16-off load 121 s, card free 1588 MiB, free RAM 9761 MB (27454 before) 
+m16-off M0.0 ok 30011 -> '30011' | 992 tokens (992 new) 1832 tok/s | least free RAM 9522 MB
+m16-off M0.1 ok 34222 -> '34222' | 1097 tokens (1097 new) 527 tok/s | least free RAM 9522 MB
+m16-off M1.1 ok 35199 -> '35199' | 2879 tokens (2879 new) 3185 tok/s | least free RAM 9227 MB
+m16-off M1.0 ok 30988 -> '30988' | 2707 tokens (2707 new) 890 tok/s | least free RAM 9227 MB
+m16-off M2.0 ok 31965 -> '**31965**' | 5496 tokens (5496 new) 5330 tok/s | least free RAM 8988 MB
+m16-off M2.1 ok 36176 -> '**36176**' | 6007 tokens (6007 new) 924 tok/s | least free RAM 8988 MB
+m16-off M3.1 ok 37153 -> '37153' | 10381 tokens (10381 new) 5062 tok/s | least free RAM 8621 MB
+m16-off M3.0 ok 32942 -> '**32942**' | 9800 tokens (9800 new) 1007 tok/s | least free RAM 8621 MB
+m16-off TOTAL 8 of 8 codes right; least free RAM 8621 MB (27454 before the load); card free now 809 MiB; server alive
+   | engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+   | VRAM lent to experts: 120 VRAM parts in a 18.6 GB address range, 3.63 GB of it mapped now
+   | VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+   | engine: this model can't run (couldn't map host memory for the RAM experts' mailbox)
+   | VRAM: the GPU's working memory didn't fit with 1536 MB kept free; loading again with 3072 MB kept
+   | VRAM lent to experts: 120 VRAM parts in a 18.6 GB address range, 3.33 GB of it mapped now
+   | RAM: 16.1 GB of weights can't be page-locked in one request: the experts are asked for a layer at a time
+   | RAM: 14.3 of 15.0 GB of the experts in RAM page-locked (38 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+   | engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+   | VRAM lent: 457 experts in VRAM beyond the fixed set (0.81 GB): the card is full
+   | engine: experts in RAM: 1627 windows answered by the CPU worker (250.6 ms busy), 0 refused, 0 cancelled
+   | ejected: the model; its memory is free again
+   [19:04:13 compilers running: 0]

@@ -1,0 +1,32 @@
+   [18:03:42 compilers running: 10]
+ssds-on load 74 s, card free 4018 MiB, free RAM 15069 MB (26529 before) 
+ssds-on Q 'Whales, the largest animals to have ever lived on Earth, sing complex songs that can travel hundreds of miles through th' 29 tokens (29 new) 30 tok/s, reply 15.4 tok/s
+ssds-on H2500-0 ok 20011 -> '**20011**' | 2520 tokens (2520 new) 433 tok/s | least free RAM 14580 MB
+ssds-on H2500-1 ok 23148 -> '23148' | 2484 tokens (2484 new) 1170 tok/s | least free RAM 14338 MB
+ssds-on H2500-2 ok 26285 -> '26285' | 2897 tokens (2897 new) 1543 tok/s | least free RAM 14078 MB
+ssds-on H2500-3 ok 29422 -> '**29422**' | 2670 tokens (2670 new) 1933 tok/s | least free RAM 13849 MB
+ssds-on H10000-0 ok 40013 -> '**40013**' | 9481 tokens (9481 new) 3135 tok/s | least free RAM 13435 MB
+ssds-on H10000-1 ok 42724 -> '**42724**' | 11206 tokens (11206 new) 3386 tok/s | least free RAM 12889 MB
+ssds-on H10000-2 ok 45435 -> '**45435**' | 9828 tokens (9828 new) 2897 tok/s | least free RAM 12213 MB
+ssds-on L0 ok 61007 -> '61007' | 59522 tokens (59522 new) 872 tok/s | least free RAM 10895 MB
+    then 'The text is the documentation for **tierlm**, a Windows application that runs large language models locally by splitting them across GPU memory, system RAM, and SSD storage, with a focus on mixture-of-experts models where only a few "experts" are needed per token. It covers the engine\'s architecture (how tokens are produced, how models are split across memory tiers, speculative decoding, hot-exper'
+ssds-on TOTAL 8 of 8 codes right; least free RAM 10602 MB (26529 before the load); card free now 804 MiB; server alive
+   | engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+   | VRAM lent to experts: 120 VRAM parts in a 18.6 GB address range, 6.70 GB of it mapped now
+   | RAM pool: 4708 of the 6551 experts outside VRAM in 8.4 GB of RAM, the ones used last; the rest read from the drive when picked (filled in 17.8 s)
+   | VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+   | engine: long prompts: experts sent ahead of the picks asked for (TIERLM_Q4X_PREFILL_AHEAD), not used: the experts outside VRAM are in a RAM pool or on the drive, where they move or must be read first; they are copied over as picked, as before
+   | reply: RAM pool: 280.2 experts a word from RAM, 56.1 from the drive (212.0 ms a word)
+   | reply: RAM pool: 640.3 experts a word from RAM, 179.0 from the drive (675.8 ms a word)
+   | reply: RAM pool: 987.4 experts a word from RAM, 59.6 from the drive (226.0 ms a word)
+   | reply: RAM pool: 1051.6 experts a word from RAM, 46.6 from the drive (176.8 ms a word)
+   | reply: RAM pool: 715.3 experts a word from RAM, 16.7 from the drive (63.8 ms a word)
+   | reply: RAM pool: 1830.4 experts a word from RAM, 20.1 from the drive (77.1 ms a word)
+   | reply: RAM pool: 1828.4 experts a word from RAM, 25.4 from the drive (97.3 ms a word)
+   | reply: RAM pool: 1760.0 experts a word from RAM, 30.9 from the drive (117.0 ms a word)
+   | reply: RAM pool: 13353.0 experts a word from RAM, 2902.2 from the drive (10951.3 ms a word)
+   | VRAM lent: 1966 experts in VRAM beyond the fixed set (3.48 GB): the card is full
+   | reply: RAM pool: 45.7 experts a word from RAM, 3.6 from the drive (13.6 ms a word)
+   | engine: experts in RAM: 3840 windows answered by the CPU worker (5366.8 ms busy), 0 refused, 0 cancelled
+   | ejected: the model; its memory is free again
+   [18:06:42 compilers running: 10]

@@ -1,0 +1,34 @@
+   [16:36:29 compilers running: 10]
+l8-off rc 0 lines 40 sha256 42e797c79387ed42
+RAM: 14.3 of 17.4 GB of the experts in RAM page-locked (33 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+free RAM: 26533 MB at the start, least 6621 MB; Windows could still promise at least 18702 MB; pages written to the page file: most 0 a second (92 seconds sampled)
+   [16:38:01 compilers running: 10]
+   [16:38:02 compilers running: 10]
+l8-on rc 0 lines 40 sha256 42e797c79387ed42
+RAM: 14.3 of 17.4 GB of the experts in RAM page-locked (33 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 33 of 40 layers; the other 7 layers' experts are not page-locked and are copied over as picked, as before; 225 places in the copy buffers' own 379 MB, no more card memory
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+engine: long prompts: 48 pieces were read with experts sent ahead of the picks (630.64 GB ahead, 47.32 GB after the picks)
+free RAM: 26458 MB at the start, least 6440 MB; Windows could still promise at least 18488 MB; pages written to the page file: most 0 a second (90 seconds sampled)
+   [16:39:33 compilers running: 12]
+   [16:39:33 compilers running: 12]
+l8-onp rc 0 lines 40 sha256 42e797c79387ed42
+RAM: 14.3 of 17.4 GB of the experts in RAM page-locked (33 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 33 of 40 layers; the other 7 layers' experts are not page-locked and are copied over as picked, as before; 225 places in the copy buffers' own 379 MB, no more card memory
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+engine: long prompts: 48 pieces were read with experts sent ahead of the picks (630.64 GB ahead, 47.32 GB after the picks)
+free RAM: 26230 MB at the start, least 6320 MB; Windows could still promise at least 18389 MB; pages written to the page file: most 0 a second (91 seconds sampled)
+   [16:41:05 compilers running: 12]
+   [16:41:06 compilers running: 12]
+l8-skip rc 0 lines 40 sha256 a6fb84c14a12bf2a
+RAM: 14.3 of 17.4 GB of the experts in RAM page-locked (33 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 33 of 40 layers; the other 7 layers' experts are not page-locked and are copied over as picked, as before; 225 places in the copy buffers' own 379 MB, no more card memory
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+engine: long prompts: 48 pieces were read with experts sent ahead of the picks (630.64 GB ahead, 48.42 GB after the picks)
+free RAM: 26268 MB at the start, least 6401 MB; Windows could still promise at least 18616 MB; pages written to the page file: most 0 a second (88 seconds sampled)
+   [16:42:35 compilers running: 12]

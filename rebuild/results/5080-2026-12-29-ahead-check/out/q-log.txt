@@ -1,0 +1,91 @@
+c16a start 15:58:42
+c16a end 16:02:15 rc 0
+c8a start 16:02:35
+c8a end 16:07:13 rc 0
+f16 start 16:12:29
+f16 end 16:17:16 rc 0
+f8 start 16:22:17
+f8 end 16:30:59 rc 0
+l8 start 16:36:28
+l8 end 16:42:35 rc 0
+c16b start 16:47:42
+c16b end 16:51:12 rc 0
+c8b start 16:54:00
+c8b end 16:58:33 rc 0
+r16a start 17:00:05
+r16a end 17:03:05 rc 0
+r8a start 17:03:26
+r8a end 17:06:49 rc 0
+edge16 start 17:11:55
+edge16 end 17:16:36 rc 0
+edge8 start 17:16:56
+edge8 end 17:21:53 rc 0
+r16b start 17:27:54
+r16b end 17:30:52 rc 0
+r8b start 17:34:39
+r8b end 17:38:03 rc 0
+p8 start 17:39:36
+p8 end 17:46:20 rc 0
+pool start 17:47:38
+pool end 17:51:16 rc 0
+ssd start 17:52:42
+ssd end 18:00:42 rc 0
+ssds start 18:03:42
+ssds end 18:06:43 rc 0
+q36l start 18:09:23
+q36l end 18:15:32 rc 0
+q4kl start 18:17:03
+q4kl end 18:21:22 rc 0
+q36p start 18:22:39
+q36p end 18:28:44 rc 0
+q4kp start 18:30:03
+q4kp end 18:34:52 rc 0
+q36s start 18:35:12
+q36s end 18:38:58 rc 0
+q4ks start 18:39:18
+q4ks end 18:42:25 rc 0
+nemo start 18:42:45
+nemo end 18:46:25 rc 0
+s8 start 18:46:45
+s8 end 18:52:21 rc 0
+s16 start 18:53:00
+s16 end 18:57:00 rc 0
+m16 start 18:59:11
+m16 end 19:04:14 rc 0
+c12a start 19:08:11
+c12a end 19:11:51 rc 0
+c12b start 19:14:00
+c12b end 19:17:39 rc 0
+f12 start 19:21:17
+f12 end 19:27:09 rc 0
+ALLDONE
+edgef start 19:27:30
+edgef end 19:32:02 rc 0
+r16c start 19:32:21
+r16c end 19:38:17 rc 0
+r8c start 19:38:37
+r8c end 19:45:25 rc 0
+ALLDONE3
+k1 start 19:45:46
+k1 end 19:49:48 rc 0
+k2 start 19:50:07
+k2 end 19:54:09 rc 0
+k3 start 19:54:29
+k3 end 19:58:33 rc 0
+kf start 19:58:53
+kf end 20:02:48 rc 0
+n1 start 20:03:07
+n1 end 20:06:50 rc 0
+prof start 20:07:10
+prof end 20:11:33 rc 0
+ALLDONE4
+pl start 20:12:10
+pl end 20:20:15 rc 0
+lg start 20:20:35
+lg end 20:30:01 rc 0
+nk start 20:30:21
+nk end 20:36:35 rc 0
+q36k start 20:36:55
+q36k end 20:42:01 rc 0
+fm start 20:42:58
+fm end 20:47:56 rc 0

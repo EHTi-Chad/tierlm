@@ -1,0 +1,68 @@
+   [19:14:00 compilers running: 0]
+c12-on2 load 62 s, card free 7003 MiB, free RAM 10072 MB (27498 before) 
+c12-on2 H2500-0 ok 20011 -> '**20011**' | 2520 tokens (2520 new) 2833 tok/s | least free RAM 9674 MB
+c12-on2 H2500-1 ok 23148 -> '23148' | 2484 tokens (2484 new) 2691 tok/s | least free RAM 9375 MB
+c12-on2 H2500-2 ok 26285 -> '26285' | 2897 tokens (2897 new) 3566 tok/s | least free RAM 9116 MB
+c12-on2 H2500-3 ok 29422 -> '**29422**' | 2670 tokens (2670 new) 3475 tok/s | least free RAM 8865 MB
+c12-on2 H10000-0 ok 40013 -> '**40013**' | 9481 tokens (9481 new) 4870 tok/s | least free RAM 8458 MB
+c12-on2 H10000-1 ok 42724 -> '42724' | 11206 tokens (11206 new) 5599 tok/s | least free RAM 7897 MB
+c12-on2 H10000-2 ok 45435 -> '**45435**' | 9828 tokens (9828 new) 4857 tok/s | least free RAM 7258 MB
+c12-on2 L0 ok 61007 -> '61007' | 59522 tokens (59522 new) 7004 tok/s | least free RAM 5903 MB
+    then 'The text is comprehensive documentation for **tierlm**, a Windows application that runs large language models locally by intelligently distributing model components across GPU memory (VRAM), system RAM, and SSD storage, with a focus on Mixture-of-Experts models where only a few "expert" sub-networks are activated per token. It covers the engine\'s architecture (token processing, attention, routing,'
+c12-on2 T0 ok 31019 -> '31019\n\nThis text is a technical changelog or documentation for **tierlm**, a system for running large language models (including gpt-oss, Qwen3-Next, Gemma, and' | 2534 tokens (2534 new) 5093 tok/s, reply 103 tok/s
+c12-on2 T1 ok 38938 -> '38938\n\nThis text is a detailed technical changelog for **tierlm** covering speculative decoding from VRAM-resident experts, KV cache quantization, CPU engine op' | 7292 tokens (4688 new) 5702 tok/s, reply 96 tok/s
+c12-on2 T2 ok 46857 -> '46857\n\nThis text is a comprehensive technical changelog and user guide for **tierlm**, covering speculative decoding optimizations, looped model support, multi-' | 15643 tokens (8288 new) 7037 tok/s, reply 125 tok/s
+c12-on2 T3 ok 54776 -> '54776\n\nThis text is a user-facing guide for **tierlm** covering workspace sandboxing, screenshot capabilities, file attachment, image reading with vision models' | 17820 tokens (2100 new) 4511 tok/s, reply 106 tok/s
+c12-on2 T4 ok 62695 -> '62695\n\nThis text is a combined FAQ, command-line tools reference, and environment variable documentation for **tierlm**, covering troubleshooting, model splitti' | 24229 tokens (6355 new) 7144 tok/s, reply 103 tok/s
+c12-on2 T5 ok 70614 -> "70614\n\nThis text is a reference for **tierlm**'s environment variables and a guide to running it from the console, covering command-line options, batch file set" | 27884 tokens (3603 new) 4999 tok/s, reply 104 tok/s
+c12-on2 Tall ok 6 of 6 -> '31019, 38938, 46857, 54776, 62695, 70614' | 27961 tokens (30 new) 215 tok/s
+c12-on2 L1 ok 64126 -> '64126' | 60039 tokens (60039 new) 9144 tok/s | least free RAM 3363 MB
+    then 'The text is comprehensive documentation for **tierlm**, a local AI inference engine for Windows that runs large language models (including MoE, hybrid, Mamba, and vision models) by intelligently splitting them across GPU VRAM, system RAM, and SSD storage, with features like speculative decoding, adaptive expert placement, and an OpenAI-compatible API. It covers the architecture and implementation '
+c12-on2 TOTAL 16 of 16 codes right; least free RAM 3363 MB (27498 before the load); card free now 3791 MiB; server alive
+   | engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+   | VRAM lent to experts: 120 VRAM parts in a 18.6 GB address range, 3.58 GB of it mapped now
+   | RAM: 15.8 GB of weights can't be page-locked in one request: the experts are asked for a layer at a time
+   | RAM: 14.4 of 14.8 GB of the experts in RAM page-locked (39 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+   | VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+   | engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+   | engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 39 of 40 layers; the other 1 layers' experts are not page-locked and are copied over as picked, as before; 225 places in the copy buffers' own 379 MB, no more card memory
+   | VRAM lent: 1979 experts in VRAM beyond the fixed set (3.50 GB): the card is full
+   | VRAM lent: 1975 experts in VRAM beyond the fixed set (3.49 GB): the card is full
+   | VRAM lent: 1969 experts in VRAM beyond the fixed set (3.48 GB): the card is full
+   | engine: experts in RAM: 12898 windows answered by the CPU worker (2940.6 ms busy), 0 refused, 0 cancelled
+   | engine: long prompts: 50 pieces were read with experts sent ahead of the picks (640.98 GB ahead, 0.00 GB after the picks)
+   | ejected: the model; its memory is free again
+   [19:15:47 compilers running: 0]
+   [19:15:47 compilers running: 0]
+c12-off2 load 63 s, card free 7003 MiB, free RAM 10028 MB (27460 before) 
+c12-off2 H2500-0 ok 20011 -> '**20011**' | 2520 tokens (2520 new) 2749 tok/s | least free RAM 9678 MB
+c12-off2 H2500-1 ok 23148 -> '23148' | 2484 tokens (2484 new) 2508 tok/s | least free RAM 9345 MB
+c12-off2 H2500-2 ok 26285 -> '26285' | 2897 tokens (2897 new) 3429 tok/s | least free RAM 9073 MB
+c12-off2 H2500-3 ok 29422 -> '**29422**' | 2670 tokens (2670 new) 3313 tok/s | least free RAM 8837 MB
+c12-off2 H10000-0 ok 40013 -> '**40013**' | 9481 tokens (9481 new) 4504 tok/s | least free RAM 8376 MB
+c12-off2 H10000-1 ok 42724 -> '**42724**' | 11206 tokens (11206 new) 5021 tok/s | least free RAM 7863 MB
+c12-off2 H10000-2 ok 45435 -> '**45435**' | 9828 tokens (9828 new) 4469 tok/s | least free RAM 7217 MB
+c12-off2 L0 ok 61007 -> '61007' | 59522 tokens (59522 new) 6101 tok/s | least free RAM 5842 MB
+    then 'The text is documentation for **tierlm**, a Windows application that runs large language models locally by splitting them across GPU memory, system RAM, and SSD storage, with a focus on mixture-of-experts models where only a few "experts" are needed per token. It covers the engine\'s architecture (how tokens are produced, how models are split across memory tiers, speculative decoding, hot-expert ca'
+c12-off2 T0 ok 31019 -> '31019\n\nThis text is a technical changelog or documentation for **tierlm**, a system for running large language models (such as Qwen3, gpt-oss, Gemma, and others' | 2534 tokens (2534 new) 4555 tok/s, reply 105 tok/s
+c12-off2 T1 ok 38938 -> '38938\n\nThis text is a detailed technical changelog for **tierlm**, covering GPU/CPU inference optimizations including self-draft speculative decoding from VRAM ' | 7300 tokens (4688 new) 5187 tok/s, reply 93 tok/s
+c12-off2 T2 ok 46857 -> '46857\n\nThis text is a comprehensive technical document for **tierlm** covering its architecture details (looped models, speculative decoding, parallel conversat' | 15654 tokens (8288 new) 6145 tok/s, reply 114 tok/s
+c12-off2 T3 ok 54776 -> '54776\n\nThis text is a user-facing guide for **tierlm** covering workspace sandboxing, screenshot capabilities, file attachment, image reading with vision models' | 17830 tokens (2100 new) 3985 tok/s, reply 97 tok/s
+c12-off2 T4 ok 62695 -> '62695\n\nThis text is a combined FAQ, tools reference, and environment variable documentation for **tierlm**, covering troubleshooting common issues, command-line' | 24236 tokens (6355 new) 6026 tok/s, reply 99 tok/s
+c12-off2 T5 ok 70614 -> '70614\n\nThis text is a reference document for **tierlm** covering its extensive environment variables (for speculative decoding, draft blocks, CPU threading, mem' | 27899 tokens (3603 new) 4460 tok/s, reply 107 tok/s
+c12-off2 Tall ok 6 of 6 -> '31019, 38938, 46857, 54776, 62695, 70614' | 27991 tokens (30 new) 234 tok/s
+c12-off2 L1 ok 64126 -> '64126' | 60039 tokens (60039 new) 7587 tok/s | least free RAM 3299 MB
+    then 'The text is comprehensive documentation for **tierlm**, a Windows-based local LLM inference server that runs large language models by intelligently splitting them across GPU VRAM, system RAM, and SSD storage, featuring an OpenAI-compatible API, a web chat interface, speculative decoding, adaptive expert placement for mixture-of-experts models, and support for numerous model families including Qwen'
+c12-off2 TOTAL 16 of 16 codes right; least free RAM 3299 MB (27460 before the load); card free now 3791 MiB; server alive
+   | engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+   | VRAM lent to experts: 120 VRAM parts in a 18.6 GB address range, 3.58 GB of it mapped now
+   | RAM: 15.8 GB of weights can't be page-locked in one request: the experts are asked for a layer at a time
+   | RAM: 14.4 of 14.8 GB of the experts in RAM page-locked (39 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+   | VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+   | engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+   | VRAM lent: 1975 experts in VRAM beyond the fixed set (3.49 GB): the card is full
+   | VRAM lent: 1978 experts in VRAM beyond the fixed set (3.50 GB): the card is full
+   | VRAM lent: 1969 experts in VRAM beyond the fixed set (3.48 GB): the card is full
+   | engine: experts in RAM: 14398 windows answered by the CPU worker (2946.8 ms busy), 0 refused, 0 cancelled
+   | ejected: the model; its memory is free again
+   [19:17:39 compilers running: 0]

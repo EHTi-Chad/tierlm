@@ -1,0 +1,75 @@
+   [20:07:10 compilers running: 0]
+pr36-off rc 0
+RAM: 18.0 GB of weights can't be page-locked in one request: the experts are asked for a layer at a time
+RAM: 14.5 of 17.6 GB of the experts in RAM page-locked (33 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+[prefill] Q8_0 products: inputs loaded in whole runs
+engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+[prefill] 13.21 GB from page-locked RAM, 2.63 GB staged by 4 threads at 23.5 GB/s
+[prefill] 13.01 GB from page-locked RAM, 2.62 GB staged by 4 threads at 22.7 GB/s
+time: first 4096 tokens 1.448887 s, 2827 tok/s
+[prefill] 12.71 GB from page-locked RAM, 2.48 GB staged by 4 threads at 23.4 GB/s
+[prefill] 12.42 GB from page-locked RAM, 2.43 GB staged by 4 threads at 23.6 GB/s
+time: again 4096 tokens 0.996418 s, 4111 tok/s
+[prefill] 12.69 GB from page-locked RAM, 2.48 GB staged by 4 threads at 23.3 GB/s
+[prefill] 12.42 GB from page-locked RAM, 2.43 GB staged by 4 threads at 23.3 GB/s
+time: again 4096 tokens 0.989651 s, 4139 tok/s
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+free RAM: 27344 MB at the start, least 9379 MB; Windows could still promise at least 12942 MB; pages written to the page file: most 0 a second (71 seconds sampled)
+   [20:08:22 compilers running: 0]
+   [20:08:22 compilers running: 0]
+pr36-on rc 0
+RAM: 18.0 GB of weights can't be page-locked in one request: the experts are asked for a layer at a time
+RAM: 14.5 of 17.6 GB of the experts in RAM page-locked (33 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+[prefill] Q8_0 products: inputs loaded in whole runs
+engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 33 of 40 layers; the other 7 layers' experts are not page-locked and are copied over as picked, as before; 156 places in the copy buffers' own 383 MB, no more card memory
+[prefill] 14.30 GB from page-locked RAM, 2.63 GB staged by 4 threads at 22.4 GB/s
+[prefill] 13.28 GB of experts sent ahead of the picks in 909 copies (33 layers; 8% of it for experts no token picked), 1.01 GB after the picks, 7 layers the old way; waited 0.0 ms for the ones sent ahead
+[prefill] 14.29 GB from page-locked RAM, 2.62 GB staged by 4 threads at 23.1 GB/s
+[prefill] 13.28 GB of experts sent ahead of the picks in 909 copies (33 layers; 10% of it for experts no token picked), 1.01 GB after the picks, 7 layers the old way; waited 0.0 ms for the ones sent ahead
+time: first 4096 tokens 1.516856 s, 2700 tok/s
+[prefill] 14.26 GB from page-locked RAM, 2.48 GB staged by 4 threads at 22.1 GB/s
+[prefill] 13.28 GB of experts sent ahead of the picks in 918 copies (33 layers; 12% of it for experts no token picked), 0.98 GB after the picks, 7 layers the old way; waited 0.0 ms for the ones sent ahead
+[prefill] 14.24 GB from page-locked RAM, 2.43 GB staged by 4 threads at 22.5 GB/s
+[prefill] 13.28 GB of experts sent ahead of the picks in 909 copies (33 layers; 14% of it for experts no token picked), 0.96 GB after the picks, 7 layers the old way; waited 0.0 ms for the ones sent ahead
+time: again 4096 tokens 1.133837 s, 3613 tok/s
+[prefill] 14.26 GB from page-locked RAM, 2.48 GB staged by 4 threads at 23.8 GB/s
+[prefill] 13.28 GB of experts sent ahead of the picks in 918 copies (33 layers; 12% of it for experts no token picked), 0.98 GB after the picks, 7 layers the old way; waited 0.0 ms for the ones sent ahead
+[prefill] 14.24 GB from page-locked RAM, 2.43 GB staged by 4 threads at 22.7 GB/s
+[prefill] 13.28 GB of experts sent ahead of the picks in 909 copies (33 layers; 14% of it for experts no token picked), 0.96 GB after the picks, 7 layers the old way; waited 0.0 ms for the ones sent ahead
+time: again 4096 tokens 1.119488 s, 3659 tok/s
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+engine: long prompts: 6 pieces were read with experts sent ahead of the picks (79.71 GB ahead, 5.90 GB after the picks)
+free RAM: 27345 MB at the start, least 9366 MB; Windows could still promise at least 12932 MB; pages written to the page file: most 0 a second (71 seconds sampled)
+   [20:09:34 compilers running: 0]
+   [20:09:35 compilers running: 0]
+pr4k-off rc 0
+[prefill] Q8_0 products: inputs loaded in whole runs
+engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+[prefill] 11.53 GB from page-locked RAM, 0.00 GB staged by 4 threads at 0.0 GB/s
+time: first 4096 tokens 1.209350 s, 3387 tok/s
+[prefill] 11.40 GB from page-locked RAM, 0.00 GB staged by 4 threads at 0.0 GB/s
+time: again 4096 tokens 0.648447 s, 6317 tok/s
+[prefill] 10.73 GB from page-locked RAM, 0.00 GB staged by 4 threads at 0.0 GB/s
+time: again 4096 tokens 0.542953 s, 7544 tok/s
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+free RAM: 27336 MB at the start, least 13527 MB; Windows could still promise at least 17785 MB; pages written to the page file: most 0 a second (57 seconds sampled)
+   [20:10:33 compilers running: 0]
+   [20:10:33 compilers running: 0]
+pr4k-on rc 0
+[prefill] Q8_0 products: inputs loaded in whole runs
+engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 40 of 40 layers; 174 places in the copy buffers' own 381 MB, no more card memory
+[prefill] 12.87 GB from page-locked RAM, 0.00 GB staged by 4 threads at 0.0 GB/s
+[prefill] 12.87 GB of experts sent ahead of the picks in 891 copies (40 layers; 10% of it for experts no token picked), 0.00 GB after the picks, 0 layers the old way; waited 0.4 ms for the ones sent ahead
+time: first 4096 tokens 1.280006 s, 3200 tok/s
+[prefill] 12.87 GB from page-locked RAM, 0.00 GB staged by 4 threads at 0.0 GB/s
+[prefill] 12.87 GB of experts sent ahead of the picks in 891 copies (40 layers; 11% of it for experts no token picked), 0.00 GB after the picks, 0 layers the old way; waited 0.0 ms for the ones sent ahead
+time: again 4096 tokens 0.644416 s, 6356 tok/s
+[prefill] 12.87 GB from page-locked RAM, 0.00 GB staged by 4 threads at 0.0 GB/s
+[prefill] 12.87 GB of experts sent ahead of the picks in 891 copies (40 layers; 16% of it for experts no token picked), 0.00 GB after the picks, 0 layers the old way; waited 0.0 ms for the ones sent ahead
+time: again 4096 tokens 0.560833 s, 7303 tok/s
+engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+engine: long prompts: 3 pieces were read with experts sent ahead of the picks (38.62 GB ahead, 0.00 GB after the picks)
+free RAM: 27273 MB at the start, least 13172 MB; Windows could still promise at least 17567 MB; pages written to the page file: most 0 a second (58 seconds sampled)
+   [20:11:33 compilers running: 0]
