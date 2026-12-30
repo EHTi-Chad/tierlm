@@ -1,4 +1,3 @@
-<!-- DRAFT, not published. Before publishing: fill in "How it was tested" with what the zip's own program did. The size and SHA-256 are the zip's built Dec 30 from 4e67a338 on the 5090 PC (`dist`). -->
 ## tierlm 0.9.17: Qwen4 writes faster on RTX 50, and the expert map is back
 
 **For everyone with an NVIDIA GeForce RTX 20, 30, 40 or 50 card.** Free and open source. Unzip it, double-click `start-tierlm.bat`, pick a model and chat.
