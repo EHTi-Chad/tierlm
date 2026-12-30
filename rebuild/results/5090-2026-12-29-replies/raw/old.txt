@@ -1,0 +1,49 @@
+off, turn 1: loaded in 44 s
+   python    900 tok  608.1 tok/s, 8.36 ms a check, 5.08 words a check
+   human     900 tok  500.5 tok/s, 8.29 ms a check, 4.15 words a check
+   essay     900 tok  249.2 tok/s, 8.08 ms a check, 2.01 words a check
+gdn1, turn 1: loaded in 44 s
+   python    900 tok  615.6 tok/s, 8.26 ms a check, 5.08 words a check
+   human     900 tok  507.0 tok/s, 8.18 ms a check, 4.15 words a check
+   essay     900 tok  252.3 tok/s, 7.98 ms a check, 2.01 words a check
+gdn2, turn 1: loaded in 43 s
+   python    900 tok  610.9 tok/s, 8.32 ms a check, 5.08 words a check
+   human     900 tok  503.2 tok/s, 8.24 ms a check, 4.15 words a check
+   essay     900 tok  250.4 tok/s, 8.04 ms a check, 2.01 words a check
+group, turn 1: loaded in 44 s
+   python    900 tok  618.9 tok/s, 8.22 ms a check, 5.08 words a check
+   human     900 tok  510.0 tok/s, 8.13 ms a check, 4.15 words a check
+   essay     900 tok  253.8 tok/s, 7.93 ms a check, 2.01 words a check
+group, turn 2: loaded in 43 s
+   python    900 tok  602.5 tok/s, 8.44 ms a check, 5.08 words a check
+   human     900 tok  509.4 tok/s, 8.14 ms a check, 4.15 words a check
+   essay     900 tok  253.2 tok/s, 7.95 ms a check, 2.01 words a check
+gdn2, turn 2: loaded in 43 s
+   python    900 tok  610.4 tok/s, 8.33 ms a check, 5.08 words a check
+   human     900 tok  503.1 tok/s, 8.24 ms a check, 4.15 words a check
+   essay     900 tok  250.3 tok/s, 8.04 ms a check, 2.01 words a check
+gdn1, turn 2: loaded in 44 s
+   python    900 tok  615.8 tok/s, 8.26 ms a check, 5.08 words a check
+   human     900 tok  507.1 tok/s, 8.18 ms a check, 4.15 words a check
+   essay     900 tok  252.3 tok/s, 7.98 ms a check, 2.01 words a check
+off, turn 2: loaded in 44 s
+   python    900 tok  608.3 tok/s, 8.36 ms a check, 5.08 words a check
+   human     900 tok  500.9 tok/s, 8.28 ms a check, 4.15 words a check
+   essay     900 tok  249.6 tok/s, 8.07 ms a check, 2.01 words a check
+
+averages, every run in brackets
+  essay   gdn1        252.3  (252.3 252.3)
+  essay   gdn2        250.4  (250.4 250.3)
+  essay   group       253.5  (253.8 253.2)
+  essay   off         249.4  (249.2 249.6)
+  human   gdn1        507.0  (507.0 507.1)
+  human   gdn2        503.2  (503.2 503.1)
+  human   group       509.7  (510.0 509.4)
+  human   off         500.7  (500.5 500.9)
+  python  gdn1        615.7  (615.6 615.8)
+  python  gdn2        610.7  (610.9 610.4)
+  python  group       610.7  (618.9 602.5)
+  python  off         608.2  (608.1 608.3)
+  python  the same text in all 8 runs
+  human   the same text in all 8 runs
+  essay   the same text in all 8 runs

@@ -1,0 +1,8 @@
+{"run": "prompt-on", "load_s": 44, "prompts": [[381, 4952, true], [1349, 10018, true], [2893, 14702, true], [11261, 18433, true]], "code": 541.7, "essay": 331.8, "alive": true, "left_mb": {"load": 5183, "prompts": 5177, "replies": 5167}, "engine_loads": 1}
+   | VRAM: 30991 of 32579 MB free now; keeping 1152 MB: 640 for other programs, the rest for the engine
+   | engine: long prompts are read 4096 tokens at once (1133 MB on the card)
+   | engine: ready (it took 1606 MB of the card)
+   | VRAM: 3518 MB of the card free after the load (640 MB are left for other programs, 96 for the first replies)
+   | VRAM: 3518 MB of the card free after a 4096-token prompt step (2923 MB kept free at load)
+   | vision: nvidia-Qwen4-35B.mmproj-bf16.gguf on CUDA0 (NVIDIA GeForce RTX 5090), the weights in RAM (861 MB)
+   | loaded G:\Models\nvidia\Qwen4-35B-A3B-NVFP4\nvidia-Qwen4-35B.NVFP4.gguf (qwen4exp, chatml chat format) on CUDA0 (NVIDIA GeForce RTX 5090), all on the GPU in 44.2s

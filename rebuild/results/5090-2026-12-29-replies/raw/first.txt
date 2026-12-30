@@ -1,0 +1,6 @@
+none, turn 1: loaded in 51 s
+   python    300 tok  492.8 tok/s, 8.45 ms a check, 4.17 words a check
+
+averages, every run in brackets
+  python  none        492.8  (492.8)
+  python  the same text in all 1 runs

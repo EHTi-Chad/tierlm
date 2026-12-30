@@ -1,7 +1,7 @@
 # map-check.py BIN_DIR MODELS_DIR MODEL TAG FIXED(0/1) N ROUNDS [ENV=V ...]: starts BIN_DIR/tierlm-server.exe on port 8064 (never his preview's), loads MODEL
 # (a file inside MODELS_DIR; else "model not found"), writes ROUNDS greedy replies of N tokens and counts the expert picks that reach the page, their speed and
 # a fingerprint of the text. FIXED=1: no guessing, VRAM experts don't move. CTX=262144 in the environment sets the context (else 131072), f16. Its folder: map-TAG
-# beside where it is started. NOT RUN to the end yet (Dec 29): its one start stopped at the load, on a models folder that was not given.
+# beside where it is started. Run with Qwen4 NVFP4 and NemoChonk: 5090-2026-12-29-replies.
 import base64,collections,hashlib,json,os,shutil,struct,subprocess,sys,time,urllib.request
 sys.stdout.reconfigure(encoding='utf-8',errors='replace')
 B,MODELS,MODEL,tag,fx,N,R=sys.argv[1:8];fx=fx=='1';N=int(N);R=int(R);W=os.path.abspath('map-'+tag);PORT=8064;U='http://127.0.0.1:%d'%PORT

@@ -10,6 +10,8 @@ The number was the page's own sum of words, not picks.
 - `model_engine.cpp`, `server.cpp`: the picks are kept and sent with every expert in VRAM too.
 - `web/index.html`: the number under the map counts only picks that came. Not behind the switch; not looked at on a page yet.
 
+**Steps 1 to 4 done, Dec 30: right, no cost (`rebuild/results/5090-2026-12-29-replies`). Left: Chad looks at the map on his page.**
+
 **To test on the 5090, after the night's reply timing** (one job on the card at a time), with `rebuild/referee/map-check.py`, 256K, f16,
 started from `C:\dev\referee` (it makes its folders where it is started):
 1. Qwen4 NVFP4 all in VRAM, `FIXED=1`, the switch off and on: the same text, picks not 0 and none missing with it on.

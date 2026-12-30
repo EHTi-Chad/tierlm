@@ -43,6 +43,8 @@ sampled chats without a fault, a reviewer found no fault that gives wrong text. 
   there), `TIERLM_Q4X_COMMIT_ASYNC=1`, `TIERLM_Q4X_TAPS_ONE=1`, `TIERLM_Q4X_DFL_BESIDE=1`.
 - **One short run only:** `TIERLM_Q4X_ATTN_ONE=1` (slower on the 5080), `TIERLM_Q4X_EX_HALF=1` (no gain there).
 
+**Done in the night of Dec 29: `rebuild/results/5090-2026-12-29-replies`.** Not run: `TIERLM_DRAFT_COST_WHOLE=1`, `TIERLM_DFL_ROUND=32`.
+
 ## The night on the 5090 (a session on that PC; ask before the card's first use, never restart his preview unasked)
 Arriving: `git status`, `git pull --ff-only`, build this PC's own build (`build-gate-cu12.9`: `tierlm-server`). Then, Qwen4 NVFP4, 256K, f16,
 DFlash 2, one job on the card at a time, `bash rebuild/referee/replies-night.sh STEP`, reading each step before the next:

@@ -61,6 +61,8 @@ it is here already in other words. The full list up to Dec 28, 2026, with every 
 - Windows promises RAM and page file together, the card's memory included. A refused pinned request stays counted: ask for
   the room first. When the card is full Windows hands out shared memory without an error: an engine that "took" far less than
   it asked for is the sign.
+- A number one load notes for the next needs every setting it depends on in its name: q8_0's made the f16 load after it fail, which
+  no test from a clean folder could show. Run settings one after another in one folder too.
 - A 0 that means "not known" must never also be a result. An index that means "nowhere" must stop the reply, never count as zeros.
 
 ## Guessing

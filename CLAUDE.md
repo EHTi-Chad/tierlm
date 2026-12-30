@@ -47,6 +47,7 @@ Chad Jameson owns the project and decides. He is not a kernel programmer: plain 
   first and timed on the card against our own plain way; the winner stays.
 - ALL models are tested at 128K context with 16-bit (f16) context memory, spills included. A model whose own limit is
   smaller: at that limit, and say so. The floor test stays at 256K.
+  The exception: cards of 8 GB are tested at 128K with 8-bit (q8_0) context memory, or 4-bit (q4_0); 16-bit isn't realistic there. Say which.
 - Compile for the cards a change can affect: `scripts\check-cards.bat nvidia` or `amd` only when it touches their code.
 - Gains must reach cards of 16 GB and less: that is most users (some have 24 GB, rarely 32). A speed change is timed there
   too, with the model spilling to RAM, not only with everything in VRAM.
