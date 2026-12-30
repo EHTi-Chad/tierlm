@@ -3875,10 +3875,10 @@ int main(int argc, char** argv) {
         };
         // Which experts each written word used: for the page's expert map, the learned use, and the VRAM experts that
         // follow the conversation. The engine writes them where the router does and sends them back in one copy a check
-        // (20 KB for Qwen4-35B-A3B). With every expert on the card: only with TIERLM_Q4X_PICKS=1 (the map stays empty
-        // without it, as from 0.9.8.3 on), until it has been tested and timed. TIERLM_ROUTING_ALWAYS=1: asked for in any case.
+        // (20 KB for Qwen4-35B-A3B). With every expert on the card: where the engine sends them (Qwen4 on an RTX 50, or
+        // TIERLM_Q4X_PICKS=1; elsewhere the map stays empty, as from 0.9.8.3 on). TIERLM_ROUTING_ALWAYS=1: asked for in any case.
         static const bool rt_always = [] { const char* e = std::getenv("TIERLM_ROUTING_ALWAYS"); return e && std::strcmp(e, "0"); }();
-        static const bool rt_picks = [] { const char* e = std::getenv("TIERLM_Q4X_PICKS"); return e && e[0] == '1'; }();
+        const bool rt_picks = model->picks_back();
         const bool rt_write = rt_always || rt_picks || !model->placement().all_on_gpu();
         std::vector<int32_t>* const rtw = rt_write ? &routing : nullptr;
         if (!rt_write) routing.clear();

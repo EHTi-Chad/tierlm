@@ -22,12 +22,11 @@ Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090.
 Five code prompts, two starts a side, every reply finished: `rebuild/results/5090-2026-12-30-chat-page`.
 
 ## Current task
-**The six reply switches on by default for RTX 50: Chad's yes.** The same text, no fault in long chats, about 13% faster at equal words
-(`rebuild/results/5090-2026-12-29-replies`), and run in the real chat page. On in his preview (its start file), off everywhere else.
+None open. The six reply switches and the expert map are on by default for Qwen4 on RTX 50 since Dec 30 (Chad's yes; `ATTN_ONE` only on cards
+of a 5090's size): `rebuild/results/5090-2026-12-30-default-on`. Not in a release.
 
 ## Next, in this order
-1. The six on by default for RTX 50 after his yes (`GDN_ONE`, `PLAN_FAST`, `COMMIT_ASYNC`, `TAPS_ONE`, `ATTN_ONE`, `GROUP`; not
-   `DFL_BESIDE`, `EX_HALF`), and the expert map (`TIERLM_Q4X_PICKS=1`: right, no cost, full on the page).
+1. **The same defaults on the RTX 5080:** text and speed, on the 5080 PC. Only the 5090 has run them.
 2. **Less VRAM left for other programs (Chad): 300 MB on small cards.** First give lent experts back when another program takes card
    memory during a reply: nothing does that now. Then `TIERLM_APPS_MB`'s default. The laptop decides.
 3. The page's VRAM box leaves out the lent experts and counts context memory not yet used, so a full card looks half empty.
@@ -35,8 +34,8 @@ Five code prompts, two starts a side, every reply finished: `rebuild/results/509
 5. Then a release with these and experts sent ahead; after it the experts, the n-gram step and the guess (the stage table).
 
 ## Waiting on Chad
-- **The six switches and the map on by default?** His preview has them (new build of Dec 30; the old one kept as `*-dec28`), not running.
-- **The 5090's card:** lent for the night of Dec 29 and the test of Dec 30. Ask again.
+- **Update his preview?** It has the build before the defaults, with the same switches set in its start file: the same speed, only its label says 0.9.13-dev.
+- **The 5090's card:** lent on Dec 29 and 30, for short tests. Ask again, say how long it takes, and keep to it.
 - **AMD:** publish the review2 zip? Then the RX 9070 XT user's report: their log first (`rebuild/plan/amd-test-0.9.15.md`).
 - **Muse Glimmer 1.5 30B is the next model to add**; when: his word. `rebuild/plan/muse-glimmer.md`.
 - DeepSeek V4's prompt reader on by default? Prompts about 4 times as fast, replies 2 to 15% slower.
@@ -46,7 +45,7 @@ Five code prompts, two starts a side, every reply finished: `rebuild/results/509
 
 ## Known faults
 - **0.9.16: on a small card a 16-bit load after an 8-bit one is refused ("DeltaNet memories not on the card").** Fixed on `rebuild`.
-- 0.9.8.3 to 0.9.16: the expert map is empty when the whole model is in VRAM (next, 1).
+- 0.9.8.3 to 0.9.16: the expert map is empty when the whole model is in VRAM. Fixed on `rebuild` for Qwen4 on RTX 50; other models and cards as before.
 - GLM-4.7-Flash gives one wrong answer to a 343-token question (0.9.14 and 0.9.15).
 - Prompts are read 16 tokens at a time by gpt-oss, Gemma 4 and anything with pictures; on 8 GB at f16 past about 70,000 too.
 - Qwen4 NVFP4 with 2 connections does not load with the card held to 8 GB.

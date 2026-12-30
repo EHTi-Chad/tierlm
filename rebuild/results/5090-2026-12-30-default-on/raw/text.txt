@@ -1,0 +1,146 @@
+=== text 09:24:29
+plain, turn 1: loaded in 44 s
+   python    900 tok  704.6 tok/s, 7.22 ms a check, 5.08 words a check
+   human     900 tok  581.3 tok/s, 7.14 ms a check, 4.15 words a check
+   essay     900 tok  289.8 tok/s, 6.95 ms a check, 2.01 words a check
+off, turn 1: loaded in 44 s
+   python    900 tok  577.9 tok/s, 8.80 ms a check, 5.08 words a check
+   human     900 tok  490.5 tok/s, 8.46 ms a check, 4.15 words a check
+   essay     900 tok  243.8 tok/s, 8.26 ms a check, 2.01 words a check
+off, turn 2: loaded in 44 s
+   python    900 tok  598.6 tok/s, 8.50 ms a check, 5.08 words a check
+   human     900 tok  490.6 tok/s, 8.45 ms a check, 4.15 words a check
+   essay     900 tok  244.2 tok/s, 8.24 ms a check, 2.01 words a check
+plain, turn 2: loaded in 43 s
+   python    900 tok  680.4 tok/s, 7.47 ms a check, 5.08 words a check
+   human     900 tok  580.2 tok/s, 7.15 ms a check, 4.15 words a check
+   essay     900 tok  289.6 tok/s, 6.95 ms a check, 2.01 words a check
+
+averages, every run in brackets
+  python  the same text in all 4 runs
+  human   the same text in all 4 runs
+  essay   the same text in all 4 runs
+plain:
+      1 TIERLM_Q4X_ATTN_ONE
+      1 TIERLM_Q4X_COMMIT_ASYNC
+      1 TIERLM_Q4X_GDN_ONE
+      1 TIERLM_Q4X_PLAN_FAST
+      1 TIERLM_Q4X_TAPS_ONE
+off:
+=== cc8 09:27:57
+   python    200 tok  392.7 tok/s, 10.19 ms a check, 4.00 words a check
+as an RTX 40 (none expected):
+=== conns 09:28:43
+plain, 2 connections: loaded in 44 s
+   round 1, reply 0:  400 tok  212.3 tok/s, first word 0.06 s
+   round 1, reply 1:  400 tok  214.1 tok/s, first word 0.07 s
+   round 1, all together: 428.1 tok/s (800 tokens, first word to last)
+   round 2, reply 0:  400 tok  216.3 tok/s, first word 0.07 s
+   round 2, reply 1:  400 tok  213.7 tok/s, first word 0.06 s
+   round 2, all together: 433.2 tok/s (800 tokens, first word to last)
+      09:28:43  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      09:28:44  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+      09:29:26  engine: prompts' NVFP4 experts in native 4-bit, each input as 2 4-bit numbers
+      09:29:26  engine: sparse attention in prompts: a whole piece at once
+      09:29:26  engine: sparse attention in prompts: second version (choice 256 threads, 2^x, gate row, indexer f16)
+      09:29:26  engine: DeltaNet's scan in prompts: on the tensor cores
+      09:29:26  engine: DeltaNet in prompts: second version (chunks of 16, f16 packets, 32 value rows a block, bulk copies; the exact maximum every 2 chunks)
+      09:29:26  experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 170 and 340 blocks fit the card)
+      09:29:26  engine: prompts: the streams as BF16, the inject rows' products in the mixers' norm (TIERLM_Q4X_PREFILL_BF16; 5.3 MB on the card)
+      09:29:26  engine: prompts: dense products on tiles, each block's own scales (TIERLM_Q4X_PREFILL_I8=2; 86 MB on the card)
+      09:29:26  engine: long prompts are read 4096 tokens at once (1133 MB on the card)
+      09:29:26  engine: 2 conversations at once, 65536 tokens each
+      09:29:26  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      09:29:26  engine: ready (it took 1598 MB of the card)
+      09:29:26  engine: prompts: the mixers run on BF16 streams (4096 tokens, 1024 at a time)
+      09:29:26  connections: 2 at once, 65536 tokens of context each
+      09:29:27  hot experts: 10240 of 10240 experts in VRAM, chosen from earlier use (0 layers split between VRAM and RAM); they did 0% of the expert work so far
+      09:29:27  engine: several conversations' prompts are read in one pass
+      09:29:27  engine: the experts' plan without a walk, in the 40 of 40 layers whose experts are all in VRAM (TIERLM_Q4X_PLAN_FAST=1)
+      09:29:27  engine: attention's 5 input products in one launch, windows of up to 16 tokens (TIERLM_Q4X_ATTN_ONE)
+off, 2 connections: loaded in 44 s
+   round 1, reply 0:  400 tok  210.2 tok/s, first word 0.08 s
+   round 1, reply 1:  400 tok  206.8 tok/s, first word 0.08 s
+   round 1, all together: 421.7 tok/s (800 tokens, first word to last)
+   round 2, reply 0:  400 tok  208.5 tok/s, first word 0.06 s
+   round 2, reply 1:  400 tok  210.4 tok/s, first word 0.07 s
+   round 2, all together: 420.3 tok/s (800 tokens, first word to last)
+      09:29:32  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      09:29:33  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+      09:30:15  engine: prompts' NVFP4 experts in native 4-bit, each input as 2 4-bit numbers
+      09:30:15  engine: sparse attention in prompts: a whole piece at once
+      09:30:15  engine: sparse attention in prompts: second version (choice 256 threads, 2^x, gate row, indexer f16)
+      09:30:15  engine: DeltaNet's scan in prompts: on the tensor cores
+      09:30:15  engine: DeltaNet in prompts: second version (chunks of 16, f16 packets, 32 value rows a block, bulk copies; the exact maximum every 2 chunks)
+      09:30:15  experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 170 and 340 blocks fit the card)
+      09:30:15  engine: prompts: the streams as BF16, the inject rows' products in the mixers' norm (TIERLM_Q4X_PREFILL_BF16; 5.3 MB on the card)
+      09:30:15  engine: prompts: dense products on tiles, each block's own scales (TIERLM_Q4X_PREFILL_I8=2; 86 MB on the card)
+      09:30:15  engine: long prompts are read 4096 tokens at once (1133 MB on the card)
+      09:30:15  engine: 2 conversations at once, 65536 tokens each
+      09:30:15  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      09:30:15  engine: ready (it took 1598 MB of the card)
+      09:30:15  connections: 2 at once, 65536 tokens of context each
+      09:30:16  hot experts: 10240 of 10240 experts in VRAM, chosen from earlier use (0 layers split between VRAM and RAM); they did 100% of the expert work so far
+      09:30:16  engine: prompts: the mixers run on BF16 streams (43 tokens, 43 at a time)
+      09:30:18  engine: several conversations' prompts are read in one pass
+C:/dev/referee/default-on/conns/plain-c2-r1-0.txt C:/dev/referee/default-on/conns/off-c2-r1-0.txt differ: char 126, line 6
+C:/dev/referee/default-on/conns/plain-c2-r1-1.txt C:/dev/referee/default-on/conns/off-c2-r1-1.txt differ: char 3, line 1
+C:/dev/referee/default-on/conns/plain-c2-r2-0.txt C:/dev/referee/default-on/conns/off-c2-r2-0.txt differ: char 126, line 6
+C:/dev/referee/default-on/conns/plain-c2-r2-1.txt C:/dev/referee/default-on/conns/off-c2-r2-1.txt differ: char 210, line 5
+=== pic 09:30:21
+Traceback (most recent call last):
+  File "C:\dev\tierlm-rebuild\rebuild\referee\picture.py", line 20, in <module>
+    post('/api/load',dict(model=sys.argv[2],device='auto',ctx=32768,kv_type='f16',batch=0,flash_attn=True,threads=8,thinking=False)|{k:json.loads(v) for k,v in A if not k.isupper()}).read()
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\dev\tierlm-rebuild\rebuild\referee\picture.py", line 12, in post
+    def post(p,b): return urllib.request.urlopen(urllib.request.Request(U+p,json.dumps(b).encode(),{'Content-Type':'application/json'}),timeout=600)
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "(python)\Lib\urllib\request.py", line 215, in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "(python)\Lib\urllib\request.py", line 521, in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+  File "(python)\Lib\urllib\request.py", line 630, in http_response
+    response = self.parent.error(
+               ^^^^^^^^^^^^^^^^^^
+  File "(python)\Lib\urllib\request.py", line 559, in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "(python)\Lib\urllib\request.py", line 492, in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+  File "(python)\Lib\urllib\request.py", line 639, in http_error_default
+    raise HTTPError(req.full_url, code, msg, hdrs, fp)
+urllib.error.HTTPError: HTTP Error 400: Bad Request
+=== spill 09:30:22
+plain, turn 1: loaded in 27 s
+   python    500 tok  161.9 tok/s, 30.88 ms a check, 5.00 words a check
+   essay     500 tok   47.6 tok/s, 38.35 ms a check, 1.82 words a check
+off, turn 1: loaded in 28 s
+   python    500 tok  158.3 tok/s, 31.58 ms a check, 5.00 words a check
+   essay     500 tok   47.9 tok/s, 38.09 ms a check, 1.82 words a check
+
+averages, every run in brackets
+  python  the same text in all 2 runs
+  essay   the same text in all 2 runs
+      1 TIERLM_Q4X_ATTN_ONE
+      1 TIERLM_Q4X_COMMIT_ASYNC
+      1 TIERLM_Q4X_GDN_ONE
+      1 TIERLM_Q4X_TAPS_ONE
+      1 asked for, not used: written for heads of 256 and f16 context memory
+=== flash 09:32:22
+plain, turn 1: loaded in 103 s
+   python    250 tok  106.7 tok/s, 40.41 ms a check, 4.31 words a check
+   essay     250 tok   46.9 tok/s, 59.92 ms a check, 2.81 words a check
+off, turn 1: loaded in 102 s
+   python    250 tok  105.6 tok/s, 40.81 ms a check, 4.31 words a check
+   essay     250 tok   46.7 tok/s, 60.09 ms a check, 2.81 words a check
+
+averages, every run in brackets
+  python  the same text in all 2 runs
+  essay   the same text in all 2 runs
+      1 TIERLM_Q4X_COMMIT_ASYNC
+      1 TIERLM_Q4X_GDN_ONE
+      2 asked for, not used: streams of another shape than 4 x 2,048
+=== done 09:37:09

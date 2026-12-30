@@ -299,6 +299,7 @@ struct Options {
     // drafter inputs every step writes (standalone: copied back with the logits; family mode: not yet):
     bool want_hidden = false;       // the stream's copies before the last mixer [n][HC E] (what an MTP block reads)
     bool want_picks = false;        // standalone: every step's expert picks copied back (last_picks)
+    bool picks_rtx50 = false;       // want_picks only for the page's expert map: dropped unless this is Qwen4 on an RTX 50
     std::vector<int> tap_layers;    // DFlash taps: the attention mixer's output h of these layers, [n][taps E] in this order
     // family mode (scratch set): enqueue on this stream, into this working memory, inputs and outputs at these
     // device addresses. Sizes: scratch_bytes(model).

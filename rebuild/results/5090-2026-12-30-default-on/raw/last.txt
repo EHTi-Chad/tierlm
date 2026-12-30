@@ -1,0 +1,28 @@
+off, 2 connections: loaded in 40 s
+   round 1, all together: 428.7 tok/s (600 tokens, first word to last)
+   round 2, all together: 436.9 tok/s (600 tokens, first word to last)
+   round 3, all together: 437.3 tok/s (600 tokens, first word to last)
+   round 4, all together: 436.2 tok/s (600 tokens, first word to last)
+all, 2 connections: loaded in 43 s
+   round 1, all together: 441.2 tok/s (600 tokens, first word to last)
+   round 2, all together: 447.2 tok/s (600 tokens, first word to last)
+   round 3, all together: 447.7 tok/s (600 tokens, first word to last)
+   round 4, all together: 446.7 tok/s (600 tokens, first word to last)
+== picture
+Red, Green, Blue, Yellow
+White, Purple, Orange, Black
+== page
+== 21 plain: load 200 in 43 s 
+castle     15758 tok, 611.8 tok/s, 4.4 words, 7.19 ms a check
+   page: 872 tok/s (58 new) || 1454.5 tok/s || 15758 tokens · 611.8 tok/s · speculative: 4.4 tokens per check, 71% of guesses kept (prompt lookup: 28 of 41) || prompt 58 tokens: 0 from the cache, 58 read in 0.1 s (872 tok/s) · first word after 0.1 s · reply in 26 s, 26 s in allCopy one line
+human      11754 tok, 662.1 tok/s, 4.9 words, 7.40 ms a check
+   page: 1,393 tok/s (73 new) || 1361.7 tok/s || 11754 tokens · 662.1 tok/s · speculative: 4.9 tokens per check, 75% of guesses kept (prompt lookup: 13 of 22) || prompt 73 tokens: 0 from the cache, 73 read in 0.1 s (1,393 tok/s) · first word after 0.1 s · reply in 18 s, 18 s in allCopy one line
+todo       9097 tok, 665.7 tok/s, 4.9 words, 7.36 ms a check
+   page: 1,124 tok/s (57 new) || 1385.3 tok/s || 9097 tokens · 665.7 tok/s · speculative: 4.9 tokens per check, 75% of guesses kept (prompt lookup: 10 of 17) || prompt 57 tokens: 0 from the cache, 57 read in 0.1 s (1,124 tok/s) · first word after 0.1 s · reply in 14 s, 14 s in allCopy one line
+snake      9280 tok, 671.8 tok/s, 4.9 words, 7.29 ms a check
+   page: 1,297 tok/s (67 new) || 1448.0 tok/s || 9280 tokens · 671.8 tok/s · speculative: 4.9 tokens per check, 75% of guesses kept (prompt lookup: 32 of 43) || prompt 67 tokens: 0 from the cache, 67 read in 0.1 s (1,297 tok/s) · first word after 0.1 s · reply in 14 s, 14 s in allCopy one line
+inventory  21060 tok, 715.5 tok/s, 5.4 words, 7.55 ms a check
+   page: 1,331 tok/s (69 new) || 1409.7 tok/s || 21060 tokens · 715.5 tok/s · speculative: 5.4 tokens per check, 81% of guesses kept (prompt lookup: 14 of 23) || prompt 69 tokens: 0 from the cache, 69 read in 0.1 s (1,331 tok/s) · first word after 0.1 s · reply in 29 s, 29 s in allCopy one line
+expert map: 21,424,320 picks
+plain: 5 replies, plain average 665.4 tok/s, 4.90 words, 7.36 ms a check, shortest 9097 tok
+=== done3 10:22:06

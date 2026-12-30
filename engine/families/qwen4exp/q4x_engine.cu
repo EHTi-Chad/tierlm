@@ -289,14 +289,16 @@ public:
     int xp_fit_gu = 8, xp_fit_dn = 16;      // blocks that fit the card at once
     // TIERLM_Q4X_EX_HALF=1: the pipelined experts in half-size items, blocks of half the warps (wexp_pipe.cuh): the same bits. Off: not timed on the 5090 yet
     bool xp_half = env_asked("TIERLM_Q4X_EX_HALF"), xph_told = false, xph_no = false;
+    // Six reply switches (GDN_ONE, PLAN_FAST, ATTN_ONE, TAPS_ONE, COMMIT_ASYNC, GROUP) and the direct picks: on for Qwen4 on an RTX 50, =0 turns one
+    // off; elsewhere off unless asked for (reply_switches(), called by build(); rebuild/results/5090-2026-12-29-replies)
     // TIERLM_Q4X_GDN_ONE=1: DeltaNet's middle in a check a block a head (gdn_mid.cuh): the same bits. (Not TIERLM_Q4X_GDN_MID, the older fused launch.)
-    const bool gdn_one = env_asked("TIERLM_Q4X_GDN_ONE");
+    bool gdn_one = env_asked("TIERLM_Q4X_GDN_ONE");
     bool gdn1_told = false, gdn1_no = false;
-    // TIERLM_Q4X_PLAN_FAST=1: the router lists the experts' groups without a walk (router_plan.cuh): the same plan. Both off: not timed on the 5090 yet
-    const bool plan_fast = env_asked("TIERLM_Q4X_PLAN_FAST");
+    // TIERLM_Q4X_PLAN_FAST=1: the router lists the experts' groups without a walk (router_plan.cuh): the same plan
+    bool plan_fast = env_asked("TIERLM_Q4X_PLAN_FAST");
     bool plan_told = false, plan_no = false;
     // TIERLM_Q4X_ATTN_ONE=1: attention's five input products in one launch (attn_in.cuh): the same bits; N > 1: only in windows of up to N tokens
-    // (an RTX 5080: faster up to 4, slower from 8). Off: not timed on the 5090 yet
+    // (an RTX 5080: faster up to 4, slower from 8; a 5090: 0.1 ms a check faster. By default only on cards of its size)
     bool attn_one = std::getenv("TIERLM_Q4X_ATTN_ONE") && std::atoi(std::getenv("TIERLM_Q4X_ATTN_ONE")) > 0, attn_told = false, attn_no = false;
     const int attn_one_w = [] { const char * e = std::getenv("TIERLM_Q4X_ATTN_ONE"); const int v = e ? std::atoi(e) : 0; return v > 1 ? v : WMAX; }();
     float * yd = nullptr, * yex = nullptr;
@@ -307,8 +309,8 @@ public:
     float * h_embd = nullptr, * h_ple = nullptr, * h_logits = nullptr, * h_idx = nullptr, * h_hid = nullptr, * h_taps = nullptr;
     float * hid = nullptr, * taps = nullptr;              // device: drafter inputs (Options::want_hidden, tap_layers)
     // TIERLM_Q4X_TAPS_ONE=1: a tap layer's rows in one launch (k_tap_rows) instead of a copy a token, and a check copies to the host once, the taps only
-    // when its caller reads them. Off: not timed on the 5090 yet
-    const bool taps_one = env_asked("TIERLM_Q4X_TAPS_ONE");
+    // when its caller reads them
+    bool taps_one = env_asked("TIERLM_Q4X_TAPS_ONE");
     bool taps_host = true, taps_told = false;               // (the check being recorded: its taps go to the host)
     int32_t * h_tok = nullptr;
     // TIERLM_Q4X_MEM_LOG=1 (developers): the card's free memory as the engine is made and each graph captured
@@ -432,8 +434,8 @@ public:
     // next step, check or prompt read waits for it on the card (wait_commit), the host only in settle().
     Step * d_cmt = nullptr, * h_cmt = nullptr;
     bool cmt_pending = false;
-    // TIERLM_Q4X_COMMIT_ASYNC=1: the side-stream commit above; default: in the check's graph / accept()'s own graph with a
-    // host sync, as before (the async one crashed DFlash checks on the card, Dec 21, under investigation)
+    // TIERLM_Q4X_COMMIT_ASYNC=1: the side-stream commit above; off: in the check's graph / accept()'s own graph with a
+    // host sync, as before (it crashed DFlash checks on Dec 21; since the fixes of that week no fault in long chats on a 5080 and a 5090)
     bool cmt_told = false;
     bool cmt_async = std::getenv("TIERLM_Q4X_COMMIT_ASYNC") && std::getenv("TIERLM_Q4X_COMMIT_ASYNC")[0] == '1';
     int ple_layer = -1;
@@ -782,9 +784,9 @@ public:
     // the kernel for them reads 16 bytes at a time (TIERLM_Q4X_FLOAT_WIDE=0: a number at a time, as until Dec 28; the same bits)
     const bool float_wide = !(std::getenv("TIERLM_Q4X_FLOAT_WIDE") && std::getenv("TIERLM_Q4X_FLOAT_WIDE")[0] == '0');
     // reads issued together instead of one after another, the same numbers: 1 the experts' last sum, 2 attention's values and parts, 4 DeltaNet lets the next
-    // launch load early (TIERLM_Q4X_GROUP: the sum of those wanted). Off: no gain on the 5080 with experts in RAM (5080-2026-12-28-replies), where 1 never
-    // runs; to be timed on a card that holds every expert
-    const int group_reads = std::getenv("TIERLM_Q4X_GROUP") ? std::atoi(std::getenv("TIERLM_Q4X_GROUP")) : 0;
+    // launch load early (TIERLM_Q4X_GROUP: the sum of those wanted). No gain on the 5080 with experts in RAM (5080-2026-12-28-replies), where 1 never
+    // runs; 1 is faster on a 5090 that holds every expert
+    int group_reads = std::getenv("TIERLM_Q4X_GROUP") ? std::atoi(std::getenv("TIERLM_Q4X_GROUP")) : 0;
     bool products(const std::vector<Prod> & all, const A8g * x, int xs, int k, int W, const char * what, int parts = 1, const ConvCfg * cv = nullptr,
                   const float * xf = nullptr, int xfs = 0) {
         std::vector<Prod> list = all;
@@ -871,7 +873,7 @@ public:
         for (WgemvEpiArgs * p : {&a.q, &a.f}) { p->k = E; p->parts = 1; p->x = hq; p->x_stride = E / 32; p->n_dev = &cur->n; p->X = X; p->X_stride = (int64_t) HC * E; p->E = E; p->HC = HC; p->inj = injf; p->inj_stride = HC; }
         a.f.xf = h; a.f.xf_stride = E; a.f.xf_wide = float_wide && wepi_wide_ok(T_BF16, a.f) ? 1 : 0;
         if (!ok || a.q.nseg < 1 || a.f.nseg < 1 || !wtc2_ok(T_Q8_0, a.q)) {
-            if (!attn_no) { attn_no = true; std::fprintf(stderr, "engine: TIERLM_Q4X_ATTN_ONE asked for, not used in some layers: their weights aren't Q8_0 with a BF16 indexer\n"); }
+            if (!attn_no && std::getenv("TIERLM_Q4X_ATTN_ONE")) { attn_no = true; std::fprintf(stderr, "engine: TIERLM_Q4X_ATTN_ONE asked for, not used in some layers: their weights aren't Q8_0 with a BF16 indexer\n"); }
             return false;
         }
         if (!attn_told) { attn_told = true; std::fprintf(stderr, "engine: attention's %d input products in one launch, windows of up to %d tokens (TIERLM_Q4X_ATTN_ONE)\n", a.q.nseg + a.f.nseg, std::min(attn_one_w, WMAX)); }
@@ -1133,7 +1135,7 @@ public:
             const GdnArgs ga = gdn_args(li);
             const bool one = gdn_one && undo_mode && !shc && S == 128;
             if (one && !gdn1_told) { gdn1_told = true; std::fprintf(stderr, "engine: DeltaNet's middle in a check: a block a head (TIERLM_Q4X_GDN_ONE=1)\n"); }
-            if (gdn_one && undo_mode && !one && !gdn1_no) { gdn1_no = true; std::fprintf(stderr, "engine: TIERLM_Q4X_GDN_ONE asked for, not used in some checks: %s\n", shc ? "several conversations in one" : "memories of another size than 128"); }
+            if (gdn_one && undo_mode && !one && !gdn1_no && env_asked("TIERLM_Q4X_GDN_ONE")) { gdn1_no = true; std::fprintf(stderr, "engine: TIERLM_Q4X_GDN_ONE asked for, not used in some checks: %s\n", shc ? "several conversations in one" : "memories of another size than 128"); }
             if (shc) {
                 go("k_gdn_sh", k_gdn_sh, dim3(Hv, 4), dim3(128), 0, ga);
                 go("k_gdn_conv_commit_sh", k_gdn_conv_commit_sh, dim3((CD + 255) / 256), dim3(256), 0, L.conv_state, shc, L.conv_next, (const float *) proj[g], ps, CD,
@@ -1260,8 +1262,7 @@ public:
         ra.mode = m.router_sigmoid ? RT_SIGMOID : RT_SOFTMAX; ra.bias = L.router_bias; ra.renorm = m.expert_renorm ? 1 : 0; ra.wscale = m.expert_scale != 0.0f ? m.expert_scale : 1.0f;
         if (m.d4) { ra.mode = RT_SQRT_SOFTPLUS; ra.table = L.d4.table; ra.tok = tok; }
         // The router writes its picks straight into the table that goes back to the host (want_picks), a row of 16 columns a layer: no copy a layer.
-        // (A prompt's pieces have rows of their own: copied, as before.) TIERLM_Q4X_PICKS=1: on; otherwise a copy a layer, as before
-        static const bool pick_direct = [] { const char * e = std::getenv("TIERLM_Q4X_PICKS"); return e && e[0] == '1'; }();
+        // (A prompt's pieces have rows of their own: copied, as before.) TIERLM_Q4X_PICKS: as the reply switches; off: a copy a layer, as before
         const bool pick_row = pick_direct && picks && li < m.n_layer && (!sv_sel || sel == sv_sel);
         int * const lsel = pick_row ? picks + (size_t) li * WMAX * NU : sel;
         ra.logits = rlog; ra.cnt = rcnt; ra.sel = lsel; ra.wsel = wsel; ra.n_dev = &cur->n;
@@ -1269,7 +1270,7 @@ public:
         const bool use_plan = rxi < 0 && !(std::getenv("TIERLM_Q4X_PLAN") && std::getenv("TIERLM_Q4X_PLAN")[0] == '0');
         const bool hot_b = rxi >= 0 && !m.d4 && hot_on();
         if (hot_b) { ra.slot_of = ramx[(size_t) rxi].slot_of; ra.hot = &cur->hot; }
-        if (plan_fast && !use_plan && !plan_no) { plan_no = true; std::fprintf(stderr, "engine: TIERLM_Q4X_PLAN_FAST asked for, not used in some layers: experts split between VRAM and RAM have no plan\n"); }
+        if (plan_fast && !use_plan && !plan_no && env_asked("TIERLM_Q4X_PLAN_FAST")) { plan_no = true; std::fprintf(stderr, "engine: TIERLM_Q4X_PLAN_FAST asked for, not used in some layers: experts split between VRAM and RAM have no plan\n"); }
         if (use_plan) ra.plan = eplan;      // (wave 8) groups listed once by the router; TIERLM_Q4X_PLAN=0: each block scans
         // (a block a row pair, weights fetched before the wait: router.cuh k_router_x; TIERLM_Q4X_ROUTER2=0: k_router)
         if (m.d4) {                                     // (its own build of it: router_pick)
@@ -4373,6 +4374,29 @@ public:
     const int32_t * last_picks() const override { return h_picks; }
     int oq_cols() const { return (S * Hv > nh * hd ? S * Hv : nh * hd) / 32; }
 
+    // Qwen4 on an RTX 50
+    bool pick_direct = env_asked("TIERLM_Q4X_PICKS");
+    bool q4_rtx50() const {
+#if defined(TLM_HOST_EMU) || defined(TLM_HIP)
+        return false;
+#else
+        return !family && m.n_qsa > 0 && !m.nc && !m.nm && !m.mla && !m.d4 && !m.ink && cc_major >= 9;
+#endif
+    }
+    void reply_switches() {
+        const bool q = q4_rtx50();
+        if (o.picks_rtx50 && !q) o.want_picks = false;
+        if (!q) return;
+        auto unset = [](const char * name) { const char * e = std::getenv(name); return !e || !*e; };
+        if (unset("TIERLM_Q4X_GDN_ONE")) gdn_one = true;
+        if (unset("TIERLM_Q4X_PLAN_FAST")) plan_fast = true;
+        if (unset("TIERLM_Q4X_TAPS_ONE")) taps_one = true;
+        if (unset("TIERLM_Q4X_COMMIT_ASYNC")) cmt_async = true;
+        if (unset("TIERLM_Q4X_GROUP")) group_reads = 1;
+        if (unset("TIERLM_Q4X_PICKS")) pick_direct = true;
+        if (unset("TIERLM_Q4X_ATTN_ONE")) attn_one = sms >= 128;        // (a 5090 has 170, a 5080 84: slower there)
+    }
+
     // ---- create ----
     bool build(const Model & mm, const Options & oo) {
         m = mm; o = oo;
@@ -4412,6 +4436,7 @@ public:
 #endif
         // the grids' block counts follow the card's SMs / CUs (CUDA and HIP alike)
         if (cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, o.device) != cudaSuccess || sms < 1) { (void) cudaGetLastError(); sms = 8; }
+        reply_switches();
         if (!tlm_check_wave(o.device)) return fail("the card's wave size isn't the build's (32)");
 #if defined(TLM_HIP)
         if (!tiles_check()) return false;
@@ -4435,7 +4460,7 @@ public:
           const char * up8 = std::getenv("TIERLM_Q4X_PREFILL_UNPACK");
           pf_u8 = cc_major >= 8 && !(up8 && up8[0] == '0') && opt((const void *) k_gemm_u8<true, false>, gemm_u8_smem()) && opt((const void *) k_gemm_u8<false, true>, gemm_u8_smem()) && opt((const void *) k_gemm_u8<false, false>, gemm_u8_smem());
           // Qwen4 on an RTX 50: the four prompt paths below are on unless their switch says 0 (checked: rebuild/results/5080-2026-12-28-teams/check-all)
-          const bool q4_fast = m.n_qsa > 0 && !m.nc && !m.nm && !m.mla && !m.d4 && !m.ink && cc_major >= 9;
+          const bool q4_fast = m.n_qsa > 0 && !m.nc && !m.nm && !m.mla && !m.d4 && !m.ink && cc_major >= 9;    // (q4_rtx50(), family mode too)
           auto pf_def = [&](const char * name, const char * dflt) -> const char * { const char * e = std::getenv(name); return e ? e : q4_fast ? dflt : nullptr; };
           const char * ie = pf_def("TIERLM_Q4X_PREFILL_I8", "2");
           pf_i8 = cc_major >= 8 && ie && ie[0] == '1' && (cc_major >= 9 ? opt((const void *) k_gemm_i8<true>, gemm_i8_smem()) : opt((const void *) k_gemm_i8<false>, gemm_i8_smem()));
@@ -4557,7 +4582,7 @@ public:
         }
         if (attn_one && (!dense2 || !tc_on() || test_amd() || !opt((const void *) k_attn_in<T_BF16>, wtc2_d2_smem()))) {
             attn_one = false;
-            std::fprintf(stderr, "engine: TIERLM_Q4X_ATTN_ONE asked for, not used: the dense products don't run on the tensor cores' second version here\n");
+            if (std::getenv("TIERLM_Q4X_ATTN_ONE")) std::fprintf(stderr, "engine: TIERLM_Q4X_ATTN_ONE asked for, not used: the dense products don't run on the tensor cores' second version here\n");
         }
         if (hc_read && (cc_major < 8 || !opt((const void *) k_hc_read<2048, 256, 1>, hcr_smem<2048, 256>(1)) ||
                         !opt((const void *) k_hc_read<2048, 256, 8>, hcr_smem<2048, 256>(8)) || !opt((const void *) k_hc_read<2048, 256, 16>, hcr_smem<2048, 256>(16)))) {

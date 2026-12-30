@@ -1,5 +1,6 @@
 // page-floor.mjs SET...: the floor test in the real chat page (the preview's program and page, port 8041, its own settings and chats here).
-//   SET: on (the preview's start file as it is) or off (without the six reply switches and the expert map). Every reply runs to its end.
+//   SET: on (the preview's start file as it is) or off (without the six reply switches and the expert map: from the build where they are the default, =0)
+//   or plain (this repo's own build and page, no switch set at all). Every reply runs to its end.
 import { spawn } from "node:child_process"; import fs from "node:fs"; import os from "node:os"; import path from "node:path";
 const T="C:/dev/referee/page-test", PV="C:/dev/tierlm-preview", U="http://127.0.0.1:8041", M="nvidia/Qwen4-35B-A3B-NVFP4/nvidia-Qwen4-35B.NVFP4.gguf";
 const NEW=["GDN_ONE","PLAN_FAST","COMMIT_ASYNC","TAPS_ONE","ATTN_ONE","GROUP","PICKS"].map(x=>"TIERLM_Q4X_"+x);
@@ -12,11 +13,11 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const bat=Object.fromEntries([...fs.readFileSync(PV+"/start-tierlm-preview.bat","utf8").matchAll(/^set "(TIERLM_\w+)=(.*?)"/gm)].map(m=>[m[1],m[2]]));
 const base=Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith("TIERLM_")));
 const saved=JSON.parse(fs.readFileSync(T+"/tierlm-settings.json","utf8")).models[M];
-let turn=+(process.env.TURN||0), all={on:[],off:[]};
+let turn=+(process.env.TURN||0), all={on:[],off:[],plain:[]};
 for(const set of process.argv.slice(2)){
-  ++turn; const env={...base,...bat}; if(set==="off") for(const k of NEW) delete env[k];
-  const LOG=`${T}/${turn}-${set}.log`, fd=fs.openSync(LOG,"w");
-  const srv=spawn(PV+"/tierlm-server.exe",["--web",PV+"/web","--host","127.0.0.1","--port","8041","--settings",T+"/tierlm-settings.json","--models","G:/Models","--detailed-log"],{cwd:T,env,stdio:["ignore",fd,fd]});
+  ++turn; const env={...base,...bat}; if(set==="off") for(const k of NEW) env[k]="0"; if(set==="plain") for(const k of Object.keys(bat)) delete env[k];
+  const EXE=set==="plain"?"C:/dev/tierlm-rebuild/build-gate-cu12.9/tierlm-server.exe":PV+"/tierlm-server.exe", WEB=set==="plain"?"C:/dev/tierlm-rebuild/web":PV+"/web", LOG=`${T}/${turn}-${set}.log`, fd=fs.openSync(LOG,"w");
+  const srv=spawn(EXE,["--web",WEB,"--host","127.0.0.1","--port","8041","--settings",T+"/tierlm-settings.json","--models","G:/Models","--detailed-log"],{cwd:T,env,stdio:["ignore",fd,fd]});
   let br,ws,prof;
   try{
     for(let i=0;i<100;++i){ try{ await fetch(U+"/api/info"); break; }catch{ await wait(300);} }
@@ -40,9 +41,10 @@ for(const set of process.argv.slice(2)){
       const g=l.match(/reply: (\d+) tokens at ([\d.]+) tok\/s.*?([\d.]+) tokens per check/); if(g) all[set].push({n,turn,tok:+g[1],tps:+g[2],w:+g[3]});
       console.log(`${n.padEnd(10)} ${k>=600?"TIMED OUT ":""}${g?`${g[1]} tok, ${g[2]} tok/s, ${g[3]} words, ${(1000*g[3]/g[2]).toFixed(2)} ms a check`:l.slice(0,250)}\n   page: ${page.slice(0,500)}`);
       if(n==="castle"||n==="inventory") await shot(n);
+      if(n==="inventory"){ await js(`document.querySelector('button[data-sec="model"]').click(); 1`); await wait(1500); await js(`$("map").scrollIntoView({block:"center"}); 1`); await wait(1500); console.log("expert map:",await js(`$("picks").textContent`)); await shot("map"); }
     }
     try{await cdp("Browser.close");}catch{} await wait(1500);
   } catch(e){ console.log("FAILED",e.message); } finally { try{br?.kill();}catch{} srv.kill(); await wait(2500); fs.closeSync(fd); if(prof) try{fs.rmSync(prof,{recursive:true,force:true});}catch{} }
 }
-for(const s of ["on","off"]){const a=all[s]; if(!a.length) continue; const av=f=>a.reduce((x,y)=>x+f(y),0)/a.length; console.log(`${s}: ${a.length} replies, plain average ${av(x=>x.tps).toFixed(1)} tok/s, ${av(x=>x.w).toFixed(2)} words, ${av(x=>1000*x.w/x.tps).toFixed(2)} ms a check, shortest ${Math.min(...a.map(x=>x.tok))} tok`);}
+for(const s of ["on","off","plain"]){const a=all[s]; if(!a.length) continue; const av=f=>a.reduce((x,y)=>x+f(y),0)/a.length; console.log(`${s}: ${a.length} replies, plain average ${av(x=>x.tps).toFixed(1)} tok/s, ${av(x=>x.w).toFixed(2)} words, ${av(x=>1000*x.w/x.tps).toFixed(2)} ms a check, shortest ${Math.min(...a.map(x=>x.tok))} tok`);}
 process.exit(0);

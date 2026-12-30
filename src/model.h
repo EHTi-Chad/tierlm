@@ -170,6 +170,8 @@ public:
                       std::vector<int32_t> tok;                 // (Flash-Next) the tokens, for its n-grams
                       std::vector<std::vector<float>> qsa; };   // (Flash-Next) each indexed layer's indexer keys
     Snapshot save() const;
+    // The engine sends every step's expert picks back (the page's expert map, the learned use).
+    bool picks_back() const;
     // Live hot experts (LoadOptions::live_hot): how well VRAM is serving the router's picks.
     struct LiveStats { long long picks = 0, hits = 0, swaps = 0; double swap_ms = 0, swap_bytes = 0; };
     const LiveStats& live_stats() const { return live_stats_; }

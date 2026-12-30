@@ -218,6 +218,7 @@ const float* q4f(const Tensor* t) { return t && t->type == NT_F32 ? (const float
 void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len);
 tlm::q4x::Model nc_model;                        // (NemoChonk: set by engine_make just before tlm_create_)
 void* nc_create(int dev, const void*, char* err, size_t err_len) { return q4x_open(dev, nc_model, err, err_len); }
+bool q4x_picks_rtx50 = false;                    // (only for the page's expert map: the engine drops them but for Qwen4 on an RTX 50)
 bool q4x_want_picks = false;                     // (experts that follow the conversation: every step's picks come back)
 bool q4x_own_prompts = false;                 // Options::prompts
 void* (*q4x_prompt_range)(void*, size_t) = nullptr;   // Options::prompt_range
@@ -287,6 +288,7 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len) {
     o.want_hidden = q4x_want_hidden;
     o.tap_layers = q4x_tap_layers;
     o.want_picks = q4x_want_picks;
+    o.picks_rtx50 = q4x_picks_rtx50;
     o.prompts = q4x_own_prompts;
     o.prefill_most = q4x_prefill_most;
     o.prompt_range = q4x_prompt_range; o.prompt_range_user = q4x_prompt_range_user;
@@ -1758,9 +1760,10 @@ bool Model::engine_make() {
     q4x_prefill_most = dense_in_ram() ? dense_piece() : prompt_piece_ > 2048 && prompt_room_mb_ > 0 ? prompt_piece_ : prompt_most_;
     q4x_prompt_range = prompt_lend_ && lend_buf_ ? +[](void* u, size_t n) { return ((Model*)u)->prompt_range(n); } : nullptr;
     q4x_prompt_range_user = this;
-    // (TIERLM_Q4X_PICKS=1: with every expert in VRAM too, for the page's expert map and the learned use; =0: never)
+    // (with every expert in VRAM too, for the page's expert map and the learned use: Qwen4 on an RTX 50; TIERLM_Q4X_PICKS=1: any; =0: never)
     const char* const pk = std::getenv("TIERLM_Q4X_PICKS");
-    q4x_want_picks = v2 && hp.n_expert > 0 && (!q4x_ramx.empty() || (pk && pk[0] == '1')) && !env_off("TIERLM_Q4X_PICKS");
+    q4x_picks_rtx50 = q4x_ramx.empty() && !(pk && pk[0] == '1');
+    q4x_want_picks = v2 && hp.n_expert > 0 && !env_off("TIERLM_Q4X_PICKS");
 #endif
     tlm_ = tlm_create_(dev, &m, err, sizeof err);
 #if defined(TIERLM_Q4X_ENGINE)
@@ -2666,6 +2669,14 @@ bool Model::engine_mtp_chain(int32_t x, const float* h, int pos0, int k, std::ve
         std::fprintf(stderr, "\n");
     }
     return true;
+}
+
+bool Model::picks_back() const {
+#if defined(TIERLM_Q4X_ENGINE)
+    return q4x_box && q4x_box == tlm_ && q4x_box->e && q4x_box->e->last_picks();
+#else
+    return false;
+#endif
 }
 
 bool Model::engine_picks(int n_tok, std::vector<int32_t>& routing) {
