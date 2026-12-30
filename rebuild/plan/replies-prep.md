@@ -37,15 +37,22 @@ The independent check of experts sent ahead (`TIERLM_Q4X_PREFILL_AHEAD=1`), from
 what its builder left unproven is in `rebuild/results/5080-2026-12-28-teams/experts-ahead/README.md` (the server, replies after
 a prompt, 8 GB whole prompts, a second model). On by default if it holds.
 
+## Built on the 5080 (Dec 29), every switch off
+Rows 1 to 6 are in the engine, row 7 as a cheaper plan (`5080-2026-12-29-replies-engine`, `-replies-kernels`). Same greedy text off and on,
+sampled chats without a fault, a reviewer found no fault that gives wrong text. No speed for the 5090 is known.
+- **The five to try:** `TIERLM_Q4X_GDN_ONE=1` (the clearest gain on the 5080), `TIERLM_Q4X_PLAN_FAST=1` (needs layers whole in VRAM: must say 40 of 40
+  there), `TIERLM_Q4X_COMMIT_ASYNC=1`, `TIERLM_Q4X_TAPS_ONE=1`, `TIERLM_Q4X_DFL_BESIDE=1`.
+- **One short run only:** `TIERLM_Q4X_ATTN_ONE=1` (slower on the 5080), `TIERLM_Q4X_EX_HALF=1` (no gain there).
+
 ## The night on the 5090 (a session on that PC; ask before the card's first use, never restart his preview unasked)
-Arriving: `git status`, `git pull --ff-only`, build this PC's own build (`build-gate-cu12.9`). Then, Qwen4 NVFP4, 256K, f16,
-DFlash 2, one job on the card at a time:
-1. **A stage table first** (`TIERLM_Q4X_PROF=32`, and `TIERLM_Q4X_GAPS=1 TIERLM_DRAFT_COST_LOG=1`): where the 8.76 ms go today.
-   The last one is from Dec 21. Record it before anything else.
-2. **What needs no build:** `TIERLM_Q4X_GDN=1` and `2`, `TIERLM_Q4X_COMMIT_ASYNC=1`, `TIERLM_Q4X_GROUP=1`,
-   `TIERLM_DRAFT_COST_WHOLE=1`, `TIERLM_DFL_ROUND=32`. Greedy, the same text, ms a check; order off, on, on, off.
-3. **Each new switch from the table above**, alone and then together, the same way. Then sampled code replies, 12 or more a
-   setting, for tok/s.
-4. **Prompts stay right:** one 65,000-token prompt with a hidden code before and after.
-5. Record every run in `rebuild/results/5090-2026-12-29-replies`, `/handoff`, and tell Chad what to turn on. His chat-page
+Arriving: `git status`, `git pull --ff-only`, build this PC's own build (`build-gate-cu12.9`: `tierlm-server`). Then, Qwen4 NVFP4, 256K, f16,
+DFlash 2, one job on the card at a time, `bash rebuild/referee/replies-night.sh STEP`, reading each step before the next:
+1. `check`: the log lines of all five (`PLAN_FAST` in 40 of 40 layers), the same text, and **free card memory**: `TAPS_ONE` and `DFL_BESIDE` keep more
+   graphs on the card, and at 256K little is free. Under about 300 MB free, or a line about a capture that failed: stop, find which.
+2. `table`: where the 8.76 ms go today (the last table is from Dec 21). Record it before anything else.
+3. `one`, then `five`: ms a check, off and on in turns. `narrow`: the same at checks of 1 to 8 words. Text that differs: that switch is out.
+4. `talk`: long sampled chats with all five. The async commit crashed on this card on Dec 21; the likely cause was fixed, never shown.
+5. `code`: 12 sampled code replies a side, tok/s: the number against the 560 floor. `prompt`: hidden codes in long prompts, off and on.
+6. If time is left: `old` (`TIERLM_Q4X_GDN=1`, `2`, `TIERLM_Q4X_GROUP=1`) and `odd`; `TIERLM_DRAFT_COST_WHOLE=1` and `TIERLM_DFL_ROUND=32` only in sampled replies.
+7. Record every run in `rebuild/results/5090-2026-12-29-replies`, `/handoff`, and tell Chad what to turn on. His chat-page
    test decides; nothing goes on by default before it.

@@ -1,7 +1,7 @@
 # talk.py TAG STARTS CHATS TURNS N [K=V ...]: sampled chats of several turns, DFlash 4 (up to 7), prompt lookup on, the chat page's kind of settings; a hidden code asked for
 # in each chat's last turn. Says what stopped, if anything did, and saves every reply to be read. Qwen4 NVFP4, 128K, f16. Port 8061, its own folder.
 import json,os,subprocess,sys,time,urllib.request,random
-U='http://127.0.0.1:8061'; W='C:/dev/referee/replies-eng/talk'; os.makedirs(W,exist_ok=True)
+U='http://127.0.0.1:8061'; W=os.environ.get('TALK_WORK','C:/dev/referee/replies-eng/talk'); os.makedirs(W,exist_ok=True)
 tag,starts,chats,turns,n=sys.argv[1],*map(int,sys.argv[2:6]); env={k:v for k,v in os.environ.items() if not k.startswith('TIERLM_')}; env.update(x.split('=',1) for x in sys.argv[6:])
 EXE=os.environ.get('EXE','C:/dev/tierlm-rebuild/build-dev/tierlm-server.exe'); M=os.environ.get('MODEL','C:/tierlm/models/nvidia/Qwen4-35B-A3B-NVFP4/nvidia-Qwen4-35B.NVFP4.gguf')
 TEMP=float(os.environ.get('TEMP_','0.7'))
@@ -11,12 +11,12 @@ def post(p,b): return urllib.request.urlopen(urllib.request.Request(U+p,json.dum
 bad=0
 for s in range(starts):
     lp='%s/%s-%d.log'%(W,tag,s); log=open(lp,'w')
-    p=subprocess.Popen([EXE,'--web','C:/dev/tierlm-rebuild/web','--host','127.0.0.1','--port','8061','--settings',W+'/settings.json','--models','C:/tierlm/models','--detailed-log'],cwd=W,env=env,stdout=log,stderr=log,creationflags=0x08000000)
+    p=subprocess.Popen([EXE,'--web','C:/dev/tierlm-rebuild/web','--host','127.0.0.1','--port','8061','--settings',W+'/settings.json','--models',os.environ.get('MODELS','C:/tierlm/models'),'--detailed-log'],cwd=W,env=env,stdout=log,stderr=log,creationflags=0x08000000)
     try:
         for _ in range(200):
             try: urllib.request.urlopen(U+'/api/info',timeout=2); break
             except Exception: time.sleep(.3)
-        post('/api/load',dict(model=M,device='auto',ctx=int(os.environ.get('CTX','131072')),kv_type='f16',batch=0,flash_attn=True,speculative=True,dflash=True,draft_max=4,lookup=int(os.environ.get('LOOKUP','6')),split_mode='auto',hot_experts=not os.environ.get('WHOLE'),live_experts=not os.environ.get('WHOLE'),lend_vram=True,mailbox=True,bf16_q8=True,threads=8,thinking=False,vram_limit_mb=14500)).read()
+        post('/api/load',dict(model=M,device='auto',ctx=int(os.environ.get('CTX','131072')),kv_type='f16',batch=0,flash_attn=True,speculative=True,dflash=True,draft_max=4,lookup=int(os.environ.get('LOOKUP','6')),split_mode='auto',hot_experts=not os.environ.get('WHOLE'),live_experts=not os.environ.get('WHOLE'),lend_vram=True,mailbox=True,bf16_q8=True,threads=8,thinking=False,vram_limit_mb=int(os.environ.get('VRAM','14500')))).read()
         for c in range(chats):
             r=random.Random(1000*s+c); code='%d-%s'%(r.randint(10000,99999),r.choice(['heron','walnut','copper','violet'])); msgs=[]
             for t in range(turns+1):

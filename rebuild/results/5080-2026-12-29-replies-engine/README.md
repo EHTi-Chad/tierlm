@@ -63,6 +63,24 @@ In "all" the experts were spread as by default, so `EX_HALF` and `PLAN_FAST` did
 
 A run that proved nothing: in g2 the "beside" column had refused itself (the word table was in RAM), so its equal text says nothing. The guess now reads its row from the table in RAM.
 
+## Checks of every width, and other models (the main session, the same evening)
+The greedy pairs above nearly always check 8 words, so `ATTN_ONE=4` hardly ran in them (found by a reviewer). With a guess floor of 0.5
+(`/api/spec`, `draft_p_min`; `rebuild/referee/replies-night.sh narrow`), 500 words, one start each, experts held, the same text in all three:
+
+| | Python | C++ | essay | checks with 0, 1, ... 7 guesses |
+|---|---|---|---|---|
+| off | 19.64 | 17.81 | 14.58 | 105 83 66 43 39 30 25 131 |
+| the five (`PLAN_FAST` couldn't run) | 18.83 | 17.08 | 13.95 | 105 83 67 44 38 30 26 129 |
+| `ATTN_ONE=4` | 19.67 | 17.87 | 14.54 | 105 83 66 43 39 30 25 131 |
+
+- A first try of that step did nothing: the load call ignores `draft_p_min`, every check had 7 guesses (same text there too: 20.08, 26.55, 37.36 off; 19.03, 25.58, 36.38 the five).
+- **A pair that differed**, and why: the night script's first run in an empty folder gave other text off and on (3,544 against 3,702 experts in VRAM: the
+  first start had nothing learned yet). From equal starts (3,699 both) the same check gave the same text, 20.83 and 19.77 ms. The script now throws a first start away.
+- **OLMoE** (all in VRAM, no guessing, 600 words, 3 starts a side in turns; the shared kernels were touched): the same text in all 6 runs; before 521.6 521.5 521.3 and
+  520.1 518.0 519.7 tok/s, after 520.3 520.9 520.3 and 519.4 515.3 513.2.
+- A reviewer who had not seen the builder's reasoning read the change: no fault that gives wrong text, a stale guess or a crash. `TAPS_ONE` and `DFL_BESIDE`
+  keep more graphs on the card: watch its free memory at 256K.
+
 ## Sampled chats (0.7, prompt lookup on)
 | Switch | Chats x replies | Faults |
 |---|---|---|

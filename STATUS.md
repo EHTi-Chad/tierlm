@@ -1,6 +1,6 @@
 # tierlm: status
 
-**As of Dec 29, 2026, 3:40 PM (Toronto), on `rebuild`.** Written by `/handoff`; the next one replaces it.
+**As of Dec 29, 2026, 7:30 PM (Toronto), on `rebuild`.** Written by `/handoff`; the next one replaces it.
 
 ## Released
 - **0.9.16 is "Latest"** (Dec 29; NVIDIA RTX 20 to 50; code of `abac34d`, tag on `949c462`). On by default: four faster
@@ -24,18 +24,19 @@ His 0.9.16 test: `rebuild/results/5090-2026-12-29-chad-0.9.16`. On the 5080 the 
 on the whole card and about twice as fast with the card held to 8 GB (`check-all`).
 
 ## Current task
-**Qwen4's replies, toward the 560 floor:** `rebuild/plan/replies-prep.md` has what to build on the 5080 PC (each change behind
-a switch that is off) and the run list for the night on the 5090. Prompts are parked at his 18,262 tok/s (Chad, Dec 29).
+**Qwen4's replies, toward the 560 floor.** The changes are built and proven on the 5080 (same text), every switch off; no speed for the
+5090 is known. The night on the 5090 times them: `rebuild/plan/replies-prep.md`, "The night on the 5090", with
+`rebuild/referee/replies-night.sh`. Prompts are parked at his 18,262 tok/s (Chad, Dec 29).
 
 ## Next, in this order
-1. The reply changes of `replies-prep.md`, built and proven on the 5080 (same text, no crash), then timed on the 5090.
+1. The reply switches timed on the 5090 (`replies-prep.md`).
 2. An independent check of experts sent ahead (`TIERLM_Q4X_PREFILL_AHEAD=1`, off in 0.9.16); on by default if it holds.
 3. Several pieces through a layer at once (`prefill-teams.md`, "B"): fewer bytes over the bus on small cards.
 4. The new prompt paths and the exact kernel for other models (right first, then speed).
 5. Pictures read at once (now 16 tokens at a time): start at `pf_refuse` and `!image` in `engine_step`.
 
 ## Waiting on Chad
-- **0.9.16:** the rest of his test on his PCs (NemoChonk, an ordinary model); what he finds decides the next fix.
+- **0.9.16:** the rest of his test on his PCs (an ordinary model; NemoChonk ran right); what he finds decides the next fix.
 - **The 5090's card:** he hands it over at bedtime for the reply measuring (a session on that PC). Also there: timing what is switched off for it (`TIERLM_Q4X_GROUP=1`,
   `TIERLM_DRAFT_COST_WHOLE=1`, `TIERLM_DFL_ROUND=32`); prompts at once for gpt-oss and Gemma 4 (their files are there).
 - **AMD:** publish the review2 zip? Then the RX 9070 XT user's report: their log first (`rebuild/plan/amd-test-0.9.15.md`).
@@ -49,6 +50,7 @@ a switch that is off) and the run list for the night on the 5090. Prompts are pa
 - GLM-4.7-Flash gives one wrong answer to a 343-token question (0.9.14 and 0.9.15).
 - Prompts are read 16 tokens at a time, so slowly, by gpt-oss, Gemma 4 and anything with pictures.
 - On an 8 GB card at f16, chats past about 70,000 tokens read new text 16 at a time.
+- Qwen4 NVFP4 with 2 connections does not load with the card held to 8 GB ("their memories not laid out evenly").
 - Qwen4 in the server with the card held to 8 GB leaves the PC about 1 GB of free RAM during a 67,000-token prompt.
 - Flash-Next: read at once, prompts drift further from the word-by-word answer; no exact answer exists for it.
 - Windows Defender blocked a test zip on the 3070 laptop (a machine-learning guess); not yet reported to Microsoft.
@@ -56,7 +58,7 @@ a switch that is off) and the run list for the night on the 5090. Prompts are pa
   scores; `lend_full_` stays set; `pf_idx16` writes into `act16p` with no overlap check (misses for Qwen4-35B).
 
 ## Exact next step
-On the 5080 PC: read `rebuild/plan/replies-prep.md`, then start its builders (one edits `q4x_engine.cu`, the kernel builders
-write new files only) and the experts-ahead check. Two or three agents, one job on the card at a time, nothing on by default.
+On the 5090 PC, once Chad hands over its card: pull, build `build-gate-cu12.9`, then `bash rebuild/referee/replies-night.sh check`, step by step
+as in `replies-prep.md`. On the 5080 PC: the independent check of experts sent ahead (`5080-2026-12-29-ahead-check`) was still running.
 
 Last session transcript: `.claude/transcripts/2026-12-28_23-33_82f15544.txt` (5080 PC only; archive, search it, don't read it)
