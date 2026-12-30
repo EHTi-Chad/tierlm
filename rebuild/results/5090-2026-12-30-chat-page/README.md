@@ -23,4 +23,14 @@ The estimate of the night before (about 610 in the page) was too low. Off is als
 - **The expert map on the page**, everything in VRAM: full, 3,870,400 picks after one 12,091-token reply (40 layers x 8 x 12,095 words: right). That reply: 723.8 tok/s, not in the average.
 - Not run: long prompts, thinking on, prose, pictures, several chats, the preview's start file itself (its switches were read from it, and the same program started).
 
+## Chad's own runs, the same morning
+The preview from its start file, the six and the map on, 256K, f16, his Brave window; read from his two screenshots.
+
+| | Reply | Words a check | ms a check (worked out) |
+|---|---|---|---|
+| castle, three.js | 16,148 tokens at **637.4 tok/s** | 4.6, 71% kept | 7.2 |
+| C++ class, 23 properties | 11,934 tokens at **607.2 tok/s** | 4.3, 68% kept | 7.1 |
+
+Average 622.3, two replies of the five the floor test asks for. His words: the text looks good, the expert map is working, "super fast". The castle page runs.
+
 Again: `rebuild/referee/page-floor.mjs on off off on` (needs `C:\dev\referee\page-test\tierlm-settings.json`), then `check-code.py`.
