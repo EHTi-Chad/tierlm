@@ -25,8 +25,8 @@ Five code prompts, two starts a side, every reply finished: `rebuild/results/509
 
 ## Current task
 **0.9.17 is published.** Chad's five checks in place of the full list passed on the 5090 (`5090-2026-12-30-five-checks`,
-`5090-2026-12-30-zip-0917`, `5090-2026-12-30-default-on`). Open: the check on the RTX 5080 (Next, 1), the load fix on his laptop,
-and tierlm.com, which is still on 0.9.16 (`C:\dev\tierlm-site` on the 5090 PC; he uploads).
+`5090-2026-12-30-zip-0917`, `5090-2026-12-30-default-on`). Open: the check on the RTX 5080 (Next, 1) and the load fix on his laptop.
+tierlm.com is on 0.9.17 (`C:\dev\tierlm-site` on the 5090 PC; he uploads).
 
 ## Next, in this order
 1. **The same defaults on the RTX 5080:** text and speed, on the 5080 PC, with the published zip. Only the 5090 has run them, and they are out.
