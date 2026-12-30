@@ -1,9 +1,11 @@
 # tierlm: status
 
-**As of Dec 30, 2026, morning (Toronto), on `rebuild`.** On the 5090 PC. Committed, not pushed.
+**As of Dec 30, 2026, afternoon (Toronto), on `rebuild`.** On the 5090 PC. Pushed; `main` is level.
 
 ## Released
-- **0.9.16 is "Latest"** (Dec 29; NVIDIA RTX 20 to 50; code of `abac34d`, tag on `949c462`). On by default: four faster
+- **0.9.17 is "Latest"** (Dec 30; NVIDIA RTX 20 to 50; code of `4e67a338`, tag on `2f7baa18`). On by default for Qwen4 on RTX 50:
+  the six reply switches (`ATTN_ONE` only on cards of a 5090's size) and the expert map. Published at Chad's word before the RTX 5080 ran them.
+- 0.9.16 (Dec 29; code of `abac34d`, tag on `949c462`). On by default: four faster
   prompt paths for Qwen4 on RTX 50, and experts in RAM page-locked by parts.
 - 0.9.15 (Dec 28): 19 model families on our own engine, no ggml, NVFP4 on RTX 50. Flint is not supported (Chad's call).
 - **`v0.9.15-amd-review`**, pre-release, RX 9070 family. **It has run on no AMD card.** A newer zip with the RX 5000/6000 fix
@@ -22,15 +24,12 @@ Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090.
 Five code prompts, two starts a side, every reply finished: `rebuild/results/5090-2026-12-30-chat-page`.
 
 ## Current task
-**0.9.17: the zip is built, not published** (`dist\tierlm-0.9.17-windows.zip` on the 5090 PC, from `4e67a338`; draft notes in
-`rebuild/plan/release-notes-0.9.17.md`). A quick test of it passed on the 5090 (Qwen4 NVFP4: page, pictures, a spill;
-`5090-2026-12-30-zip-0917`). Chad's five checks in place of the full list: passed (`5090-2026-12-30-five-checks`).
-Left before publishing: the short check on the RTX 5080 (Next, 1), then his yes. README and notes are written for 0.9.17; tierlm.com is on 0.9.16.
-The six reply switches and the expert map are on by default for Qwen4 on RTX 50 since Dec 30 (Chad's yes; `ATTN_ONE` only on cards
-of a 5090's size): `rebuild/results/5090-2026-12-30-default-on`. In 0.9.17.
+**0.9.17 is published.** Chad's five checks in place of the full list passed on the 5090 (`5090-2026-12-30-five-checks`,
+`5090-2026-12-30-zip-0917`, `5090-2026-12-30-default-on`). Open: the check on the RTX 5080 (Next, 1), the load fix on his laptop,
+and tierlm.com, which is still on 0.9.16 (`C:\dev\tierlm-site` on the 5090 PC; he uploads).
 
 ## Next, in this order
-1. **The same defaults on the RTX 5080:** text and speed, on the 5080 PC. Only the 5090 has run them.
+1. **The same defaults on the RTX 5080:** text and speed, on the 5080 PC, with the published zip. Only the 5090 has run them, and they are out.
 2. **Less VRAM left for other programs (Chad): 300 MB on small cards.** First give lent experts back when another program takes card
    memory during a reply: nothing does that now. Then `TIERLM_APPS_MB`'s default. The laptop decides.
 3. The page's VRAM box leaves out the lent experts and counts context memory not yet used, so a full card looks half empty.
@@ -48,8 +47,8 @@ of a 5090's size): `rebuild/results/5090-2026-12-30-default-on`. In 0.9.17.
 - Tom Heiber's four pull requests are for the old engine: close with thanks, or ask for them on the new one?
 
 ## Known faults
-- **0.9.16: on a small card a 16-bit load after an 8-bit one is refused ("DeltaNet memories not on the card").** Fixed on `rebuild`.
-- 0.9.8.3 to 0.9.16: the expert map is empty when the whole model is in VRAM. Fixed on `rebuild` for Qwen4 on RTX 50; other models and cards as before.
+- **0.9.16: on a small card a 16-bit load after an 8-bit one is refused ("DeltaNet memories not on the card").** Fixed in 0.9.17.
+- 0.9.8.3 to 0.9.16: the expert map is empty when the whole model is in VRAM. Fixed in 0.9.17 for Qwen4 on RTX 50; other models and cards as before.
 - GLM-4.7-Flash gives one wrong answer to a 343-token question (0.9.14 and 0.9.15).
 - Prompts are read 16 tokens at a time by gpt-oss, Gemma 4 and anything with pictures; on 8 GB at f16 past about 70,000 too.
 - Qwen4 NVFP4 with 2 connections does not load with the card held to 8 GB.
