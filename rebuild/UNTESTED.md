@@ -25,8 +25,8 @@ replaces the older line about the same thing. The change-by-change list up to De
 - **The Dec 29 prompt paths, on by default for Qwen4 on RTX 50 (0.9.16 zip):** the 5090; 256K; any file but NVFP4; a KV type but
   f16; pictures; each path alone; 65,536-token prompts with all six; the before-a-release list. The first, inexact whole-number
   kernel (`TIERLM_Q4X_PREFILL_I8=1`) stays off.
-- **`TIERLM_Q4X_PICKS=1` (the expert map with everything in VRAM), off:** the map on the page, looked at by a person. NemoChonk's map lacks 30% of its picks, with or without it.
-- **The six reply switches, off (`5090-2026-12-29-replies`):** the chat page, complete code through a compiler, pictures, several chats at once, a KV type but f16 with NVFP4, models but
+- **`TIERLM_Q4X_PICKS=1` (the expert map with everything in VRAM), off:** the map on the page looked at by Chad (Claude's picture of it: full). NemoChonk's map lacks 30% of its picks, with or without it.
+- **The six reply switches, off (`5090-2026-12-29-replies`, `5090-2026-12-30-chat-page`):** Chad's own chat page, C++ through a compiler, pictures, several chats at once, a KV type but f16 with NVFP4, models but
   Qwen4 NVFP4 and UD-IQ3_XXS, RTX 20 to 40, AMD.
 - **The noted VRAM amount kept by KV type (`TIERLM_NOTE_KV`, on):** a real 8 GB card; other families. **300 MB for other programs:** another program taking card memory during a reply.
 - **Page-locking by parts and the staging buffers, on by default:** any model but Qwen4 NVFP4; a real 8 or 12 GB card (the

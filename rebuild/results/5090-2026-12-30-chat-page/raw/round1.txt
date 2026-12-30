@@ -1,0 +1,12 @@
+== 1 on: load 200 in 44 s 
+castle     18001 tok, 637.6 tok/s, 4.5 words, 7.06 ms a check
+   page: 213 tok/s (58 new) || 1379.3 tok/s || 18001 tokens · 637.6 tok/s · speculative: 4.5 tokens per check, 69% of guesses kept (prompt lookup: 9 of 23) || prompt 58 tokens: 0 from the cache, 58 read in 0.3 s (213 tok/s) · first word after 0.3 s · reply in 28 s, 29 s in allCopy one line
+human      12094 tok, 680.4 tok/s, 5.0 words, 7.35 ms a check
+   page: 1,309 tok/s (73 new) || 1428.6 tok/s || 12094 tokens · 680.4 tok/s · speculative: 5.0 tokens per check, 74% of guesses kept (prompt lookup: 40 of 56) || prompt 73 tokens: 0 from the cache, 73 read in 0.1 s (1,309 tok/s) · first word after 0.1 s · reply in 18 s, 18 s in allCopy one line
+todo       9194 tok, 690.4 tok/s, 5.1 words, 7.39 ms a check
+   page: 1,075 tok/s (57 new) || 1379.3 tok/s || 9194 tokens · 690.4 tok/s · speculative: 5.1 tokens per check, 72% of guesses kept (prompt lookup: 15 of 24) || prompt 57 tokens: 0 from the cache, 57 read in 0.1 s (1,075 tok/s) · first word after 0.1 s · reply in 13 s, 13 s in allCopy one line
+snake      12685 tok, 670.1 tok/s, 4.9 words, 7.31 ms a check
+   page: 1,233 tok/s (67 new) || 1448.0 tok/s || 12685 tokens · 670.1 tok/s · speculative: 4.9 tokens per check, 71% of guesses kept (prompt lookup: 30 of 41) || prompt 67 tokens: 0 from the cache, 67 read in 0.1 s (1,233 tok/s) · first word after 0.1 s · reply in 19 s, 19 s in allCopy one line
+inventory  20677 tok, 764.9 tok/s, 5.7 words, 7.45 ms a check
+   page: 327 tok/s (69 new) || 1379.3 tok/s || 20677 tokens · 764.9 tok/s · speculative: 5.7 tokens per check, 79% of guesses kept (prompt lookup: 1 of 6) || prompt 69 tokens: 0 from the cache, 69 read in 0.2 s (327 tok/s) · first word after 0.2 s · reply in 27 s, 27 s in allCopy one line
+on: 5 replies, plain average 688.7 tok/s, 5.04 words, 7.31 ms a check, shortest 9194 tok

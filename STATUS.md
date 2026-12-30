@@ -1,6 +1,6 @@
 # tierlm: status
 
-**As of Dec 30, 2026, 1:45 AM (Toronto), on `rebuild`.** Written by `/handoff` on the 5090 PC. Committed, not pushed.
+**As of Dec 30, 2026, morning (Toronto), on `rebuild`.** On the 5090 PC. Committed, not pushed.
 
 ## Released
 - **0.9.16 is "Latest"** (Dec 29; NVIDIA RTX 20 to 50; code of `abac34d`, tag on `949c462`). On by default: four faster
@@ -13,21 +13,21 @@
 ## The goal, and where we are
 Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090.
 
-| | Goal (Basalt) | Chad's chat page, 0.9.16 | Claude, API, Dec 30, the six switches on | Floor |
+| | Goal (Basalt) | Chad's chat page, 0.9.16 | Claude in the chat page, Dec 30, the six switches on | Floor |
 |---|---|---|---|---|
 | Prompts, tok/s | 28,000 | 18,262 and 18,572 | the same with and without | 20,000: not met |
-| Replies, code, tok/s | 675 | 480.3, 525.9, 621.3 | 692.5 (588.1 off) | 560 in his test: not met yet |
-| ms a check | 6.5 | about 8.5 | 6.73 (7.59 off) | |
+| Replies, code, tok/s | 675 | 480.3, 525.9, 621.3 | **683.8**, ten replies (579.1 off) | 560: met in Claude's run, his own still to come |
+| ms a check | 6.5 | about 8.5 | 7.22 (8.17 off) | |
 
-The API reads higher than his page: about 610 there is an estimate.
+Five code prompts, two starts a side, every reply finished: `rebuild/results/5090-2026-12-30-chat-page`.
 
 ## Current task
-**Chad's test of the six reply switches in his chat page.** Timed on the 5090 in the night of Dec 29: the same text, no fault in long
-chats, 13% faster at equal words. All off until his test. `rebuild/results/5090-2026-12-29-replies`.
+**The six reply switches on by default for RTX 50: Chad's yes.** The same text, no fault in long chats, about 13% faster at equal words
+(`rebuild/results/5090-2026-12-29-replies`), and run in the real chat page. On in his preview (its start file), off everywhere else.
 
 ## Next, in this order
-1. The six on by default for RTX 50 after his test (`GDN_ONE`, `PLAN_FAST`, `COMMIT_ASYNC`, `TAPS_ONE`, `ATTN_ONE`, `GROUP`; not
-   `DFL_BESIDE`, `EX_HALF`), and the expert map (`TIERLM_Q4X_PICKS=1`: right, no cost) after he has looked at it.
+1. The six on by default for RTX 50 after his yes (`GDN_ONE`, `PLAN_FAST`, `COMMIT_ASYNC`, `TAPS_ONE`, `ATTN_ONE`, `GROUP`; not
+   `DFL_BESIDE`, `EX_HALF`), and the expert map (`TIERLM_Q4X_PICKS=1`: right, no cost, full on the page).
 2. **Less VRAM left for other programs (Chad): 300 MB on small cards.** First give lent experts back when another program takes card
    memory during a reply: nothing does that now. Then `TIERLM_APPS_MB`'s default. The laptop decides.
 3. The page's VRAM box leaves out the lent experts and counts context memory not yet used, so a full card looks half empty.
@@ -35,8 +35,8 @@ chats, 13% faster at equal words. All off until his test. `rebuild/results/5090-
 5. Then a release with these and experts sent ahead; after it the experts, the n-gram step and the guess (the stage table).
 
 ## Waiting on Chad
-- **The six switches in his chat page:** may his preview be updated and restarted for it?
-- **The 5090's card:** lent for the night of Dec 29 only. Ask again.
+- **The six switches and the map on by default?** His preview has them (new build of Dec 30; the old one kept as `*-dec28`), not running.
+- **The 5090's card:** lent for the night of Dec 29 and the test of Dec 30. Ask again.
 - **AMD:** publish the review2 zip? Then the RX 9070 XT user's report: their log first (`rebuild/plan/amd-test-0.9.15.md`).
 - **Muse Glimmer 1.5 30B is the next model to add**; when: his word. `rebuild/plan/muse-glimmer.md`.
 - DeepSeek V4's prompt reader on by default? Prompts about 4 times as fast, replies 2 to 15% slower.
