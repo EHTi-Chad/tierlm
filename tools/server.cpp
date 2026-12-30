@@ -3873,13 +3873,13 @@ int main(int argc, char** argv) {
             }
             return true;
         };
-        // Which experts each written word used: recorded while writing when some experts are in RAM (the VRAM experts
-        // follow them, and the reply's share of expert work done in VRAM is counted). With every expert on the card,
-        // only the prompt's picks are recorded (still learned, for a later load that won't fit): the record costs a
-        // copy per layer and their joining, about 80 GPU kernels a word for Qwen4-35B-A3B, about 4% of its writing
-        // time on an RTX 5090. TIERLM_ROUTING_ALWAYS=1: recorded for every word, as before 0.9.8.3.
+        // Which experts each written word used: for the page's expert map, the learned use, and the VRAM experts that
+        // follow the conversation. The engine writes them where the router does and sends them back in one copy a check
+        // (20 KB for Qwen4-35B-A3B). With every expert on the card: only with TIERLM_Q4X_PICKS=1 (the map stays empty
+        // without it, as from 0.9.8.3 on), until it has been tested and timed. TIERLM_ROUTING_ALWAYS=1: asked for in any case.
         static const bool rt_always = [] { const char* e = std::getenv("TIERLM_ROUTING_ALWAYS"); return e && std::strcmp(e, "0"); }();
-        const bool rt_write = rt_always || !model->placement().all_on_gpu();
+        static const bool rt_picks = [] { const char* e = std::getenv("TIERLM_Q4X_PICKS"); return e && e[0] == '1'; }();
+        const bool rt_write = rt_always || rt_picks || !model->placement().all_on_gpu();
         std::vector<int32_t>* const rtw = rt_write ? &routing : nullptr;
         if (!rt_write) routing.clear();
         auto plain = [&] {                                                // one word per step

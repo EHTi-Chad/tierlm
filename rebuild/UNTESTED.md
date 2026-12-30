@@ -25,6 +25,7 @@ replaces the older line about the same thing. The change-by-change list up to De
 - **The Dec 29 prompt paths, on by default for Qwen4 on RTX 50 (0.9.16 zip):** the 5090; 256K; any file but NVFP4; a KV type but
   f16; pictures; each path alone; 65,536-token prompts with all six; the before-a-release list. The first, inexact whole-number
   kernel (`TIERLM_Q4X_PREFILL_I8=1`) stays off.
+- **`TIERLM_Q4X_PICKS=1` (the expert map with everything in VRAM), off:** no model has run with it; `rebuild/plan/expert-map.md`.
 - **Page-locking by parts and the staging buffers, on by default:** any model but Qwen4 NVFP4; a real 8 or 12 GB card (the
   card was held with `TIERLM_VRAM_MB`); a RAM pool or the SSD tier (the pool keeps its old path); a real refusal by Windows.
 - **Experts sent ahead (`TIERLM_Q4X_PREFILL_AHEAD`, on for Qwen4 NVFP4 on `rebuild`, not in 0.9.16):** Chad's own test; the 5090; RTX 20

@@ -1259,7 +1259,12 @@ public:
         ra.h = h; ra.h_stride = E; ra.hq = hq; ra.hq_stride = E / 32; ra.ne = m.n_expert; ra.k = E; ra.topk = NU;
         ra.mode = m.router_sigmoid ? RT_SIGMOID : RT_SOFTMAX; ra.bias = L.router_bias; ra.renorm = m.expert_renorm ? 1 : 0; ra.wscale = m.expert_scale != 0.0f ? m.expert_scale : 1.0f;
         if (m.d4) { ra.mode = RT_SQRT_SOFTPLUS; ra.table = L.d4.table; ra.tok = tok; }
-        ra.logits = rlog; ra.cnt = rcnt; ra.sel = sel; ra.wsel = wsel; ra.n_dev = &cur->n;
+        // The router writes its picks straight into the table that goes back to the host (want_picks), a row of 16 columns a layer: no copy a layer.
+        // (A prompt's pieces have rows of their own: copied, as before.) TIERLM_Q4X_PICKS=1: on; otherwise a copy a layer, as before
+        static const bool pick_direct = [] { const char * e = std::getenv("TIERLM_Q4X_PICKS"); return e && e[0] == '1'; }();
+        const bool pick_row = pick_direct && picks && li < m.n_layer && (!sv_sel || sel == sv_sel);
+        int * const lsel = pick_row ? picks + (size_t) li * WMAX * NU : sel;
+        ra.logits = rlog; ra.cnt = rcnt; ra.sel = lsel; ra.wsel = wsel; ra.n_dev = &cur->n;
         const int rxi = li < (int) ramx_of.size() ? ramx_of[(size_t) li] : -1;
         const bool use_plan = rxi < 0 && !(std::getenv("TIERLM_Q4X_PLAN") && std::getenv("TIERLM_Q4X_PLAN")[0] == '0');
         const bool hot_b = rxi >= 0 && !m.d4 && hot_on();
@@ -1301,7 +1306,7 @@ public:
 #undef X
             default: return fail(std::string("router weights of type ") + qtype_info(L.router.type).name);
         }
-        if (picks && li < m.n_layer) copy(picks + (size_t) li * WMAX * NU, sel, (size_t) W * NU * 4, D2D);
+        if (picks && li < m.n_layer && !pick_row) copy(picks + (size_t) li * WMAX * NU, sel, (size_t) W * NU * 4, D2D);
         pmark(P_EXPERTS);
         MbxPostArgs pa; MbxCombArgs ca;
         std::memset(&pa, 0, sizeof pa); std::memset(&ca, 0, sizeof ca);
@@ -1309,7 +1314,7 @@ public:
         const int cap2 = rxi >= 0 && ramx[(size_t) rxi].parts ? ramx[(size_t) rxi].cap : 0;
         if (rxi >= 0) {                                 // a split layer: the RAM picks posted to the CPU worker now
             const Ramx & rx = ramx[(size_t) rxi];
-            pa.sel = sel; pa.wsel = wsel; pa.topk = NU; pa.nmax = W; pa.n_expert = m.n_expert; pa.slot_of = rx.slot_of;
+            pa.sel = lsel; pa.wsel = wsel; pa.topk = NU; pa.nmax = W; pa.n_expert = m.n_expert; pa.slot_of = rx.slot_of;
             pa.x = h; pa.x_stride = E; pa.x_dim = E; pa.sel_v = r_selv; pa.where = r_where; pa.st = rx.st; pa.n_dev = &cur->n;
             mbx_bind_arrays(*(const Mailbox *) rx.host, rx.dev, &pa, &ca);
             if (rx.parts) { pa.share_max = share_max; pa.share_a = share_a; pa.share_b = share_b; pa.cap2 = rx.cap; pa.fetch = share_list; }
@@ -1336,7 +1341,7 @@ public:
                         L.down_s.type == T_Q8_0 && L.up_s.nb1 == L.gate_s.nb1 && mx_t(gm.type) && mx_t(L.down.type);
         const int Fs = (mx || sh_slot) && F2 != F ? F2 : 0, fbw = Fs ? (F > F2 ? F : F2) / 32 : 0;
         if (sh_slot || mx) { ep.shg = (const uint8_t *) L.gate_s.data; ep.shu = (const uint8_t *) L.up_s.data; ep.sh_row_bytes = (int64_t) L.gate_s.nb1; ep.sh_sc_g = ep.sh_sc_u = 1.0f; }
-        ep.F = F; ep.K = E; ep.topk = NU; ep.nmax = W; ep.sel = rxi >= 0 ? r_selv : sel; ep.x = hq; ep.x_stride = E / 32; ep.act = actq; ep.n_dev = &cur->n; ep.plan = use_plan ? eplan : nullptr;
+        ep.F = F; ep.K = E; ep.topk = NU; ep.nmax = W; ep.sel = rxi >= 0 ? r_selv : lsel; ep.x = hq; ep.x_stride = E / 32; ep.act = actq; ep.n_dev = &cur->n; ep.plan = use_plan ? eplan : nullptr;
         ep.Fs = Fs; ep.act_stride = fbw; ep.clamp = L.d4.clamp; ep.clamp_s = L.d4.clamp_s;
         // (wave 8) the experts on the int8 tensor cores, weights streamed (engine/kernels/wexp_tc.cuh), every width
         ExpDownArgs dshape;
@@ -1404,7 +1409,7 @@ public:
         dp.d = (const uint8_t *) L.down.data; dp.row_bytes = (int64_t) L.down.nb1; dp.exp_bytes = (int64_t) L.down.nb2; dp.sc = L.sc_down;
         if (sh_slot || mx) { dp.shd = (const uint8_t *) L.down_s.data; dp.sh_row_bytes = (int64_t) L.down_s.nb1; dp.sh_sc = 1.0f; dp.sg = L.gate_inp_s.data ? sgraw : nullptr; }
         if (cap2) { dp.cap2 = cap2; dp.d2 = share_at[3]; }
-        dp.E = E; dp.F = F; dp.topk = NU; dp.nmax = W; dp.sel = rxi >= 0 ? r_selv : sel; dp.wsel = wsel; dp.act = actq; dp.yd = yd; dp.cnt = ecnt; dp.n_dev = &cur->n; dp.plan = use_plan ? eplan : nullptr;
+        dp.E = E; dp.F = F; dp.topk = NU; dp.nmax = W; dp.sel = rxi >= 0 ? r_selv : lsel; dp.wsel = wsel; dp.act = actq; dp.yd = yd; dp.cnt = ecnt; dp.n_dev = &cur->n; dp.plan = use_plan ? eplan : nullptr;
         dp.group = group_reads & 1;
         dp.Fs = Fs; dp.act_stride = fbw;
         const bool apart = L.down_s.data && !sh_slot && !mx;   // (then the block's sum is stored, the shared part added, one add kernel)

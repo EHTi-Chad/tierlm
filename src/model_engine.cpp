@@ -1758,7 +1758,9 @@ bool Model::engine_make() {
     q4x_prefill_most = dense_in_ram() ? dense_piece() : prompt_piece_ > 2048 && prompt_room_mb_ > 0 ? prompt_piece_ : prompt_most_;
     q4x_prompt_range = prompt_lend_ && lend_buf_ ? +[](void* u, size_t n) { return ((Model*)u)->prompt_range(n); } : nullptr;
     q4x_prompt_range_user = this;
-    q4x_want_picks = v2 && hp.n_expert > 0 && !q4x_ramx.empty() && !env_off("TIERLM_Q4X_PICKS");
+    // (TIERLM_Q4X_PICKS=1: with every expert in VRAM too, for the page's expert map and the learned use; =0: never)
+    const char* const pk = std::getenv("TIERLM_Q4X_PICKS");
+    q4x_want_picks = v2 && hp.n_expert > 0 && (!q4x_ramx.empty() || (pk && pk[0] == '1')) && !env_off("TIERLM_Q4X_PICKS");
 #endif
     tlm_ = tlm_create_(dev, &m, err, sizeof err);
 #if defined(TIERLM_Q4X_ENGINE)

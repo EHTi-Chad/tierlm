@@ -1,6 +1,6 @@
 # tierlm: status
 
-**As of Dec 29, 2026, 7:30 PM (Toronto), on `rebuild`.** Written by `/handoff`; the next one replaces it.
+**As of Dec 29, 2026, 11:23 PM (Toronto), on `rebuild`.** Written by `/handoff` on the 5080 PC; work goes on on the 5090 PC.
 
 ## Released
 - **0.9.16 is "Latest"** (Dec 29; NVIDIA RTX 20 to 50; code of `abac34d`, tag on `949c462`). On by default: four faster
@@ -24,20 +24,20 @@ His 0.9.16 test: `rebuild/results/5090-2026-12-29-chad-0.9.16`. On the 5080 the 
 on the whole card and about twice as fast with the card held to 8 GB (`check-all`).
 
 ## Current task
-**Qwen4's replies, toward the 560 floor.** The changes are built and proven on the 5080 (same text), every switch off; no speed for the
-5090 is known. The night on the 5090 times them: `rebuild/plan/replies-prep.md`, "The night on the 5090", with
-`rebuild/referee/replies-night.sh`. Prompts are parked at his 18,262 tok/s (Chad, Dec 29).
+**All work is on the 5090 PC now (Chad, Dec 29); the 5080 PC is stopped and commits nothing.** His card is handed over for the night.
+**Qwen4's replies, toward the 560 floor:** the changes are built and proven on the 5080 (same text), every switch off; no speed for the
+5090 is known. `rebuild/plan/replies-prep.md`, "The night on the 5090", with `rebuild/referee/replies-night.sh`. Prompts are parked at 18,262 tok/s.
 
 ## Next, in this order
 1. The reply switches timed on the 5090 (`replies-prep.md`).
-2. Experts sent ahead: checked, a fault fixed, on for Qwen4 NVFP4 on `rebuild` (`5080-2026-12-29-ahead-check`). Chad's test, then a release.
-3. Several pieces through a layer at once (`prefill-teams.md`, "B"): fewer bytes over the bus on small cards.
-4. The new prompt paths and the exact kernel for other models (right first, then speed).
-5. Pictures read at once (now 16 tokens at a time): start at `pf_refuse` and `!image` in `engine_step`.
+2. The expert map, empty when everything is in VRAM (Chad): written, off, no model has run with it. Test it: `rebuild/plan/expert-map.md`.
+3. Experts sent ahead: fixed and tested on the 5080, on for Qwen4 NVFP4 on `rebuild`. Chad's test of a build, then a release.
+4. Several pieces through a layer at once (`prefill-teams.md`, "B"): fewer bytes over the bus on small cards.
+5. The new prompt paths and the exact kernel for other models; then pictures read at once (`pf_refuse`, `!image` in `engine_step`).
 
 ## Waiting on Chad
 - **0.9.16:** the rest of his test on his PCs (an ordinary model; NemoChonk ran right); what he finds decides the next fix.
-- **The 5090's card:** he hands it over at bedtime for the reply measuring (a session on that PC). Also there: timing what is switched off for it (`TIERLM_Q4X_GROUP=1`,
+- **The 5090's card:** handed over for the night of Dec 29. Later there: timing what is switched off for it (`TIERLM_Q4X_GROUP=1`,
   `TIERLM_DRAFT_COST_WHOLE=1`, `TIERLM_DFL_ROUND=32`); prompts at once for gpt-oss and Gemma 4 (their files are there).
 - **AMD:** publish the review2 zip? Then the RX 9070 XT user's report: their log first (`rebuild/plan/amd-test-0.9.15.md`).
 - **Muse Glimmer 1.5 30B is the next model to add**; not now. Which PC, and when: his word. `rebuild/plan/muse-glimmer.md`.
@@ -47,6 +47,7 @@ on the whole card and about twice as fast with the card held to 8 GB (`check-all
 - Tom Heiber's four pull requests are for the old engine: close with thanks, or ask for them on the new one?
 
 ## Known faults
+- The expert map is empty and its number wrong when the whole model is in VRAM (0.9.8.3 to 0.9.16): item 2 above.
 - GLM-4.7-Flash gives one wrong answer to a 343-token question (0.9.14 and 0.9.15).
 - Prompts are read 16 tokens at a time, so slowly, by gpt-oss, Gemma 4 and anything with pictures.
 - On an 8 GB card at f16, chats past about 70,000 tokens read new text 16 at a time.
@@ -58,7 +59,7 @@ on the whole card and about twice as fast with the card held to 8 GB (`check-all
   scores; `lend_full_` stays set; `pf_idx16` writes into `act16p` with no overlap check (misses for Qwen4-35B).
 
 ## Exact next step
-On the 5090 PC, once Chad hands over its card: pull, build `build-gate-cu12.9`, then `bash rebuild/referee/replies-night.sh check`, step by step
-as in `replies-prep.md`.
+On the 5090 PC: `git status`, `git pull --ff-only`, build `build-gate-cu12.9` (`tierlm-server`), close nothing of Chad's unasked, then
+`bash rebuild/referee/replies-night.sh check`, step by step as in `replies-prep.md`. After it, the expert map's test.
 
-Last session transcript: `.claude/transcripts/2026-12-28_23-33_82f15544.txt` (5080 PC only; archive, search it, don't read it)
+Last session transcript: `.claude/transcripts/2026-12-29_15-19_6cd1f6d1.txt` (5080 PC only; archive, search it, don't read it)
