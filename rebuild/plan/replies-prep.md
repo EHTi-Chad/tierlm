@@ -33,9 +33,8 @@ Proof for each on the 5080: greedy text the same with the switch off and on (`re
 hidden codes found, a log line that shows the path ran, `scripts\check-cards.bat nvidia` and `amd`.
 
 ## Also on the 5080, apart from replies
-The independent check of experts sent ahead (`TIERLM_Q4X_PREFILL_AHEAD=1`), from the published 0.9.16 zip's own programs:
-what its builder left unproven is in `rebuild/results/5080-2026-12-28-teams/experts-ahead/README.md` (the server, replies after
-a prompt, 8 GB whole prompts, a second model). On by default if it holds.
+Experts sent ahead: checked, a fault fixed, on for Qwen4 NVFP4 (`rebuild/results/5080-2026-12-29-ahead-check`). With the model all in
+VRAM, as on the 5090, no expert is in RAM and it does nothing, so it doesn't touch the night's timings.
 
 ## Built on the 5080 (Dec 29), every switch off
 Rows 1 to 6 are in the engine, row 7 as a cheaper plan (`5080-2026-12-29-replies-engine`, `-replies-kernels`). Same greedy text off and on,

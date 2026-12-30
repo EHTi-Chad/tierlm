@@ -1,4 +1,4 @@
-    // ---- TIERLM_Q4X_PREFILL_AHEAD=1: a layer's experts in RAM go to the card ahead of its picks (included inside q4x_engine.cu's class Impl) ----
+    // ---- TIERLM_Q4X_PREFILL_AHEAD (on for Qwen4 NVFP4, =0: off; =1: on for the others too): a layer's experts in RAM go to the card ahead of its picks (included inside q4x_engine.cu's class Impl) ----
     // The old way (q4x_prefill_ram.inc) copies the picked experts once the layer's picks are known: the bus is idle through the mixers, DeltaNet and
     // attention, and the card then waits for it. Here, in pieces of TIERLM_Q4X_PREFILL_AHEAD_MIN tokens and more (2,048), every expert of the next
     // layer that lies in page-locked RAM is queued for the card as soon as this layer's expert launches are queued, a few large copies each, without
@@ -18,12 +18,19 @@
     // an expert read from a place that wasn't written for this layer gives other numbers. TIERLM_Q4X_PREFILL_AHEAD_SKIP=1 (test of that test): one
     // copy a layer is left out. TIERLM_Q4X_PREFILL_AHEAD_MB: the bytes of one copy job (all of an expert's matrices; default 48).
     static int pfa_env(const char * name, int dflt) { const char * v = std::getenv(name); return v && *v ? std::atoi(v) : dflt; }
-    static bool pfa_want() {
+    // on by itself for Qwen4 with every expert in NVFP4 only: prompts 7 to 21% faster (RTX 5080, 60,000 tokens); Qwen3.6 Q6_K and Qwen4 UD-Q4_K_M
+    // got 4 to 12% slower with it (rebuild/results/5080-2026-12-29-ahead-check)
+    bool pfa_dflt() const {
+        if (m.plain || m.nc || m.nm || m.d4 || m.ink || m.sn || m.g4 || m.layers.empty()) return false;
+        for (const Layer & L : m.layers) if (L.gate_up.nb1 > 0 || L.gate.type != T_NVFP4 || L.up.type != T_NVFP4 || L.down.type != T_NVFP4) return false;
+        return true;
+    }
+    bool pfa_want() const {
 #if defined(TLM_HOST_EMU)
         return false;
 #else
-        static const bool v = pfa_env("TIERLM_Q4X_PREFILL_AHEAD", 0) > 0;
-        return v;
+        static const int v = pfa_env("TIERLM_Q4X_PREFILL_AHEAD", -1);
+        return v >= 0 ? v > 0 : pfa_dflt();
 #endif
     }
     static int pfa_min() { static const int v = std::max(17, pfa_env("TIERLM_Q4X_PREFILL_AHEAD_MIN", 2048)); return v; }
@@ -39,6 +46,7 @@
     std::vector<char> pfa_ok;                           // [layer]: its experts in RAM lie still in page-locked RAM
     std::vector<int> pfa_slot, pfa_cp;                  // [expert]: its place in the ring (-1: not sent ahead), the copy job that brings it
     std::vector<int> pfa_hold;                          // [place]: the batch of the layer being queued that reads it (-1: nobody)
+    size_t pfa_hold_es[4] = {0, 0, 0, 0};               // the bytes of an expert's matrices in that layer: where its places lie
     std::vector<std::vector<char>> pfa_seen;            // [layer][expert]: picked by the last long piece (empty: not known)
     double pfa_ahead_b = 0, pfa_late_b = 0, pfa_used_b = 0, pfa_wait_ms = 0;     // a piece's sums
     long pfa_copies = 0;
@@ -80,7 +88,7 @@
             if (!ok_layers) why = "the experts in RAM are not in page-locked RAM (TIERLM_PIN_PARTS=1 locks them a layer at a time); they are copied over as picked, as before";
         }
         if (why) {
-            std::fprintf(stderr, "engine: long prompts: experts sent ahead of the picks asked for (TIERLM_Q4X_PREFILL_AHEAD), not used: %s\n", why);
+            std::fprintf(stderr, "engine: long prompts: experts are not sent ahead of the picks (TIERLM_Q4X_PREFILL_AHEAD): %s\n", why);
             return true;
         }
         pfa_S = std::min(kNcPfRing * ncp_room, m.n_expert);            // (the scales' buffer has a row an expert)
@@ -150,8 +158,15 @@
                 if (!next) break;
             }
             const int len = (int) (j - i), c = pfa_ncopy++;
-            int w = -1;                                             // the last launch that read these places
-            for (int s = s0; s < s0 + len; ++s) w = std::max(w, pfa_hold[(size_t) s]);
+            // the last launch that read any of these bytes. A place lies at its number times the layer's own expert size, so in a file whose layers
+            // differ in type (UD-Q4_K_M) the same number is other bytes than in the layer before: compared matrix by matrix, in bytes
+            int w = -1;
+            for (int k = 0; k < 4; ++k) {
+                const size_t was = pfa_hold_es[k];
+                if (!xs[i].pt[k] || !was) continue;
+                const size_t a = (size_t) s0 * es[k] / was, b = std::min(((size_t) (s0 + len) * es[k] + was - 1) / was, (size_t) S);
+                for (size_t s = a; s < b; ++s) w = std::max(w, pfa_hold[s]);
+            }
             if (!pfa_ev(pfa_in, (size_t) c)) return false;
             if (!pfa_plain() && w >= 0 && cudaStreamWaitEvent(cs, pfa_done[(size_t) w], 0) != cudaSuccess) return fail("the experts' copy queue failed");
             const bool leave_out = pfa_skip() && c == 1;
@@ -166,7 +181,8 @@
             for (int q = 0; q < len; ++q) { pfa_slot[(size_t) xs[i + q].e] = s0 + q; pfa_cp[(size_t) xs[i + q].e] = c; }
             pfa_head = (s0 + len) % S;
         }
-        std::fill(pfa_hold.begin(), pfa_hold.end(), -1);            // (from here on: this layer's batches)
+        std::fill(pfa_hold.begin(), pfa_hold.end(), -1);            // (from here on: this layer's batches, in this layer's places)
+        std::copy(es, es + 4, pfa_hold_es);
         r_kick(cs);
         ++pfa_n_ahead;
 #else

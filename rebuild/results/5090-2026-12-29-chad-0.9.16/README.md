@@ -12,6 +12,17 @@ The page's own status lines, as he sent them:
 Against the floors (prompts 20,000, replies 560 on average): neither met. Prompts before, Claude's runs of the full build of
 `2045efc`: 13,600 to 14,600 at 65,300 tokens. Two replies, one prompt: not an average yet.
 
+Two more replies, later the same evening, same settings:
+
+| | Prompt | Reply |
+|---|---|---|
+| 3 | 48 tokens (not timed) | 3,131 tokens at **621.3 tok/s**, 5.2 tokens a check; fastest 32 in a row 1,142.9 |
+| 4 | 64,849 new tokens at **18,572 tok/s** | 8,892 tokens at **753.9 tok/s**, 7.6 tokens a check; fastest 1,230.8 |
+
+Worked out from the lines, a check took about 8.5, 8.7, 8.4 and 10.1 ms: replies 3 and 4 were faster because more guesses were kept, not
+because a check was. Reply 4 was "print numbers 1 through 2000, each on its own line" after the long prompt: nearly every guess is right,
+so it shows about the most this version can do and doesn't count toward the 560 floor. The other three average about 540, on different jobs: not met yet. Prompts: still under 20,000.
+
 ## NemoChonk, the same zip, the same evening
 
 NemoChonk-Nano-95B-A7B-Preview UD-Q8_K_XL, experts in RAM, VRAM experts following the conversation (VRAM 25.4 GB, RAM 31.0 GB,

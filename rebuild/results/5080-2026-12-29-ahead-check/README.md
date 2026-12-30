@@ -3,6 +3,29 @@
 Dec 29, 2026, 3:55 to 8:50 PM, the 5080 PC (RTX 5080 16 GB, 31 GB RAM). Claude's measurements, not Chad's, by an agent that did
 not build it. Everything is measured on this one PC unless it says otherwise. 128K context, f16 context memory everywhere.
 
+## After this check: fixed, and on for Qwen4 NVFP4 only (Dec 29, 9:30 PM on; the rest of this page is 0.9.16 as published)
+
+The likely cause below is proven. `pfa_send` compared places by number, but a place lies at its number times the layer's own expert
+size, so where the next layer's experts have another size its copy landed on bytes still being read. It now compares bytes. Two builds
+of the same code (RTX 50, every weight type), one without the fix and one with it; server, whole card, 128K, f16, users' settings:
+
+| UD-Q4_K_M, switch on | Codes right |
+|---|---|
+| without the fix, 2 starts | 26/32, 28/32 |
+| **with it, 4 starts** | **32/32 each: 128 of 128** |
+| with it, no switch given | 32/32, and it stays off by itself |
+
+**On by default for Qwen4 with every expert in NVFP4** (`=0`: off; `=1`: on for other models too). NVFP4 with no switch given:
+- Codes, one start each: 39 of 39 on the whole card, held to 12,000 MB and held to 8,000 MB.
+- Whole card, experts held, no guessing: 16 of 16 greedy texts the same off and on. Held to 8,000 MB, 40 lengths: same bytes off, on
+  and poison (`42e797c7`, as before the fix).
+- Held to 8,000 MB, `tierlm-logits`, medians, off / on / on / off: 4,096 tokens 6,790 / 7,882 / 7,734 / 6,811 tok/s; 40,000 tokens
+  5,978 / 6,942 / 6,824 / 5,978. About 15% faster, as before the fix.
+
+Not run: the 5090, RTX 20 to 40, AMD, 256K, the chat page, a KV type but f16, pictures, UD-Q4_K_M at 8 or 12 GB, its speed with the fix.
+Compiles for RTX 20 to 50 and the 11 AMD targets (`check-cards.bat`), not run there.
+Script and outputs: `fix/` (`fix.sh`; its `ahead.py` and `run.sh` are the ones here with the program's folder from `BIN`).
+
 ## Verdict
 
 **Not for every model. As built, the switch gives wrong answers with UD-Q4_K_M.** `=1` turns it on for every Qwen-type model with

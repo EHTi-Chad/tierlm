@@ -1,0 +1,57 @@
+   [21:56:38 compilers running: 0]
+fn12-dflt load 62 s, card free 7012 MiB, free RAM 9852 MB (27299 before) 
+fn12-dflt H2500-0 ok 20011 -> '**20011**' | 2520 tokens (2520 new) 2506 tok/s | least free RAM 9562 MB
+fn12-dflt H2500-1 ok 23148 -> '23148' | 2484 tokens (2484 new) 2655 tok/s | least free RAM 9159 MB
+fn12-dflt H2500-2 ok 26285 -> '26285' | 2897 tokens (2897 new) 3580 tok/s | least free RAM 8890 MB
+fn12-dflt H2500-3 ok 29422 -> '**29422**' | 2670 tokens (2670 new) 3450 tok/s | least free RAM 8647 MB
+fn12-dflt H10000-0 ok 40013 -> '**40013**' | 9481 tokens (9481 new) 4876 tok/s | least free RAM 8230 MB
+fn12-dflt H10000-1 ok 42724 -> '42724' | 11206 tokens (11206 new) 5608 tok/s | least free RAM 7661 MB
+fn12-dflt H10000-2 ok 45435 -> '**45435**' | 9828 tokens (9828 new) 4866 tok/s | least free RAM 7045 MB
+fn12-dflt L0 ok 61007 -> '61007' | 59522 tokens (59522 new) 7037 tok/s | least free RAM 5670 MB
+    then "The text is comprehensive documentation for **tierlm**, a Windows application that runs large language models locally by intelligently distributing model components across GPU memory (VRAM), system RAM, and SSD storage — using a tiered placement system that keeps the most-used parts fast and the rest accessible on demand. It covers the engine's architecture (how tokens are produced, how MoE expert"
+fn12-dflt T0 ok 31019 -> '31019\n\nThis text is a technical changelog or documentation for **tierlm**, a system for running large language models (such as Qwen3, gpt-oss, Gemma, and others' | 2534 tokens (2534 new) 5092 tok/s, reply 103 tok/s
+fn12-dflt T1 ok 38938 -> '38938\n\nThis text is a detailed technical changelog for **tierlm**, covering GPU/CPU inference optimizations including speculative decoding from VRAM-resident ex' | 7300 tokens (4688 new) 5620 tok/s, reply 94 tok/s
+fn12-dflt T2 ok 46857 -> '46857\n\nThis text is a comprehensive technical document for **tierlm** covering its architecture details (looped models, speculative decoding, multi-conversation' | 15653 tokens (8288 new) 7089 tok/s, reply 108 tok/s
+fn12-dflt T3 ok 54776 -> '54776\n\nThis text is a user-facing guide for **tierlm** covering its workspace sandbox for running commands safely, screenshot capabilities for vision models, fi' | 17832 tokens (2100 new) 4559 tok/s, reply 114 tok/s
+fn12-dflt T4 ok 62695 -> '62695\n\nThis text is a combined FAQ and tools reference for **tierlm**, covering common user questions (model compatibility, GPU selection, RAM requirements, tro' | 24250 tokens (6355 new) 7125 tok/s, reply 101 tok/s
+fn12-dflt T5 ok 70614 -> '70614\n\nThis text is a reference for **tierlm** covering its extensive environment variables (for speculative decoding, draft blocks, CPU threading, memory manag' | 27911 tokens (3603 new) 4978 tok/s, reply 113 tok/s
+fn12-dflt Tall ok 6 of 6 -> '31019, 38938, 46857, 54776, 62695, 70614' | 28002 tokens (30 new) 237 tok/s
+fn12-dflt K0 ok 21013 -> '21013' | 2373 tokens (2373 new) 4945 tok/s | least free RAM 3488 MB
+fn12-dflt K1 ok 24320 -> '24320' | 2510 tokens (2510 new) 6040 tok/s | least free RAM 3460 MB
+fn12-dflt K2 ok 27627 -> '27627' | 2824 tokens (2824 new) 6294 tok/s | least free RAM 3478 MB
+fn12-dflt K3 ok 30934 -> '**30934**' | 3460 tokens (3460 new) 7304 tok/s | least free RAM 3424 MB
+fn12-dflt K4 ok 34241 -> '**34241**' | 3608 tokens (3608 new) 7565 tok/s | least free RAM 3385 MB
+fn12-dflt K5 ok 37548 -> '37548' | 4126 tokens (4126 new) 6516 tok/s | least free RAM 3673 MB
+fn12-dflt K6 ok 40855 -> '40855' | 4721 tokens (4721 new) 6262 tok/s | least free RAM 3867 MB
+fn12-dflt K7 ok 44162 -> '**44162**' | 4010 tokens (4010 new) 7994 tok/s | least free RAM 3994 MB
+fn12-dflt K8 ok 47469 -> '47469' | 4673 tokens (4673 new) 6324 tok/s | least free RAM 5337 MB
+fn12-dflt K9 ok 50776 -> '50776' | 4480 tokens (4480 new) 6166 tok/s | least free RAM 5733 MB
+fn12-dflt K10 ok 54083 -> '54083' | 5366 tokens (5366 new) 6708 tok/s | least free RAM 5689 MB
+fn12-dflt K11 ok 57390 -> '57390' | 6022 tokens (6022 new) 6938 tok/s | least free RAM 5625 MB
+fn12-dflt K12 ok 60697 -> '60697' | 5588 tokens (5588 new) 6718 tok/s | least free RAM 5562 MB
+fn12-dflt K13 ok 64004 -> '64004' | 6044 tokens (6044 new) 6945 tok/s | least free RAM 5513 MB
+fn12-dflt K14 ok 67311 -> '67311' | 6493 tokens (6493 new) 8127 tok/s | least free RAM 5544 MB
+fn12-dflt K15 ok 70618 -> '**70618**' | 6969 tokens (6969 new) 8438 tok/s | least free RAM 5480 MB
+fn12-dflt K16 ok 73925 -> '**73925**' | 7435 tokens (7435 new) 7887 tok/s | least free RAM 5353 MB
+fn12-dflt K17 ok 77232 -> '77232' | 7568 tokens (7568 new) 6502 tok/s | least free RAM 5188 MB
+fn12-dflt K18 ok 80539 -> '80539' | 7463 tokens (7463 new) 6343 tok/s | least free RAM 5027 MB
+fn12-dflt K19 ok 83846 -> '83846' | 8140 tokens (8140 new) 7009 tok/s | least free RAM 4817 MB
+fn12-dflt K20 ok 87153 -> '87153' | 8544 tokens (8544 new) 6183 tok/s | least free RAM 4665 MB
+fn12-dflt K21 ok 90460 -> '**90460**' | 8646 tokens (8646 new) 6249 tok/s | least free RAM 4501 MB
+fn12-dflt K22 ok 93767 -> '93767' | 9823 tokens (9823 new) 6755 tok/s | least free RAM 4382 MB
+fn12-dflt K23 ok 97074 -> '**97074**' | 10384 tokens (10384 new) 7486 tok/s | least free RAM 4290 MB
+fn12-dflt TOTAL 39 of 39 codes right; least free RAM 3385 MB (27299 before the load); card free now 5108 MiB; server alive
+   | engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+   | VRAM lent to experts: 120 VRAM parts in a 18.6 GB address range, 3.58 GB of it mapped now
+   | RAM: 15.8 GB of weights can't be page-locked in one request: the experts are asked for a layer at a time
+   | RAM: 14.4 of 14.8 GB of the experts in RAM page-locked (39 of 40 layers; this PC locks no more beside the engine's own); the rest are copied through locked buffers
+   | VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+   | engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+   | engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 39 of 40 layers; the other 1 layers' experts are not page-locked and are copied over as picked, as before; 225 places in the copy buffers' own 379 MB, no more card memory
+   | VRAM lent: 1972 experts in VRAM beyond the fixed set (3.49 GB): the card is full
+   | VRAM lent: 1977 experts in VRAM beyond the fixed set (3.50 GB): the card is full
+   | VRAM lent: 1982 experts in VRAM beyond the fixed set (3.51 GB): the card is full
+   | engine: experts in RAM: 15475 windows answered by the CPU worker (3924.8 ms busy), 0 refused, 0 cancelled
+   | engine: long prompts: 70 pieces were read with experts sent ahead of the picks (888.57 GB ahead, 0.00 GB after the picks)
+   | ejected: the model; its memory is free again
+   [21:58:41 compilers running: 0]
