@@ -22,8 +22,10 @@ Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090.
 Five code prompts, two starts a side, every reply finished: `rebuild/results/5090-2026-12-30-chat-page`.
 
 ## Current task
-None open. The six reply switches and the expert map are on by default for Qwen4 on RTX 50 since Dec 30 (Chad's yes; `ATTN_ONE` only on cards
-of a 5090's size): `rebuild/results/5090-2026-12-30-default-on`. Not in a release.
+**0.9.17: the zip is built, not published** (`dist\tierlm-0.9.17-windows.zip` on the 5090 PC, from `4e67a338`; draft notes in
+`rebuild/plan/release-notes-0.9.17.md`). It opens its page; no model has run with it. Next: `PROCESS.md`, "Before a release", with this zip.
+The six reply switches and the expert map are on by default for Qwen4 on RTX 50 since Dec 30 (Chad's yes; `ATTN_ONE` only on cards
+of a 5090's size): `rebuild/results/5090-2026-12-30-default-on`. In 0.9.17.
 
 ## Next, in this order
 1. **The same defaults on the RTX 5080:** text and speed, on the 5080 PC. Only the 5090 has run them.
