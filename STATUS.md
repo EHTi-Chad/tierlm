@@ -8,7 +8,8 @@
 - 0.9.16 (Dec 29; code of `abac34d`, tag on `949c462`). On by default: four faster
   prompt paths for Qwen4 on RTX 50, and experts in RAM page-locked by parts.
 - 0.9.15 (Dec 28): 19 model families on our own engine, no ggml, NVFP4 on RTX 50. Flint is not supported (Chad's call).
-- **`v0.9.15-amd-review`**, pre-release, RX 9070 family. **It has run on no AMD card.** A newer zip with the RX 5000/6000 fix
+- **`v0.9.15-amd-review`**, pre-release, RX 9070 family. A user's RX 9070 XT runs Qwen4 with it (`amd-2026-12-30-rx9070xt-user`):
+  88.2 tok/s writing (54.9 in 0.9.12), but a 512-token prompt at 177 (1,075 in 0.9.12). A newer zip with the RX 5000/6000 fix
   (`...amd-review2...`) is in `dist` on the 5080 PC, not published.
 - 0.9.12 stays up for AMD, Intel and PCs without a card.
 
@@ -39,7 +40,7 @@ tierlm.com is on 0.9.17 (`C:\dev\tierlm-site` on the 5090 PC; he uploads).
 ## Waiting on Chad
 - **Update his preview?** It has the build before the defaults, with the same switches set in its start file: the same speed, only its label says 0.9.13-dev.
 - **The 5090's card:** lent on Dec 29 and 30, for short tests. Ask again, say how long it takes, and keep to it.
-- **AMD:** publish the review2 zip? Then the RX 9070 XT user's report: their log first (`rebuild/plan/amd-test-0.9.15.md`).
+- **AMD:** publish the review2 zip? The RX 9070 XT user: is the text right, and their log, to find why prompts are slow (`rebuild/plan/amd-test-0.9.15.md`).
 - **Muse Glimmer 1.5 30B is the next model to add**; when: his word. `rebuild/plan/muse-glimmer.md`.
 - DeepSeek V4's prompt reader on by default? Prompts about 4 times as fast, replies 2 to 15% slower.
 - Should the automatic setting let VRAM experts follow when a model spills to the SSD? About twice as fast in two models.

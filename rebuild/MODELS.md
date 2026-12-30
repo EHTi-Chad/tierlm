@@ -56,7 +56,7 @@ GLM-4.5 / 4.6, MiniMax.
 RAM and SSD (`5080-2026-12-28-release-0915`). Before it, every file on the 5090 PC's `G:`: `5090-2026-12-27-every-model`.
 
 **AMD.** The engine compiles for all 11 AMD targets and the whole app for the RX 9070 family (latest: `5080-2026-12-28-amd-check`).
-Nothing has run on an AMD card, so no "Tested, AMD" box is ticked. ROCm 10 as installed has no library package for the RX 5000
+Only Qwen4 has run on one, two short benchmarks by a user (`amd-2026-12-30-rx9070xt-user`), its text not yet confirmed, so no "Tested, AMD" box is ticked. ROCm 10 as installed has no library package for the RX 5000
 (`scripts\install-rocm.bat` starts at the RX 6000); our code compiles for them.
 
 **c: refused with a message** rather than run: attention or context memory that doesn't fit on the card (the dense families

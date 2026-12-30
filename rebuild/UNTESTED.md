@@ -4,7 +4,8 @@ Read this before saying something works. `/handoff` keeps it current: a line com
 replaces the older line about the same thing. The change-by-change list up to Dec 28, 2026 is in `rebuild/archive/`.
 
 ## Never run at all
-- **Any AMD card.** Everything AMD is compiled only: the review zips, RX 5000/6000 with their fix, the self-checks' answers.
+- **AMD, all but two short benchmarks.** Qwen4 (UD-IQ4_XS, Swift IQ3_XXS) loaded and wrote on a user's RX 9070 XT with the 0.9.15 review zip
+  (`amd-2026-12-30-rx9070xt-user`); nobody has said the text is right. Everything else AMD is compiled only: other cards and families, long prompts, pictures, the review2 zip.
 - **A real RTX 20 or RTX 40 card.** Their code has run only on the 5080 and 5090 (`old-card-test.bat`). The one RTX 40 report is
   a user's 4060 Ti on preview 7.
 - Files with no result: Mixtral, Mistral, TinyLlama, Kimi, DeepSeek V2-Lite and V3 (made-up files only), HyperNova, Gemma 4 E2B
