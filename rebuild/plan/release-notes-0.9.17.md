@@ -56,7 +56,7 @@ Extract the zip into a new folder. To keep your models, settings and chats, copy
 - **Replies (1) and the map (4):** one RTX 5090 PC, with a build for that PC, not this zip. The same greedy text on and off in code and an essay, in Flash-Next, and with the card held to 7 GB; long chats with hidden codes, no fault; two chats at once; pictures right.
 - **Experts sent ahead (2):** one RTX 5080 PC. Hidden codes 39 of 39 at 16, 12 and 8 GB.
 - **The load fix (3):** made to happen on the 5090 held to a small card's memory, then gone. Not yet run on the laptop it was seen on.
-- **This zip's own program:** TO FILL IN.
+- **This zip's own program:** on the RTX 5090, Qwen4 NVFP4 in the chat page, with two pictures, and held to 8 GB with two 12,000-token prompts and a hidden code in each: all right. (TO ADD: the full list.)
 - **Not run with this version:** the new reply steps as defaults on an RTX 5080, RTX 20 to 40 cards, real 8 and 12 GB cards, the other model families. The code for all cards in scope compiles. If you try one of these, please [tell us how it goes](https://github.com/EHTi-Chad/tierlm/issues).
 - Something wrong or slow? Start it with `start-tierlm-with-log.bat` and add the newest file in `logs` to your report, with your card and processor. The log names your PC's parts, folders and the model, not what you write in chats.
 

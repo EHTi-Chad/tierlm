@@ -1,6 +1,7 @@
 // page-floor.mjs SET...: the floor test in the real chat page (the preview's program and page, port 8041, its own settings and chats here).
 //   SET: on (the preview's start file as it is) or off (without the six reply switches and the expert map: from the build where they are the default, =0)
-//   or plain (this repo's own build and page, no switch set at all). Every reply runs to its end.
+//   or plain (this repo's own build and page, no switch set at all;
+//   ZIP=folder: an unpacked zip's program and page instead). ONLY=castle,human: those prompts alone. Every reply runs to its end.
 import { spawn } from "node:child_process"; import fs from "node:fs"; import os from "node:os"; import path from "node:path";
 const T="C:/dev/referee/page-test", PV="C:/dev/tierlm-preview", U="http://127.0.0.1:8041", M="nvidia/Qwen4-35B-A3B-NVFP4/nvidia-Qwen4-35B.NVFP4.gguf";
 const NEW=["GDN_ONE","PLAN_FAST","COMMIT_ASYNC","TAPS_ONE","ATTN_ONE","GROUP","PICKS"].map(x=>"TIERLM_Q4X_"+x);
@@ -16,7 +17,7 @@ const saved=JSON.parse(fs.readFileSync(T+"/tierlm-settings.json","utf8")).models
 let turn=+(process.env.TURN||0), all={on:[],off:[],plain:[]};
 for(const set of process.argv.slice(2)){
   ++turn; const env={...base,...bat}; if(set==="off") for(const k of NEW) env[k]="0"; if(set==="plain") for(const k of Object.keys(bat)) delete env[k];
-  const EXE=set==="plain"?"C:/dev/tierlm-rebuild/build-gate-cu12.9/tierlm-server.exe":PV+"/tierlm-server.exe", WEB=set==="plain"?"C:/dev/tierlm-rebuild/web":PV+"/web", LOG=`${T}/${turn}-${set}.log`, fd=fs.openSync(LOG,"w");
+  const EXE=set==="plain"?(process.env.ZIP||"C:/dev/tierlm-rebuild/build-gate-cu12.9")+"/tierlm-server.exe":PV+"/tierlm-server.exe", WEB=set==="plain"?(process.env.ZIP||"C:/dev/tierlm-rebuild")+"/web":PV+"/web", LOG=`${T}/${turn}-${set}.log`, fd=fs.openSync(LOG,"w");
   const srv=spawn(EXE,["--web",WEB,"--host","127.0.0.1","--port","8041","--settings",T+"/tierlm-settings.json","--models","G:/Models","--detailed-log"],{cwd:T,env,stdio:["ignore",fd,fd]});
   let br,ws,prof;
   try{
@@ -33,7 +34,7 @@ for(const set of process.argv.slice(2)){
     const shot=async n=>{const s=await cdp("Page.captureScreenshot",{format:"png"}); fs.writeFileSync(`${T}/${turn}-${set}-${n}.png`,Buffer.from(s.data,"base64"));};
     const replies=()=>fs.readFileSync(LOG,"utf8").match(/reply: \d+ tokens at .*/g)||[];
     await cdp("Runtime.enable"); await wait(4000);
-    for(const [n,p] of Object.entries(PR)){
+    for(const [n,p] of Object.entries(PR)){ if(process.env.ONLY&&!process.env.ONLY.split(",").includes(n)) continue;
       await js(`$("newchat").click(); 1`); await wait(1200); const b=replies().length;
       await js(`$("input").value=${JSON.stringify(p)}; $("input").dispatchEvent(new Event("input",{bubbles:true})); $("send").click(); 1`);
       let k=0; while(replies().length===b && ++k<600) await wait(300);

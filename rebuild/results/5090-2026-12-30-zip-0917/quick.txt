@@ -1,0 +1,19 @@
+10:32:04
+== 31 plain: load 200 in 43 s 
+castle     13028 tok, 501.1 tok/s, 3.5 words, 6.98 ms a check
+   page: 850 tok/s (58 new) || 1448.0 tok/s || 13028 tokens · 501.1 tok/s · speculative: 3.5 tokens per check, 62% of guesses kept (prompt lookup: 29 of 70) || prompt 58 tokens: 0 from the cache, 58 read in 0.1 s (850 tok/s) · first word after 0.1 s · reply in 26 s, 26 s in allCopy one line
+human      10167 tok, 603.3 tok/s, 4.7 words, 7.79 ms a check
+   page: 1,264 tok/s (73 new) || 1385.3 tok/s || 10167 tokens · 603.3 tok/s · speculative: 4.7 tokens per check, 74% of guesses kept (prompt lookup: 13 of 21) || prompt 73 tokens: 0 from the cache, 73 read in 0.1 s (1,264 tok/s) · first word after 0.1 s · reply in 17 s, 17 s in allCopy one line
+inventory  20898 tok, 672.7 tok/s, 5.4 words, 8.03 ms a check
+   page: 1,238 tok/s (69 new) || 1338.9 tok/s || 20898 tokens · 672.7 tok/s · speculative: 5.4 tokens per check, 81% of guesses kept (prompt lookup: 13 of 22) || prompt 69 tokens: 0 from the cache, 69 read in 0.1 s (1,238 tok/s) · first word after 0.1 s · reply in 31 s, 31 s in allCopy one line
+expert map: 14,111,360 picks
+plain: 3 replies, plain average 592.4 tok/s, 4.53 words, 7.60 ms a check, shortest 10167 tok
+== spill
+held to 8,000 MB: loaded in 53 s
+reply 500 tok, 152.1 tok/s '```python\n"""\nA module that provides a BookLibrary class for managing a collection of books.\n\nThe library supports adding, removing, searching, and listing book'
+prompt 12061 tok, 5271 tok/s, code RIGHT: '48213'
+prompt 12061 tok, 5874 tok/s, code RIGHT: '70594'
+== pictures
+Red, Green, Blue, Yellow
+White, Purple, Orange, Black
+10:36:11
