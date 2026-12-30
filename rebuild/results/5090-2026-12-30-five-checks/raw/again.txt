@@ -1,0 +1,57 @@
+=== nemo, equal starts 12:07:12
+new, turn 1: loaded in 53 s
+   sum       115 tok   88.9 tok/s, 11.25 ms a check, 1.00 words a check
+   python    400 tok   99.4 tok/s, 10.06 ms a check, 1.00 words a check
+   long      400 tok  100.5 tok/s, 9.95 ms a check, 1.00 words a check
+   essay     400 tok  100.2 tok/s, 9.98 ms a check, 1.00 words a check
+old, turn 1: loaded in 53 s
+   sum       115 tok   90.1 tok/s, 11.10 ms a check, 1.00 words a check
+   python    400 tok   99.2 tok/s, 10.08 ms a check, 1.00 words a check
+   long      400 tok  100.8 tok/s, 9.92 ms a check, 1.00 words a check
+   essay     400 tok  104.1 tok/s, 9.61 ms a check, 1.00 words a check
+old, turn 2: loaded in 53 s
+   sum       115 tok   89.7 tok/s, 11.15 ms a check, 1.00 words a check
+   python    400 tok  102.1 tok/s, 9.80 ms a check, 1.00 words a check
+   long      400 tok  101.0 tok/s, 9.90 ms a check, 1.00 words a check
+   essay     400 tok  102.4 tok/s, 9.76 ms a check, 1.00 words a check
+new, turn 2: loaded in 53 s
+   sum       115 tok   90.0 tok/s, 11.11 ms a check, 1.00 words a check
+   python    400 tok  102.4 tok/s, 9.77 ms a check, 1.00 words a check
+   long      400 tok  100.7 tok/s, 9.93 ms a check, 1.00 words a check
+   essay     400 tok  104.3 tok/s, 9.59 ms a check, 1.00 words a check
+
+averages, every run in brackets
+  essay   new         102.2  (100.2 104.3)
+  essay   old         103.3  (104.1 102.4)
+  long    new         100.6  (100.5 100.7)
+  long    old         100.9  (100.8 101.0)
+  python  new         100.9  (99.4 102.4)
+  python  old         100.6  (99.2 102.1)
+  sum     new          89.5  (88.9 90.0)
+  sum     old          89.9  (90.1 89.7)
+=== flash, equal starts 12:11:50
+old, turn 1: loaded in 93 s
+   sum        26 tok   18.3 tok/s, 177.27 ms a check, 3.25 words a check
+   python    300 tok   49.2 tok/s, 67.81 ms a check, 3.33 words a check
+   long      159 tok   17.8 tok/s, 110.48 ms a check, 1.96 words a check
+new, turn 1: loaded in 93 s
+   sum        26 tok   18.1 tok/s, 179.64 ms a check, 3.25 words a check
+   python    300 tok   53.1 tok/s, 62.14 ms a check, 3.30 words a check
+   long      160 tok   19.9 tok/s, 86.47 ms a check, 1.72 words a check
+new, turn 2: loaded in 93 s
+   sum        26 tok   18.0 tok/s, 180.20 ms a check, 3.25 words a check
+   python    300 tok   52.9 tok/s, 63.03 ms a check, 3.33 words a check
+   long      159 tok   59.1 tok/s, 44.11 ms a check, 2.61 words a check
+old, turn 2: loaded in 93 s
+   sum        26 tok   18.2 tok/s, 178.20 ms a check, 3.25 words a check
+   python    300 tok   53.2 tok/s, 62.71 ms a check, 3.33 words a check
+   long      166 tok   24.4 tok/s, 78.07 ms a check, 1.91 words a check
+
+averages, every run in brackets
+  long    new          39.5  (19.9 59.1)
+  long    old          21.1  (17.8 24.4)
+  python  new          53.0  (53.1 52.9)
+  python  old          51.2  (49.2 53.2)
+  sum     new          18.1  (18.1 18.0)
+  sum     old          18.3  (18.3 18.2)
+=== done 12:19:55

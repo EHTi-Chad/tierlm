@@ -29,8 +29,8 @@ The preview from its start file, the six and the map on, 256K, f16, his Brave wi
 | | Reply | Words a check | ms a check (worked out) |
 |---|---|---|---|
 | castle, three.js | 16,148 tokens at **637.4 tok/s** | 4.6, 71% kept | 7.2 |
-| C++ class, 23 properties | 11,934 tokens at **607.2 tok/s** | 4.3, 68% kept | 7.1 |
-| third (prompt of 54 tokens, not named) | 4,671 tokens at **689.5 tok/s** | 5.0 | 7.3 |
+| a snake game and a C++ class of 23 properties, one prompt | 11,934 tokens at **607.2 tok/s** | 4.3, 68% kept | 7.1 |
+| third: C++ class "human", 20 properties | 4,671 tokens at **689.5 tok/s** | 5.0 | 7.3 |
 
 Average 644.7, three replies of the five the floor test asks for. His words: the text looks good, the expert map is working, "super fast". The castle page runs.
 

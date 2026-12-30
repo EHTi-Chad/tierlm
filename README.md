@@ -1,24 +1,25 @@
 # tierlm
 
-## Qwen4-35B-A3B writing code at up to 563 tokens a second, on one RTX 5090
+## Qwen4-35B-A3B writing code at up to 689 tokens a second, on one RTX 5090
 
 **A brand-new engine, all our own code. No ggml. No llama.cpp.** Every step, from opening the model file to the last word of the reply, is
 tierlm's own: the file reader, the memory planner, the CUDA kernels, the processor code, the tokenizers, the vision encoder, the server and the web page.
 
 | Qwen4-35B-A3B writing C++ | File | Context | Tokens a second | Fastest moment |
 |---|---|---|---|---|
-| **RTX 5090** 32 GB | NVIDIA NVFP4 | 256K, 16-bit | **563.5** | **1,025.6** |
-| the same PC, three more replies | NVIDIA NVFP4 | 256K, 16-bit | **534.8**, **510.5**, **462.1** | 1,015.9, 1,009.5, 963.9 |
+| **RTX 5090** 32 GB, 0.9.17 | NVIDIA NVFP4 | 256K, 16-bit | **689.5** | **1,495.3** |
+| the same PC, 0.9.16 | NVIDIA NVFP4 | 256K, 16-bit | **621.3** | 1,142.9 |
+| the same PC, 0.9.13, four replies | NVIDIA NVFP4 | 256K, 16-bit | **563.5**, **534.8**, **510.5**, **462.1** | 1,025.6 |
 | the same PC | UD-Q4_K_XL | 8-bit context memory | **429.9** | 829.0 |
 | the same PC, a 62 GB file, half of it in RAM | UD-Q8_K_XL | 8-bit context memory | **278.5** | 541.5 |
 | **RTX 5080** 16 GB, 32 GB RAM | NVIDIA NVFP4 | 128K, 8-bit | **225.3** | 537.8 |
 | the same PC | UD-Q4_K_M | 128K, 8-bit | **177.8** (129.6 with ggml, in 0.9.12) | 428.4 |
 | **RTX 3070 Laptop** 8 GB, 32 GB RAM | UD-IQ3_XXS | 128K, 4-bit | **52.8** | 87.6 |
 
-Whole replies of 4,500 to 12,700 tokens in tierlm's own chat page, measured by Chad on his own PCs, Dec 23 to 27, 2026, with 0.9.13 and its previews. tierlm guesses
+Whole replies of 3,100 to 12,700 tokens in tierlm's own chat page, measured by Chad on his own PCs, Dec 23 to 30, 2026, with 0.9.13 and its previews unless the row says otherwise (0.9.17: the same code, in a build made for that PC). tierlm guesses
 several words ahead (the DFlash 2 drafter) and the model checks them all at once; code is where that helps most. An essay runs at about 220 on the RTX 5090.
 
-**Long prompts, new in 0.9.15:** the RTX 5090 reads 65,300 tokens at **13,600 to 14,600 tokens a second**, 2.4 times as fast as 0.9.14 (Qwen4 NVFP4, 256K, 16-bit).
+**Long prompts:** the RTX 5090 reads 65,000 tokens at **18,262 to 18,572 tokens a second** (Qwen4 NVFP4, 256K, 16-bit, 0.9.16).
 
 **Bigger than your graphics card? It still runs.** tierlm fills VRAM first, then RAM, then the SSD, and moves the busiest parts onto the card while you chat.
 **NemoChonk 95B**, a 58 GB model, writes code at **110.6 tok/s** on the RTX 5090 (128K, 8-bit).
@@ -31,6 +32,14 @@ the project, making the design calls, and testing and debugging it on real hardw
 **Nineteen model families, from GGUF files:** Qwen4-35B-A3B, Qwen3.8 Flash-Next, NemoChonk, Qwen3.5 / 3.6 / 3.8, Qwen3-Next, Qwen3 (with and without experts), Qwen2 / 2.5, Llama 2 / 3, Mistral, OLMoE,
 Gemma 3 and 4, gpt-oss, DeepSeek V2 / V3 / V4 Flash, GLM-4.7-Flash, Nemotron 3.5, Inkling 2 and SenseNova-Loop. A web page lets you pick a model and chat; an OpenAI-compatible API
 serves your other apps, also with no page or browser at all. AMD, Intel and PCs with no graphics card, and the Flint model: version 0.9.12 still runs them.
+
+### New in 0.9.17: Qwen4 writes faster on RTX 50, and the expert map is back
+
+- **Qwen4-35B-A3B NVFP4 replies on an RTX 5090, everything in VRAM: 12 to 18% faster than 0.9.16, with the same text** (256K, 16-bit: Python 676 tok/s against 601, C++ 583 against 494,
+  an essay 291 against 246). In the chat page ten finished code replies averaged 684 tok/s, 579 with the new steps off. A model that spills to RAM gains little.
+- **Long prompts about 15% faster when Qwen4 NVFP4 spills to RAM** (RTX 5080 held to 8 GB, 128K, 16-bit): the next layer's experts are sent ahead of time.
+- **Fixed:** on a small card, 16-bit context memory could be refused after a load with 8-bit ("DeltaNet memories not on the card").
+- **Fixed:** the expert map was empty when all of Qwen4 was on the card (RTX 50).
 
 ### New in 0.9.16: Qwen4 reads long prompts faster again, most of all when it spills to RAM
 
