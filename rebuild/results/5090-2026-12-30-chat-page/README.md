@@ -24,13 +24,14 @@ The estimate of the night before (about 610 in the page) was too low. Off is als
 - Not run: long prompts, thinking on, prose, pictures, several chats, the preview's start file itself (its switches were read from it, and the same program started).
 
 ## Chad's own runs, the same morning
-The preview from its start file, the six and the map on, 256K, f16, his Brave window; read from his two screenshots.
+The preview from its start file, the six and the map on, 256K, f16, his Brave window; the first two read from his screenshots, the third from the line he sent (speculative 4, adaptive up to 7).
 
 | | Reply | Words a check | ms a check (worked out) |
 |---|---|---|---|
 | castle, three.js | 16,148 tokens at **637.4 tok/s** | 4.6, 71% kept | 7.2 |
 | C++ class, 23 properties | 11,934 tokens at **607.2 tok/s** | 4.3, 68% kept | 7.1 |
+| third (prompt of 54 tokens, not named) | 4,671 tokens at **689.5 tok/s** | 5.0 | 7.3 |
 
-Average 622.3, two replies of the five the floor test asks for. His words: the text looks good, the expert map is working, "super fast". The castle page runs.
+Average 644.7, three replies of the five the floor test asks for. His words: the text looks good, the expert map is working, "super fast". The castle page runs.
 
 Again: `rebuild/referee/page-floor.mjs on off off on` (needs `C:\dev\referee\page-test\tierlm-settings.json`), then `check-code.py`.

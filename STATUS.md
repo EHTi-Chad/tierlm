@@ -16,7 +16,7 @@ Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090.
 | | Goal (Basalt) | Chad's chat page, 0.9.16 | Claude in the chat page, Dec 30, the six switches on | Floor |
 |---|---|---|---|---|
 | Prompts, tok/s | 28,000 | 18,262 and 18,572 | the same with and without | 20,000: not met |
-| Replies, code, tok/s | 675 | 480.3, 525.9, 621.3 | **683.8**, ten replies (579.1 off) | 560: met in Claude's run; Chad's own two replies: 637.4, 607.2 |
+| Replies, code, tok/s | 675 | 480.3, 525.9, 621.3 | **683.8**, ten replies (579.1 off) | 560: met in Claude's run; Chad's own three replies: 637.4, 607.2, 689.5 |
 | ms a check | 6.5 | about 8.5 | 7.22 (8.17 off) | |
 
 Five code prompts, two starts a side, every reply finished: `rebuild/results/5090-2026-12-30-chat-page`.
