@@ -4,6 +4,7 @@ rem     scripts\package-preview.bat 0.9.13-preview1
 rem For GeForce RTX 50-series cards (sm_120) and any x86 processor: the C runtime and NVIDIA's CUDA
 rem runtime are built in. No settings, chats or models go in. Needs Visual Studio 2022 and CUDA 12.9.
 rem     scripts\package-preview.bat 0.9.13-preview4 all     one zip for GeForce RTX 20, 30, 40 and 50 (sm_75, 86, 89, 120)
+rem     scripts\package-preview.bat 0.9.17-room-test1 all room-test     with scripts\start-room-test.bat (as START-TEST.bat) and scripts\room-test-readme.txt instead of the preview's
 setlocal
 if "%~1"=="" ( echo usage: scripts\package-preview.bat VERSION   e.g. 0.9.13-preview1 & exit /b 1 )
 set "VER=%~1"
@@ -72,6 +73,11 @@ echo Put your .gguf model file in this folder.> "%OUT%\models\PUT-MODEL-HERE.txt
   echo.
   echo Other models are not supported yet: tierlm says so when you load one. Version 0.9.12 still runs the older ones.
 ) > "%OUT%\README-FIRST.txt"
+if "%~3"=="" goto zip
+del "%OUT%\start-tierlm-preview.bat"
+copy /y "scripts\start-%~3.bat" "%OUT%\START-TEST.bat" >nul || exit /b 1
+powershell -NoProfile -Command "(Get-Content 'scripts\%~3-readme.txt') -replace '@VER@','%VER%' | Set-Content -Encoding ascii '%OUT%\README-FIRST.txt'" || exit /b 1
+:zip
 echo == Zipping ==
 if exist "dist\%NAME%.zip" del "dist\%NAME%.zip"
 powershell -NoProfile -Command "Compress-Archive -Path 'dist\%NAME%\*' -DestinationPath 'dist\%NAME%.zip'" || exit /b 1

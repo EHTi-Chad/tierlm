@@ -29,7 +29,7 @@ Both round differently, about as much as NVIDIA's own reader. Nothing of it has 
    on the 5080 (`5080-2026-12-31-amd-mixers`). The experts' part is measured (`5080-2026-12-31-amd-experts`): in normal use the card waits 0.3 to 4 ms a check for the processor, sharing and the matrix units gain nothing there,
    and a check takes about as long as with NVIDIA's choices. So for replies: the user's results first. The faster router: no gain, left off.
 2. **300 MB left for other programs on small cards (Chad).** Written, off: `TIERLM_LEND_GIVE=1` gives lent experts back when another program takes card memory during a reply. On the 5080 such a reply ran at 218 to 234 tok/s with it,
-   127 to 139 without (`5080-2026-12-31-give-back`). Left: the laptop with it and `TIERLM_APPS_MB=300` (an 8 GB card can't be imitated here), which needs a test zip; then both defaults, Chad's decision.
+   127 to 139 without (`5080-2026-12-31-give-back`). Left: the laptop with it and `TIERLM_APPS_MB=300` (an 8 GB card can't be imitated here), which needs a test zip; then both defaults, Chad's decision. With a new default the load's note (`+app` key in `load.cpp`) needs a new name, or old notes keep 512.
 3. The memory totals with several cards, on AMD and without a card: written, never seen there. With a VRAM limit the page should say so.
 4. Qwen4's context memory in RAM when the card is truly too small; until then a clear message at once, not after the load.
 5. Prompts on the 5090: 18,262 against the floor of 20,000.
