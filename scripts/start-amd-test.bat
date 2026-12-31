@@ -11,17 +11,29 @@ set "PATH=%~dp0;%~dp0rocm\bin;%PATH%"
 echo.
 echo  tierlm AMD TEST
 echo.
-echo    1  The new engine (start with this one)
-echo    2  The new engine without the card's matrix units: only if 1 wrote nonsense or stopped
+echo    1  With the new faster steps (start with this one)
+echo    2  Without them, as in the last AMD test: to compare, or if 1 wrote nonsense or stopped
+echo    3  Without the card's matrix units: only if 2 wrote nonsense or stopped too
 echo.
-choice /c 12 /n /t 30 /d 1 /m " Press 1 or 2 (1 starts by itself in 30 seconds): "
+choice /c 123 /n /t 30 /d 1 /m " Press 1, 2 or 3 (1 starts by itself in 30 seconds): "
 set "PICK=%errorlevel%"
 set "TIERLM_Q4X_MEM_LOG=1"
 rem (HC_READ, EXP2, ROUTER2 and DENSE2 are on by default for NVIDIA only: three of them need its hardware, and the router
 rem  one has never run on an AMD card)
-set "LOG=logs\amd-test-1-new-engine.txt"
-if "%PICK%"=="2" set "TIERLM_Q4X_TC=0"
-if "%PICK%"=="2" set "LOG=logs\amd-test-2-plain-maths.txt"
+set "LOG=logs\amd-test-2-as-before.txt"
+if "%PICK%"=="3" set "TIERLM_Q4X_TC=0"
+if "%PICK%"=="3" set "LOG=logs\amd-test-3-plain-maths.txt"
+if not "%PICK%"=="1" goto start
+rem 1: long prompts on the matrix units, and 0.9.17's reply steps that need no NVIDIA hardware (none has run on an AMD card)
+set "LOG=logs\amd-test-1-faster-steps.txt"
+set "TIERLM_Q4X_PREFILL_TC=1"
+set "TIERLM_Q4X_GDN_ONE=1"
+set "TIERLM_Q4X_TAPS_ONE=1"
+set "TIERLM_Q4X_COMMIT_ASYNC=1"
+set "TIERLM_Q4X_GROUP=1"
+set "TIERLM_Q4X_PLAN_FAST=1"
+set "TIERLM_Q4X_PICKS=1"
+:start
 if not exist logs mkdir logs
 echo.
 echo  Your browser opens http://127.0.0.1:%PORT% in a few seconds. Keep this window open during the test.

@@ -764,6 +764,7 @@ public:
         tiles_ok = std::memcmp(got, want, 256 * sizeof(int32_t)) == 0 && test_amd() != 2;
         if (!tiles_ok) tier_t_min = 99;
         std::fprintf(stderr, "engine: the card's matrix units: %s\n", tiles_ok ? "checked, right" : "none, or not as expected: the plain products run");
+        if (env_asked("TIERLM_Q4X_PREFILL_TC")) std::fprintf(stderr, "engine: prompts: products on the matrix units %s (TIERLM_Q4X_PREFILL_TC=1)\n", pf_tc() ? "as asked" : "asked for, not used");
         return true;
     }
 #endif
@@ -2930,9 +2931,13 @@ public:
     // TIERLM_Q4X_PREFILL_TC=0: the products by dot-product instructions instead of the int8 tensor cores (the same integers, the same results)
     bool pf_tc() const {
         static const bool on = !(std::getenv("TIERLM_Q4X_PREFILL_TC") && std::getenv("TIERLM_Q4X_PREFILL_TC")[0] == '0');
-#if defined(TLM_HOST_EMU) || defined(TLM_HIP)
-        return false;                                   // (AMD: until a card with matrix units has run it)
+#if defined(TLM_HOST_EMU)
+        return false;
+#elif defined(TLM_HIP)
+        static const bool asked = env_asked("TIERLM_Q4X_PREFILL_TC");      // (AMD: only when asked for, until a card with matrix units has run it)
+        return asked && tiles_ok;
 #else
+        if (test_amd()) return env_asked("TIERLM_Q4X_PREFILL_TC") && tiles_ok;
         return on && cc_major >= 8;
 #endif
     }
