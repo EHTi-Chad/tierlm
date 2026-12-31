@@ -30,7 +30,7 @@ replaces the older line about the same thing. The change-by-change list up to De
 - **The expert map with everything in VRAM:** on only for Qwen4 on RTX 50; empty for other models and cards unless `TIERLM_Q4X_PICKS=1`. NemoChonk's map lacks 30% of its picks, with or without it.
 - **The six reply switches, on by default for Qwen4 on RTX 50 (`5090-2026-12-30-default-on`, `5080-2026-12-30-check-0917`):** any card but the 5090 and 5080, C++ through a compiler, more than two chats at once, a KV type but f16 with NVFP4, models but
   Qwen4 NVFP4 and UD-IQ3_XXS, RTX 20 to 40, AMD.
-- **The noted VRAM amount kept by KV type (`TIERLM_NOTE_KV`, on):** a real 8 GB card; other families. **300 MB for other programs:** another program taking card memory during a reply.
+- **The noted VRAM amount kept by KV type (`TIERLM_NOTE_KV`, on):** a real 8 GB card; other families. **300 MB for other programs, and lent experts given back (`TIERLM_LEND_GIVE`, off):** a real 8 GB card, a real program beside it, the 5090, other models, AMD (`5080-2026-12-31-give-back`).
 - **Page-locking by parts and the staging buffers, on by default:** any model but Qwen4 NVFP4; a real 8 or 12 GB card (the
   card was held with `TIERLM_VRAM_MB`); a RAM pool or the SSD tier (the pool keeps its old path); a real refusal by Windows.
 - **Experts sent ahead (`TIERLM_Q4X_PREFILL_AHEAD`, on for Qwen4 NVFP4 on `rebuild`, not in 0.9.16):** Chad's own test; the 5090; RTX 20

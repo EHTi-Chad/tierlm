@@ -1,6 +1,6 @@
 # tierlm: status
 
-**As of Dec 31, 2026, 9:53 AM (Toronto), on `rebuild`.** Written on the 5080 PC. Pushed up to `0acc094`; the measurement of AMD's experts after it is not.
+**As of Dec 31, 2026, 10:42 AM (Toronto), on `rebuild`.** Written on the 5080 PC. Pushed up to `0acc094`; the measurement of AMD's experts and the give-back of lent experts after it are not.
 
 ## Released
 - **0.9.17 is "Latest"** (Dec 30; NVIDIA RTX 20 to 50; code of `4e67a338`). For Qwen4 on RTX 50 five faster reply steps and the
@@ -28,8 +28,8 @@ Both round differently, about as much as NVIDIA's own reader. Nothing of it has 
 1. **More of the fast paths for AMD (Chad: performance work goes to ROCm too).** Done since `test4`, off, in no zip yet: the mixers in two launches (`TIERLM_Q4X_HC_ST=1`), a check 4 to 5% shorter with AMD's choices
    on the 5080 (`5080-2026-12-31-amd-mixers`). The experts' part is measured (`5080-2026-12-31-amd-experts`): in normal use the card waits 0.3 to 4 ms a check for the processor, sharing and the matrix units gain nothing there,
    and a check takes about as long as with NVIDIA's choices. So for replies: the user's results first. The faster router: no gain, left off.
-2. **300 MB left for other programs on small cards (Chad).** First give lent experts back when another program takes card memory
-   during a reply, behind a switch, off: `lend_trim` in `src/model_lend.cpp`. Then `TIERLM_APPS_MB`'s default. The laptop decides.
+2. **300 MB left for other programs on small cards (Chad).** Written, off: `TIERLM_LEND_GIVE=1` gives lent experts back when another program takes card memory during a reply. On the 5080 such a reply ran at 218 to 234 tok/s with it,
+   127 to 139 without (`5080-2026-12-31-give-back`). Left: the laptop with it and `TIERLM_APPS_MB=300` (an 8 GB card can't be imitated here), which needs a test zip; then both defaults, Chad's decision.
 3. The memory totals with several cards, on AMD and without a card: written, never seen there. With a VRAM limit the page should say so.
 4. Qwen4's context memory in RAM when the card is truly too small; until then a clear message at once, not after the load.
 5. Prompts on the 5090: 18,262 against the floor of 20,000.
@@ -58,7 +58,7 @@ Both round differently, about as much as NVIDIA's own reader. Nothing of it has 
   learned scores; `lend_full_` stays set; `pf_idx16` writes into `act16p` with no overlap check.
 
 ## Exact next step
-When the AMD user's results come: read the `logs` folder first (was the RAM page-locked, did the new pieces pass their check at load and say they ran). Until then: item 2,
-the 300 MB for other programs. Before the next NVIDIA release: `scripts\check-cards.bat nvidia` (not run since the AMD attention went in).
+When the AMD user's results come: read the `logs` folder first (was the RAM page-locked, did the new pieces pass their check at load and say they ran). Until then: a test zip for
+the laptop (item 2). Before the next NVIDIA release: `scripts\check-cards.bat nvidia` (not run since the AMD attention went in).
 
 Last session transcript: `.claude/transcripts/2026-12-30_19-44_2e6bf37d.txt` (archive, search it, don't read it)

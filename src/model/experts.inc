@@ -71,6 +71,11 @@
     void lend_trim(long long bytes);              // at least so many bytes of them given back, the last lent first
     void lend_fill(int max_experts);
     void lend_before_step(int n_tok);
+    // Another program takes card memory while a reply is written: lent experts are given back until the card has lend_margin_ free again,
+    // and lent once more when the memory has stayed free for a while. TIERLM_LEND_GIVE=1 (off unless asked for).
+    void lend_give_back();
+    std::chrono::steady_clock::time_point lend_look_{}, lend_spare_{};   // the last look at the card; since when it has had memory to spare (0: it hasn't)
+    bool lend_gave_ = false;                     // some were given back for another program, and not all of that is lent again
     void lend_after_alloc(int n_tok);
     mutable LiveStats live_stats_;
     Movement movement_;

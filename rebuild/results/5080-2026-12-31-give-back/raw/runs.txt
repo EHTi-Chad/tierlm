@@ -1,0 +1,860 @@
+######## off
+off, turn 1: loaded in 60 s
+   human    3000 tok  132.4 tok/s, 31.64 ms a check, 4.19 words a check
+   python   3000 tok  284.5 tok/s, 14.65 ms a check, 4.17 words a check
+10:26:23 eater: took 704 MB in 168 ms; free before 14757, after 14281
+10:26:24 eater: free 14281
+10:26:24 eater: free 13334
+10:26:25 eater: free 13337
+10:26:25 eater: free 13350
+10:26:26 eater: free 13338
+10:26:26 eater: free 13349
+10:26:27 eater: free 13337
+10:26:27 eater: free 13349
+10:26:28 eater: free 13337
+10:26:28 eater: free 13349
+10:26:29 eater: free 13337
+10:26:29 eater: free 13349
+10:26:30 eater: free 13337
+10:26:30 eater: free 13349
+10:26:31 eater: free 13337
+10:26:31 eater: free 13349
+10:26:31 eater: gone
+10:25:17  VRAM lent to experts: 120 VRAM parts in a 20.7 GB address range, 6.68 GB of it mapped now
+10:26:13  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+10:26:17  VRAM lent: the prompt reader has 944 MB, 0 of 0 lent experts given back for it
+10:26:17  VRAM lent: 48 experts in VRAM beyond the fixed set (0.09 GB)
+10:26:17  VRAM lent: 96 experts in VRAM beyond the fixed set (0.19 GB)
+10:26:18  VRAM lent: 144 experts in VRAM beyond the fixed set (0.28 GB)
+10:26:18  VRAM lent: 192 experts in VRAM beyond the fixed set (0.37 GB)
+10:26:18  VRAM lent: 240 experts in VRAM beyond the fixed set (0.47 GB)
+10:26:18  VRAM lent: 288 experts in VRAM beyond the fixed set (0.57 GB)
+10:26:18  VRAM lent: 336 experts in VRAM beyond the fixed set (0.66 GB)
+10:26:18  VRAM lent: 384 experts in VRAM beyond the fixed set (0.76 GB)
+10:26:18  VRAM lent: 432 experts in VRAM beyond the fixed set (0.85 GB)
+10:26:18  VRAM lent: 480 experts in VRAM beyond the fixed set (0.95 GB)
+10:26:18  VRAM lent: 528 experts in VRAM beyond the fixed set (1.04 GB)
+10:26:18  VRAM lent: 576 experts in VRAM beyond the fixed set (1.14 GB)
+10:26:18  VRAM lent: 624 experts in VRAM beyond the fixed set (1.23 GB)
+10:26:18  VRAM lent: 672 experts in VRAM beyond the fixed set (1.33 GB)
+10:26:18  VRAM lent: 720 experts in VRAM beyond the fixed set (1.42 GB)
+10:26:18  VRAM lent: 768 experts in VRAM beyond the fixed set (1.52 GB)
+10:26:18  VRAM lent: 816 experts in VRAM beyond the fixed set (1.61 GB)
+10:26:18  VRAM lent: 864 experts in VRAM beyond the fixed set (1.71 GB)
+10:26:18  VRAM lent: 912 experts in VRAM beyond the fixed set (1.80 GB)
+10:26:18  VRAM lent: 960 experts in VRAM beyond the fixed set (1.89 GB)
+10:26:18  VRAM lent: 1008 experts in VRAM beyond the fixed set (1.99 GB)
+10:26:18  VRAM lent: 1056 experts in VRAM beyond the fixed set (2.09 GB)
+10:26:18  VRAM lent: 1104 experts in VRAM beyond the fixed set (2.18 GB)
+10:26:18  VRAM lent: 1152 experts in VRAM beyond the fixed set (2.27 GB)
+10:26:18  VRAM lent: 1200 experts in VRAM beyond the fixed set (2.37 GB)
+10:26:18  VRAM lent: 1248 experts in VRAM beyond the fixed set (2.47 GB)
+10:26:18  VRAM lent: 1296 experts in VRAM beyond the fixed set (2.56 GB)
+10:26:18  VRAM lent: 1344 experts in VRAM beyond the fixed set (2.66 GB)
+10:26:18  VRAM lent: 1392 experts in VRAM beyond the fixed set (2.75 GB)
+10:26:18  VRAM lent: 1440 experts in VRAM beyond the fixed set (2.85 GB)
+10:26:18  VRAM lent: 1488 experts in VRAM beyond the fixed set (2.94 GB)
+10:26:18  VRAM lent: 1536 experts in VRAM beyond the fixed set (3.03 GB)
+10:26:18  VRAM lent: 1584 experts in VRAM beyond the fixed set (3.13 GB)
+10:26:18  VRAM lent: 1632 experts in VRAM beyond the fixed set (3.22 GB)
+10:26:18  VRAM lent: 1680 experts in VRAM beyond the fixed set (3.32 GB)
+10:26:18  VRAM lent: 1728 experts in VRAM beyond the fixed set (3.41 GB)
+10:26:18  VRAM lent: 1776 experts in VRAM beyond the fixed set (3.50 GB)
+10:26:18  VRAM lent: 1824 experts in VRAM beyond the fixed set (3.60 GB)
+10:26:18  VRAM lent: 1872 experts in VRAM beyond the fixed set (3.70 GB)
+10:26:18  VRAM lent: 1920 experts in VRAM beyond the fixed set (3.79 GB)
+10:26:18  VRAM lent: 1968 experts in VRAM beyond the fixed set (3.89 GB)
+10:26:18  VRAM lent: 2016 experts in VRAM beyond the fixed set (3.99 GB)
+10:26:18  VRAM lent: 2064 experts in VRAM beyond the fixed set (4.09 GB)
+10:26:18  VRAM lent: 2112 experts in VRAM beyond the fixed set (4.18 GB)
+10:26:18  VRAM lent: 2160 experts in VRAM beyond the fixed set (4.28 GB)
+10:26:18  VRAM lent: 2208 experts in VRAM beyond the fixed set (4.37 GB)
+10:26:18  VRAM lent: 2256 experts in VRAM beyond the fixed set (4.47 GB)
+10:26:19  VRAM lent: 2304 experts in VRAM beyond the fixed set (4.56 GB)
+10:26:19  VRAM lent: 2352 experts in VRAM beyond the fixed set (4.66 GB)
+10:26:19  VRAM lent: 2400 experts in VRAM beyond the fixed set (4.76 GB)
+10:26:19  VRAM lent: the next one needs 4 MB, 1 are free
+10:26:19  VRAM lent: 2447 experts in VRAM beyond the fixed set (4.85 GB): the card is full
+10:26:40  reply: VRAM experts did 90% of this reply's expert work (4108 moved into VRAM, 1329 ms: 15317 MB both ways, 12.1 GB/s)
+10:26:51  reply: VRAM experts did 92% of this reply's expert work (3373 moved into VRAM, 800 ms: 12567 MB both ways, 16.5 GB/s)
+######## on
+on, turn 1: loaded in 61 s
+   human    3000 tok  222.2 tok/s, 15.83 ms a check, 3.52 words a check
+   python   3000 tok  299.9 tok/s, 15.66 ms a check, 4.69 words a check
+10:28:00 eater: took 704 MB in 188 ms; free before 14745, after 13337
+10:28:01 eater: free 13349
+10:28:01 eater: free 13337
+10:28:02 eater: free 13350
+10:28:02 eater: free 13337
+10:28:03 eater: free 13349
+10:28:03 eater: free 13337
+10:28:04 eater: free 13349
+10:28:04 eater: free 13337
+10:28:05 eater: free 13349
+10:28:05 eater: free 13337
+10:28:06 eater: free 13349
+10:28:06 eater: free 13337
+10:28:07 eater: free 13349
+10:28:07 eater: free 13337
+10:28:08 eater: free 13350
+10:28:08 eater: free 13337
+10:28:08 eater: gone
+10:26:53  VRAM lent to experts: 120 VRAM parts in a 20.7 GB address range, 6.68 GB of it mapped now
+10:27:50  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+10:27:54  VRAM lent: the prompt reader has 944 MB, 0 of 0 lent experts given back for it
+10:27:54  VRAM lent: 48 experts in VRAM beyond the fixed set (0.09 GB)
+10:27:54  VRAM lent: 96 experts in VRAM beyond the fixed set (0.19 GB)
+10:27:54  VRAM lent: 144 experts in VRAM beyond the fixed set (0.28 GB)
+10:27:54  VRAM lent: 192 experts in VRAM beyond the fixed set (0.38 GB)
+10:27:54  VRAM lent: 240 experts in VRAM beyond the fixed set (0.47 GB)
+10:27:54  VRAM lent: 288 experts in VRAM beyond the fixed set (0.57 GB)
+10:27:54  VRAM lent: 336 experts in VRAM beyond the fixed set (0.66 GB)
+10:27:54  VRAM lent: 384 experts in VRAM beyond the fixed set (0.75 GB)
+10:27:55  VRAM lent: 432 experts in VRAM beyond the fixed set (0.85 GB)
+10:27:55  VRAM lent: 480 experts in VRAM beyond the fixed set (0.94 GB)
+10:27:55  VRAM lent: 528 experts in VRAM beyond the fixed set (1.03 GB)
+10:27:55  VRAM lent: 576 experts in VRAM beyond the fixed set (1.13 GB)
+10:27:55  VRAM lent: 624 experts in VRAM beyond the fixed set (1.22 GB)
+10:27:55  VRAM lent: 672 experts in VRAM beyond the fixed set (1.32 GB)
+10:27:55  VRAM lent: 720 experts in VRAM beyond the fixed set (1.41 GB)
+10:27:55  VRAM lent: 768 experts in VRAM beyond the fixed set (1.51 GB)
+10:27:55  VRAM lent: 816 experts in VRAM beyond the fixed set (1.60 GB)
+10:27:55  VRAM lent: 864 experts in VRAM beyond the fixed set (1.70 GB)
+10:27:55  VRAM lent: 912 experts in VRAM beyond the fixed set (1.80 GB)
+10:27:55  VRAM lent: 960 experts in VRAM beyond the fixed set (1.89 GB)
+10:27:55  VRAM lent: 1008 experts in VRAM beyond the fixed set (1.98 GB)
+10:27:55  VRAM lent: 1056 experts in VRAM beyond the fixed set (2.08 GB)
+10:27:55  VRAM lent: 1104 experts in VRAM beyond the fixed set (2.18 GB)
+10:27:55  VRAM lent: 1152 experts in VRAM beyond the fixed set (2.27 GB)
+10:27:55  VRAM lent: 1200 experts in VRAM beyond the fixed set (2.37 GB)
+10:27:55  VRAM lent: 1248 experts in VRAM beyond the fixed set (2.46 GB)
+10:27:55  VRAM lent: 1296 experts in VRAM beyond the fixed set (2.56 GB)
+10:27:55  VRAM lent: 1344 experts in VRAM beyond the fixed set (2.65 GB)
+10:27:55  VRAM lent: 1392 experts in VRAM beyond the fixed set (2.75 GB)
+10:27:55  VRAM lent: 1440 experts in VRAM beyond the fixed set (2.84 GB)
+10:27:55  VRAM lent: 1488 experts in VRAM beyond the fixed set (2.93 GB)
+10:27:55  VRAM lent: 1536 experts in VRAM beyond the fixed set (3.03 GB)
+10:27:55  VRAM lent: 1584 experts in VRAM beyond the fixed set (3.12 GB)
+10:27:55  VRAM lent: 1632 experts in VRAM beyond the fixed set (3.22 GB)
+10:27:55  VRAM lent: 1680 experts in VRAM beyond the fixed set (3.32 GB)
+10:27:55  VRAM lent: 1728 experts in VRAM beyond the fixed set (3.41 GB)
+10:27:55  VRAM lent: 1776 experts in VRAM beyond the fixed set (3.51 GB)
+10:27:55  VRAM lent: 1824 experts in VRAM beyond the fixed set (3.60 GB)
+10:27:55  VRAM lent: 1872 experts in VRAM beyond the fixed set (3.70 GB)
+10:27:55  VRAM lent: 1920 experts in VRAM beyond the fixed set (3.79 GB)
+10:27:55  VRAM lent: 1968 experts in VRAM beyond the fixed set (3.89 GB)
+10:27:55  VRAM lent: 2016 experts in VRAM beyond the fixed set (3.99 GB)
+10:27:55  VRAM lent: 2064 experts in VRAM beyond the fixed set (4.08 GB)
+10:27:55  VRAM lent: 2112 experts in VRAM beyond the fixed set (4.18 GB)
+10:27:55  VRAM lent: 2160 experts in VRAM beyond the fixed set (4.27 GB)
+10:27:55  VRAM lent: 2208 experts in VRAM beyond the fixed set (4.37 GB)
+10:27:55  VRAM lent: 2256 experts in VRAM beyond the fixed set (4.46 GB)
+10:27:55  VRAM lent: 2304 experts in VRAM beyond the fixed set (4.56 GB)
+10:27:55  VRAM lent: 2352 experts in VRAM beyond the fixed set (4.66 GB)
+10:27:55  VRAM lent: 2400 experts in VRAM beyond the fixed set (4.75 GB)
+10:27:55  VRAM lent: 2448 experts in VRAM beyond the fixed set (4.84 GB)
+10:27:55  VRAM lent: the next one needs 6 MB, 2 are free
+10:27:55  VRAM lent: 2455 experts in VRAM beyond the fixed set (4.86 GB): the card is full
+10:28:01  VRAM lent: another program needs card memory (0 MB were free, 512 are kept for others): 304 of 2455 lent experts given back in 31.3 ms
+10:28:01  VRAM lent: another program needs card memory (164 MB were free, 512 are kept for others): 215 of 2151 lent experts given back in 21.8 ms
+10:28:08  reply: VRAM experts did 91% of this reply's expert work (4170 moved into VRAM, 991 ms: 15521 MB both ways, 16.4 GB/s)
+10:28:11  VRAM lent: 1473 MB are free again, experts are lent once more
+10:28:11  VRAM lent: 1984 experts in VRAM beyond the fixed set (3.93 GB)
+10:28:12  VRAM lent: 2032 experts in VRAM beyond the fixed set (4.02 GB)
+10:28:12  VRAM lent: 2080 experts in VRAM beyond the fixed set (4.12 GB)
+10:28:12  VRAM lent: 2128 experts in VRAM beyond the fixed set (4.21 GB)
+10:28:12  VRAM lent: 2176 experts in VRAM beyond the fixed set (4.31 GB)
+10:28:12  VRAM lent: 2224 experts in VRAM beyond the fixed set (4.40 GB)
+10:28:12  VRAM lent: 2272 experts in VRAM beyond the fixed set (4.50 GB)
+10:28:12  VRAM lent: 2320 experts in VRAM beyond the fixed set (4.59 GB)
+10:28:12  VRAM lent: 2368 experts in VRAM beyond the fixed set (4.69 GB)
+10:28:12  VRAM lent: 2416 experts in VRAM beyond the fixed set (4.79 GB)
+10:28:12  VRAM lent: the next one needs 6 MB, 5 are free
+10:28:12  VRAM lent: 2440 experts in VRAM beyond the fixed set (4.83 GB): the card is full
+10:28:18  reply: VRAM experts did 90% of this reply's expert work (3211 moved into VRAM, 755 ms: 11964 MB both ways, 16.6 GB/s)
+######## on2
+on2, turn 1: loaded in 60 s
+   human    3000 tok  218.3 tok/s, 24.11 ms a check, 5.26 words a check
+   python   3000 tok  298.7 tok/s, 16.74 ms a check, 5.00 words a check
+10:29:42 eater: took 704 MB in 123 ms; free before 14768, after 13360
+10:29:43 eater: free 13360
+10:29:43 eater: free 13360
+10:29:44 eater: free 13350
+10:29:44 eater: free 13360
+10:29:45 eater: free 13350
+10:29:45 eater: free 13360
+10:29:46 eater: free 13360
+10:29:46 eater: free 13360
+10:29:47 eater: free 13350
+10:29:47 eater: free 13360
+10:29:48 eater: free 13350
+10:29:48 eater: free 13360
+10:29:49 eater: free 13360
+10:29:49 eater: free 13360
+10:29:50 eater: free 13350
+10:29:50 eater: free 13360
+10:29:50 eater: gone
+10:28:37  VRAM lent to experts: 120 VRAM parts in a 20.7 GB address range, 6.69 GB of it mapped now
+10:29:32  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+10:29:36  VRAM lent: the prompt reader has 944 MB, 0 of 0 lent experts given back for it
+10:29:36  VRAM lent: 48 experts in VRAM beyond the fixed set (0.09 GB)
+10:29:36  VRAM lent: 96 experts in VRAM beyond the fixed set (0.19 GB)
+10:29:37  VRAM lent: 144 experts in VRAM beyond the fixed set (0.28 GB)
+10:29:37  VRAM lent: 192 experts in VRAM beyond the fixed set (0.38 GB)
+10:29:37  VRAM lent: 240 experts in VRAM beyond the fixed set (0.47 GB)
+10:29:37  VRAM lent: 288 experts in VRAM beyond the fixed set (0.56 GB)
+10:29:37  VRAM lent: 336 experts in VRAM beyond the fixed set (0.66 GB)
+10:29:37  VRAM lent: 384 experts in VRAM beyond the fixed set (0.75 GB)
+10:29:37  VRAM lent: 432 experts in VRAM beyond the fixed set (0.85 GB)
+10:29:37  VRAM lent: 480 experts in VRAM beyond the fixed set (0.94 GB)
+10:29:37  VRAM lent: 528 experts in VRAM beyond the fixed set (1.04 GB)
+10:29:37  VRAM lent: 576 experts in VRAM beyond the fixed set (1.13 GB)
+10:29:37  VRAM lent: 624 experts in VRAM beyond the fixed set (1.23 GB)
+10:29:37  VRAM lent: 672 experts in VRAM beyond the fixed set (1.32 GB)
+10:29:37  VRAM lent: 720 experts in VRAM beyond the fixed set (1.42 GB)
+10:29:37  VRAM lent: 768 experts in VRAM beyond the fixed set (1.51 GB)
+10:29:37  VRAM lent: 816 experts in VRAM beyond the fixed set (1.61 GB)
+10:29:37  VRAM lent: 864 experts in VRAM beyond the fixed set (1.70 GB)
+10:29:37  VRAM lent: 912 experts in VRAM beyond the fixed set (1.80 GB)
+10:29:37  VRAM lent: 960 experts in VRAM beyond the fixed set (1.90 GB)
+10:29:37  VRAM lent: 1008 experts in VRAM beyond the fixed set (1.99 GB)
+10:29:37  VRAM lent: 1056 experts in VRAM beyond the fixed set (2.09 GB)
+10:29:37  VRAM lent: 1104 experts in VRAM beyond the fixed set (2.18 GB)
+10:29:37  VRAM lent: 1152 experts in VRAM beyond the fixed set (2.28 GB)
+10:29:37  VRAM lent: 1200 experts in VRAM beyond the fixed set (2.37 GB)
+10:29:37  VRAM lent: 1248 experts in VRAM beyond the fixed set (2.47 GB)
+10:29:37  VRAM lent: 1296 experts in VRAM beyond the fixed set (2.56 GB)
+10:29:37  VRAM lent: 1344 experts in VRAM beyond the fixed set (2.66 GB)
+10:29:37  VRAM lent: 1392 experts in VRAM beyond the fixed set (2.75 GB)
+10:29:37  VRAM lent: 1440 experts in VRAM beyond the fixed set (2.85 GB)
+10:29:37  VRAM lent: 1488 experts in VRAM beyond the fixed set (2.94 GB)
+10:29:37  VRAM lent: 1536 experts in VRAM beyond the fixed set (3.03 GB)
+10:29:37  VRAM lent: 1584 experts in VRAM beyond the fixed set (3.13 GB)
+10:29:37  VRAM lent: 1632 experts in VRAM beyond the fixed set (3.22 GB)
+10:29:37  VRAM lent: 1680 experts in VRAM beyond the fixed set (3.31 GB)
+10:29:37  VRAM lent: 1728 experts in VRAM beyond the fixed set (3.41 GB)
+10:29:37  VRAM lent: 1776 experts in VRAM beyond the fixed set (3.50 GB)
+10:29:37  VRAM lent: 1824 experts in VRAM beyond the fixed set (3.60 GB)
+10:29:37  VRAM lent: 1872 experts in VRAM beyond the fixed set (3.69 GB)
+10:29:37  VRAM lent: 1920 experts in VRAM beyond the fixed set (3.79 GB)
+10:29:37  VRAM lent: 1968 experts in VRAM beyond the fixed set (3.88 GB)
+10:29:37  VRAM lent: 2016 experts in VRAM beyond the fixed set (3.98 GB)
+10:29:37  VRAM lent: 2064 experts in VRAM beyond the fixed set (4.08 GB)
+10:29:37  VRAM lent: 2112 experts in VRAM beyond the fixed set (4.17 GB)
+10:29:37  VRAM lent: 2160 experts in VRAM beyond the fixed set (4.27 GB)
+10:29:37  VRAM lent: 2208 experts in VRAM beyond the fixed set (4.36 GB)
+10:29:37  VRAM lent: 2256 experts in VRAM beyond the fixed set (4.46 GB)
+10:29:37  VRAM lent: 2304 experts in VRAM beyond the fixed set (4.56 GB)
+10:29:38  VRAM lent: 2352 experts in VRAM beyond the fixed set (4.65 GB)
+10:29:38  VRAM lent: 2400 experts in VRAM beyond the fixed set (4.75 GB)
+10:29:38  VRAM lent: 2448 experts in VRAM beyond the fixed set (4.84 GB)
+10:29:38  VRAM lent: the next one needs 4 MB, 1 are free
+10:29:38  VRAM lent: 2456 experts in VRAM beyond the fixed set (4.86 GB): the card is full
+10:29:43  VRAM lent: another program needs card memory (0 MB were free, 512 are kept for others): 303 of 2456 lent experts given back in 29.9 ms
+10:29:43  VRAM lent: another program needs card memory (164 MB were free, 512 are kept for others): 213 of 2153 lent experts given back in 21.1 ms
+10:29:50  reply: VRAM experts did 91% of this reply's expert work (3284 moved into VRAM, 905 ms: 12242 MB both ways, 14.2 GB/s)
+10:29:54  VRAM lent: 1473 MB are free again, experts are lent once more
+10:29:54  VRAM lent: 1988 experts in VRAM beyond the fixed set (3.93 GB)
+10:29:54  VRAM lent: 2036 experts in VRAM beyond the fixed set (4.02 GB)
+10:29:54  VRAM lent: 2084 experts in VRAM beyond the fixed set (4.12 GB)
+10:29:54  VRAM lent: 2132 experts in VRAM beyond the fixed set (4.22 GB)
+10:29:54  VRAM lent: 2180 experts in VRAM beyond the fixed set (4.31 GB)
+10:29:54  VRAM lent: 2228 experts in VRAM beyond the fixed set (4.41 GB)
+10:29:54  VRAM lent: 2276 experts in VRAM beyond the fixed set (4.50 GB)
+10:29:54  VRAM lent: 2324 experts in VRAM beyond the fixed set (4.60 GB)
+10:29:54  VRAM lent: 2372 experts in VRAM beyond the fixed set (4.69 GB)
+10:29:54  VRAM lent: 2420 experts in VRAM beyond the fixed set (4.79 GB)
+10:29:54  VRAM lent: the next one needs 2 MB, 1 are free
+10:29:54  VRAM lent: 2453 experts in VRAM beyond the fixed set (4.86 GB): the card is full
+10:30:00  reply: VRAM experts did 90% of this reply's expert work (3310 moved into VRAM, 758 ms: 12320 MB both ways, 17.0 GB/s)
+######## off2
+off2, turn 1: loaded in 60 s
+   human    3000 tok  139.1 tok/s, 35.71 ms a check, 4.97 words a check
+   python   3000 tok  300.8 tok/s, 15.39 ms a check, 4.63 words a check
+10:31:09 eater: took 704 MB in 133 ms; free before 14758, after 13342
+10:31:09 eater: free 13360
+10:31:10 eater: free 13350
+10:31:10 eater: free 13360
+10:31:11 eater: free 13360
+10:31:11 eater: free 13350
+10:31:12 eater: free 13350
+10:31:12 eater: free 13360
+10:31:13 eater: free 13350
+10:31:13 eater: free 13360
+10:31:14 eater: free 13360
+10:31:14 eater: free 13360
+10:31:15 eater: free 13350
+10:31:15 eater: free 13360
+10:31:16 eater: free 13350
+10:31:16 eater: free 13360
+10:31:17 eater: free 13360
+10:31:17 eater: gone
+10:30:03  VRAM lent to experts: 120 VRAM parts in a 20.7 GB address range, 6.69 GB of it mapped now
+10:30:59  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+10:31:02  VRAM lent: the prompt reader has 944 MB, 0 of 0 lent experts given back for it
+10:31:03  VRAM lent: 48 experts in VRAM beyond the fixed set (0.09 GB)
+10:31:03  VRAM lent: 96 experts in VRAM beyond the fixed set (0.19 GB)
+10:31:03  VRAM lent: 144 experts in VRAM beyond the fixed set (0.28 GB)
+10:31:03  VRAM lent: 192 experts in VRAM beyond the fixed set (0.37 GB)
+10:31:03  VRAM lent: 240 experts in VRAM beyond the fixed set (0.47 GB)
+10:31:03  VRAM lent: 288 experts in VRAM beyond the fixed set (0.56 GB)
+10:31:03  VRAM lent: 336 experts in VRAM beyond the fixed set (0.66 GB)
+10:31:03  VRAM lent: 384 experts in VRAM beyond the fixed set (0.75 GB)
+10:31:03  VRAM lent: 432 experts in VRAM beyond the fixed set (0.85 GB)
+10:31:03  VRAM lent: 480 experts in VRAM beyond the fixed set (0.94 GB)
+10:31:03  VRAM lent: 528 experts in VRAM beyond the fixed set (1.04 GB)
+10:31:03  VRAM lent: 576 experts in VRAM beyond the fixed set (1.13 GB)
+10:31:03  VRAM lent: 624 experts in VRAM beyond the fixed set (1.23 GB)
+10:31:03  VRAM lent: 672 experts in VRAM beyond the fixed set (1.32 GB)
+10:31:03  VRAM lent: 720 experts in VRAM beyond the fixed set (1.41 GB)
+10:31:03  VRAM lent: 768 experts in VRAM beyond the fixed set (1.51 GB)
+10:31:03  VRAM lent: 816 experts in VRAM beyond the fixed set (1.61 GB)
+10:31:03  VRAM lent: 864 experts in VRAM beyond the fixed set (1.70 GB)
+10:31:03  VRAM lent: 912 experts in VRAM beyond the fixed set (1.80 GB)
+10:31:03  VRAM lent: 960 experts in VRAM beyond the fixed set (1.89 GB)
+10:31:03  VRAM lent: 1008 experts in VRAM beyond the fixed set (1.99 GB)
+10:31:03  VRAM lent: 1056 experts in VRAM beyond the fixed set (2.08 GB)
+10:31:03  VRAM lent: 1104 experts in VRAM beyond the fixed set (2.18 GB)
+10:31:03  VRAM lent: 1152 experts in VRAM beyond the fixed set (2.27 GB)
+10:31:03  VRAM lent: 1200 experts in VRAM beyond the fixed set (2.37 GB)
+10:31:03  VRAM lent: 1248 experts in VRAM beyond the fixed set (2.46 GB)
+10:31:03  VRAM lent: 1296 experts in VRAM beyond the fixed set (2.56 GB)
+10:31:03  VRAM lent: 1344 experts in VRAM beyond the fixed set (2.66 GB)
+10:31:03  VRAM lent: 1392 experts in VRAM beyond the fixed set (2.75 GB)
+10:31:03  VRAM lent: 1440 experts in VRAM beyond the fixed set (2.85 GB)
+10:31:03  VRAM lent: 1488 experts in VRAM beyond the fixed set (2.94 GB)
+10:31:03  VRAM lent: 1536 experts in VRAM beyond the fixed set (3.04 GB)
+10:31:03  VRAM lent: 1584 experts in VRAM beyond the fixed set (3.13 GB)
+10:31:04  VRAM lent: 1632 experts in VRAM beyond the fixed set (3.22 GB)
+10:31:04  VRAM lent: 1680 experts in VRAM beyond the fixed set (3.32 GB)
+10:31:04  VRAM lent: 1728 experts in VRAM beyond the fixed set (3.41 GB)
+10:31:04  VRAM lent: 1776 experts in VRAM beyond the fixed set (3.50 GB)
+10:31:04  VRAM lent: 1824 experts in VRAM beyond the fixed set (3.60 GB)
+10:31:04  VRAM lent: 1872 experts in VRAM beyond the fixed set (3.69 GB)
+10:31:04  VRAM lent: 1920 experts in VRAM beyond the fixed set (3.79 GB)
+10:31:04  VRAM lent: 1968 experts in VRAM beyond the fixed set (3.89 GB)
+10:31:04  VRAM lent: 2016 experts in VRAM beyond the fixed set (3.98 GB)
+10:31:04  VRAM lent: 2064 experts in VRAM beyond the fixed set (4.08 GB)
+10:31:04  VRAM lent: 2112 experts in VRAM beyond the fixed set (4.17 GB)
+10:31:04  VRAM lent: 2160 experts in VRAM beyond the fixed set (4.26 GB)
+10:31:04  VRAM lent: 2208 experts in VRAM beyond the fixed set (4.36 GB)
+10:31:04  VRAM lent: 2256 experts in VRAM beyond the fixed set (4.46 GB)
+10:31:04  VRAM lent: 2304 experts in VRAM beyond the fixed set (4.55 GB)
+10:31:04  VRAM lent: 2352 experts in VRAM beyond the fixed set (4.65 GB)
+10:31:04  VRAM lent: 2400 experts in VRAM beyond the fixed set (4.74 GB)
+10:31:04  VRAM lent: 2448 experts in VRAM beyond the fixed set (4.84 GB)
+10:31:04  VRAM lent: the next one needs 6 MB, 0 are free
+10:31:04  VRAM lent: 2461 experts in VRAM beyond the fixed set (4.87 GB): the card is full
+10:31:24  reply: VRAM experts did 90% of this reply's expert work (3539 moved into VRAM, 1313 ms: 13185 MB both ways, 10.5 GB/s)
+10:31:34  reply: VRAM experts did 91% of this reply's expert work (3329 moved into VRAM, 752 ms: 12381 MB both ways, 17.3 GB/s)
+######## on300
+on300, turn 1: loaded in 60 s
+   human    3000 tok  233.6 tok/s, 20.92 ms a check, 4.89 words a check
+   python   3000 tok  312.9 tok/s, 16.47 ms a check, 5.15 words a check
+10:32:42 eater: took 704 MB in 191 ms; free before 14768, after 14281
+10:32:43 eater: free 13350
+10:32:43 eater: free 13360
+10:32:44 eater: free 13350
+10:32:44 eater: free 13360
+10:32:45 eater: free 13350
+10:32:45 eater: free 13360
+10:32:46 eater: free 13350
+10:32:46 eater: free 13360
+10:32:47 eater: free 13350
+10:32:47 eater: free 13360
+10:32:48 eater: free 13350
+10:32:48 eater: free 13360
+10:32:49 eater: free 13350
+10:32:49 eater: free 13360
+10:32:50 eater: free 13350
+10:32:50 eater: free 13360
+10:32:50 eater: gone
+10:31:37  VRAM lent to experts: 120 VRAM parts in a 20.7 GB address range, 6.69 GB of it mapped now
+10:32:32  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+10:32:36  VRAM lent: the prompt reader has 944 MB, 0 of 0 lent experts given back for it
+10:32:36  VRAM lent: 48 experts in VRAM beyond the fixed set (0.09 GB)
+10:32:36  VRAM lent: 96 experts in VRAM beyond the fixed set (0.19 GB)
+10:32:36  VRAM lent: 144 experts in VRAM beyond the fixed set (0.28 GB)
+10:32:36  VRAM lent: 192 experts in VRAM beyond the fixed set (0.37 GB)
+10:32:36  VRAM lent: 240 experts in VRAM beyond the fixed set (0.47 GB)
+10:32:36  VRAM lent: 288 experts in VRAM beyond the fixed set (0.57 GB)
+10:32:36  VRAM lent: 336 experts in VRAM beyond the fixed set (0.66 GB)
+10:32:36  VRAM lent: 384 experts in VRAM beyond the fixed set (0.76 GB)
+10:32:37  VRAM lent: 432 experts in VRAM beyond the fixed set (0.85 GB)
+10:32:37  VRAM lent: 480 experts in VRAM beyond the fixed set (0.94 GB)
+10:32:37  VRAM lent: 528 experts in VRAM beyond the fixed set (1.04 GB)
+10:32:37  VRAM lent: 576 experts in VRAM beyond the fixed set (1.14 GB)
+10:32:37  VRAM lent: 624 experts in VRAM beyond the fixed set (1.23 GB)
+10:32:37  VRAM lent: 672 experts in VRAM beyond the fixed set (1.32 GB)
+10:32:37  VRAM lent: 720 experts in VRAM beyond the fixed set (1.42 GB)
+10:32:37  VRAM lent: 768 experts in VRAM beyond the fixed set (1.51 GB)
+10:32:37  VRAM lent: 816 experts in VRAM beyond the fixed set (1.61 GB)
+10:32:37  VRAM lent: 864 experts in VRAM beyond the fixed set (1.70 GB)
+10:32:37  VRAM lent: 912 experts in VRAM beyond the fixed set (1.80 GB)
+10:32:37  VRAM lent: 960 experts in VRAM beyond the fixed set (1.89 GB)
+10:32:37  VRAM lent: 1008 experts in VRAM beyond the fixed set (1.99 GB)
+10:32:37  VRAM lent: 1056 experts in VRAM beyond the fixed set (2.08 GB)
+10:32:37  VRAM lent: 1104 experts in VRAM beyond the fixed set (2.18 GB)
+10:32:37  VRAM lent: 1152 experts in VRAM beyond the fixed set (2.27 GB)
+10:32:37  VRAM lent: 1200 experts in VRAM beyond the fixed set (2.37 GB)
+10:32:37  VRAM lent: 1248 experts in VRAM beyond the fixed set (2.46 GB)
+10:32:37  VRAM lent: 1296 experts in VRAM beyond the fixed set (2.56 GB)
+10:32:37  VRAM lent: 1344 experts in VRAM beyond the fixed set (2.65 GB)
+10:32:37  VRAM lent: 1392 experts in VRAM beyond the fixed set (2.75 GB)
+10:32:37  VRAM lent: 1440 experts in VRAM beyond the fixed set (2.84 GB)
+10:32:37  VRAM lent: 1488 experts in VRAM beyond the fixed set (2.94 GB)
+10:32:37  VRAM lent: 1536 experts in VRAM beyond the fixed set (3.03 GB)
+10:32:37  VRAM lent: 1584 experts in VRAM beyond the fixed set (3.12 GB)
+10:32:37  VRAM lent: 1632 experts in VRAM beyond the fixed set (3.21 GB)
+10:32:37  VRAM lent: 1680 experts in VRAM beyond the fixed set (3.30 GB)
+10:32:37  VRAM lent: 1728 experts in VRAM beyond the fixed set (3.40 GB)
+10:32:37  VRAM lent: 1776 experts in VRAM beyond the fixed set (3.49 GB)
+10:32:37  VRAM lent: 1824 experts in VRAM beyond the fixed set (3.59 GB)
+10:32:37  VRAM lent: 1872 experts in VRAM beyond the fixed set (3.68 GB)
+10:32:37  VRAM lent: 1920 experts in VRAM beyond the fixed set (3.78 GB)
+10:32:37  VRAM lent: 1968 experts in VRAM beyond the fixed set (3.87 GB)
+10:32:37  VRAM lent: 2016 experts in VRAM beyond the fixed set (3.97 GB)
+10:32:37  VRAM lent: 2064 experts in VRAM beyond the fixed set (4.06 GB)
+10:32:37  VRAM lent: 2112 experts in VRAM beyond the fixed set (4.16 GB)
+10:32:37  VRAM lent: 2160 experts in VRAM beyond the fixed set (4.25 GB)
+10:32:37  VRAM lent: 2208 experts in VRAM beyond the fixed set (4.35 GB)
+10:32:37  VRAM lent: 2256 experts in VRAM beyond the fixed set (4.44 GB)
+10:32:37  VRAM lent: 2304 experts in VRAM beyond the fixed set (4.54 GB)
+10:32:37  VRAM lent: 2352 experts in VRAM beyond the fixed set (4.63 GB)
+10:32:37  VRAM lent: 2400 experts in VRAM beyond the fixed set (4.72 GB)
+10:32:37  VRAM lent: 2448 experts in VRAM beyond the fixed set (4.82 GB)
+10:32:37  VRAM lent: 2496 experts in VRAM beyond the fixed set (4.92 GB)
+10:32:38  VRAM lent: 2544 experts in VRAM beyond the fixed set (5.01 GB)
+10:32:38  VRAM lent: the next one needs 2 MB, 1 are free
+10:32:38  VRAM lent: 2582 experts in VRAM beyond the fixed set (5.09 GB): the card is full
+10:32:42  VRAM lent: another program needs card memory (78 MB were free, 300 are kept for others): 144 of 2582 lent experts given back in 204.3 ms
+10:32:43  VRAM lent: another program needs card memory (0 MB were free, 300 are kept for others): 187 of 2438 lent experts given back in 19.7 ms
+10:32:43  VRAM lent: another program needs card memory (0 MB were free, 300 are kept for others): 187 of 2251 lent experts given back in 19.9 ms
+10:32:49  reply: VRAM experts did 91% of this reply's expert work (3535 moved into VRAM, 875 ms: 13169 MB both ways, 15.8 GB/s)
+10:32:53  VRAM lent: 1264 MB are free again, experts are lent once more
+10:32:53  VRAM lent: 2112 experts in VRAM beyond the fixed set (4.16 GB)
+10:32:53  VRAM lent: 2160 experts in VRAM beyond the fixed set (4.25 GB)
+10:32:53  VRAM lent: 2208 experts in VRAM beyond the fixed set (4.35 GB)
+10:32:53  VRAM lent: 2256 experts in VRAM beyond the fixed set (4.44 GB)
+10:32:53  VRAM lent: 2304 experts in VRAM beyond the fixed set (4.54 GB)
+10:32:53  VRAM lent: 2352 experts in VRAM beyond the fixed set (4.63 GB)
+10:32:53  VRAM lent: 2400 experts in VRAM beyond the fixed set (4.72 GB)
+10:32:53  VRAM lent: 2448 experts in VRAM beyond the fixed set (4.82 GB)
+10:32:54  VRAM lent: 2496 experts in VRAM beyond the fixed set (4.91 GB)
+10:32:54  VRAM lent: 2544 experts in VRAM beyond the fixed set (5.01 GB)
+10:32:54  VRAM lent: the next one needs 4 MB, 1 are free
+10:32:54  VRAM lent: 2582 experts in VRAM beyond the fixed set (5.08 GB): the card is full
+10:32:59  reply: VRAM experts did 90% of this reply's expert work (3250 moved into VRAM, 721 ms: 12125 MB both ways, 17.6 GB/s)
+######## off300
+off300, turn 1: loaded in 62 s
+   human    3000 tok  126.8 tok/s, 29.54 ms a check, 3.75 words a check
+   python   3000 tok  303.5 tok/s, 15.57 ms a check, 4.72 words a check
+10:34:09 eater: took 704 MB in 201 ms; free before 14768, after 14281
+10:34:09 eater: free 14281
+10:34:10 eater: free 13350
+10:34:10 eater: free 13350
+10:34:11 eater: free 13360
+10:34:11 eater: free 13350
+10:34:12 eater: free 13360
+10:34:12 eater: free 13350
+10:34:13 eater: free 13360
+10:34:13 eater: free 13350
+10:34:14 eater: free 13360
+10:34:14 eater: free 13350
+10:34:15 eater: free 13360
+10:34:15 eater: free 13350
+10:34:16 eater: free 13360
+10:34:16 eater: free 13360
+10:34:17 eater: free 13360
+10:34:17 eater: gone
+10:33:01  VRAM lent to experts: 120 VRAM parts in a 20.7 GB address range, 6.69 GB of it mapped now
+10:33:59  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+10:34:02  VRAM lent: the prompt reader has 944 MB, 0 of 0 lent experts given back for it
+10:34:03  VRAM lent: 48 experts in VRAM beyond the fixed set (0.09 GB)
+10:34:03  VRAM lent: 96 experts in VRAM beyond the fixed set (0.19 GB)
+10:34:03  VRAM lent: 144 experts in VRAM beyond the fixed set (0.28 GB)
+10:34:03  VRAM lent: 192 experts in VRAM beyond the fixed set (0.37 GB)
+10:34:03  VRAM lent: 240 experts in VRAM beyond the fixed set (0.47 GB)
+10:34:03  VRAM lent: 288 experts in VRAM beyond the fixed set (0.57 GB)
+10:34:03  VRAM lent: 336 experts in VRAM beyond the fixed set (0.66 GB)
+10:34:03  VRAM lent: 384 experts in VRAM beyond the fixed set (0.75 GB)
+10:34:03  VRAM lent: 432 experts in VRAM beyond the fixed set (0.85 GB)
+10:34:03  VRAM lent: 480 experts in VRAM beyond the fixed set (0.94 GB)
+10:34:03  VRAM lent: 528 experts in VRAM beyond the fixed set (1.04 GB)
+10:34:03  VRAM lent: 576 experts in VRAM beyond the fixed set (1.13 GB)
+10:34:03  VRAM lent: 624 experts in VRAM beyond the fixed set (1.23 GB)
+10:34:03  VRAM lent: 672 experts in VRAM beyond the fixed set (1.32 GB)
+10:34:03  VRAM lent: 720 experts in VRAM beyond the fixed set (1.42 GB)
+10:34:03  VRAM lent: 768 experts in VRAM beyond the fixed set (1.51 GB)
+10:34:03  VRAM lent: 816 experts in VRAM beyond the fixed set (1.61 GB)
+10:34:03  VRAM lent: 864 experts in VRAM beyond the fixed set (1.70 GB)
+10:34:03  VRAM lent: 912 experts in VRAM beyond the fixed set (1.80 GB)
+10:34:03  VRAM lent: 960 experts in VRAM beyond the fixed set (1.89 GB)
+10:34:03  VRAM lent: 1008 experts in VRAM beyond the fixed set (1.99 GB)
+10:34:03  VRAM lent: 1056 experts in VRAM beyond the fixed set (2.08 GB)
+10:34:03  VRAM lent: 1104 experts in VRAM beyond the fixed set (2.18 GB)
+10:34:03  VRAM lent: 1152 experts in VRAM beyond the fixed set (2.28 GB)
+10:34:03  VRAM lent: 1200 experts in VRAM beyond the fixed set (2.38 GB)
+10:34:03  VRAM lent: 1248 experts in VRAM beyond the fixed set (2.47 GB)
+10:34:03  VRAM lent: 1296 experts in VRAM beyond the fixed set (2.57 GB)
+10:34:03  VRAM lent: 1344 experts in VRAM beyond the fixed set (2.66 GB)
+10:34:04  VRAM lent: 1392 experts in VRAM beyond the fixed set (2.76 GB)
+10:34:04  VRAM lent: 1440 experts in VRAM beyond the fixed set (2.85 GB)
+10:34:04  VRAM lent: 1488 experts in VRAM beyond the fixed set (2.95 GB)
+10:34:04  VRAM lent: 1536 experts in VRAM beyond the fixed set (3.04 GB)
+10:34:04  VRAM lent: 1584 experts in VRAM beyond the fixed set (3.13 GB)
+10:34:04  VRAM lent: 1632 experts in VRAM beyond the fixed set (3.22 GB)
+10:34:04  VRAM lent: 1680 experts in VRAM beyond the fixed set (3.32 GB)
+10:34:04  VRAM lent: 1728 experts in VRAM beyond the fixed set (3.41 GB)
+10:34:04  VRAM lent: 1776 experts in VRAM beyond the fixed set (3.50 GB)
+10:34:04  VRAM lent: 1824 experts in VRAM beyond the fixed set (3.60 GB)
+10:34:04  VRAM lent: 1872 experts in VRAM beyond the fixed set (3.69 GB)
+10:34:04  VRAM lent: 1920 experts in VRAM beyond the fixed set (3.79 GB)
+10:34:04  VRAM lent: 1968 experts in VRAM beyond the fixed set (3.89 GB)
+10:34:04  VRAM lent: 2016 experts in VRAM beyond the fixed set (3.98 GB)
+10:34:04  VRAM lent: 2064 experts in VRAM beyond the fixed set (4.07 GB)
+10:34:04  VRAM lent: 2112 experts in VRAM beyond the fixed set (4.17 GB)
+10:34:04  VRAM lent: 2160 experts in VRAM beyond the fixed set (4.26 GB)
+10:34:04  VRAM lent: 2208 experts in VRAM beyond the fixed set (4.36 GB)
+10:34:04  VRAM lent: 2256 experts in VRAM beyond the fixed set (4.45 GB)
+10:34:04  VRAM lent: 2304 experts in VRAM beyond the fixed set (4.55 GB)
+10:34:04  VRAM lent: 2352 experts in VRAM beyond the fixed set (4.64 GB)
+10:34:04  VRAM lent: 2400 experts in VRAM beyond the fixed set (4.74 GB)
+10:34:04  VRAM lent: 2448 experts in VRAM beyond the fixed set (4.83 GB)
+10:34:04  VRAM lent: 2496 experts in VRAM beyond the fixed set (4.93 GB)
+10:34:04  VRAM lent: 2544 experts in VRAM beyond the fixed set (5.03 GB)
+10:34:04  VRAM lent: the next one needs 6 MB, 3 are free
+10:34:04  VRAM lent: 2573 experts in VRAM beyond the fixed set (5.08 GB): the card is full
+10:34:26  reply: VRAM experts did 91% of this reply's expert work (4520 moved into VRAM, 1389 ms: 16857 MB both ways, 12.7 GB/s)
+10:34:37  reply: VRAM experts did 91% of this reply's expert work (3086 moved into VRAM, 749 ms: 11497 MB both ways, 16.1 GB/s)
+######## small8
+small8, turn 1: loaded in 60 s
+   human    2000 tok  133.8 tok/s, 22.68 ms a check, 3.03 words a check
+   python   2000 tok  154.6 tok/s, 26.67 ms a check, 4.12 words a check
+10:35:45 eater: took 448 MB in 7 ms; free before 14985, after 14537
+10:35:46 eater: free 14537
+10:35:46 eater: free 14537
+10:35:47 eater: free 14537
+10:35:47 eater: free 14537
+10:35:48 eater: free 14537
+10:35:48 eater: free 14537
+10:35:49 eater: free 14537
+10:35:49 eater: free 14537
+10:35:50 eater: free 14537
+10:35:50 eater: free 14537
+10:35:51 eater: free 14537
+10:35:51 eater: free 14537
+10:35:52 eater: free 14537
+10:35:52 eater: free 14537
+10:35:53 eater: free 14537
+10:35:53 eater: free 14537
+10:35:53 eater: gone
+10:34:39  VRAM lent to experts: 120 VRAM parts in a 20.7 GB address range, 1.16 GB of it mapped now
+10:35:33  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+10:35:34  VRAM lent: the prompt reader has 1422 MB, 0 of 0 lent experts given back for it
+10:35:39  VRAM lent: 48 experts in VRAM beyond the fixed set (0.09 GB)
+10:35:39  VRAM lent: 96 experts in VRAM beyond the fixed set (0.19 GB)
+10:35:39  VRAM lent: 144 experts in VRAM beyond the fixed set (0.28 GB)
+10:35:39  VRAM lent: 192 experts in VRAM beyond the fixed set (0.38 GB)
+10:35:39  VRAM lent: 240 experts in VRAM beyond the fixed set (0.48 GB)
+10:35:40  VRAM lent: 288 experts in VRAM beyond the fixed set (0.57 GB)
+10:35:40  VRAM lent: 336 experts in VRAM beyond the fixed set (0.67 GB)
+10:35:40  VRAM lent: 384 experts in VRAM beyond the fixed set (0.76 GB)
+10:35:40  VRAM lent: 432 experts in VRAM beyond the fixed set (0.85 GB)
+10:35:40  VRAM lent: 480 experts in VRAM beyond the fixed set (0.95 GB)
+10:35:40  VRAM lent: 528 experts in VRAM beyond the fixed set (1.05 GB)
+10:35:40  VRAM lent: 576 experts in VRAM beyond the fixed set (1.14 GB)
+10:35:40  VRAM lent: 624 experts in VRAM beyond the fixed set (1.24 GB)
+10:35:40  VRAM lent: 672 experts in VRAM beyond the fixed set (1.34 GB)
+10:35:40  VRAM lent: 720 experts in VRAM beyond the fixed set (1.43 GB)
+10:35:40  VRAM lent: 768 experts in VRAM beyond the fixed set (1.53 GB)
+10:35:40  VRAM lent: 816 experts in VRAM beyond the fixed set (1.62 GB)
+10:35:40  VRAM lent: 864 experts in VRAM beyond the fixed set (1.72 GB)
+10:35:40  VRAM lent: 912 experts in VRAM beyond the fixed set (1.81 GB)
+10:35:40  VRAM lent: 960 experts in VRAM beyond the fixed set (1.91 GB)
+10:35:40  VRAM lent: 1008 experts in VRAM beyond the fixed set (2.00 GB)
+10:35:40  VRAM lent: 1056 experts in VRAM beyond the fixed set (2.10 GB)
+10:35:40  VRAM lent: 1104 experts in VRAM beyond the fixed set (2.19 GB)
+10:35:40  VRAM lent: 1152 experts in VRAM beyond the fixed set (2.29 GB)
+10:35:40  VRAM lent: 1200 experts in VRAM beyond the fixed set (2.38 GB)
+10:35:40  VRAM lent: 1248 experts in VRAM beyond the fixed set (2.48 GB)
+10:35:40  VRAM lent: 1296 experts in VRAM beyond the fixed set (2.58 GB)
+10:35:40  VRAM lent: 1344 experts in VRAM beyond the fixed set (2.67 GB)
+10:35:40  VRAM lent: the next one needs 4 MB, 2 are free
+10:35:40  VRAM lent: 1345 experts in VRAM beyond the fixed set (2.67 GB): the card is full
+10:35:54  reply: VRAM experts did 61% of this reply's expert work (4035 moved into VRAM, 1108 ms: 15016 MB both ways, 14.2 GB/s)
+10:36:07  reply: VRAM experts did 57% of this reply's expert work (3508 moved into VRAM, 917 ms: 13126 MB both ways, 15.0 GB/s)
+######## pool
+pool, turn 1: loaded in 68 s
+   human    9000 tok  187.6 tok/s, 21.70 ms a check, 4.07 words a check
+   python   8457 tok  265.2 tok/s, 15.29 ms a check, 4.06 words a check
+10:37:24 eater: took 704 MB in 7 ms; free before 14733, after 13389
+10:37:24 eater: free 13360
+10:37:25 eater: free 13343
+10:37:25 eater: free 13360
+10:37:26 eater: free 13360
+10:37:26 eater: free 13360
+10:37:27 eater: free 13360
+10:37:27 eater: free 13360
+10:37:28 eater: free 13360
+10:37:28 eater: free 13360
+10:37:29 eater: free 13343
+10:37:29 eater: free 13349
+10:37:30 eater: free 13339
+10:37:30 eater: free 13360
+10:37:31 eater: free 13340
+10:37:31 eater: free 13349
+10:37:32 eater: free 13339
+10:37:32 eater: gone
+10:36:10  VRAM lent to experts: 120 VRAM parts in a 20.7 GB address range, 6.69 GB of it mapped now
+10:37:13  RAM pool: 4077 of the 6959 experts outside VRAM in 9.4 GB of RAM, the ones used last; the rest read from the drive when picked (filled in 17.0 s)
+10:37:13  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+10:37:17  VRAM lent: the prompt reader has 944 MB, 0 of 0 lent experts given back for it
+10:37:21  VRAM lent: 48 experts in VRAM beyond the fixed set (0.10 GB)
+10:37:21  VRAM lent: 96 experts in VRAM beyond the fixed set (0.19 GB)
+10:37:22  VRAM lent: 144 experts in VRAM beyond the fixed set (0.28 GB)
+10:37:22  VRAM lent: 192 experts in VRAM beyond the fixed set (0.38 GB)
+10:37:22  VRAM lent: 240 experts in VRAM beyond the fixed set (0.47 GB)
+10:37:22  VRAM lent: 288 experts in VRAM beyond the fixed set (0.57 GB)
+10:37:22  VRAM lent: 336 experts in VRAM beyond the fixed set (0.66 GB)
+10:37:22  VRAM lent: 384 experts in VRAM beyond the fixed set (0.76 GB)
+10:37:22  VRAM lent: 432 experts in VRAM beyond the fixed set (0.85 GB)
+10:37:22  VRAM lent: 480 experts in VRAM beyond the fixed set (0.94 GB)
+10:37:22  VRAM lent: 528 experts in VRAM beyond the fixed set (1.04 GB)
+10:37:22  VRAM lent: 576 experts in VRAM beyond the fixed set (1.14 GB)
+10:37:22  VRAM lent: 624 experts in VRAM beyond the fixed set (1.23 GB)
+10:37:22  VRAM lent: 672 experts in VRAM beyond the fixed set (1.33 GB)
+10:37:22  VRAM lent: 720 experts in VRAM beyond the fixed set (1.42 GB)
+10:37:22  VRAM lent: 768 experts in VRAM beyond the fixed set (1.52 GB)
+10:37:23  VRAM lent: 816 experts in VRAM beyond the fixed set (1.61 GB)
+10:37:23  VRAM lent: 864 experts in VRAM beyond the fixed set (1.71 GB)
+10:37:23  VRAM lent: 912 experts in VRAM beyond the fixed set (1.80 GB)
+10:37:23  VRAM lent: 960 experts in VRAM beyond the fixed set (1.90 GB)
+10:37:23  VRAM lent: 1008 experts in VRAM beyond the fixed set (1.99 GB)
+10:37:23  VRAM lent: 1056 experts in VRAM beyond the fixed set (2.09 GB)
+10:37:23  VRAM lent: 1104 experts in VRAM beyond the fixed set (2.18 GB)
+10:37:23  VRAM lent: 1152 experts in VRAM beyond the fixed set (2.28 GB)
+10:37:23  VRAM lent: 1200 experts in VRAM beyond the fixed set (2.37 GB)
+10:37:23  VRAM lent: 1248 experts in VRAM beyond the fixed set (2.47 GB)
+10:37:23  VRAM lent: 1296 experts in VRAM beyond the fixed set (2.56 GB)
+10:37:23  VRAM lent: 1344 experts in VRAM beyond the fixed set (2.66 GB)
+10:37:23  VRAM lent: 1392 experts in VRAM beyond the fixed set (2.75 GB)
+10:37:23  VRAM lent: 1440 experts in VRAM beyond the fixed set (2.84 GB)
+10:37:24  VRAM lent: 1488 experts in VRAM beyond the fixed set (2.93 GB)
+10:37:24  VRAM lent: 1536 experts in VRAM beyond the fixed set (3.03 GB)
+10:37:24  VRAM lent: 1584 experts in VRAM beyond the fixed set (3.12 GB)
+10:37:24  VRAM lent: 1632 experts in VRAM beyond the fixed set (3.22 GB)
+10:37:24  VRAM lent: 1680 experts in VRAM beyond the fixed set (3.31 GB)
+10:37:24  VRAM lent: 1728 experts in VRAM beyond the fixed set (3.41 GB)
+10:37:24  VRAM lent: 1776 experts in VRAM beyond the fixed set (3.50 GB)
+10:37:24  VRAM lent: 1824 experts in VRAM beyond the fixed set (3.60 GB)
+10:37:24  VRAM lent: 1872 experts in VRAM beyond the fixed set (3.69 GB)
+10:37:24  VRAM lent: 1920 experts in VRAM beyond the fixed set (3.79 GB)
+10:37:24  VRAM lent: the next one needs 6 MB, 5 are free
+10:37:24  VRAM lent: 1956 experts in VRAM beyond the fixed set (3.86 GB): the card is full
+10:38:05  VRAM lent: 2004 experts in VRAM beyond the fixed set (3.95 GB)
+10:38:05  VRAM lent: 2052 experts in VRAM beyond the fixed set (4.05 GB)
+10:38:05  VRAM lent: 2100 experts in VRAM beyond the fixed set (4.14 GB)
+10:38:05  VRAM lent: 2148 experts in VRAM beyond the fixed set (4.23 GB)
+10:38:05  VRAM lent: 2196 experts in VRAM beyond the fixed set (4.32 GB)
+10:38:05  VRAM lent: 2244 experts in VRAM beyond the fixed set (4.42 GB)
+10:38:05  VRAM lent: 2292 experts in VRAM beyond the fixed set (4.51 GB)
+10:38:05  VRAM lent: 2340 experts in VRAM beyond the fixed set (4.60 GB)
+10:38:05  VRAM lent: the next one needs 2 MB, 1 are free
+10:38:05  VRAM lent: 2361 experts in VRAM beyond the fixed set (4.64 GB): the card is full
+10:38:09  reply: VRAM experts did 91% of this reply's expert work (9499 moved into VRAM, 3508 ms: 35362 MB both ways, 10.6 GB/s)
+10:38:09  reply: RAM pool: 26.1 experts a word from RAM, 0.4 from the drive (1.9 ms a word)
+10:38:42  reply: VRAM experts did 93% of this reply's expert work (6820 moved into VRAM, 2387 ms: 25370 MB both ways, 11.1 GB/s)
+10:38:42  reply: RAM pool: 21.6 experts a word from RAM, 0.1 from the drive (0.4 ms a word)
+######## pool2
+pool2, turn 1: loaded in 51 s
+   human    9000 tok  121.6 tok/s, 27.42 ms a check, 3.33 words a check
+   python   9000 tok  268.9 tok/s, 15.14 ms a check, 4.07 words a check
+10:40:17 eater: took 704 MB in 60 ms; free before 14757, after 13339
+10:40:18 eater: free 13360
+10:40:18 eater: free 13360
+10:40:19 eater: free 13360
+10:40:19 eater: free 13360
+10:40:20 eater: free 13360
+10:40:20 eater: free 13360
+10:40:21 eater: free 13360
+10:40:21 eater: free 13350
+10:40:22 eater: free 13340
+10:40:22 eater: free 13349
+10:40:23 eater: free 13338
+10:40:23 eater: free 13351
+10:40:23 eater: gone
+10:40:33 eater: took 2048 MB in 826 ms; free before 14757, after 12937
+10:40:34 eater: free 12937
+10:40:34 eater: free 10651
+10:40:35 eater: free 10650
+10:40:35 eater: free 10650
+10:40:36 eater: free 10648
+10:40:36 eater: free 10647
+10:40:37 eater: free 10647
+10:40:37 eater: free 10647
+10:40:38 eater: free 10647
+10:40:38 eater: free 10647
+10:40:39 eater: free 10647
+10:40:39 eater: free 10647
+10:40:40 eater: gone
+10:39:10  VRAM lent to experts: 120 VRAM parts in a 20.7 GB address range, 6.68 GB of it mapped now
+10:39:57  RAM pool: 4077 of the 6957 experts outside VRAM in 9.4 GB of RAM, the ones used last; the rest read from the drive when picked (filled in 17.1 s)
+10:39:57  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+10:40:01  VRAM lent: the prompt reader has 944 MB, 0 of 0 lent experts given back for it
+10:40:05  VRAM lent: 48 experts in VRAM beyond the fixed set (0.10 GB)
+10:40:05  VRAM lent: 96 experts in VRAM beyond the fixed set (0.19 GB)
+10:40:05  VRAM lent: 144 experts in VRAM beyond the fixed set (0.28 GB)
+10:40:06  VRAM lent: 192 experts in VRAM beyond the fixed set (0.38 GB)
+10:40:06  VRAM lent: 240 experts in VRAM beyond the fixed set (0.47 GB)
+10:40:06  VRAM lent: 288 experts in VRAM beyond the fixed set (0.57 GB)
+10:40:06  VRAM lent: 336 experts in VRAM beyond the fixed set (0.66 GB)
+10:40:06  VRAM lent: 384 experts in VRAM beyond the fixed set (0.76 GB)
+10:40:06  VRAM lent: 432 experts in VRAM beyond the fixed set (0.85 GB)
+10:40:06  VRAM lent: 480 experts in VRAM beyond the fixed set (0.95 GB)
+10:40:06  VRAM lent: 528 experts in VRAM beyond the fixed set (1.04 GB)
+10:40:06  VRAM lent: 576 experts in VRAM beyond the fixed set (1.14 GB)
+10:40:06  VRAM lent: 624 experts in VRAM beyond the fixed set (1.23 GB)
+10:40:06  VRAM lent: 672 experts in VRAM beyond the fixed set (1.32 GB)
+10:40:06  VRAM lent: 720 experts in VRAM beyond the fixed set (1.42 GB)
+10:40:06  VRAM lent: 768 experts in VRAM beyond the fixed set (1.51 GB)
+10:40:06  VRAM lent: 816 experts in VRAM beyond the fixed set (1.61 GB)
+10:40:07  VRAM lent: 864 experts in VRAM beyond the fixed set (1.70 GB)
+10:40:07  VRAM lent: 912 experts in VRAM beyond the fixed set (1.80 GB)
+10:40:07  VRAM lent: 960 experts in VRAM beyond the fixed set (1.89 GB)
+10:40:07  VRAM lent: 1008 experts in VRAM beyond the fixed set (1.99 GB)
+10:40:07  VRAM lent: 1056 experts in VRAM beyond the fixed set (2.08 GB)
+10:40:07  VRAM lent: 1104 experts in VRAM beyond the fixed set (2.18 GB)
+10:40:07  VRAM lent: 1152 experts in VRAM beyond the fixed set (2.28 GB)
+10:40:07  VRAM lent: 1200 experts in VRAM beyond the fixed set (2.38 GB)
+10:40:07  VRAM lent: 1248 experts in VRAM beyond the fixed set (2.47 GB)
+10:40:07  VRAM lent: 1296 experts in VRAM beyond the fixed set (2.56 GB)
+10:40:07  VRAM lent: 1344 experts in VRAM beyond the fixed set (2.66 GB)
+10:40:07  VRAM lent: 1392 experts in VRAM beyond the fixed set (2.75 GB)
+10:40:07  VRAM lent: 1440 experts in VRAM beyond the fixed set (2.84 GB)
+10:40:08  VRAM lent: 1488 experts in VRAM beyond the fixed set (2.94 GB)
+10:40:08  VRAM lent: 1536 experts in VRAM beyond the fixed set (3.03 GB)
+10:40:08  VRAM lent: 1584 experts in VRAM beyond the fixed set (3.12 GB)
+10:40:08  VRAM lent: 1632 experts in VRAM beyond the fixed set (3.22 GB)
+10:40:08  VRAM lent: 1680 experts in VRAM beyond the fixed set (3.31 GB)
+10:40:08  VRAM lent: 1728 experts in VRAM beyond the fixed set (3.41 GB)
+10:40:08  VRAM lent: 1776 experts in VRAM beyond the fixed set (3.50 GB)
+10:40:08  VRAM lent: 1824 experts in VRAM beyond the fixed set (3.60 GB)
+10:40:08  VRAM lent: 1872 experts in VRAM beyond the fixed set (3.69 GB)
+10:40:08  VRAM lent: 1920 experts in VRAM beyond the fixed set (3.79 GB)
+10:40:08  VRAM lent: 1968 experts in VRAM beyond the fixed set (3.88 GB)
+10:40:08  VRAM lent: 2016 experts in VRAM beyond the fixed set (3.98 GB)
+10:40:08  VRAM lent: 2064 experts in VRAM beyond the fixed set (4.07 GB)
+10:40:08  VRAM lent: 2112 experts in VRAM beyond the fixed set (4.17 GB)
+10:40:08  VRAM lent: 2160 experts in VRAM beyond the fixed set (4.26 GB)
+10:40:08  VRAM lent: 2208 experts in VRAM beyond the fixed set (4.36 GB)
+10:40:08  VRAM lent: 2256 experts in VRAM beyond the fixed set (4.45 GB)
+10:40:08  VRAM lent: 2304 experts in VRAM beyond the fixed set (4.55 GB)
+10:40:08  VRAM lent: 2352 experts in VRAM beyond the fixed set (4.64 GB)
+10:40:08  VRAM lent: 2400 experts in VRAM beyond the fixed set (4.73 GB)
+10:40:08  VRAM lent: 2448 experts in VRAM beyond the fixed set (4.83 GB)
+10:40:08  VRAM lent: the next one needs 2 MB, 1 are free
+10:40:08  VRAM lent: 2467 experts in VRAM beyond the fixed set (4.87 GB): the card is full
+10:40:17  VRAM lent: another program needs card memory (0 MB were free, 512 are kept for others): 307 of 2467 lent experts given back in 26.5 ms
+10:40:18  VRAM lent: another program needs card memory (138 MB were free, 512 are kept for others): 228 of 2160 lent experts given back in 24.1 ms
+10:40:26  VRAM lent: 1483 MB are free again, experts are lent once more
+10:40:27  VRAM lent: 1980 experts in VRAM beyond the fixed set (3.91 GB)
+10:40:27  VRAM lent: 2028 experts in VRAM beyond the fixed set (4.01 GB)
+10:40:27  VRAM lent: 2076 experts in VRAM beyond the fixed set (4.10 GB)
+10:40:27  VRAM lent: 2124 experts in VRAM beyond the fixed set (4.20 GB)
+10:40:27  VRAM lent: 2172 experts in VRAM beyond the fixed set (4.30 GB)
+10:40:27  VRAM lent: 2220 experts in VRAM beyond the fixed set (4.39 GB)
+10:40:27  VRAM lent: 2268 experts in VRAM beyond the fixed set (4.49 GB)
+10:40:27  VRAM lent: 2316 experts in VRAM beyond the fixed set (4.58 GB)
+10:40:27  VRAM lent: 2364 experts in VRAM beyond the fixed set (4.68 GB)
+10:40:27  VRAM lent: 2412 experts in VRAM beyond the fixed set (4.77 GB)
+10:40:27  VRAM lent: the next one needs 4 MB, 3 are free
+10:40:27  VRAM lent: 2448 experts in VRAM beyond the fixed set (4.84 GB): the card is full
+10:40:34  VRAM lent: another program needs card memory (0 MB were free, 512 are kept for others): 307 of 2448 lent experts given back in 38.9 ms
+10:40:35  VRAM lent: another program needs card memory (0 MB were free, 512 are kept for others): 303 of 2141 lent experts given back in 37.0 ms
+10:40:35  VRAM lent: another program needs card memory (0 MB were free, 512 are kept for others): 306 of 1838 lent experts given back in 31.5 ms
+10:40:35  VRAM lent: another program needs card memory (0 MB were free, 512 are kept for others): 304 of 1532 lent experts given back in 31.9 ms
+10:40:43  VRAM lent: 2797 MB are free again, experts are lent once more
+10:40:43  VRAM lent: 1276 experts in VRAM beyond the fixed set (2.53 GB)
+10:40:43  VRAM lent: 1324 experts in VRAM beyond the fixed set (2.63 GB)
+10:40:43  VRAM lent: 1372 experts in VRAM beyond the fixed set (2.72 GB)
+10:40:43  VRAM lent: 1420 experts in VRAM beyond the fixed set (2.81 GB)
+10:40:43  VRAM lent: 1468 experts in VRAM beyond the fixed set (2.91 GB)
+10:40:43  VRAM lent: 1516 experts in VRAM beyond the fixed set (3.00 GB)
+10:40:43  VRAM lent: 1564 experts in VRAM beyond the fixed set (3.09 GB)
+10:40:43  VRAM lent: 1612 experts in VRAM beyond the fixed set (3.18 GB)
+10:40:43  VRAM lent: 1660 experts in VRAM beyond the fixed set (3.28 GB)
+10:40:43  VRAM lent: 1708 experts in VRAM beyond the fixed set (3.37 GB)
+10:40:43  VRAM lent: 1756 experts in VRAM beyond the fixed set (3.46 GB)
+10:40:43  VRAM lent: 1804 experts in VRAM beyond the fixed set (3.56 GB)
+10:40:43  VRAM lent: 1852 experts in VRAM beyond the fixed set (3.65 GB)
+10:40:43  VRAM lent: 1900 experts in VRAM beyond the fixed set (3.75 GB)
+10:40:43  VRAM lent: 1948 experts in VRAM beyond the fixed set (3.84 GB)
+10:40:44  VRAM lent: 1996 experts in VRAM beyond the fixed set (3.94 GB)
+10:40:44  VRAM lent: 2044 experts in VRAM beyond the fixed set (4.04 GB)
+10:40:44  VRAM lent: 2092 experts in VRAM beyond the fixed set (4.13 GB)
+10:40:44  VRAM lent: 2140 experts in VRAM beyond the fixed set (4.23 GB)
+10:40:44  VRAM lent: 2188 experts in VRAM beyond the fixed set (4.33 GB)
+10:40:44  VRAM lent: 2236 experts in VRAM beyond the fixed set (4.42 GB)
+10:40:44  VRAM lent: 2284 experts in VRAM beyond the fixed set (4.51 GB)
+10:40:44  VRAM lent: 2332 experts in VRAM beyond the fixed set (4.61 GB)
+10:40:44  VRAM lent: 2380 experts in VRAM beyond the fixed set (4.70 GB)
+10:40:44  VRAM lent: 2428 experts in VRAM beyond the fixed set (4.80 GB)
+10:40:44  VRAM lent: the next one needs 4 MB, 3 are free
+10:40:44  VRAM lent: 2450 experts in VRAM beyond the fixed set (4.84 GB): the card is full
+10:41:04  VRAM lent: given back for a long prompt (4.84 GB unmapped)
+10:41:05  VRAM lent: 48 experts in VRAM beyond the fixed set (0.09 GB)
+10:41:05  VRAM lent: 96 experts in VRAM beyond the fixed set (0.19 GB)
+10:41:06  VRAM lent: 144 experts in VRAM beyond the fixed set (0.28 GB)
+10:41:06  VRAM lent: 192 experts in VRAM beyond the fixed set (0.37 GB)
+10:41:06  VRAM lent: 240 experts in VRAM beyond the fixed set (0.47 GB)
+10:41:06  VRAM lent: 288 experts in VRAM beyond the fixed set (0.56 GB)
+10:41:06  VRAM lent: 336 experts in VRAM beyond the fixed set (0.65 GB)
+10:41:06  VRAM lent: 384 experts in VRAM beyond the fixed set (0.74 GB)
+10:41:07  VRAM lent: 432 experts in VRAM beyond the fixed set (0.84 GB)
+10:41:07  VRAM lent: 480 experts in VRAM beyond the fixed set (0.93 GB)
+10:41:07  VRAM lent: 528 experts in VRAM beyond the fixed set (1.02 GB)
+10:41:07  VRAM lent: 576 experts in VRAM beyond the fixed set (1.12 GB)
+10:41:07  VRAM lent: 624 experts in VRAM beyond the fixed set (1.21 GB)
+10:41:07  VRAM lent: 672 experts in VRAM beyond the fixed set (1.31 GB)
+10:41:08  VRAM lent: 720 experts in VRAM beyond the fixed set (1.40 GB)
+10:41:08  VRAM lent: 768 experts in VRAM beyond the fixed set (1.50 GB)
+10:41:08  VRAM lent: 816 experts in VRAM beyond the fixed set (1.59 GB)
+10:41:08  VRAM lent: 864 experts in VRAM beyond the fixed set (1.69 GB)
+10:41:08  VRAM lent: 912 experts in VRAM beyond the fixed set (1.78 GB)
+10:41:08  VRAM lent: 960 experts in VRAM beyond the fixed set (1.88 GB)
+10:41:08  VRAM lent: 1008 experts in VRAM beyond the fixed set (1.98 GB)
+10:41:08  VRAM lent: 1056 experts in VRAM beyond the fixed set (2.08 GB)
+10:41:09  VRAM lent: 1104 experts in VRAM beyond the fixed set (2.17 GB)
+10:41:09  VRAM lent: 1152 experts in VRAM beyond the fixed set (2.26 GB)
+10:41:09  VRAM lent: 1200 experts in VRAM beyond the fixed set (2.36 GB)
+10:41:09  VRAM lent: 1248 experts in VRAM beyond the fixed set (2.46 GB)
+10:41:09  VRAM lent: 1296 experts in VRAM beyond the fixed set (2.55 GB)
+10:41:09  VRAM lent: 1344 experts in VRAM beyond the fixed set (2.65 GB)
+10:41:09  VRAM lent: 1392 experts in VRAM beyond the fixed set (2.74 GB)
+10:41:10  VRAM lent: 1440 experts in VRAM beyond the fixed set (2.84 GB)
+10:41:10  VRAM lent: 1488 experts in VRAM beyond the fixed set (2.94 GB)
+10:41:10  VRAM lent: 1536 experts in VRAM beyond the fixed set (3.03 GB)
+10:41:10  VRAM lent: 1584 experts in VRAM beyond the fixed set (3.13 GB)
+10:41:10  VRAM lent: 1632 experts in VRAM beyond the fixed set (3.22 GB)
+10:41:10  VRAM lent: 1680 experts in VRAM beyond the fixed set (3.32 GB)
+10:41:10  VRAM lent: 1728 experts in VRAM beyond the fixed set (3.42 GB)
+10:41:10  VRAM lent: 1776 experts in VRAM beyond the fixed set (3.51 GB)
+10:41:11  VRAM lent: 1824 experts in VRAM beyond the fixed set (3.61 GB)
+10:41:11  VRAM lent: 1872 experts in VRAM beyond the fixed set (3.70 GB)
+10:41:11  VRAM lent: 1920 experts in VRAM beyond the fixed set (3.79 GB)
+10:41:11  VRAM lent: 1968 experts in VRAM beyond the fixed set (3.89 GB)
+10:41:11  VRAM lent: 2016 experts in VRAM beyond the fixed set (3.98 GB)
+10:41:12  VRAM lent: 2064 experts in VRAM beyond the fixed set (4.07 GB)
+10:41:12  VRAM lent: 2112 experts in VRAM beyond the fixed set (4.17 GB)
+10:41:12  VRAM lent: 2160 experts in VRAM beyond the fixed set (4.26 GB)
+10:41:12  VRAM lent: 2208 experts in VRAM beyond the fixed set (4.35 GB)
+10:41:12  VRAM lent: 2256 experts in VRAM beyond the fixed set (4.45 GB)
+10:41:12  VRAM lent: 2304 experts in VRAM beyond the fixed set (4.54 GB)
+10:41:12  VRAM lent: 2352 experts in VRAM beyond the fixed set (4.63 GB)
+10:41:13  VRAM lent: the next one needs 4 MB, 2 are free
+10:41:13  VRAM lent: 2365 experts in VRAM beyond the fixed set (4.66 GB): the card is full
+10:41:19  reply: VRAM experts did 92% of this reply's expert work (12099 moved into VRAM, 5679 ms: 45117 MB both ways, 8.3 GB/s)
+10:41:19  reply: RAM pool: 23.7 experts a word from RAM, 0.9 from the drive (3.8 ms a word)
+10:41:53  reply: VRAM experts did 93% of this reply's expert work (7082 moved into VRAM, 2508 ms: 26367 MB both ways, 11.0 GB/s)
+10:41:53  reply: RAM pool: 21.1 experts a word from RAM, 0.1 from the drive (0.3 ms a word)

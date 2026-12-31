@@ -4,6 +4,7 @@
 #include "backends.h"
 #include "card_mem.h"
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -266,6 +267,43 @@ void Model::lend_fill(int max_experts) {
     }
 }
 
+// Between two steps, before the next one is built (no step reads the experts now, a guess that runs reads none): the card's free memory is
+// looked at, ten times a second at most. Our own memory was taken when the experts were lent, so less than the margin means that
+// another program took some (or that our working memory grew: the same answer).
+void Model::lend_give_back() {
+    static const bool on = std::getenv("TIERLM_LEND_GIVE") && std::getenv("TIERLM_LEND_GIVE")[0] == '1';
+    if (!on || !lend_buf_ || gpus_.empty() || (!lend_gave_ && lent_experts() == 0)) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - lend_look_ < std::chrono::milliseconds(100)) return;
+    lend_look_ = now;
+    constexpr long long kSlack = 64ll << 20, kSpare = 192ll << 20;   // (small ups and downs change nothing; lent again only with clearly more than the margin free)
+    size_t fr = 0, tot = 0;
+    tmem::dev_memory(tmem::queue_device(gpus_[0]), &fr, &tot);
+    const long long left = (long long)fr - ((long long)limit_hide_mb_ << 20), margin = (long long)lend_margin_;
+    static const bool log = std::getenv("TIERLM_LEND_LOG") != nullptr;
+    if (left < margin - kSlack && lent_experts() > 0) {
+        const int had = lent_experts();
+        lend_trim(margin - left);
+        lend_full_ = true;                                        // (not lent again at once: see below)
+        lend_gave_ = true;
+        lend_spare_ = {};
+        static int told = 0;
+        if (log || told++ < 3)
+            std::fprintf(stderr, "VRAM lent: another program needs card memory (%lld MB were free, %lld are kept for others): %d of %d lent experts given back in %.1f ms\n",
+                         std::max(0ll, left >> 20), margin >> 20, had - lent_experts(), had,
+                         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - now).count());
+        return;
+    }
+    if (!lend_gave_) return;
+    if (left < margin + kSpare) { lend_spare_ = {}; return; }
+    if (lend_spare_.time_since_epoch().count() == 0) lend_spare_ = now;
+    if (now - lend_spare_ < std::chrono::seconds(3)) return;
+    lend_gave_ = false;
+    lend_spare_ = {};
+    lend_full_ = false;                                           // (the steps after this one lend again, a few experts each)
+    if (log) std::fprintf(stderr, "VRAM lent: %lld MB are free again, experts are lent once more\n", left >> 20);
+}
+
 // Before a step that needs much working memory: the lent copies are given back; the first small step after one lends again.
 void Model::lend_before_step(int n_tok) {
     if (!lend_buf_) return;
@@ -276,6 +314,7 @@ void Model::lend_before_step(int n_tok) {
         lend_after_prompt_ = false;
         lend_full_ = false;
     }
+    lend_give_back();
 }
 
 // After a reply step: lend a few more, a step at a time, so the
