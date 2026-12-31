@@ -26,6 +26,7 @@ Made on the 5080 PC (Chad, Dec 28: he uses the 5090 PC himself). ROCm 10 goes in
 - What to send back: do the replies read right, each reply's specs line, the files in `logs`.
 
 ## What to know when results come
+- The second zip, `0.9.17-amd-test1`, with the faster steps as start choice 1: `rebuild/results/5080-2026-12-30-amd-steps`.
 - Off on AMD, so slower than NVIDIA: `TIERLM_Q4X_HC_READ`, `EXP2`, `ROUTER2`, `DENSE2`, context memory in RAM. The lent and growing card memory is on only if the driver passes `map_check` (`engine/core/backend_gpu.cu`): the log says "taken whole, it doesn't grow" when it does not. Compiled for AMD but never run there: the prompt readers and everything of Dec 27 and 28.
 - Wrong text: start file's choice 2 first (no matrix units), then the new prompt steps off (`TIERLM_Q4X_PREFILL_UNPACK=0`, `TIERLM_Q4X_NORM_WIDE=0`, `TIERLM_Q4X_PF_SPARSE=0`, `TIERLM_Q4X_GDN_TC=0`), one at a time.
 - Speeds to compare on an RX 9070 XT with 0.9.12: 54.9 tok/s (Qwen4 UD-IQ4_XS), 55.9 (Swift IQ3_XXS, 128K, f16, MTP guesses). Old Windows question: does AMD's driver count the card's memory against what Windows can promise (`TIERLM_COMMIT_AHEAD=0`: don't ask)?

@@ -1,0 +1,58 @@
+base, turn 1: loaded in 60 s
+   python    400 tok   90.7 tok/s, 49.02 ms a check, 4.44 words a check
+   essay     400 tok   63.5 tok/s, 31.18 ms a check, 1.98 words a check
+      20:25:39  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+      20:25:40  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+      20:26:36  engine: a test: kernels chosen as on an AMD card
+      20:26:36  engine: the card's matrix units: checked, right
+      20:26:36  engine: long prompts are read 4096 tokens at once (1490 MB on the card)
+      20:26:37  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      20:26:37  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+      20:26:37  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      20:26:37  engine: ready (it took 1819 MB of the card)
+      20:26:39  hot experts: 3427 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 95% of the expert work so far
+steps, turn 1: loaded in 59 s
+   python    400 tok   97.8 tok/s, 45.45 ms a check, 4.44 words a check
+   essay     400 tok   65.7 tok/s, 30.13 ms a check, 1.98 words a check
+      20:26:51  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+      20:26:52  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+      20:27:48  engine: a test: kernels chosen as on an AMD card
+      20:27:48  engine: the card's matrix units: checked, right
+      20:27:48  engine: long prompts are read 4096 tokens at once (1490 MB on the card)
+      20:27:48  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      20:27:48  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+      20:27:48  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      20:27:48  engine: ready (it took 1827 MB of the card)
+      20:27:51  hot experts: 3427 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 95% of the expert work so far
+      20:27:52  engine: TIERLM_Q4X_PLAN_FAST asked for, not used in some layers: experts split between VRAM and RAM have no plan
+      20:27:52  engine: the drafter's 5 taps: one launch each, a check's rows stay on the card (TIERLM_Q4X_TAPS_ONE=1)
+      20:27:52  engine: DeltaNet's middle in a check: a block a head (TIERLM_Q4X_GDN_ONE=1)
+      20:27:52  engine: the kept state is written on a stream of its own (the DeltaNet middle in 3-4 launches; TIERLM_Q4X_COMMIT_ASYNC=1)
+all, turn 1: loaded in 59 s
+   python    400 tok   98.1 tok/s, 45.32 ms a check, 4.44 words a check
+   essay     400 tok   66.0 tok/s, 30.00 ms a check, 1.98 words a check
+      20:28:03  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+      20:28:04  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+      20:28:59  engine: a test: kernels chosen as on an AMD card
+      20:28:59  engine: the card's matrix units: checked, right
+      20:28:59  engine: prompts: products on the matrix units as asked (TIERLM_Q4X_PREFILL_TC=1)
+      20:29:00  engine: long prompts are read 4096 tokens at once (1490 MB on the card)
+      20:29:00  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      20:29:00  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+      20:29:00  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      20:29:00  engine: ready (it took 1830 MB of the card)
+      20:29:03  hot experts: 3427 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 95% of the expert work so far
+      20:29:03  engine: TIERLM_Q4X_PLAN_FAST asked for, not used in some layers: experts split between VRAM and RAM have no plan
+      20:29:03  engine: the drafter's 5 taps: one launch each, a check's rows stay on the card (TIERLM_Q4X_TAPS_ONE=1)
+      20:29:03  engine: DeltaNet's middle in a check: a block a head (TIERLM_Q4X_GDN_ONE=1)
+      20:29:03  engine: the kept state is written on a stream of its own (the DeltaNet middle in 3-4 launches; TIERLM_Q4X_COMMIT_ASYNC=1)
+
+averages, every run in brackets
+  essay   all          66.0  (66.0)
+  essay   base         63.5  (63.5)
+  essay   steps        65.7  (65.7)
+  python  all          98.1  (98.1)
+  python  base         90.7  (90.7)
+  python  steps        97.8  (97.8)
+  python  the same text in all 3 runs
+  essay   the same text in all 3 runs

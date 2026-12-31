@@ -54,6 +54,8 @@ Chad Jameson owns the project and decides. He is not a kernel programmer: plain 
 - Work for small cards must not slow the 5090.
 - The 5080 PC gets the same 58 GB NemoChonk file (UD-Q8_K_XL), from VRAM, RAM and SSD. Not a smaller file.
 - Model files as they come from Hugging Face. No Vulkan.
+- The copied line shows ALL the memory tierlm uses, one total each for VRAM, RAM and SSD: model, experts, context memory, drafter,
+  working memory, everything. A full card shows as full. On every system and every model.
 - Each new path gets a switch, so it can be turned off without a rebuild.
 - Wherever tierlm shows VRAM, it shows all of it: the model, context memory, drafter and working memory, other programs, and what is free.
 - Say what is measured and what is an estimate, with the settings. His own test of a build decides.

@@ -1,0 +1,13 @@
+{"run": "all", "load_s": 62, "prompts": [[381, 789, true], [1349, 1595, true], [2893, 2123, true], [11255, 2255, true]], "code": 171.1, "essay": 114.8, "alive": true, "left_mb": {"load": 5108, "prompts": 4359, "replies": 1827}, "engine_loads": 1}
+   | VRAM: 14985 of 16275 MB free now; keeping 1024 MB: 512 for other programs, the rest for the engine
+   | VRAM lent to experts: 120 VRAM parts in a 20.7 GB address range, 6.69 GB of it mapped now
+   | VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+   | engine: long prompts are read 4096 tokens at once (1490 MB on the card, between prompts lent to experts)
+   | engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+   | engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+   | engine: ready (it took 426 MB of the card)
+   | VRAM: 2517 MB of the card free after the load (512 MB are left for other programs, 96 for the first replies)
+   | VRAM: 2515 MB of the card free after a 4096-token prompt step (2795 MB kept free at load)
+   | vision: mmproj-BF16.gguf on CUDA0 (NVIDIA GeForce RTX 5080), the weights in RAM (861 MB)
+   | loaded C:\tierlm\models\unsloth\Qwen4-35B-A3B\Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf (qwen4exp, chatml chat format) on CUDA0 (NVIDIA GeForce RTX 5080), 14.1 GB in RAM (40 of 40 layers' attention and 0 of 40 layers' experts in
+   | VRAM lent: 2375 experts in VRAM beyond the fixed set (4.69 GB): the card is full
