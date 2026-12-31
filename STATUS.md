@@ -1,10 +1,10 @@
 # tierlm: status
 
-**As of Dec 31, 2026, 11:27 AM (Toronto), on `rebuild`.** Written on the 5080 PC. Pushed up to `75252a4`; AMD's `test5` after it is not.
+**As of Dec 31, 2026, 11:31 AM (Toronto), on `rebuild`.** Written on the 5080 PC. Pushed up to `d6d548d`; only this status note after it is not.
 
 ## Released
 - **0.9.17 is "Latest"** (Dec 30; NVIDIA RTX 20 to 50). Checked on the 5090, the 5080 and Chad's 3070 laptop.
-- **`v0.9.17-amd-test4`**, pre-release (Dec 30), RX 9070 family: for the AMD user, no result yet. It replaces tests 1 to 3.
+- **`v0.9.17-amd-test5`**, pre-release (Dec 31), RX 9070 family: for the AMD user, no result yet. It replaces tests 1 to 4.
 - **`v0.9.17-room-test1`**, pre-release (Dec 31), RTX 20 to 50: for Chad's laptop, no result yet.
 - 0.9.12 stays up for AMD, Intel and PCs without a card.
 
@@ -25,15 +25,14 @@ laptop decides, with `room-test1` (choice 1 as released; 2 with it and `TIERLM_A
 ## Next, in this order
 1. Read the laptop's results. If good: both defaults (Chad's decision), and the load note's name changed with them.
 2. AMD: read the user's results. `test5` is `test4` with the mixers in two launches (`TIERLM_Q4X_HC_ST=1`,
-   `5080-2026-12-31-amd-mixers`): `dist\tierlm-0.9.17-amd-test5-windows-rx9070.zip`, checked, not published. No big piece is missing for AMD's replies (`5080-2026-12-31-amd-experts`).
+   `5080-2026-12-31-amd-mixers`). No big piece is missing for AMD's replies (`5080-2026-12-31-amd-experts`).
 3. Qwen4's context memory in RAM when the card is truly too small; until then a clear message at once, not after the load.
 4. The memory totals with several cards, on AMD and without a card: never seen there. With a VRAM limit the page should say so.
 5. Prompts on the 5090: 18,262 against the floor of 20,000.
 
 ## Waiting on Chad
 - **His laptop, `room-test1`:** four copied lines (1 quiet, 1 busy, 2 quiet, 2 busy) and both logs.
-- **The AMD user, `test4` or `test5`:** choice 1, then 2: each reply's copied line, one long prompt, the `logs` folder.
-- **Publish `test5`** as a pre-release, with a note on `test4`'s page?
+- **The AMD user, `test5` (`test4` results count too):** choice 1, then 2: each reply's copied line, one long prompt, the `logs` folder.
 - **The 5090's card: not now, he is using it.** Ask again, say how long it takes, and keep to it.
 - Update his preview on the 5090? It is an older build.
 - Muse Glimmer 1.5 30B is the next model to add; when: his word (`rebuild/plan/muse-glimmer.md`).
