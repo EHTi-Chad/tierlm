@@ -248,6 +248,10 @@ public:
     bool on_gpu() const { return main_ != cpu_; }
     bool integrated_gpu() const;                  // shares system memory (e.g. Intel Arc in a laptop)
     void device_memory(size_t& free, size_t& total) const;   // of the device holding the weights
+    // All of the first card's memory by who has it, bytes, for showing. `mine`: what the system counts as this program's (-1: it doesn't say;
+    // then `work` is what the engine took at load, and the rest of what is used counts as other programs').
+    struct VramNow { long long total = 0, free = 0, mine = -1, weights = 0, lent = 0, kv = 0, kv_full = 0, work = 0; int lent_n = 0; };
+    VramNow vram_now() const;
     // A long prompt's step found the card nearly full (see check_room): the GPU engine's own working memory outgrew
     // what was kept free, so Windows lends it RAM over PCIe and long prompts run several times slower. The next load
     // keeps this many MB free (noted); 0: not seen. The server loads the model again when it is idle.

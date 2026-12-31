@@ -1929,6 +1929,7 @@ async function loadInfo() {
     $("t-ram").textContent = fmtGB(w + kv); $("t-ram-sub").textContent = (E ? "all experts" : "all layers") + " + KV cache";
   }
   const used = info.device_total - info.device_free;
+  showVram();
   $("devmem").textContent = info.device + ": " + fmtGB(used) + " used of " + fmtGB(info.device_total) +
     " · weights " + fmtGB(w) + ", KV cache " + fmtGB(kv) +
     (info.device_type === "igpu" ? " · an integrated GPU shares system RAM, so its 'VRAM' is borrowed memory" : "") +
@@ -1945,6 +1946,37 @@ async function loadInfo() {
     (info.ssd_keep && info.ssd_keep.kept_bytes > 0 ? `; the busiest ${fmtGB(info.ssd_keep.kept_bytes)} kept in RAM` +
       (info.ssd_keep.picks > 0 ? `, ${Math.round(100 * info.ssd_keep.hits / info.ssd_keep.picks)}% of picks found there` : "") : "");
   resizeCanvases();
+}
+// Everything on the card, by who has it (the server's Model::vram_now): the model's weights, experts lent the spare room, the context memory in
+// use now, the drafter and working memory; then other programs and what is free. null: an older server, or several cards.
+function vramOf(inf) {
+  const v = inf && inf.on_gpu && !(inf.gpus && inf.gpus.length > 1) ? inf.vram : null;
+  if (!v || !(v.total > 0)) return null;
+  const ours = v.weights + v.lent + v.kv + v.work, pic = inf.vision && !/^CPU$/.test(inf.vision_device || "");
+  const work = ["working memory", inf.dflash ? "DFlash 2 drafter" : "", pic ? "picture reader" : ""].filter(Boolean);
+  const parts = [["model", v.weights, "var(--vram)"], ["experts lent the spare room", v.lent, "var(--flash)"],
+    ["context memory", v.kv, "var(--kv)", v.kv_full > v.kv * 1.02 ? ` (${gbs(v.kv_full)} when full)` : ""],
+    [work.length > 1 ? work.slice(0, -1).join(", ") + " and " + work[work.length - 1] : work[0], v.work, "var(--work)"]].filter(p => p[1] > 0);
+  return { total: v.total, free: v.free, ours, other: Math.max(0, v.total - v.free - ours), parts };
+}
+function showVram() {
+  const v = vramOf(info);
+  if (!v) return;
+  $("t-vram").textContent = fmtGB(v.ours);
+  $("t-vram-sub").textContent = v.parts.map(p => gbs(p[1]) + " " + p[0] + (p[3] || "")).join(" + ") + `. Of the card's ${gbs(v.total)}: ${gbs(v.other)} other programs, ${gbs(v.free)} free`;
+}
+// (it changes as the conversation grows and experts are lent: read again a moment after each reply)
+let vramAt = 0;
+function refreshVram() {
+  clearTimeout(vramAt);
+  vramAt = setTimeout(async () => {
+    try {
+      const j = await (await api("/api/info")).json();
+      if (!info || !j.loaded || j.busy || !j.vram || j.path !== info.path) return;
+      info.vram = j.vram; info.device_free = j.device_free;
+      showVram(); renderMiniMem();
+    } catch (e) {}
+  }, 700);
 }
 let ctxShown = "";
 function setContext(n) {
@@ -2997,6 +3029,7 @@ function onDone(ev) {
   $("lastreply").textContent = ev.n_gen + " tokens in " + ev.gen_s.toFixed(1) + " s";
   setContext(ev.n_past);
   updateHits();
+  refreshVram();
   checkSpeed(ev);
 }
 // Loaded with less RAM free than the model keeps there: say so before the first slow reply.
@@ -4633,7 +4666,9 @@ function renderMiniMem() {
   let h = "";
   if (info.on_gpu) {
     const gp = info.gpus && info.gpus.length > 1 ? info.gpus : null;
-    if (gp) for (const g of gp) h += row("VRAM · " + esc(g.name), g.weights + g.kv, 0, []);
+    const v = vramOf(info);
+    if (v) h += row("VRAM", v.ours, v.total, [...v.parts.map(p => [p[1], p[2]]), [v.other, "var(--other)"]]);
+    else if (gp) for (const g of gp) h += row("VRAM · " + esc(g.name), g.weights + g.kv, 0, []);
     else h += row("VRAM", vram, info.device_total || vram, [[info.vram_weights || 0, "var(--vram)"], [kvG, "var(--kv)"]]);
   }
   if (!devices.length && !renderMiniMem.asked) {                 // opened straight into a chat: fetch the hardware once
@@ -5913,11 +5948,11 @@ function engineOf(inf) {
   return "tierlm's own" + (g.length ? ", " + g.join(", ") : "");
 }
 function specsLine(sp) {
-  const d = specsData(sp), p = d.placement, speed = lastBench || lastReply;
-  const tiers = [p.vram && "VRAM " + p.vram.split(" (")[0], p.ram && "RAM " + p.ram.split(" (")[0], p.ssd && "SSD " + p.ssd.split(" (")[0]].filter(Boolean);
+  const d = specsData(sp), p = d.placement, speed = lastBench || lastReply, v = vramOf(sp.inf);
+  const tiers = [v ? "VRAM " + vramWords(sp.inf) : p.vram && "VRAM " + p.vram.split(" (")[0], p.ram && "RAM " + p.ram.split(" (")[0], p.ssd && "SSD " + p.ssd.split(" (")[0]].filter(Boolean);
   const parts = [`tierlm ${d.tierlm}`, `${d.model}${d.quant && !String(d.model).toUpperCase().includes(d.quant.toUpperCase()) ? " " + d.quant : ""}`, d.gpus.join(" + "),
     [d.cpu.split(",")[0], d.ram && d.ram + " RAM"].filter(Boolean).join(", "),
-    p.short + (tiers.length > 1 ? " (" + tiers.join(" / ") + ")" : ""),
+    p.short + (tiers.length > 1 || v ? " (" + tiers.join(" / ") + ")" : ""),
     `${d.context}`, d.threads && d.threads + (d.threads === "1" ? " thread" : " threads") + (sp.inf.fast_cores ? " on " + sp.inf.fast_cores : ""),
     // The two ways of guessing ahead (0.9.7): speculative decoding (a draft layer, or the model's own first loop pass)
     // and prompt lookup (copying from the prompt). Either can be on alone; "no speculation" only when both are off.
@@ -5943,13 +5978,17 @@ function specsLine(sp) {
 }
 // The last reply's tokens a check with speculative decoding ("" without)
 function perCheck() { const s = lastReply?.spec; return s && s.checks > 0 && s.accepted > 0 ? (lastReply.n_gen / s.checks).toFixed(1) : ""; }
+function vramWords(inf) {
+  const v = vramOf(inf);
+  return v ? `${gbs(v.ours)} of ${gbs(v.total)}: ` + v.parts.map(x => x[0] + " " + gbs(x[1]) + (x[3] || "")).join(", ") + `; other programs ${gbs(v.other)}, free ${gbs(v.free)}` : "";
+}
 function specsMarkdown(sp) {
   const d = specsData(sp), p = d.placement;
   const rows = [
     ["Engine", `tierlm ${d.tierlm}`], ["Reply engine", d.engine], ["OS", d.os], ["CPU", d.cpu], ["CPU engine", d.cpu_engine], ["RAM", d.ram],
     [d.gpus.length > 1 ? "GPUs" : "GPU", d.gpus.length ? d.gpus.join(" + ") : "none (CPU only)"], ["Driver", d.driver],
     ["Model", `${d.model} (${d.arch})`], ["Quant", d.quant], ["File", d.file], ["Shape", d.moe],
-    ["In VRAM", p.vram], ["In RAM", p.ram], ["On SSD", p.ssd], ["Expert cache", d.expert_hits],
+    ["In VRAM", vramOf(sp.inf) ? p.vram.replace(/^[^(]*\(|\)$/g, "") : p.vram], ["VRAM in use", vramWords(sp.inf)], ["In RAM", p.ram], ["On SSD", p.ssd], ["Expert cache", d.expert_hits],
     ["Context", d.context], ["Flash attention", d.flash_attn], ["Batch", d.batch], ["CPU threads", d.threads],
     ["Connections", d.connections > 1 ? d.connections : ""], ["Speculative decoding", d.speculative], ["Prompt lookup", d.lookup],
     ["Thinking", d.thinking], ["Sampling", d.sampling], ["Load time", d.load_time],

@@ -55,6 +55,7 @@ Chad Jameson owns the project and decides. He is not a kernel programmer: plain 
 - The 5080 PC gets the same 58 GB NemoChonk file (UD-Q8_K_XL), from VRAM, RAM and SSD. Not a smaller file.
 - Model files as they come from Hugging Face. No Vulkan.
 - Each new path gets a switch, so it can be turned off without a rebuild.
+- Wherever tierlm shows VRAM, it shows all of it: the model, context memory, drafter and working memory, other programs, and what is free.
 - Say what is measured and what is an estimate, with the settings. His own test of a build decides.
 
 **His PCs, git and GitHub**

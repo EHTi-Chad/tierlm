@@ -470,4 +470,23 @@ void Model::device_memory(size_t& free, size_t& total) const {
     if (dev_) tmem::dev_memory((Device*)dev_, &free, &total);
 }
 
+Model::VramNow Model::vram_now() const {
+    VramNow v;
+    if (!on_gpu() || gpus_.empty()) return v;
+    Device* d = tmem::queue_device(gpus_[0]);
+    size_t fr = 0, tot = 0;
+    tmem::dev_memory(d, &fr, &tot);
+    v.total = (long long)tot; v.free = (long long)fr;
+    v.mine = process_vram_bytes(tmem::dev_about(d));
+    if (v.mine <= 0 || v.mine > v.total) v.mine = -1;
+    const Placement::Gpu* g = place_.gpus.empty() ? nullptr : &place_.gpus[0];
+    v.weights = g ? (long long)g->weights : (long long)place_.gpu_weights;
+    v.lent = (long long)lent_bytes(); v.lent_n = lent_experts();
+    v.kv_full = g ? (long long)g->kv : 0;
+    v.kv = std::max(0LL, v.kv_full - (long long)kv_unmapped());     // (context memory that grows with the conversation: what it holds now)
+    const long long known = v.weights + v.lent + v.kv;
+    v.work = v.mine >= 0 ? std::max(0LL, v.mine - known) : ((long long)engine_mb_ << 20) + (long long)place_.compute_gpu + (long long)prompt_mapped_;
+    return v;
+}
+
 } // namespace tierlm

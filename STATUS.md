@@ -33,7 +33,9 @@ tierlm.com is on 0.9.17 (`C:\dev\tierlm-site` on the 5090 PC; he uploads).
 1. **The same defaults on the RTX 5080:** text and speed, on the 5080 PC, with the published zip. Only the 5090 has run them, and they are out.
 2. **Less VRAM left for other programs (Chad): 300 MB on small cards.** First give lent experts back when another program takes card
    memory during a reply: nothing does that now. Then `TIERLM_APPS_MB`'s default. The laptop decides.
-3. The page's VRAM box leaves out the lent experts and counts context memory not yet used, so a full card looks half empty.
+3. **The page shows all the VRAM in use (Chad), written, not yet seen with a model:** weights, lent experts, context memory in use, working memory
+   and drafter, other programs, free; in the box, the bar, the copied line and the table (`Model::vram_now`, `vramOf` in the page). To do on a
+   card: load Qwen4 whole and held to 8 GB, and compare the total with Task Manager's figure for tierlm. Several cards: as before.
 4. Qwen4's context memory in RAM when the card is truly too small; until then a clear message at once, not after the load.
 5. Then a release with these and experts sent ahead; after it the experts, the n-gram step and the guess (the stage table).
 

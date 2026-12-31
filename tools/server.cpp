@@ -2478,6 +2478,13 @@ int main(int argc, char** argv) {
             {"device_type", eng.model->integrated_gpu() ? "igpu" : eng.model->on_gpu() ? "gpu" : "cpu"},
             {"weights_bytes", eng.model->weights_bytes()}, {"kv_bytes", eng.model->kv_bytes()},
             {"device_free", free}, {"device_total", total},
+            // everything on the first card, by who has it (see Model::vram_now)
+            {"vram", [&]() -> json {
+                 const auto v = eng.model->vram_now();
+                 if (v.total <= 0) return nullptr;
+                 return json{{"total", v.total}, {"free", v.free}, {"known", v.mine >= 0}, {"weights", v.weights}, {"lent", v.lent}, {"lent_experts", v.lent_n},
+                             {"kv", v.kv}, {"kv_full", v.kv_full}, {"work", v.work}};
+             }()},
             {"kv_type", eng.model->kv_type()}, {"flash_attn", eng.model->flash_attn()}, {"flash_attn_writing", eng.model->flash_attn()}, {"load_s", eng.load_s},
             {"batch", eng.model->batch()}, {"experts_default", eng.model->experts_default()}, {"seed", eng.seed},
             {"vram_weights", eng.model->placement().gpu_weights}, {"ram_weights", eng.model->placement().cpu_weights + eng.model->placement().pool_bytes}, {"ram_table", eng.model->ram_table_bytes()},

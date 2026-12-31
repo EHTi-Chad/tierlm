@@ -6,6 +6,7 @@ replaces the older line about the same thing. The change-by-change list up to De
 ## Never run at all
 - **AMD, all but two short benchmarks.** Qwen4 (UD-IQ4_XS, Swift IQ3_XXS) loaded and wrote on a user's RX 9070 XT with the 0.9.15 review zip
   (`amd-2026-12-30-rx9070xt-user`); nobody has said the text is right. Everything else AMD is compiled only: other cards and families, long prompts, pictures, the review2 zip.
+- The page's full VRAM figures (`Model::vram_now`) with a model loaded: checked with made-up numbers only; on AMD, whether Windows gives them.
 - **A real RTX 20 or RTX 40 card.** Their code has run only on the 5080 and 5090 (`old-card-test.bat`). The one RTX 40 report is
   a user's 4060 Ti on preview 7.
 - Files with no result: Mixtral, Mistral, TinyLlama, Kimi, DeepSeek V2-Lite and V3 (made-up files only), HyperNova, Gemma 4 E2B
