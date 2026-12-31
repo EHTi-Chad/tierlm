@@ -33,6 +33,8 @@ rem    and, for 1 alone, the streamed long-prompt products and the attention on 
 if "%PICK%"=="1" set "TIERLM_Q4X_PREFILL_STREAM=1"
 if "%PICK%"=="1" set "TIERLM_Q4X_PREFILL_STREAM_CUT=1"
 if "%PICK%"=="1" set "TIERLM_Q4X_PREFILL_ATT_ST=1"
+rem    and, for 1 alone, the stream mixers in two launches (engine\families\qwen4exp\q4x_hc_st.cuh)
+if "%PICK%"=="1" set "TIERLM_Q4X_HC_ST=1"
 set "TIERLM_Q4X_PREFILL_TC=1"
 set "TIERLM_Q4X_GDN_ONE=1"
 set "TIERLM_Q4X_TAPS_ONE=1"

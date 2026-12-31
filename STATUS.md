@@ -1,6 +1,6 @@
 # tierlm: status
 
-**As of Dec 30, 2026, 11:55 PM (Toronto), on `rebuild`.** Written on the 5080 PC. Pushed up to `9a98ea4`; only notes after it.
+**As of Dec 31, 2026, 12:29 AM (Toronto), on `rebuild`.** Written on the 5080 PC. Pushed up to `9a98ea4`; the laptop's 16-bit result and AMD's mixers after it are not.
 
 ## Released
 - **0.9.17 is "Latest"** (Dec 30; NVIDIA RTX 20 to 50; code of `4e67a338`). For Qwen4 on RTX 50 five faster reply steps and the
@@ -25,8 +25,8 @@ With AMD's choices on the 5080: the attention reads 11,255 tokens 33% faster (`5
 Both round differently, about as much as NVIDIA's own reader. Nothing of it has run on an AMD card.
 
 ## Next, in this order
-1. **More of the fast paths for AMD (Chad: performance work goes to ROCm too).** The expert copies are most of a short prompt (201 of 271 ms at 376 tokens on the 5080); then `HC_READ`. The faster
-   router was tried with AMD's choices: no gain, left off.
+1. **More of the fast paths for AMD (Chad: performance work goes to ROCm too).** Done since `test4`, off, in no zip yet: the mixers in two launches (`TIERLM_Q4X_HC_ST=1`), a check 4 to 5% shorter with AMD's choices
+   on the 5080 (`5080-2026-12-31-amd-mixers`). Next: the experts' share of a check (22 of 33 ms there). The faster router: no gain, left off.
 2. **300 MB left for other programs on small cards (Chad).** First give lent experts back when another program takes card memory
    during a reply, behind a switch, off: `lend_trim` in `src/model_lend.cpp`. Then `TIERLM_APPS_MB`'s default. The laptop decides.
 3. The memory totals with several cards, on AMD and without a card: written, never seen there. With a VRAM limit the page should say so.
@@ -34,6 +34,7 @@ Both round differently, about as much as NVIDIA's own reader. Nothing of it has 
 5. Prompts on the 5090: 18,262 against the floor of 20,000.
 
 ## Waiting on Chad
+- **Push `rebuild`?** Everything after `9a98ea4` is only on the 5080 PC. **A `test5` zip with the mixers,** or wait for the user's `test4` results first?
 - **The AMD user:** `v0.9.17-amd-test4`, choice 1 then 2, with the copied line of each reply, one long prompt and the `logs` folder.
 - **The 5090's card: not now, he is using it.** Ask again, say how long it takes, and keep to it.
 - **His laptop:** done. 0.9.17 at 128K: 8-bit 64.9 tok/s, 16-bit 60.2, and the "DeltaNet memories" error is gone in a normal load (`3070-2026-12-30-chad-0.9.17`). "Find the fastest settings" in 16-bit, where 0.9.16 failed, isn't tried there.
@@ -56,7 +57,7 @@ Both round differently, about as much as NVIDIA's own reader. Nothing of it has 
   learned scores; `lend_full_` stays set; `pf_idx16` writes into `act16p` with no overlap check.
 
 ## Exact next step
-When the AMD user's results come: read the `logs` folder first (was the RAM page-locked, did the new pieces pass their check at load and say they ran). Until then: `HC_READ` for AMD,
-behind a switch, off. Before the next NVIDIA release: `scripts\check-cards.bat nvidia` (not run since the AMD attention went in).
+When the AMD user's results come: read the `logs` folder first (was the RAM page-locked, did the new pieces pass their check at load and say they ran). Until then: see what of the
+experts' time in a reply AMD could save. Before the next NVIDIA release: `scripts\check-cards.bat nvidia` (not run since the AMD attention went in).
 
 Last session transcript: `.claude/transcripts/2026-12-30_19-44_2e6bf37d.txt` (archive, search it, don't read it)

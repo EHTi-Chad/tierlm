@@ -10,6 +10,7 @@
 #include "q4x_dflash.cuh"
 #include "q4x_hcfused.cuh"
 #include "q4x_hcread.cuh"
+#include "q4x_hc_st.cuh"
 #include "../../kernels/wgemv_epi.cuh"
 #include "../../kernels/wtc.cuh"
 #include "../../kernels/wexp_tc.cuh"
@@ -658,6 +659,9 @@ public:
     static bool hot_on() { static const bool on = !(std::getenv("TIERLM_Q4X_HOT_GUESS") && std::getenv("TIERLM_Q4X_HOT_GUESS")[0] == '0'); return on; }
     static bool router2_on() { static const bool on = env_on("TIERLM_Q4X_ROUTER2") || env_asked("TIERLM_Q4X_ROUTER2"); return on; }
     bool dense2 = env_on("TIERLM_Q4X_DENSE2"), hc_read = env_on("TIERLM_Q4X_HC_READ");   // (build(): off where the card can't)
+    // TIERLM_Q4X_HC_ST=1: the mixers in two launches on int8 tiles (q4x_hc_st.cuh), k_hc_read's bits without its waits between blocks: for AMD's RX 7000 and 9000.
+    // Off unless asked for; where HC_READ runs, that one does
+    bool hc_st = false, hc_st_told = false;
     float * hcr_part = nullptr, * hcr_ssq = nullptr;
     unsigned * hcr_ctr = nullptr;           // two sets of k_hc_read's counters, taken in turn: a mixer may start while the one before ends
     int hcr_turn = 0;
@@ -962,6 +966,27 @@ public:
         return err.empty();
     }
 #endif
+#if !defined(TLM_HOST_EMU)
+    // the mixer in two launches (q4x_hc_st.cuh). false: not for this one's matrices (or an error, in err)
+    bool mixer2(const Mixer & mx, bool inject, int W, float s) {
+        const int R = m.hc_rank;
+        const int64_t drow = (int64_t) HC * E / 32 * 34, urow = (int64_t) R / 32 * 34;
+        auto ok = [](const Mat & w, int64_t rb, int64_t rows) { return w.data && w.type == T_Q8_0 && (int64_t) w.nb1 == rb && w.ne1 >= rows; };
+        if (!hcr_part || !hc_st_shape(E, HC, R) || W > kHstNC || !ok(mx.up, urow, (int64_t) HC * E)) return false;
+        if (mx.di.data ? !ok(mx.di, drow, R + (inject ? HC : 0)) : !ok(mx.down, drow, R) || (inject && !ok(mx.inj, drow, HC))) return false;
+        HcReadArgs a;
+        std::memset(&a, 0, sizeof a);
+        a.X = X; a.X_stride = (int64_t) HC * E; a.w = mx.norm;
+        a.down = (const uint8_t *) (mx.di.data ? mx.di.data : mx.down.data);
+        a.inject = !inject ? nullptr : mx.di.data ? a.down + (int64_t) R * drow : (const uint8_t *) mx.inj.data;
+        a.up = (const uint8_t *) mx.up.data; a.part = hcr_part; a.ssq = hcr_ssq; a.h = h; a.h_stride = E; a.hq = hq; a.hq_stride = E / 32;
+        a.injf = inject ? injf : nullptr; a.injf_stride = HC; a.s = s; a.up_scale = 1.0f; a.eps = m.rms_eps; a.n_dev = &cur->n;
+        go("k_hc_dn_st", k_hc_dn_st, dim3((unsigned) kHstHS, (unsigned) (R / 32 + (inject ? 1 : 0))), dim3(256), hc_dn_st_smem(), a, R);
+        go("k_hc_up_st", k_hc_up_st, dim3((unsigned) (E / 32)), dim3(256), hc_up_st_smem(), a, R);
+        if (!hc_st_told) { hc_st_told = true; std::fprintf(stderr, "engine: the mixers in two launches on the matrix units run (TIERLM_Q4X_HC_ST)\n"); }
+        return true;
+    }
+#endif
     // a stream mixer: norm, down/inject (split-K parts), up and the gated mean; h and hq out (and injf)
     bool mixer(const Mixer & mx, bool inject, int W, const char * what) {
         const int rank = m.hc_rank;
@@ -992,6 +1017,9 @@ public:
             if (E == 1024 && rank == 32 && hcr_reads<1024, 32>(mx, inject)) return mixer1<1024, 32>(mx, inject, W, s);   // (tests)
 #endif
         }
+#endif
+#if !defined(TLM_HOST_EMU)
+        if (hc_st && mixer2(mx, inject, W, s)) return err.empty();
 #endif
         HcNormArgs na;
         std::memset(&na, 0, sizeof na);
@@ -4594,6 +4622,15 @@ public:
             std::fprintf(stderr, "engine: prompts: attention on the matrix units %s%s\n", pf_ast ? "as asked (checked against the plain kernel, right)" : "asked for, not used: ", why.c_str());
             if (pf_ast && pf_u_can()) std::fprintf(stderr, "engine: sparse attention in prompts: a whole piece at once\n");
         }
+        if (env_asked("TIERLM_Q4X_HC_ST")) {
+            const char * why = !tiles_ok ? "the card's matrix units aren't there, or not as expected" : !hc_st_shape(E, HC, m.hc_rank) ? "not this model's mixers" : nullptr;
+#if !defined(TLM_HIP)
+            for (const auto & k : {std::pair<const void *, size_t>{(const void *) k_hc_dn_st, hc_dn_st_smem()}, {(const void *) k_hc_up_st, hc_up_st_smem()}})
+                if (!why && cudaFuncSetAttribute(k.first, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) k.second) != cudaSuccess) { (void) cudaGetLastError(); why = "the card refused a kernel's shared memory"; }
+#endif
+            hc_st = !why;
+            if (why) std::fprintf(stderr, "engine: the mixers in two launches asked for, not used: %s\n", why);
+        }
         if (env_asked("TIERLM_Q4X_PREFILL_STREAM")) {
             const char * why = !tiles_ok ? "the card's matrix units aren't there, or not as expected" : nullptr;
 #if !defined(TLM_HIP)
@@ -4748,7 +4785,7 @@ public:
             attn_one = false;
             if (std::getenv("TIERLM_Q4X_ATTN_ONE")) std::fprintf(stderr, "engine: TIERLM_Q4X_ATTN_ONE asked for, not used: the dense products don't run on the tensor cores' second version here\n");
         }
-        if (hc_read && (cc_major < 8 || !opt((const void *) k_hc_read<2048, 256, 1>, hcr_smem<2048, 256>(1)) ||
+        if (hc_read && ((cc_major < 8 && !(test_amd() && env_asked("TIERLM_Q4X_HC_READ"))) || !opt((const void *) k_hc_read<2048, 256, 1>, hcr_smem<2048, 256>(1)) ||
                         !opt((const void *) k_hc_read<2048, 256, 8>, hcr_smem<2048, 256>(8)) || !opt((const void *) k_hc_read<2048, 256, 16>, hcr_smem<2048, 256>(16)))) {
             hc_read = false;
             if (env_asked("TIERLM_Q4X_HC_READ")) std::fprintf(stderr, "engine: TIERLM_Q4X_HC_READ isn't for this card: the mixers run as before\n");
@@ -5322,7 +5359,7 @@ public:
         if (!family) TAKE(logits, float, Wn * vstride);
         TAKE(idxk, float, Wn * (m.n_qsa > 0 ? m.n_qsa * m.qsa_dim : 1));
         TAKE(rcnt, int, 1); TAKE(ecnt, int, E / 32 > 0 ? E / 32 : 1); TAKE(eplan, int, router_plan_ints(m.n_expert_used)); TAKE(tcws, float, kTcWs); TAKE(tctk, int, kTcTk);
-        if (env_on("TIERLM_Q4X_HC_READ")) { TAKE(hcr_part, float, Wn * 2 * HC * (m.hc_rank + 8)); TAKE(hcr_ssq, float, Wn * 2 * HC); TAKE(hcr_ctr, unsigned, 8 * kHcrApart); }
+        if (env_on("TIERLM_Q4X_HC_READ") || env_asked("TIERLM_Q4X_HC_ST")) { TAKE(hcr_part, float, Wn * 2 * HC * (m.hc_rank + 8)); TAKE(hcr_ssq, float, Wn * 2 * HC); TAKE(hcr_ctr, unsigned, 8 * kHcrApart); }
         if (std::getenv("TIERLM_Q4X_HC_FUSED") && std::getenv("TIERLM_Q4X_HC_FUSED")[0] == '1') TAKE(hcf_ctr, unsigned, 8);   // (off by default:
         if (std::getenv("TIERLM_Q4X_HC_MIX4") && std::getenv("TIERLM_Q4X_HC_MIX4")[0] == '1') { TAKE(mix4_vpart, float, Wn * HC * E); TAKE(mix4_cnt, int, E / 32); }   // (off by default:
         // measured 0.2 ms slower than the three launches on the 5090, Dec 21)

@@ -1,0 +1,67 @@
+off, turn 1: loaded in 60 s
+   python    400 tok  148.3 tok/s, 30.31 ms a check, 4.49 words a check
+   essay     400 tok   54.4 tok/s, 36.38 ms a check, 1.98 words a check
+      00:19:10  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+      00:19:11  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+      00:20:07  engine: a test: kernels chosen as on an AMD card
+      00:20:07  engine: the card's matrix units: checked, right
+      00:20:07  engine: prompts: products on the matrix units as asked (TIERLM_Q4X_PREFILL_TC=1)
+      00:20:07  engine: prompts: attention on the matrix units as asked (checked against the plain kernel, right)
+      00:20:07  engine: sparse attention in prompts: a whole piece at once
+      00:20:07  engine: prompts: streamed products with few rows or few tokens in pieces, as asked
+      00:20:07  engine: prompts: streamed products on the matrix units as asked
+      00:20:07  engine: sparse attention in prompts: a whole piece at once
+      00:20:07  engine: long prompts are read 4096 tokens at once (1490 MB on the card)
+      00:20:07  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      00:20:07  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+      00:20:07  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      00:20:07  engine: ready (it took 1813 MB of the card)
+      00:20:10  hot experts: 3615 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 77% of the expert work so far
+      00:20:10  engine: prompts: streamed products in pieces have run (mixer down, Q8_0, 32 pieces)
+      00:20:10  engine: prompts: the streamed products have run (mixer down, Q8_0)
+      00:20:10  engine: prompts: attention on the matrix units has run (dense)
+      00:20:10  engine: TIERLM_Q4X_PLAN_FAST asked for, not used in some layers: experts split between VRAM and RAM have no plan
+      00:20:10  engine: the drafter's 5 taps: one launch each, a check's rows stay on the card (TIERLM_Q4X_TAPS_ONE=1)
+      00:20:10  engine: DeltaNet's middle in a check: a block a head (TIERLM_Q4X_GDN_ONE=1)
+      00:20:10  engine: the kept state is written on a stream of its own (the DeltaNet middle in 3-4 launches; TIERLM_Q4X_COMMIT_ASYNC=1)
+two, turn 1: loaded in 60 s
+   python    400 tok  137.7 tok/s, 29.05 ms a check, 4.00 words a check
+   essay     400 tok   54.8 tok/s, 35.10 ms a check, 1.92 words a check
+      00:20:21  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+      00:20:22  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+      00:21:18  engine: a test: kernels chosen as on an AMD card
+      00:21:18  engine: the card's matrix units: checked, right
+      00:21:18  engine: prompts: products on the matrix units as asked (TIERLM_Q4X_PREFILL_TC=1)
+      00:21:18  engine: prompts: attention on the matrix units as asked (checked against the plain kernel, right)
+      00:21:18  engine: sparse attention in prompts: a whole piece at once
+      00:21:18  engine: prompts: streamed products with few rows or few tokens in pieces, as asked
+      00:21:18  engine: prompts: streamed products on the matrix units as asked
+      00:21:18  engine: sparse attention in prompts: a whole piece at once
+      00:21:19  engine: long prompts are read 4096 tokens at once (1490 MB on the card)
+      00:21:19  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      00:21:19  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+      00:21:19  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      00:21:19  engine: ready (it took 1832 MB of the card)
+      00:21:21  hot experts: 3615 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 77% of the expert work so far
+      00:21:21  engine: prompts: streamed products in pieces have run (mixer down, Q8_0, 32 pieces)
+      00:21:21  engine: prompts: the streamed products have run (mixer down, Q8_0)
+      00:21:21  engine: prompts: attention on the matrix units has run (dense)
+      00:21:22  engine: the mixers in two launches on the matrix units run (TIERLM_Q4X_HC_ST)
+      00:21:22  engine: TIERLM_Q4X_PLAN_FAST asked for, not used in some layers: experts split between VRAM and RAM have no plan
+      00:21:22  engine: the drafter's 5 taps: one launch each, a check's rows stay on the card (TIERLM_Q4X_TAPS_ONE=1)
+      00:21:22  engine: DeltaNet's middle in a check: a block a head (TIERLM_Q4X_GDN_ONE=1)
+      00:21:22  engine: the kept state is written on a stream of its own (the DeltaNet middle in 3-4 launches; TIERLM_Q4X_COMMIT_ASYNC=1)
+two, turn 2: loaded in 60 s
+   python    400 tok  138.4 tok/s, 28.90 ms a check, 4.00 words a check
+   essay     400 tok   55.0 tok/s, 34.98 ms a check, 1.92 words a check
+off, turn 2: loaded in 60 s
+   python    400 tok  147.8 tok/s, 30.40 ms a check, 4.49 words a check
+   essay     400 tok   54.5 tok/s, 36.32 ms a check, 1.98 words a check
+
+averages, every run in brackets
+  essay   off          54.5  (54.4 54.5)
+  essay   two          54.9  (54.8 55.0)
+  python  off         148.1  (148.3 147.8)
+  python  two         138.0  (137.7 138.4)
+  python  DIFFERS from the first run, from character: off-1: same, two-1: 25, two-2: 25, off-2: same
+  essay   DIFFERS from the first run, from character: off-1: same, two-1: 84, two-2: 84, off-2: same
