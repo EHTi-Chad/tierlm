@@ -1,0 +1,67 @@
+amd, turn 1: loaded in 60 s
+   python    400 tok  158.8 tok/s, 28.00 ms a check, 4.44 words a check
+   essay     400 tok   57.1 tok/s, 35.73 ms a check, 2.04 words a check
+share, turn 1: loaded in 60 s
+   python    400 tok  159.0 tok/s, 25.41 ms a check, 4.04 words a check
+   essay     400 tok   60.0 tok/s, 31.00 ms a check, 1.86 words a check
+      09:34:20  engine: experts in RAM: the card brings over some itself in 40 layers, 8 a layer at most (18 MB of scratch)
+tiles, turn 1: loaded in 60 s
+   python    400 tok  129.6 tok/s, 30.55 ms a check, 3.96 words a check
+   essay     400 tok   54.8 tok/s, 38.23 ms a check, 2.09 words a check
+nv, turn 1: loaded in 59 s
+   python    400 tok  186.8 tok/s, 26.44 ms a check, 4.94 words a check
+   essay     400 tok   56.5 tok/s, 32.95 ms a check, 1.86 words a check
+nv, turn 2: loaded in 61 s
+   python    400 tok  185.4 tok/s, 26.64 ms a check, 4.94 words a check
+   essay     400 tok   55.7 tok/s, 33.39 ms a check, 1.86 words a check
+tiles, turn 2: loaded in 59 s
+   python    400 tok  129.6 tok/s, 30.55 ms a check, 3.96 words a check
+   essay     400 tok   54.8 tok/s, 38.20 ms a check, 2.09 words a check
+share, turn 2: loaded in 59 s
+   python    400 tok  158.5 tok/s, 25.49 ms a check, 4.04 words a check
+   essay     400 tok   60.0 tok/s, 31.01 ms a check, 1.86 words a check
+amd, turn 2: loaded in 59 s
+   python    400 tok  159.3 tok/s, 27.91 ms a check, 4.44 words a check
+   essay     400 tok   57.1 tok/s, 35.72 ms a check, 2.04 words a check
+  python  DIFFERS from the first run, from character: amd-1: same, share-1: 25, tiles-1: 25, nv-1: 0, nv-2: 0, tiles-2: 25, share-2: 25, amd-2: same
+  essay   DIFFERS from the first run, from character: amd-1: same, share-1: 137, tiles-1: 141, nv-1: 137, nv-2: 137, tiles-2: 141, share-2: 137, amd-2: same
+== amd-1
+09:33:13  [ram experts] 39.9 layers a step: 14.76 picks, 9.92 experts; processor 366.6 us a layer (sorting and rounding 7.4, gate and up 217.0, activation 5.0, down 137.2); card: waits 299.1, reads and adds 7.6; a step: processor 14.64 ms, card waits 11.94
+09:33:16  [ram experts] 40.0 layers a step: 28.19 picks, 13.61 experts; processor 507.1 us a layer (sorting and rounding 8.1, gate and up 299.7, activation 7.8, down 191.5); card: waits 453.8, reads and adds 10.9; a step: processor 20.28 ms, card waits 18.15
+09:33:18  [ram experts] 40.0 layers a step: 36.48 picks, 15.22 experts; processor 566.7 us a layer (sorting and rounding 6.4, gate and up 336.2, activation 9.2, down 214.9); card: waits 521.7, reads and adds 12.8; a step: processor 22.67 ms, card waits 20.87
+09:33:20  [ram experts] 40.0 layers a step: 38.33 picks, 15.69 experts; processor 586.0 us a layer (sorting and rounding 6.9, gate and up 347.4, activation 9.5, down 222.2); card: waits 545.0, reads and adds 12.9; a step: processor 23.44 ms, card waits 21.80
+== amd-2
+09:41:31  [ram experts] 39.9 layers a step: 14.76 picks, 9.92 experts; processor 366.9 us a layer (sorting and rounding 7.4, gate and up 216.7, activation 5.1, down 137.7); card: waits 299.1, reads and adds 7.9; a step: processor 14.65 ms, card waits 11.95
+09:41:33  [ram experts] 40.0 layers a step: 28.19 picks, 13.61 experts; processor 506.2 us a layer (sorting and rounding 7.9, gate and up 299.5, activation 7.7, down 191.0); card: waits 453.2, reads and adds 10.9; a step: processor 20.25 ms, card waits 18.13
+09:41:35  [ram experts] 40.0 layers a step: 36.48 picks, 15.22 experts; processor 566.2 us a layer (sorting and rounding 6.3, gate and up 336.1, activation 9.2, down 214.5); card: waits 520.8, reads and adds 12.8; a step: processor 22.65 ms, card waits 20.83
+09:41:37  [ram experts] 40.0 layers a step: 38.33 picks, 15.69 experts; processor 585.6 us a layer (sorting and rounding 6.7, gate and up 347.7, activation 9.6, down 221.6); card: waits 544.6, reads and adds 12.7; a step: processor 23.42 ms, card waits 21.78
+== share-1
+09:34:24  [ram experts] 39.9 layers a step: 7.85 picks, 6.96 experts; processor 293.6 us a layer (sorting and rounding 8.6, gate and up 187.4, activation 3.2, down 94.2); card: waits 77.7, reads and adds 4.4; a step: processor 11.71 ms, card waits 3.10
+09:34:26  [ram experts] 39.9 layers a step: 11.70 picks, 9.27 experts; processor 394.7 us a layer (sorting and rounding 9.3, gate and up 254.3, activation 4.0, down 127.2); card: waits 105.2, reads and adds 5.7; a step: processor 15.74 ms, card waits 4.19
+09:34:28  [ram experts] 40.0 layers a step: 15.37 picks, 10.36 experts; processor 441.9 us a layer (sorting and rounding 5.9, gate and up 288.6, activation 4.8, down 142.7); card: waits 120.4, reads and adds 6.7; a step: processor 17.68 ms, card waits 4.82
+09:34:30  [ram experts] 40.0 layers a step: 15.53 picks, 10.93 experts; processor 466.7 us a layer (sorting and rounding 6.2, gate and up 305.3, activation 4.7, down 150.5); card: waits 126.7, reads and adds 6.7; a step: processor 18.67 ms, card waits 5.07
+== share-2
+09:40:20  [ram experts] 39.9 layers a step: 7.85 picks, 6.96 experts; processor 293.0 us a layer (sorting and rounding 8.8, gate and up 186.7, activation 3.3, down 94.2); card: waits 77.8, reads and adds 4.3; a step: processor 11.69 ms, card waits 3.11
+09:40:22  [ram experts] 39.9 layers a step: 11.70 picks, 9.27 experts; processor 395.6 us a layer (sorting and rounding 9.3, gate and up 255.0, activation 4.1, down 127.2); card: waits 106.7, reads and adds 5.5; a step: processor 15.78 ms, card waits 4.25
+09:40:24  [ram experts] 40.0 layers a step: 15.37 picks, 10.36 experts; processor 441.6 us a layer (sorting and rounding 5.9, gate and up 288.6, activation 4.8, down 142.3); card: waits 119.6, reads and adds 6.6; a step: processor 17.66 ms, card waits 4.79
+09:40:26  [ram experts] 40.0 layers a step: 15.53 picks, 10.93 experts; processor 466.2 us a layer (sorting and rounding 6.1, gate and up 305.2, activation 4.7, down 150.2); card: waits 125.1, reads and adds 6.7; a step: processor 18.65 ms, card waits 5.00
+== tiles-1
+09:35:35  [ram experts] 39.9 layers a step: 14.05 picks, 9.58 experts; processor 354.6 us a layer (sorting and rounding 8.5, gate and up 209.3, activation 4.8, down 132.0); card: waits 181.2, reads and adds 6.9; a step: processor 14.16 ms, card waits 7.23
+09:35:38  [ram experts] 39.9 layers a step: 25.80 picks, 13.41 experts; processor 498.5 us a layer (sorting and rounding 8.5, gate and up 294.9, activation 7.2, down 187.9); card: waits 333.0, reads and adds 10.2; a step: processor 19.89 ms, card waits 13.29
+09:35:40  [ram experts] 40.0 layers a step: 35.99 picks, 15.11 experts; processor 562.5 us a layer (sorting and rounding 6.4, gate and up 333.7, activation 9.2, down 213.2); card: waits 420.6, reads and adds 12.6; a step: processor 22.50 ms, card waits 16.82
+09:35:42  [ram experts] 40.0 layers a step: 37.74 picks, 15.83 experts; processor 590.1 us a layer (sorting and rounding 6.9, gate and up 350.2, activation 9.4, down 223.5); card: waits 451.7, reads and adds 12.7; a step: processor 23.61 ms, card waits 18.07
+== tiles-2
+09:39:09  [ram experts] 39.9 layers a step: 14.05 picks, 9.58 experts; processor 355.4 us a layer (sorting and rounding 8.5, gate and up 209.5, activation 4.8, down 132.7); card: waits 182.1, reads and adds 6.7; a step: processor 14.19 ms, card waits 7.27
+09:39:11  [ram experts] 39.9 layers a step: 25.80 picks, 13.41 experts; processor 499.4 us a layer (sorting and rounding 8.4, gate and up 295.3, activation 7.3, down 188.4); card: waits 333.7, reads and adds 10.3; a step: processor 19.93 ms, card waits 13.32
+09:39:14  [ram experts] 40.0 layers a step: 35.99 picks, 15.11 experts; processor 562.4 us a layer (sorting and rounding 6.2, gate and up 333.8, activation 9.2, down 213.2); card: waits 420.8, reads and adds 12.5; a step: processor 22.50 ms, card waits 16.83
+09:39:16  [ram experts] 40.0 layers a step: 37.74 picks, 15.83 experts; processor 589.7 us a layer (sorting and rounding 6.6, gate and up 350.1, activation 9.5, down 223.4); card: waits 450.8, reads and adds 12.8; a step: processor 23.59 ms, card waits 18.03
+== nv-1
+09:36:47  [ram experts] 39.9 layers a step: 16.71 picks, 10.68 experts; processor 395.7 us a layer (sorting and rounding 6.6, gate and up 234.8, activation 5.6, down 148.7); card: waits 333.5, reads and adds 8.3; a step: processor 15.79 ms, card waits 13.31
+09:36:49  [ram experts] 40.0 layers a step: 30.73 picks, 14.42 experts; processor 539.1 us a layer (sorting and rounding 6.9, gate and up 318.9, activation 8.7, down 204.6); card: waits 494.6, reads and adds 11.7; a step: processor 21.56 ms, card waits 19.78
+09:36:51  [ram experts] 40.0 layers a step: 36.22 picks, 15.09 experts; processor 561.7 us a layer (sorting and rounding 4.9, gate and up 333.6, activation 9.5, down 213.6); card: waits 522.0, reads and adds 12.4; a step: processor 22.47 ms, card waits 20.88
+09:36:53  [ram experts] 40.0 layers a step: 36.62 picks, 15.24 experts; processor 567.6 us a layer (sorting and rounding 4.9, gate and up 337.3, activation 9.5, down 215.8); card: waits 527.3, reads and adds 12.7; a step: processor 22.70 ms, card waits 21.09
+== nv-2
+09:37:58  [ram experts] 39.9 layers a step: 16.71 picks, 10.68 experts; processor 394.3 us a layer (sorting and rounding 6.5, gate and up 234.1, activation 5.6, down 148.2); card: waits 328.5, reads and adds 8.3; a step: processor 15.73 ms, card waits 13.10
+09:38:01  [ram experts] 40.0 layers a step: 30.73 picks, 14.42 experts; processor 540.7 us a layer (sorting and rounding 6.9, gate and up 320.0, activation 8.8, down 204.9); card: waits 495.7, reads and adds 11.6; a step: processor 21.62 ms, card waits 19.82
+09:38:03  [ram experts] 40.0 layers a step: 36.22 picks, 15.09 experts; processor 573.4 us a layer (sorting and rounding 5.4, gate and up 339.2, activation 10.4, down 218.5); card: waits 533.5, reads and adds 12.4; a step: processor 22.94 ms, card waits 21.34
+09:38:05  [ram experts] 40.0 layers a step: 36.62 picks, 15.24 experts; processor 577.4 us a layer (sorting and rounding 5.2, gate and up 341.9, activation 10.4, down 219.9); card: waits 537.1, reads and adds 12.8; a step: processor 23.09 ms, card waits 21.49
