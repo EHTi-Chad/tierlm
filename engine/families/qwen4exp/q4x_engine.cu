@@ -32,6 +32,7 @@
 #include "../../kernels/attn_t.cuh"
 #include "../../kernels/attn_r.cuh"
 #include "../../kernels/attn_u.cuh"
+#include "../../kernels/attn_st.cuh"
 #if !defined(TLM_HIP) && !defined(TLM_HOST_EMU) && defined(TLM_HAS_ATTN_R)
 #include "../../kernels/prefill_row1.cuh"
 #define TLM_Q4X_ATTN2 1                                 // (TIERLM_Q4X_PREFILL_ATTN2's kernels are compiled in)
@@ -736,6 +737,51 @@ public:
 #endif
     }
 #if !defined(TLM_HOST_EMU)
+    // attn_st.cuh's kernels on made-up numbers against the plain attention (a few milliseconds, once a load): AMD's f16 tiles laid out another way than gpu.h says would
+    // write nonsense. The dense span and a joined list that holds every block, which must both give the plain kernel's answer. "" when right
+    std::string att_st_check() {
+        constexpr int HD = 128, N = 40, G = 8, CELLS = 100, AW = G * HD, QT = 64 / G, TILES = (N + QT - 1) / QT, US = 4 + 28;      // (cells 60 to 99 ask)
+        std::vector<float> q((size_t) N * AW);
+        std::vector<uint16_t> k((size_t) CELLS * HD), v(k.size());
+        std::vector<int> pos(N), uni((size_t) TILES * US, 0);
+        unsigned r = 12345;
+        auto rnd = [&] { r = r * 1664525u + 1013904223u; return (float) ((int) (r >> 12) - 524288) / 262144.0f; };
+        for (float & x : q) x = rnd();
+        for (uint16_t & x : k) x = f2h_bits(rnd());
+        for (uint16_t & x : v) x = f2h_bits(rnd());
+        for (int c = 0; c < N; ++c) pos[c] = CELLS - N + c;
+        for (int t = 0; t < TILES; ++t) { int * u = &uni[(size_t) t * US]; u[0] = 28; for (int b = 0; b < CELLS / 4; ++b) u[4 + b] = b << 8 | 255; }
+        const size_t bq = q.size() * 4, bk = k.size() * 2, bp = 256, bu = uni.size() * 4, bo = (size_t) N * AW / 32 * sizeof(A8g);
+        void * mem = nullptr;
+        if (!r_alloc(&mem, bq + 2 * bk + bp + bu + 3 * bo)) return "no room on the card to check it";
+        uint8_t * d = (uint8_t *) mem;
+        UniAttArgs u;
+        std::memset(&u, 0, sizeof u);
+        u.a.q = (const float *) d; u.a.q_stride = AW; u.a.k_cache = d + bq; u.a.v_cache = d + bq + bk; u.a.k_cell = u.a.v_cell = HD * 2;
+        u.a.pos = (const int *) (d + bq + 2 * bk); u.uni = (const int *) (d + bq + 2 * bk + bp); u.uni_stride = US; u.cells = CELLS;
+        u.a.oq_stride = AW / 32; u.a.n_head = G; u.a.n_kv = 1; u.a.N = N; u.a.scale = 0.0883883f;
+        r_copy(d, q.data(), bq, H2D, stream); r_copy(d + bq, k.data(), bk, H2D, stream); r_copy(d + bq + bk, v.data(), bk, H2D, stream);
+        r_copy(d + bq + 2 * bk, pos.data(), (size_t) N * 4, H2D, stream); r_copy(d + bq + 2 * bk + bp, uni.data(), bu, H2D, stream);
+        A8g * const out = (A8g *) (d + bq + 2 * bk + bp + bu);
+        const size_t per = bo / sizeof(A8g);
+        const dim3 g((unsigned) TILES, 1);
+        u.a.oq = out; go("k_pf_attn<128,f16>", k_pf_attn<HD, KV_F16>, g, dim3(256), pf_attn_smem(HD), u.a);
+        u.a.oq = out + per; go("k_attn_st<128,f16>", k_attn_st<HD, KV_F16, false>, g, dim3(kAstThreads), attn_st_smem(HD), u);
+        u.a.oq = out + 2 * per; go("k_attn_st<128,f16,sparse>", k_attn_st<HD, KV_F16, true>, g, dim3(kAstThreads), attn_st_smem(HD), u);
+        std::vector<A8g> o(3 * per);
+        r_copy(o.data(), out, 3 * bo, D2H, stream);
+        std::string e2;
+        const bool ran = r_sync(stream, e2) && err.empty();
+        r_free(mem);
+        if (!ran) { const std::string w = err.empty() ? e2 : err; err.clear(); return "the card did not run it: " + w; }
+        for (int w = 1; w < 3; ++w) {
+            double num = 0, den = 0;
+            for (size_t i = 0; i < per; ++i)
+                for (int j = 0; j < 32; ++j) { const double x = (double) o[i].d * o[i].q[j], y = (double) o[w * per + i].d * o[w * per + i].q[j]; num += (x - y) * (x - y); den += x * x; }
+            if (!(den > 0) || !(num <= 1e-3 * den)) return w == 1 ? "its numbers are not the plain kernel's" : "its sparse numbers are not the plain kernel's";
+        }
+        return "";
+    }
     // The card's int8 tile and its 8-bit dot product against a plain loop (a millisecond, once a load). No card of AMD's had run either when this was
     // written: a tile laid out another way than gpu.h says would write nonsense, so then the products run without tiles.
     bool tiles_check() {
@@ -2954,6 +3000,10 @@ public:
     // TIERLM_Q4X_PREFILL_STREAM=1: AMD's streamed products (gemm_st.cuh: RX 7000 and 9000), Q8_0 as it is and the other types unpacked once a piece into u8buf; the
     // same bits as k_gemm. Off unless asked for, until an AMD card has run it. Under TIERLM_Q4X_TEST_AMD it runs on an NVIDIA card
     bool pf_st = false;
+    // TIERLM_Q4X_PREFILL_ATT_ST=1: a prompt's attention on AMD's f16 matrix units (attn_st.cuh: RX 7000 and 9000), the dense span and QSA's sparse one a whole piece
+    // at once. As far from the exact sums as the kernels it replaces, not their bits. Off unless asked for, until an AMD card has run it; before it is used the card's
+    // answer is held against the plain kernel's (att_st_check). Under TIERLM_Q4X_TEST_AMD it runs on an NVIDIA card
+    bool pf_ast = false;
     // TIERLM_Q4X_PREFILL_I8=1: dense products in whole numbers over 128, not scaled every 16 or 32 (the two above; gemm_i8.cuh: both sides rounded once more, about
     // twice as fast). Off: run with Qwen4 NVFP4 only (5080-2026-12-28-prefill). Its rewritten weights and inputs have their own place on the card
     bool pf_i8 = false;
@@ -3564,8 +3614,8 @@ public:
     }
     // can this model's sparse attention be worked out a whole piece at a time? (its shape; a layer's own memory is looked at in pf_sparse)
     bool pf_u_can() const {
-#if defined(TLM_HAS_ATTN_R)
-        if (!pf_att_u || m.n_qsa <= 0 || m.nc || m.nm || m.mla || m.d4 || m.ink || nkv < 1 || nh % nkv || (hd != 128 && hd != 256)) return false;
+#if !defined(TLM_HOST_EMU)
+        if (!(pf_att_u || pf_ast) || m.n_qsa <= 0 || m.nc || m.nm || m.mla || m.d4 || m.ink || nkv < 1 || nh % nkv || (hd != 128 && hd != 256)) return false;
         const int G = nh / nkv;
         if (G > 64 || 64 / G > 8 || m.qsa_heads != 4 || m.qsa_dim != 128 || m.qsa_budget % 4 || pf_uni_smem(G, m.qsa_budget / 4) > 47 * 1024 || (m.kv_type != KV_F16 && m.kv_type != KV_Q8_0)) return false;
         for (const Layer & L : m.layers) if (L.qsa_ratio && L.qsa_ratio != 4) return false;
@@ -3574,7 +3624,7 @@ public:
         return false;
 #endif
     }
-#if defined(TLM_HAS_ATTN_R)
+#if !defined(TLM_HOST_EMU)
     // the whole piece at once: scores (as many tokens as the step's score memory holds), each token's blocks, 8 tokens' lists joined, attention over them
     bool pf_sparse_u(const Layer & L, int n, int pos0, const AttnPrepArgs & ap) {
         const int D = m.qsa_dim, QH = m.qsa_heads, aw = nh * hd, G = nh / nkv, QT = 64 / G, R = L.qsa_ratio, tb = m.qsa_budget / R;
@@ -3592,11 +3642,14 @@ public:
             }
             PfQsaArgs b = a;
             b.iq += (size_t) c0 * a.iq_stride; b.sel += (size_t) c0 * tb; b.info += 2 * (size_t) c0; b.pos += c0; b.N = w;
-            const int groups = (w + 15) / 16, stages = (int) ((a.score_stride + kQsScB - 1) / kQsScB);
+            const int groups = (w + 15) / 16, stages = (int) ((a.score_stride + kQstB - 1) / kQstB);
             const int cut = std::max(1, std::min((3 * sms + groups - 1) / groups, stages));
-            go("k_pf_qsa_score", k_pf_qsa_score, dim3((unsigned) cut, (unsigned) groups), dim3(128), pf_qsa_score_smem(), b);
+            if (pf_ast) go("k_pf_qsa_score_st", k_pf_qsa_score_st, dim3((unsigned) cut, (unsigned) groups), dim3(128), pf_qsa_score_st_smem(), b);
+#if defined(TLM_HAS_ATTN_R)
+            else go("k_pf_qsa_score", k_pf_qsa_score, dim3((unsigned) cut, (unsigned) groups), dim3(128), pf_qsa_score_smem(), b);
+#endif
             unsigned sel_t = 1024;                          // (threads a token)
-            if (pf_at2) { const int k = a.score_stride < at2_t1 ? 0 : a.score_stride < at2_t2 ? 1 : 2; sel_t = 256u << k; ++at2_n[k]; }
+            if (pf_at2 || pf_ast) { const int k = a.score_stride < at2_t1 ? 0 : a.score_stride < at2_t2 ? 1 : 2; sel_t = 256u << k; ++at2_n[k]; }
             go("k_pf_qsa_select", k_pf_qsa_select, dim3((unsigned) w), dim3(sel_t), 0, b);
             c0 += w;
         }
@@ -3612,6 +3665,8 @@ public:
         pa.scale = m.kq_scale > 0 ? m.kq_scale : 1.0f / std::sqrt((float) hd); pa.pos = ap.pos;
         u.uni = pfuni; u.uni_stride = a.uni_stride; u.cells = pos0 + n;
         const dim3 g((unsigned) ((n + QT - 1) / QT), (unsigned) nkv);
+        if (pf_ast) { att_st_go<true>(g, u); return err.empty(); }
+#if defined(TLM_HAS_ATTN_R)
 #if defined(TLM_Q4X_ATTN2)
         if (pf_at2 && hd == 256 && m.kv_type == KV_F16) { go("k_attn_u<256,f16,2^x>", k_attn_u<256, KV_F16, 1>, g, dim3(128), attn_u_smem(256), u); ++at2_n[3]; }
         else
@@ -3620,7 +3675,17 @@ public:
         else if (hd == 256) go("k_attn_u<256,q8_0>", k_attn_u<256, KV_Q8_0>, g, dim3(128), attn_u_smem(256), u);
         else if (m.kv_type == KV_F16) go("k_attn_u<128,f16>", k_attn_u<128, KV_F16>, g, dim3(128), attn_u_smem(128), u);
         else go("k_attn_u<128,q8_0>", k_attn_u<128, KV_Q8_0>, g, dim3(128), attn_u_smem(128), u);
+#endif
         return err.empty();
+    }
+    // attn_st.cuh's attention for this model's heads and context memory (f16 or q8_0, 128 or 256)
+    template <bool SP> void att_st_go(const dim3 & g, const UniAttArgs & u) {
+        static bool told = false;
+        if (hd == 256 && m.kv_type == KV_F16) go("k_attn_st<256,f16>", k_attn_st<256, KV_F16, SP>, g, dim3(kAstThreads), attn_st_smem(256), u);
+        else if (hd == 256) go("k_attn_st<256,q8_0>", k_attn_st<256, KV_Q8_0, SP>, g, dim3(kAstThreads), attn_st_smem(256), u);
+        else if (m.kv_type == KV_F16) go("k_attn_st<128,f16>", k_attn_st<128, KV_F16, SP>, g, dim3(kAstThreads), attn_st_smem(128), u);
+        else go("k_attn_st<128,q8_0>", k_attn_st<128, KV_Q8_0, SP>, g, dim3(kAstThreads), attn_st_smem(128), u);
+        if (!told) { told = true; std::fprintf(stderr, "engine: prompts: attention on the matrix units has run (%s)\n", SP ? "sparse" : "dense"); }
     }
 #if defined(TLM_Q4X_ATTN2)
     // TIERLM_Q4X_PREFILL_ATTN2=2: the indexer's query and key rows against every token on the f16 tensor cores, as the router's (k_gemm_h16): the rows as
@@ -3714,7 +3779,7 @@ public:
     int * pf_chk_sel = nullptr, * pf_chk_info = nullptr;
     bool pf_sparse(const Layer & L, int n, int pos0, const AttnPrepArgs & ap) {
         go("k_pf_qsa_q", k_pf_qsa_q, dim3((unsigned) m.qsa_heads, (unsigned) n), dim3(hd), 0, ap);
-#if defined(TLM_HAS_ATTN_R)
+#if !defined(TLM_HOST_EMU)
         const auto even = [](const void * p) { return (uintptr_t) p % 16 == 0; };
         if (pfuni && !L.kv_host && even(L.kc) && even(ap.k_cache) && even(ap.v_cache) && ap.k_cell % 16 == 0 && ap.v_cell % 16 == 0) {
             if (!pf_sparse_u(L, n, pos0, ap)) return false;
@@ -4059,6 +4124,15 @@ public:
                     else if (m.kv_type == KV_F16) go("k_attn_t<128,f16>", k_attn_t<128, KV_F16>, tg, dim3(32 * AttT<128>::NW), 0, pa);
                     else go("k_attn_t<128,q8_0>", k_attn_t<128, KV_Q8_0>, tg, dim3(32 * AttT<128>::NW), 0, pa);
                 } else
+#if !defined(TLM_HOST_EMU)
+                if (pf_ast && (m.kv_type == KV_F16 || m.kv_type == KV_Q8_0) && (hd == 128 || hd == 256) &&
+                    (m.kv_type != KV_F16 || ((uintptr_t) pa.k_cache % 16 == 0 && (uintptr_t) pa.v_cache % 16 == 0 && pa.k_cell % 16 == 0 && pa.v_cell % 16 == 0))) {
+                    UniAttArgs ua;
+                    std::memset(&ua, 0, sizeof ua);
+                    ua.a = pa;
+                    att_st_go<false>(ag, ua);
+                } else
+#endif
 #if defined(TLM_HAS_ATTN_R)
                 if (pf_att_r && (m.kv_type == KV_F16 || m.kv_type == KV_Q8_0) && (hd == 128 || hd == 256) &&
                     (m.kv_type != KV_F16 || ((uintptr_t) pa.k_cache % 16 == 0 && (uintptr_t) pa.v_cache % 16 == 0 && pa.k_cell % 16 == 0 && pa.v_cell % 16 == 0))) {
@@ -4489,6 +4563,19 @@ public:
 #else
         if (test_amd() && !tiles_check()) return false;
 #endif
+        if (env_asked("TIERLM_Q4X_PREFILL_ATT_ST")) {
+            std::string why = !tiles_ok ? "the card's matrix units aren't there, or not as expected" : "";
+#if !defined(TLM_HIP)
+            if (why.empty() && !test_amd()) why = "an NVIDIA card has its own";
+            const std::pair<const void *, size_t> ks[] = {{(const void *) k_attn_st<256, KV_F16, false>, attn_st_smem(256)}, {(const void *) k_attn_st<256, KV_F16, true>, attn_st_smem(256)},
+                {(const void *) k_attn_st<256, KV_Q8_0, false>, attn_st_smem(256)}, {(const void *) k_attn_st<256, KV_Q8_0, true>, attn_st_smem(256)}};      // (HD 128 fits the default)
+            for (const auto & k : ks) if (why.empty() && cudaFuncSetAttribute(k.first, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) k.second) != cudaSuccess) { (void) cudaGetLastError(); why = "the card refused a kernel's shared memory"; }
+#endif
+            if (why.empty()) why = att_st_check();
+            pf_ast = why.empty();
+            std::fprintf(stderr, "engine: prompts: attention on the matrix units %s%s\n", pf_ast ? "as asked (checked against the plain kernel, right)" : "asked for, not used: ", why.c_str());
+            if (pf_ast && pf_u_can()) std::fprintf(stderr, "engine: sparse attention in prompts: a whole piece at once\n");
+        }
         if (env_asked("TIERLM_Q4X_PREFILL_STREAM")) {
             const char * why = !tiles_ok ? "the card's matrix units aren't there, or not as expected" : nullptr;
 #if !defined(TLM_HIP)

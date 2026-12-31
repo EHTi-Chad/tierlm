@@ -29,8 +29,9 @@ if not "%PICK%"=="3" goto start
 :faster
 rem 1 and 3: long prompts on the matrix units, and 0.9.17's reply steps that need no NVIDIA hardware (none has run on an AMD card)
 set "LOG=logs\amd-test-%PICK%-faster-steps.txt"
-rem    and, for 1 alone, the streamed long-prompt products (engine\kernels\gemm_st.cuh)
+rem    and, for 1 alone, the streamed long-prompt products and the attention on the matrix units (engine\kernels\gemm_st.cuh, attn_st.cuh)
 if "%PICK%"=="1" set "TIERLM_Q4X_PREFILL_STREAM=1"
+if "%PICK%"=="1" set "TIERLM_Q4X_PREFILL_ATT_ST=1"
 set "TIERLM_Q4X_PREFILL_TC=1"
 set "TIERLM_Q4X_GDN_ONE=1"
 set "TIERLM_Q4X_TAPS_ONE=1"

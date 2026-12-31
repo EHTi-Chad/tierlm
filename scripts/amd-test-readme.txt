@@ -1,8 +1,9 @@
 tierlm @VER@: AMD TEST of the new engine, for Radeon RX 9070 XT, 9070 and 9070 GRE
 
-The second AMD test (it replaces the 0.9.17-amd-test1 zip, if you have that one). The first one wrote 88 tok/s on an RX 9070 XT but read prompts slowly. This one has new, faster steps
-for replies and for long prompts. They have never run on an AMD card: they may write nonsense, stop, or not be faster. That
-is a useful result too, so please send it back all the same.
+The second AMD test. It replaces the 0.9.17-amd-test1 and test2 zips, if you have one of them. The first test wrote 88 tok/s on
+an RX 9070 XT but read prompts slowly. This one has new, faster steps for replies and for prompts, short and long. They have
+never run on an AMD card: they may write nonsense, stop, or not be faster. That is a useful result too, so please send it back
+all the same.
 
 You need: Windows 10 or 11, a recent Adrenalin driver, 32 GB of RAM, and a Qwen4-35B-A3B file from Unsloth on Hugging Face
 (the UD-IQ4_XS you used last time is best, so the two tests can be compared).
