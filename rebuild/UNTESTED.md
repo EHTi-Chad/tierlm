@@ -5,7 +5,7 @@ replaces the older line about the same thing. The change-by-change list up to De
 
 ## Never run at all
 - **AMD, all but two short benchmarks.** Qwen4 (UD-IQ4_XS, Swift IQ3_XXS) loaded and wrote on a user's RX 9070 XT with the 0.9.15 review zip
-  (`amd-2026-12-30-rx9070xt-user`); nobody has said the text is right. Everything else AMD is compiled only: other cards and families, long prompts, pictures, the review2 zip, the faster steps of `0.9.17-amd-test2` (`5080-2026-12-30-amd-steps`), the streamed prompt products (`TIERLM_Q4X_PREFILL_STREAM=1`, `5080-2026-12-30-amd-stream`), the prompt attention on the matrix units (`TIERLM_Q4X_PREFILL_ATT_ST=1`, `5080-2026-12-30-amd-attention`).
+  (`amd-2026-12-30-rx9070xt-user`); nobody has said the text is right. Everything else AMD is compiled only: other cards and families, long prompts, pictures, the review2 zip, the faster steps of `0.9.17-amd-test2` (`5080-2026-12-30-amd-steps`), the streamed prompt products (`TIERLM_Q4X_PREFILL_STREAM=1`, `5080-2026-12-30-amd-stream`), the prompt attention on the matrix units (`TIERLM_Q4X_PREFILL_ATT_ST=1`, `5080-2026-12-30-amd-attention`), the products in pieces (`TIERLM_Q4X_PREFILL_STREAM_CUT=1`, `5080-2026-12-30-amd-pieces`).
 - The page's memory figures and the copied line's totals (`Model::vram_now`, `cards_now`): right on one RTX 5080 (`5080-2026-12-30-check-0917`); never seen with several cards, on AMD (whether Windows gives them), without a card, or on Linux.
 - **A real RTX 20 or RTX 40 card.** Their code has run only on the 5080 and 5090 (`old-card-test.bat`). The one RTX 40 report is
   a user's 4060 Ti on preview 7.

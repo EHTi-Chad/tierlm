@@ -36,3 +36,7 @@ At 376 tokens 201 of 271 ms is the experts, nearly all of it copying 10.5 GB fro
 
 ## Not tested
 Any AMD card; greedy text; q8_0 context memory with it; the other families; NVIDIA's older cards not compiled.
+
+## The zip: `tierlm-0.9.17-amd-test4-windows-rx9070.zip`
+Code of `3036d7a`, gfx1201, 285,278,539 bytes, SHA-256 `2e40dfc4742f6025d91ce1a92e552cd75664de6f8a3e75e651f54b49e5e3c0dc`. Unpacked on the 5080 PC: the page opens, the four start choices set the right switches, nothing private found.
+No model was loaded with it: this PC has no AMD card. The engine compiles for all 11 AMD targets.
