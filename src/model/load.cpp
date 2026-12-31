@@ -2303,6 +2303,59 @@ void Model::LoadState::sec_placement() {
             plan = place::plan_placement(in, io);
         }
     }
+    // Context memory stays on the card (Chad's rule): settings whose context memory can't fit there are refused here, before any weight is
+    // read, with the ones that fit. Not when a short context wouldn't fit either: then it isn't the context. TIERLM_CTX_CARD=0: as before
+    if (const char* e = std::getenv("TIERLM_CTX_CARD"); G >= 1 && !in.kv_ram_env && !(e && !std::strcmp(e, "0"))) {
+        place::Io quiet = io;
+        quiet.say = [](const std::string&) {};
+        quiet.measure_link = [&] { return link_measured > 0 ? link_measured : io.measure_link(); };
+        auto is_short = [&](const place::Plan& p) {
+            bool away = p.ctx_short;
+            for (int il = 0; il < hp.n_layer; ++il) away = away || !p.kv_gpu[il];
+            return away;
+        };
+        if (is_short(planned ? place::plan_placement(in, quiet) : plan)) {
+            const uint64_t big = in.kv_bytes.empty() ? 0 : *std::max_element(in.kv_bytes.begin(), in.kv_bytes.end());
+            const double bits = m->kv_t_ == NT_F32 ? 2 : m->kv_t_ == NT_Q8_0 ? 34 / 64.0 : m->kv_t_ == NT_Q5_0 ? 22 / 64.0 : m->kv_t_ == NT_Q4_0 ? 18 / 64.0 : 1;
+            // the same load with another precision and length (a sliding window's ring doesn't change with the length)
+            // (named to the user with 256 MB to spare: another precision's working memory differs a little)
+            auto fits = [&](double b, int rows, int spare = 256) {
+                place::Input t = in;
+                if (t.vram_reserve_mb > 0) t.vram_reserve_mb += spare;
+                for (int il = 0; il < nl_all; ++il) {
+                    const double len = m->swa_R_ > 0 && in.kv_bytes[il] < big ? 1.0 : (double)rows / m->max_ctx_;
+                    const uint64_t kv = (uint64_t)((double)in.kv_bytes[il] * b / bits * len);
+                    t.layer_mem[il] = in.layer_mem[il] - std::min(in.layer_mem[il], in.kv_bytes[il]) + kv;
+                    t.kv_bytes[il] = kv;
+                }
+                const place::Plan p = place::plan_placement(t, quiet);
+                if (!is_short(p)) return true;
+                if (p.ctx_short || m->prompt_lend_ || reader_mb <= 0 || in.vram_reserve_mb <= reader_mb) return false;   // (as above: without the prompt reader's room)
+                t.vram_reserve_mb -= reader_mb;
+                return t.vram_reserve_mb >= auto_mb - reader_mb && !is_short(place::plan_placement(t, quiet));
+            };
+            const int conns = std::max(1, opt.parallel);
+            if (fits(bits, std::min(m->max_ctx_, 4096), 0)) {
+                const bool packs = hp.head_dim % 32 == 0;
+                struct Kind { const char* name; double b; };
+                std::string same, shorter, now = m->kv_t_ == NT_F32 ? "32-bit" : bits == 1 ? "16-bit" : m->kv_t_ == NT_Q8_0 ? "8-bit" : m->kv_t_ == NT_Q5_0 ? "5-bit" : "4-bit";
+                auto tok = [](int n) { return n % 1024 == 0 ? std::to_string(n / 1024) + "K" : std::to_string(n); };
+                for (const Kind& k : {Kind{"16-bit", 1}, Kind{"8-bit", 34 / 64.0}, Kind{"5-bit", 22 / 64.0}, Kind{"4-bit", 18 / 64.0}})
+                    if (k.b < bits && (k.b == 1 || packs) && same.empty() && fits(k.b, m->max_ctx_)) same = k.name;
+                for (int per : {262144, 196608, 131072, 98304, 65536, 49152, 32768, 24576, 16384, 8192, 4096})
+                    if (shorter.empty() && (int64_t)per * conns < m->max_ctx_ && fits(bits, per * conns)) shorter = tok(per);
+                uint64_t need = 0;
+                for (uint64_t b : in.kv_bytes) need += b;
+                char gb[32];
+                std::snprintf(gb, sizeof gb, "%.1f GB", need / 1e9);
+                std::string s = now + " context memory at " + tok(m->max_ctx_ / conns) + " tokens" + (conns > 1 ? " with " + std::to_string(conns) + " connections" : "") +
+                                " is not available on this card: it takes " + gb + " and can't fit there. In RAM it would slow this model down drastically.";
+                if (!same.empty()) s += " What fits: " + same + " at " + tok(m->max_ctx_ / conns) + (shorter.empty() ? "." : ", or " + now + " at " + shorter + ".");
+                else if (!shorter.empty()) s += " What fits: " + now + " at " + shorter + ".";
+                throw std::runtime_error(s);
+            }
+        }
+    }
     if (record) {                                                  // recorded inputs (rebuild/loader/tests/placement_replay)
         std::ofstream f(std::filesystem::u8path(record), std::ios::app);
         f.precision(17);                                           // (the replay plans with this link speed: all its digits)

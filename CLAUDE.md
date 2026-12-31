@@ -52,6 +52,9 @@ Chad Jameson owns the project and decides. He is not a kernel programmer: plain 
 - Gains must reach cards of 16 GB and less: that is most users (some have 24 GB, rarely 32). A speed change is timed there
   too, with the model spilling to RAM, not only with everything in VRAM.
 - Work for small cards must not slow the 5090.
+- Context memory that can't fit on the card isn't moved to RAM: that setting (its precision at that length) is not available for
+  the card. tierlm says so before the load, says it would slow the model down drastically, and names what does fit. The model's
+  own weights still spill to RAM and SSD as in SCOPE.
 - The 5080 PC gets the same 58 GB NemoChonk file (UD-Q8_K_XL), from VRAM, RAM and SSD. Not a smaller file.
 - Model files as they come from Hugging Face. No Vulkan.
 - The copied line shows ALL the memory tierlm uses, one total each for VRAM, RAM and SSD: model, experts, context memory, drafter,

@@ -114,6 +114,7 @@ Plan plan_placement(const Input& in, const Io& io) {
         // over the bus (a word reads what the chat has filled, not the whole length). The full-length layers only: a sliding window's is small.
         // By default also while feed-forward parts would be left in RAM: a word reads all of a part's bytes, but only the filled share of a context
         // memory. Gemma 3 27B at 128K on a 16 GB card: 14 words a second against 4.5 (Dec 25). In a long chat it falls, to 8 at 28,000 tokens; from there on past about 88,000 the other way would win (worked out)
+        p.ctx_short = core > budget;
         if (core + parts > budget && in.kv_layers_ram != 0 && in.kv_plain && !kv_ram_all && in.n_layer > 0) {
             const size_t big = *std::max_element(in.kv_bytes.begin(), in.kv_bytes.begin() + in.n_layer);
             int n_out = 0;
@@ -137,6 +138,7 @@ Plan plan_placement(const Input& in, const Io& io) {
         for (const Tensor& t : T)
             if (!t.skip && (t.name != "token_embd.weight" || tied) && t.name.find("_exps") == std::string::npos) core += t.gpu_bytes;
         const size_t ram = in.ram_free > ((size_t)4 << 30) ? in.ram_free - ((size_t)4 << 30) : 0;     // (page-locked: never more than there is)
+        p.ctx_short = core > budget;
         int n_out = 0; size_t out = 0;
         for (int il = 0; il < in.n_layer; ++il)
             if (in.kv_bytes[il] > 0 && out + in.kv_bytes[il] <= ram && (core > budget || n_out < in.kv_layers_ram)) { kv_out[il] = true; core -= in.kv_bytes[il]; out += in.kv_bytes[il]; ++n_out; }

@@ -897,6 +897,7 @@ window.FIT = (() => {
           <label for="kvsel">Context memory precision</label>
           <select id="kvsel"><option value="f16">16-bit (normal)</option><option value="q8_0">8-bit: half the memory, practically the same quality</option><option value="q5_0">5-bit: a third of the memory, between 8-bit and 4-bit in quality</option><option value="q4_0">4-bit: a quarter of the memory, lower quality</option><option value="f32">32-bit: exact, twice the memory</option></select>
           <div class="help">How the context (KV cache) is stored. Smaller leaves room for a longer context, or for more of the model in VRAM: watch the purple part of the bars. 8-bit and below use flash attention.</div>
+          <div class="help" id="ctxno" role="alert" style="color:var(--danger)" hidden></div>
         </div>
         <div>
           <label class="chk"><input type="checkbox" id="specon"> Speculative decoding</label>
@@ -3417,6 +3418,32 @@ function kvBytes(m, ctx) {
   if (!m) return 0;
   return ((m.kv_bytes_per_token || 0) * ctx + (m.kv_swa_bytes_per_token || 0) * Math.min(ctx, m.swa_ring || ctx)) * kvFactor();
 }   // working memory the engine keeps free on the GPU (as the tier loader does)
+// Context memory stays on the card: settings whose context memory can't fit there beside what must be there (card_bytes) aren't available.
+// Counted in the model's favour (512 MB kept free, the engine keeps more): the engine has the last word when it loads.
+const KV_NAME = { f16: "16-bit", f32: "32-bit", q8_0: "8-bit", q5_0: "5-bit", q4_0: "4-bit" };
+function ctxFits(ctx, kv, whole) {                    // (whole: were nothing else using the card)
+  const g = selModel && selModel.card_bytes > 0 ? bestGpu() : null;
+  if (!g || g.type === "igpu" || $("forcecpu").checked) return true;
+  const lim = +$("vramlim").value > 0 ? +$("vramlim").value * 1e9 : Infinity;
+  const room = Math.min(whole ? g.total : g.free + heldNow(g).vram, lim) - 512 * 1048576;
+  const need = kvBytes(selModel, ctx) / kvFactor() * (KV_FACTOR[kv] || 1) * Math.max(1, +$("connsel").value || 1);
+  return selModel.card_bytes + need <= room;
+}
+function ctxName(v) { return v >= 1024 && v % 1024 === 0 ? (v / 1024) + "K" : v.toLocaleString(); }
+function markFits() {
+  const ctx = ctxValue() || defCtx, kv = $("kvsel").value;
+  const mark = (o, ok) => { o.dataset.t = o.dataset.t || o.textContent; o.textContent = o.dataset.t + (ok ? "" : " · not available on this card"); o.disabled = !ok; };
+  for (const o of $("ctxsel").options) if (o.value !== "custom") mark(o, ctxFits(+o.value, kv));
+  for (const o of $("kvsel").options) mark(o, ctxFits(ctx, o.value));
+  const box = $("ctxno");
+  box.hidden = !selModel || ctxFits(ctx, kv);
+  if (box.hidden) return;
+  const less = ["f16", "q8_0", "q5_0", "q4_0"].find(k => KV_FACTOR[k] < (KV_FACTOR[kv] || 1) && ctxFits(ctx, k));
+  const short = [...$("ctxsel").options].map(o => +o.value).filter(v => v && v < ctx && ctxFits(v, kv)).pop();
+  const fit = [less && KV_NAME[less] + " at " + ctxName(ctx), short && KV_NAME[kv] + " at " + ctxName(short)].filter(Boolean).join(", or ");
+  box.textContent = `${KV_NAME[kv]} context memory at ${ctxName(ctx)} tokens is not available on this card: it can't fit there, and in RAM it would slow this model down drastically.` +
+    (fit ? ` What fits: ${fit}.` : "") + (ctxFits(ctx, kv, true) ? " Closing other programs that use the card would make room for it." : "");
+}
 // Memory the loaded model holds now. Loading another one frees it first, so it counts as free when planning.
 function heldNow(gpu, other) {                      // (other: an /api/info answer to use in place of the page's)
   const i = other || info;
@@ -3830,6 +3857,7 @@ function renderWarnings() {
 }
 function tagger(el) { return (t, c) => { const s = document.createElement("span"); s.className = "tag " + (c || ""); s.textContent = t; el.appendChild(s); }; }
 function renderSetup() {
+  markFits();
   const ctx = ctxValue() || defCtx;
   const p = plan();
   // the drive to spill to: asked for only when the model is bigger than the VRAM and RAM it can have

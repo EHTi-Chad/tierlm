@@ -1,6 +1,6 @@
 # tierlm: status
 
-**As of Dec 31, 2026, 11:31 AM (Toronto), on `rebuild`.** Written on the 5080 PC. Pushed up to `d6d548d`; only this status note after it is not.
+**As of Dec 31, 2026, 12:23 PM (Toronto), on `rebuild`.** Written on the 5080 PC. Pushed up to `d6d548d`; the context rule after it is not.
 
 ## Released
 - **0.9.17 is "Latest"** (Dec 30; NVIDIA RTX 20 to 50). Checked on the 5090, the 5080 and Chad's 3070 laptop.
@@ -26,9 +26,8 @@ laptop decides, with `room-test1` (choice 1 as released; 2 with it and `TIERLM_A
 1. Read the laptop's results. If good: both defaults (Chad's decision), and the load note's name changed with them.
 2. AMD: read the user's results. `test5` is `test4` with the mixers in two launches (`TIERLM_Q4X_HC_ST=1`,
    `5080-2026-12-31-amd-mixers`). No big piece is missing for AMD's replies (`5080-2026-12-31-amd-experts`).
-3. Qwen4's context memory in RAM when the card is truly too small; until then a clear message at once, not after the load.
-4. The memory totals with several cards, on AMD and without a card: never seen there. With a VRAM limit the page should say so.
-5. Prompts on the 5090: 18,262 against the floor of 20,000.
+3. The memory totals with several cards, on AMD and without a card: never seen there. With a VRAM limit the page should say so.
+4. Prompts on the 5090: 18,262 against the floor of 20,000.
 
 ## Waiting on Chad
 - **His laptop, `room-test1`:** four copied lines (1 quiet, 1 busy, 2 quiet, 2 busy) and both logs.
@@ -54,6 +53,7 @@ laptop decides, with `room-test1` (choice 1 as released; 2 with it and `TIERLM_A
 
 ## Exact next step
 If Chad has sent results, read their `logs` first: the laptop's for `another program needs card memory`, the AMD user's for page-locked
-RAM and whether the new pieces passed their check and ran. If not: Next 3, the clear message when Qwen4's context can't fit the card.
+RAM and whether the new pieces passed their check and ran. If not: Next 3, the memory totals. Context that can't fit the card is refused before the load since today
+(`5080-2026-12-31-context-on-card`; in no release yet).
 
 Last session transcript: `.claude/transcripts/2026-12-30_19-44_2e6bf37d.txt` (archive, search it, don't read it)

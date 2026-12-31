@@ -1164,6 +1164,32 @@ json describe_model(const std::string& path, bool header_only = false) {
             }
         j["kv_bytes_per_token"] = (int64_t)std::ceil(per);
     }
+    // What has to be on the card beside the context memory: everything but the experts (a dense model: its feed-forward parts), the word table
+    // and a draft block. The setup screen: which context settings can't fit this card (the engine checks for itself at the load).
+    if (!header_only && layers > 0) {
+        const bool moe = j.value("experts", (int64_t)0) > 0;
+        uint64_t must = 0, table = 0;
+        bool head = false;
+        auto count = [&](const tierlm::gg::File* f) {
+            for (int64_t k = 0; k < tierlm::gg::n_tensors(f); ++k) {
+                const std::string n = tierlm::gg::tensor_name(f, k);
+                uint64_t b = tierlm::gg::tensor_size(f, k);
+                if (!std::strcmp(tierlm::gg::tensor_type_name(f, k), "BF16")) b /= 2;       // (made 8-bit at the load)
+                if (n == "token_embd.weight") { table = b; continue; }
+                if (n == "output.weight") head = true;
+                if (n == "per_layer_token_embd.weight" || n.find("_exps.") != std::string::npos) continue;
+                if (n.compare(0, 4, "blk.") == 0) {
+                    if (std::atoll(n.c_str() + 4) >= layers) continue;
+                    if (!moe && (n.find(".ffn_gate.") != std::string::npos || n.find(".ffn_up.") != std::string::npos || n.find(".ffn_down.") != std::string::npos)) continue;
+                }
+                must += b;
+            }
+        };
+        count(g);
+        for (size_t i = 1; i < split.paths.size(); ++i)
+            if (tierlm::gg::File* f = tierlm::gg::open(split.paths[i], nullptr)) { count(f); tierlm::gg::close(f); }
+        j["card_bytes"] = must + (head ? 0 : table);
+    }
     const std::string tk = str("tokenizer.ggml.model");
     if (is_encoder_arch(arch)) {
         // An embedding model: it turns text into vectors for search and comparison, alongside a chat model.

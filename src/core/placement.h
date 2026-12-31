@@ -126,6 +126,7 @@ struct Plan {
     bool kv_on_gpu = false;
     bool why_set = false;
     int kv_layers_out = 0;         // whole layers' keys and values in page-locked RAM, read there by the card
+    bool ctx_short = false;        // the context memory doesn't fit on the card beside what must be there (some of it is in RAM for that, not for speed)
     std::string kv_split_why;
     int vram_reserve_mb = -1;       // -1: no card
     bool ssd_planned = false;       // the drive was considered (ssd_layers is set)
