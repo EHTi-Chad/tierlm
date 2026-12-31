@@ -1,0 +1,59 @@
+off, turn 1: loaded in 62 s
+   python    300 tok   88.7 tok/s, 45.09 ms a check, 4.00 words a check
+   sum        41 tok  131.4 tok/s, 20.80 ms a check, 2.73 words a check
+   essay     300 tok   64.0 tok/s, 29.85 ms a check, 1.91 words a check
+      21:06:36  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+      21:06:37  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+      21:07:34  engine: a test: kernels chosen as on an AMD card
+      21:07:34  engine: the card's matrix units: checked, right
+      21:07:34  engine: prompts: products on the matrix units as asked (TIERLM_Q4X_PREFILL_TC=1)
+      21:07:35  engine: long prompts are read 4096 tokens at once (1490 MB on the card)
+      21:07:35  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      21:07:35  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+      21:07:35  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      21:07:35  engine: ready (it took 1827 MB of the card)
+      21:07:39  hot experts: 3427 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 95% of the expert work so far
+      21:07:39  engine: TIERLM_Q4X_PLAN_FAST asked for, not used in some layers: experts split between VRAM and RAM have no plan
+      21:07:39  engine: the drafter's 5 taps: one launch each, a check's rows stay on the card (TIERLM_Q4X_TAPS_ONE=1)
+      21:07:39  engine: DeltaNet's middle in a check: a block a head (TIERLM_Q4X_GDN_ONE=1)
+      21:07:39  engine: the kept state is written on a stream of its own (the DeltaNet middle in 3-4 launches; TIERLM_Q4X_COMMIT_ASYNC=1)
+on, turn 1: loaded in 59 s
+   python    300 tok   89.0 tok/s, 44.95 ms a check, 4.00 words a check
+   sum        41 tok  132.2 tok/s, 20.68 ms a check, 2.73 words a check
+   essay     300 tok   64.3 tok/s, 29.71 ms a check, 1.91 words a check
+      21:07:48  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+      21:07:49  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+      21:08:44  engine: a test: kernels chosen as on an AMD card
+      21:08:44  engine: the card's matrix units: checked, right
+      21:08:44  engine: prompts: products on the matrix units as asked (TIERLM_Q4X_PREFILL_TC=1)
+      21:08:44  engine: prompts: streamed products on the matrix units as asked
+      21:08:45  engine: long prompts are read 4096 tokens at once (1490 MB on the card)
+      21:08:45  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      21:08:45  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+      21:08:45  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      21:08:45  engine: ready (it took 1827 MB of the card)
+      21:08:48  hot experts: 3427 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 95% of the expert work so far
+      21:08:48  engine: prompts: the streamed products have run (mixer down, Q8_0)
+      21:08:48  engine: TIERLM_Q4X_PLAN_FAST asked for, not used in some layers: experts split between VRAM and RAM have no plan
+      21:08:48  engine: the drafter's 5 taps: one launch each, a check's rows stay on the card (TIERLM_Q4X_TAPS_ONE=1)
+      21:08:48  engine: DeltaNet's middle in a check: a block a head (TIERLM_Q4X_GDN_ONE=1)
+      21:08:48  engine: the kept state is written on a stream of its own (the DeltaNet middle in 3-4 launches; TIERLM_Q4X_COMMIT_ASYNC=1)
+on, turn 2: loaded in 59 s
+   python    300 tok   88.9 tok/s, 45.00 ms a check, 4.00 words a check
+   sum        41 tok  131.6 tok/s, 20.77 ms a check, 2.73 words a check
+   essay     300 tok   64.2 tok/s, 29.76 ms a check, 1.91 words a check
+off, turn 2: loaded in 59 s
+   python    300 tok   89.1 tok/s, 44.90 ms a check, 4.00 words a check
+   sum        41 tok  132.4 tok/s, 20.64 ms a check, 2.73 words a check
+   essay     300 tok   64.4 tok/s, 29.69 ms a check, 1.91 words a check
+
+averages, every run in brackets
+  essay   off          64.2  (64.0 64.4)
+  essay   on           64.3  (64.3 64.2)
+  python  off          88.9  (88.7 89.1)
+  python  on           88.9  (89.0 88.9)
+  sum     off         131.9  (131.4 132.4)
+  sum     on          131.9  (132.2 131.6)
+  python  the same text in all 4 runs
+  sum     the same text in all 4 runs
+  essay   the same text in all 4 runs

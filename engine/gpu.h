@@ -520,6 +520,22 @@ static __device__ __forceinline__ void tlm_mma_c_at(int i, int & row, int & col)
 }
 #endif
 
+// One half of K alone (H = 0: numbers 0-15, 1: 16-31), for formats whose scale changes every 16
+#if !defined(TLM_HOST_EMU)
+template <int H>
+static __device__ __forceinline__ void tlm_mma_half(tlm_mma_c & c, const tlm_mma_a & a, const tlm_mma_b & b) {
+#if defined(TLM_MMA_GFX11)
+    c.r = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a.k[H], true, b.k[H], c.r, false);
+#elif defined(TLM_MMA_GFX12)
+    c.r = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(true, a.k[H], true, b.k[H], c.r, false);
+#else
+    tlm_mma_a z = a;                                // (NVIDIA's tile takes all 32: the other half zero)
+    z.r[H ? 0 : 2] = 0; z.r[H ? 1 : 3] = 0;
+    tlm_mma(c, z, b);
+#endif
+}
+#endif
+
 static __device__ __forceinline__ int32_t tlm_mma_c_get(const tlm_mma_c & c, int i) {
 #if defined(TLM_HOST_EMU)
     return c.v[i];

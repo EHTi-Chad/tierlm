@@ -20,6 +20,7 @@ P={'human':'please create for me a class in c++ called human. I need it to have 
 'essay':'write me a 2000 word essay about whales',
 'sum':'What is 17 + 25? Then write two short sentences about the sea.'}
 P['long']='Summarise this in five plain sentences:\n\n'+open(REPO+'/README.md',encoding='utf-8').read()[:7500]
+P['longer']='Summarise this in ten plain sentences:\n\n'+open(REPO+'/docs/ARCHITECTURE.md',encoding='utf-8').read()[:45000]      # (about 11,000 tokens: several pieces)
 a=argparse.ArgumentParser(); a.add_argument('exe'); a.add_argument('model'); a.add_argument('kv',nargs='*'); a.add_argument('--set',action='append',default=[],dest='sets')
 a.add_argument('--turns',type=int,default=1); a.add_argument('--prompts',default='python,human,essay'); a.add_argument('--n',type=int,default=600); a.add_argument('--temp',type=float,default=1.0)
 a.add_argument('--hold',action='store_true'); a.add_argument('--seed',action='store_true'); a.add_argument('--same',action='store_true'); a.add_argument('--tag',default=''); a.add_argument('--spec',default=''); o=a.parse_args()

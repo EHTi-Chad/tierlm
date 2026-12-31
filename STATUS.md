@@ -1,6 +1,6 @@
 # tierlm: status
 
-**As of Dec 30, 2026, 8:45 PM (Toronto), on `rebuild`.** Written on the 5080 PC; its commits of tonight are not pushed.
+**As of Dec 30, 2026, 9:40 PM (Toronto), on `rebuild`.** Written on the 5080 PC. Pushed up to `97cceee`; the AMD prompt kernel after it is not.
 
 ## Released
 - **0.9.17 is "Latest"** (Dec 30; NVIDIA RTX 20 to 50; code of `4e67a338`). For Qwen4 on RTX 50 five faster reply steps and the
@@ -21,11 +21,13 @@ Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090.
 **AMD: the second test zip is made, and waits for the user's results.** On the 5080 PC:
 `dist\tierlm-0.9.17-amd-test1-windows-rx9070.zip`. Start choice 1 has the faster steps, 2 is as before. They give the same text with
 AMD's choices on the 5080; nothing of it has run on an AMD card (`5080-2026-12-30-amd-steps`).
+**AMD's streamed prompt products are written, off** (`TIERLM_Q4X_PREFILL_STREAM=1`; not in that zip): the same text, prompts 5 to 12% faster with AMD's
+choices on the 5080 (`5080-2026-12-30-amd-stream`). RX 7000 and 9000 only.
 The check of 0.9.17 on the 5080 is finished: the same text, never slower, the page's VRAM figures right (`5080-2026-12-30-check-0917`).
 
 ## Next, in this order
-1. **More of the fast paths for AMD (Chad: performance work goes to ROCm too).** The streamed prompt kernels (`gemm_q8.cuh`,
-   `gemm_u8.cuh`) and the wide attention reader first: written with NVIDIA's instructions, they need an AMD version. Then `HC_READ`.
+1. **More of the fast paths for AMD (Chad: performance work goes to ROCm too).** The wide attention reader next (`attn_r.cuh`, `attn_u.cuh`), then the
+   short-prompt cut (`gemm_cut`), then `HC_READ`.
 2. **300 MB left for other programs on small cards (Chad).** First give lent experts back when another program takes card memory
    during a reply, behind a switch, off: `lend_trim` in `src/model_lend.cpp`. Then `TIERLM_APPS_MB`'s default. The laptop decides.
 3. The memory totals with several cards, on AMD and without a card: written, never seen there. With a VRAM limit the page should say so.
@@ -33,7 +35,7 @@ The check of 0.9.17 on the 5080 is finished: the same text, never slower, the pa
 5. Prompts on the 5090: 18,262 against the floor of 20,000.
 
 ## Waiting on Chad
-- **Push `rebuild`?** Tonight's commits are only on the 5080 PC.
+- **Push the AMD prompt kernel to `rebuild`?** And a second zip for the AMD user with it, or wait for his results of the first?
 - **The AMD user:** the new zip, choice 1 then 2, with the copied line of each reply, one long prompt and the `logs` folder.
 - **The 5090's card: not now, he is using it.** Ask again, say how long it takes, and keep to it.
 - **His laptop:** Qwen4 in 8-bit, then in 16-bit, with 0.9.17: is the "DeltaNet memories" error gone?
@@ -54,7 +56,7 @@ The check of 0.9.17 on the 5080 is finished: the same text, never slower, the pa
   learned scores; `lend_full_` stays set; `pf_idx16` writes into `act16p` with no overlap check.
 
 ## Exact next step
-Read `engine/kernels/gemm_q8.cuh` beside `gemm.cuh`'s AMD tile path and write its AMD version behind a switch, off. Compile with
-`scripts\check-cards.bat amd`; its logic can be run on the 5080 with `TIERLM_Q4X_TEST_AMD=1`.
+Read `engine/kernels/attn_r.cuh` and `attn_u.cuh` beside the attention AMD runs now, and write their AMD version behind a switch, off. Test it as
+`5080-2026-12-30-amd-stream` did: bits against the plain kernel, `TIERLM_Q4X_TEST_AMD=1`, a warm-up run before any text is compared.
 
 Last session transcript: `.claude/transcripts/2026-12-30_19-44_2e6bf37d.txt` (archive, search it, don't read it)

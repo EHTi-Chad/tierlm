@@ -1,0 +1,19 @@
+Q8_0  M  8192 K  2048 N  4096 | k_gemm plain   4.648 ms, tiles   3.356, streamed   1.221 | 0 outputs differ, 0 not numbers
+Q4_K  M  8192 K  2048 N  4096 | k_gemm plain   4.482 ms, tiles   3.472, streamed   1.206 | 0 outputs differ, 0 not numbers
+Q6_K  M  8192 K  2048 N  4096 | k_gemm plain   4.431 ms, tiles   4.395, streamed   1.482 | 0 outputs differ, 0 not numbers
+Q8_0  M  2048 K  8192 N  2048 | k_gemm plain   2.455 ms, tiles   1.777, streamed   0.734 | 0 outputs differ, 0 not numbers
+Q4_K  M  2048 K  8192 N  2048 | k_gemm plain   2.361 ms, tiles   1.831, streamed   0.734 | 0 outputs differ, 0 not numbers
+Q6_K  M  2048 K  8192 N  2048 | k_gemm plain   2.880 ms, tiles   2.383, streamed   0.913 | 0 outputs differ, 0 not numbers
+Q8_0  M  2048 K  2048 N   512 | k_gemm plain   0.204 ms, tiles   0.143, streamed   0.052 | 0 outputs differ, 0 not numbers
+Q4_K  M  2048 K  2048 N   512 | k_gemm plain   0.199 ms, tiles   0.148, streamed   0.058 | 0 outputs differ, 0 not numbers
+Q6_K  M  2048 K  2048 N   512 | k_gemm plain   0.191 ms, tiles   0.155, streamed   0.069 | 0 outputs differ, 0 not numbers
+Q8_0  M  3000 K  2048 N   333 | k_gemm plain   0.205 ms, tiles   0.144, streamed   0.052 | 0 outputs differ, 0 not numbers
+Q4_K  M  3000 K  2048 N   333 | k_gemm plain   0.199 ms, tiles   0.147, streamed   0.060 | 0 outputs differ, 0 not numbers
+Q6_K  M  3000 K  2048 N   333 | k_gemm plain   0.191 ms, tiles   0.153, streamed   0.071 | 0 outputs differ, 0 not numbers
+Q8_0  M    70 K  1024 N    17 | k_gemm plain   0.029 ms, tiles   0.019, streamed   0.017 | 0 outputs differ, 0 not numbers
+Q4_K  M    70 K  1024 N    17 | k_gemm plain   0.029 ms, tiles   0.019, streamed   0.019 | 0 outputs differ, 0 not numbers
+Q6_K  M    70 K  1024 N    17 | k_gemm plain   0.031 ms, tiles   0.023, streamed   0.026 | 0 outputs differ, 0 not numbers
+Q8_0  M     1 K  2048 N   130 | k_gemm plain   0.042 ms, tiles   0.025, streamed   0.020 | 0 outputs differ, 0 not numbers
+Q4_K  M     1 K  2048 N   130 | k_gemm plain   0.044 ms, tiles   0.027, streamed   0.028 | 0 outputs differ, 0 not numbers
+Q6_K  M     1 K  2048 N   130 | k_gemm plain   0.046 ms, tiles   0.029, streamed   0.030 | 0 outputs differ, 0 not numbers
+all the same bits

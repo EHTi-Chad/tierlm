@@ -105,6 +105,9 @@ it is here already in other words. The full list up to Dec 28, 2026, with every 
 - Housekeeping: a new `.cu` that includes `kcommon.cuh` gets a second `k_quant_a8`; a change to `engine/gpu.h` recompiles the
   engine; the attention's first kernel exists twice (`k_attn_prep`, `k_pf_attn_prep`); clang compiles AMD cards one after another.
 
+- AMD: a load runs in the background until its value is touched. Changing it at once (a half to a float) makes the thread wait there: keep it as loaded until it
+  is needed, and look in the machine code for `s_wait_loadcnt` before the first product.
+
 ## Processor code
 - **No `static const __m512i`, or any constant made by a constructor, in a file compiled for one processor level.** It runs
   while the program loads and stops it on PCs without AVX-512 (`cpu_start_check.py` finds it).

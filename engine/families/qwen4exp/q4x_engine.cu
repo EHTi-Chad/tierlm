@@ -41,6 +41,7 @@
 #include "../../kernels/mla.cuh"
 #include "../../kernels/gemm_fp4.cuh"
 #include "../../kernels/gemm_u8.cuh"
+#include "../../kernels/gemm_st.cuh"
 #include "../../kernels/gemm_i8.cuh"
 #include "../../kernels/gemm_i8o.cuh"
 #if defined(TLM_NV4)
@@ -2950,6 +2951,9 @@ public:
     uint8_t * u8buf = nullptr;
     size_t u8_room = 0;
     int u8_min = 192;                                   // (tokens from which it pays; TIERLM_Q4X_UNPACK_MIN)
+    // TIERLM_Q4X_PREFILL_STREAM=1: AMD's streamed products (gemm_st.cuh: RX 7000 and 9000), Q8_0 as it is and the other types unpacked once a piece into u8buf; the
+    // same bits as k_gemm. Off unless asked for, until an AMD card has run it. Under TIERLM_Q4X_TEST_AMD it runs on an NVIDIA card
+    bool pf_st = false;
     // TIERLM_Q4X_PREFILL_I8=1: dense products in whole numbers over 128, not scaled every 16 or 32 (the two above; gemm_i8.cuh: both sides rounded once more, about
     // twice as fast). Off: run with Qwen4 NVFP4 only (5080-2026-12-28-prefill). Its rewritten weights and inputs have their own place on the card
     bool pf_i8 = false;
@@ -3118,6 +3122,43 @@ public:
         }
 #endif
         if (parts != 1) return fail(std::string(what) + ": pieces of a row need the streamed kernel");
+#if !defined(TLM_HOST_EMU)
+        if (pf_st && !grouped && gemm_st_ok(p)) {
+            static bool told = false;
+            auto ran = [&] { if (!told) { told = true; std::fprintf(stderr, "engine: prompts: the streamed products have run (%s, %s)\n", what, qtype_info(w.type).name); } return err.empty(); };
+            auto grid = [&](int M) { return dim3((unsigned) ((N + kGstB - 1) / kGstB), (unsigned) ((M + kGstB - 1) / kGstB)); };
+            if (w.type == T_Q8_0) {
+                go("k_gemm_st<Q8_0>", k_gemm_st<true, false, false>, grid(p.M), dim3(kGstThreads), gemm_st_smem(), p);
+                return ran();
+            }
+            bool known = false;
+            switch (w.type) {
+#define X(T) case T: known = gu8_type<T>(); break;
+                Q4_TYPES(X)
+#undef X
+                default: break;
+            }
+            const int64_t rb = gu8_row_bytes(K);
+            const int most = u8buf && N >= u8_min ? (int) std::min<int64_t>((int64_t) u8_room / rb / kGstB * kGstB, 65536 - kGstB) : 0;
+            if (known && most > 0) {
+                for (int r0 = 0; r0 < p.M; r0 += most) {
+                    GemmArgs q = p;
+                    q.M = std::min(most, p.M - r0); q.w = u8buf; q.row_bytes = rb; q.y = p.y + r0;
+                    const uint8_t * from = p.w + (int64_t) r0 * p.row_bytes;
+                    const dim3 ug((unsigned) ((K / 16 + 255) / 256), (unsigned) q.M);
+                    switch (w.type) {
+#define X(T) case T: if constexpr (gu8_type<T>()) { \
+                        go("k_gu8_unpack<" #T ">", k_gu8_unpack<T>, ug, dim3(256), 0, from, p.row_bytes, K, u8buf); \
+                        go("k_gemm_st<" #T ">", k_gemm_st<false, Split16<T>::v, W<T>::OFF>, grid(q.M), dim3(kGstThreads), gemm_st_smem(), q); } break;
+                        Q4_TYPES(X)
+#undef X
+                        default: break;
+                    }
+                }
+                return ran();
+            }
+        }
+#endif
 #if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
         if (pf_u8 && !grouped && N >= u8_min && gemm_u8_ok(p)) {
             bool known = false;
@@ -4448,6 +4489,17 @@ public:
 #else
         if (test_amd() && !tiles_check()) return false;
 #endif
+        if (env_asked("TIERLM_Q4X_PREFILL_STREAM")) {
+            const char * why = !tiles_ok ? "the card's matrix units aren't there, or not as expected" : nullptr;
+#if !defined(TLM_HIP)
+            if (!why && !test_amd()) why = "an NVIDIA card has its own";
+            for (const void * k : {(const void *) k_gemm_st<true, false, false>, (const void *) k_gemm_st<false, true, false>, (const void *) k_gemm_st<false, false, true>, (const void *) k_gemm_st<false, false, false>})
+                if (!why && cudaFuncSetAttribute(k, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) gemm_st_smem()) != cudaSuccess) { (void) cudaGetLastError(); why = "the card refused a kernel's shared memory"; }
+#endif
+            pf_st = !why;
+            if (const char * me = std::getenv("TIERLM_Q4X_UNPACK_MIN")) u8_min = std::max(1, std::atoi(me));
+            std::fprintf(stderr, "engine: prompts: streamed products on the matrix units %s%s\n", why ? "asked for, not used: " : "as asked", why ? why : "");
+        }
         // k_hc_down keeps a window's 8-bit copy in shared memory: 48 KB at 16 tokens, past the default with its scratch
         if (cudaFuncSetAttribute((const void *) k_hc_down<T_Q8_0>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) hc_down_smem(WMAX, E) + 1024) != cudaSuccess) {
             (void) cudaGetLastError(); hc_down_on = false;
@@ -4708,7 +4760,9 @@ public:
                 else std::fprintf(stderr, "engine: prompts: dense products in whole numbers (%.0f MB on the card)\n", (i8w_room + i8x_room) / 1e6);
             }
         }
-        if (pf_u8 && o.prompts) {                           // (its place, when a dense matrix has a type that is unpacked)
+#endif
+#if !defined(TLM_HOST_EMU)
+        if ((pf_u8 || pf_st) && o.prompts) {                // (its place, when a dense matrix has a type that is unpacked)
             const char * of = nullptr;
             auto see = [&](const Mat & w) {
                 if (!w.data && !w.nb1) return;
@@ -5347,9 +5401,10 @@ public:
 
     ~Impl() override {
 #if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
-        if (u8buf || i8w || bf_wi) { std::string e8; (void) r_sync(stream, e8); if (u8buf) r_free(u8buf); if (i8w) r_free(i8w); if (bf_wi) r_free(bf_wi); }
+        if (i8w || bf_wi) { std::string e8; (void) r_sync(stream, e8); if (i8w) r_free(i8w); if (bf_wi) r_free(bf_wi); }
 #endif
 #if !defined(TLM_HOST_EMU)
+        if (u8buf) { std::string e8; (void) r_sync(stream, e8); r_free(u8buf); }
         (void) dfl_drop_ahead();
         if (bs_fly) cudaStreamSynchronize(stream);
         for (auto & g : bsgraphs) if (g) cudaGraphExecDestroy(g);
