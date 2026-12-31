@@ -18,11 +18,10 @@ Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090.
 | ms a check | 6.5 | about 7.2 | 7.22 | |
 
 ## Current task
-**AMD: the second test zip is made, and waits for the user's results.** On the 5080 PC:
-`dist\tierlm-0.9.17-amd-test1-windows-rx9070.zip`. Start choice 1 has the faster steps, 2 is as before. They give the same text with
-AMD's choices on the 5080; nothing of it has run on an AMD card (`5080-2026-12-30-amd-steps`).
-**AMD's streamed prompt products are written, off** (`TIERLM_Q4X_PREFILL_STREAM=1`; not in that zip): the same text, prompts 5 to 12% faster with AMD's
-choices on the 5080 (`5080-2026-12-30-amd-stream`). RX 7000 and 9000 only.
+**AMD: a new test zip is made, and waits for the user's results.** On the 5080 PC: `dist\tierlm-0.9.17-amd-test2-windows-rx9070.zip` (it replaces `amd-test1`).
+Start choice 1 has the faster steps and the new streamed prompt products (`TIERLM_Q4X_PREFILL_STREAM=1`, RX 7000 and 9000, off by default), 3 the same without those
+products, 2 is as before, 4 without the matrix units. With AMD's choices on the 5080: the same text, prompts 5 to 12% faster from the products alone
+(`5080-2026-12-30-amd-stream`, `5080-2026-12-30-amd-steps`). Nothing of it has run on an AMD card.
 The check of 0.9.17 on the 5080 is finished: the same text, never slower, the page's VRAM figures right (`5080-2026-12-30-check-0917`).
 
 ## Next, in this order
@@ -35,8 +34,8 @@ The check of 0.9.17 on the 5080 is finished: the same text, never slower, the pa
 5. Prompts on the 5090: 18,262 against the floor of 20,000.
 
 ## Waiting on Chad
-- **Push the AMD prompt kernel to `rebuild`?** And a second zip for the AMD user with it, or wait for his results of the first?
-- **The AMD user:** the new zip, choice 1 then 2, with the copied line of each reply, one long prompt and the `logs` folder.
+- **Push `rebuild`?** Everything after `97cceee` is only on the 5080 PC.
+- **The AMD user:** the `amd-test2` zip, choice 1 then 2, with the copied line of each reply, one long prompt and the `logs` folder.
 - **The 5090's card: not now, he is using it.** Ask again, say how long it takes, and keep to it.
 - **His laptop:** Qwen4 in 8-bit, then in 16-bit, with 0.9.17: is the "DeltaNet memories" error gone?
 - Update his preview? It has an older build with the same switches set; only its label says 0.9.13-dev.

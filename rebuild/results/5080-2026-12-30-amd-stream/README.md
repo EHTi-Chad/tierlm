@@ -1,7 +1,7 @@
 # AMD's streamed prompt products (`TIERLM_Q4X_PREFILL_STREAM=1`): written, the same bits, off (Dec 30, 2026, 5080 PC)
 
 Claude's work, not confirmed by Chad. **Nothing here has run on an AMD card.** The times are an RTX 5080 making AMD's choices (`TIERLM_Q4X_TEST_AMD=1`): they show
-the logic is right and the shape is faster, not what a Radeon will do. Not in the `0.9.17-amd-test1` zip.
+the logic is right and the shape is faster, not what a Radeon will do. In the `0.9.17-amd-test2` zip, not in `amd-test1`.
 
 ## What it is
 `engine/kernels/gemm_st.cuh`, our AMD version of `gemm_q8.cuh` and `gemm_u8.cuh`, for cards with matrix units (RX 7000 and 9000). RX 5000 and 6000 have none: nothing changes there.
@@ -38,6 +38,11 @@ Much less than the kernel's own gain: the dense products are only part of a prom
 ## AMD's compiler
 `check-cards.bat amd`: all 11 targets and the RX 9070 app. `nvidia`: RTX 20 to 50. In the machine code (gfx1201, gfx1100) nothing waits for the next stage's loads before
 the first product, and no registers go to memory: 131 to 179 of 256 used.
+
+## The zip with it: `dist\tierlm-0.9.17-amd-test2-windows-rx9070.zip` (replaces `amd-test1`; not published)
+284,781,450 bytes, SHA-256 `e7cf13e108b4ef3e35c90ef5bb43c8f3c1987c57e42299d55aaaebce5409f4f3`, engine code of `5d8a4dd`, gfx1201 alone (RX 9070 XT, 9070, 9070 GRE).
+Start choices: 1 everything; 2 as his last test; 3 as 1 without the streamed products; 4 no matrix units. Checked here, without an AMD card: it unpacks, the program starts and
+its page opens, the four choices set those switches (from a copy of the start file that prints them), and no private name or folder was found in it.
 
 ## Not tested
 Any AMD card; the other families; a card held to less VRAM; the short-prompt cut (`gemm_cut`, still NVIDIA only).
