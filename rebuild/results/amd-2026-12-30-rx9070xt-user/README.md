@@ -18,4 +18,8 @@ Swift IQ3_XXS at 128K q8_0 wrote 49.8 and read 596.
 - Our 5080 with AMD's missing paths switched off read a 381-token prompt at 746 tok/s, so the missing paths alone don't explain 177.
 - **Not known:** whether the text reads right, long prompts, whole replies, pictures, which start choice (1 or 2) was used.
 
+**Why the line says only 10 to 11 GB of VRAM on a 16 GB card:** it counts the model's weights alone. Worked out, not measured there: context
+memory about 3.0 GB (128K f16, as measured with Qwen4 on the 5090) or 3.2 GB (256K q8_0), the drafter 0.5 to 0.8 GB, and the rest, 1.5 to 2 GB, for the
+engine's working memory and 512 MB for other programs. Experts lent after the load are not in the line either. The log settles it.
+
 To ask for: is the text right; the `logs` folder; Swift IQ3_XXS again at 128K f16; one long prompt.
