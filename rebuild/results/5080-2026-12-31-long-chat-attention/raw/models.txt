@@ -1,0 +1,13 @@
+-- Qwen3 4B
+old    q8_0  1643 tok: 7.2 ms   24852 tok: 21.1 ms = 47 tok/s | 0.600 ms per 1,000
+new    q8_0  1643 tok: 6.9 ms same   24852 tok: 15.7 ms = 64 tok/s same | 0.379 ms per 1,000
+new+84 q8_0  1643 tok: 7.0 ms same   24852 tok: 13.9 ms = 72 tok/s DIFFERENT | 0.297 ms per 1,000
+-- Qwen3.5 9B
+old    f16   1652 tok: 11.3 ms   25764 tok: 13.8 ms = 73 tok/s | 0.102 ms per 1,000
+old    q8_0  1652 tok: 11.4 ms   25764 tok: 14.8 ms = 67 tok/s | 0.142 ms per 1,000
+new    f16   1652 tok: 11.3 ms same   25764 tok: 13.3 ms = 75 tok/s same | 0.080 ms per 1,000
+new    q8_0  1652 tok: 11.3 ms same   25764 tok: 13.3 ms = 75 tok/s same | 0.081 ms per 1,000
+new+84 f16   1652 tok: 11.4 ms DIFFERENT   25764 tok: 12.8 ms = 78 tok/s same | 0.060 ms per 1,000
+new+84 q8_0  1652 tok: 11.4 ms same   25764 tok: 12.8 ms = 78 tok/s same | 0.060 ms per 1,000
+-- Qwen4 spilling to RAM
+(the quick build has no kernels for UD-Q4_K_M's weights: refused; NVFP4 in nv.txt)

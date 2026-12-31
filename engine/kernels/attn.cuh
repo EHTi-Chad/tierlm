@@ -456,6 +456,143 @@ __global__ void __launch_bounds__(256) k_attn(const AttArgs p) {
     tlm_pdl_trigger();
 }
 
+// PER numbers in a row from i0 (a multiple of PER; PER 2, 4 or 8), read with as few loads as their alignment allows: kv_get's numbers
+template <int KV, int PER>
+static __device__ __forceinline__ void kv_run(const uint8_t * row, int i0, float * out) {
+    if (KV == KV_F16) {
+#pragma unroll
+        for (int j = 0; j < PER; j += 2) {
+            const uint32_t w = *(const uint32_t *) (row + 2 * (i0 + j));
+            out[j] = h2f_d((uint16_t) (w & 0xffffu)); out[j + 1] = h2f_d((uint16_t) (w >> 16));
+        }
+    } else if (KV == KV_Q8_0) {
+        const uint8_t * b = row + (i0 / 32) * 34;
+        const float s = h2f_d(ld16(b));
+#pragma unroll
+        for (int j = 0; j < PER; j += 2) {
+            const uint32_t w = ld16(b + 2 + i0 % 32 + j);
+            out[j] = s * (float) (int8_t) (w & 0xffu); out[j + 1] = s * (float) (int8_t) (w >> 8);
+        }
+    } else if (KV == KV_Q4_0) {
+        const uint8_t * b = row + (i0 / 32) * 18;
+        const float s = h2f_d(ld16(b));
+        const int l = i0 % 32, sh = l < 16 ? 0 : 4;
+#pragma unroll
+        for (int j = 0; j < PER; j += 2) {
+            const uint32_t w = (uint32_t) ld16(b + 2 + l % 16 + j) >> sh;
+            out[j] = s * (float) ((int) (w & 15u) - 8); out[j + 1] = s * (float) ((int) ((w >> 8) & 15u) - 8);
+        }
+    } else
+#pragma unroll
+        for (int j = 0; j < PER; ++j) out[j] = kv_get(KV, row, i0 + j);
+}
+
+// k_attn for groups of at most GM query heads (4 or 8; 16 works, but is slower), known when it is compiled: the sums stay in registers, and numbers are read several at
+// once. The same operations in the same order as k_attn: the same bits.
+template <int HD, int KV, int GM>
+__global__ void __launch_bounds__(256) k_attn_w(const AttArgs p) {
+    constexpr int NW = 8, TILE = 32, PER = HD / 32;
+    TLM_SHARED float qs[GM * HD];
+    TLM_SHARED float sc[TILE][GM];
+    TLM_SHARED float mrun[GM], lrun[GM], alpha[GM];
+    TLM_SHARED int pidx[TILE];
+    tlm_pdl_wait();
+    tlm_pdl_trigger();                              // (early: the next launch is scheduled now; it waits for this one to finish)
+    const int n = win_n(p.n_dev);
+    const int g = (int) blockIdx.x, split = (int) blockIdx.y, c = (int) blockIdx.z;
+    if (c >= n) return;
+    const int G = p.n_head / p.n_kv;
+    const int pos = p.pos[c];
+    const int64_t bs = cell0(p.base_c, c);
+    const uint8_t * k_cache = p.k_cache + bs * p.k_cell, * v_cache = p.v_cache + bs * p.v_cell;
+    const bool sparse = p.info && p.info[2 * c];
+    const int L = sparse ? p.info[2 * c + 1] : pos + 1;
+    const int S = p.split > 0 ? p.split : kAttSplit;
+    int chunk = (L + S - 1) / S;
+    if (p.min_chunk > chunk) chunk = p.min_chunk;
+    const int c0 = split * chunk, c1 = L < c0 + chunk ? L : c0 + chunk;
+    const int64_t hb = kv_row_bytes(KV, HD);
+    for (int i = (int) threadIdx.x; i < G * HD; i += (int) blockDim.x) qs[i] = p.q[(size_t) c * p.q_stride + (size_t) g * G * HD + i];
+    if ((int) threadIdx.x < GM) { mrun[threadIdx.x] = -INFINITY; lrun[threadIdx.x] = 0.0f; }
+    float acc[GM];
+#pragma unroll
+    for (int h = 0; h < GM; ++h) acc[h] = 0.0f;
+    __syncthreads();
+    const int lane = tlm_lane(), wk = (int) threadIdx.x / TLM_WS;
+    const int nb = (pos + 1) / p.R, top_span = sparse ? L - (pos - nb * p.R + 1) : 0;
+    const int * sel = p.sel ? p.sel + (size_t) c * p.sel_stride : nullptr;
+    for (int t0 = c0; t0 < c1; t0 += TILE) {
+        const int nt = TILE < c1 - t0 ? TILE : c1 - t0;
+        if ((int) threadIdx.x < nt) {
+            const int i = t0 + (int) threadIdx.x;
+            pidx[threadIdx.x] = !sparse ? i : i < top_span ? sel[i / p.R] * p.R + i % p.R : nb * p.R + (i - top_span);
+        }
+        __syncthreads();
+        {                                                              // the warp's 4 cells read together
+            float ks[TILE / NW][PER];
+#pragma unroll
+            for (int r = 0; r < TILE / NW; ++r) if (wk + r * NW < nt) kv_run<KV, PER>(k_cache + (int64_t) pidx[wk + r * NW] * p.k_cell + g * hb, lane * PER, ks[r]);
+#pragma unroll
+            for (int h = 0; h < GM; ++h) {
+                if (h >= G) break;
+                float q[PER];
+#pragma unroll
+                for (int j = 0; j < PER; ++j) q[j] = qs[h * HD + lane * PER + j];
+#pragma unroll
+                for (int r = 0; r < TILE / NW; ++r)
+                    if (wk + r * NW < nt) {
+                        float d = 0.0f;
+#pragma unroll
+                        for (int j = 0; j < PER; ++j) d = tlm_fma(ks[r][j], q[j], d);
+                        d = tlm_warp_sum(d);
+                        if (lane == 0) sc[wk + r * NW][h] = d * p.scale;
+                    }
+            }
+        }
+        __syncthreads();
+        if ((int) threadIdx.x < G) {                                   // running max and sum, each score's weight
+            const int h = (int) threadIdx.x;
+            float mx = mrun[h];
+            for (int tt = 0; tt < nt; ++tt) mx = k_fmax(mx, sc[tt][h]);
+            const float a = k_exp(mrun[h] - mx);
+            float l = lrun[h] * a;
+            for (int tt = 0; tt < nt; ++tt) { const float e = k_exp(sc[tt][h] - mx); sc[tt][h] = e; l += e; }
+            mrun[h] = mx; lrun[h] = l; alpha[h] = a;
+        }
+        __syncthreads();
+        const int d = (int) threadIdx.x;                               // (256 threads >= HD: one number a thread)
+        if (d < HD) {
+#pragma unroll
+            for (int h = 0; h < GM; ++h) if (h < G) acc[h] *= alpha[h];
+            constexpr int GS = GM <= 4 ? 32 : GM <= 8 ? 16 : 8;        // cells read together, as many as the registers hold
+#pragma unroll 1
+            for (int r0 = 0; r0 < nt; r0 += GS) {
+                float vv[GS];
+#pragma unroll
+                for (int r = 0; r < GS; ++r) vv[r] = r0 + r < nt ? kv_get(KV, v_cache + (int64_t) pidx[r0 + r] * p.v_cell + g * hb, d) : 0.0f;
+#pragma unroll
+                for (int r = 0; r < GS; ++r)
+                    if (r0 + r < nt) {
+#pragma unroll
+                        for (int h = 0; h < GM; ++h) if (h < G) acc[h] = tlm_fma(sc[r0 + r][h], vv[r], acc[h]);
+                    }
+            }
+        }
+        __syncthreads();
+    }
+    const size_t po = (size_t) c * p.n_head * S;
+    if ((int) threadIdx.x < HD) {
+#pragma unroll
+        for (int h = 0; h < GM; ++h)
+            if (h < G) p.part_o[((po + (size_t) (g * G + h) * S + split)) * HD + threadIdx.x] = acc[h];
+    }
+    if ((int) threadIdx.x < G) {
+        p.part_m[po + (size_t) (g * G + threadIdx.x) * S + split] = mrun[threadIdx.x];
+        p.part_l[po + (size_t) (g * G + threadIdx.x) * S + split] = lrun[threadIdx.x];
+    }
+    tlm_pdl_trigger();
+}
+
 struct AttCombArgs {
     const float * part_o, * part_m, * part_l;
     const float * qg; int qg_stride;                // the gates: head h's at qg + c * qg_stride + h * 2 hd + hd (null: no gate)

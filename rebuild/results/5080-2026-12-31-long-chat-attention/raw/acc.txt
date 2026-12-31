@@ -1,0 +1,7 @@
+f16 old      identical words  6000 of 6000 | drift 0.00000 (second half 0.00000) | same top word 100.00% | perplexity 10.286
+f16 new      identical words  6000 of 6000 | drift 0.00000 (second half 0.00000) | same top word 100.00% | perplexity 10.286
+f16 new 84   identical words    32 of 6000 | drift 0.00073 (second half 0.00076) | same top word 98.75% | perplexity 10.292
+f32 old      identical words     0 of 6000 | drift 0.00082 (second half 0.00083) | same top word 98.50% | perplexity 10.292
+q8_0 old     identical words     0 of 6000 | drift 0.00107 (second half 0.00109) | same top word 98.25% | perplexity 10.292
+q8_0 new 84  identical words     0 of 6000 | drift 0.00104 (second half 0.00104) | same top word 97.95% | perplexity 10.285
+q4_0 new 84  identical words     0 of 6000 | drift 0.06380 (second half 0.06971) | same top word 86.07% | perplexity 10.841

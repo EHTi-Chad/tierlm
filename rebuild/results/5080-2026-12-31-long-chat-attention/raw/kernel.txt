@@ -1,0 +1,18 @@
+split 84
+Llama 3B f16           L  24000  old 0.222 ms  442 GB/s | new 0.167 ms  590 GB/s same bits
+Llama 3B q8_0          L  24000  old 0.211 ms  247 GB/s | new 0.153 ms  341 GB/s same bits
+Llama 3B q4_0          L  24000  old 0.214 ms  129 GB/s | new 0.155 ms  178 GB/s same bits
+Qwen4 f16              L   2048  old 0.017 ms  253 GB/s | new 0.014 ms  299 GB/s same bits
+Qwen4 q8_0             L   2048  old 0.018 ms  123 GB/s | new 0.018 ms  126 GB/s same bits
+Qwen3.5-9B q8_0        L  24000  old 0.202 ms  259 GB/s | new 0.127 ms  412 GB/s same bits
+8 heads a group f16    L  24000  old 0.125 ms  394 GB/s | new 0.153 ms  320 GB/s same bits
+8 heads a group q8_0   L  24000  old 0.136 ms  192 GB/s | new 0.121 ms  216 GB/s same bits
+8 heads a group q4_0   L  24000  old 0.144 ms   96 GB/s | new 0.127 ms  109 GB/s same bits
+8 heads a group q5_0   L  24000  old 0.150 ms  113 GB/s | new 0.242 ms   70 GB/s same bits
+16 heads a group f16   L  24000  old 0.121 ms  204 GB/s | new 0.130 ms  188 GB/s same bits
+Llama 3B f32           L  24000  old 0.254 ms  775 GB/s | new 0.228 ms  863 GB/s same bits
+3 chats f16            L  24000  old 0.650 ms  454 GB/s | new 0.485 ms  608 GB/s same bits
+3 chats q8_0           L  24000  old 0.620 ms  253 GB/s | new 0.451 ms  347 GB/s same bits
+3 chats, Qwen4 q8_0    L  24000  old 0.346 ms  227 GB/s | new 0.372 ms  210 GB/s same bits
+sparse f16             L  24000  old 0.022 ms  187 GB/s | new 0.017 ms  240 GB/s same bits
+sparse, 3 chats q8_0   L  24000  old 0.045 ms  148 GB/s | new 0.051 ms  132 GB/s same bits

@@ -627,6 +627,15 @@ public:
     // than in a plain step and greedy output could change with guessing (WHY_IT_CIRCLED rule 3). Measured here: P only,
     // windows 2-16 bit-identical to one token at a time (57/57); T from 4, 20/57 (logits up to 1.8e-2 apart).
     // attention parts a token (TIERLM_Q4X_ATT_SPLIT=128: up to 128 parts of 64+ cells; default 32: the fixed 32 parts as before)
+    // TIERLM_Q4X_ATTN_WIDE=1: replies' attention with k_attn_w (heads of 128 and 256; the families with a recipe of their own keep k_attn): the same bits.
+    // 2: that, and a span cut into as many parts as the card has cores (TIERLM_Q4X_ATT_SPLIT unset): faster in long chats; sums in another order, so
+    // rounding differs. Off unless asked for (5080-2026-12-31-long-chat-attention).
+    const int attn_wide = std::getenv("TIERLM_Q4X_ATTN_WIDE") ? std::atoi(std::getenv("TIERLM_Q4X_ATTN_WIDE")) : 0;
+    bool attn_w_told = false;
+    // (k_attn was faster for groups of 16 heads, for q5_0, and for groups of 8 heads of 128 in f16 and f32)
+    bool attn_w_for(int group, int kv, int hd) const {
+        return attn_wide > 0 && (hd == 128 || hd == 256) && kv != KV_Q5_0 && (group <= 4 || (group <= 8 && (hd == 256 || kv == KV_Q8_0 || kv == KV_Q4_0)));
+    }
     int att_split = [] { const char * e = std::getenv("TIERLM_Q4X_ATT_SPLIT"); const int v = e ? std::atoi(e) : 32; return v < 1 ? 1 : v > 512 ? 512 : v; }();
  float * mix4_vpart = nullptr; int * mix4_cnt = nullptr;   // k_hc_mix4's scratch (TIERLM_Q4X_HC_MIX4=1; default: k_hc_mix)
     // (TIERLM_Q4X_Q8S=1: the staged Q8_0 product; off by default: 0.14 ms slower than k_wgemv_epi on the 5090, Dec 21)
@@ -1266,6 +1275,10 @@ public:
             at.q = qbuf; at.q_stride = nh * hd; at.k_cache = ap.k_cache; at.v_cache = ap.v_cache; at.k_cell = ap.k_cell; at.v_cell = ap.v_cell;
             at.part_o = part_o; at.part_m = part_m; at.part_l = part_l; at.n_head = nh; at.n_kv = nkv;
             at.scale = m.kq_scale > 0 ? m.kq_scale : 1.0f / std::sqrt((float) hd); at.R = L.qsa_ratio ? L.qsa_ratio : 1; at.pos = pos; at.n_dev = &cur->n; at.base_c = sh_base();
+            if (!attn_w_told && attn_w_for(nh / nkv, m.kv_type, hd)) {
+                attn_w_told = true;
+                std::fprintf(stderr, "engine: replies' attention with the second kernel, a span in up to %d parts (TIERLM_Q4X_ATTN_WIDE=%d)\n", att_split, attn_wide);
+            }
             at.split = att_split; at.min_chunk = att_split != kAttSplit ? 64 : 0;   // (parts of 64+ cells, up to att_split of them)
             at.group = group_reads & 2 ? 1 : 0;
             if (L.qsa_ratio) {
@@ -1279,7 +1292,9 @@ public:
                 at.sel = qsel; at.sel_stride = top; at.info = qinfo;
             }
             switch (m.kv_type) {
-#define X(KV, NM) case KV: if (hd == 256) go("k_attn<256," NM ">", k_attn<256, KV>, dim3(nkv, att_split, W), dim3(256), 0, at); \
+#define X(KV, NM) case KV: if (attn_w_for(nh / nkv, KV, hd) && hd == 256) { if (nh / nkv <= 4) go("k_attn_w<256,4," NM ">", k_attn_w<256, KV, 4>, dim3(nkv, att_split, W), dim3(256), 0, at); else go("k_attn_w<256,8," NM ">", k_attn_w<256, KV, 8>, dim3(nkv, att_split, W), dim3(256), 0, at); } \
+                           else if (attn_w_for(nh / nkv, KV, hd) && hd == 128) { if (nh / nkv <= 4) go("k_attn_w<128,4," NM ">", k_attn_w<128, KV, 4>, dim3(nkv, att_split, W), dim3(256), 0, at); else go("k_attn_w<128,8," NM ">", k_attn_w<128, KV, 8>, dim3(nkv, att_split, W), dim3(256), 0, at); } \
+                           else if (hd == 256) go("k_attn<256," NM ">", k_attn<256, KV>, dim3(nkv, att_split, W), dim3(256), 0, at); \
                            else if (hd == 64) go("k_attn<64," NM ">", k_attn<64, KV>, dim3(nkv, att_split, W), dim3(256), 0, at); \
                            else           go("k_attn<128," NM ">", k_attn<128, KV>, dim3(nkv, att_split, W), dim3(256), 0, at); break;
                 KV_TYPES(X)
@@ -3865,7 +3880,9 @@ public:
             at.split = att_split; at.min_chunk = att_split != kAttSplit ? 64 : 0;
             at.sel = qsel; at.sel_stride = top; at.info = qinfo;
             switch (m.kv_type) {
-#define X(KV, NM) case KV: if (hd == 256) go("k_attn<256," NM ">", k_attn<256, KV>, dim3(nkv, att_split, W), dim3(256), 0, at); \
+#define X(KV, NM) case KV: if (attn_w_for(nh / nkv, KV, hd) && hd == 256) { if (nh / nkv <= 4) go("k_attn_w<256,4," NM ">", k_attn_w<256, KV, 4>, dim3(nkv, att_split, W), dim3(256), 0, at); else go("k_attn_w<256,8," NM ">", k_attn_w<256, KV, 8>, dim3(nkv, att_split, W), dim3(256), 0, at); } \
+                           else if (attn_w_for(nh / nkv, KV, hd) && hd == 128) { if (nh / nkv <= 4) go("k_attn_w<128,4," NM ">", k_attn_w<128, KV, 4>, dim3(nkv, att_split, W), dim3(256), 0, at); else go("k_attn_w<128,8," NM ">", k_attn_w<128, KV, 8>, dim3(nkv, att_split, W), dim3(256), 0, at); } \
+                           else if (hd == 256) go("k_attn<256," NM ">", k_attn<256, KV>, dim3(nkv, att_split, W), dim3(256), 0, at); \
                            else if (hd == 64) go("k_attn<64," NM ">", k_attn<64, KV>, dim3(nkv, att_split, W), dim3(256), 0, at); \
                            else           go("k_attn<128," NM ">", k_attn<128, KV>, dim3(nkv, att_split, W), dim3(256), 0, at); break;
                 KV_TYPES(X)
@@ -4602,6 +4619,7 @@ public:
 #endif
         // the grids' block counts follow the card's SMs / CUs (CUDA and HIP alike)
         if (cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, o.device) != cudaSuccess || sms < 1) { (void) cudaGetLastError(); sms = 8; }
+        if (attn_wide > 1 && !family && !std::getenv("TIERLM_Q4X_ATT_SPLIT")) att_split = std::min(512, std::max(kAttSplit, sms));   // (before the part buffers are taken)
         reply_switches();
         if (!tlm_check_wave(o.device)) return fail("the card's wave size isn't the build's (32)");
 #if defined(TLM_HIP)

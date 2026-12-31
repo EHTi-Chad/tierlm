@@ -1,0 +1,4 @@
+old    f16   1194 tok: 11.5 ms   18313 tok: 11.7 ms = 86 tok/s | 0.008 ms per 1,000
+new+84 f16   1194 tok: 8.0 ms DIFFERENT   18313 tok: 8.3 ms = 121 tok/s DIFFERENT | 0.019 ms per 1,000
+old    f16   1194 tok: 7.8 ms DIFFERENT   18313 tok: 8.1 ms = 123 tok/s DIFFERENT | 0.015 ms per 1,000
+new+84 f16   1194 tok: 7.9 ms DIFFERENT   18313 tok: 8.1 ms = 124 tok/s DIFFERENT | 0.009 ms per 1,000
