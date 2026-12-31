@@ -34,5 +34,9 @@ Greedy texts can't be compared word for word here: when an expert moves changes 
 Compiled for sm_75, 86, 89 and 120. Here: it unpacks, both choices set the right switches and folders, the page opens, nothing private in it (`raw/room-zip-check.sh`). Its own program on the 5080, 300 MB and give-back,
 704 MB taken during the reply: 210.3 tok/s, 517 experts given back and lent again; the next reply 300.7.
 
+## Before 300 MB becomes the default
+A load notes how much memory to keep for the next one (`+app` in the note's name, `src/model/load.cpp`), without the amount kept for others: old notes would keep 512. The name must change with the default. The test zip gives each choice a folder of its own.
+Published: `v0.9.17-room-test1`, pre-release, Dec 31.
+
 ## Not tested
 A real 8 GB card; the 5090; a real program (a game, a browser) instead of the test's; other models; AMD (not compiled for it, and whether lending runs there is not known); several chats; Linux.

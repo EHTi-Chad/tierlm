@@ -43,6 +43,8 @@ it is here already in other words. The full list up to Dec 28, 2026, with every 
 - A "RAM pool" test counts only if its log has a `RAM pool:` line. To force the SSD set both `TIERLM_TEST_PC_RAM_MB=total,free`
   and `TIERLM_RAM_POOL_MB`; `tierlm-logits` makes a pool only with `TIERLM_HOT=live`; a pool needs 512 places.
 - `TIERLM_VRAM_MB` works in `tierlm-logits` only. Try a plan without loading: `TIERLM_PLACEMENT_RECORD`, then `placement_replay`.
+- On Windows a program is told its own share of the card's free memory: it sees another program's need only when the card is really full. A
+  smaller card can't be imitated for that with a VRAM limit.
 - Try each reader at 128K, f16, on the smallest card before switching it on: q4_0 hid a refused load.
 - A faster prompt reader can make replies slower (its memory pushes experts out): time an 800-token reply after a long prompt
   (`long-reply.py`), and choose piece sizes in a chat (`mix.sh`), not in the bare timing.
