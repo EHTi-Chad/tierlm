@@ -1,6 +1,6 @@
 # tierlm: status
 
-**As of Dec 31, 2026, 10:42 AM (Toronto), on `rebuild`.** Written on the 5080 PC. Pushed up to `0acc094`; the measurement of AMD's experts and the give-back of lent experts after it are not.
+**As of Dec 31, 2026, 10:54 AM (Toronto), on `rebuild`.** Written on the 5080 PC. Pushed up to `0acc094`; AMD's experts measured, the give-back of lent experts and the laptop's test zip after it are not.
 
 ## Released
 - **0.9.17 is "Latest"** (Dec 30; NVIDIA RTX 20 to 50; code of `4e67a338`). For Qwen4 on RTX 50 five faster reply steps and the
@@ -29,7 +29,8 @@ Both round differently, about as much as NVIDIA's own reader. Nothing of it has 
    on the 5080 (`5080-2026-12-31-amd-mixers`). The experts' part is measured (`5080-2026-12-31-amd-experts`): in normal use the card waits 0.3 to 4 ms a check for the processor, sharing and the matrix units gain nothing there,
    and a check takes about as long as with NVIDIA's choices. So for replies: the user's results first. The faster router: no gain, left off.
 2. **300 MB left for other programs on small cards (Chad).** Written, off: `TIERLM_LEND_GIVE=1` gives lent experts back when another program takes card memory during a reply. On the 5080 such a reply ran at 218 to 234 tok/s with it,
-   127 to 139 without (`5080-2026-12-31-give-back`). Left: the laptop with it and `TIERLM_APPS_MB=300` (an 8 GB card can't be imitated here), which needs a test zip; then both defaults, Chad's decision. With a new default the load's note (`+app` key in `load.cpp`) needs a new name, or old notes keep 512.
+   127 to 139 without (`5080-2026-12-31-give-back`). **Its test zip is ready, on this PC only:** `dist\tierlm-0.9.17-room-test1-windows-nvidia.zip` (code of `1fdeac5`, RTX 20 to 50), choice 1 as released, 2 with it and `TIERLM_APPS_MB=300`.
+   Left: the laptop's four replies (an 8 GB card can't be imitated here); then both defaults, Chad's decision. With a new default the load's note (`+app` key in `load.cpp`) needs a new name, or old notes keep 512.
 3. The memory totals with several cards, on AMD and without a card: written, never seen there. With a VRAM limit the page should say so.
 4. Qwen4's context memory in RAM when the card is truly too small; until then a clear message at once, not after the load.
 5. Prompts on the 5090: 18,262 against the floor of 20,000.
@@ -38,7 +39,7 @@ Both round differently, about as much as NVIDIA's own reader. Nothing of it has 
 - **Push `rebuild`?** Everything after `0acc094` is only on the 5080 PC. **A `test5` zip with the mixers,** or wait for the user's `test4` results first?
 - **The AMD user:** `v0.9.17-amd-test4`, choice 1 then 2, with the copied line of each reply, one long prompt and the `logs` folder.
 - **The 5090's card: not now, he is using it.** Ask again, say how long it takes, and keep to it.
-- **His laptop:** done. 0.9.17 at 128K: 8-bit 64.9 tok/s, 16-bit 60.2, and the "DeltaNet memories" error is gone in a normal load (`3070-2026-12-30-chad-0.9.17`). "Find the fastest settings" in 16-bit, where 0.9.16 failed, isn't tried there.
+- **His laptop: the room test** (item 2): four copied lines, 1 quiet, 1 busy, 2 quiet, 2 busy, and both logs. Before that: 0.9.17 at 128K: 8-bit 64.9 tok/s, 16-bit 60.2, and the "DeltaNet memories" error is gone in a normal load (`3070-2026-12-30-chad-0.9.17`). "Find the fastest settings" in 16-bit, where 0.9.16 failed, isn't tried there.
 - Update his preview? It has an older build with the same switches set; only its label says 0.9.13-dev.
 - Muse Glimmer 1.5 30B is the next model to add; when: his word (`rebuild/plan/muse-glimmer.md`).
 - DeepSeek V4's prompt reader on by default? Should VRAM experts follow by default when a model spills to the SSD?
@@ -58,7 +59,7 @@ Both round differently, about as much as NVIDIA's own reader. Nothing of it has 
   learned scores; `lend_full_` stays set; `pf_idx16` writes into `act16p` with no overlap check.
 
 ## Exact next step
-When the AMD user's results come: read the `logs` folder first (was the RAM page-locked, did the new pieces pass their check at load and say they ran). Until then: a test zip for
-the laptop (item 2). Before the next NVIDIA release: `scripts\check-cards.bat nvidia` (not run since the AMD attention went in).
+When the AMD user's results come: read the `logs` folder first (was the RAM page-locked, did the new pieces pass their check at load and say they ran). The same
+for the laptop's room test (item 2): its two logs. The whole program compiles for RTX 20 to 50 as of `1fdeac5`.
 
 Last session transcript: `.claude/transcripts/2026-12-30_19-44_2e6bf37d.txt` (archive, search it, don't read it)

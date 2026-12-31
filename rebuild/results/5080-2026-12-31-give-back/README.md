@@ -30,5 +30,9 @@ Greedy texts can't be compared word for word here: when an expert moves changes 
 - `small8`, held to 7,600 MB with q8_0: nothing was given back. The card had room, so Windows reported no shortage. **An 8 GB card can't be imitated here.**
 - `pool` (first try): the other program came while experts were still being lent.
 
+## The laptop's test zip (`0.9.17-room-test1`, code of `1fdeac5`, 206,503,619 bytes, SHA-256 `1bab3be4...f13cd`)
+Compiled for sm_75, 86, 89 and 120. Here: it unpacks, both choices set the right switches and folders, the page opens, nothing private in it (`raw/room-zip-check.sh`). Its own program on the 5080, 300 MB and give-back,
+704 MB taken during the reply: 210.3 tok/s, 517 experts given back and lent again; the next reply 300.7.
+
 ## Not tested
 A real 8 GB card; the 5090; a real program (a game, a browser) instead of the test's; other models; AMD (not compiled for it, and whether lending runs there is not known); several chats; Linux.
