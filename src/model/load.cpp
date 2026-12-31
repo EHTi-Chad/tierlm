@@ -2358,7 +2358,7 @@ void Model::LoadState::sec_placement() {
                 char gb[32];
                 std::snprintf(gb, sizeof gb, "%.1f GB", need / 1e9);
                 std::string s = now + " context memory at " + tok(m->max_ctx_ / conns) + " tokens" + (conns > 1 ? " with " + std::to_string(conns) + " connections" : "") +
-                                " is not available on this card: it takes " + gb + " and can't fit there. In RAM it would slow this model down drastically.";
+                                " is not available " + (opt.vram_budget_mb > 0 && !in.gpus.empty() && ((uint64_t)opt.vram_budget_mb << 20) < in.gpus[0].total ? "under your VRAM limit" : "on this card") + ": it takes " + gb + " and can't fit there. In RAM it would slow this model down drastically.";
                 if (!same.empty()) s += " What fits: " + same + " at " + tok(m->max_ctx_ / conns) + (shorter.empty() ? "." : ", or " + shorter + ".");
                 else if (!shorter.empty()) s += " What fits: " + shorter + ".";
                 throw std::runtime_error(s);

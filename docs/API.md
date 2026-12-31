@@ -569,7 +569,7 @@ Changes the context length while the model stays loaded: the cache is made again
 (VRAM and RAM as they are), keeping what's in it, in about a second.
 
 - `GET /api/context?ctx=N` (tokens per connection): what it would take. `{"ctx", "current", "connections", "trained",
-  "vram_change", "ram_change", "vram_free", "ram_free", "bytes_per_token", "live", "reload", "why"}`. `live`: it fits
+  "vram_change", "ram_change", "vram_free", "vram_room", "by_limit", "ram_free", "bytes_per_token", "live", "reload", "why"}`. `live`: it fits
   where the cache is now and can be done right away. `reload`: it needs more VRAM than is free, so loading the model
   again (which would move part of it to RAM) is the way; `why` says so, or why it isn't possible (longer than the
   model was trained for, or shorter than the conversations in the cache).

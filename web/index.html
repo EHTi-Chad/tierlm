@@ -678,12 +678,13 @@ window.FIT = (() => {
   .dev .d { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
   .place { margin-top: 14px; }
   .place .lbl { font-size: 13px; margin-bottom: 6px; }
-  .stack { display: flex; height: 14px; border-radius: 5px; overflow: hidden; background: var(--panel-2); }
+  .stack { position: relative; display: flex; height: 14px; border-radius: 5px; overflow: hidden; background: var(--panel-2); }
   .stack > div { height: 100%; }
   .membar { margin-top: 10px; }
   .membar .mt { font-size: 12.5px; font-weight: 600; margin-bottom: 4px; display: flex; gap: 8px; }
   .membar .mt span { font-weight: 400; color: var(--muted); }
   .membar .stack > div + div { box-shadow: inset 1px 0 0 var(--panel); }
+  .stack .lim { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--stage); }
   .membar .stack .hatch { background-image: repeating-linear-gradient(135deg, transparent 0 3px, rgba(127,127,127,.35) 3px 5px); }
   .memnote { font-size: 12.5px; margin-top: 8px; color: var(--muted); }
   .memnote b { color: var(--ink); }
@@ -1960,8 +1961,12 @@ function vramOf(inf) {
   const parts = [["model", v.weights, "var(--vram)"], ["experts lent the spare room", v.lent, "var(--flash)"],
     ["context memory", v.kv, "var(--kv)", v.kv_full > v.kv * 1.02 ? ` (${gib(v.kv_full)} when full)` : ""],
     [work.length > 1 ? work.slice(0, -1).join(", ") + " and " + work[work.length - 1] : work[0], v.work, "var(--work)"]].filter(p => p[1] > 0);
-  return { total: v.total, free: v.free, ours, other: Math.max(0, v.total - v.free - ours), parts };
+  return { total: v.total, free: v.free, ours, other: Math.max(0, v.total - v.free - ours), parts, limit: limitOf(inf, v.total) };
 }
+// The VRAM limit the model was loaded with, bytes; 0: none, or no smaller than the card
+function limitOf(inf, total) { const l = inf && inf.vram_limit || 0; return l > 0 && l < total ? l : 0; }
+// (these figures count 1,024s, the setup page 1,000s: the number typed there is given too)
+function limitWords(l) { return gib(l) + " (set as " + +(l / 1e9).toFixed(1) + " GB)"; }
 function showVram() {
   const v = vramOf(info);
   if (!v) {                                                 // (several cards: the total, the words as they were)
@@ -1969,7 +1974,8 @@ function showVram() {
     return;
   }
   $("t-vram").textContent = gib(v.ours);
-  $("t-vram-sub").textContent = v.parts.map(p => gib(p[1]) + " " + p[0] + (p[3] || "")).join(" + ") + `. Of the card's ${gib(v.total)}: ${gib(v.other)} other programs, ${gib(v.free)} free`;
+  $("t-vram-sub").textContent = v.parts.map(p => gib(p[1]) + " " + p[0] + (p[3] || "")).join(" + ") + `. Of the card's ${gib(v.total)}: ${gib(v.other)} other programs, ${gib(v.free)} free` +
+    (v.limit ? `. VRAM limit on: tierlm uses at most ${limitWords(v.limit)}` : "");
 }
 // RAM: all of it that this program has now, not the weights alone
 function showRam() {
@@ -3421,10 +3427,11 @@ function kvBytes(m, ctx) {
 // Context memory stays on the card: settings whose context memory can't fit there beside what must be there (card_bytes) aren't available.
 // Counted in the model's favour (512 MB kept free, the engine keeps more): the engine has the last word when it loads.
 const KV_NAME = { f16: "16-bit", f32: "32-bit", q8_0: "8-bit", q5_0: "5-bit", q4_0: "4-bit" };
-function ctxFits(ctx, kv, whole, sure) {              // (whole: were nothing else using the card; sure: with the engine's working memory, for what is named to the user)
+function vramLim() { const v = +$("vramlim").value * 1e9, g = bestGpu(); return v > 0 && !(g && v >= g.total) ? v : Infinity; }   // (the setup page's limit, bytes; one above the card is none)
+function ctxFits(ctx, kv, whole, sure, nolim) {              // (whole: were nothing else using the card; nolim: were there no VRAM limit; sure: with the engine's working memory, for what is named to the user)
   const g = selModel && selModel.card_bytes > 0 ? bestGpu() : null;
   if (!g || g.type === "igpu" || $("forcecpu").checked) return true;
-  const lim = +$("vramlim").value > 0 ? +$("vramlim").value * 1e9 : Infinity;
+  const lim = nolim ? Infinity : vramLim();
   const room = Math.min(whole ? g.total : g.free + heldNow(g).vram, lim) - (sure ? 1792 : 512) * 1048576;
   const need = kvBytes(selModel, ctx) / kvFactor() * (KV_FACTOR[kv] || 1) * Math.max(1, +$("connsel").value || 1);
   return selModel.card_bytes + need <= room;
@@ -3432,7 +3439,7 @@ function ctxFits(ctx, kv, whole, sure) {              // (whole: were nothing el
 function ctxName(v) { return v >= 1024 && v % 1024 === 0 ? (v / 1024) + "K" : v.toLocaleString(); }
 function markFits() {
   const ctx = ctxValue() || defCtx, kv = $("kvsel").value;
-  const mark = (o, ok) => { o.dataset.t = o.dataset.t || o.textContent; o.textContent = o.dataset.t + (ok ? "" : " · not available on this card"); o.disabled = !ok; };
+  const mark = (o, ok) => { o.dataset.t = o.dataset.t || o.textContent; o.textContent = o.dataset.t + (ok ? "" : vramLim() < Infinity ? " · not available under your VRAM limit" : " · not available on this card"); o.disabled = !ok; };
   for (const o of $("ctxsel").options) if (o.value !== "custom") mark(o, ctxFits(+o.value, kv));
   for (const o of $("kvsel").options) mark(o, ctxFits(ctx, o.value));
   const box = $("ctxno");
@@ -3442,8 +3449,8 @@ function markFits() {
   const short = [...$("ctxsel").options].map(o => +o.value).filter(v => v && v < ctx && ctxFits(v, kv, false, true)).pop();
   const far8 = less || KV_FACTOR[kv] <= KV_FACTOR.q8_0 ? 0 : [...$("ctxsel").options].map(o => +o.value).filter(v => v && v < ctx && v > (short || 0) && ctxFits(v, "q8_0", false, true)).pop();
   const fit = [less && KV_NAME[less] + " at " + ctxName(ctx), far8 && "8-bit at " + ctxName(far8), short && KV_NAME[kv] + " at " + ctxName(short)].filter(Boolean).join(", or ");
-  box.textContent = `${KV_NAME[kv]} context memory at ${ctxName(ctx)} tokens is not available on this card: it can't fit there, and in RAM it would slow this model down drastically.` +
-    (fit ? ` What fits: ${fit}.` : "") + (ctxFits(ctx, kv, true) ? " Closing other programs that use the card would make room for it." : "");
+  box.textContent = `${KV_NAME[kv]} context memory at ${ctxName(ctx)} tokens is not available ${vramLim() < Infinity ? `under your VRAM limit of ${fmtGB(vramLim())}` : "on this card"}: it can't fit there, and in RAM it would slow this model down drastically.` +
+    (fit ? ` What fits: ${fit}.` : "") + (vramLim() < Infinity && ctxFits(ctx, kv, false, false, true) ? " Without the limit it could fit." : "") + (ctxFits(ctx, kv, true) ? " Closing other programs that use the card would make room for it." : "");
 }
 // Memory the loaded model holds now. Loading another one frees it first, so it counts as free when planning.
 function heldNow(gpu, other) {                      // (other: an /api/info answer to use in place of the page's)
@@ -3541,7 +3548,7 @@ function plan() {
   const base = { W, KV, gpu, cpu, held, ramFree };
   if (!gpu)
     return withSsd({ ...base, dev: cpu, wv: 0, kvv: 0, wr: W, kvr: KV, why: "nogpu" });
-  const lim = +$("vramlim").value > 0 ? +$("vramlim").value * 1e9 : Infinity;
+  const lim = vramLim();
   const group = [gpu];                                          // (one card for now)
   const rooms = group.map((g, i) => Math.max(0, Math.min(g.free + (i === 0 ? held.vram : 0), lim) - WORK));
   const room = rooms.reduce((t, r) => t + r, 0);
@@ -3578,9 +3585,10 @@ function ssdNote(p) {
     ` a dense one reads all of itself for every word, so the drive's speed decides.` +
     (dr && p.ssd > room ? ` Warning: that drive has only ${fmtGB(room)} free.` : "");
 }
-function memBar(title, sub, total, parts) {
-  const used = parts.reduce((t, x) => t + x.v, 0);
-  const all = [...parts, { v: Math.max(0, total - used), c: "transparent", l: "Free" }];
+// left: with a VRAM limit, how much more tierlm may take (the rest of what's free is kept so by the limit)
+function memBar(title, sub, total, parts, left = Infinity) {
+  const used = parts.reduce((t, x) => t + x.v, 0), free = Math.max(0, total - used), may = Math.min(free, Math.max(0, left));
+  const all = [...parts, { v: may, c: "transparent", l: left < Infinity ? "Free, under the limit" : "Free" }, { v: free - may, c: "transparent", h: true, l: "Kept free by the limit" }];
   const MiB = 1048576;                      // leave out slivers (e.g. "Free 0.1 MiB" when VRAM is full)
   const segs = all.filter(x => x.v >= MiB).map(x => `<div class="${x.h ? "hatch" : ""}" style="background-color:${x.c};width:${100 * x.v / Math.max(1, total, used)}%" title="${x.l}: ${fmtGB(x.v)}"></div>`).join("");
   const leg = all.filter(x => x.v >= MiB || x.always).map(x => `<span><i class="${x.h ? "hatch" : ""}" style="background-color:${x.c === "transparent" ? "var(--panel-2)" : x.c}"></i>${x.l} <b>${fmtGB(x.v)}</b></span>`).join("");
@@ -3899,12 +3907,13 @@ function renderSetup() {
     if (p.dev === p.gpu) {
       const ig = p.gpu.type === "igpu", many = p.gpus.length > 1;
       p.gpus.forEach((x, i) => {
-        html += memBar(ig ? "GPU memory (shared)" : many ? "VRAM, GPU " + (i + 1) : "VRAM", x.dev.description + " · " + fmtGB(x.dev.total), x.dev.total, [
+        html += memBar(ig ? "GPU memory (shared)" : many ? "VRAM, GPU " + (i + 1) : "VRAM", x.dev.description + " · " + fmtGB(x.dev.total) + (vramLim() < x.dev.total ? " · VRAM limit " + fmtGB(vramLim()) : ""), x.dev.total, [
           { v: x.wv, c: "var(--vram)", l: "Model", always: true },
           { v: x.kvv, c: "var(--kv)", l: "Context (KV cache)", always: true },
           { v: x.stg || 0, c: "var(--stage)", l: "Context staging" },
           { v: x.wv + x.kvv > 0 ? WORK : 0, c: "var(--work)", l: "Working memory" },
-          { v: i === 0 ? other(x.dev) : Math.max(0, x.dev.total - x.dev.free), c: "var(--other)", h: true, l: "Other programs" }]);
+          { v: i === 0 ? other(x.dev) : Math.max(0, x.dev.total - x.dev.free), c: "var(--other)", h: true, l: "Other programs" }],
+          vramLim() < x.dev.total ? vramLim() - x.wv - x.kvv - (x.stg || 0) - (x.wv + x.kvv > 0 ? WORK : 0) : Infinity);
       });
     }
     if (p.wr + p.kvr > 0 && p.cpu) {
@@ -3920,7 +3929,11 @@ function renderSetup() {
         { v: dr ? Math.max(0, dr.total - dr.free) : 0, c: "var(--other)", h: true, l: "Other files" }]);
     }
     const otherG = p.gpu ? other(p.gpu) : 0;
-    if (p.why === "split" && otherG > 1.5 * 1073741824)
+    const could = p.gpu ? p.gpu.free + p.held.vram : 0, held = p.dev === p.gpu && vramLim() < could;   // (the limit, not other programs, is what stops it)
+    if (held)
+      html += `<div class="memnote">A VRAM limit is on: tierlm uses at most <b>${fmtGB(vramLim())}</b> of the <b>${fmtGB(could)}</b> it could have on this card.` +
+              (p.why === "fits" ? "" : " A higher limit, or 0 for none, puts more of this model in VRAM.") + ` It's under <b>VRAM limit (GB)</b> in Advanced.</div>`;
+    else if (p.why === "split" && otherG > 1.5 * 1073741824)
       html += `<div class="memnote">Other programs are using <b>${fmtGB(otherG)}</b> of VRAM (another tierlm window, a game?). Closing them gives tierlm more room; then click <b>Rescan</b>.</div>`;
     pl.innerHTML = html;
     const ram = p.wr + p.kvr;
@@ -4310,7 +4323,7 @@ function ctxShow(p) {
   const parts = [mem(p.vram_change, "VRAM"), mem(p.ram_change, "RAM")].filter(Boolean).join(", ");
   let t;
   if (p.ctx === p.current) t = "The current length.";
-  else if (p.live) t = `<b>Applies right away</b>, no reload: ${parts || "no change in memory"}` + (p.vram_change > 0 ? ` (${fmtGB(p.vram_free)} VRAM free now).` : ".");
+  else if (p.live) t = `<b>Applies right away</b>, no reload: ${parts || "no change in memory"}` + (p.vram_change > 0 ? ` (${fmtGB(p.by_limit ? p.vram_room : p.vram_free)} ${p.by_limit ? "left under your VRAM limit" : "VRAM free now"}).` : ".");
   else if (p.reload) t = `<b>Needs a reload</b>: ${esc(p.why)}. Use <b>Change setup</b> to load it with ${kTok(p.ctx)}.`;
   else t = esc(p.why || "Not possible.");
   $("ctxplan").innerHTML = t;
@@ -4702,13 +4715,13 @@ function renderMiniMem() {
   if (!info) { $("minimem").innerHTML = ""; return; }
   const L_ = info.layers || 1, kvG = (info.kv_bytes || 0) * (info.kv_gpu_layers || 0) / L_;
   const vram = (info.vram_weights || 0) + kvG, ram = (info.ram_weights || 0) + (info.kv_bytes || 0) - kvG;
-  const row = (name, used, total, parts) => `<div class="mm"><div class="mmh"><span>${name}</span><b>${gib(used)}${total ? " / " + gib(total) : ""}</b></div>` +
-    `<div class="stack">${parts.map(([v, c]) => `<div style="width:${total ? Math.min(100, 100 * v / total) : 0}%;background:${c}"></div>`).join("")}</div></div>`;
+  const row = (name, used, total, parts, lim) => `<div class="mm"><div class="mmh"><span>${name}</span><b>${gib(used)}${total ? " / " + gib(total) : ""}</b></div>` +
+    `<div class="stack">${parts.map(([v, c]) => `<div style="width:${total ? Math.min(100, 100 * v / total) : 0}%;background:${c}"></div>`).join("")}${lim ? `<div class="lim" style="left:${100 * lim / total}%"></div>` : ""}</div>${lim ? `<div class="note">VRAM limit: ${limitWords(lim)}</div>` : ""}</div>`;
   let h = "";
   if (info.on_gpu) {
     const gp = info.gpus && info.gpus.length > 1 ? info.gpus : null;
     const v = vramOf(info);
-    if (v) h += row("VRAM", v.ours, v.total, [...v.parts.map(p => [p[1], p[2]]), [v.other, "var(--other)"]]);
+    if (v) h += row("VRAM", v.ours, v.total, [...v.parts.map(p => [p[1], p[2]]), [v.other, "var(--other)"]], v.limit);
     else if (gp && info.mem && info.mem.vram_exact) h += row("VRAM, " + gp.length + " cards", info.mem.vram, info.mem.vram_total, [[info.mem.vram, "var(--vram)"]]);
     else if (gp) for (const g of gp) h += row("VRAM · " + esc(g.name), g.weights + g.kv, 0, []);
     else h += row("VRAM", vram, info.device_total || vram, [[info.vram_weights || 0, "var(--vram)"], [kvG, "var(--kv)"]]);
@@ -5995,7 +6008,7 @@ function engineOf(inf) {
 function memWords(sp) {
   const m = sp.inf.mem, rt = sp.pc && sp.pc.ram_total;
   if (!m) return null;
-  return { vram: m.vram_total > 0 ? (m.vram_exact ? "" : "at least ") + `${gib(m.vram)} of ${gib(m.vram_total)}` : "",
+  return { vram: m.vram_total > 0 ? (m.vram_exact ? "" : "at least ") + `${gib(m.vram)} of ${gib(m.vram_total)}` + (limitOf(sp.inf, m.vram_total) ? ` (limit ${gib(sp.inf.vram_limit)})` : "") : "",
            ram: m.ram > 0 ? gib(m.ram) + (rt ? ` of ${gib(rt)}` : "") : "", ssd: m.ssd > 0 ? gib(m.ssd) : "" };
 }
 function specsLine(sp) {
@@ -6031,7 +6044,7 @@ function specsLine(sp) {
 function perCheck() { const s = lastReply?.spec; return s && s.checks > 0 && s.accepted > 0 ? (lastReply.n_gen / s.checks).toFixed(1) : ""; }
 function vramWords(inf) {
   const v = vramOf(inf);
-  return v ? `${gib(v.ours)} of ${gib(v.total)}: ` + v.parts.map(x => x[0] + " " + gib(x[1]) + (x[3] || "")).join(", ") + `; other programs ${gib(v.other)}, free ${gib(v.free)}` : "";
+  return v ? `${gib(v.ours)} of ${gib(v.total)}: ` + v.parts.map(x => x[0] + " " + gib(x[1]) + (x[3] || "")).join(", ") + `; other programs ${gib(v.other)}, free ${gib(v.free)}` + (v.limit ? `; VRAM limit ${gib(v.limit)}` : "") : "";
 }
 function specsMarkdown(sp) {
   const d = specsData(sp), p = d.placement;

@@ -1,0 +1,33 @@
+Llama-3.2-3B 8192 limit 6000 load 200 2 s 
+   right: True
+   loaded ctx 8192 limit 6000 tierlm 4890 lent 0 free 10319 
+   12288 live True by_limit True room 1110 change 448 | POST 200 
+   right: True
+   after ctx 12288 limit 6000 tierlm 5338 lent 0 free 9871 
+   16384 live False by_limit True room 662 change 448 | POST 409 the bigger cache doesn't fit under your VRAM limit: loading again may move part of the model to RAM
+   65536 live False by_limit True room 662 change 5824 | POST 409 the bigger cache doesn't fit under your VRAM limit: loading again may move part of the model to RAM
+   4096 live True by_limit True room 662 change -896 | POST 200 
+   right: True
+   after ctx 4096 limit 6000 tierlm 4442 lent 0 free 10767 
+Llama-3.2-3B 8192 limit 0 load 200 2 s 
+   right: True
+   loaded ctx 8192 limit 0 tierlm 4890 lent 0 free 10319 
+   65536 live True by_limit False room 10319 change 6272 | POST 200 
+   right: True
+   after ctx 65536 limit 0 tierlm 11166 lent 0 free 4043 
+Llama-3.2-3B 8192 limit 60000 load 200 2 s 
+   right: True
+   loaded ctx 8192 limit 60000 tierlm 4890 lent 0 free 10319 
+   65536 live True by_limit False room 10319 change 6272 | POST 200 
+   right: True
+   after ctx 65536 limit 60000 tierlm 11166 lent 0 free 4043 
+OLMoE-1B-7B- 4096 limit 3500 load 200 3 s 
+   right: True
+   loaded ctx 4096 limit 3500 tierlm 2154 lent 348 free 13055 
+   2048 live True by_limit True room 1694 change -256 | POST 200 
+   right: True
+   after ctx 2048 limit 3500 tierlm 2244 lent 699 free 12965 
+   4096 live True by_limit True room 1955 change 256 | POST 200 
+   right: True
+   after ctx 4096 limit 3500 tierlm 2852 lent 1051 free 12357 
+Llama-3.2-3B 131072 limit 5000 load 500 0 s {"error":"16-bit context memory at 128K tokens is not available under your VRAM limit: it takes 15.0 GB and can't fit there. In RAM it would slow this model down drastically. What fits: 8-bit at 32K, or 16-bit at 16K."}

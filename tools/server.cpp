@@ -2503,7 +2503,7 @@ int main(int argc, char** argv) {
             {"device", eng.model->device_name()}, {"on_gpu", eng.model->on_gpu()}, {"threads", eng.threads},
             {"device_type", eng.model->integrated_gpu() ? "igpu" : eng.model->on_gpu() ? "gpu" : "cpu"},
             {"weights_bytes", eng.model->weights_bytes()}, {"kv_bytes", eng.model->kv_bytes()},
-            {"device_free", free}, {"device_total", total},
+            {"device_free", free}, {"device_total", total}, {"vram_limit", (long long)eng.model->vram_limit_mb() << 20},   // (0: no limit)
             // everything on the first card, by who has it (see Model::vram_now)
             {"vram", [&]() -> json {
                  const auto v = eng.model->vram_now();
@@ -3062,14 +3062,24 @@ int main(int argc, char** argv) {
         if (auto c = tmem::dev_by_type(DevType::Cpu)) tmem::dev_memory(c, &rfree, &rtotal);
         const long long dv = d * (long long)vram_tok, dr = d * (long long)ram_tok;
         const long long spare_v = 512ll << 20, spare_r = 2048ll << 20; // (room the GPU driver and Windows keep using)
-        const bool fits_v = dv <= 0 || !eng.model->on_gpu() || dv + spare_v <= (long long)vfree;
+        // A VRAM limit holds here as at the load: what's left under it, not under the card. Lent experts give their memory back when it's
+        // needed; context memory not mapped yet is spoken for. TIERLM_LIMIT_LIVE=0: the card's free memory alone, as before.
+        static const bool limit_live = !(std::getenv("TIERLM_LIMIT_LIVE") && !std::strcmp(std::getenv("TIERLM_LIMIT_LIVE"), "0"));
+        long long room = (long long)vfree;
+        bool by_limit = false;
+        if (const long long lim = (long long)eng.model->vram_limit_mb() << 20; limit_live && lim > 0 && eng.model->on_gpu()) {
+            const auto v = eng.model->vram_now();
+            const long long left = std::max(0LL, lim - v.weights - v.kv_full - v.work);
+            if (left < room) { room = left; by_limit = true; }
+        }
+        const bool fits_v = dv <= 0 || !eng.model->on_gpu() || dv + spare_v <= room;
         const bool fits_r = dr <= 0 || dr + spare_r <= (long long)rfree;
         // (a card's model with part of its context in RAM: a longer one is for the load to judge, whether it could fit the card at all)
         const bool judge = dr > 0 && eng.model->on_gpu();
         const int trained = eng.model->hparams().n_ctx;
         json j = {{"ctx", want}, {"current", cur}, {"connections", conns}, {"trained", trained},
                   {"vram_bytes", (long long)vram_tok * want * conns}, {"ram_bytes", (long long)ram_tok * want * conns},
-                  {"vram_change", dv}, {"ram_change", dr}, {"vram_free", vfree}, {"ram_free", rfree},
+                  {"vram_change", dv}, {"ram_change", dr}, {"vram_free", vfree}, {"vram_room", room}, {"by_limit", by_limit}, {"ram_free", rfree},
                   {"bytes_per_token", all_tok}};
         std::string why;
         if (want < 256) why = "the context must be at least 256 tokens";
@@ -3078,6 +3088,7 @@ int main(int argc, char** argv) {
         j["live"] = why.empty() && fits_v && fits_r && !judge;
         j["reload"] = why.empty() && (!fits_v || !fits_r || judge);
         if (!why.empty()) j["why"] = why;
+        else if (!fits_v && by_limit) j["why"] = "the bigger cache doesn't fit under your VRAM limit: loading again may move part of the model to RAM";
         else if (!fits_v) j["why"] = "not enough free VRAM for the bigger cache: loading again would move part of the model to RAM";
         else if (!fits_r) j["why"] = "not enough free RAM for the bigger cache";
         else if (judge) j["why"] = "part of this context memory is in RAM: the model has to load again to see whether a longer one fits";
