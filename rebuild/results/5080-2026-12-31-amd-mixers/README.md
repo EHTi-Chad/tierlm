@@ -27,5 +27,9 @@ RX 7000 and 9000 (matrix units). Q8_0 mixers of 2,048 wide, 4 streams, rank up t
 
 The first try to time `HC_READ` here showed no difference because it wasn't on: the AMD test mode refused it. The engine now lets the test ask for it.
 
+## In a zip: `0.9.17-amd-test5` (program code of `1528f65`, 285,317,649 bytes, SHA-256 `1d1cdec4...3d70`)
+Start choice 1 has the mixers, 3 leaves them and the newest prompt code out. Here: it unpacks, the four choices set the right switches, the page opens, nothing private in it. The give-back of lent experts is in the program, switched off:
+it compiles for AMD now (gfx1201), not run there.
+
 ## Not tested
 It compiles for all 11 AMD targets. Any AMD card; q8_0 context memory; the other files and families; more than one connection; NVIDIA's older cards not compiled. With everything in VRAM the share would be larger.

@@ -1,6 +1,6 @@
 # tierlm: status
 
-**As of Dec 31, 2026, 11:16 AM (Toronto), on `rebuild`.** Written on the 5080 PC. Pushed up to `333de6c`; this handoff is not.
+**As of Dec 31, 2026, 11:27 AM (Toronto), on `rebuild`.** Written on the 5080 PC. Pushed up to `75252a4`; AMD's `test5` after it is not.
 
 ## Released
 - **0.9.17 is "Latest"** (Dec 30; NVIDIA RTX 20 to 50). Checked on the 5090, the 5080 and Chad's 3070 laptop.
@@ -24,16 +24,16 @@ laptop decides, with `room-test1` (choice 1 as released; 2 with it and `TIERLM_A
 
 ## Next, in this order
 1. Read the laptop's results. If good: both defaults (Chad's decision), and the load note's name changed with them.
-2. AMD: read the user's `test4` results. Written since, off, in no zip: the mixers in two launches (`TIERLM_Q4X_HC_ST=1`,
-   `5080-2026-12-31-amd-mixers`). No big piece is missing for AMD's replies (`5080-2026-12-31-amd-experts`).
+2. AMD: read the user's results. `test5` is `test4` with the mixers in two launches (`TIERLM_Q4X_HC_ST=1`,
+   `5080-2026-12-31-amd-mixers`): `dist\tierlm-0.9.17-amd-test5-windows-rx9070.zip`, checked, not published. No big piece is missing for AMD's replies (`5080-2026-12-31-amd-experts`).
 3. Qwen4's context memory in RAM when the card is truly too small; until then a clear message at once, not after the load.
 4. The memory totals with several cards, on AMD and without a card: never seen there. With a VRAM limit the page should say so.
 5. Prompts on the 5090: 18,262 against the floor of 20,000.
 
 ## Waiting on Chad
 - **His laptop, `room-test1`:** four copied lines (1 quiet, 1 busy, 2 quiet, 2 busy) and both logs.
-- **The AMD user, `test4`:** choice 1, then 2: each reply's copied line, one long prompt, the `logs` folder.
-- **An AMD `test5` with the mixers now,** or after the `test4` results?
+- **The AMD user, `test4` or `test5`:** choice 1, then 2: each reply's copied line, one long prompt, the `logs` folder.
+- **Publish `test5`** as a pre-release, with a note on `test4`'s page?
 - **The 5090's card: not now, he is using it.** Ask again, say how long it takes, and keep to it.
 - Update his preview on the 5090? It is an older build.
 - Muse Glimmer 1.5 30B is the next model to add; when: his word (`rebuild/plan/muse-glimmer.md`).
