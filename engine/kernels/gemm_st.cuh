@@ -8,6 +8,7 @@
 //     registers; when everyone is done with the stage in shared memory (52 KB), they are put in its place.
 //   - gemm.cuh's kernel reads the weights again for every 64 columns, and waits every 32 numbers.
 //   - The same bits as k_gemm: the same tile sums, scaled by gemm_epi, the units in K order.
+//   - A product with few rows leaves most of the card idle: its K can be cut in pieces, a layer of blocks each, whose outputs are added up after.
 //
 // RAW: Q8_0 rows as the file has them (34 bytes a unit). Else the rows k_gu8_unpack made (gemm_u8.cuh, 40 bytes a unit), for the formats gu8_type names.
 #pragma once
@@ -22,7 +23,7 @@ struct __align__(16) GstStage {
 };
 static constexpr size_t gemm_st_smem() { return sizeof(GstStage); }
 static_assert(sizeof(GstStage) < 64 * 1024, "AMD: 64 KB of shared memory a kernel");
-static inline bool gemm_st_ok(const GemmArgs & p) { return !p.t_exp && !p.in_idx && !p.exp_scale && p.K % (32 * kGstUnits) == 0; }
+static inline bool gemm_st_ok(const GemmArgs & p, int parts = 1) { return !p.t_exp && !p.in_idx && !p.exp_scale && p.K % (32 * kGstUnits * parts) == 0; }
 
 // AMD: two blocks share a pair of compute units when each lane keeps to 192 registers, one when it takes more; unit by unit, the products need fewer
 #if defined(TLM_HIP)
@@ -57,19 +58,19 @@ static __device__ __forceinline__ GstW gst_get_w(const uint8_t * u) {
 }
 #endif
 
-// Grid (ceil(N / 128), ceil(M / 128)); 512 threads; gemm_st_smem() of dynamic shared memory
+// Grid (ceil(N / 128), ceil(M / 128), pieces of K); 512 threads; gemm_st_smem() of dynamic shared memory. Piece z's output at y + z * part_stride
 template <bool RAW, bool SPLIT, bool OFF>
-__global__ void TLM_LB1(512) TLM_GST_REGS k_gemm_st(const GemmArgs p) {
+__global__ void TLM_LB1(512) TLM_GST_REGS k_gemm_st(const GemmArgs p, int64_t part_stride) {
 #if defined(TLM_HAS_MMA_I8) && !defined(TLM_HOST_EMU)
     TLM_DYN_SMEM(uint8_t, raw);
     GstStage & sm = *(GstStage *) raw;
     constexpr int UB = RAW ? 34 : kGu8Unit;
     const int tid = (int) threadIdx.x, warp = tid / TLM_WS, wr = warp / 4 * 32, wc = warp % 4 * 32;
-    const int r0 = (int) blockIdx.y * kGstB, c0 = (int) blockIdx.x * kGstB, nst = p.K / (32 * kGstUnits);
+    const int r0 = (int) blockIdx.y * kGstB, c0 = (int) blockIdx.x * kGstB, nst = p.K / (32 * kGstUnits) / (int) gridDim.z, k0 = (int) blockIdx.z * nst * kGstUnits;
     // this thread's row, column and unit
     const int own = tid / kGstUnits, un = tid % kGstUnits;
-    const uint8_t * wp = p.w + (int64_t) (r0 + own < p.M ? r0 + own : p.M - 1) * p.row_bytes + un * UB;
-    const A8g * xp = p.x + (size_t) (c0 + own < p.N ? c0 + own : p.N - 1) * p.x_stride + un;
+    const uint8_t * wp = p.w + (int64_t) (r0 + own < p.M ? r0 + own : p.M - 1) * p.row_bytes + (int64_t) (k0 + un) * UB;
+    const A8g * xp = p.x + (size_t) (c0 + own < p.N ? c0 + own : p.N - 1) * p.x_stride + k0 + un;
     uint8_t * const wd = sm.w + own * kGstPitch + un * kGstUnit, * const xd = sm.x + own * kGstPitch + un * kGstUnit;
     const bool busy = r0 + wr < p.M && c0 + wc < p.N;     // (a warp past the matrix's end only carries)
     auto get_x = [&](int s) { const int4 * q = (const int4 *) (xp + (size_t) s * kGstUnits); return GstX{q[0], q[1], q[2]}; };
@@ -134,7 +135,7 @@ TLM_GST_UNITS
                 int r, c;
                 tlm_mma_c_at(f, r, c);
                 const int row = r0 + wr + 16 * i + r, col = c0 + wc + 16 * j + c;
-                if (row < p.M && col < p.N) p.y[(size_t) col * p.y_stride + row] = acc[i][j][f] * p.scale;
+                if (row < p.M && col < p.N) p.y[(int64_t) blockIdx.z * part_stride + (int64_t) col * p.y_stride + row] = acc[i][j][f] * p.scale;
             }
     tlm_pdl_trigger();
 #endif

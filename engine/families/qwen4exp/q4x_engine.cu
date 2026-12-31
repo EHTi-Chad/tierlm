@@ -3000,6 +3000,21 @@ public:
     // TIERLM_Q4X_PREFILL_STREAM=1: AMD's streamed products (gemm_st.cuh: RX 7000 and 9000), Q8_0 as it is and the other types unpacked once a piece into u8buf; the
     // same bits as k_gemm. Off unless asked for, until an AMD card has run it. Under TIERLM_Q4X_TEST_AMD it runs on an NVIDIA card
     bool pf_st = false;
+    // TIERLM_Q4X_PREFILL_STREAM_CUT=1: products with few rows, or few tokens, cut in pieces of K there too, as k_gemm_q8's are (gemm_cut, the mixers' down, DeltaNet's
+    // beta and alpha), so they fill the card. Any type the streamed products take. The pieces are added up after: rounding, not the same bits. Off unless asked for
+    bool pf_st_cut = false;
+    bool st_cuts(const Mat & w, int N, int parts) const {
+        if (!pf_st_cut || !w.data || w.ne0 % (32 * kGstUnits * parts)) return false;
+        if (w.type == T_Q8_0) return true;
+        bool known = false;
+        switch (w.type) {
+#define X(T) case T: known = gu8_type<T>(); break;
+            Q4_TYPES(X)
+#undef X
+            default: break;
+        }
+        return known && u8buf && N >= u8_min && (int64_t) u8_room >= gu8_row_bytes((int) w.ne0) * kGstB;
+    }
     // TIERLM_Q4X_PREFILL_ATT_ST=1: a prompt's attention on AMD's f16 matrix units (attn_st.cuh: RX 7000 and 9000), the dense span and QSA's sparse one a whole piece
     // at once. As far from the exact sums as the kernels it replaces, not their bits. Off unless asked for, until an AMD card has run it; before it is used the card's
     // answer is held against the plain kernel's (att_st_check). Under TIERLM_Q4X_TEST_AMD it runs on an NVIDIA card
@@ -3171,14 +3186,15 @@ public:
             return err.empty();
         }
 #endif
-        if (parts != 1) return fail(std::string(what) + ": pieces of a row need the streamed kernel");
+        if (parts != 1 && (grouped || !st_cuts(w, N, parts))) return fail(std::string(what) + ": pieces of a row need the streamed kernel");
 #if !defined(TLM_HOST_EMU)
-        if (pf_st && !grouped && gemm_st_ok(p)) {
+        if (pf_st && !grouped && gemm_st_ok(p, parts)) {
             static bool told = false;
             auto ran = [&] { if (!told) { told = true; std::fprintf(stderr, "engine: prompts: the streamed products have run (%s, %s)\n", what, qtype_info(w.type).name); } return err.empty(); };
-            auto grid = [&](int M) { return dim3((unsigned) ((N + kGstB - 1) / kGstB), (unsigned) ((M + kGstB - 1) / kGstB)); };
+            auto grid = [&](int M) { return dim3((unsigned) ((N + kGstB - 1) / kGstB), (unsigned) ((M + kGstB - 1) / kGstB), (unsigned) parts); };
+            if (parts > 1) { static bool told2 = false; if (!told2) { told2 = true; std::fprintf(stderr, "engine: prompts: streamed products in pieces have run (%s, %s, %d pieces)\n", what, qtype_info(w.type).name, parts); } }
             if (w.type == T_Q8_0) {
-                go("k_gemm_st<Q8_0>", k_gemm_st<true, false, false>, grid(p.M), dim3(kGstThreads), gemm_st_smem(), p);
+                go("k_gemm_st<Q8_0>", k_gemm_st<true, false, false>, grid(p.M), dim3(kGstThreads), gemm_st_smem(), p, part_stride);
                 return ran();
             }
             bool known = false;
@@ -3199,7 +3215,7 @@ public:
                     switch (w.type) {
 #define X(T) case T: if constexpr (gu8_type<T>()) { \
                         go("k_gu8_unpack<" #T ">", k_gu8_unpack<T>, ug, dim3(256), 0, from, p.row_bytes, K, u8buf); \
-                        go("k_gemm_st<" #T ">", k_gemm_st<false, Split16<T>::v, W<T>::OFF>, grid(q.M), dim3(kGstThreads), gemm_st_smem(), q); } break;
+                        go("k_gemm_st<" #T ">", k_gemm_st<false, Split16<T>::v, W<T>::OFF>, grid(q.M), dim3(kGstThreads), gemm_st_smem(), q, part_stride); } break;
                         Q4_TYPES(X)
 #undef X
                         default: break;
@@ -3266,9 +3282,10 @@ public:
     // added up after. The pieces lie in gp: only where nothing in it is still needed. TIERLM_Q4X_PREFILL_CUT=0: whole rows, as first written
     bool gemm_cut(const Mat & w, const A8g * x, int xs, int K, float * y, int64_t ys, int N, const char * what) {
         static const bool on = !(std::getenv("TIERLM_Q4X_PREFILL_CUT") && std::getenv("TIERLM_Q4X_PREFILL_CUT")[0] == '0');
-#if !defined(TLM_HIP) && !defined(TLM_HOST_EMU)
-        const int M = (int) w.ne1, blocks = ((N + kGq8B - 1) / kGq8B) * ((M + kGq8B - 1) / kGq8B);
+#if !defined(TLM_HOST_EMU)
+        const int M = (int) w.ne1, blocks = ((N + kGstB - 1) / kGstB) * ((M + kGstB - 1) / kGstB);
         int q = 1;
+        while (on && !m.d4 && q < 8 && blocks * q * 2 <= sms + sms / 4 && st_cuts(w, N, q * 2) && (size_t) N * M * q * 2 <= pf_gp_room()) q *= 2;
         if (on && pf_q8 && !m.d4 && w.type == T_Q8_0 && w.nb1 % 16 == 0 && (uintptr_t) w.data % 16 == 0)
             while (q < 8 && blocks * q * 2 <= sms + sms / 4 && K % (128 * q * 2) == 0 && (size_t) N * M * q * 2 <= pf_gp_room()) q *= 2;
         if (q > 1) {
@@ -3498,11 +3515,12 @@ public:
         a.injf = inject ? injfp + (size_t) c0 * HC : nullptr;
         a.E = E; a.HC = HC; a.rank = R; a.s = m.hc_prescaled ? 1.0f : 1.0f / HC; a.eps = m.rms_eps;
         auto fits = [&](const Mat & w) { return w.type == T_Q8_0 && w.nb1 % 16 == 0 && (uintptr_t) w.data % 16 == 0; };
+        auto cuts = [&](const Mat & w, int parts) { return pf_st_cut ? st_cuts(w, n, parts) : pf_q8 && fits(w); };
         const Mat & dm = mx.di.data ? mx.di : mx.down;
         // (more pieces for fewer columns, so the blocks fill the card; they lie n columns apart, so dnp's room is the same)
         static const bool more = !(std::getenv("TIERLM_Q4X_PREFILL_CUT") && std::getenv("TIERLM_Q4X_PREFILL_CUT")[0] == '0');
         const int want = more && n <= 256 ? 32 : more && n <= 512 ? 16 : pf_sub() <= 512 ? 16 : pf_sub() <= 1024 ? 8 : 4;
-        const bool cut = pf_q8 && fits(dm) && KH % (128 * want) == 0;
+        const bool cut = cuts(dm, want) && KH % (128 * want) == 0;
         const int parts = cut ? want : 1;
         const int64_t ps = (int64_t) n * (R + HC);
         a.d_parts = parts; a.part_stride = ps;
@@ -3515,7 +3533,7 @@ public:
         if (!gemm_go(dm, xqp, KH / 32, KH, dnp, R + HC, n, "mixer down", nullptr, nullptr, false, 0, 0, inject && mx.di.data ? R + HC : R, parts, ps)) return false;
         if (inject && !mx.di.data) {
             // (inject rows of another kind than the down rows, floats beside Q8_0 in Qwen3.8-Flash-Next UD-IQ3_XXS: only Q8_0 rows can be cut, so these whole)
-            const bool whole = parts > 1 && !fits(mx.inj);
+            const bool whole = parts > 1 && !cuts(mx.inj, parts);
             a.inj_whole = whole;
             if (!gemm_go(mx.inj, xqp, KH / 32, KH, dnp + R, R + HC, n, "mixer inject", nullptr, nullptr, false, 0, 0, HC, whole ? 1 : parts, whole ? 0 : ps)) return false;
         }
@@ -4012,7 +4030,7 @@ public:
                 if (L.ba.data) { if (!gemm_go(L.ba, hqp, E / 32, E, bap, 2 * Hv, n, "DeltaNet beta/alpha")) return false; }
                 else {
                     // (few rows: in 8 pieces of K, or 16 blocks would do all of it)
-                    auto few = [&](const Mat & w) { return pf_q8 && w.type == T_Q8_0 && w.nb1 % 16 == 0 && (uintptr_t) w.data % 16 == 0 && E % (128 * 8) == 0 && 16 * Hv <= HC * E && (size_t) 16 * Hv * n <= pf_gp_room(); };
+                    auto few = [&](const Mat & w) { return (pf_st_cut ? st_cuts(w, n, 8) : pf_q8 && w.type == T_Q8_0 && w.nb1 % 16 == 0 && (uintptr_t) w.data % 16 == 0) && E % (128 * 8) == 0 && 16 * Hv <= HC * E && (size_t) 16 * Hv * n <= pf_gp_room(); };
                     if (few(L.beta) && few(L.alpha)) {
                         const int64_t ps8 = (int64_t) n * 2 * Hv;
                         if (!gemm_go(L.beta, hqp, E / 32, E, gp, 2 * Hv, n, "DeltaNet beta", nullptr, nullptr, false, 0, 0, Hv, 8, ps8) ||
@@ -4584,6 +4602,8 @@ public:
                 if (!why && cudaFuncSetAttribute(k, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) gemm_st_smem()) != cudaSuccess) { (void) cudaGetLastError(); why = "the card refused a kernel's shared memory"; }
 #endif
             pf_st = !why;
+            pf_st_cut = pf_st && env_asked("TIERLM_Q4X_PREFILL_STREAM_CUT");
+            if (pf_st_cut) std::fprintf(stderr, "engine: prompts: streamed products with few rows or few tokens in pieces, as asked\n");
             if (const char * me = std::getenv("TIERLM_Q4X_UNPACK_MIN")) u8_min = std::max(1, std::atoi(me));
             std::fprintf(stderr, "engine: prompts: streamed products on the matrix units %s%s\n", why ? "asked for, not used: " : "as asked", why ? why : "");
         }
