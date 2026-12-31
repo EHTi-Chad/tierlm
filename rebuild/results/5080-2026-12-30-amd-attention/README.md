@@ -56,3 +56,7 @@ The user had 177 at 512 tokens. **Not proven:** whether his RAM was page-locked 
 ## Not tested
 Any AMD card; the other families; greedy text or speed with q8_0; a card held to less VRAM. The first prompt after a load read 57 tokens at 156 tok/s
 with it on and 235 off, both times; not looked into. **Not compiled for NVIDIA's older cards after this change** (an AMD-only build): run `check-cards.bat nvidia` before the next NVIDIA release.
+
+## The zip: `tierlm-0.9.17-amd-test3-windows-rx9070.zip`
+Code of `e23be68`, gfx1201, 285,274,902 bytes, SHA-256 `7e4efa9e282a0b00474e0761511e26ac8bcb9831f13903f8b52d31b68586af86`. Unpacked on the 5080 PC: the page opens, the four start choices set
+the right switches, nothing private found. No model was loaded with it: this PC has no AMD card. The engine compiles for all 11 AMD targets.
