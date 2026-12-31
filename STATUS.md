@@ -1,12 +1,14 @@
 # tierlm: status
 
-**As of Dec 31, 2026, 01:25 PM (Toronto), on `rebuild`.** Written on the 5080 PC. Pushed up to `fecbbcd`; the context rule's tests and a fix after it are not.
+**As of Dec 31, 2026, 02:14 PM (Toronto), on `rebuild`.** Written on the 5080 PC. Pushed up to `66bb4a0`; this handoff is not.
 
 ## Released
 - **0.9.17 is "Latest"** (Dec 30; NVIDIA RTX 20 to 50). Checked on the 5090, the 5080 and Chad's 3070 laptop.
 - **`v0.9.17-amd-test5`**, pre-release (Dec 31), RX 9070 family: for the AMD user, no result yet. It replaces tests 1 to 4.
 - **`v0.9.17-room-test1`**, pre-release (Dec 31), RTX 20 to 50: for Chad's laptop, no result yet.
 - 0.9.12 stays up for AMD, Intel and PCs without a card.
+- **In no release or test zip yet:** context memory that can't fit the card is refused before the load, with what does fit; and
+  changing the length of a loaded model that keeps part of its context in RAM works again (`5080-2026-12-31-context-on-card`).
 
 ## The goal, and where we are
 Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090.
@@ -32,6 +34,7 @@ laptop decides, with `room-test1` (choice 1 as released; 2 with it and `TIERLM_A
 ## Waiting on Chad
 - **His laptop, `room-test1`:** four copied lines (1 quiet, 1 busy, 2 quiet, 2 busy) and both logs.
 - **The AMD user, `test5` (`test4` results count too):** choice 1, then 2: each reply's copied line, one long prompt, the `logs` folder.
+- **The next release:** when, and with what? The two fixes above wait for it.
 - **The 5090's card: not now, he is using it.** Ask again, say how long it takes, and keep to it.
 - Update his preview on the 5090? It is an older build.
 - Muse Glimmer 1.5 30B is the next model to add; when: his word (`rebuild/plan/muse-glimmer.md`).
@@ -44,7 +47,7 @@ laptop decides, with `room-test1` (choice 1 as released; 2 with it and `TIERLM_A
   changed since `amd-test1`.
 - The 5090 with 8-bit context memory was slower than with 16-bit, cause not known (`5090-2026-12-30-chad-0.9.17-q8`).
 - `TIERLM_Q4X_PICKS=0` also stops VRAM experts following the reply: don't tell a user to set it.
-- 0.9.17: changing the context length of a loaded model that keeps part of it in RAM stops its replies. Fixed on `rebuild`.
+- 0.9.17: changing the length of a loaded model with part of its context in RAM can stop its replies until it's loaded again (fixed on `rebuild`).
 - The expert map is empty when the whole model is in VRAM, for all but Qwen4 on RTX 50.
 - `TIERLM_RAMX_SHARE=auto` (off) once measured the RAM link at 3 GB/s and turned itself off.
 - Unverified: two chats at once can change the first round's text; GLM-4.7-Flash gives one wrong answer to a 343-token question;
@@ -53,8 +56,8 @@ laptop decides, with `room-test1` (choice 1 as released; 2 with it and `TIERLM_A
   scores; `pf_idx16` writes into `act16p` with no overlap check.
 
 ## Exact next step
-If Chad has sent results, read their `logs` first: the laptop's for `another program needs card memory`, the AMD user's for page-locked
-RAM and whether the new pieces passed their check and ran. If not: Next 3, the memory totals. Context that can't fit the card is refused before the load since today
-(`5080-2026-12-31-context-on-card`; in no release yet).
+If Chad has sent results, read their `logs` first: the laptop's for `another program needs card memory`, the AMD user's for
+page-locked RAM and whether the new pieces passed their check and ran. If not: Next 3, starting with the page's memory bars when a
+VRAM limit is set (`tierlm-server` on the 5080 with `vram_limit_mb`), since the other PCs can't be seen from here.
 
 Last session transcript: `.claude/transcripts/2026-12-30_19-44_2e6bf37d.txt` (archive, search it, don't read it)
