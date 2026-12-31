@@ -3064,6 +3064,8 @@ int main(int argc, char** argv) {
         const long long spare_v = 512ll << 20, spare_r = 2048ll << 20; // (room the GPU driver and Windows keep using)
         const bool fits_v = dv <= 0 || !eng.model->on_gpu() || dv + spare_v <= (long long)vfree;
         const bool fits_r = dr <= 0 || dr + spare_r <= (long long)rfree;
+        // (a card's model with part of its context in RAM: a longer one is for the load to judge, whether it could fit the card at all)
+        const bool judge = dr > 0 && eng.model->on_gpu();
         const int trained = eng.model->hparams().n_ctx;
         json j = {{"ctx", want}, {"current", cur}, {"connections", conns}, {"trained", trained},
                   {"vram_bytes", (long long)vram_tok * want * conns}, {"ram_bytes", (long long)ram_tok * want * conns},
@@ -3073,11 +3075,12 @@ int main(int argc, char** argv) {
         if (want < 256) why = "the context must be at least 256 tokens";
         else if (trained > 0 && want > trained) why = "longer than this model was trained for (" + std::to_string(trained) + " tokens)";
         else if ((long long)eng.model->ctx_in_use() > (long long)want * conns) why = "the conversations in the cache are longer: start a new chat first";
-        j["live"] = why.empty() && fits_v && fits_r;
-        j["reload"] = why.empty() && (!fits_v || !fits_r);
+        j["live"] = why.empty() && fits_v && fits_r && !judge;
+        j["reload"] = why.empty() && (!fits_v || !fits_r || judge);
         if (!why.empty()) j["why"] = why;
         else if (!fits_v) j["why"] = "not enough free VRAM for the bigger cache: loading again would move part of the model to RAM";
         else if (!fits_r) j["why"] = "not enough free RAM for the bigger cache";
+        else if (judge) j["why"] = "part of this context memory is in RAM: the model has to load again to see whether a longer one fits";
         return j;
     };
     svr.Get("/api/context", [&](const httplib::Request& req, httplib::Response& res) {

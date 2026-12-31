@@ -2342,16 +2342,25 @@ void Model::LoadState::sec_placement() {
                 auto tok = [](int n) { return n % 1024 == 0 ? std::to_string(n / 1024) + "K" : std::to_string(n); };
                 for (const Kind& k : {Kind{"16-bit", 1}, Kind{"8-bit", 34 / 64.0}, Kind{"5-bit", 22 / 64.0}, Kind{"4-bit", 18 / 64.0}})
                     if (k.b < bits && (k.b == 1 || packs) && same.empty() && fits(k.b, m->max_ctx_)) same = k.name;
-                for (int per : {262144, 196608, 131072, 98304, 65536, 49152, 32768, 24576, 16384, 8192, 4096})
-                    if (shorter.empty() && (int64_t)per * conns < m->max_ctx_ && fits(bits, per * conns)) shorter = tok(per);
+                auto longest = [&](double b) {
+                    for (int per : {262144, 196608, 131072, 98304, 65536, 49152, 32768, 24576, 16384, 8192, 4096})
+                        if ((int64_t)per * conns < m->max_ctx_ && fits(b, per * conns)) return per;
+                    return 0;
+                };
+                const int most = longest(bits);
+                if (most) shorter = tok(most);
+                // (no precision fits the whole length: how far 8-bit goes, when that is further)
+                if (const int far8 = same.empty() && packs && bits > 34 / 64.0 ? longest(34 / 64.0) : 0; far8 > most)
+                    shorter = "8-bit at " + tok(far8) + (most ? ", or " + now + " at " + shorter : "");
+                else if (most) shorter = now + " at " + shorter;
                 uint64_t need = 0;
                 for (uint64_t b : in.kv_bytes) need += b;
                 char gb[32];
                 std::snprintf(gb, sizeof gb, "%.1f GB", need / 1e9);
                 std::string s = now + " context memory at " + tok(m->max_ctx_ / conns) + " tokens" + (conns > 1 ? " with " + std::to_string(conns) + " connections" : "") +
                                 " is not available on this card: it takes " + gb + " and can't fit there. In RAM it would slow this model down drastically.";
-                if (!same.empty()) s += " What fits: " + same + " at " + tok(m->max_ctx_ / conns) + (shorter.empty() ? "." : ", or " + now + " at " + shorter + ".");
-                else if (!shorter.empty()) s += " What fits: " + now + " at " + shorter + ".";
+                if (!same.empty()) s += " What fits: " + same + " at " + tok(m->max_ctx_ / conns) + (shorter.empty() ? "." : ", or " + shorter + ".");
+                else if (!shorter.empty()) s += " What fits: " + shorter + ".";
                 throw std::runtime_error(s);
             }
         }

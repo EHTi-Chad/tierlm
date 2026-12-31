@@ -100,13 +100,13 @@ it is here already in other words. The full list up to Dec 28, 2026, with every 
 - `cp.async.bulk` makes the driver set aside 3 GB (`TIERLM_Q4X_MEM_LOG=1`). `cudaMemset` runs on the legacy stream: sync at allocation.
 - Reading rows back from the card one at a time costs 15 us each: let the card look its own rows up. A kernel can read
   registered pinned RAM directly (`card_reads`).
+- Ask CUDA about a pointer only from a thread that has used the card (`cudaSetDevice`): a web request's thread gets no answer.
 - Fresh buffers every step cost 0.7 to 0.9 ms: keep them.
 - Native 4-bit products need `--generate-code=arch=compute_120a,code=sm_120a`.
 - **Slower on the 5090, off:** L1 prefetch, `TC_SPLIT`, `TC_EXPERTS`, `HC_FUSED`, `HC_DOWN`, staged Q8_0 loads, fetching an
   expert's rows ahead, bulk copies of single rows.
 - Housekeeping: a new `.cu` that includes `kcommon.cuh` gets a second `k_quant_a8`; a change to `engine/gpu.h` recompiles the
   engine; the attention's first kernel exists twice (`k_attn_prep`, `k_pf_attn_prep`); clang compiles AMD cards one after another.
-
 - AMD: a load runs in the background until its value is touched. Changing it at once (a half to a float) makes the thread wait there: keep it as loaded until it
   is needed, and look in the machine code for `s_wait_loadcnt` before the first product.
 

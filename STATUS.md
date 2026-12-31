@@ -1,6 +1,6 @@
 # tierlm: status
 
-**As of Dec 31, 2026, 12:23 PM (Toronto), on `rebuild`.** Written on the 5080 PC. Pushed up to `d6d548d`; the context rule after it is not.
+**As of Dec 31, 2026, 01:25 PM (Toronto), on `rebuild`.** Written on the 5080 PC. Pushed up to `fecbbcd`; the context rule's tests and a fix after it are not.
 
 ## Released
 - **0.9.17 is "Latest"** (Dec 30; NVIDIA RTX 20 to 50). Checked on the 5090, the 5080 and Chad's 3070 laptop.
@@ -44,6 +44,7 @@ laptop decides, with `room-test1` (choice 1 as released; 2 with it and `TIERLM_A
   changed since `amd-test1`.
 - The 5090 with 8-bit context memory was slower than with 16-bit, cause not known (`5090-2026-12-30-chad-0.9.17-q8`).
 - `TIERLM_Q4X_PICKS=0` also stops VRAM experts following the reply: don't tell a user to set it.
+- 0.9.17: changing the context length of a loaded model that keeps part of it in RAM stops its replies. Fixed on `rebuild`.
 - The expert map is empty when the whole model is in VRAM, for all but Qwen4 on RTX 50.
 - `TIERLM_RAMX_SHARE=auto` (off) once measured the RAM link at 3 GB/s and turned itself off.
 - Unverified: two chats at once can change the first round's text; GLM-4.7-Flash gives one wrong answer to a 343-token question;

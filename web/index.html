@@ -3421,11 +3421,11 @@ function kvBytes(m, ctx) {
 // Context memory stays on the card: settings whose context memory can't fit there beside what must be there (card_bytes) aren't available.
 // Counted in the model's favour (512 MB kept free, the engine keeps more): the engine has the last word when it loads.
 const KV_NAME = { f16: "16-bit", f32: "32-bit", q8_0: "8-bit", q5_0: "5-bit", q4_0: "4-bit" };
-function ctxFits(ctx, kv, whole) {                    // (whole: were nothing else using the card)
+function ctxFits(ctx, kv, whole, sure) {              // (whole: were nothing else using the card; sure: with the engine's working memory, for what is named to the user)
   const g = selModel && selModel.card_bytes > 0 ? bestGpu() : null;
   if (!g || g.type === "igpu" || $("forcecpu").checked) return true;
   const lim = +$("vramlim").value > 0 ? +$("vramlim").value * 1e9 : Infinity;
-  const room = Math.min(whole ? g.total : g.free + heldNow(g).vram, lim) - 512 * 1048576;
+  const room = Math.min(whole ? g.total : g.free + heldNow(g).vram, lim) - (sure ? 1792 : 512) * 1048576;
   const need = kvBytes(selModel, ctx) / kvFactor() * (KV_FACTOR[kv] || 1) * Math.max(1, +$("connsel").value || 1);
   return selModel.card_bytes + need <= room;
 }
@@ -3438,9 +3438,10 @@ function markFits() {
   const box = $("ctxno");
   box.hidden = !selModel || ctxFits(ctx, kv);
   if (box.hidden) return;
-  const less = ["f16", "q8_0", "q5_0", "q4_0"].find(k => KV_FACTOR[k] < (KV_FACTOR[kv] || 1) && ctxFits(ctx, k));
-  const short = [...$("ctxsel").options].map(o => +o.value).filter(v => v && v < ctx && ctxFits(v, kv)).pop();
-  const fit = [less && KV_NAME[less] + " at " + ctxName(ctx), short && KV_NAME[kv] + " at " + ctxName(short)].filter(Boolean).join(", or ");
+  const less = ["f16", "q8_0", "q5_0", "q4_0"].find(k => KV_FACTOR[k] < (KV_FACTOR[kv] || 1) && ctxFits(ctx, k, false, true));
+  const short = [...$("ctxsel").options].map(o => +o.value).filter(v => v && v < ctx && ctxFits(v, kv, false, true)).pop();
+  const far8 = less || KV_FACTOR[kv] <= KV_FACTOR.q8_0 ? 0 : [...$("ctxsel").options].map(o => +o.value).filter(v => v && v < ctx && v > (short || 0) && ctxFits(v, "q8_0", false, true)).pop();
+  const fit = [less && KV_NAME[less] + " at " + ctxName(ctx), far8 && "8-bit at " + ctxName(far8), short && KV_NAME[kv] + " at " + ctxName(short)].filter(Boolean).join(", or ");
   box.textContent = `${KV_NAME[kv]} context memory at ${ctxName(ctx)} tokens is not available on this card: it can't fit there, and in RAM it would slow this model down drastically.` +
     (fit ? ` What fits: ${fit}.` : "") + (ctxFits(ctx, kv, true) ? " Closing other programs that use the card would make room for it." : "");
 }

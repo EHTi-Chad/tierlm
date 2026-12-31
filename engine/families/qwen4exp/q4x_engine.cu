@@ -5862,8 +5862,16 @@ const void * card_reads(const void * host) {
     return nullptr;
 #else
     cudaPointerAttributes a;
-    if (!host || cudaPointerGetAttributes(&a, host) != cudaSuccess) { (void) cudaGetLastError(); return nullptr; }
-    return a.type == cudaMemoryTypeHost ? a.devicePointer : nullptr;
+    if (!host) return nullptr;
+    auto ask = [&]() -> const void * {
+        if (cudaPointerGetAttributes(&a, host) != cudaSuccess) { (void) cudaGetLastError(); return nullptr; }
+        return a.type == cudaMemoryTypeHost ? a.devicePointer : nullptr;
+    };
+    if (const void * d = ask()) return d;
+    // (a thread that hasn't used the card yet gets no answer: a context made longer from the page left every reply after it refused)
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || cudaSetDevice(dev) != cudaSuccess) { (void) cudaGetLastError(); return nullptr; }
+    return ask();
 #endif
 }
 Engine * Engine::create(const Model & m, const Options & o, std::string & err) {

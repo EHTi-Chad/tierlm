@@ -210,7 +210,10 @@ Place kind_alloc(Kind k, size_t n) {
     if (n) {
         if (k->of == MemOf::Card) { if (!k->dev->card->alloc(tlm::MemKind::Device, n, &p).ok()) return nullptr; }
         else if (k->of == MemOf::Pinned) {
-            if (!k->dev->card->alloc(tlm::MemKind::Pinned, n, &p).ok()) return kind_alloc(&g_ram, n);
+            if (const auto st = k->dev->card->alloc(tlm::MemKind::Pinned, n, &p); !st.ok()) {
+                std::fprintf(stderr, "RAM: %.0f MB of page-locked RAM refused (%s): ordinary RAM instead\n", (double)n / 1048576.0, st.why.c_str());
+                return kind_alloc(&g_ram, n);
+            }
         } else {
             NEED(k->of == MemOf::Ram);
             if (!(p = ram_new(n))) { std::fprintf(stderr, "no RAM for %.0f MB\n", (double)n / 1048576.0); return nullptr; }
