@@ -13,19 +13,24 @@ echo  tierlm AMD TEST
 echo.
 echo    1  With the new faster steps (start with this one)
 echo    2  Without them, as in the last AMD test: to compare, or if 1 wrote nonsense or stopped
-echo    3  Without the card's matrix units: only if 2 wrote nonsense or stopped too
+echo    3  Like 1 without the newest long-prompt code: only if 1 wrote nonsense or stopped
+echo    4  Without the card's matrix units: only if 2 wrote nonsense or stopped too
 echo.
-choice /c 123 /n /t 30 /d 1 /m " Press 1, 2 or 3 (1 starts by itself in 30 seconds): "
+choice /c 1234 /n /t 30 /d 1 /m " Press 1, 2, 3 or 4 (1 starts by itself in 30 seconds): "
 set "PICK=%errorlevel%"
 set "TIERLM_Q4X_MEM_LOG=1"
 rem (HC_READ, EXP2, ROUTER2 and DENSE2 are on by default for NVIDIA only: three of them need its hardware, and the router
 rem  one has never run on an AMD card)
 set "LOG=logs\amd-test-2-as-before.txt"
-if "%PICK%"=="3" set "TIERLM_Q4X_TC=0"
-if "%PICK%"=="3" set "LOG=logs\amd-test-3-plain-maths.txt"
-if not "%PICK%"=="1" goto start
-rem 1: long prompts on the matrix units, and 0.9.17's reply steps that need no NVIDIA hardware (none has run on an AMD card)
-set "LOG=logs\amd-test-1-faster-steps.txt"
+if "%PICK%"=="4" set "TIERLM_Q4X_TC=0"
+if "%PICK%"=="4" set "LOG=logs\amd-test-4-plain-maths.txt"
+if "%PICK%"=="1" goto faster
+if not "%PICK%"=="3" goto start
+:faster
+rem 1 and 3: long prompts on the matrix units, and 0.9.17's reply steps that need no NVIDIA hardware (none has run on an AMD card)
+set "LOG=logs\amd-test-%PICK%-faster-steps.txt"
+rem    and, for 1 alone, the streamed long-prompt products (engine\kernels\gemm_st.cuh)
+if "%PICK%"=="1" set "TIERLM_Q4X_PREFILL_STREAM=1"
 set "TIERLM_Q4X_PREFILL_TC=1"
 set "TIERLM_Q4X_GDN_ONE=1"
 set "TIERLM_Q4X_TAPS_ONE=1"
