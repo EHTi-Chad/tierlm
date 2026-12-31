@@ -1,0 +1,33 @@
+pid 11896, vram_limit_mb none: loaded in 64 s
+
+== after the load (n_past 0)
+   vram: {"free": 3777007616, "known": true, "kv": 254902272, "kv_full": 3086057472, "lent": 0, "lent_experts": 0, "total": 17066033152, "weights": 9640162816, "work": 2232764928}
+   MB: weights 9194 + lent 0 (0 experts) + kv 243 (full 2943) + work 2129 = tierlm 11566; other 1107; free 3602; sum 16275 of total 16275; known True
+   Windows counter for the process (Task Manager): 11596 MB; tierlm minus it: -30 MB
+   nvidia-smi MiB total, used, free: 16303, 12113, 3865
+   device_free 3602 device_total 16275 MB
+reply 500 tok, 196.7 tok/s '```python\n"""\nA Python module that provides a Book and Library class for managing\na collection of books.\n"""\n\n\nclass Boo'
+
+== after a reply of 500 tokens (n_past 538)
+   vram: {"free": 522936320, "known": true, "kv": 254902272, "kv_full": 3086057472, "lent": 4846583808, "lent_experts": 2739, "total": 17066033152, "weights": 9640162816, "work": 666126848}
+   MB: weights 9194 + lent 4622 (2739 experts) + kv 243 (full 2943) + work 635 = tierlm 14694; other 1083; free 499; sum 16275 of total 16275; known True
+   Windows counter for the process (Task Manager): 14724 MB; tierlm minus it: -30 MB
+   nvidia-smi MiB total, used, free: 16303, 15241, 737
+   device_free 499 device_total 16275 MB
+prompt 12061 tok, 6480 tok/s, code RIGHT: '48213'
+
+== after a prompt of about 12,000 tokens (n_past 12066)
+   vram: {"free": 4992270336, "known": true, "kv": 443645952, "kv_full": 3086057472, "lent": 169869312, "lent_experts": 96, "total": 17066033152, "weights": 9640162816, "work": 701843968}
+   MB: weights 9194 + lent 162 (96 experts) + kv 423 (full 2943) + work 669 = tierlm 10448; other 1066; free 4761; sum 16275 of total 16275; known True
+   Windows counter for the process (Task Manager): 10478 MB; tierlm minus it: -30 MB
+   nvidia-smi MiB total, used, free: 16303, 10995, 4983
+   device_free 4761 device_total 16275 MB
+
+the server stays up for the page; make C:/dev/referee/vram-0917/whole/stop to end
+
+== at the end, after the page (n_past 1268)
+   vram: {"free": 531849216, "known": true, "kv": 443645952, "kv_full": 3086057472, "lent": 4632477696, "lent_experts": 2618, "total": 17066033152, "weights": 9640162816, "work": 683100672}
+   MB: weights 9194 + lent 4418 (2618 experts) + kv 423 (full 2943) + work 651 = tierlm 14686; other 1082; free 507; sum 16275 of total 16275; known True
+   Windows counter for the process (Task Manager): 14716 MB; tierlm minus it: -30 MB
+   nvidia-smi MiB total, used, free: 16303, 15250, 728
+   device_free 507 device_total 16275 MB

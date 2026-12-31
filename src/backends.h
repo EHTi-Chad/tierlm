@@ -25,6 +25,9 @@ std::string cuda_built_for();   // e.g. "7.0, 7.5, 8.6, 8.9, 12.0"; empty when n
 // The bytes of the named graphics card's own memory that this program holds, or -1 where the system doesn't say
 // (gpumem.cpp: known on Windows). `gpu_description` as the driver names it ("NVIDIA GeForce RTX 5090").
 long long process_vram_bytes(const std::string& gpu_description, long long* budget = nullptr);
+// The bytes of RAM this program has now, all of it: weights, buffers, the parts of the model's file held in memory (Task Manager's
+// "Working set"). -1 where the system doesn't say.
+long long process_ram_bytes();
 
 // Fast cores first (0.9.11, off unless chosen): the CPU engine's threads, one per core, on this processor's fastest
 // cores: Intel's P-cores where it has E-cores too, AMD's cores with 3D V-Cache where only some have it (the

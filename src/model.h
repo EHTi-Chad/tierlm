@@ -252,6 +252,10 @@ public:
     // then `work` is what the engine took at load, and the rest of what is used counts as other programs').
     struct VramNow { long long total = 0, free = 0, mine = -1, weights = 0, lent = 0, kv = 0, kv_full = 0, work = 0; int lent_n = 0; };
     VramNow vram_now() const;
+    // All the memory of the cards in use that this program has, every kind together, and what those cards have. `exact`: as the system
+    // counts it, on every card; else some card's part is what was placed there at load, the least it can be.
+    struct CardsNow { long long used = 0, total = 0; bool exact = true; };
+    CardsNow cards_now() const;
     // A long prompt's step found the card nearly full (see check_room): the GPU engine's own working memory outgrew
     // what was kept free, so Windows lends it RAM over PCIe and long prompts run several times slower. The next load
     // keeps this many MB free (noted); 0: not seen. The server loads the model again when it is idle.

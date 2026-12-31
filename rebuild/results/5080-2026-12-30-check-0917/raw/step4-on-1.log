@@ -1,0 +1,59 @@
+19:46:50  tierlm 0.9.17
+19:46:50  models folder: C:/tierlm/models
+19:46:50  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+19:46:50  graphics card: NVIDIA GeForce RTX 5080 (CUDA0)
+19:46:50    device CUDA0 (NVIDIA GeForce RTX 5080): 17.1 GB, 15.7 GB free
+19:46:50    device CPU (Processor): 33.3 GB, 27.2 GB free
+
+19:46:50    tierlm is ready: open http://127.0.0.1:8047 in your browser
+19:46:50    No model loaded yet: the page will show the setup screen.
+19:46:50    OpenAI-compatible API: http://127.0.0.1:8047/v1
+19:46:50    (Ctrl+C to stop)
+
+19:46:51  weights: 569 BF16 matrices read as Q8_0 (2.17 GB less to read each word; bf16_q8)
+19:46:51  speculative decoding: DFlash 2 drafter from C:\tierlm\models\nvidia\Qwen4-35B-A3B-NVFP4\DFlash2 (instead of the MTP draft block)
+19:46:51  speculative decoding: its 47 large matrices are read as Q8_0 (0.54 GB of BF16 not kept on the card)
+19:46:51  RAM: a model larger than the card: 47.1 GB wanted, Windows could promise 44.1 of 53.7; a larger page file asked for: 47.2
+19:46:51  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+19:46:52  RAM: 12.1 GB of weights pinned
+19:46:52  SSD tier: the n-gram table + 0 layers, 20.5 GB, read as needed from C:\tierlm\models\nvidia\Qwen4-35B-A3B-NVFP4\nvidia-Qwen4-35B.NVFP4.gguf
+19:47:50  engine: prompts' NVFP4 experts in native 4-bit, each input as 2 4-bit numbers
+19:47:50  engine: sparse attention in prompts: a whole piece at once
+19:47:50  engine: sparse attention in prompts: second version (choice 256 threads, 2^x, gate row, indexer f16)
+19:47:50  engine: DeltaNet's scan in prompts: on the tensor cores
+19:47:50  engine: DeltaNet in prompts: second version (chunks of 16, f16 packets, 32 value rows a block, bulk copies; the exact maximum every 2 chunks)
+19:47:50  experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 84 and 168 blocks fit the card)
+19:47:50  engine: prompts: the streams as BF16, the inject rows' products in the mixers' norm (TIERLM_Q4X_PREFILL_BF16; 5.3 MB on the card)
+19:47:50  engine: prompts: dense products on tiles, each block's own scales (TIERLM_Q4X_PREFILL_I8=2; 52 MB on the card)
+19:47:50  engine: long prompts are read 4096 tokens at once (1488 MB on the card)
+19:47:50  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+19:47:50  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 75 at a time)
+19:47:50  engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 40 of 40 layers; 225 places in the copy buffers' own 379 MB, no more card memory
+19:47:50  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+19:47:50  engine: ready (it took 1881 MB of the card)
+19:47:50  VRAM: 560 MB of the card free after the load (512 MB are left for other programs, 96 for the first replies)
+19:47:53  vision: nvidia-Qwen4-35B.mmproj-bf16.gguf on CUDA0 (NVIDIA GeForce RTX 5080), the weights in RAM (861 MB)
+19:47:53  loaded C:\tierlm\models\nvidia\Qwen4-35B-A3B-NVFP4\nvidia-Qwen4-35B.NVFP4.gguf (qwen4exp, chatml chat format) on CUDA0 (NVIDIA GeForce RTX 5080), 12.1 GB in RAM (40 of 40 layers' attention and 0 of 40 layers' experts in VRAM) in 61.6s
+19:47:53  hot experts: 4022 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 97% of the expert work so far
+19:47:53  request: POST /api/load -> 200
+19:47:53  request: POST /api/chat -> 200
+19:47:53  engine: prompts: the mixers run on BF16 streams (52 tokens, 52 at a time)
+19:47:53  chat: 57 prompt tokens, 0 reused from the cache, 57 read at 320 tok/s
+19:47:53  engine: the drafter's 5 taps: one launch each, a check's rows stay on the card (TIERLM_Q4X_TAPS_ONE=1)
+19:47:53  engine: DeltaNet's middle in a check: a block a head (TIERLM_Q4X_GDN_ONE=1)
+19:47:53  engine: the kept state is written on a stream of its own (the DeltaNet middle in 3-4 launches; TIERLM_Q4X_COMMIT_ASYNC=1)
+19:47:57  reply: 126 of 126 checks picked on the graphics card
+19:47:57  reply: 600 tokens at 129.7 tok/s (length); speculative: 4.8 tokens per check, 476 of 882 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.6 ms, checking 35.0 ms, draft block catching up 0.1 ms
+19:47:57  reply: VRAM experts did 35% of this reply's expert work (none moved into VRAM)
+19:47:57  request: POST /api/chat -> 200
+19:47:57  cache: saved a 659-token conversation to RAM (76 MB; 1 kept)
+19:47:58  chat: 76 prompt tokens, 0 reused from the cache, 76 read at 567 tok/s
+19:48:03  reply: 169 of 169 checks picked on the graphics card
+19:48:03  reply: 600 tokens at 112.7 tok/s (length); speculative: 3.6 tokens per check, 431 of 1183 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.6 ms, checking 29.8 ms, draft block catching up 0.0 ms
+19:48:03  reply: VRAM experts did 49% of this reply's expert work (none moved into VRAM)
+19:48:03  request: POST /api/chat -> 200
+19:48:03  cache: saved a 676-token conversation to RAM (76 MB; 2 kept)
+19:48:03  chat: 35 prompt tokens, 0 reused from the cache, 35 read at 344 tok/s
+19:48:11  reply: 317 of 317 checks picked on the graphics card
+19:48:11  reply: 600 tokens at 80.7 tok/s (length); speculative: 1.9 tokens per check, 283 of 2219 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.6 ms, checking 21.7 ms, draft block catching up 0.0 ms
+19:48:11  reply: VRAM experts did 68% of this reply's expert work (none moved into VRAM)

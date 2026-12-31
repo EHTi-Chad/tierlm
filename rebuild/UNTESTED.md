@@ -6,7 +6,7 @@ replaces the older line about the same thing. The change-by-change list up to De
 ## Never run at all
 - **AMD, all but two short benchmarks.** Qwen4 (UD-IQ4_XS, Swift IQ3_XXS) loaded and wrote on a user's RX 9070 XT with the 0.9.15 review zip
   (`amd-2026-12-30-rx9070xt-user`); nobody has said the text is right. Everything else AMD is compiled only: other cards and families, long prompts, pictures, the review2 zip.
-- The page's full VRAM figures (`Model::vram_now`) with a model loaded: checked with made-up numbers only; on AMD, whether Windows gives them.
+- The page's memory figures and the copied line's totals (`Model::vram_now`, `cards_now`): right on one RTX 5080 (`5080-2026-12-30-check-0917`); never seen with several cards, on AMD (whether Windows gives them), without a card, or on Linux.
 - **A real RTX 20 or RTX 40 card.** Their code has run only on the 5080 and 5090 (`old-card-test.bat`). The one RTX 40 report is
   a user's 4060 Ti on preview 7.
 - Files with no result: Mixtral, Mistral, TinyLlama, Kimi, DeepSeek V2-Lite and V3 (made-up files only), HyperNova, Gemma 4 E2B
@@ -28,7 +28,7 @@ replaces the older line about the same thing. The change-by-change list up to De
   f16; pictures; each path alone; 65,536-token prompts with all six; the before-a-release list. The first, inexact whole-number
   kernel (`TIERLM_Q4X_PREFILL_I8=1`) stays off.
 - **The expert map with everything in VRAM:** on only for Qwen4 on RTX 50; empty for other models and cards unless `TIERLM_Q4X_PICKS=1`. NemoChonk's map lacks 30% of its picks, with or without it.
-- **The six reply switches, on by default for Qwen4 on RTX 50 (`5090-2026-12-30-default-on`):** any card but the 5090 with these defaults, C++ through a compiler, more than two chats at once, a KV type but f16 with NVFP4, models but
+- **The six reply switches, on by default for Qwen4 on RTX 50 (`5090-2026-12-30-default-on`, `5080-2026-12-30-check-0917`):** any card but the 5090 and 5080, C++ through a compiler, more than two chats at once, a KV type but f16 with NVFP4, models but
   Qwen4 NVFP4 and UD-IQ3_XXS, RTX 20 to 40, AMD.
 - **The noted VRAM amount kept by KV type (`TIERLM_NOTE_KV`, on):** a real 8 GB card; other families. **300 MB for other programs:** another program taking card memory during a reply.
 - **Page-locking by parts and the staging buffers, on by default:** any model but Qwen4 NVFP4; a real 8 or 12 GB card (the

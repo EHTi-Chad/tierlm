@@ -1,0 +1,71 @@
+on, turn 1: loaded in 62 s
+   python    600 tok  227.9 tok/s, 19.36 ms a check, 4.41 words a check
+   human     600 tok  249.2 tok/s, 15.74 ms a check, 3.92 words a check
+   essay     600 tok  141.2 tok/s, 14.76 ms a check, 2.08 words a check
+      19:52:59  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+      19:53:00  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+      19:53:00  VRAM lent to experts: 120 VRAM parts in a 18.6 GB address range, 7.03 GB of it mapped now
+      19:53:58  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+      19:53:58  engine: prompts' NVFP4 experts in native 4-bit, each input as 2 4-bit numbers
+      19:53:58  engine: sparse attention in prompts: a whole piece at once
+      19:53:58  engine: sparse attention in prompts: second version (choice 256 threads, 2^x, gate row, indexer f16)
+      19:53:58  engine: DeltaNet's scan in prompts: on the tensor cores
+      19:53:58  engine: DeltaNet in prompts: second version (chunks of 16, f16 packets, 32 value rows a block, bulk copies; the exact maximum every 2 chunks)
+      19:53:58  experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 84 and 168 blocks fit the card)
+      19:53:59  engine: prompts: the streams as BF16, the inject rows' products in the mixers' norm (TIERLM_Q4X_PREFILL_BF16; 5.3 MB on the card)
+      19:53:59  engine: prompts: dense products on tiles, each block's own scales (TIERLM_Q4X_PREFILL_I8=2; 52 MB on the card)
+      19:53:59  engine: long prompts are read 4096 tokens at once (1488 MB on the card, between prompts lent to experts)
+      19:53:59  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      19:53:59  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 75 at a time)
+      19:53:59  engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 40 of 40 layers; 225 places in the copy buffers' own 379 MB, no more ca
+      19:53:59  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      19:53:59  engine: ready (it took 484 MB of the card)
+      19:54:01  hot experts: 3854 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 83% of the expert work so far
+      19:54:01  engine: the drafter's 5 taps: one launch each, a check's rows stay on the card (TIERLM_Q4X_TAPS_ONE=1)
+      19:54:01  engine: DeltaNet's middle in a check: a block a head (TIERLM_Q4X_GDN_ONE=1)
+      19:54:02  engine: the kept state is written on a stream of its own (the DeltaNet middle in 3-4 launches; TIERLM_Q4X_COMMIT_ASYNC=1)
+      19:54:03  VRAM lent: 2561 experts in VRAM beyond the fixed set (4.53 GB): the card is full
+      19:54:04  engine: prompts: the mixers run on BF16 streams (71 tokens, 71 at a time)
+      19:54:05  VRAM lent: 2566 experts in VRAM beyond the fixed set (4.54 GB): the card is full
+off, turn 1: loaded in 62 s
+   python    600 tok  209.6 tok/s, 19.74 ms a check, 4.14 words a check
+   human     600 tok  217.5 tok/s, 16.52 ms a check, 3.59 words a check
+   essay     600 tok  131.1 tok/s, 15.57 ms a check, 2.04 words a check
+      19:54:12  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+      19:54:13  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+      19:54:13  VRAM lent to experts: 120 VRAM parts in a 18.6 GB address range, 7.03 GB of it mapped now
+      19:55:11  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+      19:55:11  engine: prompts' NVFP4 experts in native 4-bit, each input as 2 4-bit numbers
+      19:55:11  engine: sparse attention in prompts: a whole piece at once
+      19:55:11  engine: sparse attention in prompts: second version (choice 256 threads, 2^x, gate row, indexer f16)
+      19:55:11  engine: DeltaNet's scan in prompts: on the tensor cores
+      19:55:11  engine: DeltaNet in prompts: second version (chunks of 16, f16 packets, 32 value rows a block, bulk copies; the exact maximum every 2 chunks)
+      19:55:11  experts: pipelined f16 tensor-core kernels (TIERLM_Q4X_EXP2; 84 and 168 blocks fit the card)
+      19:55:12  engine: prompts: the streams as BF16, the inject rows' products in the mixers' norm (TIERLM_Q4X_PREFILL_BF16; 5.3 MB on the card)
+      19:55:12  engine: prompts: dense products on tiles, each block's own scales (TIERLM_Q4X_PREFILL_I8=2; 52 MB on the card)
+      19:55:12  engine: long prompts are read 4096 tokens at once (1488 MB on the card, between prompts lent to experts)
+      19:55:12  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      19:55:12  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 75 at a time)
+      19:55:12  engine: long prompts: a layer's experts in RAM are sent to the card ahead of its picks (TIERLM_Q4X_PREFILL_AHEAD) in pieces of 2048 tokens and more: 40 of 40 layers; 225 places in the copy buffers' own 379 MB, no more ca
+      19:55:12  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      19:55:12  engine: ready (it took 484 MB of the card)
+      19:55:15  hot experts: 3854 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 83% of the expert work so far
+      19:55:16  VRAM lent: 2573 experts in VRAM beyond the fixed set (4.55 GB): the card is full
+      19:55:18  engine: prompts: the mixers run on BF16 streams (71 tokens, 71 at a time)
+      19:55:18  VRAM lent: 2559 experts in VRAM beyond the fixed set (4.53 GB): the card is full
+off, turn 2: loaded in 62 s
+   python    600 tok  219.3 tok/s, 19.27 ms a check, 4.23 words a check
+   human     600 tok  208.7 tok/s, 17.22 ms a check, 3.59 words a check
+   essay     600 tok  123.7 tok/s, 16.50 ms a check, 2.04 words a check
+on, turn 2: loaded in 62 s
+   python    600 tok  220.3 tok/s, 18.92 ms a check, 4.17 words a check
+   human     600 tok  246.3 tok/s, 15.82 ms a check, 3.90 words a check
+   essay     600 tok  131.5 tok/s, 14.86 ms a check, 1.95 words a check
+
+averages, every run in brackets
+  essay   off         127.4  (131.1 123.7)
+  essay   on          136.4  (141.2 131.5)
+  human   off         213.1  (217.5 208.7)
+  human   on          247.7  (249.2 246.3)
+  python  off         214.4  (209.6 219.3)
+  python  on          224.1  (227.9 220.3)

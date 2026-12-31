@@ -13,7 +13,11 @@
 #endif
 #include <windows.h>
 #include <dxgi1_4.h>
+#include <psapi.h>
 #pragma comment(lib, "dxgi.lib")
+#else
+#include <cstdio>
+#include <unistd.h>
 #endif
 
 namespace tierlm {
@@ -64,6 +68,21 @@ long long process_vram_bytes(const std::string& gpu_description, long long* budg
 #else
     (void)gpu_description;
     return -1;
+#endif
+}
+
+long long process_ram_bytes() {
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS pm{};
+    pm.cb = sizeof pm;
+    return K32GetProcessMemoryInfo(GetCurrentProcess(), &pm, sizeof pm) ? (long long)pm.WorkingSetSize : -1;
+#else
+    long long all = 0, held = -1;
+    if (FILE* f = std::fopen("/proc/self/statm", "r")) {
+        if (std::fscanf(f, "%lld %lld", &all, &held) != 2) held = -1;
+        std::fclose(f);
+    }
+    return held > 0 ? held * (long long)sysconf(_SC_PAGESIZE) : -1;
 #endif
 }
 

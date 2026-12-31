@@ -2485,6 +2485,12 @@ int main(int argc, char** argv) {
                  return json{{"total", v.total}, {"free", v.free}, {"known", v.mine >= 0}, {"weights", v.weights}, {"lent", v.lent}, {"lent_experts", v.lent_n},
                              {"kv", v.kv}, {"kv_full", v.kv_full}, {"work", v.work}};
              }()},
+            // everything this program uses now, every kind together: the cards in use, RAM, and what is read from the drive (the page's one line)
+            {"mem", [&]() -> json {
+                 const auto c = eng.model->cards_now();
+                 const auto& pl = eng.model->placement();
+                 return json{{"vram", c.used}, {"vram_total", c.total}, {"vram_exact", c.exact}, {"ram", process_ram_bytes()}, {"ssd", pl.ssd_weights + pl.file_rest}};
+             }()},
             {"kv_type", eng.model->kv_type()}, {"flash_attn", eng.model->flash_attn()}, {"flash_attn_writing", eng.model->flash_attn()}, {"load_s", eng.load_s},
             {"batch", eng.model->batch()}, {"experts_default", eng.model->experts_default()}, {"seed", eng.seed},
             {"vram_weights", eng.model->placement().gpu_weights}, {"ram_weights", eng.model->placement().cpu_weights + eng.model->placement().pool_bytes}, {"ram_table", eng.model->ram_table_bytes()},

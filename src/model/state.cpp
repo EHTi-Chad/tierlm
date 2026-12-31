@@ -489,4 +489,23 @@ Model::VramNow Model::vram_now() const {
     return v;
 }
 
+Model::CardsNow Model::cards_now() const {
+    CardsNow c;
+    if (!on_gpu()) return c;
+    for (size_t i = 0; i < gpus_.size(); ++i) {
+        Device* d = tmem::queue_device(gpus_[i]);
+        size_t fr = 0, tot = 0;
+        tmem::dev_memory(d, &fr, &tot);
+        long long mine = process_vram_bytes(tmem::dev_about(d));
+        if (mine <= 0 || mine > (long long)tot) {
+            c.exact = false;
+            if (gpus_.size() == 1) { const VramNow v = vram_now(); mine = v.weights + v.lent + v.kv + v.work; }
+            else mine = i < place_.gpus.size() ? (long long)(place_.gpus[i].weights + place_.gpus[i].kv) : 0;
+            mine = std::min(mine, (long long)(tot > fr ? tot - fr : 0));
+        }
+        c.used += mine; c.total += (long long)tot;
+    }
+    return c;
+}
+
 } // namespace tierlm
