@@ -1,6 +1,6 @@
 tierlm @VER@: AMD TEST of the new engine, for Radeon RX 9070 XT, 9070 and 9070 GRE
 
-The second AMD test. It replaces the 0.9.17-amd-test1, test2 and test3 zips, if you have one. The first test wrote 88 tok/s on
+The second AMD test. It replaces the 0.9.17-amd-test1 to test4 zips, if you have one. The first test wrote 88 tok/s on
 an RX 9070 XT but read prompts slowly. This one has new, faster steps for replies and for prompts, short and long. They have
 never run on an AMD card: they may write nonsense, stop, or not be faster. That is a useful result too, so please send it back
 all the same.
@@ -19,7 +19,7 @@ THE TEST
      b) Write me a 1000 word essay about whales.
      c) A LONG PROMPT: paste a long text, 10,000 words or more, and ask for a summary in five sentences.
 5. Close the window, start again, press 2 (as in the last test), and repeat step 4 with the same questions.
-6. Only if 1 wrote nonsense or stopped: start again, press 3, and ask the same questions.
+6. Only if 1 wrote nonsense or stopped: start again, press 3 (without the newest steps), and ask the same questions.
 7. Only if 2 wrote nonsense or stopped as well: start again and press 4.
 
 PLEASE SEND BACK

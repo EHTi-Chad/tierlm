@@ -13,7 +13,7 @@ echo  tierlm AMD TEST
 echo.
 echo    1  With the new faster steps (start with this one)
 echo    2  Without them, as in the last AMD test: to compare, or if 1 wrote nonsense or stopped
-echo    3  Like 1 without the newest long-prompt code: only if 1 wrote nonsense or stopped
+echo    3  Like 1 without the newest prompt and reply code: only if 1 wrote nonsense or stopped
 echo    4  Without the card's matrix units: only if 2 wrote nonsense or stopped too
 echo.
 choice /c 1234 /n /t 30 /d 1 /m " Press 1, 2, 3 or 4 (1 starts by itself in 30 seconds): "
