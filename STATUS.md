@@ -47,7 +47,7 @@ laptop decides, with `room-test1` (choice 1 as released; 2 with it and `TIERLM_A
 ## Known faults
 - **Short prompts are slow on AMD (138 and 177 tok/s, 0.9.15).** Likely cause, not proven: experts copied from ordinary RAM;
   changed since `amd-test1`.
-- The 5090 with 8-bit context memory was slower than with 16-bit, cause not known (`5090-2026-12-30-chad-0.9.17-q8`).
+- The 5090 with 8-bit context memory was slow in one very long chat, not in a short one; cause not known (`5090-2026-12-30-chad-0.9.17-q8`).
 - `TIERLM_Q4X_PICKS=0` also stops VRAM experts following the reply: don't tell a user to set it.
 - 0.9.17: changing the length of a loaded model with part of its context in RAM can stop its replies until it's loaded again (fixed on `rebuild`).
 - The expert map is empty when the whole model is in VRAM, for all but Qwen4 on RTX 50.
