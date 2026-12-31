@@ -1,11 +1,11 @@
 # tierlm: status
 
-**As of Dec 30, 2026, 11:19 PM (Toronto), on `rebuild`.** Written on the 5080 PC. Pushed up to `1d6831e`; AMD's products in pieces after it are not.
+**As of Dec 30, 2026, 11:55 PM (Toronto), on `rebuild`.** Written on the 5080 PC. Pushed up to `9a98ea4`; only notes after it.
 
 ## Released
 - **0.9.17 is "Latest"** (Dec 30; NVIDIA RTX 20 to 50; code of `4e67a338`). For Qwen4 on RTX 50 five faster reply steps and the
   expert map are on by default, a sixth (`ATTN_ONE`) only on cards of a 5090's size. Checked on the 5090 and now on the 5080.
-- **`v0.9.17-amd-test3`**, pre-release (Dec 30), RX 9070 family: published for the AMD user, no result yet. `v0.9.15-amd-review` before it: one user has run it (`amd-2026-12-30-rx9070xt-user`).
+- **`v0.9.17-amd-test4`**, pre-release (Dec 30), RX 9070 family: published for the AMD user, no result yet; `test3`'s page points to it. `v0.9.15-amd-review` before it: one user has run it (`amd-2026-12-30-rx9070xt-user`).
 - 0.9.12 stays up for AMD, Intel and PCs without a card.
 
 ## The goal, and where we are
@@ -18,7 +18,7 @@ Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090.
 | ms a check | 6.5 | about 7.2 | 7.22 | |
 
 ## Current task
-**AMD: a newer test zip is made, not published.** On the 5080 PC: `dist\tierlm-0.9.17-amd-test4-windows-rx9070.zip` (code of `3036d7a`; it replaces `test1` to `test3`).
+**AMD: test zip 4 is published and waits for the user's results.** `v0.9.17-amd-test4` (code of `3036d7a`; it replaces `test1` to `test3`).
 Start choice 1 has the faster steps and three new prompt pieces, all off by default, RX 7000 and 9000: the streamed products (`TIERLM_Q4X_PREFILL_STREAM=1`), new in `test4` those products
 in pieces (`TIERLM_Q4X_PREFILL_STREAM_CUT=1`), and the attention on the matrix units (`TIERLM_Q4X_PREFILL_ATT_ST=1`). 3 is the same without those three, 2 is as before, 4 without the matrix units.
 With AMD's choices on the 5080: the attention reads 11,255 tokens 33% faster (`5080-2026-12-30-amd-attention`), the pieces add 3 to 5% at every length (`5080-2026-12-30-amd-pieces`).
@@ -34,10 +34,9 @@ Both round differently, about as much as NVIDIA's own reader. Nothing of it has 
 5. Prompts on the 5090: 18,262 against the floor of 20,000.
 
 ## Waiting on Chad
-- **Push `rebuild`, and publish `amd-test4` in place of `test3`?** Everything after `1d6831e` is only on the 5080 PC.
-- **The AMD user:** the newest test zip, choice 1 then 2, with the copied line of each reply, one long prompt and the `logs` folder.
+- **The AMD user:** `v0.9.17-amd-test4`, choice 1 then 2, with the copied line of each reply, one long prompt and the `logs` folder.
 - **The 5090's card: not now, he is using it.** Ask again, say how long it takes, and keep to it.
-- **His laptop:** 0.9.17 in 8-bit works, 64.9 tok/s (59.1 with 0.9.16; `3070-2026-12-30-chad-0.9.17`). Still to try: the same model in 16-bit after it. Is the "DeltaNet memories" error gone?
+- **His laptop:** done. 0.9.17 at 128K: 8-bit 64.9 tok/s, 16-bit 60.2, and the "DeltaNet memories" error is gone in a normal load (`3070-2026-12-30-chad-0.9.17`). "Find the fastest settings" in 16-bit, where 0.9.16 failed, isn't tried there.
 - Update his preview? It has an older build with the same switches set; only its label says 0.9.13-dev.
 - Muse Glimmer 1.5 30B is the next model to add; when: his word (`rebuild/plan/muse-glimmer.md`).
 - DeepSeek V4's prompt reader on by default? Should VRAM experts follow by default when a model spills to the SSD?
