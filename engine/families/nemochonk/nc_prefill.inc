@@ -469,6 +469,11 @@
         for (int i = 0; i < nj; ++i) a.j[i] = j[i];
         a.E = width; a.ln = ln ? 1 : 0; a.eps = eps;
         const dim3 g((unsigned) nj, (unsigned) n);
+        if (width > 256 * kNcNormPer) {                 // (as nc_norm)
+            if (width > 512 * kNcNormPer || j[0].ns != 1) { fail("a norm wider than the kernels take"); return; }
+            go("k_nc_norm<1,32>", k_nc_norm<1, 2 * kNcNormPer>, g, dim3(256), 0, a);
+            return;
+        }
         switch (j[0].ns) {
 #define X(NS) case NS: go("k_nc_norm<" #NS ">", k_nc_norm<NS>, g, dim3(256), 0, a); break;
             X(1) X(2) X(3) X(4)
@@ -481,6 +486,11 @@
         std::memset(&p, 0, sizeof p);
         p.X = Xp; p.E = E; p.ya = a; p.yb = b; p.ys = E; p.w = w; p.m = mix; p.nj = nj; p.eps = m.rms_eps;
         for (int i = 0; i < nj; ++i) p.j[i] = j[i];
+        if (E > 256 * kNcNormPer) {
+            if (E > 512 * kNcNormPer || HC != 1) { fail("streams wider than the kernels take"); return; }
+            go("k_nc_turn<1,32>", k_nc_turn<1, 2 * kNcNormPer>, dim3((unsigned) n), dim3(256), 0, p);
+            return;
+        }
         switch (HC) {
 #define X(NS) case NS: go("k_nc_turn<" #NS ">", k_nc_turn<NS>, dim3((unsigned) n), dim3(256), 0, p); break;
             X(1) X(2) X(3) X(4)

@@ -277,6 +277,7 @@ public:
     // working memory than is kept free: at least 5; up to 9 where a prompt batch's memory is larger anyway.
     int check_width() const { return check_width_; }
     // The most prompt tokens to read in one step that starts at position n_past.
+    void expect_tokens(int n) { expect_tokens_ = std::min(n, max_ctx_); }   // (a prompt read in several steps: where it ends; 0: not known)
     int batch_at(int n_past) const { (void)n_past; return batch_; }
     int experts_default() const { return n_expert_used_file_; }   // active experts the model was trained with
 

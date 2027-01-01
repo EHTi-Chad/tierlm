@@ -1,4 +1,6 @@
 #include "gap_clock.h"
+#include "prompt_times.h"
+#include "par_for.h"
 #include "speculate.h"
 #include "sampler.h"
 #include "vec_scan.h"
@@ -104,9 +106,11 @@ std::vector<float> Speculator::prompt(const std::vector<int32_t>& toks, int n_th
     std::vector<float> h_prev;                        // the last batch's last hidden state (for a position held back, see below)
     int h_prev_pos = -1;
     int pm = c;                                       // the draft block's next position
+    std::vector<int32_t> part;
+    struct Expect { Model& m; ~Expect() { m.expect_tokens(0); } } expect{m_};
+    m_.expect_tokens(end);
     for (int off = s; off < end; ) {
         const int k = std::min(m_.batch_at(off), end - off);       // (fewer at a time far into a long context)
-        std::vector<int32_t> part;
         const bool need_taps = dfl && off + k > end - dwin;
         // (the hidden states only for a draft block that reads them: without one the step can be the new engine's)
         Model::EvalOut r = m_.eval_ex(toks.data() + off, k, n_threads, 1, (!dfl && m_.has_mtp()) || need_taps, 1, routing ? &part : nullptr);
@@ -114,7 +118,11 @@ std::vector<float> Speculator::prompt(const std::vector<int32_t>& toks, int n_th
             const int from = std::max(off, end - dwin);
             m_.dflash_context(r.taps.data() + (size_t)(from - off) * TW, off + k - from, from, n_threads);
         }
-        if (routing) routing->insert(routing->end(), part.begin(), part.end());
+        if (routing) {
+            prompt_times::Scope pt(prompt_times::PICKS);
+            if (host_fast() && off == s) routing->reserve(part.size() / (size_t)k * (size_t)(end - s));
+            routing->insert(routing->end(), part.begin(), part.end());
+        }
         lg = std::move(r.logits);
         if (m_.has_mtp()) {
             // (the position after the batch only when its token isn't an image's word: the draft block places an

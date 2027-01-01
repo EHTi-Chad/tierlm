@@ -37,6 +37,7 @@
 #include "model.h"
 #include "speculate.h"
 #include "prompt_times.h"
+#include "par_for.h"
 #include "sampler.h"
 #include "gguf_split.h"
 #include "tokenizer.h"
@@ -3714,6 +3715,11 @@ int main(int argc, char** argv) {
         struct Reading { std::atomic<long long>& n; ~Reading() { n = 0; } };
         auto reading = std::make_unique<Reading>(Reading{work_reading});
         work_reading = (long long)(toks.size() - common);
+        auto take = [&](std::vector<int32_t>& part) {             // (the first part's memory as it is; the prompt's calls empty what they are given)
+            prompt_times::Scope pt(prompt_times::PICKS);
+            if (host_fast() && routing.empty()) routing.swap(part);
+            else routing.insert(routing.end(), part.begin(), part.end());
+        };
         if (split > common) {
             std::vector<int32_t> part;
             size_t at = common;
@@ -3721,19 +3727,19 @@ int main(int argc, char** argv) {
                 const std::vector<int32_t> head(toks.begin(), toks.begin() + stop);
                 if (spx) spx->prompt(head, pth, &part);
                 else evalp(std::vector<int32_t>(head.begin() + at, head.end()), &part);
-                routing.insert(routing.end(), part.begin(), part.end());
+                take(part);
                 model->checkpoint();
                 if (spx) spx->mark();
                 at = stop;
             }
             if (spx) { lg = spx->prompt(toks, pth, &part); spx->reset_stats(); }
             else lg = evalp(std::vector<int32_t>(toks.begin() + split, toks.end()), &part);   // (split: one connection only)
-            routing.insert(routing.end(), part.begin(), part.end());
+            take(part);
         } else {
             std::vector<int32_t> part;
             if (spx) { run_lock(); lg = spx->prompt(toks, pth, &part); run_unlock(); spx->reset_stats(); }   // also feeds the draft block
             else lg = evalp(suffix, &part);
-            routing.insert(routing.end(), part.begin(), part.end());
+            take(part);
             if (!par && hp.hybrid && common == 0) { model->checkpoint(); if (spx) spx->mark(); }
         }
         r.prompt_s = since(p0);
@@ -3747,9 +3753,11 @@ int main(int argc, char** argv) {
             double rest = r.prompt_s * 1000.0;
             for (double ms : t.ms) rest -= ms;
             std::fprintf(stderr, "prompt times: %zu tokens in %.1f ms: rows to the drafter %.1f (%d), checkpoints %.1f (%d), n-gram rows %.1f (%d), "
-                                 "the prompt reader %.1f (%d), steps of up to 16 tokens %.1f (%d), everything else %.1f\n",
+                                 "the prompt reader %.1f (%d), steps of up to 16 tokens %.1f (%d), preparing steps %.1f, sparse attention's keys %.1f, its blocks %.1f, "
+                                 "experts' picks %.1f, room checks %.1f, everything else %.1f\n",
                          toks.size() - common, r.prompt_s * 1000.0, t.ms[pt::DRAFTER], t.n[pt::DRAFTER], t.ms[pt::CHECKPOINTS], t.n[pt::CHECKPOINTS],
-                         t.ms[pt::NGRAM], t.n[pt::NGRAM], t.ms[pt::READER], t.n[pt::READER], t.ms[pt::SHORT_STEPS], t.n[pt::SHORT_STEPS], rest);
+                         t.ms[pt::NGRAM], t.n[pt::NGRAM], t.ms[pt::READER], t.n[pt::READER], t.ms[pt::SHORT_STEPS], t.n[pt::SHORT_STEPS],
+                         t.ms[pt::PREPARE], t.ms[pt::KEYS], t.ms[pt::BLOCKS], t.ms[pt::PICKS], t.ms[pt::ROOM], rest);
         }
         r.n_prompt = toks.size();
         r.reused = common;

@@ -8,7 +8,7 @@
 namespace tierlm {
 namespace prompt_times {
 
-enum Part { DRAFTER, CHECKPOINTS, NGRAM, READER, SHORT_STEPS, PARTS };
+enum Part { DRAFTER, CHECKPOINTS, NGRAM, READER, SHORT_STEPS, PREPARE, KEYS, BLOCKS, PICKS, ROOM, PARTS };
 struct Sums { double ms[PARTS] = {}; int n[PARTS] = {}; };
 inline thread_local Sums sums;
 inline bool on() {

@@ -364,12 +364,12 @@ struct AttArgs {
 };
 
 // Grid (n_kv, split or kAttSplit, kWinMax); 256 threads (HD <= 256).
-template <int HD, int KV>
+template <int HD, int KV, int GM = kAttGMax>                // (GM: query heads a KV head at most)
 __global__ void __launch_bounds__(256) k_attn(const AttArgs p) {
     constexpr int NW = 8, TILE = 32, PER = HD / 32;
-    TLM_SHARED float qs[kAttGMax * HD];
-    TLM_SHARED float sc[TILE][kAttGMax];
-    TLM_SHARED float mrun[kAttGMax], lrun[kAttGMax], alpha[kAttGMax];
+    TLM_SHARED float qs[GM * HD];
+    TLM_SHARED float sc[TILE][GM];
+    TLM_SHARED float mrun[GM], lrun[GM], alpha[GM];
     TLM_SHARED int pidx[TILE];
     tlm_pdl_wait();
     tlm_pdl_trigger();                              // (early: the next launch is scheduled now; it waits for this one to finish)
@@ -388,10 +388,10 @@ __global__ void __launch_bounds__(256) k_attn(const AttArgs p) {
     const int c0 = split * chunk, c1 = L < c0 + chunk ? L : c0 + chunk;
     const int64_t hb = kv_row_bytes(KV, HD);
     for (int i = (int) threadIdx.x; i < G * HD; i += (int) blockDim.x) qs[i] = p.q[(size_t) c * p.q_stride + (size_t) g * G * HD + i];
-    if ((int) threadIdx.x < kAttGMax) { mrun[threadIdx.x] = -INFINITY; lrun[threadIdx.x] = 0.0f; }
-    float acc[kAttGMax];
+    if ((int) threadIdx.x < GM) { mrun[threadIdx.x] = -INFINITY; lrun[threadIdx.x] = 0.0f; }
+    float acc[GM];
 #pragma unroll
-    for (int h = 0; h < kAttGMax; ++h) acc[h] = 0.0f;
+    for (int h = 0; h < GM; ++h) acc[h] = 0.0f;
     __syncthreads();
     const int lane = tlm_lane(), wk = (int) threadIdx.x / TLM_WS;
     const int nb = (pos + 1) / p.R, top_span = sparse ? L - (pos - nb * p.R + 1) : 0;
@@ -430,7 +430,7 @@ __global__ void __launch_bounds__(256) k_attn(const AttArgs p) {
         const int d = (int) threadIdx.x;                               // (256 threads >= HD: one number a thread)
         if (d < HD) {
 #pragma unroll
-            for (int h = 0; h < kAttGMax; ++h) if (h < G) acc[h] *= alpha[h];
+            for (int h = 0; h < GM; ++h) if (h < G) acc[h] *= alpha[h];
             float vv[TILE];
             if (p.group)
 #pragma unroll
@@ -438,7 +438,7 @@ __global__ void __launch_bounds__(256) k_attn(const AttArgs p) {
             for (int tt = 0; tt < nt; ++tt) {
                 const float v = p.group ? vv[tt] : kv_get(KV, v_cache + (int64_t) pidx[tt] * p.v_cell + g * hb, d);
 #pragma unroll
-                for (int h = 0; h < kAttGMax; ++h) if (h < G) acc[h] = tlm_fma(sc[tt][h], v, acc[h]);
+                for (int h = 0; h < GM; ++h) if (h < G) acc[h] = tlm_fma(sc[tt][h], v, acc[h]);
             }
         }
         __syncthreads();
@@ -446,7 +446,7 @@ __global__ void __launch_bounds__(256) k_attn(const AttArgs p) {
     const size_t po = (size_t) c * p.n_head * S;
     if ((int) threadIdx.x < HD) {
 #pragma unroll
-        for (int h = 0; h < kAttGMax; ++h)
+        for (int h = 0; h < GM; ++h)
             if (h < G) p.part_o[((po + (size_t) (g * G + h) * S + split)) * HD + threadIdx.x] = acc[h];
     }
     if ((int) threadIdx.x < G) {

@@ -1,0 +1,45 @@
+before: 1547 MiB, 0 %
+0 TIERLM_Q4X_PREFILL_PIECE=4096 | card 23767 MiB, 0 %
+   65366 new at 18433 tok/s | code found | reply 364.1 tok/s
+   65364 new at 19524 tok/s | code NOT FOUND: # The Hidden Code  The hidden code is:  ```cpp         throw std::runtime_error( | reply 385.0 tok/s
+   15:02:17  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+   15:03:04  engine: long prompts are read 4096 tokens at once (1133 MB on the card)
+   15:03:05  prompt times: 26 tokens in 43.7 ms: rows to the drafter 1.3 (4), checkpoints 10.5 (1), n-gram rows 0.1 (3), the prompt reader 0.0 (0), steps of up to 16 tokens 30.6 (3), everything else 1.2
+   15:03:05  reply: 9 tokens at 247.9 tok/s (end); speculative: 3.0 tokens per check, 6 of 11 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.6 ms, checking 9.9 ms, draft block catching up 0.2 ms
+   15:03:09  prompt times: 65366 tokens in 3546.0 ms: rows to the drafter 27.7 (4), checkpoints 10.4 (1), n-gram rows 47.5 (17), the prompt reader 2946.9 (16), steps of up to 16 tokens 6.2 (1), everything else 507.3
+   15:03:10  reply: 300 tokens at 364.1 tok/s (length); speculative: 2.4 tokens per check, 175 of 335 guesses kept (prompt lookup: 48 of 58); per check: guessing 0.9 ms, checking 5.6 ms, draft block catching up 0.0 ms
+   15:03:14  prompt times: 65364 tokens in 3347.8 ms: rows to the drafter 27.7 (4), checkpoints 10.6 (1), n-gram rows 49.9 (17), the prompt reader 2940.6 (16), steps of up to 16 tokens 6.2 (1), everything else 312.8
+   15:03:14  reply: 300 tokens at 385.0 tok/s (length); speculative: 2.5 tokens per check, 180 of 350 guesses kept (prompt lookup: 5 of 9); per check: guessing 1.2 ms, checking 5.1 ms, draft block catching up 0.0 ms
+1 TIERLM_Q4X_PREFILL_PIECE=8192 | card 24758 MiB, 0 %
+   65366 new at 19130 tok/s | code found | reply 389.6 tok/s
+   65364 new at 20198 tok/s | code NOT FOUND: # The Hidden Code  The hidden code is:  ```cpp         throw std::runtime_error( | reply 385.0 tok/s
+   15:03:18  engine: prompts are read 8192 tokens at once at most (about 2855 MB for it)
+   15:04:03  engine: long prompts are read 8192 tokens at once (2177 MB on the card)
+   15:04:05  prompt times: 26 tokens in 44.1 ms: rows to the drafter 1.2 (4), checkpoints 11.0 (1), n-gram rows 0.1 (3), the prompt reader 0.0 (0), steps of up to 16 tokens 30.5 (3), everything else 1.3
+   15:04:05  reply: 9 tokens at 246.9 tok/s (end); speculative: 3.0 tokens per check, 6 of 11 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.6 ms, checking 9.8 ms, draft block catching up 0.2 ms
+   15:04:09  prompt times: 65366 tokens in 3416.8 ms: rows to the drafter 27.5 (4), checkpoints 10.5 (1), n-gram rows 40.8 (9), the prompt reader 2822.3 (8), steps of up to 16 tokens 6.3 (1), everything else 509.5
+   15:04:10  reply: 300 tokens at 389.6 tok/s (length); speculative: 2.7 tokens per check, 190 of 356 guesses kept (prompt lookup: 52 of 59); per check: guessing 1.2 ms, checking 5.7 ms, draft block catching up 0.0 ms
+   15:04:13  prompt times: 65364 tokens in 3236.0 ms: rows to the drafter 27.6 (4), checkpoints 10.4 (1), n-gram rows 41.2 (9), the prompt reader 2825.0 (8), steps of up to 16 tokens 6.3 (1), everything else 325.5
+   15:04:14  reply: 300 tokens at 385.0 tok/s (length); speculative: 2.5 tokens per check, 180 of 355 guesses kept (prompt lookup: 5 of 9); per check: guessing 1.2 ms, checking 5.1 ms, draft block catching up 0.0 ms
+2 TIERLM_Q4X_PREFILL_PIECE=8192 | card 24755 MiB, 89 %
+   65366 new at 19082 tok/s | code found | reply 364.2 tok/s
+   65364 new at 20217 tok/s | code NOT FOUND: # The Hidden Code  The hidden code is:  ```cpp         throw std::runtime_error( | reply 384.5 tok/s
+   15:04:17  engine: prompts are read 8192 tokens at once at most (about 2855 MB for it)
+   15:05:04  engine: long prompts are read 8192 tokens at once (2177 MB on the card)
+   15:05:06  prompt times: 26 tokens in 175.3 ms: rows to the drafter 1.6 (4), checkpoints 16.0 (1), n-gram rows 0.2 (3), the prompt reader 0.0 (0), steps of up to 16 tokens 155.5 (3), everything else 2.0
+   15:05:06  reply: 9 tokens at 227.7 tok/s (end); speculative: 3.0 tokens per check, 6 of 11 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.6 ms, checking 10.8 ms, draft block catching up 0.2 ms
+   15:05:09  prompt times: 65366 tokens in 3425.4 ms: rows to the drafter 27.6 (4), checkpoints 10.3 (1), n-gram rows 45.9 (9), the prompt reader 2821.9 (8), steps of up to 16 tokens 6.3 (1), everything else 513.4
+   15:05:10  reply: 300 tokens at 364.2 tok/s (length); speculative: 2.4 tokens per check, 175 of 337 guesses kept (prompt lookup: 48 of 58); per check: guessing 0.9 ms, checking 5.6 ms, draft block catching up 0.0 ms
+   15:05:14  prompt times: 65364 tokens in 3233.1 ms: rows to the drafter 26.7 (4), checkpoints 10.3 (1), n-gram rows 45.5 (9), the prompt reader 2826.2 (8), steps of up to 16 tokens 6.2 (1), everything else 318.2
+   15:05:15  reply: 300 tokens at 384.5 tok/s (length); speculative: 2.5 tokens per check, 180 of 348 guesses kept (prompt lookup: 5 of 9); per check: guessing 1.2 ms, checking 5.1 ms, draft block catching up 0.0 ms
+3 TIERLM_Q4X_PREFILL_PIECE=4096 | card 23740 MiB, 94 %
+   65366 new at 18410 tok/s | code found | reply 389.7 tok/s
+   65364 new at 19503 tok/s | code NOT FOUND: # The Hidden Code  The hidden code is:  ```cpp         throw std::runtime_error( | reply 385.7 tok/s
+   15:05:17  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+   15:06:04  engine: long prompts are read 4096 tokens at once (1133 MB on the card)
+   15:06:05  prompt times: 26 tokens in 225.8 ms: rows to the drafter 1.7 (4), checkpoints 19.0 (1), n-gram rows 0.2 (3), the prompt reader 0.0 (0), steps of up to 16 tokens 203.1 (3), everything else 1.8
+   15:06:05  reply: 9 tokens at 165.1 tok/s (end); speculative: 3.0 tokens per check, 6 of 11 guesses kept (prompt lookup: 0 of 0); per check: guessing 3.4 ms, checking 14.2 ms, draft block catching up 0.2 ms
+   15:06:09  prompt times: 65366 tokens in 3550.4 ms: rows to the drafter 28.1 (4), checkpoints 10.4 (1), n-gram rows 53.1 (17), the prompt reader 2943.2 (16), steps of up to 16 tokens 6.3 (1), everything else 509.3
+   15:06:10  reply: 300 tokens at 389.7 tok/s (length); speculative: 2.7 tokens per check, 190 of 363 guesses kept (prompt lookup: 58 of 65); per check: guessing 1.2 ms, checking 5.7 ms, draft block catching up 0.0 ms
+   15:06:14  prompt times: 65364 tokens in 3351.3 ms: rows to the drafter 27.2 (4), checkpoints 10.4 (1), n-gram rows 51.0 (17), the prompt reader 2941.4 (16), steps of up to 16 tokens 6.3 (1), everything else 315.0
+   15:06:14  reply: 300 tokens at 385.7 tok/s (length); speculative: 2.5 tokens per check, 180 of 350 guesses kept (prompt lookup: 5 of 9); per check: guessing 1.2 ms, checking 5.1 ms, draft block catching up 0.0 ms

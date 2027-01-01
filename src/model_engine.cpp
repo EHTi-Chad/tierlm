@@ -9,6 +9,7 @@
 #include "engine_model.h"
 #include "model.h"
 #include "prompt_times.h"
+#include "par_for.h"
 #if defined(TIERLM_Q4X_ENGINE)
 #include <memory>
 #include "families/qwen4exp/q4x.h"
@@ -2219,7 +2220,11 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
                 const int L = hp.n_layer, K = hp.n_expert_used;
                 const size_t at = prompt_picks_.size();
                 prompt_picks_.resize(at + (size_t)k * L * K);
-                for (int l = 0; l < L; ++l)
+                if (host_fast()) par_for((k + 255) / 256, [&](int b) {      // (256 tokens at a time)
+                    for (int t = b * 256; t < std::min(k, (b + 1) * 256); ++t)
+                        for (int l = 0; l < L; ++l) std::memcpy(&prompt_picks_[at + ((size_t)t * L + l) * K], p + ((size_t)l * k + t) * K, sizeof(int32_t) * K);
+                });
+                else for (int l = 0; l < L; ++l)
                     for (int t = 0; t < k; ++t) std::memcpy(&prompt_picks_[at + ((size_t)t * L + l) * K], p + ((size_t)l * k + t) * K, sizeof(int32_t) * K);
                 if (const int32_t* q = q4x_box->e->prefill_later_picks()) {   // a loop's later passes
                     const int NL = hp.loop_n();
@@ -2280,6 +2285,22 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         if (!direct && !silent) res.logits.assign(lg + (size_t)(n - nl_w) * hp.n_vocab, lg + (size_t)n * hp.n_vocab);
     }
     pt_read.stop();
+    prompt_times::Scope pt_keys(prompt_times::KEYS);
+    if (host_fast() && n > 16) {                                  // (a prompt's piece: the memory once for the whole prompt, a thread a layer; the same rows)
+        const int D = hp.qsa_dim;
+        const size_t need = (size_t)(pos + n) * D;
+        for (QsaLayer& Q : qsa_) {
+            auto& v = Q.keys[0];
+            v.resize((size_t)pos * D);
+            auto& bl = Q.blocks[0];
+            if (bl.size() > (size_t)(pos / Q.ratio) * D) bl.resize((size_t)(pos / Q.ratio) * D);
+            if (v.capacity() < need) v.reserve(std::max({need, (size_t)expect_tokens_ * D, std::min(v.capacity() + v.capacity() / 2, (size_t)max_ctx_ * D)}));
+        }
+        par_for((int)qsa_.size(), [&](int qi) {
+            auto& v = qsa_[(size_t)qi].keys[0];
+            for (int c = 0; c < n; ++c) { const float* r = idx.data() + (size_t)c * nq + (size_t)qi * D; v.insert(v.end(), r, r + D); }
+        });
+    } else
     for (size_t qi = 0; qi < qsa_.size(); ++qi) {                 // the window's raw indexer keys, as engine_step keeps them
         const int D = hp.qsa_dim;
         auto& v = qsa_[qi].keys[0];
@@ -2288,6 +2309,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         if (bl.size() > (size_t)(pos / qsa_[qi].ratio) * D) bl.resize((size_t)(pos / qsa_[qi].ratio) * D);
         for (int c = 0; c < n; ++c) v.insert(v.end(), idx.begin() + (size_t)c * nq + qi * D, idx.begin() + (size_t)c * nq + (qi + 1) * D);
     }
+    pt_keys.stop();
     if (keep && want_hidden) { tlm_taps_n_ = n; tlm_taps_pos_ = pos; }   // (the taps on the card, for engine_dflash_take)
     return true;
 }
@@ -2681,7 +2703,11 @@ bool Model::picks_back() const {
 
 bool Model::engine_picks(int n_tok, std::vector<int32_t>& routing) {
 #if defined(TIERLM_Q4X_ENGINE)
-    if (prompt_picks_.size() == (size_t)n_tok * hp_.n_layer * hp_.n_expert_used && !prompt_picks_.empty()) { routing = prompt_picks_; extra_picks_ = prompt_extra_; return true; }
+    if (prompt_picks_.size() == (size_t)n_tok * hp_.n_layer * hp_.n_expert_used && !prompt_picks_.empty()) {
+        if (host_fast()) routing.swap(prompt_picks_); else routing = prompt_picks_;   // (swapped: both keep their memory for the next piece; cleared before it)
+        extra_picks_ = prompt_extra_;
+        return true;
+    }
     extra_picks_.clear();
     const int32_t* p = q4x_box && q4x_box == tlm_ && q4x_box->e && n_tok <= 16 ? q4x_box->e->last_picks() : nullptr;
     if (!p) return false;

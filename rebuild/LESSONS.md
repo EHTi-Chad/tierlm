@@ -79,6 +79,8 @@ it is here already in other words. The full list up to Dec 28, 2026, with every 
 - Don't time guessing on a model that has no drafter: the page doesn't do that by default.
 
 ## Kernels on the card
+- A new size of a known family: look for kernels that take a width without checking it, not only for the refusals. Nemotron 3 Ultra met three refusals and
+  one router that would have read half of each row and picked wrong experts.
 - A new family goes into Qwen4's engine as a recipe, not as an engine of its own: RAM, SSD, KV types and the check come with
   it. A model that runs layers several times needs no loop: hand the engine each visit as a layer. Look for kernels that
   already fit before writing new ones.

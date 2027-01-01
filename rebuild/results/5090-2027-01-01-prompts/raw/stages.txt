@@ -1,0 +1,17 @@
+before: 1460 MiB, 0 %
+0 TIERLM_Q4X_PREFILL_PIECE=4096+TIERLM_Q4X_PREFILL_PROF=2 | card 23741 MiB, 0 %
+   65366 new at 17457 tok/s | code NOT FOUND: # Hidden Code Analysis  The hidden code is located at the `truncate` method's ch | reply 343.9 tok/s
+   15:06:18  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+   15:07:04  engine: long prompts are read 4096 tokens at once (1133 MB on the card)
+   15:07:06  prompt times: 26 tokens in 43.6 ms: rows to the drafter 1.3 (4), checkpoints 10.4 (1), n-gram rows 0.1 (3), the prompt reader 0.0 (0), steps of up to 16 tokens 30.6 (3), everything else 1.2
+   15:07:06  reply: 9 tokens at 249.5 tok/s (end); speculative: 3.0 tokens per check, 6 of 11 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.6 ms, checking 9.8 ms, draft block catching up 0.1 ms
+   15:07:10  prompt times: 65366 tokens in 3744.2 ms: rows to the drafter 27.7 (4), checkpoints 10.9 (1), n-gram rows 49.7 (17), the prompt reader 3145.5 (16), steps of up to 16 tokens 6.2 (1), everything else 504.2
+   15:07:11  reply: 300 tokens at 343.9 tok/s (length); speculative: 2.3 tokens per check, 169 of 373 guesses kept (prompt lookup: 18 of 18); per check: guessing 1.2 ms, checking 5.3 ms, draft block catching up 0.0 ms
+1 TIERLM_Q4X_PREFILL_PIECE=8192+TIERLM_Q4X_PREFILL_PROF=2 | card 24755 MiB, 4 %
+   65366 new at 18429 tok/s | code NOT FOUND: # Hidden Code Analysis  The hidden code is located at the `truncate` method's ch | reply 342.1 tok/s
+   15:07:14  engine: prompts are read 8192 tokens at once at most (about 2855 MB for it)
+   15:08:02  engine: long prompts are read 8192 tokens at once (2177 MB on the card)
+   15:08:04  prompt times: 26 tokens in 46.9 ms: rows to the drafter 1.4 (4), checkpoints 11.5 (1), n-gram rows 0.1 (3), the prompt reader 0.0 (0), steps of up to 16 tokens 32.6 (3), everything else 1.3
+   15:08:04  reply: 9 tokens at 245.2 tok/s (end); speculative: 3.0 tokens per check, 6 of 11 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.6 ms, checking 10.0 ms, draft block catching up 0.1 ms
+   15:08:07  prompt times: 65366 tokens in 3546.7 ms: rows to the drafter 27.7 (4), checkpoints 10.4 (1), n-gram rows 40.1 (9), the prompt reader 2960.2 (8), steps of up to 16 tokens 6.3 (1), everything else 502.1
+   15:08:08  reply: 300 tokens at 342.1 tok/s (length); speculative: 2.3 tokens per check, 170 of 387 guesses kept (prompt lookup: 18 of 18); per check: guessing 1.2 ms, checking 5.4 ms, draft block catching up 0.0 ms

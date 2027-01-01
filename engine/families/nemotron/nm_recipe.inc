@@ -28,7 +28,10 @@
         pmark(P_GDN);
         const NmArgs a = nm_args(li);
         const dim3 gr((unsigned) Hv, (unsigned) (kNmHW / 32));
-        if (undo_mode) go("k_nm_mamba<0>", k_nm_mamba<false>, gr, dim3(128), 0, a);
+        if (Hv / m.nm_groups * kNmHW > 128 * kNmNorm) {        // (Ultra: groups of 2048)
+            if (undo_mode) go("k_nm_mamba<0,16>", k_nm_mamba<false, 2 * kNmNorm>, gr, dim3(128), 0, a);
+            else go("k_nm_mamba<1,16>", k_nm_mamba<true, 2 * kNmNorm>, gr, dim3(128), 0, a);
+        } else if (undo_mode) go("k_nm_mamba<0>", k_nm_mamba<false>, gr, dim3(128), 0, a);
         else go("k_nm_mamba<1>", k_nm_mamba<true>, gr, dim3(128), 0, a);      // (the convolution's inputs too)
         pmark(P_GDN_OUT);
         return products({{L.ssm_out, wseg(L.ssm_out, WE_STORE, ya, E, L.nc.out_scale)}}, oq, oq_cols(), DI, W, "Mamba out");
@@ -50,7 +53,8 @@
         at.q = qg; at.q_stride = nh * hd; at.k_cache = ap.k_cache; at.v_cache = ap.v_cache; at.k_cell = ap.k_cell; at.v_cell = ap.v_cell; at.part_o = part_o; at.part_m = part_m; at.part_l = part_l;
         at.n_head = nh; at.n_kv = nkv; at.scale = 1.0f / std::sqrt((float) hd); at.R = 1; at.pos = cur->pos; at.n_dev = &cur->n; at.split = att_split; at.min_chunk = att_split != kAttSplit ? 64 : 0;
         switch (m.kv_type) {
-#define X(KV, NM) case KV: go("k_attn<128," NM ">", k_attn<128, KV>, dim3(nkv, att_split, W), dim3(256), 0, at); break;
+#define X(KV, NM) case KV: if (nh / nkv > kAttGMax) go("k_attn<128," NM ",32>", k_attn<128, KV, 2 * kAttGMax>, dim3(nkv, att_split, W), dim3(256), 0, at); \
+                           else go("k_attn<128," NM ">", k_attn<128, KV>, dim3(nkv, att_split, W), dim3(256), 0, at); break;
             KV_TYPES(X)
 #undef X
             default: return fail("a context memory of a type the engine doesn't have");
@@ -133,9 +137,10 @@
         auto bad = [&](const std::string & w) { return fail("Nemotron: " + w); };
         auto is = [&](const Mat & w, int64_t k, int64_t r) { return w.data && w.ne0 == k && w.ne1 == r && (qtype_ok(w.type) || nc_type_ok(w.type) || ftype_ok(w.type)) && (ftype_ok(w.type) || k % blk_of(w.type) == 0); };
         if (family) return bad("standalone mode only");
-        if (HC != 1 || E % 256 || E / 256 > kNcNormPer || m.latent % 256 || m.latent <= 0 || m.n_seq > 1) return bad("unexpected widths, or several conversations");
-        if (S != kNmHW || m.nm_state != kNmS || m.nm_groups < 1 || Hv < 1 || Hv % m.nm_groups || Hv / m.nm_groups * kNmHW > 128 * kNmNorm || m.ssm_conv < 2 || m.ssm_conv > 8) return bad("a Mamba mixer of an unexpected size");
-        if (hd != 128 || nkv < 1 || nh % nkv || nh / nkv > kAttGMax) return bad("unexpected attention heads");
+        if (HC != 1 || E % 256 || E / 256 > 2 * kNcNormPer || m.latent % 256 || m.latent <= 0 || m.n_seq > 1) return bad("unexpected widths, or several conversations");
+        if (S != kNmHW || m.nm_state != kNmS || m.nm_groups < 1 || Hv < 1 || Hv % m.nm_groups || Hv / m.nm_groups * kNmHW > 256 * kNmNorm || m.ssm_conv < 2 || m.ssm_conv > 8) return bad("a Mamba mixer of an unexpected size");
+        if (hd != 128 || nkv < 1 || nh % nkv || nh / nkv > 2 * kAttGMax) return bad("unexpected attention heads");
+        if (E > 256 * kNcNormPer && m.n_expert_used <= kTopkMax) return bad("a wide model with few experts a token");   // (its router kernel isn't made)
         if (m.n_expert < 1 || m.n_expert > kExpertsMax || m.n_expert_used < 1 || m.n_expert_used > kTopkWide) return bad("more experts, or more a token, than the kernels take");
         if (!m.nc_out_norm || !m.head.data || m.head.ne0 != E || m.head.ne1 < m.n_vocab || !(qtype_ok(m.head.type) || ftype_ok(m.head.type))) return bad("the output norm or head isn't as expected");
         if (m.tok_embd.data && !(qtype_ok(m.tok_embd.type) || ftype_ok(m.tok_embd.type))) return bad("an embedding type the engine can't read");

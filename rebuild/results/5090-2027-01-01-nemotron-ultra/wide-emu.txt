@@ -1,0 +1,28 @@
+norm, 8192 wide                                            5.49e-07 (at most 2e-05) ok
+    its 8-bit blocks, past their rounding                  0.00e+00 (at most 2e-05) ok
+    nothing written past the tokens                        the same bits
+stream after a block, 8192 wide                            9.54e-07 (at most 3e-06) ok
+the next block's norm in the same launch                   5.08e-07 (at most 2e-05) ok
+    its 8-bit blocks, past their rounding                  0.00e+00 (at most 2e-05) ok
+    nothing written past the tokens                        the same bits
+norm at an older width, both builds                        the same bits
+stream at an older width, both builds                      the same bits
+norm at an older width, both builds                        the same bits
+stream at an older width, both builds                      the same bits
+all right
+router, 8192 wide, 22 of 512                               0 of 66 experts wrong, weights off by 4.4e-08
+    (the build before: must be wrong)                      38 of 66 experts wrong, weights off by 2.7e-02
+router at 4096, both builds                                the same bits
+all right
+attention, 64 heads on 2 key heads, f16                    3.11e-07 (at most 2e-05) ok
+attention with 16 a key head, both builds                  the same bits
+attention, 64 heads on 2 key heads, q8_0                   5.79e-07 (at most 2e-05) ok
+attention with 16 a key head, both builds                  the same bits
+all right
+Mamba, 256 heads in groups of 2048: its products           9.98e-06 (at most 2e-04) ok
+    the group norm's 8-bit blocks, past their rounding     0.00e+00 (at most 2e-05) ok
+    the memory kept                                        3.19e-06 (at most 2e-05) ok
+    the convolution's inputs kept                          0.00e+00 (at most 0e+00) ok
+    counters back at 0                                     the same bits
+Mamba with groups of 512, both builds                      the same bits
+all right

@@ -7,4 +7,5 @@
     bool qsa_bk_ok_ = false;
     void qsa_upload_blocks();
     void qsa_make_blocks();
+    int expect_tokens_ = 0;                      // (the prompt being read ends here: the keys' memory is taken once)
     void qsa_upload();                           // the CPU's copy of conversation 0's indexer keys into qsa_kc (after a restore)

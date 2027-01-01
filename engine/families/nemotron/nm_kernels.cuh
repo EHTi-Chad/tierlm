@@ -42,7 +42,7 @@ static __device__ __forceinline__ float nm_conv(const NmArgs & p, int c, int ch)
 }
 struct NmStage { float x[kWinMax][32], b[kWinMax][kNmS], c[kWinMax][kNmS], dt[kWinMax], eg[kWinMax]; };
 
-template <bool OUT, bool WRITE>
+template <bool OUT, bool WRITE, int NN = kNmNorm>             // (NN: a warp's 32s of a group in the norm; a group of up to 128 NN numbers)
 static __device__ __forceinline__ void nm_run(const NmArgs & p, int h, int by) {
     constexpr int S = kNmS, RW = 8;
     TLM_SHARED NmStage st;
@@ -124,11 +124,11 @@ static __device__ __forceinline__ void nm_run(const NmArgs & p, int h, int by) {
             TLM_SHARED float part[8];
             for (int c = 0; c < n; ++c) {           // every warp a share of the group, in 32s
                 const float * o = p.o + (size_t) c * p.o_stride + (size_t) g * len + lane, * z = p.z + (size_t) c * p.z_stride + (size_t) g * len + lane;
-                float y[kNmNorm], ss = 0.0f;
+                float y[NN], ss = 0.0f;
 #pragma unroll
-                for (int k = 0; k < kNmNorm; ++k) { const int i = 32 * wk + k * st4; y[k] = i < len ? ((const volatile float *) o)[i] : 0.0f; }
+                for (int k = 0; k < NN; ++k) { const int i = 32 * wk + k * st4; y[k] = i < len ? ((const volatile float *) o)[i] : 0.0f; }
 #pragma unroll
-                for (int k = 0; k < kNmNorm; ++k) { const int i = 32 * wk + k * st4; if (i < len) { y[k] *= k_silu(z[i]); ss = tlm_fma(y[k], y[k], ss); } }
+                for (int k = 0; k < NN; ++k) { const int i = 32 * wk + k * st4; if (i < len) { y[k] *= k_silu(z[i]); ss = tlm_fma(y[k], y[k], ss); } }
                 ss = tlm_warp_sum(ss);
                 __syncthreads();
                 if (lane == 0) part[wk] = ss;
@@ -137,7 +137,7 @@ static __device__ __forceinline__ void nm_run(const NmArgs & p, int h, int by) {
                 for (int k = 0; k < nw; ++k) ss += part[k];
                 const float sc = k_rsqrt(ss / (float) len + p.eps);
 #pragma unroll
-                for (int k = 0; k < kNmNorm; ++k) {
+                for (int k = 0; k < NN; ++k) {
                     const int i = 32 * wk + k * st4;
                     if (i < len) a8_put(p.oq + (size_t) c * p.oq_stride + ((size_t) g * len + i) / 32, y[k] * sc * (p.w ? p.w[(size_t) g * len + i + lane] : 1.0f));
                 }
@@ -148,9 +148,9 @@ static __device__ __forceinline__ void nm_run(const NmArgs & p, int h, int by) {
         }
     }
 }
-template <bool WRITE>
+template <bool WRITE, int NN = kNmNorm>
 __global__ void TLM_LB1(128) k_nm_mamba(const NmArgs p) {                      // grid (H, HW / 32), 128 threads
-    nm_run<true, WRITE>(p, (int) blockIdx.x, (int) blockIdx.y);
+    nm_run<true, WRITE, NN>(p, (int) blockIdx.x, (int) blockIdx.y);
     tlm_pdl_trigger();
 }
 // a block's output added to the stream, and the next block's norm of it, in one launch: one block of 1,024 threads a token, 4 numbers a thread. Grid (W).

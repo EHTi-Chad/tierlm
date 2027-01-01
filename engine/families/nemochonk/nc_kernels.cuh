@@ -32,25 +32,26 @@ struct NcNormJob {
     A8g * q; int qs;                                // or null
 };
 struct NcNormArgs { NcNormJob j[2]; int E, ln; float eps; const int * n_dev; };
-constexpr int kNcNormPer = 16, kNcStreams = 4;      // E up to 4096; up to 4 streams
+constexpr int kNcNormPer = 16, kNcStreams = 4;      // E up to 4096 (256 PER: 8192 with one stream, Nemotron 3 Ultra); up to 4 streams
 // the norm of v (a thread's numbers 256 i + tid, i < per) and where it goes
+template <int PER>
 static __device__ __forceinline__ void nc_norm_put(const NcNormJob & J, int c, int E, int per, bool ln, float eps, float * v, float * scratch) {
     const int tid = (int) threadIdx.x;
     float a = 0.0f;
 #pragma unroll
-    for (int i = 0; i < kNcNormPer; ++i) if (i < per) a += ln ? v[i] : v[i] * v[i];
+    for (int i = 0; i < PER; ++i) if (i < per) a += ln ? v[i] : v[i] * v[i];
     a = block_sum(a, scratch);
     if (ln) {
         const float mean = a / (float) E;
         a = 0.0f;
 #pragma unroll
-        for (int i = 0; i < kNcNormPer; ++i) if (i < per) { v[i] -= mean; a += v[i] * v[i]; }
+        for (int i = 0; i < PER; ++i) if (i < per) { v[i] -= mean; a += v[i] * v[i]; }
         __syncthreads();
         a = block_sum(a, scratch);
     }
     const float sc = k_rsqrt(a / (float) E + eps);
 #pragma unroll
-    for (int i = 0; i < kNcNormPer; ++i) {
+    for (int i = 0; i < PER; ++i) {
         if (i < per) {
             const int j = 256 * i + tid;
             const float y = v[i] * sc * J.w[j] + (J.b ? J.b[j] : 0.0f);
@@ -60,7 +61,7 @@ static __device__ __forceinline__ void nc_norm_put(const NcNormJob & J, int c, i
     }
 }
 // Grid (jobs, W), 256 threads; E a multiple of 256. NS: the streams of every job (1: plain vectors). All loads first.
-template <int NS>
+template <int NS, int PER = kNcNormPer>
 __global__ void __launch_bounds__(256) k_nc_norm(const NcNormArgs p) {
     TLM_SHARED float scratch[32];
     tlm_pdl_wait();
@@ -69,19 +70,19 @@ __global__ void __launch_bounds__(256) k_nc_norm(const NcNormArgs p) {
     if (c >= n) return;
     const NcNormJob & J = p.j[blockIdx.x];
     const float * x = J.x + (int64_t) c * J.xs;
-    float xv[NS][kNcNormPer], v[kNcNormPer];
+    float xv[NS][PER], v[PER];
 #pragma unroll
     for (int s = 0; s < NS; ++s)
 #pragma unroll
-        for (int i = 0; i < kNcNormPer; ++i) xv[s][i] = i < per ? x[(size_t) s * p.E + 256 * i + tid] : 0.0f;
+        for (int i = 0; i < PER; ++i) xv[s][i] = i < per ? x[(size_t) s * p.E + 256 * i + tid] : 0.0f;
 #pragma unroll
-    for (int i = 0; i < kNcNormPer; ++i) {
+    for (int i = 0; i < PER; ++i) {
         v[i] = J.r ? 0.0f : xv[0][i];
         if (J.r)
 #pragma unroll
             for (int s = 0; s < NS; ++s) v[i] = tlm_fma(J.r[s], xv[s][i], v[i]);
     }
-    nc_norm_put(J, c, p.E, per, p.ln != 0, p.eps, v, scratch);
+    nc_norm_put<PER>(J, c, p.E, per, p.ln != 0, p.eps, v, scratch);
 }
 
 // ---- a block's output written to the streams, and the reads that follow it, in one launch ----
@@ -95,7 +96,7 @@ struct NcWriteArgs {
     NcNormJob j[2]; int nj; float eps;
     const int * n_dev;
 };
-template <int NS>
+template <int NS, int PER = kNcNormPer>
 __global__ void __launch_bounds__(256) k_nc_turn(const NcWriteArgs p) {
     TLM_SHARED float scratch[32];
     tlm_pdl_wait();
@@ -103,9 +104,9 @@ __global__ void __launch_bounds__(256) k_nc_turn(const NcWriteArgs p) {
     const int n = nc_cols(p.n_dev), c = (int) blockIdx.x, tid = (int) threadIdx.x, per = p.E / 256;
     if (c >= n) return;
     float * X = p.X + (size_t) c * NS * p.E;
-    float xv[NS][kNcNormPer], y[kNcNormPer];
+    float xv[NS][PER], y[PER];
 #pragma unroll
-    for (int i = 0; i < kNcNormPer; ++i) {
+    for (int i = 0; i < PER; ++i) {
         const size_t j = 256 * i + tid;
         y[i] = i < per ? p.ya[(size_t) c * p.ys + j] : 0.0f;
         if (p.yb && i < per) y[i] += p.yb[(size_t) c * p.ys + j];
@@ -116,7 +117,7 @@ __global__ void __launch_bounds__(256) k_nc_turn(const NcWriteArgs p) {
     for (int s = 0; s < NS; ++s) {
         const float keep = p.m[(size_t) s * (NS + 1)], w = p.w[s];
 #pragma unroll
-        for (int i = 0; i < kNcNormPer; ++i)
+        for (int i = 0; i < PER; ++i)
             if (i < per) { xv[s][i] = tlm_fma(y[i], w, xv[s][i] * keep); X[(size_t) s * p.E + 256 * i + tid] = xv[s][i]; }
     }
     if (p.sum)
@@ -124,13 +125,13 @@ __global__ void __launch_bounds__(256) k_nc_turn(const NcWriteArgs p) {
     for (int k = 0; k < p.nj; ++k) {
         const NcNormJob & J = p.j[k];
 #pragma unroll
-        for (int i = 0; i < kNcNormPer; ++i) {
+        for (int i = 0; i < PER; ++i) {
             y[i] = 0.0f;
 #pragma unroll
             for (int s = 0; s < NS; ++s) y[i] = tlm_fma(J.r[s], xv[s][i], y[i]);
         }
         __syncthreads();
-        nc_norm_put(J, c, p.E, per, false, p.eps, y, scratch);
+        nc_norm_put<PER>(J, c, p.E, per, false, p.eps, y, scratch);
     }
 }
 

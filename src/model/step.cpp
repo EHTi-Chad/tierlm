@@ -10,6 +10,8 @@
 #include <windows.h>
 #endif
 #include "../gap_clock.h"
+#include "../prompt_times.h"
+#include "../par_for.h"
 #include "model.h"
 #include "gguf_split.h"
 #include "backends.h"
@@ -142,7 +144,10 @@ void Model::step_done(const int32_t* ids, int n_tok, const std::vector<int>& tok
     }
     for (int t = 0; t < n_tok; ++t)
         if (is_image_id(ids[t])) { const ImageRec* im = image_of(ids[t]); seq_next_[tok_seq[t]] = std::max(seq_next_[tok_seq[t]], rope[t][0] + std::max(im->rows, im->cols)); }
-    qsa_make_blocks();                                             // (after the positions above, which they need)
+    if (!host_fast()) {                                            // (else made when they are sent to the card, after a restore or a step back: qsa_upload_blocks. Nothing else reads them)
+        prompt_times::Scope pt(prompt_times::BLOCKS);
+        qsa_make_blocks();                                         // (after the positions above, which they need)
+    }
     n_past_ = seq_past(0);
 }
 
@@ -154,6 +159,7 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
     using clk = std::chrono::steady_clock;
     auto ms = [](clk::time_point a, clk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
     auto t0 = clk::now();
+    prompt_times::Scope pt_prep(prompt_times::PREPARE);
     // Each token's conversation and position, and a cache cell for it.
     std::vector<int> tok_seq, tok_pos, cells;
     tok_seq.reserve(n_tok); tok_pos.reserve(n_tok); cells.reserve(n_tok);
@@ -223,10 +229,12 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
         step_rope_ = &rope; step_rope_pos_ = tok_pos[0];
         gap_tick("step: lending, context memory");
         engine_threads(n_threads);
+        pt_prep.stop();
         if (engine_step(ids, n_tok, tok_pos[0], cells[0], tok_seq[0], any_image, snapshots, want_hidden, n_logits, groups, res)) {
             gap_tick("step: keeping keys");
             // (the experts it picked, when some are in RAM: the VRAM ones then follow the conversation, and the busiest are
             // learned; else none)
+            prompt_times::Scope pt_picks(prompt_times::PICKS);
             const bool picks = routing && engine_picks(n_tok, *routing);
             if (routing && !picks) routing->assign((size_t)n_tok * (hp.is_moe() ? hp.n_layer : 0) * hp.n_expert_used, -1);
             if (picks) {
@@ -242,12 +250,15 @@ Model::EvalOut Model::step(const int32_t* ids, int n_tok, int n_threads, int n_l
             const bool wait = follow && !groups && moves_wait(n_tok);          // (made while the next guess runs: moves_now)
             if (wait) { moves_routing_ = *routing; moves_tok_ = n_tok; }
             else if (follow) adapt_hot(*routing, n_tok);   // (a prompt's windows did it themselves)
+            pt_picks.stop();
+            prompt_times::Scope pt_room(prompt_times::ROOM);
             auto t5 = clk::now();
             stats_.calls++; stats_.tokens += n_tok;
             stats_.compute_ms += ms(t0, t5);
             undo_guard.on = false;
             if (n_tok >= 256 || room_warm_) check_room(n_tok);   // (is the card nearly full? without a caller from Dec 25 to 27)
             if (!wait) lend_after_alloc(n_tok);                             // (experts in RAM: a few more into the VRAM left; the next step's maps follow)
+            pt_room.stop();
             step_done(ids, n_tok, tok_seq, tok_pos, rope);
             return res;
         }

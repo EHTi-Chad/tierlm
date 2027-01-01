@@ -15,6 +15,7 @@
 #include "backends.h"
 #include "card_mem.h"
 #include "gguf_read.h"
+#include "par_for.h"
 #include <algorithm>
 #include <atomic>
 #include <set>
@@ -480,6 +481,28 @@ void Model::remake_kv(int new_ctx, const std::string& type) {
 // QSA: the keys of the blocks finished so far that aren't made yet (each is made once; after a restore, all again).
 void Model::qsa_make_blocks() {
     const int D = hp_.qsa_dim;
+    if (host_fast()) {                                            // (each layer's by a thread of its own; the same numbers)
+        struct Job { QsaLayer* Q; size_t s; int nb; std::vector<const float*> parts; };
+        std::vector<Job> jobs;
+        for (QsaLayer& Q : qsa_)
+            for (size_t s = 0; s < Q.keys.size() && s < seq_rope_.size(); ++s) {
+                const int nb = std::min((int)(Q.keys[s].size() / D), (int)seq_rope_[s].size()) / Q.ratio;
+                if ((int)(Q.blocks[s].size() / D) >= nb) continue;
+                Q.blocks[s].reserve((size_t)nb * D);
+                jobs.push_back({&Q, s, nb, std::vector<const float*>(Q.ratio)});
+            }
+        par_for((int)jobs.size(), [&](int i) {
+            Job& J = jobs[(size_t)i];
+            QsaLayer& Q = *J.Q;
+            auto& bl = Q.blocks[J.s];
+            for (int bi = (int)(bl.size() / D); bi < J.nb; ++bi) {
+                for (int j = 0; j < Q.ratio; ++j) J.parts[j] = Q.keys[J.s].data() + (size_t)(bi * Q.ratio + j) * D;
+                bl.resize((size_t)(bi + 1) * D);
+                qsa_block_key(Q, J.parts.data(), seq_rope_[J.s][bi * Q.ratio], bl.data() + (size_t)bi * D);
+            }
+        });
+        return;
+    }
     for (QsaLayer& Q : qsa_)
         for (size_t s = 0; s < Q.keys.size() && s < seq_rope_.size(); ++s) {
             const int nb = std::min((int)(Q.keys[s].size() / D), (int)seq_rope_[s].size()) / Q.ratio;

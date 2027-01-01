@@ -14,6 +14,11 @@
         for (int i = 0; i < nj; ++i) a.j[i] = j[i];
         a.E = width; a.ln = ln ? 1 : 0; a.eps = eps; a.n_dev = &cur->n;
         const dim3 g((unsigned) nj, (unsigned) W);
+        if (width > 256 * kNcNormPer) {                 // (Nemotron 3 Ultra: 8192)
+            if (width > 512 * kNcNormPer || j[0].ns != 1) { fail("a norm wider than the kernels take"); return; }
+            go("k_nc_norm<1,32>", k_nc_norm<1, 2 * kNcNormPer>, g, dim3(256), 0, a);
+            return;
+        }
         switch (j[0].ns) {
 #define X(N) case N: go("k_nc_norm<" #N ">", k_nc_norm<N>, g, dim3(256), 0, a); break;
             X(1) X(2) X(3) X(4)
@@ -41,6 +46,11 @@
         std::memset(&p, 0, sizeof p);
         p.X = X; p.E = E; p.ya = a; p.yb = b; p.ys = E; p.w = w; p.m = mix; p.sum = sum; p.sums = E; p.nj = nj; p.eps = m.rms_eps; p.n_dev = &cur->n;
         for (int i = 0; i < nj; ++i) p.j[i] = j[i];
+        if (E > 256 * kNcNormPer) {
+            if (E > 512 * kNcNormPer || HC != 1) { fail("streams wider than the kernels take"); return; }
+            go("k_nc_turn<1,32>", k_nc_turn<1, 2 * kNcNormPer>, dim3((unsigned) W), dim3(256), 0, p);
+            return;
+        }
         switch (HC) {
 #define X(N) case N: go("k_nc_turn<" #N ">", k_nc_turn<N>, dim3((unsigned) W), dim3(256), 0, p); break;
             X(1) X(2) X(3) X(4)
@@ -170,7 +180,11 @@
         ra.wscale = m.expert_scale != 0.0f ? m.expert_scale : 1.0f; ra.logits = rlog; ra.cnt = rcnt; ra.sel = sel; ra.wsel = wsel; ra.n_dev = &cur->n;
         const int rxi = li < (int) ramx_of.size() ? ramx_of[(size_t) li] : -1;
         if (rxi < 0) ra.plan = eplan;
-        if (NU > kTopkMax) go("k_router_x<T_F32,16,0,24>", k_router_x<T_F32, 16, false, kTopkWide>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra);   // (Nemotron Super; its shapes were checked)
+        if (NU > kTopkMax && E > 16 * kRxThreads) {     // (Ultra: 8192 numbers a row, 32 a thread)
+            if (!router_x_ok<32>(T_F32, ra)) return fail("a router wider than the kernels take");
+            go("k_router_x<T_F32,32,0,24>", k_router_x<T_F32, 32, false, kTopkWide>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra);
+        }
+        else if (NU > kTopkMax) go("k_router_x<T_F32,16,0,24>", k_router_x<T_F32, 16, false, kTopkWide>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra);   // (Nemotron Super; its shapes were checked)
         else if (L.router.type == T_F32 && router_x_ok<16>(T_F32, ra))      // (a block a row pair: the loads of a row together)
             go("k_router_x<T_F32,16>", k_router_x<T_F32, 16>, dim3((unsigned) router_x_blocks(ra)), dim3(kRxThreads), 0, ra);
         else switch (L.router.type) {

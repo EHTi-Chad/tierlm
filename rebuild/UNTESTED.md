@@ -4,6 +4,8 @@ Read this before saying something works. `/handoff` keeps it current: a line com
 replaces the older line about the same thing. The change-by-change list up to Dec 28, 2026 is in `rebuild/archive/`.
 
 ## Never run at all
+- **Nemotron 3 Ultra** (UD-Q2_K_XL): never loaded. Its wide kernels ran on the processor only; its prompt reader, RAM and SSD spill, speed and text are open (`5090-2027-01-01-nemotron-ultra`).
+- `TIERLM_Q4X_HOST_FAST=1`, a prompt's host work by several threads: compiled only (`5090-2027-01-01-prompts`).
 - **AMD, all but two short benchmarks.** Qwen4 (UD-IQ4_XS, Swift IQ3_XXS) loaded and wrote on a user's RX 9070 XT with the 0.9.15 review zip
   (`amd-2026-12-30-rx9070xt-user`); nobody has said the text is right. Everything else AMD is compiled only: other cards and families, long prompts, pictures, the review2 zip, the faster steps of `0.9.17-amd-test2` (`5080-2026-12-30-amd-steps`), the streamed prompt products (`TIERLM_Q4X_PREFILL_STREAM=1`, `5080-2026-12-30-amd-stream`), the prompt attention on the matrix units (`TIERLM_Q4X_PREFILL_ATT_ST=1`, `5080-2026-12-30-amd-attention`), the products in pieces (`TIERLM_Q4X_PREFILL_STREAM_CUT=1`, `5080-2026-12-30-amd-pieces`), the mixers in two launches (`TIERLM_Q4X_HC_ST=1`, `5080-2026-12-31-amd-mixers`).
 - The page's memory figures and the copied line's totals (`Model::vram_now`, `cards_now`): right on one RTX 5080 (`5080-2026-12-30-check-0917`); never seen with several cards, on AMD (whether Windows gives them), without a card, or on Linux.

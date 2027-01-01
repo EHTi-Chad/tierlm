@@ -289,6 +289,7 @@ See [BUILD.md](BUILD.md#running-the-tests).
 | `TIERLM_COMMIT_AHEAD=0` | Windows isn't asked for a larger page file before a model bigger than VRAM is loaded, as in 0.9.14 |
 | `TIERLM_Q4X_GDN_TC=0` / `TIERLM_Q4X_HC_UPGATE=0` / `TIERLM_Q4X_Q8_RUNS=0` | Long prompts: DeltaNet's scan, the mixers' up product and gate, the 8-bit products as in 0.9.14 |
 | `TIERLM_Q4X_DFL_PROMPT=0` / `TIERLM_Q4X_PREFILL_EMBED1=0` | A long prompt handed to the DFlash drafter, and its embeddings copied, 16 tokens at a time, as in 0.9.14 |
+| `TIERLM_Q4X_HOST_FAST=1` | The processor's work beside a long prompt (sparse attention's keys and blocks, the experts' picks) by several threads, with fewer copies. Off: not timed yet |
 | `TIERLM_Q4X_PROMPT_TIMES=1` | Where the time of a chat's prompt goes outside the prompt reader |
 | `TIERLM_TUNE_FULL=1` | `tierlm-server`: Find the fastest settings measures every layout and the guess rule, in long chats, as before 0.9.13. Can take half an hour on a small card |
 | `TIERLM_TUNE_SEPARATE=1` | `tierlm-server`: Find the fastest settings loads each VRAM-expert split on its own, as before 0.9.0 (to compare the two ways) |

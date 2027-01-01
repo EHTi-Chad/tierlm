@@ -1,6 +1,6 @@
 # tierlm: status
 
-**As of Jan 1, 2027, 1:10 PM (Toronto), on `rebuild`.** Written on the 5090 PC.
+**As of Jan 1, 2027, 6:30 PM (Toronto), on `rebuild`.** Written on the 5090 PC.
 
 ## Released
 - **0.9.17 is "Latest"** (Dec 30; NVIDIA RTX 20 to 50). Checked on the 5090, the 5080 and Chad's 3070 laptop.
@@ -21,9 +21,12 @@ Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090.
 | ms a check | 6.5 | about 7.2 | 7.22 | |
 
 ## Current task
-**Prompts on the 5090:** 18,262 tok/s against the floor of 20,000 (Qwen4 NVFP4, 256K, f16).
-Just finished: the second attention kernel is on by default on NVIDIA cards, off on AMD (`5090-2027-01-01-long-chat-attention`).
-Long chats of dense models are faster with the same text; Qwen4 is level.
+**Two pieces, both waiting for the 5090:**
+- **Nemotron 3 Ultra 550B** (UD-Q2_K_XL, 202 GB, on `G:`): our Nemotron code takes its sizes now; compiled for every card, its kernels checked on
+  the processor. Never loaded: Chad tests it with `C:\dev\referee\nemotron-ultra\start-ultra.bat` (`5090-2027-01-01-nemotron-ultra`).
+- **Prompts on the 5090** (Qwen4 NVFP4, 256K, f16): floor 20,000 tok/s. 8,192 tokens at once is only 4% faster than 4,096. 0.3 to 0.5 s of a
+  65,000-token prompt goes outside the card's work; a fix is written, off and never run (`TIERLM_Q4X_HOST_FAST=1`).
+  **A hidden code was missed in two of three places in that test:** an unclear question or a fault, not settled (`5090-2027-01-01-prompts`).
 
 ## Next, in this order
 1. The laptop's `room-test1` results. If good: `TIERLM_LEND_GIVE=1` and `TIERLM_APPS_MB=300` by default (Chad's decision), and the
@@ -56,7 +59,8 @@ Long chats of dense models are faster with the same text; Qwen4 is level.
   scores; `pf_idx16` writes into `act16p` with no overlap check.
 
 ## Exact next step
-On the 5090 PC: find where a long prompt's time goes, before any change. Read the prompt parts of `rebuild/LESSONS.md`, the newest prompt timings
-in `rebuild/results/`, and how Basalt reads prompts. Ask Chad before the card's first use that day, and say how long. Leave his preview alone.
+On the 5090 PC, with Chad's OK for the card (about 8 minutes): `rebuild/referee/prompt-pair.py` with its clear question, `SETS` with `TIERLM_Q4X_HOST_FAST`
+0 and 1, then one start with the newer prompt paths off. Codes right and the same text first; then the times. Leave his preview alone.
+If Chad has Ultra's result by then, that comes first: read its log in `C:\dev\referee\nemotron-ultra\run\logs`.
 
 Last session transcript: `.claude/transcripts/2027-01-01_00-11_87def20e.txt` (archive, search it, don't read it)
