@@ -31,7 +31,7 @@ it is here already in other words. The full list up to Dec 28, 2026, with every 
   pictures with known answers (`long-chat.py`, `PICS=quads`), complete code replies through a compiler, after the page's own
   order of use ("Find the fastest settings", a chat, a long prompt, a chat) and with a RAM pool.
 - Made-up files: break the exact answer one part at a time to see that the test notices. A real file mixes weight types where
-  a made-up one has one. Random word lists and numbered lines pick few experts and read ten times too fast.
+  a made-up one has one. Look at made-up f16 numbers: bytes the wrong way round gave NaN, which hides or fakes a difference. Random word lists and numbered lines pick few experts and read ten times too fast.
 - No file of a new model: rewrite its nearest relative in its layout (`to_qwen3next.cpp`), or random numbers in its shape
   (`make_deepseek.cpp`), judged against the exact answer with rounded inputs (`Q8IN=1`).
 - A fragile model (Flash-Next) needs several VRAM splits and fresh passages, not one long text.
@@ -84,7 +84,7 @@ it is here already in other words. The full list up to Dec 28, 2026, with every 
   already fit before writing new ones.
 - **Time before rewriting,** kernel by kernel, and split the time first: guesses at the slow part were wrong four times. Time a
   prompt kernel once without its loads and once without its products: it usually waits for loads.
-- A kernel twice as fast alone can change little: time the whole prompt.
+- A kernel twice as fast alone can change little: time the whole prompt. The steps are captured graphs: how many parts are launched can't follow the chat's length, and too many cost short chats.
 - A winner on one card with one model isn't the winner everywhere (the tensor cores won with Qwen4 on the 5090 and lost with
   dense models). Time both for each kind of model.
 - A change to a kernel every family uses is timed on a model that is all on the card (OLMoE, greedy, old and new in turns).

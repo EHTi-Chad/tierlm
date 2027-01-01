@@ -62,5 +62,7 @@ No wrong text found.
 After the fixes (`raw/after-fixes.txt`): Gemma 3, Qwen3.8 9B with MTP and Llama, same text with 1. The fixes only choose between kernels already compiled for every card; they weren't compiled again for the other cards.
 The kernel test's f16 values held NaN and infinities (bytes reversed); corrected, 68 of 68 the same.
 
+**For another card:** `rebuild/referee/attn-pair.py` (needs nothing outside the repo). Tried here with Llama q8 weights, f16, 64K, one start each: 29,755 tokens read, 68.3 tok/s unset, 84.5 with 1; 29 tokens: 203.9 and 201.8. Same text.
+
 ## Not tested
 The 5090 or any other card; AMD (compiled only); several conversations with Qwen4; 256K; pictures; sampling; the chat page; the default for each card's number of cores.
