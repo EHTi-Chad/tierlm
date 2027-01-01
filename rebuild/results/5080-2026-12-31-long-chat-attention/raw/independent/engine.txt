@@ -1,0 +1,268 @@
+Traceback (most recent call last):
+  File "C:\dev\attn-check\run.py", line 44, in <module>
+    m+=[dict(role='assistant',content=t),dict(role='user',content='And the last ten lines?')]; step('after ctx',m)
+                                                                                               ~~~~^^^^^^^^^^^^^^^
+  File "C:\dev\attn-check\run.py", line 33, in step
+    t,d=ask(msgs); b=base.setdefault(k,t); same='' if a==arms[0] else 'same' if b==t else 'DIFFERENT at %d of %d'%(next((i for i,(x,y) in enumerate(zip(b,t)) if x!=y),min(len(b),len(t))),len(b))
+        ~~~^^^^^^
+  File "C:\dev\attn-check\run.py", line 12, in ask
+    for l in req('/api/chat',dict(messages=msgs,max_tokens=n,temperature=0,repeat_penalty=1,presence_penalty=0,workspace=False,commands=False,screenshots=False)):
+             ~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\(user)\AppData\Local\Programs\Python\Python314\Lib\http\client.py", line 727, in readline
+    return super().readline(limit)
+           ~~~~~~~~~~~~~~~~^^^^^^^
+  File "C:\Users\(user)\AppData\Local\Programs\Python\Python314\Lib\http\client.py", line 719, in peek
+    return self._peek_chunked(n)
+           ~~~~~~~~~~~~~~~~~~^^^
+  File "C:\Users\(user)\AppData\Local\Programs\Python\Python314\Lib\http\client.py", line 757, in _peek_chunked
+    chunk_left = self._get_chunk_left()
+  File "C:\Users\(user)\AppData\Local\Programs\Python\Python314\Lib\http\client.py", line 603, in _get_chunk_left
+    chunk_left = self._read_next_chunk_size()
+  File "C:\Users\(user)\AppData\Local\Programs\Python\Python314\Lib\http\client.py", line 554, in _read_next_chunk_size
+    line = self.fp.readline(_MAXLINE + 1)
+  File "C:\Users\(user)\AppData\Local\Programs\Python\Python314\Lib\socket.py", line 729, in readinto
+    return self._sock.recv_into(b)
+           ~~~~~~~~~~~~~~~~~~~~^^^
+TimeoutError: timed out
+llf16 arm 0   32 s, VRAM 5128/11402 MB | short: 29 tok read, 200 gen, 4.88 ms/tok  | long: 64074 tok read, 200 gen, 25.76 ms/tok  | follow: 64300 tok read, 200 gen, 25.82 ms/tok  | ctx change {'ctx': 80000, 'ok': True, 'seconds': 1.8478453} | after ctx: 64516 tok read, 200 gen, 25.94 ms/tok 
+llf16 arm 1   28 s, VRAM 5126/11402 MB | short: 29 tok read, 200 gen, 4.96 ms/tok same | long: 64074 tok read, 200 gen, 19.52 ms/tok same | follow: 64300 tok read, 200 gen, 19.54 ms/tok same | ctx change {'ctx': 80000, 'ok': True, 'seconds': 1.4360461} | after ctx: 64516 tok read, 200 gen, 19.69 ms/tok same
+     17:41:57  engine: replies' attention with the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+     17:42:19  engine: replies' attention with the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+llf16 arm 2   27 s, VRAM 5136/11412 MB | short: 29 tok read, 200 gen, 5.06 ms/tok same | long: 64074 tok read, 200 gen, 16.63 ms/tok same | follow: 64300 tok read, 200 gen, 16.63 ms/tok same | ctx change {'ctx': 80000, 'ok': True, 'seconds': 1.6964408} | after ctx: 64516 tok read, 200 gen, 16.90 ms/tok same
+     17:42:25  engine: replies' attention with the second kernel, a span in up to 84 parts (TIERLM_Q4X_ATTN_WIDE=2)
+     17:42:46  engine: replies' attention with the second kernel, a span in up to 84 parts (TIERLM_Q4X_ATTN_WIDE=2)
+Traceback (most recent call last):
+  File "C:\dev\attn-check\run.py", line 39, in <module>
+    t=step('long',m); m+=[dict(role='assistant',content=t),dict(role='user',content='Now quote its first ten lines exactly, then say what each of them does.')]
+  File "C:\dev\attn-check\run.py", line 33, in step
+    t,d=ask(msgs); b=base.setdefault(k,t); same='' if a==arms[0] else 'same' if b==t else 'DIFFERENT at %d of %d'%(next((i for i,(x,y) in enumerate(zip(b,t)) if x!=y),min(len(b),len(t))),len(b))
+        ~~~^^^^^^
+  File "C:\dev\attn-check\run.py", line 12, in ask
+    for l in req('/api/chat',dict(messages=msgs,max_tokens=n,temperature=0,repeat_penalty=1,presence_penalty=0,workspace=False,commands=False,screenshots=False)):
+             ~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\(user)\AppData\Local\Programs\Python\Python314\Lib\http\client.py", line 727, in readline
+    return super().readline(limit)
+           ~~~~~~~~~~~~~~~~^^^^^^^
+  File "C:\Users\(user)\AppData\Local\Programs\Python\Python314\Lib\http\client.py", line 719, in peek
+    return self._peek_chunked(n)
+           ~~~~~~~~~~~~~~~~~~^^^
+  File "C:\Users\(user)\AppData\Local\Programs\Python\Python314\Lib\http\client.py", line 757, in _peek_chunked
+    chunk_left = self._get_chunk_left()
+  File "C:\Users\(user)\AppData\Local\Programs\Python\Python314\Lib\http\client.py", line 603, in _get_chunk_left
+    chunk_left = self._read_next_chunk_size()
+  File "C:\Users\(user)\AppData\Local\Programs\Python\Python314\Lib\http\client.py", line 554, in _read_next_chunk_size
+    line = self.fp.readline(_MAXLINE + 1)
+  File "C:\Users\(user)\AppData\Local\Programs\Python\Python314\Lib\socket.py", line 729, in readinto
+    return self._sock.recv_into(b)
+           ~~~~~~~~~~~~~~~~~~~~^^^
+TimeoutError: timed out
+llf32 arm 0   24 s, VRAM 11398/11400 MB | short: 29 tok read, 200 gen, 4.91 ms/tok  | long: 25553 tok read, 200 gen, 13.75 ms/tok  | follow: 25779 tok read, 200 gen, 13.84 ms/tok 
+llf32 arm 1   23 s, VRAM 11396/11400 MB | short: 29 tok read, 200 gen, 4.97 ms/tok same | long: 25553 tok read, 200 gen, 12.22 ms/tok same | follow: 25779 tok read, 200 gen, 12.29 ms/tok same
+     17:45:01  engine: replies' attention with the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+lllook arm 0   79 s, VRAM 7720/7724 MB | short: 29 tok read, 200 gen, 4.68 ms/tok drafted 28 ok 12  | long: 49881 tok read, 200 gen, 28.48 ms/tok drafted 20 ok 6  | follow: 50107 tok read, 200 gen, 22.40 ms/tok drafted 122 ok 115 
+lllook arm 1   75 s, VRAM 7718/7724 MB | short: 29 tok read, 200 gen, 4.73 ms/tok drafted 28 ok 12 same | long: 49881 tok read, 200 gen, 19.26 ms/tok drafted 20 ok 6 same | follow: 50107 tok read, 200 gen, 14.40 ms/tok drafted 122 ok 115 same
+     17:46:44  engine: replies' attention with the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+lllook arm 2   75 s, VRAM 7728/7734 MB | short: 29 tok read, 200 gen, 4.89 ms/tok drafted 28 ok 12 same | long: 49881 tok read, 200 gen, 16.61 ms/tok drafted 26 ok 9 DIFFERENT at 452 of 1001 | follow: 50107 tok read, 200 gen, 13.53 ms/tok drafted 122 ok 115 same
+     17:48:00  engine: replies' attention with the second kernel, a span in up to 84 parts (TIERLM_Q4X_ATTN_WIDE=2)
+q3 arm 0   17 s, VRAM 9294/10146 MB | short: 31 tok read, 200 gen, 6.06 ms/tok drafted 20 ok 4  | long: 23575 tok read, 200 gen, 17.07 ms/tok drafted 21 ok 4  | follow: 23805 tok read, 200 gen, 16.73 ms/tok drafted 60 ok 28  | ctx change {'ctx': 36000, 'ok': True, 'seconds': 0.6698868} | after ctx: 24025 tok read, 200 gen, 11.09 ms/tok drafted 190 ok 160 
+q3 arm 1   15 s, VRAM 9292/10146 MB | short: 31 tok read, 200 gen, 6.19 ms/tok drafted 20 ok 4 same | long: 23575 tok read, 200 gen, 14.12 ms/tok drafted 21 ok 4 same | follow: 23805 tok read, 200 gen, 13.65 ms/tok drafted 60 ok 28 same | ctx change {'ctx': 36000, 'ok': True, 'seconds': 0.6854146} | after ctx: 24025 tok read, 200 gen, 8.32 ms/tok drafted 190 ok 160 same
+     17:49:34  engine: replies' attention with the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+     17:49:45  engine: replies' attention with the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+q25q8 arm 0   34 s, VRAM 4654/4662 MB | short: 27 tok read, 200 gen, 4.85 ms/tok drafted 22 ok 6  | long: 27927 tok read, 200 gen, 21.02 ms/tok drafted 34 ok 11  | follow: 28153 tok read, 200 gen, 7.76 ms/tok drafted 161 ok 151 
+q25q8 arm 1   24 s, VRAM 4654/4662 MB | short: 27 tok read, 200 gen, 4.86 ms/tok drafted 22 ok 6 same | long: 27927 tok read, 200 gen, 20.84 ms/tok drafted 34 ok 11 same | follow: 28153 tok read, 200 gen, 7.37 ms/tok drafted 161 ok 151 same
+     17:50:23  engine: replies' attention with the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+q25q8 arm 2   22 s, VRAM 4660/4668 MB | short: 27 tok read, 200 gen, 5.97 ms/tok drafted 22 ok 6 same | long: 27927 tok read, 200 gen, 11.44 ms/tok drafted 34 ok 11 same | follow: 28153 tok read, 200 gen, 5.03 ms/tok drafted 161 ok 151 same
+     17:50:48  engine: replies' attention with the second kernel, a span in up to 84 parts (TIERLM_Q4X_ATTN_WIDE=2)
+q25f16 arm 0   13 s, VRAM 5192/5196 MB | short: 27 tok read, 200 gen, 4.98 ms/tok  | long: 27927 tok read, 200 gen, 16.73 ms/tok  | follow: 28153 tok read, 200 gen, 16.78 ms/tok 
+q25f16 arm 1   13 s, VRAM 5192/5196 MB | short: 27 tok read, 200 gen, 4.98 ms/tok same | long: 27927 tok read, 200 gen, 16.71 ms/tok same | follow: 28153 tok read, 200 gen, 16.81 ms/tok same
+q25f16 arm 2   10 s, VRAM 5198/5202 MB | short: 27 tok read, 200 gen, 5.81 ms/tok same | long: 27927 tok read, 200 gen, 9.95 ms/tok DIFFERENT at 114 of 904 | follow: 28153 tok read, 200 gen, 10.03 ms/tok DIFFERENT at 55 of 836
+olmoe arm 0   12 s, VRAM 5544/5544 MB | short: 34 tok read, 200 gen, 1.87 ms/tok  | long: 2786 tok read, 200 gen, 2.81 ms/tok  | follow: 3016 tok read, 200 gen, 2.89 ms/tok 
+olmoe arm 1   4 s, VRAM 5542/5544 MB | short: 34 tok read, 200 gen, 1.91 ms/tok same | long: 2786 tok read, 200 gen, 2.49 ms/tok same | follow: 3016 tok read, 200 gen, 2.59 ms/tok same
+     17:52:01  engine: replies' attention with the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+olmoe arm 2   4 s, VRAM 5548/5550 MB | short: 34 tok read, 200 gen, 1.90 ms/tok DIFFERENT at 259 of 741 | long: 2786 tok read, 200 gen, 2.47 ms/tok DIFFERENT at 109 of 887 | follow: 3016 tok read, 200 gen, 2.49 ms/tok DIFFERENT at 64 of 675
+     17:52:05  engine: replies' attention with the second kernel, a span in up to 84 parts (TIERLM_Q4X_ATTN_WIDE=2)
+ll100 arm 0   354 s, VRAM 4792/10732 MB | short: 29 tok read, 200 gen, 4.92 ms/tok  | long: 109189 tok read, 200 gen, 54.17 ms/tok  | follow: 109415 tok read, 200 gen, 54.29 ms/tok 
+ll100 arm 1   346 s, VRAM 4792/10732 MB | short: 29 tok read, 200 gen, 4.96 ms/tok same | long: 109189 tok read, 200 gen, 35.34 ms/tok same | follow: 109415 tok read, 200 gen, 35.42 ms/tok same
+     17:58:10  engine: replies' attention with the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+ll100 arm 2   343 s, VRAM 4802/10740 MB | short: 29 tok read, 200 gen, 5.13 ms/tok same | long: 109189 tok read, 200 gen, 28.73 ms/tok DIFFERENT at 75 of 927 | follow: 109415 tok read, 200 gen, 28.73 ms/tok DIFFERENT at 49 of 865
+     18:03:57  engine: replies' attention with the second kernel, a span in up to 84 parts (TIERLM_Q4X_ATTN_WIDE=2)
+llq4 arm 0   14 s, VRAM 5238/5239 MB | short: 29 tok read, 200 gen, 4.94 ms/tok  | long: 14143 tok read, 200 gen, 11.40 ms/tok  | follow: 14369 tok read, 200 gen, 11.49 ms/tok 
+llq4 arm 1   12 s, VRAM 5235/5239 MB | short: 29 tok read, 200 gen, 4.99 ms/tok same | long: 14143 tok read, 200 gen, 9.03 ms/tok same | follow: 14369 tok read, 200 gen, 9.16 ms/tok same
+     18:09:55  engine: replies' attention with the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+llq4 arm 2   12 s, VRAM 5245/5252 MB | short: 29 tok read, 200 gen, 5.17 ms/tok same | long: 14143 tok read, 200 gen, 8.38 ms/tok DIFFERENT at 577 of 920 | follow: 14369 tok read, 200 gen, 8.39 ms/tok DIFFERENT at 63 of 910
+     18:10:08  engine: replies' attention with the second kernel, a span in up to 84 parts (TIERLM_Q4X_ATTN_WIDE=2)
+q38mtp arm 0   34 s, VRAM 11164/11168 MB | short: 31 tok read, 200 gen, 4.92 ms/tok drafted 174 ok 144  | long: 30643 tok read, 200 gen, 9.28 ms/tok drafted 213 ok 129  | follow: 30873 tok read, 200 gen, 6.65 ms/tok drafted 153 ok 150 
+q38mtp arm 0b  15 s, VRAM 11164/11168 MB | short: 31 tok read, 200 gen, 4.92 ms/tok drafted 174 ok 144 same | long: 30643 tok read, 200 gen, 9.28 ms/tok drafted 213 ok 129 same | follow: 30873 tok read, 200 gen, 6.65 ms/tok drafted 153 ok 150 same
+q38mtp arm 1   15 s, VRAM 11164/11168 MB | short: 31 tok read, 200 gen, 4.93 ms/tok drafted 174 ok 144 same | long: 30643 tok read, 200 gen, 9.56 ms/tok drafted 213 ok 129 same | follow: 30873 tok read, 200 gen, 6.86 ms/tok drafted 153 ok 150 same
+     18:11:14  engine: replies' attention with the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+q38mtp arm 2   15 s, VRAM 11176/11180 MB | short: 31 tok read, 200 gen, 4.98 ms/tok drafted 174 ok 144 same | long: 30643 tok read, 200 gen, 9.86 ms/tok drafted 231 ok 126 DIFFERENT at 80 of 887 | follow: 30873 tok read, 200 gen, 6.52 ms/tok drafted 153 ok 149 same
+     18:11:30  engine: replies' attention with the second kernel, a span in up to 84 parts (TIERLM_Q4X_ATTN_WIDE=2)
+q38mtp8 arm 0   28 s, VRAM 10504/10508 MB | short: 31 tok read, 200 gen, 4.93 ms/tok drafted 174 ok 143  | long: 30643 tok read, 200 gen, 11.31 ms/tok drafted 243 ok 120  | follow: 30873 tok read, 200 gen, 5.39 ms/tok drafted 180 ok 173 
+q38mtp8 arm 1   27 s, VRAM 10504/10508 MB | short: 31 tok read, 200 gen, 4.94 ms/tok drafted 174 ok 143 same | long: 30643 tok read, 200 gen, 10.05 ms/tok drafted 243 ok 120 same | follow: 30873 tok read, 200 gen, 4.78 ms/tok drafted 180 ok 173 same
+     18:12:14  engine: replies' attention with the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+q38mtp8 arm 2   28 s, VRAM 10516/10517 MB | short: 31 tok read, 200 gen, 4.99 ms/tok drafted 174 ok 144 DIFFERENT at 316 of 685 | long: 30643 tok read, 200 gen, 9.41 ms/tok drafted 234 ok 126 DIFFERENT at 80 of 958 | follow: 30873 tok read, 200 gen, 4.76 ms/tok drafted 180 ok 173 same
+     18:12:42  engine: replies' attention with the second kernel, a span in up to 84 parts (TIERLM_Q4X_ATTN_WIDE=2)
+q4plain arm 0   71 s, VRAM 14192/14196 MB | short: 42 tok read, 200 gen, 11.39 ms/tok  | long: 18313 tok read, 200 gen, 11.82 ms/tok  | follow: 18541 tok read, 200 gen, 11.57 ms/tok 
+q4plain arm 0b  71 s, VRAM 14534/14540 MB | short: 42 tok read, 200 gen, 7.57 ms/tok DIFFERENT at 481 of 796 | long: 18313 tok read, 200 gen, 11.35 ms/tok DIFFERENT at 0 of 949 | follow: 18541 tok read, 200 gen, 9.58 ms/tok DIFFERENT at 0 of 690
+q4plain arm 1   70 s, VRAM 14838/14844 MB | short: 42 tok read, 200 gen, 7.34 ms/tok DIFFERENT at 481 of 796 | long: 18313 tok read, 200 gen, 10.15 ms/tok DIFFERENT at 0 of 949 | follow: 18541 tok read, 200 gen, 9.34 ms/tok DIFFERENT at 37 of 690
+     18:16:31  engine: replies' attention with the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+q4plain arm 2   69 s, VRAM 14852/14858 MB | short: 42 tok read, 200 gen, 7.52 ms/tok DIFFERENT at 736 of 796 | long: 18313 tok read, 200 gen, 10.13 ms/tok DIFFERENT at 0 of 949 | follow: 18541 tok read, 200 gen, 9.36 ms/tok DIFFERENT at 0 of 690
+     18:17:41  engine: replies' attention with the second kernel, a span in up to 84 parts (TIERLM_Q4X_ATTN_WIDE=2)
+q4dfl arm 0   71 s, VRAM 14494/14500 MB | short: 42 tok read, 200 gen, 7.01 ms/tok drafted 294 ok 161  | long: 18313 tok read, 200 gen, 13.06 ms/tok drafted 546 ok 122  | follow: 18541 tok read, 200 gen, 8.82 ms/tok drafted 364 ok 152 
+q4dfl arm 0b  71 s, VRAM 14494/14500 MB | short: 42 tok read, 200 gen, 6.99 ms/tok drafted 294 ok 161 same | long: 18313 tok read, 200 gen, 13.05 ms/tok drafted 546 ok 122 same | follow: 18541 tok read, 200 gen, 8.83 ms/tok drafted 364 ok 152 same
+q4dfl arm 1   71 s, VRAM 14494/14500 MB | short: 42 tok read, 200 gen, 7.07 ms/tok drafted 294 ok 161 same | long: 18313 tok read, 200 gen, 13.06 ms/tok drafted 546 ok 122 same | follow: 18541 tok read, 200 gen, 8.82 ms/tok drafted 364 ok 152 same
+     18:21:17  engine: replies' attention with the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+q4dfl arm 2   71 s, VRAM 14506/14512 MB | short: 42 tok read, 200 gen, 7.19 ms/tok drafted 301 ok 160 same | long: 18313 tok read, 200 gen, 13.44 ms/tok drafted 560 ok 120 DIFFERENT at 0 of 862 | follow: 18541 tok read, 200 gen, 10.67 ms/tok drafted 406 ok 144 DIFFERENT at 0 of 749
+     18:22:30  engine: replies' attention with the second kernel, a span in up to 84 parts (TIERLM_Q4X_ATTN_WIDE=2)
+q4dfl8 arm 0   72 s, VRAM 14194/14200 MB | short: 42 tok read, 200 gen, 7.00 ms/tok drafted 294 ok 161  | long: 18313 tok read, 200 gen, 13.48 ms/tok drafted 567 ok 119  | follow: 18541 tok read, 200 gen, 11.05 ms/tok drafted 427 ok 140 
+q4dfl8 arm 1   73 s, VRAM 14194/14200 MB | short: 42 tok read, 200 gen, 7.03 ms/tok drafted 294 ok 161 same | long: 18313 tok read, 200 gen, 13.53 ms/tok drafted 567 ok 119 same | follow: 18541 tok read, 200 gen, 11.10 ms/tok drafted 427 ok 140 same
+     18:24:56  engine: replies' attention with the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+q4mtp arm 0   76 s, VRAM 14122/14126 MB | short: 42 tok read, 200 gen, 12.54 ms/tok  | long: 18313 tok read, 200 gen, 12.84 ms/tok  | follow: 18541 tok read, 200 gen, 12.61 ms/tok 
+parent arm p   17 s, VRAM 7814/7816 MB | short: 29 tok read, 200 gen, 4.89 ms/tok  | long: 17054 tok read, 200 gen, 10.50 ms/tok  | follow: 17280 tok read, 200 gen, 10.57 ms/tok 
+parent arm 0   9 s, VRAM 7814/7816 MB | short: 29 tok read, 200 gen, 4.92 ms/tok same | long: 17054 tok read, 200 gen, 10.48 ms/tok same | follow: 17280 tok read, 200 gen, 10.58 ms/tok same
+parent arm pb  9 s, VRAM 7814/7816 MB | short: 29 tok read, 200 gen, 4.89 ms/tok same | long: 17054 tok read, 200 gen, 10.53 ms/tok same | follow: 17280 tok read, 200 gen, 10.58 ms/tok same
+parent arm 0b  9 s, VRAM 7814/7816 MB | short: 29 tok read, 200 gen, 4.90 ms/tok same | long: 17054 tok read, 200 gen, 10.50 ms/tok same | follow: 17280 tok read, 200 gen, 10.57 ms/tok same
+q4plainb arm 0   70 s, VRAM 14192/14196 MB | short: 42 tok read, 200 gen, 11.44 ms/tok  | long: 18313 tok read, 200 gen, 11.81 ms/tok  | follow: 18541 tok read, 200 gen, 11.54 ms/tok 
+q4plainb arm 0b  70 s, VRAM 14192/14196 MB | short: 42 tok read, 200 gen, 11.52 ms/tok same | long: 18313 tok read, 200 gen, 11.80 ms/tok same | follow: 18541 tok read, 200 gen, 11.55 ms/tok same
+q4plainb arm 1   70 s, VRAM 14192/14196 MB | short: 42 tok read, 200 gen, 11.39 ms/tok same | long: 18313 tok read, 200 gen, 11.74 ms/tok same | follow: 18541 tok read, 200 gen, 11.48 ms/tok same
+     18:32:18  engine: replies' attention with the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+q4plainb arm 2   70 s, VRAM 14206/14210 MB | short: 42 tok read, 200 gen, 11.64 ms/tok DIFFERENT at 481 of 796 | long: 18313 tok read, 200 gen, 11.72 ms/tok DIFFERENT at 0 of 949 | follow: 18541 tok read, 200 gen, 11.72 ms/tok DIFFERENT at 0 of 690
+     18:33:29  engine: replies' attention with the second kernel, a span in up to 84 parts (TIERLM_Q4X_ATTN_WIDE=2)
+qwen2.5-3b-instruct-q8_0.gguf f16
+      30 tokens before: p 4.98 4.99 5.01 | 0 5.02 4.99 5.01 | 2 5.79 5.78 5.78
+    1500 tokens before: p 5.82 5.82 5.84 | 0 5.85 5.85 5.84 | 2 5.85 5.84 5.84
+qwen2.5-3b-instruct-q8_0.gguf q8_0
+      30 tokens before: 0 5.06 5.07 5.05 | 1 5.07 5.05 5.08 | 2 6.17 6.18 6.18
+    1500 tokens before: 0 6.29 6.28 6.31 | 1 6.29 6.27 6.29 | 2 6.25 6.24 6.23
+Llama-3.2-3B-Instruct-Q8_0.gguf f16
+      30 tokens before: p 4.92 4.92 4.93 | 0 5.02 4.93 4.92 | 1 4.96 4.97 4.98 | 2 5.09 5.09 5.07
+    1500 tokens before: p 5.50 5.51 5.50 | 0 5.51 5.48 5.51 | 1 5.35 5.36 5.36 | 2 5.41 5.40 5.42
+Qwen3-4B-Q8_0.gguf f16
+      30 tokens before: 0 6.22 6.22 | 1 6.28 6.29 | 2 6.46 6.46
+    1500 tokens before: 0 7.10 7.09 | 1 6.94 6.95 | 2 6.91 6.91
+gem arm 0   19 s, VRAM 5768/5772 MB | short: 28 tok read, 200 gen, 6.34 ms/tok  | long: 19273 tok read, 200 gen, 7.75 ms/tok  | follow: 19499 tok read, 200 gen, 7.79 ms/tok 
+gem arm 1   8 s, VRAM 5768/5772 MB | short: 28 tok read, 200 gen, 6.33 ms/tok same | long: 19273 tok read, 200 gen, 7.74 ms/tok same | follow: 19499 tok read, 200 gen, 7.76 ms/tok same
+gem arm 2   9 s, VRAM 5776/5780 MB | short: 28 tok read, 200 gen, 6.96 ms/tok same | long: 19273 tok read, 200 gen, 7.63 ms/tok DIFFERENT at 54 of 855 | follow: 19499 tok read, 200 gen, 7.63 ms/tok DIFFERENT at 38 of 661
+0 LOAD REFUSED b'{"error":"tierlm\'s engine can\'t run this model with these settings yet: shared gate: weight type Q5_K isn\'t read by the engine"}'
+2 LOAD REFUSED b'{"error":"tierlm\'s engine can\'t run this model with these settings yet: shared gate: weight type Q5_K isn\'t read by the engine"}'
+== f16 none
+   round 1, reply 0:  250 tok   86.3 tok/s, first word 0.06 s
+   round 1, reply 1:  250 tok   84.4 tok/s, first word 0.08 s
+   round 1, reply 2:  250 tok   67.3 tok/s, first word 0.07 s
+   round 1, reply 3:  250 tok   84.4 tok/s, first word 0.92 s
+   round 1, all together: 120.2 tok/s (1000 tokens, first word to last)
+   round 2, reply 0:  250 tok   86.5 tok/s, first word 0.06 s
+   round 2, reply 1:  250 tok   84.7 tok/s, first word 0.07 s
+   round 2, reply 2:  250 tok   67.4 tok/s, first word 0.08 s
+   round 2, reply 3:  250 tok   84.4 tok/s, first word 0.92 s
+   round 2, all together: 120.2 tok/s (1000 tokens, first word to last)
+== f16 a=TIERLM_Q4X_ATTN_WIDE=0
+   round 1, reply 0:  250 tok   86.3 tok/s, first word 0.05 s
+   round 1, reply 1:  250 tok   84.4 tok/s, first word 0.07 s
+   round 1, reply 2:  250 tok   67.3 tok/s, first word 0.08 s
+   round 1, reply 3:  250 tok   84.3 tok/s, first word 0.91 s
+   round 1, all together: 120.2 tok/s (1000 tokens, first word to last)
+   round 2, reply 0:  250 tok   86.3 tok/s, first word 0.07 s
+   round 2, reply 1:  250 tok   84.6 tok/s, first word 0.08 s
+   round 2, reply 2:  250 tok   67.3 tok/s, first word 0.09 s
+   round 2, reply 3:  250 tok   84.3 tok/s, first word 0.93 s
+   round 2, all together: 120.2 tok/s (1000 tokens, first word to last)
+== f16 one=TIERLM_Q4X_ATTN_WIDE=1
+   round 1, reply 0:  250 tok   86.0 tok/s, first word 0.06 s
+   round 1, reply 1:  250 tok   84.1 tok/s, first word 0.06 s
+   round 1, reply 2:  250 tok   67.6 tok/s, first word 0.08 s
+   round 1, reply 3:  250 tok   85.2 tok/s, first word 0.92 s
+   round 1, all together: 120.8 tok/s (1000 tokens, first word to last)
+   round 2, reply 0:  250 tok   86.2 tok/s, first word 0.05 s
+   round 2, reply 1:  250 tok   84.3 tok/s, first word 0.06 s
+   round 2, reply 2:  250 tok   67.7 tok/s, first word 0.06 s
+   round 2, reply 3:  250 tok   85.2 tok/s, first word 0.92 s
+   round 2, all together: 120.5 tok/s (1000 tokens, first word to last)
+      18:44:00  engine: replies' attention with the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+== f16 two=TIERLM_Q4X_ATTN_WIDE=2
+   round 1, reply 0:  250 tok   85.1 tok/s, first word 0.05 s
+   round 1, reply 1:  250 tok   77.1 tok/s, first word 0.07 s
+   round 1, reply 2:  250 tok   67.0 tok/s, first word 0.08 s
+   round 1, reply 3:  250 tok   84.6 tok/s, first word 0.92 s
+   round 1, all together: 120.3 tok/s (1000 tokens, first word to last)
+   round 2, reply 0:  250 tok   85.1 tok/s, first word 0.06 s
+   round 2, reply 1:  250 tok   77.1 tok/s, first word 0.08 s
+   round 2, reply 2:  250 tok   67.0 tok/s, first word 0.07 s
+   round 2, reply 3:  250 tok   84.6 tok/s, first word 0.92 s
+   round 2, all together: 120.3 tok/s (1000 tokens, first word to last)
+      18:44:22  engine: replies' attention with the second kernel, a span in up to 84 parts (TIERLM_Q4X_ATTN_WIDE=2)
+== q8_0 none
+   round 1, reply 0:  250 tok   86.0 tok/s, first word 0.07 s
+   round 1, reply 1:  250 tok   82.2 tok/s, first word 0.06 s
+   round 1, reply 2:  250 tok   62.2 tok/s, first word 0.06 s
+   round 1, reply 3:  250 tok   83.6 tok/s, first word 1.19 s
+   round 1, all together: 116.2 tok/s (1000 tokens, first word to last)
+   round 2, reply 0:  250 tok   86.2 tok/s, first word 0.05 s
+   round 2, reply 1:  250 tok   84.3 tok/s, first word 0.08 s
+   round 2, reply 2:  250 tok   62.2 tok/s, first word 0.07 s
+   round 2, reply 3:  250 tok   83.5 tok/s, first word 1.22 s
+   round 2, all together: 115.6 tok/s (1000 tokens, first word to last)
+== q8_0 a=TIERLM_Q4X_ATTN_WIDE=0
+   round 1, reply 0:  250 tok   86.1 tok/s, first word 0.06 s
+   round 1, reply 1:  250 tok   82.3 tok/s, first word 0.08 s
+   round 1, reply 2:  250 tok   62.2 tok/s, first word 0.08 s
+   round 1, reply 3:  250 tok   83.6 tok/s, first word 1.21 s
+   round 1, all together: 115.9 tok/s (1000 tokens, first word to last)
+   round 2, reply 0:  250 tok   86.1 tok/s, first word 0.07 s
+   round 2, reply 1:  250 tok   78.7 tok/s, first word 0.08 s
+   round 2, reply 2:  250 tok   62.0 tok/s, first word 0.08 s
+   round 2, reply 3:  250 tok   83.6 tok/s, first word 1.20 s
+   round 2, all together: 116.1 tok/s (1000 tokens, first word to last)
+== q8_0 one=TIERLM_Q4X_ATTN_WIDE=1
+   round 1, reply 0:  250 tok   86.0 tok/s, first word 0.06 s
+   round 1, reply 1:  250 tok   78.6 tok/s, first word 0.08 s
+   round 1, reply 2:  250 tok   62.5 tok/s, first word 0.08 s
+   round 1, reply 3:  250 tok   85.1 tok/s, first word 1.20 s
+   round 1, all together: 116.7 tok/s (1000 tokens, first word to last)
+   round 2, reply 0:  250 tok   85.9 tok/s, first word 0.06 s
+   round 2, reply 1:  250 tok   80.1 tok/s, first word 0.08 s
+   round 2, reply 2:  250 tok   62.1 tok/s, first word 0.07 s
+   round 2, reply 3:  250 tok   85.0 tok/s, first word 1.24 s
+   round 2, all together: 116.2 tok/s (1000 tokens, first word to last)
+      18:45:32  engine: replies' attention with the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+== q8_0 two=TIERLM_Q4X_ATTN_WIDE=2
+   round 1, reply 0:  250 tok   84.7 tok/s, first word 0.06 s
+   round 1, reply 1:  250 tok   73.9 tok/s, first word 0.08 s
+   round 1, reply 2:  250 tok   61.8 tok/s, first word 0.08 s
+   round 1, reply 3:  250 tok   84.2 tok/s, first word 1.23 s
+   round 1, all together: 116.0 tok/s (1000 tokens, first word to last)
+   round 2, reply 0:  250 tok   85.0 tok/s, first word 0.06 s
+   round 2, reply 1:  250 tok   76.0 tok/s, first word 0.08 s
+   round 2, reply 2:  250 tok   62.0 tok/s, first word 0.08 s
+   round 2, reply 3:  250 tok   84.7 tok/s, first word 1.22 s
+   round 2, all together: 116.3 tok/s (1000 tokens, first word to last)
+      18:45:55  engine: replies' attention with the second kernel, a span in up to 84 parts (TIERLM_Q4X_ATTN_WIDE=2)
+== spec
+   round 1, reply 0:  250 tok   78.9 tok/s, first word 0.54 s
+   round 1, reply 1:  250 tok   78.9 tok/s, first word 0.54 s
+   round 1, reply 2:  250 tok   77.9 tok/s, first word 0.54 s
+   round 1, all together: 237.8 tok/s (750 tokens, first word to last)
+   round 1, reply 0:  250 tok   66.1 tok/s, first word 0.17 s
+   round 1, reply 1:  250 tok   65.1 tok/s, first word 0.10 s
+   round 1, reply 2:  250 tok   80.7 tok/s, first word 0.94 s
+   round 1, all together: 191.2 tok/s (750 tokens, first word to last)
+      18:46:28  engine: replies' attention with the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+f16-none-c4-r1-0.txt ['a same', 'one DIFFERENT at 1092 of 1125', 'two DIFFERENT at 1092 of 1125']
+f16-none-c4-r1-1.txt ['a DIFFERENT at 971 of 1197', 'one DIFFERENT at 971 of 1197', 'two DIFFERENT at 182 of 1197']
+f16-none-c4-r1-2.txt ['a DIFFERENT at 722 of 1017', 'one DIFFERENT at 722 of 1017', 'two DIFFERENT at 80 of 1017']
+f16-none-c4-r1-3.txt ['a same', 'one same', 'two DIFFERENT at 530 of 1273']
+f16-none-c4-r2-0.txt ['a same', 'one same', 'two same']
+f16-none-c4-r2-1.txt ['a DIFFERENT at 774 of 1178', 'one DIFFERENT at 774 of 1178', 'two DIFFERENT at 182 of 1178']
+f16-none-c4-r2-2.txt ['a same', 'one DIFFERENT at 878 of 1017', 'two DIFFERENT at 80 of 1017']
+f16-none-c4-r2-3.txt ['a same', 'one same', 'two DIFFERENT at 530 of 1273']
+q8_0-none-c4-r1-0.txt ['a same', 'one same', 'two same']
+q8_0-none-c4-r1-1.txt ['a same', 'one same', 'two same']
+q8_0-none-c4-r1-2.txt ['a same', 'one DIFFERENT at 962 of 1010', 'two DIFFERENT at 340 of 1010']
+q8_0-none-c4-r1-3.txt ['a same', 'one same', 'two DIFFERENT at 278 of 1181']
+q8_0-none-c4-r2-0.txt ['a same', 'one same', 'two same']
+q8_0-none-c4-r2-1.txt ['a same', 'one DIFFERENT at 774 of 1212', 'two same']
+q8_0-none-c4-r2-2.txt ['a DIFFERENT at 962 of 1010', 'one same', 'two DIFFERENT at 340 of 1010']
+q8_0-none-c4-r2-3.txt ['a same', 'one same', 'two DIFFERENT at 278 of 1181']
+sp-none-c3-r1-0.txt ['one same']
+sp-none-c3-r1-1.txt ['one DIFFERENT at 1153 of 1229']
+sp-none-c3-r1-2.txt ['one DIFFERENT at 530 of 1194']

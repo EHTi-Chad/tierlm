@@ -32,7 +32,8 @@ laptop decides, with `room-test1` (choice 1 as released; 2 with it and `TIERLM_A
 3. The memory totals with several cards, on AMD and without a card: never seen there. (A VRAM limit now shows; one card only.)
 4. Prompts on the 5090: 18,262 against the floor of 20,000.
 5. Long chats of dense models: a second attention kernel is in, off (`TIERLM_Q4X_ATTN_WIDE=1` or `2`; `5080-2026-12-31-long-chat-attention`).
-   Next: an independent test, then the 5090 and other cards, then Chad's word on the default. Nothing for Qwen4.
+   `1` passed an independent test (same text, faster in long chats); `2` is faster still but slows some short chats. Next: the 5090 and other
+   cards, then Chad's word on the default. Nothing for Qwen4.
 
 ## Waiting on Chad
 - **His laptop, `room-test1`:** four copied lines (1 quiet, 1 busy, 2 quiet, 2 busy) and both logs.

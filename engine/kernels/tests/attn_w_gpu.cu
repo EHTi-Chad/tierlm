@@ -17,7 +17,7 @@ template <int HD, int KV, int GM> static void run(const char * nm, int NH, int N
     if (KV == KV_F16) { auto * w = (uint16_t *) c.data(); for (size_t i = 0; i < c.size() / 2; ++i) w[i] = hf[(i * 7 + i / 4099) & 4095]; }
     else if (KV == KV_F32) { auto * w = (float *) c.data(); for (size_t i = 0; i < c.size() / 4; ++i) w[i] = 0.001f * ((int) (i * 7919 % 4001) - 2000); }
     else { const int B = KV == KV_Q8_0 ? 34 : KV == KV_Q5_0 ? 22 : 18; for (size_t i = 0; i < c.size(); ++i) c[i] = (uint8_t) (i * 131 + i / 257); for (size_t b = 0; b + B <= c.size(); b += B) *(uint16_t *) &c[b] = __half_as_ushort(__float2half(0.01f + 0.0001f * (b % 97))); }
-    uint8_t * k = dal<uint8_t>(c.size()), * v = dal<uint8_t>(c.size()); cudaMemcpy(k, c.data(), c.size(), cudaMemcpyHostToDevice); std::reverse(c.begin(), c.begin() + (KV == KV_F16 ? c.size() : 0)); cudaMemcpy(v, c.data(), c.size(), cudaMemcpyHostToDevice);
+    uint8_t * k = dal<uint8_t>(c.size()), * v = dal<uint8_t>(c.size()); cudaMemcpy(k, c.data(), c.size(), cudaMemcpyHostToDevice); if (KV == KV_F16) std::reverse((uint16_t *) c.data(), (uint16_t *) c.data() + c.size() / 2); cudaMemcpy(v, c.data(), c.size(), cudaMemcpyHostToDevice);
     std::vector<float> q(n * NH * HD); for (auto & x : q) x = nd(r); float * dq = dal<float>(q.size()); cudaMemcpy(dq, q.data(), q.size() * 4, cudaMemcpyHostToDevice);
     const int R = 4, top = 512; std::vector<int> pos, base, sel, info;
     for (int t = 0; t < n; ++t) {

@@ -12,7 +12,7 @@ It kept its sums in spill memory (the number of heads a group wasn't known when 
 | 1 | `k_attn_w`: the same bits |
 | 2 | and a span in as many parts as the card has cores (84 here), not 32: faster, rounding differs |
 
-`k_attn` stays where it was faster: groups of 16 heads, q5_0, and groups of 8 heads of 128 in f16 or f32. Families with a recipe of their own (Gemma 4, gpt-oss, NemoChonk, Nemotron, Inkling 2, DeepSeek) always use theirs.
+`k_attn` stays where it was faster: groups of 16 heads, q5_0, groups of 8 heads of 128 in f16 or f32, and several tokens at once with groups of 4 heads of 256 in f16. Families with a recipe of their own (Gemma 4, gpt-oss, NemoChonk, Nemotron, Inkling 2, DeepSeek) always use theirs, with both settings.
 
 ## Speed, about 24,000 tokens in the chat (tok/s; `raw/`)
 | Model | KV | Off | 1 | 2 |
@@ -44,6 +44,23 @@ With three Qwen4 conversations in q8_0 it was 8 to 13% slower than `k_attn`.
 
 **Compiled:** NVIDIA sm_75, 86, 89 and 120; AMD, all 11 card types and the app for gfx1201. Run only on the 5080 (sm_120).
 
+## The independent test (by an agent that didn't write it; `raw/independent/`)
+No wrong text found.
+- **Unset:** same text and speed as the commit before (Llama 3.2 3B; Qwen2.5 3B, short chats).
+- **1:** 7,040 random cases with the old kernel's bits (`fuzz.cu`: every group of 1 to 8 heads, up to 16 tokens at once, 1 to 512 parts, kept blocks, NaN and infinities, reads past the end). The same text with
+  Llama, Qwen3 4B, Qwen2.5 3B, OLMoE, Gemma 3, Qwen3.8 9B with MTP, and Qwen4 NVFP4 with and without DFlash, after follow-ups and live length changes.
+- **Long:** Llama q8_0 at 109,189 tokens: 54.2 ms a word unset, 35.3 with 1, 28.7 with 2. f16 at 64,074: 25.8, 19.5, 16.6. One run each.
+- **2:** rounding, no more than f32 against f16, on Qwen3.8 9B (KL 0.00065) and Qwen4 (0.0123; f32 0.0119).
+- **4 connections, Qwen3.8 9B:** the old kernel doesn't repeat its own text there, so text proves nothing; no garbage seen.
+
+| Fault found | Now |
+|---|---|
+| 1 was 3% slower with MTP in f16 (groups of 4 heads of 256, several tokens at once), 30,643 tokens | Fixed: `k_attn` for that case. 9.23 ms unset, 9.15 with 1, two runs each |
+| 2 also cut the spans of families with a recipe of their own, unsaid (Gemma 3: other text, short chats 10% slower) | Fixed: they keep 32 parts. Gemma 3: same text and speed. The log names the kernel and the parts |
+| 2 slows short chats (about 30 tokens: Qwen2.5 3B q8_0 22%, f16 16%, Qwen3 4B 4%, Llama 3%; level by 1,500) | **Open.** Skipping the parts a short span leaves empty gained 2%, so it was taken out again: launching 84 parts is what costs. The steps are graphs, so the number launched can't follow the chat's length without capturing them again |
+
+After the fixes (`raw/after-fixes.txt`): Gemma 3, Qwen3.8 9B with MTP and Llama, same text with 1. The fixes only choose between kernels already compiled for every card; they weren't compiled again for the other cards.
+The kernel test's f16 values held NaN and infinities (bytes reversed); corrected, 68 of 68 the same.
+
 ## Not tested
-The 5090; an AMD card; several conversations in the whole engine (only the kernel); MTP and DFlash; a chat past 25,000 tokens in the whole engine; the default for each card's number of cores.
-Nobody but its writer has tested it: an independent test comes before it is ever on by default.
+The 5090 or any other card; AMD (compiled only); several conversations with Qwen4; 256K; pictures; sampling; the chat page; the default for each card's number of cores.

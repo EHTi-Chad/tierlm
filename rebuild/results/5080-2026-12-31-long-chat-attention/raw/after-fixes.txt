@@ -1,0 +1,21 @@
+== Gemma 3 4B
+gemfix arm 0   20 s, VRAM 5768/5773 MB | short: 28 tok read, 200 gen, 6.34 ms/tok  | long: 22660 tok read, 200 gen, 7.94 ms/tok  | follow: 22886 tok read, 200 gen, 7.93 ms/tok 
+gemfix arm 1   9 s, VRAM 5769/5772 MB | short: 28 tok read, 200 gen, 6.31 ms/tok same | long: 22660 tok read, 200 gen, 7.91 ms/tok same | follow: 22886 tok read, 200 gen, 7.92 ms/tok same
+gemfix arm 2   9 s, VRAM 5766/5770 MB | short: 28 tok read, 200 gen, 6.29 ms/tok same | long: 22660 tok read, 200 gen, 7.90 ms/tok same | follow: 22886 tok read, 200 gen, 7.90 ms/tok same
+== Qwen3.8 9B, MTP
+mtpfix arm 0   34 s, VRAM 11162/11166 MB | short: 31 tok read, 200 gen, 4.90 ms/tok drafted 174 ok 144  | long: 30643 tok read, 200 gen, 9.23 ms/tok drafted 213 ok 129  | follow: 30873 tok read, 200 gen, 6.63 ms/tok drafted 153 ok 150 
+mtpfix arm 1   15 s, VRAM 11162/11166 MB | short: 31 tok read, 200 gen, 4.90 ms/tok drafted 174 ok 144 same | long: 30643 tok read, 200 gen, 9.15 ms/tok drafted 213 ok 129 same | follow: 30873 tok read, 200 gen, 6.57 ms/tok drafted 153 ok 150 same
+     19:27:38  engine: replies' attention: the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+mtpfix arm 0b  15 s, VRAM 11162/11166 MB | short: 31 tok read, 200 gen, 4.90 ms/tok drafted 174 ok 144 same | long: 30643 tok read, 200 gen, 9.23 ms/tok drafted 213 ok 129 same | follow: 30873 tok read, 200 gen, 6.63 ms/tok drafted 153 ok 150 same
+mtpfix arm 1b  15 s, VRAM 11162/11166 MB | short: 31 tok read, 200 gen, 4.91 ms/tok drafted 174 ok 144 same | long: 30643 tok read, 200 gen, 9.15 ms/tok drafted 213 ok 129 same | follow: 30873 tok read, 200 gen, 6.57 ms/tok drafted 153 ok 150 same
+     19:28:09  engine: replies' attention: the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+== Llama 3B
+llfix arm 0   35 s, VRAM 6134/6136 MB | short: 29 tok read, 200 gen, 4.89 ms/tok  | long: 25553 tok read, 200 gen, 16.48 ms/tok  | follow: 25779 tok read, 200 gen, 16.61 ms/tok 
+llfix arm 1   25 s, VRAM 6134/6136 MB | short: 29 tok read, 200 gen, 4.94 ms/tok same | long: 25553 tok read, 200 gen, 12.03 ms/tok same | follow: 25779 tok read, 200 gen, 12.11 ms/tok same
+     19:28:57  engine: replies' attention: the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+llfix arm 2   25 s, VRAM 6144/6145 MB | short: 29 tok read, 200 gen, 5.11 ms/tok same | long: 25553 tok read, 200 gen, 10.62 ms/tok DIFFERENT at 882 of 965 | follow: 25779 tok read, 200 gen, 10.64 ms/tok DIFFERENT at 589 of 846
+     19:29:23  engine: replies' attention: the second kernel, a span in up to 84 parts (TIERLM_Q4X_ATTN_WIDE=2)
+19:27:38  engine: replies' attention: the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+19:28:09  engine: replies' attention: the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+19:28:57  engine: replies' attention: the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+19:29:23  engine: replies' attention: the second kernel, a span in up to 84 parts (TIERLM_Q4X_ATTN_WIDE=2)
