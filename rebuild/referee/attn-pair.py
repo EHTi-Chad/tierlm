@@ -1,6 +1,6 @@
-# attn-pair.py WORK EXE MODELS_FOLDER MODEL_FILE [key=json ...]: replies' attention, TIERLM_Q4X_ATTN_WIDE unset against 1, one start each, in turns (either PC; uses the graphics card).
+# attn-pair.py WORK EXE MODELS_FOLDER MODEL_FILE [key=json ...]: replies' attention, TIERLM_Q4X_ATTN_WIDE 0 against 1, one start each, in turns (either PC; uses the graphics card).
 # One short and one long greedy chat a start; prints ms a word, and whether the text is the same as the first start's. MODEL_FILE is the path inside MODELS_FOLDER.
-# env: ORDER="0 1 1 0 0 1" (the starts; 2 is allowed), CTX=131072, KV=f16, CHARS=100000,300000 (the long chats' lengths, in letters of this repo's own code), N=300 (reply), PORT=8052
+# env: ORDER="0 1 1 0 0 1" (the starts; 2 is allowed, d: unset, the default), CTX=131072, KV=f16, CHARS=100000,300000 (the long chats' lengths, in letters of this repo's own code), N=300 (reply), PORT=8052
 # key=json goes into the load, so the usual guessing is: speculative=true dflash=true draft_max=2 lookup=6.   Other programs' card memory is printed first: nothing else may use the card.
 import json,os,subprocess,sys,time,urllib.request,urllib.error
 W,EXE,ROOT,M=sys.argv[1:5]; X={a.split('=',1)[0]:json.loads(a.split('=',1)[1]) for a in sys.argv[5:]}; E=os.environ.get
@@ -19,7 +19,8 @@ ASK=[('short','Write a Python function that merges two sorted lists, with commen
 first={}; print('before: '+card(),flush=True)
 for n,w in enumerate(E('ORDER','0 1 1 0 0 1').split()):
     env={k:v for k,v in os.environ.items() if not k.startswith('TIERLM_')}; lp='%s/%d-wide%s.log'%(W,n,w)
-    if w!='0': env['TIERLM_Q4X_ATTN_WIDE']=w
+    if w!='d': env['TIERLM_Q4X_ATTN_WIDE']=w
+    if E('TEST_CC'): env['TIERLM_Q4X_TEST_CC']=E('TEST_CC')   # (a program from old-card-test.bat)
     log=open(lp,'w'); s=subprocess.Popen([EXE,'--web',R+'/web','--host','127.0.0.1','--port',PORT,'--settings',W+'/settings.json','--models',ROOT,'--detailed-log'],cwd=W,env=env,stdout=log,stderr=log,creationflags=0x08000000)
     try:
         for _ in range(150):

@@ -627,11 +627,16 @@ public:
     // than in a plain step and greedy output could change with guessing (WHY_IT_CIRCLED rule 3). Measured here: P only,
     // windows 2-16 bit-identical to one token at a time (57/57); T from 4, 20/57 (logits up to 1.8e-2 apart).
     // attention parts a token (TIERLM_Q4X_ATT_SPLIT=128: up to 128 parts of 64+ cells; default 32: the fixed 32 parts as before)
-    // TIERLM_Q4X_ATTN_WIDE=1: replies' attention with k_attn_w (heads of 128 and 256): the same bits.
+    // TIERLM_Q4X_ATTN_WIDE=1, the default on NVIDIA cards: replies' attention with k_attn_w (heads of 128 and 256): the same bits. 0: k_attn, as before.
     // 2: that, and a span cut into as many parts as the card has cores (TIERLM_Q4X_ATT_SPLIT unset): faster in long chats; sums in another order, so
     // rounding differs, also for a model k_attn_w isn't used for; short chats can be slower (every part is launched, however short the span). Families with a recipe of their own keep their kernels and their 32 parts with both.
-    // Off unless asked for (5080-2026-12-31-long-chat-attention).
-    const int attn_wide = std::getenv("TIERLM_Q4X_ATTN_WIDE") ? std::atoi(std::getenv("TIERLM_Q4X_ATTN_WIDE")) : 0;
+    // AMD and the emulator: off unless asked for, it has never run on an AMD card (5080-2026-12-31-long-chat-attention, 5090-2027-01-01-long-chat-attention).
+#if defined(TLM_HIP) || defined(TLM_HOST_EMU)
+    static constexpr int kAttnWide = 0;
+#else
+    static constexpr int kAttnWide = 1;
+#endif
+    const int attn_wide = std::getenv("TIERLM_Q4X_ATTN_WIDE") ? std::atoi(std::getenv("TIERLM_Q4X_ATTN_WIDE")) : kAttnWide;
     bool attn_w_told = false, att_cores = false;    // (said in the log; the span is cut by the card's cores)
     bool att_recipe() const { return m.nc || m.nm || m.gpo || m.g4 || m.mla || m.d4 || m.ink; }
     // (k_attn was faster for groups of 16 heads, for q5_0, for groups of 8 heads of 128 in f16 and f32, and for several tokens at once with groups of

@@ -1,0 +1,4 @@
+before: NVIDIA GeForce RTX 5090, 1799 MiB, 2 %
+0 wide=0 | 31 read, 300 written: 16.27 ms = 61.5 tok/s | 31484 read, 300 written: 24.75 ms = 40.4 tok/s
+1 wide=d | 31 read, 300 written: 15.98 ms = 62.6 tok/s, same text | 31484 read, 300 written: 20.24 ms = 49.4 tok/s, same text
+   12:53:02  engine: replies' attention: the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)

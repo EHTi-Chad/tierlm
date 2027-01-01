@@ -1,6 +1,6 @@
 # tierlm: status
 
-**As of Jan 1, 2027, 00:45 AM (Toronto), on `rebuild`.** Written on the 5090 PC.
+**As of Jan 1, 2027, 1:10 PM (Toronto), on `rebuild`.** Written on the 5090 PC.
 
 ## Released
 - **0.9.17 is "Latest"** (Dec 30; NVIDIA RTX 20 to 50). Checked on the 5090, the 5080 and Chad's 3070 laptop.
@@ -9,7 +9,7 @@
 - 0.9.12 stays up for AMD, Intel and PCs without a card.
 - **In no release or test zip yet:** context memory that can't fit the card is refused before the load, and a live length change
   works with part of the context in RAM (`5080-2026-12-31-context-on-card`); the page shows a VRAM limit, and a live length
-  change stays under it (`5080-2026-12-31-vram-limit-bars`); the second attention kernel, off.
+  change stays under it (`5080-2026-12-31-vram-limit-bars`); the second attention kernel (`TIERLM_Q4X_ATTN_WIDE=0`: off).
 
 ## The goal, and where we are
 Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090.
@@ -22,23 +22,21 @@ Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090.
 
 ## Current task
 **Prompts on the 5090:** 18,262 tok/s against the floor of 20,000 (Qwen4 NVFP4, 256K, f16).
-Just finished: the second attention kernel timed on the 5090 (`5090-2027-01-01-long-chat-attention`). Long chats of a dense model
-are faster with the same text; Qwen4 is no slower. Still off: Chad decides (below).
+Just finished: the second attention kernel is on by default on NVIDIA cards, off on AMD (`5090-2027-01-01-long-chat-attention`).
+Long chats of dense models are faster with the same text; Qwen4 is level.
 
 ## Next, in this order
 1. The laptop's `room-test1` results. If good: `TIERLM_LEND_GIVE=1` and `TIERLM_APPS_MB=300` by default (Chad's decision), and the
    load note's name changed with them (`5080-2026-12-31-give-back`).
 2. The AMD user's `test5` results: `test4` with the mixers in two launches (`5080-2026-12-31-amd-mixers`, `-amd-experts`).
-3. If Chad says yes to the attention kernel: `scripts\check-cards.bat nvidia` and `amd` first (not run since its last two fixes), then on by default.
-4. On the 5090, 8-bit against 16-bit context memory on the same long prompt: it was slow in one very long chat, not in a short one
+3. On the 5090, 8-bit against 16-bit context memory on the same long prompt: it was slow in one very long chat, not in a short one
    (`5090-2026-12-30-chad-0.9.17-q8`).
-5. The memory totals with several cards, on AMD and without a card: never seen there.
+4. The memory totals with several cards, on AMD and without a card: never seen there.
 
 ## Waiting on Chad
 - **His laptop, `room-test1`:** four copied lines (1 quiet, 1 busy, 2 quiet, 2 busy) and both logs.
 - **The AMD user, `test5`:** choice 1, then 2: each reply's copied line, one long prompt, the `logs` folder.
 - **The next release:** when, and with what? The fixes above wait for it.
-- **The second attention kernel (`TIERLM_Q4X_ATTN_WIDE=1`) on by default?** Claude advises yes, after the compile check.
 - Update his preview on the 5090? It is an older build.
 - Muse Glimmer 1.5 30B is the next model to add; when: his word (`rebuild/plan/muse-glimmer.md`).
 - DeepSeek V4's prompt reader on by default? VRAM experts following by default when a model spills to the SSD?
@@ -50,6 +48,7 @@ are faster with the same text; Qwen4 is no slower. Still off: Chad decides (belo
 - **Short prompts are slow on AMD (138 and 177 tok/s, 0.9.15).** Likely cause, not proven: experts copied from ordinary RAM.
 - `TIERLM_Q4X_PICKS=0` also stops VRAM experts following the reply: don't tell a user to set it.
 - 0.9.17: a live length change with part of the context in RAM can stop replies until the model is loaded again (fixed on `rebuild`).
+- Three Qwen4 chats at once in 8-bit: the new attention kernel alone was 8 to 13% slower (5080); whole replies not timed.
 - The expert map is empty when the whole model is in VRAM, for all but Qwen4 on RTX 50.
 - Unverified: two chats at once can change the first round's text; GLM-4.7-Flash answers one 343-token question wrongly;
   Qwen4 NVFP4 with 2 connections doesn't load held to 8 GB.

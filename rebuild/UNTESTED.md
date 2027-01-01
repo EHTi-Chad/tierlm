@@ -32,7 +32,7 @@ replaces the older line about the same thing. The change-by-change list up to De
   Qwen4 NVFP4 and UD-IQ3_XXS, RTX 20 to 40, AMD.
 - **The noted VRAM amount kept by KV type (`TIERLM_NOTE_KV`, on):** a real 8 GB card; other families. **300 MB for other programs, and lent experts given back (`TIERLM_LEND_GIVE`, off):** a real 8 GB card, a real program beside it, the 5090, other models, AMD (`5080-2026-12-31-give-back`).
 - **Context that can't fit the card is refused (`TIERLM_CTX_CARD`, on):** a real 8 GB card, an AMD card, the SSD tier (`5080-2026-12-31-context-on-card`).
-- **Replies' second attention kernel (`TIERLM_Q4X_ATTN_WIDE`, off; `5080-2026-12-31-long-chat-attention`, `5090-2027-01-01-long-chat-attention`):** any card but the 5080 and 5090 (compiled for the others before its last two fixes, not since); AMD; several connections with Qwen4; pictures; the chat page; spills and MTP on the 5090.
+- **Replies' second attention kernel (`TIERLM_Q4X_ATTN_WIDE`, on for NVIDIA; `5080-2026-12-31-long-chat-attention`, `5090-2027-01-01-long-chat-attention`):** a real RTX 20, 30 or 40 (their code ran on the 5090); AMD (off there); several connections with Qwen4; pictures; the chat page; spills on the 5090.
 - **A VRAM limit on the page, and a live length change that stays under it (`TIERLM_LIMIT_LIVE`, on; `5080-2026-12-31-vram-limit-bars`):** a real 8 GB card, AMD, several cards or connections, the SSD tier, a drafter.
 - **Page-locking by parts and the staging buffers, on by default:** any model but Qwen4 NVFP4; a real 8 or 12 GB card (the
   card was held with `TIERLM_VRAM_MB`); a RAM pool or the SSD tier (the pool keeps its old path); a real refusal by Windows.
