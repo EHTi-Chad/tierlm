@@ -1,6 +1,6 @@
 # tierlm: status
 
-**As of Jan 1, 2027, 00:15 AM (Toronto), on `rebuild`.** Written on the 5080 PC; the work moves to the 5090 PC.
+**As of Jan 1, 2027, 00:45 AM (Toronto), on `rebuild`.** Written on the 5090 PC.
 
 ## Released
 - **0.9.17 is "Latest"** (Dec 30; NVIDIA RTX 20 to 50). Checked on the 5090, the 5080 and Chad's 3070 laptop.
@@ -21,15 +21,15 @@ Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090.
 | ms a check | 6.5 | about 7.2 | 7.22 | |
 
 ## Current task
-**Time the second attention kernel on the 5090** (`TIERLM_Q4X_ATTN_WIDE=1`, off; `5080-2026-12-31-long-chat-attention`). It makes
-long chats of dense models faster with the same text, and passed an independent test on the 5080. Nothing for Qwen4's speed.
-`2` is faster still but slows some short chats: it stays off.
+**Prompts on the 5090:** 18,262 tok/s against the floor of 20,000 (Qwen4 NVFP4, 256K, f16).
+Just finished: the second attention kernel timed on the 5090 (`5090-2027-01-01-long-chat-attention`). Long chats of a dense model
+are faster with the same text; Qwen4 is no slower. Still off: Chad decides (below).
 
 ## Next, in this order
 1. The laptop's `room-test1` results. If good: `TIERLM_LEND_GIVE=1` and `TIERLM_APPS_MB=300` by default (Chad's decision), and the
    load note's name changed with them (`5080-2026-12-31-give-back`).
 2. The AMD user's `test5` results: `test4` with the mixers in two launches (`5080-2026-12-31-amd-mixers`, `-amd-experts`).
-3. Prompts on the 5090: 18,262 against the floor of 20,000.
+3. If Chad says yes to the attention kernel: `scripts\check-cards.bat nvidia` and `amd` first (not run since its last two fixes), then on by default.
 4. On the 5090, 8-bit against 16-bit context memory on the same long prompt: it was slow in one very long chat, not in a short one
    (`5090-2026-12-30-chad-0.9.17-q8`).
 5. The memory totals with several cards, on AMD and without a card: never seen there.
@@ -38,7 +38,7 @@ long chats of dense models faster with the same text, and passed an independent 
 - **His laptop, `room-test1`:** four copied lines (1 quiet, 1 busy, 2 quiet, 2 busy) and both logs.
 - **The AMD user, `test5`:** choice 1, then 2: each reply's copied line, one long prompt, the `logs` folder.
 - **The next release:** when, and with what? The fixes above wait for it.
-- After the 5090's timing: is the second attention kernel (`1`) on by default?
+- **The second attention kernel (`TIERLM_Q4X_ATTN_WIDE=1`) on by default?** Claude advises yes, after the compile check.
 - Update his preview on the 5090? It is an older build.
 - Muse Glimmer 1.5 30B is the next model to add; when: his word (`rebuild/plan/muse-glimmer.md`).
 - DeepSeek V4's prompt reader on by default? VRAM experts following by default when a model spills to the SSD?
@@ -57,8 +57,7 @@ long chats of dense models faster with the same text, and passed an independent 
   scores; `pf_idx16` writes into `act16p` with no overlap check.
 
 ## Exact next step
-On the 5090 PC, which Chad says is free (Jan 1): pull, build `tierlm-server` in `build-gate-cu12.9`, check nothing else uses the card, tell
-Chad how long it takes. Then `rebuild/referee/attn-pair.py` (its first lines say how): a dense model from `G:\Models`, 128K f16;
-then Qwen4 NVFP4 with `CTX=262144` and guessing, which must not be slower. Leave his preview alone.
+On the 5090 PC: find where a long prompt's time goes, before any change. Read the prompt parts of `rebuild/LESSONS.md`, the newest prompt timings
+in `rebuild/results/`, and how Basalt reads prompts. Ask Chad before the card's first use that day, and say how long. Leave his preview alone.
 
-Last session transcript: `.claude/transcripts/2026-12-31_15-03_b49ba541.txt` (archive, search it, don't read it)
+Last session transcript: `.claude/transcripts/2027-01-01_00-11_87def20e.txt` (archive, search it, don't read it)

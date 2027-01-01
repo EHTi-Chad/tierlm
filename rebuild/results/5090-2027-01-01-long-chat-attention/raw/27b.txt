@@ -1,0 +1,10 @@
+before: NVIDIA GeForce RTX 5090, 1488 MiB, 2 %
+0 wide=0 | 31 read, 300 written: 10.89 ms = 91.8 tok/s | 31484 read, 300 written: 16.92 ms = 59.1 tok/s | 94458 read, 300 written: 28.91 ms = 34.6 tok/s
+1 wide=1 | 31 read, 300 written: 10.93 ms = 91.5 tok/s, same text | 31484 read, 300 written: 15.33 ms = 65.2 tok/s, same text | 94458 read, 300 written: 24.12 ms = 41.5 tok/s, same text
+   00:17:41  engine: replies' attention: the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+2 wide=1 | 31 read, 300 written: 11.16 ms = 89.6 tok/s, same text | 31484 read, 300 written: 15.33 ms = 65.2 tok/s, same text | 94458 read, 300 written: 24.11 ms = 41.5 tok/s, same text
+   00:19:01  engine: replies' attention: the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+3 wide=0 | 31 read, 300 written: 11.01 ms = 90.8 tok/s, same text | 31484 read, 300 written: 16.97 ms = 58.9 tok/s, same text | 94458 read, 300 written: 28.95 ms = 34.5 tok/s, same text
+4 wide=0 | 31 read, 300 written: 10.93 ms = 91.5 tok/s, same text | 31484 read, 300 written: 16.95 ms = 59.0 tok/s, same text | 94458 read, 300 written: 28.96 ms = 34.5 tok/s, same text
+5 wide=1 | 31 read, 300 written: 11.18 ms = 89.4 tok/s, same text | 31484 read, 300 written: 15.32 ms = 65.3 tok/s, same text | 94458 read, 300 written: 24.11 ms = 41.5 tok/s, same text
+   00:23:03  engine: replies' attention: the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)

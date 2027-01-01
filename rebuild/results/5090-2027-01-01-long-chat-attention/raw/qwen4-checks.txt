@@ -1,0 +1,24 @@
+0-wide0.log
+reply: 300 tokens at 620.5 tok/s (length); speculative: 4.3 tokens per check, 233 of 360 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.1 ms, checking 5.7 ms, draft block catching up 0.0 ms
+reply: 300 tokens at 396.2 tok/s (length); speculative: 2.6 tokens per check, 191 of 404 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.3 ms, checking 5.2 ms, draft block catching up 0.0 ms
+reply: 300 tokens at 337.0 tok/s (length); speculative: 2.1 tokens per check, 161 of 339 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.0 ms, checking 5.1 ms, draft block catching up 0.0 ms
+1-wide1.log
+reply: 300 tokens at 616.4 tok/s (length); speculative: 4.3 tokens per check, 233 of 360 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.1 ms, checking 5.8 ms, draft block catching up 0.0 ms
+reply: 300 tokens at 396.7 tok/s (length); speculative: 2.5 tokens per check, 188 of 396 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.3 ms, checking 5.0 ms, draft block catching up 0.0 ms
+reply: 300 tokens at 339.1 tok/s (length); speculative: 2.1 tokens per check, 160 of 333 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.0 ms, checking 5.1 ms, draft block catching up 0.0 ms
+2-wide1.log
+reply: 300 tokens at 618.8 tok/s (length); speculative: 4.3 tokens per check, 233 of 360 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.1 ms, checking 5.8 ms, draft block catching up 0.0 ms
+reply: 300 tokens at 396.0 tok/s (length); speculative: 2.5 tokens per check, 188 of 398 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.3 ms, checking 5.0 ms, draft block catching up 0.0 ms
+reply: 300 tokens at 352.5 tok/s (length); speculative: 2.3 tokens per check, 175 of 373 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.3 ms, checking 5.2 ms, draft block catching up 0.0 ms
+3-wide0.log
+reply: 300 tokens at 619.5 tok/s (length); speculative: 4.3 tokens per check, 233 of 360 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.1 ms, checking 5.8 ms, draft block catching up 0.0 ms
+reply: 300 tokens at 388.6 tok/s (length); speculative: 2.5 tokens per check, 188 of 400 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.3 ms, checking 5.2 ms, draft block catching up 0.0 ms
+reply: 300 tokens at 336.4 tok/s (length); speculative: 2.1 tokens per check, 160 of 330 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.0 ms, checking 5.1 ms, draft block catching up 0.0 ms
+4-wide0.log
+reply: 300 tokens at 590.9 tok/s (length); speculative: 4.3 tokens per check, 233 of 368 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.2 ms, checking 6.0 ms, draft block catching up 0.0 ms
+reply: 300 tokens at 388.0 tok/s (length); speculative: 2.5 tokens per check, 188 of 407 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.3 ms, checking 5.2 ms, draft block catching up 0.0 ms
+reply: 300 tokens at 336.0 tok/s (length); speculative: 2.1 tokens per check, 160 of 332 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.0 ms, checking 5.1 ms, draft block catching up 0.0 ms
+5-wide1.log
+reply: 300 tokens at 606.4 tok/s (length); speculative: 4.3 tokens per check, 233 of 368 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.2 ms, checking 5.8 ms, draft block catching up 0.0 ms
+reply: 300 tokens at 395.1 tok/s (length); speculative: 2.5 tokens per check, 188 of 402 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.3 ms, checking 5.1 ms, draft block catching up 0.0 ms
+reply: 300 tokens at 338.9 tok/s (length); speculative: 2.1 tokens per check, 160 of 332 guesses kept (prompt lookup: 0 of 0); per check: guessing 1.0 ms, checking 5.1 ms, draft block catching up 0.0 ms

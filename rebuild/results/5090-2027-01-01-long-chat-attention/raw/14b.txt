@@ -1,0 +1,7 @@
+before: NVIDIA GeForce RTX 5090, 1012 MiB, 2 %
+0 wide=0 | 27 read, 300 written: 8.97 ms = 111.4 tok/s | 8833 read, 300 written: 13.53 ms = 73.9 tok/s | 25514 read, 300 written: 22.21 ms = 45.0 tok/s
+1 wide=1 | 27 read, 300 written: 9.04 ms = 110.6 tok/s, same text | 8833 read, 300 written: 13.44 ms = 74.4 tok/s, same text | 25514 read, 300 written: 22.22 ms = 45.0 tok/s, same text
+2 wide=1 | 27 read, 300 written: 9.13 ms = 109.6 tok/s, same text | 8833 read, 300 written: 13.43 ms = 74.4 tok/s, same text | 25514 read, 300 written: 22.22 ms = 45.0 tok/s, same text
+3 wide=0 | 27 read, 300 written: 9.16 ms = 109.1 tok/s, same text | 8833 read, 300 written: 13.44 ms = 74.4 tok/s, same text | 25514 read, 300 written: 22.21 ms = 45.0 tok/s, same text
+4 wide=0 | 27 read, 300 written: 9.21 ms = 108.6 tok/s, same text | 8833 read, 300 written: 13.44 ms = 74.4 tok/s, same text | 25514 read, 300 written: 22.21 ms = 45.0 tok/s, same text
+5 wide=1 | 27 read, 300 written: 9.03 ms = 110.7 tok/s, same text | 8833 read, 300 written: 13.31 ms = 75.1 tok/s, same text | 25514 read, 300 written: 22.01 ms = 45.4 tok/s, same text
