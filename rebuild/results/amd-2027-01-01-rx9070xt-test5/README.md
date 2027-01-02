@@ -24,4 +24,13 @@ following, and the SSD (10.7 GB). DFlash 2, 3 guesses, up to 7, prompt lookup 4.
 the experts are, or waiting. Contexts differ (ours was the longest), so it isn't the same test.
 Keyhole's own split of a token: card 1.9 ms, processor 0.6, drive 0.2. It had 5,673 experts in VRAM, 4,303 in RAM, 264 on the drive.
 
+## Our own engine at the same context on an RTX 5080 (Chad's copied line, Jan 1, 2027)
+
+tierlm 0.9.17, RTX 5080 16 GB, Ryzen 7 9800X3D, 31 GB RAM, 8 threads. Qwen4 NVFP4, 262,144 tokens, q8_0, experts in RAM with VRAM experts following, and the SSD (VRAM 9.1, RAM 13.2, SSD 20.5 GB).
+DFlash 2, 3 guesses up to 7, prompt lookup 4. One reply of 4,966 tokens after a 54-token prompt: **297.1 tok/s**, 4.3 tokens a check, so about **14.5 ms a check** (worked out). Fastest moment 697.2 tok/s.
+
+- So 256K in 8-bit with experts spilling doesn't by itself make a check slow: about 14.5 ms here, about 69 on the RX 9070 XT with `test5`. What is left: the card's own path on AMD, the file (NVFP4 runs on
+  RTX 50 only; the AMD PC ran UD-IQ4_XS), two fewer threads and the build.
+- Keyhole's pass on the RX 9070 XT (11.8 ms at 32K, about 10 at 128K) is shorter than ours on the RTX 5080. Its ways may help 16 GB NVIDIA cards too. Contexts differ: not proven.
+
 To ask for: the start choice (1 to 4), the `logs` folder, whether the text reads right, and the same at 128K f16 as the readme asks.

@@ -11,6 +11,8 @@ Ours today: 47.5 and 166. Numbers and settings: `rebuild/results/amd-2027-01-01-
 **Where to read:** `docs/architecture.md` (a token through the code), `docs/negative-results.md` (what did not pay), `docs/prior-art.md`, `engine/src/qwen4/` (`batch.rs`, `draft.rs`, `moves.rs`), `engine/src/mma.rs`
 (matrix units), `results/cards.md`. For Muse Glimmer: `docs/muse-glimmer.md`.
 
+**Our own yardstick:** the same context (256K, q8_0) on an RTX 5080 with experts spilling takes about 14.5 ms a check, against about 69 on the RX 9070 XT. The gap is in what AMD runs, not in the plan as such.
+
 ## Order of work
 1. Where do our 69 ms a check go? From the tester's log first. Without one: our own AMD choices on the 5080 (`TIERLM_Q4X_TEST_AMD=1`), which shows the logic, not a Radeon's times.
 2. Compare each step with Keyhole's: how many launches a layer, what runs on the matrix units, what the processor does meanwhile, how experts cross to the card.
