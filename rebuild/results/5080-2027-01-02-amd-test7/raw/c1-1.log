@@ -1,0 +1,159 @@
+08:57:59  tierlm 0.9.12
+08:57:59  models folder: C:/tierlm/models
+08:57:59  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+08:57:59  card: copies under 1024 KB ride with the kernels (TIERLM_AMD_COPY_KB=0: the driver's own way)
+08:57:59  card: AMD's driver keeps at most 64 MB of the memory given back (TIERLM_AMD_CACHE_MB=0: the driver's own way)
+08:57:59  graphics card: AMD Radeon(TM) Graphics (ROCm0)
+08:57:59    device ROCm0 (AMD Radeon(TM) Graphics): 13.0 GB, 12.7 GB free
+08:57:59    device CPU (Processor): 33.3 GB, 26.4 GB free
+
+08:57:59    tierlm is ready: open http://127.0.0.1:8047 in your browser
+08:57:59    No model loaded yet: the page will show the setup screen.
+08:57:59    OpenAI-compatible API: http://127.0.0.1:8047/v1
+08:57:59    (Ctrl+C to stop)
+
+08:58:00  speculative decoding: DFlash 2 drafter from C:\tierlm\models\unsloth\Qwen4-35B-A3B\Dflash2 (instead of the MTP draft block)
+08:58:00  speculative decoding: its 47 large matrices are read as Q8_0 (0.54 GB of BF16 not kept on the card)
+08:58:00  VRAM: before the load 12091 MB of the card's 12437 MB read free (this program holds 266 MB; Windows' budget for it 15618 MB)
+08:58:00  VRAM: 12091 of 12437 MB free now; keeping 1024 MB: 512 for other programs, the rest for the engine
+08:58:00  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+08:58:00  RAM: the experts in RAM of 40 split layers are read from the model's file as used (RAM is too small to hold them all)
+08:58:00  RAM: the experts in RAM of 40 split layers are read from the model's file as used (RAM is too small to hold them all)
+08:58:00  VRAM lent to experts: 120 VRAM parts in a 20.3 GB address range, 1.66 GB of it mapped now
+08:58:00  SSD tier: the n-gram table + 0 layers, 11.5 GB, read as needed from C:\tierlm\models\unsloth\Qwen4-35B-A3B\Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf
+08:59:22  RAM pool: 7534 of the 9441 experts outside VRAM in 17.4 GB of RAM, the ones used last; the rest read from the drive when picked (filled in 31.4 s)
+08:59:22  context memory: grows with the conversation (30 tensors, 3.02 GB at the full 131072 tokens, 0.19 GB mapped now)
+08:59:22  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+08:59:22  engine: the card's matrix units: none, or not as expected: the plain products run
+08:59:22  engine: prompts: products on the matrix units asked for, not used (TIERLM_Q4X_PREFILL_TC=1)
+08:59:22  engine: prompts: attention on the matrix units asked for, not used: the card's matrix units aren't there, or not as expected
+08:59:22  engine: the mixers in two launches asked for, not used: the card's matrix units aren't there, or not as expected
+08:59:22  engine: prompts: streamed products on the matrix units asked for, not used: the card's matrix units aren't there, or not as expected
+08:59:22  engine memory: 2972 MB free, before the arena, MB of it: 176
+08:59:23  engine memory: k_to_f32<1> took 511 MB
+08:59:23  engine memory: 2460 MB free, before the drafter's tables 0
+08:59:23  engine memory: k_to_f32<30> took 20 MB
+08:59:24  engine memory: 1826 MB free, the RAM experts' state made 0
+08:59:24  engine: long prompts are read 4096 tokens at once (1490 MB on the card, between prompts lent to experts)
+08:59:24  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+08:59:24  engine memory: k_probe_nop took 1036 MB
+08:59:24  engine: probe: 1000 empty launches one by one: 1.47 ms to hand over, 1.64 ms until done (1.6 us each)
+08:59:24  engine: probe: the same as one recorded list: 0.27 ms to hand over, 0.92 ms until done (0.9 us each)
+08:59:24  engine: probe: one launch, waited for: 35.8 us; with a word to the processor and back: 35.8 us, 35.3 with the clock asked every 32nd look
+08:59:24  engine: replies run the qwen4exp step (40 layers on ROCm0; the DFlash drafter too)
+08:59:24  engine: ready (it took 2252 MB of the card)
+08:59:24  VRAM: 0 MB of the card free after the load (512 MB are left for other programs, 96 for the first replies)
+08:59:24  VRAM: this model needs 4535 MB free for the GPU's working memory and 2795 MB was kept; loading again with 4535 MB kept, so replies don't slow down when VRAM runs out (once: it's remembered)
+08:59:26  engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+08:59:27  speculative decoding: DFlash 2 drafter from C:\tierlm\models\unsloth\Qwen4-35B-A3B\Dflash2 (instead of the MTP draft block)
+08:59:27  speculative decoding: its 47 large matrices are read as Q8_0 (0.54 GB of BF16 not kept on the card)
+08:59:27  VRAM: before the load 12023 MB of the card's 12437 MB read free (this program holds 322 MB; Windows' budget for it 15618 MB)
+08:59:27  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+08:59:27  RAM: the experts in RAM of 40 split layers are read from the model's file as used (RAM is too small to hold them all)
+08:59:27  VRAM: keeping 2795 MB free, not the 4535 MB noted by an earlier load: the context memory needs the room
+08:59:27  RAM: the experts in RAM of 40 split layers are read from the model's file as used (RAM is too small to hold them all)
+08:59:28  VRAM lent to experts: 120 VRAM parts in a 20.3 GB address range, 1.73 GB of it mapped now
+08:59:28  SSD tier: the n-gram table + 0 layers, 11.5 GB, read as needed from C:\tierlm\models\unsloth\Qwen4-35B-A3B\Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf
+09:00:49  RAM pool: 7557 of the 9408 experts outside VRAM in 17.5 GB of RAM, the ones used last; the rest read from the drive when picked (filled in 31.5 s)
+09:00:49  context memory: grows with the conversation (30 tensors, 3.02 GB at the full 131072 tokens, 0.19 GB mapped now)
+09:00:49  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+09:00:49  engine: the card's matrix units: none, or not as expected: the plain products run
+09:00:49  engine: prompts: products on the matrix units asked for, not used (TIERLM_Q4X_PREFILL_TC=1)
+09:00:49  engine: prompts: attention on the matrix units asked for, not used: the card's matrix units aren't there, or not as expected
+09:00:49  engine: the mixers in two launches asked for, not used: the card's matrix units aren't there, or not as expected
+09:00:49  engine: prompts: streamed products on the matrix units asked for, not used: the card's matrix units aren't there, or not as expected
+09:00:49  engine memory: 2849 MB free, before the arena, MB of it: 176
+09:00:50  engine memory: k_to_f32<1> took 511 MB
+09:00:50  engine memory: 2337 MB free, before the drafter's tables 0
+09:00:50  engine memory: k_to_f32<30> took 20 MB
+09:00:51  engine memory: 1704 MB free, the RAM experts' state made 0
+09:00:51  engine: long prompts are read 4096 tokens at once (1490 MB on the card, between prompts lent to experts)
+09:00:51  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+09:00:51  engine memory: k_probe_nop took 1036 MB
+09:00:51  engine: probe: 1000 empty launches one by one: 1.62 ms to hand over, 1.79 ms until done (1.8 us each)
+09:00:51  engine: probe: the same as one recorded list: 0.29 ms to hand over, 0.90 ms until done (0.9 us each)
+09:00:51  engine: probe: one launch, waited for: 39.0 us; with a word to the processor and back: 39.4 us, 36.7 with the clock asked every 32nd look
+09:00:51  engine: replies run the qwen4exp step (40 layers on ROCm0; the DFlash drafter too)
+09:00:51  engine: ready (it took 2217 MB of the card)
+09:00:54  vision: mmproj-BF16.gguf on ROCm0 (AMD Radeon(TM) Graphics), the weights in RAM (861 MB)
+09:00:54  loaded C:\tierlm\models\unsloth\Qwen4-35B-A3B\Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf (qwen4exp, chatml chat format) on ROCm0 (AMD Radeon(TM) Graphics), 17.8 GB in RAM (40 of 40 layers' attention and 0 of 40 layers' experts in VRAM) in 174.1s
+09:00:54  hot experts: 832 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 0% of the expert work so far
+09:00:54  request: POST /api/load -> 200
+09:00:54  request: POST /api/chat -> 200
+09:00:54  engine memory: k_dfl_forget took 667 MB
+09:00:54  engine: TIERLM_Q4X_PLAN_FAST asked for, not used in some layers: experts split between VRAM and RAM have no plan
+09:00:54  engine memory: 0 MB free, a graph captured, tokens wide: 16
+09:00:58  engine memory: 0 MB free, a graph captured, tokens wide: 5
+09:00:59  engine memory: 0 MB free, a graph captured, tokens wide: 16
+09:01:00  chat: 42 prompt tokens, 0 reused from the cache, 42 read at 7 tok/s
+09:01:00  engine memory: 0 MB free, a graph captured, tokens wide: 10
+09:01:00  engine: the drafter's 5 taps: one launch each, a check's rows stay on the card (TIERLM_Q4X_TAPS_ONE=1)
+09:01:00  engine: DeltaNet's middle in a check: a block a head (TIERLM_Q4X_GDN_ONE=1)
+09:01:00  engine memory: 0 MB free, a graph captured, tokens wide: 8
+09:01:01  engine: the kept state is written on a stream of its own (the DeltaNet middle in 3-4 launches; TIERLM_Q4X_COMMIT_ASYNC=1)
+09:01:01  engine memory: 0 MB free, a graph captured, tokens wide: 1
+09:01:01  engine memory: 0 MB free, a graph captured, tokens wide: 6
+09:01:01  engine memory: 0 MB free, a graph captured, tokens wide: 0
+09:01:02  engine memory: 0 MB free, a graph captured, tokens wide: 8
+09:01:03  engine memory: 0 MB free, a graph captured, tokens wide: 1
+09:01:06  engine memory: 0 MB free, a graph captured, tokens wide: 4
+09:01:06  engine memory: 0 MB free, a graph captured, tokens wide: 3
+09:01:07  engine memory: 0 MB free, a graph captured, tokens wide: 1
+09:01:10  engine memory: 0 MB free, a graph captured, tokens wide: 8
+09:01:10  engine memory: 0 MB free, a graph captured, tokens wide: 2
+09:01:10  engine memory: 0 MB free, a graph captured, tokens wide: 2
+09:01:10  engine memory: 0 MB free, a graph captured, tokens wide: 4
+09:01:12  engine memory: 0 MB free, a graph captured, tokens wide: 3
+09:01:12  reply: 21 of 21 checks picked on the graphics card
+09:01:12  reply: 42 tokens at 3.4 tok/s (end); speculative: 2.0 tokens per check, 21 of 61 guesses kept (prompt lookup: 0 of 0); per check: guessing 64.5 ms, checking 530.1 ms, draft block catching up 0.1 ms
+09:01:12  reply: VRAM experts did 13% of this reply's expert work (183 moved into VRAM, 253 ms: 658 MB both ways, 2.7 GB/s)
+09:01:12  reply: RAM pool: 387.4 experts a word from RAM, 33.3 from the drive (139.3 ms a word)
+09:01:12  request: POST /api/chat -> 200
+09:01:12  engine: a prompt is read 16 tokens at a time (its working memory needs 944 MB, the card has 0)
+09:01:48  [ram experts] 40.0 layers a step: 75.78 picks, 34.99 experts; processor 6573.9 us a layer (sorting and rounding 5255.5, gate and up 798.0, activation 18.0, down 502.4); card: waits 423.8, reads and adds 3.2; a step: processor 262.96 ms, card waits 16.95
+09:02:51  [ram experts] 40.0 layers a step: 83.01 picks, 43.31 experts; processor 2877.5 us a layer (sorting and rounding 1272.1, gate and up 971.4, activation 18.6, down 615.4); card: waits 34.4, reads and adds 3.8; a step: processor 115.10 ms, card waits 1.38
+09:04:04  [ram experts] 40.0 layers a step: 74.41 picks, 42.97 experts; processor 2286.1 us a layer (sorting and rounding 699.3, gate and up 960.7, activation 16.7, down 609.4); card: waits 10.1, reads and adds 3.8; a step: processor 91.45 ms, card waits 0.40
+09:04:23  engine memory: 0 MB free, a graph captured, tokens wide: 14
+09:04:26  engine memory: 0 MB free, a graph captured, tokens wide: 16
+09:04:26  chat: 2963 prompt tokens, 0 reused from the cache, 2963 read at 15 tok/s
+09:04:26  engine memory: 0 MB free, a graph captured, tokens wide: 5
+09:04:27  engine memory: 0 MB free, a graph captured, tokens wide: 7
+09:04:28  engine memory: 0 MB free, a graph captured, tokens wide: 6
+09:04:29  engine memory: 0 MB free, a graph captured, tokens wide: 5
+09:04:30  engine memory: 0 MB free, a graph captured, tokens wide: 5
+09:04:48  engine memory: 0 MB free, a graph captured, tokens wide: 5
+09:04:51  engine memory: 0 MB free, a graph captured, tokens wide: 3
+09:04:52  [host gaps] ms a check: step: cells, positions, sparse attention 10559177.710; step: lending, context memory 0.005; window: word rows 3043.302; window: n-gram rows 9.007; window: buffers 0.102; window: moved experts 0.220; step: keeping keys 56.986; between checks 1.124; lookup and choices 0.008; GUESS 66.232; choosing guesses, rules 0.010; window: the rest 0.001; CHECK 533.391; step done 0.016; accept 0.002; drafter context 0.048; counting 0.005;
+09:04:52  engine memory: 0 MB free, a graph captured, tokens wide: 2
+09:04:53  [ram experts] 39.8 layers a step: 32.77 picks, 19.94 experts; processor 1295.5 us a layer (sorting and rounding 552.6, gate and up 449.5, activation 9.3, down 284.1); card: waits 30.0, reads and adds 2.2; a step: processor 51.62 ms, card waits 1.20
+09:04:58  engine memory: 0 MB free, a graph captured, tokens wide: 2
+09:05:16  reply: 85 of 85 checks picked on the graphics card
+09:05:16  reply: 150 tokens at 3.0 tok/s (length); speculative: 1.8 tokens per check, 65 of 152 guesses kept (prompt lookup: 6 of 20); per check: guessing 56.2 ms, checking 528.1 ms, draft block catching up 0.1 ms
+09:05:16  reply: VRAM experts did 35% of this reply's expert work (2159 moved into VRAM, 1932 ms: 8072 MB both ways, 4.4 GB/s)
+09:05:16  reply: RAM pool: 2364.8 experts a word from RAM, 21.5 from the drive (93.0 ms a word)
+09:05:16  request: POST /api/chat -> 200
+09:05:16  cache: saved a 3113-token conversation to RAM (124 MB; 1 kept)
+09:05:36  [ram experts] 39.8 layers a step: 42.48 picks, 22.77 experts; processor 2118.6 us a layer (sorting and rounding 1266.5, gate and up 515.4, activation 10.9, down 325.9); card: waits 59.8, reads and adds 2.2; a step: processor 84.28 ms, card waits 2.38
+09:06:38  [ram experts] 40.0 layers a step: 81.63 picks, 42.74 experts; processor 3551.5 us a layer (sorting and rounding 1969.2, gate and up 957.9, activation 18.6, down 605.8); card: waits 52.7, reads and adds 3.8; a step: processor 142.06 ms, card waits 2.11
+09:07:48  [ram experts] 40.0 layers a step: 77.62 picks, 42.11 experts; processor 3561.3 us a layer (sorting and rounding 1991.9, gate and up 949.1, activation 17.6, down 602.7); card: waits 62.8, reads and adds 3.8; a step: processor 142.45 ms, card waits 2.51
+09:09:02  [ram experts] 40.0 layers a step: 81.29 picks, 44.08 experts; processor 3769.3 us a layer (sorting and rounding 2140.2, gate and up 986.1, activation 17.8, down 625.1); card: waits 52.8, reads and adds 3.8; a step: processor 150.77 ms, card waits 2.11
+09:09:47  engine memory: 0 MB free, a graph captured, tokens wide: 16
+09:10:16  [ram experts] 40.0 layers a step: 76.85 picks, 42.35 experts; processor 3157.4 us a layer (sorting and rounding 1595.7, gate and up 945.1, activation 17.5, down 599.2); card: waits 33.7, reads and adds 3.8; a step: processor 126.30 ms, card waits 1.35
+09:11:31  [ram experts] 40.0 layers a step: 79.42 picks, 43.29 experts; processor 3200.6 us a layer (sorting and rounding 1602.4, gate and up 968.1, activation 17.7, down 612.4); card: waits 35.9, reads and adds 3.8; a step: processor 128.02 ms, card waits 1.43
+09:12:46  [ram experts] 40.0 layers a step: 77.91 picks, 43.32 experts; processor 3110.0 us a layer (sorting and rounding 1510.6, gate and up 968.4, activation 17.5, down 613.5); card: waits 31.5, reads and adds 3.8; a step: processor 124.40 ms, card waits 1.26
+09:14:02  [ram experts] 40.0 layers a step: 77.77 picks, 43.41 experts; processor 3305.5 us a layer (sorting and rounding 1702.8, gate and up 970.3, activation 17.4, down 614.9); card: waits 35.5, reads and adds 3.8; a step: processor 132.22 ms, card waits 1.42
+09:15:18  [ram experts] 40.0 layers a step: 76.95 picks, 43.52 experts; processor 3033.4 us a layer (sorting and rounding 1429.6, gate and up 970.9, activation 17.4, down 615.5); card: waits 25.4, reads and adds 3.8; a step: processor 121.34 ms, card waits 1.02
+09:16:35  [ram experts] 40.0 layers a step: 76.63 picks, 43.20 experts; processor 3067.0 us a layer (sorting and rounding 1473.3, gate and up 964.0, activation 17.2, down 612.5); card: waits 31.2, reads and adds 3.8; a step: processor 122.68 ms, card waits 1.25
+09:17:52  [ram experts] 40.0 layers a step: 78.44 picks, 43.01 experts; processor 3222.5 us a layer (sorting and rounding 1622.7, gate and up 968.4, activation 17.6, down 613.8); card: waits 36.6, reads and adds 3.8; a step: processor 128.90 ms, card waits 1.46
+09:19:10  [ram experts] 40.0 layers a step: 78.11 picks, 43.78 experts; processor 2967.0 us a layer (sorting and rounding 1348.7, gate and up 980.3, activation 17.4, down 620.6); card: waits 28.7, reads and adds 3.8; a step: processor 118.68 ms, card waits 1.15
+09:20:15  engine memory: 0 MB free, a graph captured, tokens wide: 6
+09:20:16  chat: 12507 prompt tokens, 0 reused from the cache, 12507 read at 14 tok/s
+09:20:23  [ram experts] 40.0 layers a step: 70.54 picks, 39.43 experts; processor 2857.9 us a layer (sorting and rounding 1399.6, gate and up 882.2, activation 16.3, down 559.7); card: waits 51.1, reads and adds 3.5; a step: processor 114.32 ms, card waits 2.04
+09:20:26  [q4x gaps] 64 checks, 4.4 tokens wide: check to guess 17108.509 ms, guess 107.878, guess to check 3.423, check 607.592; together 17827.403
+09:20:26  [q4x gaps]   host: check done to guess launch 17099.486, launching 0.090, waiting 116.532, to check() 2.182, inside it to its launch 0.502, launching 0.456, waiting 608.148; 61 guesses found made
+09:20:26  engine memory: 0 MB free, a graph captured, tokens wide: 7
+09:20:32  [host gaps] ms a check: step: cells, positions, sparse attention 14.338; step: lending, context memory 0.751; window: word rows 13941.023; window: n-gram rows 33.533; window: buffers 0.074; window: moved experts 0.726; step: keeping keys 89.632; between checks 1.026; lookup and choices 0.002; GUESS 68.723; choosing guesses, rules 0.011; window: the rest 0.001; CHECK 529.986; step done 0.016; accept 0.004; drafter context 0.175; counting 0.003;
+09:21:04  reply: 67 of 67 checks picked on the graphics card
+09:21:04  reply: 150 tokens at 3.1 tok/s (length); speculative: 2.2 tokens per check, 84 of 172 guesses kept (prompt lookup: 0 of 0); per check: guessing 119.7 ms, checking 591.1 ms, draft block catching up 0.0 ms
+09:21:04  reply: VRAM experts did 38% of this reply's expert work (6769 moved into VRAM, 5179 ms: 25260 MB both ways, 5.1 GB/s)
+09:21:04  reply: RAM pool: 9169.1 experts a word from RAM, 82.9 from the drive (354.6 ms a word)

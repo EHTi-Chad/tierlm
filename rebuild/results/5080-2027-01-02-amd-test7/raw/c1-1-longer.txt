@@ -1,0 +1,6 @@
+Here is a summary of the text in ten plain sentences:
+
+1. Tierlm is a language model engine designed to run large Mixture-of-Experts (MoE) models efficiently by splitting their components across GPU memory, system RAM, and SSDs.
+2. The software uses a custom engine to manage the placement of data, keeping the most frequently used "experts" in fast memory while offloading the rest to slower storage.
+3. It generates text by processing tokens through attention layers and a router that selects only a small fraction of the available expert networks for each specific task.
+4. The program supports a wide variety of modern model architectures, including OLMoE, Qwen, Llama, and DeepSeek V

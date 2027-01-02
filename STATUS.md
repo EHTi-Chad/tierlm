@@ -1,6 +1,6 @@
 # tierlm: status
 
-**As of Jan 2, 2027, 9:00 AM (Toronto), on `rebuild`.** Written on the 5090 PC for the 5080 PC. Chad is using the 5090 PC: nothing runs there.
+**As of Jan 2, 2027, 10:00 AM (Toronto), on `rebuild`.** Written on the 5080 PC. Chad is using the 5090 PC: nothing runs there.
 
 ## Released
 - **0.9.17 is "Latest"** (Dec 30; NVIDIA RTX 20 to 50). 0.9.12 stays up for AMD, Intel and PCs without a card.
@@ -17,18 +17,20 @@ Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090.
 | Prompts, tok/s | 28,000 | 18,262 and 18,572 (0.9.16) | 18,422, then 19,514 (API) | 20,000: not met |
 
 ## Current task
-**Finish test 7 for the RX 9070 user, on the 5080 PC.** The aim is AMD at 300 tok/s and more, as Keyhole; on paper our list ends at 180 to 280 (`5090-2027-01-02-amd-speed-hunt`, ranked).
-The memory cure (`TIERLM_AMD_CACHE_MB`), the start file and the tester's readme are written. **Not compiled, not run.**
+**Test 7 for the RX 9070 user is built and zipped, not published.** The aim is AMD at 300 tok/s and more, as Keyhole; on paper our list ends at 180 to 280 (`5090-2027-01-02-amd-speed-hunt`, ranked).
+On the 5080 PC's built-in Radeon Qwen4 UD-Q4_K_M at 128K f16 wrote right text with choice 1's and choice 2's switches (a short prompt and two long ones each), and the log names the 64 MB limit.
+The cure's effect can't show there: a built-in Radeon reads every long prompt 16 tokens at a time. **No RX 9070 has run it.** `rebuild/results/5080-2027-01-02-amd-test7`.
+The zip: `dist\tierlm-0.9.17-amd-test7-windows-rx9070.zip` on the 5080 PC (273 MB).
 
 ## Next, in this order
-1. **Test 7** built, tried on the built-in Radeon and zipped (`rebuild/plan/amd-speed.md`, "Order of work"). Publishing needs Chad's word.
-2. The items of the list a built-in Radeon can prove: unread map writes, lane exchanges, single reads, late n-gram rows.
+1. **Test 7** published, at Chad's word.
+2. A log line saying which router and which Q8_0 kernel ran (today only the log's file name tells the choice). Then the items of the list a built-in Radeon can prove: unread map writes, lane exchanges, single reads, late n-gram rows.
 3. **Muse Glimmer 1.5 30B**, a new family: nothing written yet (`rebuild/plan/muse-glimmer.md`).
 4. A hidden code missed in two of three places of a 65,000-token prompt (5090), then the prompt floor (`5090-2027-01-01-prompts`).
 5. The laptop's `room-test1` results. If good: `TIERLM_LEND_GIVE=1` and `TIERLM_APPS_MB=300` by default (Chad's decision).
 
 ## Waiting on Chad
-- **Publish test 7** once it is built and tried. Until then, advice: don't pass test 6 on. Then the RX 9070 user's copied lines and `logs` folder.
+- **Publish test 7?** It is built, tried on a built-in Radeon and zipped. Until then, advice: don't pass test 6 on. Then the RX 9070 user's copied lines and `logs` folder.
 - NVFP4 loaded and wrote right text on the built-in Radeon; SCOPE says RTX 50 only. Leave it so?
 - **His laptop, `room-test1`:** four copied lines (1 quiet, 1 busy, 2 quiet, 2 busy) and both logs.
 - The next release: when, and with what? Update his preview on the 5090?
@@ -47,7 +49,7 @@ The memory cure (`TIERLM_AMD_CACHE_MB`), the start file and the tester's readme 
   Qwen4 NVFP4 with 2 connections doesn't load held to 8 GB.
 
 ## Exact next step
-On the 5080 PC: `C:\dev\referee\amd-igpu-build.bat`, then one Qwen4 chat (a short prompt and two long ones) on the built-in Radeon, once with each of choice 1's and 2's switches from `scripts/start-amd-test.bat`.
-Read the text; the log must say `card: AMD's driver keeps at most 64 MB`. Then `scripts\check-cards.bat amd` and `scripts\package-preview-amd.bat 0.9.17-amd-test7`. Look through the zip and tell Chad. Publish nothing without his word.
+On the 5080 PC, at Chad's word only: publish `dist\tierlm-0.9.17-amd-test7-windows-rx9070.zip` as the pre-release `v0.9.17-amd-test7` (as test 6 was), and push `rebuild`.
+Without his word: item 2 of "Next" (a log line for the router and the Q8_0 kernel in `q4x_engine.cu`, run on the built-in Radeon with `C:\dev\referee\amd-igpu-build.bat`); a zip built after it would be a new test 7.
 
 Last session transcript: `.claude/transcripts/2027-01-01_23-51_fd51f54d.txt` (archive, search it, don't read it)
