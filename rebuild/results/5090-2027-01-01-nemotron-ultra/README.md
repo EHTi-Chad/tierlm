@@ -26,6 +26,10 @@ would make every place of the pool a third larger, so it lies whole in RAM (4.9 
 
 Changed for every Nemotron too big for VRAM and RAM together. Other families keep their split, but for one rule: a model that must read from the drive anyway no longer fills more RAM than is free.
 
+**Chad's own try, in the page:** "Find the fastest settings", cancelled by him after about 20 minutes, no chat written. An SSD folder was chosen, so the loader copied what lies on the drive there:
+137 GB, then 148 GB for a slightly different split, about 12 of the 20 minutes. Experts following, 6 layers sharing experts: 1.0 tok/s over 48 tokens, VRAM 3% of the expert work.
+Since then a split read through the pool is never copied (built, not run). The copies and the model's file are deleted; Ultra is parked.
+
 **The others after the change,** the same three questions, all right: Bolt, all on the card, 148.9 tok/s (73 tokens); Super Q4_K_M, VRAM and RAM, experts following, 30.9 (67 tokens; 38 to 48 on Dec 26 over
 800 tokens, not comparable). Neither uses the pool here. Compiled for every NVIDIA and AMD card in scope.
 

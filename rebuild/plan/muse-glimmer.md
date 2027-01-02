@@ -1,26 +1,27 @@
-# Muse Glimmer 1.5 30B: the next model to add
+# Muse Glimmer 1.5 30B: the model being added
 
-Chad, Dec 28: the next model to get full support (every card in scope, VRAM, RAM and SSD), for the build after 0.9.15.
-Not started, and not now: it waits for his word. Everything below is from the model's page, not from the file: unverified.
+Chad, Jan 1, 2027: run this one, on the 5080 PC. Full support: every card in scope, VRAM, RAM and SSD.
+Nothing is written yet. Everything below is from the model's page on Hugging Face, not from the file: unverified.
 
-## The files
-From `unsloth/Muse-Glimmer-1.5-30B-GGUF`, three files, about 34 GB together:
+## The file
+Chad's choice: `Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf`, 12.6 GB, from `ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF`.
 
-| File | Size |
+| Beside it, same repository | Size |
 |---|---|
-| UD-Q4_K_XL | 15.7 GB |
-| NVFP4 | 16.4 GB |
-| `dflash-...-Q4_K_M` (its drafter) | 1.9 GB |
+| `dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf` (its DFlash 2 drafter) | 1.9 GB |
+| `mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf` (pictures) | 2.1 GB |
 
-Chad agreed to the download into `G:\Models\unsloth\Muse-Glimmer-1.5-30B` on the 5090 PC, then set it aside while he uses
-that PC. Open: there when its card is free, or on the 5080 PC (C: had 111 GB free on Dec 28). Ask before downloading.
+Weights for the card: 9.9 GB; the word table (BF16, 2.7 GB) can stay in RAM. So it should fit a 16 GB card. Each tensor has its own number type.
+Other files of this model: `unsloth/Muse-Glimmer-1.5-30B-GGUF` (UD-Q4_K_XL 15.7 GB, NVFP4 16.4 GB).
 
-## The model, from its page
+## The model
 - Name in the file: `muse-glimmer`. Dense (no experts), 52 layers, width 6,656.
-- Attention: 32 heads of 128 (2 for keys), gated. Every 4th layer sees the whole chat, without positions; the others see
-  2,048 tokens, with RoPE 500,000.
-- Feed-forward: 19,968, SwiGLU.
-- Vocabulary 202,048. Context up to 1M. Pictures and video come in files of their own.
+- Attention: 32 heads of 128 (2 for keys), gated. Three layers see 2,048 tokens, with RoPE 500,000; every 4th sees the whole chat, without positions.
+- Feed-forward: 19,968, SwiGLU. Vocabulary 202,048. Context up to 1M.
+- Its makers' sampling: temperature 1.0, top-p 0.95, top-k 64. Reasoning effort can be set.
+
+**Watch:** 6,656 is wider than the 4,096 some kernels take, and 32 / 2 heads is 16 a key head, the most `k_attn` takes without its wide build. Check every kernel's width, not only the refusals
+(`LESSONS.md`).
 
 ## Order of work
 1. Read the file's own keys first: the page may be wrong.

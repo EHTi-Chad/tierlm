@@ -54,8 +54,7 @@ it is here already in other words. The full list up to Dec 28, 2026, with every 
 
 ## Experts in RAM and on the SSD
 - What was used last matters more than what is used most. Smarter rules were no better; more room is what helps.
-- A plan goes by the RAM that is free, not by what the PC has. One the model can't fit anyway gains nothing from filling it.
-- Leaving RAM experts to Windows' file cache is slow and starves the PC. Write an outgoing VRAM expert to RAM, or it comes
+- Plan by the RAM that is free, not by what the PC has. Leaving RAM experts to Windows' file cache is slow and starves the PC. Write an outgoing VRAM expert to RAM, or it comes
   back from the drive. Read an expert in one piece.
 - Copy experts to the card through small pinned buffers that stay in the processor's cache (14 to about 22 GB/s).
 - What goes to RAM is chosen by the bytes a word reads, not by size. A prompt reads each cell many times: copy to the card in slices.
@@ -80,11 +79,9 @@ it is here already in other words. The full list up to Dec 28, 2026, with every 
 - Don't time guessing on a model that has no drafter: the page doesn't do that by default.
 
 ## Kernels on the card
-- A new size of a known family: look for kernels that take a width without checking it, not only for the refusals. Nemotron 3 Ultra met three refusals and
-  one router that would have read half of each row and picked wrong experts.
 - A new family goes into Qwen4's engine as a recipe, not as an engine of its own: RAM, SSD, KV types and the check come with
-  it. A model that runs layers several times needs no loop: hand the engine each visit as a layer. Look for kernels that
-  already fit before writing new ones.
+  it. A model that runs layers several times needs no loop: hand the engine each visit as a layer. Use kernels that already fit,
+  after checking each one's largest width: one router took any and would have read half of Nemotron 3 Ultra's rows.
 - **Time before rewriting,** kernel by kernel, and split the time first: guesses at the slow part were wrong four times. Time a
   prompt kernel once without its loads and once without its products: it usually waits for loads.
 - A kernel twice as fast alone can change little: time the whole prompt. The steps are captured graphs: how many parts are launched can't follow the chat's length, and too many cost short chats.

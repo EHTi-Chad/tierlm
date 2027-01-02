@@ -2641,7 +2641,10 @@ void Model::LoadState::sec_alloc() {
         for (const Source& s : sources) src_of[s.t] = &s;
         std::string ssd_dir = opt.ssd_dir;
         if (const char* e = std::getenv("TIERLM_SSD_DIR"); e && ssd_dir.empty()) ssd_dir = e;   // tests
-        bool in_place = ssd_dir.empty();
+        // (through the RAM pool: which layers these are changes with what is free at each load, and every change was a new copy. Chad's search for Ultra's
+        // fastest settings wrote 285 GB before its first word)
+        bool in_place = ssd_dir.empty() || plan.pool_whole;
+        if (plan.pool_whole && !ssd_dir.empty()) std::fprintf(stderr, "SSD tier: read from the model's own file, not copied to %s\n", ssd_dir.c_str());
         for (Tensor* t : on_ssd) if (src_of.at(t)->offset % 32 != 0) in_place = false;   // (the kernels read aligned data)
         auto map_into = [&](const std::string& file, const std::vector<std::pair<Tensor*, size_t>>& at) {
             auto mf = std::make_unique<MappedFile>();
