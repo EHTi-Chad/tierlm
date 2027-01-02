@@ -1,0 +1,22 @@
+device: AMD Radeon(TM) Graphics (gfx1036), free 15894 of 16386 MB; GPU_ENABLE_PAL=0 GPU_CP_DMA_COPY_SIZE=unset; 713 launches a list, 30 rounds
+A  launches one by one, then a wait                                               1.648 ms mean,    0.970 best   (1.4 us a launch, best)
+A  ... of that, until the launch calls return                                     0.408 ms mean,    0.285 best   (0.4 us a launch, best)
+B  a recorded list of them, then a wait                                           0.827 ms mean,    0.798 best   (1.1 us a launch, best)
+B  ... of that, until hipGraphLaunch returns                                      0.005 ms mean,    0.002 best   (0.0 us a launch, best)
+B  a recorded list of 444, then a wait                                            0.553 ms mean,    0.528 best   (1.2 us a launch, best)
+C  list, NO kick, a list of 89, a wait                                            0.979 ms mean,    0.921 best   (1.1 us a launch, best)
+C  ... the second hipGraphLaunch call alone                                       0.002 ms mean,    0.001 best   (0.0 us a launch, best)
+C  list, kick by hipStreamQuery, a list of 89, a wait                             0.985 ms mean,    0.951 best   (1.2 us a launch, best)
+C  ... the second hipGraphLaunch call alone                                       0.001 ms mean,    0.001 best   (0.0 us a launch, best)
+C  list, kick by a recorded event, a list of 89, a wait                           0.981 ms mean,    0.952 best   (1.2 us a launch, best)
+C  ... the second hipGraphLaunch call alone                                       0.001 ms mean,    0.001 best   (0.0 us a launch, best)
+D  the list with 8 copies of 4 KB to page-locked memory, a wait                   0.846 ms mean,    0.791 best   (1.1 us a launch, best)
+D  the list with 8 copies of 64 bytes to page-locked memory, a wait               0.849 ms mean,    0.791 best   (1.1 us a launch, best)
+E  list, then a 1 KB copy from ORDINARY memory: the copy call alone               0.002 ms mean,    0.000 best
+E  ... all of it with the wait                                                    0.824 ms mean,    0.795 best   (1.1 us a launch, best)
+E  list, then the same copy through PAGE-LOCKED memory: the copy call alone       0.001 ms mean,    0.000 best
+E  ... all of it with the wait                                                    0.815 ms mean,    0.790 best   (1.1 us a launch, best)
+F  one launch and a wait                                                          0.043 ms mean,    0.031 best   (31.5 us a launch, best)
+G  a word to the processor and back, a wait                                       0.039 ms mean,    0.028 best   (28.3 us a launch, best)
+G  a word to the processor and back, kicked by an event, a wait                   0.043 ms mean,    0.031 best   (31.3 us a launch, best)
+done; free 15861 of 16386 MB; the counter reads 0

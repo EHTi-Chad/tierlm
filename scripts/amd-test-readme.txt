@@ -3,9 +3,9 @@ tierlm @VER@: AMD TEST of the new engine, for Radeon RX 9070 XT, 9070 and 9070 G
 The third AMD test. It replaces every 0.9.17-amd-test zip you have. The last one wrote 47.5 tok/s on an RX 9070 XT at 256K,
 far less than the card can do. We then found in AMD's own driver code why: on a Radeon, tierlm could not see the memory
 other programs hold on the card, filled the card past what Windows allows one program, and Windows moved part of the model
-off the card without saying so. This build stays under that limit, and hands its work to the card in fewer and larger
-steps. None of it has run on an AMD card yet: it may write nonsense, stop, or not be faster. That is a useful result too,
-so please send it back all the same.
+off the card without saying so. This build stays under that limit. It has run on a small built-in Radeon here, where it
+writes correct text, but never on an RX 9070: it may still stop or not be faster. That is a useful result too, so please
+send it back all the same.
 
 You need: Windows 10 or 11, a recent Adrenalin driver, 32 GB of RAM, and a Qwen4-35B-A3B file from Unsloth on Hugging Face
 (the UD-IQ4_XS you used last time is best, so the tests can be compared).

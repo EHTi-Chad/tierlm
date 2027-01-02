@@ -1,0 +1,72 @@
+=== Llama 3B, a 7,500-character prompt
+new, turn 1: loaded in 6 s
+   long      110 tok    2.6 tok/s, 386.23 ms a check, 1.01 words a check
+--- text:
+Here are five plain sentences summarizing the text:
+
+Tierlm is a new, open-source AI engine that can write code at high speeds, reaching up to 689 tokens per second on an NVIDIA RTX 5090. The engine is written entirely in C++ and CUDA, and is designed to run on a variety of hardware configurations, including NVIDIA graphics cards and PCs without graphics cards. Tierlm has been tested on several different models and hardware configurations, and has shown impressive performance, with some models reaching speeds of over 18,000 tokens per
+23:10:24  engine: long prompts are read 2048 tokens at once (504 MB on the card)
+23:11:11  chat: 2624 prompt tokens, 0 reused from the cache, 2624 read at 56 tok/s
+=== OLMoE, experts to RAM, the same prompt
+new, turn 1: loaded in 3 s
+   long      110 tok    4.3 tok/s, 1159.47 ms a check, 5.00 words a check
+--- text:
+Here's a summary of the text you provided:
+
+**Summary:**
+
+- **New Features and Improvements:**
+  - **Faster Writing:** Tierlm's own engine, writing C++ code at speeds up to 689 tokens per second on an RTX 5090 GPU, with no ggml or llama.com dependencies.
+  - **Improved Performance:** The engine reads and writes code faster, with improvements in memory planning and execution.
+  - **Tokenization:** The engine processes tokens at rates up
+23:11:57  engine: long prompts: read by the new engine, 2048 tokens at once, 0.88 GB of working memory (experts in RAM copied over as picked, 32 at a time)
+23:11:57  engine: a prompt is read 16 tokens at a time (its working memory needs 838 MB, the card has 0)
+23:14:12  chat: 2631 prompt tokens, 0 reused from the cache, 2631 read at 19 tok/s
+=== Qwen4-35B-A3B UD-Q4_K_M, 8,192 tokens of context, f16
+      23:15:58  engine: the card's matrix units: none, or not as expected: the plain products run
+      23:15:59  engine: long prompts are read 4096 tokens at once (1490 MB on the card, between prompts lent to experts)
+      23:15:59  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+      23:15:59  engine: probe: 1000 empty launches one by one: 1.55 ms to hand over, 1.72 ms until done (1.7 us each)
+      23:15:59  engine: probe: the same as one recorded list: 0.27 ms to hand over, 0.89 ms until done (0.9 us each)
+      23:15:59  engine: probe: one launch, waited for: 37.1 us; with a word to the processor and back: 37.7 us, 35.7 with the clock asked every 32nd look
+      23:15:59  engine: replies run the qwen4exp step (40 layers on ROCm0; the DFlash drafter too)
+      23:15:59  engine: ready (it took 0 MB of the card)
+      23:16:02  hot experts: 2324 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 0% of the expert work so far
+      23:16:22  reply: RAM pool: 319.5 experts a word from RAM, 26.3 from the drive (110.4 ms a word)
+      23:16:50  reply: RAM pool: 239.3 experts a word from RAM, 9.1 from the drive (39.5 ms a word)
+averages, every run in brackets
+  python  new           4.1  (4.1)
+  sum     new           3.2  (3.2)
+--- text:
+17 + 25 is 42.
+
+The sea stretches endlessly under a pale gray sky, its surface shimmering with restless light. Salt wind carries the sound of waves crashing against dark, jagged rocks.
+# Complete Python Command-Line Todo App
+
+## Project Structure
+
+```
+todo_app/
+├── todo.py          # Main application
+├── test_todo.py     # Unit tests
+└── todos.json       # Data store (created at runtime)
+```
+
+---
+
+## `todo.py` — Main Application
+
+```python
+#!/usr/bin/env python3
+"""
+A command-line todo application with JSON file storage,
+
+23:14:38    No model loaded yet: the page will show the setup screen.
+23:15:59  engine memory: 0 MB free, the RAM experts' state made 0
+23:15:59  engine: probe: 1000 empty launches one by one: 1.55 ms to hand over, 1.72 ms until done (1.7 us each)
+23:15:59  engine: probe: the same as one recorded list: 0.27 ms to hand over, 0.89 ms until done (0.9 us each)
+23:15:59  engine: probe: one launch, waited for: 37.1 us; with a word to the processor and back: 37.7 us, 35.7 with the clock asked every 32nd look
+23:16:02  loaded C:\tierlm\models\unsloth\Qwen4-35B-A3B\Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf (qwen4exp, chatml chat format) on ROCm0 (AMD Radeon(TM) Graphics), 15.1 GB in RAM (40 of 40 layers' attention and 0 of 40 layers' experts in VRAM) in 82.7s
+23:16:02  hot experts: 2324 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 0% of the expert work so far
+23:16:22  reply: VRAM experts did 28% of this reply's expert work (191 moved into VRAM, 146 ms: 687 MB both ways, 4.9 GB/s)
+23:16:50  reply: VRAM experts did 35% of this reply's expert work (280 moved into VRAM, 175 ms: 1050 MB both ways, 6.3 GB/s)

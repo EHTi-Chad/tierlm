@@ -1,0 +1,7 @@
+  the driver, at the start: 12154 MB free of 12437 MB
+  Windows, at the start: AMD Radeon(TM) Graphics: this program holds 212 MB (budget 15618 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+took 2048 MB
+  the driver, after taking it: 8040 MB free of 12437 MB
+  Windows, after taking it: AMD Radeon(TM) Graphics: this program holds 2276 MB (budget 15618 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  the driver, after giving it back: 10088 MB free of 12437 MB
+  Windows, after giving it back: AMD Radeon(TM) Graphics: this program holds 2276 MB (budget 15618 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory

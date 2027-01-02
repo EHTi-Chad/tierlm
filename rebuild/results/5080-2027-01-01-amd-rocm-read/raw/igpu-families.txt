@@ -1,0 +1,108 @@
+=== Llama-3.2-3B-Instruct-Q8_0
+new, turn 1: loaded in 12 s
+   sum        52 tok    3.4 tok/s, 301.54 ms a check, 1.02 words a check
+      23:07:10  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+      23:07:21  engine: the card's matrix units: none, or not as expected: the plain products run
+      23:07:22  engine: long prompts are read 2048 tokens at once (504 MB on the card)
+      23:07:22  engine: replies run the llama step (28 layers on ROCm0)
+      23:07:22  engine: ready (it took 1277 MB of the card)
+averages, every run in brackets
+  sum     new           3.4  (3.4)
+--- text:
+17 + 25 = 42
+
+The sea is a vast and mysterious body of saltwater that covers over 70% of the Earth's surface. Its depths are home to a diverse array of marine life, from tiny plankton to massive blue whales.
+=== qwen2.5-3b-instruct-q8_0
+new, turn 1: loaded in 12 s
+   sum        32 tok    3.3 tok/s, 332.89 ms a check, 1.10 words a check
+      23:07:39  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+      23:07:51  engine: the card's matrix units: none, or not as expected: the plain products run
+      23:07:51  engine: long prompts are read 2048 tokens at once (441 MB on the card)
+      23:07:51  engine: replies run the qwen2 step (36 layers on ROCm0)
+      23:07:51  engine: ready (it took 1142 MB of the card)
+averages, every run in brackets
+  sum     new           3.3  (3.3)
+--- text:
+17 + 25 equals 42.
+
+The sea is vast and home to a multitude of marine life, from tiny plankton to majestic whales.
+=== Qwen3-4B-Q8_0
+      23:08:16  engine: long prompts are read 2048 tokens at once (524 MB on the card)
+      23:08:16  engine: replies run the qwen3 step (36 layers on ROCm0)
+      23:08:16  engine: ready (it took 1317 MB of the card)
+      23:08:20  engine: the card's matrix units: none, or not as expected: the plain products run
+      23:08:21  engine: long prompts are read 2048 tokens at once (524 MB on the card)
+      23:08:21  engine: replies run the qwen3 step (36 layers on ROCm0)
+      23:08:21  engine: ready (it took 718 MB of the card)
+averages, every run in brackets
+  sum     new           2.5  (2.5)
+--- text:
+17 + 25 = 42.
+
+The sea is a vast and mysterious body of water that covers most of our planet. It is home to a wide variety of marine life and plays a crucial role in regulating the Earth's climate.
+=== gemma-3-1b-it-Q8_0
+new, turn 1: loaded in 4 s
+   sum        55 tok    8.4 tok/s, 128.80 ms a check, 1.08 words a check
+      23:08:43  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+      23:08:47  engine: the card's matrix units: none, or not as expected: the plain products run
+      23:08:47  engine: long prompts are read 2048 tokens at once (259 MB on the card)
+      23:08:47  engine: replies run the gemma3 step (26 layers on ROCm0)
+      23:08:47  engine: ready (it took 808 MB of the card)
+averages, every run in brackets
+  sum     new           8.4  (8.4)
+--- text:
+17 + 25 = 42
+
+Here are two sentences about the sea:
+
+1.  The ocean waves crash against the shore with a powerful rhythm.
+2.  Sunlight dances on the surface of the calm sea, creating a shimmering effect.
+=== gemma-3-4b-it-Q8_0
+new, turn 1: loaded in 14 s
+   sum        49 tok    2.8 tok/s, 393.92 ms a check, 1.09 words a check
+      23:08:55  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+      23:09:08  engine: the card's matrix units: none, or not as expected: the plain products run
+      23:09:09  engine: long prompts are read 2048 tokens at once (481 MB on the card)
+      23:09:09  engine: replies run the gemma3 step (34 layers on ROCm0)
+      23:09:09  engine: ready (it took 1263 MB of the card)
+averages, every run in brackets
+  sum     new           2.8  (2.8)
+--- text:
+17 + 25 = 42
+
+Here are two sentences about the sea:
+
+The vast ocean stretches out to the horizon, a mesmerizing expanse of blue.  Waves crash against the shore, creating a soothing and powerful rhythm.
+=== OLMoE-1B-7B-0125-Instruct-Q4_K_M
+   sum        43 tok    8.9 tok/s, 112.92 ms a check, 1.00 words a check
+      23:09:28  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+      23:09:40  engine: the card's matrix units: none, or not as expected: the plain products run
+      23:09:41  engine: long prompts are read 2048 tokens at once (584 MB on the card)
+      23:09:41  engine: replies run the olmoe step (16 layers on ROCm0)
+      23:09:41  engine: ready (it took 1377 MB of the card)
+      23:09:41  hot experts: 1024 of 1024 experts in VRAM, chosen from earlier use (0 layers split between VRAM and RAM); they did 0% of the expert work so far
+averages, every run in brackets
+  sum     new           8.9  (8.9)
+--- text:
+17 + 25 equals 42. The sea is a vast expanse of saltwater that covers more than 70% of the Earth's surface. It is home to a diverse array of life forms and supports various ecosystems.
+=== OLMoE with a VRAM limit of 2500 MB (experts to RAM)
+      23:09:51  VRAM lent to experts: 18 VRAM parts in a 1.4 GB address range, 0.17 GB of it mapped now
+      23:09:53  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+      23:09:53  engine: the card's matrix units: none, or not as expected: the plain products run
+      23:09:53  engine: long prompts are read 2048 tokens at once (879 MB on the card, between prompts lent to experts)
+      23:09:53  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      23:09:53  engine: long prompts: read by the new engine, 2048 tokens at once, 0.88 GB of working memory (experts in RAM copied over as picked, 32 at a time)
+      23:09:53  engine: replies run the olmoe step (16 layers on ROCm0)
+      23:09:53  engine: ready (it took 335 MB of the card)
+      23:09:53  hot experts: 43 of 1024 experts in VRAM, chosen from earlier use (6 layers split between VRAM and RAM); they did 0% of the expert work so far
+      23:09:54  VRAM lent: 13 experts in VRAM beyond the fixed set (0.05 GB): the card is full
+averages, every run in brackets
+  sum     new          11.5  (11.5)
+--- text:
+17 + 25 equals 42. The sea is a vast expanse of saltwater that covers more than 70% of the Earth's surface. It supports a diverse array of life and plays a crucial role in the global climate system.
+23:09:51  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+23:09:51  engine: long prompts: read by the new engine, 2048 tokens at once, 0.88 GB of working memory (experts in RAM copied over as picked, 32 at a time)
+23:09:51  engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+23:09:53  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+23:09:53  engine: long prompts: read by the new engine, 2048 tokens at once, 0.88 GB of working memory (experts in RAM copied over as picked, 32 at a time)
+23:09:58  reply: VRAM experts did 11% of this reply's expert work (68 moved into VRAM, 219 ms: 459 MB both ways, 2.2 GB/s)

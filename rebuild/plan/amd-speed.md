@@ -20,15 +20,13 @@ Guesses, most likely first: what a launch costs through ROCm on Windows; the car
 
 Test 6 measures all four and tries a cure for the first three (its start choices 2 and 3). Keyhole's source is in `C:\dev\keyhole-read`, to read only.
 
-## What AMD's driver code says (Jan 1, 2027, late)
-Read in ROCm's source, run on no Radeon (`rebuild/results/5080-2027-01-01-amd-rocm-read`): on Windows the driver's free memory is the card less what tierlm itself holds, so a load filled the card
-past Windows' budget and part of the model ran from RAM over the bus. That is the likely main cause. Beside it: a recorded list is built anew at every replay (launch counts matter), our kick made the
-runtime wait, and copies stopped the card twice each. Cured on AMD by default, each with a switch; the tester's log is no longer needed, and there is no tester.
+## What AMD's driver code says, and what the built-in Radeon measured (Jan 1, 2027, late)
+`rebuild/results/5080-2027-01-01-amd-rocm-read`. On Windows AMD's driver calls free the card less what tierlm itself holds: it does not see other programs (measured) or Windows' budget, so a load filled the
+card past its edge and part of the model ran from RAM over the bus. Cured by default on AMD (`TIERLM_FREE_WINDOWS`, 640 MB to 1.1 GB spare). A launch costs AMD's driver 0.9 us (measured): launch counts are
+not the trouble. Copies and the old kick cost about 1 ms a check: cured too. Qwen4 and six other families write right text on the built-in Radeon with the AMD build.
 
 ## Order of work
-1. Test 6's zip, for whoever has a Radeon RX 9070: choice 1 is the cures with 444 launches a check.
-2. A real AMD device: the 5080 PC's built-in Radeon (gfx1036, in ROCm's list), switched off in Windows today. If Chad allows it and ROCm starts on it, measure there what a launch, a copy and
-   a kick cost, and whether ROCr (`GPU_ENABLE_PAL=0`) starts. Too small for speeds.
-3. Fewer launches still: the router with the post to the processor, the wait with the experts' last launch (80 of the 444), the guess into the check's list.
-4. Share of expert work from VRAM: theirs is 94 to 95%, ours about 90% on the 5080.
-5. Nothing counts as fast on AMD until a Radeon has run it.
+1. Test 6's zip to anyone with an RX 9070: only a card of its own can show the memory cure working and give a speed. Choice 1 is the cures with the proven steps.
+2. If it is still slow there: choice 4's stage times name a kernel AMD's compiler made slow for gfx1201 (the one guess the built-in Radeon can't test).
+3. On the built-in Radeon, meanwhile: each family's own test on AMD (`MODELS.md`, "Tested, AMD"), at the longest context it holds.
+4. Share of expert work from VRAM: Keyhole's is 94 to 95%, ours about 90% on the 5080.

@@ -1,6 +1,6 @@
 # tierlm: status
 
-**As of Jan 1, 2027, 11:00 PM (Toronto), on `rebuild`.** Written on the 5080 PC.
+**As of Jan 1, 2027, 11:45 PM (Toronto), on `rebuild`.** Written on the 5080 PC.
 
 ## Released
 - **0.9.17 is "Latest"** (Dec 30; NVIDIA RTX 20 to 50). 0.9.12 stays up for AMD, Intel and PCs without a card.
@@ -17,23 +17,22 @@ Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090.
 | Prompts, tok/s | 28,000 | 18,262 and 18,572 (0.9.16) | 18,422, then 19,514 (API) | 20,000: not met |
 
 ## Current task
-**AMD as fast as Keyhole.** There is no AMD tester and no `test5` log: the work goes by AMD's own driver code (ROCm is open; `C:\dev\rocm-read`) and the 5080 making AMD's choices.
-Found there, run on no Radeon: on Windows the driver's free memory is the card less what tierlm itself holds, so a load filled the card past Windows' budget and part of the model ran from
-RAM over the bus (the likely main cause of the 69 ms); a recorded list is built anew at every replay; our kick made the runtime wait; copies stopped the card. Cured on AMD by default, each
-with a switch (`aa0ddad`). Numbers and the source lines: `rebuild/results/5080-2027-01-01-amd-rocm-read`; plan: `rebuild/plan/amd-speed.md`.
+**AMD as fast as Keyhole.** No AMD tester and no `test5` log. The 5080 PC's built-in Radeon (gfx1036) is switched on and runs our AMD build: right text from Qwen4 (VRAM, RAM and the drive) and six
+other families, the first AMD runs by us. Measured there: a launch costs AMD's driver 0.9 us, so launch counts are not the trouble; the driver's free memory does not see other programs, and Windows'
+figure does count ROCm's memory. So the likely cause of the RX 9070 XT's 69 ms is the card filled past Windows' budget: cured by default on AMD, with small cures for copies and the kick.
+**No card of its own has run it: no speed on an RX 9070 is known.** `rebuild/results/5080-2027-01-01-amd-rocm-read`; plan: `rebuild/plan/amd-speed.md`.
 The test 6 zip is built (`dist\tierlm-0.9.17-amd-test6-windows-rx9070.zip`), starts, and holds nothing private. Not published.
 
 ## Next, in this order
-1. **A real AMD device here** (Chad's decision): the 5080 PC's built-in Radeon is in ROCm's list (gfx1036) but switched off in Windows, with a 2024 driver. Switched on with a current driver,
-   the driver path could be measured on this PC. Until a Radeon has run the cures, nothing on AMD counts as fast.
-2. Fewer launches a check on AMD still (`amd-speed.md`, "Order of work" 3), then the share of expert work from VRAM.
+1. **Test 6 to someone with an RX 9070** (Chad's word to publish). Then by its result (`amd-speed.md`).
+2. Each family's own test on AMD, on the built-in Radeon, for `MODELS.md`'s "Tested, AMD".
 3. **Muse Glimmer 1.5 30B**, a new family: nothing written yet (`rebuild/plan/muse-glimmer.md`).
 4. A hidden code missed in two of three places of a 65,000-token prompt (5090), then the prompt floor (`5090-2027-01-01-prompts`).
 5. The laptop's `room-test1` results. If good: `TIERLM_LEND_GIVE=1` and `TIERLM_APPS_MB=300` by default (Chad's decision).
 6. On the 5090, 8-bit against 16-bit context memory on the same long prompt (`5090-2026-12-30-chad-0.9.17-q8`).
 
 ## Waiting on Chad
-- **Test 6:** his word to publish the zip, and whether to switch on the 5080 PC's built-in Radeon with a current AMD driver, to measure there.
+- **Test 6:** his word to publish the zip as a pre-release, so that someone with an RX 9070 can run it.
 - **His laptop, `room-test1`:** four copied lines (1 quiet, 1 busy, 2 quiet, 2 busy) and both logs.
 - The next release: when, and with what? Update his preview on the 5090?
 - DeepSeek V4's prompt reader on by default? VRAM experts following by default when a model spills to the SSD?
@@ -51,7 +50,7 @@ The test 6 zip is built (`dist\tierlm-0.9.17-amd-test6-windows-rx9070.zip`), sta
   Qwen4 NVFP4 with 2 connections doesn't load held to 8 GB.
 
 ## Exact next step
-Ask Chad the two questions under "Waiting on Chad" (test 6). With his yes for the built-in Radeon: switch it on, install AMD's current driver, run `hipInfo`, and if it shows the device, add gfx1036 to a
-test build and run `TIERLM_Q4X_PROBE=1` with a small model. Without it: "Order of work" 3 in `amd-speed.md`.
+On the 5080 PC: `C:\dev\referee\amd-igpu-build.bat`, then a family's test from `rebuild/referee` with `build-amd-igpu\tierlm-server.exe` (ROCm's `bin` folder in the PATH, `AB_WORK=C:/dev/referee/ab-igpu`), starting
+with OLMoE and Qwen3 MoE spilling to RAM and the SSD. Publish nothing without Chad's word.
 
 Last session transcript: `.claude/transcripts/2027-01-01_21-09_aff801d9.txt` (archive, search it, don't read it)

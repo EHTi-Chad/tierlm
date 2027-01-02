@@ -88,7 +88,9 @@ exact answers, builds, zips, `C:\dev\referee` and `.claude/transcripts` stay on 
 `git pull --ff-only`; uncommitted changes or a refused pull: stop and tell Chad. If the pull brought a new `STATUS.md`, read it again.
 
 **The 5080 PC (development): a real 16 GB card and 31 GB of RAM, so models spill.** Not for the floor test or for speeds to
-compare with the 5090's. No AMD card, but ROCm 10 is in `C:\rocm-sdk`, so AMD builds work.
+compare with the 5090's. No AMD card of its own, but ROCm 10 is in `C:\rocm-sdk`, so AMD builds work, and the processor's built-in Radeon
+(gfx1036, switched on in Windows) runs them: `build-amd-igpu` (`C:\dev\referee\amd-igpu-build.bat`) and `rebuild\referee\amd-probe`. It shows whether AMD code
+is right and what AMD's driver costs, never a card's speed. One job at a time on it too.
 
 | Path | What |
 |---|---|
