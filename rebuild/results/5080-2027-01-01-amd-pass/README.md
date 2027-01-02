@@ -39,3 +39,39 @@ The plan is the same, and so is the amount of work: on the 5080 our AMD path tak
 4. A kernel that AMD's compiler made slow (8-bit attention is the first to look at).
 
 The tester's log settles 2 and 3 as it is (`[ram experts]` lines, the memory lines). 1 and 4 need `TIERLM_Q4X_GAPS=1` and `TIERLM_Q4X_PROF=32`, which are in the program and work in the AMD build.
+
+## Written the same day, all switched off (`4eff2cc`): what test 6 tries
+| Switch | What it does | On the 5080 with AMD's choices |
+|---|---|---|
+| `TIERLM_Q4X_PROBE=1` | at the load, in the log: 1,000 empty launches one by one and as one recorded list, one launch waited for, a word to the processor and back | 5.3 to 6.1 us a launch one by one, **0.7 us in a recorded list**; a launch waited for 9 to 16 us; with the word 12 to 33 us |
+| `TIERLM_Q4X_SHARED_SPLIT=1` | in a layer split between VRAM and RAM the shared expert rides in the experts' two launches, as it does with the whole model in VRAM. It took four of its own: 160 a check | with the two below **444 launches a check for 713** |
+| `TIERLM_Q4X_HC_FUSED=1`, `TIERLM_Q4X_GDN_MID=1` | older paths, never on: a mixer, and DeltaNet's middle with its two products, as one launch each | 572 for 713 |
+| `TIERLM_MBX_CLOCK=32` | the kernel that waits for the processor asks the card's clock at every 32nd look | no change here |
+| `TIERLM_FREE_WINDOWS=1` | the card's free memory is never read above Windows' budget for this program; `TIERLM_APPS_MB=1100` and `TIERLM_LEND_MARGIN_MB=1100` then leave 1.1 GB | not run: this card's driver reads right |
+| `TIERLM_GRAPH_HASH=2` | developers: a recorded list's launches by kernel | |
+
+Experts held still, greedy, 400 tokens, 6 threads, two starts each (`raw/run2.sh`, `raw/run3.sh`; the second table's runs had the processor to themselves, the first's shared it with a compile):
+| | Launches a check | Code, ms a check | Essay, ms a check |
+|---|---|---|---|
+| Mixers in three launches | 794 | 22.20, 21.12 | 19.34, 17.52 |
+| In two (`HC_ST`, test 5's choice 1) | 713 | 21.12, about 20 | 16.33, about 16 |
+| Mixer and DeltaNet in one each | 572 | 21.00, 20.65 | 17.22, 18.78 |
+| and the lighter wait | 572 | 20.43, 20.26 | 17.02, 18.47 |
+
+| | Launches a check | Code, ms a check | Essay, ms a check |
+|---|---|---|---|
+| Mixer and DeltaNet in one each, lighter wait | 572 | 20.19, 20.04 | 17.78, 17.00 |
+| and the shared expert riding (test 6's choice 3) | 444 | 20.30, 20.18 | 15.74, 16.63 |
+| `HC_ST` and the shared expert riding | 585 | 19.11, 19.50 | 15.93, 16.74 |
+
+**On this card the count of launches hardly matters** (0.7 us each). It is written for the Radeon, where nobody knows the cost yet: the probe's line says.
+**The text** changes between the rows from character 59 to 284 on (another order of sums in the mixers and the shared expert, as `HC_ST` and NVIDIA's `HC_READ` do); each row gives its own text twice. The start of
+the code reply and the end of the essay were read for three launches, one launch and the riding shared expert: they read as text. With the experts held still the card waits 6 to 8 ms of a check for the processor here; not so in normal use.
+
+## Test 6's start choices (`scripts/start-amd-test.bat`; checked from a copy that prints the switches)
+All five write the probe, `[q4x gaps]`, `[ram experts]` and the memory lines to the log. 1: as test 5's choice 1. 2: and 1.1 GB of the card left free, by Windows' budget. 3: 2 with the 444 launches and the lighter wait.
+4: 1 with every stage timed (slower). 5: none of the newer steps.
+
+## Not tested
+Any AMD card. The new switches in normal use (experts moving), with q8_0 context memory, with more than one connection, on other files and families, on an NVIDIA card making its own choices (`SHARED_SPLIT` could serve 16 GB NVIDIA cards too).
+`TIERLM_FREE_WINDOWS` was never run.

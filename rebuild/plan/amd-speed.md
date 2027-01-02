@@ -13,9 +13,17 @@ Ours today: 47.5 and 166. Numbers and settings: `rebuild/results/amd-2027-01-01-
 
 **Our own yardstick:** the same context (256K, q8_0) on an RTX 5080 with experts spilling takes about 14.5 ms a check, against about 69 on the RX 9070 XT. The gap is in what AMD runs, not in the plan as such.
 
+## Where we are (Jan 1, 2027)
+One pass of ours and of Keyhole's is about the same work: 820 launches and copies against 825 to 900, about 90% of the expert work from VRAM against 94 to 95%
+(`rebuild/results/5080-2027-01-01-amd-pass`). With AMD's choices a check takes 17 to 23 ms on an RTX 5080, at 128K f16 and at 256K q8_0 alike. So the Radeon's 69 ms is not in the plan.
+Guesses, most likely first: what a launch costs through ROCm on Windows; the card's memory over its edge (15.4 of 15.9 GB taken); the wait for the processor's experts; a kernel AMD's compiler made slow.
+
+Test 6 measures all four and tries a cure for the first three (its start choices 2 and 3). Keyhole's source is in `C:\dev\keyhole-read`, to read only.
+
 ## Order of work
-1. Where do our 69 ms a check go? From the tester's log first. Without one: our own AMD choices on the 5080 (`TIERLM_Q4X_TEST_AMD=1`), which shows the logic, not a Radeon's times.
-2. Compare each step with Keyhole's: how many launches a layer, what runs on the matrix units, what the processor does meanwhile, how experts cross to the card.
-3. Share of expert work done from VRAM: theirs is 94 to 95%. Ours is not known.
-4. Write the largest difference first, switched, and time it against our plain way.
-5. A new test zip for the 9070 tester (Chad says when to publish). Only his PC can say how fast it is: neither of ours has an AMD card.
+1. The tester's test 6 log. The probe's line says what a launch costs; `[q4x gaps]` and `[ram experts]` split a check; the memory lines and Task Manager say whether the card is over its edge.
+2. By what it says. Launches dear: join more of them (the router with the post to the processor, the wait with the experts' last launch: 80 more of the 444), and the guess into the check's list.
+   Memory: the 1.1 GB and Windows' budget by default on AMD. The wait: Keyhole's way is an event in the submission, which ROCm doesn't give us; a shorter loop or the card fetching the answers itself (`TIERLM_RAMX_SHARE`).
+   A slow kernel: choice 4's stage times name it.
+3. Share of expert work from VRAM: theirs is 94 to 95%, ours about 90% on the 5080.
+4. Each cure timed on the tester's card against our plain way. Only his PC can say how fast it is: neither of ours has an AMD card.

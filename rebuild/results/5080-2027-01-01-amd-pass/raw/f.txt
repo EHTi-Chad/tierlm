@@ -1,0 +1,143 @@
+three, turn 1: loaded in 60 s
+   python    400 tok  159.5 tok/s, 22.20 ms a check, 3.54 words a check
+   essay     400 tok   74.9 tok/s, 19.34 ms a check, 1.45 words a check
+      21:24:43  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+      21:24:44  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+      21:25:40  engine: a test: kernels chosen as on an AMD card
+      21:25:40  engine: the card's matrix units: checked, right
+      21:25:40  engine: prompts: products on the matrix units as asked (TIERLM_Q4X_PREFILL_TC=1)
+      21:25:40  engine: prompts: attention on the matrix units as asked (checked against the plain kernel, right)
+      21:25:40  engine: sparse attention in prompts: a whole piece at once
+      21:25:40  engine: prompts: streamed products with few rows or few tokens in pieces, as asked
+      21:25:40  engine: prompts: streamed products on the matrix units as asked
+      21:25:40  engine: sparse attention in prompts: a whole piece at once
+      21:25:41  engine: long prompts are read 4096 tokens at once (1490 MB on the card)
+      21:25:41  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      21:25:41  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+      21:25:41  engine: probe: 1000 empty launches one by one: 6.14 ms to hand over, 6.15 ms until done (6.1 us each)
+      21:25:41  engine: probe: the same as one recorded list: 0.00 ms to hand over, 0.71 ms until done (0.7 us each)
+      21:25:41  engine: probe: one launch, waited for: 9.1 us; with a word to the processor and back: 11.6 us, 11.4 with the clock asked every 32nd look
+      21:25:41  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      21:25:41  engine: ready (it took 1852 MB of the card)
+      21:25:44  hot experts: 3421 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 74% of the expert work so far
+      21:25:44  engine: prompts: streamed products in pieces have run (mixer down, Q8_0, 32 pieces)
+      21:25:44  engine: prompts: the streamed products have run (mixer down, Q8_0)
+      21:25:44  engine: prompts: attention on the matrix units has run (dense)
+      21:25:44  engine: TIERLM_Q4X_PLAN_FAST asked for, not used in some layers: experts split between VRAM and RAM have no plan
+      21:25:44  engine: replies' attention: the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+      21:25:44  engine: the drafter's 5 taps: one launch each, a check's rows stay on the card (TIERLM_Q4X_TAPS_ONE=1)
+      21:25:44  engine: DeltaNet's middle in a check: a block a head (TIERLM_Q4X_GDN_ONE=1)
+      21:25:44  engine: the kept state is written on a stream of its own (the DeltaNet middle in 3-4 launches; TIERLM_Q4X_COMMIT_ASYNC=1)
+st, turn 1: loaded in 62 s
+   python    400 tok  175.3 tok/s, 21.12 ms a check, 3.70 words a check
+   essay     400 tok   80.1 tok/s, 16.33 ms a check, 1.31 words a check
+      21:25:53  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+      21:25:54  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+      21:26:51  engine: a test: kernels chosen as on an AMD card
+      21:26:51  engine: the card's matrix units: checked, right
+      21:26:51  engine: prompts: products on the matrix units as asked (TIERLM_Q4X_PREFILL_TC=1)
+      21:26:51  engine: prompts: attention on the matrix units as asked (checked against the plain kernel, right)
+      21:26:51  engine: sparse attention in prompts: a whole piece at once
+      21:26:51  engine: prompts: streamed products with few rows or few tokens in pieces, as asked
+      21:26:51  engine: prompts: streamed products on the matrix units as asked
+      21:26:51  engine: sparse attention in prompts: a whole piece at once
+      21:26:52  engine: long prompts are read 4096 tokens at once (1490 MB on the card)
+      21:26:52  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      21:26:52  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+      21:26:52  engine: probe: 1000 empty launches one by one: 7.10 ms to hand over, 7.15 ms until done (7.2 us each)
+      21:26:52  engine: probe: the same as one recorded list: 0.00 ms to hand over, 0.71 ms until done (0.7 us each)
+      21:26:52  engine: probe: one launch, waited for: 9.3 us; with a word to the processor and back: 13.8 us, 10.9 with the clock asked every 32nd look
+      21:26:52  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      21:26:52  engine: ready (it took 1852 MB of the card)
+      21:26:55  hot experts: 3421 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 74% of the expert work so far
+      21:26:55  engine: prompts: streamed products in pieces have run (mixer down, Q8_0, 32 pieces)
+      21:26:55  engine: prompts: the streamed products have run (mixer down, Q8_0)
+      21:26:55  engine: prompts: attention on the matrix units has run (dense)
+      21:26:55  engine: the mixers in two launches on the matrix units run (TIERLM_Q4X_HC_ST)
+      21:26:55  engine: TIERLM_Q4X_PLAN_FAST asked for, not used in some layers: experts split between VRAM and RAM have no plan
+      21:26:55  engine: replies' attention: the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+      21:26:55  engine: the drafter's 5 taps: one launch each, a check's rows stay on the card (TIERLM_Q4X_TAPS_ONE=1)
+      21:26:55  engine: DeltaNet's middle in a check: a block a head (TIERLM_Q4X_GDN_ONE=1)
+      21:26:56  engine: the kept state is written on a stream of its own (the DeltaNet middle in 3-4 launches; TIERLM_Q4X_COMMIT_ASYNC=1)
+fused, turn 1: loaded in 60 s
+   python    400 tok  161.4 tok/s, 21.00 ms a check, 3.39 words a check
+   essay     400 tok   80.1 tok/s, 17.22 ms a check, 1.38 words a check
+      21:27:04  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+      21:27:05  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+      21:28:00  engine: a test: kernels chosen as on an AMD card
+      21:28:01  engine: the card's matrix units: checked, right
+      21:28:01  engine: prompts: products on the matrix units as asked (TIERLM_Q4X_PREFILL_TC=1)
+      21:28:01  engine: prompts: attention on the matrix units as asked (checked against the plain kernel, right)
+      21:28:01  engine: sparse attention in prompts: a whole piece at once
+      21:28:01  engine: prompts: streamed products with few rows or few tokens in pieces, as asked
+      21:28:01  engine: prompts: streamed products on the matrix units as asked
+      21:28:01  engine: sparse attention in prompts: a whole piece at once
+      21:28:01  engine: long prompts are read 4096 tokens at once (1490 MB on the card)
+      21:28:01  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      21:28:01  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+      21:28:01  engine: probe: 1000 empty launches one by one: 6.00 ms to hand over, 6.06 ms until done (6.1 us each)
+      21:28:01  engine: probe: the same as one recorded list: 0.00 ms to hand over, 0.71 ms until done (0.7 us each)
+      21:28:01  engine: probe: one launch, waited for: 9.2 us; with a word to the processor and back: 12.4 us, 10.9 with the clock asked every 32nd look
+      21:28:01  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      21:28:01  engine: ready (it took 1852 MB of the card)
+      21:28:04  hot experts: 3421 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 74% of the expert work so far
+      21:28:04  engine: prompts: streamed products in pieces have run (mixer down, Q8_0, 32 pieces)
+      21:28:04  engine: prompts: the streamed products have run (mixer down, Q8_0)
+      21:28:04  engine: prompts: attention on the matrix units has run (dense)
+      21:28:04  engine: TIERLM_Q4X_PLAN_FAST asked for, not used in some layers: experts split between VRAM and RAM have no plan
+      21:28:04  engine: replies' attention: the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+      21:28:04  engine: the drafter's 5 taps: one launch each, a check's rows stay on the card (TIERLM_Q4X_TAPS_ONE=1)
+      21:28:04  engine: the kept state is written on a stream of its own (with the fused DeltaNet middle; TIERLM_Q4X_COMMIT_ASYNC=1)
+fusedc, turn 1: loaded in 60 s
+   python    400 tok  163.1 tok/s, 20.43 ms a check, 3.33 words a check
+   essay     400 tok   84.5 tok/s, 17.02 ms a check, 1.44 words a check
+      21:28:13  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+      21:28:14  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+      21:29:09  engine: a test: kernels chosen as on an AMD card
+      21:29:10  engine: the card's matrix units: checked, right
+      21:29:10  engine: prompts: products on the matrix units as asked (TIERLM_Q4X_PREFILL_TC=1)
+      21:29:10  engine: prompts: attention on the matrix units as asked (checked against the plain kernel, right)
+      21:29:10  engine: sparse attention in prompts: a whole piece at once
+      21:29:10  engine: prompts: streamed products with few rows or few tokens in pieces, as asked
+      21:29:10  engine: prompts: streamed products on the matrix units as asked
+      21:29:10  engine: sparse attention in prompts: a whole piece at once
+      21:29:10  engine: long prompts are read 4096 tokens at once (1490 MB on the card)
+      21:29:10  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      21:29:10  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+      21:29:10  engine: probe: 1000 empty launches one by one: 5.28 ms to hand over, 5.31 ms until done (5.3 us each)
+      21:29:10  engine: probe: the same as one recorded list: 0.00 ms to hand over, 0.71 ms until done (0.7 us each)
+      21:29:10  engine: probe: one launch, waited for: 15.6 us; with a word to the processor and back: 32.8 us, 30.3 with the clock asked every 32nd look
+      21:29:10  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      21:29:10  engine: ready (it took 1852 MB of the card)
+      21:29:13  hot experts: 3421 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 74% of the expert work so far
+      21:29:13  engine: prompts: streamed products in pieces have run (mixer down, Q8_0, 32 pieces)
+      21:29:13  engine: prompts: the streamed products have run (mixer down, Q8_0)
+      21:29:13  engine: prompts: attention on the matrix units has run (dense)
+      21:29:13  engine: TIERLM_Q4X_PLAN_FAST asked for, not used in some layers: experts split between VRAM and RAM have no plan
+      21:29:13  engine: replies' attention: the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+      21:29:13  engine: the drafter's 5 taps: one launch each, a check's rows stay on the card (TIERLM_Q4X_TAPS_ONE=1)
+      21:29:13  engine: the kept state is written on a stream of its own (with the fused DeltaNet middle; TIERLM_Q4X_COMMIT_ASYNC=1)
+fusedc, turn 2: loaded in 61 s
+   python    400 tok  167.3 tok/s, 20.26 ms a check, 3.39 words a check
+   essay     400 tok   88.4 tok/s, 18.47 ms a check, 1.63 words a check
+fused, turn 2: loaded in 59 s
+   python    400 tok  165.5 tok/s, 20.65 ms a check, 3.42 words a check
+   essay     400 tok   86.2 tok/s, 18.78 ms a check, 1.62 words a check
+st, turn 2: loaded in 60 s
+   python    400 tok  183.8 tok/s, 20.34 ms a check, 3.74 words a check
+   essay     400 tok   90.3 tok/s, 17.17 ms a check, 1.55 words a check
+three, turn 2: loaded in 61 s
+   python    400 tok  164.7 tok/s, 21.12 ms a check, 3.48 words a check
+   essay     400 tok   76.9 tok/s, 17.52 ms a check, 1.35 words a check
+
+averages, every run in brackets
+  essay   fused        83.2  (80.1 86.2)
+  essay   fusedc       86.5  (84.5 88.4)
+  essay   st           85.2  (80.1 90.3)
+  essay   three        75.9  (74.9 76.9)
+  python  fused       163.5  (161.4 165.5)
+  python  fusedc      165.2  (163.1 167.3)
+  python  st          179.5  (175.3 183.8)
+  python  three       162.1  (159.5 164.7)
+  python  DIFFERS from the first run, from character: three-1: same, st-1: 88, fused-1: 284, fusedc-1: 284, fusedc-2: 284, fused-2: 284, st-2: 88, three-2: same
+  essay   DIFFERS from the first run, from character: three-1: same, st-1: 59, fused-1: 59, fusedc-1: 59, fusedc-2: 59, fused-2: 59, st-2: 59, three-2: same
