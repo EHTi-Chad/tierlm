@@ -31,7 +31,7 @@
 
 namespace tierlm {
 
-static const char* kArchs[] = { "qwen4exp", "nemochonk", "qwen35", "qwen35moe", "qwen3next", "gpt-oss", "gemma4", "gemma3", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe", "deepseek2", "deepseek4", "nemotron_h_moe", "inkling2", "inkling2_loop", "sensenova_loop" };
+static const char* kArchs[] = { "qwen4exp", "nemochonk", "qwen35", "qwen35moe", "qwen3next", "gpt-oss", "gemma4", "gemma3", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe", "deepseek2", "deepseek4", "nemotron_h_moe", "inkling2", "inkling2_loop", "sensenova_loop", "muse-glimmer" };
 bool arch_supported(const std::string& arch) {
     if (arch == "qwen3next") { const char* e = std::getenv("TIERLM_Q3N"); if (e && e[0] == '0') return false; }   // (TIERLM_Q3N=0: off)
     if (arch == "gemma3") { const char* e = std::getenv("TIERLM_G3"); if (e && e[0] == '0') return false; }   // (TIERLM_G3=0: off)
@@ -40,6 +40,7 @@ bool arch_supported(const std::string& arch) {
     if (arch == "nemotron_h_moe") { const char* e = std::getenv("TIERLM_NM"); if (e && e[0] == '0') return false; }   // (TIERLM_NM=0: off)
     if (arch == "inkling2" || arch == "inkling2_loop") { const char* e = std::getenv("TIERLM_INK"); if (e && e[0] == '0') return false; }   // (TIERLM_INK=0: off)
     if (arch == "sensenova_loop") { const char* e = std::getenv("TIERLM_SN"); if (e && e[0] == '0') return false; }   // (TIERLM_SN=0: off)
+    if (arch == "muse-glimmer") { const char* e = std::getenv("TIERLM_MUSE"); if (!(e && e[0] == '1')) return false; }   // (Muse Glimmer: being written, off unless TIERLM_MUSE=1)
     for (const char* a : kArchs) if (arch == a) return true;
     return false;
 }
@@ -385,7 +386,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
         return a;
     }();
     if (!file_arch.empty() && !arch_supported(file_arch))
-        throw std::runtime_error("models of type '" + file_arch + "' are not supported yet (this version runs Llama, Mistral, Qwen2 to Qwen4, NemoChonk, OLMoE, DeepSeek V2 to V4, Nemotron 3.5, Inkling 2, SenseNova-Loop, gpt-oss, Gemma 3 and Gemma 4)");
+        throw std::runtime_error("models of type '" + file_arch + "' are not supported yet (this version runs Llama, Mistral, Qwen2 to Qwen4, NemoChonk, OLMoE, DeepSeek V2 to V4, Nemotron 3.5, Inkling 2, SenseNova-Loop, gpt-oss, Gemma 3 and Gemma 4)");   // (Muse Glimmer: named here once it is on by default)
     if (o.parallel > 1 && !Model::own_conns(file_arch, o.parallel)) {
         std::fprintf(stderr, "connections: models of type %s take one at a time so far\n", file_arch.c_str());
         o.parallel = 1;
@@ -1184,6 +1185,27 @@ void Model::LoadState::sec_hparams() {
         if (hp.kq_scale <= 0) hp.kq_scale = 1.0f / std::sqrt((float)(hp.n_layer == 62 ? hp.n_embd / hp.n_head : hp.head_dim));
         hp.final_softcap = f32(arch + ".final_logit_softcapping", 0.0f);
         hp.attn_softcap = f32(arch + ".attn_logit_softcapping", 0.0f);
+    }
+    if (arch == "muse-glimmer") {
+        // Muse Glimmer 1.5: see Hparams::muse. From the file's keys and Keyhole's description of the model, held against our own plain reference
+        // (rebuild/referee/muse_ref.inc). The after-part norms' epsilon (1e-8) is in no key of the file: TIERLM_MUSE_POST_EPS sets another.
+        hp.gemma = hp.muse = true;
+        hp.rope_neox = false;
+        hp.qk_norm = Hparams::kPerHead;
+        hp.n_swa = u32(arch + ".attention.sliding_window", false);
+        const int64_t pid = gg::find_key(g, (arch + ".attention.sliding_window_pattern").c_str());
+        if (pid < 0 || gg::kv_type(g, pid) != gg::Arr || gg::arr_type(g, pid) != gg::Bool || (int)gg::arr_len(g, pid) != hp.n_layer)
+            throw std::runtime_error("Muse Glimmer: the file doesn't say which layers see a window (attention.sliding_window_pattern)");
+        hp.swa.assign(hp.n_layer, false);
+        for (int i = 0; i < hp.n_layer; ++i) hp.swa[i] = ((const bool*)gg::arr_data(g, pid))[i];
+        if (hp.n_swa <= 0) hp.swa.assign(hp.n_layer, false);
+        hp.rope_layer = hp.swa;                                   // the layers that see everything have no positions
+        hp.rope_base_swa = hp.rope_base;
+        hp.kq_scale = 1.0f / std::sqrt((float)hp.head_dim);
+        hp.final_softcap = f32(arch + ".final_logit_softcapping", 0.0f);
+        hp.logit_scale = f32(arch + ".logit_scale", 1.0f);
+        const char* pe = std::getenv("TIERLM_MUSE_POST_EPS");
+        hp.post_eps = pe && std::atof(pe) > 0 ? (float)std::atof(pe) : 1e-8f;
     }
     if (arch == "gemma4") {
         // Gemma 4 (text): see Hparams::gemma4. Unlike Gemma 3, the file's norm weights are used as they are.
@@ -3543,6 +3565,7 @@ void Model::LoadState::sec_bind() {
             L.wk        = T(b + "attn_k.weight", !hp.gemma4);           // (Gemma 4: none where the cache is shared,
             L.wv        = T(b + "attn_v.weight", !hp.gemma4);           //  no value projection on full layers)
             L.wo        = T(b + "attn_output.weight");
+            if (hp.muse) L.wgate = T(b + "attn_gate.weight");          // (Muse Glimmer: the attention output's gate, a matrix of its own)
             L.bq        = T(b + "attn_q.bias", hp.qkv_bias);
             L.bk        = T(b + "attn_k.bias", hp.qkv_bias);
             L.bv        = T(b + "attn_v.bias", hp.qkv_bias);

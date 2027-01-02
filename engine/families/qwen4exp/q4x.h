@@ -73,6 +73,7 @@ struct G4Layer {
     const float * attn_post = nullptr, * ffn_post = nullptr, * router_scale = nullptr, * pre2 = nullptr, * post1 = nullptr, * post2 = nullptr;
     const float * out_scale = nullptr, * ple_post = nullptr;
     Mat ple_gate, ple_out;                          // E2B / E4B's per-layer input
+    Mat gate;                                       // Muse Glimmer: the attention output's gate [E -> n_head * hd]
 };
 
 // Latent attention (Model::mla; engine/families/deepseek, engine/kernels/mla.cuh): what Layer has no place for. Layer::wq is q's product (from the
@@ -283,6 +284,10 @@ struct Model {
     bool g4 = false;
     int g4_ple = 0;
     bool g4_v_raw = false;          // Gemma 3: the values aren't normed (and kq_scale isn't 1)
+    // Muse Glimmer 1.5 (with g4 and g4_v_raw): SwiGLU, G4Layer::gate, positions in neighbouring pairs and only where n_rot > 0, post_eps in the norms after a part,
+    // logits = cap tanh(logit_scale * logits / cap). The embedding's rows come normed from the host.
+    bool muse = false;
+    float post_eps = 0.0f, logit_scale = 1.0f;
     Mat g4_ple_proj;
     const float * g4_ple_norm = nullptr, * g4_rope_freqs = nullptr;
     float rope_base_swa = 10000.0f, final_softcap = 0.0f;

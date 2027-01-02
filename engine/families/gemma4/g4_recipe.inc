@@ -10,6 +10,7 @@
     A8g * g4_rq = nullptr, * g4_eq = nullptr, * g4_pq = nullptr;
     float * g4_pp = nullptr;                        // the per-layer gate's pieces
     float * g4_pr = nullptr, * g4_pl = nullptr, * g4_pg = nullptr;                         // per-layer inputs
+    float * g4_gt = nullptr;                        // Muse Glimmer: the attention gate's product [c][n_head * hd]
 
     // TIERLM_G4_WIDE=0: a dense part on the card through the experts' kernels, as first written (few, long blocks); TIERLM_G4_FUSE=0: the norms
     // before a part in launches of their own
@@ -32,7 +33,7 @@
         g4::PostArgs pa;
         std::memset(&pa, 0, sizeof pa);
         pa.a = a; pa.wa = wa; pa.a_stride = E; pa.b = b; pa.wb = wb; pa.b_stride = E; pa.w2 = w2; pa.y = trace; pa.y_stride = E;
-        pa.X = X; pa.X_stride = E; pa.oscale = oscale; pa.xq = xo; pa.E = E; pa.eps = m.rms_eps; pa.st = g4_st;
+        pa.X = X; pa.X_stride = E; pa.oscale = oscale; pa.xq = xo; pa.E = E; pa.eps = m.rms_eps; pa.eps_a = m.post_eps; pa.st = g4_st;
         if (nx) { pa.nn = nx->n; for (int k = 0; k < nx->n; ++k) { pa.nw[k] = nx->w[k]; pa.ns[k] = nx->s[k]; pa.nxn[k] = nx->xn[k]; pa.nxq[k] = nx->xq[k]; } }
         go("k_g4_post", g4::k_g4_post, dim3(W), dim3(1024), 0, pa);
     }
@@ -58,6 +59,7 @@
         const bool own = G.kv_src < 0;
         std::vector<Prod> l = {{L.wq, wseg(L.wq, WE_STORE, qg, qs)}};
         if (own) { l.push_back({L.wk, wseg(L.wk, WE_STORE, kk, ks)}); if (L.wv.data) l.push_back({L.wv, wseg(L.wv, WE_STORE, vv, ks)}); }
+        if (G.gate.data) l.push_back({G.gate, wseg(G.gate, WE_STORE, g4_gt, qs)});
         pmark(P_ATT_IN);
         if (!products(l, hq, E / 32, E, W, "attention in", 1, nullptr, h, E)) return false;
         pmark(P_ATT);
@@ -68,7 +70,7 @@
         ap.q_norm = L.q_norm; ap.k_norm = L.k_norm; ap.ff = G.swa ? nullptr : m.g4_rope_freqs;
         ap.k_cache = (uint8_t *) L.k_cache; ap.v_cache = (uint8_t *) L.v_cache; ap.k_cell = (int64_t) L.k_row; ap.v_cell = (int64_t) L.v_row;
         ap.ring = G.ring; ap.kv_type = m.kv_type; ap.qbuf = qbuf; ap.qbuf_stride = qs; ap.n_head = nh; ap.n_kv = kv; ap.hd = hw; ap.n_rot = G.n_rot;
-        ap.base = G.swa ? m.rope_base_swa : m.rope_base; ap.fscale = G.swa ? 1.0f : m.rope_scale; ap.eps = m.rms_eps; ap.pos = cur->pos; ap.n_dev = &cur->n; ap.v_raw = m.g4_v_raw ? 1 : 0;
+        ap.base = G.swa ? m.rope_base_swa : m.rope_base; ap.fscale = G.swa ? 1.0f : m.rope_scale; ap.eps = m.rms_eps; ap.pos = cur->pos; ap.n_dev = &cur->n; ap.v_raw = m.g4_v_raw ? 1 : 0; ap.pairs = m.muse ? 1 : 0;
         go("k_g4_attn_prep", g4::k_g4_attn_prep, dim3(nh + (own ? kv : 0), W), dim3(hw), 0, ap);
         AttArgs at;
         std::memset(&at, 0, sizeof at);
@@ -88,6 +90,7 @@
         std::memset(&cp, 0, sizeof cp);
         const int ch = hw > 256 ? 256 : hw, nch = nh * (hw / ch);           // (512-wide heads: two 256-wide halves each)
         cp.part_o = part_o; cp.part_m = part_m; cp.part_l = part_l; cp.oq = oq; cp.oq_stride = nh * hw / 32; cp.n_head = nch; cp.hd = ch; cp.n_dev = &cur->n; cp.split = att_split;
+        if (G.gate.data) { cp.qg = g4_gt; cp.qg_stride = qs; cp.qg_plain = 1; }     // (heads of 128: checked in g4_shapes)
         go("k_attn_comb", k_attn_comb, dim3(nch, W), dim3(ch), 0, cp);
         pmark(P_ATT_OUT);
         return products({{L.wo, wseg(L.wo, WE_STORE, g4_y1, E)}}, oq, nh * hw / 32, nh * hw, W, "attention out");
@@ -129,10 +132,14 @@
         const int F = (int) L.gate_s.ne1;
         if (g4_wide) {                                  // rows spread over the whole card
             if (!products({{L.gate_s, wseg(L.gate_s, WE_STORE, shg, F)}, {L.up_s, wseg(L.up_s, WE_STORE, shu, F)}}, hq, E / 32, E, W, "feed-forward")) return false;
+            if (m.muse) go("k_g4_silu_mul_q", g4::k_g4_silu_mul_q, dim3((unsigned) std::max(8, std::min(2 * sms, W * F / 128))), dim3(128), 0, (const float *) shg, (const float *) shu, F, F, shq,
+               (const g4::Step *) g4_st);
+            else
             go("k_g4_gelu_mul_q", g4::k_g4_gelu_mul_q, dim3((unsigned) std::max(8, std::min(2 * sms, W * F / 128))), dim3(128), 0, (const float *) shg, (const float *) shu, F, F, shq,
                (const g4::Step *) g4_st);
             return products({{L.down_s, wseg(L.down_s, WE_STORE, y, E)}}, shq, F / 32, F, W, "feed-forward down");
         }
+        if (m.muse) return fail("Muse Glimmer: TIERLM_G4_WIDE=0 isn't written for it");
         ExpGuArgs ep;
         std::memset(&ep, 0, sizeof ep);
         ep.shg = (const uint8_t *) L.gate_s.data; ep.shu = (const uint8_t *) L.up_s.data; ep.sh_row_bytes = (int64_t) L.gate_s.nb1; ep.sh_sc_g = ep.sh_sc_u = 1.0f;
@@ -260,6 +267,7 @@
     }
     std::string g4_pf_refuse() const {
         static const bool on = !(std::getenv("TIERLM_G3_PREFILL") && std::getenv("TIERLM_G3_PREFILL")[0] == '0');
+        if (m.muse) return "Muse Glimmer's prompts are read 16 tokens at a time so far";
         if (!m.g4_v_raw || m.n_expert > 0 || m.g4_ple || m.g4_rope_freqs || m.final_softcap > 0.0f) return "Gemma 4's prompts are read 16 tokens at a time";
         if (!on) return "TIERLM_G3_PREFILL=0";
         if (m.n_seq > 1) return "several conversations";
@@ -286,12 +294,13 @@
     void g4_pf_post(const float * y, const float * w, const float * next, int n) {
         g4::PostArgs pa;
         std::memset(&pa, 0, sizeof pa);
-        pa.a = y; pa.wa = w; pa.a_stride = E; pa.X = Xp; pa.X_stride = E; pa.E = E; pa.eps = m.rms_eps; pa.n = n;
+        pa.a = y; pa.wa = w; pa.a_stride = E; pa.X = Xp; pa.X_stride = E; pa.E = E; pa.eps = m.rms_eps; pa.eps_a = m.post_eps; pa.n = n;
         if (next) { pa.nn = 1; pa.nw[0] = next; pa.ns[0] = 1.0f; pa.nxn[0] = hp; pa.nxq[0] = hqp; }
         go("k_g4_post", g4::k_g4_post, dim3((unsigned) n), dim3(1024), 0, pa);
     }
     bool g4_softcap(float * lg, int stride, int W) {
-        if (m.final_softcap > 0.0f)
+        if (m.muse) go("k_g4_softcap_s", g4::k_g4_softcap_s, dim3(m.n_vocab / 256 + 1, W), dim3(256), 0, lg, stride, m.n_vocab, m.final_softcap, m.logit_scale, (const g4::Step *) g4_st);
+        else if (m.final_softcap > 0.0f)
             go("k_g4_softcap", g4::k_g4_softcap, dim3(m.n_vocab / 256 + 1, W), dim3(256), 0, lg, stride, m.n_vocab, m.final_softcap, (const g4::Step *) g4_st);
         return err.empty();
     }
@@ -305,7 +314,7 @@
         if (moe && (m.n_expert > kExpertsMax || m.n_expert_used < 1 || m.n_expert_used > kTopkMax || m.n_ff_exp <= 0 || m.n_ff_exp % 32)) return bad("unexpected expert sizes");
         auto ok = [&](const Mat & w, int64_t k, int64_t rows, const char * what, bool floats = true) {
             if (!w.data) return bad(std::string(what) + " is missing");
-            if (!qtype_ok(w.type) && !(floats && ftype_ok(w.type))) return bad(std::string(what) + ": weight type " + qtype_info(w.type).name + " isn't read by the engine");
+            if (!(m.muse ? ex_type_ok(w.type) : qtype_ok(w.type)) && !(floats && ftype_ok(w.type))) return bad(std::string(what) + ": weight type " + qtype_info(w.type).name + " isn't read by the engine");
             if (w.ne0 != k || w.ne1 < rows) return bad(std::string(what) + ": unexpected shape");
             if (!ftype_ok(w.type) && k % blk_of(w.type)) return bad(std::string(what) + ": width not whole blocks");
             return true;
@@ -319,7 +328,9 @@
         for (const Layer & L : m.layers) {
             const G4Layer & G = L.g4;
             if (!L.mix_attn.norm || !L.mix_ffn.norm || !G.attn_post || !G.ffn_post || !L.q_norm || !L.k_cache || !L.v_cache) return bad("a norm or a context memory is missing");
-            if ((G.hd != 128 && G.hd != 256 && G.hd != 512) || G.hd > hd || G.n_kv < 1 || G.n_kv > nkv || nh % G.n_kv || nh / G.n_kv > kAttGMax || G.n_rot < 2 || G.n_rot > G.hd || G.n_rot % 2) return bad("unexpected attention heads");
+            if ((G.hd != 128 && G.hd != 256 && G.hd != 512) || G.hd > hd || G.n_kv < 1 || G.n_kv > nkv || nh % G.n_kv || nh / G.n_kv > kAttGMax || (G.n_rot < 2 && !(m.muse && G.n_rot == 0)) || G.n_rot > G.hd || G.n_rot % 2) return bad("unexpected attention heads");
+            if (m.muse && (G.hd != 128 || !ok(G.gate, E, (int64_t) nh * G.hd, "attn_gate"))) return err.empty() ? bad("Muse Glimmer: heads that aren't 128 wide") : false;
+            if (!m.muse && G.gate.data) return bad("an attention gate");
             if (!ok(L.wq, E, (int64_t) nh * G.hd, "attn_q") || !ok(L.wo, (int64_t) nh * G.hd, E, "attn_output")) return false;
             if (G.kv_src < 0 && (!L.k_norm || !ok(L.wk, E, (int64_t) G.n_kv * G.hd, "attn_k") || (L.wv.data && !ok(L.wv, E, (int64_t) G.n_kv * G.hd, "attn_v")))) return err.empty() ? bad("a key norm is missing") : false;
             if ((int64_t) L.k_row < kv_row_bytes(m.kv_type, G.hd) * G.n_kv || (int64_t) L.v_row < kv_row_bytes(m.kv_type, G.hd) * G.n_kv) return bad("context memory rows narrower than the heads");
@@ -330,7 +341,7 @@
             }
             if (moe || !L.slot_of) {
                 if (!ok(L.gate_s, E, 1, "the feed-forward gate", false) || !ok(L.up_s, E, L.gate_s.ne1, "the feed-forward up", false) || !ok(L.down_s, L.gate_s.ne1, E, "the feed-forward down", false)) return false;
-                if (L.gate_s.type != L.up_s.type || L.gate_s.nb1 != L.up_s.nb1 || L.gate_s.ne1 % 32 || L.gate_s.ne1 > m.n_ff_shexp) return bad("an unexpected feed-forward part");
+                if ((!(m.muse && g4_wide) && (L.gate_s.type != L.up_s.type || L.gate_s.nb1 != L.up_s.nb1)) || L.gate_s.ne1 % 32 || L.gate_s.ne1 > m.n_ff_shexp) return bad("an unexpected feed-forward part");
             }
             if (P && (!G.ple_post || !ok(G.ple_gate, E, P, "a per-layer input") || !ok(G.ple_out, P, E, "a per-layer input"))) return err.empty() ? bad("a per-layer input's norm is missing") : false;
             if (!moe) continue;

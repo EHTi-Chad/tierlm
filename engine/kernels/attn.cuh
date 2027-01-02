@@ -602,6 +602,7 @@ struct AttCombArgs {
     const int * n_dev;
     int split;                                      // AttArgs::split (0: kAttSplit)
     int group;                                      // 1: up to 32 parts read together, then summed in the same order
+    int qg_plain;                                   // 1: the gates in a buffer of their own, head h's at qg + c * qg_stride + h * hd (Muse Glimmer)
 };
 
 // Grid (n_head, kWinMax); hd threads.
@@ -639,7 +640,7 @@ __global__ void __launch_bounds__(256) k_attn_comb(const AttCombArgs p) {
         den = tlm_fma(w, p.part_l[po + s], den);
     }
     float o = den > 0.0f ? num / den : 0.0f;
-    if (p.qg) o *= k_sigm(p.qg[(size_t) c * p.qg_stride + (size_t) h * 2 * p.hd + p.hd + d]);
+    if (p.qg) o *= k_sigm(p.qg[(size_t) c * p.qg_stride + (p.qg_plain ? (size_t) h * p.hd : (size_t) h * 2 * p.hd + p.hd) + d]);
     if (p.o) p.o[(size_t) c * p.o_stride + (size_t) h * p.hd + d] = o;
     a8_put(p.oq + (size_t) c * p.oq_stride + ((size_t) h * p.hd + d) / 32, o);
     tlm_pdl_trigger();

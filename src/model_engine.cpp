@@ -553,9 +553,17 @@ void engine_settle() {
 #endif
 }
 
+// Muse Glimmer: a token's embedding row enters the model RMS-normed, without weights (x / sqrt(mean x^2 + eps))
+static void muse_embd_norm(float* o, int n, float eps) {
+    double ss = 0;
+    for (int j = 0; j < n; ++j) ss += (double)o[j] * o[j];
+    const float r = (float)(1.0 / std::sqrt(ss / n + eps));
+    for (int j = 0; j < n; ++j) o[j] *= r;
+}
+
 std::vector<std::string> new_engine_families() {
 #if defined(TIERLM_Q4X_ENGINE)
-    return {"qwen4exp", "nemochonk", "qwen35", "qwen35moe", "qwen3next", "gpt-oss", "gemma4", "gemma3", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe", "deepseek2", "deepseek4", "nemotron_h_moe", "inkling2", "inkling2_loop", "sensenova_loop"};
+    return {"qwen4exp", "nemochonk", "qwen35", "qwen35moe", "qwen3next", "gpt-oss", "gemma4", "gemma3", "llama", "qwen2", "qwen3", "qwen3moe", "olmoe", "deepseek2", "deepseek4", "nemotron_h_moe", "inkling2", "inkling2_loop", "sensenova_loop", "muse-glimmer"};
 #else
     return {};
 #endif
@@ -1102,6 +1110,7 @@ std::string Model::engine_g4_model() {
     m = tlm::q4x::Model{};
     m.plain = m.g4 = true;
     m.g4_v_raw = !hp.gemma4; m.kq_scale = hp.kq_scale;      // (Gemma 3: values as they come, the scores times 1 / sqrt(head size))
+    m.muse = hp.muse; m.post_eps = hp.post_eps; m.logit_scale = hp.logit_scale;
     if (hp.attn_softcap > 0) return "capped attention scores";
     m.kv_type = q4x_kv_type;
     m.n_layer = hp.n_layer; m.n_embd = hp.n_embd; m.hc = 1; m.rms_eps = hp.rms_eps; m.n_head = hp.n_head;
@@ -1129,7 +1138,8 @@ std::string Model::engine_g4_model() {
         tlm::q4x::G4Layer& G = L.g4;
         L.kind = tlm::q4x::ATTENTION;
         if (y.bq || y.sinks || y.idx_k) return "this attention variant";
-        G.swa = y.swa; G.hd = hp.hd_at(i); G.n_kv = hp.kvh_at(i); G.n_rot = hp.rot_at(i); G.kv_src = hp.kv_src(i);
+        G.swa = y.swa; G.hd = hp.hd_at(i); G.n_kv = hp.kvh_at(i); G.n_rot = y.rope ? hp.rot_at(i) : 0; G.kv_src = hp.kv_src(i);
+        if (hp.muse) G.gate = M(y.wgate, "attention");
         m.head_dim = std::max(m.head_dim, G.hd); m.n_head_kv = std::max(m.n_head_kv, G.n_kv);
         L.mix_attn.norm = V(y.attn_norm, "a norm"); L.mix_ffn.norm = V(y.ffn_norm, "a norm"); G.attn_post = V(y.attn_post_norm, "a norm"); G.ffn_post = V(y.ffn_post_norm, "a norm");
         L.wq = M(y.wq, "attention"); L.wo = M(y.wo, "attention"); L.q_norm = V(y.q_norm, "attention");
@@ -1149,7 +1159,7 @@ std::string Model::engine_g4_model() {
             Q4xRamx r;
             r.layer = i;
             r.slot_of.assign(1, -1); r.ram_index.assign(1, 0);
-            r.cpu.xw = r.cpu.d = hp.n_embd; r.cpu.ff = (int)y.down->ne[0]; r.cpu.act = tlm::cpu::Act::GeGlu;
+            r.cpu.xw = r.cpu.d = hp.n_embd; r.cpu.ff = (int)y.down->ne[0]; r.cpu.act = hp.muse ? tlm::cpu::Act::SwiGlu : tlm::cpu::Act::GeGlu;
             r.cpu.gate = em(y.gate); r.cpu.up = em(y.up); r.cpu.down = em(y.down);
             if (place_.ssd_weights > 0) {
                 r.file = std::make_shared<SsdPrefetch>();
@@ -2052,6 +2062,7 @@ bool Model::engine_step(const int32_t* ids, int n_tok, int pos, int cell, int se
         tmem::read(tok_embd_, raw.data(), (size_t)id * rb, rb);
         if (!tmem::unpack(tok_embd_->type, raw.data(), tlm_embd_.data(), hp.n_embd)) throw std::runtime_error("the embedding's type can't be read");
         if (hp.embd_scale > 0) for (float& v : tlm_embd_) v *= hp.embd_scale;
+        if (hp.muse) muse_embd_norm(tlm_embd_.data(), hp.n_embd, hp.rms_eps);
     }
     if (hp.any_ple()) {
         const int NH = hp.ngram.heads(), back = std::max(1, hp.ngram.ngram) - 1, D = hp.ple_dim;
@@ -2164,6 +2175,7 @@ bool Model::engine_window(const int32_t* ids, int n, int pos, int snapshots, int
         float* o = embd.data() + (size_t)c * E;
         if (!tmem::unpack(tok_embd_->type, raw.data(), o, E)) throw std::runtime_error("the embedding's type can't be read");
         if (hp.embd_scale > 0) for (int j = 0; j < E; ++j) o[j] *= hp.embd_scale;
+        if (hp.muse) muse_embd_norm(o, E, hp.rms_eps);
     }
     gap_tick("window: word rows");
     prompt_times::Scope pt_rows(prompt_times::NGRAM);
@@ -2576,6 +2588,7 @@ void Model::engine_embd_rows(const int32_t* ids, int n, float* out) {
         tmem::read(tok_embd_, raw.data(), (size_t)ids[c] * rb, rb);
         if (!tmem::unpack(tok_embd_->type, raw.data(), o, E)) throw std::runtime_error("the embedding's type can't be read");
         if (hp.embd_scale > 0) for (int j = 0; j < E; ++j) o[j] *= hp.embd_scale;
+        if (hp.muse) muse_embd_norm(o, E, hp.rms_eps);
     }
 }
 

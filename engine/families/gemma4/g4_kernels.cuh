@@ -199,6 +199,7 @@ struct PostArgs {
     const float * nw[3]; float ns[3];
     float * nxn[3]; A8g * nxq[3];
     int n;                      // tokens, for a prompt read at once (0: the step's)
+    float eps_a;                // the epsilon of a's and b's norms (0: eps). Muse Glimmer: 1e-8 after a part, 1e-5 before one
 };
 // A prompt's feed-forward parts: gelu(gate) * up as 8-bit blocks (k_moe_swiglu's layout: [n][gate F, up F]). Grid (ceil(F / 256), n), 256 threads
 __global__ void __launch_bounds__(256) k_pf_geglu(const float * gu, int64_t gu_stride, int F, A8g * act, int64_t act_stride) {
@@ -213,7 +214,7 @@ __global__ void __launch_bounds__(256) k_pf_geglu(const float * gu, int64_t gu_s
 }
 
 // (a token's numbers held in registers, each read once: one block of 1024 threads a token; E at most kPostMax * 1024)
-constexpr int kPostMax = 6;
+constexpr int kPostMax = 7;               // (Muse Glimmer: 6,656 wide)
 __global__ void __launch_bounds__(1024) k_g4_post(const PostArgs p) {
     TLM_SHARED float scratch[32];
     tlm_pdl_wait();
@@ -231,8 +232,9 @@ __global__ void __launch_bounds__(1024) k_g4_post(const PostArgs p) {
     float sa = 0.0f, sb = 0.0f;
 #pragma unroll
     for (int k = 0; k < kPostMax; ++k) { sa = tlm_fma(y[k], y[k], sa); sb = tlm_fma(b[k], b[k], sb); }
-    const float ra = k_rsqrt(block_sum(sa, scratch) / (float) p.E + p.eps);
-    const float rb = p.b ? k_rsqrt(block_sum(sb, scratch) / (float) p.E + p.eps) : 0.0f;
+    const float ea = p.eps_a > 0.0f ? p.eps_a : p.eps;
+    const float ra = k_rsqrt(block_sum(sa, scratch) / (float) p.E + ea);
+    const float rb = p.b ? k_rsqrt(block_sum(sb, scratch) / (float) p.E + ea) : 0.0f;
     float s2 = 0.0f;
 #pragma unroll
     for (int k = 0; k < kPostMax; ++k) {
@@ -380,13 +382,15 @@ struct PrepArgs {
     const int * pos;
     const int * n_dev;
     int v_raw;                          // Gemma 3: values into the cache as they are, not normed
+    int pairs;                          // 1: neighbours (2i, 2i + 1) are rotated together, not (i, i + n_rot / 2). Muse Glimmer; n_rot 0 there: no positions
 };
-static __device__ __forceinline__ float rope_ff(const float * sh, int t, int n_rot, float pos, float base, float fscale, const float * ff) {
+static __device__ __forceinline__ float rope_ff(const float * sh, int t, int n_rot, float pos, float base, float fscale, const float * ff, int pairs = 0) {
     if (t >= n_rot) return sh[t];
-    const int half = n_rot / 2, i = t % half;
+    const int half = n_rot / 2, i = pairs ? t / 2 : t % half;
     float theta = fscale * pos * k_pow(base, -2.0f * (float) i / (float) n_rot);
     if (ff) theta = theta / ff[i];
     const float cs = k_cos(theta), sn = k_sin(theta);
+    if (pairs) return t % 2 == 0 ? sh[t] * cs - sh[t + 1] * sn : sh[t - 1] * sn + sh[t] * cs;
     return t < half ? sh[t] * cs - sh[t + half] * sn : sh[t - half] * sn + sh[t] * cs;
 }
 __global__ void __launch_bounds__(512) k_g4_attn_prep(const PrepArgs p) {
@@ -401,7 +405,7 @@ __global__ void __launch_bounds__(512) k_g4_attn_prep(const PrepArgs p) {
         const float x = p.q[(size_t) c * p.q_stride + (size_t) b * hd + t];
         sh[t] = head_norm(x, t, hd, p.q_norm, p.eps, scratch);
         __syncthreads();
-        p.qbuf[(size_t) c * p.qbuf_stride + (size_t) b * hd + t] = rope_ff(sh, t, p.n_rot, pos, p.base, p.fscale, p.ff);
+        p.qbuf[(size_t) c * p.qbuf_stride + (size_t) b * hd + t] = rope_ff(sh, t, p.n_rot, pos, p.base, p.fscale, p.ff, p.pairs);
         tlm_pdl_trigger();
         return;
     }
@@ -410,7 +414,7 @@ __global__ void __launch_bounds__(512) k_g4_attn_prep(const PrepArgs p) {
     const float vx = p.v[(size_t) c * p.v_stride + (size_t) g * hd + t];
     sh[t] = head_norm(x, t, hd, p.k_norm, p.eps, scratch);
     __syncthreads();
-    const float kr = rope_ff(sh, t, p.n_rot, pos, p.base, p.fscale, p.ff);
+    const float kr = rope_ff(sh, t, p.n_rot, pos, p.base, p.fscale, p.ff, p.pairs);
     const float vn = p.v_raw ? vx : head_norm(vx, t, hd, nullptr, p.eps, scratch);
     const int64_t hb = kv_row_bytes(p.kv_type, hd), cell = (int64_t) (p.pos[c] % p.ring);
     kv_put32(p.kv_type, p.k_cache + cell * p.k_cell + g * hb, t & ~31, kr);
@@ -511,6 +515,29 @@ __global__ void __launch_bounds__(256) k_g4_attn(const AttArgs p) {
         p.part_l[po + (size_t) ((g * G + h) * DT + (int) threadIdx.x % DT) * S + split] = lrun[h];
     }
     tlm_pdl_trigger();
+}
+
+// out = silu(g[c][i]) * u[c][i] as 8-bit blocks [c][P / 32] (Muse Glimmer's feed-forward part). As k_g4_gelu_mul_q.
+__global__ void __launch_bounds__(128) k_g4_silu_mul_q(const float * g, const float * pl, int pl_stride, int P, A8g * out, const Step * st) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int n = step_n(st), per = P / 32;
+    const int lane = tlm_lane(), warp = (int) ((blockIdx.x * blockDim.x + threadIdx.x) / TLM_WS), warps = (int) (gridDim.x * blockDim.x / TLM_WS);
+    for (int i = warp; i < n * per; i += warps) {
+        const int c = i / per, b = i % per;
+        a8_put(out + (int64_t) c * per + b, k_silu(g[(int64_t) c * P + 32 * b + lane]) * pl[(int64_t) c * pl_stride + 32 * b + lane]);
+    }
+}
+
+// logits[c][v] = cap * tanh(scale * logits[c][v] * (1 / cap)) (Muse Glimmer: the logits scaled, then capped). Grid (V / 256 + 1, kWinMax), 256 threads.
+__global__ void __launch_bounds__(256) k_g4_softcap_s(float * lg, int stride, int V, float cap, float scale, const Step * st) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int c = (int) blockIdx.y, i = (int) (blockIdx.x * blockDim.x + threadIdx.x);
+    if (c >= step_n(st) || i >= V) return;
+    float * x = lg + (size_t) c * stride + i;
+    const float v = *x * scale;
+    *x = cap > 0.0f ? k_tanh(v * (1.0f / cap)) * cap : v;
 }
 
 // logits[c][v] = cap * tanh(logits[c][v] * (1 / cap)). Grid (V / 256 + 1, kWinMax), 256 threads.

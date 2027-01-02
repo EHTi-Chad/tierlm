@@ -30,7 +30,7 @@ static void open_part(const char * p) {
     u32(); const uint64_t nt = u64(), nk = u64();
     for (uint64_t i = 0; i < nk; ++i) { const std::string k = str(); const uint32_t t = u32();
         if (t == 8) { const std::string s = str(); if (k == "general.architecture") arch = s; if (k.find("rope.scaling.type") != k.npos) scaling = s; }
-        else if (t == 9) { const uint32_t e = u32(); const uint64_t n = u64(); if (e == 8) for (uint64_t j = 0; j < n; ++j) str(); else { if (n < 4096 && e >= 4 && e <= 6) for (uint64_t j = 0; j < n; ++j) { int32_t x; float y; std::memcpy(&x, mm + a + 4 * j, 4); std::memcpy(&y, mm + a + 4 * j, 4); KA[k].push_back(e == 6 ? (double) y : (double) x); } a += n * sz[e]; } }
+        else if (t == 9) { const uint32_t e = u32(); const uint64_t n = u64(); if (e == 8) for (uint64_t j = 0; j < n; ++j) str(); else { if (n < 4096 && e >= 4 && e <= 6) for (uint64_t j = 0; j < n; ++j) { int32_t x; float y; std::memcpy(&x, mm + a + 4 * j, 4); std::memcpy(&y, mm + a + 4 * j, 4); KA[k].push_back(e == 6 ? (double) y : (double) x); } if (n < 4096 && e == 7) for (uint64_t j = 0; j < n; ++j) KA[k].push_back(mm[a + j]); a += n * sz[e]; } }
         else { double v = 0; const uint8_t * q = mm + a; if (t == 4) { uint32_t x; std::memcpy(&x, q, 4); v = x; } else if (t == 5) { int32_t x; std::memcpy(&x, q, 4); v = x; } else if (t == 6) { float x; std::memcpy(&x, q, 4); v = x; }
                else if (t == 10 || t == 11) { int64_t x; std::memcpy(&x, q, 8); v = (double) x; } else if (t == 12) std::memcpy(&v, q, 8); else v = *q; K[k] = v; a += sz[t]; } }
     std::vector<std::string> mine;
@@ -71,6 +71,7 @@ static void row(const T & t, uint64_t r, float * out) {
         static const float nl[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113}; const uint8_t * q = p + (r * (k / 32) + b) * 18; uint16_t h; std::memcpy(&h, q, 2); const float d = half(h);
         for (int i = 0; i < 32; ++i) out[32 * b + i] = d * nl[q[2 + i % 16] >> (i / 16 * 4) & 15]; }
     else if ((t.t >= 16 && t.t <= 19) || t.t == 21 || t.t == 22 || t.t == 29) { const uint64_t bb = tlm::qtype_info((int) t.t).bytes; for (uint64_t b = 0; b < k / 256; ++b) for (int i = 0; i < 256; ++i) out[256 * b + i] = tlm::deq((int) t.t, p + (r * (k / 256) + b) * bb, i); }   // IQ1 to IQ3
+    else if (tlm::is_block_type((int) t.t)) { const tlm::TypeInfo ti = tlm::qtype_info((int) t.t); for (uint64_t b = 0; b < k / ti.blk; ++b) for (int i = 0; i < ti.blk; ++i) out[ti.blk * b + i] = tlm::deq((int) t.t, p + (r * (k / ti.blk) + b) * ti.bytes, i); }   // the rest (Q2_K, Q3_K, IQ4_XS, Q2_0, ...): the engine's own reading
     else { std::printf("weight type %u isn't read here\n", t.t); std::exit(1); }
 }
 static V vec(const std::string & n) { V v(TT.at(n).d[0]); row(TT.at(n), 0, v.data()); return v; }
@@ -89,6 +90,7 @@ static void rms(V & x, int64_t k, const V * w) { for (size_t r = 0; r < x.size()
 #include "nm_ref.inc"
 #include "ink_ref.inc"
 #include "sn_ref.inc"
+#include "muse_ref.inc"
 int main(int argc, char ** argv) {
     if (argc < 3) return 1;
     open(argv[1]); q8in = std::getenv("Q8IN") != nullptr; const std::string A = arch + "."; auto kv = [&](const char * k, double d) { return K.count(A + k) ? K[A + k] : d; };
@@ -110,7 +112,7 @@ int main(int argc, char ** argv) {
         for (int i = 0; i < nr / 2; ++i) { const double e = 1 - std::clamp((i - lo) / std::max(hi - lo, 0.001), 0.0, 1.0); yf[i] = (float) (1 / ((1 - e) / F + e)); } }
     V x((size_t) N * E); for (int c = 0; c < N; ++c) row(TT.at("token_embd.weight"), ids[c], &x[(size_t) c * E]); if (g3) for (float & v : x) v *= std::sqrt((float) E);
     const char * ex = std::getenv("EXACT"); V keep; if (FILE * f = ex ? std::fopen(ex, "rb") : nullptr) { _fseeki64(f, 0, SEEK_END); keep.resize(_ftelli64(f) / 4); _fseeki64(f, 0, SEEK_SET); if (std::fread(keep.data(), 4, keep.size(), f) != keep.size() || keep.empty() || keep.size() % N) { std::printf("%s is no answer for these ids\n", ex); return 1; } std::fclose(f); }
-    const bool nm = arch == "nemotron_h_moe", ink = arch.rfind("inkling2", 0) == 0, sn = arch == "sensenova_loop", v4 = arch == "deepseek4" || nm || ink || sn; if (v4 && keep.empty()) x = sn ? sn_hidden(ids) : ink ? ink_hidden(ids) : nm ? nm_hidden(ids) : v4_hidden(ids);   // (v4: a model of its own file)
+    const bool nm = arch == "nemotron_h_moe", ink = arch.rfind("inkling2", 0) == 0, sn = arch == "sensenova_loop", mu = arch == "muse-glimmer", v4 = arch == "deepseek4" || nm || ink || sn || mu; if (v4 && keep.empty()) x = mu ? muse_hidden(ids) : sn ? sn_hidden(ids) : ink ? ink_hidden(ids) : nm ? nm_hidden(ids) : v4_hidden(ids);   // (v4: a model of its own file)
     for (int l = 0; l < (keep.empty() && !v4 ? L - (int) kv("nextn_predict_layers", 0) : 0); ++l) {   // (block_count counts the draft block, which is no layer of the model)
         const std::string B = "blk." + std::to_string(l) + "."; sw = SW > 0 && pat > 0 && (l + 1) % pat != 0; V n = vec(B + "attn_norm.weight"), h = x; rms(h, E, &n); rq(h); V y;
         if (has(B + "ssm_out.weight")) {
@@ -180,6 +182,7 @@ int main(int argc, char ** argv) {
         rq(g); y = mul(B + "ffn_down.weight", g); if (g3) { n = vec(B + "post_ffw_norm.weight"); rms(y, E, &n); } for (size_t i = 0; i < x.size(); ++i) x[i] += y[i];
     }
     V n = vec((nm || sn) && std::getenv("MTP_HIDDEN") ? "blk." + std::to_string(L - 1) + ".nextn.shared_head_norm.weight" : "output_norm.weight"); rms(x, E, &n); rq(x); V lg = !keep.empty() ? keep : mul(has("output.weight") ? "output.weight" : "token_embd.weight", x); if (ink && keep.empty()) { const size_t a = lg.size() / N, b = (size_t) kv("vocab_size_unpadded", (double) a); const float cap = (float) kv("final_logit_softcapping", 0); V z; for (int c = 0; c < N; ++c) for (size_t i = 0; i < b; ++i) { const float v = lg[c * a + i]; z.push_back(cap > 0 ? cap * std::tanh(v / cap) : v); } lg = z; }
+    if (mu && keep.empty()) { const float sc = (float) kv("logit_scale", 1), cap = (float) kv("final_logit_softcapping", 0); for (float & v : lg) { v *= sc; if (cap > 0) v = cap * std::tanh(v / cap); } }   // Muse: the logits scaled, then capped
     if (ex && keep.empty()) if (FILE * f = std::fopen(ex, "wb")) { std::fwrite(lg.data(), 4, lg.size(), f); std::fclose(f); } const size_t W = lg.size() / N; double nll = 0;
     for (int c = 0; c < N; ++c) { float * p = &lg[c * W]; const float m = *std::max_element(p, p + W); double s = 0; for (size_t i = 0; i < W; ++i) s += std::exp((double) p[i] - m); for (size_t i = 0; i < W; ++i) p[i] = (float) (p[i] - m - std::log(s)); if (c + 1 < N) nll -= p[ids[c + 1]]; }
     std::printf("exact: perplexity %.3f over %d tokens\n", std::exp(nll / (N - 1)), N);

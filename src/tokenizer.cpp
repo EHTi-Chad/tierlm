@@ -374,7 +374,7 @@ Tokenizer Tokenizer::from_gguf(const std::string& path) {
         // Qwen4 (Qwen4-35B-A3B): Qwen3.5's vocabulary and split, read the way tiktoken does (its reference tokenizer):
         // a piece that is a token is that token, whatever the merges would make of it
         else if (pre == "qwen4") { t.pre_ = Pre::Qwen35; t.whole_first_ = true; }
-        else if (pre == "gpt-4o" || pre == "o200k" || pre == "inkling2") t.pre_ = Pre::O200k;   // (Inkling 2: the same split)
+        else if (pre == "gpt-4o" || pre == "o200k" || pre == "inkling2" || pre == "llama4") t.pre_ = Pre::O200k;   // (Inkling 2 and Muse Glimmer's "llama4": the same split)
         else if (pre == "kimi-k2") t.pre_ = Pre::Kimi;
         else if (pre == "tekken" || pre == "pixtral") t.pre_ = Pre::Tekken;
         else if (pre == "tekken-num3") { t.pre_ = Pre::Tekken; t.num3_ = true; }   // (Mistral 5: NemoChonk)

@@ -5510,6 +5510,7 @@ public:
             const size_t P = (size_t) std::max(32, m.g4_ple), pl = m.g4_ple > 0 ? P * m.n_layer : 32;
             TAKE(g4_st, g4::Step, 1); TAKE(g4_sel, int, Wn * std::max(1, m.n_swa)); TAKE(g4_info, int, Wn * 2);
             TAKE(g4_y1, float, Wn * E); TAKE(g4_y2, float, Wn * E); TAKE(g4_rn, float, Wn * E); TAKE(g4_en, float, Wn * E); TAKE(g4_rq, A8g, Wn * E / 32); TAKE(g4_eq, A8g, Wn * E / 32);
+            TAKE(g4_gt, float, m.muse ? Wn * nh * hd : 32);
             TAKE(g4_pq, A8g, Wn * P / 32); TAKE(g4_pg, float, Wn * P); TAKE(g4_pp, float, Wn * P * g4::kGateParts); TAKE(g4_pr, float, Wn * pl); TAKE(g4_pl, float, Wn * pl);
         }
         if (m.d4) {

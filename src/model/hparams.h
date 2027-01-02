@@ -32,6 +32,12 @@ struct Hparams {
     // layers run a dense MLP and the experts side by side (see build). E2B / E4B: per-layer inputs (g4_ple wide).
     bool gemma4 = false;
     std::vector<int> hd_l, kvh_l, rot_l;
+    // Muse Glimmer 1.5 (muse-glimmer), run as Gemma 3 (gemma is set too) with these differences: the embedding row is RMS-normed (no weights, no scale); SwiGLU; the
+    // attention's output is gated by sigmoid of a matrix of its own (attn_gate); positions are rotated in adjacent pairs and only in the layers with a window
+    // (rope_layer), with rope_base; the norms after a part use post_eps; logits = cap tanh(logit_scale * logits / cap).
+    bool muse = false;
+    float post_eps = 0.0f;            // the after-part norms' epsilon (0: rms_eps)
+    float logit_scale = 1.0f;
     int kv_from = 0;
     int g4_ple = 0;
     std::vector<int> nh_l;            // per layer: the query heads (empty: n_head everywhere; Inkling 2's sliding layers)
