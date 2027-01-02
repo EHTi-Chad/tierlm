@@ -1,0 +1,35 @@
+amd, turn 1: loaded in 60 s
+   python    800 tok  208.2 tok/s, 23.29 ms a check, 4.85 words a check
+   human     800 tok  232.9 tok/s, 18.77 ms a check, 4.37 words a check
+      21:11:25  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+      21:11:26  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+      21:11:26  VRAM lent to experts: 120 VRAM parts in a 20.7 GB address range, 6.68 GB of it mapped now
+      21:12:22  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+      21:12:22  engine: a test: kernels chosen as on an AMD card
+      21:12:22  engine: the card's matrix units: checked, right
+      21:12:22  engine: prompts: products on the matrix units as asked (TIERLM_Q4X_PREFILL_TC=1)
+      21:12:22  engine: prompts: attention on the matrix units as asked (checked against the plain kernel, right)
+      21:12:22  engine: sparse attention in prompts: a whole piece at once
+      21:12:22  engine: prompts: streamed products with few rows or few tokens in pieces, as asked
+      21:12:22  engine: prompts: streamed products on the matrix units as asked
+      21:12:22  engine: sparse attention in prompts: a whole piece at once
+      21:12:23  engine: long prompts are read 4096 tokens at once (1490 MB on the card, between prompts lent to experts)
+      21:12:23  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      21:12:23  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+      21:12:23  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      21:12:23  engine: ready (it took 428 MB of the card)
+      21:12:26  hot experts: 3293 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 71% of the expert work so far
+      21:12:26  engine: the mixers in two launches on the matrix units run (TIERLM_Q4X_HC_ST)
+      21:12:26  engine: TIERLM_Q4X_PLAN_FAST asked for, not used in some layers: experts split between VRAM and RAM have no plan
+      21:12:26  engine: the drafter's 5 taps: one launch each, a check's rows stay on the card (TIERLM_Q4X_TAPS_ONE=1)
+      21:12:26  engine: DeltaNet's middle in a check: a block a head (TIERLM_Q4X_GDN_ONE=1)
+      21:12:26  engine: the kept state is written on a stream of its own (the DeltaNet middle in 3-4 launches; TIERLM_Q4X_COMMIT_ASYNC=1)
+      21:12:28  VRAM lent: 2483 experts in VRAM beyond the fixed set (4.92 GB): the card is full
+      21:12:30  engine: prompts: streamed products in pieces have run (mixer down, Q8_0, 32 pieces)
+      21:12:30  engine: prompts: the streamed products have run (mixer down, Q8_0)
+      21:12:30  engine: prompts: attention on the matrix units has run (dense)
+      21:12:31  VRAM lent: 2475 experts in VRAM beyond the fixed set (4.90 GB): the card is full
+
+averages, every run in brackets
+  human   amd         232.9  (232.9)
+  python  amd         208.2  (208.2)
