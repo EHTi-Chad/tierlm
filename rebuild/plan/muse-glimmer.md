@@ -20,6 +20,8 @@ Other files of this model: `unsloth/Muse-Glimmer-1.5-30B-GGUF` (UD-Q4_K_XL 15.7 
 - Feed-forward: 19,968, SwiGLU. Vocabulary 202,048. Context up to 1M.
 - Its makers' sampling: temperature 1.0, top-p 0.95, top-k 64. Reasoning effort can be set.
 
+- Keyhole runs this very file: 189 tok/s writing, 1,116 reading on an RX 7900 GRE, by its README. Learn from its `docs/muse-glimmer.md` (`rebuild/plan/amd-speed.md`: how we use it).
+
 **Watch:** 6,656 is wider than the 4,096 some kernels take, and 32 / 2 heads is 16 a key head, the most `k_attn` takes without its wide build. Check every kernel's width, not only the refusals
 (`LESSONS.md`).
 

@@ -11,6 +11,17 @@ following, and the SSD (10.7 GB). DFlash 2, 3 guesses, up to 7, prompt lookup 4.
 
 - A check takes about 2.5 times as long as in the 128K, f16 run, on the same file. The build and the context settings both changed, so which one did it is not known. Both 256K, q8_0 runs are slow.
 - Short prompts are as slow as in the first test: the newer steps did not help there, if they were on (the start choice is not known).
-- **Chad: another engine writes 370 tok/s with a similar build.** Unverified: its name, file, context and settings are not known.
 
-To ask for: the start choice (1 to 4), the `logs` folder, whether the text reads right, the same at 128K f16 as the readme asks, and the other engine's name and settings.
+## Keyhole 0.1.36 on the same PC, the same file (two screenshots from Chad, Jan 1, 2027; not run by us)
+
+| | Context | Writing | Tokens a pass | Time a pass | Experts used from VRAM | Reading |
+|---|---|---|---|---|---|---|
+| Keyhole's benchmark | 32K | **372.7 tok/s** (3,000 tokens) | 4.38 | 11.8 ms | 95.4% | 3,950 tok/s (16,384 tokens); 1,761 (300 at a time) |
+| Keyhole, a real chat | 128K | **329.8** last reply, 321.4 the session (7,924 tokens of C++) | 3.4 | about 10 ms (worked out) | 94% | 1,675 |
+| Ours, `test5` | 256K, q8_0 | 47.5 | 3.3 | about 69 ms (worked out) | not known | 166 (512 tokens) |
+
+**What it says:** we keep about as many guesses as Keyhole does in its chat (3.3 against 3.4 tokens a pass). **Our pass takes six to seven times as long.** So the time is in the check itself: the card's kernels, where
+the experts are, or waiting. Contexts differ (ours was the longest), so it isn't the same test.
+Keyhole's own split of a token: card 1.9 ms, processor 0.6, drive 0.2. It had 5,673 experts in VRAM, 4,303 in RAM, 264 on the drive.
+
+To ask for: the start choice (1 to 4), the `logs` folder, whether the text reads right, and the same at 128K f16 as the readme asks.
