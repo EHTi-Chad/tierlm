@@ -29,7 +29,7 @@ not the trouble. Copies and the old kick cost about 1 ms a check: cured too. Qwe
 `rebuild/results/5090-2027-01-02-amd-speed-hunt`: what to do, what each is worth, what was measured. On paper it ends at 180 to 280 tok/s, not yet 300.
 
 ## Order of work
-1. **Test 7:** test 6 with `GPU_RESOURCE_CACHE_SIZE=64`, `TIERLM_Q4X_TC=0` and `TIERLM_Q4X_ROUTER2=1`, the same without the last two beside it, and the stage times. Test 6's later prompts are probably slow without the first.
+1. **Test 7:** test 6 with the driver's kept memory limited (`TIERLM_AMD_CACHE_MB`, 64 by default). Start choices: 1 with `TIERLM_Q4X_TC=0` and `TIERLM_Q4X_ROUTER2=1`, 2 without them, 3 AMD's other driver path, 4 stage times, 5 the old way. "Fewer and larger steps" (444 launches) is no longer a choice. Written, not compiled.
 2. An RX 9070's log of it: which reader ran, VRAM share, the stage times. They say where the missing kernel time is.
 3. Meanwhile, provable on a built-in Radeon: the unread map writes dropped, the lane exchanges, the mixers' and attention's reads, late n-gram rows.
 4. The round: the commit on the main queue, the next guess behind the check, our own look for the card's last word.

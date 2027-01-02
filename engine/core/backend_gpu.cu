@@ -59,6 +59,21 @@ static const bool amd_env_set = [] {
     amd_copy_kb = kb > 65536 ? 65536 : kb;
     return true;
 }();
+// Memory we give back stays with AMD's driver, up to an eighth of the card, and Windows goes on counting it as ours: what a long prompt borrowed
+// never came back to the experts. Measured on a built-in Radeon (Jan 2, 2027): 2,210 MB still held after giving back 2,048, 162 MB with a 64 MB limit.
+// TIERLM_AMD_CACHE_MB=n: another limit; 0: the driver's own. A GPU_RESOURCE_CACHE_SIZE already in the environment is left alone.
+static int amd_cache_mb = -1;                                       // (what was set, for the line open() prints)
+static const bool amd_cache_set = [] {
+    const char * e = std::getenv("TIERLM_AMD_CACHE_MB");
+    const int mb = std::min(e ? std::atoi(e) : 64, 65536);
+    char had[32];
+    if (mb <= 0 || GetEnvironmentVariableA("GPU_RESOURCE_CACHE_SIZE", had, sizeof had) != 0) return false;
+    char v[32];
+    std::snprintf(v, sizeof v, "%d", mb);
+    if (!SetEnvironmentVariableA("GPU_RESOURCE_CACHE_SIZE", v)) return false;
+    amd_cache_mb = mb;
+    return true;
+}();
 #endif
 
 Status bad(cudaError_t e, const char * what) {
@@ -181,6 +196,7 @@ public:
         i.bf16 = true; i.host_mapped_poll = true;
 #if defined(_WIN32)
         if (static bool told = false; !told && amd_env_set) { told = true; std::fprintf(stderr, "card: copies under %d KB ride with the kernels (TIERLM_AMD_COPY_KB=0: the driver's own way)\n", amd_copy_kb); }
+        if (static bool told = false; !told && amd_cache_set) { told = true; std::fprintf(stderr, "card: AMD's driver keeps at most %d MB of the memory given back (TIERLM_AMD_CACHE_MB=0: the driver's own way)\n", amd_cache_mb); }
 #endif
 #else
         i.vendor = Vendor::Nvidia;

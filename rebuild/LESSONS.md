@@ -94,8 +94,7 @@ it is here already in other words. The full list up to Dec 28, 2026, with every 
 - A small float matrix read a number at a time can cost more than a large 8-bit one: read 16 bytes at a time.
 - Shared memory isn't zeroed on the card (the emulator's is): test with it poisoned. Past 48 KB set the attribute, and print
   `cudaFuncSetAttribute`'s error.
-- Bound every wait. A kernel that waits for the host gives up before 2 seconds (Windows resets the card), and only inside a
-  captured graph.
+- Bound every wait. A kernel that waits for the host gives up before 2 seconds (Windows resets the card), and only inside a captured graph.
 - `asm` that loads memory needs `volatile` and `"memory"`: right on the RTX 50, nonsense on the RTX 3070 without them.
 - `cp.async.bulk` makes the driver set aside 3 GB (`TIERLM_Q4X_MEM_LOG=1`). `cudaMemset` runs on the legacy stream: sync at allocation.
 - Reading rows back from the card one at a time costs 15 us each: let the card look its own rows up. A kernel can read
@@ -107,18 +106,14 @@ it is here already in other words. The full list up to Dec 28, 2026, with every 
   expert's rows ahead, bulk copies of single rows.
 - Housekeeping: a new `.cu` that includes `kcommon.cuh` gets a second `k_quant_a8`; a change to `engine/gpu.h` recompiles the
   engine; the attention's first kernel exists twice (`k_attn_prep`, `k_pf_attn_prep`); clang compiles AMD cards one after another.
-- AMD: a load runs in the background until its value is touched. Changing it at once (a half to a float) makes the thread wait there: keep it as loaded until it
-  is needed, and look in the machine code for `s_wait_loadcnt` before the first product.
-- AMD on Windows (ROCm's source in `C:\dev\rocm-read`; `5080-2027-01-01-amd-rocm-read`): the driver's free memory is the card less what this program holds, and
-  memory past the card is given from RAM without an error. Go by Windows' budget (`process_vram_bytes`).
-- AMD on Windows: a recorded list is built anew at every replay, launch by launch; asking a stream whether it is done makes the runtime wait for the card; a copy to
-  or from page-locked memory of 1 KB and up stops the card twice; a copy from ordinary memory waits. Its source is open: read it before guessing.
+- AMD: a load runs in the background until its value is touched. Changing it at once (a half to a float) makes the thread wait there: keep it as loaded until it is needed, and look in the machine code for `s_wait_loadcnt` before the first product.
+- AMD on Windows (ROCm's source in `C:\dev\rocm-read`; `5080-2027-01-01-amd-rocm-read`): the driver's free memory is the card less what this program holds, and memory past the card is given from RAM without an error. Go by Windows' budget (`process_vram_bytes`).
+- AMD on Windows: a recorded list is built anew at every replay, launch by launch; asking a stream whether it is done makes the runtime wait for the card; a copy to or from page-locked memory of 1 KB and up stops the card twice; a copy from ordinary memory waits. Its source is open: read it before guessing.
 - AMD on Windows, measured (`5090-2027-01-02-amd-speed-hunt`): freed memory stays with the driver and counts as ours (`GPU_RESOURCE_CACHE_SIZE=64` stops it); any-order launches are ignored in recorded lists; the host wakes 80 us late.
 - `ab.py` turns self-guessing on, which the page leaves off: it slows gpt-oss, DeepSeek V4, Qwen3.6 and Inkling 2. Give it `speculative=false` for their speeds.
 
 ## Processor code
-- **No `static const __m512i`, or any constant made by a constructor, in a file compiled for one processor level.** It runs
-  while the program loads and stops it on PCs without AVX-512 (`cpu_start_check.py` finds it).
+- **No `static const __m512i`, or any constant made by a constructor, in a file compiled for one processor level.** It runs while the program loads and stops it on PCs without AVX-512 (`cpu_start_check.py` finds it).
 - MSVC keeps an array of vectors in memory: name each sum. Use a `memcpy` load. It lacks `_cvtsh_ss`.
 - `TLM_CPU_LEVEL` takes the numbers 0 to 4; an unknown name silently means plain code. `pdep`/`pext` are slow on Zen 1 and 2.
 - Time one thread first, then eight. A `thread_local` buffer inside a helper thread's lambda is that thread's own, and empty.
@@ -141,5 +136,4 @@ it is here already in other words. The full list up to Dec 28, 2026, with every 
 - One model at a time on the 5080 PC, and no test there while Chad loads a model.
 - `/api/load` saves the settings it is given over the user's own: tests use their own settings file. `chat.py` drops
   `TIERLM_` settings unless `KEEP` names them.
-- The chat page: the screen refresh is what costs, not the speed graph. A window larger than the screen is cut to it, so 4K
-  can't be tested on a 1080p screen.
+- The chat page: the screen refresh is what costs, not the speed graph. A window larger than the screen is cut to it, so 4K can't be tested on a 1080p screen.
