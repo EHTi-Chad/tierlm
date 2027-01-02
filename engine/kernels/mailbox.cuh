@@ -284,6 +284,7 @@ struct MbxCombArgs {
     const int * n_dev;
     int32_t * tm;                           // null, or (developers: TIERLM_Q4X_GAPS=1) where block 0 leaves its ns: waiting for the worker, then reading and adding
     int read_ahead;                         // a token's picks asked for together, not each after the last one's answer (TIERLM_MBX_READ=0: one after the other)
+    int clock_every;                        // the wait asks the card's clock and the box's `failed` every so many looks at `done` (TIERLM_MBX_CLOCK=n; 0 or 1: at every look, as before)
 };
 
 template <int NT = 128>
@@ -300,8 +301,13 @@ __global__ void __launch_bounds__(NT) k_mbx_combine(const MbxCombArgs p) {
             if (mbx_ld(&p.mb->failed)) ok = 0;
             else {
                 const long long t0 = mbx_clock();
+                const int every = p.clock_every > 1 ? p.clock_every : 1;
+                int looks = 0;
                 while (mbx_ld(&p.mb->done) != seq) {
-                    if (mbx_ld(&p.mb->failed) || mbx_clock() - t0 > p.timeout) { ok = 0; break; }
+                    if (++looks >= every) {
+                        looks = 0;
+                        if (mbx_ld(&p.mb->failed) || mbx_clock() - t0 > p.timeout) { ok = 0; break; }
+                    }
                     mbx_pause();
                 }
             }
@@ -375,6 +381,8 @@ static inline void mbx_bind_arrays(const Mailbox & host_hdr, Mailbox * dev, MbxP
         comb->mb = dev; comb->mb_out = (const float *) (b + mb_out_off(nu, mt, host_hdr.x_dim));
         comb->tm = timed ? dev->pad2 : nullptr;
         comb->read_ahead = ahead ? 1 : 0;
+        static const int every = std::getenv("TIERLM_MBX_CLOCK") ? std::atoi(std::getenv("TIERLM_MBX_CLOCK")) : 0;
+        comb->clock_every = every > 1 ? (every > 4096 ? 4096 : every) : 0;
     }
 }
 // Blocks for k_mbx_post: enough to spread the x copy (one block a 2,048 numbers, 1..64).
@@ -382,6 +390,23 @@ static inline int mbx_post_blocks(int nmax, int x_dim) {
     const int b = (int) (((int64_t) nmax * x_dim + 2047) / 2048);
     return b < 1 ? 1 : b > 64 ? 64 : b;
 }
+// ---- the load's probe (TIERLM_Q4X_PROBE=1): what this card and its driver take for the engine's smallest steps ----
+#if !defined(TLM_HOST_EMU)
+__global__ void __launch_bounds__(32) k_probe_nop(int * out) { if (threadIdx.x == 0) out[0] = out[0] + 1; }
+// box [2] in mapped memory: the card writes seq into box[0] as k_mbx_post does, then waits for the host's answer in box[1] as k_mbx_combine does
+__global__ void __launch_bounds__(32) k_probe_wait(volatile uint32_t * box, uint32_t seq, long long timeout, int every) {
+    if (threadIdx.x != 0) return;
+    mbx_fence_sys();
+    mbx_st(&box[0], seq);
+    const long long t0 = mbx_clock();
+    int looks = 0;
+    while (mbx_ld(&box[1]) != seq) {
+        if (++looks >= every) { looks = 0; if (mbx_clock() - t0 > timeout) break; }
+        mbx_pause();
+    }
+}
+#endif
+
 // Timeout in the device clock's ticks: CUDA's global timer counts ns (clock_khz 0); HIP's real-time counter runs at
 // hipDeviceAttributeWallClockRate kHz (100,000 on RDNA3/4).
 static inline long long mbx_ticks(double ms, int clock_khz = 0) {

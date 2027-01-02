@@ -67,6 +67,7 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -560,16 +561,25 @@ public:
             feed_word(w);
         }
     }
-    void begin_hash() { hashing = true; hsh = 0xcbf29ce484222325ull; nodes = 0; }
+    // (developers) TIERLM_GRAPH_HASH=2: with each graph's line, how many launches of each kernel and how many copies it holds
+    const bool graph_names = std::getenv("TIERLM_GRAPH_HASH") && std::atoi(std::getenv("TIERLM_GRAPH_HASH")) == 2;
+    std::map<std::string, int> gnames;
+    void begin_hash() { hashing = true; hsh = 0xcbf29ce484222325ull; nodes = 0; gnames.clear(); }
     void end_hash(const char * kind, int width) {
         hashing = false;
         for (const GraphLine & g : glines) if (g.kind == kind && g.width == width) return;
         glines.push_back({kind, width, nodes, hsh});
         if (o.graph_hash) std::fprintf(stderr, "%s\n", graph_line_text(glines.back()).c_str());
+        if (o.graph_hash && graph_names) {
+            std::string l;
+            for (const auto & g : gnames) l += " " + std::to_string(g.second) + " " + g.first + ";";
+            std::fprintf(stderr, "graph: %s tokens %d holds:%s\n", kind, width, l.c_str());
+        }
     }
     void hash_copy(void * d, const void * s, size_t n, bool host_src, bool host_dst) {
         if (!hashing) return;
         ++nodes;
+        if (graph_names) ++gnames[host_src ? "copy in" : host_dst ? "copy out" : "copy on the card"];
         for (const char * c = "copy"; *c; ++c) { hsh ^= (uint8_t) *c; hsh *= 0x100000001b3ull; }
         hsh ^= 0; hsh *= 0x100000001b3ull;
         feed(n);
@@ -585,6 +595,7 @@ public:
     void go(const std::string & name, void (*k)(KA...), dim3 g, dim3 b, size_t smem, A... args) {
         if (hashing) {
             ++nodes;
+            if (graph_names) ++gnames[name.substr(0, name.find('<'))];
             for (char ch : name) { hsh ^= (uint8_t) ch; hsh *= 0x100000001b3ull; }
             hsh ^= 0; hsh *= 0x100000001b3ull;
             feed(g.x); feed(g.y); feed(g.z); feed(b.x); feed(b.y); feed(b.z); feed(smem);
@@ -680,7 +691,7 @@ public:
     bool dense2 = env_on("TIERLM_Q4X_DENSE2"), hc_read = env_on("TIERLM_Q4X_HC_READ");   // (build(): off where the card can't)
     // TIERLM_Q4X_HC_ST=1: the mixers in two launches on int8 tiles (q4x_hc_st.cuh), k_hc_read's bits without its waits between blocks: for AMD's RX 7000 and 9000.
     // Off unless asked for; where HC_READ runs, that one does
-    bool hc_st = false, hc_st_told = false;
+    bool hc_st = false, hc_st_told = false, mxs_told = false;
     float * hcr_part = nullptr, * hcr_ssq = nullptr;
     unsigned * hcr_ctr = nullptr;           // two sets of k_hc_read's counters, taken in turn: a mixer may start while the one before ends
     int hcr_turn = 0;
@@ -1440,7 +1451,11 @@ public:
         // of the same two launches (engine/kernels experts.cuh k_exp_*_mx<T, Q8_0>) instead of 4 launches of its own
         // (TIERLM_Q4X_SHARED_MX=0: the separate products, as before)
         auto mx_t = [](int t) { return t == T_NVFP4 || t == T_MXFP4 || t == T_Q4_K || t == T_Q5_K || t == T_Q3_K || t == T_Q2_K || t == T_IQ4_XS || iq_type(t); };
-        const bool mx = shared_mx && !sh_slot && L.down_s.data && rxi < 0 && L.gate_s.type == T_Q8_0 && L.up_s.type == T_Q8_0 &&
+        // TIERLM_Q4X_SHARED_SPLIT=1 (off): also in a layer whose experts are split between VRAM and RAM, where the shared expert took four launches of its
+        // own (two products, the activation, the add). The picks left to the processor then count as a group nobody reads, as with a shared expert of the routed type.
+        static const bool mx_split = env_asked("TIERLM_Q4X_SHARED_SPLIT");
+        if (mx_split && rxi >= 0 && !mxs_told) { mxs_told = true; std::fprintf(stderr, "engine: the shared expert rides in the experts' two launches in split layers too (TIERLM_Q4X_SHARED_SPLIT=1)\n"); }
+        const bool mx = shared_mx && !sh_slot && L.down_s.data && (rxi < 0 || mx_split) && L.gate_s.type == T_Q8_0 && L.up_s.type == T_Q8_0 &&
                         L.down_s.type == T_Q8_0 && L.up_s.nb1 == L.gate_s.nb1 && mx_t(gm.type) && mx_t(L.down.type);
         const int Fs = (mx || sh_slot) && F2 != F ? F2 : 0, fbw = Fs ? (F > F2 ? F : F2) / 32 : 0;
         if (sh_slot || mx) { ep.shg = (const uint8_t *) L.gate_s.data; ep.shu = (const uint8_t *) L.up_s.data; ep.sh_row_bytes = (int64_t) L.gate_s.nb1; ep.sh_sc_g = ep.sh_sc_u = 1.0f; }
@@ -1473,7 +1488,7 @@ public:
         }
         // (a layer with no expert in VRAM and its shared expert apart: nothing for the card's expert kernels)
         if (xp_half && !xp && !xph_no) { xph_no = true; std::fprintf(stderr, "engine: TIERLM_Q4X_EX_HALF asked for, not used in some layers: %s\n", rxi >= 0 ? "their experts are split between VRAM and RAM, which other kernels run" : "the pipelined kernels don't run them"); }
-        const bool no_vram = rxi >= 0 && ramx[(size_t) rxi].cap < 1 && !sh_slot;
+        const bool no_vram = rxi >= 0 && ramx[(size_t) rxi].cap < 1 && !sh_slot && !mx;
         if (no_vram) {}
         else if (xp && xp_half) {
             if (!xph_told) { xph_told = true; std::fprintf(stderr, "engine: the experts in half-size items (%d and %d blocks fit the card; TIERLM_Q4X_EX_HALF=1)\n", xp_fit_gu, xp_fit_dn); }
@@ -1546,8 +1561,8 @@ public:
             default: return fail(std::string("expert weights of type ") + qtype_info(L.down.type).name);
         }
         if (rxi >= 0) {                                 // every pick in router order, each with its weight, then the shared expert
-            ca.where = r_where; ca.st = pa.st; ca.timeout = r_timeout; ca.wsel = wsel; ca.has_shared = sh_slot ? 1 : 0;
-            ca.sg = sh_slot && L.gate_inp_s.data ? sgraw : nullptr; ca.yd = yd; ca.E = E; ca.topk = NU; ca.nmax = W; ca.n_dev = &cur->n;
+            ca.where = r_where; ca.st = pa.st; ca.timeout = r_timeout; ca.wsel = wsel; ca.has_shared = sh_slot || mx ? 1 : 0;
+            ca.sg = (sh_slot || mx) && L.gate_inp_s.data ? sgraw : nullptr; ca.yd = yd; ca.E = E; ca.topk = NU; ca.nmax = W; ca.n_dev = &cur->n;
             if (ty) { ca.y = ty; ca.y_stride = E; }
             else { ca.X = X; ca.X_stride = (int64_t) HC * E; ca.inj = injf; ca.inj_stride = HC; ca.HC = HC; }
             go("k_mbx_combine", k_mbx_combine<128>, dim3((unsigned) (E / 32)), dim3(128), 0, ca);
@@ -5019,8 +5034,87 @@ public:
         register_ranges(need);
         std::string e2;
         if (!r_sync(stream, e2)) return fail(e2);
+#if !defined(TLM_HOST_EMU)
+        if (env_asked("TIERLM_Q4X_PROBE") && err.empty()) probe();
+#endif
         return err.empty();
     }
+#if !defined(TLM_HOST_EMU)
+    // TIERLM_Q4X_PROBE=1: once a load, what this card and its driver take for the engine's smallest steps, in the log. A check is some 700 launches in one
+    // recorded list and up to 40 words to the processor and back; no Radeon had said what those cost when this was written.
+    void probe() {
+        using clk = std::chrono::steady_clock;
+        auto ms = [](clk::time_point a, clk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+        constexpr int N = 1000, R = 200;
+        void * d = nullptr, * hb = nullptr, * db = nullptr;
+        if (!r_alloc(&d, 64)) return;
+        if (!r_alloc_mapped(&hb, &db, 64)) { r_free(d); std::fprintf(stderr, "engine: probe: no mapped memory\n"); return; }
+        std::string e2;
+        const std::string err0 = err;
+        auto nop = [&] { go("k_probe_nop", k_probe_nop, dim3(1), dim3(32), 0, (int *) d); };
+        nop();
+        bool ok = r_sync(stream, e2);
+        double one_l = 0, one_a = 0, g_l = 1e9, g_a = 1e9, each = 0, trip[2] = {};
+        if (ok) {
+            const auto t0 = clk::now();
+            for (int i = 0; i < N; ++i) nop();
+            const auto t1 = clk::now();
+            ok = r_sync(stream, e2);
+            one_l = ms(t0, t1); one_a = ms(t0, clk::now());
+        }
+        bool graph = false;
+        if (ok) {
+            cudaGraph_t g = nullptr; cudaGraphExec_t gx = nullptr;
+            if (cudaStreamBeginCapture(stream, cudaStreamCaptureModeRelaxed) == cudaSuccess) {
+                for (int i = 0; i < N; ++i) nop();
+                if (cudaStreamEndCapture(stream, &g) == cudaSuccess && g && cudaGraphInstantiateWithFlags(&gx, g, 0) == cudaSuccess) {
+                    graph = true;
+                    for (int t = 0; t < 4 && graph; ++t) {
+                        const auto t0 = clk::now();
+                        graph = cudaGraphLaunch(gx, stream) == cudaSuccess;
+                        const auto t1 = clk::now();
+                        graph = r_sync(stream, e2) && graph;
+                        if (t > 0) { g_l = std::min(g_l, ms(t0, t1)); g_a = std::min(g_a, ms(t0, clk::now())); }   // (the first play is left out)
+                    }
+                    cudaGraphExecDestroy(gx);
+                }
+                if (g) cudaGraphDestroy(g);
+            }
+            if (!graph) (void) cudaGetLastError();
+        }
+        if (ok) {
+            const auto t0 = clk::now();
+            for (int i = 0; i < R && ok; ++i) { nop(); ok = r_sync(stream, e2); }
+            each = ms(t0, clk::now()) * 1000.0 / R;
+        }
+        int late = 0;
+        for (int w = 0; w < 2 && ok; ++w) {                 // the card's clock asked at every look, then at every 32nd
+            volatile uint32_t * box = (volatile uint32_t *) hb;
+            const auto t0 = clk::now();
+            for (int i = 1; i <= R && ok; ++i) {
+                const uint32_t seq = (uint32_t) (w * R + i);
+                go("k_probe_wait", k_probe_wait, dim3(1), dim3(32), 0, (volatile uint32_t *) db, seq, r_timeout > 0 ? r_timeout : mbx_ticks(2000.0), w ? 32 : 1);
+                r_kick(stream);
+                const auto s0 = clk::now();
+                while (box[0] != seq && ms(s0, clk::now()) < 500.0) {}
+                if (box[0] != seq) ++late;                  // (the card's word never came while its kernel ran)
+                std::atomic_thread_fence(std::memory_order_seq_cst);
+                box[1] = seq;
+                std::atomic_thread_fence(std::memory_order_seq_cst);
+                ok = r_sync(stream, e2);
+            }
+            trip[w] = ms(t0, clk::now()) * 1000.0 / R;
+        }
+        (void) r_sync(stream, e2);
+        r_free(d); cudaFreeHost(hb);
+        if (!ok || !err.empty()) { std::fprintf(stderr, "engine: probe: the card did not run it: %s\n", err.empty() ? e2.c_str() : err.c_str()); err = err0; return; }
+        std::fprintf(stderr, "engine: probe: %d empty launches one by one: %.2f ms to hand over, %.2f ms until done (%.1f us each)\n", N, one_l, one_a, one_a * 1000.0 / N);
+        if (graph) std::fprintf(stderr, "engine: probe: the same as one recorded list: %.2f ms to hand over, %.2f ms until done (%.1f us each)\n", g_l, g_a, g_a * 1000.0 / N);
+        else std::fprintf(stderr, "engine: probe: a recorded list of %d launches: the card refused it\n", N);
+        std::fprintf(stderr, "engine: probe: one launch, waited for: %.1f us; with a word to the processor and back: %.1f us, %.1f with the clock asked every 32nd look%s\n",
+                     each, trip[0], trip[1], late ? "; THE CARD'S WORD CAME LATE (its kernel had to give up first)" : "");
+    }
+#endif
     // ---- the card's share of the experts in RAM ----
     // TIERLM_RAMX_SHARE=n: at most n experts a layer and step brought over by the card itself (0 or not set: none, the worker does them all). "auto": 8 where
     // the card reads the PC's memory at 35 GB/s or more, measured at load (PCIe 5.0 x16; slower ones aren't tuned).

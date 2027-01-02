@@ -1,8 +1,10 @@
 // See tmem.h.
 #include "tmem.h"
+#include "backends.h"
 #include "core/gguf_types.h"
 #include "cpu/cpu.h"
 #include "quant.h"
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <cstdio>
@@ -378,6 +380,16 @@ void dev_memory(Device* d, size_t* free, size_t* total) {
         static std::mutex mu;                                            // (the server asks too, while a reply is written)
         std::lock_guard<std::mutex> l(mu);
         if (d->card->refresh().ok()) { *free = d->card->info().vram_free; *total = d->card->info().vram_total; }
+#if defined(_WIN32)
+        // TIERLM_FREE_WINDOWS=1 (off; written for AMD, where the driver's own figure has never been checked against other programs' memory): never more
+        // free than Windows' budget for this program less what it holds. Past that budget Windows moves a program's memory off the card without a word.
+        static const bool by_windows = std::getenv("TIERLM_FREE_WINDOWS") && std::getenv("TIERLM_FREE_WINDOWS")[0] == '1';
+        if (by_windows && *total) {
+            long long budget = -1;
+            const long long own = process_vram_bytes(d->about, &budget);
+            if (own >= 0 && budget > 0 && budget - own < (long long)*free) *free = (size_t)std::max<long long>(0, budget - own);
+        }
+#endif
         return;
     }
 #if defined(_WIN32)
