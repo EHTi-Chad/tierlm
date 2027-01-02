@@ -4,7 +4,7 @@
 
 ## Released
 - **0.9.17 is "Latest"** (Dec 30; NVIDIA RTX 20 to 50). 0.9.12 stays up for AMD, Intel and PCs without a card.
-- Pre-releases: `v0.9.17-amd-test5` (RX 9070 family), `v0.9.17-room-test1` (Chad's laptop; no result yet).
+- Pre-releases: `v0.9.17-amd-test6` (RX 9070 family, Jan 1; replaces test 5; run by nobody yet), `v0.9.17-room-test1` (Chad's laptop; no result yet).
 - On `rebuild`, in no release yet: context memory that can't fit the card is refused before the load; the page shows a VRAM limit;
   the second attention kernel (NVIDIA); Nemotron files too big for VRAM and RAM read through the RAM pool; the AMD work below, all switched off.
 
@@ -21,10 +21,10 @@ Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090.
 other families, the first AMD runs by us. Measured there: a launch costs AMD's driver 0.9 us, so launch counts are not the trouble; the driver's free memory does not see other programs, and Windows'
 figure does count ROCm's memory. So the likely cause of the RX 9070 XT's 69 ms is the card filled past Windows' budget: cured by default on AMD, with small cures for copies and the kick.
 **No card of its own has run it: no speed on an RX 9070 is known.** `rebuild/results/5080-2027-01-01-amd-rocm-read`; plan: `rebuild/plan/amd-speed.md`.
-The test 6 zip is built (`dist\tierlm-0.9.17-amd-test6-windows-rx9070.zip`), starts, and holds nothing private. Not published.
+Test 6 is published as a pre-release; Chad passes the link to the RX 9070 user when he is back.
 
 ## Next, in this order
-1. **Test 6 to someone with an RX 9070** (Chad's word to publish). Then by its result (`amd-speed.md`).
+1. **Test 6's result from an RX 9070**, when it comes. Then by what it says (`amd-speed.md`).
 2. Each family's own test on AMD, on the built-in Radeon, for `MODELS.md`'s "Tested, AMD".
 3. **Muse Glimmer 1.5 30B**, a new family: nothing written yet (`rebuild/plan/muse-glimmer.md`).
 4. A hidden code missed in two of three places of a 65,000-token prompt (5090), then the prompt floor (`5090-2027-01-01-prompts`).
@@ -32,7 +32,7 @@ The test 6 zip is built (`dist\tierlm-0.9.17-amd-test6-windows-rx9070.zip`), sta
 6. On the 5090, 8-bit against 16-bit context memory on the same long prompt (`5090-2026-12-30-chad-0.9.17-q8`).
 
 ## Waiting on Chad
-- **Test 6:** his word to publish the zip as a pre-release, so that someone with an RX 9070 can run it.
+- **Test 6:** the RX 9070 user's copied lines, Task Manager numbers and `logs` folder, once Chad has passed him the link.
 - **His laptop, `room-test1`:** four copied lines (1 quiet, 1 busy, 2 quiet, 2 busy) and both logs.
 - The next release: when, and with what? Update his preview on the 5090?
 - DeepSeek V4's prompt reader on by default? VRAM experts following by default when a model spills to the SSD?
