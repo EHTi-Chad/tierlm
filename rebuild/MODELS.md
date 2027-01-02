@@ -30,7 +30,7 @@ The list comes from the loading code: `kArchs` in `src/model/load.cpp`, `is_enco
 | DeepSeek V2 / V3 / R1, Kimi K2, Moonlight, GLM-4.7-Flash (`deepseek2`) | [x] | [x] | [x] | [x] | [x] | [ ] | [x] | [x] | several connections; experts chosen by groups (the first V2, 236B); guessing not run |
 | DeepSeek V4 Flash (`deepseek4`) | [x] | [x] | [x] | [x] | [x] | [ ] | [x] | [x] | several connections; guessing, its MTP block; its reader of whole prompts is off by default (`TIERLM_D4_PREFILL=1`) |
 | Nemotron 3.5 Bolt, Super (`nemotron_h_moe`) | [x] | [x] | [x] | [x] | [x] | [ ] | [x] | [x] | several connections; pictures |
-| Nemotron 3 Ultra 550B (`nemotron_h_moe`) | [x] | [x] | [x] | [ ] | [x] | [ ] | [ ] | [ ] | never loaded; 27.7 GB besides its experts must fit the card, so not on 24 GB and less (`5090-2027-01-01-nemotron-ultra`) |
+| Nemotron 3 Ultra 550B (`nemotron_h_moe`) | [x] | [x] | [x] | short questions | [x] | [ ] | short questions | short questions | 27.7 GB besides its experts must fit the card, so not on 24 GB and less (`5090-2027-01-01-nemotron-ultra`) |
 | Inkling 2 (`inkling2`, `inkling2_loop`) | [x] | [x] | [x] | [x] | [x] | [ ] | [x] | [x] | several connections; guessing not run |
 | SenseNova-Loop (`sensenova_loop`) | [x] | [x] | [x] | [x] | [x] | [ ] | [x] | [x] | pictures |
 | Flint (`flint`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |

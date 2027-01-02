@@ -1,0 +1,11 @@
+19:32:00 before: card 1790 MiB, 30398 MiB | RAM free 55863 MB
+19:34:15 load 134 s: {"device":"CUDA0 (NVIDIA GeForce RTX 5090)","load_s":134.2695875,"ok":true} | card 31453 MiB, 735 MiB | least RAM free 6293 MB
+19:35:00 45 s {'type': 'done', 'n_prompt': 28, 'prompt_s': 36.850355, 'n_gen': 7, 'gen_tps': 0.8981606900830331, 'error': None} 
+   Q: What is the capital of France? Answer in one sentence. 
+   A: 'The capital of France is Paris.'
+19:35:49 49 s {'type': 'done', 'n_prompt': 32, 'prompt_s': 45.0114905, 'n_gen': 3, 'gen_tps': 0.7511532267702297, 'error': None} 
+   Q: What is 17 times 23? Answer with the number only. 
+   A: '391'
+19:37:25 95 s {'type': 'done', 'n_prompt': 27, 'prompt_s': 39.600974, 'n_gen': 60, 'gen_tps': 1.077552980411062, 'error': None} 
+   Q: Explain in three sentences why the sky is blue. 
+   A: "Sunlight contains all colors of the rainbow, but gas molecules in Earth's atmosphere scatter shorter wavelengths (blue and violet) more efficiently than longer wavelengths (red and orange). This phenomenon, known as Rayleigh scattering, redirects blue light in all directions, making it appear to come from every part of the"

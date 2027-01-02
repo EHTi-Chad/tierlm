@@ -112,6 +112,7 @@ struct Placement {
     // Split layers whose experts outside VRAM stay in the model's file (cold_mapped_layers), as they were at load. Only for showing: they are
     // not in cpu_weights or ssd_weights, which decide things.
     uint64_t file_weights = 0;                   // bytes of those experts
+    bool pool_whole = false;                     // layers with no expert in VRAM are read through the pool too
     uint64_t pool_bytes = 0;                     // the RAM pool that holds the ones used last (0: none)
     uint64_t file_rest = 0;                      // bytes of the ones the pool had no room for: read from the drive when picked
     int file_experts = 0, file_rest_experts = 0; // how many of each

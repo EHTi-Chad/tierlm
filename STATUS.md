@@ -1,6 +1,6 @@
 # tierlm: status
 
-**As of Jan 1, 2027, 6:30 PM (Toronto), on `rebuild`.** Written on the 5090 PC.
+**As of Jan 1, 2027, 7:45 PM (Toronto), on `rebuild`.** Written on the 5090 PC.
 
 ## Released
 - **0.9.17 is "Latest"** (Dec 30; NVIDIA RTX 20 to 50). Checked on the 5090, the 5080 and Chad's 3070 laptop.
@@ -21,9 +21,9 @@ Qwen4-35B-A3B NVFP4, 256K, f16, RTX 5090.
 | ms a check | 6.5 | about 7.2 | 7.22 | |
 
 ## Current task
-**Two pieces, both waiting for the 5090:**
-- **Nemotron 3 Ultra 550B** (UD-Q2_K_XL, 202 GB, on `G:`): our Nemotron code takes its sizes now; compiled for every card, its kernels checked on
-  the processor. Never loaded: Chad tests it with `C:\dev\referee\nemotron-ultra\start-ultra.bat` (`5090-2027-01-01-nemotron-ultra`).
+**Two pieces:**
+- **Nemotron 3 Ultra 550B** (UD-Q2_K_XL, 202 GB, on `G:`) runs on the 5090 from VRAM, RAM and SSD: three short questions right, 1.08 tok/s,
+  128K, f16. Chad's own test is open: `C:\dev\referee\nemotron-ultra\start-ultra.bat`. Nothing long tried (`5090-2027-01-01-nemotron-ultra`).
 - **Prompts on the 5090** (Qwen4 NVFP4, 256K, f16): floor 20,000 tok/s. 8,192 tokens at once is only 4% faster than 4,096. 0.3 to 0.5 s of a
   65,000-token prompt goes outside the card's work; a fix is written, off and never run (`TIERLM_Q4X_HOST_FAST=1`).
   **A hidden code was missed in two of three places in that test:** an unclear question or a fault, not settled (`5090-2027-01-01-prompts`).

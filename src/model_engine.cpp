@@ -162,6 +162,14 @@ struct Q4xBox {
     tlm::cpu::ExpertScratch pairs;               // (a prompt's experts on the processor: Options::ram_pairs)
     std::vector<int32_t> pair_ids;
     RamPool* pool = nullptr;                     // the model's RAM pool (the split layers' ramx point to it too)
+    size_t fetch_bytes = 0;                      // Options::ram_fetch_bytes with a pool
+    // a layer whole in RAM beside the pool (its experts of another size, place::Input::pool_whole), or null
+    const Q4xRamx* beside(int layer) const { for (const Q4xRamx& r : ramx) if (r.layer == layer) return r.pool || r.cpu.ahead ? nullptr : &r; return nullptr; }
+    static size_t beside_bytes(const Q4xRamx& r) {
+        size_t n = 0;
+        for (const tlm::cpu::ExpertMat* w : {&r.cpu.gate_up, &r.cpu.gate, &r.cpu.up, &r.cpu.down}) if (w->base) n += (w->es + 4095) & ~(size_t)4095;
+        return n;
+    }
 };
 std::vector<Q4xRamx> q4x_ramx;                   // (set by engine_make just before tlm_create_; moved into the box)
 // The processor's threads for the part in RAM: the panel's "CPU threads" (0: not said, the physical cores), one of them
@@ -374,12 +382,16 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len) {
         // a RAM pool: its experts move, so they are copied out, from the pool or the drive, a batch at a time
         for (const Q4xRamx& r : b->ramx) if (r.pool && !b->pool) b->pool = r.pool->pool;
         bool pooled = b->pool && b->pool->prompts_at_once;
-        for (const Q4xRamx& r : b->ramx) pooled = pooled && (r.pool || b->pool->knows(r.layer));     // (knows: a layer whole on the drive, read through it)
+        // (knows: a layer whole on the drive, read through it. A layer whole in RAM beside the pool, its experts of another size: copied from where it lies)
+        for (const Q4xRamx& r : b->ramx) pooled = pooled && (r.pool || b->pool->knows(r.layer) || (!r.cpu.ahead && !r.cpu.up.at && !r.cpu.down.at && r.cpu.down.base));
         if (pooled) {
             o.ram_expert_user = b;
             o.ram_fetch_bytes = b->pool->slot_bytes();
+            for (const Q4xRamx& r : b->ramx) if (!b->pool->knows(r.layer)) o.ram_fetch_bytes = std::max(o.ram_fetch_bytes, b->beside_bytes(r));
+            b->fetch_bytes = o.ram_fetch_bytes;
             o.ram_here = [](void* u, int layer, int e) {
-                return ((Q4xBox*)u)->pool->has(layer, e);
+                const auto* const bx = (Q4xBox*)u;
+                return bx->pool->knows(layer) ? bx->pool->has(layer, e) : bx->beside(layer) != nullptr;
             };
             o.ram_pairs = pairs;
             o.ram_used = [](void* u, int layer, const int* experts, int n) {
@@ -388,6 +400,13 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len) {
             o.ram_locked = [](void* u, int layer, int e) { return ((Q4xBox*)u)->pool->locked(layer, e); };
             o.ram_at = [](void* u, int layer, int e, const uint8_t** part) {
                 const RamPool* const pool = ((Q4xBox*)u)->pool;
+                if (!pool->knows(layer)) {
+                    const Q4xRamx* const r = ((Q4xBox*)u)->beside(layer);
+                    if (!r || e < 0 || e >= (int)r->ram_index.size() || r->ram_index[(size_t)e] < 0) return false;
+                    const tlm::cpu::ExpertMat* const w[4] = {&r->cpu.gate_up, &r->cpu.gate, &r->cpu.up, &r->cpu.down};
+                    for (int k = 0; k < 4; ++k) part[k] = w[k]->base ? w[k]->expert(r->ram_index[(size_t)e]) : nullptr;
+                    return true;
+                }
                 if (!pool->has(layer, e)) return false;
                 for (int k = 0; k < 4; ++k) { const uint8_t* const* at = pool->at(layer, k); part[k] = at ? at[e] : nullptr; }
                 return true;
@@ -395,7 +414,25 @@ void* q4x_open(int dev, tlm::q4x::Model& m, char* err, size_t err_len) {
             o.ram_fetch = [](void* u, int layer, const int* experts, int n, uint8_t* dst, const uint8_t* (*part)[4]) {
                 {
                     RamPool* const pool = ((Q4xBox*)u)->pool;
-                    if (!pool->knows(layer)) return false;
+                    if (!pool->knows(layer)) {                    // (whole in RAM beside the pool)
+                        const Q4xBox& bx = *(Q4xBox*)u;
+                        const Q4xRamx* const r = bx.beside(layer);
+                        if (!r) return false;
+                        const tlm::cpu::ExpertMat* const w[4] = {&r->cpu.gate_up, &r->cpu.gate, &r->cpu.up, &r->cpu.down};
+                        for (int i = 0; i < n; ++i) {
+                            const int at = experts[i] >= 0 && experts[i] < (int)r->ram_index.size() ? r->ram_index[(size_t)experts[i]] : -1;
+                            if (at < 0) return false;
+                            uint8_t* to = dst + (size_t)i * bx.fetch_bytes;
+                            for (int k = 0; k < 4; ++k) {
+                                part[i][k] = nullptr;
+                                if (!w[k]->base) continue;
+                                std::memcpy(to, w[k]->expert(at), w[k]->es);
+                                part[i][k] = to;
+                                to += (w[k]->es + 4095) & ~(size_t)4095;
+                            }
+                        }
+                        return true;
+                    }
                     try { pool->fetch(layer, experts, n, (char*)dst, part); return true; }
                     catch (const std::exception& e) { std::fprintf(stderr, "RAM pool: %s\n", e.what()); return false; }
                 }
@@ -585,7 +622,7 @@ std::string Model::engine_latent_experts(int i, void* layer, int NE) {
     r.cpu.xw = r.cpu.d = hp.latent; r.cpu.ff = (int)rd->ne[0];
     r.cpu.up = em(ru); r.cpu.down = em(rd);
     r.cpu.act = tlm::cpu::Act::Relu2; r.cpu.clamp = hp.relu2_clamp;
-    if (pool_ && split && y.cold_mapped) {
+    if (pool_ && (split ? y.cold_mapped : pool_->knows(i) && place_.pool_whole)) {   // (not split: no expert of the layer in VRAM, LoadState::sec_pool)
         r.pool = std::make_shared<PoolJob>(PoolJob{pool_.get(), i});
         r.cpu.ahead = pool_ahead; r.cpu.ahead_user = r.pool.get();
         r.cpu.up.at = pool_->at(i, 2); r.cpu.down.at = pool_->at(i, 3);

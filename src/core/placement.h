@@ -70,6 +70,7 @@ struct Input {
     int cold_forced = -1;           // TIERLM_COLD_MAPPED
     bool cold_all = false;          // RAM too small for the split layers' RAM parts: every one of them read from the file (the busiest kept in RAM, ssd_keep.h)
     bool cold_when_short = false;   // ... already when they don't fit the RAM that is free now, not only when the PC's RAM could never hold them
+    bool pool_whole = false;        // ... and the layers with no expert in VRAM too: a model whose experts don't fit RAM keeps the ones used last of every layer (the RAM pool)
     bool test_ram_free_set = false; // TIERLM_TEST_RAM_FREE_MB
     int64_t test_ram_free_mb = 0;
     // ---- model ----
@@ -131,6 +132,7 @@ struct Plan {
     int vram_reserve_mb = -1;       // -1: no card
     bool ssd_planned = false;       // the drive was considered (ssd_layers is set)
     int ssd_layers = 0, cold_mapped_layers = 0;
+    bool pool_whole = false;        // the layers in on_ssd are read through the RAM pool (Input::pool_whole)
     bool ssd_ngram = false;
     bool ram_set = false;           // ram_need and ram_free are set
     uint64_t ram_need = 0, ram_free = 0;

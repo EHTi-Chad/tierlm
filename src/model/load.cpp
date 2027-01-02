@@ -2116,6 +2116,9 @@ void Model::LoadState::sec_placement() {
         in.kv_row = hp.deepseek() && m->tlm_on_ && m->tlm_v2_ && opt.parallel <= 1;
         in.cold_all = pool_ok;
         in.cold_when_short = (pool_ok && q4) || opt.ram_short;
+        // (Nemotron 3 Ultra: 27.7 GB besides its experts leaves a 32 GB card room for 84 of 24,576, in 4 of its 48 expert layers; the other 44 were left to
+        // Windows' file cache, which took the PC's last RAM. TIERLM_POOL_WHOLE=0: as before)
+        in.pool_whole = pool_ok && hp.mamba && G == 1 && !off("TIERLM_POOL_WHOLE");
         if (live && want && G == 1 && cuda_like(tmem::queue_name(m->gpus_[0]))) {
             const CardMem cm = card_mem(m->gpus_[0]);
             lend_alloc = cm.alloc; lend_dev = cm.dev; lend_gran = cm.granule;
@@ -2430,6 +2433,7 @@ void Model::LoadState::sec_placement() {
 
 // ---- the SSD tier: what goes to the drive (decided in place::plan_placement) ----
 void Model::LoadState::sec_ssd() {
+    m->place_.pool_whole = plan.pool_whole;
     if (plan.ssd_planned) m->place_.ssd_layers = plan.ssd_layers;
     if (plan.ssd_ngram) m->place_.ssd_ngram = true;
     m->place_.cold_mapped_layers += plan.cold_mapped_layers;
@@ -2831,6 +2835,8 @@ void Model::LoadState::sec_pool() {
     const int E = hp.n_expert;
     auto pool = std::make_unique<RamPool>();
     std::vector<std::pair<int, int>> first;
+    uint64_t whole_bytes = 0;
+    int whole_n = 0;
     for (const LiveLayer& ll : m->live_) {
         if (!ll.mapped) return;
         const Layer& y = m->layers_[(size_t)ll.layer];
@@ -2849,7 +2855,7 @@ void Model::LoadState::sec_pool() {
         for (int e = 0; e < hp.n_expert_at(ll.layer); ++e) if (ll.slot_of[(size_t)e] < 0) first.push_back({ll.layer, e});
     }
     // DeepSeek V4's prompt reader takes every layer's experts from here: those of the layers left whole on the drive too (replies read them as before)
-    if (const char* v4p = std::getenv("TIERLM_D4_PREFILL"); hp.dsv4 && v4p && v4p[0] == '1')
+    if (const char* v4p = std::getenv("TIERLM_D4_PREFILL"); plan.pool_whole || (hp.dsv4 && v4p && v4p[0] == '1'))
         for (int i = 0; i < hp.n_layer; ++i) {
             const Layer& y = m->layers_[(size_t)i];
             if (!y.ssd || pool->knows(i)) continue;
@@ -2865,7 +2871,12 @@ void Model::LoadState::sec_pool() {
                     }
                 all = all && parts[k].file >= 0;
             }
-            if (all) pool->add_layer(i, E, parts, true);
+            if (!all) continue;
+            pool->add_layer(i, E, parts, !plan.pool_whole);          // (pool_whole: replies read them through the pool too, engine_latent_experts)
+            if (!plan.pool_whole) continue;
+            for (int e = 0; e < hp.n_expert_at(i); ++e) first.push_back({i, e});
+            whole_n += hp.n_expert_at(i);
+            for (const Tensor* x : t) if (x) whole_bytes += tmem::bytes(x);
         }
     // the busiest first, by what earlier use taught (none yet: some of every layer)
     const std::vector<float>& u = opt.expert_usage;
@@ -2924,6 +2935,10 @@ void Model::LoadState::sec_pool() {
     {
         Placement& pl = m->place_;
         pl.pool_bytes = s.bytes;
+        if (whole_n > 0) {                                           // (counted as the split layers' are: what the pool holds isn't on the drive)
+            pl.ssd_weights -= std::min(pl.ssd_weights, whole_bytes);
+            pl.file_weights += whole_bytes; pl.file_experts += whole_n;
+        }
         pl.file_rest_experts = std::max(0, pl.file_experts - s.held);
         pl.file_rest = pl.file_experts > 0 ? (uint64_t)((double)pl.file_weights * pl.file_rest_experts / pl.file_experts) : 0;
     }
@@ -2933,7 +2948,7 @@ void Model::LoadState::sec_pool() {
     // The replies' loss is the reader's memory: where experts have it between prompts (prompt_lend_), Qwen3-Coder-Next's replies lose nothing, so at once
     const char* const pp = std::getenv("TIERLM_POOL_PREFILL");
     const char* const v4p = std::getenv("TIERLM_D4_PREFILL");             // (DeepSeek V4: its own switch says so. 1,407 tokens in 29 s against 73, replies 2 to 15% slower)
-    pool->prompts_at_once = pp && *pp ? pp[0] != '0' : (hp.dsv4 && v4p && v4p[0] == '1') || m->prompt_lend_ || (double)s.held >= 0.9 * (double)first.size();
+    pool->prompts_at_once = pp && *pp ? pp[0] != '0' : (hp.dsv4 && v4p && v4p[0] == '1') || m->prompt_lend_ || plan.pool_whole || (double)s.held >= 0.9 * (double)first.size();
     if (!pool->prompts_at_once) std::fprintf(stderr, "RAM pool: prompts are read 16 tokens at a time (%s)\n", pp && *pp ? "TIERLM_POOL_PREFILL=0" : "many experts are on the drive, and replies are faster this way; TIERLM_POOL_PREFILL=1: at once");
     m->pool_ = std::move(pool);
     m->lend_after_prompt_ = true;                                    
@@ -3605,7 +3620,7 @@ void Model::LoadState::sec_bind() {
     }
     // The SSD tier's keep set (ssd_keep.h): the busiest of the experts on the drive locked in RAM, up to what's free
     // beyond a margin (a quarter of RAM, at most 4 GB) and at most what's on the drive.
-    if (m->place_.cold_mapped_layers > 0 && m->live_.size() && m->live_[0].mapped) sec_pool();
+    if (plan.pool_whole || (m->place_.cold_mapped_layers > 0 && m->live_.size() && m->live_[0].mapped)) sec_pool();
     if (m->place_.ssd_weights > 0 && SsdKeep::enabled()) {
         auto keep = std::make_unique<SsdKeep>();
         size_t on_drive = 0;

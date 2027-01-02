@@ -560,13 +560,29 @@ Plan plan_placement(const Input& in, const Io& io) {
             std::set<int> moved;
             std::set<int> ssd_layer_set;
             int taken = 0;
+            const size_t ram_all = ram_need;                          // (every weight the card leaves, before any goes to the drive)
+            // Every expert layer through the RAM pool (Input::pool_whole), but for one whose experts are larger than the rest: the pool's places are all
+            // one size, so it stays whole in RAM while such layers take no more than a quarter of what there is
+            size_t usual = 0, odd = 0;
+            if (in.pool_whole && forced < 0 && force_cold <= 0 && ram_all > ram_budget) {
+                std::vector<size_t> by;
+                for (const Cand& c : order) if (c.experts && c.layer >= 0) by.push_back(c.bytes / (size_t)std::max(1, in.experts_at(c.layer)));
+                if (!by.empty()) { std::sort(by.begin(), by.end()); usual = by[by.size() / 2]; p.pool_whole = true; }
+            }
+            auto larger = [&](const Cand& c) { return c.bytes / (size_t)std::max(1, in.experts_at(c.layer)) > usual + usual / 16; };
+            if (p.pool_whole) for (const Cand& c : order) if (c.experts && c.layer >= 0 && larger(c)) odd += c.bytes;
             for (const Cand& c : order) {
+                if (p.pool_whole && c.experts && c.layer >= 0 && larger(c) && odd <= ram_budget / 4) continue;
                 // Tables looked up by row (the n-gram table) go to the drive once RAM is short; expert layers only when
                 // they can't fit at all (more than the PC's RAM less 6 GB or 12%), and never past what Windows can
                 // promise. Below 48 GB of RAM not at all: there expert layers go to the drive like the rest.
                 const size_t keep = std::max((size_t)6 << 30, (size_t)(total_ram * 0.12));
                 size_t relaxed = total_ram >= ((size_t)48 << 30) && total_ram > keep ? total_ram - keep : 0;
                 if (in.commit_known && in.commit_avail > 0) relaxed = std::min(relaxed, in.commit_avail > ((uint64_t)4 << 30) ? (size_t)(in.commit_avail - ((uint64_t)4 << 30)) : (size_t)0);
+                // (a model that reads from the drive whatever RAM does, on the engine: the RAM free now decides. Nemotron 3 Ultra filled a 64 GB PC to
+                // its last 0.6 GB, and Windows paged its experts out and in again)
+                if (in.cold_when_short && ram_all > relaxed) relaxed = 0;
+                if (!(p.pool_whole && c.experts && c.layer >= 0))
                 if (forced >= 0 ? taken >= forced : ram_need <= (c.layer < 0 ? table_budget : std::max(ram_budget, relaxed))) break;
                 for (int it : c.t) { moved.insert(it); on_ssd.push_back(it); ram_need -= std::min(ram_need, (size_t)p.items[it].cpu_bytes); }
                 if (c.layer >= 0) ssd_layer_set.insert(c.layer); else p.ssd_ngram = true;
@@ -581,7 +597,7 @@ Plan plan_placement(const Input& in, const Io& io) {
             // aren't in the file to read from): the least-used layers' RAM parts become the file's own expert tensors,
             // read where they are, as used. Only when it can't fit at all (more than the PC's RAM less 3 GB).
             // (cold_when_short: the RAM free now decides. The rest would be loaded into RAM that isn't there, and paged)
-            const bool cannot_fit = (total_ram && ram_need + ((size_t)3 << 30) > total_ram) || (in.cold_when_short && ram_budget && ram_need > ram_budget);
+            const bool cannot_fit = (total_ram && ram_need + ((size_t)3 << 30) > total_ram) || (in.cold_when_short && ram_budget && ram_need > ram_budget) || p.pool_whole;
             if (((forced < 0 && cannot_fit && force_cold != 0) || force_cold > 0) && !p.hot.empty()) {   // (TIERLM_COLD_MAPPED=0: never)
                 std::map<int, HotLayer*> by_id;                       // (load_once kept them in a map by layer)
                 for (HotLayer& hl : p.hot) by_id[hl.layer] = &hl;

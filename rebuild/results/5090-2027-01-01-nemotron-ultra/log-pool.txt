@@ -1,0 +1,26 @@
+19:32:02  RAM: a model larger than the card: 95.2 GB wanted, Windows could promise 83.2 of 99.5; a larger page file asked for: 95.4
+19:32:02  VRAM: 30991 of 32579 MB free now; keeping 1942 MB: 640 for other programs, the rest for the engine
+19:32:02  context memory: all of it kept at load (weights on the drive with room for 65536 tokens)
+19:32:02  RAM: 5.6 GB of weights pinned
+19:32:02  SSD tier: 47 layers, 169.5 GB, read as needed from G:\Models\unsloth\NVIDIA-Nemotron-3-Ultra-550B-A55B-GGUF\UD-Q2_K_XL\NVIDIA-Nemotron-3-Ultra-550B-A55B-UD-Q2_K_XL-00005-of-00006.gguf
+19:32:52  RAM pool: 6283 of the 24064 experts outside VRAM in 44.3 GB of RAM, the ones used last; the rest read from the drive when picked (filled in 23.8 s)
+19:32:52  RAM: the engine: 5.1 GB wanted, Windows could promise 3.7 of 99.5; a larger page file asked for: 5.2
+19:32:53  engine: prompts: dense weights (Q6_K) unpacked once a piece (67 MB on the card)
+19:32:53  engine: long prompts: read by the new engine, 2048 tokens at once, 1.60 GB of working memory (experts in RAM copied over as picked)
+19:32:53  engine: replies run the nemotron_h_moe step (108 layers on CUDA0)
+19:32:53  engine: ready (it took 1784 MB of the card)
+19:32:53  VRAM: 1116 MB of the card free after the load (640 MB are left for other programs, 96 for the first replies)
+19:34:15  VRAM: 1149 MB of the card free after a 2048-token prompt step (1942 MB kept free at load)
+19:34:15  loaded G:\Models\unsloth\NVIDIA-Nemotron-3-Ultra-550B-A55B-GGUF\UD-Q2_K_XL\NVIDIA-Nemotron-3-Ultra-550B-A55B-UD-Q2_K_XL-00001-of-00006.gguf (nemotron_h_moe, chatml chat format) on CUDA0 (NVIDIA GeForce RTX 5090), 50.0 GB in RAM (108 of 108 layers' attention and 60 of 108 layers' experts in VRAM) in 134.3s
+19:34:52  chat: 28 prompt tokens, 0 reused from the cache, 28 read at 1 tok/s
+19:35:00  reply: 7 tokens at 0.9 tok/s (end)
+19:35:00  reply: VRAM experts did 0% of this reply's expert work
+19:35:00  reply: RAM pool: 1734.1 experts a word from RAM, 4502.9 from the drive (17069.8 ms a word)
+19:35:45  chat: 32 prompt tokens, 0 reused from the cache, 32 read at 1 tok/s
+19:35:49  reply: 3 tokens at 0.8 tok/s (end)
+19:35:49  reply: VRAM experts did 0% of this reply's expert work
+19:35:49  reply: RAM pool: 2374.7 experts a word from RAM, 3971.7 from the drive (14971.8 ms a word)
+19:36:29  chat: 27 prompt tokens, 0 reused from the cache, 27 read at 1 tok/s
+19:37:25  reply: 60 tokens at 1.1 tok/s (length)
+19:37:25  reply: VRAM experts did 0% of this reply's expert work
+19:37:25  reply: RAM pool: 915.3 experts a word from RAM, 354.3 from the drive (1336.0 ms a word)

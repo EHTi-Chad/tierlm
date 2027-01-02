@@ -54,6 +54,7 @@ it is here already in other words. The full list up to Dec 28, 2026, with every 
 
 ## Experts in RAM and on the SSD
 - What was used last matters more than what is used most. Smarter rules were no better; more room is what helps.
+- A plan goes by the RAM that is free, not by what the PC has. One the model can't fit anyway gains nothing from filling it.
 - Leaving RAM experts to Windows' file cache is slow and starves the PC. Write an outgoing VRAM expert to RAM, or it comes
   back from the drive. Read an expert in one piece.
 - Copy experts to the card through small pinned buffers that stay in the processor's cache (14 to about 22 GB/s).
