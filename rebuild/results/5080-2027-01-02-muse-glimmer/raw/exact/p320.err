@@ -1,0 +1,11 @@
+graphics card: NVIDIA GeForce RTX 5080 (CUDA0)
+sliding-window layers: a ring of 3088 tokens per conversation instead of the whole context
+VRAM: 14985 of 16275 MB free now; keeping 1759 MB: 512 for other programs, the rest for the engine
+RAM: 2.7 GB of weights pinned
+engine: prompts: dense weights (Q3_K) unpacked once a piece (33 MB on the card)
+engine: long prompts are read 2048 tokens at once (1016 MB on the card)
+engine: replies run the muse-glimmer step (52 layers on CUDA0)
+engine: ready (it took 1048 MB of the card)
+VRAM: 4301 MB of the card free after the load (512 MB are left for other programs, 96 for the first replies)
+context: 4096 tokens
+VRAM: 4295 MB of the card free after a 256-token prompt step (1759 MB kept free at load)

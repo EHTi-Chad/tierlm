@@ -47,9 +47,9 @@ Start from Gemma 3's path (`engine/families/gemma4/g4_recipe.inc`): norms before
 - The exact answer: a Muse branch in `rebuild/referee/plain_ref.cpp`, whose decoder lacks Q2_K, Q3_K and IQ4_XS.
 
 ## Order of work
-1. Read the file's own keys first: the page may be wrong.
-2. Right answers against an exact reference.
-3. Fast prompts.
-4. RAM and SSD spill.
+1. Read the file's own keys first: the page may be wrong. **Done.**
+2. Right answers against an exact reference. **Done for texts inside the window** (`rebuild/results/5080-2027-01-02-muse-glimmer`): the layer on Gemma 3's path (`hp.muse`, `m.muse`), the chat format in `tools/muse.h`. Off unless `TIERLM_MUSE=1`.
+3. Fast prompts. **Read 2,048 at once**: 876 tok/s on an RTX 5080 against 300 (`TIERLM_MUSE_PREFILL=0`: off). Slow beside other families: the small weight types are unpacked piece by piece.
+4. RAM and SSD spill. **Both load and write right text** (same results folder); not on a PC truly short of RAM.
 5. DFlash guessing.
 6. Pictures last.

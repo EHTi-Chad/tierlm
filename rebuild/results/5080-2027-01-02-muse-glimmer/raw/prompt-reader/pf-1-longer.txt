@@ -1,0 +1,10 @@
+<think>Summarise in ten plain sentences. Need produce exactly ten sentences? Probably ten plain sentences. Summarize document. Must be concise, plain. Ensure 10 sentences count.
+
+Craft 10 sentences covering tierlm MoE placement, tiers, own code vs ggml, token production, families, hybrid, gpt-oss, caching, embeddings/vision, speculative decoding etc.
+
+Count sentences carefully.
+
+1 Tierlm runs mixture-of-experts models by keeping small always-used parts in VRAM and placing individual experts in VRAM, RAM, or SSD according to use.
+2 Its own code handles loading, tokenizing, planning placement, model graphs, KV cache, vision, embeddings, and the server, while borrowed ggml supplies math kernels and backends.
+3 Each token passes through embedding, attention with a KV cache, a router choosing a few experts, and an output layer, then repeats with only the new token processed.
+4 It supports many families including Llama, Qwen

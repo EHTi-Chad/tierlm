@@ -1,0 +1,54 @@
+<think>Write complete Python CLI todo app with argparse, JSON file store, due dates, priorities, search and unit tests. Write out all code in full.
+
+Need provide files? Probably single file? Provide todo.py and test_todo.py. Complete.
+
+Make argparse subcommands: add, list, done, delete, search, edit? Priorities high/medium/low, due date ISO.
+
+JSON store class.
+
+Unit tests using unittest, tempfile.
+
+Provide full code in code blocks.
+
+Ensure runnable.
+
+Probably structure.
+
+Deliver.</think>
+
+Here is a complete, runnable Python CLI todo app. It uses only the standard library.
+
+### Project Structure
+
+```
+todo_app/
+├── todo.py          # The application
+└── test_todo.py    # Unit tests
+```
+
+### 1. `todo.py`
+
+```python
+#!/usr/bin/env python3
+"""
+Todo CLI App
+Features:
+- argparse subcommands: add, list, done, delete, search, edit
+- JSON file store
+- Due dates (YYYY-MM-DD)
+- Priorities: high, medium, low
+- Search by text
+"""
+
+import argparse
+import json
+import os
+import sys
+from datetime import datetime, date
+
+DEFAULT_STORE = os.path.expanduser("~/.todo.json")
+PRIORITIES = ["high", "medium", "low"]
+PRIORITY_ORDER = {"high": 0, "medium": 1, "low": 2}
+
+
+def parse_date

@@ -529,12 +529,24 @@ __global__ void __launch_bounds__(128) k_g4_silu_mul_q(const float * g, const fl
     }
 }
 
+// Muse Glimmer's prompts read at once: queries and gates, each [c][n_head * hd] side by side in src ([c][2 aw]: q, then the gates), into the layout
+// the attention kernels read, head h's query at h * 2 hd and its gate at h * 2 hd + hd. Grid (n_head, n), hd threads.
+__global__ void __launch_bounds__(256) k_muse_qg(const float * src, float * qg, int n_head, int hd) {
+    tlm_pdl_wait();
+    tlm_pdl_trigger();
+    const int h = (int) blockIdx.x, d = (int) threadIdx.x;
+    const size_t row = (size_t) blockIdx.y * 2 * n_head * hd;
+    qg[row + (size_t) h * 2 * hd + d] = src[row + (size_t) h * hd + d];
+    qg[row + (size_t) h * 2 * hd + hd + d] = src[row + (size_t) n_head * hd + (size_t) h * hd + d];
+}
+
 // logits[c][v] = cap * tanh(scale * logits[c][v] * (1 / cap)) (Muse Glimmer: the logits scaled, then capped). Grid (V / 256 + 1, kWinMax), 256 threads.
-__global__ void __launch_bounds__(256) k_g4_softcap_s(float * lg, int stride, int V, float cap, float scale, const Step * st) {
+// n > 0: that many rows (a prompt read at once), else the step's.
+__global__ void __launch_bounds__(256) k_g4_softcap_s(float * lg, int stride, int V, float cap, float scale, const Step * st, int n) {
     tlm_pdl_wait();
     tlm_pdl_trigger();
     const int c = (int) blockIdx.y, i = (int) (blockIdx.x * blockDim.x + threadIdx.x);
-    if (c >= step_n(st) || i >= V) return;
+    if (c >= (n > 0 ? n : step_n(st)) || i >= V) return;
     float * x = lg + (size_t) c * stride + i;
     const float v = *x * scale;
     *x = cap > 0.0f ? k_tanh(v * (1.0f / cap)) * cap : v;

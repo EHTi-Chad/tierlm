@@ -1,0 +1,5 @@
+<think>Summarise in five plain sentences. Need 5 sentences only. Plain. Cover main: tierlm own engine, speeds, models, features, download free.
+
+Ensure exactly five sentences.</think>
+
+Tierlm is a free, open-source, from-scratch C++ and CUDA engine for running large language models on Windows NVIDIA RTX 20 to 50 graphics cards, with no ggml or llama.cpp. It supports nineteen model families from GGUF files, including Qwen, Llama, Gemma, DeepSeek, and Mistral, through a chat page and an OpenAI-compatible API. On an RTX 5090, Qwen4-35B-A3B in NVFP4 writes code at up to 689.5 tokens per second and reads long prompts at over 18,000 tokens per second. Models larger than VRAM still run by using VRAM first, then RAM, then the SSD, and speculative drafting makes code generation especially

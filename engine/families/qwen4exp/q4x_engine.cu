@@ -4201,8 +4201,13 @@ public:
             } else if (m.mla) {
                 if (!mla_pf(L, n, pos0)) return false;
             } else {
-                const int D = m.qsa_dim, QH = m.qsa_heads, gated = gate_of(L), qs = (1 + gated) * nh * hd;
-                if (!gemm_cut(L.wq, hqp, E / 32, E, qgp, qs, n, "attention q") || !gemm_cut(L.wk, hqp, E / 32, E, kkp, nkv * hd, n, "attention k") ||
+                const bool mgate = m.muse && L.g4.gate.data;            // (Muse Glimmer: the gate is a matrix of its own)
+                const int D = m.qsa_dim, QH = m.qsa_heads, gated = mgate ? 1 : gate_of(L), qs = (1 + gated) * nh * hd;
+                if (mgate) {                                                // q and the gates side by side (in the feed-forward part's buffer, free here), then head by head
+                    if (!gemm_cut(L.wq, hqp, E / 32, E, shgup, qs, n, "attention q") || !gemm_cut(L.g4.gate, hqp, E / 32, E, shgup + nh * hd, qs, n, "attention gate")) return false;
+                    go("k_muse_qg", g4::k_muse_qg, dim3((unsigned) nh, (unsigned) n), dim3(hd), 0, (const float *) shgup, qgp, nh, hd);
+                }
+                if ((!mgate && !gemm_cut(L.wq, hqp, E / 32, E, qgp, qs, n, "attention q")) || !gemm_cut(L.wk, hqp, E / 32, E, kkp, nkv * hd, n, "attention k") ||
                     !gemm_cut(L.wv, hqp, E / 32, E, vvp, nkv * hd, n, "attention v")) return false;
                 pf_fine("q, k, v");
                 static const bool ix_f = !(std::getenv("TIERLM_Q4X_PREFILL_IXF") && std::getenv("TIERLM_Q4X_PREFILL_IXF")[0] == '0');   // (=0: gemm.cuh's)
@@ -4229,6 +4234,7 @@ public:
                 const int g4_b = flat ? std::max(0, pos0 - m.n_swa + 1) : 0;        // (the straight copy's first position)
                 if (slide) { ap.base = m.rope_base_swa; ap.fscale = 1.0f; }
                 if (m.g4) ap.n_rot = L.g4.n_rot;
+                if (m.muse) ap.pairs = 1;                                   // (neighbours rotated together; n_rot 0: a layer without positions)
                 if (flat) {
                     g4_ring_copy(L, g4_b, pos0 - g4_b, g4_b, false);
                     ap.k_cache = g4_wk - (int64_t) g4_b * ap.k_cell; ap.v_cache = g4_wv - (int64_t) g4_b * ap.v_cell;
@@ -4462,6 +4468,7 @@ public:
         pf_chunk(kl);
         if (!mixer(m.out, false, wl, "last mixer")) return false;
         if (!products({{m.head, wseg(m.head, WE_STORE, logits, vstride, 1.0f, 0, m.n_vocab)}}, hq, E / 32, E, wl, "output head")) return false;
+        if (m.muse) go("k_g4_softcap_s", g4::k_g4_softcap_s, dim3(m.n_vocab / 256 + 1, (unsigned) wl), dim3(256), 0, logits, vstride, m.n_vocab, m.final_softcap, m.logit_scale, (const g4::Step *) nullptr, wl);
         pf_base();
         copy(h_logits, logits + (size_t) (wl - n_logits) * vstride, (size_t) n_logits * vstride * 4, D2H);
         (void) want_hid;

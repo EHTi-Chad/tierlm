@@ -4,6 +4,7 @@ Read this before saying something works. `/handoff` keeps it current: a line com
 replaces the older line about the same thing. The change-by-change list up to Dec 28, 2026 is in `rebuild/archive/`.
 
 ## Never run at all
+- **Muse Glimmer 1.5 (`5080-2027-01-02-muse-glimmer`):** its text past the 2,048-token window against the exact answer; the exact reference itself against another program (it is our own reading of Keyhole's description); the `llama4` word split against the model's own tokenizer; the chat prompt against a run of the file's template; the chat page by hand; any sampling but greedy; q8_0 context memory; a real 8 GB or 16 GB-and-less PC short of RAM (the SSD run's file sat in Windows' cache); AMD; several connections; other files of the family than IQ3_XXS.
 - **Nemotron 3 Ultra** (UD-Q2_K_XL): three short questions only. Long prompts and replies, the chat page, sampling, its distance from the exact answer (`5090-2027-01-01-nemotron-ultra`).
 - The RAM pool over layers with no expert in VRAM, with any Nemotron but Ultra (Super on a PC short of RAM), and with experts following.
 - A Nemotron read through the pool with an SSD folder chosen: no longer copied there (built for NVIDIA and AMD, never run).

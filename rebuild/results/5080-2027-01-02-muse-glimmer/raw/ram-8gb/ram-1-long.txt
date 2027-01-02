@@ -1,0 +1,7 @@
+<think>Summarise in five plain sentences. Need capture main points. Plain sentences, five only.
+
+Probably: tierlm is from-scratch C++/CUDA engine, no ggml/llama.cpp, supports 19 families, runs models larger than VRAM via RAM/SSD. Qwen4-35B-A3B on RTX 5090 up to 689.5 tok/s code, 18k prompt. Recent versions improve speed, fix bugs. Free open source Windows NVIDIA, chat page + OpenAI API. Written by Claude directed by Chad.
+
+Make exactly five sentences.</think>
+
+Tierlm is a free, open-source, from-scratch C++ and CUDA engine for Windows and NVIDIA RTX 20–50 cards, written by Claude under Chad Jameson’s direction and not based on llama.cpp or ggml. It supports nineteen model families from GGUF files and offers a chat page and an OpenAI-compatible API. On an RTX 509

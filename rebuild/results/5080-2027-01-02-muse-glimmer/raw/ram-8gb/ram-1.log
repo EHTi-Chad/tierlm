@@ -1,0 +1,32 @@
+10:26:23  tierlm 0.9.17-room-test1
+10:26:23  models folder: C:/dev/models
+10:26:23  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+10:26:23  graphics card: NVIDIA GeForce RTX 5080 (CUDA0)
+10:26:23    device CUDA0 (NVIDIA GeForce RTX 5080): 17.1 GB, 15.7 GB free
+10:26:23    device CPU (Processor): 33.3 GB, 27.1 GB free
+
+10:26:23    tierlm is ready: open http://127.0.0.1:8047 in your browser
+10:26:23    No model loaded yet: the page will show the setup screen.
+10:26:23    OpenAI-compatible API: http://127.0.0.1:8047/v1
+10:26:23    (Ctrl+C to stop)
+
+10:26:23  sliding-window layers: a ring of 3088 tokens per conversation instead of the whole context
+10:26:23  VRAM: 14985 of 16275 MB free now; keeping 1759 MB: 512 for other programs, the rest for the engine
+10:26:23  context memory: 13 layers' keys and values in RAM, read by the card from there (1.74 GB); the rest on the card (0.12 GB)
+10:26:24  RAM: 6.2 GB of weights pinned
+10:26:30  engine: prompts: dense weights (Q3_K) unpacked once a piece (33 MB on the card)
+10:26:30  engine: replies run the muse-glimmer step (52 layers on CUDA0)
+10:26:30  engine: ready (it took 88 MB of the card)
+10:26:30  VRAM: 1696 MB of the card free after the load (512 MB are left for other programs, 96 for the first replies)
+10:26:30  engine: a prompt isn't read at once (Muse Glimmer's prompts are read 16 tokens at a time so far)
+10:27:31  VRAM: 1692 MB of the VRAM limit free after a 2048-token prompt step (1759 MB kept free at load)
+10:27:31  loaded C:\dev\models\ISTA-DASLab\Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF\Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf (muse-glimmer, muse chat format) on CUDA0 (NVIDIA GeForce RTX 5080), 6.2 GB in RAM (52 of 52 layers' attention and 28 of 52 feed-forwards in VRAM) in 68.3s
+10:27:31  request: POST /api/load -> 200
+10:27:31  request: POST /api/chat -> 200
+10:27:36  chat: 169 prompt tokens, 0 reused from the cache, 169 read at 33 tok/s
+10:27:49  reply: 112 of 112 checks picked on the graphics card
+10:27:49  reply: 134 tokens at 11.1 tok/s (end); speculative: 1.2 tokens per check, 22 of 52 guesses kept (prompt lookup: 22 of 52); per check: guessing 0.0 ms, checking 108.1 ms, draft block catching up 0.0 ms
+10:27:49  request: POST /api/chat -> 200
+10:29:06  chat: 2735 prompt tokens, 149 reused from the cache, 2586 read at 34 tok/s
+10:29:25  reply: 187 of 187 checks picked on the graphics card
+10:29:25  reply: 200 tokens at 10.3 tok/s (length); speculative: 1.1 tokens per check, 14 of 45 guesses kept (prompt lookup: 14 of 45); per check: guessing 0.0 ms, checking 103.4 ms, draft block catching up 0.0 ms

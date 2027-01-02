@@ -1,0 +1,14 @@
+=== break 2
+exact: perplexity 50.183 over 96 tokens
+=== break 3
+exact: perplexity 17512.230 over 96 tokens
+=== break 4
+exact: perplexity 28901.196 over 96 tokens
+=== break 5
+exact: perplexity 495618.723 over 96 tokens
+=== after-part epsilon 1e-5
+exact: perplexity 43.237 over 96 tokens
+=== 320 tokens
+exact: perplexity 12.881 over 320 tokens
+
+[exited with code 0]

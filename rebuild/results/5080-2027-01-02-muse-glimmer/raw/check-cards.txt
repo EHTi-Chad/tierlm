@@ -1,0 +1,5 @@
+tmpxft_0000555c_00000000-7_q4x_engine.compute_120.cudafe1.cpp
+[4/4] Linking CXX static library tlm_qwen4exp.lib
+check-cards: NVIDIA ok (sm_75, 86, 89, 120)
+check-cards: AMD engine ok (gfx1010;gfx1012;gfx1030;gfx1031;gfx1032;gfx1034;gfx1100;gfx1101;gfx1102;gfx1200;gfx1201)
+check-cards: AMD app ok (gfx1201)

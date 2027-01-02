@@ -33,6 +33,7 @@ The list comes from the loading code: `kArchs` in `src/model/load.cpp`, `is_enco
 | Nemotron 3 Ultra 550B (`nemotron_h_moe`) | [x] | [x] | [x] | short questions | [x] | [ ] | short questions | short questions | 27.7 GB besides its experts must fit the card, so not on 24 GB and less. Parked by Chad, its file deleted (`5090-2027-01-01-nemotron-ultra`) |
 | Inkling 2 (`inkling2`, `inkling2_loop`) | [x] | [x] | [x] | [x] | [x] | [ ] | [x] | [x] | several connections; guessing not run |
 | SenseNova-Loop (`sensenova_loop`) | [x] | [x] | [x] | [x] | [x] | [ ] | [x] | [x] | pictures |
+| Muse Glimmer 1.5 30B (`muse-glimmer`) | [x] | [ ] | [x] | [x] | [x] | [ ] | [x] | [x] | off unless `TIERLM_MUSE=1`; guessing (its drafter is a GGUF file of a new kind); pictures; several connections |
 | Flint (`flint`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
 
 ## Embedding models, images and guessing
@@ -67,6 +68,7 @@ in `src/model_engine.cpp` refuses. Families marked "several connections" load as
 | Family | Files run, and where the results are |
 |---|---|
 | Qwen4 | NVFP4, UD-Q4_K_XL, UD-Q4_K_M, UD-IQ3_XXS, IQ3_S, UD-Q8_K_XL. `5090-2026-12-27-full-build`; RAM `5090-2026-12-22-qwen4b`; SSD `5090-2026-12-22-qwen4-ssd`; on a real 8 GB card `3070-2026-12-29-chad-0.9.16`; context memory can't go to RAM (a card too small for it is refused); all five KV types `5090-2026-12-22-kv` |
+| Muse Glimmer 1.5 | GSQ-RCO-IQ3_XXS (12.6 GB). `5080-2027-01-02-muse-glimmer`: against a plain reference of our own (96 and 320 tokens), chats from VRAM, RAM and SSD on an RTX 5080, one tool call. Plan: `rebuild/plan/muse-glimmer.md` |
 | Flash-Next | Q4_K_M, UD-IQ3_XXS. `5090-2026-12-22-flash-next`. Fragile on some texts on any engine. SSD box open: its one SSD accuracy run scored poorly |
 | NemoChonk | UD-Q8_K_XL. `5090-2026-12-22-nemochonk`; from the SSD on the real 5080 in the release run above |
 | Qwen3.5 / 3.6 / 3.8 | Qwen3.6-35B-A3B Q4_K_M and Q6_K, Qwen3.8-27B Q6_K, Q3_K_S and UD-Q8_K_L, Qwen3.8-9B Q8_0. `5090-2026-12-23-qwen35` |

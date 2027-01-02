@@ -1,0 +1,5 @@
+<think>Summarise in five plain sentences. Need capture main points. Plain sentences, five only.
+
+Probably: tierlm is from-scratch C++/CUDA engine, no ggml/llama.cpp, supports 19 families, runs models larger than VRAM via RAM/SSD. Qwen4-35B-A3B NVFP4 on RTX 5090 up to 689.5 tok/s code, 18k prompt. Recent versions improve speed, fix bugs. Free MIT Windows NVIDIA download, chat page + OpenAI API.
+
+Make exactly five sentences.

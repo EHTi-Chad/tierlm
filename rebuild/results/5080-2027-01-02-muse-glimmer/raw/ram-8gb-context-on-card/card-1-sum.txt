@@ -1,0 +1,29 @@
+<think>What is 17+25? Then write two short sentences about the sea.
+
+We need answer: 42. Then two short sentences about sea.
+
+Probably simple.
+
+Ensure two short sentences. Probably separate.
+
+17+25 = 42
+
+The sea is blue and wide. Waves crash onto the shore.
+
+That's two sentences.
+
+Make sure not extra sentences? The answer line maybe counts? Probably first line is calculation. Then two sentences. Safer: "17 + 25 = 42." That's a sentence? Might be counted? Probably okay. Instruction: Then write two short sentences about the sea. So after answer, two sentences.
+
+Provide:
+
+42
+
+The sea sparkles under the sun. Fish swim beneath its waves.
+
+That's good.
+
+</think>
+
+42
+
+The sea sparkles under the sun. Fish swim beneath its waves.

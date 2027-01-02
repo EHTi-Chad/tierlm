@@ -267,8 +267,9 @@
     }
     std::string g4_pf_refuse() const {
         static const bool on = !(std::getenv("TIERLM_G3_PREFILL") && std::getenv("TIERLM_G3_PREFILL")[0] == '0');
-        if (m.muse) return "Muse Glimmer's prompts are read 16 tokens at a time so far";
-        if (!m.g4_v_raw || m.n_expert > 0 || m.g4_ple || m.g4_rope_freqs || m.final_softcap > 0.0f) return "Gemma 4's prompts are read 16 tokens at a time";
+        static const bool muse_on = !(std::getenv("TIERLM_MUSE_PREFILL") && std::getenv("TIERLM_MUSE_PREFILL")[0] == '0');
+        if (m.muse && !muse_on) return "TIERLM_MUSE_PREFILL=0";
+        if (m.muse ? m.n_expert > 0 || m.g4_ple || m.g4_rope_freqs : !m.g4_v_raw || m.n_expert > 0 || m.g4_ple || m.g4_rope_freqs || m.final_softcap > 0.0f) return "Gemma 4's prompts are read 16 tokens at a time";
         if (!on) return "TIERLM_G3_PREFILL=0";
         if (m.n_seq > 1) return "several conversations";
         for (const Layer & L : m.layers) {
@@ -299,7 +300,7 @@
         go("k_g4_post", g4::k_g4_post, dim3((unsigned) n), dim3(1024), 0, pa);
     }
     bool g4_softcap(float * lg, int stride, int W) {
-        if (m.muse) go("k_g4_softcap_s", g4::k_g4_softcap_s, dim3(m.n_vocab / 256 + 1, W), dim3(256), 0, lg, stride, m.n_vocab, m.final_softcap, m.logit_scale, (const g4::Step *) g4_st);
+        if (m.muse) go("k_g4_softcap_s", g4::k_g4_softcap_s, dim3(m.n_vocab / 256 + 1, W), dim3(256), 0, lg, stride, m.n_vocab, m.final_softcap, m.logit_scale, (const g4::Step *) g4_st, 0);
         else if (m.final_softcap > 0.0f)
             go("k_g4_softcap", g4::k_g4_softcap, dim3(m.n_vocab / 256 + 1, W), dim3(256), 0, lg, stride, m.n_vocab, m.final_softcap, (const g4::Step *) g4_st);
         return err.empty();
