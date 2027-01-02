@@ -1,0 +1,84 @@
+GPU_MAX_RESOURCE_CACHE_SIZE=unset
+  Windows, start: AMD Radeon(TM) Graphics: this program holds 0 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, hipMalloc 2048: AMD Radeon(TM) Graphics: this program holds 2210 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, hipFree'd: AMD Radeon(TM) Graphics: this program holds 2210 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, one mapped piece of 1490: AMD Radeon(TM) Graphics: this program holds 2210 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, given back: AMD Radeon(TM) Graphics: this program holds 2210 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, one mapped piece of 1490: AMD Radeon(TM) Graphics: this program holds 2211 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, given back: AMD Radeon(TM) Graphics: this program holds 2211 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+--- GPU_RESOURCE_CACHE_SIZE=64
+GPU_MAX_RESOURCE_CACHE_SIZE=unset
+  Windows, start: AMD Radeon(TM) Graphics: this program holds 0 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, hipMalloc 2048: AMD Radeon(TM) Graphics: this program holds 2210 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, hipFree'd: AMD Radeon(TM) Graphics: this program holds 162 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, one mapped piece of 1490: AMD Radeon(TM) Graphics: this program holds 1652 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, given back: AMD Radeon(TM) Graphics: this program holds 162 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, one mapped piece of 1490: AMD Radeon(TM) Graphics: this program holds 1653 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, given back: AMD Radeon(TM) Graphics: this program holds 163 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+--- GPU_MAX_RESOURCE_CACHE_SIZE=16
+GPU_MAX_RESOURCE_CACHE_SIZE=16
+  Windows, start: AMD Radeon(TM) Graphics: this program holds 0 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, hipMalloc 2048: AMD Radeon(TM) Graphics: this program holds 2210 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, hipFree'd: AMD Radeon(TM) Graphics: this program holds 162 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, one mapped piece of 1490: AMD Radeon(TM) Graphics: this program holds 1652 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, given back: AMD Radeon(TM) Graphics: this program holds 162 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, one mapped piece of 1490: AMD Radeon(TM) Graphics: this program holds 1653 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, given back: AMD Radeon(TM) Graphics: this program holds 163 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+test6, turn 1: loaded in 73 s
+   part1      40 tok    3.3 tok/s, 549.47 ms a check, 1.82 words a check
+   part2      40 tok    4.0 tok/s, 399.60 ms a check, 1.60 words a check
+   part3      40 tok    4.1 tok/s, 577.00 ms a check, 2.35 words a check
+cured, turn 1: loaded in 37 s
+   part1      40 tok    3.0 tok/s, 629.94 ms a check, 1.90 words a check
+   part2      40 tok    3.8 tok/s, 367.75 ms a check, 1.38 words a check
+   part3      40 tok    3.8 tok/s, 496.18 ms a check, 1.90 words a check
+test5, turn 1: loaded in 37 s
+   part1      40 tok    2.6 tok/s, 629.43 ms a check, 1.67 words a check
+   part2      40 tok    3.5 tok/s, 357.08 ms a check, 1.25 words a check
+   part3      40 tok    3.7 tok/s, 473.24 ms a check, 1.74 words a check
+--- test6
+05:15:34  VRAM lent to experts: 120 VRAM parts in a 21.5 GB address range, 9.11 GB of it mapped now
+05:16:07  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+05:16:08  engine: long prompts are read 4096 tokens at once (1490 MB on the card, between prompts lent to experts)
+05:16:10  VRAM lent to experts: 120 VRAM parts in a 21.5 GB address range, 7.97 GB of it mapped now
+05:16:43  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+05:16:44  engine: long prompts are read 4096 tokens at once (1490 MB on the card, between prompts lent to experts)
+05:16:46  VRAM lent: the prompt reader didn't get 944 MB, 0 of 0 lent experts given back for it
+05:18:08  chat: 1137 prompt tokens, 0 reused from the cache, 1137 read at 14 tok/s
+05:18:08  VRAM lent: full at -3854 MB free (margin 512 MB)
+05:18:20  reply: VRAM experts did 50% of this reply's expert work (696 moved into VRAM, 722 ms: 2728 MB both ways, 4.0 GB/s)
+05:18:21  VRAM lent: the prompt reader didn't get 944 MB, 0 of 0 lent experts given back for it
+05:19:59  chat: 1211 prompt tokens, 0 reused from the cache, 1211 read at 12 tok/s
+05:20:09  reply: VRAM experts did 67% of this reply's expert work (762 moved into VRAM, 756 ms: 3045 MB both ways, 4.2 GB/s)
+05:20:09  VRAM lent: the prompt reader didn't get 944 MB, 0 of 0 lent experts given back for it
+05:21:41  chat: 1054 prompt tokens, 0 reused from the cache, 1054 read at 11 tok/s
+05:21:51  reply: VRAM experts did 78% of this reply's expert work (627 moved into VRAM, 610 ms: 2494 MB both ways, 4.3 GB/s)
+--- cured
+05:21:55  VRAM lent to experts: 120 VRAM parts in a 21.5 GB address range, 7.97 GB of it mapped now
+05:22:27  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+05:22:28  engine: long prompts are read 4096 tokens at once (1490 MB on the card, between prompts lent to experts)
+05:22:30  VRAM lent: the prompt reader didn't get 944 MB, 0 of 0 lent experts given back for it
+05:24:14  chat: 1137 prompt tokens, 0 reused from the cache, 1137 read at 11 tok/s
+05:24:15  VRAM lent: full at -7001 MB free (margin 512 MB)
+05:24:28  reply: VRAM experts did 85% of this reply's expert work (688 moved into VRAM, 723 ms: 2700 MB both ways, 3.9 GB/s)
+05:24:28  VRAM lent: the prompt reader didn't get 944 MB, 0 of 0 lent experts given back for it
+05:26:19  chat: 1211 prompt tokens, 0 reused from the cache, 1211 read at 11 tok/s
+05:26:30  reply: VRAM experts did 82% of this reply's expert work (791 moved into VRAM, 797 ms: 3166 MB both ways, 4.2 GB/s)
+05:26:30  VRAM lent: the prompt reader didn't get 944 MB, 0 of 0 lent experts given back for it
+05:28:07  chat: 1054 prompt tokens, 0 reused from the cache, 1054 read at 11 tok/s
+05:28:17  reply: VRAM experts did 85% of this reply's expert work (660 moved into VRAM, 656 ms: 2607 MB both ways, 4.2 GB/s)
+--- test5
+05:28:21  VRAM lent to experts: 120 VRAM parts in a 21.5 GB address range, 7.97 GB of it mapped now
+05:28:53  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+05:28:54  engine: long prompts are read 4096 tokens at once (1490 MB on the card, between prompts lent to experts)
+05:28:56  VRAM lent: the prompt reader didn't get 944 MB, 0 of 0 lent experts given back for it
+05:30:41  chat: 1137 prompt tokens, 0 reused from the cache, 1137 read at 11 tok/s
+05:30:41  VRAM lent: full at -7077 MB free (margin 512 MB)
+05:30:56  reply: VRAM experts did 85% of this reply's expert work (712 moved into VRAM, 715 ms: 2788 MB both ways, 4.1 GB/s)
+05:30:56  VRAM lent: the prompt reader didn't get 944 MB, 0 of 0 lent experts given back for it
+05:32:48  chat: 1211 prompt tokens, 0 reused from the cache, 1211 read at 11 tok/s
+05:33:00  reply: VRAM experts did 82% of this reply's expert work (813 moved into VRAM, 803 ms: 3254 MB both ways, 4.2 GB/s)
+05:33:00  VRAM lent: the prompt reader didn't get 944 MB, 0 of 0 lent experts given back for it
+05:34:37  chat: 1054 prompt tokens, 0 reused from the cache, 1054 read at 11 tok/s
+05:34:48  reply: VRAM experts did 85% of this reply's expert work (678 moved into VRAM, 663 ms: 2663 MB both ways, 4.2 GB/s)
+N-MEASURED

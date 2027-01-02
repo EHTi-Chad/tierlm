@@ -1,0 +1,5 @@
+until grep -q A-MEASURED /c/dev/referee/amd-hunt/mA.txt 2>/dev/null; do sleep 5; done
+export MODELS=G:/Models PYTHONIOENCODING=utf-8 PATH="/c/rocm-sdk/Lib/site-packages/_rocm_sdk_core/bin:$PATH"
+cd /c/dev/referee/amd-hunt/probe; echo "--- GPU_RESOURCE_CACHE_SIZE=64"; GPU_RESOURCE_CACHE_SIZE=64 ./memvmm-gfx1036.exe
+run() { n=$1; shift; O=C:/dev/referee/amd-hunt/mE/$n; mkdir -p $O; echo "=== $n"; AB_WORK=$O python C:/dev/tierlm-rebuild/rebuild/referee/ab.py C:/dev/tierlm-rebuild/build-amd-igpu/tierlm-server.exe unsloth/Qwen4-35B-A3B/UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf "$@" --set none --temp 0 --prompts essay,long --n 120 2>&1 | grep -aE "tok/s,|FAILED|ERROR|stopped"; grep -ahE "reply: [0-9]+ tokens|hot experts" $O/*.log | grep -oE "hot experts: [0-9]+ of [0-9]+|guessing [0-9.]+ ms, checking [0-9.]+ ms" | paste -sd' '; }
+for t in 1 2; do run f16-128-$t ctx=131072 'kv_type="f16"'; run q8-256-$t ctx=262144 'kv_type="q8_0"'; run q8-128-$t ctx=131072 'kv_type="q8_0"'; done; echo E-MEASURED

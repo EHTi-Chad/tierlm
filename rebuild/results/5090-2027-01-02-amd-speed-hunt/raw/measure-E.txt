@@ -1,0 +1,32 @@
+--- GPU_RESOURCE_CACHE_SIZE=64
+GPU_MAX_RESOURCE_CACHE_SIZE=unset
+  Windows, start: AMD Radeon(TM) Graphics: this program holds 0 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, hipMalloc 2048: AMD Radeon(TM) Graphics: this program holds 2210 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, hipFree'd: AMD Radeon(TM) Graphics: this program holds 162 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, mapped 2048: AMD Radeon(TM) Graphics: this program holds 2212 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, unmapped and released: AMD Radeon(TM) Graphics: this program holds 228 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+=== f16-128-1
+   essay     120 tok    4.0 tok/s, 317.43 ms a check, 1.26 words a check
+   long      120 tok    4.7 tok/s, 558.31 ms a check, 2.61 words a check
+hot experts: 10240 of 10240 guessing 20.3 ms, checking 296.9 ms guessing 75.3 ms, checking 482.8 ms
+=== q8-256-1
+   essay     120 tok    4.0 tok/s, 314.66 ms a check, 1.26 words a check
+   long      120 tok    4.6 tok/s, 547.17 ms a check, 2.50 words a check
+hot experts: 10240 of 10240 guessing 16.8 ms, checking 297.7 ms guessing 76.9 ms, checking 470.0 ms
+=== q8-128-1
+   essay     120 tok    4.0 tok/s, 314.92 ms a check, 1.26 words a check
+   long      120 tok    4.6 tok/s, 546.57 ms a check, 2.50 words a check
+hot experts: 10240 of 10240 guessing 16.4 ms, checking 298.3 ms guessing 75.6 ms, checking 470.7 ms
+=== f16-128-2
+   essay     120 tok    4.0 tok/s, 318.59 ms a check, 1.26 words a check
+   long      120 tok    4.6 tok/s, 563.19 ms a check, 2.61 words a check
+hot experts: 10240 of 10240 guessing 19.8 ms, checking 298.5 ms guessing 76.2 ms, checking 486.8 ms
+=== q8-256-2
+   essay     120 tok    4.0 tok/s, 312.42 ms a check, 1.26 words a check
+   long      120 tok    4.6 tok/s, 536.17 ms a check, 2.45 words a check
+hot experts: 10240 of 10240 guessing 16.4 ms, checking 295.8 ms guessing 75.8 ms, checking 460.1 ms
+=== q8-128-2
+   essay     120 tok    4.0 tok/s, 314.62 ms a check, 1.26 words a check
+   long      120 tok    4.5 tok/s, 538.27 ms a check, 2.45 words a check
+hot experts: 10240 of 10240 guessing 16.4 ms, checking 298.0 ms guessing 76.0 ms, checking 462.1 ms
+E-MEASURED

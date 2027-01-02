@@ -1,0 +1,56 @@
+=== f1-sn --set ram --set card=TIERLM_EMBD_VRAM=1 --turns 2
+   essay     120 tok    1.1 tok/s, 1090.34 ms a check, 1.20 words a check
+      03:34:50  engine: the word table is in RAM and the card can't read it: MTP guesses go one at a time
+   essay     120 tok    1.4 tok/s, 908.11 ms a check, 1.30 words a check
+   essay     120 tok    1.4 tok/s, 909.57 ms a check, 1.30 words a check
+   essay     120 tok    1.5 tok/s, 788.75 ms a check, 1.20 words a check
+03:38:21  reply: 120 tokens at 1.4 tok/s (length); speculative: 1.3 tokens per check, 28 of 74 guesses kept (prompt lookup: 0 of 0); per check: guessing 80.5 ms, checking 827.2 ms, draft block catching up 0.4 ms
+03:39:58  reply: 120 tokens at 1.4 tok/s (length); speculative: 1.3 tokens per check, 28 of 74 guesses kept (prompt lookup: 0 of 0); per check: guessing 81.5 ms, checking 827.7 ms, draft block catching up 0.4 ms
+03:34:50  engine: the word table is in RAM and the card can't read it: MTP guesses go one at a time
+03:36:45  reply: 120 tokens at 1.1 tok/s (length); speculative: 1.2 tokens per check, 20 of 96 guesses kept (prompt lookup: 0 of 0); per check: guessing 41.7 ms, checking 1030.1 ms, draft block catching up 18.6 ms
+03:40:05  engine: the word table is in RAM and the card can't read it: MTP guesses go one at a time
+03:41:30  reply: 120 tokens at 1.5 tok/s (length); speculative: 1.2 tokens per check, 20 of 96 guesses kept (prompt lookup: 0 of 0); per check: guessing 41.9 ms, checking 728.2 ms, draft block catching up 18.6 ms
+=== f1-q38 --set ram --set card=TIERLM_EMBD_VRAM=1
+   essay     120 tok    0.8 tok/s, 2793.82 ms a check, 2.14 words a check
+      03:41:43  engine: the word table is in RAM and the card can't read it: MTP guesses go one at a time
+   essay     120 tok    0.9 tok/s, 2309.68 ms a check, 2.07 words a check
+03:47:07  reply: 120 tokens at 0.9 tok/s (length); speculative: 2.1 tokens per check, 62 of 140 guesses kept (prompt lookup: 0 of 0); per check: guessing 264.0 ms, checking 2045.0 ms, draft block catching up 0.6 ms
+03:41:43  engine: the word table is in RAM and the card can't read it: MTP guesses go one at a time
+03:44:32  reply: 120 tokens at 0.8 tok/s (length); speculative: 2.1 tokens per check, 64 of 192 guesses kept (prompt lookup: 0 of 0); per check: guessing 273.6 ms, checking 2427.5 ms, draft block catching up 92.8 ms
+=== f2-qwen36-off speculative=false dflash=false --set off
+   essay     120 tok    3.8 tok/s, 261.96 ms a check, 1.00 words a check
+03:48:19  reply: 120 tokens at 3.8 tok/s (length)
+=== f2-qwen36-on --set on
+   essay     120 tok    3.0 tok/s, 1687.24 ms a check, 5.00 words a check
+03:49:34  reply: 120 tokens at 3.0 tok/s (length); speculative: 5.0 tokens per check, 96 of 96 guesses kept (prompt lookup: 0 of 0); per check: guessing 1035.6 ms, checking 651.5 ms, draft block catching up 0.0 ms
+=== f2-qwen36-off2 speculative=false dflash=false --set off
+   essay     120 tok    3.9 tok/s, 253.76 ms a check, 1.00 words a check
+03:50:38  reply: 120 tokens at 3.9 tok/s (length)
+=== f2-inkling2-off speculative=false dflash=false --set off
+   essay     120 tok    2.4 tok/s, 417.39 ms a check, 1.01 words a check
+03:52:16  reply: 120 tokens at 2.4 tok/s (length); speculative: 1.0 tokens per check, 1 of 4 guesses kept (prompt lookup: 1 of 4); per check: guessing 0.0 ms, checking 417.4 ms, draft block catching up 0.0 ms
+=== f2-inkling2-on --set on
+   essay     120 tok    1.4 tok/s, 2776.83 ms a check, 3.87 words a check
+03:54:24  reply: 120 tokens at 1.4 tok/s (length); speculative: 3.9 tokens per check, 90 of 124 guesses kept (prompt lookup: 0 of 0); per check: guessing 1652.9 ms, checking 1123.6 ms, draft block catching up 0.0 ms
+=== f2-inkling2-off2 speculative=false dflash=false --set off
+   essay     120 tok    2.6 tok/s, 390.16 ms a check, 1.01 words a check
+03:55:52  reply: 120 tokens at 2.6 tok/s (length); speculative: 1.0 tokens per check, 1 of 4 guesses kept (prompt lookup: 1 of 4); per check: guessing 0.0 ms, checking 390.1 ms, draft block catching up 0.0 ms
+=== f2-oss120-off speculative=false dflash=false --set off
+   essay     120 tok    3.5 tok/s, 296.81 ms a check, 1.04 words a check
+03:58:58  reply: 120 tokens at 3.5 tok/s (length); speculative: 1.0 tokens per check, 5 of 15 guesses kept (prompt lookup: 5 of 15); per check: guessing 0.0 ms, checking 296.5 ms, draft block catching up 0.0 ms
+=== f2-oss120-on --set on
+   essay     120 tok    2.4 tok/s, 1976.96 ms a check, 4.80 words a check
+04:02:20  reply: 120 tokens at 2.4 tok/s (length); speculative: 4.8 tokens per check, 99 of 100 guesses kept (prompt lookup: 0 of 0); per check: guessing 1135.6 ms, checking 839.3 ms, draft block catching up 0.0 ms
+=== f2-oss120-off2 speculative=false dflash=false --set off
+   essay     120 tok    3.4 tok/s, 303.07 ms a check, 1.03 words a check
+04:05:29  reply: 120 tokens at 3.4 tok/s (length); speculative: 1.0 tokens per check, 3 of 13 guesses kept (prompt lookup: 3 of 13); per check: guessing 0.0 ms, checking 302.6 ms, draft block catching up 0.0 ms
+=== f2-v4-off speculative=false dflash=false --set off
+   essay     120 tok    1.6 tok/s, 627.87 ms a check, 1.01 words a check
+04:08:21  reply: 120 tokens at 1.6 tok/s (length); speculative: 1.0 tokens per check, 1 of 5 guesses kept (prompt lookup: 1 of 5); per check: guessing 0.0 ms, checking 627.8 ms, draft block catching up 0.0 ms
+=== f2-v4-on --set on
+   essay     120 tok    1.2 tok/s, 3872.54 ms a check, 4.80 words a check
+04:11:35  reply: 120 tokens at 1.2 tok/s (length); speculative: 4.8 tokens per check, 99 of 100 guesses kept (prompt lookup: 0 of 0); per check: guessing 2443.9 ms, checking 1428.5 ms, draft block catching up 0.0 ms
+=== f2-v4-off2 speculative=false dflash=false --set off
+   essay     120 tok    1.6 tok/s, 624.54 ms a check, 1.01 words a check
+04:14:26  reply: 120 tokens at 1.6 tok/s (length); speculative: 1.0 tokens per check, 1 of 5 guesses kept (prompt lookup: 1 of 5); per check: guessing 0.0 ms, checking 624.5 ms, draft block catching up 0.0 ms
+F-MEASURED

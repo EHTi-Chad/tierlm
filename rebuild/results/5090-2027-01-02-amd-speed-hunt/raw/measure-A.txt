@@ -1,0 +1,40 @@
+--- run 1
+clock: a 1000 us spin took 0 ticks (100 MHz would be 100000)
+A4 a recorded list of 400: the usual gap between two kernels 0.40 us; gaps over 3 times that:
+A5 plain   , second kernel as usual : it began 0.4 us after the first ended (below 0: side by side); the third, unmarked, 0.4 us after both
+A5 plain   , second kernel ANY ORDER: it began -1000.0 us after the first ended (below 0: side by side); the third, unmarked, 0.4 us after both
+A5 recorded, second kernel as usual : it began 0.4 us after the first ended (below 0: side by side); the third, unmarked, 0.4 us after both
+A5 recorded, second kernel ANY ORDER: it began 0.4 us after the first ended (below 0: side by side); the third, unmarked, 0.4 us after both
+A3 a 20 us kernel: the wait returns 79 us after the card's word (middle), 105 at the 90th of 100
+A3 a 150 us kernel: the wait returns 78 us after the card's word (middle), 102 at the 90th of 100
+A3 a 1000 us kernel: the wait returns 83 us after the card's word (middle), 115 at the 90th of 100
+A3 a 10000 us kernel: the wait returns 83 us after the card's word (middle), 103 at the 90th of 100
+A2 a second list queued behind a 5 ms one, nothing between: it begins 0.6 us after the first ends
+A2 a second list queued behind a 5 ms one, a side stream waiting for the first's event: it begins 152.4 us after the first ends
+--- run 2
+clock: a 1000 us spin took 0 ticks (100 MHz would be 100000)
+A4 a recorded list of 400: the usual gap between two kernels 0.36 us; gaps over 3 times that:
+A5 plain   , second kernel as usual : it began 0.4 us after the first ended (below 0: side by side); the third, unmarked, 0.4 us after both
+A5 plain   , second kernel ANY ORDER: it began -1000.0 us after the first ended (below 0: side by side); the third, unmarked, 0.4 us after both
+A5 recorded, second kernel as usual : it began 0.4 us after the first ended (below 0: side by side); the third, unmarked, 0.4 us after both
+A5 recorded, second kernel ANY ORDER: it began 0.4 us after the first ended (below 0: side by side); the third, unmarked, 0.4 us after both
+A3 a 20 us kernel: the wait returns 82 us after the card's word (middle), 108 at the 90th of 100
+A3 a 150 us kernel: the wait returns 78 us after the card's word (middle), 105 at the 90th of 100
+A3 a 1000 us kernel: the wait returns 79 us after the card's word (middle), 112 at the 90th of 100
+A3 a 10000 us kernel: the wait returns 83 us after the card's word (middle), 103 at the 90th of 100
+A2 a second list queued behind a 5 ms one, nothing between: it begins 0.6 us after the first ends
+A2 a second list queued behind a 5 ms one, a side stream waiting for the first's event: it begins 162.1 us after the first ends
+--- ROCr
+clock: a 1000 us spin took 100020 ticks (100 MHz would be 100000)
+A4 a recorded list of 400: the usual gap between two kernels 0.60 us; gaps over 3 times that: before #1 42.0 us;
+A5 plain   , second kernel as usual : it began 1.0 us after the first ended (below 0: side by side); the third, unmarked, 0.7 us after both
+A5 plain   , second kernel ANY ORDER: it began -990.0 us after the first ended (below 0: side by side); the third, unmarked, 1.0 us after both
+A5 recorded, second kernel as usual : it began 1.0 us after the first ended (below 0: side by side); the third, unmarked, 0.7 us after both
+A5 recorded, second kernel ANY ORDER: it began 1.0 us after the first ended (below 0: side by side); the third, unmarked, 0.7 us after both
+A3 a 20 us kernel: the wait returns 84 us after the card's word (middle), 122 at the 90th of 100
+A3 a 150 us kernel: the wait returns 87 us after the card's word (middle), 122 at the 90th of 100
+A3 a 1000 us kernel: the wait returns 93 us after the card's word (middle), 123 at the 90th of 100
+A3 a 10000 us kernel: the wait returns 100 us after the card's word (middle), 112 at the 90th of 100
+A2 a second list queued behind a 5 ms one, nothing between: it begins 163.6 us after the first ends
+A2 a second list queued behind a 5 ms one, a side stream waiting for the first's event: it begins 181.0 us after the first ends
+A-MEASURED

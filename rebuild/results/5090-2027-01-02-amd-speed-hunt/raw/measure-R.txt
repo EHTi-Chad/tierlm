@@ -1,0 +1,14 @@
+   essay     100 tok    4.4 tok/s, 225.01 ms a check, 1.00 words a check
+   essay     100 tok    4.7 tok/s, 213.03 ms a check, 1.00 words a check
+   essay     100 tok    4.7 tok/s, 212.94 ms a check, 1.00 words a check
+   essay     100 tok    4.4 tok/s, 224.77 ms a check, 1.00 words a check
+   essay     100 tok    4.5 tok/s, 224.60 ms a check, 1.00 words a check
+   essay     100 tok    4.7 tok/s, 212.31 ms a check, 1.00 words a check
+  essay   DIFFERS from the first run, from character: def-1: same, router2-1: 33, router2-2: 33, def-2: same, def-3: same, router2-3: 33
+def-1.log , all on the GPU hot experts: 10240 of 10240
+def-2.log , all on the GPU hot experts: 10240 of 10240
+def-3.log , all on the GPU hot experts: 10240 of 10240
+router2-1.log , all on the GPU hot experts: 10240 of 10240
+router2-2.log , all on the GPU hot experts: 10240 of 10240
+router2-3.log , all on the GPU hot experts: 10240 of 10240
+R-MEASURED

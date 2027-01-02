@@ -1,0 +1,23 @@
+# Claims to check (Jan 2, 2027). For each: true, partly, false, or can't be told. You do NOT get the finders' reasoning; work it out yourself from the code.
+
+**Kernels (AMD build, RX 9070 XT = gfx1201, Qwen4 replies)**
+B1 Q8_0 products run on the tensor-core kernel `k_wq8_tc` on gfx1201, whose background loading becomes load-wait-store there; slower than the plain kernel; `TIERLM_Q4X_TC=0` avoids it. Claimed 1 to 4.6 ms a check.
+B2 The router kernel AMD runs loads values one at a time with a wait each; `TIERLM_Q4X_ROUTER2=1` is a faster one that works on AMD. 0.9 to 3.1 ms a check.
+B3 Lane exchanges (shfl) compile to ds_bpermute + wait where v_permlane16 would do the same. 0.3 to 0.6 ms. B4 The attention indexer's scores cost about 1.5 ms a check at 128K of context used. B5 The mixers' norm and attention values are read one at a time: 0.3 to 0.5 ms.
+B6 HC_ST, HC_FUSED and GDN_MID silently do not run with UD-IQ4_XS (they need Q8_0 matrices). B7 On Windows AMD reports half the compute units (32 for a 9070 XT), so grids sized by it are half what was meant.
+C4 `volatile` reads are serialised by AMD's compiler, so k_mbx_combine's eight reads at once run one after another: 0.1 to 0.4 ms.
+**The round and the runtime (ROCm on Windows, PAL path)**
+A1 The card idles 0.6 to 0.9 ms a round while n-gram rows are read from the SSD; the cure ("late rows") is compiled out for AMD. A2 The next guess can be queued behind the check (`TIERLM_Q4X_DFL_BESIDE=1`), but COMMIT_ASYNC's cross-stream wait would block it on AMD: up to 0.35 ms.
+A3/E6 After the card finishes, the host wakes 50 to 150 us late per wait (waits over 200 us sleep). A4 ROCm cuts a recorded list into submissions every 129 kernels because barriers count, with a rest at each. A5 `hipExtAnyOrderLaunch` removes the barrier between independent kernels, also in recorded lists: 0.1 to 0.4 ms.
+A6 A release's plain defaults on AMD lack reply switches worth 2 to 2.7 ms a check that test 6 choice 1 sets. E5 COMMIT_ASYNC may be a net loss on AMD.
+C1/E1 Memory freed by the prompt reader stays cached in ROCm and still counts as ours for Windows, so experts are never lent that room again after the first long prompt; `GPU_RESOURCE_CACHE_SIZE=64` (or GPU_MAX_RESOURCE_CACHE_SIZE=16) cures it. 0.5 to 2 ms a check.
+E3 Nothing gives VRAM back on AMD when Windows lowers the budget during a reply (TIERLM_LEND_GIVE off). E4/D3 Test 6's 1 MB copy limit puts expert parts (about 0.6 MB) on the compute queue, and prompts switch engines often: 80 to 170 ms a prompt; 256 KB is better.
+E7 The 69 ms a check at 256K q8_0 can be explained by memory past Windows' budget alone. D5 Giving prompt memory back in 2 MB pieces makes the driver wait each time.
+TOTAL With everything here, a round on an RX 9070 XT could come near 11 ms (300 tok/s at 3.4 tokens a check). Say what you believe the sum is, without double counting.
+**Experts, prompts, guessing**
+C2/D4/E2 Moving an expert into VRAM costs about 0.57 ms plus 0.105 ms a MB on AMD, mostly 4 to 6 small waited-for map writes from ordinary memory (live.cpp) into maps no kernel reads (`map_hot_g`, `hot_bias_g`, `hot_mask_g`); the 8% time limit then allows few moves. 0.5 to 1.5 ms a check.
+C3 Lending writes the same maps whole: 50 to 75 ms after each longer prompt. C5 `set_slot_of` waits for the card once per changed layer. C6 Leaving 1.1 GB free costs 0.3 ms a check.
+D1 The RX 9070 XT's 138 to 177 tok/s on a 512-token prompt came from the 16-tokens-at-a-time reader or from experts copied from ordinary RAM, not from the work itself (should take 0.35 to 0.65 s). D2 Every RAM expert picked even once is copied whole in a prompt; `TIERLM_Q4X_PREFILL_CPU` leaves rare ones to the processor: 100 to 190 ms of 380.
+D6 A release gives AMD none of the faster prompt paths (+12% at 381 tokens, +73% at 11,255 on a 5080 making AMD's choices). D7 Expert tiles in short prompts are half empty but multiplied in full. D8 Gemma 4, gpt-oss (and DeepSeek V4 by default) read prompts 16 tokens at a time: several times slower. D9 The page's quick check times a cold prompt, Keyhole's a warm one.
+F1 `card_reads()` is always false on AMD, so MTP models with the word table in RAM guess one at a time; opening it for the word table only would save time. F2 Self-guessing "with the experts in VRAM" really runs the whole model for gpt-oss and DeepSeek V4 (all cards) and Qwen3.6 (AMD only), so it makes replies slower; no guessing is faster.
+F3 Copied text is capped at 4 guesses when experts spill, and rarely used beside DFlash. F4 Qwen4's MTP block may keep more guesses than DFlash 2; never compared by us.

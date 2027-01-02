@@ -1,0 +1,70 @@
+GPU_MAX_RESOURCE_CACHE_SIZE=unset
+  Windows, start: AMD Radeon(TM) Graphics: this program holds 0 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, hipMalloc 2048: AMD Radeon(TM) Graphics: this program holds 2210 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, hipFree'd: AMD Radeon(TM) Graphics: this program holds 2210 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, mapped 2048: AMD Radeon(TM) Graphics: this program holds 4260 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, unmapped and released: AMD Radeon(TM) Graphics: this program holds 2276 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+GPU_MAX_RESOURCE_CACHE_SIZE=16
+  Windows, start: AMD Radeon(TM) Graphics: this program holds 0 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, hipMalloc 2048: AMD Radeon(TM) Graphics: this program holds 2210 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, hipFree'd: AMD Radeon(TM) Graphics: this program holds 162 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, mapped 2048: AMD Radeon(TM) Graphics: this program holds 2212 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+  Windows, unmapped and released: AMD Radeon(TM) Graphics: this program holds 228 MB (budget 47754 MB) on the card's own memory; 0 MB (budget 0 MB) of shared memory
+   sum        43 tok    3.6 tok/s, 569.53 ms a check, 2.05 words a check
+   long      120 tok    3.5 tok/s, 402.01 ms a check, 1.41 words a check
+   sum        42 tok    4.5 tok/s, 443.48 ms a check, 2.00 words a check
+   sum        43 tok    3.2 tok/s, 637.87 ms a check, 2.05 words a check
+   long      120 tok    3.8 tok/s, 524.44 ms a check, 1.97 words a check
+   sum        42 tok    4.4 tok/s, 449.77 ms a check, 2.00 words a check
+04:40:59  VRAM lent to experts: 120 VRAM parts in a 21.5 GB address range, 12.03 GB of it mapped now
+04:41:31  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+04:41:32  engine: long prompts are read 4096 tokens at once (1490 MB on the card, between prompts lent to experts)
+04:41:36  VRAM lent: 48 experts in VRAM beyond the fixed set (0.10 GB)
+04:41:37  VRAM lent: 96 experts in VRAM beyond the fixed set (0.20 GB)
+04:41:38  VRAM lent: 144 experts in VRAM beyond the fixed set (0.30 GB)
+04:41:39  VRAM lent: 192 experts in VRAM beyond the fixed set (0.40 GB)
+04:41:40  VRAM lent: 240 experts in VRAM beyond the fixed set (0.51 GB)
+04:41:41  VRAM lent: 288 experts in VRAM beyond the fixed set (0.61 GB)
+04:41:42  VRAM lent: 336 experts in VRAM beyond the fixed set (0.71 GB)
+04:41:43  VRAM lent: 384 experts in VRAM beyond the fixed set (0.81 GB)
+04:41:44  VRAM lent: 432 experts in VRAM beyond the fixed set (0.91 GB)
+04:41:44  VRAM lent: 480 experts in VRAM beyond the fixed set (1.01 GB)
+04:41:44  VRAM lent: full at 493 MB free (margin 512 MB)
+04:41:49  reply: VRAM experts did 71% of this reply's expert work (176 moved into VRAM, 197 ms: 662 MB both ways, 3.5 GB/s)
+04:41:49  VRAM lent: the prompt reader has 944 MB, 480 of 480 lent experts given back for it
+04:43:19  VRAM lent: 48 experts in VRAM beyond the fixed set (0.10 GB)
+04:43:20  VRAM lent: 96 experts in VRAM beyond the fixed set (0.20 GB)
+04:43:21  VRAM lent: 144 experts in VRAM beyond the fixed set (0.30 GB)
+04:43:21  VRAM lent: 192 experts in VRAM beyond the fixed set (0.40 GB)
+04:43:22  VRAM lent: 240 experts in VRAM beyond the fixed set (0.50 GB)
+04:43:22  VRAM lent: the next one needs 1 MB, 1 are free
+04:43:22  VRAM lent: 253 experts in VRAM beyond the fixed set (0.53 GB): the card is full
+04:43:53  reply: VRAM experts did 55% of this reply's expert work (769 moved into VRAM, 766 ms: 3077 MB both ways, 4.2 GB/s)
+04:44:07  reply: VRAM experts did 71% of this reply's expert work (184 moved into VRAM, 177 ms: 710 MB both ways, 4.2 GB/s)
+---- cache16
+04:44:56  VRAM lent: 384 experts in VRAM beyond the fixed set (0.81 GB)
+04:44:57  VRAM lent: 432 experts in VRAM beyond the fixed set (0.91 GB)
+04:44:57  VRAM lent: 480 experts in VRAM beyond the fixed set (1.01 GB)
+04:44:58  VRAM lent: 528 experts in VRAM beyond the fixed set (1.11 GB)
+04:44:58  VRAM lent: 576 experts in VRAM beyond the fixed set (1.21 GB)
+04:44:58  VRAM lent: 624 experts in VRAM beyond the fixed set (1.31 GB)
+04:44:59  VRAM lent: 672 experts in VRAM beyond the fixed set (1.41 GB)
+04:44:59  VRAM lent: full at 477 MB free (margin 512 MB)
+04:45:03  reply: VRAM experts did 96% of this reply's expert work (133 moved into VRAM, 164 ms: 500 MB both ways, 3.2 GB/s)
+04:45:03  VRAM lent: the prompt reader has 944 MB, 530 of 672 lent experts given back for it
+04:46:36  VRAM lent: 190 experts in VRAM beyond the fixed set (0.39 GB)
+04:46:37  VRAM lent: 238 experts in VRAM beyond the fixed set (0.49 GB)
+04:46:38  VRAM lent: 286 experts in VRAM beyond the fixed set (0.58 GB)
+04:46:38  VRAM lent: 334 experts in VRAM beyond the fixed set (0.68 GB)
+04:46:39  VRAM lent: 382 experts in VRAM beyond the fixed set (0.78 GB)
+04:46:40  VRAM lent: 430 experts in VRAM beyond the fixed set (0.88 GB)
+04:46:41  VRAM lent: 478 experts in VRAM beyond the fixed set (0.98 GB)
+04:46:41  VRAM lent: 526 experts in VRAM beyond the fixed set (1.08 GB)
+04:46:42  VRAM lent: 574 experts in VRAM beyond the fixed set (1.18 GB)
+04:46:43  VRAM lent: 622 experts in VRAM beyond the fixed set (1.28 GB)
+04:46:44  VRAM lent: 670 experts in VRAM beyond the fixed set (1.38 GB)
+04:46:44  VRAM lent: the next one needs 2 MB, 0 are free
+04:46:44  VRAM lent: 716 experts in VRAM beyond the fixed set (1.48 GB): the card is full
+04:47:08  reply: VRAM experts did 98% of this reply's expert work (372 moved into VRAM, 372 ms: 1475 MB both ways, 4.2 GB/s)
+04:47:22  reply: VRAM experts did 88% of this reply's expert work (181 moved into VRAM, 177 ms: 722 MB both ways, 4.3 GB/s)
+C-MEASURED

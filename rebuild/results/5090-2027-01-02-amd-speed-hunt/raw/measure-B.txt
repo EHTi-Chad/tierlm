@@ -1,0 +1,26 @@
+=== plain timing
+   essay     150 tok    4.0 tok/s, 301.10 ms a check, 1.20 words a check
+   essay     150 tok    2.3 tok/s, 525.29 ms a check, 1.22 words a check
+   essay     150 tok    4.3 tok/s, 271.45 ms a check, 1.15 words a check
+   essay     150 tok    3.9 tok/s, 299.21 ms a check, 1.18 words a check
+  essay   DIFFERS from the first run, from character: def-1: same, router2-1: 33, router2-2: 33, def-2: 512
+=== by stage
+   essay     100 tok    4.0 tok/s, 421.28 ms a check, 1.69 words a check
+   essay     100 tok    3.6 tok/s, 538.07 ms a check, 1.92 words a check
+--- def
+--- router2
+05:14:18  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+05:14:47  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+--- text def
+# Whales: Giants of the Deep
+
+## Introduction
+
+The ocean covers more than seventy percent of the Earth's surface, and within its vast, pressurized darkness swims the largest animal that has ever lived. Whales—members of the infraorder Cetacea—have inhabited the world's seas for approximately fifty million years, descending from small, fox-like terrestrial mammals that made a radical transition to aquatic life. Today, the order encompasses roughly ninety species, ranging from the modest v
+--- text router2
+# Whales: Giants of the Deep
+
+## The Majestic Marine Mammals That Rule the Oceans
+
+The ocean covers more than seventy percent of the Earth's surface, and within its vast, dark expanse swims the largest animal that has ever lived. Whales have inhabited the world's seas for over fifty million years, longer than dinosaurs roamed the land, and their story is one of epic adaptation, remarkable intelligence, and profound vulnerability. From the thunderous songs of humpbacks echoing across entire o
+B-MEASURED

@@ -1,0 +1,45 @@
+--- probe, run 1
+smallest piece 64 KB
+   2 MB pieces, 256 of them, card idle     : a piece: create 0.090 ms, map 0.153, unmap 0.123, release 0.008; 1 GB given back: 67.0 ms
+   2 MB pieces, 256 of them, a kernel queued: a piece: create 0.087 ms, map 0.148, unmap 0.208, release 0.008; 1 GB given back: 110.9 ms
+  16 MB pieces,  32 of them, card idle     : a piece: create 0.734 ms, map 0.347, unmap 0.128, release 0.001; 1 GB given back: 8.3 ms
+  16 MB pieces,  32 of them, a kernel queued: a piece: create 0.001 ms, map 0.329, unmap 0.864, release 0.001; 1 GB given back: 55.3 ms
+ 128 MB pieces,   4 of them, card idle     : a piece: create 5.018 ms, map 2.099, unmap 0.251, release 0.001; 1 GB given back: 2.0 ms
+ 128 MB pieces,   4 of them, a kernel queued: a piece: create 0.002 ms, map 1.668, unmap 6.161, release 0.001; 1 GB given back: 49.3 ms
+a 4-byte write after a small kernel, the call alone: ordinary memory 0.055 ms, page-locked 0.001 ms
+--- probe, run 2
+smallest piece 64 KB
+   2 MB pieces, 256 of them, card idle     : a piece: create 0.088 ms, map 0.149, unmap 0.114, release 0.005; 1 GB given back: 61.0 ms
+   2 MB pieces, 256 of them, a kernel queued: a piece: create 0.083 ms, map 0.144, unmap 0.204, release 0.005; 1 GB given back: 107.3 ms
+  16 MB pieces,  32 of them, card idle     : a piece: create 0.722 ms, map 0.350, unmap 0.123, release 0.000; 1 GB given back: 7.9 ms
+  16 MB pieces,  32 of them, a kernel queued: a piece: create 0.001 ms, map 0.320, unmap 0.906, release 0.000; 1 GB given back: 58.0 ms
+ 128 MB pieces,   4 of them, card idle     : a piece: create 5.049 ms, map 2.511, unmap 0.271, release 0.001; 1 GB given back: 2.2 ms
+ 128 MB pieces,   4 of them, a kernel queued: a piece: create 0.001 ms, map 1.648, unmap 6.587, release 0.001; 1 GB given back: 52.7 ms
+a 4-byte write after a small kernel, the call alone: ordinary memory 0.050 ms, page-locked 0.000 ms
+   sum        43 tok    3.6 tok/s, 574.52 ms a check, 2.05 words a check
+   long       60 tok    4.0 tok/s, 656.05 ms a check, 2.61 words a check
+   sum        42 tok    3.0 tok/s, 592.87 ms a check, 1.75 words a check
+   long       60 tok    4.0 tok/s, 721.95 ms a check, 2.86 words a check
+   sum        42 tok    2.9 tok/s, 610.51 ms a check, 1.75 words a check
+   long       60 tok    3.4 tok/s, 416.47 ms a check, 1.43 words a check
+   sum        42 tok    3.0 tok/s, 592.60 ms a check, 1.75 words a check
+   long       60 tok    3.5 tok/s, 708.63 ms a check, 2.50 words a check
+   sum        44 tok    2.7 tok/s, 554.86 ms a check, 1.52 words a check
+   long       60 tok    4.3 tok/s, 737.09 ms a check, 3.16 words a check
+   sum        43 tok    2.9 tok/s, 619.42 ms a check, 1.79 words a check
+   long       60 tok    3.9 tok/s, 740.65 ms a check, 2.86 words a check
+   sum        43 tok    3.1 tok/s, 605.48 ms a check, 1.87 words a check
+   long       60 tok    3.8 tok/s, 678.57 ms a check, 2.61 words a check
+   sum        42 tok    3.0 tok/s, 591.75 ms a check, 1.75 words a check
+   long       60 tok    3.1 tok/s, 431.70 ms a check, 1.33 words a check
+cpu2-1.log: 42 read at 10 tok/s 2963 read at 33 tok/s
+cpu2-2.log: 42 read at 10 tok/s 2963 read at 33 tok/s
+def-1.log: 42 read at 11 tok/s 2963 read at 10 tok/s
+def-2.log: 42 read at 10 tok/s 2963 read at 31 tok/s
+kb0-1.log: 42 read at 10 tok/s 2963 read at 34 tok/s
+kb0-2.log: 42 read at 10 tok/s 2963 read at 29 tok/s
+kb256-1.log: 42 read at 10 tok/s 2963 read at 32 tok/s
+kb256-2.log: 42 read at 10 tok/s 2963 read at 32 tok/s
+tierlm is a completely new AI inference engine written from scratch in C++ and CUDA, with no dependency on ggml or llama.cpp, that runs large language models on NVIDIA GPUs at very high speeds — up to 689 tokens per second for code generation on an RTX 509
+tierlm is a completely from-scratch AI inference engine written in C++ and CUDA that runs large language models on NVIDIA GPUs without relying on any existing libraries like ggml or llama.cpp. It achieves up to 689 tokens per second when running the Qwen4-35B-A
+D-MEASURED

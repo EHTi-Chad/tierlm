@@ -113,6 +113,8 @@ it is here already in other words. The full list up to Dec 28, 2026, with every 
   memory past the card is given from RAM without an error. Go by Windows' budget (`process_vram_bytes`).
 - AMD on Windows: a recorded list is built anew at every replay, launch by launch; asking a stream whether it is done makes the runtime wait for the card; a copy to
   or from page-locked memory of 1 KB and up stops the card twice; a copy from ordinary memory waits. Its source is open: read it before guessing.
+- AMD on Windows, measured (`5090-2027-01-02-amd-speed-hunt`): freed memory stays with the driver and counts as ours (`GPU_RESOURCE_CACHE_SIZE=64` stops it); any-order launches are ignored in recorded lists; the host wakes 80 us late.
+- `ab.py` turns self-guessing on, which the page leaves off: it slows gpt-oss, DeepSeek V4, Qwen3.6 and Inkling 2. Give it `speculative=false` for their speeds.
 
 ## Processor code
 - **No `static const __m512i`, or any constant made by a constructor, in a file compiled for one processor level.** It runs

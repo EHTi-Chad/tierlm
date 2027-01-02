@@ -1,0 +1,4 @@
+until grep -q N-MEASURED /c/dev/referee/amd-hunt/mN.txt 2>/dev/null; do sleep 3; done
+export MODELS=G:/Models PYTHONIOENCODING=utf-8 PATH="/c/rocm-sdk/Lib/site-packages/_rocm_sdk_core/bin:$PATH"; O=C:/dev/referee/amd-hunt/mR; mkdir -p $O; cp -r /c/dev/referee/amd-hunt/mB/t/tierlm-usage $O/ 2>/dev/null
+AB_WORK=$O python C:/dev/tierlm-rebuild/rebuild/referee/ab.py C:/dev/tierlm-rebuild/build-amd-igpu/tierlm-server.exe unsloth/Qwen4-35B-A3B/UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf ctx=32768 speculative=false dflash=false --set def --set router2=TIERLM_Q4X_ROUTER2=1 --turns 3 --hold --same --temp 0 --prompts essay --n 100 2>&1 | grep -aE "tok/s|FAILED|ERROR|stopped|same|DIFFERS"
+for f in $O/*.log; do echo "$(basename $f) $(grep -ahoE 'hot experts: [0-9]+ of [0-9]+|, all on the GPU|[0-9.]+ GB in RAM' $f | paste -sd' ')"; done; echo R-MEASURED

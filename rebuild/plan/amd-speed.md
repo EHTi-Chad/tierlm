@@ -25,8 +25,12 @@ Test 6 measures all four and tries a cure for the first three (its start choices
 card past its edge and part of the model ran from RAM over the bus. Cured by default on AMD (`TIERLM_FREE_WINDOWS`, 640 MB to 1.1 GB spare). A launch costs AMD's driver 0.9 us (measured): launch counts are
 not the trouble. Copies and the old kick cost about 1 ms a check: cured too. Qwen4 and six other families write right text on the built-in Radeon with the AMD build.
 
+## The speed hunt (Jan 2, 2027): the ranked list
+`rebuild/results/5090-2027-01-02-amd-speed-hunt`: what to do, what each is worth, what was measured. On paper it ends at 180 to 280 tok/s, not yet 300.
+
 ## Order of work
-1. Test 6's zip to anyone with an RX 9070: only a card of its own can show the memory cure working and give a speed. Choice 1 is the cures with the proven steps.
-2. If it is still slow there: choice 4's stage times name a kernel AMD's compiler made slow for gfx1201 (the one guess the built-in Radeon can't test).
-3. On the built-in Radeon, meanwhile: each family's own test on AMD (`MODELS.md`, "Tested, AMD"), at the longest context it holds.
-4. Share of expert work from VRAM: Keyhole's is 94 to 95%, ours about 90% on the 5080.
+1. **Test 7:** test 6 with `GPU_RESOURCE_CACHE_SIZE=64`, `TIERLM_Q4X_TC=0` and `TIERLM_Q4X_ROUTER2=1`, the same without the last two beside it, and the stage times. Test 6's later prompts are probably slow without the first.
+2. An RX 9070's log of it: which reader ran, VRAM share, the stage times. They say where the missing kernel time is.
+3. Meanwhile, provable on a built-in Radeon: the unread map writes dropped, the lane exchanges, the mixers' and attention's reads, late n-gram rows.
+4. The round: the commit on the main queue, the next guess behind the check, our own look for the card's last word.
+5. Prompts of Gemma 4 and gpt-oss read whole.

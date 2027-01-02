@@ -28,6 +28,9 @@ Claude's work, not confirmed by Chad. Ryzen 9 9950X3D's graphics (gfx1036, ROCm 
 | Flash-Next UD-IQ3_XXS; Q4_K_M | VRAM, RAM, SSD | 1.9, 1.6; 2.1, 1.7 | 11; 11 |
 | DeepSeek V4 Flash UD-IQ3_XXS | VRAM, RAM, SSD | 1.3, 1.1 | 3 |
 
+- **Four speeds in the table are too low: `ab.py` had the models guess for themselves "with the experts in VRAM", which the page leaves off.** An essay, 120 tokens, 128K f16, greedy, guessing on, then off (two starts):
+  gpt-oss 120B 2.4, then 3.5 and 3.4 tok/s; DeepSeek V4 1.2, then 1.6 and 1.6; Qwen3.6 3.0, then 3.8 and 3.9; Inkling 2 1.4, then 2.4 and 2.6 (`raw/guessing.txt`). For gpt-oss and V4 (every card) and Qwen3.6 (AMD)
+  the guess runs RAM's experts too, so it costs a whole word; Inkling 2's is cut down and still loses.
 - **Moonlight 16B Q4_K_M** (4.8, 3.9): the sum right, its summary wrong in its facts. The same questions on the RTX 5090 (`raw/moonlight-5090-*`): the same kind of wrong summary, the short reply the same for
   266 characters. The model is weak, not our AMD code.
 - **Qwen2.5-VL 7B:** refused, `qwen2vl` is not supported on any card (as on Dec 27).
