@@ -139,14 +139,72 @@ static bool r_alloc_mapped(void ** host, void ** dev, size_t n) {
     if (cudaHostGetDevicePointer(dev, *host, 0) != cudaSuccess) { (void) cudaGetLastError(); cudaFreeHost(*host); *host = nullptr; return false; }
     return true;
 }
+#if defined(TLM_HIP)
+// AMD on Windows (read in ROCm's source, hip_memory.cpp ihipMemcpy: run on no Radeon yet): a copy to the card from ordinary memory is not queued, the
+// call waits until the card has done everything before it; NVIDIA's takes the bytes and returns. A reply makes such copies between a check and the
+// next guess (the draft vocabulary's new words), so each one stopped the host until the guess queued behind the check had ended. Small ones go through
+// page-locked memory of ours instead, which is queued: 4 MB used in turn, and what was put there since the last wait never outgrows it (past that the
+// copy is made the old way, which waits, and the count starts again). Not while a list is being recorded: a recorded copy reads its source at every
+// replay. TIERLM_AMD_STAGE=0: the driver's own way.
+static std::atomic<size_t> r_staged{0};                     // bytes put in the ring since something last waited for the stream
+static bool r_copy_staged(void * d, const void * s, size_t n, rstream_t st) {
+    constexpr size_t kRing = 4u << 20, kMost = 256u << 10;
+    static const bool off = std::getenv("TIERLM_AMD_STAGE") && std::getenv("TIERLM_AMD_STAGE")[0] == '0';
+    if (off || n == 0 || n > kMost) return false;
+    hipPointerAttribute_t at;
+    if (hipPointerGetAttributes(&at, s) == hipSuccess) return false;       // (the runtime's own memory, page-locked or the card's: queued as it is)
+    (void) hipGetLastError();
+    hipStreamCaptureStatus cs = hipStreamCaptureStatusNone;
+    if (hipStreamIsCapturing(st, &cs) != hipSuccess || cs != hipStreamCaptureStatusNone) { (void) hipGetLastError(); return false; }
+    static std::mutex mu;
+    static char * ring = nullptr;
+    static bool tried = false;
+    static size_t at_b = 0;
+    std::lock_guard<std::mutex> l(mu);
+    if (!tried) {
+        tried = true;
+        void * p = nullptr;
+        if (hipHostMalloc(&p, kRing, hipHostMallocDefault) == hipSuccess) ring = (char *) p; else (void) hipGetLastError();
+        if (ring) std::fprintf(stderr, "engine: small copies from ordinary memory go through page-locked memory and are queued (TIERLM_AMD_STAGE=0: the driver's way, which waits for the card)\n");
+    }
+    const size_t need = (n + 63) & ~(size_t) 63;
+    const size_t skip = at_b + need > kRing ? kRing - at_b : 0;                            // (the ring's end, left unused this time round: counted too)
+    if (!ring || r_staged.load() + skip + need > kRing) { r_staged.store(0); return false; }   // (the old way waits for the stream: the ring is free again)
+    if (skip) at_b = 0;
+    std::memcpy(ring + at_b, s, n);
+    if (hipMemcpyAsync(d, ring + at_b, n, hipMemcpyHostToDevice, st) != hipSuccess) { (void) hipGetLastError(); return false; }
+    at_b += need; r_staged.fetch_add(skip + need);
+    return true;
+}
+#endif
 static void r_copy(void * d, const void * s, size_t n, CopyKind k, rstream_t st) {
+#if defined(TLM_HIP)
+    if (k == H2D && r_copy_staged(d, s, n, st)) return;
+#endif
     cudaMemcpyAsync(d, s, n, k == H2D ? cudaMemcpyHostToDevice : k == D2H ? cudaMemcpyDeviceToHost : cudaMemcpyDeviceToDevice, st);
 }
 static void r_zero(void * d, size_t n, rstream_t st) { cudaMemsetAsync(d, 0, n, st); }
 // what is queued starts now (Windows' driver may hold launches back until something waits for them)
+#if defined(TLM_HIP)
+// AMD on Windows (read in ROCm's source, hip_stream.cpp and palvirtual.cpp; run on no Radeon yet): asking a stream whether it is done puts a marker in
+// its queue that the runtime's worker thread waits at until the card has finished, so what is launched next (the guess behind a check) is not even
+// written for the card before then. Recording an event hands over what is queued and waits for nothing. TIERLM_AMD_KICK=0: the question, as before.
+static void r_kick(rstream_t st) {
+    static const bool ask = std::getenv("TIERLM_AMD_KICK") && std::getenv("TIERLM_AMD_KICK")[0] == '0';
+    static thread_local hipEvent_t ev = nullptr;
+    static thread_local bool no_ev = false;
+    if (!ask && !ev && !no_ev && hipEventCreateWithFlags(&ev, hipEventDisableTiming) != hipSuccess) { (void) hipGetLastError(); ev = nullptr; no_ev = true; }
+    if (!ask && ev) { if (hipEventRecord(ev, st) != hipSuccess) (void) hipGetLastError(); return; }
+    if (hipStreamQuery(st) != hipSuccess) (void) hipGetLastError();
+}
+#else
 static void r_kick(rstream_t st) { if (cudaStreamQuery(st) != cudaSuccess) (void) cudaGetLastError(); }
+#endif
 static bool r_sync(rstream_t st, std::string & err) {
     const cudaError_t e = cudaStreamSynchronize(st);
+#if defined(TLM_HIP)
+    r_staged.store(0);
+#endif
     if (e != cudaSuccess) { err = std::string("the step failed: ") + cudaGetErrorString(e); return false; }
     return true;
 }

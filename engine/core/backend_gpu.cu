@@ -32,8 +32,34 @@
 #endif
 #endif
 
+#if defined(TLM_HIP) && defined(_WIN32)
+extern "C" __declspec(dllimport) int __stdcall SetEnvironmentVariableA(const char *, const char *);
+extern "C" __declspec(dllimport) unsigned long __stdcall GetEnvironmentVariableA(const char *, char *, unsigned long);
+#endif
+
 namespace tlm {
 namespace {
+
+#if defined(TLM_HIP) && defined(_WIN32)
+// AMD's runtime on Windows reads its own switches from the program's environment at its first call, so they are set here, before main. Read in its
+// source (rocclr/device/pal/palresource.cpp, partialMemCopyTo; run on no Radeon yet): a copy between the card and page-locked memory of 1 KB and up
+// goes to a second engine of the card, and for that the runtime's worker hands over everything queued and WAITS for the card, then makes the next
+// kernels wait for the copy: two stops for every such copy inside a check. Below GPU_CP_DMA_COPY_SIZE (KB) a copy rides in the kernels' own list
+// with no stop, as those under 1 KB always did. Ours in a reply are a few KB to some hundreds; the model's load keeps the second engine.
+// TIERLM_AMD_COPY_KB=n: another size; 0: the driver's own. A GPU_CP_DMA_COPY_SIZE already in the environment is left alone.
+static int amd_copy_kb = -1;                                        // (what was set, for the line open() prints)
+static const bool amd_env_set = [] {
+    const char * e = std::getenv("TIERLM_AMD_COPY_KB");
+    const int kb = e ? std::atoi(e) : 1024;
+    char had[32];
+    if (kb <= 0 || GetEnvironmentVariableA("GPU_CP_DMA_COPY_SIZE", had, sizeof had) != 0) return false;
+    char v[32];
+    std::snprintf(v, sizeof v, "%d", kb > 65536 ? 65536 : kb);
+    if (!SetEnvironmentVariableA("GPU_CP_DMA_COPY_SIZE", v)) return false;
+    amd_copy_kb = kb > 65536 ? 65536 : kb;
+    return true;
+}();
+#endif
 
 Status bad(cudaError_t e, const char * what) {
     if (e == cudaSuccess) return Status::good();
@@ -153,6 +179,9 @@ public:
         for (const char * c = std::strstr(p.gcnArchName, "gfx"); c && *(c += (i.arch ? 1 : 3)) >= '0' && *c <= '9';) i.arch = i.arch * 10 + (*c - '0');
         i.best_tier = i.arch >= 1100 ? Tier::T : Tier::P;
         i.bf16 = true; i.host_mapped_poll = true;
+#if defined(_WIN32)
+        if (static bool told = false; !told && amd_env_set) { told = true; std::fprintf(stderr, "card: copies under %d KB ride with the kernels (TIERLM_AMD_COPY_KB=0: the driver's own way)\n", amd_copy_kb); }
+#endif
 #else
         i.vendor = Vendor::Nvidia;
         i.arch = p.major * 10 + p.minor;

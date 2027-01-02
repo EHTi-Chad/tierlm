@@ -381,9 +381,13 @@ void dev_memory(Device* d, size_t* free, size_t* total) {
         std::lock_guard<std::mutex> l(mu);
         if (d->card->refresh().ok()) { *free = d->card->info().vram_free; *total = d->card->info().vram_total; }
 #if defined(_WIN32)
-        // TIERLM_FREE_WINDOWS=1 (off; written for AMD, where the driver's own figure has never been checked against other programs' memory): never more
-        // free than Windows' budget for this program less what it holds. Past that budget Windows moves a program's memory off the card without a word.
-        static const bool by_windows = std::getenv("TIERLM_FREE_WINDOWS") && std::getenv("TIERLM_FREE_WINDOWS")[0] == '1';
+        // Never more free than Windows' budget for this program less what it holds. Past that budget Windows moves a program's memory off the card
+        // without a word, and everything read from there is several times slower. On AMD by default: its driver's free figure is the card less what
+        // THIS program holds (ROCm's source, rocclr/device/pal/paldevice.cpp: it asks Windows for the program's usage, never for the budget), so other
+        // programs' memory and Windows' own share didn't show, and a load filled the card past its edge (RX 9070 XT, test 5: 15.4 of 15.9 GB held,
+        // where Keyhole's notes put the budget at 15.4 to 15.5). NVIDIA's figure counts every program: off there. TIERLM_FREE_WINDOWS=1 or 0: on or off.
+        static const char* const fw = std::getenv("TIERLM_FREE_WINDOWS");
+        const bool by_windows = fw && (fw[0] == '0' || fw[0] == '1') ? fw[0] == '1' : d->maker == "ROCm" && d->type == DevType::Gpu;
         if (by_windows && *total) {
             long long budget = -1;
             const long long own = process_vram_bytes(d->about, &budget);

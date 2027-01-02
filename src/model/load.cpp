@@ -323,8 +323,16 @@ static bool note_by_kv() {
     static const bool on = !(std::getenv("TIERLM_NOTE_KV") && !std::strcmp(std::getenv("TIERLM_NOTE_KV"), "0"));
     return on;
 }
+// AMD: more is left, 640 MB to 1.1 GB by the card's size (1.1 GB from 16 GB up), under Windows' budget for this program (tmem::dev_memory). Past the
+// budget Windows moves the program's memory off the card and a check takes several times as long; a few hundred experts fewer in VRAM cost a few
+// percent. Keyhole stays 0.5 to 0.6 GB under the same budget and grows by up to 0.2 GB in a reply; ours has not been measured on a Radeon.
+static bool amd_card() {
+    static const bool a = [] { Device* d = tmem::dev_by_type(DevType::Gpu); return d && !std::strcmp(tmem::dev_maker(d), "ROCm"); }();
+    return a;
+}
 static int apps_mb(size_t vram_total) {
     if (const char* e = std::getenv("TIERLM_APPS_MB")) return std::clamp(std::atoi(e), 0, 8192);
+    if (amd_card()) return std::clamp((int)(vram_total >> 20) / 14, 640, 1100);
     return std::clamp((int)(vram_total >> 20) / 32, 512, 640);
 }
 // Experts of the 1- to 3-bit kinds, which the reader of whole prompts refuses (all families' but those with a reader of their own): its
@@ -3758,7 +3766,7 @@ void Model::LoadState::sec_sched() {
         if (room_scan()) {                                       // (lent experts leave other programs their part too)
             size_t fr = 0, all = 0;
             tmem::dev_memory(tmem::queue_device(m->gpus_[0]), &fr, &all);
-            m->lend_margin_ = (size_t)std::min(512, apps_mb(all)) << 20;
+            m->lend_margin_ = (size_t)(amd_card() ? apps_mb(all) : std::min(512, apps_mb(all))) << 20;   // (AMD: lent experts stay as far under the budget as the load does)
         }
         if (const char* e = std::getenv("TIERLM_LEND_MARGIN_MB")) m->lend_margin_ = (size_t)std::max(0, std::atoi(e)) << 20;
         if (const char* e = std::getenv("TIERLM_LEND_KEEP_TOK")) m->lend_keep_tok_ = std::max(1, std::atoi(e));

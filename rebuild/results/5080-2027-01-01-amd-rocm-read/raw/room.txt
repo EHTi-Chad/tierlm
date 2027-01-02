@@ -1,0 +1,68 @@
+plain, turn 1: loaded in 59 s
+   python    400 tok  182.2 tok/s, 24.39 ms a check, 4.44 words a check
+   essay     400 tok  107.3 tok/s, 17.50 ms a check, 1.88 words a check
+      22:05:11  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+      22:05:12  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+      22:05:12  VRAM lent to experts: 120 VRAM parts in a 20.7 GB address range, 6.19 GB of it mapped now
+      22:06:08  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+      22:06:08  engine: a test: kernels chosen as on an AMD card
+      22:06:08  engine: the card's matrix units: checked, right
+      22:06:08  engine: prompts: products on the matrix units as asked (TIERLM_Q4X_PREFILL_TC=1)
+      22:06:08  engine: prompts: attention on the matrix units as asked (checked against the plain kernel, right)
+      22:06:08  engine: sparse attention in prompts: a whole piece at once
+      22:06:08  engine: prompts: streamed products with few rows or few tokens in pieces, as asked
+      22:06:08  engine: prompts: streamed products on the matrix units as asked
+      22:06:08  engine: sparse attention in prompts: a whole piece at once
+      22:06:08  engine: long prompts are read 4096 tokens at once (1490 MB on the card, between prompts lent to experts)
+      22:06:08  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      22:06:08  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+      22:06:08  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      22:06:08  engine: ready (it took 436 MB of the card)
+      22:06:11  hot experts: 3036 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 71% of the expert work so far
+      22:06:11  engine: the mixers in two launches on the matrix units run (TIERLM_Q4X_HC_ST)
+      22:06:11  engine: TIERLM_Q4X_PLAN_FAST asked for, not used in some layers: experts split between VRAM and RAM have no plan
+      22:06:11  engine: replies' attention: the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+      22:06:11  engine: the drafter's 5 taps: one launch each, a check's rows stay on the card (TIERLM_Q4X_TAPS_ONE=1)
+      22:06:11  engine: DeltaNet's middle in a check: a block a head (TIERLM_Q4X_GDN_ONE=1)
+      22:06:12  engine: the kept state is written on a stream of its own (the DeltaNet middle in 3-4 launches; TIERLM_Q4X_COMMIT_ASYNC=1)
+      22:06:13  VRAM lent: 2753 experts in VRAM beyond the fixed set (5.44 GB): the card is full
+room, turn 1: loaded in 61 s
+   python    400 tok  196.8 tok/s, 24.48 ms a check, 4.82 words a check
+   essay     400 tok   98.3 tok/s, 16.15 ms a check, 1.59 words a check
+      22:06:19  this PC: Windows 11 (build 26300) | AMD Ryzen 7 9800X3D 8-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 616.56, CUDA 13.4 (tierlm's: -)
+      22:06:20  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+      22:06:20  VRAM lent to experts: 120 VRAM parts in a 20.7 GB address range, 6.19 GB of it mapped now
+      22:07:16  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+      22:07:16  engine: a test: kernels chosen as on an AMD card
+      22:07:16  engine: the card's matrix units: checked, right
+      22:07:16  engine: prompts: products on the matrix units as asked (TIERLM_Q4X_PREFILL_TC=1)
+      22:07:16  engine: prompts: attention on the matrix units as asked (checked against the plain kernel, right)
+      22:07:16  engine: sparse attention in prompts: a whole piece at once
+      22:07:16  engine: prompts: streamed products with few rows or few tokens in pieces, as asked
+      22:07:16  engine: prompts: streamed products on the matrix units as asked
+      22:07:16  engine: sparse attention in prompts: a whole piece at once
+      22:07:17  engine: long prompts are read 4096 tokens at once (1490 MB on the card, between prompts lent to experts)
+      22:07:17  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      22:07:17  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+      22:07:17  engine: replies run the qwen4exp step (40 layers on CUDA0; the DFlash drafter too)
+      22:07:17  engine: ready (it took 436 MB of the card)
+      22:07:20  hot experts: 3036 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 71% of the expert work so far
+      22:07:20  engine: the mixers in two launches on the matrix units run (TIERLM_Q4X_HC_ST)
+      22:07:20  engine: TIERLM_Q4X_PLAN_FAST asked for, not used in some layers: experts split between VRAM and RAM have no plan
+      22:07:20  engine: replies' attention: the second kernel, a span in up to 32 parts (TIERLM_Q4X_ATTN_WIDE=1)
+      22:07:20  engine: the drafter's 5 taps: one launch each, a check's rows stay on the card (TIERLM_Q4X_TAPS_ONE=1)
+      22:07:20  engine: DeltaNet's middle in a check: a block a head (TIERLM_Q4X_GDN_ONE=1)
+      22:07:21  engine: the kept state is written on a stream of its own (the DeltaNet middle in 3-4 launches; TIERLM_Q4X_COMMIT_ASYNC=1)
+      22:07:22  VRAM lent: 2447 experts in VRAM beyond the fixed set (4.84 GB): the card is full
+room, turn 2: loaded in 60 s
+   python    400 tok  197.3 tok/s, 24.42 ms a check, 4.82 words a check
+   essay     400 tok  103.1 tok/s, 17.56 ms a check, 1.81 words a check
+plain, turn 2: loaded in 60 s
+   python    400 tok  179.1 tok/s, 23.27 ms a check, 4.17 words a check
+   essay     400 tok  111.3 tok/s, 17.20 ms a check, 1.91 words a check
+
+averages, every run in brackets
+  essay   plain       109.3  (107.3 111.3)
+  essay   room        100.7  (98.3 103.1)
+  python  plain       180.6  (182.2 179.1)
+  python  room        197.1  (196.8 197.3)

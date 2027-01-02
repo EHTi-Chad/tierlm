@@ -109,6 +109,10 @@ it is here already in other words. The full list up to Dec 28, 2026, with every 
   engine; the attention's first kernel exists twice (`k_attn_prep`, `k_pf_attn_prep`); clang compiles AMD cards one after another.
 - AMD: a load runs in the background until its value is touched. Changing it at once (a half to a float) makes the thread wait there: keep it as loaded until it
   is needed, and look in the machine code for `s_wait_loadcnt` before the first product.
+- AMD on Windows (ROCm's source in `C:\dev\rocm-read`; `5080-2027-01-01-amd-rocm-read`): the driver's free memory is the card less what this program holds, and
+  memory past the card is given from RAM without an error. Go by Windows' budget (`process_vram_bytes`).
+- AMD on Windows: a recorded list is built anew at every replay, launch by launch; asking a stream whether it is done makes the runtime wait for the card; a copy to
+  or from page-locked memory of 1 KB and up stops the card twice; a copy from ordinary memory waits. Its source is open: read it before guessing.
 
 ## Processor code
 - **No `static const __m512i`, or any constant made by a constructor, in a file compiled for one processor level.** It runs
