@@ -89,5 +89,17 @@ So of the four guesses the memory past the card's edge is the one left standing 
 The first runs of any family on AMD hardware by us. One short chat each is not the family's test (`MODELS.md` stays as it is), and gfx1036 runs the plain products, not the matrix units an RX 7000 or 9000 uses.
 The engine's own probe there (`TIERLM_Q4X_PROBE=1`): 0.9 us a launch in a recorded list, 37 us for a launch waited for, the same with a word to the processor.
 
+## The RTX 5080 with the built-in Radeon switched on (`raw/5080-radeon-on.txt`)
+The same run as "the start file's choices" above (Qwen4 UD-Q4_K_M, 256K, q8_0, 6 threads, 400 tokens, experts moving), two starts each, in turns:
+| | Code, ms a check | Essay, ms a check |
+|---|---|---|
+| AMD's choices, `HC_ST`, Radeon off (one start, earlier) | 23.16 | 15.54 |
+| AMD's choices, `HC_ST`, Radeon on | 24.13, 24.32 | 16.73, 16.07 |
+| NVIDIA's own choices, Radeon on | 21.68, 21.53 | 13.78, 14.11 |
+
+Within what one start moves from another (23.27 to 24.39 for the same settings earlier that evening): having the Radeon on costs the 5080 nothing seen here. Windows' budget for the program on the 5080 read 15,209 MB as before.
+
+A run of every model on this PC on the Radeon at 128K was started and stopped at Chad's word (the work moves to the 5090 PC): only Llama 3.2 1B's load at 131,072 tokens, f16, was seen (4.29 GB of context memory when full, it loaded).
+
 ## Not tested
 An AMD graphics card of its own (RX 5000 to 9000): the cures ran only on the built-in Radeon, which has no edge to its memory, so the memory cure itself has not been seen to cure anything. Whether `GPU_ENABLE_PAL=0` starts on an RX 9070. 8 and 12 GB Radeons' margins. More than one connection.

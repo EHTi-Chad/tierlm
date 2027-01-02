@@ -1,6 +1,6 @@
 # tierlm: status
 
-**As of Jan 1, 2027, 11:45 PM (Toronto), on `rebuild`.** Written on the 5080 PC.
+**As of Jan 2, 2027, 12:05 AM (Toronto), on `rebuild`.** Written on the 5080 PC. **The work moves to the 5090 PC** (Chad: he is not using it).
 
 ## Released
 - **0.9.17 is "Latest"** (Dec 30; NVIDIA RTX 20 to 50). 0.9.12 stays up for AMD, Intel and PCs without a card.
@@ -24,8 +24,8 @@ figure does count ROCm's memory. So the likely cause of the RX 9070 XT's 69 ms i
 Test 6 is published as a pre-release; Chad passes the link to the RX 9070 user when he is back.
 
 ## Next, in this order
-1. **Test 6's result from an RX 9070**, when it comes. Then by what it says (`amd-speed.md`).
-2. Each family's own test on AMD, on the built-in Radeon, for `MODELS.md`'s "Tested, AMD".
+1. **On the 5090 PC: every model on `G:\Models` on its processor's built-in Radeon** (Chad, Jan 2). See "Exact next step".
+2. **Test 6's result from an RX 9070**, when it comes. Then by what it says (`amd-speed.md`).
 3. **Muse Glimmer 1.5 30B**, a new family: nothing written yet (`rebuild/plan/muse-glimmer.md`).
 4. A hidden code missed in two of three places of a 65,000-token prompt (5090), then the prompt floor (`5090-2027-01-01-prompts`).
 5. The laptop's `room-test1` results. If good: `TIERLM_LEND_GIVE=1` and `TIERLM_APPS_MB=300` by default (Chad's decision).
@@ -50,7 +50,14 @@ Test 6 is published as a pre-release; Chad passes the link to the RX 9070 user w
   Qwen4 NVFP4 with 2 connections doesn't load held to 8 GB.
 
 ## Exact next step
-On the 5080 PC: `C:\dev\referee\amd-igpu-build.bat`, then a family's test from `rebuild/referee` with `build-amd-igpu\tierlm-server.exe` (ROCm's `bin` folder in the PATH, `AB_WORK=C:/dev/referee/ab-igpu`), starting
-with OLMoE and Qwen3 MoE spilling to RAM and the SSD. Publish nothing without Chad's word.
+On the 5090 PC (Chad said it is free; its card still needs his word the first time each day, and his preview is not restarted without it):
+1. `git pull --ff-only`. Which built-in Radeon is there: `Get-PnpDevice -Class Display`. If it is switched off, `Enable-PnpDevice` from an elevated PowerShell (Windows asks Chad on screen).
+2. ROCm is needed there to build and run: is `C:\rocm-sdk` present? If not, `scripts\install-rocm.bat` is a download: ask Chad first, with its size. Then `hipInfo` must list the Radeon and its `gfx` name.
+3. Build the AMD app for that name: the 5080's `C:\dev\referee\amd-igpu-build.bat` is not on GitHub; it is `check-cards.bat`'s `:amdconf` with that one name in `TIERLM_Q4X_HIP_ARCHS`,
+   `AMDGPU_TARGETS`, `GPU_TARGETS` and `CMAKE_HIP_ARCHITECTURES`, folder `build-amd-igpu`, target `tierlm-server`. `rebuild\referee\amd-probe\build.bat <gfx name>` first: it is quick and says the driver works.
+4. Every model on `G:\Models`, one at a time, small to large: `rebuild/referee/ab.py` with that program (ROCm's `bin` in the PATH, an `AB_WORK` of its own), 128K f16 or the most the Radeon holds (say which),
+   `--temp 0 --prompts sum,long`. `every-model.py` is too long for a built-in Radeon as it is (800-token replies, 30,000-token prompts). Its memory is the PC's RAM: watch the RAM, one model at a time.
+   Record per family in a `5090-2027-01-02-amd-igpu` folder; `MODELS.md`'s "Tested, AMD" only for a family whose own test ran.
+On the 5080 PC the built-in Radeon is left switched on; a run of this PC's models on it at 128K was stopped at its first model, nothing lost.
 
 Last session transcript: `.claude/transcripts/2027-01-01_21-09_aff801d9.txt` (archive, search it, don't read it)
