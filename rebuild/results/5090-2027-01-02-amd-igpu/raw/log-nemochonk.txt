@@ -1,0 +1,38 @@
+02:17:16  tierlm 0.9.12
+02:17:16  models folder: G:/Models
+02:17:16  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+02:17:16  card: copies under 1024 KB ride with the kernels (TIERLM_AMD_COPY_KB=0: the driver's own way)
+02:17:16  graphics card: AMD Radeon(TM) Graphics (ROCm0)
+02:17:16    device ROCm0 (AMD Radeon(TM) Graphics): 38.7 GB, 38.5 GB free
+02:17:16    device CPU (Processor): 65.9 GB, 60.2 GB free
+
+02:17:16    tierlm is ready: open http://127.0.0.1:8047 in your browser
+02:17:16    No model loaded yet: the page will show the setup screen.
+02:17:16    OpenAI-compatible API: http://127.0.0.1:8047/v1
+02:17:16    (Ctrl+C to stop)
+
+02:17:17  weights: 321 BF16 matrices read as Q8_0 (3.75 GB less to read each word; bf16_q8)
+02:17:17  speculative decoding: draft block from G:\Models\unsloth\NemoChonk-Nano-95B-A7B-Preview-GGUF\mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf
+02:17:17  RAM: the experts in RAM of 28 split layers are read from the model's file as used (RAM is too small to hold them all)
+02:17:19  VRAM lent to experts: 56 VRAM parts in a 48.0 GB address range, 11.21 GB of it mapped now
+02:18:18  RAM pool: 10158 of the 11012 experts outside VRAM in 34.0 GB of RAM, the ones used last; the rest read from the drive when picked (filled in 20.9 s)
+02:18:18  context memory: grows with the conversation (18 tensors, 1.81 GB at the full 131072 tokens, 0.11 GB mapped now)
+02:18:18  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+02:18:18  engine: the word table is in RAM and the card can't read it: MTP guesses go one at a time
+02:18:18  engine: the card's matrix units: none, or not as expected: the plain products run
+02:18:20  engine: long prompts: read by the new engine, 2048 tokens at once, 1.40 GB of working memory (experts in RAM copied over as picked)
+02:18:20  engine: replies run the nemochonk step (40 layers on ROCm0; its MTP block too)
+02:18:20  engine: ready (it took 4266 MB of the card)
+02:18:20  VRAM: 2899 MB of the card free after the load (640 MB are left for other programs, 96 for the first replies)
+02:18:20  loaded G:\Models\unsloth\NemoChonk-Nano-95B-A7B-Preview-GGUF\NemoChonk-Nano-95B-A7B-Preview-UD-Q8_K_XL-00001-of-00002.gguf (nemochonk, mistral5 chat format) on ROCm0 (AMD Radeon(TM) Graphics), 35.6 GB in RAM (40 of 40 layers' attention and 12 of 40 layers' experts in VRAM) in 63.7s
+02:18:20  hot experts: 3324 of 20480 experts in VRAM, chosen from earlier use (28 layers split between VRAM and RAM); they did 0% of the expert work so far
+02:18:23  chat: 32 prompt tokens, 0 reused from the cache, 32 read at 14 tok/s
+02:18:54  reply: 39 of 39 checks picked on the graphics card
+02:18:54  reply: 115 tokens at 3.7 tok/s (end); speculative: 2.9 tokens per check, 76 of 122 guesses kept (prompt lookup: 0 of 0); per check: guessing 120.6 ms, checking 680.3 ms, draft block catching up 0.1 ms
+02:18:54  reply: VRAM experts did 48% of this reply's expert work (196 moved into VRAM, 261 ms: 1250 MB both ways, 5.0 GB/s)
+02:18:54  reply: RAM pool: 169.8 experts a word from RAM, 4.2 from the drive (8.7 ms a word)
+02:21:17  chat: 2607 prompt tokens, 0 reused from the cache, 2607 read at 18 tok/s
+02:22:52  reply: 185 of 185 checks picked on the graphics card
+02:22:52  reply: 250 tokens at 2.6 tok/s (length); speculative: 1.4 tokens per check, 65 of 160 guesses kept (prompt lookup: 0 of 0); per check: guessing 34.8 ms, checking 475.5 ms, draft block catching up 0.1 ms
+02:22:52  reply: VRAM experts did 38% of this reply's expert work (1340 moved into VRAM, 1556 ms: 8542 MB both ways, 5.8 GB/s)
+02:22:52  reply: RAM pool: 175.7 experts a word from RAM, 2.1 from the drive (4.4 ms a word)

@@ -1,0 +1,721 @@
+=== qwen25vl, context 131072, free RAM before 53.2 GB
+amd LOAD FAILED {"error":"the qwen2vl architecture is not supported yet"}
+
+averages, every run in brackets
+--- ended 1 s, least free RAM 53.2 GB
+=== qwen25vl, context 65536, free RAM before 53.3 GB
+amd LOAD FAILED {"error":"the qwen2vl architecture is not supported yet"}
+
+averages, every run in brackets
+--- ended 1 s, least free RAM 53.2 GB
+=== qwen25vl, context 32768, free RAM before 53.3 GB
+amd LOAD FAILED {"error":"the qwen2vl architecture is not supported yet"}
+
+averages, every run in brackets
+--- ended 1 s, least free RAM 53.3 GB
+=== qwen25vl, context 16384, free RAM before 53.2 GB
+amd LOAD FAILED {"error":"the qwen2vl architecture is not supported yet"}
+
+averages, every run in brackets
+--- ended 1 s, least free RAM 53.2 GB
+=== qwen25vl, context 8192, free RAM before 53.2 GB
+amd LOAD FAILED {"error":"the qwen2vl architecture is not supported yet"}
+
+averages, every run in brackets
+--- ended 1 s, least free RAM 53.2 GB
+=== gemma4-e4b, context 131072, free RAM before 53.2 GB
+amd, turn 1: loaded in 8 s
+   sum        29 tok    1.8 tok/s, 609.89 ms a check, 1.12 words a check
+   long      123 tok    1.6 tok/s, 682.72 ms a check, 1.09 words a check
+      23:56:48  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      23:56:56  engine: the card's matrix units: none, or not as expected: the plain products run
+      23:56:56  engine: replies run the gemma4 step (42 layers on ROCm0)
+      23:56:56  engine: ready (it took 461 MB of the card)
+      23:57:15  engine: a prompt isn't read at once (Gemma 4's prompts are read 16 tokens at a time)
+
+averages, every run in brackets
+  long    amd           1.6  (1.6)
+  sum     amd           1.8  (1.8)
+--- ended 452 s, least free RAM 46.0 GB
+--- sum:
+17 + 25 is **42**.
+
+The ocean stretches out in endless blue. Waves crash rhythmically upon the sandy shore.
+--- long:
+Tierlm is a new, entirely custom engine for running large language models without relying on external libraries like llama.cpp. It achieves very high speeds, such as 689 tokens per second for Qwen4-35B-A3B on an RTX 5090. The software can run models larger than the available VRAM by intelligently spilling data to system RAM and even the SSD. It supports nineteen different model families, including Qwen and Llama variants, through a user-friendly web interface or API. Recent updates have significantly boosted performance, especially when processing very long input prompts.
+=== gemma3-12, context 131072, free RAM before 53.4 GB
+amd, turn 1: loaded in 18 s
+   sum        30 tok    1.2 tok/s, 958.86 ms a check, 1.11 words a check
+   long      162 tok    1.0 tok/s, 1127.05 ms a check, 1.11 words a check
+      00:04:22  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      00:04:40  engine: the card's matrix units: none, or not as expected: the plain products run
+      00:04:41  engine: long prompts are read 2048 tokens at once (764 MB on the card)
+      00:04:41  engine: replies run the gemma3 step (48 layers on ROCm0)
+      00:04:41  engine: ready (it took 1978 MB of the card)
+
+averages, every run in brackets
+  long    amd           1.0  (1.0)
+  sum     amd           1.2  (1.2)
+--- ended 468 s, least free RAM 38.3 GB
+--- sum:
+17 + 25 = 42
+
+The sea is a vast and mysterious world. Waves crash against the shore in a rhythmic dance.
+--- long:
+Here's a five-sentence summary of the provided text:
+
+Tierlm is a new, entirely self-written AI engine (no llama.cpp or ggml) designed for fast performance, particularly on NVIDIA RTX graphics cards. It achieves impressive speeds, like generating code at up to 689 tokens per second on an RTX 5090 with the Qwen4-35B-A3B model. The software efficiently manages memory, utilizing VRAM, RAM, and even the SSD to run models larger than the graphics card's capacity. Recent updates have significantly improved speed for long prompts and code generation, especially on smaller cards, and now support 19 different model families. You can download the latest version and explore its capabilities on Windows with an NVIDIA RTX card.
+=== sn-q8, context 131072, free RAM before 53.3 GB
+amd, turn 1: loaded in 11 s
+   sum        41 tok    1.2 tok/s, 1346.04 ms a check, 1.58 words a check
+   long      223 tok    1.2 tok/s, 1267.24 ms a check, 1.58 words a check
+      00:12:13  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      00:12:23  engine: the word table is in RAM and the card can't read it: MTP guesses go one at a time
+      00:12:23  engine: the card's matrix units: none, or not as expected: the plain products run
+      00:12:25  engine: long prompts are read 2048 tokens at once (967 MB on the card)
+      00:12:25  engine: replies run the sensenova_loop step (32 layers on ROCm0; its MTP block too)
+      00:12:25  engine: ready (it took 2502 MB of the card)
+
+averages, every run in brackets
+  long    amd           1.2  (1.2)
+  sum     amd           1.2  (1.2)
+--- ended 484 s, least free RAM 43.7 GB
+--- sum:
+17 + 25 = 42.
+
+The sea is vast and covers most of the Earth's surface. Its waves crash against the shore, bringing the sound of the ocean to life.
+--- long:
+tierlm is a free, open-source (MIT) local LLM runner written entirely in its own C++ and CUDA code, with no reliance on ggml or llama.cpp. It supports nineteen model families from standard GGUF files and can run on Windows with NVIDIA RTX 20 to 50 graphics cards, as well as AMD, Intel and systems without a graphics card in version 0.9.12. The software automatically uses VRAM first, then RAM, then the SSD, so models larger than the graphics card can still run. In version 0.9.17, the Qwen4-35B-A3B model writes C++ code at up to 689.5 tokens per second on an RTX 5090, while a 58 GB NemoChonk 95B model manages 110.6 tokens per second on the same card. Recent versions have made long prompts much faster, improved reply speed, fixed several loading and output bugs, and reduced the download size to about 275 MB.
+=== moonlight, context 131072, free RAM before 53.3 GB
+amd, turn 1: loaded in 17 s
+   sum        66 tok    4.8 tok/s, 212.57 ms a check, 1.02 words a check
+   long      115 tok    3.9 tok/s, 274.03 ms a check, 1.06 words a check
+      00:20:21  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      00:20:37  engine: the card's matrix units: none, or not as expected: the plain products run
+      00:20:38  engine: long prompts are read 2048 tokens at once (864 MB on the card)
+      00:20:38  engine: replies run the deepseek2 step (27 layers on ROCm0)
+      00:20:38  engine: ready (it took 2126 MB of the card)
+      00:20:38  hot experts: 1664 of 1728 experts in VRAM, chosen from earlier use (0 layers split between VRAM and RAM); they did 0% of the expert work so far
+
+averages, every run in brackets
+  long    amd           3.9  (3.9)
+  sum     amd           4.8  (4.8)
+--- ended 198 s, least free RAM 39.9 GB
+--- sum:
+17 + 25 equals 42. The sea is a vast body of salt water that covers approximately 71% of the Earth's surface, playing a crucial role in the planet's climate and weather patterns. It is home to a diverse array of marine life and is essential for the survival of many coastal communities and human civilizations.
+--- long:
+The new version of tierlm, version 0.9.17, writes code faster on an RTX 5090 compared to the previous versions of the model. It achieves this by utilizing the entire 8 GB of VRAM and 128K of context memory, rather than relying on the ggml library. The performance improvement is attributed to the use of NVIDIA's NVFP4 file reader and the new prompt steps. The model's replies are now more accurate and complete, with each reply being around 18,262 to 18,572 tokens per second.
+=== oss20, context 131072, free RAM before 53.4 GB
+amd, turn 1: loaded in 15 s
+   sum       105 tok    4.7 tok/s, 273.65 ms a check, 1.30 words a check
+   long      250 tok    3.2 tok/s, 325.17 ms a check, 1.03 words a check
+      00:23:42  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      00:23:57  engine: the card's matrix units: none, or not as expected: the plain products run
+      00:23:58  engine: replies run the gpt-oss step (24 layers on ROCm0)
+      00:23:58  engine: ready (it took 436 MB of the card)
+      00:23:58  hot experts: 768 of 768 experts in VRAM, chosen from earlier use (0 layers split between VRAM and RAM); they did 0% of the expert work so far
+      00:23:58  engine: a prompt isn't read at once (a family whose prompts are read 16 tokens at a time)
+
+averages, every run in brackets
+  long    amd           3.2  (3.2)
+  sum     amd           4.7  (4.7)
+--- ended 392 s, least free RAM 40.1 GB
+=== oss20-b, context 131072, free RAM before 53.4 GB
+amd, turn 1: loaded in 15 s
+   sum       105 tok    4.7 tok/s, 278.15 ms a check, 1.30 words a check
+   long      250 tok    3.1 tok/s, 333.25 ms a check, 1.03 words a check
+      00:30:29  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      00:30:44  engine: the card's matrix units: none, or not as expected: the plain products run
+      00:30:44  engine: replies run the gpt-oss step (24 layers on ROCm0)
+      00:30:44  engine: ready (it took 436 MB of the card)
+      00:30:44  hot experts: 768 of 768 experts in VRAM, chosen from earlier use (0 layers split between VRAM and RAM); they did 0% of the expert work so far
+      00:30:44  engine: a prompt isn't read at once (a family whose prompts are read 16 tokens at a time)
+
+averages, every run in brackets
+  long    amd           3.1  (3.1)
+  sum     amd           4.7  (4.7)
+--- ended 401 s, least free RAM 40.1 GB
+--- sum:
+<think>The user asks: "What is 17 + 25? Then write two short sentences about the sea." So answer: 17+25=42. Then two short sentences about the sea. Provide concise sentences. Ensure it's short. Probably like "The sea glistens under the sun. Its waves whisper ancient secrets." That is fine.</think>
+
+17 + 25 = 42.  
+
+The sea glistens under the sun. Its waves whisper ancient secrets.
+--- long:
+<think>We need to summarize in five plain sentences. The content is a long technical description of tierlm engine, performance metrics, updates, etc. Summarize in five plain sentences. Let's craft concise sentences covering key points: tierlm is a custom engine written from scratch, no ggml, runs on RTX 5090 etc. It achieves high token rates, especially for Qwen4-35B-A3B. It supports many model families, can spill to RAM/SSD. New updates improved speed and fixed bugs. It's free, open source, with API. Let's produce five sentences.</think>
+
+Tierlm is a completely custom C++/CUDA engine that runs large language models on NVIDIA GPUs without using ggml or llama.cpp, handling everything from file loading to tokenization and inference.  
+On an RTX 5090 it can write code from the Qwen4‑35B‑A3B model at up to 689 tokens per second, and it can read very long prompts (over 65 000 tokens) at more than 18 000 tokens per second.  
+The engine supports nineteen different model families, can spill models that exceed VRAM to system RAM and even SSD, and offers
+=== coder14, context 131072, free RAM before 53.4 GB
+amd LOAD FAILED {"error":"16-bit context memory at 128K tokens is not available on this card: it takes 25.8 GB and can't fit there. In RAM it would slow this model down drastically. What fits: 8-bit at 128K, or 16-bit at 64K."}
+
+averages, every run in brackets
+--- ended 1 s, least free RAM 53.4 GB
+=== coder14, context 65536, free RAM before 53.4 GB
+amd, turn 1: loaded in 27 s
+   sum        32 tok    1.4 tok/s, 733.46 ms a check, 1.00 words a check
+   long      121 tok    1.0 tok/s, 1158.58 ms a check, 1.19 words a check
+      00:37:17  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      00:37:43  engine: the card's matrix units: none, or not as expected: the plain products run
+      00:37:45  engine: long prompts are read 2048 tokens at once (1219 MB on the card)
+      00:37:45  engine: between prompts that memory holds 7 of them, so replies run them on the card
+      00:37:45  engine: long prompts: 19 feed-forward parts outside VRAM are copied over layer by layer, 174 MB each, 2 buffers
+      00:37:45  engine: replies run the qwen2 step (48 layers on ROCm0)
+      00:37:45  engine: ready (it took 3511 MB of the card)
+
+averages, every run in brackets
+  long    amd           1.0  (1.0)
+  sum     amd           1.4  (1.4)
+--- ended 491 s, least free RAM 29.6 GB
+--- sum:
+The sum of 17 and 25 is 42. The sea is vast and full of life, with countless creatures swimming in its depths.
+--- long:
+tierlm is a new AI engine written from scratch in C++ and CUDA, designed to run large language models efficiently on NVIDIA GPUs. It supports multiple model families and can handle models larger than the available VRAM by using RAM and SSD storage. The engine is significantly faster than previous versions, with Qwen4-35B-A3B writing code at up to 689 tokens per second on an RTX 5090. It also includes features like long prompt reading and a web-based chat interface. The latest version is free and open-source, available for download on GitHub.
+=== q38-q3, context 131072, free RAM before 53.4 GB
+amd, turn 1: loaded in 15 s
+   sum        38 tok    0.8 tok/s, 2504.96 ms a check, 2.11 words a check
+   long      150 tok    0.7 tok/s, 2818.95 ms a check, 2.00 words a check
+      00:45:31  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      00:45:44  engine: the word table is in RAM and the card can't read it: MTP guesses go one at a time
+      00:45:44  engine: the card's matrix units: none, or not as expected: the plain products run
+      00:45:46  engine: long prompts are read 2048 tokens at once (1210 MB on the card)
+      00:45:46  engine: replies run the qwen35 step (64 layers on ROCm0; its MTP block too)
+      00:45:46  engine: ready (it took 3044 MB of the card)
+
+averages, every run in brackets
+  long    amd           0.7  (0.7)
+  sum     amd           0.8  (0.8)
+--- ended 867 s, least free RAM 39.8 GB
+--- sum:
+17 + 25 = 42.
+
+The ocean waves crash rhythmically against the rocky shore. Beneath the surface, vibrant coral reefs teem with colorful marine life.
+--- long:
+tierlm is a new, open-source inference engine written entirely from scratch in C++ and CUDA, removing dependencies on existing libraries like llama.cpp. It achieves high performance by using custom CUDA kernels and a speculative decoding method that allows it to generate code at speeds up to 689 tokens per second on an RTX 5090. The software supports nineteen different model families and can run models larger than the available graphics memory by automatically offloading data to system RAM or SSDs. Recent updates have significantly improved speed for long prompts and small graphics cards, while also fixing bugs related to memory management and text generation. Users can download the free tool for Windows and NVIDIA GPUs, which includes a web interface for chatting and an API for other applications.
+=== gemma4-26, context 131072, free RAM before 53.4 GB
+amd, turn 1: loaded in 20 s
+   sum        29 tok    3.8 tok/s, 291.25 ms a check, 1.12 words a check
+   long      127 tok    2.6 tok/s, 404.29 ms a check, 1.06 words a check
+      01:00:02  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      01:00:22  engine: the card's matrix units: none, or not as expected: the plain products run
+      01:00:22  engine: replies run the gemma4 step (30 layers on ROCm0)
+      01:00:22  engine: ready (it took 476 MB of the card)
+      01:00:22  hot experts: 3840 of 3840 experts in VRAM, chosen from earlier use (0 layers split between VRAM and RAM); they did 0% of the expert work so far
+      01:00:33  engine: a prompt isn't read at once (Gemma 4's prompts are read 16 tokens at a time)
+
+averages, every run in brackets
+  long    amd           2.6  (2.6)
+  sum     amd           3.8  (3.8)
+--- ended 503 s, least free RAM 34.3 GB
+--- sum:
+17 + 25 = 42
+
+The ocean waves crash gently against the sandy shore. Deep blue waters hide many mysterious creatures.
+--- long:
+tierlm is a brand-new, custom-built AI engine written from scratch in C++ and CUDA. It is designed for extreme speed, reaching up to 689 tokens per second when writing code on an RTX 5090. The software is highly efficient, allowing large models to run even if they exceed your graphics card's memory by using RAM and SSD storage. It supports nineteen different model families, including Qwen, Llama, and Mistral, and is available as a free, open-source download. Recent updates have significantly improved performance for long prompts and optimized speeds for the latest NVIDIA hardware.
+=== sn-bf16, context 131072, free RAM before 53.4 GB
+amd, turn 1: loaded in 18 s
+   sum        41 tok    1.3 tok/s, 1216.97 ms a check, 1.58 words a check
+   long      206 tok    1.3 tok/s, 1091.02 ms a check, 1.42 words a check
+      01:08:28  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      01:08:45  engine: the word table is in RAM and the card can't read it: MTP guesses go one at a time
+      01:08:45  engine: the card's matrix units: none, or not as expected: the plain products run
+      01:08:46  engine: long prompts are read 2048 tokens at once (967 MB on the card)
+      01:08:46  engine: replies run the sensenova_loop step (32 layers on ROCm0; its MTP block too)
+      01:08:46  engine: ready (it took 2502 MB of the card)
+
+averages, every run in brackets
+  long    amd           1.3  (1.3)
+  sum     amd           1.3  (1.3)
+--- ended 437 s, least free RAM 41.9 GB
+--- sum:
+17 + 25 = 42.
+
+The sea is vast and covers most of the Earth's surface. Its waves crash against the shore, bringing the sound of the ocean to life.
+--- long:
+tierlm is a free, open-source (MIT) local AI tool written entirely in its own C++ and CUDA code, with no reliance on ggml or llama.cpp. It supports nineteen model families from standard GGUF files and can run on Windows with NVIDIA RTX 20 to 50 series graphics cards, as well as on AMD, Intel and systems without a graphics card via an older version. Its performance varies by hardware and model, with the Qwen4-35B-A3B model reaching up to 689.5 tokens per second when writing C++ on an RTX 5090, while larger models can still run by using system RAM and the SSD alongside the graphics card. Recent versions have focused on speeding up long prompts and replies, particularly when models are too large to fit entirely in video memory, and on fixing several loading and output bugs. Users can download the latest release, choose a model through its web interface, or use its OpenAI-compatible API for other applications.
+=== qwen36, context 131072, free RAM before 53.4 GB
+amd, turn 1: loaded in 37 s
+   sum        41 tok    2.7 tok/s, 1714.57 ms a check, 4.56 words a check
+   long      157 tok    2.5 tok/s, 1927.82 ms a check, 4.91 words a check
+      01:15:48  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      01:15:51  VRAM lent to experts: 120 VRAM parts in a 19.6 GB address range, 16.63 GB of it mapped now
+      01:16:09  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+      01:16:09  engine: the card's matrix units: none, or not as expected: the plain products run
+      01:16:09  engine: long prompts are read 2048 tokens at once (1090 MB on the card, between prompts lent to experts)
+      01:16:09  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      01:16:09  engine: long prompts: read by the new engine, 2048 tokens at once, 1.09 GB of working memory (experts in RAM copied over as picked, 65 at a time)
+      01:16:09  engine: replies run the qwen35moe step (40 layers on ROCm0)
+      01:16:09  engine: ready (it took 958 MB of the card)
+      01:16:09  engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+      01:16:11  VRAM lent to experts: 120 VRAM parts in a 19.6 GB address range, 13.28 GB of it mapped now
+      01:16:24  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+      01:16:24  engine: the card's matrix units: none, or not as expected: the plain products run
+      01:16:24  engine: long prompts are read 2048 tokens at once (1090 MB on the card, between prompts lent to experts)
+      01:16:24  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      01:16:24  engine: long prompts: read by the new engine, 2048 tokens at once, 1.09 GB of working memory (experts in RAM copied over as picked, 65 at a time)
+      01:16:24  engine: replies run the qwen35moe step (40 layers on ROCm0)
+      01:16:24  engine: ready (it took 796 MB of the card)
+      01:16:26  hot experts: 6923 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 0% of the expert work so far
+      01:16:36  VRAM lent: 913 experts in VRAM beyond the fixed set (1.75 GB): the card is full
+
+averages, every run in brackets
+  long    amd           2.5  (2.5)
+  sum     amd           2.7  (2.7)
+--- ended 205 s, least free RAM 29.2 GB
+--- sum:
+17 + 25 = 42
+
+The ocean stretches endlessly toward the horizon, its surface shimmering under the sun. Waves crash against the shore, carrying the salty scent of the deep.
+--- long:
+tierlm is a completely new, open-source engine written from scratch in C++ and CUDA that eliminates reliance on external libraries like ggml or llama.cpp. It delivers exceptional performance on NVIDIA RTX 50 series GPUs, achieving up to 689 tokens per second for code generation with the Qwen4-35B-A3B model. The software supports nineteen different model families and intelligently manages memory by utilizing VRAM, system RAM, and SSD storage to run models larger than the graphics card's capacity. Recent updates have significantly improved processing speeds for long prompts and fixed critical bugs related to memory management and text generation accuracy. Users can download the free tool for Windows to access a built-in chat interface or an OpenAI-compatible API for integrating the engine into other applications.
+=== bolt, context 131072, free RAM before 53.4 GB
+amd, turn 1: loaded in 22 s
+   sum        29 tok    1.5 tok/s, 750.43 ms a check, 1.12 words a check
+   long      129 tok    1.4 tok/s, 759.90 ms a check, 1.07 words a check
+      01:19:16  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      01:19:19  VRAM lent to experts: 44 VRAM parts in a 14.0 GB address range, 10.21 GB of it mapped now
+      01:19:37  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+      01:19:37  engine: the card's matrix units: none, or not as expected: the plain products run
+      01:19:38  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      01:19:38  engine: long prompts: read by the new engine, 2048 tokens at once, 0.91 GB of working memory (experts in RAM copied over as picked)
+      01:19:38  engine: replies run the nemotron_h_moe step (88 layers on ROCm0)
+      01:19:38  engine: ready (it took 2649 MB of the card)
+      01:19:38  hot experts: 12668 of 43648 experts in VRAM, chosen from earlier use (22 layers split between VRAM and RAM); they did 0% of the expert work so far
+
+averages, every run in brackets
+  long    amd           1.4  (1.4)
+  sum     amd           1.5  (1.5)
+--- ended 339 s, least free RAM 30.3 GB
+--- sum:
+17 + 25 = 42.
+
+The sea is vast and mysterious. Its waves crash against the shore with a rhythmic sound.
+--- long:
+tierlm is a new, from-scratch inference engine written in C++ and CUDA that runs models directly from GGUF files without using llama.cpp or ggml. It achieves high speeds, such as 689 tokens per second for Qwen4-35B-A3B on an RTX 5090, by managing memory across VRAM, RAM, and SSD. The software supports nineteen model families and includes an OpenAI-compatible API for integration. Recent updates focus on optimizing performance for long prompts and smaller graphics cards. It is free, open-source, and available for download on GitHub.
+=== q38-q6, context 131072, free RAM before 53.4 GB
+amd, turn 1: loaded in 25 s
+   sum        46 tok    1.0 tok/s, 2529.03 ms a check, 2.42 words a check
+   long      147 tok    0.9 tok/s, 3666.28 ms a check, 3.20 words a check
+      01:24:58  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      01:25:19  engine: the word table is in RAM and the card can't read it: MTP guesses go one at a time
+      01:25:19  engine: the card's matrix units: none, or not as expected: the plain products run
+      01:25:22  engine: long prompts are read 2048 tokens at once (1755 MB on the card)
+      01:25:22  engine: between prompts that memory holds 8 of them, so replies run them on the card
+      01:25:22  engine: long prompts: 28 feed-forward parts outside VRAM are copied over layer by layer, 219 MB each, 2 buffers
+      01:25:22  engine: replies run the qwen35 step (64 layers on ROCm0; its MTP block too)
+      01:25:22  engine: ready (it took 4937 MB of the card)
+
+averages, every run in brackets
+  long    amd           0.9  (0.9)
+  sum     amd           1.0  (1.0)
+--- ended 849 s, least free RAM 29.7 GB
+--- sum:
+17 + 25 = 42.
+
+The sea is a vast expanse of saltwater that covers most of the Earth's surface. Its waves crash against the shore, creating a soothing and rhythmic sound.
+--- long:
+tierlm is a free, open-source AI engine written entirely from scratch in C++ and CUDA, eliminating dependencies on existing libraries like llama.cpp. It achieves high speeds, such as 689 tokens per second for code generation on an RTX 5090, by using custom CUDA kernels and speculative decoding techniques. The software supports nineteen different model families and can run models larger than the available graphics memory by automatically offloading data to system RAM and SSDs. Recent updates have significantly improved performance for long prompts and small graphics cards, while also fixing bugs related to memory management and text accuracy. Users can download the latest version for Windows and NVIDIA GPUs, which includes a web interface and an OpenAI-compatible API for easy integration.
+=== inkling2, context 131072, free RAM before 53.6 GB
+amd, turn 1: loaded in 44 s
+   sum        46 tok    1.3 tok/s, 2916.64 ms a check, 3.83 words a check
+   long      183 tok    1.3 tok/s, 3437.13 ms a check, 4.58 words a check
+      01:39:11  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      01:39:13  VRAM lent to experts: 48 VRAM parts in a 19.8 GB address range, 14.15 GB of it mapped now
+      01:39:34  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+      01:39:34  engine: the card's matrix units: none, or not as expected: the plain products run
+      01:39:36  engine: long prompts are read 2048 tokens at once (1038 MB on the card)
+      01:39:36  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      01:39:36  engine: long prompts: read by the new engine, 2048 tokens at once, 1.04 GB of working memory (experts in RAM copied over as picked, 8 at a time)
+      01:39:36  engine: replies run the inkling2 step (24 layers on ROCm0)
+      01:39:36  engine: ready (it took 2731 MB of the card)
+      01:39:36  engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+      01:39:38  VRAM lent to experts: 48 VRAM parts in a 19.8 GB address range, 10.13 GB of it mapped now
+      01:39:53  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+      01:39:53  engine: the card's matrix units: none, or not as expected: the plain products run
+      01:39:55  engine: long prompts are read 2048 tokens at once (1038 MB on the card)
+      01:39:55  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      01:39:55  engine: long prompts: read by the new engine, 2048 tokens at once, 1.04 GB of working memory (experts in RAM copied over as picked, 8 at a time)
+      01:39:55  engine: replies run the inkling2 step (24 layers on ROCm0)
+      01:39:55  engine: ready (it took 2568 MB of the card)
+      01:39:55  hot experts: 1562 of 3072 experts in VRAM, chosen from earlier use (24 layers split between VRAM and RAM); they did 0% of the expert work so far
+      01:40:08  VRAM lent: 494 experts in VRAM beyond the fixed set (3.00 GB): the card is full
+
+averages, every run in brackets
+  long    amd           1.3  (1.3)
+  sum     amd           1.3  (1.3)
+--- ended 345 s, least free RAM 26.2 GB
+--- sum:
+17 + 25 = 42.
+
+The sea stretches endlessly, its waves rolling gently toward the shore. Sunlight dances on the water, creating a shimmering path across the horizon.
+--- long:
+tierlm is a from-scratch C++/CUDA inference engine for NVIDIA GPUs, written by Claude with Chad Jameson directing, supporting nineteen model families from GGUF files. It reaches up to 689.5 tokens/second on an RTX 5090 (with peaks near 1,495) and reads long prompts at roughly 18,000 tokens/second. It can run models larger than VRAM by spilling to RAM and SSD, including a 58 GB NemoChonk 95B at 110.6 tok/s. Recent versions (0.9.13–0.9.17) brought faster replies, faster long-prompt reading, and fixes for broken text and empty expert maps. It is free, open source (MIT), and available for Windows on RTX 20–50 cards.
+=== q38-q8, context 131072, free RAM before 53.6 GB
+amd, turn 1: loaded in 30 s
+   sum        46 tok    0.9 tok/s, 2322.88 ms a check, 2.09 words a check
+   long      152 tok    0.9 tok/s, 3280.17 ms a check, 3.10 words a check
+      01:44:59  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      01:45:24  engine: the word table is in RAM and the card can't read it: MTP guesses go one at a time
+      01:45:24  engine: the card's matrix units: none, or not as expected: the plain products run
+      01:45:27  engine: long prompts are read 2048 tokens at once (1989 MB on the card)
+      01:45:27  engine: between prompts that memory holds 7 of them, so replies run them on the card
+      01:45:27  engine: long prompts: 40 feed-forward parts outside VRAM are copied over layer by layer, 284 MB each, 2 buffers
+      01:45:27  engine: replies run the qwen35 step (64 layers on ROCm0; its MTP block too)
+      01:45:27  engine: ready (it took 5631 MB of the card)
+
+averages, every run in brackets
+  long    amd           0.9  (0.9)
+  sum     amd           0.9  (0.9)
+--- ended 776 s, least free RAM 24.2 GB
+--- sum:
+17 + 25 = 42.
+
+The sea is a vast expanse of saltwater that covers most of the Earth's surface. Its waves crash against the shore, creating a soothing and rhythmic sound.
+--- long:
+tierlm is a free, open-source AI engine written from scratch in C++ and CUDA, designed to run large language models on NVIDIA graphics cards without relying on existing frameworks like llama.cpp. It achieves high speeds, such as 689 tokens per second for code generation on an RTX 5090, by using custom CUDA kernels and speculative decoding techniques. The software supports nineteen different model families and can run models larger than the available video memory by automatically offloading data to system RAM and SSDs. Recent updates have significantly improved performance for long prompts and small graphics cards, while also fixing bugs related to memory management and text generation. Users can download the latest version for Windows, which includes a web interface for chatting and an API for other applications.
+=== q4-iq3, context 131072, free RAM before 53.6 GB
+amd, turn 1: loaded in 36 s
+   sum        41 tok    3.4 tok/s, 500.32 ms a check, 1.71 words a check
+   long      210 tok    3.7 tok/s, 405.15 ms a check, 1.48 words a check
+      01:57:58  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      01:57:59  engine: no room to read prompts 4096 tokens at once (1771 MB): 2048
+      01:57:59  engine: prompts are read 2048 tokens at once at most, not 4096 (TIERLM_Q4X_PREFILL_PIECE)
+      01:58:31  engine: the card's matrix units: none, or not as expected: the plain products run
+      01:58:33  engine: long prompts are read 2048 tokens at once (1028 MB on the card)
+      01:58:33  engine: replies run the qwen4exp step (40 layers on ROCm0; the DFlash drafter too)
+      01:58:33  engine: ready (it took 3209 MB of the card)
+      01:58:34  hot experts: 10240 of 10240 experts in VRAM, chosen from earlier use (0 layers split between VRAM and RAM); they did 0% of the expert work so far
+
+averages, every run in brackets
+  long    amd           3.7  (3.7)
+  sum     amd           3.4  (3.4)
+--- ended 195 s, least free RAM 18.4 GB
+--- sum:
+17 + 25 = 42.
+
+The sea stretches endlessly under a shifting sky, its surface catching light like scattered coins. Salt wind carries the sound of waves breaking against distant rocks.
+--- long:
+tierlm is a free, open-source AI inference engine written entirely from scratch in C++ and CUDA, with no dependency on llama.cpp or ggml, capable of generating up to 689 tokens per second on a single RTX 5090 GPU. It supports nineteen model families from GGUF files, runs models larger than your GPU's VRAM by spilling into system RAM and SSD storage, and includes a built-in chat web page and an OpenAI-compatible API. The project is directed by Chad Jameson with the code written by Claude (Anthropic's AI), and recent versions have focused on dramatically improving prompt processing speed and reply generation speed, especially for Qwen4 models on RTX 50-series cards. It runs on Windows with NVIDIA RTX 20 through 50 series GPUs, and earlier versions also supported AMD, Intel, and CPU-only setups. The software is distributed as a small download (about 275 MB) that you unzip, double-click, and pick a model to start chatting.
+=== q4-xl, context 131072, free RAM before 53.7 GB
+amd, turn 1: loaded in 38 s
+   sum        43 tok    2.7 tok/s, 753.00 ms a check, 2.05 words a check
+   long      248 tok    3.1 tok/s, 824.63 ms a check, 2.56 words a check
+      02:01:16  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      02:01:17  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+      02:01:19  VRAM lent to experts: 120 VRAM parts in a 21.5 GB address range, 13.95 GB of it mapped now
+      02:01:53  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+      02:01:53  engine: the card's matrix units: none, or not as expected: the plain products run
+      02:01:53  engine: long prompts are read 4096 tokens at once (1490 MB on the card, between prompts lent to experts)
+      02:01:53  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      02:01:53  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 58 at a time)
+      02:01:53  engine: replies run the qwen4exp step (40 layers on ROCm0; the DFlash drafter too)
+      02:01:53  engine: ready (it took 1616 MB of the card)
+      02:01:55  hot experts: 6633 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 0% of the expert work so far
+      02:02:16  engine: this prompt is read 2048 tokens at once, not 4096 (the card has no room for more now)
+
+averages, every run in brackets
+  long    amd           3.1  (3.1)
+  sum     amd           2.7  (2.7)
+--- ended 225 s, least free RAM 10.1 GB
+--- sum:
+17 + 25 = **42**
+
+The sea stretches endlessly toward the horizon, its surface shifting between silver and deep blue. Salt wind carries the sound of waves crashing against weathered rocks below.
+--- long:
+tierlm is a completely new AI inference engine written from scratch in C++ and CUDA, with no dependency on ggml or llama.cpp, capable of generating up to 689 tokens per second on a single RTX 5090 GPU. It was built by Claude (Anthropic's AI) under the direction of Chad Jameson, and it supports nineteen model families loaded from GGUF files, running on Windows with NVIDIA GeForce RTX 20 through 50 series cards. The engine automatically manages memory by filling VRAM first, then spilling into system RAM and SSD storage, so even models larger than your GPU memory—like a 58 GB model—can still run at useful speeds. Recent releases (0.9.13 through 0.9.17) have progressively replaced all third-party libraries with tierlm's own code, dramatically improving prompt processing speed (up to 18,000+ tokens per second on long prompts) and reply generation speed across many models. The software is free and open source under the MIT license, includes a built-in chat web page and an OpenAI-compatible API, and can be downloaded and run with a simple unzip-and-double-click process.
+=== q4-gsq, context 131072, free RAM before 53.7 GB
+amd, turn 1: loaded in 49 s
+   sum        43 tok    3.4 tok/s, 583.31 ms a check, 1.95 words a check
+   long      225 tok    3.4 tok/s, 454.62 ms a check, 1.56 words a check
+      02:05:04  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      02:05:05  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+      02:05:50  engine: the card's matrix units: none, or not as expected: the plain products run
+      02:05:53  engine: long prompts are read 4096 tokens at once (1133 MB on the card)
+      02:05:53  engine: replies run the qwen4exp step (40 layers on ROCm0; the DFlash drafter too)
+      02:05:53  engine: ready (it took 3472 MB of the card)
+      02:05:54  hot experts: 10240 of 10240 experts in VRAM, chosen from earlier use (0 layers split between VRAM and RAM); they did 0% of the expert work so far
+
+averages, every run in brackets
+  long    amd           3.4  (3.4)
+  sum     amd           3.4  (3.4)
+--- ended 235 s, least free RAM 0.5 GB
+--- sum:
+17 + 25 = 42.
+
+The sea stretches endlessly toward the horizon, its surface shifting between silver and deep blue. Salt wind carries the sound of waves crashing against weathered rocks below.
+--- long:
+Tierlm is a free, open-source AI inference engine written entirely from scratch in C++ and CUDA, with no dependency on ggml or llama.cpp, that runs large language models on NVIDIA RTX graphics cards from the 20-series through the 50-series. It achieves up to 689 tokens per second when running the Qwen4-35B-A3B model on an RTX 5090, with a speculative decoding technique that guesses multiple words ahead and verifies them simultaneously, which helps especially with code generation. The software supports nineteen model families from GGUF files and can run models larger than your GPU's VRAM by automatically spilling into system RAM and SSD storage while keeping the most active parts on the card. It includes a built-in chat web page and an OpenAI-compatible API, and recent versions have progressively improved prompt-reading speed, reply generation speed, and memory management for smaller GPUs. The project was directed by Chad Jameson with Claude (Anthropic's AI) writing the code, and each release has focused on faster performance, bug fixes, and broader hardware compatibility.
+=== nvfp4, context 131072, free RAM before 54.2 GB
+
+--- STOPPED: the PC had under 1.5 GB of RAM free 45 s, least free RAM 0.0 GB
+--- STOPPED by the guard: free RAM 0.00 GB, RAM and page file left 21.42 GB
+=== nemochonk, context 131072, free RAM before 39.5 GB
+=== nvfp4, context 131072, free RAM before 56.4 GB
+amd, turn 1: loaded in 78 s
+   sum        46 tok    2.2 tok/s, 624.61 ms a check, 1.39 words a check
+   long      250 tok    3.2 tok/s, 674.24 ms a check, 2.16 words a check
+      02:11:51  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      02:11:52  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+      02:11:54  VRAM lent to experts: 120 VRAM parts in a 18.2 GB address range, 15.14 GB of it mapped now
+      02:12:43  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+      02:12:43  engine: the card's matrix units: none, or not as expected: the plain products run
+      02:12:44  engine: long prompts are read 4096 tokens at once (1488 MB on the card, between prompts lent to experts)
+      02:12:44  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      02:12:44  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 75 at a time)
+      02:12:44  engine: long prompts: experts are not sent ahead of the picks (TIERLM_Q4X_PREFILL_AHEAD): the experts in RAM are not in page-locked RAM (TIERLM_PIN_PARTS=1 locks them a layer at a time); they are copied over as picked, a
+      02:12:44  engine: replies run the qwen4exp step (40 layers on ROCm0; the DFlash drafter too)
+      02:12:44  engine: ready (it took 1616 MB of the card)
+      02:12:44  engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+      02:12:46  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+      02:12:47  VRAM lent to experts: 120 VRAM parts in a 18.2 GB address range, 12.16 GB of it mapped now
+      02:13:07  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+      02:13:07  engine: the card's matrix units: none, or not as expected: the plain products run
+      02:13:08  engine: long prompts are read 4096 tokens at once (1488 MB on the card, between prompts lent to experts)
+      02:13:08  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      02:13:08  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 75 at a time)
+      02:13:08  engine: long prompts: experts are not sent ahead of the picks (TIERLM_Q4X_PREFILL_AHEAD): the experts in RAM are not in page-locked RAM (TIERLM_PIN_PARTS=1 locks them a layer at a time); they are copied over as picked, a
+      02:13:08  engine: replies run the qwen4exp step (40 layers on ROCm0; the DFlash drafter too)
+      02:13:08  engine: ready (it took 1582 MB of the card)
+      02:13:09  hot experts: 6830 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 0% of the expert work so far
+
+averages, every run in brackets
+  long    amd           3.2  (3.2)
+  sum     amd           2.2  (2.2)
+--- ended 287 s, least free RAM 0.0 GB
+--- sum:
+17 + 25 = 42
+
+The sea stretches endlessly under a pale sky, its waves rolling in with a steady rhythm. Salt air hangs heavy on the breeze, carrying the distant cry of gulls overhead.
+--- long:
+tierlm is a completely new AI inference engine written from scratch in C++ and CUDA, with no dependency on ggml or llama.cpp, that runs large language models on NVIDIA GPUs from the RTX 20 series through the 50 series. It achieves up to 689 tokens per second when running the Qwen4-35B-A3B model on an RTX 5090, with a speculative decoding system that guesses multiple words ahead and lets the model verify them all at once. The software supports nineteen model families loaded from GGUF files, can run models larger than your GPU's VRAM by spilling into system RAM and SSD storage, and includes a built-in chat interface and OpenAI-compatible API. It was built by Claude (Anthropic's AI) under the direction of Chad Jameson, is free and open source under the MIT license, and has seen rapid iteration through versions 0.9.13 to 0.9.17 with major speed improvements, bug fixes, and better memory management for smaller GPUs. Recent updates have focused on making long prompt processing up to three times faster, improving reply speeds by 5–18%, and fixing issues with text corruption when RAM was
+=== nemochonk, context 131072, free RAM before 56.5 GB
+=== nemochonk, context 131072, free RAM before 56.2 GB
+amd, turn 1: loaded in 64 s
+   sum       115 tok    3.7 tok/s, 801.04 ms a check, 2.95 words a check
+   long      250 tok    2.6 tok/s, 510.50 ms a check, 1.35 words a check
+      02:17:16  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      02:17:19  VRAM lent to experts: 56 VRAM parts in a 48.0 GB address range, 11.21 GB of it mapped now
+      02:18:18  RAM pool: 10158 of the 11012 experts outside VRAM in 34.0 GB of RAM, the ones used last; the rest read from the drive when picked (filled in 20.9 s)
+      02:18:18  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+      02:18:18  engine: the word table is in RAM and the card can't read it: MTP guesses go one at a time
+      02:18:18  engine: the card's matrix units: none, or not as expected: the plain products run
+      02:18:20  engine: long prompts: read by the new engine, 2048 tokens at once, 1.40 GB of working memory (experts in RAM copied over as picked)
+      02:18:20  engine: replies run the nemochonk step (40 layers on ROCm0; its MTP block too)
+      02:18:20  engine: ready (it took 4266 MB of the card)
+      02:18:20  hot experts: 3324 of 20480 experts in VRAM, chosen from earlier use (28 layers split between VRAM and RAM); they did 0% of the expert work so far
+      02:18:54  reply: RAM pool: 169.8 experts a word from RAM, 4.2 from the drive (8.7 ms a word)
+      02:22:52  reply: RAM pool: 175.7 experts a word from RAM, 2.1 from the drive (4.4 ms a word)
+
+averages, every run in brackets
+  long    amd           2.6  (2.6)
+  sum     amd           3.7  (3.7)
+--- ended 339 s, least free RAM 3.1 GB
+--- sum:
+<think>I need respond to user: "What is 17 + 25? Then write two short sentences about the sea." Should compute 42. Then two short sentences about sea. Should be concise. Could say "17 + 25 = 42.\n\nThe sea stretches endlessly beneath the sky. Waves roll gently toward the shore." Make sure exactly two short sentences about sea after answer. Fine. No need identity. Respond only.</think>17 + 25 = 42.
+
+The sea stretches endlessly beneath the sky. Waves roll gently toward the shore.
+--- long:
+<think>I need respond to user: "Summarise this in five plain sentences:" followed long release notes tierlm. Should produce exactly five plain sentences, concise, accurate, no embellishment. Should think through key points. Should probably summarize main announcement: tierlm is from-scratch C++/CUDA inference engine no ggml/llama.cpp, supports 19 model families GGUF, Windows NVIDIA RTX 20-50, free open source MIT, download. Performance Qwen4-35B-A3B on RTX 5090 up to 689.5 tok/s code, peak 1495.3, long prompts 18k tok/s, models larger than VRAM spill to RAM/SSD. Recent versions 0.9.13-0.9.17 improve speed especially long prompts and small cards, fix bugs including corrupted output in 0.9.13, expert map etc. Supports chat web UI and OpenAI-compatible API, developed by Claude under Chad Jameson. Should have five plain sentences. Could mention AMD/Intel/no GPU only old 0.9.12, not necessary. Should avoid overloading. Five sentences plain, perhaps:
+
+"tierlm is a free, open-source
+=== oss120, context 131072, free RAM before 56.4 GB
+amd, turn 1: loaded in 139 s
+   sum        82 tok    2.5 tok/s, 1957.31 ms a check, 4.82 words a check
+   long      250 tok    1.7 tok/s, 3016.73 ms a check, 5.00 words a check
+      02:22:58  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      02:23:01  VRAM lent to experts: 108 VRAM parts in a 61.4 GB address range, 16.37 GB of it mapped now
+      02:24:05  RAM pool: 2480 of the 3407 experts outside VRAM in 32.8 GB of RAM, the ones used last; the rest read from the drive when picked (filled in 17.5 s)
+      02:24:05  RAM pool: prompts are read 16 tokens at a time (many experts are on the drive, and replies are faster this way; TIERLM_POOL_PREFILL=1: at once)
+      02:24:05  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+      02:24:05  engine: the card's matrix units: none, or not as expected: the plain products run
+      02:24:05  engine: replies run the gpt-oss step (36 layers on ROCm0)
+      02:24:05  engine: ready (it took 436 MB of the card)
+      02:24:11  engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+      02:24:13  VRAM lent to experts: 108 VRAM parts in a 61.4 GB address range, 13.46 GB of it mapped now
+      02:25:17  RAM pool: 2625 of the 3627 experts outside VRAM in 34.7 GB of RAM, the ones used last; the rest read from the drive when picked (filled in 18.5 s)
+      02:25:17  RAM pool: prompts are read 16 tokens at a time (many experts are on the drive, and replies are faster this way; TIERLM_POOL_PREFILL=1: at once)
+      02:25:17  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+      02:25:17  engine: the card's matrix units: none, or not as expected: the plain products run
+      02:25:17  engine: replies run the gpt-oss step (36 layers on ROCm0)
+      02:25:17  engine: ready (it took 273 MB of the card)
+      02:25:17  hot experts: 981 of 4608 experts in VRAM, chosen from earlier use (36 layers split between VRAM and RAM); they did 0% of the expert work so far
+      02:25:31  VRAM lent: 211 experts in VRAM beyond the fixed set (2.79 GB): the card is full
+      02:26:01  reply: RAM pool: 171.5 experts a word from RAM, 13.3 from the drive (93.9 ms a word)
+      02:35:03  reply: RAM pool: 486.8 experts a word from RAM, 5.4 from the drive (38.5 ms a word)
+
+averages, every run in brackets
+  long    amd           1.7  (1.7)
+  sum     amd           2.5  (2.5)
+--- ended 728 s, least free RAM 4.0 GB
+--- sum:
+<think>We need to answer the math question and then write two short sentences about the sea. Straightforward. Provide answer: 42. Then two short sentences. Ensure clarity.</think>
+
+17 + 25 = 42.
+
+The sea stretches endlessly, its waves whispering stories of distant horizons. Its salty breeze carries the scent of adventure and the promise of hidden depths.
+--- long:
+<think>We need to summarize the given text in five plain sentences. Must capture key points: tierlm is a new engine written from scratch, fast code generation speeds (e.g., 689 tokens/s on RTX 5090), handles large models beyond VRAM by spilling to RAM/SSD, supports many model families, recent updates improve speed and fix bugs, free open source.
+
+We need five sentences, plain language. Let's craft.
+
+</think>
+
+tierlm is a brand‑new, open‑source LLM engine written entirely in C++ and CUDA, with no reliance on ggml or llama.cpp. On a single RTX 5090 it can generate C++ code with Qwen4‑35B‑A3B at about 689 tokens per second (up to 1,495 tok/s at peak) and reads long prompts at roughly 18 k tokens per second. The system automatically spills model data from VRAM to RAM and then to SSD, so even models larger than the graphics card can run without crashing. Recent releases (0.9.15‑0.9.17) add faster prompt handling, expert‑map fixes, and performance gains of 5‑15 % across
+=== q8-xl, context 131072, free RAM before 56.3 GB
+amd, turn 1: loaded in 81 s
+   sum        44 tok    3.6 tok/s, 421.81 ms a check, 1.52 words a check
+   long      207 tok    4.7 tok/s, 449.77 ms a check, 2.13 words a check
+      02:35:09  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      02:35:10  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+      02:35:12  VRAM lent to experts: 120 VRAM parts in a 34.4 GB address range, 15.11 GB of it mapped now
+      02:35:46  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+      02:35:46  engine: the card's matrix units: none, or not as expected: the plain products run
+      02:35:47  engine: long prompts are read 4096 tokens at once (1491 MB on the card, between prompts lent to experts)
+      02:35:47  engine: long prompts: experts in RAM that isn't page-locked go to the card through 8 page-locked buffers of 16 MB filled by 4 threads (TIERLM_Q4X_PREFILL_STAGE)
+      02:35:47  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 40 at a time)
+      02:35:47  engine: replies run the qwen4exp step (40 layers on ROCm0; the DFlash drafter too)
+      02:35:47  engine: ready (it took 1616 MB of the card)
+      02:35:47  engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+      02:35:49  engine: prompts are read 4096 tokens at once at most (about 1771 MB for it)
+      02:35:50  VRAM lent to experts: 120 VRAM parts in a 34.4 GB address range, 11.99 GB of it mapped now
+      02:36:28  RAM pool: 6698 of the 6698 experts outside VRAM in 34.4 GB of RAM, the ones used last; the rest read from the drive when picked (filled in 13.6 s)
+      02:36:28  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+      02:36:28  engine: the card's matrix units: none, or not as expected: the plain products run
+      02:36:29  engine: long prompts are read 4096 tokens at once (1491 MB on the card, between prompts lent to experts)
+      02:36:29  engine: long prompts: read by the new engine, 4096 tokens at once, 1.49 GB of working memory (experts in RAM copied over as picked, 40 at a time)
+      02:36:29  engine: replies run the qwen4exp step (40 layers on ROCm0; the DFlash drafter too)
+      02:36:29  engine: ready (it took 2221 MB of the card)
+      02:36:30  hot experts: 3542 of 10240 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 0% of the expert work so far
+      02:36:46  reply: RAM pool: 234.6 experts a word from RAM, 0.0 from the drive (0.0 ms a word)
+      02:38:41  VRAM lent: 249 experts in VRAM beyond the fixed set (0.83 GB): the card is full
+      02:39:21  reply: RAM pool: 144.1 experts a word from RAM, 2.2 from the drive (4.5 ms a word)
+
+averages, every run in brackets
+  long    amd           4.7  (4.7)
+  sum     amd           3.6  (3.6)
+--- ended 254 s, least free RAM 13.3 GB
+--- sum:
+17 + 25 = 42.
+
+The sea stretches endlessly under a pale sky, its surface shimmering with restless light. Salt wind carries the distant cry of gulls over dark, rolling waves.
+--- long:
+tierlm is a free, open-source AI inference engine written entirely from scratch in C++ and CUDA, with no dependency on llama.cpp or ggml, capable of generating up to 689 tokens per second on a single RTX 5090 GPU. It supports nineteen model families from GGUF files and can run models larger than your GPU's VRAM by automatically spilling into system RAM and SSD storage. The project was built by Claude (Anthropic's AI) under the direction of Chad Jameson, who handles design decisions, testing, and debugging on real hardware. Recent versions (0.9.13 through 0.9.17) have progressively replaced all third-party libraries with tierlm's own code, dramatically improving speed, reducing download size, and adding features like speculative decoding and faster long-prompt processing. It runs on Windows with NVIDIA RTX 20 through 50 series GPUs and includes a built-in chat web page plus an OpenAI-compatible API for integration with other applications.
+=== super, context 131072, free RAM before 56.0 GB
+amd, turn 1: loaded in 75 s
+   sum        25 tok    2.0 tok/s, 1751.20 ms a check, 3.57 words a check
+   long      177 tok    1.8 tok/s, 1760.69 ms a check, 3.16 words a check
+      02:39:26  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      02:39:29  VRAM lent to experts: 80 VRAM parts in a 63.6 GB address range, 14.59 GB of it mapped now
+      02:40:41  RAM pool: 10222 of the 15811 experts outside VRAM in 31.7 GB of RAM, the ones used last; the rest read from the drive when picked (filled in 19.3 s)
+      02:40:41  RAM pool: prompts are read 16 tokens at a time (many experts are on the drive, and replies are faster this way; TIERLM_POOL_PREFILL=1: at once)
+      02:40:41  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+      02:40:41  engine: the word table is in RAM and the card can't read it: MTP guesses go one at a time
+      02:40:42  engine: the card's matrix units: none, or not as expected: the plain products run
+      02:40:42  engine: replies run the nemotron_h_moe step (88 layers on ROCm0; its MTP block too)
+      02:40:42  engine: ready (it took 724 MB of the card)
+      02:40:42  hot experts: 4669 of 45056 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 0% of the expert work so far
+      02:41:07  reply: RAM pool: 796.9 experts a word from RAM, 248.5 from the drive (476.4 ms a word)
+      02:54:09  reply: RAM pool: 4622.4 experts a word from RAM, 837.3 from the drive (1603.9 ms a word)
+
+averages, every run in brackets
+  long    amd           1.8  (1.8)
+  sum     amd           2.0  (2.0)
+--- ended 885 s, least free RAM 5.9 GB
+--- sum:
+17 + 25 = 42.
+
+The sea is vast and deep. Its waves crash against the shore.
+--- long:
+tierlm is a custom-built engine for running large language models on NVIDIA RTX 20 to 50 series graphics cards, written entirely from scratch in C++ and CUDA without using llama.cpp or ggml. It achieves extremely high speeds, with Qwen4-35B-A3B writing code at up to 689 tokens per second on an RTX 5090. The software can handle models larger than the graphics card's memory by using system RAM and SSD storage, and it supports nineteen different model families from GGUF files. Version 0.9.17 brings faster Qwen4 performance on RTX 50 cards and fixes several bugs related to memory and expert maps. It is free, open source under the MIT license, and can be downloaded as a simple unzip-and-run application for Windows.
+=== flash-iq3, context 131072, free RAM before 56.2 GB
+amd, turn 1: loaded in 64 s
+   sum        28 tok    1.9 tok/s, 1249.89 ms a check, 2.33 words a check
+   long      143 tok    1.6 tok/s, 793.12 ms a check, 1.30 words a check
+      02:54:15  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      02:54:16  engine: prompts are read 4096 tokens at once at most (about 2047 MB for it)
+      02:54:17  VRAM lent to experts: 144 VRAM parts in a 50.5 GB address range, 10.26 GB of it mapped now
+      02:55:17  RAM pool: 13382 of the 19621 experts outside VRAM in 35.8 GB of RAM, the ones used last; the rest read from the drive when picked (filled in 19.1 s)
+      02:55:17  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+      02:55:17  engine: the word table is in RAM and the card can't read it: MTP guesses go one at a time
+      02:55:17  engine: the card's matrix units: none, or not as expected: the plain products run
+      02:55:18  engine: long prompts are read 4096 tokens at once (1645 MB on the card, between prompts lent to experts)
+      02:55:18  engine: long prompts: read by the new engine, 4096 tokens at once, 1.64 GB of working memory (experts in RAM copied over as picked, 50 at a time)
+      02:55:18  engine: replies run the qwen4exp step (48 layers on ROCm0)
+      02:55:18  engine: ready (it took 1685 MB of the card)
+      02:55:19  hot experts: 4955 of 24576 experts in VRAM, chosen from earlier use (48 layers split between VRAM and RAM); they did 0% of the expert work so far
+      02:55:42  reply: RAM pool: 449.2 experts a word from RAM, 85.4 from the drive (129.2 ms a word)
+      03:00:18  VRAM lent: 930 experts in VRAM beyond the fixed set (1.92 GB): the card is full
+      03:01:36  reply: RAM pool: 353.3 experts a word from RAM, 66.4 from the drive (100.4 ms a word)
+
+averages, every run in brackets
+  long    amd           1.6  (1.6)
+  sum     amd           1.9  (1.9)
+--- ended 445 s, least free RAM 7.6 GB
+--- sum:
+17 + 25 = 42.
+
+The ocean waves crash gently against the shore. A salty breeze fills the air.
+--- long:
+Tierlm is a new open-source inference engine written entirely from scratch in C++ and CUDA, replacing previous dependencies like ggml and llama.cpp. It achieves high speeds by using custom kernels and a speculative drafting technique that allows the model to verify multiple predicted words at once. The software supports nineteen different model families and can run models larger than the available VRAM by efficiently spilling data into system RAM and SSD storage. Recent updates have significantly improved performance for long prompts and large models, with the RTX 5090 reaching nearly 700 tokens per second on specific tasks. Users can easily install the free Windows version, which includes a web interface and an OpenAI-compatible API for integration with other applications.
+=== v4, context 131072, free RAM before 56.1 GB
+amd, turn 1: loaded in 85 s
+   sum        45 tok    1.3 tok/s, 3975.43 ms a check, 5.00 words a check
+   long      179 tok    1.1 tok/s, 4449.07 ms a check, 4.97 words a check
+      03:01:43  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      03:01:46  VRAM lent to experts: 120 VRAM parts in a 89.4 GB address range, 15.22 GB of it mapped now
+      03:03:07  RAM pool: 2613 of the 8529 experts outside VRAM in 30.5 GB of RAM, the ones used last; the rest read from the drive when picked (filled in 12.6 s)
+      03:03:07  RAM pool: prompts are read 16 tokens at a time (many experts are on the drive, and replies are faster this way; TIERLM_POOL_PREFILL=1: at once)
+      03:03:08  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+      03:03:08  engine: the card's matrix units: none, or not as expected: the plain products run
+      03:03:09  engine: replies run the deepseek4 step (43 layers on ROCm0)
+      03:03:09  engine: ready (it took 0 MB of the card)
+      03:03:09  hot experts: 1711 of 11008 experts in VRAM, chosen from earlier use (40 layers split between VRAM and RAM); they did 0% of the expert work so far
+      03:03:56  reply: RAM pool: 252.6 experts a word from RAM, 59.1 from the drive (284.8 ms a word)
+      03:20:22  reply: RAM pool: 985.8 experts a word from RAM, 465.8 from the drive (2245.4 ms a word)
+
+averages, every run in brackets
+  long    amd           1.1  (1.1)
+  sum     amd           1.3  (1.3)
+--- ended 1122 s, least free RAM 2.4 GB
+--- sum:
+17 + 25 equals 42.
+
+The sea is vast and ever-changing, its waves whispering ancient secrets against the shore. Beneath its shimmering surface lies a world of mystery and life, both beautiful and untamed.
+--- long:
+tierlm is a brand-new, from-scratch AI inference engine written in C++ and CUDA, not based on ggml or llama.cpp.  
+On an RTX 5090, it runs the Qwen4-35B-A3B model at up to 689 tokens per second for code generation, with long prompts reading over 18,000 tokens per second.  
+The engine automatically uses VRAM, then RAM, then SSD as needed, and even a 95B model runs at 110 tok/s on the RTX 5090.  
+It supports 19 model families from GGUF files, includes a chat web page and an OpenAI-compatible API, and is free and open source (MIT).  
+Recent updates have significantly improved prompt processing speed (up to 3× faster), reply speed, and fixed bugs with memory handling and expert routing.
+=== flash-q4, context 131072, free RAM before 56.0 GB
+amd, turn 1: loaded in 84 s
+   sum        26 tok    2.1 tok/s, 1768.02 ms a check, 3.71 words a check
+   long      152 tok    1.7 tok/s, 972.82 ms a check, 1.62 words a check
+      03:20:28  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+      03:20:29  engine: prompts are read 4096 tokens at once at most (about 2047 MB for it)
+      03:20:31  VRAM lent to experts: 144 VRAM parts in a 80.7 GB address range, 11.13 GB of it mapped now
+      03:21:51  RAM pool: 9955 of the 21233 experts outside VRAM in 35.8 GB of RAM, the ones used last; the rest read from the drive when picked (filled in 19.3 s)
+      03:21:51  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+      03:21:51  engine: the word table is in RAM and the card can't read it: MTP guesses go one at a time
+      03:21:51  engine: the card's matrix units: none, or not as expected: the plain products run
+      03:21:51  engine: long prompts are read 4096 tokens at once (1643 MB on the card, between prompts lent to experts)
+      03:21:51  engine: long prompts: read by the new engine, 4096 tokens at once, 1.64 GB of working memory (experts in RAM copied over as picked, 37 at a time)
+      03:21:51  engine: replies run the qwen4exp step (48 layers on ROCm0)
+      03:21:51  engine: ready (it took 1667 MB of the card)
+      03:21:53  hot experts: 3343 of 24576 experts in VRAM, chosen from earlier use (48 layers split between VRAM and RAM); they did 0% of the expert work so far
+      03:22:16  reply: RAM pool: 390.6 experts a word from RAM, 162.2 from the drive (335.9 ms a word)
+      03:28:16  reply: RAM pool: 379.1 experts a word from RAM, 125.5 from the drive (260.0 ms a word)
+
+averages, every run in brackets
+  long    amd           1.7  (1.7)
+  sum     amd           2.1  (2.1)
+--- ended 472 s, least free RAM 2.6 GB
+--- sum:
+17 + 25 = 42.
+
+The waves crash gently against the shore. Salt air fills the breeze.
+--- long:
+tierlm is a new, open-source inference engine written entirely from scratch in C++ and CUDA without using existing libraries like ggml or llama.cpp. It supports nineteen different model families and allows users to run models larger than their GPU memory by spilling data into system RAM and SSD storage. The software achieves high performance, with the Qwen4-35B-A3B model reaching up to 689 tokens per second on an RTX 5090 graphics card. Recent updates have significantly improved speed for long prompts and fixed bugs related to memory management on smaller hardware configurations. The project is free to download for Windows and NVIDIA RTX 20 to 50 series cards, offering both a web interface and an OpenAI-compatible API.
+ALL DONE

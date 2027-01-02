@@ -1,0 +1,32 @@
+01:57:58  tierlm 0.9.12
+01:57:58  models folder: G:/Models
+01:57:58  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+01:57:58  card: copies under 1024 KB ride with the kernels (TIERLM_AMD_COPY_KB=0: the driver's own way)
+01:57:58  graphics card: AMD Radeon(TM) Graphics (ROCm0)
+01:57:58    device ROCm0 (AMD Radeon(TM) Graphics): 38.7 GB, 38.5 GB free
+01:57:58    device CPU (Processor): 65.9 GB, 57.4 GB free
+
+01:57:58    tierlm is ready: open http://127.0.0.1:8047 in your browser
+01:57:58    No model loaded yet: the page will show the setup screen.
+01:57:58    OpenAI-compatible API: http://127.0.0.1:8047/v1
+01:57:58    (Ctrl+C to stop)
+
+01:57:59  speculative decoding: DFlash 2 drafter from G:\Models\unsloth\Qwen4-35B-A3B\DFlash2 (instead of the MTP draft block)
+01:57:59  speculative decoding: its 47 large matrices are read as Q8_0 (0.54 GB of BF16 not kept on the card)
+01:57:59  VRAM: 36721 of 36923 MB free now; keeping 1152 MB: 640 for other programs, the rest for the engine
+01:57:59  engine: no room to read prompts 4096 tokens at once (1771 MB): 2048
+01:57:59  engine: prompts are read 2048 tokens at once at most, not 4096 (TIERLM_Q4X_PREFILL_PIECE)
+01:58:31  engine: the card's matrix units: none, or not as expected: the plain products run
+01:58:33  engine: long prompts are read 2048 tokens at once (1028 MB on the card)
+01:58:33  engine: replies run the qwen4exp step (40 layers on ROCm0; the DFlash drafter too)
+01:58:33  engine: ready (it took 3209 MB of the card)
+01:58:33  VRAM: 11683 MB of the card free after the load (640 MB are left for other programs, 96 for the first replies)
+01:58:34  vision: mmproj-BF16.gguf on ROCm0 (AMD Radeon(TM) Graphics), the weights in RAM (861 MB)
+01:58:34  loaded G:\Models\unsloth\Qwen4-35B-A3B\UD-IQ3_XXS\Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf (qwen4exp, chatml chat format) on ROCm0 (AMD Radeon(TM) Graphics), all on the GPU in 35.4s
+01:58:34  hot experts: 10240 of 10240 experts in VRAM, chosen from earlier use (0 layers split between VRAM and RAM); they did 0% of the expert work so far
+01:58:38  chat: 42 prompt tokens, 0 reused from the cache, 42 read at 11 tok/s
+01:58:50  reply: 24 of 24 checks picked on the graphics card
+01:58:50  reply: 41 tokens at 3.4 tok/s (end); speculative: 1.7 tokens per check, 17 of 60 guesses kept (prompt lookup: 0 of 0); per check: guessing 39.8 ms, checking 460.2 ms, draft block catching up 0.1 ms
+02:00:13  chat: 2963 prompt tokens, 0 reused from the cache, 2963 read at 36 tok/s
+02:01:10  reply: 142 of 142 checks picked on the graphics card
+02:01:10  reply: 210 tokens at 3.7 tok/s (end); speculative: 1.5 tokens per check, 68 of 120 guesses kept (prompt lookup: 9 of 30); per check: guessing 23.6 ms, checking 381.2 ms, draft block catching up 0.2 ms

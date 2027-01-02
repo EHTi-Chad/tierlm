@@ -480,6 +480,9 @@ Plan plan_placement(const Input& in, const Io& io) {
         for (int it : on_cpu) ram_need += p.items[it].cpu_bytes;
         size_t free_ram = in.ram_free, total_ram = in.ram_total;
         free_ram = free_ram > igpu_taken ? free_ram - igpu_taken : 0;   // what integrated graphics borrow is RAM too
+        // (and the RAM free now decides what goes to the drive there, not the PC's whole RAM: NemoChonk on a 64 GB PC's built-in Radeon kept 40.8 GB
+        // for 23.7 GB of room, and Windows paged it)
+        const bool free_decides = in.cold_when_short || igpu_taken > 0;
         size_t ram_budget = 0;
         if (in.ram_budget_mb > 0) ram_budget = (size_t)in.ram_budget_mb << 20;
         else if (free_ram) {
@@ -577,7 +580,7 @@ Plan plan_placement(const Input& in, const Io& io) {
                 // they can't fit at all (more than the PC's RAM less 6 GB or 12%), and never past what Windows can
                 // promise. Below 48 GB of RAM not at all: there expert layers go to the drive like the rest.
                 const size_t keep = std::max((size_t)6 << 30, (size_t)(total_ram * 0.12));
-                size_t relaxed = total_ram >= ((size_t)48 << 30) && total_ram > keep ? total_ram - keep : 0;
+                size_t relaxed = total_ram >= ((size_t)48 << 30) && total_ram > keep && !igpu_taken ? total_ram - keep : 0;
                 if (in.commit_known && in.commit_avail > 0) relaxed = std::min(relaxed, in.commit_avail > ((uint64_t)4 << 30) ? (size_t)(in.commit_avail - ((uint64_t)4 << 30)) : (size_t)0);
                 // (a model that reads from the drive whatever RAM does, on the engine: the RAM free now decides. Nemotron 3 Ultra filled a 64 GB PC to
                 // its last 0.6 GB, and Windows paged its experts out and in again)
@@ -597,7 +600,7 @@ Plan plan_placement(const Input& in, const Io& io) {
             // aren't in the file to read from): the least-used layers' RAM parts become the file's own expert tensors,
             // read where they are, as used. Only when it can't fit at all (more than the PC's RAM less 3 GB).
             // (cold_when_short: the RAM free now decides. The rest would be loaded into RAM that isn't there, and paged)
-            const bool cannot_fit = (total_ram && ram_need + ((size_t)3 << 30) > total_ram) || (in.cold_when_short && ram_budget && ram_need > ram_budget) || p.pool_whole;
+            const bool cannot_fit = (total_ram && ram_need + ((size_t)3 << 30) > total_ram) || (free_decides && ram_budget && ram_need > ram_budget) || p.pool_whole;
             if (((forced < 0 && cannot_fit && force_cold != 0) || force_cold > 0) && !p.hot.empty()) {   // (TIERLM_COLD_MAPPED=0: never)
                 std::map<int, HotLayer*> by_id;                       // (load_once kept them in a map by layer)
                 for (HotLayer& hl : p.hot) by_id[hl.layer] = &hl;

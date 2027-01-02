@@ -1,0 +1,51 @@
+02:22:58  tierlm 0.9.12
+02:22:58  models folder: G:/Models
+02:22:58  this PC: Windows 11 (build 26300) | AMD Ryzen 9 9950X3D 16-Core Processor | CPU engine: SSE4.2 AVX FMA F16C AVX2 AVX512 AVX512_VNNI AVX_VNNI AVX512_BF16 | NVIDIA driver 621.47, CUDA 13.5 (tierlm's: -)
+02:22:58  card: copies under 1024 KB ride with the kernels (TIERLM_AMD_COPY_KB=0: the driver's own way)
+02:22:58  graphics card: AMD Radeon(TM) Graphics (ROCm0)
+02:22:58    device ROCm0 (AMD Radeon(TM) Graphics): 38.7 GB, 38.5 GB free
+02:22:58    device CPU (Processor): 65.9 GB, 60.4 GB free
+
+02:22:58    tierlm is ready: open http://127.0.0.1:8047 in your browser
+02:22:58    No model loaded yet: the page will show the setup screen.
+02:22:58    OpenAI-compatible API: http://127.0.0.1:8047/v1
+02:22:58    (Ctrl+C to stop)
+
+02:22:59  sliding-window layers: a ring of 5248 tokens per conversation instead of the whole context
+02:22:59  VRAM: 36721 of 36923 MB free now; keeping 832 MB: 640 for other programs, the rest for the engine
+02:22:59  RAM: the experts in RAM of 36 split layers are read from the model's file as used (RAM is too small to hold them all)
+02:23:01  VRAM lent to experts: 108 VRAM parts in a 61.4 GB address range, 16.37 GB of it mapped now
+02:24:05  RAM pool: 2480 of the 3407 experts outside VRAM in 32.8 GB of RAM, the ones used last; the rest read from the drive when picked (filled in 17.5 s)
+02:24:05  RAM pool: prompts are read 16 tokens at a time (many experts are on the drive, and replies are faster this way; TIERLM_POOL_PREFILL=1: at once)
+02:24:05  context memory: grows with the conversation (36 tensors, 4.83 GB at the full 131072 tokens, 0.30 GB mapped now)
+02:24:05  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+02:24:05  engine: the card's matrix units: none, or not as expected: the plain products run
+02:24:05  engine: replies run the gpt-oss step (36 layers on ROCm0)
+02:24:05  engine: ready (it took 436 MB of the card)
+02:24:05  VRAM: 0 MB of the card free after the load (640 MB are left for other programs, 96 for the first replies)
+02:24:05  VRAM: this model needs 1184 MB free for the GPU's working memory and 832 MB was kept; loading again with 1184 MB kept, so replies don't slow down when VRAM runs out (once: it's remembered)
+02:24:11  engine: experts in RAM: 0 windows answered by the CPU worker (0.0 ms busy), 0 refused, 0 cancelled
+02:24:12  sliding-window layers: a ring of 5248 tokens per conversation instead of the whole context
+02:24:12  RAM: the experts in RAM of 36 split layers are read from the model's file as used (RAM is too small to hold them all)
+02:24:13  VRAM lent to experts: 108 VRAM parts in a 61.4 GB address range, 13.46 GB of it mapped now
+02:25:17  RAM pool: 2625 of the 3627 experts outside VRAM in 34.7 GB of RAM, the ones used last; the rest read from the drive when picked (filled in 18.5 s)
+02:25:17  RAM pool: prompts are read 16 tokens at a time (many experts are on the drive, and replies are faster this way; TIERLM_POOL_PREFILL=1: at once)
+02:25:17  context memory: grows with the conversation (36 tensors, 4.83 GB at the full 131072 tokens, 0.30 GB mapped now)
+02:25:17  VRAM lent to experts: on (a long prompt's working memory holds experts while replies are written)
+02:25:17  engine: the card's matrix units: none, or not as expected: the plain products run
+02:25:17  engine: replies run the gpt-oss step (36 layers on ROCm0)
+02:25:17  engine: ready (it took 273 MB of the card)
+02:25:17  speculative decoding: guesses from the experts in VRAM, 4 per check
+02:25:17  loaded G:\Models\openai\gpt-oss-120b\MXFP4\gpt-oss-120b-MXFP4-00001-of-00002.gguf (gpt-oss, harmony chat format) on ROCm0 (AMD Radeon(TM) Graphics), 35.5 GB in RAM (36 of 36 layers' attention and 0 of 36 layers' experts in VRAM) in 138.7s
+02:25:17  hot experts: 981 of 4608 experts in VRAM, chosen from earlier use (36 layers split between VRAM and RAM); they did 0% of the expert work so far
+02:25:28  chat: 84 prompt tokens, 0 reused from the cache, 84 read at 8 tok/s
+02:25:31  VRAM lent: 211 experts in VRAM beyond the fixed set (2.79 GB): the card is full
+02:26:01  reply: 17 of 17 checks picked on the graphics card
+02:26:01  reply: 82 tokens at 2.5 tok/s (end); speculative: 4.8 tokens per check, 65 of 66 guesses kept (prompt lookup: 0 of 0); per check: guessing 1175.5 ms, checking 780.5 ms, draft block catching up 0.0 ms
+02:26:01  reply: VRAM experts did 34% of this reply's expert work (85 moved into VRAM, 257 ms: 2143 MB both ways, 8.8 GB/s)
+02:26:01  reply: RAM pool: 171.5 experts a word from RAM, 13.3 from the drive (93.9 ms a word)
+02:32:32  chat: 2652 prompt tokens, 64 reused from the cache, 2588 read at 7 tok/s
+02:35:03  reply: 50 of 50 checks picked on the graphics card
+02:35:03  reply: 250 tokens at 1.7 tok/s (length); speculative: 5.0 tokens per check, 200 of 200 guesses kept (prompt lookup: 0 of 0); per check: guessing 1688.4 ms, checking 1328.0 ms, draft block catching up 0.0 ms
+02:35:03  reply: VRAM experts did 52% of this reply's expert work (406 moved into VRAM, 1346 ms: 10237 MB both ways, 8.0 GB/s)
+02:35:03  reply: RAM pool: 486.8 experts a word from RAM, 5.4 from the drive (38.5 ms a word)
