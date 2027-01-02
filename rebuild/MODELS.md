@@ -33,7 +33,7 @@ The list comes from the loading code: `kArchs` in `src/model/load.cpp`, `is_enco
 | Nemotron 3 Ultra 550B (`nemotron_h_moe`) | [x] | [x] | [x] | short questions | [x] | [ ] | short questions | short questions | 27.7 GB besides its experts must fit the card, so not on 24 GB and less. Parked by Chad, its file deleted (`5090-2027-01-01-nemotron-ultra`) |
 | Inkling 2 (`inkling2`, `inkling2_loop`) | [x] | [x] | [x] | [x] | [x] | [ ] | [x] | [x] | several connections; guessing not run |
 | SenseNova-Loop (`sensenova_loop`) | [x] | [x] | [x] | [x] | [x] | [ ] | [x] | [x] | pictures |
-| Muse Glimmer 1.5 30B (`muse-glimmer`) | [x] | [ ] | [x] | [x] | [x] | [ ] | [x] | [x] | off unless `TIERLM_MUSE=1`; guessing (its drafter is a GGUF file of a new kind); pictures; several connections |
+| Muse Glimmer 1.5 30B (`muse-glimmer`) | [x] | [x] | [x] | [x] | [x] | [ ] | [x] | [x] | guessing (its drafter is a GGUF file of a new kind); pictures; several connections |
 | Flint (`flint`) | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | everything: not supported |
 
 ## Embedding models, images and guessing

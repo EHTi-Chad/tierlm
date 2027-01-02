@@ -40,7 +40,7 @@ bool arch_supported(const std::string& arch) {
     if (arch == "nemotron_h_moe") { const char* e = std::getenv("TIERLM_NM"); if (e && e[0] == '0') return false; }   // (TIERLM_NM=0: off)
     if (arch == "inkling2" || arch == "inkling2_loop") { const char* e = std::getenv("TIERLM_INK"); if (e && e[0] == '0') return false; }   // (TIERLM_INK=0: off)
     if (arch == "sensenova_loop") { const char* e = std::getenv("TIERLM_SN"); if (e && e[0] == '0') return false; }   // (TIERLM_SN=0: off)
-    if (arch == "muse-glimmer") { const char* e = std::getenv("TIERLM_MUSE"); if (!(e && e[0] == '1')) return false; }   // (Muse Glimmer: being written, off unless TIERLM_MUSE=1)
+    if (arch == "muse-glimmer") { const char* e = std::getenv("TIERLM_MUSE"); if (e && e[0] == '0') return false; }   // (TIERLM_MUSE=0: off)
     for (const char* a : kArchs) if (arch == a) return true;
     return false;
 }
@@ -386,7 +386,7 @@ std::unique_ptr<Model> Model::load(const std::string& path, const LoadOptions& o
         return a;
     }();
     if (!file_arch.empty() && !arch_supported(file_arch))
-        throw std::runtime_error("models of type '" + file_arch + "' are not supported yet (this version runs Llama, Mistral, Qwen2 to Qwen4, NemoChonk, OLMoE, DeepSeek V2 to V4, Nemotron 3.5, Inkling 2, SenseNova-Loop, gpt-oss, Gemma 3 and Gemma 4)");   // (Muse Glimmer: named here once it is on by default)
+        throw std::runtime_error("models of type '" + file_arch + "' are not supported yet (this version runs Llama, Mistral, Qwen2 to Qwen4, NemoChonk, OLMoE, DeepSeek V2 to V4, Nemotron 3.5, Inkling 2, SenseNova-Loop, gpt-oss, Muse Glimmer, Gemma 3 and Gemma 4)");
     if (o.parallel > 1 && !Model::own_conns(file_arch, o.parallel)) {
         std::fprintf(stderr, "connections: models of type %s take one at a time so far\n", file_arch.c_str());
         o.parallel = 1;

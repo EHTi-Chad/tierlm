@@ -1,6 +1,6 @@
 # Muse Glimmer 1.5 30B on our engine: first runs (5080 PC, Jan 2, 2027)
 
-Code: commits `3d78f32` (the layer) and `72b4198` (the chat format) on `rebuild`. The family loads only with `TIERLM_MUSE=1`.
+Code: commits `3d78f32` (the layer) and `72b4198` (the chat format) on `rebuild`. The family loaded only with `TIERLM_MUSE=1` in these runs; since then it is on by default (`TIERLM_MUSE=0`: off), checked with one short chat.
 File: `Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf` (12.6 GB) from `ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF`, SHA-256 as Keyhole lists it.
 Card: RTX 5080 16 GB, 31 GB RAM. Everything below is measured, one start each, unless it says otherwise.
 
@@ -72,4 +72,9 @@ The prompt builder was written from the file's chat template by reading it; it w
 
 ## Not done
 The GGUF drafter (guessing), pictures, AMD (compiles; not run), several connections,
-a real 8 GB card, q8_0 context memory, the chat page by hand, sampling other than greedy, texts longer than the window against the exact answer.
+a real 8 GB card, q8_0 context memory, the chat page by hand, sampling other than greedy.
+
+## Past the 2,048-token window
+A 2,400-token text, word by word on the engine: its own perplexity by stretch is 10.1 (0 to 319), 7.3, 12.4, 7.2, 8.0 and 9.0 (2,040 to 2,399), so nothing
+changes where the window starts to cut. The exact answer for that text was first computed with the wrong rotation (an old copy of the reference program:
+perplexity 1,197) and is being computed again; until it is compared, past the window the engine is held only against its own steadiness and the replies read.
