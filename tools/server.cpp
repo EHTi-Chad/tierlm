@@ -52,6 +52,7 @@
 #include "agent.h"
 #include "harmony.h"
 #include "inkling.h"
+#include "muse.h"
 #include "measure_text.h"
 #include "glm.h"
 #include "qwen.h"
@@ -209,13 +210,13 @@ std::string model_display_name(const std::string& name, const std::string& path)
 
 // Chat formats. Each model family wraps a conversation in its own markers; the GGUF's chat template (and
 // failing that, its vocabulary) says which one. Control tokens are matched when encoding with parse_special.
-enum class ChatFmt { Tulu, ChatML, Llama3, Mistral, Mistral5, Harmony, DeepSeek, Kimi, Gemma, Gemma4, Inkling, Glm, Plain };
+enum class ChatFmt { Tulu, ChatML, Llama3, Mistral, Mistral5, Harmony, DeepSeek, Kimi, Gemma, Gemma4, Inkling, Glm, Muse, Plain };
 
 const char* chat_fmt_name(ChatFmt f) {
     switch (f) {
         case ChatFmt::Tulu: return "tulu"; case ChatFmt::ChatML: return "chatml";
         case ChatFmt::Llama3: return "llama3"; case ChatFmt::Mistral: return "mistral"; case ChatFmt::Mistral5: return "mistral5"; case ChatFmt::Harmony: return "harmony";
-        case ChatFmt::DeepSeek: return "deepseek"; case ChatFmt::Kimi: return "kimi"; case ChatFmt::Gemma: return "gemma"; case ChatFmt::Gemma4: return "gemma4"; case ChatFmt::Inkling: return "inkling"; case ChatFmt::Glm: return "glm";
+        case ChatFmt::DeepSeek: return "deepseek"; case ChatFmt::Kimi: return "kimi"; case ChatFmt::Gemma: return "gemma"; case ChatFmt::Gemma4: return "gemma4"; case ChatFmt::Inkling: return "inkling"; case ChatFmt::Glm: return "glm"; case ChatFmt::Muse: return "muse";
         default: return "plain";
     }
 }
@@ -223,6 +224,7 @@ const char* chat_fmt_name(ChatFmt f) {
 ChatFmt detect_chat(const Tokenizer& tok) {
     const std::string& t = tok.chat_template();
     auto has = [&](const char* s) { return t.find(s) != std::string::npos; };
+    if (muse::is_muse(t)) return ChatFmt::Muse;                      // Muse Glimmer 1.5 (muse.h)
     if (has("<|channel|>")) return ChatFmt::Harmony;                 // gpt-oss (OpenAI's harmony format)
     if (has("<|message_user|>")) return ChatFmt::Inkling;            // Inkling 2 (inkling.h)
     if (glm::is_glm(t)) return ChatFmt::Glm;                         // GLM-4.5 to 4.7 (glm.h)
@@ -2256,6 +2258,7 @@ int main(int argc, char** argv) {
             // '<|im_start|>assistant\\n<think>\\n' }})
             eng.think_starts = eng.think_switch &&
                 std::regex_search(ct, std::regex(R"(<think>(\\n|\n)'\s*\}\})"));
+            if (eng.chat == ChatFmt::Muse) eng.think_switch = true;   // (its reasoning strength; off is the lowest, 8)
             if (eng.chat == ChatFmt::Gemma4 || eng.chat == ChatFmt::Inkling) eng.think_switch = true;   // (<|think|> in the system turn; Inkling: its effort)
             if (eng.qwen4) eng.think_switch = eng.think_starts = true;   // (its reply turn opens "<think>", and closes it when off)
             if (eng.chat == ChatFmt::Glm) {               // GLM: enable_thinking; GLM-4.7's reply turn opens the thinking itself
@@ -3037,7 +3040,7 @@ int main(int argc, char** argv) {
         }
         if (body.contains("effort") && body["effort"].is_string()) {
             const std::string e = body["effort"].get<std::string>();
-            if (e != "low" && e != "medium" && e != "high" && !(eng.qwen4 && e == "xhigh") &&
+            if (e != "low" && e != "medium" && e != "high" && !((eng.qwen4 || eng.chat == ChatFmt::Muse) && e == "xhigh") &&
                 !(eng.chat == ChatFmt::Mistral5 && e == "max")) return oai_error(res, 400, "effort is low, medium or high");
             eng.effort = e;
             if (settings.contains("models") && settings["models"].contains(id)) settings["models"][id]["effort"] = e;
@@ -3303,7 +3306,7 @@ int main(int argc, char** argv) {
     // The tool calls in a reply, in the model's own format.
     auto parse_calls = [&](const std::string& full, const agent::ojson& tools) {
         return eng.chat == ChatFmt::Harmony ? harmony::parse(full, tools) : eng.chat == ChatFmt::Inkling ? inkling::parse(full, tools)
-                                            : agent::parse_tool_calls(full, tools);
+                                            : eng.chat == ChatFmt::Muse ? muse::parse(full, tools) : agent::parse_tool_calls(full, tools);
     };
     // With `tools`, the model is told about them, and a tool call it writes is kept out of the streamed text (it is
     // in `full`, the whole reply as the model wrote it, for agent::parse_tool_calls).
@@ -3341,6 +3344,12 @@ int main(int argc, char** argv) {
         if (think == 0) return std::string("off");
         if (tl_effort) return std::string(tl_effort == 1 ? "low" : tl_effort == 4 ? "xhigh" : "high");
         return std::string(eng.effort == "low" ? "low" : eng.effort == "xhigh" ? "xhigh" : "high");
+    };
+    // Muse Glimmer's reasoning strength for this request: low, medium, high or xhigh (8, 32, 256, 512). It has no "off": thinking off is low.
+    auto muse_effort_now = [&](int think) {
+        if (think == 0) return std::string("low");
+        if (tl_effort) return std::string(tl_effort == 1 ? "low" : tl_effort == 2 ? "medium" : tl_effort == 4 ? "xhigh" : "high");
+        return eng.effort == "low" || eng.effort == "medium" || eng.effort == "xhigh" ? eng.effort : std::string("high");
     };
     // Mistral 5's reasoning effort for this request: low, high (its template's default) or max
     auto m5_effort_now = [&]() {
@@ -3392,7 +3401,8 @@ int main(int argc, char** argv) {
         // harmony (gpt-oss): a reply is several messages (reasoning, then the answer or a tool call) separated by
         // special tokens; it ends only at <|return|> or <|call|>, and is shown as <think>reasoning</think>answer.
         const bool harm = eng.chat == ChatFmt::Harmony, ink = eng.chat == ChatFmt::Inkling;
-        const bool native = harm || ink;                            // (the reply's own blocks: shown and parsed by its format)
+        const bool mu = eng.chat == ChatFmt::Muse;
+        const bool native = harm || ink || mu;                      // (the reply's own blocks: shown and parsed by its format)
         const bool use_tools = tools.is_array() && !tools.empty();
         std::vector<std::string> stops = stops_in;
         if (use_tools && !native) stops.push_back("<tool_response>");     // the model must not write the tool's answer itself
@@ -3415,7 +3425,7 @@ int main(int argc, char** argv) {
         const int think = think_mode();
         // (the template opened the <think> block: the reply is shown, split and saved with it, as the model wrote it)
         std::string pre = think == 1 ? "<think>\n" : "";
-        if (ink) pre.clear();                                        // (Inkling: the model opens its own blocks)
+        if (ink || mu) pre.clear();                                  // (Inkling, Muse Glimmer: the model opens its own blocks)
         const bool glmf = eng.chat == ChatFmt::Glm;
         if (glmf) pre = glm::reply_prefix(think, eng.glm_layout);   // (GLM-4.7: "<think>" with no newline)
         if (eng.qwen4) pre = think == 0 ? "" : "<think>";            // (Qwen4: the same)
@@ -3426,6 +3436,7 @@ int main(int argc, char** argv) {
         const std::string prompt_text = harm ? harmony::prompt(msgs, tools, eng.identity, effort_now())
                                       : m5 ? mistral5::prompt(msgs, tools, m5_effort_now(), m5_bos, m5_eos)
                                       : ink ? inkling::prompt(msgs, tools, think)
+                                      : mu ? muse::prompt(msgs, tools, muse_effort_now(think))
                                       : glmf ? glm::prompt(msgs, tools, think, eng.glm_layout)
                                       : eng.qwen4 ? qwen::prompt4(msgs, tools, qwen4_effort_now(think))
                                       : eng.qwen_family ? qwen::prompt(msgs, tools, think, qwen_effort_now(), eng.qwen_effort)
@@ -3812,6 +3823,7 @@ int main(int argc, char** argv) {
         auto is_end = [&](int32_t t) {
             if (glmf) return t == glm_user || t == glm_obs || t == glm_eot || t == tok.eos() || t == tok.eot();
             if (harm) return t == h_return || t == h_call || t == h_eot || (t == tok.eos() && t != h_end);
+            if (mu) return t == tok.eot() || t == tok.eos();        // (<|eom|>, <|start|>, <|message|>: the reply's next message)
             if (ink) return t == ink_stop || ((t == tok.eos() || t == tok.eot()) && !ink_block_tok(t));   // (its blocks' tokens go on)
             if (g4 && t == g4_tool_resp) return true;
             if (g4 && (t == g4_open || t == g4_close || t == g4_think)) return false;   // (Gemma 4's thinking goes on)
@@ -3899,7 +3911,7 @@ int main(int argc, char** argv) {
             const size_t from = tok.strip_len(decoded), upto = utf8_complete(decoded);   // (as tok.decode(out), then whole characters)
             raw = pre;
             if (upto > from) raw.append(decoded, from, upto - from);
-            visible = harm ? harmony::display(raw) : ink ? inkling::display(raw) : g4 ? gemma4::display(raw) : m5r ? mistral5::display(raw) : raw;
+            visible = harm ? harmony::display(raw) : ink ? inkling::display(raw) : mu ? muse::display(raw) : g4 ? gemma4::display(raw) : m5r ? mistral5::display(raw) : raw;
             // A stop string: end the reply just before it.
             size_t cut = std::string::npos;
             for (const auto& st : stops)
@@ -4128,6 +4140,7 @@ int main(int argc, char** argv) {
         int n = (int)eng.tok.encode(harm ? harmony::prompt(msgs, tools, eng.identity, effort_now())
                                     : eng.chat == ChatFmt::Mistral5 ? mistral5::prompt(msgs, tools, m5_effort_now(), m5_bos, m5_eos)
                                     : eng.chat == ChatFmt::Inkling ? inkling::prompt(msgs, tools, think_mode())
+                                    : eng.chat == ChatFmt::Muse ? muse::prompt(msgs, tools, muse_effort_now(think_mode()))
                                     : eng.chat == ChatFmt::Glm ? glm::prompt(msgs, tools, think_mode(), eng.glm_layout)
                                     : eng.qwen4 ? qwen::prompt4(msgs, tools, qwen4_effort_now(think_mode()))
                                     : eng.qwen_family ? qwen::prompt(msgs, tools, think_mode(), qwen_effort_now(), eng.qwen_effort)

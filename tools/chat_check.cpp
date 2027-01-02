@@ -16,6 +16,7 @@
 #include "harmony.h"
 #include "gemma4.h"
 #include "inkling.h"
+#include "muse.h"
 #include "glm.h"
 #include "messages.h"
 #include "qwen.h"
@@ -50,6 +51,14 @@ int main(int argc, char** argv) {
         for (const auto& r : in) {
             const auto p = agent::parse_tool_calls(gemma4::display(r.value("raw", std::string())), r.value("tools", nlohmann::ordered_json::array()));
             std::cout << nlohmann::json({{"display", p.content}, {"calls", p.calls}}).dump() << "\n";
+        }
+    } else if (mode == "muse-prompt") {                  // [{"messages", "tools", "effort", "date"}, ...]  (tests/muse_chat_test.py)
+        for (const auto& c : in)
+            std::cout << muse::prompt(nlohmann::json(c["messages"]), c.value("tools", nlohmann::ordered_json::array()), c.value("effort", std::string("xhigh")), c.value("date", std::string())) << '\x01';
+    } else if (mode == "muse-reply") {                   // [{"raw", "tools"}, ...]
+        for (const auto& c : in) {
+            const auto p = muse::parse(c["raw"].get<std::string>(), c.value("tools", nlohmann::ordered_json::array()));
+            std::cout << nlohmann::json({{"content", p.content}, {"calls", p.calls}}).dump() << '\x01';
         }
     } else if (mode == "inkling-prompt") {
         for (const auto& c : in)
